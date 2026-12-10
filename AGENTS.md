@@ -1,0 +1,49 @@
+# AGENTS.md
+
+本项目是 Forge Studio：用 Rust 重写的、不依赖 agent 宿主的 Forge 桌面应用。规格见 [`.forge/specs/forge-studio/spec.md`](.forge/specs/forge-studio/spec.md)。
+
+## 参照仓库
+
+本项目的内核按 dsh-forge 的 TypeScript 实现重写，界面建在 GPUI Kit 之上。两个仓库都只读，不改动它们的代码。
+
+| 仓库 | 本地路径 | 分支 | 远端 |
+|---|---|---|---|
+| dsh-forge | `Z:\project\dsh\dsh-forge` | `main` | `git@github.com:bigfaner/dsh-forge.git` |
+| gpui-kit | `Z:\project\github\gpui-kit` | `main` | `git@github.com:bigfaner/gpui-kit.git` |
+
+### dsh-forge：数据格式与内核行为的正本
+
+- **Forge 插件不在 `main` 上**。五个插件（spec、task-loop、knowledge、project、expert-squad）与 `lib/` 的 9 个包只在 `plugins` 分支的 worktree 里：`Z:\project\dsh\dsh-forge\.forge\worktrees\plugins`。主仓的 `plugins/` 只有 `input-history`，`lib/` 只有 4 个包。
+- **这条分支在持续变动，且领先远端数十个未推送提交**。引用它时必须带上提交号。spec 钉住的参照提交是 `7c010dd6`，查询某个事实时先确认该提交下的代码。
+- **真实库**在 forge 根 `Z:\dsh_desktop_data\harness\forge\db\forge\forge.db`，WAL 模式，被运行中的 dsh 持有。只读打开，不写入。
+- 需要查的事实：表结构与迁移链（各域的 `schema_meta` 版本）、状态机的合法边、台账字段、目录落点。
+
+### gpui-kit：界面 API 的正本
+
+- 本地版本号与项目所用的 crate `gpui-kit 0.13.0` 一致，锁定的 GPUI 是 `gpui-pre 0.3.16`。
+- **写界面代码前先在这里查真实签名**，不凭记忆、不按网页文档或旧版 GPUI 类推。官网文档与实际 crate 有出入，本地源码与 `examples/` 目录为准。
+- 常用位置：组件实现在 `crates/component/src/`，行为层在 `crates/base/src/`，可运行的样例在 `examples/`（`dock`、`fps_monitor`、`markdown`、`table_in_scrollable` 等）。
+
+## 开发环境
+
+- Rust 工具链在 `D:\software\rust`（`RUSTUP_HOME`、`CARGO_HOME`），stable 1.100.1，`x86_64-pc-windows-msvc`。
+- 链接器用本机的 VS 2022 BuildTools（MSVC 14.44）与 Windows SDK 10.0.26100。
+- crates 走 rsproxy.cn 镜像（`D:\software\rust\cargo\config.toml`）；官方源在本机下载会停滞。
+- 当前会话若没继承到用户环境变量，命令前先设：
+
+  ```powershell
+  $env:RUSTUP_HOME='D:\software\rust\rustup'; $env:CARGO_HOME='D:\software\rust\cargo'; $env:Path="D:\software\rust\cargo\bin;$env:Path"
+  ```
+
+## 已知约束
+
+来自 [界面栈 spike](.forge/spikes/gpui-windows/README.md)，实现时遵守：
+
+- **中文字体用本地化族名**。中文系统上 GPUI 只认「宋体」「黑体」等名字，`SimSun` 这类英文名解析不到。指定中文字体用 `Microsoft YaHei UI`，或内置字体并用文件内的族名。
+- **性能取证与界面走查一律用 release 构建**。debug 构建的帧耗时高一个数量级，读数没有参考价值。
+- `gpui-kit` 与 GPUI 的版本精确锁定，升级按一次迁移对待。
+
+## 提交纪律
+
+- 按逻辑单元分批提交，只 `add` 指名路径。
+- `.forge/spikes/`、`.forge/probes/`、`.forge/tmp/` 与 `target/` 不入 git。
