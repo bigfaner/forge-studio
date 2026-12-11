@@ -14,7 +14,8 @@
 ### dsh-forge：数据格式与内核行为的正本
 
 - **Forge 插件不在 `main` 上**。五个插件（spec、task-loop、knowledge、project、expert-squad）与 `lib/` 的 9 个包只在 `plugins` 分支的 worktree 里：`Z:\project\dsh\dsh-forge\.forge\worktrees\plugins`。主仓的 `plugins/` 只有 `input-history`，`lib/` 只有 4 个包。
-- **这条分支在持续变动，且领先远端数十个未推送提交**。引用它时必须带上提交号。spec 钉住的参照提交是 `7c010dd6`，查询某个事实时先确认该提交下的代码。
+- **这条分支在持续变动，且领先远端数十个未推送提交**。引用它时必须带上提交号。spec 钉住的参照提交是 `91a4736d`，查询某个事实时先确认该提交下的代码。
+- **先查功能地图，再读源码**。`.forge/spikes/dsh-forge-function-map/README.md` 是总图，按领域归簇并标明去向（核心、混合、宿主绑定、资产、界面）；同目录七份明细按插件与 lib 列出每个功能点的依赖与 `文件:行号` 依据。地图按 `91a4736d` 盘点，不入 git。
 - **真实库**在 forge 根 `Z:\dsh_desktop_data\harness\forge\db\forge\forge.db`，WAL 模式，被运行中的 dsh 持有。只读打开，不写入。
 - 需要查的事实：表结构与迁移链（各域的 `schema_meta` 版本）、状态机的合法边、台账字段、目录落点。
 
