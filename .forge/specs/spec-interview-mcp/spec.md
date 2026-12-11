@@ -83,7 +83,7 @@ forge-studio install --agent claude --uninstall
 | 目录 | `forge_dirs`、`forge_resolve_path` |
 | 新增 | `restore_context` |
 
-- **人专边不开放**：转入已废弃、转入已完成、从已废弃恢复，对规格、里程碑、路线图都经 MCP 调用一律拒绝。这是参照边表里全部 `humanOnly` 边，无遗漏。
+- **人专边不开放**：规格的转入已废弃、转入已完成、从已废弃恢复，里程碑与路线图的转入已完成，经 MCP 调用一律拒绝。这是参照边表里全部 `humanOnly` 边；里程碑与路线图没有废弃态，不存在另两类边。
 - **须附理由的放行边**：规格从待评审退回草稿；规格、里程碑、路线图各自从待验收退回进行中。缺理由即拒。
 - **流转不止边表**：另有三条隐含联动同 dsh——挂链的规格被废弃时同事务摘链；规格被批准时目标已全部完成则同事务连跳到待验收；首个里程碑创建即开工并带动路线图开工。回执里的当前阶段按连跳后的终态回报，不按入参。
 - **恢复现场收窄**：任务与评审不在本切片，`restore_context` 只取文档正文、目标与判据、最近流转、所属路线图位置。
@@ -122,8 +122,8 @@ MCP 进程自己找 forge 根，不要求调用方传：
 - **开哪个文件**：forge 根下的 `db/forge/forge.db`，所有域共用。参照 worktree 里 `plugins/spec` 单装时缺省开 `db/spec/spec.db`，那是单装形态，不是本切片的目标。
 - **域锚**：`spec`。版本行与指纹行都落在 `schema_meta`、`migration_digests` 的 `(domain='spec', version)` 上。
 - **迁移语句**：原样携带 spec 域 v1 到 v3 的语句文本。三版语句全是纯字符串，指纹即 `SHA-256(JSON.stringify(语句数组))`。真实库的三个指纹已取到，固化为测试期望值。
-- **开库同构 dsh**：WAL；忙等待 5000 毫秒；外键约束设为开并回读断言；迁移在 `BEGIN IMMEDIATE` 事务内先重读版本再应用；库文件已存在且有待应用迁移时先备份再迁移。
-- **打开期的四种判定**：本域指纹不一致即拒绝打开；本域已应用版本缺指纹时按当前语句集回填；本域版本高于代码上限即拒绝打开；版本表里有空域名的旧形状行时拒绝打开并提示先用 dsh 打开一次（由 dsh 完成旧线认领）。本机真实库的版本行全部按域分行，没有旧形状行。
+- **开库同构 dsh**：WAL；忙等待 5000 毫秒；外键约束设为开并回读断言；迁移在 `BEGIN IMMEDIATE` 事务内先重读版本再应用，事务内开启延迟外键校验（v3 是整表重建，重建期间要允许外键暂态悬空）；库文件已存在且有待应用迁移时先备份再迁移。
+- **打开期的四种判定**：本域指纹不一致即拒绝打开；本域已应用版本缺指纹时按当前语句集回填；本域版本高于代码上限即拒绝打开；版本表里有空域名的旧形状行时照常打开并写一行警告到标准错误。最后一条的理由：版本门与指纹校验都只读本域的行，空域行对本域无害；而 dsh 只认领指纹能对上的旧线行，对不上的会永久留在原处，拿它当拒开条件会把用户堵死。本机真实库的版本行全部按域分行，没有旧形状行。
 - **版本门只判本域**，不给其它域加版本。
 - **不做占用锁**：共库靠 WAL、忙等待与短事务共存。
 
@@ -140,6 +140,7 @@ MCP 进程自己找 forge 根，不要求调用方传：
 - **用户级 MCP 登记走官方命令**，不直接改写 `~/.claude.json`；`claude` 不在 PATH 上时报错并打印可复制的登记命令。
 - **卸载原样撤回**四样，托管块按标记删除。
 - **与总纲短桩形态的衔接**：节点 9 把技能改为短桩时，由 `install` 原位替换已装的全文技能，卸载路径保持兼容。
+- **判据里的 `~`**：安装的用户级根是一个 HOME 根参数，运行时取用户目录，测试时取临时目录。判据里的 `~/.claude` 指这个根下的路径。
 
 ### 3.8 专家分发
 
@@ -199,7 +200,7 @@ MCP 进程自己找 forge 根，不要求调用方传：
 | 依赖 | 缝 | 替身 |
 |---|---|---|
 | forge 根候选、库文件存在性、进程工作目录 | 环境探针 | 临时目录与假探针 |
-| worktree 归拢的 git 调用 | 命令执行器 | 固定的 porcelain 输出 |
+| worktree 归拢的 git 调用、安装时的 `claude mcp add` 与 `claude mcp remove` | 命令执行器 | 固定的 porcelain 输出、记录调用的假执行器 |
 | 路径规范化 | 规范化函数 | 按样本给出真实路径 |
 | 时间 | 时钟 | 固定时钟 |
 | 安装的目标根目录 | HOME 根参数 | 临时目录 |
@@ -214,6 +215,8 @@ MCP 进程自己找 forge 根，不要求调用方传：
 - **收尾**：测试规格由人在 dsh 里废弃。
 
 Claude Code 起 stdio 子进程时给的工作目录是什么，实现时记入证据，不作为验收面。
+
+「含××」一类针对方法文本的判据，判定方式是人对照 `crates/forge-cli/assets/` 下的正本文件逐条核对。
 
 ## 5. 裁决记录
 
@@ -243,7 +246,7 @@ Claude Code 起 stdio 子进程时给的工作目录是什么，实现时记入�
 | 22 | 插件 | 不做插件包，保持 install 写通用文件 |
 | 23 | 项目行 | 不查注册表、不写项目行，与 dsh 规格域一致 |
 | 24 | 占用 | 总纲的实例占用判据归后续节点，本切片不承接 |
-| 25 | 旧形状版本行 | 拒绝打开并提示先用 dsh 打开一次，不复刻认领 |
+| 25 | 旧形状版本行 | 空域名的旧形状行不触发拒开，写警告后照常打开 |
 
 ## 6. 目标与验收判据
 
@@ -262,13 +265,14 @@ Claude Code 起 stdio 子进程时给的工作目录是什么，实现时记入�
 - 空库可自行应用 spec 域 v1 到 v3 迁移。〔internal-api〕
 - 空库应用迁移后落下与 dsh 同算法的指纹。〔internal-api〕
 - 迁移在 BEGIN IMMEDIATE 事务内执行并先重读版本。〔internal-api〕
+- 迁移事务内开启延迟外键校验。〔internal-api〕
 - 库文件已存在且有待应用迁移时先备份再迁移。〔internal-api〕
 - 本域指纹不一致时拒绝打开并提示版本差。〔internal-api〕
 - 本域已应用版本缺指纹时按当前语句集回填。〔internal-api〕
 - 本域版本高于代码上限时拒绝打开并提示版本超前。〔internal-api〕
-- 版本表里有空域名的旧形状行时拒绝打开并提示先用 dsh 打开一次。〔internal-api〕
+- 版本表里有空域名的旧形状行时照常打开并写一行警告。〔internal-api〕
 - 与第二个连接并发写同一库时，本域写操作要么成功要么返回忙错误。〔internal-api〕
-- 本域写入提交后另一个连接立即可读到。〔internal-api〕
+- 本域写入提交后另一个连接无需重开即可读到。〔internal-api〕
 - forge 根发现的前三级以库文件已在为命中条件。〔function〕
 - 前三级都不命中时落到 ~/.dsh/forge 并新建库。〔function〕
 - 对已登记主检出形态的路径样本，算出的项目键与固化期望值一致。〔internal-api〕
@@ -386,10 +390,10 @@ stdio 方式对外提供 20 个工具，不绑定任何 agent；人专边不开�
 
 ### 目标 4：安装与卸载
 
-install 与 uninstall 两个方向的子命令，首批适配 Claude Code；文件操作以临时目录为根做进程内验证，真机只收口 MCP 登记与复原。
+install 与 uninstall 两个方向的子命令，首批适配 Claude Code；文件操作与 claude 命令调用以临时目录和替身做进程内验证，真机只收口登记与复原。
 
-- 用户级安装把 grilling 技能写入 ~/.claude/skills/grilling/SKILL.md。〔function〕
-- 用户级安装把交流信条以托管块写入 ~/.claude/CLAUDE.md。〔function〕
+- 用户级安装把 grilling 技能写入 HOME 根下 .claude/skills/grilling/SKILL.md。〔function〕
+- 用户级安装把交流信条以托管块写入 HOME 根下 .claude/CLAUDE.md。〔function〕
 - 写入托管块时，标记之外已有的内容逐字节不变。〔function〕
 - 重复安装时托管块被替换为当前内容。〔function〕
 - 重复安装时托管块标记之外的内容不变。〔function〕
@@ -400,15 +404,17 @@ install 与 uninstall 两个方向的子命令，首批适配 Claude Code；文�
 - .mcp.json 已有其它服务条目时只增改本服务的键。〔function〕
 - .mcp.json 已有同名服务条目时跳过并报告。〔function〕
 - 项目级安装不修改项目的指令文件。〔function〕
-- 卸载移除 ~/.claude/CLAUDE.md 里的托管块，标记之外的内容不变。〔function〕
+- 卸载移除 .claude/CLAUDE.md 里的托管块，标记之外的内容不变。〔function〕
 - 卸载移除技能目录。〔function〕
 - 项目级卸载移除项目里的技能目录。〔function〕
 - 项目级卸载移除 .mcp.json 里的该服务条目，其余条目不动。〔function〕
+- 用户级安装经命令执行器调用 claude mcp add --scope user 登记服务。〔function〕
+- 用户级卸载经命令执行器调用 claude mcp remove 移除登记。〔function〕
+- claude 不在 PATH 上时安装报错。〔function〕
+- claude 不在 PATH 上时安装打印可复制的登记命令。〔function〕
 - 在真实的 ~/.claude 上安装后，claude mcp list 列出该服务。〔public-api〕
 - 卸载后 claude mcp list 不再列出该服务。〔public-api〕
 - 卸载后 ~/.claude/CLAUDE.md 不含托管块标记。〔public-api〕
-- claude 不在 PATH 上时安装报错。〔public-api〕
-- claude 不在 PATH 上时安装打印可复制的登记命令。〔public-api〕
 - 构建产物是单个可执行文件。〔chore〕
 - 构建产物的运行不依赖 Node 运行时。〔chore〕
 - cargo build 通过。〔chore〕
@@ -451,7 +457,7 @@ install 与 uninstall 两个方向的子命令，首批适配 Claude Code；文�
 - SKILL.md 不引用 enter_spec 与 exit_spec。〔function〕
 - SKILL.md 不引用知识检索技能。〔function〕
 - SKILL.md 不引用设计技能。〔function〕
-- SKILL.md 不依赖系统提示词注入的状态段。〔function〕
+- SKILL.md 不提及由系统提示词注入的状态段。〔function〕
 - SKILL.md 规定成文位置由 forge_dirs 现查。〔function〕
 - SKILL.md 第一步指示 agent 把自己的工作目录作为 project_path 传给 forge_dirs。〔function〕
 - SKILL.md 规定 project_path 传绝对路径。〔function〕
@@ -467,4 +473,3 @@ install 与 uninstall 两个方向的子命令，首批适配 Claude Code；文�
 - 该规格经 MCP 送审后，dsh 侧 query_spec 读到待评审。〔public-api〕
 - 以 forge-studio 项目路径调 list_specs，结果不含测试规格。〔public-api〕
 - 以测试目录为 project_path 调 list_specs，结果含测试规格。〔public-api〕
-
