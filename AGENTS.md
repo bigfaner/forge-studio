@@ -2,6 +2,8 @@
 
 本项目是 Forge Studio：用 Rust 重写的、不依赖 agent 宿主的 Forge 桌面应用。规格见 [`.forge/specs/forge-studio/spec.md`](.forge/specs/forge-studio/spec.md)。
 
+使用场景：用户在任意 agent 的对话里探索规格、拆解任务、执行任务；Forge Studio 以项目为单位管理规格、任务、worktree 等产物。由此三条原则贯穿所有实现：对话是一次性的，状态在应用里；应用是唯一权威；项目是单位。评审、圆桌、复盘也是任务，由剧本实例化成带依赖边的任务批次，不依赖子代理。
+
 ## 参照仓库
 
 本项目的内核按 dsh-forge 的 TypeScript 实现重写，界面建在 GPUI Kit 之上。两个仓库都只读，不改动它们的代码。
