@@ -21,6 +21,11 @@
 - **真实库**在 forge 根 `Z:\dsh_desktop_data\harness\forge\db\forge\forge.db`，WAL 模式，被运行中的 dsh 持有。只读打开，不写入。
 - 需要查的事实：表结构与迁移链（各域的 `schema_meta` 版本）、状态机的合法边、台账字段、目录落点。
 
+### Super-agent：调度与无人值守的参照
+
+- Forge Studio 的调度借鉴 DeepSeek Harness 团队的 Super-agent 设计：事件驱动加效果队列，不跑循环；看板按工单阶段表分组。梳理见 `.forge/spikes/dsh-forge-function-map/task-center-model.md` 的 6.3 节。
+- 原型的文档、提示词、技能与文章全文有本地副本：`.forge/spikes/superagent-reference/`，读法见其中的 `README.md`，提交号见 `SOURCE.txt`。它是研究原型，不是正式产品。
+
 ### gpui-kit：界面 API 的正本
 
 - 本地版本号与项目所用的 crate `gpui-kit 0.13.0` 一致，锁定的 GPUI 是 `gpui-pre 0.3.16`。
