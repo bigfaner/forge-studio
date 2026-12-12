@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "note": {
+      "default": null,
+      "description": "Transition note; REQUIRED on the return edge (awaiting_acceptance → in_progress) — missing note is rejected.",
+      "type": "string"
+    },
+    "project_path": {
+      "default": null,
+      "description": "Optional project root (absolute path). Defaults to the server process working directory.",
+      "type": "string"
+    },
+    "roadmap_slug": {
+      "description": "Roadmap slug.",
+      "type": "string"
+    },
+    "to": {
+      "description": "Target status: pending | in_progress | awaiting_acceptance | completed. Human-only edge (awaiting_acceptance→completed) is rejected through the MCP tools.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "roadmap_slug",
+    "to"
+  ],
+  "type": "object"
+}

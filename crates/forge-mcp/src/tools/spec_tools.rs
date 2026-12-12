@@ -36,6 +36,7 @@ macro_rules! ctx_route {
         }
     };
 }
+pub(crate) use ctx_route;
 
 /// 入参 → 路由表的注册面：六个工具按固定清单装配。
 pub(crate) fn spec_tool_routes() -> Vec<ToolRoute<ForgeServer>> {
@@ -109,7 +110,7 @@ fn route_list_specs() -> ToolRoute<ForgeServer> {
 
 /// 手工路由单点：入参 schema 由入参结构体派生，解析收窄到本层统一映射
 /// `ERR_TOOL_ARGS_INVALID`，处理器返回回执文本。
-fn dyn_tool_route<A>(
+pub(crate) fn dyn_tool_route<A>(
     name: &'static str,
     description: &'static str,
     handler: impl Fn(&ForgeServer, A) -> ReceiptFuture + Send + Sync + 'static,
@@ -136,10 +137,11 @@ where
 }
 
 /// 工具处理器的回执 future（Send 约束与 rmcp 服务面一致）。
-type ReceiptFuture = std::pin::Pin<Box<dyn Future<Output = Result<String, ForgeMcpError>> + Send>>;
+pub(crate) type ReceiptFuture =
+    std::pin::Pin<Box<dyn Future<Output = Result<String, ForgeMcpError>> + Send>>;
 
 /// 入参结构体的派生 schema（MCP inputSchema 单源）。
-fn input_schema<A: JsonSchema + 'static>() -> Arc<JsonObject> {
+pub(crate) fn input_schema<A: JsonSchema + 'static>() -> Arc<JsonObject> {
     match schema_for_input::<A>() {
         Ok(schema) => schema,
         Err(err) => {
@@ -156,13 +158,15 @@ fn input_schema<A: JsonSchema + 'static>() -> Arc<JsonObject> {
 }
 
 /// 入参解析单点：结构不符映射 `ERR_TOOL_ARGS_INVALID`。
-fn parse_args<A: DeserializeOwned>(arguments: Option<JsonObject>) -> Result<A, ForgeMcpError> {
+pub(crate) fn parse_args<A: DeserializeOwned>(
+    arguments: Option<JsonObject>,
+) -> Result<A, ForgeMcpError> {
     serde_json::from_value::<A>(Value::Object(arguments.unwrap_or_default()))
         .map_err(|e| ForgeMcpError::args_invalid(e.to_string()))
 }
 
 /// 空串视同缺席（同参照入参纪律）。
-fn non_empty(value: Option<String>) -> Option<String> {
+pub(crate) fn non_empty(value: Option<String>) -> Option<String> {
     value.filter(|v| !v.is_empty())
 }
 

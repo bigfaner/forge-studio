@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "ac_json": {
+      "description": "模块级 AC 条目清单。",
+      "items": {
+        "description": "Optional module AC entries: [{criterion, address?, id?}] (address = roadmap AC entry id).",
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "brief": {
+      "default": null,
+      "description": "Optional brief.",
+      "type": "string"
+    },
+    "project_path": {
+      "default": null,
+      "description": "Optional project root (absolute path). Defaults to the server process working directory.",
+      "type": "string"
+    },
+    "roadmap_slug": {
+      "description": "Parent roadmap slug.",
+      "type": "string"
+    },
+    "title": {
+      "description": "Milestone title.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "roadmap_slug",
+    "title"
+  ],
+  "type": "object"
+}

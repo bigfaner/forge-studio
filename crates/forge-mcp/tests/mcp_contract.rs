@@ -12,14 +12,25 @@ use serde_json::{Value, json};
 
 use support::{call_tool, project_key_of, session, ui_transition};
 
-/// dsh 内置规格六工具名（顺序 = 注册序）。
-const EXPECTED_TOOL_NAMES: [&str; 6] = [
+/// dsh 内置工具名全集：规格六 + 路线图五 + 里程碑六（顺序 = 注册序）。
+const EXPECTED_TOOL_NAMES: [&str; 17] = [
     "create_spec",
     "update_spec",
     "replace_spec_goals",
     "transition_spec",
     "query_spec",
     "list_specs",
+    "create_roadmap",
+    "update_roadmap",
+    "transition_roadmap",
+    "query_roadmap",
+    "list_roadmaps",
+    "create_milestone",
+    "update_milestone",
+    "move_milestone",
+    "transition_milestone",
+    "query_milestone",
+    "list_milestones",
 ];
 
 fn goal(title: &str, criterion: &str) -> Value {
@@ -362,4 +373,329 @@ async fn transition_receipt_stage_takes_service_returned_terminal_state() {
         .await
         .expect("批准应成功");
     assert!(receipt.contains("当前阶段：已批准"), "{receipt}");
+}
+
+// ── 路线图与里程碑：契约与策略门 ──
+
+fn project_arg(session: &support::TestSession) -> Value {
+    json!(session.project_root.to_string_lossy())
+}
+
+/// 建 roadmap 并铺出里程碑；返回（session, roadmap slug, 首个 milestone id）。
+///
+/// 生产写径：create_roadmap → create_milestone（首个里程碑创建即开工并带动 roadmap 开工）。
+async fn seed_roadmap_with_milestone(roadmap_slug: &str) -> (support::TestSession, String, String) {
+    let session = session().await;
+    let receipt = call_tool(
+        &session,
+        "create_roadmap",
+        json!({
+            "slug": roadmap_slug,
+            "title": format!("路线图 {roadmap_slug}"),
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("create_roadmap 应成功");
+    assert!(receipt.contains("当前阶段：待开始"), "{receipt}");
+    let receipt = call_tool(
+        &session,
+        "create_milestone",
+        json!({
+            "roadmap_slug": roadmap_slug,
+            "title": "里程碑一",
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("create_milestone 应成功");
+    assert!(receipt.contains("当前阶段：进行中"), "{receipt}");
+    let milestone_id = receipt
+        .lines()
+        .find_map(|line| line.strip_prefix("- id: "))
+        .expect("回执应携带 milestone id")
+        .to_owned();
+    (session, roadmap_slug.to_owned(), milestone_id)
+}
+
+/// 把里程碑经 MCP 机械边铺到待验收（首个里程碑创建即开工 → 送验收）。
+async fn seed_milestone_at_awaiting_acceptance(
+    roadmap_slug: &str,
+) -> (support::TestSession, String, String) {
+    let (session, slug, milestone_id) = seed_roadmap_with_milestone(roadmap_slug).await;
+    call_tool(
+        &session,
+        "transition_milestone",
+        json!({
+            "roadmap_slug": slug,
+            "milestone_id": milestone_id,
+            "to": "awaiting_acceptance",
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("里程碑送验收应成功");
+    (session, slug, milestone_id)
+}
+
+#[tokio::test]
+async fn roadmap_receipts_and_query_flow() {
+    let (session, slug, milestone_id) = seed_roadmap_with_milestone("flow-rm").await;
+    let receipt = call_tool(
+        &session,
+        "list_roadmaps",
+        json!({ "project_path": project_arg(&session) }),
+    )
+    .await
+    .expect("list_roadmaps 应成功");
+    assert!(receipt.contains("- flow-rm [in_progress]"), "{receipt}");
+    let receipt = call_tool(
+        &session,
+        "query_roadmap",
+        json!({
+            "slug": slug,
+            "include": ["achievement"],
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("query_roadmap 应成功");
+    assert!(receipt.contains("已查询 Roadmap：flow-rm"), "{receipt}");
+    assert!(receipt.contains("#1 里程碑一"), "{receipt}");
+    let receipt = call_tool(
+        &session,
+        "list_milestones",
+        json!({
+            "roadmap_slug": slug,
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("list_milestones 应成功");
+    assert!(receipt.contains(&format!("id={milestone_id}")), "{receipt}");
+    let receipt = call_tool(
+        &session,
+        "query_milestone",
+        json!({
+            "roadmap_slug": slug,
+            "milestone_id": milestone_id,
+            "include": ["specs", "achievement"],
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("query_milestone 应成功");
+    assert!(
+        receipt.contains("已查询 Milestone：#1 里程碑一"),
+        "{receipt}"
+    );
+    assert!(receipt.contains("- achievement: in progress"), "{receipt}");
+}
+
+#[tokio::test]
+async fn unknown_roadmap_and_milestone_return_structured_errors() {
+    let session = session().await;
+    let err = call_tool(
+        &session,
+        "query_roadmap",
+        json!({ "slug": "ghost", "project_path": project_arg(&session) }),
+    )
+    .await
+    .expect_err("缺席 roadmap 应拒绝");
+    assert_eq!(err.code, "ERR_SPEC_ROADMAP_UNKNOWN", "{err:?}");
+    let (session, slug, _id) = seed_roadmap_with_milestone("ghost-rm").await;
+    let err = call_tool(
+        &session,
+        "query_milestone",
+        json!({
+            "roadmap_slug": slug,
+            "milestone_id": "00000000-0000-0000-0000-000000000000",
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect_err("缺席 milestone 应拒绝");
+    assert_eq!(err.code, "ERR_SPEC_MILESTONE_UNKNOWN", "{err:?}");
+}
+
+#[tokio::test]
+async fn objective_human_only_edges_are_rejected() {
+    // 里程碑：待验收 → 已完成 为人专边。
+    let (session, slug, milestone_id) = seed_milestone_at_awaiting_acceptance("human-m").await;
+    let err = call_tool(
+        &session,
+        "transition_milestone",
+        json!({
+            "roadmap_slug": slug,
+            "milestone_id": milestone_id,
+            "to": "completed",
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect_err("里程碑待验收→已完成应拒绝");
+    assert_eq!(err.code, "ERR_SPEC_HUMAN_ONLY_EDGE", "{err:?}");
+    assert_eq!(err.data["from"], "awaiting_acceptance");
+    assert_eq!(err.data["to"], "completed");
+
+    // 路线图：送验收（机械边放行）→ 已完成 为人专边。
+    let receipt = call_tool(
+        &session,
+        "transition_roadmap",
+        json!({
+            "roadmap_slug": slug,
+            "to": "awaiting_acceptance",
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("路线图送验收（机械边）应放行");
+    assert!(receipt.contains("当前阶段：待验收"), "{receipt}");
+    let err = call_tool(
+        &session,
+        "transition_roadmap",
+        json!({
+            "roadmap_slug": slug,
+            "to": "completed",
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect_err("路线图待验收→已完成应拒绝");
+    assert_eq!(err.code, "ERR_SPEC_HUMAN_ONLY_EDGE", "{err:?}");
+
+    // 拒绝零落库：公开接口核对现值未漂移。
+    let receipt = call_tool(
+        &session,
+        "query_roadmap",
+        json!({ "slug": slug, "project_path": project_arg(&session) }),
+    )
+    .await
+    .expect("query_roadmap 应成功");
+    assert!(receipt.contains("[awaiting_acceptance]"), "{receipt}");
+}
+
+#[tokio::test]
+async fn objective_note_required_edges_reject_without_note_and_pass_with_note() {
+    // 里程碑：待验收 → 进行中 缺理由拒、附理由放行。
+    let (session, slug, milestone_id) = seed_milestone_at_awaiting_acceptance("return-m").await;
+    let err = call_tool(
+        &session,
+        "transition_milestone",
+        json!({
+            "roadmap_slug": slug,
+            "milestone_id": milestone_id,
+            "to": "in_progress",
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect_err("里程碑退回缺理由应拒绝");
+    assert_eq!(err.code, "ERR_SPEC_REJECT_NOTE_REQUIRED", "{err:?}");
+    let receipt = call_tool(
+        &session,
+        "transition_milestone",
+        json!({
+            "roadmap_slug": slug,
+            "milestone_id": milestone_id,
+            "to": "in_progress",
+            "note": "验收发现问题，退回修正",
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("里程碑附理由退回应放行");
+    assert!(receipt.contains("当前阶段：进行中"), "{receipt}");
+
+    // 路线图：送验收 → 退回进行中，同样缺理由拒、附理由放行。
+    call_tool(
+        &session,
+        "transition_roadmap",
+        json!({
+            "roadmap_slug": slug,
+            "to": "awaiting_acceptance",
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("路线图送验收应成功");
+    let err = call_tool(
+        &session,
+        "transition_roadmap",
+        json!({
+            "roadmap_slug": slug,
+            "to": "in_progress",
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect_err("路线图退回缺理由应拒绝");
+    assert_eq!(err.code, "ERR_SPEC_REJECT_NOTE_REQUIRED", "{err:?}");
+    let receipt = call_tool(
+        &session,
+        "transition_roadmap",
+        json!({
+            "roadmap_slug": slug,
+            "to": "in_progress",
+            "note": "整体验收发现问题，退回修正",
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("路线图附理由退回应放行");
+    assert!(
+        receipt.contains("从「待验收」流转到「进行中」"),
+        "{receipt}"
+    );
+}
+
+#[tokio::test]
+async fn move_milestone_reorders_and_rejects_bad_anchor() {
+    let (session, slug, first_id) = seed_roadmap_with_milestone("move-rm").await;
+    let second = call_tool(
+        &session,
+        "create_milestone",
+        json!({
+            "roadmap_slug": slug,
+            "title": "里程碑二",
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("第二个里程碑应创建");
+    let second_id = second
+        .lines()
+        .find_map(|line| line.strip_prefix("- id: "))
+        .expect("回执应携带 milestone id")
+        .to_owned();
+    // 双锚拒绝（入参结构错误）。
+    let err = call_tool(
+        &session,
+        "move_milestone",
+        json!({
+            "roadmap_slug": slug,
+            "milestone_id": second_id,
+            "before": first_id,
+            "after": first_id,
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect_err("before/after 双给应拒绝");
+    assert_eq!(err.code, "ERR_TOOL_ARGS_INVALID", "{err:?}");
+    // 二移到首位：全量新序回执。
+    let receipt = call_tool(
+        &session,
+        "move_milestone",
+        json!({
+            "roadmap_slug": slug,
+            "milestone_id": second_id,
+            "before": first_id,
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("move_milestone 应成功");
+    assert!(receipt.contains(&format!("- #1 {second_id}")), "{receipt}");
+    assert!(receipt.contains(&format!("- #2 {first_id}")), "{receipt}");
 }

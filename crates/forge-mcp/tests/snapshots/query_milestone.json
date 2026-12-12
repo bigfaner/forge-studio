@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "include": {
+      "description": "include 扩展。",
+      "items": {
+        "description": "Optional expansions, closed set: specs | achievement. Unknown values are rejected.",
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "milestone_id": {
+      "description": "Milestone id.",
+      "type": "string"
+    },
+    "project_path": {
+      "default": null,
+      "description": "Optional project root (absolute path). Defaults to the server process working directory.",
+      "type": "string"
+    },
+    "roadmap_slug": {
+      "description": "Parent roadmap slug.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "roadmap_slug",
+    "milestone_id"
+  ],
+  "type": "object"
+}

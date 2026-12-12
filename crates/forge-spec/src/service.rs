@@ -10,10 +10,19 @@ use forge_db::OpenError;
 use forge_infra::ports::Clock;
 
 use crate::doc_writer::DocWriter;
-use crate::errors::SpecError;
+use crate::errors::{SpecError, SpecErrorCode};
 use crate::machines::SpecStatus;
 use crate::migrations::{SPEC_DOMAIN, spec_migrations};
-use crate::repos::SpecRow;
+use crate::milestone::{
+    CreateMilestoneInput, MilestoneService, MoveMilestoneInput, TransitionMilestoneInput,
+    UpdateMilestoneInput,
+};
+use crate::objective_lifecycle::{MoveResult, ObjectiveWrite};
+use crate::repos::{MilestoneRow, Repos, RoadmapRow, SpecRow};
+use crate::roadmap::{
+    CreateRoadmapInput, RoadmapAchievement, RoadmapService, TransitionRoadmapInput,
+    UpdateRoadmapInput,
+};
 use crate::specs::{
     CreateSpecInput, ReplaceGoalsInput, SpecDetail, SpecService as CoreSpecService,
     TransitionSpecInput, UpdateSpecInput,
@@ -140,9 +149,157 @@ impl SpecService {
     /// # Errors
     /// SQL 失败。
     pub fn find_spec(&self, project_key: &str, slug: &str) -> Result<Option<SpecRow>, SpecError> {
-        crate::repos::Repos::new(&self.conn)
+        Repos::new(&self.conn)
             .specs
             .get_by_slug(project_key, slug)
-            .map_err(|e| SpecError::new(crate::errors::SpecErrorCode::DbWrite, e.to_string()))
+            .map_err(|e| SpecError::new(SpecErrorCode::DbWrite, e.to_string()))
+    }
+
+    // ── 路线图与里程碑：业务方法委托领域服务（连接不出 crate）──
+
+    /// 创建路线图（落 `pending` 初态）。
+    ///
+    /// # Errors
+    /// 同 [`RoadmapService::create_roadmap`]。
+    pub fn create_roadmap(
+        &self,
+        input: &CreateRoadmapInput,
+        now: DateTime<Utc>,
+    ) -> Result<RoadmapRow, SpecError> {
+        RoadmapService::new(&self.conn).create_roadmap(input, now)
+    }
+
+    /// 更新路线图标题、简报与 AC 全集。
+    ///
+    /// # Errors
+    /// 同 [`RoadmapService::update_roadmap`]。
+    pub fn update_roadmap(
+        &self,
+        input: &UpdateRoadmapInput,
+        now: DateTime<Utc>,
+    ) -> Result<RoadmapRow, SpecError> {
+        RoadmapService::new(&self.conn).update_roadmap(input, now)
+    }
+
+    /// 路线图状态流转（边表校验 + 两写同事务）。
+    ///
+    /// # Errors
+    /// 同 [`RoadmapService::transition_roadmap`]。
+    pub fn transition_roadmap(
+        &self,
+        input: &TransitionRoadmapInput,
+        now: DateTime<Utc>,
+    ) -> Result<RoadmapRow, SpecError> {
+        RoadmapService::new(&self.conn).transition_roadmap(input, now)
+    }
+
+    /// 按 slug 查路线图；缺席返回 `None`。
+    ///
+    /// # Errors
+    /// SQL 失败。
+    pub fn get_roadmap(
+        &self,
+        project_key: &str,
+        slug: &str,
+    ) -> Result<Option<RoadmapRow>, SpecError> {
+        RoadmapService::new(&self.conn).get_roadmap(project_key, slug)
+    }
+
+    /// 项目内列出路线图。
+    ///
+    /// # Errors
+    /// SQL 失败。
+    pub fn list_roadmaps(&self, project_key: &str) -> Result<Vec<RoadmapRow>, SpecError> {
+        RoadmapService::new(&self.conn).list_roadmaps(project_key)
+    }
+
+    /// 路线图达成派生读面。
+    ///
+    /// # Errors
+    /// 同 [`RoadmapService::query_roadmap_achievement`]。
+    pub fn query_roadmap_achievement(
+        &self,
+        project_key: &str,
+        slug: &str,
+    ) -> Result<RoadmapAchievement, SpecError> {
+        RoadmapService::new(&self.conn).query_roadmap_achievement(project_key, slug)
+    }
+
+    /// 创建里程碑（seq 服务端分配；首位创建即开工并带动路线图开工）。
+    ///
+    /// # Errors
+    /// 同 [`MilestoneService::create_milestone`]。
+    pub fn create_milestone(
+        &self,
+        input: &CreateMilestoneInput,
+        now: DateTime<Utc>,
+    ) -> Result<MilestoneRow, SpecError> {
+        MilestoneService::new(&self.conn).create_milestone(input, now)
+    }
+
+    /// 更新里程碑标题、简报与 AC 全集。
+    ///
+    /// # Errors
+    /// 同 [`MilestoneService::update_milestone`]。
+    pub fn update_milestone(
+        &self,
+        input: &UpdateMilestoneInput,
+        now: DateTime<Utc>,
+    ) -> Result<MilestoneRow, SpecError> {
+        MilestoneService::new(&self.conn).update_milestone(input, now)
+    }
+
+    /// 移动里程碑（锚点校验 + 全量重排 + 重排重判开工）。
+    ///
+    /// # Errors
+    /// 同 [`MilestoneService::move_milestone`]。
+    pub fn move_milestone(
+        &self,
+        input: &MoveMilestoneInput,
+        now: DateTime<Utc>,
+    ) -> Result<MoveResult, SpecError> {
+        MilestoneService::new(&self.conn).move_milestone(input, now)
+    }
+
+    /// 里程碑状态流转（边表校验 + 链式收口同事务）。
+    ///
+    /// # Errors
+    /// 同 [`MilestoneService::transition_milestone`]。
+    pub fn transition_milestone(
+        &self,
+        input: &TransitionMilestoneInput,
+        now: DateTime<Utc>,
+    ) -> Result<(MilestoneRow, Vec<ObjectiveWrite>), SpecError> {
+        MilestoneService::new(&self.conn).transition_milestone(input, now)
+    }
+
+    /// 按 roadmap 行 id 列里程碑（seq 序）。
+    ///
+    /// # Errors
+    /// SQL 失败。
+    pub fn list_milestones(&self, roadmap_id: &str) -> Result<Vec<MilestoneRow>, SpecError> {
+        MilestoneService::new(&self.conn).list_milestones(roadmap_id)
+    }
+
+    /// 按行 id 点查里程碑；缺席返回 `None`。
+    ///
+    /// # Errors
+    /// SQL 失败。
+    pub fn find_milestone(&self, milestone_id: &str) -> Result<Option<MilestoneRow>, SpecError> {
+        Repos::new(&self.conn)
+            .milestones
+            .find_by_id(milestone_id)
+            .map_err(|e| SpecError::new(SpecErrorCode::DbWrite, e.to_string()))
+    }
+
+    /// 列挂链里程碑的规格（创建时间序）。
+    ///
+    /// # Errors
+    /// SQL 失败。
+    pub fn list_milestone_specs(&self, milestone_id: &str) -> Result<Vec<SpecRow>, SpecError> {
+        Repos::new(&self.conn)
+            .specs
+            .list_by_milestone(milestone_id)
+            .map_err(|e| SpecError::new(SpecErrorCode::DbWrite, e.to_string()))
     }
 }

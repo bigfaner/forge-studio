@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "ac_json": {
+      "description": "产品级 AC 条目清单。",
+      "items": {
+        "description": "Optional product AC entries: [{criterion, id?}] (ids generated server-side when omitted).",
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "brief": {
+      "default": null,
+      "description": "Optional brief.",
+      "type": "string"
+    },
+    "project_path": {
+      "default": null,
+      "description": "Optional project root (absolute path). Defaults to the server process working directory.",
+      "type": "string"
+    },
+    "slug": {
+      "description": "Roadmap slug (unique per project).",
+      "type": "string"
+    },
+    "title": {
+      "description": "Roadmap title.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "slug",
+    "title"
+  ],
+  "type": "object"
+}
