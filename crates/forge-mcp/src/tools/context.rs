@@ -91,7 +91,11 @@ impl ProjectResolver {
     /// 本次调用视角的 forge 根：与开库装配同源的四级发现（探针注入，测试不触生产环境）。
     #[must_use]
     pub fn forge_home(&self) -> PathBuf {
-        forge_infra::forge_home::discover_forge_home(&ProbeRef(&self.probe)).root
+        match forge_infra::forge_home::discover_forge_home(&ProbeRef(&self.probe)) {
+            Ok(home) => home.root,
+            // 建目录失败时仍按兜底根寻径（与既有寻径行为一致），失败原因由开库路径显式上抛。
+            Err(_) => forge_infra::forge_home::user_default_root(&ProbeRef(&self.probe)),
+        }
     }
 }
 

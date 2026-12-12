@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use forge_infra::ports::{Canonicalize, CommandRunner, RunError, RunOutput};
 use forge_infra::project_key::{
     KeyError, ProjectKeyDeps, derive_dir_name, flatten_workspace_path, hash8_of_path,
-    is_in_worktree_marker, parse_worktree_porcelain, resolve_project_key,
+    is_in_worktree_marker, normalize_dir_spelling, parse_worktree_porcelain, resolve_project_key,
 };
 
 const FIXTURE_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixture/");
@@ -328,5 +328,18 @@ fn derivation_helpers_match_reference() {
         flatten_workspace_path(r"\\server\share\repo"),
         "--server-share-repo",
         "UNC 双前导收敛为前导 -"
+    );
+}
+
+#[test]
+fn posix_form_input_normalizes_slashes_cross_platform() {
+    assert_eq!(
+        normalize_dir_spelling("/home/user/demo"),
+        r"\home\user\demo",
+        "非 Windows 形态输入同样归一为反斜杠——键算法跨平台一致"
+    );
+    assert_eq!(
+        hash8_of_path("/home/user/demo"),
+        hash8_of_path(r"\home\user\demo")
     );
 }

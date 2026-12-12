@@ -75,7 +75,7 @@ fn forge_home_env_hit_takes_first_level() -> Result<(), Box<dyn Error>> {
     let mut probe = FakeProbe::with_home(tmp.path());
     let root = build_level1(&mut probe, tmp.path());
     probe.mark_db(&root);
-    let result = discover_forge_home(&probe);
+    let result = discover_forge_home(&probe).expect("forge 根发现应成功");
     assert_eq!(result.root, root);
     assert_eq!(result.level, FoundLevel::EnvForgeHome);
     assert!(!result.created);
@@ -89,7 +89,7 @@ fn level1_without_db_falls_to_level2() -> Result<(), Box<dyn Error>> {
     let level1 = build_level1(&mut probe, tmp.path());
     let level2 = build_level2(&mut probe, tmp.path());
     probe.mark_db(&level2);
-    let result = discover_forge_home(&probe);
+    let result = discover_forge_home(&probe).expect("forge 根发现应成功");
     assert_ne!(result.root, level1, "库文件不在的前一级不得命中");
     assert_eq!(result.root, level2);
     assert_eq!(result.level, FoundLevel::EnvDshHome);
@@ -105,7 +105,7 @@ fn level2_without_db_falls_to_appdata_level() -> Result<(), Box<dyn Error>> {
     let _level2 = build_level2(&mut probe, tmp.path());
     let level3 = build_level3(&mut probe, tmp.path());
     probe.mark_db(&level3);
-    let result = discover_forge_home(&probe);
+    let result = discover_forge_home(&probe).expect("forge 根发现应成功");
     assert_eq!(result.root, level3);
     assert_eq!(result.level, FoundLevel::AppData);
     assert!(!result.created);
@@ -120,7 +120,7 @@ fn no_level_hits_falls_to_user_default_and_creates() -> Result<(), Box<dyn Error
     let _level2 = build_level2(&mut probe, tmp.path());
     let _level3 = build_level3(&mut probe, tmp.path());
     let expected = tmp.path().join(".dsh").join("forge");
-    let result = discover_forge_home(&probe);
+    let result = discover_forge_home(&probe).expect("forge 根发现应成功");
     assert_eq!(result.root, expected);
     assert_eq!(result.level, FoundLevel::UserDefault);
     assert!(result.created, "兜底级应新建目录树");
@@ -135,7 +135,7 @@ fn missing_env_vars_are_skipped() -> Result<(), Box<dyn Error>> {
     let mut probe = FakeProbe::with_home(tmp.path());
     let level3 = build_level3(&mut probe, tmp.path());
     probe.mark_db(&level3);
-    let result = discover_forge_home(&probe);
+    let result = discover_forge_home(&probe).expect("forge 根发现应成功");
     assert_eq!(result.root, level3);
     assert_eq!(result.level, FoundLevel::AppData);
     Ok(())
@@ -148,8 +148,33 @@ fn empty_env_var_is_treated_as_missing() -> Result<(), Box<dyn Error>> {
     let level2 = build_level2(&mut probe, tmp.path());
     probe.set_var("FORGE_HOME", "   ");
     probe.mark_db(&level2);
-    let result = discover_forge_home(&probe);
+    let result = discover_forge_home(&probe).expect("forge 根发现应成功");
     assert_eq!(result.root, level2);
     assert_eq!(result.level, FoundLevel::EnvDshHome);
+    Ok(())
+}
+
+#[test]
+fn create_dir_failure_returns_error_with_reason() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let mut probe = FakeProbe::with_home(tmp.path());
+    let _level1 = build_level1(&mut probe, tmp.path());
+    let _level2 = build_level2(&mut probe, tmp.path());
+    let _level3 = build_level3(&mut probe, tmp.path());
+    fs::create_dir_all(tmp.path().join(".dsh").join("forge").join("db"))?;
+    fs::write(
+        tmp.path()
+            .join(".dsh")
+            .join("forge")
+            .join("db")
+            .join("forge"),
+        "占用文件",
+    )?;
+    let error = discover_forge_home(&probe).expect_err("库目录建不出应带原因报错");
+    assert_eq!(
+        error.kind(),
+        std::io::ErrorKind::AlreadyExists,
+        "失败原因应为建目录撞上占位文件，而非折叠成布尔：{error}"
+    );
     Ok(())
 }

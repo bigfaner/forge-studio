@@ -10,6 +10,9 @@ use std::process::Command;
 use chrono::{DateTime, Utc};
 use thiserror::Error;
 
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
 /// 命令执行结果。
 #[derive(Debug, Clone)]
 pub struct RunOutput {
@@ -88,6 +91,9 @@ impl EnvProbe for SystemProbe {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemRunner;
 
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 impl CommandRunner for SystemRunner {
     fn run(&self, program: &str, args: &[&str], cwd: Option<&Path>) -> Result<RunOutput, RunError> {
         let mut command = Command::new(program);
@@ -95,6 +101,8 @@ impl CommandRunner for SystemRunner {
         if let Some(dir) = cwd {
             command.current_dir(dir);
         }
+        #[cfg(windows)]
+        command.creation_flags(CREATE_NO_WINDOW);
         let output = command.output().map_err(|e| RunError {
             message: e.to_string(),
         })?;

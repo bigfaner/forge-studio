@@ -39,6 +39,10 @@ impl KeyError {
 
 /// 归一拼写：分隔符统一为 `\`，去尾部分隔符。派生输入大小写敏感——
 /// 大小写一致性来自规范化后的真实路径，不在派生处折叠。
+///
+/// 为什么全平台把 `/` 归一为 `\`：dsh-forge@91a4736d 的参照实现
+/// `lib/path/src/path-key.ts` 的 `normalizeDirSpelling` 不分平台无条件归一，
+/// 键算法是跨语言共享的身份约定，单边改会导致同一工作区在两侧派生出不同键。
 #[must_use]
 pub fn normalize_dir_spelling(path: &str) -> String {
     let normalized = path.replace('/', "\\");

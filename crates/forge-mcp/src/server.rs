@@ -110,7 +110,8 @@ impl ServerHandler for ForgeServer {}
 /// # Errors
 /// 开库失败（版本差、版本超前、备份失败、库文件 IO）映射为开库错误码。
 pub fn open_service(deps: &ServerDeps) -> Result<SpecService, ForgeMcpError> {
-    let home = forge_infra::forge_home::discover_forge_home(&ProbeRef(&deps.probe));
+    let home = forge_infra::forge_home::discover_forge_home(&ProbeRef(&deps.probe))
+        .map_err(|e| ForgeMcpError::serve(format!("forge 根兜底目录创建失败：{e}")))?;
     SpecService::open(&home.root, deps.clock.as_ref()).map_err(|e| ForgeMcpError::from_open(&e))
 }
 

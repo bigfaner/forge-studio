@@ -1,7 +1,7 @@
 //! forge 根四级发现。
 //!
 //! 按序探测，前三级以库文件 `{候选}/db/forge/forge.db` 已存在为命中条件，
-//! 都不命中落到第四级并新建：
+//! 都不命中落到第四级并新建；第四级建目录失败带原因上抛，不折叠为未创建：
 //!
 //! 1. 环境变量 `FORGE_HOME`
 //! 2. 环境变量 `DSH_HOME` 下的 `forge`
@@ -9,6 +9,7 @@
 //! 4. `~/.dsh/forge`
 
 use std::fs;
+use std::io;
 use std::path::PathBuf;
 
 use crate::ports::EnvProbe;
@@ -40,9 +41,23 @@ pub struct ForgeHome {
 const DB_SUBDIR: [&str; 2] = ["db", "forge"];
 const DB_FILE: &str = "forge.db";
 
-/// forge 根四级发现。探测顺序与命中条件经 `EnvProbe` 注入。
+/// 兜底根：主目录下的 `~/.dsh/forge`，无主目录时退进程工作目录。
 #[must_use]
-pub fn discover_forge_home(probe: &impl EnvProbe) -> ForgeHome {
+pub fn user_default_root(probe: &impl EnvProbe) -> PathBuf {
+    probe
+        .env_var("USERPROFILE")
+        .or_else(|| probe.env_var("HOME"))
+        .map_or_else(|| probe.cwd(), PathBuf::from)
+        .join(".dsh")
+        .join("forge")
+}
+
+/// forge 根四级发现。探测顺序与命中条件经 `EnvProbe` 注入。
+///
+/// # Errors
+///
+/// 前三级都不命中、落到第四级新建时，`create_dir_all` 失败原样上抛。
+pub fn discover_forge_home(probe: &impl EnvProbe) -> Result<ForgeHome, io::Error> {
     let db_path = |root: &PathBuf| {
         let mut p = root.clone();
         for part in DB_SUBDIR {
@@ -77,27 +92,23 @@ pub fn discover_forge_home(probe: &impl EnvProbe) -> ForgeHome {
         if let Some(root) = root
             && probe.path_exists(&db_path(&root))
         {
-            return ForgeHome {
+            return Ok(ForgeHome {
                 root,
                 level,
                 created: false,
-            };
+            });
         }
     }
 
-    let home = probe
-        .env_var("USERPROFILE")
-        .or_else(|| probe.env_var("HOME"))
-        .map_or_else(|| probe.cwd(), PathBuf::from);
-    let root = home.join(".dsh").join("forge");
+    let root = user_default_root(probe);
     let mut db_dir = root.clone();
     for part in DB_SUBDIR {
         db_dir.push(part);
     }
-    let created = fs::create_dir_all(&db_dir).is_ok();
-    ForgeHome {
+    fs::create_dir_all(&db_dir)?;
+    Ok(ForgeHome {
         root,
         level: FoundLevel::UserDefault,
-        created,
-    }
+        created: true,
+    })
 }
