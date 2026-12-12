@@ -1,6 +1,7 @@
 //! 逐调用项目寻径：解析 `project_path` 为项目键与项目根，键按原始串缓存。
 
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -8,6 +9,12 @@ use forge_infra::ports::{Canonicalize, CommandRunner, EnvProbe};
 use forge_infra::project_key::{KeyError, ProjectKeyDeps, resolve_project_key};
 
 use crate::errors::ForgeMcpError;
+
+/// 缺省诊断缝：回退诊断写标准错误（标准输出只走协议帧；写失败不掩盖回退行为）。
+fn stderr_diag(line: &str) {
+    let mut stderr = std::io::stderr();
+    let _ = stderr.write_all(line.as_bytes());
+}
 
 /// 一次调用的项目上下文。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +34,7 @@ pub struct ProjectResolver {
     canonicalize: Arc<dyn Canonicalize>,
     runner: Arc<dyn CommandRunner>,
     cache: Arc<Mutex<HashMap<String, ProjectAddress>>>,
+    diag: Arc<dyn Fn(&str) + Send + Sync>,
 }
 
 impl std::fmt::Debug for ProjectResolver {
@@ -36,7 +44,7 @@ impl std::fmt::Debug for ProjectResolver {
 }
 
 impl ProjectResolver {
-    /// 组装寻径器。
+    /// 组装寻径器（诊断默认写标准错误——forge-mcp 的标准输出只能是协议帧）。
     #[must_use]
     pub fn new(
         probe: Arc<dyn EnvProbe>,
@@ -48,7 +56,15 @@ impl ProjectResolver {
             canonicalize,
             runner,
             cache: Arc::new(Mutex::new(HashMap::new())),
+            diag: Arc::new(stderr_diag),
         }
+    }
+
+    /// 换用注入的诊断写出缝（测试捕获标准错误用）。
+    #[must_use]
+    pub fn with_diag_sink(mut self, sink: Arc<dyn Fn(&str) + Send + Sync>) -> Self {
+        self.diag = sink;
+        self
     }
 
     /// 解析本次调用的项目上下文：`project_path` 缺省取进程工作目录。
@@ -93,8 +109,12 @@ impl ProjectResolver {
     pub fn forge_home(&self) -> PathBuf {
         match forge_infra::forge_home::discover_forge_home(&ProbeRef(&self.probe)) {
             Ok(home) => home.root,
-            // 建目录失败时仍按兜底根寻径（与既有寻径行为一致），失败原因由开库路径显式上抛。
-            Err(_) => forge_infra::forge_home::user_default_root(&ProbeRef(&self.probe)),
+            // 建目录失败仍按兜底根寻径（与既有寻径行为一致，失败原因由开库路径显式上抛），
+            // 但回退本身不得静默：带原因写一行诊断（经注入缝，标准输出只走协议帧）。
+            Err(e) => {
+                (self.diag)(&format!("forge 根兜底目录创建失败，回退用户缺省根：{e}"));
+                forge_infra::forge_home::user_default_root(&ProbeRef(&self.probe))
+            }
         }
     }
 }
@@ -113,5 +133,129 @@ impl EnvProbe for ProbeRef<'_> {
 
     fn cwd(&self) -> PathBuf {
         self.0.cwd()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::Path;
+
+    struct RejectingProbe {
+        forge_home: PathBuf,
+        cwd: PathBuf,
+    }
+
+    impl EnvProbe for RejectingProbe {
+        fn env_var(&self, name: &str) -> Option<String> {
+            (name == "FORGE_HOME").then(|| self.forge_home.to_string_lossy().into_owned())
+        }
+
+        fn path_exists(&self, path: &Path) -> bool {
+            path.exists()
+        }
+
+        fn cwd(&self) -> PathBuf {
+            self.cwd.clone()
+        }
+    }
+
+    struct NeverCanonicalize;
+
+    impl Canonicalize for NeverCanonicalize {
+        fn canonical(&self, _path: &Path) -> std::io::Result<PathBuf> {
+            Err(std::io::Error::other("not called"))
+        }
+    }
+
+    struct NeverRun;
+
+    impl CommandRunner for NeverRun {
+        fn run(
+            &self,
+            _program: &str,
+            _args: &[&str],
+            _cwd: Option<&Path>,
+        ) -> Result<forge_infra::ports::RunOutput, forge_infra::ports::RunError> {
+            Err(forge_infra::ports::RunError {
+                message: "not called".to_owned(),
+            })
+        }
+    }
+
+    #[test]
+    fn forge_home_fallback_writes_diagnostic_with_failure_reason() {
+        let guard = tempfile::tempdir().expect("临时目录创建失败");
+        // cwd 指向一个已存在的文件：user_default_root 落在文件之下，第四级建目录树必失败。
+        let blocker = guard.path().join("blocker");
+        fs::write(&blocker, b"").expect("占位文件创建失败");
+        let lines: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::new({
+            let lines = Arc::clone(&lines);
+            move |line: &str| {
+                if let Ok(mut buf) = lines.lock() {
+                    buf.push(line.to_owned());
+                }
+            }
+        });
+        let resolver = ProjectResolver::new(
+            Arc::new(RejectingProbe {
+                forge_home: blocker.clone(),
+                cwd: blocker.clone(),
+            }),
+            Arc::new(NeverCanonicalize),
+            Arc::new(NeverRun),
+        )
+        .with_diag_sink(sink);
+        let home = resolver.forge_home();
+        assert_eq!(
+            home,
+            blocker.join(".dsh").join("forge"),
+            "应回退用户缺省根（无 USERPROFILE/HOME 时取 cwd）"
+        );
+        let captured = lines.lock().expect("诊断缓冲").join("\n");
+        assert!(
+            captured.contains("forge 根兜底目录创建失败"),
+            "回退时标准错误应有诊断行：{captured}"
+        );
+        assert!(
+            captured.contains("创建失败") && captured.contains("os error"),
+            "诊断应带失败原因（OS 错误码）：{captured}"
+        );
+    }
+
+    #[test]
+    fn forge_home_hit_writes_no_diagnostic() {
+        let guard = tempfile::tempdir().expect("临时目录创建失败");
+        let home_root = guard.path().join("forge-home");
+        let cwd = guard.path().join("project");
+        fs::create_dir_all(home_root.join("db").join("forge")).expect("库目录创建失败");
+        fs::write(home_root.join("db").join("forge").join("forge.db"), b"")
+            .expect("库文件创建失败");
+        fs::create_dir_all(&cwd).expect("项目根创建失败");
+        let lines: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::new({
+            let lines = Arc::clone(&lines);
+            move |line: &str| {
+                if let Ok(mut buf) = lines.lock() {
+                    buf.push(line.to_owned());
+                }
+            }
+        });
+        let resolver = ProjectResolver::new(
+            Arc::new(RejectingProbe {
+                forge_home: home_root,
+                cwd,
+            }),
+            Arc::new(NeverCanonicalize),
+            Arc::new(NeverRun),
+        )
+        .with_diag_sink(sink);
+        let _ = resolver.forge_home();
+        assert!(
+            lines.lock().expect("诊断缓冲").is_empty(),
+            "命中既有根不得写诊断"
+        );
     }
 }
