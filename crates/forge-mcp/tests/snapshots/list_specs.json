@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "project_path": {
+      "default": null,
+      "description": "Optional project root (absolute path). Defaults to the server process working directory.",
+      "type": "string"
+    },
+    "status_filter": {
+      "description": "Optional status filter: draft | awaiting_approval | approved | in_progress | awaiting_acceptance | completed | discarded. Omit for all.",
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "note": {
+      "default": null,
+      "description": "Transition note; REQUIRED on return (awaiting_acceptance → in_progress) — missing note is rejected.",
+      "type": "string"
+    },
+    "project_path": {
+      "default": null,
+      "description": "Optional project root (absolute path). Defaults to the server process working directory.",
+      "type": "string"
+    },
+    "slug": {
+      "description": "Spec slug.",
+      "type": "string"
+    },
+    "to": {
+      "description": "Target status: draft | awaiting_approval | approved | in_progress | awaiting_acceptance | completed | discarded. Human-only edges (any →discarded, awaiting_acceptance→completed, discarded→draft restore) are rejected through the MCP tools.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "slug",
+    "to"
+  ],
+  "type": "object"
+}

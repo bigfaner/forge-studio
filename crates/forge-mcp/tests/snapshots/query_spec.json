@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "include": {
+      "description": "include 扩展。",
+      "items": {
+        "description": "Optional expansions, closed set: goals | acProjection | latestReviews | transitions. Unknown values are rejected. Default = spec snapshot + goal count; acProjection nests per-goal AC states; latestReviews nests per-goal latest review reports.",
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "project_path": {
+      "default": null,
+      "description": "Optional project root (absolute path). Defaults to the server process working directory.",
+      "type": "string"
+    },
+    "slug": {
+      "description": "Spec slug.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "slug"
+  ],
+  "type": "object"
+}

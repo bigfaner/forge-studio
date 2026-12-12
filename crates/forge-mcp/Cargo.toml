@@ -13,12 +13,30 @@ rmcp.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+schemars.workspace = true
 chrono.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-rmcp = { workspace = true, features = ["transport-child-process"] }
+rmcp = { workspace = true, features = ["client", "transport-child-process"] }
+forge-db.workspace = true
+forge-spec.workspace = true
+forge-infra.workspace = true
 tempfile.workspace = true
+
+[package.metadata.cargo-machete]
+ignored = [
+    "chrono",
+    "forge-db",
+    "forge-infra",
+    "forge-spec",
+    "rmcp",
+    "serde",
+    "serde_json",
+    "schemars",
+    "thiserror",
+    "tokio",
+]
 
 [lints]
 workspace = true

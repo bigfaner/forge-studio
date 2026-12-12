@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "doc_content": {
+      "default": null,
+      "description": "Optional full spec doc markdown; defaults to a rendered Goals/AC outline.",
+      "type": "string"
+    },
+    "doc_path": {
+      "default": null,
+      "description": "Explicit spec doc path (relative to project root). Defaults to the single-source derivation .forge/specs/{slug}/spec.md.",
+      "type": "string"
+    },
+    "goals": {
+      "description": "Goal 全集。",
+      "items": {
+        "description": "Full Goal set with ACs, passed in one call: [{title, brief?, acs: [criterion, ...]}]. Goals+ACs land atomically — no scattered follow-up calls.",
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "milestone_id": {
+      "default": null,
+      "description": "Optional milestone link (roadmaps proposal): the milestone must exist in this project; linkability is guarded by the service layer.",
+      "type": "string"
+    },
+    "project_path": {
+      "default": null,
+      "description": "Optional project root (absolute path). Defaults to the server process working directory.",
+      "type": "string"
+    },
+    "slug": {
+      "description": "Spec slug (unique per project).",
+      "type": "string"
+    },
+    "tiers": {
+      "default": null,
+      "description": "Delivery tiers, closed set (legacy four-tier values are accepted and converted on write): ui / public-api / internal-api / function / chore / docs.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "title": {
+      "description": "Spec title.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "slug",
+    "title",
+    "goals"
+  ],
+  "type": "object"
+}

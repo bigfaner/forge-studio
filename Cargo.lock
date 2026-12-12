@@ -351,6 +351,7 @@ dependencies = [
  "forge-infra",
  "forge-spec",
  "rmcp",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",
