@@ -146,7 +146,10 @@ fn edge<S>(to: S, meta: EdgeMeta) -> StateEdge<S> {
     StateEdge { to, meta }
 }
 
-#[allow(clippy::expect_used)]
+#[expect(
+    clippy::expect_used,
+    reason = "静态边表在契约测试中逐边比对过，构建期校验不会失败"
+)]
 fn machine<S: Copy + Eq + std::hash::Hash + std::fmt::Debug>(
     initial: S,
     states: impl IntoIterator<Item = (S, Vec<StateEdge<S>>)>,

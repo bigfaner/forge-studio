@@ -234,6 +234,7 @@ pub struct TransitionInsert<'a> {
 }
 
 /// 八张表仓储集合：全部借用同一连接，随连接生命周期。
+#[derive(Debug)]
 pub struct Repos<'a> {
     /// specs / goals / acs 三表。
     pub specs: SpecRepo<'a>,
@@ -262,6 +263,7 @@ impl<'a> Repos<'a> {
 }
 
 /// specs / goals / acs 三表 DAO 单源。
+#[derive(Debug)]
 pub struct SpecRepo<'a> {
     conn: &'a Connection,
 }
@@ -546,6 +548,7 @@ pub struct SpecPatch<'a> {
 }
 
 /// `spec_docs` 1:1 登记行 DAO。
+#[derive(Debug)]
 pub struct DocsRepo<'a> {
     conn: &'a Connection,
 }
@@ -623,6 +626,7 @@ impl DocsRepo<'_> {
 
 /// `spec_transitions` append-only 台账 DAO：唯一写径 append + 按 spec 读。
 /// UPDATE/DELETE 由双触发器 ABORT 兜底。
+#[derive(Debug)]
 pub struct TransitionsRepo<'a> {
     conn: &'a Connection,
 }
@@ -680,6 +684,7 @@ impl TransitionsRepo<'_> {
 }
 
 /// `spec_milestones` DAO（挂链守卫查询面、达成派生读面圈行与测试种子插入）。
+#[derive(Debug)]
 pub struct MilestoneRepo<'a> {
     conn: &'a Connection,
 }
@@ -849,6 +854,7 @@ impl MilestoneRepo<'_> {
 }
 
 /// `spec_roadmaps` DAO（路线图服务 CRUD 与流转现值写径）。
+#[derive(Debug)]
 pub struct RoadmapRepo<'a> {
     conn: &'a Connection,
 }

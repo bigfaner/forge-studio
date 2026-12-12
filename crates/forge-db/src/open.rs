@@ -200,7 +200,6 @@ fn backup_before_migrations(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::pedantic)]
 mod tests {
     use super::{BUSY_TIMEOUT_MS, open_database};
     use crate::migrations::Migration;

@@ -3,12 +3,12 @@
 use clap::{Parser, ValueEnum};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub enum Agent {
+pub(crate) enum Agent {
     Claude,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
-pub enum Scope {
+pub(crate) enum Scope {
     #[default]
     User,
     Project,
@@ -24,16 +24,16 @@ impl std::fmt::Display for Scope {
 }
 
 #[derive(Debug, Parser)]
-pub struct InstallArgs {
+pub(crate) struct InstallArgs {
     /// 目标 agent，只接受 claude，其余值报错退出码 2
     #[arg(long)]
-    pub agent: Agent,
+    pub(crate) agent: Agent,
 
     /// 安装范围：user 或 project，缺省 user
     #[arg(long, default_value_t = Scope::User)]
-    pub scope: Scope,
+    pub(crate) scope: Scope,
 
     /// 卸载而非安装
     #[arg(long)]
-    pub uninstall: bool,
+    pub(crate) uninstall: bool,
 }

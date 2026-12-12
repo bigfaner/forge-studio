@@ -1,5 +1,4 @@
 //! 二进制入口：`mcp` 与 `install` 两个子命令的装配。
-#![forbid(unsafe_code)]
 
 mod install;
 
@@ -46,7 +45,7 @@ fn user_home_root() -> Option<PathBuf> {
 }
 
 fn install_failed(message: &str) -> ExitCode {
-    #[allow(clippy::print_stderr)]
+    #[expect(clippy::print_stderr, reason = "CLI 安装失败需向标准错误输出原因")]
     {
         eprintln!("install failed: {message}");
     }

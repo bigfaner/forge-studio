@@ -106,6 +106,7 @@ pub struct RoadmapAchievement {
 }
 
 /// 路线图服务：持连接，不自开连接。
+#[derive(Debug)]
 pub struct RoadmapService<'a> {
     conn: &'a Connection,
 }

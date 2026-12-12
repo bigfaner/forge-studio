@@ -1,7 +1,5 @@
 //! 开库与迁移的集成测试：全部用真实 SQLite，临时文件库承载并发、备份与四类打开期判定。
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::pedantic)]
-
 use std::path::Path;
 use std::time::Duration;
 
@@ -48,10 +46,12 @@ fn temp_db(dir: &TempDir) -> std::path::PathBuf {
     dir.path().join("forge.db")
 }
 
+#[cfg(test)]
 fn scalar(conn: &Connection, sql: &str) -> i64 {
     conn.query_row(sql, [], |row| row.get(0)).unwrap()
 }
 
+#[cfg(test)]
 fn open_migrated(dir: &TempDir) -> Connection {
     open_database(&temp_db(dir), DOMAIN, &test_migrations(), DATE).unwrap()
 }
@@ -102,6 +102,7 @@ fn reopened_migrated_db_leaves_structure_snapshot_unchanged() {
     assert_eq!(before, after);
 }
 
+#[cfg(test)]
 fn structure_snapshot(path: &Path) -> Vec<(String, String)> {
     let conn = Connection::open(path).unwrap();
     let mut stmt = conn
@@ -304,8 +305,12 @@ fn existing_file_backed_up_before_pending_migration() {
     let leftovers: Vec<String> = std::fs::read_dir(dir.path())
         .unwrap()
         .flatten()
+        .filter(|e| {
+            e.path()
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp"))
+        })
         .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|n| n.ends_with(".tmp"))
         .collect();
     assert!(leftovers.is_empty(), "临时备份文件应被清理: {leftovers:?}");
 }

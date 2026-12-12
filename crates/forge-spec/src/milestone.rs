@@ -78,6 +78,7 @@ pub struct MoveMilestoneInput {
 }
 
 /// 里程碑服务：持连接，不自开连接。
+#[derive(Debug)]
 pub struct MilestoneService<'a> {
     conn: &'a Connection,
 }

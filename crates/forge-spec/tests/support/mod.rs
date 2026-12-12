@@ -1,12 +1,5 @@
 //! 集成测试共用助手：按 dsh 逐版迁移史在临时文件库制作共库样本。
 
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::pedantic
-)]
-
 use std::path::{Path, PathBuf};
 
 use forge_db::Migration;
@@ -14,12 +7,15 @@ use forge_db::digest_of;
 use forge_db::open_database;
 
 /// 本机真实共库读到的三个指纹（dsh 侧同算法契约期望值）。
-pub const DIGEST_V1: &str = "ef036e910dbb5c21a345aee7507a50efab7e2ebf64bf641c97b072a6415080bd";
-pub const DIGEST_V2: &str = "5eb65e675b0946aaad710fd2d8d03e2d37aa23e24085e4bbd2d3c61b2d056eae";
-pub const DIGEST_V3: &str = "a1726f335714525c691f4f2951e74c98d018db09623c35f4004471458dc7f272";
+pub(crate) const DIGEST_V1: &str =
+    "ef036e910dbb5c21a345aee7507a50efab7e2ebf64bf641c97b072a6415080bd";
+pub(crate) const DIGEST_V2: &str =
+    "5eb65e675b0946aaad710fd2d8d03e2d37aa23e24085e4bbd2d3c61b2d056eae";
+pub(crate) const DIGEST_V3: &str =
+    "a1726f335714525c691f4f2951e74c98d018db09623c35f4004471458dc7f272";
 
 /// spec 域八张业务表（schema_meta/migration_digests 两张机制表除外）。
-pub const SPEC_TABLES: [&str; 8] = [
+pub(crate) const SPEC_TABLES: [&str; 8] = [
     "spec_specs",
     "spec_goals",
     "spec_acs",
@@ -33,7 +29,8 @@ pub const SPEC_TABLES: [&str; 8] = [
 /// 按三版语句逐版建库：对 v1..=k 各以「只含前 k 版的迁移序列」开一次库，
 /// 版本行与指纹行随每次迁移落下——模拟 dsh 逐版升级的迁移史。
 /// 返回库文件路径与随任务目录清理的临时根。
-pub fn build_shared_db_sample() -> (tempfile::TempDir, PathBuf) {
+#[cfg(test)]
+pub(crate) fn build_shared_db_sample() -> (tempfile::TempDir, PathBuf) {
     let root = tempfile::tempdir().expect("tempdir");
     let file = root.path().join("shared.db");
     let migrations = forge_spec::migrations::spec_migrations();
@@ -51,7 +48,8 @@ pub fn build_shared_db_sample() -> (tempfile::TempDir, PathBuf) {
 }
 
 /// 当前语句集的三版指纹。
-pub fn statement_digests(migrations: &[Migration]) -> Vec<String> {
+#[cfg(test)]
+pub(crate) fn statement_digests(migrations: &[Migration]) -> Vec<String> {
     migrations
         .iter()
         .map(|m| digest_of(&m.statements))
@@ -59,7 +57,8 @@ pub fn statement_digests(migrations: &[Migration]) -> Vec<String> {
 }
 
 /// 断言库内 spec 域八张表齐全且可读。
-pub fn assert_spec_tables_readable(conn: &rusqlite::Connection) {
+#[cfg(test)]
+pub(crate) fn assert_spec_tables_readable(conn: &rusqlite::Connection) {
     for table in SPEC_TABLES {
         let count: i64 = conn
             .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
@@ -71,7 +70,8 @@ pub fn assert_spec_tables_readable(conn: &rusqlite::Connection) {
 }
 
 /// 清理逐版迁移在既有库上触发的自动备份文件（VACUUM INTO 快照）。
-pub fn remove_backup_files(file: &Path) {
+#[cfg(test)]
+pub(crate) fn remove_backup_files(file: &Path) {
     let stem = file.to_string_lossy().into_owned();
     for entry in std::fs::read_dir(file.parent().expect("parent")).expect("read_dir") {
         let path = entry.expect("entry").path();

@@ -6,7 +6,7 @@ use std::path::Path;
 
 const GRILLING: &str = include_str!("../../assets/grilling.md");
 
-pub fn install(root: &Path) -> io::Result<()> {
+pub(crate) fn install(root: &Path) -> io::Result<()> {
     let file = root
         .join(".claude")
         .join("skills")
@@ -15,7 +15,7 @@ pub fn install(root: &Path) -> io::Result<()> {
     super::write_atomic(&file, GRILLING)
 }
 
-pub fn uninstall(root: &Path) -> io::Result<()> {
+pub(crate) fn uninstall(root: &Path) -> io::Result<()> {
     let dir = root.join(".claude").join("skills").join("grilling");
     match fs::remove_dir_all(&dir) {
         Ok(()) => Ok(()),

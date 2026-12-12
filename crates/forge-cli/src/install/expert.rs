@@ -4,10 +4,10 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-pub const MARKER: &str = "<!-- forge-studio:expert -->";
+pub(crate) const MARKER: &str = "<!-- forge-studio:expert -->";
 
 /// (文件名, 正本)；正本经 `include_str!` 编译内嵌。
-pub const EXPERTS: &[(&str, &str)] = &[
+pub(crate) const EXPERTS: &[(&str, &str)] = &[
     (
         "architect",
         include_str!("../../assets/experts/architect.md"),
@@ -34,8 +34,11 @@ pub const EXPERTS: &[(&str, &str)] = &[
     ),
 ];
 
-#[allow(clippy::print_stderr)]
-pub fn install(root: &Path) -> io::Result<()> {
+#[expect(
+    clippy::print_stderr,
+    reason = "跳过已有非托管专家文件时需向标准错误提示用户"
+)]
+pub(crate) fn install(root: &Path) -> io::Result<()> {
     let agents = root.join(".claude").join("agents");
     for (name, content) in EXPERTS {
         let target = agents.join(format!("{name}.md"));
@@ -53,7 +56,7 @@ pub fn install(root: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub fn uninstall(root: &Path) -> io::Result<()> {
+pub(crate) fn uninstall(root: &Path) -> io::Result<()> {
     let agents = root.join(".claude").join("agents");
     for (name, _) in EXPERTS {
         let target = agents.join(format!("{name}.md"));

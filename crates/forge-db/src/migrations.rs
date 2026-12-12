@@ -153,12 +153,12 @@ fn warn_empty_domain_rows(conn: &Connection) -> Result<(), OpenError> {
     Ok(())
 }
 
-#[allow(clippy::print_stderr)] // 警告口径：标准错误每事件一行
+#[expect(clippy::print_stderr, reason = "警告口径：标准错误每事件一行")]
 fn warn_legacy_shape(table: &str) {
     eprintln!("[forge-db] {table} 缺 domain 列的旧形状表已改造为分域形状，存量行归入空域名");
 }
 
-#[allow(clippy::print_stderr)] // 警告口径：标准错误每事件一行
+#[expect(clippy::print_stderr, reason = "警告口径：标准错误每事件一行")]
 fn warn_legacy_rows(table: &str, count: i64) {
     eprintln!(
         "[forge-db] {table} 存在 {count} 行空域名的旧形状行，版本门与指纹校验不判读空域行，照常打开"
@@ -200,7 +200,6 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::pedantic)]
 mod tests {
     use rusqlite::Connection;
 
@@ -254,7 +253,7 @@ mod tests {
                 .map(|r| r.unwrap())
                 .collect()
         };
-        assert_eq!(rows, vec![("".to_owned(), 1), ("".to_owned(), 2)]);
+        assert_eq!(rows, vec![(String::new(), 1), (String::new(), 2)]);
         let digests: Vec<(String, i64)> = {
             let mut stmt = conn
                 .prepare("SELECT domain, version FROM migration_digests")
@@ -264,7 +263,7 @@ mod tests {
                 .map(|r| r.unwrap())
                 .collect()
         };
-        assert_eq!(digests, vec![("".to_owned(), 1)]);
+        assert_eq!(digests, vec![(String::new(), 1)]);
     }
 
     #[test]

@@ -148,6 +148,14 @@ pub struct SpecService<'a> {
     doc_writer: &'a dyn DocWriter,
 }
 
+impl std::fmt::Debug for SpecService<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SpecService")
+            .field("conn", &self.conn)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<'a> SpecService<'a> {
     /// 组装服务。
     #[must_use]

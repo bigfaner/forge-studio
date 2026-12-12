@@ -1,13 +1,6 @@
 //! 里程碑服务契约测试：真实临时库（v1→v3 全迁移），CRUD / 寻径 / 锚点移动 /
 //! 流转守卫逐项核。
 
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::pedantic
-)]
-
 use forge_db::open_database;
 use forge_spec::errors::SpecErrorCode;
 use forge_spec::machines::ObjectiveStatus;
@@ -21,6 +14,7 @@ use forge_spec::specs::TransitionActor;
 const KEY: &str = "Z-project-demo@deadbeef";
 
 /// 常数时间戳（每次调用 +N 秒区分台账行序）。
+#[cfg(test)]
 fn ts_at(seconds: i64) -> chrono::DateTime<chrono::Utc> {
     chrono::DateTime::from_timestamp(1_768_000_000 + seconds, 0).expect("常数时间戳构造失败")
 }
@@ -31,6 +25,7 @@ struct Harness {
     conn: rusqlite::Connection,
 }
 
+#[cfg(test)]
 impl Harness {
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("tempdir");

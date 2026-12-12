@@ -1,13 +1,6 @@
 //! 路线图服务契约测试：按参照 `plugins/spec/tests` 同径转写——真实临时库（v1→v3 全迁移），
 //! 达成派生读面与流转事务断言查表核。
 
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::pedantic
-)]
-
 use forge_db::open_database;
 use forge_spec::errors::SpecErrorCode;
 use forge_spec::machines::{ObjectiveStatus, SpecStatus};
@@ -40,6 +33,7 @@ struct Harness {
     conn: rusqlite::Connection,
 }
 
+#[cfg(test)]
 impl Harness {
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -102,6 +96,7 @@ fn create_input(slug: &str) -> CreateRoadmapInput {
 }
 
 /// 种子挂链 spec 行（直插仓储，规避规格服务径的文档写缝依赖）。
+#[cfg(test)]
 fn seed_spec(h: &Harness, id: &str, slug: &str, milestone_id: &str) {
     let row = SpecRow {
         id: id.to_owned(),
@@ -140,7 +135,7 @@ fn create_roadmap_writes_pending_row_with_normalized_ac() {
         .service()
         .create_roadmap(&input, NOW)
         .expect("create bare");
-    assert!(bare.ac_json.is_empty());
+    assert_eq!(bare.ac_json, Vec::new());
 }
 
 #[test]
@@ -206,7 +201,7 @@ fn create_roadmap_rejects_invalid_ac_entries() {
         input.ac_entries = Some(entries);
         let err = h.service().create_roadmap(&input, NOW).expect_err(why);
         assert_eq!(err.code, SpecErrorCode::AcInvalid, "case: {why}");
-        assert_eq!(h.count("SELECT COUNT(*) FROM spec_roadmaps"), 0, "{}", why);
+        assert_eq!(h.count("SELECT COUNT(*) FROM spec_roadmaps"), 0, "{why}");
     }
 }
 
@@ -289,7 +284,7 @@ fn update_roadmap_rejects_unknown_slug_and_bad_ac() {
                 brief: None,
                 ac_entries: Some(vec![AcEntryInput {
                     id: Some("ac-1".to_owned()),
-                    criterion: "".to_owned(),
+                    criterion: String::new(),
                     address: None,
                 }]),
             },
@@ -487,10 +482,14 @@ fn get_and_list_roadmaps() {
         .service()
         .list_roadmaps("Z-project-other@00000000")
         .expect("list");
-    assert!(other.is_empty());
+    assert_eq!(other, Vec::new());
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "单场景端到端覆盖多里程碑、多规格与零承载派生契约"
+)]
 fn query_roadmap_achievement_derives_per_milestone() {
     let h = Harness::new();
     let repos = h.repos();
@@ -600,7 +599,7 @@ fn query_roadmap_achievement_derives_per_milestone() {
         .query_roadmap_achievement(KEY, "empty")
         .expect("achievement");
     assert!(!dto.completed);
-    assert!(dto.per_milestone.is_empty());
+    assert_eq!(dto.per_milestone, Vec::new());
 
     // 未知 slug 拒。
     let err = h

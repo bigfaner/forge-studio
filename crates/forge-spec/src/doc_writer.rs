@@ -43,6 +43,7 @@ pub trait DocWriter {
 }
 
 /// 文档写缝真实现：相对路径锚定项目检出根，临时文件 + rename 原子写。
+#[derive(Debug)]
 pub struct FsDocWriter {
     /// 项目检出根锚。
     pub project_root: PathBuf,

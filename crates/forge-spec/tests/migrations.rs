@@ -1,7 +1,5 @@
 //! spec 域迁移契约测试：指纹核对、空库自迁移、共库样本开库读表。
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::pedantic)]
-
 mod support;
 
 use forge_db::digest_of;

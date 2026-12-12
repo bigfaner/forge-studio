@@ -1,13 +1,6 @@
 //! 规格服务契约测试：按参照 `plugins/spec/tests/domain-specs/*`（dsh-forge@91a4736d）
 //! 转写——真实临时库 + 文档写缝桩，零落库断言查表计数。
 
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::pedantic
-)]
-
 use std::cell::{Cell, RefCell};
 
 use forge_db::open_database;
@@ -90,6 +83,7 @@ struct Harness {
     stub: StubWriter,
 }
 
+#[cfg(test)]
 impl Harness {
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -293,7 +287,7 @@ fn create_doc_write_failure_rolls_back_zero_rows() {
         .expect_err("should fail");
     assert_eq!(code_of(&err), "ERR_SPEC_DOC_WRITE");
     assert_eq!(h.counts(), (0, 0, 0, 0));
-    assert!(h.stub.written().is_empty());
+    assert_eq!(h.stub.written(), Vec::new());
 }
 
 #[test]
@@ -373,7 +367,7 @@ fn create_rejects_invalid_tiers_and_normalizes_legacy_values() {
     input.slug = "no-tiers".to_owned();
     input.tiers = None;
     let row = h.service().create_spec(&input, NOW).expect("no tiers");
-    assert!(row.tiers.is_empty());
+    assert_eq!(row.tiers, Vec::<String>::new());
 }
 
 #[test]

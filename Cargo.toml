@@ -19,6 +19,7 @@ rmcp = { version = "3.13", features = ["transport-io"] }
 tokio = { version = "1.54", default-features = false, features = ["rt-multi-thread", "macros", "sync"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+schemars = "1"
 sha2 = "0.11"
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
@@ -29,14 +30,35 @@ tempfile = "3"
 [workspace.lints.rust]
 unsafe_code = "forbid"
 missing_docs = "warn"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+trivial_numeric_casts = "warn"
+unused_qualifications = "warn"
+unused_macro_rules = "warn"
+
+[workspace.lints.rustdoc]
+broken_intra_doc_links = "deny"
+private_intra_doc_links = "warn"
+bare_urls = "warn"
+missing_crate_level_docs = "warn"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
+doc_markdown = "allow"
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
 unwrap_used = "warn"
 expect_used = "warn"
 panic = "warn"
 todo = "warn"
+unimplemented = "warn"
+exit = "warn"
 dbg_macro = "warn"
 print_stdout = "warn"
 print_stderr = "warn"
+clone_on_ref_ptr = "warn"
+rest_pat_in_fully_bound_structs = "warn"
+mem_forget = "warn"
+rc_buffer = "warn"
+rc_mutex = "warn"

@@ -5,11 +5,11 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-pub const BEGIN: &str = "<!-- forge-studio:tenets v0 -->";
-pub const END: &str = "<!-- /forge-studio:tenets -->";
+pub(crate) const BEGIN: &str = "<!-- forge-studio:tenets v0 -->";
+pub(crate) const END: &str = "<!-- /forge-studio:tenets -->";
 
 #[derive(Debug)]
-pub enum BlockError {
+pub(crate) enum BlockError {
     Unpaired,
     Io(io::Error),
 }
@@ -24,12 +24,12 @@ impl fmt::Display for BlockError {
 }
 
 /// 把正文包进首尾标记；正文自身的行尾换行归一为一个。
-pub fn managed_block(content: &str) -> String {
+pub(crate) fn managed_block(content: &str) -> String {
     let body = content.trim_end_matches(['\n', '\r']);
     format!("{BEGIN}\n{body}\n{END}")
 }
 
-pub fn install(target: &Path, content: &str) -> Result<(), BlockError> {
+pub(crate) fn install(target: &Path, content: &str) -> Result<(), BlockError> {
     let existing = match fs::read_to_string(target) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
@@ -50,7 +50,7 @@ pub fn install(target: &Path, content: &str) -> Result<(), BlockError> {
     write_atomic(target, &updated).map_err(BlockError::Io)
 }
 
-pub fn uninstall(target: &Path) -> Result<(), BlockError> {
+pub(crate) fn uninstall(target: &Path) -> Result<(), BlockError> {
     let text = match fs::read_to_string(target) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),

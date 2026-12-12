@@ -22,7 +22,6 @@ pub fn digest_of(statements: &[String]) -> String {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::pedantic)]
 mod tests {
     use super::digest_of;
 

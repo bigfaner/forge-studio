@@ -1,13 +1,6 @@
 //! 隐含流转契约测试：链式开工联动逐场景——首个里程碑创建带动路线图开工、里程碑
 //! 完成后同事务让后继开工、全部完成时路线图转待验收。真实临时库，断言查表核。
 
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::pedantic
-)]
-
 use forge_db::open_database;
 use forge_spec::machines::ObjectiveStatus;
 use forge_spec::milestone::{CreateMilestoneInput, MilestoneService, TransitionMilestoneInput};
@@ -16,6 +9,7 @@ use forge_spec::specs::TransitionActor;
 
 const KEY: &str = "Z-project-demo@deadbeef";
 
+#[cfg(test)]
 fn ts_at(seconds: i64) -> chrono::DateTime<chrono::Utc> {
     chrono::DateTime::from_timestamp(1_768_000_000 + seconds, 0).expect("常数时间戳构造失败")
 }
@@ -26,6 +20,7 @@ struct Harness {
     conn: rusqlite::Connection,
 }
 
+#[cfg(test)]
 impl Harness {
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -153,7 +148,7 @@ fn first_milestone_starts_on_creation() {
     // 后续创建不触发开工：第二个里程碑保持 pending。
     let second = h.create_milestone(&roadmap.id, "里程碑二");
     assert_eq!(h.milestone_status(&second.id), "pending");
-    assert!(h.ledger("milestone", &second.id).is_empty());
+    assert_eq!(h.ledger("milestone", &second.id), Vec::new());
 }
 
 /// 场景二：首个里程碑创建时路线图转入进行中（pending → in_progress 两写）。
@@ -194,10 +189,10 @@ fn completing_milestone_starts_successor_in_same_transaction() {
         )]
     );
     // 中间态未全 completed 的 pending 不开工：新尾创建后，完成乙只让丙开工。
-    let _c = h.create_milestone(&roadmap.id, "丙");
-    assert_eq!(h.milestone_status(&_c.id), "pending");
+    let c = h.create_milestone(&roadmap.id, "丙");
+    assert_eq!(h.milestone_status(&c.id), "pending");
     h.complete(&b.id, 30);
-    assert_eq!(h.milestone_status(&_c.id), "in_progress");
+    assert_eq!(h.milestone_status(&c.id), "in_progress");
 }
 
 /// 场景四：全部里程碑完成时路线图转入待验收。
