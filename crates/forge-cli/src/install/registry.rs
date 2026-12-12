@@ -1,0 +1,84 @@
+//! 用户级 MCP 登记：经命令执行器缝调 `claude mcp add/remove`；
+//! claude 不在 PATH 上时不致命，给出可复制的完整手工命令。
+
+use std::fmt;
+use std::path::Path;
+
+use super::{CommandRunner, RunError};
+
+pub(crate) const SERVICE: &str = "forge";
+const MCP_ARG: &str = "mcp";
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    Registered,
+    Skipped {
+        reason: String,
+        manual_command: String,
+    },
+}
+
+#[derive(Debug)]
+pub(crate) enum RegistryError {
+    Failed(String),
+}
+
+impl fmt::Display for RegistryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RegistryError::Failed(message) => write!(f, "MCP 登记命令执行失败：{message}"),
+        }
+    }
+}
+
+/// 可复制的手工登记命令全文。
+pub(crate) fn add_command(exe: &Path) -> String {
+    format!(
+        "claude mcp add --scope user {SERVICE} -- {} {MCP_ARG}",
+        exe.display()
+    )
+}
+
+/// 可复制的手工移除命令全文。
+pub(crate) fn remove_command() -> String {
+    format!("claude mcp remove {SERVICE}")
+}
+
+pub(crate) fn install(runner: &dyn CommandRunner, exe: &Path) -> Result<Outcome, RegistryError> {
+    let exe_text = exe.to_string_lossy().into_owned();
+    let args = [
+        "mcp",
+        "add",
+        "--scope",
+        "user",
+        SERVICE,
+        "--",
+        exe_text.as_str(),
+        MCP_ARG,
+    ];
+    dispatch(runner, &args, &add_command(exe))
+}
+
+pub(crate) fn uninstall(runner: &dyn CommandRunner) -> Result<Outcome, RegistryError> {
+    let args = ["mcp", "remove", SERVICE];
+    dispatch(runner, &args, &remove_command())
+}
+
+fn dispatch(
+    runner: &dyn CommandRunner,
+    args: &[&str],
+    manual_command: &str,
+) -> Result<Outcome, RegistryError> {
+    match runner.run("claude", args, None) {
+        Ok(output) if output.code == 0 => Ok(Outcome::Registered),
+        Ok(output) => Ok(Outcome::Skipped {
+            reason: format!("claude mcp 退出码 {}", output.code),
+            manual_command: manual_command.to_owned(),
+        }),
+        Err(RunError::NotFound) => Ok(Outcome::Skipped {
+            reason: "claude 不在 PATH 上".to_owned(),
+            manual_command: manual_command.to_owned(),
+        }),
+        Err(RunError::Failed(message)) => Err(RegistryError::Failed(message)),
+    }
+}

@@ -307,8 +307,8 @@ dependencies = [
  "clap",
  "forge-db",
  "forge-infra",
- "forge-mcp",
  "forge-spec",
+ "serde_json",
  "tempfile",
 ]
 
@@ -327,12 +327,20 @@ dependencies = [
 name = "forge-infra"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "sha2",
+ "tempfile",
  "thiserror",
 ]
 
 [[package]]
 name = "forge-lints"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "forge-mcp"
