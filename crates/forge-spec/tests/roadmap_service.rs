@@ -10,6 +10,10 @@ use forge_spec::roadmap::{
 };
 use forge_spec::specs::TransitionActor;
 
+mod support;
+
+use support::seed_spec_status;
+
 const KEY: &str = "Z-project-demo@deadbeef";
 const TS: &str = "2026-11-18T00:00:00.000Z";
 const NOW: chrono::DateTime<chrono::Utc> = match chrono::DateTime::from_timestamp(1_768_000_000, 0)
@@ -486,10 +490,6 @@ fn get_and_list_roadmaps() {
 }
 
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "单场景端到端覆盖多里程碑、多规格与零承载派生契约"
-)]
 fn query_roadmap_achievement_derives_per_milestone() {
     let h = Harness::new();
     let repos = h.repos();
@@ -526,10 +526,7 @@ fn query_roadmap_achievement_derives_per_milestone() {
         ("sp-3", "spec-c", "ms-2", SpecStatus::InProgress),
     ] {
         seed_spec(&h, id, slug, ms);
-        repos
-            .specs
-            .seed_status(id, status, TS)
-            .expect("spec status");
+        seed_spec_status(&h.conn, id, status, TS).expect("spec status");
     }
     // roadmap 侧挂 AC（与种子 roadmap 行同步写 ac_json，含生成 id 与 ac-1）。
     h.conn
@@ -578,10 +575,7 @@ fn query_roadmap_achievement_derives_per_milestone() {
     assert_eq!(dto.warns[0].criterion, "零承载判据");
 
     // 全部达成 → completed = true。
-    repos
-        .specs
-        .seed_status("sp-3", SpecStatus::Completed, TS)
-        .expect("complete spec-c");
+    seed_spec_status(&h.conn, "sp-3", SpecStatus::Completed, TS).expect("complete spec-c");
     let dto = h
         .service()
         .query_roadmap_achievement(KEY, "demo")

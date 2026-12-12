@@ -1,10 +1,31 @@
 //! 集成测试共用助手：按 dsh 逐版迁移史在临时文件库制作共库样本。
+// 各测试目标按需取用，单目标编译下部分项未引用属预期。
+#![allow(dead_code, reason = "共用支撑模块，各测试目标按需取用")]
 
 use std::path::{Path, PathBuf};
 
 use forge_db::Migration;
 use forge_db::digest_of;
 use forge_db::open_database;
+use forge_spec::machines::SpecStatus;
+
+/// 无条件改写 `spec_status`（测试种子专用，不进正式公开接口——正式写径走流转事务闭包）。
+pub(crate) fn seed_spec_status(
+    conn: &rusqlite::Connection,
+    id: &str,
+    status: SpecStatus,
+    updated_at: &str,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE spec_specs SET spec_status = ?1, updated_at = ?2 WHERE id = ?3",
+        rusqlite::params![
+            forge_spec::repos::spec_status_to_str(status),
+            updated_at,
+            id
+        ],
+    )?;
+    Ok(())
+}
 
 /// 本机真实共库读到的三个指纹（dsh 侧同算法契约期望值）。
 pub(crate) const DIGEST_V1: &str =

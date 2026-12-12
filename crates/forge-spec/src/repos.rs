@@ -429,23 +429,6 @@ impl SpecRepo<'_> {
         Ok(n == 1)
     }
 
-    /// `spec_status` 无条件改写：仅测试种子使用，正式写径走 [`Self::update_status`]。
-    ///
-    /// # Errors
-    /// SQL 失败原样上抛。
-    pub fn seed_status(
-        &self,
-        id: &str,
-        status: SpecStatus,
-        updated_at: &str,
-    ) -> rusqlite::Result<()> {
-        self.conn.execute(
-            "UPDATE spec_specs SET spec_status = ?1, updated_at = ?2 WHERE id = ?3",
-            rusqlite::params![spec_status_to_str(status), updated_at, id],
-        )?;
-        Ok(())
-    }
-
     /// 插入 goal `行（goal_status` 落 DDL DEFAULT 'pending'——插入面零携带）。
     ///
     /// # Errors
