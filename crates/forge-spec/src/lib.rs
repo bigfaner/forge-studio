@@ -5,6 +5,7 @@ pub mod errors;
 pub mod machines;
 pub mod migrations;
 pub mod repos;
+pub mod roadmap;
 pub mod specs;
 
 /// 新行 id（UUID v4——写入点在服务层，业务唯一由各表业务键约束承担）。

@@ -25,6 +25,10 @@ pub enum SpecErrorCode {
     NotFound,
     /// 冻结态（completed / discarded）写面拒绝。
     ArchivedFrozen,
+    /// roadmap 缺席。
+    RoadmapUnknown,
+    /// AC 条目结构非法。
+    AcInvalid,
     /// 非法状态流转。
     IllegalTransition,
     /// 须理由边缺理由。
@@ -52,6 +56,8 @@ impl SpecErrorCode {
             Self::MilestoneProjectMismatch => "ERR_SPEC_MILESTONE_PROJECT_MISMATCH",
             Self::NotFound => "ERR_SPEC_NOT_FOUND",
             Self::ArchivedFrozen => "ERR_SPEC_ARCHIVED_FROZEN",
+            Self::RoadmapUnknown => "ERR_SPEC_ROADMAP_UNKNOWN",
+            Self::AcInvalid => "ERR_SPEC_AC_INVALID",
             Self::IllegalTransition => "ERR_SPEC_ILLEGAL_TRANSITION",
             Self::RejectNoteRequired => "ERR_SPEC_REJECT_NOTE_REQUIRED",
             Self::ActorInvalid => "ERR_SPEC_ACTOR_INVALID",

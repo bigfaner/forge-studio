@@ -5,8 +5,9 @@
 use std::fmt::Write as _;
 
 use rusqlite::{Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
 
-use crate::machines::SpecStatus;
+use crate::machines::{ObjectiveStatus, SpecStatus};
 
 /// Spec `状态机值域的库内拼写（snake_case，与` DDL CHECK 对读锁定）。
 #[must_use]
@@ -58,6 +59,29 @@ pub struct SpecRow {
     pub created_at: String,
     /// 最近更新时间。
     pub updated_at: String,
+}
+
+/// Objective（milestone 与 roadmap 共享）状态机值域的库内拼写（`snake_case`，与 DDL CHECK 对读锁定）。
+#[must_use]
+pub fn objective_status_to_str(status: ObjectiveStatus) -> &'static str {
+    match status {
+        ObjectiveStatus::Pending => "pending",
+        ObjectiveStatus::InProgress => "in_progress",
+        ObjectiveStatus::AwaitingAcceptance => "awaiting_acceptance",
+        ObjectiveStatus::Completed => "completed",
+    }
+}
+
+/// 库内拼写 → Objective 状态（DDL CHECK 之外出现的值返回 `None`）。
+#[must_use]
+pub fn objective_status_from_str(v: &str) -> Option<ObjectiveStatus> {
+    match v {
+        "pending" => Some(ObjectiveStatus::Pending),
+        "in_progress" => Some(ObjectiveStatus::InProgress),
+        "awaiting_acceptance" => Some(ObjectiveStatus::AwaitingAcceptance),
+        "completed" => Some(ObjectiveStatus::Completed),
+        _ => None,
+    }
 }
 
 /// `spec_goals` 行。
@@ -132,7 +156,7 @@ pub struct TransitionRow {
     pub created_at: String,
 }
 
-/// `spec_milestones` 行（本切片只消费点查字段）。
+/// `spec_milestones` 行。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MilestoneRow {
     /// 行 id（纯 UUID）。
@@ -143,9 +167,31 @@ pub struct MilestoneRow {
     pub seq: i64,
     /// 标题。
     pub title: String,
+    /// 目标简报（可空）。
+    pub brief: Option<String>,
+    /// AC 条目清单（milestone 侧条目可携 address 承载指向）。
+    pub ac_json: Vec<AcEntry>,
+    /// 状态现值。
+    pub status: ObjectiveStatus,
+    /// 创建时间。
+    pub created_at: String,
+    /// 最近更新时间。
+    pub updated_at: String,
 }
 
-/// `spec_roadmaps` 行（本切片只消费点查字段）。
+/// AC 条目（roadmap/milestone `ac_json` 行内值对象；address 为 milestone 侧承载指向）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcEntry {
+    /// 条目 id（roadmap 侧数组内唯一）。
+    pub id: String,
+    /// 判据原文（逐字精确）。
+    pub criterion: String,
+    /// 承载指向的 roadmap AC 条目 id（仅 milestone 侧；缺席 = 无指向）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+}
+
+/// `spec_roadmaps` 行。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoadmapRow {
     /// 行 id（纯 UUID）。
@@ -156,6 +202,16 @@ pub struct RoadmapRow {
     pub slug: String,
     /// 标题。
     pub title: String,
+    /// 目标简报（可空）。
+    pub brief: Option<String>,
+    /// AC 条目清单（roadmap 侧条目无 address）。
+    pub ac_json: Vec<AcEntry>,
+    /// 状态现值。
+    pub status: ObjectiveStatus,
+    /// 创建时间。
+    pub created_at: String,
+    /// 最近更新时间。
+    pub updated_at: String,
 }
 
 /// 台账追加入参（统一台账四级形态）。
@@ -295,6 +351,21 @@ impl SpecRepo<'_> {
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt
             .query_map(rusqlite::params_from_iter(params), map_spec_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// 按挂链 milestone 列 spec（`created_at` 序——达成派生读面的圈行口径）。
+    ///
+    /// # Errors
+    /// SQL 失败原样上抛。
+    pub fn list_by_milestone(&self, milestone_id: &str) -> rusqlite::Result<Vec<SpecRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, slug, title, spec_status, tiers_json, project_key, milestone_id, created_at, updated_at
+             FROM spec_specs WHERE milestone_id = ?1 ORDER BY created_at, id",
+        )?;
+        let rows = stmt
+            .query_map([milestone_id], map_spec_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
@@ -608,7 +679,7 @@ impl TransitionsRepo<'_> {
     }
 }
 
-/// `spec_milestones` DAO（本切片只暴露挂链守卫查询面与测试种子插入）。
+/// `spec_milestones` DAO（挂链守卫查询面、达成派生读面圈行与测试种子插入）。
 pub struct MilestoneRepo<'a> {
     conn: &'a Connection,
 }
@@ -621,18 +692,27 @@ impl MilestoneRepo<'_> {
     pub fn find_by_id(&self, id: &str) -> rusqlite::Result<Option<MilestoneRow>> {
         self.conn
             .query_row(
-                "SELECT id, roadmap_id, seq, title FROM spec_milestones WHERE id = ?1",
+                "SELECT id, roadmap_id, seq, title, brief, ac_json, milestone_status, created_at, updated_at
+                 FROM spec_milestones WHERE id = ?1",
                 [id],
-                |r| {
-                    Ok(MilestoneRow {
-                        id: r.get(0)?,
-                        roadmap_id: r.get(1)?,
-                        seq: r.get(2)?,
-                        title: r.get(3)?,
-                    })
-                },
+                map_milestone_row,
             )
             .optional()
+    }
+
+    /// 按 roadmap 列 milestone（seq 序——达成派生读面的圈行口径）。
+    ///
+    /// # Errors
+    /// SQL 失败原样上抛。
+    pub fn list_by_roadmap(&self, roadmap_id: &str) -> rusqlite::Result<Vec<MilestoneRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, roadmap_id, seq, title, brief, ac_json, milestone_status, created_at, updated_at
+             FROM spec_milestones WHERE roadmap_id = ?1 ORDER BY seq",
+        )?;
+        let rows = stmt
+            .query_map([roadmap_id], map_milestone_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
     }
 
     /// 测试种子插入（正式创建径属里程碑服务任务，另有终态守卫）。
@@ -656,7 +736,7 @@ impl MilestoneRepo<'_> {
     }
 }
 
-/// `spec_roadmaps` DAO（本切片只暴露挂链守卫查询面与测试种子插入）。
+/// `spec_roadmaps` DAO（路线图服务 CRUD 与流转现值写径）。
 pub struct RoadmapRepo<'a> {
     conn: &'a Connection,
 }
@@ -669,18 +749,119 @@ impl RoadmapRepo<'_> {
     pub fn find_by_id(&self, id: &str) -> rusqlite::Result<Option<RoadmapRow>> {
         self.conn
             .query_row(
-                "SELECT id, project_key, slug, title FROM spec_roadmaps WHERE id = ?1",
+                "SELECT id, project_key, slug, title, brief, ac_json, roadmap_status, created_at, updated_at
+                 FROM spec_roadmaps WHERE id = ?1",
                 [id],
-                |r| {
-                    Ok(RoadmapRow {
-                        id: r.get(0)?,
-                        project_key: r.get(1)?,
-                        slug: r.get(2)?,
-                        title: r.get(3)?,
-                    })
-                },
+                map_roadmap_row,
             )
             .optional()
+    }
+
+    /// `(project_key, slug)` 点查。
+    ///
+    /// # Errors
+    /// SQL 失败原样上抛。
+    pub fn get_by_slug(
+        &self,
+        project_key: &str,
+        slug: &str,
+    ) -> rusqlite::Result<Option<RoadmapRow>> {
+        self.conn
+            .query_row(
+                "SELECT id, project_key, slug, title, brief, ac_json, roadmap_status, created_at, updated_at
+                 FROM spec_roadmaps WHERE project_key = ?1 AND slug = ?2",
+                [project_key, slug],
+                map_roadmap_row,
+            )
+            .optional()
+    }
+
+    /// 项目内列出（`created_at` 索引序）。
+    ///
+    /// # Errors
+    /// SQL 失败原样上抛。
+    pub fn list_by_project(&self, project_key: &str) -> rusqlite::Result<Vec<RoadmapRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, project_key, slug, title, brief, ac_json, roadmap_status, created_at, updated_at
+             FROM spec_roadmaps WHERE project_key = ?1 ORDER BY created_at, id",
+        )?;
+        let rows = stmt
+            .query_map([project_key], map_roadmap_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// 插入 roadmap 行（`roadmap_status` 由调用方携带，创建径落 `pending`）。
+    ///
+    /// # Errors
+    /// SQL 失败原样上抛（含 `uq_spec_roadmaps_project_slug` 冲突）。
+    pub fn insert(&self, row: &RoadmapRow) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO spec_roadmaps
+             (id, project_key, slug, title, brief, ac_json, roadmap_status, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            rusqlite::params![
+                row.id,
+                row.project_key,
+                row.slug,
+                row.title,
+                row.brief,
+                ac_json_str(&row.ac_json),
+                objective_status_to_str(row.status),
+                row.created_at,
+                row.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// 字段级修订（title / brief / `ac_json`——`None` 成员不动）。
+    ///
+    /// # Errors
+    /// SQL 失败原样上抛。
+    pub fn update_fields(
+        &self,
+        id: &str,
+        patch: &RoadmapPatch<'_>,
+        updated_at: &str,
+    ) -> rusqlite::Result<()> {
+        let mut sets: Vec<&str> = vec!["updated_at = ?1"];
+        let mut args: Vec<rusqlite::types::Value> =
+            vec![rusqlite::types::Value::Text(updated_at.to_owned())];
+        if let Some(title) = patch.title {
+            sets.push("title = ?");
+            args.push(rusqlite::types::Value::Text((*title).to_owned()));
+        }
+        if let Some(brief) = patch.brief {
+            sets.push("brief = ?");
+            args.push(rusqlite::types::Value::Text(brief.to_owned()));
+        }
+        if let Some(ac_json) = patch.ac_json {
+            sets.push("ac_json = ?");
+            args.push(rusqlite::types::Value::Text(ac_json_str(ac_json)));
+        }
+        args.push(rusqlite::types::Value::Text(id.to_owned()));
+        let sql = format!("UPDATE spec_roadmaps SET {} WHERE id = ?", sets.join(", "));
+        self.conn
+            .execute(&sql, rusqlite::params_from_iter(args.iter()))?;
+        Ok(())
+    }
+
+    /// `roadmap_status` 现值改写——唯一合法写径 = 状态流转动词事务闭包内调用。
+    ///
+    /// # Errors
+    /// SQL 失败原样上抛。
+    pub fn update_status(
+        &self,
+        id: &str,
+        status: ObjectiveStatus,
+        updated_at: &str,
+    ) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE spec_roadmaps SET roadmap_status = ?1, updated_at = ?2 WHERE id = ?3",
+            rusqlite::params![objective_status_to_str(status), updated_at, id],
+        )?;
+        Ok(())
     }
 
     /// 测试种子插入（正式创建径属路线图服务任务）。
@@ -704,6 +885,17 @@ impl RoadmapRepo<'_> {
     }
 }
 
+/// roadmap 行字段级修订入参（`None` 成员不动）。
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RoadmapPatch<'a> {
+    /// 新标题（`None` 不动）。
+    pub title: Option<&'a str>,
+    /// 新简报（`None` 不动）。
+    pub brief: Option<&'a str>,
+    /// 新 AC 条目全集（全量替换；`None` 不动）。
+    pub ac_json: Option<&'a [AcEntry]>,
+}
+
 fn map_spec_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<SpecRow> {
     let status_str: String = r.get(3)?;
     let status = spec_status_from_str(&status_str).unwrap_or(SpecStatus::Draft);
@@ -719,4 +911,43 @@ fn map_spec_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<SpecRow> {
         created_at: r.get(7)?,
         updated_at: r.get(8)?,
     })
+}
+
+fn map_milestone_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MilestoneRow> {
+    let status_str: String = r.get(6)?;
+    let status = objective_status_from_str(&status_str).unwrap_or(ObjectiveStatus::Pending);
+    let ac_json: String = r.get(5)?;
+    Ok(MilestoneRow {
+        id: r.get(0)?,
+        roadmap_id: r.get(1)?,
+        seq: r.get(2)?,
+        title: r.get(3)?,
+        brief: r.get(4)?,
+        ac_json: serde_json::from_str(&ac_json).unwrap_or_default(),
+        status,
+        created_at: r.get(7)?,
+        updated_at: r.get(8)?,
+    })
+}
+
+fn map_roadmap_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RoadmapRow> {
+    let status_str: String = r.get(6)?;
+    let status = objective_status_from_str(&status_str).unwrap_or(ObjectiveStatus::Pending);
+    let ac_json: String = r.get(5)?;
+    Ok(RoadmapRow {
+        id: r.get(0)?,
+        project_key: r.get(1)?,
+        slug: r.get(2)?,
+        title: r.get(3)?,
+        brief: r.get(4)?,
+        ac_json: serde_json::from_str(&ac_json).unwrap_or_default(),
+        status,
+        created_at: r.get(7)?,
+        updated_at: r.get(8)?,
+    })
+}
+
+/// AC 条目清单 → `ac_json` 列串（`[]` 兜底，`json_valid` CHECK 保持良构）。
+fn ac_json_str(entries: &[AcEntry]) -> String {
+    serde_json::to_string(entries).unwrap_or_else(|_| "[]".to_owned())
 }
