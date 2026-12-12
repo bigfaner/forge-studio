@@ -1,0 +1,16 @@
+id: forge-db-only-database
+valid:
+  - |
+    // forge-db 不负责 forge_home 或 status_machine
+    pub fn open_database() {}
+  - |
+    pub const SCHEMA_META: &str = "schema_meta";
+invalid:
+  - |
+    pub const KEY: &str = "forge_home";
+  - |
+    pub fn bad() { let _ = status_machine::run(); }
+  - |
+    pub const TIERS: &str = "DELIVERY_TIERS";
+  - |
+    use rmcp::Server;

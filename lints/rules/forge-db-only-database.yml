@@ -1,0 +1,15 @@
+id: forge-db-only-database
+language: Rust
+severity: error
+files:
+  - "crates/forge-db/src/**/*.rs"
+message: "forge-db 只负责开库、迁移与指纹，禁止混入路径、状态机、档位或 MCP 符号"
+note: |
+  修复：将 forge_home / forge_dirs / project_key / status_machine / DELIVERY_TIERS 移回 crates/forge-infra，
+  将 rmcp 相关逻辑移回 crates/forge-mcp。
+rule:
+  any:
+    - kind: identifier
+    - kind: type_identifier
+    - kind: string_literal
+  regex: '\b(?:forge_home|forge_dirs|project_key|status_machine|DELIVERY_TIERS|rmcp)\b'

@@ -1,0 +1,14 @@
+id: forge-mcp-no-stdout-bypass
+language: Rust
+severity: error
+files:
+  - "crates/forge-mcp/src/**/*.rs"
+message: "forge-mcp 标准输出仅承载 MCP 协议帧，禁止豁免 stdout/dbg 相关 Clippy lint"
+note: |
+  修复：删除该 #[allow]/#[expect] 属性，不要向标准输出打印或写入非协议内容；
+  诊断日志请使用 eprintln! 或标准错误流。
+rule:
+  any:
+    - kind: attribute_item
+    - kind: inner_attribute_item
+  regex: '^\s*#!?\[\s*(?:allow|expect)\b[^\]]*\b(?:print_stdout|dbg_macro|disallowed_methods)\b'

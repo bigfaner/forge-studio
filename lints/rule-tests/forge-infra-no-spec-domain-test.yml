@@ -1,0 +1,23 @@
+id: forge-infra-no-spec-domain
+valid:
+  - |
+    pub const SPEC_DIR_KEY: &str = "spec.dir";
+  - |
+    pub const SPEC_DOSSIER_KEY: &str = "spec.dossier_dir";
+  - |
+    pub fn spec_dir() {}
+  - |
+    pub struct Special;
+    fn special() {}
+  - |
+    // 本模块不引用 SpecStatus 或 forge_spec
+    pub fn clean() {}
+invalid:
+  - |
+    pub use forge_spec::SpecRow;
+  - |
+    pub fn f(s: spec::Status) {}
+  - |
+    pub struct SpecMachine;
+  - |
+    pub struct Spec;

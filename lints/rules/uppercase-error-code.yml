@@ -1,0 +1,11 @@
+id: uppercase-error-code
+language: Rust
+severity: error
+files:
+  - "crates/**/*.rs"
+message: "错误码字面量必须全部大写（ERR_SCREAMING_SNAKE_CASE）"
+note: |
+  修复：将整个 ERR_* 错误码改为全大写下划线格式（例如把 `"ERR_Spec_NotFound"` 改为 `"ERR_SPEC_NOT_FOUND"`）。
+rule:
+  kind: string_literal
+  regex: '\b(?:[eE][rR][rR]_[A-Za-z0-9_]*[a-z][A-Za-z0-9_]*|(?:e[rR][rR]|[eE]r[rR]|[eE][rR]r)_[A-Za-z0-9_]+)\b'

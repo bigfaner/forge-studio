@@ -1,0 +1,38 @@
+id: no-comment-tracking-refs
+valid:
+  - |
+    // 说明设计原因，不带跟踪编号
+    fn ok() {}
+  - |
+    // debug 1 不应被误判为 bug 编号
+    fn ok_debug() {}
+  - |
+    const URL: &str = "https://example.com/bug 7/foo.rs:12";
+  - |
+    //! 参照 dsh-forge@91a4736d 的行为契约
+    fn ok_ref() {}
+invalid:
+  - |
+    // 任务 42 修过这里
+    fn a() {}
+  - |
+    // 修 bug #7
+    fn b() {}
+  - |
+    // Bug 12 已修复
+    fn c() {}
+  - |
+    /* BUG #99 历史兼容 */
+    fn d() {}
+  - |
+    // 见 service.rs:12
+    fn e() {}
+  - |
+    // 见 Cargo.toml:30
+    fn f() {}
+  - |
+    // fix-1 补丁
+    fn g() {}
+  - |
+    // disc-3 遗留
+    fn h() {}

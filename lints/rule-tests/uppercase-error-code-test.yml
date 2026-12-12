@@ -1,0 +1,22 @@
+id: uppercase-error-code
+valid:
+  - |
+    const GOOD: &str = "ERR_GOOD";
+  - |
+    const SPEC_ERR: &str = "ERR_SPEC_NOT_FOUND";
+  - |
+    const NOT_CODE: &str = "stderr_output";
+  - |
+    // 注释中的 err_code 不算错误码字面量
+    const OK: &str = "error_message";
+invalid:
+  - |
+    const BAD1: &str = "ERR_bad";
+  - |
+    const BAD2: &str = "ERR_Spec_NotFound";
+  - |
+    const BAD3: &str = "ERR_SPEC_not_found";
+  - |
+    const BAD4: &str = "err_spec_bad";
+  - |
+    const BAD5: &str = "Err_SPEC_BAD";

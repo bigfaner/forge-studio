@@ -1,27 +1,92 @@
-//! 架构与代码规范的机械检查。
+//! 架构边界机械检查。
 //!
-//! 两类规则：crate 依赖边界读各 crate 的 `Cargo.toml`；源码规则扫 `src/` 下的 Rust 文件。
-//! 只依赖标准库，规则表是本文件里的常量，改规则即改代码。
+//! 源码级规则已交由 `ast-grep`（`lints/rules/*.yml`），依赖合规与死依赖已交由
+//! `cargo-deny` 与 `cargo-machete`；本模块仅守住开源工具无法表达的 workspace 边界：
+//! 1. 内部 crate 依赖白名单（未登记 crate 一律拒收）；
+//! 2. 受控外部库按 crate 隔离（仅检查工作区 crate 直接依赖，不受传递依赖干扰）；
+//! 3. 正式依赖禁止启用测试缝 feature；
+//! 4. 所有工作区成员必须继承 `[lints] workspace = true`。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
-/// 规则名：crate 依赖边界。
+use serde::Deserialize;
+
+/// 规则 ID：内部 crate 依赖白名单与登记校验。
 pub const BOUNDARIES: &str = "crate-boundaries";
-/// 规则名：源码规则。
-pub const SOURCES: &str = "source-rules";
+/// 规则 ID：受控外部库按 crate 归属隔离。
+pub const EXTERNAL_BOUNDARIES: &str = "external-boundaries";
+/// 规则 ID：正式依赖禁用测试缝 feature。
+pub const NORMAL_FEATURES: &str = "forbidden-normal-features";
+/// 规则 ID：工作区 lint 继承校验。
+pub const WORKSPACE_LINTS: &str = "workspace-lints-inherit";
 
-/// 一处违规。
+/// 结构化诊断：与 `rustc`/`clippy` 输出同形，方便人与 agent 精准定位与修复。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Violation {
-    /// 规则名。
+pub struct Diagnostic {
+    /// 规则 ID。
     pub rule: &'static str,
-    /// 位置与说明，形如 `forge-db 依赖了 forge-infra` 或 `forge-mcp/src/lib.rs:3 往标准输出写了非协议内容`。
-    pub detail: String,
+    /// 相对仓库根的精确文件位置。
+    pub location: String,
+    /// 一句话说明违规原因。
+    pub message: String,
+    /// 补充上下文（如当前允许列表）。
+    pub note: Option<String>,
+    /// 可直接执行的修复指引。
+    pub help: String,
 }
 
-/// 每个 crate 允许依赖的内部 crate。没登记的 crate 一出现就判违规。
+impl fmt::Display for Diagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "error[{}]: {}", self.rule, self.message)?;
+        writeln!(f, "  --> {}", self.location)?;
+        if let Some(note) = &self.note {
+            writeln!(f, "   = note: {note}")?;
+        }
+        write!(f, "   = help: {}", self.help)
+    }
+}
+
+/// `cargo metadata --no-deps --format-version 1` 所需的最小子集。
+#[derive(Debug, Clone, Deserialize)]
+pub struct CargoMetadata {
+    /// 工作区根目录绝对路径。
+    pub workspace_root: PathBuf,
+    /// 工作区内包元数据。
+    pub packages: Vec<PackageMeta>,
+    /// 工作区成员 package id 列表。
+    pub workspace_members: Vec<String>,
+}
+
+/// 单个包的元数据。
+#[derive(Debug, Clone, Deserialize)]
+pub struct PackageMeta {
+    /// Cargo package id。
+    pub id: String,
+    /// 包名。
+    pub name: String,
+    /// 包清单绝对路径。
+    pub manifest_path: PathBuf,
+    /// 包声明的直接依赖（含 normal/dev/build 与平台条件依赖，且 `name` 为真实包名）。
+    pub dependencies: Vec<DepMeta>,
+}
+
+/// 单条依赖声明元数据。
+#[derive(Debug, Clone, Deserialize)]
+pub struct DepMeta {
+    /// 真实依赖包名（即使在 `Cargo.toml` 中重命名，Cargo 仍给出真实包名）。
+    pub name: String,
+    /// 依赖类型：`None` 为 `[dependencies]`，`"dev"` 为 `[dev-dependencies]`，`"build"` 为 `[build-dependencies]`。
+    pub kind: Option<String>,
+    /// 该依赖边显式开启的 feature 列表。
+    #[serde(default)]
+    pub features: Vec<String>,
+}
+
+/// 每个工作区 crate 允许直接依赖的内部 crate。未登记的 crate 一出现即判违规。
 #[must_use]
 pub fn internal_allowed() -> BTreeMap<&'static str, &'static [&'static str]> {
     [
@@ -33,334 +98,304 @@ pub fn internal_allowed() -> BTreeMap<&'static str, &'static [&'static str]> {
         ("forge-spec", &["forge-infra", "forge-db"][..]),
         ("forge-infra", &[][..]),
         ("forge-db", &[][..]),
+        ("forge-lints", &[][..]),
     ]
     .into()
 }
 
-/// 外部库按依赖名前缀匹配，值是禁止出现它的 crate。
+/// 受控外部库前缀白名单：键为依赖名前缀，值为唯一允许直接依赖它的工作区 crate 集合。
 #[must_use]
-pub fn external_forbidden() -> BTreeMap<&'static str, &'static [&'static str]> {
+pub fn external_exclusive() -> BTreeMap<&'static str, &'static [&'static str]> {
     [
-        (
-            "rmcp",
-            &["forge-db", "forge-infra", "forge-spec", "forge-cli"][..],
-        ),
-        ("rusqlite", &["forge-infra", "forge-mcp", "forge-cli"][..]),
-        (
-            "tokio",
-            &["forge-db", "forge-infra", "forge-spec", "forge-cli"][..],
-        ),
-        (
-            "clap",
-            &["forge-db", "forge-infra", "forge-spec", "forge-mcp"][..],
-        ),
+        ("rmcp", &["forge-mcp"][..]),
+        ("rusqlite", &["forge-db", "forge-spec"][..]),
+        ("tokio", &["forge-mcp"][..]),
+        ("clap", &["forge-cli"][..]),
     ]
     .into()
 }
 
-/// 检查 `crates/` 下每个 crate 的依赖边界与工作区 lint 继承。
+/// 正式依赖（`[dependencies]`）禁止开启的 feature 清单：`(workspace_crate, dep_name, banned_features)`。
 #[must_use]
-pub fn check_crate_boundaries(crates: &Path) -> Vec<Violation> {
+pub fn forbidden_normal_features()
+-> &'static [(&'static str, &'static str, &'static [&'static str])] {
+    &[("forge-mcp", "rmcp", &["transport-child-process"])]
+}
+
+/// 调用 `cargo metadata --no-deps --format-version 1` 加载工作区精确依赖图。
+///
+/// # Errors
+/// 当 `cargo metadata` 执行失败、退出码非零或输出无法解析为 JSON 时返回可读错误说明。
+pub fn load_metadata(workspace_root: &Path) -> Result<CargoMetadata, String> {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let output = Command::new(cargo)
+        .args(["metadata", "--no-deps", "--format-version", "1"])
+        .current_dir(workspace_root)
+        .output()
+        .map_err(|err| format!("无法执行 `cargo metadata`：{err}"))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "`cargo metadata --no-deps --format-version 1` 执行失败：\n{}",
+            stderr.trim()
+        ));
+    }
+
+    serde_json::from_slice(&output.stdout)
+        .map_err(|err| format!("解析 `cargo metadata` JSON 失败：{err}"))
+}
+
+/// 检查整个工作区的依赖边界、受控外部库隔离、正式依赖 feature 与工作区 lint 继承。
+#[must_use]
+pub fn check_workspace(metadata: &CargoMetadata) -> Vec<Diagnostic> {
     let allowed = internal_allowed();
+    let exclusive = external_exclusive();
+    let member_ids: BTreeSet<&str> = metadata
+        .workspace_members
+        .iter()
+        .map(String::as_str)
+        .collect();
+
+    let mut members: Vec<&PackageMeta> = metadata
+        .packages
+        .iter()
+        .filter(|pkg| member_ids.is_empty() || member_ids.contains(pkg.id.as_str()))
+        .collect();
+    members.sort_by(|a, b| a.name.cmp(&b.name));
+
     let mut out = Vec::new();
-    let mut seen: Vec<String> = Vec::new();
+    let mut seen = BTreeSet::new();
 
-    for dir in subdirectories(crates) {
-        let Some(name) = dir.file_name().and_then(|s| s.to_str()) else {
+    for pkg in members {
+        let location = relative(&metadata.workspace_root, &pkg.manifest_path);
+        seen.insert(pkg.name.as_str());
+
+        check_lints_inheritance(pkg, &location, &mut out);
+
+        let Some(&allowed_internal) = allowed.get(pkg.name.as_str()) else {
+            out.push(Diagnostic {
+                rule: BOUNDARIES,
+                location,
+                message: format!("工作区 crate `{}` 未在架构边界表登记", pkg.name),
+                note: Some(format!("当前已登记 crate：{}", join_keys(&allowed))),
+                help: format!(
+                    "在 lints/src/lib.rs 的 internal_allowed() 中为 `{}` 登记允许的内部依赖后复跑",
+                    pkg.name
+                ),
+            });
             continue;
         };
-        let manifest = read(&dir.join("Cargo.toml"));
-        let Some(text) = manifest else {
-            continue;
-        };
-        seen.push(name.to_owned());
-        let Some(allowed_deps) = allowed.get(name) else {
-            out.push(violation(
-                BOUNDARIES,
-                format!("{name}: 没在规则表里登记依赖边界"),
-            ));
-            continue;
-        };
-        let manifest = parse_manifest(&text);
-        if !manifest.inherits_workspace_lints {
-            out.push(violation(
-                BOUNDARIES,
-                format!("{name}: 没用 `[lints] workspace = true` 继承工作区 lint 配置"),
-            ));
-        }
-        for dep in &manifest.dependencies {
-            if allowed.contains_key(dep.as_str())
-                && dep != name
-                && !allowed_deps.contains(&dep.as_str())
-            {
-                out.push(violation(
-                    BOUNDARIES,
-                    format!("{name} 依赖了 {dep}，规则不允许"),
-                ));
-            }
-        }
-        for (lib, banned_in) in external_forbidden() {
-            if banned_in.contains(&name) && manifest.dependencies.iter().any(|d| d.starts_with(lib))
-            {
-                out.push(violation(
-                    BOUNDARIES,
-                    format!("{name} 依赖了 {lib}，规则不允许"),
-                ));
-            }
+
+        check_package_dependencies(
+            pkg,
+            &location,
+            &allowed,
+            allowed_internal,
+            &exclusive,
+            &mut out,
+        );
+    }
+
+    for &registered in allowed.keys() {
+        if !seen.contains(registered) {
+            out.push(Diagnostic {
+                rule: BOUNDARIES,
+                location: "Cargo.toml".to_owned(),
+                message: format!("架构边界表登记了 `{registered}`，但当前工作区成员中不存在"),
+                note: None,
+                help: format!(
+                    "若 `{registered}` 已移除或重命名，请同步清理 lints/src/lib.rs 中的 internal_allowed()"
+                ),
+            });
         }
     }
 
-    for name in allowed.keys() {
-        if !seen.iter().any(|s| s == name) {
-            out.push(violation(
-                BOUNDARIES,
-                format!("{name}: 规则表里登记了，但 crates/ 下没有它"),
-            ));
-        }
-    }
     out
 }
 
-/// 检查 `crates/` 下各 crate 的 `src/` 源码。
-#[must_use]
-pub fn check_sources(crates: &Path) -> Vec<Violation> {
-    let mut out = Vec::new();
-    for dir in subdirectories(crates) {
-        let Some(name) = dir.file_name().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        for file in rust_files(&dir.join("src")) {
-            let rel = relative(&dir, &file);
-            let Some(text) = read(&file) else {
-                continue;
-            };
-            for (idx, line) in text.lines().enumerate() {
-                for what in source_rule_hits(name, line) {
-                    out.push(violation(
-                        SOURCES,
-                        format!("{name}/{rel}:{} {what}", idx + 1),
-                    ));
+fn check_lints_inheritance(pkg: &PackageMeta, location: &str, out: &mut Vec<Diagnostic>) {
+    match fs::read_to_string(&pkg.manifest_path) {
+        Ok(text) => {
+            if !inherits_workspace_lints(&text) {
+                out.push(Diagnostic {
+                    rule: WORKSPACE_LINTS,
+                    location: location.to_owned(),
+                    message: format!("crate `{}` 未继承工作区 lint 配置", pkg.name),
+                    note: None,
+                    help: format!("在 {location} 末尾添加 `[lints]\\nworkspace = true`"),
+                });
+            }
+        }
+        Err(err) => {
+            out.push(Diagnostic {
+                rule: WORKSPACE_LINTS,
+                location: location.to_owned(),
+                message: format!(
+                    "无法读取 crate `{}` 清单以校验工作区 lint 继承：{err}",
+                    pkg.name
+                ),
+                note: None,
+                help: format!("确认 {location} 存在且为合法 UTF-8 文件"),
+            });
+        }
+    }
+}
+
+fn check_package_dependencies(
+    pkg: &PackageMeta,
+    location: &str,
+    allowed: &BTreeMap<&'static str, &'static [&'static str]>,
+    allowed_internal: &[&str],
+    exclusive: &BTreeMap<&'static str, &'static [&'static str]>,
+    out: &mut Vec<Diagnostic>,
+) {
+    for dep in &pkg.dependencies {
+        let dep_kind = dep_section_label(dep.kind.as_deref());
+
+        if allowed.contains_key(dep.name.as_str())
+            && dep.name != pkg.name
+            && !allowed_internal.contains(&dep.name.as_str())
+        {
+            out.push(Diagnostic {
+                rule: BOUNDARIES,
+                location: location.to_owned(),
+                message: format!(
+                    "`{}` 不允许依赖内部 crate `{}`（位于 [{dep_kind}]）",
+                    pkg.name, dep.name
+                ),
+                note: Some(format!(
+                    "`{}` 允许的内部依赖：{}",
+                    pkg.name,
+                    format_list(allowed_internal)
+                )),
+                help: format!(
+                    "从 {location} 的 [{dep_kind}] 移除 `{}`；若确属架构分层调整，请先更新 lints/src/lib.rs 的 internal_allowed()",
+                    dep.name
+                ),
+            });
+        }
+
+        for (&prefix, &owners) in exclusive {
+            if matches_crate_prefix(&dep.name, prefix) && !owners.contains(&pkg.name.as_str()) {
+                out.push(Diagnostic {
+                    rule: EXTERNAL_BOUNDARIES,
+                    location: location.to_owned(),
+                    message: format!(
+                        "`{}` 不允许直接依赖受控外部库 `{}`（位于 [{dep_kind}]）",
+                        pkg.name, dep.name
+                    ),
+                    note: Some(format!(
+                        "前缀 `{prefix}` 仅允许由 {} 直接依赖",
+                        format_list(owners)
+                    )),
+                    help: format!(
+                        "从 {location} 移除 `{}` 并改由归属层提供抽象接口；若确需变更归属，请先更新 lints/src/lib.rs 的 external_exclusive()",
+                        dep.name
+                    ),
+                });
+            }
+        }
+
+        if dep.kind.is_none() {
+            for &(target_crate, target_dep, banned_features) in forbidden_normal_features() {
+                if pkg.name == target_crate && dep.name == target_dep {
+                    for feat in &dep.features {
+                        if banned_features.contains(&feat.as_str()) {
+                            out.push(Diagnostic {
+                                rule: NORMAL_FEATURES,
+                                location: location.to_owned(),
+                                message: format!(
+                                    "`{}` 的正式依赖 `{}` 禁止开启测试缝 feature `{feat}`",
+                                    pkg.name, dep.name
+                                ),
+                                note: Some(
+                                    "测试专用 feature 只允许声明在 [dev-dependencies] 中".to_owned(),
+                                ),
+                                help: format!(
+                                    "将 `{feat}` 从 {location} 的 [dependencies] 移至 [dev-dependencies]"
+                                ),
+                            });
+                        }
+                    }
                 }
             }
         }
     }
-    out
 }
 
-/// 一行源码命中的源码规则。
-fn source_rule_hits(crate_name: &str, line: &str) -> Vec<&'static str> {
-    let mut hits = Vec::new();
-    if crate_name == "forge-infra" {
-        let stripped = strip_all(line, "spec.dir");
-        let stripped = strip_all(&stripped, "spec.dossier_dir");
-        if references_spec_domain(&stripped) {
-            hits.push("forge-infra 引用了规格域");
-        }
-    }
-    if crate_name == "forge-db"
-        && [
-            "forge_home",
-            "forge_dirs",
-            "project_key",
-            "status_machine",
-            "DELIVERY_TIERS",
-            "rmcp",
-        ]
-        .iter()
-        .any(|token| line.contains(token))
-    {
-        hits.push("forge-db 含非数据库内容");
-    }
-    if crate_name == "forge-mcp" && stdout_macro(line).is_some() {
-        hits.push("往标准输出写了非协议内容");
-    }
-    if has_lowercase_error_code(line) {
-        hits.push("错误码名不是全大写");
-    }
-    if line.contains("//")
-        && (followed_by_number(line, "任务", false)
-            || followed_by_number(line, "bug", true)
-            || has_file_line_reference(line))
-    {
-        hits.push("注释写了任务号、bug 编号或文件行号");
-    }
-    hits
-}
-
-struct Manifest {
-    dependencies: Vec<String>,
-    inherits_workspace_lints: bool,
-}
-
-/// 只认本仓库用到的写法：`[dependencies]`、`[dev-dependencies]`、`[dependencies.<名>]`、`[lints]`。
-fn parse_manifest(text: &str) -> Manifest {
-    let mut manifest = Manifest {
-        dependencies: Vec::new(),
-        inherits_workspace_lints: false,
-    };
+/// 判断清单文本是否显式声明了 `[lints] workspace = true`（支持行尾注释与单行点号写法）。
+#[must_use]
+pub fn inherits_workspace_lints(manifest_text: &str) -> bool {
     let mut section = String::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.starts_with('#') || line.is_empty() {
+    for raw_line in manifest_text.lines() {
+        let line = strip_toml_comment(raw_line).trim();
+        if line.is_empty() {
             continue;
         }
         if let Some(inner) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-            inner.clone_into(&mut section);
-            if let Some(dep) = inner.strip_prefix("dependencies.") {
-                manifest.dependencies.push(dep.to_owned());
-            }
+            inner.trim().clone_into(&mut section);
             continue;
         }
-        let dependency_section = section == "dependencies" || section == "dev-dependencies";
-        if dependency_section {
-            if let Some(name) = line.split(['=', '.']).next() {
-                let name = name.trim();
-                if is_identifier(name) {
-                    manifest.dependencies.push(name.to_owned());
-                }
-            }
-        } else if section == "lints" && line.replace(' ', "") == "workspace=true" {
-            manifest.inherits_workspace_lints = true;
+        let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+        if section == "lints" && compact == "workspace=true" {
+            return true;
+        }
+        if section.is_empty() && compact == "lints.workspace=true" {
+            return true;
         }
     }
-    manifest
+    false
 }
 
-fn violation(rule: &'static str, detail: String) -> Violation {
-    Violation { rule, detail }
-}
-
-fn is_identifier(s: &str) -> bool {
-    !s.is_empty()
-        && s.bytes()
-            .next()
-            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
-fn is_ident_char(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
-}
-
-/// 大小写不敏感地判断整词出现，词边界按标识符字符划分。
-fn contains_word_ci(hay: &str, word: &str) -> bool {
-    let (h, w) = (hay.as_bytes(), word.as_bytes());
-    if w.is_empty() || h.len() < w.len() {
-        return false;
-    }
-    (0..=h.len() - w.len()).any(|i| {
-        let before = i == 0 || !is_ident_char(h[i - 1]);
-        let end = i + w.len();
-        let after = end == h.len() || !is_ident_char(h[end]);
-        before && after && h[i..end].eq_ignore_ascii_case(w)
-    })
-}
-
-/// 是否引用了规格域。只认三种写法：规格域的 crate 或模块名 `forge_spec`、
-/// 模块路径 `spec::`、以 `Spec` 开头再接大写字母的类型名（如 `SpecStatus`）。
-/// 目录键名常量（如 `SPEC_DIR_KEY`）与普通标识符（如 `spec_dir`）不算。
-fn references_spec_domain(line: &str) -> bool {
-    let bytes = line.as_bytes();
-    if contains_word_ci(line, "forge_spec") {
-        return true;
-    }
-    line.match_indices("spec::")
-        .any(|(i, _)| i == 0 || !is_ident_char(bytes[i - 1]))
-        || line.match_indices("Spec").any(|(i, _)| {
-            (i == 0 || !is_ident_char(bytes[i - 1]))
-                && bytes.get(i + 4).is_some_and(u8::is_ascii_uppercase)
-        })
-}
-
-fn strip_all(hay: &str, needle: &str) -> String {
-    hay.replace(needle, "")
-}
-
-/// 返回本行写往标准输出的宏名。`eprintln!` 不算。
-fn stdout_macro(line: &str) -> Option<&'static str> {
-    let bytes = line.as_bytes();
-    ["println!", "print!", "dbg!"].into_iter().find(|mac| {
-        line.match_indices(mac).any(|(i, _)| {
-            let after = &bytes[i + mac.len()..];
-            let starts_call = after.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'(');
-            (i == 0 || !is_ident_char(bytes[i - 1])) && starts_call
-        })
-    })
-}
-
-/// 关键词后跟可选的井号与数字，如 `任务 42`、`bug #7`。
-fn followed_by_number(line: &str, keyword: &str, allow_hash: bool) -> bool {
-    let bytes = line.as_bytes();
-    line.match_indices(keyword).any(|(i, kw)| {
-        let mut rest = &bytes[i + kw.len()..];
-        while let Some(&(b' ' | b'\t')) = rest.first() {
-            rest = &rest[1..];
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
         }
-        if allow_hash && rest.first() == Some(&b'#') {
-            rest = &rest[1..];
-        }
-        while let Some(&(b' ' | b'\t')) = rest.first() {
-            rest = &rest[1..];
-        }
-        rest.first().is_some_and(u8::is_ascii_digit)
-    })
-}
-
-fn has_file_line_reference(line: &str) -> bool {
-    [".rs:", ".ts:", ".md:"].into_iter().any(|pat| {
-        line.match_indices(pat)
-            .any(|(i, _)| line[i + pat.len()..].starts_with(|c: char| c.is_ascii_digit()))
-    })
-}
-
-fn has_lowercase_error_code(line: &str) -> bool {
-    let bytes = line.as_bytes();
-    line.match_indices("ERR_").any(|(i, _)| {
-        let before = i == 0 || !is_ident_char(bytes[i - 1]);
-        let lower = bytes
-            .get(i + 4..)
-            .and_then(|r| r.first())
-            .is_some_and(u8::is_ascii_lowercase);
-        before && lower
-    })
-}
-
-fn subdirectories(dir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut dirs: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .collect();
-    dirs.sort();
-    dirs
-}
-
-fn rust_files(dir: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let Ok(entries) = fs::read_dir(dir) else {
-        return out;
-    };
-    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-    paths.sort();
-    for path in paths {
-        if path.is_dir() {
-            out.extend(rust_files(&path));
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push(path);
+        match ch {
+            '\\' if in_double => escaped = true,
+            '"' if !in_single => in_double = !in_double,
+            '\'' if !in_double => in_single = !in_single,
+            '#' if !in_double && !in_single => return &line[..idx],
+            _ => {}
         }
     }
-    out
+    line
 }
 
-fn read(path: &Path) -> Option<String> {
-    fs::read_to_string(path).ok()
+fn matches_crate_prefix(dep_name: &str, prefix: &str) -> bool {
+    dep_name == prefix
+        || dep_name
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with('-') || rest.starts_with('_'))
 }
 
-/// 以 crate 目录为基准的相对路径，统一用正斜杠。
+fn dep_section_label(kind: Option<&str>) -> &'static str {
+    match kind {
+        None => "dependencies",
+        Some("dev") => "dev-dependencies",
+        Some("build") => "build-dependencies",
+        Some(_) => "other-dependencies",
+    }
+}
+
+fn format_list(items: &[&str]) -> String {
+    if items.is_empty() {
+        "无".to_owned()
+    } else {
+        items.join(", ")
+    }
+}
+
+fn join_keys(map: &BTreeMap<&str, &[&str]>) -> String {
+    map.keys().copied().collect::<Vec<_>>().join(", ")
+}
+
 fn relative(base: &Path, path: &Path) -> String {
     path.strip_prefix(base)
         .unwrap_or(path)

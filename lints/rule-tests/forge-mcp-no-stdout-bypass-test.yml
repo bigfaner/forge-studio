@@ -1,0 +1,17 @@
+id: forge-mcp-no-stdout-bypass
+valid:
+  - |
+    #[expect(clippy::print_stderr, reason = "MCP 诊断日志允许写标准错误")]
+    fn log_warn() { eprintln!("warn"); }
+invalid:
+  - |
+    #[allow(clippy::print_stdout)]
+    fn bad1() {}
+  - |
+    #[expect(clippy::print_stdout, reason = "bypass")]
+    fn bad2() {}
+  - |
+    #![allow(clippy::dbg_macro)]
+  - |
+    #[allow(clippy::disallowed_methods)]
+    fn bad3() {}

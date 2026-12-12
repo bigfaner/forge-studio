@@ -1,0 +1,20 @@
+id: forge-infra-no-spec-domain
+language: Rust
+severity: error
+files:
+  - "crates/forge-infra/src/**/*.rs"
+message: "forge-infra 是跨域基础设施层，禁止引用规格域（forge_spec / spec::* / Spec*）"
+note: |
+  修复：将规格域专属类型、模块或引用移至 crates/forge-spec；
+  crates/forge-infra 只保留跨域通用抽象（路径、项目键、通用状态机引擎、交付档位词表）。
+rule:
+  any:
+    - kind: identifier
+      regex: '^(?i)forge_spec$'
+    - any:
+        - kind: scoped_identifier
+        - kind: scoped_type_identifier
+        - kind: scoped_use_list
+      regex: '(?:^|::)spec::'
+    - kind: type_identifier
+      regex: '^Spec(?:$|[A-Z])'
