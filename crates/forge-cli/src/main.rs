@@ -1,5 +1,7 @@
+mod claude;
 mod install;
 mod resolve;
+mod version;
 
 use std::env;
 use std::path::PathBuf;
@@ -18,6 +20,10 @@ enum Cli {
     Mcp,
     #[command(about = "安装或卸载方法文本与托管块")]
     Install(install::InstallArgs),
+    #[command(about = "打印 forge-cli 版本号")]
+    Version(version::VersionArgs),
+    #[command(about = "在指定目录启动 Claude Code 会话")]
+    Claude(claude::ClaudeArgs),
 }
 
 // 独立于 SystemRunner：Windows 下 `claude` 可能是 npm `.cmd` shim，须经 PATH/PATHEXT 解析再 spawn。
@@ -86,5 +92,7 @@ fn main() -> ExitCode {
             }
         }
         Cli::Install(args) => install_exit_code(&args),
+        Cli::Version(args) => version::run(&args),
+        Cli::Claude(args) => claude::run(&args),
     }
 }
