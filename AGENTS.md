@@ -55,3 +55,22 @@
 
 - 按逻辑单元分批提交，只 `add` 指名路径。
 - `.forge/spikes/`、`.forge/probes/`、`.forge/tmp/` 与 `target/` 不入 git。
+
+## 代码规范与 lint
+
+改代码前跑 `lints/check.ps1`，全绿再提交。规则分三层，能交给工具的不写文字，能机械判定的不靠评审：
+
+| 规则 | 由什么守 |
+|---|---|
+| crate 依赖方向、外部库归属 | `lints/crate-boundaries.psd1` 的规则表，脚本读各 crate 的 `Cargo.toml` 判 |
+| `forge-infra` 不含规格字样、`forge-db` 只有数据库、MCP 标准输出只有协议帧、错误码名全大写、注释不写任务号与文件行号、PowerShell 脚本带 BOM | `lints/source-rules.ps1` |
+| 编译警告、惯用写法、禁 `unwrap` 与 `panic` | 工作区 lint 配置，片段在 `lints/workspace-lints.md`，并入根 `Cargo.toml` 后由 clippy 判 |
+| 格式 | `cargo fmt --check` |
+
+新增 crate 时先在 `crate-boundaries.psd1` 登记它的依赖边界，没登记的 crate 会被判失败。
+
+以下几条无法机械判定，靠评审：
+
+- 错误按码判断，不按 message 文案判断。
+- 写事务要短，事务内不做慢操作。
+- 测试替身只经构造参数注入，正式路径不读任何测试配置。
