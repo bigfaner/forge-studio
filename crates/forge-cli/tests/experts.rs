@@ -1,0 +1,311 @@
+//! 专家分发的判据：文件名集合、工具字段映射、快照逐字节比对、归属标记四种处置。
+#[path = "../src/install/mod.rs"]
+mod install;
+
+use std::fs;
+use std::path::Path;
+use tempfile::tempdir;
+
+use install::{CommandRunner, InstallArgs, RunError, RunOutput, Scope, args::Agent, expert};
+
+/// dsh 工具名 → Claude Code 工具名；job_* 丢弃，title/provider/skills/model 不进产物。
+const TOOL_MAP: &[(&str, &str)] = &[
+    ("read", "Read"),
+    ("write", "Write"),
+    ("edit", "Edit"),
+    ("grep", "Grep"),
+    ("glob", "Glob"),
+    ("pwsh", "Bash"),
+    ("todo_write", "TodoWrite"),
+];
+
+const EXPERT_NAMES: &[&str] = &[
+    "architect",
+    "design-reviewer",
+    "formal-verifier",
+    "ui-designer",
+    "test-master",
+    "security-auditor",
+];
+
+struct NoopRunner;
+
+impl CommandRunner for NoopRunner {
+    fn run(&self, _: &str, _: &[&str], _: Option<&Path>) -> Result<RunOutput, RunError> {
+        Err(RunError::NotFound)
+    }
+}
+
+/// 测试里的确定性取值：失败即视为用例前置步骤被破坏。
+fn must<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
+    match result {
+        Ok(value) => value,
+        Err(e) => unreachable!("前置步骤失败：{e:?}"),
+    }
+}
+
+fn some<T>(value: Option<T>) -> T {
+    match value {
+        Some(v) => v,
+        None => unreachable!("前置步骤失败：缺值"),
+    }
+}
+
+fn install_args(scope: Scope) -> InstallArgs {
+    InstallArgs {
+        agent: Agent::Claude,
+        scope,
+        uninstall: false,
+    }
+}
+
+fn uninstall_args(scope: Scope) -> InstallArgs {
+    InstallArgs {
+        agent: Agent::Claude,
+        scope,
+        uninstall: true,
+    }
+}
+
+fn agents_dir(root: &Path) -> std::path::PathBuf {
+    root.join(".claude").join("agents")
+}
+
+fn installed_names(root: &Path) -> Vec<String> {
+    let mut names: Vec<String> = must(fs::read_dir(agents_dir(root)))
+        .filter_map(|entry| must(entry).file_name().into_string().ok())
+        .collect();
+    names.sort();
+    names
+}
+
+fn frontmatter(content: &str) -> (&str, &str) {
+    let close = some(content[4..].find("\n---\n")) + 4;
+    (&content[4..close], &content[close + 5..])
+}
+
+fn fm_field(fm: &str, key: &str) -> Option<String> {
+    fm.lines()
+        .find(|line| line.starts_with(&format!("{key}: ")))
+        .map(|line| line[key.len() + 2..].to_string())
+}
+
+/// dsh 档案快照 → 产出文本：剥来源头注释、行尾归一、按替换表重建 frontmatter、正文照搬、文件尾带归属标记。
+fn transformed_snapshot(fixture: &str) -> String {
+    let header_end = some(fixture.find("-->\n\n")) + 5;
+    let dsh = fixture[header_end..].replace("\r\n", "\n");
+
+    let (fm, body) = frontmatter(&dsh);
+    let name = some(fm_field(fm, "name"));
+    let description = some(fm_field(fm, "description"));
+
+    let mut out = format!("---\nname: {name}\ndescription: {description}\n");
+    if name != "test-master" {
+        let raw = some(fm_field(fm, "tools"));
+        let raw = raw.trim_start_matches('[').trim_end_matches(']');
+        let tools: Vec<&str> = raw
+            .split(", ")
+            .filter(|tool| !tool.starts_with("job_"))
+            .map(|tool| {
+                some(
+                    TOOL_MAP
+                        .iter()
+                        .find(|(from, _)| *from == tool.trim())
+                        .map(|(_, to)| *to),
+                )
+            })
+            .collect();
+        out.push_str("tools: ");
+        out.push_str(&tools.join(", "));
+        out.push('\n');
+    }
+    out.push_str("---\n");
+    let body = if body.ends_with('\n') {
+        body.to_string()
+    } else {
+        format!("{body}\n")
+    };
+    format!("{out}{body}{}\n", expert::MARKER)
+}
+
+#[test]
+fn file_set_user_and_project_match_expected() {
+    let mut expected: Vec<String> = EXPERT_NAMES.iter().map(|n| format!("{n}.md")).collect();
+    expected.sort();
+    for scope in [Scope::User, Scope::Project] {
+        let root = must(tempdir());
+        must(install::run(
+            &install_args(scope),
+            root.path(),
+            root.path(),
+            &NoopRunner,
+        ));
+        assert_eq!(installed_names(root.path()), expected, "{scope} 文件名集合");
+    }
+}
+
+#[test]
+fn tool_mapping_follows_replacement_table() {
+    for (name, content) in expert::EXPERTS {
+        let (fm, _) = frontmatter(content);
+        match *name {
+            "architect" | "formal-verifier" => {
+                assert_eq!(
+                    some(fm_field(fm, "tools")),
+                    "Read, Write, Edit, Grep, Glob, Bash, TodoWrite",
+                    "{name} 工具白名单"
+                );
+            }
+            "design-reviewer" | "ui-designer" => {
+                assert_eq!(
+                    some(fm_field(fm, "tools")),
+                    "Read, Grep, Glob, Write",
+                    "{name} 工具白名单"
+                );
+            }
+            "security-auditor" => {
+                assert_eq!(
+                    some(fm_field(fm, "tools")),
+                    "Read, Grep, Glob, Bash",
+                    "{name} 工具白名单"
+                );
+            }
+            "test-master" => {
+                assert!(fm_field(fm, "tools").is_none(), "test-master 不写工具字段");
+            }
+            other => unreachable!("未知专家：{other}"),
+        }
+    }
+}
+
+#[test]
+fn body_snapshot_byte_identical_after_transform() {
+    for (name, content) in expert::EXPERTS {
+        let path = format!(
+            "{}/tests/fixture/experts-dsh/{name}.md",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let snapshot = must(fs::read_to_string(path));
+        assert_eq!(
+            *content,
+            transformed_snapshot(&snapshot),
+            "{name} 与快照变换后逐字节相同"
+        );
+        let (fm, _) = frontmatter(content);
+        assert_eq!(some(fm_field(fm, "name")), *name, "{name} 与 dsh 档案一致");
+    }
+}
+
+#[test]
+fn install_skips_existing_file_without_marker() {
+    let root = must(tempdir());
+    must(fs::create_dir_all(agents_dir(root.path())));
+    let target = agents_dir(root.path()).join("architect.md");
+    must(fs::write(&target, "外来的同名文件\n"));
+    let before = must(fs::read_to_string(&target));
+
+    must(install::run(
+        &install_args(Scope::User),
+        root.path(),
+        root.path(),
+        &NoopRunner,
+    ));
+
+    assert_eq!(
+        must(fs::read_to_string(&target)),
+        before,
+        "无标记同名文件不覆盖"
+    );
+    assert_eq!(
+        installed_names(root.path()).len(),
+        EXPERT_NAMES.len(),
+        "其余专家照常写入"
+    );
+}
+
+#[test]
+fn repeated_install_overwrites_file_with_marker() {
+    let root = must(tempdir());
+    must(install::run(
+        &install_args(Scope::User),
+        root.path(),
+        root.path(),
+        &NoopRunner,
+    ));
+    let (_, content) = frontmatter(some(
+        expert::EXPERTS
+            .iter()
+            .find(|(name, _)| *name == "architect")
+            .map(|(_, c)| *c),
+    ));
+    let target = agents_dir(root.path()).join("architect.md");
+    must(fs::write(
+        &target,
+        format!(
+            "---\nname: architect\ndescription: 旧描述\n---\n{content}{}\n",
+            expert::MARKER
+        ),
+    ));
+
+    must(install::run(
+        &install_args(Scope::User),
+        root.path(),
+        root.path(),
+        &NoopRunner,
+    ));
+
+    let asset = some(
+        expert::EXPERTS
+            .iter()
+            .find(|(name, _)| *name == "architect")
+            .map(|(_, c)| *c),
+    );
+    assert_eq!(
+        must(fs::read_to_string(&target)),
+        asset,
+        "带标记同名文件被覆盖"
+    );
+}
+
+#[test]
+fn uninstall_removes_only_marked_files() {
+    let root = must(tempdir());
+    must(install::run(
+        &install_args(Scope::User),
+        root.path(),
+        root.path(),
+        &NoopRunner,
+    ));
+    let target = agents_dir(root.path()).join("architect.md");
+    must(fs::write(&target, "外来的同名文件\n"));
+
+    must(install::run(
+        &uninstall_args(Scope::User),
+        root.path(),
+        root.path(),
+        &NoopRunner,
+    ));
+
+    assert_eq!(
+        installed_names(root.path()),
+        vec!["architect.md".to_string()],
+        "只移除带标记的专家文件"
+    );
+    assert_eq!(
+        must(fs::read_to_string(&target)),
+        "外来的同名文件\n",
+        "不带标记的同名文件不动"
+    );
+}
+
+#[test]
+fn uninstall_without_install_is_noop() {
+    let root = must(tempdir());
+    must(install::run(
+        &uninstall_args(Scope::User),
+        root.path(),
+        root.path(),
+        &NoopRunner,
+    ));
+    assert!(!agents_dir(root.path()).exists(), "无安装时不建目录");
+}

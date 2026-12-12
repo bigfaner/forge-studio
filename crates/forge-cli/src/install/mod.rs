@@ -3,6 +3,7 @@
 
 pub mod args;
 pub mod block;
+pub mod expert;
 pub mod skill;
 
 use std::fmt;
@@ -77,11 +78,13 @@ pub fn run(
             block::uninstall(&home_root.join(".claude").join("CLAUDE.md"))?;
         }
         skill::uninstall(skill_root)?;
+        expert::uninstall(skill_root)?;
     } else {
         if args.scope == Scope::User {
             block::install(&home_root.join(".claude").join("CLAUDE.md"), TENETS)?;
         }
         skill::install(skill_root)?;
+        expert::install(skill_root)?;
     }
     Ok(())
 }
