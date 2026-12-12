@@ -106,14 +106,40 @@ impl CommandRunner for SystemRunner {
     }
 }
 
-/// 生产规范化：`std::fs::canonicalize`，不可达报错。
+/// 生产规范化：`std::fs::canonicalize`，不可达报错。Windows 下返回值剥掉
+/// verbatim 前缀，与 dsh（Node realpath）的普通路径口径一致。
 #[derive(Debug, Default, Clone, Copy)]
 pub struct FsCanonicalize;
 
 impl Canonicalize for FsCanonicalize {
     fn canonical(&self, path: &Path) -> io::Result<PathBuf> {
-        std::fs::canonicalize(path)
+        let canonical = std::fs::canonicalize(path)?;
+        Ok(strip_windows_verbatim(canonical))
     }
+}
+
+/// Windows `std::fs::canonicalize` 返回 `\\?\` verbatim 路径；派生项目键前
+/// 剥回普通拼写。普通盘符 `\\?\X:\...` → `X:\...`，UNC `\\?\UNC\server\share`
+/// → `\\server\share`；设备命名空间等其余 verbatim 形态不剥。非 Windows 恒等。
+#[cfg(windows)]
+fn strip_windows_verbatim(canonical: PathBuf) -> PathBuf {
+    let text = canonical.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        let drive_form = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+        if drive_form {
+            return PathBuf::from(rest.to_owned());
+        }
+    }
+    canonical
+}
+
+#[cfg(not(windows))]
+fn strip_windows_verbatim(canonical: PathBuf) -> PathBuf {
+    canonical
 }
 
 /// 生产时钟：系统 UTC 当前时间。
@@ -123,5 +149,40 @@ pub struct SystemClock;
 impl Clock for SystemClock {
     fn now(&self) -> DateTime<Utc> {
         Utc::now()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[cfg(windows)]
+    fn verbatim_drive_prefix_is_stripped() {
+        let stripped = strip_windows_verbatim(PathBuf::from(r"\\?\Z:\project\dsh\forge-studio"));
+        assert_eq!(stripped, PathBuf::from(r"Z:\project\dsh\forge-studio"));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn verbatim_unc_prefix_becomes_unc_spelling() {
+        let stripped = strip_windows_verbatim(PathBuf::from(r"\\?\UNC\server\share\repo"));
+        assert_eq!(stripped, PathBuf::from(r"\\server\share\repo"));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn device_namespace_verbatim_is_kept() {
+        let original = PathBuf::from(r"\\?\PhysicalDrive0");
+        assert_eq!(strip_windows_verbatim(original.clone()), original);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn plain_drive_and_unc_are_kept() {
+        let drive = PathBuf::from(r"Z:\project\dsh\forge-studio");
+        assert_eq!(strip_windows_verbatim(drive.clone()), drive);
+        let unc = PathBuf::from(r"\\server\share\repo");
+        assert_eq!(strip_windows_verbatim(unc.clone()), unc);
     }
 }
