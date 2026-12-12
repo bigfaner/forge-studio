@@ -50,4 +50,4 @@ cargo install --locked ast-grep cargo-deny cargo-machete cargo-hack
 
 ## 无法机械判定的评审重点
 
-无法由 `cargo gate` 机械判定的七类评审必查项统一维护在根 `AGENTS.md` 的「评审重点（无法机械检查的事项）」小节。
+无法由 `cargo gate` 机械判定的事后核验项统一维护在根 `AGENTS.md` 的「评审重点」小节。
