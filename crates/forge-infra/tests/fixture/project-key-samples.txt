@@ -1,0 +1,9 @@
+# 期望键生成：2026-12-12，参照 dsh-forge plugins worktree @ 91a4736d（lib/path/src/derive-dir.ts 同算法）。
+# 行格式：形态 | 样本路径 | 规范化真实路径（worktree 行 = 归拢后的主检出真实路径） | 期望键
+main | Z:\project\dsh\forge-studio | Z:\project\dsh\forge-studio | Z-project-dsh-forge-studio@02e715a6
+main | Z:/project/DSh/Forge-Studio/ | Z:\project\dsh\forge-studio | Z-project-dsh-forge-studio@02e715a6
+main | D:\work\demo-app | D:\work\demo-app | D-work-demo-app@5a536ddb
+main | /home/user/demo | /home/user/demo | -home-user-demo@483f2f12
+main | \\server\share\repo | \\server\share\repo | --server-share-repo@3bf6ff06
+worktree | Z:\project\dsh\forge-studio\.forge\worktrees\plugins | Z:\project\dsh\forge-studio | Z-project-dsh-forge-studio@02e715a6
+worktree | Z:\project\DSH\FORGE-STUDIO\.forge\worktrees\plugins | Z:\project\dsh\forge-studio | Z-project-dsh-forge-studio@02e715a6

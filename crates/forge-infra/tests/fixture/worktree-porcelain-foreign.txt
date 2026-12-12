@@ -1,0 +1,5 @@
+# 非本仓 porcelain 输出：清单不含样本路径（归拔回退 cwd 键）。
+worktree Z:/other/repo
+HEAD abc
+branch refs/heads/main
+

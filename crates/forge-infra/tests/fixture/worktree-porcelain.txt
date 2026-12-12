@@ -1,0 +1,9 @@
+# worktree 归拢测试的固定 porcelain 输出：主检出行恒首条目（正斜杠口径）。
+worktree Z:/project/dsh/forge-studio
+HEAD 91a4736d00000000000000000000000000000000
+branch refs/heads/main
+
+worktree Z:/project/dsh/forge-studio/.forge/worktrees/plugins
+HEAD 4c92ab0f6b3f331414fba26c3c1d6888493bfd3e
+branch refs/heads/plugins
+

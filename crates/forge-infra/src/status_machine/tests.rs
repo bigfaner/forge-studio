@@ -1,7 +1,5 @@
 //! 状态机引擎单元测试：构建期校验、查询面与断言面，期望值对照参照实现。
 
-#![allow(clippy::unwrap_used, clippy::expect_used)]
-
 use std::collections::HashMap;
 
 use super::{EdgeMeta, MachineConfig, MachineError, StateDef, StateEdge, StateMachine};

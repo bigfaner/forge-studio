@@ -1,7 +1,5 @@
 //! 档位词表单元测试：六值封闭集、含义文本快照、旧值换算与归一，期望值对照参照实现。
 
-#![allow(clippy::unwrap_used, clippy::expect_used)]
-
 use super::{
     DELIVERY_TIERS, TIER_MEANINGS, Tier, legacy_tier_to_tier, normalize_tiers, tier_meaning,
     tiers_description,
