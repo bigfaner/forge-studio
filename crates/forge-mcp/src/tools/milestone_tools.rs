@@ -22,15 +22,15 @@ use crate::tools::roadmap_tools::{AcEntryArg, ObjectiveTarget};
 use crate::tools::spec_tools::{ctx_route, dyn_tool_route, non_empty};
 use crate::tools::{gate_milestone_transition, unknown_roadmap};
 
-pub(crate) fn milestone_tool_routes() -> Vec<ToolRoute<ForgeServer>> {
-    vec![
-        route_create_milestone(),
-        route_update_milestone(),
-        route_move_milestone(),
-        route_transition_milestone(),
-        route_query_milestone(),
-        route_list_milestones(),
-    ]
+pub(crate) fn milestone_tool_routes() -> Result<Vec<ToolRoute<ForgeServer>>, ForgeMcpError> {
+    Ok(vec![
+        route_create_milestone()?,
+        route_update_milestone()?,
+        route_move_milestone()?,
+        route_transition_milestone()?,
+        route_query_milestone()?,
+        route_list_milestones()?,
+    ])
 }
 
 /// 里程碑六工具的注册名清单（顺序 = 注册序）。
@@ -43,7 +43,7 @@ pub const MILESTONE_TOOL_NAMES: [&str; 6] = [
     "list_milestones",
 ];
 
-fn route_create_milestone() -> ToolRoute<ForgeServer> {
+fn route_create_milestone() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<CreateMilestoneArgs>(
         "create_milestone",
         "Create a milestone under a roadmap: seq is assigned server-side (returned in the snapshot — address it by milestone_id afterwards). Module AC entries (ac_json) may point back to roadmap AC entry ids via address. The first milestone starts in_progress immediately.",
@@ -51,7 +51,7 @@ fn route_create_milestone() -> ToolRoute<ForgeServer> {
     )
 }
 
-fn route_update_milestone() -> ToolRoute<ForgeServer> {
+fn route_update_milestone() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<UpdateMilestoneArgs>(
         "update_milestone",
         "Update milestone fields (title / brief / ac_json full replacement; address validation same gate as create). Path resolution = roadmap_slug + milestone_id.",
@@ -59,7 +59,7 @@ fn route_update_milestone() -> ToolRoute<ForgeServer> {
     )
 }
 
-fn route_move_milestone() -> ToolRoute<ForgeServer> {
+fn route_move_milestone() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<MoveMilestoneArgs>(
         "move_milestone",
         "Move a milestone to a relative position: give exactly one of before / after (a sibling milestone_id) — everything else shifts automatically. Full new order is returned (zero re-query).",
@@ -67,7 +67,7 @@ fn route_move_milestone() -> ToolRoute<ForgeServer> {
     )
 }
 
-fn route_transition_milestone() -> ToolRoute<ForgeServer> {
+fn route_transition_milestone() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<TransitionMilestoneArgs>(
         "transition_milestone",
         "Transition a milestone along its state machine (legal edges: pending→in_progress, in_progress→awaiting_acceptance, awaiting_acceptance→completed (human-only), awaiting_acceptance→in_progress (note required)). awaiting_acceptance→completed is human-only — it is rejected through the MCP tools; carry it out only after an explicit user decision made outside this channel. The return edge (awaiting_acceptance → in_progress) requires a note. Chain edges (next milestone start / roadmap awaiting_acceptance) fire atomically in the same transaction. The transition is written atomically with its ledger entry; the actor is fixed to the conversation tool channel.",
@@ -75,7 +75,7 @@ fn route_transition_milestone() -> ToolRoute<ForgeServer> {
     )
 }
 
-fn route_query_milestone() -> ToolRoute<ForgeServer> {
+fn route_query_milestone() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<QueryMilestoneArgs>(
         "query_milestone",
         "Query one milestone: snapshot (milestoneId always carried). include=['specs'] adds the linked spec cards (slug/status/goalCount); include=['achievement'] adds the derived achievement (all linked specs completed?).",
@@ -83,7 +83,7 @@ fn route_query_milestone() -> ToolRoute<ForgeServer> {
     )
 }
 
-fn route_list_milestones() -> ToolRoute<ForgeServer> {
+fn route_list_milestones() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<ListMilestonesArgs>(
         "list_milestones",
         "List milestones of a roadmap (seq order; ids always carried). Read-only.",
@@ -621,7 +621,7 @@ mod receipts {
                 "实现完成后送验收：transition_milestone to=awaiting_acceptance".to_owned()
             }
             ObjectiveStatus::AwaitingAcceptance => {
-                "完成与退回（to=in_progress，须附理由）均为人工专属，请由用户在对话中明确决定"
+                "完成需用户决定（human-only）；退回（transition_milestone to=in_progress）可经工具执行但必须附理由"
                     .to_owned()
             }
             ObjectiveStatus::Completed => "终态：无后续流转".to_owned(),

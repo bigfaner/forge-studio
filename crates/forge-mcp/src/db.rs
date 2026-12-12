@@ -38,9 +38,11 @@ impl BlockingDb {
     {
         let service = Arc::clone(&self.service);
         let joined = tokio::task::spawn_blocking(move || {
-            let guard = match service.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
+            let Ok(guard) = service.lock() else {
+                return Err(ForgeMcpError::poisoned_lock(
+                    "服务锁中毒：内部服务对象在 panic 后不可信，本次调用不执行",
+                )
+                .into());
             };
             f(&guard)
         })

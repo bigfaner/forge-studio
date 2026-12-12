@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 
 use support::{call_tool, project_key_of, session, ui_transition};
 
+use forge_mcp::ForgeMcpError;
+
 /// dsh 内置工具名全集：规格六 + 路线图五 + 里程碑六 + restore_context + 目录双工具
 /// （顺序 = 注册序）。
 const EXPECTED_TOOL_NAMES: [&str; 20] = [
@@ -421,6 +423,29 @@ async fn transition_receipt_stage_takes_service_returned_terminal_state() {
     assert!(receipt.contains("当前阶段：已批准"), "{receipt}");
 }
 
+#[tokio::test]
+async fn poisoned_service_lock_maps_to_structured_error_and_skips_execution() {
+    let guard = tempfile::tempdir().expect("临时目录创建失败");
+    let forge_home = guard.path().join("forge-home");
+    // 预建库（同 session() 装配口径：命中三级候选）。
+    forge_spec::service::SpecService::open(&forge_home, &support::TestClock).expect("预建库失败");
+    let service =
+        forge_spec::service::SpecService::open(&forge_home, &support::TestClock).expect("开库失败");
+    let db = forge_mcp::db::BlockingDb::new(service);
+    // 持锁线程 panic：闭包 panic 时锁随 unwind 中毒。
+    let err = db
+        .call::<(), ForgeMcpError>(|_| panic!("持锁线程 panic"))
+        .await
+        .expect_err("panic 应经 blocking 层上抛");
+    assert_eq!(err.code, "ERR_MCP_BLOCKING_CALL", "{err:?}");
+    // 中毒后的下一次调用：映射为结构化错误，不再恢复执行。
+    let err = db
+        .call(|_service| Ok::<(), ForgeMcpError>(()))
+        .await
+        .expect_err("锁中毒应报错而非恢复执行");
+    assert_eq!(err.code, "ERR_MCP_LOCK_POISONED", "{err:?}");
+}
+
 // ── 路线图与里程碑：契约与策略门 ──
 
 fn project_arg(session: &support::TestSession) -> Value {
@@ -482,6 +507,51 @@ async fn seed_milestone_at_awaiting_acceptance(
     .await
     .expect("里程碑送验收应成功");
     (session, slug, milestone_id)
+}
+
+#[tokio::test]
+async fn milestone_awaiting_acceptance_receipt_gives_accurate_next_step_hint() {
+    let (session, slug, milestone_id) = seed_roadmap_with_milestone("hint-m").await;
+    let receipt = call_tool(
+        &session,
+        "transition_milestone",
+        json!({
+            "roadmap_slug": slug,
+            "milestone_id": milestone_id,
+            "to": "awaiting_acceptance",
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("里程碑送验收应成功");
+    // 完成需用户决定；退回（to=in_progress）可经工具执行但必须附理由。
+    assert!(
+        receipt.contains("完成需用户决定"),
+        "指引应写明完成需用户决定：{receipt}"
+    );
+    assert!(
+        receipt.contains("退回") && receipt.contains("附理由"),
+        "指引应写明退回可经工具执行但须附理由：{receipt}"
+    );
+    assert!(
+        !receipt.contains("人工专属，请由用户在对话中明确决定"),
+        "不得把退回也说成人工专属：{receipt}"
+    );
+    // 指引与策略门一致：退回（to=in_progress）附理由确实可经工具放行。
+    let receipt = call_tool(
+        &session,
+        "transition_milestone",
+        json!({
+            "roadmap_slug": slug,
+            "milestone_id": milestone_id,
+            "to": "in_progress",
+            "note": "验收发现问题，退回修正",
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("附理由退回应放行");
+    assert!(receipt.contains("当前阶段：进行中"), "{receipt}");
 }
 
 #[tokio::test]

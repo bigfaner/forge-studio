@@ -22,13 +22,13 @@ pub const RESOLVE_TOOL_NAME: &str = "forge_resolve_path";
 pub const DIR_TOOL_NAMES: [&str; 2] = [DIRS_TOOL_NAME, RESOLVE_TOOL_NAME];
 
 /// 目录双工具的路由装配（处理器同步无 await，闭包内直包 `ready` future）。
-pub(crate) fn dir_tool_routes() -> Vec<ToolRoute<ForgeServer>> {
-    vec![
+pub(crate) fn dir_tool_routes() -> Result<Vec<ToolRoute<ForgeServer>>, ForgeMcpError> {
+    Ok(vec![
         dyn_tool_route::<ForgeDirsArgs>(
             DIRS_TOOL_NAME,
             "Query forge directory facts — the single source of truth for directory paths and the discovery face for every declared directory key. Omit dirKey to list all declared keys: parameterless entries come with their absolute dir; parameterized entries list the params they need and are resolved with forge_resolve_path. Give dirKey for one entry. Read-only.",
             |server, args| Box::pin(std::future::ready(handle_forge_dirs(&server.ctx, args))),
-        ),
+        )?,
         dyn_tool_route::<ForgeResolvePathArgs>(
             RESOLVE_TOOL_NAME,
             "Resolve a parameterized forge directory key to its absolute form. dest is a controlled enum generated from the declared entries with params; give slug/localId as the entry declares. The dependency chain (base dir of a parameterized key) resolves through the same registry — you cannot pick an anchor or pass a free-form path. Read-only.",
@@ -38,8 +38,8 @@ pub(crate) fn dir_tool_routes() -> Vec<ToolRoute<ForgeServer>> {
                     args,
                 )))
             },
-        ),
-    ]
+        )?,
+    ])
 }
 
 fn dir_error(message: impl Into<String>) -> ForgeMcpError {

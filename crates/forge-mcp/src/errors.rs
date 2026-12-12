@@ -114,6 +114,18 @@ impl ForgeMcpError {
         )
     }
 
+    /// 服务锁中毒（内部服务对象在 panic 后不可信的信号，不恢复继续执行）。
+    #[must_use]
+    pub fn poisoned_lock(detail: impl Into<String>) -> Self {
+        Self::new("ERR_MCP_LOCK_POISONED", detail, json!({}))
+    }
+
+    /// 工具入参 schema 派生失败（装配期 fail-closed，不落成空 schema）。
+    #[must_use]
+    pub fn schema_derive(detail: impl Into<String>) -> Self {
+        Self::new("ERR_MCP_SCHEMA_DERIVE", detail, json!({}))
+    }
+
     /// 阻塞调用层失败（任务 panic 或阻塞池关闭）。
     #[must_use]
     pub fn blocking(detail: impl Into<String>) -> Self {

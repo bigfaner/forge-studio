@@ -76,25 +76,28 @@ pub struct ForgeServer {
 
 impl ForgeServer {
     /// 组装服务：装配时按组注册工具，清单由契约测试钉住。
-    #[must_use]
-    pub fn new(ctx: ServerCtx) -> Self {
+    ///
+    /// # Errors
+    /// 任一工具入参 schema 派生失败时返回 [`ForgeMcpError`]（fail-closed，
+    /// 不落成允许任意参数的空 schema）。
+    pub fn new(ctx: ServerCtx) -> Result<Self, ForgeMcpError> {
         let mut tool_router = ToolRouter::new();
-        for route in spec_tools::spec_tool_routes() {
+        for route in spec_tools::spec_tool_routes()? {
             tool_router.add_route(route);
         }
-        for route in roadmap_tools::roadmap_tool_routes() {
+        for route in roadmap_tools::roadmap_tool_routes()? {
             tool_router.add_route(route);
         }
-        for route in milestone_tools::milestone_tool_routes() {
+        for route in milestone_tools::milestone_tool_routes()? {
             tool_router.add_route(route);
         }
-        for route in restore::restore_tool_routes() {
+        for route in restore::restore_tool_routes()? {
             tool_router.add_route(route);
         }
-        for route in dir_tools::dir_tool_routes() {
+        for route in dir_tools::dir_tool_routes()? {
             tool_router.add_route(route);
         }
-        Self { ctx, tool_router }
+        Ok(Self { ctx, tool_router })
     }
 }
 
@@ -143,7 +146,7 @@ pub fn serve_stdio(deps: ServerDeps) -> Result<(), ForgeMcpError> {
         .build()
         .map_err(|e| ForgeMcpError::serve(e.to_string()))?;
     runtime.block_on(async move {
-        let server = ForgeServer::new(ServerCtx::new(deps, BlockingDb::new(service)));
+        let server = ForgeServer::new(ServerCtx::new(deps, BlockingDb::new(service)))?;
         match serve_server(server, stdio()).await {
             Ok(running) => running
                 .waiting()

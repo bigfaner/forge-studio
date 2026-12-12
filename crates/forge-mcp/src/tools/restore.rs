@@ -17,12 +17,12 @@ use forge_spec::repos::spec_status_to_str;
 /// restore_context 的注册名。
 pub const RESTORE_TOOL_NAME: &str = "restore_context";
 
-pub(crate) fn restore_tool_routes() -> Vec<ToolRoute<ForgeServer>> {
-    vec![dyn_tool_route::<RestoreContextArgs>(
+pub(crate) fn restore_tool_routes() -> Result<Vec<ToolRoute<ForgeServer>>, ForgeMcpError> {
+    Ok(vec![dyn_tool_route::<RestoreContextArgs>(
         RESTORE_TOOL_NAME,
         "Restore working context for one spec in a single read-only call: spec snapshot + doc content + goals with ACs + last 10 transitions + roadmap/milestone position + a next-step hint for the current stage. Unlinked specs return roadmap null; unregistered docs return doc null.",
         ctx_route!(handle_restore_context),
-    )]
+    )?])
 }
 
 /// restore_context include 封闭集（缺省全取；未知值拒绝）。

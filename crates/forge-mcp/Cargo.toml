@@ -24,19 +24,5 @@ forge-spec.workspace = true
 forge-infra.workspace = true
 tempfile.workspace = true
 
-[package.metadata.cargo-machete]
-ignored = [
-    "chrono",
-    "forge-db",
-    "forge-infra",
-    "forge-spec",
-    "rmcp",
-    "serde",
-    "serde_json",
-    "schemars",
-    "thiserror",
-    "tokio",
-]
-
 [lints]
 workspace = true

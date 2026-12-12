@@ -39,15 +39,15 @@ macro_rules! ctx_route {
 pub(crate) use ctx_route;
 
 /// 入参 → 路由表的注册面：六个工具按固定清单装配。
-pub(crate) fn spec_tool_routes() -> Vec<ToolRoute<ForgeServer>> {
-    vec![
-        route_create_spec(),
-        route_update_spec(),
-        route_replace_spec_goals(),
-        route_transition_spec(),
-        route_query_spec(),
-        route_list_specs(),
-    ]
+pub(crate) fn spec_tool_routes() -> Result<Vec<ToolRoute<ForgeServer>>, ForgeMcpError> {
+    Ok(vec![
+        route_create_spec()?,
+        route_update_spec()?,
+        route_replace_spec_goals()?,
+        route_transition_spec()?,
+        route_query_spec()?,
+        route_list_specs()?,
+    ])
 }
 
 /// 六个工具的注册名清单（顺序 = 注册序）。
@@ -60,7 +60,7 @@ pub const SPEC_TOOL_NAMES: [&str; 6] = [
     "list_specs",
 ];
 
-fn route_create_spec() -> ToolRoute<ForgeServer> {
+fn route_create_spec() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<CreateSpecArgs>(
         "create_spec",
         "Create a spec with its full Goal + AC set in one atomic call (spec row + goals + ACs + doc registration + spec.md file; any failure rolls everything back — no half state). Doc path defaults to .forge/specs/{slug}/spec.md. New specs start in draft.",
@@ -68,7 +68,7 @@ fn route_create_spec() -> ToolRoute<ForgeServer> {
     )
 }
 
-fn route_update_spec() -> ToolRoute<ForgeServer> {
+fn route_update_spec() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<UpdateSpecArgs>(
         "update_spec",
         "Update spec fields (title / tiers / doc registration path / milestone link). Rejected when the spec is completed (frozen snapshot) or the doc path collides with another spec.",
@@ -76,7 +76,7 @@ fn route_update_spec() -> ToolRoute<ForgeServer> {
     )
 }
 
-fn route_replace_spec_goals() -> ToolRoute<ForgeServer> {
+fn route_replace_spec_goals() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<ReplaceSpecGoalsArgs>(
         "replace_spec_goals",
         "Replace the full Goal + AC set of a spec in one atomic call (delete-and-reinsert under a single transaction). Goal set must not be empty; completed specs are frozen.",
@@ -84,7 +84,7 @@ fn route_replace_spec_goals() -> ToolRoute<ForgeServer> {
     )
 }
 
-fn route_transition_spec() -> ToolRoute<ForgeServer> {
+fn route_transition_spec() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<TransitionSpecArgs>(
         "transition_spec",
         "Transition a spec along its state machine (legal edges: draft→awaiting_approval, draft→discarded (human-only), awaiting_approval→approved, awaiting_approval→draft (note required), awaiting_approval→discarded (human-only), approved→in_progress, approved→discarded (human-only), in_progress→awaiting_acceptance, in_progress→discarded (human-only), awaiting_acceptance→completed (human-only), awaiting_acceptance→in_progress (note required), awaiting_acceptance→discarded (human-only), discarded→draft (human-only)). Human-only edges are rejected through the MCP tools — carry them out only after an explicit user decision made outside this channel. return (awaiting_acceptance → in_progress) requires a note. approved→in_progress is an internal mechanical edge with no tool. The transition is written atomically with its ledger entry; the actor is fixed to the conversation tool channel.",
@@ -92,7 +92,7 @@ fn route_transition_spec() -> ToolRoute<ForgeServer> {
     )
 }
 
-fn route_query_spec() -> ToolRoute<ForgeServer> {
+fn route_query_spec() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<QuerySpecArgs>(
         "query_spec",
         "Query one spec: snapshot + goal count by default. include (closed set: goals | acProjection | latestReviews | transitions) expands layers — goals list, per-goal AC projection states (live evaluation), per-goal latest review reports, and the transition ledger tail. Unknown include values are rejected. Read-only with no side effects.",
@@ -100,7 +100,7 @@ fn route_query_spec() -> ToolRoute<ForgeServer> {
     )
 }
 
-fn route_list_specs() -> ToolRoute<ForgeServer> {
+fn route_list_specs() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<ListSpecsArgs>(
         "list_specs",
         "List specs of the current project (ordered by status, then by most recently updated), optionally filtered by status. Read-only.",
@@ -114,26 +114,29 @@ pub(crate) fn dyn_tool_route<A>(
     name: &'static str,
     description: &'static str,
     handler: impl Fn(&ForgeServer, A) -> ReceiptFuture + Send + Sync + 'static,
-) -> ToolRoute<ForgeServer>
+) -> Result<ToolRoute<ForgeServer>, ForgeMcpError>
 where
     A: DeserializeOwned + JsonSchema + Send + 'static,
 {
     let attr = Tool::new(
         Cow::Borrowed(name),
         Cow::Borrowed(description),
-        input_schema::<A>(),
+        input_schema::<A>()?,
     );
     let handler = Arc::new(handler);
-    ToolRoute::new_dyn(attr, move |call: ToolCallContext<ForgeServer>| {
-        let handler = Arc::clone(&handler);
-        Box::pin(async move {
-            let args: A = parse_args(call.arguments)?;
-            let receipt = handler(call.service, args).await?;
-            Ok(CallToolResponse::Complete(CallToolResult::success(vec![
-                ContentBlock::text(receipt),
-            ])))
-        })
-    })
+    Ok(ToolRoute::new_dyn(
+        attr,
+        move |call: ToolCallContext<ForgeServer>| {
+            let handler = Arc::clone(&handler);
+            Box::pin(async move {
+                let args: A = parse_args(call.arguments)?;
+                let receipt = handler(call.service, args).await?;
+                Ok(CallToolResponse::Complete(CallToolResult::success(vec![
+                    ContentBlock::text(receipt),
+                ])))
+            })
+        },
+    ))
 }
 
 /// 工具处理器的回执 future（Send 约束与 rmcp 服务面一致）。
@@ -141,20 +144,10 @@ pub(crate) type ReceiptFuture =
     std::pin::Pin<Box<dyn Future<Output = Result<String, ForgeMcpError>> + Send>>;
 
 /// 入参结构体的派生 schema（MCP inputSchema 单源）。
-pub(crate) fn input_schema<A: JsonSchema + 'static>() -> Arc<JsonObject> {
-    match schema_for_input::<A>() {
-        Ok(schema) => schema,
-        Err(err) => {
-            #[expect(
-                clippy::print_stderr,
-                reason = "schema 派生失败属装配期诊断，必须写标准错误且不污染 stdout"
-            )]
-            {
-                eprintln!("forge-mcp: input schema generation failed: {err}");
-            }
-            Arc::new(JsonObject::new())
-        }
-    }
+/// 派生失败即装配失败（fail-closed），不落成允许任意参数的空 schema。
+pub(crate) fn input_schema<A: JsonSchema + 'static>() -> Result<Arc<JsonObject>, ForgeMcpError> {
+    schema_for_input::<A>()
+        .map_err(|err| ForgeMcpError::schema_derive(format!("工具入参 schema 派生失败：{err}")))
 }
 
 /// 入参解析单点：结构不符映射 `ERR_TOOL_ARGS_INVALID`。
@@ -660,4 +653,39 @@ pub struct ListSpecsArgs {
     )]
     #[serde(default)]
     pub project_path: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use rmcp::schemars::JsonSchema;
+
+    use super::{ForgeMcpError, ReceiptFuture, dyn_tool_route, input_schema};
+
+    /// 根 schema 非 object 的入参类型（触发派生校验失败的最小构造）。
+    #[derive(JsonSchema, serde::Deserialize)]
+    #[schemars(transparent)]
+    struct NonObjectRootArgs(
+        #[expect(dead_code, reason = "字段值不被读取，仅其 schema 形状参与派生")] String,
+    );
+
+    #[test]
+    fn schema_derive_failure_maps_to_structured_error_not_empty_schema() {
+        let err = input_schema::<NonObjectRootArgs>().expect_err("非 object 根应派生失败");
+        assert_eq!(err.code, "ERR_MCP_SCHEMA_DERIVE", "{err:?}");
+    }
+
+    #[test]
+    fn route_assembly_fails_closed_on_schema_derive_failure() {
+        let result = dyn_tool_route::<NonObjectRootArgs>(
+            "ghost_tool",
+            "never registered",
+            |_server, _args| -> ReceiptFuture {
+                Box::pin(std::future::ready(Ok::<String, ForgeMcpError>(
+                    String::new(),
+                )))
+            },
+        );
+        let err = result.expect_err("schema 派生失败应让装配失败");
+        assert_eq!(err.code, "ERR_MCP_SCHEMA_DERIVE", "{err:?}");
+    }
 }

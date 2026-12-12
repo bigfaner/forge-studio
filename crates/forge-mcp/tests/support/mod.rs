@@ -117,7 +117,7 @@ pub(crate) async fn session() -> TestSession {
     forge_spec::service::SpecService::open(&forge_home, deps.clock.as_ref()).expect("预建库失败");
     let service = forge_mcp::server::open_service(&deps).expect("开库失败");
     let ctx = ServerCtx::new(deps, BlockingDb::new(service));
-    let server = ForgeServer::new(ctx);
+    let server = ForgeServer::new(ctx).expect("服务装配失败");
     let (server_end, client_end) = tokio::io::duplex(64 * 1024);
     // 进程内传输跳过初始化握手（serve_directly）：双端各自携带对端信息直连。
     let server = serve_directly::<RoleServer, _, _, _, _>(
