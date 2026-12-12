@@ -2,6 +2,7 @@
 
 pub mod context;
 pub mod milestone_tools;
+pub mod restore;
 pub mod roadmap_tools;
 pub mod spec_tools;
 

@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 
 use support::{call_tool, project_key_of, session, ui_transition};
 
-/// dsh 内置工具名全集：规格六 + 路线图五 + 里程碑六（顺序 = 注册序）。
-const EXPECTED_TOOL_NAMES: [&str; 17] = [
+/// dsh 内置工具名全集：规格六 + 路线图五 + 里程碑六 + restore_context（顺序 = 注册序）。
+const EXPECTED_TOOL_NAMES: [&str; 18] = [
     "create_spec",
     "update_spec",
     "replace_spec_goals",
@@ -31,6 +31,7 @@ const EXPECTED_TOOL_NAMES: [&str; 17] = [
     "transition_milestone",
     "query_milestone",
     "list_milestones",
+    "restore_context",
 ];
 
 fn goal(title: &str, criterion: &str) -> Value {
@@ -698,4 +699,111 @@ async fn move_milestone_reorders_and_rejects_bad_anchor() {
     .expect("move_milestone 应成功");
     assert!(receipt.contains(&format!("- #1 {second_id}")), "{receipt}");
     assert!(receipt.contains(&format!("- #2 {first_id}")), "{receipt}");
+}
+
+// ── restore_context：上下文回执各块 ──
+
+type ToolErr = support::ToolError;
+
+/// 调 restore_context 并把回执解析为 JSON。
+async fn call_restore(session: &support::TestSession, args: Value) -> Result<Value, ToolErr> {
+    let receipt = call_tool(session, "restore_context", args).await?;
+    serde_json::from_str(&receipt)
+        .map_err(|e| panic!("restore_context 回执应为 JSON：{e}（{receipt}）"))
+}
+
+#[tokio::test]
+async fn restore_context_returns_doc_goals_transitions_and_roadmap_position() {
+    let (session, _slug, milestone_id) = seed_roadmap_with_milestone("ctx-rm").await;
+    let mut args = create_args("ctx");
+    args["doc_content"] = json!("# 规格 ctx\n\n## 现场正文标记 restore-doc-marker\n");
+    args["milestone_id"] = json!(milestone_id);
+    args["project_path"] = json!(session.project_root.to_string_lossy());
+    call_tool(&session, "create_spec", args)
+        .await
+        .expect("create_spec 应成功");
+    call_tool(
+        &session,
+        "transition_spec",
+        transition_args(&session, "ctx", "awaiting_approval"),
+    )
+    .await
+    .expect("送审应成功");
+    let value = call_restore(
+        &session,
+        json!({
+            "slug": "ctx",
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("restore_context 应成功");
+    // spec 摘要块。
+    assert_eq!(value["spec"]["slug"], "ctx");
+    assert_eq!(value["spec"]["specStatus"], "awaiting_approval");
+    assert_eq!(value["spec"]["title"], "规格 ctx");
+    // doc 块：登记路径 + 正文全文。
+    assert_eq!(value["doc"]["relPath"], ".forge/specs/ctx/spec.md");
+    let content = value["doc"]["content"]
+        .as_str()
+        .expect("doc.content 应为字符串");
+    assert!(content.contains("restore-doc-marker"), "{content}");
+    // goals 块：目标判据（判据状态随 Goal 投影）。
+    assert_eq!(value["goals"][0]["goalSeq"], 1);
+    assert_eq!(value["goals"][0]["title"], "目标一");
+    assert_eq!(value["goals"][0]["acs"][0]["criterion"], "目标一完成");
+    assert_eq!(value["goals"][0]["acs"][0]["state"], "pending");
+    // transitions 块：最近流转（含 actor）。
+    let transitions = value["transitions"]
+        .as_array()
+        .expect("transitions 应为数组");
+    assert_eq!(transitions.len(), 1);
+    assert_eq!(transitions[0]["from"], "draft");
+    assert_eq!(transitions[0]["to"], "awaiting_approval");
+    assert_eq!(transitions[0]["actor"], "plugin-tool");
+    // roadmap 块：挂链里程碑位置。
+    assert_eq!(value["roadmap"]["roadmapSlug"], "ctx-rm");
+    assert_eq!(value["roadmap"]["roadmapStatus"], "in_progress");
+    assert_eq!(value["roadmap"]["milestoneId"], milestone_id);
+    assert_eq!(value["roadmap"]["milestoneSeq"], 1);
+    assert_eq!(value["roadmap"]["milestoneTitle"], "里程碑一");
+    assert_eq!(value["roadmap"]["seqInRoadmap"], 1);
+    assert_eq!(value["roadmap"]["milestoneCount"], 1);
+    // next：按当前阶段给出指引（待评审 → 送批准文案）。
+    assert_eq!(
+        value["next"],
+        "评审通过后批准：transition_spec to=approved（Goals 全 completed 时自动连跳待验收）"
+    );
+}
+
+#[tokio::test]
+async fn restore_context_unlinked_spec_has_null_roadmap_and_unknown_slug_rejected() {
+    let (session, _key) = seed_spec("solo").await;
+    let value = call_restore(
+        &session,
+        json!({
+            "slug": "solo",
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("restore_context 应成功");
+    assert_eq!(value["roadmap"], Value::Null, "未挂链 roadmap 应为 null");
+    assert!(
+        value["doc"]["content"]
+            .as_str()
+            .is_some_and(|c| !c.is_empty()),
+        "已登记文档应带正文：{}",
+        value["doc"]
+    );
+    let err = call_restore(
+        &session,
+        json!({
+            "slug": "ghost",
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect_err("缺席 spec 应拒绝");
+    assert_eq!(err.code, "ERR_SPEC_NOT_FOUND", "{err:?}");
 }

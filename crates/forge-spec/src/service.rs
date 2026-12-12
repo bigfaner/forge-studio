@@ -155,6 +155,19 @@ impl SpecService {
             .map_err(|e| SpecError::new(SpecErrorCode::DbWrite, e.to_string()))
     }
 
+    /// restore_context 装配读面（只读；装配单源在 [`crate::restore`]）。
+    ///
+    /// # Errors
+    /// spec 缺席返回 `Ok(None)`；SQL 失败或登记文档读盘失败上抛。
+    pub fn restore_context(
+        &self,
+        project_key: &str,
+        slug: &str,
+        project_root: &Path,
+    ) -> Result<Option<crate::restore::RestoreContext>, SpecError> {
+        crate::restore::restore_context(&self.conn, project_key, slug, project_root)
+    }
+
     // ── 路线图与里程碑：业务方法委托领域服务（连接不出 crate）──
 
     /// 创建路线图（落 `pending` 初态）。

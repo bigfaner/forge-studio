@@ -15,7 +15,7 @@ use std::sync::Arc;
 use crate::db::BlockingDb;
 use crate::errors::ForgeMcpError;
 use crate::tools::context::ProjectResolver;
-use crate::tools::{milestone_tools, roadmap_tools, spec_tools};
+use crate::tools::{milestone_tools, restore, roadmap_tools, spec_tools};
 
 /// 生产装配参数：测试缝的生产实现由 forge-cli 注入。
 #[derive(Clone)]
@@ -86,6 +86,9 @@ impl ForgeServer {
             tool_router.add_route(route);
         }
         for route in milestone_tools::milestone_tool_routes() {
+            tool_router.add_route(route);
+        }
+        for route in restore::restore_tool_routes() {
             tool_router.add_route(route);
         }
         Self { ctx, tool_router }

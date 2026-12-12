@@ -7,6 +7,7 @@ pub mod migrations;
 pub mod milestone;
 pub mod objective_lifecycle;
 pub mod repos;
+pub mod restore;
 pub mod roadmap;
 pub mod service;
 pub mod specs;
