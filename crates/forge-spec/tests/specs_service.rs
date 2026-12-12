@@ -27,26 +27,38 @@ fn ts_at(seconds: i64) -> chrono::DateTime<chrono::Utc> {
     NOW + chrono::Duration::seconds(seconds)
 }
 
-/// 文档写缝桩：记录写入、可注入失败，记录回滚删文件调用。
+/// 文档写缝桩：记录暂存/发布/清理/移除调用，可注入暂存与发布失败。
 struct StubWriter {
-    written: RefCell<Vec<(String, String)>>,
+    staged: RefCell<Vec<(String, String)>>,
+    published: RefCell<Vec<String>>,
+    discarded: RefCell<Vec<String>>,
     removed: RefCell<Vec<String>>,
-    fail_write: Cell<bool>,
-    fail_after_write: Cell<bool>,
+    fail_stage: Cell<bool>,
+    fail_publish: Cell<bool>,
 }
 
 impl StubWriter {
     fn new() -> Self {
         Self {
-            written: RefCell::new(Vec::new()),
+            staged: RefCell::new(Vec::new()),
+            published: RefCell::new(Vec::new()),
+            discarded: RefCell::new(Vec::new()),
             removed: RefCell::new(Vec::new()),
-            fail_write: Cell::new(false),
-            fail_after_write: Cell::new(false),
+            fail_stage: Cell::new(false),
+            fail_publish: Cell::new(false),
         }
     }
 
-    fn written(&self) -> Vec<(String, String)> {
-        self.written.borrow().clone()
+    fn staged(&self) -> Vec<(String, String)> {
+        self.staged.borrow().clone()
+    }
+
+    fn published(&self) -> Vec<String> {
+        self.published.borrow().clone()
+    }
+
+    fn discarded(&self) -> Vec<String> {
+        self.discarded.borrow().clone()
     }
 
     fn removed(&self) -> Vec<String> {
@@ -55,19 +67,29 @@ impl StubWriter {
 }
 
 impl DocWriter for StubWriter {
-    fn write(&self, rel_path: &str, content: &str) -> Result<(), SpecError> {
-        if self.fail_write.get() {
+    fn stage(&self, rel_path: &str, content: &str) -> Result<(), SpecError> {
+        if self.fail_stage.get() {
             return Err(SpecError::new(SpecErrorCode::DocWrite, "fs write failure"));
         }
-        self.written
+        self.staged
             .borrow_mut()
             .push((rel_path.to_owned(), content.to_owned()));
-        if self.fail_after_write.get() {
+        Ok(())
+    }
+
+    fn publish(&self, rel_path: &str) -> Result<(), SpecError> {
+        if self.fail_publish.get() {
             return Err(SpecError::new(
                 SpecErrorCode::DocWrite,
-                "fs rename failure after tmp write",
+                "fs rename failure on publish",
             ));
         }
+        self.published.borrow_mut().push(rel_path.to_owned());
+        Ok(())
+    }
+
+    fn discard(&self, rel_path: &str) -> Result<(), SpecError> {
+        self.discarded.borrow_mut().push(rel_path.to_owned());
         Ok(())
     }
 
@@ -241,10 +263,11 @@ fn create_succeeds_with_four_tables_and_doc() {
     assert_eq!(row.project_key, KEY);
     assert_eq!(row.tiers, vec!["ui".to_owned()]);
     assert_eq!(h.counts(), (1, 2, 3, 1));
-    // 文档写缝调用：路径单源派生，内容 = 默认骨架
-    let (rel, content) = &h.stub.written()[0];
+    // 文档写缝调用：路径单源派生，内容 = 默认骨架；提交成功后改名发布
+    let (rel, content) = &h.stub.staged()[0];
     assert_eq!(rel, ".forge/specs/demo-spec/spec.md");
     assert!(content.starts_with("# 演示规格\n\n## Goals\n"));
+    assert_eq!(h.stub.published(), vec![".forge/specs/demo-spec/spec.md"]);
     // 父链追溯：goals sort_key 序 + acs 逐 goal + 文档登记
     let detail = h
         .service()
@@ -286,38 +309,53 @@ fn create_lands_rows_and_file_in_one_transaction() {
 #[test]
 fn create_doc_write_failure_rolls_back_zero_rows() {
     let h = Harness::new();
-    h.stub.fail_write.set(true);
+    h.stub.fail_stage.set(true);
     let err = h
         .service()
         .create_spec(&Harness::valid_input(), NOW)
         .expect_err("should fail");
     assert_eq!(code_of(&err), "ERR_SPEC_DOC_WRITE");
     assert_eq!(h.counts(), (0, 0, 0, 0));
-    assert_eq!(h.stub.written(), Vec::new());
+    assert_eq!(h.stub.staged(), Vec::new());
+    assert_eq!(h.stub.published(), Vec::<String>::new());
 }
 
 #[test]
 fn create_doc_write_half_state_rolls_back_and_retry_succeeds() {
     let h = Harness::new();
-    h.stub.fail_after_write.set(true);
+    h.stub.fail_stage.set(true);
     let err = h
         .service()
         .create_spec(&Harness::valid_input(), NOW)
         .expect_err("should fail");
     assert_eq!(code_of(&err), "ERR_SPEC_DOC_WRITE");
-    // db 侧零半态：四表全回滚；文件侧半写残留由写缝自身清理，回滚删文件已调用
+    // 双写失败零残留：四表零行 + 暂存临时文件已清理
     assert_eq!(h.counts(), (0, 0, 0, 0));
-    assert_eq!(h.stub.written().len(), 1);
-    assert_eq!(h.stub.removed(), vec![".forge/specs/demo-spec/spec.md"]);
+    assert_eq!(h.stub.staged(), Vec::<(String, String)>::new());
+    assert_eq!(h.stub.discarded(), vec![".forge/specs/demo-spec/spec.md"]);
     // 回滚不留脏行/脏约束：同 slug 重试全成
-    h.stub.fail_after_write.set(false);
-    h.stub.written.borrow_mut().clear();
+    h.stub.fail_stage.set(false);
+    h.stub.discarded.borrow_mut().clear();
     let row = h
         .service()
         .create_spec(&Harness::valid_input(), NOW)
         .expect("retry");
     assert_eq!(row.status, SpecStatus::Draft);
     assert_eq!(h.counts(), (1, 2, 3, 1));
+}
+
+/// 场景：事务提交成功后改名发布失败——报错、清理暂存临时文件。
+#[test]
+fn create_doc_publish_failure_discards_staged_file() {
+    let h = Harness::new();
+    h.stub.fail_publish.set(true);
+    let err = h
+        .service()
+        .create_spec(&Harness::valid_input(), NOW)
+        .expect_err("should fail");
+    assert_eq!(code_of(&err), "ERR_SPEC_DOC_WRITE");
+    assert_eq!(h.stub.published(), Vec::<String>::new());
+    assert_eq!(h.stub.discarded(), vec![".forge/specs/demo-spec/spec.md"]);
 }
 
 #[test]
@@ -956,7 +994,7 @@ fn create_rejects_absolute_and_parent_doc_path_zero_rows_zero_writes() {
         assert_eq!(code_of(&err), "ERR_SPEC_DOC_PATH_INVALID", "path={bad}");
     }
     assert_eq!(h.counts(), (0, 0, 0, 0), "非法路径应零落库");
-    assert_eq!(h.stub.written(), Vec::<(String, String)>::new());
+    assert_eq!(h.stub.staged(), Vec::<(String, String)>::new());
     assert_eq!(h.stub.removed(), Vec::<String>::new());
 }
 
@@ -965,7 +1003,7 @@ fn update_rejects_invalid_doc_path_registration_and_file_unchanged() {
     let h = Harness::new();
     let spec = h.seed();
     let service = h.service();
-    let writes_before = h.stub.written();
+    let writes_before = h.stub.staged();
     let err = service
         .update_spec(
             &UpdateSpecInput {
@@ -988,7 +1026,7 @@ fn update_rejects_invalid_doc_path_registration_and_file_unchanged() {
         .expect("doc row")
         .expect("doc registered");
     assert_eq!(doc.rel_path, ".forge/specs/demo-spec/spec.md");
-    assert_eq!(h.stub.written(), writes_before, "写盘应保持种子态不变");
+    assert_eq!(h.stub.staged(), writes_before, "写盘应保持种子态不变");
     assert_eq!(h.stub.removed(), Vec::<String>::new());
 }
 
@@ -1003,15 +1041,29 @@ fn restore_rejects_noncompliant_registered_doc_path_without_reading() {
         .docs
         .upsert(&DocRow {
             spec_id: spec.id.clone(),
-            rel_path: "..\\escape.md".to_owned(),
+            rel_path: "..\\escape-deny-probe.md".to_owned(),
             created_at: TS.to_owned(),
             updated_at: TS.to_owned(),
         })
         .expect("seed legacy doc row");
-    // 读盘前置哨兵：若实现误读盘，joined 路径不存在，报错会归 DocWrite 而非
-    // DocPathInvalid——错误码本身即「未读盘」的判别证据。
+    // 读盘前置哨兵：若实现误读盘，不合规路径（..\escape-deny-probe.md）出项目根后
+    // 落点应为 {root 父目录}/escape-deny-probe.md——先直接断言盘上无该文件，再以
+    // 错误码与落点双重证明未读盘。
     let root = h.root();
+    let escaped_target = root
+        .parent()
+        .expect("tempdir parent")
+        .join("escape-deny-probe.md");
+    assert!(
+        !escaped_target.exists(),
+        "前置哨兵：盘上不应存在越径落点文件"
+    );
     let err =
         restore_context(&h.conn, KEY, "demo-spec", &root).expect_err("illegal registered path");
     assert_eq!(code_of(&err), "ERR_SPEC_DOC_PATH_INVALID");
+    // 直接证据：未读盘——越径落点在拒绝后仍不存在。
+    assert!(
+        !escaped_target.exists(),
+        "未读盘的直接断言：路径反例被拒后盘上仍无对应文件"
+    );
 }

@@ -57,6 +57,18 @@ impl Harness {
         forge_db::open_readonly(&file).expect("open readonly")
     }
 
+    /// 第二条可写连接（并发竞窗场景的「外部写方」）。
+    fn second_writable_connection(&self) -> rusqlite::Connection {
+        let file = self.dir.path().join("spec.db");
+        open_database(
+            &file,
+            forge_spec::migrations::SPEC_DOMAIN,
+            &forge_spec::migrations::spec_migrations(),
+            "2026-01-01",
+        )
+        .expect("open writable db")
+    }
+
     fn valid_input() -> CreateSpecInput {
         CreateSpecInput {
             project_key: KEY.to_owned(),
@@ -371,4 +383,87 @@ fn approved_with_incomplete_goals_stays_approved_without_hops() {
     h.transition("demo-spec", SpecStatus::Approved, 2, None);
     assert_eq!(h.second_status("demo-spec"), "approved");
     assert_eq!(h.second_ledger("demo-spec").len(), 2);
+}
+
+/// 场景：另一连接在本次流转读现值之后、写入之前完成一次流转——本次流转在写事务内
+/// 重读现值判边被拒（ERR_SPEC_ILLEGAL_TRANSITION），台账恰一条（来自外部连接），
+/// 零重复台账行。
+#[test]
+fn transition_after_concurrent_external_write_is_rejected_without_duplicate_ledger() {
+    let h = Harness::new();
+    h.seed();
+    // 连接一：事务外读到现值 draft（旧实现基于这份过期快照判边）。
+    let stale = Repos::new(&h.conn)
+        .specs
+        .get_by_slug(KEY, "demo-spec")
+        .expect("read")
+        .expect("row");
+    assert_eq!(stale.status, SpecStatus::Draft);
+    // 连接二：完成一次流转（draft → awaiting_approval）并提交。
+    let conn2 = h.second_writable_connection();
+    let writer = FsDocWriter {
+        project_root: h.dir.path().to_path_buf(),
+    };
+    SpecService::new(&conn2, &writer)
+        .transition_spec(
+            &TransitionSpecInput {
+                project_key: KEY.to_owned(),
+                slug: "demo-spec".to_owned(),
+                to: SpecStatus::AwaitingApproval,
+                note: None,
+                actor: TransitionActor::PluginTool,
+            },
+            ts_at(1),
+        )
+        .expect("conn2 transition");
+    // 连接一：携带过期快照继续写同一目标边——现值已变，拒绝且零新增台账。
+    let err = h
+        .service()
+        .transition_spec(
+            &TransitionSpecInput {
+                project_key: KEY.to_owned(),
+                slug: "demo-spec".to_owned(),
+                to: SpecStatus::AwaitingApproval,
+                note: None,
+                actor: TransitionActor::Ui,
+            },
+            ts_at(2),
+        )
+        .expect_err("stale transition rejected");
+    assert_eq!(code_of(&err), "ERR_SPEC_ILLEGAL_TRANSITION");
+    assert_eq!(h.second_status("demo-spec"), "awaiting_approval");
+    assert_eq!(
+        h.second_ledger("demo-spec"),
+        vec![("draft".to_owned(), "awaiting_approval".to_owned())]
+    );
+}
+
+/// 场景：UPDATE 带旧状态条件兜底——现值与旧状态不符时影响行数为零，匹配时正常改写。
+#[test]
+fn status_update_with_stale_from_value_touches_zero_rows() {
+    let h = Harness::new();
+    let row = h.seed();
+    let repos = Repos::new(&h.conn);
+    let ts = "2026-11-18T00:00:00.000Z";
+    // 现值 draft ≠ 旧状态 awaiting_approval → 零行改写。
+    assert!(
+        !repos
+            .specs
+            .update_status(
+                &row.id,
+                SpecStatus::AwaitingApproval,
+                SpecStatus::Approved,
+                ts
+            )
+            .expect("guarded update")
+    );
+    assert_eq!(h.second_status("demo-spec"), "draft");
+    // 现值 draft = 旧状态 draft → 改写命中。
+    assert!(
+        repos
+            .specs
+            .update_status(&row.id, SpecStatus::Draft, SpecStatus::AwaitingApproval, ts)
+            .expect("guarded update")
+    );
+    assert_eq!(h.second_status("demo-spec"), "awaiting_approval");
 }

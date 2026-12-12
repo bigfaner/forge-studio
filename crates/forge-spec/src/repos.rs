@@ -405,11 +405,35 @@ impl SpecRepo<'_> {
         Ok(())
     }
 
-    /// `spec_status` 现值改写——唯一合法写径 = 状态流转动词事务闭包内调用。
+    /// `spec_status` 现值改写（带旧状态条件——影响行数为零返回 `Ok(false)`，
+    /// 调用方归非法流转）：唯一合法写径 = 状态流转动词事务闭包内调用。
     ///
     /// # Errors
     /// SQL 失败原样上抛。
     pub fn update_status(
+        &self,
+        id: &str,
+        from: SpecStatus,
+        to: SpecStatus,
+        updated_at: &str,
+    ) -> rusqlite::Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE spec_specs SET spec_status = ?1, updated_at = ?2 WHERE id = ?3 AND spec_status = ?4",
+            rusqlite::params![
+                spec_status_to_str(to),
+                updated_at,
+                id,
+                spec_status_to_str(from)
+            ],
+        )?;
+        Ok(n == 1)
+    }
+
+    /// `spec_status` 无条件改写：仅测试种子使用，正式写径走 [`Self::update_status`]。
+    ///
+    /// # Errors
+    /// SQL 失败原样上抛。
+    pub fn seed_status(
         &self,
         id: &str,
         status: SpecStatus,
@@ -756,21 +780,28 @@ impl MilestoneRepo<'_> {
         )
     }
 
-    /// `milestone_status` 现值改写——唯一合法写径 = 状态流转动词事务闭包内调用。
+    /// `milestone_status` 现值改写（带旧状态条件——影响行数为零返回 `Ok(false)`，
+    /// 调用方归非法流转）：唯一合法写径 = 状态流转动词事务闭包内调用。
     ///
     /// # Errors
     /// SQL 失败原样上抛。
     pub fn update_status(
         &self,
         id: &str,
-        status: ObjectiveStatus,
+        from: ObjectiveStatus,
+        to: ObjectiveStatus,
         updated_at: &str,
-    ) -> rusqlite::Result<()> {
-        self.conn.execute(
-            "UPDATE spec_milestones SET milestone_status = ?1, updated_at = ?2 WHERE id = ?3",
-            rusqlite::params![objective_status_to_str(status), updated_at, id],
+    ) -> rusqlite::Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE spec_milestones SET milestone_status = ?1, updated_at = ?2 WHERE id = ?3 AND milestone_status = ?4",
+            rusqlite::params![
+                objective_status_to_str(to),
+                updated_at,
+                id,
+                objective_status_to_str(from)
+            ],
         )?;
-        Ok(())
+        Ok(n == 1)
     }
 
     /// 字段级修订（title / brief / `ac_json`——`None` 成员不动）。
@@ -965,21 +996,28 @@ impl RoadmapRepo<'_> {
         Ok(())
     }
 
-    /// `roadmap_status` 现值改写——唯一合法写径 = 状态流转动词事务闭包内调用。
+    /// `roadmap_status` 现值改写（带旧状态条件——影响行数为零返回 `Ok(false)`，
+    /// 调用方归非法流转）：唯一合法写径 = 状态流转动词事务闭包内调用。
     ///
     /// # Errors
     /// SQL 失败原样上抛。
     pub fn update_status(
         &self,
         id: &str,
-        status: ObjectiveStatus,
+        from: ObjectiveStatus,
+        to: ObjectiveStatus,
         updated_at: &str,
-    ) -> rusqlite::Result<()> {
-        self.conn.execute(
-            "UPDATE spec_roadmaps SET roadmap_status = ?1, updated_at = ?2 WHERE id = ?3",
-            rusqlite::params![objective_status_to_str(status), updated_at, id],
+    ) -> rusqlite::Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE spec_roadmaps SET roadmap_status = ?1, updated_at = ?2 WHERE id = ?3 AND roadmap_status = ?4",
+            rusqlite::params![
+                objective_status_to_str(to),
+                updated_at,
+                id,
+                objective_status_to_str(from)
+            ],
         )?;
-        Ok(())
+        Ok(n == 1)
     }
 
     /// 测试种子插入（正式创建径属路线图服务任务）。

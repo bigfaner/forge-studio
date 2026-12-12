@@ -528,7 +528,7 @@ fn query_roadmap_achievement_derives_per_milestone() {
         seed_spec(&h, id, slug, ms);
         repos
             .specs
-            .update_status(id, status, TS)
+            .seed_status(id, status, TS)
             .expect("spec status");
     }
     // roadmap 侧挂 AC（与种子 roadmap 行同步写 ac_json，含生成 id 与 ac-1）。
@@ -580,7 +580,7 @@ fn query_roadmap_achievement_derives_per_milestone() {
     // 全部达成 → completed = true。
     repos
         .specs
-        .update_status("sp-3", SpecStatus::Completed, TS)
+        .seed_status("sp-3", SpecStatus::Completed, TS)
         .expect("complete spec-c");
     let dto = h
         .service()

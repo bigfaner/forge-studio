@@ -1,7 +1,8 @@
 //! 规格服务：创建、更新、目标判据整体替换、流转、查询与列表。
 //!
 //! 校验门在事务外拒收（零落库）；写事务集中在服务层（`unchecked_transaction`），
-//! 文档文件在事务提交前写、失败即回滚并删文件。
+//! 事务内零文件 IO——文档文件按「事务前暂存临时文件、提交后改名发布」两段式落盘，
+//! 失败路径清理暂存零残留。
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::Connection;
@@ -163,11 +164,12 @@ impl<'a> SpecService<'a> {
         Self { conn, doc_writer }
     }
 
-    /// 创建规格：单事务写 spec 行 + goals + acs + docs 登记 + spec.md 文件。
+    /// 创建规格：单事务写 spec 行 + goals + acs + docs 登记；spec.md 文件按
+    /// 两段式发布——事务前暂存临时文件，提交成功后改名，失败清理暂存零残留。
     ///
     /// # Errors
     /// 校验门（目标空、判据空、档位越界、slug 非法、slug 重复、文档路径占用、
-    /// 挂链缺席/跨项目）与文件写失败均拒绝，拒绝时零落库。
+    /// 挂链缺席/跨项目）与文件暂存/发布失败均拒绝，拒绝时库侧零落库、盘上零残留。
     pub fn create_spec(
         &self,
         input: &CreateSpecInput,
@@ -224,6 +226,11 @@ impl<'a> SpecService<'a> {
             created_at: ts.clone(),
             updated_at: ts.clone(),
         };
+        // 事务前暂存文档（事务闭包内零文件 IO）：暂存失败清理并拒绝，零落库。
+        if let Err(e) = self.doc_writer.stage(&doc_rel_path, &content) {
+            let _ = self.doc_writer.discard(&doc_rel_path);
+            return Err(e);
+        }
         let tx = self.conn.unchecked_transaction().map_err(|e| db(&e))?;
         let outcome = (|| {
             let repos = Repos::new(&tx);
@@ -238,18 +245,24 @@ impl<'a> SpecService<'a> {
                     updated_at: ts.clone(),
                 })
                 .map_err(|e| db(&e))?;
-            self.doc_writer.write(&doc_rel_path, &content)
+            Ok(())
         })();
         match outcome {
             Ok(()) => match tx.commit() {
-                Ok(()) => Ok(row),
+                Ok(()) => match self.doc_writer.publish(&doc_rel_path) {
+                    Ok(()) => Ok(row),
+                    Err(e) => {
+                        let _ = self.doc_writer.discard(&doc_rel_path);
+                        Err(e)
+                    }
+                },
                 Err(e) => {
-                    let _ = self.doc_writer.remove(&doc_rel_path);
+                    let _ = self.doc_writer.discard(&doc_rel_path);
                     Err(db(&e))
                 }
             },
             Err(e) => {
-                let _ = self.doc_writer.remove(&doc_rel_path);
+                let _ = self.doc_writer.discard(&doc_rel_path);
                 Err(e)
             }
         }
@@ -355,7 +368,8 @@ impl<'a> SpecService<'a> {
     }
 
     /// 状态流转：边表校验 + 现值 UPDATE 与台账 append 同事务两写。
-    /// 废弃摘链与批准连跳（Goals 全 completed → approved 后机械两跳）同事务收口。
+    /// 现值读取与边表判定都在写事务内完成（共库竞窗收口），UPDATE 带旧状态条件兜底
+    /// （影响行数为零报非法流转并整体回滚）；废弃摘链与批准连跳同事务收口。
     ///
     /// # Errors
     /// spec 缺席、非法边、须理由边缺理由。
@@ -364,44 +378,46 @@ impl<'a> SpecService<'a> {
         input: &TransitionSpecInput,
         now: DateTime<Utc>,
     ) -> Result<SpecRow, SpecError> {
-        let spec = self.locate(&input.project_key, &input.slug)?;
-        if !SPEC_MACHINE.can_transition(spec.status, input.to) {
-            return Err(SpecError::new(
-                SpecErrorCode::IllegalTransition,
-                format!(
-                    "非法状态流转：{} → {}",
-                    spec_status_to_str(spec.status),
-                    spec_status_to_str(input.to)
-                ),
-            ));
-        }
-        let note_required = SPEC_MACHINE
-            .edge_meta(spec.status, input.to)
-            .is_some_and(|m| m.note_required);
-        if note_required && input.note.as_ref().is_none_or(|n| n.trim().is_empty()) {
-            return Err(SpecError::new(
-                SpecErrorCode::RejectNoteRequired,
-                "驳回/退回/废弃/恢复必须附理由（note 必填）",
-            ));
-        }
         let ts = ts_str(now);
-        let spec_id = spec.id.clone();
-        let from = spec.status;
         let to = input.to;
         let note = input.note.clone();
         let actor = input.actor;
+        let project_key = input.project_key.clone();
+        let slug = input.slug.clone();
         with_tx(self.conn, |tx| {
             let repos = Repos::new(tx);
-            repos
+            let spec = repos
                 .specs
-                .update_status(&spec_id, to, &ts)
+                .get_by_slug(&project_key, &slug)
+                .map_err(|e| db(&e))?
+                .ok_or_else(|| {
+                    SpecError::new(SpecErrorCode::NotFound, format!("spec 不存在：{slug}"))
+                })?;
+            if !SPEC_MACHINE.can_transition(spec.status, to) {
+                return Err(illegal_spec_transition(spec.status, to));
+            }
+            let note_required = SPEC_MACHINE
+                .edge_meta(spec.status, to)
+                .is_some_and(|m| m.note_required);
+            if note_required && note.as_ref().is_none_or(|n| n.trim().is_empty()) {
+                return Err(SpecError::new(
+                    SpecErrorCode::RejectNoteRequired,
+                    "驳回/退回/废弃/恢复必须附理由（note 必填）",
+                ));
+            }
+            let updated = repos
+                .specs
+                .update_status(&spec.id, spec.status, to, &ts)
                 .map_err(|e| db(&e))?;
+            if !updated {
+                return Err(illegal_spec_transition(spec.status, to));
+            }
             repos
                 .transitions
                 .append(&TransitionInsert {
                     entity_kind: "spec",
-                    entity_id: &spec_id,
-                    from_status: spec_status_to_str(from),
+                    entity_id: &spec.id,
+                    from_status: spec_status_to_str(spec.status),
                     to_status: spec_status_to_str(to),
                     note: note.as_deref(),
                     actor: actor.as_str(),
@@ -412,7 +428,7 @@ impl<'a> SpecService<'a> {
                 repos
                     .specs
                     .update_fields(
-                        &spec_id,
+                        &spec.id,
                         &SpecPatch {
                             milestone_id: Some(None),
                             ..SpecPatch::default()
@@ -424,12 +440,12 @@ impl<'a> SpecService<'a> {
             if to == SpecStatus::Approved {
                 let goals = repos
                     .specs
-                    .list_goals_by_spec(&spec_id)
+                    .list_goals_by_spec(&spec.id)
                     .map_err(|e| db(&e))?;
                 if goals.iter().all(|g| g.goal_status == "completed") {
                     write_spec_hop(
                         &repos,
-                        &spec_id,
+                        &spec.id,
                         SpecStatus::Approved,
                         SpecStatus::InProgress,
                         &ts,
@@ -437,7 +453,7 @@ impl<'a> SpecService<'a> {
                     )?;
                     write_spec_hop(
                         &repos,
-                        &spec_id,
+                        &spec.id,
                         SpecStatus::InProgress,
                         SpecStatus::AwaitingAcceptance,
                         &ts,
@@ -520,7 +536,19 @@ impl<'a> SpecService<'a> {
     }
 }
 
-/// 两写单跳：现值改写 + 台账行（批准连跳的机械两跳复用）。
+/// 非法流转拒绝单点（同一错误码归并边表判定与旧状态条件兜底两处）。
+fn illegal_spec_transition(from: SpecStatus, to: SpecStatus) -> SpecError {
+    SpecError::new(
+        SpecErrorCode::IllegalTransition,
+        format!(
+            "非法状态流转：{} → {}",
+            spec_status_to_str(from),
+            spec_status_to_str(to)
+        ),
+    )
+}
+
+/// 两写单跳：现值改写（带旧状态条件）+ 台账行（批准连跳的机械两跳复用）。
 fn write_spec_hop(
     repos: &Repos<'_>,
     spec_id: &str,
@@ -529,10 +557,13 @@ fn write_spec_hop(
     ts: &str,
     actor: TransitionActor,
 ) -> Result<(), SpecError> {
-    repos
+    let updated = repos
         .specs
-        .update_status(spec_id, to, ts)
+        .update_status(spec_id, from, to, ts)
         .map_err(|e| db(&e))?;
+    if !updated {
+        return Err(illegal_spec_transition(from, to));
+    }
     repos
         .transitions
         .append(&TransitionInsert {

@@ -200,6 +200,8 @@ impl<'a> RoadmapService<'a> {
     }
 
     /// 状态流转：边表校验 + 现值 UPDATE 与台账 append 同事务两写。
+    /// 现值读取与边表判定都在写事务内（共库竞窗收口），UPDATE 带旧状态条件兜底
+    /// （影响行数为零报非法流转并整体回滚）。
     ///
     /// # Errors
     /// roadmap 缺席、非法边、须理由边缺理由、库级写失败。
@@ -208,54 +210,48 @@ impl<'a> RoadmapService<'a> {
         input: &TransitionRoadmapInput,
         now: DateTime<Utc>,
     ) -> Result<RoadmapRow, SpecError> {
-        let repos = Repos::new(self.conn);
-        let roadmap = repos
-            .roadmaps
-            .find_by_id(&input.roadmap_id)
-            .map_err(|e| db(&e))?
-            .ok_or_else(|| {
-                SpecError::new(
-                    SpecErrorCode::RoadmapUnknown,
-                    format!("roadmap 缺席：{}", input.roadmap_id),
-                )
-            })?;
-        if !ROADMAP_MACHINE.can_transition(roadmap.status, input.to) {
-            return Err(SpecError::new(
-                SpecErrorCode::IllegalTransition,
-                format!(
-                    "非法 roadmap 状态流转：{} → {}",
-                    objective_status_to_str(roadmap.status),
-                    objective_status_to_str(input.to)
-                ),
-            ));
-        }
-        let note_required = ROADMAP_MACHINE
-            .edge_meta(roadmap.status, input.to)
-            .is_some_and(|m| m.note_required);
-        if note_required && input.note.as_ref().is_none_or(|n| n.trim().is_empty()) {
-            return Err(SpecError::new(
-                SpecErrorCode::RejectNoteRequired,
-                "roadmap 退回必须附理由（note 必填）",
-            ));
-        }
         let ts = ts_str(now);
-        let roadmap_id = roadmap.id.clone();
-        let from = roadmap.status;
         let to = input.to;
         let note = input.note.clone();
         let actor = input.actor;
+        let roadmap_id = input.roadmap_id.clone();
         with_tx(self.conn, |tx| {
             let repos = Repos::new(tx);
-            repos
+            let roadmap = repos
                 .roadmaps
-                .update_status(&roadmap_id, to, &ts)
+                .find_by_id(&roadmap_id)
+                .map_err(|e| db(&e))?
+                .ok_or_else(|| {
+                    SpecError::new(
+                        SpecErrorCode::RoadmapUnknown,
+                        format!("roadmap 缺席：{roadmap_id}"),
+                    )
+                })?;
+            if !ROADMAP_MACHINE.can_transition(roadmap.status, to) {
+                return Err(illegal_roadmap_transition(roadmap.status, to));
+            }
+            let note_required = ROADMAP_MACHINE
+                .edge_meta(roadmap.status, to)
+                .is_some_and(|m| m.note_required);
+            if note_required && note.as_ref().is_none_or(|n| n.trim().is_empty()) {
+                return Err(SpecError::new(
+                    SpecErrorCode::RejectNoteRequired,
+                    "roadmap 退回必须附理由（note 必填）",
+                ));
+            }
+            let updated = repos
+                .roadmaps
+                .update_status(&roadmap.id, roadmap.status, to, &ts)
                 .map_err(|e| db(&e))?;
+            if !updated {
+                return Err(illegal_roadmap_transition(roadmap.status, to));
+            }
             repos
                 .transitions
                 .append(&crate::repos::TransitionInsert {
                     entity_kind: "roadmap",
-                    entity_id: &roadmap_id,
-                    from_status: objective_status_to_str(from),
+                    entity_id: &roadmap.id,
+                    from_status: objective_status_to_str(roadmap.status),
                     to_status: objective_status_to_str(to),
                     note: note.as_deref(),
                     actor: actor.as_str(),
@@ -263,6 +259,7 @@ impl<'a> RoadmapService<'a> {
                 })
                 .map_err(|e| db(&e))
         })?;
+        let repos = Repos::new(self.conn);
         repos
             .roadmaps
             .find_by_id(&roadmap_id)
@@ -440,6 +437,18 @@ fn roadmap_lost(id: &str) -> SpecError {
 /// 时间戳写入库内拼写：ISO-8601 毫秒精度 Z 结尾（与 JS `toISOString()` 同形）。
 fn ts_str(now: DateTime<Utc>) -> String {
     now.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+/// 非法流转拒绝单点（边表判定与旧状态条件兜底同码归并）。
+fn illegal_roadmap_transition(from: ObjectiveStatus, to: ObjectiveStatus) -> SpecError {
+    SpecError::new(
+        SpecErrorCode::IllegalTransition,
+        format!(
+            "非法 roadmap 状态流转：{} → {}",
+            objective_status_to_str(from),
+            objective_status_to_str(to)
+        ),
+    )
 }
 
 /// 服务层写事务单点：闭包内行级写，成功 commit、失败回滚（drop 即回滚）。

@@ -159,8 +159,10 @@ pub fn create_milestone(
     })
 }
 
-/// 里程碑状态流转写点：human 验收确认两写（现值守恒 + 台账行），事务尾链入
-/// 边沿一（后继 pending 开工）与边沿三（全 completed → roadmap 待验收）。
+/// 里程碑状态流转写点：human 验收确认两写（现值守恒 + 台账行）。现值读取与边表
+/// 判定都在写事务内（共库竞窗收口），UPDATE 带旧状态条件兜底（影响行数为零报
+/// 非法流转并整体回滚）；事务尾链入边沿一（后继 pending 开工）与边沿三
+/// （全 completed → roadmap 待验收）。
 ///
 /// # Errors
 /// milestone 缺席、非法边、须理由边缺理由、库级写失败。
@@ -172,36 +174,36 @@ pub fn transition_milestone(
     actor: TransitionActor,
     now: DateTime<Utc>,
 ) -> Result<(MilestoneRow, Vec<ObjectiveWrite>), SpecError> {
-    let repos = Repos::new(conn);
-    let milestone = require_milestone(&repos, milestone_id)?;
-    if !MILESTONE_MACHINE.can_transition(milestone.status, to) {
-        return Err(SpecError::new(
-            SpecErrorCode::IllegalTransition,
-            format!(
-                "非法 milestone 状态流转：{} → {}",
-                objective_status_to_str(milestone.status),
-                objective_status_to_str(to)
-            ),
-        ));
-    }
-    assert_note_when_required(&milestone, to, note)?;
     let ts = ts_str(now);
-    let from = milestone.status;
-    let roadmap_id = milestone.roadmap_id.clone();
-    let id = milestone.id.clone();
     let note = note.map(str::to_owned);
     let writes = with_tx(conn, |tx| {
         let repos = Repos::new(tx);
-        repos
+        let milestone = require_milestone(&repos, milestone_id)?;
+        if !MILESTONE_MACHINE.can_transition(milestone.status, to) {
+            return Err(illegal_objective_transition(
+                "milestone",
+                milestone.status,
+                to,
+            ));
+        }
+        assert_note_when_required(&milestone, to, note.as_deref())?;
+        let updated = repos
             .milestones
-            .update_status(&id, to, &ts)
+            .update_status(&milestone.id, milestone.status, to, &ts)
             .map_err(|e| db(&e))?;
+        if !updated {
+            return Err(illegal_objective_transition(
+                "milestone",
+                milestone.status,
+                to,
+            ));
+        }
         repos
             .transitions
             .append(&TransitionInsert {
                 entity_kind: "milestone",
-                entity_id: &id,
-                from_status: objective_status_to_str(from),
+                entity_id: &milestone.id,
+                from_status: objective_status_to_str(milestone.status),
                 to_status: objective_status_to_str(to),
                 note: note.as_deref(),
                 actor: actor.as_str(),
@@ -209,15 +211,16 @@ pub fn transition_milestone(
             })
             .map_err(|e| db(&e))?;
         if to == ObjectiveStatus::Completed {
-            return chain_on_completed(&repos, &roadmap_id, &id, &ts, actor);
+            return chain_on_completed(&repos, &milestone.roadmap_id, &milestone.id, &ts, actor);
         }
         Ok(Vec::new())
     })?;
+    let repos = Repos::new(conn);
     let fresh = repos
         .milestones
-        .find_by_id(&id)
+        .find_by_id(milestone_id)
         .map_err(|e| db(&e))?
-        .ok_or_else(|| milestone_lost(&id))?;
+        .ok_or_else(|| milestone_lost(milestone_id))?;
     Ok((fresh, writes))
 }
 
@@ -410,7 +413,7 @@ fn chain_on_completed(
     Ok(writes)
 }
 
-/// 一次两写：现值 UPDATE + 台账 append，并把记录推入写出参。
+/// 一次两写：现值 UPDATE（带旧状态条件）+ 台账 append，并把记录推入写出参。
 fn advance(
     repos: &Repos<'_>,
     write: &ObjectiveWrite,
@@ -418,15 +421,22 @@ fn advance(
     actor: TransitionActor,
     writes: &mut Vec<ObjectiveWrite>,
 ) -> Result<(), SpecError> {
-    match write.entity_kind {
+    let updated = match write.entity_kind {
         "milestone" => repos
             .milestones
-            .update_status(&write.entity_id, write.to, ts)
+            .update_status(&write.entity_id, write.from, write.to, ts)
             .map_err(|e| db(&e))?,
         _ => repos
             .roadmaps
-            .update_status(&write.entity_id, write.to, ts)
+            .update_status(&write.entity_id, write.from, write.to, ts)
             .map_err(|e| db(&e))?,
+    };
+    if !updated {
+        return Err(illegal_objective_transition(
+            write.entity_kind,
+            write.from,
+            write.to,
+        ));
     }
     repos
         .transitions
@@ -442,6 +452,22 @@ fn advance(
         .map_err(|e| db(&e))?;
     writes.push(write.clone());
     Ok(())
+}
+
+/// 非法流转拒绝单点（边表判定与旧状态条件兜底同码归并）。
+fn illegal_objective_transition(
+    entity_kind: &str,
+    from: ObjectiveStatus,
+    to: ObjectiveStatus,
+) -> SpecError {
+    SpecError::new(
+        SpecErrorCode::IllegalTransition,
+        format!(
+            "非法 {entity_kind} 状态流转：{} → {}",
+            objective_status_to_str(from),
+            objective_status_to_str(to)
+        ),
+    )
 }
 
 /// 须理由边（退回）缺理由即拒。

@@ -43,7 +43,15 @@ impl std::fmt::Debug for SpecService {
 struct NoopDocWriter;
 
 impl DocWriter for NoopDocWriter {
-    fn write(&self, _rel_path: &str, _content: &str) -> Result<(), SpecError> {
+    fn stage(&self, _rel_path: &str, _content: &str) -> Result<(), SpecError> {
+        Ok(())
+    }
+
+    fn publish(&self, _rel_path: &str) -> Result<(), SpecError> {
+        Ok(())
+    }
+
+    fn discard(&self, _rel_path: &str) -> Result<(), SpecError> {
         Ok(())
     }
 
