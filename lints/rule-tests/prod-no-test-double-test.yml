@@ -1,0 +1,27 @@
+id: prod-no-test-double
+valid:
+  - |
+    pub trait CommandRunner {
+        fn run(&self);
+    }
+    pub struct SystemRunner;
+  - |
+    #[cfg(test)]
+    mod tests {
+        struct FakeRunner;
+        struct StubWriter;
+    }
+  - |
+    #[cfg(test)]
+    struct MockClock;
+invalid:
+  - |
+    pub struct FakeRunner;
+  - |
+    struct StubWriter;
+  - |
+    pub struct ClockMock;
+  - |
+    enum DummyState { A }
+  - |
+    mod test_helpers {}

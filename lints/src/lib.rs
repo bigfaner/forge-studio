@@ -21,6 +21,8 @@ pub const BOUNDARIES: &str = "crate-boundaries";
 pub const EXTERNAL_BOUNDARIES: &str = "external-boundaries";
 /// 规则 ID：正式依赖禁用测试缝 feature。
 pub const NORMAL_FEATURES: &str = "forbidden-normal-features";
+/// 规则 ID：正式依赖禁止引入测试专用库或测试专用 feature。
+pub const PROD_NO_TEST_DEPS: &str = "prod-no-test-deps";
 /// 规则 ID：工作区 lint 继承校验。
 pub const WORKSPACE_LINTS: &str = "workspace-lints-inherit";
 
@@ -115,11 +117,31 @@ pub fn external_exclusive() -> BTreeMap<&'static str, &'static [&'static str]> {
     .into()
 }
 
-/// 正式依赖（`[dependencies]`）禁止开启的 feature 清单：`(workspace_crate, dep_name, banned_features)`。
+/// 正式依赖（`[dependencies]`）禁止开启的特定 feature 清单：`(workspace_crate, dep_name, banned_features)`。
 #[must_use]
 pub fn forbidden_normal_features()
 -> &'static [(&'static str, &'static str, &'static [&'static str])] {
     &[("forge-mcp", "rmcp", &["transport-child-process"])]
+}
+
+/// 仅允许出现在 `[dev-dependencies]` 的测试专用第三方库清单。
+#[must_use]
+pub fn dev_only_crates() -> &'static [&'static str] {
+    &[
+        "assert_cmd",
+        "fake",
+        "faux",
+        "insta",
+        "mockall",
+        "mockito",
+        "predicates",
+        "pretty_assertions",
+        "proptest",
+        "quickcheck",
+        "rstest",
+        "tempfile",
+        "wiremock",
+    ]
 }
 
 /// 调用 `cargo metadata --no-deps --format-version 1` 加载工作区精确依赖图。
@@ -298,28 +320,100 @@ fn check_package_dependencies(
         }
 
         if dep.kind.is_none() {
-            for &(target_crate, target_dep, banned_features) in forbidden_normal_features() {
-                if pkg.name == target_crate && dep.name == target_dep {
-                    for feat in &dep.features {
-                        if banned_features.contains(&feat.as_str()) {
-                            out.push(Diagnostic {
-                                rule: NORMAL_FEATURES,
-                                location: location.to_owned(),
-                                message: format!(
-                                    "`{}` 的正式依赖 `{}` 禁止开启测试缝 feature `{feat}`",
-                                    pkg.name, dep.name
-                                ),
-                                note: Some(
-                                    "测试专用 feature 只允许声明在 [dev-dependencies] 中".to_owned(),
-                                ),
-                                help: format!(
-                                    "将 `{feat}` 从 {location} 的 [dependencies] 移至 [dev-dependencies]"
-                                ),
-                            });
-                        }
-                    }
-                }
+            check_forbidden_normal_features(&pkg.name, dep, location, out);
+            check_prod_test_dependencies(&pkg.name, dep, location, out);
+        }
+    }
+}
+
+fn check_prod_test_dependencies(
+    pkg_name: &str,
+    dep: &DepMeta,
+    location: &str,
+    out: &mut Vec<Diagnostic>,
+) {
+    if dev_only_crates().contains(&dep.name.as_str()) {
+        out.push(Diagnostic {
+            rule: PROD_NO_TEST_DEPS,
+            location: location.to_owned(),
+            message: format!(
+                "`{pkg_name}` 的正式依赖 [dependencies] 禁止引入测试专用库 `{}`",
+                dep.name
+            ),
+            note: Some("测试专用库只能声明在 [dev-dependencies] 中，不得进入正式产物".to_owned()),
+            help: format!(
+                "将 `{}` 从 {location} 的 [dependencies] 移至 [dev-dependencies]",
+                dep.name
+            ),
+        });
+    }
+
+    for feat in &dep.features {
+        if is_test_only_feature(feat) {
+            out.push(Diagnostic {
+                rule: PROD_NO_TEST_DEPS,
+                location: location.to_owned(),
+                message: format!(
+                    "`{pkg_name}` 的正式依赖 `{}` 禁止开启测试专用 feature `{feat}`",
+                    dep.name
+                ),
+                note: Some(
+                    "含 test/mock/fake/stub 语义的 feature 只允许在 [dev-dependencies] 启用"
+                        .to_owned(),
+                ),
+                help: format!(
+                    "将 `{feat}` 从 {location} 的 [dependencies] 移至 [dev-dependencies]"
+                ),
+            });
+        }
+    }
+}
+
+fn is_test_only_feature(feature: &str) -> bool {
+    let lower = feature.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "test" | "testing" | "mock" | "fake" | "stub"
+    ) || lower.starts_with("test-")
+        || lower.starts_with("test_")
+        || lower.starts_with("mock-")
+        || lower.starts_with("mock_")
+        || lower.starts_with("fake-")
+        || lower.starts_with("fake_")
+        || lower.starts_with("stub-")
+        || lower.starts_with("stub_")
+        || lower.ends_with("-test")
+        || lower.ends_with("_test")
+        || lower.ends_with("-tests")
+        || lower.ends_with("_tests")
+}
+
+fn check_forbidden_normal_features(
+    pkg_name: &str,
+    dep: &DepMeta,
+    location: &str,
+    out: &mut Vec<Diagnostic>,
+) {
+    for &(target_crate, target_dep, banned_features) in forbidden_normal_features() {
+        if pkg_name != target_crate || dep.name != target_dep {
+            continue;
+        }
+        for feat in &dep.features {
+            if !banned_features.contains(&feat.as_str()) {
+                continue;
             }
+            out.push(Diagnostic {
+                rule: NORMAL_FEATURES,
+                location: location.to_owned(),
+                message: format!(
+                    "`{pkg_name}` 的正式依赖 `{}` 禁止开启测试缝 feature `{feat}`",
+                    dep.name
+                ),
+                note: Some("测试专用 feature 只允许声明在 [dev-dependencies] 中".to_owned()),
+                help: format!(
+                    "将 `{feat}` 从 {location} 的 [dependencies] 移至 [dev-dependencies]"
+                ),
+            });
         }
     }
 }

@@ -50,10 +50,11 @@ fn run_boundaries(root: &Path) -> ExitCode {
     let diagnostics = forge_lints::check_workspace(&metadata);
     if diagnostics.is_empty() {
         println!(
-            "PASS {} / {} / {} / {}",
+            "PASS {} / {} / {} / {} / {}",
             forge_lints::BOUNDARIES,
             forge_lints::EXTERNAL_BOUNDARIES,
             forge_lints::NORMAL_FEATURES,
+            forge_lints::PROD_NO_TEST_DEPS,
             forge_lints::WORKSPACE_LINTS
         );
         return ExitCode::SUCCESS;

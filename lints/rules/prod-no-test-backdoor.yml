@@ -1,0 +1,90 @@
+id: prod-no-test-backdoor
+language: Rust
+severity: error
+files:
+  - "crates/*/src/**/*.rs"
+ignores:
+  - "**/tests.rs"
+  - "**/tests/**/*.rs"
+message: "正式代码禁止为测试用例开后门（测试开关配置项、测试专用方法、枚举测试变体或函数内 cfg!(test)/#[cfg(test)] 分支）"
+note: |
+  修复：删除正式代码中的测试开关字段/参数/CLI 选项/变体与 `cfg!(test)` 分支；
+  可测试性须通过干净的抽象 trait 与构造参数注入（在测试进程组合根传入替身），
+  不得在正式逻辑里按测试条件分叉执行路径。
+rule:
+  any:
+    # 1. 正式函数体内的 cfg!(test) / cfg!(not(test)) 分支
+    - kind: macro_invocation
+      all:
+        - has:
+            field: macro
+            regex: '^(?:core::|std::)?cfg$'
+        - has:
+            kind: token_tree
+            regex: '(?s)\btest\b'
+    # 2. 正式函数体块内部的 #[cfg(test)] 后门语句
+    - kind: attribute_item
+      regex: '^\s*#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*$'
+      inside:
+        kind: block
+        stopBy: end
+    # 3. 结构体配置字段 / 常量 / 函数参数的测试开关命名
+    - any:
+        - kind: field_declaration
+          has:
+            field: name
+            kind: field_identifier
+            regex: '(?i)^(?:test_mode|testing_mode|is_test(?:ing)?|in_test(?:ing)?|for_test(?:ing)?|test_only|test_flag|test_switch|test_hook|test_bypass|test_override|test_profile|test_config|mock_mode|fake_mode|stub_mode|e2e_mode|replay_mode|use_mock|use_fake|use_stub|use_replay|skip_in_test|bypass_in_test|disable_in_test|allow_test_.*|enable_test_.*|mock_.*|fake_.*|stub_.*|.*_for_test|.*_in_test|.*_test_mode|.*_test_only|.*_mock|.*_fake|.*_stub)$'
+        - kind: parameter
+          has:
+            field: pattern
+            kind: identifier
+            regex: '(?i)^(?:test_mode|testing_mode|is_test(?:ing)?|in_test(?:ing)?|for_test(?:ing)?|test_only|test_flag|test_switch|test_hook|test_bypass|test_override|test_profile|test_config|mock_mode|fake_mode|stub_mode|e2e_mode|replay_mode|use_mock|use_fake|use_stub|use_replay|skip_in_test|bypass_in_test|disable_in_test|allow_test_.*|enable_test_.*|mock_.*|fake_.*|stub_.*|.*_for_test|.*_in_test|.*_test_mode|.*_test_only|.*_mock|.*_fake|.*_stub)$'
+        - any:
+            - kind: const_item
+            - kind: static_item
+          has:
+            field: name
+            kind: identifier
+            regex: '(?i)^(?:test_mode|testing_mode|is_test(?:ing)?|in_test(?:ing)?|for_test(?:ing)?|test_only|test_flag|test_switch|test_hook|test_bypass|test_override|test_profile|test_config|mock_mode|fake_mode|stub_mode|e2e_mode|replay_mode|use_mock|use_fake|use_stub|use_replay|.*_for_test|.*_test_mode|.*_test_only)$'
+    # 4. 正式函数/方法的测试后门命名
+    - kind: function_item
+      has:
+        field: name
+        kind: identifier
+        regex: '(?i)^(?:.*_for_test(?:ing|s)?|.*_in_test(?:ing|s)?|.*_test_mode|.*_test_only|with_test_.*|enable_test_.*|set_test_.*|with_mock.*|with_fake.*|with_stub.*|set_mock.*|set_fake.*|set_stub.*|use_mock.*|use_fake.*|use_stub.*)$'
+    # 5. 枚举中的测试/替身模式变体
+    - kind: enum_variant
+      has:
+        field: name
+        kind: identifier
+        regex: '^(?:TestMode|TestingMode|TestOnly|ForTest|Mock|Mocked|Fake|Stub|Stubbed|Dummy|Replay|ReplayMode|E2eMode|(?:Mock|Fake|Stub|Dummy)[A-Z0-9_].*|.*(?:Mock|Fake|Stub|Dummy|TestMode))$'
+    # 6. CLI #[arg(...)] 或 #[serde(...)] 暴露测试开关别名
+    - kind: attribute_item
+      regex: '(?i)#\[\s*(?:arg|serde)\b[^\]]*(?:test[-_]?mode|test[-_]?only|test[-_]?profile|is[-_]?test|use[-_]?(?:mock|fake|stub|replay)|(?:mock|fake|stub|replay|e2e)[-_]?mode)\b'
+  not:
+    any:
+      - follows:
+          kind: attribute_item
+          regex: '^\s*#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*$'
+          stopBy:
+            not:
+              any:
+                - kind: attribute_item
+                - kind: line_comment
+                - kind: block_comment
+      - inside:
+          stopBy: end
+          any:
+            - kind: mod_item
+            - kind: impl_item
+            - kind: function_item
+          follows:
+            kind: attribute_item
+            regex: '^\s*#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*$'
+            stopBy:
+              not:
+                any:
+                  - kind: attribute_item
+                  - kind: line_comment
+                  - kind: block_comment

@@ -1,0 +1,25 @@
+id: no-weak-test-assertions
+language: Rust
+severity: error
+files:
+  - "crates/**/*.rs"
+  - "lints/**/*.rs"
+message: "测试禁止使用只验存在/成败的弱断言（is_ok / is_err / is_some / !is_empty / len() > 0）"
+note: |
+  修复：改为对返回值、精确长度或错误码的强断言，避免「只要报错/非空就绿」的假绿：
+  - `assert!(res.is_ok())` → `let val = res.expect("..."); assert_eq!(val, expected);`
+  - `assert!(res.is_err())` → `let err = res.expect_err("..."); assert_eq!(err.code, ExpectedCode);`
+  - `assert!(opt.is_some())` → `assert_eq!(opt, Some(expected));` 或 `let v = opt.expect("...");`
+  - `assert!(!v.is_empty())` / `assert!(v.len() > 0)` → `assert_eq!(v.len(), N);` 或断言关键元素内容
+rule:
+  kind: macro_invocation
+  all:
+    - has:
+        field: macro
+        regex: '^(?:core::|std::)?(?:debug_)?assert$'
+    - has:
+        kind: token_tree
+        any:
+          - regex: '(?s)^\(\s*[^;]+\.(?:is_ok|is_err|is_some)\s*\(\s*\)\s*(?:\)|,\s*")'
+          - regex: '(?s)^\(\s*!\s*[^;]+\.is_empty\s*\(\s*\)\s*(?:\)|,\s*")'
+          - regex: '(?s)^\(\s*[^;]+\.len\s*\(\s*\)\s*(?:>\s*0|>=\s*1)\s*(?:\)|,\s*")'

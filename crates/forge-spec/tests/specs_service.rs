@@ -450,10 +450,10 @@ fn create_rejects_illegal_slug_via_derived_doc_path() {
         spec_doc_rel_path("spec-v2").expect("legal slug"),
         ".forge/specs/spec-v2/spec.md"
     );
-    assert!(spec_doc_rel_path("a/b").is_err());
-    assert!(spec_doc_rel_path("a\\b").is_err());
-    assert!(spec_doc_rel_path("..").is_err());
-    assert!(spec_doc_rel_path("").is_err());
+    for bad in ["a/b", "a\\b", "..", ""] {
+        let err = spec_doc_rel_path(bad).expect_err("illegal slug should be rejected");
+        assert_eq!(err.code, SpecErrorCode::SlugInvalid, "slug={bad}");
+    }
 }
 
 // ── 更新 ──

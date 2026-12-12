@@ -1,0 +1,53 @@
+id: prod-no-test-double
+language: Rust
+severity: error
+files:
+  - "crates/*/src/**/*.rs"
+ignores:
+  - "**/tests.rs"
+  - "**/tests/**/*.rs"
+message: "正式代码中禁止定义或引入测试替身（Fake/Mock/Stub/Dummy）"
+note: |
+  修复：将测试替身移至 `tests/` 集成测试目录或 `#[cfg(test)] mod tests` 内部；
+  正式代码只定义抽象 trait 与真实生产实现，不得包含替身实现。
+rule:
+  any:
+    - any:
+        - kind: struct_item
+        - kind: enum_item
+        - kind: trait_item
+      has:
+        field: name
+        kind: type_identifier
+        regex: '^(?:Fake|Mock|Stub|Dummy)[A-Z0-9_]|(?:Fake|Mock|Stub|Dummy)$'
+    - kind: mod_item
+      has:
+        field: name
+        kind: identifier
+        regex: '^(?:fake|fakes|mock|mocks|stub|stubs|test_helpers|test_support)$'
+  not:
+    any:
+      - follows:
+          kind: attribute_item
+          regex: '^\s*#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*$'
+          stopBy:
+            not:
+              any:
+                - kind: attribute_item
+                - kind: line_comment
+                - kind: block_comment
+      - inside:
+          stopBy: end
+          any:
+            - kind: mod_item
+            - kind: impl_item
+            - kind: function_item
+          follows:
+            kind: attribute_item
+            regex: '^\s*#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*$'
+            stopBy:
+              not:
+                any:
+                  - kind: attribute_item
+                  - kind: line_comment
+                  - kind: block_comment

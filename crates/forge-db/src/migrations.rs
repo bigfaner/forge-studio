@@ -313,7 +313,12 @@ mod tests {
                 "THIS IS NOT SQL;".to_owned(),
             ],
         };
-        assert!(apply_migration(&conn, &migration, "spec").is_err());
+        let err =
+            apply_migration(&conn, &migration, "spec").expect_err("非法 SQL 迁移必须失败并回滚");
+        assert!(
+            matches!(err, crate::errors::OpenError::Sqlite(_)),
+            "应返回 OpenError::Sqlite，实际：{err:?}"
+        );
         let rows: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM schema_meta WHERE domain = 'spec'",

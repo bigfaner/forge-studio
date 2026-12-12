@@ -419,8 +419,12 @@ fn readonly_open_cannot_write() {
     let conn = open_readonly(&temp_db(&dir)).unwrap();
     let count: i64 = scalar(&conn, "SELECT COUNT(*) FROM schema_meta");
     assert!(count > 0);
-    assert!(
-        conn.execute("INSERT INTO spec_projects (id, name) VALUES (1, 'x')", [])
-            .is_err()
+    let err = conn
+        .execute("INSERT INTO spec_projects (id, name) VALUES (1, 'x')", [])
+        .expect_err("只读连接必须拒绝写入");
+    assert_eq!(
+        err.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::ReadOnly),
+        "应报 SQLITE_READONLY，实际：{err}"
     );
 }

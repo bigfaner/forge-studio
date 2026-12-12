@@ -1,0 +1,50 @@
+id: prod-no-test-env
+language: Rust
+severity: error
+files:
+  - "crates/*/src/**/*.rs"
+ignores:
+  - "**/tests.rs"
+  - "**/tests/**/*.rs"
+message: "正式代码禁止读取测试/替身开关环境变量"
+note: |
+  修复：移除正式路径对 TEST/MOCK/FAKE/STUB/E2E/REPLAY 环境变量的读取；
+  测试替身只允许经构造参数或 trait 在测试组合根注入，正式装配不读任何测试配置。
+rule:
+  any:
+    - kind: call_expression
+      all:
+        - has:
+            field: function
+            regex: '(?:^|::|\.)(?:var|var_os|env_var)$'
+        - has:
+            field: arguments
+            has:
+              kind: string_literal
+              regex: '(?i)(?:^|["_\-])(?:test|mock|fake|stub|e2e|replay)(?:["_\-]|$)'
+    - kind: macro_invocation
+      all:
+        - has:
+            field: macro
+            regex: '^(?:std::)?(?:option_env|env)$'
+        - has:
+            kind: token_tree
+            has:
+              kind: string_literal
+              regex: '(?i)(?:^|["_\-])(?:test|mock|fake|stub|e2e|replay)(?:["_\-]|$)'
+  not:
+    inside:
+      stopBy: end
+      any:
+        - kind: mod_item
+        - kind: impl_item
+        - kind: function_item
+      follows:
+        kind: attribute_item
+        regex: '^\s*#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*$'
+        stopBy:
+          not:
+            any:
+              - kind: attribute_item
+              - kind: line_comment
+              - kind: block_comment

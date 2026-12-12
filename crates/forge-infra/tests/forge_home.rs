@@ -124,10 +124,8 @@ fn no_level_hits_falls_to_user_default_and_creates() -> Result<(), Box<dyn Error
     assert_eq!(result.root, expected);
     assert_eq!(result.level, FoundLevel::UserDefault);
     assert!(result.created, "兜底级应新建目录树");
-    assert!(
-        fs::metadata(expected.join("db").join("forge")).is_ok(),
-        "库文件目录应已创建"
-    );
+    let db_dir = fs::metadata(expected.join("db").join("forge")).expect("库文件目录应已创建");
+    assert!(db_dir.is_dir(), "db/forge 应为目录而非普通文件");
     Ok(())
 }
 

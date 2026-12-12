@@ -1,0 +1,46 @@
+id: prod-no-bare-test-fn
+language: Rust
+severity: error
+files:
+  - "crates/*/src/**/*.rs"
+ignores:
+  - "**/tests.rs"
+  - "**/tests/**/*.rs"
+message: "正式源码文件（src/）中的 #[test] 函数必须收敛在 #[cfg(test)] 模块内"
+note: |
+  修复：将单元测试移入 `#[cfg(test)] mod tests { ... }` 或独立的 `tests/` 集成测试文件，
+  避免测试代码散落在正式模块作用域中。
+rule:
+  kind: function_item
+  follows:
+    kind: attribute_item
+    regex: '^\s*#\[\s*(?:core::prelude::v\d+::|std::prelude::v\d+::|tokio::)?test\b'
+    stopBy:
+      not:
+        any:
+          - kind: attribute_item
+          - kind: line_comment
+          - kind: block_comment
+  not:
+    any:
+      - follows:
+          kind: attribute_item
+          regex: '^\s*#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*$'
+          stopBy:
+            not:
+              any:
+                - kind: attribute_item
+                - kind: line_comment
+                - kind: block_comment
+      - inside:
+          stopBy: end
+          kind: mod_item
+          follows:
+            kind: attribute_item
+            regex: '^\s*#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*$'
+            stopBy:
+              not:
+                any:
+                  - kind: attribute_item
+                  - kind: line_comment
+                  - kind: block_comment

@@ -1,0 +1,79 @@
+id: prod-no-test-backdoor
+valid:
+  - |
+    // 业务质量门中的 test 字段与普通依赖注入合法
+    pub struct QualityGate {
+        pub compile: bool,
+        pub fmt: bool,
+        pub lint: bool,
+        pub test: bool,
+    }
+    pub struct Service<'a> {
+        runner: &'a dyn CommandRunner,
+    }
+    impl<'a> Service<'a> {
+        pub fn new(runner: &'a dyn CommandRunner) -> Self {
+            Self { runner }
+        }
+    }
+  - |
+    #[cfg(test)]
+    mod tests {
+        struct Helper {
+            test_mode: bool,
+        }
+        fn new_for_test() -> Helper {
+            Helper { test_mode: true }
+        }
+    }
+invalid:
+  - |
+    pub struct Config {
+        pub test_mode: bool,
+    }
+  - |
+    pub struct Options {
+        pub use_mock: bool,
+    }
+  - |
+    pub fn open(use_fake: bool) {}
+  - |
+    impl Service {
+        pub fn new_for_test() -> Self {
+            unimplemented!()
+        }
+    }
+  - |
+    impl Service {
+        pub fn with_mock_runner(self) -> Self {
+            self
+        }
+    }
+  - |
+    pub enum Backend {
+        Real,
+        Mock,
+    }
+  - |
+    pub fn run() {
+        if cfg!(test) {
+            return;
+        }
+    }
+  - |
+    pub fn execute() {
+        #[cfg(test)]
+        {
+            return;
+        }
+    }
+  - |
+    pub struct CliArgs {
+        #[arg(long = "test-mode")]
+        pub mode: bool,
+    }
+  - |
+    pub struct WireConfig {
+        #[serde(rename = "testMode")]
+        pub mode: bool,
+    }

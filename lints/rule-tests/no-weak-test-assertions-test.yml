@@ -1,0 +1,40 @@
+id: no-weak-test-assertions
+valid:
+  - |
+    fn exact_checks() {
+        assert!(opt.is_none());
+        assert!(items.is_empty(), "应为空: {items:?}");
+        assert_eq!(items.len(), 2);
+        assert!(rows.len() >= 5, "样本集不应被裁剪");
+        assert!(applied_at.ends_with('Z') && applied_at.len() == 20);
+        let err = run().expect_err("should fail");
+        assert_eq!(err.code, ErrorCode::Invalid);
+    }
+invalid:
+  - |
+    fn weak_ok() {
+        assert!(run().is_ok());
+    }
+  - |
+    fn weak_err_multiline_with_comma_args() {
+        assert!(
+            conn.execute("INSERT INTO t (a, b) VALUES (1, 2)", [])
+                .is_err()
+        );
+    }
+  - |
+    fn weak_some_with_msg() {
+        assert!(find("x").is_some(), "应存在");
+    }
+  - |
+    fn weak_not_empty() {
+        assert!(!rows.is_empty());
+    }
+  - |
+    fn weak_len_gt_zero() {
+        assert!(rows.len() > 0, "至少一行");
+    }
+  - |
+    fn weak_len_ge_one() {
+        assert!(rows.len() >= 1);
+    }

@@ -1,0 +1,32 @@
+id: prod-no-test-env
+valid:
+  - |
+    fn prod_env() -> Option<String> {
+        std::env::var("FORGE_HOME").ok()
+    }
+  - |
+    fn latest_flag() -> Option<String> {
+        std::env::var("LATEST_VERSION").ok()
+    }
+  - |
+    #[cfg(test)]
+    mod tests {
+        fn helper() -> Option<String> {
+            std::env::var("FORGE_TEST_MODE").ok()
+        }
+    }
+invalid:
+  - |
+    fn bad_var() -> Option<String> {
+        std::env::var("FORGE_TEST_MODE").ok()
+    }
+  - |
+    fn bad_var_os() -> Option<std::ffi::OsString> {
+        env::var_os("USE_MOCK_RUNNER")
+    }
+  - |
+    fn bad_probe(p: &dyn EnvProbe) -> Option<String> {
+        p.env_var("FAKE_CLOCK")
+    }
+  - |
+    const BAD: Option<&str> = option_env!("E2E_REPLAY");

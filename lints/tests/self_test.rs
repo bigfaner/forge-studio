@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use forge_lints::{
     BOUNDARIES, CargoMetadata, DepMeta, Diagnostic, EXTERNAL_BOUNDARIES, NORMAL_FEATURES,
-    PackageMeta, WORKSPACE_LINTS, check_workspace, inherits_workspace_lints,
+    PROD_NO_TEST_DEPS, PackageMeta, WORKSPACE_LINTS, check_workspace, inherits_workspace_lints,
 };
 use tempfile::TempDir;
 
@@ -227,4 +227,37 @@ fn inherits_workspace_lints_handles_comments_tabs_and_dotted_keys() {
     ));
     assert!(!inherits_workspace_lints("[lints]\n# workspace = true\n"));
     assert!(!inherits_workspace_lints("[package]\nname = \"a\"\n"));
+}
+
+#[test]
+fn prod_dependencies_reject_test_only_crates_and_features_while_dev_allowed() {
+    let mut f = Fixture::compliant();
+    f.pkg_mut("forge-db").dependencies.push(DepMeta {
+        name: "tempfile".to_owned(),
+        kind: None,
+        features: Vec::new(),
+    });
+    f.pkg_mut("forge-spec").dependencies.push(DepMeta {
+        name: "forge-infra".to_owned(),
+        kind: None,
+        features: vec!["test-utils".to_owned()],
+    });
+    f.pkg_mut("forge-infra").dependencies.push(DepMeta {
+        name: "tempfile".to_owned(),
+        kind: Some("dev".to_owned()),
+        features: vec!["test-utils".to_owned()],
+    });
+
+    let diags = check_workspace(&f.metadata());
+    assert!(diags.iter().any(|d| d.rule == PROD_NO_TEST_DEPS
+        && d.location == "crates/forge-db/Cargo.toml"
+        && d.message.contains("tempfile")));
+    assert!(diags.iter().any(|d| d.rule == PROD_NO_TEST_DEPS
+        && d.location == "crates/forge-spec/Cargo.toml"
+        && d.message.contains("test-utils")));
+    assert!(
+        !diags
+            .iter()
+            .any(|d| d.location == "crates/forge-infra/Cargo.toml")
+    );
 }

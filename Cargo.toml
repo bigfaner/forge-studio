@@ -29,6 +29,8 @@ tempfile = "3"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+non_ascii_idents = "forbid"
+nonstandard_style = { level = "warn", priority = -1 }
 missing_docs = "warn"
 missing_debug_implementations = "warn"
 unreachable_pub = "warn"
@@ -48,6 +50,11 @@ pedantic = { level = "warn", priority = -1 }
 doc_markdown = "allow"
 allow_attributes = "warn"
 allow_attributes_without_reason = "warn"
+cognitive_complexity = "warn"
+renamed_function_params = "warn"
+redundant_test_prefix = "warn"
+cfg_not_test = "warn"
+assertions_on_result_states = "warn"
 unwrap_used = "warn"
 expect_used = "warn"
 panic = "warn"

@@ -1,9 +1,23 @@
+# 测试豁免：单测与标有 #[cfg(test)] 的集成测试辅助代码自动放行
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-dbg-in-tests = true
 allow-print-in-tests = true
 
+# 防上帝函数：行数、认知复杂度、嵌套深度与参数/布尔膨胀阈值
+too-many-lines-threshold = 100
+cognitive-complexity-threshold = 20
+excessive-nesting-threshold = 5
+too-many-arguments-threshold = 7
+max-fn-params-bools = 3
+max-struct-bools = 3
+
+# 命名规范：禁止常见占位符与过多单字母变量
+single-char-binding-names-threshold = 4
+disallowed-names = ["..", "foobar", "dummy", "asdf", "xxx"]
+
+# 禁止绕过统一出口直接写标准输出
 disallowed-methods = [
     { path = "std::io::stdout", reason = "禁止绕过统一出口直接写标准输出；MCP 协议帧经传输层发送，诊断信息写标准错误，CLI 显式输出请附 #[expect(..., reason = \"...\")]" },
     { path = "tokio::io::stdout", reason = "MCP 服务标准输出仅承载协议帧，禁止直接写异步标准输出；诊断信息请写标准错误" },

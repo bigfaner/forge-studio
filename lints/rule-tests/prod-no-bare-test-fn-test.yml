@@ -1,0 +1,19 @@
+id: prod-no-bare-test-fn
+valid:
+  - |
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn inside_cfg_test_mod() {}
+    }
+  - |
+    #[cfg(test)]
+    #[test]
+    fn explicitly_gated_test() {}
+invalid:
+  - |
+    #[test]
+    fn bare_test_in_prod_src() {}
+  - |
+    #[tokio::test]
+    async fn bare_async_test_in_prod_src() {}
