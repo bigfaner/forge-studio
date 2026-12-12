@@ -1,10 +1,3 @@
-//! Objective 链式开工作点：里程碑创建 / 流转 / 移动的机制边沿两写收口。
-//!
-//! 判定（`decide_objective_edge`）与写点分离：服务层动词事务尾消费判定，
-//! `advance` → 目标态由族语义唯一确定（`start` → `in_progress` /
-//! `accept` → `awaiting_acceptance`）；机制永不触碰 `completed` 终态
-//! （human-only 基）。台账行与现值写同事务两写收口。
-
 use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::Connection;
 
@@ -13,37 +6,22 @@ use crate::machines::{MILESTONE_MACHINE, ObjectiveStatus};
 use crate::repos::{AcEntry, MilestoneRow, Repos, TransitionInsert, objective_status_to_str};
 use crate::specs::TransitionActor;
 
-/// 链式边沿一次两写的一条记录（台账行 + 现值 UPDATE 成对落库）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObjectiveWrite {
-    /// 实体判别（台账 `entity_kind` 列）。
     pub entity_kind: &'static str,
-    /// 实体行 id。
     pub entity_id: String,
-    /// 流转源态。
     pub from: ObjectiveStatus,
-    /// 流转目标态。
     pub to: ObjectiveStatus,
 }
 
-/// 边沿触发族（本切片用到的三族；值对象输入，零 db）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ObjectiveEdgeTrigger {
-    /// 里程碑开工：`pending` 且前序全 `completed`。
-    MilestoneStart {
-        /// 前序里程碑是否全 `completed`（零前序视为 true）。
-        predecessors_all_completed: bool,
-    },
-    /// 路线图开工：首个里程碑创建信号。
+    MilestoneStart { predecessors_all_completed: bool },
     RoadmapStart,
-    /// 路线图待验收：全部里程碑 `completed`。
-    RoadmapAccept {
-        /// 全部里程碑是否 `completed`（零里程碑恒 false）。
-        milestones_all_completed: bool,
-    },
+    RoadmapAccept { milestones_all_completed: bool },
 }
 
-/// 边沿判定纯函数：`true` = advance（目标态两写），`false` = hold（无变化）。
+// 机制边沿只触发开工或待验收，永不触碰 completed 终态（human-only）。
 #[must_use]
 pub fn decide_objective_edge(current: ObjectiveStatus, trigger: &ObjectiveEdgeTrigger) -> bool {
     match trigger {
@@ -57,46 +35,28 @@ pub fn decide_objective_edge(current: ObjectiveStatus, trigger: &ObjectiveEdgeTr
     }
 }
 
-/// 创建写点入参（AC 条目已由里程碑服务校验并归一）。
 #[derive(Debug, Clone)]
 pub struct CreateMilestoneWrite {
-    /// 父 roadmap 行 id。
     pub roadmap_id: String,
-    /// 标题。
     pub title: String,
-    /// 目标简报；`None` = 省略。
     pub brief: Option<String>,
-    /// 已归一 AC 条目清单。
     pub ac_json: Vec<AcEntry>,
 }
 
-/// 移动写点入参（锚点校验由调用方在事务外完成）。
 #[derive(Debug, Clone)]
 pub struct MoveMilestoneWrite {
-    /// 父 roadmap 行 id。
     pub roadmap_id: String,
-    /// 待移动 milestone 行 id。
     pub milestone_id: String,
-    /// 锚点：置于该里程碑之前。
     pub before: Option<String>,
-    /// 锚点：置于该里程碑之后。
     pub after: Option<String>,
 }
 
-/// 移动出参：全量重排赋值 + 重排重判的开工两写清单。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MoveResult {
-    /// 新 seq 赋值清单（1 起连续）。
     pub assignments: Vec<(String, i64)>,
-    /// 重排重判触发的开工两写。
     pub started_writes: Vec<ObjectiveWrite>,
 }
 
-/// 创建里程碑写点（seq 链内 max+1 赋序）：首位创建即开工（两写），事务尾 roadmap
-/// `pending` → `in_progress` 两写。
-///
-/// # Errors
-/// roadmap 缺席、库级写失败。
 pub fn create_milestone(
     conn: &Connection,
     input: &CreateMilestoneWrite,
@@ -120,7 +80,6 @@ pub fn create_milestone(
         };
         repos.milestones.insert(&row).map_err(|e| db(&e))?;
         let mut writes = Vec::new();
-        // 首位（零前序）创建即开工——台账行 from='pending' actor='plugin-tool'。
         if decide_objective_edge(
             ObjectiveStatus::Pending,
             &ObjectiveEdgeTrigger::MilestoneStart {
@@ -136,7 +95,6 @@ pub fn create_milestone(
                 &mut writes,
             )?;
         }
-        // roadmap 开工边沿：首个里程碑创建时 pending → in_progress 两写。
         if decide_objective_edge(roadmap.status, &ObjectiveEdgeTrigger::RoadmapStart) {
             advance(
                 &repos,
@@ -159,13 +117,7 @@ pub fn create_milestone(
     })
 }
 
-/// 里程碑状态流转写点：human 验收确认两写（现值守恒 + 台账行）。现值读取与边表
-/// 判定都在写事务内（共库竞窗收口），UPDATE 带旧状态条件兜底（影响行数为零报
-/// 非法流转并整体回滚）；事务尾链入边沿一（后继 pending 开工）与边沿三
-/// （全 completed → roadmap 待验收）。
-///
-/// # Errors
-/// milestone 缺席、非法边、须理由边缺理由、库级写失败。
+// 现值读取、边表校验与带旧状态条件的 UPDATE 须同事务，收口共库并发竞窗。
 pub fn transition_milestone(
     conn: &Connection,
     milestone_id: &str,
@@ -224,11 +176,7 @@ pub fn transition_milestone(
     Ok((fresh, writes))
 }
 
-/// 移动里程碑写点：全量重排两步同事务 + 重排重判（重排至 pending 前序全 completed →
-/// 同事务开工，零活性延迟）。
-///
-/// # Errors
-/// roadmap/milestone 缺席、库级写失败。
+// 重排后同事务重判开工，避免前序已全完成的里程碑滞留 pending。
 pub fn move_milestone(
     conn: &Connection,
     input: &MoveMilestoneWrite,
@@ -320,8 +268,6 @@ pub fn move_milestone(
     })
 }
 
-/// 边沿一判定 + 开工两写（前序全 completed 的 pending milestone；零前序视为
-/// 前序全 completed）。
 fn start_milestone(
     repos: &Repos<'_>,
     milestone: &MilestoneRow,
@@ -354,8 +300,6 @@ fn start_milestone(
     )
 }
 
-/// 完成收口链：后继 `pending` 逐个重判开工（边沿一）→ 全 `completed` 且 roadmap
-/// `in_progress` 时 roadmap 转待验收（边沿三）。
 fn chain_on_completed(
     repos: &Repos<'_>,
     roadmap_id: &str,
@@ -413,7 +357,6 @@ fn chain_on_completed(
     Ok(writes)
 }
 
-/// 一次两写：现值 UPDATE（带旧状态条件）+ 台账 append，并把记录推入写出参。
 fn advance(
     repos: &Repos<'_>,
     write: &ObjectiveWrite,
@@ -454,7 +397,6 @@ fn advance(
     Ok(())
 }
 
-/// 非法流转拒绝单点（边表判定与旧状态条件兜底同码归并）。
 fn illegal_objective_transition(
     entity_kind: &str,
     from: ObjectiveStatus,
@@ -470,7 +412,6 @@ fn illegal_objective_transition(
     )
 }
 
-/// 须理由边（退回）缺理由即拒。
 fn assert_note_when_required(
     milestone: &MilestoneRow,
     to: ObjectiveStatus,
@@ -539,12 +480,11 @@ fn roadmap_lost(id: &str) -> SpecError {
     )
 }
 
-/// 时间戳写入库内拼写：ISO-8601 毫秒精度 Z 结尾（与 JS `toISOString()` 同形）。
+// 与 dsh 侧 JS toISOString() 保持同形（毫秒精度 Z 结尾）。
 fn ts_str(now: DateTime<Utc>) -> String {
     now.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-/// 服务层写事务单点：闭包内行级写，成功 commit、失败回滚（drop 即回滚）。
 fn with_tx<T>(
     conn: &Connection,
     f: impl FnOnce(&Connection) -> Result<T, SpecError>,
@@ -555,7 +495,6 @@ fn with_tx<T>(
     Ok(out)
 }
 
-/// rusqlite 错误 → typed 错误（按码判据，库级失败归 `DbWrite`）。
 fn db(e: &rusqlite::Error) -> SpecError {
     SpecError::new(SpecErrorCode::DbWrite, e.to_string())
 }

@@ -1,5 +1,3 @@
-//! spec 域迁移契约测试：指纹核对、空库自迁移、共库样本开库读表。
-
 mod support;
 
 use forge_db::digest_of;
@@ -10,7 +8,6 @@ use support::{
     remove_backup_files, statement_digests,
 };
 
-/// 固化期望值：三版指纹与 dsh 真实库一致。
 #[test]
 fn migration_fingerprints_match_dsh() {
     let digests = statement_digests(&spec_migrations());
@@ -19,7 +16,6 @@ fn migration_fingerprints_match_dsh() {
     assert_eq!(digests[2], DIGEST_V3);
 }
 
-/// 空库可自行应用 v1→v3，且落下的指纹与 dsh 同算法同值。
 #[test]
 fn empty_db_applies_migrations_and_lands_dsh_digests() {
     let root = tempfile::tempdir().expect("tempdir");
@@ -47,7 +43,6 @@ fn empty_db_applies_migrations_and_lands_dsh_digests() {
     assert_eq!(version_rows, 3);
 }
 
-/// 逐版迁移史建出的共库样本可打开并读出 spec 域八张表。
 #[test]
 fn shared_db_sample_opens_with_eight_spec_tables() {
     let (root, file) = build_shared_db_sample();
@@ -68,7 +63,6 @@ fn shared_db_sample_opens_with_eight_spec_tables() {
     drop(root);
 }
 
-/// 指纹算法与语句文本的逐字节契约：单语句指纹 golden vector 校验 digest_of 本身。
 #[test]
 fn digest_of_is_sha256_of_json_statements() {
     assert_eq!(

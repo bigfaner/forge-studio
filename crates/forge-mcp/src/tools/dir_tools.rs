@@ -1,8 +1,3 @@
-//! 目录工具：forge_dirs（目录事实单源与键发现面）与 forge_resolve_path（带参键解析）。
-//!
-//! 名字与参数同 dsh 内置工具（参照 forge-paths.ts @ 91a4736d）；目录数据单源
-//! forge-infra::forge_dirs 注册表，本文件不含第二份目录数据。只读。
-
 use forge_infra::forge_dirs::{DirParams, DirSources, registry, resolve};
 use rmcp::handler::server::router::tool::ToolRoute;
 use rmcp::schemars::JsonSchema;
@@ -13,15 +8,11 @@ use crate::errors::ForgeMcpError;
 use crate::server::{ForgeServer, ServerCtx};
 use crate::tools::spec_tools::{dyn_tool_route, non_empty};
 
-/// forge_dirs 的注册名。
 pub const DIRS_TOOL_NAME: &str = "forge_dirs";
-/// forge_resolve_path 的注册名。
 pub const RESOLVE_TOOL_NAME: &str = "forge_resolve_path";
 
-/// 两个目录工具的注册名清单（顺序 = 注册序）。
 pub const DIR_TOOL_NAMES: [&str; 2] = [DIRS_TOOL_NAME, RESOLVE_TOOL_NAME];
 
-/// 目录双工具的路由装配（处理器同步无 await，闭包内直包 `ready` future）。
 pub(crate) fn dir_tool_routes() -> Result<Vec<ToolRoute<ForgeServer>>, ForgeMcpError> {
     Ok(vec![
         dyn_tool_route::<ForgeDirsArgs>(
@@ -46,7 +37,6 @@ fn dir_error(message: impl Into<String>) -> ForgeMcpError {
     ForgeMcpError::spec_with("ERR_DIR_PATH_INVALID", message, json!({}))
 }
 
-/// 目录键（注册序）描述（`ERR_DIR_PATH_INVALID` 拒绝时点名合法集）。
 fn describe_destinations(entries: &[forge_infra::forge_dirs::DirKeyEntry]) -> String {
     entries
         .iter()
@@ -56,7 +46,6 @@ fn describe_destinations(entries: &[forge_infra::forge_dirs::DirKeyEntry]) -> St
         .join("; ")
 }
 
-/// 本次调用的目录事实来源（forge 根取发现链，workspaceRoot = 规范化检出根）。
 fn dir_sources(ctx: &ServerCtx, address: &crate::tools::context::ProjectAddress) -> DirSources {
     DirSources {
         forge_home: ctx.resolver.forge_home(),
@@ -65,7 +54,6 @@ fn dir_sources(ctx: &ServerCtx, address: &crate::tools::context::ProjectAddress)
     }
 }
 
-/// forge 目录参数校验：不得含路径分隔符或 `..`。
 fn is_valid_dir_param(value: &str) -> bool {
     !value.is_empty() && !value.contains(['/', '\\']) && !value.contains("..")
 }
@@ -166,19 +154,14 @@ fn handle_forge_resolve_path(
     serde_json::to_string_pretty(&receipt).map_err(|e| ForgeMcpError::serve(e.to_string()))
 }
 
-// ── 入参结构体（serde 派生 + schemars 派生 inputSchema，字段逐项对齐 dsh schema）──
-
-/// forge_dirs 入参。
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 pub struct ForgeDirsArgs {
-    /// 目录键。
     #[schemars(
         with = "String",
         description = "Directory key to look up (any key from the full listing); omitted = list all entries."
     )]
     #[serde(default, rename = "dirKey")]
     pub dir_key: Option<String>,
-    /// 项目检出根。
     #[schemars(
         with = "String",
         description = "Optional project root (absolute path). Defaults to the server process working directory."
@@ -187,30 +170,25 @@ pub struct ForgeDirsArgs {
     pub project_path: Option<String>,
 }
 
-/// forge_resolve_path 入参。
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 pub struct ForgeResolvePathArgs {
-    /// 带参目录键。
     #[schemars(
         with = "String",
         description = "Directory key with params — controlled enum generated from the declared entries: spec.dir (requires: slug); spec.dossier_dir (requires: slug, localId). Unknown dest is rejected with the legal set."
     )]
     pub dest: String,
-    /// 容器 slug。
     #[schemars(
         with = "String",
         description = "Container slug (feature directory name or proposal slug) — required by entries listing slug."
     )]
     #[serde(default)]
     pub slug: Option<String>,
-    /// 任务局部 id。
     #[schemars(
         with = "String",
         description = "Task local id (e.g. 1.1 / fix-1) — required by entries listing localId."
     )]
     #[serde(default, rename = "localId")]
     pub local_id: Option<String>,
-    /// 项目检出根。
     #[schemars(
         with = "String",
         description = "Optional project root (absolute path). Defaults to the server process working directory."

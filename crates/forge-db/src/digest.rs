@@ -1,15 +1,10 @@
-//! 语句集指纹：SHA-256(JSON.stringify(语句数组)) 的 Rust 等价实现。
-
 use std::fmt::Write as _;
 
 use sha2::{Digest, Sha256};
 
-/// 语句数组的指纹，与参照 JS 实现逐字节一致：
-/// `serde_json::to_string(&[String])` 与 `JSON.stringify(string[])` 同形
-/// （无空格分隔、非 ASCII 原样输出、控制字符与引号转义规则相同）。
+// 与 dsh 参照实现共享指纹协议：SHA-256(JSON.stringify(string[]))，依赖 serde_json 紧凑序列化同形。
 #[must_use]
 pub fn digest_of(statements: &[String]) -> String {
-    // Vec<String> 的序列化不会失败，缺省分支仅为类型闭合。
     let json = serde_json::to_string(statements).unwrap_or_default();
     let mut hasher = Sha256::new();
     hasher.update(json.as_bytes());

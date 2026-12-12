@@ -1,8 +1,3 @@
-//! 目录键注册表：基座键、项目键与规格键共九键，解析为纯函数零 IO。
-//!
-//! 描述文本与参照实现的 `forge_dirs` 输出逐字一致；带参键的参数经 `DirParams`
-//! 传入，依赖键按注册序先解析（注册表按依赖序登记）。
-
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -10,54 +5,31 @@ use thiserror::Error;
 
 use crate::project_key::derive_dir_name;
 
-/// 目录参数集：参数名 → 参数值。
 pub type DirParams = BTreeMap<String, String>;
 
-/// 同名键的已解析结果集：目录键 → 解析路径。
 pub type ResolvedByName = BTreeMap<&'static str, PathBuf>;
 
-/// 解析期的目录事实来源。
 #[derive(Debug, Clone)]
 pub struct DirSources {
-    /// 发现到的 forge 根。
     pub forge_home: PathBuf,
-    /// 项目的检出根（规范化真实路径）。
     pub workspace_root: PathBuf,
-    /// 项目主检出根（worktree 归拢后；与检出根同形）。
     pub project_root: PathBuf,
 }
 
-/// 目录键解析失败。
 #[derive(Debug, Error)]
 pub enum DirError {
-    /// 目录键未知。
     #[error("未知目录键 {key}，合法键：{}", valid.join("、"))]
-    UnknownKey {
-        /// 收到的未知键。
-        key: String,
-        /// 注册表合法键全集。
-        valid: Vec<String>,
-    },
-    /// 带参键缺参数。
+    UnknownKey { key: String, valid: Vec<String> },
     #[error("目录键 {key} 缺参数 {param}")]
     MissingParam {
-        /// 目录键。
         key: &'static str,
-        /// 缺失的参数名。
         param: &'static str,
     },
-    /// 依赖键尚未解析。
     #[error("目录键 {key} 的依赖 {dep} 未解析")]
-    UnresolvedDep {
-        /// 目录键。
-        key: &'static str,
-        /// 缺失的依赖键。
-        dep: String,
-    },
+    UnresolvedDep { key: &'static str, dep: String },
 }
 
 impl DirError {
-    /// 结构化错误码。
     #[must_use]
     pub fn code(&self) -> &'static str {
         match self {
@@ -68,30 +40,18 @@ impl DirError {
     }
 }
 
-/// 目录键解析闭包：来源、已解析依赖与参数 → 解析路径。
 type ResolveFn = fn(&DirSources, &ResolvedByName, &DirParams) -> Result<PathBuf, DirError>;
 
-/// 注册表条目：键、描述、依赖、参数与解析规则。
 #[derive(Clone, Debug)]
 pub struct DirKeyEntry {
-    /// 目录键。
     pub key: &'static str,
-    /// 描述文本（与参照逐字一致）。
     pub description: &'static str,
-    /// 依赖键或来源名。
     pub deps: &'static [&'static str],
-    /// 所需参数名（空 = 无参键）。
     pub params: &'static [&'static str],
-    /// 解析规则（纯函数零 IO）。
     resolve: ResolveFn,
 }
 
 impl DirKeyEntry {
-    /// 执行本条目的解析规则。
-    ///
-    /// # Errors
-    ///
-    /// 缺参数或依赖键未解析时报错。
     pub fn resolve(
         &self,
         sources: &DirSources,
@@ -102,7 +62,7 @@ impl DirKeyEntry {
     }
 }
 
-/// 注册表：九键按依赖序登记。
+// 注册序即依赖解析序：被依赖键必须排在依赖它的键之前；description 与参照实现逐字对齐。
 #[must_use]
 pub fn registry() -> Vec<DirKeyEntry> {
     vec![
@@ -212,39 +172,26 @@ fn require_param(
         .ok_or(DirError::MissingParam { key, param: name })
 }
 
-/// 单个键的解析结果。
 #[derive(Debug, Clone)]
 pub struct ResolvedDir {
-    /// 目录键。
     pub key: &'static str,
-    /// 描述文本。
     pub description: &'static str,
-    /// 所需参数名。
     pub params: Vec<&'static str>,
-    /// 解析出的路径；带参键缺参时为 `None`。
     pub dir: Option<PathBuf>,
 }
 
-/// 注册表解析结果：逐键解析行。
 #[derive(Debug, Clone)]
 pub struct ResolvedDirs {
-    /// 按注册序排列的解析行。
     pub dirs: Vec<ResolvedDir>,
 }
 
 impl ResolvedDirs {
-    /// 取指定键的解析行。
     #[must_use]
     pub fn get(&self, key: &str) -> Option<&ResolvedDir> {
         self.dirs.iter().find(|d| d.key == key)
     }
 }
 
-/// 解析注册表全部条目：无参键给路径，带参键参数齐备时给路径、缺参时路径为空。
-///
-/// # Errors
-///
-/// 依赖键未解析时报错。
 pub fn resolve(
     entries: &[DirKeyEntry],
     sources: &DirSources,

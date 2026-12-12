@@ -1,8 +1,3 @@
-//! forge-mcp 契约测试：经 rmcp 进程内传输驱动真实服务。
-//!
-//! 覆盖：tools/list 清单与 schema、写工具回执尾两行、结构化错误码、
-//! 人专边与须附理由边的策略门、台账 actor、公开接口核对落库状态。
-
 #![cfg(test)]
 
 #[cfg(test)]
@@ -16,8 +11,6 @@ use support::{call_tool, project_key_of, session, ui_transition};
 
 use forge_mcp::ForgeMcpError;
 
-/// dsh 内置工具名全集：规格六 + 路线图五 + 里程碑六 + restore_context + 目录双工具
-/// （顺序 = 注册序）。
 const EXPECTED_TOOL_NAMES: [&str; 20] = [
     "create_spec",
     "update_spec",
@@ -53,7 +46,6 @@ fn create_args(slug: &str) -> Value {
     })
 }
 
-/// 建一个规格，返回项目键。
 async fn seed_spec(slug: &str) -> (support::TestSession, String) {
     let session = session().await;
     let key = project_key_of(&session.project_root);
@@ -82,7 +74,6 @@ async fn tools_list_exposes_exactly_the_twenty_builtin_tools() {
     let mut expected = EXPECTED_TOOL_NAMES.to_vec();
     expected.sort_unstable();
     assert_eq!(names, expected, "工具清单与 dsh 内置 20 工具不一致");
-    // 不含 enter_spec / exit_spec / 派发循环类工具。
     for banned in [
         "enter_spec",
         "exit_spec",
@@ -116,7 +107,6 @@ async fn tools_list_schema_snapshot_matches_frozen_expectations() {
     }
 }
 
-/// 各工具的冻结 schema 快照（`tests/snapshots/{tool}.json`，schemars 派生形状漂移即红）。
 fn expected_schema(name: &str) -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -136,7 +126,6 @@ async fn create_spec_writes_receipt_and_persists_row_and_doc() {
         .expect("create_spec 应成功");
     assert!(receipt.contains("当前阶段：草稿"), "缺当前阶段：{receipt}");
     assert!(receipt.contains("下一步可做："), "缺下一步指引：{receipt}");
-    // 落库状态经公开接口核对（list_specs）。
     let receipt = call_tool(
         &session,
         "list_specs",
@@ -184,7 +173,6 @@ async fn create_spec_rejects_escape_doc_paths_with_structured_error() {
             .expect_err("越界 doc_path 应拒绝");
         assert_eq!(err.code, "ERR_SPEC_DOC_PATH_INVALID", "path={bad} {err:?}");
     }
-    // 零落库、零写盘：escape 规格不可列出，越界文件不存在。
     let receipt = call_tool(
         &session,
         "list_specs",
@@ -212,7 +200,6 @@ async fn transition_receipt_carries_terminal_stage_and_ledger_actor() {
         receipt.contains("当前阶段：待评审"),
         "缺当前阶段：{receipt}"
     );
-    // 台账 actor 经公开接口核对（query_spec include=transitions 回执带台账尾帧）。
     let receipt = call_tool(
         &session,
         "query_spec",
@@ -230,7 +217,6 @@ async fn transition_receipt_carries_terminal_stage_and_ledger_actor() {
     );
 }
 
-/// 铺到指定状态的规格（全部经 MCP 机械边，生产写径可达）。
 async fn seed_spec_at(slug: &str, status: &str) -> support::TestSession {
     let (session, _key) = seed_spec(slug).await;
     let mut args = create_args(slug);
@@ -282,7 +268,6 @@ async fn query_status(session: &support::TestSession, slug: &str) -> String {
 #[tokio::test]
 async fn human_only_edges_are_rejected_with_explicit_errors() {
     let session = seed_spec_at("human", "awaiting_acceptance").await;
-    // 待验收 → 已完成：人专边拒绝。
     let err = call_tool(
         &session,
         "transition_spec",
@@ -293,7 +278,6 @@ async fn human_only_edges_are_rejected_with_explicit_errors() {
     assert_eq!(err.code, "ERR_SPEC_HUMAN_ONLY_EDGE", "{err:?}");
     assert_eq!(err.data["from"], "awaiting_acceptance");
     assert_eq!(err.data["to"], "completed");
-    // 待验收 → 已废弃：人专边拒绝。
     let err = call_tool(
         &session,
         "transition_spec",
@@ -302,7 +286,6 @@ async fn human_only_edges_are_rejected_with_explicit_errors() {
     .await
     .expect_err("任意非终态→已废弃应拒绝");
     assert_eq!(err.code, "ERR_SPEC_HUMAN_ONLY_EDGE", "{err:?}");
-    // 已废弃恢复：经 UI 通道（生产写径）铺出已废弃态后，恢复边仍拒绝。
     ui_transition(
         &session,
         "human",
@@ -317,7 +300,6 @@ async fn human_only_edges_are_rejected_with_explicit_errors() {
     .await
     .expect_err("已废弃→草稿恢复应拒绝");
     assert_eq!(err.code, "ERR_SPEC_HUMAN_ONLY_EDGE", "{err:?}");
-    // 拒绝零落库：公开接口核对终态仍为已废弃，恢复未发生。
     let receipt = query_status(&session, "human").await;
     assert!(
         receipt.contains("（已废弃）"),
@@ -327,7 +309,6 @@ async fn human_only_edges_are_rejected_with_explicit_errors() {
 
 #[tokio::test]
 async fn note_required_edges_reject_without_note_and_pass_with_note() {
-    // 待评审 → 草稿：缺理由拒，附理由放行。
     let session = seed_spec_at("return", "awaiting_approval").await;
     let err = call_tool(
         &session,
@@ -344,7 +325,6 @@ async fn note_required_edges_reject_without_note_and_pass_with_note() {
         .expect("附理由退回应放行");
     assert!(receipt.contains("当前阶段：草稿"), "{receipt}");
 
-    // 待验收 → 进行中：缺理由拒，附理由放行。
     let session = seed_spec_at("redo", "awaiting_acceptance").await;
     let err = call_tool(
         &session,
@@ -406,8 +386,7 @@ async fn unknown_spec_returns_structured_not_found() {
 
 #[tokio::test]
 async fn transition_receipt_stage_takes_service_returned_terminal_state() {
-    // 回执「当前阶段」取服务层返回的终态快照（连跳在服务层内部完成后才返回；
-    // 批准连跳本身的同事务两跳由 forge-spec 的 specs_transition 契约测试钉住）。
+    // 批准连跳的同事务两跳由 forge-spec 测试钉住，本处仅核对回执取服务返回的终态快照。
     let (session, _key) = seed_spec("chain").await;
     call_tool(
         &session,
@@ -427,18 +406,15 @@ async fn transition_receipt_stage_takes_service_returned_terminal_state() {
 async fn poisoned_service_lock_maps_to_structured_error_and_skips_execution() {
     let guard = tempfile::tempdir().expect("临时目录创建失败");
     let forge_home = guard.path().join("forge-home");
-    // 预建库（同 session() 装配口径：命中三级候选）。
     forge_spec::service::SpecService::open(&forge_home, &support::TestClock).expect("预建库失败");
     let service =
         forge_spec::service::SpecService::open(&forge_home, &support::TestClock).expect("开库失败");
     let db = forge_mcp::db::BlockingDb::new(service);
-    // 持锁线程 panic：闭包 panic 时锁随 unwind 中毒。
     let err = db
         .call::<(), ForgeMcpError>(|_| panic!("持锁线程 panic"))
         .await
         .expect_err("panic 应经 blocking 层上抛");
     assert_eq!(err.code, "ERR_MCP_BLOCKING_CALL", "{err:?}");
-    // 中毒后的下一次调用：映射为结构化错误，不再恢复执行。
     let err = db
         .call(|_service| Ok::<(), ForgeMcpError>(()))
         .await
@@ -446,15 +422,10 @@ async fn poisoned_service_lock_maps_to_structured_error_and_skips_execution() {
     assert_eq!(err.code, "ERR_MCP_LOCK_POISONED", "{err:?}");
 }
 
-// ── 路线图与里程碑：契约与策略门 ──
-
 fn project_arg(session: &support::TestSession) -> Value {
     json!(session.project_root.to_string_lossy())
 }
 
-/// 建 roadmap 并铺出里程碑；返回（session, roadmap slug, 首个 milestone id）。
-///
-/// 生产写径：create_roadmap → create_milestone（首个里程碑创建即开工并带动 roadmap 开工）。
 async fn seed_roadmap_with_milestone(roadmap_slug: &str) -> (support::TestSession, String, String) {
     let session = session().await;
     let receipt = call_tool(
@@ -489,7 +460,6 @@ async fn seed_roadmap_with_milestone(roadmap_slug: &str) -> (support::TestSessio
     (session, roadmap_slug.to_owned(), milestone_id)
 }
 
-/// 把里程碑经 MCP 机械边铺到待验收（首个里程碑创建即开工 → 送验收）。
 async fn seed_milestone_at_awaiting_acceptance(
     roadmap_slug: &str,
 ) -> (support::TestSession, String, String) {
@@ -524,7 +494,6 @@ async fn milestone_awaiting_acceptance_receipt_gives_accurate_next_step_hint() {
     )
     .await
     .expect("里程碑送验收应成功");
-    // 完成需用户决定；退回（to=in_progress）可经工具执行但必须附理由。
     assert!(
         receipt.contains("完成需用户决定"),
         "指引应写明完成需用户决定：{receipt}"
@@ -537,7 +506,6 @@ async fn milestone_awaiting_acceptance_receipt_gives_accurate_next_step_hint() {
         !receipt.contains("人工专属，请由用户在对话中明确决定"),
         "不得把退回也说成人工专属：{receipt}"
     );
-    // 指引与策略门一致：退回（to=in_progress）附理由确实可经工具放行。
     let receipt = call_tool(
         &session,
         "transition_milestone",
@@ -568,7 +536,6 @@ async fn roadmap_awaiting_acceptance_receipt_gives_accurate_next_step_hint() {
     )
     .await
     .expect("路线图送验应成功");
-    // 完成需用户决定；退回（to=in_progress）可经工具执行但必须附理由。
     assert!(
         receipt.contains("完成需用户决定"),
         "指引应写明完成需用户决定：{receipt}"
@@ -581,7 +548,6 @@ async fn roadmap_awaiting_acceptance_receipt_gives_accurate_next_step_hint() {
         !receipt.contains("人工专属，请由用户在对话中明确决定"),
         "不得把退回也说成人工专属：{receipt}"
     );
-    // 指引与策略门一致：退回（to=in_progress）附理由确实可经工具放行。
     let receipt = call_tool(
         &session,
         "transition_roadmap",
@@ -614,7 +580,6 @@ async fn spec_awaiting_acceptance_receipt_gives_accurate_next_step_hint() {
             .await
             .unwrap_or_else(|e| panic!("铺态流转 {to} 失败：{e:?}"));
     }
-    // 完成需用户决定；退回（to=in_progress）可经工具执行但必须附理由。
     assert!(
         receipt.contains("完成需用户决定"),
         "指引应写明完成需用户决定：{receipt}"
@@ -711,7 +676,6 @@ async fn unknown_roadmap_and_milestone_return_structured_errors() {
 
 #[tokio::test]
 async fn objective_human_only_edges_are_rejected() {
-    // 里程碑：待验收 → 已完成 为人专边。
     let (session, slug, milestone_id) = seed_milestone_at_awaiting_acceptance("human-m").await;
     let err = call_tool(
         &session,
@@ -729,7 +693,6 @@ async fn objective_human_only_edges_are_rejected() {
     assert_eq!(err.data["from"], "awaiting_acceptance");
     assert_eq!(err.data["to"], "completed");
 
-    // 路线图：送验收（机械边放行）→ 已完成 为人专边。
     let receipt = call_tool(
         &session,
         "transition_roadmap",
@@ -755,7 +718,6 @@ async fn objective_human_only_edges_are_rejected() {
     .expect_err("路线图待验收→已完成应拒绝");
     assert_eq!(err.code, "ERR_SPEC_HUMAN_ONLY_EDGE", "{err:?}");
 
-    // 拒绝零落库：公开接口核对现值未漂移。
     let receipt = call_tool(
         &session,
         "query_roadmap",
@@ -768,7 +730,6 @@ async fn objective_human_only_edges_are_rejected() {
 
 #[tokio::test]
 async fn objective_note_required_edges_reject_without_note_and_pass_with_note() {
-    // 里程碑：待验收 → 进行中 缺理由拒、附理由放行。
     let (session, slug, milestone_id) = seed_milestone_at_awaiting_acceptance("return-m").await;
     let err = call_tool(
         &session,
@@ -798,7 +759,6 @@ async fn objective_note_required_edges_reject_without_note_and_pass_with_note() 
     .expect("里程碑附理由退回应放行");
     assert!(receipt.contains("当前阶段：进行中"), "{receipt}");
 
-    // 路线图：送验收 → 退回进行中，同样缺理由拒、附理由放行。
     call_tool(
         &session,
         "transition_roadmap",
@@ -859,7 +819,6 @@ async fn move_milestone_reorders_and_rejects_bad_anchor() {
         .find_map(|line| line.strip_prefix("- id: "))
         .expect("回执应携带 milestone id")
         .to_owned();
-    // 双锚拒绝（入参结构错误）。
     let err = call_tool(
         &session,
         "move_milestone",
@@ -874,7 +833,6 @@ async fn move_milestone_reorders_and_rejects_bad_anchor() {
     .await
     .expect_err("before/after 双给应拒绝");
     assert_eq!(err.code, "ERR_TOOL_ARGS_INVALID", "{err:?}");
-    // 二移到首位：全量新序回执。
     let receipt = call_tool(
         &session,
         "move_milestone",
@@ -891,11 +849,8 @@ async fn move_milestone_reorders_and_rejects_bad_anchor() {
     assert!(receipt.contains(&format!("- #2 {first_id}")), "{receipt}");
 }
 
-// ── restore_context：上下文回执各块 ──
-
 type ToolErr = support::ToolError;
 
-/// 调 restore_context 并把回执解析为 JSON。
 async fn call_restore(session: &support::TestSession, args: Value) -> Result<Value, ToolErr> {
     let receipt = call_tool(session, "restore_context", args).await?;
     serde_json::from_str(&receipt)
@@ -928,22 +883,18 @@ async fn restore_context_returns_doc_goals_transitions_and_roadmap_position() {
     )
     .await
     .expect("restore_context 应成功");
-    // spec 摘要块。
     assert_eq!(value["spec"]["slug"], "ctx");
     assert_eq!(value["spec"]["specStatus"], "awaiting_approval");
     assert_eq!(value["spec"]["title"], "规格 ctx");
-    // doc 块：登记路径 + 正文全文。
     assert_eq!(value["doc"]["relPath"], ".forge/specs/ctx/spec.md");
     let content = value["doc"]["content"]
         .as_str()
         .expect("doc.content 应为字符串");
     assert!(content.contains("restore-doc-marker"), "{content}");
-    // goals 块：目标判据（判据状态随 Goal 投影）。
     assert_eq!(value["goals"][0]["goalSeq"], 1);
     assert_eq!(value["goals"][0]["title"], "目标一");
     assert_eq!(value["goals"][0]["acs"][0]["criterion"], "目标一完成");
     assert_eq!(value["goals"][0]["acs"][0]["state"], "pending");
-    // transitions 块：最近流转（含 actor）。
     let transitions = value["transitions"]
         .as_array()
         .expect("transitions 应为数组");
@@ -951,7 +902,6 @@ async fn restore_context_returns_doc_goals_transitions_and_roadmap_position() {
     assert_eq!(transitions[0]["from"], "draft");
     assert_eq!(transitions[0]["to"], "awaiting_approval");
     assert_eq!(transitions[0]["actor"], "plugin-tool");
-    // roadmap 块：挂链里程碑位置。
     assert_eq!(value["roadmap"]["roadmapSlug"], "ctx-rm");
     assert_eq!(value["roadmap"]["roadmapStatus"], "in_progress");
     assert_eq!(value["roadmap"]["milestoneId"], milestone_id);
@@ -959,7 +909,6 @@ async fn restore_context_returns_doc_goals_transitions_and_roadmap_position() {
     assert_eq!(value["roadmap"]["milestoneTitle"], "里程碑一");
     assert_eq!(value["roadmap"]["seqInRoadmap"], 1);
     assert_eq!(value["roadmap"]["milestoneCount"], 1);
-    // next：按当前阶段给出指引（待评审 → 送批准文案）。
     assert_eq!(
         value["next"],
         "评审通过后批准：transition_spec to=approved（Goals 全 completed 时自动连跳待验收）"
@@ -998,9 +947,6 @@ async fn restore_context_unlinked_spec_has_null_roadmap_and_unknown_slug_rejecte
     assert_eq!(err.code, "ERR_SPEC_NOT_FOUND", "{err:?}");
 }
 
-// ── 目录双工具：forge_dirs / forge_resolve_path ──
-
-/// 调目录工具并把回执解析为 JSON。
 async fn call_dir(
     session: &support::TestSession,
     name: &str,
@@ -1019,8 +965,7 @@ fn dir_row<'v>(value: &'v Value, dir_key: &str) -> &'v Value {
         .unwrap_or_else(|| panic!("缺 {dir_key} 行"))
 }
 
-/// 路径断言：解析值经真实路径规范化（Windows 下带 `\\?\` 前缀），
-/// 双侧统一去前缀、归一分隔符后按字符串比对。
+// Windows canonicalize 带 `\\?\` 前缀，双侧统一去前缀并归一分隔符后比对。
 fn assert_dir(actual: &Value, expected: &Path) {
     let norm = |p: &str| {
         p.trim_start_matches(r"\\?\")
@@ -1049,9 +994,7 @@ async fn forge_dirs_lists_all_nine_keys_with_resolved_paths() {
     assert_eq!(value["ok"], true);
     let paths = value["paths"].as_array().expect("paths 应为数组");
     assert_eq!(paths.len(), 9, "注册表恰九键：{value}");
-    // forge 根由 forge.home 一行给出。
     assert_dir(&dir_row(&value, "forge.home")["dir"], &session.forge_home);
-    // 无参键带解析出的绝对路径（workspaceRoot = project_path 规范化）。
     assert_dir(
         &dir_row(&value, "project.probes_dir")["dir"],
         &session.project_root.join(".forge/probes"),
@@ -1060,7 +1003,6 @@ async fn forge_dirs_lists_all_nine_keys_with_resolved_paths() {
         &dir_row(&value, "project.tmp_dir")["dir"],
         &session.project_root.join(".forge/tmp"),
     );
-    // 带参键 dir 为 null 并列出所需参数。
     let spec_dir = dir_row(&value, "spec.dir");
     assert_eq!(spec_dir["dir"], Value::Null);
     assert_eq!(spec_dir["params"], json!(["slug"]));
@@ -1072,7 +1014,6 @@ async fn forge_dirs_lists_all_nine_keys_with_resolved_paths() {
 #[tokio::test]
 async fn forge_dirs_without_project_path_uses_server_process_cwd() {
     let session = session().await;
-    // 探针替身的 cwd = 临时项目根：不带 project_path 时应按它解析。
     let value = call_dir(&session, "forge_dirs", json!({}))
         .await
         .expect("forge_dirs 应成功");

@@ -1,21 +1,12 @@
-//! 真机取证：真实 `FsCanonicalize` 与真实临时目录验证 verbatim 前缀剥离
-//! 与项目键派生（不进 CI、不进常规 cargo test）。
-//!
-//! 运行方法：`cargo test -p forge-infra --test real_canonicalize -- --ignored`
-//!
-//! 存在原因：单元与常规集成测试用的假规范化替身返回普通路径，掩盖了
-//! Windows `std::fs::canonicalize` 返回 `\\?\` verbatim 路径的真机行为；
-//! 本文件以生产缝实现直连真实文件系统取证。
+//! 真机取证（补齐单测假替身覆盖不到的 Windows verbatim 行为）：`cargo test -p forge-infra --test real_canonicalize -- --ignored`
 
 use std::path::Path;
 
 use forge_infra::ports::{Canonicalize, FsCanonicalize, SystemRunner};
 use forge_infra::project_key::{ProjectKeyDeps, derive_dir_name, resolve_project_key};
 
-/// forge-studio 主检出根（本仓库真实路径）。
 const FORGE_STUDIO_ROOT: &str = r"Z:\project\dsh\forge-studio";
 
-/// 固化期望值：dsh 真实库 forge-studio 存量项目键。
 const EXPECTED_PROJECT_KEY: &str = "Z-project-dsh-forge-studio@02e715a6";
 
 #[test]

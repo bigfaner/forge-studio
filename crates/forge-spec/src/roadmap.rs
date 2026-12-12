@@ -1,9 +1,3 @@
-//! 路线图服务：创建、更新、流转、查询、列出与达成派生读面。
-//!
-//! 校验门在事务外拒收（零落库）；流转写事务（现值 UPDATE + 台账 INSERT）集中在服务层
-//! （`unchecked_transaction`）；达成 = 聚合派生查询期现算（零写点、零状态列），达成态
-//! 确认是 human-only 状态流转，拒绝面归 forge-mcp 策略门。
-
 use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::Connection;
 
@@ -12,116 +6,74 @@ use crate::machines::{ObjectiveStatus, ROADMAP_MACHINE, SpecStatus};
 use crate::repos::{AcEntry, Repos, RoadmapPatch, RoadmapRow, SpecRow, objective_status_to_str};
 use crate::specs::TransitionActor;
 
-/// AC 条目入参（结构校验单点 `parse_ac_entries` 逐项裁定）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AcEntryInput {
-    /// 条目 id；`None` = 服务层生成。
     pub id: Option<String>,
-    /// 判据原文（必为非空白）。
     pub criterion: String,
-    /// roadmap 侧条目无 address（承载指向单源存 milestone 侧）——带值即结构非法。
     pub address: Option<String>,
 }
 
-/// 创建入参（归属键 `project_key` 由上层经项目键派生传入）。
 #[derive(Debug, Clone)]
 pub struct CreateRoadmapInput {
-    /// 项目归属键。
     pub project_key: String,
-    /// 路线图逻辑键。
     pub slug: String,
-    /// 标题。
     pub title: String,
-    /// 目标简报；`None` = 省略。
     pub brief: Option<String>,
-    /// AC 条目清单；`None` = 空 AC。
     pub ac_entries: Option<Vec<AcEntryInput>>,
 }
 
-/// 更新入参（`None` 字段不动；`ac_entries` 全量替换）。
 #[derive(Debug, Clone)]
 pub struct UpdateRoadmapInput {
-    /// 项目归属键。
     pub project_key: String,
-    /// 路线图逻辑键。
     pub slug: String,
-    /// 新标题（`None` 不动）。
     pub title: Option<String>,
-    /// 新简报（`None` 不动）。
     pub brief: Option<String>,
-    /// 新 AC 条目全集（`None` 不动）。
     pub ac_entries: Option<Vec<AcEntryInput>>,
 }
 
-/// 流转入参（按 roadmap id 定位——流转面与参照同径）。
 #[derive(Debug, Clone)]
 pub struct TransitionRoadmapInput {
-    /// roadmap 行 id。
     pub roadmap_id: String,
-    /// 目标态。
     pub to: ObjectiveStatus,
-    /// 退回必填理由；其余流转可空。
     pub note: Option<String>,
-    /// 操作者通道。
     pub actor: TransitionActor,
 }
 
-/// 单里程碑达成情况（读面下钻列）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PerMilestoneAchievement {
-    /// milestone 行 id。
     pub milestone_id: String,
-    /// 推进序。
     pub seq: i64,
-    /// 标题。
     pub title: String,
-    /// milestone 状态现值。
     pub milestone_status: ObjectiveStatus,
-    /// 挂链 specs 数（0 = 未挂链缺席态）。
     pub spec_count: usize,
-    /// 挂链 specs 全 completed（零挂链恒 false）。
     pub all_completed: bool,
 }
 
-/// 零承载 warn（roadmap AC 条目 id 未被任何 milestone 条目 address 指向——柔性不阻塞）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ZeroCarrierWarn {
-    /// AC 条目 id。
     pub ac_id: String,
-    /// 判据原文。
     pub criterion: String,
 }
 
-/// 达成派生读面出参（逐里程碑下钻 + 聚合派生）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoadmapAchievement {
-    /// roadmap 行。
     pub roadmap: RoadmapRow,
-    /// 聚合派生达成（全 milestone 达成 → true）。
     pub completed: bool,
-    /// 逐里程碑达成情况（seq 序）。
     pub per_milestone: Vec<PerMilestoneAchievement>,
-    /// 零承载 warns。
     pub warns: Vec<ZeroCarrierWarn>,
 }
 
-/// 路线图服务：持连接，不自开连接。
 #[derive(Debug)]
 pub struct RoadmapService<'a> {
     conn: &'a Connection,
 }
 
 impl<'a> RoadmapService<'a> {
-    /// 组装服务。
     #[must_use]
     pub fn new(conn: &'a Connection) -> Self {
         Self { conn }
     }
 
-    /// 创建路线图：slug 项目内唯一，AC 条目结构校验，落 `pending` 初态。
-    ///
-    /// # Errors
-    /// AC 条目结构非法、slug 重复、库级写失败。
     pub fn create_roadmap(
         &self,
         input: &CreateRoadmapInput,
@@ -156,10 +108,6 @@ impl<'a> RoadmapService<'a> {
         Ok(row)
     }
 
-    /// 更新标题、简报、AC 条目全集（全量替换）。
-    ///
-    /// # Errors
-    /// roadmap 缺席、AC 条目结构非法、库级写失败。
     pub fn update_roadmap(
         &self,
         input: &UpdateRoadmapInput,
@@ -199,12 +147,7 @@ impl<'a> RoadmapService<'a> {
             .ok_or_else(|| roadmap_lost(&roadmap.id))
     }
 
-    /// 状态流转：边表校验 + 现值 UPDATE 与台账 append 同事务两写。
-    /// 现值读取与边表判定都在写事务内（共库竞窗收口），UPDATE 带旧状态条件兜底
-    /// （影响行数为零报非法流转并整体回滚）。
-    ///
-    /// # Errors
-    /// roadmap 缺席、非法边、须理由边缺理由、库级写失败。
+    // 现值读取、边表校验与带旧状态条件的 UPDATE 须同事务，收口共库并发竞窗。
     pub fn transition_roadmap(
         &self,
         input: &TransitionRoadmapInput,
@@ -267,10 +210,6 @@ impl<'a> RoadmapService<'a> {
             .ok_or_else(|| roadmap_lost(&roadmap_id))
     }
 
-    /// 按 slug 点查；缺席返回 `None`。
-    ///
-    /// # Errors
-    /// SQL 失败。
     pub fn get_roadmap(
         &self,
         project_key: &str,
@@ -282,10 +221,6 @@ impl<'a> RoadmapService<'a> {
             .map_err(|e| db(&e))
     }
 
-    /// 项目内列出（`created_at` 索引序）。
-    ///
-    /// # Errors
-    /// SQL 失败。
     pub fn list_roadmaps(&self, project_key: &str) -> Result<Vec<RoadmapRow>, SpecError> {
         Repos::new(self.conn)
             .roadmaps
@@ -293,11 +228,6 @@ impl<'a> RoadmapService<'a> {
             .map_err(|e| db(&e))
     }
 
-    /// 达成派生读面：milestones seq 序圈行 → 挂链 specs 判定列 → 聚合派生（零写点、
-    /// 零状态列；零承载 warns 随 DTO 出口，由上层留痕）。
-    ///
-    /// # Errors
-    /// roadmap 缺席、SQL 失败。
     pub fn query_roadmap_achievement(
         &self,
         project_key: &str,
@@ -353,20 +283,16 @@ impl<'a> RoadmapService<'a> {
     }
 }
 
-/// milestone 聚合值对象（读面装配裁剪列）。
 struct MilestoneAggregate {
-    /// 挂链 specs 全 completed。
     all_completed: bool,
-    /// 本 milestone `ac_json` 条目的承载指向全集（零承载判定扫描面）。
     addresses: Vec<String>,
 }
 
-/// Milestone 达成单列判定：挂链 specs 全 completed → true；零挂链/任何非 completed → false。
 fn derive_milestone_achieved(specs: &[SpecRow]) -> bool {
     !specs.is_empty() && specs.iter().all(|s| s.status == SpecStatus::Completed)
 }
 
-/// Roadmap 聚合派生：全 milestone 达成 → completed；零承载 AC → warns（柔和，不阻塞）。
+// 零承载 AC 仅作柔性告警返回，不阻塞达成判定。
 fn derive_roadmap_achievement(
     milestones: &[MilestoneAggregate],
     ac_entries: &[AcEntry],
@@ -387,8 +313,6 @@ fn derive_roadmap_achievement(
     (completed, warns)
 }
 
-/// AC 条目结构校验单点（roadmap 侧）：id 非空且数组内唯一（缺席生成）、criterion 非空白、
-/// 条目无 address——违反任一即 `AcInvalid`。
 fn parse_ac_entries(raw: &[AcEntryInput]) -> Result<Vec<AcEntry>, SpecError> {
     let mut seen = std::collections::HashSet::new();
     raw.iter()
@@ -434,12 +358,11 @@ fn roadmap_lost(id: &str) -> SpecError {
     )
 }
 
-/// 时间戳写入库内拼写：ISO-8601 毫秒精度 Z 结尾（与 JS `toISOString()` 同形）。
+// 与 dsh 侧 JS toISOString() 保持同形（毫秒精度 Z 结尾）。
 fn ts_str(now: DateTime<Utc>) -> String {
     now.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-/// 非法流转拒绝单点（边表判定与旧状态条件兜底同码归并）。
 fn illegal_roadmap_transition(from: ObjectiveStatus, to: ObjectiveStatus) -> SpecError {
     SpecError::new(
         SpecErrorCode::IllegalTransition,
@@ -451,7 +374,6 @@ fn illegal_roadmap_transition(from: ObjectiveStatus, to: ObjectiveStatus) -> Spe
     )
 }
 
-/// 服务层写事务单点：闭包内行级写，成功 commit、失败回滚（drop 即回滚）。
 fn with_tx<T>(
     conn: &Connection,
     f: impl FnOnce(&Connection) -> Result<T, SpecError>,
@@ -462,7 +384,6 @@ fn with_tx<T>(
     Ok(out)
 }
 
-/// rusqlite 错误 → typed 错误（按码判据，库级失败归 `DbWrite`）。
 fn db(e: &rusqlite::Error) -> SpecError {
     SpecError::new(SpecErrorCode::DbWrite, e.to_string())
 }

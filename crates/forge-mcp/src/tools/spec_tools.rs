@@ -1,9 +1,3 @@
-//! 六个规格工具：create_spec / update_spec / replace_spec_goals / query_spec / list_specs / transition_spec。
-//!
-//! 名字与参数同 dsh 内置工具（transition_spec 不暴露 user_granted），
-//! 每工具另收可选 `project_path`。参数用入参结构体 + serde 派生，
-//! 解析失败映射 `ERR_TOOL_ARGS_INVALID`。
-
 use std::borrow::Cow;
 use std::future::Future;
 use std::sync::Arc;
@@ -26,8 +20,6 @@ use crate::errors::ForgeMcpError;
 use crate::render;
 use crate::server::{ForgeServer, ServerCtx};
 
-/// 处理器 → 路由闭包的单点：上下文克隆进 future，future 与借用解绑成
-/// `'static`（服务端处理器契约）。
 macro_rules! ctx_route {
     ($handler:ident) => {
         |server: &ForgeServer, args| {
@@ -38,7 +30,6 @@ macro_rules! ctx_route {
 }
 pub(crate) use ctx_route;
 
-/// 入参 → 路由表的注册面：六个工具按固定清单装配。
 pub(crate) fn spec_tool_routes() -> Result<Vec<ToolRoute<ForgeServer>>, ForgeMcpError> {
     Ok(vec![
         route_create_spec()?,
@@ -50,7 +41,6 @@ pub(crate) fn spec_tool_routes() -> Result<Vec<ToolRoute<ForgeServer>>, ForgeMcp
     ])
 }
 
-/// 六个工具的注册名清单（顺序 = 注册序）。
 pub const SPEC_TOOL_NAMES: [&str; 6] = [
     "create_spec",
     "update_spec",
@@ -108,8 +98,6 @@ fn route_list_specs() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     )
 }
 
-/// 手工路由单点：入参 schema 由入参结构体派生，解析收窄到本层统一映射
-/// `ERR_TOOL_ARGS_INVALID`，处理器返回回执文本。
 pub(crate) fn dyn_tool_route<A>(
     name: &'static str,
     description: &'static str,
@@ -139,18 +127,14 @@ where
     ))
 }
 
-/// 工具处理器的回执 future（Send 约束与 rmcp 服务面一致）。
 pub(crate) type ReceiptFuture =
     std::pin::Pin<Box<dyn Future<Output = Result<String, ForgeMcpError>> + Send>>;
 
-/// 入参结构体的派生 schema（MCP inputSchema 单源）。
-/// 派生失败即装配失败（fail-closed），不落成允许任意参数的空 schema。
 pub(crate) fn input_schema<A: JsonSchema + 'static>() -> Result<Arc<JsonObject>, ForgeMcpError> {
     schema_for_input::<A>()
         .map_err(|err| ForgeMcpError::schema_derive(format!("工具入参 schema 派生失败：{err}")))
 }
 
-/// 入参解析单点：结构不符映射 `ERR_TOOL_ARGS_INVALID`。
 pub(crate) fn parse_args<A: DeserializeOwned>(
     arguments: Option<JsonObject>,
 ) -> Result<A, ForgeMcpError> {
@@ -158,7 +142,6 @@ pub(crate) fn parse_args<A: DeserializeOwned>(
         .map_err(|e| ForgeMcpError::args_invalid(e.to_string()))
 }
 
-/// 空串视同缺席（同参照入参纪律）。
 pub(crate) fn non_empty(value: Option<String>) -> Option<String> {
     value.filter(|v| !v.is_empty())
 }
@@ -362,21 +345,14 @@ async fn handle_list_specs(ctx: &ServerCtx, args: ListSpecsArgs) -> Result<Strin
     Ok(render::list_receipt(&rows))
 }
 
-// ── 入参结构体（serde 派生 + schemars 派生 inputSchema，字段逐项对齐 dsh schema）──
-
-/// Goal 入参（判据逐字精确存储）。
 #[derive(Debug, Clone, Deserialize)]
 pub struct GoalArg {
-    /// Goal 标题。
     pub title: String,
-    /// Goal 简报（可空）。
     #[serde(default)]
     pub brief: Option<String>,
-    /// AC 判据文本清单。
     pub acs: Vec<String>,
 }
 
-/// Goal 清单 schema：对齐 dsh 的 `{type: array, items: {type: object}}` 形状。
 fn goals_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
     rmcp::schemars::json_schema!({
         "type": "array",
@@ -388,7 +364,6 @@ fn goals_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema 
     })
 }
 
-/// include 清单 schema：对齐 dsh 的 `{type: array, items: {type: string}}` 形状。
 fn include_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
     rmcp::schemars::json_schema!({
         "type": "array",
@@ -400,16 +375,12 @@ fn include_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schem
     })
 }
 
-/// create_spec 入参。
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct CreateSpecArgs {
-    /// Spec slug。
     #[schemars(description = "Spec slug (unique per project).")]
     pub slug: String,
-    /// Spec 标题。
     #[schemars(description = "Spec title.")]
     pub title: String,
-    /// 交付档位。
     #[schemars(
         with = "Vec<String>",
         description = "Delivery tiers, closed set (legacy four-tier values are accepted and converted on write): ui / public-api / internal-api / function / chore / docs."
@@ -419,28 +390,24 @@ pub struct CreateSpecArgs {
     /// Goal 全集。
     #[schemars(schema_with = "goals_schema")]
     pub goals: Vec<GoalArg>,
-    /// 文档路径。
     #[schemars(
         with = "String",
         description = "Explicit spec doc path (relative to project root). Defaults to the single-source derivation .forge/specs/{slug}/spec.md."
     )]
     #[serde(default)]
     pub doc_path: Option<String>,
-    /// 文档全文。
     #[schemars(
         with = "String",
         description = "Optional full spec doc markdown; defaults to a rendered Goals/AC outline."
     )]
     #[serde(default)]
     pub doc_content: Option<String>,
-    /// 挂链 milestone。
     #[schemars(
         with = "String",
         description = "Optional milestone link (roadmaps proposal): the milestone must exist in this project; linkability is guarded by the service layer."
     )]
     #[serde(default)]
     pub milestone_id: Option<String>,
-    /// 项目检出根。
     #[schemars(
         with = "String",
         description = "Optional project root (absolute path). Defaults to the server process working directory."
@@ -449,38 +416,31 @@ pub struct CreateSpecArgs {
     pub project_path: Option<String>,
 }
 
-/// update_spec 入参。
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct UpdateSpecArgs {
-    /// Spec slug。
     #[schemars(description = "Spec slug.")]
     pub slug: String,
-    /// 新标题。
     #[schemars(with = "String", description = "New title (optional).")]
     #[serde(default)]
     pub title: Option<String>,
-    /// 新档位。
     #[schemars(
         with = "Vec<String>",
         description = "New delivery tiers (optional; closed set, legacy four-tier values are accepted and converted on write): ui / public-api / internal-api / function / chore / docs."
     )]
     #[serde(default)]
     pub tiers: Option<Vec<String>>,
-    /// 新文档路径。
     #[schemars(
         with = "String",
         description = "New spec doc registration path (optional; old doc file is kept)."
     )]
     #[serde(default)]
     pub doc_path: Option<String>,
-    /// 新挂链。
     #[schemars(
         with = "String",
         description = "New milestone link (optional; linkability guarded by the service layer — same gate as create_spec)."
     )]
     #[serde(default)]
     pub milestone_id: Option<String>,
-    /// 项目检出根。
     #[schemars(
         with = "String",
         description = "Optional project root (absolute path). Defaults to the server process working directory."
@@ -489,16 +449,13 @@ pub struct UpdateSpecArgs {
     pub project_path: Option<String>,
 }
 
-/// replace_spec_goals 入参。
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct ReplaceSpecGoalsArgs {
-    /// Spec slug。
     #[schemars(description = "Spec slug.")]
     pub slug: String,
     /// Goal 全集。
     #[schemars(schema_with = "goals_schema")]
     pub goals: Vec<GoalArg>,
-    /// 项目检出根。
     #[schemars(
         with = "String",
         description = "Optional project root (absolute path). Defaults to the server process working directory."
@@ -507,23 +464,15 @@ pub struct ReplaceSpecGoalsArgs {
     pub project_path: Option<String>,
 }
 
-/// transition_spec 目标态（七态封闭词表）。
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TransitionTarget {
-    /// 草稿。
     Draft,
-    /// 待评审。
     AwaitingApproval,
-    /// 已批准。
     Approved,
-    /// 实现中。
     InProgress,
-    /// 待验收。
     AwaitingAcceptance,
-    /// 已完成。
     Completed,
-    /// 已废弃。
     Discarded,
 }
 
@@ -541,26 +490,21 @@ impl From<TransitionTarget> for SpecStatus {
     }
 }
 
-/// transition_spec 入参（dsh 的 user_granted 不暴露）。
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct TransitionSpecArgs {
-    /// Spec slug。
     #[schemars(description = "Spec slug.")]
     pub slug: String,
-    /// 目标态。
     #[schemars(
         with = "String",
         description = "Target status: draft | awaiting_approval | approved | in_progress | awaiting_acceptance | completed | discarded. Human-only edges (any →discarded, awaiting_acceptance→completed, discarded→draft restore) are rejected through the MCP tools."
     )]
     pub to: TransitionTarget,
-    /// 流转理由。
     #[schemars(
         with = "String",
         description = "Transition note; REQUIRED on return (awaiting_acceptance → in_progress) — missing note is rejected."
     )]
     #[serde(default)]
     pub note: Option<String>,
-    /// 项目检出根。
     #[schemars(
         with = "String",
         description = "Optional project root (absolute path). Defaults to the server process working directory."
@@ -569,31 +513,23 @@ pub struct TransitionSpecArgs {
     pub project_path: Option<String>,
 }
 
-/// query_spec include 封闭集。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum QueryInclude {
-    /// 目标全集。
     Goals,
-    /// AC 投影。
     AcProjection,
-    /// 最近评审。
     LatestReviews,
-    /// 流转台账。
     Transitions,
 }
 
-/// query_spec 入参。
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct QuerySpecArgs {
-    /// Spec slug。
     #[schemars(description = "Spec slug.")]
     pub slug: String,
     /// include 扩展。
     #[schemars(schema_with = "include_schema")]
     #[serde(default)]
     pub include: Option<Vec<QueryInclude>>,
-    /// 项目检出根。
     #[schemars(
         with = "String",
         description = "Optional project root (absolute path). Defaults to the server process working directory."
@@ -602,23 +538,15 @@ pub struct QuerySpecArgs {
     pub project_path: Option<String>,
 }
 
-/// list_specs 状态过滤（七态封闭词表）。
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StatusFilter {
-    /// 草稿。
     Draft,
-    /// 待评审。
     AwaitingApproval,
-    /// 已批准。
     Approved,
-    /// 实现中。
     InProgress,
-    /// 待验收。
     AwaitingAcceptance,
-    /// 已完成。
     Completed,
-    /// 已废弃。
     Discarded,
 }
 
@@ -636,17 +564,14 @@ impl From<StatusFilter> for SpecStatus {
     }
 }
 
-/// list_specs 入参。
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 pub struct ListSpecsArgs {
-    /// 状态过滤。
     #[schemars(
         with = "String",
         description = "Optional status filter: draft | awaiting_approval | approved | in_progress | awaiting_acceptance | completed | discarded. Omit for all."
     )]
     #[serde(default)]
     pub status_filter: Option<StatusFilter>,
-    /// 项目检出根。
     #[schemars(
         with = "String",
         description = "Optional project root (absolute path). Defaults to the server process working directory."
@@ -661,7 +586,6 @@ mod tests {
 
     use super::{ForgeMcpError, ReceiptFuture, dyn_tool_route, input_schema};
 
-    /// 根 schema 非 object 的入参类型（触发派生校验失败的最小构造）。
     #[derive(JsonSchema, serde::Deserialize)]
     #[schemars(transparent)]
     struct NonObjectRootArgs(

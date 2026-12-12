@@ -1,5 +1,3 @@
-//! 二进制入口：`mcp` 与 `install` 两个子命令的装配。
-
 mod install;
 #[path = "install/resolve.rs"]
 mod resolve;
@@ -17,14 +15,13 @@ use forge_mcp::ServerDeps;
 #[derive(Debug, Parser)]
 #[command(name = "forge-cli")]
 enum Cli {
-    /// MCP 服务（stdio 传输）
+    #[command(about = "MCP 服务（stdio 传输）")]
     Mcp,
-    /// 安装或卸载方法文本与托管块
+    #[command(about = "安装或卸载方法文本与托管块")]
     Install(install::InstallArgs),
 }
 
-/// install 子命令的生产命令执行器：与 forge-mcp 共用 forge-infra 的唯一缝，
-/// Windows 下经 PATH/PATHEXT 解析（.cmd shim）并隐藏窗口后 spawn。
+// 独立于 SystemRunner：Windows 下 `claude` 可能是 npm `.cmd` shim，须经 PATH/PATHEXT 解析再 spawn。
 struct InstallRunner;
 
 impl forge_infra::ports::CommandRunner for InstallRunner {

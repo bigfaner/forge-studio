@@ -1,5 +1,3 @@
-//! 集成测试共用助手：按 dsh 逐版迁移史在临时文件库制作共库样本。
-// 各测试目标按需取用，单目标编译下部分项未引用属预期。
 #![allow(dead_code, reason = "共用支撑模块，各测试目标按需取用")]
 
 use std::path::{Path, PathBuf};
@@ -9,7 +7,7 @@ use forge_db::digest_of;
 use forge_db::open_database;
 use forge_spec::machines::SpecStatus;
 
-/// 无条件改写 `spec_status`（测试种子专用，不进正式公开接口——正式写径走流转事务闭包）。
+// 测试种子专用：绕过流转事务直接置位 spec_status。
 pub(crate) fn seed_spec_status(
     conn: &rusqlite::Connection,
     id: &str,
@@ -27,7 +25,6 @@ pub(crate) fn seed_spec_status(
     Ok(())
 }
 
-/// 本机真实共库读到的三个指纹（dsh 侧同算法契约期望值）。
 pub(crate) const DIGEST_V1: &str =
     "ef036e910dbb5c21a345aee7507a50efab7e2ebf64bf641c97b072a6415080bd";
 pub(crate) const DIGEST_V2: &str =
@@ -35,7 +32,6 @@ pub(crate) const DIGEST_V2: &str =
 pub(crate) const DIGEST_V3: &str =
     "a1726f335714525c691f4f2951e74c98d018db09623c35f4004471458dc7f272";
 
-/// spec 域八张业务表（schema_meta/migration_digests 两张机制表除外）。
 pub(crate) const SPEC_TABLES: [&str; 8] = [
     "spec_specs",
     "spec_goals",
@@ -47,9 +43,7 @@ pub(crate) const SPEC_TABLES: [&str; 8] = [
     "spec_reviews",
 ];
 
-/// 按三版语句逐版建库：对 v1..=k 各以「只含前 k 版的迁移序列」开一次库，
-/// 版本行与指纹行随每次迁移落下——模拟 dsh 逐版升级的迁移史。
-/// 返回库文件路径与随任务目录清理的临时根。
+// 逐版以 1..=k 前缀开库，模拟 dsh 渐进升级的迁移史与指纹落库。
 #[cfg(test)]
 pub(crate) fn build_shared_db_sample() -> (tempfile::TempDir, PathBuf) {
     let root = tempfile::tempdir().expect("tempdir");
@@ -68,7 +62,6 @@ pub(crate) fn build_shared_db_sample() -> (tempfile::TempDir, PathBuf) {
     (root, file)
 }
 
-/// 当前语句集的三版指纹。
 #[cfg(test)]
 pub(crate) fn statement_digests(migrations: &[Migration]) -> Vec<String> {
     migrations
@@ -77,7 +70,6 @@ pub(crate) fn statement_digests(migrations: &[Migration]) -> Vec<String> {
         .collect()
 }
 
-/// 断言库内 spec 域八张表齐全且可读。
 #[cfg(test)]
 pub(crate) fn assert_spec_tables_readable(conn: &rusqlite::Connection) {
     for table in SPEC_TABLES {
@@ -90,7 +82,6 @@ pub(crate) fn assert_spec_tables_readable(conn: &rusqlite::Connection) {
     }
 }
 
-/// 清理逐版迁移在既有库上触发的自动备份文件（VACUUM INTO 快照）。
 #[cfg(test)]
 pub(crate) fn remove_backup_files(file: &Path) {
     let stem = file.to_string_lossy().into_owned();

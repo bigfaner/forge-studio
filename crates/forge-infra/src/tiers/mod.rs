@@ -1,30 +1,20 @@
-//! 交付档位词表：六档封闭集、各档含义文本、旧值换算与保序去重归一。
-
 use std::collections::HashSet;
 use std::str::FromStr;
 
 #[cfg(test)]
 mod tests;
 
-/// 交付档位六值封闭集，顺序即总纲渲染顺序。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Tier {
-    /// 终端用户界面交互。
     Ui,
-    /// 系统边界之外的调用接口。
     PublicApi,
-    /// 系统边界之内的接口。
     InternalApi,
-    /// 替身可全验的实现。
     Function,
-    /// 行为中性的工程事务。
     Chore,
-    /// 给人读的说明。
     Docs,
 }
 
 impl Tier {
-    /// 词表值（与 dsh 的字符串值逐字一致）。
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -47,7 +37,6 @@ impl FromStr for Tier {
 }
 
 impl Tier {
-    /// 词表值解析：仅接受六值封闭集，词表外返回 `None`。
     #[must_use]
     pub fn parse(v: &str) -> Option<Self> {
         match v {
@@ -62,7 +51,6 @@ impl Tier {
     }
 }
 
-/// 交付档位六值词表（顺序即总纲渲染顺序）。
 pub const DELIVERY_TIERS: [Tier; 6] = [
     Tier::Ui,
     Tier::PublicApi,
@@ -72,18 +60,14 @@ pub const DELIVERY_TIERS: [Tier; 6] = [
     Tier::Docs,
 ];
 
-/// 单档含义三要素：交付物 / 交付做法 / 验证方式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TierMeaning {
-    /// 交付物。
     pub deliverable: &'static str,
-    /// 交付做法。
     pub practice: &'static str,
-    /// 验证方式。
     pub verification: &'static str,
 }
 
-/// 六档含义表，顺序与 [`DELIVERY_TIERS`] 一一对应。
+// 顺序须与 Tier 变体声明一致：tier_meaning 按 `tier as usize` 直接下标索引。
 pub const TIER_MEANINGS: [TierMeaning; 6] = [
     TierMeaning {
         deliverable: "终端用户界面交互，只是形态或平台不同",
@@ -117,14 +101,12 @@ pub const TIER_MEANINGS: [TierMeaning; 6] = [
     },
 ];
 
-/// 取单档含义（与 [`DELIVERY_TIERS`] 的下标一一对应）。
 #[must_use]
 pub const fn tier_meaning(tier: Tier) -> &'static TierMeaning {
     &TIER_MEANINGS[tier as usize]
 }
 
-/// 存量旧值 → 档位：覆盖 task-loop 现行 facets 十五值与旧四值词表的直通值。
-/// 未登记值返回 `None`，由调用方决定丢弃或报错。
+// 兼容 dsh 存量 task-loop facets 十五值与旧四值词表，未登记值由调用方决定丢弃或报错。
 #[must_use]
 pub fn legacy_tier_to_tier(v: &str) -> Option<Tier> {
     match v {
@@ -137,8 +119,6 @@ pub fn legacy_tier_to_tier(v: &str) -> Option<Tier> {
     }
 }
 
-/// 批量归一：旧值换算、已是新值的原样保留，词表外值丢弃；按输入顺序保序去重；空输入归空。
-/// 读侧换算与写侧归一共享本函数。
 #[must_use]
 pub fn normalize_tiers(values: &[String]) -> Vec<Tier> {
     let mut seen = HashSet::new();
@@ -154,8 +134,6 @@ pub fn normalize_tiers(values: &[String]) -> Vec<Tier> {
     result
 }
 
-/// tiers 六档含义的程序生成文本（每档一行：`  - ui：交付物是…；交付做法是…；验证方式是…。`）。
-/// 含义单源 = [`TIER_MEANINGS`]，说明文本不手抄。
 #[must_use]
 pub fn tiers_description() -> String {
     DELIVERY_TIERS

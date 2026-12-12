@@ -1,7 +1,4 @@
-//! MCP 策略门：人专边拒绝、须附理由边强制、操作者恒记 plugin-tool。
-//!
-//! forge-spec 的服务核心不拦 actor（界面节点复用）；人专边拒绝随 MCP 协议
-//! 适配归本层——流转入口先查边表元数据，再放行核心服务。
+//! `forge-spec` 核心供界面复用不拦 actor，人专边与必填理由由本层按边表先拦再放行。
 
 use chrono::{DateTime, Utc};
 use forge_spec::doc_writer::DocWriter;
@@ -13,13 +10,6 @@ use serde_json::json;
 
 use crate::errors::ForgeMcpError;
 
-/// 经 MCP 的规格流转：策略门先行（人专边拒 / 须理由边强制），核心服务单事务收口。
-///
-/// 返回终态快照（含批准连跳）与流转前状态。
-///
-/// # Errors
-/// spec 缺席、人专边（`ERR_SPEC_HUMAN_ONLY_EDGE`）、须理由边缺 note
-/// （`ERR_SPEC_REJECT_NOTE_REQUIRED`）与核心服务自身的错误均结构化上抛。
 pub fn transition_spec(
     service: &SpecService,
     doc_writer: &dyn DocWriter,

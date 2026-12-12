@@ -1,6 +1,4 @@
-//! MCP 服务：stdio 传输、20 个工具、回执与错误映射。
-//!
-//! 标准输出只有协议帧，任何非协议内容都写到标准错误。
+//! MCP 协议不变量：stdout 只输出协议帧，所有诊断均写往 stderr。
 
 pub mod db;
 pub mod errors;

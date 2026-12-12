@@ -1,9 +1,3 @@
-//! 规格服务：创建、更新、目标判据整体替换、流转、查询与列表。
-//!
-//! 校验门在事务外拒收（零落库）；写事务集中在服务层（`unchecked_transaction`），
-//! 事务内零文件 IO——文档文件按「事务前暂存临时文件、提交后改名发布」两段式落盘，
-//! 失败路径清理暂存零残留。
-
 use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::Connection;
 
@@ -15,88 +9,56 @@ use crate::repos::{
     spec_status_to_str,
 };
 
-/// Goal 入参。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GoalInput {
-    /// Goal 标题。
     pub title: String,
-    /// Goal 简报（可空）。
     pub brief: Option<String>,
-    /// AC 判据文本清单（逐字精确存储）。
     pub acs: Vec<String>,
 }
 
-/// 创建入参（归属键 `project_key` 由上层经项目键派生传入）。
 #[derive(Debug, Clone)]
 pub struct CreateSpecInput {
-    /// 项目归属键。
     pub project_key: String,
-    /// 规格逻辑键。
     pub slug: String,
-    /// 标题。
     pub title: String,
-    /// 交付档位；`None` = 未声明（落 `[]`）。
     pub tiers: Option<Vec<String>>,
-    /// 目标全集（必含至少一个）。
     pub goals: Vec<GoalInput>,
-    /// 文档登记路径（相对项目根）；`None` = 按 slug 单源派生 `.forge/specs/{slug}/spec.md`。
     pub doc_rel_path: Option<String>,
-    /// 文档正文；`None` = 默认骨架渲染。
     pub doc_content: Option<String>,
-    /// 挂链 milestone；`None` = 未挂链。
     pub milestone_id: Option<String>,
 }
 
-/// 更新挂链三态：不动 / 摘链 / 改指。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MilestoneLink {
-    /// 不动挂链。
     Keep,
-    /// `摘链（milestone_id` 落 NULL）。
     Unlink,
-    /// 改指新 milestone（守卫同创建径）。
     Set(String),
 }
 
-/// 更新入参（`None` 字段不动）。
 #[derive(Debug, Clone)]
 pub struct UpdateSpecInput {
-    /// 项目归属键。
     pub project_key: String,
-    /// 规格逻辑键。
     pub slug: String,
-    /// 新标题（`None` 不动）。
     pub title: Option<String>,
-    /// 新档位（`None` 不动）。
     pub tiers: Option<Vec<String>>,
-    /// 新文档路径（`None` 不动）。
     pub doc_rel_path: Option<String>,
-    /// 挂链三态。
     pub milestone_id: MilestoneLink,
 }
 
-/// 目标判据整体替换入参。
 #[derive(Debug, Clone)]
 pub struct ReplaceGoalsInput {
-    /// 项目归属键。
     pub project_key: String,
-    /// 规格逻辑键。
     pub slug: String,
-    /// 目标全集（必含至少一个）。
     pub goals: Vec<GoalInput>,
 }
 
-/// 流转操作者通道。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransitionActor {
-    /// 对话工具通道。
     PluginTool,
-    /// 界面通道。
     Ui,
 }
 
 impl TransitionActor {
-    /// 库内拼写（台账 actor 列）。
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -106,44 +68,29 @@ impl TransitionActor {
     }
 }
 
-/// 流转入参。
 #[derive(Debug, Clone)]
 pub struct TransitionSpecInput {
-    /// 项目归属键。
     pub project_key: String,
-    /// 规格逻辑键。
     pub slug: String,
-    /// 目标态。
     pub to: SpecStatus,
-    /// 驳回/退回/废弃/恢复必填理由；其余流转可空。
     pub note: Option<String>,
-    /// 操作者通道。
     pub actor: TransitionActor,
 }
 
-/// 单目标及其判据（父链追溯一跳）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GoalWithAcs {
-    /// Goal 行。
     pub goal: GoalRow,
-    /// `该目标的判据（sort_key` 序）。
     pub acs: Vec<AcRow>,
 }
 
-/// 按 slug 查询的水化结果：spec 行 + 目标判据 + 文档登记 + 流转台账。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpecDetail {
-    /// spec 行。
     pub spec: SpecRow,
-    /// `目标全集（sort_key` 序，逐目标带判据）。
     pub goals: Vec<GoalWithAcs>,
-    /// 文档登记行（1:1，缺席 = 未登记）。
     pub doc: Option<DocRow>,
-    /// `流转台账（created_at` 序）。
     pub transitions: Vec<TransitionRow>,
 }
 
-/// 规格服务：持连接与文档写缝，不自开连接。
 pub struct SpecService<'a> {
     conn: &'a Connection,
     doc_writer: &'a dyn DocWriter,
@@ -158,18 +105,11 @@ impl std::fmt::Debug for SpecService<'_> {
 }
 
 impl<'a> SpecService<'a> {
-    /// 组装服务。
     #[must_use]
     pub fn new(conn: &'a Connection, doc_writer: &'a dyn DocWriter) -> Self {
         Self { conn, doc_writer }
     }
 
-    /// 创建规格：单事务写 spec 行 + goals + acs + docs 登记；spec.md 文件按
-    /// 两段式发布——事务前暂存临时文件，提交成功后改名，失败清理暂存零残留。
-    ///
-    /// # Errors
-    /// 校验门（目标空、判据空、档位越界、slug 非法、slug 重复、文档路径占用、
-    /// 挂链缺席/跨项目）与文件暂存/发布失败均拒绝，拒绝时库侧零落库、盘上零残留。
     pub fn create_spec(
         &self,
         input: &CreateSpecInput,
@@ -226,7 +166,7 @@ impl<'a> SpecService<'a> {
             created_at: ts.clone(),
             updated_at: ts.clone(),
         };
-        // 事务前暂存文档（事务闭包内零文件 IO）：暂存失败清理并拒绝，零落库。
+        // 两段式落盘：事务前暂存临时文件，提交后改名发布，确保写事务内零文件 IO 且失败零残留。
         if let Err(e) = self.doc_writer.stage(&doc_rel_path, &content) {
             let _ = self.doc_writer.discard(&doc_rel_path);
             return Err(e);
@@ -268,10 +208,6 @@ impl<'a> SpecService<'a> {
         }
     }
 
-    /// 更新标题、档位、文档路径、挂链。已完成与已废弃态拒绝。
-    ///
-    /// # Errors
-    /// spec 缺席、冻结态、档位越界、文档路径占用、挂链缺席/跨项目。
     pub fn update_spec(
         &self,
         input: &UpdateSpecInput,
@@ -332,10 +268,6 @@ impl<'a> SpecService<'a> {
         self.locate(&input.project_key, &input.slug)
     }
 
-    /// `目标判据整体替换：删插同事务，sort_key` 重赋；零目标拒绝。
-    ///
-    /// # Errors
-    /// spec 缺席、冻结态、目标清单空或判据空。
     pub fn replace_goals(
         &self,
         input: &ReplaceGoalsInput,
@@ -367,12 +299,7 @@ impl<'a> SpecService<'a> {
         self.locate(&input.project_key, &input.slug)
     }
 
-    /// 状态流转：边表校验 + 现值 UPDATE 与台账 append 同事务两写。
-    /// 现值读取与边表判定都在写事务内完成（共库竞窗收口），UPDATE 带旧状态条件兜底
-    /// （影响行数为零报非法流转并整体回滚）；废弃摘链与批准连跳同事务收口。
-    ///
-    /// # Errors
-    /// spec 缺席、非法边、须理由边缺理由。
+    // 现值读取、边表校验与带旧状态条件的 UPDATE 同事务收口共库竞窗；废弃摘链与批准连跳同事务完成。
     pub fn transition_spec(
         &self,
         input: &TransitionSpecInput,
@@ -466,10 +393,6 @@ impl<'a> SpecService<'a> {
         self.locate(&input.project_key, &input.slug)
     }
 
-    /// 按 slug 查询：spec 行 + 目标（带判据）+ 文档登记 + 流转台账；缺席返回 `None`。
-    ///
-    /// # Errors
-    /// SQL 失败。
     pub fn get_spec(&self, project_key: &str, slug: &str) -> Result<Option<SpecDetail>, SpecError> {
         let repos = Repos::new(self.conn);
         let Some(spec) = repos
@@ -501,11 +424,6 @@ impl<'a> SpecService<'a> {
         }))
     }
 
-    /// 按状态过滤列出；未给过滤（或空集合）= 全部状态去掉已废弃。
-    /// 排序同参照清单口径：状态序 → `updated_at` 降序 → slug 定序。
-    ///
-    /// # Errors
-    /// SQL 失败。
     pub fn list_specs(
         &self,
         project_key: &str,
@@ -536,7 +454,6 @@ impl<'a> SpecService<'a> {
     }
 }
 
-/// 非法流转拒绝单点（同一错误码归并边表判定与旧状态条件兜底两处）。
 fn illegal_spec_transition(from: SpecStatus, to: SpecStatus) -> SpecError {
     SpecError::new(
         SpecErrorCode::IllegalTransition,
@@ -548,7 +465,6 @@ fn illegal_spec_transition(from: SpecStatus, to: SpecStatus) -> SpecError {
     )
 }
 
-/// 两写单跳：现值改写（带旧状态条件）+ 台账行（批准连跳的机械两跳复用）。
 fn write_spec_hop(
     repos: &Repos<'_>,
     spec_id: &str,
@@ -578,7 +494,6 @@ fn write_spec_hop(
         .map_err(|e| db(&e))
 }
 
-/// 挂链守卫单源：milestone 缺席拒 / 跨 project 拒。
 fn assert_milestone_linkable(
     repos: &Repos<'_>,
     project_key: &str,
@@ -607,7 +522,6 @@ fn assert_milestone_linkable(
     }
 }
 
-/// 冻结态集合（completed / discarded）写面守卫单源。
 fn assert_spec_writable(spec: &SpecRow) -> Result<(), SpecError> {
     if matches!(spec.status, SpecStatus::Completed | SpecStatus::Discarded) {
         return Err(SpecError::new(
@@ -622,7 +536,6 @@ fn assert_spec_writable(spec: &SpecRow) -> Result<(), SpecError> {
     Ok(())
 }
 
-/// 必含 Goal 不变式：目标清单非空、Goal 标题非空白、判据文本非空白。
 fn assert_goals_valid(goals: &[GoalInput]) -> Result<(), SpecError> {
     if goals.is_empty() {
         return Err(SpecError::new(
@@ -646,7 +559,6 @@ fn assert_goals_valid(goals: &[GoalInput]) -> Result<(), SpecError> {
     Ok(())
 }
 
-/// 创建径 tiers：`None` = 未声明归空；成员须为六值或可换算旧值，越界拒写。
 fn normalize_tiers_create(tiers: Option<&Vec<String>>) -> Result<Vec<String>, SpecError> {
     let value = tiers.cloned().unwrap_or_default();
     validate_members(&value)?;
@@ -672,7 +584,6 @@ fn validate_members(tiers: &[String]) -> Result<(), SpecError> {
     Ok(())
 }
 
-/// 写侧归一（旧值换算 + 保序去重），输出六值词表串。
 fn normalize(tiers: &[String]) -> Vec<String> {
     forge_infra::tiers::normalize_tiers(tiers)
         .into_iter()
@@ -680,7 +591,6 @@ fn normalize(tiers: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// 目标判据树插入（goal `sort_key` 与 AC `sort_key` 均 1 起重赋）。
 fn insert_goal_tree(
     repos: &Repos<'_>,
     spec_id: &str,
@@ -721,7 +631,7 @@ fn insert_goal_tree(
     Ok(())
 }
 
-/// 默认 spec.md 骨架（与参照渲染逐字一致）。
+// 渲染格式须与 dsh 侧默认 spec.md 骨架逐字一致。
 fn render_default_doc(title: &str, goals: &[GoalInput]) -> String {
     let mut lines = vec![
         format!("# {title}"),
@@ -740,7 +650,6 @@ fn render_default_doc(title: &str, goals: &[GoalInput]) -> String {
     out
 }
 
-/// 清单排序：状态序（声明序）→ `updated_at` 降序 → slug 定序。
 fn compare_spec_listing(a: &SpecRow, b: &SpecRow) -> std::cmp::Ordering {
     let rank = |s: SpecStatus| {
         SpecStatus::ALL
@@ -759,12 +668,11 @@ fn compare_spec_listing(a: &SpecRow, b: &SpecRow) -> std::cmp::Ordering {
     a.slug.cmp(&b.slug)
 }
 
-/// 时间戳写入库内拼写：ISO-8601 毫秒精度 Z 结尾（与 JS `toISOString()` 同形）。
+// 与 dsh 侧 JS toISOString() 保持同形（毫秒精度 Z 结尾）。
 fn ts_str(now: DateTime<Utc>) -> String {
     now.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-/// 服务层写事务单点：闭包内行级写，成功 commit、失败回滚（drop 即回滚）。
 fn with_tx<T>(
     conn: &Connection,
     f: impl FnOnce(&Connection) -> Result<T, SpecError>,
@@ -775,7 +683,6 @@ fn with_tx<T>(
     Ok(out)
 }
 
-/// rusqlite 错误 → typed 错误（按码判据，库级失败归 `DbWrite`）。
 fn db(e: &rusqlite::Error) -> SpecError {
     SpecError::new(SpecErrorCode::DbWrite, e.to_string())
 }

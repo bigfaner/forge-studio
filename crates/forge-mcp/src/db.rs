@@ -1,5 +1,4 @@
-//! 同步规格服务的异步包装：服务对象（含进程内单连接）放 `std::sync::Mutex`，
-//! 调用经 `spawn_blocking`，锁只在阻塞闭包内被持有与释放。
+//! 同步规格服务放 `std::sync::Mutex` 并经 `spawn_blocking` 调用，锁不跨 `.await` 持有。
 
 use std::sync::{Arc, Mutex};
 
@@ -7,15 +6,12 @@ use forge_spec::service::SpecService;
 
 use crate::errors::ForgeMcpError;
 
-/// 阻塞库包装：被护的整段工作是同步代码，在阻塞线程池里跑，
-/// 不跨任何 `.await` 持锁。
 #[derive(Debug, Clone)]
 pub struct BlockingDb {
     service: Arc<Mutex<SpecService>>,
 }
 
 impl BlockingDb {
-    /// 包装一个由装配点开好的规格服务（服务对象始终由 forge-mcp 持有）。
     #[must_use]
     pub fn new(service: SpecService) -> Self {
         Self {
@@ -23,11 +19,6 @@ impl BlockingDb {
         }
     }
 
-    /// 在阻塞线程池里持锁调用同步服务，闭包收 `&SpecService`。
-    ///
-    /// # Errors
-    /// 闭包自身的错误原样上抛；任务 panic 或阻塞池关闭时经
-    /// [`ForgeMcpError`] 的内部码上抛。
     pub async fn call<T, E>(
         &self,
         f: impl FnOnce(&SpecService) -> Result<T, E> + Send + 'static,

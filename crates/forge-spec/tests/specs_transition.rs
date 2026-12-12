@@ -1,8 +1,3 @@
-//! 规格流转契约测试：按参照 `plugins/spec/host/domain/specs/service.ts` 的
-//! `transitionByKey` 与 `goal-advance.ts` 批准边沿链写转写（dsh-forge@91a4736d）。
-//! 边表校验、两写同事务、必填理由门、废弃摘链、批准连跳逐场景；每条隐含联动
-//! 场景经另一连接回读，确认只可见提交后的终态快照、看不到任何中间态。
-
 use forge_db::open_database;
 use forge_spec::doc_writer::FsDocWriter;
 use forge_spec::errors::SpecError;
@@ -23,7 +18,6 @@ fn ts_at(seconds: i64) -> chrono::DateTime<chrono::Utc> {
     NOW + chrono::Duration::seconds(seconds)
 }
 
-/// 测试骨架：临时文件库（v1→v3 全迁移）+ 落盘真实写缝。
 struct Harness {
     dir: tempfile::TempDir,
     writer: FsDocWriter,
@@ -57,7 +51,6 @@ impl Harness {
         forge_db::open_readonly(&file).expect("open readonly")
     }
 
-    /// 第二条可写连接（并发竞窗场景的「外部写方」）。
     fn second_writable_connection(&self) -> rusqlite::Connection {
         let file = self.dir.path().join("spec.db");
         open_database(
@@ -138,7 +131,7 @@ impl Harness {
             .expect("transition");
     }
 
-    /// 目标终审状态种子（正式写径属 task-loop 联动，本切片外）：全部落 completed。
+    // 正式写径属 task-loop 联动，本测试切片直接置位 goal_status 构造前置态。
     fn complete_all_goals(&self, slug: &str) {
         self.conn
             .execute(
@@ -159,8 +152,7 @@ impl Harness {
             .expect("second status")
     }
 
-    /// 第二连接读某 slug 的台账边序对（created_at 序；同事务同时间戳行排序
-    /// 不稳定，断言前排序归一为集合视图）。
+    // 同事务同时间戳行排序不稳定，断言前排序归一。
     fn second_ledger(&self, slug: &str) -> Vec<(String, String)> {
         let conn2 = self.second_connection();
         let mut stmt = conn2
@@ -186,7 +178,6 @@ fn code_of(err: &SpecError) -> &'static str {
     err.code.as_str()
 }
 
-/// 场景：非法边拒绝且零写（现值不动、台账零行）。
 #[test]
 fn transition_rejects_illegal_edge_zero_writes() {
     let h = Harness::new();
@@ -215,7 +206,6 @@ fn transition_rejects_illegal_edge_zero_writes() {
     assert_eq!(h.second_ledger("demo-spec"), Vec::<(String, String)>::new());
 }
 
-/// 场景：须附理由的边缺理由即拒（驳回、废弃两支），零落库零台账。
 #[test]
 fn transition_rejects_note_required_edges_without_note() {
     let h = Harness::new();
@@ -233,7 +223,6 @@ fn transition_rejects_note_required_edges_without_note() {
             ts_at(1),
         )
         .expect("to review");
-    // 驳回边（awaiting_approval → draft）缺理由
     let err = service
         .transition_spec(
             &TransitionSpecInput {
@@ -247,7 +236,6 @@ fn transition_rejects_note_required_edges_without_note() {
         )
         .expect_err("reject without note");
     assert_eq!(code_of(&err), "ERR_SPEC_REJECT_NOTE_REQUIRED");
-    // 废弃边（draft → discarded）缺理由
     service
         .transition_spec(
             &TransitionSpecInput {
@@ -273,7 +261,6 @@ fn transition_rejects_note_required_edges_without_note() {
         )
         .expect_err("discard without note");
     assert_eq!(code_of(&err), "ERR_SPEC_REJECT_NOTE_REQUIRED");
-    // 两次拒绝均零写：现值仍在 draft，台账恰两次合法流转
     assert_eq!(h.second_status("demo-spec"), "draft");
     assert_eq!(
         h.second_ledger("demo-spec"),
@@ -284,7 +271,6 @@ fn transition_rejects_note_required_edges_without_note() {
     );
 }
 
-/// 场景：合法流转现值与台账同一事务两写——另一连接只见提交后的终态。
 #[test]
 fn transition_two_writes_land_atomically_for_second_connection() {
     let h = Harness::new();
@@ -297,8 +283,6 @@ fn transition_two_writes_land_atomically_for_second_connection() {
     );
 }
 
-/// 场景：挂链的规格废弃时同事务摘链——milestone_id 落 NULL，台账恰一条；
-/// 未挂链的废弃行为一致，不触发摘链第三写。
 #[test]
 fn discard_unlinks_milestone_in_same_transaction() {
     let h = Harness::new();
@@ -321,7 +305,6 @@ fn discard_unlinks_milestone_in_same_transaction() {
         h.second_ledger("demo-spec"),
         vec![("draft".to_owned(), "discarded".to_owned())]
     );
-    // 未挂链支：废弃照常落终态，台账同样恰一条
     let mut bare = Harness::valid_input();
     bare.slug = "bare-spec".to_owned();
     h.service().create_spec(&bare, NOW).expect("create bare");
@@ -333,9 +316,6 @@ fn discard_unlinks_milestone_in_same_transaction() {
     );
 }
 
-/// 场景：批准时 Goals 已全部完成 → 同事务连写 approved → in_progress →
-/// awaiting_acceptance 两跳、各带台账行（note 恒空、actor 透传操作者）；
-/// 另一连接只见连跳后的终态快照。
 #[test]
 fn approved_with_all_goals_completed_double_hops_in_one_transaction() {
     let h = Harness::new();
@@ -349,7 +329,6 @@ fn approved_with_all_goals_completed_double_hops_in_one_transaction() {
     assert!(edges.contains(&("approved".to_owned(), "in_progress".to_owned())));
     assert!(edges.contains(&("in_progress".to_owned(), "awaiting_acceptance".to_owned())));
     assert_eq!(edges.len(), 4);
-    // 两跳台账行：note 恒空、actor 透传流转操作者
     let conn2 = h.second_connection();
     let mut stmt = conn2
         .prepare(
@@ -374,7 +353,6 @@ fn approved_with_all_goals_completed_double_hops_in_one_transaction() {
     );
 }
 
-/// 场景：批准时 Goals 未全部完成（pending 在场）→ 不连跳，停在 approved。
 #[test]
 fn approved_with_incomplete_goals_stays_approved_without_hops() {
     let h = Harness::new();
@@ -385,21 +363,16 @@ fn approved_with_incomplete_goals_stays_approved_without_hops() {
     assert_eq!(h.second_ledger("demo-spec").len(), 2);
 }
 
-/// 场景：另一连接在本次流转读现值之后、写入之前完成一次流转——本次流转在写事务内
-/// 重读现值判边被拒（ERR_SPEC_ILLEGAL_TRANSITION），台账恰一条（来自外部连接），
-/// 零重复台账行。
 #[test]
 fn transition_after_concurrent_external_write_is_rejected_without_duplicate_ledger() {
     let h = Harness::new();
     h.seed();
-    // 连接一：事务外读到现值 draft（旧实现基于这份过期快照判边）。
     let stale = Repos::new(&h.conn)
         .specs
         .get_by_slug(KEY, "demo-spec")
         .expect("read")
         .expect("row");
     assert_eq!(stale.status, SpecStatus::Draft);
-    // 连接二：完成一次流转（draft → awaiting_approval）并提交。
     let conn2 = h.second_writable_connection();
     let writer = FsDocWriter {
         project_root: h.dir.path().to_path_buf(),
@@ -416,7 +389,6 @@ fn transition_after_concurrent_external_write_is_rejected_without_duplicate_ledg
             ts_at(1),
         )
         .expect("conn2 transition");
-    // 连接一：携带过期快照继续写同一目标边——现值已变，拒绝且零新增台账。
     let err = h
         .service()
         .transition_spec(
@@ -438,14 +410,12 @@ fn transition_after_concurrent_external_write_is_rejected_without_duplicate_ledg
     );
 }
 
-/// 场景：UPDATE 带旧状态条件兜底——现值与旧状态不符时影响行数为零，匹配时正常改写。
 #[test]
 fn status_update_with_stale_from_value_touches_zero_rows() {
     let h = Harness::new();
     let row = h.seed();
     let repos = Repos::new(&h.conn);
     let ts = "2026-11-18T00:00:00.000Z";
-    // 现值 draft ≠ 旧状态 awaiting_approval → 零行改写。
     assert!(
         !repos
             .specs
@@ -458,7 +428,6 @@ fn status_update_with_stale_from_value_touches_zero_rows() {
             .expect("guarded update")
     );
     assert_eq!(h.second_status("demo-spec"), "draft");
-    // 现值 draft = 旧状态 draft → 改写命中。
     assert!(
         repos
             .specs

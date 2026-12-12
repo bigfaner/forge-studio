@@ -1,7 +1,3 @@
-//! 路线图五工具：create_roadmap / update_roadmap / transition_roadmap /
-//! query_roadmap / list_roadmaps。名字与参数同 dsh 内置工具，每工具另收可选
-//! `project_path`；路线图流转先过本 crate 的 objective 策略门再放行核心服务。
-
 use forge_spec::machines::ObjectiveStatus;
 use forge_spec::repos::{RoadmapRow, objective_status_to_str};
 use forge_spec::roadmap::{
@@ -27,7 +23,6 @@ pub(crate) fn roadmap_tool_routes() -> Result<Vec<ToolRoute<ForgeServer>>, Forge
     ])
 }
 
-/// 路线图五工具的注册名清单（顺序 = 注册序）。
 pub const ROADMAP_TOOL_NAMES: [&str; 5] = [
     "create_roadmap",
     "update_roadmap",
@@ -249,7 +244,6 @@ async fn handle_list_roadmaps(
     Ok(lines.join("\n"))
 }
 
-/// AC 入参 → roadmap 侧服务入参（address 不属 roadmap 侧，剥除后由服务层结构校验拒绝带值）。
 fn ac_entries_roadmap(entries: Option<&[AcEntryArg]>) -> Option<Vec<AcEntryInput>> {
     entries.map(|entries| {
         entries
@@ -263,31 +257,21 @@ fn ac_entries_roadmap(entries: Option<&[AcEntryArg]>) -> Option<Vec<AcEntryInput
     })
 }
 
-// ── 入参结构体（serde 派生 + schemars 派生 inputSchema，字段逐项对齐 dsh schema）──
-
-/// AC 条目入参（roadmap 侧不带 address，milestone 侧可带；带值即结构非法由服务层拒）。
 #[derive(Debug, Clone, Deserialize)]
 pub struct AcEntryArg {
-    /// 判据原文。
     pub criterion: String,
-    /// 条目 id（缺席服务层生成）。
     #[serde(default)]
     pub id: Option<String>,
-    /// 承载指向（仅 milestone 侧合法）。
     #[serde(default)]
     pub address: Option<String>,
 }
 
-/// create_roadmap 入参。
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct CreateRoadmapArgs {
-    /// Roadmap slug。
     #[schemars(description = "Roadmap slug (unique per project).")]
     pub slug: String,
-    /// Roadmap title。
     #[schemars(description = "Roadmap title.")]
     pub title: String,
-    /// 简报。
     #[schemars(with = "String", description = "Optional brief.")]
     #[serde(default)]
     pub brief: Option<String>,
@@ -295,7 +279,6 @@ pub struct CreateRoadmapArgs {
     #[serde(default)]
     /// 产品级 AC 条目清单。
     pub ac_json: Option<Vec<AcEntryArg>>,
-    /// 项目检出根。
     #[schemars(
         with = "String",
         description = "Optional project root (absolute path). Defaults to the server process working directory."
@@ -304,17 +287,13 @@ pub struct CreateRoadmapArgs {
     pub project_path: Option<String>,
 }
 
-/// update_roadmap 入参。
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct UpdateRoadmapArgs {
-    /// Roadmap slug。
     #[schemars(description = "Roadmap slug.")]
     pub slug: String,
-    /// 新标题。
     #[schemars(with = "String", description = "New title (optional).")]
     #[serde(default)]
     pub title: Option<String>,
-    /// 新简报。
     #[schemars(with = "String", description = "New brief (optional).")]
     #[serde(default)]
     pub brief: Option<String>,
@@ -322,7 +301,6 @@ pub struct UpdateRoadmapArgs {
     #[serde(default)]
     /// AC 条目全集（全量替换）。
     pub ac_json: Option<Vec<AcEntryArg>>,
-    /// 项目检出根。
     #[schemars(
         with = "String",
         description = "Optional project root (absolute path). Defaults to the server process working directory."
@@ -331,17 +309,12 @@ pub struct UpdateRoadmapArgs {
     pub project_path: Option<String>,
 }
 
-/// Objective 四态目标值（transition_roadmap / transition_milestone 共用）。
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ObjectiveTarget {
-    /// 待开始。
     Pending,
-    /// 进行中。
     InProgress,
-    /// 待验收。
     AwaitingAcceptance,
-    /// 已完成。
     Completed,
 }
 
@@ -356,26 +329,21 @@ impl ObjectiveTarget {
     }
 }
 
-/// transition_roadmap 入参。
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct TransitionRoadmapArgs {
-    /// Roadmap slug。
     #[schemars(description = "Roadmap slug.")]
     pub roadmap_slug: String,
-    /// 目标态。
     #[schemars(
         with = "String",
         description = "Target status: pending | in_progress | awaiting_acceptance | completed. Human-only edge (awaiting_acceptance→completed) is rejected through the MCP tools."
     )]
     pub to: ObjectiveTarget,
-    /// 流转理由。
     #[schemars(
         with = "String",
         description = "Transition note; REQUIRED on the return edge (awaiting_acceptance → in_progress) — missing note is rejected."
     )]
     #[serde(default)]
     pub note: Option<String>,
-    /// 项目检出根。
     #[schemars(
         with = "String",
         description = "Optional project root (absolute path). Defaults to the server process working directory."
@@ -384,25 +352,20 @@ pub struct TransitionRoadmapArgs {
     pub project_path: Option<String>,
 }
 
-/// query_roadmap include 封闭集。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RoadmapInclude {
-    /// 达成派生读面。
     Achievement,
 }
 
-/// query_roadmap 入参。
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct QueryRoadmapArgs {
-    /// Roadmap slug。
     #[schemars(description = "Roadmap slug.")]
     pub slug: String,
     #[schemars(schema_with = "schema::roadmap_include")]
     #[serde(default)]
     /// include 扩展。
     pub include: Option<Vec<RoadmapInclude>>,
-    /// 项目检出根。
     #[schemars(
         with = "String",
         description = "Optional project root (absolute path). Defaults to the server process working directory."
@@ -411,10 +374,8 @@ pub struct QueryRoadmapArgs {
     pub project_path: Option<String>,
 }
 
-/// list_roadmaps 入参。
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 pub struct ListRoadmapArgs {
-    /// 项目检出根。
     #[schemars(
         with = "String",
         description = "Optional project root (absolute path). Defaults to the server process working directory."
@@ -423,9 +384,7 @@ pub struct ListRoadmapArgs {
     pub project_path: Option<String>,
 }
 
-/// 新工具共用的手写 schema 片段（对齐 dsh 的形状与描述）。
 pub(crate) mod schema {
-    /// ac_json（产品级/模块级共形）：`{type: array, items: {type: object}}`。
     fn ac_json(description: &str) -> schemars::Schema {
         rmcp::schemars::json_schema!({
             "type": "array",
@@ -437,21 +396,18 @@ pub(crate) mod schema {
         })
     }
 
-    /// create_roadmap 的 ac_json。
     pub(crate) fn product_ac_json(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
         ac_json(
             "Optional product AC entries: [{criterion, id?}] (ids generated server-side when omitted).",
         )
     }
 
-    /// update_roadmap / update_milestone 的 ac_json。
     pub(crate) fn replacement_ac_json(
         _generator: &mut schemars::SchemaGenerator,
     ) -> schemars::Schema {
         ac_json("Full AC replacement: [{criterion, id?}] (optional).")
     }
 
-    /// query_roadmap 的 include。
     pub(crate) fn roadmap_include(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
         rmcp::schemars::json_schema!({
             "type": "array",
@@ -464,12 +420,10 @@ pub(crate) mod schema {
     }
 }
 
-/// roadmap 回执拼装（写工具尾两行 + 读工具键值行）。
 mod receipts {
     use super::{ObjectiveStatus, RoadmapRow, objective_status_to_str};
     use crate::tools::receipts as shared_render;
 
-    /// roadmap 快照键值行。
     pub(crate) fn snapshot_lines(roadmap: &RoadmapRow) -> Vec<String> {
         vec![
             format!("- slug: {}", roadmap.slug),
@@ -479,7 +433,6 @@ mod receipts {
         ]
     }
 
-    /// 下一步指引（四态）。
     fn next_step_hint(status: ObjectiveStatus, slug: &str) -> String {
         match status {
             ObjectiveStatus::Pending => {
@@ -511,7 +464,6 @@ mod receipts {
         lines.join("\n")
     }
 
-    /// create_roadmap 回执。
     pub(crate) fn created(roadmap: &RoadmapRow) -> String {
         write_receipt(
             format!(
@@ -523,7 +475,6 @@ mod receipts {
         )
     }
 
-    /// update_roadmap 回执。
     pub(crate) fn updated(roadmap: &RoadmapRow) -> String {
         write_receipt(
             format!(
@@ -535,7 +486,6 @@ mod receipts {
         )
     }
 
-    /// transition_roadmap 回执（首行带流转前状态）。
     pub(crate) fn transitioned(slug: &str, from_status: &str, roadmap: &RoadmapRow) -> String {
         write_receipt(
             format!(
@@ -547,7 +497,6 @@ mod receipts {
         )
     }
 
-    /// query_roadmap 回执（读工具，无尾两行）。
     pub(crate) fn queried(roadmap: &RoadmapRow, lines: &[String]) -> String {
         let mut all = vec![format!(
             "✓ 已查询 Roadmap：{}（{}）",

@@ -1,5 +1,3 @@
-//! install 子命令的参数结构：由本模块拥有，顶层入口只引用、不重复定义。
-
 use clap::{Parser, ValueEnum};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -25,15 +23,16 @@ impl std::fmt::Display for Scope {
 
 #[derive(Debug, Parser)]
 pub(crate) struct InstallArgs {
-    /// 目标 agent，只接受 claude，其余值报错退出码 2
-    #[arg(long)]
+    #[arg(long, help = "目标 agent，只接受 claude，其余值报错退出码 2")]
     pub(crate) agent: Agent,
 
-    /// 安装范围：user 或 project，缺省 user
-    #[arg(long, default_value_t = Scope::User)]
+    #[arg(
+        long,
+        default_value_t = Scope::User,
+        help = "安装范围：user 或 project，缺省 user"
+    )]
     pub(crate) scope: Scope,
 
-    /// 卸载而非安装
-    #[arg(long)]
+    #[arg(long, help = "卸载而非安装")]
     pub(crate) uninstall: bool,
 }

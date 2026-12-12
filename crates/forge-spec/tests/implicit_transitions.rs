@@ -1,6 +1,3 @@
-//! 隐含流转契约测试：链式开工联动逐场景——首个里程碑创建带动路线图开工、里程碑
-//! 完成后同事务让后继开工、全部完成时路线图转待验收。真实临时库，断言查表核。
-
 use forge_db::open_database;
 use forge_spec::machines::ObjectiveStatus;
 use forge_spec::milestone::{CreateMilestoneInput, MilestoneService, TransitionMilestoneInput};
@@ -14,7 +11,6 @@ fn ts_at(seconds: i64) -> chrono::DateTime<chrono::Utc> {
     chrono::DateTime::from_timestamp(1_768_000_000 + seconds, 0).expect("常数时间戳构造失败")
 }
 
-/// 测试骨架：临时文件库（v1→v3 全迁移）。
 struct Harness {
     _dir: tempfile::TempDir,
     conn: rusqlite::Connection,
@@ -129,14 +125,12 @@ impl Harness {
     }
 }
 
-/// 场景一：首个里程碑创建即开工（pending → in_progress 两写）。
 #[test]
 fn first_milestone_starts_on_creation() {
     let h = Harness::new();
     let roadmap = h.create_roadmap("demo");
     let m = h.create_milestone(&roadmap.id, "里程碑一");
     assert_eq!(h.milestone_status(&m.id), "in_progress");
-    // 台账行：from='pending' to='in_progress' actor='plugin-tool'（I7 纪律：状态变化必有台账行）。
     assert_eq!(
         h.ledger("milestone", &m.id),
         vec![(
@@ -145,13 +139,11 @@ fn first_milestone_starts_on_creation() {
             "plugin-tool".to_owned(),
         )]
     );
-    // 后续创建不触发开工：第二个里程碑保持 pending。
     let second = h.create_milestone(&roadmap.id, "里程碑二");
     assert_eq!(h.milestone_status(&second.id), "pending");
     assert_eq!(h.ledger("milestone", &second.id), Vec::new());
 }
 
-/// 场景二：首个里程碑创建时路线图转入进行中（pending → in_progress 两写）。
 #[test]
 fn roadmap_starts_when_first_milestone_created() {
     let h = Harness::new();
@@ -159,7 +151,6 @@ fn roadmap_starts_when_first_milestone_created() {
     assert_eq!(h.roadmap_status(&roadmap.id), "pending");
     h.create_milestone(&roadmap.id, "里程碑一");
     assert_eq!(h.roadmap_status(&roadmap.id), "in_progress");
-    // 台账行成对：roadmap 开工行 actor='plugin-tool'。
     assert_eq!(
         h.ledger("roadmap", &roadmap.id),
         vec![(
@@ -170,7 +161,6 @@ fn roadmap_starts_when_first_milestone_created() {
     );
 }
 
-/// 场景三：里程碑完成时同事务让后继里程碑开工（前序全 completed 的 pending → 开工）。
 #[test]
 fn completing_milestone_starts_successor_in_same_transaction() {
     let h = Harness::new();
@@ -178,7 +168,6 @@ fn completing_milestone_starts_successor_in_same_transaction() {
     let a = h.create_milestone(&roadmap.id, "甲");
     let b = h.create_milestone(&roadmap.id, "乙");
     h.complete(&a.id, 20);
-    // 后继开工 + 台账行同事务落库。
     assert_eq!(h.milestone_status(&b.id), "in_progress");
     assert_eq!(
         h.ledger("milestone", &b.id),
@@ -188,14 +177,12 @@ fn completing_milestone_starts_successor_in_same_transaction() {
             "ui".to_owned(),
         )]
     );
-    // 中间态未全 completed 的 pending 不开工：新尾创建后，完成乙只让丙开工。
     let c = h.create_milestone(&roadmap.id, "丙");
     assert_eq!(h.milestone_status(&c.id), "pending");
     h.complete(&b.id, 30);
     assert_eq!(h.milestone_status(&c.id), "in_progress");
 }
 
-/// 场景四：全部里程碑完成时路线图转入待验收。
 #[test]
 fn roadmap_enters_awaiting_acceptance_when_all_completed() {
     let h = Harness::new();
@@ -206,7 +193,6 @@ fn roadmap_enters_awaiting_acceptance_when_all_completed() {
     assert_eq!(h.roadmap_status(&roadmap.id), "in_progress");
     h.complete(&b.id, 30);
     assert_eq!(h.roadmap_status(&roadmap.id), "awaiting_acceptance");
-    // 台账行：roadmap in_progress → awaiting_acceptance，actor = 流转操作者。
     assert_eq!(
         h.ledger("roadmap", &roadmap.id)[1],
         (

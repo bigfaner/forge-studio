@@ -1,6 +1,3 @@
-//! 里程碑服务：创建、更新、移动、流转、查询与列出——AC 条目结构 + address 指向校验
-//! 后写点单源委托 `objective_lifecycle`。
-
 use std::collections::HashSet;
 
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -14,87 +11,56 @@ use crate::objective_lifecycle::{
 use crate::repos::{AcEntry, MilestonePatch, MilestoneRow, Repos};
 use crate::specs::TransitionActor;
 
-/// AC 条目入参（milestone 侧：条目可携 address 指向父 roadmap 的 AC 条目 id）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AcEntryInput {
-    /// 条目 id；`None` = 服务层生成。
     pub id: Option<String>,
-    /// 判据原文（必为非空白）。
     pub criterion: String,
-    /// 承载指向的 roadmap AC 条目 id；`None` = 无指向。
     pub address: Option<String>,
 }
 
-/// 创建入参。
 #[derive(Debug, Clone)]
 pub struct CreateMilestoneInput {
-    /// 父 roadmap 行 id。
     pub roadmap_id: String,
-    /// 标题。
     pub title: String,
-    /// 目标简报；`None` = 省略。
     pub brief: Option<String>,
-    /// AC 条目清单；`None` = 空 AC。
     pub ac_entries: Option<Vec<AcEntryInput>>,
 }
 
-/// 更新入参（`None` 字段不动；`ac_entries` 全量替换）。
 #[derive(Debug, Clone)]
 pub struct UpdateMilestoneInput {
-    /// milestone 行 id。
     pub milestone_id: String,
-    /// 新标题（`None` 不动）。
     pub title: Option<String>,
-    /// 新简报（`None` 不动）。
     pub brief: Option<String>,
-    /// 新 AC 条目全集（`None` 不动）。
     pub ac_entries: Option<Vec<AcEntryInput>>,
 }
 
-/// 流转入参。
 #[derive(Debug, Clone)]
 pub struct TransitionMilestoneInput {
-    /// milestone 行 id。
     pub milestone_id: String,
-    /// 目标态。
     pub to: ObjectiveStatus,
-    /// 退回必填理由；其余流转可空。
     pub note: Option<String>,
-    /// 操作者通道。
     pub actor: TransitionActor,
 }
 
-/// 移动入参（`before` / `after` 必且只给其一，且不得为移动目标自身）。
 #[derive(Debug, Clone)]
 pub struct MoveMilestoneInput {
-    /// 父 roadmap 行 id。
     pub roadmap_id: String,
-    /// 待移动 milestone 行 id。
     pub milestone_id: String,
-    /// 锚点：置于该里程碑之前。
     pub before: Option<String>,
-    /// 锚点：置于该里程碑之后。
     pub after: Option<String>,
 }
 
-/// 里程碑服务：持连接，不自开连接。
 #[derive(Debug)]
 pub struct MilestoneService<'a> {
     conn: &'a Connection,
 }
 
 impl<'a> MilestoneService<'a> {
-    /// 组装服务。
     #[must_use]
     pub fn new(conn: &'a Connection) -> Self {
         Self { conn }
     }
 
-    /// 创建里程碑：AC 条目结构 + address 指向校验（事务外拒收，零落库），seq 取链内
-    /// max+1；首位创建即开工并带动路线图开工（链式收口在 `objective_lifecycle`）。
-    ///
-    /// # Errors
-    /// roadmap 缺席、AC 条目非法、address 指向缺席、库级写失败。
     pub fn create_milestone(
         &self,
         input: &CreateMilestoneInput,
@@ -115,10 +81,6 @@ impl<'a> MilestoneService<'a> {
         )
     }
 
-    /// 更新标题、简报、AC 条目全集（全量替换）。
-    ///
-    /// # Errors
-    /// milestone 缺席、AC 条目非法、address 指向缺席、库级写失败。
     pub fn update_milestone(
         &self,
         input: &UpdateMilestoneInput,
@@ -155,10 +117,6 @@ impl<'a> MilestoneService<'a> {
             .ok_or_else(|| milestone_lost(&milestone.id))
     }
 
-    /// 移动顺序：锚点校验（必且只给其一、非自身、缺席拒）→ 全量重排 → 重排重判开工。
-    ///
-    /// # Errors
-    /// roadmap/milestone 缺席、锚点非法、库级写失败。
     pub fn move_milestone(
         &self,
         input: &MoveMilestoneInput,
@@ -194,10 +152,6 @@ impl<'a> MilestoneService<'a> {
         )
     }
 
-    /// 状态流转：边表校验 + 须理由边缺理由拒 + 链式收口（后继开工 / roadmap 待验收）。
-    ///
-    /// # Errors
-    /// milestone 缺席、非法边、须理由边缺理由、库级写失败。
     pub fn transition_milestone(
         &self,
         input: &TransitionMilestoneInput,
@@ -213,10 +167,6 @@ impl<'a> MilestoneService<'a> {
         )
     }
 
-    /// 寻径 = 父 roadmap `(project_key, slug)` + seq（seq 重排后位置偏移可接受）。
-    ///
-    /// # Errors
-    /// SQL 失败。
     pub fn get_milestone(
         &self,
         project_key: &str,
@@ -239,10 +189,6 @@ impl<'a> MilestoneService<'a> {
         })
     }
 
-    /// 按父 roadmap 列出（seq 序）。
-    ///
-    /// # Errors
-    /// SQL 失败。
     pub fn list_milestones(&self, roadmap_id: &str) -> Result<Vec<MilestoneRow>, SpecError> {
         Repos::new(self.conn)
             .milestones
@@ -250,8 +196,6 @@ impl<'a> MilestoneService<'a> {
             .map_err(|e| db(&e))
     }
 
-    /// AC 条目校验单门（milestone 侧）：结构五规则 + address 全集 ⊆ 父 roadmap AC id
-    /// 全集；`None` 入参 = 不动（返回 `None`）。
     fn validated_ac_json(
         &self,
         roadmap_id: &str,
@@ -287,8 +231,6 @@ impl<'a> MilestoneService<'a> {
     }
 }
 
-/// AC 条目结构校验单点（milestone 侧）：id 非空且数组内唯一（缺席生成）、criterion
-/// 非空白、address 存在时非空白——违反任一即 `AcInvalid`。
 fn parse_ac_entries(raw: &[AcEntryInput]) -> Result<Vec<AcEntry>, SpecError> {
     let mut seen = HashSet::new();
     raw.iter()
@@ -334,7 +276,7 @@ fn milestone_lost(id: &str) -> SpecError {
     )
 }
 
-/// 时间戳写入库内拼写：ISO-8601 毫秒精度 Z 结尾。
+// 与 dsh 侧 JS toISOString() 保持同形（毫秒精度 Z 结尾）。
 fn ts_str(now: DateTime<Utc>) -> String {
     now.to_rfc3339_opts(SecondsFormat::Millis, true)
 }

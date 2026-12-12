@@ -1,5 +1,3 @@
-//! 逐调用项目寻径：解析 `project_path` 为项目键与项目根，键按原始串缓存。
-
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
@@ -10,24 +8,18 @@ use forge_infra::project_key::{KeyError, ProjectKeyDeps, resolve_project_key};
 
 use crate::errors::ForgeMcpError;
 
-/// 缺省诊断缝：原样把诊断文本写往标准错误（标准输出只走协议帧；写失败不掩盖回退行为）。
 fn stderr_diag(text: &str) {
     let mut stderr = std::io::stderr();
     let _ = stderr.write_all(text.as_bytes());
 }
 
-/// 一次调用的项目上下文。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectAddress {
-    /// 项目归属键。
     pub project_key: String,
-    /// 项目检出根（规范化真实路径）。
     pub project_root: PathBuf,
-    /// 检出根的规范化路径（worktree 路径与主根不同时各自保留）。
     pub workspace_root: PathBuf,
 }
 
-/// 项目寻径器：探针注入，键按原始串缓存避免逐调用 canonicalize。
 #[derive(Clone)]
 pub struct ProjectResolver {
     probe: Arc<dyn EnvProbe>,
@@ -44,7 +36,6 @@ impl std::fmt::Debug for ProjectResolver {
 }
 
 impl ProjectResolver {
-    /// 组装寻径器（诊断默认写标准错误——forge-mcp 的标准输出只能是协议帧）。
     #[must_use]
     pub fn new(
         probe: Arc<dyn EnvProbe>,
@@ -60,18 +51,12 @@ impl ProjectResolver {
         }
     }
 
-    /// 换用注入的诊断写出缝（测试捕获标准错误用）。
     #[must_use]
     pub fn with_diag_sink(mut self, sink: Arc<dyn Fn(&str) + Send + Sync>) -> Self {
         self.diag = sink;
         self
     }
 
-    /// 解析本次调用的项目上下文：`project_path` 缺省取进程工作目录。
-    ///
-    /// # Errors
-    /// 相对路径或不可达返回 `ERR_PROJECT_PATH_UNRESOLVABLE`；
-    /// 空路径派生失败返回 `ERR_PROJECT_KEY_DERIVATION`。
     pub fn resolve(&self, project_path: Option<&str>) -> Result<ProjectAddress, ForgeMcpError> {
         let raw = match project_path {
             Some(raw) if !raw.trim().is_empty() => PathBuf::from(raw),
@@ -104,13 +89,11 @@ impl ProjectResolver {
         Ok(address)
     }
 
-    /// 本次调用视角的 forge 根：与开库装配同源的四级发现（探针注入，测试不触生产环境）。
     #[must_use]
     pub fn forge_home(&self) -> PathBuf {
         match forge_infra::forge_home::discover_forge_home(&ProbeRef(&self.probe)) {
             Ok(home) => home.root,
-            // 建目录失败仍按兜底根寻径（与既有寻径行为一致，失败原因由开库路径显式上抛），
-            // 但回退本身不得静默：带原因写一行诊断（经注入缝，标准输出只走协议帧）。
+            // 建目录失败仍回退用户缺省根（开库路径会显式报错），但须经 stderr 缝写诊断不得静默。
             Err(e) => {
                 (self.diag)(&format!("forge 根兜底目录创建失败，回退用户缺省根：{e}\n"));
                 forge_infra::forge_home::user_default_root(&ProbeRef(&self.probe))
@@ -119,7 +102,6 @@ impl ProjectResolver {
     }
 }
 
-/// `&Arc<dyn EnvProbe>` → [`EnvProbe`] 的委托适配（`discover_forge_home` 收具体实现引用）。
 struct ProbeRef<'a>(&'a Arc<dyn EnvProbe>);
 
 impl EnvProbe for ProbeRef<'_> {

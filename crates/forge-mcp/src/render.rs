@@ -1,12 +1,8 @@
-//! 回执拼装：中文首行 + 快照键值行；写工具回执末尾带「当前阶段」「下一步可做」两行。
-//!
-//! 阶段名取服务层返回的终态快照（连跳在服务层内部完成后才返回）；
-//! 下一步指引按状态查一张静态表（参照 next-actions 的收窄版）。
+//! 写工具回执末尾固定附「当前阶段」「下一步可做」两行，阶段名取服务层连跳后的终态快照。
 
 use forge_spec::machines::SpecStatus;
 use forge_spec::repos::{SpecRow, spec_status_to_str};
 
-/// 状态 → 下一步指引的静态表。
 #[must_use]
 pub fn next_step_hint(status: SpecStatus) -> &'static str {
     match status {
@@ -24,13 +20,11 @@ pub fn next_step_hint(status: SpecStatus) -> &'static str {
     }
 }
 
-/// 阶段中文名。
 #[must_use]
 pub fn status_label(status: SpecStatus) -> &'static str {
     status.label()
 }
 
-/// Spec 快照键值行（四写动词共用投影）。
 #[must_use]
 pub fn spec_snapshot_lines(spec: &SpecRow) -> Vec<String> {
     vec![
@@ -48,7 +42,6 @@ pub fn spec_snapshot_lines(spec: &SpecRow) -> Vec<String> {
     ]
 }
 
-/// 写工具回执：首行 + 快照行 + 可选附加行 + 「当前阶段」「下一步可做」尾两行。
 #[must_use]
 pub fn write_receipt(headline: String, spec: &SpecRow, extra: Vec<String>) -> String {
     let mut lines = vec![headline];
@@ -59,7 +52,6 @@ pub fn write_receipt(headline: String, spec: &SpecRow, extra: Vec<String>) -> St
     lines.join("\n")
 }
 
-/// create_spec 回执。
 #[must_use]
 pub fn create_receipt(spec: &SpecRow, doc_path: &str) -> String {
     write_receipt(
@@ -73,7 +65,6 @@ pub fn create_receipt(spec: &SpecRow, doc_path: &str) -> String {
     )
 }
 
-/// update_spec 回执；待评审态附「重新派评审」提示。
 #[must_use]
 pub fn update_receipt(spec: &SpecRow) -> String {
     let extra = if spec.status == SpecStatus::AwaitingApproval {
@@ -92,7 +83,6 @@ pub fn update_receipt(spec: &SpecRow) -> String {
     )
 }
 
-/// replace_spec_goals 回执；待评审态附「重新派评审」提示。
 #[must_use]
 pub fn replace_goals_receipt(spec: &SpecRow) -> String {
     let extra = if spec.status == SpecStatus::AwaitingApproval {
@@ -111,7 +101,6 @@ pub fn replace_goals_receipt(spec: &SpecRow) -> String {
     )
 }
 
-/// transition_spec 回执（终态快照含连跳）。
 #[must_use]
 pub fn transition_receipt(from_status: &str, spec: &SpecRow) -> String {
     let mut lines = vec![format!(
@@ -131,10 +120,8 @@ pub fn transition_receipt(from_status: &str, spec: &SpecRow) -> String {
     lines.join("\n")
 }
 
-/// 送审后原地修订提示（不经状态流转）。
 const RE_REVIEW_HINT: &str = "修订后重新派评审：重新派 spec-reviewer 调 review_goal（复核行只追加、读最新文档），不经状态流转";
 
-/// query_spec 回执（读工具，无尾两行）。
 #[must_use]
 pub fn query_receipt(
     spec: &SpecRow,
@@ -173,7 +160,6 @@ pub fn query_receipt(
     lines.join("\n")
 }
 
-/// list_specs 回执（读工具，无尾两行）。
 #[must_use]
 pub fn list_receipt(specs: &[SpecRow]) -> String {
     let mut lines = vec![format!("Spec 清单：共 {} 个", specs.len())];

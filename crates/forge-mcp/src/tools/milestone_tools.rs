@@ -1,8 +1,3 @@
-//! 里程碑六工具：create_milestone / update_milestone / move_milestone /
-//! transition_milestone / query_milestone / list_milestones。名字与参数同 dsh
-//! 内置工具，每工具另收可选 `project_path`；里程碑流转先过本 crate 的 objective
-//! 策略门再放行核心服务。
-
 use forge_spec::machines::ObjectiveStatus;
 use forge_spec::milestone::{
     AcEntryInput, CreateMilestoneInput, MoveMilestoneInput, TransitionMilestoneInput,
@@ -33,7 +28,6 @@ pub(crate) fn milestone_tool_routes() -> Result<Vec<ToolRoute<ForgeServer>>, For
     ])
 }
 
-/// 里程碑六工具的注册名清单（顺序 = 注册序）。
 pub const MILESTONE_TOOL_NAMES: [&str; 6] = [
     "create_milestone",
     "update_milestone",
@@ -91,7 +85,6 @@ fn route_list_milestones() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     )
 }
 
-/// 里程碑缺席的结构化错误（`ERR_SPEC_MILESTONE_UNKNOWN`）。
 fn unknown_milestone(milestone_id: &str) -> ForgeMcpError {
     ForgeMcpError::spec_with(
         "ERR_SPEC_MILESTONE_UNKNOWN",
@@ -351,7 +344,6 @@ async fn handle_list_milestones(
     Ok(lines.join("\n"))
 }
 
-/// 寻径 + 归属校验单点：milestone 必须存在且属于 roadmap_slug 指向的 roadmap。
 fn require_milestone_in_roadmap(
     service: &forge_spec::service::SpecService,
     project_key: &str,
@@ -372,7 +364,6 @@ fn require_milestone_in_roadmap(
     Ok(milestone)
 }
 
-/// AC 入参 → milestone 侧服务入参（address 保留，缺席指向由服务层校验拒绝）。
 fn ac_entries_milestone(entries: Option<&[AcEntryArg]>) -> Option<Vec<AcEntryInput>> {
     entries.map(|entries| {
         entries
@@ -386,18 +377,12 @@ fn ac_entries_milestone(entries: Option<&[AcEntryArg]>) -> Option<Vec<AcEntryInp
     })
 }
 
-// ── 入参结构体（serde 派生 + schemars 派生 inputSchema，字段逐项对齐 dsh schema）──
-
-/// create_milestone 入参。
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct CreateMilestoneArgs {
-    /// 父 roadmap slug。
     #[schemars(description = "Parent roadmap slug.")]
     pub roadmap_slug: String,
-    /// 标题。
     #[schemars(description = "Milestone title.")]
     pub title: String,
-    /// 简报。
     #[schemars(with = "String", description = "Optional brief.")]
     #[serde(default)]
     pub brief: Option<String>,
@@ -405,7 +390,6 @@ pub struct CreateMilestoneArgs {
     #[serde(default)]
     /// 模块级 AC 条目清单。
     pub ac_json: Option<Vec<AcEntryArg>>,
-    /// 项目检出根。
     #[schemars(
         with = "String",
         description = "Optional project root (absolute path). Defaults to the server process working directory."
@@ -414,20 +398,15 @@ pub struct CreateMilestoneArgs {
     pub project_path: Option<String>,
 }
 
-/// update_milestone 入参。
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct UpdateMilestoneArgs {
-    /// 父 roadmap slug。
     #[schemars(description = "Parent roadmap slug.")]
     pub roadmap_slug: String,
-    /// Milestone 行 id。
     #[schemars(description = "Milestone id (UUID anchor — stable across reordering/renames).")]
     pub milestone_id: String,
-    /// 新标题。
     #[schemars(with = "String", description = "New title (optional).")]
     #[serde(default)]
     pub title: Option<String>,
-    /// 新简报。
     #[schemars(with = "String", description = "New brief (optional).")]
     #[serde(default)]
     pub brief: Option<String>,
@@ -435,7 +414,6 @@ pub struct UpdateMilestoneArgs {
     #[serde(default)]
     /// AC 条目全集（全量替换）。
     pub ac_json: Option<Vec<AcEntryArg>>,
-    /// 项目检出根。
     #[schemars(
         with = "String",
         description = "Optional project root (absolute path). Defaults to the server process working directory."
@@ -444,30 +422,24 @@ pub struct UpdateMilestoneArgs {
     pub project_path: Option<String>,
 }
 
-/// move_milestone 入参（before / after 恰给其一）。
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct MoveMilestoneArgs {
-    /// 父 roadmap slug。
     #[schemars(description = "Parent roadmap slug.")]
     pub roadmap_slug: String,
-    /// 待移动里程碑。
     #[schemars(description = "Milestone to move.")]
     pub milestone_id: String,
-    /// 前锚。
     #[schemars(
         with = "String",
         description = "Insert before this milestone_id (mutually exclusive with after)."
     )]
     #[serde(default)]
     pub before: Option<String>,
-    /// 后锚。
     #[schemars(
         with = "String",
         description = "Insert after this milestone_id (mutually exclusive with before)."
     )]
     #[serde(default)]
     pub after: Option<String>,
-    /// 项目检出根。
     #[schemars(
         with = "String",
         description = "Optional project root (absolute path). Defaults to the server process working directory."
@@ -476,29 +448,23 @@ pub struct MoveMilestoneArgs {
     pub project_path: Option<String>,
 }
 
-/// transition_milestone 入参。
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct TransitionMilestoneArgs {
-    /// 父 roadmap slug。
     #[schemars(description = "Parent roadmap slug.")]
     pub roadmap_slug: String,
-    /// Milestone 行 id。
     #[schemars(description = "Milestone id.")]
     pub milestone_id: String,
-    /// 目标态。
     #[schemars(
         with = "String",
         description = "Target status: pending | in_progress | awaiting_acceptance | completed. Human-only edge (awaiting_acceptance→completed) is rejected through the MCP tools."
     )]
     pub to: ObjectiveTarget,
-    /// 流转理由。
     #[schemars(
         with = "String",
         description = "Transition note; REQUIRED on the return edge (awaiting_acceptance → in_progress) — missing note is rejected."
     )]
     #[serde(default)]
     pub note: Option<String>,
-    /// 项目检出根。
     #[schemars(
         with = "String",
         description = "Optional project root (absolute path). Defaults to the server process working directory."
@@ -507,30 +473,23 @@ pub struct TransitionMilestoneArgs {
     pub project_path: Option<String>,
 }
 
-/// query_milestone include 封闭集。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MilestoneInclude {
-    /// 挂链规格卡。
     Specs,
-    /// 达成派生。
     Achievement,
 }
 
-/// query_milestone 入参。
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct QueryMilestoneArgs {
-    /// 父 roadmap slug。
     #[schemars(description = "Parent roadmap slug.")]
     pub roadmap_slug: String,
-    /// Milestone 行 id。
     #[schemars(description = "Milestone id.")]
     pub milestone_id: String,
     #[schemars(schema_with = "schema::milestone_include")]
     #[serde(default)]
     /// include 扩展。
     pub include: Option<Vec<MilestoneInclude>>,
-    /// 项目检出根。
     #[schemars(
         with = "String",
         description = "Optional project root (absolute path). Defaults to the server process working directory."
@@ -539,13 +498,10 @@ pub struct QueryMilestoneArgs {
     pub project_path: Option<String>,
 }
 
-/// list_milestones 入参。
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct ListMilestonesArgs {
-    /// 父 roadmap slug。
     #[schemars(description = "Parent roadmap slug.")]
     pub roadmap_slug: String,
-    /// 项目检出根。
     #[schemars(
         with = "String",
         description = "Optional project root (absolute path). Defaults to the server process working directory."
@@ -554,9 +510,7 @@ pub struct ListMilestonesArgs {
     pub project_path: Option<String>,
 }
 
-/// 手写 schema 片段（对齐 dsh 的形状与描述）。
 mod schema {
-    /// ac_json（模块级）。
     fn ac_json(description: &str) -> schemars::Schema {
         rmcp::schemars::json_schema!({
             "type": "array",
@@ -568,21 +522,18 @@ mod schema {
         })
     }
 
-    /// create_milestone 的 ac_json。
     pub(crate) fn module_ac_json(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
         ac_json(
             "Optional module AC entries: [{criterion, address?, id?}] (address = roadmap AC entry id).",
         )
     }
 
-    /// update_milestone 的 ac_json。
     pub(crate) fn module_replacement_ac_json(
         _generator: &mut schemars::SchemaGenerator,
     ) -> schemars::Schema {
         ac_json("Full AC replacement: [{criterion, address?, id?}] (optional).")
     }
 
-    /// query_milestone 的 include。
     pub(crate) fn milestone_include(
         _generator: &mut schemars::SchemaGenerator,
     ) -> schemars::Schema {
@@ -597,12 +548,10 @@ mod schema {
     }
 }
 
-/// milestone 回执拼装（写工具尾两行 + 读工具键值行）。
 mod receipts {
     use super::{MilestoneRow, ObjectiveStatus, objective_status_to_str};
     use crate::tools::receipts as shared_render;
 
-    /// milestone 快照键值行（id/seq 恒携带）。
     pub(crate) fn snapshot_lines(milestone: &MilestoneRow) -> Vec<String> {
         vec![
             format!("- id: {}", milestone.id),
@@ -613,7 +562,6 @@ mod receipts {
         ]
     }
 
-    /// 下一步指引（四态）。
     fn next_step_hint(status: ObjectiveStatus) -> String {
         match status {
             ObjectiveStatus::Pending => "前序里程碑完成后按序自动开工".to_owned(),
@@ -639,7 +587,6 @@ mod receipts {
         lines.join("\n")
     }
 
-    /// create_milestone 回执。
     pub(crate) fn created(milestone: &MilestoneRow) -> String {
         write_receipt(
             format!(
@@ -652,7 +599,6 @@ mod receipts {
         )
     }
 
-    /// update_milestone 回执。
     pub(crate) fn updated(milestone: &MilestoneRow) -> String {
         write_receipt(
             format!(
@@ -665,7 +611,6 @@ mod receipts {
         )
     }
 
-    /// transition_milestone 回执（首行带流转前状态，链写非空时附计数行）。
     pub(crate) fn transitioned(
         milestone_id: &str,
         from_status: &str,

@@ -1,5 +1,3 @@
-//! 开库、PRAGMA 配置、打开期判定与迁移编排。
-
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -12,21 +10,8 @@ use crate::migrations::{
     Migration, apply_migration, ensure_mechanism_tables, read_current_version,
 };
 
-/// 忙等待上限（毫秒）：外部连接持写锁期间写语句排队而非即时 `SQLITE_BUSY`。
 pub const BUSY_TIMEOUT_MS: u64 = 5_000;
 
-/// 打开（或创建）库并校验/推进本域 schema 版本。
-///
-/// 固定次序：WAL + 忙等待 + 外键回读断言 → 机制表确保（含旧形状改造）→
-/// 版本门（只判本域）→ 指纹校验与回填（只读本域行）→
-/// 有待应用迁移且库文件已存在时先 `VACUUM INTO` 备份 → 逐版迁移。
-///
-/// 备份日期由调用方经时钟算好传入（UTC 的 `YYYY-MM-DD`）。
-///
-/// # Errors
-///
-/// 连接建立、PRAGMA 回读断言、机制表确保、版本门与指纹校验、迁移前备份
-/// 或任一版迁移失败时返回 [`OpenError`]，句柄已关闭。
 pub fn open_database(
     file: &Path,
     domain: &str,
@@ -49,11 +34,6 @@ pub fn open_database(
     }
 }
 
-/// 只读打开既有库：零迁移零 PRAGMA 写。
-///
-/// # Errors
-///
-/// 文件不存在或不可读时返回 [`OpenError`]。
 pub fn open_readonly(file: &Path) -> Result<Connection, OpenError> {
     Ok(Connection::open_with_flags(
         file,
@@ -86,6 +66,7 @@ fn open_steps(
 }
 
 fn configure_connection(conn: &Connection) -> Result<(), OpenError> {
+    // SQLite PRAGMA 对不支持的配置会静默忽略，须回读断言（foreign_keys 为逐连接项）。
     conn.query_row("PRAGMA journal_mode = WAL", [], |row| {
         row.get::<_, String>(0)
     })?;
@@ -105,7 +86,6 @@ fn configure_connection(conn: &Connection) -> Result<(), OpenError> {
     Ok(())
 }
 
-/// 版本门只判本域：本域版本高于迁移序列上限即拒开。
 fn check_version_ceiling(current: u32, migrations: &[Migration]) -> Result<(), OpenError> {
     let max = migrations.iter().map(|m| m.version).max().unwrap_or(0);
     if current > max {
@@ -117,7 +97,6 @@ fn check_version_ceiling(current: u32, migrations: &[Migration]) -> Result<(), O
     Ok(())
 }
 
-/// 逐版本核对已应用版本的指纹：缺席按当前语句集回填，不一致拒开。
 fn check_digests(
     conn: &Connection,
     domain: &str,
@@ -162,9 +141,7 @@ fn backfill_digest(
     Ok(())
 }
 
-/// 迁移前自动备份：先 `VACUUM INTO` 产出含全部已提交数据的完整快照，
-/// 再落到 `{file}.bak-{backup_date}-pre-v{target_version}`，落点已存在则不覆盖
-/// （先落位者赢）。任一步失败删临时文件并拒迁移。
+// 用 VACUUM INTO 产出含 WAL 的完整快照；落点已存在时不覆盖（先落位者赢）。
 fn backup_before_migrations(
     conn: &Connection,
     file: &Path,
