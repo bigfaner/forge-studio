@@ -1,0 +1,53 @@
+id: test-no-real-environment
+valid:
+  - |
+    use tempfile::TempDir;
+    fn open_sample() -> rusqlite::Connection {
+        let dir = TempDir::new().unwrap();
+        rusqlite::Connection::open(dir.path().join("forge.db")).unwrap()
+    }
+  - |
+    fn level_three_candidate(home: &Path) -> PathBuf {
+        home.join("dsh-desktop").join("harness").join("forge")
+    }
+  - |
+    fn probe_with_appdata(home: &Path) -> FakeProbe {
+        let mut probe = FakeProbe::default();
+        probe.set_var("APPDATA", &home.join("candidate").to_string_lossy());
+        probe
+    }
+  - |
+    fn uses_injected_seams(probe: &dyn EnvProbe, clock: &dyn Clock) -> PathBuf {
+        let _ = clock;
+        probe.cwd()
+    }
+invalid:
+  - |
+    fn real_db() -> PathBuf {
+        PathBuf::from(r"Z:\dsh_desktop_data\harness\forge\db\forge\forge.db")
+    }
+  - |
+    fn real_db_escaped() -> PathBuf {
+        PathBuf::from("Z:\\dsh_desktop_data\\harness\\forge\\db\\forge\\forge.db")
+    }
+  - |
+    fn real_db_joined() -> PathBuf {
+        Path::new(r"D:\data\harness\forge").join("db").join("forge").join("forge.db")
+    }
+  - |
+    fn prod_probe() -> SystemProbe {
+        SystemProbe
+    }
+  - |
+    fn prod_runner(runner: &SystemRunner) -> bool {
+        let _ = runner;
+        true
+    }
+  - |
+    fn home() -> PathBuf {
+        std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default()
+    }
+  - |
+    fn forge_home() -> Option<String> {
+        std::env::var("DSH_HOME").ok()
+    }

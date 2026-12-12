@@ -1,0 +1,31 @@
+id: test-no-real-environment
+language: Rust
+severity: error
+files:
+  - "crates/*/tests/**/*.rs"
+ignores:
+  - "crates/*/tests/real_*.rs"
+message: "集成测试禁止触达真实数据库与生产环境"
+note: |
+  修复：单元与集成测试一律用临时目录、临时库与假探针，不连真实 forge.db、不读生产环境变量、不用生产缝实现。
+  真实库只允许在 crates/*/tests/real_*.rs 里以只读方式取证，且那里的每个测试都必须带 #[ignore]（由 real-env-test-must-be-ignored 守）。
+rule:
+  any:
+    - kind: string_literal
+      regex: '(?i)dsh_desktop_data|[\\/]harness[\\/]'
+    - kind: raw_string_literal
+      regex: '(?i)dsh_desktop_data|[\\/]harness[\\/]'
+    - kind: identifier
+      regex: '^(SystemProbe|SystemRunner|FsCanonicalize|SystemClock)$'
+    - kind: type_identifier
+      regex: '^(SystemProbe|SystemRunner|FsCanonicalize|SystemClock)$'
+    - kind: call_expression
+      all:
+        - has:
+            field: function
+            regex: '(?:^|::|\.)(?:var|var_os)$'
+        - has:
+            field: arguments
+            has:
+              kind: string_literal
+              regex: '^"(FORGE_HOME|DSH_HOME|APPDATA|HOME|USERPROFILE)"$'

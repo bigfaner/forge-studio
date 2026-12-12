@@ -1,0 +1,30 @@
+id: real-env-test-must-be-ignored
+language: Rust
+severity: error
+files:
+  - "crates/*/tests/real_*.rs"
+message: "触达真实环境的测试必须带 #[ignore]"
+note: |
+  修复：crates/*/tests/real_*.rs 是唯一允许连真实库取证的例外，这里的每个 #[test] 都必须同时标 #[ignore]，
+  只由人手工点名运行，不进常规 cargo test。
+rule:
+  kind: function_item
+  follows:
+    kind: attribute_item
+    regex: '^\s*#\[\s*(?:core::prelude::v\d+::|std::prelude::v\d+::)?test\b'
+    stopBy:
+      not:
+        any:
+          - kind: attribute_item
+          - kind: line_comment
+          - kind: block_comment
+  not:
+    follows:
+      kind: attribute_item
+      regex: '^\s*#\[\s*(?:core::prelude::v\d+::|std::prelude::v\d+::)?ignore\b'
+      stopBy:
+        not:
+          any:
+            - kind: attribute_item
+            - kind: line_comment
+            - kind: block_comment

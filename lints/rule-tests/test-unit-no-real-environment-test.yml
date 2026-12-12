@@ -1,0 +1,65 @@
+id: test-unit-no-real-environment
+valid:
+  - |
+    fn discover(probe: &impl EnvProbe) -> PathBuf {
+        probe.cwd()
+    }
+  - |
+    pub struct SystemProbe;
+    impl EnvProbe for SystemProbe {
+        fn cwd(&self) -> PathBuf {
+            std::env::current_dir().unwrap_or_default()
+        }
+    }
+  - |
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn uses_temp_dir() {
+            let dir = tempfile::TempDir::new().unwrap();
+            assert!(dir.path().is_dir());
+        }
+    }
+  - |
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn candidate_shape() {
+            let p = Path::new("x").join("dsh-desktop").join("harness").join("forge");
+            assert!(p.ends_with("forge"));
+        }
+    }
+invalid:
+  - |
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn hits_real_db() {
+            let db = r"Z:\dsh_desktop_data\harness\forge\db\forge\forge.db";
+            assert!(std::path::Path::new(db).exists());
+        }
+    }
+  - |
+    #[cfg(test)]
+    mod tests {
+        fn runner() -> SystemRunner {
+            SystemRunner
+        }
+    }
+  - |
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn reads_home() {
+            let _ = std::env::var("HOME");
+        }
+    }
+  - |
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn real_path() {
+            let p = Path::new(r"C:\x\harness\forge").join("db");
+            assert!(p.is_absolute());
+        }
+    }

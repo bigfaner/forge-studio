@@ -1,0 +1,19 @@
+id: real-env-test-must-be-ignored
+valid:
+  - |
+    #[test]
+    #[ignore = "只读核对真实库，手工点名运行"]
+    fn real_db_digests_match() {}
+  - |
+    #[ignore]
+    #[test]
+    fn real_db_project_key_matches() {}
+  - |
+    fn helper() {}
+invalid:
+  - |
+    #[test]
+    fn real_db_digests_match() {}
+  - |
+    #[test]
+    fn another() {}
