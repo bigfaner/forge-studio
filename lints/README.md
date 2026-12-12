@@ -1,34 +1,55 @@
-# lint
+# 质量门与 Lint 体系
 
-架构与代码规范的机械检查，用 Rust 写成，只依赖标准库，跨平台。
+优先采用成熟开源工具声明式承载规则，非必要不自研；仅将开源工具无法表达的 workspace 架构边界保留在极薄的 `forge-lints` 中，并通过 Cargo 原生别名统一全平台执行入口。
 
-## 运行
+## 运行方式
+
+全套质量门（提交前必跑，十项检查全部通过才退出 0）：
 
 ```text
-cargo run -p forge-lints
+cargo gate
 ```
 
-违规时逐条打印 `FAIL <规则> <位置与说明>`，退出码为 1。它和 `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings` 一起构成提交前的质量门。
+仅跑架构依赖边界快检：
 
-## 它守什么
+```text
+cargo lint
+```
 
-| 规则 | 在哪改 |
-|---|---|
-| crate 间依赖方向、外部库归属（`rmcp`、`rusqlite`、`tokio`、`clap` 各只能出现在哪些 crate） | `src/lib.rs` 的 `internal_allowed` 与 `external_forbidden` |
-| 每个 `crates/` 下的 crate 都已登记、都用 `[lints] workspace = true` 继承工作区 lint | 同上，`check_crate_boundaries` |
-| `forge-infra` 不引用规格域（只认 `forge_spec`、`spec::`、`Spec` 开头再接大写字母的类型名三种写法；目录键名 `spec.dir`、`spec.dossier_dir` 是字符串数据，已放行） | `source_rule_hits` |
-| `forge-db` 只有数据库 | 同上 |
-| `forge-mcp` 不往标准输出写非协议内容（`eprintln!` 不算） | 同上 |
-| 错误码名全大写 | 同上 |
-| 注释不写任务号、bug 编号、文件与行号引用 | 同上 |
+首次在新开发机初始化开发期 CLI 工具（全平台支持，不进入任何产品 crate 依赖）：
 
-编译警告、禁 `unwrap` 与 `panic`、格式由工作区 lint 配置与 clippy、rustfmt 承担，配置在根 `Cargo.toml` 的 `[workspace.lints]`。`install` 要给人打印清单，在那几个模块上逐处 `#[allow(clippy::print_stdout, clippy::print_stderr)]`。
+```text
+cargo install --locked ast-grep cargo-deny cargo-machete cargo-hack
+```
 
-## 新增规则
+任何必需工具缺失时，`cargo gate` 按 fail-closed 报错并直接打印对应的一键安装命令。
 
-规则是普通代码：在 `source_rule_hits` 或边界表里加一条，同时在 `tests/self_test.rs` 里加一个「该报的能报、不该报的不报」的用例，再跑 `cargo test -p forge-lints`。
+## 十项质量门职责分工
 
-新增 crate 时先在 `internal_allowed` 登记它的依赖边界，没登记的 crate 会被判失败。
+| 序号 | 检查项 | 配置文件 / 位置 | 守什么 |
+|---|---|---|---|
+| 1 | `forge-lints` | `lints/src/lib.rs` | 基于 `cargo metadata` 检查内部依赖白名单、受控外部库（`rmcp`/`rusqlite`/`tokio`/`clap`）按 crate 隔离、`forge-mcp` 正式依赖禁测试缝 feature、所有工作区成员继承 `[lints] workspace = true` |
+| 2 | `ast-grep test` | `sgconfig.yml`、`lints/rule-tests/*.yml` | 验证每条源码 AST 规则「该报的能报、不该报的不报」 |
+| 3 | `ast-grep scan` | `lints/rules/*.yml` | AST 级扫描：注释禁任务号/bug 编号/文件行号、错误码 `ERR_*` 全大写、`forge-infra` 禁引规格域、`forge-db` 只有数据库、`forge-mcp` 禁豁免 stdout lint |
+| 4 | `cargo fmt` | `rustfmt.toml` | Rust 2024 风格与统一 LF 行尾 |
+| 5 | `cargo clippy` | `Cargo.toml`、`clippy.toml` | 编译与 pedantic 检查、API 规范（`missing_docs`/`missing_debug_implementations`/`unreachable_pub`）、禁 `unsafe`/`unwrap`/`expect`/`panic`/`todo`/`unimplemented`/`exit`、禁 `std::io::stdout` 与 `tokio::io::stdout`、强制 `#[expect(..., reason = "...")]` |
+| 6 | `cargo doc` | `Cargo.toml` `[workspace.lints.rustdoc]` | 禁止文档断链、裸 URL 与缺失 crate 级文档 |
+| 7 | `cargo hack` | 各 crate `[features]` | 验证 `--feature-powerset` 下每个 feature 组合均可编译 |
+| 8 | `cargo deny` | `deny.toml` | 安全公告（RustSec）、开源许可证白名单、工作区依赖复用与未用检查、来源白名单 |
+| 9 | `cargo machete` | 各 crate `Cargo.toml` | 检测未使用的依赖（骨架预留依赖需在 `[package.metadata.cargo-machete]` 显式声明，接入后移除） |
+| 10 | `cargo test` | 全工作区 | 运行 `--workspace --all-features` 全部单测、集成测试与文档测试 |
+
+## 告警与豁免规范
+
+- 所有自定义诊断（`forge-lints`、`ast-grep`、`cargo-deny`）均包含精确位置、规则 ID、原因说明与可执行修复指引，与 `rustc`/`clippy` 格式一致。
+- 确需豁免 Clippy/rustc 告警时，一律使用 `#[expect(lint_name, reason = "...")]`，禁用裸 `#[allow(...)]`；当豁免不再需要时编译器会自动提示清理。
+- 单元测试（`#[cfg(test)] mod tests`）自动复用 `clippy.toml` 的 `allow-*-in-tests`；集成测试文件（`tests/*.rs`）中的顶层辅助函数/实现块标上 `#[cfg(test)]` 即可获得同等豁免，不再手写整文件 `#![allow(..., clippy::pedantic)]`。
+
+## 新增规则与新 crate
+
+- **新增 workspace crate**：先在 `lints/src/lib.rs` 的 `internal_allowed()` 登记其允许的内部依赖，并在其 `Cargo.toml` 中添加 `[lints] workspace = true`。
+- **新增源码级规则**：在 `lints/rules/` 下新增 `ast-grep` YAML 规则（必填 `message` 与可操作 `note`），并在 `lints/rule-tests/` 下新增同名正反用例，跑 `cargo gate` 验证。
+- **修改边界规则**：更新 `lints/src/lib.rs` 并同步在 `lints/tests/self_test.rs` 补充正反用例，跑 `cargo test -p forge-lints` 验证。
 
 ## 无法机械判定、靠评审的几条
 
