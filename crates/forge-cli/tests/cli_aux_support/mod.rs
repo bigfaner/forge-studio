@@ -1,3 +1,5 @@
+#![allow(dead_code, reason = "共用支撑模块，各测试目标按需取用")]
+
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -85,4 +87,16 @@ pub(crate) fn forge_cli_command(
         cmd.env("CLAUDE_FAKE_EXIT", exit.to_string());
     }
     cmd
+}
+
+#[cfg(test)]
+pub(crate) fn captured_args(result_file: &Path) -> Vec<String> {
+    let raw = match std::fs::read_to_string(result_file) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => panic!("read fake claude result file: {err}"),
+    };
+    raw.lines()
+        .filter_map(|line| line.strip_prefix("arg=").map(str::to_owned))
+        .collect()
 }

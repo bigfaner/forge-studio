@@ -1,24 +1,10 @@
 mod cli_aux_support;
 
-use std::path::Path;
 use std::process::Output;
 
-use cli_aux_support::{TestSandbox, forge_cli_command, write_fake_claude};
+use cli_aux_support::{TestSandbox, captured_args, forge_cli_command, write_fake_claude};
 
 const INJECTED_FLAG: &str = "--dangerously-skip-permissions";
-
-#[cfg(test)]
-fn captured_args(result_file: &Path) -> Vec<String> {
-    let raw = match std::fs::read_to_string(result_file) {
-        Ok(raw) => raw,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(err) => panic!("read fake claude result file: {err}"),
-    };
-    raw.lines()
-        .filter(|line| line.starts_with("arg="))
-        .map(|line| line[4..].to_string())
-        .collect()
-}
 
 #[cfg(test)]
 fn run_claude(sandbox: &TestSandbox, fake_exit: Option<u32>, args: &[&str]) -> Output {

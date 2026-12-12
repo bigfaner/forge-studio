@@ -1,18 +1,8 @@
 mod cli_aux_support;
 
-use std::path::Path;
 use std::process::Output;
 
-use cli_aux_support::{TestSandbox, forge_cli_command, write_fake_claude};
-
-#[cfg(test)]
-fn captured_args(result_file: &Path) -> Vec<String> {
-    let raw = std::fs::read_to_string(result_file).expect("read fake claude result file");
-    raw.lines()
-        .filter(|line| line.starts_with("arg="))
-        .map(|line| line[4..].to_string())
-        .collect()
-}
+use cli_aux_support::{TestSandbox, captured_args, forge_cli_command, write_fake_claude};
 
 #[cfg(test)]
 fn run_claude(sandbox: &TestSandbox, passthrough_args: &[&str]) -> Output {
