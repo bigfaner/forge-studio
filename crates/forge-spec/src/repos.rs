@@ -715,6 +715,118 @@ impl MilestoneRepo<'_> {
         Ok(rows)
     }
 
+    /// 插入 milestone 行（`milestone_status` 由调用方携带，创建径落 `pending`）。
+    ///
+    /// # Errors
+    /// SQL 失败原样上抛。
+    pub fn insert(&self, row: &MilestoneRow) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO spec_milestones
+             (id, roadmap_id, seq, title, brief, ac_json, milestone_status, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            rusqlite::params![
+                row.id,
+                row.roadmap_id,
+                row.seq,
+                row.title,
+                row.brief,
+                ac_json_str(&row.ac_json),
+                objective_status_to_str(row.status),
+                row.created_at,
+                row.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// 链内最大 seq（空链返回 0——创建径 seq = max + 1 的赋序单源）。
+    ///
+    /// # Errors
+    /// SQL 失败原样上抛。
+    pub fn max_seq(&self, roadmap_id: &str) -> rusqlite::Result<i64> {
+        self.conn.query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM spec_milestones WHERE roadmap_id = ?1",
+            [roadmap_id],
+            |r| r.get(0),
+        )
+    }
+
+    /// `milestone_status` 现值改写——唯一合法写径 = 状态流转动词事务闭包内调用。
+    ///
+    /// # Errors
+    /// SQL 失败原样上抛。
+    pub fn update_status(
+        &self,
+        id: &str,
+        status: ObjectiveStatus,
+        updated_at: &str,
+    ) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE spec_milestones SET milestone_status = ?1, updated_at = ?2 WHERE id = ?3",
+            rusqlite::params![objective_status_to_str(status), updated_at, id],
+        )?;
+        Ok(())
+    }
+
+    /// 字段级修订（title / brief / `ac_json`——`None` 成员不动）。
+    ///
+    /// # Errors
+    /// SQL 失败原样上抛。
+    pub fn update_fields(
+        &self,
+        id: &str,
+        patch: &MilestonePatch<'_>,
+        updated_at: &str,
+    ) -> rusqlite::Result<()> {
+        let mut sets: Vec<&str> = vec!["updated_at = ?1"];
+        let mut args: Vec<rusqlite::types::Value> =
+            vec![rusqlite::types::Value::Text(updated_at.to_owned())];
+        if let Some(title) = patch.title {
+            sets.push("title = ?");
+            args.push(rusqlite::types::Value::Text((*title).to_owned()));
+        }
+        if let Some(brief) = patch.brief {
+            sets.push("brief = ?");
+            args.push(rusqlite::types::Value::Text((*brief).to_owned()));
+        }
+        if let Some(ac_json) = patch.ac_json {
+            sets.push("ac_json = ?");
+            args.push(rusqlite::types::Value::Text(ac_json_str(ac_json)));
+        }
+        args.push(rusqlite::types::Value::Text(id.to_owned()));
+        let sql = format!(
+            "UPDATE spec_milestones SET {} WHERE id = ?",
+            sets.join(", ")
+        );
+        self.conn
+            .execute(&sql, rusqlite::params_from_iter(args.iter()))?;
+        Ok(())
+    }
+
+    /// seq 全量重排（移动事务内两步收口的写径）：先全链整体抬离目标区间腾出唯一键位，
+    /// 再按调用方算好的 assignments 逐行落定终值。
+    ///
+    /// # Errors
+    /// SQL 失败原样上抛。
+    pub fn reassign_seq(
+        &self,
+        roadmap_id: &str,
+        assignments: &[(String, i64)],
+        updated_at: &str,
+    ) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE spec_milestones SET seq = seq + 1000000 WHERE roadmap_id = ?1",
+            [roadmap_id],
+        )?;
+        for (id, seq) in assignments {
+            self.conn.execute(
+                "UPDATE spec_milestones SET seq = ?1, updated_at = ?2 WHERE id = ?3",
+                rusqlite::params![seq, updated_at, id],
+            )?;
+        }
+        Ok(())
+    }
+
     /// 测试种子插入（正式创建径属里程碑服务任务，另有终态守卫）。
     ///
     /// # Errors
@@ -888,6 +1000,17 @@ impl RoadmapRepo<'_> {
 /// roadmap 行字段级修订入参（`None` 成员不动）。
 #[derive(Debug, Default, Clone, Copy)]
 pub struct RoadmapPatch<'a> {
+    /// 新标题（`None` 不动）。
+    pub title: Option<&'a str>,
+    /// 新简报（`None` 不动）。
+    pub brief: Option<&'a str>,
+    /// 新 AC 条目全集（全量替换；`None` 不动）。
+    pub ac_json: Option<&'a [AcEntry]>,
+}
+
+/// milestone 行字段级修订入参（`None` 成员不动）。
+#[derive(Debug, Default, Clone, Copy)]
+pub struct MilestonePatch<'a> {
     /// 新标题（`None` 不动）。
     pub title: Option<&'a str>,
     /// 新简报（`None` 不动）。

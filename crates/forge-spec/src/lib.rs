@@ -4,6 +4,8 @@ pub mod doc_writer;
 pub mod errors;
 pub mod machines;
 pub mod migrations;
+pub mod milestone;
+pub mod objective_lifecycle;
 pub mod repos;
 pub mod roadmap;
 pub mod specs;
