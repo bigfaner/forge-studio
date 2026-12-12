@@ -1,5 +1,5 @@
 //! 用户级 MCP 登记：经命令执行器缝调 `claude mcp add/remove`；
-//! claude 不在 PATH 上时不致命，给出可复制的完整手工命令。
+//! claude 不在 PATH 上时不静默降级，显式报错并给出可复制的完整手工命令。
 
 use std::fmt;
 use std::path::Path;
@@ -21,12 +21,17 @@ pub(crate) enum Outcome {
 #[derive(Debug)]
 pub(crate) enum RegistryError {
     Failed(String),
+    ClaudeMissing { manual_command: String },
 }
 
 impl fmt::Display for RegistryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             RegistryError::Failed(message) => write!(f, "MCP 登记命令执行失败：{message}"),
+            RegistryError::ClaudeMissing { manual_command } => write!(
+                f,
+                "claude 不在 PATH 上，MCP 未登记；请手工执行：{manual_command}"
+            ),
         }
     }
 }
@@ -75,8 +80,7 @@ fn dispatch(
             reason: format!("claude mcp 退出码 {}", output.code),
             manual_command: manual_command.to_owned(),
         }),
-        Err(RunError::NotFound) => Ok(Outcome::Skipped {
-            reason: "claude 不在 PATH 上".to_owned(),
+        Err(RunError::NotFound) => Err(RegistryError::ClaudeMissing {
             manual_command: manual_command.to_owned(),
         }),
         Err(RunError::Failed(message)) => Err(RegistryError::Failed(message)),

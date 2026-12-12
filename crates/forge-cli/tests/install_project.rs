@@ -1,5 +1,5 @@
 //! install 的 .mcp.json 与 MCP 登记判据：项目级只增改本服务键；
-//! 用户级经命令执行器缝逐参数断言；claude 缺席时给出可复制命令。
+//! 用户级经命令执行器缝逐参数断言；claude 缺席时显式报错并给出可复制命令。
 #[path = "../src/install/mod.rs"]
 mod install;
 
@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use tempfile::tempdir;
 
 use install::{
-    CommandRunner, InstallArgs, RunError, RunOutput, Scope, args::Agent,
-    mcpjson::Outcome as JsonOutcome, registry::Outcome as RegistryOutcome,
+    CommandRunner, InstallArgs, InstallError, RunError, RunOutput, Scope, args::Agent,
+    mcpjson::Outcome as JsonOutcome,
 };
 
 /// 测试里的确定性取值：失败即视为用例前置步骤被破坏。
@@ -120,6 +120,7 @@ fn project_install_writes_forge_entry_into_mcp_json() {
     assert_eq!(forge.get("args"), Some(&serde_json::json!(["mcp"])));
 }
 
+/// 项目级登记走 .mcp.json，不经命令执行器；NotFound 返回值即代表「未被调用」。
 struct NoopRunnerStub;
 
 impl CommandRunner for NoopRunnerStub {
@@ -257,6 +258,7 @@ fn user_install_calls_claude_mcp_add_with_expected_arguments() {
         ],
     );
 }
+
 #[test]
 fn user_uninstall_calls_claude_mcp_remove_forge() {
     let home = must(tempdir());
@@ -279,40 +281,36 @@ fn user_uninstall_calls_claude_mcp_remove_forge() {
 }
 
 #[test]
-fn missing_claude_reports_error_and_prints_copyable_command() {
+fn missing_claude_errors_and_prints_copyable_command() {
     let home = must(tempdir());
     let runner = RecordingRunner::new(false);
-    must(install::run(
-        &args(Scope::User, false),
-        home.path(),
-        home.path(),
-        &runner,
-    ));
+    let run_result = install::run(&args(Scope::User, false), home.path(), home.path(), &runner);
+    assert!(
+        matches!(run_result, Err(InstallError::Registry(_))),
+        "claude 缺席应显式报错，不静默跳过"
+    );
     assert!(runner.calls.borrow().is_empty(), "claude 缺席时不发起调用");
 
-    let outcome = must(install::registry::install(&runner, Path::new(&exe_text())));
-    let RegistryOutcome::Skipped {
-        reason,
-        manual_command,
-    } = outcome
-    else {
-        unreachable!("claude 缺席应报告跳过");
-    };
-    assert!(reason.contains("PATH"), "缺席原因应被报告：{reason}");
     let exe = exe_text();
-    assert_eq!(
-        manual_command,
-        format!("claude mcp add --scope user forge -- {exe} mcp"),
-        "可复制的完整登记命令"
-    );
-    assert!(
-        must(install::registry::uninstall(&runner))
-            == RegistryOutcome::Skipped {
-                reason: "claude 不在 PATH 上".to_owned(),
-                manual_command: "claude mcp remove forge".to_owned(),
-            },
-        "卸载缺席时应给手工移除命令"
-    );
+    match install::registry::install(&runner, Path::new(&exe)) {
+        Err(install::registry::RegistryError::ClaudeMissing { manual_command }) => {
+            assert_eq!(
+                manual_command,
+                format!("claude mcp add --scope user forge -- {exe} mcp"),
+                "可复制的完整登记命令"
+            );
+        }
+        other => unreachable!("claude 缺席应报 ClaudeMissing：{other:?}"),
+    }
+    match install::registry::uninstall(&runner) {
+        Err(install::registry::RegistryError::ClaudeMissing { manual_command }) => {
+            assert_eq!(
+                manual_command, "claude mcp remove forge",
+                "卸载缺席时给手工移除命令"
+            );
+        }
+        other => unreachable!("卸载缺席应报 ClaudeMissing：{other:?}"),
+    }
 }
 
 #[test]

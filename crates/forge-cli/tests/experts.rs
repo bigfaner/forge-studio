@@ -6,8 +6,13 @@ use std::fs;
 use std::path::Path;
 use tempfile::tempdir;
 
-use install::{CommandRunner, InstallArgs, RunError, RunOutput, Scope, args::Agent, expert};
+use install::{CommandRunner, InstallArgs, RunOutput, Scope, args::Agent, expert};
 
+/// NotFound 变体的保活构造点：缺席用例在其它测试单元。
+#[test]
+fn not_found_variant_constructible() {
+    assert_eq!(format!("{:?}", install::RunError::NotFound), "NotFound");
+}
 /// dsh 工具名 → Claude Code 工具名；job_* 丢弃，title/provider/skills/model 不进产物。
 const TOOL_MAP: &[(&str, &str)] = &[
     ("read", "Read"),
@@ -28,11 +33,16 @@ const EXPERT_NAMES: &[&str] = &[
     "security-auditor",
 ];
 
+/// 只让登记路径返回成功，判据焦点在专家文件落点上。
 struct NoopRunner;
 
 impl CommandRunner for NoopRunner {
-    fn run(&self, _: &str, _: &[&str], _: Option<&Path>) -> Result<RunOutput, RunError> {
-        Err(RunError::NotFound)
+    fn run(&self, _: &str, _: &[&str], _: Option<&Path>) -> Result<RunOutput, install::RunError> {
+        Ok(RunOutput {
+            stdout: String::new(),
+            stderr: String::new(),
+            code: 0,
+        })
     }
 }
 

@@ -6,17 +6,27 @@ use std::fs;
 use std::path::Path;
 use tempfile::tempdir;
 
-use install::{CommandRunner, InstallArgs, RunError, RunOutput, Scope, TENETS, args::Agent};
+use install::{CommandRunner, InstallArgs, RunOutput, Scope, TENETS, args::Agent};
 
 const GRILLING: &str = include_str!("../assets/grilling.md");
+/// NotFound 变体的保活构造点：缺席用例在其它测试单元。
+#[test]
+fn not_found_variant_constructible() {
+    assert_eq!(format!("{:?}", install::RunError::NotFound), "NotFound");
+}
 const BEGIN: &str = "<!-- forge-studio:tenets v0 -->";
 const END: &str = "<!-- /forge-studio:tenets -->";
 
+/// 只让登记路径返回成功，判据焦点在文件落点上。
 struct NoopRunner;
 
 impl CommandRunner for NoopRunner {
-    fn run(&self, _: &str, _: &[&str], _: Option<&Path>) -> Result<RunOutput, RunError> {
-        Err(RunError::NotFound)
+    fn run(&self, _: &str, _: &[&str], _: Option<&Path>) -> Result<RunOutput, install::RunError> {
+        Ok(RunOutput {
+            stdout: String::new(),
+            stderr: String::new(),
+            code: 0,
+        })
     }
 }
 

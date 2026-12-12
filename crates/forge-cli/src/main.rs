@@ -1,11 +1,13 @@
 //! 二进制入口：`mcp` 与 `install` 两个子命令的装配。
 
 mod install;
+#[path = "install/resolve.rs"]
+mod resolve;
 
 use std::env;
 use std::io::ErrorKind;
 use std::path::PathBuf;
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 
 use clap::Parser;
 use forge_infra::ports::{FsCanonicalize, SystemClock, SystemProbe, SystemRunner as McpRunner};
@@ -30,7 +32,7 @@ impl CommandRunner for SystemRunner {
         args: &[&str],
         _cwd: Option<&std::path::Path>,
     ) -> Result<RunOutput, RunError> {
-        match Command::new(program).args(args).output() {
+        match resolve::spawn_from_process(program, args) {
             Ok(out) => Ok(RunOutput {
                 stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
                 stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
