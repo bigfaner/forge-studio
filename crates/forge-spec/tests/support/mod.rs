@@ -1,6 +1,11 @@
 //! 集成测试共用助手：按 dsh 逐版迁移史在临时文件库制作共库样本。
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::pedantic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::pedantic
+)]
 
 use std::path::{Path, PathBuf};
 
