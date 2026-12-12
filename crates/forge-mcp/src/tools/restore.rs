@@ -87,9 +87,10 @@ async fn handle_restore_context(
     let wants = |block: RestoreInclude| include.as_ref().is_none_or(|list| list.contains(&block));
     let spec_status = restored.spec.spec_status;
     let doc = if wants(RestoreInclude::Doc) {
-        restored.doc.map_or(Value::Null, |d| {
-            json!({ "relPath": d.rel_path, "content": d.content })
-        })
+        restored.doc.map_or(
+            Value::Null,
+            |d| json!({ "relPath": d.rel_path, "content": d.content }),
+        )
     } else {
         Value::Null
     };

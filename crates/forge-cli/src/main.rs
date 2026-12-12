@@ -8,11 +8,15 @@ use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
 use clap::Parser;
+use forge_infra::ports::{FsCanonicalize, SystemClock, SystemProbe, SystemRunner as McpRunner};
+use forge_mcp::ServerDeps;
 use install::{CommandRunner, RunError, RunOutput};
 
 #[derive(Debug, Parser)]
 #[command(name = "forge-studio")]
 enum Cli {
+    /// MCP 服务（stdio 传输）
+    Mcp,
     /// 安装或卸载方法文本与托管块
     Install(install::InstallArgs),
 }
@@ -44,24 +48,37 @@ fn user_home_root() -> Option<PathBuf> {
         .or_else(|| env::var_os("HOME").map(PathBuf::from))
 }
 
-fn install_failed(message: &str) -> ExitCode {
-    #[expect(clippy::print_stderr, reason = "CLI 安装失败需向标准错误输出原因")]
-    {
-        eprintln!("install failed: {message}");
-    }
+#[expect(
+    clippy::print_stderr,
+    reason = "启动失败与安装失败都向标准错误输出原因"
+)]
+fn fail(message: &str) -> ExitCode {
+    eprintln!("{message}");
     ExitCode::from(2)
 }
 
 fn main() -> ExitCode {
     match Cli::parse() {
+        Cli::Mcp => {
+            let deps = ServerDeps {
+                probe: std::sync::Arc::new(SystemProbe),
+                canonicalize: std::sync::Arc::new(FsCanonicalize),
+                runner: std::sync::Arc::new(McpRunner),
+                clock: std::sync::Arc::new(SystemClock),
+            };
+            match forge_mcp::serve_stdio(deps) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => fail(&err.to_string()),
+            }
+        }
         Cli::Install(args) => {
             let Some(home) = user_home_root() else {
-                return install_failed("找不到用户目录（USERPROFILE/HOME 均未设置）");
+                return fail("install failed: 找不到用户目录（USERPROFILE/HOME 均未设置）");
             };
             let project = env::current_dir().unwrap_or_default();
             match install::run(&args, &home, &project, &SystemRunner) {
                 Ok(()) => ExitCode::SUCCESS,
-                Err(err) => install_failed(&err.to_string()),
+                Err(err) => fail(&format!("install failed: {err}")),
             }
         }
     }

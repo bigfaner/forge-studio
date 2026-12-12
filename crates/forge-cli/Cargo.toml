@@ -10,17 +10,13 @@ name = "forge-studio"
 path = "src/main.rs"
 
 [dependencies]
-forge-db.workspace = true
-forge-spec.workspace = true
 forge-infra.workspace = true
+forge-mcp.workspace = true
 clap.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-
-[package.metadata.cargo-machete]
-ignored = ["forge-db", "forge-infra", "forge-mcp", "forge-spec"]
 
 [lints]
 workspace = true
