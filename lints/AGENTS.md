@@ -1,6 +1,6 @@
 # lints/AGENTS.md
 
-面向在 `lints/` 及仓库根 lint 配置工作的 agent：约定 lint 的技术选型原则与新增/调整规则的标准流程。十项质量门的日常运行与职责清单见 `lints/README.md`。
+面向在 `lints/` 及仓库根 lint 配置工作的 agent：约定 lint 的技术选型原则与新增/调整规则的标准流程。十一项质量门的日常运行与职责清单见 `lints/README.md`。
 
 ## 一、技术选型原则
 
@@ -53,7 +53,7 @@ flowchart TD
    - 确认正反用例全部通过，特别核查注释、字符串字面量、词边界与多 target 场景无误报。
 
 4. **全量回扫并收口存量**
-   - 运行 `cargo gate` 覆盖全工作区十项质量门。
+   - 运行 `cargo gate` 覆盖全工作区十一项质量门。
    - 核查对已有代码、多 feature 组合（`cargo hack`）与 `rustdoc` 的影响，按最小改动适配存量或微调规则边界，确保全绿。
 
 5. **同步文档**
