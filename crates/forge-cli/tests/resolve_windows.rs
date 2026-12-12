@@ -1,7 +1,7 @@
 //! Windows .cmd shim 解析与真实 spawn 的可红性测试：PATH/PATHEXT 解析、
 //! 带空格路径、`--` 参数原样传递、缺失报错；全程临时目录，不触真实 ~/.claude。
 #![cfg(windows)]
-#[path = "../src/install/resolve.rs"]
+#[path = "../src/resolve.rs"]
 mod resolve;
 
 use std::fs;

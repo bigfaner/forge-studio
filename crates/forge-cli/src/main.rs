@@ -1,5 +1,4 @@
 mod install;
-#[path = "install/resolve.rs"]
 mod resolve;
 
 use std::env;
