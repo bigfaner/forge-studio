@@ -11,8 +11,6 @@ paths = []
 machine = []
 
 [dependencies]
-sha2.workspace = true
-chrono.workspace = true
 thiserror.workspace = true
 
 [lints]
