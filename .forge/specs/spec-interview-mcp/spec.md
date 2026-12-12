@@ -191,7 +191,7 @@ MCP 进程自己找 forge 根，不要求调用方传：
 
 目录键注册表放 forge-infra 的 `forge_dirs` 子模块：基座键（`forge.home`）、六个项目键（`project.runtime_dir`、`docs_dir`、`probes_dir`、`spikes_dir`、`tmp_dir`、`worktrees_dir`）、两个规格键（`spec.dir`、`spec.dossier_dir`），共九个。
 
-修改：`.forge/specs/forge-studio/spec.md`（命令行口径与路线图）、`AGENTS.md`（节点数）。
+已于成文时改完并提交、不需再派任务的：`.forge/specs/forge-studio/spec.md`（命令行口径与路线图）、`AGENTS.md`（节点数）。
 
 ### 4.2 复用核销
 
