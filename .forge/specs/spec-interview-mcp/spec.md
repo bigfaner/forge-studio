@@ -88,6 +88,8 @@ forge-studio install --agent claude --uninstall
 - **流转不止边表**：另有三条隐含联动同 dsh——挂链的规格被废弃时同事务摘链；规格被批准时目标已全部完成则同事务连跳到待验收；首个里程碑创建即开工并带动路线图开工。回执里的当前阶段按连跳后的终态回报，不按入参。
 - **恢复现场收窄**：任务与评审不在本切片，`restore_context` 只取文档正文、目标与判据、最近流转、所属路线图位置。
 - **操作者**：经 MCP 写入的台账恒记 `plugin-tool`。参照的台账约束是 `actor IN ('plugin-tool', 'ui')`（`plugins/spec/host/db/migrations/version-2.ts:190`，v3 未重建该表），真实库存量值也只有这两种。
+- **参数的一处例外**：`transition_spec` 不暴露 `user_granted`。它只用于 dsh 的协作确认，本切片没有协作态。
+- **服务名**：MCP 服务在 Claude Code 里注册为 `forge`，工具在对话里的名字形如 `mcp__forge__create_spec`。
 - **状态走回执**：写工具回执末尾带当前阶段与下一步指引，替代 dsh 的状态段注入。
 
 ### 3.4 项目寻址
@@ -247,6 +249,8 @@ Claude Code 起 stdio 子进程时给的工作目录是什么，实现时记入�
 | 23 | 项目行 | 不查注册表、不写项目行，与 dsh 规格域一致 |
 | 24 | 占用 | 总纲的实例占用判据归后续节点，本切片不承接 |
 | 25 | 旧形状版本行 | 空域名的旧形状行不触发拒开，写警告后照常打开 |
+| 26 | user_granted | transition_spec 不暴露该参数，判据写明例外 |
+| 27 | 服务名 | MCP 服务注册为 forge |
 
 ## 6. 目标与验收判据
 
@@ -348,7 +352,7 @@ stdio 方式对外提供 20 个工具，不绑定任何 agent；人专边不开�
 - forge-studio mcp 可启动并以 stdio 对外提供 MCP 服务。〔public-api〕
 - 工具清单恰为约定的 20 个。〔internal-api〕
 - 规格六个工具的名字与 dsh 内置工具一致。〔internal-api〕
-- 规格六个工具的参数与 dsh 内置工具一致。〔internal-api〕
+- 规格六个工具的参数与 dsh 内置工具一致，transition_spec 的 user_granted 除外。〔internal-api〕
 - 路线图五个工具的名字与 dsh 内置工具一致。〔internal-api〕
 - 路线图五个工具的参数与 dsh 内置工具一致。〔internal-api〕
 - 里程碑六个工具的名字与 dsh 内置工具一致。〔internal-api〕
@@ -476,7 +480,6 @@ install 与 uninstall 两个方向的子命令，首批适配 Claude Code；文�
 - 该规格经 MCP 送审后，dsh 侧 query_spec 读到待评审。〔public-api〕
 - 以 forge-studio 项目路径调 list_specs，结果不含测试规格。〔public-api〕
 - 以测试目录为 project_path 调 list_specs，结果含测试规格。〔public-api〕
-
 ## 附录：用户级托管块全文
 
 首次安装追加在 `~/.claude/CLAUDE.md` 末尾，标记之外的内容不动。正本落 `crates/forge-cli/assets/tenets.md`。
