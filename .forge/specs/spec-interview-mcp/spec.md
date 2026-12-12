@@ -196,7 +196,7 @@ MCP 进程自己找 forge 根，不要求调用方传：
 
 - **参照源**：规格域规则取自 `plugins/spec/host/domain/specs/service.ts`、`status-machines.ts`、`objective-lifecycle.ts`、`completed-derivation.ts`；迁移语句取自 `plugins/spec/host/db/migrations/version-{1,2,3}.ts`；开库与指纹取自 `lib/db/src/open.ts`；项目键取自 `lib/path/src/{project-key,derive-dir}.ts`；目录键取自 `plugins/spec/host/forge-dir-entries.ts` 与 `plugins/project/host/dirs/`。
 - **测试当规格**：dsh 的现有测试先把源码注释转写成契约测试，再写实现。
-- **依赖**：SQLite 用 `rusqlite`（内置捆绑），MCP 用官方 Rust SDK `rmcp`。两者成熟通用，不做额外核实。
+- **依赖**（选型已定，细节见设计文档 `design/architecture.md` 的「技术选型」一节）：SQLite 用 `rusqlite` 0.44（只开 `bundled`），MCP 用官方 Rust SDK `rmcp` 3.13（stdio 传输）；tokio、serde、uuid、sha2、chrono、clap、thiserror、tempfile 各取当前稳定版；不引日志框架与第三方测试框架。两者中 `rmcp` 关系协议版本、`rusqlite` 关系库格式，都是成熟通用库，不做额外核实；升级各按一次迁移对待。
 - **MCP 原语**：prompts、resources 与 Skills over MCP 不采用。Skills over MCP 处于公测，需 Claude Code 2.1.331 以上，且无头模式不支持；本机为 2.1.278。
 - **专家档案**：六份取自 dsh 的 `plugins/spec/experts/`（architect、design-reviewer、formal-verifier、ui-designer、test-master）与 `plugins/forge/experts/security-auditor.md`。Claude Code 的子代理文件格式见其文档：只有 `name` 与 `description` 必填，`tools` 省略即继承全部。
 - **安装命令**：`claude mcp add`、`claude mcp remove` 已在本机 `claude mcp --help` 核实。用户级指令文件是 `~/.claude/CLAUDE.md`，本机尚不存在。
