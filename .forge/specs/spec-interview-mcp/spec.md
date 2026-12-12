@@ -53,13 +53,18 @@ flowchart LR
 
 ```text
 crates/
-  forge-db      开库与迁移、forge 根发现、目录键注册表、项目键、通用状态机引擎、档位词表
-  forge-spec    规格域：四台状态机边表与隐含流转、仓储、服务、路线图与里程碑、文档落盘
-  forge-cli     二进制入口：mcp 与 install 两个子命令，内嵌方法文本与专家档案
+  forge-db      数据库：开库、迁移、指纹、事务
+  forge-infra   基础设施：forge 根发现、目录键注册表、项目键、通用状态机引擎、档位词表、测试缝
+  forge-spec    规格域：四台状态机边表与隐含流转、迁移语句、仓储、服务、路线图与里程碑、文档落盘
+  forge-mcp     MCP 服务：20 个工具、回执、错误映射
+  forge-cli     二进制入口：mcp 与 install 两个子命令的装配，内嵌方法文本与专家档案
 ```
 
-- **引擎与边表分开放**：forge-db 只放不认业务的通用状态机引擎；规格、目标、里程碑、路线图四台机器的边表与隐含流转属于规格域，放 forge-spec。
-- **依赖方向单向**：forge-cli → forge-spec → forge-db。forge-spec 同步、不依赖 MCP 库，界面节点可直接复用。
+- **forge-db 只有数据库**，不含任何路径、键、状态机。后续的任务、bug 域同样只用它的开库与事务。
+- **forge-infra 是跨域的机制**，后续的任务、bug 域也要用项目键、目录键与状态机引擎。内部按子模块分目录：`forge_home`、`forge_dirs`、`project_key`、`status_machine`、`tiers`、`ports`；用 Cargo feature 分成 `paths`（三个路径相关模块）与 `machine`（引擎与词表）两组，将来要拆子包沿这条边界切。
+- **引擎与边表分开放**：forge-infra 只放不认业务的通用状态机引擎；规格、目标、里程碑、路线图四台机器的边表与隐含流转属于规格域，放 forge-spec。
+- **MCP 是协议适配，不是命令行**：工具层独立成 forge-mcp，节点 6 在这里扩任务与 bug 的工具；forge-cli 只剩子命令装配与 install。
+- **依赖方向单向**：forge-cli → forge-mcp → forge-spec → forge-infra → forge-db，forge-spec 另直接依赖 forge-db。forge-spec 同步、不依赖 MCP 库，界面节点可直接复用。
 
 ### 3.2 两个子命令
 
@@ -175,13 +180,15 @@ MCP 进程自己找 forge 根，不要求调用方传：
 | 路径 | 内容 |
 |---|---|
 | `Cargo.toml`、`Cargo.lock` | 工作区根 |
-| `crates/forge-db/Cargo.toml`、`crates/forge-db/src/{lib,open,migrations,digest,forge_home,forge_dirs,project_key,status_machine,tiers}.rs` | 基座 |
-| `crates/forge-spec/Cargo.toml`、`crates/forge-spec/src/{lib,machines,repos,specs,roadmap,milestone,doc_writer,errors}.rs` | 规格域 |
-| `crates/forge-cli/Cargo.toml`、`crates/forge-cli/src/{main,mcp,tools/*,install/*}.rs`、`crates/forge-cli/assets/{grilling,tenets}.md`、`crates/forge-cli/assets/experts/*.md` | 二进制、工具、安装、方法文本、六份专家档案 |
-| `crates/forge-db/tests/fixture/` | 共库样本、dsh 档案快照、路径样本与期望键 |
+| `crates/forge-db/Cargo.toml`、`crates/forge-db/src/{lib,open,migrations,digest}.rs` | 数据库 |
+| `crates/forge-infra/Cargo.toml`、`crates/forge-infra/src/{lib,ports}.rs`、`crates/forge-infra/src/{forge_home,forge_dirs,project_key,status_machine,tiers}/mod.rs` | 基础设施 |
+| `crates/forge-spec/Cargo.toml`、`crates/forge-spec/src/{lib,machines,migrations,repos,specs,roadmap,milestone,doc_writer,errors}.rs` | 规格域 |
+| `crates/forge-mcp/Cargo.toml`、`crates/forge-mcp/src/{lib,server,tools/*,render,errors}.rs` | MCP 服务 |
+| `crates/forge-cli/Cargo.toml`、`crates/forge-cli/src/{main,install/*}.rs`、`crates/forge-cli/assets/{grilling,tenets}.md`、`crates/forge-cli/assets/experts/*.md` | 二进制、安装、方法文本、六份专家档案 |
+| 各 crate 的 `tests/fixture/` | 测试样本按使用方放：共库样本与指纹期望在 forge-spec，路径样本与期望键在 forge-infra，dsh 档案快照在 forge-cli |
 | 各 crate 的 `tests/` | 契约测试与进程内测试 |
 
-目录键注册表放 forge-db 的 `forge_dirs.rs`：基座键（`forge.home`）、六个项目键（`project.runtime_dir`、`docs_dir`、`probes_dir`、`spikes_dir`、`tmp_dir`、`worktrees_dir`）、两个规格键（`spec.dir`、`spec.dossier_dir`），共九个。
+目录键注册表放 forge-infra 的 `forge_dirs` 子模块：基座键（`forge.home`）、六个项目键（`project.runtime_dir`、`docs_dir`、`probes_dir`、`spikes_dir`、`tmp_dir`、`worktrees_dir`）、两个规格键（`spec.dir`、`spec.dossier_dir`），共九个。
 
 修改：`.forge/specs/forge-studio/spec.md`（命令行口径与路线图）、`AGENTS.md`（节点数）。
 
@@ -236,7 +243,7 @@ Claude Code 起 stdio 子进程时给的工作目录是什么，实现时记入�
 | 10 | 命令行 | 只提供 mcp 与 install |
 | 11 | 安装范围 | 用户级与项目级 |
 | 12 | 交流信条 | 用户级指令文件的托管块 |
-| 13 | 仓库 | 三个 crate |
+| 13 | 仓库 | 五个 crate：forge-db 只有数据库，forge-infra 是跨域基础设施（内部子模块分目录），forge-mcp 是协议适配，另加 forge-spec 与 forge-cli |
 | 14 | forge 根 | MCP 进程自主发现 |
 | 15 | MCP 登记 | 用户级走 claude mcp add，项目级写 .mcp.json |
 | 16 | 项目级内容 | 技能、专家与 MCP 配置，不碰项目指令文件 |
