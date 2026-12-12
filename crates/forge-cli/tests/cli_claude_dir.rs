@@ -114,3 +114,20 @@ fn invalid_dir_empty_string_reports_error_without_spawning() {
     assert!(stderr.contains("--dir"), "actual stderr: {stderr}");
     assert!(!result_file.exists(), "sentinel result file was created");
 }
+
+#[test]
+fn invalid_dir_hyphen_value_reports_error_without_spawning() {
+    let sandbox = TestSandbox::new();
+    write_fake_claude(&sandbox.root);
+    let result_file = sandbox.root.join("result.txt");
+    let out = forge_cli_command(&sandbox.root, Some(&result_file), None)
+        .arg("claude")
+        .arg("--dir")
+        .arg("-foo")
+        .output()
+        .expect("run forge-cli claude with hyphen --dir");
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(stderr.contains("--dir"), "actual stderr: {stderr}");
+    assert!(!result_file.exists(), "sentinel result file was created");
+}
