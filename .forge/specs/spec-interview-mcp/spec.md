@@ -180,7 +180,7 @@ MCP 进程自己找 forge 根，不要求调用方传：
 | 路径 | 内容 |
 |---|---|
 | `Cargo.toml`、`Cargo.lock` | 工作区根：成员、共享依赖版本、工作区 lint 配置 |
-| `lints/` | `forge-lints`：架构与代码规范的机械检查，只依赖标准库 |
+| `lints/` | `forge-lints`：crate 结构契约的机械检查；源码规则由 `ast-grep` 承载；统一入口 `cargo gate` |
 | `crates/forge-db/Cargo.toml`、`crates/forge-db/src/{lib,open,migrations,digest}.rs` | 数据库 |
 | `crates/forge-infra/Cargo.toml`、`crates/forge-infra/src/{lib,ports}.rs`、`crates/forge-infra/src/{forge_home,forge_dirs,project_key,status_machine,tiers}/mod.rs` | 基础设施 |
 | `crates/forge-spec/Cargo.toml`、`crates/forge-spec/src/{lib,machines,migrations,repos,specs,roadmap,milestone,doc_writer,errors}.rs` | 规格域 |
