@@ -7,7 +7,8 @@ use forge_db::open_database;
 use forge_spec::doc_writer::{DocWriter, FsDocWriter, spec_doc_rel_path};
 use forge_spec::errors::{SpecError, SpecErrorCode};
 use forge_spec::machines::SpecStatus;
-use forge_spec::repos::Repos;
+use forge_spec::repos::{DocRow, Repos};
+use forge_spec::restore::restore_context;
 use forge_spec::specs::{
     CreateSpecInput, GoalInput, MilestoneLink, ReplaceGoalsInput, SpecService, TransitionActor,
     TransitionSpecInput, UpdateSpecInput,
@@ -78,7 +79,8 @@ impl DocWriter for StubWriter {
 
 /// 测试骨架：临时文件库（v1→v3 全迁移）+ 写缝桩。
 struct Harness {
-    _dir: tempfile::TempDir,
+    /// 项目根（临时目录，TempDir drop 时回收）。
+    dir: tempfile::TempDir,
     conn: rusqlite::Connection,
     stub: StubWriter,
 }
@@ -96,7 +98,7 @@ impl Harness {
         )
         .expect("open db");
         Self {
-            _dir: dir,
+            dir,
             conn,
             stub: StubWriter::new(),
         }
@@ -104,6 +106,10 @@ impl Harness {
 
     fn service(&self) -> SpecService<'_> {
         SpecService::new(&self.conn, &self.stub)
+    }
+
+    fn root(&self) -> std::path::PathBuf {
+        self.dir.path().to_path_buf()
     }
 
     fn counts(&self) -> (i64, i64, i64, i64) {
@@ -927,4 +933,85 @@ fn transition_appends_ledger_and_rejects_illegal_edges_atomically() {
         .execute("UPDATE spec_transitions SET note = 'x'", [])
         .expect_err("append-only");
     assert!(err.to_string().contains("append-only"));
+}
+
+// ── 文档路径形状守卫（ERR_SPEC_DOC_PATH_INVALID，fail-closed 零落库零写盘）──
+
+#[test]
+fn create_rejects_absolute_and_parent_doc_path_zero_rows_zero_writes() {
+    let h = Harness::new();
+    for bad in [
+        "..\\escape.md",
+        "../escape.md",
+        "C:/x/y.md",
+        "C:\\x\\y.md",
+        "",
+    ] {
+        let mut input = Harness::valid_input();
+        input.doc_rel_path = Some(bad.to_owned());
+        let err = h
+            .service()
+            .create_spec(&input, NOW)
+            .expect_err("illegal doc path");
+        assert_eq!(code_of(&err), "ERR_SPEC_DOC_PATH_INVALID", "path={bad}");
+    }
+    assert_eq!(h.counts(), (0, 0, 0, 0), "非法路径应零落库");
+    assert_eq!(h.stub.written(), Vec::<(String, String)>::new());
+    assert_eq!(h.stub.removed(), Vec::<String>::new());
+}
+
+#[test]
+fn update_rejects_invalid_doc_path_registration_and_file_unchanged() {
+    let h = Harness::new();
+    let spec = h.seed();
+    let service = h.service();
+    let writes_before = h.stub.written();
+    let err = service
+        .update_spec(
+            &UpdateSpecInput {
+                project_key: KEY.to_owned(),
+                slug: "demo-spec".to_owned(),
+                title: None,
+                tiers: None,
+                doc_rel_path: Some("..\\escape.md".to_owned()),
+                milestone_id: MilestoneLink::Keep,
+            },
+            NOW,
+        )
+        .expect_err("illegal doc path");
+    assert_eq!(code_of(&err), "ERR_SPEC_DOC_PATH_INVALID");
+    // 登记行不变 + 零写盘。
+    let repos = Repos::new(&h.conn);
+    let doc = repos
+        .docs
+        .get_by_spec(&spec.id)
+        .expect("doc row")
+        .expect("doc registered");
+    assert_eq!(doc.rel_path, ".forge/specs/demo-spec/spec.md");
+    assert_eq!(h.stub.written(), writes_before, "写盘应保持种子态不变");
+    assert_eq!(h.stub.removed(), Vec::<String>::new());
+}
+
+#[test]
+fn restore_rejects_noncompliant_registered_doc_path_without_reading() {
+    let h = Harness::new();
+    let spec = h.seed();
+    // 夹具可达性说明：修复后生产写径（create/update）已守卫，库内不合规登记行
+    // 只能来自修复前的存量库或外部写入方，故经 repos 直插种子该存量形态。
+    let repos = Repos::new(&h.conn);
+    repos
+        .docs
+        .upsert(&DocRow {
+            spec_id: spec.id.clone(),
+            rel_path: "..\\escape.md".to_owned(),
+            created_at: TS.to_owned(),
+            updated_at: TS.to_owned(),
+        })
+        .expect("seed legacy doc row");
+    // 读盘前置哨兵：若实现误读盘，joined 路径不存在，报错会归 DocWrite 而非
+    // DocPathInvalid——错误码本身即「未读盘」的判别证据。
+    let root = h.root();
+    let err =
+        restore_context(&h.conn, KEY, "demo-spec", &root).expect_err("illegal registered path");
+    assert_eq!(code_of(&err), "ERR_SPEC_DOC_PATH_INVALID");
 }

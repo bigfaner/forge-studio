@@ -6,7 +6,7 @@
 use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::Connection;
 
-use crate::doc_writer::{DocWriter, spec_doc_rel_path};
+use crate::doc_writer::{DocWriter, assert_doc_rel_path, spec_doc_rel_path};
 use crate::errors::{SpecError, SpecErrorCode};
 use crate::machines::{SPEC_MACHINE, SpecStatus};
 use crate::repos::{
@@ -176,7 +176,10 @@ impl<'a> SpecService<'a> {
         assert_goals_valid(&input.goals)?;
         let tiers = normalize_tiers_create(input.tiers.as_ref())?;
         let doc_rel_path = match &input.doc_rel_path {
-            Some(p) => p.clone(),
+            Some(p) => {
+                assert_doc_rel_path(p)?;
+                p.clone()
+            }
             None => spec_doc_rel_path(&input.slug)?,
         };
         let repos = Repos::new(self.conn);
@@ -264,16 +267,18 @@ impl<'a> SpecService<'a> {
         let spec = self.locate(&input.project_key, &input.slug)?;
         assert_spec_writable(&spec)?;
         let repos = Repos::new(self.conn);
-        if let Some(doc_rel_path) = &input.doc_rel_path
-            && repos
+        if let Some(doc_rel_path) = &input.doc_rel_path {
+            assert_doc_rel_path(doc_rel_path)?;
+            if repos
                 .docs
                 .rel_path_taken(doc_rel_path, &input.project_key, Some(&spec.id))
                 .map_err(|e| db(&e))?
-        {
-            return Err(SpecError::new(
-                SpecErrorCode::DuplicateDocPath,
-                format!("文档路径已登记：{doc_rel_path}"),
-            ));
+            {
+                return Err(SpecError::new(
+                    SpecErrorCode::DuplicateDocPath,
+                    format!("文档路径已登记：{doc_rel_path}"),
+                ));
+            }
         }
         if let MilestoneLink::Set(milestone_id) = &input.milestone_id {
             assert_milestone_linkable(&repos, &input.project_key, milestone_id)?;

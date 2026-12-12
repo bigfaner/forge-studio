@@ -35,6 +35,8 @@ pub enum SpecErrorCode {
     RejectNoteRequired,
     /// 非法操作者通道。
     ActorInvalid,
+    /// 文档路径非法（非相对、含 .. 段、含盘符或根锚）。
+    DocPathInvalid,
     /// 文档写盘失败。
     DocWrite,
     /// 库级写失败。
@@ -61,6 +63,7 @@ impl SpecErrorCode {
             Self::IllegalTransition => "ERR_SPEC_ILLEGAL_TRANSITION",
             Self::RejectNoteRequired => "ERR_SPEC_REJECT_NOTE_REQUIRED",
             Self::ActorInvalid => "ERR_SPEC_ACTOR_INVALID",
+            Self::DocPathInvalid => "ERR_SPEC_DOC_PATH_INVALID",
             Self::DocWrite => "ERR_SPEC_DOC_WRITE",
             Self::DbWrite => "ERR_SPEC_DB_WRITE",
         }

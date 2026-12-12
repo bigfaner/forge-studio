@@ -7,6 +7,7 @@ use std::path::Path;
 use rusqlite::Connection;
 use serde::Serialize;
 
+use crate::doc_writer::assert_doc_rel_path;
 use crate::errors::{SpecError, SpecErrorCode};
 use crate::machines::SpecStatus;
 use crate::repos::{Repos, objective_status_to_str};
@@ -174,7 +175,8 @@ fn restore_goals(repos: &Repos<'_>, spec_id: &str) -> Result<Vec<RestoreGoal>, S
     Ok(goals)
 }
 
-/// 文档装配：登记缺席返回 `None`；登记在册则读正文（读盘失败 fail-closed 上抛）。
+/// 文档装配：登记缺席返回 `None`；登记路径先复验形状（fail-closed），合规才读正文
+/// （读盘失败 fail-closed 上抛）。
 fn restore_doc(
     repos: &Repos<'_>,
     spec_id: &str,
@@ -183,6 +185,7 @@ fn restore_doc(
     let Some(row) = repos.docs.get_by_spec(spec_id).map_err(|e| db_err(&e))? else {
         return Ok(None);
     };
+    assert_doc_rel_path(&row.rel_path)?;
     let content = std::fs::read_to_string(project_root.join(&row.rel_path)).map_err(|e| {
         SpecError::new(
             SpecErrorCode::DocWrite,

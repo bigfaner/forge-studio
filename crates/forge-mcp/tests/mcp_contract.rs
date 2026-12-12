@@ -171,6 +171,33 @@ async fn tool_args_invalid_maps_to_args_invalid_code() {
 }
 
 #[tokio::test]
+async fn create_spec_rejects_escape_doc_paths_with_structured_error() {
+    let session = session().await;
+    for bad in ["..\\escape.md", "../escape.md", "C:/x/y.md"] {
+        let mut args = create_args("escape");
+        args["doc_path"] = json!(bad);
+        args["project_path"] = json!(session.project_root.to_string_lossy());
+        let err = call_tool(&session, "create_spec", args)
+            .await
+            .expect_err("越界 doc_path 应拒绝");
+        assert_eq!(err.code, "ERR_SPEC_DOC_PATH_INVALID", "path={bad} {err:?}");
+    }
+    // 零落库、零写盘：escape 规格不可列出，越界文件不存在。
+    let receipt = call_tool(
+        &session,
+        "list_specs",
+        json!({ "project_path": session.project_root.to_string_lossy() }),
+    )
+    .await
+    .expect("list_specs 应成功");
+    assert!(!receipt.contains("escape"), "非法路径应零落库：{receipt}");
+    assert!(
+        !session.project_root.join("escape.md").exists(),
+        "越界文件不应落盘"
+    );
+}
+
+#[tokio::test]
 async fn transition_receipt_carries_terminal_stage_and_ledger_actor() {
     let (session, _key) = seed_spec("flow").await;
     let mut args = create_args("flow");

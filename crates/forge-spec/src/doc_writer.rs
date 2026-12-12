@@ -1,7 +1,7 @@
 //! 规格文档落盘：slug → 相对路径派生纯函数与临时文件 + rename 原子写缝。
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::errors::{SpecError, SpecErrorCode};
 
@@ -24,6 +24,32 @@ pub fn spec_doc_rel_path(slug: &str) -> Result<String, SpecError> {
         ));
     }
     Ok(format!("{SPEC_DOC_ROOT}/{slug}/{SPEC_DOC_FILE_NAME}"))
+}
+
+/// 文档相对路径形状守卫单源：须为相对路径，不含 `..` 段、盘符与根锚
+/// （越界即拒绝，零静默纠正——`..` 段按 `/` 与 `\` 两种分隔符口径拦截）。
+///
+/// # Errors
+/// 空串、绝对路径、含盘符 / 根锚或 `..` 段时返回 [`SpecErrorCode::DocPathInvalid`]。
+pub fn assert_doc_rel_path(rel_path: &str) -> Result<(), SpecError> {
+    let p = Path::new(rel_path);
+    let has_parent_segment = rel_path.split(['/', '\\']).any(|seg| seg == "..");
+    if rel_path.is_empty()
+        || p.is_absolute()
+        || p.components().any(|c| {
+            matches!(
+                c,
+                Component::Prefix(_) | Component::RootDir | Component::ParentDir
+            )
+        })
+        || has_parent_segment
+    {
+        return Err(SpecError::new(
+            SpecErrorCode::DocPathInvalid,
+            format!("非法文档路径：{rel_path:?}——须为相对路径，不含盘符、根锚与 .. 段"),
+        ));
+    }
+    Ok(())
 }
 
 /// 文档文件写缝：服务层事务内调用，写失败同步上抛 → 事务回滚零半态。
