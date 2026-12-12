@@ -15,7 +15,7 @@ use std::sync::Arc;
 use crate::db::BlockingDb;
 use crate::errors::ForgeMcpError;
 use crate::tools::context::ProjectResolver;
-use crate::tools::{milestone_tools, restore, roadmap_tools, spec_tools};
+use crate::tools::{dir_tools, milestone_tools, restore, roadmap_tools, spec_tools};
 
 /// 生产装配参数：测试缝的生产实现由 forge-cli 注入。
 #[derive(Clone)]
@@ -75,7 +75,7 @@ pub struct ForgeServer {
 }
 
 impl ForgeServer {
-    /// 组装服务：本切片注册规格六工具，清单由契约测试钉住。
+    /// 组装服务：装配时按组注册工具，清单由契约测试钉住。
     #[must_use]
     pub fn new(ctx: ServerCtx) -> Self {
         let mut tool_router = ToolRouter::new();
@@ -89,6 +89,9 @@ impl ForgeServer {
             tool_router.add_route(route);
         }
         for route in restore::restore_tool_routes() {
+            tool_router.add_route(route);
+        }
+        for route in dir_tools::dir_tool_routes() {
             tool_router.add_route(route);
         }
         Self { ctx, tool_router }

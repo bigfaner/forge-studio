@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "dest": {
+      "description": "Directory key with params — controlled enum generated from the declared entries: spec.dir (requires: slug); spec.dossier_dir (requires: slug, localId). Unknown dest is rejected with the legal set.",
+      "type": "string"
+    },
+    "localId": {
+      "default": null,
+      "description": "Task local id (e.g. 1.1 / fix-1) — required by entries listing localId.",
+      "type": "string"
+    },
+    "project_path": {
+      "default": null,
+      "description": "Optional project root (absolute path). Defaults to the server process working directory.",
+      "type": "string"
+    },
+    "slug": {
+      "default": null,
+      "description": "Container slug (feature directory name or proposal slug) — required by entries listing slug.",
+      "type": "string"
+    }
+  },
+  "required": ["dest"],
+  "type": "object"
+}

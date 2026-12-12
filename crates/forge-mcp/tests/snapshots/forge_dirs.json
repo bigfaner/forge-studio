@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "dirKey": {
+      "default": null,
+      "description": "Directory key to look up (any key from the full listing); omitted = list all entries.",
+      "type": "string"
+    },
+    "project_path": {
+      "default": null,
+      "description": "Optional project root (absolute path). Defaults to the server process working directory.",
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

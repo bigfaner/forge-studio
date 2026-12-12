@@ -16,6 +16,8 @@ pub struct ProjectAddress {
     pub project_key: String,
     /// 项目检出根（规范化真实路径）。
     pub project_root: PathBuf,
+    /// 检出根的规范化路径（worktree 路径与主根不同时各自保留）。
+    pub workspace_root: PathBuf,
 }
 
 /// 项目寻径器：探针注入，键按原始串缓存避免逐调用 canonicalize。
@@ -77,11 +79,35 @@ impl ProjectResolver {
             .map_err(|_| ForgeMcpError::from_key(&KeyError::Unreachable(raw_str.clone())))?;
         let address = ProjectAddress {
             project_key: resolution.key,
-            project_root: resolution.main_root.unwrap_or(canonical),
+            project_root: resolution.main_root.unwrap_or_else(|| canonical.clone()),
+            workspace_root: canonical,
         };
         if let Ok(mut cache) = self.cache.lock() {
             cache.insert(raw_str, address.clone());
         }
         Ok(address)
+    }
+
+    /// 本次调用视角的 forge 根：与开库装配同源的四级发现（探针注入，测试不触生产环境）。
+    #[must_use]
+    pub fn forge_home(&self) -> PathBuf {
+        forge_infra::forge_home::discover_forge_home(&ProbeRef(&self.probe)).root
+    }
+}
+
+/// `&Arc<dyn EnvProbe>` → [`EnvProbe`] 的委托适配（`discover_forge_home` 收具体实现引用）。
+struct ProbeRef<'a>(&'a Arc<dyn EnvProbe>);
+
+impl EnvProbe for ProbeRef<'_> {
+    fn env_var(&self, name: &str) -> Option<String> {
+        self.0.env_var(name)
+    }
+
+    fn path_exists(&self, path: &std::path::Path) -> bool {
+        self.0.path_exists(path)
+    }
+
+    fn cwd(&self) -> PathBuf {
+        self.0.cwd()
     }
 }

@@ -1,6 +1,8 @@
-//! 工具面：名→handler 的注册表按组装配（规格六工具 + 路线图五工具 + 里程碑六工具）。
+//! 工具面：名→handler 的注册表按组装配（规格六工具 + 路线图五工具 + 里程碑六工具 +
+//! restore_context + 目录双工具）。
 
 pub mod context;
+pub mod dir_tools;
 pub mod milestone_tools;
 pub mod restore;
 pub mod roadmap_tools;

@@ -8,12 +8,15 @@
 #[cfg(test)]
 mod support;
 
+use std::path::Path;
+
 use serde_json::{Value, json};
 
 use support::{call_tool, project_key_of, session, ui_transition};
 
-/// dsh 内置工具名全集：规格六 + 路线图五 + 里程碑六 + restore_context（顺序 = 注册序）。
-const EXPECTED_TOOL_NAMES: [&str; 18] = [
+/// dsh 内置工具名全集：规格六 + 路线图五 + 里程碑六 + restore_context + 目录双工具
+/// （顺序 = 注册序）。
+const EXPECTED_TOOL_NAMES: [&str; 20] = [
     "create_spec",
     "update_spec",
     "replace_spec_goals",
@@ -32,6 +35,8 @@ const EXPECTED_TOOL_NAMES: [&str; 18] = [
     "query_milestone",
     "list_milestones",
     "restore_context",
+    "forge_dirs",
+    "forge_resolve_path",
 ];
 
 fn goal(title: &str, criterion: &str) -> Value {
@@ -63,7 +68,7 @@ async fn seed_spec(slug: &str) -> (support::TestSession, String) {
 }
 
 #[tokio::test]
-async fn tools_list_exposes_exactly_the_six_spec_tools() {
+async fn tools_list_exposes_exactly_the_twenty_builtin_tools() {
     let session = session().await;
     let tools = session
         .client
@@ -74,7 +79,20 @@ async fn tools_list_exposes_exactly_the_six_spec_tools() {
     names.sort_unstable();
     let mut expected = EXPECTED_TOOL_NAMES.to_vec();
     expected.sort_unstable();
-    assert_eq!(names, expected, "工具清单与 dsh 内置规格六工具不一致");
+    assert_eq!(names, expected, "工具清单与 dsh 内置 20 工具不一致");
+    // 不含 enter_spec / exit_spec / 派发循环类工具。
+    for banned in [
+        "enter_spec",
+        "exit_spec",
+        "dispatch",
+        "run_task",
+        "task_loop",
+    ] {
+        assert!(
+            !names.iter().any(|n| n.contains(banned)),
+            "工具集不应含 {banned} 类工具：{names:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -98,7 +116,7 @@ async fn tools_list_schema_snapshot_matches_frozen_expectations() {
 
 /// 各工具的冻结 schema 快照（`tests/snapshots/{tool}.json`，schemars 派生形状漂移即红）。
 fn expected_schema(name: &str) -> Value {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
         .join("snapshots")
         .join(format!("{name}.json"));
@@ -806,4 +824,188 @@ async fn restore_context_unlinked_spec_has_null_roadmap_and_unknown_slug_rejecte
     .await
     .expect_err("缺席 spec 应拒绝");
     assert_eq!(err.code, "ERR_SPEC_NOT_FOUND", "{err:?}");
+}
+
+// ── 目录双工具：forge_dirs / forge_resolve_path ──
+
+/// 调目录工具并把回执解析为 JSON。
+async fn call_dir(
+    session: &support::TestSession,
+    name: &str,
+    args: Value,
+) -> Result<Value, ToolErr> {
+    let receipt = call_tool(session, name, args).await?;
+    serde_json::from_str(&receipt).map_err(|e| panic!("{name} 回执应为 JSON：{e}（{receipt}）"))
+}
+
+fn dir_row<'v>(value: &'v Value, dir_key: &str) -> &'v Value {
+    value["paths"]
+        .as_array()
+        .expect("paths 应为数组")
+        .iter()
+        .find(|p| p["dirKey"] == dir_key)
+        .unwrap_or_else(|| panic!("缺 {dir_key} 行"))
+}
+
+/// 路径断言：解析值经真实路径规范化（Windows 下带 `\\?\` 前缀），
+/// 双侧统一去前缀、归一分隔符后按字符串比对。
+fn assert_dir(actual: &Value, expected: &Path) {
+    let norm = |p: &str| {
+        p.trim_start_matches(r"\\?\")
+            .replace('\\', "/")
+            .trim_end_matches('/')
+            .to_owned()
+    };
+    let actual = actual.as_str().expect("dir 应为字符串");
+    assert_eq!(
+        norm(actual),
+        norm(&expected.to_string_lossy()),
+        "解析路径不一致：{actual}"
+    );
+}
+
+#[tokio::test]
+async fn forge_dirs_lists_all_nine_keys_with_resolved_paths() {
+    let session = session().await;
+    let value = call_dir(
+        &session,
+        "forge_dirs",
+        json!({ "project_path": project_arg(&session) }),
+    )
+    .await
+    .expect("forge_dirs 应成功");
+    assert_eq!(value["ok"], true);
+    let paths = value["paths"].as_array().expect("paths 应为数组");
+    assert_eq!(paths.len(), 9, "注册表恰九键：{value}");
+    // forge 根由 forge.home 一行给出。
+    assert_dir(&dir_row(&value, "forge.home")["dir"], &session.forge_home);
+    // 无参键带解析出的绝对路径（workspaceRoot = project_path 规范化）。
+    assert_dir(
+        &dir_row(&value, "project.probes_dir")["dir"],
+        &session.project_root.join(".forge/probes"),
+    );
+    assert_dir(
+        &dir_row(&value, "project.tmp_dir")["dir"],
+        &session.project_root.join(".forge/tmp"),
+    );
+    // 带参键 dir 为 null 并列出所需参数。
+    let spec_dir = dir_row(&value, "spec.dir");
+    assert_eq!(spec_dir["dir"], Value::Null);
+    assert_eq!(spec_dir["params"], json!(["slug"]));
+    let dossier = dir_row(&value, "spec.dossier_dir");
+    assert_eq!(dossier["dir"], Value::Null);
+    assert_eq!(dossier["params"], json!(["slug", "localId"]));
+}
+
+#[tokio::test]
+async fn forge_dirs_without_project_path_uses_server_process_cwd() {
+    let session = session().await;
+    // 探针替身的 cwd = 临时项目根：不带 project_path 时应按它解析。
+    let value = call_dir(&session, "forge_dirs", json!({}))
+        .await
+        .expect("forge_dirs 应成功");
+    assert_dir(
+        &dir_row(&value, "project.docs_dir")["dir"],
+        &session.project_root.join(".forge/docs"),
+    );
+}
+
+#[tokio::test]
+async fn forge_dirs_single_key_lookup_and_unknown_key_rejected() {
+    let session = session().await;
+    let value = call_dir(
+        &session,
+        "forge_dirs",
+        json!({ "dirKey": "spec.dir", "project_path": project_arg(&session) }),
+    )
+    .await
+    .expect("单键查询应成功");
+    let paths = value["paths"].as_array().expect("paths 应为数组");
+    assert_eq!(paths.len(), 1);
+    assert_eq!(paths[0]["dirKey"], "spec.dir");
+    let err = call_tool(
+        &session,
+        "forge_dirs",
+        json!({ "dirKey": "nope", "project_path": project_arg(&session) }),
+    )
+    .await
+    .expect_err("未知 dirKey 应拒绝");
+    assert_eq!(err.code, "ERR_DIR_PATH_INVALID", "{err:?}");
+    assert!(
+        err.message.contains("legal keys"),
+        "拒绝应点名合法键集：{err}"
+    );
+}
+
+#[tokio::test]
+async fn forge_resolve_path_resolves_spec_dir_and_dossier_dir() {
+    let session = session().await;
+    let value = call_dir(
+        &session,
+        "forge_resolve_path",
+        json!({ "dest": "spec.dir", "slug": "alpha", "project_path": project_arg(&session) }),
+    )
+    .await
+    .expect("spec.dir 解析应成功");
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["dest"], "spec.dir");
+    assert_eq!(value["params"], json!({ "slug": "alpha" }));
+    assert_dir(
+        &value["dir"],
+        &session.project_root.join(".forge/specs/alpha"),
+    );
+    let value = call_dir(
+        &session,
+        "forge_resolve_path",
+        json!({
+            "dest": "spec.dossier_dir",
+            "slug": "alpha",
+            "localId": "12",
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("spec.dossier_dir 解析应成功");
+    assert_dir(
+        &value["dir"],
+        &session.project_root.join(".forge/specs/alpha/issues/12"),
+    );
+}
+
+#[tokio::test]
+async fn forge_resolve_path_rejects_unknown_dest_missing_params_and_bad_params() {
+    let session = session().await;
+    let err = call_tool(
+        &session,
+        "forge_resolve_path",
+        json!({ "dest": "project.tmp_dir", "project_path": project_arg(&session) }),
+    )
+    .await
+    .expect_err("无参键不是合法 dest 应拒绝");
+    assert_eq!(err.code, "ERR_DIR_PATH_INVALID", "{err:?}");
+    let err = call_tool(
+        &session,
+        "forge_resolve_path",
+        json!({ "dest": "ghost.key", "project_path": project_arg(&session) }),
+    )
+    .await
+    .expect_err("未知 dest 应拒绝");
+    assert_eq!(err.code, "ERR_DIR_PATH_INVALID", "{err:?}");
+    let err = call_tool(
+        &session,
+        "forge_resolve_path",
+        json!({ "dest": "spec.dossier_dir", "slug": "alpha", "project_path": project_arg(&session) }),
+    )
+    .await
+    .expect_err("缺 localId 应拒绝");
+    assert_eq!(err.code, "ERR_DIR_PATH_INVALID", "{err:?}");
+    assert!(err.message.contains("missing: localId"), "{err}");
+    let err = call_tool(
+        &session,
+        "forge_resolve_path",
+        json!({ "dest": "spec.dir", "slug": "../escape", "project_path": project_arg(&session) }),
+    )
+    .await
+    .expect_err("含 .. 的参数应拒绝");
+    assert_eq!(err.code, "ERR_DIR_PATH_INVALID", "{err:?}");
 }
