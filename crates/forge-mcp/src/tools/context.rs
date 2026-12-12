@@ -10,10 +10,10 @@ use forge_infra::project_key::{KeyError, ProjectKeyDeps, resolve_project_key};
 
 use crate::errors::ForgeMcpError;
 
-/// 缺省诊断缝：回退诊断写标准错误（标准输出只走协议帧；写失败不掩盖回退行为）。
-fn stderr_diag(line: &str) {
+/// 缺省诊断缝：原样把诊断文本写往标准错误（标准输出只走协议帧；写失败不掩盖回退行为）。
+fn stderr_diag(text: &str) {
     let mut stderr = std::io::stderr();
-    let _ = stderr.write_all(line.as_bytes());
+    let _ = stderr.write_all(text.as_bytes());
 }
 
 /// 一次调用的项目上下文。
@@ -112,7 +112,7 @@ impl ProjectResolver {
             // 建目录失败仍按兜底根寻径（与既有寻径行为一致，失败原因由开库路径显式上抛），
             // 但回退本身不得静默：带原因写一行诊断（经注入缝，标准输出只走协议帧）。
             Err(e) => {
-                (self.diag)(&format!("forge 根兜底目录创建失败，回退用户缺省根：{e}"));
+                (self.diag)(&format!("forge 根兜底目录创建失败，回退用户缺省根：{e}\n"));
                 forge_infra::forge_home::user_default_root(&ProbeRef(&self.probe))
             }
         }
@@ -214,7 +214,7 @@ mod tests {
             blocker.join(".dsh").join("forge"),
             "应回退用户缺省根（无 USERPROFILE/HOME 时取 cwd）"
         );
-        let captured = lines.lock().expect("诊断缓冲").join("\n");
+        let captured = lines.lock().expect("诊断缓冲").concat();
         assert!(
             captured.contains("forge 根兜底目录创建失败"),
             "回退时标准错误应有诊断行：{captured}"
@@ -222,6 +222,18 @@ mod tests {
         assert!(
             captured.contains("创建失败") && captured.contains("os error"),
             "诊断应带失败原因（OS 错误码）：{captured}"
+        );
+        assert!(
+            captured.ends_with('\n'),
+            "诊断写标准错误必须以换行结束：{captured:?}"
+        );
+
+        let _ = resolver.forge_home();
+        let repeated = lines.lock().expect("诊断缓冲").concat();
+        assert_eq!(
+            repeated.lines().count(),
+            2,
+            "连续两次回退诊断应各自成行、不得粘连：{repeated:?}"
         );
     }
 
