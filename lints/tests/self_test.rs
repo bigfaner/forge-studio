@@ -4,8 +4,10 @@ use std::fs;
 use std::path::PathBuf;
 
 use forge_lints::{
-    BOUNDARIES, CargoMetadata, DepMeta, Diagnostic, EXTERNAL_BOUNDARIES, NORMAL_FEATURES,
-    PROD_NO_TEST_DEPS, PackageMeta, WORKSPACE_LINTS, check_workspace, inherits_workspace_lints,
+    BOUNDARIES, ByteSpan, COMMENT_DENSITY, CargoMetadata, CommentStats, DepMeta, Diagnostic,
+    EXTERNAL_BOUNDARIES, NORMAL_FEATURES, PROD_NO_TEST_DEPS, PackageMeta, WORKSPACE_LINTS,
+    check_comment_density, check_workspace, count_comment_lines, diagnostic_for_stats,
+    inherits_workspace_lints,
 };
 use tempfile::TempDir;
 
@@ -260,4 +262,73 @@ fn prod_dependencies_reject_test_only_crates_and_features_while_dev_allowed() {
             .iter()
             .any(|d| d.location == "crates/forge-infra/Cargo.toml")
     );
+}
+
+#[test]
+fn comment_density_threshold_and_trailing_comment_semantics() {
+    let text = "// pure comment\nlet x = 1; // trailing ignored\n\nlet y = 2;\n";
+    let first_end = text.find('\n').expect("newline");
+    let trail_start = text.find("// trailing").expect("trailing");
+    let trail_end = text[trail_start..]
+        .find('\n')
+        .map_or(text.len(), |offset| trail_start + offset);
+    let stats = count_comment_lines(
+        text,
+        &[
+            ByteSpan {
+                start: 0,
+                end: first_end,
+            },
+            ByteSpan {
+                start: trail_start,
+                end: trail_end,
+            },
+        ],
+    );
+    assert_eq!(
+        stats,
+        CommentStats {
+            comment_lines: 1,
+            non_empty_lines: 3,
+        }
+    );
+    assert_eq!(stats.max_allowed(), 1);
+    assert!(diagnostic_for_stats("crates/demo/src/lib.rs", stats).is_none());
+
+    let over = CommentStats {
+        comment_lines: 2,
+        non_empty_lines: 39,
+    };
+    let diag = diagnostic_for_stats("crates/demo/src/lib.rs", over).expect("should report");
+    assert_eq!(diag.rule, COMMENT_DENSITY);
+    assert!(diag.message.contains("超过上限 1"));
+
+    let exact_five_percent = CommentStats {
+        comment_lines: 2,
+        non_empty_lines: 40,
+    };
+    assert!(diagnostic_for_stats("crates/demo/src/lib.rs", exact_five_percent).is_none());
+}
+
+#[test]
+fn comment_density_end_to_end_ignores_strings_and_catches_doc_comment_bloat() {
+    let dir = TempDir::new().expect("tempdir");
+    let ok_file = dir.path().join("crates/demo/src/ok.rs");
+    let bad_file = dir.path().join("crates/demo/src/bad.rs");
+    fs::create_dir_all(ok_file.parent().expect("parent")).expect("mkdir");
+    fs::write(
+        &ok_file,
+        "// 唯一必要说明\npub const URL: &str = \"https://example.com//not-a-comment\";\npub const RAW: &str = r#\"/* not a comment */\"#;\npub fn value() -> i32 { 1 } // 尾随注释不计\n",
+    )
+    .expect("write ok");
+    fs::write(
+        &bad_file,
+        "/// 第一行文档\n/// 第二行文档\npub fn noisy() -> i32 { 1 }\n",
+    )
+    .expect("write bad");
+
+    let diags = check_comment_density(dir.path(), "ast-grep").expect("ast-grep scan");
+    assert_eq!(diags.len(), 1, "仅 bad.rs 应违规：{diags:?}");
+    assert_eq!(diags[0].rule, COMMENT_DENSITY);
+    assert_eq!(diags[0].location, "crates/demo/src/bad.rs");
 }

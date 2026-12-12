@@ -1,11 +1,4 @@
-//! 架构边界机械检查。
-//!
-//! 源码级规则已交由 `ast-grep`（`lints/rules/*.yml`），依赖合规与死依赖已交由
-//! `cargo-deny` 与 `cargo-machete`；本模块仅守住开源工具无法表达的 workspace 边界：
-//! 1. 内部 crate 依赖白名单（未登记 crate 一律拒收）；
-//! 2. 受控外部库按 crate 隔离（仅检查工作区 crate 直接依赖，不受传递依赖干扰）；
-//! 3. 正式依赖禁止启用测试缝 feature；
-//! 4. 所有工作区成员必须继承 `[lints] workspace = true`。
+pub mod comment_density;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -15,29 +8,23 @@ use std::process::Command;
 
 use serde::Deserialize;
 
-/// 规则 ID：内部 crate 依赖白名单与登记校验。
+pub use comment_density::{
+    ByteSpan, COMMENT_DENSITY, CommentStats, check_comment_density, count_comment_lines,
+    diagnostic_for_stats,
+};
+
 pub const BOUNDARIES: &str = "crate-boundaries";
-/// 规则 ID：受控外部库按 crate 归属隔离。
 pub const EXTERNAL_BOUNDARIES: &str = "external-boundaries";
-/// 规则 ID：正式依赖禁用测试缝 feature。
 pub const NORMAL_FEATURES: &str = "forbidden-normal-features";
-/// 规则 ID：正式依赖禁止引入测试专用库或测试专用 feature。
 pub const PROD_NO_TEST_DEPS: &str = "prod-no-test-deps";
-/// 规则 ID：工作区 lint 继承校验。
 pub const WORKSPACE_LINTS: &str = "workspace-lints-inherit";
 
-/// 结构化诊断：与 `rustc`/`clippy` 输出同形，方便人与 agent 精准定位与修复。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
-    /// 规则 ID。
     pub rule: &'static str,
-    /// 相对仓库根的精确文件位置。
     pub location: String,
-    /// 一句话说明违规原因。
     pub message: String,
-    /// 补充上下文（如当前允许列表）。
     pub note: Option<String>,
-    /// 可直接执行的修复指引。
     pub help: String,
 }
 
@@ -52,43 +39,30 @@ impl fmt::Display for Diagnostic {
     }
 }
 
-/// `cargo metadata --no-deps --format-version 1` 所需的最小子集。
 #[derive(Debug, Clone, Deserialize)]
 pub struct CargoMetadata {
-    /// 工作区根目录绝对路径。
     pub workspace_root: PathBuf,
-    /// 工作区内包元数据。
     pub packages: Vec<PackageMeta>,
-    /// 工作区成员 package id 列表。
     pub workspace_members: Vec<String>,
 }
 
-/// 单个包的元数据。
 #[derive(Debug, Clone, Deserialize)]
 pub struct PackageMeta {
-    /// Cargo package id。
     pub id: String,
-    /// 包名。
     pub name: String,
-    /// 包清单绝对路径。
     pub manifest_path: PathBuf,
-    /// 包声明的直接依赖（含 normal/dev/build 与平台条件依赖，且 `name` 为真实包名）。
     pub dependencies: Vec<DepMeta>,
 }
 
-/// 单条依赖声明元数据。
 #[derive(Debug, Clone, Deserialize)]
 pub struct DepMeta {
-    /// 真实依赖包名（即使在 `Cargo.toml` 中重命名，Cargo 仍给出真实包名）。
     pub name: String,
-    /// 依赖类型：`None` 为 `[dependencies]`，`"dev"` 为 `[dev-dependencies]`，`"build"` 为 `[build-dependencies]`。
     pub kind: Option<String>,
-    /// 该依赖边显式开启的 feature 列表。
     #[serde(default)]
     pub features: Vec<String>,
 }
 
-/// 每个工作区 crate 允许直接依赖的内部 crate。未登记的 crate 一出现即判违规。
+/// 未登记的 workspace crate 一出现即判违规。
 #[must_use]
 pub fn internal_allowed() -> BTreeMap<&'static str, &'static [&'static str]> {
     [
@@ -105,7 +79,7 @@ pub fn internal_allowed() -> BTreeMap<&'static str, &'static [&'static str]> {
     .into()
 }
 
-/// 受控外部库前缀白名单：键为依赖名前缀，值为唯一允许直接依赖它的工作区 crate 集合。
+/// 键为外部库前缀，值为唯一允许直接依赖它的工作区 crate 集合。
 #[must_use]
 pub fn external_exclusive() -> BTreeMap<&'static str, &'static [&'static str]> {
     [
@@ -117,14 +91,12 @@ pub fn external_exclusive() -> BTreeMap<&'static str, &'static [&'static str]> {
     .into()
 }
 
-/// 正式依赖（`[dependencies]`）禁止开启的特定 feature 清单：`(workspace_crate, dep_name, banned_features)`。
 #[must_use]
 pub fn forbidden_normal_features()
 -> &'static [(&'static str, &'static str, &'static [&'static str])] {
     &[("forge-mcp", "rmcp", &["transport-child-process"])]
 }
 
-/// 仅允许出现在 `[dev-dependencies]` 的测试专用第三方库清单。
 #[must_use]
 pub fn dev_only_crates() -> &'static [&'static str] {
     &[
@@ -144,10 +116,6 @@ pub fn dev_only_crates() -> &'static [&'static str] {
     ]
 }
 
-/// 调用 `cargo metadata --no-deps --format-version 1` 加载工作区精确依赖图。
-///
-/// # Errors
-/// 当 `cargo metadata` 执行失败、退出码非零或输出无法解析为 JSON 时返回可读错误说明。
 pub fn load_metadata(workspace_root: &Path) -> Result<CargoMetadata, String> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let output = Command::new(cargo)
@@ -168,7 +136,6 @@ pub fn load_metadata(workspace_root: &Path) -> Result<CargoMetadata, String> {
         .map_err(|err| format!("解析 `cargo metadata` JSON 失败：{err}"))
 }
 
-/// 检查整个工作区的依赖边界、受控外部库隔离、正式依赖 feature 与工作区 lint 继承。
 #[must_use]
 pub fn check_workspace(metadata: &CargoMetadata) -> Vec<Diagnostic> {
     let allowed = internal_allowed();
@@ -418,7 +385,6 @@ fn check_forbidden_normal_features(
     }
 }
 
-/// 判断清单文本是否显式声明了 `[lints] workspace = true`（支持行尾注释与单行点号写法）。
 #[must_use]
 pub fn inherits_workspace_lints(manifest_text: &str) -> bool {
     let mut section = String::new();

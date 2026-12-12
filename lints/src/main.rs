@@ -17,10 +17,11 @@ fn main() -> ExitCode {
     let mut args = env::args().skip(1);
     match args.next().as_deref() {
         None | Some("boundaries") => run_boundaries(&root),
+        Some("comments") => run_comment_density(&root, find_ast_grep().as_deref()),
         Some("gate") => run_gate(&root),
         Some(other) => {
             eprintln!(
-                "error[forge-lints]: 未知子命令 `{other}`\n   = help: 用法：`cargo lint`（仅边界检查）或 `cargo gate`（全套质量门）"
+                "error[forge-lints]: 未知子命令 `{other}`\n   = help: 用法：`cargo lint`（边界检查）、`cargo run -p forge-lints -- comments`（注释密度）或 `cargo gate`（全套质量门）"
             );
             ExitCode::FAILURE
         }
@@ -67,6 +68,41 @@ fn run_boundaries(root: &Path) -> ExitCode {
     ExitCode::FAILURE
 }
 
+#[expect(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "CLI 注释密度检查需要打印诊断与通过状态"
+)]
+fn run_comment_density(root: &Path, ast_grep_bin: Option<&str>) -> ExitCode {
+    let Some(bin) = ast_grep_bin else {
+        eprintln!("error[missing-tool]: 未找到 `ast-grep`（或 `sg`）可执行文件");
+        eprintln!("   = help: 请先执行 `cargo install --locked ast-grep` 后复跑");
+        return ExitCode::FAILURE;
+    };
+
+    let diagnostics = match forge_lints::check_comment_density(root, bin) {
+        Ok(diags) => diags,
+        Err(err) => {
+            eprintln!("error[{}]: {err}", forge_lints::COMMENT_DENSITY);
+            return ExitCode::FAILURE;
+        }
+    };
+
+    if diagnostics.is_empty() {
+        println!("PASS {}", forge_lints::COMMENT_DENSITY);
+        return ExitCode::SUCCESS;
+    }
+
+    for diag in &diagnostics {
+        eprintln!("{diag}\n");
+    }
+    eprintln!(
+        "FAILED: 共 {} 个文件注释密度超标（上限 max(1 行, 非空行 5%)）",
+        diagnostics.len()
+    );
+    ExitCode::FAILURE
+}
+
 struct GateStep {
     name: &'static str,
     outcome: StepOutcome,
@@ -106,151 +142,10 @@ struct StepSpec<'a> {
 )]
 fn run_gate(root: &Path) -> ExitCode {
     let cargo = cargo_bin();
-    let machete = PathBuf::from("cargo-machete");
     let sg = find_ast_grep();
 
-    println!("==> 1/10 forge-lints（架构边界与 lint 继承）");
-    let boundary_step = GateStep {
-        name: "1/10 forge-lints（架构边界与 lint 继承）",
-        outcome: if run_boundaries(root) == ExitCode::SUCCESS {
-            StepOutcome::Passed
-        } else {
-            StepOutcome::Failed {
-                command: "cargo lint".to_owned(),
-                fix_hint:
-                    "按上方 error[...] 中的 help 指引修正依赖边界或补全 `[lints] workspace = true`"
-                        .to_owned(),
-            }
-        },
-    };
-
-    let steps = vec![
-        boundary_step,
-        run_ast_grep_step(
-            root,
-            sg.as_deref(),
-            "2/10 ast-grep test（源码规则自测）",
-            &["test", "--skip-snapshot-tests"],
-            "ast-grep test --skip-snapshot-tests",
-            "检查 lints/rules/*.yml 与 lints/rule-tests/*.yml 的用例是否匹配",
-        ),
-        run_ast_grep_step(
-            root,
-            sg.as_deref(),
-            "3/10 ast-grep scan（源码规则扫描）",
-            &["scan"],
-            "ast-grep scan",
-            "按上方 ast-grep 输出的精确位置与 note 指引修复源码违规",
-        ),
-        run_step(
-            root,
-            &cargo,
-            &StepSpec {
-                name: "4/10 cargo fmt（代码格式）",
-                program: &cargo,
-                args: &["fmt", "--all", "--", "--check"],
-                envs: &[],
-                requirement: ToolRequirement::None,
-                display_cmd: "cargo fmt --all -- --check",
-                fix_hint: "运行 `cargo fmt --all` 自动格式化后再复跑",
-            },
-        ),
-        run_step(
-            root,
-            &cargo,
-            &StepSpec {
-                name: "5/10 cargo clippy（静态检查）",
-                program: &cargo,
-                args: &[
-                    "clippy",
-                    "--workspace",
-                    "--all-targets",
-                    "--all-features",
-                    "--",
-                    "-D",
-                    "warnings",
-                ],
-                envs: &[],
-                requirement: ToolRequirement::None,
-                display_cmd: "cargo clippy --workspace --all-targets --all-features -- -D warnings",
-                fix_hint: "按 clippy 报错位置修复；确需豁免请使用 `#[expect(..., reason = \"...\")]`",
-            },
-        ),
-        run_step(
-            root,
-            &cargo,
-            &StepSpec {
-                name: "6/10 cargo doc（文档与断链检查）",
-                program: &cargo,
-                args: &["doc", "--workspace", "--no-deps", "--all-features"],
-                envs: &[("RUSTDOCFLAGS", "-D warnings")],
-                requirement: ToolRequirement::None,
-                display_cmd: "RUSTDOCFLAGS=\"-D warnings\" cargo doc --workspace --no-deps --all-features",
-                fix_hint: "修复文档注释中的断链、裸 URL 或缺失的 crate 级文档",
-            },
-        ),
-        run_step(
-            root,
-            &cargo,
-            &StepSpec {
-                name: "7/10 cargo hack（feature 组合编译）",
-                program: &cargo,
-                args: &["hack", "check", "--workspace", "--feature-powerset"],
-                envs: &[],
-                requirement: ToolRequirement::CargoSubcommand {
-                    subcommand: "hack",
-                    install_cmd: "cargo install --locked cargo-hack",
-                },
-                display_cmd: "cargo hack check --workspace --feature-powerset",
-                fix_hint: "修复特定 feature 组合下的条件编译错误（如缺少 #[cfg(feature = \"...\")] 门控）",
-            },
-        ),
-        run_step(
-            root,
-            &cargo,
-            &StepSpec {
-                name: "8/10 cargo deny（安全公告 / 许可证 / 依赖规范）",
-                program: &cargo,
-                args: &["deny", "check"],
-                envs: &[],
-                requirement: ToolRequirement::CargoSubcommand {
-                    subcommand: "deny",
-                    install_cmd: "cargo install --locked cargo-deny",
-                },
-                display_cmd: "cargo deny check",
-                fix_hint: "按 cargo-deny 输出的依赖链修复许可证、安全公告或工作区依赖重复问题，或经评审更新 deny.toml",
-            },
-        ),
-        run_step(
-            root,
-            &cargo,
-            &StepSpec {
-                name: "9/10 cargo machete（未使用依赖检查）",
-                program: &machete,
-                args: &[],
-                envs: &[],
-                requirement: ToolRequirement::Binary {
-                    bin: "cargo-machete",
-                    install_cmd: "cargo install --locked cargo-machete",
-                },
-                display_cmd: "cargo machete",
-                fix_hint: "移除 Cargo.toml 中未使用的依赖；骨架预留依赖需在 [package.metadata.cargo-machete] 显式登记",
-            },
-        ),
-        run_step(
-            root,
-            &cargo,
-            &StepSpec {
-                name: "10/10 cargo test（工作区全量测试）",
-                program: &cargo,
-                args: &["test", "--workspace", "--all-features"],
-                envs: &[],
-                requirement: ToolRequirement::None,
-                display_cmd: "cargo test --workspace --all-features",
-                fix_hint: "根据失败测试名称定位并修复回归",
-            },
-        ),
-    ];
+    let mut steps = run_lint_steps(root, sg.as_deref());
+    steps.extend(run_cargo_steps(root, &cargo));
 
     println!("\n================ 质量门汇总 ================");
     let mut failed = 0usize;
@@ -276,6 +171,147 @@ fn run_gate(root: &Path) -> ExitCode {
         );
         ExitCode::FAILURE
     }
+}
+
+#[expect(clippy::print_stdout, reason = "打印边界与注释密度检查步骤标题")]
+fn run_lint_steps(root: &Path, sg: Option<&str>) -> Vec<GateStep> {
+    println!("==> 1/11 forge-lints（架构边界与 lint 继承）");
+    let boundary_step = GateStep {
+        name: "1/11 forge-lints（架构边界与 lint 继承）",
+        outcome: if run_boundaries(root) == ExitCode::SUCCESS {
+            StepOutcome::Passed
+        } else {
+            StepOutcome::Failed {
+                command: "cargo lint".to_owned(),
+                fix_hint:
+                    "按上方 error[...] 中的 help 指引修正依赖边界或补全 `[lints] workspace = true`"
+                        .to_owned(),
+            }
+        },
+    };
+
+    let ast_test = run_ast_grep_step(
+        root,
+        sg,
+        "2/11 ast-grep test（源码规则自测）",
+        &["test", "--skip-snapshot-tests"],
+        "ast-grep test --skip-snapshot-tests",
+        "检查 lints/rules/*.yml 与 lints/rule-tests/*.yml 的用例是否匹配",
+    );
+    let ast_scan = run_ast_grep_step(
+        root,
+        sg,
+        "3/11 ast-grep scan（源码规则扫描）",
+        &["scan"],
+        "ast-grep scan",
+        "按上方 ast-grep 输出的精确位置与 note 指引修复源码违规",
+    );
+
+    println!("\n==> 4/11 comment-density（注释密度 ≤ 5%）");
+    let comment_step = GateStep {
+        name: "4/11 comment-density（注释密度 ≤ 5%）",
+        outcome: if run_comment_density(root, sg) == ExitCode::SUCCESS {
+            StepOutcome::Passed
+        } else {
+            StepOutcome::Failed {
+                command: "cargo run -p forge-lints -- comments".to_owned(),
+                fix_hint: "删去复述代码或类型的冗余注释，使每个文件纯注释行 ≤ max(1, 非空行 5%)"
+                    .to_owned(),
+            }
+        },
+    };
+
+    vec![boundary_step, ast_test, ast_scan, comment_step]
+}
+
+fn run_cargo_steps(root: &Path, cargo: &Path) -> Vec<GateStep> {
+    let machete = PathBuf::from("cargo-machete");
+    let specs = [
+        StepSpec {
+            name: "5/11 cargo fmt（代码格式）",
+            program: cargo,
+            args: &["fmt", "--all", "--", "--check"],
+            envs: &[],
+            requirement: ToolRequirement::None,
+            display_cmd: "cargo fmt --all -- --check",
+            fix_hint: "运行 `cargo fmt --all` 自动格式化后再复跑",
+        },
+        StepSpec {
+            name: "6/11 cargo clippy（静态检查）",
+            program: cargo,
+            args: &[
+                "clippy",
+                "--workspace",
+                "--all-targets",
+                "--all-features",
+                "--",
+                "-D",
+                "warnings",
+            ],
+            envs: &[],
+            requirement: ToolRequirement::None,
+            display_cmd: "cargo clippy --workspace --all-targets --all-features -- -D warnings",
+            fix_hint: "按 clippy 报错位置修复；确需豁免请使用 `#[expect(..., reason = \"...\")]`",
+        },
+        StepSpec {
+            name: "7/11 cargo doc（文档与断链检查）",
+            program: cargo,
+            args: &["doc", "--workspace", "--no-deps", "--all-features"],
+            envs: &[("RUSTDOCFLAGS", "-D warnings")],
+            requirement: ToolRequirement::None,
+            display_cmd: "RUSTDOCFLAGS=\"-D warnings\" cargo doc --workspace --no-deps --all-features",
+            fix_hint: "修复文档注释中的断链或裸 URL",
+        },
+        StepSpec {
+            name: "8/11 cargo hack（feature 组合编译）",
+            program: cargo,
+            args: &["hack", "check", "--workspace", "--feature-powerset"],
+            envs: &[],
+            requirement: ToolRequirement::CargoSubcommand {
+                subcommand: "hack",
+                install_cmd: "cargo install --locked cargo-hack",
+            },
+            display_cmd: "cargo hack check --workspace --feature-powerset",
+            fix_hint: "修复特定 feature 组合下的条件编译错误（如缺少 #[cfg(feature = \"...\")] 门控）",
+        },
+        StepSpec {
+            name: "9/11 cargo deny（安全公告 / 许可证 / 依赖规范）",
+            program: cargo,
+            args: &["deny", "check"],
+            envs: &[],
+            requirement: ToolRequirement::CargoSubcommand {
+                subcommand: "deny",
+                install_cmd: "cargo install --locked cargo-deny",
+            },
+            display_cmd: "cargo deny check",
+            fix_hint: "按 cargo-deny 输出的依赖链修复许可证、安全公告或工作区依赖重复问题，或经评审更新 deny.toml",
+        },
+        StepSpec {
+            name: "10/11 cargo machete（未使用依赖检查）",
+            program: &machete,
+            args: &[],
+            envs: &[],
+            requirement: ToolRequirement::Binary {
+                bin: "cargo-machete",
+                install_cmd: "cargo install --locked cargo-machete",
+            },
+            display_cmd: "cargo machete",
+            fix_hint: "移除 Cargo.toml 中未使用的依赖；骨架预留依赖需在 [package.metadata.cargo-machete] 显式登记",
+        },
+        StepSpec {
+            name: "11/11 cargo test（工作区全量测试）",
+            program: cargo,
+            args: &["test", "--workspace", "--all-features"],
+            envs: &[],
+            requirement: ToolRequirement::None,
+            display_cmd: "cargo test --workspace --all-features",
+            fix_hint: "根据失败测试名称定位并修复回归",
+        },
+    ];
+    specs
+        .iter()
+        .map(|spec| run_step(root, cargo, spec))
+        .collect()
 }
 
 #[expect(
