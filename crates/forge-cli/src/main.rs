@@ -15,7 +15,7 @@ use forge_infra::ports::{
 use forge_mcp::ServerDeps;
 
 #[derive(Debug, Parser)]
-#[command(name = "forge-studio")]
+#[command(name = "forge-cli")]
 enum Cli {
     /// MCP 服务（stdio 传输）
     Mcp,
