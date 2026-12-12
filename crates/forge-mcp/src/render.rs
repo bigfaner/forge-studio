@@ -17,7 +17,7 @@ pub fn next_step_hint(status: SpecStatus) -> &'static str {
         SpecStatus::Approved => "机械边已自动进入实现中，无需调用工具",
         SpecStatus::InProgress => "实现完成后送验收：transition_spec to=awaiting_acceptance",
         SpecStatus::AwaitingAcceptance => {
-            "完成与退回（to=in_progress，须附理由）均为人工专属，请由用户在对话中明确决定"
+            "完成需用户决定（human-only）；退回（transition_spec to=in_progress）可经工具执行但必须附理由"
         }
         SpecStatus::Completed => "终态：无后续流转",
         SpecStatus::Discarded => "恢复（to=draft）为人工专属且须附理由，请由用户在对话中明确决定",

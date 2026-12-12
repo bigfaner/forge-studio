@@ -490,7 +490,7 @@ mod receipts {
                     .to_owned()
             }
             ObjectiveStatus::AwaitingAcceptance => {
-                "完成与退回（to=in_progress，须附理由）均为人工专属，请由用户在对话中明确决定"
+                "完成需用户决定（human-only）；退回（transition_roadmap to=in_progress）可经工具执行但必须附理由"
                     .to_owned()
             }
             ObjectiveStatus::Completed => "终态：无后续流转".to_owned(),

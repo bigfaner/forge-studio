@@ -555,6 +555,81 @@ async fn milestone_awaiting_acceptance_receipt_gives_accurate_next_step_hint() {
 }
 
 #[tokio::test]
+async fn roadmap_awaiting_acceptance_receipt_gives_accurate_next_step_hint() {
+    let (session, slug, _milestone_id) = seed_roadmap_with_milestone("hint-rm").await;
+    let receipt = call_tool(
+        &session,
+        "transition_roadmap",
+        json!({
+            "roadmap_slug": slug,
+            "to": "awaiting_acceptance",
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("路线图送验应成功");
+    // 完成需用户决定；退回（to=in_progress）可经工具执行但必须附理由。
+    assert!(
+        receipt.contains("完成需用户决定"),
+        "指引应写明完成需用户决定：{receipt}"
+    );
+    assert!(
+        receipt.contains("退回") && receipt.contains("附理由"),
+        "指引应写明退回可经工具执行但须附理由：{receipt}"
+    );
+    assert!(
+        !receipt.contains("人工专属，请由用户在对话中明确决定"),
+        "不得把退回也说成人工专属：{receipt}"
+    );
+    // 指引与策略门一致：退回（to=in_progress）附理由确实可经工具放行。
+    let receipt = call_tool(
+        &session,
+        "transition_roadmap",
+        json!({
+            "roadmap_slug": slug,
+            "to": "in_progress",
+            "note": "验收发现问题，退回修正",
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("附理由退回应放行");
+    assert!(receipt.contains("当前阶段：进行中"), "{receipt}");
+}
+
+#[tokio::test]
+async fn spec_awaiting_acceptance_receipt_gives_accurate_next_step_hint() {
+    let (session, _key) = seed_spec("hint-sp").await;
+    let mut args = create_args("hint-sp");
+    args["project_path"] = json!(session.project_root.to_string_lossy());
+    let mut receipt = String::new();
+    for to in [
+        "awaiting_approval",
+        "approved",
+        "in_progress",
+        "awaiting_acceptance",
+    ] {
+        args["to"] = json!(to);
+        receipt = call_tool(&session, "transition_spec", args.clone())
+            .await
+            .unwrap_or_else(|e| panic!("铺态流转 {to} 失败：{e:?}"));
+    }
+    // 完成需用户决定；退回（to=in_progress）可经工具执行但必须附理由。
+    assert!(
+        receipt.contains("完成需用户决定"),
+        "指引应写明完成需用户决定：{receipt}"
+    );
+    assert!(
+        receipt.contains("退回") && receipt.contains("附理由"),
+        "指引应写明退回可经工具执行但须附理由：{receipt}"
+    );
+    assert!(
+        !receipt.contains("人工专属，请由用户在对话中明确决定"),
+        "不得把退回也说成人工专属：{receipt}"
+    );
+}
+
+#[tokio::test]
 async fn roadmap_receipts_and_query_flow() {
     let (session, slug, milestone_id) = seed_roadmap_with_milestone("flow-rm").await;
     let receipt = call_tool(
