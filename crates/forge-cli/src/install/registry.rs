@@ -1,10 +1,10 @@
-//! 用户级 MCP 登记：经命令执行器缝调 `claude mcp add/remove`；
+//! 用户级 MCP 登记：经 forge-infra 的命令执行器缝调 `claude mcp add/remove`；
 //! claude 不在 PATH 上时不静默降级，显式报错并给出可复制的完整手工命令。
 
 use std::fmt;
 use std::path::Path;
 
-use super::{CommandRunner, RunError};
+use forge_infra::ports::CommandRunner;
 
 pub(crate) const SERVICE: &str = "forge";
 const MCP_ARG: &str = "mcp";
@@ -49,7 +49,11 @@ pub(crate) fn remove_command() -> String {
     format!("claude mcp remove {SERVICE}")
 }
 
-pub(crate) fn install(runner: &dyn CommandRunner, exe: &Path) -> Result<Outcome, RegistryError> {
+pub(crate) fn install(
+    runner: &dyn CommandRunner,
+    exe: &Path,
+    claude: Option<&str>,
+) -> Result<Outcome, RegistryError> {
     let exe_text = exe.to_string_lossy().into_owned();
     let args = [
         "mcp",
@@ -61,28 +65,34 @@ pub(crate) fn install(runner: &dyn CommandRunner, exe: &Path) -> Result<Outcome,
         exe_text.as_str(),
         MCP_ARG,
     ];
-    dispatch(runner, &args, &add_command(exe))
+    dispatch(runner, claude, &args, &add_command(exe))
 }
 
-pub(crate) fn uninstall(runner: &dyn CommandRunner) -> Result<Outcome, RegistryError> {
+pub(crate) fn uninstall(
+    runner: &dyn CommandRunner,
+    claude: Option<&str>,
+) -> Result<Outcome, RegistryError> {
     let args = ["mcp", "remove", SERVICE];
-    dispatch(runner, &args, &remove_command())
+    dispatch(runner, claude, &args, &remove_command())
 }
 
 fn dispatch(
     runner: &dyn CommandRunner,
+    claude: Option<&str>,
     args: &[&str],
     manual_command: &str,
 ) -> Result<Outcome, RegistryError> {
-    match runner.run("claude", args, None) {
+    let Some(program) = claude else {
+        return Err(RegistryError::ClaudeMissing {
+            manual_command: manual_command.to_owned(),
+        });
+    };
+    match runner.run(program, args, None) {
         Ok(output) if output.code == 0 => Ok(Outcome::Registered),
         Ok(output) => Ok(Outcome::Skipped {
             reason: format!("claude mcp 退出码 {}", output.code),
             manual_command: manual_command.to_owned(),
         }),
-        Err(RunError::NotFound) => Err(RegistryError::ClaudeMissing {
-            manual_command: manual_command.to_owned(),
-        }),
-        Err(RunError::Failed(message)) => Err(RegistryError::Failed(message)),
+        Err(err) => Err(RegistryError::Failed(err.message)),
     }
 }

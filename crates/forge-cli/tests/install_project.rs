@@ -3,14 +3,14 @@
 #[path = "../src/install/mod.rs"]
 mod install;
 
-use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::tempdir;
 
+use forge_infra::ports::{RunError, RunOutput};
+
 use install::{
-    CommandRunner, InstallArgs, InstallError, RunError, RunOutput, Scope, args::Agent,
-    mcpjson::Outcome as JsonOutcome,
+    CommandRunner, InstallArgs, InstallError, Scope, args::Agent, mcpjson::Outcome as JsonOutcome,
 };
 
 /// 测试里的确定性取值：失败即视为用例前置步骤被破坏。
@@ -45,44 +45,42 @@ fn read_json(project: &Path) -> serde_json::Value {
     must(serde_json::from_str(&text))
 }
 
-/// 记录调用的假执行器：`found=false` 模拟 claude 不在 PATH 上；
-/// `fail_message` 模拟命令启动失败的意外形态。
+/// 记录调用的假执行器；`fail_message` 模拟命令启动失败的意外形态。
 struct RecordingRunner {
-    found: bool,
     fail_message: Option<String>,
-    calls: RefCell<Vec<(String, Vec<String>)>>,
+    calls: std::sync::Mutex<Vec<(String, Vec<String>)>>,
 }
 
 impl RecordingRunner {
-    fn new(found: bool) -> Self {
+    fn new() -> Self {
         Self {
-            found,
             fail_message: None,
-            calls: RefCell::new(Vec::new()),
+            calls: std::sync::Mutex::new(Vec::new()),
         }
     }
 
     fn failing(message: &str) -> Self {
         Self {
-            found: true,
             fail_message: Some(message.to_owned()),
-            calls: RefCell::new(Vec::new()),
+            calls: std::sync::Mutex::new(Vec::new()),
         }
     }
 }
 
 impl CommandRunner for RecordingRunner {
     fn run(&self, program: &str, args: &[&str], _: Option<&Path>) -> Result<RunOutput, RunError> {
-        if !self.found {
-            return Err(RunError::NotFound);
-        }
         if let Some(message) = &self.fail_message {
-            return Err(RunError::Failed(message.clone()));
+            return Err(RunError {
+                message: message.clone(),
+            });
         }
-        self.calls.borrow_mut().push((
-            program.to_owned(),
-            args.iter().map(|a| (*a).to_owned()).collect(),
-        ));
+        self.calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((
+                program.to_owned(),
+                args.iter().map(|a| (*a).to_owned()).collect(),
+            ));
         Ok(RunOutput {
             stdout: String::new(),
             stderr: String::new(),
@@ -105,6 +103,7 @@ fn project_install_writes_forge_entry_into_mcp_json() {
         home.path(),
         project.path(),
         &NoopRunnerStub,
+        Some("claude"),
     ));
 
     let root = read_json(project.path());
@@ -120,12 +119,14 @@ fn project_install_writes_forge_entry_into_mcp_json() {
     assert_eq!(forge.get("args"), Some(&serde_json::json!(["mcp"])));
 }
 
-/// 项目级登记走 .mcp.json，不经命令执行器；NotFound 返回值即代表「未被调用」。
+/// 项目级登记走 .mcp.json，不经命令执行器；报错返回值即代表「未被调用」。
 struct NoopRunnerStub;
 
 impl CommandRunner for NoopRunnerStub {
     fn run(&self, _: &str, _: &[&str], _: Option<&Path>) -> Result<RunOutput, RunError> {
-        Err(RunError::NotFound)
+        Err(RunError {
+            message: "项目级安装不应调用命令执行器".to_owned(),
+        })
     }
 }
 
@@ -149,6 +150,7 @@ fn project_install_keeps_other_entries_and_only_adds_forge() {
         home.path(),
         project.path(),
         &NoopRunnerStub,
+        Some("claude"),
     ));
 
     let root = read_json(project.path());
@@ -198,6 +200,7 @@ fn project_uninstall_removes_forge_and_keeps_others() {
         home.path(),
         project.path(),
         &NoopRunnerStub,
+        Some("claude"),
     ));
     must(fs::write(
         mcp_json(project.path()),
@@ -231,15 +234,19 @@ fn project_uninstall_removes_forge_and_keeps_others() {
 #[test]
 fn user_install_calls_claude_mcp_add_with_expected_arguments() {
     let home = must(tempdir());
-    let runner = RecordingRunner::new(true);
+    let runner = RecordingRunner::new();
     must(install::run(
         &args(Scope::User, false),
         home.path(),
         home.path(),
         &runner,
+        Some("claude"),
     ));
 
-    let calls = runner.calls.borrow();
+    let calls = runner
+        .calls
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     assert_eq!(calls.len(), 1, "用户级安装只调一次 claude");
     let (program, args) = &calls[0];
     assert_eq!(program, "claude");
@@ -262,15 +269,19 @@ fn user_install_calls_claude_mcp_add_with_expected_arguments() {
 #[test]
 fn user_uninstall_calls_claude_mcp_remove_forge() {
     let home = must(tempdir());
-    let runner = RecordingRunner::new(true);
+    let runner = RecordingRunner::new();
     must(install::run(
         &args(Scope::User, true),
         home.path(),
         home.path(),
         &runner,
+        Some("claude"),
     ));
 
-    let calls = runner.calls.borrow();
+    let calls = runner
+        .calls
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     assert_eq!(calls.len(), 1, "用户级卸载只调一次 claude");
     let (program, args) = &calls[0];
     assert_eq!(program, "claude");
@@ -283,16 +294,29 @@ fn user_uninstall_calls_claude_mcp_remove_forge() {
 #[test]
 fn missing_claude_errors_and_prints_copyable_command() {
     let home = must(tempdir());
-    let runner = RecordingRunner::new(false);
-    let run_result = install::run(&args(Scope::User, false), home.path(), home.path(), &runner);
+    let runner = RecordingRunner::new();
+    let run_result = install::run(
+        &args(Scope::User, false),
+        home.path(),
+        home.path(),
+        &runner,
+        None,
+    );
     assert!(
         matches!(run_result, Err(InstallError::Registry(_))),
         "claude 缺席应显式报错，不静默跳过"
     );
-    assert!(runner.calls.borrow().is_empty(), "claude 缺席时不发起调用");
+    assert!(
+        runner
+            .calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty(),
+        "claude 缺席时不发起调用"
+    );
 
     let exe = exe_text();
-    match install::registry::install(&runner, Path::new(&exe)) {
+    match install::registry::install(&runner, Path::new(&exe), None) {
         Err(install::registry::RegistryError::ClaudeMissing { manual_command }) => {
             assert_eq!(
                 manual_command,
@@ -302,7 +326,7 @@ fn missing_claude_errors_and_prints_copyable_command() {
         }
         other => unreachable!("claude 缺席应报 ClaudeMissing：{other:?}"),
     }
-    match install::registry::uninstall(&runner) {
+    match install::registry::uninstall(&runner, None) {
         Err(install::registry::RegistryError::ClaudeMissing { manual_command }) => {
             assert_eq!(
                 manual_command, "claude mcp remove forge",
@@ -316,7 +340,7 @@ fn missing_claude_errors_and_prints_copyable_command() {
 #[test]
 fn runner_failure_surfaces_as_registry_error() {
     let runner = RecordingRunner::failing("spawn 失败");
-    let outcome = install::registry::install(&runner, Path::new("forge.exe"));
+    let outcome = install::registry::install(&runner, Path::new("forge.exe"), Some("claude"));
     assert!(
         matches!(outcome, Err(install::registry::RegistryError::Failed(_))),
         "命令执行失败应原样上抛"

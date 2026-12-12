@@ -6,15 +6,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::tempdir;
 
-use install::{
-    CommandRunner, InstallArgs, InstallError, RunOutput, Scope, args::Agent, block::BlockError,
-};
+use forge_infra::ports::{RunError, RunOutput};
 
-/// NotFound 变体的保活构造点：缺席用例在其它测试单元。
-#[test]
-fn not_found_variant_constructible() {
-    assert_eq!(format!("{:?}", install::RunError::NotFound), "NotFound");
-}
+use install::{CommandRunner, InstallArgs, InstallError, Scope, args::Agent, block::BlockError};
+
 const BEGIN: &str = "<!-- forge-studio:tenets v0 -->";
 const END: &str = "<!-- /forge-studio:tenets -->";
 
@@ -22,7 +17,7 @@ const END: &str = "<!-- /forge-studio:tenets -->";
 struct NoopRunner;
 
 impl CommandRunner for NoopRunner {
-    fn run(&self, _: &str, _: &[&str], _: Option<&Path>) -> Result<RunOutput, install::RunError> {
+    fn run(&self, _: &str, _: &[&str], _: Option<&Path>) -> Result<RunOutput, RunError> {
         Ok(RunOutput {
             stdout: String::new(),
             stderr: String::new(),
@@ -71,6 +66,27 @@ fn skill_dir(root: &Path) -> PathBuf {
 }
 
 #[test]
+fn user_install_registration_failure_writes_nothing() {
+    let home = must(tempdir());
+    let runner = NoopRunner;
+    let result = install::run(
+        &install_args(Scope::User),
+        home.path(),
+        home.path(),
+        &runner,
+        None,
+    );
+    assert!(
+        matches!(result, Err(InstallError::Registry(_))),
+        "claude 缺席应显式报错：{result:?}"
+    );
+    assert!(
+        !home.path().join(".claude").exists(),
+        "登记失败应在任何文件写入之前返回，盘上零写入"
+    );
+}
+
+#[test]
 fn uninstall_removes_block_with_manual_edits_inside() {
     let home = must(tempdir());
     let runner = NoopRunner;
@@ -79,6 +95,7 @@ fn uninstall_removes_block_with_manual_edits_inside() {
         home.path(),
         home.path(),
         &runner,
+        Some("claude"),
     ));
 
     let file = claude_md(home.path());
@@ -91,6 +108,7 @@ fn uninstall_removes_block_with_manual_edits_inside() {
         home.path(),
         home.path(),
         &runner,
+        Some("claude"),
     ));
 
     assert_eq!(
@@ -114,6 +132,7 @@ fn install_with_unpaired_markers_errors_and_keeps_file_intact() {
         home.path(),
         home.path(),
         &runner,
+        Some("claude"),
     );
     assert!(
         matches!(result, Err(InstallError::Block(BlockError::Unpaired))),
@@ -131,6 +150,7 @@ fn user_uninstall_removes_skill_dir() {
         home.path(),
         home.path(),
         &runner,
+        Some("claude"),
     ));
     assert!(skill_dir(home.path()).exists(), "安装后技能目录在");
     must(install::run(
@@ -138,6 +158,7 @@ fn user_uninstall_removes_skill_dir() {
         home.path(),
         home.path(),
         &runner,
+        Some("claude"),
     ));
     assert!(!skill_dir(home.path()).exists(), "卸载后技能目录移除");
     let content = must(fs::read_to_string(claude_md(home.path())));
@@ -157,6 +178,7 @@ fn project_uninstall_removes_project_skill_dir() {
         home.path(),
         project.path(),
         &runner,
+        Some("claude"),
     ));
     assert!(skill_dir(project.path()).exists(), "安装后项目技能目录在");
     must(install::run(
@@ -164,6 +186,7 @@ fn project_uninstall_removes_project_skill_dir() {
         home.path(),
         project.path(),
         &runner,
+        Some("claude"),
     ));
     assert!(
         !skill_dir(project.path()).exists(),

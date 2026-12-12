@@ -1,5 +1,5 @@
-//! install 子命令的编排：托管块与技能两条写入路径；
-//! MCP 登记（项目级 .mcp.json、用户级 claude mcp）与专家档案各自挂在本模块的安装/卸载分派上。
+//! install 子命令的编排：MCP 登记最先执行（含用户级 claude mcp 与项目级 .mcp.json），
+//! 失败在任何文件写入之前上抛；登记成功后才落托管块、技能与专家档案。
 
 pub(crate) mod args;
 pub(crate) mod block;
@@ -14,37 +14,9 @@ use std::path::Path;
 
 pub(crate) use args::{InstallArgs, Scope};
 pub(crate) use block::write_atomic;
+pub(crate) use forge_infra::ports::CommandRunner;
 
 pub(crate) const TENETS: &str = include_str!("../../assets/tenets.md");
-
-/// 命令执行器缝：MCP 登记经它调 `claude mcp add/remove`。
-#[expect(
-    dead_code,
-    reason = "stdout/stderr 供集成测试替身断言，正式路径只读退出码"
-)]
-pub(crate) struct RunOutput {
-    pub(crate) stdout: String,
-    pub(crate) stderr: String,
-    pub(crate) code: i32,
-}
-
-#[derive(Debug)]
-pub(crate) enum RunError {
-    NotFound,
-    Failed(String),
-}
-pub(crate) trait CommandRunner {
-    fn run(&self, program: &str, args: &[&str], cwd: Option<&Path>) -> Result<RunOutput, RunError>;
-}
-
-#[cfg(test)]
-#[expect(
-    dead_code,
-    reason = "让 RunError::Failed 在含本模块的测试单元里有构造点，不被判死码"
-)]
-pub(crate) fn seam_failed(message: &str) -> RunError {
-    RunError::Failed(message.to_owned())
-}
 
 #[derive(Debug)]
 pub(crate) enum InstallError {
@@ -81,34 +53,34 @@ impl From<io::Error> for InstallError {
     }
 }
 
+/// `claude`：已在 PATH 上解析出的启动命令；`None` 表示缺席，登记直接报错不发起调用。
 pub(crate) fn run(
     args: &InstallArgs,
     home_root: &Path,
     project_root: &Path,
     runner: &dyn CommandRunner,
+    claude: Option<&str>,
 ) -> Result<(), InstallError> {
     let exe = std::env::current_exe()?;
     let skill_root = match args.scope {
         Scope::User => home_root,
         Scope::Project => project_root,
     };
-    let mcp_result: Result<Option<registry::Outcome>, InstallError> = (|| {
-        if args.scope == Scope::User {
-            Ok(Some(if args.uninstall {
-                registry::uninstall(runner)?
-            } else {
-                registry::install(runner, &exe)?
-            }))
+    let registry_outcome = if args.scope == Scope::User {
+        Some(if args.uninstall {
+            registry::uninstall(runner, claude)?
         } else {
-            let json_outcome = if args.uninstall {
-                mcpjson::uninstall(project_root)?
-            } else {
-                mcpjson::install(project_root, &exe)?
-            };
-            report_mcpjson(&json_outcome);
-            Ok(None::<registry::Outcome>)
-        }
-    })();
+            registry::install(runner, &exe, claude)?
+        })
+    } else {
+        let json_outcome = if args.uninstall {
+            mcpjson::uninstall(project_root)?
+        } else {
+            mcpjson::install(project_root, &exe)?
+        };
+        report_mcpjson(&json_outcome);
+        None
+    };
     if args.uninstall {
         if args.scope == Scope::User {
             block::uninstall(&home_root.join(".claude").join("CLAUDE.md"))?;
@@ -122,7 +94,6 @@ pub(crate) fn run(
         skill::install(skill_root)?;
         expert::install(skill_root)?;
     }
-    let registry_outcome = mcp_result?;
     if let Some(outcome) = registry_outcome {
         report_registry(&outcome);
     }

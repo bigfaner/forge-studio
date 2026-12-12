@@ -5,14 +5,14 @@ mod install;
 mod resolve;
 
 use std::env;
-use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
-use forge_infra::ports::{FsCanonicalize, SystemClock, SystemProbe, SystemRunner as McpRunner};
+use forge_infra::ports::{
+    FsCanonicalize, RunError, RunOutput, SystemClock, SystemProbe, SystemRunner as McpRunner,
+};
 use forge_mcp::ServerDeps;
-use install::{CommandRunner, RunError, RunOutput};
 
 #[derive(Debug, Parser)]
 #[command(name = "forge-studio")]
@@ -23,24 +23,25 @@ enum Cli {
     Install(install::InstallArgs),
 }
 
-struct SystemRunner;
+/// install 子命令的生产命令执行器：与 forge-mcp 共用 forge-infra 的唯一缝，
+/// Windows 下经 PATH/PATHEXT 解析（.cmd shim）并隐藏窗口后 spawn。
+struct InstallRunner;
 
-impl CommandRunner for SystemRunner {
+impl forge_infra::ports::CommandRunner for InstallRunner {
     fn run(
         &self,
         program: &str,
         args: &[&str],
         _cwd: Option<&std::path::Path>,
     ) -> Result<RunOutput, RunError> {
-        match resolve::spawn_from_process(program, args) {
-            Ok(out) => Ok(RunOutput {
-                stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-                code: out.status.code().unwrap_or(-1),
-            }),
-            Err(e) if e.kind() == ErrorKind::NotFound => Err(RunError::NotFound),
-            Err(e) => Err(RunError::Failed(e.to_string())),
-        }
+        let out = resolve::spawn_from_process(program, args).map_err(|e| RunError {
+            message: e.to_string(),
+        })?;
+        Ok(RunOutput {
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            code: out.status.code().unwrap_or(-1),
+        })
     }
 }
 
@@ -59,6 +60,21 @@ fn fail(message: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
+fn install_exit_code(args: &install::InstallArgs) -> ExitCode {
+    let Some(home) = user_home_root() else {
+        return fail("install failed: 找不到用户目录（USERPROFILE/HOME 均未设置）");
+    };
+    let project = env::current_dir().unwrap_or_default();
+    let claude = match resolve::SearchEnv::from_process() {
+        Ok(search) => resolve::locate("claude", &search).map(|p| p.to_string_lossy().into_owned()),
+        Err(message) => return fail(&format!("install failed: {message}")),
+    };
+    match install::run(args, &home, &project, &InstallRunner, claude.as_deref()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => fail(&format!("install failed: {err}")),
+    }
+}
+
 fn main() -> ExitCode {
     match Cli::parse() {
         Cli::Mcp => {
@@ -73,15 +89,6 @@ fn main() -> ExitCode {
                 Err(err) => fail(&err.to_string()),
             }
         }
-        Cli::Install(args) => {
-            let Some(home) = user_home_root() else {
-                return fail("install failed: 找不到用户目录（USERPROFILE/HOME 均未设置）");
-            };
-            let project = env::current_dir().unwrap_or_default();
-            match install::run(&args, &home, &project, &SystemRunner) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(err) => fail(&format!("install failed: {err}")),
-            }
-        }
+        Cli::Install(args) => install_exit_code(&args),
     }
 }

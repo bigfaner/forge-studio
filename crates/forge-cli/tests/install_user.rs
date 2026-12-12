@@ -6,14 +6,11 @@ use std::fs;
 use std::path::Path;
 use tempfile::tempdir;
 
-use install::{CommandRunner, InstallArgs, RunOutput, Scope, TENETS, args::Agent};
+use forge_infra::ports::{RunError, RunOutput};
+
+use install::{CommandRunner, InstallArgs, Scope, TENETS, args::Agent};
 
 const GRILLING: &str = include_str!("../assets/grilling.md");
-/// NotFound 变体的保活构造点：缺席用例在其它测试单元。
-#[test]
-fn not_found_variant_constructible() {
-    assert_eq!(format!("{:?}", install::RunError::NotFound), "NotFound");
-}
 const BEGIN: &str = "<!-- forge-studio:tenets v0 -->";
 const END: &str = "<!-- /forge-studio:tenets -->";
 
@@ -21,7 +18,7 @@ const END: &str = "<!-- /forge-studio:tenets -->";
 struct NoopRunner;
 
 impl CommandRunner for NoopRunner {
-    fn run(&self, _: &str, _: &[&str], _: Option<&Path>) -> Result<RunOutput, install::RunError> {
+    fn run(&self, _: &str, _: &[&str], _: Option<&Path>) -> Result<RunOutput, RunError> {
         Ok(RunOutput {
             stdout: String::new(),
             stderr: String::new(),
@@ -68,6 +65,7 @@ fn user_install_writes_grilling_skill() {
         home.path(),
         home.path(),
         &runner,
+        Some("claude"),
     ));
 
     let skill = home
@@ -89,6 +87,7 @@ fn user_install_appends_managed_block_keeping_existing_bytes() {
         home.path(),
         home.path(),
         &runner,
+        Some("claude"),
     ));
 
     let content = must(fs::read_to_string(
@@ -112,12 +111,14 @@ fn repeated_install_replaces_block_in_place() {
         home.path(),
         home.path(),
         &runner,
+        Some("claude"),
     ));
     must(install::run(
         &install_args(Scope::User),
         home.path(),
         home.path(),
         &runner,
+        Some("claude"),
     ));
 
     let content = must(fs::read_to_string(
@@ -140,12 +141,14 @@ fn repeated_install_keeps_bytes_outside_block() {
         home.path(),
         home.path(),
         &runner,
+        Some("claude"),
     ));
     must(install::run(
         &install_args(Scope::User),
         home.path(),
         home.path(),
         &runner,
+        Some("claude"),
     ));
     let after_second = must(fs::read_to_string(
         home.path().join(".claude").join("CLAUDE.md"),
@@ -169,6 +172,7 @@ fn project_install_writes_project_skill_and_keeps_instructions() {
         home.path(),
         project.path(),
         &runner,
+        Some("claude"),
     ));
 
     let skill = project

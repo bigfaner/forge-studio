@@ -6,13 +6,20 @@ use std::fs;
 use std::path::Path;
 use tempfile::tempdir;
 
-use install::{CommandRunner, InstallArgs, RunOutput, Scope, args::Agent, expert};
+use forge_infra::ports::{RunError, RunOutput};
 
-/// NotFound 变体的保活构造点：缺席用例在其它测试单元。
-#[test]
-fn not_found_variant_constructible() {
-    assert_eq!(format!("{:?}", install::RunError::NotFound), "NotFound");
+use install::{CommandRunner, InstallArgs, Scope, args::Agent, expert};
+
+/// 缺席判定不在本组判据焦点内：统一注入 claude 已在 PATH 上的形态。
+fn run_ok(
+    args: &InstallArgs,
+    home: &Path,
+    project: &Path,
+    runner: &dyn CommandRunner,
+) -> Result<(), install::InstallError> {
+    install::run(args, home, project, runner, Some("claude"))
 }
+
 /// dsh 工具名 → Claude Code 工具名；job_* 丢弃，title/provider/skills/model 不进产物。
 const TOOL_MAP: &[(&str, &str)] = &[
     ("read", "Read"),
@@ -37,7 +44,7 @@ const EXPERT_NAMES: &[&str] = &[
 struct NoopRunner;
 
 impl CommandRunner for NoopRunner {
-    fn run(&self, _: &str, _: &[&str], _: Option<&Path>) -> Result<RunOutput, install::RunError> {
+    fn run(&self, _: &str, _: &[&str], _: Option<&Path>) -> Result<RunOutput, RunError> {
         Ok(RunOutput {
             stdout: String::new(),
             stderr: String::new(),
@@ -144,7 +151,7 @@ fn file_set_user_and_project_match_expected() {
     expected.sort();
     for scope in [Scope::User, Scope::Project] {
         let root = must(tempdir());
-        must(install::run(
+        must(run_ok(
             &install_args(scope),
             root.path(),
             root.path(),
@@ -214,7 +221,7 @@ fn install_skips_existing_file_without_marker() {
     must(fs::write(&target, "外来的同名文件\n"));
     let before = must(fs::read_to_string(&target));
 
-    must(install::run(
+    must(run_ok(
         &install_args(Scope::User),
         root.path(),
         root.path(),
@@ -236,7 +243,7 @@ fn install_skips_existing_file_without_marker() {
 #[test]
 fn repeated_install_overwrites_file_with_marker() {
     let root = must(tempdir());
-    must(install::run(
+    must(run_ok(
         &install_args(Scope::User),
         root.path(),
         root.path(),
@@ -257,7 +264,7 @@ fn repeated_install_overwrites_file_with_marker() {
         ),
     ));
 
-    must(install::run(
+    must(run_ok(
         &install_args(Scope::User),
         root.path(),
         root.path(),
@@ -280,7 +287,7 @@ fn repeated_install_overwrites_file_with_marker() {
 #[test]
 fn uninstall_removes_only_marked_files() {
     let root = must(tempdir());
-    must(install::run(
+    must(run_ok(
         &install_args(Scope::User),
         root.path(),
         root.path(),
@@ -289,7 +296,7 @@ fn uninstall_removes_only_marked_files() {
     let target = agents_dir(root.path()).join("architect.md");
     must(fs::write(&target, "外来的同名文件\n"));
 
-    must(install::run(
+    must(run_ok(
         &uninstall_args(Scope::User),
         root.path(),
         root.path(),
@@ -311,7 +318,7 @@ fn uninstall_removes_only_marked_files() {
 #[test]
 fn uninstall_without_install_is_noop() {
     let root = must(tempdir());
-    must(install::run(
+    must(run_ok(
         &uninstall_args(Scope::User),
         root.path(),
         root.path(),
