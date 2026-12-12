@@ -1,4 +1,4 @@
-//! Windows `CreateProcess` 只认 `.exe`，须按 PATH/PATHEXT 先解析 `.cmd`/`.bat` shim 再经参数数组 spawn。
+//! 跨平台 PATH 解析：Windows 按 `;` 与 PATHEXT 解析 `.cmd`/`.bat` shim 再经参数数组 spawn；Unix 按 `:` 与可执行位判定。
 
 use std::env;
 use std::ffi::OsStr;
