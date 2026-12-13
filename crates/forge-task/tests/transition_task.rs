@@ -15,6 +15,8 @@ use support::{FixedClock, fixed_clock, open_task_db, record_count, seed_task, st
 
 const PROJECT_KEY: &str = "test-project";
 
+type TransitionCall<'c> = dyn Fn(&rusqlite::Connection, &'c FixedClock) -> Result<(), TaskError>;
+
 fn input<'a>(task_id: &'a str, to: TaskStatus, reason: &'a str) -> TransitionInput<'a> {
     TransitionInput {
         project_key: PROJECT_KEY,
@@ -230,6 +232,141 @@ fn human_face_rejects_self_transition() {
     assert_eq!(error.code(), "ERR_INVALID_TRANSITION");
     assert_eq!(status_of(&conn, "task-1"), "pending");
     assert_eq!(record_count(&conn, "task-1"), 0);
+}
+
+#[test]
+fn program_face_rejects_missing_reason_on_every_face() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let conn = open_task_db(&root.path().join("t.db"));
+    seed_task(&conn, "task-1");
+    let clock = fixed_clock();
+
+    let calls: [(&str, &TransitionCall<'_>); 2] = [
+        ("program", &|conn, clock| {
+            transition_programmatic(
+                conn,
+                clock,
+                &input("task-1", TaskStatus::InProgress, "  "),
+                TaskAction::ClaimTask,
+            )
+        }),
+        ("human", &|conn, clock| {
+            transition_human(
+                conn,
+                clock,
+                &input("task-1", TaskStatus::InProgress, " "),
+                AuditActor::Ui,
+            )
+        }),
+    ];
+    for (face, run) in calls {
+        let error = run(&conn, &clock).expect_err("blank reason");
+        assert_eq!(error.code(), "ERR_REASON_REQUIRED", "face {face}");
+    }
+
+    assert_eq!(status_of(&conn, "task-1"), "pending");
+    assert_eq!(record_count(&conn, "task-1"), 0);
+}
+
+#[test]
+fn program_face_completed_to_interrupted_keeps_both_repair_edges_legal() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let conn = open_task_db(&root.path().join("t.db"));
+    seed_task(&conn, "task-1");
+    seed_task(&conn, "task-2");
+    let clock = fixed_clock();
+    reach_completed(&conn, &clock, "task-1");
+    reach_completed(&conn, &clock, "task-2");
+
+    for (task_id, action) in [
+        ("task-1", TaskAction::RejectLanding),
+        ("task-2", TaskAction::ReviewTaskAc),
+    ] {
+        transition_programmatic(
+            &conn,
+            &clock,
+            &input(task_id, TaskStatus::Interrupted, "核验失败"),
+            action,
+        )
+        .unwrap_or_else(|error| panic!("{action:?} transition must stay legal: {error}"));
+
+        assert_eq!(status_of(&conn, task_id), "interrupted");
+        let repo = TaskRecordRepo::new(&conn, &clock);
+        let records = repo.list_by_task(task_id).expect("records");
+        assert_eq!(records.len(), 3);
+        let repair_row = records
+            .iter()
+            .find(|row| row.to_status.as_deref() == Some("interrupted"))
+            .expect("repair transition row");
+        assert_eq!(repair_row.from_status.as_deref(), Some("completed"));
+        assert_eq!(repair_row.note.as_deref(), Some("核验失败"));
+    }
+}
+
+#[test]
+fn program_face_unblock_moves_blocked_back_to_pending() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let conn = open_task_db(&root.path().join("t.db"));
+    seed_task(&conn, "task-1");
+    let clock = fixed_clock();
+    tool(&conn, &clock, "task-1", TaskStatus::Blocked);
+
+    transition_programmatic(
+        &conn,
+        &clock,
+        &input("task-1", TaskStatus::Pending, "解除阻塞"),
+        TaskAction::UnblockTask,
+    )
+    .expect("unblock transition");
+
+    assert_eq!(status_of(&conn, "task-1"), "pending");
+    let repo = TaskRecordRepo::new(&conn, &clock);
+    let records = repo.list_by_task("task-1").expect("records");
+    assert_eq!(records.len(), 2);
+    let unblock_row = records
+        .iter()
+        .find(|row| row.from_status.as_deref() == Some("blocked"))
+        .expect("unblock transition row");
+    assert_eq!(unblock_row.to_status.as_deref(), Some("pending"));
+    assert_eq!(unblock_row.note.as_deref(), Some("解除阻塞"));
+}
+
+#[test]
+fn status_update_and_audit_record_commit_and_rollback_together() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let conn = open_task_db(&root.path().join("t.db"));
+    seed_task(&conn, "task-1");
+    let clock = fixed_clock();
+    conn.execute(
+        "CREATE TRIGGER test_abort_records BEFORE INSERT ON task_records
+         BEGIN SELECT RAISE(ABORT, 'test: audit insert fails'); END",
+        [],
+    )
+    .expect("install fault-injection trigger");
+
+    let error = transition_programmatic(
+        &conn,
+        &clock,
+        &input("task-1", TaskStatus::InProgress, "领取"),
+        TaskAction::ClaimTask,
+    )
+    .expect_err("audit insert aborted");
+
+    assert_eq!(error.code(), "ERR_DB_ERROR");
+    assert_eq!(status_of(&conn, "task-1"), "pending");
+    assert_eq!(record_count(&conn, "task-1"), 0);
+
+    conn.execute("DROP TRIGGER test_abort_records", [])
+        .expect("remove fault-injection trigger");
+    transition_programmatic(
+        &conn,
+        &clock,
+        &input("task-1", TaskStatus::InProgress, "领取"),
+        TaskAction::ClaimTask,
+    )
+    .expect("transition after trigger removal");
+    assert_eq!(status_of(&conn, "task-1"), "in_progress");
+    assert_eq!(record_count(&conn, "task-1"), 1);
 }
 
 #[test]
