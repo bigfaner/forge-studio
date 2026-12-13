@@ -1,8 +1,12 @@
 mod support;
 
 use forge_task::add::{AddTaskInput, BatchAddTaskItem, BatchAddTasksInput};
+use forge_task::audit::AuditActor;
 use forge_task::errors::TaskError;
-use support::{open_task_db, task_count, task_record_verbs};
+use forge_task::machines::TaskStatus;
+use forge_task::repos::TaskRepo;
+use forge_task::transition::{TransitionInput, transition_human, transition_via_tool};
+use support::{open_task_db, status_of, task_count, task_record_verbs};
 
 fn clock() -> support::FixedClock {
     support::fixed_clock()
@@ -20,7 +24,103 @@ fn single_input<'a>(slug: &'a str, title: &'a str, depends_on: &'a [&'a str]) ->
         scope_json: None,
         context_json: None,
         depends_on,
+        source_task: None,
+        block_source: false,
     }
+}
+
+fn fix_input<'a>(
+    slug: &'a str,
+    source_task: Option<&'a str>,
+    block_source: bool,
+    brief: Option<&'a str>,
+    context_json: Option<&'a str>,
+    acceptance_criteria_json: Option<&'a str>,
+) -> AddTaskInput<'a> {
+    AddTaskInput {
+        project_key: "test-project",
+        slug,
+        title: "修复卡",
+        brief,
+        acceptance_criteria_json,
+        priority: None,
+        tiers_json: None,
+        scope_json: None,
+        context_json,
+        depends_on: &[],
+        source_task,
+        block_source,
+    }
+}
+
+fn fix_card_request<'a>(
+    source_task: &'a str,
+    block_source: bool,
+    brief: &'a str,
+    context_json: Option<&'a str>,
+    acceptance_criteria_json: Option<&'a str>,
+) -> AddTaskInput<'a> {
+    fix_input(
+        "spec-a",
+        Some(source_task),
+        block_source,
+        Some(brief),
+        context_json,
+        acceptance_criteria_json,
+    )
+}
+
+#[cfg(test)]
+fn fix_of_of(conn: &rusqlite::Connection, task_id: &str) -> Option<String> {
+    conn.query_row(
+        "SELECT fix_of_task_id FROM task_tasks WHERE id = ?1",
+        rusqlite::params![task_id],
+        |row| row.get(0),
+    )
+    .expect("task row")
+}
+
+#[cfg(test)]
+fn edge_rows(conn: &rusqlite::Connection) -> Vec<(String, String, String)> {
+    conn.prepare("SELECT task_id, prerequisite_id, origin FROM task_edges ORDER BY rowid")
+        .expect("prepare edges")
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .expect("query edges")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("edge rows")
+}
+
+#[cfg(test)]
+fn verb_rows(
+    conn: &rusqlite::Connection,
+    task_id: &str,
+    verb: &str,
+) -> Vec<(String, String, String)> {
+    conn.prepare(
+        "SELECT from_status, to_status, actor FROM task_records \
+         WHERE task_id = ?1 AND verb = ?2 ORDER BY created_at, id",
+    )
+    .expect("prepare records")
+    .query_map(rusqlite::params![task_id, verb], |row| {
+        Ok((
+            row.get::<_, Option<String>>(0)?.unwrap_or_default(),
+            row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+            row.get(2)?,
+        ))
+    })
+    .expect("query records")
+    .collect::<Result<Vec<_>, _>>()
+    .expect("record rows")
+}
+
+#[cfg(test)]
+fn ac_json_of(conn: &rusqlite::Connection, task_id: &str) -> Option<String> {
+    conn.query_row(
+        "SELECT ac_json FROM task_tasks WHERE id = ?1",
+        rusqlite::params![task_id],
+        |row| row.get(0),
+    )
+    .expect("task row")
 }
 
 fn batch_item<'a>(
@@ -500,4 +600,341 @@ fn container_slug_with_bare_fix_prefix_is_rejected() {
     .expect_err("fix-prefixed slug");
     assert_eq!(batch_error.code(), "ERR_CONTAINER_SLUG_INVALID");
     assert_eq!(task_count(&conn), 0);
+}
+
+#[test]
+fn fix_card_with_block_source_blocks_source_and_hangs_fix_chain_edge() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+
+    let source = forge_task::add::add_task(&conn, &clock(), &single_input("spec-a", "源任务", &[]))
+        .expect("seed source");
+
+    let fix = forge_task::add::add_task(
+        &conn,
+        &clock(),
+        &fix_card_request("1.1", true, "修复请求", None, Some(r#"["判据一"]"#)),
+    )
+    .expect("fix card");
+    assert_eq!(fix.local_id, "fix-1");
+    assert!(!fix.reused);
+    assert_eq!(
+        fix_of_of(&conn, &fix.task_id).as_deref(),
+        Some(source.task_id.as_str())
+    );
+
+    assert_eq!(status_of(&conn, &source.task_id), "blocked");
+    let edges = edge_rows(&conn);
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0].0, source.task_id);
+    assert_eq!(edges[0].1, fix.task_id);
+    assert_eq!(edges[0].2, "fix-chain");
+
+    let auto_blocks = verb_rows(&conn, &source.task_id, "auto-block");
+    assert_eq!(auto_blocks.len(), 1);
+    assert_eq!(auto_blocks[0].0, "pending");
+    assert_eq!(auto_blocks[0].1, "blocked");
+    assert_eq!(auto_blocks[0].2, "core");
+    assert_eq!(
+        task_record_verbs(&conn, &fix.task_id),
+        vec![("add".to_owned(), "plugin-tool".to_owned())]
+    );
+}
+
+#[test]
+fn fix_card_without_block_source_takes_disc_path_and_leaves_source_untouched() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+
+    let source = forge_task::add::add_task(&conn, &clock(), &single_input("spec-a", "源任务", &[]))
+        .expect("seed source");
+
+    let disc = forge_task::add::add_task(
+        &conn,
+        &clock(),
+        &fix_card_request("1.1", false, "商议请求", None, Some(r#"["判据一"]"#)),
+    )
+    .expect("disc card");
+    assert_eq!(disc.local_id, "disc-1");
+    assert_eq!(
+        fix_of_of(&conn, &disc.task_id).as_deref(),
+        Some(source.task_id.as_str())
+    );
+    assert_eq!(status_of(&conn, &source.task_id), "pending");
+    assert_eq!(edge_rows(&conn), Vec::new());
+    assert_eq!(verb_rows(&conn, &source.task_id, "auto-block"), Vec::new());
+}
+
+#[test]
+fn same_source_brief_and_context_reuses_active_fix_card() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+
+    let source = forge_task::add::add_task(&conn, &clock(), &single_input("spec-a", "源任务", &[]))
+        .expect("seed source");
+    let first = forge_task::add::add_task(
+        &conn,
+        &clock(),
+        &fix_card_request(
+            "1.1",
+            true,
+            "修复请求",
+            Some(r#"["FLAGS=P1","DISCIPLINE=dsh"]"#),
+            Some(r#"["判据一"]"#),
+        ),
+    )
+    .expect("first fix card");
+    let records_before = task_record_verbs(&conn, &first.task_id);
+
+    let second = forge_task::add::add_task(
+        &conn,
+        &clock(),
+        &fix_card_request(
+            "1.1",
+            true,
+            "修复请求",
+            Some(r#"["DISCIPLINE=dsh","FLAGS=P1"]"#),
+            Some(r#"["判据一"]"#),
+        ),
+    )
+    .expect("duplicate request reuses");
+    assert!(second.reused);
+    assert!(!second.ac_backfilled);
+    assert_eq!(second.task_id, first.task_id);
+    assert_eq!(second.local_id, "fix-1");
+    assert_eq!(task_count(&conn), 2);
+    assert_eq!(
+        task_record_verbs(&conn, &first.task_id),
+        records_before,
+        "reuse must not append records"
+    );
+    assert_eq!(edge_rows(&conn).len(), 1, "reuse must not duplicate edges");
+    let _ = source;
+}
+
+#[test]
+fn reuse_backfills_acceptance_criteria_when_existing_card_ac_is_empty() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+
+    forge_task::add::add_task(&conn, &clock(), &single_input("spec-a", "源任务", &[]))
+        .expect("seed source");
+    let first = forge_task::add::add_task(
+        &conn,
+        &clock(),
+        &fix_card_request("1.1", true, "修复请求", None, None),
+    )
+    .expect("fix card without ac");
+    assert!(ac_json_of(&conn, &first.task_id).is_none());
+
+    let second = forge_task::add::add_task(
+        &conn,
+        &clock(),
+        &fix_card_request("1.1", true, "修复请求", None, Some(r#"["判据一"]"#)),
+    )
+    .expect("request with ac reuses and backfills");
+    assert!(second.reused);
+    assert!(second.ac_backfilled);
+    assert_eq!(
+        ac_json_of(&conn, &first.task_id).as_deref(),
+        Some(r#"["判据一"]"#)
+    );
+    let updates = verb_rows(&conn, &first.task_id, "update-ac");
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0].2, "core");
+}
+
+#[test]
+fn reuse_skips_backfill_when_existing_card_ac_is_already_valid() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+
+    forge_task::add::add_task(&conn, &clock(), &single_input("spec-a", "源任务", &[]))
+        .expect("seed source");
+    let first = forge_task::add::add_task(
+        &conn,
+        &clock(),
+        &fix_card_request("1.1", true, "修复请求", None, Some(r#"["判据一"]"#)),
+    )
+    .expect("fix card with ac");
+
+    let second = forge_task::add::add_task(
+        &conn,
+        &clock(),
+        &fix_card_request("1.1", true, "修复请求", None, Some(r#"["判据二"]"#)),
+    )
+    .expect("reuse without backfill");
+    assert!(second.reused);
+    assert!(!second.ac_backfilled);
+    assert_eq!(
+        ac_json_of(&conn, &first.task_id).as_deref(),
+        Some(r#"["判据一"]"#)
+    );
+    assert_eq!(verb_rows(&conn, &first.task_id, "update-ac"), Vec::new());
+}
+
+#[test]
+fn differing_brief_creates_a_new_fix_card() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+
+    forge_task::add::add_task(&conn, &clock(), &single_input("spec-a", "源任务", &[]))
+        .expect("seed source");
+    let first = forge_task::add::add_task(
+        &conn,
+        &clock(),
+        &fix_card_request("1.1", true, "修复请求甲", None, Some(r#"["判据一"]"#)),
+    )
+    .expect("first fix card");
+    let second = forge_task::add::add_task(
+        &conn,
+        &clock(),
+        &fix_card_request("1.1", true, "修复请求乙", None, Some(r#"["判据一"]"#)),
+    )
+    .expect("different brief builds a new card");
+    assert!(!second.reused);
+    assert_eq!(second.local_id, "fix-2");
+    assert_ne!(second.task_id, first.task_id);
+    assert_eq!(task_count(&conn), 3);
+}
+
+#[test]
+fn blocked_source_requires_block_source_flag() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+
+    forge_task::add::add_task(&conn, &clock(), &single_input("spec-a", "源任务", &[]))
+        .expect("seed source");
+    forge_task::add::add_task(
+        &conn,
+        &clock(),
+        &fix_card_request("1.1", true, "修复请求", None, Some(r#"["判据一"]"#)),
+    )
+    .expect("first fix card blocks source");
+
+    let error = forge_task::add::add_task(
+        &conn,
+        &clock(),
+        &fix_card_request("1.1", false, "商议请求", None, Some(r#"["判据一"]"#)),
+    )
+    .expect_err("blocked source without block_source");
+    assert!(matches!(error, TaskError::ToolArgsInvalid { .. }));
+    assert_eq!(task_count(&conn), 2);
+}
+
+#[test]
+fn block_source_on_terminal_source_is_rejected() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+
+    let source = forge_task::add::add_task(&conn, &clock(), &single_input("spec-a", "源任务", &[]))
+        .expect("seed source");
+    transition_via_tool(
+        &conn,
+        &clock(),
+        &TransitionInput {
+            project_key: "test-project",
+            task_id: &source.task_id,
+            to_status: TaskStatus::Skipped,
+            reason: "工具面跳过",
+        },
+    )
+    .expect("skip source");
+
+    let error = forge_task::add::add_task(
+        &conn,
+        &clock(),
+        &fix_card_request("1.1", true, "修复请求", None, Some(r#"["判据一"]"#)),
+    )
+    .expect_err("terminal source with block_source");
+    assert!(matches!(error, TaskError::ToolArgsInvalid { .. }));
+    assert_eq!(task_count(&conn), 1);
+}
+
+#[test]
+fn block_source_on_in_progress_source_is_rejected() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+
+    let source = forge_task::add::add_task(&conn, &clock(), &single_input("spec-a", "源任务", &[]))
+        .expect("seed source");
+    transition_human(
+        &conn,
+        &clock(),
+        &TransitionInput {
+            project_key: "test-project",
+            task_id: &source.task_id,
+            to_status: TaskStatus::InProgress,
+            reason: "人工切入执行",
+        },
+        AuditActor::Ui,
+    )
+    .expect("move source in progress");
+
+    let error = forge_task::add::add_task(
+        &conn,
+        &clock(),
+        &fix_card_request("1.1", true, "修复请求", None, Some(r#"["判据一"]"#)),
+    )
+    .expect_err("in-progress source with block_source");
+    assert!(matches!(error, TaskError::ToolArgsInvalid { .. }));
+    assert_eq!(task_count(&conn), 1);
+}
+
+#[test]
+fn block_source_without_source_task_is_rejected() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+
+    let error = forge_task::add::add_task(
+        &conn,
+        &clock(),
+        &fix_input(
+            "spec-a",
+            None,
+            true,
+            Some("修复请求"),
+            None,
+            Some(r#"["判据一"]"#),
+        ),
+    )
+    .expect_err("block_source without source_task");
+    assert!(matches!(error, TaskError::ToolArgsInvalid { .. }));
+    assert_eq!(task_count(&conn), 0);
+}
+
+#[test]
+fn fix_chain_depth_walks_fix_of_column() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+
+    let source = forge_task::add::add_task(&conn, &clock(), &single_input("spec-a", "源任务", &[]))
+        .expect("seed source");
+    let fix1 = forge_task::add::add_task(
+        &conn,
+        &clock(),
+        &fix_card_request("1.1", true, "修复请求甲", None, Some(r#"["判据一"]"#)),
+    )
+    .expect("fix-1");
+    let fix2 = forge_task::add::add_task(
+        &conn,
+        &clock(),
+        &fix_card_request("fix-1", true, "修复请求乙", None, Some(r#"["判据一"]"#)),
+    )
+    .expect("fix-2 of fix-1");
+    assert_eq!(fix2.local_id, "fix-2");
+
+    let repo = TaskRepo::new(&conn);
+    assert_eq!(
+        forge_task::add::fix_chain_depth(&repo, &source.task_id).expect("depth"),
+        1
+    );
+    assert_eq!(
+        forge_task::add::fix_chain_depth(&repo, &fix1.task_id).expect("depth"),
+        2
+    );
+    assert_eq!(
+        forge_task::add::fix_chain_depth(&repo, &fix2.task_id).expect("depth"),
+        3
+    );
 }

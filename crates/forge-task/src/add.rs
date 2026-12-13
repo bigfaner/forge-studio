@@ -5,6 +5,12 @@
 //! （①全量任务行 ②同事务连依赖边）；单张 = 事务内解析依赖后写入。
 //! 校验项的逐条拒收（判据、档位、范围、专家、环、修复链）由后续任务承接，本模块先落骨架。
 //!
+//! 修复链径：带 `source_task` 的请求按修复卡处理——
+//! 去重（同源 + 未终态 + brief 相等 + context 键序无关相等 → 复用既有卡并按需补写判据）、
+//! `block_source` 径建 `fix-<n>` 卡并在同一事务把源任务置为受阻、挂 fix-chain 等待边、
+//! 写 auto-block 审计行；不带 `block_source` 的走 `disc-<n>` 商议径，源任务零触碰。
+//! 链深上溯（fix_chain_depth）沿 fix_of 列计算。
+//!
 //! 局部键分配纯函数见本文件下半部（`allocate_local_id`）。
 
 use chrono::SecondsFormat;
@@ -13,10 +19,14 @@ use rusqlite::Connection;
 
 use crate::audit::{AuditActor, AuditAppend, TaskRecordRepo};
 use crate::errors::{BatchItemError, TaskError};
-use crate::repos::{NewTask, TaskRepo};
+use crate::machines::{TaskAction, TaskStatus, machines};
+use crate::repos::{NewTask, ReusableFixTaskRow, TaskRepo};
 
 pub const CONTAINER_SLUG_FIX_HINT: &str =
     "容器 slug 禁裸 fix- 前缀（fix 判别单源化——前缀冒用即身份歧义）";
+
+/// fix 链深上限（口径 = dsh contracts `FIX_CHAIN_DEPTH_LIMIT` = 6）。
+pub const FIX_CHAIN_DEPTH_LIMIT: u64 = 6;
 
 fn assert_container_slug_allowed(project_key: &str, slug: &str) -> Result<(), TaskError> {
     if slug.starts_with("fix-") {
@@ -40,6 +50,10 @@ pub struct AddTaskInput<'a> {
     pub scope_json: Option<&'a str>,
     pub context_json: Option<&'a str>,
     pub depends_on: &'a [&'a str],
+    /// 修复链源任务的容器内局部键（fix 判别单源：带源即 fix_of 关系）。
+    pub source_task: Option<&'a str>,
+    /// 要求阻塞源任务（fix 径）：同事务置源为受阻、挂 fix-chain 等待边、写审计行。
+    pub block_source: bool,
 }
 
 #[derive(Debug)]
@@ -47,6 +61,10 @@ pub struct AddTaskResult {
     pub task_id: String,
     pub slug: String,
     pub local_id: String,
+    /// 任务级去重命中既有卡（纯读复用，本次请求未建新行）。
+    pub reused: bool,
+    /// 复用命中时既有卡判据为空而本次判据合格，同事务补写了 ac_json。
+    pub ac_backfilled: bool,
 }
 
 /// 单张建卡：task_tasks 行 → task_edges 行 → task_records 行单事务全成全败。
@@ -56,13 +74,50 @@ pub fn add_task(
     input: &AddTaskInput<'_>,
 ) -> Result<AddTaskResult, TaskError> {
     assert_container_slug_allowed(input.project_key, input.slug)?;
+    assert_fix_input_contract(input)?;
     let now = clock.now().to_rfc3339_opts(SecondsFormat::Millis, true);
 
     let tx = conn.unchecked_transaction()?;
     let repo = TaskRepo::new(&tx);
+
+    let source_id = match input.source_task {
+        Some(local_id) => Some(
+            repo.container_task_id(input.project_key, input.slug, local_id)?
+                .ok_or_else(|| TaskError::TaskNotFound {
+                    project_key: input.project_key.to_owned(),
+                    task_id: local_id.to_owned(),
+                })?,
+        ),
+        None => None,
+    };
+
+    if let Some(source_id) = &source_id
+        && let Some(hit) = match_reusable_fix_card(&repo, input, source_id)?
+    {
+        let ac_backfilled = backfill_reuse_ac(&tx, clock, &hit, input.acceptance_criteria_json)?;
+        tx.commit()?;
+        return Ok(AddTaskResult {
+            task_id: hit.id,
+            slug: hit.slug,
+            local_id: hit.local_id,
+            reused: true,
+            ac_backfilled,
+        });
+    }
+
+    if let Some(source_id) = &source_id {
+        assert_fix_source_status(&repo, input, source_id)?;
+        fix_chain_depth(&repo, source_id)?;
+    }
+
     let existing = repo.local_ids_in_container(input.project_key, input.slug)?;
     let refs = existing.iter().map(String::as_str).collect::<Vec<_>>();
-    let local_id = allocate_local_id(&refs, LocalKeyPrefix::Numeric);
+    let prefix = match (&input.source_task, input.block_source) {
+        (Some(_), true) => LocalKeyPrefix::Fix,
+        (Some(_), false) => LocalKeyPrefix::Disc,
+        (None, _) => LocalKeyPrefix::Numeric,
+    };
+    let local_id = allocate_local_id(&refs, prefix);
 
     let mut depends = Vec::with_capacity(input.depends_on.len());
     for &dep_local_id in input.depends_on {
@@ -87,12 +142,21 @@ pub fn add_task(
             tiers_json: input.tiers_json,
             scope_json: input.scope_json,
             context_json: input.context_json,
-            fix_of_task_id: None,
+            fix_of_task_id: source_id.as_deref(),
         },
         &now,
     )?;
     for dep_id in &depends {
         repo.insert_edge(&task_id, dep_id, "manual", &now)?;
+    }
+    if input.block_source {
+        let source = source_id
+            .as_deref()
+            .ok_or_else(|| TaskError::ToolArgsInvalid {
+                detail: "block_source=true 需要 source_task 成对出现".to_owned(),
+            })?;
+        repo.insert_edge(source, &task_id, "fix-chain", &now)?;
+        auto_block_source(&tx, clock, &repo, input.project_key, source)?;
     }
     append_add_record(&tx, clock, &task_id)?;
     tx.commit()?;
@@ -101,7 +165,198 @@ pub fn add_task(
         task_id,
         slug: input.slug.to_owned(),
         local_id,
+        reused: false,
+        ac_backfilled: false,
     })
+}
+
+/// fix 链入参契约：block_source 与 source_task 必须成对。
+fn assert_fix_input_contract(input: &AddTaskInput<'_>) -> Result<(), TaskError> {
+    if input.block_source && input.source_task.is_none() {
+        return Err(TaskError::ToolArgsInvalid {
+            detail: "blockSource=true 需要 sourceTask 成对出现（fix 链协议数据面）".to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// 任务级去重（修复请求）：同源未终态候选 + brief 相等 + context 键序无关相等即命中，
+/// 命中即复用既有卡；不命中返回 None 走正常建卡径。
+fn match_reusable_fix_card(
+    repo: &TaskRepo<'_>,
+    input: &AddTaskInput<'_>,
+    source_id: &str,
+) -> Result<Option<ReusableFixTaskRow>, TaskError> {
+    let Some(hit) = repo.find_reusable_fix_task(source_id)? else {
+        return Ok(None);
+    };
+    let context_matches =
+        canonical_context(hit.context_json.as_deref()) == canonical_context(input.context_json);
+    if hit.brief.as_deref() != input.brief || !context_matches {
+        return Ok(None);
+    }
+    Ok(Some(hit))
+}
+
+/// 修复链源状态守卫：blocked 源必须走 fix 径（block_source=true）；
+/// fix 径对执行中与终态源 fail-loud（挂不了等待边）。
+fn assert_fix_source_status(
+    repo: &TaskRepo<'_>,
+    input: &AddTaskInput<'_>,
+    source_id: &str,
+) -> Result<(), TaskError> {
+    let status = repo
+        .status_of(input.project_key, source_id)?
+        .ok_or_else(|| TaskError::TaskNotFound {
+            project_key: input.project_key.to_owned(),
+            task_id: source_id.to_owned(),
+        })?;
+    let status = parse_task_status(&status)?;
+    let source_ref = input.source_task.unwrap_or_default();
+    if status == TaskStatus::Blocked && !input.block_source {
+        return Err(TaskError::ToolArgsInvalid {
+            detail: format!(
+                "源任务 {input_slug}/{source_ref} 已 blocked——block_source 缺省或为 false",
+                input_slug = input.slug
+            ),
+        });
+    }
+    if input.block_source && status == TaskStatus::InProgress {
+        return Err(TaskError::ToolArgsInvalid {
+            detail: format!("源任务 {}/{source_ref} 正在执行——不可阻塞挂接", input.slug),
+        });
+    }
+    if input.block_source && status.is_terminal() {
+        return Err(TaskError::ToolArgsInvalid {
+            detail: format!("源任务 {}/{source_ref} 已终态——不可阻塞挂接", input.slug),
+        });
+    }
+    Ok(())
+}
+
+/// block-source 写路径内聚效果（对齐 dsh appendAutoBlock）：源同事务置 blocked +
+/// auto-block 审计行；源已 blocked 时状态不变（自环不登记、不校验）。
+fn auto_block_source(
+    conn: &Connection,
+    clock: &dyn Clock,
+    repo: &TaskRepo<'_>,
+    project_key: &str,
+    source_id: &str,
+) -> Result<(), TaskError> {
+    let status = repo.status_of(project_key, source_id)?;
+    let Some(status) = status else {
+        return Err(TaskError::TaskNotFound {
+            project_key: project_key.to_owned(),
+            task_id: source_id.to_owned(),
+        });
+    };
+    if status == TaskStatus::Blocked.as_str() {
+        return Ok(());
+    }
+    let from = parse_task_status(&status)?;
+    if !machines().is_action_allowed(from, TaskStatus::Blocked, TaskAction::AutoBlock) {
+        return Err(TaskError::ActionNotAllowed {
+            action: TaskAction::AutoBlock.as_str().to_owned(),
+            from: from.as_str().to_owned(),
+            to: TaskStatus::Blocked.as_str().to_owned(),
+        });
+    }
+    let now = clock.now().to_rfc3339_opts(SecondsFormat::Millis, true);
+    repo.set_status(project_key, source_id, TaskStatus::Blocked.as_str(), &now)?;
+    TaskRecordRepo::new(conn, clock).append(&AuditAppend {
+        task_id: source_id,
+        verb: "auto-block",
+        from_status: Some(from.as_str()),
+        to_status: Some(TaskStatus::Blocked.as_str()),
+        note: None,
+        payload_json: None,
+        dispatch_digest: None,
+        loop_sourced: false,
+        actor: AuditActor::Core,
+        session_id: None,
+    })
+}
+
+/// fix 去重命中时的 AC 补写（对齐 dsh backfillReuseAc）：既有卡判据为空或不合格而
+/// 本次判据合格 → 同事务 UPDATE ac_json + 追加 verb='update-ac' 审计行。
+fn backfill_reuse_ac(
+    conn: &Connection,
+    clock: &dyn Clock,
+    hit: &ReusableFixTaskRow,
+    ac_json: Option<&str>,
+) -> Result<bool, TaskError> {
+    if !ac_json_is_valid(ac_json) || ac_json_is_valid(hit.ac_json.as_deref()) {
+        return Ok(false);
+    }
+    let now = clock.now().to_rfc3339_opts(SecondsFormat::Millis, true);
+    let ac = ac_json.unwrap_or_default();
+    TaskRepo::new(conn).set_ac_json(&hit.id, ac, &now)?;
+    TaskRecordRepo::new(conn, clock).append(&AuditAppend {
+        task_id: &hit.id,
+        verb: "update-ac",
+        from_status: None,
+        to_status: None,
+        note: None,
+        payload_json: Some(ac),
+        dispatch_digest: None,
+        loop_sourced: false,
+        actor: AuditActor::Core,
+        session_id: None,
+    })?;
+    Ok(true)
+}
+
+/// 判据合格谓词（对齐 dsh acceptanceCriteriaIssue 的合取面）：非空数组且无空白条目。
+fn ac_json_is_valid(ac_json: Option<&str>) -> bool {
+    let Some(json) = ac_json else {
+        return false;
+    };
+    let Ok(items) = serde_json::from_str::<Vec<String>>(json) else {
+        return false;
+    };
+    !items.is_empty() && items.iter().all(|item| !item.trim().is_empty())
+}
+
+/// context_json 规范形（键序无关）：KEY=VALUE 条目数组按键排序后比较；解析失败原样区分。
+fn canonical_context(context_json: Option<&str>) -> Option<String> {
+    let json = context_json?;
+    let Ok(entries) = serde_json::from_str::<Vec<String>>(json) else {
+        return Some(json.to_owned());
+    };
+    let mut keyed: Vec<(&str, &str)> = entries
+        .iter()
+        .map(|entry| {
+            let (key, _) = entry.split_once('=').unwrap_or((entry.as_str(), ""));
+            (key, entry.as_str())
+        })
+        .collect();
+    keyed.sort_by(|a, b| a.0.cmp(b.0));
+    let sorted: Vec<&str> = keyed.into_iter().map(|(_, entry)| entry).collect();
+    Some(serde_json::to_string(&sorted).unwrap_or_else(|_| json.to_owned()))
+}
+
+fn parse_task_status(value: &str) -> Result<TaskStatus, TaskError> {
+    TaskStatus::all()
+        .into_iter()
+        .find(|status| status.as_str() == value)
+        .ok_or_else(|| TaskError::InvalidStoredStatus(value.to_owned()))
+}
+
+/// 链深上溯（对齐 dsh fixOfAncestry 口径）：沿 fix_of 列计数 `fix-<n>` 形制祖先，
+/// 深度 = fix 祖先数 + 1；disc 继任不耗深（遍历不中断、计数跳过）。
+pub fn fix_chain_depth(repo: &TaskRepo<'_>, source_task_id: &str) -> Result<u64, TaskError> {
+    let ancestors = repo.fix_of_ancestry(source_task_id)?;
+    let fix_count = ancestors
+        .iter()
+        .filter(|ancestor| is_fix_local_id(&ancestor.local_id))
+        .count();
+    Ok(u64::try_from(fix_count).unwrap_or(u64::MAX) + 1)
+}
+
+fn is_fix_local_id(local_id: &str) -> bool {
+    local_id
+        .strip_prefix("fix-")
+        .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()))
 }
 
 #[derive(Debug)]

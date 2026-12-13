@@ -37,6 +37,8 @@ fn add_with_ac(
             scope_json: None,
             context_json: None,
             depends_on: &[],
+            source_task: None,
+            block_source: false,
         },
     )
     .expect("add fixture task")

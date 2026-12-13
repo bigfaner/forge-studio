@@ -2,7 +2,7 @@
 //! 结算行仓储（settlements 只追加写径与按任务链读面）见本文件下半部。
 
 use rusqlite::ffi::ErrorCode;
-use rusqlite::{Connection, Error as SqliteError, params};
+use rusqlite::{Connection, Error as SqliteError, OptionalExtension, params};
 
 use crate::errors::TaskError;
 use crate::new_id;
@@ -162,6 +162,94 @@ impl<'c> TaskRepo<'c> {
         )?;
         Ok(())
     }
+
+    pub fn set_ac_json(&self, task_id: &str, ac_json: &str, now: &str) -> Result<(), TaskError> {
+        self.conn.execute(
+            "UPDATE task_tasks SET ac_json = ?1, updated_at = ?2 WHERE id = ?3",
+            params![ac_json, now, task_id],
+        )?;
+        Ok(())
+    }
+
+    /// 修复任务复用候选：`fix_of_task_id = ?` 且未到终态，按 created_at、id 取最早一行。
+    pub fn find_reusable_fix_task(
+        &self,
+        source_task_id: &str,
+    ) -> Result<Option<ReusableFixTaskRow>, TaskError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, slug, local_id, brief, context_json, ac_json FROM task_tasks \
+             WHERE fix_of_task_id = ?1 \
+               AND task_status NOT IN ('completed', 'skipped', 'rejected') \
+             ORDER BY created_at, id LIMIT 1",
+        )?;
+        let mut rows = statement.query(params![source_task_id])?;
+        match rows.next()? {
+            Some(row) => Ok(Some(ReusableFixTaskRow {
+                id: row.get(0)?,
+                slug: row.get(1)?,
+                local_id: row.get(2)?,
+                brief: row.get(3)?,
+                context_json: row.get(4)?,
+                ac_json: row.get(5)?,
+            })),
+            None => Ok(None),
+        }
+    }
+
+    /// fix_of 链上溯（含源自身，近 → 远序）：源不在库即空链；fix_of 关系成环按数据漂移 fail-loud。
+    pub fn fix_of_ancestry(&self, source_task_id: &str) -> Result<Vec<FixAncestorRow>, TaskError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT id, local_id, fix_of_task_id FROM task_tasks WHERE id = ?1")?;
+        let mut ancestors = Vec::new();
+        let mut current = source_task_id.to_owned();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        loop {
+            let row = statement
+                .query_row(params![&current], |row| {
+                    Ok(FixAncestorRow {
+                        id: row.get(0)?,
+                        local_id: row.get(1)?,
+                        fix_of_task_id: row.get(2)?,
+                    })
+                })
+                .optional()?;
+            let Some(row) = row else {
+                break;
+            };
+            let Some(parent) = row.fix_of_task_id.clone() else {
+                ancestors.push(row);
+                break;
+            };
+            if !seen.insert(parent.clone()) {
+                return Err(TaskError::ToolArgsInvalid {
+                    detail: "fix_of 修复关系成环（数据漂移）".to_owned(),
+                });
+            }
+            ancestors.push(row);
+            current = parent;
+        }
+        Ok(ancestors)
+    }
+}
+
+/// 任务级去重查捞行：修复请求复用判据的候选卡（同 fix_of 来源且未到终态，近 → 远取最早一行）。
+#[derive(Debug)]
+pub struct ReusableFixTaskRow {
+    pub id: String,
+    pub slug: String,
+    pub local_id: String,
+    pub brief: Option<String>,
+    pub context_json: Option<String>,
+    pub ac_json: Option<String>,
+}
+
+/// fix_of 链上溯行：链深口径沿 task_tasks.fix_of_task_id 列上溯，不读边。
+#[derive(Debug)]
+pub struct FixAncestorRow {
+    pub id: String,
+    pub local_id: String,
+    pub fix_of_task_id: Option<String>,
 }
 
 #[derive(Debug, Default)]

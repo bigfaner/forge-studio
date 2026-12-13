@@ -70,6 +70,8 @@ pub(crate) fn add_fixture_task(
             scope_json: None,
             context_json: None,
             depends_on,
+            source_task: None,
+            block_source: false,
         },
     )
     .expect("add fixture task")
