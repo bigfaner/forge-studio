@@ -1,6 +1,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use thiserror::Error;
@@ -27,8 +29,25 @@ pub trait EnvProbe: Send + Sync {
     fn cwd(&self) -> PathBuf;
 }
 
+#[derive(Debug)]
+pub struct RunSpec<'a> {
+    pub program: &'a str,
+    pub args: &'a [&'a str],
+    pub cwd: Option<&'a Path>,
+    pub timeout: Option<Duration>,
+    pub env_overrides: &'a [(&'a str, Option<&'a str>)],
+}
+
 pub trait CommandRunner: Send + Sync {
     fn run(&self, program: &str, args: &[&str], cwd: Option<&Path>) -> Result<RunOutput, RunError>;
+    fn run_spec(&self, spec: &RunSpec<'_>) -> Result<RunOutput, RunError> {
+        if spec.timeout.is_some() || !spec.env_overrides.is_empty() {
+            return Err(RunError {
+                message: "run_spec 不支持超时或环境覆写".to_owned(),
+            });
+        }
+        self.run(spec.program, spec.args, spec.cwd)
+    }
 }
 
 pub trait Canonicalize: Send + Sync {
@@ -65,21 +84,97 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 impl CommandRunner for SystemRunner {
     fn run(&self, program: &str, args: &[&str], cwd: Option<&Path>) -> Result<RunOutput, RunError> {
-        let mut command = Command::new(program);
-        command.args(args);
-        if let Some(dir) = cwd {
-            command.current_dir(dir);
+        execute(program, args, cwd, &[], None)
+    }
+
+    fn run_spec(&self, spec: &RunSpec<'_>) -> Result<RunOutput, RunError> {
+        execute(
+            spec.program,
+            spec.args,
+            spec.cwd,
+            spec.env_overrides,
+            spec.timeout,
+        )
+    }
+}
+
+fn execute(
+    program: &str,
+    args: &[&str],
+    cwd: Option<&Path>,
+    env_overrides: &[(&str, Option<&str>)],
+    timeout: Option<Duration>,
+) -> Result<RunOutput, RunError> {
+    let mut command = Command::new(program);
+    command.args(args);
+    if let Some(dir) = cwd {
+        command.current_dir(dir);
+    }
+    for (name, value) in env_overrides {
+        match value {
+            Some(value) => {
+                command.env(name, value);
+            }
+            None => {
+                command.env_remove(name);
+            }
         }
-        #[cfg(windows)]
-        command.creation_flags(CREATE_NO_WINDOW);
-        let output = command.output().map_err(|e| RunError {
+    }
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
+    match timeout {
+        Some(timeout) => execute_with_timeout(command, timeout),
+        None => Ok(collect_output(&command.output().map_err(|e| RunError {
+            message: e.to_string(),
+        })?)),
+    }
+}
+
+fn execute_with_timeout(mut command: Command, timeout: Duration) -> Result<RunOutput, RunError> {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| RunError {
             message: e.to_string(),
         })?;
-        Ok(RunOutput {
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-            code: output.status.code().unwrap_or(-1),
-        })
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|e| RunError {
+            message: e.to_string(),
+        })? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(RunError {
+                message: "子进程超时被终止".to_owned(),
+            });
+        }
+        thread::sleep(Duration::from_millis(5));
+    };
+    Ok(RunOutput {
+        stdout: drain_pipe(child.stdout.take()),
+        stderr: drain_pipe(child.stderr.take()),
+        code: status.code().unwrap_or(-1),
+    })
+}
+
+fn drain_pipe(pipe: Option<impl io::Read>) -> String {
+    let Some(mut pipe) = pipe else {
+        return String::new();
+    };
+    let mut buffer = String::new();
+    let _ = pipe.read_to_string(&mut buffer);
+    buffer
+}
+
+fn collect_output(output: &Output) -> RunOutput {
+    RunOutput {
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        code: output.status.code().unwrap_or(-1),
     }
 }
 
@@ -127,6 +222,70 @@ impl Clock for SystemClock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct StubRunner;
+
+    impl CommandRunner for StubRunner {
+        fn run(
+            &self,
+            program: &str,
+            args: &[&str],
+            _cwd: Option<&Path>,
+        ) -> Result<RunOutput, RunError> {
+            Ok(RunOutput {
+                stdout: format!("{program} {}", args.join(" ")),
+                stderr: String::new(),
+                code: 0,
+            })
+        }
+    }
+
+    #[test]
+    fn run_spec_default_delegates_to_run_when_spec_is_empty() {
+        let runner = StubRunner;
+        let spec = RunSpec {
+            program: "git",
+            args: &["status", "--porcelain"],
+            cwd: None,
+            timeout: None,
+            env_overrides: &[],
+        };
+        let output = runner.run_spec(&spec).expect("空 spec 须委托 run");
+        assert_eq!(output.stdout, "git status --porcelain");
+        assert_eq!(output.code, 0);
+    }
+
+    #[test]
+    fn run_spec_default_fails_fast_on_timeout() {
+        let runner = StubRunner;
+        let spec = RunSpec {
+            program: "git",
+            args: &["fetch"],
+            cwd: None,
+            timeout: Some(Duration::from_secs(60)),
+            env_overrides: &[],
+        };
+        let err = runner
+            .run_spec(&spec)
+            .expect_err("非空 timeout 须 fail-fast");
+        assert_eq!(err.message, "run_spec 不支持超时或环境覆写");
+    }
+
+    #[test]
+    fn run_spec_default_fails_fast_on_env_overrides() {
+        let runner = StubRunner;
+        let spec = RunSpec {
+            program: "git",
+            args: &["fetch"],
+            cwd: None,
+            timeout: None,
+            env_overrides: &[("GIT_CONFIG_GLOBAL", Some("x"))],
+        };
+        let err = runner
+            .run_spec(&spec)
+            .expect_err("非空 env_overrides 须 fail-fast");
+        assert_eq!(err.message, "run_spec 不支持超时或环境覆写");
+    }
 
     #[test]
     #[cfg(windows)]

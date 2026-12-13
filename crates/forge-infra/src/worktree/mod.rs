@@ -5,11 +5,13 @@ use thiserror::Error;
 use crate::ports::{Canonicalize, CommandRunner};
 
 pub mod completion;
+pub mod create;
 pub mod decision;
 pub mod include_paths;
 pub mod paths;
 
 pub use completion::{CompletionInputs, CompletionRole, collect_candidates};
+pub use create::create;
 pub use decision::{
     BranchDecision, BranchFacts, DecisionReject, OriginOutcome, RepoHead, decide_after_fetch,
     decide_branch,
