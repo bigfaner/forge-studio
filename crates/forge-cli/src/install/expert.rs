@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(crate) const MARKER: &str = "<!-- forge-studio:expert -->";
 
@@ -35,13 +35,20 @@ pub(crate) const EXPERTS: &[(&str, &str)] = &[
     ),
 ];
 
+fn expert_file(host: super::render::Host, agents: &Path, name: &str) -> PathBuf {
+    match host {
+        super::render::Host::ClaudeCode => agents.join(format!("{name}.md")),
+        super::render::Host::Antigravity => agents.join(name).join("agent.md"),
+    }
+}
+
 #[expect(
     clippy::print_stderr,
     reason = "跳过已有非托管专家文件时需向标准错误提示用户"
 )]
 pub(crate) fn install(agents: &Path, host: super::render::Host) -> Result<(), super::InstallError> {
     for (name, content) in EXPERTS {
-        let target = agents.join(format!("{name}.md"));
+        let target = expert_file(host, agents, name);
         if let Ok(existing) = fs::read_to_string(&target)
             && !existing.contains(MARKER)
         {
@@ -57,14 +64,20 @@ pub(crate) fn install(agents: &Path, host: super::render::Host) -> Result<(), su
     Ok(())
 }
 
-pub(crate) fn uninstall(agents: &Path) -> io::Result<()> {
+pub(crate) fn uninstall(agents: &Path, host: super::render::Host) -> io::Result<()> {
     for (name, _) in EXPERTS {
-        let target = agents.join(format!("{name}.md"));
+        let target = expert_file(host, agents, name);
         let Ok(existing) = fs::read_to_string(&target) else {
             continue;
         };
         if existing.contains(MARKER) {
             fs::remove_file(&target)?;
+            if host == super::render::Host::Antigravity
+                && let Some(dir) = target.parent()
+                && dir != agents
+            {
+                let _ = fs::remove_dir(dir);
+            }
         }
     }
     Ok(())

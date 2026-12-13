@@ -149,7 +149,7 @@ pub(crate) fn run_with_reporter(
             block::uninstall(agents_md)?;
         }
         skill::uninstall(&layout.skill_dir)?;
-        expert::uninstall(&layout.agents_dir)?;
+        expert::uninstall(&layout.agents_dir, render_host(args.agent))?;
     } else {
         if let Some(settings) = &layout.settings_file {
             let outcome = permissions::install(settings)?;

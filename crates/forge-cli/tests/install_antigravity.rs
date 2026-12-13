@@ -67,9 +67,13 @@ fn installed_expert_names(agents: &Path) -> Vec<String> {
 }
 
 fn expected_expert_names() -> Vec<String> {
-    let mut names: Vec<String> = EXPERT_NAMES.iter().map(|n| format!("{n}.md")).collect();
+    let mut names: Vec<String> = EXPERT_NAMES.iter().map(|n| n.to_string()).collect();
     names.sort();
     names
+}
+
+fn expert_file(agents: &Path, name: &str) -> std::path::PathBuf {
+    agents.join(name).join("agent.md")
 }
 
 fn agy_user(root: &Path) -> (&Path, std::path::PathBuf, std::path::PathBuf) {
@@ -150,7 +154,7 @@ fn user_install_writes_six_experts_under_home() {
     for (name, content) in expert::EXPERTS {
         let rendered = must(render_expert(Host::Antigravity, content));
         assert_eq!(
-            must(fs::read_to_string(agents.join(format!("{name}.md")))),
+            must(fs::read_to_string(expert_file(&agents, name))),
             rendered,
             "{name} 应是 Antigravity 渲染产物"
         );
@@ -587,8 +591,8 @@ fn uninstall_removes_expert_files_with_marker() {
 fn uninstall_keeps_same_name_expert_file_without_marker() {
     let root = must(tempdir());
     let (home, _, agents) = agy_user(root.path());
-    must(fs::create_dir_all(&agents));
-    let foreign = agents.join("architect.md");
+    let foreign = expert_file(&agents, "architect");
+    must(fs::create_dir_all(foreign.parent().expect("父目录")));
     must(fs::write(&foreign, "外来的同名文件\n"));
     let before = must(fs::read_to_string(&foreign));
     must(install::run(
@@ -614,7 +618,7 @@ fn uninstall_keeps_same_name_expert_file_without_marker() {
     );
     assert_eq!(
         installed_expert_names(&agents),
-        vec!["architect.md".to_string()],
+        vec!["architect".to_string()],
         "带标记的专家文件全部移除，只留无标记文件"
     );
 }
@@ -623,8 +627,8 @@ fn uninstall_keeps_same_name_expert_file_without_marker() {
 fn install_skips_existing_expert_file_without_marker() {
     let root = must(tempdir());
     let (home, _, agents) = agy_user(root.path());
-    must(fs::create_dir_all(&agents));
-    let target = agents.join("architect.md");
+    let target = expert_file(&agents, "architect");
+    must(fs::create_dir_all(target.parent().expect("父目录")));
     must(fs::write(&target, "外来的同名文件\n"));
     let before = must(fs::read_to_string(&target));
 
