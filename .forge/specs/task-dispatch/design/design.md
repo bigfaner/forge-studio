@@ -11,7 +11,7 @@
 ```mermaid
 flowchart TB
     subgraph cli["forge-cli"]
-        hook["hook/normalize.rs · hook/render.rs<br/>四个入口：读标准输入 → 调内核 → 按宿主渲染"]
+        hook["hook/normalize.rs · hook/render.rs<br/>forge hook 入口 --host 宿主<br/>四个入口：读标准输入 → 调内核 → 按宿主渲染"]
     end
     mcp["forge-mcp<br/>五个工具 · 回执渲染"]
     hook --> guards["守卫与注入<br/>worker 启停 · 收尾守卫"]
@@ -39,12 +39,14 @@ hook 子命令与 MCP 服务是两个进程，打开同一个库文件：库是 
 | `claim.rs`、`slot.rs` | `claim_task` 判定序编排；工人槽谓词工厂 |
 | `runs.rs`、`attempts.rs`、`progress.rs`、`notices.rs` | 调度运行与驱动行、尝试记录、进度事件、通知推导 |
 | `schedule.rs` | 编排事件追加与折叠，编排门判定是纯函数 |
-| `triage.rs` | 处置簿：在途推导、决策校验与执行、计次、缓存重放 |
+| `triage.rs` | 处置簿：在途推导、决策校验与执行、计次、缓存重放；处置超限与升级保持受阻态，只落待裁决的通知记录（裁决 44） |
 | `brief.rs` | 简报、处置提示词、收口指引的合成，纯函数，另管落盘 |
 | `settle.rs`、`linkage.rs` | 结算后处理五步；规格域联动 |
 | `migrations.rs` | 调度域迁移 |
 | `crates/forge-cli/src/hook/normalize.rs` | 宿主的 hook 输入映射成调度域定义的入口输入结构，不含判定 |
 | `crates/forge-cli/src/hook/render.rs` | 把内核的宿主无关输出渲染成该宿主的 JSON，补齐必填字段 |
+| `crates/forge-mcp/src/tools/task_settle_tools.rs`、`tools/mod.rs`（改） | `submit_task` 改调带挂点的结算入口；任务工具的开库路径并入共享开库 |
+| `crates/forge-cli/src/install/mcpjson.rs`（改） | Antigravity 的 eager 清单并入任务工具与新增工具 |
 
 ## 2. 数据
 
@@ -71,7 +73,7 @@ hook 子命令与 MCP 服务是两个进程，打开同一个库文件：库是 
 flowchart LR
     ro["只读推导段<br/>待裁决 · 编排门 · 槽预检"] -->|"命中"| r1["直接回执，零写"]
     ro --> tri["处置分支<br/>独立短事务落要求处置行"]
-    tri --> k["TaskKernel::claim<br/>一个事务<br/>槽谓词在同一条件更新内"]
+    tri --> k["TaskKernel::claim<br/>一个事务<br/>槽谓词带连接<br/>先于条件更新"]
     k --> b["调度簿记<br/>短事务<br/>运行 · 驱动行 · 尝试行 · 进度"]
     b --> f["简报落盘<br/>事务之后"]
     f -->|"失败"| back["认领退回 · 删尝试行<br/>回执报错"]
@@ -79,7 +81,7 @@ flowchart LR
 
 1. **只读推导段**：待裁决判定、编排门、槽的快速预检。命中即回执，不写。
 2. **处置分支**：以内核的 `last_blocked_at` 为锚推在途；要求处置时独立短事务落行，提示词文件在事务之后落盘，写失败不回滚、下次领取重写。
-3. **内核领取**：`TaskKernel::claim`，槽谓词经 `ClaimRequest.predicate` 进入同一条条件更新。并发时后到者拿到写锁后数到上限，谓词为假，回执被占。
+3. **内核领取**：`TaskKernel::claim`，槽谓词经 `ClaimRequest.predicate` 进入领取事务：谓词带连接，在 `BEGIN IMMEDIATE` 之后、条件更新之前数进行中的行。并发时后到者的事务在开始处等待，进事务时先到者已提交，数到上限，谓词为假，回执被占。
 4. **调度簿记**：领取提交后独立短事务写运行、驱动行、尝试行与进度事件。规格首次转实现中的联动挂在这一步之后，失败落诊断不影响领取。
 5. **简报落盘**：事务之后写任务目录下的编号文件。失败则内核认领退回、删除刚插的尝试行、回执报错，槽不会被占死。
 6. **没有任务**：独立短事务写运行结束时间、结束当前驱动行、经内核记 `first-pass-complete`，回执收口指引路径。
@@ -88,12 +90,12 @@ flowchart LR
 
 ## 4. 结算后处理与收口
 
-`settle.rs` 实现内核的 `SettleHook`，在结算事务提交之后被调用一次，失败折叠进诊断、不回滚结算。
+`settle.rs` 实现内核的 `SettleHook`，在结算事务提交之后被调用一次，失败折叠进诊断、不回滚结算。挂点不带连接：落点核验要的提交哈希与改动文件、欠账派生要的欠账申报，由 `settle.rs` 捕获本次结算入参或按结算号重读结算行；写库用独立连接；挂点内不 panic。
 
 | 步 | 做什么 | 事务外的事 |
 |---|---|---|
 | 1 落点核验 | 提交所在分支须包含检出的分支 | 起子进程 git；失败经内核流转把已完成转已中断，转移也失败则落一条待裁决 |
-| 2 修正波 | 受阻结算、修复成功、判据复核未达成 | 判据复核那一次在 `review_task_ac` 的路由后处理里记；波次以运行的一次开启为界 |
+| 2 修正波 | 受阻结算、修复成功、判据复核未达成 | 判据复核那一次在 `review_task_ac` 的路由后处理里记；波次以运行的一次开启为界；判定式是最近一行 `review-wave-N` 的落库时间落在本次开启的时间区间内即去重 |
 | 3 报告回收 | 任务目录顶层报告移入规格问题目录 | 文件移动 |
 | 4 欠账派生 | 成功且申报欠账，经内核建欠账卡 | |
 | 5 规格联动 | 推进目标，目标全完成转复核，全部完成转待验收 | 直接调规格域 |
@@ -106,7 +108,7 @@ flowchart LR
 
 - agent 标识来自 hook 条目的 `--host` 参数，由 `install --agent` 写入，决定会话号前缀。
 - 宿主的 `PreToolUse` 拦截全部 Studio 工具，`hook_bind_session` 把会话号、工作目录、子代理标识与类型并入工具参数后放行；并入的值覆盖模型自填的同名值。
-- forge-mcp 从工具参数取出会话身份交给调度域，调度域再把调用者类别作为 `CallerKind` 传给内核。
+- forge-mcp 从工具参数取出会话身份交给调度域，调度域再把调用者类别作为 `CallerKind` 传给内核。`review_task_ac` 的调用者身份入参已由 task-kernel 交付（其裁决 21），hook 并入的值覆盖模型自填的同名值。
 - 会话参数的可信来源只有 hook：`claim_task`、`submit_task`、`review_task_ac` 在调用没带会话参数时拒绝并提示安装 hook，只读工具不受影响。模型伪造参数的残余风险不设防。
 - worker 认领：子代理类型等于该会话最近领取容器里某个在飞尝试的专家名或通用 worker 名，前提是工人槽为 1；对不上则不注入、在尝试记录的标记列记偏差。
 - 两个宿主的差异只在配置与渲染：
@@ -121,7 +123,7 @@ flowchart LR
 ## 6. 工具面
 
 - 七种回执是结构化枚举，forge-mcp 按形态渲染文本与下一步指令。
-- 四个 hook 入口不是 MCP 工具，是 `forge` 的子命令，以 `hook_` 起头；退出码恒为 0，失败原因写标准错误。
+- 四个 hook 入口不是 MCP 工具，是 `forge hook <入口>` 子命令，入口名 `bind-session`、`record-worker-start`、`check-worker-stop`、`check-stop`；退出码恒为 0，失败原因写标准错误。
 - `submit_triage`：调度域做解析与预校验，执行经内核的建卡与阻塞，链深上限与外部容器存在性由内核错误码判定；无效提交也落失败行并计次。
 - `task_stats` 在内核统计之上追加运行、尝试记录、待裁决、编排链四个键，入参不变。
 - 逐工具的参数、回执、错误码，以及每个入口在两个宿主上的输入输出见 [api-usage.md](api-usage.md)。

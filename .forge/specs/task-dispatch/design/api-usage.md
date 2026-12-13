@@ -1,13 +1,13 @@
 # 调度工具使用说明（调度技能作者、装 forge 的开发者、接宿主 hook 的人读本即可）
 
-上游内核的任务工具见 [task-kernel/design/api-usage.md](../../task-kernel/design/api-usage.md)，本文不重复。本文覆盖调度域新增的 **5 个对外工具**、`task_stats` 的调度扩展面，以及 **4 个 hook 入口**（`forge hook_<入口> --host <宿主>` 子命令，不是 MCP 工具）与两个宿主的安装。
+上游内核的任务工具见 [task-kernel/design/api-usage.md](../../task-kernel/design/api-usage.md)，本文不重复。本文覆盖调度域新增的 **5 个对外工具**、`task_stats` 的调度扩展面，以及 **4 个 hook 入口**（`forge hook <入口> --host <宿主>` 子命令，不是 MCP 工具）与两个宿主的安装。
 
 调用前只需知道五件事：
 
 - **回执驱动**：`claim_task` 的回执有七种，每种自带「下一步该做什么」。照回执行动，不需要另记流程图；回执自足，不要求先读过调度技能。
 - **工人槽**：同一容器同时只允许 1 张任务处于进行中（首期固定）。被占时领取不生效，回执告诉你占槽的任务。
 - **编排链**：一个项目至多一条开链；链外的容器领不到。没建链时任何容器都能领。
-- **hook 不是你调的**：`hook_` 起头的四个入口由 `install` 写进宿主 hook 配置，宿主在固定事件上自动调 `forge` 子命令；模型经 MCP 看不到它们，人也不要手动调。
+- **hook 不是你调的**：`forge hook <入口>` 的四个入口由 `install` 写进宿主 hook 配置，宿主在固定事件上自动调该子命令；模型经 MCP 看不到它们，人也不要手动调。
 - **会话参数不供模型填写**：依赖身份的工具靠 hook 并入的会话参数工作，详见第 6 节。
 
 失败统一为工具失败信封：`code`（错误码）、`message`（原因）、`fix_hint`（改法）。**所有错误按 code 判断，不要按 message 文案匹配。**
@@ -93,7 +93,7 @@
 | `ERR_SESSION_CONTEXT_MISSING` | 会话参数缺席 | 同 claim_task |
 | `ERR_TRIAGE_ACTION_INVALID` | action 不在四种之内 | 改为四种之一 |
 | `ERR_TRIAGE_REPORT_INVALID` | 报告不合格（空、不成结构） | 重派 triage-analyst；本次已计次 |
-| `ERR_TRIAGE_ATTEMPTS_EXCEEDED` | 三次用尽，任务已标处置超限 | 任务按待裁决转达给用户；不要再提交 |
+| `ERR_TRIAGE_ATTEMPTS_EXCEEDED` | 三次用尽，任务已标处置超限 | 任务保持受阻态，按待裁决转达给用户；不要再提交 |
 | `ERR_CHAIN_DEPTH_EXCEEDED` | add-fix 将超修复链深度 | 改拆余量卡（split-remainder） |
 | `ERR_EXTERNAL_CONTAINER_NOT_FOUND` | wait-external 指向的容器不存在 | 核对 slug 或改用其它动作 |
 | `ERR_TRIAGE_EXECUTION_FAILED` | 校验过了但执行失败（首次会缓存决策） | 直接回 `claim_task`：有缓存决策会自动重放；回执 `pending` 说明重放再败已升级待裁决 |
@@ -174,7 +174,7 @@
 
 - **会话参数由 hook 并入工具参数，不供模型填写**：`install` 写入的 `PreToolUse` hook 在每次 Studio 工具调用前，把会话号、工作目录、子代理标识与类型并入工具参数后放行；并入的值覆盖模型自填的同名值。工具定义的参数描述里写明这些参数不供模型填。
 - **MCP 连接不承载身份**：没有连接级绑定状态，身份与连接、进程的生命周期无关。
-- **会话参数的可信来源只有 hook**：服务端分不清参数是 hook 并入的还是模型填的，以「本次调用带没带」为准。依赖身份的三个工具——`claim_task`、`submit_task`、`review_task_ac`——调用没带会话参数时拒绝，错误码 `ERR_SESSION_CONTEXT_MISSING`，`fix_hint` 指向安装 hook；**不要猜会话号，也不要让模型手填会话参数**。只读工具（本文件的 3/4/5 与 `task_stats`）不受影响。
+- **会话参数的可信来源只有 hook**：服务端分不清参数是 hook 并入的还是模型填的，以「本次调用带没带」为准。依赖身份的三个工具——`claim_task`、`submit_task`、`review_task_ac`——调用没带会话参数时拒绝（`review_task_ac` 另有 task-kernel 交付的调用者身份入参，hook 并入的值覆盖自填值），错误码 `ERR_SESSION_CONTEXT_MISSING`，`fix_hint` 指向安装 hook；**不要猜会话号，也不要让模型手填会话参数**。只读工具（本文件的 3/4/5 与 `task_stats`）不受影响。
 - **项目寻址缺省顺序**：调用携带的会话工作目录（hook 并入）→ MCP 进程工作目录。
 - **会话号形制**：领取与调度表记带 agent 前缀的标识，形如 `claude-code:<会话号>`；agent 前缀来自 hook 条目的 `--host` 参数，由 `install --agent` 写入。
 
@@ -209,7 +209,7 @@
 
 ### 8.0 公共约定
 
-- **承载**：四个入口统一是 `forge hook_<入口> --host <宿主>` 子命令。宿主 hook 配置在事件上起这个进程，**标准输入收宿主的 JSON**，子命令在进程内直接装配调度域、打开与 MCP 服务同一个库文件（不经 MCP 调用），**标准输出回宿主约定的 JSON**。
+- **承载**：四个入口统一是 `forge hook <入口> --host <宿主>` 子命令，入口名 `bind-session`、`record-worker-start`、`check-worker-stop`、`check-stop`（下文小节标题用的是内核里的入口标识）。宿主 hook 配置在事件上起这个进程，**标准输入收宿主的 JSON**，子命令在进程内直接装配调度域、打开与 MCP 服务同一个库文件（不经 MCP 调用），**标准输出回宿主约定的 JSON**。
 - **退出码恒为 0**，失败原因写标准错误（诊断行）；这样宿主无论把非零退出当什么，hook 都不会被打断。
 - **归一与渲染分离**：入口层只做两件事——把宿主输入归一成调度域的输入结构（四个入口的输入结构定义在调度域，`forge` 只做映射），再把内核输出按宿主渲染。拦不拦、注入什么都在内核。
 - **内核输出宿主无关**：注入类返回 `{"inject": "<正文>"}`，拦停类返回 `{"stop_reason": "<一句话>"}`，放行返回 `{}`。必填项（如 Antigravity 的 `decision`）由渲染层按宿主补。
@@ -300,8 +300,8 @@
 
 ### 8.6 hook 配置要点与摘除规则（装 forge 的开发者）
 
-- **Claude Code**：`install --agent claude` 把四个事件条目写入用户级 `~/.claude/settings.json` 或项目级 `<项目>/.claude/settings.json` 的 `hooks` 键（示意见 spec 附录 A）：`PreToolUse` matcher `mcp__forge__`，`SubagentStart`、`SubagentStop`、`Stop` 无 matcher；全部 command 型，命令为 `"<forge 绝对路径>" hook_<入口> --host claude-code`，`timeout: 10`。`hooks` 是 `settings.json` 的唯一入口，条目跨层级合并而非替换。
-- **Antigravity**：`install --agent antigravity` 把三个事件条目写入用户级 `~/.gemini/config/hooks.json` 或项目级 `.agents/hooks.json` 的 `forge-studio` 键下：`PreToolUse` matcher `call_mcp_tool|mcp_forge_.*|invoke_subagent`，`SessionStart`、`Stop` 无 matcher；命令为 `"<forge 绝对路径>" hook_<入口> --host antigravity`，`timeout: 10`。本期不装 Antigravity 的 worker 定义、专家、技能与 MCP 条目（裁决 40，归能力管理节点）。
+- **Claude Code**：`install --agent claude` 把四个事件条目写入用户级 `~/.claude/settings.json` 或项目级 `<项目>/.claude/settings.json` 的 `hooks` 键（示意见 spec 附录 A）：`PreToolUse` matcher `mcp__forge__`，`SubagentStart`、`SubagentStop`、`Stop` 无 matcher；全部 command 型，命令为 `"<forge 绝对路径>" hook <入口> --host claude-code`，`timeout: 10`。`hooks` 是 `settings.json` 的唯一入口，条目跨层级合并而非替换。
+- **Antigravity**：`install --agent agy` 把三个事件条目写入用户级 `~/.gemini/config/hooks.json` 或项目级 `.agents/hooks.json` 的 `forge-studio` 键下：`PreToolUse` matcher `call_mcp_tool|mcp_forge_.*|invoke_subagent`，`SessionStart`、`Stop` 无 matcher；命令为 `"<forge 绝对路径>" hook <入口> --host agy`，`timeout: 10`。本期不装 Antigravity 的 worker 定义、专家、技能与 MCP 条目（裁决 40，归能力管理节点）。
 - **不碰别人的内容**：所有写入条目带本应用标记；重复 install 不产生重复条目；uninstall 只摘带标记的条目，配置文件其余内容不动。
 - **Antigravity 的两处处置**：退出码恒为 0、失败落诊断；命令写 `forge` 绝对路径（官方未载明非零退出语义与工作目录，处置不依赖其结论）。
 
@@ -316,7 +316,7 @@
 
 **Antigravity**（本期只到契约，真机走通归能力管理节点）：
 
-1. `forge install --agent antigravity`（只写用户级 `~/.gemini/config/hooks.json` / 项目级 `.agents/hooks.json` 的 hook 条目；不装 worker 定义、专家、技能与 MCP 条目）。
+1. `forge install --agent agy`（只写用户级 `~/.gemini/config/hooks.json` / 项目级 `.agents/hooks.json` 的 hook 条目；不装 worker 定义、专家、技能与 MCP 条目）。
 2. 新开会话。子代理会话启动触发 `SessionStart` → `hook_record_worker_start` 凭 `rootConversationId` ≠ `conversationId` 认出 worker，回 `injectSteps.systemMessage` 注入纪律。
 3. 主会话调 `invoke_subagent` 时 `PreToolUse` → `hook_bind_session` 回 `{"decision":"allow","overwrite":{…}}`，并按 `TypeName` 把派发类型落尝试记录。
 4. worker 会话结束前触发 `Stop` → `hook_check_stop` 分流到 worker 结束语义，未结算则回 `{"decision":"continue"}` 拦停——这就是第一次拦停。主会话提前收尾同理走收尾守卫；`continuationActive` 为真时不拦。

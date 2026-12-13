@@ -383,7 +383,7 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
 
 ### 3.2 复用核销
 
-- **领取原子**：`plugins/task-loop/host/domain/tasks/claim.ts:383-436`，事务内复读状态后条件更新，归 task-kernel。本 spec 给这条条件更新加上工人槽的谓词，两道防线在同一条语句里。
+- **领取原子**：`plugins/task-loop/host/domain/tasks/claim.ts:383-436`，事务内复读状态后条件更新，归 task-kernel。本 spec 给领取事务加上工人槽的谓词：谓词带连接，在条件更新之前执行，两道防线在同一次领取里生效。
 - **就绪选择**：`host/domain/tasks/claim.ts:161-198` 的 `selectReadyTask`，分支延续与就绪池序原样重写；已中断优先见 `host/loop/driver.ts:2547-2564`。
 - **编排门**：`host/schedule/chain.ts:78-117` 的 `chainGateVerdictOf`，三种拒绝原样重写。
 - **链折叠**：`host/schedule/projection.ts:127-200`，四种事件的折叠规则原样重写，载体由会话事件换成 Studio 表，范围由会话改成项目。
