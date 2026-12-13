@@ -133,7 +133,7 @@ mod tests {
     use super::*;
 
     fn exe() -> PathBuf {
-        std::env::temp_dir().join("forge-cli.exe")
+        std::env::temp_dir().join("forge.exe")
     }
 
     #[test]

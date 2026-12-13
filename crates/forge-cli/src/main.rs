@@ -18,13 +18,13 @@ use forge_infra::ports::{
 use forge_mcp::ServerDeps;
 
 #[derive(Debug, Parser)]
-#[command(name = "forge-cli")]
+#[command(name = "forge")]
 enum Cli {
     #[command(about = "MCP 服务（stdio 传输）")]
     Mcp,
     #[command(about = "安装或卸载方法文本与托管块")]
     Install(install::InstallArgs),
-    #[command(about = "打印 forge-cli 版本号")]
+    #[command(about = "打印 forge 版本号")]
     Version(version::VersionArgs),
     #[command(about = "在指定目录启动 Claude Code 会话")]
     Claude(claude::ClaudeArgs),

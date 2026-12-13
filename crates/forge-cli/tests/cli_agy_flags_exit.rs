@@ -3,7 +3,7 @@ mod cli_aux_support;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use cli_aux_support::{TestSandbox, forge_cli_command};
+use cli_aux_support::{TestSandbox, forge_command};
 
 #[cfg(test)]
 #[cfg(windows)]
@@ -66,7 +66,7 @@ fn write_broken_agy(dir: &Path) -> PathBuf {
 
 #[cfg(test)]
 fn base_command(sandbox: &TestSandbox, result_file: &Path) -> std::process::Command {
-    let mut cmd = forge_cli_command(&sandbox.root, Some(result_file), None);
+    let mut cmd = forge_command(&sandbox.root, Some(result_file), None);
     cmd.env("AGY_FAKE_EXIT", "0");
     cmd
 }
@@ -78,7 +78,7 @@ fn run_agy(sandbox: &TestSandbox, args: &[&str]) -> Output {
     for arg in args {
         cmd.arg(arg);
     }
-    cmd.output().expect("run forge-cli agy")
+    cmd.output().expect("run forge agy")
 }
 
 #[cfg(test)]
@@ -87,7 +87,7 @@ fn run_agy_resolving_exe(sandbox: &TestSandbox) -> Output {
     let mut cmd = base_command(sandbox, &sandbox.root.join("result.txt"));
     cmd.env("PATHEXT", ".COM;.EXE;.BAT;.CMD");
     cmd.arg("agy");
-    cmd.output().expect("run forge-cli agy")
+    cmd.output().expect("run forge agy")
 }
 
 #[cfg(test)]
@@ -189,7 +189,7 @@ fn exit_code_zero_passes_through_verbatim() {
     let result_file = sandbox.root.join("result.txt");
     let mut cmd = base_command(&sandbox, &result_file);
     cmd.arg("agy");
-    let out = cmd.output().expect("run forge-cli agy");
+    let out = cmd.output().expect("run forge agy");
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -208,7 +208,7 @@ fn exit_code_42_passes_through_verbatim() {
     let mut cmd = base_command(&sandbox, &result_file);
     cmd.env("AGY_FAKE_EXIT", "42");
     cmd.arg("agy");
-    let out = cmd.output().expect("run forge-cli agy");
+    let out = cmd.output().expect("run forge agy");
     assert_eq!(
         out.status.code(),
         Some(42),
@@ -217,7 +217,7 @@ fn exit_code_42_passes_through_verbatim() {
     );
     assert!(
         stderr_text(&out).trim().is_empty(),
-        "forge-cli must stay silent when agy exits normally, stderr: {}",
+        "forge must stay silent when agy exits normally, stderr: {}",
         stderr_text(&out)
     );
 }
@@ -231,7 +231,7 @@ fn exit_code_255_passes_through_verbatim() {
     let mut cmd = base_command(&sandbox, &result_file);
     cmd.env("AGY_FAKE_EXIT", "255");
     cmd.arg("agy");
-    let out = cmd.output().expect("run forge-cli agy");
+    let out = cmd.output().expect("run forge agy");
     assert_eq!(
         out.status.code(),
         Some(255),
@@ -240,7 +240,7 @@ fn exit_code_255_passes_through_verbatim() {
     );
     assert!(
         stderr_text(&out).trim().is_empty(),
-        "forge-cli must stay silent when agy exits normally, stderr: {}",
+        "forge must stay silent when agy exits normally, stderr: {}",
         stderr_text(&out)
     );
 }

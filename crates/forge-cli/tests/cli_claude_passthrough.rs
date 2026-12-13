@@ -2,17 +2,17 @@ mod cli_aux_support;
 
 use std::process::Output;
 
-use cli_aux_support::{TestSandbox, captured_args, forge_cli_command, write_fake_claude};
+use cli_aux_support::{TestSandbox, captured_args, forge_command, write_fake_claude};
 
 #[cfg(test)]
 fn run_claude(sandbox: &TestSandbox, passthrough_args: &[&str]) -> Output {
     let result_file = sandbox.root.join("result.txt");
-    let mut cmd = forge_cli_command(&sandbox.root, Some(&result_file), None);
+    let mut cmd = forge_command(&sandbox.root, Some(&result_file), None);
     cmd.arg("claude");
     for arg in passthrough_args {
         cmd.arg(arg);
     }
-    let out = cmd.output().expect("run forge-cli claude");
+    let out = cmd.output().expect("run forge claude");
     assert_eq!(
         out.status.code(),
         Some(0),

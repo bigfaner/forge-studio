@@ -2,19 +2,19 @@ mod cli_aux_support;
 
 use std::process::Output;
 
-use cli_aux_support::{TestSandbox, captured_args, forge_cli_command, write_fake_claude};
+use cli_aux_support::{TestSandbox, captured_args, forge_command, write_fake_claude};
 
 const INJECTED_FLAG: &str = "--dangerously-skip-permissions";
 
 #[cfg(test)]
 fn run_claude(sandbox: &TestSandbox, fake_exit: Option<u32>, args: &[&str]) -> Output {
     let result_file = sandbox.root.join("result.txt");
-    let mut cmd = forge_cli_command(&sandbox.root, Some(&result_file), fake_exit);
+    let mut cmd = forge_command(&sandbox.root, Some(&result_file), fake_exit);
     cmd.arg("claude");
     for arg in args {
         cmd.arg(arg);
     }
-    cmd.output().expect("run forge-cli claude")
+    cmd.output().expect("run forge claude")
 }
 
 #[cfg(test)]
@@ -81,7 +81,7 @@ fn exit_code_zero_passes_through_verbatim() {
     assert_eq!(out.status.code(), Some(0));
     assert!(
         out.stderr.is_empty(),
-        "forge-cli must stay silent when child exits normally, stderr: {:?}",
+        "forge must stay silent when child exits normally, stderr: {:?}",
         String::from_utf8_lossy(&out.stderr)
     );
 }
@@ -95,11 +95,11 @@ fn exit_code_42_passes_through_verbatim() {
     assert_eq!(
         out.status.code(),
         Some(42),
-        "forge-cli must return child exit code 42 unchanged"
+        "forge must return child exit code 42 unchanged"
     );
     assert!(
         out.stderr.is_empty(),
-        "forge-cli must not add stderr noise on child exit, stderr: {:?}",
+        "forge must not add stderr noise on child exit, stderr: {:?}",
         String::from_utf8_lossy(&out.stderr)
     );
 }
@@ -113,11 +113,11 @@ fn exit_code_255_passes_through_verbatim() {
     assert_eq!(
         out.status.code(),
         Some(255),
-        "forge-cli must return child exit code 255 unchanged"
+        "forge must return child exit code 255 unchanged"
     );
     assert!(
         out.stderr.is_empty(),
-        "forge-cli must not add stderr noise on child exit, stderr: {:?}",
+        "forge must not add stderr noise on child exit, stderr: {:?}",
         String::from_utf8_lossy(&out.stderr)
     );
 }

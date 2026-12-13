@@ -107,14 +107,14 @@ impl TestSandbox {
     pub(crate) fn forge(&self, args: &[&str]) -> Output {
         let mut cmd = forge_command(&self.root, &self.git_config_global);
         cmd.args(args);
-        cmd.output().expect("forge-cli run")
+        cmd.output().expect("forge run")
     }
 
     pub(crate) fn forge_stdout(&self, args: &[&str]) -> String {
         let output = self.forge(args);
         assert!(
             output.status.success(),
-            "forge-cli {:?} failed: {}",
+            "forge {:?} failed: {}",
             args,
             String::from_utf8_lossy(&output.stderr)
         );
@@ -125,10 +125,10 @@ impl TestSandbox {
         let mut cmd = forge_command(&self.root, &self.git_config_global);
         cmd.env("COMPLETE", "bash");
         cmd.env("_CLAP_COMPLETE_INDEX", (words.len() + 1).to_string());
-        cmd.arg("--").arg("forge-cli");
+        cmd.arg("--").arg("forge");
         cmd.args(words);
         cmd.arg(current);
-        let output = cmd.output().expect("forge-cli completion run");
+        let output = cmd.output().expect("forge completion run");
         (
             output.status.code().expect("exit code"),
             String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -149,7 +149,7 @@ impl TestSandbox {
 
 #[cfg(test)]
 pub(crate) fn forge_command(cwd: &Path, git_config_global: &Path) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_forge-cli"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_forge"));
     cmd.current_dir(cwd);
     minimal_env(&mut cmd, git_config_global);
     cmd

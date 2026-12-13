@@ -35,6 +35,8 @@ impl Shell {
     }
 }
 
+const BIN_NAME: &str = "forge";
+
 pub(crate) fn run(args: &CompletionsArgs, command: &mut clap::Command) -> ExitCode {
     #[expect(
         clippy::print_stdout,
@@ -45,13 +47,13 @@ pub(crate) fn run(args: &CompletionsArgs, command: &mut clap::Command) -> ExitCo
     }
 
     command.build();
-    command.set_bin_name("forge-cli");
+    command.set_bin_name(BIN_NAME);
     let mut buffer = Vec::new();
     let registration = args.shell.completer().write_registration(
         "COMPLETE",
-        "forge-cli",
-        "forge-cli",
-        "forge-cli",
+        BIN_NAME,
+        BIN_NAME,
+        BIN_NAME,
         &mut buffer,
     );
     let script = match registration {

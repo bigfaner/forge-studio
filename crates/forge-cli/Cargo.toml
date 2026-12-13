@@ -6,7 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "forge-cli"
+name = "forge"
 path = "src/main.rs"
 
 [dependencies]

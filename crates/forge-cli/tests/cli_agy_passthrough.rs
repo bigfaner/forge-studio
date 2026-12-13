@@ -3,7 +3,7 @@ mod cli_aux_support;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use cli_aux_support::{TestSandbox, forge_cli_command};
+use cli_aux_support::{TestSandbox, forge_command};
 
 #[cfg(test)]
 #[cfg(windows)]
@@ -74,12 +74,12 @@ fn normalize(path: &Path) -> String {
 #[cfg(test)]
 fn run_agy(sandbox: &TestSandbox, args: &[String]) -> Output {
     let result_file = sandbox.root.join("result.txt");
-    let mut cmd = forge_cli_command(&sandbox.root, Some(&result_file), None);
+    let mut cmd = forge_command(&sandbox.root, Some(&result_file), None);
     cmd.arg("agy");
     for arg in args {
         cmd.arg(arg);
     }
-    let out = cmd.output().expect("run forge-cli agy");
+    let out = cmd.output().expect("run forge agy");
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -93,14 +93,18 @@ fn run_agy(sandbox: &TestSandbox, args: &[String]) -> Output {
 fn help_prints_usage_exits_zero_and_never_starts_agy() {
     let sandbox = TestSandbox::new();
     let result_file = sandbox.root.join("result.txt");
-    let mut cmd = forge_cli_command(&sandbox.root, Some(&result_file), None);
+    let mut cmd = forge_command(&sandbox.root, Some(&result_file), None);
     cmd.arg("agy").arg("--help");
-    let out = cmd.output().expect("run forge-cli agy --help");
+    let out = cmd.output().expect("run forge agy --help");
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "--help must exit 0");
     assert!(
-        stdout.contains("Usage:"),
-        "stdout must carry usage: {stdout}"
+        stdout.contains("Usage: forge agy") || stdout.contains("Usage: forge.exe agy"),
+        "stdout must carry forge agy usage: {stdout}"
+    );
+    assert!(
+        !stdout.contains("forge-cli"),
+        "stdout must not contain legacy forge-cli name: {stdout}"
     );
     assert!(
         stdout.contains("--dir"),

@@ -83,7 +83,7 @@ mod harness {
     pub(crate) fn forge_from(cwd: &Path, sandbox: &TestSandbox, args: &[&str]) -> Output {
         let mut cmd = forge_command(cwd, &sandbox.git_config_global);
         cmd.args(args);
-        cmd.output().expect("forge-cli run")
+        cmd.output().expect("forge run")
     }
 
     pub(crate) fn git_in(cwd: &Path, sandbox: &TestSandbox, args: &[&str]) -> String {
@@ -302,7 +302,7 @@ mod cross_contract_harness {
             cmd.env(key, value);
         }
         cmd.args(args);
-        cmd.output().expect("forge-cli run")
+        cmd.output().expect("forge run")
     }
 
     pub(crate) fn assert_text_failure(output: &Output) {

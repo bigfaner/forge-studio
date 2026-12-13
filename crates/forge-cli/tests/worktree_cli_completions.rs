@@ -3,11 +3,15 @@ mod worktree_cli_support;
 
 use worktree_cli_support::TestSandbox;
 
-const DYNAMIC_REGISTRATION_TOKENS: [(&str, &str); 4] = [
-    ("powershell", "$env:COMPLETE = \"powershell\""),
-    ("bash", "COMPLETE=\"bash\""),
-    ("zsh", "COMPLETE=\"zsh\""),
-    ("fish", "COMPLETE=fish"),
+const DYNAMIC_REGISTRATION_TOKENS: [(&str, &str, &str); 4] = [
+    (
+        "powershell",
+        "$env:COMPLETE = \"powershell\"",
+        "-CommandName forge ",
+    ),
+    ("bash", "COMPLETE=\"bash\"", "_clap_complete_forge forge"),
+    ("zsh", "COMPLETE=\"zsh\"", "#compdef forge"),
+    ("fish", "COMPLETE=fish", "--command forge "),
 ];
 
 fn assert_short_aliases_rejected(sandbox: &TestSandbox, args: &[&str]) {
@@ -36,15 +40,19 @@ fn worktree_short_aliases_are_rejected_with_exit_two_and_empty_stdout() {
 #[test]
 fn completions_emit_dynamic_registration_scripts_with_exit_zero() {
     let sandbox = TestSandbox::new();
-    for (shell, token) in DYNAMIC_REGISTRATION_TOKENS {
+    for (shell, complete_token, bin_token) in DYNAMIC_REGISTRATION_TOKENS {
         let script = sandbox.forge_stdout(&["completions", shell]);
         assert!(
-            script.contains(token),
-            "{shell} script lacks COMPLETE protocol callback `{token}`"
+            script.contains(complete_token),
+            "{shell} script lacks COMPLETE protocol callback `{complete_token}`"
         );
         assert!(
-            script.contains("forge-cli"),
-            "{shell} script lacks bin name"
+            script.contains(bin_token),
+            "{shell} script lacks forge bin token `{bin_token}`"
+        );
+        assert!(
+            !script.contains("forge-cli"),
+            "{shell} script must not contain legacy `forge-cli` name"
         );
     }
 }

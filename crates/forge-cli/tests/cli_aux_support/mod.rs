@@ -66,12 +66,12 @@ fn windows_system_vars() -> Vec<(&'static str, OsString)> {
 }
 
 #[cfg(test)]
-pub(crate) fn forge_cli_command(
+pub(crate) fn forge_command(
     path_dir: &Path,
     result_file: Option<&Path>,
     fake_exit: Option<u32>,
 ) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_forge-cli"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_forge"));
     cmd.env_clear();
     #[cfg(windows)]
     cmd.envs(windows_system_vars());
