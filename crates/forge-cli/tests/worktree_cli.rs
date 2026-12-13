@@ -125,6 +125,85 @@ mod harness {
             .clone()
     }
 
+    pub(crate) fn parse_remove_json(output: &Output) -> serde_json::Value {
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "stderr={:?}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let value: serde_json::Value =
+            serde_json::from_str(stdout.trim()).expect("single JSON object on stdout");
+        let object = value.as_object().expect("remove --json must be an object");
+        let keys: Vec<_> = object.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            vec!["branch_deleted", "diagnostics", "path"],
+            "remove --json must have exactly path/branch_deleted/diagnostics fields"
+        );
+        assert!(object["path"].is_string());
+        assert!(object["branch_deleted"].is_boolean());
+        assert!(object["diagnostics"].is_array());
+        value
+    }
+
+    pub(crate) fn parse_checkout_json(output: &Output) -> serde_json::Value {
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "stderr={:?}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let value: serde_json::Value =
+            serde_json::from_str(stdout.trim()).expect("single JSON object on stdout");
+        let object = value
+            .as_object()
+            .expect("checkout --json must be an object");
+        let keys: Vec<_> = object.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            vec!["branch", "created_branch", "diagnostics", "path"],
+            "checkout --json must have exactly path/branch/created_branch/diagnostics fields"
+        );
+        assert!(object["path"].is_string());
+        assert!(object["branch"].is_string());
+        assert!(object["created_branch"].is_boolean());
+        assert!(object["diagnostics"].is_array());
+        value
+    }
+
+    pub(crate) fn parse_error_json(output: &Output) -> serde_json::Value {
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "stdout={:?} stderr={:?}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let value: serde_json::Value =
+            serde_json::from_str(stdout.trim()).expect("single JSON error object on stdout");
+        let object = value.as_object().expect("error object");
+        let keys: Vec<_> = object.keys().map(String::as_str).collect();
+        assert_eq!(keys, vec!["code", "message"]);
+        assert!(object["code"].is_string());
+        assert!(object["message"].is_string());
+        value
+    }
+
+    pub(crate) fn commit_in(cwd: &Path, sandbox: &TestSandbox, message: &str) {
+        git_in(cwd, sandbox, &["add", "."]);
+        git_in(cwd, sandbox, &["commit", "-m", message]);
+    }
+
+    pub(crate) fn branch_list_is_empty(sandbox: &TestSandbox, branch: &str) -> bool {
+        git_in(&sandbox.root, sandbox, &["branch", "--list", branch])
+            .trim()
+            .is_empty()
+    }
+
     pub(crate) fn assert_entry_keys(entry: &serde_json::Value) {
         let keys: Vec<_> = entry
             .as_object()
@@ -156,7 +235,9 @@ use std::path::PathBuf;
 
 use harness::{
     assert_default_root_path, assert_entry_keys, assert_stdout_is_only_path_line, branch_at,
-    create_json, entry_for, forge_from, git_in, parse_create_json, parse_list_json,
+    branch_list_is_empty, commit_in, create_json, entry_for, forge_from, git_in,
+    parse_checkout_json, parse_create_json, parse_error_json, parse_list_json, parse_remove_json,
+    registered_worktrees,
 };
 use worktree_cli_support::TestSandbox;
 
@@ -604,4 +685,342 @@ fn list_json_bare_main_checkout_reports_null_name_branch_and_head() {
         ext_head.chars().all(|c| c.is_ascii_hexdigit()) && ext_head.len() >= 7,
         "head must be a commit SHA, got {ext_head:?}"
     );
+}
+
+#[test]
+fn remove_clean_tree_exits_zero_and_deletes_directory() {
+    let sandbox = TestSandbox::new();
+    sandbox.init_repo();
+    sandbox.commit_all("init");
+
+    let created = create_json(&sandbox, &["wt-rm"]);
+    let wt_path = PathBuf::from(created["path"].as_str().expect("path"));
+    assert!(wt_path.is_dir());
+
+    let removed = parse_remove_json(&sandbox.forge(&["worktree", "remove", "wt-rm", "--json"]));
+    assert_eq!(
+        removed["path"],
+        serde_json::json!(wt_path.to_string_lossy().replace('\\', "/"))
+    );
+    assert_eq!(removed["branch_deleted"], serde_json::json!(false));
+    assert_eq!(removed["diagnostics"], serde_json::json!([]));
+    assert!(!wt_path.exists(), "worktree directory must be deleted");
+    assert!(
+        registered_worktrees(&sandbox)
+            .iter()
+            .all(|entry| entry["path"] != removed["path"]),
+        "removed worktree must no longer be registered"
+    );
+}
+
+#[test]
+fn remove_dirty_tree_without_force_rejects_with_err_worktree_dirty() {
+    let sandbox = TestSandbox::new();
+    sandbox.init_repo();
+    sandbox.commit_all("init");
+
+    let created = create_json(&sandbox, &["wt-dirty"]);
+    let wt_path = PathBuf::from(created["path"].as_str().expect("path"));
+    std::fs::write(wt_path.join("untracked.txt"), "dirty\n").expect("write untracked file");
+
+    let text = sandbox.forge(&["worktree", "remove", "wt-dirty"]);
+    assert_eq!(text.status.code(), Some(2));
+    assert_eq!(text.stdout, Vec::<u8>::new());
+    let stderr = String::from_utf8_lossy(&text.stderr);
+    assert!(
+        stderr.contains("ERR_WORKTREE_DIRTY"),
+        "text mode stderr must carry the error code, got {stderr:?}"
+    );
+
+    let error = parse_error_json(&sandbox.forge(&["worktree", "remove", "wt-dirty", "--json"]));
+    assert_eq!(error["code"], serde_json::json!("ERR_WORKTREE_DIRTY"));
+
+    assert!(wt_path.is_dir(), "rejected remove must keep the tree");
+    assert_eq!(branch_at(&sandbox, &wt_path), "wt-dirty");
+}
+
+#[test]
+fn remove_force_delete_branch_deletes_directory_and_unmerged_branch() {
+    let sandbox = TestSandbox::new();
+    sandbox.init_repo();
+    sandbox.commit_all("init");
+
+    let created = create_json(&sandbox, &["wt-del"]);
+    let wt_path = PathBuf::from(created["path"].as_str().expect("path"));
+    std::fs::write(wt_path.join("work.txt"), "unmerged\n").expect("write work file");
+    commit_in(&wt_path, &sandbox, "work on wt-del");
+
+    let removed = parse_remove_json(&sandbox.forge(&[
+        "worktree",
+        "remove",
+        "wt-del",
+        "--force",
+        "--delete-branch",
+        "--json",
+    ]));
+    assert_eq!(
+        removed["path"],
+        serde_json::json!(wt_path.to_string_lossy().replace('\\', "/"))
+    );
+    assert_eq!(removed["branch_deleted"], serde_json::json!(true));
+    assert_eq!(removed["diagnostics"], serde_json::json!([]));
+    assert!(!wt_path.exists(), "--force must delete the directory");
+    assert!(
+        branch_list_is_empty(&sandbox, "wt-del"),
+        "--delete-branch must delete the branch even when unmerged (--force uses -D)"
+    );
+}
+
+#[test]
+fn remove_detached_tree_delete_branch_skips_with_diagnostic() {
+    let sandbox = TestSandbox::new();
+    sandbox.init_repo();
+    sandbox.commit_all("init");
+
+    let created = create_json(&sandbox, &["wt-det"]);
+    let wt_path = PathBuf::from(created["path"].as_str().expect("path"));
+    let sha = git_in(&wt_path, &sandbox, &["rev-parse", "HEAD"]);
+    git_in(&wt_path, &sandbox, &["checkout", "--detach"]);
+
+    let removed = parse_remove_json(&sandbox.forge(&[
+        "worktree",
+        "remove",
+        "wt-det",
+        "--delete-branch",
+        "--json",
+    ]));
+    assert_eq!(removed["branch_deleted"], serde_json::json!(false));
+    assert_eq!(
+        removed["diagnostics"],
+        serde_json::json!([format!(
+            "remove_detached_branch_skipped: branch={}",
+            sha.trim()
+        )])
+    );
+    assert!(
+        !wt_path.exists(),
+        "worktree directory must still be deleted"
+    );
+}
+
+#[test]
+fn checkout_local_branch_json_contract_switches_existing_worktree() {
+    let sandbox = TestSandbox::new();
+    sandbox.init_repo();
+    sandbox.commit_all("init");
+    sandbox.git(&["branch", "feature/y"]);
+
+    let created = create_json(&sandbox, &["wt-co"]);
+    let wt_path = PathBuf::from(created["path"].as_str().expect("path"));
+
+    let switched = parse_checkout_json(&sandbox.forge(&[
+        "worktree",
+        "checkout",
+        "feature/y",
+        "--worktree",
+        "wt-co",
+        "--json",
+    ]));
+    assert_eq!(
+        switched["path"],
+        serde_json::json!(wt_path.to_string_lossy())
+    );
+    assert_eq!(switched["branch"], serde_json::json!("feature/y"));
+    assert_eq!(switched["created_branch"], serde_json::json!(false));
+    assert_eq!(switched["diagnostics"], serde_json::json!([]));
+    assert_eq!(branch_at(&sandbox, &wt_path), "feature/y");
+    assert!(
+        wt_path.join(".git").exists() || wt_path.join(".git").is_file(),
+        "checkout must stay inside the same worktree directory"
+    );
+}
+
+#[test]
+fn checkout_via_worktree_name_reuses_target_tree_with_preset_file() {
+    let sandbox = TestSandbox::new();
+    sandbox.init_repo();
+    sandbox.commit_all("init");
+
+    let created = create_json(&sandbox, &["wt-file"]);
+    let wt_path = PathBuf::from(created["path"].as_str().expect("path"));
+    std::fs::write(wt_path.join("preset.txt"), "preset\n").expect("write preset file");
+    commit_in(&wt_path, &sandbox, "preset in wt-file");
+    git_in(&wt_path, &sandbox, &["branch", "other"]);
+
+    let switched = parse_checkout_json(&sandbox.forge(&[
+        "worktree",
+        "checkout",
+        "other",
+        "--worktree",
+        "wt-file",
+        "--json",
+    ]));
+    assert_eq!(switched["branch"], serde_json::json!("other"));
+    assert_eq!(switched["created_branch"], serde_json::json!(false));
+    assert_eq!(branch_at(&sandbox, &wt_path), "other");
+    assert_eq!(
+        std::fs::read(wt_path.join("preset.txt")).expect("read preset file"),
+        b"preset\n".to_vec(),
+        "preset file must survive the switch, proving worktree reuse"
+    );
+}
+
+#[test]
+fn checkout_origin_only_branch_creates_local_tracking_branch() {
+    let sandbox = TestSandbox::new();
+    sandbox.init_repo();
+    sandbox.commit_all("init");
+    sandbox.git(&["branch", "feat/remote"]);
+    sandbox.git(&[
+        "clone",
+        "--bare",
+        sandbox.root.to_string_lossy().as_ref(),
+        "origin.git",
+    ]);
+    sandbox.git(&["branch", "-D", "feat/remote"]);
+    sandbox.add_remote_origin(&sandbox.root.join("origin.git"));
+
+    let created = create_json(&sandbox, &["wt-remote"]);
+    let wt_path = PathBuf::from(created["path"].as_str().expect("path"));
+
+    let switched = parse_checkout_json(&sandbox.forge(&[
+        "worktree",
+        "checkout",
+        "feat/remote",
+        "--worktree",
+        "wt-remote",
+        "--json",
+    ]));
+    assert_eq!(switched["branch"], serde_json::json!("feat/remote"));
+    assert_eq!(switched["created_branch"], serde_json::json!(true));
+    assert_eq!(switched["diagnostics"], serde_json::json!([]));
+    assert_eq!(branch_at(&sandbox, &wt_path), "feat/remote");
+    let upstream = git_in(
+        &wt_path,
+        &sandbox,
+        &[
+            "rev-parse",
+            "--abbrev-ref",
+            "--symbolic-full-name",
+            "@{upstream}",
+        ],
+    );
+    assert_eq!(upstream.trim(), "origin/feat/remote");
+}
+
+#[test]
+fn checkout_create_flag_creates_and_switches_branch() {
+    let sandbox = TestSandbox::new();
+    sandbox.init_repo();
+    sandbox.commit_all("init");
+
+    let created = create_json(&sandbox, &["wt-cr"]);
+    let wt_path = PathBuf::from(created["path"].as_str().expect("path"));
+
+    let switched = parse_checkout_json(&sandbox.forge(&[
+        "worktree",
+        "checkout",
+        "brand-new",
+        "--worktree",
+        "wt-cr",
+        "--create",
+        "--json",
+    ]));
+    assert_eq!(switched["branch"], serde_json::json!("brand-new"));
+    assert_eq!(switched["created_branch"], serde_json::json!(true));
+    assert_eq!(switched["diagnostics"], serde_json::json!([]));
+    assert_eq!(branch_at(&sandbox, &wt_path), "brand-new");
+}
+
+#[test]
+fn checkout_from_flag_creates_branch_at_source_sha() {
+    let sandbox = TestSandbox::new();
+    sandbox.init_repo();
+    sandbox.commit_all("init");
+    std::fs::write(sandbox.root.join("a.txt"), "beta\n").expect("advance a.txt");
+    sandbox.commit_all("advance main");
+    sandbox.git(&["branch", "anchor", "HEAD~1"]);
+
+    let created = create_json(&sandbox, &["wt-fr"]);
+    let wt_path = PathBuf::from(created["path"].as_str().expect("path"));
+
+    let switched = parse_checkout_json(&sandbox.forge(&[
+        "worktree",
+        "checkout",
+        "new-from",
+        "--worktree",
+        "wt-fr",
+        "--from",
+        "anchor",
+        "--json",
+    ]));
+    assert_eq!(switched["branch"], serde_json::json!("new-from"));
+    assert_eq!(switched["created_branch"], serde_json::json!(true));
+    assert_eq!(switched["diagnostics"], serde_json::json!([]));
+    let anchor_sha = git_in(&sandbox.root, &sandbox, &["rev-parse", "anchor"]);
+    let wt_head = git_in(&wt_path, &sandbox, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        wt_head.trim(),
+        anchor_sha.trim(),
+        "new branch must start at the --from source SHA"
+    );
+}
+
+#[test]
+fn checkout_missing_branch_without_flags_exits_two_with_err_branch_not_found() {
+    let sandbox = TestSandbox::new();
+    sandbox.init_repo();
+    sandbox.commit_all("init");
+
+    let created = create_json(&sandbox, &["wt-nf"]);
+    let wt_path = PathBuf::from(created["path"].as_str().expect("path"));
+
+    let error = parse_error_json(&sandbox.forge(&[
+        "worktree",
+        "checkout",
+        "ghost",
+        "--worktree",
+        "wt-nf",
+        "--json",
+    ]));
+    assert_eq!(error["code"], serde_json::json!("ERR_BRANCH_NOT_FOUND"));
+
+    let text = sandbox.forge(&["worktree", "checkout", "ghost", "--worktree", "wt-nf"]);
+    assert_eq!(text.status.code(), Some(2));
+    assert_eq!(text.stdout, Vec::<u8>::new());
+    let stderr = String::from_utf8_lossy(&text.stderr);
+    assert!(
+        stderr.contains("ERR_BRANCH_NOT_FOUND"),
+        "text mode stderr must carry the error code, got {stderr:?}"
+    );
+    assert!(
+        branch_list_is_empty(&sandbox, "ghost"),
+        "rejected checkout must not silently create the branch"
+    );
+    assert_eq!(branch_at(&sandbox, &wt_path), "wt-nf");
+}
+
+#[test]
+fn checkout_defaults_to_current_directory_worktree() {
+    let sandbox = TestSandbox::new();
+    sandbox.init_repo();
+    sandbox.commit_all("init");
+    sandbox.git(&["branch", "feature/z"]);
+
+    let created = create_json(&sandbox, &["wt-cwd"]);
+    let wt_path = PathBuf::from(created["path"].as_str().expect("path"));
+
+    let switched = parse_checkout_json(&forge_from(
+        &wt_path,
+        &sandbox,
+        &["worktree", "checkout", "feature/z", "--json"],
+    ));
+    assert_eq!(
+        switched["path"],
+        serde_json::json!(wt_path.to_string_lossy())
+    );
+    assert_eq!(switched["branch"], serde_json::json!("feature/z"));
+    assert_eq!(switched["created_branch"], serde_json::json!(false));
+    assert_eq!(switched["diagnostics"], serde_json::json!([]));
+    assert_eq!(branch_at(&sandbox, &wt_path), "feature/z");
 }
