@@ -404,6 +404,118 @@ fn uninstall_with_missing_files_does_not_error() {
 }
 
 #[test]
+fn uninstall_removes_skill_dir_user() {
+    let root = must(tempdir());
+    let (home, skill, _) = agy_user(root.path());
+    must(install::run(
+        &install_args(Scope::User),
+        home,
+        home,
+        &NoopRunner,
+        Some("claude"),
+    ));
+    must(install::run(
+        &agy_uninstall_args(Scope::User),
+        home,
+        home,
+        &NoopRunner,
+        Some("claude"),
+    ));
+    assert!(
+        !skill.parent().expect("技能目录").exists(),
+        "卸载应移除技能目录"
+    );
+}
+
+#[test]
+fn uninstall_removes_skill_dir_project() {
+    let home = must(tempdir());
+    let project = must(tempdir());
+    let (_, skill, _) = agy_project(project.path());
+    must(install::run(
+        &install_args(Scope::Project),
+        home.path(),
+        project.path(),
+        &NoopRunner,
+        Some("claude"),
+    ));
+    must(install::run(
+        &agy_uninstall_args(Scope::Project),
+        home.path(),
+        project.path(),
+        &NoopRunner,
+        Some("claude"),
+    ));
+    assert!(
+        !skill.parent().expect("技能目录").exists(),
+        "项目级卸载应移除技能目录"
+    );
+}
+
+#[test]
+fn uninstall_removes_expert_files_with_marker() {
+    let root = must(tempdir());
+    let (home, _, agents) = agy_user(root.path());
+    must(install::run(
+        &install_args(Scope::User),
+        home,
+        home,
+        &NoopRunner,
+        Some("claude"),
+    ));
+
+    must(install::run(
+        &agy_uninstall_args(Scope::User),
+        home,
+        home,
+        &NoopRunner,
+        Some("claude"),
+    ));
+
+    assert_eq!(
+        installed_expert_names(&agents),
+        Vec::<String>::new(),
+        "带本应用标记的专家文件应全部移除"
+    );
+}
+
+#[test]
+fn uninstall_keeps_same_name_expert_file_without_marker() {
+    let root = must(tempdir());
+    let (home, _, agents) = agy_user(root.path());
+    must(fs::create_dir_all(&agents));
+    let foreign = agents.join("architect.md");
+    must(fs::write(&foreign, "外来的同名文件\n"));
+    let before = must(fs::read_to_string(&foreign));
+    must(install::run(
+        &install_args(Scope::User),
+        home,
+        home,
+        &NoopRunner,
+        Some("claude"),
+    ));
+
+    must(install::run(
+        &agy_uninstall_args(Scope::User),
+        home,
+        home,
+        &NoopRunner,
+        Some("claude"),
+    ));
+
+    assert_eq!(
+        must(fs::read_to_string(&foreign)),
+        before,
+        "无标记的同名专家文件不动"
+    );
+    assert_eq!(
+        installed_expert_names(&agents),
+        vec!["architect.md".to_string()],
+        "带标记的专家文件全部移除，只留无标记文件"
+    );
+}
+
+#[test]
 fn install_skips_existing_expert_file_without_marker() {
     let root = must(tempdir());
     let (home, _, agents) = agy_user(root.path());
