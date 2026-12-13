@@ -45,6 +45,45 @@ pub(crate) fn open_task_db(file: &Path) -> rusqlite::Connection {
     .expect("open task db")
 }
 
+/// 只应用到 `max_version` 及之前的迁移（备份/拒开语义切片用）。
+#[cfg(test)]
+pub(crate) fn open_task_db_upto(file: &Path, max_version: u32) -> rusqlite::Connection {
+    let migrations: Vec<Migration> = task_migrations()
+        .into_iter()
+        .filter(|m| m.version <= max_version)
+        .collect();
+    open_database(
+        file,
+        forge_task::migrations::TASK_DOMAIN,
+        &migrations,
+        "2026-01-01",
+    )
+    .expect("open task db up to version")
+}
+
+/// 目录下迁移备份与临时残留文件名清单（`.bak-` 或 `.tmp` 结尾旁证）。
+#[cfg(test)]
+pub(crate) fn backup_file_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .expect("read dir")
+        .map(|entry| {
+            entry
+                .expect("dir entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|name| {
+            let path = Path::new(name);
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp"))
+                || name.contains(".bak-")
+        })
+        .collect();
+    names.sort();
+    names
+}
+
 /// add_tasks 公开写径尚未交付，审计夹具先直接种一行任务供外键引用。
 #[cfg(test)]
 pub(crate) fn seed_task(conn: &rusqlite::Connection, task_id: &str) {
