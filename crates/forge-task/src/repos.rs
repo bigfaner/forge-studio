@@ -20,6 +20,18 @@ const PRIORITY_RANK: &str =
 /// 修复卡优先键（fix_of_task_id IS NOT NULL 即修复 / 商议卡），照 dsh `claim.ts` 的 `FIX_FIRST`。
 const FIX_FIRST: &str = "(CASE WHEN t.fix_of_task_id IS NOT NULL THEN 0 ELSE 1 END)";
 
+/// 就绪集查询 SQL（EQP 锚：project_key + slug 前缀命中 idx_task_tasks_container），
+/// 供执行计划断言与 ready_pool_pick 单源共用。
+#[must_use]
+pub fn ready_pool_sql() -> String {
+    format!(
+        "SELECT t.id FROM task_tasks t \
+         WHERE t.project_key = ?1 AND t.slug = ?2 \
+           AND t.task_status = 'pending' AND {READY_PREDICATE} \
+         ORDER BY {FIX_FIRST}, {PRIORITY_RANK}, t.created_at, t.id LIMIT 1"
+    )
+}
+
 #[derive(Debug)]
 pub struct NewTask<'a> {
     pub slug: &'a str,
@@ -381,12 +393,7 @@ impl<'c> TaskRepo<'c> {
         project_key: &str,
         slug: &str,
     ) -> Result<Option<String>, TaskError> {
-        let sql = format!(
-            "SELECT t.id FROM task_tasks t \
-             WHERE t.project_key = ?1 AND t.slug = ?2 \
-               AND t.task_status = 'pending' AND {READY_PREDICATE} \
-             ORDER BY {FIX_FIRST}, {PRIORITY_RANK}, t.created_at, t.id LIMIT 1"
-        );
+        let sql = ready_pool_sql();
         self.conn
             .query_row(&sql, params![project_key, slug], |row| row.get(0))
             .optional()
