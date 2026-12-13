@@ -4,15 +4,13 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-const GRILLING: &str = include_str!("../../assets/grilling.md");
-
-pub(crate) fn install(root: &Path) -> io::Result<()> {
+pub(crate) fn install(root: &Path, content: &str) -> io::Result<()> {
     let file = root
         .join(".claude")
         .join("skills")
         .join("grilling")
         .join("SKILL.md");
-    super::write_atomic(&file, GRILLING)
+    super::write_atomic(&file, content)
 }
 
 pub(crate) fn uninstall(root: &Path) -> io::Result<()> {

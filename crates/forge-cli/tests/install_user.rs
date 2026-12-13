@@ -1,4 +1,5 @@
 //! 用户级与项目级安装的落点判据：技能文件、托管块的追加与原位替换。
+//! 断言针对 Claude Code 渲染产物（经生产渲染函数），不针对正本字面内容。
 #[path = "../src/install/mod.rs"]
 mod install;
 
@@ -8,11 +9,19 @@ use tempfile::tempdir;
 
 use forge_infra::ports::{RunError, RunOutput};
 
-use install::{CommandRunner, InstallArgs, Scope, TENETS, args::Agent};
+use install::{
+    CommandRunner, InstallArgs, Scope, TENETS,
+    args::Agent,
+    render::{Host, render_method_text},
+};
 
 const GRILLING: &str = include_str!("../assets/grilling.md");
 const BEGIN: &str = "<!-- forge-studio:tenets v0 -->";
 const END: &str = "<!-- /forge-studio:tenets -->";
+
+fn claude_rendered(text: &str) -> String {
+    must(render_method_text(Host::ClaudeCode, text))
+}
 
 /// 只让登记路径返回成功，判据焦点在文件落点上。
 struct NoopRunner;
@@ -74,7 +83,11 @@ fn user_install_writes_grilling_skill() {
         .join("skills")
         .join("grilling")
         .join("SKILL.md");
-    assert_eq!(must(fs::read_to_string(skill)), GRILLING);
+    assert_eq!(
+        must(fs::read_to_string(skill)),
+        claude_rendered(GRILLING),
+        "装出的技能应是 Claude Code 渲染产物"
+    );
 }
 
 #[test]
@@ -99,7 +112,10 @@ fn user_install_appends_managed_block_keeping_existing_bytes() {
     );
     assert_eq!(content.matches(BEGIN).count(), 1, "托管块只有一对标记");
     assert!(content.contains(END), "缺尾部标记");
-    assert!(content.contains(TENETS.trim_end()), "块内是信条全文");
+    assert!(
+        content.contains(claude_rendered(TENETS).trim_end()),
+        "块内是 Claude Code 渲染的信条全文"
+    );
 }
 
 #[test]
@@ -126,7 +142,7 @@ fn repeated_install_replaces_block_in_place() {
     ));
     let expected = format!(
         "{BEGIN}\n{}\n{END}\n",
-        TENETS.trim_end_matches(['\n', '\r'])
+        claude_rendered(TENETS).trim_end_matches(['\n', '\r'])
     );
     assert_eq!(content, expected, "重复安装后文件恰为前置空内容加托管块");
 }
@@ -181,7 +197,11 @@ fn project_install_writes_project_skill_and_keeps_instructions() {
         .join("skills")
         .join("grilling")
         .join("SKILL.md");
-    assert_eq!(must(fs::read_to_string(skill)), GRILLING);
+    assert_eq!(
+        must(fs::read_to_string(skill)),
+        claude_rendered(GRILLING),
+        "装出的技能应是 Claude Code 渲染产物"
+    );
     assert_eq!(
         must(fs::read_to_string(&instructions)),
         "项目指令正文\n",

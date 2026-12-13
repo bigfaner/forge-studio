@@ -20,6 +20,7 @@ pub(crate) use block::write_atomic;
 pub(crate) use forge_infra::ports::CommandRunner;
 
 pub(crate) const TENETS: &str = include_str!("../../assets/tenets.md");
+pub(crate) const GRILLING: &str = include_str!("../../assets/grilling.md");
 
 #[derive(Debug)]
 pub(crate) enum InstallError {
@@ -122,7 +123,10 @@ pub(crate) fn run(
             let tenets = render::render_method_text(render_host(args.agent), TENETS)?;
             block::install(agents_md, &tenets)?;
         }
-        skill::install(skill_root)?;
+        skill::install(
+            skill_root,
+            &render::render_method_text(render_host(args.agent), GRILLING)?,
+        )?;
         expert::install(skill_root)?;
     }
     if let Some(outcome) = registry_outcome {

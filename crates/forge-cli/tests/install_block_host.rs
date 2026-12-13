@@ -9,7 +9,10 @@ use tempfile::tempdir;
 use forge_infra::ports::{RunError, RunOutput};
 
 use install::{
-    CommandRunner, InstallArgs, InstallError, Scope, TENETS, args::Agent, block::BlockError,
+    CommandRunner, InstallArgs, InstallError, Scope, TENETS,
+    args::Agent,
+    block::BlockError,
+    render::{Host, render_method_text},
 };
 
 const BEGIN: &str = "<!-- forge-studio:tenets v0 -->";
@@ -62,9 +65,10 @@ fn write_gemini_agents_md(home: &Path, content: &str) {
 }
 
 fn expected_block() -> String {
+    let rendered = must(render_method_text(Host::Antigravity, TENETS));
     format!(
         "{BEGIN}\n{}\n{END}\n",
-        TENETS.trim_end_matches(['\n', '\r'])
+        rendered.trim_end_matches(['\n', '\r'])
     )
 }
 
@@ -108,7 +112,10 @@ fn agy_install_keeps_bytes_outside_markers() {
     );
     assert_eq!(content.matches(BEGIN).count(), 1, "托管块只有一对标记");
     assert!(content.contains(END), "缺尾部标记");
-    assert!(content.contains(TENETS.trim_end()), "块内是信条全文");
+    assert!(
+        content.contains(must(render_method_text(Host::Antigravity, TENETS)).trim_end()),
+        "块内是渲染后的信条全文"
+    );
 }
 
 #[test]
