@@ -163,6 +163,61 @@ fn blocked_settlement_creates_fix_card_hangs_edge_and_blocks_source_in_one_trans
 }
 
 #[test]
+fn disc_card_at_depth_over_limit_is_allowed_because_discussion_does_not_consume_depth() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+
+    let root = add_task_fixture(&conn, None, false);
+    let mut source = root.local_id.clone();
+    for _ in 0..6 {
+        let card = add_task_fixture(&conn, Some(&source), true);
+        source = card.local_id;
+    }
+
+    let disc = add_task(
+        &conn,
+        &fixed_clock(),
+        &AddTaskInput {
+            project_key: PROJECT_KEY,
+            slug: SLUG,
+            title: "链尾商议",
+            brief: Some("商议不占链深"),
+            acceptance_criteria_json: None,
+            priority: None,
+            tiers_json: None,
+            scope_json: None,
+            context_json: None,
+            depends_on: &[],
+            source_task: Some(&source),
+            block_source: false,
+        },
+    )
+    .expect("disc card at fix-depth 7 must be allowed");
+
+    assert_eq!(disc.local_id, "disc-1");
+    let disc_id = conn
+        .query_row(
+            "SELECT fix_of_task_id FROM task_tasks WHERE id = ?1",
+            rusqlite::params![disc.task_id],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .expect("disc row");
+    assert_eq!(
+        disc_id,
+        Some(
+            conn.query_row(
+                "SELECT id FROM task_tasks WHERE project_key = ?1 AND slug = ?2 AND local_id = ?3",
+                rusqlite::params![PROJECT_KEY, SLUG, source],
+                |row| row.get::<_, String>(0),
+            )
+            .expect("deepest fix card row")
+        ),
+        "disc card records its fix_of source without consuming depth"
+    );
+    assert_eq!(fix_chain_edges(&conn).len(), 6, "no new fix-chain edge");
+}
+
+#[test]
 fn fix_chain_depth_exceeded_rejects_the_whole_blocked_settlement() {
     let file = tempfile::NamedTempFile::new().expect("temp db");
     let mut conn = open_task_db(file.path());

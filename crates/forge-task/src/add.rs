@@ -117,8 +117,10 @@ pub fn add_task_in_tx(
 
     if let Some(source_id) = &source_id {
         assert_fix_source_status(&repo, input, source_id)?;
-        let depth = fix_chain_depth(&repo, source_id)?;
-        crate::fixchain::assert_fix_chain_depth_allowed(depth)?;
+        if input.block_source {
+            let depth = fix_chain_depth(&repo, source_id)?;
+            crate::fixchain::assert_fix_chain_depth_allowed(depth)?;
+        }
     }
 
     let existing = repo.local_ids_in_container(input.project_key, input.slug)?;
