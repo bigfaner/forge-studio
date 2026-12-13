@@ -50,7 +50,7 @@ flowchart LR
 | MCP 条目 | `~/.gemini/config/mcp_config.json` 的 `forge` 键 | `<项目>/.agents/mcp_config.json` 的 `forge` 键 |
 | 信条托管块 | `~/.gemini/config/AGENTS.md` | 不写 |
 | grilling 技能 | `~/.gemini/config/skills/grilling/SKILL.md` | `<项目>/.agents/skills/grilling/SKILL.md` |
-| 专家 | `~/.gemini/config/agents/<name>.md` | `<项目>/.agents/agents/<name>.md` |
+| 专家 | `~/.gemini/config/agents/<name>/agent.md` | `<项目>/.agents/agents/<name>/agent.md` |
 | MCP 放行 | `~/.gemini/antigravity-cli/settings.json` 的 `permissions.allow` 增 `mcp(forge/*)` | 不写 |
 
 - **不碰别人的内容**：`mcp_config.json` 只增改 `forge` 键；`AGENTS.md` 只动托管块标记之间；`settings.json` 只增一条放行规则，其余键不动；专家文件沿用归属标记规则。
@@ -176,7 +176,7 @@ lint 文件不动。
 ### 3.3 本机现状
 
 - Antigravity App 已装。
-- `agy` 1.5.30 装在 `%LOCALAPPDATA%\agy\bin\agy.exe`，不在 PATH 上；其 `settings.json` 尚不存在。
+- `agy` 1.5.30 装在 `%LOCALAPPDATA%\agy\bin\agy.exe`，不在 PATH 上；其 `settings.json` 已存在，只含 `trustedWorkspaces`。
 - `~/.gemini/config/mcp_config.json` 存在且为空；`AGENTS.md`、`hooks.json`、`skills/`、`agents/` 均不存在。
 - 网络不通：`agy` 的登录与模型调用无法完成，CLI 一侧本期取不到真机证据。
 
@@ -215,6 +215,7 @@ lint 文件不动。
 | 16 | 与调度的衔接 | 同一个 `install --agent agy`；本 spec 先交付落点表，task-dispatch 在其上加 hooks.json 条目 |
 | 17 | 重复安装 | Antigravity 覆盖 `forge` 键，Claude Code 保持跳过 |
 | 18 | 工具清单 | 取自 forge-mcp 的工具注册表，不硬编码 |
+| 21 | 专家落点 | 真机核对 App 与 CLI 均为 `agents/<name>/agent.md`（目录形态），更正 2.1 的平铺写法 |
 
 ## 5. 交付档位
 

@@ -100,7 +100,7 @@ flowchart TB
 ## 6. 子代理与多 agent
 
 - **内置子代理**：`research`、`browser`、`self`。
-- **自定义子代理**：`.agents/agents/<name>.md` 或 `~/.gemini/config/agents/<name>.md`，YAML frontmatter 含 `name`、`description`、`tools`、`model`（`inherit`/`flash`/`pro`）、`commandExecutionPolicy`、`mainAgent`、`subagent`。
+- **自定义子代理**：`.agents/agents/<name>/agent.md` 或 `~/.gemini/config/agents/<name>/agent.md`（每位专家一个目录，文件名固定 `agent.md`；App 的 Agents 面板与 CLI 同一布局，2026-12-13 真机核对），YAML frontmatter 含 `name`、`description`、`tools`、`model`（`inherit`/`flash`/`pro`）、`commandExecutionPolicy`、`mainAgent`、`subagent`。
 - **生命周期**：running → idle（收到消息可唤醒）→ killed；嵌套上限 10 层；子代理继承父 agent 的权限范围。
 - **`/agents` 面板**：监控与终止子代理、查看其完整推理日志、切换主 agent。
 - **编排器**：
