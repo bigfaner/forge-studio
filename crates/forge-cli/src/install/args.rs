@@ -3,6 +3,8 @@ use clap::{Parser, ValueEnum};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum Agent {
     Claude,
+    #[value(name = "agy")]
+    Antigravity,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
@@ -23,7 +25,7 @@ impl std::fmt::Display for Scope {
 
 #[derive(Debug, Parser)]
 pub(crate) struct InstallArgs {
-    #[arg(long, help = "目标 agent，只接受 claude，其余值报错退出码 2")]
+    #[arg(long, help = "目标 agent，只接受 claude 或 agy，其余值报错退出码 2")]
     pub(crate) agent: Agent,
 
     #[arg(
