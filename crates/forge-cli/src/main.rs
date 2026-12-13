@@ -1,14 +1,17 @@
 mod agy;
 mod claude;
+mod completions;
 mod install;
 mod resolve;
 mod version;
+mod worktree;
 
 use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::Parser;
+use clap::{CommandFactory, Parser};
+use clap_complete::CompleteEnv;
 use forge_infra::ports::{
     FsCanonicalize, RunError, RunOutput, SystemClock, SystemProbe, SystemRunner as McpRunner,
 };
@@ -27,6 +30,10 @@ enum Cli {
     Claude(claude::ClaudeArgs),
     #[command(about = "在指定目录启动 agy 会话")]
     Agy(agy::AgyArgs),
+    #[command(about = "worktree 管理（完整单词子命令）")]
+    Worktree(worktree::WorktreeArgs),
+    #[command(about = "输出动态 Tab 补全注册脚本")]
+    Completions(completions::CompletionsArgs),
 }
 
 // 独立于 SystemRunner：Windows 下 `claude` 可能是 npm `.cmd` shim，须经 PATH/PATHEXT 解析再 spawn。
@@ -81,6 +88,7 @@ fn install_exit_code(args: &install::InstallArgs) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    CompleteEnv::with_factory(Cli::command).complete();
     match Cli::parse() {
         Cli::Mcp => {
             let deps = ServerDeps {
@@ -98,5 +106,10 @@ fn main() -> ExitCode {
         Cli::Version(args) => version::run(&args),
         Cli::Claude(args) => claude::run(&args),
         Cli::Agy(args) => agy::run(&args),
+        Cli::Worktree(args) => args.run(),
+        Cli::Completions(args) => {
+            let mut command = Cli::command();
+            completions::run(&args, &mut command)
+        }
     }
 }
