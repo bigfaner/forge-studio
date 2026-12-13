@@ -26,6 +26,10 @@ pub enum TaskError {
     },
     #[error("unknown task status `{0}` in storage")]
     InvalidStoredStatus(String),
+    #[error("task `{task_id}` is not editable in status `{status}`")]
+    TaskLocked { task_id: String, status: String },
+    #[error("task `{0}` currently has an in-flight worker")]
+    TaskInFlight(String),
 }
 
 impl TaskError {
@@ -38,6 +42,8 @@ impl TaskError {
             Self::ReasonRequired => "ERR_REASON_REQUIRED",
             Self::ActionNotAllowed { .. } => "ERR_ACTION_NOT_ALLOWED",
             Self::InvalidStoredStatus(_) => "ERR_INVALID_STORED_STATUS",
+            Self::TaskLocked { .. } => "ERR_TASK_LOCKED",
+            Self::TaskInFlight(_) => "ERR_TASK_IN_FLIGHT",
         }
     }
 }
@@ -48,7 +54,7 @@ mod tests {
 
     #[test]
     fn error_codes_are_stable_labels() {
-        let cases: [(TaskError, &str); 6] = [
+        let cases: [(TaskError, &str); 8] = [
             (
                 TaskError::Sqlite(rusqlite::Error::QueryReturnedNoRows),
                 "ERR_DB_ERROR",
@@ -81,6 +87,14 @@ mod tests {
                 TaskError::InvalidStoredStatus("weird".into()),
                 "ERR_INVALID_STORED_STATUS",
             ),
+            (
+                TaskError::TaskLocked {
+                    task_id: "t".into(),
+                    status: "pending".into(),
+                },
+                "ERR_TASK_LOCKED",
+            ),
+            (TaskError::TaskInFlight("t".into()), "ERR_TASK_IN_FLIGHT"),
         ];
         for (error, code) in cases {
             assert_eq!(error.code(), code);

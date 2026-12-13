@@ -59,6 +59,16 @@ pub(crate) fn status_of(conn: &rusqlite::Connection, task_id: &str) -> String {
 }
 
 #[cfg(test)]
+pub(crate) fn brief_of(conn: &rusqlite::Connection, task_id: &str) -> Option<String> {
+    conn.query_row(
+        "SELECT brief FROM task_tasks WHERE id = ?1",
+        rusqlite::params![task_id],
+        |row| row.get(0),
+    )
+    .expect("seeded task row")
+}
+
+#[cfg(test)]
 pub(crate) fn record_count(conn: &rusqlite::Connection, task_id: &str) -> usize {
     conn.query_row(
         "SELECT COUNT(*) FROM task_records WHERE task_id = ?1",

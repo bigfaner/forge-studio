@@ -44,4 +44,20 @@ impl<'c> TaskRepo<'c> {
         )?;
         Ok(())
     }
+
+    pub fn set_status_and_brief(
+        &self,
+        project_key: &str,
+        task_id: &str,
+        status: &str,
+        brief: &str,
+        now: &str,
+    ) -> Result<(), TaskError> {
+        self.conn.execute(
+            "UPDATE task_tasks SET task_status = ?1, brief = ?2, updated_at = ?3 \
+             WHERE id = ?4 AND project_key = ?5",
+            params![status, brief, now, task_id, project_key],
+        )?;
+        Ok(())
+    }
 }

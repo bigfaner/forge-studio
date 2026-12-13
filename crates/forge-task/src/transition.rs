@@ -139,6 +139,92 @@ fn write_transition(
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct RequeueInput<'a> {
+    pub project_key: &'a str,
+    pub task_id: &'a str,
+    pub brief: &'a str,
+    pub reason: &'a str,
+}
+
+/// 调度域交来的占用谓词：返回该任务是否仍有在飞的 worker 占用；
+/// 没有在飞占用登记即返回否，视为无在飞 worker。
+pub type OccupancyPredicate<'a> = dyn Fn(&Connection) -> Result<bool, TaskError> + 'a;
+
+/// `revise_and_requeue`：把进行中或已中断的任务修订简报后排回待领取。
+/// 单事务：状态门（仅 in_progress / interrupted）→ 动作双键校验 → 占用谓词事务内复验
+/// → 直转 pending + 覆写 brief → transition 审计行，全成全败。
+pub fn revise_and_requeue(
+    conn: &Connection,
+    clock: &dyn Clock,
+    requeue: &RequeueInput<'_>,
+    occupancy: &OccupancyPredicate<'_>,
+) -> Result<(), TaskError> {
+    if requeue.reason.trim().is_empty() {
+        return Err(TaskError::ReasonRequired);
+    }
+
+    let tx = conn.unchecked_transaction()?;
+    let task = TaskRepo::new(&tx);
+    let from = task
+        .status_of(requeue.project_key, requeue.task_id)?
+        .ok_or_else(|| TaskError::TaskNotFound {
+            project_key: requeue.project_key.to_owned(),
+            task_id: requeue.task_id.to_owned(),
+        })?;
+    let from = parse_status(&from)?;
+
+    if !matches!(from, TaskStatus::InProgress | TaskStatus::Interrupted) {
+        return Err(TaskError::TaskLocked {
+            task_id: requeue.task_id.to_owned(),
+            status: from.as_str().to_owned(),
+        });
+    }
+
+    machines()
+        .program()
+        .assert_transition(from, TaskStatus::Pending)
+        .map_err(|_| TaskError::InvalidTransition {
+            from: from.as_str().to_owned(),
+            to: TaskStatus::Pending.as_str().to_owned(),
+            face: Face::Program.label(),
+        })?;
+    if !machines().is_action_allowed(from, TaskStatus::Pending, TaskAction::ReviseAndRequeue) {
+        return Err(TaskError::ActionNotAllowed {
+            action: TaskAction::ReviseAndRequeue.as_str().to_owned(),
+            from: from.as_str().to_owned(),
+            to: TaskStatus::Pending.as_str().to_owned(),
+        });
+    }
+
+    if occupancy(&tx)? {
+        return Err(TaskError::TaskInFlight(requeue.task_id.to_owned()));
+    }
+
+    let now = clock.now().to_rfc3339_opts(SecondsFormat::Millis, true);
+    task.set_status_and_brief(
+        requeue.project_key,
+        requeue.task_id,
+        TaskStatus::Pending.as_str(),
+        requeue.brief,
+        &now,
+    )?;
+    TaskRecordRepo::new(&tx, clock).append(&AuditAppend {
+        task_id: requeue.task_id,
+        verb: "transition",
+        from_status: Some(from.as_str()),
+        to_status: Some(TaskStatus::Pending.as_str()),
+        note: Some(requeue.reason),
+        payload_json: None,
+        dispatch_digest: None,
+        loop_sourced: false,
+        actor: AuditActor::PluginTool,
+        session_id: None,
+    })?;
+    tx.commit()?;
+    Ok(())
+}
+
 fn parse_status(value: &str) -> Result<TaskStatus, TaskError> {
     TaskStatus::all()
         .into_iter()

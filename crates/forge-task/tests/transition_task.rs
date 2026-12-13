@@ -9,9 +9,12 @@ use forge_task::audit::{AuditActor, TaskRecordRepo};
 use forge_task::errors::TaskError;
 use forge_task::machines::{TaskAction, TaskStatus};
 use forge_task::transition::{
-    TransitionInput, transition_human, transition_programmatic, transition_via_tool,
+    RequeueInput, TransitionInput, revise_and_requeue, transition_human, transition_programmatic,
+    transition_via_tool,
 };
-use support::{FixedClock, fixed_clock, open_task_db, record_count, seed_task, status_of};
+use support::{
+    FixedClock, brief_of, fixed_clock, open_task_db, record_count, seed_task, status_of,
+};
 
 const PROJECT_KEY: &str = "test-project";
 
@@ -367,6 +370,188 @@ fn status_update_and_audit_record_commit_and_rollback_together() {
     .expect("transition after trigger removal");
     assert_eq!(status_of(&conn, "task-1"), "in_progress");
     assert_eq!(record_count(&conn, "task-1"), 1);
+}
+
+fn requeue_input<'a>(task_id: &'a str, brief: &'a str, reason: &'a str) -> RequeueInput<'a> {
+    RequeueInput {
+        project_key: PROJECT_KEY,
+        task_id,
+        brief,
+        reason,
+    }
+}
+
+#[test]
+fn requeue_moves_in_progress_back_to_pending_with_revised_brief() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let conn = open_task_db(&root.path().join("t.db"));
+    seed_task(&conn, "task-1");
+    let clock = fixed_clock();
+    transition_programmatic(
+        &conn,
+        &clock,
+        &input("task-1", TaskStatus::InProgress, "领取"),
+        TaskAction::ClaimTask,
+    )
+    .expect("claim");
+
+    let no_occupancy = |conn: &rusqlite::Connection| -> Result<bool, TaskError> {
+        let _ = conn;
+        Ok(false)
+    };
+    revise_and_requeue(
+        &conn,
+        &clock,
+        &requeue_input("task-1", "修订后的简报", "worker 死了，纠偏重排"),
+        &no_occupancy,
+    )
+    .expect("requeue in_progress");
+
+    assert_eq!(status_of(&conn, "task-1"), "pending");
+    assert_eq!(brief_of(&conn, "task-1").as_deref(), Some("修订后的简报"));
+    let repo = TaskRecordRepo::new(&conn, &clock);
+    let records = repo.list_by_task("task-1").expect("records");
+    assert_eq!(records.len(), 2);
+    let requeue_row = records
+        .iter()
+        .find(|row| row.to_status.as_deref() == Some("pending"))
+        .expect("requeue transition row");
+    assert_eq!(requeue_row.verb, "transition");
+    assert_eq!(requeue_row.from_status.as_deref(), Some("in_progress"));
+    assert_eq!(requeue_row.to_status.as_deref(), Some("pending"));
+    assert_eq!(requeue_row.note.as_deref(), Some("worker 死了，纠偏重排"));
+    assert_eq!(requeue_row.actor, "plugin-tool");
+}
+
+#[test]
+fn requeue_moves_interrupted_back_to_pending_with_revised_brief() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let conn = open_task_db(&root.path().join("t.db"));
+    seed_task(&conn, "task-1");
+    let clock = fixed_clock();
+    transition_programmatic(
+        &conn,
+        &clock,
+        &input("task-1", TaskStatus::InProgress, "领取"),
+        TaskAction::ClaimTask,
+    )
+    .expect("claim");
+    tool(&conn, &clock, "task-1", TaskStatus::Interrupted);
+
+    let no_occupancy = |_conn: &rusqlite::Connection| Ok(false);
+    revise_and_requeue(
+        &conn,
+        &clock,
+        &requeue_input("task-1", "重排简报", "中断纠偏"),
+        &no_occupancy,
+    )
+    .expect("requeue interrupted");
+
+    assert_eq!(status_of(&conn, "task-1"), "pending");
+    assert_eq!(brief_of(&conn, "task-1").as_deref(), Some("重排简报"));
+    let repo = TaskRecordRepo::new(&conn, &clock);
+    let records = repo.list_by_task("task-1").expect("records");
+    assert_eq!(records.len(), 3);
+    let requeue_row = records
+        .iter()
+        .find(|row| row.from_status.as_deref() == Some("interrupted"))
+        .expect("requeue transition row");
+    assert_eq!(requeue_row.to_status.as_deref(), Some("pending"));
+    assert_eq!(requeue_row.actor, "plugin-tool");
+}
+
+#[test]
+fn requeue_is_rejected_while_in_flight_and_state_is_unchanged() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let conn = open_task_db(&root.path().join("t.db"));
+    seed_task(&conn, "task-1");
+    let clock = fixed_clock();
+    transition_programmatic(
+        &conn,
+        &clock,
+        &input("task-1", TaskStatus::InProgress, "领取"),
+        TaskAction::ClaimTask,
+    )
+    .expect("claim");
+
+    let in_flight = |_conn: &rusqlite::Connection| Ok(true);
+    let error = revise_and_requeue(
+        &conn,
+        &clock,
+        &requeue_input("task-1", "新简报", "纠偏"),
+        &in_flight,
+    )
+    .expect_err("task has an in-flight worker");
+
+    assert_eq!(error.code(), "ERR_TASK_IN_FLIGHT");
+    assert_eq!(status_of(&conn, "task-1"), "in_progress");
+    assert!(brief_of(&conn, "task-1").is_none());
+    assert_eq!(record_count(&conn, "task-1"), 1);
+}
+
+#[test]
+fn requeue_rejects_non_requeueable_status_without_writing() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let conn = open_task_db(&root.path().join("t.db"));
+    seed_task(&conn, "task-1");
+    seed_task(&conn, "task-2");
+    let clock = fixed_clock();
+
+    let no_occupancy = |_conn: &rusqlite::Connection| Ok(false);
+    let error = revise_and_requeue(
+        &conn,
+        &clock,
+        &requeue_input("task-1", "新简报", "纠偏"),
+        &no_occupancy,
+    )
+    .expect_err("pending is not requeueable");
+
+    assert_eq!(error.code(), "ERR_TASK_LOCKED");
+    assert_eq!(status_of(&conn, "task-1"), "pending");
+    assert!(brief_of(&conn, "task-1").is_none());
+
+    reach_completed(&conn, &clock, "task-2");
+    let error = revise_and_requeue(
+        &conn,
+        &clock,
+        &requeue_input("task-2", "新简报", "纠偏"),
+        &no_occupancy,
+    )
+    .expect_err("completed is not requeueable");
+
+    assert_eq!(error.code(), "ERR_TASK_LOCKED");
+    assert_eq!(status_of(&conn, "task-2"), "completed");
+    assert_eq!(record_count(&conn, "task-2"), 2);
+}
+
+#[test]
+fn requeue_rejects_blank_reason_and_unknown_task_without_writing() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let conn = open_task_db(&root.path().join("t.db"));
+    seed_task(&conn, "task-1");
+    let clock = fixed_clock();
+
+    let no_occupancy = |_conn: &rusqlite::Connection| Ok(false);
+    let error = revise_and_requeue(
+        &conn,
+        &clock,
+        &requeue_input("task-1", "新简报", "   "),
+        &no_occupancy,
+    )
+    .expect_err("blank reason");
+    assert_eq!(error.code(), "ERR_REASON_REQUIRED");
+
+    let error = revise_and_requeue(
+        &conn,
+        &clock,
+        &requeue_input("missing", "新简报", "纠偏"),
+        &no_occupancy,
+    )
+    .expect_err("unknown task");
+    assert_eq!(error.code(), "ERR_TASK_NOT_FOUND");
+
+    assert_eq!(status_of(&conn, "task-1"), "pending");
+    assert_eq!(record_count(&conn, "task-1"), 0);
 }
 
 #[test]
