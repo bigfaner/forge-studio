@@ -25,6 +25,7 @@ const EXPERT_NAMES: &[&str] = &[
     "ui-designer",
     "test-master",
     "security-auditor",
+    "task-reviewer",
 ];
 
 const BEGIN_BLOCK: &str = "<!-- forge-studio:tenets v0 -->";
@@ -143,7 +144,7 @@ fn project_install_writes_grilling_skill_under_project() {
 }
 
 #[test]
-fn user_install_writes_six_experts_under_home() {
+fn user_install_writes_seven_experts_under_home() {
     let root = must(tempdir());
     let (home, _, agents) = agy_user(root.path());
     must(install::run(
@@ -166,7 +167,7 @@ fn user_install_writes_six_experts_under_home() {
 }
 
 #[test]
-fn project_install_writes_six_experts_under_project() {
+fn project_install_writes_seven_experts_under_project() {
     let home = must(tempdir());
     let project = must(tempdir());
     let (_, _, agents) = agy_project(project.path());

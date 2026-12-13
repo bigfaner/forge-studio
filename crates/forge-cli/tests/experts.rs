@@ -43,6 +43,7 @@ const EXPERT_NAMES: &[&str] = &[
     "ui-designer",
     "test-master",
     "security-auditor",
+    "task-reviewer",
 ];
 
 /// 只让登记路径返回成功，判据焦点在专家文件落点上。
@@ -190,6 +191,13 @@ fn tool_mapping_follows_replacement_table() {
                 assert_eq!(
                     some(fm_field(fm, "tools")),
                     "Read, Grep, Glob, Bash",
+                    "{name} 工具白名单"
+                );
+            }
+            "task-reviewer" => {
+                assert_eq!(
+                    some(fm_field(fm, "tools")),
+                    "Read, Glob, Grep",
                     "{name} 工具白名单"
                 );
             }

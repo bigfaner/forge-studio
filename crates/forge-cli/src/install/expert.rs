@@ -1,4 +1,4 @@
-//! 专家分发：六份专家档案，落点由宿主落点表给出，frontmatter 经宿主渲染生成，
+//! 专家分发：七份专家档案，落点由宿主落点表给出，frontmatter 经宿主渲染生成，
 //! 按文件尾归属标记决定覆盖与卸载。
 
 use std::fs;
@@ -32,6 +32,10 @@ pub(crate) const EXPERTS: &[(&str, &str)] = &[
     (
         "security-auditor",
         include_str!("../../assets/experts/security-auditor.md"),
+    ),
+    (
+        "task-reviewer",
+        include_str!("../../assets/experts/task-reviewer.md"),
     ),
 ];
 
