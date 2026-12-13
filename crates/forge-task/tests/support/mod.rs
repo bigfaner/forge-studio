@@ -84,17 +84,6 @@ pub(crate) fn backup_file_names(dir: &Path) -> Vec<String> {
     names
 }
 
-/// add_tasks 公开写径尚未交付，审计夹具先直接种一行任务供外键引用。
-#[cfg(test)]
-pub(crate) fn seed_task(conn: &rusqlite::Connection, task_id: &str) {
-    conn.execute(
-        "INSERT INTO task_tasks (id, slug, local_id, title, task_type, project_key, created_at, updated_at)
-         VALUES (?1, 'audit-spec', ?3, '审计切片任务', 'coding-feature', 'test-project', ?2, ?2)",
-        rusqlite::params![task_id, FIXED_NOW, task_id],
-    )
-    .expect("seed task row");
-}
-
 /// 经 add_tasks 公开写径种一张切片任务（依赖边同径写入）。
 #[cfg(test)]
 pub(crate) fn add_fixture_task(
@@ -167,6 +156,19 @@ pub(crate) fn task_record_verbs(
         })
         .expect("query records");
     rows.collect::<Result<Vec<_>, _>>().expect("record rows")
+}
+
+/// 建卡写径自带的 add 审计行之外的增量记录行（按记录 id 差集）。
+#[cfg(test)]
+pub(crate) fn appended_records<'a>(
+    before: &[forge_task::audit::AuditRecord],
+    after: &'a [forge_task::audit::AuditRecord],
+) -> Vec<&'a forge_task::audit::AuditRecord> {
+    let known: std::collections::HashSet<&str> = before.iter().map(|r| r.id.as_str()).collect();
+    after
+        .iter()
+        .filter(|record| !known.contains(record.id.as_str()))
+        .collect()
 }
 
 #[cfg(test)]

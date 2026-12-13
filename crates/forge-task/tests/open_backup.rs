@@ -1,7 +1,13 @@
+//! 迁移备份语义切片：有待应用迁移时开库先备份，备份保留迁移前数据。
+//!
+//! v3 时点没有可用的建卡公开写径（add 写径引用 v4 才有的 tiers 列），
+//! 迁移前数据改经检查点公开写径产生（task_checkpoints 自 v1 即存在、零 FK）。
+
 mod support;
 
+use forge_task::checkpoints::CheckpointMark;
 use forge_task::migrations::open_task_db;
-use support::{backup_file_names, open_task_db_upto, seed_task};
+use support::{append_fixture_checkpoint, backup_file_names, fixed_clock, open_task_db_upto};
 
 #[cfg(test)]
 fn column_names(conn: &rusqlite::Connection, table: &str) -> Vec<String> {
@@ -21,7 +27,14 @@ fn pending_migration_backs_up_db_file_before_applying() {
     drop(open_task_db_upto(&file, 3));
     {
         let conn = rusqlite::Connection::open(&file).expect("reopen v3 db");
-        seed_task(&conn, "seed-1");
+        let clock = fixed_clock();
+        append_fixture_checkpoint(
+            &conn,
+            &clock,
+            "test-project",
+            "backup-spec",
+            CheckpointMark::Stabilized,
+        );
     }
 
     let conn = open_task_db(&file, "2026-02-02").expect("open with pending v4");
@@ -47,7 +60,7 @@ fn pending_migration_backs_up_db_file_before_applying() {
     assert!(!bak_columns.contains(&"tiers".to_owned()));
     let seeded_in_backup: i64 = bak
         .query_row(
-            "SELECT COUNT(*) FROM task_tasks WHERE id = 'seed-1'",
+            "SELECT COUNT(*) FROM task_checkpoints WHERE slug = 'backup-spec'",
             [],
             |row| row.get(0),
         )
@@ -62,7 +75,7 @@ fn pending_migration_backs_up_db_file_before_applying() {
     assert!(!live_columns.contains(&"facets".to_owned()));
     let seeded_in_live: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM task_tasks WHERE id = 'seed-1'",
+            "SELECT COUNT(*) FROM task_checkpoints WHERE slug = 'backup-spec'",
             [],
             |row| row.get(0),
         )

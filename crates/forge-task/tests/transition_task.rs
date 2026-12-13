@@ -1,10 +1,11 @@
 //! 目标 3（状态机）internal-api 切片：任务状态按程序面、工具面、人工面边表校验写入。
 //!
-//! 夹具经公开写径产生：种入待领取行（add_tasks 写径未交付），其余状态
-//! 经程序面 / 工具面的合法转移到达，不手工改状态列。
+//! 夹具经 add_tasks 公开写径产生（建卡自带一行 verb='add' 审计行），其余状态
+//! 经程序面 / 工具面的合法转移到达，不手工改状态列；行数断言按基线差值取增量。
 
 mod support;
 
+use forge_task::add::AddTaskResult;
 use forge_task::audit::{AuditActor, TaskRecordRepo};
 use forge_task::errors::TaskError;
 use forge_task::machines::{TaskAction, TaskStatus};
@@ -13,12 +14,16 @@ use forge_task::transition::{
     transition_via_tool,
 };
 use support::{
-    FixedClock, brief_of, fixed_clock, open_task_db, record_count, seed_task, status_of,
+    FixedClock, add_fixture_task, appended_records, brief_of, fixed_clock, open_task_db,
+    record_count, status_of,
 };
 
 const PROJECT_KEY: &str = "test-project";
+const SLUG: &str = "trans-spec";
 
-type TransitionCall<'c> = dyn Fn(&rusqlite::Connection, &'c FixedClock) -> Result<(), TaskError>;
+fn fixture(conn: &rusqlite::Connection, clock: &FixedClock) -> AddTaskResult {
+    add_fixture_task(conn, clock, SLUG, &[])
+}
 
 fn input<'a>(task_id: &'a str, to: TaskStatus, reason: &'a str) -> TransitionInput<'a> {
     TransitionInput {
@@ -66,113 +71,127 @@ fn reach_completed(conn: &rusqlite::Connection, clock: &FixedClock, task_id: &st
 fn program_face_legal_edge_with_registered_action_writes() {
     let root = tempfile::tempdir().expect("tempdir");
     let conn = open_task_db(&root.path().join("t.db"));
-    seed_task(&conn, "task-1");
     let clock = fixed_clock();
+    let task = fixture(&conn, &clock);
+    let task_id = task.task_id.as_str();
+    let repo = TaskRecordRepo::new(&conn, &clock);
+    let before = repo.list_by_task(task_id).expect("baseline records");
 
     transition_programmatic(
         &conn,
         &clock,
-        &input("task-1", TaskStatus::InProgress, "领取"),
+        &input(task_id, TaskStatus::InProgress, "领取"),
         TaskAction::ClaimTask,
     )
     .expect("program transition");
 
-    assert_eq!(status_of(&conn, "task-1"), "in_progress");
-    let repo = TaskRecordRepo::new(&conn, &clock);
-    let records = repo.list_by_task("task-1").expect("records");
-    assert_eq!(records.len(), 1);
-    assert_eq!(records[0].verb, "transition");
-    assert_eq!(records[0].from_status.as_deref(), Some("pending"));
-    assert_eq!(records[0].to_status.as_deref(), Some("in_progress"));
-    assert_eq!(records[0].actor, "core");
-    assert_eq!(records[0].note.as_deref(), Some("领取"));
+    assert_eq!(status_of(&conn, task_id), "in_progress");
+    let records = repo.list_by_task(task_id).expect("records");
+    let fresh = appended_records(&before, &records);
+    assert_eq!(fresh.len(), 1);
+    assert_eq!(fresh[0].verb, "transition");
+    assert_eq!(fresh[0].from_status.as_deref(), Some("pending"));
+    assert_eq!(fresh[0].to_status.as_deref(), Some("in_progress"));
+    assert_eq!(fresh[0].actor, "core");
+    assert_eq!(fresh[0].note.as_deref(), Some("领取"));
 }
 
 #[test]
 fn program_face_illegal_edge_is_rejected_and_zero_written() {
     let root = tempfile::tempdir().expect("tempdir");
     let conn = open_task_db(&root.path().join("t.db"));
-    seed_task(&conn, "task-1");
     let clock = fixed_clock();
+    let task = fixture(&conn, &clock);
+    let task_id = task.task_id.as_str();
+    let baseline = record_count(&conn, task_id);
 
     let error = transition_programmatic(
         &conn,
         &clock,
-        &input("task-1", TaskStatus::Skipped, "跳过"),
+        &input(task_id, TaskStatus::Skipped, "跳过"),
         TaskAction::ClaimTask,
     )
     .expect_err("pending -> skipped has no program edge");
 
     assert_eq!(error.code(), "ERR_INVALID_TRANSITION");
-    assert_eq!(status_of(&conn, "task-1"), "pending");
-    assert_eq!(record_count(&conn, "task-1"), 0);
+    assert_eq!(status_of(&conn, task_id), "pending");
+    assert_eq!(record_count(&conn, task_id), baseline);
 }
 
 #[test]
 fn program_face_edge_without_registered_action_is_rejected() {
     let root = tempfile::tempdir().expect("tempdir");
     let conn = open_task_db(&root.path().join("t.db"));
-    seed_task(&conn, "task-1");
     let clock = fixed_clock();
+    let task = fixture(&conn, &clock);
+    let task_id = task.task_id.as_str();
+    let baseline = record_count(&conn, task_id);
 
     let error = transition_programmatic(
         &conn,
         &clock,
-        &input("task-1", TaskStatus::Blocked, "自动阻塞"),
+        &input(task_id, TaskStatus::Blocked, "自动阻塞"),
         TaskAction::ClaimTask,
     )
     .expect_err("claimTask is not registered on pending -> blocked");
 
     assert_eq!(error.code(), "ERR_ACTION_NOT_ALLOWED");
-    assert_eq!(status_of(&conn, "task-1"), "pending");
-    assert_eq!(record_count(&conn, "task-1"), 0);
+    assert_eq!(status_of(&conn, task_id), "pending");
+    assert_eq!(record_count(&conn, task_id), baseline);
 }
 
 #[test]
 fn tool_face_legal_edge_writes_with_plugin_tool_actor() {
     let root = tempfile::tempdir().expect("tempdir");
     let conn = open_task_db(&root.path().join("t.db"));
-    seed_task(&conn, "task-1");
     let clock = fixed_clock();
-
-    tool(&conn, &clock, "task-1", TaskStatus::Blocked);
-
-    assert_eq!(status_of(&conn, "task-1"), "blocked");
+    let task = fixture(&conn, &clock);
+    let task_id = task.task_id.as_str();
     let repo = TaskRecordRepo::new(&conn, &clock);
-    let records = repo.list_by_task("task-1").expect("records");
-    assert_eq!(records.len(), 1);
-    assert_eq!(records[0].actor, "plugin-tool");
-    assert_eq!(records[0].note.as_deref(), Some("人工纠偏"));
+    let before = repo.list_by_task(task_id).expect("baseline records");
+
+    tool(&conn, &clock, task_id, TaskStatus::Blocked);
+
+    assert_eq!(status_of(&conn, task_id), "blocked");
+    let records = repo.list_by_task(task_id).expect("records");
+    let fresh = appended_records(&before, &records);
+    assert_eq!(fresh.len(), 1);
+    assert_eq!(fresh[0].actor, "plugin-tool");
+    assert_eq!(fresh[0].note.as_deref(), Some("人工纠偏"));
 }
 
 #[test]
 fn tool_face_human_only_direction_is_rejected() {
     let root = tempfile::tempdir().expect("tempdir");
     let conn = open_task_db(&root.path().join("t.db"));
-    seed_task(&conn, "task-1");
     let clock = fixed_clock();
+    let task = fixture(&conn, &clock);
+    let task_id = task.task_id.as_str();
+    let baseline = record_count(&conn, task_id);
 
-    let error = tool_with_reason(&conn, &clock, "task-1", TaskStatus::InProgress, "人工纠偏")
+    let error = tool_with_reason(&conn, &clock, task_id, TaskStatus::InProgress, "人工纠偏")
         .expect_err("pending -> in_progress is not a tool edge");
 
     assert_eq!(error.code(), "ERR_INVALID_TRANSITION");
-    assert_eq!(status_of(&conn, "task-1"), "pending");
-    assert_eq!(record_count(&conn, "task-1"), 0);
+    assert_eq!(status_of(&conn, task_id), "pending");
+    assert_eq!(record_count(&conn, task_id), baseline);
 }
 
 #[test]
 fn tool_face_missing_reason_is_rejected_before_validation() {
     let root = tempfile::tempdir().expect("tempdir");
     let conn = open_task_db(&root.path().join("t.db"));
-    seed_task(&conn, "task-1");
     let clock = fixed_clock();
+    let task = fixture(&conn, &clock);
+    let task_id = task.task_id.as_str();
+    let baseline = record_count(&conn, task_id);
 
-    let error = tool_with_reason(&conn, &clock, "task-1", TaskStatus::Blocked, "   ")
+    let error = tool_with_reason(&conn, &clock, task_id, TaskStatus::Blocked, "   ")
         .expect_err("blank reason");
 
     assert_eq!(error.code(), "ERR_REASON_REQUIRED");
-    assert_eq!(status_of(&conn, "task-1"), "pending");
-    assert_eq!(record_count(&conn, "task-1"), 0);
+    assert_eq!(status_of(&conn, task_id), "pending");
+    assert_eq!(record_count(&conn, task_id), baseline);
 }
 
 #[test]
@@ -192,98 +211,104 @@ fn tool_face_rejects_unknown_task_without_writing() {
 fn human_face_allows_any_state_minus_self() {
     let root = tempfile::tempdir().expect("tempdir");
     let conn = open_task_db(&root.path().join("t.db"));
-    seed_task(&conn, "task-1");
-    seed_task(&conn, "task-2");
     let clock = fixed_clock();
+    let first = fixture(&conn, &clock);
+    let second = fixture(&conn, &clock);
+    let first_id = first.task_id.as_str();
+    let second_id = second.task_id.as_str();
 
     transition_human(
         &conn,
         &clock,
-        &input("task-1", TaskStatus::InProgress, "人工放行"),
+        &input(first_id, TaskStatus::InProgress, "人工放行"),
         AuditActor::Ui,
     )
     .expect("human face pending -> in_progress");
 
-    reach_completed(&conn, &clock, "task-2");
+    reach_completed(&conn, &clock, second_id);
     transition_human(
         &conn,
         &clock,
-        &input("task-2", TaskStatus::Pending, "人工重开"),
+        &input(second_id, TaskStatus::Pending, "人工重开"),
         AuditActor::Ui,
     )
     .expect("human face completed -> pending");
 
-    assert_eq!(status_of(&conn, "task-1"), "in_progress");
-    assert_eq!(status_of(&conn, "task-2"), "pending");
+    assert_eq!(status_of(&conn, first_id), "in_progress");
+    assert_eq!(status_of(&conn, second_id), "pending");
 }
 
 #[test]
 fn human_face_rejects_self_transition() {
     let root = tempfile::tempdir().expect("tempdir");
     let conn = open_task_db(&root.path().join("t.db"));
-    seed_task(&conn, "task-1");
     let clock = fixed_clock();
+    let task = fixture(&conn, &clock);
+    let task_id = task.task_id.as_str();
+    let baseline = record_count(&conn, task_id);
 
     let error = transition_human(
         &conn,
         &clock,
-        &input("task-1", TaskStatus::Pending, "原地"),
+        &input(task_id, TaskStatus::Pending, "原地"),
         AuditActor::Ui,
     )
     .expect_err("human face excludes self");
 
     assert_eq!(error.code(), "ERR_INVALID_TRANSITION");
-    assert_eq!(status_of(&conn, "task-1"), "pending");
-    assert_eq!(record_count(&conn, "task-1"), 0);
+    assert_eq!(status_of(&conn, task_id), "pending");
+    assert_eq!(record_count(&conn, task_id), baseline);
 }
 
 #[test]
 fn program_face_rejects_missing_reason_on_every_face() {
     let root = tempfile::tempdir().expect("tempdir");
     let conn = open_task_db(&root.path().join("t.db"));
-    seed_task(&conn, "task-1");
     let clock = fixed_clock();
+    let task = fixture(&conn, &clock);
+    let task_id = task.task_id.as_str();
+    let baseline = record_count(&conn, task_id);
 
-    let calls: [(&str, &TransitionCall<'_>); 2] = [
-        ("program", &|conn, clock| {
-            transition_programmatic(
-                conn,
-                clock,
-                &input("task-1", TaskStatus::InProgress, "  "),
-                TaskAction::ClaimTask,
-            )
-        }),
-        ("human", &|conn, clock| {
-            transition_human(
-                conn,
-                clock,
-                &input("task-1", TaskStatus::InProgress, " "),
-                AuditActor::Ui,
-            )
-        }),
-    ];
-    for (face, run) in calls {
-        let error = run(&conn, &clock).expect_err("blank reason");
-        assert_eq!(error.code(), "ERR_REASON_REQUIRED", "face {face}");
-    }
+    let program_error = transition_programmatic(
+        &conn,
+        &clock,
+        &input(task_id, TaskStatus::InProgress, "  "),
+        TaskAction::ClaimTask,
+    )
+    .expect_err("blank reason");
+    assert_eq!(program_error.code(), "ERR_REASON_REQUIRED", "program face");
 
-    assert_eq!(status_of(&conn, "task-1"), "pending");
-    assert_eq!(record_count(&conn, "task-1"), 0);
+    let human_error = transition_human(
+        &conn,
+        &clock,
+        &input(task_id, TaskStatus::InProgress, " "),
+        AuditActor::Ui,
+    )
+    .expect_err("blank reason");
+    assert_eq!(human_error.code(), "ERR_REASON_REQUIRED", "human face");
+
+    assert_eq!(status_of(&conn, task_id), "pending");
+    assert_eq!(record_count(&conn, task_id), baseline);
 }
 
 #[test]
 fn program_face_completed_to_interrupted_keeps_both_repair_edges_legal() {
     let root = tempfile::tempdir().expect("tempdir");
     let conn = open_task_db(&root.path().join("t.db"));
-    seed_task(&conn, "task-1");
-    seed_task(&conn, "task-2");
     let clock = fixed_clock();
-    reach_completed(&conn, &clock, "task-1");
-    reach_completed(&conn, &clock, "task-2");
+    let first = fixture(&conn, &clock);
+    let second = fixture(&conn, &clock);
+    let first_id = first.task_id.as_str();
+    let second_id = second.task_id.as_str();
+    let repo = TaskRecordRepo::new(&conn, &clock);
+    let first_before = repo.list_by_task(first_id).expect("baseline records");
+    let second_before = repo.list_by_task(second_id).expect("baseline records");
+    reach_completed(&conn, &clock, first_id);
+    reach_completed(&conn, &clock, second_id);
 
-    for (task_id, action) in [
-        ("task-1", TaskAction::RejectLanding),
-        ("task-2", TaskAction::ReviewTaskAc),
+    for (task_id, action, baseline) in [
+        (first_id, TaskAction::RejectLanding, &first_before),
+        (second_id, TaskAction::ReviewTaskAc, &second_before),
     ] {
         transition_programmatic(
             &conn,
@@ -294,10 +319,10 @@ fn program_face_completed_to_interrupted_keeps_both_repair_edges_legal() {
         .unwrap_or_else(|error| panic!("{action:?} transition must stay legal: {error}"));
 
         assert_eq!(status_of(&conn, task_id), "interrupted");
-        let repo = TaskRecordRepo::new(&conn, &clock);
         let records = repo.list_by_task(task_id).expect("records");
-        assert_eq!(records.len(), 3);
-        let repair_row = records
+        let fresh = appended_records(baseline, &records);
+        assert_eq!(fresh.len(), 3);
+        let repair_row = fresh
             .iter()
             .find(|row| row.to_status.as_deref() == Some("interrupted"))
             .expect("repair transition row");
@@ -310,23 +335,26 @@ fn program_face_completed_to_interrupted_keeps_both_repair_edges_legal() {
 fn program_face_unblock_moves_blocked_back_to_pending() {
     let root = tempfile::tempdir().expect("tempdir");
     let conn = open_task_db(&root.path().join("t.db"));
-    seed_task(&conn, "task-1");
     let clock = fixed_clock();
-    tool(&conn, &clock, "task-1", TaskStatus::Blocked);
+    let task = fixture(&conn, &clock);
+    let task_id = task.task_id.as_str();
+    let repo = TaskRecordRepo::new(&conn, &clock);
+    let before = repo.list_by_task(task_id).expect("baseline records");
+    tool(&conn, &clock, task_id, TaskStatus::Blocked);
 
     transition_programmatic(
         &conn,
         &clock,
-        &input("task-1", TaskStatus::Pending, "解除阻塞"),
+        &input(task_id, TaskStatus::Pending, "解除阻塞"),
         TaskAction::UnblockTask,
     )
     .expect("unblock transition");
 
-    assert_eq!(status_of(&conn, "task-1"), "pending");
-    let repo = TaskRecordRepo::new(&conn, &clock);
-    let records = repo.list_by_task("task-1").expect("records");
-    assert_eq!(records.len(), 2);
-    let unblock_row = records
+    assert_eq!(status_of(&conn, task_id), "pending");
+    let records = repo.list_by_task(task_id).expect("records");
+    let fresh = appended_records(&before, &records);
+    assert_eq!(fresh.len(), 2);
+    let unblock_row = fresh
         .iter()
         .find(|row| row.from_status.as_deref() == Some("blocked"))
         .expect("unblock transition row");
@@ -338,8 +366,10 @@ fn program_face_unblock_moves_blocked_back_to_pending() {
 fn status_update_and_audit_record_commit_and_rollback_together() {
     let root = tempfile::tempdir().expect("tempdir");
     let conn = open_task_db(&root.path().join("t.db"));
-    seed_task(&conn, "task-1");
     let clock = fixed_clock();
+    let task = fixture(&conn, &clock);
+    let task_id = task.task_id.as_str();
+    let baseline = record_count(&conn, task_id);
     conn.execute(
         "CREATE TRIGGER test_abort_records BEFORE INSERT ON task_records
          BEGIN SELECT RAISE(ABORT, 'test: audit insert fails'); END",
@@ -350,26 +380,26 @@ fn status_update_and_audit_record_commit_and_rollback_together() {
     let error = transition_programmatic(
         &conn,
         &clock,
-        &input("task-1", TaskStatus::InProgress, "领取"),
+        &input(task_id, TaskStatus::InProgress, "领取"),
         TaskAction::ClaimTask,
     )
     .expect_err("audit insert aborted");
 
     assert_eq!(error.code(), "ERR_DB_ERROR");
-    assert_eq!(status_of(&conn, "task-1"), "pending");
-    assert_eq!(record_count(&conn, "task-1"), 0);
+    assert_eq!(status_of(&conn, task_id), "pending");
+    assert_eq!(record_count(&conn, task_id), baseline);
 
     conn.execute("DROP TRIGGER test_abort_records", [])
         .expect("remove fault-injection trigger");
     transition_programmatic(
         &conn,
         &clock,
-        &input("task-1", TaskStatus::InProgress, "领取"),
+        &input(task_id, TaskStatus::InProgress, "领取"),
         TaskAction::ClaimTask,
     )
     .expect("transition after trigger removal");
-    assert_eq!(status_of(&conn, "task-1"), "in_progress");
-    assert_eq!(record_count(&conn, "task-1"), 1);
+    assert_eq!(status_of(&conn, task_id), "in_progress");
+    assert_eq!(record_count(&conn, task_id), baseline + 1);
 }
 
 fn requeue_input<'a>(task_id: &'a str, brief: &'a str, reason: &'a str) -> RequeueInput<'a> {
@@ -385,12 +415,15 @@ fn requeue_input<'a>(task_id: &'a str, brief: &'a str, reason: &'a str) -> Reque
 fn requeue_moves_in_progress_back_to_pending_with_revised_brief() {
     let root = tempfile::tempdir().expect("tempdir");
     let conn = open_task_db(&root.path().join("t.db"));
-    seed_task(&conn, "task-1");
     let clock = fixed_clock();
+    let task = fixture(&conn, &clock);
+    let task_id = task.task_id.as_str();
+    let repo = TaskRecordRepo::new(&conn, &clock);
+    let before = repo.list_by_task(task_id).expect("baseline records");
     transition_programmatic(
         &conn,
         &clock,
-        &input("task-1", TaskStatus::InProgress, "领取"),
+        &input(task_id, TaskStatus::InProgress, "领取"),
         TaskAction::ClaimTask,
     )
     .expect("claim");
@@ -402,17 +435,17 @@ fn requeue_moves_in_progress_back_to_pending_with_revised_brief() {
     revise_and_requeue(
         &conn,
         &clock,
-        &requeue_input("task-1", "修订后的简报", "worker 死了，纠偏重排"),
+        &requeue_input(task_id, "修订后的简报", "worker 死了，纠偏重排"),
         &no_occupancy,
     )
     .expect("requeue in_progress");
 
-    assert_eq!(status_of(&conn, "task-1"), "pending");
-    assert_eq!(brief_of(&conn, "task-1").as_deref(), Some("修订后的简报"));
-    let repo = TaskRecordRepo::new(&conn, &clock);
-    let records = repo.list_by_task("task-1").expect("records");
-    assert_eq!(records.len(), 2);
-    let requeue_row = records
+    assert_eq!(status_of(&conn, task_id), "pending");
+    assert_eq!(brief_of(&conn, task_id).as_deref(), Some("修订后的简报"));
+    let records = repo.list_by_task(task_id).expect("records");
+    let fresh = appended_records(&before, &records);
+    assert_eq!(fresh.len(), 2);
+    let requeue_row = fresh
         .iter()
         .find(|row| row.to_status.as_deref() == Some("pending"))
         .expect("requeue transition row");
@@ -427,32 +460,35 @@ fn requeue_moves_in_progress_back_to_pending_with_revised_brief() {
 fn requeue_moves_interrupted_back_to_pending_with_revised_brief() {
     let root = tempfile::tempdir().expect("tempdir");
     let conn = open_task_db(&root.path().join("t.db"));
-    seed_task(&conn, "task-1");
     let clock = fixed_clock();
+    let task = fixture(&conn, &clock);
+    let task_id = task.task_id.as_str();
+    let repo = TaskRecordRepo::new(&conn, &clock);
+    let before = repo.list_by_task(task_id).expect("baseline records");
     transition_programmatic(
         &conn,
         &clock,
-        &input("task-1", TaskStatus::InProgress, "领取"),
+        &input(task_id, TaskStatus::InProgress, "领取"),
         TaskAction::ClaimTask,
     )
     .expect("claim");
-    tool(&conn, &clock, "task-1", TaskStatus::Interrupted);
+    tool(&conn, &clock, task_id, TaskStatus::Interrupted);
 
     let no_occupancy = |_conn: &rusqlite::Connection| Ok(false);
     revise_and_requeue(
         &conn,
         &clock,
-        &requeue_input("task-1", "重排简报", "中断纠偏"),
+        &requeue_input(task_id, "重排简报", "中断纠偏"),
         &no_occupancy,
     )
     .expect("requeue interrupted");
 
-    assert_eq!(status_of(&conn, "task-1"), "pending");
-    assert_eq!(brief_of(&conn, "task-1").as_deref(), Some("重排简报"));
-    let repo = TaskRecordRepo::new(&conn, &clock);
-    let records = repo.list_by_task("task-1").expect("records");
-    assert_eq!(records.len(), 3);
-    let requeue_row = records
+    assert_eq!(status_of(&conn, task_id), "pending");
+    assert_eq!(brief_of(&conn, task_id).as_deref(), Some("重排简报"));
+    let records = repo.list_by_task(task_id).expect("records");
+    let fresh = appended_records(&before, &records);
+    assert_eq!(fresh.len(), 3);
+    let requeue_row = fresh
         .iter()
         .find(|row| row.from_status.as_deref() == Some("interrupted"))
         .expect("requeue transition row");
@@ -464,78 +500,85 @@ fn requeue_moves_interrupted_back_to_pending_with_revised_brief() {
 fn requeue_is_rejected_while_in_flight_and_state_is_unchanged() {
     let root = tempfile::tempdir().expect("tempdir");
     let conn = open_task_db(&root.path().join("t.db"));
-    seed_task(&conn, "task-1");
     let clock = fixed_clock();
+    let task = fixture(&conn, &clock);
+    let task_id = task.task_id.as_str();
     transition_programmatic(
         &conn,
         &clock,
-        &input("task-1", TaskStatus::InProgress, "领取"),
+        &input(task_id, TaskStatus::InProgress, "领取"),
         TaskAction::ClaimTask,
     )
     .expect("claim");
+    let baseline = record_count(&conn, task_id);
 
     let in_flight = |_conn: &rusqlite::Connection| Ok(true);
     let error = revise_and_requeue(
         &conn,
         &clock,
-        &requeue_input("task-1", "新简报", "纠偏"),
+        &requeue_input(task_id, "新简报", "纠偏"),
         &in_flight,
     )
     .expect_err("task has an in-flight worker");
 
     assert_eq!(error.code(), "ERR_TASK_IN_FLIGHT");
-    assert_eq!(status_of(&conn, "task-1"), "in_progress");
-    assert!(brief_of(&conn, "task-1").is_none());
-    assert_eq!(record_count(&conn, "task-1"), 1);
+    assert_eq!(status_of(&conn, task_id), "in_progress");
+    assert_eq!(brief_of(&conn, task_id).as_deref(), Some("切片简报"));
+    assert_eq!(record_count(&conn, task_id), baseline);
 }
 
 #[test]
 fn requeue_rejects_non_requeueable_status_without_writing() {
     let root = tempfile::tempdir().expect("tempdir");
     let conn = open_task_db(&root.path().join("t.db"));
-    seed_task(&conn, "task-1");
-    seed_task(&conn, "task-2");
     let clock = fixed_clock();
+    let first = fixture(&conn, &clock);
+    let second = fixture(&conn, &clock);
+    let first_id = first.task_id.as_str();
+    let second_id = second.task_id.as_str();
 
     let no_occupancy = |_conn: &rusqlite::Connection| Ok(false);
     let error = revise_and_requeue(
         &conn,
         &clock,
-        &requeue_input("task-1", "新简报", "纠偏"),
+        &requeue_input(first_id, "新简报", "纠偏"),
         &no_occupancy,
     )
     .expect_err("pending is not requeueable");
 
     assert_eq!(error.code(), "ERR_TASK_LOCKED");
-    assert_eq!(status_of(&conn, "task-1"), "pending");
-    assert!(brief_of(&conn, "task-1").is_none());
+    assert_eq!(status_of(&conn, first_id), "pending");
+    assert_eq!(brief_of(&conn, first_id).as_deref(), Some("切片简报"));
 
-    reach_completed(&conn, &clock, "task-2");
+    reach_completed(&conn, &clock, second_id);
+    let baseline = record_count(&conn, second_id);
     let error = revise_and_requeue(
         &conn,
         &clock,
-        &requeue_input("task-2", "新简报", "纠偏"),
+        &requeue_input(second_id, "新简报", "纠偏"),
         &no_occupancy,
     )
     .expect_err("completed is not requeueable");
 
     assert_eq!(error.code(), "ERR_TASK_LOCKED");
-    assert_eq!(status_of(&conn, "task-2"), "completed");
-    assert_eq!(record_count(&conn, "task-2"), 2);
+    assert_eq!(status_of(&conn, second_id), "completed");
+    assert_eq!(record_count(&conn, second_id), baseline);
 }
 
 #[test]
 fn requeue_rejects_blank_reason_and_unknown_task_without_writing() {
     let root = tempfile::tempdir().expect("tempdir");
     let conn = open_task_db(&root.path().join("t.db"));
-    seed_task(&conn, "task-1");
     let clock = fixed_clock();
+    let task = fixture(&conn, &clock);
+    let task_id = task.task_id.as_str();
+    let baseline = record_count(&conn, task_id);
 
     let no_occupancy = |_conn: &rusqlite::Connection| Ok(false);
     let error = revise_and_requeue(
         &conn,
         &clock,
-        &requeue_input("task-1", "新简报", "   "),
+        &requeue_input(task_id, "新简报", "   "),
         &no_occupancy,
     )
     .expect_err("blank reason");
@@ -550,26 +593,27 @@ fn requeue_rejects_blank_reason_and_unknown_task_without_writing() {
     .expect_err("unknown task");
     assert_eq!(error.code(), "ERR_TASK_NOT_FOUND");
 
-    assert_eq!(status_of(&conn, "task-1"), "pending");
-    assert_eq!(record_count(&conn, "task-1"), 0);
+    assert_eq!(status_of(&conn, task_id), "pending");
+    assert_eq!(record_count(&conn, task_id), baseline);
 }
 
 #[test]
 fn program_face_rejects_terminal_source() {
     let root = tempfile::tempdir().expect("tempdir");
     let conn = open_task_db(&root.path().join("t.db"));
-    seed_task(&conn, "task-1");
     let clock = fixed_clock();
-    reach_completed(&conn, &clock, "task-1");
+    let task = fixture(&conn, &clock);
+    let task_id = task.task_id.as_str();
+    reach_completed(&conn, &clock, task_id);
 
     let error = transition_programmatic(
         &conn,
         &clock,
-        &input("task-1", TaskStatus::InProgress, "重领"),
+        &input(task_id, TaskStatus::InProgress, "重领"),
         TaskAction::ClaimTask,
     )
     .expect_err("completed is terminal on the program face");
 
     assert_eq!(error.code(), "ERR_INVALID_TRANSITION");
-    assert_eq!(status_of(&conn, "task-1"), "completed");
+    assert_eq!(status_of(&conn, task_id), "completed");
 }

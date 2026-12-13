@@ -13,7 +13,7 @@ use forge_task::submit::{
 };
 use forge_task::update::{UpdateTaskInput, update_task};
 use serde_json::Value;
-use support::{add_fixture_task, fixed_clock, open_task_db, status_of};
+use support::{fixed_clock, open_task_db, status_of};
 
 const PROJECT_KEY: &str = "test-project";
 const SLUG: &str = "submit-spec";
@@ -517,15 +517,6 @@ fn concurrent_settlements_admit_exactly_one_winner() {
         }
     }
     assert_eq!(settlement_count(&conn_a, &task.task_id), 1);
-}
-
-#[test]
-fn add_fixture_task_still_available_for_other_slices() {
-    let root = tempfile::tempdir().expect("tempdir");
-    let conn = open_task_db(&root.path().join("t.db"));
-    let clock = fixed_clock();
-    let task = add_fixture_task(&conn, &clock, SLUG, &[]);
-    assert_eq!(status_of(&conn, &task.task_id), "pending");
 }
 
 #[test]

@@ -50,7 +50,6 @@ const T1: &str = "2026-06-01T09:00:00.000Z";
 const T2: &str = "2026-06-01T10:00:00.000Z";
 
 #[cfg(test)]
-#[cfg(test)]
 fn add_with_priority(
     conn: &rusqlite::Connection,
     clock: &support::FixedClock,

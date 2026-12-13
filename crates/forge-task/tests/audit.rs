@@ -1,9 +1,13 @@
+//! 目标 7（审计）internal-api 切片：每动作一行只追加记录。
+//!
+//! 夹具经 add_tasks 公开写径产生；建卡写径自带一行 verb='add' 审计行，
+//! 断言一律按记录 id 差集取增量行，不依赖绝对行号。
+
 mod support;
 
-use forge_task::audit::{AuditActor, AuditAppend, TaskRecordRepo};
+use forge_task::audit::{AuditActor, AuditAppend, AuditRecord, TaskRecordRepo};
 use forge_task::errors::TaskError;
-use rusqlite::params;
-use support::{FixedClock, fixed_clock, open_task_db, seed_task};
+use support::{FixedClock, add_fixture_task, appended_records, fixed_clock, open_task_db};
 
 fn sample<'a>(
     task_id: &'a str,
@@ -25,27 +29,38 @@ fn sample<'a>(
     }
 }
 
+#[cfg(test)]
+fn fixture<'a>(
+    conn: &'a rusqlite::Connection,
+    clock: &'a FixedClock,
+) -> (String, Vec<AuditRecord>, TaskRecordRepo<'a>) {
+    let task = add_fixture_task(conn, clock, "audit-spec", &[]);
+    let repo = TaskRecordRepo::new(conn, clock);
+    let before = repo.list_by_task(&task.task_id).expect("baseline records");
+    (task.task_id, before, repo)
+}
+
 #[test]
 fn append_writes_one_row_per_action() {
     let root = tempfile::tempdir().expect("tempdir");
     let conn = open_task_db(&root.path().join("audit.db"));
-    seed_task(&conn, "task-1");
     let clock = fixed_clock();
-    let repo = TaskRecordRepo::new(&conn, &clock);
+    let (task_id, before, repo) = fixture(&conn, &clock);
 
-    repo.append(&sample("task-1", "add", None, None))
+    repo.append(&sample(&task_id, "add", None, None))
         .expect("append add");
     repo.append(&sample(
-        "task-1",
+        &task_id,
         "claimTask",
         Some("pending"),
         Some("in_progress"),
     ))
     .expect("append claim");
 
-    let records = repo.list_by_task("task-1").expect("list records");
-    assert_eq!(records.len(), 2);
-    let mut verbs: Vec<&str> = records.iter().map(|r| r.verb.as_str()).collect();
+    let records = repo.list_by_task(&task_id).expect("list records");
+    let fresh = appended_records(&before, &records);
+    assert_eq!(fresh.len(), 2);
+    let mut verbs: Vec<&str> = fresh.iter().map(|r| r.verb.as_str()).collect();
     verbs.sort_unstable();
     assert_eq!(verbs, ["add", "claimTask"]);
 }
@@ -54,12 +69,11 @@ fn append_writes_one_row_per_action() {
 fn append_carries_statuses_reason_actor_session_and_time() {
     let root = tempfile::tempdir().expect("tempdir");
     let conn = open_task_db(&root.path().join("audit.db"));
-    seed_task(&conn, "task-1");
     let clock = fixed_clock();
-    let repo = TaskRecordRepo::new(&conn, &clock);
+    let (task_id, before, repo) = fixture(&conn, &clock);
 
     repo.append(&AuditAppend {
-        task_id: "task-1",
+        task_id: &task_id,
         verb: "transitionTask",
         from_status: Some("in_progress"),
         to_status: Some("interrupted"),
@@ -72,9 +86,10 @@ fn append_carries_statuses_reason_actor_session_and_time() {
     })
     .expect("append transition");
 
-    let records = repo.list_by_task("task-1").expect("list records");
-    assert_eq!(records.len(), 1);
-    let record = &records[0];
+    let records = repo.list_by_task(&task_id).expect("list records");
+    let fresh = appended_records(&before, &records);
+    assert_eq!(fresh.len(), 1);
+    let record = fresh[0];
     assert_eq!(record.from_status.as_deref(), Some("in_progress"));
     assert_eq!(record.to_status.as_deref(), Some("interrupted"));
     assert_eq!(record.note.as_deref(), Some("worker 跑飞，人工纠偏"));
@@ -89,12 +104,11 @@ fn append_carries_statuses_reason_actor_session_and_time() {
 fn append_covers_optional_payload_and_loop_sourced_columns() {
     let root = tempfile::tempdir().expect("tempdir");
     let conn = open_task_db(&root.path().join("audit.db"));
-    seed_task(&conn, "task-1");
     let clock = fixed_clock();
-    let repo = TaskRecordRepo::new(&conn, &clock);
+    let (task_id, before, repo) = fixture(&conn, &clock);
 
     repo.append(&AuditAppend {
-        task_id: "task-1",
+        task_id: &task_id,
         verb: "claimTask",
         from_status: Some("pending"),
         to_status: Some("in_progress"),
@@ -107,10 +121,12 @@ fn append_covers_optional_payload_and_loop_sourced_columns() {
     })
     .expect("append claim");
 
-    let records = repo.list_by_task("task-1").expect("list records");
-    assert_eq!(records[0].payload_json.as_deref(), Some(r#"{"brief":"b"}"#));
-    assert_eq!(records[0].dispatch_digest.as_deref(), Some("digest-1"));
-    assert!(records[0].loop_sourced);
+    let records = repo.list_by_task(&task_id).expect("list records");
+    let fresh = appended_records(&before, &records);
+    assert_eq!(fresh.len(), 1);
+    assert_eq!(fresh[0].payload_json.as_deref(), Some(r#"{"brief":"b"}"#));
+    assert_eq!(fresh[0].dispatch_digest.as_deref(), Some("digest-1"));
+    assert!(fresh[0].loop_sourced);
 }
 
 #[test]
@@ -133,10 +149,9 @@ fn unknown_task_is_rejected_with_zero_rows() {
 fn records_are_append_only_via_triggers() {
     let root = tempfile::tempdir().expect("tempdir");
     let conn = open_task_db(&root.path().join("audit.db"));
-    seed_task(&conn, "task-1");
     let clock = fixed_clock();
-    let repo = TaskRecordRepo::new(&conn, &clock);
-    repo.append(&sample("task-1", "add", None, None))
+    let (task_id, before, repo) = fixture(&conn, &clock);
+    repo.append(&sample(&task_id, "add", None, None))
         .expect("append");
 
     let update_err = conn
@@ -158,40 +173,49 @@ fn records_are_append_only_via_triggers() {
         "DELETE 拒绝应来自只追加触发器"
     );
 
-    let records = repo.list_by_task("task-1").expect("list records");
-    assert_eq!(records.len(), 1);
-    assert_eq!(records[0].verb, "add", "原行未被篡改");
+    let records = repo.list_by_task(&task_id).expect("list records");
+    assert_eq!(records.len(), before.len() + 1, "原行未被篡改");
+    let fresh = appended_records(&before, &records);
+    assert_eq!(fresh.len(), 1);
+    assert_eq!(fresh[0].verb, "add", "原行未被篡改");
 }
 
 #[test]
 fn list_by_task_orders_by_time_and_scopes_to_task() {
     let root = tempfile::tempdir().expect("tempdir");
     let conn = open_task_db(&root.path().join("audit.db"));
-    seed_task(&conn, "task-1");
-    seed_task(&conn, "task-2");
     let clock = fixed_clock();
-    let repo = TaskRecordRepo::new(&conn, &clock);
+    let (first, first_before, repo) = fixture(&conn, &clock);
+    let second = add_fixture_task(&conn, &clock, "audit-spec", &[]);
+    let second_id = second.task_id.as_str();
+    let second_before = repo.list_by_task(second_id).expect("baseline records");
 
-    repo.append(&sample("task-1", "add", None, None))
+    repo.append(&sample(&first, "add", None, None))
         .expect("append first");
     let later_clock = FixedClock(clock.0 + chrono::Duration::seconds(60));
     let repo_later = TaskRecordRepo::new(&conn, &later_clock);
     repo_later
-        .append(&sample("task-2", "add", None, None))
+        .append(&sample(second_id, "add", None, None))
         .expect("append other task");
     repo_later
         .append(&sample(
-            "task-1",
+            &first,
             "claimTask",
             Some("pending"),
             Some("in_progress"),
         ))
         .expect("append second");
 
-    let records = repo.list_by_task("task-1").expect("list records");
-    assert_eq!(records.len(), 2, "不串任务");
-    assert_eq!(records[0].verb, "add");
-    assert_eq!(records[1].verb, "claimTask");
+    let records = repo.list_by_task(&first).expect("list records");
+    let fresh = appended_records(&first_before, &records);
+    assert_eq!(fresh.len(), 2, "不串任务");
+    assert_eq!(fresh[0].verb, "add");
+    assert_eq!(fresh[1].verb, "claimTask");
+
+    let other = repo.list_by_task(second_id).expect("list other records");
+    let fresh_other = appended_records(&second_before, &other);
+    assert_eq!(fresh_other.len(), 1, "不串任务");
+    assert_eq!(fresh_other[0].verb, "add");
 }
 
 #[test]
@@ -201,25 +225,20 @@ fn actor_vocabulary_maps_to_check_constraint_values() {
     assert_eq!(AuditActor::Core.as_str(), "core");
     let root = tempfile::tempdir().expect("tempdir");
     let conn = open_task_db(&root.path().join("audit.db"));
-    seed_task(&conn, "task-1");
     let clock = fixed_clock();
-    let repo = TaskRecordRepo::new(&conn, &clock);
+    let (task_id, before, repo) = fixture(&conn, &clock);
     repo.append(&AuditAppend {
         actor: AuditActor::Core,
         ..sample(
-            "task-1",
+            &task_id,
             "pauseTask",
             Some("in_progress"),
             Some("suspended"),
         )
     })
     .expect("append core actor");
-    let actor: String = conn
-        .query_row(
-            "SELECT actor FROM task_records WHERE task_id = ?1",
-            params!["task-1"],
-            |row| row.get(0),
-        )
-        .expect("actor column");
-    assert_eq!(actor, "core");
+    let records = repo.list_by_task(&task_id).expect("list records");
+    let fresh = appended_records(&before, &records);
+    assert_eq!(fresh.len(), 1);
+    assert_eq!(fresh[0].actor, "core");
 }
