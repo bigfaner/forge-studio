@@ -1,11 +1,13 @@
-//! 检查点：task_checkpoints 只追加流水唯一写径。
-//! 语义对齐 dsh `plugins/task-loop/host/domain/checkpoints/service.ts@91a4736d`：
-//! 五类里程碑标记受唯一键 (project_key, slug, mark, wave_seq) 约束，derived-to-child 豁免；
-//! review-wave-N 缺省波次取当前最大波次加一（首波 = 1），显式传入优先；快照计数与基线提交由调用方传入。
+//! 检查点：task_checkpoints 只追加流水唯一写径；四项指标纯函数口径对齐
+//! dsh `plugins/task-loop/host/domain/checkpoints/metrics.ts@91a4736d`（波次缺省 = 最大波次 + 1）。
+
+use std::cmp::Reverse;
+use std::collections::HashSet;
 
 use chrono::SecondsFormat;
 use forge_infra::ports::Clock;
 use rusqlite::Connection;
+use serde_json::Value;
 
 use crate::errors::TaskError;
 use crate::repos::CheckpointRepo;
@@ -160,4 +162,127 @@ fn wave_seq_invalid(mark: CheckpointMark) -> TaskError {
     TaskError::CheckpointWaveSeqInvalid {
         mark: mark.as_str().to_owned(),
     }
+}
+
+pub const EVIDENCE_SOURCE_KEY: &str = "source";
+pub const EVIDENCE_SOURCE_REVIEW: &str = "review";
+
+const RESULT_SUCCESS: &str = "success";
+const RESULT_BLOCKED: &str = "blocked";
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ContainerMetrics {
+    pub first_pass_rate: f64,
+    pub rework_ratio: f64,
+    pub review_waves: u64,
+    pub fix_density: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct MetricsSettlement<'a> {
+    pub task_id: &'a str,
+    pub seq: i64,
+    pub created_at: &'a str,
+    pub result: &'a str,
+    pub fix_root_id: Option<&'a str>,
+    pub commit_hash: Option<&'a str>,
+    pub evidence_json: Option<&'a str>,
+}
+
+/// 四指标按容器现算的纯函数（正本 `metrics.ts@91a4736d`）：全部比率 0–1，分母为零取 0；
+/// 复核来源（evidence_json `source` = `review`）的结算行不计入任何一项；
+/// fix_density = fix 链去重 × 每链最新 success 的 commit_hash 去重 ÷ 已结算任务数。
+#[must_use]
+pub fn compute_container_metrics(
+    settlements: &[MetricsSettlement<'_>],
+    review_waves: u64,
+) -> ContainerMetrics {
+    let mut rows: Vec<&MetricsSettlement<'_>> = settlements
+        .iter()
+        .filter(|row| !is_review_row(row.evidence_json))
+        .collect();
+    rows.sort_by(|a, b| (a.created_at, a.seq).cmp(&(b.created_at, b.seq)));
+
+    let (settled_tasks, first_pass_tasks) = first_settlement_totals(&rows);
+    let total_rows = rows.len() as u64;
+    let root_blocked_rows = rows
+        .iter()
+        .filter(|row| row.fix_root_id.is_none() && row.result == RESULT_BLOCKED)
+        .count() as u64;
+    let fix_chain_commits = latest_success_commits_by_chain(&rows).len() as u64;
+
+    ContainerMetrics {
+        first_pass_rate: ratio(first_pass_tasks, settled_tasks),
+        rework_ratio: ratio(root_blocked_rows, total_rows),
+        review_waves,
+        fix_density: ratio(fix_chain_commits, settled_tasks),
+    }
+}
+
+/// 首结算判定：排序锚 created_at, seq（对齐正本 ORDER BY；UUID 无序禁按 id），每任务最早一行定首过。
+fn first_settlement_totals(rows: &[&MetricsSettlement<'_>]) -> (u64, u64) {
+    let mut settled_tasks = 0u64;
+    let mut first_pass_tasks = 0u64;
+    let mut seen: HashSet<&str> = HashSet::new();
+    for row in rows {
+        if seen.insert(row.task_id) {
+            settled_tasks += 1;
+            if row.result == RESULT_SUCCESS {
+                first_pass_tasks += 1;
+            }
+        }
+    }
+    (settled_tasks, first_pass_tasks)
+}
+
+fn latest_success_commits_by_chain<'a>(rows: &[&MetricsSettlement<'a>]) -> HashSet<&'a str> {
+    let mut chain_rows: Vec<(&str, &MetricsSettlement<'a>)> = rows
+        .iter()
+        .copied()
+        .filter_map(|row| {
+            row.fix_root_id
+                .filter(|_| row.result == RESULT_SUCCESS)
+                .map(|root| (root, row))
+        })
+        .collect();
+    chain_rows.sort_by(|a, b| {
+        (a.0, Reverse(a.1.created_at), Reverse(a.1.seq)).cmp(&(
+            b.0,
+            Reverse(b.1.created_at),
+            Reverse(b.1.seq),
+        ))
+    });
+
+    let mut resolved_chains: HashSet<&str> = HashSet::new();
+    let mut commits: HashSet<&str> = HashSet::new();
+    for (root, row) in chain_rows {
+        if resolved_chains.contains(root) {
+            continue;
+        }
+        if let Some(hash) = row.commit_hash {
+            commits.insert(hash);
+            resolved_chains.insert(root);
+        }
+    }
+    commits
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "计数级分子分母远小于 f64 精度上限"
+)]
+fn ratio(numerator: u64, denominator: u64) -> f64 {
+    if denominator == 0 {
+        0.0
+    } else {
+        numerator as f64 / denominator as f64
+    }
+}
+
+/// 与 dsh `json_extract(evidence_json, '$.source')` 同语义：NULL 或非法 JSON 视为非复核行。
+fn is_review_row(evidence_json: Option<&str>) -> bool {
+    evidence_json
+        .and_then(|json| serde_json::from_str::<Value>(json).ok())
+        .and_then(|value| value.get(EVIDENCE_SOURCE_KEY)?.as_str().map(str::to_owned))
+        .is_some_and(|source| source == EVIDENCE_SOURCE_REVIEW)
 }
