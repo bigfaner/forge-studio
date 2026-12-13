@@ -101,9 +101,18 @@ fn find_subslice(hay: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "porcelain 协议字段全集：detached/bare/prunable/locked 均为规范要求的状态位"
+)]
 pub struct WorktreeEntry {
     pub path: String,
     pub branch: Option<String>,
+    pub head: Option<String>,
+    pub detached: bool,
+    pub bare: bool,
+    pub prunable: bool,
+    pub locked: bool,
 }
 
 #[must_use]
@@ -125,11 +134,36 @@ pub fn parse_worktree_porcelain(output: &str) -> Vec<WorktreeEntry> {
             current = Some(WorktreeEntry {
                 path: rest.to_owned(),
                 branch: None,
+                head: None,
+                detached: false,
+                bare: false,
+                prunable: false,
+                locked: false,
             });
         } else if let Some(rest) = trimmed.strip_prefix("branch ")
             && let Some(entry) = current.as_mut()
         {
             entry.branch = Some(rest.to_owned());
+        } else if let Some(rest) = trimmed.strip_prefix("HEAD ")
+            && let Some(entry) = current.as_mut()
+        {
+            entry.head = Some(rest.to_owned());
+        } else if trimmed == "detached"
+            && let Some(entry) = current.as_mut()
+        {
+            entry.detached = true;
+        } else if trimmed == "bare"
+            && let Some(entry) = current.as_mut()
+        {
+            entry.bare = true;
+        } else if let Some(_) = trimmed.strip_prefix("prunable")
+            && let Some(entry) = current.as_mut()
+        {
+            entry.prunable = true;
+        } else if let Some(_) = trimmed.strip_prefix("locked")
+            && let Some(entry) = current.as_mut()
+        {
+            entry.locked = true;
         }
     }
     if let Some(entry) = current.take() {
@@ -150,6 +184,55 @@ pub fn is_in_worktree_tree(entries: &[WorktreeEntry], dir: &str) -> bool {
 fn normalize_fs_path(path: &str) -> String {
     let slashed = path.replace('\\', "/");
     slashed.trim_end_matches('/').to_lowercase()
+}
+
+// 精确匹配专用键：与 normalize_fs_path 的大小写口径独立——Windows 文件系统大小写不敏感故折叠，
+// Unix 保持大小写敏感，两侧都只归一分隔符与尾斜杠。
+fn exact_path_key(path: &str) -> String {
+    let slashed = path.replace('\\', "/");
+    let trimmed = slashed.trim_end_matches('/');
+    #[cfg(windows)]
+    {
+        trimmed.to_lowercase()
+    }
+    #[cfg(unix)]
+    {
+        trimmed.to_owned()
+    }
+}
+
+#[must_use]
+pub fn find_exact_worktree_entry<'a>(
+    entries: &'a [WorktreeEntry],
+    dir: &str,
+) -> Option<&'a WorktreeEntry> {
+    let key = exact_path_key(dir);
+    entries
+        .iter()
+        .find(|entry| exact_path_key(&entry.path) == key)
+}
+
+#[must_use]
+pub fn find_enclosing_worktree_entry<'a>(
+    entries: &'a [WorktreeEntry],
+    dir: &str,
+) -> Option<&'a WorktreeEntry> {
+    let key = exact_path_key(dir);
+    entries
+        .iter()
+        .filter(|entry| {
+            let entry_key = exact_path_key(&entry.path);
+            key == entry_key || key.starts_with(&format!("{entry_key}/"))
+        })
+        .max_by_key(|entry| exact_path_key(&entry.path).chars().count())
+}
+
+#[must_use]
+pub fn branch_short_name(entry: &WorktreeEntry) -> Option<&str> {
+    entry
+        .branch
+        .as_deref()
+        .and_then(|branch| branch.strip_prefix("refs/heads/"))
 }
 
 #[must_use]
@@ -276,5 +359,97 @@ fn strip_drive_colon(normalized: &str) -> String {
         format!("{}{}", bytes[0] as char, &normalized[2..])
     } else {
         normalized.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(path: &str, branch: Option<&str>) -> WorktreeEntry {
+        WorktreeEntry {
+            path: path.to_owned(),
+            branch: branch.map(str::to_owned),
+            head: None,
+            detached: false,
+            bare: false,
+            prunable: false,
+            locked: false,
+        }
+    }
+
+    #[test]
+    fn porcelain_parses_new_field_lines() {
+        let output = "worktree /repo/main\nHEAD abcdef0\nbranch refs/heads/main\n\nworktree /repo/wt\nHEAD 1234567\ndetached\nprunable worktree missing\nlocked because why\n\nworktree /repo/bare\nbare\n";
+        let entries = parse_worktree_porcelain(output);
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].head.as_deref(), Some("abcdef0"));
+        assert_eq!(entries[0].branch.as_deref(), Some("refs/heads/main"));
+        assert!(!entries[0].detached);
+        assert!(!entries[0].prunable);
+        assert!(!entries[0].locked);
+        assert_eq!(entries[1].head.as_deref(), Some("1234567"));
+        assert!(entries[1].detached);
+        assert!(entries[1].prunable);
+        assert!(entries[1].locked);
+        assert_eq!(entries[1].branch, None);
+        assert!(entries[2].bare);
+        assert_eq!(entries[2].head, None);
+        assert!(!entries[2].detached);
+    }
+
+    #[test]
+    fn branch_short_name_strips_refs_heads_prefix() {
+        let mut e = entry("/repo/wt", Some("refs/heads/feature/x"));
+        assert_eq!(branch_short_name(&e), Some("feature/x"));
+        e.branch = Some("refs/remotes/origin/main".to_owned());
+        assert_eq!(branch_short_name(&e), None);
+        e.branch = None;
+        assert_eq!(branch_short_name(&e), None);
+    }
+
+    #[test]
+    fn exact_entry_matches_across_separator_spellings() {
+        let entries = vec![entry(r"Z:\repo\wt", Some("refs/heads/main"))];
+        let hit = find_exact_worktree_entry(&entries, "Z:/repo/wt").expect("斜杠拼写须精确命中");
+        assert_eq!(hit.path, r"Z:\repo\wt");
+        let hit_trailing =
+            find_exact_worktree_entry(&entries, "Z:/repo/wt/").expect("尾斜杠须精确命中");
+        assert_eq!(hit_trailing.path, r"Z:\repo\wt");
+        assert!(find_exact_worktree_entry(&entries, "Z:/repo/wtx").is_none());
+        assert!(find_exact_worktree_entry(&entries, "Z:/repo").is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn exact_entry_folds_case_on_windows() {
+        let entries = vec![entry(r"Z:\Repo\WT", Some("refs/heads/main"))];
+        let hit = find_exact_worktree_entry(&entries, r"z:\repo\wt").expect("Windows 须折叠大小写");
+        assert_eq!(hit.path, r"Z:\Repo\WT");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exact_entry_keeps_case_on_unix() {
+        let entries = vec![entry("/repo/WT", Some("refs/heads/main"))];
+        assert!(find_exact_worktree_entry(&entries, "/repo/wt").is_none());
+        let hit = find_exact_worktree_entry(&entries, "/repo/WT").expect("Unix 须保持大小写敏感");
+        assert_eq!(hit.path, "/repo/WT");
+    }
+
+    #[test]
+    fn enclosing_entry_prefers_longest_prefix() {
+        let entries = vec![
+            entry("/repo/main", None),
+            entry("/repo/main/.forge/worktrees/wt", Some("refs/heads/feature")),
+        ];
+        let found =
+            find_enclosing_worktree_entry(&entries, "/repo/main/.forge/worktrees/wt/sub/deep")
+                .expect("子目录须命中最深 worktree");
+        assert_eq!(found.path, "/repo/main/.forge/worktrees/wt");
+        let self_hit = find_enclosing_worktree_entry(&entries, "/repo/main/.forge/worktrees/wt")
+            .expect("树根本身须命中");
+        assert_eq!(self_hit.path, "/repo/main/.forge/worktrees/wt");
+        assert!(find_enclosing_worktree_entry(&entries, "/elsewhere").is_none());
     }
 }

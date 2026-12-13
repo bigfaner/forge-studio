@@ -10,3 +10,5 @@ pub mod project_key;
 pub mod status_machine;
 #[cfg(feature = "machine")]
 pub mod tiers;
+#[cfg(feature = "paths")]
+pub mod worktree;
