@@ -231,7 +231,7 @@ crates/
 | `crates/forge-task/Cargo.toml`、`src/{lib,migrations,repos,machines,add,update,claim,submit,review,fixchain,transition,query,list,checkpoints,audit,errors}.rs` | 任务域 |
 | `crates/forge-task/tests/`、`tests/fixture/` | 进程内集成测试；共库样本与指纹期望 |
 | `crates/forge-mcp/src/tools/{task_cards,task_query,task_settle,task_transition,checkpoint}_tools.rs` | 十一个工具 |
-| `crates/forge-cli/src/install/{skill,expert}.rs`（改）、`assets/skills/to-tasks.md`、`assets/experts/task-reviewer.md` | 拆解技能与复核专家 |
+| `crates/forge-cli/src/install/{skill,expert}.rs`（改）、`assets/skills/to-tasks/SKILL.md`、`assets/experts/task-reviewer.md` | 拆解技能与复核专家 |
 | `lints/src/lib.rs`（改） | 依赖白名单三笔：forge-task 允许 forge-infra、forge-db；forge-mcp 增加 forge-task；forge-task 可直接依赖 rusqlite |
 | `.forge/specs/forge-studio/spec.md`（改） | 目标 4 指向本 spec |
 | `.forge/specs/task-dispatch/spec.md`（改） | 前置改为本 spec |

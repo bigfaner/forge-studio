@@ -266,7 +266,7 @@ fn claude_code_render_matches_pre_change_baseline_byte_for_byte() {
         baseline("tenets.md"),
         "tenets 按 Claude Code 渲染与改动前逐字节相同"
     );
-    let grilling = include_str!("../assets/grilling.md");
+    let grilling = include_str!("../assets/skills/grilling/SKILL.md");
     let rendered = must(render_method_text(Host::ClaudeCode, grilling));
     let baseline_grilling = baseline("grilling.md");
     let baseline_grilling = String::from_utf8(baseline_grilling).expect("基线是 UTF-8 文本");

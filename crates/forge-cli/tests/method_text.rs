@@ -7,8 +7,8 @@ mod install;
 
 use install::render::{Host, render_method_text};
 
-const GRILLING: &str = include_str!("../assets/grilling.md");
-const TENETS: &str = include_str!("../assets/tenets.md");
+const GRILLING: &str = include_str!("../assets/skills/grilling/SKILL.md");
+const TENETS: &str = include_str!("../assets/prompts/tenets.md");
 
 fn rendered(host: Host, text: &str) -> String {
     match render_method_text(host, text) {

@@ -363,9 +363,9 @@ flowchart LR
 | `crates/forge-cli/src/main.rs`（改） | 装配调度域，注册 hook 子命令 |
 | `crates/forge-cli/src/hook/{normalize,render}.rs` | hook 子命令：输入归一、调内核、按宿主渲染 |
 | `crates/forge-cli/src/install/args.rs`（改）、`install/hooks.rs` | 两个宿主的 hook 配置写入与摘除；Claude Code 的由本 spec 新增，Antigravity 的在 agy-install 交付的 `--agent agy` 上增写 hooks.json 条目 |
-| `crates/forge-cli/src/install/expert.rs`（改）、`assets/experts/*.md`、`assets/worker-core.md` | 执行阶段专家定义、通用 worker、恒定核心段 |
-| `crates/forge-cli/assets/skills/{run-tasks,submit-task}.md` | 调度技能、结算技能 |
-| `crates/forge-cli/assets/grilling.md`（改） | 补欠账规则：欠账只对界面与对外接口两档开放 |
+| `crates/forge-cli/src/install/expert.rs`（改）、`assets/experts/*.md`、`assets/prompts/worker-core.md` | 执行阶段专家定义、通用 worker、恒定核心段 |
+| `crates/forge-cli/assets/skills/{run-tasks,submit-task}/SKILL.md` | 调度技能、结算技能 |
+| `crates/forge-cli/assets/skills/grilling/SKILL.md`（改） | 补欠账规则：欠账只对界面与对外接口两档开放 |
 | `crates/forge-cli/tests/` | 安装与摘除的进程内测试 |
 | `lints/src/lib.rs`（改） | 依赖白名单三笔：登记 `forge-dispatch` 的依赖；forge-mcp 追加 forge-dispatch；forge-cli 追加 forge-dispatch |
 | `lints/rules/`、`lints/rule-tests/` | 新 crate 触及的既有规则 |

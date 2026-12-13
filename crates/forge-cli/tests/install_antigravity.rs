@@ -10,11 +10,13 @@ use tempfile::tempdir;
 use forge_infra::ports::{RunError, RunOutput};
 
 use install::{
-    CommandRunner, GRILLING, InstallArgs,
+    CommandRunner, InstallArgs, SKILLS,
     args::{Agent, Scope},
     expert,
     render::{Host, render_expert, render_method_text},
 };
+
+const GRILLING: &str = SKILLS[0].1;
 
 const EXPERT_NAMES: &[&str] = &[
     "architect",

@@ -21,8 +21,13 @@ pub(crate) use args::InstallArgs;
 pub(crate) use block::write_atomic;
 pub(crate) use forge_infra::ports::CommandRunner;
 
-pub(crate) const TENETS: &str = include_str!("../../assets/tenets.md");
-pub(crate) const GRILLING: &str = include_str!("../../assets/grilling.md");
+pub(crate) const TENETS: &str = include_str!("../../assets/prompts/tenets.md");
+
+/// (技能名, 正本)；安装落到宿主的 `skills/<技能名>/SKILL.md`。
+pub(crate) const SKILLS: &[(&str, &str)] = &[(
+    "grilling",
+    include_str!("../../assets/skills/grilling/SKILL.md"),
+)];
 
 #[derive(Debug)]
 pub(crate) enum InstallError {
@@ -154,7 +159,9 @@ pub(crate) fn run_with_reporter(
         if let Some(agents_md) = &layout.agents_md {
             block::uninstall(agents_md)?;
         }
-        skill::uninstall(&layout.skill_file)?;
+        for (name, _) in SKILLS {
+            skill::uninstall(&layout.skill_dir.join(name).join("SKILL.md"))?;
+        }
         expert::uninstall(&layout.agents_dir, render_host(args.agent))?;
     } else {
         if let Some(settings) = &layout.settings_file {
@@ -165,8 +172,10 @@ pub(crate) fn run_with_reporter(
             let tenets = render::render_method_text(render_host(args.agent), TENETS)?;
             block::install(agents_md, &tenets)?;
         }
-        let grilling = render::render_method_text(render_host(args.agent), GRILLING)?;
-        skill::install(&layout.skill_file, &grilling)?;
+        for (name, content) in SKILLS {
+            let rendered = render::render_method_text(render_host(args.agent), content)?;
+            skill::install(&layout.skill_dir.join(name).join("SKILL.md"), &rendered)?;
+        }
         expert::install(&layout.agents_dir, render_host(args.agent))?;
         if args.agent == Agent::Antigravity {
             for hint in AGY_HINTS {

@@ -21,7 +21,7 @@ pub(crate) struct Layout {
     pub mcp_channel: McpChannel,
     pub mcp_file: Option<PathBuf>,
     pub agents_md: Option<PathBuf>,
-    pub skill_file: PathBuf,
+    pub skill_dir: PathBuf,
     pub agents_dir: PathBuf,
     pub settings_file: Option<PathBuf>,
 }
@@ -32,11 +32,7 @@ pub(crate) fn layout(agent: Agent, scope: Scope, home_root: &Path, project_root:
             mcp_channel: McpChannel::Registry,
             mcp_file: None,
             agents_md: Some(home_root.join(".claude").join("CLAUDE.md")),
-            skill_file: home_root
-                .join(".claude")
-                .join("skills")
-                .join("grilling")
-                .join("SKILL.md"),
+            skill_dir: home_root.join(".claude").join("skills"),
             agents_dir: home_root.join(".claude").join("agents"),
             settings_file: None,
         },
@@ -44,11 +40,7 @@ pub(crate) fn layout(agent: Agent, scope: Scope, home_root: &Path, project_root:
             mcp_channel: McpChannel::JsonFile,
             mcp_file: Some(project_root.join(".mcp.json")),
             agents_md: None,
-            skill_file: project_root
-                .join(".claude")
-                .join("skills")
-                .join("grilling")
-                .join("SKILL.md"),
+            skill_dir: project_root.join(".claude").join("skills"),
             agents_dir: project_root.join(".claude").join("agents"),
             settings_file: None,
         },
@@ -61,12 +53,7 @@ pub(crate) fn layout(agent: Agent, scope: Scope, home_root: &Path, project_root:
                     .join("mcp_config.json"),
             ),
             agents_md: Some(home_root.join(".gemini").join("config").join("AGENTS.md")),
-            skill_file: home_root
-                .join(".gemini")
-                .join("config")
-                .join("skills")
-                .join("grilling")
-                .join("SKILL.md"),
+            skill_dir: home_root.join(".gemini").join("config").join("skills"),
             agents_dir: home_root.join(".gemini").join("config").join("agents"),
             settings_file: Some(
                 home_root
@@ -79,11 +66,7 @@ pub(crate) fn layout(agent: Agent, scope: Scope, home_root: &Path, project_root:
             mcp_channel: McpChannel::JsonFile,
             mcp_file: Some(project_root.join(".agents").join("mcp_config.json")),
             agents_md: None,
-            skill_file: project_root
-                .join(".agents")
-                .join("skills")
-                .join("grilling")
-                .join("SKILL.md"),
+            skill_dir: project_root.join(".agents").join("skills"),
             agents_dir: project_root.join(".agents").join("agents"),
             settings_file: None,
         },
@@ -118,14 +101,7 @@ mod tests {
             l.agents_md.as_deref(),
             Some(Path::new("HOME/.claude/CLAUDE.md"))
         );
-        assert_eq!(
-            l.skill_file,
-            Path::new("HOME/.claude/skills/grilling/SKILL.md")
-        );
-        assert_eq!(
-            l.skill_file.parent(),
-            Some(Path::new("HOME/.claude/skills/grilling"))
-        );
+        assert_eq!(l.skill_dir, Path::new("HOME/.claude/skills"));
         assert_eq!(l.agents_dir, Path::new("HOME/.claude/agents"));
         assert_eq!(l.settings_file, None);
         assert_eq!(duplicate_policy(Agent::Claude), DuplicatePolicy::Skip);
@@ -137,10 +113,7 @@ mod tests {
         assert_eq!(l.mcp_channel, McpChannel::JsonFile);
         assert_eq!(l.mcp_file.as_deref(), Some(Path::new("PROJECT/.mcp.json")));
         assert_eq!(l.agents_md, None);
-        assert_eq!(
-            l.skill_file,
-            Path::new("PROJECT/.claude/skills/grilling/SKILL.md")
-        );
+        assert_eq!(l.skill_dir, Path::new("PROJECT/.claude/skills"));
         assert_eq!(l.agents_dir, Path::new("PROJECT/.claude/agents"));
         assert_eq!(l.settings_file, None);
     }
@@ -157,14 +130,7 @@ mod tests {
             l.agents_md.as_deref(),
             Some(Path::new("HOME/.gemini/config/AGENTS.md"))
         );
-        assert_eq!(
-            l.skill_file,
-            Path::new("HOME/.gemini/config/skills/grilling/SKILL.md")
-        );
-        assert_eq!(
-            l.skill_file.parent(),
-            Some(Path::new("HOME/.gemini/config/skills/grilling"))
-        );
+        assert_eq!(l.skill_dir, Path::new("HOME/.gemini/config/skills"));
         assert_eq!(l.agents_dir, Path::new("HOME/.gemini/config/agents"));
         assert_eq!(
             l.settings_file.as_deref(),
@@ -184,10 +150,7 @@ mod tests {
             l.mcp_file.as_deref(),
             Some(Path::new("PROJECT/.agents/mcp_config.json"))
         );
-        assert_eq!(
-            l.skill_file,
-            Path::new("PROJECT/.agents/skills/grilling/SKILL.md")
-        );
+        assert_eq!(l.skill_dir, Path::new("PROJECT/.agents/skills"));
         assert_eq!(l.agents_dir, Path::new("PROJECT/.agents/agents"));
         assert_eq!(l.agents_md, None);
         assert_eq!(l.settings_file, None);
@@ -208,8 +171,7 @@ mod tests {
             let targets = [
                 l.mcp_file.clone(),
                 l.agents_md.clone(),
-                l.skill_file.parent().map(Path::to_path_buf),
-                Some(l.skill_file.clone()),
+                Some(l.skill_dir.clone()),
                 Some(l.agents_dir.clone()),
                 l.settings_file.clone(),
             ];

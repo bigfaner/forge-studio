@@ -491,7 +491,7 @@ install 与 uninstall 两个方向的子命令，首批适配 Claude Code；文�
 - 以测试目录为 project_path 调 list_specs，结果含测试规格。〔public-api〕
 ## 附录：用户级托管块全文
 
-首次安装追加在 `~/.claude/CLAUDE.md` 末尾，标记之外的内容不动。正本落 `crates/forge-cli/assets/tenets.md`。
+首次安装追加在 `~/.claude/CLAUDE.md` 末尾，标记之外的内容不动。正本落 `crates/forge-cli/assets/prompts/tenets.md`。
 
 ```markdown
 <!-- forge-studio:tenets v0 -->

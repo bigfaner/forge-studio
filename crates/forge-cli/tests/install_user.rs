@@ -15,7 +15,7 @@ use install::{
     render::{Host, render_method_text},
 };
 
-const GRILLING: &str = include_str!("../assets/grilling.md");
+const GRILLING: &str = include_str!("../assets/skills/grilling/SKILL.md");
 const BEGIN: &str = "<!-- forge-studio:tenets v0 -->";
 const END: &str = "<!-- /forge-studio:tenets -->";
 
