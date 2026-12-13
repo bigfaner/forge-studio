@@ -100,6 +100,18 @@ pub enum TaskError {
     },
     #[error("wave_seq only applies to `review-wave-N`: `{mark}` must not carry a wave sequence")]
     CheckpointWaveSeqInvalid { mark: String },
+    #[error("task `{task_id}` update rejected: {detail}")]
+    UpdateFieldInvalid {
+        task_id: String,
+        code: &'static str,
+        detail: String,
+    },
+    #[error("task `{task_id}` dependency change invalid: {detail}")]
+    DependencyContractInvalid { task_id: String, detail: String },
+    #[error("task `{task_id}` dependency cycle detected: {}", fmt_cycle(path))]
+    CycleDetected { task_id: String, path: Vec<String> },
+    #[error("task `{task_id}` fix source and chain depth are immutable")]
+    FixFieldsImmutable { task_id: String },
     #[error("migration digest mismatch at version {version}")]
     MigrationDigestMismatch { version: u32 },
     #[error("schema version {found} is ahead of supported maximum {max}")]
@@ -110,6 +122,10 @@ pub enum TaskError {
 
 fn fmt_list(values: &[String]) -> String {
     values.join(", ")
+}
+
+fn fmt_cycle(path: &[String]) -> String {
+    path.join(" -> ")
 }
 
 fn fmt_debt_violations(violations: &[DebtSpecViolation]) -> String {
@@ -181,6 +197,10 @@ impl TaskError {
             Self::ChainDepthExceeded { .. } => "ERR_CHAIN_DEPTH_EXCEEDED",
             Self::CheckpointAlreadyExists { .. } => "ERR_CHECKPOINT_ALREADY_EXISTS",
             Self::CheckpointWaveSeqInvalid { .. } => "ERR_CHECKPOINT_WAVE_SEQ_INVALID",
+            Self::UpdateFieldInvalid { code, .. } => code,
+            Self::DependencyContractInvalid { .. } => "ERR_INPUT_CONTRACT",
+            Self::CycleDetected { .. } => "ERR_CYCLE_DETECTED",
+            Self::FixFieldsImmutable { .. } => "ERR_FIX_FIELDS_IMMUTABLE",
             Self::MigrationDigestMismatch { .. } => "ERR_DB_OPEN_DIGEST_MISMATCH",
             Self::SchemaVersionAhead { .. } => "ERR_DB_OPEN_VERSION_AHEAD",
             Self::DbOpen(_) => "ERR_DB_OPEN_IO",

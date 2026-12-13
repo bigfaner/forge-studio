@@ -11,6 +11,7 @@ pub mod migrations;
 pub mod repos;
 pub mod submit;
 pub mod transition;
+pub mod update;
 
 #[must_use]
 pub fn new_id() -> String {
