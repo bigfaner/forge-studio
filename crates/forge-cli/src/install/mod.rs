@@ -1,4 +1,4 @@
-//! install 子命令的编排：MCP 登记最先执行（含用户级 claude mcp 与项目级 .mcp.json），
+//! install 子命令的编排：MCP 登记最先执行（claude 用户级经 claude mcp，其余走落点表给出的 JSON 文件），
 //! 失败在任何文件写入之前上抛；登记成功后才落托管块、技能与专家档案。
 
 pub(crate) mod args;
@@ -85,20 +85,31 @@ pub(crate) fn run(
         Scope::Project => project_root,
     };
     let layout = host::layout(args.agent, args.scope, home_root, project_root);
-    let registry_outcome = if args.scope == Scope::User {
-        Some(if args.uninstall {
+    let registry_outcome = match (layout.mcp_channel, layout.mcp_file) {
+        (host::McpChannel::Registry, _) => Some(if args.uninstall {
             registry::uninstall(runner, claude)?
         } else {
             registry::install(runner, &exe, claude)?
-        })
-    } else {
-        let json_outcome = if args.uninstall {
-            mcpjson::uninstall(project_root)?
-        } else {
-            mcpjson::install(project_root, &exe)?
-        };
-        report_mcpjson(&json_outcome);
-        None
+        }),
+        (host::McpChannel::JsonFile, Some(file)) => {
+            let json_outcome = if args.uninstall {
+                mcpjson::uninstall(&file)?
+            } else {
+                let entry = match args.agent {
+                    Agent::Claude => mcpjson::service_entry(&exe),
+                    Agent::Antigravity => mcpjson::antigravity_entry(&exe),
+                };
+                mcpjson::install(&file, entry, host::duplicate_policy(args.agent))?
+            };
+            report_mcpjson(&file, &json_outcome);
+            None
+        }
+        (host::McpChannel::JsonFile, None) => {
+            return Err(InstallError::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "落点表缺少 MCP JSON 文件路径",
+            )));
+        }
     };
     if args.uninstall {
         if let Some(agents_md) = &layout.agents_md {
@@ -124,13 +135,17 @@ pub(crate) fn run(
     clippy::print_stdout,
     reason = "install 子命令的 stdout 放逐项写入清单"
 )]
-fn report_mcpjson(outcome: &mcpjson::Outcome) {
+fn report_mcpjson(file: &Path, outcome: &mcpjson::Outcome) {
+    let name = match file.file_name() {
+        Some(n) => n.to_string_lossy().into_owned(),
+        None => String::new(),
+    };
     match outcome {
-        mcpjson::Outcome::Written | mcpjson::Outcome::Removed => println!(".mcp.json：{outcome}"),
+        mcpjson::Outcome::Written | mcpjson::Outcome::Removed => println!("{name}：{outcome}"),
         mcpjson::Outcome::Skipped | mcpjson::Outcome::Absent => {
             #[expect(clippy::print_stderr, reason = "install 的跳过报告按口径写标准错误")]
             {
-                eprintln!(".mcp.json：{outcome}");
+                eprintln!("{name}：{outcome}");
             }
         }
     }

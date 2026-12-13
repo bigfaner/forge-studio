@@ -10,7 +10,8 @@ use tempfile::tempdir;
 use forge_infra::ports::{RunError, RunOutput};
 
 use install::{
-    CommandRunner, InstallArgs, InstallError, Scope, args::Agent, mcpjson::Outcome as JsonOutcome,
+    CommandRunner, InstallArgs, InstallError, Scope, args::Agent, host::DuplicatePolicy,
+    mcpjson::Outcome as JsonOutcome,
 };
 
 /// 测试里的确定性取值：失败即视为用例前置步骤被破坏。
@@ -182,7 +183,11 @@ fn project_install_skips_when_forge_entry_exists() {
     must(fs::write(mcp_json(project.path()), before));
 
     let exe_path = PathBuf::from(exe_text());
-    let outcome = must(install::mcpjson::install(project.path(), &exe_path));
+    let outcome = must(install::mcpjson::install(
+        &mcp_json(project.path()),
+        install::mcpjson::service_entry(&exe_path),
+        DuplicatePolicy::Skip,
+    ));
     assert_eq!(outcome, JsonOutcome::Skipped, "已有同名条目应跳过");
     assert_eq!(
         must(fs::read_to_string(mcp_json(project.path()))),
@@ -213,7 +218,7 @@ fn project_uninstall_removes_forge_and_keeps_others() {
 "#,
     ));
 
-    let outcome = must(install::mcpjson::uninstall(project.path()));
+    let outcome = must(install::mcpjson::uninstall(&mcp_json(project.path())));
     assert_eq!(outcome, JsonOutcome::Removed);
     let servers = read_json(project.path())
         .get("mcpServers")
@@ -227,7 +232,7 @@ fn project_uninstall_removes_forge_and_keeps_others() {
         Some(&serde_json::Value::String("node".to_owned()))
     );
 
-    let absent = must(install::mcpjson::uninstall(project.path()));
+    let absent = must(install::mcpjson::uninstall(&mcp_json(project.path())));
     assert_eq!(absent, JsonOutcome::Absent, "二次卸载无事可做");
 }
 

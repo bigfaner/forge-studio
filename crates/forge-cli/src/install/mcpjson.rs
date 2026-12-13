@@ -1,4 +1,5 @@
-//! 项目级 .mcp.json：只增改本服务的键，其余条目与顶层键保持不动。
+//! MCP 配置 JSON：只增改本服务的键，其余条目与顶层键保持不动。
+//! 落点文件由宿主落点表给出，本模块不出现具体路径字面量。
 
 use std::fmt;
 use std::fs;
@@ -9,10 +10,10 @@ use serde_json::{Map, Value};
 
 use forge_mcp::tools::TOOL_NAMES;
 
+use super::host::DuplicatePolicy;
 use super::write_atomic;
 
 pub(crate) const SERVICE: &str = "forge";
-const FILE_NAME: &str = ".mcp.json";
 const SERVERS_KEY: &str = "mcpServers";
 const MCP_ARG: &str = "mcp";
 
@@ -35,7 +36,7 @@ impl fmt::Display for Outcome {
     }
 }
 
-/// 登记条目：命令为本可执行文件的绝对路径，参数为 `mcp` 子命令。
+/// Claude Code 条目：命令为本可执行文件的绝对路径，参数为 `mcp` 子命令。
 pub(crate) fn service_entry(exe: &Path) -> Value {
     serde_json::json!({
         "command": exe.to_string_lossy(),
@@ -44,13 +45,6 @@ pub(crate) fn service_entry(exe: &Path) -> Value {
 }
 
 /// Antigravity 条目：注册表里的全部工具各一条 `eager: true`，清单取自 forge-mcp 的 TOOL_NAMES。
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "按宿主选条目与落点的编排接线归 install 编排任务，本任务只交付条目形状"
-    )
-)]
 pub(crate) fn antigravity_entry(exe: &Path) -> Value {
     let mut tools = Map::new();
     for name in TOOL_NAMES.iter() {
@@ -63,93 +57,101 @@ pub(crate) fn antigravity_entry(exe: &Path) -> Value {
     })
 }
 
-pub(crate) fn install(project_root: &Path, exe: &Path) -> Result<Outcome, io::Error> {
-    let (root, mut servers) = read_servers(project_root)?;
-    if servers.contains_key(SERVICE) {
+pub(crate) fn install(
+    file: &Path,
+    entry: Value,
+    policy: DuplicatePolicy,
+) -> Result<Outcome, io::Error> {
+    let (root, mut servers) = read_servers(file)?;
+    if servers.contains_key(SERVICE) && policy == DuplicatePolicy::Skip {
         return Ok(Outcome::Skipped);
     }
-    servers.insert(SERVICE.to_owned(), service_entry(exe));
-    write_root(project_root, root, servers)?;
+    servers.insert(SERVICE.to_owned(), entry);
+    write_root(file, root, servers)?;
     Ok(Outcome::Written)
 }
 
-pub(crate) fn uninstall(project_root: &Path) -> Result<Outcome, io::Error> {
-    let (root, mut servers) = read_servers(project_root)?;
+pub(crate) fn uninstall(file: &Path) -> Result<Outcome, io::Error> {
+    let (root, mut servers) = read_servers(file)?;
     if servers.remove(SERVICE).is_none() {
         return Ok(Outcome::Absent);
     }
-    write_root(project_root, root, servers)?;
+    write_root(file, root, servers)?;
     Ok(Outcome::Removed)
 }
 
-fn invalid(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, format!("{FILE_NAME} {message}"))
+fn invalid(file: &Path, message: &str) -> io::Error {
+    let name = match file.file_name() {
+        Some(n) => n.to_string_lossy().into_owned(),
+        None => String::new(),
+    };
+    io::Error::new(io::ErrorKind::InvalidData, format!("{name} {message}"))
 }
 
-fn read_servers(project_root: &Path) -> Result<(Value, Map<String, Value>), io::Error> {
-    let file = project_root.join(FILE_NAME);
-    let text = match fs::read_to_string(&file) {
+fn read_servers(file: &Path) -> Result<(Value, Map<String, Value>), io::Error> {
+    let text = match fs::read_to_string(file) {
         Ok(text) => text,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Ok((Value::Object(Map::new()), Map::new()));
-        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e),
     };
+    if text.trim().is_empty() {
+        return Ok((Value::Object(Map::new()), Map::new()));
+    }
     let root: Value = serde_json::from_str(&text)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
     let object = root
         .as_object()
-        .ok_or_else(|| invalid("顶层不是 JSON 对象"))?;
+        .ok_or_else(|| invalid(file, "顶层不是 JSON 对象"))?;
     let servers = match object.get(SERVERS_KEY) {
         None | Some(Value::Null) => Map::new(),
         Some(value) => value
             .as_object()
-            .ok_or_else(|| invalid("的 mcpServers 不是对象"))?
+            .ok_or_else(|| invalid(file, "的 mcpServers 不是对象"))?
             .clone(),
     };
     Ok((root, servers))
 }
 
-fn write_root(
-    project_root: &Path,
-    mut root: Value,
-    servers: Map<String, Value>,
-) -> Result<(), io::Error> {
+fn write_root(file: &Path, mut root: Value, servers: Map<String, Value>) -> Result<(), io::Error> {
     let object = root
         .as_object_mut()
-        .ok_or_else(|| invalid("顶层不是 JSON 对象"))?;
+        .ok_or_else(|| invalid(file, "顶层不是 JSON 对象"))?;
     object.insert(SERVERS_KEY.to_owned(), Value::Object(servers));
     let mut text = serde_json::to_string_pretty(&root)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
     text.push('\n');
-    write_atomic(&project_root.join(FILE_NAME), &text)
+    write_atomic(file, &text)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use serde_json::json;
+    use tempfile::tempdir;
 
     use super::*;
 
+    fn exe() -> PathBuf {
+        std::env::temp_dir().join("forge-cli.exe")
+    }
+
     #[test]
     fn antigravity_entry_command_is_exe_absolute_path() {
-        let exe = std::env::temp_dir().join("forge-cli.exe");
         assert_eq!(
-            antigravity_entry(&exe)["command"],
-            Value::String(exe.to_string_lossy().into_owned())
+            antigravity_entry(&exe())["command"],
+            Value::String(exe().to_string_lossy().into_owned())
         );
     }
 
     #[test]
     fn antigravity_entry_args_is_mcp() {
-        let exe = std::env::temp_dir().join("forge-cli.exe");
-        assert_eq!(antigravity_entry(&exe)["args"], json!([MCP_ARG]));
+        assert_eq!(antigravity_entry(&exe())["args"], json!([MCP_ARG]));
     }
 
     #[test]
     fn antigravity_entry_tools_cover_registry_with_eager_true() {
-        let exe = std::env::temp_dir().join("forge-cli.exe");
-        let entry = antigravity_entry(&exe);
+        let entry = antigravity_entry(&exe());
         let tools = entry["tools"].as_object().expect("tools 应为 JSON 对象");
         assert_eq!(tools.len(), TOOL_NAMES.len());
         for name in TOOL_NAMES.iter() {
@@ -158,6 +160,383 @@ mod tests {
                 Some(&Value::Bool(true)),
                 "工具 {name} 应有一条 eager 为 true"
             );
+        }
+    }
+
+    #[test]
+    fn install_writes_forge_entry_into_given_file() {
+        let home = tempdir().expect("临时 HOME");
+        let file = home
+            .path()
+            .join(".gemini")
+            .join("config")
+            .join("mcp_config.json");
+        let outcome = install(&file, antigravity_entry(&exe()), DuplicatePolicy::Overwrite)
+            .expect("安装应成功");
+        assert_eq!(outcome, Outcome::Written);
+        let text = fs::read_to_string(&file).expect("落点文件应存在");
+        let root: Value = serde_json::from_str(&text).expect("应为合法 JSON");
+        let forge = &root["mcpServers"][SERVICE];
+        assert_eq!(forge["args"], json!([MCP_ARG]));
+        assert_eq!(
+            forge["tools"].as_object().expect("tools").len(),
+            TOOL_NAMES.len()
+        );
+    }
+
+    #[test]
+    fn install_keeps_other_entries_and_top_level_keys() {
+        let dir = tempdir().expect("临时目录");
+        let file = dir.path().join("mcp_config.json");
+        fs::write(
+            &file,
+            r#"{
+  "mcpServers": {
+    "other": { "command": "node", "args": ["server.js"] }
+  },
+  "extraTopLevel": true
+}
+"#,
+        )
+        .expect("种入既有配置");
+        install(&file, service_entry(&exe()), DuplicatePolicy::Skip).expect("安装应成功");
+        let root: Value =
+            serde_json::from_str(&fs::read_to_string(&file).expect("读取")).expect("JSON");
+        let servers = root["mcpServers"].as_object().expect("mcpServers");
+        assert_eq!(servers.len(), 2, "只新增 forge，其余条目不动");
+        assert_eq!(servers["other"]["command"], "node");
+        assert_eq!(root["extraTopLevel"], Value::Bool(true));
+    }
+
+    #[test]
+    fn skip_policy_leaves_existing_forge_entry_untouched() {
+        let dir = tempdir().expect("临时目录");
+        let file = dir.path().join("mcp_config.json");
+        let before = r#"{
+  "mcpServers": {
+    "forge": { "command": "custom-forge", "args": ["mcp"] }
+  }
+}
+"#;
+        fs::write(&file, before).expect("种入既有配置");
+        let outcome =
+            install(&file, service_entry(&exe()), DuplicatePolicy::Skip).expect("安装应返回跳过");
+        assert_eq!(outcome, Outcome::Skipped);
+        assert_eq!(
+            fs::read_to_string(&file).expect("读取"),
+            before,
+            "跳过时文件零变化"
+        );
+    }
+
+    #[test]
+    fn overwrite_policy_replaces_existing_forge_entry() {
+        let dir = tempdir().expect("临时目录");
+        let file = dir.path().join("mcp_config.json");
+        fs::write(
+            &file,
+            r#"{
+  "mcpServers": {
+    "forge": { "command": "stale-forge", "args": ["mcp"] },
+    "other": { "command": "node", "args": ["server.js"] }
+  }
+}
+"#,
+        )
+        .expect("种入既有配置");
+        let outcome = install(&file, antigravity_entry(&exe()), DuplicatePolicy::Overwrite)
+            .expect("安装应成功");
+        assert_eq!(
+            outcome,
+            Outcome::Written,
+            "Antigravity 重复安装应覆盖而非跳过"
+        );
+        let root: Value =
+            serde_json::from_str(&fs::read_to_string(&file).expect("读取")).expect("JSON");
+        let servers = root["mcpServers"].as_object().expect("mcpServers");
+        assert_eq!(servers.len(), 2, "覆盖 forge 之外其余条目不动");
+        assert_eq!(
+            servers[SERVICE]["command"],
+            exe().to_string_lossy().into_owned()
+        );
+        let tools = servers[SERVICE].get("tools").expect("覆盖后条目应带 tools");
+        let expected: Map<String, Value> = TOOL_NAMES
+            .iter()
+            .map(|name| ((*name).to_owned(), json!({ "eager": true })))
+            .collect();
+        assert_eq!(
+            tools,
+            &Value::Object(expected),
+            "覆盖后条目应带 tools.eager"
+        );
+    }
+
+    #[test]
+    fn empty_file_is_treated_as_empty_object() {
+        let dir = tempdir().expect("临时目录");
+        let file = dir.path().join("mcp_config.json");
+        fs::write(&file, "").expect("种入空文件");
+        install(&file, service_entry(&exe()), DuplicatePolicy::Skip).expect("安装应成功");
+        let root: Value =
+            serde_json::from_str(&fs::read_to_string(&file).expect("读取")).expect("JSON");
+        assert_eq!(
+            root["mcpServers"][SERVICE]["command"],
+            exe().to_string_lossy().into_owned()
+        );
+    }
+
+    #[test]
+    fn whitespace_only_file_is_treated_as_empty_object() {
+        let dir = tempdir().expect("临时目录");
+        let file = dir.path().join("mcp_config.json");
+        fs::write(&file, "  \r\n\t ").expect("种入纯空白文件");
+        install(&file, antigravity_entry(&exe()), DuplicatePolicy::Overwrite).expect("安装应成功");
+        let root: Value =
+            serde_json::from_str(&fs::read_to_string(&file).expect("读取")).expect("JSON");
+        assert_eq!(
+            root["mcpServers"][SERVICE]["tools"]
+                .as_object()
+                .expect("tools")
+                .len(),
+            TOOL_NAMES.len()
+        );
+    }
+
+    #[test]
+    fn nonempty_invalid_json_errors_without_writing() {
+        let dir = tempdir().expect("临时目录");
+        let file = dir.path().join("mcp_config.json");
+        let before = "{ not json";
+        fs::write(&file, before).expect("种入非法 JSON");
+        let outcome = install(&file, service_entry(&exe()), DuplicatePolicy::Skip);
+        match outcome {
+            Ok(_) => panic!("非空非法 JSON 应报错"),
+            Err(e) => assert_eq!(e.kind(), io::ErrorKind::InvalidData, "{e}"),
+        }
+        assert_eq!(
+            fs::read_to_string(&file).expect("读取"),
+            before,
+            "报错时零写入"
+        );
+    }
+
+    #[test]
+    fn nonempty_non_object_root_errors_without_writing() {
+        let dir = tempdir().expect("临时目录");
+        let file = dir.path().join("mcp_config.json");
+        fs::write(&file, "[1, 2]\n").expect("种入非对象 JSON");
+        match install(&file, service_entry(&exe()), DuplicatePolicy::Skip) {
+            Ok(_) => panic!("顶层非对象应报错"),
+            Err(e) => assert!(
+                e.to_string().contains("顶层不是 JSON 对象"),
+                "错误应指明原因：{e}"
+            ),
+        }
+        assert_eq!(fs::read_to_string(&file).expect("读取"), "[1, 2]\n");
+    }
+
+    #[test]
+    fn uninstall_removes_forge_and_keeps_others() {
+        let dir = tempdir().expect("临时目录");
+        let file = dir.path().join("mcp_config.json");
+        fs::write(
+            &file,
+            r#"{
+  "mcpServers": {
+    "forge": { "command": "x", "args": ["mcp"] },
+    "other": { "command": "node", "args": ["server.js"] }
+  }
+}
+"#,
+        )
+        .expect("种入既有配置");
+        assert_eq!(uninstall(&file).expect("卸载应成功"), Outcome::Removed);
+        let root: Value =
+            serde_json::from_str(&fs::read_to_string(&file).expect("读取")).expect("JSON");
+        let servers = root["mcpServers"].as_object().expect("mcpServers");
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers["other"]["command"], "node");
+        assert_eq!(uninstall(&file).expect("二次卸载"), Outcome::Absent);
+    }
+
+    #[test]
+    fn missing_file_uninstall_reports_absent() {
+        let dir = tempdir().expect("临时目录");
+        let file = dir.path().join("absent").join("mcp_config.json");
+        assert_eq!(uninstall(&file).expect("卸载应成功"), Outcome::Absent);
+        assert!(!file.exists(), "无条目时不应落文件");
+    }
+
+    #[cfg(test)]
+    mod wiring {
+        use tempfile::tempdir;
+
+        use super::super::super::CommandRunner;
+        use super::super::super::args::Agent;
+        use super::super::super::{InstallArgs, Scope};
+        use super::{MCP_ARG, SERVICE, TOOL_NAMES, fs, json};
+        use forge_infra::ports::{RunError, RunOutput};
+        use std::path::Path;
+
+        struct RefuseRunner;
+
+        impl CommandRunner for RefuseRunner {
+            fn run(&self, _: &str, _: &[&str], _: Option<&Path>) -> Result<RunOutput, RunError> {
+                Err(RunError {
+                    message: "Antigravity 安装不得调用命令执行器".to_owned(),
+                })
+            }
+        }
+
+        fn agy_args(scope: Scope, uninstall: bool) -> InstallArgs {
+            InstallArgs {
+                agent: Agent::Antigravity,
+                scope,
+                uninstall,
+            }
+        }
+
+        fn current_exe_text() -> String {
+            std::env::current_exe()
+                .expect("测试进程应有可执行路径")
+                .to_string_lossy()
+                .into_owned()
+        }
+
+        fn read_forge(file: &Path) -> serde_json::Value {
+            let text = fs::read_to_string(file).expect("落点文件应存在");
+            serde_json::from_str::<serde_json::Value>(&text).expect("应为合法 JSON")["mcpServers"]
+                ["forge"]
+                .clone()
+        }
+
+        #[test]
+        fn agy_user_install_writes_home_mcp_config_with_eager_tools() {
+            let home = tempdir().expect("临时 HOME");
+            let project = tempdir().expect("临时项目");
+            super::super::super::run(
+                &agy_args(Scope::User, false),
+                home.path(),
+                project.path(),
+                &RefuseRunner,
+                None,
+            )
+            .expect("安装应成功");
+            let file = home
+                .path()
+                .join(".gemini")
+                .join("config")
+                .join("mcp_config.json");
+            let forge = read_forge(&file);
+            assert_eq!(forge["command"], current_exe_text());
+            assert_eq!(forge["args"], json!([MCP_ARG]));
+            assert_eq!(
+                forge["tools"].as_object().expect("tools").len(),
+                TOOL_NAMES.len()
+            );
+            assert!(
+                !project.path().join(".mcp.json").exists(),
+                "Antigravity 用户级安装不写项目 .mcp.json"
+            );
+        }
+
+        #[test]
+        fn agy_project_install_writes_agents_mcp_config() {
+            let home = tempdir().expect("临时 HOME");
+            let project = tempdir().expect("临时项目");
+            super::super::super::run(
+                &agy_args(Scope::Project, false),
+                home.path(),
+                project.path(),
+                &RefuseRunner,
+                None,
+            )
+            .expect("安装应成功");
+            let file = project.path().join(".agents").join("mcp_config.json");
+            assert_eq!(
+                read_forge(&file)["tools"].as_object().expect("tools").len(),
+                TOOL_NAMES.len()
+            );
+        }
+
+        #[test]
+        fn agy_repeated_install_overwrites_forge_key() {
+            let home = tempdir().expect("临时 HOME");
+            let project = tempdir().expect("临时项目");
+            let file = home
+                .path()
+                .join(".gemini")
+                .join("config")
+                .join("mcp_config.json");
+            fs::create_dir_all(file.parent().expect("父目录")).expect("建目录");
+            fs::write(
+                &file,
+                r#"{
+  "mcpServers": {
+    "forge": { "command": "stale-forge", "args": ["mcp"] },
+    "other": { "command": "node", "args": ["server.js"] }
+  }
+}
+"#,
+            )
+            .expect("种入陈旧条目");
+            super::super::super::run(
+                &agy_args(Scope::User, false),
+                home.path(),
+                project.path(),
+                &RefuseRunner,
+                None,
+            )
+            .expect("重复安装应成功");
+            let forge = read_forge(&file);
+            assert_eq!(
+                forge["command"],
+                current_exe_text(),
+                "已有 forge 键时重复安装应覆盖"
+            );
+            let text = fs::read_to_string(&file).expect("读取");
+            let root: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+            assert_eq!(
+                root["mcpServers"].as_object().expect("mcpServers").len(),
+                2,
+                "覆盖 forge 之外其余条目不动"
+            );
+        }
+
+        #[test]
+        fn agy_uninstall_removes_forge_key_keeps_others() {
+            let home = tempdir().expect("临时 HOME");
+            let project = tempdir().expect("临时项目");
+            let file = home
+                .path()
+                .join(".gemini")
+                .join("config")
+                .join("mcp_config.json");
+            fs::create_dir_all(file.parent().expect("父目录")).expect("建目录");
+            fs::write(
+                &file,
+                r#"{
+  "mcpServers": {
+    "forge": { "command": "x", "args": ["mcp"] },
+    "other": { "command": "node", "args": ["server.js"] }
+  }
+}
+"#,
+            )
+            .expect("种入既有配置");
+            super::super::super::run(
+                &agy_args(Scope::User, true),
+                home.path(),
+                project.path(),
+                &RefuseRunner,
+                None,
+            )
+            .expect("卸载应成功");
+            let root: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(&file).expect("读取")).expect("JSON");
+            let servers = root["mcpServers"].as_object().expect("mcpServers");
+            assert!(!servers.contains_key(SERVICE), "forge 键应被移除");
+            assert_eq!(servers.len(), 1, "其余条目不动");
         }
     }
 }

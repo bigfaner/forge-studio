@@ -1,4 +1,5 @@
-//! 瀹夸富钀界偣琛細姣忎釜锛堝涓?脳 鑼冨洿锛夌殑鐩爣璺緞涓庤涓哄樊寮傦紝钀界偣鍏ㄩ儴鐢辨缁欏嚭锛?//! 鍏朵綑妯″潡涓嶅嚭鐜?`.claude` / `.gemini` 瀛楅潰璺緞銆?
+//! 宿主落点表：每个（宿主 × 范围）的目标路径与行为差异，落点全部由此给出；
+//! 其余模块不出现 `.claude` / `.gemini` 字面路径。
 use std::path::{Path, PathBuf};
 
 use super::args::{Agent, Scope};
@@ -9,13 +10,6 @@ pub(crate) enum McpChannel {
     JsonFile,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "閲嶅瀹夎璇箟鐢?install 缂栨帓娑堣垂锛屽湪鍚庣画浠诲姟鎺ュ叆"
-    )
-)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DuplicatePolicy {
     Skip,
@@ -24,21 +18,7 @@ pub(crate) enum DuplicatePolicy {
 
 #[derive(Debug)]
 pub(crate) struct Layout {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "落点表的消费方（install 编排的其余步骤）在后续任务接入"
-        )
-    )]
     pub mcp_channel: McpChannel,
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "落点表的消费方（install 编排的其余步骤）在后续任务接入"
-        )
-    )]
     pub mcp_file: Option<PathBuf>,
     pub agents_md: Option<PathBuf>,
     #[cfg_attr(
@@ -147,13 +127,6 @@ pub(crate) fn layout(agent: Agent, scope: Scope, home_root: &Path, project_root:
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "閲嶅瀹夎璇箟鐢?install 缂栨帓娑堣垂锛屽湪鍚庣画浠诲姟鎺ュ叆"
-    )
-)]
 pub(crate) fn duplicate_policy(agent: Agent) -> DuplicatePolicy {
     match agent {
         Agent::Claude => DuplicatePolicy::Skip,
@@ -276,7 +249,7 @@ mod tests {
             ];
             for p in targets.into_iter().flatten() {
                 for f in &forbidden {
-                    assert!(!p.starts_with(f), "{p:?} 涓庣鍐欒惤鐐?{f:?} 閲嶅彔");
+                    assert!(!p.starts_with(f), "{p:?} 与禁写落点 {f:?} 重叠");
                 }
             }
         }
