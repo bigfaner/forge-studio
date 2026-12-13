@@ -15,7 +15,7 @@ use std::io;
 use std::path::Path;
 
 use args::Agent;
-pub(crate) use args::{InstallArgs, Scope};
+pub(crate) use args::InstallArgs;
 pub(crate) use block::write_atomic;
 pub(crate) use forge_infra::ports::CommandRunner;
 
@@ -81,10 +81,6 @@ pub(crate) fn run(
     claude: Option<&str>,
 ) -> Result<(), InstallError> {
     let exe = std::env::current_exe()?;
-    let skill_root = match args.scope {
-        Scope::User => home_root,
-        Scope::Project => project_root,
-    };
     let layout = host::layout(args.agent, args.scope, home_root, project_root);
     let registry_outcome = match (layout.mcp_channel, layout.mcp_file) {
         (host::McpChannel::Registry, _) => Some(if args.uninstall {
@@ -116,18 +112,16 @@ pub(crate) fn run(
         if let Some(agents_md) = &layout.agents_md {
             block::uninstall(agents_md)?;
         }
-        skill::uninstall(skill_root)?;
-        expert::uninstall(skill_root)?;
+        skill::uninstall(&layout.skill_dir)?;
+        expert::uninstall(&layout.agents_dir)?;
     } else {
         if let Some(agents_md) = &layout.agents_md {
             let tenets = render::render_method_text(render_host(args.agent), TENETS)?;
             block::install(agents_md, &tenets)?;
         }
-        skill::install(
-            skill_root,
-            &render::render_method_text(render_host(args.agent), GRILLING)?,
-        )?;
-        expert::install(skill_root)?;
+        let grilling = render::render_method_text(render_host(args.agent), GRILLING)?;
+        skill::install(&layout.skill_file, &grilling)?;
+        expert::install(&layout.agents_dir, render_host(args.agent))?;
     }
     if let Some(outcome) = registry_outcome {
         report_registry(&outcome);

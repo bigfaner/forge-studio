@@ -1,4 +1,5 @@
-//! 专家分发：六份 Claude Code 子代理文件，按文件尾归属标记决定覆盖与卸载。
+//! 专家分发：六份专家档案，落点由宿主落点表给出，frontmatter 经宿主渲染生成，
+//! 按文件尾归属标记决定覆盖与卸载。
 
 use std::fs;
 use std::io;
@@ -38,8 +39,7 @@ pub(crate) const EXPERTS: &[(&str, &str)] = &[
     clippy::print_stderr,
     reason = "跳过已有非托管专家文件时需向标准错误提示用户"
 )]
-pub(crate) fn install(root: &Path) -> io::Result<()> {
-    let agents = root.join(".claude").join("agents");
+pub(crate) fn install(agents: &Path, host: super::render::Host) -> Result<(), super::InstallError> {
     for (name, content) in EXPERTS {
         let target = agents.join(format!("{name}.md"));
         if let Ok(existing) = fs::read_to_string(&target)
@@ -51,13 +51,13 @@ pub(crate) fn install(root: &Path) -> io::Result<()> {
             );
             continue;
         }
-        super::write_atomic(&target, content)?;
+        let rendered = super::render::render_expert(host, content)?;
+        super::write_atomic(&target, &rendered)?;
     }
     Ok(())
 }
 
-pub(crate) fn uninstall(root: &Path) -> io::Result<()> {
-    let agents = root.join(".claude").join("agents");
+pub(crate) fn uninstall(agents: &Path) -> io::Result<()> {
     for (name, _) in EXPERTS {
         let target = agents.join(format!("{name}.md"));
         let Ok(existing) = fs::read_to_string(&target) else {

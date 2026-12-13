@@ -9,8 +9,8 @@ use tempfile::tempdir;
 use forge_infra::ports::{RunError, RunOutput};
 
 use install::{
-    CommandRunner, InstallArgs, Scope,
-    args::Agent,
+    CommandRunner, InstallArgs,
+    args::{Agent, Scope},
     expert,
     render::{Host, render_expert, render_method_text},
 };
@@ -341,10 +341,11 @@ fn repeated_install_overwrites_file_with_marker() {
             .find(|(name, _)| *name == "architect")
             .map(|(_, c)| *c),
     );
+    let rendered = must(render_expert(Host::ClaudeCode, asset));
     assert_eq!(
         must(fs::read_to_string(&target)),
-        asset,
-        "带标记同名文件被覆盖"
+        rendered,
+        "带标记同名文件被覆盖为渲染产物"
     );
 }
 

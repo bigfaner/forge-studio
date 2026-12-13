@@ -10,8 +10,8 @@ use tempfile::tempdir;
 use forge_infra::ports::{RunError, RunOutput};
 
 use install::{
-    CommandRunner, InstallArgs, Scope, TENETS,
-    args::Agent,
+    CommandRunner, InstallArgs, TENETS,
+    args::{Agent, Scope},
     render::{Host, render_method_text},
 };
 

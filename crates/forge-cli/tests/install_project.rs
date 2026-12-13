@@ -10,7 +10,9 @@ use tempfile::tempdir;
 use forge_infra::ports::{RunError, RunOutput};
 
 use install::{
-    CommandRunner, InstallArgs, InstallError, Scope, args::Agent, host::DuplicatePolicy,
+    CommandRunner, InstallArgs, InstallError,
+    args::{Agent, Scope},
+    host::DuplicatePolicy,
     mcpjson::Outcome as JsonOutcome,
 };
 

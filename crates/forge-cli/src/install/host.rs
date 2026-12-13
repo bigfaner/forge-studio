@@ -21,29 +21,8 @@ pub(crate) struct Layout {
     pub mcp_channel: McpChannel,
     pub mcp_file: Option<PathBuf>,
     pub agents_md: Option<PathBuf>,
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "落点表的消费方（install 编排的其余步骤）在后续任务接入"
-        )
-    )]
     pub skill_file: PathBuf,
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "落点表的消费方（install 编排的其余步骤）在后续任务接入"
-        )
-    )]
     pub skill_dir: PathBuf,
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "落点表的消费方（install 编排的其余步骤）在后续任务接入"
-        )
-    )]
     pub agents_dir: PathBuf,
     #[cfg_attr(
         not(test),

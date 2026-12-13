@@ -372,8 +372,8 @@ mod tests {
         use tempfile::tempdir;
 
         use super::super::super::CommandRunner;
-        use super::super::super::args::Agent;
-        use super::super::super::{InstallArgs, Scope};
+        use super::super::super::InstallArgs;
+        use super::super::super::args::{Agent, Scope};
         use super::{MCP_ARG, SERVICE, TOOL_NAMES, fs, json};
         use forge_infra::ports::{RunError, RunOutput};
         use std::path::Path;
