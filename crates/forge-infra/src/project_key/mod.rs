@@ -411,6 +411,7 @@ mod tests {
 
     #[test]
     fn exact_entry_matches_across_separator_spellings() {
+        assert_eq!(exact_path_key(r"Z:\repo\wt\"), exact_path_key("Z:/repo/wt"));
         let entries = vec![entry(r"Z:\repo\wt", Some("refs/heads/main"))];
         let hit = find_exact_worktree_entry(&entries, "Z:/repo/wt").expect("斜杠拼写须精确命中");
         assert_eq!(hit.path, r"Z:\repo\wt");
@@ -419,6 +420,21 @@ mod tests {
         assert_eq!(hit_trailing.path, r"Z:\repo\wt");
         assert!(find_exact_worktree_entry(&entries, "Z:/repo/wtx").is_none());
         assert!(find_exact_worktree_entry(&entries, "Z:/repo").is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn exact_path_key_folds_case_on_windows() {
+        assert_eq!(exact_path_key(r"Z:\Repo\WT"), exact_path_key("z:/repo/wt/"));
+        assert_eq!(exact_path_key("/Repo/WT"), exact_path_key("/repo/wt"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exact_path_key_keeps_case_on_unix() {
+        assert_eq!(exact_path_key("/Repo/WT/"), "/Repo/WT");
+        assert_ne!(exact_path_key("/Repo/WT"), exact_path_key("/repo/wt"));
+        assert_eq!(exact_path_key(r"\Repo\WT"), "/Repo/WT");
     }
 
     #[cfg(windows)]

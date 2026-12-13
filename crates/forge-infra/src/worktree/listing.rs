@@ -2,7 +2,9 @@ use std::path::Path;
 
 use super::paths::effective_worktrees_root;
 use super::{ListOutcome, WorktreeDeps, WorktreeError, WorktreeItem};
-use crate::project_key::{WorktreeEntry, branch_short_name, parse_worktree_porcelain};
+use crate::project_key::{
+    WorktreeEntry, branch_short_name, exact_path_key, parse_worktree_porcelain,
+};
 
 pub fn list(
     deps: &WorktreeDeps<'_>,
@@ -48,12 +50,8 @@ fn to_item(entry: &WorktreeEntry, is_main: bool, effective_root: &Path) -> Workt
 
 fn relative_name(entry: &WorktreeEntry, effective_root: &Path) -> Option<String> {
     let entry_path = entry.path.as_str();
-    let entry_key = path_key(entry_path);
-    let prefix = format!("{}/", path_key(&effective_root.to_string_lossy()));
+    let entry_key = exact_path_key(entry_path);
+    let prefix = format!("{}/", exact_path_key(&effective_root.to_string_lossy()));
     let suffix_len = entry_key.strip_prefix(&prefix)?.len();
     Some(entry_path[entry_path.len() - suffix_len..].to_owned())
-}
-
-fn path_key(path: &str) -> String {
-    path.replace('\\', "/").trim_end_matches('/').to_lowercase()
 }

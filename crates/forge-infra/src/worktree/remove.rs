@@ -2,7 +2,9 @@ use std::path::{Path, PathBuf};
 
 use super::paths::{effective_worktrees_root, resolve_target};
 use super::{RemoveOutcome, RemoveRequest, WorktreeDeps, WorktreeDiagnostic, WorktreeError};
-use crate::project_key::{WorktreeEntry, branch_short_name, parse_worktree_porcelain};
+use crate::project_key::{
+    WorktreeEntry, branch_short_name, exact_path_key, parse_worktree_porcelain,
+};
 
 pub fn remove(
     deps: &WorktreeDeps<'_>,
@@ -99,7 +101,7 @@ fn list_entries(deps: &WorktreeDeps<'_>, cwd: &Path) -> Result<Vec<WorktreeEntry
 }
 
 fn is_main_entry(entry: &WorktreeEntry, main: &WorktreeEntry) -> bool {
-    path_key(&entry.path) == path_key(&main.path)
+    exact_path_key(&entry.path) == exact_path_key(&main.path)
 }
 
 fn reject_dirty(deps: &WorktreeDeps<'_>, entry: &WorktreeEntry) -> Result<(), WorktreeError> {
@@ -140,8 +142,4 @@ fn run_git(
     } else {
         Err(WorktreeError::GitCommandFailed)
     }
-}
-
-fn path_key(path: &str) -> String {
-    path.replace('\\', "/").trim_end_matches('/').to_lowercase()
 }
