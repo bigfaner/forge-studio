@@ -24,7 +24,7 @@ pub(crate) fn origin_configured(
         .any(|name| name == "origin"))
 }
 
-pub(crate) fn fetch_prune_origin(deps: &WorktreeDeps<'_>, cwd: &Path) -> Result<(), WorktreeError> {
+pub(crate) fn fetch_prune_origin(deps: &WorktreeDeps<'_>, cwd: &Path) -> Result<(), String> {
     let spec = RunSpec {
         program: "git",
         args: &["fetch", "--prune", "origin"],
@@ -32,14 +32,20 @@ pub(crate) fn fetch_prune_origin(deps: &WorktreeDeps<'_>, cwd: &Path) -> Result<
         timeout: Some(FETCH_PRUNE_TIMEOUT),
         env_overrides: &[],
     };
-    let output = deps
-        .runner
-        .run_spec(&spec)
-        .map_err(|_| WorktreeError::GitCommandFailed)?;
-    if output.code != 0 {
-        return Err(WorktreeError::GitCommandFailed);
+    match deps.runner.run_spec(&spec) {
+        Ok(output) if output.code == 0 => Ok(()),
+        Ok(output) => Err(exit_failure_reason(&output.stderr, output.code)),
+        Err(error) => Err(error.message),
     }
-    Ok(())
+}
+
+fn exit_failure_reason(stderr: &str, code: i32) -> String {
+    let trimmed = stderr.trim();
+    if trimmed.is_empty() {
+        format!("git fetch --prune origin 以退出码 {code} 失败")
+    } else {
+        trimmed.to_owned()
+    }
 }
 
 pub(crate) fn ref_exists(

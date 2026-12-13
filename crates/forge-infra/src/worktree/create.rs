@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use super::decision::{BranchDecision, BranchFacts, DecisionReject, RepoHead, decide_branch};
 use super::fetch::{fetch_prune_origin, origin_configured, ref_exists};
 use super::paths::{derive_default_worktree_path, effective_worktrees_root};
-use super::{CreateOutcome, CreateRequest, WorktreeDeps, WorktreeError};
+use super::{CreateOutcome, CreateRequest, WorktreeDeps, WorktreeDiagnostic, WorktreeError};
 use crate::project_key::{WorktreeEntry, find_exact_worktree_entry, parse_worktree_porcelain};
 
 pub fn create(
@@ -28,6 +28,7 @@ pub fn create(
     })
     .map_err(|reject| map_decision_reject(&reject))?;
     let target_text = target.to_string_lossy().into_owned();
+    let mut diagnostics = Vec::new();
     match decision {
         BranchDecision::UseLocal => {
             run_git(
@@ -37,7 +38,15 @@ pub fn create(
             )?;
         }
         BranchDecision::ProbeOrigin => {
-            execute_probe_origin(deps, request, &main_root, &target_text, branch, &head)?;
+            execute_probe_origin(
+                deps,
+                request,
+                &main_root,
+                &target_text,
+                branch,
+                &head,
+                &mut diagnostics,
+            )?;
         }
         BranchDecision::TrackOrigin => {
             run_git(
@@ -65,7 +74,7 @@ pub fn create(
     Ok(CreateOutcome {
         path: target,
         created: true,
-        diagnostics: Vec::new(),
+        diagnostics,
     })
 }
 
@@ -76,11 +85,15 @@ fn execute_probe_origin(
     target_text: &str,
     branch: &str,
     head: &RepoHead,
+    diagnostics: &mut Vec<WorktreeDiagnostic>,
 ) -> Result<(), WorktreeError> {
     if !origin_configured(deps, request.cwd)? {
         return execute_layer3(deps, main_root, target_text, branch, head, request.from);
     }
-    fetch_prune_origin(deps, request.cwd)?;
+    if let Err(reason) = fetch_prune_origin(deps, request.cwd) {
+        diagnostics.push(WorktreeDiagnostic::FetchPruneFailed { reason });
+        return execute_layer3(deps, main_root, target_text, branch, head, request.from);
+    }
     if ref_exists(deps, request.cwd, &format!("refs/remotes/origin/{branch}"))? {
         run_git(
             deps,
