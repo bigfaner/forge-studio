@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use forge_infra::ports::{Canonicalize, CommandRunner, RunSpec};
-use forge_infra::worktree::{CreateRequest, WorktreeDeps, create};
+use forge_infra::worktree::{
+    CreateRequest, PushOutcome, WorktreeDeps, WorktreeError, create, push,
+};
 
 use worktree_support::{TempRepo, add_origin, init_bare_remote, init_repo, run_git};
 
@@ -465,4 +467,222 @@ fn fetch_prune_removes_stale_origin_ref_after_bare_side_branch_deletion() {
     );
     let tree_head_sha = tree_head(&repo, &outcome.path);
     assert_eq!(tree_head_sha, head_sha, "降级层须从当前 HEAD 建分支");
+}
+
+fn bare_head_refs(remote: &Path, runner: &impl CommandRunner) -> String {
+    let output = runner
+        .run("git", &["for-each-ref", "refs/heads"], Some(remote))
+        .expect("git 子进程应可启动");
+    assert_eq!(output.code, 0, "for-each-ref 失败：{}", output.stderr);
+    output.stdout
+}
+
+fn assert_rejected_without_push(
+    repo: &TempRepo,
+    remote: &Path,
+    cwd: &Path,
+    target: Option<&str>,
+    expected: &WorktreeError,
+) {
+    repo.runner.clear_records();
+    let error = push(&deps(repo), cwd, None, target).expect_err("推送应被拒绝");
+    assert_eq!(error.code(), expected.code());
+    assert!(
+        !repo
+            .runner
+            .records()
+            .iter()
+            .any(|call| call.args.first().map(String::as_str) == Some("push")),
+        "拒绝路径不得执行远程推送：{:?}",
+        repo.runner.records()
+    );
+    let after = bare_head_refs(remote, &repo.runner);
+    assert!(
+        after.trim().is_empty(),
+        "bare origin refs/heads 不得新增引用：{after}"
+    );
+}
+
+#[test]
+fn push_rejects_main_branch_without_touching_remote() {
+    let remote = init_bare_remote();
+    let repo = seeded_repo();
+    add_origin(&repo, remote.path());
+    let cwd = main_root(&repo);
+    assert_rejected_without_push(
+        &repo,
+        remote.path(),
+        &cwd,
+        None,
+        &WorktreeError::PushProtectedBranch,
+    );
+}
+
+#[test]
+fn push_rejects_master_branch_without_touching_remote() {
+    let remote = init_bare_remote();
+    let repo = seeded_repo();
+    add_origin(&repo, remote.path());
+    run_git(&repo, &["branch", "master"]);
+    run_git(&repo, &["switch", "master"]);
+    let cwd = main_root(&repo);
+    assert_rejected_without_push(
+        &repo,
+        remote.path(),
+        &cwd,
+        None,
+        &WorktreeError::PushProtectedBranch,
+    );
+}
+
+#[test]
+fn push_rejects_detached_head_without_touching_remote() {
+    let remote = init_bare_remote();
+    let repo = seeded_repo();
+    add_origin(&repo, remote.path());
+    let outcome = create(
+        &deps(&repo),
+        &request(&repo, "wt-d", repo.path(), Some("feat-d"), None),
+    )
+    .expect("创建 detached 前置 worktree 应成功");
+    let detach = repo
+        .runner
+        .run("git", &["checkout", "--detach"], Some(&outcome.path))
+        .expect("git 子进程应可启动");
+    assert_eq!(detach.code, 0, "detach 失败：{}", detach.stderr);
+    assert_rejected_without_push(
+        &repo,
+        remote.path(),
+        &outcome.path,
+        None,
+        &WorktreeError::PushDetached,
+    );
+}
+
+#[test]
+fn push_rejects_unborn_repository() {
+    let repo = init_repo();
+    let error = push(&deps(&repo), repo.path(), None, None).expect_err("unborn 空仓推送应被拒绝");
+    assert_eq!(error.code(), WorktreeError::UnbornRepository.code());
+    assert!(
+        !repo
+            .runner
+            .records()
+            .iter()
+            .any(|call| call.args.first().map(String::as_str) == Some("push")),
+        "unborn 拒绝路径不得执行远程推送"
+    );
+}
+
+#[test]
+fn push_allowed_feature_branch_uses_origin_refspec_and_leaves_config_untouched() {
+    let remote = init_bare_remote();
+    let repo = seeded_repo();
+    add_origin(&repo, remote.path());
+    let outcome = create(
+        &deps(&repo),
+        &request(&repo, "wt-f", repo.path(), Some("feat-f"), None),
+    )
+    .expect("创建 feature worktree 应成功");
+    repo.runner.clear_records();
+    let result = push(&deps(&repo), &outcome.path, None, None).expect("feature 分支推送应放行");
+    assert_eq!(
+        result,
+        PushOutcome {
+            pushed: true,
+            remote: "origin".to_owned(),
+            refspec: "feat-f".to_owned()
+        }
+    );
+    let records = repo.runner.records();
+    let push_calls: Vec<_> = records
+        .iter()
+        .filter(|call| call.args.first().map(String::as_str) == Some("push"))
+        .collect();
+    assert_eq!(push_calls.len(), 1, "应恰好一次推送调用：{records:?}");
+    assert_eq!(push_calls[0].args, vec!["push", "origin", "feat-f"]);
+    let remote_ref = repo
+        .runner
+        .run(
+            "git",
+            &["rev-parse", "refs/heads/feat-f"],
+            Some(remote.path()),
+        )
+        .expect("git 子进程应可启动");
+    assert_eq!(
+        remote_ref.code, 0,
+        "远程应新增 feat-f：{}",
+        remote_ref.stderr
+    );
+    assert_eq!(
+        remote_ref.stdout.trim(),
+        tree_head(&repo, &outcome.path),
+        "远程引用须指向 worktree HEAD"
+    );
+    let config =
+        fs::read_to_string(repo.path().join(".git").join("config")).expect("读取主仓 config");
+    assert!(
+        !config.contains("[branch \"feat-f\"]"),
+        "推送不得写入 branch 段：{config}"
+    );
+}
+
+#[test]
+fn push_with_upstream_uses_upstream_remote_and_branch_refspec() {
+    let remote = init_bare_remote();
+    let repo = seeded_repo();
+    add_origin(&repo, remote.path());
+    run_git(&repo, &["branch", "feat-u"]);
+    run_git(&repo, &["push", "origin", "feat-u"]);
+    let outcome = create(
+        &deps(&repo),
+        &request(&repo, "wt-u", repo.path(), Some("feat-u"), None),
+    )
+    .expect("复用既有 feat-u 分支建 worktree 应成功");
+    let set_upstream = repo
+        .runner
+        .run(
+            "git",
+            &["branch", "--set-upstream-to=origin/feat-u", "feat-u"],
+            Some(&outcome.path),
+        )
+        .expect("git 子进程应可启动");
+    assert_eq!(
+        set_upstream.code, 0,
+        "设置上游失败：{}",
+        set_upstream.stderr
+    );
+    repo.runner.clear_records();
+    let result =
+        push(&deps(&repo), &outcome.path, None, None).expect("有上游的 feature 分支推送应放行");
+    assert_eq!(
+        result,
+        PushOutcome {
+            pushed: true,
+            remote: "origin".to_owned(),
+            refspec: "feat-u:feat-u".to_owned()
+        }
+    );
+    let records = repo.runner.records();
+    let push_calls: Vec<_> = records
+        .iter()
+        .filter(|call| call.args.first().map(String::as_str) == Some("push"))
+        .collect();
+    assert_eq!(push_calls.len(), 1);
+    assert_eq!(push_calls[0].args, vec!["push", "origin", "feat-u:feat-u"]);
+}
+
+#[test]
+fn push_rejects_unregistered_explicit_target() {
+    let remote = init_bare_remote();
+    let repo = seeded_repo();
+    add_origin(&repo, remote.path());
+    let cwd = main_root(&repo);
+    assert_rejected_without_push(
+        &repo,
+        remote.path(),
+        &cwd,
+        Some("no-such-wt"),
+        &WorktreeError::TargetNotRegistered,
+    );
 }

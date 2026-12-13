@@ -334,6 +334,8 @@ pub use checkout::checkout;
 pub use listing::list;
 pub use remove::remove;
 
+pub mod push;
 pub mod status;
 
+pub use push::push;
 pub use status::status;
