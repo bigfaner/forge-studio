@@ -1,6 +1,21 @@
 //! 结算判据同序对齐：语义对齐 dsh-forge `plugins/task-loop/host/domain/tasks/ac-match.ts`（钉在提交 `91a4736d`）。
 //! 归一化两步（trim + 全半角折叠，折叠后再 trim）后相等即对齐；否则互为前缀且短边 ≥ 长边归一化后长度的六成（含等于）。
 //! 结算门按裁决收紧为「同条数同序」逐条对齐、条数不符与对齐不符即拒；定义侧判据集含真前缀对时整体只走相等对齐（任务级，照 dsh `hasProperPrefixPair`）。
+//!
+//! 结算主体（本文件下半部）语义对齐 dsh `submit.ts` + `settlement-repo.ts`（同钉住提交）：
+//! 结果只有成功、受阻两种；成功 = 任务终态迁移 + 结算行 append + submit 轨迹行同一事务；
+//! gate 四项同给同缺（裁决 16，不设门）；指向 bug 台账的受阻参数照收不校验、不持久化（裁决 17）；
+//! 受阻建修复卡的同事务挂点留给修复链承接。
+
+use chrono::SecondsFormat;
+use forge_infra::ports::Clock;
+use rusqlite::{Connection, TransactionBehavior, params};
+use serde_json::json;
+
+use crate::audit::{AuditActor, AuditAppend, TaskRecordRepo};
+use crate::errors::TaskError;
+use crate::machines::{TaskAction, TaskStatus, machines};
+use crate::repos::{SettlementInsert, SettlementRepo, TaskRepo};
 
 /// 短边 ≥ 长边的 60%（含等于），以整数五分之三表达，避免浮点误差。
 const PREFIX_RATIO_NUMERATOR: usize = 3;
@@ -93,6 +108,298 @@ pub fn align_settled_criterion(
 
 fn short_side_covers_sixty_percent(shorter: &str, longer: &str) -> bool {
     shorter.len() * PREFIX_RATIO_DENOMINATOR >= longer.len() * PREFIX_RATIO_NUMERATOR
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubmitResult {
+    Success,
+    Blocked,
+}
+
+impl SubmitResult {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Success => "success",
+            Self::Blocked => "blocked",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SettlementGates {
+    pub compile: Option<bool>,
+    pub fmt: Option<bool>,
+    pub lint: Option<bool>,
+    pub test: Option<bool>,
+    pub coverage: Option<f64>,
+}
+
+/// 指向 bug 台账的受阻参数：照收不校验（kind 无词表门）、不持久化（裁决 17）。
+#[derive(Debug)]
+pub struct BlockedInfo<'a> {
+    pub reason: &'a str,
+    pub kind: Option<&'a str>,
+    pub recurrence_of: Option<&'a str>,
+}
+
+#[derive(Debug)]
+pub struct SubmitInput<'a> {
+    pub project_key: &'a str,
+    pub slug: &'a str,
+    pub local_id: &'a str,
+    pub result: SubmitResult,
+    pub summary: Option<&'a str>,
+    pub blocked: Option<BlockedInfo<'a>>,
+    /// 判据核销快照原文（worker 提交的 `[{criterion, met, evidence?}]` JSON）——对齐门归结算门一。
+    pub ac_results_json: Option<&'a str>,
+    pub commit_hash: Option<&'a str>,
+    pub files: Option<&'a [&'a str]>,
+    pub gates: Option<SettlementGates>,
+    pub session_id: Option<&'a str>,
+}
+
+#[derive(Debug)]
+pub struct SubmitOutcome {
+    pub task_id: String,
+    pub status: TaskStatus,
+    pub settlement_id: String,
+    pub seq: i64,
+}
+
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "gate 四布尔与 dsh submit.ts 的 gate 参数同形，缺一即校验拒绝"
+)]
+struct GateValues {
+    compile: bool,
+    fmt: bool,
+    lint: bool,
+    test: bool,
+    coverage: Option<f64>,
+}
+
+/// gate 四布尔同给同缺校验（照 dsh `gateOf`：1–3 项即拒；coverage 孤行即拒；四项齐给放行）。
+fn normalized_gates(gates: &SettlementGates) -> Result<Option<GateValues>, TaskError> {
+    let four = [gates.compile, gates.fmt, gates.lint, gates.test];
+    let given = four.iter().filter(|v| v.is_some()).count();
+    let all_or_none = || TaskError::ToolArgsInvalid {
+        detail: "gate.compile/gate.fmt/gate.lint/gate.test must be given together (all-or-none)"
+            .to_owned(),
+    };
+    if given == 0 {
+        if gates.coverage.is_some() {
+            return Err(TaskError::ToolArgsInvalid {
+                detail: "gate.coverage requires the four gate booleans".to_owned(),
+            });
+        }
+        return Ok(None);
+    }
+    if given != 4 {
+        return Err(all_or_none());
+    }
+    let Ok([compile, fmt, lint, test]): Result<[bool; 4], _> =
+        four.into_iter().flatten().collect::<Vec<_>>().try_into()
+    else {
+        return Err(all_or_none());
+    };
+    Ok(Some(GateValues {
+        compile,
+        fmt,
+        lint,
+        test,
+        coverage: gates.coverage,
+    }))
+}
+
+/// evidence_json 两形聚合（照 dsh `buildEvidence` 本卡子集）：
+/// success = `{summary, gates?, files?}`；blocked = `{reason 必填, gates?, files?}`。
+fn evidence_json(
+    result: SubmitResult,
+    payload: &str,
+    gates: Option<&GateValues>,
+    files: Option<&[&str]>,
+) -> String {
+    let mut object = serde_json::Map::new();
+    object.insert(
+        match result {
+            SubmitResult::Success => "summary",
+            SubmitResult::Blocked => "reason",
+        }
+        .to_owned(),
+        json!(payload),
+    );
+    if let Some(gates) = gates {
+        let mut gates_object = serde_json::Map::new();
+        gates_object.insert("compile".to_owned(), json!(gates.compile));
+        gates_object.insert("fmt".to_owned(), json!(gates.fmt));
+        gates_object.insert("lint".to_owned(), json!(gates.lint));
+        gates_object.insert("test".to_owned(), json!(gates.test));
+        if let Some(coverage) = gates.coverage {
+            gates_object.insert("coverage".to_owned(), json!(coverage));
+        }
+        object.insert("gates".to_owned(), serde_json::Value::Object(gates_object));
+    }
+    if let Some(files) = files {
+        object.insert("files".to_owned(), json!(files));
+    }
+    serde_json::Value::Object(object).to_string()
+}
+
+/// `submit_task` 结算主体：行解析 → 输入面校验 → 程序面双键校验 → 条件更新 →
+/// 结算行 append → submit 轨迹行（同一事务全成全败）；受阻分支留修复卡同事务挂点。
+pub fn submit(
+    conn: &mut Connection,
+    clock: &dyn Clock,
+    input: &SubmitInput<'_>,
+) -> Result<SubmitOutcome, TaskError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let repo = TaskRepo::new(&tx);
+    let task_id = repo
+        .container_task_id(input.project_key, input.slug, input.local_id)?
+        .ok_or_else(|| TaskError::TaskNotFound {
+            project_key: input.project_key.to_owned(),
+            task_id: input.local_id.to_owned(),
+        })?;
+
+    let blocked_reason = validate_input_shape(input)?;
+    let gates = input
+        .gates
+        .as_ref()
+        .map(normalized_gates)
+        .transpose()?
+        .flatten();
+
+    let stored = repo
+        .status_of(input.project_key, &task_id)?
+        .ok_or_else(|| TaskError::TaskNotFound {
+            project_key: input.project_key.to_owned(),
+            task_id: task_id.clone(),
+        })?;
+    let from = parse_status(&stored)?;
+    let to = match input.result {
+        SubmitResult::Success => TaskStatus::Completed,
+        SubmitResult::Blocked => TaskStatus::Blocked,
+    };
+    if !machines().program().can_transition(from, to) {
+        return Err(TaskError::InvalidTransition {
+            from: from.as_str().to_owned(),
+            to: to.as_str().to_owned(),
+            face: "program",
+        });
+    }
+    if !machines().is_action_allowed(from, to, TaskAction::SubmitTask) {
+        return Err(TaskError::ActionNotAllowed {
+            action: TaskAction::SubmitTask.as_str().to_owned(),
+            from: from.as_str().to_owned(),
+            to: to.as_str().to_owned(),
+        });
+    }
+
+    let now = clock.now().to_rfc3339_opts(SecondsFormat::Millis, true);
+    let changed = tx.execute(
+        "UPDATE task_tasks SET task_status = ?1, updated_at = ?2 \
+         WHERE id = ?3 AND project_key = ?4 AND task_status = ?5",
+        params![to.as_str(), now, task_id, input.project_key, from.as_str()],
+    )?;
+    if changed == 0 {
+        return Err(TaskError::InvalidTransition {
+            from: from.as_str().to_owned(),
+            to: to.as_str().to_owned(),
+            face: "program",
+        });
+    }
+
+    let evidence = evidence_json(
+        input.result,
+        blocked_reason.unwrap_or(input.summary.unwrap_or_default()),
+        gates.as_ref(),
+        input.files,
+    );
+    let settlements = SettlementRepo::new(&tx);
+    let row = settlements.append(&SettlementInsert {
+        task_id: &task_id,
+        result: input.result.as_str(),
+        ac_results_json: input.ac_results_json,
+        commit_hash: input.commit_hash,
+        evidence_json: Some(&evidence),
+        fix_root_id: None,
+        created_at: &now,
+    })?;
+
+    if input.result == SubmitResult::Blocked {
+        append_blocked_fix_card(&tx, &task_id, blocked_reason.unwrap_or_default(), &now)?;
+    }
+
+    TaskRecordRepo::new(&tx, clock).append(&AuditAppend {
+        task_id: &task_id,
+        verb: "submit",
+        from_status: Some(from.as_str()),
+        to_status: Some(to.as_str()),
+        note: None,
+        payload_json: None,
+        dispatch_digest: None,
+        loop_sourced: false,
+        actor: AuditActor::PluginTool,
+        session_id: input.session_id,
+    })?;
+    tx.commit()?;
+
+    Ok(SubmitOutcome {
+        task_id,
+        status: to,
+        settlement_id: row.id,
+        seq: row.seq,
+    })
+}
+
+/// 输入面校验先于转移校验（照 dsh submit.ts ② 节顺序）。
+fn validate_input_shape<'a>(input: &SubmitInput<'a>) -> Result<Option<&'a str>, TaskError> {
+    match input.result {
+        SubmitResult::Success => {
+            if input.blocked.is_some() {
+                return Err(TaskError::ToolArgsInvalid {
+                    detail: "blocked info is only valid with result=blocked".to_owned(),
+                });
+            }
+            let summary = input.summary.unwrap_or_default().trim();
+            if summary.is_empty() {
+                return Err(TaskError::SummaryRequired);
+            }
+            Ok(None)
+        }
+        SubmitResult::Blocked => {
+            let reason = match input.blocked.as_ref() {
+                Some(blocked) => blocked.reason.trim(),
+                None => "",
+            };
+            if reason.is_empty() {
+                return Err(TaskError::ReasonRequired);
+            }
+            Ok(input.blocked.as_ref().map(|blocked| blocked.reason))
+        }
+    }
+}
+
+/// 受阻结算的修复卡同事务挂点：建卡、挂等待边与阻塞源任务由修复链在此承接。
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "挂点签名与修复链承接后的可失败写径一致，本卡先落恒成功占位"
+)]
+fn append_blocked_fix_card(
+    _tx: &Connection,
+    _task_id: &str,
+    _reason: &str,
+    _now: &str,
+) -> Result<(), TaskError> {
+    Ok(())
+}
+
+fn parse_status(value: &str) -> Result<TaskStatus, TaskError> {
+    TaskStatus::all()
+        .into_iter()
+        .find(|status| status.as_str() == value)
+        .ok_or_else(|| TaskError::InvalidStoredStatus(value.to_owned()))
 }
 
 /// 同序对齐核的失败形态：条数不符，或第 `index` 条与定义侧同下标判据对齐不上。

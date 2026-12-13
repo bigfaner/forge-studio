@@ -1,0 +1,456 @@
+//! 目标 5（结算主体）internal-api 切片：成功事务两写、受阻形态与只追加结算行。
+//!
+//! 夹具经 add_tasks / claim 公开写径到达进行中；判据核销快照、提交哈希与证据全文
+//! 经公开结算写径核对。并发验证用临时文件库与两个连接。
+
+mod support;
+
+use forge_task::add::{AddTaskInput, add_task};
+use forge_task::claim::{ClaimInput, claim};
+use forge_task::submit::{BlockedInfo, SettlementGates, SubmitInput, SubmitResult, submit};
+use serde_json::Value;
+use support::{add_fixture_task, fixed_clock, open_task_db, status_of};
+
+const PROJECT_KEY: &str = "test-project";
+const SLUG: &str = "submit-spec";
+
+#[cfg(test)]
+fn add_with_ac(
+    conn: &rusqlite::Connection,
+    clock: &support::FixedClock,
+    ac_json: Option<&str>,
+) -> forge_task::add::AddTaskResult {
+    add_task(
+        conn,
+        clock,
+        &AddTaskInput {
+            project_key: PROJECT_KEY,
+            slug: SLUG,
+            title: "结算切片任务",
+            brief: Some("切片简报"),
+            acceptance_criteria_json: ac_json,
+            priority: None,
+            tiers_json: None,
+            scope_json: None,
+            context_json: None,
+            depends_on: &[],
+        },
+    )
+    .expect("add fixture task")
+}
+
+#[cfg(test)]
+fn claim_input(local_id: &str) -> ClaimInput<'_> {
+    ClaimInput {
+        project_key: PROJECT_KEY,
+        slug: SLUG,
+        local_id,
+        predicate: None,
+    }
+}
+
+#[cfg(test)]
+fn claimed_with_ac(
+    conn: &mut rusqlite::Connection,
+    ac_json: Option<&str>,
+) -> forge_task::add::AddTaskResult {
+    let clock = fixed_clock();
+    let task = add_with_ac(conn, &clock, ac_json);
+    claim(conn, &clock, &claim_input(&task.local_id)).expect("claim to in_progress");
+    task
+}
+
+#[cfg(test)]
+fn success_input<'a>(local_id: &'a str, summary: &'a str) -> SubmitInput<'a> {
+    SubmitInput {
+        project_key: PROJECT_KEY,
+        slug: SLUG,
+        local_id,
+        result: SubmitResult::Success,
+        summary: Some(summary),
+        blocked: None,
+        ac_results_json: None,
+        commit_hash: None,
+        files: None,
+        gates: None,
+        session_id: None,
+    }
+}
+
+#[cfg(test)]
+fn blocked_input<'a>(local_id: &'a str, reason: &'a str) -> SubmitInput<'a> {
+    SubmitInput {
+        project_key: PROJECT_KEY,
+        slug: SLUG,
+        local_id,
+        result: SubmitResult::Blocked,
+        summary: None,
+        blocked: Some(BlockedInfo {
+            reason,
+            kind: None,
+            recurrence_of: None,
+        }),
+        ac_results_json: None,
+        commit_hash: None,
+        files: None,
+        gates: None,
+        session_id: None,
+    }
+}
+
+#[cfg(test)]
+fn settlement_rows(conn: &rusqlite::Connection, task_id: &str) -> Vec<Value> {
+    let mut statement = conn
+        .prepare(
+            "SELECT id, seq, result, ac_results_json, commit_hash, evidence_json, created_at \
+             FROM task_settlements WHERE task_id = ?1 ORDER BY seq",
+        )
+        .expect("prepare settlements");
+    let rows = statement
+        .query_map(rusqlite::params![task_id], |row| {
+            Ok(serde_json::json!({
+                "id": row.get::<_, String>(0)?,
+                "seq": row.get::<_, i64>(1)?,
+                "result": row.get::<_, String>(2)?,
+                "ac_results_json": row.get::<_, String>(3)?,
+                "commit_hash": row.get::<_, Option<String>>(4)?,
+                "evidence_json": row.get::<_, Option<String>>(5)?,
+                "created_at": row.get::<_, String>(6)?,
+            }))
+        })
+        .expect("query settlements");
+    rows.collect::<Result<Vec<_>, _>>()
+        .expect("settlement rows")
+}
+
+#[cfg(test)]
+fn settlement_count(conn: &rusqlite::Connection, task_id: &str) -> usize {
+    settlement_rows(conn, task_id).len()
+}
+
+#[test]
+fn success_settlement_writes_terminal_status_and_row_together() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let task = claimed_with_ac(&mut conn, Some(r#"["判据甲","判据乙"]"#));
+
+    let gates = SettlementGates {
+        compile: Some(true),
+        fmt: Some(true),
+        lint: Some(true),
+        test: Some(true),
+        coverage: Some(0.9),
+    };
+    let outcome = submit(
+        &mut conn,
+        &fixed_clock(),
+        &SubmitInput {
+            ac_results_json: Some(
+                r#"[{"criterion":"判据甲","met":true},{"criterion":"判据乙","met":true}]"#,
+            ),
+            commit_hash: Some("abc1234"),
+            files: Some(&["crates/forge-task/src/submit.rs"]),
+            gates: Some(gates),
+            session_id: Some("sess-1"),
+            ..success_input(&task.local_id, "全部判据达成")
+        },
+    )
+    .expect("submit success");
+
+    assert_eq!(outcome.task_id, task.task_id);
+    assert_eq!(status_of(&conn, &task.task_id), "completed");
+
+    let rows = settlement_rows(&conn, &task.task_id);
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row["seq"], 1);
+    assert_eq!(row["result"], "success");
+    assert_eq!(row["commit_hash"], "abc1234");
+    let ac: Value = serde_json::from_str(row["ac_results_json"].as_str().expect("ac json"))
+        .expect("ac snapshot parses");
+    assert_eq!(ac.as_array().expect("ac array").len(), 2);
+    assert_eq!(ac[0]["criterion"], "判据甲");
+    assert_eq!(ac[0]["met"], true);
+    let evidence: Value =
+        serde_json::from_str(row["evidence_json"].as_str().expect("evidence json"))
+            .expect("evidence parses");
+    assert_eq!(evidence["summary"], "全部判据达成");
+    assert_eq!(evidence["gates"]["compile"], true);
+    assert_eq!(evidence["gates"]["test"], true);
+    assert_eq!(evidence["gates"]["coverage"], 0.9);
+    assert_eq!(
+        evidence["files"],
+        serde_json::json!(["crates/forge-task/src/submit.rs"])
+    );
+
+    support::task_record_verbs(&conn, &task.task_id)
+        .iter()
+        .find(|(verb, _)| verb == "submit")
+        .expect("submit audit row");
+}
+
+#[test]
+fn settlement_rows_reject_update_and_delete_via_triggers() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let task = claimed_with_ac(&mut conn, None);
+    submit(
+        &mut conn,
+        &fixed_clock(),
+        &success_input(&task.local_id, "完成"),
+    )
+    .expect("submit success");
+
+    let update = conn.execute(
+        "UPDATE task_settlements SET result = 'blocked' WHERE task_id = ?1",
+        rusqlite::params![task.task_id],
+    );
+    let err = update.expect_err("update on task_settlements must be rejected");
+    assert!(
+        err.to_string().contains("append-only violation"),
+        "unexpected error: {err}"
+    );
+
+    let delete = conn.execute(
+        "DELETE FROM task_settlements WHERE task_id = ?1",
+        rusqlite::params![task.task_id],
+    );
+    let err = delete.expect_err("delete on task_settlements must be rejected");
+    assert!(
+        err.to_string().contains("append-only violation"),
+        "unexpected error: {err}"
+    );
+
+    assert_eq!(settlement_count(&conn, &task.task_id), 1);
+}
+
+#[test]
+fn settlement_seq_increments_within_the_task_chain() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let task = add_with_ac(&conn, &clock, None);
+    claim(&mut conn, &clock, &claim_input(&task.local_id)).expect("claim");
+
+    submit(
+        &mut conn,
+        &clock,
+        &blocked_input(&task.local_id, "缺依赖证据"),
+    )
+    .expect("blocked settlement");
+    assert_eq!(status_of(&conn, &task.task_id), "blocked");
+
+    claim(&mut conn, &clock, &claim_input(&task.local_id)).expect("re-claim blocked");
+    submit(
+        &mut conn,
+        &clock,
+        &success_input(&task.local_id, "补齐后成功"),
+    )
+    .expect("success settlement");
+
+    let rows = settlement_rows(&conn, &task.task_id);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["seq"], 1);
+    assert_eq!(rows[0]["result"], "blocked");
+    assert_eq!(rows[1]["seq"], 2);
+    assert_eq!(rows[1]["result"], "success");
+}
+
+#[test]
+fn blocked_settlement_accepts_bug_ledger_params_without_validation_or_persistence() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let task = claimed_with_ac(&mut conn, None);
+
+    let mut input = blocked_input(&task.local_id, "外部依赖未交付");
+    input.blocked = Some(BlockedInfo {
+        reason: "外部依赖未交付",
+        kind: Some("自由词表不校验"),
+        recurrence_of: Some("BUG-999-not-validated"),
+    });
+
+    let outcome = submit(&mut conn, &fixed_clock(), &input).expect("blocked settlement");
+
+    assert_eq!(status_of(&conn, &task.task_id), "blocked");
+    let rows = settlement_rows(&conn, &outcome.task_id);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["result"], "blocked");
+    let evidence: Value =
+        serde_json::from_str(rows[0]["evidence_json"].as_str().expect("evidence json"))
+            .expect("evidence parses");
+    assert_eq!(evidence["reason"], "外部依赖未交付");
+    let raw = evidence.to_string();
+    assert!(!raw.contains("BUG-999"), "recurrence_of must not persist");
+    assert!(!raw.contains("自由词表"), "kind must not persist");
+}
+
+#[test]
+fn gate_results_are_validated_all_or_none() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let task = claimed_with_ac(&mut conn, None);
+
+    let partial = |compile: Option<bool>, test: Option<bool>| SettlementGates {
+        compile,
+        fmt: None,
+        lint: None,
+        test,
+        coverage: None,
+    };
+    let error = submit(
+        &mut conn,
+        &fixed_clock(),
+        &SubmitInput {
+            gates: Some(partial(Some(true), None)),
+            ..success_input(&task.local_id, "门禁不全")
+        },
+    )
+    .expect_err("partial gate booleans must be rejected");
+    assert_eq!(error.code(), "ERR_TOOL_ARGS_INVALID");
+    assert_eq!(status_of(&conn, &task.task_id), "in_progress");
+    assert_eq!(settlement_count(&conn, &task.task_id), 0);
+
+    let error = submit(
+        &mut conn,
+        &fixed_clock(),
+        &SubmitInput {
+            gates: Some(SettlementGates {
+                compile: None,
+                fmt: None,
+                lint: None,
+                test: None,
+                coverage: Some(0.5),
+            }),
+            ..success_input(&task.local_id, "coverage 孤行")
+        },
+    )
+    .expect_err("coverage without the four booleans must be rejected");
+    assert_eq!(error.code(), "ERR_TOOL_ARGS_INVALID");
+    assert_eq!(settlement_count(&conn, &task.task_id), 0);
+
+    let outcome = submit(
+        &mut conn,
+        &fixed_clock(),
+        &SubmitInput {
+            gates: Some(SettlementGates {
+                compile: Some(false),
+                fmt: Some(false),
+                lint: Some(false),
+                test: Some(false),
+                coverage: None,
+            }),
+            ..success_input(&task.local_id, "四项齐给即放行")
+        },
+    )
+    .expect("full gate booleans pass");
+    assert_eq!(status_of(&conn, &outcome.task_id), "completed");
+}
+
+#[test]
+fn success_requires_summary_and_blocked_requires_reason() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let task = claimed_with_ac(&mut conn, None);
+
+    let error = submit(
+        &mut conn,
+        &fixed_clock(),
+        &success_input(&task.local_id, "   "),
+    )
+    .expect_err("blank summary must be rejected");
+    assert_eq!(error.code(), "ERR_SUMMARY_REQUIRED");
+    assert_eq!(status_of(&conn, &task.task_id), "in_progress");
+    assert_eq!(settlement_count(&conn, &task.task_id), 0);
+
+    let error = submit(
+        &mut conn,
+        &fixed_clock(),
+        &blocked_input(&task.local_id, "   "),
+    )
+    .expect_err("blank blocked reason must be rejected");
+    assert_eq!(error.code(), "ERR_REASON_REQUIRED");
+    assert_eq!(status_of(&conn, &task.task_id), "in_progress");
+    assert_eq!(settlement_count(&conn, &task.task_id), 0);
+}
+
+#[test]
+fn rejected_settlement_writes_nothing() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let task = add_with_ac(&conn, &clock, None);
+
+    let error = submit(
+        &mut conn,
+        &clock,
+        &success_input(&task.local_id, "未领取就结算"),
+    )
+    .expect_err("pending task must not settle");
+
+    assert_eq!(error.code(), "ERR_INVALID_TRANSITION");
+    assert_eq!(status_of(&conn, &task.task_id), "pending");
+    assert_eq!(settlement_count(&conn, &task.task_id), 0);
+}
+
+#[test]
+fn unknown_task_is_rejected_without_writing() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+
+    let error = submit(&mut conn, &fixed_clock(), &success_input("99", "不存在"))
+        .expect_err("unknown task");
+
+    assert_eq!(error.code(), "ERR_TASK_NOT_FOUND");
+    assert_eq!(support::task_count(&conn), 0);
+}
+
+#[test]
+fn concurrent_settlements_admit_exactly_one_winner() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let db_path = root.path().join("t.db");
+    let mut conn_a = open_task_db(&db_path);
+    let mut conn_b = open_task_db(&db_path);
+    let task = claimed_with_ac(&mut conn_a, None);
+
+    let results = std::thread::scope(|scope| {
+        let first = scope.spawn(|| {
+            submit(
+                &mut conn_a,
+                &fixed_clock(),
+                &success_input(&task.local_id, "甲"),
+            )
+        });
+        let second = scope.spawn(|| {
+            submit(
+                &mut conn_b,
+                &fixed_clock(),
+                &success_input(&task.local_id, "乙"),
+            )
+        });
+        (
+            first.join().expect("thread a"),
+            second.join().expect("thread b"),
+        )
+    });
+
+    let winners = [&results.0, &results.1]
+        .into_iter()
+        .filter(|result| result.is_ok())
+        .count();
+    assert_eq!(winners, 1, "exactly one concurrent settlement may win");
+    for result in [&results.0, &results.1] {
+        if let Err(error) = result {
+            assert_eq!(error.code(), "ERR_INVALID_TRANSITION");
+        }
+    }
+    assert_eq!(settlement_count(&conn_a, &task.task_id), 1);
+}
+
+#[test]
+fn add_fixture_task_still_available_for_other_slices() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let conn = open_task_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let task = add_fixture_task(&conn, &clock, SLUG, &[]);
+    assert_eq!(status_of(&conn, &task.task_id), "pending");
+}

@@ -49,6 +49,10 @@ pub enum TaskError {
         slug: String,
         errors: Vec<BatchItemError>,
     },
+    #[error("summary required")]
+    SummaryRequired,
+    #[error("tool args invalid: {detail}")]
+    ToolArgsInvalid { detail: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,6 +98,8 @@ impl TaskError {
             Self::ContainerSlugInvalid { .. } => "ERR_CONTAINER_SLUG_INVALID",
             Self::TaskExists { .. } => "ERR_TASK_EXISTS",
             Self::BatchInvalid { .. } => "ERR_BATCH_INVALID",
+            Self::SummaryRequired => "ERR_SUMMARY_REQUIRED",
+            Self::ToolArgsInvalid { .. } => "ERR_TOOL_ARGS_INVALID",
         }
     }
 }
@@ -104,7 +110,7 @@ mod tests {
 
     #[test]
     fn error_codes_are_stable_labels() {
-        let cases: [(TaskError, &str); 12] = [
+        let cases: [(TaskError, &str); 14] = [
             (
                 TaskError::Sqlite(rusqlite::Error::QueryReturnedNoRows),
                 "ERR_DB_ERROR",
@@ -174,6 +180,13 @@ mod tests {
                     errors: Vec::new(),
                 },
                 "ERR_BATCH_INVALID",
+            ),
+            (TaskError::SummaryRequired, "ERR_SUMMARY_REQUIRED"),
+            (
+                TaskError::ToolArgsInvalid {
+                    detail: "gate".into(),
+                },
+                "ERR_TOOL_ARGS_INVALID",
             ),
         ];
         for (error, code) in cases {

@@ -1,4 +1,5 @@
 //! 任务行仓储：建卡写入（任务行、依赖边）与状态现值读/转移更新（转移 UPDATE 与审计行同事务，见 transition.rs）。
+//! 结算行仓储（settlements 只追加写径与按任务链读面）见本文件下半部。
 
 use rusqlite::ffi::ErrorCode;
 use rusqlite::{Connection, Error as SqliteError, params};
@@ -161,4 +162,109 @@ impl<'c> TaskRepo<'c> {
         )?;
         Ok(())
     }
+}
+
+#[derive(Debug, Default)]
+pub struct SettlementInsert<'a> {
+    pub task_id: &'a str,
+    pub result: &'a str,
+    pub ac_results_json: Option<&'a str>,
+    pub commit_hash: Option<&'a str>,
+    pub evidence_json: Option<&'a str>,
+    pub fix_root_id: Option<&'a str>,
+    pub created_at: &'a str,
+}
+
+#[derive(Debug, Clone)]
+pub struct SettlementRow {
+    pub id: String,
+    pub task_id: String,
+    pub seq: i64,
+    pub fix_root_id: Option<String>,
+    pub result: String,
+    pub ac_results_json: String,
+    pub commit_hash: Option<String>,
+    pub evidence_json: Option<String>,
+    pub created_at: String,
+}
+
+/// task_settlements 只追加仓储：append 唯一写径（seq 同 task_id 链内 max+1），
+/// 排序锚 `ORDER BY created_at, seq, id`（禁按 id 单锚——UUID 无序）。
+pub struct SettlementRepo<'c> {
+    conn: &'c Connection,
+}
+
+impl std::fmt::Debug for SettlementRepo<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SettlementRepo").finish_non_exhaustive()
+    }
+}
+
+const SETTLEMENT_COLUMNS: &str = "id, task_id, seq, fix_root_id, result, ac_results_json, \
+     commit_hash, evidence_json, created_at";
+
+impl<'c> SettlementRepo<'c> {
+    #[must_use]
+    pub fn new(conn: &'c Connection) -> Self {
+        Self { conn }
+    }
+
+    pub fn append(&self, row: &SettlementInsert<'_>) -> Result<SettlementRow, TaskError> {
+        let seq: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM task_settlements WHERE task_id = ?1",
+            params![row.task_id],
+            |r| r.get(0),
+        )?;
+        let id = new_id();
+        self.conn.execute(
+            "INSERT INTO task_settlements (id, task_id, seq, fix_root_id, result, \
+             ac_results_json, commit_hash, evidence_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                id,
+                row.task_id,
+                seq,
+                row.fix_root_id,
+                row.result,
+                row.ac_results_json.unwrap_or("[]"),
+                row.commit_hash,
+                row.evidence_json,
+                row.created_at,
+            ],
+        )?;
+        self.find_by_id(&id)
+    }
+
+    pub fn find_by_id(&self, id: &str) -> Result<SettlementRow, TaskError> {
+        self.conn
+            .query_row(
+                &format!("SELECT {SETTLEMENT_COLUMNS} FROM task_settlements WHERE id = ?1"),
+                params![id],
+                row_to_settlement,
+            )
+            .map_err(TaskError::from)
+    }
+
+    pub fn list_by_task(&self, task_id: &str) -> Result<Vec<SettlementRow>, TaskError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {SETTLEMENT_COLUMNS} FROM task_settlements WHERE task_id = ?1 \
+             ORDER BY created_at, seq, id"
+        ))?;
+        let rows = statement.query_map(params![task_id], row_to_settlement)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+}
+
+fn row_to_settlement(row: &rusqlite::Row<'_>) -> rusqlite::Result<SettlementRow> {
+    Ok(SettlementRow {
+        id: row.get(0)?,
+        task_id: row.get(1)?,
+        seq: row.get(2)?,
+        fix_root_id: row.get(3)?,
+        result: row.get(4)?,
+        ac_results_json: row.get(5)?,
+        commit_hash: row.get(6)?,
+        evidence_json: row.get(7)?,
+        created_at: row.get(8)?,
+    })
 }

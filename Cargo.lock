@@ -394,6 +394,7 @@ dependencies = [
  "forge-db",
  "forge-infra",
  "rusqlite",
+ "serde_json",
  "tempfile",
  "thiserror",
  "uuid",
