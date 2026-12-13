@@ -1,8 +1,45 @@
-//! 方法文本正本的内容判据：断言各节与关键条目在场、工具名是 Claude Code 的真实名字。
+//! 方法文本正本的内容判据：断言各节与关键条目在场、正本只写占位符、
+//! 两宿主渲染产物各自落在该宿主的真实工具名与 frontmatter 约定上。
 //! 结构性的条目另由人对照正本核对。
+
+#[path = "../src/install/mod.rs"]
+mod install;
+
+use install::render::{Host, render_method_text};
 
 const GRILLING: &str = include_str!("../assets/grilling.md");
 const TENETS: &str = include_str!("../assets/tenets.md");
+
+fn rendered(host: Host, text: &str) -> String {
+    match render_method_text(host, text) {
+        Ok(out) => out,
+        Err(e) => unreachable!("正本占位符应可全部识别：{e}"),
+    }
+}
+
+fn rendered_skill(host: Host) -> String {
+    rendered(host, GRILLING)
+}
+
+fn rendered_skill_frontmatter(host: Host) -> String {
+    let skill = rendered_skill(host);
+    let delimiter = "\n---\n";
+    let end = match skill.find(delimiter) {
+        Some(end) => end + delimiter.len(),
+        None => unreachable!("渲染产物应含 frontmatter 定界符"),
+    };
+    skill[..end].to_string()
+}
+
+fn grilling_description() -> &'static str {
+    match GRILLING
+        .lines()
+        .find(|line| line.starts_with("description: "))
+    {
+        Some(line) => line,
+        None => unreachable!("grilling frontmatter 应有 description"),
+    }
+}
 
 #[test]
 fn grilling_has_five_steps() {
@@ -73,7 +110,7 @@ fn grilling_states_slug_rule_and_dedupes_before_writing() {
         "缺 slug 取值规则"
     );
     assert!(
-        GRILLING.contains("成文前先调 `mcp__forge__list_specs` 查重"),
+        rendered(Host::ClaudeCode, GRILLING).contains("成文前先调 `mcp__forge__list_specs` 查重"),
         "缺成文前查重"
     );
 }
@@ -107,7 +144,7 @@ fn grilling_does_not_reference_dsh_only_tools_or_skills() {
 #[test]
 fn grilling_resolves_doc_location_via_forge_dirs() {
     assert!(
-        GRILLING.contains("成文位置：由 `mcp__forge__forge_dirs` 现查"),
+        rendered(Host::ClaudeCode, GRILLING).contains("成文位置：由 `mcp__forge__forge_dirs` 现查"),
         "成文位置应由 forge_dirs 现查"
     );
 }
@@ -125,13 +162,70 @@ fn grilling_first_step_passes_absolute_working_directory() {
 }
 
 #[test]
-fn grilling_uses_real_claude_code_tool_names_only() {
+fn canonical_assets_contain_no_host_tool_or_capability_names() {
+    for banned in [
+        "mcp__forge__",
+        "mcp_forge_",
+        "AskUserQuestion",
+        "Task",
+        "ask_question",
+        "invoke_subagent",
+    ] {
+        assert!(!GRILLING.contains(banned), "正本不该出现「{banned}」");
+        assert!(!TENETS.contains(banned), "正本不该出现「{banned}」");
+    }
+}
+
+#[test]
+fn rendered_assets_contain_no_leftover_placeholders() {
+    for host in [Host::ClaudeCode, Host::Antigravity] {
+        for (asset, text) in [("grilling", GRILLING), ("tenets", TENETS)] {
+            let out = rendered(host, text);
+            assert!(
+                !out.contains("{{") && !out.contains("}}"),
+                "{asset} 按 {host:?} 渲染后仍留有占位符记号"
+            );
+        }
+    }
+}
+
+#[test]
+fn grilling_description_states_output_lands_in_forge_spec_store() {
+    assert!(
+        grilling_description().contains("Forge 的 spec 库"),
+        "description 应写明产出落 Forge 的 spec 库：{}",
+        grilling_description()
+    );
+}
+
+#[test]
+fn grilling_description_omits_trigger_conditions() {
+    let description = grilling_description();
+    assert!(
+        !description.contains("何时用") && !description.contains("触发"),
+        "description 不写触发条件：{description}"
+    );
+}
+
+#[test]
+fn rendered_skill_frontmatter_disables_model_invocation_for_both_hosts() {
+    for host in [Host::ClaudeCode, Host::Antigravity] {
+        assert!(
+            rendered_skill_frontmatter(host).contains("disable-model-invocation: true"),
+            "{host:?} 渲染出的 SKILL.md frontmatter 应含 disable-model-invocation: true"
+        );
+    }
+}
+
+#[test]
+fn claude_code_rendered_grilling_uses_real_claude_code_tool_names_only() {
+    let rendered = rendered_skill(Host::ClaudeCode);
     for name in [
         "AskUserQuestion",
         "mcp__forge__create_spec",
         "mcp__forge__forge_dirs",
     ] {
-        assert!(GRILLING.contains(name), "缺真实工具名「{name}」");
+        assert!(rendered.contains(name), "缺真实工具名「{name}」");
     }
     for name in [
         "create_spec",
@@ -141,8 +235,22 @@ fn grilling_uses_real_claude_code_tool_names_only() {
         "forge_resolve_path",
     ] {
         assert!(
-            every_occurrence_prefixed(GRILLING, name, "mcp__forge__"),
+            every_occurrence_prefixed(&rendered, name, "mcp__forge__"),
             "工具「{name}」每次出现都应带 mcp__forge__ 前缀"
+        );
+    }
+}
+
+#[test]
+fn agy_rendered_grilling_uses_antigravity_names_only() {
+    let rendered = rendered_skill(Host::Antigravity);
+    for name in ["ask_question", "invoke_subagent", "mcp_forge_forge_dirs"] {
+        assert!(rendered.contains(name), "缺 Antigravity 真实名「{name}」");
+    }
+    for claude_only in ["mcp__forge__", "AskUserQuestion", "Task"] {
+        assert!(
+            !rendered.contains(claude_only),
+            "Antigravity 渲染产物不应混入「{claude_only}」"
         );
     }
 }
@@ -211,15 +319,16 @@ fn tenets_has_artifact_management_rules() {
 }
 
 #[test]
-fn tenets_defers_directory_facts_to_tools_with_real_tool_names() {
+fn rendered_tenets_defer_directory_facts_to_tools_with_real_tool_names() {
+    let rendered = rendered(Host::ClaudeCode, TENETS);
     for text in [
         "mcp__forge__forge_dirs",
         "mcp__forge__forge_resolve_path",
         "以工具为准",
     ] {
-        assert!(TENETS.contains(text), "托管块缺「{text}」");
+        assert!(rendered.contains(text), "托管块缺「{text}」");
     }
-    let bare = TENETS
+    let bare = rendered
         .replace("mcp__forge__forge_dirs", "")
         .replace("mcp__forge__forge_resolve_path", "");
     assert!(

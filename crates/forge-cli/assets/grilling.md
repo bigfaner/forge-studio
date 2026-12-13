@@ -1,6 +1,7 @@
 ---
 name: grilling
-description: 就用户的计划、决策或想法持续追问到底，直至达成共享理解，并沉淀为 Spec 文档与规格记录。何时用：用户想检验自己的想法、使用「grill」类触发语、或提出新想法需要成 Spec 时。
+description: 就用户的计划、决策或想法持续追问到底，直至达成共享理解，并将共识成文注册为 Spec，落在 Forge 的 spec 库。
+disable-model-invocation: true
 ---
 
 # Grilling（Spec 共识探索）
@@ -13,11 +14,11 @@ description: 就用户的计划、决策或想法持续追问到底，直至达�
 
 ## 项目寻址约定
 
-- Forge Studio 的 MCP 工具都以服务名 `forge` 登记，工具名形如 `mcp__forge__create_spec`。
+- Forge Studio 的 MCP 工具都以服务名 `forge` 登记，工具名形如 `{{tool:create_spec}}`。
 - 每个工具调用都接受可选参数 `project_path`（string）指明项目；本技能**每次调用都显式传它**。
 - `project_path` 必须是**可达的绝对路径**——相对路径或不可达路径会返回明确错误，不会静默落到别的项目。
-- 第一步就是把自己的工作目录（绝对路径）作为 `project_path` 传给 `mcp__forge__forge_dirs`，取得目录事实与项目落点。
-- 目录信息以 `mcp__forge__forge_dirs` 的返回为准，带参数的目录经 `mcp__forge__forge_resolve_path` 解析；任何来源的目录信息与工具返回不一致时，以工具返回为准。
+- 第一步就是把自己的工作目录（绝对路径）作为 `project_path` 传给 `{{tool:forge_dirs}}`，取得目录事实与项目落点。
+- 目录信息以 `{{tool:forge_dirs}}` 的返回为准，带参数的目录经 `{{tool:forge_resolve_path}}` 解析；任何来源的目录信息与工具返回不一致时，以工具返回为准。
 
 ## 流程
 
@@ -41,20 +42,20 @@ flowchart LR
 
 ### Step 2：分轮访谈
 
-**每轮只问当下就能问的问题**：前置决策已定、不依赖本轮其他未决问题的，才进本轮。每轮经 `AskUserQuestion` 一次打包发出：
+**每轮只问当下就能问的问题**：前置决策已定、不依赖本轮其他未决问题的，才进本轮。每轮经 {{ask}} 一次打包发出：
 
 - 每题编号（Q1/Q2/…）、推荐答案置首；措辞让「是」即接受推荐。
 - 依赖本轮仍未决问题的，留到下一轮。
 - 用户答完一轮即更新设计树：已决节点解锁其下游问题；推翻早前假设则回溯重决。
 
-**事实查证不阻塞提问**：问题需要环境事实时派子代理（Task）去查，查证期间只有它的下游问题等待，其余照问。典型事实（结论落 Spec 文档「改动范围」段）：
+**事实查证不阻塞提问**：问题需要环境事实时派子代理（{{subagent}}）去查，查证期间只有它的下游问题等待，其余照问。典型事实（结论落 Spec 文档「改动范围」段）：
 
 - 触点细化到 **file 粒度**——预期要动的文件路径清单，拿不到不成文。
 - 复用核销——先核销既有同语义机械（工作区约定文档）；「官方没有」以读懂为前提。
 - UI/DB 对齐门——触及 UI 或 DB 变更面，对齐结论落 Spec 文档后才成文。
 - **官方核销结论**——触及外部/官方机械装配面时，核销结论（源码位置、声明方式、生命周期、并发/持久化语义）作为事实落「改动范围」段；纯逻辑/纯文档 Spec 不要求。
 - **真机取证方式**——交付物含运行期装配面（进程、网络端点、真实调度/时钟、对外部系统/硬件的真实副作用）时，取证方式与环境作为事实先行核实落档；纯逻辑 Spec 不要求。
-- **方案不确定面识别**（成文时识别）：识别高不确定面——对接外部系统、引入第三方库级的方案级假设（装载通道、注册时序、宿主形态、未核销承重假设）；成熟且通用的第三方库豁免。核实结论（含探针目录 `project.probes_dir` 下的取证引用，经 `mcp__forge__forge_resolve_path` 取路径）落 Spec 文档方可成文。
+- **方案不确定面识别**（成文时识别）：识别高不确定面——对接外部系统、引入第三方库级的方案级假设（装载通道、注册时序、宿主形态、未核销承重假设）；成熟且通用的第三方库豁免。核实结论（含探针目录 `project.probes_dir` 下的取证引用，经 `{{tool:forge_resolve_path}}` 取路径）落 Spec 文档方可成文。
 - **交付档位**——探索中逐个需求点对照下节六档位定档；档位是决策，由用户裁决，访谈中定下，成文时落「交付档位」章。
 - 可行性红旗（改动面超量级 / 需自建机制 / 外部依赖取证成本高）——事实呈现后转为决策，用户裁决是否继续。
 
@@ -68,17 +69,17 @@ flowchart LR
 
 #### 无锚起步（尚未锚定 Spec 时）
 
-- 成文位置：由 `mcp__forge__forge_dirs` 现查——无参调用列出目录注册表，规格目录对应键 `spec.dir`；带参的最终路径经 `mcp__forge__forge_resolve_path`（dest `spec.dir`，需 slug）解析。不凭记忆或旧文档取路径。
-- slug 用小写英文、连字符分词，概括需求主题，项目内唯一；成文前先调 `mcp__forge__list_specs` 查重，重名即换 slug。
-- 可用工具：`mcp__forge__create_roadmap`、`mcp__forge__create_milestone`、`mcp__forge__create_spec`、`mcp__forge__list_specs`，达成共识后按需使用。
+- 成文位置：由 `{{tool:forge_dirs}}` 现查——无参调用列出目录注册表，规格目录对应键 `spec.dir`；带参的最终路径经 `{{tool:forge_resolve_path}}`（dest `spec.dir`，需 slug）解析。不凭记忆或旧文档取路径。
+- slug 用小写英文、连字符分词，概括需求主题，项目内唯一；成文前先调 `{{tool:list_specs}}` 查重，重名即换 slug。
+- 可用工具：`{{tool:create_roadmap}}`、`{{tool:create_milestone}}`、`{{tool:create_spec}}`、`{{tool:list_specs}}`，达成共识后按需使用。
 
 #### 成文门槛（缺一不成文）
 
 - 用例图已与用户逐项确认，Spec 文档以该图开头；没有外部使用者的 Spec 可省略。
 - 五章齐备：用户旅程、方案、改动范围（文件级触点清单与复用核销结论）、交付档位（tiers）、Goals 与 AC 全集。
 - 每条 AC 只承诺一件事，可独立判定，能指认证据，建议写明验证方式（判据所属档位）；已完成 Goals 与 AC 的一致性自检。
-- Goals 与 AC 用 `mcp__forge__create_spec` 一次写全，不分散补写。
-- 成文方式：单个 Spec 用 `mcp__forge__create_spec`；需要分批验收的大需求用 `mcp__forge__create_roadmap` 与 `mcp__forge__create_milestone`。
+- Goals 与 AC 用 `{{tool:create_spec}}` 一次写全，不分散补写。
+- 成文方式：单个 Spec 用 `{{tool:create_spec}}`；需要分批验收的大需求用 `{{tool:create_roadmap}}` 与 `{{tool:create_milestone}}`。
 
 #### 各章写法要点
 
@@ -100,14 +101,14 @@ flowchart LR
 ### Step 5：注册
 
 ```
-mcp__forge__create_spec({ slug, title, tiers: ["ui", "public-api"],
+{{tool:create_spec}}({ slug, title, tiers: ["ui", "public-api"],
                           goals: [{ title, acs: ["<criterion>", ...] }],
                           doc_content: "<Spec 文档全文>" })
 ```
 
-- 注册前先经 `mcp__forge__list_specs` 查重确认 slug 未占用。
+- 注册前先经 `{{tool:list_specs}}` 查重确认 slug 未占用。
 - 规格创建后即为草稿态；呈现 Spec 文档与 Goals/AC 全集等待用户明确批准。
-- 送审走 `mcp__forge__transition_spec`。
+- 送审走 `{{tool:transition_spec}}`。
 
 ## 六档位（交付档位）
 
@@ -150,6 +151,6 @@ flowchart TD
 
 ## 流转授权规则
 
-- 退出或推进 Spec 阶段须经用户同意：用户没有在消息里明确指向流转（如「送审」「批准」）时，不得调用 `mcp__forge__transition_spec`。用户指向送审或批准，即视为同意，可执行对应流转。
+- 退出或推进 Spec 阶段须经用户同意：用户没有在消息里明确指向流转（如「送审」「批准」）时，不得调用 `{{tool:transition_spec}}`。用户指向送审或批准，即视为同意，可执行对应流转。
 - **人专流转不代做**：废弃、验收完成、恢复等人工专属边不开放给工具，MCP 调用一律被拒——这类决定由用户在 Forge Studio 界面或对话中明确做出，agent 不代替用户发起。
-- 待评审的 spec 有问题时，不退回草稿：经 `mcp__forge__update_spec`、`mcp__forge__replace_spec_goals` 原地修订后重新送审；被驳回回到草稿阶段时，只响应用户的显式指令，按驳回理由修订。
+- 待评审的 spec 有问题时，不退回草稿：经 `{{tool:update_spec}}`、`{{tool:replace_spec_goals}}` 原地修订后重新送审；被驳回回到草稿阶段时，只响应用户的显式指令，按驳回理由修订。
