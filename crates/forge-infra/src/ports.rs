@@ -50,6 +50,83 @@ pub trait CommandRunner: Send + Sync {
     }
 }
 
+pub fn spawn_and_collect(
+    mut command: Command,
+    timeout: Option<Duration>,
+) -> Result<RunOutput, RunError> {
+    let Some(timeout) = timeout else {
+        return Ok(collect_output(&command.output().map_err(|e| RunError {
+            message: e.to_string(),
+        })?));
+    };
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| RunError {
+            message: e.to_string(),
+        })?;
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let stdout_reader = thread::spawn(move || read_pipe_to_string(stdout_pipe));
+    let stderr_reader = thread::spawn(move || read_pipe_to_string(stderr_pipe));
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return Ok(RunOutput {
+                    stdout: join_reader(stdout_reader),
+                    stderr: join_reader(stderr_reader),
+                    code: status.code().unwrap_or(-1),
+                });
+            }
+            Ok(None) => {}
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_reader.join();
+                let _ = stderr_reader.join();
+                return Err(RunError {
+                    message: e.to_string(),
+                });
+            }
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            let stderr = join_reader(stderr_reader);
+            return Err(RunError {
+                message: format!("子进程超时被终止：{}", summarize(&stderr)),
+            });
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn join_reader(reader: thread::JoinHandle<String>) -> String {
+    reader.join().unwrap_or_default()
+}
+
+fn read_pipe_to_string(pipe: Option<impl io::Read>) -> String {
+    let Some(mut pipe) = pipe else {
+        return String::new();
+    };
+    let mut buffer = Vec::new();
+    let _ = pipe.read_to_end(&mut buffer);
+    String::from_utf8_lossy(&buffer).into_owned()
+}
+
+const STDERR_SUMMARY_LIMIT: usize = 2000;
+
+fn summarize(stderr: &str) -> String {
+    let trimmed = stderr.trim();
+    if trimmed.chars().count() <= STDERR_SUMMARY_LIMIT {
+        return trimmed.to_owned();
+    }
+    let truncated: String = trimmed.chars().take(STDERR_SUMMARY_LIMIT).collect();
+    format!("{truncated}…（stderr 已截断）")
+}
+
 pub trait Canonicalize: Send + Sync {
     fn canonical(&self, path: &Path) -> io::Result<PathBuf>;
 }
@@ -122,52 +199,7 @@ fn execute(
     }
     #[cfg(windows)]
     command.creation_flags(CREATE_NO_WINDOW);
-    match timeout {
-        Some(timeout) => execute_with_timeout(command, timeout),
-        None => Ok(collect_output(&command.output().map_err(|e| RunError {
-            message: e.to_string(),
-        })?)),
-    }
-}
-
-fn execute_with_timeout(mut command: Command, timeout: Duration) -> Result<RunOutput, RunError> {
-    let mut child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| RunError {
-            message: e.to_string(),
-        })?;
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        if let Some(status) = child.try_wait().map_err(|e| RunError {
-            message: e.to_string(),
-        })? {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(RunError {
-                message: "子进程超时被终止".to_owned(),
-            });
-        }
-        thread::sleep(Duration::from_millis(5));
-    };
-    Ok(RunOutput {
-        stdout: drain_pipe(child.stdout.take()),
-        stderr: drain_pipe(child.stderr.take()),
-        code: status.code().unwrap_or(-1),
-    })
-}
-
-fn drain_pipe(pipe: Option<impl io::Read>) -> String {
-    let Some(mut pipe) = pipe else {
-        return String::new();
-    };
-    let mut buffer = String::new();
-    let _ = pipe.read_to_string(&mut buffer);
-    buffer
+    spawn_and_collect(command, timeout)
 }
 
 fn collect_output(output: &Output) -> RunOutput {

@@ -1,12 +1,13 @@
 #![cfg(test)]
 
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use forge_infra::ports::{Canonicalize, CommandRunner, RunError, RunOutput, RunSpec};
+use forge_infra::ports::{
+    Canonicalize, CommandRunner, RunError, RunOutput, RunSpec, spawn_and_collect,
+};
 use tempfile::TempDir;
 
 #[cfg(windows)]
@@ -127,63 +128,12 @@ impl TestGitRunner {
         }
         #[cfg(windows)]
         command.creation_flags(CREATE_NO_WINDOW);
-        if let Some(timeout) = spec.timeout {
-            wait_with_deadline(command, timeout)
-        } else {
-            let output = command.output().map_err(|e| RunError {
-                message: e.to_string(),
-            })?;
-            Ok(RunOutput {
-                stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-                code: output.status.code().unwrap_or(-1),
-            })
-        }
+        spawn_and_collect(command, spec.timeout)
     }
 }
 
 fn starts_with(args: &[&str], prefix: &[&str]) -> bool {
     args.len() >= prefix.len() && args[..prefix.len()] == *prefix
-}
-
-fn wait_with_deadline(mut command: Command, timeout: Duration) -> Result<RunOutput, RunError> {
-    let mut child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| RunError {
-            message: e.to_string(),
-        })?;
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        if let Some(status) = child.try_wait().map_err(|e| RunError {
-            message: e.to_string(),
-        })? {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(RunError {
-                message: "子进程超时被终止".to_owned(),
-            });
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    };
-    Ok(RunOutput {
-        stdout: drain_pipe(child.stdout.take()),
-        stderr: drain_pipe(child.stderr.take()),
-        code: status.code().unwrap_or(-1),
-    })
-}
-
-fn drain_pipe(pipe: Option<impl Read>) -> String {
-    let Some(mut pipe) = pipe else {
-        return String::new();
-    };
-    let mut buffer = String::new();
-    let _ = pipe.read_to_string(&mut buffer);
-    buffer
 }
 
 impl CommandRunner for TestGitRunner {
