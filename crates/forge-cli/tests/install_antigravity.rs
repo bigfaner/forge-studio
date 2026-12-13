@@ -67,7 +67,10 @@ fn installed_expert_names(agents: &Path) -> Vec<String> {
 }
 
 fn expected_expert_names() -> Vec<String> {
-    let mut names: Vec<String> = EXPERT_NAMES.iter().map(|n| n.to_string()).collect();
+    let mut names: Vec<String> = EXPERT_NAMES
+        .iter()
+        .map(std::string::ToString::to_string)
+        .collect();
     names.sort();
     names
 }
