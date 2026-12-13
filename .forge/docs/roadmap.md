@@ -16,7 +16,7 @@
 
 | 序号 | 节点 | 挂的 spec | spec 状态 |
 |---|---|---|---|
-| 1 | 规格访谈与命令行辅助 | `spec-interview-mcp`、`cli-aux-commands`、`forge-cli-absorption` | 待验收、待验收、待评审 |
+| 1 | 规格访谈与命令行辅助 | `spec-interview-mcp`、`cli-aux-commands`、`forge-cli-absorption` | 待验收、待验收、已批准 |
 | 2 | 任务卡内核与拆解 | `task-kernel` | 草稿 |
 | 3 | 任务调度 | `task-dispatch` | 待评审 |
 
