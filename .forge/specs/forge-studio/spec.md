@@ -328,7 +328,7 @@ Antigravity 的命令行 `agy` 有完整的无头模式：
 | 续接 | `--continue` 或 `--conversation <编号>` |
 | 安装位置 | 工作区 `.agents/` 下放技能、自定义 agent、规则、MCP 配置；读项目根的 `AGENTS.md`；个人级在 `~/.gemini/config/` |
 
-本机现状：装了 Antigravity 桌面应用；`agy` 1.5.30 装在 `%LOCALAPPDATA%\agy\bin`，不在 PATH 上；`claude`、`codex`、`opencode` 三个命令行都在，帮助信息显示都有无头模式。
+本机现状（2026-12-13 实测）：装了 Antigravity 桌面应用；`agy` 1.5.30 装在 `%LOCALAPPDATA%\agy\bin`，不在 PATH 上；`~/.gemini/` 下没有 `settings.json`，配置走 `~/.gemini/config/` 的 `config.json` 与 `mcp_config.json`；网络可达，`agy -p` 无头单次运行成功返回回答；`claude`、`codex`、`opencode` 三个命令行都在，帮助信息显示都有无头模式。
 
 ### 4.9 开发环境
 
