@@ -164,6 +164,93 @@ pub struct EvidenceDebt<'a> {
 /// e2e 可观察的两档：真机证据或欠账申报任一在场即满足。
 const E2E_TIERS: [&str; 2] = ["ui", "public-api"];
 
+/// 旅程规格路径约定照 dsh `isE2eJourneySpecPath`：trim、反斜杠归一后以 `.spec.ts` 结尾。
+#[must_use]
+pub fn is_e2e_journey_spec_path(spec: &str) -> bool {
+    let normalized = spec.trim().replace('\\', "/");
+    normalized.ends_with(".spec.ts")
+}
+
+fn debt_spec_violations(
+    specs: &[&str],
+    slug: &str,
+    root: &std::path::Path,
+) -> Vec<DebtSpecViolation> {
+    specs
+        .iter()
+        .filter_map(|spec| {
+            let normalized = spec.replace('\\', "/");
+            let mut reasons = Vec::new();
+            if !root.join(&normalized).exists() {
+                reasons.push("missing");
+            }
+            if !normalized.split('/').any(|segment| segment == slug) {
+                reasons.push("slug-segment-miss");
+            }
+            if reasons.is_empty() {
+                None
+            } else {
+                Some(DebtSpecViolation {
+                    spec: normalized,
+                    reasons,
+                })
+            }
+        })
+        .collect()
+}
+
+/// 欠账单文件结论 reason ∈ {missing, slug-segment-miss}，照 dsh `DebtSpecViolation`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DebtSpecViolation {
+    pub spec: String,
+    pub reasons: Vec<&'static str>,
+}
+
+/// 结算门三·欠账申报（照 dsh submit.ts ②a'/②a'' 与盘面校验段）：success 结算专属。
+/// 顺序不变量：本门先于门二的一切盘面校验——档位不合规的申报永远以本门错误码报出，
+/// 即使检出根缝同时缺席也不被抢先。
+fn enforce_debt_gate(
+    conn: &Connection,
+    input: &SubmitInput<'_>,
+    task_id: &str,
+) -> Result<(), TaskError> {
+    if input.result != SubmitResult::Success {
+        return Ok(());
+    }
+    let Some(debt) = input.evidence_debt.as_ref() else {
+        return Ok(());
+    };
+    let not_e2e: Vec<String> = debt
+        .specs
+        .iter()
+        .filter(|spec| !is_e2e_journey_spec_path(spec))
+        .map(|spec| (*spec).to_owned())
+        .collect();
+    if !not_e2e.is_empty() {
+        return Err(TaskError::EvidenceDebtSpecNotE2e { specs: not_e2e });
+    }
+    let definition_tiers = task_tiers(conn, task_id)?;
+    if !definition_tiers.is_empty()
+        && !definition_tiers
+            .iter()
+            .any(|tier| E2E_TIERS.contains(&tier.as_str()))
+    {
+        return Err(TaskError::EvidenceDebtNotE2eObservable {
+            faces: definition_tiers,
+        });
+    }
+    let root = input
+        .checkout_root
+        .map(str::trim)
+        .filter(|root| !root.is_empty())
+        .ok_or(TaskError::EvidenceDebtCheckoutRootUnavailable)?;
+    let violations = debt_spec_violations(debt.specs, input.slug, std::path::Path::new(root));
+    if !violations.is_empty() {
+        return Err(TaskError::EvidenceDebtSpecFileInvalid { violations });
+    }
+    Ok(())
+}
+
 #[derive(Debug)]
 pub struct SubmitInput<'a> {
     pub project_key: &'a str,
@@ -179,6 +266,7 @@ pub struct SubmitInput<'a> {
     pub gates: Option<SettlementGates>,
     pub evidence: Option<RuntimeEvidence<'a>>,
     pub evidence_debt: Option<EvidenceDebt<'a>>,
+    pub checkout_root: Option<&'a str>,
     pub session_id: Option<&'a str>,
 }
 
@@ -397,6 +485,7 @@ pub fn submit(
         .transpose()?
         .flatten();
 
+    enforce_debt_gate(&tx, input, &task_id)?;
     enforce_tier_gate(&tx, input, &task_id)?;
 
     let stored = repo

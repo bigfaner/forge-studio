@@ -1,6 +1,8 @@
 //! 任务域 typed 错误码，错误码词表与参照对齐：
 //! dsh-forge@91a4736d `plugins/task-loop/host/domain/tasks/errors.ts`。
 
+use crate::submit::DebtSpecViolation;
+
 #[derive(Debug, thiserror::Error)]
 pub enum TaskError {
     #[error("sqlite error: {0}")]
@@ -55,12 +57,31 @@ pub enum TaskError {
     RuntimeEvidenceRequired { faces: Vec<String> },
     #[error("evidence tier paths missing from artifacts: {}", fmt_list(paths))]
     EvidenceTierNotInArtifacts { paths: Vec<String> },
+    #[error("evidence debt only open to e2e-observable tiers: {}", fmt_list(faces))]
+    EvidenceDebtNotE2eObservable { faces: Vec<String> },
+    #[error("evidence debt specs are not journey specs: {}", fmt_list(specs))]
+    EvidenceDebtSpecNotE2e { specs: Vec<String> },
+    #[error("checkout root unavailable for evidence debt specs")]
+    EvidenceDebtCheckoutRootUnavailable,
+    #[error(
+        "evidence debt spec files invalid: {}",
+        fmt_debt_violations(violations)
+    )]
+    EvidenceDebtSpecFileInvalid { violations: Vec<DebtSpecViolation> },
     #[error("tool args invalid: {detail}")]
     ToolArgsInvalid { detail: String },
 }
 
 fn fmt_list(values: &[String]) -> String {
     values.join(", ")
+}
+
+fn fmt_debt_violations(violations: &[DebtSpecViolation]) -> String {
+    violations
+        .iter()
+        .map(|v| format!("{} ({})", v.spec, v.reasons.join("+")))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,6 +130,12 @@ impl TaskError {
             Self::SummaryRequired => "ERR_SUMMARY_REQUIRED",
             Self::RuntimeEvidenceRequired { .. } => "ERR_RUNTIME_EVIDENCE_REQUIRED",
             Self::EvidenceTierNotInArtifacts { .. } => "ERR_EVIDENCE_TIER_NOT_IN_ARTIFACTS",
+            Self::EvidenceDebtNotE2eObservable { .. } => "ERR_EVIDENCE_DEBT_NOT_E2E_OBSERVABLE",
+            Self::EvidenceDebtSpecNotE2e { .. } => "ERR_EVIDENCE_DEBT_SPEC_NOT_E2E",
+            Self::EvidenceDebtCheckoutRootUnavailable { .. } => {
+                "ERR_EVIDENCE_DEBT_CHECKOUT_ROOT_UNAVAILABLE"
+            }
+            Self::EvidenceDebtSpecFileInvalid { .. } => "ERR_EVIDENCE_DEBT_SPEC_FILE_INVALID",
             Self::ToolArgsInvalid { .. } => "ERR_TOOL_ARGS_INVALID",
         }
     }

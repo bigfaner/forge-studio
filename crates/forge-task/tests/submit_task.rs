@@ -104,6 +104,7 @@ fn success_input<'a>(local_id: &'a str, summary: &'a str) -> SubmitInput<'a> {
         gates: None,
         evidence: None,
         evidence_debt: None,
+        checkout_root: None,
         session_id: None,
     }
 }
@@ -127,6 +128,7 @@ fn blocked_input<'a>(local_id: &'a str, reason: &'a str) -> SubmitInput<'a> {
         gates: None,
         evidence: None,
         evidence_debt: None,
+        checkout_root: None,
         session_id: None,
     }
 }
@@ -518,6 +520,11 @@ fn e2e_tiers_without_evidence_or_debt_are_rejected() {
 #[test]
 fn evidence_debt_satisfies_e2e_tiers() {
     let root = tempfile::tempdir().expect("tempdir");
+    let checkout = tempfile::tempdir().expect("tempdir");
+    let spec_rel = ".forge/specs/submit-spec/journey.spec.ts";
+    let spec_abs = checkout.path().join(spec_rel);
+    std::fs::create_dir_all(spec_abs.parent().expect("spec parent")).expect("mkdir");
+    std::fs::write(&spec_abs, b"journey").expect("write journey spec");
     let mut conn = open_task_db(&root.path().join("t.db"));
     let task = claimed_with_tiers(&mut conn, r#"["ui"]"#);
 
@@ -525,7 +532,8 @@ fn evidence_debt_satisfies_e2e_tiers() {
         &mut conn,
         &fixed_clock(),
         &SubmitInput {
-            evidence_debt: Some(debt(&[".forge/specs/demo/spec.md"])),
+            evidence_debt: Some(debt(&[spec_rel])),
+            checkout_root: Some(checkout.path().to_str().expect("utf8 checkout root")),
             ..success_input(&task.local_id, "欠账申报")
         },
     )
@@ -540,8 +548,111 @@ fn evidence_debt_satisfies_e2e_tiers() {
     .expect("evidence parses");
     assert_eq!(
         evidence["fields"]["evidenceDebt"]["specs"],
-        serde_json::json!([".forge/specs/demo/spec.md"])
+        serde_json::json!([spec_rel])
     );
+}
+
+#[test]
+fn debt_from_task_without_e2e_tier_is_rejected() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let checkout = tempfile::tempdir().expect("tempdir");
+    let spec_rel = ".forge/specs/submit-spec/journey.spec.ts";
+    let spec_abs = checkout.path().join(spec_rel);
+    std::fs::create_dir_all(spec_abs.parent().expect("spec parent")).expect("mkdir");
+    std::fs::write(&spec_abs, b"journey").expect("write journey spec");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let task = claimed_with_tiers(&mut conn, r#"["internal-api"]"#);
+
+    let error = submit(
+        &mut conn,
+        &fixed_clock(),
+        &SubmitInput {
+            evidence_debt: Some(debt(&[spec_rel])),
+            checkout_root: Some(checkout.path().to_str().expect("utf8 checkout root")),
+            ..success_input(&task.local_id, "非 e2e 档申报欠账")
+        },
+    )
+    .expect_err("debt from a task without e2e tiers must be rejected");
+
+    assert_eq!(error.code(), "ERR_EVIDENCE_DEBT_NOT_E2E_OBSERVABLE");
+    assert_eq!(status_of(&conn, &task.task_id), "in_progress");
+    assert_eq!(settlement_count(&conn, &task.task_id), 0);
+}
+
+#[test]
+fn debt_spec_missing_from_checkout_is_rejected() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let checkout = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let task = claimed_with_tiers(&mut conn, r#"["ui"]"#);
+
+    let error = submit(
+        &mut conn,
+        &fixed_clock(),
+        &SubmitInput {
+            evidence_debt: Some(debt(&[".forge/specs/submit-spec/absent.spec.ts"])),
+            checkout_root: Some(checkout.path().to_str().expect("utf8 checkout root")),
+            ..success_input(&task.local_id, "规格文件不在检出")
+        },
+    )
+    .expect_err("debt spec missing from checkout must be rejected");
+
+    assert_eq!(error.code(), "ERR_EVIDENCE_DEBT_SPEC_FILE_INVALID");
+    assert_eq!(status_of(&conn, &task.task_id), "in_progress");
+    assert_eq!(settlement_count(&conn, &task.task_id), 0);
+}
+
+#[test]
+fn debt_spec_path_without_slug_segment_is_rejected() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let checkout = tempfile::tempdir().expect("tempdir");
+    let spec_rel = ".forge/specs/other-spec/journey.spec.ts";
+    let spec_abs = checkout.path().join(spec_rel);
+    std::fs::create_dir_all(spec_abs.parent().expect("spec parent")).expect("mkdir");
+    std::fs::write(&spec_abs, b"journey").expect("write journey spec");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let task = claimed_with_tiers(&mut conn, r#"["public-api"]"#);
+
+    let error = submit(
+        &mut conn,
+        &fixed_clock(),
+        &SubmitInput {
+            evidence_debt: Some(debt(&[spec_rel])),
+            checkout_root: Some(checkout.path().to_str().expect("utf8 checkout root")),
+            ..success_input(&task.local_id, "路径不含 slug 段")
+        },
+    )
+    .expect_err("debt spec path without slug segment must be rejected");
+
+    assert_eq!(error.code(), "ERR_EVIDENCE_DEBT_SPEC_FILE_INVALID");
+    assert_eq!(settlement_count(&conn, &task.task_id), 0);
+}
+
+#[test]
+fn debt_spec_that_is_not_a_journey_spec_is_rejected() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let checkout = tempfile::tempdir().expect("tempdir");
+    let spec_rel = ".forge/specs/submit-spec/spec.md";
+    let spec_abs = checkout.path().join(spec_rel);
+    std::fs::create_dir_all(spec_abs.parent().expect("spec parent")).expect("mkdir");
+    std::fs::write(&spec_abs, b"spec").expect("write spec");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let task = claimed_with_tiers(&mut conn, r#"["ui"]"#);
+
+    let error = submit(
+        &mut conn,
+        &fixed_clock(),
+        &SubmitInput {
+            evidence_debt: Some(debt(&[spec_rel])),
+            checkout_root: Some(checkout.path().to_str().expect("utf8 checkout root")),
+            ..success_input(&task.local_id, "非旅程规格文件")
+        },
+    )
+    .expect_err("debt spec that is not a journey spec must be rejected");
+
+    assert_eq!(error.code(), "ERR_EVIDENCE_DEBT_SPEC_NOT_E2E");
+    assert_eq!(status_of(&conn, &task.task_id), "in_progress");
+    assert_eq!(settlement_count(&conn, &task.task_id), 0);
 }
 
 #[test]
