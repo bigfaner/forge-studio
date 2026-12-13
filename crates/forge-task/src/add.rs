@@ -1,9 +1,257 @@
-//! 局部键分配纯函数。
+//! 建卡写动词：单张与批量、先校验后落库。
 //!
-//! 语义逐行对齐 dsh `plugins/task-loop/host/domain/tasks/add.ts@91a4736d` 的
-//! `allocateLocalId`：
-//! 计数作用域 = 项目 + 容器（`uq_task_tasks_project_slug_local` 的键空间），
-//! 最大值查询归仓储，本模块只对传入的同容器局部键集合做分配。
+//! 语义对齐 dsh `plugins/task-loop/host/domain/tasks/add.ts@91a4736d`：
+//! 批量 = 收集制校验（任一项不合格整批拒绝、零落库）→ 全过后单事务两遍式写入
+//! （①全量任务行 ②同事务连依赖边）；单张 = 事务内解析依赖后写入。
+//! 校验项的逐条拒收（判据、档位、范围、专家、环、修复链）由后续任务承接，本模块先落骨架。
+//!
+//! 局部键分配纯函数见本文件下半部（`allocate_local_id`）。
+
+use chrono::SecondsFormat;
+use forge_infra::ports::Clock;
+use rusqlite::Connection;
+
+use crate::audit::{AuditActor, AuditAppend, TaskRecordRepo};
+use crate::errors::{BatchItemError, TaskError};
+use crate::repos::{NewTask, TaskRepo};
+
+pub const CONTAINER_SLUG_FIX_HINT: &str =
+    "容器 slug 禁裸 fix- 前缀（fix 判别单源化——前缀冒用即身份歧义）";
+
+fn assert_container_slug_allowed(project_key: &str, slug: &str) -> Result<(), TaskError> {
+    if slug.starts_with("fix-") {
+        return Err(TaskError::ContainerSlugInvalid {
+            project_key: project_key.to_owned(),
+            slug: slug.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+pub struct AddTaskInput<'a> {
+    pub project_key: &'a str,
+    pub slug: &'a str,
+    pub title: &'a str,
+    pub brief: Option<&'a str>,
+    pub acceptance_criteria_json: Option<&'a str>,
+    pub priority: Option<&'a str>,
+    pub tiers_json: Option<&'a str>,
+    pub scope_json: Option<&'a str>,
+    pub context_json: Option<&'a str>,
+    pub depends_on: &'a [&'a str],
+}
+
+#[derive(Debug)]
+pub struct AddTaskResult {
+    pub task_id: String,
+    pub slug: String,
+    pub local_id: String,
+}
+
+/// 单张建卡：task_tasks 行 → task_edges 行 → task_records 行单事务全成全败。
+pub fn add_task(
+    conn: &Connection,
+    clock: &dyn Clock,
+    input: &AddTaskInput<'_>,
+) -> Result<AddTaskResult, TaskError> {
+    assert_container_slug_allowed(input.project_key, input.slug)?;
+    let now = clock.now().to_rfc3339_opts(SecondsFormat::Millis, true);
+
+    let tx = conn.unchecked_transaction()?;
+    let repo = TaskRepo::new(&tx);
+    let existing = repo.local_ids_in_container(input.project_key, input.slug)?;
+    let refs = existing.iter().map(String::as_str).collect::<Vec<_>>();
+    let local_id = allocate_local_id(&refs, LocalKeyPrefix::Numeric);
+
+    let mut depends = Vec::with_capacity(input.depends_on.len());
+    for &dep_local_id in input.depends_on {
+        let dep_id = repo
+            .container_task_id(input.project_key, input.slug, dep_local_id)?
+            .ok_or_else(|| TaskError::TaskNotFound {
+                project_key: input.project_key.to_owned(),
+                task_id: dep_local_id.to_owned(),
+            })?;
+        depends.push(dep_id);
+    }
+
+    let task_id = repo.insert_task(
+        input.project_key,
+        &NewTask {
+            slug: input.slug,
+            local_id: &local_id,
+            title: input.title,
+            brief: input.brief,
+            ac_json: input.acceptance_criteria_json,
+            priority: input.priority,
+            tiers_json: input.tiers_json,
+            scope_json: input.scope_json,
+            context_json: input.context_json,
+            fix_of_task_id: None,
+        },
+        &now,
+    )?;
+    for dep_id in &depends {
+        repo.insert_edge(&task_id, dep_id, "manual", &now)?;
+    }
+    append_add_record(&tx, clock, &task_id)?;
+    tx.commit()?;
+
+    Ok(AddTaskResult {
+        task_id,
+        slug: input.slug.to_owned(),
+        local_id,
+    })
+}
+
+#[derive(Debug)]
+pub struct BatchAddTaskItem<'a> {
+    pub local_id: &'a str,
+    pub title: &'a str,
+    pub brief: Option<&'a str>,
+    pub acceptance_criteria_json: Option<&'a str>,
+    pub priority: Option<&'a str>,
+    pub tiers_json: Option<&'a str>,
+    pub scope_json: Option<&'a str>,
+    pub context_json: Option<&'a str>,
+    pub depends_on: &'a [&'a str],
+    pub before: &'a [&'a str],
+}
+
+#[derive(Debug)]
+pub struct BatchAddTasksInput<'a> {
+    pub project_key: &'a str,
+    pub slug: &'a str,
+    pub tasks: &'a [BatchAddTaskItem<'a>],
+}
+
+#[derive(Debug)]
+pub struct BatchAddItemResult {
+    pub local_id: String,
+    pub task_id: String,
+    pub slug: String,
+}
+
+/// 批量建卡：收集制校验（零写点）→ 任一项不合格整批拒绝 → 全过后整批单事务两遍式落库
+/// （①全量任务行 ②同事务连依赖边，批内互引解析为批内 localId）。
+pub fn batch_add_tasks(
+    conn: &Connection,
+    clock: &dyn Clock,
+    input: &BatchAddTasksInput<'_>,
+) -> Result<Vec<BatchAddItemResult>, TaskError> {
+    assert_container_slug_allowed(input.project_key, input.slug)?;
+    let errors = collect_batch_errors(input);
+    if !errors.is_empty() {
+        return Err(TaskError::BatchInvalid {
+            project_key: input.project_key.to_owned(),
+            slug: input.slug.to_owned(),
+            errors,
+        });
+    }
+    let now = clock.now().to_rfc3339_opts(SecondsFormat::Millis, true);
+
+    let tx = conn.unchecked_transaction()?;
+    let repo = TaskRepo::new(&tx);
+    let mut ids = Vec::with_capacity(input.tasks.len());
+    for item in input.tasks {
+        let task_id = repo.insert_task(
+            input.project_key,
+            &NewTask {
+                slug: input.slug,
+                local_id: item.local_id,
+                title: item.title,
+                brief: item.brief,
+                ac_json: item.acceptance_criteria_json,
+                priority: item.priority,
+                tiers_json: item.tiers_json,
+                scope_json: item.scope_json,
+                context_json: item.context_json,
+                fix_of_task_id: None,
+            },
+            &now,
+        )?;
+        append_add_record(&tx, clock, &task_id)?;
+        ids.push((item.local_id.to_owned(), task_id));
+    }
+
+    for (item, (_, self_id)) in input.tasks.iter().zip(ids.iter()) {
+        for &dep_local_id in item.depends_on {
+            if let Some(dep_id) = resolve_ref(&repo, &ids, input, dep_local_id)? {
+                repo.insert_edge(self_id, &dep_id, "manual", &now)?;
+            }
+        }
+        for &successor_local_id in item.before {
+            if let Some(successor_id) = resolve_ref(&repo, &ids, input, successor_local_id)? {
+                repo.insert_edge(&successor_id, self_id, "manual", &now)?;
+            }
+        }
+    }
+    tx.commit()?;
+
+    Ok(ids
+        .into_iter()
+        .map(|(local_id, task_id)| BatchAddItemResult {
+            local_id,
+            task_id,
+            slug: input.slug.to_owned(),
+        })
+        .collect())
+}
+
+fn resolve_ref(
+    repo: &TaskRepo<'_>,
+    ids: &[(String, String)],
+    input: &BatchAddTasksInput<'_>,
+    local_id: &str,
+) -> Result<Option<String>, TaskError> {
+    if let Some((_, id)) = ids.iter().find(|(batch_id, _)| batch_id == local_id) {
+        return Ok(Some(id.clone()));
+    }
+    repo.container_task_id(input.project_key, input.slug, local_id)
+}
+
+/// 收集制校验：错误逐项累积、零 fail-fast；逐条字段校验由后续任务在此扩展。
+fn collect_batch_errors(input: &BatchAddTasksInput<'_>) -> Vec<BatchItemError> {
+    let mut errors = Vec::new();
+    let mut seen: Vec<&str> = Vec::new();
+    for (index, item) in input.tasks.iter().enumerate() {
+        if item.local_id.trim().is_empty() {
+            errors.push(BatchItemError {
+                index,
+                field: "localId",
+                code: "ERR_DUP_LOCAL_ID",
+                message: "localId 缺席".to_owned(),
+                fix_hint: "每条任务必带批内唯一 localId（如 '2.1'）",
+            });
+        } else if let Some(first) = seen.iter().position(|seen_id| *seen_id == item.local_id) {
+            errors.push(BatchItemError {
+                index,
+                field: "localId",
+                code: "ERR_DUP_LOCAL_ID",
+                message: format!("localId '{}' 批内重复（首现 #{first}）", item.local_id),
+                fix_hint: "批内 localId 唯一——批内互引用 localId 表达，重复即全批拒绝",
+            });
+        } else {
+            seen.push(item.local_id);
+        }
+    }
+    errors
+}
+
+fn append_add_record(conn: &Connection, clock: &dyn Clock, task_id: &str) -> Result<(), TaskError> {
+    TaskRecordRepo::new(conn, clock).append(&AuditAppend {
+        task_id,
+        verb: "add",
+        from_status: None,
+        to_status: None,
+        note: None,
+        payload_json: None,
+        dispatch_digest: None,
+        loop_sourced: false,
+        actor: AuditActor::PluginTool,
+        session_id: None,
+    })
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocalKeyPrefix {

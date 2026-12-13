@@ -30,6 +30,29 @@ pub enum TaskError {
     TaskLocked { task_id: String, status: String },
     #[error("task `{0}` currently has an in-flight worker")]
     TaskInFlight(String),
+    #[error("container slug `{slug}` is invalid")]
+    ContainerSlugInvalid { project_key: String, slug: String },
+    #[error("task already exists: `{project_key}/{slug}/{local_id}`")]
+    TaskExists {
+        project_key: String,
+        slug: String,
+        local_id: String,
+    },
+    #[error("batch invalid: {} problem(s)", errors.len())]
+    BatchInvalid {
+        project_key: String,
+        slug: String,
+        errors: Vec<BatchItemError>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct BatchItemError {
+    pub index: usize,
+    pub field: &'static str,
+    pub code: &'static str,
+    pub message: String,
+    pub fix_hint: &'static str,
 }
 
 impl TaskError {
@@ -44,6 +67,9 @@ impl TaskError {
             Self::InvalidStoredStatus(_) => "ERR_INVALID_STORED_STATUS",
             Self::TaskLocked { .. } => "ERR_TASK_LOCKED",
             Self::TaskInFlight(_) => "ERR_TASK_IN_FLIGHT",
+            Self::ContainerSlugInvalid { .. } => "ERR_CONTAINER_SLUG_INVALID",
+            Self::TaskExists { .. } => "ERR_TASK_EXISTS",
+            Self::BatchInvalid { .. } => "ERR_BATCH_INVALID",
         }
     }
 }
@@ -54,7 +80,7 @@ mod tests {
 
     #[test]
     fn error_codes_are_stable_labels() {
-        let cases: [(TaskError, &str); 8] = [
+        let cases: [(TaskError, &str); 11] = [
             (
                 TaskError::Sqlite(rusqlite::Error::QueryReturnedNoRows),
                 "ERR_DB_ERROR",
@@ -95,6 +121,29 @@ mod tests {
                 "ERR_TASK_LOCKED",
             ),
             (TaskError::TaskInFlight("t".into()), "ERR_TASK_IN_FLIGHT"),
+            (
+                TaskError::ContainerSlugInvalid {
+                    project_key: "p".into(),
+                    slug: "fix-1".into(),
+                },
+                "ERR_CONTAINER_SLUG_INVALID",
+            ),
+            (
+                TaskError::TaskExists {
+                    project_key: "p".into(),
+                    slug: "s".into(),
+                    local_id: "1.1".into(),
+                },
+                "ERR_TASK_EXISTS",
+            ),
+            (
+                TaskError::BatchInvalid {
+                    project_key: "p".into(),
+                    slug: "s".into(),
+                    errors: Vec::new(),
+                },
+                "ERR_BATCH_INVALID",
+            ),
         ];
         for (error, code) in cases {
             assert_eq!(error.code(), code);

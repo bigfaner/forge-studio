@@ -69,6 +69,31 @@ pub(crate) fn brief_of(conn: &rusqlite::Connection, task_id: &str) -> Option<Str
 }
 
 #[cfg(test)]
+pub(crate) fn task_count(conn: &rusqlite::Connection) -> usize {
+    conn.query_row("SELECT COUNT(*) FROM task_tasks", [], |row| {
+        row.get::<_, i64>(0)
+    })
+    .map(|count| usize::try_from(count).expect("non-negative task count"))
+    .expect("count tasks")
+}
+
+#[cfg(test)]
+pub(crate) fn task_record_verbs(
+    conn: &rusqlite::Connection,
+    task_id: &str,
+) -> Vec<(String, String)> {
+    let mut statement = conn
+        .prepare("SELECT verb, actor FROM task_records WHERE task_id = ?1 ORDER BY created_at, id")
+        .expect("prepare records");
+    let rows = statement
+        .query_map(rusqlite::params![task_id], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .expect("query records");
+    rows.collect::<Result<Vec<_>, _>>().expect("record rows")
+}
+
+#[cfg(test)]
 pub(crate) fn record_count(conn: &rusqlite::Connection, task_id: &str) -> usize {
     conn.query_row(
         "SELECT COUNT(*) FROM task_records WHERE task_id = ?1",
