@@ -196,6 +196,75 @@ fn project_install_does_not_touch_project_agents_md() {
     );
 }
 
+fn collect_output(args: &InstallArgs) -> (Vec<String>, Vec<String>) {
+    let home = must(tempdir());
+    let project = must(tempdir());
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let outcome = install::run_with_reporter(
+        args,
+        home.path(),
+        project.path(),
+        &NoopRunner,
+        Some("claude"),
+        &mut |to_stdout, line| {
+            if to_stdout {
+                stdout.push(line.to_owned());
+            } else {
+                stderr.push(line.to_owned());
+            }
+        },
+    );
+    must(outcome);
+    (stdout, stderr)
+}
+
+#[test]
+fn install_prints_app_permission_hint_on_stdout() {
+    let (stdout, _) = collect_output(&install_args(Scope::User));
+    assert!(
+        stdout
+            .iter()
+            .any(|line| line.contains("App") && line.contains("放行") && line.contains("forge")),
+        "stdout 应提示在 App 里放行 forge 的 MCP 工具：{stdout:?}"
+    );
+}
+
+#[test]
+fn install_prints_same_name_service_conflict_hint_on_stdout() {
+    let (stdout, _) = collect_output(&install_args(Scope::Project));
+    assert!(
+        stdout
+            .iter()
+            .any(|line| line.contains("全局") && line.contains("项目级") && line.contains("forge")),
+        "stdout 应提示全局与项目级同名服务冲突：{stdout:?}"
+    );
+}
+
+#[test]
+fn install_hints_are_absent_from_stderr_and_uninstall() {
+    let (_, stderr) = collect_output(&install_args(Scope::User));
+    assert!(
+        stderr.iter().all(|line| !line.contains("提示")),
+        "提示不应写进 stderr：{stderr:?}"
+    );
+
+    let home = must(tempdir());
+    let uninstall = InstallArgs {
+        agent: Agent::Antigravity,
+        scope: Scope::User,
+        uninstall: true,
+    };
+    must(install::run_with_reporter(
+        &uninstall,
+        home.path(),
+        home.path(),
+        &NoopRunner,
+        Some("claude"),
+        &mut |_, _| {},
+    ));
+}
+
 #[test]
 fn install_skips_existing_expert_file_without_marker() {
     let root = must(tempdir());

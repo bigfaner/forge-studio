@@ -73,6 +73,11 @@ impl From<io::Error> for InstallError {
     }
 }
 
+const AGY_HINTS: [&str; 2] = [
+    "提示：请在 Antigravity App 界面放行 forge 的 MCP 工具（App 侧权限不在本命令写入范围内）。",
+    "提示：全局与项目级同时定义同名服务 forge 时会冲突，先运行的服务占住名字。",
+];
+
 /// `claude`：已在 PATH 上解析出的启动命令；`None` 表示缺席，登记直接报错不发起调用。
 pub(crate) fn run(
     args: &InstallArgs,
@@ -80,6 +85,33 @@ pub(crate) fn run(
     project_root: &Path,
     runner: &dyn CommandRunner,
     claude: Option<&str>,
+) -> Result<(), InstallError> {
+    run_with_reporter(
+        args,
+        home_root,
+        project_root,
+        runner,
+        claude,
+        &mut |stdout, line| {
+            #[expect(clippy::print_stdout, reason = "install 子命令的报告写标准输出")]
+            #[expect(clippy::print_stderr, reason = "install 的跳过报告按口径写标准错误")]
+            if stdout {
+                println!("{line}");
+            } else {
+                eprintln!("{line}");
+            }
+        },
+    )
+}
+
+/// 输出经 `emit(to_stdout, line)` 报告，供断言 stdout 文本的测试注入收集器。
+pub(crate) fn run_with_reporter(
+    args: &InstallArgs,
+    home_root: &Path,
+    project_root: &Path,
+    runner: &dyn CommandRunner,
+    claude: Option<&str>,
+    emit: &mut dyn FnMut(bool, &str),
 ) -> Result<(), InstallError> {
     let exe = std::env::current_exe()?;
     let layout = host::layout(args.agent, args.scope, home_root, project_root);
@@ -99,7 +131,7 @@ pub(crate) fn run(
                 };
                 mcpjson::install(&file, entry, host::duplicate_policy(args.agent))?
             };
-            report_mcpjson(&file, &json_outcome);
+            report_mcpjson(&file, &json_outcome, emit);
             None
         }
         (host::McpChannel::JsonFile, None) => {
@@ -121,7 +153,7 @@ pub(crate) fn run(
     } else {
         if let Some(settings) = &layout.settings_file {
             let outcome = permissions::install(settings)?;
-            report_permissions(&outcome);
+            report_permissions(&outcome, emit);
         }
         if let Some(agents_md) = &layout.agents_md {
             let tenets = render::render_method_text(render_host(args.agent), TENETS)?;
@@ -130,62 +162,53 @@ pub(crate) fn run(
         let grilling = render::render_method_text(render_host(args.agent), GRILLING)?;
         skill::install(&layout.skill_file, &grilling)?;
         expert::install(&layout.agents_dir, render_host(args.agent))?;
+        if args.agent == Agent::Antigravity {
+            for hint in AGY_HINTS {
+                emit(true, hint);
+            }
+        }
     }
     if let Some(outcome) = registry_outcome {
-        report_registry(&outcome);
+        report_registry(&outcome, emit);
     }
     Ok(())
 }
 
-#[expect(
-    clippy::print_stdout,
-    reason = "install 子命令的 stdout 放逐项写入清单"
-)]
-fn report_mcpjson(file: &Path, outcome: &mcpjson::Outcome) {
+fn report_mcpjson(file: &Path, outcome: &mcpjson::Outcome, emit: &mut dyn FnMut(bool, &str)) {
     let name = match file.file_name() {
         Some(n) => n.to_string_lossy().into_owned(),
         None => String::new(),
     };
     match outcome {
-        mcpjson::Outcome::Written | mcpjson::Outcome::Removed => println!("{name}：{outcome}"),
+        mcpjson::Outcome::Written | mcpjson::Outcome::Removed => {
+            emit(true, &format!("{name}：{outcome}"));
+        }
         mcpjson::Outcome::Skipped | mcpjson::Outcome::Absent => {
-            #[expect(clippy::print_stderr, reason = "install 的跳过报告按口径写标准错误")]
-            {
-                eprintln!("{name}：{outcome}");
-            }
+            emit(false, &format!("{name}：{outcome}"));
         }
     }
 }
 
-#[expect(
-    clippy::print_stdout,
-    reason = "install 子命令的 stdout 放放行规则写入报告"
-)]
-fn report_permissions(outcome: &permissions::Outcome) {
+fn report_permissions(outcome: &permissions::Outcome, emit: &mut dyn FnMut(bool, &str)) {
     match outcome {
-        permissions::Outcome::Added | permissions::Outcome::Removed => println!("{outcome}"),
+        permissions::Outcome::Added | permissions::Outcome::Removed => {
+            emit(true, &format!("{outcome}"));
+        }
         permissions::Outcome::AlreadyAllowed | permissions::Outcome::NotAllowed => {
-            #[expect(clippy::print_stderr, reason = "install 的跳过报告按口径写标准错误")]
-            {
-                eprintln!("{outcome}");
-            }
+            emit(false, &format!("{outcome}"));
         }
     }
 }
 
-#[expect(clippy::print_stdout, reason = "install 子命令的 stdout 放复制用命令")]
-fn report_registry(outcome: &registry::Outcome) {
+fn report_registry(outcome: &registry::Outcome, emit: &mut dyn FnMut(bool, &str)) {
     match outcome {
-        registry::Outcome::Registered => println!("MCP 服务已登记（claude mcp，forge）"),
+        registry::Outcome::Registered => emit(true, "MCP 服务已登记（claude mcp，forge）"),
         registry::Outcome::Skipped {
             reason,
             manual_command,
         } => {
-            #[expect(clippy::print_stderr, reason = "install 的跳过报告按口径写标准错误")]
-            {
-                eprintln!("MCP 登记跳过：{reason}");
-            }
-            println!("{manual_command}");
+            emit(false, &format!("MCP 登记跳过：{reason}"));
+            emit(true, manual_command);
         }
     }
 }
