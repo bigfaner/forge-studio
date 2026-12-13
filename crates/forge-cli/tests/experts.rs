@@ -8,7 +8,12 @@ use tempfile::tempdir;
 
 use forge_infra::ports::{RunError, RunOutput};
 
-use install::{CommandRunner, InstallArgs, Scope, args::Agent, expert};
+use install::{
+    CommandRunner, InstallArgs, Scope,
+    args::Agent,
+    expert,
+    render::{Host, render_expert, render_method_text},
+};
 
 /// 缺席判定不在本组判据焦点内：统一注入 claude 已在 PATH 上的形态。
 fn run_ok(
@@ -164,7 +169,8 @@ fn file_set_user_and_project_match_expected() {
 #[test]
 fn tool_mapping_follows_replacement_table() {
     for (name, content) in expert::EXPERTS {
-        let (fm, _) = frontmatter(content);
+        let rendered = must(render_expert(Host::ClaudeCode, content));
+        let (fm, _) = frontmatter(&rendered);
         match *name {
             "architect" | "formal-verifier" => {
                 assert_eq!(
@@ -203,14 +209,61 @@ fn body_snapshot_byte_identical_after_transform() {
             env!("CARGO_MANIFEST_DIR")
         );
         let snapshot = must(fs::read_to_string(path));
+        let rendered = must(render_expert(Host::ClaudeCode, content));
         assert_eq!(
-            *content,
+            rendered,
             transformed_snapshot(&snapshot),
-            "{name} 与快照变换后逐字节相同"
+            "{name} 渲染产物与快照变换后逐字节相同"
         );
         let (fm, _) = frontmatter(content);
         assert_eq!(some(fm_field(fm, "name")), *name, "{name} 与 dsh 档案一致");
     }
+}
+
+const BUILTIN_SUBAGENT_NAMES: &[&str] = &["self", "browser", "research"];
+
+#[test]
+fn expert_names_do_not_collide_with_builtin_subagents() {
+    for (name, content) in expert::EXPERTS {
+        let (fm, _) = frontmatter(content);
+        let expert_name = some(fm_field(fm, "name"));
+        assert_eq!(expert_name, *name, "{name} 正本 name 与文件名一致");
+        assert!(
+            !BUILTIN_SUBAGENT_NAMES.contains(&expert_name.as_str()),
+            "专家名 {expert_name} 与 Antigravity 内置子代理重名"
+        );
+    }
+}
+
+#[test]
+fn claude_code_render_matches_pre_change_baseline_byte_for_byte() {
+    let baseline = |relative: &str| {
+        let path = format!(
+            "{}/tests/fixture/agy-baseline/{relative}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        must(fs::read(&path))
+    };
+    for (name, content) in expert::EXPERTS {
+        let rendered = must(render_expert(Host::ClaudeCode, content));
+        assert_eq!(
+            rendered.as_bytes(),
+            baseline(&format!("experts/{name}.md")),
+            "{name} 按 Claude Code 渲染与改动前逐字节相同"
+        );
+    }
+    let tenets = install::TENETS;
+    assert_eq!(
+        must(render_method_text(Host::ClaudeCode, tenets)).as_bytes(),
+        baseline("tenets.md"),
+        "tenets 按 Claude Code 渲染与改动前逐字节相同"
+    );
+    let grilling = include_str!("../assets/grilling.md");
+    assert_eq!(
+        must(render_method_text(Host::ClaudeCode, grilling)).as_bytes(),
+        baseline("grilling.md"),
+        "grilling 按 Claude Code 渲染与改动前逐字节相同"
+    );
 }
 
 #[test]
