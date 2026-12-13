@@ -48,6 +48,27 @@ pub(crate) fn seed_task(conn: &rusqlite::Connection, task_id: &str) {
     .expect("seed task row");
 }
 
+#[cfg(test)]
+pub(crate) fn status_of(conn: &rusqlite::Connection, task_id: &str) -> String {
+    conn.query_row(
+        "SELECT task_status FROM task_tasks WHERE id = ?1",
+        rusqlite::params![task_id],
+        |row| row.get(0),
+    )
+    .expect("seeded task row")
+}
+
+#[cfg(test)]
+pub(crate) fn record_count(conn: &rusqlite::Connection, task_id: &str) -> usize {
+    conn.query_row(
+        "SELECT COUNT(*) FROM task_records WHERE task_id = ?1",
+        rusqlite::params![task_id],
+        |row| row.get::<_, i64>(0),
+    )
+    .map(|count| usize::try_from(count).expect("non-negative record count"))
+    .expect("count records")
+}
+
 pub(crate) const DIGEST_V1: &str =
     "f94ba6da511fbd8ef8a44567dbacf545d4569dc0438b89ca3e28a8a5450d840c";
 pub(crate) const DIGEST_V2: &str =

@@ -4,6 +4,8 @@ pub mod audit;
 pub mod errors;
 pub mod machines;
 pub mod migrations;
+pub mod repos;
+pub mod transition;
 
 #[must_use]
 pub fn new_id() -> String {
