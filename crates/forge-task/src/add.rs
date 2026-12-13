@@ -210,7 +210,7 @@ fn resolve_ref(
     repo.container_task_id(input.project_key, input.slug, local_id)
 }
 
-/// 收集制校验：错误逐项累积、零 fail-fast；逐条字段校验由后续任务在此扩展。
+/// 收集制校验：错误逐项累积、零 fail-fast。
 fn collect_batch_errors(input: &BatchAddTasksInput<'_>) -> Vec<BatchItemError> {
     let mut errors = Vec::new();
     let mut seen: Vec<&str> = Vec::new();
@@ -234,8 +234,148 @@ fn collect_batch_errors(input: &BatchAddTasksInput<'_>) -> Vec<BatchItemError> {
         } else {
             seen.push(item.local_id);
         }
+        if let Some(json) = item.scope_json
+            && let Some(error) = validate_scope_json(index, json)
+        {
+            errors.push(error);
+        }
+        if let Some(json) = item.context_json
+            && let Some(error) = validate_context_json(index, json)
+        {
+            errors.push(error);
+        }
     }
     errors
+}
+
+const SCOPE_KEYS: [&str; 3] = ["created", "modified", "removed"];
+
+fn item_error(
+    index: usize,
+    field: &'static str,
+    code: &'static str,
+    message: String,
+    fix_hint: &'static str,
+) -> BatchItemError {
+    BatchItemError {
+        index,
+        field,
+        code,
+        message,
+        fix_hint,
+    }
+}
+
+fn scope_json_value(json: &str) -> Option<serde_json::Value> {
+    serde_json::from_str(json).ok()
+}
+
+fn validate_scope_json(index: usize, json: &str) -> Option<BatchItemError> {
+    let invalid = |message: String| {
+        item_error(
+            index,
+            "scope",
+            "ERR_SCOPE_INVALID",
+            message,
+            "scope 形制 {created[], modified[], removed[]}，各键为字符串数组，元素为相对路径",
+        )
+    };
+    let value = scope_json_value(json)?;
+    let Some(map) = value.as_object() else {
+        return Some(invalid("scope 须是对象".to_owned()));
+    };
+    let unknown: Vec<&str> = map
+        .keys()
+        .map(String::as_str)
+        .filter(|key| !SCOPE_KEYS.contains(key))
+        .collect();
+    if let Some(first) = unknown.first() {
+        return Some(item_error(
+            index,
+            "scope",
+            "ERR_SCOPE_UNKNOWN_KEY",
+            format!("scope 含未知键 '{first}'"),
+            "scope 只允许 created / modified / removed 三键",
+        ));
+    }
+    let mut seen_paths: Vec<&str> = Vec::new();
+    for key in SCOPE_KEYS {
+        let Some(entries) = map.get(key) else {
+            continue;
+        };
+        let Some(list) = entries.as_array() else {
+            return Some(invalid(format!("scope.{key} 须是字符串数组")));
+        };
+        for entry in list {
+            let Some(path) = entry.as_str() else {
+                return Some(invalid(format!("scope.{key} 含非字符串条目")));
+            };
+            if path.is_empty() || is_absolute_path(path) {
+                return Some(if path.is_empty() {
+                    invalid(format!("scope.{key} 含空路径"))
+                } else {
+                    item_error(
+                        index,
+                        "scope",
+                        "ERR_SCOPE_ABSOLUTE_PATH",
+                        format!("scope.{key} 含绝对路径 '{path}'"),
+                        "范围元素须是相对项目根的路径，分隔符用正斜杠",
+                    )
+                });
+            }
+            if seen_paths.contains(&path) {
+                return Some(item_error(
+                    index,
+                    "scope",
+                    "ERR_SCOPE_CROSS_ARRAY_DUP",
+                    format!("路径 '{path}' 跨列表重复"),
+                    "同一路径只能出现在一个键的列表里",
+                ));
+            }
+            seen_paths.push(path);
+        }
+    }
+    None
+}
+
+fn is_absolute_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes[0] == b'/'
+        || bytes[0] == b'\\'
+        || (bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic())
+}
+
+fn validate_context_json(index: usize, json: &str) -> Option<BatchItemError> {
+    let invalid = |message: String| {
+        item_error(
+            index,
+            "context",
+            "ERR_CONTEXT_INVALID",
+            message,
+            "context 须是 KEY=VALUE 字符串数组，键唯一且非空",
+        )
+    };
+    let value = scope_json_value(json)?;
+    let Some(entries) = value.as_array() else {
+        return Some(invalid("context 须是字符串数组".to_owned()));
+    };
+    let mut seen_keys: Vec<&str> = Vec::new();
+    for entry in entries {
+        let Some(text) = entry.as_str() else {
+            return Some(invalid("context 含非字符串条目".to_owned()));
+        };
+        let Some((key, _)) = text.split_once('=') else {
+            return Some(invalid(format!("context 条目 '{text}' 缺 '='")));
+        };
+        if key.is_empty() {
+            return Some(invalid("context 键为空".to_owned()));
+        }
+        if seen_keys.contains(&key) {
+            return Some(invalid(format!("context 键 '{key}' 重复")));
+        }
+        seen_keys.push(key);
+    }
+    None
 }
 
 fn append_add_record(conn: &Connection, clock: &dyn Clock, task_id: &str) -> Result<(), TaskError> {

@@ -246,6 +246,237 @@ fn batch_local_id_collision_with_existing_row_rolls_back_whole_batch() {
     assert_eq!(task_count(&conn), 1);
 }
 
+fn assert_batch_rejected_zero_rows(
+    conn: &rusqlite::Connection,
+    items: &[BatchAddTaskItem<'_>],
+) -> Option<TaskError> {
+    match forge_task::add::batch_add_tasks(
+        conn,
+        &clock(),
+        &BatchAddTasksInput {
+            project_key: "test-project",
+            slug: "spec-a",
+            tasks: items,
+        },
+    ) {
+        Ok(results) => {
+            assert!(
+                results.is_empty(),
+                "batch must be rejected, got {results:?}"
+            );
+            None
+        }
+        Err(error) => {
+            assert_eq!(error.code(), "ERR_BATCH_INVALID");
+            assert_eq!(task_count(conn), 0);
+            let edge_count = conn
+                .query_row("SELECT COUNT(*) FROM task_edges", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap_or_default();
+            assert_eq!(edge_count, 0);
+            Some(error)
+        }
+    }
+}
+
+fn batch_item_with_scope<'a>(local_id: &'a str, scope_json: &'a str) -> BatchAddTaskItem<'a> {
+    BatchAddTaskItem {
+        scope_json: Some(scope_json),
+        ..batch_item(local_id, "任务", &[], &[])
+    }
+}
+
+fn batch_item_with_context<'a>(local_id: &'a str, context_json: &'a str) -> BatchAddTaskItem<'a> {
+    BatchAddTaskItem {
+        context_json: Some(context_json),
+        ..batch_item(local_id, "任务", &[], &[])
+    }
+}
+
+fn single_batch_error_fields(error: &TaskError) -> Option<(usize, &'static str, &'static str)> {
+    let TaskError::BatchInvalid { errors, .. } = error else {
+        return None;
+    };
+    assert_eq!(
+        errors.len(),
+        1,
+        "expected exactly one item error: {errors:?}"
+    );
+    Some((errors[0].index, errors[0].field, errors[0].code))
+}
+
+#[test]
+fn batch_scope_with_valid_three_keys_passes() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+
+    let items = [
+        batch_item_with_scope(
+            "1.1",
+            r#"{"created":["a/b.rs"],"modified":[],"removed":[]}"#,
+        ),
+        batch_item_with_scope("1.2", r#"{"modified":["c/d.rs"]}"#),
+    ];
+    let results = forge_task::add::batch_add_tasks(
+        &conn,
+        &clock(),
+        &BatchAddTasksInput {
+            project_key: "test-project",
+            slug: "spec-a",
+            tasks: &items,
+        },
+    )
+    .expect("valid scope");
+    assert_eq!(results.len(), 2);
+    assert_eq!(task_count(&conn), 2);
+}
+
+#[test]
+fn batch_scope_unknown_key_is_rejected_with_zero_rows() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+
+    let items = [batch_item_with_scope(
+        "1.1",
+        r#"{"created":[],"touched":["x.rs"]}"#,
+    )];
+    let error = assert_batch_rejected_zero_rows(&conn, &items).expect("batch must be rejected");
+    let (index, field, code) = single_batch_error_fields(&error).expect("BatchInvalid");
+    assert_eq!(index, 0);
+    assert_eq!(field, "scope");
+    assert_eq!(code, "ERR_SCOPE_UNKNOWN_KEY");
+}
+
+#[test]
+fn batch_scope_absolute_path_is_rejected_with_zero_rows() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+
+    let absolute_paths = [
+        r#"{"created":["/etc/passwd"]}"#,
+        r#"{"created":["Z:\\project\\x.rs"]}"#,
+        r#"{"created":["Z:/project/x.rs"]}"#,
+    ];
+    for (index, scope_json) in absolute_paths.iter().enumerate() {
+        let items = [batch_item_with_scope("1.1", scope_json)];
+        let error = assert_batch_rejected_zero_rows(&conn, &items).expect("batch must be rejected");
+        let (item_index, field, code) = single_batch_error_fields(&error).expect("BatchInvalid");
+        assert_eq!(item_index, 0, "case {index}");
+        assert_eq!(field, "scope");
+        assert_eq!(code, "ERR_SCOPE_ABSOLUTE_PATH", "case {index}");
+    }
+}
+
+#[test]
+fn batch_scope_same_path_across_arrays_is_rejected_with_zero_rows() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+
+    let items = [batch_item_with_scope(
+        "1.1",
+        r#"{"created":["a.rs"],"removed":["a.rs"]}"#,
+    )];
+    let error = assert_batch_rejected_zero_rows(&conn, &items).expect("batch must be rejected");
+    let (index, field, code) = single_batch_error_fields(&error).expect("BatchInvalid");
+    assert_eq!(index, 0);
+    assert_eq!(field, "scope");
+    assert_eq!(code, "ERR_SCOPE_CROSS_ARRAY_DUP");
+}
+
+#[test]
+fn batch_scope_malformed_shape_is_rejected_with_zero_rows() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+
+    let malformed = [
+        r#"["created.rs"]"#,
+        r#"{"created":"a.rs"}"#,
+        r#"{"created":[1]}"#,
+        r#"{"created":[""]}"#,
+    ];
+    for (index, scope_json) in malformed.iter().enumerate() {
+        let items = [batch_item_with_scope("1.1", scope_json)];
+        let error = assert_batch_rejected_zero_rows(&conn, &items).expect("batch must be rejected");
+        let (item_index, field, code) = single_batch_error_fields(&error).expect("BatchInvalid");
+        assert_eq!(item_index, 0, "case {index}");
+        assert_eq!(field, "scope");
+        assert_eq!(code, "ERR_SCOPE_INVALID", "case {index}");
+    }
+}
+
+#[test]
+fn batch_context_with_unique_keys_passes() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+
+    let items = [batch_item_with_context(
+        "1.1",
+        r#"["DISCIPLINE=dsh","FLAGS=P1"]"#,
+    )];
+    let results = forge_task::add::batch_add_tasks(
+        &conn,
+        &clock(),
+        &BatchAddTasksInput {
+            project_key: "test-project",
+            slug: "spec-a",
+            tasks: &items,
+        },
+    )
+    .expect("valid context");
+    assert_eq!(results.len(), 1);
+    assert_eq!(task_count(&conn), 1);
+}
+
+#[test]
+fn batch_context_duplicate_key_is_rejected_with_zero_rows() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+
+    let items = [batch_item_with_context("1.1", r#"["FLAGS=P1","FLAGS=P2"]"#)];
+    let error = assert_batch_rejected_zero_rows(&conn, &items).expect("batch must be rejected");
+    let (index, field, code) = single_batch_error_fields(&error).expect("BatchInvalid");
+    assert_eq!(index, 0);
+    assert_eq!(field, "context");
+    assert_eq!(code, "ERR_CONTEXT_INVALID");
+}
+
+#[test]
+fn batch_context_malformed_entry_is_rejected_with_zero_rows() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+
+    let malformed = [r#"["FLAGS"]"#, r#"["=VALUE"]"#, r#""FLAGS=P1""#, r"[1]"];
+    for (index, context_json) in malformed.iter().enumerate() {
+        let items = [batch_item_with_context("1.1", context_json)];
+        let error = assert_batch_rejected_zero_rows(&conn, &items).expect("batch must be rejected");
+        let (item_index, field, code) = single_batch_error_fields(&error).expect("BatchInvalid");
+        assert_eq!(item_index, 0, "case {index}");
+        assert_eq!(field, "context");
+        assert_eq!(code, "ERR_CONTEXT_INVALID", "case {index}");
+    }
+}
+
+#[test]
+fn batch_scope_and_context_errors_collect_across_items_with_zero_rows() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+
+    let items = [
+        batch_item_with_scope("1.1", r#"{"extra":["x.rs"]}"#),
+        batch_item_with_context("1.2", r#"["A=1","A=2"]"#),
+    ];
+    let error = assert_batch_rejected_zero_rows(&conn, &items).expect("batch must be rejected");
+    let TaskError::BatchInvalid { errors, .. } = &error else {
+        panic!("expected BatchInvalid, got {error:?}");
+    };
+    assert_eq!(errors.len(), 2);
+    assert_eq!(errors[0].index, 0);
+    assert_eq!(errors[0].code, "ERR_SCOPE_UNKNOWN_KEY");
+    assert_eq!(errors[1].index, 1);
+    assert_eq!(errors[1].code, "ERR_CONTEXT_INVALID");
+}
+
 #[test]
 fn container_slug_with_bare_fix_prefix_is_rejected() {
     let file = tempfile::NamedTempFile::new().expect("temp db");
