@@ -26,7 +26,14 @@ pub fn remove(
     )?;
     let mut diagnostics = Vec::new();
     let branch_deleted = if request.delete_branch {
-        delete_checked_out_branch(deps, &main_root, entry, request.force, &mut diagnostics)?
+        delete_checked_out_branch(
+            deps,
+            &main_root,
+            &entries,
+            entry,
+            request.force,
+            &mut diagnostics,
+        )?
     } else {
         false
     };
@@ -40,6 +47,7 @@ pub fn remove(
 fn delete_checked_out_branch(
     deps: &WorktreeDeps<'_>,
     main_root: &Path,
+    entries: &[WorktreeEntry],
     entry: &WorktreeEntry,
     force: bool,
     diagnostics: &mut Vec<WorktreeDiagnostic>,
@@ -68,10 +76,26 @@ fn delete_checked_out_branch(
     }
     let reason = super::git_failure_reason(&output.stderr, output.code, &args);
     if branch_still_exists(deps, main_root, short) {
-        Err(WorktreeError::BranchNotMerged)
-    } else {
-        Err(WorktreeError::GitCommandFailed { reason })
+        if branch_occupied_elsewhere(entries, entry, short) {
+            diagnostics.push(WorktreeDiagnostic::BranchStillCheckedOut {
+                branch: short.to_owned(),
+            });
+            return Ok(false);
+        }
+        return Err(WorktreeError::BranchNotMerged);
     }
+    Err(WorktreeError::GitCommandFailed { reason })
+}
+
+fn branch_occupied_elsewhere(
+    entries: &[WorktreeEntry],
+    target: &WorktreeEntry,
+    branch: &str,
+) -> bool {
+    let target_key = exact_path_key(&target.path);
+    entries.iter().any(|entry| {
+        exact_path_key(&entry.path) != target_key && branch_short_name(entry) == Some(branch)
+    })
 }
 
 fn branch_still_exists(deps: &WorktreeDeps<'_>, main_root: &Path, branch: &str) -> bool {

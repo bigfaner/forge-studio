@@ -38,13 +38,25 @@ fn absolute(cwd: &Path, path: &Path) -> PathBuf {
 }
 
 fn normalize_target(target: &str, cwd: &Path) -> String {
-    let path_like = target.contains('/') || target.contains('\\');
-    if !path_like {
+    if is_name_form(target) {
         return target.to_owned();
     }
     absolute(cwd, Path::new(target))
         .to_string_lossy()
         .into_owned()
+}
+
+fn is_name_form(target: &str) -> bool {
+    !target.trim().is_empty()
+        && !target.starts_with('/')
+        && !target.starts_with('\\')
+        && !is_windows_drive_absolute(target)
+        && !target.split(['/', '\\']).any(|segment| segment == "..")
+}
+
+fn is_windows_drive_absolute(target: &str) -> bool {
+    let bytes = target.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
 fn process_cwd() -> Result<PathBuf, std::io::Error> {

@@ -199,6 +199,7 @@ fn diagnostic_lines(diagnostics: &[WorktreeDiagnostic]) -> Vec<String> {
                         branch.clone()
                     }
                 }
+                WorktreeDiagnostic::BranchStillCheckedOut { branch } => branch.clone(),
             };
             format!("warning: [{}] {}", diagnostic.code(), detail)
         })
@@ -222,6 +223,9 @@ fn diagnostics_json(diagnostics: &[WorktreeDiagnostic]) -> Vec<String> {
                     branch.clone()
                 };
                 format!("{}: branch={}", diagnostic.code(), shown)
+            }
+            WorktreeDiagnostic::BranchStillCheckedOut { branch } => {
+                format!("{}: branch={}", diagnostic.code(), branch)
             }
         })
         .collect()

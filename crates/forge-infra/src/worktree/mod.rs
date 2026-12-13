@@ -129,6 +129,7 @@ pub enum WorktreeDiagnostic {
     FetchPruneFailed { reason: String },
     IdempotentIncludesIgnored { count: usize },
     RemoveDetachedBranchSkipped { branch: String },
+    BranchStillCheckedOut { branch: String },
 }
 
 impl WorktreeDiagnostic {
@@ -138,6 +139,7 @@ impl WorktreeDiagnostic {
             Self::FetchPruneFailed { .. } => "fetch_prune_failed",
             Self::IdempotentIncludesIgnored { .. } => "idempotent_includes_ignored",
             Self::RemoveDetachedBranchSkipped { .. } => "remove_detached_branch_skipped",
+            Self::BranchStillCheckedOut { .. } => "branch_still_checked_out",
         }
     }
 }
@@ -333,7 +335,7 @@ mod tests {
 
     #[test]
     fn diagnostic_codes_are_snake_case() {
-        let cases: [(WorktreeDiagnostic, &str); 3] = [
+        let cases: [(WorktreeDiagnostic, &str); 4] = [
             (
                 WorktreeDiagnostic::FetchPruneFailed {
                     reason: "offline".to_owned(),
@@ -349,6 +351,12 @@ mod tests {
                     branch: "feature".to_owned(),
                 },
                 "remove_detached_branch_skipped",
+            ),
+            (
+                WorktreeDiagnostic::BranchStillCheckedOut {
+                    branch: "wt-occ".to_owned(),
+                },
+                "branch_still_checked_out",
             ),
         ];
         for (variant, code) in cases {

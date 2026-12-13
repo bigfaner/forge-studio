@@ -632,6 +632,81 @@ fn remove_delete_branch_on_detached_tree_skips_with_diagnostic() {
     assert!(branch_exists(&repo, "wt-det"), "detached 树不留分支可删");
 }
 
+#[test]
+fn remove_delete_branch_occupied_by_main_checkout_succeeds_with_diagnostic() {
+    let repo = seeded_repo();
+    let wt_path = forge_root(&repo).join("wt-occ-main");
+    add_worktree(&repo, "wt-occ-main", &wt_path);
+    write_file_at(&repo, &wt_path, "feature.txt", "unmerged");
+    run_git_at(&repo, &wt_path, &["add", "-A"]);
+    run_git_at(&repo, &wt_path, &["commit", "-m", "unmerged work"]);
+    run_git_at(
+        &repo,
+        repo.path(),
+        &["checkout", "--ignore-other-worktrees", "wt-occ-main"],
+    );
+
+    let outcome = remove(
+        &deps(&repo),
+        &remove_request_full(&repo, "wt-occ-main", false, true),
+    )
+    .expect("分支被主检出占用时删除不得失败");
+    assert!(!outcome.branch_deleted, "被占用分支不得报已删");
+    assert_eq!(
+        outcome.diagnostics,
+        vec![WorktreeDiagnostic::BranchStillCheckedOut {
+            branch: "wt-occ-main".to_owned(),
+        }],
+        "须产出 typed 占用诊断"
+    );
+    assert_eq!(
+        outcome.diagnostics[0].code(),
+        "branch_still_checked_out",
+        "诊断码须精确"
+    );
+    assert!(!wt_path.exists(), "树目录仍应被删除");
+    assert!(branch_exists(&repo, "wt-occ-main"), "被占用分支须保留");
+}
+
+#[test]
+fn remove_delete_branch_occupied_by_other_worktree_succeeds_with_diagnostic() {
+    let repo = seeded_repo();
+    let wt_path = forge_root(&repo).join("wt-occ-a");
+    add_worktree(&repo, "wt-occ-a", &wt_path);
+    write_file_at(&repo, &wt_path, "feature.txt", "unmerged");
+    run_git_at(&repo, &wt_path, &["add", "-A"]);
+    run_git_at(&repo, &wt_path, &["commit", "-m", "unmerged work"]);
+    let holder = forge_root(&repo).join("wt-occ-b");
+    run_git_at(
+        &repo,
+        repo.path(),
+        &[
+            "worktree",
+            "add",
+            "--force",
+            holder.to_string_lossy().as_ref(),
+            "wt-occ-a",
+        ],
+    );
+
+    let outcome = remove(
+        &deps(&repo),
+        &remove_request_full(&repo, "wt-occ-a", false, true),
+    )
+    .expect("分支被他树占用时删除不得失败");
+    assert!(!outcome.branch_deleted, "被占用分支不得报已删");
+    assert_eq!(
+        outcome.diagnostics,
+        vec![WorktreeDiagnostic::BranchStillCheckedOut {
+            branch: "wt-occ-a".to_owned(),
+        }],
+        "须产出 typed 占用诊断"
+    );
+    assert!(!wt_path.exists(), "树目录仍应被删除");
+    assert!(holder.exists(), "占用他树不得被动");
+    assert!(branch_exists(&repo, "wt-occ-a"), "被占用分支须保留");
+}
+
 fn checkout_request<'a>(repo: &'a TempRepo, target: &'a str) -> CheckoutRequest<'a> {
     CheckoutRequest {
         cwd: repo.path(),

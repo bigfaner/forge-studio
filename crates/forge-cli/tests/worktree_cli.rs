@@ -879,6 +879,106 @@ fn remove_detached_tree_delete_branch_skips_with_diagnostic() {
 }
 
 #[test]
+fn remove_delete_branch_occupied_by_main_checkout_exits_zero_with_diagnostic() {
+    let sandbox = TestSandbox::new();
+    sandbox.init_repo();
+    sandbox.commit_all("init");
+
+    let created = create_json(&sandbox, &["wt-occ"]);
+    let wt_path = PathBuf::from(created["path"].as_str().expect("path"));
+    std::fs::write(wt_path.join("work.txt"), "unmerged\n").expect("write work file");
+    commit_in(&wt_path, &sandbox, "work on wt-occ");
+    git_in(
+        &sandbox.root,
+        &sandbox,
+        &["checkout", "--ignore-other-worktrees", "wt-occ"],
+    );
+
+    let removed = parse_remove_json(&sandbox.forge(&[
+        "worktree",
+        "remove",
+        "wt-occ",
+        "--delete-branch",
+        "--json",
+    ]));
+    assert_eq!(
+        removed["path"],
+        serde_json::json!(wt_path.to_string_lossy().replace('\\', "/"))
+    );
+    assert_eq!(removed["branch_deleted"], serde_json::json!(false));
+    assert_eq!(
+        removed["diagnostics"],
+        serde_json::json!(["branch_still_checked_out: branch=wt-occ"])
+    );
+    assert!(
+        !wt_path.exists(),
+        "worktree directory must still be deleted"
+    );
+    assert!(
+        !branch_list_is_empty(&sandbox, "wt-occ"),
+        "occupied branch must survive the remove"
+    );
+}
+
+#[test]
+fn slash_name_target_resolves_by_name_across_remove_status_push_checkout() {
+    let sandbox = TestSandbox::new();
+    sandbox.init_repo();
+    sandbox.commit_all("init");
+
+    let created = create_json(&sandbox, &["feature/x"]);
+    let wt_path = PathBuf::from(created["path"].as_str().expect("path"));
+    assert_default_root_path(&sandbox, wt_path.to_string_lossy().as_ref(), "feature/x");
+
+    let report = parse_status_json(&sandbox.forge(&["worktree", "status", "feature/x", "--json"]));
+    assert_eq!(report["branch"], serde_json::json!("feature/x"));
+
+    let bare = sandbox.root.join("origin.git");
+    git_in(
+        &sandbox.root,
+        &sandbox,
+        &[
+            "clone",
+            "--bare",
+            sandbox.root.to_string_lossy().as_ref(),
+            "origin.git",
+        ],
+    );
+    sandbox.add_remote_origin(&bare);
+    let pushed = parse_push_json(&sandbox.forge(&["worktree", "push", "feature/x", "--json"]));
+    assert_eq!(pushed["pushed"], serde_json::json!(true));
+    let head_sha = git_in(&wt_path, &sandbox, &["rev-parse", "HEAD"]);
+    let origin_sha = git_in(&bare, &sandbox, &["rev-parse", "refs/heads/feature/x"]);
+    assert_eq!(origin_sha.trim(), head_sha.trim());
+
+    let switched = parse_checkout_json(&sandbox.forge(&[
+        "worktree",
+        "checkout",
+        "side",
+        "--worktree",
+        "feature/x",
+        "--create",
+        "--json",
+    ]));
+    assert_eq!(switched["branch"], serde_json::json!("side"));
+    assert_eq!(branch_at(&sandbox, &wt_path), "side");
+
+    let removed = parse_remove_json(&sandbox.forge(&[
+        "worktree",
+        "remove",
+        "feature/x",
+        "--delete-branch",
+        "--json",
+    ]));
+    assert_eq!(
+        removed["path"],
+        serde_json::json!(wt_path.to_string_lossy().replace('\\', "/"))
+    );
+    assert_eq!(removed["branch_deleted"], serde_json::json!(true));
+    assert!(!wt_path.exists(), "removed worktree directory must be gone");
+}
+
+#[test]
 fn checkout_local_branch_json_contract_switches_existing_worktree() {
     let sandbox = TestSandbox::new();
     sandbox.init_repo();
