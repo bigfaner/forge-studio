@@ -157,6 +157,17 @@ fn fix_card_of(conn: &rusqlite::Connection, source_id: &str) -> (String, String,
 }
 
 #[cfg(test)]
+fn fix_card_count(conn: &rusqlite::Connection) -> i64 {
+    conn.query_row(
+        "SELECT COUNT(*) FROM task_tasks \
+         WHERE slug = ?1 AND fix_of_task_id IS NOT NULL AND local_id LIKE 'fix-%'",
+        rusqlite::params![SLUG],
+        |row| row.get::<_, i64>(0),
+    )
+    .expect("count fix cards")
+}
+
+#[cfg(test)]
 fn fix_chain_edges(conn: &rusqlite::Connection) -> Vec<(String, String, String)> {
     let mut statement = conn
         .prepare(
@@ -353,6 +364,119 @@ fn blocked_waiter_with_unsatisfied_prerequisite_stays_blocked() {
             "core"
         ),
         "未恢复的等待者不写 auto-restore 行"
+    );
+}
+
+#[test]
+fn same_source_same_content_fix_request_reuses_the_live_settlement_card() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let mut conn = open_task_db(file.path());
+    let source = add_task_fixture(&conn, None, false);
+    claim_fixture(&mut conn, &source.local_id);
+    blocked_submit(&mut conn, &source.local_id, "外部依赖未交付");
+    let fix_id = task_id_of(&conn, "fix-1");
+    let records_before = support::task_record_verbs(&conn, &fix_id);
+
+    let review_derive_shaped = add_task(
+        &conn,
+        &fixed_clock(),
+        &AddTaskInput {
+            project_key: PROJECT_KEY,
+            slug: SLUG,
+            title: "Fix: 修复链切片任务",
+            brief: Some("外部依赖未交付"),
+            acceptance_criteria_json: None,
+            priority: None,
+            tiers_json: None,
+            scope_json: None,
+            context_json: None,
+            depends_on: &[],
+            source_task: Some(&source.local_id),
+            block_source: true,
+        },
+    )
+    .expect("same-content fix request");
+
+    assert!(review_derive_shaped.reused, "同来源同内容命中复用");
+    assert_eq!(review_derive_shaped.task_id, fix_id, "复用既有卡 fix-1");
+    assert_eq!(review_derive_shaped.local_id, "fix-1");
+    assert_eq!(fix_card_count(&conn), 1, "不新建 fix-2");
+    assert_eq!(
+        fix_chain_edges(&conn).len(),
+        1,
+        "复用不重复挂 fix-chain 等待边"
+    );
+    assert_eq!(
+        support::task_record_verbs(&conn, &fix_id),
+        records_before,
+        "复用不追加审计行"
+    );
+    assert_eq!(
+        status_of(&conn, &source.task_id),
+        "blocked",
+        "源任务状态不变"
+    );
+}
+
+#[test]
+fn same_source_different_content_fix_request_builds_a_new_card() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let mut conn = open_task_db(file.path());
+    let source = add_task_fixture(&conn, None, false);
+    claim_fixture(&mut conn, &source.local_id);
+    blocked_submit(&mut conn, &source.local_id, "外部依赖未交付");
+
+    let second = add_task(
+        &conn,
+        &fixed_clock(),
+        &AddTaskInput {
+            project_key: PROJECT_KEY,
+            slug: SLUG,
+            title: "Fix: 修复链切片任务",
+            brief: Some("另一个不同的受阻原因"),
+            acceptance_criteria_json: None,
+            priority: None,
+            tiers_json: None,
+            scope_json: None,
+            context_json: None,
+            depends_on: &[],
+            source_task: Some(&source.local_id),
+            block_source: true,
+        },
+    )
+    .expect("different-content fix request");
+
+    assert!(!second.reused, "内容不同不命中复用");
+    assert_eq!(second.local_id, "fix-2", "内容不同新建 fix-2");
+    assert_eq!(fix_card_count(&conn), 2);
+}
+
+#[test]
+fn settlement_after_terminal_fix_card_builds_a_new_card_not_reuse() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let mut conn = open_task_db(file.path());
+    let source = add_task_fixture(&conn, None, false);
+    claim_fixture(&mut conn, &source.local_id);
+    blocked_submit(&mut conn, &source.local_id, "外部依赖未交付");
+    transition_via_tool(
+        &conn,
+        &fixed_clock(),
+        &TransitionInput {
+            project_key: PROJECT_KEY,
+            task_id: &task_id_of(&conn, "fix-1"),
+            to_status: TaskStatus::Skipped,
+            reason: "修复卡不再需要",
+        },
+    )
+    .expect("skip fix-1");
+
+    claim_fixture(&mut conn, &source.local_id);
+    blocked_submit(&mut conn, &source.local_id, "外部依赖未交付");
+
+    assert_eq!(
+        fix_card_count(&conn),
+        2,
+        "终态修复卡不是复用候选，同内容也新建 fix-2"
     );
 }
 
