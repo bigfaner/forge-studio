@@ -17,6 +17,8 @@ pub(crate) enum Host {
 pub(crate) enum RenderError {
     UnrecognizedPlaceholder(String),
     UnmappedTool(String),
+    MalformedFrontmatter,
+    UnsupportedFrontmatterField(String),
 }
 
 impl std::fmt::Display for RenderError {
@@ -27,6 +29,12 @@ impl std::fmt::Display for RenderError {
             }
             RenderError::UnmappedTool(t) => {
                 write!(f, "正本里的工具名没有到该宿主的映射：{t}")
+            }
+            RenderError::MalformedFrontmatter => {
+                write!(f, "正本缺少成对的 frontmatter 定界符")
+            }
+            RenderError::UnsupportedFrontmatterField(k) => {
+                write!(f, "正本 frontmatter 里有不支持的字段：{k}")
             }
         }
     }
@@ -103,6 +111,85 @@ pub(crate) fn render_expert_tools(
                 .join("\n")
         ),
     }))
+}
+
+struct ExpertFrontmatter<'a> {
+    name: &'a str,
+    description: &'a str,
+    tools: Vec<&'a str>,
+}
+
+fn parse_expert_frontmatter(source: &str) -> Result<(ExpertFrontmatter<'_>, &str), RenderError> {
+    let rest = source
+        .strip_prefix("---\n")
+        .ok_or(RenderError::MalformedFrontmatter)?;
+    let (frontmatter, body) = split_at_closing_delimiter(rest)?;
+    let mut fields = ExpertFrontmatter {
+        name: "",
+        description: "",
+        tools: Vec::new(),
+    };
+    let mut name: Option<&str> = None;
+    let mut description: Option<&str> = None;
+    for line in frontmatter.lines() {
+        if let Some(item) = line.strip_prefix("  - ") {
+            fields.tools.push(item.trim());
+            continue;
+        }
+        let (key, value) = line
+            .split_once(':')
+            .ok_or(RenderError::MalformedFrontmatter)?;
+        let value = value.trim();
+        match key {
+            "name" => name = Some(value),
+            "description" => description = Some(value),
+            "tools" => {
+                fields
+                    .tools
+                    .extend(value.split(',').map(str::trim).filter(|t| !t.is_empty()));
+            }
+            _ => return Err(RenderError::UnsupportedFrontmatterField(key.to_string())),
+        }
+    }
+    fields.name = name.ok_or(RenderError::MalformedFrontmatter)?;
+    fields.description = description.ok_or(RenderError::MalformedFrontmatter)?;
+    Ok((fields, body))
+}
+
+fn split_at_closing_delimiter(rest: &str) -> Result<(&str, &str), RenderError> {
+    if let Some((frontmatter, body)) = rest.split_once("\n---\n") {
+        return Ok((frontmatter, body));
+    }
+    match rest.strip_suffix("\n---") {
+        Some(frontmatter) => Ok((frontmatter, "")),
+        None => Err(RenderError::MalformedFrontmatter),
+    }
+}
+
+fn render_frontmatter_fields(host: Host, fields: &ExpertFrontmatter<'_>) -> String {
+    let mut out = format!(
+        "---\nname: {}\ndescription: {}\n",
+        fields.name, fields.description
+    );
+    if let Ok(Some(tools)) = render_expert_tools(host, &fields.tools) {
+        out.push_str(&tools);
+        out.push('\n');
+    }
+    if host == Host::Antigravity {
+        out.push_str("subagent: true\n");
+        out.push_str("mainAgent: false\n");
+        out.push_str("model: inherit\n");
+        out.push_str("commandExecutionPolicy: sandbox\n");
+    }
+    out.push_str("---\n");
+    out
+}
+
+pub(crate) fn render_expert(host: Host, canonical: &str) -> Result<String, RenderError> {
+    let (fields, body) = parse_expert_frontmatter(canonical)?;
+    let mut out = render_frontmatter_fields(host, &fields);
+    out.push_str(body);
+    Ok(out)
 }
 
 pub(crate) fn render_method_text(host: Host, text: &str) -> Result<String, RenderError> {
@@ -299,6 +386,143 @@ mod tests {
         assert!(matches!(
             render_expert_tools(Host::Antigravity, &["nope"]),
             Err(RenderError::UnmappedTool(t)) if t == "nope"
+        ));
+    }
+
+    const EXPERT_BODY: &str = "\n你是架构专家。\n\n## 职责\n\n- 审视分层与依赖方向。\n\n## 边界\n\n- 最小必要。\n\n## 信条\n\n好的架构让每一次迭代都比上一次更便宜。\n\n<!-- forge-studio:expert -->\n";
+
+    fn canonical(tools: &str) -> String {
+        let tools_line = if tools.is_empty() {
+            String::new()
+        } else {
+            format!("\ntools: {tools}")
+        };
+        format!("---\nname: architect\ndescription: 架构专家。{tools_line}\n---{EXPERT_BODY}")
+    }
+
+    fn agy_rendered(canonical: &str) -> String {
+        render_expert(Host::Antigravity, canonical).expect("正本 frontmatter 应可解析")
+    }
+
+    fn agy_frontmatter_of(canonical: &str) -> String {
+        let rendered = agy_rendered(canonical);
+        let delimiter = "\n---\n";
+        let end = rendered
+            .find(delimiter)
+            .expect("渲染产物应含 frontmatter 定界符")
+            + delimiter.len();
+        rendered[..end].to_string()
+    }
+
+    #[test]
+    fn agy_sets_subagent_true() {
+        assert!(agy_frontmatter_of(&canonical("read")).contains("subagent: true\n"));
+    }
+
+    #[test]
+    fn agy_sets_main_agent_false() {
+        assert!(agy_frontmatter_of(&canonical("read")).contains("mainAgent: false\n"));
+    }
+
+    #[test]
+    fn agy_sets_model_inherit() {
+        assert!(agy_frontmatter_of(&canonical("read")).contains("model: inherit\n"));
+    }
+
+    #[test]
+    fn agy_sets_command_execution_policy_sandbox() {
+        assert!(
+            agy_frontmatter_of(&canonical("read")).contains("commandExecutionPolicy: sandbox\n")
+        );
+    }
+
+    #[test]
+    fn agy_omits_inherit_fields() {
+        let rendered = agy_rendered(&canonical("read"));
+        assert!(!rendered.contains("inheritMcp"));
+        assert!(!rendered.contains("inheritCustomizations"));
+    }
+
+    #[test]
+    fn agy_body_is_copied_verbatim() {
+        let canonical = canonical("read");
+        let rendered = agy_rendered(&canonical);
+        let fm = agy_frontmatter_of(&canonical);
+        assert_eq!(rendered, format!("{fm}{}", &EXPERT_BODY[1..]));
+        assert!(rendered.contains("## 职责\n\n- 审视分层与依赖方向。"));
+        assert!(rendered.contains("## 边界\n\n- 最小必要。"));
+        assert!(rendered.contains("## 信条\n\n好的架构让每一次迭代都比上一次更便宜。"));
+    }
+
+    #[test]
+    fn agy_keeps_trailing_marker() {
+        assert!(agy_rendered(&canonical("read")).ends_with("<!-- forge-studio:expert -->\n"));
+    }
+
+    #[test]
+    fn agy_omits_tools_field_when_canonical_has_none() {
+        let rendered = agy_rendered(&canonical(""));
+        assert!(!rendered.contains("tools:"));
+    }
+
+    #[test]
+    fn agy_reads_block_style_canonical_tools() {
+        let canonical = "---\nname: architect\ndescription: 架构专家。\ntools:\n  - read\n  - pwsh\n---\n正文。\n";
+        let rendered = agy_rendered(canonical);
+        assert!(rendered.contains("tools:\n  - read_file\n  - run_command\n  - manage_task\n"));
+    }
+
+    #[test]
+    fn claude_code_frontmatter_reproduces_existing_form() {
+        let rendered = render_expert(
+            Host::ClaudeCode,
+            &canonical("read, write, edit, grep, glob, pwsh, todo_write"),
+        )
+        .expect("正本 frontmatter 应可解析");
+        assert_eq!(
+            rendered,
+            format!(
+                "---\nname: architect\ndescription: 架构专家。\ntools: Read, Write, Edit, Grep, Glob, Bash, TodoWrite\n---{EXPERT_BODY}"
+            )
+        );
+    }
+
+    #[test]
+    fn claude_code_omits_tools_field_for_test_master_shape() {
+        let rendered =
+            render_expert(Host::ClaudeCode, &canonical("")).expect("正本 frontmatter 应可解析");
+        assert!(rendered.starts_with("---\nname: architect\ndescription: 架构专家。\n---\n"));
+    }
+
+    #[test]
+    fn missing_frontmatter_is_rejected() {
+        assert!(matches!(
+            render_expert(Host::Antigravity, "没有 frontmatter 的正文"),
+            Err(RenderError::MalformedFrontmatter)
+        ));
+    }
+
+    #[test]
+    fn missing_name_or_description_is_rejected() {
+        assert!(matches!(
+            render_expert(Host::Antigravity, "---\ntools: read\n---\n正文\n"),
+            Err(RenderError::MalformedFrontmatter)
+        ));
+    }
+
+    #[test]
+    fn unterminated_frontmatter_is_rejected() {
+        assert!(matches!(
+            render_expert(Host::Antigravity, "---\nname: architect\n"),
+            Err(RenderError::MalformedFrontmatter)
+        ));
+    }
+
+    #[test]
+    fn unknown_frontmatter_field_is_rejected() {
+        assert!(matches!(
+            render_expert(Host::Antigravity, "---\nname: architect\ndescription: d\ninheritMcp: true\n---\n正文\n"),
+            Err(RenderError::UnsupportedFrontmatterField(k)) if k == "inheritMcp"
         ));
     }
 }
