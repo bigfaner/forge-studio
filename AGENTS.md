@@ -1,6 +1,6 @@
 # AGENTS.md
 
-本项目是 Forge Studio：以项目为单位管理产物、事件驱动调度的任务中心，用 Rust 实现，不依赖 agent 宿主。总规格见 [`.forge/specs/forge-studio/spec.md`](.forge/specs/forge-studio/spec.md)，界面设计见 [`.forge/specs/forge-studio/design/ui-design.md`](.forge/specs/forge-studio/design/ui-design.md)（已裁决：一级导航四项，待人、运行与执行过程都收在「进行中」页；写界面前先读它）。开发路线与进展见 [`.forge/docs/roadmap.md`](.forge/docs/roadmap.md)，本文只放长期有效的约束与规则。
+本项目是 Forge Studio：以项目为单位管理产物、事件驱动调度的任务中心，用 Rust 实现，不依赖 agent 宿主。总规格见 [`.forge/specs/forge-studio/spec.md`](.forge/specs/forge-studio/spec.md)，界面设计见 [`.forge/specs/forge-studio/design/ui-design.md`](.forge/specs/forge-studio/design/ui-design.md)（已裁决：一级导航四项，待裁决、运行与执行过程都收在「进行中」页；写界面前先读它）。开发路线与进展见 [`.forge/docs/roadmap.md`](.forge/docs/roadmap.md)，本文只放长期有效的约束与规则。
 
 三条架构原则贯穿全部实现：**对话是一次性的，状态在应用里**；**应用是唯一权威**；**项目是单位**。没有协调者，agent 之间靠数据衔接；dsh 用自带 forge 插件、其它 agent 用 Forge Studio 的 MCP 工具，读写同一份存储。
 

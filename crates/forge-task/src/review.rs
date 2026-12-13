@@ -93,7 +93,7 @@ pub struct ReviewOutcome {
     pub unaligned: Vec<String>,
     pub absorbed: Vec<String>,
     pub derived_fix_task: Option<DerivedFixTask>,
-    /// 修复卡派生失败的诊断（复核行已落库不回滚，待人事项由调度域按回执落库）。
+    /// 修复卡派生失败的诊断（复核行已落库不回滚，待裁决事项由调度域按回执落库）。
     pub diagnostics: Option<String>,
 }
 

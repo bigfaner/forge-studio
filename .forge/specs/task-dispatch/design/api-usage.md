@@ -46,7 +46,7 @@
 | `triage_in_progress` | 处置进行中 | `taskKey` | 等 triage 结果，不要重复派；下次领取会再判定 |
 | `slot_busy` | 工人槽被占 | `taskKey`（在飞任务）、`inFlightFor`（已进行时长） | 在飞任务已结束却没结算时，经用户同意后用 `transition_task` 转已中断，再领 |
 | `chain_rejected` | 被编排门拒 | `code`（removed-from-chain / prev-not-retro-done / not-head）、`head`（当前链头） | 转达不绕过；按 `head` 先推进链头容器 |
-| `pending` | 运行待人 | `pendingItems[]` | 转达待人事项并停 |
+| `pending` | 运行待裁决 | `pendingItems[]` | 转达待裁决事项并停 |
 | `no_tasks` | 没有任务 | `closingGuidePath`（收口指引文件） | 按指引执行收口三步：逐张 `review_task_ac` → 有修复卡再 `claim_task` → 记 `retro-done` |
 
 ### 拒绝与错误
@@ -84,7 +84,7 @@
 
 ### 成功回执
 
-`{ action, applied: {...} }`：add-fix 给新建修复卡 `fix-<n>` 与被阻塞的源任务；split 给余量卡；wait-external 给挂起结果；escalate 给待人标记。末尾指引：**回 claim_task 继续。**
+`{ action, applied: {...} }`：add-fix 给新建修复卡 `fix-<n>` 与被阻塞的源任务；split 给余量卡；wait-external 给挂起结果；escalate 给待裁决标记。末尾指引：**回 claim_task 继续。**
 
 ### 拒绝
 
@@ -93,10 +93,10 @@
 | `ERR_SESSION_CONTEXT_MISSING` | 会话参数缺席 | 同 claim_task |
 | `ERR_TRIAGE_ACTION_INVALID` | action 不在四种之内 | 改为四种之一 |
 | `ERR_TRIAGE_REPORT_INVALID` | 报告不合格（空、不成结构） | 重派 triage-analyst；本次已计次 |
-| `ERR_TRIAGE_ATTEMPTS_EXCEEDED` | 三次用尽，任务已标处置超限 | 任务按待人转达给用户；不要再提交 |
+| `ERR_TRIAGE_ATTEMPTS_EXCEEDED` | 三次用尽，任务已标处置超限 | 任务按待裁决转达给用户；不要再提交 |
 | `ERR_CHAIN_DEPTH_EXCEEDED` | add-fix 将超修复链深度 | 改拆余量卡（split-remainder） |
 | `ERR_EXTERNAL_CONTAINER_NOT_FOUND` | wait-external 指向的容器不存在 | 核对 slug 或改用其它动作 |
-| `ERR_TRIAGE_EXECUTION_FAILED` | 校验过了但执行失败（首次会缓存决策） | 直接回 `claim_task`：有缓存决策会自动重放；回执 `pending` 说明重放再败已升级待人 |
+| `ERR_TRIAGE_EXECUTION_FAILED` | 校验过了但执行失败（首次会缓存决策） | 直接回 `claim_task`：有缓存决策会自动重放；回执 `pending` 说明重放再败已升级待裁决 |
 | `ERR_TASK_NOT_FOUND` | 受阻任务键不对 | 核对 |
 
 **先后关系**：`claim_task` 回执要求处置之后；处置簿的任何一次提交都终结在途状态。
@@ -180,7 +180,7 @@
 
 ## 7. task_stats —— 扩展响应面（入参不变）
 
-**用途**：在一览统计之上返回调度面：运行状态、调度表（谁在驱动）、尝试记录、待人事项、就绪计数、编排链。
+**用途**：在一览统计之上返回调度面：运行状态、调度表（谁在驱动）、尝试记录、待裁决事项、就绪计数、编排链。
 **何时调**：人查进度；主 agent 收口前盘点；排查「为什么领不到」。
 
 ### 参数
@@ -201,7 +201,7 @@
 }
 ```
 
-`run.status`：有待人事项即 `awaiting`；有结束时间即 `ended`；其余 `running`。无调度登记时这些键缺省（任务域阶段不出现）。
+`run.status`：有待裁决事项即 `awaiting`；有结束时间即 `ended`；其余 `running`。无调度登记时这些键缺省（任务域阶段不出现）。
 
 ---
 
@@ -255,7 +255,7 @@
 | 输入字段 | `session_id`、`cwd` | 公共字段 + `fullyIdle`、`continuationActive`、`terminationReason` |
 | 分流 | 只承载主会话收尾守卫 | 先看 `rootConversationId` ≠ `conversationId`：是 worker 会话走 8.3 的 worker 结束语义；是主会话走收尾守卫 |
 | 防死循环 | 宿主续跑上限 8 次，每调一次工具清零 | 输入带 `continuationActive`，为真时不拦停；宿主是否有续跑上限未载，以主会话上的拦停次数自兜底——同一运行内累计 8 次后不再拦 |
-| 判定（主会话收尾守卫） | 全部满足才拦停：① 本会话在调度——调度表里有一条未结束的驱动行、其会话号等于 hook 输入的会话号，取该会话最近领取的容器；② 工人槽空闲、运行不待人、运行未结束；③ 该容器有下一步（与 `claim_task` 同一套计算，不会守卫说该继续、领取却拿不到） | 同左 |
+| 判定（主会话收尾守卫） | 全部满足才拦停：① 本会话在调度——调度表里有一条未结束的驱动行、其会话号等于 hook 输入的会话号，取该会话最近领取的容器；② 工人槽空闲、运行不待裁决、运行未结束；③ 该容器有下一步（与 `claim_task` 同一套计算，不会守卫说该继续、领取却拿不到） | 同左 |
 | 内核输出 | 拦停 `{"stop_reason": "<容器名> 还有 N 张就绪任务，调 claim_task"}`（只有一句，不重复回执全文）；其余一切情况 `{}` | 同左 |
 
 没调度过 Studio 工具的会话无效果（调度表里没有它的驱动行）；别的会话在调度与本会话无关；一个会话调度多个容器时守卫取最近领取的容器。
