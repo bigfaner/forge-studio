@@ -341,6 +341,110 @@ fn uninstall_removes_forge_key_and_keeps_other_entries_project_scope() {
     assert_eq!(servers["other"]["command"], "node", "其余条目不动");
 }
 
+fn user_settings_json(home: &Path) -> std::path::PathBuf {
+    home.join(".gemini")
+        .join("antigravity-cli")
+        .join("settings.json")
+}
+
+#[test]
+fn uninstall_removes_forge_allow_rule_and_keeps_other_entries() {
+    let root = must(tempdir());
+    let home = root.path();
+    let file = user_settings_json(home);
+    must(fs::create_dir_all(file.parent().expect("父目录")));
+    must(fs::write(
+        &file,
+        r#"{"permissions":{"allow":["shell(npm /*)","mcp(forge/*)"],"deny":["shell(rm /*)"]},"theme":"dark"}"#,
+    ));
+
+    must(install::run(
+        &agy_uninstall_args(Scope::User),
+        home,
+        home,
+        &NoopRunner,
+        Some("claude"),
+    ));
+
+    let parsed: serde_json::Value =
+        serde_json::from_str(&must(fs::read_to_string(&file))).expect("应为合法 JSON");
+    assert_eq!(
+        parsed["permissions"]["allow"],
+        serde_json::json!(["shell(npm /*)"]),
+        "只移除 mcp(forge/*) 这一条"
+    );
+    assert_eq!(
+        parsed["permissions"]["deny"],
+        serde_json::json!(["shell(rm /*)"]),
+        "其余键不动"
+    );
+    assert_eq!(parsed["theme"], serde_json::json!("dark"));
+}
+
+#[test]
+fn uninstall_keeps_empty_permissions_allow_array() {
+    let root = must(tempdir());
+    let home = root.path();
+    let file = user_settings_json(home);
+    must(fs::create_dir_all(file.parent().expect("父目录")));
+    must(fs::write(
+        &file,
+        r#"{"permissions":{"allow":["mcp(forge/*)"]}}"#,
+    ));
+
+    must(install::run(
+        &agy_uninstall_args(Scope::User),
+        home,
+        home,
+        &NoopRunner,
+        Some("claude"),
+    ));
+
+    let parsed: serde_json::Value =
+        serde_json::from_str(&must(fs::read_to_string(&file))).expect("应为合法 JSON");
+    assert_eq!(
+        parsed["permissions"]["allow"],
+        serde_json::json!([]),
+        "移除后保留空的 allow 数组"
+    );
+}
+
+#[test]
+fn user_install_adds_allow_rule_uninstall_keeps_empty_array() {
+    let root = must(tempdir());
+    let home = root.path();
+    let file = user_settings_json(home);
+
+    must(install::run(
+        &install_args(Scope::User),
+        home,
+        home,
+        &NoopRunner,
+        Some("claude"),
+    ));
+    let parsed: serde_json::Value =
+        serde_json::from_str(&must(fs::read_to_string(&file))).expect("应为合法 JSON");
+    assert!(
+        parsed["permissions"]["allow"]
+            .as_array()
+            .expect("allow 应为数组")
+            .iter()
+            .any(|v| v == "mcp(forge/*)"),
+        "安装应写入 mcp(forge/*) 放行规则"
+    );
+
+    must(install::run(
+        &agy_uninstall_args(Scope::User),
+        home,
+        home,
+        &NoopRunner,
+        Some("claude"),
+    ));
+    let parsed: serde_json::Value =
+        serde_json::from_str(&must(fs::read_to_string(&file))).expect("应为合法 JSON");
+    assert_eq!(parsed["permissions"]["allow"], serde_json::json!([]));
+}
+
 #[test]
 fn uninstall_removes_managed_block_and_keeps_surrounding_content() {
     let root = must(tempdir());
