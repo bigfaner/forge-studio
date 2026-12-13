@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use super::paths::{effective_worktrees_root, resolve_target};
-use super::{RemoveOutcome, RemoveRequest, WorktreeDeps, WorktreeError};
-use crate::project_key::{WorktreeEntry, parse_worktree_porcelain};
+use super::{RemoveOutcome, RemoveRequest, WorktreeDeps, WorktreeDiagnostic, WorktreeError};
+use crate::project_key::{WorktreeEntry, branch_short_name, parse_worktree_porcelain};
 
 pub fn remove(
     deps: &WorktreeDeps<'_>,
@@ -26,11 +26,61 @@ pub fn remove(
         Some(&main_root),
         &worktree_remove_args(entry, request.force),
     )?;
+    let mut diagnostics = Vec::new();
+    let branch_deleted = if request.delete_branch {
+        delete_checked_out_branch(deps, &main_root, entry, request.force, &mut diagnostics)?
+    } else {
+        false
+    };
     Ok(RemoveOutcome {
         path: PathBuf::from(&entry.path),
-        branch_deleted: false,
-        diagnostics: Vec::new(),
+        branch_deleted,
+        diagnostics,
     })
+}
+
+fn delete_checked_out_branch(
+    deps: &WorktreeDeps<'_>,
+    main_root: &Path,
+    entry: &WorktreeEntry,
+    force: bool,
+    diagnostics: &mut Vec<WorktreeDiagnostic>,
+) -> Result<bool, WorktreeError> {
+    let Some(short) = branch_short_name(entry) else {
+        diagnostics.push(WorktreeDiagnostic::RemoveDetachedBranchSkipped {
+            branch: entry.head.clone().unwrap_or_default(),
+        });
+        return Ok(false);
+    };
+    let mut args = vec!["branch"];
+    if force {
+        args.push("-D");
+    } else {
+        args.push("-d");
+    }
+    args.push(short);
+    let output = deps
+        .runner
+        .run("git", &args, Some(main_root))
+        .map_err(|_| WorktreeError::GitCommandFailed)?;
+    if output.code == 0 {
+        return Ok(true);
+    }
+    if branch_still_exists(deps, main_root, short) {
+        Err(WorktreeError::BranchNotMerged)
+    } else {
+        Err(WorktreeError::GitCommandFailed)
+    }
+}
+
+fn branch_still_exists(deps: &WorktreeDeps<'_>, main_root: &Path, branch: &str) -> bool {
+    deps.runner
+        .run(
+            "git",
+            &["rev-parse", "--verify", &format!("refs/heads/{branch}")],
+            Some(main_root),
+        )
+        .is_ok_and(|output| output.code == 0)
 }
 
 fn list_entries(deps: &WorktreeDeps<'_>, cwd: &Path) -> Result<Vec<WorktreeEntry>, WorktreeError> {

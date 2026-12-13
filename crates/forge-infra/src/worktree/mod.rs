@@ -325,8 +325,10 @@ mod tests {
     }
 }
 
+pub mod checkout;
 pub mod listing;
 pub mod remove;
 
+pub use checkout::checkout;
 pub use listing::list;
 pub use remove::remove;

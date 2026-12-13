@@ -6,7 +6,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use forge_infra::ports::{Canonicalize, CommandRunner};
-use forge_infra::worktree::{ListOutcome, RemoveRequest, WorktreeDeps, WorktreeItem, list, remove};
+use forge_infra::worktree::{
+    CheckoutRequest, ListOutcome, RemoveRequest, WorktreeDeps, WorktreeDiagnostic, WorktreeItem,
+    checkout, list, remove,
+};
 
 use worktree_support::{TempRepo, init_repo, run_git};
 
@@ -508,4 +511,181 @@ fn remove_timeout_injection_maps_to_git_command_failed() {
     let last = records.last().expect("删除命令应被记录");
     assert_eq!(last.args.first().map(String::as_str), Some("worktree"));
     assert_eq!(last.args.get(1).map(String::as_str), Some("remove"));
+}
+
+fn remove_request_full<'a>(
+    repo: &'a TempRepo,
+    target: &'a str,
+    force: bool,
+    delete_branch: bool,
+) -> RemoveRequest<'a> {
+    RemoveRequest {
+        cwd: repo.path(),
+        target,
+        worktrees_root: None,
+        force,
+        delete_branch,
+    }
+}
+
+#[test]
+fn remove_delete_branch_deletes_merged_branch_after_worktree_removal() {
+    let repo = seeded_repo();
+    let wt_path = forge_root(&repo).join("wt-m");
+    add_worktree(&repo, "wt-m", &wt_path);
+
+    let outcome = remove(
+        &deps(&repo),
+        &remove_request_full(&repo, "wt-m", false, true),
+    )
+    .expect("已合入分支的删除应成功");
+    assert!(outcome.branch_deleted, "branch_deleted 须为 true");
+    assert_eq!(outcome.diagnostics, Vec::new());
+    assert!(!wt_path.exists(), "树目录应被删除");
+    assert!(!branch_exists(&repo, "wt-m"), "已合入分支应被删除");
+}
+
+#[test]
+fn remove_delete_branch_unmerged_reports_not_merged_and_keeps_branch() {
+    let repo = seeded_repo();
+    let wt_path = forge_root(&repo).join("wt-nm");
+    add_worktree(&repo, "wt-nm", &wt_path);
+    write_file_at(&repo, &wt_path, "feature.txt", "unmerged");
+    run_git_at(&repo, &wt_path, &["add", "-A"]);
+    run_git_at(&repo, &wt_path, &["commit", "-m", "unmerged work"]);
+
+    let err = remove(
+        &deps(&repo),
+        &remove_request_full(&repo, "wt-nm", false, true),
+    )
+    .expect_err("未合入分支的安全删除须被拒");
+    assert_eq!(err.code(), "ERR_BRANCH_NOT_MERGED");
+    assert!(!wt_path.exists(), "worktree 须已在删分支前移除");
+    assert!(
+        !porcelain_output(&repo).contains("wt-nm"),
+        "worktree 登记须已清除"
+    );
+    assert!(branch_exists(&repo, "wt-nm"), "未合入分支须保留");
+    let branch_tip = rev_parse(&repo, repo.path(), "refs/heads/wt-nm");
+    let commit_subject = {
+        let output = repo
+            .runner
+            .run(
+                "git",
+                &["log", "-1", "--format=%s", &branch_tip],
+                Some(repo.path()),
+            )
+            .expect("log 应可执行");
+        assert_eq!(output.code, 0);
+        output.stdout.trim().to_owned()
+    };
+    assert_eq!(commit_subject, "unmerged work", "未合入提交须完好");
+}
+
+#[test]
+fn remove_force_with_delete_branch_force_deletes_unmerged_branch() {
+    let repo = seeded_repo();
+    let wt_path = forge_root(&repo).join("wt-fd");
+    add_worktree(&repo, "wt-fd", &wt_path);
+    write_file_at(&repo, &wt_path, "feature.txt", "unmerged");
+    run_git_at(&repo, &wt_path, &["add", "-A"]);
+    run_git_at(&repo, &wt_path, &["commit", "-m", "unmerged work"]);
+
+    let outcome = remove(
+        &deps(&repo),
+        &remove_request_full(&repo, "wt-fd", true, true),
+    )
+    .expect("force + delete-branch 应强删");
+    assert!(outcome.branch_deleted);
+    assert_eq!(outcome.diagnostics, Vec::new());
+    assert!(!wt_path.exists());
+    assert!(!branch_exists(&repo, "wt-fd"), "force 须强删未合入分支");
+}
+
+#[test]
+fn remove_delete_branch_on_detached_tree_skips_with_diagnostic() {
+    let repo = seeded_repo();
+    let wt_path = forge_root(&repo).join("wt-det");
+    add_worktree(&repo, "wt-det", &wt_path);
+    run_git_at(&repo, &wt_path, &["checkout", "--detach"]);
+    let sha = rev_parse(&repo, &wt_path, "HEAD");
+
+    let outcome = remove(
+        &deps(&repo),
+        &remove_request_full(&repo, "wt-det", false, true),
+    )
+    .expect("detached 树的删除应成功");
+    assert!(!outcome.branch_deleted, "detached 不删分支");
+    assert_eq!(
+        outcome.diagnostics,
+        vec![WorktreeDiagnostic::RemoveDetachedBranchSkipped {
+            branch: sha.clone(),
+        }],
+        "detached 须产出跳过诊断"
+    );
+    assert_eq!(
+        outcome.diagnostics[0].code(),
+        "remove_detached_branch_skipped"
+    );
+    assert!(!wt_path.exists(), "树目录应被删除");
+    assert!(branch_exists(&repo, "wt-det"), "detached 树不留分支可删");
+}
+
+fn checkout_request<'a>(repo: &'a TempRepo, target: &'a str) -> CheckoutRequest<'a> {
+    CheckoutRequest {
+        cwd: repo.path(),
+        branch: "main",
+        target: Some(target),
+        worktrees_root: None,
+        from: None,
+        create: false,
+    }
+}
+
+#[test]
+fn checkout_rejects_modified_target_worktree() {
+    let repo = seeded_repo();
+    let wt_path = forge_root(&repo).join("wt-c");
+    add_worktree(&repo, "wt-c", &wt_path);
+    let head_before = rev_parse(&repo, &wt_path, "HEAD");
+    write_file_at(&repo, &wt_path, "README.md", "dirty");
+
+    let err =
+        checkout(&deps(&repo), &checkout_request(&repo, "wt-c")).expect_err("已改目标树须拒绝切换");
+    assert_eq!(err.code(), "ERR_WORKTREE_DIRTY");
+    assert!(wt_path.exists(), "被拒后树须保留");
+    assert_eq!(
+        rev_parse(&repo, &wt_path, "HEAD"),
+        head_before,
+        "HEAD 不得被动"
+    );
+    assert!(
+        porcelain_output(&repo).contains("wt-c"),
+        "被拒后 worktree 登记须原样保留"
+    );
+    let readme = fs::read_to_string(wt_path.join("README.md")).expect("读文件");
+    assert_eq!(readme, "dirty", "工作区文件不得被动");
+}
+
+#[test]
+fn checkout_rejects_untracked_files_in_target_worktree() {
+    let repo = seeded_repo();
+    let wt_path = forge_root(&repo).join("wt-u");
+    add_worktree(&repo, "wt-u", &wt_path);
+    let head_before = rev_parse(&repo, &wt_path, "HEAD");
+    write_file_at(&repo, &wt_path, "untracked.txt", "new");
+
+    let err = checkout(&deps(&repo), &checkout_request(&repo, "wt-u"))
+        .expect_err("含未跟踪文件的目标树须拒绝切换");
+    assert_eq!(err.code(), "ERR_WORKTREE_DIRTY");
+    assert!(wt_path.exists(), "被拒后树须保留");
+    assert_eq!(
+        rev_parse(&repo, &wt_path, "HEAD"),
+        head_before,
+        "HEAD 不得被动"
+    );
+    assert!(
+        wt_path.join("untracked.txt").exists(),
+        "未跟踪文件须原样保留"
+    );
 }
