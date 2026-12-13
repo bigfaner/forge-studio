@@ -106,9 +106,9 @@ sequenceDiagram
 工人槽是同一容器内允许同时处于进行中的任务数，首期固定为 1。
 
 - 槽的占用不是计数器，是容器内 `task_status = 'in_progress'` 的行数。
-- **槽计数与领取在同一个写事务里**：领取的条件更新语句附带「容器内进行中的任务数未达上限」的谓词。领取决词由 task-kernel 定义并接受前置谓词，调度域把槽的谓词交给它。不在事务外先数再领。
+- **槽计数与领取在同一个写事务里**：领取事务内、条件更新之前执行调度域交来的谓词，谓词内数容器内进行中的任务数，未达上限才放行到条件更新。领取决词由 task-kernel 定义并接受前置谓词，调度域把槽的谓词交给它。不在事务外先数再领。内核现有的谓词拿不到连接、谓词为假时与状态竞争共用一个错误码，这两处由本 spec 改内核（见 3.1）。
 - 两个调用并发时，后到的在写锁释放后才会执行它的条件更新，此时数到已达上限，领取不生效，回执被占。
-- 它与「领取原子」是两道独立防线：后者保证一张任务不被两人同时领，前者保证不同时有多张在进行。两者在同一条语句里生效。
+- **两者在同一次领取里生效**：后者保证一张任务不被两人同时领，前者保证不同时有多张在进行。谓词先于条件更新执行，两者之间没有间隙。
 
 ### 2.4 调度表与运行
 
@@ -184,7 +184,7 @@ flowchart LR
 
 - **agent 标识**来自 hook 条目的 `--host` 参数，由 `install --agent` 写入。
 - **会话参数由 hook 并入工具参数**：会话号、工作目录、子代理标识与类型随每次 Studio 工具调用到达。工具定义里标明这些参数不供模型填写；模型自填的同名值被 hook 并入的值覆盖。
-- **会话参数的可信来源只有 hook**：服务端分不清一个参数是 hook 并入的还是模型填的，所以以「本次调用带没带会话参数」为准。依赖身份的三个工具（`claim_task`、`submit_task`、`review_task_ac`）在调用没带会话参数时拒绝，回执指明安装 hook（裁决 39）；只读工具不受影响。参数在场但系模型伪造的残余风险记在 3.7。
+- **会话参数的可信来源只有 hook**：服务端分不清一个参数是 hook 并入的还是模型填的，所以以「本次调用带没带会话参数」为准。依赖身份的三个工具（`claim_task`、`submit_task`、`review_task_ac`）在调用没带会话参数时拒绝，回执指明安装 hook（裁决 39）；只读工具不受影响。参数在场但系模型伪造的残余风险记在 3.7。`review_task_ac` 的调用者身份入参已由 task-kernel 交付（其裁决 21），hook 并入的值覆盖模型自填的同名值；`submit_task` 的身份字段由本 spec 加。
 - **MCP 连接不承载身份**：没有连接绑定，身份与连接、进程的生命周期无关。
 - **项目寻址缺省顺序**：调用携带的会话工作目录 → MCP 进程工作目录。
 - **领取记录的会话号**写带前缀的标识，形如 `claude-code:<会话号>`；按 3.6 的核实结论降级时标注来源。
@@ -329,7 +329,7 @@ flowchart LR
 | 用户级 | `~/.claude/settings.json` 的 hook 条目，命令指向 `forge hook_<入口> --host claude-code`；`~/.claude/agents/` 下执行阶段专家定义、`triage-analyst`、通用 worker；`~/.claude/skills/` 下调度技能与 `submit-task`；经 `claude mcp add` 登记 MCP 服务 |
 | 项目级 | `<项目>/.claude/settings.json` 的 hook 条目；`<项目>/.claude/agents/`；`<项目>/.claude/skills/`；`.mcp.json` 本服务条目 |
 
-- **不碰别人的内容**：hook 条目带本应用标记，卸载按标记移除；`settings.json` 其余内容不动。
+- **不碰别人的内容**：hook 条目带本应用标记，卸载经 `uninstall` 子命令按标记移除；`settings.json` 其余内容不动。
 - **Antigravity 的 hook 条目**：用户级 `~/.gemini/config/hooks.json`、项目级 `.agents/hooks.json` 写 command 型条目，命令指向 `forge hook_<入口> --host agy`；同样带标记、按标记摘除。`--agent agy` 这个枚举值、落点表与资产渲染由 [agy-install/spec.md](../agy-install/spec.md) 先交付，本 spec 只在它的落点表上加 hooks.json 条目，由同一条命令一并写入。agy-install 只装访谈与评审用的六位专家，不装执行阶段的专家与通用 worker；这两样本期在 Antigravity 上也不装（裁决 40）。
 - 专家文件沿用已有规则：目标处有同名文件且不含本应用标记时跳过并报出。
 
@@ -357,7 +357,12 @@ flowchart LR
 |---|---|
 | `crates/forge-dispatch/Cargo.toml`、`src/{lib,claim,slot,runs,attempts,brief,schedule,triage,progress,notices,settle,linkage,errors}.rs`、`src/migrations.rs` | 调度域 |
 | `crates/forge-dispatch/tests/` | 进程内集成测试，真实临时库 |
+| `crates/forge-task/src/claim.rs`（改） | 领取谓词带上连接；谓词为假单独一个错误码，供「回执被占」分支 |
 | `crates/forge-mcp/src/tools/{claim,triage,schedule}_tools.rs` | 新增工具 |
+| `crates/forge-mcp/src/tools/task_settle_tools.rs`（改） | `submit_task` 改调带挂点的结算入口，接结算后处理 |
+| `crates/forge-mcp/src/tools/mod.rs`（改） | 任务工具的开库路径并入共享开库，同一连接上应用调度域的迁移 |
+| `crates/forge-cli/src/install/mcpjson.rs`（改） | Antigravity 的 eager 清单并入任务工具与新增工具 |
+| `crates/forge-cli/src/install/mod.rs`（改） | 调度技能、结算技能登记进技能表；卸载走已有的 `uninstall` 子命令 |
 | `crates/forge-mcp/src/tools/context.rs`（改） | 从工具参数取会话身份，项目寻址缺省顺序 |
 | `crates/forge-mcp/src/server.rs`（改） | 注册新路由 |
 | `crates/forge-cli/src/main.rs`（改） | 装配调度域，注册 hook 子命令 |
@@ -372,7 +377,7 @@ flowchart LR
 | `.forge/specs/forge-studio/spec.md`（改，已完成） | 方案 3.4、3.5 与目标 6、8 指向本 spec |
 | `.forge/specs/spec-interview-mcp/spec.md`（改，已完成） | 记录寻址规则与安装面的影响 |
 
-lint 文件的改动须经用户批准。领取决词接受前置谓词、结算挂点、受阻时间查询三样在 task-kernel 里定义，本 spec 不改它的 crate。
+lint 文件的改动须经用户批准。领取决词接受前置谓词、结算挂点、受阻时间查询三样在 task-kernel 里定义；本 spec 只改它的领取谓词与错误码，不改其余。
 
 ### 3.2 复用核销
 
@@ -531,6 +536,8 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
 | 39 | 会话参数缺席时 | 依赖身份的三个工具拒绝并提示安装 hook，不猜会话号 |
 | 40 | Antigravity 的范围 | 本期只到契约：hook 配置、输入归一、按宿主渲染；不装执行阶段专家与通用 worker，不做真机。枚举值与落点表由 agy-install 先交付 |
 | 41 | hook 子命令的装配 | 进程内直接装配调度域并开同一个库，不经 MCP；forge-cli 直依赖调度域 |
+| 42 | 内核领取谓词的修正 | 领取谓词带上连接、谓词为假单独错误码，由本 spec 改 task-kernel 的 claim；不另立 task-kernel 的卡 |
+| 43 | 合并 main 后的触点 | `submit_task` 工具接挂点、任务工具开库路径并入共享开库、Antigravity eager 清单并入全部工具、卸载走 `uninstall`，全部记入本 spec 的 3.1 |
 
 ## 5. 目标与验收判据
 
