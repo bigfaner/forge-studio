@@ -1,7 +1,7 @@
 # 任务调度：主 agent 步进领取、原生 subagent 执行，调度状态与编排归 Studio
 
 > 总纲：[forge-studio/spec.md](../forge-studio/spec.md)。本 spec 承接总纲目标 6（事件驱动调度）与目标 8（执行器适配）在「主 agent 驱动」形态下的交付。
-> 前置：[task-kernel/spec.md](../task-kernel/spec.md)（任务卡内核与拆解）。本 spec 只写调度，不写建卡、状态机、结算门与拆解。
+> 前置：[task-kernel/spec.md](../task-kernel/spec.md)（任务卡内核与拆解）。本 spec 只写调度，不写建卡、状态机、结算门与拆解。Antigravity 侧另依赖 [agy-install/spec.md](../agy-install/spec.md) 交付的 `--agent antigravity` 与落点表。
 > **全流程总览在 task-kernel 的第 1、2 章**：从已批准的规格到收口，每个阶段谁驱动、哪份 spec 承载，只在那里写。
 > 参照实现：dsh-forge 的 `plugins` 分支 worktree，钉在提交 `91a4736d`；依据见 `.forge/spikes/dsh-forge-function-map/task-loop.md`。
 
@@ -330,7 +330,7 @@ flowchart LR
 | 项目级 | `<项目>/.claude/settings.json` 的 hook 条目；`<项目>/.claude/agents/`；`<项目>/.claude/skills/`；`.mcp.json` 本服务条目 |
 
 - **不碰别人的内容**：hook 条目带本应用标记，卸载按标记移除；`settings.json` 其余内容不动。
-- **Antigravity 的 hook 条目**：用户级 `~/.gemini/config/hooks.json`、项目级 `.agents/hooks.json` 写 command 型条目，命令指向 `forge-cli hook_<入口> --host antigravity`；同样带标记、按标记摘除。本期不装 Antigravity 的 worker 定义、专家、技能与 MCP 条目，这些归能力管理节点（裁决 40）。
+- **Antigravity 的 hook 条目**：用户级 `~/.gemini/config/hooks.json`、项目级 `.agents/hooks.json` 写 command 型条目，命令指向 `forge-cli hook_<入口> --host antigravity`；同样带标记、按标记摘除。`--agent antigravity` 这个枚举值、落点表与资产渲染由 [agy-install/spec.md](../agy-install/spec.md) 先交付，本 spec 只在它的落点表上加 hooks.json 条目，由同一条命令一并写入。agy-install 只装访谈与评审用的六位专家，不装执行阶段的专家与通用 worker；这两样本期在 Antigravity 上也不装（裁决 40）。
 - 专家文件沿用已有规则：目标处有同名文件且不含本应用标记时跳过并报出。
 
 ### 2.14 工具面
@@ -362,8 +362,7 @@ flowchart LR
 | `crates/forge-mcp/src/server.rs`（改） | 注册新路由 |
 | `crates/forge-cli/src/main.rs`（改） | 装配调度域，注册 hook 子命令 |
 | `crates/forge-cli/src/hook/{normalize,render}.rs` | hook 子命令：输入归一、调内核、按宿主渲染 |
-| `crates/forge-cli/src/install/hooks.rs` | 两个宿主的 hook 配置写入与摘除 |
-| `crates/forge-cli/src/install/args.rs`（改） | `--agent` 增 antigravity |
+| `crates/forge-cli/src/install/args.rs`（改）、`install/hooks.rs` | 两个宿主的 hook 配置写入与摘除；Claude Code 的由本 spec 新增，Antigravity 的在 agy-install 交付的 `--agent antigravity` 上增写 hooks.json 条目 |
 | `crates/forge-cli/src/install/expert.rs`（改）、`assets/experts/*.md`、`assets/worker-core.md` | 执行阶段专家定义、通用 worker、恒定核心段 |
 | `crates/forge-cli/assets/skills/{run-tasks,submit-task}.md` | 调度技能、结算技能 |
 | `crates/forge-cli/assets/grilling.md`（改） | 补欠账规则：欠账只对界面与对外接口两档开放 |
@@ -412,7 +411,7 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
 - **公共输入**：`conversationId`、`cwd`、`transcriptPath`、`hookEventName`；`rootConversationId`（App `v2.38.0+`、CLI `v1.5.22+`）在子代理里不等于 `conversationId`。
 - **`PreToolUse`**：输出里 `decision` 必填；`overwrite` 浅合并进工具参数，改参时宿主在工具结果前附一条提示。工具名用正则匹配，`call_mcp_tool` 的参数是 `ServerName`、`ToolName`、`Arguments`；`invoke_subagent` 的参数是 `Subagents` 数组，每项含 `Prompt`、`Role`、`TypeName`。
 - **`SessionStart` 与 `Stop`**：分别以 `injectSteps.systemMessage` 注入内容、以 `decision: continue` 阻止停止；`Stop` 的输出里 `decision` 必填，输入带 `fullyIdle`、`continuationActive` 与 `terminationReason`，文档要求返回 `continue` 前先看 `continuationActive`。
-- **MCP 工具名**：默认懒加载，经 `call_mcp_tool` 调用；配置 `"eager": true` 的工具注册为 `mcp_<server>_<tool>`。
+- **MCP 工具名**：默认懒加载，经 `call_mcp_tool` 调用；配置 `"eager": true` 的工具注册为 `mcp_<server>_<tool>`。agy-install 把全部工具注册为 eager，所以 Studio 工具在 Antigravity 上以 `mcp_forge_<tool>` 出现。
 - **未在官方 hooks 页载明、列为待核实的两点**：非零退出码是否按失败放行；hook 命令的工作目录是否是 `hooks.json` 所在目录。
 
 **真机实测**（Claude Code 2.1.346，Windows，无头模式；依据 `.forge/spikes/claude-hook-mcp-tool/README.md` 与 `.forge/spikes/claude-hook-updated-input/README.md`）：
@@ -461,7 +460,7 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
 | # | 事项 | 核实不到时的处置 |
 |---|---|---|
 | 1 | Claude Code command 型 `PreToolUse` 返回的 `updatedInput` 对 MCP 工具生效，子代理发起的调用也触发 | 已核实，成立（3.3 真机实测）；超时后自填值原样到达的情形见 3.7 |
-| 2 | Antigravity `PreToolUse` 的 `overwrite` 对 Studio 工具生效，附带的改参提示不误导模型；`call_mcp_tool` 的 `Arguments` 内层的同名键能否被覆盖 | 已按懒加载拦截 `call_mcp_tool` 并重组其 `Arguments`；核实不到则 Studio 工具改注册为 eager，匹配 `mcp_forge_.*` |
+| 2 | Antigravity `PreToolUse` 的 `overwrite` 对 eager 注册的 Studio 工具生效，附带的改参提示不误导模型 | Studio 工具改回懒加载，改拦 `call_mcp_tool` 并重组其 `Arguments`；内层同名键能否被覆盖届时一并核实 |
 | 3 | Antigravity 子代理会话是否触发 `SessionStart` 与 `Stop`；上下文压缩后是否再触发 `SessionStart` | 纪律改由主会话 `PreToolUse` 拦 `invoke_subagent` 时写入任务目录下独立的纪律文件，worker 启动后先读；裁决 13 在该宿主上随之改写 |
 | 4 | 定义文件 `tools` 能否写 MCP 工具名 | worker 面改由工具内的调用者校验守住 |
 | 5 | Antigravity hook 进程非零退出是否按失败放行；hook 命令的工作目录；`Stop` 放行时 `decision` 取 `stop` 是否被接受 | 退出码恒为 0 与绝对路径两条无论结论如何都照做；放行取值按核实结果改渲染层 |
@@ -484,6 +483,7 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
 
 - **总纲**：方案 3.4、3.5 与目标 4、6、8 的判据改为指向 task-kernel 与本 spec；spec 域的 Goal 与 AC 不动，沿用规格 MCP 切片的先例。无人值守驱动复用本调度域这一点，届时在节点 13 的 spec 里落判据。
 - **规格 MCP 切片**（待验收）：寻址缺省补「调用携带的会话工作目录」一级；`install` 多写 hook 配置。只在文档里记录，不改其状态。
+- **agy-install**（已批准）：本 spec 在它的 `--agent antigravity` 与落点表上加 hooks.json 条目，不改它的资产与 MCP 条目。它把全部工具注册为 eager，是本 spec 在 Antigravity 上拦截 Studio 工具的前提；它的「待核销」一条（eager 注册的工具是否受子代理 `tools` 白名单约束）与本 spec 3.6 第 4 项是同一件事，取证结果两边共用。
 - **grilling 技能正文**：切片把它改写成自足文本时，没有带上欠账规则。本 spec 补上。dsh 的协作规则与这边静态文本是两份正本，对账测试归能力管理节点。
 
 ## 4. 裁决记录
@@ -529,7 +529,7 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
 | 37 | 派错、可疑、被拦的标记 | 落在尝试记录的标记列，进度事件只记已迁入的场景码 |
 | 38 | 会话参数的来路 | 由 `PreToolUse` 并入工具参数，不按工作目录推断、不由模型自填 |
 | 39 | 会话参数缺席时 | 依赖身份的三个工具拒绝并提示安装 hook，不猜会话号 |
-| 40 | Antigravity 的范围 | 本期只到契约：hook 配置、输入归一、按宿主渲染；不装 worker 定义，不做真机 |
+| 40 | Antigravity 的范围 | 本期只到契约：hook 配置、输入归一、按宿主渲染；不装执行阶段专家与通用 worker，不做真机。枚举值与落点表由 agy-install 先交付 |
 | 41 | hook 子命令的装配 | 进程内直接装配调度域并开同一个库，不经 MCP；forge-cli 直依赖调度域 |
 
 ## 5. 目标与验收判据

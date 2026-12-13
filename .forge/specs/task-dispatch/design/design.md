@@ -141,7 +141,7 @@ flowchart LR
 | 待核实 | 在哪取证 | 核实不到时 |
 |---|---|---|
 | Claude Code 的 command 型 `PreToolUse` 返回的 `updatedInput` 对 MCP 工具生效，子代理发起的调用也触发 | 已核实，成立 | 超时后模型自填的值原样到达，见 spec 3.7 |
-| Antigravity 的 `overwrite` 对 Studio 工具生效，内层同名键可覆盖 | Antigravity，本期不取证 | 已按懒加载拦截 `call_mcp_tool` 并重组其参数；否则 Studio 工具改注册为 eager |
+| Antigravity 的 `overwrite` 对 eager 注册的 Studio 工具生效 | Antigravity，本期不取证 | Studio 工具改回懒加载，改拦 `call_mcp_tool` 并重组其参数 |
 | Antigravity 子代理会话触发 `SessionStart` 与 `Stop`，压缩后再触发 | Antigravity，本期不取证 | 纪律改写入任务目录下独立的纪律文件，裁决 13 在该宿主上随之改写 |
 | 定义文件 `tools` 能否写 MCP 工具名 | Claude Code | worker 面改由内核的调用者类别校验守住 |
 | Antigravity hook 进程的退出码语义、工作目录、`Stop` 放行的取值 | Antigravity，本期不取证 | 退出码恒为 0 与绝对路径两条照做；放行取值只改渲染层常量 |
