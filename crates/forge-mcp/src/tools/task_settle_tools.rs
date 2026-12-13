@@ -30,7 +30,7 @@ fn route_submit_task() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
 fn route_review_task_ac() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<ReviewTaskAcArgs>(
         "review_task_ac",
-        "Acceptance-criteria review — the 'done but not done right' reconciliation pass, run per completed task during container wrap-up; main agents only (worker callers are rejected). Each result's criterion must match the definition-side criteria or a historical settlement item verbatim (full-width / whitespace drift tolerated); sources on a result absorb historical settlement items and the union must cover every unalignable item of the latest settlement. The review appends one review-sourced settlement row; when any criterion is unmet, the completed task moves to interrupted and a fix card is derived (consuming fix-chain depth) — derivation failure is reported as a diagnostic without rolling back the review row.",
+        "Acceptance-criteria review — the 'done but not done right' reconciliation pass, run per completed task during container wrap-up; requires the caller identity argument (caller: main-agent | worker — the caller fills it itself until the dispatch-domain hook delivers it; workers are rejected and out-of-vocabulary or missing values are rejected with zero rows written). Each result's criterion must match the definition-side criteria or a historical settlement item verbatim (full-width / whitespace drift tolerated); sources on a result absorb historical settlement items and the union must cover every unalignable item of the latest settlement. The review appends one review-sourced settlement row; when any criterion is unmet, the completed task moves to interrupted and a fix card is derived (consuming fix-chain depth) — derivation failure is reported as a diagnostic without rolling back the review row.",
         ctx_route!(handle_review_task_ac),
     )
 }
@@ -269,6 +269,15 @@ async fn handle_review_task_ac(
     let slug = args.slug.clone();
     let local_id = args.local_id.clone();
     let note = non_empty(args.note.clone());
+    let caller = match args.caller.as_str() {
+        "main-agent" => forge_task::review::ReviewCaller::MainAgent,
+        "worker" => forge_task::review::ReviewCaller::Worker,
+        other => {
+            return Err(ForgeMcpError::args_invalid(format!(
+                "caller 词表外：{other}（合法：main-agent / worker）"
+            )));
+        }
+    };
     let results: Vec<(String, bool, String, Vec<String>)> = args
         .results
         .iter()
@@ -305,7 +314,7 @@ async fn handle_review_task_ac(
             local_id: &local_id,
             results: &verdicts,
             note: note.as_deref(),
-            caller: forge_task::review::ReviewCaller::MainAgent,
+            caller,
         };
         forge_task::review::review_task_ac(&mut conn, clock.as_ref(), &input)
             .map_err(|err| ForgeMcpError::from_task(&err))
@@ -568,6 +577,11 @@ pub struct ReviewTaskAcArgs {
     pub slug: String,
     #[schemars(description = "Local task key within the container.")]
     pub local_id: String,
+    #[schemars(
+        with = "String",
+        description = "Caller identity: main-agent | worker. Required — the caller fills this itself until the dispatch-domain hook delivers it; workers are rejected."
+    )]
+    pub caller: String,
     #[schemars(
         description = "One result per criterion: {criterion (verbatim from the definition side or a historical settlement item), met, evidence, sources?}."
     )]

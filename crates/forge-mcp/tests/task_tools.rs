@@ -531,6 +531,7 @@ async fn submit_settle_and_review_flow_end_to_end() {
         json!({
             "slug": "settle-spec",
             "local_id": "1",
+            "caller": "main-agent",
             "results": [
                 { "criterion": "判据甲达成", "met": true, "evidence": "复核通过" },
                 { "criterion": "判据乙达成", "met": true, "evidence": "复核通过" },
@@ -549,6 +550,44 @@ async fn submit_settle_and_review_flow_end_to_end() {
 
     let stats = task_stats(&session).await;
     assert!(stats.contains("- completed: 1"), "{stats}");
+}
+
+#[tokio::test]
+async fn review_task_ac_requires_caller_identity_and_rejects_worker() {
+    let session = session();
+    add_tasks(&session, "caller-spec", json!([task_item("1", json!({}))]))
+        .await
+        .expect("建卡失败");
+    let base_args = json!({
+        "slug": "caller-spec",
+        "local_id": "1",
+        "results": [
+            { "criterion": "判据 1 达成", "met": true, "evidence": "复核通过" },
+        ],
+        "project_path": project_arg(&session),
+    });
+
+    let err = call_tool(&session, "review_task_ac", base_args.clone())
+        .await
+        .expect_err("缺席 caller 应拒绝");
+    assert_eq!(err.code, "ERR_TOOL_ARGS_INVALID", "{err:?}");
+
+    let mut unknown = base_args.clone();
+    unknown["caller"] = json!("loop");
+    let err = call_tool(&session, "review_task_ac", unknown)
+        .await
+        .expect_err("词表外 caller 应拒绝");
+    assert_eq!(err.code, "ERR_TOOL_ARGS_INVALID", "{err:?}");
+
+    let mut worker = base_args;
+    worker["caller"] = json!("worker");
+    let err = call_tool(&session, "review_task_ac", worker)
+        .await
+        .expect_err("worker 调用应拒绝");
+    assert_eq!(err.code, "ERR_REVIEW_CALLER_FORBIDDEN", "{err:?}");
+
+    let stats = task_stats(&session).await;
+    assert!(stats.contains("- pending: 1"), "拒收必须零落库：{stats}");
 }
 
 #[tokio::test]

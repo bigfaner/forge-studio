@@ -30,6 +30,10 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
+    "caller": {
+      "description": "Caller identity: main-agent | worker. Required — the caller fills this itself until the dispatch-domain hook delivers it; workers are rejected.",
+      "type": "string"
+    },
     "local_id": {
       "description": "Local task key within the container.",
       "type": "string"
@@ -59,6 +63,7 @@
   "required": [
     "slug",
     "local_id",
+    "caller",
     "results"
   ],
   "type": "object"
