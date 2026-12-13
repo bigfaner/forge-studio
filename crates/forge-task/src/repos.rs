@@ -1,5 +1,6 @@
 //! 任务行仓储：建卡写入（任务行、依赖边）与状态现值读/转移更新（转移 UPDATE 与审计行同事务，见 transition.rs）。
-//! 结算行仓储（settlements 只追加写径与按任务链读面）见本文件下半部。
+//! 结算行仓储（settlements 只追加写径与按任务链读面）与检查点行仓储
+//! （task_checkpoints 只追加写径与容器读面）见本文件下半部。
 
 use rusqlite::ffi::ErrorCode;
 use rusqlite::{Connection, Error as SqliteError, OptionalExtension, params};
@@ -343,6 +344,155 @@ impl<'c> SettlementRepo<'c> {
     }
 }
 
+/// task_checkpoints 只追加仓储：append 唯一写径，里程碑唯一键由调用方预检 + 部分唯一索引兜底。
+pub struct CheckpointRepo<'c> {
+    conn: &'c Connection,
+}
+
+impl std::fmt::Debug for CheckpointRepo<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CheckpointRepo").finish_non_exhaustive()
+    }
+}
+
+impl<'c> CheckpointRepo<'c> {
+    #[must_use]
+    pub fn new(conn: &'c Connection) -> Self {
+        Self { conn }
+    }
+
+    /// 快照计数为非负累计值，`i64` 装不下即入参越界拒写。
+    pub fn append(
+        &self,
+        input: &crate::checkpoints::AppendCheckpointInput<'_>,
+        wave_seq: Option<u32>,
+        now: &str,
+    ) -> Result<crate::checkpoints::Checkpoint, TaskError> {
+        let s = input.snapshots;
+        let tasks_total =
+            i64::try_from(s.tasks_total).map_err(|_| snapshot_overflow(s.tasks_total))?;
+        let commits_total =
+            i64::try_from(s.commits_total).map_err(|_| snapshot_overflow(s.commits_total))?;
+        let fixes_total =
+            i64::try_from(s.fixes_total).map_err(|_| snapshot_overflow(s.fixes_total))?;
+        let evidence_debts_total = i64::try_from(s.evidence_debts_total)
+            .map_err(|_| snapshot_overflow(s.evidence_debts_total))?;
+        let id = new_id();
+        self.conn.execute(
+            "INSERT INTO task_checkpoints (id, project_key, slug, mark, wave_seq, created_at, \
+             base_commit_hash, tasks_total, commits_total, fixes_total, evidence_debts_total)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                id,
+                input.project_key,
+                input.slug,
+                input.mark.as_str(),
+                wave_seq.map(i64::from),
+                now,
+                input.base_commit_hash,
+                tasks_total,
+                commits_total,
+                fixes_total,
+                evidence_debts_total,
+            ],
+        )?;
+        self.find_by_id(&id)
+    }
+
+    pub fn find_by_id(&self, id: &str) -> Result<crate::checkpoints::Checkpoint, TaskError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, project_key, slug, mark, wave_seq, created_at, base_commit_hash, \
+             tasks_total, commits_total, fixes_total, evidence_debts_total \
+             FROM task_checkpoints WHERE id = ?1",
+        )?;
+        let mut rows = statement.query(params![id])?;
+        match rows.next()? {
+            Some(row) => row_to_checkpoint(row),
+            None => Err(rusqlite::Error::QueryReturnedNoRows.into()),
+        }
+    }
+
+    /// 里程碑唯一键在场预检（wave_seq NULL 语义相等的按 NULL 圈定）。
+    pub fn exists_for_milestone(
+        &self,
+        project_key: &str,
+        slug: &str,
+        mark: &str,
+        wave_seq: Option<u32>,
+    ) -> Result<bool, TaskError> {
+        let found: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT id FROM task_checkpoints \
+                 WHERE project_key = ?1 AND slug = ?2 AND mark = ?3 AND wave_seq IS ?4",
+                params![project_key, slug, mark, wave_seq.map(i64::from)],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    /// 该容器该标记的当前最大波次加一（无行时首波 = 1）。
+    pub fn max_wave_seq(
+        &self,
+        project_key: &str,
+        slug: &str,
+        mark: &str,
+    ) -> Result<u32, TaskError> {
+        let max: Option<i64> = self.conn.query_row(
+            "SELECT MAX(wave_seq) FROM task_checkpoints \
+             WHERE project_key = ?1 AND slug = ?2 AND mark = ?3",
+            params![project_key, slug, mark],
+            |row| row.get(0),
+        )?;
+        u32::try_from(max.unwrap_or(0) + 1).map_err(|_| TaskError::ToolArgsInvalid {
+            detail: "wave_seq 越界（数据漂移）".to_owned(),
+        })
+    }
+
+    pub fn list_by_container(
+        &self,
+        project_key: &str,
+        slug: &str,
+    ) -> Result<Vec<crate::checkpoints::Checkpoint>, TaskError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, project_key, slug, mark, wave_seq, created_at, base_commit_hash, \
+             tasks_total, commits_total, fixes_total, evidence_debts_total \
+             FROM task_checkpoints WHERE project_key = ?1 AND slug = ?2 \
+             ORDER BY created_at, id",
+        )?;
+        let mut rows = statement.query(params![project_key, slug])?;
+        let mut checkpoints = Vec::new();
+        while let Some(row) = rows.next()? {
+            checkpoints.push(row_to_checkpoint(row)?);
+        }
+        Ok(checkpoints)
+    }
+}
+
+fn row_to_checkpoint(row: &rusqlite::Row<'_>) -> Result<crate::checkpoints::Checkpoint, TaskError> {
+    use crate::checkpoints::{Checkpoint, CheckpointMark, CheckpointSnapshots};
+    let mark: String = row.get(3)?;
+    let mark =
+        CheckpointMark::parse(&mark).ok_or_else(|| TaskError::InvalidStoredStatus(mark.clone()))?;
+    Ok(Checkpoint {
+        id: row.get(0)?,
+        project_key: row.get(1)?,
+        slug: row.get(2)?,
+        mark,
+        wave_seq: row
+            .get::<_, Option<i64>>(4)?
+            .map(|v| u32::try_from(v).unwrap_or(u32::MAX)),
+        created_at: row.get(5)?,
+        base_commit_hash: row.get(6)?,
+        snapshots: CheckpointSnapshots {
+            tasks_total: row.get::<_, i64>(7)?.max(0).cast_unsigned(),
+            commits_total: row.get::<_, i64>(8)?.max(0).cast_unsigned(),
+            fixes_total: row.get::<_, i64>(9)?.max(0).cast_unsigned(),
+            evidence_debts_total: row.get::<_, i64>(10)?.max(0).cast_unsigned(),
+        },
+    })
+}
 fn row_to_settlement(row: &rusqlite::Row<'_>) -> rusqlite::Result<SettlementRow> {
     Ok(SettlementRow {
         id: row.get(0)?,
@@ -355,4 +505,10 @@ fn row_to_settlement(row: &rusqlite::Row<'_>) -> rusqlite::Result<SettlementRow>
         evidence_json: row.get(7)?,
         created_at: row.get(8)?,
     })
+}
+
+fn snapshot_overflow(count: u64) -> TaskError {
+    TaskError::ToolArgsInvalid {
+        detail: format!("snapshot count overflows i64: {count}"),
+    }
 }

@@ -310,6 +310,75 @@ pub(crate) const OTHER_DOMAIN_DIGESTS: [(&str, i64, &str); 12] = [
 
 pub(crate) type DomainLedgerRows<'a> = Vec<(&'a str, Vec<i64>, Vec<(i64, String)>)>;
 
+/// 经 checkpoints 公开写径登记一张检查点。
+#[cfg(test)]
+pub(crate) fn append_fixture_checkpoint(
+    conn: &rusqlite::Connection,
+    clock: &FixedClock,
+    project_key: &str,
+    slug: &str,
+    mark: forge_task::checkpoints::CheckpointMark,
+) {
+    forge_task::checkpoints::append_checkpoint(
+        conn,
+        clock,
+        &forge_task::checkpoints::AppendCheckpointInput {
+            project_key,
+            slug,
+            mark,
+            wave_seq: None,
+            base_commit_hash: "abc1234",
+            snapshots: forge_task::checkpoints::CheckpointSnapshots {
+                tasks_total: 0,
+                commits_total: 0,
+                fixes_total: 0,
+                evidence_debts_total: 0,
+            },
+        },
+    )
+    .expect("append fixture checkpoint");
+}
+
+/// 跨容器时序读全量检查点（测试断言行数与行序用）。
+#[cfg(test)]
+pub(crate) fn checkpoint_rows(
+    conn: &rusqlite::Connection,
+) -> Vec<forge_task::checkpoints::Checkpoint> {
+    use forge_task::checkpoints::{Checkpoint, CheckpointMark, CheckpointSnapshots};
+
+    let mut statement = conn
+        .prepare(
+            "SELECT id, project_key, slug, mark, wave_seq, created_at, base_commit_hash, \
+             tasks_total, commits_total, fixes_total, evidence_debts_total \
+             FROM task_checkpoints ORDER BY created_at, id",
+        )
+        .expect("prepare checkpoints");
+    let rows = statement
+        .query_map([], |row| {
+            let mark: String = row.get(3)?;
+            Ok(Checkpoint {
+                id: row.get(0)?,
+                project_key: row.get(1)?,
+                slug: row.get(2)?,
+                mark: CheckpointMark::parse(&mark).expect("checkpoint mark in vocabulary"),
+                wave_seq: row
+                    .get::<_, Option<i64>>(4)?
+                    .map(|v| u32::try_from(v).expect("wave_seq fits u32")),
+                created_at: row.get(5)?,
+                base_commit_hash: row.get(6)?,
+                snapshots: CheckpointSnapshots {
+                    tasks_total: row.get::<_, i64>(7)?.max(0).cast_unsigned(),
+                    commits_total: row.get::<_, i64>(8)?.max(0).cast_unsigned(),
+                    fixes_total: row.get::<_, i64>(9)?.max(0).cast_unsigned(),
+                    evidence_debts_total: row.get::<_, i64>(10)?.max(0).cast_unsigned(),
+                },
+            })
+        })
+        .expect("query checkpoints");
+    rows.collect::<Result<Vec<_>, _>>()
+        .expect("checkpoint rows")
+}
+
 pub(crate) fn statement_digests(migrations: &[Migration]) -> Vec<String> {
     migrations
         .iter()

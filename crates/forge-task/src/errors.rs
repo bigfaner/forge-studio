@@ -72,6 +72,17 @@ pub enum TaskError {
     ToolArgsInvalid { detail: String },
     #[error("fix chain depth exceeded: new task at depth {depth} (limit {limit})")]
     ChainDepthExceeded { depth: u64, limit: u64 },
+    #[error(
+        "checkpoint already exists: {mark} on `{project_key}/{slug}` (milestone uniqueness key hit)"
+    )]
+    CheckpointAlreadyExists {
+        project_key: String,
+        slug: String,
+        mark: String,
+        wave_seq: Option<u32>,
+    },
+    #[error("wave_seq only applies to `review-wave-N`: `{mark}` must not carry a wave sequence")]
+    CheckpointWaveSeqInvalid { mark: String },
 }
 
 fn fmt_list(values: &[String]) -> String {
@@ -140,6 +151,8 @@ impl TaskError {
             Self::EvidenceDebtSpecFileInvalid { .. } => "ERR_EVIDENCE_DEBT_SPEC_FILE_INVALID",
             Self::ToolArgsInvalid { .. } => "ERR_TOOL_ARGS_INVALID",
             Self::ChainDepthExceeded { .. } => "ERR_CHAIN_DEPTH_EXCEEDED",
+            Self::CheckpointAlreadyExists { .. } => "ERR_CHECKPOINT_ALREADY_EXISTS",
+            Self::CheckpointWaveSeqInvalid { .. } => "ERR_CHECKPOINT_WAVE_SEQ_INVALID",
         }
     }
 }

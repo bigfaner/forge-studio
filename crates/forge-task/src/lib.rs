@@ -2,6 +2,7 @@
 
 pub mod add;
 pub mod audit;
+pub mod checkpoints;
 pub mod claim;
 pub mod errors;
 pub mod fixchain;
