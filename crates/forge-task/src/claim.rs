@@ -10,11 +10,23 @@ use crate::errors::{PrerequisiteUnmet, TaskError};
 use crate::machines::{TaskAction, TaskStatus, machines};
 use crate::repos::TaskRepo;
 
-#[derive(Debug)]
 pub struct ClaimInput<'a> {
     pub project_key: &'a str,
     pub slug: &'a str,
     pub local_id: &'a str,
+    /// 调度域交来的前置谓词（工人槽由它表达）：领取事务内、条件更新之前执行，只读不改库。
+    pub predicate: Option<&'a (dyn Fn() -> bool + Send + Sync)>,
+}
+
+impl std::fmt::Debug for ClaimInput<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClaimInput")
+            .field("project_key", &self.project_key)
+            .field("slug", &self.slug)
+            .field("local_id", &self.local_id)
+            .field("predicate", &self.predicate.is_some())
+            .finish()
+    }
 }
 
 #[derive(Debug)]
@@ -66,6 +78,16 @@ pub fn claim(
     let unmet = unmet_prerequisites(&tx, &task_id)?;
     if !unmet.is_empty() {
         return Err(TaskError::DependenciesUnmet { task_id, unmet });
+    }
+
+    if let Some(predicate) = input.predicate
+        && !predicate()
+    {
+        return Err(TaskError::InvalidTransition {
+            from: from.as_str().to_owned(),
+            to: TaskStatus::InProgress.as_str().to_owned(),
+            face: "program",
+        });
     }
 
     let now = clock.now().to_rfc3339_opts(SecondsFormat::Millis, true);

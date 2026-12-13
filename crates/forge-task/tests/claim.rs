@@ -19,7 +19,16 @@ fn input(local_id: &str) -> ClaimInput<'_> {
         project_key: PROJECT_KEY,
         slug: SLUG,
         local_id,
+        predicate: None,
     }
+}
+
+fn always_true() -> bool {
+    true
+}
+
+fn always_false() -> bool {
+    false
 }
 
 #[cfg(test)]
@@ -145,6 +154,36 @@ fn claim_accepts_blocked_and_interrupted_rows() {
     claim(&mut conn, &clock, &input(&interrupted.local_id)).expect("claim interrupted");
 
     assert_eq!(status_of(&conn, &interrupted.task_id), "in_progress");
+}
+
+#[test]
+fn claim_rejects_when_the_precondition_predicate_returns_false() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let task = add_fixture_task(&conn, &clock, SLUG, &[]);
+    let mut input = input(&task.local_id);
+    input.predicate = Some(&(always_false as fn() -> bool));
+
+    let error = claim(&mut conn, &clock, &input).expect_err("false predicate must reject");
+
+    assert_eq!(error.code(), "ERR_INVALID_TRANSITION");
+    assert_eq!(status_of(&conn, &task.task_id), "pending");
+}
+
+#[test]
+fn claim_succeeds_when_the_precondition_predicate_returns_true() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let task = add_fixture_task(&conn, &clock, SLUG, &[]);
+    let mut input = input(&task.local_id);
+    input.predicate = Some(&(always_true as fn() -> bool));
+
+    let outcome = claim(&mut conn, &clock, &input).expect("true predicate admits the claim");
+
+    assert_eq!(outcome.task_id, task.task_id);
+    assert_eq!(status_of(&conn, &task.task_id), "in_progress");
 }
 
 #[test]
