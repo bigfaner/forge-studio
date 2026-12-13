@@ -4,6 +4,7 @@ mod worktree_support;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use forge_infra::ports::{Canonicalize, CommandRunner};
 use forge_infra::worktree::{
@@ -11,7 +12,7 @@ use forge_infra::worktree::{
     checkout, list, remove,
 };
 
-use worktree_support::{TempRepo, init_repo, run_git};
+use worktree_support::{TempRepo, add_origin, init_bare_remote, init_repo, run_git};
 
 fn deps(repo: &TempRepo) -> WorktreeDeps<'_> {
     WorktreeDeps {
@@ -688,4 +689,445 @@ fn checkout_rejects_untracked_files_in_target_worktree() {
         wt_path.join("untracked.txt").exists(),
         "未跟踪文件须原样保留"
     );
+}
+
+fn checkout_request_full<'a>(
+    _repo: &'a TempRepo,
+    cwd: &'a Path,
+    branch: &'a str,
+    target: Option<&'a str>,
+    from: Option<&'a str>,
+    create: bool,
+) -> CheckoutRequest<'a> {
+    CheckoutRequest {
+        cwd,
+        branch,
+        target,
+        worktrees_root: None,
+        from,
+        create,
+    }
+}
+
+fn checkout_at_repo<'a>(
+    repo: &'a TempRepo,
+    branch: &'a str,
+    target: Option<&'a str>,
+    from: Option<&'a str>,
+    create: bool,
+) -> CheckoutRequest<'a> {
+    checkout_request_full(repo, repo.path(), branch, target, from, create)
+}
+
+#[test]
+fn checkout_rejects_invalid_branch_name() {
+    let repo = seeded_repo();
+    let wt_path = forge_root(&repo).join("wt-inv");
+    add_worktree(&repo, "wt-inv", &wt_path);
+    let head_before = rev_parse(&repo, &wt_path, "HEAD");
+    repo.runner.clear_records();
+
+    let err = checkout(
+        &deps(&repo),
+        &checkout_at_repo(&repo, "bad..name", Some("wt-inv"), None, false),
+    )
+    .expect_err("非法分支名须拒绝切换");
+    assert_eq!(err.code(), "ERR_BRANCH_NAME_INVALID");
+    let records = repo.runner.records();
+    assert!(
+        records
+            .iter()
+            .any(|call| call.args == vec!["check-ref-format", "--branch", "bad..name"]),
+        "须先经 check-ref-format 校验"
+    );
+    assert_eq!(
+        rev_parse(&repo, &wt_path, "HEAD"),
+        head_before,
+        "非法名被拒后 HEAD 不得被动"
+    );
+    assert!(wt_path.exists(), "目标树不得被动");
+    assert!(
+        porcelain_output(&repo).contains("wt-inv"),
+        "两树登记不得被动"
+    );
+}
+
+#[test]
+fn checkout_rejects_branch_checked_out_in_other_worktree() {
+    let repo = seeded_repo();
+    let wt_a = forge_root(&repo).join("wt-a");
+    let wt_b = forge_root(&repo).join("wt-b");
+    add_worktree(&repo, "wt-a", &wt_a);
+    add_worktree(&repo, "wt-b", &wt_b);
+    let head_a = rev_parse(&repo, &wt_a, "HEAD");
+    let head_b = rev_parse(&repo, &wt_b, "HEAD");
+
+    let err = checkout(
+        &deps(&repo),
+        &checkout_at_repo(&repo, "wt-a", Some("wt-b"), None, false),
+    )
+    .expect_err("他树占用须拒绝切换");
+    assert_eq!(err.code(), "ERR_BRANCH_CHECKED_OUT");
+    assert_eq!(rev_parse(&repo, &wt_a, "HEAD"), head_a, "占用树不得被动");
+    assert_eq!(rev_parse(&repo, &wt_b, "HEAD"), head_b, "目标树不得被动");
+    assert!(wt_a.exists() && wt_b.exists(), "两树均须保留");
+}
+
+#[test]
+fn checkout_same_branch_on_target_tree_is_idempotent() {
+    let repo = seeded_repo();
+    let wt_path = forge_root(&repo).join("wt-c");
+    add_worktree(&repo, "wt-c", &wt_path);
+    let head_before = rev_parse(&repo, &wt_path, "HEAD");
+
+    let outcome = checkout(
+        &deps(&repo),
+        &checkout_at_repo(&repo, "wt-c", Some("wt-c"), Some("main"), true),
+    )
+    .expect("目标树自身已检出同名分支须幂等成功");
+    assert_eq!(path_key(&outcome.path), path_key(&wt_path));
+    assert_eq!(outcome.branch, "wt-c");
+    assert!(!outcome.created_branch, "幂等命中不得新建分支");
+    assert_eq!(outcome.diagnostics, Vec::new());
+    assert_eq!(
+        rev_parse(&repo, &wt_path, "HEAD"),
+        head_before,
+        "幂等命中不得动 HEAD"
+    );
+    let records = repo.runner.records();
+    assert!(
+        records
+            .iter()
+            .all(|call| call.args.first().map(String::as_str) != Some("switch")),
+        "幂等命中不得执行 switch（create/from 须被忽略）"
+    );
+}
+
+#[test]
+fn checkout_switches_to_existing_local_branch() {
+    let repo = seeded_repo();
+    let wt_path = forge_root(&repo).join("wt-loc");
+    add_worktree(&repo, "wt-loc", &wt_path);
+    run_git(&repo, &["branch", "side"]);
+    let side_tip = rev_parse(&repo, repo.path(), "refs/heads/side");
+
+    let outcome = checkout(
+        &deps(&repo),
+        &checkout_at_repo(&repo, "side", Some("wt-loc"), None, false),
+    )
+    .expect("本地分支切换应成功");
+    assert_eq!(path_key(&outcome.path), path_key(&wt_path));
+    assert_eq!(outcome.branch, "side");
+    assert!(!outcome.created_branch, "既有本地分支不新建");
+    assert_eq!(outcome.diagnostics, Vec::new());
+    assert_eq!(
+        rev_parse(&repo, &wt_path, "HEAD"),
+        side_tip,
+        "目标树应切到 side"
+    );
+}
+
+#[test]
+fn checkout_tracks_origin_branch_after_fetch_prune() {
+    let repo = seeded_repo();
+    let bare = init_bare_remote();
+    add_origin(&repo, bare.path());
+    run_git(&repo, &["checkout", "-b", "remote-feat"]);
+    repo.write_file("feat.txt", "remote");
+    repo.commit_all("remote feat");
+    run_git(&repo, &["push", "origin", "remote-feat"]);
+    run_git(&repo, &["checkout", "main"]);
+    run_git(&repo, &["branch", "-D", "remote-feat"]);
+    let wt_path = forge_root(&repo).join("wt-track");
+    add_worktree(&repo, "wt-track", &wt_path);
+    repo.runner.clear_records();
+
+    let outcome = checkout(
+        &deps(&repo),
+        &checkout_at_repo(&repo, "remote-feat", Some("wt-track"), None, false),
+    )
+    .expect("origin 分支跟踪切换应成功");
+    assert!(outcome.created_branch, "跟踪切须新建本地跟踪分支");
+    assert_eq!(outcome.branch, "remote-feat");
+    assert_eq!(outcome.diagnostics, Vec::new());
+
+    let records = repo.runner.records();
+    let fetch = records
+        .iter()
+        .find(|call| call.args == vec!["fetch", "--prune", "origin"])
+        .expect("须执行 fetch --prune origin");
+    assert_eq!(
+        fetch.timeout,
+        Some(Duration::from_secs(60)),
+        "fetch 须带 60s 超时"
+    );
+    let switch = records
+        .iter()
+        .find(|call| call.args.first().map(String::as_str) == Some("switch"))
+        .expect("须执行 switch");
+    assert_eq!(
+        switch.args,
+        vec![
+            "switch",
+            "--create",
+            "remote-feat",
+            "--track",
+            "origin/remote-feat"
+        ]
+    );
+    let upstream = repo
+        .runner
+        .run(
+            "git",
+            &["rev-parse", "--abbrev-ref", "remote-feat@{upstream}"],
+            Some(&wt_path),
+        )
+        .expect("rev-parse 应可执行");
+    assert_eq!(
+        upstream.code, 0,
+        "上游须为 origin/remote-feat：{}",
+        upstream.stderr
+    );
+    assert_eq!(upstream.stdout.trim(), "origin/remote-feat");
+}
+
+#[test]
+fn checkout_fetch_failure_degrades_with_diagnostic() {
+    let repo = seeded_repo();
+    let missing = tempfile::tempdir().expect("tempdir");
+    let origin_path = missing.path().join("never-existing-origin");
+    add_origin(&repo, &origin_path);
+    let wt_path = forge_root(&repo).join("wt-deg");
+    add_worktree(&repo, "wt-deg", &wt_path);
+    let head = rev_parse(&repo, &wt_path, "HEAD");
+
+    let outcome = checkout(
+        &deps(&repo),
+        &checkout_at_repo(&repo, "degraded-feat", Some("wt-deg"), None, true),
+    )
+    .expect("fetch 失败须降级按第三层建切");
+    assert!(outcome.created_branch);
+    assert_eq!(outcome.diagnostics.len(), 1, "须产出单条降级诊断");
+    assert_eq!(
+        outcome.diagnostics[0].code(),
+        "fetch_prune_failed",
+        "降级诊断码须精确"
+    );
+    assert!(
+        matches!(outcome.diagnostics[0], WorktreeDiagnostic::FetchPruneFailed { ref reason } if !reason.is_empty()),
+        "降级诊断须携带失败原因"
+    );
+    assert!(branch_exists(&repo, "degraded-feat"));
+    assert_eq!(
+        rev_parse(&repo, &wt_path, "HEAD"),
+        head,
+        "降级建切来源须为 HEAD"
+    );
+    assert_eq!(
+        rev_parse(&repo, repo.path(), "refs/heads/degraded-feat"),
+        head
+    );
+}
+
+#[test]
+fn checkout_create_makes_branch_from_head() {
+    let repo = seeded_repo();
+    let wt_path = forge_root(&repo).join("wt-fresh");
+    add_worktree(&repo, "wt-fresh", &wt_path);
+    let head = rev_parse(&repo, &wt_path, "HEAD");
+
+    let outcome = checkout(
+        &deps(&repo),
+        &checkout_at_repo(&repo, "fresh-feat", Some("wt-fresh"), None, true),
+    )
+    .expect("--create 建切应成功");
+    assert!(outcome.created_branch);
+    assert_eq!(outcome.diagnostics, Vec::new());
+    assert_eq!(rev_parse(&repo, &wt_path, "HEAD"), head);
+    assert_eq!(rev_parse(&repo, repo.path(), "refs/heads/fresh-feat"), head);
+}
+
+#[test]
+fn checkout_from_existing_branch_creates_new_branch_at_source() {
+    let repo = seeded_repo();
+    let wt_path = forge_root(&repo).join("wt-from");
+    add_worktree(&repo, "wt-from", &wt_path);
+    run_git(&repo, &["branch", "base"]);
+    let base_tip = rev_parse(&repo, repo.path(), "refs/heads/base");
+
+    let outcome = checkout(
+        &deps(&repo),
+        &checkout_at_repo(&repo, "from-feat", Some("wt-from"), Some("base"), false),
+    )
+    .expect("--from 建切应成功");
+    assert!(outcome.created_branch);
+    assert_eq!(outcome.diagnostics, Vec::new());
+    assert_eq!(rev_parse(&repo, &wt_path, "HEAD"), base_tip);
+    assert_eq!(
+        rev_parse(&repo, repo.path(), "refs/heads/from-feat"),
+        base_tip
+    );
+}
+
+#[test]
+fn checkout_missing_from_branch_reports_source_missing() {
+    let repo = seeded_repo();
+    let wt_path = forge_root(&repo).join("wt-src");
+    add_worktree(&repo, "wt-src", &wt_path);
+
+    let err = checkout(
+        &deps(&repo),
+        &checkout_at_repo(&repo, "ghost-from", Some("wt-src"), Some("ghost"), false),
+    )
+    .expect_err("来源分支不存在须拒绝");
+    assert_eq!(err.code(), "ERR_SOURCE_BRANCH_MISSING");
+    assert!(!branch_exists(&repo, "ghost-from"), "被拒后不得残留新分支");
+}
+
+#[test]
+fn checkout_unknown_branch_without_switch_or_from_reports_not_found() {
+    let repo = seeded_repo();
+    let wt_path = forge_root(&repo).join("wt-gst");
+    add_worktree(&repo, "wt-gst", &wt_path);
+    let head_before = rev_parse(&repo, &wt_path, "HEAD");
+    repo.runner.clear_records();
+
+    let err = checkout(
+        &deps(&repo),
+        &checkout_at_repo(&repo, "ghost", Some("wt-gst"), None, false),
+    )
+    .expect_err("分支不存在且未指定 create/from 须拒绝");
+    assert_eq!(err.code(), "ERR_BRANCH_NOT_FOUND");
+    let records = repo.runner.records();
+    assert!(
+        records
+            .iter()
+            .all(|call| call.args.first().map(String::as_str) != Some("switch")),
+        "拒绝路径不得执行 switch"
+    );
+    assert!(
+        records
+            .iter()
+            .all(|call| call.args.first().map(String::as_str) != Some("fetch")),
+        "无 origin 时不得执行 fetch"
+    );
+    assert!(!branch_exists(&repo, "ghost"));
+    assert_eq!(rev_parse(&repo, &wt_path, "HEAD"), head_before);
+}
+
+#[test]
+fn checkout_failed_switch_cleans_created_branch() {
+    let repo = seeded_repo();
+    let wt_path = forge_root(&repo).join("wt-cln");
+    add_worktree(&repo, "wt-cln", &wt_path);
+    let head_before = rev_parse(&repo, &wt_path, "HEAD");
+    repo.runner
+        .fail_exit(vec!["switch"], 128, "fatal: injected switch failure");
+
+    let err = checkout(
+        &deps(&repo),
+        &checkout_at_repo(&repo, "cleanup-feat", Some("wt-cln"), None, true),
+    )
+    .expect_err("switch 失败须映射 GitCommandFailed");
+    assert_eq!(err.code(), "ERR_GIT_COMMAND_FAILED");
+    assert!(
+        !branch_exists(&repo, "cleanup-feat"),
+        "新建本地分支须被清理"
+    );
+    let records = repo.runner.records();
+    assert!(
+        records
+            .iter()
+            .any(|call| call.args == vec!["branch", "-D", "cleanup-feat"]),
+        "清理须走 branch -D 且不动 origin/*"
+    );
+    assert!(
+        !records.iter().any(|call| call
+            .args
+            .contains(&"refs/remotes/origin/cleanup-feat".to_owned())),
+        "清理不得触碰 origin/* 引用"
+    );
+    assert_eq!(rev_parse(&repo, &wt_path, "HEAD"), head_before);
+}
+
+#[test]
+fn checkout_reuses_target_tree_with_ignored_build_files() {
+    let repo = init_repo();
+    repo.write_file("README.md", "hello");
+    repo.write_file(".gitignore", "target/\n");
+    repo.commit_all("init");
+    let wt_path = forge_root(&repo).join("wt-reuse");
+    add_worktree(&repo, "wt-reuse", &wt_path);
+    write_file_at(&repo, &wt_path, "target/marker", "artifact-bytes");
+
+    let outcome = checkout(
+        &deps(&repo),
+        &checkout_at_repo(&repo, "reuse-feat", Some("wt-reuse"), None, true),
+    )
+    .expect("复用切换应成功");
+    assert!(outcome.created_branch);
+    let marker = fs::read_to_string(wt_path.join("target").join("marker")).expect("读构建产物");
+    assert_eq!(
+        marker, "artifact-bytes",
+        "构建产物须字节原样存续（非删除重建）"
+    );
+    let readme = fs::read_to_string(wt_path.join("README.md")).expect("读文件");
+    assert_eq!(readme, "hello");
+    assert!(
+        porcelain_output(&repo).contains("wt-reuse"),
+        "porcelain 登记路径不得变动"
+    );
+}
+
+#[test]
+fn checkout_main_checkout_as_target_switches_branch() {
+    let repo = seeded_repo();
+    run_git(&repo, &["branch", "side"]);
+    let side_tip = rev_parse(&repo, repo.path(), "refs/heads/side");
+    let root_text = main_root(&repo).to_string_lossy().into_owned();
+
+    let outcome = checkout(
+        &deps(&repo),
+        &checkout_at_repo(&repo, "side", Some(&root_text), None, false),
+    )
+    .expect("主检出作为目标应可切换");
+    assert!(!outcome.created_branch);
+    assert_eq!(path_key(&outcome.path), path_key(&main_root(&repo)));
+    assert_eq!(rev_parse(&repo, repo.path(), "HEAD"), side_tip);
+}
+
+#[test]
+fn checkout_without_target_locates_enclosing_worktree() {
+    let repo = seeded_repo();
+    let wt_path = forge_root(&repo).join("wt-sub");
+    add_worktree(&repo, "wt-sub", &wt_path);
+    run_git(&repo, &["branch", "side"]);
+    let side_tip = rev_parse(&repo, repo.path(), "refs/heads/side");
+    let sub = wt_path.join("nested").join("dir");
+    fs::create_dir_all(&sub).expect("建子目录");
+
+    let outcome = checkout(
+        &deps(&repo),
+        &checkout_request_full(&repo, &sub, "side", None, None, false),
+    )
+    .expect("worktree 子目录内无参执行应按最长前缀定位");
+    assert_eq!(path_key(&outcome.path), path_key(&wt_path));
+    assert_eq!(rev_parse(&repo, &wt_path, "HEAD"), side_tip);
+}
+
+#[test]
+fn checkout_unborn_repo_without_from_is_rejected() {
+    let repo = init_repo();
+    let exclude = repo.path().join(".git").join("info").join("exclude");
+    let mut rules = fs::read_to_string(&exclude).unwrap_or_default();
+    rules.push_str("empty.gitconfig\n");
+    fs::write(&exclude, rules).expect("写 info/exclude");
+
+    let err = checkout(
+        &deps(&repo),
+        &checkout_at_repo(&repo, "feat", None, None, false),
+    )
+    .expect_err("unborn 仓缺来源须拒绝");
+    assert_eq!(err.code(), "ERR_UNBORN_REPOSITORY");
+    assert!(!branch_exists(&repo, "feat"), "被拒后不得残留新分支");
 }
