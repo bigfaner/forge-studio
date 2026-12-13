@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "mark": {
+      "description": "One of first-pass-complete / retro-done / stabilized / merged / derived-to-child, or review-wave-<n> (stored as review-wave-N with that ordinal; without the ordinal the wave is max + 1).",
+      "type": "string"
+    },
+    "project_path": {
+      "default": null,
+      "description": "Optional project root (absolute path). Defaults to the server process working directory.",
+      "type": "string"
+    },
+    "slug": {
+      "description": "Container slug.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "slug",
+    "mark"
+  ],
+  "type": "object"
+}

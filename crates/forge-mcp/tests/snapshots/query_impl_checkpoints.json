@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "marks": {
+      "default": null,
+      "description": "Optional mark filter (closed vocabulary: first-pass-complete / retro-done / review-wave-N / stabilized / merged / derived-to-child).",
+      "type": "string"
+    },
+    "project_path": {
+      "default": null,
+      "description": "Optional project root (absolute path). Defaults to the server process working directory.",
+      "type": "string"
+    },
+    "slug": {
+      "default": null,
+      "description": "Optional container slug: given = one container's timeline + metrics; omitted = cross-container checklist.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "type": "object"
+}

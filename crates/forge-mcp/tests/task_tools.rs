@@ -1,0 +1,701 @@
+#![cfg(test)]
+
+#[cfg(test)]
+mod support;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use forge_infra::ports::{CommandRunner, RunError, RunOutput};
+use forge_task::claim::ClaimInput;
+use forge_task::machines::TaskStatus;
+use rmcp::model::InitializeResult;
+use rmcp::service::{RoleClient, RoleServer, RunningService, serve_directly};
+use serde_json::{Value, json};
+
+use support::{TestCanonicalize, TestClock, TestProbe, project_key_of, test_now};
+
+type ToolOutcome = Result<String, ToolError>;
+
+#[derive(Debug)]
+struct ToolError {
+    code: String,
+    message: String,
+    data: Value,
+}
+
+impl std::fmt::Display for ToolError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "[{}] {} ({})", self.code, self.message, self.data)
+    }
+}
+
+async fn call_tool(session: &TaskSession, name: &str, arguments: Value) -> ToolOutcome {
+    assert!(arguments.is_object(), "参数必须是 JSON 对象：{arguments}");
+    let params: rmcp::model::CallToolRequestParams =
+        serde_json::from_value(json!({ "name": name, "arguments": arguments }))
+            .expect("调用参数反序列化失败");
+    match session.client.call_tool(params).await {
+        Ok(result) => {
+            let text = result
+                .content
+                .first()
+                .and_then(|block| block.as_text().map(|t| t.text.clone()))
+                .expect("回执应为文本块");
+            Ok(text)
+        }
+        Err(rmcp::service::ServiceError::McpError(err)) => {
+            let payload = err.data.unwrap_or(json!({}));
+            Err(ToolError {
+                code: payload
+                    .get("code")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                message: err.message.to_string(),
+                data: payload.get("data").cloned().unwrap_or(json!({})),
+            })
+        }
+        Err(other) => panic!("未预期的服务错误：{other}"),
+    }
+}
+
+const DSH_TASK_TOOL_NAMES: [&str; 11] = [
+    "add_tasks",
+    "update_task",
+    "list_tasks",
+    "query_task",
+    "task_stats",
+    "submit_task",
+    "review_task_ac",
+    "transition_task",
+    "requeue_task",
+    "record_impl_checkpoint",
+    "query_impl_checkpoints",
+];
+
+struct GitHashRunner;
+
+impl CommandRunner for GitHashRunner {
+    fn run(
+        &self,
+        program: &str,
+        args: &[&str],
+        _cwd: Option<&Path>,
+    ) -> Result<RunOutput, RunError> {
+        if program == "git" && args == ["rev-parse", "HEAD"] {
+            return Ok(RunOutput {
+                stdout: "abc123base\n".to_owned(),
+                stderr: String::new(),
+                code: 0,
+            });
+        }
+        Err(RunError {
+            message: "unexpected command".to_owned(),
+        })
+    }
+}
+
+struct TaskSession {
+    _guard: tempfile::TempDir,
+    forge_home: PathBuf,
+    project_root: PathBuf,
+    client: RunningService<RoleClient, ()>,
+    _server: RunningService<RoleServer, forge_mcp::server::ForgeServer>,
+}
+
+fn session_with_runner(runner: Arc<dyn CommandRunner>) -> TaskSession {
+    let guard = tempfile::tempdir().expect("临时目录创建失败");
+    let forge_home = guard.path().join("forge-home");
+    let project_root = guard.path().join("project");
+    std::fs::create_dir_all(&project_root).expect("项目根创建失败");
+    let probe = Arc::new(TestProbe {
+        forge_home: forge_home.clone(),
+        cwd: project_root.clone(),
+    });
+    let clock = Arc::new(TestClock);
+    forge_spec::service::SpecService::open(&forge_home, clock.as_ref()).expect("预建库失败");
+    let deps = forge_mcp::server::ServerDeps {
+        probe,
+        canonicalize: Arc::new(TestCanonicalize),
+        runner,
+        clock,
+    };
+    let service = forge_mcp::server::open_service(&deps).expect("开库失败");
+    let ctx = forge_mcp::server::ServerCtx::new(deps, forge_mcp::db::BlockingDb::new(service));
+    let server = forge_mcp::server::ForgeServer::new(ctx).expect("服务装配失败");
+    let (server_end, client_end) = tokio::io::duplex(64 * 1024);
+    let server = serve_directly::<RoleServer, _, _, _, _>(
+        server,
+        server_end,
+        Some(rmcp::ClientHandler::get_info(&())),
+    );
+    let client = serve_directly::<RoleClient, _, _, _, _>(
+        (),
+        client_end,
+        Some(InitializeResult::default().into()),
+    );
+    TaskSession {
+        _guard: guard,
+        forge_home,
+        project_root,
+        client,
+        _server: server,
+    }
+}
+
+fn session() -> TaskSession {
+    session_with_runner(Arc::new(support::TestRunner))
+}
+
+fn project_arg(session: &TaskSession) -> Value {
+    json!(session.project_root.to_string_lossy())
+}
+
+async fn add_tasks(session: &TaskSession, slug: &str, tasks: Value) -> ToolOutcome {
+    call_tool(
+        session,
+        "add_tasks",
+        json!({ "slug": slug, "tasks": tasks, "project_path": project_arg(session) }),
+    )
+    .await
+}
+
+fn task_item(local_id: &str, extra: Value) -> Value {
+    let mut item = json!({
+        "local_id": local_id,
+        "title": format!("任务 {local_id}"),
+        "expert": "rust-dev",
+        "tiers": ["internal-api"],
+        "acceptance_criteria": [format!("判据 {local_id} 达成")],
+    });
+    let extra_map = match extra {
+        Value::Object(map) => map,
+        other => panic!("extra 必须是 JSON 对象：{other}"),
+    };
+    for (key, value) in extra_map {
+        item[key.as_str()] = value;
+    }
+    item
+}
+
+async fn list_tasks(session: &TaskSession) -> String {
+    call_tool(
+        session,
+        "list_tasks",
+        json!({ "project_path": project_arg(session) }),
+    )
+    .await
+    .expect("list_tasks 应成功")
+}
+
+async fn task_stats(session: &TaskSession) -> String {
+    call_tool(
+        session,
+        "task_stats",
+        json!({ "project_path": project_arg(session) }),
+    )
+    .await
+    .expect("task_stats 应成功")
+}
+
+fn claim_fixture(session: &TaskSession, slug: &str, local_id: &str) {
+    let mut conn = forge_task::migrations::open_task_db(
+        &session.forge_home.join("db").join("forge").join("forge.db"),
+        &test_now().format("%Y-%m-%d").to_string(),
+    )
+    .expect("任务库打开失败");
+    forge_task::claim::claim(
+        &mut conn,
+        &TestClock,
+        &ClaimInput {
+            project_key: &project_key_of(&session.project_root),
+            slug,
+            local_id: Some(local_id),
+            session_id: "dispatch-session",
+            predicate: None,
+        },
+    )
+    .expect("领取夹具失败");
+}
+
+#[tokio::test]
+async fn task_tool_registry_is_exactly_the_eleven_dsh_names() {
+    let session = session();
+    let tools = session
+        .client
+        .list_tools(None)
+        .await
+        .expect("tools/list 失败");
+    let mut names: Vec<&str> = tools.tools.iter().map(|tool| tool.name.as_ref()).collect();
+    names.retain(|name| DSH_TASK_TOOL_NAMES.contains(name));
+    names.sort_unstable();
+    let mut expected = DSH_TASK_TOOL_NAMES.to_vec();
+    expected.sort_unstable();
+    assert_eq!(names, expected, "任务工具注册表与十一个期望名不一致");
+    assert_eq!(
+        forge_mcp::tools::TASK_TOOL_NAMES.to_vec(),
+        DSH_TASK_TOOL_NAMES.to_vec(),
+        "TASK_TOOL_NAMES 常量漂移：须与 dsh 内置工具名逐字一致"
+    );
+    for banned in [
+        "dispatch",
+        "stop_loop",
+        "task_loop",
+        "claim_task",
+        "run_loop",
+    ] {
+        assert!(
+            !tools
+                .tools
+                .iter()
+                .any(|tool| tool.name.as_ref().contains(banned)),
+            "工具集不应含 {banned} 类工具"
+        );
+    }
+}
+
+#[tokio::test]
+async fn add_tasks_creates_batch_and_rejects_invalid_batch_atomically() {
+    let session = session();
+    let receipt = add_tasks(
+        &session,
+        "alpha",
+        json!([
+            task_item("1", json!({})),
+            task_item("2", json!({ "depends_on": ["1"] })),
+        ]),
+    )
+    .await
+    .expect("add_tasks 应成功");
+    assert!(receipt.contains("✓ 任务卡已提交：alpha"), "{receipt}");
+    assert!(receipt.contains("下一步：派 task-reviewer"), "{receipt}");
+    assert!(
+        receipt.contains("本地") || receipt.contains("added"),
+        "{receipt}"
+    );
+
+    let before = task_stats(&session).await;
+    let err = add_tasks(
+        &session,
+        "alpha",
+        json!([task_item("1", json!({})), task_item("1", json!({}))]),
+    )
+    .await
+    .expect_err("重复 localId 应整批拒绝");
+    assert_eq!(err.code, "ERR_BATCH_INVALID", "{err:?}");
+    let errors = err.data["errors"].as_array().expect("应带逐项错误");
+    assert!(
+        errors.iter().any(|item| item["code"] == "ERR_DUP_LOCAL_ID"),
+        "逐项错误缺 ERR_DUP_LOCAL_ID：{err:?}"
+    );
+    let after = task_stats(&session).await;
+    assert_eq!(before, after, "整批拒绝必须零落库");
+}
+
+#[tokio::test]
+async fn add_tasks_rejects_bad_expert_form_before_any_write() {
+    let session = session();
+    let err = add_tasks(
+        &session,
+        "beta",
+        json!([task_item("1", json!({ "expert": "Rust Dev" }))]),
+    )
+    .await
+    .expect_err("非法专家键应整批拒绝");
+    assert_eq!(err.code, "ERR_BATCH_INVALID", "{err:?}");
+    assert!(
+        err.data["errors"]
+            .as_array()
+            .expect("errors")
+            .iter()
+            .any(|item| item["code"] == "ERR_EXPERT_INVALID"),
+        "{err:?}"
+    );
+    assert!(
+        task_stats(&session).await.contains("- total: 0"),
+        "校验失败必须零落库"
+    );
+}
+
+#[tokio::test]
+async fn update_task_edits_pending_card_and_rejects_cycle() {
+    let session = session();
+    add_tasks(
+        &session,
+        "gamma",
+        json!([
+            task_item("1", json!({})),
+            task_item("2", json!({ "depends_on": ["1"] }))
+        ]),
+    )
+    .await
+    .expect("建卡失败");
+
+    let err = call_tool(
+        &session,
+        "update_task",
+        json!({
+            "slug": "gamma",
+            "local_id": "1",
+            "depends_on": { "add": ["2"] },
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect_err("依赖成环应拒绝");
+    assert_eq!(err.code, "ERR_CYCLE_DETECTED", "{err:?}");
+
+    let receipt = call_tool(
+        &session,
+        "update_task",
+        json!({
+            "slug": "gamma",
+            "local_id": "1",
+            "title": "修订后的标题",
+            "expert": "reviewer-dev",
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("update_task 应成功");
+    assert!(receipt.contains("✓ 任务卡已更新：gamma/1"), "{receipt}");
+    assert!(
+        receipt.contains("下一步：改完交同一复核专家复审"),
+        "{receipt}"
+    );
+    let query = call_tool(
+        &session,
+        "query_task",
+        json!({ "slug": "gamma", "local_id": "1", "project_path": project_arg(&session) }),
+    )
+    .await
+    .expect("query_task 应成功");
+    assert!(query.contains("修订后的标题"), "标题应已更新：{query}");
+    assert!(query.contains("reviewer-dev"), "专家键应已更新：{query}");
+    assert!(
+        query.contains("下一步") || query.contains("无写动作指引"),
+        "{query}"
+    );
+}
+
+#[tokio::test]
+async fn transition_task_enforces_tool_face_and_reason() {
+    let session = session();
+    add_tasks(&session, "delta", json!([task_item("1", json!({}))]))
+        .await
+        .expect("建卡失败");
+
+    let err = call_tool(
+        &session,
+        "transition_task",
+        json!({
+            "slug": "delta",
+            "local_id": "1",
+            "to_status": "completed",
+            "reason": "越边",
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect_err("completed 非工具面可达目标");
+    assert_eq!(err.code, "ERR_INVALID_TRANSITION", "{err:?}");
+
+    let err = call_tool(
+        &session,
+        "transition_task",
+        json!({
+            "slug": "delta",
+            "local_id": "1",
+            "to_status": "skipped",
+            "reason": " ",
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect_err("空理由应拒绝");
+    assert_eq!(err.code, "ERR_REASON_REQUIRED", "{err:?}");
+
+    let receipt = call_tool(
+        &session,
+        "transition_task",
+        json!({
+            "slug": "delta",
+            "local_id": "1",
+            "to_status": "skipped",
+            "reason": "误建卡作废",
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("合法流转应成功");
+    assert!(receipt.contains("pending → skipped"), "{receipt}");
+    assert!(receipt.contains("下一步："), "{receipt}");
+}
+
+#[tokio::test]
+async fn list_query_stats_read_faces_render_cards() {
+    let session = session();
+    add_tasks(&session, "read-spec", json!([task_item("1", json!({}))]))
+        .await
+        .expect("建卡失败");
+    let listing = list_tasks(&session).await;
+    assert!(listing.contains("read-spec/1 [pending]"), "{listing}");
+    assert!(listing.contains("待领取任务"), "{listing}");
+    let query = call_tool(
+        &session,
+        "query_task",
+        json!({ "slug": "read-spec", "local_id": "1", "project_path": project_arg(&session) }),
+    )
+    .await
+    .expect("query_task 应成功");
+    assert!(query.contains("判据 1 达成"), "判据应逐条呈现：{query}");
+    assert!(query.contains("prerequisites"), "{query}");
+    let stats = task_stats(&session).await;
+    assert!(stats.contains("- total: 1"), "{stats}");
+    assert!(stats.contains("- pending: 1"), "{stats}");
+    assert!(stats.contains("unmetPending"), "{stats}");
+}
+
+#[tokio::test]
+async fn submit_settle_and_review_flow_end_to_end() {
+    let session = session();
+    add_tasks(
+        &session,
+        "settle-spec",
+        json!([task_item(
+            "1",
+            json!({ "acceptance_criteria": ["判据甲达成", "判据乙达成"] }),
+        )]),
+    )
+    .await
+    .expect("建卡失败");
+    std::fs::create_dir_all(session.project_root.join("evidence")).expect("证据目录创建失败");
+    std::fs::write(
+        session.project_root.join("evidence").join("it.rs"),
+        b"// integration evidence",
+    )
+    .expect("证据产物落盘失败");
+
+    claim_fixture(&session, "settle-spec", "1");
+
+    let err = call_tool(
+        &session,
+        "submit_task",
+        json!({
+            "slug": "settle-spec",
+            "local_id": "1",
+            "result": "success",
+            "summary": "已完成",
+            "ac_results": [
+                { "criterion": "判据甲达成", "met": true, "evidence": "ok" },
+            ],
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect_err("判据条数不符应拒");
+    assert_eq!(err.code, "ERR_AC_CRITERIA_MISMATCH", "{err:?}");
+
+    let receipt = call_tool(
+        &session,
+        "submit_task",
+        json!({
+            "slug": "settle-spec",
+            "local_id": "1",
+            "result": "success",
+            "summary": "已完成",
+            "ac_results": [
+                { "criterion": "判据甲达成", "met": true, "evidence": "ok" },
+                { "criterion": "判据乙达成", "met": true, "evidence": "ok" },
+            ],
+            "evidence": {
+                "face": "internal-api",
+                "artifacts": ["evidence/it.rs"],
+                "tiers": { "integration": ["evidence/it.rs"] },
+            },
+            "files": { "created": ["evidence/it.rs"], "modified": [], "removed": [] },
+            "commit_hash": "abc123base",
+            "gate": { "compile": true, "fmt": true, "lint": true, "test": true },
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("结算应成功");
+    assert!(receipt.contains("settle-spec/1 → completed"), "{receipt}");
+    assert!(receipt.contains("下一步："), "{receipt}");
+
+    let review = call_tool(
+        &session,
+        "review_task_ac",
+        json!({
+            "slug": "settle-spec",
+            "local_id": "1",
+            "results": [
+                { "criterion": "判据甲达成", "met": true, "evidence": "复核通过" },
+                { "criterion": "判据乙达成", "met": true, "evidence": "复核通过" },
+            ],
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("复核应成功");
+    assert!(review.contains("✓ 判据复核完成：settle-spec/1"), "{review}");
+    assert!(review.contains("全部达成"), "{review}");
+    assert!(
+        review.contains("下一步：未达成时按修复卡重新派发"),
+        "{review}"
+    );
+
+    let stats = task_stats(&session).await;
+    assert!(stats.contains("- completed: 1"), "{stats}");
+}
+
+#[tokio::test]
+async fn requeue_task_revises_brief_and_returns_to_pending() {
+    let session = session();
+    add_tasks(&session, "requeue-spec", json!([task_item("1", json!({}))]))
+        .await
+        .expect("建卡失败");
+    claim_fixture(&session, "requeue-spec", "1");
+
+    let receipt = call_tool(
+        &session,
+        "requeue_task",
+        json!({
+            "slug": "requeue-spec",
+            "local_id": "1",
+            "brief": "跑飞后重写的简报",
+            "reason": "worker 未结算",
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("重排应成功");
+    assert!(receipt.contains("in_progress → pending"), "{receipt}");
+    assert!(receipt.contains("下一轮领取会读到新简报"), "{receipt}");
+    let query = call_tool(
+        &session,
+        "query_task",
+        json!({ "slug": "requeue-spec", "local_id": "1", "project_path": project_arg(&session) }),
+    )
+    .await
+    .expect("query_task 应成功");
+    assert!(query.contains("pending"), "{query}");
+    assert!(query.contains("跑飞后重写的简报"), "简报应已替换：{query}");
+}
+
+#[tokio::test]
+async fn checkpoints_record_query_and_metrics() {
+    let session = session_with_runner(Arc::new(GitHashRunner));
+    add_tasks(&session, "cp-spec", json!([task_item("1", json!({}))]))
+        .await
+        .expect("建卡失败");
+
+    let receipt = call_tool(
+        &session,
+        "record_impl_checkpoint",
+        json!({
+            "slug": "cp-spec",
+            "mark": "first-pass-complete",
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("登记检查点应成功");
+    assert!(receipt.contains("first-pass-complete"), "{receipt}");
+    assert!(receipt.contains("baseCommitHash: abc123base"), "{receipt}");
+    assert!(receipt.contains("tasks=1"), "{receipt}");
+
+    let err = call_tool(
+        &session,
+        "record_impl_checkpoint",
+        json!({
+            "slug": "cp-spec",
+            "mark": "first-pass-complete",
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect_err("同里程碑键重复应拒绝");
+    assert_eq!(err.code, "ERR_CHECKPOINT_ALREADY_EXISTS", "{err:?}");
+
+    let wave = call_tool(
+        &session,
+        "record_impl_checkpoint",
+        json!({
+            "slug": "cp-spec",
+            "mark": "review-wave-2",
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("显式波次应登记成功");
+    assert!(wave.contains("波次 2"), "{wave}");
+
+    let query = call_tool(
+        &session,
+        "query_impl_checkpoints",
+        json!({ "slug": "cp-spec", "project_path": project_arg(&session) }),
+    )
+    .await
+    .expect("查询检查点应成功");
+    assert!(query.contains("first-pass-complete"), "{query}");
+    assert!(query.contains("review-wave-N（波次 2）"), "{query}");
+    assert!(query.contains("- metrics:"), "{query}");
+
+    let cross = call_tool(
+        &session,
+        "query_impl_checkpoints",
+        json!({ "marks": ["first-pass-complete"], "project_path": project_arg(&session) }),
+    )
+    .await
+    .expect("跨容器查询应成功");
+    assert!(cross.contains("cp-spec first-pass-complete"), "{cross}");
+    assert!(!cross.contains("review-wave"), "marks 过滤应生效：{cross}");
+
+    let err = call_tool(
+        &session,
+        "record_impl_checkpoint",
+        json!({
+            "slug": "cp-spec",
+            "mark": "unknown-mark",
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect_err("词表外标记应拒绝");
+    assert_eq!(err.code, "ERR_TOOL_ARGS_INVALID", "{err:?}");
+}
+
+#[tokio::test]
+async fn task_status_filter_rejects_unknown_vocabulary() {
+    let session = session();
+    let err = call_tool(
+        &session,
+        "list_tasks",
+        json!({ "status": ["flying"], "project_path": project_arg(&session) }),
+    )
+    .await
+    .expect_err("词表外状态应拒绝");
+    assert_eq!(err.code, "ERR_TOOL_ARGS_INVALID", "{err:?}");
+}
+
+#[tokio::test]
+async fn task_statuses_cover_the_eight_state_vocabulary() {
+    let statuses: Vec<&str> = TaskStatus::all().iter().map(|s| s.as_str()).collect();
+    assert_eq!(
+        statuses,
+        vec![
+            "pending",
+            "in_progress",
+            "completed",
+            "blocked",
+            "suspended",
+            "interrupted",
+            "skipped",
+            "rejected"
+        ],
+        "八态词表固化"
+    );
+}

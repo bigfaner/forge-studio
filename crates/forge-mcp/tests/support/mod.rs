@@ -1,3 +1,5 @@
+#![allow(dead_code, reason = "共用支撑模块，各测试目标按需取用")]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
@@ -78,7 +80,7 @@ pub(crate) struct TestSession {
     pub _server: RunningService<RoleServer, ForgeServer>,
 }
 
-pub(crate) async fn session() -> TestSession {
+pub(crate) fn session() -> TestSession {
     let guard = tempfile::tempdir().expect("临时目录创建失败");
     #[cfg(unix)]
     let base = fs::canonicalize(guard.path()).expect("临时目录规范化失败");

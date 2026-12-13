@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "brief": {
+      "description": "Replacement brief, written in the same transaction as the requeue.",
+      "type": "string"
+    },
+    "local_id": {
+      "description": "Local task key within the container.",
+      "type": "string"
+    },
+    "project_path": {
+      "default": null,
+      "description": "Optional project root (absolute path). Defaults to the server process working directory.",
+      "type": "string"
+    },
+    "reason": {
+      "description": "Non-empty reason, stored in the audit timeline.",
+      "type": "string"
+    },
+    "slug": {
+      "description": "Container slug.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "slug",
+    "local_id",
+    "brief",
+    "reason"
+  ],
+  "type": "object"
+}

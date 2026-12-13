@@ -11,7 +11,7 @@ use support::{call_tool, project_key_of, session, ui_transition};
 
 use forge_mcp::ForgeMcpError;
 
-const EXPECTED_TOOL_NAMES: [&str; 20] = [
+const EXPECTED_TOOL_NAMES: [&str; 31] = [
     "create_spec",
     "update_spec",
     "replace_spec_goals",
@@ -32,6 +32,17 @@ const EXPECTED_TOOL_NAMES: [&str; 20] = [
     "restore_context",
     "forge_dirs",
     "forge_resolve_path",
+    "add_tasks",
+    "update_task",
+    "list_tasks",
+    "query_task",
+    "task_stats",
+    "submit_task",
+    "review_task_ac",
+    "transition_task",
+    "requeue_task",
+    "record_impl_checkpoint",
+    "query_impl_checkpoints",
 ];
 
 fn goal(title: &str, criterion: &str) -> Value {
@@ -47,7 +58,7 @@ fn create_args(slug: &str) -> Value {
 }
 
 async fn seed_spec(slug: &str) -> (support::TestSession, String) {
-    let session = session().await;
+    let session = session();
     let key = project_key_of(&session.project_root);
     let mut args = create_args(slug);
     args["project_path"] = json!(session.project_root.to_string_lossy());
@@ -62,8 +73,8 @@ async fn seed_spec(slug: &str) -> (support::TestSession, String) {
 }
 
 #[tokio::test]
-async fn tools_list_exposes_exactly_the_twenty_builtin_tools() {
-    let session = session().await;
+async fn tools_list_exposes_exactly_the_builtin_tools() {
+    let session = session();
     let tools = session
         .client
         .list_tools(None)
@@ -73,7 +84,7 @@ async fn tools_list_exposes_exactly_the_twenty_builtin_tools() {
     names.sort_unstable();
     let mut expected = EXPECTED_TOOL_NAMES.to_vec();
     expected.sort_unstable();
-    assert_eq!(names, expected, "工具清单与 dsh 内置 20 工具不一致");
+    assert_eq!(names, expected, "工具清单与 dsh 内置 31 工具不一致");
     for banned in [
         "enter_spec",
         "exit_spec",
@@ -90,7 +101,7 @@ async fn tools_list_exposes_exactly_the_twenty_builtin_tools() {
 
 #[tokio::test]
 async fn tools_list_schema_snapshot_matches_frozen_expectations() {
-    let session = session().await;
+    let session = session();
     let tools = session
         .client
         .list_tools(None)
@@ -118,7 +129,7 @@ fn expected_schema(name: &str) -> Value {
 
 #[tokio::test]
 async fn create_spec_writes_receipt_and_persists_row_and_doc() {
-    let session = session().await;
+    let session = session();
     let mut args = create_args("alpha");
     args["project_path"] = json!(session.project_root.to_string_lossy());
     let receipt = call_tool(&session, "create_spec", args)
@@ -154,7 +165,7 @@ async fn create_spec_duplicate_slug_returns_structured_error() {
 
 #[tokio::test]
 async fn tool_args_invalid_maps_to_args_invalid_code() {
-    let session = session().await;
+    let session = session();
     let err = call_tool(&session, "create_spec", json!({ "title": "缺 slug" }))
         .await
         .expect_err("缺必填应拒绝");
@@ -163,7 +174,7 @@ async fn tool_args_invalid_maps_to_args_invalid_code() {
 
 #[tokio::test]
 async fn create_spec_rejects_escape_doc_paths_with_structured_error() {
-    let session = session().await;
+    let session = session();
     for bad in ["..\\escape.md", "../escape.md", "C:/x/y.md"] {
         let mut args = create_args("escape");
         args["doc_path"] = json!(bad);
@@ -373,7 +384,7 @@ async fn query_and_list_read_tools_return_receipts() {
 
 #[tokio::test]
 async fn unknown_spec_returns_structured_not_found() {
-    let session = session().await;
+    let session = session();
     let err = call_tool(
         &session,
         "query_spec",
@@ -427,7 +438,7 @@ fn project_arg(session: &support::TestSession) -> Value {
 }
 
 async fn seed_roadmap_with_milestone(roadmap_slug: &str) -> (support::TestSession, String, String) {
-    let session = session().await;
+    let session = session();
     let receipt = call_tool(
         &session,
         "create_roadmap",
@@ -650,7 +661,7 @@ async fn roadmap_receipts_and_query_flow() {
 
 #[tokio::test]
 async fn unknown_roadmap_and_milestone_return_structured_errors() {
-    let session = session().await;
+    let session = session();
     let err = call_tool(
         &session,
         "query_roadmap",
@@ -983,7 +994,7 @@ fn assert_dir(actual: &Value, expected: &Path) {
 
 #[tokio::test]
 async fn forge_dirs_lists_all_nine_keys_with_resolved_paths() {
-    let session = session().await;
+    let session = session();
     let value = call_dir(
         &session,
         "forge_dirs",
@@ -1013,7 +1024,7 @@ async fn forge_dirs_lists_all_nine_keys_with_resolved_paths() {
 
 #[tokio::test]
 async fn forge_dirs_without_project_path_uses_server_process_cwd() {
-    let session = session().await;
+    let session = session();
     let value = call_dir(&session, "forge_dirs", json!({}))
         .await
         .expect("forge_dirs 应成功");
@@ -1025,7 +1036,7 @@ async fn forge_dirs_without_project_path_uses_server_process_cwd() {
 
 #[tokio::test]
 async fn forge_dirs_single_key_lookup_and_unknown_key_rejected() {
-    let session = session().await;
+    let session = session();
     let value = call_dir(
         &session,
         "forge_dirs",
@@ -1052,7 +1063,7 @@ async fn forge_dirs_single_key_lookup_and_unknown_key_rejected() {
 
 #[tokio::test]
 async fn forge_resolve_path_resolves_spec_dir_and_dossier_dir() {
-    let session = session().await;
+    let session = session();
     let value = call_dir(
         &session,
         "forge_resolve_path",
@@ -1087,7 +1098,7 @@ async fn forge_resolve_path_resolves_spec_dir_and_dossier_dir() {
 
 #[tokio::test]
 async fn forge_resolve_path_rejects_unknown_dest_missing_params_and_bad_params() {
-    let session = session().await;
+    let session = session();
     let err = call_tool(
         &session,
         "forge_resolve_path",

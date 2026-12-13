@@ -1,0 +1,122 @@
+{
+  "$defs": {
+    "DependsOnArg": {
+      "properties": {
+        "add": {
+          "default": null,
+          "description": "Local ids to add as prerequisites.",
+          "type": "string"
+        },
+        "remove": {
+          "default": null,
+          "description": "Existing prerequisite local ids to remove.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ScopeArg": {
+      "properties": {
+        "created": {
+          "default": null,
+          "description": "Files created by this task.",
+          "type": "string"
+        },
+        "modified": {
+          "default": null,
+          "description": "Files modified by this task.",
+          "type": "string"
+        },
+        "removed": {
+          "default": null,
+          "description": "Files removed by this task.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "acceptance_criteria": {
+      "default": null,
+      "description": "Full acceptance-criteria replacement, non-empty (optional).",
+      "type": "string"
+    },
+    "brief": {
+      "default": null,
+      "description": "New brief (optional).",
+      "type": "string"
+    },
+    "complexity": {
+      "default": null,
+      "description": "New complexity: low / medium / high (optional).",
+      "type": "string"
+    },
+    "context": {
+      "default": null,
+      "description": "Full context replacement, KEY=VALUE entries (optional).",
+      "type": "string"
+    },
+    "depends_on": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DependsOnArg"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Optional incremental dependency change {add[], remove[]}; at least one key non-empty, cycles rejected atomically."
+    },
+    "expert": {
+      "default": null,
+      "description": "New expert key, form ^[a-z][a-z0-9-]*$ (optional).",
+      "type": "string"
+    },
+    "local_id": {
+      "description": "Local task key within the container.",
+      "type": "string"
+    },
+    "priority": {
+      "default": null,
+      "description": "New priority: P0 / P1 / P2 (optional).",
+      "type": "string"
+    },
+    "project_path": {
+      "default": null,
+      "description": "Optional project root (absolute path). Defaults to the server process working directory.",
+      "type": "string"
+    },
+    "scope": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ScopeArg"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Full scope replacement {created[], modified[], removed[]} (optional)."
+    },
+    "slug": {
+      "description": "Container slug.",
+      "type": "string"
+    },
+    "tiers": {
+      "default": null,
+      "description": "Full tiers replacement, non-empty six-tier vocabulary (optional).",
+      "type": "string"
+    },
+    "title": {
+      "default": null,
+      "description": "New title (optional).",
+      "type": "string"
+    }
+  },
+  "required": [
+    "slug",
+    "local_id"
+  ],
+  "type": "object"
+}

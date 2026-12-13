@@ -1,0 +1,65 @@
+{
+  "$defs": {
+    "ReviewResultArg": {
+      "properties": {
+        "criterion": {
+          "description": "Criterion text, verbatim hit against definition-side criteria or historical settlement items.",
+          "type": "string"
+        },
+        "evidence": {
+          "description": "Evidence for the verdict.",
+          "type": "string"
+        },
+        "met": {
+          "description": "Whether this criterion is met.",
+          "type": "boolean"
+        },
+        "sources": {
+          "default": null,
+          "description": "Historical settlement item texts absorbed by this verdict; the union must cover every unalignable item of the latest settlement.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "criterion",
+        "met",
+        "evidence"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "local_id": {
+      "description": "Local task key within the container.",
+      "type": "string"
+    },
+    "note": {
+      "default": null,
+      "description": "Optional review note (stored as the settlement row summary).",
+      "type": "string"
+    },
+    "project_path": {
+      "default": null,
+      "description": "Optional project root (absolute path). Defaults to the server process working directory.",
+      "type": "string"
+    },
+    "results": {
+      "description": "One result per criterion: {criterion (verbatim from the definition side or a historical settlement item), met, evidence, sources?}.",
+      "items": {
+        "$ref": "#/$defs/ReviewResultArg"
+      },
+      "type": "array"
+    },
+    "slug": {
+      "description": "Container slug.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "slug",
+    "local_id",
+    "results"
+  ],
+  "type": "object"
+}

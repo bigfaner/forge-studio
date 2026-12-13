@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "local_id": {
+      "description": "Local task key within the container.",
+      "type": "string"
+    },
+    "project_path": {
+      "default": null,
+      "description": "Optional project root (absolute path). Defaults to the server process working directory.",
+      "type": "string"
+    },
+    "reason": {
+      "description": "Non-empty reason, stored in the audit timeline.",
+      "type": "string"
+    },
+    "slug": {
+      "description": "Container slug.",
+      "type": "string"
+    },
+    "to_status": {
+      "description": "Target status: pending | suspended | blocked | skipped | rejected | interrupted. completed and in_progress are not legal targets (completion goes through submit_task; in_progress only comes from claiming).",
+      "type": "string"
+    }
+  },
+  "required": [
+    "slug",
+    "local_id",
+    "to_status",
+    "reason"
+  ],
+  "type": "object"
+}
