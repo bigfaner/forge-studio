@@ -28,6 +28,11 @@ pub(crate) fn fixed_clock() -> FixedClock {
 }
 
 #[cfg(test)]
+pub(crate) fn reopen(file: &Path) -> rusqlite::Connection {
+    rusqlite::Connection::open(file).expect("reopen db")
+}
+
+#[cfg(test)]
 pub(crate) fn open_task_db(file: &Path) -> rusqlite::Connection {
     open_database(
         file,

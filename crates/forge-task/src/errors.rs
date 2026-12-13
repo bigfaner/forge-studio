@@ -85,6 +85,12 @@ pub enum TaskError {
     },
     #[error("wave_seq only applies to `review-wave-N`: `{mark}` must not carry a wave sequence")]
     CheckpointWaveSeqInvalid { mark: String },
+    #[error("migration digest mismatch at version {version}")]
+    MigrationDigestMismatch { version: u32 },
+    #[error("schema version {found} is ahead of supported maximum {max}")]
+    SchemaVersionAhead { found: u32, max: u32 },
+    #[error("db open failed: {0}")]
+    DbOpen(String),
 }
 
 fn fmt_list(values: &[String]) -> String {
@@ -156,6 +162,9 @@ impl TaskError {
             Self::ChainDepthExceeded { .. } => "ERR_CHAIN_DEPTH_EXCEEDED",
             Self::CheckpointAlreadyExists { .. } => "ERR_CHECKPOINT_ALREADY_EXISTS",
             Self::CheckpointWaveSeqInvalid { .. } => "ERR_CHECKPOINT_WAVE_SEQ_INVALID",
+            Self::MigrationDigestMismatch { .. } => "ERR_DB_OPEN_DIGEST_MISMATCH",
+            Self::SchemaVersionAhead { .. } => "ERR_DB_OPEN_VERSION_AHEAD",
+            Self::DbOpen(_) => "ERR_DB_OPEN_IO",
         }
     }
 }

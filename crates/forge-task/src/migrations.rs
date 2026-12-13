@@ -6,10 +6,17 @@
 //! PRAGMA 与机制表 `schema_meta`/`migration_digests` 由 forge-db 的开库机制承担，
 //! 不入迁移语句；版本行与指纹行落在 `(domain='task-loop', version)` 上。
 
+use std::path::Path;
+
 use forge_db::Migration;
+
+use crate::errors::TaskError;
 
 /// 分域版本线锚：版本行与指纹行都落在 `(domain='task-loop', version)` 上。
 pub const TASK_DOMAIN: &str = "task-loop";
+
+/// task 域迁移版本上限：本域库版本高于此值即拒绝打开。
+pub const TASK_VERSION_CEILING: u32 = 4;
 
 const V1_STATEMENTS: [&str; 21] = [
     "CREATE TABLE task_tasks (
@@ -410,6 +417,21 @@ SELECT 'task-loop-migration-conservation-guard', '', '', '',
   '', '', ''",
     "DELETE FROM task_tasks WHERE id = 'task-loop-migration-conservation-guard'",
 ];
+
+/// task 域开库入口：机制与拒绝语义由 forge-db 的开库代码承担，
+/// 两种拒开收敛为本域 typed 错误码（指纹不符、版本超限），均零写入。
+pub fn open_task_db(file: &Path, backup_date: &str) -> Result<rusqlite::Connection, TaskError> {
+    forge_db::open_database(file, TASK_DOMAIN, &task_migrations(), backup_date).map_err(|e| {
+        use forge_db::OpenError;
+        match e {
+            OpenError::DigestMismatch { version, .. } => {
+                TaskError::MigrationDigestMismatch { version }
+            }
+            OpenError::VersionAhead { found, max } => TaskError::SchemaVersionAhead { found, max },
+            other => TaskError::DbOpen(other.to_string()),
+        }
+    })
+}
 
 /// task 域 v1→v4 迁移序列，按版本号升序。
 #[must_use]
