@@ -76,9 +76,10 @@ pub(crate) fn uninstall(agents: &Path, host: super::render::Host) -> io::Result<
                 && let Some(dir) = target.parent()
                 && dir != agents
             {
-                let _ = fs::remove_dir(dir);
+                super::prune_dir_if_empty(dir);
             }
         }
     }
+    super::prune_dir_if_empty(agents);
     Ok(())
 }

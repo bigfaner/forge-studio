@@ -8,10 +8,17 @@ pub(crate) fn install(file: &Path, content: &str) -> io::Result<()> {
     super::write_atomic(file, content)
 }
 
-pub(crate) fn uninstall(dir: &Path) -> io::Result<()> {
-    match fs::remove_dir_all(dir) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
+pub(crate) fn uninstall(file: &Path) -> io::Result<()> {
+    match fs::remove_file(file) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
     }
+    if let Some(dir) = file.parent() {
+        super::prune_dir_if_empty(dir);
+        if let Some(parent) = dir.parent() {
+            super::prune_dir_if_empty(parent);
+        }
+    }
+    Ok(())
 }

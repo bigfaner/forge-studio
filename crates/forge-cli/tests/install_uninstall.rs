@@ -165,10 +165,16 @@ fn user_uninstall_removes_skill_dir() {
         Some("claude"),
     ));
     assert!(!skill_dir(home.path()).exists(), "卸载后技能目录移除");
-    let content = must(fs::read_to_string(claude_md(home.path())));
     assert!(
-        !content.contains(BEGIN) && !content.contains(END),
-        "托管块已移除"
+        !skill_dir(home.path())
+            .parent()
+            .expect("skills 目录")
+            .exists(),
+        "清空的 skills 目录一并移除"
+    );
+    assert!(
+        !claude_md(home.path()).exists(),
+        "卸载只留托管块的 CLAUDE.md 应恢复到不存在"
     );
 }
 

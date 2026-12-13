@@ -12,6 +12,7 @@ pub(crate) mod render;
 pub(crate) mod skill;
 
 use std::fmt;
+use std::fs;
 use std::io;
 use std::path::Path;
 
@@ -77,6 +78,11 @@ const AGY_HINTS: [&str; 2] = [
     "提示：请在 Antigravity App 界面放行 forge 的 MCP 工具（App 侧权限不在本命令写入范围内）。",
     "提示：全局与项目级同时定义同名服务 forge 时会冲突，先运行的服务占住名字。",
 ];
+
+/// 卸载清场的收尾：目录只在变空时移除（NotFound / 非空都视为无需处理），尽力而为不阻塞卸载。
+pub(crate) fn prune_dir_if_empty(dir: &Path) {
+    let _ = fs::remove_dir(dir);
+}
 
 /// `claude`：已在 PATH 上解析出的启动命令；`None` 表示缺席，登记直接报错不发起调用。
 pub(crate) fn run(
@@ -148,7 +154,7 @@ pub(crate) fn run_with_reporter(
         if let Some(agents_md) = &layout.agents_md {
             block::uninstall(agents_md)?;
         }
-        skill::uninstall(&layout.skill_dir)?;
+        skill::uninstall(&layout.skill_file)?;
         expert::uninstall(&layout.agents_dir, render_host(args.agent))?;
     } else {
         if let Some(settings) = &layout.settings_file {

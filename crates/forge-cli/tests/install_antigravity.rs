@@ -25,6 +25,8 @@ const EXPERT_NAMES: &[&str] = &[
     "security-auditor",
 ];
 
+const BEGIN_BLOCK: &str = "<!-- forge-studio:tenets v0 -->";
+
 /// 只让登记路径返回成功，判据焦点在文件落点上。
 struct NoopRunner;
 
@@ -67,10 +69,7 @@ fn installed_expert_names(agents: &Path) -> Vec<String> {
 }
 
 fn expected_expert_names() -> Vec<String> {
-    let mut names: Vec<String> = EXPERT_NAMES
-        .iter()
-        .map(std::string::ToString::to_string)
-        .collect();
+    let mut names: Vec<String> = EXPERT_NAMES.iter().map(ToString::to_string).collect();
     names.sort();
     names
 }
@@ -583,10 +582,9 @@ fn uninstall_removes_expert_files_with_marker() {
         Some("claude"),
     ));
 
-    assert_eq!(
-        installed_expert_names(&agents),
-        Vec::<String>::new(),
-        "带本应用标记的专家文件应全部移除"
+    assert!(
+        !agents.exists(),
+        "带本应用标记的专家文件应全部移除，清空的 agents 目录一并移除"
     );
 }
 
@@ -652,5 +650,107 @@ fn install_skips_existing_expert_file_without_marker() {
         installed_expert_names(&agents).len(),
         EXPERT_NAMES.len(),
         "其余专家照常写入"
+    );
+}
+
+#[test]
+fn uninstall_restores_absent_config_paths_after_install() {
+    let root = must(tempdir());
+    let (home, _, _) = agy_user(root.path());
+    let config = home.join(".gemini").join("config");
+    let agents_md = config.join("AGENTS.md");
+    let skills = config.join("skills");
+    let agents = config.join("agents");
+
+    must(install::run(
+        &install_args(Scope::User),
+        home,
+        home,
+        &NoopRunner,
+        Some("claude"),
+    ));
+    assert!(agents_md.exists(), "安装应写出 AGENTS.md");
+    must(install::run(
+        &agy_uninstall_args(Scope::User),
+        home,
+        home,
+        &NoopRunner,
+        Some("claude"),
+    ));
+
+    assert!(!agents_md.exists(), "卸载后本应用创建的 AGENTS.md 不应残留");
+    assert!(!skills.exists(), "卸载后清空的 skills 目录不应残留");
+    assert!(!agents.exists(), "卸载后清空的 agents 目录不应残留");
+}
+
+#[test]
+fn uninstall_keeps_preexisting_agents_md_with_user_content() {
+    let root = must(tempdir());
+    let home = root.path();
+    let agents_md = home.join(".gemini").join("config").join("AGENTS.md");
+    must(fs::create_dir_all(agents_md.parent().expect("父目录")));
+    must(fs::write(&agents_md, "# 用户内容\n\n用户自己写的正文。\n"));
+
+    must(install::run(
+        &install_args(Scope::User),
+        home,
+        home,
+        &NoopRunner,
+        Some("claude"),
+    ));
+    assert!(
+        must(fs::read_to_string(&agents_md)).contains(BEGIN_BLOCK),
+        "安装应在既有文件上追加托管块"
+    );
+
+    must(install::run(
+        &agy_uninstall_args(Scope::User),
+        home,
+        home,
+        &NoopRunner,
+        Some("claude"),
+    ));
+    assert_eq!(
+        must(fs::read_to_string(&agents_md)),
+        "# 用户内容\n\n用户自己写的正文。\n",
+        "卸载只摘托管块，用户内容逐字节保留"
+    );
+}
+
+#[test]
+fn uninstall_keeps_nonempty_skill_dir_with_foreign_files() {
+    let root = must(tempdir());
+    let (home, skill, _) = agy_user(root.path());
+    let foreign = skill.parent().expect("技能目录").join("用户自己的笔记.txt");
+    must(fs::create_dir_all(
+        foreign.parent().expect("skills/grilling"),
+    ));
+    must(fs::write(&foreign, "用户内容\n"));
+
+    must(install::run(
+        &install_args(Scope::User),
+        home,
+        home,
+        &NoopRunner,
+        Some("claude"),
+    ));
+
+    must(install::run(
+        &agy_uninstall_args(Scope::User),
+        home,
+        home,
+        &NoopRunner,
+        Some("claude"),
+    ));
+
+    assert!(!skill.exists(), "本应用的 SKILL.md 应移除");
+    assert_eq!(
+        must(fs::read_to_string(&foreign)),
+        "用户内容\n",
+        "非空技能目录里的用户文件不动"
+    );
+    assert!(
+        skill.parent().expect("技能目录").exists(),
+        "非空技能目录不删除"
     );
 }

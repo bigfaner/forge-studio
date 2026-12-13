@@ -65,6 +65,9 @@ pub(crate) fn uninstall(target: &Path) -> Result<(), BlockError> {
         end
     };
     let updated = format!("{}{}", &text[..start], &text[end..]);
+    if updated.trim().is_empty() {
+        return fs::remove_file(target).map_err(BlockError::Io);
+    }
     write_atomic(target, &updated).map_err(BlockError::Io)
 }
 
