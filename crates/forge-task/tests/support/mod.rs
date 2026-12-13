@@ -1,7 +1,52 @@
 #![allow(dead_code, reason = "共用支撑模块，各测试目标按需取用")]
 
+use std::path::Path;
+
+use chrono::{DateTime, Utc};
 use forge_db::Migration;
 use forge_db::digest_of;
+use forge_db::open_database;
+
+pub(crate) struct FixedClock(pub(crate) DateTime<Utc>);
+
+impl forge_infra::ports::Clock for FixedClock {
+    fn now(&self) -> DateTime<Utc> {
+        self.0
+    }
+}
+
+pub(crate) const FIXED_NOW: &str = "2026-06-01T08:30:00.000Z";
+
+#[cfg(test)]
+pub(crate) fn fixed_clock() -> FixedClock {
+    FixedClock(
+        DateTime::parse_from_rfc3339(FIXED_NOW)
+            .expect("fixed instant")
+            .with_timezone(&Utc),
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn open_task_db(file: &Path) -> rusqlite::Connection {
+    open_database(
+        file,
+        forge_task::migrations::TASK_DOMAIN,
+        &forge_task::migrations::task_migrations(),
+        "2026-01-01",
+    )
+    .expect("open task db")
+}
+
+/// add_tasks 公开写径尚未交付，审计夹具先直接种一行任务供外键引用。
+#[cfg(test)]
+pub(crate) fn seed_task(conn: &rusqlite::Connection, task_id: &str) {
+    conn.execute(
+        "INSERT INTO task_tasks (id, slug, local_id, title, task_type, project_key, created_at, updated_at)
+         VALUES (?1, 'audit-spec', ?3, '审计切片任务', 'coding-feature', 'test-project', ?2, ?2)",
+        rusqlite::params![task_id, FIXED_NOW, task_id],
+    )
+    .expect("seed task row");
+}
 
 pub(crate) const DIGEST_V1: &str =
     "f94ba6da511fbd8ef8a44567dbacf545d4569dc0438b89ca3e28a8a5450d840c";

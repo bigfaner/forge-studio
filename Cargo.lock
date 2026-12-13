@@ -390,7 +390,9 @@ dependencies = [
 name = "forge-task"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "forge-db",
+ "forge-infra",
  "rusqlite",
  "tempfile",
  "thiserror",
