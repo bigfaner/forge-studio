@@ -3,27 +3,61 @@
     "AddTaskItemArg": {
       "properties": {
         "acceptance_criteria": {
-          "description": "Acceptance criteria, non-empty, no blank entries; copy verbatim from the spec when decomposing.",
-          "type": "string"
+          "default": null,
+          "description": "Required non-empty; acceptance criterion list (verbatim criterion text when decomposing from a spec).",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "brief": {
           "default": null,
           "description": "Optional worker brief body.",
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "complexity": {
+          "default": null,
+          "description": "Optional complexity: low / medium / high.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "context": {
           "default": null,
           "description": "Optional context entries, each KEY=VALUE with unique non-empty keys.",
-          "type": "string"
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "depends_on": {
           "default": null,
           "description": "Optional prerequisite localIds (batch members or existing container tasks); dangling refs or cycles reject the whole batch.",
-          "type": "string"
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "expert": {
-          "description": "Expert key, form ^[a-z][a-z0-9-]*$.",
-          "type": "string"
+          "default": null,
+          "description": "Required; expert key, form ^[a-z][a-z0-9-]*$.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "fix_of": {
           "anyOf": [
@@ -37,13 +71,20 @@
           "description": "Optional fix-chain request {slug?, localId, blockSource?}: blockSource defaults to true and blocks the source task in the same transaction; the source must be in the same container."
         },
         "local_id": {
-          "description": "Batch-unique local task key within the container (e.g. '2.1'); fix cards get a server-allocated fix-<n> / disc-<n> key.",
-          "type": "string"
+          "default": null,
+          "description": "Required; batch-unique local task key within the container (e.g. '2.1'); fix cards get a server-allocated fix-<n> / disc-<n> key.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "priority": {
           "default": null,
           "description": "Optional priority: P0 / P1 / P2.",
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "scope": {
           "anyOf": [
@@ -57,21 +98,25 @@
           "description": "Optional scope {created[], modified[], removed[]}, relative forward-slash paths."
         },
         "tiers": {
-          "description": "Delivery tiers, non-empty subset of ui / public-api / internal-api / function / chore / docs.",
-          "type": "string"
+          "default": null,
+          "description": "Required non-empty; delivery tiers of the deliverable (ui / public-api / internal-api / function / chore / docs); multiple tiers take the strictest interpretation.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "title": {
-          "description": "Non-empty task title.",
-          "type": "string"
+          "default": null,
+          "description": "Required non-empty task title.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
-      "required": [
-        "local_id",
-        "title",
-        "expert",
-        "tiers",
-        "acceptance_criteria"
-      ],
       "type": "object"
     },
     "FixOfArg": {
@@ -85,8 +130,12 @@
           ]
         },
         "local_id": {
+          "default": null,
           "description": "Local id of the source task inside the container.",
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "slug": {
           "default": null,
@@ -94,9 +143,6 @@
           "type": "string"
         }
       },
-      "required": [
-        "local_id"
-      ],
       "type": "object"
     },
     "ScopeArg": {
@@ -104,17 +150,35 @@
         "created": {
           "default": null,
           "description": "Files created by this task.",
-          "type": "string"
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "modified": {
           "default": null,
           "description": "Files modified by this task.",
-          "type": "string"
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "removed": {
           "default": null,
           "description": "Files removed by this task.",
-          "type": "string"
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         }
       },
       "type": "object"

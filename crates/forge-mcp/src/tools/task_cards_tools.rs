@@ -44,13 +44,7 @@ fn expert_form_ok(expert: &str) -> bool {
     }
 }
 
-fn batch_problem(
-    index: usize,
-    field: &'static str,
-    code: &'static str,
-    message: String,
-    fix_hint: &'static str,
-) -> Value {
+fn batch_problem(index: usize, field: &str, code: &str, message: String, fix_hint: &str) -> Value {
     let mut object = serde_json::Map::new();
     object.insert("index".into(), json!(index));
     object.insert("field".into(), json!(field));
@@ -60,17 +54,47 @@ fn batch_problem(
     Value::Object(object)
 }
 
+fn given(value: Option<&str>) -> bool {
+    value.is_some_and(|v| !v.trim().is_empty())
+}
+
 fn validate_batch_fields(items: &[AddTaskItemArg]) -> Result<(), ForgeMcpError> {
     let mut problems: Vec<Value> = Vec::new();
     for (index, item) in items.iter().enumerate() {
-        if !expert_form_ok(&item.expert) {
+        if !given(item.local_id.as_deref()) {
             problems.push(batch_problem(
+                index,
+                "local_id",
+                "ERR_INPUT_CONTRACT",
+                "local_id 缺席或空白".to_owned(),
+                "local_id 必填——批内唯一，修复卡须为 fix-<n> / disc-<n> 形",
+            ));
+        }
+        if !given(item.title.as_deref()) {
+            problems.push(batch_problem(
+                index,
+                "title",
+                "ERR_INPUT_CONTRACT",
+                "title 缺席或空白".to_owned(),
+                "title 必填非空",
+            ));
+        }
+        match item.expert.as_deref() {
+            None | Some("") => problems.push(batch_problem(
+                index,
+                "expert",
+                "ERR_EXPERT_REQUIRED",
+                "expert 缺席".to_owned(),
+                "expert 必填——指派专家键",
+            )),
+            Some(expert) if !expert_form_ok(expert) => problems.push(batch_problem(
                 index,
                 "expert",
                 "ERR_EXPERT_INVALID",
-                format!("expert '{}' 形制须为 ^[a-z][a-z0-9-]*$", item.expert),
+                format!("expert '{expert}' 形制须为 ^[a-z][a-z0-9-]*$"),
                 "修正专家键形制后整批重交",
-            ));
+            )),
+            Some(_) => {}
         }
         if let Some(context) = &item.context {
             let mut seen: Vec<&str> = Vec::new();
@@ -137,12 +161,18 @@ struct AddedCard {
     reused: bool,
 }
 
+struct CardExtras {
+    expert: String,
+    complexity: Option<String>,
+}
+
 struct OwnedItem {
     local_id: String,
     title: String,
     brief: Option<String>,
     ac_json: Option<String>,
     priority: Option<String>,
+    complexity: Option<String>,
     tiers_json: Option<String>,
     scope_json: Option<String>,
     context_json: Option<String>,
@@ -189,6 +219,11 @@ async fn handle_add_tasks(ctx: &ServerCtx, args: AddTasksArgs) -> Result<String,
         .iter()
         .map(|item| {
             let fix_local_id = item.fix_of.as_ref().map_or(Ok(None), |fix| {
+                let Some(source_local_id) = non_empty(fix.local_id.clone()) else {
+                    return Err(ForgeMcpError::args_invalid(
+                        "fix_of.local_id 必填非空——修复链源任务定位键".to_owned(),
+                    ));
+                };
                 if let Some(fix_slug) = &fix.slug
                     && fix_slug != &args.slug
                 {
@@ -197,21 +232,30 @@ async fn handle_add_tasks(ctx: &ServerCtx, args: AddTasksArgs) -> Result<String,
                         args.slug
                     )));
                 }
-                Ok(Some(fix.local_id.clone()))
+                Ok(Some(source_local_id))
             })?;
             Ok(OwnedItem {
-                local_id: item.local_id.clone(),
-                title: item.title.clone(),
+                local_id: item.local_id.clone().unwrap_or_default(),
+                title: item.title.clone().unwrap_or_default(),
                 brief: non_empty(item.brief.clone()),
-                ac_json: Some(
-                    serde_json::to_string(&item.acceptance_criteria)
-                        .map_err(|err| ForgeMcpError::args_invalid(err.to_string()))?,
-                ),
+                ac_json: item
+                    .acceptance_criteria
+                    .as_ref()
+                    .map(|ac| {
+                        serde_json::to_string(ac)
+                            .map_err(|err| ForgeMcpError::args_invalid(err.to_string()))
+                    })
+                    .transpose()?,
                 priority: non_empty(item.priority.clone()),
-                tiers_json: Some(
-                    serde_json::to_string(&item.tiers)
-                        .map_err(|err| ForgeMcpError::args_invalid(err.to_string()))?,
-                ),
+                complexity: non_empty(item.complexity.clone()),
+                tiers_json: item
+                    .tiers
+                    .as_ref()
+                    .map(|tiers| {
+                        serde_json::to_string(tiers)
+                            .map_err(|err| ForgeMcpError::args_invalid(err.to_string()))
+                    })
+                    .transpose()?,
                 scope_json: item.scope.as_ref().map(scope_json_of),
                 context_json: item
                     .context
@@ -223,7 +267,7 @@ async fn handle_add_tasks(ctx: &ServerCtx, args: AddTasksArgs) -> Result<String,
                     .fix_of
                     .as_ref()
                     .is_some_and(|fix| fix.block_source.unwrap_or(true)),
-                expert: non_empty(Some(item.expert.clone())),
+                expert: non_empty(item.expert.clone()),
             })
         })
         .collect::<Result<Vec<_>, ForgeMcpError>>()?;
@@ -231,7 +275,7 @@ async fn handle_add_tasks(ctx: &ServerCtx, args: AddTasksArgs) -> Result<String,
     let project_key = address.project_key;
     let slug = args.slug.clone();
     let results = task_db_call!(ctx, |conn| {
-        let mut results: Vec<(AddedCard, Option<String>)> = Vec::new();
+        let mut results: Vec<(AddedCard, CardExtras)> = Vec::new();
 
         let regular: Vec<&OwnedItem> = owned
             .iter()
@@ -267,17 +311,26 @@ async fn handle_add_tasks(ctx: &ServerCtx, args: AddTasksArgs) -> Result<String,
             for added in forge_task::add::batch_add_tasks(&conn, clock.as_ref(), &input)
                 .map_err(|err| ForgeMcpError::from_task(&err))?
             {
-                let expert = regular
+                let extras = regular
                     .iter()
                     .find(|item| item.local_id == added.local_id)
-                    .and_then(|item| item.expert.clone());
+                    .map(|item| CardExtras {
+                        expert: item.expert.clone().unwrap_or_default(),
+                        complexity: item.complexity.clone(),
+                    })
+                    .ok_or_else(|| {
+                        ForgeMcpError::args_invalid(format!(
+                            "批内结果 {} 无法映射回入参项",
+                            added.local_id
+                        ))
+                    })?;
                 results.push((
                     AddedCard {
                         local_id: added.local_id,
                         task_id: added.task_id,
                         reused: false,
                     },
-                    expert,
+                    extras,
                 ));
             }
         }
@@ -306,26 +359,26 @@ async fn handle_add_tasks(ctx: &ServerCtx, args: AddTasksArgs) -> Result<String,
                     task_id: added.task_id,
                     reused: added.reused,
                 },
-                item.expert.clone(),
+                CardExtras {
+                    expert: item.expert.clone().unwrap_or_default(),
+                    complexity: item.complexity.clone(),
+                },
             ));
         }
 
-        for (card, expert) in &results {
+        for (card, extras) in &results {
             if card.reused {
                 continue;
             }
-            let Some(expert) = expert else {
-                continue;
-            };
             let input = UpdateTaskInput {
                 project_key: &project_key,
                 slug: &slug,
                 local_id: &card.local_id,
                 title: None,
                 brief: None,
-                expert: Some(expert),
+                expert: Some(extras.expert.as_str()),
                 priority: None,
-                complexity: None,
+                complexity: extras.complexity.as_deref(),
                 acceptance_criteria_json: None,
                 tiers_json: None,
                 scope_json: None,
@@ -499,42 +552,46 @@ pub struct AddTasksArgs {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct AddTaskItemArg {
     #[schemars(
-        description = "Batch-unique local task key within the container (e.g. '2.1'); fix cards get a server-allocated fix-<n> / disc-<n> key."
+        description = "Required; batch-unique local task key within the container (e.g. '2.1'); fix cards get a server-allocated fix-<n> / disc-<n> key."
     )]
-    pub local_id: String,
-    #[schemars(description = "Non-empty task title.")]
-    pub title: String,
-    #[schemars(with = "String", description = "Optional worker brief body.")]
+    #[serde(default)]
+    pub local_id: Option<String>,
+    #[schemars(description = "Required non-empty task title.")]
+    #[serde(default)]
+    pub title: Option<String>,
+    #[schemars(description = "Optional worker brief body.")]
     #[serde(default)]
     pub brief: Option<String>,
-    #[schemars(with = "String", description = "Expert key, form ^[a-z][a-z0-9-]*$.")]
-    pub expert: String,
+    #[schemars(description = "Required; expert key, form ^[a-z][a-z0-9-]*$.")]
+    #[serde(default)]
+    pub expert: Option<String>,
     #[schemars(
-        with = "String",
-        description = "Delivery tiers, non-empty subset of ui / public-api / internal-api / function / chore / docs."
+        description = "Required non-empty; delivery tiers of the deliverable (ui / public-api / internal-api / function / chore / docs); multiple tiers take the strictest interpretation."
     )]
-    pub tiers: Vec<String>,
+    #[serde(default)]
+    pub tiers: Option<Vec<String>>,
     #[schemars(
-        with = "String",
-        description = "Acceptance criteria, non-empty, no blank entries; copy verbatim from the spec when decomposing."
+        description = "Required non-empty; acceptance criterion list (verbatim criterion text when decomposing from a spec)."
     )]
-    pub acceptance_criteria: Vec<String>,
-    #[schemars(with = "String", description = "Optional priority: P0 / P1 / P2.")]
+    #[serde(default)]
+    pub acceptance_criteria: Option<Vec<String>>,
+    #[schemars(description = "Optional priority: P0 / P1 / P2.")]
     #[serde(default)]
     pub priority: Option<String>,
+    #[schemars(description = "Optional complexity: low / medium / high.")]
+    #[serde(default)]
+    pub complexity: Option<String>,
     #[schemars(
         description = "Optional scope {created[], modified[], removed[]}, relative forward-slash paths."
     )]
     #[serde(default)]
     pub scope: Option<ScopeArg>,
     #[schemars(
-        with = "String",
         description = "Optional context entries, each KEY=VALUE with unique non-empty keys."
     )]
     #[serde(default)]
     pub context: Option<Vec<String>>,
     #[schemars(
-        with = "String",
         description = "Optional prerequisite localIds (batch members or existing container tasks); dangling refs or cycles reject the whole batch."
     )]
     #[serde(default)]
@@ -549,13 +606,13 @@ pub struct AddTaskItemArg {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct ScopeArg {
     #[serde(default)]
-    #[schemars(with = "String", description = "Files created by this task.")]
+    #[schemars(description = "Files created by this task.")]
     pub created: Option<Vec<String>>,
     #[serde(default)]
-    #[schemars(with = "String", description = "Files modified by this task.")]
+    #[schemars(description = "Files modified by this task.")]
     pub modified: Option<Vec<String>>,
     #[serde(default)]
-    #[schemars(with = "String", description = "Files removed by this task.")]
+    #[schemars(description = "Files removed by this task.")]
     pub removed: Option<Vec<String>>,
 }
 
@@ -567,8 +624,9 @@ pub struct FixOfArg {
         description = "Container slug of the source task; must match the batch container slug."
     )]
     pub slug: Option<String>,
+    #[serde(default)]
     #[schemars(description = "Local id of the source task inside the container.")]
-    pub local_id: String,
+    pub local_id: Option<String>,
     #[serde(default)]
     #[schemars(
         description = "Block the source task (default true): pending-wait edge + source moved to blocked in the same transaction."
@@ -606,16 +664,10 @@ pub struct UpdateTaskArgs {
     )]
     #[serde(default)]
     pub complexity: Option<String>,
-    #[schemars(
-        with = "String",
-        description = "Full acceptance-criteria replacement, non-empty (optional)."
-    )]
+    #[schemars(description = "Full acceptance-criteria replacement, non-empty (optional).")]
     #[serde(default)]
     pub acceptance_criteria: Option<Vec<String>>,
-    #[schemars(
-        with = "String",
-        description = "Full tiers replacement, non-empty six-tier vocabulary (optional)."
-    )]
+    #[schemars(description = "Full tiers replacement, non-empty six-tier vocabulary (optional).")]
     #[serde(default)]
     pub tiers: Option<Vec<String>>,
     #[schemars(
@@ -623,10 +675,7 @@ pub struct UpdateTaskArgs {
     )]
     #[serde(default)]
     pub scope: Option<ScopeArg>,
-    #[schemars(
-        with = "String",
-        description = "Full context replacement, KEY=VALUE entries (optional)."
-    )]
+    #[schemars(description = "Full context replacement, KEY=VALUE entries (optional).")]
     #[serde(default)]
     pub context: Option<Vec<String>>,
     #[schemars(
@@ -645,13 +694,10 @@ pub struct UpdateTaskArgs {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct DependsOnArg {
     #[serde(default)]
-    #[schemars(with = "String", description = "Local ids to add as prerequisites.")]
+    #[schemars(description = "Local ids to add as prerequisites.")]
     pub add: Option<Vec<String>>,
     #[serde(default)]
-    #[schemars(
-        with = "String",
-        description = "Existing prerequisite local ids to remove."
-    )]
+    #[schemars(description = "Existing prerequisite local ids to remove.")]
     pub remove: Option<Vec<String>>,
 }
 

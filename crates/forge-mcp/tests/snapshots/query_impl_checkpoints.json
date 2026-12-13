@@ -4,7 +4,13 @@
     "marks": {
       "default": null,
       "description": "Optional mark filter (closed vocabulary: first-pass-complete / retro-done / review-wave-N / stabilized / merged / derived-to-child).",
-      "type": "string"
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
     },
     "project_path": {
       "default": null,

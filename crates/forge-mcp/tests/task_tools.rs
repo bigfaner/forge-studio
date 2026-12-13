@@ -487,9 +487,7 @@ async fn submit_settle_and_review_flow_end_to_end() {
             "local_id": "1",
             "result": "success",
             "summary": "已完成",
-            "ac_results": [
-                { "criterion": "判据甲达成", "met": true, "evidence": "ok" },
-            ],
+            "ac_results": [{ "met": true, "evidence": "ok" }],
             "project_path": project_arg(&session),
         }),
     )
@@ -506,9 +504,11 @@ async fn submit_settle_and_review_flow_end_to_end() {
             "result": "success",
             "summary": "已完成",
             "ac_results": [
-                { "criterion": "判据甲达成", "met": true, "evidence": "ok" },
-                { "criterion": "判据乙达成", "met": true, "evidence": "ok" },
+                { "met": true, "evidence": "ok" },
+                { "met": true, "evidence": "ok" },
             ],
+            "key_decisions": ["判据原文由工具层按定义同序回填"],
+            "notes": "对齐 dsh 入参结构",
             "evidence": {
                 "face": "internal-api",
                 "artifacts": ["evidence/it.rs"],
@@ -705,6 +705,234 @@ async fn checkpoints_record_query_and_metrics() {
     .await
     .expect_err("词表外标记应拒绝");
     assert_eq!(err.code, "ERR_TOOL_ARGS_INVALID", "{err:?}");
+}
+
+fn s() -> Value {
+    json!({ "type": "string" })
+}
+
+fn a(items: &Value) -> Value {
+    json!({ "type": "array", "items": items })
+}
+
+fn b() -> Value {
+    json!({ "type": "boolean" })
+}
+
+fn n() -> Value {
+    json!({ "type": "number" })
+}
+
+fn o(required: &[&str], fields: &Value) -> Value {
+    json!({ "type": "object", "required": required, "fields": fields })
+}
+
+fn scope_fields() -> Value {
+    json!({
+        "created": a(&s()),
+        "modified": a(&s()),
+        "removed": a(&s()),
+    })
+}
+
+fn deref_node<'v>(schema: &'v Value, defs: Option<&'v Value>) -> &'v Value {
+    if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
+        let id = reference.trim_start_matches("#/$defs/");
+        return deref_node(&defs.expect("$defs 应在场")[id], defs);
+    }
+    if let Some(members) = schema.get("anyOf").and_then(Value::as_array)
+        && let Some(member) = members
+            .iter()
+            .find(|m| m.get("type").and_then(Value::as_str) != Some("null"))
+    {
+        return deref_node(member, defs);
+    }
+    schema
+}
+
+fn extract_node(schema: &Value, defs: Option<&Value>) -> Value {
+    let resolved = deref_node(schema, defs);
+    if let Some(properties) = resolved.get("properties").and_then(Value::as_object) {
+        let fields: serde_json::Map<String, Value> = properties
+            .iter()
+            .map(|(key, node)| (key.clone(), extract_node(node, defs)))
+            .collect();
+        let required = resolved
+            .get("required")
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+        return json!({ "type": "object", "required": required, "fields": fields });
+    }
+    let type_names: Vec<&str> = match resolved.get("type") {
+        Some(Value::String(t)) => vec![t.as_str()],
+        Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).collect(),
+        _ => vec![],
+    };
+    let type_name = type_names
+        .into_iter()
+        .find(|t| *t != "null")
+        .expect("schema 节点应带类型");
+    if type_name == "array" {
+        return json!({
+            "type": "array",
+            "items": extract_node(resolved.get("items").unwrap_or(&Value::Null), defs),
+        });
+    }
+    json!({ "type": type_name })
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "十一个工具的期望结构逐字段抄录自 dsh 钉住提交，折叠会牺牲逐字段可比对性"
+)]
+fn dsh_input_contract() -> serde_json::Map<String, Value> {
+    let contract = json!({
+        "add_tasks": o(
+            &["slug", "tasks"],
+            &json!({
+                "slug": s(),
+                "tasks": a(&o(
+                    &[],
+                    &json!({
+                        "local_id": s(),
+                        "title": s(),
+                        "expert": s(),
+                        "tiers": a(&s()),
+                        "brief": s(),
+                        "acceptance_criteria": a(&s()),
+                        "priority": s(),
+                        "complexity": s(),
+                        "scope": o(&[], &scope_fields()),
+                        "context": a(&s()),
+                        "depends_on": a(&s()),
+                        "fix_of": o(
+                            &[],
+                            &json!({ "slug": s(), "local_id": s(), "block_source": b() }),
+                        ),
+                    }),
+                )),
+            }),
+        ),
+        "update_task": o(
+            &["slug", "local_id"],
+            &json!({
+                "slug": s(),
+                "local_id": s(),
+                "title": s(),
+                "expert": s(),
+                "priority": s(),
+                "complexity": s(),
+                "brief": s(),
+                "acceptance_criteria": a(&s()),
+                "scope": o(&[], &scope_fields()),
+                "tiers": a(&s()),
+                "context": a(&s()),
+                "depends_on": o(&[], &json!({ "add": a(&s()), "remove": a(&s()) })),
+            }),
+        ),
+        "list_tasks": o(&[], &json!({ "slug": s(), "search": s(), "status": a(&s()) })),
+        "query_task": o(&["slug", "local_id"], &json!({ "slug": s(), "local_id": s() })),
+        "task_stats": o(&[], &json!({ "slug": s() })),
+        "submit_task": o(
+            &["slug", "local_id", "result"],
+            &json!({
+                "slug": s(),
+                "local_id": s(),
+                "result": s(),
+                "summary": s(),
+                "gate": o(
+                    &[],
+                    &json!({ "compile": b(), "fmt": b(), "lint": b(), "test": b(), "coverage": n() }),
+                ),
+                "ac_results": a(&o(&["met"], &json!({ "met": b(), "evidence": s() }))),
+                "files": o(&[], &json!({
+                    "created": a(&s()),
+                    "modified": a(&s()),
+                    "removed": a(&s()),
+                })),
+                "evidence": o(
+                    &[],
+                    &json!({
+                        "face": s(),
+                        "artifacts": a(&s()),
+                        "tiers": o(&[], &json!({ "integration": a(&s()), "unit": a(&s()) })),
+                        "note": s(),
+                    }),
+                ),
+                "evidence_debt": o(
+                    &[],
+                    &json!({ "suite": s(), "specs": a(&s()), "note": s() }),
+                ),
+                "blocked": o(
+                    &["reason"],
+                    &json!({ "reason": s(), "kind": s(), "recurrence_of": s() }),
+                ),
+                "key_decisions": a(&s()),
+                "commit_hash": s(),
+                "notes": s(),
+            }),
+        ),
+        "review_task_ac": o(
+            &["slug", "local_id", "results"],
+            &json!({
+                "slug": s(),
+                "local_id": s(),
+                "results": a(&o(
+                    &[],
+                    &json!({
+                        "criterion": s(),
+                        "met": b(),
+                        "evidence": s(),
+                        "sources": a(&s()),
+                    }),
+                )),
+                "note": s(),
+            }),
+        ),
+        "transition_task": o(
+            &["slug", "local_id", "to_status", "reason"],
+            &json!({ "slug": s(), "local_id": s(), "to_status": s(), "reason": s() }),
+        ),
+        "requeue_task": o(
+            &["slug", "local_id", "brief", "reason"],
+            &json!({ "slug": s(), "local_id": s(), "brief": s(), "reason": s() }),
+        ),
+        "record_impl_checkpoint": o(&["slug", "mark"], &json!({ "slug": s(), "mark": s() })),
+        "query_impl_checkpoints": o(&[], &json!({ "slug": s(), "marks": a(&s()) })),
+    });
+    contract.as_object().expect("契约常量应为对象").clone()
+}
+
+#[tokio::test]
+async fn task_tool_input_schemas_match_the_dsh_pinned_contract() {
+    let session = session();
+    let tools = session
+        .client
+        .list_tools(None)
+        .await
+        .expect("tools/list 失败");
+    let expected = dsh_input_contract();
+    for tool in &tools.tools {
+        let name = tool.name.as_ref();
+        let Some(expected_node) = expected.get(name) else {
+            continue;
+        };
+        let schema = serde_json::to_value(&tool.input_schema).expect("schema 序列化失败");
+        let mut actual = extract_node(&schema, schema.get("$defs"));
+        let fields = actual["fields"].as_object_mut().expect("顶层应为对象节点");
+        fields.remove("project_path");
+        if name == "review_task_ac" {
+            fields.remove("caller");
+            let required = actual["required"]
+                .as_array_mut()
+                .expect("required 应为数组");
+            required.retain(|key| key != "caller");
+        }
+        assert_eq!(
+            &actual, expected_node,
+            "工具 {name} 的入参结构与 dsh 钉住提交 91a4736d 不一致"
+        );
+    }
 }
 
 #[tokio::test]

@@ -64,23 +64,7 @@ async fn handle_submit_task(
             non_empty(blocked.recurrence_of.clone()),
         )
     });
-    let ac_results_json = args.ac_results.as_ref().map(|items| {
-        Value::Array(
-            items
-                .iter()
-                .map(|item| {
-                    let mut object = serde_json::Map::new();
-                    object.insert("criterion".to_owned(), json!(item.criterion));
-                    object.insert("met".to_owned(), json!(item.met));
-                    if let Some(evidence) = non_empty(item.evidence.clone()) {
-                        object.insert("evidence".to_owned(), json!(evidence));
-                    }
-                    Value::Object(object)
-                })
-                .collect::<Vec<_>>(),
-        )
-        .to_string()
-    });
+    let ac_results_owned = args.ac_results.clone();
     let file_groups_owned = args.files.as_ref().map(|files| {
         let removed: Vec<&String> = files.removed.iter().collect();
         let top: Vec<String> = files
@@ -111,13 +95,27 @@ async fn handle_submit_task(
             non_empty(evidence.note.clone()),
         )
     });
-    let debt_owned = args.evidence_debt.as_ref().map(|debt| {
-        (
-            debt.suite.clone(),
-            debt.specs.clone(),
-            non_empty(debt.note.clone()),
-        )
-    });
+    let debt_owned = args
+        .evidence_debt
+        .as_ref()
+        .map(|debt| {
+            let suite = non_empty(debt.suite.clone()).ok_or_else(|| {
+                ForgeMcpError::args_invalid(
+                    "evidence_debt.suite 必填非空——e2e 欠账套件名".to_owned(),
+                )
+            })?;
+            if debt.specs.as_ref().is_none_or(Vec::is_empty) {
+                return Err(ForgeMcpError::args_invalid(
+                    "evidence_debt.specs 必填非空——欠账覆盖的规格文件清单".to_owned(),
+                ));
+            }
+            Ok((
+                suite,
+                debt.specs.clone().unwrap_or_default(),
+                non_empty(debt.note.clone()),
+            ))
+        })
+        .transpose()?;
     let receipt_is_success = matches!(result, SubmitResult::Success);
     let receipt_has_debt = debt_owned.is_some();
     let summary = non_empty(args.summary.clone());
@@ -194,6 +192,51 @@ async fn handle_submit_task(
         let files_top = file_groups_owned
             .as_ref()
             .map(|(_, _, _, top)| str_refs(top));
+        let definition = forge_task::query::query_task(
+            &conn,
+            &forge_task::query::QueryTaskInput {
+                project_key: &project_key,
+                slug: &slug,
+                local_id: &local_id,
+                include: forge_task::query::QueryInclude {
+                    prerequisites: false,
+                    waiting_on_me: false,
+                    records: false,
+                    sessions: false,
+                },
+            },
+        )
+        .map_err(|err| ForgeMcpError::from_task(&err))?;
+        let definition_criteria = &definition.task.acceptance_criteria;
+        if ac_results_owned.as_ref().map_or(0, Vec::len) != definition_criteria.len() {
+            return Err(ForgeMcpError::spec_with(
+                "ERR_AC_CRITERIA_MISMATCH",
+                format!(
+                    "ac_results 条数不符：{} 项，任务定义 {} 条判据——同数同序逐条对齐",
+                    ac_results_owned.as_ref().map_or(0, Vec::len),
+                    definition_criteria.len()
+                ),
+                json!({ "code": "ERR_AC_CRITERIA_MISMATCH" }),
+            ));
+        }
+        let ac_results_json = ac_results_owned.as_ref().map(|items| {
+            Value::Array(
+                items
+                    .iter()
+                    .zip(definition_criteria)
+                    .map(|(item, criterion)| {
+                        let mut object = serde_json::Map::new();
+                        object.insert("criterion".to_owned(), json!(criterion));
+                        object.insert("met".to_owned(), json!(item.met));
+                        if let Some(evidence) = non_empty(item.evidence.clone()) {
+                            object.insert("evidence".to_owned(), json!(evidence));
+                        }
+                        Value::Object(object)
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .to_string()
+        });
         let input = SubmitInput {
             project_key: &project_key,
             slug: &slug,
@@ -281,15 +324,27 @@ async fn handle_review_task_ac(
     let results: Vec<(String, bool, String, Vec<String>)> = args
         .results
         .iter()
-        .map(|item| {
-            (
-                item.criterion.clone(),
-                item.met,
-                item.evidence.clone(),
+        .enumerate()
+        .map(|(index, item)| {
+            let criterion = non_empty(item.criterion.clone()).ok_or_else(|| {
+                ForgeMcpError::args_invalid(format!(
+                    "results[{index}].criterion 必填非空——判据原文逐字对齐"
+                ))
+            })?;
+            let met = item.met.ok_or_else(|| {
+                ForgeMcpError::args_invalid(format!("results[{index}].met 必填布尔"))
+            })?;
+            let evidence = non_empty(item.evidence.clone()).ok_or_else(|| {
+                ForgeMcpError::args_invalid(format!("results[{index}].evidence 必填非空——核验凭证"))
+            })?;
+            Ok((
+                criterion,
+                met,
+                evidence,
                 item.sources.clone().unwrap_or_default(),
-            )
+            ))
         })
-        .collect();
+        .collect::<Result<Vec<_>, ForgeMcpError>>()?;
     let outcome = task_db_call!(ctx, |conn| {
         let mut conn = conn;
         let source_refs: Vec<Vec<&str>> = results
@@ -398,7 +453,7 @@ pub struct SubmitTaskArgs {
     #[serde(default)]
     pub summary: Option<String>,
     #[schemars(
-        description = "One item per acceptance criterion, same count and order as the definition side: {criterion, met, evidence?}. Required when the task has criteria."
+        description = "Acceptance-criterion verification results — one item per criterion, same count and order as the task definition; each item {met, evidence?} with evidence a one-line proof (test/command + result; long output goes to disk, pass only the path). Do not restate criterion text — the tool fills it verbatim from the definition; omitting counts as 0 items."
     )]
     #[serde(default)]
     pub ac_results: Option<Vec<AcResultArg>>,
@@ -433,6 +488,12 @@ pub struct SubmitTaskArgs {
     )]
     #[serde(default)]
     pub blocked: Option<BlockedArg>,
+    #[schemars(description = "Key decisions, split out of the summary.")]
+    #[serde(default)]
+    pub key_decisions: Option<Vec<String>>,
+    #[schemars(description = "Free-form notes.")]
+    #[serde(default)]
+    pub notes: Option<String>,
     #[schemars(
         with = "String",
         description = "Optional project root (absolute path). Defaults to the server process working directory."
@@ -443,12 +504,7 @@ pub struct SubmitTaskArgs {
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct AcResultArg {
-    #[schemars(
-        with = "String",
-        description = "Criterion text aligned with the definition side."
-    )]
-    pub criterion: String,
-    #[schemars(description = "Whether this criterion is met.")]
+    #[schemars(description = "Whether this criterion is verified.")]
     pub met: bool,
     #[schemars(
         with = "String",
@@ -467,7 +523,6 @@ pub struct EvidenceArg {
     #[serde(default)]
     pub face: Option<String>,
     #[schemars(
-        with = "String",
         description = "Artifact paths (screenshots/logs/trace/test files); every entry must exist on disk."
     )]
     #[serde(default)]
@@ -489,13 +544,11 @@ pub struct EvidenceArg {
 pub struct TiersArg {
     #[serde(default)]
     #[schemars(
-        with = "String",
         description = "Integration test paths covering the changed surface (required non-empty when the card declares internal-api)."
     )]
     pub integration: Option<Vec<String>>,
     #[serde(default)]
     #[schemars(
-        with = "String",
         description = "Unit test paths covering the changed surface (required non-empty when the card declares function)."
     )]
     pub unit: Option<Vec<String>>,
@@ -503,16 +556,14 @@ pub struct TiersArg {
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct EvidenceDebtArg {
+    #[schemars(description = "e2e evidence-debt suite name (e.g. 'e2e').")]
+    #[serde(default)]
+    pub suite: Option<String>,
     #[schemars(
-        with = "String",
-        description = "e2e evidence-debt suite name (e.g. 'e2e')."
-    )]
-    pub suite: String,
-    #[schemars(
-        with = "String",
         description = "Spec paths the owed e2e assertions cover (must be e2e journey spec files present in the checkout)."
     )]
-    pub specs: Vec<String>,
+    #[serde(default)]
+    pub specs: Option<Vec<String>>,
     #[schemars(
         with = "String",
         description = "What evidence is owed and why (optional)."
@@ -524,13 +575,13 @@ pub struct EvidenceDebtArg {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct FilesArg {
     #[serde(default)]
-    #[schemars(with = "String", description = "Files created by this task.")]
+    #[schemars(description = "Files created by this task.")]
     pub created: Vec<String>,
     #[serde(default)]
-    #[schemars(with = "String", description = "Files modified by this task.")]
+    #[schemars(description = "Files modified by this task.")]
     pub modified: Vec<String>,
     #[serde(default)]
-    #[schemars(with = "String", description = "Files deleted by this task.")]
+    #[schemars(description = "Files deleted by this task.")]
     pub removed: Vec<String>,
 }
 
@@ -603,16 +654,17 @@ pub struct ReviewTaskAcArgs {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct ReviewResultArg {
     #[schemars(
-        with = "String",
         description = "Criterion text, verbatim hit against definition-side criteria or historical settlement items."
     )]
-    pub criterion: String,
+    #[serde(default)]
+    pub criterion: Option<String>,
     #[schemars(description = "Whether this criterion is met.")]
-    pub met: bool,
-    #[schemars(with = "String", description = "Evidence for the verdict.")]
-    pub evidence: String,
+    #[serde(default)]
+    pub met: Option<bool>,
+    #[schemars(description = "Evidence for the verdict.")]
+    #[serde(default)]
+    pub evidence: Option<String>,
     #[schemars(
-        with = "String",
         description = "Historical settlement item texts absorbed by this verdict; the union must cover every unalignable item of the latest settlement."
     )]
     #[serde(default)]

@@ -375,7 +375,6 @@ pub struct QueryImplCheckpointsArgs {
     #[serde(default)]
     pub slug: Option<String>,
     #[schemars(
-        with = "String",
         description = "Optional mark filter (closed vocabulary: first-pass-complete / retro-done / review-wave-N / stabilized / merged / derived-to-child)."
     )]
     #[serde(default)]

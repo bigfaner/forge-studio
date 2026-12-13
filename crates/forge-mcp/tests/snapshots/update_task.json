@@ -5,12 +5,24 @@
         "add": {
           "default": null,
           "description": "Local ids to add as prerequisites.",
-          "type": "string"
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "remove": {
           "default": null,
           "description": "Existing prerequisite local ids to remove.",
-          "type": "string"
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         }
       },
       "type": "object"
@@ -20,17 +32,35 @@
         "created": {
           "default": null,
           "description": "Files created by this task.",
-          "type": "string"
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "modified": {
           "default": null,
           "description": "Files modified by this task.",
-          "type": "string"
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "removed": {
           "default": null,
           "description": "Files removed by this task.",
-          "type": "string"
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         }
       },
       "type": "object"
@@ -41,7 +71,13 @@
     "acceptance_criteria": {
       "default": null,
       "description": "Full acceptance-criteria replacement, non-empty (optional).",
-      "type": "string"
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
     },
     "brief": {
       "default": null,
@@ -56,7 +92,13 @@
     "context": {
       "default": null,
       "description": "Full context replacement, KEY=VALUE entries (optional).",
-      "type": "string"
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
     },
     "depends_on": {
       "anyOf": [
@@ -106,7 +148,13 @@
     "tiers": {
       "default": null,
       "description": "Full tiers replacement, non-empty six-tier vocabulary (optional).",
-      "type": "string"
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
     },
     "title": {
       "default": null,

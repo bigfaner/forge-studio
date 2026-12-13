@@ -289,7 +289,6 @@ pub struct ListTasksArgs {
     #[serde(default)]
     pub search: Option<String>,
     #[schemars(
-        with = "String",
         description = "Status chips filter (subset of pending/in_progress/completed/blocked/suspended/interrupted/skipped/rejected); empty or omitted = all."
     )]
     #[serde(default)]

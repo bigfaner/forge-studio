@@ -22,7 +22,13 @@
     "status": {
       "default": null,
       "description": "Status chips filter (subset of pending/in_progress/completed/blocked/suspended/interrupted/skipped/rejected); empty or omitted = all.",
-      "type": "string"
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
     }
   },
   "type": "object"

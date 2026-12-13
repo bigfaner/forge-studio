@@ -3,28 +3,41 @@
     "ReviewResultArg": {
       "properties": {
         "criterion": {
+          "default": null,
           "description": "Criterion text, verbatim hit against definition-side criteria or historical settlement items.",
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "evidence": {
+          "default": null,
           "description": "Evidence for the verdict.",
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "met": {
+          "default": null,
           "description": "Whether this criterion is met.",
-          "type": "boolean"
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "sources": {
           "default": null,
           "description": "Historical settlement item texts absorbed by this verdict; the union must cover every unalignable item of the latest settlement.",
-          "type": "string"
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         }
       },
-      "required": [
-        "criterion",
-        "met",
-        "evidence"
-      ],
       "type": "object"
     }
   },
