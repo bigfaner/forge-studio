@@ -106,7 +106,7 @@ sequenceDiagram
 工人槽是同一容器内允许同时处于进行中的任务数，首期固定为 1。
 
 - 槽的占用不是计数器，是容器内 `task_status = 'in_progress'` 的行数。
-- **槽计数与领取在同一个写事务里**：领取事务内、条件更新之前执行调度域交来的谓词，谓词内数容器内进行中的任务数，未达上限才放行到条件更新。领取决词由 task-kernel 定义并接受前置谓词，调度域把槽的谓词交给它。不在事务外先数再领。内核现有的谓词拿不到连接、谓词为假时与状态竞争共用一个错误码，这两处由本 spec 改内核（见 3.1）。
+- **槽计数与领取在同一个写事务里**：领取事务内、条件更新之前执行调度域交来的谓词，谓词内数容器内进行中的任务数，未达上限才放行到条件更新。领取决词由 task-kernel 定义并接受前置谓词，调度域把槽的谓词交给它。不在事务外先数再领。内核现有的谓词拿不到连接、谓词为假时与状态竞争共用一个错误码，这两处由本 spec 改内核（见 3.1）。修正时守住两条线：改后的领取谓词统一为带连接、可返回错误的形状，与内核 `requeue` 的占用谓词同形，留在 `claim` 的签名里，调度域只装配谓词、不另建「条件更新加谓词」的写入点；要区分工人槽被占，给内核的错误枚举加专用变体，不在工具层按 from、to、face 改写错误。
 - 两个调用并发时在 `BEGIN IMMEDIATE` 上串行：后到者的事务在开始处等待，进事务复读与计数时先到者已提交，此时数到已达上限，领取不生效，回执被占。
 - **两者在同一次领取里生效**：后者保证一张任务不被两人同时领，前者保证不同时有多张在进行。谓词先于条件更新执行，两者之间没有间隙。
 
@@ -359,7 +359,7 @@ flowchart LR
 |---|---|
 | `crates/forge-dispatch/Cargo.toml`、`src/{lib,claim,slot,runs,attempts,brief,schedule,triage,progress,notices,settle,linkage,errors}.rs`、`src/migrations.rs` | 调度域 |
 | `crates/forge-dispatch/tests/` | 进程内集成测试，真实临时库 |
-| `crates/forge-task/src/claim.rs`、`src/errors.rs`（改） | 领取谓词带上连接；谓词为假单独一个错误码，定义在 errors.rs，供「回执被占」分支 |
+| `crates/forge-task/src/claim.rs`、`src/errors.rs`（改） | 领取谓词改成与 `requeue` 占用谓词同形的带连接形状；错误枚举加「谓词为假」的专用变体，供「回执被占」分支。调度域不另建领取写入点 |
 | `crates/forge-mcp/src/tools/{claim,triage,schedule}_tools.rs` | 新增工具 |
 | `crates/forge-mcp/src/tools/task_settle_tools.rs`（改） | `submit_task` 改调带挂点的结算入口，接结算后处理 |
 | `crates/forge-mcp/src/tools/mod.rs`（改） | 任务工具的开库路径并入共享开库，同一连接上应用调度域的迁移 |
@@ -538,7 +538,7 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
 | 39 | 会话参数缺席时 | 依赖身份的三个工具拒绝并提示安装 hook，不猜会话号 |
 | 40 | Antigravity 的范围 | 本期只到契约：hook 配置、输入归一、按宿主渲染；不装执行阶段专家与通用 worker，不做真机。枚举值与落点表由 agy-install 先交付 |
 | 41 | hook 子命令的装配 | 进程内直接装配调度域并开同一个库，不经 MCP；forge-cli 直依赖调度域 |
-| 42 | 内核领取谓词的修正 | 领取谓词带上连接、谓词为假单独错误码，由本 spec 改 task-kernel 的 claim；不另立 task-kernel 的卡 |
+| 42 | 内核领取谓词的修正 | 领取谓词改成与 requeue 占用谓词同形、谓词为假用错误枚举的专用变体，由本 spec 改 task-kernel 的 claim 与 errors；调度域只装配谓词，不另建领取写入点，不在工具层改写错误 |
 | 43 | 合并 main 后的触点 | `submit_task` 工具接挂点、任务工具开库路径并入共享开库、Antigravity eager 清单并入全部工具、卸载走 `uninstall`，全部记入本 spec 的 3.1 |
 | 44 | 处置超限与升级的状态 | 保持受阻态，只落待裁决的通知记录，不做状态转移；由人工转离受阻态后解除 |
 | 45 | Antigravity 的 hook 条目数 | 三个入口；`hook_check_worker_stop` 因宿主无子代理启停事件不挂载，其语义由 `Stop` 上的 `hook_check_stop` 在 worker 会话上承担 |
