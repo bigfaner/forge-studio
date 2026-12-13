@@ -265,6 +265,144 @@ fn install_hints_are_absent_from_stderr_and_uninstall() {
     ));
 }
 
+fn agy_uninstall_args(scope: Scope) -> InstallArgs {
+    InstallArgs {
+        agent: Agent::Antigravity,
+        scope,
+        uninstall: true,
+    }
+}
+
+fn user_mcp_config(home: &Path) -> std::path::PathBuf {
+    home.join(".gemini").join("config").join("mcp_config.json")
+}
+
+fn project_mcp_config(project: &Path) -> std::path::PathBuf {
+    project.join(".agents").join("mcp_config.json")
+}
+
+const SEEDED_MCP_CONFIG: &str = r#"{
+  "mcpServers": {
+    "forge": { "command": "stale-forge", "args": ["mcp"] },
+    "other": { "command": "node", "args": ["server.js"] }
+  },
+  "extraTopLevel": true
+}
+"#;
+
+#[test]
+fn uninstall_removes_forge_key_and_keeps_other_entries_user_scope() {
+    let root = must(tempdir());
+    let home = root.path();
+    let file = user_mcp_config(home);
+    must(fs::create_dir_all(file.parent().expect("父目录")));
+    must(fs::write(&file, SEEDED_MCP_CONFIG));
+
+    must(install::run(
+        &agy_uninstall_args(Scope::User),
+        home,
+        home,
+        &NoopRunner,
+        Some("claude"),
+    ));
+
+    let root: serde_json::Value =
+        serde_json::from_str(&must(fs::read_to_string(&file))).expect("应为合法 JSON");
+    let servers = root["mcpServers"].as_object().expect("mcpServers");
+    assert!(!servers.contains_key("forge"), "forge 键应被移除");
+    assert_eq!(servers.len(), 1, "其余条目不动");
+    assert_eq!(
+        servers["other"],
+        serde_json::json!({ "command": "node", "args": ["server.js"] })
+    );
+    assert_eq!(root["extraTopLevel"], serde_json::json!(true), "顶层键不动");
+}
+
+#[test]
+fn uninstall_removes_forge_key_and_keeps_other_entries_project_scope() {
+    let home = must(tempdir());
+    let project = must(tempdir());
+    let file = project_mcp_config(project.path());
+    must(fs::create_dir_all(file.parent().expect("父目录")));
+    must(fs::write(&file, SEEDED_MCP_CONFIG));
+
+    must(install::run(
+        &agy_uninstall_args(Scope::Project),
+        home.path(),
+        project.path(),
+        &NoopRunner,
+        Some("claude"),
+    ));
+
+    let root: serde_json::Value =
+        serde_json::from_str(&must(fs::read_to_string(&file))).expect("应为合法 JSON");
+    let servers = root["mcpServers"].as_object().expect("mcpServers");
+    assert!(!servers.contains_key("forge"), "forge 键应被移除");
+    assert_eq!(servers["other"]["command"], "node", "其余条目不动");
+}
+
+#[test]
+fn uninstall_removes_managed_block_and_keeps_surrounding_content() {
+    let root = must(tempdir());
+    let home = root.path();
+    let agents_md = home.join(".gemini").join("config").join("AGENTS.md");
+    must(fs::create_dir_all(agents_md.parent().expect("父目录")));
+    must(fs::write(
+        &agents_md,
+        "# 我的指令\n\n<!-- forge-studio:tenets v0 -->\n陈旧信条\n<!-- /forge-studio:tenets -->\n\n结尾一段。\n",
+    ));
+
+    must(install::run(
+        &agy_uninstall_args(Scope::User),
+        home,
+        home,
+        &NoopRunner,
+        Some("claude"),
+    ));
+
+    let after = must(fs::read_to_string(&agents_md));
+    assert_eq!(
+        after, "# 我的指令\n\n\n结尾一段。\n",
+        "标记之外的内容逐字节不变，托管块整体移除"
+    );
+    assert!(!after.contains("forge-studio:tenets"), "托管块标记不应残留");
+}
+
+#[test]
+fn uninstall_with_missing_files_does_not_error() {
+    let root = must(tempdir());
+    let home = root.path();
+    let project = must(tempdir());
+
+    must(install::run(
+        &agy_uninstall_args(Scope::User),
+        home,
+        home,
+        &NoopRunner,
+        Some("claude"),
+    ));
+    must(install::run(
+        &agy_uninstall_args(Scope::Project),
+        home,
+        project.path(),
+        &NoopRunner,
+        Some("claude"),
+    ));
+
+    assert!(
+        !user_mcp_config(home).exists(),
+        "文件缺席时不应落出 mcp_config.json"
+    );
+    assert!(
+        !home
+            .join(".gemini")
+            .join("config")
+            .join("AGENTS.md")
+            .exists(),
+        "文件缺席时不应落出 AGENTS.md"
+    );
+}
+
 #[test]
 fn install_skips_existing_expert_file_without_marker() {
     let root = must(tempdir());
