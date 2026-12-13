@@ -29,8 +29,8 @@ forge-cli worktree checkout other-spec   # 在当前 worktree 切分支（Tab �
 ```
 
   脚本接入一律按 `code` 分支判断，禁止匹配 `message` 文案。
-- **统一 `<target>` 定位**：`remove <target>`、`status [<target>]`、`push [<target>]`、`checkout --worktree <target>` 共用——传**名称**时匹配 worktree 根目录（见下）下的 `<target>` 对应已登记 worktree，传**路径**时按精确路径匹配已登记条目；**缺省 `<target>` 时（status/push/checkout）按当前工作目录对其所属 worktree 做「最长前缀匹配」定位**（支持在 worktree 子目录内无参执行），仅显式传入路径型 `<target>` 才用精确匹配。主检出锚恒取 `git worktree list --porcelain` 首条目，在已有 worktree 或仓内子目录执行不发生嵌套。
-- **相对路径归一**：相对的 `--path`、`--worktrees-root` 与路径型 `<target>` 由 CLI 层按进程当前工作目录统一归一为绝对路径后再传内核；内核入口显式接收 `cwd`，不读环境变量、不自行取进程 cwd。
+- **统一 `<target>` 定位**：`remove <target>`、`status [<target>]`、`push [<target>]`、`checkout --worktree <target>` 共用——`<target>` 先按**名称**匹配 worktree 根目录（见下）下的 `<target>` 对应已登记 worktree（名称允许多段形态如 `feature/x`），未命中再按**精确路径**匹配已登记条目（绝对路径直接匹配；相对路径型 `<target>` 由 CLI 层归一为绝对路径后精确匹配，含 `..` 路径段的一律按路径处理）；**缺省 `<target>` 时（status/push/checkout）按当前工作目录对其所属 worktree 做「最长前缀匹配」定位**（支持在 worktree 子目录内无参执行）。主检出锚恒取 `git worktree list --porcelain` 首条目，在已有 worktree 或仓内子目录执行不发生嵌套。
+- **相对路径归一**：相对的 `--path`、`--worktrees-root` 由 CLI 层按进程当前工作目录统一归一为绝对路径后再传内核；`<target>` 由 CLI 层先按名称形态（非空、非绝对、无 `..` 段，允许 `feature/x` 多段）原样传内核做名称优先匹配，仅路径形态（绝对路径或含 `..` 段的相对路径）才归一为绝对路径精确匹配；内核入口显式接收 `cwd`，不读环境变量、不自行取进程 cwd。
 - **worktree 根目录与优先级**：默认 `{project_root}/.forge/worktrees`（沿用 `.forge/worktrees` 相对布局，锚定**主检出根目录 `project_root`**，porcelain 首条目）；可用 `forge-cli worktree` 的**全局可选参数** `--worktrees-root <目录>` 显式覆写（仅命令行显式传入，**不读任何环境变量**）。目录优先级：`--path`（单棵覆写）> `--worktrees-root`（整棵根目录覆写）> 默认根目录。未来 Studio 界面不经命令行，由页面配置直接把 `worktrees_root: Option<&Path>` 传给内核。
 
 ## 错误码权威清单（23 个，全大写，全仓唯一正本）
@@ -70,6 +70,7 @@ forge-cli worktree checkout other-spec   # 在当前 worktree 切分支（Tab �
 | `FetchPruneFailed { reason }` | `fetch_prune_failed` | create / checkout | `warning: [fetch_prune_failed] {reason}` | `"fetch_prune_failed: {reason}"` |
 | `IdempotentIncludesIgnored { count }` | `idempotent_includes_ignored` | create | `warning: [idempotent_includes_ignored] {count}` | `"idempotent_includes_ignored: count={count}"` |
 | `RemoveDetachedBranchSkipped { branch }` | `remove_detached_branch_skipped` | remove | `warning: [remove_detached_branch_skipped] {branch}` | `"remove_detached_branch_skipped: branch={branch}"` |
+| `BranchStillCheckedOut { branch }` | `branch_still_checked_out` | remove | `warning: [branch_still_checked_out] {branch}` | `"branch_still_checked_out: branch={branch}"` |
 
 `branch` 为空串时该段渲染为 `-`。
 
@@ -165,7 +166,7 @@ forge-cli worktree remove <target> [--force] [--delete-branch] [--json]
 | 选项 | 缺省行为 | 说明 |
 |---|---|---|
 | `--force` | 非 force | 默认 `git worktree remove <path>`：目标树脏（未提交变更或未跟踪文件）→ `ERR_WORKTREE_DIRTY` 拒绝；`--force` 强删 |
-| `--delete-branch` | 保留本地分支 | **先删 worktree，成功后再删其原检出分支**：默认安全删 `git branch -d`；分支未合入被拒报 `ERR_BRANCH_NOT_MERGED` 时，worktree 已移除、未合入分支仍保留（提交完好无损）；与 `--force` 同用时 `git branch -D` 强删；原 worktree 为 detached 时跳过删分支并产 `remove_detached_branch_skipped` 诊断 |
+| `--delete-branch` | 保留本地分支 | **先删 worktree，成功后再删其原检出分支**：默认安全删 `git branch -d`；分支未合入被拒报 `ERR_BRANCH_NOT_MERGED` 时，worktree 已移除、未合入分支仍保留（提交完好无损）；与 `--force` 同用时 `git branch -D` 强删；原 worktree 为 detached 时跳过删分支并产 `remove_detached_branch_skipped` 诊断；分支仍被主检出或其他 worktree 占用而删不掉时**不算失败**：退出码 0、`branch_deleted: false`，并产 `branch_still_checked_out` 诊断 |
 | `--json` | 文本模式 | 输出单个 JSON 对象 |
 
 - 拒绝：`<target>` 未登记 → `ERR_TARGET_NOT_REGISTERED`；目标是主检出 → `ERR_MAIN_CHECKOUT_PROTECTED`；目标非 git 仓库内 → `ERR_NOT_A_GIT_REPOSITORY`。
@@ -315,6 +316,6 @@ forge-cli completions fish > ~/.config/fish/completions/forge-cli.fish
 
 | 场景 | 退出码 | stdout |
 |---|---|---|
-| 成功（含幂等命中、fetch 降级、detached 跳过删分支诊断） | 0 | 文本：路径/状态/脚本行；`--json`：结果对象 |
+| 成功（含幂等命中、fetch 降级、detached 跳过删分支诊断、分支仍被占用未删诊断） | 0 | 文本：路径/状态/脚本行；`--json`：结果对象 |
 | 内核拒绝 / 执行失败 | 2 | 文本：空；`--json`：`{"code":..., "message":...}` |
 | clap 参数解析失败（含未知 shell） | 2 | usage 提示（非 JSON） |
