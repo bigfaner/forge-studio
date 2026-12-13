@@ -1,5 +1,6 @@
 mod support;
 
+use forge_infra::tiers::Tier;
 use forge_task::add::{AddTaskInput, BatchAddTaskItem, BatchAddTasksInput};
 use forge_task::audit::AuditActor;
 use forge_task::errors::TaskError;
@@ -241,6 +242,7 @@ fn batch_tasks_are_created_in_one_transaction_with_edges_last() {
         &BatchAddTasksInput {
             project_key: "test-project",
             slug: "spec-a",
+            spec_tiers: None,
             tasks: &items,
         },
     )
@@ -281,6 +283,7 @@ fn batch_with_one_invalid_item_is_rejected_whole_and_writes_nothing() {
         &BatchAddTasksInput {
             project_key: "test-project",
             slug: "spec-a",
+            spec_tiers: None,
             tasks: &items,
         },
     )
@@ -323,6 +326,7 @@ fn batch_local_id_collision_with_existing_row_rolls_back_whole_batch() {
         &BatchAddTasksInput {
             project_key: "test-project",
             slug: "spec-a",
+            spec_tiers: None,
             tasks: &first,
         },
     )
@@ -338,6 +342,7 @@ fn batch_local_id_collision_with_existing_row_rolls_back_whole_batch() {
         &BatchAddTasksInput {
             project_key: "test-project",
             slug: "spec-a",
+            spec_tiers: None,
             tasks: &second,
         },
     )
@@ -356,6 +361,7 @@ fn assert_batch_rejected_zero_rows(
         &BatchAddTasksInput {
             project_key: "test-project",
             slug: "spec-a",
+            spec_tiers: None,
             tasks: items,
         },
     ) {
@@ -424,6 +430,7 @@ fn batch_scope_with_valid_three_keys_passes() {
         &BatchAddTasksInput {
             project_key: "test-project",
             slug: "spec-a",
+            spec_tiers: None,
             tasks: &items,
         },
     )
@@ -520,6 +527,7 @@ fn batch_context_with_unique_keys_passes() {
         &BatchAddTasksInput {
             project_key: "test-project",
             slug: "spec-a",
+            spec_tiers: None,
             tasks: &items,
         },
     )
@@ -594,6 +602,7 @@ fn container_slug_with_bare_fix_prefix_is_rejected() {
         &BatchAddTasksInput {
             project_key: "test-project",
             slug: "fix-1",
+            spec_tiers: None,
             tasks: &items,
         },
     )
@@ -937,4 +946,180 @@ fn fix_chain_depth_walks_fix_of_column() {
         forge_task::add::fix_chain_depth(&repo, &fix2.task_id).expect("depth"),
         3
     );
+}
+
+fn batch_field_error_of(error: &TaskError, field: &str) -> Option<&'static str> {
+    let TaskError::BatchInvalid { errors, .. } = error else {
+        return None;
+    };
+    assert_eq!(
+        errors.len(),
+        1,
+        "expected one error for {field}: {errors:?}"
+    );
+    assert_eq!(errors[0].field, field);
+    Some(errors[0].code)
+}
+
+fn batch_item_with_ac<'a>(local_id: &'a str, ac_json: Option<&'a str>) -> BatchAddTaskItem<'a> {
+    BatchAddTaskItem {
+        acceptance_criteria_json: ac_json,
+        ..batch_item(local_id, "任务", &[], &[])
+    }
+}
+
+fn batch_item_with_tiers<'a>(
+    local_id: &'a str,
+    tiers_json: Option<&'a str>,
+) -> BatchAddTaskItem<'a> {
+    BatchAddTaskItem {
+        tiers_json,
+        ..batch_item(local_id, "任务", &[], &[])
+    }
+}
+
+fn batch_item_with_title<'a>(local_id: &'a str, title: &'a str) -> BatchAddTaskItem<'a> {
+    BatchAddTaskItem {
+        title,
+        ..batch_item(local_id, "任务", &[], &[])
+    }
+}
+
+#[cfg(test)]
+fn assert_batch_item_rejected(
+    conn: &rusqlite::Connection,
+    items: &[BatchAddTaskItem<'_>],
+    field: &str,
+    expected_code: &str,
+) {
+    let Some(error) = assert_batch_rejected_zero_rows(conn, items) else {
+        panic!("batch must be rejected with {field}={expected_code}");
+    };
+    assert_eq!(
+        batch_field_error_of(&error, field),
+        Some(expected_code),
+        "unexpected error: {error:?}"
+    );
+}
+
+#[test]
+fn batch_blank_title_is_rejected_with_zero_rows() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+
+    let items = [batch_item_with_title("1.1", "   ")];
+    assert_batch_item_rejected(&conn, &items, "title", "ERR_TITLE_REQUIRED");
+}
+
+#[test]
+fn batch_missing_or_blank_acceptance_criteria_is_rejected_with_zero_rows() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+
+    let cases = [
+        None,
+        Some("[]"),
+        Some(r#"["  ","判据一"]"#),
+        Some("not-json"),
+    ];
+    for (index, ac_json) in cases.into_iter().enumerate() {
+        let items = [batch_item_with_ac("1.1", ac_json)];
+        assert_batch_item_rejected(&conn, &items, "ac", "ERR_AC_INVALID");
+        let _ = index;
+    }
+}
+
+#[test]
+fn batch_missing_empty_or_unknown_tiers_are_rejected_with_zero_rows() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+
+    let cases = [None, Some("[]"), Some(r#"["no-such-tier"]"#), Some("[1]")];
+    for (case_index, tiers_json) in cases.into_iter().enumerate() {
+        let items = [batch_item_with_tiers("1.1", tiers_json)];
+        match forge_task::add::batch_add_tasks(
+            &conn,
+            &clock(),
+            &BatchAddTasksInput {
+                project_key: "test-project",
+                slug: "spec-a",
+                spec_tiers: None,
+                tasks: &items,
+            },
+        ) {
+            Err(error) => {
+                assert_eq!(error.code(), "ERR_BATCH_INVALID");
+                let code = batch_field_error_of(&error, "tiers");
+                assert_eq!(
+                    code,
+                    Some("ERR_TIERS_INVALID"),
+                    "case {case_index} {tiers_json:?}: {error:?}"
+                );
+                assert_eq!(task_count(&conn), 0, "case {case_index}");
+            }
+            Ok(results) => {
+                panic!("case {case_index} {tiers_json:?} must be rejected, got {results:?}")
+            }
+        }
+    }
+}
+
+#[test]
+fn batch_tiers_within_six_tier_vocabulary_pass() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+
+    let items = [batch_item_with_tiers("1.1", Some(r#"["ui","function"]"#))];
+    let results = forge_task::add::batch_add_tasks(
+        &conn,
+        &clock(),
+        &BatchAddTasksInput {
+            project_key: "test-project",
+            slug: "spec-a",
+            spec_tiers: None,
+            tasks: &items,
+        },
+    )
+    .expect("valid tiers");
+    assert_eq!(results.len(), 1);
+    assert_eq!(task_count(&conn), 1);
+}
+
+#[test]
+fn batch_tiers_outside_spec_tiers_are_rejected_with_zero_rows() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+
+    let spec = [Tier::InternalApi, Tier::Function];
+    let items = [batch_item_with_tiers("1.1", Some(r#"["ui","function"]"#))];
+    let error = forge_task::add::batch_add_tasks(
+        &conn,
+        &clock(),
+        &BatchAddTasksInput {
+            project_key: "test-project",
+            slug: "spec-a",
+            spec_tiers: Some(&spec),
+            tasks: &items,
+        },
+    )
+    .expect_err("tiers outside spec tiers");
+    assert_eq!(
+        batch_field_error_of(&error, "tiers"),
+        Some("ERR_TIERS_NOT_IN_SPEC")
+    );
+    assert_eq!(task_count(&conn), 0);
+
+    let subset = [batch_item_with_tiers("1.1", Some(r#"["function"]"#))];
+    let results = forge_task::add::batch_add_tasks(
+        &conn,
+        &clock(),
+        &BatchAddTasksInput {
+            project_key: "test-project",
+            slug: "spec-a",
+            spec_tiers: Some(&spec),
+            tasks: &subset,
+        },
+    )
+    .expect("tiers within spec tiers");
+    assert_eq!(results.len(), 1);
 }

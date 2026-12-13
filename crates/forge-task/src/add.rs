@@ -3,7 +3,8 @@
 //! 语义对齐 dsh `plugins/task-loop/host/domain/tasks/add.ts@91a4736d`：
 //! 批量 = 收集制校验（任一项不合格整批拒绝、零落库）→ 全过后单事务两遍式写入
 //! （①全量任务行 ②同事务连依赖边）；单张 = 事务内解析依赖后写入。
-//! 校验项的逐条拒收（判据、档位、范围、专家、环、修复链）由后续任务承接，本模块先落骨架。
+//! 校验项的逐条拒收：标题、判据、档位词表与规格档位子集按 dsh 正本落在批量收集制校验
+//! （`collectItemErrors`，add_tasks 工具为批量薄壳）；专家键、环、修复链由后续任务承接。
 //!
 //! 修复链径：带 `source_task` 的请求按修复卡处理——
 //! 去重（同源 + 未终态 + brief 相等 + context 键序无关相等 → 复用既有卡并按需补写判据）、
@@ -15,6 +16,7 @@
 
 use chrono::SecondsFormat;
 use forge_infra::ports::Clock;
+use forge_infra::tiers::Tier;
 use rusqlite::Connection;
 
 use crate::audit::{AuditActor, AuditAppend, TaskRecordRepo};
@@ -67,7 +69,8 @@ pub struct AddTaskResult {
     pub ac_backfilled: bool,
 }
 
-/// 单张建卡：task_tasks 行 → task_edges 行 → task_records 行单事务全成全败。
+/// 单张建卡：task_tasks 行 → task_edges 行 → task_records 行单事务全成全败；卡面校验按
+/// dsh 正本落在批量径，单张径仅修复链与内部装配使用，不带卡面门。
 pub fn add_task(
     conn: &Connection,
     clock: &dyn Clock,
@@ -389,6 +392,8 @@ pub struct BatchAddTaskItem<'a> {
 pub struct BatchAddTasksInput<'a> {
     pub project_key: &'a str,
     pub slug: &'a str,
+    /// 规格档位集（调用方传入，内核不读规格域）；None = 不做档位子集门。
+    pub spec_tiers: Option<&'a [Tier]>,
     pub tasks: &'a [BatchAddTaskItem<'a>],
 }
 
@@ -501,6 +506,27 @@ fn collect_batch_errors(input: &BatchAddTasksInput<'_>) -> Vec<BatchItemError> {
         } else {
             seen.push(item.local_id);
         }
+        if item.title.trim().is_empty() {
+            errors.push(item_error(
+                index,
+                "title",
+                "ERR_TITLE_REQUIRED",
+                "标题非空".to_owned(),
+                "每条任务必带非空标题",
+            ));
+        }
+        if !ac_json_is_valid(item.acceptance_criteria_json) {
+            errors.push(item_error(
+                index,
+                "ac",
+                "ERR_AC_INVALID",
+                "判据须是非空数组且无空白条目".to_owned(),
+                "每条任务必带至少一条非空白验收判据",
+            ));
+        }
+        if let Some(error) = validate_tiers(index, item.tiers_json, input.spec_tiers) {
+            errors.push(error);
+        }
         if let Some(json) = item.scope_json
             && let Some(error) = validate_scope_json(index, json)
         {
@@ -516,6 +542,66 @@ fn collect_batch_errors(input: &BatchAddTasksInput<'_>) -> Vec<BatchItemError> {
 }
 
 const SCOPE_KEYS: [&str; 3] = ["created", "modified", "removed"];
+
+fn tiers_json_strings(tiers_json: &str) -> Option<Vec<String>> {
+    let values = serde_json::from_str::<Vec<serde_json::Value>>(tiers_json).ok()?;
+    values
+        .into_iter()
+        .map(|value| value.as_str().map(str::to_owned))
+        .collect()
+}
+
+fn validate_tiers(
+    index: usize,
+    tiers_json: Option<&str>,
+    spec_tiers: Option<&[Tier]>,
+) -> Option<BatchItemError> {
+    let invalid = |message: String| {
+        item_error(
+            index,
+            "tiers",
+            "ERR_TIERS_INVALID",
+            message,
+            "tiers 须是非空字符串数组，各值属六档词表 \
+             (ui / public-api / internal-api / function / chore / docs)",
+        )
+    };
+    let Some(json) = tiers_json else {
+        return Some(invalid("tiers 缺席".to_owned()));
+    };
+    let Some(values) = tiers_json_strings(json) else {
+        return Some(invalid("tiers 须是字符串数组".to_owned()));
+    };
+    if values.is_empty() {
+        return Some(invalid("tiers 为空".to_owned()));
+    }
+    let mut tiers = Vec::with_capacity(values.len());
+    for value in &values {
+        let Some(tier) = Tier::parse(value) else {
+            return Some(invalid(format!("档位 '{value}' 不在六档词表内")));
+        };
+        tiers.push(tier);
+    }
+    if let Some(spec_tiers) = spec_tiers
+        && tiers.iter().any(|tier| !spec_tiers.contains(tier))
+    {
+        return Some(item_error(
+            index,
+            "tiers",
+            "ERR_TIERS_NOT_IN_SPEC",
+            format!(
+                "档位超出规格档位集 [{}]",
+                spec_tiers
+                    .iter()
+                    .map(|tier| tier.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            "任务档位须是调用方传入的规格档位集的子集",
+        ));
+    }
+    None
+}
 
 fn item_error(
     index: usize,
