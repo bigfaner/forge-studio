@@ -26,7 +26,8 @@ pub(crate) fn create(outcome: &CreateOutcome, json: bool) -> ExitCode {
             "path": outcome.path.to_string_lossy(),
             "created": outcome.created,
             "diagnostics": diagnostics_json(&outcome.diagnostics),
-        }))
+        }));
+        ExitCode::SUCCESS
     } else {
         print_diagnostics(&outcome.diagnostics);
         print_stdout_line(&outcome.path.to_string_lossy());
@@ -52,7 +53,8 @@ pub(crate) fn list(outcome: &ListOutcome, json: bool) -> ExitCode {
                 })
             })
             .collect();
-        emit_ok(&serde_json::json!({ "worktrees": worktrees }))
+        emit_ok(&serde_json::json!({ "worktrees": worktrees }));
+        ExitCode::SUCCESS
     } else {
         for item in &outcome.worktrees {
             let name = item.name.as_deref().unwrap_or("-");
@@ -69,7 +71,8 @@ pub(crate) fn remove(outcome: &RemoveOutcome, json: bool) -> ExitCode {
             "path": outcome.path.to_string_lossy(),
             "branch_deleted": outcome.branch_deleted,
             "diagnostics": diagnostics_json(&outcome.diagnostics),
-        }))
+        }));
+        ExitCode::SUCCESS
     } else {
         print_diagnostics(&outcome.diagnostics);
         print_stdout_line(&outcome.path.to_string_lossy());
@@ -84,7 +87,8 @@ pub(crate) fn checkout(outcome: &CheckoutOutcome, json: bool) -> ExitCode {
             "branch": outcome.branch,
             "created_branch": outcome.created_branch,
             "diagnostics": diagnostics_json(&outcome.diagnostics),
-        }))
+        }));
+        ExitCode::SUCCESS
     } else {
         print_diagnostics(&outcome.diagnostics);
         print_stderr_line(&format!(
@@ -98,7 +102,8 @@ pub(crate) fn checkout(outcome: &CheckoutOutcome, json: bool) -> ExitCode {
 
 pub(crate) fn status(report: &StatusReport, json: bool) -> ExitCode {
     if json {
-        emit_ok(&status_json(report))
+        emit_ok(&status_json(report));
+        ExitCode::SUCCESS
     } else {
         let branch = match &report.branch {
             BranchState::On(name) => name.clone(),
@@ -127,7 +132,8 @@ pub(crate) fn status(report: &StatusReport, json: bool) -> ExitCode {
 
 pub(crate) fn push(outcome: &PushOutcome, json: bool) -> ExitCode {
     if json {
-        emit_ok(&serde_json::json!({ "pushed": outcome.pushed }))
+        emit_ok(&serde_json::json!({ "pushed": outcome.pushed }));
+        ExitCode::SUCCESS
     } else {
         print_stdout_line(&format!("pushed {} {}", outcome.remote, outcome.refspec));
         ExitCode::SUCCESS
@@ -143,13 +149,13 @@ pub(crate) fn fail_json(error: &WorktreeError) -> ExitCode {
     emit_ok(&serde_json::json!({
         "code": error.code(),
         "message": error.to_string(),
-    }))
+    }));
+    ExitCode::from(FAILURE)
 }
 
 #[expect(clippy::print_stdout, reason = "--json 模式 stdout 恒为单个 JSON 对象")]
-fn emit_ok(value: &serde_json::Value) -> ExitCode {
+fn emit_ok(value: &serde_json::Value) {
     println!("{}", serde_json::to_string(value).unwrap_or_default());
-    ExitCode::SUCCESS
 }
 
 fn status_json(report: &StatusReport) -> serde_json::Value {
