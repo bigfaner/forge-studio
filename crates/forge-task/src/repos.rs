@@ -186,6 +186,25 @@ impl<'c> TaskRepo<'c> {
         Ok(())
     }
 
+    /// 依赖整体置换的读侧：任务现有前置边及其 origin，置换时存活边按原 origin 复插。
+    pub fn edge_origins(&self, task_id: &str) -> Result<Vec<(String, String)>, TaskError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT prerequisite_id, origin FROM task_edges WHERE task_id = ?1")?;
+        let rows = statement.query_map(params![task_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn delete_edges(&self, task_id: &str) -> Result<(), TaskError> {
+        self.conn.execute(
+            "DELETE FROM task_edges WHERE task_id = ?1",
+            params![task_id],
+        )?;
+        Ok(())
+    }
+
     pub fn set_ac_json(&self, task_id: &str, ac_json: &str, now: &str) -> Result<(), TaskError> {
         self.conn.execute(
             "UPDATE task_tasks SET ac_json = ?1, updated_at = ?2 WHERE id = ?3",

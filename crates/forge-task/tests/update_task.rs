@@ -29,6 +29,7 @@ fn base<'a>(slug: &'a str, local_id: &'a str) -> UpdateTaskInput<'a> {
         tiers_json: None,
         scope_json: None,
         context_json: None,
+        replace_depends_on: None,
         add_depends_on: Vec::new(),
         remove_depends_on: Vec::new(),
         fix_of: None,
@@ -343,6 +344,106 @@ fn dependency_cycle_rejected_and_edges_unchanged() {
         "rollback keeps edges unchanged"
     );
     assert_eq!(prereq_local_ids(&conn, second), vec![first.clone()]);
+}
+
+#[test]
+fn wholesale_dependency_replace_swaps_prerequisites() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let conn = open_task_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let cards = [
+        add_fixture_task(&conn, &clock, "replace-spec", &[]),
+        add_fixture_task(&conn, &clock, "replace-spec", &[]),
+        add_fixture_task(&conn, &clock, "replace-spec", &[]),
+    ];
+    let (first, second, third) = (&cards[0].local_id, &cards[1].local_id, &cards[2].local_id);
+
+    let mut seed_input = base("replace-spec", first);
+    seed_input.add_depends_on = vec![second.as_str()];
+    update_task(&conn, &clock, &seed_input).expect("seed dependency");
+
+    let mut replace_input = base("replace-spec", first);
+    replace_input.replace_depends_on = Some(vec![third.as_str()]);
+    update_task(&conn, &clock, &replace_input).expect("replace dependency");
+    assert_eq!(prereq_local_ids(&conn, first), vec![third.clone()]);
+
+    let mut widen_input = base("replace-spec", first);
+    widen_input.replace_depends_on = Some(vec![second.as_str(), third.as_str()]);
+    update_task(&conn, &clock, &widen_input).expect("replace with two deps");
+    assert_eq!(
+        prereq_local_ids(&conn, first),
+        vec![second.clone(), third.clone()]
+    );
+}
+
+#[test]
+fn wholesale_dependency_replace_to_empty_clears_prerequisites() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let conn = open_task_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let cards = add_two(&conn, &clock, "replace-empty");
+    let (first, second) = (&cards[0].local_id, &cards[1].local_id);
+
+    let mut seed_input = base("replace-empty", first);
+    seed_input.add_depends_on = vec![second.as_str()];
+    update_task(&conn, &clock, &seed_input).expect("seed dependency");
+
+    let mut clear_input = base("replace-empty", first);
+    clear_input.replace_depends_on = Some(Vec::new());
+    update_task(&conn, &clock, &clear_input).expect("replace to empty");
+    assert_eq!(prereq_local_ids(&conn, first), Vec::<String>::new());
+}
+
+#[test]
+fn wholesale_replace_cycle_rejected_and_edges_unchanged() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let conn = open_task_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let cards = add_two(&conn, &clock, "replace-cycle");
+    let (first, second) = (&cards[0].local_id, &cards[1].local_id);
+
+    let mut seed_input = base("replace-cycle", second);
+    seed_input.add_depends_on = vec![first.as_str()];
+    update_task(&conn, &clock, &seed_input).expect("second depends on first");
+
+    let mut cycle_input = base("replace-cycle", first);
+    cycle_input.replace_depends_on = Some(vec![second.as_str()]);
+    let error =
+        update_task(&conn, &clock, &cycle_input).expect_err("replace cycle must be rejected");
+
+    assert_eq!(error.code(), "ERR_CYCLE_DETECTED");
+    let TaskError::CycleDetected { path, .. } = error else {
+        panic!("typed cycle error");
+    };
+    assert_eq!(path, vec![first.clone(), second.clone(), first.clone()]);
+    assert!(
+        prereq_local_ids(&conn, first).is_empty(),
+        "rollback keeps edges unchanged"
+    );
+    assert_eq!(prereq_local_ids(&conn, second), vec![first.clone()]);
+}
+
+#[test]
+fn replace_and_incremental_in_same_call_is_rejected() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let conn = open_task_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let cards = add_two(&conn, &clock, "replace-mix");
+    let (first, second) = (&cards[0].local_id, &cards[1].local_id);
+
+    let mut mixed = base("replace-mix", first);
+    mixed.replace_depends_on = Some(vec![second.as_str()]);
+    mixed.add_depends_on = vec![second.as_str()];
+    let error = update_task(&conn, &clock, &mixed).expect_err("replace and add must be exclusive");
+    assert_eq!(error.code(), "ERR_INPUT_CONTRACT");
+    assert_eq!(prereq_local_ids(&conn, first), Vec::<String>::new());
+
+    let mut mixed_remove = base("replace-mix", first);
+    mixed_remove.replace_depends_on = Some(vec![]);
+    mixed_remove.remove_depends_on = vec![second.as_str()];
+    let error = update_task(&conn, &clock, &mixed_remove)
+        .expect_err("replace and remove must be exclusive");
+    assert_eq!(error.code(), "ERR_INPUT_CONTRACT");
 }
 
 #[test]

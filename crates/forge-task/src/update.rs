@@ -1,7 +1,8 @@
 //! 修改写动词（spec 2.4）：只有待领取、受阻、挂起三种状态的任务可改；其余状态拒改
 //! 零写入；修复来源与链深不可经修改变更（入参携带即拒）。
 //!
-//! 依赖增量增删（`add_depends_on` / `remove_depends_on`）：remove 须是既有前置、
+//! 依赖整体置换（`replace_depends_on`，存活边保留原 origin）与增量增删
+//! （`add_depends_on` / `remove_depends_on`）二选一；remove 须是既有前置、
 //! 增删后成环即拒且回滚依赖不变；受阻任务补上依赖边后，在同一事务里补跑恢复判定
 //! （前置全部满足即回到待领取，见 `fixchain::restore_blocked_waiter`）。
 //! 字段整体置换的形制校验（判据、档位、范围、上下文、专家键）对齐 `add.rs` 的口径；
@@ -34,6 +35,8 @@ pub struct UpdateTaskInput<'a> {
     pub tiers_json: Option<&'a str>,
     pub scope_json: Option<&'a str>,
     pub context_json: Option<&'a str>,
+    /// 依赖整体置换：新前置全集（空集 = 清空），与增量增删互斥。
+    pub replace_depends_on: Option<Vec<&'a str>>,
     pub add_depends_on: Vec<&'a str>,
     pub remove_depends_on: Vec<&'a str>,
     /// 不可变字段：修复来源一经建卡绑定，携带即拒。
@@ -92,10 +95,22 @@ pub fn update_task(
             status: from.as_str().to_owned(),
         });
     }
-    if sets.is_empty() && input.add_depends_on.is_empty() && input.remove_depends_on.is_empty() {
+    if sets.is_empty()
+        && input.replace_depends_on.is_none()
+        && input.add_depends_on.is_empty()
+        && input.remove_depends_on.is_empty()
+    {
         return Err(TaskError::DependencyContractInvalid {
             task_id: task_ref.to_owned(),
             detail: "update 为空：须带至少一个可改字段或依赖增删键".to_owned(),
+        });
+    }
+    if input.replace_depends_on.is_some()
+        && (!input.add_depends_on.is_empty() || !input.remove_depends_on.is_empty())
+    {
+        return Err(TaskError::DependencyContractInvalid {
+            task_id: task_ref.to_owned(),
+            detail: "依赖整体置换与增量增删互斥，单次调用只能二选一".to_owned(),
         });
     }
     for dep in &input.add_depends_on {
@@ -144,9 +159,61 @@ pub fn update_task(
     })
 }
 
-/// 依赖增量增删：remove 须是既有前置（不在即拒），增补后成环即拒；
+/// 依赖变更二选一：整体置换（存活边保留原 origin）或增量增删。
+/// remove 须是既有前置（不在即拒），改后成环即拒；
 /// 事务内被拒由调用方事务回滚，效果等同零写入。
+/// 返回本次净新增的前置 id，供受阻恢复判定使用。
 fn apply_dependency_changes(
+    conn: &Connection,
+    repo: &TaskRepo<'_>,
+    input: &UpdateTaskInput<'_>,
+    task_id: &str,
+    now: &str,
+) -> Result<Vec<String>, TaskError> {
+    match input.replace_depends_on {
+        Some(ref replace) => apply_dependency_replacement(conn, repo, input, task_id, now, replace),
+        None => apply_dependency_delta(conn, repo, input, task_id, now),
+    }
+}
+
+fn apply_dependency_replacement(
+    conn: &Connection,
+    repo: &TaskRepo<'_>,
+    input: &UpdateTaskInput<'_>,
+    task_id: &str,
+    now: &str,
+    replace: &[&str],
+) -> Result<Vec<String>, TaskError> {
+    let existing = repo.edge_origins(task_id)?;
+    let new_ids = replace
+        .iter()
+        .map(|&dep_local_id| resolve_local_id(repo, input, dep_local_id))
+        .collect::<Result<Vec<_>, _>>()?;
+    let added = new_ids
+        .iter()
+        .filter(|id| !existing.iter().any(|(prev, _)| prev == *id))
+        .cloned()
+        .collect::<Vec<_>>();
+    repo.delete_edges(task_id)?;
+    for dep_id in &new_ids {
+        let origin = existing
+            .iter()
+            .find(|(prev, _)| prev == dep_id)
+            .map_or("manual", |(_, origin)| origin.as_str());
+        repo.insert_edge(task_id, dep_id, origin, now)?;
+    }
+    if !new_ids.is_empty()
+        && let Some(path) = find_cycle(conn, task_id)?
+    {
+        return Err(TaskError::CycleDetected {
+            task_id: input.local_id.to_owned(),
+            path,
+        });
+    }
+    Ok(added)
+}
+
+fn apply_dependency_delta(
     conn: &Connection,
     repo: &TaskRepo<'_>,
     input: &UpdateTaskInput<'_>,
