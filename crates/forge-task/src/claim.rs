@@ -13,7 +13,9 @@ use crate::repos::TaskRepo;
 pub struct ClaimInput<'a> {
     pub project_key: &'a str,
     pub slug: &'a str,
-    pub local_id: &'a str,
+    /// 显式自然键领取；缺席 = 盲选：容器内按 2.6 选取序定卡（已中断最早 → 最近终态的就绪
+    /// 直接后继 → 就绪池按修复卡优先、优先级、创建序）。
+    pub local_id: Option<&'a str>,
     /// 调度域交来的前置谓词（工人槽由它表达）：领取事务内、条件更新之前执行，只读不改库。
     pub predicate: Option<&'a (dyn Fn() -> bool + Send + Sync)>,
 }
@@ -44,12 +46,20 @@ pub fn claim(
 ) -> Result<ClaimOutcome, TaskError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let repo = TaskRepo::new(&tx);
-    let task_id = repo
-        .container_task_id(input.project_key, input.slug, input.local_id)?
-        .ok_or_else(|| TaskError::TaskNotFound {
-            project_key: input.project_key.to_owned(),
-            task_id: input.local_id.to_owned(),
-        })?;
+    let task_id = match input.local_id {
+        Some(local_id) => repo
+            .container_task_id(input.project_key, input.slug, local_id)?
+            .ok_or_else(|| TaskError::TaskNotFound {
+                project_key: input.project_key.to_owned(),
+                task_id: local_id.to_owned(),
+            })?,
+        None => select_claimable(&repo, input.project_key, input.slug)?.ok_or_else(|| {
+            TaskError::NoClaimableTask {
+                project_key: input.project_key.to_owned(),
+                slug: input.slug.to_owned(),
+            }
+        })?,
+    };
 
     let stored = repo
         .status_of(input.project_key, &task_id)?
@@ -109,14 +119,37 @@ pub fn claim(
             face: "program",
         });
     }
+    let local_id = repo
+        .local_id_of(&task_id)?
+        .ok_or_else(|| TaskError::TaskNotFound {
+            project_key: input.project_key.to_owned(),
+            task_id: task_id.clone(),
+        })?;
     tx.commit()?;
 
     Ok(ClaimOutcome {
         task_id,
         slug: input.slug.to_owned(),
-        local_id: input.local_id.to_owned(),
+        local_id,
         from_status: from,
     })
+}
+
+/// 2.6 选取序：已中断最早优先（裁决 11）→ 最近终态的就绪直接后继 → 就绪池按修复卡、优先级、创建序。
+fn select_claimable(
+    repo: &TaskRepo<'_>,
+    project_key: &str,
+    slug: &str,
+) -> Result<Option<String>, TaskError> {
+    if let Some(interrupted) = repo.earliest_interrupted(project_key, slug)? {
+        return Ok(Some(interrupted));
+    }
+    if let Some(anchor) = repo.latest_terminal_anchor(project_key, slug)?
+        && let Some(successor) = repo.ready_successor_of(project_key, slug, &anchor)?
+    {
+        return Ok(Some(successor));
+    }
+    repo.ready_pool_pick(project_key, slug)
 }
 
 /// 前置终态守卫：前置全 ∈ {completed, skipped} 才放行，否则回报未满足清单。

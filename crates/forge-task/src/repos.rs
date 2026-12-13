@@ -8,6 +8,18 @@ use rusqlite::{Connection, Error as SqliteError, OptionalExtension, params};
 use crate::errors::TaskError;
 use crate::new_id;
 
+/// 就绪判定谓词（与领取前置守卫同判定，口径沿 dsh@91a4736d `claim.ts` 的 `READY_PREDICATE`）。
+const READY_PREDICATE: &str = "NOT EXISTS (\
+     SELECT 1 FROM task_edges e2 JOIN task_tasks p ON p.id = e2.prerequisite_id \
+     WHERE e2.task_id = t.id AND p.task_status NOT IN ('completed', 'skipped'))";
+
+/// priority 线性序（P0 > P1 > P2 > 缺省——NULL 排末位），照 dsh `claim.ts` 的 `PRIORITY_RANK`。
+const PRIORITY_RANK: &str =
+    "CASE t.priority WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 ELSE 3 END";
+
+/// 修复卡优先键（fix_of_task_id IS NOT NULL 即修复 / 商议卡），照 dsh `claim.ts` 的 `FIX_FIRST`。
+const FIX_FIRST: &str = "(CASE WHEN t.fix_of_task_id IS NOT NULL THEN 0 ELSE 1 END)";
+
 #[derive(Debug)]
 pub struct NewTask<'a> {
     pub slug: &'a str,
@@ -105,6 +117,16 @@ impl<'c> TaskRepo<'c> {
             Some(row) => Ok(Some(row.get(0)?)),
             None => Ok(None),
         }
+    }
+
+    pub fn local_id_of(&self, task_id: &str) -> Result<Option<String>, TaskError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT local_id FROM task_tasks WHERE id = ?1")?;
+        statement
+            .query_row(params![task_id], |row| row.get(0))
+            .optional()
+            .map_err(TaskError::from)
     }
 
     pub fn insert_task(
@@ -231,6 +253,82 @@ impl<'c> TaskRepo<'c> {
             current = parent;
         }
         Ok(ancestors)
+    }
+
+    /// 领取选取 ①：容器内最早中断的一张（updated_at 升序，同刻按 id 终序）。
+    pub fn earliest_interrupted(
+        &self,
+        project_key: &str,
+        slug: &str,
+    ) -> Result<Option<String>, TaskError> {
+        self.conn
+            .query_row(
+                "SELECT id FROM task_tasks \
+                 WHERE project_key = ?1 AND slug = ?2 AND task_status = 'interrupted' \
+                 ORDER BY updated_at, id LIMIT 1",
+                params![project_key, slug],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(TaskError::from)
+    }
+
+    /// 领取选取 ②锚：容器内最近到达终态（completed / skipped）的任务，updated_at 降序。
+    pub fn latest_terminal_anchor(
+        &self,
+        project_key: &str,
+        slug: &str,
+    ) -> Result<Option<String>, TaskError> {
+        self.conn
+            .query_row(
+                "SELECT id FROM task_tasks \
+                 WHERE project_key = ?1 AND slug = ?2 \
+                   AND task_status IN ('completed', 'skipped') \
+                 ORDER BY updated_at DESC, id DESC LIMIT 1",
+                params![project_key, slug],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(TaskError::from)
+    }
+
+    /// 领取选取 ②：锚的直接后继里首个就绪 pending（修复卡优先 → 优先级 → 创建序）。
+    pub fn ready_successor_of(
+        &self,
+        project_key: &str,
+        slug: &str,
+        anchor_id: &str,
+    ) -> Result<Option<String>, TaskError> {
+        let sql = format!(
+            "SELECT t.id FROM task_edges e JOIN task_tasks t ON t.id = e.task_id \
+             WHERE e.prerequisite_id = ?1 AND t.project_key = ?2 AND t.slug = ?3 \
+               AND t.task_status = 'pending' AND {READY_PREDICATE} \
+             ORDER BY {FIX_FIRST}, {PRIORITY_RANK}, t.created_at, t.id LIMIT 1"
+        );
+        self.conn
+            .query_row(&sql, params![anchor_id, project_key, slug], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(TaskError::from)
+    }
+
+    /// 领取选取 ③：容器就绪 pending 池首张（修复卡优先 → 优先级 → 创建序）。
+    pub fn ready_pool_pick(
+        &self,
+        project_key: &str,
+        slug: &str,
+    ) -> Result<Option<String>, TaskError> {
+        let sql = format!(
+            "SELECT t.id FROM task_tasks t \
+             WHERE t.project_key = ?1 AND t.slug = ?2 \
+               AND t.task_status = 'pending' AND {READY_PREDICATE} \
+             ORDER BY {FIX_FIRST}, {PRIORITY_RANK}, t.created_at, t.id LIMIT 1"
+        );
+        self.conn
+            .query_row(&sql, params![project_key, slug], |row| row.get(0))
+            .optional()
+            .map_err(TaskError::from)
     }
 }
 

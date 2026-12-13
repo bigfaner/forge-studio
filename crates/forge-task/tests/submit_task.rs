@@ -60,7 +60,7 @@ fn claim_input(local_id: &str) -> ClaimInput<'_> {
     ClaimInput {
         project_key: PROJECT_KEY,
         slug: SLUG,
-        local_id,
+        local_id: Some(local_id),
         predicate: None,
     }
 }

@@ -12,6 +12,8 @@ pub enum TaskError {
         project_key: String,
         task_id: String,
     },
+    #[error("no claimable task in container `{project_key}/{slug}`")]
+    NoClaimableTask { project_key: String, slug: String },
     #[error("invalid transition `{from}` -> `{to}` on {face} face")]
     InvalidTransition {
         from: String,
@@ -130,6 +132,7 @@ impl TaskError {
         match self {
             Self::Sqlite(_) => "ERR_DB_ERROR",
             Self::TaskNotFound { .. } => "ERR_TASK_NOT_FOUND",
+            Self::NoClaimableTask { .. } => "ERR_NO_CLAIMABLE_TASK",
             Self::InvalidTransition { .. } => "ERR_INVALID_TRANSITION",
             Self::ReasonRequired => "ERR_REASON_REQUIRED",
             Self::ActionNotAllowed { .. } => "ERR_ACTION_NOT_ALLOWED",

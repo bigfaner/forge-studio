@@ -52,7 +52,7 @@ fn claim_fixture(conn: &mut rusqlite::Connection, local_id: &str) {
         &ClaimInput {
             project_key: PROJECT_KEY,
             slug: SLUG,
-            local_id,
+            local_id: Some(local_id),
             predicate: None,
         },
     )

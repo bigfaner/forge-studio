@@ -5,6 +5,7 @@
 
 mod support;
 
+use chrono::{DateTime, Utc};
 use forge_task::claim::{ClaimInput, claim};
 use forge_task::errors::TaskError;
 use forge_task::machines::{TaskAction, TaskStatus};
@@ -18,9 +19,60 @@ fn input(local_id: &str) -> ClaimInput<'_> {
     ClaimInput {
         project_key: PROJECT_KEY,
         slug: SLUG,
-        local_id,
+        local_id: Some(local_id),
         predicate: None,
     }
+}
+
+fn blind() -> ClaimInput<'static> {
+    ClaimInput {
+        project_key: PROJECT_KEY,
+        slug: SLUG,
+        local_id: None,
+        predicate: None,
+    }
+}
+
+#[cfg(test)]
+fn clock_at(rfc3339: &str) -> support::FixedClock {
+    support::FixedClock(
+        DateTime::parse_from_rfc3339(rfc3339)
+            .expect("fixed instant")
+            .with_timezone(&Utc),
+    )
+}
+
+const T1: &str = "2026-06-01T09:00:00.000Z";
+const T2: &str = "2026-06-01T10:00:00.000Z";
+
+#[cfg(test)]
+#[cfg(test)]
+fn add_with_priority(
+    conn: &rusqlite::Connection,
+    clock: &support::FixedClock,
+    slug: &str,
+    priority: Option<&str>,
+    depends_on: &[&str],
+) -> forge_task::add::AddTaskResult {
+    forge_task::add::add_task(
+        conn,
+        clock,
+        &forge_task::add::AddTaskInput {
+            project_key: PROJECT_KEY,
+            slug,
+            title: "切片任务",
+            brief: Some("切片简报"),
+            acceptance_criteria_json: None,
+            priority,
+            tiers_json: None,
+            scope_json: None,
+            context_json: None,
+            depends_on,
+            source_task: None,
+            block_source: false,
+        },
+    )
+    .expect("add fixture task")
 }
 
 fn always_true() -> bool {
@@ -227,4 +279,137 @@ fn claim_rejects_unknown_task_without_writing() {
     let error = claim(&mut conn, &clock, &input("99")).expect_err("unknown task");
 
     assert_eq!(error.code(), "ERR_TASK_NOT_FOUND");
+}
+
+#[test]
+fn blind_claim_picks_the_earliest_interrupted_task() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let first = add_fixture_task(&conn, &clock, SLUG, &[]);
+    let second = add_fixture_task(&conn, &clock, SLUG, &[]);
+    claim(&mut conn, &clock, &input(&first.local_id)).expect("claim first");
+    claim(&mut conn, &clock, &input(&second.local_id)).expect("claim second");
+    tool(
+        &conn,
+        &clock_at(T1),
+        &first.task_id,
+        TaskStatus::Interrupted,
+    );
+    tool(
+        &conn,
+        &clock_at(T2),
+        &second.task_id,
+        TaskStatus::Interrupted,
+    );
+
+    let outcome = claim(&mut conn, &clock, &blind()).expect("claim earliest interrupted");
+
+    assert_eq!(outcome.local_id, first.local_id);
+    assert_eq!(status_of(&conn, &first.task_id), "in_progress");
+}
+
+#[test]
+fn blind_claim_prefers_interrupted_over_the_ready_pool() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let pending = add_fixture_task(&conn, &clock, SLUG, &[]);
+    let interrupted = add_fixture_task(&conn, &clock, SLUG, &[]);
+    claim(&mut conn, &clock, &input(&interrupted.local_id)).expect("claim interrupted");
+    tool(
+        &conn,
+        &clock_at(T1),
+        &interrupted.task_id,
+        TaskStatus::Interrupted,
+    );
+
+    let outcome = claim(&mut conn, &clock, &blind()).expect("claim interrupted first");
+
+    assert_eq!(outcome.local_id, interrupted.local_id);
+    assert_eq!(status_of(&conn, &pending.task_id), "pending");
+}
+
+#[test]
+fn blind_claim_picks_the_ready_successor_of_the_latest_terminal_task() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let a = add_fixture_task(&conn, &clock, SLUG, &[]);
+    let b = add_fixture_task(&conn, &clock, SLUG, &[]);
+    let c = add_fixture_task(&conn, &clock, SLUG, &[&a.local_id]);
+    let d = add_fixture_task(&conn, &clock, SLUG, &[&b.local_id]);
+
+    claim(&mut conn, &clock, &input(&a.local_id)).expect("claim a");
+    program(
+        &conn,
+        &clock_at(T1),
+        &a.task_id,
+        TaskStatus::Completed,
+        TaskAction::SubmitTask,
+    );
+    claim(&mut conn, &clock, &input(&b.local_id)).expect("claim b");
+    program(
+        &conn,
+        &clock_at(T2),
+        &b.task_id,
+        TaskStatus::Completed,
+        TaskAction::SubmitTask,
+    );
+
+    let outcome = claim(&mut conn, &clock, &blind()).expect("claim successor of b");
+
+    assert_eq!(outcome.local_id, d.local_id);
+    assert_eq!(status_of(&conn, &c.task_id), "pending");
+}
+
+#[test]
+fn blind_claim_ready_pool_orders_fix_first_priority_then_created() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let p1 = add_with_priority(&conn, &clock, SLUG, Some("P1"), &[]);
+    let p2 = add_with_priority(&conn, &clock, SLUG, Some("P2"), &[]);
+    let fix = forge_task::add::add_task(
+        &conn,
+        &clock,
+        &forge_task::add::AddTaskInput {
+            project_key: PROJECT_KEY,
+            slug: SLUG,
+            title: "商议修复卡",
+            brief: Some("商议简报"),
+            acceptance_criteria_json: None,
+            priority: Some("P2"),
+            tiers_json: None,
+            scope_json: None,
+            context_json: None,
+            depends_on: &[],
+            source_task: Some(&p1.local_id),
+            block_source: false,
+        },
+    )
+    .expect("add disc fix card");
+
+    let outcome = claim(&mut conn, &clock, &blind()).expect("fix card first despite priority");
+    assert_eq!(outcome.local_id, fix.local_id);
+
+    let outcome = claim(&mut conn, &clock, &blind()).expect("P1 beats P2");
+    assert_eq!(outcome.local_id, p1.local_id);
+
+    let outcome = claim(&mut conn, &clock, &blind()).expect("P2 last by priority");
+    assert_eq!(outcome.local_id, p2.local_id);
+}
+
+#[test]
+fn blind_claim_reports_no_claimable_task_when_the_pool_is_empty() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let task = add_fixture_task(&conn, &clock, SLUG, &[]);
+    claim(&mut conn, &clock, &input(&task.local_id)).expect("claim the only task");
+
+    let error = claim(&mut conn, &clock, &blind()).expect_err("no claimable task left");
+
+    assert_eq!(error.code(), "ERR_NO_CLAIMABLE_TASK");
+    assert_eq!(status_of(&conn, &task.task_id), "in_progress");
 }
