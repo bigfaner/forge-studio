@@ -46,3 +46,4 @@
 |---|---|---|
 | 界面栈可行性 | 中文渲染、十万行表格、停靠布局三项可行，只认 release 构建 | `../spikes/gpui-windows/README.md` |
 | Claude Code hook 里 `mcp_tool` 型的可用性 | 四个事件全部可用，子代理启动时注入生效 | `../spikes/claude-hook-mcp-tool/README.md` |
+| Claude Code command 型 `PreToolUse` 能否改写 MCP 工具参数 | 生效、覆盖自填值、子代理也触发；hook 超时后自填值原样到达 | `../spikes/claude-hook-updated-input/README.md` |

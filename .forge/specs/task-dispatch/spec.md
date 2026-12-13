@@ -415,7 +415,11 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
 - **MCP 工具名**：默认懒加载，经 `call_mcp_tool` 调用；配置 `"eager": true` 的工具注册为 `mcp_<server>_<tool>`。
 - **未在官方 hooks 页载明、列为待核实的两点**：非零退出码是否按失败放行；hook 命令的工作目录是否是 `hooks.json` 所在目录。
 
-**真机实测**（Claude Code 2.1.346，Windows，无头模式；依据 `.forge/spikes/claude-hook-mcp-tool/README.md`）：
+**真机实测**（Claude Code 2.1.346，Windows，无头模式；依据 `.forge/spikes/claude-hook-mcp-tool/README.md` 与 `.forge/spikes/claude-hook-updated-input/README.md`）：
+
+- command 型 `PreToolUse` 返回的 `updatedInput` 对 MCP 工具生效，模型自填的同名参数被覆盖。
+- 子代理发起的工具调用同样触发，入参带 `agent_id`，`session_id` 与主会话相同。
+- hook 超时按无决定处理，模型自填的参数原样到达服务端。
 
 - `Stop` 上返回拦停后，主 agent 照理由继续。
 - `SubagentStart` 上返回的 `additionalContext` 进入了子代理上下文，子代理能复述。
@@ -456,14 +460,14 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
 
 | # | 事项 | 核实不到时的处置 |
 |---|---|---|
-| 1 | Claude Code command 型 `PreToolUse` 返回的 `updatedInput` 对 MCP 工具生效，子代理发起的调用也触发 | 会话参数到不了内核：依赖身份的三个工具按 2.6 拒绝并提示安装 hook，不猜会话号 |
+| 1 | Claude Code command 型 `PreToolUse` 返回的 `updatedInput` 对 MCP 工具生效，子代理发起的调用也触发 | 已核实，成立（3.3 真机实测）；超时后自填值原样到达的情形见 3.7 |
 | 2 | Antigravity `PreToolUse` 的 `overwrite` 对 Studio 工具生效，附带的改参提示不误导模型；`call_mcp_tool` 的 `Arguments` 内层的同名键能否被覆盖 | 已按懒加载拦截 `call_mcp_tool` 并重组其 `Arguments`；核实不到则 Studio 工具改注册为 eager，匹配 `mcp_forge_.*` |
 | 3 | Antigravity 子代理会话是否触发 `SessionStart` 与 `Stop`；上下文压缩后是否再触发 `SessionStart` | 纪律改由主会话 `PreToolUse` 拦 `invoke_subagent` 时写入任务目录下独立的纪律文件，worker 启动后先读；裁决 13 在该宿主上随之改写 |
 | 4 | 定义文件 `tools` 能否写 MCP 工具名 | worker 面改由工具内的调用者校验守住 |
 | 5 | Antigravity hook 进程非零退出是否按失败放行；hook 命令的工作目录；`Stop` 放行时 `decision` 取 `stop` 是否被接受 | 退出码恒为 0 与绝对路径两条无论结论如何都照做；放行取值按核实结果改渲染层 |
 | 6 | Antigravity 的 `Stop` 是否有续跑上限 | 以主会话上的拦停次数自兜底，同一运行内超过 8 次不再拦 |
 
-第 1 项先跑：给 `claim_task` 挂一条只回显输入的 `PreToolUse`，比对内核收到的会话号与 hook 输入的会话号是否一致。第 1、4 项在 Claude Code 上取证；第 2、3、5、6 项须 Antigravity 真机，本期不取证——Antigravity 适配按官方文档实现、渲染层用单测核对，这四项的真机补验归能力管理节点（裁决 40）。第 3 项若落空，worker 的 `Stop` 会被当作主会话处理：守卫无输出、不拦也不标记，任务靠下一次领取回执「工人槽被占」后由主 agent 转已中断，这条路径已有承载。
+第 1 项已核实。第 4 项在 Claude Code 上取证；第 2、3、5、6 项须 Antigravity 真机，本期不取证——Antigravity 适配按官方文档实现、渲染层用单测核对，这四项的真机补验归能力管理节点（裁决 40）。第 3 项若落空，worker 的 `Stop` 会被当作主会话处理：守卫无输出、不拦也不标记，任务靠下一次领取回执「工人槽被占」后由主 agent 转已中断，这条路径已有承载。
 
 ### 3.7 已知限制
 
@@ -472,7 +476,7 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
 - 通知没有投递通道，人要主动查 `task_stats` 才看得到待办。
 - 收尾守卫的事件由宿主在每次主 agent 结束响应时触发，不在调度的会话也要付一次查库的开销。
 - 每次 Studio 工具调用都起一个 `forge-cli` 进程，付一次进程启动与开库的开销。
-- 会话参数并入工具参数后，服务端分不清它来自 hook 还是模型。hook 由 `install` 管理是唯一防线；模型伪造会话参数的残余风险不设防，3.6 第 1 项与拒绝规则只覆盖「参数缺席」的情形。
+- 会话参数并入工具参数后，服务端分不清它来自 hook 还是模型。hook 由 `install` 管理是唯一防线；hook 超时或未装时模型自填的值会被当成真值，已实测（`.forge/spikes/claude-hook-updated-input/`）。拒绝规则只覆盖「参数缺席」的情形，伪造不设防。
 - Antigravity 上派发类型的识别依赖 `invoke_subagent` 被 hook 命中；没命中时领了没派与派错两种标记都失效。
 - 同一会话驱动多个容器时，守卫只提示最近领取的那个。
 
@@ -738,7 +742,7 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
 - 第二个会话并发领取同一容器时，同时进行中的任务数不超过 1。〔public-api〕
 - 任务指定的专家未安装时，改派通用 worker 后它被认作该尝试的 worker 并拿到纪律。〔public-api〕
 - dsh 侧 list_tasks 能读到经 Studio 调度完成的任务。〔public-api〕
-- 3.6 第 1、4 项各有 Claude Code 真机结论记入证据。〔public-api〕
+- 3.6 第 1 项已核实、第 4 项有 Claude Code 真机结论，均记入证据。〔public-api〕
 - Antigravity 的适配不经真机：hook 配置可写入与摘除，两组渲染与归一的单测通过。〔function〕
 
 ## 附录 A：hook 配置示意

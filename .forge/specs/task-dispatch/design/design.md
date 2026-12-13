@@ -140,7 +140,7 @@ flowchart LR
 
 | 待核实 | 在哪取证 | 核实不到时 |
 |---|---|---|
-| Claude Code 的 command 型 `PreToolUse` 返回的 `updatedInput` 对 MCP 工具生效，子代理发起的调用也触发 | Claude Code，最先跑 | 依赖身份的三个工具拒绝并提示安装 hook，不猜会话号 |
+| Claude Code 的 command 型 `PreToolUse` 返回的 `updatedInput` 对 MCP 工具生效，子代理发起的调用也触发 | 已核实，成立 | 超时后模型自填的值原样到达，见 spec 3.7 |
 | Antigravity 的 `overwrite` 对 Studio 工具生效，内层同名键可覆盖 | Antigravity，本期不取证 | 已按懒加载拦截 `call_mcp_tool` 并重组其参数；否则 Studio 工具改注册为 eager |
 | Antigravity 子代理会话触发 `SessionStart` 与 `Stop`，压缩后再触发 | Antigravity，本期不取证 | 纪律改写入任务目录下独立的纪律文件，裁决 13 在该宿主上随之改写 |
 | 定义文件 `tools` 能否写 MCP 工具名 | Claude Code | worker 面改由内核的调用者类别校验守住 |
@@ -155,7 +155,7 @@ Antigravity 本期只到契约：按官方文档实现、渲染层用单测核�
 |---|---|---|
 | 1 步进领取 | 第 3 节 | 判定序与回执单元；领取与簿记集成；并发真机 |
 | 2 调度表与尝试记录 | 第 2 节 | 集成 |
-| 3 会话身份与项目寻址 | 第 5 节：`forge-cli hook` 并入参数，forge-mcp 取身份 | 缺席拒绝集成；会话参数是否到达按第 8 节第一项真机核对 |
+| 3 会话身份与项目寻址 | 第 5 节：`forge-cli hook` 并入参数，forge-mcp 取身份 | 缺席拒绝集成；参数是否到达已真机核实 |
 | 4 hook 入口集 | 第 1 节 hook 子命令，第 5 节，[api-usage.md](api-usage.md) | 归一与两组渲染单元；每宿主每入口子命令冒烟；拦停真机 |
 | 5 结算后处理与跨域联动 | 第 4 节 | 编排集成，git 走命令执行器缝；落点核验真机 |
 | 6 编排链 | `schedule.rs` | 门判定单元；事件折叠集成 |
