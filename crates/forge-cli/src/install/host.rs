@@ -24,13 +24,6 @@ pub(crate) struct Layout {
     pub skill_file: PathBuf,
     pub skill_dir: PathBuf,
     pub agents_dir: PathBuf,
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "落点表的消费方（install 编排的其余步骤）在后续任务接入"
-        )
-    )]
     pub settings_file: Option<PathBuf>,
 }
 

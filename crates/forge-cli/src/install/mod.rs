@@ -6,6 +6,7 @@ pub(crate) mod block;
 pub(crate) mod expert;
 pub(crate) mod host;
 pub(crate) mod mcpjson;
+pub(crate) mod permissions;
 pub(crate) mod registry;
 pub(crate) mod render;
 pub(crate) mod skill;
@@ -109,12 +110,19 @@ pub(crate) fn run(
         }
     };
     if args.uninstall {
+        if let Some(settings) = &layout.settings_file {
+            permissions::uninstall(settings)?;
+        }
         if let Some(agents_md) = &layout.agents_md {
             block::uninstall(agents_md)?;
         }
         skill::uninstall(&layout.skill_dir)?;
         expert::uninstall(&layout.agents_dir)?;
     } else {
+        if let Some(settings) = &layout.settings_file {
+            let outcome = permissions::install(settings)?;
+            report_permissions(&outcome);
+        }
         if let Some(agents_md) = &layout.agents_md {
             let tenets = render::render_method_text(render_host(args.agent), TENETS)?;
             block::install(agents_md, &tenets)?;
@@ -144,6 +152,22 @@ fn report_mcpjson(file: &Path, outcome: &mcpjson::Outcome) {
             #[expect(clippy::print_stderr, reason = "install 的跳过报告按口径写标准错误")]
             {
                 eprintln!("{name}：{outcome}");
+            }
+        }
+    }
+}
+
+#[expect(
+    clippy::print_stdout,
+    reason = "install 子命令的 stdout 放放行规则写入报告"
+)]
+fn report_permissions(outcome: &permissions::Outcome) {
+    match outcome {
+        permissions::Outcome::Added | permissions::Outcome::Removed => println!("{outcome}"),
+        permissions::Outcome::AlreadyAllowed | permissions::Outcome::NotAllowed => {
+            #[expect(clippy::print_stderr, reason = "install 的跳过报告按口径写标准错误")]
+            {
+                eprintln!("{outcome}");
             }
         }
     }
