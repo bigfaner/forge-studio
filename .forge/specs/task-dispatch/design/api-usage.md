@@ -99,7 +99,7 @@
 | `ERR_TRIAGE_EXECUTION_FAILED` | 校验过了但执行失败（首次会缓存决策） | 直接回 `claim_task`：有缓存决策会自动重放；回执 `pending` 说明重放再败已升级待裁决 |
 | `ERR_TASK_NOT_FOUND` | 受阻任务键不对 | 核对 |
 
-**先后关系**：`claim_task` 回执要求处置之后；处置簿的任何一次提交都终结在途状态。
+**先后关系**：`claim_task` 回执要求处置之后；任务记录上的任何一次处置提交都终结在途状态。
 
 ---
 
@@ -176,11 +176,11 @@
 - **MCP 连接不承载身份**：没有连接级绑定状态，身份与连接、进程的生命周期无关。
 - **会话参数的可信来源只有 hook**：服务端分不清参数是 hook 并入的还是模型填的，以「本次调用带没带」为准。依赖身份的三个工具——`claim_task`、`submit_task`、`review_task_ac`——调用没带会话参数时拒绝（`review_task_ac` 另有 task-kernel 交付的调用者身份入参，hook 并入的值覆盖自填值），错误码 `ERR_SESSION_CONTEXT_MISSING`，`fix_hint` 指向安装 hook；**不要猜会话号，也不要让模型手填会话参数**。只读工具（本文件的 3/4/5 与 `task_stats`）不受影响。
 - **项目寻址缺省顺序**：调用携带的会话工作目录（hook 并入）→ MCP 进程工作目录。
-- **会话号形制**：领取与调度表记带 agent 前缀的标识，形如 `claude-code:<会话号>`；agent 前缀来自 hook 条目的 `--host` 参数，由 `install --agent` 写入。
+- **会话号形制**：任务记录里的领取行记带 agent 前缀的标识，形如 `claude-code:<会话号>`；agent 前缀来自 hook 条目的 `--host` 参数，由 `install --agent` 写入。
 
 ## 7. task_stats —— 扩展响应面（入参不变）
 
-**用途**：在一览统计之上返回调度面：运行状态、调度表（谁在驱动）、尝试记录、待裁决事项、就绪计数、编排链。
+**用途**：在一览统计之上返回调度面：运行状态、谁在驱动（各会话的领取情况）、在飞尝试、待裁决事项、就绪计数、编排链。
 **何时调**：人查进度；主 agent 收口前盘点；排查「为什么领不到」。
 
 ### 参数
@@ -222,7 +222,7 @@
 |---|---|---|
 | 宿主事件 | `PreToolUse`，matcher `mcp__forge__` | `PreToolUse`，matcher `call_mcp_tool\|mcp_forge_.*\|invoke_subagent` |
 | 输入字段 | 公共：`session_id`、`cwd`；子代理触发另带 `agent_id`、`agent_type`；工具名与原工具输入 | 公共：`conversationId`、`rootConversationId`、`cwd`、`workspacePaths`、`transcriptPath`、`hookEventName`、`modelName`、`lastUserInput`；工具名与原工具参数。`call_mcp_tool` 的参数是 `ServerName`、`ToolName`、`Arguments`；`invoke_subagent` 的参数是 `Subagents` 数组（每项 `Prompt`、`Role`、`TypeName`） |
-| 内核做的事 | 把会话号、工作目录（子代理另带标识与类型）并入工具参数后放行 | 同左；另在主会话拦到 `invoke_subagent` 时，按 `Subagents` 每项的 `TypeName` 把派发的子代理类型落到尝试记录的期望类型 |
+| 内核做的事 | 把会话号、工作目录（子代理另带标识与类型）并入工具参数后放行 | 同左；另在主会话拦到 `invoke_subagent` 时，按 `Subagents` 每项的 `TypeName` 在任务记录上记一行派发类型，作为该尝试的期望类型 |
 | 内核输出 | 放行 `{}`（附带并入后的参数集） | 同左 |
 
 ### 8.2 hook_record_worker_start —— 注入 worker 纪律
@@ -231,7 +231,7 @@
 |---|---|---|
 | 宿主事件 | `SubagentStart`（无 matcher） | `SessionStart`（无子代理启停事件；凭 `rootConversationId` ≠ `conversationId` 认出 worker 会话） |
 | 输入字段 | `session_id`、`agent_id`、`agent_type` | 同 8.1 公共字段（worker 会话上 `rootConversationId` ≠ `conversationId`） |
-| 判定 | 子代理类型（`agent_type` / `TypeName`）等于该会话最近领取的容器里某个在飞尝试的专家名或通用 worker 名，才算这个尝试的 worker；对不上时不注入，尝试记录的标记列记一笔偏差 | |
+| 判定 | 子代理类型（`agent_type` / `TypeName`）等于该会话最近领取的容器里某个在飞尝试的专家名或通用 worker 名，才算这个尝试的 worker；对不上时不注入，在任务记录上记一行偏差 | |
 | 内核输出（匹配时） | `{"inject": "<worker 恒定核心段>\n<本档质量门禁>\n任务目录：<路径>\n先读简报：<路径>"}`；不匹配时 `{}` | 同左 |
 | 压缩后 | 宿主压缩丢弃这段后，下次启动事件会再注入，每次返回相同内容 | 待真机核实（3.6 第 3 项）：Antigravity 子代理会话是否触发 `SessionStart` 未核实；降级时纪律改写入任务目录下独立的纪律文件，worker 启动后先读 |
 
@@ -255,10 +255,10 @@
 | 输入字段 | `session_id`、`cwd` | 公共字段 + `fullyIdle`、`continuationActive`、`terminationReason` |
 | 分流 | 只承载主会话收尾守卫 | 先看 `rootConversationId` ≠ `conversationId`：是 worker 会话走 8.3 的 worker 结束语义；是主会话走收尾守卫 |
 | 防死循环 | 宿主续跑上限 8 次，每调一次工具清零 | 输入带 `continuationActive`，为真时不拦停；宿主是否有续跑上限未载，以主会话上的拦停次数自兜底——同一运行内累计 8 次后不再拦 |
-| 判定（主会话收尾守卫） | 全部满足才拦停：① 本会话在调度——调度表里有一条未结束的驱动行、其会话号等于 hook 输入的会话号，取该会话最近领取的容器；② 工人槽空闲、运行不待裁决、运行未结束；③ 该容器有下一步（与 `claim_task` 同一套计算，不会守卫说该继续、领取却拿不到） | 同左 |
+| 判定（主会话收尾守卫） | 全部满足才拦停：① 本会话在调度——该会话在容器的任务记录里有领取行，且最新一行领取之后还没有终态行，取该会话最近领取的容器；② 工人槽空闲、运行不待裁决、运行未结束；③ 该容器有下一步（与 `claim_task` 同一套计算，不会守卫说该继续、领取却拿不到） | 同左 |
 | 内核输出 | 拦停 `{"stop_reason": "<容器名> 还有 N 张就绪任务，调 claim_task"}`（只有一句，不重复回执全文）；其余一切情况 `{}` | 同左 |
 
-没调度过 Studio 工具的会话无效果（调度表里没有它的驱动行）；别的会话在调度与本会话无关；一个会话调度多个容器时守卫取最近领取的容器。
+没调度过 Studio 工具的会话无效果（任务记录里没有任何领取行属于它）；别的会话在调度与本会话无关；一个会话调度多个容器时守卫取最近领取的容器。
 
 ### 8.5 渲染：同一份内核输出在各宿主上的 JSON
 
@@ -310,7 +310,7 @@
 **Claude Code**：
 
 1. `forge install --agent claude`（写 `settings.json` hook 条目、专家定义、技能）并登记 MCP 服务（`claude mcp add` 或 `.mcp.json` 的 `forge` 条目，`args: ["mcp"]`）。
-2. 新开 Claude Code 会话，说「调度 <容器>」。主 agent 调 `claim_task`：`PreToolUse` hook 先把会话参数并入工具参数，调度表落一行驱动行。
+2. 新开 Claude Code 会话，说「调度 <容器>」。主 agent 调 `claim_task`：`PreToolUse` hook 先把会话参数并入工具参数，任务记录落一行领取行。
 3. 主 agent 按回执专家名派 subagent：`SubagentStart` 触发 `hook_record_worker_start`，worker 上下文开头被注入纪律（先于首条提示）。
 4. 让 worker 不调 `submit_task` 直接结束：`SubagentStop` 触发 `hook_check_worker_stop`，返回 `{"decision":"block","reason":"先调 submit_task 结算"}`——worker 被拦停继续干，这就是第一次拦停。第二次仍未结算则放行，任务标为跑完未结算。
 
@@ -318,5 +318,5 @@
 
 1. `forge install --agent agy`（只写用户级 `~/.gemini/config/hooks.json` / 项目级 `.agents/hooks.json` 的 hook 条目；不装 worker 定义、专家、技能与 MCP 条目）。
 2. 新开会话。子代理会话启动触发 `SessionStart` → `hook_record_worker_start` 凭 `rootConversationId` ≠ `conversationId` 认出 worker，回 `injectSteps.systemMessage` 注入纪律。
-3. 主会话调 `invoke_subagent` 时 `PreToolUse` → `hook_bind_session` 回 `{"decision":"allow","overwrite":{…}}`，并按 `TypeName` 把派发类型落尝试记录。
+3. 主会话调 `invoke_subagent` 时 `PreToolUse` → `hook_bind_session` 回 `{"decision":"allow","overwrite":{…}}`，并按 `TypeName` 在任务记录上记一行派发类型。
 4. worker 会话结束前触发 `Stop` → `hook_check_stop` 分流到 worker 结束语义，未结算则回 `{"decision":"continue"}` 拦停——这就是第一次拦停。主会话提前收尾同理走收尾守卫；`continuationActive` 为真时不拦。
