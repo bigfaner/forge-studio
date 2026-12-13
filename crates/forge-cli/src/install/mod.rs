@@ -6,6 +6,7 @@ pub(crate) mod block;
 pub(crate) mod expert;
 pub(crate) mod mcpjson;
 pub(crate) mod registry;
+pub(crate) mod render;
 pub(crate) mod skill;
 
 use std::fmt;
