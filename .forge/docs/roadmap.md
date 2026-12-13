@@ -17,8 +17,8 @@
 | 序号 | 节点 | 挂的 spec | spec 状态 |
 |---|---|---|---|
 | 1 | 规格访谈与命令行辅助 | `spec-interview-mcp`、`cli-aux-commands`、`forge-cli-absorption` | 待验收、待验收、已批准 |
-| 2 | 任务卡内核与拆解 | `task-kernel` | 草稿 |
-| 3 | 任务调度 | `task-dispatch` | 待评审 |
+| 2 | 任务卡内核与拆解 | `task-kernel` | 已批准，设计已成文 |
+| 3 | 任务调度 | `task-dispatch` | 已批准，设计已成文 |
 
 - 节点 1 交付基座与规格内核的规格部分、`mcp` 与 `install` 子命令、技能短桩。
 - `forge-cli-absorption` 只实现 worktree 管理内核语义与命令行，不接到 Studio 界面；界面接入归完整路线图的「项目与 worktree」。

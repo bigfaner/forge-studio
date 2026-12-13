@@ -43,4 +43,10 @@
 
 ## 各 spec 的设计文档
 
-每个交付过的 spec 在 `.forge/specs/<slug>/design/` 下放设计文档，常见四份：`architecture.md`（架构与技术选型）、`design.md`（方案）、`api-usage.md`（所用接口的真实用法）、`test-strategy.md`（测试策略）。写相关代码前先读对应 spec 的这四份。
+每个交付过的 spec 在 `.forge/specs/<slug>/design/` 下放设计文档，常见四份：`architecture.md`（架构与技术选型）、`design.md`（方案）、`api-usage.md`（所用接口的真实用法）、`test-strategy.md`（测试策略）。写相关代码前先读对应 spec 的这几份。
+
+| spec | 设计文档 |
+|---|---|
+| `spec-interview-mcp` | `architecture.md`、`design.md`、`api-usage.md`、`test-strategy.md` |
+| `task-kernel` | `design.md`、`api-usage.md`、`test-strategy.md` |
+| `task-dispatch` | `design.md`、`api-usage.md`、`test-strategy.md` |
