@@ -35,6 +35,6 @@ pub(crate) struct InstallArgs {
     )]
     pub(crate) scope: Scope,
 
-    #[arg(long, help = "卸载而非安装")]
+    #[arg(skip)]
     pub(crate) uninstall: bool,
 }

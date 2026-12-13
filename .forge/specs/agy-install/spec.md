@@ -43,7 +43,7 @@ flowchart LR
 
 ### 2.1 宿主落点
 
-`install --agent agy [--scope user|project] [--uninstall]`。App 与 CLI 读同一套目录，装一次两边生效。
+`install --agent agy [--scope user|project]`，卸载为独立子命令 `uninstall --agent agy [--scope user|project]`。App 与 CLI 读同一套目录，装一次两边生效。
 
 | 资产 | 用户级 | 项目级 |
 |---|---|---|

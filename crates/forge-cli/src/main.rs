@@ -22,8 +22,10 @@ use forge_mcp::ServerDeps;
 enum Cli {
     #[command(about = "MCP 服务（stdio 传输）")]
     Mcp,
-    #[command(about = "安装或卸载方法文本与托管块")]
+    #[command(about = "安装方法文本、专家档案与 MCP 登记")]
     Install(install::InstallArgs),
+    #[command(about = "卸载方法文本、专家档案、MCP 登记与放行规则")]
+    Uninstall(install::InstallArgs),
     #[command(about = "打印 forge 版本号")]
     Version(version::VersionArgs),
     #[command(about = "在指定目录启动 Claude Code 会话")]
@@ -108,6 +110,10 @@ fn main() -> ExitCode {
             }
         }
         Cli::Install(args) => install_exit_code(&args),
+        Cli::Uninstall(mut args) => {
+            args.uninstall = true;
+            install_exit_code(&args)
+        }
         Cli::Version(args) => version::run(&args),
         Cli::Claude(args) => claude::run(&args),
         Cli::Agy(args) => agy::run(&args),

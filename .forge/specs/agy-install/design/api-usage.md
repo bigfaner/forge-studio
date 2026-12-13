@@ -6,7 +6,8 @@
 ## 1. 命令总览
 
 ```text
-forge install --agent agy [--scope user|project] [--uninstall]
+forge install --agent agy [--scope user|project]
+forge uninstall --agent agy [--scope user|project]
 forge agy [--dir <path>] [--] [agy 参数...]
 ```
 
@@ -32,7 +33,7 @@ flowchart LR
 | `--agent agy` | 必选 | 选择 Antigravity 宿主；App 与 CLI 读同一套目录，装一次两边生效 |
 | `--scope user` | 缺省语义见下 | 用户级：写入 `~/.gemini/config/` 与 `~/.gemini/antigravity-cli/` |
 | `--scope project` | — | 项目级：写入 `<项目>/.agents/` |
-| `--uninstall` | 布尔开关 | 撤回安装（见 §2.4） |
+| （无） | — | 卸载由独立子命令 `uninstall` 承担，`install` 不接受 `--uninstall`（见 §2.4） |
 
 ### 2.2 逐项写入清单
 
@@ -80,7 +81,7 @@ flowchart LR
   2. **同名冲突**：提示全局与项目级同时定义 `forge` 时的冲突——先运行的服务会占住名字；`install` 两级都写会埋下这个冲突。
 - **退出码**：全部写入完成且无失败 → `0`；任一失败（见 §2.5）→ 非零退出。Spec 对 install 失败的退出码未 pin 具体数值，脚本判别不应假设固定值，应结合 stderr。
 
-### 2.4 卸载（`--uninstall`）
+### 2.4 卸载（`uninstall` 子命令）
 
 撤回什么：
 

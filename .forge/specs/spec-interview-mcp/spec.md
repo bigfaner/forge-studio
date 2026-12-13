@@ -71,7 +71,7 @@ crates/
 ```text
 forge mcp                                   stdio 方式提供 MCP 服务
 forge install --agent claude [--scope user|project]
-forge install --agent claude --uninstall
+forge uninstall --agent claude
 ```
 
 没有交互式命令行。总纲「不做命令行入口」一条相应改为「只提供 `mcp` 与 `install` 两个子命令」。

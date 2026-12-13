@@ -55,7 +55,8 @@ flowchart TB
 
 ## 3. 命令行契约
 
-`forge install --agent agy [--scope user|project] [--uninstall]`
+`forge install --agent agy [--scope user|project]`
+`forge uninstall --agent agy [--scope user|project]`
 
 - 用户级写五处：`mcp_config.json` 的 `forge` 键（全部工具 eager）、`config/AGENTS.md` 托管块、`skills/grilling/SKILL.md`、`agents/` 六份、`antigravity-cli/settings.json` 的放行规则。项目级写 `.agents/` 下三处。
 - 标准输出逐项报告写入结果；跳过与失败走标准错误；失败时零写入，重跑即完整重试。
