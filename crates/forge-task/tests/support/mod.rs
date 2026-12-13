@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 use forge_db::Migration;
 use forge_db::digest_of;
 use forge_db::open_database;
+use forge_task::migrations::task_migrations;
 
 pub(crate) struct FixedClock(pub(crate) DateTime<Utc>);
 
@@ -31,7 +32,7 @@ pub(crate) fn open_task_db(file: &Path) -> rusqlite::Connection {
     open_database(
         file,
         forge_task::migrations::TASK_DOMAIN,
-        &forge_task::migrations::task_migrations(),
+        &task_migrations(),
         "2026-01-01",
     )
     .expect("open task db")
@@ -159,6 +160,155 @@ pub(crate) const APPEND_ONLY_TRIGGERS: [&str; 6] = [
     "trg_task_records_no_update",
     "trg_task_records_no_delete",
 ];
+
+/// 真实共库含会话内容，样本不入 git：测试内按 dsh 迁移链现建，其它域只落版本与指纹行（结构事实，无内容）。
+#[cfg(test)]
+pub(crate) fn build_shared_sample_db(file: &Path) -> rusqlite::Connection {
+    let conn = open_database(file, TASK_DOMAIN, &task_migrations(), "2026-01-01")
+        .expect("build task-loop domain by dsh migration chain");
+    for (domain, version) in OTHER_DOMAIN_VERSIONS {
+        conn.execute(
+            "INSERT INTO schema_meta (domain, version, applied_at) VALUES (?1, ?2, ?3)",
+            rusqlite::params![domain, version, FIXED_NOW],
+        )
+        .expect("seed other-domain version row");
+    }
+    for (domain, version, digest) in OTHER_DOMAIN_DIGESTS {
+        conn.execute(
+            "INSERT INTO migration_digests (domain, version, digest) VALUES (?1, ?2, ?3)",
+            rusqlite::params![domain, version, digest],
+        )
+        .expect("seed other-domain digest row");
+    }
+    conn
+}
+
+#[cfg(test)]
+pub(crate) fn schema_snapshot(
+    conn: &rusqlite::Connection,
+) -> Vec<(String, String, String, String)> {
+    let mut statement = conn
+        .prepare(
+            "SELECT type, name, tbl_name, ifnull(sql, '') FROM sqlite_master
+             WHERE name NOT LIKE 'sqlite_%'
+             ORDER BY type, name",
+        )
+        .expect("prepare schema snapshot");
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .expect("query schema snapshot");
+    rows.collect::<Result<Vec<_>, _>>().expect("schema rows")
+}
+
+#[cfg(test)]
+pub(crate) fn version_rows(conn: &rusqlite::Connection, domain: &str) -> Vec<i64> {
+    let mut statement = conn
+        .prepare("SELECT version FROM schema_meta WHERE domain = ?1 ORDER BY version")
+        .expect("prepare version rows");
+    let rows = statement
+        .query_map(rusqlite::params![domain], |row| row.get(0))
+        .expect("query version rows");
+    rows.collect::<Result<Vec<_>, _>>().expect("version rows")
+}
+
+#[cfg(test)]
+pub(crate) fn digest_rows(conn: &rusqlite::Connection, domain: &str) -> Vec<(i64, String)> {
+    let mut statement = conn
+        .prepare("SELECT version, digest FROM migration_digests WHERE domain = ?1 ORDER BY version")
+        .expect("prepare digest rows");
+    let rows = statement
+        .query_map(rusqlite::params![domain], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .expect("query digest rows");
+    rows.collect::<Result<Vec<_>, _>>().expect("digest rows")
+}
+
+pub(crate) const TASK_DOMAIN: &str = forge_task::migrations::TASK_DOMAIN;
+
+pub(crate) const OTHER_DOMAINS: [&str; 3] = ["knowledge", "project", "spec"];
+
+pub(crate) const OTHER_DOMAIN_VERSIONS: [(&str, i64); 12] = [
+    ("knowledge", 1),
+    ("knowledge", 2),
+    ("knowledge", 3),
+    ("knowledge", 4),
+    ("knowledge", 5),
+    ("knowledge", 6),
+    ("knowledge", 7),
+    ("project", 1),
+    ("project", 2),
+    ("spec", 1),
+    ("spec", 2),
+    ("spec", 3),
+];
+
+pub(crate) const OTHER_DOMAIN_DIGESTS: [(&str, i64, &str); 12] = [
+    (
+        "knowledge",
+        1,
+        "eb53847a54373febb09f7f4ca49de8b2aaac88d9174d49ec61a593ef19121cf9",
+    ),
+    (
+        "knowledge",
+        2,
+        "adbab473f3ddf84f123cd6aab2abe7f21bfaf5b02b8fad8dffb8b05de11058ce",
+    ),
+    (
+        "knowledge",
+        3,
+        "b12612cf551adea32acd31bab8fc12cf4d29a00307892af2657d2f946c032d48",
+    ),
+    (
+        "knowledge",
+        4,
+        "f24ef32afa4b37f894354790da715eef02959eb0c8e561108dffaeec440abca2",
+    ),
+    (
+        "knowledge",
+        5,
+        "950d5b438657764dd98741136ff8907092ca472b6346dedb477dbbf01e58089b",
+    ),
+    (
+        "knowledge",
+        6,
+        "666622ad27484cb5f7b458424f99febe90cfd61a29f6a2e4b7208765158d7aa6",
+    ),
+    (
+        "knowledge",
+        7,
+        "ac2512bc405153322dce0c879e9c8f1f79e5e356436242514cd570cbf36b7337",
+    ),
+    (
+        "project",
+        1,
+        "12c2716a2f9f45efbefdc867206277351e0353324dc571afca990785762b6d6d",
+    ),
+    (
+        "project",
+        2,
+        "e59bb774c1494976ed23f31cdbecdfcf08b5f7322eab2dbb5db605e001a90972",
+    ),
+    (
+        "spec",
+        1,
+        "ef036e910dbb5c21a345aee7507a50efab7e2ebf64bf641c97b072a6415080bd",
+    ),
+    (
+        "spec",
+        2,
+        "5eb65e675b0946aaad710fd2d8d03e2d37aa23e24085e4bbd2d3c61b2d056eae",
+    ),
+    (
+        "spec",
+        3,
+        "a1726f335714525c691f4f2951e74c98d018db09623c35f4004471458dc7f272",
+    ),
+];
+
+pub(crate) type DomainLedgerRows<'a> = Vec<(&'a str, Vec<i64>, Vec<(i64, String)>)>;
 
 pub(crate) fn statement_digests(migrations: &[Migration]) -> Vec<String> {
     migrations
