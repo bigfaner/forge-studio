@@ -49,7 +49,7 @@ flowchart LR
 - 不跑循环，不做派发循环、循环拯救、多规格接力。
 - 不起 dsh 的会话，不催进度，不投递通知到会话。
 - 不迁移 Web UI。
-- 不做交互式命令行，只提供 `mcp` 与 `install` 两个子命令。
+- 不做交互式命令行，只提供 `mcp`、`install`、辅助子命令（`version`）与交互式启动器（`claude`）；`upgrade` 随节点 12 打包再立项。
 - 不改动 dsh-forge 仓库的任何代码。
 - 首期同一时刻只有一个执行者干活；并行所需的每任务一个工作目录，留到「项目与 worktree」节点。
 - 无人值守的来源接入（议题、群聊等外部事件）不在首期，单列为后置节点。
@@ -102,6 +102,8 @@ flowchart LR
 - **按种类与键去重。** 同键重复入队只替换内容。失败按指数退避重试；没有空闲工人槽时延后，不计失败。
 - **正确性靠工具，不靠技能。** 领取原子、结算门、修复链都在内核。
 
+**调度的驱动方式见 [task-dispatch/spec.md](../task-dispatch/spec.md)。** 由主 agent 按回执步进：领一张任务、派原生 subagent、提交、再领。事件通知、进度管理、任务链编排在本应用，不依赖各个 agent；确定性的环节由宿主 hook 触发。本节的效果队列与定时趟留给后置的无人值守驱动。
+
 **跨域联动由 Forge Studio 补上。** dsh 里任务与规格之间的联动挂在循环事件上，走 MCP 或命令行工人的 agent 发不出这些事件：
 
 | 时机 | 要做的 |
@@ -111,6 +113,8 @@ flowchart LR
 | 全部目标完成 | 规格转入待验收 |
 
 ### 3.5 执行器
+
+worker 是主 agent 用宿主原生机制派出的 subagent，由 [task-dispatch/spec.md](../task-dispatch/spec.md) 承接；Studio 不起任何 agent 的进程。以下四条是它要守的口径：
 
 - **一张任务一个进程、一段新会话**，提交即结束。不跨任务共用会话，避免上下文串味。
 - **同一个会话只用于续接同一张任务**：工人问了人、或工人崩了，带原会话编号重来。
@@ -377,7 +381,7 @@ flowchart LR
 | 8 执行器适配 | 适配表、起命令行进程、事件流解析、结构化报告代提交、终态映射 | 目标 8 | public-api |
 | 9 能力管理与分发（余下部分） | 能力包、其余技能短桩、专家定义、项目级托管块、适配表、核对与对账、Antigravity 链路 | 目标 10 | chore + public-api |
 | 10 知识库 | 索引、检索、写入闸、归并、召回与热度 | 轮到时写 | ui + public-api + function |
-| 11 项目与 worktree | 项目增改查、路径归属、每任务一个工作目录；并行在此之后才开 | 轮到时写 | ui + public-api |
+| 11 项目与 worktree | 项目增改查、路径归属、每任务一个工作目录；并行在此之后才开 | 轮到时写 | ui + public-api + internal-api + function |
 | 12 Windows 打包 | 可直接运行的程序包 | 目标 11 | chore |
 | 13 无人值守 | 来源、触发、评估与授权；主动干活必须有据 | 轮到时写 | 后置 |
 
@@ -416,6 +420,8 @@ flowchart LR
 
 ### 目标 4：任务卡内核
 
+内核与拆解的判据见 [task-kernel/spec.md](../task-kernel/spec.md)，调度见 [task-dispatch/spec.md](../task-dispatch/spec.md)；从已批准的规格到收口的全流程总览写在 task-kernel 第 1 章。下列判据由这两份 spec 承接。
+
 - 任务卡可单张与批量创建，先校验后落库。〔internal-api〕
 - 任务卡的依赖可增删，成环时拒绝并回报完整环路径。〔internal-api〕
 - 任务状态按程序面、人工面、工具面三张边表校验写入。〔internal-api〕
@@ -438,6 +444,8 @@ flowchart LR
 ### 目标 6：事件驱动调度
 
 不跑循环。命令同步执行、单事务、发事件；副作用经效果队列提交后执行。
+
+主 agent 驱动形态下的领取、工人槽、调度表、编排链、处置与进度，判据见 [task-dispatch/spec.md](../task-dispatch/spec.md)；下列判据中与效果队列、定时趟相关的留给无人值守驱动。
 
 - 每个命令同步执行，状态变更与事件发出在一个事务内。〔internal-api〕
 - 对外副作用在事务内入队、提交后执行，进程重启后继续。〔internal-api〕
@@ -473,6 +481,8 @@ flowchart LR
 ### 目标 8：执行器适配
 
 Studio 直接起各 agent 的无界面命令行进程当工人。一张任务一个进程、一段新会话。首批 Antigravity 的 `agy`。
+
+这条路由 [task-dispatch/spec.md](../task-dispatch/spec.md) 取代：worker 改为主 agent 派出的原生 subagent。下列判据留作日后接入无头驱动时的口径，本期不交付。
 
 - 每个接入的 agent 在适配表里有一行：命令、无头参数、输出格式、选专家、模型与档位、超时、权限、各项目录的位置。〔public-api〕
 - 一张任务起一个进程、一段新会话，提交即结束。〔public-api〕
