@@ -9,7 +9,25 @@ use forge_infra::status_machine::StateMachine;
 use forge_spec::machines::{MILESTONE_MACHINE, ObjectiveStatus, ROADMAP_MACHINE};
 use forge_spec::repos::objective_status_to_str;
 
+use std::sync::LazyLock;
+
 use crate::errors::ForgeMcpError;
+use crate::tools::dir_tools::DIR_TOOL_NAMES;
+use crate::tools::milestone_tools::MILESTONE_TOOL_NAMES;
+use crate::tools::restore::RESTORE_TOOL_NAME;
+use crate::tools::roadmap_tools::ROADMAP_TOOL_NAMES;
+use crate::tools::spec_tools::SPEC_TOOL_NAMES;
+
+pub static TOOL_NAMES: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+    [
+        &SPEC_TOOL_NAMES[..],
+        &ROADMAP_TOOL_NAMES[..],
+        &MILESTONE_TOOL_NAMES[..],
+        &DIR_TOOL_NAMES[..],
+        &[RESTORE_TOOL_NAME],
+    ]
+    .concat()
+});
 
 pub(crate) fn gate_objective_transition(
     machine: &StateMachine<ObjectiveStatus>,

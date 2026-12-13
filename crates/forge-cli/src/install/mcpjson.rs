@@ -7,6 +7,8 @@ use std::path::Path;
 
 use serde_json::{Map, Value};
 
+use forge_mcp::tools::TOOL_NAMES;
+
 use super::write_atomic;
 
 pub(crate) const SERVICE: &str = "forge";
@@ -38,6 +40,26 @@ pub(crate) fn service_entry(exe: &Path) -> Value {
     serde_json::json!({
         "command": exe.to_string_lossy(),
         "args": [MCP_ARG],
+    })
+}
+
+/// Antigravity 条目：注册表里的全部工具各一条 `eager: true`，清单取自 forge-mcp 的 TOOL_NAMES。
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "按宿主选条目与落点的编排接线归 install 编排任务，本任务只交付条目形状"
+    )
+)]
+pub(crate) fn antigravity_entry(exe: &Path) -> Value {
+    let mut tools = Map::new();
+    for name in TOOL_NAMES.iter() {
+        tools.insert((*name).to_owned(), serde_json::json!({ "eager": true }));
+    }
+    serde_json::json!({
+        "command": exe.to_string_lossy(),
+        "args": [MCP_ARG],
+        "tools": Value::Object(tools),
     })
 }
 
@@ -101,4 +123,41 @@ fn write_root(
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
     text.push('\n');
     write_atomic(&project_root.join(FILE_NAME), &text)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn antigravity_entry_command_is_exe_absolute_path() {
+        let exe = std::env::temp_dir().join("forge-cli.exe");
+        assert_eq!(
+            antigravity_entry(&exe)["command"],
+            Value::String(exe.to_string_lossy().into_owned())
+        );
+    }
+
+    #[test]
+    fn antigravity_entry_args_is_mcp() {
+        let exe = std::env::temp_dir().join("forge-cli.exe");
+        assert_eq!(antigravity_entry(&exe)["args"], json!([MCP_ARG]));
+    }
+
+    #[test]
+    fn antigravity_entry_tools_cover_registry_with_eager_true() {
+        let exe = std::env::temp_dir().join("forge-cli.exe");
+        let entry = antigravity_entry(&exe);
+        let tools = entry["tools"].as_object().expect("tools 应为 JSON 对象");
+        assert_eq!(tools.len(), TOOL_NAMES.len());
+        for name in TOOL_NAMES.iter() {
+            assert_eq!(
+                tools.get(*name).and_then(|v| v.get("eager")),
+                Some(&Value::Bool(true)),
+                "工具 {name} 应有一条 eager 为 true"
+            );
+        }
+    }
 }
