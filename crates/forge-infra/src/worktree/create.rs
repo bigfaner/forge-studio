@@ -3,11 +3,39 @@ use std::path::{Path, PathBuf};
 
 use super::decision::{BranchDecision, BranchFacts, DecisionReject, RepoHead, decide_branch};
 use super::fetch::{fetch_prune_origin, origin_configured, ref_exists};
+use super::include_paths::validate_include_path;
 use super::paths::{derive_default_worktree_path, effective_worktrees_root};
 use super::{CreateOutcome, CreateRequest, WorktreeDeps, WorktreeDiagnostic, WorktreeError};
 use crate::project_key::{
     WorktreeEntry, branch_short_name, find_exact_worktree_entry, parse_worktree_porcelain,
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BranchOwnership {
+    ReuseExisting,
+    NewLocal,
+    NewTracking,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TargetPreState {
+    Absent,
+    EmptyDir,
+    Occupied,
+}
+
+struct AddPlan {
+    args: Vec<String>,
+    ownership: BranchOwnership,
+}
+
+struct AddContext<'a> {
+    main_root: &'a Path,
+    target_text: &'a str,
+    branch: &'a str,
+    head: &'a RepoHead,
+    diagnostics: &'a mut Vec<WorktreeDiagnostic>,
+}
 
 pub fn create(
     deps: &WorktreeDeps<'_>,
@@ -20,6 +48,7 @@ pub fn create(
     if let Some(idempotent) = idempotent_or_conflict(&target, &entries, branch, request.includes) {
         return idempotent;
     }
+    let pre_state = target_pre_state(&target);
     reject_non_empty_unregistered(&target, &entries)?;
     validate_branch_name(deps, request.cwd, branch)?;
     let head = probe_head(deps, request.cwd)?;
@@ -34,47 +63,35 @@ pub fn create(
     .map_err(|reject| map_decision_reject(&reject))?;
     let target_text = target.to_string_lossy().into_owned();
     let mut diagnostics = Vec::new();
-    match decision {
-        BranchDecision::UseLocal => {
-            run_git(
-                deps,
-                Some(&main_root),
-                &["worktree", "add", &target_text, branch],
-            )?;
-        }
-        BranchDecision::ProbeOrigin => {
-            execute_probe_origin(
-                deps,
-                request,
-                &main_root,
-                &target_text,
-                branch,
-                &head,
-                &mut diagnostics,
-            )?;
-        }
-        BranchDecision::TrackOrigin => {
-            run_git(
-                deps,
-                Some(&main_root),
-                &[
-                    "worktree",
-                    "add",
-                    "--track",
-                    "-b",
-                    branch,
-                    &target_text,
-                    &format!("origin/{branch}"),
-                ],
-            )?;
-        }
-        BranchDecision::NewFrom { source } => {
-            run_git(
-                deps,
-                Some(&main_root),
-                &["worktree", "add", "-b", branch, &target_text, &source],
-            )?;
-        }
+    let mut ctx = AddContext {
+        main_root: &main_root,
+        target_text: &target_text,
+        branch,
+        head: &head,
+        diagnostics: &mut diagnostics,
+    };
+    let plan = plan_add(deps, request, &mut ctx, &decision)?;
+    if let Err(err) = run_git_argv(deps, Some(&main_root), &plan.args) {
+        return Err(rollback_or_original(
+            deps,
+            &main_root,
+            &target,
+            pre_state,
+            plan.ownership,
+            branch,
+            err,
+        ));
+    }
+    if let Err(err) = copy_includes(deps, &main_root, &target, request.includes) {
+        return Err(rollback_or_original(
+            deps,
+            &main_root,
+            &target,
+            pre_state,
+            plan.ownership,
+            branch,
+            err,
+        ));
     }
     Ok(CreateOutcome {
         path: target,
@@ -83,59 +100,214 @@ pub fn create(
     })
 }
 
-fn execute_probe_origin(
+fn plan_add(
     deps: &WorktreeDeps<'_>,
     request: &CreateRequest<'_>,
-    main_root: &Path,
-    target_text: &str,
-    branch: &str,
-    head: &RepoHead,
-    diagnostics: &mut Vec<WorktreeDiagnostic>,
-) -> Result<(), WorktreeError> {
-    if !origin_configured(deps, request.cwd)? {
-        return execute_layer3(deps, main_root, target_text, branch, head, request.from);
-    }
-    if let Err(reason) = fetch_prune_origin(deps, request.cwd) {
-        diagnostics.push(WorktreeDiagnostic::FetchPruneFailed { reason });
-        return execute_layer3(deps, main_root, target_text, branch, head, request.from);
-    }
-    if ref_exists(deps, request.cwd, &format!("refs/remotes/origin/{branch}"))? {
-        run_git(
-            deps,
-            Some(main_root),
-            &[
-                "worktree",
-                "add",
-                "--track",
-                "-b",
-                branch,
-                target_text,
-                &format!("origin/{branch}"),
+    ctx: &mut AddContext<'_>,
+    decision: &BranchDecision,
+) -> Result<AddPlan, WorktreeError> {
+    match decision {
+        BranchDecision::UseLocal => Ok(AddPlan {
+            args: vec![
+                "worktree".to_owned(),
+                "add".to_owned(),
+                ctx.target_text.to_owned(),
+                ctx.branch.to_owned(),
             ],
-        )?;
-        return Ok(());
+            ownership: BranchOwnership::ReuseExisting,
+        }),
+        BranchDecision::TrackOrigin => Ok(track_plan(ctx.target_text, ctx.branch)),
+        BranchDecision::ProbeOrigin => plan_probe_origin(deps, request, ctx),
+        BranchDecision::NewFrom { source } => Ok(AddPlan {
+            args: vec![
+                "worktree".to_owned(),
+                "add".to_owned(),
+                "-b".to_owned(),
+                ctx.branch.to_owned(),
+                ctx.target_text.to_owned(),
+                source.to_owned(),
+            ],
+            ownership: BranchOwnership::NewLocal,
+        }),
     }
-    execute_layer3(deps, main_root, target_text, branch, head, request.from)
 }
 
-fn execute_layer3(
+fn track_plan(target_text: &str, branch: &str) -> AddPlan {
+    AddPlan {
+        args: vec![
+            "worktree".to_owned(),
+            "add".to_owned(),
+            "--track".to_owned(),
+            "-b".to_owned(),
+            branch.to_owned(),
+            target_text.to_owned(),
+            format!("origin/{branch}"),
+        ],
+        ownership: BranchOwnership::NewTracking,
+    }
+}
+
+fn plan_probe_origin(
+    deps: &WorktreeDeps<'_>,
+    request: &CreateRequest<'_>,
+    ctx: &mut AddContext<'_>,
+) -> Result<AddPlan, WorktreeError> {
+    if !origin_configured(deps, request.cwd)? {
+        return layer3_plan(deps, ctx, request.from);
+    }
+    if let Err(reason) = fetch_prune_origin(deps, request.cwd) {
+        ctx.diagnostics
+            .push(WorktreeDiagnostic::FetchPruneFailed { reason });
+        return layer3_plan(deps, ctx, request.from);
+    }
+    if ref_exists(
+        deps,
+        request.cwd,
+        &format!("refs/remotes/origin/{}", ctx.branch),
+    )? {
+        return Ok(track_plan(ctx.target_text, ctx.branch));
+    }
+    layer3_plan(deps, ctx, request.from)
+}
+
+fn layer3_plan(
+    deps: &WorktreeDeps<'_>,
+    ctx: &mut AddContext<'_>,
+    from: Option<&str>,
+) -> Result<AddPlan, WorktreeError> {
+    if let Some(explicit) = from {
+        verify_source(deps, Some(ctx.main_root), explicit)?;
+    }
+    let source = layer3_source(ctx.head, from);
+    Ok(AddPlan {
+        args: vec![
+            "worktree".to_owned(),
+            "add".to_owned(),
+            "-b".to_owned(),
+            ctx.branch.to_owned(),
+            ctx.target_text.to_owned(),
+            source,
+        ],
+        ownership: BranchOwnership::NewLocal,
+    })
+}
+
+fn copy_includes(
     deps: &WorktreeDeps<'_>,
     main_root: &Path,
-    target_text: &str,
-    branch: &str,
-    head: &RepoHead,
-    from: Option<&str>,
+    target: &Path,
+    includes: &[String],
 ) -> Result<(), WorktreeError> {
-    let source = layer3_source(head, from);
-    if let Some(explicit) = from {
-        verify_source(deps, Some(main_root), explicit)?;
+    for relative in includes {
+        validate_include_path(relative)?;
     }
-    run_git(
-        deps,
-        Some(main_root),
-        &["worktree", "add", "-b", branch, target_text, &source],
-    )?;
+    let mut sources = Vec::with_capacity(includes.len());
+    for relative in includes {
+        let source = main_root.join(relative);
+        let canonical = deps
+            .canonicalize
+            .canonical(&source)
+            .map_err(|_| WorktreeError::IncludeSourceMissing)?;
+        if !canonical.starts_with(main_root) {
+            return Err(WorktreeError::IncludeEscapeRoot);
+        }
+        if canonical.is_dir() {
+            return Err(WorktreeError::IncludeSourceDirectory);
+        }
+        sources.push(source);
+    }
+    for (relative, source) in includes.iter().zip(sources) {
+        let destination = target.join(relative);
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent).map_err(|_| WorktreeError::IncludeCopyFailed)?;
+        }
+        fs::copy(source, &destination).map_err(|_| WorktreeError::IncludeCopyFailed)?;
+    }
     Ok(())
+}
+
+fn target_pre_state(target: &Path) -> TargetPreState {
+    if !target.exists() {
+        return TargetPreState::Absent;
+    }
+    let empty_dir = fs::read_dir(target).is_ok_and(|mut listing| listing.next().is_none());
+    if empty_dir {
+        TargetPreState::EmptyDir
+    } else {
+        TargetPreState::Occupied
+    }
+}
+
+fn rollback_or_original(
+    deps: &WorktreeDeps<'_>,
+    main_root: &Path,
+    target: &Path,
+    pre_state: TargetPreState,
+    ownership: BranchOwnership,
+    branch: &str,
+    original: WorktreeError,
+) -> WorktreeError {
+    if rollback(deps, main_root, target, pre_state, ownership, branch).is_err() {
+        return WorktreeError::CreateRollbackFailed;
+    }
+    original
+}
+
+fn rollback(
+    deps: &WorktreeDeps<'_>,
+    main_root: &Path,
+    target: &Path,
+    pre_state: TargetPreState,
+    ownership: BranchOwnership,
+    branch: &str,
+) -> Result<(), ()> {
+    if restore_target(target, pre_state).is_err() {
+        return Err(());
+    }
+    run_step(deps, Some(main_root), &["worktree", "prune"])?;
+    if ownership != BranchOwnership::ReuseExisting {
+        delete_new_branch(deps, main_root, branch)?;
+    }
+    Ok(())
+}
+
+fn delete_new_branch(deps: &WorktreeDeps<'_>, main_root: &Path, branch: &str) -> Result<(), ()> {
+    if run_step(deps, Some(main_root), &["branch", "-D", branch]).is_ok() {
+        return Ok(());
+    }
+    let listing = deps
+        .runner
+        .run("git", &["branch", "--list", branch], Some(main_root))
+        .map_err(|_| ())?;
+    if listing.code != 0 || listing.stdout.trim().is_empty() {
+        Ok(())
+    } else {
+        Err(())
+    }
+}
+
+fn restore_target(target: &Path, pre_state: TargetPreState) -> Result<(), ()> {
+    match pre_state {
+        TargetPreState::Absent => {
+            if target.exists() {
+                fs::remove_dir_all(target).map_err(|_| ())
+            } else {
+                Ok(())
+            }
+        }
+        TargetPreState::EmptyDir => {
+            fs::remove_dir_all(target).map_err(|_| ())?;
+            fs::create_dir(target).map_err(|_| ())
+        }
+        TargetPreState::Occupied => Ok(()),
+    }
+}
+
+fn run_step(deps: &WorktreeDeps<'_>, cwd: Option<&Path>, args: &[&str]) -> Result<(), ()> {
+    match deps.runner.run("git", args, cwd) {
+        Ok(output) if output.code == 0 => Ok(()),
+        _ => Err(()),
+    }
 }
 
 fn verify_source(
@@ -295,14 +467,15 @@ fn map_decision_reject(reject: &DecisionReject) -> WorktreeError {
     }
 }
 
-fn run_git(
+fn run_git_argv(
     deps: &WorktreeDeps<'_>,
     cwd: Option<&Path>,
-    args: &[&str],
+    args: &[String],
 ) -> Result<(), WorktreeError> {
+    let borrowed: Vec<&str> = args.iter().map(String::as_str).collect();
     let output = deps
         .runner
-        .run("git", args, cwd)
+        .run("git", &borrowed, cwd)
         .map_err(|_| WorktreeError::GitCommandFailed)?;
     if output.code == 0 {
         Ok(())
