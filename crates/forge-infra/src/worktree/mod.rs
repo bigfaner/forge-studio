@@ -333,3 +333,7 @@ pub mod remove;
 pub use checkout::checkout;
 pub use listing::list;
 pub use remove::remove;
+
+pub mod status;
+
+pub use status::status;
