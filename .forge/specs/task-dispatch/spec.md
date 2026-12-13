@@ -147,7 +147,7 @@ Studio 定义四个入口，与宿主适配分离。入口统一由 `forge-cli h
 - **拦停内容只有一句**：容器名加此刻该做的一件事，例如「<容器> 还有 3 张就绪任务，调 claim_task」。不重复回执全文。
 - **拦停说的事与 `claim_task` 的回执用同一套计算**，不会出现守卫说该继续、领取却拿不到。
 - **领了没派、派错了人都可辨**：领取后超过阈值时间没有匹配的 worker 启动信号，进度里标出。
-- **四个入口不是 MCP 工具**，模型看不到也调不到。三个检查只读（跑完未结算的标记除外）。`hook_bind_session` 是唯一有副作用的，副作用只是改本次工具调用的参数。
+- **四个入口不是 MCP 工具**，模型看不到也调不到。三个检查只读（跑完未结算的标记除外）。`hook_bind_session` 的副作用是改本次工具调用的参数；在 Antigravity 上拦到 `invoke_subagent` 时另把派发类型记到尝试记录。
 - **每次 Studio 工具调用付一次 `forge-cli` 进程启动与开库的开销**。
 
 内核的输出与宿主无关：注入类返回 `{"inject": "<正文>"}`，拦停类返回 `{"stop_reason": "<一句话>"}`，放行返回 `{}`（裁决 36）。`hook_record_worker_start` 的注入正文形如：
@@ -169,7 +169,7 @@ Studio 定义四个入口，与宿主适配分离。入口统一由 `forge-cli h
 - **Antigravity 没有子代理启停事件**：worker 的启动由子代理会话自己的 `SessionStart` 承载，凭 `rootConversationId` 不等于 `conversationId` 认出 worker；`Stop` 上由 `hook_check_stop` 按同一条件分流，是 worker 会话就走 worker 结束语义（记结束时间、只拦一次、跑完未结算的标记），是主会话就走收尾守卫。主会话 `PreToolUse` 拦 `invoke_subagent`，按 `Subagents` 每项的 `TypeName` 取派发的子代理类型，落到尝试记录的期望类型。worker 匹配按「类型等于槽内唯一在飞尝试的专家名」成立，前提是工人槽为 1。
 - **续跑防死循环**：Antigravity 的 `Stop` 输入带 `continuationActive`，为真时不拦停；宿主是否有续跑上限未载，以主会话上的拦停次数自兜底，同一运行内超过 8 次不再拦，数值与 Claude Code 的续跑上限相同。
 - **Claude Code 的三处怪癖**：收尾拦停连续 8 次后被宿主覆盖，每调一次工具清零；子代理结束事件上返回内容会让它继续；单个注入字段上限一万字符。
-- **Antigravity 的输出必填项**：`PreToolUse` 与 `Stop` 的输出里 `decision` 是必填，放行时渲染层也带（`allow` 与一个非 `continue` 的值）。
+- **Antigravity 的输出必填项**：`PreToolUse` 与 `Stop` 的输出里 `decision` 是必填，放行时渲染层也带：`PreToolUse` 用 `allow`，`Stop` 用 `stop`（文档只约束非 `continue` 即放行，取值列入 3.6 第 5 项）。
 - **Antigravity 的两处处置**：退出码恒为 0、失败落诊断；命令写 `forge-cli` 绝对路径。依据的两点（非零退出按失败放行、工作目录是 `hooks.json` 所在目录）未在官方 hooks 页载明，处置措施不依赖其结论。
 
 ### 2.6 身份与项目寻址
@@ -267,7 +267,7 @@ flowchart LR
 ```
 
 - **核心段保留 dsh 原文**：任务目录与质量门禁两处由 hook 按真实值填入。质量门禁按复杂度选，dsh 的原文是低档一式、中高档共用一式。
-- **压缩后不丢**：宿主在子代理上下文压缩丢弃这段后，下次启动事件会再注入，Studio 每次返回同样的内容。
+- **压缩后不丢**：宿主在子代理上下文压缩丢弃这段后，下次启动事件会再注入，Studio 每次返回同样的内容。这只对 Claude Code 承诺；Antigravity 上压缩后是否再触发 `SessionStart` 未载，并入 3.6 第 3 项。
 - **不靠主 agent 写对提示**：主 agent 的提示只用来选专家和点名任务。
 - **纪律只有注入这一份**：简报文件不放纪律。3.6 第 3 项的降级成立时，纪律改写入任务目录下独立的纪律文件，不混进简报，届时裁决 13 在该宿主上按此改写。
 - **注入长度**：宿主对单个注入字段有上限，核心段与门禁远低于该上限；简报正文因此不注入，只给路径。
@@ -457,10 +457,10 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
 | # | 事项 | 核实不到时的处置 |
 |---|---|---|
 | 1 | Claude Code command 型 `PreToolUse` 返回的 `updatedInput` 对 MCP 工具生效，子代理发起的调用也触发 | 会话参数到不了内核：依赖身份的三个工具按 2.6 拒绝并提示安装 hook，不猜会话号 |
-| 2 | Antigravity `PreToolUse` 的 `overwrite` 对 Studio 工具生效，附带的改参提示不误导模型 | 已按懒加载拦截 `call_mcp_tool` 并重组其 `Arguments`；核实不到则 Studio 工具改注册为 eager，匹配 `mcp_forge_.*` |
-| 3 | Antigravity 子代理会话是否触发 `SessionStart` 与 `Stop` | 纪律改由主会话 `PreToolUse` 拦 `invoke_subagent` 时写入任务目录下独立的纪律文件，worker 启动后先读；裁决 13 在该宿主上随之改写 |
+| 2 | Antigravity `PreToolUse` 的 `overwrite` 对 Studio 工具生效，附带的改参提示不误导模型；`call_mcp_tool` 的 `Arguments` 内层的同名键能否被覆盖 | 已按懒加载拦截 `call_mcp_tool` 并重组其 `Arguments`；核实不到则 Studio 工具改注册为 eager，匹配 `mcp_forge_.*` |
+| 3 | Antigravity 子代理会话是否触发 `SessionStart` 与 `Stop`；上下文压缩后是否再触发 `SessionStart` | 纪律改由主会话 `PreToolUse` 拦 `invoke_subagent` 时写入任务目录下独立的纪律文件，worker 启动后先读；裁决 13 在该宿主上随之改写 |
 | 4 | 定义文件 `tools` 能否写 MCP 工具名 | worker 面改由工具内的调用者校验守住 |
-| 5 | Antigravity hook 进程非零退出是否按失败放行；hook 命令的工作目录 | 退出码恒为 0 与绝对路径两条无论结论如何都照做 |
+| 5 | Antigravity hook 进程非零退出是否按失败放行；hook 命令的工作目录；`Stop` 放行时 `decision` 取 `stop` 是否被接受 | 退出码恒为 0 与绝对路径两条无论结论如何都照做；放行取值按核实结果改渲染层 |
 | 6 | Antigravity 的 `Stop` 是否有续跑上限 | 以主会话上的拦停次数自兜底，同一运行内超过 8 次不再拦 |
 
 第 1 项先跑：给 `claim_task` 挂一条只回显输入的 `PreToolUse`，比对内核收到的会话号与 hook 输入的会话号是否一致。第 1、4 项在 Claude Code 上取证；第 2、3、5、6 项须 Antigravity 真机，本期不取证——Antigravity 适配按官方文档实现、渲染层用单测核对，这四项的真机补验归能力管理节点（裁决 40）。第 3 项若落空，worker 的 `Stop` 会被当作主会话处理：守卫无输出、不拦也不标记，任务靠下一次领取回执「工人槽被占」后由主 agent 转已中断，这条路径已有承载。
