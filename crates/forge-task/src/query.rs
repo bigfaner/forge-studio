@@ -236,6 +236,30 @@ pub(crate) fn read_task_sessions(
     Ok(cards)
 }
 
+/// 最近一次进入受阻态的时间 SQL（2.11 口径：task_records 该任务最新一行「进入受阻」，
+/// to_status = 'blocked'；EQP 锚：task_id + created_at 命中 idx_task_records_task）。
+#[must_use]
+pub fn last_blocked_entry_sql() -> String {
+    "SELECT r.created_at FROM task_records r \
+     JOIN task_tasks t ON t.id = r.task_id \
+     WHERE t.project_key = ?1 AND r.task_id = ?2 AND r.to_status = 'blocked' \
+     ORDER BY r.created_at DESC, r.id DESC LIMIT 1"
+        .to_owned()
+}
+
+/// 最近一次进入受阻态的时间：从未受阻返回 None；它是记录表时间，不是任务的 updated_at。
+pub fn last_blocked_entry_at(
+    conn: &Connection,
+    project_key: &str,
+    task_id: &str,
+) -> Result<Option<String>, TaskError> {
+    resolve_task_by_id(conn, project_key, task_id)?;
+    let sql = last_blocked_entry_sql();
+    conn.query_row(&sql, params![project_key, task_id], |row| row.get(0))
+        .optional()
+        .map_err(TaskError::from)
+}
+
 fn resolve_task_ref(
     conn: &Connection,
     project_key: &str,

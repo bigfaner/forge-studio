@@ -149,6 +149,20 @@ fn active_sort_orders_by_activity_weight_then_created_desc() {
     );
 }
 
+fn assert_dispatch_session_cards(sessions: &[forge_task::query::SessionTaskLinkCard]) {
+    assert_eq!(sessions.len(), 2);
+    assert_eq!(sessions[0].session_id, "dispatch-session");
+    assert_eq!(
+        sessions[0].source,
+        forge_task::query::SessionLinkSource::Link
+    );
+    assert_eq!(sessions[1].session_id, "dispatch-session");
+    assert_eq!(
+        sessions[1].source,
+        forge_task::query::SessionLinkSource::Record
+    );
+}
+
 #[test]
 fn query_task_carries_four_sections() {
     let root = tempfile::tempdir().expect("tempdir");
@@ -214,12 +228,7 @@ fn query_task_carries_four_sections() {
     assert_eq!(waiting[0].slug, tail.slug);
     assert_eq!(waiting[0].local_id, tail.local_id);
     let sessions = head_result.sessions.expect("sessions section");
-    assert_eq!(sessions.len(), 1);
-    assert_eq!(sessions[0].session_id, "dispatch-session");
-    assert_eq!(
-        sessions[0].source,
-        forge_task::query::SessionLinkSource::Record
-    );
+    assert_dispatch_session_cards(&sessions);
 
     let gated = query_task(
         &conn,
@@ -259,10 +268,10 @@ fn query_sessions_reads_dispatch_links_and_record_sessions() {
     claim_fixture(&mut conn, &clock, "link-spec", &task.local_id);
     conn.execute(
         "INSERT INTO task_session_links (id, task_id, session_id, created_at, updated_at)
-         VALUES ('link-1', ?1, 'dispatch-session', ?2, ?2)",
+         VALUES ('link-1', ?1, 'record-only-session', ?2, ?2)",
         params![task.task_id, support::FIXED_NOW],
     )
-    .expect("seed dispatch link row");
+    .expect("seed extra dispatch link row");
 
     let result = query_task(
         &conn,
@@ -278,7 +287,7 @@ fn query_sessions_reads_dispatch_links_and_record_sessions() {
     )
     .expect("query sessions");
     let sessions = result.sessions.expect("sessions section");
-    assert_eq!(sessions.len(), 2);
+    assert_eq!(sessions.len(), 3);
     assert_eq!(
         sessions[0].source,
         forge_task::query::SessionLinkSource::Link
@@ -286,7 +295,172 @@ fn query_sessions_reads_dispatch_links_and_record_sessions() {
     assert_eq!(sessions[0].session_id, "dispatch-session");
     assert_eq!(
         sessions[1].source,
+        forge_task::query::SessionLinkSource::Link
+    );
+    assert_eq!(sessions[1].session_id, "record-only-session");
+    assert_eq!(
+        sessions[2].source,
         forge_task::query::SessionLinkSource::Record
+    );
+}
+
+#[test]
+fn claim_writes_dispatch_session_link_row() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("link-write.db"));
+    let clock = fixed_clock();
+
+    let task = add_fixture_task(&conn, &clock, "link-write-spec", &[]);
+    claim_fixture(&mut conn, &clock, "link-write-spec", &task.local_id);
+
+    let result = query_task(
+        &conn,
+        &QueryTaskInput {
+            project_key: PROJECT_KEY,
+            slug: "link-write-spec",
+            local_id: &task.local_id,
+            include: QueryInclude {
+                sessions: true,
+                ..QueryInclude::default()
+            },
+        },
+    )
+    .expect("query sessions after claim");
+    let sessions = result.sessions.expect("sessions section");
+    assert_dispatch_session_cards(&sessions);
+
+    let link_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM task_session_links WHERE task_id = ?1 AND session_id = ?2",
+            params![task.task_id, "dispatch-session"],
+            |row| row.get(0),
+        )
+        .expect("count links");
+    assert_eq!(link_count, 1);
+}
+
+#[test]
+fn last_blocked_entry_time_reads_latest_blocked_record() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("blocked-at.db"));
+    let base = fixed_clock().0;
+    let clock = support::FixedClock(base);
+    let later = support::FixedClock(base + chrono::Duration::seconds(1));
+
+    let never = add_fixture_task(&conn, &clock, "blocked-at-spec", &[]);
+    let blocked = add_fixture_task(&conn, &clock, "blocked-at-spec", &[]);
+    claim_fixture(&mut conn, &clock, "blocked-at-spec", &blocked.local_id);
+    support::submit_fixture_blocked(
+        &mut conn,
+        &clock,
+        "blocked-at-spec",
+        &blocked.local_id,
+        "首次受阻",
+        None,
+    );
+
+    let none = forge_task::query::last_blocked_entry_at(&conn, PROJECT_KEY, &never.task_id)
+        .expect("never blocked");
+    assert!(none.is_none());
+
+    let first = forge_task::query::last_blocked_entry_at(&conn, PROJECT_KEY, &blocked.task_id)
+        .expect("first blocked entry");
+    assert_eq!(first.as_deref(), Some(support::FIXED_NOW));
+
+    let fix_local = support::fix_local_ids(&conn, "blocked-at-spec")
+        .into_iter()
+        .next()
+        .expect("fix card exists");
+    claim_fixture(&mut conn, &clock, "blocked-at-spec", &fix_local);
+    submit_fixture_success(&mut conn, &clock, "blocked-at-spec", &fix_local, &[]);
+    claim_fixture(&mut conn, &later, "blocked-at-spec", &blocked.local_id);
+    support::submit_fixture_blocked(
+        &mut conn,
+        &later,
+        "blocked-at-spec",
+        &blocked.local_id,
+        "再次受阻",
+        None,
+    );
+
+    let latest = forge_task::query::last_blocked_entry_at(&conn, PROJECT_KEY, &blocked.task_id)
+        .expect("latest blocked entry");
+    let expected = later.0.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    assert_eq!(latest.as_deref(), Some(expected.as_str()));
+}
+
+#[test]
+fn auto_block_on_already_blocked_source_keeps_blocked_entry_time() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("auto-block.db"));
+    let base = fixed_clock().0;
+    let clock = support::FixedClock(base);
+    let later = support::FixedClock(base + chrono::Duration::seconds(1));
+
+    let source = add_task_with_ac(&conn, &clock, "auto-block-spec", &["判据戊"]);
+    claim_fixture(&mut conn, &clock, "auto-block-spec", &source.local_id);
+    support::submit_fixture_blocked(
+        &mut conn,
+        &clock,
+        "auto-block-spec",
+        &source.local_id,
+        "首次受阻原因",
+        None,
+    );
+
+    forge_task::add::add_task(
+        &conn,
+        &later,
+        &forge_task::add::AddTaskInput {
+            project_key: PROJECT_KEY,
+            slug: "auto-block-spec",
+            title: "修复卡二次挂接",
+            brief: Some("不同简报避免复用"),
+            acceptance_criteria_json: None,
+            priority: None,
+            tiers_json: None,
+            scope_json: None,
+            context_json: None,
+            depends_on: &[],
+            source_task: Some(&source.local_id),
+            block_source: true,
+        },
+    )
+    .expect("fix card on already blocked source");
+
+    let blocked_at = forge_task::query::last_blocked_entry_at(&conn, PROJECT_KEY, &source.task_id)
+        .expect("blocked entry time");
+    assert_eq!(blocked_at.as_deref(), Some(support::FIXED_NOW));
+
+    let blocked_rows: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM task_records WHERE task_id = ?1 AND to_status = 'blocked'",
+            params![source.task_id],
+            |row| row.get(0),
+        )
+        .expect("count blocked records");
+    assert_eq!(blocked_rows, 1);
+}
+
+#[test]
+fn blocked_entry_time_query_plan_hits_record_index() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let conn = open_task_db(&root.path().join("blocked-eqp.db"));
+
+    let sql = forge_task::query::last_blocked_entry_sql();
+    let plan_sql = format!("EXPLAIN QUERY PLAN {sql}");
+    let mut statement = conn.prepare(&plan_sql).expect("prepare explain");
+    let mut rows = statement
+        .query(params![PROJECT_KEY, "task-id"])
+        .expect("run explain");
+    let mut plan = String::new();
+    while let Some(row) = rows.next().expect("explain row") {
+        plan.push_str(&row.get::<_, String>(3).expect("plan detail"));
+        plan.push('\n');
+    }
+    assert!(
+        plan.contains("idx_task_records_task"),
+        "plan must use the record index, got: {plan}"
     );
 }
 
@@ -314,7 +488,7 @@ fn detail_face_hydrates_card_records_waiting_and_transitions() {
     assert_eq!(detail.records.len(), 2);
     assert_eq!(detail.waiting_on_me.len(), 1);
     assert_eq!(detail.waiting_on_me[0].local_id, tail.local_id);
-    assert_eq!(detail.sessions.len(), 1);
+    assert_eq!(detail.sessions.len(), 2);
     let targets: Vec<&str> = detail
         .allowed_transitions
         .iter()

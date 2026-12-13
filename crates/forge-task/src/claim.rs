@@ -142,6 +142,11 @@ pub fn claim(
         actor: AuditActor::PluginTool,
         session_id: Some(input.session_id),
     })?;
+    tx.execute(
+        "INSERT OR IGNORE INTO task_session_links (id, task_id, session_id, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?4)",
+        params![crate::new_id(), task_id, input.session_id, now],
+    )?;
     tx.commit()?;
 
     Ok(ClaimOutcome {
