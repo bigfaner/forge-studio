@@ -14,7 +14,7 @@
 
 ## 1. 分层选型总览
 
-判据从装配位置出发：渲染、frontmatter 生成、argv 构造、退出码映射是测试进程内可直接触达的纯逻辑，归 function 白盒单测；安装/卸载的跨模块写径（落点表 → 渲染 → 文件操作 → mcpjson/permissions）是进程内组装的真实模块链，归 function 进程内集成（灰盒）；`install --agent agy` 与 `forge-cli agy` 的命令行契约只在产物二进制装配后存在，归 public-api 黑盒 e2e；App 真机 9 条归真机取证。
+判据从装配位置出发：渲染、frontmatter 生成、argv 构造、退出码映射是测试进程内可直接触达的纯逻辑，归 function 白盒单测；安装/卸载的跨模块写径（落点表 → 渲染 → 文件操作 → mcpjson/permissions）是进程内组装的真实模块链，归 function 进程内集成（灰盒）；`install --agent agy` 与 `forge agy` 的命令行契约只在产物二进制装配后存在，归 public-api 黑盒 e2e；App 真机 9 条归真机取证。
 
 ```mermaid
 flowchart LR
@@ -110,7 +110,7 @@ flowchart LR
 
 ## 5. 启动器进程外验证（问题 5）
 
-沿用 `claude` 启动器的假脚本做法：临时目录写 `agy.cmd`（Windows，CRLF）/`agy`（Unix，0755），PATH 仅含该目录，经 `CARGO_BIN_EXE_forge-cli` 黑盒驱动，结果文件逐行记录 `cwd=` / `arg=`，退出码经环境变量注入。目标 5 的 12 条判据落位：
+沿用 `claude` 启动器的假脚本做法：临时目录写 `agy.cmd`（Windows，CRLF）/`agy`（Unix，0755），PATH 仅含该目录，经 `CARGO_BIN_EXE_forge` 黑盒驱动，结果文件逐行记录 `cwd=` / `arg=`，退出码经环境变量注入。目标 5 的 12 条判据落位：
 
 | 判据 | 层 | 观察方式 |
 |---|---|---|
@@ -139,7 +139,7 @@ flowchart LR
 | 卡 | 判据 | suite | specs 路径 |
 |---|---|---|---|
 | 真机取证卡（本期交付） | 目标 6 的 9 条 App 判据（spec.md L313-321）：MCP 调用、create_spec/list_specs/query_spec 链路、design-reviewer 委派、无工具不可用错误、定制列表可见、卸载还原 | 真机取证 suite（人工，挂 `forge-studio` 总纲目标 10 收口） | `.forge/specs/agy-install/spec.md` §6 目标 6 逐条引用 |
-| 欠账卡（一张，对齐裁决 14：安装与启动器的 agy 真机走通合并） | 目标 6 的 4 条 agy CLI 判据（L322-325）：`agy mcp list` 列 forge、agy 对话调 create_spec、`forge-cli agy` 启动后 cwd 正确、agy 委派 design-reviewer | 欠账 suite（`forge-studio` 路线图，网络恢复触发） | `.forge/specs/agy-install/spec.md` §6 目标 6 的 agy 四条 + `.forge/specs/agy-install/design/test-strategy.md` §6.2 补证链路 |
+| 欠账卡（一张，对齐裁决 14：安装与启动器的 agy 真机走通合并） | 目标 6 的 4 条 agy CLI 判据（L322-325）：`agy mcp list` 列 forge、agy 对话调 create_spec、`forge agy` 启动后 cwd 正确、agy 委派 design-reviewer | 欠账 suite（`forge-studio` 路线图，网络恢复触发） | `.forge/specs/agy-install/spec.md` §6 目标 6 的 agy 四条 + `.forge/specs/agy-install/design/test-strategy.md` §6.2 补证链路 |
 | 自动化收口 | 目标 1-5 的 76 条（function 63 + public-api 启动器/安装 CLI 契约 12 + chore 1） | `crates/forge-cli/tests/` 各文件 | 本 spec |
 
 欠账卡的 specs 路径**只指回本 spec 的判据原文，不复制改写**——判据是单一正本，欠账卡只挂引用与补证方式，避免两处文本漂移。
@@ -153,7 +153,7 @@ flowchart LR
   4. design-reviewer 子代理被唤起并返回评审产出的对话记录，且无「工具不可用」类错误；
   5. 卸载后 `~/.gemini/config` 恢复原状的对照清单。
 - 证据落 `.forge/` 过程文档（走查记录），不入 git；对话质量不设判据（对齐 Spec 3.5）。
-- 欠账补证链路预写在欠账卡：网络恢复后按同链路在 agy CLI 取四条证据，外加 `forge-cli agy` 经假脚本已验证的契约在真 `agy.exe`（`%LOCALAPPDATA%\agy\bin`，临时加入测试 PATH）上复核一次启动 cwd 与退出码。
+- 欠账补证链路预写在欠账卡：网络恢复后按同链路在 agy CLI 取四条证据，外加 `forge agy` 经假脚本已验证的契约在真 `agy.exe`（`%LOCALAPPDATA%\agy\bin`，临时加入测试 PATH）上复核一次启动 cwd 与退出码。
 - 「含××」类方法文本判据（Spec 3.5 尾注）由人对照 `assets/` 与安装产物逐条核对，归真机卡的核对清单，不进自动化。
 
 ## 7. 测试预算配比（问题 7）

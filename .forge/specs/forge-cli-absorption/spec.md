@@ -9,8 +9,8 @@
 
 ```mermaid
 flowchart LR
-    DEV(("终端开发者")) -->|"Tab 动态补全<br/>slug / worktree名 / 分支"| COMP["forge-cli completions<br/>（clap_complete 动态协议）"]
-    DEV -->|"forge-cli worktree<br/>create / list / remove / checkout / status / push"| CLI["forge-cli worktree 命令组<br/>完整单词 · 参数解析 · 文本 / JSON 渲染"]
+    DEV(("终端开发者")) -->|"Tab 动态补全<br/>slug / worktree名 / 分支"| COMP["forge completions<br/>（clap_complete 动态协议）"]
+    DEV -->|"forge worktree<br/>create / list / remove / checkout / status / push"| CLI["forge worktree 命令组<br/>完整单词 · 参数解析 · 文本 / JSON 渲染"]
     UI["Studio 界面<br/>（后续）"] -->|"直接调用同步内核"| WT["forge-infra::worktree 内核"]
     CLI --> WT
     COMP -.->|"读 .forge/specs/ · porcelain · refs"| WT
@@ -19,7 +19,7 @@ flowchart LR
     WT -->|"typed 结果 / typed 错误<br/>不启动非 git 子进程"| CLI
 ```
 
-**根本需求界定**：把参照仓库 forge-cli（Go，只读参照）中经实践验证的 worktree 管理语义以**语义吸收**方式并入节点 11 规划，并结合 Forge 目录规范补齐 `list`、`remove`、`checkout`（复用已有 worktree 切换分支）与动态 Tab 补全，以 `forge-cli worktree` 完整单词命令组对外提供，同时按「职责纯粹」原则彻底剥离启动会话行为——创建或切换 worktree 只负责目录与分支，绝不拉起 agent 会话。经 Q1–Q34 裁决，其余任务卡/质量门/事实表/取证管道等均出局，裁决台账见文末。
+**根本需求界定**：把参照仓库 forge-cli（Go，只读参照）中经实践验证的 worktree 管理语义以**语义吸收**方式并入节点 11 规划，并结合 Forge 目录规范补齐 `list`、`remove`、`checkout`（复用已有 worktree 切换分支）与动态 Tab 补全，以 `forge worktree` 完整单词命令组对外提供，同时按「职责纯粹」原则彻底剥离启动会话行为——创建或切换 worktree 只负责目录与分支，绝不拉起 agent 会话。经 Q1–Q35 裁决，其余任务卡/质量门/事实表/取证管道等均出局，裁决台账见文末。
 
 **意图推断**：**enhancement**——不新增产品域，在既有 `forge-infra` 与 `forge-cli` 上补齐 worktree 内核与命令行出口，与 dsh-forge 既有 `worktree-ops`（C33–C41）对齐。
 
@@ -70,30 +70,30 @@ flowchart LR
 
 ### 命令行与动态 Tab 补全契约（`crates/forge-cli`）
 
-- **完整单词与极简高频原则**：二进制保持 `forge-cli`，全部子命令与选项使用完整、见名知义的单词，**不注册 `wt` / `ls` / `rm` / `co` 等短别名**；遵循 Forge 规范使日常高频操作仅需 0–1 个位置参数、不强迫输入多余选项（`--worktrees-root` 等覆写选项仅按需显式传入，不读环境变量，未来对接 Studio 时由页面配置直传内核）；命令行只做参数解析、结果渲染与补全接入，业务规则全部下沉内核：
+- **完整单词与极简高频原则**：对外二进制名为 `forge`（crate 名保持 `forge-cli`），全部子命令与选项使用完整、见名知义的单词，**不注册 `wt` / `ls` / `rm` / `co` 等短别名**；遵循 Forge 规范使日常高频操作仅需 0–1 个位置参数、不强迫输入多余选项（`--worktrees-root` 等覆写选项仅按需显式传入，不读环境变量，未来对接 Studio 时由页面配置直传内核）；命令行只做参数解析、结果渲染与补全接入，业务规则全部下沉内核：
 
 ```text
 # 日常高频最简用法（0–1 个参数 + Tab 补全）
-forge-cli worktree create <name>
-forge-cli worktree list
-forge-cli worktree checkout <branch>
-forge-cli worktree status [<target>]
-forge-cli worktree push [<target>]
-forge-cli worktree remove <target>
+forge worktree create <name>
+forge worktree list
+forge worktree checkout <branch>
+forge worktree status [<target>]
+forge worktree push [<target>]
+forge worktree remove <target>
 
 # 完整签名（全部覆写开关均为可选，--worktrees-root 为 worktree 命令组全局可选参数）
-forge-cli worktree [--worktrees-root <目录>] create <name> [--branch <分支>] [--path <目录>] [--from <来源分支>] [--include <相对路径>]... [--json]
-forge-cli worktree [--worktrees-root <目录>] list [--json]
-forge-cli worktree [--worktrees-root <目录>] remove <target> [--force] [--delete-branch] [--json]
-forge-cli worktree [--worktrees-root <目录>] checkout <branch> [--worktree <target>] [--from <来源分支>] [--create] [--json]
-forge-cli worktree [--worktrees-root <目录>] status [<target>] [--json]
-forge-cli worktree [--worktrees-root <目录>] push [<target>] [--json]
-forge-cli completions <shell>
+forge worktree [--worktrees-root <目录>] create <name> [--branch <分支>] [--path <目录>] [--from <来源分支>] [--include <相对路径>]... [--json]
+forge worktree [--worktrees-root <目录>] list [--json]
+forge worktree [--worktrees-root <目录>] remove <target> [--force] [--delete-branch] [--json]
+forge worktree [--worktrees-root <目录>] checkout <branch> [--worktree <target>] [--from <来源分支>] [--create] [--json]
+forge worktree [--worktrees-root <目录>] status [<target>] [--json]
+forge worktree [--worktrees-root <目录>] push [<target>] [--json]
+forge completions <shell>
 ```
 
-- **默认简化体验与目录优先级**：`forge-cli worktree create <name>` 只需给一个名称（默认同时作为分支名与 `{worktrees_root}/<name>` 目录名，不强制 `.forge/specs/<name>` 必须存在）；目录优先级为单棵 `--path` > `--worktrees-root`（仅命令行显式传入，不读环境变量）> `{project_root}/.forge/worktrees`；`--branch` 为可选分支名覆写。
+- **默认简化体验与目录优先级**：`forge worktree create <name>` 只需给一个名称（默认同时作为分支名与 `{worktrees_root}/<name>` 目录名，不强制 `.forge/specs/<name>` 必须存在）；目录优先级为单棵 `--path` > `--worktrees-root`（仅命令行显式传入，不读环境变量）> `{project_root}/.forge/worktrees`；`--branch` 为可选分支名覆写。
 - **动态 Tab 补全（`clap_complete`）**：
-  - `forge-cli completions <shell>` 输出对应 shell（`powershell`、`bash`、`zsh`、`fish`）的动态补全注册脚本；
+  - `forge completions <shell>` 输出对应 shell（`powershell`、`bash`、`zsh`、`fish`）的动态补全注册脚本；
   - 候选采集基于纯函数 + 轻量只读探针（零数据库依赖，固定按默认 `{project_root}/.forge/worktrees` 采集 worktree 名候选，非 git 仓或目录不可读时静默返回空候选，不崩溃、不污染终端）：
     - `worktree create <Tab>`：补全 `{project_root}/.forge/specs/` 一层子目录名（spec slug）与本地/`origin` 分支名（剥去 `origin/` 前缀按短名去重排序）；
     - `worktree remove <Tab>`、`status <Tab>`、`push <Tab>`、`checkout --worktree <Tab>`：补全当前项目已登记 worktree 名称（`remove` 排除主检出）；
@@ -104,7 +104,7 @@ forge-cli completions <shell>
   - 退出码：成功 `0`（含幂等命中与 `fetch --prune` 降级）；内核拒绝或执行失败 `2`——文本模式 stdout 空、原因写 stderr，`--json` 模式 stdout 输出含 `code`（内核 typed 错误码）与 `message` 的单个 JSON 错误对象。
 
 **与参照实现的显式差异**：
-- 相对 Go `forge-cli`：① 剥离启动会话逻辑（由上层按需交由 `forge-cli claude` 或 `task-dispatch` 原生 subagent，节点 8 无头执行器本期不交付）；② 来源分支去掉 `.forge/config.yaml` 层（Q13）；③ `includes` 缺文件/目录/软链越界改为 fail-closed 报错并回滚；④ 新增结合 Forge 目录规范的默认路径派生、`list`、`remove`、`checkout` 复用与动态 Tab 补全。
+- 相对 Go `forge-cli`：① 剥离启动会话逻辑（由上层按需交由 `forge claude` 或 `task-dispatch` 原生 subagent，节点 8 无头执行器本期不交付）；② 来源分支去掉 `.forge/config.yaml` 层（Q13）；③ `includes` 缺文件/目录/软链越界改为 fail-closed 报错并回滚；④ 新增结合 Forge 目录规范的默认路径派生、`list`、`remove`、`checkout` 复用与动态 Tab 补全。
 - 相对 `dsh-forge`（[project.md:61–69](../../spikes/dsh-forge-function-map/project.md#L61-L69) C33–C41）：对齐 `listWorktrees`（C33）、`createWorktree`（C34：非空目录拒绝、`check-ref-format`、`fetch --prune` 失败降级）、`deleteWorktree`（C35：默认非 force）与只读状态查询能力（本 Spec 四项为当前分支/最新提交/未提交变更含未跟踪文件/未推送提交，非 C36 四命令）；归属解析与 worktree 管理共用 `project_key` 单源 porcelain 解析器，不再复制 dsh-forge 中 C22 / C24 / C39 三条分散路径。
 
 ## 改动范围
@@ -135,7 +135,7 @@ forge-cli completions <shell>
   2. **默认分支与行尾固定**：临时仓 `git init` 显式传 `-c init.defaultBranch=main` 与 `-c core.autocrlf=false`；
   3. **本地裸远程**：涉及远程的用例在独立 `tempdir` 初始化 local bare repo 作为 `origin`，零外部网络依赖；
   4. **身份与清理**：提交经仓库局部 config 注入身份；Windows 下确保 git 子进程退出释放句柄后再清理 `tempdir`。
-- **`public-api` 档黑盒测试**：直接运行 `env!("CARGO_BIN_EXE_forge-cli")` 产物（沿用 `crates/forge-cli/tests/cli_aux_support/mod.rs` 的 `env_clear()` 起法 + 最小 `git` 目录 PATH），覆盖 6 个 worktree 子命令、`completions <shell>` 脚本输出与 `clap_complete` 动态补全环境变量协议；兼作 git 子进程装配面的真机取证。
+- **`public-api` 档黑盒测试**：直接运行 `env!("CARGO_BIN_EXE_forge")` 产物（沿用 `crates/forge-cli/tests/cli_aux_support/mod.rs` 的 `env_clear()` 起法 + 最小 `git` 目录 PATH），覆盖 6 个 worktree 子命令、`completions <shell>` 脚本输出与 `clap_complete` 动态补全环境变量协议；兼作 git 子进程装配面的真机取证。
 - **关键可观测锚点与故障注入约定**：
   - **`--prune` 断言锚**：双锚——隔离 `CommandRunner` 记录参数含 `["fetch", "--prune", "origin"]` 及超时，且行为反例验证 bare 删分支后主仓 stale remote-tracking ref 消失；
   - **两阶段回滚与终态三观察面**：加 worktree 失败与 `includes` 预拷贝失败分别覆盖（含分支已被他树检出原生失败、目标路径为既有文件触发 `worktree add -b` 中段失败遗留分支原生清理、`includes` 缺文件/目录/越界软链真实故障输入）；回滚仅断言终态三项观察面（目标目录不存在或既有文件原样、`git branch --list` 按三态符合、porcelain 无残留登记），不锁内部清理命令序列；Windows 无特权软链越界用例在 `worktree_rollback.rs` 静态 `#[ignore]` 留豁免台账，Unix 常跑真软链；
@@ -147,7 +147,7 @@ forge-cli completions <shell>
 
 - `function`：默认目录派生与名称校验、三层分支来源纯决策、`includes` 跨平台路径安全校验、动态补全候选归整，白盒单元测试覆盖。
 - `internal-api`：涉及真实 git 与文件系统的 `create` / `list` / `remove` / `checkout` / `status` / `push` 内核行为、精准幂等与两阶段三态回滚、`includes` 预拷贝落地、保护守卫与只读快照，临时目录真实 git 集成测试覆盖。
-- `public-api`：`forge-cli worktree` 六个完整单词子命令、`forge-cli completions <shell>` 与动态 Tab 补全协议的参数、文本/`--json` 输出、退出码与错误对象契约，黑盒驱动真实 `forge-cli` 二进制验证。
+- `public-api`：`forge worktree` 六个完整单词子命令、`forge completions <shell>` 与动态 Tab 补全协议的参数、文本/`--json` 输出、退出码与错误对象契约，黑盒驱动真实 `forge` 二进制验证。
 
 ## Goals 与 AC 全集
 
@@ -191,24 +191,24 @@ forge-cli completions <shell>
 
 面向终端开发者的完整单词命令行契约与动态补全：简化高频操作、支持文本与 `--json` 双输出、不注册短别名。
 
-- forge-cli worktree 全部子命令与选项使用完整单词（不注册 wt/ls/rm/co 等短别名），且提供 forge-cli completions <shell> 输出对应 shell（powershell/bash/zsh/fish）的动态补全注册脚本。〔public-api〕
+- forge worktree 全部子命令与选项使用完整单词（不注册 wt/ls/rm/co 等短别名），且提供 forge completions <shell> 输出对应 shell（powershell/bash/zsh/fish）的动态补全注册脚本。〔public-api〕
 - 动态补全候选归整函数将主检出 .forge/specs/ 子目录、porcelain 列表与分支集合去重排序并按命令角色过滤（remove 排除主检出），非仓或不可读时返回空集合不报错。〔function〕
 - 通过 clap_complete 动态补全协议触发补全时，worktree create 补全当前项目 .forge/specs/ 下的 spec slug 与分支名，remove/status/push/checkout 补全已登记 worktree 名称与分支名。〔public-api〕
-- forge-cli worktree create <name> 缺省以 <name> 为分支名并将目录落到 `{project_root}/.forge/worktrees/<name>`，支持 --branch、--path 与 --worktrees-root 覆盖（优先级 `--path` > `--worktrees-root` > 默认根目录），成功退出码 0 且 stdout 仅含目录路径一行。〔public-api〕
-- forge-cli worktree 的 --worktrees-root 全局选项仅经命令行显式传入（不读环境变量），并统一作用于 create、list、remove、checkout、status、push 的目录派生与按名称定位。〔public-api〕
+- forge worktree create <name> 缺省以 <name> 为分支名并将目录落到 `{project_root}/.forge/worktrees/<name>`，支持 --branch、--path 与 --worktrees-root 覆盖（优先级 `--path` > `--worktrees-root` > 默认根目录），成功退出码 0 且 stdout 仅含目录路径一行。〔public-api〕
+- forge worktree 的 --worktrees-root 全局选项仅经命令行显式传入（不读环境变量），并统一作用于 create、list、remove、checkout、status、push 的目录派生与按名称定位。〔public-api〕
 - worktree create 带 --json 时向 stdout 输出含 path、created、diagnostics 三个字段的单个 JSON 对象。〔public-api〕
 - worktree create 幂等命中与新建均以退出码 0 退出，--json 的 created 字段在幂等命中时为 false、新建时为 true。〔public-api〕
 - worktree create 支持 --from 指定来源分支，--include 可重复指定相对路径并交给内核校验与拷贝。〔public-api〕
 - fetch --prune 失败降级时 worktree create 仍以退出码 0 退出，且诊断在 --json 的 diagnostics 字段与文本模式的 stderr 中均可见。〔public-api〕
-- forge-cli worktree list 输出当前项目全部 worktree；带 --json 时向 stdout 输出含 worktrees 数组的单个 JSON 对象且退出码为 0。〔public-api〕
-- forge-cli worktree remove <target> 支持 --force、--delete-branch 与 --json，成功退出码 0，拒绝或失败退出码 2。〔public-api〕
-- forge-cli worktree checkout <branch> 支持 --worktree <target>（缺省当前目录）、--from、--create 与 --json，在已有 worktree 上切换分支实现复用。〔public-api〕
+- forge worktree list 输出当前项目全部 worktree；带 --json 时向 stdout 输出含 worktrees 数组的单个 JSON 对象且退出码为 0。〔public-api〕
+- forge worktree remove <target> 支持 --force、--delete-branch 与 --json，成功退出码 0，拒绝或失败退出码 2。〔public-api〕
+- forge worktree checkout <branch> 支持 --worktree <target>（缺省当前目录）、--from、--create 与 --json，在已有 worktree 上切换分支实现复用。〔public-api〕
 - worktree status 与 worktree push 支持按 worktree 名称或路径定位，未给目标时以当前工作目录为目标。〔public-api〕
 - worktree status 带 --json 时输出含 branch、head、uncommitted、upstream、unpushed 五个字段的单个 JSON 对象，无上游时 upstream 与 unpushed 为 null。〔public-api〕
 - worktree push 被守卫放行时执行推送并以退出码 0 退出，被拒绝时以退出码 2 退出。〔public-api〕
 - 带 --json 的 worktree 子命令被内核拒绝或执行失败时，stdout 输出含 code 与 message 的单个 JSON 错误对象并以退出码 2 退出。〔public-api〕
 
-## 裁决台账（Q1–Q34 全录，重评估时以本表为凭据）
+## 裁决台账（Q1–Q35 全录，重评估时以本表为凭据）
 
 | # | 裁决点 | 结论 |
 |---|---|---|
@@ -226,7 +226,7 @@ forge-cli completions <shell>
 | Q12 | 成文形态 | 轻量 Spec + 全量裁决台账，worktree 挂节点 11 |
 | Q13 | 辅助包边界 | upgrade + claude + version（init / config 不入） |
 | Q14 | 首次终局确认 | 辅助包确认包含 version 子命令 |
-| Q15 | worktree 与启动会话职责分离（复核修订） | 彻底分离：创建 worktree 只管目录与分支并返回路径，绝不拉起会话；启动会话归 `forge-cli claude` 或 `task-dispatch` 原生 subagent |
+| Q15 | worktree 与启动会话职责分离（复核修订） | 彻底分离：创建 worktree 只管目录与分支并返回路径，绝不拉起会话；启动会话归 `forge claude` 或 `task-dispatch` 原生 subagent |
 | Q16 | Spec 拆分与总纲口径修订（复核修订） | 拆成两份独立 Spec：本 Spec 收敛为节点 11 worktree 语义包；`version` / `claude` 独立为 `cli-aux-commands`（不挂节点 11），同步修订总纲第 52 行与第 376 行节点 11 档位 |
 | Q17 | `upgrade` 时机与依赖路线（复核修订） | `upgrade` 推迟到节点 12（Windows 打包）确定发布源后再立项，本批不提前引入 HTTP/TLS 依赖 |
 | Q18 | worktree 边界与 dsh-forge 严格对齐（复核修订） | 非空非 worktree 目录拒绝、`check-ref-format`、`fetch --prune`、`includes` 缺文件 fail-closed 报错、`push` 按当前分支判定、新增 `function` 档位 |
@@ -238,13 +238,14 @@ forge-cli completions <shell>
 | Q24 | 建分支与加 worktree 合一（探针收口） | 取消独立建分支步骤，纯决策直接映射三条 `git worktree add` 命令（远程层显式用 `--track -b <分支> <路径> origin/<分支>`，不依赖多 remote 下会失效的裸名 DWIM）；实测 `worktree add -b` 中段失败仍会遗留新分支，故保留两阶段（加 worktree / 预拷贝）的三态回滚 |
 | Q25 | 对外暴露形态（范围修订） | 内核提供给本次 CLI 与后续 Studio 界面直接复用；当前无 agent 使用场景，不纳入 MCP 工具，`forge-mcp` 不改 |
 | Q26 | 命令行输出格式（范围修订） | 文本与 `--json` 双输出：文本模式 `create` 的 stdout 只有路径一行；`--json` 模式 stdout 恒为单个 JSON 对象，失败时输出含 `code` 与 `message` 的错误对象；成功退出码 0、拒绝与失败 2 |
-| Q27 | 命令命名原则（体验简化） | 保留 `forge-cli` 二进制，全部子命令与选项使用完整单词、见名知义，不使用 `wt`/`ls`/`rm`/`co` 等短别名 |
+| Q27 | 命令命名原则（体验简化；由 Q35 修订） | 原定保留 `forge-cli` 二进制，现由 Q35 改为对外二进制名 `forge`（crate 名保持 `forge-cli`）；全部子命令与选项使用完整单词、见名知义，不使用 `wt`/`ls`/`rm`/`co` 等短别名 |
 | Q28 | `create` Forge 默认约定（体验简化） | `create <name>` 默认目录 `{project_root}/.forge/worktrees/<name>`、默认分支 `<name>`，`--branch`/`--path` 可覆写，不强制 `.forge/specs/<name>` 必须存在 |
-| Q29 | Tab 动态补全（体验简化） | 引入 `clap_complete` 动态补全（PowerShell/Bash/Zsh/Fish），提供 `forge-cli completions <shell>`；实时补全 `.forge/specs/` 下 spec slug、已登记 worktree 名与分支名 |
+| Q29 | Tab 动态补全（体验简化） | 引入 `clap_complete` 动态补全（PowerShell/Bash/Zsh/Fish），提供 `forge completions <shell>`；实时补全 `.forge/specs/` 下 spec slug、已登记 worktree 名与分支名 |
 | Q30 | `worktree remove` 策略（体验简化） | 按名称或路径定位、禁删主检出、默认非 force（脏树拒绝）、默认保留分支；提供 `--force` 与 `--delete-branch` 可选开关 |
 | Q31 | `worktree checkout` 复用策略（体验简化） | `worktree checkout <branch> [--worktree <target>] [--from <来源>] [--create]`：脏树拒绝、分支他树占用拒绝、复用三层解析（分支不存在且未给 `--create`/`--from` 则拒绝） |
 | Q32 | `worktree list` 粒度（体验简化） | 轻量单次 `git worktree list --porcelain` 列表（零 N+1 git 调用），单树脏/未推送详情归 `status` |
 | Q33 | worktree 根目录可指定方式（体验简化） | 保留 `--branch` 与 `--path` 可选覆写，默认 worktree 与分支同名、根目录默认 `{project_root}/.forge/worktrees`；CLI 侧仅经 `--worktrees-root <目录>` 显式传入（不引入环境变量，优先级 `--path` > `--worktrees-root` > 默认根目录），内核接收 `worktrees_root: Option<&Path>` 供后续 Studio 页面配置直接传入 |
 | Q34 | 相对路径归一与补全根目录边界（文档复核收口） | CLI 入口统一按进程 `cwd` 将相对 `--path` / `--worktrees-root` / 路径型 `<target>` 归一为绝对路径并向内核显式传入 `cwd: &Path`（内核零全局目录读取，`WorktreeDeps` 保持极简）；动态补全固定按默认 `{project_root}/.forge/worktrees` 采集候选 |
+| Q35 | 对外二进制更名（用户裁决，修订 Q27） | 对外可执行文件名、clap 命令名与动态补全注册名由 `forge-cli` 改为 `forge`；Rust crate 名仍保持 `forge-cli` |
 
 已核实的遗留线索（不在本 Spec 范围）：运行时被管理项目目录的 `.gitignore` 无机械拦截（全 `crates/` 零 gitignore 处理，指运行时被管理项目目录，非本仓 `.gitignore`；`probes/spikes/tmp/worktrees` 等不入 git 目录无运行期代码守护）——`init` 子命令虽出局，此缺口另行立项。

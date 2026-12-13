@@ -1,7 +1,7 @@
 # 测试策略：task-dispatch
 
 > 依据：`specs/task-dispatch/spec.md`（2.5 hook 入口集与宿主适配表、2.6 身份与项目寻址、2.9 纪律分发、2.10 结算后处理与收口、3.4 测试缝、3.5 真机取证、3.6 待真机核实、第 4 章裁决 36–41、第 5 章十目标判据及档位标注、附录 A 两份配置）、`design/api-usage.md`（hook 一节给出每个入口在两个宿主上的输入输出形状）、上游 `task-kernel/design/test-strategy.md`（接其第 6 节划定的边界）、`.forge/docs/architecture.md`「测试分层与模块的对应」、`AGENTS.md`「评审重点」第 2 条与「正式路径零测试后门与外部装配真机取证」条。参照实现 `dsh-forge@91a4736d`。
-> 本策略按新方案整体重写：hook 入口是 `forge-cli hook_<入口> --host <宿主>` 子命令（`crates/forge-cli/src/hook/{normalize,render}.rs`），进程内直接装配调度域并开与 MCP 同一个库（裁决 41）；会话身份由宿主 `PreToolUse` 并入工具参数，forge-mcp 从工具参数取身份交给调度域，`claim_task`、`submit_task`、`review_task_ac` 缺会话参数时拒绝（裁决 38/39）；Antigravity 本期只到契约，不做真机、不装 worker 定义（裁决 40）。
+> 本策略按新方案整体重写：hook 入口是 `forge hook_<入口> --host <宿主>` 子命令（`crates/forge-cli/src/hook/{normalize,render}.rs`），进程内直接装配调度域并开与 MCP 同一个库（裁决 41）；会话身份由宿主 `PreToolUse` 并入工具参数，forge-mcp 从工具参数取身份交给调度域，`claim_task`、`submit_task`、`review_task_ac` 缺会话参数时拒绝（裁决 38/39）；Antigravity 本期只到契约，不做真机、不装 worker 定义（裁决 40）。
 > 只定「验证什么、在哪验证、拿什么替身」，不写测试代码；模块落点为建议，最终按实现者实际划分一一映射。
 
 ## 1. 分层选型
@@ -12,7 +12,7 @@
 |---|---|---|---|
 | 单元 | 白盒，测试进程内、可触内部契约 | 编排门判定、处置在途推导、简报与处置提示词/收口指引合成、回执 kind 渲染、通知推导、修正波次现算、hook 输入归一、按宿主渲染两组、注入内容合成（核心段+门禁）、场景码与错误码词表、拦停语一句合成 | function |
 | 集成（进程内） | 灰盒：测试进程内组装真实 forge-dispatch + forge-task + forge-spec + 真实临时文件库；时钟、git 经 3.4 的缝注入替身 | claim 六步全链、槽谓词并发（双连接）、调度表与尝试记录、身份缺席拒绝与项目寻址、四入口内核语义（归一后直调）、结算后处理五步、编排链、处置簿、进度/通知/飞轮指标落库、MCP 工具契约（rmcp 进程内传输）、安装文件操作（临时 HOME） | internal-api + public-api 的进程内可核部分 |
-| 子命令冒烟 | 真子进程：起 `forge-cli hook_<入口> --host <宿主>`，stdin 喂固定 JSON，断言 stdout 形状与退出码 | 四入口 × 两宿主的端到端契约（附录 A 输入 → api-usage 8.5 输出）、失败路径退出码恒 0 + 标准错误诊断 | public-api |
+| 子命令冒烟 | 真子进程：起 `forge hook_<入口> --host <宿主>`，stdin 喂固定 JSON，断言 stdout 形状与退出码 | 四入口 × 两宿主的端到端契约（附录 A 输入 → api-usage 8.5 输出）、失败路径退出码恒 0 + 标准错误诊断 | public-api |
 | 真机取证 | 黑盒：进程外驱动真实 Claude Code 装配链 + 真实共库 | 目标 10 全部、git 真子进程落点核验、3.6 第 1、4 项 | public-api |
 
 不设第四层。安装的 settings.json/hooks.json 内容断言按 function 档走集成层临时 HOME；hook 在宿主侧的真实行为（事件触发、返回内容的宿主处理）fake 全绿不算交付，归真机。Antigravity 适配按裁决 40 只到契约：渲染层用单测核对，全部真机项不在本期（见 §6）。
@@ -33,7 +33,7 @@
 
 | 判据 | 层 |
 |---|---|
-| forge-cli 从 `--host` 读 agent（587） | 冒烟：`--host claude-code` / `--host antigravity` 各一，断言落库调度表 agent 字段 |
+| forge 从 `--host` 读 agent（587） | 冒烟：`--host claude-code` / `--host antigravity` 各一，断言落库调度表 agent 字段 |
 | PreToolUse 并入生效（588）、子代理调用带标识与类型（590） | 真机（§6）黑盒面；进程内由冒烟+集成覆盖归一与并入逻辑 |
 | 并入值覆盖模型自填（589）、两会话互不影响（593）、寻址两级缺省（594–595）、只读工具不受影响（592） | 集成：身份是「本次调用带没带会话参数」，测试内给定参数即可，无连接级状态 |
 | 缺会话参数三工具拒（591）、降级来源标注（596） | 集成（591 的拒绝语义与错误码）+ rmcp 契约；596 真机 |
@@ -113,7 +113,7 @@
 
 ## 4. 子命令冒烟层（真子进程）
 
-**形态**：`std::process::Command` 起编译出的 `forge-cli` 真子进程（Windows 下按 AGENTS.md 纪律带 `CREATE_NO_WINDOW`），stdin 喂附录 A / api-usage 8.1–8.4 形状的宿主 JSON，断言 stdout 与退出码。
+**形态**：`std::process::Command` 起编译出的 `forge` 真子进程（Windows 下按 AGENTS.md 纪律带 `CREATE_NO_WINDOW`），stdin 喂附录 A / api-usage 8.1–8.4 形状的宿主 JSON，断言 stdout 与退出码。
 
 **覆盖矩阵**——每宿主每入口至少一条正例：
 
@@ -126,7 +126,7 @@
 
 **退出码反例**：每宿主至少一条失败输入（stdin 非法 JSON、必填字段缺失、库不可开——如库路径指向预占文件），断言**退出码恒为 0** 且标准错误含诊断行、stdout 不含半截 JSON（605）。另各一条「放行」负例：拦停场景之外的输入断言 stdout 为空/最小形状，验证「返回内容才拦停」的宿主约定。
 
-**为什么属快层而不是真机层**：被测面是 `forge-cli` 子命令自身的 stdin→归一→内核→渲染→stdout→退出码管线，全部在本应用进程内可复现——stdin JSON 是附录 A 载明的固定形状，宿主进程不参与；成本是毫秒级进程启动，可进 `cargo test` 提交门禁。真机层补的恰是本层测不到的：宿主是否真的在这些事件上起进程、返回的 JSON 宿主如何处理（`updatedInput` 生效、注入进上下文、block 使其继续）——那是宿主侧行为，fake/冒烟全绿不算交付（AGENTS.md 外部装配真机取证条）。两层的分界 = 装配位置：本层装配的是 forge-cli 管线，真机层装配的是宿主+forge-cli+MCP 全链。
+**为什么属快层而不是真机层**：被测面是 `forge` 子命令自身的 stdin→归一→内核→渲染→stdout→退出码管线，全部在本应用进程内可复现——stdin JSON 是附录 A 载明的固定形状，宿主进程不参与；成本是毫秒级进程启动，可进 `cargo test` 提交门禁。真机层补的恰是本层测不到的：宿主是否真的在这些事件上起进程、返回的 JSON 宿主如何处理（`updatedInput` 生效、注入进上下文、block 使其继续）——那是宿主侧行为，fake/冒烟全绿不算交付（AGENTS.md 外部装配真机取证条）。两层的分界 = 装配位置：本层装配的是 forge 管线，真机层装配的是宿主+forge+MCP 全链。
 
 ## 5. 关键机制的断言可红性（反例设计）
 

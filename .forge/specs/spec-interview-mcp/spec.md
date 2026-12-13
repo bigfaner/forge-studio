@@ -18,7 +18,7 @@ flowchart LR
         mcp["mcp<br/>20 个工具"]
         kernel["规格内核<br/>状态机 · 台账 · 文档落盘"]
     end
-    dev -->|"forge-studio install"| install
+    dev -->|"forge install"| install
     human -->|"说出想法、回答追问"| agent
     agent -->|"读取 SKILL.md、信条，按名委派专家"| install
     agent -->|"MCP 调用，按路径指明项目"| mcp
@@ -57,7 +57,7 @@ crates/
   forge-infra   基础设施：forge 根发现、目录键注册表、项目键、通用状态机引擎、档位词表、测试缝
   forge-spec    规格域：四台状态机边表与隐含流转、迁移语句、仓储、服务、路线图与里程碑、文档落盘
   forge-mcp     MCP 服务：20 个工具、回执、错误映射
-  forge-cli     二进制入口：mcp 与 install 两个子命令的装配，内嵌方法文本与专家档案
+  forge-cli     二进制入口（对外可执行文件名 forge）：mcp 与 install 两个子命令的装配，内嵌方法文本与专家档案
 ```
 
 - **forge-db 只有数据库**，不含任何路径、键、状态机。后续的任务、bug 域同样只用它的开库与事务。
@@ -69,9 +69,9 @@ crates/
 ### 3.2 两个子命令
 
 ```text
-forge-studio mcp                                   stdio 方式提供 MCP 服务
-forge-studio install --agent claude [--scope user|project]
-forge-studio install --agent claude --uninstall
+forge mcp                                   stdio 方式提供 MCP 服务
+forge install --agent claude [--scope user|project]
+forge install --agent claude --uninstall
 ```
 
 没有交互式命令行。总纲「不做命令行入口」一条相应改为「只提供 `mcp` 与 `install` 两个子命令」。
@@ -358,7 +358,7 @@ Claude Code 起 stdio 子进程时给的工作目录是什么，实现时记入�
 
 stdio 方式对外提供 20 个工具，不绑定任何 agent；人专边不开放。
 
-- forge-studio mcp 可启动并以 stdio 对外提供 MCP 服务。〔public-api〕
+- forge mcp 可启动并以 stdio 对外提供 MCP 服务。〔public-api〕
 - 工具清单恰为约定的 20 个。〔internal-api〕
 - 规格六个工具的名字与 dsh 内置工具一致。〔internal-api〕
 - 规格六个工具的参数与 dsh 内置工具一致，transition_spec 的 user_granted 除外。〔internal-api〕

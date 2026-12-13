@@ -1,17 +1,17 @@
-# `forge-cli worktree` + `completions` CLI 接入契约（api-usage）
+# `forge worktree` + `completions` CLI 接入契约（api-usage）
 
 > 使用方视角：只凭本文档即可完成终端使用与脚本接入。内核语义设计见 `design/design.md`；本文档不对内核实现做承诺，只对命令行行为做承诺。
-> 适用于 `forge-cli worktree` 六个子命令与 `forge-cli completions`。全部子命令与选项使用完整单词，**不提供 `wt` / `ls` / `rm` / `co` 或单字母短选项**。
+> 适用于 `forge worktree` 六个子命令与 `forge completions`。全部子命令与选项使用完整单词，**不提供 `wt` / `ls` / `rm` / `co` 或单字母短选项**。
 
 ## 日常最简用法（0–1 个参数，Tab 补全）
 
 ```bash
-forge-cli worktree create my-spec        # 建目录 .forge/worktrees/my-spec + 同名分支，Tab 补全 spec slug / 分支名
-forge-cli worktree list                  # 列出全部 worktree
-forge-cli worktree status                # 当前目录状态
-forge-cli worktree push                  # 推送当前分支
-forge-cli worktree remove my-spec        # 删除（Tab 补全 worktree 名）
-forge-cli worktree checkout other-spec   # 在当前 worktree 切分支（Tab 补全分支名）
+forge worktree create my-spec        # 建目录 .forge/worktrees/my-spec + 同名分支，Tab 补全 spec slug / 分支名
+forge worktree list                  # 列出全部 worktree
+forge worktree status                # 当前目录状态
+forge worktree push                  # 推送当前分支
+forge worktree remove my-spec        # 删除（Tab 补全 worktree 名）
+forge worktree checkout other-spec   # 在当前 worktree 切分支（Tab 补全分支名）
 ```
 
 覆写能力全部是可选的高级用法：`--branch` / `--path` / `--from` / `--include` / `--force` / `--delete-branch` / `--create` / `--worktrees-root`，见各子命令详表。
@@ -31,7 +31,7 @@ forge-cli worktree checkout other-spec   # 在当前 worktree 切分支（Tab �
   脚本接入一律按 `code` 分支判断，禁止匹配 `message` 文案。
 - **统一 `<target>` 定位**：`remove <target>`、`status [<target>]`、`push [<target>]`、`checkout --worktree <target>` 共用——`<target>` 先按**名称**匹配 worktree 根目录（见下）下的 `<target>` 对应已登记 worktree（名称允许多段形态如 `feature/x`），未命中再按**精确路径**匹配已登记条目（绝对路径直接匹配；相对路径型 `<target>` 由 CLI 层归一为绝对路径后精确匹配，含 `..` 路径段的一律按路径处理）；**缺省 `<target>` 时（status/push/checkout）按当前工作目录对其所属 worktree 做「最长前缀匹配」定位**（支持在 worktree 子目录内无参执行）。主检出锚恒取 `git worktree list --porcelain` 首条目，在已有 worktree 或仓内子目录执行不发生嵌套。
 - **相对路径归一**：相对的 `--path`、`--worktrees-root` 由 CLI 层按进程当前工作目录统一归一为绝对路径后再传内核；`<target>` 由 CLI 层先按名称形态（非空、非绝对、无 `..` 段，允许 `feature/x` 多段）原样传内核做名称优先匹配，仅路径形态（绝对路径或含 `..` 段的相对路径）才归一为绝对路径精确匹配；内核入口显式接收 `cwd`，不读环境变量、不自行取进程 cwd。
-- **worktree 根目录与优先级**：默认 `{project_root}/.forge/worktrees`（沿用 `.forge/worktrees` 相对布局，锚定**主检出根目录 `project_root`**，porcelain 首条目）；可用 `forge-cli worktree` 的**全局可选参数** `--worktrees-root <目录>` 显式覆写（仅命令行显式传入，**不读任何环境变量**）。目录优先级：`--path`（单棵覆写）> `--worktrees-root`（整棵根目录覆写）> 默认根目录。未来 Studio 界面不经命令行，由页面配置直接把 `worktrees_root: Option<&Path>` 传给内核。
+- **worktree 根目录与优先级**：默认 `{project_root}/.forge/worktrees`（沿用 `.forge/worktrees` 相对布局，锚定**主检出根目录 `project_root`**，porcelain 首条目）；可用 `forge worktree` 的**全局可选参数** `--worktrees-root <目录>` 显式覆写（仅命令行显式传入，**不读任何环境变量**）。目录优先级：`--path`（单棵覆写）> `--worktrees-root`（整棵根目录覆写）> 默认根目录。未来 Studio 界面不经命令行，由页面配置直接把 `worktrees_root: Option<&Path>` 传给内核。
 
 ## 错误码权威清单（23 个，全大写，全仓唯一正本）
 
@@ -77,7 +77,7 @@ forge-cli worktree checkout other-spec   # 在当前 worktree 切分支（Tab �
 ## `worktree create`
 
 ```text
-forge-cli worktree create <name> [--branch <分支>] [--path <目录>] [--from <来源分支>] [--include <相对路径>]... [--json]
+forge worktree create <name> [--branch <分支>] [--path <目录>] [--from <来源分支>] [--include <相对路径>]... [--json]
 ```
 
 | 选项 | 必填 | 缺省行为 | 说明 |
@@ -123,17 +123,17 @@ forge-cli worktree create <name> [--branch <分支>] [--path <目录>] [--from <
 - 创建中途失败（加 worktree 或 includes 预拷贝）→ 自动按分支归属回滚：本次新建的目录与分支被清理，既有分支与远程跟踪分支永不删除；回滚自身失败为 `ERR_CREATE_ROLLBACK_FAILED`。
 
 ```bash
-dir=$(forge-cli worktree create my-spec) && cd "$dir"            # 默认落到 .forge/worktrees/my-spec
-forge-cli worktree create wt1 --branch hotfix/a --json           # 名称与分支解耦
-forge-cli worktree create wt1 --path D:/elsewhere/wt1 --json     # 路径覆写
-forge-cli worktree create feature/x --include .env --json
-forge-cli worktree create feature/x --json | jq -r '.diagnostics[]'   # 离线降级诊断，退出码仍 0
+dir=$(forge worktree create my-spec) && cd "$dir"            # 默认落到 .forge/worktrees/my-spec
+forge worktree create wt1 --branch hotfix/a --json           # 名称与分支解耦
+forge worktree create wt1 --path D:/elsewhere/wt1 --json     # 路径覆写
+forge worktree create feature/x --include .env --json
+forge worktree create feature/x --json | jq -r '.diagnostics[]'   # 离线降级诊断，退出码仍 0
 ```
 
 ## `worktree list`
 
 ```text
-forge-cli worktree list [--json]
+forge worktree list [--json]
 ```
 
 - 仅执行单次 `git worktree list --porcelain`，零每树额外 git 调用；单树脏/未推送详情归 `status`。`name` 的相对名判定以生效的 worktree 根目录（`--worktrees-root` 覆写或默认）为准。
@@ -154,13 +154,13 @@ forge-cli worktree list [--json]
 ```
 
 ```bash
-forge-cli worktree list --json | jq -r '.worktrees[] | select(.is_main == false) | .name'
+forge worktree list --json | jq -r '.worktrees[] | select(.is_main == false) | .name'
 ```
 
 ## `worktree remove`
 
 ```text
-forge-cli worktree remove <target> [--force] [--delete-branch] [--json]
+forge worktree remove <target> [--force] [--delete-branch] [--json]
 ```
 
 | 选项 | 缺省行为 | 说明 |
@@ -185,15 +185,15 @@ forge-cli worktree remove <target> [--force] [--delete-branch] [--json]
 | `diagnostics` | array&lt;string&gt; | 无诊断时为 `[]` |
 
 ```bash
-forge-cli worktree remove wt1                          # 安全删，脏树拒绝
-forge-cli worktree remove wt1 --force --delete-branch --json
-forge-cli worktree remove D:/elsewhere/wt2 --json      # 按路径定位
+forge worktree remove wt1                          # 安全删，脏树拒绝
+forge worktree remove wt1 --force --delete-branch --json
+forge worktree remove D:/elsewhere/wt2 --json      # 按路径定位
 ```
 
 ## `worktree checkout`
 
 ```text
-forge-cli worktree checkout <branch> [--worktree <target>] [--from <来源分支>] [--create] [--json]
+forge worktree checkout <branch> [--worktree <target>] [--from <来源分支>] [--create] [--json]
 ```
 
 | 选项 | 缺省行为 | 说明 |
@@ -222,15 +222,15 @@ forge-cli worktree checkout <branch> [--worktree <target>] [--from <来源分支
 | `diagnostics` | array&lt;string&gt; | 无诊断时为 `[]` |
 
 ```bash
-forge-cli worktree checkout feature/y --worktree wt1 --json
-forge-cli worktree checkout feature/y --create          # 在当前 worktree 新建并切换
-forge-cli worktree checkout hotfix/z --from main --json
+forge worktree checkout feature/y --worktree wt1 --json
+forge worktree checkout feature/y --create          # 在当前 worktree 新建并切换
+forge worktree checkout hotfix/z --from main --json
 ```
 
 ## `worktree status`
 
 ```text
-forge-cli worktree status [<target>] [--json]
+forge worktree status [<target>] [--json]
 ```
 
 - `<target>` 缺省时按当前工作目录最长前缀匹配所属 worktree（支持子目录内无参执行），可传名称或路径；**纯只读**：四项状态共五条只读 git 命令（`branch --show-current`、`rev-parse HEAD`、`status --porcelain`、`rev-parse @{upstream}`、`rev-list --count @{upstream}..HEAD`），不产生任何仓库写操作。
@@ -257,13 +257,13 @@ forge-cli worktree status [<target>] [--json]
 | `unpushed` | number \| null | 领先上游的提交数；无上游时为 `null` |
 
 ```bash
-forge-cli worktree status wt1 --json | jq -e '.unpushed == null'
+forge worktree status wt1 --json | jq -e '.unpushed == null'
 ```
 
 ## `worktree push`
 
 ```text
-forge-cli worktree push [<target>] [--json]
+forge worktree push [<target>] [--json]
 ```
 
 - `<target>` 缺省时按当前工作目录最长前缀匹配所属 worktree（支持子目录内无参执行），可传名称或路径。
@@ -274,31 +274,31 @@ forge-cli worktree push [<target>] [--json]
 - `--json` 成功对象：`{ "pushed": true }`。
 
 ```bash
-forge-cli worktree push wt1 --json
+forge worktree push wt1 --json
 # 守卫拒绝 → {"code":"ERR_PUSH_PROTECTED_BRANCH","message":"..."}，退出码 2
 ```
 
 ## `completions <shell>` 与动态 Tab 补全
 
 ```text
-forge-cli completions <shell>    # shell ∈ powershell | bash | zsh | fish
+forge completions <shell>    # shell ∈ powershell | bash | zsh | fish
 ```
 
 - 输出对应 shell 的动态补全注册脚本到 stdout，退出码 0；未知 shell 由 clap 拒绝（退出码 2，非 JSON）。
-- 一次注册，实时生效（动态协议：注册脚本在每次 Tab 时调用 `forge-cli` 自身采集候选）：
+- 一次注册，实时生效（动态协议：注册脚本在每次 Tab 时调用 `forge` 自身采集候选）：
 
 ```powershell
 # PowerShell：加入 $PROFILE
-forge-cli completions powershell | Out-String | Invoke-Expression
+forge completions powershell | Out-String | Invoke-Expression
 ```
 
 ```bash
 # Bash：加入 ~/.bashrc
-source <(forge-cli completions bash)
+source <(forge completions bash)
 # Zsh：加入 ~/.zshrc
-source <(forge-cli completions zsh)
+source <(forge completions zsh)
 # Fish：写入补全目录
-forge-cli completions fish > ~/.config/fish/completions/forge-cli.fish
+forge completions fish > ~/.config/fish/completions/forge.fish
 ```
 
 ### 实时候选规则（纯函数归整：去重、排序、按命令角色过滤）

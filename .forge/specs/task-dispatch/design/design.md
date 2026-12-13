@@ -6,7 +6,7 @@
 
 ## 1. 结构
 
-`DispatchService` 是唯一入口，持 `TaskKernel`、`SpecService`、时钟、命令执行器与槽配置。域只出结构化结果；MCP 工具的回执文本由 forge-mcp 渲染，hook 的输出由 forge-cli 的渲染层按宿主生成。
+`DispatchService` 是唯一入口，持 `TaskKernel`、`SpecService`、时钟、命令执行器与槽配置。域只出结构化结果；MCP 工具的回执文本由 forge-mcp 渲染，hook 的输出由 forge 的渲染层按宿主生成。
 
 ```mermaid
 flowchart TB
@@ -121,7 +121,7 @@ flowchart LR
 ## 6. 工具面
 
 - 七种回执是结构化枚举，forge-mcp 按形态渲染文本与下一步指令。
-- 四个 hook 入口不是 MCP 工具，是 `forge-cli` 的子命令，以 `hook_` 起头；退出码恒为 0，失败原因写标准错误。
+- 四个 hook 入口不是 MCP 工具，是 `forge` 的子命令，以 `hook_` 起头；退出码恒为 0，失败原因写标准错误。
 - `submit_triage`：调度域做解析与预校验，执行经内核的建卡与阻塞，链深上限与外部容器存在性由内核错误码判定；无效提交也落失败行并计次。
 - `task_stats` 在内核统计之上追加运行、尝试记录、待人、编排链四个键，入参不变。
 - 逐工具的参数、回执、错误码，以及每个入口在两个宿主上的输入输出见 [api-usage.md](api-usage.md)。
@@ -155,13 +155,13 @@ Antigravity 本期只到契约：按官方文档实现、渲染层用单测核�
 |---|---|---|
 | 1 步进领取 | 第 3 节 | 判定序与回执单元；领取与簿记集成；并发真机 |
 | 2 调度表与尝试记录 | 第 2 节 | 集成 |
-| 3 会话身份与项目寻址 | 第 5 节：`forge-cli hook` 并入参数，forge-mcp 取身份 | 缺席拒绝集成；参数是否到达已真机核实 |
+| 3 会话身份与项目寻址 | 第 5 节：`forge hook` 并入参数，forge-mcp 取身份 | 缺席拒绝集成；参数是否到达已真机核实 |
 | 4 hook 入口集 | 第 1 节 hook 子命令，第 5 节，[api-usage.md](api-usage.md) | 归一与两组渲染单元；每宿主每入口子命令冒烟；拦停真机 |
 | 5 结算后处理与跨域联动 | 第 4 节 | 编排集成，git 走命令执行器缝；落点核验真机 |
 | 6 编排链 | `schedule.rs` | 门判定单元；事件折叠集成 |
 | 7 阻塞处置 | `triage.rs` | 在途矩阵单元；决策执行集成 |
 | 8 进度、通知与查询 | 第 2 节 | 推导单元；落库集成 |
-| 9 纪律分发 | `forge-cli` 的安装资产，[api-usage.md](api-usage.md) | 文本人核；注入生效真机 |
+| 9 纪律分发 | `forge` 的安装资产，[api-usage.md](api-usage.md) | 文本人核；注入生效真机 |
 | 10 Claude Code 真机走通 | 第 8 节 | 第 8 节第一、四项的真机结论入证据；Antigravity 适配不经真机，渲染与归一单测 |
 
 判据到测试层的逐条映射、可红性反例、真机清单与预算见 [test-strategy.md](test-strategy.md)。

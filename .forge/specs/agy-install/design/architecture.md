@@ -196,7 +196,7 @@ commandExecutionPolicy: sandbox
 现状事实：forge-mcp 没有单一清单常量，名字分散在五个模块常量里——`DIR_TOOL_NAMES[2]`（dir_tools.rs:14）、`SPEC_TOOL_NAMES[6]`（spec_tools.rs:44）、`ROADMAP_TOOL_NAMES[5]`（roadmap_tools.rs:26）、`MILESTONE_TOOL_NAMES[6]`（milestone_tools.rs:31）、`RESTORE_TOOL_NAME`（restore.rs:12）。合计 20，与测试锁定表 `EXPECTED_TOOL_NAMES[20]`（mcp_contract.rs:14）一致。
 
 - **改法**：`crates/forge-mcp/src/tools/mod.rs` 增一个聚合常量 `pub const TOOL_NAMES: &[&str]`，逐个拼接五组常量；不另造名单——聚合体与各模块常量同源，新增工具改模块常量即自动带入（裁决 #18）。
-- forge-cli 侧 `render::eager_tools()` 直接 `forge_mcp::tools::TOOL_NAMES`，不复制清单。
+- forge 侧 `render::eager_tools()` 直接 `forge_mcp::tools::TOOL_NAMES`，不复制清单。
 - 依赖方向合规：forge-cli → forge-mcp 已存在（Cargo.toml:14），且只读常量，不引入反向依赖。
 - `mcp_contract.rs` 的 20 工具清单测试继续是「聚合常量 = 注册表」的守卫：建议补一条断言 `TOOL_NAMES` 与 `EXPECTED_TOOL_NAMES` 排序相等，防聚合遗漏。
 

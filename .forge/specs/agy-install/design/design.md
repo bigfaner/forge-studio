@@ -55,20 +55,20 @@ flowchart TB
 
 ## 3. 命令行契约
 
-`forge-cli install --agent agy [--scope user|project] [--uninstall]`
+`forge install --agent agy [--scope user|project] [--uninstall]`
 
 - 用户级写五处：`mcp_config.json` 的 `forge` 键（全部工具 eager）、`config/AGENTS.md` 托管块、`skills/grilling/SKILL.md`、`agents/` 六份、`antigravity-cli/settings.json` 的放行规则。项目级写 `.agents/` 下三处。
 - 标准输出逐项报告写入结果；跳过与失败走标准错误；失败时零写入，重跑即完整重试。
 - 卸载按标记与键撤回；空的 `permissions.allow` 数组与无标记文件保留。
 - 两条提示：App 内放行 MCP 工具；全局与项目级同名 `forge` 的冲突。
 
-`forge-cli agy [--dir <path>] [--] [agy 参数...]`
+`forge agy [--dir <path>] [--] [agy 参数...]`
 
 - 不注入任何权限标志，沿用 `agy` 自身的执行模式。
 - 只按 PATH 与 PATHEXT 定位；找不到时提示运行 `agy install`。
 - `--dir` 校验失败不启动进程；退出码 `0..=255` 原样返回。
 
-与 `forge-cli claude` 的差别只有三点：没有 `--no-skip-permissions`、不前置权限标志、可执行文件名。逐项输出、退出码与失败场景见 [api-usage.md](api-usage.md)。
+与 `forge claude` 的差别只有三点：没有 `--no-skip-permissions`、不前置权限标志、可执行文件名。逐项输出、退出码与失败场景见 [api-usage.md](api-usage.md)。
 
 ## 4. 测试
 

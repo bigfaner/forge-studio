@@ -1,13 +1,13 @@
-# 调度工具使用说明（调度技能作者、装 forge-cli 的开发者、接宿主 hook 的人读本即可）
+# 调度工具使用说明（调度技能作者、装 forge 的开发者、接宿主 hook 的人读本即可）
 
-上游内核的任务工具见 [task-kernel/design/api-usage.md](../../task-kernel/design/api-usage.md)，本文不重复。本文覆盖调度域新增的 **5 个对外工具**、`task_stats` 的调度扩展面，以及 **4 个 hook 入口**（`forge-cli hook_<入口> --host <宿主>` 子命令，不是 MCP 工具）与两个宿主的安装。
+上游内核的任务工具见 [task-kernel/design/api-usage.md](../../task-kernel/design/api-usage.md)，本文不重复。本文覆盖调度域新增的 **5 个对外工具**、`task_stats` 的调度扩展面，以及 **4 个 hook 入口**（`forge hook_<入口> --host <宿主>` 子命令，不是 MCP 工具）与两个宿主的安装。
 
 调用前只需知道五件事：
 
 - **回执驱动**：`claim_task` 的回执有七种，每种自带「下一步该做什么」。照回执行动，不需要另记流程图；回执自足，不要求先读过调度技能。
 - **工人槽**：同一容器同时只允许 1 张任务处于进行中（首期固定）。被占时领取不生效，回执告诉你占槽的任务。
 - **编排链**：一个项目至多一条开链；链外的容器领不到。没建链时任何容器都能领。
-- **hook 不是你调的**：`hook_` 起头的四个入口由 `install` 写进宿主 hook 配置，宿主在固定事件上自动调 `forge-cli` 子命令；模型经 MCP 看不到它们，人也不要手动调。
+- **hook 不是你调的**：`hook_` 起头的四个入口由 `install` 写进宿主 hook 配置，宿主在固定事件上自动调 `forge` 子命令；模型经 MCP 看不到它们，人也不要手动调。
 - **会话参数不供模型填写**：依赖身份的工具靠 hook 并入的会话参数工作，详见第 6 节。
 
 失败统一为工具失败信封：`code`（错误码）、`message`（原因）、`fix_hint`（改法）。**所有错误按 code 判断，不要按 message 文案匹配。**
@@ -209,11 +209,11 @@
 
 ### 8.0 公共约定
 
-- **承载**：四个入口统一是 `forge-cli hook_<入口> --host <宿主>` 子命令。宿主 hook 配置在事件上起这个进程，**标准输入收宿主的 JSON**，子命令在进程内直接装配调度域、打开与 MCP 服务同一个库文件（不经 MCP 调用），**标准输出回宿主约定的 JSON**。
+- **承载**：四个入口统一是 `forge hook_<入口> --host <宿主>` 子命令。宿主 hook 配置在事件上起这个进程，**标准输入收宿主的 JSON**，子命令在进程内直接装配调度域、打开与 MCP 服务同一个库文件（不经 MCP 调用），**标准输出回宿主约定的 JSON**。
 - **退出码恒为 0**，失败原因写标准错误（诊断行）；这样宿主无论把非零退出当什么，hook 都不会被打断。
-- **归一与渲染分离**：入口层只做两件事——把宿主输入归一成调度域的输入结构（四个入口的输入结构定义在调度域，`forge-cli` 只做映射），再把内核输出按宿主渲染。拦不拦、注入什么都在内核。
+- **归一与渲染分离**：入口层只做两件事——把宿主输入归一成调度域的输入结构（四个入口的输入结构定义在调度域，`forge` 只做映射），再把内核输出按宿主渲染。拦不拦、注入什么都在内核。
 - **内核输出宿主无关**：注入类返回 `{"inject": "<正文>"}`，拦停类返回 `{"stop_reason": "<一句话>"}`，放行返回 `{}`。必填项（如 Antigravity 的 `decision`）由渲染层按宿主补。
-- **每次 Studio 工具调用付一次 `forge-cli` 进程启动与开库的开销**；库是 WAL 加忙等待，hook 写径都是短事务，与 MCP 进程并发安全。
+- **每次 Studio 工具调用付一次 `forge` 进程启动与开库的开销**；库是 WAL 加忙等待，hook 写径都是短事务，与 MCP 进程并发安全。
 - `hook_bind_session` 是唯一有副作用的入口，副作用只是改本次工具调用的参数；三个检查入口只读（「跑完未结算」标记除外）。
 
 ### 8.1 hook_bind_session —— 并入会话参数
@@ -298,25 +298,25 @@
 - 官方所述（Claude Code）：hook 公共输入、command 型经 stdin/stdout、`PreToolUse` 的 `updatedInput`、`Stop` 的 `decision: block` + 8 次续跑上限、`SubagentStart` 的 `additionalContext` 与压缩后再注入、`SubagentStop` 可拦停、注入上限一万字符。其中 Claude Code 的真机实测覆盖了 `mcp_tool` 型 hook 与 `SubagentStart`/`SubagentStop`/`Stop` 的行为（spike `.forge/spikes/claude-hook-mcp-tool/`）；**command 型 `PreToolUse` 的 `updatedInput` 对 MCP 工具生效、子代理发起的调用也触发，属 3.6 第 1 项待真机核实**（核实不到时会话参数到不了内核，三个依赖身份的工具按第 6 节拒绝，不猜会话号）。
 - 官方所述（Antigravity）：`hooks.json` 位置、只支持 command 型、事件集无子代理启停、公共输入与 `rootConversationId` 语义、`PreToolUse` 的 `decision` 必填与 `overwrite` 浅合并、`Stop` 的 `decision: continue` 与 `continuationActive`、MCP 懒加载与 `eager`。**待真机核实**（本期不做 Antigravity 真机，3.6 第 2/3/5/6 项，真机补验归能力管理节点）：`overwrite` 对 Studio 工具生效与否；子代理会话是否触发 `SessionStart`/`Stop`；非零退出是否按失败放行、hook 命令的工作目录（处置措施不依赖其结论——退出码恒为 0、命令写绝对路径照做）；`Stop` 放行的 `decision` 具体取值与是否有续跑上限。
 
-### 8.6 hook 配置要点与摘除规则（装 forge-cli 的开发者）
+### 8.6 hook 配置要点与摘除规则（装 forge 的开发者）
 
-- **Claude Code**：`install --agent claude` 把四个事件条目写入用户级 `~/.claude/settings.json` 或项目级 `<项目>/.claude/settings.json` 的 `hooks` 键（示意见 spec 附录 A）：`PreToolUse` matcher `mcp__forge__`，`SubagentStart`、`SubagentStop`、`Stop` 无 matcher；全部 command 型，命令为 `"<forge-cli 绝对路径>" hook_<入口> --host claude-code`，`timeout: 10`。`hooks` 是 `settings.json` 的唯一入口，条目跨层级合并而非替换。
-- **Antigravity**：`install --agent antigravity` 把三个事件条目写入用户级 `~/.gemini/config/hooks.json` 或项目级 `.agents/hooks.json` 的 `forge-studio` 键下：`PreToolUse` matcher `call_mcp_tool|mcp_forge_.*|invoke_subagent`，`SessionStart`、`Stop` 无 matcher；命令为 `"<forge-cli 绝对路径>" hook_<入口> --host antigravity`，`timeout: 10`。本期不装 Antigravity 的 worker 定义、专家、技能与 MCP 条目（裁决 40，归能力管理节点）。
+- **Claude Code**：`install --agent claude` 把四个事件条目写入用户级 `~/.claude/settings.json` 或项目级 `<项目>/.claude/settings.json` 的 `hooks` 键（示意见 spec 附录 A）：`PreToolUse` matcher `mcp__forge__`，`SubagentStart`、`SubagentStop`、`Stop` 无 matcher；全部 command 型，命令为 `"<forge 绝对路径>" hook_<入口> --host claude-code`，`timeout: 10`。`hooks` 是 `settings.json` 的唯一入口，条目跨层级合并而非替换。
+- **Antigravity**：`install --agent antigravity` 把三个事件条目写入用户级 `~/.gemini/config/hooks.json` 或项目级 `.agents/hooks.json` 的 `forge-studio` 键下：`PreToolUse` matcher `call_mcp_tool|mcp_forge_.*|invoke_subagent`，`SessionStart`、`Stop` 无 matcher；命令为 `"<forge 绝对路径>" hook_<入口> --host antigravity`，`timeout: 10`。本期不装 Antigravity 的 worker 定义、专家、技能与 MCP 条目（裁决 40，归能力管理节点）。
 - **不碰别人的内容**：所有写入条目带本应用标记；重复 install 不产生重复条目；uninstall 只摘带标记的条目，配置文件其余内容不动。
-- **Antigravity 的两处处置**：退出码恒为 0、失败落诊断；命令写 `forge-cli` 绝对路径（官方未载明非零退出语义与工作目录，处置不依赖其结论）。
+- **Antigravity 的两处处置**：退出码恒为 0、失败落诊断；命令写 `forge` 绝对路径（官方未载明非零退出语义与工作目录，处置不依赖其结论）。
 
 ### 8.7 从安装到第一次拦停（最短步骤）
 
 **Claude Code**：
 
-1. `forge-cli install --agent claude`（写 `settings.json` hook 条目、专家定义、技能）并登记 MCP 服务（`claude mcp add` 或 `.mcp.json` 的 `forge` 条目，`args: ["mcp"]`）。
+1. `forge install --agent claude`（写 `settings.json` hook 条目、专家定义、技能）并登记 MCP 服务（`claude mcp add` 或 `.mcp.json` 的 `forge` 条目，`args: ["mcp"]`）。
 2. 新开 Claude Code 会话，说「调度 <容器>」。主 agent 调 `claim_task`：`PreToolUse` hook 先把会话参数并入工具参数，调度表落一行驱动行。
 3. 主 agent 按回执专家名派 subagent：`SubagentStart` 触发 `hook_record_worker_start`，worker 上下文开头被注入纪律（先于首条提示）。
 4. 让 worker 不调 `submit_task` 直接结束：`SubagentStop` 触发 `hook_check_worker_stop`，返回 `{"decision":"block","reason":"先调 submit_task 结算"}`——worker 被拦停继续干，这就是第一次拦停。第二次仍未结算则放行，任务标为跑完未结算。
 
 **Antigravity**（本期只到契约，真机走通归能力管理节点）：
 
-1. `forge-cli install --agent antigravity`（只写用户级 `~/.gemini/config/hooks.json` / 项目级 `.agents/hooks.json` 的 hook 条目；不装 worker 定义、专家、技能与 MCP 条目）。
+1. `forge install --agent antigravity`（只写用户级 `~/.gemini/config/hooks.json` / 项目级 `.agents/hooks.json` 的 hook 条目；不装 worker 定义、专家、技能与 MCP 条目）。
 2. 新开会话。子代理会话启动触发 `SessionStart` → `hook_record_worker_start` 凭 `rootConversationId` ≠ `conversationId` 认出 worker，回 `injectSteps.systemMessage` 注入纪律。
 3. 主会话调 `invoke_subagent` 时 `PreToolUse` → `hook_bind_session` 回 `{"decision":"allow","overwrite":{…}}`，并按 `TypeName` 把派发类型落尝试记录。
 4. worker 会话结束前触发 `Stop` → `hook_check_stop` 分流到 worker 结束语义，未结算则回 `{"decision":"continue"}` 拦停——这就是第一次拦停。主会话提前收尾同理走收尾守卫；`continuationActive` 为真时不拦。

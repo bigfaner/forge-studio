@@ -9,8 +9,8 @@
 
 ```mermaid
 flowchart LR
-    dev(("开发者")) -->|"forge-cli install --agent agy"| inst["install"]
-    dev -->|"forge-cli agy"| launcher["agy 启动器"]
+    dev(("开发者")) -->|"forge install --agent agy"| inst["install"]
+    dev -->|"forge agy"| launcher["agy 启动器"]
     subgraph ag["Antigravity App 与 agy CLI"]
         agent["主 agent"]
         experts["六位专家子代理"]
@@ -19,11 +19,11 @@ flowchart LR
     launcher --> ag
     human(("人")) -->|"说出想法、回答追问"| agent
     agent -->|"读技能与信条，按名委派"| experts
-    agent & experts -->|"eager 注册的 mcp_forge_<tool>"| mcp["forge-cli mcp"]
+    agent & experts -->|"eager 注册的 mcp_forge_<tool>"| mcp["forge mcp"]
     mcp --> store[("同一份存储<br/>forge.db 与 .forge/specs/")]
 ```
 
-**根本需求界定**：让 Antigravity 的 App 与 CLI 装上并可用 Forge 的工具、信条、技能与专家，访谈产出的 spec 落在与 dsh 同一份存储；并给 `agy` 一个与 `forge-cli claude` 对等的交互启动器。不含 hook、调度、无头执行器。
+**根本需求界定**：让 Antigravity 的 App 与 CLI 装上并可用 Forge 的工具、信条、技能与专家，访谈产出的 spec 落在与 dsh 同一份存储；并给 `agy` 一个与 `forge claude` 对等的交互启动器。不含 hook、调度、无头执行器。
 
 **意图**：enhancement。在既有 `install` 上增一个宿主，把三份资产从「写死 Claude Code」改为宿主无关正本加适配表。
 
@@ -66,7 +66,7 @@ flowchart LR
 {
   "mcpServers": {
     "forge": {
-      "command": "<forge-cli 绝对路径>",
+      "command": "<forge 绝对路径>",
       "args": ["mcp"],
       "tools": { "<tool>": { "eager": true }, "...": { "eager": true } }
     }
@@ -124,10 +124,10 @@ frontmatter 由渲染生成，正文照搬：
 ### 2.5 agy 启动器
 
 ```text
-forge-cli agy [--dir <path>] [--] [agy 参数...]
+forge agy [--dir <path>] [--] [agy 参数...]
 ```
 
-- 与 `forge-cli claude` 同构：`--dir` 先校验是目录，`--` 之后的参数原样透传，退出码 `0..=255` 原样返回。
+- 与 `forge claude` 同构：`--dir` 先校验是目录，`--` 之后的参数原样透传，退出码 `0..=255` 原样返回。
 - **不注入权限标志**：沿用 `agy` 自身的默认执行模式。
 - **只按 PATH 与 PATHEXT 定位 `agy`**；找不到时报错，并提示运行 `agy install` 把它加进 PATH。
 - 不写数据库、不碰配置。
@@ -227,7 +227,7 @@ lint 文件不动。
 
 ### 目标 1：安装与卸载
 
-- forge-cli install --agent agy 接受 --scope user 与 --scope project 两个取值。〔public-api〕
+- forge install --agent agy 接受 --scope user 与 --scope project 两个取值。〔public-api〕
 - 用户级安装把 MCP 服务条目写进 HOME 根下 .gemini/config/mcp_config.json 的 forge 键。〔function〕
 - 项目级安装把 MCP 服务条目写进项目的 .agents/mcp_config.json 的 forge 键。〔function〕
 - 用户级安装把信条以托管块写进 HOME 根下 .gemini/config/AGENTS.md。〔function〕
@@ -254,7 +254,7 @@ lint 文件不动。
 
 ### 目标 2：MCP 条目与放行
 
-- forge 条目的 command 是 forge-cli 的绝对路径。〔function〕
+- forge 条目的 command 是 forge 的绝对路径。〔function〕
 - forge 条目的 args 是 mcp。〔function〕
 - forge 条目的 tools 为 forge-mcp 工具注册表里的每个工具各写一条 eager 为 true。〔function〕
 - 用户级安装把 mcp(forge/*) 加进 HOME 根下 .gemini/antigravity-cli/settings.json 的 permissions.allow。〔function〕
@@ -305,18 +305,18 @@ lint 文件不动。
 
 ### 目标 5：agy 启动器
 
-- forge-cli agy --help 输出自身用法并以退出码 0 退出，不启动 agy。〔public-api〕
+- forge agy --help 输出自身用法并以退出码 0 退出，不启动 agy。〔public-api〕
 - 不带 -- 时，尾随参数按原顺序透传给 agy。〔public-api〕
 - -- 之后的参数按原顺序透传给 agy。〔public-api〕
 - 构造出的 agy 参数向量不含 --dangerously-skip-permissions。〔function〕
 - 传入 --dir 且路径是已存在的目录时，agy 以该目录为工作目录启动。〔public-api〕
 - 未传 --dir 时，agy 在当前工作目录启动。〔public-api〕
-- --dir 指向的路径不存在时，forge-cli agy 向标准错误写明原因并以非零退出码退出，不启动 agy。〔public-api〕
-- --dir 指向的路径不是目录时，forge-cli agy 向标准错误写明原因并以非零退出码退出，不启动 agy。〔public-api〕
-- agy 在 PATH 与 PATHEXT 上都找不到时，forge-cli agy 以非零退出码退出，不启动任何进程。〔public-api〕
+- --dir 指向的路径不存在时，forge agy 向标准错误写明原因并以非零退出码退出，不启动 agy。〔public-api〕
+- --dir 指向的路径不是目录时，forge agy 向标准错误写明原因并以非零退出码退出，不启动 agy。〔public-api〕
+- agy 在 PATH 与 PATHEXT 上都找不到时，forge agy 以非零退出码退出，不启动任何进程。〔public-api〕
 - agy 缺失时的错误输出提示运行 agy install。〔public-api〕
 - agy 退出码在 0 到 255 之间时原样返回。〔public-api〕
-- agy 启动失败时 forge-cli agy 以非零退出码退出并写明原因。〔public-api〕
+- agy 启动失败时 forge agy 以非零退出码退出并写明原因。〔public-api〕
 
 ### 目标 6：Antigravity App 真机走通
 
@@ -331,6 +331,6 @@ lint 文件不动。
 - 卸载后 ~/.gemini/config 下不再有本应用写入的文件与托管块。〔public-api〕
 - 在 agy CLI 上安装后 agy mcp list 列出 forge 服务。〔public-api〕
 - 在 agy CLI 对话里调 mcp_forge_create_spec 并成功返回。〔public-api〕
-- 经 forge-cli agy 启动后 agy 进程的工作目录是发起目录。〔public-api〕
+- 经 forge agy 启动后 agy 进程的工作目录是发起目录。〔public-api〕
 - 在 agy CLI 对话里按名委派 design-reviewer，子代理被唤起并返回评审产出。〔public-api〕
 - cargo gate 通过。〔chore〕
