@@ -1,4 +1,17 @@
 {
+  "$defs": {
+    "TransitionTargetArg": {
+      "enum": [
+        "pending",
+        "suspended",
+        "blocked",
+        "skipped",
+        "rejected",
+        "interrupted"
+      ],
+      "type": "string"
+    }
+  },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "local_id": {
@@ -19,8 +32,8 @@
       "type": "string"
     },
     "to_status": {
-      "description": "Target status: pending | suspended | blocked | skipped | rejected | interrupted. completed and in_progress are not legal targets (completion goes through submit_task; in_progress only comes from claiming).",
-      "type": "string"
+      "$ref": "#/$defs/TransitionTargetArg",
+      "description": "Target status: pending | suspended | blocked | skipped | rejected | interrupted. completed and in_progress are not legal targets (completion goes through submit_task; in_progress only comes from claiming)."
     }
   },
   "required": [

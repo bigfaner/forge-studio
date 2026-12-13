@@ -1,11 +1,23 @@
 {
+  "$defs": {
+    "CheckpointMarkArg": {
+      "enum": [
+        "first-pass-complete",
+        "retro-done",
+        "review-wave-N",
+        "stabilized",
+        "merged",
+        "derived-to-child"
+      ],
+      "type": "string"
+    }
+  },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "marks": {
-      "default": null,
       "description": "Optional mark filter (closed vocabulary: first-pass-complete / retro-done / review-wave-N / stabilized / merged / derived-to-child).",
       "items": {
-        "type": "string"
+        "$ref": "#/$defs/CheckpointMarkArg"
       },
       "type": [
         "array",

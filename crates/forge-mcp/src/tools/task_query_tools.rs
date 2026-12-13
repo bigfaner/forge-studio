@@ -7,7 +7,6 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::errors::ForgeMcpError;
-use crate::gate::parse_task_status;
 use crate::render;
 use crate::server::{ForgeServer, ServerCtx};
 use crate::tools::spec_tools::{ctx_route, dyn_tool_route};
@@ -45,19 +44,38 @@ fn route_task_stats() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     )
 }
 
-fn parse_status_filter(values: &[String]) -> Result<Vec<TaskStatus>, ForgeMcpError> {
+fn status_filter_of(values: &[StatusArg]) -> Vec<TaskStatus> {
     values
         .iter()
-        .map(|value| parse_task_status(value))
+        .map(|value| match value {
+            StatusArg::Pending => TaskStatus::Pending,
+            StatusArg::InProgress => TaskStatus::InProgress,
+            StatusArg::Completed => TaskStatus::Completed,
+            StatusArg::Blocked => TaskStatus::Blocked,
+            StatusArg::Suspended => TaskStatus::Suspended,
+            StatusArg::Interrupted => TaskStatus::Interrupted,
+            StatusArg::Skipped => TaskStatus::Skipped,
+            StatusArg::Rejected => TaskStatus::Rejected,
+        })
         .collect()
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StatusArg {
+    Pending,
+    InProgress,
+    Completed,
+    Blocked,
+    Suspended,
+    Interrupted,
+    Skipped,
+    Rejected,
 }
 
 async fn handle_list_tasks(ctx: &ServerCtx, args: ListTasksArgs) -> Result<String, ForgeMcpError> {
     let address = ctx.resolver.resolve(args.project_path.as_deref())?;
-    let status_filter = args
-        .status
-        .as_deref()
-        .map_or(Ok(Vec::new()), parse_status_filter)?;
+    let status_filter = args.status.as_deref().map_or(Vec::new(), status_filter_of);
     let project_key = address.project_key;
     let slug = args.slug.clone();
     let scope_label = slug
@@ -292,7 +310,7 @@ pub struct ListTasksArgs {
         description = "Status chips filter (subset of pending/in_progress/completed/blocked/suspended/interrupted/skipped/rejected); empty or omitted = all."
     )]
     #[serde(default)]
-    pub status: Option<Vec<String>>,
+    pub status: Option<Vec<StatusArg>>,
     #[schemars(
         with = "String",
         description = "Optional project root (absolute path). Defaults to the server process working directory."

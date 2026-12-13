@@ -8,7 +8,6 @@ use serde_json::json;
 use std::sync::Arc;
 
 use crate::errors::ForgeMcpError;
-use crate::gate::parse_task_status;
 use crate::render;
 use crate::server::{ForgeServer, ServerCtx};
 use crate::tools::spec_tools::{ctx_route, dyn_tool_route, non_empty};
@@ -61,12 +60,34 @@ fn status_of(
         .map(Option::unwrap_or_default)
 }
 
+fn transition_target_of(target: TransitionTargetArg) -> TaskStatus {
+    match target {
+        TransitionTargetArg::Pending => TaskStatus::Pending,
+        TransitionTargetArg::Suspended => TaskStatus::Suspended,
+        TransitionTargetArg::Blocked => TaskStatus::Blocked,
+        TransitionTargetArg::Skipped => TaskStatus::Skipped,
+        TransitionTargetArg::Rejected => TaskStatus::Rejected,
+        TransitionTargetArg::Interrupted => TaskStatus::Interrupted,
+    }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TransitionTargetArg {
+    Pending,
+    Suspended,
+    Blocked,
+    Skipped,
+    Rejected,
+    Interrupted,
+}
+
 async fn handle_transition_task(
     ctx: &ServerCtx,
     args: TransitionTaskArgs,
 ) -> Result<String, ForgeMcpError> {
     let address = ctx.resolver.resolve(args.project_path.as_deref())?;
-    let to_status = parse_task_status(&args.to_status)?;
+    let to_status = transition_target_of(args.to_status);
     let reason = non_empty(Some(args.reason.clone())).ok_or_else(|| {
         ForgeMcpError::spec_with(
             "ERR_REASON_REQUIRED",
@@ -182,10 +203,9 @@ pub struct TransitionTaskArgs {
     #[schemars(description = "Local task key within the container.")]
     pub local_id: String,
     #[schemars(
-        with = "String",
         description = "Target status: pending | suspended | blocked | skipped | rejected | interrupted. completed and in_progress are not legal targets (completion goes through submit_task; in_progress only comes from claiming)."
     )]
-    pub to_status: String,
+    pub to_status: TransitionTargetArg,
     #[schemars(
         with = "String",
         description = "Non-empty reason, stored in the audit timeline."

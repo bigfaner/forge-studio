@@ -17,14 +17,28 @@
       ],
       "type": "object"
     },
+    "BlockKindArg": {
+      "enum": [
+        "new-problem",
+        "same-family-recurrence"
+      ],
+      "type": "string"
+    },
     "BlockedArg": {
       "properties": {
         "kind": {
-          "default": null,
-          "description": "Root-cause classification: new-problem | same-family-recurrence; defaults to new-problem.",
-          "type": "string"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BlockKindArg"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Root-cause classification: new-problem | same-family-recurrence; required whenever blocked is given."
         },
         "reason": {
+          "default": null,
           "description": "Why the task is blocked (non-empty).",
           "type": "string"
         },
@@ -34,9 +48,6 @@
           "type": "string"
         }
       },
-      "required": [
-        "reason"
-      ],
       "type": "object"
     },
     "EvidenceArg": {
@@ -53,9 +64,15 @@
           ]
         },
         "face": {
-          "default": null,
-          "description": "Primary runtime face the end consumer perceives: ui | public-api.",
-          "type": "string"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EvidenceFaceArg"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Primary runtime face the end consumer perceives: ui | public-api."
         },
         "note": {
           "default": null,
@@ -104,6 +121,13 @@
         }
       },
       "type": "object"
+    },
+    "EvidenceFaceArg": {
+      "enum": [
+        "ui",
+        "public-api"
+      ],
+      "type": "string"
     },
     "FilesArg": {
       "properties": {
@@ -180,6 +204,13 @@
       },
       "type": "object"
     },
+    "SettleResultArg": {
+      "enum": [
+        "success",
+        "blocked"
+      ],
+      "type": "string"
+    },
     "TiersArg": {
       "properties": {
         "integration": {
@@ -229,7 +260,7 @@
           "type": "null"
         }
       ],
-      "description": "Required for result=blocked: {reason (non-empty), kind: new-problem|same-family-recurrence, recurrence_of?}; kind defaults to new-problem."
+      "description": "Required for result=blocked: {reason (non-empty), kind: new-problem | same-family-recurrence, recurrence_of?}; kind is required whenever blocked is given."
     },
     "commit_hash": {
       "default": null,
@@ -309,8 +340,8 @@
       "type": "string"
     },
     "result": {
-      "description": "Settlement verdict: success | blocked.",
-      "type": "string"
+      "$ref": "#/$defs/SettleResultArg",
+      "description": "Settlement verdict: success | blocked."
     },
     "slug": {
       "description": "Container slug.",

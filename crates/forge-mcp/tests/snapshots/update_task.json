@@ -1,5 +1,13 @@
 {
   "$defs": {
+    "ComplexityArg": {
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "type": "string"
+    },
     "DependsOnArg": {
       "properties": {
         "add": {
@@ -26,6 +34,14 @@
         }
       },
       "type": "object"
+    },
+    "PriorityArg": {
+      "enum": [
+        "P0",
+        "P1",
+        "P2"
+      ],
+      "type": "string"
     },
     "ScopeArg": {
       "properties": {
@@ -64,6 +80,17 @@
         }
       },
       "type": "object"
+    },
+    "TierArg": {
+      "enum": [
+        "ui",
+        "public-api",
+        "internal-api",
+        "function",
+        "chore",
+        "docs"
+      ],
+      "type": "string"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -85,9 +112,16 @@
       "type": "string"
     },
     "complexity": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ComplexityArg"
+        },
+        {
+          "type": "null"
+        }
+      ],
       "default": null,
-      "description": "New complexity: low / medium / high (optional).",
-      "type": "string"
+      "description": "New complexity: low / medium / high (optional)."
     },
     "context": {
       "default": null,
@@ -121,9 +155,16 @@
       "type": "string"
     },
     "priority": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PriorityArg"
+        },
+        {
+          "type": "null"
+        }
+      ],
       "default": null,
-      "description": "New priority: P0 / P1 / P2 (optional).",
-      "type": "string"
+      "description": "New priority: P0 / P1 / P2 (optional)."
     },
     "project_path": {
       "default": null,
@@ -149,7 +190,7 @@
       "default": null,
       "description": "Full tiers replacement, non-empty six-tier vocabulary (optional).",
       "items": {
-        "type": "string"
+        "$ref": "#/$defs/TierArg"
       },
       "type": [
         "array",

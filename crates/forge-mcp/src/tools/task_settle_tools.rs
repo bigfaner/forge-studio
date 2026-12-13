@@ -39,6 +39,47 @@ fn str_refs(values: &[String]) -> Vec<&str> {
     values.iter().map(String::as_str).collect()
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum SettleResultArg {
+    Success,
+    Blocked,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum EvidenceFaceArg {
+    Ui,
+    PublicApi,
+}
+
+impl EvidenceFaceArg {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ui => "ui",
+            Self::PublicApi => "public-api",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum BlockKindArg {
+    NewProblem,
+    SameFamilyRecurrence,
+}
+
+impl BlockKindArg {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NewProblem => "new-problem",
+            Self::SameFamilyRecurrence => "same-family-recurrence",
+        }
+    }
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "结算四道门参数的形状转换与提交是同一调用的连续装配，拆分会让 borrow 层级更难读"
@@ -48,22 +89,36 @@ async fn handle_submit_task(
     args: SubmitTaskArgs,
 ) -> Result<String, ForgeMcpError> {
     let address = ctx.resolver.resolve(args.project_path.as_deref())?;
-    let result = match args.result.as_str() {
-        "success" => SubmitResult::Success,
-        "blocked" => SubmitResult::Blocked,
-        other => {
-            return Err(ForgeMcpError::args_invalid(format!(
-                "result 词表外：{other}（合法：success / blocked）"
-            )));
-        }
+    let result = match args.result {
+        SettleResultArg::Success => SubmitResult::Success,
+        SettleResultArg::Blocked => SubmitResult::Blocked,
     };
-    let blocked_owned = args.blocked.as_ref().map(|blocked| {
-        (
-            blocked.reason.clone(),
-            non_empty(blocked.kind.clone()),
-            non_empty(blocked.recurrence_of.clone()),
+    let blocked_owned = args
+        .blocked
+        .as_ref()
+        .map(
+            |blocked| -> Result<(String, String, Option<String>), ForgeMcpError> {
+                if !matches!(result, SubmitResult::Blocked) {
+                    return Err(ForgeMcpError::args_invalid(
+                        "blocked 仅随 result=blocked 给出——result=success 时移除 blocked 对象",
+                    ));
+                }
+                let reason = non_empty(blocked.reason.clone()).ok_or_else(|| {
+                    ForgeMcpError::args_invalid("blocked.reason 必填非空——陈述具体受阻事项")
+                })?;
+                let kind = blocked.kind.ok_or_else(|| {
+                    ForgeMcpError::args_invalid(
+                        "blocked.kind 必填——根因归类（new-problem / same-family-recurrence）",
+                    )
+                })?;
+                Ok((
+                    reason,
+                    kind.as_str().to_owned(),
+                    non_empty(blocked.recurrence_of.clone()),
+                ))
+            },
         )
-    });
+        .transpose()?;
     let ac_results_owned = args.ac_results.clone();
     let file_groups_owned = args.files.as_ref().map(|files| {
         let removed: Vec<&String> = files.removed.iter().collect();
@@ -88,7 +143,13 @@ async fn handle_submit_task(
     let evidence_owned = args.evidence.as_ref().map(|evidence| {
         let tiers = evidence.tiers.clone().unwrap_or_default();
         (
-            non_empty(evidence.face.clone()).unwrap_or_default(),
+            non_empty(
+                evidence
+                    .face
+                    .map(EvidenceFaceArg::as_str)
+                    .map(str::to_owned),
+            )
+            .unwrap_or_default(),
             evidence.artifacts.clone().unwrap_or_default(),
             tiers.integration.clone().unwrap_or_default(),
             tiers.unit.clone().unwrap_or_default(),
@@ -131,7 +192,7 @@ async fn handle_submit_task(
             .as_ref()
             .map(|(reason, kind, recurrence_of)| BlockedInfo {
                 reason: reason.as_str(),
-                kind: kind.as_deref(),
+                kind: Some(kind.as_str()),
                 recurrence_of: recurrence_of.as_deref(),
             });
         let (fg_created, fg_modified, fg_removed) = file_groups_owned.as_ref().map_or(
@@ -441,11 +502,8 @@ pub struct SubmitTaskArgs {
     pub slug: String,
     #[schemars(description = "Local task key within the container.")]
     pub local_id: String,
-    #[schemars(
-        with = "String",
-        description = "Settlement verdict: success | blocked."
-    )]
-    pub result: String,
+    #[schemars(description = "Settlement verdict: success | blocked.")]
+    pub result: SettleResultArg,
     #[schemars(
         with = "String",
         description = "One-line result sentence; required for result=success."
@@ -484,7 +542,7 @@ pub struct SubmitTaskArgs {
     #[serde(default)]
     pub gate: Option<GateArg>,
     #[schemars(
-        description = "Required for result=blocked: {reason (non-empty), kind: new-problem|same-family-recurrence, recurrence_of?}; kind defaults to new-problem."
+        description = "Required for result=blocked: {reason (non-empty), kind: new-problem | same-family-recurrence, recurrence_of?}; kind is required whenever blocked is given."
     )]
     #[serde(default)]
     pub blocked: Option<BlockedArg>,
@@ -516,12 +574,9 @@ pub struct AcResultArg {
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct EvidenceArg {
-    #[schemars(
-        with = "String",
-        description = "Primary runtime face the end consumer perceives: ui | public-api."
-    )]
+    #[schemars(description = "Primary runtime face the end consumer perceives: ui | public-api.")]
     #[serde(default)]
-    pub face: Option<String>,
+    pub face: Option<EvidenceFaceArg>,
     #[schemars(
         description = "Artifact paths (screenshots/logs/trace/test files); every entry must exist on disk."
     )]
@@ -607,13 +662,13 @@ pub struct GateArg {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct BlockedArg {
     #[schemars(with = "String", description = "Why the task is blocked (non-empty).")]
-    pub reason: String,
+    #[serde(default)]
+    pub reason: Option<String>,
     #[schemars(
-        with = "String",
-        description = "Root-cause classification: new-problem | same-family-recurrence; defaults to new-problem."
+        description = "Root-cause classification: new-problem | same-family-recurrence; required whenever blocked is given."
     )]
     #[serde(default)]
-    pub kind: Option<String>,
+    pub kind: Option<BlockKindArg>,
     #[schemars(
         with = "String",
         description = "Predecessor bug id from the ledger recurrence chain (optional, accepted without validation this phase)."

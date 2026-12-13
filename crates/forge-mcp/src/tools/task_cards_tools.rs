@@ -4,7 +4,7 @@ use forge_task::repos::TaskRepo;
 use forge_task::update::UpdateTaskInput;
 use rmcp::handler::server::router::tool::ToolRoute;
 use rmcp::schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -56,6 +56,68 @@ fn batch_problem(index: usize, field: &str, code: &str, message: String, fix_hin
 
 fn given(value: Option<&str>) -> bool {
     value.is_some_and(|v| !v.trim().is_empty())
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum TierArg {
+    Ui,
+    PublicApi,
+    InternalApi,
+    Function,
+    Chore,
+    Docs,
+}
+
+impl TierArg {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ui => "ui",
+            Self::PublicApi => "public-api",
+            Self::InternalApi => "internal-api",
+            Self::Function => "function",
+            Self::Chore => "chore",
+            Self::Docs => "docs",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+pub enum PriorityArg {
+    P0,
+    P1,
+    P2,
+}
+
+impl PriorityArg {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::P0 => "P0",
+            Self::P1 => "P1",
+            Self::P2 => "P2",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ComplexityArg {
+    Low,
+    Medium,
+    High,
+}
+
+impl ComplexityArg {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
 }
 
 fn validate_batch_fields(items: &[AddTaskItemArg]) -> Result<(), ForgeMcpError> {
@@ -246,8 +308,11 @@ async fn handle_add_tasks(ctx: &ServerCtx, args: AddTasksArgs) -> Result<String,
                             .map_err(|err| ForgeMcpError::args_invalid(err.to_string()))
                     })
                     .transpose()?,
-                priority: non_empty(item.priority.clone()),
-                complexity: non_empty(item.complexity.clone()),
+                priority: item.priority.map(PriorityArg::as_str).map(str::to_owned),
+                complexity: item
+                    .complexity
+                    .map(ComplexityArg::as_str)
+                    .map(str::to_owned),
                 tiers_json: item
                     .tiers
                     .as_ref()
@@ -457,8 +522,8 @@ async fn handle_update_task(
     let title = non_empty(args.title.clone());
     let brief = non_empty(args.brief.clone());
     let expert = non_empty(args.expert.clone());
-    let priority = non_empty(args.priority.clone());
-    let complexity = non_empty(args.complexity.clone());
+    let priority = args.priority.map(PriorityArg::as_str);
+    let complexity = args.complexity.map(ComplexityArg::as_str);
     let clock = Arc::clone(&ctx.clock);
     let project_key = address.project_key;
     let slug = args.slug.clone();
@@ -475,8 +540,8 @@ async fn handle_update_task(
             title: title.as_deref(),
             brief: brief.as_deref(),
             expert: expert.as_deref(),
-            priority: priority.as_deref(),
-            complexity: complexity.as_deref(),
+            priority,
+            complexity,
             acceptance_criteria_json: ac_json.as_deref(),
             tiers_json: tiers_json.as_deref(),
             scope_json: scope_json.as_deref(),
@@ -569,7 +634,7 @@ pub struct AddTaskItemArg {
         description = "Required non-empty; delivery tiers of the deliverable (ui / public-api / internal-api / function / chore / docs); multiple tiers take the strictest interpretation."
     )]
     #[serde(default)]
-    pub tiers: Option<Vec<String>>,
+    pub tiers: Option<Vec<TierArg>>,
     #[schemars(
         description = "Required non-empty; acceptance criterion list (verbatim criterion text when decomposing from a spec)."
     )]
@@ -577,10 +642,10 @@ pub struct AddTaskItemArg {
     pub acceptance_criteria: Option<Vec<String>>,
     #[schemars(description = "Optional priority: P0 / P1 / P2.")]
     #[serde(default)]
-    pub priority: Option<String>,
+    pub priority: Option<PriorityArg>,
     #[schemars(description = "Optional complexity: low / medium / high.")]
     #[serde(default)]
-    pub complexity: Option<String>,
+    pub complexity: Option<ComplexityArg>,
     #[schemars(
         description = "Optional scope {created[], modified[], removed[]}, relative forward-slash paths."
     )]
@@ -652,24 +717,18 @@ pub struct UpdateTaskArgs {
     )]
     #[serde(default)]
     pub expert: Option<String>,
-    #[schemars(
-        with = "String",
-        description = "New priority: P0 / P1 / P2 (optional)."
-    )]
+    #[schemars(description = "New priority: P0 / P1 / P2 (optional).")]
     #[serde(default)]
-    pub priority: Option<String>,
-    #[schemars(
-        with = "String",
-        description = "New complexity: low / medium / high (optional)."
-    )]
+    pub priority: Option<PriorityArg>,
+    #[schemars(description = "New complexity: low / medium / high (optional).")]
     #[serde(default)]
-    pub complexity: Option<String>,
+    pub complexity: Option<ComplexityArg>,
     #[schemars(description = "Full acceptance-criteria replacement, non-empty (optional).")]
     #[serde(default)]
     pub acceptance_criteria: Option<Vec<String>>,
     #[schemars(description = "Full tiers replacement, non-empty six-tier vocabulary (optional).")]
     #[serde(default)]
-    pub tiers: Option<Vec<String>>,
+    pub tiers: Option<Vec<TierArg>>,
     #[schemars(
         description = "Full scope replacement {created[], modified[], removed[]} (optional)."
     )]

@@ -22,12 +22,16 @@
           ]
         },
         "complexity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComplexityArg"
+            },
+            {
+              "type": "null"
+            }
+          ],
           "default": null,
-          "description": "Optional complexity: low / medium / high.",
-          "type": [
-            "string",
-            "null"
-          ]
+          "description": "Optional complexity: low / medium / high."
         },
         "context": {
           "default": null,
@@ -79,12 +83,16 @@
           ]
         },
         "priority": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PriorityArg"
+            },
+            {
+              "type": "null"
+            }
+          ],
           "default": null,
-          "description": "Optional priority: P0 / P1 / P2.",
-          "type": [
-            "string",
-            "null"
-          ]
+          "description": "Optional priority: P0 / P1 / P2."
         },
         "scope": {
           "anyOf": [
@@ -101,7 +109,7 @@
           "default": null,
           "description": "Required non-empty; delivery tiers of the deliverable (ui / public-api / internal-api / function / chore / docs); multiple tiers take the strictest interpretation.",
           "items": {
-            "type": "string"
+            "$ref": "#/$defs/TierArg"
           },
           "type": [
             "array",
@@ -118,6 +126,14 @@
         }
       },
       "type": "object"
+    },
+    "ComplexityArg": {
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "type": "string"
     },
     "FixOfArg": {
       "properties": {
@@ -144,6 +160,14 @@
         }
       },
       "type": "object"
+    },
+    "PriorityArg": {
+      "enum": [
+        "P0",
+        "P1",
+        "P2"
+      ],
+      "type": "string"
     },
     "ScopeArg": {
       "properties": {
@@ -182,6 +206,17 @@
         }
       },
       "type": "object"
+    },
+    "TierArg": {
+      "enum": [
+        "ui",
+        "public-api",
+        "internal-api",
+        "function",
+        "chore",
+        "docs"
+      ],
+      "type": "string"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

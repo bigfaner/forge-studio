@@ -1,4 +1,19 @@
 {
+  "$defs": {
+    "StatusArg": {
+      "enum": [
+        "pending",
+        "in_progress",
+        "completed",
+        "blocked",
+        "suspended",
+        "interrupted",
+        "skipped",
+        "rejected"
+      ],
+      "type": "string"
+    }
+  },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "project_path": {
@@ -20,10 +35,9 @@
       ]
     },
     "status": {
-      "default": null,
       "description": "Status chips filter (subset of pending/in_progress/completed/blocked/suspended/interrupted/skipped/rejected); empty or omitted = all.",
       "items": {
-        "type": "string"
+        "$ref": "#/$defs/StatusArg"
       },
       "type": [
         "array",

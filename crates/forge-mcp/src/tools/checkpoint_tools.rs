@@ -213,14 +213,38 @@ async fn handle_record_impl_checkpoint(
     ))
 }
 
-fn parse_mark_filter(marks: &[String]) -> Result<Vec<&'static str>, ForgeMcpError> {
-    marks
-        .iter()
-        .map(|mark| {
-            let (parsed, _) = parse_mark(mark)?;
-            Ok(parsed.as_str())
-        })
-        .collect()
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+pub enum CheckpointMarkArg {
+    #[serde(rename = "first-pass-complete")]
+    FirstPassComplete,
+    #[serde(rename = "retro-done")]
+    RetroDone,
+    #[serde(rename = "review-wave-N")]
+    ReviewWaveN,
+    #[serde(rename = "stabilized")]
+    Stabilized,
+    #[serde(rename = "merged")]
+    Merged,
+    #[serde(rename = "derived-to-child")]
+    DerivedToChild,
+}
+
+impl CheckpointMarkArg {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FirstPassComplete => "first-pass-complete",
+            Self::RetroDone => "retro-done",
+            Self::ReviewWaveN => "review-wave-N",
+            Self::Stabilized => "stabilized",
+            Self::Merged => "merged",
+            Self::DerivedToChild => "derived-to-child",
+        }
+    }
+}
+
+fn mark_filter_of(marks: &[CheckpointMarkArg]) -> Vec<&'static str> {
+    marks.iter().map(|mark| mark.as_str()).collect()
 }
 
 #[expect(
@@ -232,7 +256,7 @@ async fn handle_query_impl_checkpoints(
     args: QueryImplCheckpointsArgs,
 ) -> Result<String, ForgeMcpError> {
     let address = ctx.resolver.resolve(args.project_path.as_deref())?;
-    let marks = args.marks.as_deref().map(parse_mark_filter).transpose()?;
+    let marks = args.marks.as_deref().map(mark_filter_of);
     let project_key = address.project_key;
     let slug = args.slug.clone();
     let (rows, failed_containers, metrics_lines) = task_db_call!(ctx, |conn| {
@@ -378,7 +402,7 @@ pub struct QueryImplCheckpointsArgs {
         description = "Optional mark filter (closed vocabulary: first-pass-complete / retro-done / review-wave-N / stabilized / merged / derived-to-child)."
     )]
     #[serde(default)]
-    pub marks: Option<Vec<String>>,
+    pub marks: Option<Vec<CheckpointMarkArg>>,
     #[schemars(
         with = "String",
         description = "Optional project root (absolute path). Defaults to the server process working directory."

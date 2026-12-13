@@ -398,8 +398,8 @@ async fn transition_task_enforces_tool_face_and_reason() {
         }),
     )
     .await
-    .expect_err("completed 非工具面可达目标");
-    assert_eq!(err.code, "ERR_INVALID_TRANSITION", "{err:?}");
+    .expect_err("completed 非 dsh 词表目标，schema enum 前置校验拒收");
+    assert_eq!(err.code, "ERR_TOOL_ARGS_INVALID", "{err:?}");
 
     let err = call_tool(
         &session,
@@ -510,7 +510,7 @@ async fn submit_settle_and_review_flow_end_to_end() {
             "key_decisions": ["判据原文由工具层按定义同序回填"],
             "notes": "对齐 dsh 入参结构",
             "evidence": {
-                "face": "internal-api",
+                "face": "public-api",
                 "artifacts": ["evidence/it.rs"],
                 "tiers": { "integration": ["evidence/it.rs"] },
             },
@@ -723,6 +723,48 @@ fn n() -> Value {
     json!({ "type": "number" })
 }
 
+fn e(values: &[&str]) -> Value {
+    json!({ "type": "string", "enum": values })
+}
+
+const TIER_VOCABULARY: [&str; 6] = [
+    "ui",
+    "public-api",
+    "internal-api",
+    "function",
+    "chore",
+    "docs",
+];
+
+const STATUS_VOCABULARY: [&str; 8] = [
+    "pending",
+    "in_progress",
+    "completed",
+    "blocked",
+    "suspended",
+    "interrupted",
+    "skipped",
+    "rejected",
+];
+
+const TRANSITION_TARGET_VOCABULARY: [&str; 6] = [
+    "pending",
+    "suspended",
+    "blocked",
+    "skipped",
+    "rejected",
+    "interrupted",
+];
+
+const CHECKPOINT_MARK_VOCABULARY: [&str; 6] = [
+    "first-pass-complete",
+    "retro-done",
+    "review-wave-N",
+    "stabilized",
+    "merged",
+    "derived-to-child",
+];
+
 fn o(required: &[&str], fields: &Value) -> Value {
     json!({ "type": "object", "required": required, "fields": fields })
 }
@@ -778,6 +820,9 @@ fn extract_node(schema: &Value, defs: Option<&Value>) -> Value {
             "items": extract_node(resolved.get("items").unwrap_or(&Value::Null), defs),
         });
     }
+    if let Some(vocabulary) = resolved.get("enum") {
+        return json!({ "type": type_name, "enum": vocabulary });
+    }
     json!({ "type": type_name })
 }
 
@@ -797,11 +842,11 @@ fn dsh_input_contract() -> serde_json::Map<String, Value> {
                         "local_id": s(),
                         "title": s(),
                         "expert": s(),
-                        "tiers": a(&s()),
+                        "tiers": a(&e(&TIER_VOCABULARY)),
                         "brief": s(),
                         "acceptance_criteria": a(&s()),
-                        "priority": s(),
-                        "complexity": s(),
+                        "priority": e(&["P0", "P1", "P2"]),
+                        "complexity": e(&["low", "medium", "high"]),
                         "scope": o(&[], &scope_fields()),
                         "context": a(&s()),
                         "depends_on": a(&s()),
@@ -820,17 +865,20 @@ fn dsh_input_contract() -> serde_json::Map<String, Value> {
                 "local_id": s(),
                 "title": s(),
                 "expert": s(),
-                "priority": s(),
-                "complexity": s(),
+                "priority": e(&["P0", "P1", "P2"]),
+                "complexity": e(&["low", "medium", "high"]),
                 "brief": s(),
                 "acceptance_criteria": a(&s()),
                 "scope": o(&[], &scope_fields()),
-                "tiers": a(&s()),
+                "tiers": a(&e(&TIER_VOCABULARY)),
                 "context": a(&s()),
                 "depends_on": o(&[], &json!({ "add": a(&s()), "remove": a(&s()) })),
             }),
         ),
-        "list_tasks": o(&[], &json!({ "slug": s(), "search": s(), "status": a(&s()) })),
+        "list_tasks": o(
+            &[],
+            &json!({ "slug": s(), "search": s(), "status": a(&e(&STATUS_VOCABULARY)) }),
+        ),
         "query_task": o(&["slug", "local_id"], &json!({ "slug": s(), "local_id": s() })),
         "task_stats": o(&[], &json!({ "slug": s() })),
         "submit_task": o(
@@ -838,7 +886,7 @@ fn dsh_input_contract() -> serde_json::Map<String, Value> {
             &json!({
                 "slug": s(),
                 "local_id": s(),
-                "result": s(),
+                "result": e(&["success", "blocked"]),
                 "summary": s(),
                 "gate": o(
                     &[],
@@ -853,7 +901,7 @@ fn dsh_input_contract() -> serde_json::Map<String, Value> {
                 "evidence": o(
                     &[],
                     &json!({
-                        "face": s(),
+                        "face": e(&["ui", "public-api"]),
                         "artifacts": a(&s()),
                         "tiers": o(&[], &json!({ "integration": a(&s()), "unit": a(&s()) })),
                         "note": s(),
@@ -864,8 +912,12 @@ fn dsh_input_contract() -> serde_json::Map<String, Value> {
                     &json!({ "suite": s(), "specs": a(&s()), "note": s() }),
                 ),
                 "blocked": o(
-                    &["reason"],
-                    &json!({ "reason": s(), "kind": s(), "recurrence_of": s() }),
+                    &[],
+                    &json!({
+                        "reason": s(),
+                        "kind": e(&["new-problem", "same-family-recurrence"]),
+                        "recurrence_of": s(),
+                    }),
                 ),
                 "key_decisions": a(&s()),
                 "commit_hash": s(),
@@ -891,14 +943,22 @@ fn dsh_input_contract() -> serde_json::Map<String, Value> {
         ),
         "transition_task": o(
             &["slug", "local_id", "to_status", "reason"],
-            &json!({ "slug": s(), "local_id": s(), "to_status": s(), "reason": s() }),
+            &json!({
+                "slug": s(),
+                "local_id": s(),
+                "to_status": e(&TRANSITION_TARGET_VOCABULARY),
+                "reason": s(),
+            }),
         ),
         "requeue_task": o(
             &["slug", "local_id", "brief", "reason"],
             &json!({ "slug": s(), "local_id": s(), "brief": s(), "reason": s() }),
         ),
         "record_impl_checkpoint": o(&["slug", "mark"], &json!({ "slug": s(), "mark": s() })),
-        "query_impl_checkpoints": o(&[], &json!({ "slug": s(), "marks": a(&s()) })),
+        "query_impl_checkpoints": o(
+            &[],
+            &json!({ "slug": s(), "marks": a(&e(&CHECKPOINT_MARK_VOCABULARY)) }),
+        ),
     });
     contract.as_object().expect("契约常量应为对象").clone()
 }
@@ -933,6 +993,81 @@ async fn task_tool_input_schemas_match_the_dsh_pinned_contract() {
             "工具 {name} 的入参结构与 dsh 钉住提交 91a4736d 不一致"
         );
     }
+}
+
+#[tokio::test]
+async fn submit_task_blocked_requires_reason_and_kind_in_vocabulary() {
+    let session = session();
+    add_tasks(&session, "blocked-spec", json!([task_item("1", json!({}))]))
+        .await
+        .expect("建卡失败");
+    claim_fixture(&session, "blocked-spec", "1");
+
+    let err = call_tool(
+        &session,
+        "submit_task",
+        json!({
+            "slug": "blocked-spec",
+            "local_id": "1",
+            "result": "blocked",
+            "blocked": { "reason": "上游规格缺失" },
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect_err("blocked 缺 kind 应按 dsh 拒收");
+    assert_eq!(err.code, "ERR_TOOL_ARGS_INVALID", "{err:?}");
+
+    let err = call_tool(
+        &session,
+        "submit_task",
+        json!({
+            "slug": "blocked-spec",
+            "local_id": "1",
+            "result": "blocked",
+            "blocked": { "reason": "上游规格缺失", "kind": "flaky" },
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect_err("blocked.kind 词表外应拒收");
+    assert_eq!(err.code, "ERR_TOOL_ARGS_INVALID", "{err:?}");
+
+    let err = call_tool(
+        &session,
+        "submit_task",
+        json!({
+            "slug": "blocked-spec",
+            "local_id": "1",
+            "result": "blocked",
+            "blocked": { "kind": "new-problem" },
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect_err("blocked.reason 必填非空");
+    assert_eq!(err.code, "ERR_TOOL_ARGS_INVALID", "{err:?}");
+
+    let err = call_tool(
+        &session,
+        "submit_task",
+        json!({
+            "slug": "blocked-spec",
+            "local_id": "1",
+            "result": "success",
+            "blocked": { "reason": "上游规格缺失", "kind": "new-problem" },
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect_err("result=success 携带 blocked 应拒收");
+    assert_eq!(err.code, "ERR_TOOL_ARGS_INVALID", "{err:?}");
+
+    let stats = task_stats(&session).await;
+    assert!(
+        stats.contains("- in_progress: 1"),
+        "拒收必须零落库：{stats}"
+    );
 }
 
 #[tokio::test]
