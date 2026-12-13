@@ -4,6 +4,7 @@ pub mod add;
 pub mod audit;
 pub mod claim;
 pub mod errors;
+pub mod fixchain;
 pub mod machines;
 pub mod migrations;
 pub mod repos;

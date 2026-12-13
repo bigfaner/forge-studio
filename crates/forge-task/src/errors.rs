@@ -70,6 +70,8 @@ pub enum TaskError {
     EvidenceDebtSpecFileInvalid { violations: Vec<DebtSpecViolation> },
     #[error("tool args invalid: {detail}")]
     ToolArgsInvalid { detail: String },
+    #[error("fix chain depth exceeded: new task at depth {depth} (limit {limit})")]
+    ChainDepthExceeded { depth: u64, limit: u64 },
 }
 
 fn fmt_list(values: &[String]) -> String {
@@ -137,6 +139,7 @@ impl TaskError {
             }
             Self::EvidenceDebtSpecFileInvalid { .. } => "ERR_EVIDENCE_DEBT_SPEC_FILE_INVALID",
             Self::ToolArgsInvalid { .. } => "ERR_TOOL_ARGS_INVALID",
+            Self::ChainDepthExceeded { .. } => "ERR_CHAIN_DEPTH_EXCEEDED",
         }
     }
 }
@@ -147,7 +150,7 @@ mod tests {
 
     #[test]
     fn error_codes_are_stable_labels() {
-        let cases: [(TaskError, &str); 14] = [
+        let cases: [(TaskError, &str); 15] = [
             (
                 TaskError::Sqlite(rusqlite::Error::QueryReturnedNoRows),
                 "ERR_DB_ERROR",
@@ -224,6 +227,10 @@ mod tests {
                     detail: "gate".into(),
                 },
                 "ERR_TOOL_ARGS_INVALID",
+            ),
+            (
+                TaskError::ChainDepthExceeded { depth: 7, limit: 6 },
+                "ERR_CHAIN_DEPTH_EXCEEDED",
             ),
         ];
         for (error, code) in cases {

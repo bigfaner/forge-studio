@@ -75,10 +75,21 @@ pub fn add_task(
 ) -> Result<AddTaskResult, TaskError> {
     assert_container_slug_allowed(input.project_key, input.slug)?;
     assert_fix_input_contract(input)?;
+    let tx = conn.unchecked_transaction()?;
+    let result = add_task_in_tx(&tx, clock, input)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+/// 事务内建卡主体：调用方持有事务（受阻结算的修复卡挂点在同一事务承接，见 fixchain.rs）。
+pub fn add_task_in_tx(
+    conn: &Connection,
+    clock: &dyn Clock,
+    input: &AddTaskInput<'_>,
+) -> Result<AddTaskResult, TaskError> {
     let now = clock.now().to_rfc3339_opts(SecondsFormat::Millis, true);
 
-    let tx = conn.unchecked_transaction()?;
-    let repo = TaskRepo::new(&tx);
+    let repo = TaskRepo::new(conn);
 
     let source_id = match input.source_task {
         Some(local_id) => Some(
@@ -94,8 +105,7 @@ pub fn add_task(
     if let Some(source_id) = &source_id
         && let Some(hit) = match_reusable_fix_card(&repo, input, source_id)?
     {
-        let ac_backfilled = backfill_reuse_ac(&tx, clock, &hit, input.acceptance_criteria_json)?;
-        tx.commit()?;
+        let ac_backfilled = backfill_reuse_ac(conn, clock, &hit, input.acceptance_criteria_json)?;
         return Ok(AddTaskResult {
             task_id: hit.id,
             slug: hit.slug,
@@ -107,7 +117,8 @@ pub fn add_task(
 
     if let Some(source_id) = &source_id {
         assert_fix_source_status(&repo, input, source_id)?;
-        fix_chain_depth(&repo, source_id)?;
+        let depth = fix_chain_depth(&repo, source_id)?;
+        crate::fixchain::assert_fix_chain_depth_allowed(depth)?;
     }
 
     let existing = repo.local_ids_in_container(input.project_key, input.slug)?;
@@ -156,10 +167,9 @@ pub fn add_task(
                 detail: "block_source=true 需要 source_task 成对出现".to_owned(),
             })?;
         repo.insert_edge(source, &task_id, "fix-chain", &now)?;
-        auto_block_source(&tx, clock, &repo, input.project_key, source)?;
+        auto_block_source(conn, clock, &repo, input.project_key, source)?;
     }
-    append_add_record(&tx, clock, &task_id)?;
-    tx.commit()?;
+    append_add_record(conn, clock, &task_id)?;
 
     Ok(AddTaskResult {
         task_id,

@@ -286,6 +286,17 @@ fn settlement_seq_increments_within_the_task_chain() {
     .expect("blocked settlement");
     assert_eq!(status_of(&conn, &task.task_id), "blocked");
 
+    // 受阻结算自动建出的修复卡成为源的未满足前置，先经公开写径核销再重领源任务。
+    let fix_local_id: String = conn
+        .query_row(
+            "SELECT local_id FROM task_tasks WHERE fix_of_task_id = ?1",
+            rusqlite::params![task.task_id],
+            |row| row.get(0),
+        )
+        .expect("auto-created fix card");
+    claim(&mut conn, &clock, &claim_input(&fix_local_id)).expect("claim fix card");
+    submit(&mut conn, &clock, &success_input(&fix_local_id, "修复完成")).expect("fix card success");
+
     claim(&mut conn, &clock, &claim_input(&task.local_id)).expect("re-claim blocked");
     submit(
         &mut conn,

@@ -499,20 +499,7 @@ pub fn submit(
         SubmitResult::Success => TaskStatus::Completed,
         SubmitResult::Blocked => TaskStatus::Blocked,
     };
-    if !machines().program().can_transition(from, to) {
-        return Err(TaskError::InvalidTransition {
-            from: from.as_str().to_owned(),
-            to: to.as_str().to_owned(),
-            face: "program",
-        });
-    }
-    if !machines().is_action_allowed(from, to, TaskAction::SubmitTask) {
-        return Err(TaskError::ActionNotAllowed {
-            action: TaskAction::SubmitTask.as_str().to_owned(),
-            from: from.as_str().to_owned(),
-            to: to.as_str().to_owned(),
-        });
-    }
+    assert_submit_transition(from, to)?;
 
     let now = clock.now().to_rfc3339_opts(SecondsFormat::Millis, true);
     let changed = tx.execute(
@@ -548,7 +535,16 @@ pub fn submit(
     })?;
 
     if input.result == SubmitResult::Blocked {
-        append_blocked_fix_card(&tx, &task_id, blocked_reason.unwrap_or_default(), &now)?;
+        crate::fixchain::create_blocked_fix_card(
+            &tx,
+            clock,
+            &crate::fixchain::BlockedFixCardInput {
+                project_key: input.project_key,
+                slug: input.slug,
+                source_local_id: input.local_id,
+                blocked_reason: blocked_reason.unwrap_or_default().trim(),
+            },
+        )?;
     }
 
     TaskRecordRepo::new(&tx, clock).append(&AuditAppend {
@@ -571,6 +567,25 @@ pub fn submit(
         settlement_id: row.id,
         seq: row.seq,
     })
+}
+
+/// 结算落点的程序面双键校验：边合法且 `submitTask` 动作已登记。
+fn assert_submit_transition(from: TaskStatus, to: TaskStatus) -> Result<(), TaskError> {
+    if !machines().program().can_transition(from, to) {
+        return Err(TaskError::InvalidTransition {
+            from: from.as_str().to_owned(),
+            to: to.as_str().to_owned(),
+            face: "program",
+        });
+    }
+    if !machines().is_action_allowed(from, to, TaskAction::SubmitTask) {
+        return Err(TaskError::ActionNotAllowed {
+            action: TaskAction::SubmitTask.as_str().to_owned(),
+            from: from.as_str().to_owned(),
+            to: to.as_str().to_owned(),
+        });
+    }
+    Ok(())
 }
 
 /// 输入面校验先于转移校验（照 dsh submit.ts ② 节顺序）。
@@ -599,20 +614,6 @@ fn validate_input_shape<'a>(input: &SubmitInput<'a>) -> Result<Option<&'a str>, 
             Ok(input.blocked.as_ref().map(|blocked| blocked.reason))
         }
     }
-}
-
-/// 受阻结算的修复卡同事务挂点：建卡、挂等待边与阻塞源任务由修复链在此承接。
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "挂点签名与修复链承接后的可失败写径一致，本卡先落恒成功占位"
-)]
-fn append_blocked_fix_card(
-    _tx: &Connection,
-    _task_id: &str,
-    _reason: &str,
-    _now: &str,
-) -> Result<(), TaskError> {
-    Ok(())
 }
 
 fn parse_status(value: &str) -> Result<TaskStatus, TaskError> {
