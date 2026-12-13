@@ -1,39 +1,30 @@
 # AGENTS.md
 
-本项目是 Forge Studio：以项目为单位管理产物、事件驱动调度的任务中心，用 Rust 实现，不依赖 agent 宿主。总规格见 [`.forge/specs/forge-studio/spec.md`](.forge/specs/forge-studio/spec.md)，路线图见 `forge-studio`（14 个节点，其中「规格 MCP 与访谈能力」是提前交付切片，规格见 [`.forge/specs/spec-interview-mcp/spec.md`](.forge/specs/spec-interview-mcp/spec.md)），界面设计见 [`.forge/specs/forge-studio/design/ui-design.md`](.forge/specs/forge-studio/design/ui-design.md)（已裁决：一级导航四项，待人、运行与执行过程都收在「进行中」页；写界面前先读它）。
+本项目是 Forge Studio：以项目为单位管理产物、事件驱动调度的任务中心，用 Rust 实现，不依赖 agent 宿主。总规格见 [`.forge/specs/forge-studio/spec.md`](.forge/specs/forge-studio/spec.md)，界面设计见 [`.forge/specs/forge-studio/design/ui-design.md`](.forge/specs/forge-studio/design/ui-design.md)（已裁决：一级导航四项，待人、运行与执行过程都收在「进行中」页；写界面前先读它）。开发路线与进展见 [`.forge/docs/roadmap.md`](.forge/docs/roadmap.md)，本文只放长期有效的约束与规则。
 
 三条架构原则贯穿全部实现：**对话是一次性的，状态在应用里**；**应用是唯一权威**；**项目是单位**。没有协调者，agent 之间靠数据衔接；dsh 用自带 forge 插件、其它 agent 用 Forge Studio 的 MCP 工具，读写同一份存储。
 
-## 参照仓库
+## 项目文档
 
-内核按 dsh-forge 的 TypeScript 实现重写，界面建在 GPUI Kit 之上。两个参照仓库均只读、不改动代码；本机检出路径见 `AGENTS.local.md`。
+本项目的说明文档，按需读取。`.forge/` 下规格、探针、Spike、ADR、知识库的用法由 Forge 插件说明，这里不重复。
 
-| 仓库 | 分支 | 远端 |
-|---|---|---|
-| dsh-forge | `plugins` | `git@github.com:bigfaner/dsh-forge.git` |
-| gpui-kit | `main` | `git@github.com:bigfaner/gpui-kit.git` |
+```text
+lints/README.md                质量门十一项：每项守什么、配置在哪；改代码前必读
+.forge/docs/
+├─ architecture.md             架构原则、分层、依赖方向、各模块的职责与边界；动 crate 结构前必读
+├─ references.md               参照仓库的用法、技术选型、各 spec 设计文档索引
+└─ roadmap.md                  开发路线与进展：两条路线图、节点、各 spec 状态
+```
 
-### dsh-forge：数据格式与内核行为的正本
+本项目特有的参考资料：dsh-forge 的功能地图在 `.forge/spikes/dsh-forge-function-map/`，读 dsh 源码前先查；界面设计与各 spec 的规格在 `.forge/specs/` 下。各 spec 与路线图的状态以管线工具的查询为准。
 
-- **参照分支为 `plugins`（同名 worktree）**：五个 Forge 插件（spec、task-loop、knowledge、project、expert-squad）与 `lib/` 的 9 个包均在此分支；主检出 `main` 分支仅含 `input-history` 与 4 个 `lib/` 包，不作为参照。
-- **引用必带提交号**：该分支持续变动且领先远端；规格钉住的参照提交为 `91a4736d`，核查事实须先确认该提交下的代码。
-- **先查功能地图再读源码**：`.forge/spikes/dsh-forge-function-map/README.md` 与同目录七份明细按 `91a4736d` 盘点功能归簇与 `文件:行号` 依据。
-- **真实共库只读不写**：与运行中 dsh 共享的 `forge.db` 为 WAL 模式，排查或比对时只读打开、绝不写入（本机路径见 `AGENTS.local.md`）。重点核查项：表结构、各域 `schema_meta` 迁移链、状态机合法边、台账字段与目录落点。
 
-### Super-agent：调度与无人值守的参照
+## 事实核查纪律
 
-- 调度模型借鉴 Super-agent（事件驱动 + 效果队列，不跑循环；看板按工单阶段表分组），梳理见 `.forge/spikes/dsh-forge-function-map/task-center-model.md` 第 6.3 节。
-- 本地只读副本在 `.forge/spikes/superagent-reference/`（读法见其 `README.md`，提交号见 `SOURCE.txt`），属研究原型，非正式产品。
-
-### gpui-kit：界面 API 的正本
-
-- 选定版本为 `gpui-kit 0.13.0` 与 `gpui-pre 0.3.16`（与本地参照仓一致），版本精确锁定，升级按一次独立迁移对待。
-- **写界面代码前必查本地源码真实签名**（组件在 `crates/component/src/`、行为层在 `crates/base/src/`、样例在 `examples/`），不凭记忆、官网文档或旧版 GPUI 类推。
-
-## 开发环境
-
-- Rust 工具链由仓库根 `rust-toolchain.toml` 锁定（`1.100.1`，含 `rustfmt` 与 `clippy`），支持 Windows / macOS / Linux 全平台编译开发。
-- 本机工具链路径、链接器、镜像源、环境变量与参照仓库本机路径统一记在 `AGENTS.local.md`。
+- **真实共库只读不写**：与运行中 dsh 共享的 `forge.db` 是 WAL 模式，排查或比对时只读打开、绝不写入。
+- **引用 dsh-forge 的事实须基于钉住的提交**，带 `文件:行号`；提交号见 `docs/references.md`。
+- **写界面代码前必查 gpui-kit 本地源码的真实签名**，不凭记忆、官网文档或旧版 GPUI 类推。
+- **工具结果与文档冲突时以工具为准**：目录、spec 状态、路线图进展都先查工具。
 
 ## 编码与架构纪律（事前红线）
 
@@ -48,7 +39,7 @@
 
 ## 提交与质量门纪律
 
-- 改代码后跑唯一质量门 `cargo gate`（缺失开发期 CLI 时按报错提示安装），全绿再提交；机械规则明细见 `lints/README.md`，选型原则与新增流程见 `lints/AGENTS.md`。
+- 改代码后跑唯一质量门 `cargo gate`，全绿再提交；机械规则明细见 `lints/README.md`，选型原则与新增流程见 `lints/AGENTS.md`。
 - 按逻辑单元分批提交，只 `git add` 指名路径，不夹带无关改动与超范围修改；禁止 `git add -f` 绕过 `.gitignore`。
 - **工作区 HEAD 恒挂在分支上，禁止游离 HEAD 下提交**：对比历史用 `git show` / `git diff`，不直接 `git checkout <提交>`。
 - **禁止 agent 擅自将分支合并到 `main`**：将功能分支或 worktree 分支合入 `main` 前，须列出 commit 清单、diffstat 与回归证据，经用户明示批准后才可执行合并。
