@@ -121,7 +121,7 @@ sequenceDiagram
 
 ### 2.5 hook 入口集
 
-Studio 定义四个入口，与宿主适配分离。入口统一由 `forge hook_<入口> --host <宿主>` 承载：读标准输入的 JSON，归一后调内核，再按宿主约定渲染到标准输出。模型不参与调用。
+Studio 定义四个入口，与宿主适配分离。入口统一由 `forge hook <入口> --host <宿主>` 承载，入口名为 `bind-session`、`record-worker-start`、`check-worker-stop`、`check-stop`（内核与本文里的入口标识仍是 `hook_` 前缀的下划线名）：读标准输入的 JSON，归一后调内核，再按宿主约定渲染到标准输出。模型不参与调用。
 
 - **子命令在进程内直接装配调度域**，打开与 MCP 服务同一个库文件，不经 MCP 调用。库是 WAL 加忙等待，hook 的写径都是短事务，两个进程并发安全；比每次起一个 MCP 服务进程便宜。
 - **退出码恒为 0**，失败原因写到标准错误。
@@ -177,7 +177,7 @@ Studio 定义四个入口，与宿主适配分离。入口统一由 `forge hook_
 
 ```mermaid
 flowchart LR
-    hc["install 写入的 hook 条目<br/>--host 给出 agent"] -->|"每次工具调用前"| hook["forge hook_bind_session<br/>session_id · cwd · 子代理标识"]
+    hc["install 写入的 hook 条目<br/>--host 给出 agent"] -->|"每次工具调用前"| hook["forge hook bind-session<br/>session_id · cwd · 子代理标识"]
     hook -->|"PreToolUse 并入工具参数"| mcp["Studio MCP 进程"]
     mcp --> row["调度表驱动行<br/>agent · 会话号"]
     mcp --> path["项目寻址缺省<br/>会话工作目录"]
@@ -327,11 +327,11 @@ flowchart LR
 
 | 范围 | 写什么 |
 |---|---|
-| 用户级 | `~/.claude/settings.json` 的 hook 条目，命令指向 `forge hook_<入口> --host claude-code`；`~/.claude/agents/` 下执行阶段专家定义、`triage-analyst`、通用 worker；`~/.claude/skills/` 下调度技能与 `submit-task`；经 `claude mcp add` 登记 MCP 服务 |
+| 用户级 | `~/.claude/settings.json` 的 hook 条目，命令指向 `forge hook <入口> --host claude-code`；`~/.claude/agents/` 下执行阶段专家定义、`triage-analyst`、通用 worker；`~/.claude/skills/` 下调度技能与 `submit-task`；经 `claude mcp add` 登记 MCP 服务 |
 | 项目级 | `<项目>/.claude/settings.json` 的 hook 条目；`<项目>/.claude/agents/`；`<项目>/.claude/skills/`；`.mcp.json` 本服务条目 |
 
 - **不碰别人的内容**：hook 条目带本应用标记，卸载经 `uninstall` 子命令按标记移除；`settings.json` 其余内容不动。
-- **Antigravity 的 hook 条目**：用户级 `~/.gemini/config/hooks.json`、项目级 `.agents/hooks.json` 写 command 型条目，命令指向 `forge hook_<入口> --host agy`；同样带标记、按标记摘除。`--agent agy` 这个枚举值、落点表与资产渲染由 [agy-install/spec.md](../agy-install/spec.md) 先交付，本 spec 只在它的落点表上加 hooks.json 条目，由同一条命令一并写入。agy-install 只装访谈与评审用的六位专家，不装执行阶段的专家与通用 worker；这两样本期在 Antigravity 上也不装（裁决 40）。
+- **Antigravity 的 hook 条目**：用户级 `~/.gemini/config/hooks.json`、项目级 `.agents/hooks.json` 写 command 型条目，命令指向 `forge hook <入口> --host agy`；同样带标记、按标记摘除。`--agent agy` 这个枚举值、落点表与资产渲染由 [agy-install/spec.md](../agy-install/spec.md) 先交付，本 spec 只在它的落点表上加 hooks.json 条目，由同一条命令一并写入。agy-install 只装访谈与评审用的六位专家，不装执行阶段的专家与通用 worker；这两样本期在 Antigravity 上也不装（裁决 40）。
 - **枚举值映射**：安装用 `--agent claude` / `--agent agy`，hook 命令用 `--host claude-code` / `--host agy`，Claude Code 的会话号前缀是 `claude-code:`；三处取值不同名，实现时按此映射，不混用。
 - 专家文件沿用已有规则：目标处有同名文件且不含本应用标记时跳过并报出。
 
@@ -343,7 +343,7 @@ flowchart LR
 | 扩展 | `task_stats` 增调度表、尝试记录、运行状态、待裁决、编排链 |
 | 沿用 | `submit_task`、`transition_task`、`record_impl_checkpoint` |
 
-对外工具的命名是动宾结构。`task_stats` 是 dsh 既有名字，为同名同参不改：入参不变，响应面增加的部分由调度域提供，forge-mcp 组装，任务域不含调度查询。四个 hook 入口不是 MCP 工具，是 `forge` 的子命令，以 `hook_` 起头。
+对外工具的命名是动宾结构。`task_stats` 是 dsh 既有名字，为同名同参不改：入参不变，响应面增加的部分由调度域提供，forge-mcp 组装，任务域不含调度查询。四个 hook 入口不是 MCP 工具，是 `forge hook <入口>` 子命令。
 
 ### 2.15 交付档位
 
@@ -514,14 +514,14 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
 | 15 | 调度表 | 新增，记容器正被哪个 agent 的哪个会话调度 |
 | 16 | 处置闭环 | `submit_triage`，校验与执行在内核；在途由处置簿推导，防双开；无效提交也计次 |
 | 17 | 编排链工具 | 建链、改链、停链三个写工具，查询并入 `task_stats` |
-| 18 | 工具命名 | 对外工具动宾结构，`task_stats` 例外；hook 入口是 `forge` 子命令，以 `hook_` 起头 |
+| 18 | 工具命名 | 对外工具动宾结构，`task_stats` 例外；hook 入口是 `forge hook <入口>` 子命令 |
 | 19 | 项目寻址 | 缺省优先取调用携带的会话工作目录 |
 | 20 | 档位 | internal-api + public-api + function |
 | 21 | 对齐基线 | 未单独裁决的行为按 dsh 在钉住提交上的实现 |
 | 22 | 调度步骤 | 保留调度技能 `run-tasks`，步骤与协作规则都写在里面 |
 | 23 | 协作规则 | 主会话版的调度专用规则进调度技能，托管块不放调度内容 |
 | 24 | 用户级规则载体 | 维持托管块，不用 hook 注入 |
-| 25 | hook 承载 | 四个入口统一为 `forge hook_<入口>` 子命令，不设 hook 专用 MCP 工具；宿主差异只在配置与渲染 |
+| 25 | hook 承载 | 四个入口统一为 `forge hook <入口>` 子命令，不设 hook 专用 MCP 工具；宿主差异只在配置与渲染 |
 | 26 | grilling 缺口 | 欠账规则补进 grilling 正文；两份正本的对账测试归能力管理节点 |
 | 27 | 收尾守卫的触发范围 | 只对本会话在调度的情况拦停；拦停内容只有一句；未调度任务的会话无任何效果 |
 | 28 | 联动落点 | 调度域直接依赖规格域 |
@@ -542,6 +542,7 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
 | 43 | 合并 main 后的触点 | `submit_task` 工具接挂点、任务工具开库路径并入共享开库、Antigravity eager 清单并入全部工具、卸载走 `uninstall`，全部记入本 spec 的 3.1 |
 | 44 | 处置超限与升级的状态 | 保持受阻态，只落待裁决的通知记录，不做状态转移；由人工转离受阻态后解除 |
 | 45 | Antigravity 的 hook 条目数 | 三个入口；`hook_check_worker_stop` 因宿主无子代理启停事件不挂载，其语义由 `Stop` 上的 `hook_check_stop` 在 worker 会话上承担 |
+| 46 | hook 命令形态 | 统一为 `forge hook <入口>`，入口名用连字符：`bind-session`、`record-worker-start`、`check-worker-stop`、`check-stop`；不再是 `forge hook <入口>` 顶层子命令 |
 
 ## 5. 目标与验收判据
 
@@ -615,7 +616,7 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
 - forge hook 提供四个入口，模型不能经 MCP 调用它们。〔public-api〕
 - 四个入口的输入字段与附录 A 一致。〔public-api〕
 - 四个入口的内核输出与 2.5 的返回示例一致。〔internal-api〕
-- `forge hook_<入口>` 子命令经标准输入输出与退出码的端到端契约成立，用真子进程核对。〔public-api〕
+- `forge hook <入口>` 子命令经标准输入输出与退出码的端到端契约成立，用真子进程核对。〔public-api〕
 - 同一份内核输出按宿主渲染为该宿主约定的 JSON，Claude Code 与 Antigravity 各一组，Antigravity 的放行输出带必填的 decision。〔function〕
 - forge hook 在任何失败路径上退出码为 0，并把原因写到标准错误。〔function〕
 - Antigravity 的 Stop 输入里 continuationActive 为真时不拦停。〔function〕
@@ -767,30 +768,30 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
       {
         "matcher": "mcp__forge__",
         "hooks": [
-          { "type": "command", "command": "\"<forge 绝对路径>\" hook_bind_session --host claude-code", "timeout": 10 }
+          { "type": "command", "command": "\"<forge 绝对路径>\" hook bind-session --host claude-code", "timeout": 10 }
         ]
       }
     ],
     "SubagentStart": [
       { "hooks": [
-          { "type": "command", "command": "\"<forge 绝对路径>\" hook_record_worker_start --host claude-code", "timeout": 10 }
+          { "type": "command", "command": "\"<forge 绝对路径>\" hook record-worker-start --host claude-code", "timeout": 10 }
       ] }
     ],
     "SubagentStop": [
       { "hooks": [
-          { "type": "command", "command": "\"<forge 绝对路径>\" hook_check_worker_stop --host claude-code", "timeout": 10 }
+          { "type": "command", "command": "\"<forge 绝对路径>\" hook check-worker-stop --host claude-code", "timeout": 10 }
       ] }
     ],
     "Stop": [
       { "hooks": [
-          { "type": "command", "command": "\"<forge 绝对路径>\" hook_check_stop --host claude-code", "timeout": 10 }
+          { "type": "command", "command": "\"<forge 绝对路径>\" hook check-stop --host claude-code", "timeout": 10 }
       ] }
     ]
   }
 }
 ```
 
-`PreToolUse` 上 `forge hook_bind_session` 回填原工具输入并补上会话参数；`hook_check_stop` 拦停时渲染为文本化 JSON：
+`PreToolUse` 上 `forge hook bind-session` 回填原工具输入并补上会话参数；`hook_check_stop` 拦停时渲染为文本化 JSON：
 
 ```json
 {"decision": "block", "reason": "<一句话>"}
@@ -805,15 +806,15 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
       {
         "matcher": "call_mcp_tool|mcp_forge_.*|invoke_subagent",
         "hooks": [
-          { "type": "command", "command": "\"<forge 绝对路径>\" hook_bind_session --host agy", "timeout": 10 }
+          { "type": "command", "command": "\"<forge 绝对路径>\" hook bind-session --host agy", "timeout": 10 }
         ]
       }
     ],
     "SessionStart": [
-      { "type": "command", "command": "\"<forge 绝对路径>\" hook_record_worker_start --host agy", "timeout": 10 }
+      { "type": "command", "command": "\"<forge 绝对路径>\" hook record-worker-start --host agy", "timeout": 10 }
     ],
     "Stop": [
-      { "type": "command", "command": "\"<forge 绝对路径>\" hook_check_stop --host agy", "timeout": 10 }
+      { "type": "command", "command": "\"<forge 绝对路径>\" hook check-stop --host agy", "timeout": 10 }
     ]
   }
 }
