@@ -12,6 +12,7 @@ publish = false
 forge-db = { path = "crates/forge-db" }
 forge-infra = { path = "crates/forge-infra" }
 forge-spec = { path = "crates/forge-spec" }
+forge-task = { path = "crates/forge-task" }
 forge-mcp = { path = "crates/forge-mcp" }
 
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }

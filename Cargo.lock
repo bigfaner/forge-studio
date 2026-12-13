@@ -362,6 +362,7 @@ dependencies = [
  "forge-db",
  "forge-infra",
  "forge-spec",
+ "forge-task",
  "rmcp",
  "schemars",
  "serde",
