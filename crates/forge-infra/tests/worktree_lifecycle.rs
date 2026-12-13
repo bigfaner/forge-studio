@@ -9,7 +9,7 @@ use std::time::Duration;
 use forge_infra::ports::{Canonicalize, CommandRunner, RunSpec};
 use forge_infra::worktree::{CreateRequest, WorktreeDeps, create};
 
-use worktree_support::{TempRepo, init_repo};
+use worktree_support::{TempRepo, add_origin, init_bare_remote, init_repo, run_git};
 
 fn deps(repo: &TempRepo) -> WorktreeDeps<'_> {
     WorktreeDeps {
@@ -47,6 +47,59 @@ fn seeded_repo() -> TempRepo {
     repo.write_file("README.md", "hello");
     repo.commit_all("init");
     repo
+}
+
+fn rev_sha(repo: &TempRepo, rev: &str) -> String {
+    let output = repo
+        .runner
+        .run("git", &["rev-parse", rev], Some(repo.path()))
+        .expect("git 子进程应可启动");
+    assert_eq!(output.code, 0, "rev-parse {rev} 失败：{}", output.stderr);
+    output.stdout.trim().to_owned()
+}
+
+fn ref_is_missing(repo: &TempRepo, rev: &str) -> bool {
+    let output = repo
+        .runner
+        .run(
+            "git",
+            &["rev-parse", "--verify", "--quiet", rev],
+            Some(repo.path()),
+        )
+        .expect("git 子进程应可启动");
+    output.code != 0
+}
+
+fn tree_head(repo: &TempRepo, path: &Path) -> String {
+    let output = repo
+        .runner
+        .run("git", &["rev-parse", "HEAD"], Some(path))
+        .expect("git 子进程应可启动");
+    assert_eq!(output.code, 0, "rev-parse HEAD 失败于 {path:?}");
+    output.stdout.trim().to_owned()
+}
+
+fn assert_read_only_calls(repo: &TempRepo) {
+    let read_only_prefixes: [&[&str]; 5] = [
+        &["worktree", "list"],
+        &["check-ref-format"],
+        &["rev-parse"],
+        &["symbolic-ref"],
+        &["remote"],
+    ];
+    for call in repo.runner.records() {
+        assert!(
+            read_only_prefixes.iter().any(|prefix| {
+                call.args.len() >= prefix.len()
+                    && prefix
+                        .iter()
+                        .enumerate()
+                        .all(|(index, token)| &call.args[index] == token)
+            }),
+            "拒绝路径不得出现 git 写调用：{:?}",
+            call.args
+        );
+    }
 }
 
 #[test]
@@ -246,4 +299,170 @@ fn run_spec_records_timeout_and_supports_timeout_injection() {
     assert_eq!(last.program, "git");
     assert_eq!(last.args, vec!["fetch", "--prune", "origin"]);
     assert_eq!(last.timeout, Some(Duration::from_secs(60)));
+}
+
+#[test]
+fn create_reuses_existing_local_branch_without_creating_it() {
+    let repo = seeded_repo();
+    run_git(&repo, &["branch", "feat-a"]);
+    let branch_sha = rev_sha(&repo, "refs/heads/feat-a");
+    repo.runner.clear_records();
+    let outcome = create(
+        &deps(&repo),
+        &request(&repo, "wt-a", repo.path(), Some("feat-a"), None),
+    )
+    .expect("复用既有本地分支应成功");
+    let records = repo.runner.records();
+    let expected_path = outcome.path.to_string_lossy().into_owned();
+    let add = records
+        .iter()
+        .find(|call| {
+            call.args.first().map(String::as_str) == Some("worktree")
+                && call.args.get(1).map(String::as_str) == Some("add")
+        })
+        .expect("须执行 worktree add");
+    assert_eq!(add.args, vec!["worktree", "add", &expected_path, "feat-a"]);
+    assert!(
+        !add.args.contains(&"-b".to_owned()),
+        "复用本地分支不得带 -b"
+    );
+    let tree_head_sha = tree_head(&repo, &outcome.path);
+    assert_eq!(tree_head_sha, branch_sha, "新树 HEAD 须等于该分支 SHA");
+}
+
+#[test]
+fn create_rejects_branch_checked_out_by_another_worktree() {
+    let repo = seeded_repo();
+    let other = main_root(&repo)
+        .join(".forge")
+        .join("worktrees")
+        .join("other");
+    run_git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "feat",
+            other.to_string_lossy().as_ref(),
+            "main",
+        ],
+    );
+    let branch_sha_before = rev_sha(&repo, "refs/heads/feat");
+    repo.runner.clear_records();
+    let err = create(
+        &deps(&repo),
+        &request(&repo, "wt-two", repo.path(), Some("feat"), None),
+    )
+    .expect_err("他树已检出同名分支须拒绝");
+    assert_eq!(err.code(), "ERR_BRANCH_CHECKED_OUT");
+    assert_eq!(
+        rev_sha(&repo, "refs/heads/feat"),
+        branch_sha_before,
+        "既有分支 SHA 不得被修改"
+    );
+    let porcelain = repo
+        .runner
+        .run(
+            "git",
+            &["worktree", "list", "--porcelain"],
+            Some(repo.path()),
+        )
+        .expect("git 子进程应可启动");
+    assert!(
+        porcelain
+            .stdout
+            .contains(&other.to_string_lossy().replace('\\', "/")),
+        "他树条目须保持登记"
+    );
+    assert_read_only_calls(&repo);
+}
+
+#[test]
+fn create_from_origin_branch_fetches_then_tracks() {
+    let remote = init_bare_remote();
+    let repo = seeded_repo();
+    add_origin(&repo, remote.path());
+    run_git(&repo, &["branch", "feat-r"]);
+    run_git(&repo, &["push", "origin", "feat-r"]);
+    run_git(&repo, &["branch", "-D", "feat-r"]);
+    let origin_sha = rev_sha(&repo, "refs/remotes/origin/feat-r");
+    repo.runner.clear_records();
+    let outcome = create(
+        &deps(&repo),
+        &request(&repo, "wt-r", repo.path(), Some("feat-r"), None),
+    )
+    .expect("经 origin 建跟踪分支应成功");
+    let records = repo.runner.records();
+    let fetch = records
+        .iter()
+        .find(|call| call.args == vec!["fetch", "--prune", "origin"])
+        .expect("须先执行 fetch --prune origin");
+    assert_eq!(fetch.timeout, Some(Duration::from_secs(60)));
+    let expected_path = outcome.path.to_string_lossy().into_owned();
+    let add = records
+        .iter()
+        .find(|call| {
+            call.args.first().map(String::as_str) == Some("worktree")
+                && call.args.get(1).map(String::as_str) == Some("add")
+        })
+        .expect("须执行 worktree add");
+    assert_eq!(
+        add.args,
+        vec![
+            "worktree",
+            "add",
+            "--track",
+            "-b",
+            "feat-r",
+            &expected_path,
+            "origin/feat-r"
+        ]
+    );
+    let tree_head_sha = tree_head(&repo, &outcome.path);
+    assert_eq!(tree_head_sha, origin_sha);
+    let upstream = repo
+        .runner
+        .run(
+            "git",
+            &["rev-parse", "--abbrev-ref", "feat-r@{upstream}"],
+            Some(&outcome.path),
+        )
+        .expect("git 子进程应可启动");
+    assert_eq!(upstream.code, 0, "查询上游失败：{}", upstream.stderr);
+    assert_eq!(upstream.stdout.trim(), "origin/feat-r");
+}
+
+#[test]
+fn fetch_prune_removes_stale_origin_ref_after_bare_side_branch_deletion() {
+    let remote = init_bare_remote();
+    let repo = seeded_repo();
+    add_origin(&repo, remote.path());
+    run_git(&repo, &["branch", "gone"]);
+    run_git(&repo, &["push", "origin", "gone"]);
+    run_git(&repo, &["branch", "-D", "gone"]);
+    let delete = repo
+        .runner
+        .run("git", &["branch", "-D", "gone"], Some(remote.path()))
+        .expect("git 子进程应可启动");
+    assert_eq!(delete.code, 0, "bare 侧删分支失败：{}", delete.stderr);
+    let head_sha = rev_sha(&repo, "HEAD");
+    repo.runner.clear_records();
+    let outcome = create(
+        &deps(&repo),
+        &request(&repo, "wt-gone", repo.path(), Some("gone"), None),
+    )
+    .expect("stale 远程 ref 被 prune 后应降级第三层建分支");
+    let records = repo.runner.records();
+    let fetch = records
+        .iter()
+        .find(|call| call.args == vec!["fetch", "--prune", "origin"])
+        .expect("须先执行 fetch --prune origin");
+    assert_eq!(fetch.timeout, Some(Duration::from_secs(60)));
+    assert!(
+        ref_is_missing(&repo, "refs/remotes/origin/gone"),
+        "fetch --prune 后 stale remote-tracking ref 须消失"
+    );
+    let tree_head_sha = tree_head(&repo, &outcome.path);
+    assert_eq!(tree_head_sha, head_sha, "降级层须从当前 HEAD 建分支");
 }

@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::decision::{BranchDecision, BranchFacts, DecisionReject, RepoHead, decide_branch};
+use super::fetch::{fetch_prune_origin, origin_configured, ref_exists};
 use super::paths::{derive_default_worktree_path, effective_worktrees_root};
 use super::{CreateOutcome, CreateRequest, WorktreeDeps, WorktreeError};
 use crate::project_key::{WorktreeEntry, find_exact_worktree_entry, parse_worktree_porcelain};
@@ -17,32 +18,103 @@ pub fn create(
     reject_non_empty_unregistered(&target, &entries)?;
     validate_branch_name(deps, request.cwd, branch)?;
     let head = probe_head(deps, request.cwd)?;
+    let local_exists = ref_exists(deps, request.cwd, &format!("refs/heads/{branch}"))?;
     let decision = decide_branch(&BranchFacts {
         branch,
-        local_exists: false,
-        local_checked_out_elsewhere: false,
+        local_exists,
+        local_checked_out_elsewhere: local_checked_out_elsewhere(&entries, branch),
         explicit_from: request.from,
-        head,
+        head: head.clone(),
     })
     .map_err(|reject| map_decision_reject(&reject))?;
-    let source = layer3_source(&decision, request.from);
-    run_git(
-        deps,
-        Some(&main_root),
-        &[
-            "worktree",
-            "add",
-            "-b",
-            branch,
-            target.to_string_lossy().as_ref(),
-            source.as_str(),
-        ],
-    )?;
+    let target_text = target.to_string_lossy().into_owned();
+    match decision {
+        BranchDecision::UseLocal => {
+            run_git(
+                deps,
+                Some(&main_root),
+                &["worktree", "add", &target_text, branch],
+            )?;
+        }
+        BranchDecision::ProbeOrigin => {
+            execute_probe_origin(deps, request, &main_root, &target_text, branch, &head)?;
+        }
+        BranchDecision::TrackOrigin => {
+            run_git(
+                deps,
+                Some(&main_root),
+                &[
+                    "worktree",
+                    "add",
+                    "--track",
+                    "-b",
+                    branch,
+                    &target_text,
+                    &format!("origin/{branch}"),
+                ],
+            )?;
+        }
+        BranchDecision::NewFrom { source } => {
+            run_git(
+                deps,
+                Some(&main_root),
+                &["worktree", "add", "-b", branch, &target_text, &source],
+            )?;
+        }
+    }
     Ok(CreateOutcome {
         path: target,
         created: true,
         diagnostics: Vec::new(),
     })
+}
+
+fn execute_probe_origin(
+    deps: &WorktreeDeps<'_>,
+    request: &CreateRequest<'_>,
+    main_root: &Path,
+    target_text: &str,
+    branch: &str,
+    head: &RepoHead,
+) -> Result<(), WorktreeError> {
+    if !origin_configured(deps, request.cwd)? {
+        return execute_layer3(deps, main_root, target_text, branch, head, request.from);
+    }
+    fetch_prune_origin(deps, request.cwd)?;
+    if ref_exists(deps, request.cwd, &format!("refs/remotes/origin/{branch}"))? {
+        run_git(
+            deps,
+            Some(main_root),
+            &[
+                "worktree",
+                "add",
+                "--track",
+                "-b",
+                branch,
+                target_text,
+                &format!("origin/{branch}"),
+            ],
+        )?;
+        return Ok(());
+    }
+    execute_layer3(deps, main_root, target_text, branch, head, request.from)
+}
+
+fn execute_layer3(
+    deps: &WorktreeDeps<'_>,
+    main_root: &Path,
+    target_text: &str,
+    branch: &str,
+    head: &RepoHead,
+    from: Option<&str>,
+) -> Result<(), WorktreeError> {
+    let source = layer3_source(head, from);
+    run_git(
+        deps,
+        Some(main_root),
+        &["worktree", "add", "-b", branch, target_text, &source],
+    )?;
+    Ok(())
 }
 
 fn list_worktrees(
@@ -138,13 +210,20 @@ fn probe_head(deps: &WorktreeDeps<'_>, cwd: &Path) -> Result<RepoHead, WorktreeE
     }
 }
 
-// 第一层（本地分支复用）与第二层（origin 探测）的落地由后续任务承接，当前统一走第三层来源。
-fn layer3_source(decision: &BranchDecision, from: Option<&str>) -> String {
-    match decision {
-        BranchDecision::NewFrom { source } => source.clone(),
-        BranchDecision::UseLocal | BranchDecision::ProbeOrigin | BranchDecision::TrackOrigin => {
-            from.map_or_else(|| "HEAD".to_owned(), str::to_owned)
-        }
+fn local_checked_out_elsewhere(entries: &[WorktreeEntry], branch: &str) -> bool {
+    let full_ref = format!("refs/heads/{branch}");
+    entries
+        .iter()
+        .any(|entry| entry.branch.as_deref() == Some(full_ref.as_str()))
+}
+
+fn layer3_source(head: &RepoHead, from: Option<&str>) -> String {
+    match from {
+        Some(source) => source.to_owned(),
+        None => match head {
+            RepoHead::Detached { sha } => sha.clone(),
+            RepoHead::OnBranch(_) | RepoHead::Unborn => "HEAD".to_owned(),
+        },
     }
 }
 

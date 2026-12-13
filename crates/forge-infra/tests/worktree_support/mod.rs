@@ -308,10 +308,6 @@ pub(crate) fn run_git(repo: &TempRepo, args: &[&str]) {
     assert_eq!(output.code, 0, "git {args:?} 失败：{}", output.stderr);
 }
 
-#[expect(
-    dead_code,
-    reason = "origin 远程用例由后续任务接入时启用，夹具先按替身规格落位"
-)]
 pub(crate) fn init_bare_remote() -> TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
     let global_config = dir.path().join("empty.gitconfig");
@@ -335,11 +331,31 @@ pub(crate) fn init_bare_remote() -> TempDir {
     dir
 }
 
-#[expect(
-    dead_code,
-    reason = "origin 远程用例由后续任务接入时启用，夹具先按替身规格落位"
-)]
 pub(crate) fn add_origin(repo: &TempRepo, remote_dir: &Path) {
     let remote = remote_dir.to_string_lossy().into_owned();
     run_git(repo, &["remote", "add", "origin", &remote]);
+}
+
+#[cfg(test)]
+mod remote_fixture_tests {
+    use super::*;
+
+    #[test]
+    fn bare_remote_fixture_supports_push_flow() {
+        let remote = init_bare_remote();
+        let repo = init_repo();
+        repo.write_file("README.md", "hello");
+        repo.commit_all("init");
+        add_origin(&repo, remote.path());
+        run_git(&repo, &["push", "origin", "main"]);
+        let refs = repo
+            .runner
+            .run(
+                "git",
+                &["rev-parse", "refs/remotes/origin/main"],
+                Some(repo.path()),
+            )
+            .expect("git 子进程应可启动");
+        assert_eq!(refs.code, 0, "推送后主仓应有 origin/main：{}", refs.stderr);
+    }
 }

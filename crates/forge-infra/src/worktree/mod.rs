@@ -7,6 +7,7 @@ use crate::ports::{Canonicalize, CommandRunner};
 pub mod completion;
 pub mod create;
 pub mod decision;
+pub(crate) mod fetch;
 pub mod include_paths;
 pub mod paths;
 
