@@ -188,7 +188,8 @@ fn normalize_fs_path(path: &str) -> String {
 
 // 精确匹配专用键：与 normalize_fs_path 的大小写口径独立——Windows 文件系统大小写不敏感故折叠，
 // Unix 保持大小写敏感，两侧都只归一分隔符与尾斜杠。
-fn exact_path_key(path: &str) -> String {
+#[must_use]
+pub fn exact_path_key(path: &str) -> String {
     let slashed = path.replace('\\', "/");
     let trimmed = slashed.trim_end_matches('/');
     #[cfg(windows)]

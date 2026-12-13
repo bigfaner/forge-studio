@@ -3,11 +3,11 @@ mod worktree_cli_support;
 
 use worktree_cli_support::TestSandbox;
 
-const SHELL_TOKENS: [(&str, &str); 4] = [
-    ("powershell", "Register-ArgumentCompleter"),
-    ("bash", "complete -F"),
-    ("zsh", "#compdef"),
-    ("fish", "complete -c"),
+const DYNAMIC_REGISTRATION_TOKENS: [(&str, &str); 4] = [
+    ("powershell", "$env:COMPLETE = \"powershell\""),
+    ("bash", "COMPLETE=\"bash\""),
+    ("zsh", "COMPLETE=\"zsh\""),
+    ("fish", "COMPLETE=fish"),
 ];
 
 fn assert_short_aliases_rejected(sandbox: &TestSandbox, args: &[&str]) {
@@ -34,11 +34,14 @@ fn worktree_short_aliases_are_rejected_with_exit_two_and_empty_stdout() {
 }
 
 #[test]
-fn completions_emit_shell_registration_scripts_with_exit_zero() {
+fn completions_emit_dynamic_registration_scripts_with_exit_zero() {
     let sandbox = TestSandbox::new();
-    for (shell, token) in SHELL_TOKENS {
+    for (shell, token) in DYNAMIC_REGISTRATION_TOKENS {
         let script = sandbox.forge_stdout(&["completions", shell]);
-        assert!(script.contains(token), "{shell} script lacks `{token}`");
+        assert!(
+            script.contains(token),
+            "{shell} script lacks COMPLETE protocol callback `{token}`"
+        );
         assert!(
             script.contains("forge-cli"),
             "{shell} script lacks bin name"

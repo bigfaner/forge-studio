@@ -1,12 +1,14 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use clap::ValueEnum;
 use clap_complete::engine::{ArgValueCompleter, CompletionCandidate};
-use clap_complete::shells::{Bash, Fish, PowerShell, Zsh};
+use clap_complete::env::{Bash, EnvCompleter, Fish, Powershell, Zsh};
 use forge_infra::ports::{Canonicalize, CommandRunner, FsCanonicalize, SystemRunner};
-use forge_infra::project_key::{branch_short_name, parse_worktree_porcelain};
-use forge_infra::worktree::{CompletionInputs, CompletionRole, WorktreeItem, collect_candidates};
+use forge_infra::project_key::{branch_short_name, exact_path_key, parse_worktree_porcelain};
+use forge_infra::worktree::{
+    CompletionInputs, CompletionRole, WorktreeItem, collect_candidates, effective_worktrees_root,
+};
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct CompletionsArgs {
@@ -23,9 +25,9 @@ enum Shell {
 }
 
 impl Shell {
-    fn generator(self) -> &'static dyn clap_complete::Generator {
+    fn completer(self) -> &'static dyn EnvCompleter {
         match self {
-            Self::Powershell => &PowerShell,
+            Self::Powershell => &Powershell,
             Self::Bash => &Bash,
             Self::Zsh => &Zsh,
             Self::Fish => &Fish,
@@ -45,8 +47,18 @@ pub(crate) fn run(args: &CompletionsArgs, command: &mut clap::Command) -> ExitCo
     command.build();
     command.set_bin_name("forge-cli");
     let mut buffer = Vec::new();
-    args.shell.generator().generate(command, &mut buffer);
-    print_script(&String::from_utf8_lossy(&buffer));
+    let registration = args.shell.completer().write_registration(
+        "COMPLETE",
+        "forge-cli",
+        "forge-cli",
+        "forge-cli",
+        &mut buffer,
+    );
+    let script = match registration {
+        Ok(()) => String::from_utf8_lossy(&buffer).into_owned(),
+        Err(_) => return ExitCode::FAILURE,
+    };
+    print_script(&script);
     ExitCode::SUCCESS
 }
 
@@ -70,7 +82,7 @@ pub(crate) fn arg_completer(role: CompletionRole) -> ArgValueCompleter {
 fn probe_inputs(cwd: &Path) -> Option<CompletionInputs> {
     let entries = porcelain_entries(cwd)?;
     let main_root = FsCanonicalize.canonical(Path::new(&entries[0].path)).ok()?;
-    let default_root = effective_default_root(&main_root);
+    let default_root = effective_worktrees_root(&main_root, None);
     let worktrees = entries
         .iter()
         .map(|entry| WorktreeItem {
@@ -107,19 +119,17 @@ fn porcelain_entries(cwd: &Path) -> Option<Vec<forge_infra::project_key::Worktre
     }
 }
 
-fn effective_default_root(main_root: &Path) -> PathBuf {
-    main_root.join(".forge").join("worktrees")
-}
-
 fn registered_name(
     entry: &forge_infra::project_key::WorktreeEntry,
     default_root: &Path,
     canonicalize: &dyn Canonicalize,
 ) -> Option<String> {
     let path = canonicalize.canonical(Path::new(&entry.path)).ok()?;
-    let relative = path.strip_prefix(default_root).ok()?;
-    let name = relative.to_string_lossy().into_owned();
-    if name.is_empty() { None } else { Some(name) }
+    let path_str = path.to_string_lossy();
+    let key = exact_path_key(&path_str);
+    let prefix = format!("{}/", exact_path_key(&default_root.to_string_lossy()));
+    let suffix_len = key.strip_prefix(&prefix)?.len();
+    Some(path_str[path_str.len() - suffix_len..].to_owned())
 }
 
 fn spec_slugs(main_root: &Path) -> Vec<String> {
