@@ -2,6 +2,7 @@
 
 pub mod add;
 pub mod audit;
+pub mod claim;
 pub mod errors;
 pub mod machines;
 pub mod migrations;

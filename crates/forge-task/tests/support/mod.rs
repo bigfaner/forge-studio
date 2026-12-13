@@ -48,6 +48,33 @@ pub(crate) fn seed_task(conn: &rusqlite::Connection, task_id: &str) {
     .expect("seed task row");
 }
 
+/// 经 add_tasks 公开写径种一张切片任务（依赖边同径写入）。
+#[cfg(test)]
+pub(crate) fn add_fixture_task(
+    conn: &rusqlite::Connection,
+    clock: &FixedClock,
+    slug: &str,
+    depends_on: &[&str],
+) -> forge_task::add::AddTaskResult {
+    forge_task::add::add_task(
+        conn,
+        clock,
+        &forge_task::add::AddTaskInput {
+            project_key: "test-project",
+            slug,
+            title: "切片任务",
+            brief: Some("切片简报"),
+            acceptance_criteria_json: None,
+            priority: None,
+            tiers_json: None,
+            scope_json: None,
+            context_json: None,
+            depends_on,
+        },
+    )
+    .expect("add fixture task")
+}
+
 #[cfg(test)]
 pub(crate) fn status_of(conn: &rusqlite::Connection, task_id: &str) -> String {
     conn.query_row(

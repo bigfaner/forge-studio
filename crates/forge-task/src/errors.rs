@@ -38,12 +38,35 @@ pub enum TaskError {
         slug: String,
         local_id: String,
     },
+    #[error("task `{task_id}` dependencies unmet: {}", fmt_unmet(unmet))]
+    DependenciesUnmet {
+        task_id: String,
+        unmet: Vec<PrerequisiteUnmet>,
+    },
     #[error("batch invalid: {} problem(s)", errors.len())]
     BatchInvalid {
         project_key: String,
         slug: String,
         errors: Vec<BatchItemError>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrerequisiteUnmet {
+    pub slug: String,
+    pub local_id: String,
+    pub task_status: String,
+}
+
+/// 照 dsh-forge@91a4736d `state-machine.ts` 的 `SATISFYING_TASK_STATUSES`。
+pub const SATISFYING_TASK_STATUSES: [&str; 2] = ["completed", "skipped"];
+
+fn fmt_unmet(unmet: &[PrerequisiteUnmet]) -> String {
+    unmet
+        .iter()
+        .map(|u| format!("{}/{} {}", u.slug, u.local_id, u.task_status))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 #[derive(Debug, Clone)]
@@ -67,6 +90,7 @@ impl TaskError {
             Self::InvalidStoredStatus(_) => "ERR_INVALID_STORED_STATUS",
             Self::TaskLocked { .. } => "ERR_TASK_LOCKED",
             Self::TaskInFlight(_) => "ERR_TASK_IN_FLIGHT",
+            Self::DependenciesUnmet { .. } => "ERR_DEPENDENCIES_UNMET",
             Self::ContainerSlugInvalid { .. } => "ERR_CONTAINER_SLUG_INVALID",
             Self::TaskExists { .. } => "ERR_TASK_EXISTS",
             Self::BatchInvalid { .. } => "ERR_BATCH_INVALID",
@@ -80,7 +104,7 @@ mod tests {
 
     #[test]
     fn error_codes_are_stable_labels() {
-        let cases: [(TaskError, &str); 11] = [
+        let cases: [(TaskError, &str); 12] = [
             (
                 TaskError::Sqlite(rusqlite::Error::QueryReturnedNoRows),
                 "ERR_DB_ERROR",
@@ -121,6 +145,13 @@ mod tests {
                 "ERR_TASK_LOCKED",
             ),
             (TaskError::TaskInFlight("t".into()), "ERR_TASK_IN_FLIGHT"),
+            (
+                TaskError::DependenciesUnmet {
+                    task_id: "t".into(),
+                    unmet: Vec::new(),
+                },
+                "ERR_DEPENDENCIES_UNMET",
+            ),
             (
                 TaskError::ContainerSlugInvalid {
                     project_key: "p".into(),
