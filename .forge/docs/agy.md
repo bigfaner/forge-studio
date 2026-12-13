@@ -110,6 +110,7 @@ flowchart TB
   - `/run-workflow`：agent 写一段 Python 脚本编排多 agent。
   - Orchestrator 模型：规划模型加执行模型配对（付费计划）。
 - **已知缺陷**：`tools` 里写了未映射或拼错的工具名会导致子代理挂起。
+- **没有待办工具**：内置工具表里没有 TodoWrite 的对应项（[SDK Tools](https://antigravity.google/docs/sdk/tools/)）。官方 Claude Code 迁移表把 `Bash` 映射为 `run_command` 与 `manage_task`，后者管后台命令与定时器（[Migrate from Claude Code](https://antigravity.google/docs/migration/claude-code/)）。
 
 信息源：[Custom subagents](https://antigravity.google/docs/subagents/)、[Agents command](https://antigravity.google/docs/cli/commands/agents/)、[Feature overview](https://antigravity.google/docs/features/)
 
@@ -188,7 +189,7 @@ flowchart TB
 | 作用域 | 位置 |
 |---|---|
 | 工作区 | `<repo>/.agents/`，加 `AGENTS.md` / `GEMINI.md`；向上找到仓库根为止 |
-| 个人 | `~/.gemini/config/`，加 `~/.gemini/AGENTS.md` / `GEMINI.md` |
+| 个人 | `~/.gemini/config/`；全局规则另可放 `~/.gemini/AGENTS.md`、`~/.gemini/GEMINI.md`、`~/.gemini/config/AGENTS.md`、`~/.gemini/config/GEMINI.md` |
 
 | 类型 | 路径（相对 `.agents/` 或 `config/`） | 要点 |
 |---|---|---|
