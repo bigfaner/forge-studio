@@ -286,6 +286,36 @@ use harness::{
 };
 use worktree_cli_support::TestSandbox;
 
+#[cfg(test)]
+mod cross_contract_harness {
+    use std::process::Output;
+
+    use super::worktree_cli_support::{TestSandbox, forge_command};
+
+    pub(crate) fn forge_with_env(
+        sandbox: &TestSandbox,
+        envs: &[(&str, &str)],
+        args: &[&str],
+    ) -> Output {
+        let mut cmd = forge_command(&sandbox.root, &sandbox.git_config_global);
+        for (key, value) in envs {
+            cmd.env(key, value);
+        }
+        cmd.args(args);
+        cmd.output().expect("forge-cli run")
+    }
+
+    pub(crate) fn assert_text_failure(output: &Output) {
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(output.stdout, Vec::<u8>::new());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("ERR_"),
+            "text failure mode must carry the error code on stderr, got {stderr:?}"
+        );
+    }
+}
+
 #[test]
 fn create_default_lands_in_project_root_worktrees_dir_with_name_branch() {
     let sandbox = TestSandbox::new();
@@ -1386,4 +1416,274 @@ fn push_detached_rejected_with_guard_code_and_remote_unchanged() {
         refs_before,
         "rejected push must leave remote refs unchanged"
     );
+}
+
+use cross_contract_harness::{assert_text_failure, forge_with_env};
+
+#[test]
+fn worktrees_root_global_option_parses_before_and_after_subcommand() {
+    let sandbox = TestSandbox::new();
+    sandbox.init_repo();
+    sandbox.commit_all("init");
+    let root = sandbox.root.join("pos-root");
+
+    let before = parse_create_json(&sandbox.forge(&[
+        "worktree",
+        "--worktrees-root",
+        root.to_string_lossy().as_ref(),
+        "create",
+        "wt-before",
+        "--json",
+    ]));
+    assert_eq!(
+        before["path"],
+        serde_json::json!(root.join("wt-before").to_string_lossy())
+    );
+    assert_eq!(before["created"], serde_json::json!(true));
+    assert!(root.join("wt-before").is_dir());
+
+    let after = parse_create_json(&sandbox.forge(&[
+        "worktree",
+        "create",
+        "wt-after",
+        "--worktrees-root",
+        root.to_string_lossy().as_ref(),
+        "--json",
+    ]));
+    assert_eq!(
+        after["path"],
+        serde_json::json!(root.join("wt-after").to_string_lossy())
+    );
+    assert!(root.join("wt-after").is_dir());
+}
+
+#[test]
+fn worktrees_root_threads_all_six_subcommands_and_governs_name_resolution() {
+    fn with_root<'a>(root_arg: &'a str, args: &[&'a str]) -> Vec<&'a str> {
+        let mut full: Vec<&str> = vec!["worktree", "--worktrees-root", root_arg];
+        full.extend(args.iter().copied());
+        full
+    }
+
+    let sandbox = TestSandbox::new();
+    sandbox.init_repo();
+    sandbox.commit_all("init");
+    let bare = sandbox.root.join("origin.git");
+    git_in(
+        &sandbox.root,
+        &sandbox,
+        &[
+            "clone",
+            "--bare",
+            sandbox.root.to_string_lossy().as_ref(),
+            "origin.git",
+        ],
+    );
+    sandbox.add_remote_origin(&bare);
+    sandbox.git(&["branch", "six-b"]);
+
+    let root = sandbox.root.join("six-root");
+    let root_arg = root.to_string_lossy().into_owned();
+
+    let created = parse_create_json(&sandbox.forge(&with_root(
+        root_arg.as_str(),
+        &["create", "wt-six", "--json"],
+    )));
+    let wt_path = root.join("wt-six");
+    assert_eq!(
+        created["path"],
+        serde_json::json!(wt_path.to_string_lossy())
+    );
+
+    let named = parse_list_json(&sandbox.forge(&with_root(root_arg.as_str(), &["list", "--json"])));
+    let six = entry_for(&named, "wt-six");
+    assert_eq!(six["name"], serde_json::json!("wt-six"));
+
+    let unnamed = parse_list_json(&sandbox.forge(&["worktree", "list", "--json"]));
+    let six_unnamed = entry_for(&unnamed, "wt-six");
+    assert!(
+        six_unnamed["name"].is_null(),
+        "without --worktrees-root the custom-root entry must lose its relative name"
+    );
+
+    let switched = parse_checkout_json(&sandbox.forge(&with_root(
+        root_arg.as_str(),
+        &["checkout", "six-b", "--worktree", "wt-six", "--json"],
+    )));
+    assert_eq!(switched["branch"], serde_json::json!("six-b"));
+    assert_eq!(branch_at(&sandbox, &wt_path), "six-b");
+
+    let report = parse_status_json(&sandbox.forge(&with_root(
+        root_arg.as_str(),
+        &["status", "wt-six", "--json"],
+    )));
+    assert_eq!(report["branch"], serde_json::json!("six-b"));
+    let error = parse_error_json(&sandbox.forge(&["worktree", "status", "wt-six", "--json"]));
+    assert_eq!(
+        error["code"],
+        serde_json::json!("ERR_TARGET_NOT_REGISTERED")
+    );
+
+    let pushed = parse_push_json(
+        &sandbox.forge(&with_root(root_arg.as_str(), &["push", "wt-six", "--json"])),
+    );
+    assert_eq!(pushed["pushed"], serde_json::json!(true));
+    let head_sha = git_in(&wt_path, &sandbox, &["rev-parse", "HEAD"]);
+    let origin_sha = git_in(&bare, &sandbox, &["rev-parse", "refs/heads/six-b"]);
+    assert_eq!(origin_sha.trim(), head_sha.trim());
+
+    let removed = parse_remove_json(&sandbox.forge(&with_root(
+        root_arg.as_str(),
+        &["remove", "wt-six", "--json"],
+    )));
+    assert_eq!(
+        removed["path"],
+        serde_json::json!(wt_path.to_string_lossy().replace('\\', "/"))
+    );
+    assert!(!wt_path.exists());
+    let error = parse_error_json(&sandbox.forge(&with_root(
+        root_arg.as_str(),
+        &["remove", "wt-six", "--json"],
+    )));
+    assert_eq!(
+        error["code"],
+        serde_json::json!("ERR_TARGET_NOT_REGISTERED")
+    );
+}
+
+#[test]
+fn worktree_commands_ignore_worktrees_root_environment_variables() {
+    let sandbox = TestSandbox::new();
+    sandbox.init_repo();
+    sandbox.commit_all("init");
+
+    let baseline_create =
+        parse_create_json(&sandbox.forge(&["worktree", "create", "wt-env-a", "--json"]));
+    assert_default_root_path(
+        &sandbox,
+        baseline_create["path"].as_str().expect("path"),
+        "wt-env-a",
+    );
+
+    let env_dir_f = sandbox.root.join("env-root-f");
+    let injected_create = parse_create_json(&forge_with_env(
+        &sandbox,
+        &[("FORGE_WORKTREES_DIR", env_dir_f.to_string_lossy().as_ref())],
+        &["worktree", "create", "wt-env-b", "--json"],
+    ));
+    assert_default_root_path(
+        &sandbox,
+        injected_create["path"].as_str().expect("path"),
+        "wt-env-b",
+    );
+    assert!(
+        !env_dir_f.exists(),
+        "FORGE_WORKTREES_DIR must not influence the create path"
+    );
+
+    let env_dir_w = sandbox.root.join("env-root-w");
+    let injected_create = parse_create_json(&forge_with_env(
+        &sandbox,
+        &[("WORKTREES_ROOT", env_dir_w.to_string_lossy().as_ref())],
+        &["worktree", "create", "wt-env-c", "--json"],
+    ));
+    assert_default_root_path(
+        &sandbox,
+        injected_create["path"].as_str().expect("path"),
+        "wt-env-c",
+    );
+    assert!(
+        !env_dir_w.exists(),
+        "WORKTREES_ROOT must not influence the create path"
+    );
+
+    let control = sandbox.forge(&["worktree", "list", "--json"]);
+    let with_env = forge_with_env(
+        &sandbox,
+        &[
+            ("FORGE_WORKTREES_DIR", env_dir_f.to_string_lossy().as_ref()),
+            ("WORKTREES_ROOT", env_dir_w.to_string_lossy().as_ref()),
+        ],
+        &["worktree", "list", "--json"],
+    );
+    assert_eq!(
+        with_env.stdout, control.stdout,
+        "list stdout must be byte-identical with injected environment variables"
+    );
+
+    let status_control = sandbox.forge(&["worktree", "status", "wt-env-a", "--json"]);
+    let status_with_env = forge_with_env(
+        &sandbox,
+        &[("FORGE_WORKTREES_DIR", env_dir_f.to_string_lossy().as_ref())],
+        &["worktree", "status", "wt-env-a", "--json"],
+    );
+    assert_eq!(
+        status_with_env.stdout, status_control.stdout,
+        "status stdout must be byte-identical with injected environment variables"
+    );
+}
+
+#[test]
+fn create_illegal_branch_name_rejects_with_err_branch_name_invalid() {
+    let sandbox = TestSandbox::new();
+    sandbox.init_repo();
+    sandbox.commit_all("init");
+
+    let error = parse_error_json(&sandbox.forge(&[
+        "worktree",
+        "create",
+        "wt-illegal",
+        "--branch",
+        "bad..name",
+        "--json",
+    ]));
+    assert_eq!(error["code"], serde_json::json!("ERR_BRANCH_NAME_INVALID"));
+    assert!(
+        !sandbox
+            .root
+            .join(".forge")
+            .join("worktrees")
+            .join("wt-illegal")
+            .exists(),
+        "rejected create must leave no directory"
+    );
+
+    assert_text_failure(&sandbox.forge(&[
+        "worktree",
+        "create",
+        "wt-illegal",
+        "--branch",
+        "bad..name",
+    ]));
+}
+
+#[test]
+fn status_unregistered_target_rejects_with_err_target_not_registered() {
+    let sandbox = TestSandbox::new();
+    sandbox.init_repo();
+    sandbox.commit_all("init");
+
+    let error = parse_error_json(&sandbox.forge(&["worktree", "status", "ghost", "--json"]));
+    assert_eq!(
+        error["code"],
+        serde_json::json!("ERR_TARGET_NOT_REGISTERED")
+    );
+
+    assert_text_failure(&sandbox.forge(&["worktree", "status", "ghost"]));
+}
+
+#[test]
+fn list_outside_git_repository_rejects_with_err_not_a_git_repository() {
+    let sandbox = TestSandbox::new();
+    let no_repo = sandbox.root.join("no-repo");
+    std::fs::create_dir_all(&no_repo).expect("mkdir no-repo");
+
+    let error = parse_error_json(&forge_from(
+        &no_repo,
+        &sandbox,
+        &["worktree", "list", "--json"],
+    ));
+    assert_eq!(error["code"], serde_json::json!("ERR_NOT_A_GIT_REPOSITORY"));
+
+    assert_text_failure(&forge_from(&no_repo, &sandbox, &["worktree", "list"]));
 }
