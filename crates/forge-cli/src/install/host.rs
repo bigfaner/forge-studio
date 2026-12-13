@@ -3,13 +3,6 @@ use std::path::{Path, PathBuf};
 
 use super::args::{Agent, Scope};
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "钀界偣琛ㄧ殑娑堣垂鏂规槸 install 缂栨帓锛屽湪鍚庣画浠诲姟鎺ュ叆"
-    )
-)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum McpChannel {
     Registry,
@@ -29,31 +22,59 @@ pub(crate) enum DuplicatePolicy {
     Overwrite,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "钀界偣琛ㄧ殑娑堣垂鏂规槸 install 缂栨帓锛屽湪鍚庣画浠诲姟鎺ュ叆"
-    )
-)]
 #[derive(Debug)]
 pub(crate) struct Layout {
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "落点表的消费方（install 编排的其余步骤）在后续任务接入"
+        )
+    )]
     pub mcp_channel: McpChannel,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "落点表的消费方（install 编排的其余步骤）在后续任务接入"
+        )
+    )]
     pub mcp_file: Option<PathBuf>,
     pub agents_md: Option<PathBuf>,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "落点表的消费方（install 编排的其余步骤）在后续任务接入"
+        )
+    )]
     pub skill_file: PathBuf,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "落点表的消费方（install 编排的其余步骤）在后续任务接入"
+        )
+    )]
     pub skill_dir: PathBuf,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "落点表的消费方（install 编排的其余步骤）在后续任务接入"
+        )
+    )]
     pub agents_dir: PathBuf,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "落点表的消费方（install 编排的其余步骤）在后续任务接入"
+        )
+    )]
     pub settings_file: Option<PathBuf>,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "钀界偣琛ㄧ殑娑堣垂鏂规槸 install 缂栨帓锛屽湪鍚庣画浠诲姟鎺ュ叆"
-    )
-)]
 pub(crate) fn layout(agent: Agent, scope: Scope, home_root: &Path, project_root: &Path) -> Layout {
     match (agent, scope) {
         (Agent::Claude, Scope::User) => Layout {

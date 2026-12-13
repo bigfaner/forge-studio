@@ -1,0 +1,191 @@
+//! 托管块步骤的宿主落点与渲染判据：agy 用户级写 .gemini/config/AGENTS.md，项目级不写。
+#[path = "../src/install/mod.rs"]
+mod install;
+
+use std::fs;
+use std::path::Path;
+use tempfile::tempdir;
+
+use forge_infra::ports::{RunError, RunOutput};
+
+use install::{
+    CommandRunner, InstallArgs, InstallError, Scope, TENETS, args::Agent, block::BlockError,
+};
+
+const BEGIN: &str = "<!-- forge-studio:tenets v0 -->";
+const END: &str = "<!-- /forge-studio:tenets -->";
+
+/// 只让登记路径返回成功，判据焦点在托管块落点上。
+struct NoopRunner;
+
+impl CommandRunner for NoopRunner {
+    fn run(&self, _: &str, _: &[&str], _: Option<&Path>) -> Result<RunOutput, RunError> {
+        Ok(RunOutput {
+            stdout: String::new(),
+            stderr: String::new(),
+            code: 0,
+        })
+    }
+}
+
+/// 测试里的确定性取值：失败即视为用例前置步骤被破坏。
+fn must<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
+    match result {
+        Ok(value) => value,
+        Err(e) => unreachable!("前置步骤失败：{e:?}"),
+    }
+}
+
+fn some<T>(value: Option<T>) -> T {
+    match value {
+        Some(v) => v,
+        None => unreachable!("前置步骤失败：缺值"),
+    }
+}
+
+fn agy_args(scope: Scope, uninstall: bool) -> InstallArgs {
+    InstallArgs {
+        agent: Agent::Antigravity,
+        scope,
+        uninstall,
+    }
+}
+
+fn agy_agents_md(home: &Path) -> std::path::PathBuf {
+    home.join(".gemini").join("config").join("AGENTS.md")
+}
+
+fn write_gemini_agents_md(home: &Path, content: &str) {
+    let file = agy_agents_md(home);
+    must(fs::create_dir_all(some(file.parent())));
+    must(fs::write(file, content));
+}
+
+fn expected_block() -> String {
+    format!(
+        "{BEGIN}\n{}\n{END}\n",
+        TENETS.trim_end_matches(['\n', '\r'])
+    )
+}
+
+#[test]
+fn agy_user_install_writes_managed_block_to_gemini_config() {
+    let home = must(tempdir());
+    let runner = NoopRunner;
+    must(install::run(
+        &agy_args(Scope::User, false),
+        home.path(),
+        home.path(),
+        &runner,
+        Some("claude"),
+    ));
+
+    let content = must(fs::read_to_string(agy_agents_md(home.path())));
+    assert_eq!(content, expected_block(), "块内是渲染后的信条全文");
+    assert!(
+        !home.path().join(".claude").join("CLAUDE.md").exists(),
+        "agy 安装不写 Claude 的指令文件"
+    );
+}
+
+#[test]
+fn agy_install_keeps_bytes_outside_markers() {
+    let home = must(tempdir());
+    write_gemini_agents_md(home.path(), "自定义说明\n");
+    let runner = NoopRunner;
+    must(install::run(
+        &agy_args(Scope::User, false),
+        home.path(),
+        home.path(),
+        &runner,
+        Some("claude"),
+    ));
+
+    let content = must(fs::read_to_string(agy_agents_md(home.path())));
+    assert!(
+        content.starts_with("自定义说明\n"),
+        "标记之外已有内容应在最前"
+    );
+    assert_eq!(content.matches(BEGIN).count(), 1, "托管块只有一对标记");
+    assert!(content.contains(END), "缺尾部标记");
+    assert!(content.contains(TENETS.trim_end()), "块内是信条全文");
+}
+
+#[test]
+fn agy_repeated_install_replaces_block_in_place() {
+    let home = must(tempdir());
+    write_gemini_agents_md(home.path(), "头部笔记\n");
+    let runner = NoopRunner;
+    must(install::run(
+        &agy_args(Scope::User, false),
+        home.path(),
+        home.path(),
+        &runner,
+        Some("claude"),
+    ));
+    must(install::run(
+        &agy_args(Scope::User, false),
+        home.path(),
+        home.path(),
+        &runner,
+        Some("claude"),
+    ));
+
+    let content = must(fs::read_to_string(agy_agents_md(home.path())));
+    assert!(content.starts_with("头部笔记\n"), "标记之外内容不变");
+    assert_eq!(content.matches(BEGIN).count(), 1, "不残留旧块");
+    assert!(
+        content.ends_with(&format!("{}\n", expected_block().trim_end_matches('\n'))),
+        "重复安装后块被当前内容替换"
+    );
+}
+
+#[test]
+fn agy_install_with_unpaired_markers_errors_and_keeps_file_intact() {
+    let home = must(tempdir());
+    let file = agy_agents_md(home.path());
+    let before = format!("头部内容\n{BEGIN}\n内容\n");
+    write_gemini_agents_md(home.path(), &before);
+
+    let runner = NoopRunner;
+    let result = install::run(
+        &agy_args(Scope::User, false),
+        home.path(),
+        home.path(),
+        &runner,
+        Some("claude"),
+    );
+    assert!(
+        matches!(result, Err(InstallError::Block(BlockError::Unpaired))),
+        "不成对应报错"
+    );
+    assert_eq!(must(fs::read_to_string(&file)), before, "报错时文件零变化");
+}
+
+#[test]
+fn agy_project_install_does_not_write_agents_md() {
+    let home = must(tempdir());
+    let project = must(tempdir());
+    let instructions = project.path().join("AGENTS.md");
+    must(fs::write(&instructions, "项目指令正文\n"));
+
+    let runner = NoopRunner;
+    must(install::run(
+        &agy_args(Scope::Project, false),
+        home.path(),
+        project.path(),
+        &runner,
+        Some("claude"),
+    ));
+
+    assert_eq!(
+        must(fs::read_to_string(&instructions)),
+        "项目指令正文\n",
+        "项目级安装不改项目的 AGENTS.md"
+    );
+    assert!(
+        !project.path().join(".agents").join("AGENTS.md").exists(),
+        "项目级不落信条托管块"
+    );
+    assert!(!agy_agents_md(home.path()).exists(), "项目级不写用户级落点");
+}

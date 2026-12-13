@@ -14,6 +14,7 @@ use std::fmt;
 use std::io;
 use std::path::Path;
 
+use args::Agent;
 pub(crate) use args::{InstallArgs, Scope};
 pub(crate) use block::write_atomic;
 pub(crate) use forge_infra::ports::CommandRunner;
@@ -24,6 +25,7 @@ pub(crate) const TENETS: &str = include_str!("../../assets/tenets.md");
 pub(crate) enum InstallError {
     Block(block::BlockError),
     Registry(registry::RegistryError),
+    Render(render::RenderError),
     Io(io::Error),
 }
 
@@ -32,6 +34,7 @@ impl fmt::Display for InstallError {
         match self {
             InstallError::Block(e) => write!(f, "{e}"),
             InstallError::Registry(e) => write!(f, "{e}"),
+            InstallError::Render(e) => write!(f, "{e}"),
             InstallError::Io(e) => write!(f, "安装写入失败：{e}"),
         }
     }
@@ -46,6 +49,19 @@ impl From<block::BlockError> for InstallError {
 impl From<registry::RegistryError> for InstallError {
     fn from(e: registry::RegistryError) -> Self {
         InstallError::Registry(e)
+    }
+}
+
+impl From<render::RenderError> for InstallError {
+    fn from(e: render::RenderError) -> Self {
+        InstallError::Render(e)
+    }
+}
+
+fn render_host(agent: Agent) -> render::Host {
+    match agent {
+        Agent::Claude => render::Host::ClaudeCode,
+        Agent::Antigravity => render::Host::Antigravity,
     }
 }
 
@@ -68,6 +84,7 @@ pub(crate) fn run(
         Scope::User => home_root,
         Scope::Project => project_root,
     };
+    let layout = host::layout(args.agent, args.scope, home_root, project_root);
     let registry_outcome = if args.scope == Scope::User {
         Some(if args.uninstall {
             registry::uninstall(runner, claude)?
@@ -84,14 +101,15 @@ pub(crate) fn run(
         None
     };
     if args.uninstall {
-        if args.scope == Scope::User {
-            block::uninstall(&home_root.join(".claude").join("CLAUDE.md"))?;
+        if let Some(agents_md) = &layout.agents_md {
+            block::uninstall(agents_md)?;
         }
         skill::uninstall(skill_root)?;
         expert::uninstall(skill_root)?;
     } else {
-        if args.scope == Scope::User {
-            block::install(&home_root.join(".claude").join("CLAUDE.md"), TENETS)?;
+        if let Some(agents_md) = &layout.agents_md {
+            let tenets = render::render_method_text(render_host(args.agent), TENETS)?;
+            block::install(agents_md, &tenets)?;
         }
         skill::install(skill_root)?;
         expert::install(skill_root)?;
