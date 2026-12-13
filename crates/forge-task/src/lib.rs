@@ -2,6 +2,7 @@
 
 pub mod audit;
 pub mod errors;
+pub mod machines;
 pub mod migrations;
 
 #[must_use]
