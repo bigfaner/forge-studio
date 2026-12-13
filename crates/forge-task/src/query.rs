@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value};
 
 use crate::errors::TaskError;
-use crate::list::{TaskCard, hydrate_task_cards};
+use crate::list::{TaskCard, hydrate_task_cards, sort_rows, task_rows_sql};
 use crate::machines::{TaskStatus, machines};
 
 pub const TASK_COLUMNS: &str = "id, slug, local_id, title, task_type, expert, task_status, \
@@ -437,4 +437,50 @@ pub fn task_detail(
         sessions: read_task_sessions(conn, &row)?,
         allowed_transitions,
     })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskGraphEdge {
+    pub task_id: String,
+    pub prerequisite_id: String,
+    pub origin: String,
+}
+
+#[derive(Debug)]
+pub struct TaskGraphInput<'a> {
+    pub project_key: &'a str,
+    pub slug: &'a str,
+}
+
+#[derive(Debug)]
+pub struct TaskGraph {
+    pub tasks: Vec<TaskCard>,
+    pub edges: Vec<TaskGraphEdge>,
+}
+
+/// 依赖图读面（dsh `taskGraph@91a4736d list.ts`）：容器子图——任务卡片
+/// 全量水化（created 序）+ 边三元组（DAG/泳道渲染源）。
+pub fn task_graph(conn: &Connection, input: &TaskGraphInput<'_>) -> Result<TaskGraph, TaskError> {
+    let rows_sql = task_rows_sql(true, 0);
+    let mut statement = conn.prepare(&rows_sql)?;
+    let rows: Vec<TaskStorageRow> = statement
+        .query_map(params![input.project_key, input.slug], read_task_row)?
+        .collect::<Result<_, _>>()?;
+    let tasks = hydrate_task_cards(conn, &sort_rows(rows, crate::list::ListSort::Created))?;
+
+    let mut statement = conn.prepare(
+        "SELECT e.task_id, e.prerequisite_id, e.origin FROM task_edges e \
+         JOIN task_tasks t ON t.id = e.task_id \
+         WHERE t.project_key = ?1 AND t.slug = ?2 ORDER BY e.task_id, e.prerequisite_id",
+    )?;
+    let edges = statement
+        .query_map(params![input.project_key, input.slug], |row| {
+            Ok(TaskGraphEdge {
+                task_id: row.get(0)?,
+                prerequisite_id: row.get(1)?,
+                origin: row.get(2)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(TaskGraph { tasks, edges })
 }

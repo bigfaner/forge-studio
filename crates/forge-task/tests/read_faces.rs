@@ -577,6 +577,199 @@ fn explain_query_plan_hits_container_index_for_list_and_ready_set() {
     assert_plan_uses_container_index(&conn, &ready_sql, &[PROJECT_KEY, "list-spec"]);
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "测试夹具辅助函数：expect 失败即测试失败"
+)]
+fn transition_fixture(
+    conn: &rusqlite::Connection,
+    clock: &support::FixedClock,
+    task_id: &str,
+    to_status: TaskStatus,
+) {
+    forge_task::transition::transition_via_tool(
+        conn,
+        clock,
+        &forge_task::transition::TransitionInput {
+            project_key: PROJECT_KEY,
+            task_id,
+            to_status,
+            reason: "读面夹具",
+        },
+    )
+    .expect("tool-face transition fixture");
+}
+
+fn assert_stats_keys(stats: &forge_task::list::TaskStats) {
+    let keys: Vec<&str> = stats.by_status.keys().map(String::as_str).collect();
+    let expected: Vec<&str> = TaskStatus::all()
+        .into_iter()
+        .map(TaskStatus::as_str)
+        .collect();
+    assert_eq!(keys.len(), expected.len());
+    for key in &expected {
+        assert!(keys.contains(key), "missing status key {key}: {keys:?}");
+    }
+}
+
+#[test]
+fn task_stats_returns_total_status_distribution_and_unmet_pending() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("stats.db"));
+    let clock = fixed_clock();
+
+    let head = add_task_with_ac(&conn, &clock, "stats-spec", &["判据甲"]);
+    let _gated = add_fixture_task(&conn, &clock, "stats-spec", &[&head.local_id]);
+    let _ready = add_fixture_task(&conn, &clock, "stats-spec", &[]);
+    let done = add_fixture_task(&conn, &clock, "stats-spec", &[]);
+    claim_fixture(&mut conn, &clock, "stats-spec", &done.local_id);
+    submit_fixture_success(&mut conn, &clock, "stats-spec", &done.local_id, &[]);
+    let blocked = add_fixture_task(&conn, &clock, "stats-spec", &[]);
+    claim_fixture(&mut conn, &clock, "stats-spec", &blocked.local_id);
+    support::submit_fixture_blocked(
+        &mut conn,
+        &clock,
+        "stats-spec",
+        &blocked.local_id,
+        "受阻夹具",
+        None,
+    );
+    let interrupted = add_fixture_task(&conn, &clock, "stats-spec", &[]);
+    claim_fixture(&mut conn, &clock, "stats-spec", &interrupted.local_id);
+    transition_fixture(&conn, &clock, &interrupted.task_id, TaskStatus::Interrupted);
+    let running = add_fixture_task(&conn, &clock, "stats-spec", &[]);
+    claim_fixture(&mut conn, &clock, "stats-spec", &running.local_id);
+    let suspended = add_fixture_task(&conn, &clock, "stats-spec", &[]);
+    transition_fixture(&conn, &clock, &suspended.task_id, TaskStatus::Suspended);
+    let skipped = add_fixture_task(&conn, &clock, "stats-spec", &[]);
+    transition_fixture(&conn, &clock, &skipped.task_id, TaskStatus::Skipped);
+    let rejected = add_fixture_task(&conn, &clock, "stats-spec", &[]);
+    transition_fixture(&conn, &clock, &rejected.task_id, TaskStatus::Rejected);
+    add_fixture_task(&conn, &clock, "stats-other", &[]);
+
+    let stats = forge_task::list::task_stats(
+        &conn,
+        &forge_task::list::TaskStatsInput {
+            project_key: PROJECT_KEY,
+            slug: Some("stats-spec"),
+        },
+    )
+    .expect("scoped task stats");
+
+    assert_stats_keys(&stats);
+    assert_eq!(stats.total, 11);
+    assert_eq!(stats.by_status["pending"], 4);
+    for status in [
+        TaskStatus::InProgress,
+        TaskStatus::Completed,
+        TaskStatus::Blocked,
+        TaskStatus::Interrupted,
+        TaskStatus::Suspended,
+        TaskStatus::Skipped,
+        TaskStatus::Rejected,
+    ] {
+        assert_eq!(stats.by_status[status.as_str()], 1);
+    }
+    assert_eq!(stats.unmet_pending, 1);
+
+    let unscoped = forge_task::list::task_stats(
+        &conn,
+        &forge_task::list::TaskStatsInput {
+            project_key: PROJECT_KEY,
+            slug: None,
+        },
+    )
+    .expect("unscoped task stats");
+    assert_eq!(unscoped.total, 12);
+    assert_eq!(unscoped.by_status["pending"], 5);
+    assert_eq!(unscoped.unmet_pending, 1);
+
+    let empty = forge_task::list::task_stats(
+        &conn,
+        &forge_task::list::TaskStatsInput {
+            project_key: PROJECT_KEY,
+            slug: Some("no-such-spec"),
+        },
+    )
+    .expect("empty container stats");
+    assert_eq!(empty.total, 0);
+    assert_eq!(empty.unmet_pending, 0);
+    assert_stats_keys(&empty);
+    for count in empty.by_status.values() {
+        assert_eq!(*count, 0);
+    }
+}
+
+#[test]
+fn task_graph_returns_container_tasks_and_edges() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("graph.db"));
+    let clock = fixed_clock();
+
+    let head = add_task_with_ac(&conn, &clock, "graph-spec", &["判据乙"]);
+    let tail = add_fixture_task(&conn, &clock, "graph-spec", &[&head.local_id]);
+    let blocked = add_fixture_task(&conn, &clock, "graph-spec", &[]);
+    claim_fixture(&mut conn, &clock, "graph-spec", &blocked.local_id);
+    support::submit_fixture_blocked(
+        &mut conn,
+        &clock,
+        "graph-spec",
+        &blocked.local_id,
+        "受阻夹具",
+        None,
+    );
+    add_fixture_task(&conn, &clock, "graph-other", &[]);
+
+    let graph = forge_task::query::task_graph(
+        &conn,
+        &forge_task::query::TaskGraphInput {
+            project_key: PROJECT_KEY,
+            slug: "graph-spec",
+        },
+    )
+    .expect("task graph");
+
+    let ids: Vec<&str> = graph
+        .tasks
+        .iter()
+        .map(|card| card.task_id.as_str())
+        .collect();
+    assert_eq!(ids.len(), 4);
+    assert!(ids.contains(&head.task_id.as_str()));
+    assert!(ids.contains(&tail.task_id.as_str()));
+    assert!(ids.contains(&blocked.task_id.as_str()));
+    assert!(
+        graph.tasks.iter().all(|card| card.slug == "graph-spec"),
+        "graph tasks stay in the container"
+    );
+
+    let manual = graph
+        .edges
+        .iter()
+        .find(|edge| edge.task_id == tail.task_id)
+        .expect("manual edge present");
+    assert_eq!(manual.prerequisite_id, head.task_id);
+    assert_eq!(manual.origin, "manual");
+    let fix_chain = graph
+        .edges
+        .iter()
+        .find(|edge| edge.origin == "fix-chain")
+        .expect("fix-chain edge present");
+    assert_eq!(fix_chain.task_id, blocked.task_id);
+}
+
+#[test]
+fn stats_and_unmet_pending_query_plans_hit_container_index() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let conn = open_task_db(&root.path().join("stats-eqp.db"));
+
+    let stats_sql = forge_task::list::stats_rows_sql(true);
+    assert_plan_uses_container_index(&conn, &stats_sql, &[PROJECT_KEY, "stats-spec"]);
+
+    let unmet_sql = forge_task::list::unmet_pending_sql(true);
+    assert_plan_uses_container_index(&conn, &unmet_sql, &[PROJECT_KEY, "stats-spec"]);
+}
+
 #[cfg(test)]
 fn assert_plan_uses_container_index(conn: &rusqlite::Connection, sql: &str, params: &[&str]) {
     let plan_sql = format!("EXPLAIN QUERY PLAN {sql}");

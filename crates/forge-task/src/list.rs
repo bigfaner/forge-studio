@@ -2,7 +2,7 @@
 //! task_settlements（容器结算记录读面）。行为正本：dsh-forge@91a4736d
 //! `host/domain/tasks/list.ts`；双语状态标签键随 lib-api 词表层分批，本切片按原始码过滤。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, params, params_from_iter};
@@ -119,7 +119,7 @@ fn created_desc_then_id(a: &TaskStorageRow, b: &TaskStorageRow) -> std::cmp::Ord
         .then_with(|| a.id.cmp(&b.id))
 }
 
-fn sort_rows(mut rows: Vec<TaskStorageRow>, sort: ListSort) -> Vec<TaskStorageRow> {
+pub(crate) fn sort_rows(mut rows: Vec<TaskStorageRow>, sort: ListSort) -> Vec<TaskStorageRow> {
     rows.sort_by(|a, b| match sort {
         ListSort::Created => created_desc_then_id(a, b),
         ListSort::Active => {
@@ -320,6 +320,75 @@ fn count_pairs(
         ))
     })?;
     Ok(rows.collect::<Result<HashMap<_, _>, _>>()?)
+}
+
+/// 容器作用域八态分布 SQL（EQP 锚：project_key + slug 命中 idx_task_tasks_container）。
+#[must_use]
+pub fn stats_rows_sql(slug_scoped: bool) -> String {
+    let scope = if slug_scoped { " AND slug = ?2" } else { "" };
+    format!(
+        "SELECT task_status, COUNT(*) AS n FROM task_tasks WHERE project_key = ?1{scope} GROUP BY task_status"
+    )
+}
+
+/// unmetPending 计数 SQL（pending 且存在未终态前置——EXISTS 半连接；口径照 dsh
+/// `countUnmetPending@91a4736d list.ts`）。
+#[must_use]
+pub fn unmet_pending_sql(slug_scoped: bool) -> String {
+    let scope = if slug_scoped { " AND t.slug = ?2" } else { "" };
+    format!(
+        "SELECT COUNT(*) AS n FROM task_tasks t \
+         WHERE t.project_key = ?1 AND t.task_status = 'pending'{scope} \
+           AND EXISTS ( \
+             SELECT 1 FROM task_edges e JOIN task_tasks p ON p.id = e.prerequisite_id \
+             WHERE e.task_id = t.id AND p.task_status NOT IN ('completed', 'skipped'))"
+    )
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct TaskStatsInput<'a> {
+    pub project_key: &'a str,
+    pub slug: Option<&'a str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskStats {
+    pub total: u64,
+    pub by_status: BTreeMap<String, u64>,
+    pub unmet_pending: u64,
+}
+
+/// 统计读面：总数 + 八态分布（零计数态含 0 键）+ 未满足前置的待领取数（裁决 20：
+/// 响应面其余部分随调度 spec 分期加，任务域不含调度查询）。
+pub fn task_stats(conn: &Connection, input: &TaskStatsInput<'_>) -> Result<TaskStats, TaskError> {
+    let mut by_status: BTreeMap<String, u64> = TaskStatus::all()
+        .into_iter()
+        .map(|status| (status.as_str().to_owned(), 0))
+        .collect();
+    let mut total = 0_u64;
+
+    let sql = stats_rows_sql(input.slug.is_some());
+    let mut bind: Vec<&str> = vec![input.project_key];
+    if let Some(slug) = input.slug {
+        bind.push(slug);
+    }
+    let mut statement = conn.prepare(&sql)?;
+    let rows = statement.query_map(params_from_iter(bind.iter()), |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+    })?;
+    for (status, count) in rows.collect::<Result<Vec<_>, _>>()? {
+        *by_status.entry(status).or_insert(0) += u64::try_from(count).unwrap_or(0);
+        total += u64::try_from(count).unwrap_or(0);
+    }
+
+    let sql = unmet_pending_sql(input.slug.is_some());
+    let unmet_pending: i64 =
+        conn.query_row(&sql, params_from_iter(bind.iter()), |row| row.get(0))?;
+    Ok(TaskStats {
+        total,
+        by_status,
+        unmet_pending: u64::try_from(unmet_pending).unwrap_or(0),
+    })
 }
 
 /// 列表：状态与关键词过滤 + 排序 + 副行水化。
