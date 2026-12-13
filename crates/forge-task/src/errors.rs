@@ -59,6 +59,21 @@ pub enum TaskError {
     RuntimeEvidenceRequired { faces: Vec<String> },
     #[error("evidence tier paths missing from artifacts: {}", fmt_list(paths))]
     EvidenceTierNotInArtifacts { paths: Vec<String> },
+    #[error("evidence artifacts missing from disk: {}", fmt_list(paths))]
+    EvidenceArtifactMissing { paths: Vec<String> },
+    #[error("checkout root unavailable for evidence artifacts")]
+    EvidenceCheckoutRootUnavailable,
+    #[error("commit hash required when changed files are declared")]
+    DeliveryCommitRequired,
+    #[error(
+        "files top list must equal the group union minus removals: missing [{}], unexpected [{}]",
+        fmt_list(missing),
+        fmt_list(unexpected)
+    )]
+    FilesUnionMismatch {
+        missing: Vec<String>,
+        unexpected: Vec<String>,
+    },
     #[error("evidence debt only open to e2e-observable tiers: {}", fmt_list(faces))]
     EvidenceDebtNotE2eObservable { faces: Vec<String> },
     #[error("evidence debt specs are not journey specs: {}", fmt_list(specs))]
@@ -152,6 +167,10 @@ impl TaskError {
             Self::SummaryRequired => "ERR_SUMMARY_REQUIRED",
             Self::RuntimeEvidenceRequired { .. } => "ERR_RUNTIME_EVIDENCE_REQUIRED",
             Self::EvidenceTierNotInArtifacts { .. } => "ERR_EVIDENCE_TIER_NOT_IN_ARTIFACTS",
+            Self::EvidenceArtifactMissing { .. } => "ERR_EVIDENCE_ARTIFACT_MISSING",
+            Self::EvidenceCheckoutRootUnavailable => "ERR_EVIDENCE_CHECKOUT_ROOT_UNAVAILABLE",
+            Self::DeliveryCommitRequired => "ERR_DELIVERY_COMMIT_REQUIRED",
+            Self::FilesUnionMismatch { .. } => "ERR_FILES_UNION_MISMATCH",
             Self::EvidenceDebtNotE2eObservable { .. } => "ERR_EVIDENCE_DEBT_NOT_E2E_OBSERVABLE",
             Self::EvidenceDebtSpecNotE2e { .. } => "ERR_EVIDENCE_DEBT_SPEC_NOT_E2E",
             Self::EvidenceDebtCheckoutRootUnavailable { .. } => {

@@ -8,7 +8,8 @@ mod support;
 use forge_task::add::{AddTaskInput, add_task};
 use forge_task::claim::{ClaimInput, claim};
 use forge_task::submit::{
-    BlockedInfo, EvidenceDebt, RuntimeEvidence, SettlementGates, SubmitInput, SubmitResult, submit,
+    BlockedInfo, ChangedFiles, EvidenceDebt, RuntimeEvidence, SettlementGates, SubmitInput,
+    SubmitResult, submit,
 };
 use serde_json::Value;
 use support::{add_fixture_task, fixed_clock, open_task_db, status_of};
@@ -104,6 +105,7 @@ fn success_input<'a>(local_id: &'a str, summary: &'a str) -> SubmitInput<'a> {
         ac_results_json: None,
         commit_hash: None,
         files: None,
+        file_groups: None,
         gates: None,
         evidence: None,
         evidence_debt: None,
@@ -128,12 +130,24 @@ fn blocked_input<'a>(local_id: &'a str, reason: &'a str) -> SubmitInput<'a> {
         ac_results_json: None,
         commit_hash: None,
         files: None,
+        file_groups: None,
         gates: None,
         evidence: None,
         evidence_debt: None,
         checkout_root: None,
         session_id: None,
     }
+}
+
+#[cfg(test)]
+fn checkout_with(paths: &[&str]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("tempdir checkout");
+    for path in paths {
+        let abs = dir.path().join(path);
+        std::fs::create_dir_all(abs.parent().expect("artifact parent")).expect("mkdir");
+        std::fs::write(&abs, b"artifact").expect("write artifact");
+    }
+    dir
 }
 
 #[cfg(test)]
@@ -685,11 +699,13 @@ fn internal_api_tier_requires_integration_test_path() {
     assert_eq!(settlement_count(&conn, &task.task_id), 0);
 
     let paths = ["crates/forge-task/tests/submit_task.rs"];
+    let checkout = checkout_with(&paths);
     let outcome = submit(
         &mut conn,
         &fixed_clock(),
         &SubmitInput {
             evidence: Some(evidence(&paths, &paths, &[])),
+            checkout_root: Some(checkout.path().to_str().expect("utf8 checkout root")),
             ..success_input(&task.local_id, "集成测试路径齐备")
         },
     )
@@ -712,11 +728,13 @@ fn function_tier_requires_unit_test_path() {
     assert_eq!(error.code(), "ERR_RUNTIME_EVIDENCE_REQUIRED");
 
     let paths = ["crates/forge-task/src/submit.rs"];
+    let checkout = checkout_with(&paths);
     let outcome = submit(
         &mut conn,
         &fixed_clock(),
         &SubmitInput {
             evidence: Some(evidence(&paths, &[], &paths)),
+            checkout_root: Some(checkout.path().to_str().expect("utf8 checkout root")),
             ..success_input(&task.local_id, "单元测试路径齐备")
         },
     )
@@ -783,4 +801,183 @@ fn blocked_settlement_skips_the_tier_gate() {
     .expect("blocked settlement runs no tier gate");
 
     assert_eq!(status_of(&conn, &outcome.task_id), "blocked");
+}
+
+#[test]
+fn files_without_commit_hash_are_rejected() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let task = claimed_with_ac(&mut conn, None);
+
+    let error = submit(
+        &mut conn,
+        &fixed_clock(),
+        &SubmitInput {
+            files: Some(&["crates/forge-task/src/submit.rs"]),
+            ..success_input(&task.local_id, "有 files 无提交哈希")
+        },
+    )
+    .expect_err("files without commit hash must be rejected");
+    assert_eq!(error.code(), "ERR_DELIVERY_COMMIT_REQUIRED");
+    assert_eq!(status_of(&conn, &task.task_id), "in_progress");
+    assert_eq!(settlement_count(&conn, &task.task_id), 0);
+
+    let error = submit(
+        &mut conn,
+        &fixed_clock(),
+        &SubmitInput {
+            files: Some(&["crates/forge-task/src/submit.rs"]),
+            ..blocked_input(&task.local_id, "受阻也带了 files")
+        },
+    )
+    .expect_err("blocked settlement with files without commit hash must be rejected");
+    assert_eq!(error.code(), "ERR_DELIVERY_COMMIT_REQUIRED");
+    assert_eq!(status_of(&conn, &task.task_id), "in_progress");
+    assert_eq!(settlement_count(&conn, &task.task_id), 0);
+}
+
+#[test]
+fn evidence_artifacts_missing_from_disk_are_rejected() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let checkout = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let task = claimed_with_ac(&mut conn, None);
+
+    let artifacts = ["e2e/artifacts/shot.png"];
+    let error = submit(
+        &mut conn,
+        &fixed_clock(),
+        &SubmitInput {
+            evidence: Some(evidence(&artifacts, &[], &[])),
+            checkout_root: Some(checkout.path().to_str().expect("utf8 checkout root")),
+            ..success_input(&task.local_id, "产物不在盘上")
+        },
+    )
+    .expect_err("artifact missing from disk must be rejected");
+    assert_eq!(error.code(), "ERR_EVIDENCE_ARTIFACT_MISSING");
+    assert_eq!(status_of(&conn, &task.task_id), "in_progress");
+    assert_eq!(settlement_count(&conn, &task.task_id), 0);
+}
+
+#[test]
+fn evidence_artifacts_require_a_checkout_root() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let task = claimed_with_ac(&mut conn, None);
+
+    let artifacts = ["e2e/artifacts/shot.png"];
+    let error = submit(
+        &mut conn,
+        &fixed_clock(),
+        &SubmitInput {
+            evidence: Some(evidence(&artifacts, &[], &[])),
+            ..success_input(&task.local_id, "无检出根")
+        },
+    )
+    .expect_err("artifacts without a checkout root must be rejected");
+    assert_eq!(error.code(), "ERR_EVIDENCE_CHECKOUT_ROOT_UNAVAILABLE");
+    assert_eq!(settlement_count(&conn, &task.task_id), 0);
+}
+
+#[test]
+fn evidence_artifacts_present_on_disk_pass() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let task = claimed_with_ac(&mut conn, None);
+
+    let artifacts = ["e2e/artifacts/shot.png"];
+    let checkout = checkout_with(&artifacts);
+    let outcome = submit(
+        &mut conn,
+        &fixed_clock(),
+        &SubmitInput {
+            evidence: Some(evidence(&artifacts, &[], &[])),
+            checkout_root: Some(checkout.path().to_str().expect("utf8 checkout root")),
+            ..success_input(&task.local_id, "产物在盘上")
+        },
+    )
+    .expect("existing artifact passes");
+    assert_eq!(status_of(&conn, &outcome.task_id), "completed");
+}
+
+#[test]
+fn files_top_list_must_equal_group_union_minus_removals() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let task = claimed_with_ac(&mut conn, None);
+
+    let groups = ChangedFiles {
+        created: &["crates/forge-task/src/submit.rs"],
+        modified: &[],
+        removed: &[],
+    };
+    let error = submit(
+        &mut conn,
+        &fixed_clock(),
+        &SubmitInput {
+            commit_hash: Some("abc1234"),
+            files: Some(&[
+                "crates/forge-task/src/submit.rs",
+                "crates/forge-task/tests/submit_task.rs",
+            ]),
+            file_groups: Some(groups),
+            ..success_input(&task.local_id, "顶层清单多出一项")
+        },
+    )
+    .expect_err("top list larger than group union must be rejected");
+    assert_eq!(error.code(), "ERR_FILES_UNION_MISMATCH");
+    assert_eq!(status_of(&conn, &task.task_id), "in_progress");
+    assert_eq!(settlement_count(&conn, &task.task_id), 0);
+
+    let error = submit(
+        &mut conn,
+        &fixed_clock(),
+        &SubmitInput {
+            commit_hash: Some("abc1234"),
+            file_groups: Some(ChangedFiles {
+                created: &["crates/forge-task/src/submit.rs"],
+                modified: &[],
+                removed: &[],
+            }),
+            ..success_input(&task.local_id, "只有分组没有顶层清单")
+        },
+    )
+    .expect_err("groups without a top list must be rejected");
+    assert_eq!(error.code(), "ERR_FILES_UNION_MISMATCH");
+    assert_eq!(settlement_count(&conn, &task.task_id), 0);
+}
+
+#[test]
+fn files_with_consistent_groups_settle_with_commit_hash() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let task = claimed_with_ac(&mut conn, None);
+
+    let top = [
+        "crates/forge-task/src/submit.rs",
+        "crates/forge-task/tests/submit_task.rs",
+    ];
+    let groups = ChangedFiles {
+        created: &["crates/forge-task/src/submit.rs"],
+        modified: &["crates/forge-task/tests/submit_task.rs"],
+        removed: &["crates/forge-task/src/old.rs"],
+    };
+    let outcome = submit(
+        &mut conn,
+        &fixed_clock(),
+        &SubmitInput {
+            commit_hash: Some("abc1234"),
+            files: Some(&top),
+            file_groups: Some(groups),
+            ..success_input(&task.local_id, "清单一致")
+        },
+    )
+    .expect("consistent files settle");
+    assert_eq!(status_of(&conn, &outcome.task_id), "completed");
+    let rows = settlement_rows(&conn, &outcome.task_id);
+    assert_eq!(rows[0]["commit_hash"], "abc1234");
+    let evidence: Value =
+        serde_json::from_str(rows[0]["evidence_json"].as_str().expect("evidence json"))
+            .expect("evidence parses");
+    assert_eq!(evidence["files"], serde_json::json!(top));
 }

@@ -164,6 +164,14 @@ pub struct EvidenceDebt<'a> {
 /// e2e 可观察的两档：真机证据或欠账申报任一在场即满足。
 const E2E_TIERS: [&str; 2] = ["ui", "public-api"];
 
+/// 分组改动文件：顶层清单（`files`）须等于分组并集减删除项（结算门四）。
+#[derive(Debug)]
+pub struct ChangedFiles<'a> {
+    pub created: &'a [&'a str],
+    pub modified: &'a [&'a str],
+    pub removed: &'a [&'a str],
+}
+
 /// 旅程规格路径约定照 dsh `isE2eJourneySpecPath`：trim、反斜杠归一后以 `.spec.ts` 结尾。
 #[must_use]
 pub fn is_e2e_journey_spec_path(spec: &str) -> bool {
@@ -263,6 +271,7 @@ pub struct SubmitInput<'a> {
     pub ac_results_json: Option<&'a str>,
     pub commit_hash: Option<&'a str>,
     pub files: Option<&'a [&'a str]>,
+    pub file_groups: Option<ChangedFiles<'a>>,
     pub gates: Option<SettlementGates>,
     pub evidence: Option<RuntimeEvidence<'a>>,
     pub evidence_debt: Option<EvidenceDebt<'a>>,
@@ -425,11 +434,17 @@ fn enforce_tier_gate(
         input.evidence.as_ref(),
         input.evidence_debt.as_ref(),
     );
-    if unmet.is_empty() {
-        Ok(())
-    } else {
-        Err(TaskError::RuntimeEvidenceRequired { faces: unmet })
+    if !unmet.is_empty() {
+        return Err(TaskError::RuntimeEvidenceRequired { faces: unmet });
     }
+    let Some(evidence) = input.evidence.as_ref() else {
+        return Ok(());
+    };
+    let missing = artifacts_missing_from_disk(evidence.artifacts, input.checkout_root)?;
+    if !missing.is_empty() {
+        return Err(TaskError::EvidenceArtifactMissing { paths: missing });
+    }
+    Ok(())
 }
 
 fn unmet_tiers(
@@ -461,6 +476,71 @@ fn tier_paths_outside_artifacts(evidence: &RuntimeEvidence<'_>) -> Vec<String> {
         .collect()
 }
 
+/// 产物路径在盘上的存在性随证据产物一并核验：反斜杠归一后按检出根解析。
+fn artifacts_missing_from_disk(
+    artifacts: &[&str],
+    checkout_root: Option<&str>,
+) -> Result<Vec<String>, TaskError> {
+    if artifacts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let root = checkout_root
+        .map(str::trim)
+        .filter(|root| !root.is_empty())
+        .ok_or(TaskError::EvidenceCheckoutRootUnavailable)?;
+    let root_path = std::path::Path::new(root);
+    let missing = artifacts
+        .iter()
+        .filter(|artifact| !root_path.join(artifact.replace('\\', "/")).exists())
+        .map(|artifact| (*artifact).to_owned())
+        .collect();
+    Ok(missing)
+}
+
+/// 结算门四·提交物一致性：申报了改动文件必须有提交哈希；
+/// 顶层文件清单须等于分组清单的并集减去删除项（按集合相等，与声明顺序无关）。
+fn enforce_delivery_gate(input: &SubmitInput<'_>) -> Result<(), TaskError> {
+    if input.files.is_none() && input.file_groups.is_none() {
+        return Ok(());
+    }
+    let commit_hash = input
+        .commit_hash
+        .map(str::trim)
+        .filter(|hash| !hash.is_empty());
+    if commit_hash.is_none() {
+        return Err(TaskError::DeliveryCommitRequired);
+    }
+    let Some(groups) = input.file_groups.as_ref() else {
+        return Ok(());
+    };
+    let removed: std::collections::HashSet<&str> = groups.removed.iter().copied().collect();
+    let expected: std::collections::HashSet<&str> = groups
+        .created
+        .iter()
+        .chain(groups.modified.iter())
+        .copied()
+        .filter(|path| !removed.contains(*path))
+        .collect();
+    let actual: std::collections::HashSet<&str> = input
+        .files
+        .map_or_default(|files| files.iter().copied().collect());
+    if actual != expected {
+        let missing = expected
+            .difference(&actual)
+            .map(|p| (*p).to_owned())
+            .collect();
+        let unexpected = actual
+            .difference(&expected)
+            .map(|p| (*p).to_owned())
+            .collect();
+        return Err(TaskError::FilesUnionMismatch {
+            missing,
+            unexpected,
+        });
+    }
+    Ok(())
+}
+
 /// `submit_task` 结算主体：行解析 → 输入面校验 → 程序面双键校验 → 条件更新 →
 /// 结算行 append → submit 轨迹行（同一事务全成全败）；受阻分支留修复卡同事务挂点。
 pub fn submit(
@@ -487,6 +567,7 @@ pub fn submit(
 
     enforce_debt_gate(&tx, input, &task_id)?;
     enforce_tier_gate(&tx, input, &task_id)?;
+    enforce_delivery_gate(input)?;
 
     let stored = repo
         .status_of(input.project_key, &task_id)?
