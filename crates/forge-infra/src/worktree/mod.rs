@@ -64,10 +64,13 @@ pub enum WorktreeError {
     PushProtectedBranch,
     #[error("当前处于 detached HEAD，禁止推送")]
     PushDetached,
-    #[error("git 子进程执行失败")]
-    GitCommandFailed,
-    #[error("创建回滚自身失败")]
-    CreateRollbackFailed,
+    #[error("git 子进程执行失败：{reason}")]
+    GitCommandFailed { reason: String },
+    #[error("创建失败（{original}），回滚自身也失败：{rollback}")]
+    CreateRollbackFailed {
+        original: Box<WorktreeError>,
+        rollback: String,
+    },
 }
 
 impl WorktreeError {
@@ -95,10 +98,29 @@ impl WorktreeError {
             Self::NotAGitRepository => "ERR_NOT_A_GIT_REPOSITORY",
             Self::PushProtectedBranch => "ERR_PUSH_PROTECTED_BRANCH",
             Self::PushDetached => "ERR_PUSH_DETACHED",
-            Self::GitCommandFailed => "ERR_GIT_COMMAND_FAILED",
-            Self::CreateRollbackFailed => "ERR_CREATE_ROLLBACK_FAILED",
+            Self::GitCommandFailed { .. } => "ERR_GIT_COMMAND_FAILED",
+            Self::CreateRollbackFailed { .. } => "ERR_CREATE_ROLLBACK_FAILED",
         }
     }
+}
+
+const GIT_REASON_MAX_CHARS: usize = 400;
+
+pub(crate) fn git_failure_reason(stderr: &str, code: i32, args: &[&str]) -> String {
+    let trimmed = stderr.trim();
+    if trimmed.is_empty() {
+        truncate_reason(&format!("git {} 以退出码 {code} 失败", args.join(" ")))
+    } else {
+        truncate_reason(trimmed)
+    }
+}
+
+pub(crate) fn git_spawn_reason(message: &str) -> String {
+    truncate_reason(message.trim())
+}
+
+fn truncate_reason(text: &str) -> String {
+    text.chars().take(GIT_REASON_MAX_CHARS).collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -289,9 +311,17 @@ mod tests {
                 "ERR_PUSH_PROTECTED_BRANCH",
             ),
             (WorktreeError::PushDetached, "ERR_PUSH_DETACHED"),
-            (WorktreeError::GitCommandFailed, "ERR_GIT_COMMAND_FAILED"),
             (
-                WorktreeError::CreateRollbackFailed,
+                WorktreeError::GitCommandFailed {
+                    reason: "fatal: injected".to_owned(),
+                },
+                "ERR_GIT_COMMAND_FAILED",
+            ),
+            (
+                WorktreeError::CreateRollbackFailed {
+                    original: Box::new(WorktreeError::IncludeSourceMissing),
+                    rollback: "prune blocked".to_owned(),
+                },
                 "ERR_CREATE_ROLLBACK_FAILED",
             ),
         ];

@@ -47,8 +47,8 @@ fn normalize_target(target: &str, cwd: &Path) -> String {
         .into_owned()
 }
 
-fn process_cwd() -> PathBuf {
-    env::current_dir().unwrap_or_default()
+fn process_cwd() -> Result<PathBuf, std::io::Error> {
+    env::current_dir()
 }
 
 #[derive(Debug, Args)]
@@ -61,18 +61,25 @@ pub(crate) struct WorktreeArgs {
 
 impl WorktreeArgs {
     pub(crate) fn run(self) -> ExitCode {
-        let cwd = process_cwd();
+        let cwd = match process_cwd() {
+            Ok(cwd) => cwd,
+            Err(error) => {
+                return render::fail_message(&format!(
+                    "worktree failed: 无法读取进程当前目录：{error}"
+                ));
+            }
+        };
         let worktrees_root = self
             .worktrees_root
             .as_deref()
             .map(|root| absolute(&cwd, root));
         match self.command {
-            WorktreeCommand::Create(args) => args.run(worktrees_root.as_deref()),
-            WorktreeCommand::List(args) => args.run(worktrees_root.as_deref()),
-            WorktreeCommand::Remove(args) => args.run(worktrees_root.as_deref()),
-            WorktreeCommand::Checkout(args) => args.run(worktrees_root.as_deref()),
-            WorktreeCommand::Status(args) => args.run(worktrees_root.as_deref()),
-            WorktreeCommand::Push(args) => args.run(worktrees_root.as_deref()),
+            WorktreeCommand::Create(args) => args.run(worktrees_root.as_deref(), &cwd),
+            WorktreeCommand::List(args) => args.run(worktrees_root.as_deref(), &cwd),
+            WorktreeCommand::Remove(args) => args.run(worktrees_root.as_deref(), &cwd),
+            WorktreeCommand::Checkout(args) => args.run(worktrees_root.as_deref(), &cwd),
+            WorktreeCommand::Status(args) => args.run(worktrees_root.as_deref(), &cwd),
+            WorktreeCommand::Push(args) => args.run(worktrees_root.as_deref(), &cwd),
         }
     }
 }

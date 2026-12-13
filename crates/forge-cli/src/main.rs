@@ -76,7 +76,12 @@ fn install_exit_code(args: &install::InstallArgs) -> ExitCode {
     let Some(home) = user_home_root() else {
         return fail("install failed: 找不到用户目录（USERPROFILE/HOME 均未设置）");
     };
-    let project = env::current_dir().unwrap_or_default();
+    let project = match env::current_dir() {
+        Ok(dir) => dir,
+        Err(error) => {
+            return fail(&format!("install failed: 无法读取进程当前目录：{error}"));
+        }
+    };
     let claude = match resolve::SearchEnv::from_process() {
         Ok(search) => resolve::locate("claude", &search).map(|p| p.to_string_lossy().into_owned()),
         Err(message) => return fail(&format!("install failed: {message}")),

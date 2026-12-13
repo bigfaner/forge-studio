@@ -11,12 +11,16 @@ pub(crate) fn origin_configured(
     deps: &WorktreeDeps<'_>,
     cwd: &Path,
 ) -> Result<bool, WorktreeError> {
-    let output = deps
-        .runner
-        .run("git", &["remote"], Some(cwd))
-        .map_err(|_| WorktreeError::GitCommandFailed)?;
+    let args = ["remote"];
+    let output = deps.runner.run("git", &args, Some(cwd)).map_err(|error| {
+        WorktreeError::GitCommandFailed {
+            reason: super::git_spawn_reason(&error.message),
+        }
+    })?;
     if output.code != 0 {
-        return Err(WorktreeError::GitCommandFailed);
+        return Err(WorktreeError::GitCommandFailed {
+            reason: super::git_failure_reason(&output.stderr, output.code, &args),
+        });
     }
     Ok(output
         .stdout
@@ -53,13 +57,11 @@ pub(crate) fn ref_exists(
     cwd: &Path,
     full_ref: &str,
 ) -> Result<bool, WorktreeError> {
-    let output = deps
-        .runner
-        .run(
-            "git",
-            &["rev-parse", "--verify", "--quiet", full_ref],
-            Some(cwd),
-        )
-        .map_err(|_| WorktreeError::GitCommandFailed)?;
+    let args = ["rev-parse", "--verify", "--quiet", full_ref];
+    let output = deps.runner.run("git", &args, Some(cwd)).map_err(|error| {
+        WorktreeError::GitCommandFailed {
+            reason: super::git_spawn_reason(&error.message),
+        }
+    })?;
     Ok(output.code == 0)
 }

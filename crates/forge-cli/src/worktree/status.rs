@@ -5,7 +5,7 @@ use clap::Args;
 use forge_infra::worktree::{CompletionRole, status as kernel_status};
 
 use super::render;
-use super::{deps, normalize_target, process_cwd};
+use super::{deps, normalize_target};
 use crate::completions;
 
 #[derive(Debug, Args)]
@@ -17,13 +17,12 @@ pub(crate) struct StatusArgs {
 }
 
 impl StatusArgs {
-    pub(crate) fn run(self, worktrees_root: Option<&Path>) -> ExitCode {
-        let cwd = process_cwd();
+    pub(crate) fn run(self, worktrees_root: Option<&Path>, cwd: &Path) -> ExitCode {
         let target = self
             .target
             .as_deref()
-            .map(|target| normalize_target(target, &cwd));
-        match kernel_status(&deps(), &cwd, worktrees_root, target.as_deref()) {
+            .map(|target| normalize_target(target, cwd));
+        match kernel_status(&deps(), cwd, worktrees_root, target.as_deref()) {
             Ok(report) => render::status(&report, self.json),
             Err(error) if self.json => render::fail_json(&error),
             Err(error) => render::fail_text(&error),

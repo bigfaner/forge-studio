@@ -5,7 +5,7 @@ use clap::Args;
 use forge_infra::worktree::{CheckoutRequest, CompletionRole, checkout as kernel_checkout};
 
 use super::render;
-use super::{deps, normalize_target, process_cwd};
+use super::{deps, normalize_target};
 use crate::completions;
 
 #[derive(Debug, Args)]
@@ -23,14 +23,13 @@ pub(crate) struct CheckoutArgs {
 }
 
 impl CheckoutArgs {
-    pub(crate) fn run(self, worktrees_root: Option<&Path>) -> ExitCode {
-        let cwd = process_cwd();
+    pub(crate) fn run(self, worktrees_root: Option<&Path>, cwd: &Path) -> ExitCode {
         let target = self
             .worktree
             .as_deref()
-            .map(|target| normalize_target(target, &cwd));
+            .map(|target| normalize_target(target, cwd));
         let request = CheckoutRequest {
-            cwd: &cwd,
+            cwd,
             branch: &self.branch,
             target: target.as_deref(),
             worktrees_root,

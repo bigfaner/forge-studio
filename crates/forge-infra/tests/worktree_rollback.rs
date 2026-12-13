@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use forge_infra::ports::{Canonicalize, CommandRunner};
-use forge_infra::worktree::{CreateRequest, WorktreeDeps, create};
+use forge_infra::worktree::{CreateRequest, WorktreeDeps, create, push};
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -138,6 +138,10 @@ fn injected_add_failure_rolls_back_reused_existing_branch() {
     )
     .expect_err("注入 worktree add 失败须上抛");
     assert_eq!(err.code(), "ERR_GIT_COMMAND_FAILED");
+    assert!(
+        err.to_string().contains("fatal: injected"),
+        "git stderr 摘要须进错误 message：{err}"
+    );
     assert_no_residue(&repo, &default_target(&repo, "wt-a"));
     assert_branch_present(&repo, "feat-a");
 }
@@ -153,6 +157,10 @@ fn injected_add_failure_rolls_back_new_local_branch() {
     )
     .expect_err("注入 worktree add 失败须上抛");
     assert_eq!(err.code(), "ERR_GIT_COMMAND_FAILED");
+    assert!(
+        err.to_string().contains("fatal: injected"),
+        "git stderr 摘要须进错误 message：{err}"
+    );
     assert_no_residue(&repo, &default_target(&repo, "wt-a"));
     assert_branch_absent(&repo, "wt-a");
 }
@@ -174,6 +182,10 @@ fn injected_track_add_failure_rolls_back_new_tracking_branch_keeps_remote_ref() 
     )
     .expect_err("注入跟踪建树失败须上抛");
     assert_eq!(err.code(), "ERR_GIT_COMMAND_FAILED");
+    assert!(
+        err.to_string().contains("fatal: injected"),
+        "git stderr 摘要须进错误 message：{err}"
+    );
     assert_no_residue(&repo, &default_target(&repo, "wt-r"));
     assert_branch_absent(&repo, "feat-r");
     let remote_ref = repo
@@ -386,6 +398,55 @@ fn rollback_failure_reports_create_rollback_failed() {
     )
     .expect_err("回滚自身失败须映射 CreateRollbackFailed");
     assert_eq!(err.code(), "ERR_CREATE_ROLLBACK_FAILED");
+    let text = err.to_string();
+    assert!(
+        text.contains("includes 指名路径在主检出中不存在"),
+        "原始失败原因须与回滚失败原因同时可见：{text}"
+    );
+    assert!(
+        text.contains("prune blocked"),
+        "回滚失败原因须与原始失败原因同时可见：{text}"
+    );
+}
+
+#[test]
+fn push_splits_upstream_by_longest_configured_remote_with_slash() {
+    let remote = init_bare_remote();
+    let repo = seeded_repo();
+    run_git(
+        &repo,
+        &[
+            "remote",
+            "add",
+            "a/b",
+            remote.path().to_string_lossy().as_ref(),
+        ],
+    );
+    run_git(&repo, &["checkout", "-b", "feature/x"]);
+    run_git(&repo, &["push", "a/b", "feature/x"]);
+    run_git(&repo, &["fetch", "a/b"]);
+    run_git(&repo, &["branch", "--set-upstream-to=a/b/feature/x"]);
+    let outcome = push(&deps(&repo), repo.path(), None, None)
+        .expect("远端名含 / 时须按已配置 remote 最长前缀切分");
+    assert!(outcome.pushed);
+    assert_eq!(outcome.remote, "a/b");
+    assert_eq!(outcome.refspec, "feature/x:feature/x");
+}
+
+#[test]
+fn push_keeps_slash_branch_name_after_origin_split() {
+    let remote = init_bare_remote();
+    let repo = seeded_repo();
+    add_origin(&repo, remote.path());
+    run_git(&repo, &["checkout", "-b", "feature/x"]);
+    run_git(&repo, &["push", "origin", "feature/x"]);
+    run_git(&repo, &["fetch", "origin"]);
+    run_git(&repo, &["branch", "--set-upstream-to=origin/feature/x"]);
+    let outcome =
+        push(&deps(&repo), repo.path(), None, None).expect("分支名含 / 时不得被 upstream 切分吞掉");
+    assert!(outcome.pushed);
+    assert_eq!(outcome.remote, "origin");
+    assert_eq!(outcome.refspec, "feature/x:feature/x");
 }
 
 #[test]

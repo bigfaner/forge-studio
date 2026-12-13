@@ -64,14 +64,17 @@ fn delete_checked_out_branch(
     let output = deps
         .runner
         .run("git", &args, Some(main_root))
-        .map_err(|_| WorktreeError::GitCommandFailed)?;
+        .map_err(|error| WorktreeError::GitCommandFailed {
+            reason: super::git_spawn_reason(&error.message),
+        })?;
     if output.code == 0 {
         return Ok(true);
     }
+    let reason = super::git_failure_reason(&output.stderr, output.code, &args);
     if branch_still_exists(deps, main_root, short) {
         Err(WorktreeError::BranchNotMerged)
     } else {
-        Err(WorktreeError::GitCommandFailed)
+        Err(WorktreeError::GitCommandFailed { reason })
     }
 }
 
@@ -106,12 +109,16 @@ fn is_main_entry(entry: &WorktreeEntry, main: &WorktreeEntry) -> bool {
 
 fn reject_dirty(deps: &WorktreeDeps<'_>, entry: &WorktreeEntry) -> Result<(), WorktreeError> {
     let cwd = Path::new(&entry.path);
-    let output = deps
-        .runner
-        .run("git", &["status", "--porcelain"], Some(cwd))
-        .map_err(|_| WorktreeError::GitCommandFailed)?;
+    let args = ["status", "--porcelain"];
+    let output = deps.runner.run("git", &args, Some(cwd)).map_err(|error| {
+        WorktreeError::GitCommandFailed {
+            reason: super::git_spawn_reason(&error.message),
+        }
+    })?;
     if output.code != 0 {
-        return Err(WorktreeError::GitCommandFailed);
+        return Err(WorktreeError::GitCommandFailed {
+            reason: super::git_failure_reason(&output.stderr, output.code, &args),
+        });
     }
     if output.stdout.trim().is_empty() {
         Ok(())
@@ -133,13 +140,17 @@ fn run_git(
     cwd: Option<&Path>,
     args: &[&str],
 ) -> Result<(), WorktreeError> {
-    let output = deps
-        .runner
-        .run("git", args, cwd)
-        .map_err(|_| WorktreeError::GitCommandFailed)?;
+    let output =
+        deps.runner
+            .run("git", args, cwd)
+            .map_err(|error| WorktreeError::GitCommandFailed {
+                reason: super::git_spawn_reason(&error.message),
+            })?;
     if output.code == 0 {
         Ok(())
     } else {
-        Err(WorktreeError::GitCommandFailed)
+        Err(WorktreeError::GitCommandFailed {
+            reason: super::git_failure_reason(&output.stderr, output.code, args),
+        })
     }
 }

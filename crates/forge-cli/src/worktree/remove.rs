@@ -5,7 +5,7 @@ use clap::Args;
 use forge_infra::worktree::{CompletionRole, RemoveRequest, remove as kernel_remove};
 
 use super::render;
-use super::{deps, normalize_target, process_cwd};
+use super::{deps, normalize_target};
 use crate::completions;
 
 #[derive(Debug, Args)]
@@ -21,11 +21,10 @@ pub(crate) struct RemoveArgs {
 }
 
 impl RemoveArgs {
-    pub(crate) fn run(self, worktrees_root: Option<&Path>) -> ExitCode {
-        let cwd = process_cwd();
-        let target = normalize_target(&self.target, &cwd);
+    pub(crate) fn run(self, worktrees_root: Option<&Path>, cwd: &Path) -> ExitCode {
+        let target = normalize_target(&self.target, cwd);
         let request = RemoveRequest {
-            cwd: &cwd,
+            cwd,
             target: &target,
             worktrees_root,
             force: self.force,

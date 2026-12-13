@@ -208,7 +208,7 @@ fn injected_source_probe_spawn_failure_maps_to_git_command_failed() {
     )
     .expect_err("rev-parse 无法启动须映射 git 命令失败");
     assert!(
-        matches!(error, WorktreeError::GitCommandFailed),
+        matches!(error, WorktreeError::GitCommandFailed { .. }),
         "实际：{error:?}"
     );
 }
@@ -228,7 +228,7 @@ fn injected_source_probe_timeout_maps_to_git_command_failed() {
     )
     .expect_err("rev-parse 无法完成须映射 git 命令失败");
     assert!(
-        matches!(error, WorktreeError::GitCommandFailed),
+        matches!(error, WorktreeError::GitCommandFailed { .. }),
         "实际：{error:?}"
     );
     let probes = rev_parse_verify_calls(&repo);

@@ -59,12 +59,17 @@ fn push_entry(deps: &WorktreeDeps<'_>, target: &Path) -> Result<PushOutcome, Wor
         Some(upstream) => (upstream.remote, format!("{branch}:{}", upstream.branch)),
         None => ("origin".to_owned(), branch.clone()),
     };
+    let args = ["push", remote.as_str(), refspec.as_str()];
     let output = deps
         .runner
-        .run("git", &["push", &remote, &refspec], Some(target))
-        .map_err(|_| WorktreeError::GitCommandFailed)?;
+        .run("git", &args, Some(target))
+        .map_err(|error| WorktreeError::GitCommandFailed {
+            reason: super::git_spawn_reason(&error.message),
+        })?;
     if output.code != 0 {
-        return Err(WorktreeError::GitCommandFailed);
+        return Err(WorktreeError::GitCommandFailed {
+            reason: super::git_failure_reason(&output.stderr, output.code, &args),
+        });
     }
     Ok(PushOutcome {
         pushed: true,
@@ -94,12 +99,17 @@ fn current_branch_short_name(
     deps: &WorktreeDeps<'_>,
     target: &Path,
 ) -> Result<Option<String>, WorktreeError> {
+    let args = ["branch", "--show-current"];
     let output = deps
         .runner
-        .run("git", &["branch", "--show-current"], Some(target))
-        .map_err(|_| WorktreeError::GitCommandFailed)?;
+        .run("git", &args, Some(target))
+        .map_err(|error| WorktreeError::GitCommandFailed {
+            reason: super::git_spawn_reason(&error.message),
+        })?;
     if output.code != 0 {
-        return Err(WorktreeError::GitCommandFailed);
+        return Err(WorktreeError::GitCommandFailed {
+            reason: super::git_failure_reason(&output.stderr, output.code, &args),
+        });
     }
     let branch = output.stdout.trim();
     if branch.is_empty() {
@@ -110,26 +120,51 @@ fn current_branch_short_name(
 }
 
 fn upstream(deps: &WorktreeDeps<'_>, target: &Path) -> Result<Option<Upstream>, WorktreeError> {
+    let args = ["rev-parse", "--symbolic-full-name", "@{upstream}"];
     let output = deps
         .runner
-        .run(
-            "git",
-            &["rev-parse", "--symbolic-full-name", "@{upstream}"],
-            Some(target),
-        )
-        .map_err(|_| WorktreeError::GitCommandFailed)?;
+        .run("git", &args, Some(target))
+        .map_err(|error| WorktreeError::GitCommandFailed {
+            reason: super::git_spawn_reason(&error.message),
+        })?;
     if output.code != 0 {
         return Ok(None);
     }
-    let full = output.stdout.trim().strip_prefix("refs/remotes/");
-    let Some(full) = full else {
+    let Some(rest) = output.stdout.trim().strip_prefix("refs/remotes/") else {
         return Ok(None);
     };
-    let Some((remote, branch)) = full.split_once('/') else {
-        return Ok(None);
-    };
-    Ok(Some(Upstream {
-        remote: remote.to_owned(),
-        branch: branch.to_owned(),
-    }))
+    let remotes = list_remotes(deps, target)?;
+    Ok(split_by_remote(&remotes, rest))
+}
+
+fn list_remotes(deps: &WorktreeDeps<'_>, target: &Path) -> Result<Vec<String>, WorktreeError> {
+    let args = ["remote"];
+    let output = deps
+        .runner
+        .run("git", &args, Some(target))
+        .map_err(|error| WorktreeError::GitCommandFailed {
+            reason: super::git_spawn_reason(&error.message),
+        })?;
+    if output.code != 0 {
+        return Err(WorktreeError::GitCommandFailed {
+            reason: super::git_failure_reason(&output.stderr, output.code, &args),
+        });
+    }
+    Ok(output
+        .stdout
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect())
+}
+
+fn split_by_remote(remotes: &[String], rest: &str) -> Option<Upstream> {
+    let matched = remotes
+        .iter()
+        .filter(|remote| rest.starts_with(&format!("{remote}/")))
+        .max_by_key(|remote| remote.len());
+    let remote = matched?;
+    Some(Upstream {
+        remote: remote.clone(),
+        branch: rest[remote.len() + 1..].to_owned(),
+    })
 }

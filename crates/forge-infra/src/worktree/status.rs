@@ -65,9 +65,13 @@ fn run_git(deps: &WorktreeDeps<'_>, target: &Path, args: &[&str]) -> Result<Stri
     let output = deps
         .runner
         .run("git", args, Some(target))
-        .map_err(|_| WorktreeError::GitCommandFailed)?;
+        .map_err(|error| WorktreeError::GitCommandFailed {
+            reason: super::git_spawn_reason(&error.message),
+        })?;
     if output.code != 0 {
-        return Err(WorktreeError::GitCommandFailed);
+        return Err(WorktreeError::GitCommandFailed {
+            reason: super::git_failure_reason(&output.stderr, output.code, args),
+        });
     }
     Ok(output.stdout)
 }
@@ -86,7 +90,9 @@ fn head_commit(deps: &WorktreeDeps<'_>, target: &Path) -> Result<HeadCommit, Wor
     let rev = deps
         .runner
         .run("git", &["rev-parse", "HEAD"], Some(target))
-        .map_err(|_| WorktreeError::GitCommandFailed)?;
+        .map_err(|error| WorktreeError::GitCommandFailed {
+            reason: super::git_spawn_reason(&error.message),
+        })?;
     if rev.code != 0 {
         return Ok(HeadCommit::Unborn);
     }
@@ -113,7 +119,9 @@ fn upstream_short_name(
             &["rev-parse", "--symbolic-full-name", "@{upstream}"],
             Some(target),
         )
-        .map_err(|_| WorktreeError::GitCommandFailed)?;
+        .map_err(|error| WorktreeError::GitCommandFailed {
+            reason: super::git_spawn_reason(&error.message),
+        })?;
     if full.code != 0 {
         return Ok(None);
     }
@@ -129,5 +137,7 @@ fn unpushed_count(deps: &WorktreeDeps<'_>, target: &Path) -> Result<u64, Worktre
     stdout
         .trim()
         .parse::<u64>()
-        .map_err(|_| WorktreeError::GitCommandFailed)
+        .map_err(|_| WorktreeError::GitCommandFailed {
+            reason: "git rev-list --count 输出无法解析为计数".to_owned(),
+        })
 }

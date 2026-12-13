@@ -247,8 +247,11 @@ fn rollback_or_original(
     branch: &str,
     original: WorktreeError,
 ) -> WorktreeError {
-    if rollback(deps, main_root, target, pre_state, ownership, branch).is_err() {
-        return WorktreeError::CreateRollbackFailed;
+    if let Err(rollback) = rollback(deps, main_root, target, pre_state, ownership, branch) {
+        return WorktreeError::CreateRollbackFailed {
+            original: Box::new(original),
+            rollback,
+        };
     }
     original
 }
@@ -260,10 +263,8 @@ fn rollback(
     pre_state: TargetPreState,
     ownership: BranchOwnership,
     branch: &str,
-) -> Result<(), ()> {
-    if restore_target(target, pre_state).is_err() {
-        return Err(());
-    }
+) -> Result<(), String> {
+    restore_target(target, pre_state).map_err(|()| "目标目录恢复失败".to_owned())?;
     run_step(deps, Some(main_root), &["worktree", "prune"])?;
     if ownership != BranchOwnership::ReuseExisting {
         delete_new_branch(deps, main_root, branch)?;
@@ -271,18 +272,22 @@ fn rollback(
     Ok(())
 }
 
-fn delete_new_branch(deps: &WorktreeDeps<'_>, main_root: &Path, branch: &str) -> Result<(), ()> {
+fn delete_new_branch(
+    deps: &WorktreeDeps<'_>,
+    main_root: &Path,
+    branch: &str,
+) -> Result<(), String> {
     if run_step(deps, Some(main_root), &["branch", "-D", branch]).is_ok() {
         return Ok(());
     }
     let listing = deps
         .runner
         .run("git", &["branch", "--list", branch], Some(main_root))
-        .map_err(|_| ())?;
+        .map_err(|error| super::git_spawn_reason(&error.message))?;
     if listing.code != 0 || listing.stdout.trim().is_empty() {
         Ok(())
     } else {
-        Err(())
+        Err(format!("分支 {branch} 删除失败"))
     }
 }
 
@@ -303,10 +308,11 @@ fn restore_target(target: &Path, pre_state: TargetPreState) -> Result<(), ()> {
     }
 }
 
-fn run_step(deps: &WorktreeDeps<'_>, cwd: Option<&Path>, args: &[&str]) -> Result<(), ()> {
+fn run_step(deps: &WorktreeDeps<'_>, cwd: Option<&Path>, args: &[&str]) -> Result<(), String> {
     match deps.runner.run("git", args, cwd) {
         Ok(output) if output.code == 0 => Ok(()),
-        _ => Err(()),
+        Ok(output) => Err(super::git_failure_reason(&output.stderr, output.code, args)),
+        Err(error) => Err(super::git_spawn_reason(&error.message)),
     }
 }
 
@@ -315,10 +321,13 @@ fn verify_source(
     cwd: Option<&Path>,
     source: &str,
 ) -> Result<(), WorktreeError> {
-    let output = deps
-        .runner
-        .run("git", &["rev-parse", "--verify", source], cwd)
-        .map_err(|_| WorktreeError::GitCommandFailed)?;
+    let args = ["rev-parse", "--verify", source];
+    let output =
+        deps.runner
+            .run("git", &args, cwd)
+            .map_err(|error| WorktreeError::GitCommandFailed {
+                reason: super::git_spawn_reason(&error.message),
+            })?;
     if output.code == 0 {
         Ok(())
     } else {
@@ -411,10 +420,12 @@ fn validate_branch_name(
     cwd: &Path,
     branch: &str,
 ) -> Result<(), WorktreeError> {
-    let output = deps
-        .runner
-        .run("git", &["check-ref-format", "--branch", branch], Some(cwd))
-        .map_err(|_| WorktreeError::GitCommandFailed)?;
+    let args = ["check-ref-format", "--branch", branch];
+    let output = deps.runner.run("git", &args, Some(cwd)).map_err(|error| {
+        WorktreeError::GitCommandFailed {
+            reason: super::git_spawn_reason(&error.message),
+        }
+    })?;
     if output.code == 0 {
         Ok(())
     } else {
@@ -426,7 +437,9 @@ fn probe_head(deps: &WorktreeDeps<'_>, cwd: &Path) -> Result<RepoHead, WorktreeE
     let rev = deps
         .runner
         .run("git", &["rev-parse", "HEAD"], Some(cwd))
-        .map_err(|_| WorktreeError::GitCommandFailed)?;
+        .map_err(|error| WorktreeError::GitCommandFailed {
+            reason: super::git_spawn_reason(&error.message),
+        })?;
     if rev.code != 0 {
         return Ok(RepoHead::Unborn);
     }
@@ -434,7 +447,9 @@ fn probe_head(deps: &WorktreeDeps<'_>, cwd: &Path) -> Result<RepoHead, WorktreeE
     let symbolic = deps
         .runner
         .run("git", &["symbolic-ref", "--quiet", "HEAD"], Some(cwd))
-        .map_err(|_| WorktreeError::GitCommandFailed)?;
+        .map_err(|error| WorktreeError::GitCommandFailed {
+            reason: super::git_spawn_reason(&error.message),
+        })?;
     if symbolic.code == 0 {
         Ok(RepoHead::OnBranch(symbolic.stdout.trim().to_owned()))
     } else {
@@ -473,13 +488,16 @@ fn run_git_argv(
     args: &[String],
 ) -> Result<(), WorktreeError> {
     let borrowed: Vec<&str> = args.iter().map(String::as_str).collect();
-    let output = deps
-        .runner
-        .run("git", &borrowed, cwd)
-        .map_err(|_| WorktreeError::GitCommandFailed)?;
+    let output = deps.runner.run("git", &borrowed, cwd).map_err(|error| {
+        WorktreeError::GitCommandFailed {
+            reason: super::git_spawn_reason(&error.message),
+        }
+    })?;
     if output.code == 0 {
         Ok(())
     } else {
-        Err(WorktreeError::GitCommandFailed)
+        Err(WorktreeError::GitCommandFailed {
+            reason: super::git_failure_reason(&output.stderr, output.code, &borrowed),
+        })
     }
 }

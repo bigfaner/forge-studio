@@ -5,7 +5,7 @@ use clap::Args;
 use forge_infra::worktree::{CompletionRole, CreateRequest, create as kernel_create};
 
 use super::render;
-use super::{absolute, deps, process_cwd};
+use super::{absolute, deps};
 use crate::completions;
 
 #[derive(Debug, Args)]
@@ -25,11 +25,10 @@ pub(crate) struct CreateArgs {
 }
 
 impl CreateArgs {
-    pub(crate) fn run(self, worktrees_root: Option<&Path>) -> ExitCode {
-        let cwd = process_cwd();
-        let path = self.path.as_deref().map(|p| absolute(&cwd, p));
+    pub(crate) fn run(self, worktrees_root: Option<&Path>, cwd: &Path) -> ExitCode {
+        let path = self.path.as_deref().map(|p| absolute(cwd, p));
         let request = CreateRequest {
-            cwd: &cwd,
+            cwd,
             name: &self.name,
             branch: self.branch.as_deref(),
             path: path.as_deref(),

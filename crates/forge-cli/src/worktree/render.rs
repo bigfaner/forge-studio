@@ -145,6 +145,11 @@ pub(crate) fn fail_text(error: &WorktreeError) -> ExitCode {
     ExitCode::from(FAILURE)
 }
 
+pub(crate) fn fail_message(message: &str) -> ExitCode {
+    print_stderr_line(message);
+    ExitCode::from(FAILURE)
+}
+
 pub(crate) fn fail_json(error: &WorktreeError) -> ExitCode {
     emit_ok(&serde_json::json!({
         "code": error.code(),
