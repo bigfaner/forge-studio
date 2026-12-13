@@ -13,6 +13,7 @@ path = "src/main.rs"
 forge-infra.workspace = true
 forge-mcp.workspace = true
 clap.workspace = true
+clap_complete.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
