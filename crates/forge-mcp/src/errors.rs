@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use forge_db::OpenError;
 use forge_infra::project_key::KeyError;
 use forge_spec::errors::SpecError;
+use forge_task::errors::TaskError;
 use rmcp::model::{ErrorCode, ErrorData};
 use serde_json::{Value, json};
 
@@ -28,6 +29,29 @@ impl ForgeMcpError {
     #[must_use]
     pub fn args_invalid(detail: impl Into<String>) -> Self {
         Self::new("ERR_TOOL_ARGS_INVALID", detail, json!({}))
+    }
+
+    #[must_use]
+    pub fn from_task(err: &TaskError) -> Self {
+        let data = match err {
+            TaskError::BatchInvalid { errors, .. } => json!({
+                "code": err.code(),
+                "errors": errors
+                    .iter()
+                    .map(|item| {
+                        json!({
+                            "index": item.index,
+                            "field": item.field,
+                            "code": item.code,
+                            "message": item.message,
+                            "fixHint": item.fix_hint,
+                        })
+                    })
+                    .collect::<Vec<_>>(),
+            }),
+            _ => json!({ "code": err.code() }),
+        };
+        Self::new(err.code(), err.to_string(), data)
     }
 
     #[must_use]

@@ -4,6 +4,28 @@ use forge_spec::machines::SpecStatus;
 use forge_spec::repos::{SpecRow, spec_status_to_str};
 
 #[must_use]
+pub fn task_write_receipt(headline: String, lines: Vec<String>, next_steps: &[String]) -> String {
+    let mut all = vec![headline];
+    all.extend(lines);
+    all.push(format!("下一步：{}", next_steps.join("；")));
+    all.join("\n")
+}
+
+#[must_use]
+pub fn task_read_receipt(
+    headline: String,
+    lines: Vec<String>,
+    suggestion: Option<String>,
+) -> String {
+    let mut all = vec![headline];
+    all.extend(lines);
+    if let Some(suggestion) = suggestion {
+        all.push(suggestion);
+    }
+    all.join("\n")
+}
+
+#[must_use]
 pub fn next_step_hint(status: SpecStatus) -> &'static str {
     match status {
         SpecStatus::Draft => "补齐 Goals/AC 后送审：transition_spec to=awaiting_approval",

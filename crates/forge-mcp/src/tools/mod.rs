@@ -1,9 +1,50 @@
+pub mod checkpoint_tools;
 pub mod context;
 pub mod dir_tools;
 pub mod milestone_tools;
 pub mod restore;
 pub mod roadmap_tools;
 pub mod spec_tools;
+pub mod task_cards_tools;
+pub mod task_query_tools;
+pub mod task_settle_tools;
+pub mod task_transition_tools;
+
+pub const TASK_TOOL_NAMES: [&str; 11] = [
+    "add_tasks",
+    "update_task",
+    "list_tasks",
+    "query_task",
+    "task_stats",
+    "submit_task",
+    "review_task_ac",
+    "transition_task",
+    "requeue_task",
+    "record_impl_checkpoint",
+    "query_impl_checkpoints",
+];
+
+/// 任务工具统一的开库骨架：每次调用在 `spawn_blocking` 内以 task-loop 域迁移链
+/// 打开共库（连接不跨 `.await` 持有）；闭包体返回 `Result<T, ForgeMcpError>`。
+/// 连接类型不在此命名——rusqlite 归属集不含本 crate（lints external_exclusive）。
+macro_rules! task_db_call {
+    ($ctx:expr, |$conn:ident| $body:expr) => {{
+        let forge_root = $ctx.resolver.forge_home();
+        let backup_date = $ctx.clock.now().format("%Y-%m-%d").to_string();
+        let db_file = forge_root.join("db").join("forge").join("forge.db");
+        match tokio::task::spawn_blocking(move || {
+            let $conn = forge_task::migrations::open_task_db(&db_file, &backup_date)
+                .map_err(|err| crate::errors::ForgeMcpError::from_task(&err))?;
+            $body
+        })
+        .await
+        {
+            Ok(inner) => inner,
+            Err(err) => Err(crate::errors::ForgeMcpError::blocking(err.to_string())),
+        }
+    }};
+}
+pub(crate) use task_db_call;
 
 use forge_infra::status_machine::StateMachine;
 use forge_spec::machines::{MILESTONE_MACHINE, ObjectiveStatus, ROADMAP_MACHINE};

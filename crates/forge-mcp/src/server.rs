@@ -10,7 +10,10 @@ use std::sync::Arc;
 use crate::db::BlockingDb;
 use crate::errors::ForgeMcpError;
 use crate::tools::context::ProjectResolver;
-use crate::tools::{dir_tools, milestone_tools, restore, roadmap_tools, spec_tools};
+use crate::tools::{
+    checkpoint_tools, dir_tools, milestone_tools, restore, roadmap_tools, spec_tools,
+    task_cards_tools, task_query_tools, task_settle_tools, task_transition_tools,
+};
 
 #[derive(Clone)]
 pub struct ServerDeps {
@@ -31,6 +34,7 @@ pub struct ServerCtx {
     pub db: BlockingDb,
     pub resolver: ProjectResolver,
     pub clock: Arc<dyn Clock>,
+    pub runner: Arc<dyn CommandRunner>,
 }
 
 impl std::fmt::Debug for ServerCtx {
@@ -42,11 +46,13 @@ impl std::fmt::Debug for ServerCtx {
 impl ServerCtx {
     #[must_use]
     pub fn new(deps: ServerDeps, db: BlockingDb) -> Self {
-        let resolver = ProjectResolver::new(deps.probe, deps.canonicalize, deps.runner);
+        let resolver =
+            ProjectResolver::new(deps.probe, deps.canonicalize, Arc::clone(&deps.runner));
         Self {
             db,
             resolver,
             clock: deps.clock,
+            runner: deps.runner,
         }
     }
 }
@@ -73,6 +79,21 @@ impl ForgeServer {
             tool_router.add_route(route);
         }
         for route in dir_tools::dir_tool_routes()? {
+            tool_router.add_route(route);
+        }
+        for route in task_cards_tools::task_card_tool_routes()? {
+            tool_router.add_route(route);
+        }
+        for route in task_query_tools::task_query_tool_routes()? {
+            tool_router.add_route(route);
+        }
+        for route in task_settle_tools::task_settle_tool_routes()? {
+            tool_router.add_route(route);
+        }
+        for route in task_transition_tools::task_transition_tool_routes()? {
+            tool_router.add_route(route);
+        }
+        for route in checkpoint_tools::checkpoint_tool_routes()? {
             tool_router.add_route(route);
         }
         Ok(Self { ctx, tool_router })

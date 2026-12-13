@@ -1,0 +1,606 @@
+use forge_task::review::ReviewMatched;
+use forge_task::submit::{
+    BlockedInfo, ChangedFiles, EvidenceDebt, RuntimeEvidence, SettlementGates, SubmitInput,
+    SubmitResult,
+};
+use rmcp::handler::server::router::tool::ToolRoute;
+use rmcp::schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+use crate::errors::ForgeMcpError;
+use crate::render;
+use crate::server::{ForgeServer, ServerCtx};
+use crate::tools::spec_tools::{ctx_route, dyn_tool_route, non_empty};
+use crate::tools::task_db_call;
+
+pub(crate) fn task_settle_tool_routes() -> Result<Vec<ToolRoute<ForgeServer>>, ForgeMcpError> {
+    Ok(vec![route_submit_task()?, route_review_task_ac()?])
+}
+
+fn route_submit_task() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
+    dyn_tool_route::<SubmitTaskArgs>(
+        "submit_task",
+        "Settle a task (the worker's closing obligation). Results are success or blocked only — there is no waiting / nothing-to-do shape; explain those in your summary and stop instead of calling this tool. Four gates, any failure rejects with zero rows written: (1) criteria closed one by one — ac_results must align with the definition side in the same count and order, every item met, evidence on met items; (2) per-tier checks — ui/public-api tiers need real-machine evidence or an evidence-debt declaration, internal-api needs an integration test path, function needs a unit test path; every tiers path must appear in artifacts and artifacts must exist on disk; (3) evidence debt — only for ui/public-api tiers, specs must be e2e journey spec files present in the checkout; (4) delivery — commit_hash required when files are declared, and the top-level file list must equal the group union minus removals. gate{compile,fmt,lint,test} must be given together (all-or-none). blocked requires a non-empty reason and a kind classification (new-problem / same-family-recurrence); recurrence_of is accepted without validation. On blocked the kernel creates a fix card and blocks the source task in the same transaction.",
+        ctx_route!(handle_submit_task),
+    )
+}
+
+fn route_review_task_ac() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
+    dyn_tool_route::<ReviewTaskAcArgs>(
+        "review_task_ac",
+        "Acceptance-criteria review — the 'done but not done right' reconciliation pass, run per completed task during container wrap-up; main agents only (worker callers are rejected). Each result's criterion must match the definition-side criteria or a historical settlement item verbatim (full-width / whitespace drift tolerated); sources on a result absorb historical settlement items and the union must cover every unalignable item of the latest settlement. The review appends one review-sourced settlement row; when any criterion is unmet, the completed task moves to interrupted and a fix card is derived (consuming fix-chain depth) — derivation failure is reported as a diagnostic without rolling back the review row.",
+        ctx_route!(handle_review_task_ac),
+    )
+}
+
+fn str_refs(values: &[String]) -> Vec<&str> {
+    values.iter().map(String::as_str).collect()
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "结算四道门参数的形状转换与提交是同一调用的连续装配，拆分会让 borrow 层级更难读"
+)]
+async fn handle_submit_task(
+    ctx: &ServerCtx,
+    args: SubmitTaskArgs,
+) -> Result<String, ForgeMcpError> {
+    let address = ctx.resolver.resolve(args.project_path.as_deref())?;
+    let result = match args.result.as_str() {
+        "success" => SubmitResult::Success,
+        "blocked" => SubmitResult::Blocked,
+        other => {
+            return Err(ForgeMcpError::args_invalid(format!(
+                "result 词表外：{other}（合法：success / blocked）"
+            )));
+        }
+    };
+    let blocked_owned = args.blocked.as_ref().map(|blocked| {
+        (
+            blocked.reason.clone(),
+            non_empty(blocked.kind.clone()),
+            non_empty(blocked.recurrence_of.clone()),
+        )
+    });
+    let ac_results_json = args.ac_results.as_ref().map(|items| {
+        Value::Array(
+            items
+                .iter()
+                .map(|item| {
+                    let mut object = serde_json::Map::new();
+                    object.insert("criterion".to_owned(), json!(item.criterion));
+                    object.insert("met".to_owned(), json!(item.met));
+                    if let Some(evidence) = non_empty(item.evidence.clone()) {
+                        object.insert("evidence".to_owned(), json!(evidence));
+                    }
+                    Value::Object(object)
+                })
+                .collect::<Vec<_>>(),
+        )
+        .to_string()
+    });
+    let file_groups_owned = args.files.as_ref().map(|files| {
+        let removed: Vec<&String> = files.removed.iter().collect();
+        let top: Vec<String> = files
+            .created
+            .iter()
+            .chain(files.modified.iter())
+            .filter(|path| !removed.contains(path))
+            .cloned()
+            .collect();
+        (
+            files.created.clone(),
+            files.modified.clone(),
+            files.removed.clone(),
+            top,
+        )
+    });
+    let gates_owned = args
+        .gate
+        .as_ref()
+        .map(|gate| (gate.compile, gate.fmt, gate.lint, gate.test, gate.coverage));
+    let evidence_owned = args.evidence.as_ref().map(|evidence| {
+        let tiers = evidence.tiers.clone().unwrap_or_default();
+        (
+            non_empty(evidence.face.clone()).unwrap_or_default(),
+            evidence.artifacts.clone().unwrap_or_default(),
+            tiers.integration.clone().unwrap_or_default(),
+            tiers.unit.clone().unwrap_or_default(),
+            non_empty(evidence.note.clone()),
+        )
+    });
+    let debt_owned = args.evidence_debt.as_ref().map(|debt| {
+        (
+            debt.suite.clone(),
+            debt.specs.clone(),
+            non_empty(debt.note.clone()),
+        )
+    });
+    let receipt_is_success = matches!(result, SubmitResult::Success);
+    let receipt_has_debt = debt_owned.is_some();
+    let summary = non_empty(args.summary.clone());
+    let commit_hash = non_empty(args.commit_hash.clone());
+    let clock = Arc::clone(&ctx.clock);
+    let project_key = address.project_key;
+    let slug = args.slug.clone();
+    let local_id = args.local_id.clone();
+    let checkout_root = address.project_root.to_string_lossy().into_owned();
+    let outcome = task_db_call!(ctx, |conn| {
+        let mut conn = conn;
+        let blocked = blocked_owned
+            .as_ref()
+            .map(|(reason, kind, recurrence_of)| BlockedInfo {
+                reason: reason.as_str(),
+                kind: kind.as_deref(),
+                recurrence_of: recurrence_of.as_deref(),
+            });
+        let (fg_created, fg_modified, fg_removed) = file_groups_owned.as_ref().map_or(
+            (Vec::new(), Vec::new(), Vec::new()),
+            |(created, modified, removed, _)| (created.clone(), modified.clone(), removed.clone()),
+        );
+        let fg_created_refs = str_refs(&fg_created);
+        let fg_modified_refs = str_refs(&fg_modified);
+        let fg_removed_refs = str_refs(&fg_removed);
+        let file_groups = file_groups_owned.as_ref().map(|_| ChangedFiles {
+            created: fg_created_refs.as_slice(),
+            modified: fg_modified_refs.as_slice(),
+            removed: fg_removed_refs.as_slice(),
+        });
+        let gates = gates_owned
+            .as_ref()
+            .map(|(compile, fmt, lint, test, coverage)| SettlementGates {
+                compile: *compile,
+                fmt: *fmt,
+                lint: *lint,
+                test: *test,
+                coverage: *coverage,
+            });
+        let (ev_face, ev_artifacts, ev_integration, ev_unit, ev_note) =
+            evidence_owned.as_ref().map_or(
+                (String::new(), Vec::new(), Vec::new(), Vec::new(), None),
+                |(face, artifacts, integration, unit, note)| {
+                    (
+                        face.clone(),
+                        artifacts.clone(),
+                        integration.clone(),
+                        unit.clone(),
+                        note.clone(),
+                    )
+                },
+            );
+        let ev_artifacts_refs = str_refs(&ev_artifacts);
+        let ev_integration_refs = str_refs(&ev_integration);
+        let ev_unit_refs = str_refs(&ev_unit);
+        let evidence = evidence_owned.as_ref().map(|_| RuntimeEvidence {
+            face: ev_face.as_str(),
+            artifacts: ev_artifacts_refs.as_slice(),
+            integration: ev_integration_refs.as_slice(),
+            unit: ev_unit_refs.as_slice(),
+            note: ev_note.as_deref(),
+        });
+        let (debt_suite, debt_specs, debt_note) = debt_owned
+            .as_ref()
+            .map_or((String::new(), Vec::new(), None), |(suite, specs, note)| {
+                (suite.clone(), specs.clone(), note.clone())
+            });
+        let debt_specs_refs = str_refs(&debt_specs);
+        let evidence_debt = debt_owned.as_ref().map(|_| EvidenceDebt {
+            suite: debt_suite.as_str(),
+            specs: debt_specs_refs.as_slice(),
+            note: debt_note.as_deref(),
+        });
+        let files_top = file_groups_owned
+            .as_ref()
+            .map(|(_, _, _, top)| str_refs(top));
+        let input = SubmitInput {
+            project_key: &project_key,
+            slug: &slug,
+            local_id: &local_id,
+            result,
+            summary: summary.as_deref(),
+            blocked,
+            ac_results_json: ac_results_json.as_deref(),
+            commit_hash: commit_hash.as_deref(),
+            files: files_top.as_deref(),
+            file_groups,
+            gates,
+            evidence,
+            evidence_debt,
+            checkout_root: Some(&checkout_root),
+            session_id: None,
+        };
+        forge_task::submit::submit(&mut conn, clock.as_ref(), &input)
+            .map_err(|err| ForgeMcpError::from_task(&err))
+    })?;
+    let mut lines = vec![
+        format!(
+            "json: {}",
+            json!({
+                "taskId": outcome.task_id,
+                "status": outcome.status.as_str(),
+                "settlementId": outcome.settlement_id,
+                "seq": outcome.seq,
+            })
+        ),
+        format!(
+            "- settlement: seq {}（id {}）",
+            outcome.seq, outcome.settlement_id
+        ),
+    ];
+    for diagnostic in &outcome.hook_diagnostics {
+        lines.push(format!(
+            "- hook diagnostic: [{}] {}",
+            diagnostic.code(),
+            diagnostic
+        ));
+    }
+    let next_steps: Vec<String> = match (receipt_is_success, receipt_has_debt) {
+        (true, true) => vec!["欠账卡已自动派生，不要手工建卡；下一轮领取会带上".to_owned()],
+        (true, false) => vec!["本卡完成；下一张由调度工具领取".to_owned()],
+        (false, _) => vec![
+            "源任务已被阻塞并自动建修复卡（见 list_tasks 的 fix- 卡）；等待修复卡被领取即可，不要直接改源任务".to_owned(),
+        ],
+    };
+    Ok(render::task_write_receipt(
+        format!(
+            "✓ 结算完成：{}/{} → {}",
+            args.slug,
+            args.local_id,
+            outcome.status.as_str()
+        ),
+        lines,
+        &next_steps,
+    ))
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "复核结论的呈现与派生修复卡诊断同属一份回执装配"
+)]
+async fn handle_review_task_ac(
+    ctx: &ServerCtx,
+    args: ReviewTaskAcArgs,
+) -> Result<String, ForgeMcpError> {
+    let address = ctx.resolver.resolve(args.project_path.as_deref())?;
+    let clock = Arc::clone(&ctx.clock);
+    let project_key = address.project_key;
+    let slug = args.slug.clone();
+    let local_id = args.local_id.clone();
+    let note = non_empty(args.note.clone());
+    let results: Vec<(String, bool, String, Vec<String>)> = args
+        .results
+        .iter()
+        .map(|item| {
+            (
+                item.criterion.clone(),
+                item.met,
+                item.evidence.clone(),
+                item.sources.clone().unwrap_or_default(),
+            )
+        })
+        .collect();
+    let outcome = task_db_call!(ctx, |conn| {
+        let mut conn = conn;
+        let source_refs: Vec<Vec<&str>> = results
+            .iter()
+            .map(|(_, _, _, sources)| str_refs(sources))
+            .collect();
+        let verdicts: Vec<forge_task::review::ReviewVerdictItem> = results
+            .iter()
+            .zip(&source_refs)
+            .map(
+                |((criterion, met, evidence, _), sources)| forge_task::review::ReviewVerdictItem {
+                    criterion,
+                    met: *met,
+                    evidence,
+                    sources,
+                },
+            )
+            .collect();
+        let input = forge_task::review::ReviewInput {
+            project_key: &project_key,
+            slug: &slug,
+            local_id: &local_id,
+            results: &verdicts,
+            note: note.as_deref(),
+            caller: forge_task::review::ReviewCaller::MainAgent,
+        };
+        forge_task::review::review_task_ac(&mut conn, clock.as_ref(), &input)
+            .map_err(|err| ForgeMcpError::from_task(&err))
+    })?;
+    let review_success = matches!(outcome.result, SubmitResult::Success);
+    let mut lines = vec![format!(
+        "json: {}",
+        json!({
+            "result": if review_success { "success" } else { "blocked" },
+            "settlementSeq": outcome.settlement_seq,
+            "unaligned": outcome.unaligned,
+            "absorbed": outcome.absorbed,
+            "derivedFixTaskRef": outcome.derived_fix_task.as_ref().map(|fix| json!({
+                "slug": fix.slug,
+                "localId": fix.local_id,
+            })),
+        })
+    )];
+    for verdict in &outcome.verdicts {
+        lines.push(format!(
+            "- {}：{}（matched: {}）",
+            verdict.criterion,
+            if verdict.met { "达成" } else { "未达成" },
+            if matches!(verdict.matched, ReviewMatched::Definition) {
+                "definition"
+            } else {
+                "settlement"
+            }
+        ));
+    }
+    if !outcome.unaligned.is_empty() {
+        lines.push(format!("- unaligned: {}", outcome.unaligned.join(" / ")));
+    }
+    if !outcome.absorbed.is_empty() {
+        lines.push(format!("- absorbed: {}", outcome.absorbed.len()));
+    }
+    if let Some(fix) = &outcome.derived_fix_task {
+        lines.push(format!(
+            "- derivedFixTaskRef: {}/{}",
+            fix.slug, fix.local_id
+        ));
+    }
+    if let Some(diagnostics) = outcome.diagnostics.as_deref() {
+        lines.push(format!("- diagnostics: {diagnostics}"));
+    }
+    Ok(render::task_write_receipt(
+        format!(
+            "✓ 判据复核完成：{}/{}（结算行 #{}，{}）",
+            args.slug,
+            args.local_id,
+            outcome.settlement_seq,
+            if review_success {
+                "全部达成"
+            } else {
+                "存在未达成"
+            }
+        ),
+        lines,
+        &[
+            "未达成时按修复卡重新派发".to_owned(),
+            "有更多待复核任务则继续逐张调用".to_owned(),
+        ],
+    ))
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct SubmitTaskArgs {
+    #[schemars(description = "Container slug.")]
+    pub slug: String,
+    #[schemars(description = "Local task key within the container.")]
+    pub local_id: String,
+    #[schemars(
+        with = "String",
+        description = "Settlement verdict: success | blocked."
+    )]
+    pub result: String,
+    #[schemars(
+        with = "String",
+        description = "One-line result sentence; required for result=success."
+    )]
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[schemars(
+        description = "One item per acceptance criterion, same count and order as the definition side: {criterion, met, evidence?}. Required when the task has criteria."
+    )]
+    #[serde(default)]
+    pub ac_results: Option<Vec<AcResultArg>>,
+    #[schemars(
+        description = "Real-machine evidence {face: ui|public-api, artifacts[], tiers{integration[], unit[]}, note?}; every tiers path must appear in artifacts and artifacts must exist on disk."
+    )]
+    #[serde(default)]
+    pub evidence: Option<EvidenceArg>,
+    #[schemars(
+        description = "Evidence-debt declaration {suite, specs[], note?}; only for cards whose tiers include ui or public-api, specs must be e2e journey spec files present in the checkout."
+    )]
+    #[serde(default)]
+    pub evidence_debt: Option<EvidenceDebtArg>,
+    #[schemars(
+        description = "Changed files {created[], modified[], removed[]}; commit_hash is required when files are declared."
+    )]
+    #[serde(default)]
+    pub files: Option<FilesArg>,
+    #[schemars(
+        with = "String",
+        description = "Commit hash containing the change; required when files are declared."
+    )]
+    #[serde(default)]
+    pub commit_hash: Option<String>,
+    #[schemars(
+        description = "Quality gate results {compile?, fmt?, lint?, test?, coverage?} — the four booleans must be given together (all-or-none)."
+    )]
+    #[serde(default)]
+    pub gate: Option<GateArg>,
+    #[schemars(
+        description = "Required for result=blocked: {reason (non-empty), kind: new-problem|same-family-recurrence, recurrence_of?}; kind defaults to new-problem."
+    )]
+    #[serde(default)]
+    pub blocked: Option<BlockedArg>,
+    #[schemars(
+        with = "String",
+        description = "Optional project root (absolute path). Defaults to the server process working directory."
+    )]
+    #[serde(default)]
+    pub project_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct AcResultArg {
+    #[schemars(
+        with = "String",
+        description = "Criterion text aligned with the definition side."
+    )]
+    pub criterion: String,
+    #[schemars(description = "Whether this criterion is met.")]
+    pub met: bool,
+    #[schemars(
+        with = "String",
+        description = "One-line proof (test/command + result; long output goes to disk, pass only the path)."
+    )]
+    #[serde(default)]
+    pub evidence: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct EvidenceArg {
+    #[schemars(
+        with = "String",
+        description = "Primary runtime face the end consumer perceives: ui | public-api."
+    )]
+    #[serde(default)]
+    pub face: Option<String>,
+    #[schemars(
+        with = "String",
+        description = "Artifact paths (screenshots/logs/trace/test files); every entry must exist on disk."
+    )]
+    #[serde(default)]
+    pub artifacts: Option<Vec<String>>,
+    #[schemars(
+        description = "Delivery-tier test paths taken from artifacts: {integration[], unit[]}."
+    )]
+    #[serde(default)]
+    pub tiers: Option<TiersArg>,
+    #[schemars(
+        with = "String",
+        description = "Evidence method and environment notes (optional)."
+    )]
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+pub struct TiersArg {
+    #[serde(default)]
+    #[schemars(
+        with = "String",
+        description = "Integration test paths covering the changed surface (required non-empty when the card declares internal-api)."
+    )]
+    pub integration: Option<Vec<String>>,
+    #[serde(default)]
+    #[schemars(
+        with = "String",
+        description = "Unit test paths covering the changed surface (required non-empty when the card declares function)."
+    )]
+    pub unit: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct EvidenceDebtArg {
+    #[schemars(
+        with = "String",
+        description = "e2e evidence-debt suite name (e.g. 'e2e')."
+    )]
+    pub suite: String,
+    #[schemars(
+        with = "String",
+        description = "Spec paths the owed e2e assertions cover (must be e2e journey spec files present in the checkout)."
+    )]
+    pub specs: Vec<String>,
+    #[schemars(
+        with = "String",
+        description = "What evidence is owed and why (optional)."
+    )]
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct FilesArg {
+    #[serde(default)]
+    #[schemars(with = "String", description = "Files created by this task.")]
+    pub created: Vec<String>,
+    #[serde(default)]
+    #[schemars(with = "String", description = "Files modified by this task.")]
+    pub modified: Vec<String>,
+    #[serde(default)]
+    #[schemars(with = "String", description = "Files deleted by this task.")]
+    pub removed: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct GateArg {
+    #[serde(default)]
+    #[schemars(description = "Type check / build passed.")]
+    pub compile: Option<bool>,
+    #[serde(default)]
+    #[schemars(description = "Formatting passed.")]
+    pub fmt: Option<bool>,
+    #[serde(default)]
+    #[schemars(description = "Lint passed.")]
+    pub lint: Option<bool>,
+    #[serde(default)]
+    #[schemars(description = "Tests passed.")]
+    pub test: Option<bool>,
+    #[serde(default)]
+    #[schemars(description = "Optional fraction of tests covered (0-1).")]
+    pub coverage: Option<f64>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct BlockedArg {
+    #[schemars(with = "String", description = "Why the task is blocked (non-empty).")]
+    pub reason: String,
+    #[schemars(
+        with = "String",
+        description = "Root-cause classification: new-problem | same-family-recurrence; defaults to new-problem."
+    )]
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[schemars(
+        with = "String",
+        description = "Predecessor bug id from the ledger recurrence chain (optional, accepted without validation this phase)."
+    )]
+    #[serde(default)]
+    pub recurrence_of: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct ReviewTaskAcArgs {
+    #[schemars(description = "Container slug.")]
+    pub slug: String,
+    #[schemars(description = "Local task key within the container.")]
+    pub local_id: String,
+    #[schemars(
+        description = "One result per criterion: {criterion (verbatim from the definition side or a historical settlement item), met, evidence, sources?}."
+    )]
+    pub results: Vec<ReviewResultArg>,
+    #[schemars(
+        with = "String",
+        description = "Optional review note (stored as the settlement row summary)."
+    )]
+    #[serde(default)]
+    pub note: Option<String>,
+    #[schemars(
+        with = "String",
+        description = "Optional project root (absolute path). Defaults to the server process working directory."
+    )]
+    #[serde(default)]
+    pub project_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct ReviewResultArg {
+    #[schemars(
+        with = "String",
+        description = "Criterion text, verbatim hit against definition-side criteria or historical settlement items."
+    )]
+    pub criterion: String,
+    #[schemars(description = "Whether this criterion is met.")]
+    pub met: bool,
+    #[schemars(with = "String", description = "Evidence for the verdict.")]
+    pub evidence: String,
+    #[schemars(
+        with = "String",
+        description = "Historical settlement item texts absorbed by this verdict; the union must cover every unalignable item of the latest settlement."
+    )]
+    #[serde(default)]
+    pub sources: Option<Vec<String>>,
+}

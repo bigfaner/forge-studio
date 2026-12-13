@@ -6,9 +6,21 @@ use forge_spec::machines::{SPEC_MACHINE, SpecStatus};
 use forge_spec::repos::{SpecRow, spec_status_to_str};
 use forge_spec::service::SpecService;
 use forge_spec::specs::{TransitionActor, TransitionSpecInput};
+use forge_task::machines::TaskStatus;
 use serde_json::json;
 
 use crate::errors::ForgeMcpError;
+
+pub fn parse_task_status(value: &str) -> Result<TaskStatus, ForgeMcpError> {
+    TaskStatus::all()
+        .into_iter()
+        .find(|status| status.as_str() == value)
+        .ok_or_else(|| {
+            ForgeMcpError::args_invalid(format!(
+                "to_status 词表外：{value}（合法：pending/in_progress/completed/blocked/suspended/interrupted/skipped/rejected）"
+            ))
+        })
+}
 
 pub fn transition_spec(
     service: &SpecService,
