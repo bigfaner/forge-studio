@@ -1,14 +1,16 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::decision::{BranchDecision, BranchFacts, DecisionReject, RepoHead, decide_branch};
+use super::decision::{BranchDecision, BranchFacts, RepoHead, decide_after_fetch, decide_branch};
 use super::fetch::{fetch_prune_origin, origin_configured, ref_exists};
 use super::include_paths::validate_include_path;
 use super::paths::{derive_default_worktree_path, effective_worktrees_root};
-use super::{CreateOutcome, CreateRequest, WorktreeDeps, WorktreeDiagnostic, WorktreeError};
-use crate::project_key::{
-    WorktreeEntry, branch_short_name, find_exact_worktree_entry, parse_worktree_porcelain,
+use super::shared::{
+    layer3_source, list_entries, local_checked_out_elsewhere, main_checkout_root,
+    map_decision_reject, probe_head, validate_branch_name, verify_source,
 };
+use super::{CreateOutcome, CreateRequest, WorktreeDeps, WorktreeDiagnostic, WorktreeError};
+use crate::project_key::{WorktreeEntry, branch_short_name, find_exact_worktree_entry};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BranchOwnership {
@@ -41,7 +43,7 @@ pub fn create(
     deps: &WorktreeDeps<'_>,
     request: &CreateRequest<'_>,
 ) -> Result<CreateOutcome, WorktreeError> {
-    let entries = list_worktrees(deps, request.cwd)?;
+    let entries = list_entries(deps, request.cwd)?;
     let main_root = main_checkout_root(deps, &entries)?;
     let branch = request.branch.unwrap_or(request.name);
     let target = resolve_target_path(&main_root, request)?;
@@ -117,18 +119,39 @@ fn plan_add(
             ownership: BranchOwnership::ReuseExisting,
         }),
         BranchDecision::TrackOrigin => Ok(track_plan(ctx.target_text, ctx.branch)),
-        BranchDecision::ProbeOrigin => plan_probe_origin(deps, request, ctx),
-        BranchDecision::NewFrom { source } => Ok(AddPlan {
-            args: vec![
-                "worktree".to_owned(),
-                "add".to_owned(),
-                "-b".to_owned(),
-                ctx.branch.to_owned(),
-                ctx.target_text.to_owned(),
-                source.to_owned(),
-            ],
-            ownership: BranchOwnership::NewLocal,
-        }),
+        BranchDecision::NewFrom { source } => layer3_plan(deps, ctx, request.from, source),
+        BranchDecision::ProbeOrigin => {
+            let resolved = probe_decision(deps, request, ctx)?;
+            plan_add(deps, request, ctx, &resolved)
+        }
+    }
+}
+
+fn probe_decision(
+    deps: &WorktreeDeps<'_>,
+    request: &CreateRequest<'_>,
+    ctx: &mut AddContext<'_>,
+) -> Result<BranchDecision, WorktreeError> {
+    if !origin_configured(deps, request.cwd)? {
+        return Ok(layer3_fallback(ctx.head, request.from));
+    }
+    if let Err(reason) = fetch_prune_origin(deps, request.cwd) {
+        ctx.diagnostics
+            .push(WorktreeDiagnostic::FetchPruneFailed { reason });
+        return Ok(layer3_fallback(ctx.head, request.from));
+    }
+    let exists = ref_exists(
+        deps,
+        request.cwd,
+        &format!("refs/remotes/origin/{}", ctx.branch),
+    )?;
+    decide_after_fetch(exists, layer3_fallback(ctx.head, request.from))
+        .map_err(|reject| map_decision_reject(&reject))
+}
+
+fn layer3_fallback(head: &RepoHead, from: Option<&str>) -> BranchDecision {
+    BranchDecision::NewFrom {
+        source: layer3_source(head, from),
     }
 }
 
@@ -147,38 +170,15 @@ fn track_plan(target_text: &str, branch: &str) -> AddPlan {
     }
 }
 
-fn plan_probe_origin(
-    deps: &WorktreeDeps<'_>,
-    request: &CreateRequest<'_>,
-    ctx: &mut AddContext<'_>,
-) -> Result<AddPlan, WorktreeError> {
-    if !origin_configured(deps, request.cwd)? {
-        return layer3_plan(deps, ctx, request.from);
-    }
-    if let Err(reason) = fetch_prune_origin(deps, request.cwd) {
-        ctx.diagnostics
-            .push(WorktreeDiagnostic::FetchPruneFailed { reason });
-        return layer3_plan(deps, ctx, request.from);
-    }
-    if ref_exists(
-        deps,
-        request.cwd,
-        &format!("refs/remotes/origin/{}", ctx.branch),
-    )? {
-        return Ok(track_plan(ctx.target_text, ctx.branch));
-    }
-    layer3_plan(deps, ctx, request.from)
-}
-
 fn layer3_plan(
     deps: &WorktreeDeps<'_>,
     ctx: &mut AddContext<'_>,
     from: Option<&str>,
+    source: &str,
 ) -> Result<AddPlan, WorktreeError> {
     if let Some(explicit) = from {
-        verify_source(deps, Some(ctx.main_root), explicit)?;
+        verify_source(deps, ctx.main_root, explicit)?;
     }
-    let source = layer3_source(ctx.head, from);
     Ok(AddPlan {
         args: vec![
             "worktree".to_owned(),
@@ -186,7 +186,7 @@ fn layer3_plan(
             "-b".to_owned(),
             ctx.branch.to_owned(),
             ctx.target_text.to_owned(),
-            source,
+            source.to_owned(),
         ],
         ownership: BranchOwnership::NewLocal,
     })
@@ -316,52 +316,6 @@ fn run_step(deps: &WorktreeDeps<'_>, cwd: Option<&Path>, args: &[&str]) -> Resul
     }
 }
 
-fn verify_source(
-    deps: &WorktreeDeps<'_>,
-    cwd: Option<&Path>,
-    source: &str,
-) -> Result<(), WorktreeError> {
-    let args = ["rev-parse", "--verify", source];
-    let output =
-        deps.runner
-            .run("git", &args, cwd)
-            .map_err(|error| WorktreeError::GitCommandFailed {
-                reason: super::git_spawn_reason(&error.message),
-            })?;
-    if output.code == 0 {
-        Ok(())
-    } else {
-        Err(WorktreeError::SourceBranchMissing)
-    }
-}
-
-fn list_worktrees(
-    deps: &WorktreeDeps<'_>,
-    cwd: &Path,
-) -> Result<Vec<WorktreeEntry>, WorktreeError> {
-    let output = deps
-        .runner
-        .run("git", &["worktree", "list", "--porcelain"], Some(cwd))
-        .map_err(|_| WorktreeError::NotAGitRepository)?;
-    if output.code != 0 {
-        return Err(WorktreeError::NotAGitRepository);
-    }
-    let entries = parse_worktree_porcelain(&output.stdout);
-    if entries.is_empty() {
-        return Err(WorktreeError::NotAGitRepository);
-    }
-    Ok(entries)
-}
-
-fn main_checkout_root(
-    deps: &WorktreeDeps<'_>,
-    entries: &[WorktreeEntry],
-) -> Result<PathBuf, WorktreeError> {
-    deps.canonicalize
-        .canonical(Path::new(&entries[0].path))
-        .map_err(|_| WorktreeError::NotAGitRepository)
-}
-
 fn resolve_target_path(
     main_root: &Path,
     request: &CreateRequest<'_>,
@@ -413,73 +367,6 @@ fn reject_non_empty_unregistered(
         return Ok(());
     }
     Err(WorktreeError::DirectoryNotEmpty)
-}
-
-fn validate_branch_name(
-    deps: &WorktreeDeps<'_>,
-    cwd: &Path,
-    branch: &str,
-) -> Result<(), WorktreeError> {
-    let args = ["check-ref-format", "--branch", branch];
-    let output = deps.runner.run("git", &args, Some(cwd)).map_err(|error| {
-        WorktreeError::GitCommandFailed {
-            reason: super::git_spawn_reason(&error.message),
-        }
-    })?;
-    if output.code == 0 {
-        Ok(())
-    } else {
-        Err(WorktreeError::BranchNameInvalid)
-    }
-}
-
-fn probe_head(deps: &WorktreeDeps<'_>, cwd: &Path) -> Result<RepoHead, WorktreeError> {
-    let rev = deps
-        .runner
-        .run("git", &["rev-parse", "HEAD"], Some(cwd))
-        .map_err(|error| WorktreeError::GitCommandFailed {
-            reason: super::git_spawn_reason(&error.message),
-        })?;
-    if rev.code != 0 {
-        return Ok(RepoHead::Unborn);
-    }
-    let sha = rev.stdout.trim().to_owned();
-    let symbolic = deps
-        .runner
-        .run("git", &["symbolic-ref", "--quiet", "HEAD"], Some(cwd))
-        .map_err(|error| WorktreeError::GitCommandFailed {
-            reason: super::git_spawn_reason(&error.message),
-        })?;
-    if symbolic.code == 0 {
-        Ok(RepoHead::OnBranch(symbolic.stdout.trim().to_owned()))
-    } else {
-        Ok(RepoHead::Detached { sha })
-    }
-}
-
-fn local_checked_out_elsewhere(entries: &[WorktreeEntry], branch: &str) -> bool {
-    let full_ref = format!("refs/heads/{branch}");
-    entries
-        .iter()
-        .any(|entry| entry.branch.as_deref() == Some(full_ref.as_str()))
-}
-
-fn layer3_source(head: &RepoHead, from: Option<&str>) -> String {
-    match from {
-        Some(source) => source.to_owned(),
-        None => match head {
-            RepoHead::Detached { sha } => sha.clone(),
-            RepoHead::OnBranch(_) | RepoHead::Unborn => "HEAD".to_owned(),
-        },
-    }
-}
-
-fn map_decision_reject(reject: &DecisionReject) -> WorktreeError {
-    match reject {
-        DecisionReject::BranchCheckedOut => WorktreeError::BranchCheckedOut,
-        DecisionReject::SourceMissing => WorktreeError::SourceBranchMissing,
-        DecisionReject::Unborn => WorktreeError::UnbornRepository,
-    }
 }
 
 fn run_git_argv(

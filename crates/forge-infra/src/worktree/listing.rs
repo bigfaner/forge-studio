@@ -1,31 +1,17 @@
 use std::path::Path;
 
 use super::paths::effective_worktrees_root;
+use super::shared::{list_entries, main_checkout_root};
 use super::{ListOutcome, WorktreeDeps, WorktreeError, WorktreeItem};
-use crate::project_key::{
-    WorktreeEntry, branch_short_name, exact_path_key, parse_worktree_porcelain,
-};
+use crate::project_key::{WorktreeEntry, branch_short_name, exact_path_key};
 
 pub fn list(
     deps: &WorktreeDeps<'_>,
     cwd: &Path,
     worktrees_root: Option<&Path>,
 ) -> Result<ListOutcome, WorktreeError> {
-    let output = deps
-        .runner
-        .run("git", &["worktree", "list", "--porcelain"], Some(cwd))
-        .map_err(|_| WorktreeError::NotAGitRepository)?;
-    if output.code != 0 {
-        return Err(WorktreeError::NotAGitRepository);
-    }
-    let entries = parse_worktree_porcelain(&output.stdout);
-    if entries.is_empty() {
-        return Err(WorktreeError::NotAGitRepository);
-    }
-    let main_root = deps
-        .canonicalize
-        .canonical(Path::new(&entries[0].path))
-        .map_err(|_| WorktreeError::NotAGitRepository)?;
+    let entries = list_entries(deps, cwd)?;
+    let main_root = main_checkout_root(deps, &entries)?;
     let effective_root = effective_worktrees_root(&main_root, worktrees_root);
     let worktrees = entries
         .iter()

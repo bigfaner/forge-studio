@@ -10,6 +10,7 @@ pub mod decision;
 pub(crate) mod fetch;
 pub mod include_paths;
 pub mod paths;
+mod shared;
 
 pub use completion::{CompletionInputs, CompletionRole, collect_candidates};
 pub use create::create;

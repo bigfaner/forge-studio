@@ -183,9 +183,16 @@ fn status_locates_enclosing_worktree_from_subdirectory() {
     let sub_dir = worktree_path.join("nested");
     fs::create_dir_all(&sub_dir).expect("建子目录");
 
+    repo.runner.clear_records();
     let report = status(&deps(&repo), &sub_dir, None, None).expect("子目录无参定位应成功");
+    let calls = repo.runner.records();
 
     assert_eq!(report.branch, BranchState::On("wt1".to_owned()));
+    assert_eq!(
+        calls.first().map(|call| call.cwd.as_deref()),
+        Some(Some(sub_dir.as_path())),
+        "定位类查询应以传入 cwd 执行 porcelain 拉取"
+    );
 }
 
 #[test]

@@ -20,10 +20,6 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub(crate) struct RecordedCall {
     pub(crate) program: String,
     pub(crate) args: Vec<String>,
-    #[expect(
-        dead_code,
-        reason = "cwd 断言锚由后续任务卡的定位语义用例消费，先按替身规格记录"
-    )]
     pub(crate) cwd: Option<PathBuf>,
     pub(crate) timeout: Option<Duration>,
 }
@@ -284,6 +280,25 @@ pub(crate) fn init_bare_remote() -> TempDir {
 pub(crate) fn add_origin(repo: &TempRepo, remote_dir: &Path) {
     let remote = remote_dir.to_string_lossy().into_owned();
     run_git(repo, &["remote", "add", "origin", &remote]);
+}
+
+#[cfg(test)]
+mod record_tests {
+    use super::*;
+
+    #[test]
+    fn recorded_calls_carry_the_requested_cwd() {
+        let repo = init_repo();
+        repo.runner.clear_records();
+        run_git(&repo, &["status", "--porcelain"]);
+        let calls = repo.runner.records();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].cwd.as_deref(),
+            Some(repo.path()),
+            "记录的 cwd 须等于调用传入的 cwd"
+        );
+    }
 }
 
 #[cfg(test)]

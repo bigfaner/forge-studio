@@ -1,20 +1,16 @@
 use std::path::{Path, PathBuf};
 
 use super::paths::{effective_worktrees_root, resolve_target};
+use super::shared::{list_entries, main_checkout_root};
 use super::{RemoveOutcome, RemoveRequest, WorktreeDeps, WorktreeDiagnostic, WorktreeError};
-use crate::project_key::{
-    WorktreeEntry, branch_short_name, exact_path_key, parse_worktree_porcelain,
-};
+use crate::project_key::{WorktreeEntry, branch_short_name, exact_path_key};
 
 pub fn remove(
     deps: &WorktreeDeps<'_>,
     request: &RemoveRequest<'_>,
 ) -> Result<RemoveOutcome, WorktreeError> {
     let entries = list_entries(deps, request.cwd)?;
-    let main_root = deps
-        .canonicalize
-        .canonical(Path::new(&entries[0].path))
-        .map_err(|_| WorktreeError::NotAGitRepository)?;
+    let main_root = main_checkout_root(deps, &entries)?;
     let effective_root = effective_worktrees_root(&main_root, request.worktrees_root);
     let entry = resolve_target(&entries, &effective_root, request.target)?;
     if is_main_entry(entry, &entries[0]) {
@@ -86,21 +82,6 @@ fn branch_still_exists(deps: &WorktreeDeps<'_>, main_root: &Path, branch: &str) 
             Some(main_root),
         )
         .is_ok_and(|output| output.code == 0)
-}
-
-fn list_entries(deps: &WorktreeDeps<'_>, cwd: &Path) -> Result<Vec<WorktreeEntry>, WorktreeError> {
-    let output = deps
-        .runner
-        .run("git", &["worktree", "list", "--porcelain"], Some(cwd))
-        .map_err(|_| WorktreeError::NotAGitRepository)?;
-    if output.code != 0 {
-        return Err(WorktreeError::NotAGitRepository);
-    }
-    let entries = parse_worktree_porcelain(&output.stdout);
-    if entries.is_empty() {
-        return Err(WorktreeError::NotAGitRepository);
-    }
-    Ok(entries)
 }
 
 fn is_main_entry(entry: &WorktreeEntry, main: &WorktreeEntry) -> bool {
