@@ -51,8 +51,16 @@ pub enum TaskError {
     },
     #[error("summary required")]
     SummaryRequired,
+    #[error("runtime evidence required for tiers: {}", fmt_list(faces))]
+    RuntimeEvidenceRequired { faces: Vec<String> },
+    #[error("evidence tier paths missing from artifacts: {}", fmt_list(paths))]
+    EvidenceTierNotInArtifacts { paths: Vec<String> },
     #[error("tool args invalid: {detail}")]
     ToolArgsInvalid { detail: String },
+}
+
+fn fmt_list(values: &[String]) -> String {
+    values.join(", ")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,6 +107,8 @@ impl TaskError {
             Self::TaskExists { .. } => "ERR_TASK_EXISTS",
             Self::BatchInvalid { .. } => "ERR_BATCH_INVALID",
             Self::SummaryRequired => "ERR_SUMMARY_REQUIRED",
+            Self::RuntimeEvidenceRequired { .. } => "ERR_RUNTIME_EVIDENCE_REQUIRED",
+            Self::EvidenceTierNotInArtifacts { .. } => "ERR_EVIDENCE_TIER_NOT_IN_ARTIFACTS",
             Self::ToolArgsInvalid { .. } => "ERR_TOOL_ARGS_INVALID",
         }
     }

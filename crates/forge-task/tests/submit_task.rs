@@ -7,7 +7,9 @@ mod support;
 
 use forge_task::add::{AddTaskInput, add_task};
 use forge_task::claim::{ClaimInput, claim};
-use forge_task::submit::{BlockedInfo, SettlementGates, SubmitInput, SubmitResult, submit};
+use forge_task::submit::{
+    BlockedInfo, EvidenceDebt, RuntimeEvidence, SettlementGates, SubmitInput, SubmitResult, submit,
+};
 use serde_json::Value;
 use support::{add_fixture_task, fixed_clock, open_task_db, status_of};
 
@@ -19,6 +21,7 @@ fn add_with_ac(
     conn: &rusqlite::Connection,
     clock: &support::FixedClock,
     ac_json: Option<&str>,
+    tiers_json: Option<&str>,
 ) -> forge_task::add::AddTaskResult {
     add_task(
         conn,
@@ -30,13 +33,24 @@ fn add_with_ac(
             brief: Some("切片简报"),
             acceptance_criteria_json: ac_json,
             priority: None,
-            tiers_json: None,
+            tiers_json,
             scope_json: None,
             context_json: None,
             depends_on: &[],
         },
     )
     .expect("add fixture task")
+}
+
+#[cfg(test)]
+fn claimed_with_tiers(
+    conn: &mut rusqlite::Connection,
+    tiers_json: &str,
+) -> forge_task::add::AddTaskResult {
+    let clock = fixed_clock();
+    let task = add_with_ac(conn, &clock, None, Some(tiers_json));
+    claim(conn, &clock, &claim_input(&task.local_id)).expect("claim to in_progress");
+    task
 }
 
 #[cfg(test)]
@@ -55,9 +69,24 @@ fn claimed_with_ac(
     ac_json: Option<&str>,
 ) -> forge_task::add::AddTaskResult {
     let clock = fixed_clock();
-    let task = add_with_ac(conn, &clock, ac_json);
+    let task = add_with_ac(conn, &clock, ac_json, None);
     claim(conn, &clock, &claim_input(&task.local_id)).expect("claim to in_progress");
     task
+}
+
+#[cfg(test)]
+fn evidence<'a>(
+    artifacts: &'a [&'a str],
+    integration: &'a [&'a str],
+    unit: &'a [&'a str],
+) -> RuntimeEvidence<'a> {
+    RuntimeEvidence {
+        face: "internal-api",
+        artifacts,
+        integration,
+        unit,
+        note: None,
+    }
 }
 
 #[cfg(test)]
@@ -73,6 +102,8 @@ fn success_input<'a>(local_id: &'a str, summary: &'a str) -> SubmitInput<'a> {
         commit_hash: None,
         files: None,
         gates: None,
+        evidence: None,
+        evidence_debt: None,
         session_id: None,
     }
 }
@@ -94,7 +125,18 @@ fn blocked_input<'a>(local_id: &'a str, reason: &'a str) -> SubmitInput<'a> {
         commit_hash: None,
         files: None,
         gates: None,
+        evidence: None,
+        evidence_debt: None,
         session_id: None,
+    }
+}
+
+#[cfg(test)]
+fn debt<'a>(specs: &'a [&'a str]) -> EvidenceDebt<'a> {
+    EvidenceDebt {
+        suite: "e2e",
+        specs,
+        note: None,
     }
 }
 
@@ -229,7 +271,7 @@ fn settlement_seq_increments_within_the_task_chain() {
     let root = tempfile::tempdir().expect("tempdir");
     let mut conn = open_task_db(&root.path().join("t.db"));
     let clock = fixed_clock();
-    let task = add_with_ac(&conn, &clock, None);
+    let task = add_with_ac(&conn, &clock, None, None);
     claim(&mut conn, &clock, &claim_input(&task.local_id)).expect("claim");
 
     submit(
@@ -378,7 +420,7 @@ fn rejected_settlement_writes_nothing() {
     let root = tempfile::tempdir().expect("tempdir");
     let mut conn = open_task_db(&root.path().join("t.db"));
     let clock = fixed_clock();
-    let task = add_with_ac(&conn, &clock, None);
+    let task = add_with_ac(&conn, &clock, None, None);
 
     let error = submit(
         &mut conn,
@@ -453,4 +495,167 @@ fn add_fixture_task_still_available_for_other_slices() {
     let clock = fixed_clock();
     let task = add_fixture_task(&conn, &clock, SLUG, &[]);
     assert_eq!(status_of(&conn, &task.task_id), "pending");
+}
+
+#[test]
+fn e2e_tiers_without_evidence_or_debt_are_rejected() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let task = claimed_with_tiers(&mut conn, r#"["ui","public-api"]"#);
+
+    let error = submit(
+        &mut conn,
+        &fixed_clock(),
+        &success_input(&task.local_id, "无真机证据"),
+    )
+    .expect_err("e2e tiers without evidence or debt must be rejected");
+
+    assert_eq!(error.code(), "ERR_RUNTIME_EVIDENCE_REQUIRED");
+    assert_eq!(status_of(&conn, &task.task_id), "in_progress");
+    assert_eq!(settlement_count(&conn, &task.task_id), 0);
+}
+
+#[test]
+fn evidence_debt_satisfies_e2e_tiers() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let task = claimed_with_tiers(&mut conn, r#"["ui"]"#);
+
+    let outcome = submit(
+        &mut conn,
+        &fixed_clock(),
+        &SubmitInput {
+            evidence_debt: Some(debt(&[".forge/specs/demo/spec.md"])),
+            ..success_input(&task.local_id, "欠账申报")
+        },
+    )
+    .expect("debt covers e2e tier");
+
+    assert_eq!(status_of(&conn, &outcome.task_id), "completed");
+    let evidence: Value = serde_json::from_str(
+        settlement_rows(&conn, &outcome.task_id)[0]["evidence_json"]
+            .as_str()
+            .expect("evidence json"),
+    )
+    .expect("evidence parses");
+    assert_eq!(
+        evidence["fields"]["evidenceDebt"]["specs"],
+        serde_json::json!([".forge/specs/demo/spec.md"])
+    );
+}
+
+#[test]
+fn internal_api_tier_requires_integration_test_path() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let task = claimed_with_tiers(&mut conn, r#"["internal-api"]"#);
+
+    let error = submit(
+        &mut conn,
+        &fixed_clock(),
+        &success_input(&task.local_id, "无集成测试路径"),
+    )
+    .expect_err("internal-api tier without integration path must be rejected");
+    assert_eq!(error.code(), "ERR_RUNTIME_EVIDENCE_REQUIRED");
+    assert_eq!(settlement_count(&conn, &task.task_id), 0);
+
+    let paths = ["crates/forge-task/tests/submit_task.rs"];
+    let outcome = submit(
+        &mut conn,
+        &fixed_clock(),
+        &SubmitInput {
+            evidence: Some(evidence(&paths, &paths, &[])),
+            ..success_input(&task.local_id, "集成测试路径齐备")
+        },
+    )
+    .expect("integration path satisfies internal-api tier");
+    assert_eq!(status_of(&conn, &outcome.task_id), "completed");
+}
+
+#[test]
+fn function_tier_requires_unit_test_path() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let task = claimed_with_tiers(&mut conn, r#"["function"]"#);
+
+    let error = submit(
+        &mut conn,
+        &fixed_clock(),
+        &success_input(&task.local_id, "无单元测试路径"),
+    )
+    .expect_err("function tier without unit path must be rejected");
+    assert_eq!(error.code(), "ERR_RUNTIME_EVIDENCE_REQUIRED");
+
+    let paths = ["crates/forge-task/src/submit.rs"];
+    let outcome = submit(
+        &mut conn,
+        &fixed_clock(),
+        &SubmitInput {
+            evidence: Some(evidence(&paths, &[], &paths)),
+            ..success_input(&task.local_id, "单元测试路径齐备")
+        },
+    )
+    .expect("unit path satisfies function tier");
+    assert_eq!(status_of(&conn, &outcome.task_id), "completed");
+}
+
+#[test]
+fn tier_paths_outside_artifacts_are_rejected() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let task = claimed_with_tiers(&mut conn, r#"["internal-api"]"#);
+
+    let error = submit(
+        &mut conn,
+        &fixed_clock(),
+        &SubmitInput {
+            evidence: Some(evidence(
+                &["crates/forge-task/tests/submit_task.rs"],
+                &["crates/forge-task/tests/missing.rs"],
+                &[],
+            )),
+            ..success_input(&task.local_id, "tiers 路径不在产物里")
+        },
+    )
+    .expect_err("tier path outside artifacts must be rejected");
+
+    assert_eq!(error.code(), "ERR_EVIDENCE_TIER_NOT_IN_ARTIFACTS");
+    assert_eq!(status_of(&conn, &task.task_id), "in_progress");
+    assert_eq!(settlement_count(&conn, &task.task_id), 0);
+}
+
+#[test]
+fn multiple_tiers_are_conjoined() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let task = claimed_with_tiers(&mut conn, r#"["internal-api","function"]"#);
+
+    let paths = ["crates/forge-task/tests/submit_task.rs"];
+    let error = submit(
+        &mut conn,
+        &fixed_clock(),
+        &SubmitInput {
+            evidence: Some(evidence(&paths, &paths, &[])),
+            ..success_input(&task.local_id, "只满足一档")
+        },
+    )
+    .expect_err("unmet sibling tier must reject the settlement");
+    assert_eq!(error.code(), "ERR_RUNTIME_EVIDENCE_REQUIRED");
+    assert_eq!(settlement_count(&conn, &task.task_id), 0);
+}
+
+#[test]
+fn blocked_settlement_skips_the_tier_gate() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let task = claimed_with_tiers(&mut conn, r#"["ui"]"#);
+
+    let outcome = submit(
+        &mut conn,
+        &fixed_clock(),
+        &blocked_input(&task.local_id, "真机环境不可用"),
+    )
+    .expect("blocked settlement runs no tier gate");
+
+    assert_eq!(status_of(&conn, &outcome.task_id), "blocked");
 }

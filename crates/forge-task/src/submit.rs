@@ -143,6 +143,27 @@ pub struct BlockedInfo<'a> {
     pub recurrence_of: Option<&'a str>,
 }
 
+/// 真机证据：产物路径列表 + 测试路径两组（测试路径是模块路径列表，须是产物路径的子集）。
+#[derive(Debug)]
+pub struct RuntimeEvidence<'a> {
+    pub face: &'a str,
+    pub artifacts: &'a [&'a str],
+    pub integration: &'a [&'a str],
+    pub unit: &'a [&'a str],
+    pub note: Option<&'a str>,
+}
+
+/// 欠账申报：只对 ui / public-api 两档开放（开放面归结算门三，此处只承在场性）。
+#[derive(Debug)]
+pub struct EvidenceDebt<'a> {
+    pub suite: &'a str,
+    pub specs: &'a [&'a str],
+    pub note: Option<&'a str>,
+}
+
+/// e2e 可观察的两档：真机证据或欠账申报任一在场即满足。
+const E2E_TIERS: [&str; 2] = ["ui", "public-api"];
+
 #[derive(Debug)]
 pub struct SubmitInput<'a> {
     pub project_key: &'a str,
@@ -156,6 +177,8 @@ pub struct SubmitInput<'a> {
     pub commit_hash: Option<&'a str>,
     pub files: Option<&'a [&'a str]>,
     pub gates: Option<SettlementGates>,
+    pub evidence: Option<RuntimeEvidence<'a>>,
+    pub evidence_debt: Option<EvidenceDebt<'a>>,
     pub session_id: Option<&'a str>,
 }
 
@@ -212,13 +235,14 @@ fn normalized_gates(gates: &SettlementGates) -> Result<Option<GateValues>, TaskE
     }))
 }
 
-/// evidence_json 两形聚合（照 dsh `buildEvidence` 本卡子集）：
-/// success = `{summary, gates?, files?}`；blocked = `{reason 必填, gates?, files?}`。
+/// evidence_json 两形聚合（照 dsh `buildEvidence` 本卡子集）：fields 承载真机证据与欠账申报全文。
 fn evidence_json(
     result: SubmitResult,
     payload: &str,
     gates: Option<&GateValues>,
     files: Option<&[&str]>,
+    evidence: Option<&RuntimeEvidence<'_>>,
+    debt: Option<&EvidenceDebt<'_>>,
 ) -> String {
     let mut object = serde_json::Map::new();
     object.insert(
@@ -243,7 +267,110 @@ fn evidence_json(
     if let Some(files) = files {
         object.insert("files".to_owned(), json!(files));
     }
+    if evidence.is_some() || debt.is_some() {
+        let mut fields = serde_json::Map::new();
+        if let Some(evidence) = evidence {
+            fields.insert(
+                "runtimeEvidence".to_owned(),
+                runtime_evidence_json(evidence),
+            );
+        }
+        if let Some(debt) = debt {
+            let mut debt_object = serde_json::Map::new();
+            debt_object.insert("suite".to_owned(), json!(debt.suite));
+            debt_object.insert("specs".to_owned(), json!(debt.specs));
+            if let Some(note) = debt.note {
+                debt_object.insert("note".to_owned(), json!(note));
+            }
+            fields.insert(
+                "evidenceDebt".to_owned(),
+                serde_json::Value::Object(debt_object),
+            );
+        }
+        object.insert("fields".to_owned(), serde_json::Value::Object(fields));
+    }
     serde_json::Value::Object(object).to_string()
+}
+
+fn runtime_evidence_json(evidence: &RuntimeEvidence<'_>) -> serde_json::Value {
+    let mut tiers = serde_json::Map::new();
+    tiers.insert("integration".to_owned(), json!(evidence.integration));
+    tiers.insert("unit".to_owned(), json!(evidence.unit));
+    let mut object = serde_json::Map::new();
+    object.insert("face".to_owned(), json!(evidence.face));
+    object.insert("artifacts".to_owned(), json!(evidence.artifacts));
+    object.insert("tiers".to_owned(), serde_json::Value::Object(tiers));
+    if let Some(note) = evidence.note {
+        object.insert("note".to_owned(), json!(note));
+    }
+    serde_json::Value::Object(object)
+}
+
+/// 定义侧档位集：读任务行的 tiers JSON 数组，缺省视为空（无档不设门，照 dsh `taskTiersOf`）。
+fn task_tiers(conn: &Connection, task_id: &str) -> Result<Vec<String>, TaskError> {
+    let json: String = conn.query_row(
+        "SELECT IFNULL(tiers, '[]') FROM task_tasks WHERE id = ?1",
+        params![task_id],
+        |row| row.get(0),
+    )?;
+    serde_json::from_str::<Vec<String>>(&json).map_err(|_| TaskError::InvalidStoredStatus(json))
+}
+
+/// 结算门二·逐档核对（照 dsh submit.ts ②G，success 结算专属，多档取且）。
+fn enforce_tier_gate(
+    conn: &Connection,
+    input: &SubmitInput<'_>,
+    task_id: &str,
+) -> Result<(), TaskError> {
+    if input.result != SubmitResult::Success {
+        return Ok(());
+    }
+    if let Some(evidence) = input.evidence.as_ref() {
+        let outside = tier_paths_outside_artifacts(evidence);
+        if !outside.is_empty() {
+            return Err(TaskError::EvidenceTierNotInArtifacts { paths: outside });
+        }
+    }
+    let definition_tiers = task_tiers(conn, task_id)?;
+    let unmet = unmet_tiers(
+        &definition_tiers,
+        input.evidence.as_ref(),
+        input.evidence_debt.as_ref(),
+    );
+    if unmet.is_empty() {
+        Ok(())
+    } else {
+        Err(TaskError::RuntimeEvidenceRequired { faces: unmet })
+    }
+}
+
+fn unmet_tiers(
+    definition_tiers: &[String],
+    evidence: Option<&RuntimeEvidence<'_>>,
+    debt: Option<&EvidenceDebt<'_>>,
+) -> Vec<String> {
+    definition_tiers
+        .iter()
+        .filter(|tier| match tier.as_str() {
+            tier if E2E_TIERS.contains(&tier) => evidence.is_none() && debt.is_none(),
+            "internal-api" => evidence.is_none_or(|e| e.integration.is_empty()),
+            "function" => evidence.is_none_or(|e| e.unit.is_empty()),
+            _ => false,
+        })
+        .cloned()
+        .collect()
+}
+
+/// 结算门二·子集核（照 dsh submit.ts ②A）：tiers 两组测试路径必须全部出现在产物路径列表里。
+fn tier_paths_outside_artifacts(evidence: &RuntimeEvidence<'_>) -> Vec<String> {
+    let listed: std::collections::HashSet<&str> = evidence.artifacts.iter().copied().collect();
+    evidence
+        .integration
+        .iter()
+        .chain(evidence.unit.iter())
+        .filter(|path| !listed.contains(*path))
+        .map(|path| (*path).to_owned())
+        .collect()
 }
 
 /// `submit_task` 结算主体：行解析 → 输入面校验 → 程序面双键校验 → 条件更新 →
@@ -269,6 +396,8 @@ pub fn submit(
         .map(normalized_gates)
         .transpose()?
         .flatten();
+
+    enforce_tier_gate(&tx, input, &task_id)?;
 
     let stored = repo
         .status_of(input.project_key, &task_id)?
@@ -315,6 +444,8 @@ pub fn submit(
         blocked_reason.unwrap_or(input.summary.unwrap_or_default()),
         gates.as_ref(),
         input.files,
+        input.evidence.as_ref(),
+        input.evidence_debt.as_ref(),
     );
     let settlements = SettlementRepo::new(&tx);
     let row = settlements.append(&SettlementInsert {
@@ -403,7 +534,6 @@ fn parse_status(value: &str) -> Result<TaskStatus, TaskError> {
 }
 
 /// 同序对齐核的失败形态：条数不符，或第 `index` 条与定义侧同下标判据对齐不上。
-/// 结算门接线时映射错误码 `ERR_AC_CRITERIA_MISMATCH`。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AcAlignmentError {
     CountMismatch { expected: usize, actual: usize },
