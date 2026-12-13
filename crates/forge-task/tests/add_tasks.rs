@@ -948,6 +948,97 @@ fn fix_chain_depth_walks_fix_of_column() {
     );
 }
 
+#[cfg(test)]
+fn cycle_path_of(error: &TaskError) -> Vec<String> {
+    let TaskError::CycleDetected { path, .. } = error else {
+        panic!("expected CycleDetected, got {error:?}");
+    };
+    path.clone()
+}
+
+#[cfg(test)]
+fn chain_of_three(conn: &rusqlite::Connection) -> Vec<String> {
+    let a = forge_task::add::add_task(conn, &clock(), &single_input("spec-a", "1.1", &[]))
+        .expect("seed 1.1");
+    let b = forge_task::add::add_task(
+        conn,
+        &clock(),
+        &single_input("spec-a", "1.2", &[a.local_id.as_str()]),
+    )
+    .expect("seed 1.2");
+    let c = forge_task::add::add_task(
+        conn,
+        &clock(),
+        &single_input("spec-a", "1.3", &[b.local_id.as_str()]),
+    )
+    .expect("seed 1.3");
+    vec![a.task_id, b.task_id, c.task_id]
+}
+
+#[test]
+fn fix_card_dependency_closing_cycle_reports_full_path_and_writes_nothing() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+    let seeded = chain_of_three(&conn);
+
+    let input = AddTaskInput {
+        depends_on: &["1.3"],
+        ..fix_card_request("1.1", true, "修复请求", None, Some(r#"["判据一"]"#))
+    };
+    let error = forge_task::add::add_task(&conn, &clock(), &input).expect_err("cycle");
+    assert_eq!(error.code(), "ERR_CYCLE_DETECTED");
+    assert_eq!(
+        cycle_path_of(&error),
+        vec![
+            "spec-a/1.1",
+            "spec-a/fix-1",
+            "spec-a/1.3",
+            "spec-a/1.2",
+            "spec-a/1.1"
+        ]
+    );
+    assert_eq!(task_count(&conn), 3);
+    assert_eq!(edge_rows(&conn).len(), 2);
+    let _ = seeded;
+}
+
+#[test]
+fn fix_card_dependency_equal_to_source_reports_two_step_cycle() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+
+    forge_task::add::add_task(&conn, &clock(), &single_input("spec-a", "源任务", &[]))
+        .expect("seed 1.1");
+
+    let input = AddTaskInput {
+        depends_on: &["1.1"],
+        ..fix_card_request("1.1", true, "修复请求", None, Some(r#"["判据一"]"#))
+    };
+    let error = forge_task::add::add_task(&conn, &clock(), &input).expect_err("two-step cycle");
+    assert_eq!(
+        cycle_path_of(&error),
+        vec!["spec-a/1.1", "spec-a/fix-1", "spec-a/1.1"]
+    );
+    assert_eq!(task_count(&conn), 1);
+    assert_eq!(edge_rows(&conn), Vec::new());
+}
+
+#[test]
+fn fix_card_without_depends_on_keeps_structural_acyclicity() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+    chain_of_three(&conn);
+
+    let fix = forge_task::add::add_task(
+        &conn,
+        &clock(),
+        &fix_card_request("1.1", true, "修复请求", None, Some(r#"["判据一"]"#)),
+    )
+    .expect("fix card without deps");
+    assert_eq!(fix.local_id, "fix-1");
+    assert_eq!(task_count(&conn), 4);
+}
+
 fn batch_field_error_of(error: &TaskError, field: &str) -> Option<&'static str> {
     let TaskError::BatchInvalid { errors, .. } = error else {
         return None;
@@ -1122,4 +1213,161 @@ fn batch_tiers_outside_spec_tiers_are_rejected_with_zero_rows() {
     )
     .expect("tiers within spec tiers");
     assert_eq!(results.len(), 1);
+}
+
+#[test]
+fn batch_dangling_dependency_is_rejected_with_zero_rows() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+
+    let items = [
+        batch_item("1.1", "任务一", &[], &[]),
+        batch_item("1.2", "任务二", &["9.9"], &[]),
+    ];
+    let error = assert_batch_rejected_zero_rows(&conn, &items).expect("dangling dependency");
+    let TaskError::BatchInvalid { errors, .. } = &error else {
+        panic!("expected BatchInvalid, got {error:?}");
+    };
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].index, 1);
+    assert_eq!(errors[0].field, "dependsOn");
+    assert_eq!(errors[0].code, "ERR_TASK_NOT_FOUND");
+    assert_eq!(task_count(&conn), 0);
+}
+
+#[test]
+fn batch_dangling_before_successor_is_rejected_with_zero_rows() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+
+    let items = [batch_item("1.1", "任务一", &[], &["9.9"])];
+    let error = assert_batch_rejected_zero_rows(&conn, &items).expect("dangling successor");
+    let TaskError::BatchInvalid { errors, .. } = &error else {
+        panic!("expected BatchInvalid, got {error:?}");
+    };
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].index, 0);
+    assert_eq!(errors[0].field, "before");
+    assert_eq!(errors[0].code, "ERR_TASK_NOT_FOUND");
+}
+
+#[test]
+fn batch_dependency_hitting_existing_container_task_resolves() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+
+    forge_task::add::add_task(&conn, &clock(), &single_input("spec-a", "既有任务", &[]))
+        .expect("seed existing");
+
+    let items = [batch_item("2.1", "新任务", &["1.1"], &[])];
+    let results = forge_task::add::batch_add_tasks(
+        &conn,
+        &clock(),
+        &BatchAddTasksInput {
+            project_key: "test-project",
+            slug: "spec-a",
+            spec_tiers: None,
+            tasks: &items,
+        },
+    )
+    .expect("existing dependency resolves");
+    assert_eq!(results.len(), 1);
+    assert_eq!(task_count(&conn), 2);
+    let edges = edge_rows(&conn);
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0].2, "manual");
+}
+
+#[test]
+fn batch_intra_batch_cycle_is_rejected_with_full_path_and_zero_rows() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+
+    let items = [
+        batch_item("1.1", "任务一", &["1.2"], &[]),
+        batch_item("1.2", "任务二", &["1.1"], &[]),
+    ];
+    let error = forge_task::add::batch_add_tasks(
+        &conn,
+        &clock(),
+        &BatchAddTasksInput {
+            project_key: "test-project",
+            slug: "spec-a",
+            spec_tiers: None,
+            tasks: &items,
+        },
+    )
+    .expect_err("intra-batch cycle");
+    assert_eq!(error.code(), "ERR_CYCLE_DETECTED");
+    assert_eq!(
+        cycle_path_of(&error),
+        vec!["spec-a/1.1", "spec-a/1.2", "spec-a/1.1"]
+    );
+    assert_eq!(task_count(&conn), 0);
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM task_edges", [], |row| row
+            .get::<_, i64>(0))
+            .expect("edge count"),
+        0
+    );
+}
+
+#[test]
+fn batch_cycle_through_existing_edges_is_rejected_with_full_path() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+
+    let first = forge_task::add::add_task(&conn, &clock(), &single_input("spec-a", "1.1", &[]))
+        .expect("seed 1.1");
+    forge_task::add::add_task(
+        &conn,
+        &clock(),
+        &single_input("spec-a", "1.2", &[first.local_id.as_str()]),
+    )
+    .expect("seed 1.2 waits 1.1");
+
+    let items = [batch_item("1.3", "任务三", &["1.2"], &["1.1"])];
+    let error = forge_task::add::batch_add_tasks(
+        &conn,
+        &clock(),
+        &BatchAddTasksInput {
+            project_key: "test-project",
+            slug: "spec-a",
+            spec_tiers: None,
+            tasks: &items,
+        },
+    )
+    .expect_err("cycle through existing edges");
+    assert_eq!(error.code(), "ERR_CYCLE_DETECTED");
+    assert_eq!(
+        cycle_path_of(&error),
+        vec!["spec-a/1.1", "spec-a/1.3", "spec-a/1.2", "spec-a/1.1"]
+    );
+    assert_eq!(task_count(&conn), 2);
+    assert_eq!(edge_rows(&conn).len(), 1);
+}
+
+#[test]
+fn batch_acyclic_mixed_refs_pass() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+
+    let items = [
+        batch_item("1.1", "任务一", &[], &[]),
+        batch_item("1.2", "任务二", &["1.1"], &[]),
+        batch_item("1.3", "任务三", &[], &["1.2"]),
+    ];
+    let results = forge_task::add::batch_add_tasks(
+        &conn,
+        &clock(),
+        &BatchAddTasksInput {
+            project_key: "test-project",
+            slug: "spec-a",
+            spec_tiers: None,
+            tasks: &items,
+        },
+    )
+    .expect("acyclic batch");
+    assert_eq!(results.len(), 3);
+    assert_eq!(task_count(&conn), 3);
 }

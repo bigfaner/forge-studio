@@ -146,6 +146,12 @@ pub fn add_task_in_tx(
         depends.push(dep_id);
     }
 
+    if input.block_source
+        && let Some(source_id) = &source_id
+    {
+        assert_fix_dep_acyclic(&repo, input, &local_id, source_id, &depends)?;
+    }
+
     let task_id = repo.insert_task(
         input.project_key,
         &NewTask {
@@ -193,6 +199,76 @@ fn assert_fix_input_contract(input: &AddTaskInput<'_>) -> Result<(), TaskError> 
         });
     }
     Ok(())
+}
+
+/// block-source 径增量环校验（对齐 dsh add.ts ⑦）：新卡依赖 D 沿既有出边可达源 S 即成环
+/// （D === S 两步环直报），回报 [S, T, D, …, S] 完整环路径（'slug/localId' 复合自然键，
+/// 首尾相接）。不带 block_source 的新节点无入边、结构性无环，不做图遍历。
+fn assert_fix_dep_acyclic(
+    repo: &TaskRepo<'_>,
+    input: &AddTaskInput<'_>,
+    local_id: &str,
+    source_id: &str,
+    depends: &[String],
+) -> Result<(), TaskError> {
+    let source_key = composite_key(repo, input.slug, source_id)?;
+    let task_key = format!("{}/{local_id}", input.slug);
+    for dep_id in depends {
+        let hop = find_path_through_out_edges(repo, dep_id, source_id)?;
+        if let Some(hop) = hop {
+            let mut path = Vec::with_capacity(hop.len() + 2);
+            path.push(source_key);
+            path.push(task_key.clone());
+            for id in &hop {
+                path.push(composite_key(repo, input.slug, id)?);
+            }
+            return Err(TaskError::CycleDetected {
+                task_id: local_id.to_owned(),
+                path,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// 可达性 DFS（对齐 dsh findPathThroughOutEdges）：沿出边自 from 搜到 target，命中返回
+/// [from, …, target] 全量路径。
+fn find_path_through_out_edges(
+    repo: &TaskRepo<'_>,
+    from: &str,
+    target: &str,
+) -> Result<Option<Vec<String>>, TaskError> {
+    let mut parent: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
+    visited.insert(from.to_owned());
+    let mut stack = vec![from.to_owned()];
+    while let Some(cur) = stack.pop() {
+        if cur == target {
+            let mut path = vec![cur.clone()];
+            let mut node = cur;
+            while node != from {
+                let prev = parent[&node].clone();
+                path.push(prev.clone());
+                node = prev;
+            }
+            path.reverse();
+            return Ok(Some(path));
+        }
+        for next in repo.out_edge_prerequisites(&cur)? {
+            if visited.insert(next.clone()) {
+                parent.insert(next.clone(), cur.clone());
+                stack.push(next);
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn composite_key(repo: &TaskRepo<'_>, slug: &str, task_id: &str) -> Result<String, TaskError> {
+    let local_id = repo
+        .local_id_of(task_id)?
+        .unwrap_or_else(|| task_id.to_owned());
+    Ok(format!("{slug}/{local_id}"))
 }
 
 /// 任务级去重（修复请求）：同源未终态候选 + brief 相等 + context 键序无关相等即命中，
@@ -412,12 +488,25 @@ pub fn batch_add_tasks(
     input: &BatchAddTasksInput<'_>,
 ) -> Result<Vec<BatchAddItemResult>, TaskError> {
     assert_container_slug_allowed(input.project_key, input.slug)?;
-    let errors = collect_batch_errors(input);
+    let errors = collect_batch_errors(conn, input)?;
     if !errors.is_empty() {
         return Err(TaskError::BatchInvalid {
             project_key: input.project_key.to_owned(),
             slug: input.slug.to_owned(),
             errors,
+        });
+    }
+    if let Some(raw_cycle) = find_batch_cycle(conn, input)? {
+        let repo = TaskRepo::new(conn);
+        let declared: std::collections::HashSet<&str> =
+            input.tasks.iter().map(|item| item.local_id).collect();
+        let path = raw_cycle
+            .iter()
+            .map(|node| batch_composite_key(&repo, input.slug, node, &declared))
+            .collect::<Result<Vec<_>, _>>()?;
+        return Err(TaskError::CycleDetected {
+            task_id: raw_cycle[0].clone(),
+            path,
         });
     }
     let now = clock.now().to_rfc3339_opts(SecondsFormat::Millis, true);
@@ -482,8 +571,12 @@ fn resolve_ref(
     repo.container_task_id(input.project_key, input.slug, local_id)
 }
 
-/// 收集制校验：错误逐项累积、零 fail-fast。
-fn collect_batch_errors(input: &BatchAddTasksInput<'_>) -> Vec<BatchItemError> {
+/// 收集制校验：错误逐项累积、零 fail-fast。依赖引用（dependsOn / before）在此一并解析：
+/// 未命中批内 localId 或容器既有任务即悬空、整批拒绝。
+fn collect_batch_errors(
+    conn: &Connection,
+    input: &BatchAddTasksInput<'_>,
+) -> Result<Vec<BatchItemError>, TaskError> {
     let mut errors = Vec::new();
     let mut seen: Vec<&str> = Vec::new();
     for (index, item) in input.tasks.iter().enumerate() {
@@ -538,7 +631,129 @@ fn collect_batch_errors(input: &BatchAddTasksInput<'_>) -> Vec<BatchItemError> {
             errors.push(error);
         }
     }
-    errors
+    let repo = TaskRepo::new(conn);
+    let declared: std::collections::HashSet<&str> =
+        input.tasks.iter().map(|item| item.local_id).collect();
+    for (index, item) in input.tasks.iter().enumerate() {
+        for (field, refs) in [("dependsOn", item.depends_on), ("before", item.before)] {
+            for &reference in refs {
+                if declared.contains(reference) {
+                    continue;
+                }
+                if repo
+                    .container_task_id(input.project_key, input.slug, reference)?
+                    .is_none()
+                {
+                    errors.push(item_error(
+                        index,
+                        field,
+                        "ERR_TASK_NOT_FOUND",
+                        format!("依赖 '{reference}' 未命中批内或容器既有任务"),
+                        "依赖引用批内 localId 或容器既有任务的局部键",
+                    ));
+                }
+            }
+        }
+    }
+    Ok(errors)
+}
+
+/// 批内环校验（对齐 dsh 批量对照的三色 DFS）：新批边（dependsOn 与 before 双向）联合
+/// 容器既有边建图，命中回边即返回环节点原始键序列（首尾相接）。
+fn find_batch_cycle(
+    conn: &Connection,
+    input: &BatchAddTasksInput<'_>,
+) -> Result<Option<Vec<String>>, TaskError> {
+    let repo = TaskRepo::new(conn);
+    let declared: std::collections::HashSet<&str> =
+        input.tasks.iter().map(|item| item.local_id).collect();
+    let resolve = |reference: &str| -> Result<String, TaskError> {
+        if declared.contains(reference) {
+            return Ok(reference.to_owned());
+        }
+        Ok(repo
+            .container_task_id(input.project_key, input.slug, reference)?
+            .unwrap_or_else(|| reference.to_owned()))
+    };
+    let mut adjacency: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    for item in input.tasks {
+        for &dep in item.depends_on {
+            adjacency
+                .entry(item.local_id.to_owned())
+                .or_default()
+                .push(resolve(dep)?);
+        }
+        for &successor in item.before {
+            let successor_node = resolve(successor)?;
+            adjacency
+                .entry(successor_node)
+                .or_default()
+                .push(item.local_id.to_owned());
+        }
+    }
+    for (waiter, prerequisite) in repo.container_edges(input.project_key, input.slug)? {
+        adjacency.entry(waiter).or_default().push(prerequisite);
+    }
+
+    let mut color: std::collections::HashMap<String, u8> = std::collections::HashMap::new();
+    let mut stack: Vec<String> = Vec::new();
+    let mut roots = repo.container_task_ids(input.project_key, input.slug)?;
+    roots.extend(input.tasks.iter().map(|item| item.local_id.to_owned()));
+    for root in &roots {
+        if color.get(root).copied().unwrap_or(0) == 0
+            && let Some(raw_cycle) = dfs_cycle(root, &adjacency, &mut color, &mut stack)
+        {
+            return Ok(Some(raw_cycle));
+        }
+    }
+    Ok(None)
+}
+
+/// 三色 DFS（对齐 dsh validate.ts ②）：命中灰节点回边即闭环（栈切片 + 回边终点，首尾同节点）。
+fn dfs_cycle(
+    node: &str,
+    adjacency: &std::collections::HashMap<String, Vec<String>>,
+    color: &mut std::collections::HashMap<String, u8>,
+    stack: &mut Vec<String>,
+) -> Option<Vec<String>> {
+    const GRAY: u8 = 1;
+    const BLACK: u8 = 2;
+    color.insert(node.to_owned(), GRAY);
+    stack.push(node.to_owned());
+    for next in adjacency.get(node).into_iter().flatten() {
+        match color.get(next).copied().unwrap_or(0) {
+            0 => {
+                if let Some(cycle) = dfs_cycle(next, adjacency, color, stack) {
+                    return Some(cycle);
+                }
+            }
+            GRAY => {
+                let start = stack.iter().position(|entry| entry == next)?;
+                let mut cycle = stack[start..].to_vec();
+                cycle.push(next.clone());
+                return Some(cycle);
+            }
+            _ => {}
+        }
+    }
+    stack.pop();
+    color.insert(node.to_owned(), BLACK);
+    None
+}
+
+fn batch_composite_key(
+    repo: &TaskRepo<'_>,
+    slug: &str,
+    node: &str,
+    declared: &std::collections::HashSet<&str>,
+) -> Result<String, TaskError> {
+    let local_id = if declared.contains(node) {
+        node.to_owned()
+    } else {
+        repo.local_id_of(node)?.unwrap_or_else(|| node.to_owned())
+    };
+    Ok(format!("{slug}/{local_id}"))
 }
 
 const SCOPE_KEYS: [&str; 3] = ["created", "modified", "removed"];

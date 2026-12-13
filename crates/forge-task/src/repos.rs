@@ -129,6 +129,49 @@ impl<'c> TaskRepo<'c> {
             .map_err(TaskError::from)
     }
 
+    /// 出边目标（等待方 → 前置方）：可达性 DFS 的逐跳展开。
+    pub fn out_edge_prerequisites(&self, task_id: &str) -> Result<Vec<String>, TaskError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT prerequisite_id FROM task_edges WHERE task_id = ?1")?;
+        let rows = statement.query_map(params![task_id], |row| row.get(0))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// 容器内全量边（两端任务均属同容器）：批量环校验的既有图部分。
+    pub fn container_edges(
+        &self,
+        project_key: &str,
+        slug: &str,
+    ) -> Result<Vec<(String, String)>, TaskError> {
+        let mut statement = self.conn.prepare(
+            "SELECT e.task_id, e.prerequisite_id FROM task_edges e \
+             JOIN task_tasks a ON a.id = e.task_id \
+             JOIN task_tasks b ON b.id = e.prerequisite_id \
+             WHERE a.project_key = ?1 AND a.slug = ?2 \
+               AND b.project_key = ?1 AND b.slug = ?2",
+        )?;
+        let rows = statement.query_map(params![project_key, slug], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// 容器内任务 id（created_at、local_id 序）：批量环校验的 DFS 根序（同刻行按
+    /// local_id 定序，id 为随机 UUID 不可作序锚）。
+    pub fn container_task_ids(
+        &self,
+        project_key: &str,
+        slug: &str,
+    ) -> Result<Vec<String>, TaskError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id FROM task_tasks WHERE project_key = ?1 AND slug = ?2 \
+             ORDER BY created_at, local_id, id",
+        )?;
+        let rows = statement.query_map(params![project_key, slug], |row| row.get(0))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     pub fn insert_task(
         &self,
         project_key: &str,
