@@ -1,7 +1,7 @@
 # 任务调度：主 agent 步进领取、原生 subagent 执行，调度状态与编排归 Studio
 
 > 总纲：[forge-studio/spec.md](../forge-studio/spec.md)。本 spec 承接总纲目标 6（事件驱动调度）与目标 8（执行器适配）在「主 agent 驱动」形态下的交付。
-> 前置：[task-kernel/spec.md](../task-kernel/spec.md)（任务卡内核与拆解）。本 spec 只写调度，不写建卡、状态机、结算门与拆解。Antigravity 侧另依赖 [agy-install/spec.md](../agy-install/spec.md) 交付的 `--agent antigravity` 与落点表。
+> 前置：[task-kernel/spec.md](../task-kernel/spec.md)（任务卡内核与拆解）。本 spec 只写调度，不写建卡、状态机、结算门与拆解。Antigravity 侧另依赖 [agy-install/spec.md](../agy-install/spec.md) 交付的 `--agent agy` 与落点表。
 > **全流程总览在 task-kernel 的第 1、2 章**：从已批准的规格到收口，每个阶段谁驱动、哪份 spec 承载，只在那里写。
 > 参照实现：dsh-forge 的 `plugins` 分支 worktree，钉在提交 `91a4736d`；依据见 `.forge/spikes/dsh-forge-function-map/task-loop.md`。
 
@@ -330,7 +330,7 @@ flowchart LR
 | 项目级 | `<项目>/.claude/settings.json` 的 hook 条目；`<项目>/.claude/agents/`；`<项目>/.claude/skills/`；`.mcp.json` 本服务条目 |
 
 - **不碰别人的内容**：hook 条目带本应用标记，卸载按标记移除；`settings.json` 其余内容不动。
-- **Antigravity 的 hook 条目**：用户级 `~/.gemini/config/hooks.json`、项目级 `.agents/hooks.json` 写 command 型条目，命令指向 `forge-cli hook_<入口> --host antigravity`；同样带标记、按标记摘除。`--agent antigravity` 这个枚举值、落点表与资产渲染由 [agy-install/spec.md](../agy-install/spec.md) 先交付，本 spec 只在它的落点表上加 hooks.json 条目，由同一条命令一并写入。agy-install 只装访谈与评审用的六位专家，不装执行阶段的专家与通用 worker；这两样本期在 Antigravity 上也不装（裁决 40）。
+- **Antigravity 的 hook 条目**：用户级 `~/.gemini/config/hooks.json`、项目级 `.agents/hooks.json` 写 command 型条目，命令指向 `forge-cli hook_<入口> --host agy`；同样带标记、按标记摘除。`--agent agy` 这个枚举值、落点表与资产渲染由 [agy-install/spec.md](../agy-install/spec.md) 先交付，本 spec 只在它的落点表上加 hooks.json 条目，由同一条命令一并写入。agy-install 只装访谈与评审用的六位专家，不装执行阶段的专家与通用 worker；这两样本期在 Antigravity 上也不装（裁决 40）。
 - 专家文件沿用已有规则：目标处有同名文件且不含本应用标记时跳过并报出。
 
 ### 2.14 工具面
@@ -362,7 +362,7 @@ flowchart LR
 | `crates/forge-mcp/src/server.rs`（改） | 注册新路由 |
 | `crates/forge-cli/src/main.rs`（改） | 装配调度域，注册 hook 子命令 |
 | `crates/forge-cli/src/hook/{normalize,render}.rs` | hook 子命令：输入归一、调内核、按宿主渲染 |
-| `crates/forge-cli/src/install/args.rs`（改）、`install/hooks.rs` | 两个宿主的 hook 配置写入与摘除；Claude Code 的由本 spec 新增，Antigravity 的在 agy-install 交付的 `--agent antigravity` 上增写 hooks.json 条目 |
+| `crates/forge-cli/src/install/args.rs`（改）、`install/hooks.rs` | 两个宿主的 hook 配置写入与摘除；Claude Code 的由本 spec 新增，Antigravity 的在 agy-install 交付的 `--agent agy` 上增写 hooks.json 条目 |
 | `crates/forge-cli/src/install/expert.rs`（改）、`assets/experts/*.md`、`assets/worker-core.md` | 执行阶段专家定义、通用 worker、恒定核心段 |
 | `crates/forge-cli/assets/skills/{run-tasks,submit-task}.md` | 调度技能、结算技能 |
 | `crates/forge-cli/assets/grilling.md`（改） | 补欠账规则：欠账只对界面与对外接口两档开放 |
@@ -483,7 +483,7 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
 
 - **总纲**：方案 3.4、3.5 与目标 4、6、8 的判据改为指向 task-kernel 与本 spec；spec 域的 Goal 与 AC 不动，沿用规格 MCP 切片的先例。无人值守驱动复用本调度域这一点，届时在节点 13 的 spec 里落判据。
 - **规格 MCP 切片**（待验收）：寻址缺省补「调用携带的会话工作目录」一级；`install` 多写 hook 配置。只在文档里记录，不改其状态。
-- **agy-install**（已批准）：本 spec 在它的 `--agent antigravity` 与落点表上加 hooks.json 条目，不改它的资产与 MCP 条目。它把全部工具注册为 eager，是本 spec 在 Antigravity 上拦截 Studio 工具的前提；它的「待核销」一条（eager 注册的工具是否受子代理 `tools` 白名单约束）与本 spec 3.6 第 4 项是同一件事，取证结果两边共用。
+- **agy-install**（已批准）：本 spec 在它的 `--agent agy` 与落点表上加 hooks.json 条目，不改它的资产与 MCP 条目。它把全部工具注册为 eager，是本 spec 在 Antigravity 上拦截 Studio 工具的前提；它的「待核销」一条（eager 注册的工具是否受子代理 `tools` 白名单约束）与本 spec 3.6 第 4 项是同一件事，取证结果两边共用。
 - **grilling 技能正文**：切片把它改写成自足文本时，没有带上欠账规则。本 spec 补上。dsh 的协作规则与这边静态文本是两份正本，对账测试归能力管理节点。
 
 ## 4. 裁决记录
@@ -626,7 +626,7 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
 - 拦停给出的下一步与随后 claim_task 的回执种类一致。〔internal-api〕
 - 领取后超过阈值时间没有匹配的 worker 启动信号时，进度里标出领了没派或派错。〔internal-api〕
 - install --agent claude 把四个入口的 hook 配置写入 Claude Code 的 settings.json。〔function〕
-- install --agent antigravity 把四个入口的 hook 配置写入 hooks.json。〔function〕
+- install --agent agy 把四个入口的 hook 配置写入 hooks.json。〔function〕
 - 重复 install 不产生重复的 hook 条目。〔function〕
 - uninstall 只移除本应用的 hook 条目。〔function〕
 - settings.json 里本应用条目之外的内容不变。〔function〕
@@ -785,7 +785,7 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
 {"decision": "block", "reason": "<一句话>"}
 ```
 
-由 `install --agent antigravity` 写入 `hooks.json`，同为 command 型：
+由 `install --agent agy` 写入 `hooks.json`，同为 command 型：
 
 ```json
 {
@@ -794,15 +794,15 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
       {
         "matcher": "call_mcp_tool|mcp_forge_.*|invoke_subagent",
         "hooks": [
-          { "type": "command", "command": "\"<forge-cli 绝对路径>\" hook_bind_session --host antigravity", "timeout": 10 }
+          { "type": "command", "command": "\"<forge-cli 绝对路径>\" hook_bind_session --host agy", "timeout": 10 }
         ]
       }
     ],
     "SessionStart": [
-      { "type": "command", "command": "\"<forge-cli 绝对路径>\" hook_record_worker_start --host antigravity", "timeout": 10 }
+      { "type": "command", "command": "\"<forge-cli 绝对路径>\" hook_record_worker_start --host agy", "timeout": 10 }
     ],
     "Stop": [
-      { "type": "command", "command": "\"<forge-cli 绝对路径>\" hook_check_stop --host antigravity", "timeout": 10 }
+      { "type": "command", "command": "\"<forge-cli 绝对路径>\" hook_check_stop --host agy", "timeout": 10 }
     ]
   }
 }
