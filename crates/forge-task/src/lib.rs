@@ -9,6 +9,7 @@ pub mod fixchain;
 pub mod machines;
 pub mod migrations;
 pub mod repos;
+pub mod review;
 pub mod submit;
 pub mod transition;
 pub mod update;

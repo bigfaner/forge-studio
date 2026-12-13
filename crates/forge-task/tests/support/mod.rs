@@ -8,6 +8,8 @@ use forge_db::digest_of;
 use forge_db::open_database;
 use forge_task::migrations::task_migrations;
 
+pub(crate) const PROJECT_KEY: &str = "test-project";
+
 pub(crate) struct FixedClock(pub(crate) DateTime<Utc>);
 
 impl forge_infra::ports::Clock for FixedClock {
@@ -389,4 +391,184 @@ pub(crate) fn statement_digests(migrations: &[Migration]) -> Vec<String> {
         .iter()
         .map(|m| digest_of(&m.statements))
         .collect()
+}
+
+/// 经 add_tasks 公开写径种一张带验收判据的任务。
+#[cfg(test)]
+pub(crate) fn add_task_with_ac(
+    conn: &rusqlite::Connection,
+    clock: &FixedClock,
+    slug: &str,
+    ac: &[&str],
+) -> forge_task::add::AddTaskResult {
+    let ac_json = serde_json::to_string(ac).expect("serialize ac");
+    forge_task::add::add_task(
+        conn,
+        clock,
+        &forge_task::add::AddTaskInput {
+            project_key: PROJECT_KEY,
+            slug,
+            title: "复核切片任务",
+            brief: Some("复核切片简报"),
+            acceptance_criteria_json: Some(&ac_json),
+            priority: None,
+            tiers_json: None,
+            scope_json: None,
+            context_json: None,
+            depends_on: &[],
+            source_task: None,
+            block_source: false,
+        },
+    )
+    .expect("add fixture task with ac")
+}
+
+#[cfg(test)]
+pub(crate) fn claim_fixture(
+    conn: &mut rusqlite::Connection,
+    clock: &FixedClock,
+    slug: &str,
+    local_id: &str,
+) {
+    forge_task::claim::claim(
+        conn,
+        clock,
+        &forge_task::claim::ClaimInput {
+            project_key: PROJECT_KEY,
+            slug,
+            local_id: Some(local_id),
+            session_id: "dispatch-session",
+            predicate: None,
+        },
+    )
+    .expect("claim fixture task");
+}
+
+#[cfg(test)]
+pub(crate) fn ac_all_met_json(ac: &[&str]) -> String {
+    serde_json::Value::Array(
+        ac.iter()
+            .map(|criterion| {
+                serde_json::json!({ "criterion": criterion, "met": true, "evidence": "ok" })
+            })
+            .collect(),
+    )
+    .to_string()
+}
+
+#[cfg(test)]
+pub(crate) fn submit_fixture_success(
+    conn: &mut rusqlite::Connection,
+    clock: &FixedClock,
+    slug: &str,
+    local_id: &str,
+    ac: &[&str],
+) {
+    let ac_json = ac_all_met_json(ac);
+    forge_task::submit::submit(
+        conn,
+        clock,
+        &forge_task::submit::SubmitInput {
+            project_key: PROJECT_KEY,
+            slug,
+            local_id,
+            result: forge_task::submit::SubmitResult::Success,
+            summary: Some("夹具成功结算"),
+            blocked: None,
+            ac_results_json: Some(&ac_json),
+            commit_hash: None,
+            files: None,
+            file_groups: None,
+            gates: None,
+            evidence: None,
+            evidence_debt: None,
+            checkout_root: None,
+            session_id: None,
+        },
+    )
+    .expect("submit fixture success");
+}
+
+#[cfg(test)]
+pub(crate) fn submit_fixture_blocked(
+    conn: &mut rusqlite::Connection,
+    clock: &FixedClock,
+    slug: &str,
+    local_id: &str,
+    reason: &str,
+    ac_results_json: Option<&str>,
+) {
+    forge_task::submit::submit(
+        conn,
+        clock,
+        &forge_task::submit::SubmitInput {
+            project_key: PROJECT_KEY,
+            slug,
+            local_id,
+            result: forge_task::submit::SubmitResult::Blocked,
+            summary: None,
+            blocked: Some(forge_task::submit::BlockedInfo {
+                reason,
+                kind: None,
+                recurrence_of: None,
+            }),
+            ac_results_json,
+            commit_hash: None,
+            files: None,
+            file_groups: None,
+            gates: None,
+            evidence: None,
+            evidence_debt: None,
+            checkout_root: None,
+            session_id: None,
+        },
+    )
+    .expect("submit fixture blocked");
+}
+
+/// 按任务链读全量结算行（排序锚同 SettlementRepo：created_at, seq, id）。
+#[cfg(test)]
+pub(crate) fn settlement_rows(
+    conn: &rusqlite::Connection,
+    task_id: &str,
+) -> Vec<forge_task::repos::SettlementRow> {
+    let mut statement = conn
+        .prepare(
+            "SELECT id, task_id, seq, fix_root_id, result, ac_results_json, commit_hash, \
+             evidence_json, created_at FROM task_settlements WHERE task_id = ?1 \
+             ORDER BY created_at, seq, id",
+        )
+        .expect("prepare settlements");
+    let rows = statement
+        .query_map(rusqlite::params![task_id], |row| {
+            Ok(forge_task::repos::SettlementRow {
+                id: row.get(0)?,
+                task_id: row.get(1)?,
+                seq: row.get(2)?,
+                fix_root_id: row.get(3)?,
+                result: row.get(4)?,
+                ac_results_json: row.get(5)?,
+                commit_hash: row.get(6)?,
+                evidence_json: row.get(7)?,
+                created_at: row.get(8)?,
+            })
+        })
+        .expect("query settlements");
+    rows.collect::<Result<Vec<_>, _>>()
+        .expect("settlement rows")
+}
+
+/// 容器内 `fix-<n>` 形局部键清单。
+#[cfg(test)]
+pub(crate) fn fix_local_ids(conn: &rusqlite::Connection, slug: &str) -> Vec<String> {
+    let mut statement = conn
+        .prepare(
+            "SELECT local_id FROM task_tasks WHERE project_key = ?1 AND slug = ?2 \
+             AND local_id LIKE 'fix-%' ORDER BY local_id",
+        )
+        .expect("prepare fix ids");
+    let rows = statement
+        .query_map(rusqlite::params![PROJECT_KEY, slug], |row| row.get(0))
+        .expect("query fix ids");
+    rows.collect::<Result<Vec<_>, _>>().expect("fix local ids")
 }

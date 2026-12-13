@@ -108,6 +108,8 @@ pub enum TaskError {
     },
     #[error("wave_seq only applies to `review-wave-N`: `{mark}` must not carry a wave sequence")]
     CheckpointWaveSeqInvalid { mark: String },
+    #[error("review_task_ac is restricted to the main agent; workers must not run ac review")]
+    ReviewCallerForbidden,
     #[error("task `{task_id}` update rejected: {detail}")]
     UpdateFieldInvalid {
         task_id: String,
@@ -210,6 +212,7 @@ impl TaskError {
             Self::CheckpointAlreadyExists { .. } => "ERR_CHECKPOINT_ALREADY_EXISTS",
             Self::CheckpointWaveSeqInvalid { .. } => "ERR_CHECKPOINT_WAVE_SEQ_INVALID",
             Self::UpdateFieldInvalid { code, .. } => code,
+            Self::ReviewCallerForbidden => "ERR_REVIEW_CALLER_FORBIDDEN",
             Self::DependencyContractInvalid { .. } => "ERR_INPUT_CONTRACT",
             Self::CycleDetected { .. } => "ERR_CYCLE_DETECTED",
             Self::FixFieldsImmutable { .. } => "ERR_FIX_FIELDS_IMMUTABLE",
