@@ -70,8 +70,12 @@ pub fn internal_allowed() -> BTreeMap<&'static str, &'static [&'static str]> {
             "forge-cli",
             &["forge-mcp", "forge-spec", "forge-infra", "forge-db"][..],
         ),
-        ("forge-mcp", &["forge-spec", "forge-infra", "forge-db"][..]),
+        (
+            "forge-mcp",
+            &["forge-spec", "forge-task", "forge-infra", "forge-db"][..],
+        ),
         ("forge-spec", &["forge-infra", "forge-db"][..]),
+        ("forge-task", &["forge-infra", "forge-db"][..]),
         ("forge-infra", &[][..]),
         ("forge-db", &[][..]),
         ("forge-lints", &[][..]),
@@ -84,7 +88,7 @@ pub fn internal_allowed() -> BTreeMap<&'static str, &'static [&'static str]> {
 pub fn external_exclusive() -> BTreeMap<&'static str, &'static [&'static str]> {
     [
         ("rmcp", &["forge-mcp"][..]),
-        ("rusqlite", &["forge-db", "forge-spec"][..]),
+        ("rusqlite", &["forge-db", "forge-spec", "forge-task"][..]),
         ("tokio", &["forge-mcp"][..]),
         ("clap", &["forge-cli"][..]),
     ]

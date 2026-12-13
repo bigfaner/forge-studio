@@ -11,13 +11,17 @@ use forge_lints::{
 };
 use tempfile::TempDir;
 
-const REGISTERED: [(&str, &[&str]); 6] = [
+const REGISTERED: [(&str, &[&str]); 7] = [
     (
         "forge-cli",
         &["forge-mcp", "forge-spec", "forge-infra", "forge-db"],
     ),
-    ("forge-mcp", &["forge-spec", "forge-infra", "forge-db"]),
+    (
+        "forge-mcp",
+        &["forge-spec", "forge-task", "forge-infra", "forge-db"],
+    ),
     ("forge-spec", &["forge-infra", "forge-db"]),
+    ("forge-task", &["forge-infra", "forge-db"]),
     ("forge-infra", &[]),
     ("forge-db", &[]),
     ("forge-lints", &[]),
