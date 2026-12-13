@@ -24,10 +24,16 @@ pub(crate) use forge_infra::ports::CommandRunner;
 pub(crate) const TENETS: &str = include_str!("../../assets/prompts/tenets.md");
 
 /// (技能名, 正本)；安装落到宿主的 `skills/<技能名>/SKILL.md`。
-pub(crate) const SKILLS: &[(&str, &str)] = &[(
-    "grilling",
-    include_str!("../../assets/skills/grilling/SKILL.md"),
-)];
+pub(crate) const SKILLS: &[(&str, &str)] = &[
+    (
+        "grilling",
+        include_str!("../../assets/skills/grilling/SKILL.md"),
+    ),
+    (
+        "to-tasks",
+        include_str!("../../assets/skills/to-tasks/SKILL.md"),
+    ),
+];
 
 #[derive(Debug)]
 pub(crate) enum InstallError {
