@@ -1,3 +1,4 @@
+mod agy;
 mod claude;
 mod install;
 mod resolve;
@@ -24,6 +25,8 @@ enum Cli {
     Version(version::VersionArgs),
     #[command(about = "在指定目录启动 Claude Code 会话")]
     Claude(claude::ClaudeArgs),
+    #[command(about = "在指定目录启动 agy 会话")]
+    Agy(agy::AgyArgs),
 }
 
 // 独立于 SystemRunner：Windows 下 `claude` 可能是 npm `.cmd` shim，须经 PATH/PATHEXT 解析再 spawn。
@@ -94,5 +97,6 @@ fn main() -> ExitCode {
         Cli::Install(args) => install_exit_code(&args),
         Cli::Version(args) => version::run(&args),
         Cli::Claude(args) => claude::run(&args),
+        Cli::Agy(args) => agy::run(&args),
     }
 }

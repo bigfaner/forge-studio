@@ -69,7 +69,7 @@ pub(crate) fn map_exit_code(code: Option<i32>, signal: Option<i32>) -> ExitCode 
     }
 }
 
-fn exit_code_from_status(status: ExitStatus) -> ExitCode {
+pub(crate) fn exit_code_from_status(status: ExitStatus) -> ExitCode {
     #[cfg(unix)]
     let signal = status.signal();
     #[cfg(not(unix))]
