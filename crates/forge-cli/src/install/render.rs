@@ -16,6 +16,7 @@ pub(crate) enum Host {
 #[derive(Debug)]
 pub(crate) enum RenderError {
     UnrecognizedPlaceholder(String),
+    UnmappedTool(String),
 }
 
 impl std::fmt::Display for RenderError {
@@ -23,6 +24,9 @@ impl std::fmt::Display for RenderError {
         match self {
             RenderError::UnrecognizedPlaceholder(p) => {
                 write!(f, "正本里的占位符无法识别：{p}")
+            }
+            RenderError::UnmappedTool(t) => {
+                write!(f, "正本里的工具名没有到该宿主的映射：{t}")
             }
         }
     }
@@ -47,6 +51,58 @@ fn subagent_name(host: Host) -> &'static str {
         Host::ClaudeCode => "Task",
         Host::Antigravity => "invoke_subagent",
     }
+}
+
+fn expert_tool_name(host: Host, tool: &str) -> Result<Vec<&'static str>, RenderError> {
+    let name = |n: &'static str| Ok(vec![n]);
+    match host {
+        Host::ClaudeCode => match tool {
+            "read" => name("Read"),
+            "grep" => name("Grep"),
+            "glob" => name("Glob"),
+            "edit" => name("Edit"),
+            "write" => name("Write"),
+            "pwsh" => name("Bash"),
+            "todo_write" => name("TodoWrite"),
+            _ => Err(RenderError::UnmappedTool(tool.to_string())),
+        },
+        Host::Antigravity => match tool {
+            "read" | "grep" | "glob" => name("read_file"),
+            "edit" => name("edit_file"),
+            "write" => name("write_file"),
+            "pwsh" => Ok(vec!["run_command", "manage_task"]),
+            "todo_write" => Ok(vec![]),
+            _ => Err(RenderError::UnmappedTool(tool.to_string())),
+        },
+    }
+}
+
+pub(crate) fn render_expert_tools(
+    host: Host,
+    tools: &[&str],
+) -> Result<Option<String>, RenderError> {
+    let mut names: Vec<&'static str> = Vec::new();
+    for tool in tools {
+        for name in expert_tool_name(host, tool)? {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    if names.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(match host {
+        Host::ClaudeCode => format!("tools: {}", names.join(", ")),
+        Host::Antigravity => format!(
+            "tools:\n{}",
+            names
+                .iter()
+                .map(|name| format!("  - {name}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ),
+    }))
 }
 
 pub(crate) fn render_method_text(host: Host, text: &str) -> Result<String, RenderError> {
@@ -146,6 +202,103 @@ mod tests {
         assert!(matches!(
             render_method_text(Host::Antigravity, "{{tool:x"),
             Err(RenderError::UnrecognizedPlaceholder(_))
+        ));
+    }
+
+    fn expert_tools(host: Host, tools: &[&str]) -> String {
+        render_expert_tools(host, tools)
+            .expect("dsh 白名单工具名应可全部映射")
+            .expect("非空清单应产出 tools 行")
+    }
+
+    #[test]
+    fn agy_tools_are_yaml_block_array_one_item_per_line() {
+        let rendered = expert_tools(Host::Antigravity, &["edit", "write"]);
+        assert!(rendered.starts_with("tools:\n"));
+        assert!(rendered.lines().skip(1).all(|l| l.starts_with("  - ")));
+    }
+
+    #[test]
+    fn agy_read_grep_glob_map_to_read_file() {
+        assert_eq!(
+            expert_tools(Host::Antigravity, &["read", "grep", "glob"]),
+            "tools:\n  - read_file"
+        );
+    }
+
+    #[test]
+    fn agy_edit_maps_to_edit_file() {
+        assert_eq!(
+            expert_tools(Host::Antigravity, &["edit"]),
+            "tools:\n  - edit_file"
+        );
+    }
+
+    #[test]
+    fn agy_write_maps_to_write_file() {
+        assert_eq!(
+            expert_tools(Host::Antigravity, &["write"]),
+            "tools:\n  - write_file"
+        );
+    }
+
+    #[test]
+    fn agy_pwsh_maps_to_run_command_and_manage_task() {
+        assert_eq!(
+            expert_tools(Host::Antigravity, &["pwsh"]),
+            "tools:\n  - run_command\n  - manage_task"
+        );
+    }
+
+    #[test]
+    fn agy_todo_write_is_dropped() {
+        assert_eq!(
+            expert_tools(Host::Antigravity, &["read", "todo_write"]),
+            "tools:\n  - read_file"
+        );
+    }
+
+    #[test]
+    fn agy_dedups_preserving_order() {
+        assert_eq!(
+            expert_tools(Host::Antigravity, &["pwsh", "read", "pwsh"]),
+            "tools:\n  - run_command\n  - manage_task\n  - read_file"
+        );
+    }
+
+    #[test]
+    fn agy_test_master_omits_tools_field() {
+        assert_eq!(
+            render_expert_tools(Host::Antigravity, &["todo_write"])
+                .expect("dsh 白名单工具名应可全部映射"),
+            None
+        );
+    }
+
+    #[test]
+    fn claude_code_expert_tools_keep_existing_names() {
+        assert_eq!(
+            expert_tools(
+                Host::ClaudeCode,
+                &[
+                    "read",
+                    "write",
+                    "edit",
+                    "grep",
+                    "glob",
+                    "pwsh",
+                    "todo_write"
+                ]
+            ),
+            "tools: Read, Write, Edit, Grep, Glob, Bash, TodoWrite"
+        );
+    }
+
+    #[test]
+    fn unmapped_tool_is_rejected() {
+        assert!(matches!(
+            render_expert_tools(Host::Antigravity, &["nope"]),
+            Err(RenderError::UnmappedTool(t)) if t == "nope"
         ));
     }
 }
