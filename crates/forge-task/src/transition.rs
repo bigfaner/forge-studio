@@ -135,6 +135,9 @@ fn write_transition(
         actor,
         session_id: None,
     })?;
+    if matches!(input.to_status, TaskStatus::Completed | TaskStatus::Skipped) {
+        crate::fixchain::run_restore_hook(&tx, clock, input.task_id)?;
+    }
     tx.commit()?;
     Ok(())
 }

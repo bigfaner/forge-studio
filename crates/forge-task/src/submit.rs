@@ -559,6 +559,9 @@ pub fn submit(
         actor: AuditActor::PluginTool,
         session_id: input.session_id,
     })?;
+    if matches!(to, TaskStatus::Completed | TaskStatus::Skipped) {
+        crate::fixchain::run_restore_hook(&tx, clock, &task_id)?;
+    }
     tx.commit()?;
 
     Ok(SubmitOutcome {

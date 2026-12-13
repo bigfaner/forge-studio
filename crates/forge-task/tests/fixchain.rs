@@ -1,14 +1,17 @@
-//! 目标 6（修复链·受阻即建卡）internal-api 切片：结算为受阻时自动建一张修复任务，
-//! 以出问题的任务为来源，挂等待边并阻塞源任务，三者在同一事务。
+//! 目标 6（修复链·受阻即建卡 / 修好即恢复）internal-api 切片：结算为受阻时自动建一张修复任务，
+//! 以出问题的任务为来源，挂等待边并阻塞源任务，三者在同一事务；
+//! 修复任务完成或跳过时反查后继，受阻且前置全满足的等待者回到待领取。
 //!
-//! 夹具经 add_tasks / claim / submit 公开写径到达各状态；同事务不变量以
+//! 夹具经 add_tasks / claim / submit / transition_task 公开写径到达各状态；同事务不变量以
 //! 链深超限的失败注入核对（任何一行都不落库）。
 
 mod support;
 
 use forge_task::add::{AddTaskInput, add_task};
 use forge_task::claim::{ClaimInput, claim};
+use forge_task::machines::TaskStatus;
 use forge_task::submit::{BlockedInfo, SubmitInput, SubmitResult, submit};
+use forge_task::transition::{TransitionInput, transition_via_tool};
 use support::{fixed_clock, open_task_db, status_of};
 
 const PROJECT_KEY: &str = "test-project";
@@ -86,6 +89,60 @@ fn blocked_submit(conn: &mut rusqlite::Connection, local_id: &str, reason: &str)
 }
 
 #[cfg(test)]
+fn success_submit(conn: &mut rusqlite::Connection, local_id: &str) {
+    submit(
+        conn,
+        &fixed_clock(),
+        &SubmitInput {
+            project_key: PROJECT_KEY,
+            slug: SLUG,
+            local_id,
+            result: SubmitResult::Success,
+            summary: Some("修复完成"),
+            blocked: None,
+            ac_results_json: None,
+            commit_hash: None,
+            files: None,
+            gates: None,
+            evidence: None,
+            evidence_debt: None,
+            checkout_root: None,
+            session_id: None,
+        },
+    )
+    .expect("success settlement");
+}
+
+#[cfg(test)]
+fn task_id_of(conn: &rusqlite::Connection, local_id: &str) -> String {
+    conn.query_row(
+        "SELECT id FROM task_tasks WHERE project_key = ?1 AND slug = ?2 AND local_id = ?3",
+        rusqlite::params![PROJECT_KEY, SLUG, local_id],
+        |row| row.get::<_, String>(0),
+    )
+    .expect("task row")
+}
+
+#[cfg(test)]
+fn record_exists(
+    conn: &rusqlite::Connection,
+    task_id: &str,
+    verb: &str,
+    from: &str,
+    to: &str,
+    actor: &str,
+) -> bool {
+    conn.query_row(
+        "SELECT COUNT(*) FROM task_records WHERE task_id = ?1 AND verb = ?2 \
+         AND from_status = ?3 AND to_status = ?4 AND actor = ?5",
+        rusqlite::params![task_id, verb, from, to, actor],
+        |row| row.get::<_, i64>(0),
+    )
+    .map(|n| n > 0)
+    .expect("count records")
+}
+
+#[cfg(test)]
 fn fix_card_of(conn: &rusqlite::Connection, source_id: &str) -> (String, String, Option<String>) {
     conn.query_row(
         "SELECT local_id, title, brief FROM task_tasks \
@@ -140,13 +197,7 @@ fn blocked_settlement_creates_fix_card_hangs_edge_and_blocks_source_in_one_trans
     let edges = fix_chain_edges(&conn);
     assert_eq!(edges.len(), 1, "exactly one fix-chain waiting edge");
     assert_eq!(edges[0].0, source.task_id, "edge task_id = source");
-    let fix_id = conn
-        .query_row(
-            "SELECT id FROM task_tasks WHERE project_key = ?1 AND slug = ?2 AND local_id = 'fix-1'",
-            rusqlite::params![PROJECT_KEY, SLUG],
-            |row| row.get::<_, String>(0),
-        )
-        .expect("fix card row");
+    let fix_id = task_id_of(&conn, "fix-1");
     assert_eq!(edges[0].1, fix_id, "edge prerequisite_id = fix card");
 
     assert_eq!(
@@ -159,6 +210,146 @@ fn blocked_settlement_creates_fix_card_hangs_edge_and_blocks_source_in_one_trans
             .iter()
             .all(|(verb, _)| verb != "auto-block"),
         "source already blocked by the settlement transition: no self-loop auto-block record"
+    );
+}
+
+#[test]
+fn fix_card_completion_restores_blocked_source_to_pending() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let mut conn = open_task_db(file.path());
+    let source = add_task_fixture(&conn, None, false);
+    claim_fixture(&mut conn, &source.local_id);
+    blocked_submit(&mut conn, &source.local_id, "外部依赖未交付");
+    assert_eq!(status_of(&conn, &source.task_id), "blocked");
+    claim_fixture(&mut conn, "fix-1");
+
+    success_submit(&mut conn, "fix-1");
+
+    assert_eq!(
+        status_of(&conn, &source.task_id),
+        "pending",
+        "修好即恢复：源任务回到待领取"
+    );
+    assert!(
+        record_exists(
+            &conn,
+            &source.task_id,
+            "auto-restore",
+            "blocked",
+            "pending",
+            "core"
+        ),
+        "auto-restore 审计行落在源任务上"
+    );
+    assert_eq!(
+        fix_chain_edges(&conn).len(),
+        1,
+        "等待边不删（满足 = 读时派生）"
+    );
+}
+
+#[test]
+fn fix_card_skipped_via_tool_transition_also_restores_blocked_source() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let mut conn = open_task_db(file.path());
+    let source = add_task_fixture(&conn, None, false);
+    claim_fixture(&mut conn, &source.local_id);
+    blocked_submit(&mut conn, &source.local_id, "外部依赖未交付");
+    assert_eq!(status_of(&conn, &source.task_id), "blocked");
+    let fix_id = task_id_of(&conn, "fix-1");
+
+    transition_via_tool(
+        &conn,
+        &fixed_clock(),
+        &TransitionInput {
+            project_key: PROJECT_KEY,
+            task_id: &fix_id,
+            to_status: TaskStatus::Skipped,
+            reason: "修复卡不再需要",
+        },
+    )
+    .expect("tool-face skip of the fix card");
+
+    assert_eq!(
+        status_of(&conn, &source.task_id),
+        "pending",
+        "修复任务跳过同样触发恢复"
+    );
+    assert!(
+        record_exists(
+            &conn,
+            &source.task_id,
+            "auto-restore",
+            "blocked",
+            "pending",
+            "core"
+        ),
+        "auto-restore 审计行落在源任务上"
+    );
+}
+
+#[test]
+fn blocked_waiter_with_unsatisfied_prerequisite_stays_blocked() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let mut conn = open_task_db(file.path());
+    let source = add_task_fixture(&conn, None, false);
+    claim_fixture(&mut conn, &source.local_id);
+    blocked_submit(&mut conn, &source.local_id, "外部依赖未交付");
+    let pending_other = add_task_fixture(&conn, None, false);
+    let waiter = add_task(
+        &conn,
+        &fixed_clock(),
+        &AddTaskInput {
+            project_key: PROJECT_KEY,
+            slug: SLUG,
+            title: "双前置等待者",
+            brief: Some("等待修复卡与另一张未终态卡"),
+            acceptance_criteria_json: None,
+            priority: None,
+            tiers_json: None,
+            scope_json: None,
+            context_json: None,
+            depends_on: &["fix-1", &pending_other.local_id],
+            source_task: None,
+            block_source: false,
+        },
+    )
+    .expect("waiter card with two prerequisites");
+    transition_via_tool(
+        &conn,
+        &fixed_clock(),
+        &TransitionInput {
+            project_key: PROJECT_KEY,
+            task_id: &waiter.task_id,
+            to_status: TaskStatus::Blocked,
+            reason: "外部依赖未交付",
+        },
+    )
+    .expect("waiter moved to blocked via tool face");
+    claim_fixture(&mut conn, "fix-1");
+
+    success_submit(&mut conn, "fix-1");
+
+    assert_eq!(
+        status_of(&conn, &source.task_id),
+        "pending",
+        "单前置（修复卡）等待者被恢复"
+    );
+    assert_eq!(
+        status_of(&conn, &waiter.task_id),
+        "blocked",
+        "另一前置未到终态的等待者保持受阻"
+    );
+    assert!(
+        !record_exists(
+            &conn,
+            &waiter.task_id,
+            "auto-restore",
+            "blocked",
+            "pending",
+            "core"
+        ),
+        "未恢复的等待者不写 auto-restore 行"
     );
 }
 
@@ -229,13 +420,7 @@ fn fix_chain_depth_exceeded_rejects_the_whole_blocked_settlement() {
         source = card.local_id;
     }
     let deepest_local_id = source;
-    let deepest_id = conn
-        .query_row(
-            "SELECT id FROM task_tasks WHERE project_key = ?1 AND slug = ?2 AND local_id = ?3",
-            rusqlite::params![PROJECT_KEY, SLUG, deepest_local_id],
-            |row| row.get::<_, String>(0),
-        )
-        .expect("deepest fix card");
+    let deepest_id = task_id_of(&conn, &deepest_local_id);
     claim_fixture(&mut conn, &deepest_local_id);
     let task_count_before = support::task_count(&conn);
 
