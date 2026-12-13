@@ -55,6 +55,14 @@ pub enum TaskError {
     },
     #[error("summary required")]
     SummaryRequired,
+    #[error("task `{task_id}` has acceptance criteria but the settlement carries no ac_results")]
+    AcRequired { task_id: String },
+    #[error("fix task `{task_id}` has acceptance criteria that were not settled via ac_results")]
+    FixTaskAcRequired { task_id: String },
+    #[error("ac_results criteria mismatch against the definition side: {detail}")]
+    AcCriteriaMismatch { detail: String },
+    #[error("ac_results criterion not met: {detail}")]
+    AcNotMet { detail: String },
     #[error("runtime evidence required for tiers: {}", fmt_list(faces))]
     RuntimeEvidenceRequired { faces: Vec<String> },
     #[error("evidence tier paths missing from artifacts: {}", fmt_list(paths))]
@@ -181,6 +189,10 @@ impl TaskError {
             Self::TaskExists { .. } => "ERR_TASK_EXISTS",
             Self::BatchInvalid { .. } => "ERR_BATCH_INVALID",
             Self::SummaryRequired => "ERR_SUMMARY_REQUIRED",
+            Self::AcRequired { .. } => "ERR_AC_REQUIRED",
+            Self::FixTaskAcRequired { .. } => "ERR_FIX_TASK_AC_REQUIRED",
+            Self::AcCriteriaMismatch { .. } => "ERR_AC_CRITERIA_MISMATCH",
+            Self::AcNotMet { .. } => "ERR_AC_NOT_MET",
             Self::RuntimeEvidenceRequired { .. } => "ERR_RUNTIME_EVIDENCE_REQUIRED",
             Self::EvidenceTierNotInArtifacts { .. } => "ERR_EVIDENCE_TIER_NOT_IN_ARTIFACTS",
             Self::EvidenceArtifactMissing { .. } => "ERR_EVIDENCE_ARTIFACT_MISSING",

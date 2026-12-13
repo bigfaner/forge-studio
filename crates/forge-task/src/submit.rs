@@ -279,6 +279,105 @@ pub struct SubmitInput<'a> {
     pub session_id: Option<&'a str>,
 }
 
+/// 结算门一·判据逐项闭环（照 dsh submit.ts ②c–②e，success 结算专属，裁决 9 收紧）：
+/// 有判据的任务必须逐条给出结论——ac_results 与定义侧同条数同序对齐，条数不符或
+/// 对齐不符即拒；任一条 met=false 拒；修复卡有判据必须核销（无 ac_results 用专用码）。
+fn enforce_ac_gate(
+    conn: &Connection,
+    input: &SubmitInput<'_>,
+    task_id: &str,
+) -> Result<(), TaskError> {
+    if input.result != SubmitResult::Success {
+        return Ok(());
+    }
+    let (definition, fix_of_task_id) = task_criteria_and_fix(conn, task_id)?;
+    if definition.is_empty() {
+        return Ok(());
+    }
+    let submitted = match input.ac_results_json {
+        Some(json) => parse_ac_results(json)?,
+        None => {
+            return Err(if fix_of_task_id.is_some() {
+                TaskError::FixTaskAcRequired {
+                    task_id: task_id.to_owned(),
+                }
+            } else {
+                TaskError::AcRequired {
+                    task_id: task_id.to_owned(),
+                }
+            });
+        }
+    };
+    let definition_refs: Vec<&str> = definition.iter().map(String::as_str).collect();
+    let submitted_refs: Vec<&str> = submitted.iter().map(|(c, _)| c.as_str()).collect();
+    align_submit_criteria(&definition_refs, &submitted_refs).map_err(|error| {
+        TaskError::AcCriteriaMismatch {
+            detail: match error {
+                AcAlignmentError::CountMismatch { expected, actual } => {
+                    format!("expected {expected} criteria, got {actual} conclusions")
+                }
+                AcAlignmentError::Unaligned { index } => {
+                    format!("conclusion #{index} does not align with the definition side")
+                }
+            },
+        }
+    })?;
+    if let Some((index, _)) = submitted.iter().enumerate().find(|(_, (_, met))| !met) {
+        return Err(TaskError::AcNotMet {
+            detail: format!("conclusion #{index} has met=false"),
+        });
+    }
+    Ok(())
+}
+
+/// 定义侧判据集与修复链前驱：读任务行的 ac_json（缺省空）与 fix_of_task_id。
+fn task_criteria_and_fix(
+    conn: &Connection,
+    task_id: &str,
+) -> Result<(Vec<String>, Option<String>), TaskError> {
+    let (json, fix_of_task_id): (String, Option<String>) = conn.query_row(
+        "SELECT IFNULL(ac_json, '[]'), fix_of_task_id FROM task_tasks WHERE id = ?1",
+        params![task_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let definition: Vec<String> =
+        serde_json::from_str(&json).map_err(|_| TaskError::InvalidStoredStatus(json.clone()))?;
+    Ok((definition, fix_of_task_id))
+}
+
+/// ac_results 快照形状：`[{criterion, met, evidence?}]`，criterion 非空字符串、met 布尔。
+fn parse_ac_results(json: &str) -> Result<Vec<(String, bool)>, TaskError> {
+    let value: serde_json::Value =
+        serde_json::from_str(json).map_err(|error| TaskError::ToolArgsInvalid {
+            detail: format!("ac_results is not valid JSON: {error}"),
+        })?;
+    let items = value.as_array().ok_or(TaskError::ToolArgsInvalid {
+        detail: "ac_results must be an array".to_owned(),
+    })?;
+    items
+        .iter()
+        .map(|item| {
+            let object = item.as_object().ok_or(TaskError::ToolArgsInvalid {
+                detail: "each ac_results entry must be an object".to_owned(),
+            })?;
+            let criterion = object
+                .get("criterion")
+                .and_then(serde_json::Value::as_str)
+                .filter(|criterion| !criterion.trim().is_empty())
+                .ok_or(TaskError::ToolArgsInvalid {
+                    detail: "each ac_results entry needs a non-blank criterion".to_owned(),
+                })?;
+            let met = object
+                .get("met")
+                .and_then(serde_json::Value::as_bool)
+                .ok_or(TaskError::ToolArgsInvalid {
+                    detail: "each ac_results entry needs a boolean met".to_owned(),
+                })?;
+            Ok((criterion.to_owned(), met))
+        })
+        .collect()
+}
+
 #[derive(Debug)]
 pub struct SubmitOutcome {
     pub task_id: String,
@@ -566,6 +665,7 @@ pub fn submit(
         .flatten();
 
     enforce_debt_gate(&tx, input, &task_id)?;
+    enforce_ac_gate(&tx, input, &task_id)?;
     enforce_tier_gate(&tx, input, &task_id)?;
     enforce_delivery_gate(input)?;
 

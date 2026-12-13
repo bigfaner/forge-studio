@@ -11,6 +11,7 @@ use forge_task::submit::{
     BlockedInfo, ChangedFiles, EvidenceDebt, RuntimeEvidence, SettlementGates, SubmitInput,
     SubmitResult, submit,
 };
+use forge_task::update::{UpdateTaskInput, update_task};
 use serde_json::Value;
 use support::{add_fixture_task, fixed_clock, open_task_db, status_of};
 
@@ -980,4 +981,188 @@ fn files_with_consistent_groups_settle_with_commit_hash() {
         serde_json::from_str(rows[0]["evidence_json"].as_str().expect("evidence json"))
             .expect("evidence parses");
     assert_eq!(evidence["files"], serde_json::json!(top));
+}
+
+#[cfg(test)]
+fn ac_results(entries: &[(&str, bool)]) -> String {
+    let items: Vec<Value> = entries
+        .iter()
+        .map(|(criterion, met)| serde_json::json!({ "criterion": criterion, "met": met }))
+        .collect();
+    Value::Array(items).to_string()
+}
+
+#[test]
+fn success_with_any_unmet_criterion_is_rejected() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let task = claimed_with_ac(&mut conn, Some(r#"["判据甲","判据乙"]"#));
+
+    let error = submit(
+        &mut conn,
+        &fixed_clock(),
+        &SubmitInput {
+            ac_results_json: Some(&ac_results(&[("判据甲", true), ("判据乙", false)])),
+            ..success_input(&task.local_id, "有一条未达成")
+        },
+    )
+    .expect_err("unmet criterion must not settle as success");
+
+    assert_eq!(error.code(), "ERR_AC_NOT_MET");
+    assert_eq!(status_of(&conn, &task.task_id), "in_progress");
+    assert_eq!(settlement_count(&conn, &task.task_id), 0);
+}
+
+#[test]
+fn task_with_criteria_requires_a_conclusion_for_every_item() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let task = claimed_with_ac(&mut conn, Some(r#"["判据甲","判据乙"]"#));
+
+    let error = submit(
+        &mut conn,
+        &fixed_clock(),
+        &success_input(&task.local_id, "有判据没给结论"),
+    )
+    .expect_err("criteria without conclusions must be rejected");
+
+    assert_eq!(error.code(), "ERR_AC_REQUIRED");
+    assert_eq!(status_of(&conn, &task.task_id), "in_progress");
+    assert_eq!(settlement_count(&conn, &task.task_id), 0);
+
+    let outcome = submit(
+        &mut conn,
+        &fixed_clock(),
+        &SubmitInput {
+            ac_results_json: Some(&ac_results(&[("判据甲", true), ("判据乙", true)])),
+            ..success_input(&task.local_id, "逐条结论齐备")
+        },
+    )
+    .expect("per-item conclusions settle");
+    assert_eq!(status_of(&conn, &outcome.task_id), "completed");
+}
+
+#[test]
+fn criteria_count_mismatch_with_definition_side_is_rejected() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let task = claimed_with_ac(&mut conn, Some(r#"["判据甲","判据乙"]"#));
+
+    let error = submit(
+        &mut conn,
+        &fixed_clock(),
+        &SubmitInput {
+            ac_results_json: Some(&ac_results(&[("判据甲", true)])),
+            ..success_input(&task.local_id, "少一条")
+        },
+    )
+    .expect_err("fewer conclusions than criteria must be rejected");
+    assert_eq!(error.code(), "ERR_AC_CRITERIA_MISMATCH");
+    assert_eq!(settlement_count(&conn, &task.task_id), 0);
+
+    let error = submit(
+        &mut conn,
+        &fixed_clock(),
+        &SubmitInput {
+            ac_results_json: Some(&ac_results(&[
+                ("判据甲", true),
+                ("判据乙", true),
+                ("判据丙", true),
+            ])),
+            ..success_input(&task.local_id, "多一条")
+        },
+    )
+    .expect_err("more conclusions than criteria must be rejected");
+    assert_eq!(error.code(), "ERR_AC_CRITERIA_MISMATCH");
+    assert_eq!(status_of(&conn, &task.task_id), "in_progress");
+    assert_eq!(settlement_count(&conn, &task.task_id), 0);
+}
+
+#[test]
+fn criteria_not_aligning_with_definition_side_is_rejected() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let task = claimed_with_ac(&mut conn, Some(r#"["判据甲","判据乙"]"#));
+
+    let error = submit(
+        &mut conn,
+        &fixed_clock(),
+        &SubmitInput {
+            ac_results_json: Some(&ac_results(&[("判据甲", true), ("别的一条", true)])),
+            ..success_input(&task.local_id, "第二条对不上")
+        },
+    )
+    .expect_err("unaligned criterion text must be rejected");
+    assert_eq!(error.code(), "ERR_AC_CRITERIA_MISMATCH");
+    assert_eq!(settlement_count(&conn, &task.task_id), 0);
+}
+
+#[test]
+fn fix_card_with_criteria_requires_settled_conclusions() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let task = add_with_ac(&conn, &clock, None, None);
+    claim(&mut conn, &clock, &claim_input(&task.local_id)).expect("claim");
+    submit(
+        &mut conn,
+        &clock,
+        &blocked_input(&task.local_id, "缺依赖证据"),
+    )
+    .expect("blocked settlement");
+
+    let (fix_task_id, fix_local_id): (String, String) = conn
+        .query_row(
+            "SELECT id, local_id FROM task_tasks WHERE fix_of_task_id = ?1",
+            rusqlite::params![task.task_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("auto-created fix card");
+    update_task(
+        &conn,
+        &clock,
+        &UpdateTaskInput {
+            project_key: PROJECT_KEY,
+            slug: SLUG,
+            local_id: &fix_local_id,
+            title: None,
+            brief: None,
+            expert: None,
+            priority: None,
+            complexity: None,
+            acceptance_criteria_json: Some(r#"["修复判据甲"]"#),
+            tiers_json: None,
+            scope_json: None,
+            context_json: None,
+            replace_depends_on: None,
+            add_depends_on: Vec::new(),
+            remove_depends_on: Vec::new(),
+            fix_of: None,
+            chain_depth: None,
+        },
+    )
+    .expect("backfill fix card criteria");
+    claim(&mut conn, &clock, &claim_input(&fix_local_id)).expect("claim fix card");
+
+    let error = submit(
+        &mut conn,
+        &clock,
+        &success_input(&fix_local_id, "修复卡没核销判据"),
+    )
+    .expect_err("fix card with criteria without conclusions must be rejected");
+    assert_eq!(error.code(), "ERR_FIX_TASK_AC_REQUIRED");
+    assert_eq!(status_of(&conn, &fix_task_id), "in_progress");
+    assert_eq!(settlement_count(&conn, &fix_local_id), 0);
+
+    let ac = ac_results(&[("修复判据甲", true)]);
+    let outcome = submit(
+        &mut conn,
+        &clock,
+        &SubmitInput {
+            ac_results_json: Some(ac.as_str()),
+            ..success_input(&fix_local_id, "修复判据已核销")
+        },
+    )
+    .expect("settled fix card criteria");
+    assert_eq!(status_of(&conn, &outcome.task_id), "completed");
 }
