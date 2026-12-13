@@ -6,7 +6,7 @@
 mod support;
 
 use chrono::{DateTime, Utc};
-use forge_task::claim::{ClaimInput, claim};
+use forge_task::claim::{ClaimInput, ReleaseClaimInput, claim, release_claim};
 use forge_task::errors::TaskError;
 use forge_task::machines::{TaskAction, TaskStatus};
 use forge_task::transition::{TransitionInput, transition_programmatic, transition_via_tool};
@@ -15,11 +15,14 @@ use support::{add_fixture_task, fixed_clock, open_task_db, status_of};
 const PROJECT_KEY: &str = "test-project";
 const SLUG: &str = "claim-spec";
 
+const DISPATCH_SESSION: &str = "dispatch-session-4.4";
+
 fn input(local_id: &str) -> ClaimInput<'_> {
     ClaimInput {
         project_key: PROJECT_KEY,
         slug: SLUG,
         local_id: Some(local_id),
+        session_id: DISPATCH_SESSION,
         predicate: None,
     }
 }
@@ -29,6 +32,7 @@ fn blind() -> ClaimInput<'static> {
         project_key: PROJECT_KEY,
         slug: SLUG,
         local_id: None,
+        session_id: DISPATCH_SESSION,
         predicate: None,
     }
 }
@@ -412,4 +416,123 @@ fn blind_claim_reports_no_claimable_task_when_the_pool_is_empty() {
 
     assert_eq!(error.code(), "ERR_NO_CLAIMABLE_TASK");
     assert_eq!(status_of(&conn, &task.task_id), "in_progress");
+}
+
+#[test]
+fn claim_writes_the_claim_record_with_plugin_tool_actor_and_zero_loop_source() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let task = add_fixture_task(&conn, &clock, SLUG, &[]);
+
+    claim(&mut conn, &clock, &input(&task.local_id)).expect("claim pending task");
+
+    let records = forge_task::audit::TaskRecordRepo::new(&conn, &clock)
+        .list_by_task(&task.task_id)
+        .expect("list claim records");
+    let claim_records: Vec<_> = records
+        .iter()
+        .filter(|record| record.verb == "claim")
+        .collect();
+    assert_eq!(claim_records.len(), 1, "exactly one claim record per claim");
+    let record = claim_records[0];
+    assert_eq!(record.actor, "plugin-tool");
+    assert!(!record.loop_sourced, "studio claim loop source is always 0");
+    assert_eq!(record.session_id.as_deref(), Some(DISPATCH_SESSION));
+    assert_eq!(record.from_status.as_deref(), Some("pending"));
+    assert_eq!(record.to_status.as_deref(), Some("in_progress"));
+}
+
+#[test]
+fn release_claim_returns_an_in_progress_row_to_pending() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let task = add_fixture_task(&conn, &clock, SLUG, &[]);
+    claim(&mut conn, &clock, &input(&task.local_id)).expect("claim pending task");
+
+    let released = release_claim(
+        &mut conn,
+        &clock,
+        &ReleaseClaimInput {
+            project_key: PROJECT_KEY,
+            task_id: &task.task_id,
+            reason: "worker 未启动",
+            session_id: DISPATCH_SESSION,
+        },
+    )
+    .expect("release claimed task");
+
+    assert!(released, "in_progress row must be releasable");
+    assert_eq!(status_of(&conn, &task.task_id), "pending");
+
+    let records = forge_task::audit::TaskRecordRepo::new(&conn, &clock)
+        .list_by_task(&task.task_id)
+        .expect("list release records");
+    let release = records
+        .iter()
+        .find(|record| {
+            record.verb == "transition" && record.to_status.as_deref() == Some("pending")
+        })
+        .expect("release must write a transition record");
+    assert_eq!(release.from_status.as_deref(), Some("in_progress"));
+    assert_eq!(release.session_id.as_deref(), Some(DISPATCH_SESSION));
+}
+
+#[test]
+fn release_claim_is_a_noop_for_rows_no_longer_in_progress() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let task = add_fixture_task(&conn, &clock, SLUG, &[]);
+    claim(&mut conn, &clock, &input(&task.local_id)).expect("claim pending task");
+    tool(&conn, &clock, &task.task_id, TaskStatus::Interrupted);
+    let records_before = forge_task::audit::TaskRecordRepo::new(&conn, &clock)
+        .list_by_task(&task.task_id)
+        .expect("list records before release")
+        .len();
+
+    let released = release_claim(
+        &mut conn,
+        &clock,
+        &ReleaseClaimInput {
+            project_key: PROJECT_KEY,
+            task_id: &task.task_id,
+            reason: "worker 未启动",
+            session_id: DISPATCH_SESSION,
+        },
+    )
+    .expect("release is a no-op, not an error");
+
+    assert!(!released, "only in_progress rows may be released");
+    assert_eq!(status_of(&conn, &task.task_id), "interrupted");
+    let records_after = forge_task::audit::TaskRecordRepo::new(&conn, &clock)
+        .list_by_task(&task.task_id)
+        .expect("list records after release");
+    assert_eq!(
+        records_after.len(),
+        records_before,
+        "no-op release must write zero records"
+    );
+}
+
+#[test]
+fn release_claim_rejects_unknown_task_without_writing() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+
+    let error = release_claim(
+        &mut conn,
+        &clock,
+        &ReleaseClaimInput {
+            project_key: PROJECT_KEY,
+            task_id: "missing-task",
+            reason: "worker 未启动",
+            session_id: DISPATCH_SESSION,
+        },
+    )
+    .expect_err("unknown task");
+
+    assert_eq!(error.code(), "ERR_TASK_NOT_FOUND");
 }

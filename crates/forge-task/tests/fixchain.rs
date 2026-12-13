@@ -53,6 +53,7 @@ fn claim_fixture(conn: &mut rusqlite::Connection, local_id: &str) {
             project_key: PROJECT_KEY,
             slug: SLUG,
             local_id: Some(local_id),
+            session_id: "dispatch-session",
             predicate: None,
         },
     )

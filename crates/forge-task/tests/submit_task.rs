@@ -61,6 +61,7 @@ fn claim_input(local_id: &str) -> ClaimInput<'_> {
         project_key: PROJECT_KEY,
         slug: SLUG,
         local_id: Some(local_id),
+        session_id: "dispatch-session",
         predicate: None,
     }
 }
