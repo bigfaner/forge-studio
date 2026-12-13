@@ -4,8 +4,7 @@
 //!
 //! 结算主体（本文件下半部）语义对齐 dsh `submit.ts` + `settlement-repo.ts`（同钉住提交）：
 //! 结果只有成功、受阻两种；成功 = 任务终态迁移 + 结算行 append + submit 轨迹行同一事务；
-//! gate 四项同给同缺（裁决 16，不设门）；指向 bug 台账的受阻参数照收不校验、不持久化（裁决 17）；
-//! 受阻建修复卡的同事务挂点留给修复链承接。
+//! gate 四项同给同缺（裁决 16，不设门）；指向 bug 台账的受阻参数照收不校验、不持久化（裁决 17）。
 
 use chrono::SecondsFormat;
 use forge_infra::ports::Clock;
@@ -384,7 +383,11 @@ pub struct SubmitOutcome {
     pub status: TaskStatus,
     pub settlement_id: String,
     pub seq: i64,
+    pub hook_diagnostics: Vec<TaskError>,
 }
+
+/// 结算后处理挂点（调度域装配）：事务提交之后、每次成功结算恰调用一次。
+pub type SettleHook = std::sync::Arc<dyn Fn(&SubmitOutcome) -> Result<(), TaskError> + Send + Sync>;
 
 #[expect(
     clippy::struct_excessive_bools,
@@ -647,6 +650,16 @@ pub fn submit(
     clock: &dyn Clock,
     input: &SubmitInput<'_>,
 ) -> Result<SubmitOutcome, TaskError> {
+    submit_with_hook(conn, clock, input, None)
+}
+
+/// 带 `SettleHook` 的结算主体：挂点在 `tx.commit()` 之后调用，失败折叠进 `hook_diagnostics`。
+pub fn submit_with_hook(
+    conn: &mut Connection,
+    clock: &dyn Clock,
+    input: &SubmitInput<'_>,
+    hook: Option<&SettleHook>,
+) -> Result<SubmitOutcome, TaskError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let repo = TaskRepo::new(&tx);
     let task_id = repo
@@ -745,12 +758,26 @@ pub fn submit(
     }
     tx.commit()?;
 
-    Ok(SubmitOutcome {
+    let settled = SubmitOutcome {
         task_id,
         status: to,
         settlement_id: row.id,
         seq: row.seq,
-    })
+        hook_diagnostics: Vec::new(),
+    };
+    Ok(apply_settle_hook(settled, hook))
+}
+
+/// 挂点只在结算事务提交之后进入；失败不回滚结算，错误折叠进回执诊断（spec 2.7，裁决 14）。
+fn apply_settle_hook(settled: SubmitOutcome, hook: Option<&SettleHook>) -> SubmitOutcome {
+    let hook_diagnostics = match hook {
+        Some(hook) => hook(&settled).err().into_iter().collect(),
+        None => Vec::new(),
+    };
+    SubmitOutcome {
+        hook_diagnostics,
+        ..settled
+    }
 }
 
 /// 结算落点的程序面双键校验：边合法且 `submitTask` 动作已登记。

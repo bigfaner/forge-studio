@@ -1166,3 +1166,68 @@ fn fix_card_with_criteria_requires_settled_conclusions() {
     .expect("settled fix card criteria");
     assert_eq!(status_of(&conn, &outcome.task_id), "completed");
 }
+
+#[test]
+fn post_settlement_hook_runs_once_after_commit_on_success() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let root = tempfile::tempdir().expect("tempdir");
+    let db_path = Arc::new(root.path().join("t.db"));
+    let mut conn = open_task_db(&db_path);
+    let task = claimed_with_ac(&mut conn, None);
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let hook: forge_task::submit::SettleHook = {
+        let db_path = Arc::clone(&db_path);
+        let calls = Arc::clone(&calls);
+        Arc::new(move |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let observer = open_task_db(&db_path);
+            assert_eq!(status_of(&observer, &task.task_id), "completed");
+            let rows = settlement_rows(&observer, &task.task_id);
+            assert_eq!(rows.len(), 1, "hook must see the committed settlement row");
+            assert_eq!(rows[0]["result"], "success");
+            Ok(())
+        })
+    };
+
+    let outcome = forge_task::submit::submit_with_hook(
+        &mut conn,
+        &fixed_clock(),
+        &success_input(&task.local_id, "挂点成功"),
+        Some(&hook),
+    )
+    .expect("settled with hook");
+
+    assert_eq!(status_of(&conn, &outcome.task_id), "completed");
+    assert!(outcome.hook_diagnostics.is_empty());
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "hook called exactly once");
+}
+
+#[test]
+fn post_settlement_hook_failure_does_not_touch_settlement_or_status() {
+    use std::sync::Arc;
+
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut conn = open_task_db(&root.path().join("t.db"));
+    let task = claimed_with_ac(&mut conn, None);
+
+    let hook: forge_task::submit::SettleHook =
+        Arc::new(|_| Err(forge_task::errors::TaskError::SummaryRequired));
+
+    let outcome = forge_task::submit::submit_with_hook(
+        &mut conn,
+        &fixed_clock(),
+        &success_input(&task.local_id, "挂点失败"),
+        Some(&hook),
+    )
+    .expect("hook failure must not fail the settlement");
+
+    assert_eq!(outcome.hook_diagnostics.len(), 1);
+    assert_eq!(outcome.hook_diagnostics[0].code(), "ERR_SUMMARY_REQUIRED");
+    assert_eq!(status_of(&conn, &task.task_id), "completed");
+    let rows = settlement_rows(&conn, &task.task_id);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["result"], "success");
+}
