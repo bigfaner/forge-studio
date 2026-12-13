@@ -122,12 +122,31 @@ fn execute_layer3(
     from: Option<&str>,
 ) -> Result<(), WorktreeError> {
     let source = layer3_source(head, from);
+    if let Some(explicit) = from {
+        verify_source(deps, Some(main_root), explicit)?;
+    }
     run_git(
         deps,
         Some(main_root),
         &["worktree", "add", "-b", branch, target_text, &source],
     )?;
     Ok(())
+}
+
+fn verify_source(
+    deps: &WorktreeDeps<'_>,
+    cwd: Option<&Path>,
+    source: &str,
+) -> Result<(), WorktreeError> {
+    let output = deps
+        .runner
+        .run("git", &["rev-parse", "--verify", source], cwd)
+        .map_err(|_| WorktreeError::GitCommandFailed)?;
+    if output.code == 0 {
+        Ok(())
+    } else {
+        Err(WorktreeError::SourceBranchMissing)
+    }
 }
 
 fn list_worktrees(
