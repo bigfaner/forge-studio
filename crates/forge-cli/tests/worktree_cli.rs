@@ -174,6 +174,51 @@ mod harness {
         value
     }
 
+    pub(crate) fn parse_status_json(output: &Output) -> serde_json::Value {
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "stderr={:?}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let value: serde_json::Value =
+            serde_json::from_str(stdout.trim()).expect("single JSON object on stdout");
+        let object = value.as_object().expect("status --json must be an object");
+        let keys: Vec<_> = object.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            vec!["branch", "head", "uncommitted", "unpushed", "upstream"],
+            "status --json must carry exactly the five contract fields"
+        );
+        value
+    }
+
+    pub(crate) fn parse_push_json(output: &Output) -> serde_json::Value {
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "stdout={:?} stderr={:?}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let value: serde_json::Value =
+            serde_json::from_str(stdout.trim()).expect("single JSON object on stdout");
+        let object = value.as_object().expect("push --json must be an object");
+        let keys: Vec<_> = object.keys().map(String::as_str).collect();
+        assert_eq!(keys, vec!["pushed"], "push --json must be only pushed");
+        value
+    }
+
+    pub(crate) fn bare_refs(sandbox: &TestSandbox, bare: &Path) -> String {
+        git_in(
+            bare,
+            sandbox,
+            &["for-each-ref", "--format=%(refname) %(objectname)"],
+        )
+    }
+
     pub(crate) fn parse_error_json(output: &Output) -> serde_json::Value {
         assert_eq!(
             output.status.code(),
@@ -234,10 +279,10 @@ mod harness {
 use std::path::PathBuf;
 
 use harness::{
-    assert_default_root_path, assert_entry_keys, assert_stdout_is_only_path_line, branch_at,
-    branch_list_is_empty, commit_in, create_json, entry_for, forge_from, git_in,
-    parse_checkout_json, parse_create_json, parse_error_json, parse_list_json, parse_remove_json,
-    registered_worktrees,
+    assert_default_root_path, assert_entry_keys, assert_stdout_is_only_path_line, bare_refs,
+    branch_at, branch_list_is_empty, commit_in, create_json, entry_for, forge_from, git_in,
+    parse_checkout_json, parse_create_json, parse_error_json, parse_list_json, parse_push_json,
+    parse_remove_json, parse_status_json, registered_worktrees,
 };
 use worktree_cli_support::TestSandbox;
 
@@ -1023,4 +1068,322 @@ fn checkout_defaults_to_current_directory_worktree() {
     assert_eq!(switched["created_branch"], serde_json::json!(false));
     assert_eq!(switched["diagnostics"], serde_json::json!([]));
     assert_eq!(branch_at(&sandbox, &wt_path), "feature/z");
+}
+
+#[cfg(test)]
+fn status_fixture() -> (TestSandbox, PathBuf) {
+    let sandbox = TestSandbox::new();
+    sandbox.init_repo();
+    sandbox.commit_all("init");
+    let created = create_json(&sandbox, &["wt-s"]);
+    let wt_path = PathBuf::from(created["path"].as_str().expect("path"));
+    std::fs::create_dir_all(wt_path.join("docs")).expect("mkdir docs");
+    std::fs::write(wt_path.join("docs").join("note.txt"), "note\n").expect("write tracked file");
+    commit_in(&wt_path, &sandbox, "work in wt-s");
+    std::fs::write(wt_path.join("untracked.txt"), "dirty\n").expect("write untracked file");
+    (sandbox, wt_path)
+}
+
+#[test]
+fn status_target_forms_name_path_and_cwd_are_field_identical() {
+    let (sandbox, wt_path) = status_fixture();
+    let wt_path_str = wt_path.to_string_lossy().into_owned();
+    let subdir = wt_path.join("docs");
+
+    let run_text = |args: &[&str], cwd: Option<&PathBuf>| {
+        let output = match cwd {
+            Some(dir) => forge_from(dir, &sandbox, args),
+            None => sandbox.forge(args),
+        };
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "status {args:?} stderr={:?}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+
+    let by_name = run_text(&["worktree", "status", "wt-s"], None);
+    let by_path = run_text(&["worktree", "status", wt_path_str.as_str()], None);
+    let by_cwd = run_text(&["worktree", "status"], Some(&wt_path));
+    let by_cwd_subdir = run_text(&["worktree", "status"], Some(&subdir));
+    assert_eq!(by_name, by_path, "name and path forms must be identical");
+    assert_eq!(by_name, by_cwd, "cwd form must match name form");
+    assert_eq!(
+        by_name, by_cwd_subdir,
+        "subdir cwd form must match name form"
+    );
+    assert_eq!(by_name.lines().next().expect("branch line"), "branch: wt-s");
+
+    let json_by_name = parse_status_json(&sandbox.forge(&["worktree", "status", "wt-s", "--json"]));
+    let json_by_path =
+        parse_status_json(&sandbox.forge(&["worktree", "status", wt_path_str.as_str(), "--json"]));
+    let json_by_cwd = parse_status_json(&forge_from(
+        &wt_path,
+        &sandbox,
+        &["worktree", "status", "--json"],
+    ));
+    let json_by_cwd_subdir = parse_status_json(&forge_from(
+        &subdir,
+        &sandbox,
+        &["worktree", "status", "--json"],
+    ));
+    assert_eq!(json_by_name, json_by_path);
+    assert_eq!(json_by_name, json_by_cwd);
+    assert_eq!(json_by_name, json_by_cwd_subdir);
+    assert_eq!(json_by_name["branch"], serde_json::json!("wt-s"));
+    assert_eq!(
+        json_by_name["uncommitted"],
+        serde_json::json!(["?? untracked.txt"])
+    );
+}
+
+#[cfg(test)]
+fn push_fixture() -> (TestSandbox, PathBuf, PathBuf) {
+    let sandbox = TestSandbox::new();
+    sandbox.init_repo();
+    sandbox.commit_all("init");
+    let bare = sandbox.root.join("origin.git");
+    git_in(
+        &sandbox.root,
+        &sandbox,
+        &[
+            "clone",
+            "--bare",
+            sandbox.root.to_string_lossy().as_ref(),
+            "origin.git",
+        ],
+    );
+    sandbox.add_remote_origin(&bare);
+    let created = create_json(&sandbox, &["wt-p"]);
+    let wt_path = PathBuf::from(created["path"].as_str().expect("path"));
+    std::fs::write(wt_path.join("work.txt"), "work\n").expect("write work file");
+    commit_in(&wt_path, &sandbox, "work in wt-p");
+    (sandbox, wt_path, bare)
+}
+
+#[test]
+fn push_target_forms_name_path_and_cwd_are_field_identical() {
+    let (sandbox, wt_path, bare) = push_fixture();
+    let wt_path_str = wt_path.to_string_lossy().into_owned();
+    let subdir = wt_path.join("docs");
+    std::fs::create_dir_all(&subdir).expect("mkdir docs");
+
+    let run_push_text = |args: &[&str], cwd: Option<&PathBuf>| {
+        let output = match cwd {
+            Some(dir) => forge_from(dir, &sandbox, args),
+            None => sandbox.forge(args),
+        };
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "push {args:?} stderr={:?}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+
+    let by_name = run_push_text(&["worktree", "push", "wt-p"], None);
+    let by_path = run_push_text(&["worktree", "push", wt_path_str.as_str()], None);
+    let by_cwd = run_push_text(&["worktree", "push"], Some(&wt_path));
+    let by_cwd_subdir = run_push_text(&["worktree", "push"], Some(&subdir));
+    assert_eq!(by_name, by_path, "name and path forms must be identical");
+    assert_eq!(by_name, by_cwd, "cwd form must match name form");
+    assert_eq!(
+        by_name, by_cwd_subdir,
+        "subdir cwd form must match name form"
+    );
+    assert_eq!(by_name, "pushed origin wt-p\n", "text mode contract line");
+
+    let json_by_name = parse_push_json(&sandbox.forge(&["worktree", "push", "wt-p", "--json"]));
+    let json_by_path =
+        parse_push_json(&sandbox.forge(&["worktree", "push", wt_path_str.as_str(), "--json"]));
+    let json_by_cwd = parse_push_json(&forge_from(
+        &wt_path,
+        &sandbox,
+        &["worktree", "push", "--json"],
+    ));
+    assert_eq!(json_by_name, json_by_path);
+    assert_eq!(json_by_name, json_by_cwd);
+    assert_eq!(json_by_name["pushed"], serde_json::json!(true));
+
+    let pushed_sha = git_in(&wt_path, &sandbox, &["rev-parse", "HEAD"]);
+    let origin_sha = git_in(&bare, &sandbox, &["rev-parse", "refs/heads/wt-p"]);
+    assert_eq!(
+        origin_sha.trim(),
+        pushed_sha.trim(),
+        "remote must gain refs/heads/wt-p at the worktree HEAD"
+    );
+}
+
+#[test]
+fn status_json_with_upstream_reports_numeric_unpushed_count() {
+    let (sandbox, wt_path, _bare) = push_fixture();
+    git_in(&wt_path, &sandbox, &["push", "-u", "origin", "wt-p"]);
+    std::fs::write(wt_path.join("more.txt"), "more\n").expect("write more file");
+    commit_in(&wt_path, &sandbox, "second commit ahead");
+
+    let report = parse_status_json(&sandbox.forge(&["worktree", "status", "wt-p", "--json"]));
+    assert_eq!(report["branch"], serde_json::json!("wt-p"));
+    assert!(report["head"].is_string());
+    assert_eq!(report["uncommitted"], serde_json::json!([]));
+    assert_eq!(report["upstream"], serde_json::json!("origin/wt-p"));
+    assert_eq!(report["unpushed"], serde_json::json!(1));
+}
+
+#[test]
+fn status_json_without_upstream_has_null_upstream_and_unpushed() {
+    let (sandbox, _wt_path) = status_fixture();
+
+    let report = parse_status_json(&sandbox.forge(&["worktree", "status", "wt-s", "--json"]));
+    assert_eq!(report["branch"], serde_json::json!("wt-s"));
+    assert!(
+        report["upstream"].is_null(),
+        "no upstream must render upstream null"
+    );
+    assert!(
+        report["unpushed"].is_null(),
+        "no upstream must render unpushed null"
+    );
+}
+
+#[test]
+fn status_json_detached_reports_null_branch() {
+    let (sandbox, wt_path) = status_fixture();
+    let sha = git_in(&wt_path, &sandbox, &["rev-parse", "HEAD"]);
+    git_in(&wt_path, &sandbox, &["checkout", "--detach"]);
+
+    let report = parse_status_json(&sandbox.forge(&["worktree", "status", "wt-s", "--json"]));
+    assert!(
+        report["branch"].is_null(),
+        "detached HEAD must render branch null"
+    );
+    assert_eq!(
+        report["head"].as_str().expect("head sha"),
+        sha.trim(),
+        "detached status must still report the commit SHA"
+    );
+}
+
+#[test]
+fn status_json_unborn_reports_null_head() {
+    let sandbox = TestSandbox::new();
+    let repo = sandbox.root.join("repo");
+    std::fs::create_dir_all(&repo).expect("mkdir repo");
+    git_in(
+        &repo,
+        &sandbox,
+        &[
+            "-c",
+            "init.defaultBranch=main",
+            "-c",
+            "core.autocrlf=false",
+            "init",
+        ],
+    );
+    git_in(&repo, &sandbox, &["config", "user.name", "forge-test"]);
+    git_in(
+        &repo,
+        &sandbox,
+        &["config", "user.email", "forge-test@example.invalid"],
+    );
+
+    let report = parse_status_json(&forge_from(
+        &repo,
+        &sandbox,
+        &["worktree", "status", "--json"],
+    ));
+    assert_eq!(report["branch"], serde_json::json!("main"));
+    assert!(
+        report["head"].is_null(),
+        "unborn repository must render head null"
+    );
+    assert_eq!(report["uncommitted"], serde_json::json!([]));
+    assert!(report["upstream"].is_null());
+    assert!(report["unpushed"].is_null());
+}
+
+#[test]
+fn status_text_mode_maps_states_to_contract_lines() {
+    let (sandbox, wt_path) = status_fixture();
+    let sha = git_in(&wt_path, &sandbox, &["rev-parse", "HEAD"]);
+
+    let text = sandbox.forge_stdout(&["worktree", "status", "wt-s"]);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines,
+        vec![
+            "branch: wt-s",
+            &format!("head: {}", sha.trim()),
+            "?? untracked.txt",
+            "upstream: (none)",
+            "unpushed: (none)",
+        ],
+        "text mode must map states to the contract lines"
+    );
+}
+
+#[test]
+fn push_feature_branch_to_local_bare_origin_pushes_new_remote_ref() {
+    let (sandbox, wt_path, bare) = push_fixture();
+
+    let json = parse_push_json(&sandbox.forge(&["worktree", "push", "wt-p", "--json"]));
+    assert_eq!(json["pushed"], serde_json::json!(true));
+
+    let pushed_sha = git_in(&wt_path, &sandbox, &["rev-parse", "HEAD"]);
+    let origin_sha = git_in(&bare, &sandbox, &["rev-parse", "refs/heads/wt-p"]);
+    assert_eq!(origin_sha.trim(), pushed_sha.trim());
+}
+
+#[test]
+fn push_main_branch_rejected_with_guard_code_and_remote_unchanged() {
+    let (sandbox, _wt_path, bare) = push_fixture();
+    let refs_before = bare_refs(&sandbox, &bare);
+
+    let error = parse_error_json(&sandbox.forge(&["worktree", "push", "--json"]));
+    assert_eq!(
+        error["code"],
+        serde_json::json!("ERR_PUSH_PROTECTED_BRANCH")
+    );
+
+    let text = sandbox.forge(&["worktree", "push"]);
+    assert_eq!(text.status.code(), Some(2));
+    assert_eq!(text.stdout, Vec::<u8>::new());
+    let stderr = String::from_utf8_lossy(&text.stderr);
+    assert!(
+        stderr.contains("ERR_PUSH_PROTECTED_BRANCH"),
+        "text mode stderr must carry the guard code, got {stderr:?}"
+    );
+
+    assert_eq!(
+        bare_refs(&sandbox, &bare),
+        refs_before,
+        "rejected push must leave remote refs unchanged"
+    );
+}
+
+#[test]
+fn push_detached_rejected_with_guard_code_and_remote_unchanged() {
+    let (sandbox, wt_path, bare) = push_fixture();
+    git_in(&wt_path, &sandbox, &["checkout", "--detach"]);
+    let refs_before = bare_refs(&sandbox, &bare);
+
+    let error = parse_error_json(&sandbox.forge(&["worktree", "push", "wt-p", "--json"]));
+    assert_eq!(error["code"], serde_json::json!("ERR_PUSH_DETACHED"));
+
+    let text = sandbox.forge(&["worktree", "push", "wt-p"]);
+    assert_eq!(text.status.code(), Some(2));
+    assert_eq!(text.stdout, Vec::<u8>::new());
+    let stderr = String::from_utf8_lossy(&text.stderr);
+    assert!(
+        stderr.contains("ERR_PUSH_DETACHED"),
+        "text mode stderr must carry the guard code, got {stderr:?}"
+    );
+
+    assert_eq!(
+        bare_refs(&sandbox, &bare),
+        refs_before,
+        "rejected push must leave remote refs unchanged"
+    );
 }
