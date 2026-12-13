@@ -1,16 +1,20 @@
 # task-dispatch 设计
 
 > 依据：[../spec.md](../spec.md)（已批准）。档位 internal-api + public-api + function。
-> 配套：[api-usage.md](api-usage.md)（五个工具、四个 hook、七种回执的使用说明）、[test-strategy.md](test-strategy.md)（测试策略）。
+> 配套：[api-usage.md](api-usage.md)（五个工具、四个 hook 入口、七种回执的使用说明）、[test-strategy.md](test-strategy.md)（测试策略）。
 > 上游内核及其接口：[../../task-kernel/design/design.md](../../task-kernel/design/design.md) 第 3 节。
 
 ## 1. 结构
 
-`DispatchService` 是唯一入口，持 `TaskKernel`、`SpecService`、时钟、命令执行器与槽配置。域只出结构化结果，回执文本由 forge-mcp 渲染。
+`DispatchService` 是唯一入口，持 `TaskKernel`、`SpecService`、时钟、命令执行器与槽配置。域只出结构化结果；MCP 工具的回执文本由 forge-mcp 渲染，hook 的输出由 forge-cli 的渲染层按宿主生成。
 
 ```mermaid
 flowchart TB
-    mcp["forge-mcp<br/>五个工具 · 四个 hook · 回执渲染"]
+    subgraph cli["forge-cli"]
+        hook["hook/normalize.rs · hook/render.rs<br/>四个入口：读标准输入 → 调内核 → 按宿主渲染"]
+    end
+    mcp["forge-mcp<br/>五个工具 · 回执渲染"]
+    hook --> guards["守卫与注入<br/>worker 启停 · 收尾守卫"]
     mcp --> claim["claim.rs<br/>六步判定序"]
     claim --> slot["slot.rs<br/>工人槽谓词"]
     claim --> sched["schedule.rs<br/>编排门"]
@@ -18,6 +22,7 @@ flowchart TB
     claim --> kern["TaskKernel::claim"]
     claim --> book["runs.rs · attempts.rs · progress.rs"]
     claim --> brief["brief.rs<br/>简报 · 提示词 · 收口指引"]
+    guards --> book
     sub["submit_task"] --> settle["settle.rs<br/>实现 SettleHook"]
     settle --> link["linkage.rs<br/>规格联动"]
     settle --> notices["notices.rs"]
@@ -25,6 +30,8 @@ flowchart TB
     brief --- files[("任务目录下的文件")]
     book --- db[("调度域七表<br/>域锚 forge-studio")]
 ```
+
+hook 子命令与 MCP 服务是两个进程，打开同一个库文件：库是 WAL 加忙等待，hook 的写径都是短事务，并发安全。
 
 | 文件 | 职责 |
 |---|---|
@@ -36,6 +43,8 @@ flowchart TB
 | `brief.rs` | 简报、处置提示词、收口指引的合成，纯函数，另管落盘 |
 | `settle.rs`、`linkage.rs` | 结算后处理五步；规格域联动 |
 | `migrations.rs` | 调度域迁移 |
+| `crates/forge-cli/src/hook/normalize.rs` | 宿主的 hook 输入映射成调度域定义的入口输入结构，不含判定 |
+| `crates/forge-cli/src/hook/render.rs` | 把内核的宿主无关输出渲染成该宿主的 JSON，补齐必填字段 |
 
 ## 2. 数据
 
@@ -91,41 +100,54 @@ flowchart LR
 
 收口流程不挂 hook，由回执驱动主 agent：没有任务 → 逐张 `review_task_ac` → 有修复卡再 `claim_task`（运行重开）→ 记 `retro-done`。`retro-done` 的路由后处理做链节点收口、末节点关链、四项飞轮指标落库、待确认且复核通过的目标自动完成。
 
-## 5. 会话绑定与身份
+## 5. 会话身份
 
-- 绑定存 MCP 连接级状态：agent、会话号、工作目录、本次调用者类别。生命周期等于连接，不落库，断开即失效。
-- agent 标识来自服务进程启动时读到的 `FORGE_AGENT`，决定会话号前缀。
-- `hook_bind_session` 在主 agent 调任一 Studio 工具之前触发：入参带子代理标识时只把本次调用者类别置为 worker，不改绑定；不带时绑定或更新会话号与工作目录，后到生效。
-- 工具执行时 forge-mcp 把本次调用者类别作为 `CallerKind` 传给内核。worker 调 `review_task_ac` 被拒靠这一条。
-- worker 认领：子代理类型等于该会话最近领取容器里某个在飞尝试的专家名或通用 worker 名；对不上则不注入、在尝试记录的标记列记偏差。
+没有连接绑定，身份与 MCP 连接、进程的生命周期无关。
+
+- agent 标识来自 hook 条目的 `--host` 参数，由 `install --agent` 写入，决定会话号前缀。
+- 宿主的 `PreToolUse` 拦截全部 Studio 工具，`hook_bind_session` 把会话号、工作目录、子代理标识与类型并入工具参数后放行；并入的值覆盖模型自填的同名值。
+- forge-mcp 从工具参数取出会话身份交给调度域，调度域再把调用者类别作为 `CallerKind` 传给内核。
+- 会话参数的可信来源只有 hook：`claim_task`、`submit_task`、`review_task_ac` 在调用没带会话参数时拒绝并提示安装 hook，只读工具不受影响。模型伪造参数的残余风险不设防。
+- worker 认领：子代理类型等于该会话最近领取容器里某个在飞尝试的专家名或通用 worker 名，前提是工人槽为 1；对不上则不注入、在尝试记录的标记列记偏差。
+- 两个宿主的差异只在配置与渲染：
+
+| 宿主 | 会话参数 | 注入正文 | 拦停 |
+|---|---|---|---|
+| Claude Code | `PreToolUse` 回 `updatedInput` | `SubagentStart` 回 `additionalContext` | `Stop` 回 `block` |
+| Antigravity | `PreToolUse` 回 `overwrite`，放行也带 `decision` | 子代理会话的 `SessionStart` 回 `injectSteps` | `Stop` 回 `continue`，放行也带 `decision` |
+
+- Antigravity 没有子代理启停事件：`SessionStart` 凭 `rootConversationId` 不等于 `conversationId` 认出 worker；`Stop` 上只挂 `hook_check_stop`，由它按同一条件分流到 worker 结束语义或收尾守卫。`continuationActive` 为真时不拦停；同一运行内收尾拦停累计 8 次后不再拦。主会话拦 `invoke_subagent` 时按 `Subagents` 每项的 `TypeName` 取派发类型。
 
 ## 6. 工具面
 
 - 七种回执是结构化枚举，forge-mcp 按形态渲染文本与下一步指令。
+- 四个 hook 入口不是 MCP 工具，是 `forge-cli` 的子命令，以 `hook_` 起头；退出码恒为 0，失败原因写标准错误。
 - `submit_triage`：调度域做解析与预校验，执行经内核的建卡与阻塞，链深上限与外部容器存在性由内核错误码判定；无效提交也落失败行并计次。
 - `task_stats` 在内核统计之上追加运行、尝试记录、待人、编排链四个键，入参不变。
-- 逐工具的参数、回执、错误码与 hook 入口见 [api-usage.md](api-usage.md)。
+- 逐工具的参数、回执、错误码，以及每个入口在两个宿主上的输入输出见 [api-usage.md](api-usage.md)。
 
 ## 7. 受保护文件改动
 
-`lints/src/lib.rs` 两笔，须经用户批准：
+`lints/src/lib.rs` 三笔，须经用户批准：
 
 1. `internal_allowed()` 登记 `forge-dispatch` 允许 `forge-task`、`forge-spec`、`forge-infra`、`forge-db`。
 2. `internal_allowed()` 给 `forge-mcp` 追加 `forge-dispatch`。
+3. `internal_allowed()` 给 `forge-cli` 追加 `forge-dispatch`，供 hook 子命令在进程内装配调度域。
 
 调度域不直接依赖 rusqlite，`external_exclusive()` 不动。
 
-## 8. 依赖待核实项的降级
+## 8. 待核实项与降级
 
-| 待核实 | 设计依赖 | 核实不到时 |
+| 待核实 | 在哪取证 | 核实不到时 |
 |---|---|---|
-| hook 与主会话走同一连接 | 在飞尝试按绑定会话索引 | 改用 hook 输入的会话号直接查 |
-| 一条连接对应一个主会话 | 调度表的会话号形制 | 降级为连接标识并标注来源 |
-| 定义文件能写 MCP 工具名 | worker 的工具收窄 | 由内核的调用者类别校验守住 |
-| 绑定工具不触发自己 | PreToolUse 的匹配规则已排除 `hook_` 起头 | 显式排除或给绑定工具加重入保护 |
-| 结束事件上工具返回能拦停 | 拦停返回文本化 JSON | 改用宿主支持的其它方式 |
+| Claude Code 的 command 型 `PreToolUse` 返回的 `updatedInput` 对 MCP 工具生效，子代理发起的调用也触发 | Claude Code，最先跑 | 依赖身份的三个工具拒绝并提示安装 hook，不猜会话号 |
+| Antigravity 的 `overwrite` 对 Studio 工具生效，内层同名键可覆盖 | Antigravity，本期不取证 | 已按懒加载拦截 `call_mcp_tool` 并重组其参数；否则 Studio 工具改注册为 eager |
+| Antigravity 子代理会话触发 `SessionStart` 与 `Stop`，压缩后再触发 | Antigravity，本期不取证 | 纪律改写入任务目录下独立的纪律文件，裁决 13 在该宿主上随之改写 |
+| 定义文件 `tools` 能否写 MCP 工具名 | Claude Code | worker 面改由内核的调用者类别校验守住 |
+| Antigravity hook 进程的退出码语义、工作目录、`Stop` 放行的取值 | Antigravity，本期不取证 | 退出码恒为 0 与绝对路径两条照做；放行取值只改渲染层常量 |
+| Antigravity 的 `Stop` 有无续跑上限 | Antigravity，本期不取证 | 同一运行内收尾拦停累计 8 次后不再拦 |
 
-后两项最先跑。判定逻辑本身不依赖核实结果。
+Antigravity 本期只到契约：按官方文档实现、渲染层用单测核对；须真机的四项由能力管理节点补验。
 
 ## 9. 逐目标对齐
 
@@ -133,13 +155,13 @@ flowchart LR
 |---|---|---|
 | 1 步进领取 | 第 3 节 | 判定序与回执单元；领取与簿记集成；并发真机 |
 | 2 调度表与尝试记录 | 第 2 节 | 集成 |
-| 3 会话绑定与项目寻址 | 第 5 节 | 绑定链路进程内用替身；会话号形制真机 |
-| 4 hook 入口集 | 第 5 节，[api-usage.md](api-usage.md) hook 部分 | 放行与拦停表驱动单元；拦停真机 |
+| 3 会话身份与项目寻址 | 第 5 节：`forge-cli hook` 并入参数，forge-mcp 取身份 | 缺席拒绝集成；会话参数是否到达按第 8 节第一项真机核对 |
+| 4 hook 入口集 | 第 1 节 hook 子命令，第 5 节，[api-usage.md](api-usage.md) | 归一与两组渲染单元；每宿主每入口子命令冒烟；拦停真机 |
 | 5 结算后处理与跨域联动 | 第 4 节 | 编排集成，git 走命令执行器缝；落点核验真机 |
 | 6 编排链 | `schedule.rs` | 门判定单元；事件折叠集成 |
 | 7 阻塞处置 | `triage.rs` | 在途矩阵单元；决策执行集成 |
 | 8 进度、通知与查询 | 第 2 节 | 推导单元；落库集成 |
 | 9 纪律分发 | `forge-cli` 的安装资产，[api-usage.md](api-usage.md) | 文本人核；注入生效真机 |
-| 10 Claude Code 真机走通 | 第 8 节 | 真机清单见测试策略 |
+| 10 Claude Code 真机走通 | 第 8 节 | 第 8 节第一、四项的真机结论入证据；Antigravity 适配不经真机，渲染与归一单测 |
 
 判据到测试层的逐条映射、可红性反例、真机清单与预算见 [test-strategy.md](test-strategy.md)。
