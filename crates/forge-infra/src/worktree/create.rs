@@ -5,7 +5,9 @@ use super::decision::{BranchDecision, BranchFacts, DecisionReject, RepoHead, dec
 use super::fetch::{fetch_prune_origin, origin_configured, ref_exists};
 use super::paths::{derive_default_worktree_path, effective_worktrees_root};
 use super::{CreateOutcome, CreateRequest, WorktreeDeps, WorktreeDiagnostic, WorktreeError};
-use crate::project_key::{WorktreeEntry, find_exact_worktree_entry, parse_worktree_porcelain};
+use crate::project_key::{
+    WorktreeEntry, branch_short_name, find_exact_worktree_entry, parse_worktree_porcelain,
+};
 
 pub fn create(
     deps: &WorktreeDeps<'_>,
@@ -15,6 +17,9 @@ pub fn create(
     let main_root = main_checkout_root(deps, &entries)?;
     let branch = request.branch.unwrap_or(request.name);
     let target = resolve_target_path(&main_root, request)?;
+    if let Some(idempotent) = idempotent_or_conflict(&target, &entries, branch, request.includes) {
+        return idempotent;
+    }
     reject_non_empty_unregistered(&target, &entries)?;
     validate_branch_name(deps, request.cwd, branch)?;
     let head = probe_head(deps, request.cwd)?;
@@ -187,6 +192,29 @@ fn resolve_target_path(
             request.name,
         ),
     }
+}
+
+fn idempotent_or_conflict(
+    target: &Path,
+    entries: &[WorktreeEntry],
+    branch: &str,
+    includes: &[String],
+) -> Option<Result<CreateOutcome, WorktreeError>> {
+    let entry = find_exact_worktree_entry(entries, target.to_string_lossy().as_ref())?;
+    if entry.detached || branch_short_name(entry) != Some(branch) {
+        return Some(Err(WorktreeError::WorktreePathConflict));
+    }
+    let mut diagnostics = Vec::new();
+    if !includes.is_empty() {
+        diagnostics.push(WorktreeDiagnostic::IdempotentIncludesIgnored {
+            count: includes.len(),
+        });
+    }
+    Some(Ok(CreateOutcome {
+        path: target.to_path_buf(),
+        created: false,
+        diagnostics,
+    }))
 }
 
 fn reject_non_empty_unregistered(
