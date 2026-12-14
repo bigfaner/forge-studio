@@ -1,4 +1,9 @@
 //! 写工具回执末尾固定附「当前阶段」「下一步可做」两行，阶段名取服务层连跳后的终态快照。
+//!
+//! 领取回执的单一事实源在 [`crate::tools::claim_tools::render_claim_receipt`]，
+//! 此处转出口供 `forge hook stop` 复用同一份渲染。
+
+pub use crate::tools::claim_tools::{ExpertProbe, render_claim_receipt};
 
 use forge_spec::machines::SpecStatus;
 use forge_spec::repos::{SpecRow, spec_status_to_str};

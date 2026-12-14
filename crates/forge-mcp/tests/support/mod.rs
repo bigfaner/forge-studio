@@ -133,6 +133,69 @@ pub(crate) fn session() -> TestSession {
     session_with_deps(guard, forge_home, project_root, deps)
 }
 
+/// 专家探针替身注入的会话：装配点在测试侧组合根换装专家探针（生产装配恒用宿主探针）。
+pub(crate) fn session_with_expert_probe(installed: &[&str]) -> TestSession {
+    let guard = tempfile::tempdir().expect("临时目录创建失败");
+    #[cfg(unix)]
+    let base = fs::canonicalize(guard.path()).expect("临时目录规范化失败");
+    #[cfg(not(unix))]
+    let base = guard.path().to_path_buf();
+    let forge_home = base.join("forge-home");
+    let project_root = base.join("project");
+    fs::create_dir_all(&project_root).expect("项目根创建失败");
+    let probe = Arc::new(TestProbe {
+        forge_home: forge_home.clone(),
+        cwd: project_root.clone(),
+    });
+    let deps = ServerDeps {
+        probe,
+        canonicalize: Arc::new(TestCanonicalize),
+        runner: Arc::new(TestRunner),
+        clock: Arc::new(TestClock),
+    };
+    // 预建临时库使 discover_forge_home 命中 FORGE_HOME，避免回退写入用户真实目录。
+    forge_spec::service::SpecService::open(&forge_home, &TestClock).expect("预建库失败");
+    let service = forge_mcp::server::open_service(&deps).expect("开库失败");
+    let mut ctx = ServerCtx::new(deps, BlockingDb::new(service));
+    ctx.expert_probe = fixed_expert_probe(installed);
+    let server = ForgeServer::new(ctx).expect("服务装配失败");
+    let (server_end, client_end) = tokio::io::duplex(64 * 1024);
+    let server = serve_directly::<RoleServer, _, _, _, _>(
+        server,
+        server_end,
+        Some(rmcp::ClientHandler::get_info(&())),
+    );
+    let client = serve_directly::<RoleClient, _, _, _, _>(
+        (),
+        client_end,
+        Some(InitializeResult::default().into()),
+    );
+    TestSession {
+        _guard: guard,
+        forge_home,
+        project_root,
+        client,
+        _server: server,
+    }
+}
+
+/// 专家探针固定替身：按注入清单回答存在性。
+pub(crate) fn fixed_expert_probe(installed: &[&str]) -> Arc<dyn forge_mcp::render::ExpertProbe> {
+    Arc::new(FixedExpertProbe {
+        installed: installed.iter().map(|name| (*name).to_owned()).collect(),
+    })
+}
+
+struct FixedExpertProbe {
+    installed: Vec<String>,
+}
+
+impl forge_mcp::render::ExpertProbe for FixedExpertProbe {
+    fn is_installed(&self, expert: &str) -> bool {
+        self.installed.iter().any(|name| name == expert)
+    }
+}
+
 pub(crate) fn project_key_of(project_root: &Path) -> String {
     let deps = forge_infra::project_key::ProjectKeyDeps {
         canonicalize: &TestCanonicalize,

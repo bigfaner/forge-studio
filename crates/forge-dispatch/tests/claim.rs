@@ -303,7 +303,14 @@ fn concurrent_claim_steps_of_one_container_stay_within_the_limit() {
     assert_eq!(claimed, 1, "exactly one concurrent claim step may win");
     for result in [&results.0, &results.1] {
         match result {
-            Ok(ClaimReceipt::Claimed(_) | ClaimReceipt::NoClaimableTasks) => {}
+            Ok(
+                ClaimReceipt::Claimed(_)
+                | ClaimReceipt::NoClaimableTasks { .. }
+                | ClaimReceipt::TriageRequired(_)
+                | ClaimReceipt::TriageInProgress { .. }
+                | ClaimReceipt::ScheduleBlocked(_)
+                | ClaimReceipt::AwaitingHuman { .. },
+            ) => {}
             Ok(ClaimReceipt::ConcurrencyLimitReached { busy }) => assert_eq!(busy.len(), 1),
             Err(error) => panic!("concurrent claim must not error: {error}"),
         }
@@ -453,8 +460,11 @@ fn claim_step_reports_no_claimable_tasks_until_prerequisites_are_terminal() {
         "only the ready task is claimable"
     );
 
-    let receipt = step(&shared, &clock).expect("claim step while dependent blocked");
-    assert!(matches!(receipt, ClaimReceipt::NoClaimableTasks));
+    let receipt = step(&shared, &clock).expect("claim step while worker in flight");
+    let ClaimReceipt::ConcurrencyLimitReached { busy } = receipt else {
+        panic!("expected ConcurrencyLimitReached while the only slot is occupied");
+    };
+    assert_eq!(busy.len(), 1, "the claimed task occupies the only slot");
     assert_eq!(status_of(&lock(&shared), &dependent.task_id), "pending");
 
     program(
@@ -465,6 +475,61 @@ fn claim_step_reports_no_claimable_tasks_until_prerequisites_are_terminal() {
     );
     let claimed = expect_claimed(step(&shared, &clock).expect("claim step after prereq terminal"));
     assert_eq!(claimed.task_id, dependent.task_id);
+}
+
+#[test]
+fn no_claimable_tasks_receipt_carries_the_completed_criteria_bearing_tasks() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let shared = open_forge_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let with_ac = forge_task::add::add_task(
+        &lock(&shared),
+        &clock,
+        &AddTaskInput {
+            project_key: PROJECT_KEY,
+            slug: SLUG,
+            title: "带判据任务",
+            brief: None,
+            acceptance_criteria_json: Some(r#"["判据一"]"#),
+            priority: None,
+            tiers_json: None,
+            scope_json: None,
+            context_json: None,
+            depends_on: &[],
+            source_task: None,
+            block_source: false,
+        },
+    )
+    .expect("add fixture task");
+    let bare = add(&lock(&shared), &clock_at(T1), &[]);
+
+    let claimed = expect_claimed(step(&shared, &clock).expect("claim step"));
+    assert_eq!(claimed.task_id, with_ac.task_id);
+    assert_eq!(claimed.title, "带判据任务");
+    assert_eq!(claimed.expert, None, "未指定专家的卡缺 expert");
+    program(
+        &lock(&shared),
+        &clock,
+        &with_ac.task_id,
+        TaskStatus::Completed,
+    );
+    kernel_claim(&shared, &clock_at(T1), &bare.local_id);
+    program(
+        &lock(&shared),
+        &clock_at(T1),
+        &bare.task_id,
+        TaskStatus::Completed,
+    );
+
+    let receipt = step(&shared, &clock).expect("pool drained");
+    let ClaimReceipt::NoClaimableTasks { review_pending, .. } = receipt else {
+        panic!("expected NoClaimableTasks");
+    };
+    assert_eq!(
+        review_pending,
+        vec![with_ac.local_id],
+        "只列已完成且带判据的卡"
+    );
 }
 
 #[test]

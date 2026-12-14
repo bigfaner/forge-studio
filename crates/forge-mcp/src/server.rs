@@ -9,10 +9,12 @@ use std::sync::Arc;
 
 use crate::db::BlockingDb;
 use crate::errors::ForgeMcpError;
+use crate::tools::claim_tools::{ExpertProbe, HostAgentDirProbe};
 use crate::tools::context::ProjectResolver;
 use crate::tools::{
-    checkpoint_tools, dir_tools, milestone_tools, restore, roadmap_tools, schedule_tools,
-    spec_tools, task_cards_tools, task_query_tools, task_settle_tools, task_transition_tools,
+    checkpoint_tools, claim_tools, dir_tools, milestone_tools, restore, roadmap_tools,
+    schedule_tools, spec_tools, task_cards_tools, task_query_tools, task_settle_tools,
+    task_transition_tools,
 };
 
 #[derive(Clone)]
@@ -36,6 +38,8 @@ pub struct ServerCtx {
     pub resolver: ProjectResolver,
     pub clock: Arc<dyn Clock>,
     pub runner: Arc<dyn CommandRunner>,
+    /// 宿主专家存在性探针：由装配层注入，claim 回执据此改派通用 worker。
+    pub expert_probe: Arc<dyn ExpertProbe>,
 }
 
 impl std::fmt::Debug for ServerCtx {
@@ -47,8 +51,13 @@ impl std::fmt::Debug for ServerCtx {
 impl ServerCtx {
     #[must_use]
     pub fn new(deps: ServerDeps, db: BlockingDb) -> Self {
-        let resolver =
-            ProjectResolver::new(deps.probe, deps.canonicalize, Arc::clone(&deps.runner));
+        let resolver = ProjectResolver::new(
+            Arc::clone(&deps.probe),
+            deps.canonicalize,
+            Arc::clone(&deps.runner),
+        );
+        let expert_probe: Arc<dyn ExpertProbe> =
+            Arc::new(HostAgentDirProbe::from_env(deps.probe.as_ref()));
         let task_conn = db.shared_conn();
         Self {
             db,
@@ -56,7 +65,15 @@ impl ServerCtx {
             resolver,
             clock: deps.clock,
             runner: deps.runner,
+            expert_probe,
         }
+    }
+
+    /// 装配点换装专家探针（测试侧组合根注入替身；生产装配恒用宿主 agents 目录探针）。
+    #[must_use]
+    pub fn with_expert_probe(mut self, probe: Arc<dyn ExpertProbe>) -> Self {
+        self.expert_probe = probe;
+        self
     }
 }
 
@@ -100,6 +117,9 @@ impl ForgeServer {
             tool_router.add_route(route);
         }
         for route in schedule_tools::schedule_tool_routes()? {
+            tool_router.add_route(route);
+        }
+        for route in claim_tools::claim_tool_routes()? {
             tool_router.add_route(route);
         }
         Ok(Self { ctx, tool_router })

@@ -11,7 +11,8 @@ use support::{call_tool, project_key_of, session, ui_transition};
 
 use forge_mcp::ForgeMcpError;
 
-const EXPECTED_TOOL_NAMES: [&str; 34] = [
+const EXPECTED_TOOL_NAMES: [&str; 35] = [
+    "claim_task",
     "create_spec",
     "update_spec",
     "replace_spec_goals",

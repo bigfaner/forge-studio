@@ -238,13 +238,7 @@ async fn task_tool_registry_is_exactly_the_eleven_dsh_names() {
         DSH_TASK_TOOL_NAMES.to_vec(),
         "TASK_TOOL_NAMES 常量漂移：须与 dsh 内置工具名逐字一致"
     );
-    for banned in [
-        "dispatch",
-        "stop_loop",
-        "task_loop",
-        "claim_task",
-        "run_loop",
-    ] {
+    for banned in ["dispatch", "stop_loop", "task_loop", "run_loop"] {
         assert!(
             !tools
                 .tools

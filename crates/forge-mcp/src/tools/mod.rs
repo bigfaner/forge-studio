@@ -1,4 +1,5 @@
 pub mod checkpoint_tools;
+pub mod claim_tools;
 pub mod context;
 pub mod dir_tools;
 pub mod milestone_tools;
