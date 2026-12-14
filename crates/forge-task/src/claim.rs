@@ -20,9 +20,11 @@ pub struct ClaimInput<'a> {
     pub local_id: Option<&'a str>,
     /// 调度域给的派发会话号：领取记录落 session_id。
     pub session_id: &'a str,
-    /// 调度域交来的前置谓词（工人槽由它表达）：领取事务内、条件更新之前执行，只读不改库。
-    pub predicate: Option<&'a (dyn Fn() -> bool + Send + Sync)>,
+    /// 调度域交来的前置谓词（并发上限等占用谓词）：事务内、条件更新前执行，为假即拒领。
+    pub predicate: Option<&'a ClaimPredicate<'a>>,
 }
+
+pub type ClaimPredicate<'a> = dyn Fn(&Connection) -> Result<bool, TaskError> + 'a;
 
 impl std::fmt::Debug for ClaimInput<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -96,12 +98,11 @@ pub fn claim(
     }
 
     if let Some(predicate) = input.predicate
-        && !predicate()
+        && !predicate(&tx)?
     {
-        return Err(TaskError::InvalidTransition {
-            from: from.as_str().to_owned(),
-            to: TaskStatus::InProgress.as_str().to_owned(),
-            face: "program",
+        return Err(TaskError::ClaimPredicateRejected {
+            project_key: input.project_key.to_owned(),
+            slug: input.slug.to_owned(),
         });
     }
 

@@ -1,0 +1,508 @@
+//! 目标 1（步进领取）internal-api 切片：claim_step 领取主路径、并发上限与领取记录。
+//!
+//! 夹具经 forge-task 公开写径产生（add → claim → transition），其余状态经工具面 /
+//! 程序面合法转移到达；并发验证用临时文件库双连接。固定时钟下同毫秒创建的任务按随机
+//! id 决胜，凡断言具体选中哪张卡时错开创建时间或回读回执。
+
+mod support;
+
+use chrono::{DateTime, Utc};
+use forge_dispatch::claim::{BusyTask, ClaimReceipt, ClaimStepInput, claim_step};
+use forge_dispatch::events::{DispatchAppend, EventLog, EventType, ProgressScenario, Stream};
+use forge_task::add::AddTaskInput;
+use forge_task::machines::{TaskAction, TaskStatus};
+use forge_task::transition::{TransitionInput, transition_programmatic, transition_via_tool};
+use rusqlite::params;
+use support::{FixedClock, PROJECT_KEY, fixed_clock, open_forge_db};
+
+const SLUG: &str = "claim-step-spec";
+const SESSION: &str = "claude-code:session-04";
+
+const T1: &str = "2026-06-01T09:00:00.000Z";
+const T2: &str = "2026-06-01T10:00:00.000Z";
+const T3: &str = "2026-06-01T11:00:00.000Z";
+
+#[cfg(test)]
+fn clock_at(rfc3339: &str) -> FixedClock {
+    FixedClock(
+        DateTime::parse_from_rfc3339(rfc3339)
+            .expect("fixed instant")
+            .with_timezone(&Utc),
+    )
+}
+
+#[cfg(test)]
+fn lock(shared: &forge_db::SharedConn) -> std::sync::MutexGuard<'_, rusqlite::Connection> {
+    shared.lock().expect("conn lock")
+}
+
+#[cfg(test)]
+fn add(
+    conn: &rusqlite::Connection,
+    clock: &FixedClock,
+    depends_on: &[&str],
+) -> forge_task::add::AddTaskResult {
+    forge_task::add::add_task(
+        conn,
+        clock,
+        &AddTaskInput {
+            project_key: PROJECT_KEY,
+            slug: SLUG,
+            title: "步进切片任务",
+            brief: Some("步进切片简报"),
+            acceptance_criteria_json: None,
+            priority: None,
+            tiers_json: None,
+            scope_json: None,
+            context_json: None,
+            depends_on,
+            source_task: None,
+            block_source: false,
+        },
+    )
+    .expect("add fixture task")
+}
+
+#[cfg(test)]
+fn add_fix_card(
+    conn: &rusqlite::Connection,
+    clock: &FixedClock,
+    source: &str,
+) -> forge_task::add::AddTaskResult {
+    forge_task::add::add_task(
+        conn,
+        clock,
+        &AddTaskInput {
+            project_key: PROJECT_KEY,
+            slug: SLUG,
+            title: "处置修复卡",
+            brief: Some("处置简报"),
+            acceptance_criteria_json: None,
+            priority: None,
+            tiers_json: None,
+            scope_json: None,
+            context_json: None,
+            depends_on: &[],
+            source_task: Some(source),
+            block_source: false,
+        },
+    )
+    .expect("add fix card")
+}
+
+#[cfg(test)]
+fn tool(conn: &rusqlite::Connection, clock: &FixedClock, task_id: &str, to: TaskStatus) {
+    transition_via_tool(
+        conn,
+        clock,
+        &TransitionInput {
+            project_key: PROJECT_KEY,
+            task_id,
+            to_status: to,
+            reason: "切片流转",
+        },
+    )
+    .expect("tool transition");
+}
+
+#[cfg(test)]
+fn program(conn: &rusqlite::Connection, clock: &FixedClock, task_id: &str, to: TaskStatus) {
+    transition_programmatic(
+        conn,
+        clock,
+        &TransitionInput {
+            project_key: PROJECT_KEY,
+            task_id,
+            to_status: to,
+            reason: "切片流转",
+        },
+        TaskAction::SubmitTask,
+    )
+    .expect("program transition");
+}
+
+/// 经内核显式自然键领取（构造前置状态用，不占调度步进的选取序）。
+#[cfg(test)]
+fn kernel_claim(shared: &forge_db::SharedConn, clock: &FixedClock, local_id: &str) {
+    let mut guard = lock(shared);
+    forge_task::claim::claim(
+        &mut guard,
+        clock,
+        &forge_task::claim::ClaimInput {
+            project_key: PROJECT_KEY,
+            slug: SLUG,
+            local_id: Some(local_id),
+            session_id: SESSION,
+            predicate: None,
+        },
+    )
+    .expect("kernel claim");
+}
+
+#[cfg(test)]
+fn step(
+    shared: &forge_db::SharedConn,
+    clock: &FixedClock,
+) -> Result<ClaimReceipt, forge_dispatch::errors::DispatchError> {
+    let mut guard = lock(shared);
+    claim_step(
+        &mut guard,
+        clock,
+        &ClaimStepInput {
+            project_key: PROJECT_KEY,
+            slug: SLUG,
+            session_id: SESSION,
+        },
+    )
+}
+
+#[cfg(test)]
+fn status_of(conn: &rusqlite::Connection, task_id: &str) -> String {
+    conn.query_row(
+        "SELECT task_status FROM task_tasks WHERE project_key = ?1 AND id = ?2",
+        params![PROJECT_KEY, task_id],
+        |row| row.get::<_, String>(0),
+    )
+    .expect("task status")
+}
+
+#[cfg(test)]
+fn in_progress_count(conn: &rusqlite::Connection) -> i64 {
+    conn.query_row(
+        "SELECT COUNT(*) FROM task_tasks WHERE project_key = ?1 AND slug = ?2 \
+         AND task_status = 'in_progress'",
+        params![PROJECT_KEY, SLUG],
+        |row| row.get(0),
+    )
+    .expect("in_progress count")
+}
+
+#[cfg(test)]
+fn attempt_events(shared: &forge_db::SharedConn) -> Vec<forge_dispatch::events::DispatchEvent> {
+    EventLog::new(&lock(shared), &fixed_clock())
+        .list_by_scope(PROJECT_KEY, Stream::Attempt, Some(SLUG))
+        .expect("attempt stream")
+}
+
+#[cfg(test)]
+fn progress_events(shared: &forge_db::SharedConn) -> Vec<forge_dispatch::events::DispatchEvent> {
+    EventLog::new(&lock(shared), &fixed_clock())
+        .list_by_scope(PROJECT_KEY, Stream::Progress, Some(SLUG))
+        .expect("progress stream")
+}
+
+#[cfg(test)]
+fn append_run_opened(shared: &forge_db::SharedConn, run_id: &str) {
+    EventLog::new(&lock(shared), &fixed_clock())
+        .append(&DispatchAppend {
+            project_key: PROJECT_KEY.to_owned(),
+            slug: Some(SLUG.to_owned()),
+            event_type: EventType::RunOpened,
+            entity_id: Some(run_id.to_owned()),
+            session_id: Some(SESSION.to_owned()),
+            payload: serde_json::json!({
+                "agent": "claude-code",
+                "reopen": false,
+                "base_wave_seq": 0
+            }),
+        })
+        .expect("append run.opened");
+}
+
+#[cfg(test)]
+fn expect_claimed(receipt: ClaimReceipt) -> forge_dispatch::claim::ClaimedReceipt {
+    let ClaimReceipt::Claimed(claimed) = receipt else {
+        panic!("expected Claimed, got {receipt:?}");
+    };
+    claimed
+}
+
+#[test]
+fn claim_step_claims_a_ready_task_and_opens_an_attempt() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let shared = open_forge_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let first = add(&lock(&shared), &clock, &[]);
+
+    let claimed = expect_claimed(step(&shared, &clock).expect("claim step"));
+
+    assert_eq!(claimed.task_id, first.task_id);
+    assert_eq!(claimed.slug, SLUG);
+    assert_eq!(claimed.local_id, first.local_id);
+    assert_eq!(claimed.attempt_seq, 1);
+    assert!(!claimed.resumed, "first attempt is not a resume");
+    assert_eq!(status_of(&lock(&shared), &first.task_id), "in_progress");
+
+    let events = attempt_events(&shared);
+    assert_eq!(events.len(), 1, "one attempt.claimed per successful claim");
+    assert_eq!(events[0].event_type, EventType::AttemptClaimed);
+    assert_eq!(
+        events[0].entity_id.as_deref(),
+        Some(claimed.attempt_id.as_str())
+    );
+    assert_eq!(events[0].session_id.as_deref(), Some(SESSION));
+    let payload: serde_json::Value =
+        serde_json::from_str(&events[0].payload_json).expect("payload");
+    assert_eq!(payload["task_id"], first.task_id);
+    assert_eq!(payload["local_id"], first.local_id);
+    assert_eq!(payload["attempt_seq"], 1);
+
+    let progress = progress_events(&shared);
+    assert_eq!(progress.len(), 1);
+    assert_eq!(
+        progress[0].event_type,
+        EventType::Progress(ProgressScenario::ClaimNew)
+    );
+}
+
+#[test]
+fn claim_step_limits_concurrency_to_one_and_reports_busy_tasks_with_elapsed_time() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let shared = open_forge_db(&root.path().join("t.db"));
+    let first = add(&lock(&shared), &fixed_clock(), &[]);
+    let second = add(&lock(&shared), &clock_at(T1), &[]);
+
+    let claimed = expect_claimed(step(&shared, &fixed_clock()).expect("first claim"));
+    let receipt = step(&shared, &clock_at(T2)).expect("second claim step");
+
+    let ClaimReceipt::ConcurrencyLimitReached { busy } = receipt else {
+        panic!("expected ConcurrencyLimitReached, got {receipt:?}");
+    };
+    assert_eq!(busy.len(), 1, "the claimed task occupies the only slot");
+    let busy: &BusyTask = &busy[0];
+    assert_eq!(busy.task_id, claimed.task_id);
+    assert_eq!(busy.slug, SLUG);
+    assert_eq!(busy.local_id.as_deref(), Some(claimed.local_id.as_str()));
+    assert_eq!(busy.busy_secs, 5400, "elapsed since the claim instant");
+
+    assert_eq!(in_progress_count(&lock(&shared)), 1);
+    assert_eq!(status_of(&lock(&shared), &first.task_id), "in_progress");
+    assert_eq!(status_of(&lock(&shared), &second.task_id), "pending");
+}
+
+#[test]
+fn concurrent_claim_steps_of_one_container_stay_within_the_limit() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let db_path = root.path().join("t.db");
+    let shared_a = open_forge_db(&db_path);
+    let shared_b = open_forge_db(&db_path);
+    let clock = fixed_clock();
+    let first = add(&lock(&shared_a), &clock, &[]);
+    let _second = add(&lock(&shared_a), &clock_at(T1), &[]);
+
+    let results = std::thread::scope(|scope| {
+        let a = scope.spawn(|| step(&shared_a, &fixed_clock()));
+        let b = scope.spawn(|| step(&shared_b, &fixed_clock()));
+        (a.join().expect("thread a"), b.join().expect("thread b"))
+    });
+
+    let claimed = [&results.0, &results.1]
+        .into_iter()
+        .filter(|result| matches!(result, Ok(ClaimReceipt::Claimed(_))))
+        .count();
+    assert_eq!(claimed, 1, "exactly one concurrent claim step may win");
+    for result in [&results.0, &results.1] {
+        match result {
+            Ok(ClaimReceipt::Claimed(_) | ClaimReceipt::NoClaimableTasks) => {}
+            Ok(ClaimReceipt::ConcurrencyLimitReached { busy }) => assert_eq!(busy.len(), 1),
+            Err(error) => panic!("concurrent claim must not error: {error}"),
+        }
+    }
+    assert_eq!(in_progress_count(&lock(&shared_a)), 1);
+    assert!(matches!(
+        status_of(&lock(&shared_a), &first.task_id).as_str(),
+        "in_progress" | "pending"
+    ));
+}
+
+#[test]
+fn same_task_claimed_by_two_connections_admits_exactly_one_winner() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let db_path = root.path().join("t.db");
+    let shared_a = open_forge_db(&db_path);
+    let shared_b = open_forge_db(&db_path);
+    let clock = fixed_clock();
+    let only = add(&lock(&shared_a), &clock, &[]);
+
+    let results = std::thread::scope(|scope| {
+        let a = scope.spawn(|| step(&shared_a, &fixed_clock()));
+        let b = scope.spawn(|| step(&shared_b, &fixed_clock()));
+        (a.join().expect("thread a"), b.join().expect("thread b"))
+    });
+
+    let claimed = [&results.0, &results.1]
+        .into_iter()
+        .filter(|result| matches!(result, Ok(ClaimReceipt::Claimed(_))))
+        .count();
+    assert_eq!(claimed, 1, "exactly one winner for the same task");
+    assert_eq!(in_progress_count(&lock(&shared_a)), 1);
+    assert_eq!(status_of(&lock(&shared_a), &only.task_id), "in_progress");
+}
+
+#[test]
+fn claim_step_resumes_the_earliest_interrupted_task_with_the_resume_hint() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let shared = open_forge_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let first = add(&lock(&shared), &clock, &[]);
+    let pending = add(&lock(&shared), &clock_at(T1), &[]);
+
+    let claimed = expect_claimed(step(&shared, &clock).expect("first claim"));
+    tool(
+        &lock(&shared),
+        &clock_at(T2),
+        &claimed.task_id,
+        TaskStatus::Interrupted,
+    );
+
+    let resumed = expect_claimed(step(&shared, &fixed_clock()).expect("resume claim"));
+
+    assert_eq!(
+        resumed.task_id, claimed.task_id,
+        "the interrupted task resumes ahead of the ready pool"
+    );
+    assert_eq!(resumed.task_id, first.task_id);
+    assert!(resumed.resumed, "resumed claim carries the resume hint");
+    assert_eq!(resumed.attempt_seq, 2, "second attempt on the same task");
+    assert_eq!(status_of(&lock(&shared), &pending.task_id), "pending");
+
+    let events = attempt_events(&shared);
+    assert_eq!(events.len(), 2, "prior attempt plus the resumed one");
+    let payload: serde_json::Value =
+        serde_json::from_str(&events[1].payload_json).expect("payload");
+    assert_eq!(payload["task_id"], first.task_id);
+    assert_eq!(payload["attempt_seq"], 2);
+
+    let progress = progress_events(&shared);
+    let last = progress.last().expect("progress events");
+    assert_eq!(
+        last.event_type,
+        EventType::Progress(ProgressScenario::ClaimInterrupted)
+    );
+}
+
+#[test]
+fn claim_step_prefers_the_ready_successor_of_the_latest_terminal_task() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let shared = open_forge_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let a = add(&lock(&shared), &clock, &[]);
+    let b = add(&lock(&shared), &clock_at(T1), &[]);
+    let c = add(&lock(&shared), &clock_at(T2), &[&a.local_id]);
+    let d = add(&lock(&shared), &clock_at(T3), &[&b.local_id]);
+
+    kernel_claim(&shared, &clock_at(T1), &a.local_id);
+    program(
+        &lock(&shared),
+        &clock_at(T1),
+        &a.task_id,
+        TaskStatus::Completed,
+    );
+    kernel_claim(&shared, &clock_at(T2), &b.local_id);
+    program(
+        &lock(&shared),
+        &clock_at(T2),
+        &b.task_id,
+        TaskStatus::Completed,
+    );
+
+    let claimed = expect_claimed(step(&shared, &fixed_clock()).expect("claim step"));
+
+    assert_eq!(
+        claimed.task_id, d.task_id,
+        "successor of the latest terminal task"
+    );
+    assert_eq!(status_of(&lock(&shared), &c.task_id), "pending");
+}
+
+#[test]
+fn claim_step_picks_the_ready_pool_fix_card_first_then_by_creation_order() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let shared = open_forge_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let p1 = add(&lock(&shared), &clock, &[]);
+    let p2 = add(&lock(&shared), &clock_at(T1), &[]);
+    let fix = add_fix_card(&lock(&shared), &clock_at(T2), &p1.local_id);
+
+    let claimed = expect_claimed(step(&shared, &clock).expect("claim step"));
+    assert_eq!(
+        claimed.task_id, fix.task_id,
+        "fix card beats plain ready tasks"
+    );
+
+    program(&lock(&shared), &clock, &fix.task_id, TaskStatus::Completed);
+    let claimed = expect_claimed(step(&shared, &clock).expect("claim step"));
+    assert_eq!(
+        claimed.task_id, p1.task_id,
+        "then the ready pool in creation order"
+    );
+    assert_eq!(status_of(&lock(&shared), &p2.task_id), "pending");
+}
+
+#[test]
+fn claim_step_reports_no_claimable_tasks_until_prerequisites_are_terminal() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let shared = open_forge_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let prereq = add(&lock(&shared), &clock, &[]);
+    let dependent = add(&lock(&shared), &clock_at(T1), &[&prereq.local_id]);
+
+    let claimed = expect_claimed(step(&shared, &clock).expect("claim step"));
+    assert_eq!(
+        claimed.task_id, prereq.task_id,
+        "only the ready task is claimable"
+    );
+
+    let receipt = step(&shared, &clock).expect("claim step while dependent blocked");
+    assert!(matches!(receipt, ClaimReceipt::NoClaimableTasks));
+    assert_eq!(status_of(&lock(&shared), &dependent.task_id), "pending");
+
+    program(
+        &lock(&shared),
+        &clock,
+        &prereq.task_id,
+        TaskStatus::Completed,
+    );
+    let claimed = expect_claimed(step(&shared, &clock).expect("claim step after prereq terminal"));
+    assert_eq!(claimed.task_id, dependent.task_id);
+}
+
+#[test]
+fn claim_writes_the_kernel_record_with_plugin_tool_actor_zero_loop_and_prefixed_session() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let shared = open_forge_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let task = add(&lock(&shared), &clock, &[]);
+
+    step(&shared, &clock).expect("claim step");
+
+    let guard = lock(&shared);
+    let records = forge_task::audit::TaskRecordRepo::new(&guard, &clock)
+        .list_by_task(&task.task_id)
+        .expect("claim records");
+    let claim_records: Vec<_> = records.iter().filter(|r| r.verb == "claim").collect();
+    assert_eq!(claim_records.len(), 1);
+    let record = claim_records[0];
+    assert_eq!(record.actor, "plugin-tool");
+    assert!(!record.loop_sourced);
+    assert_eq!(record.session_id.as_deref(), Some(SESSION));
+    assert_eq!(record.from_status.as_deref(), Some("pending"));
+    assert_eq!(record.to_status.as_deref(), Some("in_progress"));
+}
+
+#[test]
+fn attempt_claimed_payload_carries_the_open_run_id() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let shared = open_forge_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    add(&lock(&shared), &clock, &[]);
+    append_run_opened(&shared, "run-04");
+
+    step(&shared, &clock).expect("claim step");
+
+    let events = attempt_events(&shared);
+    assert_eq!(events.len(), 1);
+    let payload: serde_json::Value =
+        serde_json::from_str(&events[0].payload_json).expect("payload");
+    assert_eq!(payload["run_id"], "run-04");
+}

@@ -6,6 +6,8 @@ use crate::events::Stream;
 pub enum DispatchError {
     #[error("sqlite error: {0}")]
     Sqlite(#[from] rusqlite::Error),
+    #[error("task domain error: {0}")]
+    Task(#[from] forge_task::errors::TaskError),
     #[error("payload serialization failed: {0}")]
     PayloadJson(#[from] serde_json::Error),
     #[error(
@@ -29,9 +31,10 @@ pub enum DispatchError {
 impl DispatchError {
     /// 错误码契约：程序分支只按 typed code 判断，不按 message 匹配。
     #[must_use]
-    pub const fn code(&self) -> &'static str {
+    pub fn code(&self) -> &'static str {
         match self {
             Self::Sqlite(_) | Self::PayloadJson(_) => "ERR_DISPATCH_INTERNAL",
+            Self::Task(error) => error.code(),
             Self::SlugConstraint(_) => "ERR_DISPATCH_SLUG_CONSTRAINT",
             Self::InvalidStoredValue { .. } => "ERR_DISPATCH_INVALID_STORED_VALUE",
             Self::PoisonedLock => "ERR_MCP_LOCK_POISONED",

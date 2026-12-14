@@ -14,6 +14,8 @@ pub enum TaskError {
     },
     #[error("no claimable task in container `{project_key}/{slug}`")]
     NoClaimableTask { project_key: String, slug: String },
+    #[error("claim rejected by the caller-supplied predicate on `{project_key}/{slug}`")]
+    ClaimPredicateRejected { project_key: String, slug: String },
     #[error("invalid transition `{from}` -> `{to}` on {face} face")]
     InvalidTransition {
         from: String,
@@ -196,6 +198,7 @@ impl TaskError {
             Self::Sqlite(_) => "ERR_DB_ERROR",
             Self::TaskNotFound { .. } => "ERR_TASK_NOT_FOUND",
             Self::NoClaimableTask { .. } => "ERR_NO_CLAIMABLE_TASK",
+            Self::ClaimPredicateRejected { .. } => "ERR_CLAIM_PREDICATE_REJECTED",
             Self::InvalidTransition { .. } => "ERR_INVALID_TRANSITION",
             Self::ReasonRequired => "ERR_REASON_REQUIRED",
             Self::ActionNotAllowed { .. } => "ERR_ACTION_NOT_ALLOWED",
@@ -219,7 +222,7 @@ impl TaskError {
             Self::FilesUnionMismatch { .. } => "ERR_FILES_UNION_MISMATCH",
             Self::EvidenceDebtNotE2eObservable { .. } => "ERR_EVIDENCE_DEBT_NOT_E2E_OBSERVABLE",
             Self::EvidenceDebtSpecNotE2e { .. } => "ERR_EVIDENCE_DEBT_SPEC_NOT_E2E",
-            Self::EvidenceDebtCheckoutRootUnavailable { .. } => {
+            Self::EvidenceDebtCheckoutRootUnavailable => {
                 "ERR_EVIDENCE_DEBT_CHECKOUT_ROOT_UNAVAILABLE"
             }
             Self::EvidenceDebtSpecFileInvalid { .. } => "ERR_EVIDENCE_DEBT_SPEC_FILE_INVALID",
@@ -356,5 +359,14 @@ mod tests {
         for (error, code) in cases {
             assert_eq!(error.code(), code);
         }
+    }
+
+    #[test]
+    fn claim_predicate_rejection_has_its_own_code() {
+        let error = TaskError::ClaimPredicateRejected {
+            project_key: "p".into(),
+            slug: "s".into(),
+        };
+        assert_eq!(error.code(), "ERR_CLAIM_PREDICATE_REJECTED");
     }
 }

@@ -78,12 +78,16 @@ fn add_with_priority(
     .expect("add fixture task")
 }
 
-fn always_true() -> bool {
-    true
+#[expect(clippy::unnecessary_wraps, reason = "谓词签名固定为可返错形状")]
+fn always_true(conn: &rusqlite::Connection) -> Result<bool, TaskError> {
+    let _ = conn;
+    Ok(true)
 }
 
-fn always_false() -> bool {
-    false
+#[expect(clippy::unnecessary_wraps, reason = "谓词签名固定为可返错形状")]
+fn always_false(conn: &rusqlite::Connection) -> Result<bool, TaskError> {
+    let _ = conn;
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -218,11 +222,11 @@ fn claim_rejects_when_the_precondition_predicate_returns_false() {
     let clock = fixed_clock();
     let task = add_fixture_task(&conn, &clock, SLUG, &[]);
     let mut input = input(&task.local_id);
-    input.predicate = Some(&(always_false as fn() -> bool));
+    input.predicate = Some(&(always_false as fn(&rusqlite::Connection) -> Result<bool, TaskError>));
 
     let error = claim(&mut conn, &clock, &input).expect_err("false predicate must reject");
 
-    assert_eq!(error.code(), "ERR_INVALID_TRANSITION");
+    assert_eq!(error.code(), "ERR_CLAIM_PREDICATE_REJECTED");
     assert_eq!(status_of(&conn, &task.task_id), "pending");
 }
 
@@ -233,7 +237,7 @@ fn claim_succeeds_when_the_precondition_predicate_returns_true() {
     let clock = fixed_clock();
     let task = add_fixture_task(&conn, &clock, SLUG, &[]);
     let mut input = input(&task.local_id);
-    input.predicate = Some(&(always_true as fn() -> bool));
+    input.predicate = Some(&(always_true as fn(&rusqlite::Connection) -> Result<bool, TaskError>));
 
     let outcome = claim(&mut conn, &clock, &input).expect("true predicate admits the claim");
 

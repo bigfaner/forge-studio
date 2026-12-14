@@ -1,5 +1,8 @@
 //! 调度域地基：forge-studio 域 `dispatch_events` 迁移、只追加事件日志与 `DispatchService` 外观（连接锁不跨 `.await`，借用只在同步闭包内存活）。
 
+pub mod attempts;
+pub mod claim;
+pub mod concurrency;
 pub mod errors;
 pub mod events;
 pub mod migrations;
