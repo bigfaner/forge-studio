@@ -20,7 +20,7 @@ use serde_json::json;
 use crate::add::{AddTaskInput, add_task};
 use crate::audit::{AuditActor, AuditAppend, TaskRecordRepo};
 use crate::errors::TaskError;
-use crate::machines::{TaskAction, TaskStatus, machines};
+use crate::machines::{TaskAction, TaskStatus, machines, parse_status};
 use crate::repos::{SettlementInsert, SettlementRepo, TaskRepo};
 use crate::submit::{
     SubmitResult, align_settled_criterion, has_proper_prefix_pair, normalize_criterion,
@@ -312,7 +312,6 @@ fn enforce_sources_coverage(
     Ok(unalignable)
 }
 
-/// 历史结算行的判据原文快照：只收字符串 criterion 条目，非法 JSON 视为空。
 fn settlement_criteria(ac_results_json: &str) -> Vec<String> {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(ac_results_json) else {
         return Vec::new();
@@ -483,11 +482,4 @@ fn compose_fix_brief(input: &ReviewInput<'_>) -> String {
         lines.push(format!("复核备注：{note}"));
     }
     lines.join("\n")
-}
-
-fn parse_status(value: &str) -> Result<TaskStatus, TaskError> {
-    TaskStatus::all()
-        .into_iter()
-        .find(|status| status.as_str() == value)
-        .ok_or_else(|| TaskError::InvalidStoredStatus(value.to_owned()))
 }

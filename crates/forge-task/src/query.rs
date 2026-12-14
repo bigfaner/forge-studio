@@ -55,12 +55,7 @@ pub(crate) fn read_task_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSto
     })
 }
 
-pub(crate) fn parse_status(value: &str) -> Result<TaskStatus, TaskError> {
-    TaskStatus::all()
-        .into_iter()
-        .find(|status| status.as_str() == value)
-        .ok_or_else(|| TaskError::InvalidStoredStatus(value.to_owned()))
-}
+pub(crate) use crate::machines::parse_status;
 
 /// 类型标签位口径：有 expert 取 expert 键，旧任务取原 task_type 词表值（dsh `taskTypeLabelOf`）。
 pub(crate) fn task_type_label(row: &TaskStorageRow) -> String {

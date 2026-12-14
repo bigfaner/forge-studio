@@ -18,7 +18,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::audit::{AuditActor, AuditAppend, TaskRecordRepo};
 use crate::errors::TaskError;
-use crate::machines::TaskStatus;
+use crate::machines::{TaskStatus, parse_status};
 use crate::repos::TaskRepo;
 
 #[derive(Debug)]
@@ -527,11 +527,4 @@ fn local_label(conn: &Connection, task_id: &str) -> Result<String, TaskError> {
     Ok(TaskRepo::new(conn)
         .local_id_of(task_id)?
         .unwrap_or_else(|| task_id.to_owned()))
-}
-
-fn parse_status(value: &str) -> Result<TaskStatus, TaskError> {
-    TaskStatus::all()
-        .into_iter()
-        .find(|status| status.as_str() == value)
-        .ok_or_else(|| TaskError::InvalidStoredStatus(value.to_owned()))
 }

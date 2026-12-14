@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::add::{AddTaskInput, AddTaskResult, FIX_CHAIN_DEPTH_LIMIT, add_task_in_tx};
 use crate::audit::{AuditActor, AuditAppend, TaskRecordRepo};
 use crate::errors::TaskError;
-use crate::machines::{TaskAction, TaskStatus, machines};
+use crate::machines::{TaskAction, TaskStatus, machines, parse_status};
 
 pub fn assert_fix_chain_depth_allowed(depth: u64) -> Result<(), TaskError> {
     if depth > FIX_CHAIN_DEPTH_LIMIT {
@@ -159,11 +159,4 @@ pub fn run_restore_hook(
         }
     }
     Ok(restored)
-}
-
-fn parse_status(value: &str) -> Result<TaskStatus, TaskError> {
-    TaskStatus::all()
-        .into_iter()
-        .find(|status| status.as_str() == value)
-        .ok_or_else(|| TaskError::InvalidStoredStatus(value.to_owned()))
 }

@@ -7,6 +7,8 @@ use std::sync::LazyLock;
 
 use forge_infra::status_machine::{EdgeMeta, MachineConfig, StateDef, StateEdge, StateMachine};
 
+use crate::errors::TaskError;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TaskStatus {
     Pending,
@@ -52,6 +54,13 @@ impl TaskStatus {
     pub const fn is_terminal(self) -> bool {
         matches!(self, Self::Completed | Self::Skipped | Self::Rejected)
     }
+}
+
+pub(crate) fn parse_status(value: &str) -> Result<TaskStatus, TaskError> {
+    TaskStatus::all()
+        .into_iter()
+        .find(|status| status.as_str() == value)
+        .ok_or_else(|| TaskError::InvalidStoredStatus(value.to_owned()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -415,6 +424,14 @@ pub fn machines() -> &'static Machines {
 mod tests {
     use super::*;
     use super::{Machines, TaskAction::*, TaskStatus::*, entry};
+
+    #[test]
+    fn parse_status_rejects_unknown_stored_value() {
+        assert!(matches!(
+            parse_status("weird"),
+            Err(TaskError::InvalidStoredStatus(_))
+        ));
+    }
 
     // dsh agent 面边表正本：state-machine.ts 的 AGENT_STATES，钉住提交 91a4736d，
     // 对照 dsh ADR 2026-12-06-task-status-edge-metadata-agent-matrix 的逐边表转写。

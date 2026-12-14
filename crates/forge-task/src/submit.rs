@@ -13,7 +13,7 @@ use serde_json::json;
 
 use crate::audit::{AuditActor, AuditAppend, TaskRecordRepo};
 use crate::errors::TaskError;
-use crate::machines::{TaskAction, TaskStatus, machines};
+use crate::machines::{TaskAction, TaskStatus, machines, parse_status};
 use crate::repos::{SettlementInsert, SettlementRepo, TaskRepo};
 
 /// 短边 ≥ 长边的 60%（含等于），以整数五分之三表达，避免浮点误差。
@@ -825,13 +825,6 @@ fn validate_input_shape<'a>(input: &SubmitInput<'a>) -> Result<Option<&'a str>, 
             Ok(input.blocked.as_ref().map(|blocked| blocked.reason))
         }
     }
-}
-
-fn parse_status(value: &str) -> Result<TaskStatus, TaskError> {
-    TaskStatus::all()
-        .into_iter()
-        .find(|status| status.as_str() == value)
-        .ok_or_else(|| TaskError::InvalidStoredStatus(value.to_owned()))
 }
 
 /// 同序对齐核的失败形态：条数不符，或第 `index` 条与定义侧同下标判据对齐不上。

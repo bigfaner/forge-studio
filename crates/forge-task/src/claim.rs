@@ -9,7 +9,7 @@ use rusqlite::{Connection, TransactionBehavior, params};
 
 use crate::audit::{AuditActor, AuditAppend, TaskRecordRepo};
 use crate::errors::{PrerequisiteUnmet, TaskError};
-use crate::machines::{TaskAction, TaskStatus, machines};
+use crate::machines::{TaskAction, TaskStatus, machines, parse_status};
 use crate::repos::TaskRepo;
 
 pub struct ClaimInput<'a> {
@@ -261,11 +261,4 @@ fn unmet_prerequisites(
         })
     })?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
-}
-
-fn parse_status(value: &str) -> Result<TaskStatus, TaskError> {
-    TaskStatus::all()
-        .into_iter()
-        .find(|status| status.as_str() == value)
-        .ok_or_else(|| TaskError::InvalidStoredStatus(value.to_owned()))
 }

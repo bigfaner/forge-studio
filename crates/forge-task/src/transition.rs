@@ -7,7 +7,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use crate::audit::{AuditActor, AuditAppend, TaskRecordRepo};
 use crate::errors::TaskError;
-use crate::machines::{TaskAction, TaskStatus, machines};
+use crate::machines::{TaskAction, TaskStatus, machines, parse_status};
 use crate::repos::TaskRepo;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -226,11 +226,4 @@ pub fn revise_and_requeue(
     })?;
     tx.commit()?;
     Ok(())
-}
-
-fn parse_status(value: &str) -> Result<TaskStatus, TaskError> {
-    TaskStatus::all()
-        .into_iter()
-        .find(|status| status.as_str() == value)
-        .ok_or_else(|| TaskError::InvalidStoredStatus(value.to_owned()))
 }

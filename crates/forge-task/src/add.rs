@@ -21,7 +21,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use crate::audit::{AuditActor, AuditAppend, TaskRecordRepo};
 use crate::errors::{BatchItemError, TaskError};
-use crate::machines::{TaskAction, TaskStatus, machines};
+use crate::machines::{TaskAction, TaskStatus, machines, parse_status};
 use crate::repos::{NewTask, ReusableFixTaskRow, TaskRepo};
 
 pub const CONTAINER_SLUG_FIX_HINT: &str =
@@ -302,7 +302,7 @@ fn assert_fix_source_status(
             project_key: input.project_key.to_owned(),
             task_id: source_id.to_owned(),
         })?;
-    let status = parse_task_status(&status)?;
+    let status = parse_status(&status)?;
     let source_ref = input.source_task.unwrap_or_default();
     if status == TaskStatus::Blocked && !input.block_source {
         return Err(TaskError::ToolArgsInvalid {
@@ -344,7 +344,7 @@ fn auto_block_source(
     if status == TaskStatus::Blocked.as_str() {
         return Ok(());
     }
-    let from = parse_task_status(&status)?;
+    let from = parse_status(&status)?;
     if !machines().is_action_allowed(from, TaskStatus::Blocked, TaskAction::AutoBlock) {
         return Err(TaskError::ActionNotAllowed {
             action: TaskAction::AutoBlock.as_str().to_owned(),
@@ -424,13 +424,6 @@ fn canonical_context(context_json: Option<&str>) -> Option<String> {
     keyed.sort_by(|a, b| a.0.cmp(b.0));
     let sorted: Vec<&str> = keyed.into_iter().map(|(_, entry)| entry).collect();
     Some(serde_json::to_string(&sorted).unwrap_or_else(|_| json.to_owned()))
-}
-
-fn parse_task_status(value: &str) -> Result<TaskStatus, TaskError> {
-    TaskStatus::all()
-        .into_iter()
-        .find(|status| status.as_str() == value)
-        .ok_or_else(|| TaskError::InvalidStoredStatus(value.to_owned()))
 }
 
 /// 链深上溯（对齐 dsh fixOfAncestry 口径）：沿 fix_of 列计数 `fix-<n>` 形制祖先，
