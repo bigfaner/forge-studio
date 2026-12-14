@@ -1245,3 +1245,53 @@ fn escalate_replay_failure_in_open_transaction(
     )?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+
+    /// 处置提示词集成核对（function 档）：任务简报、阻塞原因、池快照、执行记录与
+    /// 链深余量齐备；复发链信号随 bug 台账未交付而留空。
+    #[test]
+    fn composed_prompt_covers_brief_reason_pool_records_and_fix_chain() {
+        let prompt = crate::brief::compose_triage_prompt(&crate::brief::TriagePromptInput {
+            task_key: "spec-slug/1.1".to_owned(),
+            title: "受阻候选任务".to_owned(),
+            expert_label: "feature-builder".to_owned(),
+            brief: Some("受阻切片简报".to_owned()),
+            acceptance_criteria: vec!["判据一".to_owned()],
+            blocked_reason: "cargo gate 失败".to_owned(),
+            pool: crate::brief::TriagePoolSnapshot {
+                pending: 2,
+                in_progress: 0,
+                blocked: 1,
+                unmet_pending: 1,
+            },
+            records: vec![crate::brief::TriageRecordLine {
+                verb: "submit".to_owned(),
+                to_status: Some("blocked".to_owned()),
+                note: Some("cargo gate 失败".to_owned()),
+            }],
+            fix_chain: Some(crate::brief::TriageFixChain {
+                depth: 1,
+                limit: 6,
+                remaining: 5,
+            }),
+            no_progress: false,
+            last_failure: None,
+        });
+        assert!(prompt.contains("受阻切片简报"), "{prompt}");
+        assert!(prompt.contains("cargo gate 失败"), "{prompt}");
+        assert!(
+            prompt.contains("待执行 2 · 执行中 0 · 阻塞 1 · 前置未满足 1"),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("[submit] → blocked — cargo gate 失败"),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("fix 链深: 1（上限 6，剩余余量 5）"),
+            "{prompt}"
+        );
+    }
+}
