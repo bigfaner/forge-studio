@@ -360,7 +360,7 @@ flowchart LR
 | `crates/forge-task/src/claim.rs`、`src/errors.rs`（改） | 领取谓词改成与 `requeue` 占用谓词同形的带连接形状；错误枚举加「谓词为假」的专用变体，供「回执被占」分支。调度域不另建领取写入点 |
 | `crates/forge-mcp/src/tools/{claim,triage,schedule}_tools.rs` | 新增工具 |
 | `crates/forge-mcp/src/tools/task_settle_tools.rs`（改） | `submit_task` 改调带挂点的结算入口，接结算后处理 |
-| `crates/forge-mcp/src/tools/mod.rs`（改） | 任务工具的开库路径并入共享开库，同一连接上应用调度域的迁移 |
+| `crates/forge-mcp/src/db.rs`（改） | 规格与任务工具的开库入口已由 task-kernel 分支统一（`open_forge_db`）；本 spec 只在这个入口上追加调度域的迁移链，任务工具不再各自开库 |
 | `crates/forge-cli/src/install/mcpjson.rs`（改） | Antigravity 的 eager 清单并入任务工具与新增工具 |
 | `crates/forge-cli/src/install/mod.rs`（改） | 调度技能、结算技能登记进技能表；卸载走已有的 `uninstall` 子命令 |
 | `crates/forge-mcp/src/tools/context.rs`（改） | 从工具参数取会话身份，项目寻址缺省顺序 |
