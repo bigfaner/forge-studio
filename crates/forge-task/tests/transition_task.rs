@@ -10,8 +10,8 @@ use forge_task::audit::{AuditActor, TaskRecordRepo};
 use forge_task::errors::TaskError;
 use forge_task::machines::{TaskAction, TaskStatus};
 use forge_task::transition::{
-    RequeueInput, TransitionInput, revise_and_requeue, transition_human, transition_programmatic,
-    transition_via_tool,
+    RequeueInput, TransitionInput, TransitionOutcome, revise_and_requeue, transition_human,
+    transition_programmatic, transition_via_tool,
 };
 use support::{
     FixedClock, add_fixture_task, appended_records, brief_of, fixed_clock, open_task_db,
@@ -45,7 +45,7 @@ fn tool_with_reason(
     task_id: &str,
     to: TaskStatus,
     reason: &str,
-) -> Result<(), TaskError> {
+) -> Result<TransitionOutcome, TaskError> {
     transition_via_tool(conn, clock, &input(task_id, to, reason))
 }
 
@@ -661,4 +661,47 @@ fn program_face_rejects_terminal_source() {
 
     assert_eq!(error.code(), "ERR_INVALID_TRANSITION");
     assert_eq!(status_of(&conn, task_id), "completed");
+}
+
+#[test]
+fn tool_transition_returns_the_from_status_that_landed_in_the_db() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let conn = open_task_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let task = fixture(&conn, &clock);
+    let task_id = task.task_id.as_str();
+
+    let outcome = transition_via_tool(&conn, &clock, &input(task_id, TaskStatus::Blocked, "纠偏"))
+        .expect("tool transition");
+
+    assert_eq!(outcome.from_status, TaskStatus::Pending);
+    assert_eq!(status_of(&conn, task_id), "blocked");
+}
+
+#[test]
+fn requeue_returns_the_from_status_that_landed_in_the_db() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let conn = open_task_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let task = fixture(&conn, &clock);
+    let task_id = task.task_id.as_str();
+    transition_programmatic(
+        &conn,
+        &clock,
+        &input(task_id, TaskStatus::InProgress, "领取"),
+        TaskAction::ClaimTask,
+    )
+    .expect("claim");
+
+    let no_occupancy = |_conn: &rusqlite::Connection| Ok(false);
+    let outcome = revise_and_requeue(
+        &conn,
+        &clock,
+        &requeue_input(task_id, "重排简报", "纠偏重排"),
+        &no_occupancy,
+    )
+    .expect("requeue");
+
+    assert_eq!(outcome.from_status, TaskStatus::InProgress);
+    assert_eq!(status_of(&conn, task_id), "pending");
 }

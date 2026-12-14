@@ -35,13 +35,18 @@ pub struct TransitionInput<'a> {
     pub reason: &'a str,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct TransitionOutcome {
+    pub from_status: TaskStatus,
+}
+
 /// 程序面写入点（claim / submit 等域内动词）：引擎校验边后查动作表，双键齐备才落库。
 pub fn transition_programmatic(
     conn: &Connection,
     clock: &dyn Clock,
     input: &TransitionInput<'_>,
     action: TaskAction,
-) -> Result<(), TaskError> {
+) -> Result<TransitionOutcome, TaskError> {
     write_transition(
         conn,
         clock,
@@ -57,7 +62,7 @@ pub fn transition_via_tool(
     conn: &Connection,
     clock: &dyn Clock,
     input: &TransitionInput<'_>,
-) -> Result<(), TaskError> {
+) -> Result<TransitionOutcome, TaskError> {
     write_transition(conn, clock, input, Face::Tool, None, AuditActor::PluginTool)
 }
 
@@ -67,7 +72,7 @@ pub fn transition_human(
     clock: &dyn Clock,
     input: &TransitionInput<'_>,
     actor: AuditActor,
-) -> Result<(), TaskError> {
+) -> Result<TransitionOutcome, TaskError> {
     write_transition(conn, clock, input, Face::Human, None, actor)
 }
 
@@ -78,7 +83,7 @@ fn write_transition(
     face: Face,
     action: Option<TaskAction>,
     actor: AuditActor,
-) -> Result<(), TaskError> {
+) -> Result<TransitionOutcome, TaskError> {
     if input.reason.trim().is_empty() {
         return Err(TaskError::ReasonRequired);
     }
@@ -139,7 +144,7 @@ fn write_transition(
         crate::fixchain::run_restore_hook(&tx, clock, input.task_id)?;
     }
     tx.commit()?;
-    Ok(())
+    Ok(TransitionOutcome { from_status: from })
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -162,7 +167,7 @@ pub fn revise_and_requeue(
     clock: &dyn Clock,
     requeue: &RequeueInput<'_>,
     occupancy: &OccupancyPredicate<'_>,
-) -> Result<(), TaskError> {
+) -> Result<TransitionOutcome, TaskError> {
     if requeue.reason.trim().is_empty() {
         return Err(TaskError::ReasonRequired);
     }
@@ -225,5 +230,5 @@ pub fn revise_and_requeue(
         session_id: None,
     })?;
     tx.commit()?;
-    Ok(())
+    Ok(TransitionOutcome { from_status: from })
 }

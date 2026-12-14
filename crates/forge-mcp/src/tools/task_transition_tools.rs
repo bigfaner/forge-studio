@@ -50,16 +50,6 @@ fn resolve_task_id(
         })
 }
 
-fn status_of(
-    conn: &TaskRepo<'_>,
-    project_key: &str,
-    task_id: &str,
-) -> Result<String, ForgeMcpError> {
-    conn.status_of(project_key, task_id)
-        .map_err(|err| ForgeMcpError::from_task(&err))
-        .map(Option::unwrap_or_default)
-}
-
 fn transition_target_of(target: TransitionTargetArg) -> TaskStatus {
     match target {
         TransitionTargetArg::Pending => TaskStatus::Pending,
@@ -102,8 +92,7 @@ async fn handle_transition_task(
     let from_status = task_db_call!(ctx, |conn| {
         let repo = TaskRepo::new(&conn);
         let task_id = resolve_task_id(&repo, &project_key, &slug, &local_id)?;
-        let from = status_of(&repo, &project_key, &task_id)?;
-        forge_task::transition::transition_via_tool(
+        let outcome = forge_task::transition::transition_via_tool(
             &conn,
             clock.as_ref(),
             &TransitionInput {
@@ -114,11 +103,11 @@ async fn handle_transition_task(
             },
         )
         .map_err(|err| ForgeMcpError::from_task(&err))?;
-        Ok(from)
+        Ok(outcome.from_status)
     })?;
     let mut lines = vec![format!(
         "json: {}",
-        json!({ "slug": args.slug, "localId": args.local_id, "from": from_status, "to": to_status.as_str() })
+        json!({ "slug": args.slug, "localId": args.local_id, "from": from_status.as_str(), "to": to_status.as_str() })
     )];
     if to_status == TaskStatus::Interrupted {
         lines.push("- 附注：已中断不自动恢复；重跑用 requeue_task 修订简报后排回待领取".to_owned());
@@ -128,9 +117,10 @@ async fn handle_transition_task(
     }
     Ok(render::task_write_receipt(
         format!(
-            "✓ 任务已流转：{}/{}（{from_status} → {}）",
+            "✓ 任务已流转：{}/{}（{} → {}）",
             args.slug,
             args.local_id,
+            from_status.as_str(),
             to_status.as_str()
         ),
         lines,
@@ -167,8 +157,7 @@ async fn handle_requeue_task(
     let (from_status, task_id) = task_db_call!(ctx, |conn| {
         let repo = TaskRepo::new(&conn);
         let task_id = resolve_task_id(&repo, &project_key, &slug, &local_id)?;
-        let from = status_of(&repo, &project_key, &task_id)?;
-        forge_task::transition::revise_and_requeue(
+        let outcome = forge_task::transition::revise_and_requeue(
             &conn,
             clock.as_ref(),
             &RequeueInput {
@@ -180,16 +169,18 @@ async fn handle_requeue_task(
             &no_in_flight_occupancy,
         )
         .map_err(|err| ForgeMcpError::from_task(&err))?;
-        Ok((from, task_id))
+        Ok((outcome.from_status, task_id))
     })?;
     let lines = vec![format!(
         "json: {}",
-        json!({ "taskId": task_id, "from": from_status, "to": "pending", "briefReplaced": true })
+        json!({ "taskId": task_id, "from": from_status.as_str(), "to": "pending", "briefReplaced": true })
     )];
     Ok(render::task_write_receipt(
         format!(
-            "✓ 任务已重排：{}/{}（{from_status} → pending，简报已替换）",
-            args.slug, args.local_id
+            "✓ 任务已重排：{}/{}（{} → pending，简报已替换）",
+            args.slug,
+            args.local_id,
+            from_status.as_str()
         ),
         lines,
         &["下一轮领取会读到新简报".to_owned()],
