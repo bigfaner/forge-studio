@@ -4,6 +4,7 @@ pub mod dir_tools;
 pub mod milestone_tools;
 pub mod restore;
 pub mod roadmap_tools;
+pub mod schedule_tools;
 pub mod spec_tools;
 pub mod task_cards_tools;
 pub mod task_query_tools;
@@ -59,6 +60,7 @@ use crate::tools::dir_tools::DIR_TOOL_NAMES;
 use crate::tools::milestone_tools::MILESTONE_TOOL_NAMES;
 use crate::tools::restore::RESTORE_TOOL_NAME;
 use crate::tools::roadmap_tools::ROADMAP_TOOL_NAMES;
+use crate::tools::schedule_tools::SCHEDULE_TOOL_NAMES;
 use crate::tools::spec_tools::SPEC_TOOL_NAMES;
 
 pub static TOOL_NAMES: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
@@ -67,6 +69,7 @@ pub static TOOL_NAMES: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
         &ROADMAP_TOOL_NAMES[..],
         &MILESTONE_TOOL_NAMES[..],
         &DIR_TOOL_NAMES[..],
+        &SCHEDULE_TOOL_NAMES[..],
         &[RESTORE_TOOL_NAME],
     ]
     .concat()

@@ -1,0 +1,581 @@
+//! `schedule` 流：项目级编排链的载荷契约、事件折叠、编排门判定与短事务写入。
+//!
+//! 链按项目存在（slug 恒 NULL，`entity_id` = chain_id），同一时刻至多一条开链：
+//! 新建替换既有开链，链状态全部由只追加事件折叠得出，折叠语义对照
+//! dsh-forge@91a4736d `host/schedule/projection.ts` 与 `chain.ts` 的门判定。
+
+use forge_infra::ports::Clock;
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+
+use crate::errors::DispatchError;
+use crate::events::{DispatchAppend, DispatchEvent, EventLog, EventType};
+
+/// 末节点完成自动关链时 `schedule.stopped` 记录的固定原因。
+pub const CHAIN_COMPLETED_REASON: &str = "chain-completed";
+
+/// 链状态投影：全部字段由事件折叠得出，无独立存储。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScheduleState {
+    pub chain_id: Option<String>,
+    pub slugs: Vec<String>,
+    pub done: Vec<String>,
+    pub open: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScheduleCreatedPayload {
+    pub slugs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScheduleUpdatedPayload {
+    pub append: Vec<String>,
+    pub remove: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScheduleNodeDonePayload {
+    pub slug: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScheduleStoppedPayload {
+    pub reason: String,
+    pub auto_completed: bool,
+}
+
+/// 纯折叠：按全局 `seq` 序重放 `schedule` 流，得出链状态现值。
+#[must_use]
+pub fn fold(events: &[DispatchEvent]) -> ScheduleState {
+    let mut state = ScheduleState::default();
+    for event in events {
+        apply_event(&mut state, event);
+    }
+    state
+}
+
+fn apply_event(state: &mut ScheduleState, event: &DispatchEvent) {
+    let Some(chain_id) = event.entity_id.as_deref() else {
+        return;
+    };
+    match event.event_type {
+        EventType::ScheduleCreated => {
+            let Ok(payload) = serde_json::from_str::<ScheduleCreatedPayload>(&event.payload_json)
+            else {
+                return;
+            };
+            *state = ScheduleState {
+                chain_id: Some(chain_id.to_owned()),
+                slugs: payload.slugs,
+                done: Vec::new(),
+                open: true,
+            };
+        }
+        EventType::ScheduleNodeDone => {
+            let Ok(payload) = serde_json::from_str::<ScheduleNodeDonePayload>(&event.payload_json)
+            else {
+                return;
+            };
+            if !belongs_to_open_chain(state, chain_id) {
+                return;
+            }
+            if !state.slugs.iter().any(|slug| slug == &payload.slug)
+                || state.done.iter().any(|slug| slug == &payload.slug)
+            {
+                return;
+            }
+            state.done.push(payload.slug);
+        }
+        EventType::ScheduleUpdated => {
+            let Ok(payload) = serde_json::from_str::<ScheduleUpdatedPayload>(&event.payload_json)
+            else {
+                return;
+            };
+            if !belongs_to_open_chain(state, chain_id) {
+                return;
+            }
+            state.slugs = updated_slugs(&state.slugs, &payload.append, &payload.remove);
+            state.done.retain(|slug| state.slugs.contains(slug));
+        }
+        EventType::ScheduleStopped => {
+            let Ok(payload) = serde_json::from_str::<ScheduleStoppedPayload>(&event.payload_json)
+            else {
+                return;
+            };
+            if !belongs_to_open_chain(state, chain_id) {
+                return;
+            }
+            state.open = false;
+            let _ = payload;
+        }
+        _ => {}
+    }
+}
+
+/// 与 dsh `belongsToOpenChain` 同构：链已结束或事件不属于当前链时忽略。
+fn belongs_to_open_chain(state: &ScheduleState, chain_id: &str) -> bool {
+    state.open && state.chain_id.as_deref() == Some(chain_id)
+}
+
+/// 更新后的节点清单：先按 `remove` 剔除，再按序追加尚不在链内的 `append`。
+#[must_use]
+pub fn updated_slugs(slugs: &[String], append: &[String], remove: &[String]) -> Vec<String> {
+    let mut next: Vec<String> = slugs
+        .iter()
+        .filter(|slug| !remove.contains(slug))
+        .cloned()
+        .collect();
+    for slug in append {
+        if !next.contains(slug) {
+            next.push(slug.clone());
+        }
+    }
+    next
+}
+
+/// 链头读回：无开链或全部节点已收口为 `None`（编排门恒过）。
+#[must_use]
+pub fn chain_head_of(state: &ScheduleState) -> Option<&str> {
+    if !state.open {
+        return None;
+    }
+    state
+        .slugs
+        .iter()
+        .find(|slug| !state.done.contains(slug))
+        .map(String::as_str)
+}
+
+/// 编排门三拒绝：拒绝时指名链头或上一节点。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GateRejection {
+    NotInSchedule { head: String },
+    PrevNotCompleted { prev: String, head: String },
+    NotHead { head: String },
+}
+
+impl GateRejection {
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::NotInSchedule { .. } => "not_in_schedule",
+            Self::PrevNotCompleted { .. } => "prev_not_completed",
+            Self::NotHead { .. } => "not_head",
+        }
+    }
+}
+
+/// 编排门判定（纯函数）：无开链或链头缺席恒过；链头放行；不在链内、链头直接后继而
+/// 上一节点未收口、其余非链头三种拒绝。
+pub fn check_gate(state: &ScheduleState, slug: &str) -> Result<(), GateRejection> {
+    let Some(head) = chain_head_of(state) else {
+        return Ok(());
+    };
+    if slug == head {
+        return Ok(());
+    }
+    let head_index = state.slugs.iter().position(|s| s == head);
+    let slug_index = state.slugs.iter().position(|s| s == slug);
+    let (Some(head_index), Some(slug_index)) = (head_index, slug_index) else {
+        return Err(GateRejection::NotInSchedule {
+            head: head.to_owned(),
+        });
+    };
+    if slug_index == head_index + 1 {
+        let prev = &state.slugs[head_index];
+        if !state.done.contains(prev) {
+            return Err(GateRejection::PrevNotCompleted {
+                prev: prev.clone(),
+                head: head.to_owned(),
+            });
+        }
+    }
+    Err(GateRejection::NotHead {
+        head: head.to_owned(),
+    })
+}
+
+#[derive(Debug, Clone)]
+pub struct ScheduleUpdate {
+    pub append: Vec<String>,
+    pub remove: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeDoneOutcome {
+    pub applied: bool,
+    pub chain_closed: bool,
+    pub state: ScheduleState,
+}
+
+/// `schedule` 流写入器：连接与时钟注入，写入路径全部 `BEGIN IMMEDIATE` 短事务。
+pub struct ScheduleLog<'c> {
+    conn: &'c Connection,
+    clock: &'c dyn Clock,
+}
+
+impl std::fmt::Debug for ScheduleLog<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScheduleLog").finish_non_exhaustive()
+    }
+}
+
+impl<'c> ScheduleLog<'c> {
+    #[must_use]
+    pub fn new(conn: &'c Connection, clock: &'c dyn Clock) -> Self {
+        Self { conn, clock }
+    }
+
+    /// 建开链；同项目已有的开链被新链替换（折叠层 created 覆盖整状态）。
+    pub fn create_chain(
+        &self,
+        project_key: &str,
+        slugs: &[String],
+    ) -> Result<ScheduleState, DispatchError> {
+        let slugs = normalize_chain_slugs(slugs)?;
+        self.transact(|log| {
+            log.append_in_open_transaction(&DispatchAppend {
+                project_key: project_key.to_owned(),
+                slug: None,
+                event_type: EventType::ScheduleCreated,
+                entity_id: Some(uuid::Uuid::new_v4().to_string()),
+                session_id: None,
+                payload: serde_json::to_value(ScheduleCreatedPayload { slugs })?,
+            })?;
+            read_state(log, project_key)
+        })
+    }
+
+    /// 向开链追加与移除节点；已完成节点清单收敛到新清单内（折叠层保证）。
+    pub fn update_chain(
+        &self,
+        project_key: &str,
+        update: &ScheduleUpdate,
+    ) -> Result<ScheduleState, DispatchError> {
+        let append = normalize_slug_list(&update.append)?;
+        let remove = normalize_slug_list(&update.remove)?;
+        self.transact(|log| {
+            let state = read_state(log, project_key)?;
+            if !state.open {
+                return Err(DispatchError::ScheduleClosed);
+            }
+            if updated_slugs(&state.slugs, &append, &remove).is_empty() {
+                return Err(DispatchError::EmptyChain);
+            }
+            log.append_in_open_transaction(&DispatchAppend {
+                project_key: project_key.to_owned(),
+                slug: None,
+                event_type: EventType::ScheduleUpdated,
+                entity_id: state.chain_id.clone(),
+                session_id: None,
+                payload: serde_json::to_value(ScheduleUpdatedPayload { append, remove })?,
+            })?;
+            read_state(log, project_key)
+        })
+    }
+
+    /// 关闭开链并记原因；关闭后编排门恒过（回到无链状态）。
+    pub fn stop_chain(
+        &self,
+        project_key: &str,
+        reason: &str,
+        auto_completed: bool,
+    ) -> Result<ScheduleState, DispatchError> {
+        let reason = reason.trim();
+        if reason.is_empty() {
+            return Err(DispatchError::ReasonRequired);
+        }
+        self.transact(|log| {
+            let state = read_state(log, project_key)?;
+            if !state.open {
+                return Err(DispatchError::ScheduleClosed);
+            }
+            log.append_in_open_transaction(&DispatchAppend {
+                project_key: project_key.to_owned(),
+                slug: None,
+                event_type: EventType::ScheduleStopped,
+                entity_id: state.chain_id.clone(),
+                session_id: None,
+                payload: serde_json::to_value(ScheduleStoppedPayload {
+                    reason: reason.to_owned(),
+                    auto_completed,
+                })?,
+            })?;
+            read_state(log, project_key)
+        })
+    }
+
+    /// 节点完成（幂等）：重复收口与链外节点零落库；末节点完成时同事务自动关链。
+    pub fn mark_node_done(
+        &self,
+        project_key: &str,
+        slug: &str,
+    ) -> Result<NodeDoneOutcome, DispatchError> {
+        let slug = normalize_slug(slug)?;
+        self.transact(|log| {
+            let state = read_state(log, project_key)?;
+            let already_done = !state.open
+                || !state.slugs.iter().any(|s| s == &slug)
+                || state.done.iter().any(|s| s == &slug);
+            if already_done {
+                return Ok(NodeDoneOutcome {
+                    applied: false,
+                    chain_closed: false,
+                    state,
+                });
+            }
+            let chain_id = state
+                .chain_id
+                .clone()
+                .ok_or(DispatchError::ScheduleClosed)?;
+            log.append_in_open_transaction(&DispatchAppend {
+                project_key: project_key.to_owned(),
+                slug: None,
+                event_type: EventType::ScheduleNodeDone,
+                entity_id: Some(chain_id.clone()),
+                session_id: None,
+                payload: serde_json::to_value(ScheduleNodeDonePayload { slug })?,
+            })?;
+            let state = read_state(log, project_key)?;
+            if chain_head_of(&state).is_some() {
+                return Ok(NodeDoneOutcome {
+                    applied: true,
+                    chain_closed: false,
+                    state,
+                });
+            }
+            log.append_in_open_transaction(&DispatchAppend {
+                project_key: project_key.to_owned(),
+                slug: None,
+                event_type: EventType::ScheduleStopped,
+                entity_id: Some(chain_id),
+                session_id: None,
+                payload: serde_json::to_value(ScheduleStoppedPayload {
+                    reason: CHAIN_COMPLETED_REASON.to_owned(),
+                    auto_completed: true,
+                })?,
+            })?;
+            let state = read_state(log, project_key)?;
+            Ok(NodeDoneOutcome {
+                applied: true,
+                chain_closed: true,
+                state,
+            })
+        })
+    }
+
+    fn transact<T>(
+        &self,
+        f: impl FnOnce(&EventLog<'c>) -> Result<T, DispatchError>,
+    ) -> Result<T, DispatchError> {
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        let outcome = f(&EventLog::new(self.conn, self.clock));
+        if outcome.is_ok() {
+            self.conn.execute_batch("COMMIT")?;
+        } else {
+            let _ = self.conn.execute_batch("ROLLBACK");
+        }
+        outcome
+    }
+}
+
+fn read_state(log: &EventLog<'_>, project_key: &str) -> Result<ScheduleState, DispatchError> {
+    let events = log.list_by_scope(project_key, crate::events::Stream::Schedule, None)?;
+    Ok(fold(&events))
+}
+
+fn normalize_chain_slugs(slugs: &[String]) -> Result<Vec<String>, DispatchError> {
+    let normalized = normalize_slug_list(slugs)?;
+    if normalized.is_empty() {
+        return Err(DispatchError::EmptyChain);
+    }
+    Ok(normalized)
+}
+
+fn normalize_slug_list(slugs: &[String]) -> Result<Vec<String>, DispatchError> {
+    let mut normalized = Vec::with_capacity(slugs.len());
+    for slug in slugs {
+        let slug = normalize_slug(slug)?;
+        if !normalized.contains(&slug) {
+            normalized.push(slug);
+        }
+    }
+    Ok(normalized)
+}
+
+fn normalize_slug(slug: &str) -> Result<String, DispatchError> {
+    let trimmed = slug.trim();
+    if trimmed.is_empty() {
+        return Err(DispatchError::SlugInvalid(slug.to_owned()));
+    }
+    Ok(trimmed.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::Stream;
+
+    fn event(event_type: EventType, chain_id: &str, payload_json: &str) -> DispatchEvent {
+        DispatchEvent {
+            seq: 0,
+            id: String::new(),
+            project_key: "test-project".to_owned(),
+            slug: None,
+            stream: Stream::Schedule,
+            event_type,
+            entity_id: Some(chain_id.to_owned()),
+            session_id: None,
+            payload_json: payload_json.to_owned(),
+            created_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn empty_log_folds_to_closed_empty_state() {
+        assert_eq!(fold(&[]), ScheduleState::default());
+    }
+
+    #[test]
+    fn created_overrides_any_prior_chain() {
+        let old = event(EventType::ScheduleCreated, "old", r#"{"slugs":["a","b"]}"#);
+        let stop = event(
+            EventType::ScheduleStopped,
+            "old",
+            r#"{"reason":"x","auto_completed":false}"#,
+        );
+        let new = event(EventType::ScheduleCreated, "new", r#"{"slugs":["c"]}"#);
+        let state = fold(&[old, stop, new]);
+        assert_eq!(
+            state,
+            ScheduleState {
+                chain_id: Some("new".to_owned()),
+                slugs: vec!["c".to_owned()],
+                done: Vec::new(),
+                open: true,
+            }
+        );
+    }
+
+    #[test]
+    fn node_done_of_foreign_chain_is_ignored() {
+        let created = event(EventType::ScheduleCreated, "new", r#"{"slugs":["c"]}"#);
+        let foreign = event(EventType::ScheduleNodeDone, "old", r#"{"slug":"c"}"#);
+        let state = fold(&[created, foreign]);
+        assert_eq!(state.done, [] as [String; 0]);
+    }
+
+    #[test]
+    fn node_done_is_idempotent_and_off_chain_slugs_are_ignored() {
+        let created = event(EventType::ScheduleCreated, "c1", r#"{"slugs":["a","b"]}"#);
+        let first = event(EventType::ScheduleNodeDone, "c1", r#"{"slug":"a"}"#);
+        let repeat = event(EventType::ScheduleNodeDone, "c1", r#"{"slug":"a"}"#);
+        let off_chain = event(EventType::ScheduleNodeDone, "c1", r#"{"slug":"x"}"#);
+        let state = fold(&[created, first, repeat, off_chain]);
+        assert_eq!(state.done, vec!["a".to_owned()]);
+    }
+
+    #[test]
+    fn updated_converges_done_into_new_slugs() {
+        let created = event(
+            EventType::ScheduleCreated,
+            "c1",
+            r#"{"slugs":["a","b","c"]}"#,
+        );
+        let done = event(EventType::ScheduleNodeDone, "c1", r#"{"slug":"a"}"#);
+        let updated = event(
+            EventType::ScheduleUpdated,
+            "c1",
+            r#"{"append":["d"],"remove":["b"]}"#,
+        );
+        let state = fold(&[created, done, updated]);
+        assert_eq!(
+            state.slugs,
+            vec!["a".to_owned(), "c".to_owned(), "d".to_owned()]
+        );
+        assert_eq!(state.done, vec!["a".to_owned()]);
+        assert!(state.open);
+    }
+
+    #[test]
+    fn stopped_keeps_state_but_closes() {
+        let created = event(EventType::ScheduleCreated, "c1", r#"{"slugs":["a"]}"#);
+        let done = event(EventType::ScheduleNodeDone, "c1", r#"{"slug":"a"}"#);
+        let stopped = event(
+            EventType::ScheduleStopped,
+            "c1",
+            r#"{"reason":"paused","auto_completed":false}"#,
+        );
+        let state = fold(&[created, done, stopped]);
+        assert!(!state.open);
+        assert_eq!(state.done, vec!["a".to_owned()]);
+    }
+
+    #[test]
+    fn malformed_payloads_are_ignored() {
+        let created = event(EventType::ScheduleCreated, "c1", "not-json");
+        assert_eq!(fold(&[created]), ScheduleState::default());
+    }
+
+    #[test]
+    fn gate_passes_without_open_chain_or_head() {
+        assert_eq!(check_gate(&ScheduleState::default(), "a"), Ok(()));
+        let all_done = ScheduleState {
+            chain_id: Some("c1".to_owned()),
+            slugs: vec!["a".to_owned()],
+            done: vec!["a".to_owned()],
+            open: true,
+        };
+        assert_eq!(check_gate(&all_done, "a"), Ok(()));
+    }
+
+    #[test]
+    fn gate_passes_head_and_rejects_three_ways() {
+        let state = ScheduleState {
+            chain_id: Some("c1".to_owned()),
+            slugs: ["a", "b", "c"].map(String::from).into(),
+            done: Vec::new(),
+            open: true,
+        };
+        assert_eq!(check_gate(&state, "a"), Ok(()));
+        assert_eq!(
+            check_gate(&state, "x"),
+            Err(GateRejection::NotInSchedule {
+                head: "a".to_owned()
+            })
+        );
+        assert_eq!(
+            check_gate(&state, "b"),
+            Err(GateRejection::PrevNotCompleted {
+                prev: "a".to_owned(),
+                head: "a".to_owned()
+            })
+        );
+        assert_eq!(
+            check_gate(&state, "c"),
+            Err(GateRejection::NotHead {
+                head: "a".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn gate_rejection_codes_match_the_closed_vocabulary() {
+        let state = ScheduleState {
+            chain_id: Some("c1".to_owned()),
+            slugs: ["a", "b"].map(String::from).into(),
+            done: Vec::new(),
+            open: true,
+        };
+        assert_eq!(
+            check_gate(&state, "x").unwrap_err().code(),
+            "not_in_schedule"
+        );
+        assert_eq!(
+            check_gate(&state, "b").unwrap_err().code(),
+            "prev_not_completed"
+        );
+        assert_eq!(check_gate(&state, "a"), Ok(()));
+    }
+}

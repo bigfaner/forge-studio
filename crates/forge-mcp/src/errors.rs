@@ -125,6 +125,11 @@ impl ForgeMcpError {
     }
 
     #[must_use]
+    pub fn from_dispatch(err: &forge_dispatch::errors::DispatchError) -> Self {
+        Self::new(err.code(), err.to_string(), json!({ "code": err.code() }))
+    }
+
+    #[must_use]
     pub fn poisoned_lock(detail: impl Into<String>) -> Self {
         Self::new("ERR_MCP_LOCK_POISONED", detail, json!({}))
     }

@@ -16,4 +16,29 @@ pub enum DispatchError {
     InvalidStoredValue { field: &'static str, value: String },
     #[error("service lock poisoned: internal state untrusted after panic, call rejected")]
     PoisonedLock,
+    #[error("编排链节点清单为空")]
+    EmptyChain,
+    #[error("编排链已关闭，本次操作不生效")]
+    ScheduleClosed,
+    #[error("停链原因必填")]
+    ReasonRequired,
+    #[error("容器 slug 非法：{0}")]
+    SlugInvalid(String),
+}
+
+impl DispatchError {
+    /// 错误码契约：程序分支只按 typed code 判断，不按 message 匹配。
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::Sqlite(_) | Self::PayloadJson(_) => "ERR_DISPATCH_INTERNAL",
+            Self::SlugConstraint(_) => "ERR_DISPATCH_SLUG_CONSTRAINT",
+            Self::InvalidStoredValue { .. } => "ERR_DISPATCH_INVALID_STORED_VALUE",
+            Self::PoisonedLock => "ERR_MCP_LOCK_POISONED",
+            Self::EmptyChain => "ERR_SCHEDULE_EMPTY",
+            Self::ScheduleClosed => "ERR_SCHEDULE_CLOSED",
+            Self::ReasonRequired => "ERR_REASON_REQUIRED",
+            Self::SlugInvalid(_) => "ERR_CONTAINER_SLUG_INVALID",
+        }
+    }
 }

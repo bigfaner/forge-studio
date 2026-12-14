@@ -345,6 +345,7 @@ dependencies = [
  "forge-spec",
  "forge-task",
  "rusqlite",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror",

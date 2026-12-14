@@ -310,19 +310,28 @@ impl<'c> EventLog<'c> {
     /// 短事务追加一行事件；事务内仅一条 INSERT，失败整体回滚。
     pub fn append(&self, event: &DispatchAppend) -> Result<DispatchEvent, DispatchError> {
         validate_slug(event)?;
-        let payload_json = serde_json::to_string(&event.payload)?;
-        let created_at = self
-            .clock
-            .now()
-            .to_rfc3339_opts(SecondsFormat::Millis, true);
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
-        let outcome = self.append_in_transaction(event, &payload_json, &created_at);
+        let outcome = self.append_in_open_transaction(event);
         if outcome.is_ok() {
             self.conn.execute_batch("COMMIT")?;
         } else {
             let _ = self.conn.execute_batch("ROLLBACK");
         }
         outcome
+    }
+
+    /// 在调用方已开启的写事务内追加：同一事务需原子落盘多条事件时复用。
+    pub fn append_in_open_transaction(
+        &self,
+        event: &DispatchAppend,
+    ) -> Result<DispatchEvent, DispatchError> {
+        validate_slug(event)?;
+        let payload_json = serde_json::to_string(&event.payload)?;
+        let created_at = self
+            .clock
+            .now()
+            .to_rfc3339_opts(SecondsFormat::Millis, true);
+        self.append_in_transaction(event, &payload_json, &created_at)
     }
 
     pub fn list_by_session(

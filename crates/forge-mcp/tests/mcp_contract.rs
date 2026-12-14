@@ -11,7 +11,7 @@ use support::{call_tool, project_key_of, session, ui_transition};
 
 use forge_mcp::ForgeMcpError;
 
-const EXPECTED_TOOL_NAMES: [&str; 31] = [
+const EXPECTED_TOOL_NAMES: [&str; 34] = [
     "create_spec",
     "update_spec",
     "replace_spec_goals",
@@ -43,6 +43,9 @@ const EXPECTED_TOOL_NAMES: [&str; 31] = [
     "requeue_task",
     "record_impl_checkpoint",
     "query_impl_checkpoints",
+    "create_schedule",
+    "update_schedule",
+    "stop_schedule",
 ];
 
 fn goal(title: &str, criterion: &str) -> Value {
@@ -84,7 +87,7 @@ async fn tools_list_exposes_exactly_the_builtin_tools() {
     names.sort_unstable();
     let mut expected = EXPECTED_TOOL_NAMES.to_vec();
     expected.sort_unstable();
-    assert_eq!(names, expected, "工具清单与 dsh 内置 31 工具不一致");
+    assert_eq!(names, expected, "工具清单与冻结的内置工具集不一致");
     for banned in [
         "enter_spec",
         "exit_spec",
@@ -1135,4 +1138,101 @@ async fn forge_resolve_path_rejects_unknown_dest_missing_params_and_bad_params()
     .await
     .expect_err("含 .. 的参数应拒绝");
     assert_eq!(err.code, "ERR_DIR_PATH_INVALID", "{err:?}");
+}
+
+#[tokio::test]
+async fn schedule_tools_create_update_stop_round_trip() {
+    let session = session();
+    let project_path = session.project_root.to_string_lossy().into_owned();
+    let receipt = call_tool(
+        &session,
+        "create_schedule",
+        json!({ "slugs": ["alpha", "beta"], "project_path": project_path }),
+    )
+    .await
+    .expect("create_schedule 应成功");
+    assert!(
+        receipt.contains("✓ 编排链已创建（共 2 个容器）"),
+        "{receipt}"
+    );
+    assert!(receipt.contains("执行顺序：alpha → beta"), "{receipt}");
+    assert!(receipt.contains("已完成节点：无"), "{receipt}");
+    assert!(receipt.contains("当前链头：alpha"), "{receipt}");
+    assert!(
+        receipt.contains("claim_task(slug=\"alpha\")"),
+        "下一步应指向链头领取：{receipt}"
+    );
+
+    let receipt = call_tool(
+        &session,
+        "update_schedule",
+        json!({
+            "append": ["gamma"],
+            "remove": ["beta"],
+            "project_path": project_path,
+        }),
+    )
+    .await
+    .expect("update_schedule 应成功");
+    assert!(
+        receipt.contains("✓ 编排链已更新（共 2 个容器）"),
+        "{receipt}"
+    );
+    assert!(receipt.contains("执行顺序：alpha → gamma"), "{receipt}");
+
+    let err = call_tool(
+        &session,
+        "update_schedule",
+        json!({ "project_path": project_path }),
+    )
+    .await
+    .expect_err("append 与 remove 皆空应拒绝");
+    assert_eq!(err.code, "ERR_TOOL_ARGS_INVALID", "{err:?}");
+
+    let err = call_tool(
+        &session,
+        "create_schedule",
+        json!({ "slugs": [], "project_path": project_path }),
+    )
+    .await
+    .expect_err("空清单应拒绝");
+    assert_eq!(err.code, "ERR_SCHEDULE_EMPTY", "{err:?}");
+
+    let receipt = call_tool(
+        &session,
+        "stop_schedule",
+        json!({ "reason": "插队修复线上缺陷", "project_path": project_path }),
+    )
+    .await
+    .expect("stop_schedule 应成功");
+    assert!(receipt.contains("✓ 编排链已停止"), "{receipt}");
+    assert!(receipt.contains("停链原因：插队修复线上缺陷"), "{receipt}");
+    assert!(receipt.contains("编排门已解除"), "{receipt}");
+
+    let err = call_tool(
+        &session,
+        "stop_schedule",
+        json!({ "reason": "再次停止", "project_path": project_path }),
+    )
+    .await
+    .expect_err("无开链时停止应拒绝");
+    assert_eq!(err.code, "ERR_SCHEDULE_CLOSED", "{err:?}");
+
+    let err = call_tool(
+        &session,
+        "update_schedule",
+        json!({ "append": ["delta"], "project_path": project_path }),
+    )
+    .await
+    .expect_err("关链后更新应拒绝");
+    assert_eq!(err.code, "ERR_SCHEDULE_CLOSED", "{err:?}");
+
+    let err = call_tool(
+        &session,
+        "stop_schedule",
+        json!({ "reason": "   ", "project_path": project_path }),
+    )
+    .await
+    .expect_err("空白原因应拒绝");
+    assert_eq!(err.code, "ERR_REASON_REQUIRED", "{err:?}");
 }

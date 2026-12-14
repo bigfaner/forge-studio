@@ -11,8 +11,8 @@ use crate::db::BlockingDb;
 use crate::errors::ForgeMcpError;
 use crate::tools::context::ProjectResolver;
 use crate::tools::{
-    checkpoint_tools, dir_tools, milestone_tools, restore, roadmap_tools, spec_tools,
-    task_cards_tools, task_query_tools, task_settle_tools, task_transition_tools,
+    checkpoint_tools, dir_tools, milestone_tools, restore, roadmap_tools, schedule_tools,
+    spec_tools, task_cards_tools, task_query_tools, task_settle_tools, task_transition_tools,
 };
 
 #[derive(Clone)]
@@ -97,6 +97,9 @@ impl ForgeServer {
             tool_router.add_route(route);
         }
         for route in checkpoint_tools::checkpoint_tool_routes()? {
+            tool_router.add_route(route);
+        }
+        for route in schedule_tools::schedule_tool_routes()? {
             tool_router.add_route(route);
         }
         Ok(Self { ctx, tool_router })
