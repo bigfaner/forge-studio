@@ -11,19 +11,19 @@
 flowchart TB
     human["人<br/>在主对话里发起 · 在 Studio 查调度与进度"]
     subgraph agent["任意宿主 Agent"]
-        main["主 agent<br/>首次 claim_task 绑定 · 占位派发原生 subagent · 中途可 unbind_session"]
-        worker["原生 subagent<br/>系统提示获纪律 · 首条 prompt 获简报 · 调 submit_task"]
-        main -->|"宿主原生子代理（仅一句占位）"| worker
+        main["主 agent<br/>首次 claim_task 绑定 · 结构化占位派发原生 subagent · 中途可 stop_task_loop"]
+        worker["原生 subagent<br/>系统提示获恒定纪律 · 首条 prompt 获任务简报/目录/门禁 · 调 submit_task"]
+        main -->|"宿主原生子代理（结构化占位：slug + local_id）"| worker
     end
     subgraph studio["Forge Studio"]
         kernel["步进内核<br/>编排门 · 并发上限 · 超时未启动退回 · 原子领取<br/>纯内存简报合成 · 结算后处理 · 处置待提交 · Spec 联动"]
-        hooks["hook 入口集<br/>pre-tool-use 注入参数与首条 prompt · worker-start 注系统纪律<br/>worker-stop 拦未结算 · stop 自动步进"]
+        hooks["hook 入口集<br/>pre-tool-use 注参数与任务专属首条 prompt · worker-start 注恒定系统纪律<br/>worker-stop 拦未结算 · stop 自动步进"]
         aux["单表 dispatch_events<br/>运行与会话绑定 · 尝试 · 处置 · 编排链 · 进度 · 待裁决"]
         kernel --> aux
         hooks --> kernel
         hooks --> aux
     end
-    main -->|"MCP：claim_task · unbind_session · submit_triage"| kernel
+    main -->|"MCP：claim_task · stop_task_loop · submit_triage"| kernel
     worker -->|"MCP：submit_task"| kernel
     main -.->|"hook 自动触发，模型不参与"| hooks
     worker -.->|"hook 自动触发，模型不参与"| hooks
@@ -45,7 +45,7 @@ flowchart TB
 - 不做系统通知与看板，通知只落库、可查询。
 - 不自动把执行中任务判为失去响应。
 - 不开放暂停、重试、回答工人问题的 MCP 工具（沿用总纲权限面）。
-- 不提供 `dispatch_task`、`stop_task_loop` 这类循环工具。
+- 不提供 `dispatch_task` 这类托管循环派发工具（`stop_task_loop` 仅解除本会话自动步进绑定，不托管也不硬中断子代理）。
 - 不实现 bug 台账内核；处置时的复发候选查询依赖节点 4，未交付前该信号留空。
 - 不改动 dsh-forge 仓库的任何代码。
 
@@ -77,17 +77,17 @@ flowchart TB
     subgraph S1["② 首次绑定与领取（会话中途）"]
         U["用户：调度 &lt;容器&gt;"] --> C1["主 agent 首次调 claim_task(slug)"]
         C1 --> B1["写 run.opened 绑定 session_id ↔ (project_key, slug)<br/>原子领出任务 1（占满并发名额）"]
-        B1 --> R1["极简回执 claimed：taskKey · expert · 一句指令<br/>（零简报正文）"]
+        B1 --> R1["极简回执 claimed：taskId · slug/local_id · expert · 结构化派发占位<br/>（零简报正文）"]
     end
 
-    subgraph S2["③ 派发：双通道零文件注入"]
-        R1 --> DISP["主 agent 调派发工具（提示仅一句占位）<br/>Claude: Agent/Task · Agy: invoke_subagent"]
-        DISP --> PRE["PreToolUse · forge hook pre-tool-use<br/>命中当前执行尝试 → 内存现拼完整任务简报<br/>改写为 worker 首条 prompt"]
-        PRE --> START["SubagentStart / SessionStart · forge hook worker-start<br/>向 worker 系统提示注入：核心纪律八节（含第 1/5/6 节<br/>submit_task 义务）+ 门禁 + 任务键/目录 + submit-task 指引"]
+    subgraph S2["③ 派发：双通道零文件注入（任务专属 / 任务无关解耦）"]
+        R1 --> DISP["主 agent 调派发工具（结构化占位：forge-dispatch: kind=task; slug=...; local_id=...）<br/>Claude: Agent/Task · Agy: invoke_subagent"]
+        DISP --> PRE["PreToolUse · forge hook pre-tool-use<br/>严格解析 slug/local_id + 内置 cwd 定项目 + session_id 对账<br/>现拼首条 prompt（简报 + TASK_DIR + 按复杂度选的质量门禁）"]
+        PRE --> START["SubagentStart / SessionStart · forge hook worker-start<br/>向 worker 系统提示注入任务无关的恒定纪律：<br/>核心段八节（零占位变量）+ submit-task 指引"]
     end
 
     subgraph S3["④ worker 执行与结算（三层防线）"]
-        START --> WORK["worker 读首条 prompt 简报 → 执行并过质量门<br/>逐条核查 [AC-N]（填表细则按需读 submit-task 技能）"]
+        START --> WORK["worker 读首条 prompt 简报/目录/门禁 → 执行并过质量门<br/>逐条核查 [AC-N]（填表细则按需读 submit-task 技能）"]
         WORK -->|"正常收尾"| SUB["worker 调 submit_task(result=success / blocked)"]
         WORK -.->|"忘结算欲结束"| WSTOP["SubagentStop / worker Stop · forge hook worker-stop<br/>首次拦停并指名任务键要求调 submit_task；<br/>第二次放行并标 exited_without_submit"]
         WSTOP -.->|"补交"| SUB
@@ -97,7 +97,7 @@ flowchart TB
 
     subgraph S4["⑤ 主会话 Stop 自动步进、暂离解绑与收尾"]
         WRET --> MEND["主 agent 记摘要并结束本轮响应 → 触发 Stop"]
-        MEND -.->|"用户中途暂离"| UNB["主 agent 调 unbind_session<br/>写 run.driver_detached 解绑（不动运行与并发名额）"]
+        MEND -.->|"用户中途暂离"| UNB["主 agent 调 stop_task_loop<br/>写 run.driver_detached 解绑（不动运行与并发名额）"]
         UNB --> DONE
         MEND --> CSTOP["forge hook stop 命中活跃绑定<br/>先自动退回超时未启动尝试(attempt.released)<br/>再直接执行同款 claim_step"]
         CSTOP -->|"claimed / triage_required"| NEXT["拦停并原样返回 claim_task 回执<br/>Claude: block+reason / Agy: continue+reason"]
@@ -110,8 +110,8 @@ flowchart TB
 
 - **只有三个动作**：`claim_task` 新增；`submit_task`、`transition_task` 沿用 task-kernel 提供的工具。
 - **结算后处理挂在 `submit_task` 上**，对应 dsh 的直接结算。不设「worker 回来了」的动词。
-- **步进内核由 `claim_task` 与 `hook_stop` 共用**：主 agent 首次在会话里（可能在会话中途）调用 `claim_task(slug)` 成功进入调度时，绑定该会话与容器的 task-loop；此后每张 worker 结算返回，主 agent 既可手动再调 `claim_task`，也可结束本轮由 `hook_stop` 自动执行同款步进并原样返回与 `claim_task` 一致的回执，直接派发下一个 worker。
-- **双通道零文件投递**（裁决 51）：Studio 不向磁盘生成简报、处置提示词或收尾指引文件——主 agent 调子代理派发工具时由 `PreToolUse`（`forge hook pre-tool-use`）内存现拼完整简报/处置提示词并改写为子代理的**首条 prompt**；子代理启动时由 `forge hook worker-start` 将工作纪律与质量门禁注入**系统提示**；收尾指引直接内联在 `no_claimable_tasks` 回执正文。主 agent 上下文零简报膨胀、零磁盘派生文件与写盘失败回退路径。
+- **步进内核由 `claim_task` 与 `hook_stop` 共用**：主 agent 首次在会话里（可能在会话中途）调用 `claim_task(slug)` 成功进入调度时，绑定该会话与容器的 task-loop；此后每张 worker 结算返回，主 agent 结束本轮响应，由 `hook_stop` 自动执行同款步进并原样返回与 `claim_task` 一致的回执，直接派发下一个 worker。手动再调 `claim_task` 走同一内核，但常规循环不靠它推进（见 2.9）；领取即占满并发名额，所以两者不会对同一张任务重复领取。
+- **双通道零文件投递与通道解耦**（裁决 51、55）：Studio 不向磁盘生成简报、处置提示词或收尾指引文件——主 agent 调子代理派发工具时必须携带结构化占位（`forge-dispatch: kind=task|triage; slug=<slug>; local_id=<local_id>`），由 `PreToolUse`（`forge hook pre-tool-use`）严格解析 `slug` 与 `local_id`、以内置 `cwd` 解析项目并完成 `session_id` 对账后，内存现拼全部**任务专属**内容（任务简报、`PROJECT_ROOT`/`TASK_DIR`/`RESUME_FILE` 真实绝对路径、按任务复杂度选的质量门禁与展开绝对路径的 `<resume>` 段，或处置提示词）改写为子代理的**首条 prompt**；子代理启动时由 `forge hook worker-start` 向**系统提示**注入**任务无关**的恒定工作纪律（不含任何 `{...}` 占位变量，直指首条消息中的绝对路径）；收尾指引直接内联在 `no_claimable_tasks` 回执正文。主 agent 上下文零简报膨胀、零磁盘派生文件，且 hook 通道天然兼容多 worker 并发。
 - **下一步在领取步进时现算**。回执有七种：领到、要求处置、处置进行中、达到并发上限、被编排门拒、待裁决、没有任务（内联收尾指引）。
 - **worker 跑完没提交**：由 hook 拦一次（见 2.5）；仍不提交，下一次领取回执「达到并发上限」，主 agent 用 `transition_task` 转已中断后再领。
 
@@ -125,7 +125,7 @@ flowchart TB
 6. 没有可领取任务 → 若容器存在未结束运行则写入 `run.ended`（解除活跃会话绑定）；若容器内存在任务则幂等记 `first-pass-complete` 检查点；内联收尾指引返回 `no_claimable_tasks` 回执（收尾流程见 2.10）。容器从未开启过运行时不写孤立 `run.ended`。
 
 - **专家是否已安装由装配层告诉调度域**：调度域不读宿主目录；forge-mcp 与 hook 子命令装配时注入专家目录或存在性探针，判定只用于回执里的「未找到、改派通用 worker」。
-- **中途暂离**：`unbind_session` 只解除本会话的活跃绑定并记 `run.driver_detached`；容器运行、任务与并发名额都不动，下一次 `claim_task` 可重新绑定（裁决 53）。
+- **中途暂离**：`stop_task_loop` 只解除本会话的活跃绑定并记 `run.driver_detached`；容器运行、任务与并发名额都不动，下一次 `claim_task` 可重新绑定（裁决 53）。
 
 ### 2.3 并发上限
 
@@ -144,7 +144,7 @@ flowchart TB
 - **首次 `claim_task` 绑定会话与 task-loop**（裁决 50）：
   - 主 agent 可能在会话中途才开始派发任务（前半段探索规格、建卡、闲聊期间未绑定任何 task-loop，`Stop` 直接放行）。
   - 首次调用 `claim_task(slug)` 且成功进入调度（回执为 `claimed` 或 `triage_required`）时，写入 `run.opened`（容器首次开启或结束重开）或 `run.driver_attached`（接管已有运行），将调用的带前缀 `session_id`（含 agent 前缀）绑定为容器 `(project_key, slug)` 的活跃驱动会话。
-  - 若调用命中 `schedule_blocked`、他人占满并发名额的 `concurrency_limit_reached`、他会话处置待提交的 `triage_in_progress` 或既成 `awaiting_human`，不建立也不窃取容器的活跃绑定；命中 `no_claimable_tasks` 且容器存在未结束运行时写入 `run.ended` 解除活跃绑定。
+  - 若调用命中 `schedule_blocked`、他人占满并发名额的 `concurrency_limit_reached`、他会话活跃驱动下的 `triage_in_progress` 或既成 `awaiting_human`，不建立也不窃取容器的活跃绑定；**例外（解绑重连，裁决 53）**：当容器因 `stop_task_loop`（`run.driver_detached`）当前处于**无活跃驱动**状态时，原会话调 `claim_task` 命中自己尚未启动的 `in_progress` 尝试（`concurrency_limit_reached`），或任意会话命中已解绑容器的 `triage_in_progress`，允许写入 `run.driver_attached` 重新建立绑定（不窃取任何活跃会话）；命中 `no_claimable_tasks` 且容器存在未结束运行时写入 `run.ended` 解除活跃绑定。
   - 同一会话中途对另一容器 B 成功进入调度时，该会话的活跃绑定自动切换为最新容器 B；另一会话对同一容器 A 成功进入调度时，容器 A 的活跃驱动切换为新会话，原会话的 `Stop` 不再触发。
 - **运行的开始与结束是推导的**：`run.opened` 开启一次运行（带唯一 `run_id` 与当时的基准波次 `base_wave_seq`，作修正波去重边界）；`run.ended` 结束本次运行并解除活跃绑定；结束后再次 `claim_task` 写入新的 `run.opened(reopen=true)` 即重开。
 - **运行状态是推导的**：有未解除待裁决事项即待裁决；最新运行事件为 `run.ended` 即已结束；其余为运行中。
@@ -153,7 +153,7 @@ flowchart TB
 
 ### 2.5 hook 入口集
 
-Studio 定义四个入口，与宿主适配分离。入口统一由 `forge hook <入口> --host <宿主>` 承载，入口名为 `pre-tool-use`、`worker-start`、`worker-stop`、`stop`（内核与本文里的入口标识仍是 `hook_` 前缀的下划线名）：读标准输入的 JSON，归一后调内核，再按宿主约定渲染到标准输出。模型不参与调用。
+Studio 定义四个入口，与宿主适配分离。入口统一由 `forge hook <入口> --agent <claude|agy>` 承载，入口名为 `pre-tool-use`、`worker-start`、`worker-stop`、`stop`（内核与本文里的入口标识仍是 `hook_` 前缀的下划线名）：读标准输入的 JSON，归一后调内核，再按宿主约定渲染到标准输出。模型不参与调用。
 
 - **子命令在进程内直接装配调度域**，打开与 MCP 服务同一个库文件，不经 MCP 调用。库是 WAL 加忙等待，hook 的写入路径都是短事务，两个进程并发安全；比每次起一个 MCP 服务进程便宜。
 - **退出码恒为 0**，失败原因写到标准错误。
@@ -163,34 +163,53 @@ Studio 定义四个入口，与宿主适配分离。入口统一由 `forge hook 
 
 | 入口 | 宿主事件 | 输入 | 可返回的效果 |
 |---|---|---|---|
-| `hook_pre_tool_use` | 主 agent 或子代理调 Studio 工具或原生子代理派发工具之前（`PreToolUse`） | 会话号、工作目录、子代理标识与类型、工具名与原工具入参 | 调 Studio 工具时并入会话参数（不绑定 task-loop）；主会话调原生子代理派发工具（Claude `Agent`/`Task`、Agy `invoke_subagent`）且命中当前执行尝试或处置待提交时，改写子代理首条 prompt 为现拼的任务简报或处置提示词 |
-| `hook_worker_start` | 子代理启动 | 子代理标识、子代理类型、是否来自本会话 | 向子代理系统提示注入工作纪律、本档质量门禁与任务目录 |
-| `hook_worker_stop` | 子代理结束前 | 子代理标识、子代理类型 | 拦停并给理由 |
+| `hook_pre_tool_use` | 主 agent 或子代理调 Studio 工具或原生子代理派发工具之前（`PreToolUse`） | 会话号、内置工作目录 `cwd`、子代理标识与类型、工具名与原工具入参 | 调 Studio 工具时并入会话参数（不绑定 task-loop）；主会话调原生子代理派发工具（Claude `Agent`/`Task`、Agy `invoke_subagent`）时，严格解析结构化占位中的 `kind`、`slug` 与 `local_id`，以内置 `cwd` 解析项目并对账 `session_id`，命中对应执行尝试或处置待提交且子代理类型匹配时，改写子代理首条 prompt 为现拼的任务专属简报（含 `TASK_DIR` 与按复杂度选的质量门禁）或处置提示词；带占位但对账或类型失败时拒绝本次调用并告知原因 |
+| `hook_worker_start` | 子代理启动 | 会话号、子代理标识、子代理类型、是否来自本会话 | 向子代理系统提示注入任务无关的恒定工作纪律（dsh 核心段八节，消除 `{...}` 占位变量，不含任务键/目录实值与按复杂度选的门禁）；无活跃绑定时按 `(session_id, agent_id)` 回落 `attempt` 流找已绑定未结束的尝试 |
+| `hook_worker_stop` | 子代理结束前 | 会话号、子代理标识、子代理类型、可选 `agent_transcript_path`（Claude Code） | 拦停并给理由 |
 | `hook_stop` | 主 agent 结束响应前 | 会话号、工作目录 | 命中本会话绑定的 task-loop 时执行同款 `claim_step`，拦停并原样返回与 `claim_task` 一致的回执内容 |
 
-- **会话参数与首条 prompt 双职责**：`hook_pre_tool_use`（`PreToolUse`）不建立 task-loop 绑定（绑定只发生在首次 `claim_task` 成功进入调度时，见 2.4）。它在两类工具上各司其职：
+- **会话参数与任务专属首条 prompt 双职责**：`hook_pre_tool_use`（`PreToolUse`）不建立 task-loop 绑定（绑定只发生在首次 `claim_task` 成功进入调度时，见 2.4）。它在两类工具上各司其职：
   - 拦到 Studio MCP 工具时：并入会话号、工作目录（子代理另带子代理标识与类型），覆盖模型自填的同名值；
-  - 拦到主会话的原生子代理派发工具（Claude Code 的 `Agent` / `Task`，Antigravity 的 `invoke_subagent`）时：查本会话活跃绑定容器——若存在执行中尝试且派发的子代理类型匹配该尝试的专家名或通用 worker 名，内存现拼完整任务简报并**改写子代理首条 prompt**（同时在 Antigravity 上记 `attempt.expected_type`）；若存在处置待提交且派发的子代理类型为 `triage-analyst`，内存现拼完整处置提示词并改写其首条 prompt；未绑定或子代理类型不匹配（如普通调研子代理 `Explore`）时原样放行、不改动 prompt。
-- **子代理的识别与系统提示纪律注入**：`hook_worker_start` 收到子代理启动事件时，若子代理类型等于该会话活跃绑定容器里当前执行尝试的专家名或通用 worker 名，记 `attempt.worker_started` 并向其**系统提示**注入工作纪律、本档质量门禁与任务目录；若容器处于处置待提交且子代理类型为 `triage-analyst`，识别为处置子代理直接放行（不注入编码 worker 纪律、也不记子代理类型不匹配）；其余非匹配类型且当前存在执行中尝试时，不注入纪律并在 `attempt` 流记 `attempt.agent_type_mismatch`。通用 worker 名按该会话唯一当前执行尝试匹配，前提是并发上限为 1。
-- **只拦一次**：同一次 `attempt_id` 的 `attempt` 流里是否存在 `attempt.submit_reminded` 就是「是否被拦过」。同一次尝试第二次未结算停止时放行，并写 `attempt.worker_stopped(settled=false, exited_without_submit=true)` 标为未结算退出。
+  - 拦到原生子代理派发工具（Claude Code 的 `Agent` / `Task`，Antigravity 的 `invoke_subagent`）时，先守卫**主会话发起**（Claude 要求输入无 `agent_id`，Agy 要求 `rootConversationId == conversationId`；子代理嵌套派发直接放行），再走**严格模式四重校验**（裁决 55）：
+    1. **严格解析结构化占位**：从 `prompt`（Agy 为 `Subagents[].Prompt`）严格解析 `forge-dispatch: kind=task; slug=<slug>; local_id=<local_id>` 或 `forge-dispatch: kind=triage; slug=<slug>; local_id=<local_id>`；未命中结构化格式（含 `Explore` / `Plan` 或漏写占位）一律原样放行、不改写 `prompt`；
+    2. **内置 `cwd` 解析项目**：由事件自带的 `cwd` 解析 `project_key`；
+    3. **`session_id` 对账与精确定位**：验证 `(project_key, slug)` 存在未结束运行且当前活跃驱动会话 == 本带前缀 `session_id`；`task` 支路按 `local_id` 精确找到对应 `in_progress` 尝试并核对 `attempt.session_id == 本 session_id`；`triage` 支路核对 `(project_key, slug, local_id)` 处于处置待提交（以容器当前活跃驱动 == 本 `session_id` 对账，支持解绑重绑后换会话接管处置）；
+    4. **子代理类型匹配**：`task` 支路要求派发类型等于该尝试的 `expert` 或通用 worker 名；`triage` 支路要求派发类型为 `triage-analyst`。
+    - 四重校验全部通过后，内存现拼全部任务专属内容——编码支路拼完整任务简报（含 `TASK_ID`、`PROJECT_ROOT`/`TASK_DIR`/`RESUME_FILE`/`SPEC_FILE`/`DESIGN_DIR` 真实绝对路径、按任务复杂度选的 `## 质量门禁` 及展开为绝对路径的 `<resume>` 段，零 `{...}` 占位变量），处置支路拼完整处置提示词——并改写为子代理首条 `prompt`（Antigravity 编码支路同时记 `attempt.expected_type`，处置支路落 `triage.analyst_dispatched`）。
+     - 带 `forge-dispatch:` 前缀但任一步对账或类型核验失败时**拒绝本次工具调用并把原因给模型**（Claude `permissionDecision: "deny"` + `permissionDecisionReason`，Agy `decision: "deny"` + `reason`，退出码恒为 0），不改写 `prompt`、不落事件，同时向标准错误输出结构化诊断行。带前缀的调用只可能是冲调度来的，放行会让 worker 拿着占位原文空转；不带前缀的调用才原样放行。
+- **子代理的识别与任务无关恒定系统提示注入**：`hook_worker_start` 收到子代理启动事件时，按 `session_id` 查活跃绑定容器的当前在途尝试集合（无活跃绑定时按 `(session_id, agent_id)` 回落 `attempt` 流找已绑定且未结束的尝试，解绑后压缩重注不丢）——若子代理类型匹配其中**任一**在途尝试的专家名或通用 worker 名，向其**系统提示**注入**任务无关**的恒定工作纪律（dsh 核心段八节语义并消除 `{...}` 占位变量，直指首条消息的 `TASK_DIR`/`RESUME_FILE` 绝对路径 + AC 核查不变量 + `submit-task` 指引，不混入具体任务键/目录实值与按复杂度选的门禁），并在该类型尚未收到 `attempt.worker_started` 的在途尝试恰有 1 条时记 `attempt.worker_started(worker_agent_id)`（并发多条同类型未启动尝试竞争时不猜测绑定，留给 MCP 调用或 `worker-stop` 确定性归属）；若容器处于处置待提交且子代理类型为 `triage-analyst`，识别为处置子代理直接放行（不注入编码 worker 纪律、也不记子代理类型不匹配）；其余非匹配类型且当前存在在途尝试时，不注入纪律——若容器恰有 1 条在途尝试则在 `attempt` 流记 `attempt.agent_type_mismatch`，多条在途尝试时不猜测归属仅写标准错误诊断。
+- **只拦一次与多尝试定位兜底**：`hook_worker_stop` 直接查 `attempt` 流，**不依赖 `run` 流活跃绑定**（确保主会话调 `stop_task_loop` 解绑后，已在运行的 worker 结束时仍会被正常拦停未结算并记 `attempt.worker_stopped`）。定位优先按 `(session_id, agent_id)` 查已绑定尝试；若多并发未在 `worker-start` 绑定，在 Claude Code 上扫描 `SubagentStop` 入参自带的 `agent_transcript_path` 前若干条 user 消息（兼容块数组与 `- ` 列表前缀）匹配 `TASK_ID: <slug>/<local_id>` 精确反查对应尝试。同一次 `attempt_id` 的 `attempt` 流里是否存在 `attempt.submit_reminded` 就是「是否被拦过」；第二次未结算停止时放行，并写 `attempt.worker_stopped(settled=false, exited_without_submit=true)` 标为未结算退出。
 - **放行时内核返回空**：渲染层输出该宿主放行所需的最小形状；在子代理结束事件上返回拦停内容才会让它继续干。
-- **主会话结束自动步进（`hook_stop`）先问「本会话绑定了活跃 task-loop 吗」**：查 `dispatch_events` 的 `run` 流，寻找该 `session_id` 最近绑定的、未见 `run.ended` 且当前活跃驱动仍为该 `session_id` 的容器 `(project_key, slug)`。没有活跃绑定（含会话前半段未调度、已结束、或已由另一会话接管）或 hook 输入不带会话号时直接放行（`{}`）。
+- **主会话结束自动步进（`hook_stop`）先问「本会话绑定了活跃 task-loop 吗」**：查 `dispatch_events` 的 `run` 流，寻找该 `session_id` 最近绑定的、未见 `run.ended` 且当前活跃驱动仍为该 `session_id` 的容器 `(project_key, slug)`。没有活跃绑定（含会话前半段未调度、已结束、或已由另一会话接管）或 hook 输入不带会话号时直接放行（`{}`）。Antigravity 输入 `terminationReason == "MAX_FORCED_INVOCATIONS"`（宿主强制结束续接）时向标准错误写结构化诊断行，不改变判定、不落事件。
 - **命中活跃绑定时，直接执行与 `claim_task` 相同的步进内核**，按回执种类决定拦停或放行（裁决 49）：
-  - `claimed`：**拦停**并原样返回与 `claim_task` 渲染完全一致的回执内容（任务键、专家名、派发指令，不含简报正文），主 agent 直接派发下一个 worker；因本次步进已将新任务置为 `in_progress` 占满并发名额，若主 agent 忽略回执再次结束会落入 `concurrency_limit_reached` 而放行，不会重复领取或死循环。
-  - `triage_required`：**拦停**并原样返回与 `claim_task` 一致的 `triage_required` 回执（任务键与派发 `triage-analyst` 指令，不含提示词正文）；因已落 `triage.requested` 进入待提交，主 agent 未提交即再次结束会落入 `triage_in_progress` 而放行。
+  - `claimed`：**拦停**并原样返回与 `claim_task` 渲染完全一致的回执内容（任务键、专家名、结构化派发占位指令，不含简报正文），主 agent 直接派发下一个 worker；因本次步进已将新任务置为 `in_progress` 占满并发名额，若主 agent 忽略回执再次结束会落入 `concurrency_limit_reached` 而放行，不会重复领取或死循环。
+  - `triage_required`：**拦停**并原样返回与 `claim_task` 一致的 `triage_required` 回执（任务键与派发 `triage-analyst` 的结构化占位指令，不含提示词正文）；因已落 `triage.requested` 进入待提交，主 agent 未提交即再次结束会落入 `triage_in_progress` 而放行。
   - `no_claimable_tasks`：本次步进已写 `run.ended`（解除活跃绑定）并记 `first-pass-complete`；**拦停一次**并原样返回内联收尾指引的 `no_claimable_tasks` 回执让主 agent 无缝转入收口；收口后再结束因已解绑直接放行。
-  - `concurrency_limit_reached`、`triage_in_progress`：**放行**（返回 `{}`）。
+  - `concurrency_limit_reached`、`triage_in_progress`：**放行**（返回 `{}`）。这一条同时覆盖「主 agent 已派发 subagent、worker 尚未结算就结束响应」的情形：不同宿主委派 subagent 的行为不同（同步等待或派发后即可结束回合），内核不区分回合语义，只看并发名额——worker 在途就不拦停、不领取。
   - `awaiting_human`、`schedule_blocked`：仅当本次步进新触发（自上次同类拦停后有新的 `escalation.opened` 或 `schedule.*` 变化）且未达无新进展连续拦停上限时，**拦停一次**原样返回对应回执并记一行 `run.non_progress_stop`；已告知过则**放行**。
+- **拦停预算与防风暴不变量**：每一次 `Stop` 至多拦停一次；两次拦停之间必须有新进展（新领取、新处置）或新触发（新待裁决、编排链变化），主 agent 不行动时后续 `Stop` 一律放行。各回执的预算：
+
+| 情形 | 拦停次数 | 再次 `Stop` 时 |
+|---|---|---|
+| `claimed` / `triage_required` | 每次领取恰 1 次 | 名额已被占 → `concurrency_limit_reached` / `triage_in_progress` 放行 |
+| worker 在途（主 agent 派发后结束响应） | 0 次 | 放行，直到 worker 结算 |
+| `no_claimable_tasks` | 1 次 | 已解绑 → 放行 |
+| `awaiting_human` / `schedule_blocked` | 每次新触发 1 次 | 已告知 → 放行 |
+| 未绑定、无会话号、运行已结束 | 0 次 | 放行 |
+| 兜底 | 同一运行内无新进展连续拦停 ≥ 8 次 | 强制放行 |
+
+  这张表对两种宿主行为同样成立：主 agent 同步等待 worker，或派发后结束当前回合，都不会让 `Stop` 连续拦停。`worker-stop` 同理，每次尝试至多拦停一次。
+- **续接标记只作诊断**：Claude Code 的 `stop_hook_active` 与 Antigravity 的 `continuationActive` 都表示「本轮已是 `Stop` 续接」，从第一次被拦起整条续接链上恒为真，中间调过工具也不会复位（真机实测见 3.3）。它区分不了「刚拦过、agent 没动」与「刚拦过、worker 已结算」，所以不作放行判据；「有没有新进展」只看并发名额与 `dispatch_events`。两个字段写进 stderr 诊断行供排查。
 - **领取后超时未启动、子代理类型不匹配均可辨**：领取后超过阈值时间没有匹配的 worker 启动信号，在尝试记录里标出领取后超时未启动或子代理类型不匹配，并在下一次步进自动认领退回（裁决 54）。
   这一步同时释放被卡住的尝试：hook 里领了任务而拦停被宿主丢弃（超时按无决定处理、宿主连续拦停达上限后覆盖）时，任务会停在执行中却无人派发；靠上面的自动认领退回在下一次步进收回，不只打标记。
-- **四个入口不是 MCP 工具**，模型看不到也调不到。`hook_pre_tool_use` 改本次工具调用的参数（改写 Studio 工具会话参数或派发工具首条 prompt，在 Antigravity 上命中当前执行尝试时另记 `attempt.expected_type`）；`hook_stop` 在命中活跃绑定时通过短事务执行与 `claim_task` 相同的步进写入路径；`hook_worker_start` 与 `hook_worker_stop` 仅在匹配尝试时写短事务标记。
+- **四个入口不是 MCP 工具**，模型看不到也调不到。`hook_pre_tool_use` 改本次工具调用的参数（改写 Studio 工具会话参数或派发工具首条 prompt，在 Antigravity 上对账命中执行中尝试时另记 `attempt.expected_type`）；`hook_stop` 在命中活跃绑定时通过短事务执行与 `claim_task` 相同的步进写入路径；`hook_worker_start` 与 `hook_worker_stop` 仅在匹配尝试时写短事务标记。
 - **每次命中 hook 的调用付一次 `forge` 进程启动与开库的开销**。
 
-内核的输出与宿主无关：注入类返回 `{"inject": "<系统提示纪律正文>"}`，参数改写类返回 `{"rewrite_input": {…}}`，拦停类返回 `{"stop_reason": "<正文>"}`（其中 `hook_worker_stop` 为带具体 `<slug>/<local_id>` 与 `submit_task` 调用指引的结算拦停提示，`hook_stop` 为与 `claim_task` 完全一致的回执正文），放行返回 `{}`（裁决 36、49、51）。`hook_worker_start` 的注入正文形如：
+内核的输出与宿主无关：注入类返回 `{"inject": "<系统提示恒定纪律正文>"}`，参数改写类返回 `{"rewrite_input": {…}}`，拦停类返回 `{"stop_reason": "<正文>"}`（其中 `hook_worker_stop` 为带具体 `<slug>/<local_id>` 与 `submit_task` 调用指引的结算拦停提示，`hook_stop` 为与 `claim_task` 完全一致的回执正文），放行返回 `{}`（裁决 36、49、51、55）。`hook_worker_start` 的注入正文为**纯任务无关恒定文本、零占位变量**，形如：
 
 ```json
 {
-  "inject": "<worker 恒定核心段（含第 1/5/6 节 submit_task 收尾义务与 blocked 三步）>\n<本档质量门禁>\n任务键：<slug>/<local_id>（结算时拆为 slug 与 local_id 传入 submit_task）\n任务目录：<task_dir 绝对路径>\n结算字段指南（summary / ac_results / 六档证据 / blocked 三步）：按需加载 submit-task 技能"
+  "inject": "<worker 恒定核心段八节（消除所有 {...} 占位变量，第 4/5 节直指首条消息 TASK_DIR 与 RESUME_FILE 绝对路径；含第 1/5/6 节 submit_task 收尾义务与 blocked 三步 + AC 逐项核查不变量）>\n结算字段指南（summary / ac_results / 六档证据 / blocked 三步）：按需加载 submit-task 技能"
 }
 ```
 
@@ -202,28 +221,28 @@ Studio 定义四个入口，与宿主适配分离。入口统一由 `forge hook 
 | Antigravity | `hooks.json`，command 型 | `PreToolUse`（`call_mcp_tool\|mcp_forge_.*\|invoke_subagent`）回 `decision: allow` + `overwrite` | 子代理 `SessionStart` 回 `injectSteps`（`systemMessage`） | `Stop` 回 `decision: continue` + `reason` |
 
 - **会话参数与首条 prompt 改写**：Claude Code `updatedInput` 替换整个 `tool_input` 对象，因此必须完整回填未改字段并同时返回 `permissionDecision: "allow"`（避免 auto 模式拒收）；Antigravity `overwrite` 浅合并顶层参数，改写 `invoke_subagent` 的 `Subagents` 时须保留数组内每项未改字段（`Role`、`TypeName`、`Workspace` 等）。
-- **Antigravity 没有子代理启停事件**：worker 的启动由子代理会话自己的 `SessionStart` 承载，凭 `rootConversationId` 不等于 `conversationId` 认出 worker；`Stop` 上由 `hook_stop` 按同一条件分流，是 worker 会话就走 worker 结束语义（记结束时间、只拦一次、未结算退出的标记），是主会话就走主会话结束自动步进。主会话 `PreToolUse` 拦 `invoke_subagent`，命中当前执行尝试时记 `attempt.expected_type` 并改写对应项的 `Prompt` 为完整任务简报；命中处置待提交且 `TypeName == "triage-analyst"` 时改写其 `Prompt` 为完整处置提示词。worker 匹配按「类型等于容器内唯一执行中尝试的专家名或通用 worker 名」成立，前提是并发上限为 1。
+- **Antigravity 没有子代理启停事件**：worker 的启动由子代理会话自己的 `SessionStart` 承载，凭 `rootConversationId` 不等于 `conversationId` 认出 worker；`Stop` 上由 `hook_stop` 按同一条件分流，是 worker 会话就走 worker 结束语义（记结束时间、只拦一次、未结算退出的标记），是主会话就走主会话结束自动步进。主会话 `PreToolUse` 拦 `invoke_subagent`，按每项 `Prompt` 严格解析结构化占位 + `cwd` 解析项目 + `session_id` 对账：命中当前执行尝试时记 `attempt.expected_type` 并改写对应项的 `Prompt` 为含 `TASK_DIR` 与本档质量门禁的完整任务简报；命中处置待提交且 `TypeName == "triage-analyst"` 时改写其 `Prompt` 为完整处置提示词。`SessionStart` 注入任务无关恒定纪律，并发上限首期仍为 1。
 - **自动继续防死循环**（裁决 49）：
   - Claude Code 侧宿主连续自动继续上限 8 次，每调一次工具（如派发 subagent）清零；
   - Antigravity 的 `Stop` 输出支持 `{"decision": "continue", "reason": "<回执正文>"}`（宿主作为 system message 注入会话），输入带的 `continuationActive` 在前一次 `Stop` 返回 `continue` 后即为真。**不因 `continuationActive == true` 一刀切放行，也不按整次运行总次数卡 8 次**：只要本次步进产生真实进展（领到新任务、新处置或收尾结束），并发上限、处置待提交与运行结束门天然防死循环，允许跨任意任务数连续推进；防死循环自兜底只限制同一运行内「无新进展的连续拦停」（在 `run` 流记 `run.non_progress_stop`，连续 8 次即强制放行，出现新领取/新处置推进即清零）。
-- **Claude Code 的三处怪癖**：结束拦停连续 8 次后被宿主覆盖，每调一次工具清零；子代理结束事件上返回内容会让它继续；单个 `additionalContext` 字段上限一万字符（工作纪律与门禁远低于该上限；任务简报走 `PreToolUse` 改写 `prompt`，不受该上限约束）。
-- **Antigravity 的输出必填项**：`PreToolUse` 与 `Stop` 的输出里 `decision` 是必填，放行时渲染层也带：`PreToolUse` 用 `allow`，`Stop` 用 `stop`（文档只约束非 `continue` 即放行，取值列入 3.6 第 5 项）。
-- **Antigravity 的两处处置**：退出码恒为 0、失败落诊断；命令写 `forge` 绝对路径。依据的两点（非零退出按失败放行、工作目录是 `hooks.json` 所在目录）未在官方 hooks 页载明，处置措施不依赖其结论。
+- **Claude Code 的三处怪癖**：结束拦停连续 8 次后被宿主覆盖，每调一次工具清零——因此「每轮都调工具」的循环没有宿主上限，拦停预算只能由 `hook_stop` 自己守（真机实测见 3.3）；子代理结束事件上返回内容会让它继续；单个 `additionalContext` 字段上限一万字符（工作纪律与门禁远低于该上限；任务简报走 `PreToolUse` 改写 `prompt`，不受该上限约束）。
+- **Antigravity 的输出项**：`Stop` 的输出里 `decision` 必填，除 `"continue"` 外任何值都放行，渲染层统一写 `stop`；`PreToolUse` 的 `decision` 可省（省略即 `allow`），渲染层仍显式写 `allow`，与改写 `Agent` 时同返 `permissionDecision: allow` 的口径一致。
+- **Antigravity 的两处处置**：退出码恒为 0、失败落诊断；命令写 `forge` 绝对路径。前者有官方依据——执行失败（非零退出、超时、非法 JSON）一律放行，所以要拦停就必须退出码 0 并输出合法 JSON；后者（工作目录是 `hooks.json` 所在目录）未载明，处置不依赖其结论。
 
 ### 2.6 身份与项目寻址
 
 ```mermaid
 flowchart LR
-    hc["install 写入的 hook 条目<br/>--host 给出 agent"] -->|"每次工具调用前"| hook["forge hook pre-tool-use<br/>session_id · cwd · 子代理标识"]
+    hc["install 写入的 hook 条目<br/>--agent 给出宿主标识"] -->|"每次工具调用前"| hook["forge hook pre-tool-use<br/>session_id · cwd · 子代理标识"]
     hook -->|"PreToolUse 并入工具参数"| mcp["Studio MCP 进程"]
     mcp -->|"首次 claim_task 成功进入"| bind["dispatch_events (run 流)<br/>绑定 session_id ↔ task-loop"]
     mcp --> row["内核 task_records 领取行<br/>会话号前缀给出 agent"]
     mcp --> path["项目寻址缺省<br/>会话工作目录"]
 ```
 
-- **agent 标识**来自 hook 条目的 `--host` 参数，由 `install --agent` 写入。
+- **agent 标识**来自 hook 条目的 `--agent` 参数（`claude` / `agy`，复用 `install --agent` 枚举），由 `install --agent` 写入。
 - **会话参数由 hook 并入工具参数**：会话号、工作目录、子代理标识与类型随每次 Studio 工具调用到达。工具定义里标明这些参数不供模型填写；模型自填的同名值被 hook 并入的值覆盖。
-- **会话参数的可信来源只有 hook**：服务端分不清一个参数是 hook 并入的还是模型填的，所以以「本次调用带没带会话参数」为准。依赖身份的三个工具（`claim_task`、`submit_task`、`review_task_ac`）在调用没带会话参数时拒绝，回执指明安装 hook（裁决 39）；只读工具不受影响。参数在场但系模型伪造的残余风险记在 3.7。`review_task_ac` 的调用者身份入参已由 task-kernel 交付（其裁决 21），hook 并入的值覆盖模型自填的同名值；`submit_task` 的身份字段由本 spec 加。
+- **会话参数的可信来源只有 hook**：服务端分不清一个参数是 hook 并入的还是模型填的，所以以「本次调用带没带会话参数」为准。依赖身份的五个写工具——`claim_task`、`stop_task_loop`、`submit_triage`、`submit_task`、`review_task_ac`——在调用没带会话参数时拒绝（`ERR_SESSION_CONTEXT_MISSING`），回执指明安装 hook（裁决 39）；编排链写工具（`create_schedule`/`update_schedule`/`stop_schedule`）与只读工具不受影响。参数在场但系模型伪造的残余风险记在 3.7。`review_task_ac` 的调用者身份入参已由 task-kernel 交付（其裁决 21），hook 并入的值覆盖模型自填的同名值；`submit_task` 的身份字段由本 spec 加。
 - **MCP 连接不承载身份**：没有连接绑定，身份与连接、进程的生命周期无关。
 - **项目寻址缺省顺序**：调用携带的会话工作目录 → MCP 进程工作目录。
 - **领取记录的会话号**写带前缀的标识，形如 `claude-code:<会话号>`；按 3.6 的核实结论降级时标注来源。
@@ -253,13 +272,14 @@ flowchart LR
 ```
 
 - 四种动作：`add-fix`、`split-remainder`、`wait-external`、`escalate`。语义判断归 triage 子代理，程序只做解析、校验与执行。
-- **处置提示词不落盘**：主 agent 按 `triage_required` 回执派发 `triage-analyst` 时，由 `PreToolUse`（`forge hook pre-tool-use`）拦截派发工具，内存现拼完整处置提示词并改写为 `triage-analyst` 的首条 prompt（裁决 51）。
+- **处置提示词不落盘**：主 agent 按 `triage_required` 回执派发 `triage-analyst` 时，由 `PreToolUse`（`forge hook pre-tool-use`）拦截派发工具，内存现拼完整处置提示词并改写为 `triage-analyst` 的首条 prompt（裁决 51），同时在 `triage` 流记一行 `triage.analyst_dispatched`（同一次处置只记一次）。`triage_in_progress` 回执据此给出「已派发处置子代理：是/否」：为「否」时下一步就是派发，为「是」时等待其返回；原处置子代理已结束却未提交时允许重派，不再靠人工。
 - **处置待提交是推导的，不存标记**：`dispatch_events` 的 `triage` 流里该任务最近一条事件是 `triage.requested`，且其锚定时间等于内核 `last_blocked_at`（任务处于受阻态），即处于处置待提交状态。回执「要求处置」时落这一行。任何提交都会落 `triage.submitted`，所以 escalate、处置超限、升级待裁决之后都不再待提交。任务离开受阻态再回来，`last_blocked_at` 更新，旧的 `triage.requested` 失效。锚点不用任务的最近更新，避免改标题、改优先级这类无关改动把待提交误判失效而重复发起处置。
 - **每次提交都计次**：同一任务的处置提交至多三次，从该任务最近一次成功结算之后起算，修复后再次受阻不会一上来就超限。报告不合格被拒的也算一次，在 `triage` 流记一行 `triage.submitted(outcome=report_invalid, counted=true)`。
 - **超限即待裁决**：三次用尽后被拒并标为处置超限。处置超限是一桩待裁决事由，由判定顺序第 1 步拦住，不会再要求处置；该任务离开受阻态后解除。dsh 在此处同样强制升级。处置超限与升级待裁决都保持受阻态，只在 `dispatch_events` 的 `escalation` 流记一行 `escalation.opened`，不做状态转移；由人工把任务转离受阻态时记 `escalation.resolved`（裁决 44）。
 - **缓存**：决策执行失败时首次保留缓存（`triage.submitted(outcome=exec_failed, cached=true)`），下一次领取步进时重放并记 `triage.cache_replayed`，再失败升级待裁决。
 - **修复链深度限制**：修复链深度将超上限时拒 `add-fix`，提示改拆余量。
 - `wait-external` 指向的容器不存在时拒绝。
+- **调用归属校验**：`submit_triage` 须携带 hook 并入的会话参数，且调用会话须为该容器当前活跃驱动会话（或原 `triage.requested` 归属会话），防止无关会话越权提交。
 
 ### 2.9 纪律与简报注入
 
@@ -278,59 +298,65 @@ dsh 给主会话与 worker 的内容各有新载体。系统提示词里的动�
 ```text
 用户说「调度 <容器>」
 1. 首次调 claim_task(slug) 绑定本会话与该容器的 task-loop，并领取第一张任务
-2. 按回执种类行动（领到则按回执专家名直接派原生 subagent，提示仅写执行哪张任务）
-3. worker 返回后只记摘要，不替它结算；结束本轮响应时 Stop hook 会自动领取下一张并把同款回执送来，直接派发下一个 worker（手动再调 claim_task 同样有效，二者共用同一内核）
+2. 按回执种类行动（领到则按回执专家名直接派原生 subagent，提示只写回执给出的结构化占位）
+3. worker 返回后只记摘要，不替它结算，然后直接结束本轮响应：Stop hook 会自动领取下一张并把同款回执送来
+4. 收到 Stop 送来的回执即视为已领取，直接按回执派发下一个 worker
 ```
 
+- **派发后不重复委派**：同一张任务只派发一次；派发之后不再对它调 `claim_task`、不再另派一个 subagent。是否重复领取不由主 agent 的记忆保证，由内核保证：任务被领取后即占满并发名额，在 worker 结算前任何一次 `claim_task` 或 `hook_stop` 都只得到「达到并发上限」。
+- **推进只走 Stop 自动步进**：常规循环里不手动调 `claim_task`；只有回执明示时才手动调（首次进入调度、`no_claimable_tasks` 收尾后重开修复卡、`stop_task_loop` 之后的恢复）。
+- **派发后结束响应属正常**：不同宿主委派 subagent 的行为不同——有的同步等待 worker 返回再继续，有的派发后允许主 agent 结束当前回合。两种都成立：worker 在途时主 agent 结束响应，`Stop` 命中并发上限直接放行、不拦停、不领取；worker 结算后，宿主唤醒主会话或用户的下一条消息让主 agent 再结束一次响应，`Stop` 才领下一张。
+- **`Stop` 没有送来回执就表示当前无事可做**：此时等待 worker 结算或用户发话，不要手动调 `claim_task` 试探、不要重复派发、也不要为了「让循环继续」反复结束响应；防风暴由内核的拦停预算保证（见 2.5），技能只要求主 agent 不主动制造多余的 `Stop`。
 - **七种回执各有固定行动**：领到则按专家名派 subagent；要求处置则派 `triage-analyst` 并提交 `submit_triage`；处置进行中则等结果；达到并发上限则转达，工人已结束却未结算时经用户同意后转已中断；编排门拒则转达不绕过；待裁决则转达并停；没有任务则按回执内联的收尾指引执行收尾流程。
-- **派发提示只写一句**：主 agent 派出 subagent 时只写执行哪张任务（例如「执行 `<slug>/<local_id>`」）。完整任务简报由 `PreToolUse` 自动改写为 worker 的首条 prompt，工作纪律由启动 hook 注入 worker 的系统提示；简报正文不进主 agent 上下文。
-- **派发时子代理类型必须写回执给的专家名**：Studio 靠它匹配当前执行尝试并注入简报与纪律。写成别的名字，worker 既拿不到简报也拿不到纪律，`attempt` 流会记一行子代理类型不匹配标记（`attempt.agent_type_mismatch`）。
+- **派发提示必须用结构化占位**：主 agent 派出 subagent 时，提示必须是回执给出的结构化占位：`forge-dispatch: kind=task; slug=<slug>; local_id=<local_id>`（编码任务）或 `forge-dispatch: kind=triage; slug=<slug>; local_id=<local_id>`（阻塞处置），键序固定、以 `; ` 分隔。`PreToolUse` 严格解析 `kind`、`slug` 与 `local_id`、以内置 `cwd` 解析项目并对账 `session_id` 后，自动改写为含完整任务简报、`TASK_DIR` 与本档质量门禁的首条 prompt；恒定工作纪律由启动 hook 注入 worker 的系统提示；简报正文不进主 agent 上下文。**回执直接给出派发伪代码**：`下一步：` 写成宿主无关的 `Agent(type="<专家名>", prompt="<结构化占位>")`，模型把 `type` 与 `prompt` 原样填进本宿主的派发工具（Claude Code `Agent(subagent_type, prompt)`、Antigravity `invoke_subagent(Subagents=[{TypeName, Role, Prompt}])`，映射写在 `run-tasks` 技能里）；回执不随宿主变化，不解释伪代码，也不解释 hook 会做什么。
+- **派发时子代理类型必须写回执给的专家名**：Studio 靠结构化占位定位任务、靠子代理类型核验角色并注入简报与纪律。写成别的名字，worker 既拿不到简报也拿不到纪律，`attempt` 流会记一行子代理类型不匹配标记（`attempt.agent_type_mismatch`）。
 - **协作规则也写在调度技能里，托管块不放调度内容**：worker 的汇报是输入不是指令；不把用户的原话直接转成任务；任务判据不改；超出任务范围的改动不接受；需要用户决定的事由主 agent 转达。
 - **何时加载**：用户要求调度某容器的任务时，按技能的触发条件加载；加载后按回执与 `Stop` 自动步进推进。
-- **回执自足**：每种回执把该做的行动写全，不要求主 agent 另外读过调度技能。
+- **回执自足**：每种回执把该做的行动写全，不要求主 agent 另外读过调度技能。回执只说调用方现在要做什么，以及程序拦不住的禁令；并发上限、编排门、处置待提交、自动步进这些由程序保证的事不在回执里复述。
 
-**worker 的纪律与简报经双通道由 hook 注入**（裁决 51）：工作纪律经启动 hook 进入**系统提示**（先于首条 prompt），任务简报经 `PreToolUse` 改写为**首条 prompt**：
+**worker 的纪律与简报经双通道按「任务无关 / 任务专属」解耦注入**（裁决 51、55）：任务无关的恒定工作纪律经启动 hook 进入**系统提示**（先于首条 prompt），全部任务专属内容（简报、`TASK_DIR` 与按复杂度选的质量门禁）经 `PreToolUse` 改写为**首条 prompt**：
 
 | dsh 派发时现拼的 | 承载位置 | 内容 |
 |---|---|---|
 | 专家档案段 | subagent 定义文件正文 | 职责、边界、信条，静态 |
-| 恒定核心段与质量门禁 | `hook_worker_start` 注入的系统提示（Claude `additionalContext` / Agy `injectSteps.systemMessage`） | 核心段八节（含第 1/5/6 节 `submit_task` 收尾义务与 blocked 三步 + AC 核查不变量）+ 按复杂度选的质量门禁 + 任务键/任务目录 + `submit-task` 技能指引 |
-| 首条消息的内容（任务简报） | `hook_pre_tool_use`（`PreToolUse`）改写派发工具的首条 `prompt`（Claude `Agent`/`Task` · Agy `invoke_subagent`） | 目标、逐字验收条件、影响范围、上下文、前置现状、续跑段（不含纪律） |
+| 任务无关的恒定核心段 | `hook_worker_start` 注入的系统提示（Claude `additionalContext` / Agy `injectSteps.systemMessage`） | 核心段八节（消除所有 `{...}` 占位变量，第 4/5 节直指首条消息 `TASK_DIR` 与 `RESUME_FILE` 绝对路径，含第 1/5/6 节 `submit_task` 收尾义务与 blocked 三步 + AC 核查不变量）+ `submit-task` 技能指引（不含任务键/目录实值与按复杂度选的门禁） |
+| 首条消息的内容（全部任务专属） | `hook_pre_tool_use`（`PreToolUse`）改写派发工具的首条 `prompt`（Claude `Agent`/`Task` · Agy `invoke_subagent`） | `TASK_ID`、`PROJECT_ROOT`/`TASK_DIR`/`RESUME_FILE` 真实绝对路径、目标、逐字验收条件、影响范围、上下文、前置现状、按任务复杂度选的 `## 质量门禁`、展开绝对路径的 `<resume>` 续跑段（不含恒定核心纪律，零 `{...}` 占位变量） |
 | 结算字段操作手册 | 已安装的 `submit-task` 技能（按需加载） | `summary` / `key_decisions` / `ac_results` / 六档证据两形与欠账 / `blocked` 三步的字段填写判断 |
 | 工具收窄 | 定义文件的 `tools` 字段 | dsh 档案白名单经适配表变换，不含任务派生类工具 |
 
 ```mermaid
 flowchart LR
-    dispatch["主 agent 调派发工具<br/>Agent / invoke_subagent"] --> pre{"PreToolUse 命中当前执行尝试<br/>或处置待提交？"}
-    pre -->|"否"| pass["原样放行，不改 prompt"]
-    pre -->|"是"| rewrite["现拼任务简报 / 处置提示词<br/>改写为子代理首条 prompt"]
+    dispatch["主 agent 调派发工具<br/>Agent / invoke_subagent<br/>结构化占位：slug + local_id"] --> pre{"PreToolUse 严格解析占位<br/>+ cwd 定项目 + session_id 对账？"}
+    pre -->|"不带占位前缀"| pass["原样放行，不改 prompt"]
+    pre -->|"带前缀但对账/类型失败"| deny["拒绝本次调用<br/>deny + 原因给模型，stderr 诊断"]
+    pre -->|"是"| rewrite["现拼任务专属首条 prompt<br/>（简报 + 绝对路径 + 本档门禁 / 处置提示词）"]
     rewrite --> start["子代理启动<br/>标识 · 类型"]
-    start --> match{"类型匹配当前执行尝试专家/通用 worker？"}
+    start --> match{"类型匹配活跃容器任一在途尝试？"}
     match -->|"匹配 triage-analyst 且处置待提交"| skipT["放行，不注编码纪律、不记偏差"]
-    match -->|"否且存在执行中尝试"| skip["不认作 worker · 不注入 · 记偏差"]
-    match -->|"是"| compose["现拼系统提示：核心段八节（含 submit_task 义务）<br/>+ 本档门禁 + 任务键/目录 + submit-task 指引"]
+    match -->|"否且存在在途尝试"| skip["不认作 worker · 不注入 · 记偏差"]
+    match -->|"是"| compose["返回纯恒定系统提示：核心段八节<br/>（零占位变量）+ 首条消息指引 + submit-task 指引"]
     compose --> inject["注入系统提示（先于首条 prompt）"]
     inject --> run["worker 执行并调 submit_task<br/>（未结算欲停由 worker-stop 拦停一次）"]
 ```
 
 - **worker 提交任务的指示由三层防线闭环承载**（不靠主 agent 写对提示、也不依赖 worker 自觉记起加载技能）：
-  1. **告知层（启动即注入系统提示）**：`hook_worker_start` 注入的 dsh `worker-core` 原文第 1 节（执行骨架）、第 5 节（如实上报与 blocked 三步）、第 6 节（提交纪律）与 AC 逐项核查不变量已硬性规定「回合结束前必须调用 `submit_task` 结算，文本报告不代替结算」；尾部同步附带精准 `任务键：<slug>/<local_id>`、`任务目录` 与「按需加载 `submit-task` 技能」提示。
+  1. **告知层（启动即注入系统提示）**：`hook_worker_start` 注入的 dsh `worker-core` 核心段第 1 节（执行骨架）、第 5 节（如实上报与 blocked 三步）、第 6 节（提交纪律）与 AC 逐项核查不变量已硬性规定「回合结束前必须调用 `submit_task` 结算，文本报告不代替结算」；尾部附带「按需加载 `submit-task` 技能」提示。
   2. **操作层（按需详表 + 工具 Schema）**：`install` 安装的 `submit-task` 技能只讲工具无法替人做的字段填写判断（不重复收尾义务）；同时 `submit_task` 工具自身的 JSON Schema 与参数描述随 MCP 暴露给 worker。
-  3. **强制层（程序硬兜底）**：worker 未结算欲结束时，`hook_worker_stop` 拦停一次并直接给出带具体 `<slug>/<local_id>` 的 `submit_task` 调用指引；调 `submit_task` 未过四道门时内核返回带 `code` 与 `fix_hint` 的结构化报错；`submit_task` 结算回执明确指示 worker 向主 agent 汇报简洁摘要并立即结束回合（不要继续领卡）。
+  3. **强制层（程序硬兜底）**：worker 未结算欲结束时，`hook_worker_stop` 拦停一次并直接给出带具体 `<slug>/<local_id>` 的 `submit_task` 调用指引；调 `submit_task` 未过四道门时内核返回带 `code` 与 `hint` 的结构化报错；`submit_task` 结算回执明确指示 worker 向主 agent 汇报简洁摘要并立即结束回合（不要继续领卡）。
 
 ```mermaid
 flowchart LR
-    L1["① 告知层（启动必达）<br/>hook worker-start → 系统提示<br/>核心段第 1/5/6 节收尾义务 + 任务键/目录 + 技能指引"] --> W["worker 执行并准备结算"]
+    L1["① 告知层（启动必达）<br/>hook worker-start → 系统提示<br/>纯恒定核心段八节（零占位变量）+ 首条消息指引 + 技能指引"] --> W["worker 执行并准备结算"]
     L2["② 操作层（按需详表）<br/>submit-task 技能（仅讲字段填写，不重复义务）<br/>+ submit_task MCP Schema"] -.->|"按需加载"| W
     W -->|"正常调用"| SUB["submit_task"]
     W -.->|"未结算欲结束"| L3A["③ 强制层 A：hook worker-stop<br/>首次拦停并指名 &lt;slug&gt;/&lt;local_id&gt; 要求结算；<br/>二次放行并标 exited_without_submit"]
     L3A -.->|"补交"| SUB
-    SUB --> L3B["③ 强制层 B：内核结算四道门<br/>未过返 code + fix_hint；<br/>通过则回执指示汇报摘要并结束回合"]
+    SUB --> L3B["③ 强制层 B：内核结算四道门<br/>未过返 code + hint；<br/>通过则回执指示汇报摘要并结束回合"]
 ```
-- **核心段保留 dsh 原文**：任务目录与质量门禁两处按真实值填入，末尾附任务键与 `submit-task` 技能指引。质量门禁按复杂度选，dsh 的原文是低档一式、中高档共用一式。
-- **压缩后不丢**：宿主在子代理上下文压缩丢弃系统提示段后，下次启动事件会再注入，Studio 每次返回同样的内容。这只对 Claude Code 承诺；Antigravity 上压缩后是否再触发 `SessionStart` 未载，并入 3.6 第 3 项。
-- **不靠主 agent 写对提示**：主 agent 的提示只用来选专家和占位，真实首条 prompt 由 `PreToolUse` 注入。
-- **纪律与简报各归其位、零生成文件**：系统提示只放工作纪律、门禁、任务键/目录与技能指引，不塞简报正文（远低于宿主单字段 1 万字符上限）；首条 prompt 只放完整任务简报，不夹纪律；Studio 不生成简报、提示词或收尾指引文件。3.6 第 3、7 项任一降级成立时，简报/纪律的回落路径均在 3.6 明确给出（如由 worker 调 `query_task` 读完整简报）。
+- **零占位变量与绝对路径约束**：注入给 worker 的系统提示词与任务简报均不得包含未展开的 `{...}` 占位变量（消除 dsh 原文中的 `{task_loop.task_dir}` 与 `{issue-key}`）——`hook_worker_start` 保留 dsh 核心段八节完整语义并将第 4/5 节改写为直指首条消息 `TASK_DIR` 与 `RESUME_FILE` 绝对路径的自然表述；`PreToolUse` 在渲染首条 prompt 时将 `PROJECT_ROOT`、`TASK_DIR`、`RESUME_FILE` 与 `<resume>` 续跑段中的文件路径全部展开为真实**绝对路径**（`## 影响范围` 保留与 `submit_task` 一致的项目相对路径，以 `PROJECT_ROOT` 绝对路径定锚），按任务复杂度选的 `## 质量门禁`（dsh 原文低档一式、中高档共用一式）同样随首条 prompt 送入。
+- **压缩后不丢**：宿主在子代理上下文压缩丢弃系统提示段后，下次启动事件会再注入，Studio 每次返回同一份恒定内容。这只对 Claude Code 承诺；Antigravity 上压缩后是否再触发 `SessionStart` 未载，并入 3.6 第 3 项。
+- **不靠主 agent 抄写简报**：主 agent 只填回执给出的专家名与结构化占位（`forge-dispatch: kind=task|triage; slug=<slug>; local_id=<local_id>`），真实首条 prompt 由 `PreToolUse` 对账后注入。
+- **纪律与简报各归其位、零生成文件**：系统提示只放任务无关的恒定工作纪律与指引（远低于宿主单字段 1 万字符上限）；首条 prompt 放全部任务专属内容（简报、`TASK_DIR` 与本档质量门禁），不夹恒定核心纪律；Studio 不生成简报、提示词或收尾指引文件。3.6 第 3、7 项任一降级成立时，简报/纪律的回落路径均在 3.6 明确给出（如由 worker 调 `query_task` 读完整简报）。
 - 另装一份通用 worker 定义，只含通用人格，专家未安装时供主 agent 改派。
 
 ### 2.10 结算后处理与跨域联动
@@ -385,19 +411,19 @@ flowchart LR
 
 | 范围 | 写什么 |
 |---|---|
-| 用户级 | `~/.claude/settings.json` 的 hook 条目，命令指向 `forge hook <入口> --host claude-code`；`~/.claude/agents/` 下执行阶段专家定义、`triage-analyst`、通用 worker；`~/.claude/skills/` 下调度技能与 `submit-task`；经 `claude mcp add` 登记 MCP 服务 |
+| 用户级 | `~/.claude/settings.json` 的 hook 条目，命令指向 `forge hook <入口> --agent claude`；`~/.claude/agents/` 下执行阶段专家定义、`triage-analyst`、通用 worker；`~/.claude/skills/` 下调度技能与 `submit-task`；经 `claude mcp add` 登记 MCP 服务 |
 | 项目级 | `<项目>/.claude/settings.json` 的 hook 条目；`<项目>/.claude/agents/`；`<项目>/.claude/skills/`；`.mcp.json` 本服务条目 |
 
 - **不碰别人的内容**：hook 条目带本应用标记，卸载经 `uninstall` 子命令按标记移除；`settings.json` 其余内容不动。
-- **Antigravity 的 hook 条目**：用户级 `~/.gemini/config/hooks.json`、项目级 `.agents/hooks.json` 写 command 型条目，命令指向 `forge hook <入口> --host agy`；同样带标记、按标记摘除。`--agent agy` 这个枚举值、落点表与资产渲染由 [agy-install/spec.md](../agy-install/spec.md) 先交付，本 spec 只在它的落点表上加 hooks.json 条目，由同一条命令一并写入。agy-install 只装访谈与评审用的六位专家，不装执行阶段的专家与通用 worker；这两样本期在 Antigravity 上也不装（裁决 40）。
-- **枚举值映射**：安装用 `--agent claude` / `--agent agy`，hook 命令用 `--host claude-code` / `--host agy`，Claude Code 的会话号前缀是 `claude-code:`；三处取值不同名，实现时按此映射，不混用。
+- **Antigravity 的 hook 条目**：用户级 `~/.gemini/config/hooks.json`、项目级 `.agents/hooks.json` 写 command 型条目，命令指向 `forge hook <入口> --agent agy`；同样带标记、按标记摘除。`--agent agy` 这个枚举值、落点表与资产渲染由 [agy-install/spec.md](../agy-install/spec.md) 先交付，本 spec 只在它的落点表上加 hooks.json 条目，由同一条命令一并写入。agy-install 只装访谈与评审用的六位专家，不装执行阶段的专家与通用 worker；这两样本期在 Antigravity 上也不装（裁决 40）。
+- **CLI 枚举统一与前缀映射**：`forge install` 与 `forge hook` 统一使用 `--agent claude` / `--agent agy`（直接复用 `args::Agent` 枚举）；入库会话号前缀由内部映射为 `claude-code:` / `agy:`。
 - 专家文件沿用已有规则：目标处有同名文件且不含本应用标记时跳过并报出。
 
 ### 2.14 工具面
 
 | 类 | 工具 |
 |---|---|
-| 新增对外 | `claim_task`、`unbind_session`、`submit_triage`、`create_schedule`、`update_schedule`、`stop_schedule` |
+| 新增对外 | `claim_task`、`stop_task_loop`、`submit_triage`、`create_schedule`、`update_schedule`、`stop_schedule` |
 | 扩展 | `task_stats` 增运行状态、当前执行尝试与各会话的领取情况、待裁决、编排链 |
 | 沿用 | `submit_task`、`transition_task`、`record_impl_checkpoint` |
 
@@ -419,7 +445,7 @@ flowchart LR
 | `crates/forge-dispatch/tests/` | 进程内集成测试，真实临时库 |
 | `crates/forge-infra/src/forge_dirs/mod.rs`（改） | 补齐 `task_loop.runtime_dir` 与 `task_loop.task_dir` 目录键注册，供 `resume.md` 读取与结算报告回收单源解析 |
 | `crates/forge-task/src/claim.rs`、`src/errors.rs`（改） | 领取谓词改成与 `requeue` 占用谓词同形的带连接形状；错误枚举加「谓词为假」的专用变体，供「回执达到并发上限」分支。调度域不另建领取写入点 |
-| `crates/forge-mcp/src/tools/{claim,triage,schedule}_tools.rs` | 新增工具（含 `unbind_session`）与单源回执渲染 `render_claim_receipt` |
+| `crates/forge-mcp/src/tools/{claim,triage,schedule}_tools.rs` | 新增工具（含 `stop_task_loop`）与单源回执渲染 `render_claim_receipt` |
 | `crates/forge-mcp/src/tools/task_settle_tools.rs`、`task_transition_tools.rs`、`task_query_tools.rs`（改） | `submit_task` 改调带回调的结算入口并更新面向 worker 的回执指引（汇报摘要即结束，blocked 归处置层决定）；`transition_task` 转离受阻态及 `review_task_ac` 转离已完成态后路由后处理写 `escalation.resolved`；`query_task` 输出完整 `brief` / `scope` / `context` 作降级兜底 |
 | `crates/forge-mcp/src/db.rs`（改） | 规格与任务工具的开库入口已由 task-kernel 分支统一（`open_forge_db`）；本 spec 只在这个入口上追加调度域的迁移链，任务工具不再各自开库 |
 | `crates/forge-cli/src/install/mcpjson.rs`（改） | Antigravity 的 eager 清单并入任务工具与新增工具 |
@@ -428,7 +454,7 @@ flowchart LR
 | `crates/forge-mcp/src/server.rs`（改） | 注册新路由；向调度域注入宿主专家目录的存在性探针 |
 | `crates/forge-cli/src/main.rs`（改） | 装配调度域（含宿主专家目录的存在性探针），注册 hook 子命令 |
 | `crates/forge-cli/src/hook/{normalize,render}.rs` | hook 子命令：输入归一、调内核、按宿主渲染 |
-| `crates/forge-cli/src/install/args.rs`（改）、`install/hooks.rs` | 两个宿主的 hook 配置写入与摘除；Claude Code 的由本 spec 新增，Antigravity 的在 agy-install 交付的 `--agent agy` 上增写 hooks.json 条目 |
+| `crates/forge-cli/src/install/hooks.rs` | 两个宿主的 hook 配置写入与摘除（直接复用既有 `install/args.rs` 的 `Agent` 枚举，不改 `args.rs`）；Claude Code 的由本 spec 新增，Antigravity 的在 agy-install 交付的 `--agent agy` 上增写 hooks.json 条目 |
 | `crates/forge-cli/src/install/expert.rs`（改）、`assets/experts/*.md`、`assets/prompts/worker-core.md` | 执行阶段专家定义、通用 worker、恒定核心段 |
 | `crates/forge-cli/assets/skills/{run-tasks,submit-task}/SKILL.md` | 调度技能、结算技能 |
 | `crates/forge-cli/assets/skills/grilling/SKILL.md`（改） | 补欠账规则：欠账只对界面与对外接口两档开放 |
@@ -472,15 +498,20 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
 
 **Antigravity**（官方文档）：
 
-- **hook 位置与类型**：`.agents/hooks.json` 与 `~/.gemini/config/hooks.json`；只支持 `command` 型，标准输入收 JSON、标准输出回 JSON。
+- **hook 位置与类型**：`.agents/hooks.json` 与 `~/.gemini/config/hooks.json`（CLI 不加载 `~/.gemini/antigravity-cli/settings.json` 里的 hook）；只支持 `command` 型，标准输入收 JSON、标准输出回 JSON，`timeout` 缺省 30 秒。
 - **事件**：`SessionStart`、`PreToolUse`、`PostToolUse`、`PreInvocation`、`PostInvocation`、`Stop`；没有子代理启停事件。
-- **公共输入**：`conversationId`、`cwd`、`transcriptPath`、`hookEventName`；`rootConversationId`（App `v2.38.0+`、CLI `v1.5.22+`）在子代理里不等于 `conversationId`。
-- **`PreToolUse`**：输出里 `decision` 必填；`overwrite` 浅合并进工具参数，改参时宿主在工具结果前附一条提示。工具名用正则匹配，`call_mcp_tool` 的参数是 `ServerName`、`ToolName`、`Arguments`；`invoke_subagent` 的参数是 `Subagents` 数组，每项含 `Prompt`、`Role`、`TypeName`。
-- **`SessionStart` 与 `Stop`**：分别以 `injectSteps.systemMessage` 注入内容、以 `decision: continue` 加可选 `reason`（作为 system message 注入会话）阻止停止；`Stop` 的输出里 `decision` 必填，输入带 `executionNum`、`fullyIdle`、`continuationActive`（上一次 `Stop` 返回 `continue` 后为真）与 `terminationReason`。依据：[Antigravity Hooks 官方文档](https://antigravity.google/docs/hooks.md)。
+- **公共输入**：`conversationId`、`rootConversationId`（App `v2.38.0+`、CLI `v1.5.22+`；子代理里不等于 `conversationId`）、`cwd`（agent 的默认工作目录，不是 hook 进程的工作目录；会话无工作区时为空）、`workspacePaths`、`transcriptPath`、`artifactDirectoryPath`、`modelName`、`lastUserInput`、`hookEventName`。
+- **`PreToolUse`**：输出里 `decision` 可省，省略即 `allow`；`overwrite` 浅合并进工具参数，改参时宿主在工具结果前附一条提示。工具名用正则匹配，`call_mcp_tool` 的参数是 `ServerName`、`ToolName`、`Arguments`；`invoke_subagent` 的参数是 `Subagents` 数组，每项含 `Prompt`、`Role`、`TypeName`、可选 `Workspace`。
+- **`SessionStart` 与 `Stop`**：分别以 `injectSteps.systemMessage` 注入内容、以 `decision: "continue"` 加可选 `reason`（作为 system message 注入会话）阻止停止；`Stop` 的输出里 `decision` 必填，除 `"continue"` 外任何值都放行，输入带 `executionNum`、`fullyIdle`（后台任务全部结束才为真）、`continuationActive`（上一次 `Stop` 返回 `continue` 后为真）与 `terminationReason`（取值含 `MAX_FORCED_INVOCATIONS`，说明宿主对强制继续有上限但未载明次数）。
+- **失败即放行**：用户级与工作区级 hook 的执行失败（二进制缺失、非零退出、超时、非法 JSON、`PreToolUse` 里无法识别的 `decision`）一律记日志并忽略，agent 按「hook 没有输出」继续；要让决定生效必须退出码 0 并在标准输出给出合法 JSON。
 - **MCP 工具名**：默认懒加载，经 `call_mcp_tool` 调用；配置 `"eager": true` 的工具注册为 `mcp_<server>_<tool>`。agy-install 把全部工具注册为 eager，所以 Studio 工具在 Antigravity 上以 `mcp_forge_<tool>` 出现。
-- **未在官方 hooks 页载明、列为待核实的两点**：非零退出码是否按失败放行；hook 命令的工作目录是否是 `hooks.json` 所在目录。
+- **未在官方 hooks 页载明、列为待核实**：hook 命令的工作目录是否是 `hooks.json` 所在目录；`MAX_FORCED_INVOCATIONS` 的具体次数。
 
-**真机实测**（Claude Code 2.1.346，Windows，无头模式；依据 `.forge/spikes/claude-hook-mcp-tool/README.md`、`.forge/spikes/claude-hook-updated-input/README.md` 与 `.forge/spikes/claude-hook-agent-prompt/README.md`）：
+**真机实测**（Claude Code 2.1.346，Windows，无头模式；依据 `.forge/spikes/claude-hook-mcp-tool/README.md`、`.forge/spikes/claude-hook-updated-input/README.md`、`.forge/spikes/claude-hook-agent-prompt/README.md` 与 `.forge/spikes/claude-hook-stop-mechanics/README.md`）：
+
+- `Stop` 的拦停与上限：`decision: block` 让主 agent 照理由继续，下一次 `Stop` 的入参 `stop_hook_active=true` 且仍可拦停；两轮之间不调工具时连续拦停 8 次后被宿主强制结束（第 9 次 hook 仍被调用但决定不再生效）；**每轮调一次工具则无上限**（实测 12 次全部生效，失控样本 100+ 次）。所以防 Stop 风暴只能靠 `hook_stop` 自己的拦停预算（2.5），不能靠宿主上限。
+- `Stop` 与 subagent：前台派发期间主会话 `Stop` 不触发；后台派发（`run_in_background`）后主 agent 结束回合会触发一次 `Stop`，入参 `background_tasks` 为在途后台任务数，子代理结束后宿主自动唤醒主会话再触发一次。`background_tasks` 只作诊断字段，不作放行判据。
+- `Stop` hook 超时按无决定处理，会话正常结束。
 
 - command 型 `PreToolUse` 返回的 `updatedInput` 对 MCP 工具生效，模型自填的同名参数被覆盖。
 - 子代理发起的工具调用同样触发，入参带 `agent_id`，`session_id` 与主会话相同。
@@ -515,7 +546,7 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
 
 - **环境**：本机 Claude Code 2.1.346 以上，交互式终端会话；真实的共库 `forge.db`。
 - **测试项目**：`.forge/tmp/` 下的一个一次性目录，项目键独立，不混入 forge-studio 项目。
-- **链路**：安装 → 先在同一会话里做普通对话并结束响应，确认未绑定时 `Stop` 零输出 → 会话中途用户对主 agent 说「调度某容器」→ 主 agent 首次调 `claim_task` 绑定会话并领第一张任务 → 主 agent 调 `Agent` 派发 worker（提示仅一句占位）→ 验证 `PreToolUse` 把完整任务简报改写为 worker 首条 prompt、`SubagentStart` 把工作纪律注入 worker 系统提示 → worker 提交 → 主 agent 结束本轮，由 `Stop` hook 自动领第二张并原样返回 `claim_task` 回执 → 主 agent 直接派发第二个 worker → 三张有依赖的任务依次完成 → 最后一张完成后 `Stop` 内联送出收尾指引并解绑，收口完成后停止不再拦停。随后人为制造一次 worker 未提交、一次领取后不派发，观察拦停与标记。再用一个指定了未安装专家的任务走一次改派通用 worker。最后开第二个会话，对同一容器并发领取，确认同时进行中的任务不超过 1。
+- **链路**：安装 → 先在同一会话里做普通对话并结束响应，确认未绑定时 `Stop` 零输出 → 会话中途用户对主 agent 说「调度某容器」→ 主 agent 首次调 `claim_task` 绑定会话并领第一张任务 → 主 agent 调 `Agent` 派发 worker（提示用结构化占位 `forge-dispatch: kind=task; slug=<slug>; local_id=<local_id>`）→ 验证 `PreToolUse` 对账后把完整任务简报（含 `TASK_DIR` 与本档质量门禁）改写为 worker 首条 prompt、`SubagentStart` 把任务无关的恒定工作纪律注入 worker 系统提示 → worker 提交 → 主 agent 结束本轮，由 `Stop` hook 自动领第二张并原样返回 `claim_task` 回执 → 主 agent 直接派发第二个 worker → 三张有依赖的任务依次完成 → 最后一张完成后 `Stop` 内联送出收尾指引并解绑，收口完成后停止不再拦停。随后人为制造一次 worker 未提交、一次领取后不派发，观察拦停与标记。再用一个指定了未安装专家的任务走一次改派通用 worker。最后开第二个会话，对同一容器并发领取，确认同时进行中的任务不超过 1。
 - **断言落点**：`dispatch_events` 里的运行绑定、尝试启停时间与标记、内核领取行的会话号、任务的最终状态、worker 复述出的系统纪律与首条简报内容。断言只落在工具调用与落库事实上，对话质量不设判据。
 - **证据形式**：会话记录导出、Studio 库的查询导出、hook 子命令的诊断日志、时间。核实用一项记一项。
 - **待核实的做法**：会话参数是否到达，比对内核收到的会话号与 hook 输入的会话号；`tools` 字段能否写 MCP 工具名，装一份限定了 MCP 工具名的 worker 定义后看它实际能调哪些工具；子代理的会话号，比对主会话与子代理各自触发 hook 时的会话号与子代理标识（`PreToolUse` 对内置 `Agent` 工具改写 `prompt` 已在 `.forge/spikes/claude-hook-agent-prompt/README.md` 核实，不再重复验证）。
@@ -527,10 +558,10 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
 |---|---|---|
 | 1 | Claude Code command 型 `PreToolUse` 返回的 `updatedInput` 对 MCP 工具生效，子代理发起的调用也触发 | 已核实，成立（3.3 真机实测）；超时后自填值原样到达的情形见 3.7 |
 | 2 | Antigravity `PreToolUse` 的 `overwrite` 对 eager 注册的 Studio 工具与 `invoke_subagent.Subagents[].Prompt` 生效，附带的改参提示不误导模型 | Studio 工具改回懒加载拦 `call_mcp_tool`；若 `invoke_subagent` 的 `Prompt` 改写受限，改在 `SessionStart` 注入或由 worker 调 `query_task` 读完整简报 |
-| 3 | Antigravity 子代理会话是否触发 `SessionStart` 与 `Stop`；上下文压缩后是否再触发 `SessionStart` | 若不触发 `SessionStart`，在 `PreToolUse` 拦 `invoke_subagent` 时将核心纪律前缀并入首条 `Prompt`（无独立纪律文件）；裁决 13 在该宿主上随之改写 |
-| 4 | 定义文件 `tools` 能否写 MCP 工具名 | worker 面改由工具内的调用者校验守住 |
-| 5 | Antigravity hook 进程非零退出是否按失败放行；hook 命令的工作目录；`Stop` 放行时 `decision` 取 `stop` 是否被接受 | 退出码恒为 0 与绝对路径两条无论结论如何都照做；放行取值按核实结果改渲染层 |
-| 6 | Antigravity 的 `Stop` 是否有自动继续上限以及 `reason` 注入长度上限 | 以主会话无新进展的连续拦停累计 8 次自兜底（有新领取/新处置推进即清零） |
+| 3 | Antigravity 子代理会话是否触发 `SessionStart` 与 `Stop`；上下文压缩后是否再触发 `SessionStart` | 若不触发 `SessionStart`，在 `PreToolUse` 拦 `invoke_subagent` 时将核心纪律前缀并入首条 `Prompt`（无独立纪律文件，并入时去掉尾部的 `submit-task` 技能指引行，Antigravity 本期不装技能）；裁决 13 在该宿主上随之改写 |
+| 4 | 定义文件 `tools` 能否写 MCP 工具名；工具收窄后技能加载工具是否仍可用（`submit-task` 技能「按需加载」的前提） | 前者核实不到则 worker 面改由工具内的调用者校验守住；后者核实不到则把 `submit_task` 的字段填写指引并入启动注入正文（受一万字符上限约束） |
+| 5 | Antigravity hook 命令的工作目录；`Stop` 放行时 `decision` 取 `stop` 是否被接受（文档只约束非 `continue` 即放行） | 命令写绝对路径无论结论如何都照做；放行取值按核实结果改渲染层单点常量 |
+| 6 | Antigravity 的 `Stop` 强制继续上限（`terminationReason` 取值含 `MAX_FORCED_INVOCATIONS`，上限存在但次数未载明）以及 `reason` 注入长度上限 | 以主会话无新进展的连续拦停累计 8 次自兜底（有新领取/新处置推进即清零） |
 | 7 | Claude Code command 型 `PreToolUse` 对内置 `Agent` / `Task` 工具返回 `permissionDecision: "allow"` + `updatedInput.prompt` 改写子代理首条 prompt 生效且不触 auto 模式分类器拒收 | 已核实，成立（3.3 真机实测，见 `.forge/spikes/claude-hook-agent-prompt/README.md`）：四种权限模式全过、14.8k 无截断、与 `SubagentStart` 双通道并存；改写时须同返 `permissionDecision: "allow"` 并保留 `run_in_background` 等未改字段（若在第三方网关 `auto` 模式下省略 `allow` 会被 `auto_mode_unchecked` 拒收） |
 
 第 1、7 项均已真机核实（分见 `.forge/spikes/claude-hook-updated-input/README.md` 与 `.forge/spikes/claude-hook-agent-prompt/README.md`）。第 4 项在 Claude Code 上取证；第 2、3、5、6 项须 Antigravity 真机，本期不取证——Antigravity 适配按官方文档实现、渲染层用单测核对，这四项的真机补验归能力管理节点（裁决 40）。第 3 项若落空，worker 的 `Stop` 会被当作主会话处理：守卫无输出、不拦也不标记，任务靠下一次领取回执「达到并发上限」后由主 agent 转已中断，这条路径已有承载。
@@ -542,10 +573,13 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
 - 通知没有投递通道，人要主动查 `task_stats` 才看得到待办。
 - 主会话结束自动步进的事件由宿主在每次主 agent 结束响应时触发，未绑定 task-loop 的会话也要付一次按会话索引查库的开销。
 - 每次 Studio 工具调用都起一个 `forge` 进程，付一次进程启动与开库的开销。
+- 主 agent 派发 subagent 后若宿主允许其结束当前回合，循环的下一次推进要等主会话再结束一次响应（宿主在 worker 结束后唤醒主会话，或用户发来下一条消息）；宿主不唤醒且用户不发消息时，剩余任务停在池里不丢失，但也不会自动推进。
 - 会话参数并入工具参数后，服务端分不清它来自 hook 还是模型。hook 由 `install` 管理是唯一防线；hook 超时或未装时模型自填的值会被当成真值，已实测（`.forge/spikes/claude-hook-updated-input/`）。拒绝规则只覆盖「参数缺席」的情形，伪造不设防。
 - Antigravity 上期望子代理类型的识别依赖 `invoke_subagent` 被 hook 命中；没命中时领取后超时未启动与子代理类型不匹配两种标记都失效。
 - 同一会话中途对多个容器调度时，活跃绑定始终指向最近一次成功进入且未结束的容器。
-- 中途暂离靠 `unbind_session` 解除本会话的活跃绑定（裁决 53）；容器运行不随之结束，池里的任务与并发名额保持原状，下一次 `claim_task` 可重新绑定。本期仍不提供停循环工具。
+- 中途暂离靠 `stop_task_loop` 解除本会话的活跃绑定（裁决 53；本会话没有活跃绑定时返回 `ERR_NOT_BOUND`，零写入）；容器运行不随之结束，池里的任务与并发名额保持原状，下一次 `claim_task` 可重新绑定（不硬中断原生子代理，也不结束容器运行；已在运行的 worker 结束时仍由 `worker-stop` 按 `attempt` 流独立守护）。
+- **跨目录调度限制**：`pre-tool-use` 派发支路固定以事件内置 `cwd` 解析 `project_key`，因此调度须在目标项目工作目录下发起；若跨目录通过 `project_path` 调 `claim_task`，派发时 `cwd` 寻址不匹配会原样放行并向标准错误写诊断行（退出码恒 0）。
+- **Antigravity 编码派发为契约占位**：按裁决 40，本期不在 Antigravity 安装执行专家与通用 worker 定义；其编码派发与 `SessionStart` 流程本期仅覆盖契约与单测/冒烟，实际真机走通待能力管理节点补装后验证。
 
 ### 3.8 对既有文档的影响
 
@@ -571,7 +605,7 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
 | 11 | hook 范围 | 定义四个入口，入口契约与宿主无关；本期做 Claude Code 与 Antigravity 两组适配 |
 | 12 | 未提交拦停 | 同一次尝试只拦一次 |
 | 13 | 纪律落点 | 全部由 worker 启动时的 hook 注入；专家定义只放档案；纪律只有一份 |
-| 14 | 身份口径 | hook 条目的 `--host` 给 agent；`PreToolUse` 把会话参数并入每次工具调用；MCP 连接不承载身份 |
+| 14 | 身份口径 | hook 条目的 `--agent`（`claude` / `agy`）给宿主标识并映射会话号前缀；`PreToolUse` 把会话参数并入每次工具调用；MCP 连接不承载身份 |
 | 15 | 调度存储 | 调度域只在 `forge-studio` 域锚下建一张只追加事件表 `dispatch_events`，承载运行与会话绑定、尝试、处置、编排链、进度与按任务待裁决（裁决 48） |
 | 16 | 处置闭环 | `submit_triage`，校验与执行在内核；处置待提交状态由 `dispatch_events` 的 `triage` 流推导，防重复发起处置；无效提交也计次 |
 | 17 | 编排链工具 | 建链、改链、停链三个写工具，查询并入 `task_stats` |
@@ -596,7 +630,7 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
 | 36 | 拦停的返回形状 | 内核返回宿主无关的 JSON；文本化与必填项由渲染层按宿主补 |
 | 37 | 子代理类型不匹配、超时告警、被拦的标记 | 落在 `dispatch_events` 的 `attempt` 流，不进 `progress` 流，也不写进内核 `task_records` |
 | 38 | 会话参数的来路 | 由 `PreToolUse` 并入工具参数，不按工作目录推断、不由模型自填 |
-| 39 | 会话参数缺席时 | 依赖身份的三个工具拒绝并提示安装 hook，不猜会话号 |
+| 39 | 会话参数缺席时 | 依赖身份的五个写工具（`claim_task`、`stop_task_loop`、`submit_triage`、`submit_task`、`review_task_ac`）拒绝并提示安装 hook，不猜会话号 |
 | 40 | Antigravity 的范围 | 本期只到契约：hook 配置、输入归一、按宿主渲染；不装执行阶段专家与通用 worker，不做真机。枚举值与落点表由 agy-install 先交付 |
 | 41 | hook 子命令的装配 | 进程内直接装配调度域并开同一个库，不经 MCP；forge-cli 直依赖调度域 |
 | 42 | 内核领取谓词的修正 | 领取谓词改成与 requeue 占用谓词同形、谓词为假用错误枚举的专用变体，由本 spec 改 task-kernel 的 claim 与 errors；调度域只装配谓词，不另建领取写入点，不在工具层改写错误 |
@@ -607,11 +641,12 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
 | 47 | 单表方向（已被 48 升级） | 先前裁定调度域只保留一张新表并借内核 `task_records` 写调度行；因 `task_records.task_id` 非空外键无法承载容器/会话级绑定与飞轮指标且污染 dsh 共表，升级为裁决 48 |
 | 48 | 统一单表 `dispatch_events` | 调度域只在 `forge-studio` 域锚下建一张只追加事件表 `dispatch_events`（3 索引 + 2 触发器），承载 `run`、`attempt`、`triage`、`schedule`、`progress`、`escalation` 六条流与飞轮指标；不再向内核 `task_records` 写任何非内核 verb，内核表仅按原有内核语义复用 |
 | 49 | `stop` 直接步进并原样回执 | `hook_stop` 命中活跃绑定时直接执行同款 `claim_step`：`claimed` / `triage_required` 拦停并原样返回与 `claim_task` 一致的回执正文（Claude Code `block+reason`、Antigravity `continue+reason`）；`no_claimable_tasks` 写 `run.ended` 解绑并拦停一次送收尾指引；`concurrency_limit_reached` / `triage_in_progress` 放行；`awaiting_human` / `schedule_blocked` 仅本次新触发时拦停一次告知；防死循环改按「无新进展连续拦停 8 次」兜底，不因 `continuationActive` 或整次运行总次数截断正常自动继续 |
-| 50 | 会话中途首次 `claim_task` 绑定与工具面克制 | 主 agent 会话前半段未调度时不绑定；首次调 `claim_task` 且成功进入调度（`claimed` / `triage_required`）时将 `session_id` 与 `(project_key, slug)` 绑定为活跃 task-loop；命中拒绝/他人占满并发名额/他会话处置待提交/既成待裁决不建也不抢绑；同会话改调新容器自动改绑；工具面只新增 `unbind_session` 一个解绑工具（裁决 53），不新增停循环工具 |
-| 51 | 零生成文件与双通道注入 | Studio 不生成简报、处置提示词或收尾指引文件；启动 hook（`SubagentStart` / `SessionStart`）向 worker 系统提示注入工作纪律、门禁与任务目录；`PreToolUse`（`pre-tool-use`，Claude 拦 `Agent`/`Task`、Agy 拦 `invoke_subagent`）现拼完整任务简报或处置提示词并改写为子代理的首条 prompt；收尾指引直接内联在 `no_claimable_tasks` 回执正文 |
+| 50 | 会话中途首次 `claim_task` 绑定与工具面克制 | 主 agent 会话前半段未调度时不绑定；首次调 `claim_task` 且成功进入调度（`claimed` / `triage_required`）时将 `session_id` 与 `(project_key, slug)` 绑定为活跃 task-loop；命中拒绝/他人占满并发名额/他会话处置待提交/既成待裁决不建也不抢绑；同会话改调新容器自动改绑；工具面只新增 `stop_task_loop` 一个本会话解绑工具（裁决 53），不提供托管循环派发或硬中断工具 |
+| 51 | 零生成文件与双通道注入 | Studio 不生成简报、处置提示词或收尾指引文件；启动 hook（`SubagentStart` / `SessionStart`）向 worker 系统提示注入任务无关的恒定工作纪律；`PreToolUse`（`pre-tool-use`，Claude 拦 `Agent`/`Task`、Agy 拦 `invoke_subagent`）严格对账后现拼全部任务专属内容（简报、`TASK_DIR` 与按复杂度选的质量门禁，或处置提示词）改写为子代理首条 prompt；收尾指引直接内联在 `no_claimable_tasks` 回执正文 |
 | 52 | 对外命名与术语规范 | 领取回执封闭七值：`claimed` / `triage_required` / `triage_in_progress` / `concurrency_limit_reached` / `schedule_blocked` / `awaiting_human` / `no_claimable_tasks`；并发错误码 `ERR_CONCURRENCY_LIMIT_REACHED`；人工升级流为 `escalation`（`escalation.opened` / `escalation.resolved`），分支回退失败种类为 `branch_check_rollback_failed`；四 hook 子命令为 `pre-tool-use` / `worker-start` / `worker-stop` / `stop`；中文表述统一使用标准技术术语，不改上游 `task-kernel` / `dsh-forge` 共库命名 |
-| 53 | 中途暂离 | 新增 `unbind_session`：只解除本会话的活跃绑定并记 `run.driver_detached`，不结束容器运行、不动任务与并发名额；仍不提供停循环工具 |
+| 53 | 中途暂离与解绑重连 | 新增 `stop_task_loop`：只解除本会话的活跃绑定并记 `run.driver_detached`，不结束容器运行、不动任务与并发名额、不硬中断执行中子代理（已在运行的 worker 结束时仍由 `worker-stop` 按 `attempt` 流独立守护）；容器处于无活跃驱动（已解绑）态时，原会话再调 `claim_task` 命中自己未启动尝试或任意会话命中已解绑容器的 `triage_in_progress` 允许写 `run.driver_attached` 重绑，不窃取任何活跃会话 |
 | 54 | 超时未启动的尝试 | 下一次步进先调内核认领退回并记 `attempt.released`，不只打标记；覆盖 hook 里领取成功而拦停被宿主丢弃的情形 |
+| 55 | 结构化占位定位、通道解耦与零占位绝对路径 | `claim_task` 回执补 `taskId`，主 agent 派发必须使用结构化占位（`forge-dispatch: kind=task\|triage; slug=<slug>; local_id=<local_id>`）；`pre-tool-use` 先校验主会话发起（防子代理嵌套派发），再走严格模式四重校验（解析 `kind`、`slug` 与 `local_id`、内置 `cwd` 解析项目、`session_id` 对账、子代理类型匹配），不带前缀的调用原样放行，带 `forge-dispatch:` 前缀但对账或类型失败则拒绝本次调用并把原因给模型（同时向 stderr 输出结构化诊断）；任务键、`PROJECT_ROOT`/`TASK_DIR`/`RESUME_FILE`/`SPEC_FILE`/`DESIGN_DIR` 真实绝对路径、按复杂度选的质量门禁与展开绝对路径的 `<resume>` 全归 `pre-tool-use` 首条 prompt，`worker-start` 只注任务无关的恒定核心纪律（消除所有 `{...}` 占位变量，第 4/5 节直指首条消息绝对路径）；`worker-start` 仅在同类型未启动在途尝试唯一时写 `worker_started(agent_id)`、仅恰 1 条在途尝试时写 `agent_type_mismatch`；`worker-stop` 直接走 `attempt` 流不依赖活跃绑定，多尝试未绑定时在 Claude Code 上扫描 `agent_transcript_path` 前若干条 user 消息的 `TASK_ID` 兜底定位；首期并发上限仍为 1，架构天然兼容未来多 worker 并发 |
 
 ## 5. 目标与验收判据
 
@@ -639,9 +674,11 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
 - 简报的任务目标与验收条件逐字取自任务卡。〔function〕
 - 简报含影响范围。〔function〕
 - 简报含附加上下文与前置任务现状快照。〔function〕
+- 简报含规格文件与设计目录的绝对路径。〔function〕
 - 同一任务同一尝试的简报渲染结果一致。〔function〕
-- 领取回执含任务键、专家名与下一步指令。〔public-api〕
-- 领取回执的下一步指令写明要派发的子代理名。〔public-api〕
+- 领取回执含任务标识（taskId 与 slug/localId）、专家名与结构化派发占位指令。〔public-api〕
+- 成功回执只用纯文本（首行结论、关键事实行、下一步指令），不夹 JSON；错误走含 code、message、hint 的 JSON 信封。〔function〕
+- 领取回执的下一步指令给出宿主无关的派发伪代码 Agent(type=子代理类型, prompt=结构化占位)，照抄即可填入本宿主的派发工具。〔public-api〕
 - 领取回执不含简报正文。〔public-api〕
 - 任务指定的专家未安装时回执注明未找到并给出通用 worker 名。〔public-api〕
 - 没有可领取任务时 claim_task 不改变任何任务状态，回执内联给出收尾指引。〔internal-api〕
@@ -655,10 +692,10 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
 ### 目标 2：调度状态、会话绑定与尝试
 
 - 首次调用 claim_task 成功进入调度（领到或要求处置）时，在 dispatch_events 的 run 流绑定本会话与该容器的 task-loop，记录 agent 与会话号。〔internal-api〕
-- 调用 claim_task 命中编排门拒、他人占满并发名额、他会话处置待提交或既成待裁决时，不建立也不窃取容器的活跃会话绑定。〔internal-api〕
+- 调用 claim_task 命中编排门拒、他人占满并发名额、他会话处置待提交或既成待裁决时不建立也不窃取容器的活跃会话绑定。〔internal-api〕
 - 驱动方变化后成功进入调度时，追加新的驱动切换事件并切换活跃驱动会话，旧事件不删。〔internal-api〕
 - 同一会话中途对另一容器成功进入调度时，该会话的活跃绑定切换为最新容器。〔internal-api〕
-- 调用 unbind_session 解除本会话的活跃绑定并记 `run.driver_detached`；此后结束响应不再自动领取，容器运行与并发名额不变，下一次 claim_task 可重新绑定。〔internal-api〕
+- 调用 stop_task_loop 解除本会话的活跃绑定并记 run.driver_detached；此后结束响应不再自动领取，容器运行与并发名额不变，下一次 claim_task 可重新绑定。〔internal-api〕
 - 写有运行结束事件的容器再次领取后写入新的运行开启事件并推导为运行中。〔internal-api〕
 - 写有运行结束事件且其后没有新开启事件的容器推导为已结束。〔internal-api〕
 - 每次领取成功后，在 dispatch_events 的 attempt 流开启一次尝试。〔internal-api〕
@@ -670,11 +707,11 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
 
 ### 目标 3：会话身份与项目寻址
 
-- forge hook 从 `--host` 参数读到 agent 标识。〔function〕
+- forge hook 从 `--agent` 参数读到 agent 标识（`claude` / `agy`）并映射会话号前缀。〔function〕
 - 主 agent 调任一 Studio 工具时，`PreToolUse` hook 把会话号与工作目录并入工具参数后放行。〔public-api〕
 - 调用自带的会话号或工作目录与 hook 并入的不一致时，以并入的为准。〔internal-api〕
 - 工具调用由子代理发起时，到达的参数带子代理标识与类型。〔public-api〕
-- 调用未带会话参数时，claim_task、submit_task、review_task_ac 被拒，回执指明安装 hook。〔public-api〕
+- 调用未带会话参数时，claim_task、stop_task_loop、submit_triage、submit_task、review_task_ac 被拒，回执指明安装 hook。〔public-api〕
 - 调用未带会话参数时，只读工具照常执行。〔internal-api〕
 - 两个会话并发调用时，各自的会话参数互不影响。〔internal-api〕
 - 工具不带 project_path 时取调用携带的会话工作目录。〔internal-api〕
@@ -689,16 +726,17 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
 - `forge hook <入口>` 子命令经标准输入输出与退出码的端到端契约成立，用真子进程核对。〔public-api〕
 - 同一份内核输出按宿主渲染为该宿主约定的 JSON，Claude Code 与 Antigravity 各一组，Antigravity 的放行输出带必填的 decision、拦停输出带 continue 与 reason。〔function〕
 - forge hook 在任何失败路径上退出码为 0，并把原因写到标准错误。〔function〕
-- 主会话调原生子代理派发工具（Claude Code 的 Agent/Task、Antigravity 的 invoke_subagent）且匹配活跃容器的当前执行尝试时，PreToolUse 现拼完整任务简报改写为子代理首条 prompt 并保留未改字段。〔internal-api〕
-- 主会话调原生子代理派发工具派发 triage-analyst 且活跃容器存在处置待提交时，PreToolUse 现拼完整处置提示词改写为首条 prompt；未绑定或非调度子代理原样放行不改 prompt。〔internal-api〕
+- 主会话调原生子代理派发工具（Claude Code 的 Agent/Task、Antigravity 的 invoke_subagent），其结构化占位包含 slug 与 local_id 且经内置 cwd 寻址与 session_id 对账命中对应当前执行尝试及子代理类型时，PreToolUse 现拼完整任务简报（含 TASK_DIR 与按复杂度选的质量门禁）改写为子代理首条 prompt 并保留未改字段。〔internal-api〕
+- 主会话调原生子代理派发工具派发 triage-analyst，其结构化占位包含 slug 与 local_id 且经 cwd 寻址与 session_id 对账命中处置待提交时，PreToolUse 现拼完整处置提示词改写为首条 prompt；未携带结构化占位或非调度子代理原样放行不改 prompt；携带占位但对账或类型核验失败时拒绝本次工具调用并把原因给模型。〔internal-api〕
 - Antigravity 的 Stop 输入里 continuationActive 为真时，若本次步进产生新推进（领到新任务、新处置或收尾结束）仍允许拦停自动继续，不被一刀切截断。〔function〕
 - 同一运行内主会话无新进展的连续结束拦停累计 8 次后不再拦；出现新领取或新处置推进时计数清零。〔internal-api〕
 - Antigravity 上 worker 会话的 Stop 走 worker 结束语义：记结束时间、只拦一次、未结算退出的标记。〔internal-api〕
-- 主会话调 invoke_subagent 且存在执行中尝试时，按 Subagents 每项的 TypeName 在对应尝试记录上记期望子代理类型；无当前执行尝试时不落该事件。〔internal-api〕
-- 匹配的 worker 子代理启动后，对应尝试记录补上子代理标识与启动时间，并向系统提示注入工作纪律、本档质量门禁与任务目录。〔internal-api〕
-- 启动的子代理类型等于该会话活跃绑定容器里某个当前执行尝试的专家名或通用 worker 名时才被当作它的 worker；处置待提交时启动 triage-analyst 直接放行，不注编码纪律也不记偏差。〔internal-api〕
+- 主会话调 invoke_subagent 且结构化占位经 cwd 与 session_id 对账命中执行中尝试时，按 Subagents 每项的 TypeName 在对应尝试记录上记期望子代理类型；未命中或未携带占位时不落该事件。〔internal-api〕
+- 匹配的 worker 子代理启动后，在同类型未启动在途尝试唯一时补上子代理标识与启动时间，并向系统提示注入任务无关的恒定工作纪律（不含任务目录实值与按复杂度选的门禁）。〔internal-api〕
+- 启动的子代理类型等于该会话活跃绑定容器里任一当前执行尝试的专家名或通用 worker 名时才被当作 worker；处置待提交时启动 triage-analyst 直接放行，不注编码纪律也不记偏差。〔internal-api〕
+- 本会话无活跃绑定（含已解绑）时 worker 启动事件按 (session_id, agent_id) 回落 attempt 流找到已绑定未结束的尝试并照常注入恒定纪律。〔internal-api〕
 - 存在执行中尝试但启动的子代理类型不匹配时，不注入纪律并在尝试记录上记一行偏差。〔internal-api〕
-- worker 结束时执行中任务未结算且本次尝试未被拦过，检查返回拦停并给出带任务键与 submit_task 调用指引的理由。〔internal-api〕
+- worker 结束时执行中任务未结算且本次尝试未被拦过（直接走 attempt 流不依赖活跃绑定；按 agent_id 定位，多尝试未绑定时在 Claude Code 上扫描 agent_transcript_path 前若干条 user 消息的 TASK_ID 定位），检查返回拦停并给出带任务键与 submit_task 调用指引的理由。〔internal-api〕
 - worker 结束时任务已结算，检查不返回任何内容。〔internal-api〕
 - 同一次尝试第二次未结算停止时检查不返回内容，并把尝试标为未结算退出。〔internal-api〕
 - 结束的子代理不属于任何当前执行尝试时检查不返回任何内容。〔internal-api〕
@@ -706,7 +744,7 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
 - 主 agent 停止前检查的拦停 reason 与 claim_task 工具渲染的回执内容一致（含任务键、专家名与派发指令，不含简报正文）。〔function〕
 - 未绑定任何活跃 task-loop 的会话（含会话前半段未调用过 claim_task 或已由其他会话接管）触发停止前检查时不返回任何内容。〔internal-api〕
 - hook 输入不带会话号时，主 agent 停止前检查不返回任何内容。〔internal-api〕
-- 达到并发上限、处置进行中、或运行已结束时，主 agent 停止前检查不返回任何内容。〔internal-api〕
+- 达到并发上限（含主 agent 已派发 subagent、worker 结算前结束响应）、处置进行中、或运行已结束时，主 agent 停止前检查不返回任何内容。〔internal-api〕
 - 停止前检查命中没有可领取任务时，写入运行结束事件解除活跃绑定、记 first-pass-complete，并拦停一次原样返回内联收尾指引的 no_claimable_tasks 回执；随后再次停止时放行。〔internal-api〕
 - 停止前检查命中待裁决或编排门拒时，仅在本次步进新触发时拦停一次原样返回回执；已告知过则放行。〔internal-api〕
 - 停止前检查领到下一张任务后任务已占满并发名额，若主 agent 未派发即再次停止则命中并发上限直接放行，不会重复领取或死循环。〔internal-api〕
@@ -762,6 +800,7 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
 - 待提交期间对任务做与处置无关的改动，待提交状态不失效。〔internal-api〕
 - 有缓存决策的受阻任务在下一次领取时被重放执行。〔internal-api〕
 - 处置提示词含任务简报、阻塞原因、池快照、执行记录、复发链信息与链深余量。〔function〕
+- 处置子代理派发时记 triage.analyst_dispatched（同一次处置只记一次），triage_in_progress 回执据此给出已派发处置子代理是/否并区分等待与重派。〔internal-api〕
 - submit_triage 只接受四种动作之一，其余被拒。〔internal-api〕
 - 处置报告不合格时 submit_triage 被拒，triage 流记一行处置失败并计入次数。〔internal-api〕
 - add-fix 决策建立修复任务并阻塞源任务，二者同成同败。〔internal-api〕
@@ -769,10 +808,10 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
 - wait-external 指向的容器不存在时 submit_triage 被拒。〔internal-api〕
 - escalate 决策把该任务标为待裁决并保存上报内容。〔internal-api〕
 - 自任务最近一次成功结算起，处置提交超过三次后被拒并标为处置超限。〔internal-api〕
-- 处置超限的任务被按待裁决，再次领取时不回执要求处置。〔internal-api〕
+- 处置超限的任务被按待裁决处理，再次领取时不回执要求处置。〔internal-api〕
 - 处置超限的任务离开受阻态后不再待裁决。〔internal-api〕
 - 决策执行失败时首次保留缓存，重放再失败则升级为待裁决。〔internal-api〕
-- 处置超限或升级待裁决之后该任务不再待提交，且按待裁决。〔internal-api〕
+- 处置超限或升级待裁决之后该任务不再待提交，且按待裁决处理。〔internal-api〕
 - 处置成功后下一次 claim_task 能领到新建的修复任务。〔internal-api〕
 - triage 流记录每次提交的决策与结果，只追加。〔internal-api〕
 
@@ -789,19 +828,21 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
 
 ### 目标 9：纪律分发
 
-- 安装主 agent 的调度技能，含首次 claim_task 绑定、Stop 自动领取续派、中途暂离用 unbind_session 与七种回执各自的行动。〔function〕
+- 安装主 agent 的调度技能，含首次 claim_task 绑定、Stop 自动领取续派、中途暂离用 stop_task_loop 与七种回执各自的行动。〔function〕
 - 调度技能含主会话协作规则的调度专用条目。〔function〕
 - 调度技能的协作条目与 dsh 主会话协作规则的调度专用条目逐条对应。〔function〕
 - 调度技能规定派发 subagent 时子代理类型取回执给的专家名。〔function〕
 - 调度技能规定 worker 返回后不代为结算。〔function〕
+- 调度技能规定同一张任务只派发一次、常规循环不手动调 claim_task 而由 Stop 自动步进、收到 Stop 回执即直接派发，并说明 worker 在途时结束响应属正常。〔function〕
+- 调度技能写明回执里的 Agent(type, prompt) 是伪代码，并给出本宿主派发工具与它的参数对应关系。〔function〕
 - 用户级托管块不含任务调度内容。〔function〕
 - 执行阶段的专家定义为 Claude Code 子代理文件，正文只含专家档案。〔function〕
 - worker 子代理启动时系统提示被注入 worker 恒定核心段（含第 1/5/6 节 submit_task 收尾义务与 blocked 三步）。〔function〕
-- 启动注入内容含按任务复杂度选的质量门禁、本任务键/目录路径与按需加载 submit-task 技能指引，不含简报正文。〔function〕
-- 注入的核心段文本与 dsh 的核心段原文一致，只有任务目录与质量门禁两处取本任务的值。〔function〕
+- 启动注入内容仅含任务无关的恒定核心纪律与按需加载 submit-task 技能指引，不含简报正文、任务目录实值、按复杂度选的门禁或任何花括号占位变量。〔function〕
+- 注入的核心段保留 dsh 核心段八节完整语义并消除所有花括号占位变量（第 4/5 节直指首条消息的绝对路径）；任务键、PROJECT_ROOT/TASK_DIR/RESUME_FILE 真实绝对路径、按复杂度选的质量门禁及展开为绝对路径的续跑段随任务简报经 PreToolUse 送入首条 prompt。〔function〕
 - 同一尝试的两次启动事件返回相同的系统提示注入内容。〔internal-api〕
 - 启动注入内容不超过宿主对单个注入字段的上限。〔function〕
-- 任务简报不含纪律，经 PreToolUse 改写为 worker 首条 prompt 送入。〔function〕
+- 任务简报不含恒定核心纪律与未展开的占位变量，包含任务键、PROJECT_ROOT/TASK_DIR/RESUME_FILE 绝对路径与按复杂度选的质量门禁，经 PreToolUse 改写为 worker 首条 prompt 送入。〔function〕
 - 简报含验收判据清单。〔function〕
 - 有历史进度文件且效度一致时简报带可复用的续跑段。〔function〕
 - 历史进度文件效度不一致时简报带证据不可复用的续跑段。〔function〕
@@ -816,7 +857,7 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
 
 - 主 agent 在会话中途首次调 claim_task 绑定会话并完成第一张任务的领取、派发、提交；本轮结束时由 Stop hook 自动领出第二张任务并原样返回 claim_task 回执，主 agent 直接派发第二个 worker。〔public-api〕
 - 调度事件与内核领取行记到 agent 为 claude-code 与宿主会话号。〔public-api〕
-- worker 启动后其系统提示含注入的工作纪律，其首条 prompt 含 PreToolUse 注入的完整任务简报（无简报文件落盘）。〔public-api〕
+- worker 启动后其系统提示含注入的恒定工作纪律，其首条 prompt 含 PreToolUse 注入的完整任务简报（含 TASK_DIR 与本档质量门禁，无简报文件落盘）。〔public-api〕
 - worker 未结算即结束时被拦停一次。〔public-api〕
 - worker 第二次未结算停止时被放行，之后不再继续。〔public-api〕
 - 会话前半段未调度任务时结束响应不出现任何守卫输出；最后一张任务完成后 Stop 内联送出收尾指引并解绑，收口完成后停止不再拦停。〔public-api〕
@@ -838,30 +879,30 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
       {
         "matcher": "mcp__forge__|^Agent$|^Task$",
         "hooks": [
-          { "type": "command", "command": "\"<forge 绝对路径>\" hook pre-tool-use --host claude-code", "timeout": 10 }
+          { "type": "command", "command": "\"<forge 绝对路径>\" hook pre-tool-use --agent claude", "timeout": 10 }
         ]
       }
     ],
     "SubagentStart": [
       { "hooks": [
-          { "type": "command", "command": "\"<forge 绝对路径>\" hook worker-start --host claude-code", "timeout": 10 }
+          { "type": "command", "command": "\"<forge 绝对路径>\" hook worker-start --agent claude", "timeout": 10 }
       ] }
     ],
     "SubagentStop": [
       { "hooks": [
-          { "type": "command", "command": "\"<forge 绝对路径>\" hook worker-stop --host claude-code", "timeout": 10 }
+          { "type": "command", "command": "\"<forge 绝对路径>\" hook worker-stop --agent claude", "timeout": 10 }
       ] }
     ],
     "Stop": [
       { "hooks": [
-          { "type": "command", "command": "\"<forge 绝对路径>\" hook stop --host claude-code", "timeout": 10 }
+          { "type": "command", "command": "\"<forge 绝对路径>\" hook stop --agent claude", "timeout": 10 }
       ] }
     ]
   }
 }
 ```
 
-`PreToolUse` 上 `forge hook pre-tool-use` 命中 Studio 工具时回填原输入并补上会话参数，命中 `Agent` / `Task` 且匹配当前执行尝试或处置待提交时回填原输入并将 `prompt` 改写为现拼的任务简报或处置提示词（同时返回 `permissionDecision: "allow"`）；`hook_stop` 命中活跃绑定并拦停时渲染为文本化 JSON，`reason` 为与 `claim_task` 完全一致的回执正文：
+`PreToolUse` 上 `forge hook pre-tool-use` 命中 Studio 工具时回填原输入并补上会话参数，命中 `Agent` / `Task` 且结构化占位（`forge-dispatch: kind=task|triage; slug=<slug>; local_id=<local_id>`）经内置 `cwd` 解析项目、`session_id` 对账与子代理类型校验命中对应执行尝试或处置待提交时，回填原输入并将 `prompt` 改写为现拼的任务专属简报（含 `TASK_DIR` 与本档质量门禁）或处置提示词（同时返回 `permissionDecision: "allow"`）；`hook_stop` 命中活跃绑定并拦停时渲染为宿主 JSON 信封，`reason` 为与 `claim_task` 完全一致的纯文本回执正文：
 
 ```json
 {"decision": "block", "reason": "<与 claim_task 一致的回执正文>"}
@@ -876,21 +917,21 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
       {
         "matcher": "call_mcp_tool|mcp_forge_.*|invoke_subagent",
         "hooks": [
-          { "type": "command", "command": "\"<forge 绝对路径>\" hook pre-tool-use --host agy", "timeout": 10 }
+          { "type": "command", "command": "\"<forge 绝对路径>\" hook pre-tool-use --agent agy", "timeout": 10 }
         ]
       }
     ],
     "SessionStart": [
-      { "type": "command", "command": "\"<forge 绝对路径>\" hook worker-start --host agy", "timeout": 10 }
+      { "type": "command", "command": "\"<forge 绝对路径>\" hook worker-start --agent agy", "timeout": 10 }
     ],
     "Stop": [
-      { "type": "command", "command": "\"<forge 绝对路径>\" hook stop --host agy", "timeout": 10 }
+      { "type": "command", "command": "\"<forge 绝对路径>\" hook stop --agent agy", "timeout": 10 }
     ]
   }
 }
 ```
 
-Antigravity 没有子代理启停事件：`PreToolUse` 拦 `invoke_subagent` 时记 `attempt.expected_type` 并经 `overwrite` 改写 `Subagents[].Prompt` 为现拼的任务简报或处置提示词；`hook_worker_start` 在 `SessionStart` 里凭 `conversationId` 不等于 `rootConversationId` 认出 worker 并注入系统提示纪律；`Stop` 上只挂 `hook_stop`，由它按同一条件分流到 worker 结束语义或主会话结束自动步进。同一份内核输出在这里渲染为 `overwrite`、`injectSteps` 与 `{"decision": "continue", "reason": "<与 claim_task 一致的回执正文>"}`；`PreToolUse` 与 `Stop` 的放行输出也带必填的 `decision`。
+Antigravity 没有子代理启停事件：`PreToolUse` 拦 `invoke_subagent` 时严格解析每项 `Prompt` 的结构化占位并经 `cwd` 与 `session_id` 对账，命中执行尝试时记 `attempt.expected_type` 并经 `overwrite` 改写 `Subagents[].Prompt` 为现拼的任务专属简报（含 `TASK_DIR` 与本档质量门禁）或处置提示词；`hook_worker_start` 在 `SessionStart` 里凭 `conversationId` 不等于 `rootConversationId` 认出 worker 并注入任务无关的恒定系统提示纪律；`Stop` 上只挂 `hook_stop`，由它按同一条件分流到 worker 结束语义或主会话结束自动步进。同一份内核输出在这里渲染为 `overwrite`、`injectSteps` 与 `{"decision": "continue", "reason": "<与 claim_task 一致的回执正文>"}`；`PreToolUse` 与 `Stop` 的放行输出也带 `decision`（`allow` / `stop`）。
 
 MCP 条目：
 
@@ -907,15 +948,16 @@ MCP 条目：
 
 ## 附录 B：任务简报正文结构（内存现拼，经 `PreToolUse` 注入为 worker 首条 prompt）
 
-不落盘成文件；由 `brief.rs` 在 `PreToolUse` 命中派发工具时从库内实时合成并改写为子代理首条 `prompt`。只放任务内容，工作纪律经 `hook_worker_start` 注入系统提示。
+不落盘成文件；由 `brief.rs` 在 `PreToolUse` 严格对账命中派发工具时从库内实时合成并改写为子代理首条 `prompt`。承载全部任务专属内容（含 `PROJECT_ROOT`/`TASK_DIR`/`RESUME_FILE` 真实绝对路径、按复杂度选的 `## 质量门禁` 与展开绝对路径的 `<resume>` 段，零 `{...}` 占位变量）；任务无关的恒定核心纪律经 `hook_worker_start` 注入系统提示。
 
 ```text
 # {标题}
-## 元数据              任务键 · 标记（优先级、修复来源）· 前置现状 · 附加上下文
+## 元数据              TASK_ID · PROJECT_ROOT（绝对路径）· TASK_DIR（绝对路径）· RESUME_FILE（绝对路径）· SPEC_FILE（.forge/specs/<slug>/spec.md 绝对路径）· DESIGN_DIR（.forge/specs/<slug>/design/ 绝对路径）· TIERS · FLAGS（优先级、复杂度、修复来源）· 前置现状 · 附加上下文
 ## 任务目标            简报正文
 ## 验收条件            逐字判据
-## 影响范围            按组列出
-<resume>               任务目录下存在历史 resume.md 时出现，分可复用与不可复用两态
+## 影响范围            按组列出（项目相对路径，以 PROJECT_ROOT 绝对路径定锚，与 submit_task 口径一致）
+## 质量门禁            按任务复杂度（low / medium-high）选取的本档质量门禁
+<resume>               任务目录下存在历史 resume.md 时出现，路径直接展开为 RESUME_FILE 绝对路径（零占位变量），分可复用与不可复用两态
 ```
 
 行序与键序固定，同一任务同一尝试渲染结果一致。
