@@ -130,6 +130,18 @@ impl ForgeMcpError {
     }
 
     #[must_use]
+    pub fn not_bound() -> Self {
+        Self::new(
+            "ERR_NOT_BOUND",
+            "本会话没有活跃的 task-loop 绑定",
+            json!({
+                "code": "ERR_NOT_BOUND",
+                "hint": "先用 claim_task(slug) 成功进入调度建立绑定，再调用 stop_task_loop",
+            }),
+        )
+    }
+
+    #[must_use]
     pub fn poisoned_lock(detail: impl Into<String>) -> Self {
         Self::new("ERR_MCP_LOCK_POISONED", detail, json!({}))
     }

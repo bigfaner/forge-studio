@@ -40,6 +40,8 @@ pub enum DispatchError {
     TriageAttemptsExceeded,
     #[error("wait-external 指向的外部容器不存在：{0}")]
     ExternalContainerNotFound(String),
+    #[error("本会话没有活跃的 task-loop 绑定")]
+    NotBound,
 }
 
 impl DispatchError {
@@ -62,6 +64,7 @@ impl DispatchError {
             Self::TriageNotPending => "ERR_TRIAGE_NOT_PENDING",
             Self::TriageAttemptsExceeded => "ERR_TRIAGE_ATTEMPTS_EXCEEDED",
             Self::ExternalContainerNotFound(_) => "ERR_EXTERNAL_CONTAINER_NOT_FOUND",
+            Self::NotBound => "ERR_NOT_BOUND",
         }
     }
 }

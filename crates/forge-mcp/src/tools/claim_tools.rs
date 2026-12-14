@@ -20,7 +20,7 @@ use crate::server::{ForgeServer, ServerCtx};
 use crate::tools::spec_tools::{ctx_route, dyn_tool_route};
 use crate::tools::task_db_call;
 
-pub const CLAIM_TOOL_NAMES: [&str; 1] = ["claim_task"];
+pub const CLAIM_TOOL_NAMES: [&str; 2] = ["claim_task", "stop_task_loop"];
 
 /// 宿主专家存在性探针：装配层注入，替代实现只在测试侧组合根装配。
 pub trait ExpertProbe: Send + Sync {
@@ -58,7 +58,7 @@ impl ExpertProbe for HostAgentDirProbe {
 }
 
 pub(crate) fn claim_tool_routes() -> Result<Vec<ToolRoute<ForgeServer>>, ForgeMcpError> {
-    Ok(vec![route_claim_task()?])
+    Ok(vec![route_claim_task()?, route_stop_task_loop()?])
 }
 
 fn route_claim_task() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
@@ -123,6 +123,56 @@ async fn handle_claim_task(ctx: &ServerCtx, args: ClaimTaskArgs) -> Result<Strin
         .map_err(|error| ForgeMcpError::from_dispatch(&error))
     })?;
     Ok(render_claim_receipt(&receipt, ctx.expert_probe.as_ref()))
+}
+
+fn route_stop_task_loop() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
+    dyn_tool_route::<StopTaskLoopArgs>(
+        "stop_task_loop",
+        "Detach this session from its active task loop: records run.driver_detached so later Stop events stop auto-claiming, while the container run, tasks and concurrency slots stay untouched. The next claim_task re-binds. Returns ERR_NOT_BOUND when this session has no active binding. Session params (session_id / cwd) are injected by the installed hook — never fill them by hand.",
+        ctx_route!(handle_stop_task_loop),
+    )
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct StopTaskLoopArgs {
+    #[schemars(
+        with = "String",
+        description = "Session id with agent prefix, injected by the hook. Never fill by hand; absent calls are rejected."
+    )]
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+async fn handle_stop_task_loop(
+    ctx: &ServerCtx,
+    args: StopTaskLoopArgs,
+) -> Result<String, ForgeMcpError> {
+    let session_id = args
+        .session_id
+        .clone()
+        .map(|session| session.trim().to_owned())
+        .filter(|session| !session.is_empty())
+        .ok_or_else(session_context_missing)?;
+    let clock = Arc::clone(&ctx.clock);
+    let detached = task_db_call!(ctx, |conn| {
+        forge_dispatch::runs::stop_task_loop(&conn, clock.as_ref(), &session_id).map_err(|error| {
+            match &error {
+                forge_dispatch::errors::DispatchError::NotBound => ForgeMcpError::not_bound(),
+                _ => ForgeMcpError::from_dispatch(&error),
+            }
+        })
+    })?;
+    Ok([
+        format!("✓ 已解除调度绑定：{}", detached.slug),
+        format!("- 容器：{}", detached.slug),
+        "- 运行：未结束（容器任务与并发名额保持原状）".to_owned(),
+        "- 已记录：run.driver_detached".to_owned(),
+        next_step(&format!(
+            "本会话结束响应不再自动领取；需要恢复调度时调用 claim_task(slug=\"{}\") 重新绑定",
+            detached.slug
+        )),
+    ]
+    .join("\n"))
 }
 
 pub(crate) fn session_context_missing() -> ForgeMcpError {

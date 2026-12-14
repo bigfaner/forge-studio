@@ -11,8 +11,9 @@ use support::{call_tool, project_key_of, session, ui_transition};
 
 use forge_mcp::ForgeMcpError;
 
-const EXPECTED_TOOL_NAMES: [&str; 36] = [
+const EXPECTED_TOOL_NAMES: [&str; 37] = [
     "claim_task",
+    "stop_task_loop",
     "submit_triage",
     "create_spec",
     "update_spec",
@@ -98,7 +99,9 @@ async fn tools_list_exposes_exactly_the_builtin_tools() {
         "task_loop",
     ] {
         assert!(
-            !names.iter().any(|n| n.contains(banned)),
+            !names
+                .iter()
+                .any(|n| n.contains(banned) && *n != "stop_task_loop"),
             "工具集不应含 {banned} 类工具：{names:?}"
         );
     }

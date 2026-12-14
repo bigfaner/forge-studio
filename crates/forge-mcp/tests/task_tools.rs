@@ -240,10 +240,9 @@ async fn task_tool_registry_is_exactly_the_eleven_dsh_names() {
     );
     for banned in ["dispatch", "stop_loop", "task_loop", "run_loop"] {
         assert!(
-            !tools
-                .tools
-                .iter()
-                .any(|tool| tool.name.as_ref().contains(banned)),
+            !tools.tools.iter().any(|tool| {
+                tool.name.as_ref().contains(banned) && tool.name.as_ref() != "stop_task_loop"
+            }),
             "工具集不应含 {banned} 类工具"
         );
     }

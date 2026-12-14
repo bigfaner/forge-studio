@@ -157,6 +157,7 @@ pub fn claim_step(
     // 判定序第 4 步：名额预检先于领取判定（池空而名额被占也回执达到并发上限）；
     // 事务内的并发上限谓词仍是原子防线。
     if in_progress_count(conn, project_key, slug)? >= CONCURRENCY_LIMIT {
+        reattach_detached_owner(conn, clock, input)?;
         return Ok(ClaimReceipt::ConcurrencyLimitReached {
             busy: busy_tasks(conn, clock, input)?,
         });
@@ -244,6 +245,36 @@ fn worker_started(events: &[crate::events::DispatchEvent], attempt_id: &str) -> 
         event.entity_id.as_deref() == Some(attempt_id)
             && event.event_type == EventType::AttemptWorkerStarted
     })
+}
+
+/// 解绑重连例外（裁决 53）：容器因 `stop_task_loop` 无活跃驱动且执行中尝试
+/// 归属本会话尚未启动时，重绑活跃驱动；回执仍是达到并发上限。
+fn reattach_detached_owner(
+    conn: &Connection,
+    clock: &dyn Clock,
+    input: &ClaimStepInput<'_>,
+) -> Result<(), DispatchError> {
+    let events = EventLog::new(conn, clock).list_by_scope(
+        input.project_key,
+        Stream::Attempt,
+        Some(input.slug),
+    )?;
+    let owned_unstarted = executing(&fold(&events), |task_id| {
+        task_status(conn, input.project_key, task_id).ok().flatten()
+    })
+    .into_iter()
+    .any(|record| {
+        record.session_id.as_deref() == Some(input.session_id)
+            && !worker_started(&events, &record.attempt_id)
+    });
+    if owned_unstarted {
+        RunLog::new(conn, clock).reattach_if_detached(
+            input.project_key,
+            input.slug,
+            input.session_id,
+        )?;
+    }
+    Ok(())
 }
 
 /// 判定序 1：容器内未解除的待裁决清单（design 2.4 第 5 条按 kind 解除谓词）。
@@ -586,7 +617,7 @@ fn u32_col(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<u32> {
     Ok(u32::try_from(row.get::<_, i64>(index)?).unwrap_or(u32::MAX))
 }
 
-fn task_status(
+pub(crate) fn task_status(
     conn: &Connection,
     project_key: &str,
     task_id: &str,

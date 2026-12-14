@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "session_id": {
+      "default": null,
+      "description": "Session id with agent prefix, injected by the hook. Never fill by hand; absent calls are rejected.",
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

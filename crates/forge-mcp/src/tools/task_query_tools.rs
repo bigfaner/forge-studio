@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use forge_task::list::{ListSort, ListTasksInput, TaskStatsInput};
 use forge_task::machines::TaskStatus;
 use forge_task::query::{QueryInclude, QueryTaskInput};
@@ -39,7 +41,7 @@ fn route_query_task() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
 fn route_task_stats() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<TaskStatsArgs>(
         "task_stats",
-        "Read task-pool statistics: total count, distribution across the eight task statuses (zeroes included), and unmetPending (pending tasks whose prerequisites are not yet terminal). Optionally scoped to one container via slug; omitted = whole project. Read-only.",
+        "Read task-pool statistics: total count, distribution across the eight task statuses (zeroes included), and unmetPending (pending tasks whose prerequisites are not yet terminal). Container-scoped calls additionally carry the derived dispatch run status (running / awaiting_human / ended / never_opened). Optionally scoped to one container via slug; omitted = whole project. Read-only.",
         ctx_route!(handle_task_stats),
     )
 }
@@ -256,26 +258,42 @@ async fn handle_task_stats(ctx: &ServerCtx, args: TaskStatsArgs) -> Result<Strin
         .slug
         .as_deref()
         .map_or("整个项目".to_owned(), |slug| format!("容器 {slug}"));
-    let stats = task_db_call!(ctx, |conn| {
+    let clock = Arc::clone(&ctx.clock);
+    let stats_and_run = task_db_call!(ctx, |conn| {
         let input = TaskStatsInput {
             project_key: &project_key,
             slug: args.slug.as_deref(),
         };
-        forge_task::list::task_stats(&conn, &input).map_err(|err| ForgeMcpError::from_task(&err))
-    })?;
-    let pending = stats.by_status.get("pending").copied().unwrap_or(0);
-    let mut lines = vec![
-        format!(
-            "json: {}",
-            json!({
-                "total": stats.total,
-                "byStatus": stats.by_status,
-                "unmetPending": stats.unmet_pending,
+        let stats = forge_task::list::task_stats(&conn, &input)
+            .map_err(|err| ForgeMcpError::from_task(&err))?;
+        let run_status = args
+            .slug
+            .as_deref()
+            .map(|slug| {
+                forge_dispatch::runs::run_status(&conn, clock.as_ref(), &project_key, slug)
+                    .map_err(|error| ForgeMcpError::from_dispatch(&error))
             })
-        ),
+            .transpose()?;
+        Ok((stats, run_status))
+    })?;
+    let (stats, run_status) = stats_and_run;
+    let pending = stats.by_status.get("pending").copied().unwrap_or(0);
+    let mut json_line = json!({
+        "total": stats.total,
+        "byStatus": stats.by_status,
+        "unmetPending": stats.unmet_pending,
+    });
+    if let Some(status) = run_status {
+        json_line["runStatus"] = json!(status.as_str());
+    }
+    let mut lines = vec![
+        format!("json: {json_line}"),
         format!("- total: {}", stats.total),
         format!("- unmetPending: {}", stats.unmet_pending),
     ];
+    if let Some(status) = run_status {
+        lines.push(format!("- 运行状态：{}", status.label()));
+    }
     for status in TaskStatus::all() {
         let count = stats.by_status.get(status.as_str()).copied().unwrap_or(0);
         lines.push(format!("- {}: {}", status.as_str(), count));

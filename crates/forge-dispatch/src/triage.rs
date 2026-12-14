@@ -189,13 +189,22 @@ pub fn triage_branch(
         &candidate.task_id,
     )?;
     match classify(&events, conn, input.project_key, &candidate.task_id)? {
-        TriagePhase::Pending { requested_seq } => Ok(Some(ClaimReceipt::TriageInProgress {
-            slug: input.slug.to_owned(),
-            local_id: candidate.local_id,
-            analyst_dispatched: events.iter().any(|event| {
-                event.event_type == EventType::TriageAnalystDispatched && event.seq > requested_seq
-            }),
-        })),
+        TriagePhase::Pending { requested_seq } => {
+            // 解绑重连例外（裁决 53）：已解绑容器命中处置待提交时，任意会话可重绑活跃驱动。
+            RunLog::new(conn, clock).reattach_if_detached(
+                input.project_key,
+                input.slug,
+                input.session_id,
+            )?;
+            Ok(Some(ClaimReceipt::TriageInProgress {
+                slug: input.slug.to_owned(),
+                local_id: candidate.local_id,
+                analyst_dispatched: events.iter().any(|event| {
+                    event.event_type == EventType::TriageAnalystDispatched
+                        && event.seq > requested_seq
+                }),
+            }))
+        }
         TriagePhase::Cached(decision) => {
             replay_cached_decision(conn, clock, input, &candidate, &decision)
         }
