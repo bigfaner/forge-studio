@@ -1,4 +1,4 @@
-//! 目录键注册表契约测试：九键、描述文本逐字一致、解析规则与缺参形态。
+//! 目录键注册表契约测试：十一键、描述文本逐字一致、解析规则与缺参形态。
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -19,7 +19,7 @@ fn empty_params() -> DirParams {
 }
 
 #[test]
-fn registry_holds_exactly_nine_keys_in_order() {
+fn registry_holds_exactly_eleven_keys_in_order() {
     let keys: Vec<&str> = registry().iter().map(|e| e.key).collect();
     assert_eq!(
         keys,
@@ -33,6 +33,8 @@ fn registry_holds_exactly_nine_keys_in_order() {
             "project.worktrees_dir",
             "spec.dir",
             "spec.dossier_dir",
+            "task_loop.runtime_dir",
+            "task_loop.task_dir",
         ]
     );
 }
@@ -64,6 +66,14 @@ fn descriptions_are_verbatim_with_reference() {
     assert_eq!(description_of("project.worktrees_dir"), "Worktree根目录");
     assert_eq!(description_of("spec.dir"), "规格目录");
     assert_eq!(description_of("spec.dossier_dir"), "任务卷宗目录");
+    assert_eq!(
+        description_of("task_loop.runtime_dir"),
+        "任务循环运行时数据根（dispatch 派发日志与各任务目录在此）"
+    );
+    assert_eq!(
+        description_of("task_loop.task_dir"),
+        "任务循环任务目录（resume.md 进度文件与证据产物在此）"
+    );
 }
 
 #[test]
@@ -108,6 +118,13 @@ fn paramless_keys_resolve_to_expected_paths() -> Result<(), Box<dyn Error>> {
         PathBuf::from(r"Z:\project\demo")
             .join(".forge")
             .join("worktrees")
+    );
+    assert_eq!(
+        dir_of("task_loop.runtime_dir"),
+        PathBuf::from(r"X:\forge-home")
+            .join("projects")
+            .join("Z-project-demo@fd13f7e6")
+            .join("task-dispatch")
     );
     Ok(())
 }
@@ -163,7 +180,7 @@ fn unknown_key_error_carries_valid_keys() {
     };
     assert_eq!(err.code(), "ERR_DIR_PATH_INVALID");
     assert!(err.to_string().contains("bogus.key"));
-    assert_eq!(valid.len(), 9);
+    assert_eq!(valid.len(), 11);
 }
 
 #[test]

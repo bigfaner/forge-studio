@@ -159,6 +159,47 @@ pub fn registry() -> Vec<DirKeyEntry> {
             },
         },
     ]
+    .into_iter()
+    .chain(task_loop_entries())
+    .collect()
+}
+
+fn task_loop_entries() -> Vec<DirKeyEntry> {
+    vec![
+        DirKeyEntry {
+            key: "task_loop.runtime_dir",
+            description: "任务循环运行时数据根（dispatch 派发日志与各任务目录在此）",
+            deps: &["project.runtime_dir"],
+            params: &[],
+            resolve: |_sources, resolved, _params| {
+                let runtime =
+                    resolved
+                        .get("project.runtime_dir")
+                        .ok_or(DirError::UnresolvedDep {
+                            key: "task_loop.runtime_dir",
+                            dep: "project.runtime_dir".to_owned(),
+                        })?;
+                Ok(runtime.join("task-dispatch"))
+            },
+        },
+        DirKeyEntry {
+            key: "task_loop.task_dir",
+            description: "任务循环任务目录（resume.md 进度文件与证据产物在此）",
+            deps: &["task_loop.runtime_dir"],
+            params: &["localId"],
+            resolve: |_sources, resolved, params| {
+                let local_id = require_param("task_loop.task_dir", params, "localId")?;
+                let runtime =
+                    resolved
+                        .get("task_loop.runtime_dir")
+                        .ok_or(DirError::UnresolvedDep {
+                            key: "task_loop.task_dir",
+                            dep: "task_loop.runtime_dir".to_owned(),
+                        })?;
+                Ok(runtime.join(local_id))
+            },
+        },
+    ]
 }
 
 fn require_param(

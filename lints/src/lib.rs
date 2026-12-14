@@ -68,11 +68,27 @@ pub fn internal_allowed() -> BTreeMap<&'static str, &'static [&'static str]> {
     [
         (
             "forge-cli",
-            &["forge-mcp", "forge-spec", "forge-infra", "forge-db"][..],
+            &[
+                "forge-mcp",
+                "forge-dispatch",
+                "forge-spec",
+                "forge-infra",
+                "forge-db",
+            ][..],
+        ),
+        (
+            "forge-dispatch",
+            &["forge-task", "forge-spec", "forge-infra", "forge-db"][..],
         ),
         (
             "forge-mcp",
-            &["forge-spec", "forge-task", "forge-infra", "forge-db"][..],
+            &[
+                "forge-dispatch",
+                "forge-spec",
+                "forge-task",
+                "forge-infra",
+                "forge-db",
+            ][..],
         ),
         ("forge-spec", &["forge-infra", "forge-db"][..]),
         ("forge-task", &["forge-infra", "forge-db"][..]),
@@ -88,7 +104,10 @@ pub fn internal_allowed() -> BTreeMap<&'static str, &'static [&'static str]> {
 pub fn external_exclusive() -> BTreeMap<&'static str, &'static [&'static str]> {
     [
         ("rmcp", &["forge-mcp"][..]),
-        ("rusqlite", &["forge-db", "forge-spec", "forge-task"][..]),
+        (
+            "rusqlite",
+            &["forge-db", "forge-dispatch", "forge-spec", "forge-task"][..],
+        ),
         ("tokio", &["forge-mcp"][..]),
         ("clap", &["forge-cli"][..]),
     ]

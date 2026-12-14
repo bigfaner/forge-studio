@@ -336,6 +336,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "forge-dispatch"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "forge-db",
+ "forge-infra",
+ "forge-spec",
+ "forge-task",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
 name = "forge-infra"
 version = "0.1.0"
 dependencies = [
@@ -360,6 +376,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "forge-db",
+ "forge-dispatch",
  "forge-infra",
  "forge-spec",
  "forge-task",

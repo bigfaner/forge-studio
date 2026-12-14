@@ -993,7 +993,7 @@ fn assert_dir(actual: &Value, expected: &Path) {
 }
 
 #[tokio::test]
-async fn forge_dirs_lists_all_nine_keys_with_resolved_paths() {
+async fn forge_dirs_lists_all_eleven_keys_with_resolved_paths() {
     let session = session();
     let value = call_dir(
         &session,
@@ -1004,7 +1004,7 @@ async fn forge_dirs_lists_all_nine_keys_with_resolved_paths() {
     .expect("forge_dirs 应成功");
     assert_eq!(value["ok"], true);
     let paths = value["paths"].as_array().expect("paths 应为数组");
-    assert_eq!(paths.len(), 9, "注册表恰九键：{value}");
+    assert_eq!(paths.len(), 11, "注册表恰十一键：{value}");
     assert_dir(&dir_row(&value, "forge.home")["dir"], &session.forge_home);
     assert_dir(
         &dir_row(&value, "project.probes_dir")["dir"],
@@ -1020,6 +1020,9 @@ async fn forge_dirs_lists_all_nine_keys_with_resolved_paths() {
     let dossier = dir_row(&value, "spec.dossier_dir");
     assert_eq!(dossier["dir"], Value::Null);
     assert_eq!(dossier["params"], json!(["slug", "localId"]));
+    let task_dir = dir_row(&value, "task_loop.task_dir");
+    assert_eq!(task_dir["dir"], Value::Null);
+    assert_eq!(task_dir["params"], json!(["localId"]));
 }
 
 #[tokio::test]

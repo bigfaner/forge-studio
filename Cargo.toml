@@ -10,6 +10,7 @@ publish = false
 
 [workspace.dependencies]
 forge-db = { path = "crates/forge-db" }
+forge-dispatch = { path = "crates/forge-dispatch" }
 forge-infra = { path = "crates/forge-infra" }
 forge-spec = { path = "crates/forge-spec" }
 forge-task = { path = "crates/forge-task" }

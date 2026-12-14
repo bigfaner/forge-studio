@@ -123,16 +123,22 @@ async fn spec_and_task_tools_share_one_open_with_single_migration_application() 
         .version;
     let mut spec_max = 0;
     let mut task_max = 0;
+    let mut dispatch_max = 0;
     for (domain, version) in &rows {
         match domain.as_str() {
             forge_spec::migrations::SPEC_DOMAIN => spec_max = spec_max.max(*version),
             "task-loop" => task_max = task_max.max(*version),
+            forge_dispatch::migrations::STUDIO_DOMAIN => dispatch_max = dispatch_max.max(*version),
             other => panic!("schema_meta 出现未知域：{other}"),
         }
     }
     assert_eq!(
-        (spec_max, task_max),
-        (spec_top, 4),
+        (spec_max, task_max, dispatch_max),
+        (
+            spec_top,
+            4,
+            forge_dispatch::migrations::STUDIO_VERSION_CEILING
+        ),
         "两侧工具应看到同一份 schema_meta：{rows:?}"
     );
     let digests: i64 = conn
@@ -142,7 +148,9 @@ async fn spec_and_task_tools_share_one_open_with_single_migration_application() 
         .expect("migration_digests 计数失败");
     assert_eq!(
         usize::try_from(digests).expect("计数非法"),
-        forge_spec::migrations::spec_migrations().len() + task_migrations.len(),
-        "两域指纹应各登记一次"
+        forge_spec::migrations::spec_migrations().len()
+            + task_migrations.len()
+            + forge_dispatch::migrations::dispatch_migrations().len(),
+        "各域指纹应各登记一次"
     );
 }

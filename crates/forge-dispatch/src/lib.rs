@@ -1,0 +1,44 @@
+//! 调度域地基：forge-studio 域 `dispatch_events` 迁移、只追加事件日志与 `DispatchService` 外观（连接锁不跨 `.await`，借用只在同步闭包内存活）。
+
+pub mod errors;
+pub mod events;
+pub mod migrations;
+
+use std::sync::Arc;
+
+use forge_infra::ports::Clock;
+use rusqlite::Connection;
+
+use crate::errors::DispatchError;
+
+#[derive(Clone)]
+pub struct DispatchService {
+    conn: forge_db::SharedConn,
+    clock: Arc<dyn Clock>,
+}
+
+impl std::fmt::Debug for DispatchService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DispatchService").finish_non_exhaustive()
+    }
+}
+
+impl DispatchService {
+    #[must_use]
+    pub fn new(conn: forge_db::SharedConn, clock: Arc<dyn Clock>) -> Self {
+        Self { conn, clock }
+    }
+
+    #[must_use]
+    pub fn shared_conn(&self) -> forge_db::SharedConn {
+        Arc::clone(&self.conn)
+    }
+
+    pub fn with_event_log<T>(
+        &self,
+        f: impl FnOnce(&Connection, &dyn Clock) -> Result<T, DispatchError>,
+    ) -> Result<T, DispatchError> {
+        let guard = self.conn.lock().map_err(|_| DispatchError::PoisonedLock)?;
+        f(&guard, self.clock.as_ref())
+    }
+}

@@ -1,0 +1,23 @@
+[package]
+name = "forge-dispatch"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+forge-db.workspace = true
+forge-infra.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+forge-spec.workspace = true
+forge-task.workspace = true
+
+[lints]
+workspace = true

@@ -63,6 +63,7 @@ pub fn open_forge_db(
     let backup_date = clock.now().format("%Y-%m-%d").to_string();
     let spec_migrations = forge_spec::migrations::spec_migrations();
     let task_migrations = forge_task::migrations::task_migrations();
+    let dispatch_migrations = forge_dispatch::migrations::dispatch_migrations();
     let domains = [
         (
             forge_spec::migrations::SPEC_DOMAIN,
@@ -71,6 +72,10 @@ pub fn open_forge_db(
         (
             forge_task::migrations::TASK_DOMAIN,
             task_migrations.as_slice(),
+        ),
+        (
+            forge_dispatch::migrations::STUDIO_DOMAIN,
+            dispatch_migrations.as_slice(),
         ),
     ];
     forge_db::open_shared(&file, &domains, &backup_date).map_err(|e| ForgeMcpError::from_open(&e))
