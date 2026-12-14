@@ -3,7 +3,7 @@
 
 use chrono::SecondsFormat;
 use forge_infra::ports::Clock;
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 
 use crate::audit::{AuditActor, AuditAppend, TaskRecordRepo};
 use crate::errors::TaskError;
@@ -83,7 +83,7 @@ fn write_transition(
         return Err(TaskError::ReasonRequired);
     }
 
-    let tx = conn.unchecked_transaction()?;
+    let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     let task = TaskRepo::new(&tx);
     let from = task
         .status_of(input.project_key, input.task_id)?
@@ -167,7 +167,7 @@ pub fn revise_and_requeue(
         return Err(TaskError::ReasonRequired);
     }
 
-    let tx = conn.unchecked_transaction()?;
+    let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     let task = TaskRepo::new(&tx);
     let from = task
         .status_of(requeue.project_key, requeue.task_id)?

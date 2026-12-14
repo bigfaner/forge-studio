@@ -597,6 +597,51 @@ fn requeue_rejects_blank_reason_and_unknown_task_without_writing() {
     assert_eq!(record_count(&conn, task_id), baseline);
 }
 
+/// WAL 下 deferred 写事务先建快照后升级写锁：并发写者在快照建立后提交，
+/// 升级即撞 BUSY_SNAPSHOT（busy_timeout 救不了）。写事务必须在 BEGIN 处取写锁。
+#[test]
+fn transition_write_tx_takes_the_write_lock_at_begin() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let db_path = root.path().join("t.db");
+    let conn = open_task_db(&db_path);
+    let mut conn_b = open_task_db(&db_path);
+    let clock = fixed_clock();
+    let task = fixture(&conn, &clock);
+    let task_id = task.task_id.as_str();
+
+    let blocker = conn_b
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .expect("begin immediate blocker tx");
+    blocker
+        .execute(
+            "UPDATE task_tasks SET brief = brief WHERE id = ?1",
+            rusqlite::params![task_id],
+        )
+        .expect("blocker holds the write lock");
+
+    let result = std::thread::scope(|scope| {
+        let worker = scope.spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let result = transition_programmatic(
+                &conn,
+                &clock,
+                &input(task_id, TaskStatus::InProgress, "并发领取"),
+                TaskAction::ClaimTask,
+            );
+            (result, conn)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        blocker
+            .commit()
+            .expect("blocker commits while worker is mid-tx");
+        worker.join().expect("worker thread")
+    });
+
+    let (result, conn) = result;
+    result.expect("transition must not fail with BUSY_SNAPSHOT after a concurrent commit");
+    assert_eq!(status_of(&conn, task_id), "in_progress");
+}
+
 #[test]
 fn program_face_rejects_terminal_source() {
     let root = tempfile::tempdir().expect("tempdir");

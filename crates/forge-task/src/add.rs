@@ -17,7 +17,7 @@
 use chrono::SecondsFormat;
 use forge_infra::ports::Clock;
 use forge_infra::tiers::Tier;
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 
 use crate::audit::{AuditActor, AuditAppend, TaskRecordRepo};
 use crate::errors::{BatchItemError, TaskError};
@@ -78,7 +78,7 @@ pub fn add_task(
 ) -> Result<AddTaskResult, TaskError> {
     assert_container_slug_allowed(input.project_key, input.slug)?;
     assert_fix_input_contract(input)?;
-    let tx = conn.unchecked_transaction()?;
+    let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     let result = add_task_in_tx(&tx, clock, input)?;
     tx.commit()?;
     Ok(result)
@@ -511,7 +511,7 @@ pub fn batch_add_tasks(
     }
     let now = clock.now().to_rfc3339_opts(SecondsFormat::Millis, true);
 
-    let tx = conn.unchecked_transaction()?;
+    let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     let repo = TaskRepo::new(&tx);
     let mut ids = Vec::with_capacity(input.tasks.len());
     for item in input.tasks {
