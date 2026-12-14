@@ -6,7 +6,7 @@
 - **八种状态**：`pending`（待领取）、`in_progress`（进行中）、`completed`（已完成）、`blocked`（受阻）、`suspended`（挂起）、`interrupted`（已中断）、`skipped`（已跳过）、`rejected`（已拒绝）。
 - **下一步指引**：写工具的成功回执末尾都带至少一条动词性指令；照做即可推进流程，不需要另记流程图。
 
-成功回执统一形状：一个 JSON 对象（各工具字段见下）+ 一段模型可见文本（首行 `✓`，末行为下一步指引）。失败统一为工具失败信封：`code`（错误码）、`message`（原因）、`fix_hint`（改法）。**所有错误按 code 判断，不要按 message 文案匹配。**
+成功回执统一形状：一个 JSON 对象（各工具字段见下）+ 一段模型可见文本（首行 `✓`，末行为下一步指引）。失败统一为工具失败信封：`code`（错误码）、`message`（原因）、`hint`（改法）。**所有错误按 code 判断，不要按 message 文案匹配。**
 
 先看一个完整场景（自检好不好用）：
 
@@ -61,7 +61,7 @@
 | code | 场景 | 调用方怎么做 |
 |---|---|---|
 | `ERR_BATCH_INVALID` | 整批不合格的信封外壳 | 读 `errors[]` 逐条改，**一次调用**重交全批 |
-| `ERR_DUP_LOCAL_ID` / `ERR_FIELD_REQUIRED` / `ERR_AC_REQUIRED` / `ERR_TIERS_REQUIRED` / `ERR_TIERS_INVALID` / `ERR_TIERS_OUTSIDE_SPEC` / `ERR_CONTEXT_INVALID` / `ERR_SCOPE_*` / `ERR_EXPERT_INVALID` / `ERR_EXPERT_UNAVAILABLE` | 逐项字段校验 | 按 `field` 与 `fix_hint` 修正该项 |
+| `ERR_DUP_LOCAL_ID` / `ERR_FIELD_REQUIRED` / `ERR_AC_REQUIRED` / `ERR_TIERS_REQUIRED` / `ERR_TIERS_INVALID` / `ERR_TIERS_OUTSIDE_SPEC` / `ERR_CONTEXT_INVALID` / `ERR_SCOPE_*` / `ERR_EXPERT_INVALID` / `ERR_EXPERT_UNAVAILABLE` | 逐项字段校验 | 按 `field` 与 `hint` 修正该项 |
 | `ERR_DEPENDENCY_DANGLING` / `ERR_DEPENDENCY_CYCLE` | 依赖悬空/成环（含批内环，回报完整环路径） | 调整 depends_on 去掉环，再整批重交 |
 | `ERR_TASK_NOT_FOUND` | fix_of 源任务不存在 | 核对 slug/local_id |
 | `ERR_BLOCK_SOURCE_IN_PROGRESS` / `ERR_BLOCK_SOURCE_TERMINAL` / `ERR_BLOCK_SOURCE_REQUIRED` / `ERR_FIX_LOCAL_ID_FORM` / `ERR_CHAIN_DEPTH_EXCEEDED` | 修复链条件不满足 | 深度超限时改拆商议卡（`disc-<n>`，block_source=false）或另起容器 |
@@ -99,7 +99,7 @@
 | `ERR_TASK_NOT_FOUND` | 无此卡 | 核对键 |
 | `ERR_TASK_LOCKED` | 状态不在三种可改态 | 用 `transition_task` / `requeue_task` 先纠偏 |
 | `ERR_CYCLE_DETECTED` | 依赖成环 | 去边重调 |
-| `ERR_AC_REQUIRED` / `ERR_TIERS_REQUIRED` / `ERR_TIERS_INVALID` / `ERR_EXPERT_*` / `ERR_CONTEXT_INVALID` | 字段校验 | 按 fix_hint 修 |
+| `ERR_AC_REQUIRED` / `ERR_TIERS_REQUIRED` / `ERR_TIERS_INVALID` / `ERR_EXPERT_*` / `ERR_CONTEXT_INVALID` | 字段校验 | 按 hint 修 |
 | `ERR_INPUT_CONTRACT` | depends_on 形制非法 | 按提示补 add/remove |
 
 ---
@@ -196,7 +196,7 @@
 | `ERR_RUNTIME_EVIDENCE_REQUIRED` / `ERR_EVIDENCE_TIER_NOT_IN_ARTIFACTS` | 档位门：缺真机证据/测试路径不在产物里 | 补证据或申报欠账；tiers 路径收进 artifacts |
 | `ERR_EVIDENCE_DEBT_SPEC_FILE_INVALID` / `ERR_EVIDENCE_DEBT_CHECKOUT_ROOT_UNAVAILABLE` | 欠账门：非旅程规格文件/检出不可用 | 换合法欠账文件或改带真机证据 |
 | `ERR_DELIVERY_COMMIT_REQUIRED` / `ERR_FILES_UNION_MISMATCH` | 提交物门：缺提交哈希/顶层清单≠分组并集−删除 | 修 files 或补 commit_hash |
-| `ERR_SUMMARY_REQUIRED` / `ERR_BLOCK_CLASSIFICATION_REQUIRED` / `ERR_BLOCK_SOURCE_REQUIRED` | 形状缺失 | 按 fix_hint 补 |
+| `ERR_SUMMARY_REQUIRED` / `ERR_BLOCK_CLASSIFICATION_REQUIRED` / `ERR_BLOCK_SOURCE_REQUIRED` | 形状缺失 | 按 hint 补 |
 | `ERR_TASK_LOCKED` / `ERR_INVALID_TRANSITION` | 任务不在可结算态 | 查状态，走纠偏工具 |
 
 **先后关系**：领取之后；成功/受阻都终结本次尝试，下一张由调度工具领取。

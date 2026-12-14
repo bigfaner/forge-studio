@@ -50,7 +50,7 @@ fn batch_problem(index: usize, field: &str, code: &str, message: String, fix_hin
     object.insert("field".into(), json!(field));
     object.insert("code".into(), json!(code));
     object.insert("message".into(), Value::String(message));
-    object.insert("fixHint".into(), json!(fix_hint));
+    object.insert("hint".into(), json!(fix_hint));
     Value::Object(object)
 }
 

@@ -44,7 +44,7 @@ impl ForgeMcpError {
                             "field": item.field,
                             "code": item.code,
                             "message": item.message,
-                            "fixHint": item.fix_hint,
+                            "hint": item.fix_hint,
                         })
                     })
                     .collect::<Vec<_>>(),
