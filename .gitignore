@@ -13,6 +13,7 @@
 # Forge 过程产物、工作树、运行态数据与走查媒体（specs/adr/roundtables 正本保留入 git）
 /.forge/probes/
 /.forge/spikes/
+/.forge/roundtables/
 /.forge/tmp/
 /.forge/worktrees/
 /.forge/logs/
