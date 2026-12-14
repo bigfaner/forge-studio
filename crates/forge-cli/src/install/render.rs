@@ -72,6 +72,7 @@ fn expert_tool_name(host: Host, tool: &str) -> Result<Vec<&'static str>, RenderE
             "write" => name("Write"),
             "pwsh" => name("Bash"),
             "todo_write" => name("TodoWrite"),
+            "job_list" | "job_output" | "job_kill" => Ok(vec![]),
             _ => Err(RenderError::UnmappedTool(tool.to_string())),
         },
         Host::Antigravity => match tool {
@@ -79,7 +80,7 @@ fn expert_tool_name(host: Host, tool: &str) -> Result<Vec<&'static str>, RenderE
             "edit" => name("edit_file"),
             "write" => name("write_file"),
             "pwsh" => Ok(vec!["run_command", "manage_task"]),
-            "todo_write" => Ok(vec![]),
+            "todo_write" | "job_list" | "job_output" | "job_kill" => Ok(vec![]),
             _ => Err(RenderError::UnmappedTool(tool.to_string())),
         },
     }

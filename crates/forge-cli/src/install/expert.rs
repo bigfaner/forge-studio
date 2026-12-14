@@ -37,6 +37,46 @@ pub(crate) const EXPERTS: &[(&str, &str)] = &[
         "task-reviewer",
         include_str!("../../assets/experts/task-reviewer.md"),
     ),
+    (
+        "feature-builder",
+        include_str!("../../assets/experts/feature-builder.md"),
+    ),
+    (
+        "refactor-surgeon",
+        include_str!("../../assets/experts/refactor-surgeon.md"),
+    ),
+    (
+        "ui-craftsman",
+        include_str!("../../assets/experts/ui-craftsman.md"),
+    ),
+    (
+        "tech-writer",
+        include_str!("../../assets/experts/tech-writer.md"),
+    ),
+    (
+        "test-runner",
+        include_str!("../../assets/experts/test-runner.md"),
+    ),
+    (
+        "test-script-author",
+        include_str!("../../assets/experts/test-script-author.md"),
+    ),
+    (
+        "test-contract-author",
+        include_str!("../../assets/experts/test-contract-author.md"),
+    ),
+    (
+        "test-journey-author",
+        include_str!("../../assets/experts/test-journey-author.md"),
+    ),
+    (
+        "triage-analyst",
+        include_str!("../../assets/experts/triage-analyst.md"),
+    ),
+    (
+        "forge-worker",
+        include_str!("../../assets/experts/forge-worker.md"),
+    ),
 ];
 
 fn expert_file(host: super::render::Host, agents: &Path, name: &str) -> PathBuf {

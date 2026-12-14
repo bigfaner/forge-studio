@@ -41,6 +41,14 @@ pub(crate) const SKILLS: &[(&str, &str)] = &[
         "to-tasks",
         include_str!("../../assets/skills/to-tasks/SKILL.md"),
     ),
+    (
+        "run-tasks",
+        include_str!("../../assets/skills/run-tasks/SKILL.md"),
+    ),
+    (
+        "submit-task",
+        include_str!("../../assets/skills/submit-task/SKILL.md"),
+    ),
 ];
 
 #[derive(Debug)]
