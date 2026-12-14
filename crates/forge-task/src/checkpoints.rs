@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use chrono::SecondsFormat;
 use forge_infra::ports::Clock;
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 use serde_json::Value;
 
 use crate::errors::TaskError;
@@ -114,7 +114,7 @@ pub fn append_checkpoint(
             wave_seq,
         });
     }
-    let tx = conn.unchecked_transaction()?;
+    let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     let checkpoint = CheckpointRepo::new(&tx).append(input, wave_seq, &now_of(clock))?;
     tx.commit()?;
     Ok(checkpoint)

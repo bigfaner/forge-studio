@@ -599,8 +599,16 @@ fn requeue_rejects_blank_reason_and_unknown_task_without_writing() {
 
 /// WAL 下 deferred 写事务先建快照后升级写锁：并发写者在快照建立后提交，
 /// 升级即撞 BUSY_SNAPSHOT（busy_timeout 救不了）。写事务必须在 BEGIN 处取写锁。
+/// 事件同步：阻塞方先持写锁，worker 卡上 BEGIN 时经 busy_handler 发信号，阻塞方
+/// 收到后再提交；deferred 升级竞争不回调 busy_handler（SQLite 升级路径不重试），
+/// 故 deferred 实现下 worker 先行报错收场，测试必红，无固定 sleep。
 #[test]
 fn transition_write_tx_takes_the_write_lock_at_begin() {
+    enum WorkerSignal {
+        BlockedOnLock,
+        Finished,
+    }
+
     let root = tempfile::tempdir().expect("tempdir");
     let db_path = root.path().join("t.db");
     let conn = open_task_db(&db_path);
@@ -619,26 +627,40 @@ fn transition_write_tx_takes_the_write_lock_at_begin() {
         )
         .expect("blocker holds the write lock");
 
-    let result = std::thread::scope(|scope| {
+    let (signal_tx, signal_rx) = std::sync::mpsc::channel::<WorkerSignal>();
+    let mut conn = conn;
+    conn.busy_handler(Some({
+        let signal_tx = signal_tx.clone();
+        move |attempts| {
+            if attempts == 0 {
+                let _ = signal_tx.send(WorkerSignal::BlockedOnLock);
+            }
+            attempts < 1_000
+        }
+    }))
+    .expect("install busy handler");
+
+    let (result, conn) = std::thread::scope(|scope| {
         let worker = scope.spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(300));
             let result = transition_programmatic(
                 &conn,
                 &clock,
                 &input(task_id, TaskStatus::InProgress, "并发领取"),
                 TaskAction::ClaimTask,
             );
+            let _ = signal_tx.send(WorkerSignal::Finished);
             (result, conn)
         });
-        std::thread::sleep(std::time::Duration::from_millis(700));
-        blocker
-            .commit()
-            .expect("blocker commits while worker is mid-tx");
+        match signal_rx.recv().expect("worker signal") {
+            WorkerSignal::BlockedOnLock => blocker
+                .commit()
+                .expect("blocker commits while worker waits on the write lock"),
+            WorkerSignal::Finished => blocker.commit().expect("release blocker tx"),
+        }
         worker.join().expect("worker thread")
     });
 
-    let (result, conn) = result;
-    result.expect("transition must not fail with BUSY_SNAPSHOT after a concurrent commit");
+    result.expect("transition must succeed after a concurrent commit, not fail with BUSY_SNAPSHOT");
     assert_eq!(status_of(&conn, task_id), "in_progress");
 }
 

@@ -489,7 +489,8 @@ fn with_tx<T>(
     conn: &Connection,
     f: impl FnOnce(&Connection) -> Result<T, SpecError>,
 ) -> Result<T, SpecError> {
-    let tx = conn.unchecked_transaction().map_err(|e| db(&e))?;
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| db(&e))?;
     let out = f(&tx)?;
     tx.commit().map_err(|e| db(&e))?;
     Ok(out)

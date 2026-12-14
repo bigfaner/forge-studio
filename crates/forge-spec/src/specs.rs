@@ -171,7 +171,11 @@ impl<'a> SpecService<'a> {
             let _ = self.doc_writer.discard(&doc_rel_path);
             return Err(e);
         }
-        let tx = self.conn.unchecked_transaction().map_err(|e| db(&e))?;
+        let tx = rusqlite::Transaction::new_unchecked(
+            self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )
+        .map_err(|e| db(&e))?;
         let outcome = (|| {
             let repos = Repos::new(&tx);
             repos.specs.insert(&row).map_err(|e| db(&e))?;
@@ -677,7 +681,8 @@ fn with_tx<T>(
     conn: &Connection,
     f: impl FnOnce(&Connection) -> Result<T, SpecError>,
 ) -> Result<T, SpecError> {
-    let tx = conn.unchecked_transaction().map_err(|e| db(&e))?;
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| db(&e))?;
     let out = f(&tx)?;
     tx.commit().map_err(|e| db(&e))?;
     Ok(out)

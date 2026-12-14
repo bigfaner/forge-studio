@@ -540,3 +540,71 @@ fn unknown_task_is_rejected() {
     let error = update_task(&conn, &clock, &base("ghost-spec", "9.9")).expect_err("unknown task");
     assert_eq!(error.code(), "ERR_TASK_NOT_FOUND");
 }
+
+/// 写事务必须在 BEGIN 处取写锁：阻塞方先持写锁，worker 卡上 BEGIN 时经 busy_handler
+/// 发信号，阻塞方收到后再提交；deferred 快照升级撞并发提交即 BUSY_SNAPSHOT。
+/// deferred 升级竞争不回调 busy_handler（SQLite 升级路径不重试），故 deferred 实现下
+/// worker 先行报错收场，测试必红。
+#[test]
+fn update_write_tx_takes_the_write_lock_at_begin() {
+    enum WorkerSignal {
+        BlockedOnLock,
+        Finished,
+    }
+
+    let root = tempfile::tempdir().expect("tempdir");
+    let db_path = root.path().join("t.db");
+    let conn = open_task_db(&db_path);
+    let mut conn_b = open_task_db(&db_path);
+    let clock = fixed_clock();
+    let card = add_fixture_task(&conn, &clock, "conc-spec", &[]);
+    let task_id = task_id_of(&conn, &card.local_id);
+    let local_id = card.local_id.clone();
+
+    let blocker = conn_b
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .expect("begin immediate blocker tx");
+    blocker
+        .execute(
+            "UPDATE task_tasks SET brief = brief WHERE id = ?1",
+            rusqlite::params![task_id],
+        )
+        .expect("blocker holds the write lock");
+
+    let (signal_tx, signal_rx) = std::sync::mpsc::channel::<WorkerSignal>();
+    let mut conn = conn;
+    conn.busy_handler(Some({
+        let signal_tx = signal_tx.clone();
+        move |attempts| {
+            if attempts == 0 {
+                let _ = signal_tx.send(WorkerSignal::BlockedOnLock);
+            }
+            attempts < 1_000
+        }
+    }))
+    .expect("install busy handler");
+
+    let (result, conn) = std::thread::scope(|scope| {
+        let worker_local_id = local_id.clone();
+        let worker = scope.spawn(move || {
+            let input = with_title(base("conc-spec", &worker_local_id), "并发修订");
+            let result = update_task(&conn, &clock, &input);
+            let _ = signal_tx.send(WorkerSignal::Finished);
+            (result, conn)
+        });
+        match signal_rx.recv().expect("worker signal") {
+            WorkerSignal::BlockedOnLock => blocker
+                .commit()
+                .expect("blocker commits while worker waits on the write lock"),
+            WorkerSignal::Finished => blocker.commit().expect("release blocker tx"),
+        }
+        worker.join().expect("worker thread")
+    });
+
+    result.expect("update must succeed after a concurrent commit, not fail with BUSY_SNAPSHOT");
+    assert_eq!(status_of(&conn, &task_id), "pending");
+    assert_eq!(
+        field_of(&conn, &local_id, "title").as_deref(),
+        Some("并发修订")
+    );
+}

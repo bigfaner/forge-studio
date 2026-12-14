@@ -14,7 +14,7 @@ use std::fmt::Write as _;
 use chrono::SecondsFormat;
 use forge_infra::ports::Clock;
 use forge_infra::tiers::Tier;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::audit::{AuditActor, AuditAppend, TaskRecordRepo};
 use crate::errors::TaskError;
@@ -74,7 +74,7 @@ pub fn update_task(
     }
     let sets = collect_field_sets(input)?;
 
-    let tx = conn.unchecked_transaction()?;
+    let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     let repo = TaskRepo::new(&tx);
     let task_id = repo
         .container_task_id(input.project_key, input.slug, input.local_id)?
