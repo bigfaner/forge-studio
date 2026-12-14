@@ -1,7 +1,6 @@
 # 测试策略：task-dispatch
 
-> 依据：`specs/task-dispatch/spec.md`（2.5 hook 入口集与宿主适配表、2.6 身份与项目寻址、2.9 纪律分发、2.10 结算后处理与收口、3.4 测试缝、3.5 真机取证、3.6 待真机核实、第 4 章裁决 36–46、第 5 章十目标判据及档位标注、附录 A 两份配置）、`design/api-usage.md`（hook 一节给出每个入口在两个宿主上的输入输出形状）、上游 `task-kernel/design/test-strategy.md`（接其第 6 节划定的边界）、`.forge/docs/architecture.md`「测试分层与模块的对应」、`AGENTS.md`「评审重点」第 2 条与「正式路径零测试后门与外部装配真机取证」条。参照实现 `dsh-forge@91a4736d`。
-> 本策略按新方案整体重写：hook 入口是 `forge hook <入口> --host <宿主>` 子命令（`crates/forge-cli/src/hook/{normalize,render}.rs`），进程内直接装配调度域并开与 MCP 同一个库（裁决 41）；会话身份由宿主 `PreToolUse` 并入工具参数，forge-mcp 从工具参数取身份交给调度域，`claim_task`、`submit_task`、`review_task_ac` 缺会话参数时拒绝（裁决 38/39）；Antigravity 本期只到契约，不做真机、不装 worker 定义（裁决 40）。
+> 依据：`specs/task-dispatch/spec.md`（2.4 调度状态与首次绑定、2.5 hook 入口集与双通道注入、2.6 身份与寻址、2.10 结算后处理、2.12 单表存储、3.4 测试缝、3.5 真机取证、3.6 待真机核实、第 4 章裁决 36–52、第 5 章十目标 178 条判据及档位标注、附录 A–B）、`design/design.md`（单表 `dispatch_events` DDL 与六流契约、`claim_step` 共享路径、双通道零文件注入与按 kind 待裁决解除）、`design/api-usage.md`（五工具与四 hook 入口两宿主形状）、上游 `task-kernel/design/test-strategy.md`、`.forge/docs/architecture.md`、`AGENTS.md`。参照实现 `dsh-forge@91a4736d`。
 > 只定「验证什么、在哪验证、拿什么替身」，不写测试代码；模块落点为建议，最终按实现者实际划分一一映射。
 
 ## 1. 分层选型
@@ -10,208 +9,151 @@
 
 | 层 | 判别锚 | 本切片落点 | 对应档位 |
 |---|---|---|---|
-| 单元 | 白盒，测试进程内、可触内部契约 | 编排门判定、处置在途推导、简报与处置提示词/收口指引合成、回执 kind 渲染、待裁决出现与解除、修正波次现算、hook 输入归一、按宿主渲染两组、注入内容合成（核心段+门禁）、场景码与错误码词表、拦停语一句合成 | function |
-| 集成（进程内） | 灰盒：测试进程内组装真实 forge-dispatch + forge-task + forge-spec + 真实临时文件库；时钟、git 经 3.4 的缝注入替身 | claim 六步全链、槽谓词并发（双连接）、调度状态与尝试的推导、身份缺席拒绝与项目寻址、四入口内核语义（归一后直调）、结算后处理五步、编排链、处置各行、待裁决、通知/飞轮指标落库、MCP 工具契约（rmcp 进程内传输）、安装文件操作（临时 HOME） | internal-api + public-api 的进程内可核部分 |
-| 子命令冒烟 | 真子进程：起 `forge hook <入口> --host <宿主>`，stdin 喂固定 JSON，断言 stdout 形状与退出码 | 四入口 × 两宿主的端到端契约（附录 A 输入 → api-usage 8.5 输出）、失败路径退出码恒 0 + 标准错误诊断 | public-api |
-| 真机取证 | 黑盒：进程外驱动真实 Claude Code 装配链 + 真实共库 | 目标 10 全部、git 真子进程落点核验、3.6 第 1、4 项 | public-api |
+| 单元 | 白盒，测试进程内、可触内部契约 | 单表六流事件折叠（`runs` / `attempts` / `triage` / `schedule` / `escalations`）、编排门判定、处置待提交与计次推导、简报/处置提示词/内联收尾指引纯内存合成、单源 `render_claim_receipt` 七 kind 渲染、`base_wave_seq` 修正波去重、hook 输入归一、按宿主渲染两组（含 Claude `Agent`/`Task` 与 Agy `invoke_subagent` 首条 prompt 改写、系统提示纪律注入、`block+reason` / `continue+reason`）、场景码/流/错误码常量表 | function |
+| 集成（进程内） | 灰盒：测试进程内组装真实 forge-dispatch + forge-task + forge-spec + 真实临时文件库；时钟、git 经 3.4 的缝注入替身 | 单表 `dispatch_events` 迁移/约束/索引/触发器与 dsh 四域隔离、`EXPLAIN QUERY PLAN` 索引命中、claim 六步全链与零生成文件、首次 `claim_task` 绑定与多容器/跨会话切换、空容器 `no_claimable_tasks` 不写孤立 `run.ended`、并发上限双连接并发控制、`PreToolUse` 首条 prompt 改写与非调度子代理透传、`worker-start` 系统提示注入与 `triage-analyst` 放行、`stop` 共享 `claim_step` 七态与防死循环兜底、身份缺席拒绝与寻址、结算后处理五步（含 `branch_check_rollback_failed` 独立解除谓词）、编排链、处置与缓存重放、进度/待裁决/飞轮指标落库、MCP 工具契约（含 `query_task` 完整简报兜底）、安装文件操作（临时 HOME） | internal-api + public-api 的进程内可核部分 |
+| 子命令冒烟 | 真子进程：起 `forge hook <入口> --host <宿主>`，stdin 喂固定 JSON，断言 stdout 形状与退出码 | 四入口 × 两宿主的端到端契约（含 `pre-tool-use` 改写 `Agent`/`invoke_subagent` 首条 prompt、`worker-start` 注入系统提示纪律、`stop` 领出下一张卡并在 `reason` 返回与 `claim_task` 同款回执）、失败路径退出码恒 0 + 标准错误诊断 | public-api |
+| 真机取证 | 黑盒：进程外驱动真实 Claude Code 装配链 + 真实共库 | 目标 10 全部、git 真子进程提交分支校验、3.6 第 1、4、7 项 | public-api |
 
-不设第四层。安装的 settings.json/hooks.json 内容断言按 function 档走集成层临时 HOME；hook 在宿主侧的真实行为（事件触发、返回内容的宿主处理）fake 全绿不算交付，归真机。Antigravity 适配按裁决 40 只到契约：渲染层用单测核对，全部真机项不在本期（见 §6）。
+安装的 `settings.json` / `hooks.json` 内容断言按 function 档走集成层临时 HOME；hook 在宿主侧的真实行为（事件触发、宿主对返回 JSON 的处理）fake 全绿不算交付，归真机。Antigravity 适配按裁决 40 只到契约：渲染与归一用单测与冒烟核对，全部真机项不在本期（见 §6）。
 
-### 判据 → 层映射（行号指 spec 第 5 章）
+### 判据 → 层映射（按 spec 第 5 章十目标，共 178 条）
 
-**目标 1：步进领取（537–569，32 条）**
-
-| 判据 | 层 | 去处 |
-|---|---|---|
-| 运行登记建立与重开（537）、编排门无链放行与三条拒绝（538–541）、槽被占回执（542）、三条选取顺序（543–545）、前置未终态不领（546）、状态更新与领取记录同事务（547）、槽上限条件更新不生效（548）、双连接并发不超上限（549）、plugin-tool/循环来源否/带前缀会话号（550–552）、简报编号落盘（553）、落盘失败领取回退（554）、没有任务不改状态+结束时间（563–564）、first-pass-complete 幂等（567）、规格转实现中（568）、同任务并发恰一成功（569）、修复卡可领取且运行重开（566） | 集成 | `crates/forge-dispatch/tests/claim.rs`；543–545 选取顺序经公开写径造三种夹具各一正例，纯语义归内核目标 4 |
-| 简报内容四条（555–558）、收口指引文本（565） | 单元 | 简报/指引合成纯函数表驱动；集成层只留一条「落盘文件与单元期望一致」联动断言 |
-| 回执形状五条（559–562） | 集成（rmcp 契约）+ 冒烟不涉 | 见 §3 末；`ERR_SESSION_CONTEXT_MISSING` 拒绝见 §5 |
-
-**目标 2：调度状态与尝试（11 条）**——全集成：领取行带会话号与驱动方变化、运行中与已结束的推导、尝试即领取行到终态行、worker 启动与结束行、派错标记、task_stats 调度面（rmcp）、只新增一张表且 dsh 四域版本行不变（直查库断言）。
-
-**目标 3：会话身份与项目寻址（587–596，10 条）**
-
-| 判据 | 层 |
-|---|---|
-| forge 从 `--host` 读 agent（587） | 冒烟：`--host claude-code` / `--host agy` 各一，断言任务记录领取行的会话号带 agent 前缀 |
-| PreToolUse 并入生效（588）、子代理调用带标识与类型（590） | 真机（§6）黑盒面；进程内由冒烟+集成覆盖归一与并入逻辑 |
-| 并入值覆盖模型自填（589）、两会话互不影响（593）、寻址两级缺省（594–595）、只读工具不受影响（592） | 集成：身份是「本次调用带没带会话参数」，测试内给定参数即可，无连接级状态 |
-| 缺会话参数三工具拒（591）、降级来源标注（596） | 集成（591 的拒绝语义与错误码）+ rmcp 契约；596 真机 |
-
-**目标 4：hook 入口集（600–628，29 条）**
-
-| 判据 | 层 |
-|---|---|
-| 四入口非 MCP 工具（600）、输入字段与附录 A 一致（601） | 集成（rmcp tools/list 负向断言无 `hook_` 起头工具）+ 冒烟（真子进程 stdin 喂附录 A 形状输入不报格式错） |
-| 内核输出与 2.5 返回示例一致（602）、按宿主渲染两组（604）、退出码恒 0（605）、continuationActive 真不拦（606） | 单元（渲染两组表驱动）+ 冒烟（真子进程按宿主各一组：注入形状、拦停形状、放行形状、必填 decision） |
-| 端到端契约真子进程（603） | 冒烟，见 §4 |
-| 续跑 8 次自兜底（607）、Antigravity worker Stop 分流（608）、TypeName 记一行派发类型（609）、worker 识别（610–612）、worker 拦停三态（613–616）、收尾守卫五放行与拦停（617–621）、拦停与 claim 一致（622）、领了没派阈值（623） | 集成：归一后直调内核（替身 = 固定 JSON 归一产物 + 固定时钟），见 §5 反例清单 |
-| 拦停语一句合成（618） | 单元 |
-| install 四条（624–628） | 集成：临时 HOME 根参数 + 假命令执行器，断言两宿主配置内容（Claude Code 四条、Antigravity 三条且不含 `check-worker-stop`）、标记、幂等、只摘自己 |
-
-**目标 5：结算后处理（632–648，17 条）**——全集成：分支核验与游离 HEAD（632–633，假执行器）、核验失败转移与转移也失败的待裁决兜底（634–635，后者错误注入执行器）、纯文档豁免（636）、修正波三触发与一次开启去重（637–640）、报告回收先于欠账派生（641）、欠账卡派生（642）、报告回收落点（643）、Spec 联动四条（644–647）、联动失败留诊断不回滚（648）。640 的去重键语义由单元（波次现算）+ 集成（639 收口期归属）共同承担。
-
-**目标 6：编排链（652–662，11 条）**——全集成：建链/替换/空拒/增删收敛/停链/关闭后不生效/收口幂等/retro-done 收口/末节点关链（652–659）、事件只追加与折叠（660）、task_stats 链面（661，rmcp）、重开持久（662）。
-
-**目标 7：阻塞处置（666–686，21 条）**——全集成：在途推导五条（666–671，含无关改动不失效）、缓存重放（672、683）、四种动作与拒绝族（674–679）、计次与超限（675、680–684）、修复卡可领（685）、簿只追加（686）。处置提示词内容（673）单元。
-
-**目标 8：进度、待裁决与查询（9 条）**
-
-| 判据 | 层 |
-|---|---|
-| 时间线由任务记录给出、场景码限于迁入清单 | 集成：领取、worker 启停、结算各在任务记录上留行 + 单元（verb 与场景码常量表防漂移） |
-| 飞轮指标落库、待裁决出现与解除两行与去重、健康事件不记、task_stats 待裁决与运行状态（698–699）、超时只标可疑不改状态（700–701，固定时钟） | 集成；指标口径纯函数内核已测，此处只测「收口时算出并落库」联动 |
-
-**目标 9：纪律分发（705–726，22 条）**——文本类判据按 spec 标注「人对照正本文件」判定；机器可核收两处单元：注入内容合成（712–717：核心段与 dsh 原文逐字一致、只填任务目录与门禁两处、门禁按复杂度选档、低于宿主上限）、简报不含纪律与续跑段两态（718–721）。安装落盘（705–711、722–726）归集成临时 HOME 与正本文件含/不含关键行断言；「协作条目与 dsh 逐条对应」（707）按人核，测试只做含关键行抽查。
-
-**目标 10：Claude Code 真机走通（730–742，13 条）**——除 742（Antigravity 契约，归单测+集成）外全真机，清单见 §6。
+- **目标 1：步进领取（32 条）**
+  - 集成（`crates/forge-dispatch/tests/claim.rs`）：运行建立与重开、编排门放行与三拒绝、达到并发上限回执、三条选取顺序、前置未终态不领、同事务写入、并发上限条件更新不生效、双连接并发不超上限、操作者/循环来源/会话号、零生成文件（断言 `task_dir` 无 `*-dispatch.md`、`triage-prompt`、`closing-guide`）、无任务不改状态并内联收尾指引、有未结束运行才写 `run.ended` 解绑（从未开启容器不写孤立 `run.ended`）、first-pass-complete 幂等、规格转实现中、修复卡重领并重开重绑、同任务并发恰一成功。
+  - 单元：简报四条内容约束、内联收尾指引文本。
+  - rmcp 契约集成：领取回执四条形状（任务键、专家名、下一步指令、不含简报正文、缺专家改派通用 worker）。
+- **目标 2：调度状态、会话绑定与尝试（12 条）**
+  - 单元 + 集成：首次 `claim_task` 成功进入（`claimed`/`triage_required`）建立绑定；命中编排门拒/他人占满并发名额/他会话处置待提交/既成待裁决不建也不抢绑；驱动切换只追加；同会话切换容器绑定最新容器；`run.ended` 与重开推导；`attempt` 流开启、worker 启停、子代理类型不匹配；`task_stats` 调度面（rmcp）；`sqlite_master` 按名断言 `dispatch_events` 与 3 个 `idx_dispatch_events_*` 索引 + 2 触发器、`task_records` 无非内核 verb、dsh 四域版本行不变。
+- **目标 3：会话身份与项目寻址（10 条）**
+  - 冒烟：`--host claude-code` / `--host agy` 读 agent 前缀。
+  - 集成 + rmcp：并入覆盖自填、缺会话参数三工具拒（`ERR_SESSION_CONTEXT_MISSING`）、只读与编排链工具不受影响、双会话互不影响、寻址两级缺省。
+  - 真机：PreToolUse 并入生效、子代理调用带标识与类型、降级来源标注。
+- **目标 4：hook 入口集（33 条）**
+  - 集成 + 冒烟：四入口非 MCP 工具（rmcp `tools/list` 负向断言）、附录 A 输入形状、内核输出四形状（`inject`/`rewrite_input`/`stop_reason`/`{}`）、真子进程端到端契约、退出码恒 0 + stderr 诊断。
+  - 单元：输入归一、两宿主渲染两组（含 `PreToolUse` `Agent`/`Task` 改写 `updatedInput.prompt` + `permissionDecision: allow`、`invoke_subagent` 改写 `overwrite.Subagents[].Prompt`、Claude Code `block+reason`、Antigravity `continue+reason` 与放行必填 `decision`）、`stop` 与 `claim_task` 复用同一 `render_claim_receipt`、Antigravity `continuationActive=true` 在有新推进时不截断。
+  - 集成：`PreToolUse` 命中当前执行尝试改写首条 prompt 为完整任务简报、命中处置待提交的 `triage-analyst` 改写首条 prompt 为完整处置提示词、未绑定或 `Explore` 子代理原样放行不改 prompt、无新进展连续结束拦停 8 次自兜底及进展清零、Antigravity worker `Stop` 分流、`invoke_subagent` 仅在存在执行中尝试时写 `attempt.expected_type`、worker 启动匹配注系统提示纪律与 `triage-analyst` 放行不记偏差、存在执行中尝试时不匹配记偏差、worker 未结算拦停三态、`stop` 命中绑定直接领出下一张任务或要求处置并原样返回回执、未绑定会话与无会话号放行、达到并发上限/处置待提交/已结束放行、`no_claimable_tasks` 写 `run.ended` 解绑并拦停一次送内联收尾指引随后再停放行、`awaiting_human`/`schedule_blocked` 仅新触发拦一次已告知放行、领出新任务占满并发名额防二次停止重复领取、领取后超时未启动超阈值标记超时告警。
+  - 集成（临时 HOME）：`install --agent claude`（四入口，`PreToolUse` matcher 为 `mcp__forge__|^Agent$|^Task$`）、`install --agent agy`（三入口不含 `worker-stop`）、重复幂等、`uninstall` 仅摘自己且保留他人内容。
+- **目标 5：结算后处理与跨域联动（17 条）**——全集成（假 git 执行器）：分支校验与游离 HEAD、失败转中断及转移失败写 `escalation.opened(branch_check_rollback_failed)`（仅在离开 `completed` 时解除）、纯文档豁免、修正波三触发与按 `run.opened.base_wave_seq` 去重及收尾期归属、报告回收先于欠账派生、欠账卡派生、报告落点、Spec 联动四条、联动失败折叠诊断不回滚。波次现算另在单元固化。
+- **目标 6：编排链（11 条）**——单元（折叠与编排门）+ 集成（建链/替换/空拒/增删收敛/停链/关链不生效/收口幂等/retro-done 收口/末节点关链/`schedule` 流只追加/`task_stats` 链面/重开持久）。
+- **目标 7：阻塞处置（21 条）**——单元（待提交与计次推导、处置提示词六节）+ 集成（`triage` 流要求处置且零文件写入/待提交/任何提交终结/离受阻失效/无关改动不失效/缓存重放/四动作与拒绝族/报告不合格计次/超限与升级保持受阻态落 `escalation.opened`/离受阻解除/只追加）。
+- **目标 8：进度、待裁决与查询（8 条）**——单元（迁入场景码封闭常量表、按 kind 解除谓词）+ 集成（`progress` 流留行、`run.flywheel_recorded` 落库、`escalation.opened`/`escalation.resolved` 去重与按 kind 解除、健康不记、`task_stats` 响应、超时标记告警不改任务状态）。
+- **目标 9：纪律分发（22 条）**——文本类按 spec 标注人核；单元覆盖系统提示纪律合成（dsh 原文两处插值：门禁与任务目录，不含简报正文，长度低于上限）与首条 prompt 简报合成（不含纪律、含判据、续跑两态）；集成临时 HOME 覆盖安装落盘（含 `run-tasks` 技能首次绑定与 `Stop` 自动步进要点、通用 worker、`submit-task`（人核分工：仅讲字段填写判断，不重复收尾义务）、`grilling` 欠账规则、工具白名单变换）。
+- **目标 10：Claude Code 真机走通（12 条）**——除 Antigravity 契约一条归单测+集成外，其余全部归 §6 真机清单。
 
 ## 2. 纯函数面单元测试要点
 
-被测面全部无 IO、无时钟（时钟只作入参），输入输出即契约：
+被测面全部无 IO、无时钟（时钟作入参），输入输出即契约：
 
-- **编排门判定（`schedule.rs` 折叠 + 判定函数）**：无链放行、removed-from-chain、prev-not-retro-done、not-head 各一正例；已收口清单收敛、重复收口幂等、末节点关链以事件列表 → 折叠态表驱动。dsh 期望从 `host/schedule/chain.ts:78-117`、`projection.ts:127-200@91a4736d` 固化为期望常量（带来源注释）。
-- **处置在途推导（`triage.rs`）**：输入 =（任务记录上的处置行列表，任务最近受阻时间，最近成功结算时间），输出 = 在途与否。反例矩阵：要求处置行晚于受阻锚 → 在途；任何结果行 → 不在途；受阻锚更新后旧行失效；无关改动（锚不动）不失效；超限/escalate 后不失效；计次从最近成功结算起算（结算前 2 次 + 结算后 1 次 ≠ 超限）。计次上限常量（3）与 dsh `LOOP_TRIAGE_MAX_ATTEMPTS` 对齐为常量表。
-- **简报与提示词合成（`brief.rs`、处置提示词、收口指引）**：附录 B 行序键序固定的快照比对——同一任务同一尝试两次渲染全等（558）；目标/判据逐字取自任务卡（含全半角与换行样本）；续跑段两态各一；处置提示词六节齐备（673）；收口指引含三步与待复核清单（565）。dsh 期望从 `host/domain/tasks/prompt/compose.ts`、`host/triage/prompt.ts@91a4736d` 转写。
-- **回执渲染（claim 七 kind 与错误信封）**：每 kind 关键字段形状表驱动；`kind` 七取一由枚举保证，测试核「下一步指令」存在与不泄漏简报正文的负向（561）。
-- **待裁决的出现与解除（`rulings.rs`）**：挂在任务上的事由到任务记录两行的映射表驱动；同一事由未解除不重复的判别函数正反例；收尾守卫拦停语一句合成（含容器名与计数，618）。
-- **修正波次现算**：一次开启内多触发 → 单行；收口期归属（结束时间之后、重开之前 → 归刚结束开启）；重开后 → 波次 +1；波次号 = max+1 缺省。
-- **hook 输入归一（`hook/normalize.rs`）**：每入口每宿主各一组——Claude Code 公共字段（`session_id`/`cwd`，子代理另带 `agent_id`/`agent_type`，`SubagentStop` 的 `stop_hook_active`、`agent_type` 可空）；Antigravity 公共字段（`conversationId`/`rootConversationId`/`cwd`，`Stop` 另带 `continuationActive`/`terminationReason`）。归一产物 = 调度域输入结构，测试断言逐字段映射：worker 认定条件（Claude Code 的 `agent_type`、Antigravity 的 `rootConversationId ≠ conversationId`）、`call_mcp_tool` 的 `ServerName/ToolName/Arguments` 重组、`invoke_subagent` 的 `Subagents[].TypeName` 提取。输入缺失字段的容错各一反例。
-- **按宿主渲染两组（`hook/render.rs`）**：同一份内核输出（`{"inject":…}`、`{"stop_reason":…}`、`{}`）× 两宿主 = 六条渲染断言，对照 api-usage 8.5 形状——Claude Code：`updatedInput` 并入参数集、`additionalContext`、`{"decision":"block","reason":…}`、放行输出空；Antigravity：`{"decision":"allow","overwrite":…}`、`injectSteps.systemMessage`、拦停 `{"decision":"continue"}`、放行带必填 `decision`（取值按 3.6 第 5 项，渲染层留取值常量便于核实后改）。再各一条失败输入的渲染：退出码 0、标准错误含诊断、stdout 空或最小形状。
-- **注入内容合成**：核心段原文来自 dsh `worker-core` 正本 fixture，断言只两处插值（任务目录、门禁）；门禁低档/中高档两式选择表驱动；长度断言低于一万字符。
-- **常量表防漂移**：迁入场景码清单（spec 3.2）、错误码词表（api-usage 调度节全部 code）、五工具名、四 hook 入口名固化为常量表，测试断言代码侧常量与表全等。
+- **单表六流折叠（`runs.rs` / `attempts.rs` / `triage.rs` / `schedule.rs` / `escalations.rs`）**：给定 `dispatch_events` 行切片（含固定时钟同时间戳、仅凭 `seq` 排序的样本），断言运行开启/重开/结束、活跃驱动会话切换、同会话多容器取最新未结束绑定、尝试生命周期聚合、跨流无进展连续拦停计数与进展清零、按 kind 待裁决解除谓词。
+- **编排门判定（`schedule.rs`）**：无链放行、`not_in_schedule`、`prev_not_completed`、`not_head`；已完成收敛、重复收口幂等、末节点关链；dsh 期望从 `host/schedule/chain.ts:78-117`、`projection.ts:127-200@91a4736d` 固化。
+- **处置待提交与计次推导（`triage.rs`）**：`triage.requested` 锚定 `last_blocked_at` → 处置待提交；任意 `triage.submitted` → 未发起处置；受阻锚更新 → 旧行失效；无关改动（锚不动）→ 不失效；计次按 `since_settlement_id` 起算（结算前 2 次 + 结算后 1 次 ≠ 超限）；上限常量 3 对齐 `LOOP_TRIAGE_MAX_ATTEMPTS`。
+- **简报、处置提示词与内联收尾指引合成（`brief.rs`）**：附录 B 行序键序确定性快照；目标/判据逐字取自任务卡；续跑段两态；处置提示词六节；内联收尾指引三步与待复核清单；断言简报不含纪律。
+- **单源回执渲染（`render_claim_receipt` 与调度写回执）**：表驱动覆盖 [api-usage.md](api-usage.md) 第 1 节全部 8 个 `ClaimReceipt` 渲染样本、第 2 节 `submit_triage` 4 动作回执、第 3–5 节编排链回执与第 6 节面向 worker 的 `submit_task` 三态回执（断言含 `json:` 单行载荷与精准 `下一步：` 角色红线——worker 结算后汇报即止不续领、主 agent 不代结算、`claimed` 不含简报正文、`no_claimable_tasks` 内联收尾指引）；验证 `claim_task` 与 `hook_stop` 调用同一渲染函数且输出逐字一致。
+- **修正波次现算（`base_wave_seq` 整数比较）**：固定时钟下同一次 `run.opened` 内多触发 → 仅记 1 行；`run.ended` 后收尾期 → `max_wave_seq > base_wave_seq` 仍去重归刚结束开启；重开新 `run.opened` 刷新 `base_wave_seq` 后 → 首触发记新波。
+- **hook 输入归一（`hook/normalize.rs`）**：Claude Code 与 Antigravity 各一组公共字段与事件字段；Claude `Agent`/`Task` 的 `prompt`/`subagent_type`/`description`/`model`；Antigravity `call_mcp_tool` 参数重组、`invoke_subagent` `Subagents[]` 提取；worker 认定条件（Claude `agent_type`、Antigravity `rootConversationId ≠ conversationId`）；`Stop` 的 `executionNum`/`continuationActive`/`terminationReason`；缺失字段容错。
+- **按宿主渲染两组（`hook/render.rs`）**：内核四输出（`inject` / `rewrite_input` / `stop_reason` / `{}`）× 两宿主矩阵断言，对照 api-usage 9.5——Claude Code：`PreToolUse` `permissionDecision: allow` + 完整 `updatedInput`（含保留未改字段的 `Agent` prompt 改写）、`SubagentStart` `additionalContext`（纯纪律不含简报）、`Stop` `{"decision":"block","reason":…}`、放行输出空；Antigravity：`PreToolUse` `{"decision":"allow","overwrite":…}`（含完整 `Subagents` 数组改写）、`SessionStart` `{"injectSteps":[{"systemMessage":{"systemMessage":…}}]}`、`Stop` `{"decision":"continue","reason":…}`、放行带必填 `decision: "stop"`（渲染层单点常量）。
+- **系统提示纪律合成**：核心段原文逐字对齐 dsh 正本（含第 1/5/6 节 `submit_task` 收尾义务与 blocked 三步 + AC 核查不变量），插值任务目录与门禁并附 `任务键` 与 `submit-task` 技能指引（不含简报）；低/中高两档门禁；长度远低于一万字符。
+- **常量表防漂移**：六条流名、`event_type` 词表、迁入场景码清单（spec 3.2）、错误码词表、五工具名、四 hook 入口名固化为常量表。
 
 ## 3. 进程内集成的装配
 
-- **库**：`tempfile` 临时文件库为默认；迁移在 forge-studio 域锚下只建编排事件一张表、调度行写进内核的 task_records，并断言 dsh 四域版本行不变；**槽谓词并发用例必须临时文件库双连接**——内存库每连接独立，测不出共享写锁与条件更新排队。
-- **组装**：真实 forge-dispatch + 真实 forge-task + 真实 forge-spec，开同一临时库；时钟、git 命令执行器经构造参数（spec 3.4 的缝）注入。身份无独立装配：测试直接给定会话参数（在场/缺席两种形态），不设连接级替身。夹具状态一律经公开写径产生（`add_tasks` → `claim_task` → `submit_task` → `transition_task`），禁手工种行；夹具到达路径表沿用内核策略第 3 节，另加：
-
-| 目标状态 | 路径 |
-|---|---|
-| 受阻且无活后继 | claim → `submit_task(result=blocked)` |
-| 任务记录「要求处置」行 | `claim_task` 回执 `triage_required` 自动落 |
-| 在飞尝试 | `claim_task` 后按归一产物调 worker 启动语义（匹配） |
-| 运行已结束 | 领空一次（`no_tasks` 回执） |
-| 开链 | `create_schedule` |
-
+- **库**：`tempfile` 临时文件库为默认；经 `open_forge_db` 挂入 `forge-studio` 迁移链，断言仅新增 `dispatch_events` 一张表（按名验 3 个 `idx_dispatch_events_*` 索引与 2 触发器，知悉 `id UNIQUE` 生成的 `sqlite_autoindex_dispatch_events_1`）、`ck_dispatch_events_slug` 约束生效、内核 `task_records` 无非内核 verb、dsh 四域版本行不变；**并发上限双连接并发用例必须临时文件库双连接**。
+- **组装**：真实 `forge-dispatch` + 真实 `forge-task` + 真实 `forge-spec` 开同一临时库；时钟与 git 命令执行器经 3.4 的缝注入。夹具状态一律经公开写入路径产生（`add_tasks` → `claim_task` → `submit_task` → `transition_task` → `create_schedule`），禁手工插行。
 - **替身装配点**：
 
 | 缝 | 替身 | 用在 |
 |---|---|---|
-| 时钟 | 固定时钟 | 槽被占的已进行时长、领了没派阈值、在飞可疑阈值、尝试启停时间、运行边界、续跑 8 次计数 |
-| git 命令执行器 | 固定输出的假执行器（分支名、HEAD 状态、改动文件清单）；错误注入变体核「核验失败且转移也失败」 | 落点核验（632–636）；真子进程的真机取证另列 §6 |
-| 当前调用的身份 | 测试内给定会话参数（含缺席形态） | 寻址缺省、三工具拒绝、任务记录领取行的会话号、并入覆盖 |
-| 宿主 hook 输入 | 固定 JSON → 归一产物 | 四入口内核语义的集成直调（真子进程归 §4） |
-| 文件系统 | 不设缝，真实临时目录 | 简报/提示词落盘（失败用预占目标路径触发 554）、报告回收、收口指引 |
-| 安装面 | 临时 HOME 根 + 记录调用的假执行器 | install/uninstall（624–628）与目标 9 安装落盘 |
-| forge-task / forge-spec | 不设缝，真实模块 + 真实库 | 一切集成 |
+| 时钟 | 固定时钟 | 任务已执行时长、领取后超时未启动与执行中超时告警阈值、尝试启停时间、同时间戳 `seq` 定序、`base_wave_seq` 修正波去重 |
+| git 命令执行器 | 假执行器（分支/HEAD/改动文件）及错误注入变体 | 提交分支校验与 `branch_check_rollback_failed`；真子进程归 §6 |
+| 当前调用身份 | 测试内给定会话参数（在场/缺席/不同会话） | 首次绑定、多会话切换、缺席三工具拒、寻址缺省、并入覆盖 |
+| 宿主 hook 输入 | 固定 JSON → 归一产物 | 四入口内核语义集成直调（真子进程归 §4） |
+| 文件系统 | 真实临时目录 | 只读历史 `resume.md`、结算报告回收、断言 `task_dir` 无生成简报/提示词/收口文件 |
+| 安装面 | 临时 HOME 根 + 假命令执行器 | install / uninstall 与资产落盘 |
+| forge-task / forge-spec | 真实模块 + 真实库 | 一切集成 |
 
-- **槽谓词并发（549、569）**：同一临时文件库开两个连接；连接 A 经公开写径 claim 成功（任务在飞），连接 B 调 `claim_task`：断言回执 `slot_busy` 且给出在飞任务键与时长、无第二次领取记录、容器内进行中数不变。领取互斥（569）复用内核策略 §4 的双连接反例形态，但经 `claim_task` 公开面驱动。**本 spec 不用恒真/恒假谓词替身测槽**——那是内核目标 4 的做法；调度侧的真谓词覆盖靠真实 forge-dispatch 组装 + 上述并发用例（见 §7）。
-- **hook 子命令的进程内语义**：集成层不 spawn 子进程，只把固定 JSON 归一成调度域输入结构后直调内核，断言内核输出三形状（`inject` / `stop_reason` / `{}`）；子进程边界（stdin/stdout/退出码）整层归 §4 冒烟，两层不重复断言对方的层内事实。
-- **落库事实核对**：公开接口回执 + 另一连接直查库双落点；零落库/回退断言查相关表计数与现值不变。
-- **MCP 契约测试**：rmcp 进程内成对传输直连装好五新工具 + 内核十一工具 + `task_stats` 扩展面的 server（helper 隔离装配），临时库做后端；helper 复用内核策略第 3 节的传输装配形态。`task_stats` 入参同参不改（快照断言），扩展键形状对照 api-usage §7，内核原键不被改写；tools/list 负向断言无 `hook_` 起头、无 `dispatch_task`/`stop_task_loop` 类工具。
+- **并发上限谓词并发**：临时文件库双连接，A `claim_task` 成功后 B 调 `claim_task`，断言回执 `concurrency_limit_reached`、无第二次领取记录、容器内进行中数不变。
+- **查询计划核验**：在集成测试中对三条热路径 SQL（会话反查、容器单流折叠、实体反查）及 `escalation.opened` 写前查重执行 `EXPLAIN QUERY PLAN`，断言分别命中 `idx_dispatch_events_session` / `idx_dispatch_events_scope` / `idx_dispatch_events_entity`，无 `SCAN dispatch_events`。
+- **MCP 契约测试**：rmcp 进程内成对传输直连完整 server，验证五新工具、`task_stats` 扩展面、`query_task` 输出完整 `brief`/`scope`/`context`、无 `hook_*`/`dispatch_task`/`stop_task_loop` 工具、`claim_task` 与 `hook_stop` 回执渲染同源一致。
 
 ## 4. 子命令冒烟层（真子进程）
 
-**形态**：`std::process::Command` 起编译出的 `forge` 真子进程（Windows 下按 AGENTS.md 纪律带 `CREATE_NO_WINDOW`），stdin 喂附录 A / api-usage 8.1–8.4 形状的宿主 JSON，断言 stdout 与退出码。
+**形态**：`std::process::Command` 起编译出的 `forge` 真子进程（Windows 带 `CREATE_NO_WINDOW`），stdin 喂附录 A / api-usage 9.1–9.4 形状 JSON，断言 stdout 与退出码。
 
 **覆盖矩阵**——每宿主每入口至少一条正例：
 
 | 入口 | Claude Code 用例 | Antigravity 用例 |
 |---|---|---|
-| `hook_bind_session` | 喂 `PreToolUse` 输入（含原工具输入），断言 stdout 为 `hookSpecificOutput.permissionDecision=allow` + `updatedInput` 含并入的 `session_id`/`cwd`，退出码 0 | 喂含 `call_mcp_tool` 参数的输入，断言 `{"decision":"allow","overwrite":{…}}`；`invoke_subagent` 一条断言 TypeName 落库效果经直查库核对 |
-| `hook_record_worker_start` | 喂 `SubagentStart` 输入（类型=在飞专家名），断言 `additionalContext` 注入形状 | 喂 `SessionStart` 输入（`rootConversationId ≠ conversationId`），断言 `injectSteps.systemMessage` |
-| `hook_check_worker_stop` | 喂未结算在飞 worker 的 `SubagentStop`，断言 `{"decision":"block","reason":…}` | 无对应事件——由 `hook_check_stop` 分流用例覆盖 |
-| `hook_check_stop` | 喂在调度的主会话 `Stop`，断言 block 形状；喂未调度会话，断言 stdout 空 | 喂 `continuationActive=true` 的 `Stop`，断言放行带必填 decision；worker 会话（root ≠ conversation）分流到 worker 结束语义一条 |
+| `pre-tool-use` | ①喂 MCP `PreToolUse` 断言 `permissionDecision=allow` + `updatedInput` 含会话参数且零绑定行；②已领取当前执行尝试后喂 `Agent` `PreToolUse` 断言 `updatedInput.prompt` 被改写为完整任务简报且保留 `description`/`subagent_type`/`model`；③喂 `Explore` 断言放行不改 `prompt` | ①喂 `call_mcp_tool` 断言 `{"decision":"allow","overwrite":{…}}`；②当前执行尝试下喂 `invoke_subagent` 断言 `overwrite.Subagents[0].Prompt` 改为完整任务简报、保留 `Role`/`TypeName` 且 `attempt.expected_type` 落表；③无当前执行尝试喂 `invoke_subagent` 断言不落事件不改 `Prompt` |
+| `worker-start` | ①喂匹配当前执行尝试的 `SubagentStart`，断言 `additionalContext` 含核心纪律（含 `submit_task` 收尾义务）+ 门禁 + 任务键/目录 + `submit-task` 技能指引、不含简报正文；②处置待提交下喂 `triage-analyst` 断言 stdout 空且无 `attempt.agent_type_mismatch` | 喂 `rootConversationId ≠ conversationId` 的 `SessionStart`，断言 `injectSteps[0].systemMessage.systemMessage` 含核心纪律 + 门禁 + 任务键/目录 + `submit-task` 技能指引 |
+| `worker-stop` | 喂未结算执行中 worker 的 `SubagentStop`，断言 `{"decision":"block","reason":…}` 且 `reason` 含具体 `<slug>/<local_id>` 与 `submit_task` 调用指引 | 无对应事件——由 `stop` 分流用例覆盖 |
+| `stop` | ①未绑定会话喂 `Stop`，断言 stdout 空；②先经 `claim_task` 绑定并结算任务 1，再喂 `Stop`，断言 stdout 为 `{"decision":"block","reason":…}` 且 `reason` 与 `claim_task` 渲染任务 2 的回执逐字一致、任务 2 已进入 `in_progress` | ①未绑定会话喂 `Stop`，断言 `{"decision":"stop"}`；②已绑定且结算任务 1 后喂 `continuationActive=true` 的 `Stop`，断言 `{"decision":"continue","reason":…}` 领出任务 2；③worker 会话（`root ≠ conversation`）分流到 worker 结束语义 |
 
-**退出码反例**：每宿主至少一条失败输入（stdin 非法 JSON、必填字段缺失、库不可开——如库路径指向预占文件），断言**退出码恒为 0** 且标准错误含诊断行、stdout 不含半截 JSON（605）。另各一条「放行」负例：拦停场景之外的输入断言 stdout 为空/最小形状，验证「返回内容才拦停」的宿主约定。
-
-**为什么属快层而不是真机层**：被测面是 `forge` 子命令自身的 stdin→归一→内核→渲染→stdout→退出码管线，全部在本应用进程内可复现——stdin JSON 是附录 A 载明的固定形状，宿主进程不参与；成本是毫秒级进程启动，可进 `cargo test` 提交门禁。真机层补的恰是本层测不到的：宿主是否真的在这些事件上起进程、返回的 JSON 宿主如何处理（`updatedInput` 生效、注入进上下文、block 使其继续）——那是宿主侧行为，fake/冒烟全绿不算交付（AGENTS.md 外部装配真机取证条）。两层的分界 = 装配位置：本层装配的是 forge 管线，真机层装配的是宿主+forge+MCP 全链。
+**退出码反例**：每宿主至少一条失败输入（非法 JSON、缺必填字段、库不可开），断言**退出码恒为 0** 且 stderr 含诊断、stdout 无半截 JSON。
 
 ## 5. 关键机制的断言可红性（反例设计）
 
-评审波按此清单核对留痕，每条给「去掉对应实现即必红」的反例：
-
 | 机制 | 反例设计 |
 |---|---|
-| 工人槽并发（542, 548–549） | 双连接：A claim 成功 → B claim 断言 `slot_busy` 回执含在飞键与时长、attempts 恰一行新增 0。去掉谓词的实现，B 会领出第二张在飞——红灯。对照面：内核策略用恒假谓词测的「谓词假→领取不生效」语义，此处由真谓词自然覆盖 |
-| 处置在途与超限（666–671, 675, 680–684） | ①夹具受阻任务 → claim 断言回执 `triage_required` 且任务记录落一行要求处置；立即再 claim 断言 `triage_in_progress`（去掉在途推导即双开处置，红灯）。②提交三次不合格报告，第四次断言 `ERR_TRIAGE_ATTEMPTS_EXCEEDED`、任务仍为受阻态且待裁决通知恰一行（裁决 44）；再 claim 断言回执 `pending` 而非 `triage_required`（去掉「超限按待裁决拦在判定顺序第 1 步」即红灯）。③无关改动（`update_task` 改标题/优先级）后再 claim 断言仍 `triage_in_progress`（锚误用最近更新时间即红灯） |
-| 修正波去重与收口期归属（637–639） | 一次开启内连续触发受阻结算 + 修复成功，断言 `review-wave-1` 恰一行；再制造「领空（结束时间已写）→ 判据复核未达成」触发，断言仍归同一波（去掉「『没有任务』不算边界、收口期归刚结束开启」即多行，红灯）；随后有修复卡 → claim 重开 → 再次受阻触发，断言 `review-wave-2`。归属判定用固定时钟区分边界前后 |
-| 编排门三种拒绝（539–541） | 建链 [A,B,C]，A 未收口时 claim B（not-head）、claim D（removed-from-chain）、A 收口后 claim C（prev-not-retro-done）各一反例，断言 `chain_rejected` 回执带对应 `code` 与指名容器且零领取；去掉判定分支各自红灯。无链放行（538）与 stop 后恒过各一对照 |
-| 结算挂点失败不回滚（648） | 注入返回 Err 的联动（如报告回收指向预占路径使联动失败）：断言结算行与任务状态仍成功、诊断结构化落库（另一连接直查）；去掉「提交后调用、失败折叠」实现（移进事务内或向上抛）即红灯。与内核策略 §4 挂点反例互为对照，两侧都不断言对方实现细节 |
-| 只拦一次（615, 613–614） | 夹具：worker 启动匹配 → 未结算时调 worker 结束语义断言拦停且任务记录里有拦停行；第二次同标识未结算停止断言返回空且任务标跑完未结算。去掉「是否被拦过」标记即第二次仍拦，红灯。已结算与不属于在飞尝试各一放行对照（614、616） |
-| 会话参数缺席三工具拒绝（591, 592） | 对 `claim_task`、`submit_task`、`review_task_ac` 各发一次不带会话参数的调用，断言 `ERR_SESSION_CONTEXT_MISSING`、`fix_hint` 指向安装 hook、零落库（attempts/runs 计数不变）——去掉「以带没带为准」的判定即红灯；同夹具下只读工具（`task_stats`、`create_schedule`）照常执行一条对照，去掉「只读不受影响」即红灯 |
-| 续跑 8 次后不拦（607） | 固定时钟：同一运行内主会话连续触发收尾守卫 8 次，每次断言拦停且计数落库；第 9 次断言返回空（去掉计数或去掉「同一运行内」的清界——重开运行后计数清零再拦一次——各自红灯）。计数在运行重开时归零的对照一条 |
-| continuationActive 为真不拦（606） | 归一产物带 `continuationActive=true` 的 `Stop` → 断言放行 `{}`、不落拦停计数；去掉该判定（不看 `continuationActive`）即红灯。假值 + 在调度 + 槽空闲的拦停正例一条对照 |
-| 简报落盘失败回退（554） | 预占简报目标路径后 claim：断言 `ERR_BRIEF_WRITE_FAILED`、任务状态回领取前、attempts 无新行、槽未被占（去掉回退实现即留半态，红灯） |
-| 收尾守卫五放行（619–621） | 表驱动五态（非本会话驱动/无会话号/槽被占/待裁决/已结束）各断言返回空；去掉任一守卫即对应红灯。「拦停说的事与 claim 同一套计算」（622）反例：守卫拦停后立即 claim，断言回执 kind ∈ {claimed, triage_required, triage_in_progress}（不会 no_tasks） |
-| 只追加表 | 对编排事件、内核的 task_records 与 task_checkpoints 各发 UPDATE/DELETE 断言被拒；调度域只建编排事件一张表（直查 sqlite_master 断言表数） |
+| 单表约束、索引与只追加 | ①直查 `sqlite_master` 断言 `forge-studio` 域仅 1 张表（`dispatch_events`）、按名存在 3 个 `idx_dispatch_events_*` 索引（知悉 `id UNIQUE` 的自动索引 `sqlite_autoindex_dispatch_events_1`）、2 个触发器；`UPDATE`/`DELETE` 必报触发器错。②插 `stream='schedule', slug='a'` 或 `stream='run', slug=NULL` 必触 `ck_dispatch_events_slug`。③`EXPLAIN QUERY PLAN` 全部单流热路径（含 `escalation.opened` 查重）必走索引。④结算后 `task_records` 无外域 verb，dsh 四域版本不变 |
+| 双通道零文件注入（`PreToolUse` 首条 prompt + 启动系统提示纪律） | ①当前执行尝试下调 `pre-tool-use(Agent)`：断言 `updatedInput.prompt` 等于 `compose_dispatch_brief` 渲染结果且保留 `description`/`model`；同时断言 `task_dir` 无生成简报文件（改写遗漏未改字段或仍写文件即红）。②处置待提交下调 `pre-tool-use(Agent, subagent_type="triage-analyst")`：断言 `prompt` 改为完整处置提示词；随后调 `worker-start(triage-analyst)` 断言放行且无 `attempt.agent_type_mismatch`（误把 triage 标子代理类型不匹配即红）。③未绑定或 `subagent_type="Explore"` 调 `pre-tool-use(Agent)`：断言不改 `prompt`；存在执行中尝试时 `worker-start(Explore)` 记 `attempt.agent_type_mismatch` 且不注纪律。④匹配 worker 调 `worker-start`：断言 `inject` 含核心段+门禁+任务目录、不含简报正文、远低于一万字符 |
+| 会话中途首次 `claim_task` 绑定与不窃取 | ①会话前段仅调 `pre-tool-use`、`create_spec`、`add_tasks` 后调 `stop`，断言返回空（误在 `pre-tool-use` 建绑即红）。②会话 1 调 `claim_task` 命中 `schedule_blocked` / 他人 `concurrency_limit_reached` / 他会话 `triage_in_progress` / 既成 `awaiting_human` 后调 `stop`，断言无绑定行且放行（误建绑或抢绑即红）。③空容器或从未开启运行的容器首调 `claim_task` 命中 `no_claimable_tasks`：断言返回内联收尾指引且 `dispatch_events` 无孤立 `run.ended`（写孤立 `run.ended` 即红）。④会话 1 中途改对容器 B 调 `claim_task` 成功后 `stop` 指向 B；会话 2 接管 A 后会话 1 对 A 的 `stop` 放行 |
+| `stop` 直接领下一张并原样回执 | ①任务 1 结算后调 `stop`：断言任务 2 已变 `in_progress`、返回 `stop_reason` 与直接调 `render_claim_receipt` 逐字相等（退化为只读一句提示即红）。②不派发任务 2 立即再次调 `stop`：断言命中 `concurrency_limit_reached` 返回空且未领任务 3 |
+| `stop` 非派发回执（`no_claimable_tasks` / `awaiting_human` / `schedule_blocked`） | ①最后一张任务结算后调 `stop`：断言写 `run.ended` + `first-pass-complete` 并拦停一次原样返回内联收尾指引的 `no_claimable_tasks` 回执；立即再次调 `stop` 断言放行。②缓存重放失败新升级 `awaiting_human`：本次 `stop` 拦停一次送出 `awaiting_human` 回执并写 `run.non_progress_stop`；再次 `stop` 断言放行。③改链导致 `schedule_blocked` 同理仅新触发拦一次 |
+| 无新进展连续 8 次自兜底与 `continuationActive` | ①Antigravity 连续 3 张任务，第 2、3 次 `Stop` 均带 `continuationActive=true`：断言第 2、3 张任务均正常领出并 `continue+reason`（见 `continuationActive=true` 就一刀切放行即红）。②同一运行内每轮新注入一条不同的 `escalation.opened` 或新的 `schedule.*`（使每轮均为新触发，绕开单次通报去重以实测 8 次上限）：第 1–8 次拦停，第 9 次断言放行；随后产生一次新 `attempt.claimed`（或 `triage.requested`）后跨流归并计数清零、再次可拦 |
+| `branch_check_rollback_failed` 独立解除谓词（防误解除与防卡死） | ①构造提交分支校验失败且状态转移也失败（任务留在 `completed`），断言 `escalation.opened(branch_check_rollback_failed)` 落表；②立即调 `claim_task` 与 `task_stats`，断言该待裁决**仍活跃**不被「非 blocked」自动对账误解除（误套受阻自动对账即红）；③通过 `review_task_ac`（met=false）或人工面把任务转离 `completed`（→ `interrupted`），断言写 `escalation.resolved` 且容器恢复可领取（永不解除卡死即红）。对照组：受阻三类待裁决在 `transition_task` 转离 `blocked` 后立即解除 |
+| 修正波 `base_wave_seq` 去重与收尾期归属 | 全程使用**固定时钟（同毫秒时间戳）**：一次 `run.opened(base_wave_seq=0)` 内连续触发受阻结算 + 修复成功，断言 `review-wave-1` 恰一行；无可领取任务写 `run.ended` 后收尾期判据复核未达成，断言仍去重不增行；修复卡重开新 `run.opened(base_wave_seq=1)` 后再触发，断言写 `review-wave-2`（用时间戳 `>=` 比较在固定时钟下即红） |
+| 并发上限控制、编排门与结算后回调 | ①双连接并发 `claim_task`，B 得 `concurrency_limit_reached`、`in_progress=1`。②建链 [A,B,C] 测三拒绝码与无链放行。③回调注入错误断言结算仍成功且诊断落录 |
+| 解绑与超时释放（裁决 53、54） | 集成：绑定后调 unbind_session，断言活跃绑定解除、运行与任务状态不变、之后 hook_stop 返回空；夹具一次领取后不派发并推进固定时钟超阈值，再 claim_task，断言任务回到领取前状态、attempt 流有 attempt.released、并发名额释放 |
+| 处置待提交、计次与超限 | ①受阻任务 `claim_task` → `triage_required` 写 `triage.requested`（不写盘）；再 `claim_task` → `triage_in_progress`。②无关 `update_task` 后仍待提交。③提交 3 次不合格后第 4 次报 `ERR_TRIAGE_ATTEMPTS_EXCEEDED`、任务保持 `blocked` 且 `escalation.opened` 恰一行；再 `claim_task` 返回 `awaiting_human`。④人工 `transition_task` 转离 `blocked` 后解除 |
+| worker 未结算只拦一次与会话缺席拒 | ①首次未结算 `worker-stop` 拦停并写 `attempt.submit_reminded`；第二次放行并写 `attempt.worker_stopped(settled=false, exited_without_submit=true)`。②`claim_task`、`submit_task`、`review_task_ac` 缺会话参数均报 `ERR_SESSION_CONTEXT_MISSING` 且零落库；只读与编排链工具照常执行 |
 
 ## 6. 真机清单
 
-**环境**：本机 Claude Code 2.1.346 以上，交互式终端会话，真实共库 `forge.db`；测试项目用 `.forge/tmp/` 一次性目录，项目键独立。证据落 `.forge/probes/task-dispatch/`，不进门禁。**3.6 第 1 项最先跑**：给 `claim_task` 挂一条只回显输入的 `PreToolUse` command 型 hook，比对内核收到的会话号与 hook 输入的会话号是否一致——它决定身份链路是否成立，是后续一切真机项的前置。
+**环境**：本机 Claude Code 2.1.346 以上，交互式终端会话，真实共库 `forge.db`；测试项目用 `.forge/tmp/` 一次性目录，项目键独立。证据落 `.forge/probes/task-dispatch/`，不进门禁。
 
-**Claude Code 真机取证（目标 10 与 3.6 第 1、4 项）**：
+**Claude Code 真机取证（目标 10 与 3.6 第 1、4、7 项）**：
 
-| # | 真机项 | 对应 3.6 / 判据 | 备注 |
+| # | 真机项 | 对应 3.6 / 目标 10 | 备注 |
 |---|---|---|---|
-| R0 | 3.6 第 1 项：command 型 `PreToolUse` 的 `updatedInput` 对 MCP 工具生效、子代理调用也触发 | 3.6 第 1 项；目标 10 行 741 | 最先跑；核实不到则三个依赖身份的工具按 2.6 拒绝并提示安装 hook，冒烟/集成的并入断言面随之改口径 |
-| R1 | 安装后真实会话一轮：领取→派发→提交→再领 | 730；559–562 的黑盒面 | 断言落任务记录的领取行与 worker 启停行 |
-| R2 | 任务记录的领取行记 agent=claude-code 与宿主会话号 | 731 | 断言只落工具调用与落库事实 |
-| R3 | worker 上下文复述注入纪律 | 732；712–717 的黑盒面 | fake/冒烟不算交付（AGENTS.md 外部装配条） |
-| R4 | worker 未结算即停被拦一次；第二次停止被放行且不再继续 | 733–734 | |
-| R5 | 主 agent 提前收尾被拦停并继续；未调度会话结束零守卫输出 | 735–736 | |
-| R6 | 三张依赖任务依次完成、进行中 ≤1；第二会话并发领取同容器 ≤1 | 737–738 | |
-| R7 | 未安装专家改派通用 worker 被认作 worker 并拿到纪律 | 739 | |
-| R8 | dsh 侧 list_tasks 读到调度完成的任务 | 740 | 共库两侧对照 |
-| R9 | git 落点核验真子进程 | 632 的黑盒面 | 假执行器全绿不算交付 |
-| R10 | 3.6 第 4 项：定义文件 `tools` 能否写 MCP 工具名 | 741 | 核实不到则 worker 面改由工具内的调用者校验守住，目标 9 的 725–726 断言随之改 |
+| R0 | 3.6 第 1 项：command 型 `PreToolUse` 的 `updatedInput` 对 MCP 工具生效、子代理调用也触发 | 已在 `.forge/spikes/claude-hook-updated-input/` 核实 | 直接归档入证据，不重跑 |
+| R1 | 3.6 第 7 项：command 型 `PreToolUse` 对内置 `Agent` 工具返回 `permissionDecision: allow` + `updatedInput.prompt` 生效且不被 auto 模式拒收，worker 首条 prompt 收到完整任务简报且磁盘无生成简报文件 | 3.6 第 7 项；目标 10 第 3、11 条 | 最先跑；若在某模式受限则按 3.6 第 7 项降级 |
+| R2 | 同一会话前半段普通对话结束响应 `Stop` 零输出；中途首次调 `claim_task` 绑定会话并完成任务 1 领取→派发→提交；主 agent 结束本轮由 `Stop` 自动领出任务 2 并原样返回 `claim_task` 回执，主 agent 直接派发第二个 worker | 目标 10 第 1、6 条 | 核心端到端链路 |
+| R3 | `dispatch_events` 与内核领取行记到 `claude-code:<会话号>` | 目标 10 第 2 条 | 只断言工具调用与落库事实 |
+| R4 | worker 系统提示复述注入的工作纪律与门禁（且不含简报），首条 prompt 复述完整简报 | 目标 10 第 3 条 | fake/冒烟不算交付 |
+| R5 | worker 未结算即停被拦一次；第二次停止被放行且不再继续 | 目标 10 第 4–5 条 | |
+| R6 | 三张依赖任务依次完成、`in_progress ≤ 1`；最后一张完成后 `Stop` 内联送收尾指引并解绑，收口完成后停止不再拦停 | 目标 10 第 6–7 条 | |
+| R7 | 第二会话并发领取同一容器，`in_progress ≤ 1` | 目标 10 第 8 条 | |
+| R8 | 未安装专家改派通用 worker 被认作 worker 并拿到系统纪律与首条简报 | 目标 10 第 9 条 | |
+| R9 | dsh 侧 `list_tasks` 读到调度完成的任务，且 `task_records` 无外域 verb 污染 | 目标 10 第 10 条 | 共库两侧对照 |
+| R10 | git 提交分支校验真子进程 | 目标 5 提交分支校验黑盒面 | 假执行器全绿不算交付 |
+| R11 | 3.6 第 4 项：定义文件 `tools` 能否写 MCP 工具名 | 目标 10 第 11 条 | 核实不到则 worker 面由内核调用者类别校验守住 |
 
-真机链路按 spec 3.5：一轮主链覆盖 R1–R5、R7；R6/R8/R9 可同项目分批。核实用一项记一项。
-
-**须 Antigravity 真机、本期不取证（按裁决 40，这是环境问题不是欠账）**：
-
-3.6 第 2、3、5、6 项须 Antigravity 真机环境，本期不做——Antigravity 适配按官方文档实现、渲染层用单测与冒烟核对，这四项的真机补验归能力管理节点（裁决 40），不是本策略的未清项。目标 10 行 742 的 Antigravity 判据（hook 配置可写入摘除 + 两组渲染与归一单测通过）由集成临时 HOME 与 §2 渲染单测收口，不涉真机。
-
-| 3.6 项 | 事项 | 本期承载 | 真机补验归属 |
-|---|---|---|---|
-| 2 | `overwrite` 对 Studio 工具生效；`call_mcp_tool` 的 `Arguments` 内层同名键能否被覆盖 | §2 归一单测 + §4 冒烟（按文档形状喂入） | 能力管理节点；核实不到改 eager 注册 |
-| 3 | 子代理会话是否触发 `SessionStart`/`Stop`；压缩后是否再触发 | §2 归一单测（worker 认定条件）+ §4 分流冒烟；落空时降级路径（纪律文件、`slot_busy` 兜底）已有承载，对应集成断言随降级改写 | 能力管理节点 |
-| 5 | 非零退出是否按失败放行；hook 命令工作目录；放行 `decision` 取值 | 退出码恒 0 与绝对路径照做（§4 反例）；放行取值在渲染层留常量，核实后只改常量 | 能力管理节点 |
-| 6 | Antigravity 的 `Stop` 是否有续跑上限 | 自兜底（8 次）由 §5 反例覆盖，与结论无关 | 能力管理节点 |
+**须 Antigravity 真机、本期不取证（裁决 40，环境问题非欠账）**：3.6 第 2、3、5、6 项的真机补验归能力管理节点；目标 10 最后一条由集成临时 HOME 与 §2/§4 的归一、渲染与冒烟测试收口。
 
 ## 7. 与内核测试策略的衔接
 
-- **共享点唯一**：按内核策略 §6 的承诺，若两侧需要共享建库/建卡助手（逐版建库、空容器种子、经 add_tasks 的最小规格），抽到 `crates/forge-task/tests/fixture/` 作公共 support，两侧引用；共享只到「建库与建卡」为止，不共享断言与谓词语义。调度侧其余夹具（受阻、开链、在飞尝试、运行登记）按 §3 路径表自建。
-- **边界重申**：内核只测领取决词语义（原子性、前置守卫、选取规则、认领退回、`last_blocked_at`、挂点时序），谓词用恒真/恒假替身；调度侧补上**真谓词覆盖**——工人槽谓词经真实 forge-dispatch 组装进领取决词，由 §5 的双连接并发反例验证；处置分支、编排门、简报、结算后处理、hook 归一与渲染全部归本 spec。调度侧集成测试不得断言内核决词内部实现，内核测试不得出现任何调度语义的谓词。
-- **两份策略的缝检查**：盘点后无空档——内核测「挂点提交后调用一次、失败不回滚」（替身挂点），本 spec 测「挂点做什么」（真实结算后处理）；内核测领取原子，本 spec 测槽谓词与编排门/处置分支包在 claim 六步外的行为；`task_stats` 内核原键归内核契约测试、扩展键归本 spec；身份面在内核侧不存在（身份是调度域从工具参数取出的构造参数），无需跨界。唯一交叠点是 `claim_task` 回执的 `slot_busy`（两侧都可红），明确归本 spec（内核层无槽概念），内核侧不重复。
-- **降级联动**：3.6 第 1 项（R0）核实不到时会话参数到不了内核，三工具拒绝规则（591）成为主路径，冒烟/集成的「并入覆盖」断言面随降级改写；3.6 第 3 项落空时 Antigravity worker 结束走不了分流语义，对应分流断言改为「守卫无输出」的负向断言。这些都不影响分层选型，只改断言内容。
+- **共享点唯一**：若两侧共享建库/建卡助手，抽到 `crates/forge-task/tests/fixture/`，仅共享建库与建卡，不共享断言与谓词语义。
+- **边界**：内核用恒真/恒假谓词测领取决词语义，调度侧用真实并发上限谓词经双连接并发覆盖；内核测回调调用时机与失败不回滚，调度侧测回调五步业务。
 
 ## 8. 预算与实现顺序
 
-**数量级与优先级（按目标）**：
-
-| 目标 | 用例量级 | 优先级 | 可少测之处 |
+| 目标 | 用例量级 | 优先级 | 要点 |
 |---|---|---|---|
-| 1 步进领取 | 26–30 | P0 | 选取规则三条各一正例（语义在内核已测）；简报内容表驱动在单元穷举、集成只留落盘联动一条；回执形状抽三 kind |
-| 2 调度状态与尝试 | 8–10 | P0 | 推导族共用一套穿越用例；会话号前缀一条 |
-| 3 身份寻址 | 8–10 | P0 | 寻址两级各一；缺席拒绝三工具各一条共用夹具；身份无连接级状态，不再需要双连接身份夹具 |
-| 4 hook 入口集 | 22–26 | P0 | 五放行表驱动合并；渲染两组六条矩阵化；冒烟每宿主每入口一正例一负例；install 四条各一 |
-| 5 结算后处理 | 16–18 | P0 | 联动四条共用一夹具递进；核验失败族合并 |
-| 6 编排链 | 9–11 | P1 | 折叠语义单元承担大头，集成只留持久与幂等 |
-| 7 阻塞处置 | 18–20 | P0/P1 | 在途矩阵单元穷举，集成留落库联动；四动作各一正例 |
-| 8 进度待裁决 | 6–8 | P1 | verb 与场景码常量表防漂移即可，逐场景不各一用例 |
-| 9 纪律分发 | 5–6 单元 + 安装 4–5 | P2 | 文本含关键行抽查；注入合成两条 |
-| 10 真机 | 1 条主链 + 专项 + R0/R10 | P0（交付门） | 一条会话覆盖 R1–R5、R7；R6/R8/R9 同项目分批；Antigravity 真机零条（环境问题，归能力管理节点） |
-
-快层总计约 125–150 个用例（单元 + 集成 + 冒烟），集中在 P0 目标 1、3、4、5、7。**可以少测的**：回执文本措辞（真机样本人工判）、通知投递（本期无通道）、dsh 四域隔离（一条断言）、场景码逐值、Antigravity 渲染之外的宿主行为。**不许少的**：槽谓词双连接并发、落盘失败回退、挂点失败不回滚、只拦一次、修正波去重与归属、超限即待裁决、续跑 8 次自兜底、continuationActive 不拦、会话参数缺席三工具拒绝、夹具生产可达性、R0 真机核实。
+| 1 步进领取 | 24–28 | P0 | 选取序各一正例；简报与单源回执渲染单元穷举；零生成文件与空容器孤立 `run.ended` 防护必测 |
+| 2 调度状态、会话绑定与尝试 | 12–15 | P0 | 单表 DDL/约束/索引/触发器 + 首次绑定/不窃取/切换/接管 + `EXPLAIN QUERY PLAN` 断言 |
+| 3 身份寻址 | 8–10 | P0 | 缺席拒三工具共用夹具；寻址两级各一 |
+| 4 hook 入口集 | 28–34 | P0 | `PreToolUse` 改写 `Agent`/`invoke_subagent` 首条 prompt + `worker-start` 系统提示纪律与 `triage-analyst` 放行 + `stop` 共享 `claim_step` 七态 + 防死循环 8 次与 `continuationActive` + 每宿主每入口冒烟 |
+| 5 结算后处理 | 16–18 | P0 | 联动递进夹具；`base_wave_seq` 固定时钟去重；`branch_check_rollback_failed` 独立解除反例 |
+| 6 编排链 | 9–11 | P1 | 折叠与门判定单元大头，集成留持久与收口 |
+| 7 阻塞处置 | 18–20 | P0/P1 | 待提交与计次矩阵单元穷举，集成留执行与重放 |
+| 8 进度、待裁决与查询 | 8–10 | P1 | 场景码与按 kind 解除谓词 + 飞轮落库 + `query_task` 完整简报兜底 |
+| 9 纪律分发 | 5–6 单元 + 4–5 安装 | P2 | 系统纪律合成 + 首条简报合成 + 技能与资产落盘 |
+| 10 真机 | R1 最先跑 + 主链 + 专项 + R11 | P0（交付门） | R0 已核实归档；Antigravity 真机零条 |
 
 **实现顺序建议**：
 
-1. **先落域骨架**：`migrations.rs` 一张编排事件表 + `errors.rs` 常量表 + 场景码表；support 夹具（临时库、固定时钟、假执行器、会话参数形态、公开写径路径表）与 forge-task tests/fixture 的共享点在此定型。目标 2 全绿是地基。
-2. **纯函数面先行契约测试**：§2 清单按 dsh@91a4736d 期望常量转写——编排门、在途推导、简报合成、波次现算、归一与两组渲染、注入合成；测试先行，实现照 dsh 行为对齐。
-3. **claim 六步与槽**：编排门→处置分支→内核 claim（真谓词）→簿记→简报落盘；每步先写 §5 反例再实现。随后处置各行与 submit_triage、结算后处理五步（假执行器 + 临时目录）。
-4. **hook 管线与 MCP 契约面**：归一直调内核语义 → 冒烟层（真子进程，每宿主每入口）→ rmcp 契约层（工具注册表 + task_stats 扩展）→ 安装面（临时 HOME）。
-5. **真机取证收口**：R0 最先跑，结论决定身份链路定稿；随后按 §6 清单手工执行，证据落 `.forge/probes/task-dispatch/`，不进门禁。Antigravity 四项真机不在本期排程。
-
-**快层（单元/集成/冒烟）进 `cargo test` 提交门禁；真机清单不进门禁，按交付验收手工执行。**
+1. **先落单表骨架与目录键**：`migrations.rs`（`dispatch_events` 单表 + 3 索引 + 2 触发器）+ `events.rs` + `errors.rs` + `forge_dirs` 补 `task_loop.runtime_dir` / `task_loop.task_dir`；完成目标 2 地基与 `EXPLAIN QUERY PLAN` 断言。
+2. **纯函数面契约测试先行**：六流折叠、编排门、待提交与计次、纯内存简报/处置提示词/内联收尾指引合成、单源 `render_claim_receipt`、`base_wave_seq` 波次去重、hook 归一与两组渲染、系统提示纪律合成。
+3. **步进内核与首次绑定**：改造 `forge-task` 并发上限谓词与错误码（裁决 42）→ 实现 `claim_step`（含首次绑定、并发上限控制、空容器防护）→ `triage` 与 `submit_triage` → 结算后处理五步（含 `branch_check_rollback_failed` 独立解除）。
+4. **双通道 hook 管线与 MCP 面**：`PreToolUse` 会话并入 + `Agent`/`invoke_subagent` 首条 prompt 改写 → `worker-start` 系统提示纪律注入 → `stop` 复用 `claim_step` 与 `render_claim_receipt` → 集成反例 → 真子进程冒烟 → rmcp 契约（含 `query_task` 完整简报）→ 安装面。
+5. **真机取证收口**：R1 最先跑核实 3.6 第 7 项；随后按 §6 执行 R2–R11，证据落 `.forge/probes/task-dispatch/`。
