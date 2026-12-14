@@ -52,7 +52,6 @@ flowchart LR
 #### 起步：定位目录与 slug
 
 - Forge Studio 的 MCP 工具都以服务名 `forge` 登记，工具名形如 `{{tool:create_spec}}`。
-- 每次调用都显式传 `project_path`，值须为**可达的绝对路径**——相对或不可达路径会明确报错，不会静默落到别的项目。
 - slug 用小写英文、连字符分词，概括需求主题，项目内唯一；成文前先调 `{{tool:list_specs}}` 查重，重名即换 slug。
 - 规格目录不凭记忆或旧文档取：调 `{{tool:forge_resolve_path}}`（dest = `spec.dir`，slug = 本次 spec 的 slug），得到规格目录的绝对路径。
 - 可用工具：`{{tool:create_roadmap}}`、`{{tool:create_milestone}}`、`{{tool:create_spec}}`、`{{tool:list_specs}}`。

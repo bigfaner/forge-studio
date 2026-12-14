@@ -10,7 +10,12 @@ use install::render::{Host, render_method_text};
 const GRILLING: &str = include_str!("../assets/skills/grilling/SKILL.md");
 const TO_SPEC: &str = include_str!("../assets/skills/to-spec/SKILL.md");
 const TENETS: &str = include_str!("../assets/prompts/tenets.md");
-const SKILLS_TEXTS: [(&str, &str); 2] = [("grilling", GRILLING), ("to-spec", TO_SPEC)];
+const TO_DESIGN: &str = include_str!("../assets/skills/to-design/SKILL.md");
+const SKILLS_TEXTS: [(&str, &str); 3] = [
+    ("grilling", GRILLING),
+    ("to-spec", TO_SPEC),
+    ("to-design", TO_DESIGN),
+];
 
 fn rendered(host: Host, text: &str) -> String {
     match render_method_text(host, text) {
@@ -201,8 +206,11 @@ fn skills_do_not_reference_dsh_only_tools_or_skills() {
         "enter_spec",
         "exit_spec",
         "knowledge_search",
-        "to-design",
         "系统提示词",
+        "ask_user_question",
+        "delegate_expert",
+        "Spec 状态段",
+        "专家",
         "触点",
         "forge_dirs",
     ] {
@@ -218,18 +226,6 @@ fn to_spec_resolves_doc_location_via_forge_resolve_path_only() {
     assert!(
         rendered.contains("`mcp__forge__forge_resolve_path`（dest = `spec.dir`"),
         "规格目录应经 forge_resolve_path 解析"
-    );
-}
-
-#[test]
-fn to_spec_passes_absolute_working_directory_as_project_path() {
-    assert!(
-        TO_SPEC.contains("每次调用都显式传 `project_path`"),
-        "应规定每次调用显式传 project_path"
-    );
-    assert!(
-        TO_SPEC.contains("值须为**可达的绝对路径**"),
-        "应规定 project_path 传绝对路径"
     );
 }
 
@@ -367,6 +363,40 @@ fn agy_rendered_skills_use_antigravity_names_only() {
     }
 }
 
+#[test]
+fn to_design_has_six_steps_and_delegates_subagents_by_name() {
+    for step in [
+        "1. 读 Spec",
+        "2. 拟产物清单与子代理名单",
+        "3. 委派",
+        "4. 复核",
+        "5. 成文",
+        "6. 呈交",
+        "## 子代理分工",
+        "## 产物",
+        "按名点名委派",
+        "architect",
+        "ui-designer",
+        "test-master",
+    ] {
+        assert!(TO_DESIGN.contains(step), "技能缺「{step}」");
+    }
+    let rendered = rendered(Host::ClaudeCode, TO_DESIGN);
+    assert!(
+        rendered.contains("`mcp__forge__forge_resolve_path`（dest = `spec.dir`"),
+        "设计目录应经 forge_resolve_path 解析"
+    );
+}
+
+#[test]
+fn to_design_frontmatter_allows_model_invocation_for_both_hosts() {
+    for host in [Host::ClaudeCode, Host::Antigravity] {
+        assert!(
+            !frontmatter(host, TO_DESIGN).contains("disable-model-invocation"),
+            "{host:?} 渲染出的 to-design SKILL.md frontmatter 不该禁用模型触发"
+        );
+    }
+}
 #[test]
 fn tenets_has_communication_section() {
     for heading in ["### 交流方式", "先查后问", "一次性问完", "图文并茂"] {
