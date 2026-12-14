@@ -1429,3 +1429,50 @@ fn batch_acyclic_mixed_refs_pass() {
     assert_eq!(results.len(), 3);
     assert_eq!(task_count(&conn), 3);
 }
+
+#[test]
+fn primary_key_conflict_surfaces_as_internal_db_error_not_task_exists() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+    let repo = TaskRepo::new(&conn);
+    let now = "2026-01-01T00:00:00.000Z";
+
+    let task_id = repo
+        .insert_task(
+            "test-project",
+            &forge_task::repos::NewTask {
+                slug: "spec-a",
+                local_id: "1.1",
+                title: "种子任务",
+                brief: None,
+                ac_json: None,
+                priority: None,
+                tiers_json: None,
+                scope_json: None,
+                context_json: None,
+                fix_of_task_id: None,
+            },
+            now,
+        )
+        .expect("seed task");
+
+    let error = conn
+        .execute(
+            "INSERT INTO task_tasks (id, slug, local_id, title, task_type, task_status, \
+             complexity, project_key, created_at, updated_at) \
+             VALUES (?1, 'spec-a', '9.9', '主键冲突', '', 'pending', 'medium', 'test-project', ?2, ?2)",
+            rusqlite::params![task_id, now],
+        )
+        .expect_err("primary key collision");
+    let rusqlite::Error::SqliteFailure(ffi_err, _) = &error else {
+        panic!("expected SqliteFailure, got {error:?}");
+    };
+    assert_eq!(
+        ffi_err.extended_code.get(),
+        rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY
+    );
+    assert!(!TaskError::is_task_exists_constraint(&error));
+    let mapped: TaskError = error.into();
+    assert_eq!(mapped.code(), "ERR_DB_ERROR");
+    assert_eq!(task_count(&conn), 1);
+}

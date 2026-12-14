@@ -33,7 +33,6 @@ pub enum ReviewCaller {
     Worker,
 }
 
-/// 结论命中的键面：定义侧判据或历史结算项。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReviewMatched {
     Definition,
@@ -312,6 +311,7 @@ fn enforce_sources_coverage(
     Ok(unalignable)
 }
 
+/// 历史结算行的判据原文快照：只收字符串条目，非法 JSON 视为空。
 fn settlement_criteria(ac_results_json: &str) -> Vec<String> {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(ac_results_json) else {
         return Vec::new();

@@ -174,7 +174,7 @@ pub struct BatchItemError {
 }
 
 impl TaskError {
-    /// SQLite 约束兜底判定：仅按错误码与扩展码（UNIQUE / PRIMARY KEY）识别任务唯一键冲突，
+    /// SQLite 约束兜底判定：仅按错误码与扩展码（UNIQUE）识别任务唯一键冲突；主键是随机 id，主键冲突不属任务已存在，上抛内部错误。
     /// 不读报错文本（SQLite 约束消息措辞不是契约）。
     #[must_use]
     pub fn is_task_exists_constraint(err: &rusqlite::Error) -> bool {
@@ -186,7 +186,7 @@ impl TaskError {
         }
         matches!(
             ffi_err.extended_code.get(),
-            rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE | rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY
+            rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
         )
     }
 
@@ -244,20 +244,20 @@ mod tests {
     use super::TaskError;
 
     #[test]
-    fn constraint_unique_or_primarykey_maps_to_task_exists_regardless_of_message() {
+    fn constraint_unique_maps_to_task_exists_primarykey_does_not() {
         let ffi = |extended_code: i32| {
             rusqlite::Error::SqliteFailure(
                 rusqlite::ffi::Error {
                     code: rusqlite::ffi::ErrorCode::ConstraintViolation,
                     extended_code: std::num::NonZero::new(extended_code).unwrap(),
                 },
-                Some("UNIQUE constraint failed: task_tasks.id".to_string()),
+                Some("UNIQUE constraint failed: task_tasks.slug, task_tasks.local_id".to_string()),
             )
         };
         assert!(TaskError::is_task_exists_constraint(&ffi(
             rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
         )));
-        assert!(TaskError::is_task_exists_constraint(&ffi(
+        assert!(!TaskError::is_task_exists_constraint(&ffi(
             rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY
         )));
         assert!(!TaskError::is_task_exists_constraint(&ffi(
