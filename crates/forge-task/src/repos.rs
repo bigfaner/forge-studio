@@ -2,8 +2,7 @@
 //! 结算行仓储（settlements 只追加写径与按任务链读面）与检查点行仓储
 //! （task_checkpoints 只追加写径与容器读面）见本文件下半部。
 
-use rusqlite::ffi::ErrorCode;
-use rusqlite::{Connection, Error as SqliteError, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::errors::TaskError;
 use crate::new_id;
@@ -190,6 +189,13 @@ impl<'c> TaskRepo<'c> {
         row: &NewTask<'_>,
         now: &str,
     ) -> Result<String, TaskError> {
+        if self.task_key_exists(project_key, row.slug, row.local_id)? {
+            return Err(TaskError::TaskExists {
+                project_key: project_key.to_owned(),
+                slug: row.slug.to_owned(),
+                local_id: row.local_id.to_owned(),
+            });
+        }
         let task_id = new_id();
         let inserted = self.conn.execute(
             "INSERT INTO task_tasks (id, slug, local_id, title, task_type, task_status, brief, \
@@ -212,9 +218,8 @@ impl<'c> TaskRepo<'c> {
                 now,
             ],
         );
-        if let Err(SqliteError::SqliteFailure(code, Some(ref message))) = inserted
-            && code.code == ErrorCode::ConstraintViolation
-            && message.contains("task_tasks.project_key, task_tasks.slug, task_tasks.local_id")
+        if let Err(ref err) = inserted
+            && TaskError::is_task_exists_constraint(err)
         {
             return Err(TaskError::TaskExists {
                 project_key: project_key.to_owned(),
@@ -224,6 +229,24 @@ impl<'c> TaskRepo<'c> {
         }
         inserted?;
         Ok(task_id)
+    }
+
+    fn task_key_exists(
+        &self,
+        project_key: &str,
+        slug: &str,
+        local_id: &str,
+    ) -> Result<bool, TaskError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT 1 FROM task_tasks \
+                 WHERE project_key = ?1 AND slug = ?2 AND local_id = ?3",
+                params![project_key, slug, local_id],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
     }
 
     pub fn insert_edge(

@@ -351,6 +351,64 @@ fn batch_local_id_collision_with_existing_row_rolls_back_whole_batch() {
     assert_eq!(task_count(&conn), 1);
 }
 
+#[test]
+fn insert_task_precheck_returns_task_exists_with_zero_rows() {
+    let file = tempfile::NamedTempFile::new().expect("temp db");
+    let conn = open_task_db(file.path());
+    let repo = TaskRepo::new(&conn);
+    let now = "2026-01-01T00:00:00.000Z";
+
+    repo.insert_task(
+        "test-project",
+        &forge_task::repos::NewTask {
+            slug: "spec-a",
+            local_id: "1.1",
+            title: "种子任务",
+            brief: None,
+            ac_json: None,
+            priority: None,
+            tiers_json: None,
+            scope_json: None,
+            context_json: None,
+            fix_of_task_id: None,
+        },
+        now,
+    )
+    .expect("seed task");
+
+    let error = repo
+        .insert_task(
+            "test-project",
+            &forge_task::repos::NewTask {
+                slug: "spec-a",
+                local_id: "1.1",
+                title: "冲突任务",
+                brief: None,
+                ac_json: None,
+                priority: None,
+                tiers_json: None,
+                scope_json: None,
+                context_json: None,
+                fix_of_task_id: None,
+            },
+            now,
+        )
+        .expect_err("duplicate local_id");
+    let TaskError::TaskExists {
+        project_key,
+        slug,
+        local_id,
+    } = &error
+    else {
+        panic!("expected TaskExists, got {error:?}");
+    };
+    assert_eq!(project_key, "test-project");
+    assert_eq!(slug, "spec-a");
+    assert_eq!(local_id, "1.1");
+    assert_eq!(error.code(), "ERR_TASK_EXISTS");
+    assert_eq!(task_count(&conn), 1);
+}
+
 fn assert_batch_rejected_zero_rows(
     conn: &rusqlite::Connection,
     items: &[BatchAddTaskItem<'_>],
