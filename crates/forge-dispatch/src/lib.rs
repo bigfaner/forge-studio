@@ -7,6 +7,7 @@ pub mod concurrency;
 pub mod errors;
 pub mod events;
 pub mod migrations;
+pub mod runs;
 pub mod schedule;
 
 use std::sync::Arc;

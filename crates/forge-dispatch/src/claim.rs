@@ -1,11 +1,17 @@
-//! `claim_step` 领取主路径（design §3.1 第 3、4 段）：内核原子领取（事务内装配并发上限
-//! 谓词），成功后短事务记 `attempt.claimed` 与 `progress`；达到并发上限回执给出占用者
-//! 与 worker 启停事实。处置 / 编排门 / 待裁决判定由后续切片接入，其回执形状在本文件
-//! 定义为单源渲染 `render_claim_receipt` 的数据载体。
+//! `claim_step` 六步判定序（spec 2.2）：0 超时未启动退回、1 待裁决、2 编排门、3 处置分支
+//! （由后续切片接入同一次序）、4 并发上限、5 领取（run 绑定 + `attempt.claimed` + `progress`
+//! 短事务）、6 无任务收尾。
+//!
+//! 回执形状在本文件定义为单源渲染 `render_claim_receipt` 的数据载体。
+
+use std::collections::HashMap;
 
 use chrono::DateTime;
 use forge_infra::ports::Clock;
-use forge_task::claim::{ClaimInput, ClaimPredicate, claim};
+use forge_task::checkpoints::{
+    AppendCheckpointInput, CheckpointMark, CheckpointSnapshots, append_checkpoint, list_checkpoints,
+};
+use forge_task::claim::{ClaimInput, ClaimPredicate, ReleaseClaimInput, claim, release_claim};
 use forge_task::errors::TaskError;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -14,6 +20,18 @@ use crate::attempts::{AttemptClaimedPayload, attempt_seq, executing, fold};
 use crate::concurrency::{CONCURRENCY_LIMIT, concurrency_predicate};
 use crate::errors::DispatchError;
 use crate::events::{DispatchAppend, EventLog, EventType, ProgressScenario, Stream};
+use crate::runs::RunLog;
+use crate::schedule::{GateRejection, check_gate, fold as fold_schedule};
+
+/// 领取后无匹配 worker 启动信号的退回阈值（秒）：超过即在下一次步进经内核认领退回。
+const START_TIMEOUT_SECS: i64 = 7200;
+const RELEASE_REASON: &str = "dispatch_timeout";
+const NO_TASK_CLOSE_REASON: &str = "no_claimable_tasks";
+
+/// 受阻三类待裁决：任务离开受阻态即解除（design 2.4 第 5 条）。
+const BLOCKED_KINDS: [&str; 3] = ["triage_over_limit", "escalated", "triage_replay_failed"];
+/// 提交分支校验转移失败的待裁决：任务离开 `completed` 即解除。
+const BRANCH_CHECK_KIND: &str = "branch_check_rollback_failed";
 
 #[derive(Debug, Clone)]
 pub struct ClaimStepInput<'a> {
@@ -119,8 +137,15 @@ struct WorkerStoppedPayload {
     exited_without_submit: bool,
 }
 
-/// 盲选领取一步：六步判定序中「领取 + 状态记录」两段；前置判定（待裁决、编排门、处置、
-/// 超时回收）由调用方在进入本函数前完成。
+#[derive(Deserialize)]
+struct EscalationOpenedPayload {
+    kind: String,
+    task_id: String,
+    local_id: String,
+    detail: String,
+}
+
+/// 判定序 0–6（处置分支由后续切片在第 3 位接入同一次序）。
 pub fn claim_step(
     conn: &mut Connection,
     clock: &dyn Clock,
@@ -131,6 +156,13 @@ pub fn claim_step(
         slug,
         session_id,
     } = *input;
+    release_timed_out_attempts(conn, clock, input)?;
+    if let Some(items) = open_escalations(conn, clock, input)? {
+        return Ok(ClaimReceipt::AwaitingHuman { items });
+    }
+    if let Some(receipt) = schedule_gate(conn, clock, input)? {
+        return Ok(ClaimReceipt::ScheduleBlocked(receipt));
+    }
     // 判定序第 4 步：名额预检先于领取判定（池空而名额被占也回执达到并发上限）；
     // 事务内的并发上限谓词仍是原子防线。
     if in_progress_count(conn, project_key, slug)? >= CONCURRENCY_LIMIT {
@@ -152,10 +184,7 @@ pub fn claim_step(
             let claimed = record_attempt(conn, clock, input, &outcome)?;
             Ok(ClaimReceipt::Claimed(claimed))
         }
-        Err(TaskError::NoClaimableTask { .. }) => Ok(ClaimReceipt::NoClaimableTasks {
-            slug: input.slug.to_owned(),
-            review_pending: review_pending(conn, input.project_key, input.slug)?,
-        }),
+        Err(TaskError::NoClaimableTask { .. }) => close_drained_container(conn, clock, input),
         Err(TaskError::ClaimPredicateRejected { .. }) => {
             Ok(ClaimReceipt::ConcurrencyLimitReached {
                 busy: busy_tasks(conn, clock, input)?,
@@ -165,7 +194,164 @@ pub fn claim_step(
     }
 }
 
-/// 状态记录短事务：`attempt.claimed` + `progress`，同事务原子落盘。
+/// 判定序 0：领取后超过阈值仍无匹配 worker 启动信号的当前执行尝试，经内核认领退回
+/// （任务回待领取、并发名额释放），同次序内随后的领取立即复用释放的名额。
+fn release_timed_out_attempts(
+    conn: &mut Connection,
+    clock: &dyn Clock,
+    input: &ClaimStepInput<'_>,
+) -> Result<(), DispatchError> {
+    let events = EventLog::new(conn, clock).list_by_scope(
+        input.project_key,
+        Stream::Attempt,
+        Some(input.slug),
+    )?;
+    let records = fold(&events);
+    let now = clock.now();
+    let stale = executing(&records, |task_id| {
+        task_status(conn, input.project_key, task_id).ok().flatten()
+    })
+    .into_iter()
+    .filter(|record| !record.released)
+    .filter(|record| !worker_started(&events, &record.attempt_id))
+    .filter(|record| {
+        DateTime::parse_from_rfc3339(&record.claimed_at).is_ok_and(|claimed| {
+            (now - claimed.with_timezone(&chrono::Utc)).num_seconds() > START_TIMEOUT_SECS
+        })
+    });
+    for record in stale {
+        let released = release_claim(
+            conn,
+            clock,
+            &ReleaseClaimInput {
+                project_key: input.project_key,
+                task_id: &record.claim.task_id,
+                reason: RELEASE_REASON,
+                session_id: input.session_id,
+            },
+        )?;
+        if released {
+            EventLog::new(conn, clock).append(&DispatchAppend {
+                project_key: input.project_key.to_owned(),
+                slug: Some(input.slug.to_owned()),
+                event_type: EventType::AttemptReleased,
+                entity_id: Some(record.attempt_id.clone()),
+                session_id: Some(input.session_id.to_owned()),
+                payload: serde_json::json!({
+                    "task_id": record.claim.task_id,
+                    "local_id": record.claim.local_id,
+                    "reason": RELEASE_REASON,
+                }),
+            })?;
+        }
+    }
+    Ok(())
+}
+
+fn worker_started(events: &[crate::events::DispatchEvent], attempt_id: &str) -> bool {
+    events.iter().any(|event| {
+        event.entity_id.as_deref() == Some(attempt_id)
+            && event.event_type == EventType::AttemptWorkerStarted
+    })
+}
+
+/// 判定序 1：容器内未解除的待裁决清单（design 2.4 第 5 条按 kind 解除谓词）。
+fn open_escalations(
+    conn: &Connection,
+    clock: &dyn Clock,
+    input: &ClaimStepInput<'_>,
+) -> Result<Option<Vec<EscalationItem>>, DispatchError> {
+    let events = EventLog::new(conn, clock).list_by_scope(
+        input.project_key,
+        Stream::Escalation,
+        Some(input.slug),
+    )?;
+    let open = open_escalations_from(&events, |task_id| {
+        task_status(conn, input.project_key, task_id).ok().flatten()
+    });
+    let items = open
+        .into_iter()
+        .map(|(event, payload)| EscalationItem {
+            kind: payload.kind,
+            task_key: format!("{}/{}", input.slug, payload.local_id),
+            detail: payload.detail,
+            opened_at: event.created_at.clone(),
+        })
+        .collect::<Vec<_>>();
+    Ok((!items.is_empty()).then_some(items))
+}
+
+/// 纯折叠：同 `entity_id` 取最新事件，仍为 `escalation.opened` 且未满足解除谓词的即待裁决。
+fn open_escalations_from(
+    events: &[crate::events::DispatchEvent],
+    status_of: impl Fn(&str) -> Option<String>,
+) -> Vec<(&crate::events::DispatchEvent, EscalationOpenedPayload)> {
+    let mut latest: HashMap<&str, &crate::events::DispatchEvent> = HashMap::new();
+    for event in events {
+        latest.insert(event.entity_id.as_deref().unwrap_or(""), event);
+    }
+    let mut open: Vec<_> = latest
+        .into_values()
+        .filter(|event| event.event_type == EventType::EscalationOpened)
+        .filter_map(|event| {
+            let payload =
+                serde_json::from_str::<EscalationOpenedPayload>(&event.payload_json).ok()?;
+            (!escalation_resolved(&payload.kind, status_of(&payload.task_id).as_deref()))
+                .then_some((event, payload))
+        })
+        .collect();
+    open.sort_by_key(|(event, _)| event.seq);
+    open
+}
+
+fn escalation_resolved(kind: &str, status: Option<&str>) -> bool {
+    if BLOCKED_KINDS.contains(&kind) {
+        status != Some("blocked")
+    } else if kind == BRANCH_CHECK_KIND {
+        status != Some("completed")
+    } else {
+        true
+    }
+}
+
+/// 判定序 2：编排门（schedule.rs 纯函数判定），拒绝时回执指名链头或上一节点。
+fn schedule_gate(
+    conn: &Connection,
+    clock: &dyn Clock,
+    input: &ClaimStepInput<'_>,
+) -> Result<Option<ScheduleBlockedReceipt>, DispatchError> {
+    let events =
+        EventLog::new(conn, clock).list_by_scope(input.project_key, Stream::Schedule, None)?;
+    let state = fold_schedule(&events);
+    match check_gate(&state, input.slug) {
+        Ok(()) => Ok(None),
+        Err(rejection) => Ok(Some(ScheduleBlockedReceipt {
+            slug: input.slug.to_owned(),
+            reason_code: rejection.code().to_owned(),
+            current_head: rejection_head(&rejection).to_owned(),
+            reason: gate_rejection_reason(&rejection),
+            chain: state.slugs,
+        })),
+    }
+}
+
+fn rejection_head(rejection: &GateRejection) -> &str {
+    match rejection {
+        GateRejection::NotInSchedule { head }
+        | GateRejection::NotHead { head }
+        | GateRejection::PrevNotCompleted { head, .. } => head,
+    }
+}
+
+fn gate_rejection_reason(rejection: &GateRejection) -> String {
+    match rejection {
+        GateRejection::NotInSchedule { head } => format!("本容器不在编排链内，当前链头是 {head}"),
+        GateRejection::PrevNotCompleted { prev, .. } => format!("上一节点 {prev} 尚未收口"),
+        GateRejection::NotHead { head } => format!("本容器尚不是链头，当前链头是 {head}"),
+    }
+}
+
+/// 判定序 5 的状态记录短事务：run 绑定 + `attempt.claimed` + `progress`，同事务原子落盘。
 fn record_attempt(
     conn: &mut Connection,
     clock: &dyn Clock,
@@ -193,6 +379,11 @@ fn record_attempt_in_open_transaction(
     outcome: &forge_task::claim::ClaimOutcome,
 ) -> Result<ClaimedReceipt, DispatchError> {
     let (title, expert) = task_identity(conn, input.project_key, &outcome.task_id)?;
+    let run_id = RunLog::new(conn, clock).bind_in_open_transaction(
+        input.project_key,
+        input.slug,
+        input.session_id,
+    )?;
     let log = EventLog::new(conn, clock);
     let attempt_events = log.list_by_scope(input.project_key, Stream::Attempt, Some(input.slug))?;
     let seq = attempt_seq(&attempt_events, &outcome.task_id);
@@ -205,7 +396,7 @@ fn record_attempt_in_open_transaction(
         entity_id: Some(attempt_id.clone()),
         session_id: Some(input.session_id.to_owned()),
         payload: serde_json::to_value(AttemptClaimedPayload {
-            run_id: open_run_id(conn, clock, input)?,
+            run_id: Some(run_id),
             task_id: outcome.task_id.clone(),
             local_id: outcome.local_id.clone(),
             attempt_seq: seq,
@@ -242,23 +433,64 @@ fn record_attempt_in_open_transaction(
     })
 }
 
-/// 当前开启的运行：`run.opened` 起、未逢 `run.ended` 止；从未开启过运行时缺席。
-fn open_run_id(
+/// 判定序 6：不动任何任务状态——存在未结束运行才写 `run.ended` 解绑；容器内有任务才
+/// 幂等记 `first-pass-complete` 检查点；回执由渲染层内联收尾指引。
+fn close_drained_container(
     conn: &Connection,
     clock: &dyn Clock,
     input: &ClaimStepInput<'_>,
-) -> Result<Option<String>, DispatchError> {
-    let log = EventLog::new(conn, clock);
-    let run_events = log.list_by_scope(input.project_key, Stream::Run, Some(input.slug))?;
-    let mut run_id = None;
-    for event in &run_events {
-        match event.event_type {
-            EventType::RunOpened => run_id.clone_from(&event.entity_id),
-            EventType::RunEnded => run_id = None,
-            _ => {}
-        }
+) -> Result<ClaimReceipt, DispatchError> {
+    RunLog::new(conn, clock).end_open_run(
+        input.project_key,
+        input.slug,
+        Some(input.session_id),
+        NO_TASK_CLOSE_REASON,
+    )?;
+    if container_task_count(conn, input.project_key, input.slug)? > 0 {
+        record_first_pass_complete(conn, clock, input.project_key, input.slug)?;
     }
-    Ok(run_id)
+    Ok(ClaimReceipt::NoClaimableTasks {
+        slug: input.slug.to_owned(),
+        review_pending: review_pending(conn, input.project_key, input.slug)?,
+    })
+}
+
+/// 经内核公开写径幂等记 `first-pass-complete`：里程碑唯一预检 + 已存在即跳过（并发竞态下
+/// 唯一索引兜底同样收敛为已记录）。
+fn record_first_pass_complete(
+    conn: &Connection,
+    clock: &dyn Clock,
+    project_key: &str,
+    slug: &str,
+) -> Result<(), DispatchError> {
+    let recorded = list_checkpoints(conn, project_key, slug)?
+        .iter()
+        .any(|checkpoint| checkpoint.mark == CheckpointMark::FirstPassComplete);
+    if recorded {
+        return Ok(());
+    }
+    let snapshots = CheckpointSnapshots {
+        tasks_total: container_task_count(conn, project_key, slug)?,
+        commits_total: 0,
+        fixes_total: 0,
+        evidence_debts_total: 0,
+    };
+    let outcome = append_checkpoint(
+        conn,
+        clock,
+        &AppendCheckpointInput {
+            project_key,
+            slug,
+            mark: CheckpointMark::FirstPassComplete,
+            wave_seq: None,
+            base_commit_hash: "",
+            snapshots,
+        },
+    );
+    match outcome {
+        Ok(_) | Err(TaskError::CheckpointAlreadyExists { .. }) => Ok(()),
+        Err(error) => Err(DispatchError::from(error)),
+    }
 }
 
 /// 并发名额占用数：容器内 `task_status = 'in_progress'` 的行数（计数是行数不是计数器）。
@@ -274,6 +506,19 @@ fn in_progress_count(
         |row| row.get::<_, i64>(0),
     )?;
     Ok(u32::try_from(count).unwrap_or(u32::MAX))
+}
+
+fn container_task_count(
+    conn: &Connection,
+    project_key: &str,
+    slug: &str,
+) -> Result<u64, DispatchError> {
+    let count = conn.query_row(
+        "SELECT COUNT(*) FROM task_tasks WHERE project_key = ?1 AND slug = ?2",
+        params![project_key, slug],
+        |row| row.get::<_, i64>(0),
+    )?;
+    Ok(u64::try_from(count).unwrap_or(u64::MAX))
 }
 
 fn container_counts(
@@ -343,10 +588,7 @@ fn busy_tasks(
             slug: input.slug.to_owned(),
             local_id: Some(record.claim.local_id.clone()),
             busy_secs,
-            worker_started: events.iter().any(|event| {
-                event.entity_id.as_deref() == Some(record.attempt_id.as_str())
-                    && event.event_type == EventType::AttemptWorkerStarted
-            }),
+            worker_started: worker_started(&events, &record.attempt_id),
             exited_without_submit: events
                 .iter()
                 .filter(|event| {
@@ -404,4 +646,106 @@ fn task_status(
             Err(error)
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::{DispatchEvent, Stream};
+
+    fn escalation_opened(
+        seq: i64,
+        entity_id: &str,
+        kind: &str,
+        task_id: &str,
+        local_id: &str,
+    ) -> DispatchEvent {
+        DispatchEvent {
+            seq,
+            id: String::new(),
+            project_key: "p".to_owned(),
+            slug: Some("s".to_owned()),
+            stream: Stream::Escalation,
+            event_type: EventType::EscalationOpened,
+            entity_id: Some(entity_id.to_owned()),
+            session_id: None,
+            payload_json: serde_json::json!({
+                "kind": kind,
+                "task_id": task_id,
+                "local_id": local_id,
+                "detail": "明细"
+            })
+            .to_string(),
+            created_at: "2026-06-01T08:00:00.000Z".to_owned(),
+        }
+    }
+
+    fn resolved(seq: i64, entity_id: &str, kind: &str, task_id: &str) -> DispatchEvent {
+        DispatchEvent {
+            seq,
+            id: String::new(),
+            project_key: "p".to_owned(),
+            slug: Some("s".to_owned()),
+            stream: Stream::Escalation,
+            event_type: EventType::EscalationResolved,
+            entity_id: Some(entity_id.to_owned()),
+            session_id: None,
+            payload_json: serde_json::json!({
+                "kind": kind,
+                "task_id": task_id,
+                "local_id": "01",
+                "reason": "解除"
+            })
+            .to_string(),
+            created_at: "2026-06-01T09:00:00.000Z".to_owned(),
+        }
+    }
+
+    #[test]
+    fn blocked_kinds_release_when_the_task_leaves_blocked() {
+        let events = [escalation_opened(1, "k:t1", "escalated", "t1", "01")];
+        assert_eq!(
+            open_escalations_from(&events, |_| Some("blocked".to_owned())).len(),
+            1
+        );
+        assert!(open_escalations_from(&events, |_| Some("pending".to_owned())).is_empty());
+    }
+
+    #[test]
+    fn branch_check_kind_releases_when_the_task_leaves_completed() {
+        let events = [escalation_opened(
+            1,
+            "k:t1",
+            "branch_check_rollback_failed",
+            "t1",
+            "01",
+        )];
+        assert_eq!(
+            open_escalations_from(&events, |_| Some("completed".to_owned())).len(),
+            1
+        );
+        assert!(open_escalations_from(&events, |_| Some("pending".to_owned())).is_empty());
+    }
+
+    #[test]
+    fn a_later_resolved_event_closes_the_escalation_and_missing_tasks_resolve() {
+        let events = [
+            escalation_opened(1, "k:t1", "escalated", "t1", "01"),
+            resolved(2, "k:t1", "escalated", "t1"),
+            escalation_opened(3, "k:t2", "escalated", "t2", "02"),
+        ];
+        let open = open_escalations_from(&events, |_| None);
+        assert_eq!(open.len(), 0);
+    }
+
+    #[test]
+    fn unresolved_escalations_are_sorted_by_seq() {
+        let events = [
+            escalation_opened(1, "k:t1", "triage_over_limit", "t1", "01"),
+            escalation_opened(2, "k:t2", "escalated", "t2", "02"),
+        ];
+        let open = open_escalations_from(&events, |_| Some("blocked".to_owned()));
+        assert_eq!(open.len(), 2);
+        assert!(open[0].0.seq < open[1].0.seq);
+    }
 }

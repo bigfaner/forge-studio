@@ -9,7 +9,9 @@ mod support;
 use chrono::{DateTime, Utc};
 use forge_dispatch::claim::{BusyTask, ClaimReceipt, ClaimStepInput, claim_step};
 use forge_dispatch::events::{DispatchAppend, EventLog, EventType, ProgressScenario, Stream};
+use forge_dispatch::schedule::ScheduleLog;
 use forge_task::add::AddTaskInput;
+use forge_task::checkpoints::{CheckpointMark, list_checkpoints};
 use forge_task::machines::{TaskAction, TaskStatus};
 use forge_task::transition::{TransitionInput, transition_programmatic, transition_via_tool};
 use rusqlite::params;
@@ -21,6 +23,7 @@ const SESSION: &str = "claude-code:session-04";
 const T1: &str = "2026-06-01T09:00:00.000Z";
 const T2: &str = "2026-06-01T10:00:00.000Z";
 const T3: &str = "2026-06-01T11:00:00.000Z";
+const T4: &str = "2026-06-01T12:00:00.000Z";
 
 #[cfg(test)]
 fn clock_at(rfc3339: &str) -> FixedClock {
@@ -553,6 +556,270 @@ fn claim_writes_the_kernel_record_with_plugin_tool_actor_zero_loop_and_prefixed_
     assert_eq!(record.session_id.as_deref(), Some(SESSION));
     assert_eq!(record.from_status.as_deref(), Some("pending"));
     assert_eq!(record.to_status.as_deref(), Some("in_progress"));
+}
+
+#[cfg(test)]
+fn run_events(shared: &forge_db::SharedConn) -> Vec<forge_dispatch::events::DispatchEvent> {
+    EventLog::new(&lock(shared), &fixed_clock())
+        .list_by_scope(PROJECT_KEY, Stream::Run, Some(SLUG))
+        .expect("run stream")
+}
+
+#[cfg(test)]
+fn append_escalation_opened(
+    shared: &forge_db::SharedConn,
+    kind: &str,
+    task_id: &str,
+    local_id: &str,
+) {
+    EventLog::new(&lock(shared), &fixed_clock())
+        .append(&DispatchAppend {
+            project_key: PROJECT_KEY.to_owned(),
+            slug: Some(SLUG.to_owned()),
+            event_type: EventType::EscalationOpened,
+            entity_id: Some(format!("{kind}:{task_id}")),
+            session_id: None,
+            payload: serde_json::json!({
+                "kind": kind,
+                "task_id": task_id,
+                "local_id": local_id,
+                "detail": "处置升级明细"
+            }),
+        })
+        .expect("append escalation.opened");
+}
+
+#[cfg(test)]
+fn create_chain(shared: &forge_db::SharedConn, slugs: &[&str]) {
+    let guard = lock(shared);
+    ScheduleLog::new(&guard, &fixed_clock())
+        .create_chain(
+            PROJECT_KEY,
+            &slugs
+                .iter()
+                .map(|slug| (*slug).to_owned())
+                .collect::<Vec<_>>(),
+        )
+        .expect("create chain");
+}
+
+#[cfg(test)]
+fn node_done(shared: &forge_db::SharedConn, slug: &str) {
+    let guard = lock(shared);
+    ScheduleLog::new(&guard, &fixed_clock())
+        .mark_node_done(PROJECT_KEY, slug)
+        .expect("mark node done");
+}
+
+#[cfg(test)]
+fn first_pass_checkpoint_count(shared: &forge_db::SharedConn) -> usize {
+    list_checkpoints(&lock(shared), PROJECT_KEY, SLUG)
+        .expect("checkpoints")
+        .into_iter()
+        .filter(|checkpoint| checkpoint.mark == CheckpointMark::FirstPassComplete)
+        .count()
+}
+
+#[test]
+fn schedule_gate_passes_without_open_chain_and_names_head_on_rejection() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let shared = open_forge_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let task = add(&lock(&shared), &clock, &[]);
+
+    let claimed = expect_claimed(step(&shared, &clock).expect("claim without a chain"));
+    assert_eq!(claimed.task_id, task.task_id, "没有开链时编排门放行");
+    program(&lock(&shared), &clock, &task.task_id, TaskStatus::Completed);
+
+    create_chain(&shared, &["prev-spec", SLUG]);
+    let receipt = step(&shared, &clock).expect("gate check");
+    let ClaimReceipt::ScheduleBlocked(blocked) = receipt else {
+        panic!("expected ScheduleBlocked, got {receipt:?}");
+    };
+    assert_eq!(blocked.reason_code, "prev_not_completed");
+    assert_eq!(blocked.current_head, "prev-spec");
+    assert!(blocked.reason.contains("prev-spec"), "回执指名上一节点");
+
+    node_done(&shared, "prev-spec");
+    let receipt = step(&shared, &clock).expect("gate check with the head reached");
+    assert!(matches!(receipt, ClaimReceipt::NoClaimableTasks { .. }));
+
+    create_chain(&shared, &["other-a", "other-b", "other-c"]);
+
+    let receipt = step(&shared, &clock).expect("gate check off chain");
+    let ClaimReceipt::ScheduleBlocked(blocked) = receipt else {
+        panic!("expected ScheduleBlocked, got {receipt:?}");
+    };
+    assert_eq!(blocked.reason_code, "not_in_schedule");
+    assert_eq!(blocked.current_head, "other-a");
+
+    create_chain(&shared, &["later-a", "later-b", "later-c", SLUG]);
+    node_done(&shared, "later-a");
+    let receipt = step(&shared, &clock).expect("gate check behind the head");
+    let ClaimReceipt::ScheduleBlocked(blocked) = receipt else {
+        panic!("expected ScheduleBlocked, got {receipt:?}");
+    };
+    assert_eq!(blocked.reason_code, "not_head");
+    assert_eq!(blocked.current_head, "later-b");
+}
+
+#[test]
+fn no_claimable_tasks_ends_the_open_run_unbinds_and_records_first_pass_once() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let shared = open_forge_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let task = add(&lock(&shared), &clock, &[]);
+
+    expect_claimed(step(&shared, &clock).expect("claim opens the run"));
+    program(&lock(&shared), &clock, &task.task_id, TaskStatus::Completed);
+
+    let receipt = step(&shared, &clock).expect("pool drained");
+    let ClaimReceipt::NoClaimableTasks { slug, .. } = receipt else {
+        panic!("expected NoClaimableTasks, got {receipt:?}");
+    };
+    assert_eq!(slug, SLUG);
+    assert_eq!(
+        status_of(&lock(&shared), &task.task_id),
+        "completed",
+        "不改任何任务状态"
+    );
+
+    let runs = run_events(&shared);
+    assert_eq!(runs.len(), 2, "run.opened 加 run.ended");
+    assert_eq!(runs[1].event_type, EventType::RunEnded);
+    let payload: serde_json::Value = serde_json::from_str(&runs[1].payload_json).expect("payload");
+    assert_eq!(payload["reason"], "no_claimable_tasks");
+    assert!(
+        forge_dispatch::runs::fold(&runs).driver.is_none(),
+        "解除活跃会话绑定"
+    );
+
+    assert_eq!(first_pass_checkpoint_count(&shared), 1);
+
+    let receipt = step(&shared, &clock).expect("repeat drain");
+    assert!(matches!(receipt, ClaimReceipt::NoClaimableTasks { .. }));
+    assert_eq!(run_events(&shared).len(), 2, "重复收尾不重复写 run.ended");
+    assert_eq!(
+        first_pass_checkpoint_count(&shared),
+        1,
+        "重复收尾不重复记检查点"
+    );
+}
+
+#[test]
+fn a_container_that_never_opened_a_run_writes_no_orphan_run_ended() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let shared = open_forge_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let task = add(&lock(&shared), &clock, &[]);
+    kernel_claim(&shared, &clock, &task.local_id);
+    program(&lock(&shared), &clock, &task.task_id, TaskStatus::Completed);
+
+    let receipt = step(&shared, &clock).expect("drain without a run");
+    assert!(matches!(receipt, ClaimReceipt::NoClaimableTasks { .. }));
+    assert!(run_events(&shared).is_empty(), "不写孤立 run.ended");
+    assert_eq!(
+        first_pass_checkpoint_count(&shared),
+        1,
+        "容器有任务仍记检查点"
+    );
+}
+
+#[test]
+fn a_fix_card_is_claimable_again_reopening_the_run_and_rebinding_the_session() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let shared = open_forge_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let task = add(&lock(&shared), &clock, &[]);
+
+    expect_claimed(step(&shared, &clock).expect("first claim"));
+    program(&lock(&shared), &clock, &task.task_id, TaskStatus::Completed);
+    let receipt = step(&shared, &clock).expect("pool drained");
+    assert!(matches!(receipt, ClaimReceipt::NoClaimableTasks { .. }));
+
+    let fix = add_fix_card(&lock(&shared), &clock_at(T1), &task.local_id);
+    let claimed = expect_claimed(step(&shared, &clock_at(T1)).expect("fix card claim"));
+
+    assert_eq!(claimed.task_id, fix.task_id);
+    let runs = run_events(&shared);
+    assert_eq!(runs.len(), 3, "run.opened → run.ended → run.opened(reopen)");
+    assert_eq!(runs[2].event_type, EventType::RunOpened);
+    assert_eq!(runs[2].session_id.as_deref(), Some(SESSION), "重新绑定会话");
+    let payload: serde_json::Value = serde_json::from_str(&runs[2].payload_json).expect("payload");
+    assert_eq!(payload["reopen"], true);
+    let state = forge_dispatch::runs::fold(&runs);
+    assert_eq!(state.driver.as_deref(), Some(SESSION));
+}
+
+#[test]
+fn a_timed_out_unstarted_attempt_is_released_on_the_next_step() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let shared = open_forge_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let task = add(&lock(&shared), &clock, &[]);
+
+    let claimed = expect_claimed(step(&shared, &clock_at(T1)).expect("claim"));
+    let receipt = step(&shared, &clock_at(T2)).expect("step within the threshold");
+    let ClaimReceipt::ConcurrencyLimitReached { busy } = receipt else {
+        panic!("expected ConcurrencyLimitReached within the threshold, got {receipt:?}");
+    };
+    assert_eq!(busy.len(), 1, "阈值内不退回，名额仍被占");
+
+    let claimed_again = expect_claimed(step(&shared, &clock_at(T4)).expect("release + reclaim"));
+    assert_eq!(
+        claimed_again.task_id, claimed.task_id,
+        "退回后同任务被重新领取"
+    );
+    assert_eq!(claimed_again.attempt_seq, 2);
+    assert_eq!(status_of(&lock(&shared), &task.task_id), "in_progress");
+    assert_eq!(
+        in_progress_count(&lock(&shared)),
+        1,
+        "并发名额随退回释放后复用"
+    );
+
+    let events = attempt_events(&shared);
+    let released = events
+        .iter()
+        .find(|event| event.event_type == EventType::AttemptReleased)
+        .expect("attempt.released recorded");
+    assert_eq!(
+        released.entity_id.as_deref(),
+        Some(claimed.attempt_id.as_str())
+    );
+    let payload: serde_json::Value = serde_json::from_str(&released.payload_json).expect("payload");
+    assert_eq!(payload["task_id"], task.task_id);
+    assert_eq!(payload["reason"], "dispatch_timeout");
+}
+
+#[test]
+fn an_open_escalation_returns_awaiting_human_and_releases_when_resolved() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let shared = open_forge_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let task = add(&lock(&shared), &clock, &[]);
+    tool(&lock(&shared), &clock, &task.task_id, TaskStatus::Blocked);
+
+    append_escalation_opened(&shared, "escalated", &task.task_id, &task.local_id);
+    let receipt = step(&shared, &clock).expect("step with an open escalation");
+    let ClaimReceipt::AwaitingHuman { items } = receipt else {
+        panic!("expected AwaitingHuman, got {receipt:?}");
+    };
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].kind, "escalated");
+    assert_eq!(items[0].task_key, format!("{SLUG}/{}", task.local_id));
+    assert_eq!(
+        status_of(&lock(&shared), &task.task_id),
+        "blocked",
+        "待裁决不领取"
+    );
+
+    tool(&lock(&shared), &clock, &task.task_id, TaskStatus::Pending);
+    let claimed = expect_claimed(step(&shared, &clock).expect("step after resolution"));
+    assert_eq!(
+        claimed.task_id, task.task_id,
+        "转离受阻态后解除待裁决并恢复领取"
+    );
 }
 
 #[test]
