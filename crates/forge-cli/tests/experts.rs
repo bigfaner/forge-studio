@@ -243,14 +243,6 @@ fn expert_names_do_not_collide_with_builtin_subagents() {
     }
 }
 
-/// frontmatter 之后的正文；grilling 基线判据按裁决排除 frontmatter（description 与
-/// disable-model-invocation 对两宿主共同生效，不参与逐字节比对）。
-fn after_frontmatter(text: &str) -> &str {
-    let rest = some(text.strip_prefix("---\n"));
-    let close = some(rest.find("\n---\n")) + "\n---\n".len();
-    &rest[close..]
-}
-
 #[test]
 fn claude_code_render_matches_pre_change_baseline_byte_for_byte() {
     let baseline = |relative: &str| {
@@ -273,15 +265,6 @@ fn claude_code_render_matches_pre_change_baseline_byte_for_byte() {
         must(render_method_text(Host::ClaudeCode, tenets)).as_bytes(),
         baseline("tenets.md"),
         "tenets 按 Claude Code 渲染与改动前逐字节相同"
-    );
-    let grilling = include_str!("../assets/skills/grilling/SKILL.md");
-    let rendered = must(render_method_text(Host::ClaudeCode, grilling));
-    let baseline_grilling = baseline("grilling.md");
-    let baseline_grilling = String::from_utf8(baseline_grilling).expect("基线是 UTF-8 文本");
-    assert_eq!(
-        after_frontmatter(&rendered).as_bytes(),
-        after_frontmatter(&baseline_grilling).as_bytes(),
-        "grilling 按 Claude Code 渲染，除 frontmatter 外与改动前逐字节相同"
     );
 }
 
