@@ -264,6 +264,18 @@ pub struct ProjectKeyResolution {
     pub fallback_reason: Option<String>,
 }
 
+fn has_cross_platform_root(raw: &Path, raw_str: &str) -> bool {
+    if raw.has_root() {
+        return true;
+    }
+    let bytes = raw_str.as_bytes();
+    raw_str.starts_with('\\')
+        || (bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'\\' | b'/'))
+}
+
 pub fn resolve_project_key(
     raw: &Path,
     deps: &ProjectKeyDeps<'_>,
@@ -272,7 +284,7 @@ pub fn resolve_project_key(
     if raw_str.trim().is_empty() {
         return Err(KeyError::Derivation);
     }
-    if !raw.has_root() {
+    if !has_cross_platform_root(raw, &raw_str) {
         return Err(KeyError::RelativePath(raw_str.into_owned()));
     }
     let canonical = deps

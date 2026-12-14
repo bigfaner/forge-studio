@@ -3,7 +3,7 @@ use std::path::Path;
 use rusqlite::Connection;
 use serde::Serialize;
 
-use crate::doc_writer::assert_doc_rel_path;
+use crate::doc_writer::{assert_doc_rel_path, join_doc_rel_path};
 use crate::errors::{SpecError, SpecErrorCode};
 use crate::machines::SpecStatus;
 use crate::repos::{Repos, objective_status_to_str};
@@ -139,12 +139,13 @@ fn restore_doc(
         return Ok(None);
     };
     assert_doc_rel_path(&row.rel_path)?;
-    let content = std::fs::read_to_string(project_root.join(&row.rel_path)).map_err(|e| {
-        SpecError::new(
-            SpecErrorCode::DocWrite,
-            format!("Spec 文档读盘失败：rel_path={} {e}", row.rel_path),
-        )
-    })?;
+    let content =
+        std::fs::read_to_string(join_doc_rel_path(project_root, &row.rel_path)).map_err(|e| {
+            SpecError::new(
+                SpecErrorCode::DocWrite,
+                format!("Spec 文档读盘失败：rel_path={} {e}", row.rel_path),
+            )
+        })?;
     Ok(Some(RestoreDoc {
         rel_path: row.rel_path,
         content,

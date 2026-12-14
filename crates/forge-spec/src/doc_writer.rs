@@ -17,11 +17,19 @@ pub fn spec_doc_rel_path(slug: &str) -> Result<String, SpecError> {
     Ok(format!("{SPEC_DOC_ROOT}/{slug}/{SPEC_DOC_FILE_NAME}"))
 }
 
+fn has_windows_drive_or_root(rel_path: &str) -> bool {
+    let bytes = rel_path.as_bytes();
+    rel_path.starts_with('/')
+        || rel_path.starts_with('\\')
+        || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+}
+
 pub fn assert_doc_rel_path(rel_path: &str) -> Result<(), SpecError> {
     let p = Path::new(rel_path);
     let has_parent_segment = rel_path.split(['/', '\\']).any(|seg| seg == "..");
     if rel_path.is_empty()
         || p.is_absolute()
+        || has_windows_drive_or_root(rel_path)
         || p.components().any(|c| {
             matches!(
                 c,
@@ -109,16 +117,35 @@ impl DocWriter for FsDocWriter {
     }
 }
 
+#[must_use]
+pub fn join_doc_rel_path(project_root: &Path, rel_path: &str) -> PathBuf {
+    project_root.join(rel_path.replace(['/', '\\'], std::path::MAIN_SEPARATOR_STR))
+}
+
 impl FsDocWriter {
     fn with_abs<T>(
         &self,
         rel_path: &str,
         f: impl FnOnce(&Path) -> Result<T, SpecError>,
     ) -> Result<T, SpecError> {
-        f(&self.project_root.join(rel_path))
+        f(&join_doc_rel_path(&self.project_root, rel_path))
     }
 }
 
 fn tmp_of(abs: &Path) -> PathBuf {
     PathBuf::from(format!("{}.tmp", abs.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn join_doc_rel_path_splits_both_slashes_into_segments() {
+        let joined = join_doc_rel_path(Path::new("/repo"), r"docs\sub/spec.md");
+        assert_eq!(
+            joined,
+            Path::new("/repo").join("docs").join("sub").join("spec.md")
+        );
+    }
 }

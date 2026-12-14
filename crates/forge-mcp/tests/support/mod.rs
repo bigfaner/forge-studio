@@ -80,8 +80,12 @@ pub(crate) struct TestSession {
 
 pub(crate) async fn session() -> TestSession {
     let guard = tempfile::tempdir().expect("临时目录创建失败");
-    let forge_home = guard.path().join("forge-home");
-    let project_root = guard.path().join("project");
+    #[cfg(unix)]
+    let base = fs::canonicalize(guard.path()).expect("临时目录规范化失败");
+    #[cfg(not(unix))]
+    let base = guard.path().to_path_buf();
+    let forge_home = base.join("forge-home");
+    let project_root = base.join("project");
     fs::create_dir_all(&project_root).expect("项目根创建失败");
     let probe = Arc::new(TestProbe {
         forge_home: forge_home.clone(),
