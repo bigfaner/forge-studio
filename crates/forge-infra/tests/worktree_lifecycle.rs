@@ -171,7 +171,7 @@ fn create_from_repo_subdirectory_lands_under_main_checkout() {
 #[test]
 fn explicit_worktrees_root_overrides_default_anchor() {
     let repo = seeded_repo();
-    let custom_root = repo.path().join("custom-root");
+    let custom_root = main_root(&repo).join("custom-root");
     let outcome = create(
         &deps(&repo),
         &request(&repo, "wt-a", repo.path(), None, Some(&custom_root)),

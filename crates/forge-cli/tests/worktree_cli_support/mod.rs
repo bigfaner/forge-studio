@@ -53,6 +53,9 @@ fn git_exec_dir() -> PathBuf {
 impl TestSandbox {
     pub(crate) fn new() -> Self {
         let dir = tempdir().expect("tempdir");
+        #[cfg(unix)]
+        let root = std::fs::canonicalize(dir.path()).expect("canonicalize tempdir");
+        #[cfg(not(unix))]
         let root = dir.path().to_path_buf();
         let git_config_global = root.join("empty.gitconfig");
         std::fs::write(&git_config_global, "").expect("write empty gitconfig");

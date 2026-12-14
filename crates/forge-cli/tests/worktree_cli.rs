@@ -1787,3 +1787,83 @@ fn list_outside_git_repository_rejects_with_err_not_a_git_repository() {
 
     assert_text_failure(&forge_from(&no_repo, &sandbox, &["worktree", "list"]));
 }
+
+#[cfg(unix)]
+#[test]
+fn symlink_worktrees_root_resolves_name_and_targets_across_commands() {
+    let sandbox = TestSandbox::new();
+    sandbox.init_repo();
+    sandbox.commit_all("init");
+
+    let real_root = sandbox.root.join("real-root");
+    std::fs::create_dir_all(&real_root).expect("mkdir real-root");
+    let link_root = sandbox.root.join("link-root");
+    std::os::unix::fs::symlink(&real_root, &link_root).expect("symlink worktrees root");
+    let link_arg = link_root.to_string_lossy().into_owned();
+    let expected_path = real_root.join("wt-sym");
+
+    let created = parse_create_json(&sandbox.forge(&[
+        "worktree",
+        "--worktrees-root",
+        &link_arg,
+        "create",
+        "wt-sym",
+        "--json",
+    ]));
+    assert_eq!(created["created"], serde_json::json!(true));
+    assert_eq!(
+        created["path"],
+        serde_json::json!(expected_path.to_string_lossy())
+    );
+
+    let idempotent = parse_create_json(&sandbox.forge(&[
+        "worktree",
+        "--worktrees-root",
+        &link_arg,
+        "create",
+        "wt-sym",
+        "--json",
+    ]));
+    assert_eq!(idempotent["created"], serde_json::json!(false));
+
+    let listed = parse_list_json(&sandbox.forge(&[
+        "worktree",
+        "--worktrees-root",
+        &link_arg,
+        "list",
+        "--json",
+    ]));
+    let entry = listed
+        .iter()
+        .find(|item| item["path"] == serde_json::json!(expected_path.to_string_lossy()))
+        .expect("wt-sym entry");
+    assert_eq!(entry["name"], serde_json::json!("wt-sym"));
+
+    let by_name = parse_status_json(&sandbox.forge(&[
+        "worktree",
+        "--worktrees-root",
+        &link_arg,
+        "status",
+        "wt-sym",
+        "--json",
+    ]));
+    assert_eq!(by_name["branch"], serde_json::json!("wt-sym"));
+
+    let link_target = link_root.join("wt-sym").to_string_lossy().into_owned();
+    let by_symlink_path =
+        parse_status_json(&sandbox.forge(&["worktree", "status", &link_target, "--json"]));
+    assert_eq!(by_symlink_path["branch"], serde_json::json!("wt-sym"));
+
+    let removed = parse_remove_json(&sandbox.forge(&[
+        "worktree",
+        "--worktrees-root",
+        &link_arg,
+        "remove",
+        "wt-sym",
+        "--json",
+    ]));
+    assert_eq!(
+        removed["path"],
+        serde_json::json!(expected_path.to_string_lossy())
+    );
+}

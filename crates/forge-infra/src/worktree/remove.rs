@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use super::paths::{effective_worktrees_root, resolve_target};
-use super::shared::{list_entries, main_checkout_root};
+use super::shared::{
+    canonical_worktrees_root, list_entries, main_checkout_root, resolve_target_entry,
+};
 use super::{RemoveOutcome, RemoveRequest, WorktreeDeps, WorktreeDiagnostic, WorktreeError};
 use crate::project_key::{WorktreeEntry, branch_short_name, exact_path_key};
 
@@ -11,8 +12,8 @@ pub fn remove(
 ) -> Result<RemoveOutcome, WorktreeError> {
     let entries = list_entries(deps, request.cwd)?;
     let main_root = main_checkout_root(deps, &entries)?;
-    let effective_root = effective_worktrees_root(&main_root, request.worktrees_root);
-    let entry = resolve_target(&entries, &effective_root, request.target)?;
+    let effective_root = canonical_worktrees_root(deps, &main_root, request.worktrees_root);
+    let entry = resolve_target_entry(deps, &entries, &effective_root, request.target)?;
     if is_main_entry(entry, &entries[0]) {
         return Err(WorktreeError::MainCheckoutProtected);
     }

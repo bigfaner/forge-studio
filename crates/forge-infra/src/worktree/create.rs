@@ -4,10 +4,11 @@ use std::path::{Path, PathBuf};
 use super::decision::{BranchDecision, BranchFacts, RepoHead, decide_after_fetch, decide_branch};
 use super::fetch::{fetch_prune_origin, origin_configured, ref_exists};
 use super::include_paths::validate_include_path;
-use super::paths::{derive_default_worktree_path, effective_worktrees_root};
+use super::paths::{derive_default_worktree_path, join_relative_segments};
 use super::shared::{
-    layer3_source, list_entries, local_checked_out_elsewhere, main_checkout_root,
-    map_decision_reject, probe_head, validate_branch_name, verify_source,
+    canonical_worktrees_root, canonicalize_existing_ancestor, layer3_source, list_entries,
+    local_checked_out_elsewhere, main_checkout_root, map_decision_reject, probe_head,
+    validate_branch_name, verify_source,
 };
 use super::{CreateOutcome, CreateRequest, WorktreeDeps, WorktreeDiagnostic, WorktreeError};
 use crate::project_key::{WorktreeEntry, branch_short_name, find_exact_worktree_entry};
@@ -46,7 +47,7 @@ pub fn create(
     let entries = list_entries(deps, request.cwd)?;
     let main_root = main_checkout_root(deps, &entries)?;
     let branch = request.branch.unwrap_or(request.name);
-    let target = resolve_target_path(&main_root, request)?;
+    let target = resolve_target_path(deps, &main_root, request)?;
     if let Some(idempotent) = idempotent_or_conflict(&target, &entries, branch, request.includes) {
         return idempotent;
     }
@@ -203,7 +204,7 @@ fn copy_includes(
     }
     let mut sources = Vec::with_capacity(includes.len());
     for relative in includes {
-        let source = main_root.join(relative);
+        let source = join_relative_segments(main_root, relative);
         let canonical = deps
             .canonicalize
             .canonical(&source)
@@ -217,7 +218,7 @@ fn copy_includes(
         sources.push(source);
     }
     for (relative, source) in includes.iter().zip(sources) {
-        let destination = target.join(relative);
+        let destination = join_relative_segments(target, relative);
         if let Some(parent) = destination.parent() {
             fs::create_dir_all(parent).map_err(|_| WorktreeError::IncludeCopyFailed)?;
         }
@@ -317,13 +318,14 @@ fn run_step(deps: &WorktreeDeps<'_>, cwd: Option<&Path>, args: &[&str]) -> Resul
 }
 
 fn resolve_target_path(
+    deps: &WorktreeDeps<'_>,
     main_root: &Path,
     request: &CreateRequest<'_>,
 ) -> Result<PathBuf, WorktreeError> {
     match request.path {
-        Some(explicit) => Ok(explicit.to_path_buf()),
+        Some(explicit) => Ok(canonicalize_existing_ancestor(deps, explicit)),
         None => derive_default_worktree_path(
-            &effective_worktrees_root(main_root, request.worktrees_root),
+            &canonical_worktrees_root(deps, main_root, request.worktrees_root),
             request.name,
         ),
     }

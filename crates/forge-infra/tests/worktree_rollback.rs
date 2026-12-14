@@ -89,7 +89,10 @@ fn porcelain_path_key(path: &Path) -> String {
 
 fn assert_target_absent(target: &Path) {
     let outcome = target.try_exists().map_err(|error| error.kind());
-    assert_eq!(outcome, Ok(false), "回滚后目标目录不得残留：{target:?}");
+    assert!(
+        matches!(outcome, Ok(false) | Err(std::io::ErrorKind::NotADirectory)),
+        "回滚后目标目录不得残留：{target:?}，实际={outcome:?}"
+    );
 }
 
 fn assert_branch_absent(repo: &TempRepo, branch: &str) {

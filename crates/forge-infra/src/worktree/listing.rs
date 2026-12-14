@@ -1,7 +1,6 @@
 use std::path::Path;
 
-use super::paths::effective_worktrees_root;
-use super::shared::{list_entries, main_checkout_root};
+use super::shared::{canonical_worktrees_root, list_entries, main_checkout_root};
 use super::{ListOutcome, WorktreeDeps, WorktreeError, WorktreeItem};
 use crate::project_key::{WorktreeEntry, branch_short_name, exact_path_key};
 
@@ -12,7 +11,7 @@ pub fn list(
 ) -> Result<ListOutcome, WorktreeError> {
     let entries = list_entries(deps, cwd)?;
     let main_root = main_checkout_root(deps, &entries)?;
-    let effective_root = effective_worktrees_root(&main_root, worktrees_root);
+    let effective_root = canonical_worktrees_root(deps, &main_root, worktrees_root);
     let worktrees = entries
         .iter()
         .enumerate()

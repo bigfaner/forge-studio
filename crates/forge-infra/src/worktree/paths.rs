@@ -25,6 +25,10 @@ fn has_parent_segment(name: &str) -> bool {
     name.split(['/', '\\']).any(|segment| segment == "..")
 }
 
+pub(crate) fn join_relative_segments(base: &Path, relative: &str) -> PathBuf {
+    base.join(relative.replace(['/', '\\'], std::path::MAIN_SEPARATOR_STR))
+}
+
 pub fn derive_default_worktree_path(
     worktrees_root: &Path,
     name: &str,
@@ -32,7 +36,7 @@ pub fn derive_default_worktree_path(
     if name.trim().is_empty() || is_name_absolute(name) || has_parent_segment(name) {
         return Err(WorktreeError::WorktreeNameInvalid);
     }
-    Ok(worktrees_root.join(name))
+    Ok(join_relative_segments(worktrees_root, name))
 }
 
 pub fn resolve_target<'a>(
@@ -45,7 +49,9 @@ pub fn resolve_target<'a>(
     if name_form_valid
         && let Some(entry) = find_exact_worktree_entry(
             entries,
-            worktrees_root.join(target).to_string_lossy().as_ref(),
+            join_relative_segments(worktrees_root, target)
+                .to_string_lossy()
+                .as_ref(),
         )
     {
         return Ok(entry);
@@ -93,6 +99,15 @@ mod tests {
         let path = derive_default_worktree_path(Path::new("Z:/repo/.forge/worktrees"), "feature/x")
             .expect("合法多段名");
         assert_eq!(path, PathBuf::from("Z:/repo/.forge/worktrees/feature/x"));
+        let backslash =
+            derive_default_worktree_path(Path::new("Z:/repo/.forge/worktrees"), r"feature\x")
+                .expect("反斜杠多段名");
+        assert_eq!(
+            backslash,
+            Path::new("Z:/repo/.forge/worktrees")
+                .join("feature")
+                .join("x")
+        );
     }
 
     #[test]
