@@ -1,5 +1,6 @@
 #![allow(dead_code, reason = "共用支撑模块，各测试目标按需取用")]
 
+#[cfg(windows)]
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;

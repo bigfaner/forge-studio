@@ -1,6 +1,7 @@
 //! 跨平台 PATH 解析：Windows 按 `;` 与 PATHEXT 解析 `.cmd`/`.bat` shim 再经参数数组 spawn；Unix 按 `:` 与可执行位判定。
 
 use std::env;
+#[cfg(windows)]
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -45,8 +46,16 @@ impl SearchEnv {
         Self::new(&path.to_string_lossy(), &pathext)
     }
 
+    #[cfg_attr(
+        not(windows),
+        expect(
+            clippy::unnecessary_wraps,
+            reason = "Windows 分支需校验 PATHEXT 并返回 Err，保持跨平台统一签名"
+        )
+    )]
     pub(crate) fn new(path: &str, pathext: &str) -> Result<Self, String> {
-        #[cfg_attr(not(windows), allow(unused_variables))]
+        #[cfg(not(windows))]
+        let _ = pathext;
         let sep = if cfg!(windows) { ';' } else { ':' };
         Ok(Self {
             dirs: split_path_entries(path, sep),
@@ -129,12 +138,10 @@ pub(crate) fn locate(program: &str, env: &SearchEnv) -> Option<PathBuf> {
         env.dirs.iter().find_map(|dir| {
             let full = dir.join(program);
             #[cfg(unix)]
-            let executable = std::fs::metadata(&full)
-                .map(|m| {
-                    use std::os::unix::fs::PermissionsExt;
-                    m.permissions().mode() & 0o111 != 0
-                })
-                .unwrap_or(false);
+            let executable = std::fs::metadata(&full).is_ok_and(|m| {
+                use std::os::unix::fs::PermissionsExt;
+                m.permissions().mode() & 0o111 != 0
+            });
             #[cfg(not(unix))]
             let executable = full.is_file();
             executable.then_some(full)
