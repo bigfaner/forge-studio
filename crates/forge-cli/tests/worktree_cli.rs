@@ -61,14 +61,11 @@ mod harness {
     }
 
     pub(crate) fn assert_default_root_path(sandbox: &TestSandbox, actual: &str, name: &str) {
-        let expected = sandbox
-            .root
-            .join(".forge")
-            .join("worktrees")
-            .join(name)
-            .to_string_lossy()
-            .into_owned();
-        assert_eq!(actual, expected);
+        let mut expected = sandbox.root.join(".forge").join("worktrees");
+        for component in name.split('/') {
+            expected = expected.join(component);
+        }
+        assert_eq!(Path::new(actual), expected.as_path());
     }
 
     pub(crate) fn assert_stdout_is_only_path_line(output: &Output, expected_path: &Path) {
