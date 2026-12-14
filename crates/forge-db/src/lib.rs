@@ -8,4 +8,4 @@ pub mod open;
 pub use digest::digest_of;
 pub use errors::OpenError;
 pub use migrations::Migration;
-pub use open::{BUSY_TIMEOUT_MS, open_database, open_readonly};
+pub use open::{BUSY_TIMEOUT_MS, SharedConn, open_database, open_readonly, open_shared};

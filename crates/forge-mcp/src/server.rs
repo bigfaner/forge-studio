@@ -32,6 +32,7 @@ impl std::fmt::Debug for ServerDeps {
 #[derive(Clone)]
 pub struct ServerCtx {
     pub db: BlockingDb,
+    pub task_conn: forge_db::SharedConn,
     pub resolver: ProjectResolver,
     pub clock: Arc<dyn Clock>,
     pub runner: Arc<dyn CommandRunner>,
@@ -48,8 +49,10 @@ impl ServerCtx {
     pub fn new(deps: ServerDeps, db: BlockingDb) -> Self {
         let resolver =
             ProjectResolver::new(deps.probe, deps.canonicalize, Arc::clone(&deps.runner));
+        let task_conn = db.shared_conn();
         Self {
             db,
+            task_conn,
             resolver,
             clock: deps.clock,
             runner: deps.runner,
@@ -110,7 +113,8 @@ impl ServerHandler for ForgeServer {}
 pub fn open_service(deps: &ServerDeps) -> Result<SpecService, ForgeMcpError> {
     let home = forge_infra::forge_home::discover_forge_home(&ProbeRef(&deps.probe))
         .map_err(|e| ForgeMcpError::serve(format!("forge 根兜底目录创建失败：{e}")))?;
-    SpecService::open(&home.root, deps.clock.as_ref()).map_err(|e| ForgeMcpError::from_open(&e))
+    let shared = crate::db::open_forge_db(&home.root, deps.clock.as_ref())?;
+    Ok(SpecService::from_shared(shared))
 }
 
 struct ProbeRef<'a>(&'a Arc<dyn EnvProbe>);

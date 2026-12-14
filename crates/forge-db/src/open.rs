@@ -1,5 +1,8 @@
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU64, Ordering},
+};
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, params};
@@ -12,10 +15,32 @@ use crate::migrations::{
 
 pub const BUSY_TIMEOUT_MS: u64 = 5_000;
 
+pub type SharedConn = Arc<Mutex<Connection>>;
+
 pub fn open_database(
     file: &Path,
     domain: &str,
     migrations: &[Migration],
+    backup_date: &str,
+) -> Result<Connection, OpenError> {
+    open_connection(file, &[(domain, migrations)], backup_date)
+}
+
+pub fn open_shared(
+    file: &Path,
+    domains: &[(&str, &[Migration])],
+    backup_date: &str,
+) -> Result<SharedConn, OpenError> {
+    Ok(Arc::new(Mutex::new(open_connection(
+        file,
+        domains,
+        backup_date,
+    )?)))
+}
+
+fn open_connection(
+    file: &Path,
+    domains: &[(&str, &[Migration])],
     backup_date: &str,
 ) -> Result<Connection, OpenError> {
     let file_existed = file.exists();
@@ -25,7 +50,7 @@ pub fn open_database(
         std::fs::create_dir_all(parent)?;
     }
     let conn = Connection::open(file)?;
-    match open_steps(&conn, domain, migrations, file, backup_date, file_existed) {
+    match open_steps(&conn, domains, file, backup_date, file_existed) {
         Ok(()) => Ok(conn),
         Err(e) => {
             let _ = conn.close();
@@ -43,24 +68,33 @@ pub fn open_readonly(file: &Path) -> Result<Connection, OpenError> {
 
 fn open_steps(
     conn: &Connection,
-    domain: &str,
-    migrations: &[Migration],
+    domains: &[(&str, &[Migration])],
     file: &Path,
     backup_date: &str,
     file_existed: bool,
 ) -> Result<(), OpenError> {
     configure_connection(conn)?;
     ensure_mechanism_tables(conn)?;
-    let current = read_current_version(conn, domain)?;
-    check_version_ceiling(current, migrations)?;
-    check_digests(conn, domain, migrations, current)?;
-    let pending: Vec<&Migration> = migrations.iter().filter(|m| m.version > current).collect();
-    if !pending.is_empty() && file_existed {
-        let target_version = pending.iter().map(|m| m.version).max().unwrap_or(current);
-        backup_before_migrations(conn, file, target_version, backup_date)?;
+    let mut pending_per_domain = Vec::with_capacity(domains.len());
+    let mut max_target = 0;
+    for (domain, migrations) in domains {
+        let current = read_current_version(conn, domain)?;
+        check_version_ceiling(current, migrations)?;
+        check_digests(conn, domain, migrations, current)?;
+        let pending: Vec<&Migration> = migrations.iter().filter(|m| m.version > current).collect();
+        if !pending.is_empty() {
+            let target_version = pending.iter().map(|m| m.version).max().unwrap_or(current);
+            max_target = max_target.max(target_version);
+        }
+        pending_per_domain.push((*domain, pending));
     }
-    for migration in &pending {
-        apply_migration(conn, migration, domain)?;
+    if max_target > 0 && file_existed {
+        backup_before_migrations(conn, file, max_target, backup_date)?;
+    }
+    for (domain, pending) in &pending_per_domain {
+        for migration in pending {
+            apply_migration(conn, migration, domain)?;
+        }
     }
     Ok(())
 }

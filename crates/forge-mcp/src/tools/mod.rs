@@ -24,17 +24,19 @@ pub const TASK_TOOL_NAMES: [&str; 11] = [
     "query_impl_checkpoints",
 ];
 
-/// 任务工具统一的开库骨架：每次调用在 `spawn_blocking` 内以 task-loop 域迁移链
-/// 打开共库（连接不跨 `.await` 持有）；闭包体返回 `Result<T, ForgeMcpError>`。
+/// 任务工具统一的开库骨架：与规格服务共用装配时一次开成的同一把连接
+/// （spec 与 task-loop 两域迁移链在装配时按序应用一次）；`spawn_blocking` 内
+/// 取锁，锁不跨 `.await` 持有。闭包体返回 `Result<T, ForgeMcpError>`。
 /// 连接类型不在此命名——rusqlite 归属集不含本 crate（lints external_exclusive）。
 macro_rules! task_db_call {
     ($ctx:expr, |$conn:ident| $body:expr) => {{
-        let forge_root = $ctx.resolver.forge_home();
-        let backup_date = $ctx.clock.now().format("%Y-%m-%d").to_string();
-        let db_file = forge_root.join("db").join("forge").join("forge.db");
+        let shared = std::sync::Arc::clone(&$ctx.task_conn);
         match tokio::task::spawn_blocking(move || {
-            let $conn = forge_task::migrations::open_task_db(&db_file, &backup_date)
-                .map_err(|err| crate::errors::ForgeMcpError::from_task(&err))?;
+            let $conn = shared.lock().map_err(|_| {
+                crate::errors::ForgeMcpError::poisoned_lock(
+                    "连接锁中毒：内部连接在 panic 后不可信，本次调用不执行",
+                )
+            })?;
             $body
         })
         .await

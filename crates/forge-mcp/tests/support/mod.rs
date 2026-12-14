@@ -80,25 +80,12 @@ pub(crate) struct TestSession {
     pub _server: RunningService<RoleServer, ForgeServer>,
 }
 
-pub(crate) fn session() -> TestSession {
-    let guard = tempfile::tempdir().expect("临时目录创建失败");
-    #[cfg(unix)]
-    let base = fs::canonicalize(guard.path()).expect("临时目录规范化失败");
-    #[cfg(not(unix))]
-    let base = guard.path().to_path_buf();
-    let forge_home = base.join("forge-home");
-    let project_root = base.join("project");
-    fs::create_dir_all(&project_root).expect("项目根创建失败");
-    let probe = Arc::new(TestProbe {
-        forge_home: forge_home.clone(),
-        cwd: project_root.clone(),
-    });
-    let deps = ServerDeps {
-        probe,
-        canonicalize: Arc::new(TestCanonicalize),
-        runner: Arc::new(TestRunner),
-        clock: Arc::new(TestClock),
-    };
+pub(crate) fn session_with_deps(
+    guard: tempfile::TempDir,
+    forge_home: PathBuf,
+    project_root: PathBuf,
+    deps: ServerDeps,
+) -> TestSession {
     // 预建临时库使 discover_forge_home 命中 FORGE_HOME，避免回退写入用户真实目录。
     forge_spec::service::SpecService::open(&forge_home, deps.clock.as_ref()).expect("预建库失败");
     let service = forge_mcp::server::open_service(&deps).expect("开库失败");
@@ -122,6 +109,28 @@ pub(crate) fn session() -> TestSession {
         client,
         _server: server,
     }
+}
+
+pub(crate) fn session() -> TestSession {
+    let guard = tempfile::tempdir().expect("临时目录创建失败");
+    #[cfg(unix)]
+    let base = fs::canonicalize(guard.path()).expect("临时目录规范化失败");
+    #[cfg(not(unix))]
+    let base = guard.path().to_path_buf();
+    let forge_home = base.join("forge-home");
+    let project_root = base.join("project");
+    fs::create_dir_all(&project_root).expect("项目根创建失败");
+    let probe = Arc::new(TestProbe {
+        forge_home: forge_home.clone(),
+        cwd: project_root.clone(),
+    });
+    let deps = ServerDeps {
+        probe,
+        canonicalize: Arc::new(TestCanonicalize),
+        runner: Arc::new(TestRunner),
+        clock: Arc::new(TestClock),
+    };
+    session_with_deps(guard, forge_home, project_root, deps)
 }
 
 pub(crate) fn project_key_of(project_root: &Path) -> String {
