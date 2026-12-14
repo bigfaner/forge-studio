@@ -5,10 +5,12 @@ pub mod brief;
 pub mod claim;
 pub mod concurrency;
 pub mod errors;
+pub mod escalations;
 pub mod events;
 pub mod migrations;
 pub mod runs;
 pub mod schedule;
+pub mod triage;
 
 use std::sync::Arc;
 

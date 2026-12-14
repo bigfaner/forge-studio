@@ -125,7 +125,7 @@ async fn handle_claim_task(ctx: &ServerCtx, args: ClaimTaskArgs) -> Result<Strin
     Ok(render_claim_receipt(&receipt, ctx.expert_probe.as_ref()))
 }
 
-fn session_context_missing() -> ForgeMcpError {
+pub(crate) fn session_context_missing() -> ForgeMcpError {
     ForgeMcpError::spec_with(
         "ERR_SESSION_CONTEXT_MISSING",
         "缺少 hook 注入的会话上下文（session_id / cwd）",

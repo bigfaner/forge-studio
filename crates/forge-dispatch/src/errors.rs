@@ -26,6 +26,20 @@ pub enum DispatchError {
     ReasonRequired,
     #[error("容器 slug 非法：{0}")]
     SlugInvalid(String),
+    #[error(
+        "越权处置动作——{0}（封闭四动作枚举 add-fix/wait-external/escalate/split-remainder 之外）"
+    )]
+    TriageActionInvalid(String),
+    #[error("处置决策/报告不合格——{0}")]
+    TriageDecisionInvalid(String),
+    #[error("调用会话既非容器活跃驱动也非原 triage.requested 归属会话，拒绝提交")]
+    TriageSessionMismatch,
+    #[error("任务当前不处于处置待提交状态，拒绝提交")]
+    TriageNotPending,
+    #[error("处置提交已用尽 3 次上限，任务已标为待裁决（triage_over_limit）")]
+    TriageAttemptsExceeded,
+    #[error("wait-external 指向的外部容器不存在：{0}")]
+    ExternalContainerNotFound(String),
 }
 
 impl DispatchError {
@@ -42,6 +56,12 @@ impl DispatchError {
             Self::ScheduleClosed => "ERR_SCHEDULE_CLOSED",
             Self::ReasonRequired => "ERR_REASON_REQUIRED",
             Self::SlugInvalid(_) => "ERR_CONTAINER_SLUG_INVALID",
+            Self::TriageActionInvalid(_) => "ERR_TRIAGE_ACTION_INVALID",
+            Self::TriageDecisionInvalid(_) => "ERR_TRIAGE_REPORT_INVALID",
+            Self::TriageSessionMismatch => "ERR_TRIAGE_SESSION_MISMATCH",
+            Self::TriageNotPending => "ERR_TRIAGE_NOT_PENDING",
+            Self::TriageAttemptsExceeded => "ERR_TRIAGE_ATTEMPTS_EXCEEDED",
+            Self::ExternalContainerNotFound(_) => "ERR_EXTERNAL_CONTAINER_NOT_FOUND",
         }
     }
 }

@@ -11,6 +11,7 @@ pub mod task_cards_tools;
 pub mod task_query_tools;
 pub mod task_settle_tools;
 pub mod task_transition_tools;
+pub mod triage_tools;
 
 pub const TASK_TOOL_NAMES: [&str; 11] = [
     "add_tasks",

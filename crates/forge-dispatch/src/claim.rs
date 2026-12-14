@@ -4,8 +4,6 @@
 //!
 //! 回执形状在本文件定义为单源渲染 `render_claim_receipt` 的数据载体。
 
-use std::collections::HashMap;
-
 use chrono::DateTime;
 use forge_infra::ports::Clock;
 use forge_task::checkpoints::{
@@ -19,19 +17,16 @@ use serde::{Deserialize, Serialize};
 use crate::attempts::{AttemptClaimedPayload, attempt_seq, executing, fold};
 use crate::concurrency::{CONCURRENCY_LIMIT, concurrency_predicate};
 use crate::errors::DispatchError;
+use crate::escalations::fold_open;
 use crate::events::{DispatchAppend, EventLog, EventType, ProgressScenario, Stream};
 use crate::runs::RunLog;
 use crate::schedule::{GateRejection, check_gate, fold as fold_schedule};
+use crate::triage::triage_branch;
 
 /// 领取后无匹配 worker 启动信号的退回阈值（秒）：超过即在下一次步进经内核认领退回。
 const START_TIMEOUT_SECS: i64 = 7200;
 const RELEASE_REASON: &str = "dispatch_timeout";
 const NO_TASK_CLOSE_REASON: &str = "no_claimable_tasks";
-
-/// 受阻三类待裁决：任务离开受阻态即解除（design 2.4 第 5 条）。
-const BLOCKED_KINDS: [&str; 3] = ["triage_over_limit", "escalated", "triage_replay_failed"];
-/// 提交分支校验转移失败的待裁决：任务离开 `completed` 即解除。
-const BRANCH_CHECK_KIND: &str = "branch_check_rollback_failed";
 
 #[derive(Debug, Clone)]
 pub struct ClaimStepInput<'a> {
@@ -137,15 +132,7 @@ struct WorkerStoppedPayload {
     exited_without_submit: bool,
 }
 
-#[derive(Deserialize)]
-struct EscalationOpenedPayload {
-    kind: String,
-    task_id: String,
-    local_id: String,
-    detail: String,
-}
-
-/// 判定序 0–6（处置分支由后续切片在第 3 位接入同一次序）。
+/// 判定序 0–6（处置分支见 triage.rs）。
 pub fn claim_step(
     conn: &mut Connection,
     clock: &dyn Clock,
@@ -162,6 +149,10 @@ pub fn claim_step(
     }
     if let Some(receipt) = schedule_gate(conn, clock, input)? {
         return Ok(ClaimReceipt::ScheduleBlocked(receipt));
+    }
+    // 判定序第 3 步：受阻且无活后继 → 缓存重放 / 处置进行中 / 发起处置；返回 None 时继续判定序。
+    if let Some(receipt) = triage_branch(conn, clock, input)? {
+        return Ok(receipt);
     }
     // 判定序第 4 步：名额预检先于领取判定（池空而名额被占也回执达到并发上限）；
     // 事务内的并发上限谓词仍是原子防线。
@@ -266,7 +257,7 @@ fn open_escalations(
         Stream::Escalation,
         Some(input.slug),
     )?;
-    let open = open_escalations_from(&events, |task_id| {
+    let open = fold_open(&events, &|task_id| {
         task_status(conn, input.project_key, task_id).ok().flatten()
     });
     let items = open
@@ -279,39 +270,6 @@ fn open_escalations(
         })
         .collect::<Vec<_>>();
     Ok((!items.is_empty()).then_some(items))
-}
-
-/// 纯折叠：同 `entity_id` 取最新事件，仍为 `escalation.opened` 且未满足解除谓词的即待裁决。
-fn open_escalations_from(
-    events: &[crate::events::DispatchEvent],
-    status_of: impl Fn(&str) -> Option<String>,
-) -> Vec<(&crate::events::DispatchEvent, EscalationOpenedPayload)> {
-    let mut latest: HashMap<&str, &crate::events::DispatchEvent> = HashMap::new();
-    for event in events {
-        latest.insert(event.entity_id.as_deref().unwrap_or(""), event);
-    }
-    let mut open: Vec<_> = latest
-        .into_values()
-        .filter(|event| event.event_type == EventType::EscalationOpened)
-        .filter_map(|event| {
-            let payload =
-                serde_json::from_str::<EscalationOpenedPayload>(&event.payload_json).ok()?;
-            (!escalation_resolved(&payload.kind, status_of(&payload.task_id).as_deref()))
-                .then_some((event, payload))
-        })
-        .collect();
-    open.sort_by_key(|(event, _)| event.seq);
-    open
-}
-
-fn escalation_resolved(kind: &str, status: Option<&str>) -> bool {
-    if BLOCKED_KINDS.contains(&kind) {
-        status != Some("blocked")
-    } else if kind == BRANCH_CHECK_KIND {
-        status != Some("completed")
-    } else {
-        true
-    }
 }
 
 /// 判定序 2：编排门（schedule.rs 纯函数判定），拒绝时回执指名链头或上一节点。
@@ -646,106 +604,4 @@ fn task_status(
             Err(error)
         }
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::events::{DispatchEvent, Stream};
-
-    fn escalation_opened(
-        seq: i64,
-        entity_id: &str,
-        kind: &str,
-        task_id: &str,
-        local_id: &str,
-    ) -> DispatchEvent {
-        DispatchEvent {
-            seq,
-            id: String::new(),
-            project_key: "p".to_owned(),
-            slug: Some("s".to_owned()),
-            stream: Stream::Escalation,
-            event_type: EventType::EscalationOpened,
-            entity_id: Some(entity_id.to_owned()),
-            session_id: None,
-            payload_json: serde_json::json!({
-                "kind": kind,
-                "task_id": task_id,
-                "local_id": local_id,
-                "detail": "明细"
-            })
-            .to_string(),
-            created_at: "2026-06-01T08:00:00.000Z".to_owned(),
-        }
-    }
-
-    fn resolved(seq: i64, entity_id: &str, kind: &str, task_id: &str) -> DispatchEvent {
-        DispatchEvent {
-            seq,
-            id: String::new(),
-            project_key: "p".to_owned(),
-            slug: Some("s".to_owned()),
-            stream: Stream::Escalation,
-            event_type: EventType::EscalationResolved,
-            entity_id: Some(entity_id.to_owned()),
-            session_id: None,
-            payload_json: serde_json::json!({
-                "kind": kind,
-                "task_id": task_id,
-                "local_id": "01",
-                "reason": "解除"
-            })
-            .to_string(),
-            created_at: "2026-06-01T09:00:00.000Z".to_owned(),
-        }
-    }
-
-    #[test]
-    fn blocked_kinds_release_when_the_task_leaves_blocked() {
-        let events = [escalation_opened(1, "k:t1", "escalated", "t1", "01")];
-        assert_eq!(
-            open_escalations_from(&events, |_| Some("blocked".to_owned())).len(),
-            1
-        );
-        assert!(open_escalations_from(&events, |_| Some("pending".to_owned())).is_empty());
-    }
-
-    #[test]
-    fn branch_check_kind_releases_when_the_task_leaves_completed() {
-        let events = [escalation_opened(
-            1,
-            "k:t1",
-            "branch_check_rollback_failed",
-            "t1",
-            "01",
-        )];
-        assert_eq!(
-            open_escalations_from(&events, |_| Some("completed".to_owned())).len(),
-            1
-        );
-        assert!(open_escalations_from(&events, |_| Some("pending".to_owned())).is_empty());
-    }
-
-    #[test]
-    fn a_later_resolved_event_closes_the_escalation_and_missing_tasks_resolve() {
-        let events = [
-            escalation_opened(1, "k:t1", "escalated", "t1", "01"),
-            resolved(2, "k:t1", "escalated", "t1"),
-            escalation_opened(3, "k:t2", "escalated", "t2", "02"),
-        ];
-        let open = open_escalations_from(&events, |_| None);
-        assert_eq!(open.len(), 0);
-    }
-
-    #[test]
-    fn unresolved_escalations_are_sorted_by_seq() {
-        let events = [
-            escalation_opened(1, "k:t1", "triage_over_limit", "t1", "01"),
-            escalation_opened(2, "k:t2", "escalated", "t2", "02"),
-        ];
-        let open = open_escalations_from(&events, |_| Some("blocked".to_owned()));
-        assert_eq!(open.len(), 2);
-        assert!(open[0].0.seq < open[1].0.seq);
-    }
 }
