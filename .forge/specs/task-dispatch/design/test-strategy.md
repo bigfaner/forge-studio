@@ -1,6 +1,6 @@
 # 测试策略：task-dispatch
 
-> 依据：`specs/task-dispatch/spec.md`（2.4 调度状态与首次绑定、2.5 hook 入口集与双通道注入、2.6 身份与寻址、2.10 结算后处理、2.12 单表存储、3.4 测试缝、3.5 真机取证、3.6 待真机核实、第 4 章裁决 36–52、第 5 章十目标 178 条判据及档位标注、附录 A–B）、`design/design.md`（单表 `dispatch_events` DDL 与六流契约、`claim_step` 共享路径、双通道零文件注入与按 kind 待裁决解除）、`design/api-usage.md`（五工具与四 hook 入口两宿主形状）、上游 `task-kernel/design/test-strategy.md`、`.forge/docs/architecture.md`、`AGENTS.md`。参照实现 `dsh-forge@91a4736d`。
+> 依据：`specs/task-dispatch/spec.md`（2.4 调度状态与首次绑定、2.5 hook 入口集与双通道注入、2.6 身份与寻址、2.10 结算后处理、2.12 单表存储、3.4 测试缝、3.5 真机取证、3.6 待真机核实、第 4 章裁决 36–54、第 5 章十目标 180 条判据及档位标注、附录 A–B）、`design/design.md`（单表 `dispatch_events` DDL 与六流契约、`claim_step` 共享路径、双通道零文件注入与按 kind 待裁决解除）、`design/api-usage.md`（六工具与四 hook 入口两宿主形状）、上游 `task-kernel/design/test-strategy.md`、`.forge/docs/architecture.md`、`AGENTS.md`。参照实现 `dsh-forge@91a4736d`。
 > 只定「验证什么、在哪验证、拿什么替身」，不写测试代码；模块落点为建议，最终按实现者实际划分一一映射。
 
 ## 1. 分层选型
@@ -16,7 +16,7 @@
 
 安装的 `settings.json` / `hooks.json` 内容断言按 function 档走集成层临时 HOME；hook 在宿主侧的真实行为（事件触发、宿主对返回 JSON 的处理）fake 全绿不算交付，归真机。Antigravity 适配按裁决 40 只到契约：渲染与归一用单测与冒烟核对，全部真机项不在本期（见 §6）。
 
-### 判据 → 层映射（按 spec 第 5 章十目标，共 178 条）
+### 判据 → 层映射（按 spec 第 5 章十目标，共 180 条）
 
 - **目标 1：步进领取（32 条）**
   - 集成（`crates/forge-dispatch/tests/claim.rs`）：运行建立与重开、编排门放行与三拒绝、达到并发上限回执、三条选取顺序、前置未终态不领、同事务写入、并发上限条件更新不生效、双连接并发不超上限、操作者/循环来源/会话号、零生成文件（断言 `task_dir` 无 `*-dispatch.md`、`triage-prompt`、`closing-guide`）、无任务不改状态并内联收尾指引、有未结束运行才写 `run.ended` 解绑（从未开启容器不写孤立 `run.ended`）、first-pass-complete 幂等、规格转实现中、修复卡重领并重开重绑、同任务并发恰一成功。
@@ -53,7 +53,7 @@
 - **hook 输入归一（`hook/normalize.rs`）**：Claude Code 与 Antigravity 各一组公共字段与事件字段；Claude `Agent`/`Task` 的 `prompt`/`subagent_type`/`description`/`model`；Antigravity `call_mcp_tool` 参数重组、`invoke_subagent` `Subagents[]` 提取；worker 认定条件（Claude `agent_type`、Antigravity `rootConversationId ≠ conversationId`）；`Stop` 的 `executionNum`/`continuationActive`/`terminationReason`；缺失字段容错。
 - **按宿主渲染两组（`hook/render.rs`）**：内核四输出（`inject` / `rewrite_input` / `stop_reason` / `{}`）× 两宿主矩阵断言，对照 api-usage 9.5——Claude Code：`PreToolUse` `permissionDecision: allow` + 完整 `updatedInput`（含保留未改字段的 `Agent` prompt 改写）、`SubagentStart` `additionalContext`（纯纪律不含简报）、`Stop` `{"decision":"block","reason":…}`、放行输出空；Antigravity：`PreToolUse` `{"decision":"allow","overwrite":…}`（含完整 `Subagents` 数组改写）、`SessionStart` `{"injectSteps":[{"systemMessage":{"systemMessage":…}}]}`、`Stop` `{"decision":"continue","reason":…}`、放行带必填 `decision: "stop"`（渲染层单点常量）。
 - **系统提示纪律合成**：核心段原文逐字对齐 dsh 正本（含第 1/5/6 节 `submit_task` 收尾义务与 blocked 三步 + AC 核查不变量），插值任务目录与门禁并附 `任务键` 与 `submit-task` 技能指引（不含简报）；低/中高两档门禁；长度远低于一万字符。
-- **常量表防漂移**：六条流名、`event_type` 词表、迁入场景码清单（spec 3.2）、错误码词表、五工具名、四 hook 入口名固化为常量表。
+- **常量表防漂移**：六条流名、`event_type` 词表、迁入场景码清单（spec 3.2）、错误码词表、六工具名、四 hook 入口名固化为常量表。
 
 ## 3. 进程内集成的装配
 
@@ -115,8 +115,8 @@
 
 | # | 真机项 | 对应 3.6 / 目标 10 | 备注 |
 |---|---|---|---|
-| R0 | 3.6 第 1 项：command 型 `PreToolUse` 的 `updatedInput` 对 MCP 工具生效、子代理调用也触发 | 已在 `.forge/spikes/claude-hook-updated-input/` 核实 | 直接归档入证据，不重跑 |
-| R1 | 3.6 第 7 项：command 型 `PreToolUse` 对内置 `Agent` 工具返回 `permissionDecision: allow` + `updatedInput.prompt` 生效且不被 auto 模式拒收，worker 首条 prompt 收到完整任务简报且磁盘无生成简报文件 | 3.6 第 7 项；目标 10 第 3、11 条 | 最先跑；若在某模式受限则按 3.6 第 7 项降级 |
+| R0 | 3.6 第 1 项：command 型 `PreToolUse` 的 `updatedInput` 对 MCP 工具生效、子代理调用也触发 | 已在 `.forge/spikes/claude-hook-updated-input/README.md` 核实 | 直接归档入证据，不重跑 |
+| R1 | 3.6 第 7 项：command 型 `PreToolUse` 对内置 `Agent` 工具返回 `permissionDecision: allow` + `updatedInput.prompt` 生效且四权限模式（含 `auto`）全过、14.8k 无截断、与 `SubagentStart` 双通道并存 | 已在 `.forge/spikes/claude-hook-agent-prompt/README.md` 核实；目标 10 第 3、11 条 | 直接归档入证据，不重跑；实现须保留 `run_in_background` 等未改字段并同返 `permissionDecision: allow` |
 | R2 | 同一会话前半段普通对话结束响应 `Stop` 零输出；中途首次调 `claim_task` 绑定会话并完成任务 1 领取→派发→提交；主 agent 结束本轮由 `Stop` 自动领出任务 2 并原样返回 `claim_task` 回执，主 agent 直接派发第二个 worker | 目标 10 第 1、6 条 | 核心端到端链路 |
 | R3 | `dispatch_events` 与内核领取行记到 `claude-code:<会话号>` | 目标 10 第 2 条 | 只断言工具调用与落库事实 |
 | R4 | worker 系统提示复述注入的工作纪律与门禁（且不含简报），首条 prompt 复述完整简报 | 目标 10 第 3 条 | fake/冒烟不算交付 |
@@ -148,7 +148,7 @@
 | 7 阻塞处置 | 18–20 | P0/P1 | 待提交与计次矩阵单元穷举，集成留执行与重放 |
 | 8 进度、待裁决与查询 | 8–10 | P1 | 场景码与按 kind 解除谓词 + 飞轮落库 + `query_task` 完整简报兜底 |
 | 9 纪律分发 | 5–6 单元 + 4–5 安装 | P2 | 系统纪律合成 + 首条简报合成 + 技能与资产落盘 |
-| 10 真机 | R1 最先跑 + 主链 + 专项 + R11 | P0（交付门） | R0 已核实归档；Antigravity 真机零条 |
+| 10 真机 | 主链 + 专项 + R11 | P0（交付门） | R0、R1 已真机核实归档（分见 `.forge/spikes/claude-hook-updated-input/README.md` 与 `.forge/spikes/claude-hook-agent-prompt/README.md`）；Antigravity 真机零条 |
 
 **实现顺序建议**：
 
@@ -156,4 +156,4 @@
 2. **纯函数面契约测试先行**：六流折叠、编排门、待提交与计次、纯内存简报/处置提示词/内联收尾指引合成、单源 `render_claim_receipt`、`base_wave_seq` 波次去重、hook 归一与两组渲染、系统提示纪律合成。
 3. **步进内核与首次绑定**：改造 `forge-task` 并发上限谓词与错误码（裁决 42）→ 实现 `claim_step`（含首次绑定、并发上限控制、空容器防护）→ `triage` 与 `submit_triage` → 结算后处理五步（含 `branch_check_rollback_failed` 独立解除）。
 4. **双通道 hook 管线与 MCP 面**：`PreToolUse` 会话并入 + `Agent`/`invoke_subagent` 首条 prompt 改写 → `worker-start` 系统提示纪律注入 → `stop` 复用 `claim_step` 与 `render_claim_receipt` → 集成反例 → 真子进程冒烟 → rmcp 契约（含 `query_task` 完整简报）→ 安装面。
-5. **真机取证收口**：R1 最先跑核实 3.6 第 7 项；随后按 §6 执行 R2–R11，证据落 `.forge/probes/task-dispatch/`。
+5. **真机取证收口**：R0、R1 已由前置 spike 核实直接归档；按 §6 执行 R2–R11，证据落 `.forge/probes/task-dispatch/`。

@@ -49,7 +49,7 @@ hook 子命令与 MCP 服务是两个进程，通过同一开库路径（`forge-
 | `crates/forge-dispatch/src/settle.rs`、`linkage.rs` | 结算后处理五步（实现 `SettleHook`）；规格域目标与规格联动 |
 | `crates/forge-infra/src/forge_dirs/mod.rs`（改） | 补齐 `task_loop.runtime_dir` 与 `task_loop.task_dir` 目录键注册，供 `resume.md` 只读探查与结算报告回收单源解析 |
 | `crates/forge-task/src/claim.rs`、`errors.rs`（改） | 领取谓词改成带 `&Connection`、可返错的形状（同 `requeue` 占用谓词）；新增谓词拒绝专用错误变体（裁决 42） |
-| `crates/forge-mcp/src/tools/{claim,triage,schedule}_tools.rs` | 五个对外工具与单源 `render_claim_receipt` |
+| `crates/forge-mcp/src/tools/{claim,triage,schedule}_tools.rs` | 六个对外工具（含 `unbind_session`）与单源 `render_claim_receipt` |
 | `crates/forge-mcp/src/tools/task_settle_tools.rs`、`task_transition_tools.rs`、`task_query_tools.rs`、`db.rs`（改） | `submit_task` 接 `SettleHook` 并更新面向 worker 的回执指引（汇报摘要即结束，blocked 由处置流程决定）；`transition_task`（转离 `blocked`）与 `review_task_ac`（转离 `completed`）路由后处理写 `escalation.resolved`；`query_task` 输出完整 `brief`/`scope`/`context` 作 3.6 第 7 项降级兜底；`open_forge_db` 追加 `forge-studio` 迁移链 |
 | `crates/forge-cli/src/hook/{normalize,render}.rs` | 宿主输入归一（无判定）与按宿主 JSON 渲染（Claude Code / Antigravity），`stop` 复用 `forge-mcp` 的 `render_claim_receipt` |
 | `crates/forge-cli/src/install/mcpjson.rs`、`install/hooks.rs`、`install/mod.rs`（改） | Antigravity eager 工具清单补全、两宿主 hook 配置写入与摘除（Claude `PreToolUse` 匹配 `mcp__forge__\|^Agent$\|^Task$`）、调度与结算技能登记 |
@@ -226,10 +226,12 @@ flowchart TB
     subgraph Entry["两条入口共享同一个 claim_step 内核（不经 MCP 互调）"]
         M_FIRST["② MCP claim_task(slug)<br/>主 agent 首次发起 / 返工重开<br/>携带 slug → 建立会话绑定"]
         H_STOP["⑨ forge hook stop (Stop)<br/>主 agent 结束本轮自动触发<br/>按 session_id 反查绑定容器"]
-        KERNEL["共享核心：DispatchService::claim_step<br/>+ render_claim_receipt<br/>（判定 → 原子抢占任务 → 记 dispatch_events → 渲染极简回执）"]
+        UNB["中途暂离：MCP unbind_session<br/>写 run.driver_detached 解绑<br/>（不动运行与并发名额）"]
+        KERNEL["共享核心：DispatchService::claim_step<br/>+ render_claim_receipt<br/>（先退回超时未启动尝试 → 判定 → 原子抢占任务 → 记 dispatch_events → 渲染极简回执）"]
         M_FIRST --> KERNEL
         H_STOP -->|"有活跃绑定"| KERNEL
-        H_STOP -->|"无绑定 / 并发已满 / 待提交"| ALLOW["放行（正常结束）"]
+        H_STOP -->|"无绑定 / 已 unbind / 并发已满 / 待提交"| ALLOW["放行（正常结束）"]
+        UNB -.->|"此后 Stop 不再触发"| ALLOW
     end
 
     KERNEL -->|"claimed / triage_required<br/>（极简回执，零简报正文）"| MAIN["③ 主 agent<br/>只填专家名 + 一句占位提示<br/>调原生派发工具 Agent / invoke_subagent"]
@@ -270,7 +272,8 @@ flowchart TB
     bind -->|"无绑定 / 无 session_id"| allow0["放行 {}"]
     bind -->|"命中 (project_key, slug)"| step
 
-    step --> ro["1. 只读判定段<br/>待裁决 · 编排门 · 并发预检"]
+    step --> rel["0. 超时未启动回收（裁决 54）<br/>存在超阈值未启动尝试 → 调 release_claim<br/>并写 attempt.released 释放并发名额"]
+    rel --> ro["1. 只读判定段<br/>待裁决 · 编排门 · 并发预检"]
     ro -->|"待裁决 / 编排门拒 / 达到并发上限"| r_ro["返回对应 ClaimReceipt<br/>（零写入，不建也不抢绑定）"]
     ro -->|"受阻且无活后继"| tri["2. 处置分支<br/>缓存重放 / 或短事务落 run绑定 + triage.requested<br/>（零提示词文件写入）"]
     ro -->|"可领取"| k["3. forge-task::claim<br/>BEGIN IMMEDIATE + 带连接并发上限谓词<br/>条件更新 task_tasks + 写内核 claim 行"]
@@ -281,7 +284,7 @@ flowchart TB
     link --> r_ok["返回 ClaimReceipt::Claimed（极简，零简报正文）"]
 ```
 
-### 3.2 首次 `claim_task` 绑定与多容器 / 多会话语义（裁决 50）
+### 3.2 首次 `claim_task` 绑定与多容器 / 多会话语义（裁决 50、53）
 
 - **会话前半段零干扰**：主 agent 在同一会话里做访谈、写规格、建卡期间从未进入 `claim_step` 的写入点，`dispatch_events` 无该会话的 `run` 事件，`hook_stop` 恒放行。
 - **首次绑定时机**：主 agent 中途首次调用 `claim_task(slug)` 且成功进入调度（回执为 `claimed` 或 `triage_required`）时，在短事务里追加 `run.opened`（容器无运行或已结束）或 `run.driver_attached`（容器已有其他会话的未结束运行），把 `(agent, session_id)` 绑定为该容器的活跃驱动会话。
@@ -289,7 +292,7 @@ flowchart TB
 - **空容器 / 从未开启容器的 `no_claimable_tasks`**：若容器从未写过 `run.opened`（或已处于 `run.ended`），命中 `no_claimable_tasks` 时**不写孤立 `run.ended`**；仅当容器内存在任务时才幂等记 `first-pass-complete`。
 - **同会话多容器切换**：同一会话中途对容器 B 调 `claim_task(B)` 且成功进入时，B 的 `run.opened` / `run.driver_attached` 拥有更大的 `seq`，`hook_stop` 反查自动落到最新容器 B。
 - **跨会话接管**：会话 2 对容器 A 调 `claim_task(A)` 成功进入时，写入 `run.driver_attached(session_id = 会话 2)`，容器 A 当前活跃驱动变为会话 2，会话 1 的 `hook_stop` 反查因活跃驱动不匹配而自动放行。
-- **解绑时机**：仅在存在未结束运行且 `no_claimable_tasks` 写入 `run.ended`（或被他会话接管）时解除；维持现有 5 工具面，不新增停循环或解绑 MCP 工具。
+- **解绑时机**：在存在未结束运行且 `no_claimable_tasks` 写入 `run.ended`、被他会话接管、或主会话主动调 `unbind_session` 写入 `run.driver_detached`（裁决 53：不结束容器运行、不动任务与并发名额，下次 `claim_task` 可重新绑定）时解除；仍不新增停循环工具。
 
 ### 3.3 `hook_stop` 按七种回执的决策表（裁决 49）
 
@@ -396,8 +399,8 @@ flowchart TB
 
 | 待核实 | 在哪取证 | 核实不到时 |
 |---|---|---|
-| Claude Code 的 command 型 `PreToolUse` 返回的 `updatedInput` 对 MCP 工具生效，子代理发起的调用也触发 | 已核实，成立 | 超时后模型自填的值原样到达，见 spec 3.7 |
-| Claude Code 的 command 型 `PreToolUse` 对内置 `Agent` / `Task` 返回 `permissionDecision: allow` + `updatedInput.prompt` 生效且不被 auto 模式拒收 | Claude Code（3.6 第 7 项） | 降级为 `SubagentStart` 注入工作纪律 + 「先调 `query_task(slug, local_id)` 读取完整简报」（或短简报直注），仍保持零简报文件 |
+| Claude Code 的 command 型 `PreToolUse` 返回的 `updatedInput` 对 MCP 工具生效，子代理发起的调用也触发 | 已核实，成立（`.forge/spikes/claude-hook-updated-input/README.md`） | 超时后模型自填的值原样到达，见 spec 3.7 |
+| Claude Code 的 command 型 `PreToolUse` 对内置 `Agent` / `Task` 返回 `permissionDecision: allow` + `updatedInput.prompt` 生效且不被 auto 模式拒收 | 已核实，成立（`.forge/spikes/claude-hook-agent-prompt/README.md`） | 四种权限模式全过、14.8k 无截断、与 `SubagentStart` 双通道并存；改写时须同返 `permissionDecision: allow` 并保留 `run_in_background` 等未改字段；极端降级仍留 `query_task` 完整简报 |
 | Antigravity 的 `overwrite` 对 eager 注册的 Studio 工具与 `invoke_subagent.Subagents[].Prompt` 生效 | Antigravity，本期不取证 | Studio 工具改回懒加载拦 `call_mcp_tool`；`Prompt` 改写受限时回落 `SessionStart` 或 `query_task` |
 | Antigravity 子代理会话触发 `SessionStart` 与 `Stop`，压缩后再触发 | Antigravity，本期不取证 | 核心纪律前缀并入 `invoke_subagent` 首条 `Prompt`（无独立纪律文件），裁决 13 在该宿主上随之改写 |
 | 定义文件 `tools` 能否写 MCP 工具名 | Claude Code（3.6 第 4 项） | worker 面改由内核的调用者类别校验守住 |

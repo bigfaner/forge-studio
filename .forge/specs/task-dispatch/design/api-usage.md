@@ -30,14 +30,16 @@ flowchart TB
         SUB --> SETTLE["内核结算四道门 → SettleHook 后处理五步 → 释放并发名额<br/>回执指示 worker 汇报摘要并立即结束回合"]
     end
 
-    subgraph S4["⑤ 主会话 Stop 自动步进与收口"]
+    subgraph S4["⑤ 主会话 Stop 自动步进、暂离解绑与收尾"]
         SETTLE --> MEND["主 agent 记摘要并结束本轮 → 触发 Stop"]
-        MEND --> CSTOP["forge hook stop 命中活跃绑定<br/>执行同款 claim_step + render_claim_receipt"]
+        MEND -.->|"用户中途暂离"| UNB["主 agent 调 unbind_session<br/>写 run.driver_detached 解绑（不动运行与并发名额）"]
+        UNB --> FREE
+        MEND --> CSTOP["forge hook stop 命中活跃绑定<br/>先自动退回超时未启动尝试(attempt.released)<br/>再执行同款 claim_step + render_claim_receipt"]
         CSTOP -->|"claimed / triage_required"| NEXT["拦停并原样返回 claim_task 回执<br/>Claude: block+reason / Agy: continue+reason"]
         NEXT --> DISP
         CSTOP -->|"no_claimable_tasks（池空）"| CLOSE["写 run.ended 解绑 · 记 first-pass-complete<br/>拦停一次原样返回内联收尾指引"]
         CLOSE --> REV["主 agent 逐张 review_task_ac<br/>有修复卡再 claim_task 重开；全过记 retro-done"]
-        REV --> FREE["收口后再触发 Stop → 已解绑，直接放行"]
+        REV --> FREE["收尾后再触发 Stop → 已解绑，直接放行"]
     end
 ```
 
@@ -626,7 +628,7 @@ json: {"total":12,"byStatus":{"pending":4,"in_progress":1,"completed":7,"blocked
 
 **官方文档所述 / 待真机核实**：
 
-- 官方所述与已核实（Claude Code，依据 [Claude Code Hooks Reference](https://code.claude.com/docs/en/hooks)）：hook 公共输入、command 型经 stdin/stdout、`PreToolUse` 的 `permissionDecision` + `updatedInput`（替换整个输入对象）、内置子代理工具名 `Agent`（别名 `Task`，含 `prompt`/`subagent_type`/`description`/`model`）、`Stop` 的 `decision: block` + `reason` + 8 次自动继续上限（调工具清零）、`SubagentStart` 的 `additionalContext`（首条 prompt 之前、压缩后重注、上限一万字符）、`SubagentStop` 可拦停。command 型 `PreToolUse` 的 `updatedInput` 对 MCP 工具生效、覆盖自填值、子代理触发已真机实测成立（`.forge/spikes/claude-hook-updated-input/`）；对内置 `Agent` / `Task` 改写 `prompt` 列入 3.6 第 7 项真机取证。
+- 官方所述与已核实（Claude Code，依据 [Claude Code Hooks Reference](https://code.claude.com/docs/en/hooks)）：hook 公共输入、command 型经 stdin/stdout、`PreToolUse` 的 `permissionDecision` + `updatedInput`（替换整个输入对象）、内置子代理工具名 `Agent`（别名 `Task`，实测入参含 `prompt`/`description`/`run_in_background`/`subagent_type`/`model`）、`Stop` 的 `decision: block` + `reason` + 8 次自动继续上限（调工具清零）、`SubagentStart` 的 `additionalContext`（首条 prompt 之前、压缩后重注、上限一万字符）、`SubagentStop` 可拦停。command 型 `PreToolUse` 的 `updatedInput` 对 MCP 工具生效、覆盖自填值、子代理触发已真机实测成立（`.forge/spikes/claude-hook-updated-input/README.md`）；command 型 `PreToolUse` 对内置 `Agent` 工具返回 `permissionDecision: "allow"` + `updatedInput.prompt` 改写首条 prompt、与 `SubagentStart` 双通道并存、14.8k 无截断及四种权限模式全过亦已真机实测成立（`.forge/spikes/claude-hook-agent-prompt/README.md`）。
 - 官方所述（Antigravity，依据 [Antigravity Hooks](https://antigravity.google/docs/hooks.md)）：`hooks.json` 位置、只支持 command 型、事件集无子代理启停、公共输入与 `rootConversationId` 语义、`PreToolUse` 的 `decision` 必填与 `overwrite` 浅合并、`invoke_subagent` 的 `Subagents[].Prompt`、`SessionStart` 的 `injectSteps` 数组、`Stop` 的 `decision: continue` + 可选 `reason` 与 `executionNum`/`continuationActive`、MCP 懒加载与 `eager`。**待真机核实**（本期不做 Antigravity 真机，3.6 第 2/3/5/6 项，真机补验归能力管理节点）。
 
 ### 9.6 hook 配置要点与摘除规则（装 forge 的开发者）
