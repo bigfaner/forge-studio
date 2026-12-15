@@ -7,14 +7,14 @@ pub(crate) mod normalize;
 pub(crate) mod render;
 
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use clap::{Parser, ValueEnum};
 use forge_dispatch::hooks::{
-    DispatchPaths, DispatchTool, PreToolUseDispatch, PreToolUseOutcome, WorkerStartInput,
-    WorkerStartOutcome, WorkerStopInput, WorkerStopOutcome, pre_tool_use_dispatch, worker_start,
-    worker_stop,
+    DispatchPaths, DispatchTool, MergedWorkerStartInput, PreToolUseDispatch, PreToolUseOutcome,
+    WorkerStartInput, WorkerStartOutcome, WorkerStopInput, WorkerStopOutcome,
+    pre_tool_use_dispatch, worker_start, worker_start_merged, worker_stop,
 };
 
 use forge_dispatch::stop::{StopBlock, StopDecision, StopSession, hook_stop};
@@ -23,7 +23,7 @@ use forge_infra::ports::{
     Clock, CommandRunner, FsCanonicalize, SystemClock, SystemProbe, SystemRunner,
 };
 use forge_infra::project_key::{ProjectKeyDeps, resolve_project_key};
-use forge_mcp::render::{HostAgentDirProbe, ProbeContext};
+use forge_mcp::render::{ExpertProbe, HostAgentDirProbe, ProbeContext};
 use serde_json::{Map, Value};
 
 use crate::install::args::Agent;
@@ -71,8 +71,10 @@ pub(crate) struct HookArgs {
 
 /// 调度域装配句柄：共享连接与时钟供 hook 内核切片直接调用。
 pub(crate) struct Kernel {
-    conn: forge_db::SharedConn,
-    clock: Arc<dyn Clock>,
+    pub(crate) conn: forge_db::SharedConn,
+    pub(crate) clock: Arc<dyn Clock>,
+    pub(crate) forge_home: PathBuf,
+    pub(crate) expert_probe: Arc<dyn ExpertProbe>,
 }
 
 fn assemble() -> Result<Kernel, String> {
@@ -82,45 +84,34 @@ fn assemble() -> Result<Kernel, String> {
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let conn = forge_mcp::db::open_forge_db(&forge_root.root, clock.as_ref())
         .map_err(|error| format!("调度域开库失败：{error}"))?;
-    Ok(Kernel { conn, clock })
-}
-
-pub(crate) fn run(args: &HookArgs) -> std::process::ExitCode {
-    run_with_codex_gate(args, &mut |diagnostic| hook_stderr(diagnostic), || {
-        let kernel = match assemble() {
-            Ok(kernel) => kernel,
-            Err(diagnostic) => {
-                hook_stderr(&diagnostic);
-                return std::process::ExitCode::SUCCESS;
-            }
-        };
-        let mut raw = String::new();
-        if std::io::stdin().read_to_string(&mut raw).is_err() {
-            hook_stderr("标准输入读取失败");
-            return std::process::ExitCode::SUCCESS;
-        }
-        match execute(args, &kernel, &raw) {
-            Ok(Some(value)) => hook_stdout(&value),
-            Ok(None) => {}
-            Err(diagnostic) => hook_stderr(&diagnostic),
-        }
-        std::process::ExitCode::SUCCESS
+    let expert_probe: Arc<dyn ExpertProbe> = Arc::new(HostAgentDirProbe::from_env(&probe));
+    Ok(Kernel {
+        conn,
+        clock,
+        forge_home: forge_root.root,
+        expert_probe,
     })
 }
 
-fn run_with_codex_gate<F>(
-    args: &HookArgs,
-    emit_err: &mut dyn FnMut(&str),
-    run_normal: F,
-) -> std::process::ExitCode
-where
-    F: FnOnce() -> std::process::ExitCode,
-{
-    if args.agent == Agent::Codex {
-        emit_err("Codex 调度 hooks 尚未接入（归属 codex-dispatch），本次调用已忽略");
+pub(crate) fn run(args: &HookArgs) -> std::process::ExitCode {
+    let kernel = match assemble() {
+        Ok(kernel) => kernel,
+        Err(diagnostic) => {
+            hook_stderr(&diagnostic);
+            return std::process::ExitCode::SUCCESS;
+        }
+    };
+    let mut raw = String::new();
+    if std::io::stdin().read_to_string(&mut raw).is_err() {
+        hook_stderr("标准输入读取失败");
         return std::process::ExitCode::SUCCESS;
     }
-    run_normal()
+    match execute(args, &kernel, &raw) {
+        Ok(Some(value)) => hook_stdout(&value),
+        Ok(None) => {}
+        Err(diagnostic) => hook_stderr(&diagnostic),
+    }
+    std::process::ExitCode::SUCCESS
 }
 
 #[expect(
@@ -139,10 +130,27 @@ fn hook_stderr(diagnostic: &str) {
     eprintln!("forge hook: {diagnostic}");
 }
 
-fn execute(args: &HookArgs, kernel: &Kernel, raw: &str) -> Result<Option<Value>, String> {
+pub(crate) fn execute(
+    args: &HookArgs,
+    kernel: &Kernel,
+    raw: &str,
+) -> Result<Option<Value>, String> {
+    let entry_kind = args.entry.into();
+    let outcome = execute_outcome(args, kernel, raw)?;
+    for diagnostic in &diagnostics_of(&outcome) {
+        hook_stderr(diagnostic);
+    }
+    Ok(render::render(args.agent, entry_kind, &outcome))
+}
+
+pub(crate) fn execute_outcome(
+    args: &HookArgs,
+    kernel: &Kernel,
+    raw: &str,
+) -> Result<HookOutcome, String> {
     let entry_kind = args.entry.into();
     let normalized = normalize::normalize(entry_kind, args.agent, raw)?;
-    let outcome = match normalized {
+    Ok(match normalized {
         NormalizedInput::PreToolUse { session, call } => match call {
             ToolCall::StudioMcp { .. } => pre_tool_use(args.agent, &session, &call),
             ToolCall::DispatchClaude { input } => dispatch_call(
@@ -161,18 +169,17 @@ fn execute(args: &HookArgs, kernel: &Kernel, raw: &str) -> Result<Option<Value>,
             ),
             ToolCall::PassThrough => HookOutcome::Pass,
         },
-        NormalizedInput::WorkerStart { session } => worker_start_entry(kernel, &session),
+        NormalizedInput::WorkerStart { session } => match args.agent {
+            Agent::Codex => worker_start_codex_entry(kernel, &session),
+            Agent::Claude | Agent::Antigravity => worker_start_entry(kernel, &session),
+        },
         NormalizedInput::WorkerStop {
             session,
             agent_transcript_path,
             ..
         } => worker_stop_entry(kernel, &session, agent_transcript_path.as_deref()),
         NormalizedInput::Stop(input) => stop_entry(kernel, &input, args.agent),
-    };
-    for diagnostic in &diagnostics_of(&outcome) {
-        hook_stderr(diagnostic);
-    }
-    Ok(render::render(args.agent, entry_kind, &outcome))
+    })
 }
 
 fn diagnostics_of(outcome: &HookOutcome) -> Vec<String> {
@@ -185,7 +192,7 @@ fn diagnostics_of(outcome: &HookOutcome) -> Vec<String> {
 
 /// cwd 派生寻址上下文：项目键（worktree 折叠）+ 项目检出根 + forge 根。
 /// 解析失败返回 `None`（跨目录派发改原样放行 + stderr 诊断，spec 3.7）。
-fn dispatch_paths(cwd: Option<&str>) -> Option<DispatchPaths> {
+fn dispatch_paths(cwd: Option<&str>, forge_home: &Path) -> Option<DispatchPaths> {
     let cwd = cwd?;
     let runner = SystemRunner;
     let canonicalize = FsCanonicalize;
@@ -195,18 +202,15 @@ fn dispatch_paths(cwd: Option<&str>) -> Option<DispatchPaths> {
     };
     let resolution = resolve_project_key(&PathBuf::from(cwd), &deps).ok()?;
     let project_root = resolution.main_root.unwrap_or_else(|| PathBuf::from(cwd));
-    let forge_home = discover_forge_home(&SystemProbe)
-        .ok()
-        .map(|home| home.root)?;
     Some(DispatchPaths {
         project_key: resolution.key,
         project_root,
-        forge_home,
+        forge_home: forge_home.to_path_buf(),
     })
 }
 
 /// `<resume>` 段效度域：项目检出根的 HEAD commit（fail-soft 空串 → 历史进度一律视为过期）。
-fn validity_domain(project_root: &std::path::Path) -> String {
+fn validity_domain(project_root: &Path) -> String {
     match SystemRunner.run("git", &["rev-parse", "HEAD"], Some(project_root)) {
         Ok(output) if output.code == 0 => output.stdout.trim().to_owned(),
         _ => String::new(),
@@ -218,7 +222,7 @@ fn dispatch_call(
     session: &normalize::SessionCtx,
     tool: DispatchTool,
 ) -> HookOutcome {
-    let Some(paths) = dispatch_paths(session.cwd.as_deref()) else {
+    let Some(paths) = dispatch_paths(session.cwd.as_deref(), &kernel.forge_home) else {
         hook_stderr("pre-tool-use：cwd 缺失或不可达，派发调用原样放行（spec 3.7 跨目录限制）");
         return HookOutcome::Pass;
     };
@@ -288,6 +292,50 @@ fn worker_start_entry(kernel: &Kernel, session: &normalize::SessionCtx) -> HookO
     }
 }
 
+fn worker_start_codex_entry(kernel: &Kernel, session: &normalize::SessionCtx) -> HookOutcome {
+    if !session.is_worker {
+        return HookOutcome::Pass;
+    }
+    let Some(session_id) = session.session_id.as_deref() else {
+        return HookOutcome::Pass;
+    };
+    let Some(agent_id) = session.agent_id.as_deref() else {
+        return HookOutcome::Pass;
+    };
+    let paths = dispatch_paths(session.cwd.as_deref(), &kernel.forge_home);
+    let validity = paths
+        .as_ref()
+        .map_or_default(|resolved| validity_domain(&resolved.project_root));
+    let Ok(guard) = kernel.conn.lock() else {
+        return HookOutcome::Diagnostics(vec!["连接锁中毒，放行".to_owned()]);
+    };
+    let input = MergedWorkerStartInput {
+        session_id,
+        agent_id,
+        agent_type: session.agent_type.as_deref(),
+        worker_core: WORKER_CORE,
+        paths: paths.as_ref(),
+        validity_domain: &validity,
+    };
+    match worker_start_merged(&guard, kernel.clock.as_ref(), &input) {
+        Ok(WorkerStartOutcome {
+            inject: Some(text),
+            diagnostics: _,
+        }) => HookOutcome::Inject(text),
+        Ok(WorkerStartOutcome {
+            inject: None,
+            diagnostics,
+        }) if diagnostics.is_empty() => HookOutcome::Pass,
+        Ok(WorkerStartOutcome {
+            inject: None,
+            diagnostics,
+        }) => HookOutcome::Diagnostics(diagnostics),
+        Err(error) => {
+            HookOutcome::Diagnostics(vec![format!("worker-start 内核失败，放行：{error}")])
+        }
+    }
+}
+
 fn worker_stop_entry(
     kernel: &Kernel,
     session: &normalize::SessionCtx,
@@ -303,7 +351,7 @@ fn worker_stop_entry(
     else {
         return HookOutcome::Pass;
     };
-    let paths = dispatch_paths(session.cwd.as_deref());
+    let paths = dispatch_paths(session.cwd.as_deref(), &kernel.forge_home);
     let Ok(guard) = kernel.conn.lock() else {
         return HookOutcome::Diagnostics(vec!["连接锁中毒，放行".to_owned()]);
     };
@@ -315,6 +363,7 @@ fn worker_stop_entry(
     };
     match worker_stop(&guard, kernel.clock.as_ref(), &input) {
         Ok(WorkerStopOutcome::Block(reason)) => HookOutcome::StopReason(reason),
+        Ok(WorkerStopOutcome::Diagnostics(lines)) => HookOutcome::Diagnostics(lines),
         Ok(WorkerStopOutcome::Pass) => HookOutcome::Pass,
         Err(error) => {
             HookOutcome::Diagnostics(vec![format!("worker-stop 内核失败，放行：{error}")])
@@ -368,7 +417,7 @@ fn stop_entry(kernel: &Kernel, input: &normalize::StopInput, agent: Agent) -> Ho
         .as_deref()
         .or(session.session_id.as_deref())
         .unwrap_or(session_id);
-    let paths = dispatch_paths(session.cwd.as_deref());
+    let paths = dispatch_paths(session.cwd.as_deref(), &kernel.forge_home);
     let session_input = StopSession {
         session_id,
         agent_id,
@@ -379,7 +428,6 @@ fn stop_entry(kernel: &Kernel, input: &normalize::StopInput, agent: Agent) -> Ho
     };
     match hook_stop(&mut guard, kernel.clock.as_ref(), &session_input) {
         Ok(StopDecision::Block(StopBlock::Receipt(receipt))) => {
-            let probe = HostAgentDirProbe::from_env(&SystemProbe);
             let project_root = paths
                 .as_ref()
                 .map(|resolved| resolved.project_root.clone())
@@ -388,10 +436,11 @@ fn stop_entry(kernel: &Kernel, input: &normalize::StopInput, agent: Agent) -> Ho
                 session_id,
                 project_root: project_root.as_deref(),
             };
-            render::stop_reason(&receipt, &probe, &probe_ctx)
+            render::stop_reason(&receipt, kernel.expert_probe.as_ref(), &probe_ctx)
         }
         Ok(StopDecision::Block(StopBlock::Text(reason))) => HookOutcome::StopReason(reason),
-        _ => HookOutcome::Pass,
+        Ok(StopDecision::Allow) => HookOutcome::Pass,
+        Err(error) => HookOutcome::Diagnostics(vec![format!("stop 内核失败，放行：{error}")]),
     }
 }
 
@@ -427,7 +476,7 @@ fn pre_tool_use(agent: Agent, session: &normalize::SessionCtx, call: &ToolCall) 
         return HookOutcome::Pass;
     }
     match agent {
-        Agent::Claude => {
+        Agent::Claude | Agent::Codex => {
             let Some(input) = input.clone() else {
                 return HookOutcome::Pass;
             };
@@ -438,7 +487,6 @@ fn pre_tool_use(agent: Agent, session: &normalize::SessionCtx, call: &ToolCall) 
             HookOutcome::RewriteInput(Value::Object(updated))
         }
         Agent::Antigravity => HookOutcome::RewriteInput(Value::Object(session_params)),
-        Agent::Codex => HookOutcome::Pass,
     }
 }
 
@@ -600,35 +648,29 @@ mod tests {
     }
 
     #[test]
-    fn codex_short_circuits_before_assemble_and_returns_success() {
-        let mut stderr_lines = Vec::new();
-        let code = super::run_with_codex_gate(
-            &super::HookArgs {
-                entry: super::EntryArg::PreToolUse,
-                agent: Agent::Codex,
-            },
-            &mut |line| stderr_lines.push(line.to_owned()),
-            || panic!("Codex 短路后绝不应调用 assemble"),
-        );
-        assert_eq!(code, std::process::ExitCode::SUCCESS);
-        assert_eq!(stderr_lines.len(), 1);
-        assert!(
-            stderr_lines[0].contains("codex-dispatch"),
-            "stderr 应含不支持诊断：{stderr_lines:?}"
-        );
-    }
-
-    #[test]
     fn codex_enum_arms_are_closed_in_hook_mod() {
         assert_eq!(super::agent_label(Agent::Codex), "codex");
+        let codex_session = SessionCtx {
+            session_id: Some("codex:thread-1".to_owned()),
+            root_session_id: None,
+            cwd: Some("Z:/proj".to_owned()),
+            agent_id: None,
+            agent_type: None,
+            is_worker: false,
+        };
         let outcome = super::pre_tool_use(
             Agent::Codex,
-            &session(),
+            &codex_session,
             &ToolCall::StudioMcp {
-                tool_name: "claim_task".to_owned(),
-                input: Some(map(&json!({ "slug": "demo" }))),
+                tool_name: "mcp__forge__claim_task".to_owned(),
+                input: Some(map(&json!({ "slug": "demo", "session_id": "forged" }))),
             },
         );
-        assert_eq!(outcome, HookOutcome::Pass);
+        let HookOutcome::RewriteInput(Value::Object(updated)) = outcome else {
+            panic!("应产出 RewriteInput");
+        };
+        assert_eq!(updated["session_id"], "codex:thread-1");
+        assert_eq!(updated["cwd"], "Z:/proj");
+        assert_eq!(updated["slug"], "demo");
     }
 }
