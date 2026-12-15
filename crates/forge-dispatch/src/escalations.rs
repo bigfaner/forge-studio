@@ -8,7 +8,9 @@ use forge_infra::ports::Clock;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::errors::DispatchError;
-use crate::events::{DispatchAppend, DispatchEvent, EventLog, EventType, Stream};
+use crate::events::{
+    DispatchAppend, DispatchEvent, EventLog, EventType, SQL_LATEST_BY_ENTITY, Stream,
+};
 
 /// 受阻三类待裁决：任务离开受阻态即解除（design 2.4 第 5 条）。
 pub const BLOCKED_KINDS: [&str; 3] = ["triage_over_limit", "escalated", "triage_replay_failed"];
@@ -117,9 +119,7 @@ pub fn open_escalation_in_open_transaction(
     let entity = entity_id(input.kind, input.task_id);
     let latest: Option<String> = conn
         .query_row(
-            "SELECT event_type FROM dispatch_events \
-             WHERE project_key = ?1 AND stream = 'escalation' AND entity_id = ?2 \
-             ORDER BY seq DESC LIMIT 1",
+            SQL_LATEST_BY_ENTITY,
             params![input.project_key, entity],
             |row| row.get(0),
         )
@@ -168,9 +168,7 @@ pub fn resolve_escalation_in_open_transaction(
     let entity = entity_id(input.kind, input.task_id);
     let latest: Option<String> = conn
         .query_row(
-            "SELECT event_type FROM dispatch_events \
-             WHERE project_key = ?1 AND stream = 'escalation' AND entity_id = ?2 \
-             ORDER BY seq DESC LIMIT 1",
+            SQL_LATEST_BY_ENTITY,
             params![input.project_key, entity],
             |row| row.get(0),
         )

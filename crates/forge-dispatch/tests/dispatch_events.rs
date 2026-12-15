@@ -8,8 +8,8 @@ use std::sync::Arc;
 use forge_db::digest_of;
 use forge_dispatch::errors::DispatchError;
 use forge_dispatch::events::{
-    DispatchAppend, EventLog, EventType, ProgressScenario, SQL_LIST_BY_ENTITY, SQL_LIST_BY_SCOPE,
-    SQL_LIST_BY_SESSION, Stream,
+    DispatchAppend, EventLog, EventType, ProgressScenario, SQL_LATEST_BY_ENTITY,
+    SQL_LIST_BY_ENTITY, SQL_LIST_BY_SCOPE, SQL_LIST_BY_SESSION, Stream,
 };
 use forge_dispatch::migrations::{STUDIO_DOMAIN, STUDIO_VERSION_CEILING};
 use rusqlite::params;
@@ -357,6 +357,11 @@ fn hot_path_queries_hit_composite_indexes_without_full_scan() {
         (
             SQL_LIST_BY_ENTITY,
             params![PROJECT_KEY, "attempt", "attempt-1"],
+            "idx_dispatch_events_entity",
+        ),
+        (
+            SQL_LATEST_BY_ENTITY,
+            params![PROJECT_KEY, "escalated:task-1"],
             "idx_dispatch_events_entity",
         ),
     ];

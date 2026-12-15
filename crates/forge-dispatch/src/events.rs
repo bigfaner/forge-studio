@@ -289,6 +289,8 @@ pub const SQL_LIST_BY_SCOPE: &str = "SELECT seq, id, project_key, slug, stream, 
 
 /// 实体反查（`idx_dispatch_events_entity`）。
 pub const SQL_LIST_BY_ENTITY: &str = "SELECT seq, id, project_key, slug, stream, event_type, entity_id, session_id, payload_json, created_at FROM dispatch_events WHERE project_key = ?1 AND stream = ?2 AND entity_id = ?3 ORDER BY seq ASC";
+/// 写前查重：同 entity_id 的最新一行（escalation.opened 幂等判定）。
+pub const SQL_LATEST_BY_ENTITY: &str = "SELECT event_type FROM dispatch_events WHERE project_key = ?1 AND stream = 'escalation' AND entity_id = ?2 ORDER BY seq DESC LIMIT 1";
 
 pub struct EventLog<'c> {
     conn: &'c Connection,
