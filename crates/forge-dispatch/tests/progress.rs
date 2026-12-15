@@ -125,6 +125,8 @@ fn event_types(conn: &rusqlite::Connection, stream: Stream) -> Vec<String> {
 }
 
 /// spec + 两个待确认目标（一个判据已由任务结算达成，一个无达成投影）。
+/// 待确认态只能经 review_goal 到达，灰盒夹具直种；生产写径可达性由 forge-mcp 的
+/// update_spec_recomputes_goal_advance 端到端用例覆盖，这里只测收尾路由的判定。
 #[cfg(test)]
 fn seed_spec_with_goals(conn: &rusqlite::Connection) {
     let repos = Repos::new(conn);

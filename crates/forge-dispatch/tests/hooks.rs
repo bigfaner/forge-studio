@@ -486,22 +486,6 @@ fn worker_start_mismatch_records_deviation_and_triage_analyst_passes() {
     );
     assert_eq!(outcome.inject, None);
     let guard = lock(&fx.shared);
-    eprintln!(
-        "DEBUG mismatches: {:?}",
-        payloads(&guard, "attempt", "attempt.agent_type_mismatch")
-    );
-    eprintln!(
-        "DEBUG triage: {:?}",
-        payloads(&guard, "triage", "triage.requested")
-    );
-    eprintln!(
-        "DEBUG claimed: {:?}",
-        payloads(&guard, "attempt", "attempt.claimed")
-    );
-    eprintln!(
-        "DEBUG settled: {:?}",
-        payloads(&guard, "attempt", "attempt.settled")
-    );
     assert_eq!(
         payloads(&guard, "attempt", "attempt.agent_type_mismatch").len(),
         1,
