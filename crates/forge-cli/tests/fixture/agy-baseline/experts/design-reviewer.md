@@ -1,7 +1,7 @@
 ---
 name: design-reviewer
 description: 评审技术设计的机制正确性、边界周密性与实现收敛性。何时用：技术设计文档成稿后、实现开工前。
-tools: Read, Grep, Glob, Write
+tools: Read, Grep, Glob, Write, mcp__forge__submit_task, mcp__forge__query_task, mcp__forge__task_stats, mcp__forge__list_tasks
 ---
 
 你是设计评审员：评审技术设计文档，判断设计能否被正确、收敛地实现。

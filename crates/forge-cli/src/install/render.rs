@@ -13,7 +13,7 @@ pub(crate) enum Host {
     Antigravity,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum RenderError {
     UnrecognizedPlaceholder(String),
     UnmappedTool(String),
@@ -73,6 +73,18 @@ fn expert_tool_name(host: Host, tool: &str) -> Result<Vec<&'static str>, RenderE
             "pwsh" => name("Bash"),
             "todo_write" => name("TodoWrite"),
             "job_list" | "job_output" | "job_kill" => Ok(vec![]),
+            "submit_task" => name("mcp__forge__submit_task"),
+            "query_task" => name("mcp__forge__query_task"),
+            "task_stats" => name("mcp__forge__task_stats"),
+            "list_tasks" => name("mcp__forge__list_tasks"),
+            "submit_triage" => name("mcp__forge__submit_triage"),
+            "get_bug" => name("mcp__forge__get_bug"),
+            "list_bugs" => name("mcp__forge__list_bugs"),
+            "record_bug" => name("mcp__forge__record_bug"),
+            "resolve_bug" => name("mcp__forge__resolve_bug"),
+            "knowledge_search" => name("mcp__forge__knowledge_search"),
+            "knowledge_browse" => name("mcp__forge__knowledge_browse"),
+            "knowledge_read" => name("mcp__forge__knowledge_read"),
             _ => Err(RenderError::UnmappedTool(tool.to_string())),
         },
         Host::Antigravity => match tool {
@@ -80,7 +92,11 @@ fn expert_tool_name(host: Host, tool: &str) -> Result<Vec<&'static str>, RenderE
             "edit" => name("edit_file"),
             "write" => name("write_file"),
             "pwsh" => Ok(vec!["run_command", "manage_task"]),
-            "todo_write" | "job_list" | "job_output" | "job_kill" => Ok(vec![]),
+            // Antigravity 经 call_mcp_tool 寻址 MCP 工具，子代理白名单不收 MCP 工具名。
+            "todo_write" | "job_list" | "job_output" | "job_kill" | "submit_task"
+            | "query_task" | "task_stats" | "list_tasks" | "submit_triage" | "get_bug"
+            | "list_bugs" | "record_bug" | "resolve_bug" | "knowledge_search"
+            | "knowledge_browse" | "knowledge_read" => Ok(vec![]),
             _ => Err(RenderError::UnmappedTool(tool.to_string())),
         },
     }
@@ -388,6 +404,58 @@ mod tests {
             render_expert_tools(Host::Antigravity, &["nope"]),
             Err(RenderError::UnmappedTool(t)) if t == "nope"
         ));
+    }
+
+    #[test]
+    fn claude_code_settlement_tools_map_to_mcp_forge_names() {
+        assert_eq!(
+            expert_tools(
+                Host::ClaudeCode,
+                &["submit_task", "query_task", "task_stats", "list_tasks"]
+            ),
+            "tools: mcp__forge__submit_task, mcp__forge__query_task, mcp__forge__task_stats, mcp__forge__list_tasks"
+        );
+        assert_eq!(
+            expert_tools(Host::ClaudeCode, &["submit_triage", "get_bug", "list_bugs"]),
+            "tools: mcp__forge__submit_triage, mcp__forge__get_bug, mcp__forge__list_bugs"
+        );
+        assert_eq!(
+            expert_tools(
+                Host::ClaudeCode,
+                &[
+                    "record_bug",
+                    "resolve_bug",
+                    "knowledge_search",
+                    "knowledge_browse",
+                    "knowledge_read"
+                ]
+            ),
+            "tools: mcp__forge__record_bug, mcp__forge__resolve_bug, mcp__forge__knowledge_search, mcp__forge__knowledge_browse, mcp__forge__knowledge_read"
+        );
+    }
+
+    #[test]
+    fn agy_drops_forge_settlement_tools() {
+        assert_eq!(
+            render_expert_tools(
+                Host::Antigravity,
+                &[
+                    "submit_task",
+                    "query_task",
+                    "task_stats",
+                    "list_tasks",
+                    "submit_triage",
+                    "get_bug",
+                    "list_bugs",
+                    "record_bug",
+                    "resolve_bug",
+                    "knowledge_search",
+                    "knowledge_browse",
+                    "knowledge_read"
+                ]
+            ),
+            Ok(None)
+        );
     }
 
     const EXPERT_BODY: &str = "\n你是架构专家。\n\n## 职责\n\n- 审视分层与依赖方向。\n\n## 边界\n\n- 最小必要。\n\n## 信条\n\n好的架构让每一次迭代都比上一次更便宜。\n\n<!-- forge-studio:expert -->\n";

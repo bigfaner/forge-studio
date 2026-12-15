@@ -25,6 +25,33 @@ fn run_ok(
     install::run(args, home, project, runner, Some("claude"))
 }
 
+/// 结算/读面工具：执行阶段专家与通用 worker 白名单必含的 MCP 工具名（档案正本经适配表变换得出）。
+const SETTLEMENT_READ_TOOLS: &[&str] = &[
+    "mcp__forge__submit_task",
+    "mcp__forge__query_task",
+    "mcp__forge__task_stats",
+    "mcp__forge__list_tasks",
+];
+
+/// 阻塞处置读面与提交：triage-analyst 白名单必含的 MCP 工具名。
+const TRIAGE_TOOLS: &[&str] = &[
+    "mcp__forge__submit_triage",
+    "mcp__forge__get_bug",
+    "mcp__forge__list_bugs",
+];
+
+fn with_settlement<'a>(name: &str, mapped: Vec<&'a str>) -> Vec<&'a str> {
+    let settlement = if name == "triage-analyst" {
+        TRIAGE_TOOLS
+    } else {
+        SETTLEMENT_READ_TOOLS
+    };
+    mapped
+        .into_iter()
+        .chain(settlement.iter().copied())
+        .collect()
+}
+
 /// dsh 工具名 → Claude Code 工具名；job_* 丢弃，title/provider/skills/model 不进产物。
 const TOOL_MAP: &[(&str, &str)] = &[
     ("read", "Read"),
@@ -149,6 +176,7 @@ fn transformed_snapshot(fixture: &str) -> String {
                 )
             })
             .collect();
+        let tools = with_settlement(&name, tools);
         out.push_str("tools: ");
         out.push_str(&tools.join(", "));
         out.push('\n');
@@ -188,28 +216,37 @@ fn tool_mapping_follows_replacement_table() {
             | "forge-worker" => {
                 assert_eq!(
                     some(fm_field(fm, "tools")),
-                    "Read, Write, Edit, Grep, Glob, Bash, TodoWrite",
+                    format!(
+                        "Read, Write, Edit, Grep, Glob, Bash, TodoWrite, {}",
+                        SETTLEMENT_READ_TOOLS.join(", ")
+                    ),
                     "{name} 工具白名单"
                 );
             }
             "design-reviewer" | "ui-designer" => {
                 assert_eq!(
                     some(fm_field(fm, "tools")),
-                    "Read, Grep, Glob, Write",
+                    format!(
+                        "Read, Grep, Glob, Write, {}",
+                        SETTLEMENT_READ_TOOLS.join(", ")
+                    ),
                     "{name} 工具白名单"
                 );
             }
             "security-auditor" | "ac-auditor" => {
                 assert_eq!(
                     some(fm_field(fm, "tools")),
-                    "Read, Grep, Glob, Bash",
+                    format!(
+                        "Read, Grep, Glob, Bash, {}",
+                        SETTLEMENT_READ_TOOLS.join(", ")
+                    ),
                     "{name} 工具白名单"
                 );
             }
             "task-reviewer" => {
                 assert_eq!(
                     some(fm_field(fm, "tools")),
-                    "Read, Glob, Grep",
+                    format!("Read, Glob, Grep, {}", SETTLEMENT_READ_TOOLS.join(", ")),
                     "{name} 工具白名单"
                 );
             }
@@ -219,14 +256,20 @@ fn tool_mapping_follows_replacement_table() {
             "ui-craftsman" => {
                 assert_eq!(
                     some(fm_field(fm, "tools")),
-                    "Read, Write, Edit, Grep, Glob, Bash",
+                    format!(
+                        "Read, Write, Edit, Grep, Glob, Bash, {}",
+                        SETTLEMENT_READ_TOOLS.join(", ")
+                    ),
                     "{name} 工具白名单"
                 );
             }
             "tech-writer" => {
                 assert_eq!(
                     some(fm_field(fm, "tools")),
-                    "Read, Write, Edit, Grep, Glob",
+                    format!(
+                        "Read, Write, Edit, Grep, Glob, {}",
+                        SETTLEMENT_READ_TOOLS.join(", ")
+                    ),
                     "{name} 工具白名单"
                 );
             }
@@ -236,14 +279,17 @@ fn tool_mapping_follows_replacement_table() {
             | "test-journey-author" => {
                 assert_eq!(
                     some(fm_field(fm, "tools")),
-                    "Read, Write, Grep, Glob, Bash, TodoWrite",
+                    format!(
+                        "Read, Write, Grep, Glob, Bash, TodoWrite, {}",
+                        SETTLEMENT_READ_TOOLS.join(", ")
+                    ),
                     "{name} 工具白名单"
                 );
             }
             "triage-analyst" => {
                 assert_eq!(
                     some(fm_field(fm, "tools")),
-                    "Read, Grep, Glob",
+                    format!("Read, Grep, Glob, {}", TRIAGE_TOOLS.join(", ")),
                     "{name} 工具白名单"
                 );
             }

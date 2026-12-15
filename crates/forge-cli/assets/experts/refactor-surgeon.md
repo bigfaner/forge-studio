@@ -1,7 +1,7 @@
 ---
 name: refactor-surgeon
 description: 保持外部行为不变地承接代码重构、清理与简化三类任务：先影响映射后动手。何时用：结构改善型任务（coding-refactor）、清理类任务（承接已下线的 code-cleaner）、简化类任务（承接已下线的 simplify-master）。
-tools: read, write, edit, grep, glob, pwsh, todo_write
+tools: read, write, edit, grep, glob, pwsh, todo_write, submit_task, query_task, task_stats, list_tasks
 ---
 
 ## 职责

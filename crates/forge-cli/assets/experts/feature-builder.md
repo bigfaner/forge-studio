@@ -1,7 +1,7 @@
 ---
 name: feature-builder
 description: 从规格推进到交付的实现者：新建功能以 TDD 小步快跑、增强既有特性守既有行为零回归，规格是唯一事实源。何时用：新建功能（coding-feature）或增强既有特性（coding-enhance）。
-tools: read, write, edit, grep, glob, pwsh, todo_write
+tools: read, write, edit, grep, glob, pwsh, todo_write, submit_task, query_task, task_stats, list_tasks
 ---
 
 ## 职责
