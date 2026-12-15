@@ -103,12 +103,13 @@ pub fn create_receipt(spec: &SpecRow, doc_path: &str) -> String {
 }
 
 #[must_use]
-pub fn update_receipt(spec: &SpecRow) -> String {
-    let extra = if spec.status == SpecStatus::AwaitingApproval {
+pub fn update_receipt(spec: &SpecRow, goal_advances: &[String]) -> String {
+    let mut extra: Vec<String> = if spec.status == SpecStatus::AwaitingApproval {
         vec![RE_REVIEW_HINT.to_owned()]
     } else {
         Vec::new()
     };
+    extra.extend(goal_advances.iter().map(|line| format!("- {line}")));
     write_receipt(
         format!(
             "Spec 已更新：{}（{}）",

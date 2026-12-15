@@ -291,27 +291,32 @@ fn advance_on_settlement_in_open_transaction(
             .iter()
             .map(|ac| project_criterion(conn, &tasks, &ac.criterion))
             .collect::<Result<Vec<_>, DispatchError>>()?;
-        let decision = decide_goal_advance(current, &CriterionProjection::of(&states), spec.status);
-        if decision == AdvanceDecision::Hold {
-            continue;
-        }
-        let to = match decision {
-            AdvanceDecision::Advance => GoalStatus::AutoReviewing,
-            _ => GoalStatus::InProgress,
-        };
-        if !GOAL_MACHINE.can_transition(current, to) {
-            continue;
-        }
-        update_goal_status(conn, &goal.id, current, to, &now_of(clock))?;
-        lines.push(format!(
-            "goal #{} [{}] {} → {}（{decision}）",
-            goal.sort_key,
-            goal.title,
-            goal_status_of_to_str(current),
-            goal_status_of_to_str(to)
-        ));
-        if let Some(latest) = statuses.last_mut() {
-            *latest = to;
+        let projection = CriterionProjection::of(&states);
+        let mut current = current;
+        loop {
+            let decision = decide_goal_advance(current, &projection, spec.status);
+            if decision == AdvanceDecision::Hold {
+                break;
+            }
+            let to = match decision {
+                AdvanceDecision::Advance => GoalStatus::AutoReviewing,
+                _ => GoalStatus::InProgress,
+            };
+            if !GOAL_MACHINE.can_transition(current, to) {
+                break;
+            }
+            update_goal_status(conn, &goal.id, current, to, &now_of(clock))?;
+            lines.push(format!(
+                "goal #{} [{}] {} → {}（{decision}）",
+                goal.sort_key,
+                goal.title,
+                goal_status_of_to_str(current),
+                goal_status_of_to_str(to)
+            ));
+            if let Some(latest) = statuses.last_mut() {
+                *latest = to;
+            }
+            current = to;
         }
     }
 

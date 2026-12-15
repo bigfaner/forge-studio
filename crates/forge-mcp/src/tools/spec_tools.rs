@@ -201,6 +201,7 @@ async fn handle_update_spec(
         Some(id) => MilestoneLink::Set(id),
         None => MilestoneLink::Keep,
     };
+    let slug = args.slug.clone();
     let input = UpdateSpecInput {
         project_key: address.project_key.clone(),
         slug: args.slug,
@@ -219,7 +220,30 @@ async fn handle_update_spec(
                 .map_err(|e| ForgeMcpError::from_spec(&e))
         })
         .await?;
-    Ok(render::update_receipt(&row))
+    let advance = advance_goals_after_write(ctx, &address.project_key, &slug).await;
+    Ok(render::update_receipt(&row, &advance))
+}
+
+/// 写动作后按 AC 投影重算目标状态：结算早于联动交付的容器靠这一步补推进。
+async fn advance_goals_after_write(ctx: &ServerCtx, project_key: &str, slug: &str) -> Vec<String> {
+    let clock = Arc::clone(&ctx.clock);
+    let (project_key, slug) = (project_key.to_owned(), slug.to_owned());
+    ctx.db
+        .call(move |service| {
+            let shared = service.shared_conn();
+            let guard = shared
+                .lock()
+                .map_err(|_| ForgeMcpError::poisoned_lock("连接锁中毒：目标推进未执行"))?;
+            forge_dispatch::linkage::advance_on_settlement(
+                &guard,
+                clock.as_ref(),
+                &project_key,
+                &slug,
+            )
+            .map_err(|e| ForgeMcpError::from_dispatch(&e))
+        })
+        .await
+        .unwrap_or_else(|error| vec![format!("目标推进失败：{error}")])
 }
 
 async fn handle_replace_spec_goals(

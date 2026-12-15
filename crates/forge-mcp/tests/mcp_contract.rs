@@ -1288,3 +1288,129 @@ async fn schedule_tools_create_update_stop_round_trip() {
     .expect_err("空白原因应拒绝");
     assert_eq!(err.code, "ERR_REASON_REQUIRED", "{err:?}");
 }
+
+#[tokio::test]
+async fn update_spec_recomputes_goal_advance_for_settlements_missed_by_linkage() {
+    let (session, _key) = seed_spec("advance").await;
+    let project_path = session.project_root.to_string_lossy().to_string();
+    let receipt = settle_single_task_goal(&session, &project_path).await;
+    assert!(
+        receipt.contains("pending → in_progress")
+            && receipt.contains("in_progress → auto_reviewing"),
+        "单任务 Goal 须在同一次结算里经 start 进到复核：{receipt}"
+    );
+
+    assert_eq!(
+        regress_goal_to_in_progress(&session),
+        1,
+        "结算后目标应已进入复核"
+    );
+    let receipt = call_tool(
+        &session,
+        "update_spec",
+        json!({ "slug": "advance", "title": "规格 advance（改）", "project_path": project_path }),
+    )
+    .await
+    .expect("update_spec 应成功");
+    assert!(
+        receipt.contains("in_progress → auto_reviewing"),
+        "写动作须按 AC 投影重算目标：{receipt}"
+    );
+    assert_eq!(goal_status_of_db(&session), "auto_reviewing");
+
+    let receipt = call_tool(
+        &session,
+        "update_spec",
+        json!({ "slug": "advance", "title": "规格 advance（再改）", "project_path": project_path }),
+    )
+    .await
+    .expect("update_spec 应成功");
+    assert!(
+        !receipt.contains("→ auto_reviewing"),
+        "无变化时不重复通报：{receipt}"
+    );
+}
+
+async fn settle_single_task_goal(session: &support::TestSession, project_path: &str) -> String {
+    for to in ["awaiting_approval", "approved", "in_progress"] {
+        call_tool(
+            session,
+            "transition_spec",
+            json!({ "slug": "advance", "to": to, "project_path": project_path }),
+        )
+        .await
+        .expect("流转应成功");
+    }
+    call_tool(
+        session,
+        "add_tasks",
+        json!({
+            "slug": "advance",
+            "project_path": project_path,
+            "tasks": [{
+                "local_id": "1",
+                "title": "目标一任务",
+                "expert": "rust-dev",
+                "tiers": ["internal-api"],
+                "acceptance_criteria": ["目标一完成"],
+            }],
+        }),
+    )
+    .await
+    .expect("建卡应成功");
+    std::fs::create_dir_all(session.project_root.join("evidence")).expect("证据目录");
+    std::fs::write(
+        session.project_root.join("evidence").join("it.rs"),
+        b"// evidence",
+    )
+    .expect("证据落盘");
+    call_tool(
+        session,
+        "claim_task",
+        json!({ "slug": "advance", "project_path": project_path, "session_id": "claude-code:mcp-contract" }),
+    )
+    .await
+    .expect("领取应成功");
+    call_tool(
+        session,
+        "submit_task",
+        json!({
+            "slug": "advance",
+            "local_id": "1",
+            "result": "success",
+            "summary": "已完成",
+            "ac_results": [{ "met": true, "evidence": "ok" }],
+            "evidence": {
+                "face": "public-api",
+                "artifacts": ["evidence/it.rs"],
+                "tiers": { "integration": ["evidence/it.rs"] },
+            },
+            "files": { "created": [".forge/docs/note.md"], "modified": [], "removed": [] },
+            "commit_hash": "abc123base",
+            "project_path": project_path,
+            "session_id": "claude-code:mcp-contract",
+        }),
+    )
+    .await
+    .expect("结算应成功")
+}
+fn open_spec_conn(session: &support::TestSession) -> forge_db::SharedConn {
+    let clock = support::TestClock;
+    let service =
+        forge_spec::service::SpecService::open(&session.forge_home, &clock).expect("打开规格库");
+    service.shared_conn()
+}
+
+fn regress_goal_to_in_progress(session: &support::TestSession) -> usize {
+    let conn = open_spec_conn(session);
+    let conn = conn.lock().expect("连接锁");
+    conn.execute("UPDATE spec_goals SET goal_status = 'in_progress'", [])
+        .expect("回退目标状态")
+}
+
+fn goal_status_of_db(session: &support::TestSession) -> String {
+    let conn = open_spec_conn(session);
+    let conn = conn.lock().expect("连接锁");
+    conn.query_row("SELECT goal_status FROM spec_goals", [], |row| row.get(0))
+        .expect("读目标状态")
+}
