@@ -37,10 +37,10 @@ pub fn next_step_hint(status: SpecStatus) -> &'static str {
             "继续完善文档；用户要求送审后流转到待评审：transition_spec to=awaiting_approval"
         }
         SpecStatus::AwaitingApproval => {
-            "需要时派专家评审（用户在对话里要求时执行），发现问题经 update_spec、replace_spec_goals 原地修订后重新派评审，不经状态流转；用户审阅后批准：transition_spec to=approved（Goals 全 completed 时自动连跳待验收），或显式指令驳回（须附理由）"
+            "派子代理评审（用户要求时执行）；用户审阅后批准：transition_spec to=approved（Goals 全 completed 时自动连跳待验收），或按用户显式指令驳回（须附理由）"
         }
         SpecStatus::Approved => {
-            "做设计（用户在对话里要求时执行，走 to-design 技能）；拆解任务（to-tasks 技能）后由用户指示是否执行，首次派发任务时转入实现中"
+            "做设计（用户要求时走 to-design 技能）；拆解任务走 to-tasks 技能，是否执行由用户明确指示，首次派发时转入实现中"
         }
         SpecStatus::InProgress => {
             "继续、暂停或停止任务循环（dispatch_task / stop_task_loop）；全部 Goal 完成后送验收：transition_spec to=awaiting_acceptance"
@@ -172,11 +172,11 @@ fn stage_instruction(from_status: &str, to: SpecStatus) -> Option<String> {
     Some(instruction.to_owned())
 }
 
-const REVIEW_DISPATCH_INSTRUCTION: &str = "阶段指令（评审派发）：评审只经用户确认触发——先在回复里向用户确认是否派专家评审，三选一：①派评审，由 agent 按 spec 内容提出候选评审方面（架构与设计 / 自洽性 / 可测试性 / 量级与拆批），经用户确认后执行；②派评审，由用户指定重点评审的方面；③不派评审，等用户自行审阅。是否评审与评审哪些方面两项都经用户确认，确认前不派评审；派评审时每个方面请一位对口专家，评审结论在对话里汇总、不落盘。";
+const REVIEW_DISPATCH_INSTRUCTION: &str = "阶段指令（评审派发）：先向用户确认是否派子代理评审及评审哪些方面——①派评审，按 spec 内容提出候选方面（架构与设计 / 自洽性 / 可测试性 / 量级与拆批）供用户确认；②派评审，由用户指定方面；③不派评审，等用户自行审阅。两项都经用户确认，确认前不派评审。派评审时每个方面请一位对口子代理，结论在对话里汇总、不落盘。";
 
-const DESIGN_PROCEED_INSTRUCTION: &str = "阶段指令（设计）：设计只经用户确认触发——先在回复里向用户确认是否做设计，三选一：①做设计，由 agent 按 spec 内容与档位提出候选范围（design.md 任何档位必出；ui 档位 design/ui-usage.md；public-api 档位 design/api-usage.md；其余产物如线框图、原型、接口手册），经用户确认后执行；②做设计，只出设计文档（只写 design.md）；③不做设计。是否设计与设计哪些方面两项都经用户确认，确认前不设计也不拆解任务；做设计走 to-design 技能，只设计当前 spec 的 AC 要求的内容；之后拆解任务走 to-tasks 技能，是否执行由用户明确指示。";
+const DESIGN_PROCEED_INSTRUCTION: &str = "阶段指令（设计）：先向用户确认是否做设计——①做设计，走 to-design 技能，产物清单与范围由该技能经用户确认；②做设计，只出设计文档，走 to-design 技能；③不做设计。确认前不设计；不做设计时等用户指令，不自行拆解任务。拆解任务走 to-tasks 技能，是否执行由用户明确指示。";
 
-const RE_REVIEW_HINT: &str = "修订后重新派评审：重新派 spec-reviewer 调 review_goal（复核行只追加、读最新文档），不经状态流转";
+const RE_REVIEW_HINT: &str = "修订后重新派子代理评审，结论在对话里汇总，不经状态流转";
 
 #[must_use]
 pub fn query_receipt(
