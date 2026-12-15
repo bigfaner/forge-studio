@@ -377,9 +377,21 @@ fn claim_step_resumes_the_earliest_interrupted_task_with_the_resume_hint() {
     assert_eq!(status_of(&lock(&shared), &pending.task_id), "pending");
 
     let events = attempt_events(&shared);
-    assert_eq!(events.len(), 2, "prior attempt plus the resumed one");
-    let payload: serde_json::Value =
+    assert_eq!(
+        events.len(),
+        3,
+        "重领先封口旧尝试再追加新尝试（task_left_in_progress）"
+    );
+    assert_eq!(events[0].event_type, EventType::AttemptClaimed);
+    let prior_id = events[0].entity_id.clone().expect("prior attempt id");
+    assert_eq!(events[1].event_type, EventType::AttemptReleased);
+    assert_eq!(events[1].entity_id.as_deref(), Some(prior_id.as_str()));
+    let released_payload: serde_json::Value =
         serde_json::from_str(&events[1].payload_json).expect("payload");
+    assert_eq!(released_payload["reason"], "task_left_in_progress");
+    assert_eq!(events[2].event_type, EventType::AttemptClaimed);
+    let payload: serde_json::Value =
+        serde_json::from_str(&events[2].payload_json).expect("payload");
     assert_eq!(payload["task_id"], first.task_id);
     assert_eq!(payload["attempt_seq"], 2);
 

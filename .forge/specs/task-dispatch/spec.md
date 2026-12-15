@@ -149,7 +149,7 @@ flowchart TB
 - **运行的开始与结束是推导的**：`run.opened` 开启一次运行（带唯一 `run_id` 与当时的基准波次 `base_wave_seq`，作修正波去重边界）；`run.ended` 结束本次运行并解除活跃绑定；结束后再次 `claim_task` 写入新的 `run.opened(reopen=true)` 即重开。
 - **运行状态是推导的**：有未解除待裁决事项即待裁决；最新运行事件为 `run.ended` 即已结束；其余为运行中。
 - **尝试是 `dispatch_events` 中同 `attempt_id` 的事件流**：每次领取成功后写入 `attempt.claimed`；随后按生命周期追加 `attempt.expected_type`、`attempt.worker_started`、`attempt.agent_type_mismatch`、`attempt.submit_reminded`、`attempt.worker_stopped`、`attempt.settled`、`attempt.stalled`、`attempt.released`。当前执行尝试 = 尚未 `attempt.settled` 且对应任务在 `task_tasks` 中仍处于 `in_progress` 的尝试。
-- **超时未启动的尝试自动认领退回**：当前执行尝试超过阈值仍无匹配的 worker 启动信号时，下一次步进（`claim_task` 或 `hook_stop`）先调内核的认领退回，任务回到领取前的状态，并记 `attempt.released`（裁决 54）；并发名额随之释放，被卡住的容器不需要人工转已中断。
+- **超时未启动的尝试自动认领退回**：当前执行尝试超过阈值仍无匹配的 worker 启动信号时，下一次步进（`claim_task` 或 `hook_stop`）先调内核的认领退回，任务回到领取前的状态，并记 `attempt.released`（裁决 54）；并发名额随之释放，被卡住的容器不需要人工转已中断。任务离开进行中态（转中断或 requeue 回 pending）后再次领取时，同一任务的旧未封口尝试同样封口（`attempt.released`，reason=`task_left_in_progress`），保证派发对账恰好命中一条在途尝试。
 
 ### 2.5 hook 入口集
 

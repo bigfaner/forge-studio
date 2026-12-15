@@ -18,7 +18,7 @@ use crate::attempts::{AttemptClaimedPayload, attempt_seq, executing, fold};
 use crate::concurrency::{CONCURRENCY_LIMIT, concurrency_predicate};
 use crate::errors::DispatchError;
 use crate::escalations::fold_open;
-use crate::events::{DispatchAppend, EventLog, EventType, ProgressScenario, Stream};
+use crate::events::{DispatchAppend, DispatchEvent, EventLog, EventType, ProgressScenario, Stream};
 use crate::runs::RunLog;
 use crate::schedule::{GateRejection, check_gate, fold as fold_schedule};
 use crate::triage::triage_branch;
@@ -26,6 +26,7 @@ use crate::triage::triage_branch;
 /// 领取后无匹配 worker 启动信号的退回阈值（秒）：超过即在下一次步进经内核认领退回。
 const START_TIMEOUT_SECS: i64 = 7200;
 const RELEASE_REASON: &str = "dispatch_timeout";
+const LEFT_IN_PROGRESS_REASON: &str = "task_left_in_progress";
 const NO_TASK_CLOSE_REASON: &str = "no_claimable_tasks";
 
 #[derive(Debug, Clone)]
@@ -239,7 +240,6 @@ fn release_timed_out_attempts(
         task_status(conn, input.project_key, task_id).ok().flatten()
     })
     .into_iter()
-    .filter(|record| !record.released)
     .filter(|record| !worker_started(&events, &record.attempt_id))
     .filter(|record| {
         DateTime::parse_from_rfc3339(&record.claimed_at).is_ok_and(|claimed| {
@@ -275,7 +275,7 @@ fn release_timed_out_attempts(
     Ok(())
 }
 
-fn worker_started(events: &[crate::events::DispatchEvent], attempt_id: &str) -> bool {
+fn worker_started(events: &[DispatchEvent], attempt_id: &str) -> bool {
     events.iter().any(|event| {
         event.entity_id.as_deref() == Some(attempt_id)
             && event.event_type == EventType::AttemptWorkerStarted
@@ -410,6 +410,7 @@ fn record_attempt_in_open_transaction(
     )?;
     let log = EventLog::new(conn, clock);
     let attempt_events = log.list_by_scope(input.project_key, Stream::Attempt, Some(input.slug))?;
+    seal_stale_attempts(&log, input, &attempt_events, &outcome.task_id)?;
     let seq = attempt_seq(&attempt_events, &outcome.task_id);
     let resumed = seq > 1;
     let attempt_id = uuid::Uuid::new_v4().to_string();
@@ -456,6 +457,33 @@ fn record_attempt_in_open_transaction(
         expert,
         diagnostics: Vec::new(),
     })
+}
+
+/// 重领封口：任务离开进行中态后重领，同任务旧未封口尝试须在 `record_attempt` 同事务内写 `attempt.released`，避免派发对账命中多条在途尝试。
+fn seal_stale_attempts(
+    log: &EventLog<'_>,
+    input: &ClaimStepInput<'_>,
+    attempt_events: &[DispatchEvent],
+    task_id: &str,
+) -> Result<(), DispatchError> {
+    let stale = fold(attempt_events).into_iter().filter(|record| {
+        record.claim.task_id == task_id && record.terminal_status.is_none() && !record.released
+    });
+    for record in stale {
+        log.append_in_open_transaction(&DispatchAppend {
+            project_key: input.project_key.to_owned(),
+            slug: Some(input.slug.to_owned()),
+            event_type: EventType::AttemptReleased,
+            entity_id: Some(record.attempt_id.clone()),
+            session_id: Some(input.session_id.to_owned()),
+            payload: serde_json::json!({
+                "task_id": task_id,
+                "local_id": record.claim.local_id,
+                "reason": LEFT_IN_PROGRESS_REASON,
+            }),
+        })?;
+    }
+    Ok(())
 }
 
 /// 判定序 6：不动任何任务状态——存在未结束运行才写 `run.ended` 解绑；容器内有任务才

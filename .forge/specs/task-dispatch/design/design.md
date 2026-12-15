@@ -149,7 +149,7 @@ BEGIN SELECT RAISE(ABORT, 'dispatch_events: append-only violation (delete)'); EN
 | `attempt.worker_stopped` | worker 结束（已结算放行，或第二次未结算停止放行；定位规则同 `attempt.submit_reminded`） | `{"task_id":"...","worker_agent_id":"...","settled":bool,"exited_without_submit":bool}` | 记 worker 结束时间；`exited_without_submit=true` 标未结算退出 |
 | `attempt.settled` | `submit_task` 的 `SettleHook` | `{"task_id":"...","local_id":"...","terminal_status":"completed\|blocked"}` | 封口该次尝试终态 |
 | `attempt.stalled` | 执行超时 / 领取后超时未启动超阈值巡检（同 `attempt_id` + `kind` 去重仅记一次） | `{"task_id":"...","kind":"dispatch_timeout\|execution_timeout","elapsed_secs":u64}` | 标记超时告警，不改任务状态 |
-| `attempt.released` | 当前执行尝试超时未启动，下一次步进经内核认领退回（裁决 54） | `{"task_id":"...","local_id":"...","reason":"dispatch_timeout"}` | 任务回到领取前状态，并发名额释放 |
+| `attempt.released` | 当前执行尝试超时未启动，下一次步进经内核认领退回（裁决 54）；或任务离开进行中态后重领时封口同任务旧未封口尝试 | `{"task_id":"...","local_id":"...","reason":"dispatch_timeout\|task_left_in_progress"}` | 任务回到领取前状态，并发名额释放 |
 
 #### 流 3：`triage`（阻塞处置簿）
 

@@ -128,8 +128,9 @@ pub fn attempt_seq(events: &[DispatchEvent], task_id: &str) -> u32 {
         .saturating_add(1)
 }
 
-/// 当前执行尝试：未封口（`terminal_status` 缺席）且对应任务仍在进行中（内核现态由
-/// `status_of` 提供，缺席即非执行中）。
+/// 当前执行尝试：未封口（`terminal_status` 缺席）、未释放（released 尝试已随认领退回
+/// 或重领封口，不再占并发名额）且对应任务仍在进行中（内核现态由 `status_of` 提供，
+/// 缺席即非执行中）。
 pub fn executing(
     records: &[AttemptRecord],
     status_of: impl Fn(&str) -> Option<String>,
@@ -137,6 +138,7 @@ pub fn executing(
     records
         .iter()
         .filter(|record| record.terminal_status.is_none())
+        .filter(|record| !record.released)
         .filter(|record| {
             status_of(&record.claim.task_id).is_some_and(|status| status == "in_progress")
         })
@@ -166,7 +168,7 @@ pub fn mark_dispatch_timeout_stalled(
             event.entity_id.as_deref() == Some(record.attempt_id.as_str())
                 && event.event_type == EventType::AttemptWorkerStarted
         });
-        if record.released || started {
+        if started {
             continue;
         }
         let elapsed_secs = DateTime::parse_from_rfc3339(&record.claimed_at).map_or(0, |claimed| {
@@ -289,6 +291,62 @@ mod tests {
             event(4, EventType::RunEnded, "r1", "{}", "t"),
         ];
         assert_eq!(fold(&events), Vec::new());
+    }
+
+    #[test]
+    fn released_row_targets_only_its_own_attempt_and_leaves_settled_ones_alone() {
+        let events = [
+            claimed(1, "a1", "t1", "t"),
+            event(
+                2,
+                EventType::AttemptSettled,
+                "a1",
+                r#"{"task_id":"t1","local_id":"01","terminal_status":"completed"}"#,
+                "t",
+            ),
+            claimed(3, "a2", "t1", "t"),
+            event(
+                4,
+                EventType::AttemptReleased,
+                "a1",
+                r#"{"task_id":"t1","local_id":"01","reason":"task_left_in_progress"}"#,
+                "t",
+            ),
+        ];
+
+        let records = fold(&events);
+
+        assert!(records[0].released);
+        assert_eq!(records[0].terminal_status.as_deref(), Some("completed"));
+        assert!(!records[1].released);
+        assert_eq!(records[1].terminal_status, None);
+    }
+
+    #[test]
+    fn released_attempts_are_not_currently_executing() {
+        let events = [
+            claimed(1, "a1", "t1", "t"),
+            event(
+                2,
+                EventType::AttemptReleased,
+                "a1",
+                r#"{"task_id":"t1","local_id":"01","reason":"task_left_in_progress"}"#,
+                "t",
+            ),
+            claimed(3, "a2", "t1", "t"),
+        ];
+        let statuses = [("t1", "in_progress")];
+
+        let records = fold(&events);
+        let executing = executing(&records, |task_id| {
+            statuses
+                .iter()
+                .find(|(id, _)| *id == task_id)
+                .map(|(_, status)| (*status).to_owned())
+        });
+
+        assert_eq!(executing.len(), 1);
+        assert_eq!(executing[0].attempt_id, "a2");
     }
 
     #[test]

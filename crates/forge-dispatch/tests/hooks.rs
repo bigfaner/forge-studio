@@ -771,3 +771,61 @@ fn triage_dispatch_with_wrong_type_is_denied_without_writing() {
         [] as [String; 0]
     );
 }
+
+#[test]
+fn reclaim_after_unsettled_exit_seals_stale_attempt_and_reconciles_exactly_one() {
+    let fx = fixture();
+    let clock = fixed_clock();
+    {
+        let guard = lock(&fx.shared);
+        add_task(&guard, &clock);
+    }
+    let first = claimed(&fx, &clock, SESSION);
+    start_worker(&fx, &clock, SESSION, "agent-x", Some(GENERIC_WORKER));
+    let WorkerStopOutcome::Block(_) = stop_worker(&fx, &clock, SESSION, "agent-x", None) else {
+        panic!("未结算首次应拦停");
+    };
+    assert_eq!(
+        stop_worker(&fx, &clock, SESSION, "agent-x", None),
+        WorkerStopOutcome::Pass,
+        "第二次放行并标 exited_without_submit"
+    );
+    {
+        let guard = lock(&fx.shared);
+        transition_programmatic(
+            &guard,
+            &clock,
+            &TransitionInput {
+                project_key: PROJECT_KEY,
+                task_id: &first.task_id,
+                to_status: forge_task::machines::TaskStatus::Pending,
+                reason: "worker 未结算退出，requeue 回 pending",
+            },
+            TaskAction::ReviseAndRequeue,
+        )
+        .expect("requeue transition");
+    }
+    let second = claimed(&fx, &clock, SESSION);
+    assert_eq!(second.task_id, first.task_id, "同任务续接");
+    assert_eq!(second.attempt_seq, 2);
+    {
+        let guard = lock(&fx.shared);
+        let released = payloads(&guard, "attempt", "attempt.released");
+        assert_eq!(released.len(), 1, "旧尝试恰封口一行：{released:?}");
+        let payload: serde_json::Value = serde_json::from_str(&released[0]).expect("json");
+        assert_eq!(payload["task_id"], first.task_id);
+        assert_eq!(payload["reason"], "task_left_in_progress");
+    }
+    let outcome = dispatch(
+        &fx,
+        &clock,
+        SESSION,
+        true,
+        claude_tool(PLACEHOLDER, GENERIC_WORKER),
+    )
+    .expect("重领后派发对账应恰命中一条在途尝试");
+    assert!(
+        matches!(outcome, PreToolUseOutcome::Rewrite(_)),
+        "{outcome:?}"
+    );
+}
