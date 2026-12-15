@@ -2,11 +2,43 @@
 //! 的入口输入结构；拦不拦、注入什么都在内核，本层只做映射（spec 2.5）。缺失字段容错为
 //! `None`，只有 JSON 本身不可解析才归一失败。
 
+use std::fmt;
+
 use serde_json::Value;
 
 use crate::install::args::Agent;
 
 use super::agent::prefixed_session_id;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NormalizeError {
+    InvalidJson(String),
+    RootNotObject,
+    MissingField {
+        entry: EntryKind,
+        field: &'static str,
+    },
+}
+
+impl fmt::Display for NormalizeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidJson(error) => write!(f, "标准输入不是合法 JSON：{error}"),
+            Self::RootNotObject => write!(f, "标准输入 JSON 顶层必须是对象"),
+            Self::MissingField { entry, field } => {
+                write!(f, "Codex {} 缺少必填字段：{field}", entry.as_str())
+            }
+        }
+    }
+}
+
+impl std::error::Error for NormalizeError {}
+
+impl From<NormalizeError> for String {
+    fn from(error: NormalizeError) -> Self {
+        error.to_string()
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EntryKind {
@@ -14,6 +46,17 @@ pub(crate) enum EntryKind {
     WorkerStart,
     WorkerStop,
     Stop,
+}
+
+impl EntryKind {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::PreToolUse => "pre-tool-use",
+            Self::WorkerStart => "worker-start",
+            Self::WorkerStop => "worker-stop",
+            Self::Stop => "stop",
+        }
+    }
 }
 
 /// 带前缀会话号与子代理标识（`session_id` 已按 `--agent` 映射前缀）。
@@ -76,22 +119,20 @@ pub(crate) fn normalize(
     entry: EntryKind,
     agent: Agent,
     raw: &str,
-) -> Result<NormalizedInput, String> {
+) -> Result<NormalizedInput, NormalizeError> {
+    let value: Value = serde_json::from_str(raw)
+        .map_err(|error| NormalizeError::InvalidJson(error.to_string()))?;
+    let object = value.as_object().ok_or(NormalizeError::RootNotObject)?;
     if agent == Agent::Codex {
-        return Err("Codex 调度 hooks 尚未接入".to_owned());
+        validate_codex_required(entry, object)?;
     }
-    let value: Value =
-        serde_json::from_str(raw).map_err(|error| format!("标准输入不是合法 JSON：{error}"))?;
-    let object = value
-        .as_object()
-        .ok_or_else(|| "标准输入 JSON 顶层必须是对象".to_owned())?;
     let session = session_of(agent, object);
     match entry {
         EntryKind::PreToolUse => {
             let call = match agent {
                 Agent::Claude => claude_tool_call(object),
                 Agent::Antigravity => agy_tool_call(object),
-                Agent::Codex => ToolCall::PassThrough,
+                Agent::Codex => codex_tool_call(object),
             };
             Ok(NormalizedInput::PreToolUse { session, call })
         }
@@ -148,6 +189,38 @@ fn session_of(agent: Agent, object: &serde_json::Map<String, Value>) -> SessionC
             Agent::Antigravity => str_field(object, "TypeName"),
         },
         is_worker,
+    }
+}
+
+fn validate_codex_required(
+    entry: EntryKind,
+    object: &serde_json::Map<String, Value>,
+) -> Result<(), NormalizeError> {
+    let required: &[&'static str] = match entry {
+        EntryKind::PreToolUse => &["session_id", "tool_name"],
+        EntryKind::WorkerStart => &["session_id", "agent_id", "agent_type", "cwd"],
+        EntryKind::WorkerStop => &["session_id", "agent_id"],
+        EntryKind::Stop => &["session_id"],
+    };
+    for &field in required {
+        if str_field(object, field).is_none() {
+            return Err(NormalizeError::MissingField { entry, field });
+        }
+    }
+    Ok(())
+}
+
+fn codex_tool_call(object: &serde_json::Map<String, Value>) -> ToolCall {
+    let Some(tool_name) = str_field(object, "tool_name") else {
+        return ToolCall::PassThrough;
+    };
+    if tool_name.starts_with("mcp__forge__") {
+        ToolCall::StudioMcp {
+            tool_name,
+            input: object_field(object, "tool_input"),
+        }
+    } else {
+        ToolCall::PassThrough
     }
 }
 
@@ -233,7 +306,7 @@ fn object_field(
 mod tests {
     use serde_json::json;
 
-    use super::{Agent, EntryKind, NormalizedInput, ToolCall, normalize};
+    use super::{Agent, EntryKind, NormalizeError, NormalizedInput, ToolCall, normalize};
 
     #[test]
     fn claude_pre_tool_use_mcp_tool_keeps_full_input_and_prefixes_session() {
@@ -476,23 +549,232 @@ mod tests {
     fn invalid_json_is_a_normalization_error() {
         let error = normalize(EntryKind::Stop, Agent::Claude, "not-json")
             .expect_err("非法 JSON 应归一失败");
-        assert!(error.contains("合法 JSON"), "{error}");
+        assert!(matches!(error, NormalizeError::InvalidJson(_)), "{error}");
+        assert!(error.to_string().contains("合法 JSON"), "{error}");
         let error =
             normalize(EntryKind::Stop, Agent::Claude, "[1,2]").expect_err("顶层数组应归一失败");
-        assert!(error.contains("顶层"), "{error}");
+        assert_eq!(error, NormalizeError::RootNotObject);
+        assert!(error.to_string().contains("顶层"), "{error}");
     }
 
     #[test]
-    fn codex_normalization_returns_unsupported_error() {
-        for entry in [
-            EntryKind::PreToolUse,
-            EntryKind::WorkerStart,
-            EntryKind::WorkerStop,
-            EntryKind::Stop,
+    fn codex_pre_tool_use_main_session_normalizes_mcp_tool_and_keeps_full_input() {
+        let raw = json!({
+            "session_id": "sess-01",
+            "cwd": "/repo/forge-studio",
+            "tool_name": "mcp__forge__claim_task",
+            "tool_input": {
+                "slug": "codex-dispatch",
+                "session_id": "forged-by-model",
+                "cwd": "/forged/cwd"
+            }
+        })
+        .to_string();
+        let NormalizedInput::PreToolUse { session, call } =
+            normalize(EntryKind::PreToolUse, Agent::Codex, &raw)
+                .expect("Codex PreToolUse 应归一成功")
+        else {
+            panic!("应为 PreToolUse");
+        };
+        assert_eq!(session.session_id.as_deref(), Some("codex:sess-01"));
+        assert_eq!(session.cwd.as_deref(), Some("/repo/forge-studio"));
+        assert_eq!(session.root_session_id, None);
+        assert_eq!(session.agent_id, None);
+        assert_eq!(session.agent_type, None);
+        assert!(!session.is_worker);
+        let ToolCall::StudioMcp { tool_name, input } = call else {
+            panic!("mcp__forge__* 应归为 StudioMcp");
+        };
+        assert_eq!(tool_name, "mcp__forge__claim_task");
+        let input = input.expect("tool_input 应为对象");
+        assert_eq!(input["slug"], "codex-dispatch");
+        assert_eq!(input["session_id"], "forged-by-model");
+        assert_eq!(input["cwd"], "/forged/cwd");
+    }
+
+    #[test]
+    fn codex_pre_tool_use_subagent_carries_agent_identity() {
+        let raw = json!({
+            "session_id": "sess-01",
+            "cwd": "/repo/forge-studio",
+            "agent_id": "sub-9a",
+            "agent_type": "feature-builder",
+            "tool_name": "mcp__forge__submit_task",
+            "tool_input": {
+                "slug": "codex-dispatch",
+                "local_id": "1.1",
+                "result": "success"
+            }
+        })
+        .to_string();
+        let NormalizedInput::PreToolUse { session, call } =
+            normalize(EntryKind::PreToolUse, Agent::Codex, &raw).expect("Codex 子代理应归一成功")
+        else {
+            panic!("应为 PreToolUse");
+        };
+        assert_eq!(session.session_id.as_deref(), Some("codex:sess-01"));
+        assert_eq!(session.cwd.as_deref(), Some("/repo/forge-studio"));
+        assert_eq!(session.agent_id.as_deref(), Some("sub-9a"));
+        assert_eq!(session.agent_type.as_deref(), Some("feature-builder"));
+        assert!(session.is_worker);
+        assert!(
+            matches!(call, ToolCall::StudioMcp { tool_name, .. } if tool_name == "mcp__forge__submit_task")
+        );
+    }
+
+    #[test]
+    fn codex_pre_tool_use_passes_through_collaborationspawn_agent_and_non_forge_tools() {
+        for (tool_name, tool_input) in [
+            (
+                "collaborationspawn_agent",
+                json!({ "message": "opaque-encrypted-payload", "agent_type": "feature-builder" }),
+            ),
+            ("shell", json!({ "command": "cargo test" })),
+            ("mcp__other__read", json!({ "path": "README.md" })),
         ] {
-            let error = normalize(entry, Agent::Codex, "{}")
-                .expect_err("Codex 调度 hooks 尚未接入应返回错误");
-            assert_eq!(error, "Codex 调度 hooks 尚未接入");
+            let raw = json!({
+                "session_id": "sess-01",
+                "cwd": "/repo/forge-studio",
+                "tool_name": tool_name,
+                "tool_input": tool_input,
+            })
+            .to_string();
+            let NormalizedInput::PreToolUse { call, .. } =
+                normalize(EntryKind::PreToolUse, Agent::Codex, &raw)
+                    .expect("非 Forge 工具应归一成功")
+            else {
+                panic!("应为 PreToolUse");
+            };
+            assert_eq!(
+                call,
+                ToolCall::PassThrough,
+                "{tool_name} 应归为 PassThrough"
+            );
+        }
+    }
+
+    #[test]
+    fn codex_worker_start_worker_stop_and_stop_normalize() {
+        let start_raw = json!({
+            "session_id": "sess-01",
+            "agent_id": "sub-9a",
+            "agent_type": "feature-builder",
+            "cwd": "/repo/forge-studio"
+        })
+        .to_string();
+        let NormalizedInput::WorkerStart { session } =
+            normalize(EntryKind::WorkerStart, Agent::Codex, &start_raw)
+                .expect("Codex WorkerStart 应归一成功")
+        else {
+            panic!("应为 WorkerStart");
+        };
+        assert_eq!(session.session_id.as_deref(), Some("codex:sess-01"));
+        assert_eq!(session.agent_id.as_deref(), Some("sub-9a"));
+        assert_eq!(session.agent_type.as_deref(), Some("feature-builder"));
+        assert_eq!(session.cwd.as_deref(), Some("/repo/forge-studio"));
+        assert!(session.is_worker);
+
+        let worker_stop_raw = json!({
+            "session_id": "sess-01",
+            "agent_id": "sub-9a",
+            "stop_hook_active": true
+        })
+        .to_string();
+        let NormalizedInput::WorkerStop {
+            session,
+            stop_hook_active,
+            agent_transcript_path,
+        } = normalize(EntryKind::WorkerStop, Agent::Codex, &worker_stop_raw)
+            .expect("Codex WorkerStop 应归一成功")
+        else {
+            panic!("应为 WorkerStop");
+        };
+        assert_eq!(session.session_id.as_deref(), Some("codex:sess-01"));
+        assert_eq!(session.agent_id.as_deref(), Some("sub-9a"));
+        assert_eq!(stop_hook_active, Some(true));
+        assert_eq!(agent_transcript_path, None);
+
+        let stop_raw = json!({
+            "session_id": "sess-01",
+            "cwd": "/repo/forge-studio",
+            "stop_hook_active": false
+        })
+        .to_string();
+        let NormalizedInput::Stop(stop) =
+            normalize(EntryKind::Stop, Agent::Codex, &stop_raw).expect("Codex Stop 应归一成功")
+        else {
+            panic!("应为 Stop");
+        };
+        assert_eq!(stop.session.session_id.as_deref(), Some("codex:sess-01"));
+        assert_eq!(stop.session.cwd.as_deref(), Some("/repo/forge-studio"));
+        assert_eq!(stop.stop_hook_active, Some(false));
+    }
+
+    #[test]
+    fn codex_missing_required_fields_and_invalid_json_return_structured_error() {
+        assert!(matches!(
+            normalize(EntryKind::Stop, Agent::Codex, "not-json").expect_err("非法 JSON 应失败"),
+            NormalizeError::InvalidJson(_)
+        ));
+        assert_eq!(
+            normalize(EntryKind::Stop, Agent::Codex, "[]").expect_err("顶层数组应失败"),
+            NormalizeError::RootNotObject
+        );
+
+        let cases = [
+            (
+                EntryKind::PreToolUse,
+                json!({ "tool_name": "mcp__forge__claim_task" }),
+                "session_id",
+            ),
+            (
+                EntryKind::PreToolUse,
+                json!({ "session_id": "sess-01" }),
+                "tool_name",
+            ),
+            (
+                EntryKind::WorkerStart,
+                json!({ "agent_id": "a", "agent_type": "t", "cwd": "/repo" }),
+                "session_id",
+            ),
+            (
+                EntryKind::WorkerStart,
+                json!({ "session_id": "s", "agent_type": "t", "cwd": "/repo" }),
+                "agent_id",
+            ),
+            (
+                EntryKind::WorkerStart,
+                json!({ "session_id": "s", "agent_id": "a", "cwd": "/repo" }),
+                "agent_type",
+            ),
+            (
+                EntryKind::WorkerStart,
+                json!({ "session_id": "s", "agent_id": "a", "agent_type": "t" }),
+                "cwd",
+            ),
+            (
+                EntryKind::WorkerStop,
+                json!({ "agent_id": "a" }),
+                "session_id",
+            ),
+            (
+                EntryKind::WorkerStop,
+                json!({ "session_id": "s" }),
+                "agent_id",
+            ),
+            (EntryKind::Stop, json!({ "session_id": "" }), "session_id"),
+        ];
+        for (entry, payload, expected_field) in cases {
+            let error = normalize(entry, Agent::Codex, &payload.to_string())
+                .expect_err("缺必填字段应返回结构化错误");
+            assert_eq!(
+                error,
+                NormalizeError::MissingField {
+                    entry,
+                    field: expected_field,
+                },
+                "entry={entry:?} payload={payload}"
+            );
         }
     }
 }

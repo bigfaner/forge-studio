@@ -37,9 +37,8 @@ pub(crate) fn stop_reason(
 #[must_use]
 pub(crate) fn render(agent: Agent, entry: EntryKind, outcome: &HookOutcome) -> Option<Value> {
     match agent {
-        Agent::Claude => claude(entry, outcome),
+        Agent::Claude | Agent::Codex => claude(entry, outcome),
         Agent::Antigravity => antigravity(entry, outcome),
-        Agent::Codex => None,
     }
 }
 
@@ -242,25 +241,80 @@ mod tests {
     }
 
     #[test]
-    fn codex_renders_none_for_all_entries_and_outcomes() {
-        let outcomes = [
-            HookOutcome::Pass,
-            HookOutcome::Inject("text".to_owned()),
-            HookOutcome::Deny("reason".to_owned()),
-            HookOutcome::RewriteInput(json!({ "a": 1 })),
-            HookOutcome::StopReason("stop".to_owned()),
-            HookOutcome::Diagnostics(vec!["diag".to_owned()]),
-        ];
+    fn codex_reuses_claude_envelope_and_renders_none_on_pass() {
+        let pre_tool = render(
+            Agent::Codex,
+            EntryKind::PreToolUse,
+            &HookOutcome::RewriteInput(json!({
+                "slug": "codex-dispatch",
+                "session_id": "codex:sess-01",
+                "cwd": "/repo/forge-studio"
+            })),
+        )
+        .expect("Codex PreToolUse 改写应产出 JSON");
+        assert_eq!(
+            pre_tool,
+            json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "allow",
+                    "updatedInput": {
+                        "slug": "codex-dispatch",
+                        "session_id": "codex:sess-01",
+                        "cwd": "/repo/forge-studio"
+                    }
+                }
+            })
+        );
+
+        let worker_start = render(
+            Agent::Codex,
+            EntryKind::WorkerStart,
+            &HookOutcome::Inject("纪律正文".to_owned()),
+        )
+        .expect("Codex WorkerStart 注入应产出 JSON");
+        assert_eq!(
+            worker_start,
+            json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "SubagentStart",
+                    "additionalContext": "纪律正文"
+                }
+            })
+        );
+
+        let worker_stop = render(
+            Agent::Codex,
+            EntryKind::WorkerStop,
+            &HookOutcome::StopReason("结算提示".to_owned()),
+        )
+        .expect("Codex WorkerStop 拦停应产出 JSON");
+        assert_eq!(
+            worker_stop,
+            json!({ "decision": "block", "reason": "结算提示" })
+        );
+
+        let stop = render(
+            Agent::Codex,
+            EntryKind::Stop,
+            &HookOutcome::StopReason("回执".to_owned()),
+        )
+        .expect("Codex Stop 拦停应产出 JSON");
+        assert_eq!(stop, json!({ "decision": "block", "reason": "回执" }));
+
         for entry in [
             EntryKind::PreToolUse,
             EntryKind::WorkerStart,
             EntryKind::WorkerStop,
             EntryKind::Stop,
         ] {
-            for outcome in &outcomes {
+            for outcome in [
+                HookOutcome::Pass,
+                HookOutcome::Diagnostics(vec!["diag".to_owned()]),
+            ] {
                 assert!(
-                    render(Agent::Codex, entry, outcome).is_none(),
-                    "Codex 尚未接入渲染应恒为 None：{entry:?} / {outcome:?}"
+                    render(Agent::Codex, entry, &outcome).is_none(),
+                    "Codex 放行或仅诊断输出应为空：{entry:?} / {outcome:?}"
                 );
             }
         }
