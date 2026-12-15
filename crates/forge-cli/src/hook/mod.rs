@@ -7,20 +7,29 @@ pub(crate) mod normalize;
 pub(crate) mod render;
 
 use std::io::Read;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::{Parser, ValueEnum};
+use forge_dispatch::hooks::{
+    DispatchPaths, DispatchTool, PreToolUseDispatch, PreToolUseOutcome, WorkerStartInput,
+    WorkerStartOutcome, WorkerStopInput, WorkerStopOutcome, pre_tool_use_dispatch, worker_start,
+    worker_stop,
+};
 use forge_infra::forge_home::discover_forge_home;
-use forge_infra::ports::{FsCanonicalize, SystemClock, SystemProbe, SystemRunner as McpRunner};
-use forge_mcp::db::BlockingDb;
-use forge_mcp::server::{ServerDeps, open_service};
-use forge_mcp::tools::claim_tools::{ExpertProbe, HostAgentDirProbe};
+use forge_infra::ports::{
+    Clock, CommandRunner, FsCanonicalize, SystemClock, SystemProbe, SystemRunner,
+};
+use forge_infra::project_key::{ProjectKeyDeps, resolve_project_key};
 use serde_json::{Map, Value};
 
 use crate::install::args::Agent;
 
 use normalize::{EntryKind, NormalizedInput, ToolCall};
 use render::HookOutcome;
+
+/// dsh `worker-core` 核心段资产：任务无关恒定纪律正文（`worker-start` 原样注入）。
+pub(crate) const WORKER_CORE: &str = include_str!("../../assets/prompts/worker-core.md");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum EntryArg {
@@ -57,29 +66,20 @@ pub(crate) struct HookArgs {
     pub(crate) agent: Agent,
 }
 
-/// 调度域装配句柄：连接与内核写入路径归 hook 内核切片（worker/stop/派发支路）使用。
-#[expect(
-    dead_code,
-    reason = "hook 内核切片接线前，装配产物暂无生产读取方，先行落位"
-)]
+/// 调度域装配句柄：共享连接与时钟供 hook 内核切片直接调用。
 pub(crate) struct Kernel {
-    db: BlockingDb,
-    expert_probe: Arc<dyn ExpertProbe>,
+    conn: forge_db::SharedConn,
+    clock: Arc<dyn Clock>,
 }
 
 fn assemble() -> Result<Kernel, String> {
-    let deps = ServerDeps {
-        probe: Arc::new(SystemProbe),
-        canonicalize: Arc::new(FsCanonicalize),
-        runner: Arc::new(McpRunner),
-        clock: Arc::new(SystemClock),
-    };
-    discover_forge_home(&SystemProbe).map_err(|error| format!("forge 根目录定位失败：{error}"))?;
-    let service = open_service(&deps).map_err(|error| format!("调度域开库失败：{error}"))?;
-    Ok(Kernel {
-        db: BlockingDb::new(service),
-        expert_probe: Arc::new(HostAgentDirProbe::from_env(&SystemProbe)),
-    })
+    let probe = SystemProbe;
+    let forge_root =
+        discover_forge_home(&probe).map_err(|error| format!("forge 根目录定位失败：{error}"))?;
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let conn = forge_mcp::db::open_forge_db(&forge_root.root, clock.as_ref())
+        .map_err(|error| format!("调度域开库失败：{error}"))?;
+    Ok(Kernel { conn, clock })
 }
 
 pub(crate) fn run(args: &HookArgs) -> std::process::ExitCode {
@@ -123,19 +123,161 @@ fn execute(args: &HookArgs, kernel: &Kernel, raw: &str) -> Result<Option<Value>,
     let entry_kind = args.entry.into();
     let normalized = normalize::normalize(entry_kind, args.agent, raw)?;
     let outcome = match normalized {
-        NormalizedInput::PreToolUse { session, call } => pre_tool_use(args.agent, &session, &call),
-        NormalizedInput::WorkerStart { .. } | NormalizedInput::WorkerStop { .. } => {
-            worker_lifecycle_seam(kernel)
-        }
+        NormalizedInput::PreToolUse { session, call } => match call {
+            ToolCall::StudioMcp { .. } => pre_tool_use(args.agent, &session, &call),
+            ToolCall::DispatchClaude { input } => dispatch_call(
+                kernel,
+                &session,
+                DispatchTool::Claude {
+                    input: input.unwrap_or_default(),
+                },
+            ),
+            ToolCall::DispatchAgy { input } => dispatch_call(
+                kernel,
+                &session,
+                DispatchTool::Agy {
+                    input: input.unwrap_or_default(),
+                },
+            ),
+            ToolCall::PassThrough => HookOutcome::Pass,
+        },
+        NormalizedInput::WorkerStart { session } => worker_start_entry(kernel, &session),
+        NormalizedInput::WorkerStop {
+            session,
+            agent_transcript_path,
+            ..
+        } => worker_stop_entry(kernel, &session, agent_transcript_path.as_deref()),
         NormalizedInput::Stop(input) => stop_seam(input),
     };
+    for diagnostic in &diagnostics_of(&outcome) {
+        hook_stderr(diagnostic);
+    }
     Ok(render::render(args.agent, entry_kind, &outcome))
 }
 
-/// 调度域内核接线前的放行缝：worker-start / worker-stop 的判定（尝试匹配、纪律注入、
-/// 只拦一次）由内核切片承载，接线前一律放行。
-fn worker_lifecycle_seam(_kernel: &Kernel) -> HookOutcome {
-    HookOutcome::Pass
+fn diagnostics_of(outcome: &HookOutcome) -> Vec<String> {
+    match outcome {
+        HookOutcome::Diagnostics(lines) => lines.clone(),
+        HookOutcome::Deny(reason) => vec![format!("deny: {reason}")],
+        _ => Vec::new(),
+    }
+}
+
+/// cwd 派生寻址上下文：项目键（worktree 折叠）+ 项目检出根 + forge 根。
+/// 解析失败返回 `None`（跨目录派发改原样放行 + stderr 诊断，spec 3.7）。
+fn dispatch_paths(cwd: Option<&str>) -> Option<DispatchPaths> {
+    let cwd = cwd?;
+    let runner = SystemRunner;
+    let canonicalize = FsCanonicalize;
+    let deps = ProjectKeyDeps {
+        canonicalize: &canonicalize,
+        runner: &runner,
+    };
+    let resolution = resolve_project_key(&PathBuf::from(cwd), &deps).ok()?;
+    let project_root = resolution.main_root.unwrap_or_else(|| PathBuf::from(cwd));
+    let forge_home = discover_forge_home(&SystemProbe)
+        .ok()
+        .map(|home| home.root)?;
+    Some(DispatchPaths {
+        project_key: resolution.key,
+        project_root,
+        forge_home,
+    })
+}
+
+/// `<resume>` 段效度域：项目检出根的 HEAD commit（fail-soft 空串 → 历史进度一律视为过期）。
+fn validity_domain(project_root: &std::path::Path) -> String {
+    match SystemRunner.run("git", &["rev-parse", "HEAD"], Some(project_root)) {
+        Ok(output) if output.code == 0 => output.stdout.trim().to_owned(),
+        _ => String::new(),
+    }
+}
+
+fn dispatch_call(
+    kernel: &Kernel,
+    session: &normalize::SessionCtx,
+    tool: DispatchTool,
+) -> HookOutcome {
+    let Some(paths) = dispatch_paths(session.cwd.as_deref()) else {
+        hook_stderr("pre-tool-use：cwd 缺失或不可达，派发调用原样放行（spec 3.7 跨目录限制）");
+        return HookOutcome::Pass;
+    };
+    let validity = validity_domain(&paths.project_root);
+    let Ok(guard) = kernel.conn.lock() else {
+        return HookOutcome::Pass;
+    };
+    let input = PreToolUseDispatch {
+        session_id: session.session_id.as_deref().unwrap_or_default(),
+        from_main_session: !session.is_worker,
+        paths: &paths,
+        validity_domain: &validity,
+        tool,
+    };
+    match pre_tool_use_dispatch(&guard, kernel.clock.as_ref(), &input) {
+        Ok(PreToolUseOutcome::Rewrite(updated)) => {
+            HookOutcome::RewriteInput(Value::Object(updated))
+        }
+        Ok(PreToolUseOutcome::Deny(reason)) => HookOutcome::Deny(reason),
+        Ok(PreToolUseOutcome::Pass) | Err(_) => HookOutcome::Pass,
+    }
+}
+
+fn worker_start_entry(kernel: &Kernel, session: &normalize::SessionCtx) -> HookOutcome {
+    let (Some(session_id), Some(agent_id)) =
+        (session.session_id.as_deref(), session.agent_id.as_deref())
+    else {
+        return HookOutcome::Pass;
+    };
+    let Ok(guard) = kernel.conn.lock() else {
+        return HookOutcome::Pass;
+    };
+    let input = WorkerStartInput {
+        session_id,
+        agent_id,
+        agent_type: session.agent_type.as_deref(),
+        worker_core: WORKER_CORE,
+    };
+    match worker_start(&guard, kernel.clock.as_ref(), &input) {
+        Ok(WorkerStartOutcome {
+            inject: Some(text),
+            diagnostics: _,
+        }) => HookOutcome::Inject(text),
+        Ok(WorkerStartOutcome {
+            inject: None,
+            diagnostics,
+        }) if diagnostics.is_empty() => HookOutcome::Pass,
+        Ok(WorkerStartOutcome {
+            inject: None,
+            diagnostics,
+        }) => HookOutcome::Diagnostics(diagnostics),
+        Err(_) => HookOutcome::Pass,
+    }
+}
+
+fn worker_stop_entry(
+    kernel: &Kernel,
+    session: &normalize::SessionCtx,
+    transcript_path: Option<&str>,
+) -> HookOutcome {
+    let (Some(session_id), Some(agent_id)) =
+        (session.session_id.as_deref(), session.agent_id.as_deref())
+    else {
+        return HookOutcome::Pass;
+    };
+    let paths = dispatch_paths(session.cwd.as_deref());
+    let Ok(guard) = kernel.conn.lock() else {
+        return HookOutcome::Pass;
+    };
+    let input = WorkerStopInput {
+        session_id,
+        agent_id,
+        paths: paths.as_ref(),
+        transcript_path,
+    };
+    match worker_stop(&guard, kernel.clock.as_ref(), &input) {
+        Ok(WorkerStopOutcome::Block(reason)) => HookOutcome::StopReason(reason),
+        Ok(WorkerStopOutcome::Pass) | Err(_) => HookOutcome::Pass,
+    }
 }
 
 /// `hook stop` 的放行缝：活跃绑定检查与步进内核由内核切片承载，接线前一律放行；
@@ -165,8 +307,7 @@ fn stop_seam(input: normalize::StopInput) -> HookOutcome {
 }
 
 /// `pre-tool-use` 的 MCP 支路：拦 Studio MCP 工具时并入会话参数后放行——零查库、
-/// 零绑定、不承载业务判定（design §3.0 节点①）；派发工具支路（严格四重校验与首条
-/// prompt 改写）由内核切片承载，接线前原样放行。
+/// 零绑定、不承载业务判定（design §3.0 节点①）；派发支路走 `dispatch_call`。
 fn pre_tool_use(agent: Agent, session: &normalize::SessionCtx, call: &ToolCall) -> HookOutcome {
     let ToolCall::StudioMcp {
         tool_name: _,
@@ -321,5 +462,19 @@ mod tests {
             params,
             map(&json!({ "session_id": "claude-code:sess-1", "cwd": "Z:/proj" }))
         );
+    }
+
+    #[test]
+    fn worker_core_asset_is_constant_and_placeholder_free() {
+        let text = super::WORKER_CORE;
+        assert!(text.contains("## 核心纪律"), "{text}");
+        assert!(text.contains("submit_task"), "{text}");
+        assert!(text.contains("blocked"), "{text}");
+        assert!(text.contains("AC 逐项核查不变量"), "{text}");
+        assert!(text.contains("按需加载 submit-task 技能"), "{text}");
+        assert!(!text.contains('{'), "零花括号占位变量");
+        assert!(!text.contains("TASK_ID: "), "不含任务键实值");
+        assert!(!text.contains("质量门禁"), "不按复杂度选门禁");
+        assert!(text.chars().count() < 10_000, "远低于一万字符上限");
     }
 }

@@ -44,6 +44,10 @@ pub enum DispatchError {
     NotBound,
     #[error("结算后处理连接工厂打开库失败：{0}")]
     HookConnUnavailable(String),
+    #[error("hook 派发对账失败：{0}")]
+    DispatchReconciled(String),
+    #[error("目录解析失败：{0}")]
+    DirResolution(String),
 }
 
 impl DispatchError {
@@ -68,6 +72,8 @@ impl DispatchError {
             Self::ExternalContainerNotFound(_) => "ERR_EXTERNAL_CONTAINER_NOT_FOUND",
             Self::NotBound => "ERR_NOT_BOUND",
             Self::HookConnUnavailable(_) => "ERR_SETTLE_HOOK_CONN",
+            Self::DispatchReconciled(_) => "ERR_DISPATCH_RECONCILE",
+            Self::DirResolution(_) => "ERR_DIR_PATH_INVALID",
         }
     }
 }

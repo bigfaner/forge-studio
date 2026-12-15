@@ -126,7 +126,7 @@ fn claude_pre_tool_use_subagent_call_carries_agent_identity_and_type() {
 }
 
 #[test]
-fn dispatch_tool_calls_pass_through_without_touching_the_database() {
+fn prefixed_dispatch_without_run_is_denied_with_reason_and_zero_writes() {
     let home = make_home();
     let stdin = json!({
         "session_id": "sess-1",
@@ -136,9 +136,24 @@ fn dispatch_tool_calls_pass_through_without_touching_the_database() {
     })
     .to_string();
     let (stdout, stderr, code) = run_hook(&home, "pre-tool-use", "claude", &stdin);
-    assert_eq!(code, 0, "退出码应恒为 0（stderr：{stderr}）");
-    assert!(stdout.trim().is_empty(), "放行输出应为空：{stdout:?}");
-    assert_eq!(dispatch_events_count(&home), 0, "派发支路接线前零写入");
+    assert_eq!(code, 0, "拒绝路径退出码应恒为 0（stderr：{stderr}）");
+    let value = parse_stdout(&stdout);
+    let envelope = &value["hookSpecificOutput"];
+    assert_eq!(
+        envelope["permissionDecision"], "deny",
+        "无运行容器应拒绝：{value}"
+    );
+    assert!(
+        envelope["permissionDecisionReason"]
+            .as_str()
+            .is_some_and(|reason| !reason.trim().is_empty()),
+        "拒绝须把原因给模型：{value}"
+    );
+    assert!(
+        stderr.contains("deny:"),
+        "拒绝原因应落 stderr 诊断：{stderr}"
+    );
+    assert_eq!(dispatch_events_count(&home), 0, "拒绝路径零落事件");
 }
 
 #[test]

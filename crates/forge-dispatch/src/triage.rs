@@ -283,13 +283,22 @@ enum TriagePhase {
     Fresh,
 }
 
+/// 相位判定只看调度相位事件；`triage.analyst_dispatched` 恒随有效的
+/// `triage.requested` 之后落行，不改变待提交相位。
+fn latest_phase_event(events: &[DispatchEvent]) -> Option<&DispatchEvent> {
+    events
+        .iter()
+        .rev()
+        .find(|event| event.event_type != EventType::TriageAnalystDispatched)
+}
+
 fn classify(
     events: &[DispatchEvent],
     conn: &Connection,
     project_key: &str,
     task_id: &str,
 ) -> Result<TriagePhase, DispatchError> {
-    let Some(latest) = events.last() else {
+    let Some(latest) = latest_phase_event(events) else {
         return Ok(TriagePhase::Fresh);
     };
     match latest.event_type {
@@ -486,19 +495,19 @@ fn container_task_id(
         })
 }
 
-struct PendingTriage {
+pub(crate) struct PendingTriage {
     requested_session: Option<String>,
 }
 
 /// 待提交现值：最新 `triage` 事件为锚点有效的 `triage.requested` 且任务仍受阻。
-fn pending_of(
+pub(crate) fn pending_of(
     conn: &Connection,
     clock: &dyn Clock,
     project_key: &str,
     task_id: &str,
 ) -> Result<Option<PendingTriage>, DispatchError> {
     let events = EventLog::new(conn, clock).list_by_entity(project_key, Stream::Triage, task_id)?;
-    let Some(latest) = events.last() else {
+    let Some(latest) = latest_phase_event(&events) else {
         return Ok(None);
     };
     if latest.event_type != EventType::TriageRequested {
@@ -1054,7 +1063,7 @@ fn report_digest(report: &str) -> String {
 }
 
 /// 受阻原因：最近一次受阻结算的 evidence_json `reason`，缺省回落任务简报。
-fn blocked_reason(
+pub(crate) fn blocked_reason(
     conn: &Connection,
     project_key: &str,
     task_id: &str,

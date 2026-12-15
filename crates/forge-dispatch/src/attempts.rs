@@ -38,6 +38,8 @@ pub struct AttemptRecord {
     pub claimed_seq: i64,
     pub claimed_at: String,
     pub session_id: Option<String>,
+    /// 容器 slug（事件列），供 hook 切片合成任务键与简报。
+    pub slug: String,
     pub claim: AttemptClaimedPayload,
     pub terminal_status: Option<String>,
     pub released: bool,
@@ -68,6 +70,7 @@ fn apply_event(records: &mut Vec<AttemptRecord>, event: &DispatchEvent) {
                 claimed_seq: event.seq,
                 claimed_at: event.created_at.clone(),
                 session_id: event.session_id.clone(),
+                slug: event.slug.clone().unwrap_or_default(),
                 claim,
                 terminal_status: None,
                 released: false,

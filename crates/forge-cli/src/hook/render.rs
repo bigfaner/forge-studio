@@ -13,14 +13,11 @@ use super::normalize::EntryKind;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum HookOutcome {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "worker-start 注入由内核切片产出，接线前仅测试构造"
-        )
-    )]
     Inject(String),
+    /// 只写标准错误诊断、不改写输出（多条在途尝试不猜测归属等）。
+    Diagnostics(Vec<String>),
+    /// 带前缀派发但对账或类型核验失败：拒绝本次调用并把原因给模型。
+    Deny(String),
     RewriteInput(Value),
     StopReason(String),
     Pass,
@@ -54,6 +51,13 @@ fn claude(entry: EntryKind, outcome: &HookOutcome) -> Option<Value> {
                 "updatedInput": updated_input,
             }
         })),
+        (EntryKind::PreToolUse, HookOutcome::Deny(reason)) => Some(json!({
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": reason,
+            }
+        })),
         (EntryKind::WorkerStart, HookOutcome::Inject(text)) => Some(json!({
             "hookSpecificOutput": {
                 "hookEventName": "SubagentStart",
@@ -73,6 +77,9 @@ fn antigravity(entry: EntryKind, outcome: &HookOutcome) -> Option<Value> {
             Some(json!({ "decision": "allow", "overwrite": overwrite }))
         }
         (EntryKind::PreToolUse, HookOutcome::Pass) => Some(json!({ "decision": "allow" })),
+        (EntryKind::PreToolUse, HookOutcome::Deny(reason)) => {
+            Some(json!({ "decision": "deny", "reason": reason }))
+        }
         (EntryKind::WorkerStart, HookOutcome::Inject(text)) => Some(json!({
             "injectSteps": [ { "systemMessage": { "systemMessage": text } } ]
         })),
