@@ -382,7 +382,7 @@ flowchart TB
 - `submit_task`（面向 worker）的回执末尾明确指示 worker 向主 agent 汇报简洁摘要并立即结束回合（不要继续领卡或自行建卡）；`review_task_ac` 与 `record_impl_checkpoint(retro-done)` 回执则明确指引主 agent 推进返工或编排链下一节点。
 - 四个 hook 入口不是 MCP 工具，是 `forge hook <入口> --agent <claude|agy>` 子命令，入口名 `pre-tool-use`、`worker-start`、`worker-stop`、`stop`；退出码恒为 0，失败原因写标准错误。
 - `submit_triage`：调度域做解析与预校验，执行经内核的建卡与阻塞，链深上限与外部容器存在性由内核错误码判定；每次提交均在 `triage` 流落行并按规则计次。
-- `task_stats` 在内核统计之上追加运行状态（含活跃驱动会话）、尝试记录、待裁决、编排链四个键，由可选参数 `include_dispatch`（缺省 `false`）控制：不传时入参与输出同内核版。
+- `task_stats` 在内核统计之上追加运行状态（含活跃驱动会话）、尝试记录、待裁决、编排链四个键，由可选参数 `include_loop_status`（缺省 `false`）控制：不传时入参与输出同内核版。
 - `query_task` 新增可选参数 `include_brief`（缺省 `false`，不传时输出不变）；传 `true` 时补齐完整 `brief`、`scope`、`context` 输出，供 3.6 第 7 项降级兜底与 worker 随时查阅。
 - 逐工具的参数、全部回执原文示例（主 agent 侧、worker 侧与错误信封）、错误码，以及每个入口在两个宿主上的输入输出见 [api-usage.md](api-usage.md)。
 

@@ -73,7 +73,7 @@
 
 - **并发上限谓词并发**：临时文件库双连接，A `claim_task` 成功后 B 调 `claim_task`，断言回执 `concurrency_limit_reached`、无第二次领取记录、容器内进行中数不变。
 - **查询计划核验**：在集成测试中对三条热路径 SQL（会话反查、容器单流折叠、实体反查）及 `escalation.opened` 写前查重执行 `EXPLAIN QUERY PLAN`，断言分别命中 `idx_dispatch_events_session` / `idx_dispatch_events_scope` / `idx_dispatch_events_entity`，无 `SCAN dispatch_events`。
-- **MCP 契约测试**：rmcp 进程内成对传输直连完整 server，验证六新工具（含 `stop_task_loop`）、`task_stats` 扩展面（`include_dispatch=true` 时追加，缺省输出与内核版逐字相同）、`query_task` 在 `include_brief=true` 时输出完整 `brief`/`scope`/`context`（缺省不变）、无 `hook_*`/`dispatch_task` 工具、`claim_task` 与 `hook_stop` 回执渲染同源一致。
+- **MCP 契约测试**：rmcp 进程内成对传输直连完整 server，验证六新工具（含 `stop_task_loop`）、`task_stats` 扩展面（`include_loop_status=true` 时追加，缺省输出与内核版逐字相同）、`query_task` 在 `include_brief=true` 时输出完整 `brief`/`scope`/`context`（缺省不变）、无 `hook_*`/`dispatch_task` 工具、`claim_task` 与 `hook_stop` 回执渲染同源一致。
 
 ## 4. 子命令冒烟层（真子进程）
 
