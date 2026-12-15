@@ -178,3 +178,44 @@ fn create_dir_failure_returns_error_with_reason() -> Result<(), Box<dyn Error>> 
     );
     Ok(())
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_application_support_hits_appdata_level() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let mut probe = FakeProbe::with_home(tmp.path());
+    probe.set_var("HOME", &tmp.path().to_string_lossy());
+    let root = tmp
+        .path()
+        .join("Library")
+        .join("Application Support")
+        .join("dsh-desktop")
+        .join("harness")
+        .join("forge");
+    probe.mark_db(&root);
+    let result = discover_forge_home(&probe).expect("macOS Application Support 应命中 AppData 级");
+    assert_eq!(result.root, root);
+    assert_eq!(result.level, FoundLevel::AppData);
+    assert!(!result.created);
+    Ok(())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn linux_xdg_config_hits_appdata_level() -> Result<(), Box<dyn Error>> {
+    let tmp = tempfile::tempdir()?;
+    let mut probe = FakeProbe::with_home(tmp.path());
+    probe.set_var("XDG_CONFIG_HOME", &tmp.path().join("xdg").to_string_lossy());
+    let root = tmp
+        .path()
+        .join("xdg")
+        .join("dsh-desktop")
+        .join("harness")
+        .join("forge");
+    probe.mark_db(&root);
+    let result = discover_forge_home(&probe).expect("Linux XDG_CONFIG_HOME 应命中 AppData 级");
+    assert_eq!(result.root, root);
+    assert_eq!(result.level, FoundLevel::AppData);
+    assert!(!result.created);
+    Ok(())
+}

@@ -32,6 +32,36 @@ pub fn user_default_root(probe: &impl EnvProbe) -> PathBuf {
         .join("forge")
 }
 
+fn non_empty_env(probe: &impl EnvProbe, name: &str) -> Option<String> {
+    probe.env_var(name).filter(|v| !v.trim().is_empty())
+}
+
+fn app_data_base(probe: &impl EnvProbe) -> Option<PathBuf> {
+    if let Some(appdata) = non_empty_env(probe, "APPDATA") {
+        return Some(PathBuf::from(appdata));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        non_empty_env(probe, "HOME").map(|home| {
+            PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+        })
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        non_empty_env(probe, "XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| {
+                non_empty_env(probe, "HOME").map(|home| PathBuf::from(home).join(".config"))
+            })
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
 pub fn discover_forge_home(probe: &impl EnvProbe) -> Result<ForgeHome, io::Error> {
     let db_path = |root: &PathBuf| {
         let mut p = root.clone();
@@ -44,22 +74,15 @@ pub fn discover_forge_home(probe: &impl EnvProbe) -> Result<ForgeHome, io::Error
     let candidates = [
         (
             FoundLevel::EnvForgeHome,
-            probe.env_var("FORGE_HOME").map(PathBuf::from),
+            non_empty_env(probe, "FORGE_HOME").map(PathBuf::from),
         ),
         (
             FoundLevel::EnvDshHome,
-            probe
-                .env_var("DSH_HOME")
-                .map(|home| PathBuf::from(home).join("forge")),
+            non_empty_env(probe, "DSH_HOME").map(|home| PathBuf::from(home).join("forge")),
         ),
         (
             FoundLevel::AppData,
-            probe.env_var("APPDATA").map(|base| {
-                PathBuf::from(base)
-                    .join("dsh-desktop")
-                    .join("harness")
-                    .join("forge")
-            }),
+            app_data_base(probe).map(|base| base.join("dsh-desktop").join("harness").join("forge")),
         ),
     ];
 
