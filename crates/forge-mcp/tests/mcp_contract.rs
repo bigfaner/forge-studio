@@ -221,6 +221,28 @@ async fn transition_receipt_carries_terminal_stage_and_ledger_actor() {
         receipt.contains("当前阶段：待评审"),
         "缺当前阶段：{receipt}"
     );
+    assert!(
+        receipt.contains("阶段指令（评审派发）")
+            && receipt.contains("不派评审，等用户自行审阅")
+            && receipt.contains("评审结论在对话里汇总、不落盘"),
+        "送审回执须带评审派发阶段指令：{receipt}"
+    );
+    let receipt = call_tool(
+        &session,
+        "transition_spec",
+        json!({
+            "slug": "flow",
+            "to": "approved",
+            "project_path": session.project_root.to_string_lossy(),
+        }),
+    )
+    .await
+    .expect("批准应成功");
+    assert!(
+        receipt.contains("从「待评审」流转到「已批准」")
+            && !receipt.contains("阶段指令（评审派发）"),
+        "非送审边不附评审派发指令：{receipt}"
+    );
     let receipt = call_tool(
         &session,
         "query_spec",
@@ -932,7 +954,7 @@ async fn restore_context_returns_doc_goals_transitions_and_roadmap_position() {
     assert_eq!(value["roadmap"]["milestoneCount"], 1);
     assert_eq!(
         value["next"],
-        "评审通过后批准：transition_spec to=approved（Goals 全 completed 时自动连跳待验收）"
+        "需要时派专家评审（用户在对话里要求时执行）；评审通过后批准：transition_spec to=approved（Goals 全 completed 时自动连跳待验收）"
     );
 }
 

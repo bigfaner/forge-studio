@@ -257,7 +257,7 @@ flowchart LR
 - **参数解析**：handler 收 `JsonObject`，逐工具定义 `#[derive(Deserialize)]` 的入参结构体，serde 缺省/必填与 dsh schema 对齐；解析失败映射 `ERR_TOOL_ARGS_INVALID`。
 - **project_path**：每个 handler 先取可选 `project_path`，缺省取 `EnvProbe::cwd()`；送 `resolve_project_key` 后作为本次调用的项目上下文。键在进程内按原始串缓存，避免逐调用 canonicalize。
 - **错误映射**：`errors.rs` 把 `SpecError/OpenError/KeyError/DirError` 归一为结构化错误（code + data），按 rmcp 的 `ErrorCode`/`ErrorData` 返回，见 `api-usage.md` 的错误码表；**人专边拒绝发生在 forge-mcp 的 gate 层**，工具层只透传。
-- **回执拼装**：`render.rs`——写工具回执 = 中文首行 + 快照键值行 + 「当前阶段」「下一步可做」两行；阶段名取服务层返回快照，下一步指引按状态查一张静态表（状态 → 指引文案，来源参照 `collab/sections.ts` 的 next-actions 收窄版）。stdout 只有 MCP 协议帧。
+- **回执拼装**：`render.rs`——写工具回执 = 中文首行 + 快照键值行 + 「当前阶段」「下一步可做」两行；阶段名取服务层返回快照，下一步指引按状态查一张静态表（状态 → 指引文案，来源参照 `collab/sections.ts` 的 next-actions 收窄版）；送审边（draft → awaiting_approval）另附评审派发阶段指令——dsh 侧由阶段问询弹框承载的决定，MCP 没有问询缝，改由回执的自然语言指示交 agent 在对话里向用户确认后执行。stdout 只有 MCP 协议帧。
 - **restore_context**（本切片新增，契约由本设计定义）：见 `api-usage.md` §2.21；服务装配在 forge-spec 的 `restore.rs`——读 spec 父链 + 文档正文 + 最近 10 条流转 + 所属 roadmap/milestone 位置。
 
 ### 6.2 forge-cli：二进制入口与 install

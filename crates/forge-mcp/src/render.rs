@@ -35,7 +35,7 @@ pub fn next_step_hint(status: SpecStatus) -> &'static str {
     match status {
         SpecStatus::Draft => "补齐 Goals/AC 后送审：transition_spec to=awaiting_approval",
         SpecStatus::AwaitingApproval => {
-            "评审通过后批准：transition_spec to=approved（Goals 全 completed 时自动连跳待验收）"
+            "需要时派专家评审（用户在对话里要求时执行）；评审通过后批准：transition_spec to=approved（Goals 全 completed 时自动连跳待验收）"
         }
         SpecStatus::Approved => "机械边已自动进入实现中，无需调用工具",
         SpecStatus::InProgress => "实现完成后送验收：transition_spec to=awaiting_acceptance",
@@ -142,10 +142,17 @@ pub fn transition_receipt(from_status: &str, spec: &SpecRow) -> String {
         status_label(spec.status)
     )];
     lines.extend(spec_snapshot_lines(spec));
+    if from_status == spec_status_to_str(SpecStatus::Draft)
+        && spec.status == SpecStatus::AwaitingApproval
+    {
+        lines.push(REVIEW_DISPATCH_INSTRUCTION.to_owned());
+    }
     lines.push(format!("当前阶段：{}", status_label(spec.status)));
     lines.push(format!("下一步可做：{}", next_step_hint(spec.status)));
     lines.join("\n")
 }
+
+const REVIEW_DISPATCH_INSTRUCTION: &str = "阶段指令（评审派发）：评审只经用户选择触发——先在回复里向用户确认是否派专家评审，三选一：①派评审，评审方面按 spec 内容确定；②派评审，由用户指定重点评审的方面（架构与设计 / 自洽性 / 可测试性 / 量级与拆批）；③不派评审，等用户自行审阅。用户未选前不自行开始评审；选派后每个方面请一位对口专家，评审结论在对话里汇总、不落盘。";
 
 const RE_REVIEW_HINT: &str = "修订后重新派评审：重新派 spec-reviewer 调 review_goal（复核行只追加、读最新文档），不经状态流转";
 
