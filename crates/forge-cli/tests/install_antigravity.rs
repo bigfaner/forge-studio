@@ -26,6 +26,7 @@ const EXPERT_NAMES: &[&str] = &[
     "test-master",
     "security-auditor",
     "task-reviewer",
+    "ac-auditor",
     "feature-builder",
     "refactor-surgeon",
     "ui-craftsman",
