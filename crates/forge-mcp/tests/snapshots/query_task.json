@@ -1,6 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
+    "include_brief": {
+      "default": null,
+      "description": "Include the complete brief / scope / context fields (dispatch brief fallback). Default false keeps the kernel-identical output.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
     "local_id": {
       "description": "Local task key within the container.",
       "type": "string"

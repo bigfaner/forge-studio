@@ -984,6 +984,14 @@ async fn task_tool_input_schemas_match_the_dsh_pinned_contract() {
         fields.remove("session_id");
         fields.remove("cwd");
         fields.remove("project_path");
+        if name == "task_stats" {
+            // include_dispatch 是本 spec 2.11 新增的可选参数，缺省 false 时与内核版一致。
+            fields.remove("include_dispatch");
+        }
+        if name == "query_task" {
+            // include_brief 是本 spec 3.1 新增的可选参数，缺省 false 时与内核版一致。
+            fields.remove("include_brief");
+        }
         if name == "review_task_ac" {
             fields.remove("caller");
             let required = actual["required"]
@@ -1107,4 +1115,207 @@ async fn task_statuses_cover_the_eight_state_vocabulary() {
         ],
         "八态词表固化"
     );
+}
+
+fn dispatch_fixture(session: &TaskSession, slug: &str) {
+    let mut conn = forge_task::migrations::open_task_db(
+        &session.forge_home.join("db").join("forge").join("forge.db"),
+        &test_now().format("%Y-%m-%d").to_string(),
+    )
+    .expect("任务库打开失败");
+    let outcome = forge_task::claim::claim(
+        &mut conn,
+        &TestClock,
+        &ClaimInput {
+            project_key: &project_key_of(&session.project_root),
+            slug,
+            local_id: Some("1"),
+            session_id: "dispatch-session",
+            predicate: None,
+        },
+    )
+    .expect("领取夹具失败");
+    let log = forge_dispatch::events::EventLog::new(&conn, &TestClock);
+    let append = |event_type: forge_dispatch::events::EventType,
+                  slug: Option<&str>,
+                  entity: Option<&str>,
+                  session_id: Option<&str>,
+                  payload: Value| {
+        log.append(&forge_dispatch::events::DispatchAppend {
+            project_key: project_key_of(&session.project_root),
+            slug: slug.map(str::to_owned),
+            event_type,
+            entity_id: entity.map(str::to_owned),
+            session_id: session_id.map(str::to_owned),
+            payload,
+        })
+        .expect("调度事件追加失败");
+    };
+    use forge_dispatch::events::EventType as Et;
+    append(Et::RunOpened, Some(slug), Some("run-1"), Some("claude-code:driver"), json!({}));
+    append(
+        Et::AttemptClaimed,
+        Some(slug),
+        Some("att-1"),
+        Some("claude-code:driver"),
+        json!({
+            "run_id": "run-1",
+            "task_id": outcome.task_id,
+            "local_id": "1",
+            "attempt_seq": 1,
+            "expert": "rust-dev",
+        }),
+    );
+    append(
+        Et::AttemptWorkerStarted,
+        Some(slug),
+        Some("att-1"),
+        Some("claude-code:driver"),
+        json!({ "worker_agent_id": "agent-1" }),
+    );
+    append(Et::ScheduleCreated, None, Some("chain-1"), None, json!({ "slugs": [slug, "beta"] }));
+    append(Et::ScheduleNodeDone, None, Some("chain-1"), None, json!({ "slug": slug }));
+}
+
+#[tokio::test]
+async fn task_stats_without_include_dispatch_matches_the_kernel_face() {
+    let session = session();
+    add_tasks(&session, "alpha", json!([task_item("1", json!({}))]))
+        .await
+        .expect("建卡失败");
+    dispatch_fixture(&session, "alpha");
+
+    let project_wide = task_stats(&session).await;
+    assert!(project_wide.contains("- total: 1"), "{project_wide}");
+    for banned in ["运行状态", "活跃驱动会话", "当前执行尝试", "待裁决", "编排链", "runStatus"] {
+        assert!(
+            !project_wide.contains(banned),
+            "缺省不得携带调度面「{banned}」：{project_wide}"
+        );
+    }
+
+    let explicit_false = call_tool(
+        &session,
+        "task_stats",
+        json!({
+            "slug": "alpha",
+            "include_dispatch": false,
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("task_stats 应成功");
+    assert!(
+        explicit_false.contains("- 运行状态：运行中"),
+        "容器范围缺省仍保留内核版运行状态行：{explicit_false}"
+    );
+    for banned in ["活跃驱动会话", "当前执行尝试", "编排链"] {
+        assert!(
+            !explicit_false.contains(banned),
+            "include_dispatch=false 不得携带调度面「{banned}」：{explicit_false}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn task_stats_include_dispatch_exposes_run_driver_attempt_and_chain() {
+    let session = session();
+    add_tasks(&session, "alpha", json!([task_item("1", json!({}))]))
+        .await
+        .expect("建卡失败");
+    dispatch_fixture(&session, "alpha");
+
+    let receipt = call_tool(
+        &session,
+        "task_stats",
+        json!({
+            "slug": "alpha",
+            "include_dispatch": true,
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("task_stats 应成功");
+    assert!(receipt.contains("- 运行状态：运行中"), "{receipt}");
+    assert!(
+        receipt.contains("- 活跃驱动会话：claude-code:driver"),
+        "{receipt}"
+    );
+    assert!(
+        receipt.contains("- 当前执行尝试：alpha/1（rust-dev，第 1 次尝试"),
+        "{receipt}"
+    );
+    assert!(receipt.contains("已提醒结算：否"), "{receipt}");
+    assert!(receipt.contains("- 待裁决：0 项"), "{receipt}");
+    assert!(
+        receipt.contains("- 编排链：alpha [已完成] → beta [当前链头]"),
+        "{receipt}"
+    );
+
+    let project_wide = call_tool(
+        &session,
+        "task_stats",
+        json!({ "include_dispatch": true, "project_path": project_arg(&session) }),
+    )
+    .await
+    .expect("task_stats 应成功");
+    assert!(
+        project_wide.contains("- 编排链：alpha [已完成] → beta [当前链头]"),
+        "项目范围只出编排链：{project_wide}"
+    );
+    assert!(
+        !project_wide.contains("活跃驱动会话"),
+        "项目范围无容器调度面：{project_wide}"
+    );
+}
+
+#[tokio::test]
+async fn query_task_renders_full_brief_scope_and_context() {
+    let session = session();
+    add_tasks(
+        &session,
+        "brief-spec",
+        json!([task_item(
+            "1",
+            json!({
+                "brief": "# 任务简报\n\n## 元数据\n- TASK_DIR: Z:\\tmp\\brief-spec\n",
+                "scope": { "created": ["a.rs"], "modified": ["b.rs"], "removed": [] },
+                "context": ["DOMAIN=forge-studio", "FLAGS=P1"],
+            }),
+        )]),
+    )
+    .await
+    .expect("建卡失败");
+    let query = call_tool(
+        &session,
+        "query_task",
+        json!({ "slug": "brief-spec", "local_id": "1", "project_path": project_arg(&session) }),
+    )
+    .await
+    .expect("query_task 应成功");
+    assert!(query.contains("- brief: # 任务简报"), "缺省只出简报首行：{query}");
+    for banned in ["brief: |", "TASK_DIR", "- scope:", "DOMAIN=forge-studio"] {
+        assert!(
+            !query.contains(banned),
+            "缺省不得携带完整简报/范围/上下文「{banned}」：{query}"
+        );
+    }
+
+    let full = call_tool(
+        &session,
+        "query_task",
+        json!({
+            "slug": "brief-spec",
+            "local_id": "1",
+            "include_brief": true,
+            "project_path": project_arg(&session),
+        }),
+    )
+    .await
+    .expect("query_task 应成功");
+    assert!(full.contains("- brief: |"), "brief 应整段呈现：{full}");
+    assert!(full.contains("    # 任务简报"), "{full}");
+    assert!(full.contains("    - TASK_DIR: Z:\\tmp\\brief-spec"), "{full}");
+    assert!(full.contains("- scope:"), "{full}");
+    assert!(full.contains("DOMAIN=forge-studio"), "context 应完整呈现：{full}");
 }
