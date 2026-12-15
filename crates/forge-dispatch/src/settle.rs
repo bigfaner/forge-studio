@@ -586,8 +586,17 @@ fn step_report_recovery(ctx: &SettleContext, diagnostics: &mut Vec<Diagnostic>) 
     let Some(paths) = ctx.report_paths.as_ref() else {
         return;
     };
+    recover_reports_from(paths, &ctx.local_id, diagnostics);
+}
+
+fn recover_reports_from(
+    paths: &ReportRecoveryPaths,
+    local_id: &str,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
     let entries = match std::fs::read_dir(&paths.task_dir) {
         Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
         Err(error) => {
             failure(
                 diagnostics,
@@ -637,8 +646,7 @@ fn step_report_recovery(ctx: &SettleContext, diagnostics: &mut Vec<Diagnostic>) 
             Err(error) => failure(
                 diagnostics,
                 format!(
-                    "[report-recovery] move failed for {}/{}：{error}",
-                    ctx.local_id,
+                    "[report-recovery] move failed for {local_id}/{}：{error}",
                     name.to_string_lossy()
                 ),
             ),
@@ -779,7 +787,36 @@ fn step_spec_linkage(
 
 #[cfg(test)]
 mod tests {
-    use super::{docs_only, wave_due};
+    use super::{ReportRecoveryPaths, docs_only, recover_reports_from, wave_due};
+
+    #[test]
+    fn report_recovery_skips_missing_task_dir_and_reports_unreadable_dir() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let missing = ReportRecoveryPaths {
+            task_dir: tmp.path().join("absent"),
+            issues_dir: tmp.path().join("issues"),
+        };
+        let mut diagnostics = Vec::new();
+        recover_reports_from(&missing, "1.4", &mut diagnostics);
+        assert!(diagnostics.is_empty(), "不存在的 task_dir 应静默跳过");
+
+        let file_blocker = tmp.path().join("not-a-dir");
+        std::fs::write(&file_blocker, "blocker").expect("write blocker");
+        let unreadable = ReportRecoveryPaths {
+            task_dir: file_blocker,
+            issues_dir: tmp.path().join("issues"),
+        };
+        recover_reports_from(&unreadable, "1.4", &mut diagnostics);
+        assert_eq!(diagnostics.len(), 1);
+        assert!(diagnostics[0].failure);
+        assert!(
+            diagnostics[0]
+                .line
+                .contains("[report-recovery] skipped (runtime dir unreadable)"),
+            "{}",
+            diagnostics[0].line
+        );
+    }
 
     #[test]
     fn docs_only_requires_non_empty_files_all_under_forge_docs() {
