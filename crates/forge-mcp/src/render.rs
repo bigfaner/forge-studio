@@ -33,17 +33,27 @@ pub fn task_read_receipt(
 #[must_use]
 pub fn next_step_hint(status: SpecStatus) -> &'static str {
     match status {
-        SpecStatus::Draft => "补齐 Goals/AC 后送审：transition_spec to=awaiting_approval",
+        SpecStatus::Draft => {
+            "继续完善文档；用户要求送审后流转到待评审：transition_spec to=awaiting_approval"
+        }
         SpecStatus::AwaitingApproval => {
-            "需要时派专家评审（用户在对话里要求时执行）；评审通过后批准：transition_spec to=approved（Goals 全 completed 时自动连跳待验收）"
+            "需要时派专家评审（用户在对话里要求时执行），发现问题经 update_spec、replace_spec_goals 原地修订后重新派评审，不经状态流转；用户审阅后批准：transition_spec to=approved（Goals 全 completed 时自动连跳待验收），或显式指令驳回（须附理由）"
         }
-        SpecStatus::Approved => "机械边已自动进入实现中，无需调用工具",
-        SpecStatus::InProgress => "实现完成后送验收：transition_spec to=awaiting_acceptance",
+        SpecStatus::Approved => {
+            "做设计（用户在对话里要求时执行，走 to-design 技能）；拆解任务（to-tasks 技能）后由用户指示是否执行，首次派发任务时转入实现中"
+        }
+        SpecStatus::InProgress => {
+            "继续、暂停或停止任务循环（dispatch_task / stop_task_loop）；全部 Goal 完成后送验收：transition_spec to=awaiting_acceptance"
+        }
         SpecStatus::AwaitingAcceptance => {
-            "完成需用户决定（human-only）；退回（transition_spec to=in_progress）可经工具执行但必须附理由"
+            "呈交 AC 投影（query_spec include=acProjection）与提交清单，不做新改动；完成需用户决定（human-only）；退回（transition_spec to=in_progress）须附理由"
         }
-        SpecStatus::Completed => "终态：无后续流转",
-        SpecStatus::Discarded => "恢复（to=draft）为人工专属且须附理由，请由用户在对话中明确决定",
+        SpecStatus::Completed => {
+            "终态：无后续流转；本 spec 已冻结，不改、不再拆解，新需求另起 Spec"
+        }
+        SpecStatus::Discarded => {
+            "只读留档：不推进 Goal、不派任务、不改文档；恢复（to=draft）为人工专属且须附理由，请由用户在对话中明确决定"
+        }
     }
 }
 
@@ -142,17 +152,29 @@ pub fn transition_receipt(from_status: &str, spec: &SpecRow) -> String {
         status_label(spec.status)
     )];
     lines.extend(spec_snapshot_lines(spec));
-    if from_status == spec_status_to_str(SpecStatus::Draft)
-        && spec.status == SpecStatus::AwaitingApproval
-    {
-        lines.push(REVIEW_DISPATCH_INSTRUCTION.to_owned());
-    }
+    lines.extend(stage_instruction(from_status, spec.status));
     lines.push(format!("当前阶段：{}", status_label(spec.status)));
     lines.push(format!("下一步可做：{}", next_step_hint(spec.status)));
     lines.join("\n")
 }
 
+/// dsh 侧由阶段问询弹框承载决定的两条边（送审、批准）；MCP 无问询缝，改由回执的
+/// 自然语言指示交 agent 在对话里向用户确认后执行。其余边无阶段问题。
+fn stage_instruction(from_status: &str, to: SpecStatus) -> Option<String> {
+    let from = SpecStatus::ALL
+        .into_iter()
+        .find(|s| spec_status_to_str(*s) == from_status)?;
+    let instruction = match (from, to) {
+        (SpecStatus::Draft, SpecStatus::AwaitingApproval) => REVIEW_DISPATCH_INSTRUCTION,
+        (SpecStatus::AwaitingApproval, SpecStatus::Approved) => DESIGN_PROCEED_INSTRUCTION,
+        _ => return None,
+    };
+    Some(instruction.to_owned())
+}
+
 const REVIEW_DISPATCH_INSTRUCTION: &str = "阶段指令（评审派发）：评审只经用户选择触发——先在回复里向用户确认是否派专家评审，三选一：①派评审，评审方面按 spec 内容确定；②派评审，由用户指定重点评审的方面（架构与设计 / 自洽性 / 可测试性 / 量级与拆批）；③不派评审，等用户自行审阅。用户未选前不自行开始评审；选派后每个方面请一位对口专家，评审结论在对话里汇总、不落盘。";
+
+const DESIGN_PROCEED_INSTRUCTION: &str = "阶段指令（设计）：设计只经用户选择触发——先在回复里向用户确认是否做设计，三选一：①做设计，范围按 spec 内容与档位确定；②做设计，只出设计文档（只写 design.md，不做线框图、原型和接口手册）；③不做设计。用户未选前不自行开始设计，也不拆解任务；选做设计走 to-design 技能，只设计当前 spec 的 AC 要求的内容；之后拆解任务走 to-tasks 技能，是否执行由用户明确指示。";
 
 const RE_REVIEW_HINT: &str = "修订后重新派评审：重新派 spec-reviewer 调 review_goal（复核行只追加、读最新文档），不经状态流转";
 

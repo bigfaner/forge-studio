@@ -243,6 +243,27 @@ async fn transition_receipt_carries_terminal_stage_and_ledger_actor() {
             && !receipt.contains("阶段指令（评审派发）"),
         "非送审边不附评审派发指令：{receipt}"
     );
+    assert!(
+        receipt.contains("阶段指令（设计）")
+            && receipt.contains("不做设计")
+            && receipt.contains("是否执行由用户明确指示"),
+        "批准边须带设计阶段指令：{receipt}"
+    );
+    let receipt = call_tool(
+        &session,
+        "transition_spec",
+        json!({
+            "slug": "flow",
+            "to": "in_progress",
+            "project_path": session.project_root.to_string_lossy(),
+        }),
+    )
+    .await
+    .expect("开工应成功");
+    assert!(
+        !receipt.contains("阶段指令（") && receipt.contains("继续、暂停或停止任务循环"),
+        "无阶段问题的边不附指令，下一步对齐 dsh：{receipt}"
+    );
     let receipt = call_tool(
         &session,
         "query_spec",
@@ -954,7 +975,7 @@ async fn restore_context_returns_doc_goals_transitions_and_roadmap_position() {
     assert_eq!(value["roadmap"]["milestoneCount"], 1);
     assert_eq!(
         value["next"],
-        "需要时派专家评审（用户在对话里要求时执行）；评审通过后批准：transition_spec to=approved（Goals 全 completed 时自动连跳待验收）"
+        "需要时派专家评审（用户在对话里要求时执行），发现问题经 update_spec、replace_spec_goals 原地修订后重新派评审，不经状态流转；用户审阅后批准：transition_spec to=approved（Goals 全 completed 时自动连跳待验收），或显式指令驳回（须附理由）"
     );
 }
 
