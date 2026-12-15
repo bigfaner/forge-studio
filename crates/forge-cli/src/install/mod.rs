@@ -111,6 +111,7 @@ const AGY_HINTS: [&str; 2] = [
 
 const CODEX_SCOPE_CONFLICT_HINT: &str =
     "提示：用户级与项目级同时定义同名服务 forge 时会冲突，请避免两级同时安装。";
+const CODEX_HOOKS_TRUST_HINT: &str = "提示：Codex 对本地/项目 hooks.json 按内容哈希做信任审查，请在 Codex 交互界面中执行一次 /hooks 确认信任。";
 const CODEX_PROJECT_HINTS: [&str; 2] = [
     "提示：项目级 .codex/config.toml 仅在 Codex 受信任项目中生效。",
     "提示：项目级 .agents/skills/ 与 Antigravity 项目级技能路径重合，请留意跨宿主覆盖冲突风险。",
@@ -178,6 +179,9 @@ pub(crate) fn run_with_reporter_at(
 ) -> Result<(), InstallError> {
     let exe = std::env::current_exe()?;
     let layout = host::layout(args.agent, args.scope, home_root, project_root);
+    if !args.uninstall {
+        hooks::validate(args.agent, &layout.hooks_file)?;
+    }
     let registry_outcome = match (layout.mcp_channel, layout.mcp_file) {
         (host::McpChannel::Registry, _) => Some(if args.uninstall {
             registry::uninstall(runner, claude)?
@@ -230,10 +234,8 @@ pub(crate) fn run_with_reporter_at(
             skill::uninstall_dir(&layout.skill_dir, name, skill::MANAGED_REL_PATHS)?;
         }
         expert::uninstall(&layout.agents_dir, render_host(args.agent))?;
-        if args.agent != Agent::Codex {
-            let hooks_outcome = hooks::uninstall(args.agent, args.scope, home_root, project_root)?;
-            report_hooks(&hooks_outcome, emit);
-        }
+        let hooks_outcome = hooks::uninstall(args.agent, &layout.hooks_file)?;
+        report_hooks(&hooks_outcome, emit);
     } else {
         if let Some(settings) = &layout.settings_file {
             let outcome = permissions::install(settings)?;
@@ -251,11 +253,8 @@ pub(crate) fn run_with_reporter_at(
             skill::install_dir(&layout.skill_dir, name, &files, backup_batch.as_mut())?;
         }
         expert::install(&layout.agents_dir, host)?;
-        if args.agent != Agent::Codex {
-            let hooks_outcome =
-                hooks::install(args.agent, args.scope, home_root, project_root, &exe)?;
-            report_hooks(&hooks_outcome, emit);
-        }
+        let hooks_outcome = hooks::install(args.agent, &layout.hooks_file, &exe)?;
+        report_hooks(&hooks_outcome, emit);
         if let Some(backup_dir) = backup_batch
             .as_ref()
             .and_then(skill::BackupBatch::created_dir)
@@ -280,6 +279,7 @@ fn emit_install_hints(agent: Agent, scope: Scope, emit: &mut dyn FnMut(bool, &st
         }
         Agent::Codex => {
             emit(true, CODEX_SCOPE_CONFLICT_HINT);
+            emit(true, CODEX_HOOKS_TRUST_HINT);
             if scope == Scope::Project {
                 for hint in CODEX_PROJECT_HINTS {
                     emit(true, hint);

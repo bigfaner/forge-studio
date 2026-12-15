@@ -1,22 +1,23 @@
-//! 宿主 hook 配置的写入与摘除：Claude Code 写 settings.json 的 `hooks`，Antigravity 写
-//! hooks.json 的 `forge-studio` 顶层键；条目带本应用标记，重复安装幂等，卸载按标记只摘
-//! 自己的，其余内容不动。落点路径由本模块给出（不进宿主落点表，避免与既有安装资产耦合）。
+//! 宿主 hook 配置的写入与摘除：Claude Code 写 settings.json 的 `hooks`，Codex 写
+//! hooks.json 的 `hooks`，Antigravity 写 hooks.json 的 `forge-studio` 顶层键；
+//! 条目带本应用标记，重复安装幂等，卸载按标记只摘自己的，其余内容不动。
 
 use std::fmt;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::{Map, Value};
 
-use super::args::{Agent, Scope};
+use super::args::Agent;
 use super::write_atomic;
 
-const CLAUDE_HOOKS_KEY: &str = "hooks";
+const HOOKS_KEY: &str = "hooks";
 const AGY_HOOK_NAME: &str = "forge-studio";
 const TIMEOUT: u64 = 10;
 const CLAUDE_PRE_TOOL_USE_MATCHER: &str = "mcp__forge__|^Agent$|^Task$";
 const AGY_PRE_TOOL_USE_MATCHER: &str = "call_mcp_tool|mcp_forge_.*|invoke_subagent";
+const CODEX_PRE_TOOL_USE_MATCHER: &str = "mcp__forge__.*";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
@@ -84,7 +85,28 @@ fn entries(agent: Agent) -> Vec<Entry> {
                 cli: "stop",
             },
         ],
-        Agent::Codex => Vec::new(),
+        Agent::Codex => vec![
+            Entry {
+                event: "PreToolUse",
+                matcher: Some(CODEX_PRE_TOOL_USE_MATCHER),
+                cli: "pre-tool-use",
+            },
+            Entry {
+                event: "SubagentStart",
+                matcher: None,
+                cli: "worker-start",
+            },
+            Entry {
+                event: "SubagentStop",
+                matcher: None,
+                cli: "worker-stop",
+            },
+            Entry {
+                event: "Stop",
+                matcher: None,
+                cli: "stop",
+            },
+        ],
     }
 }
 
@@ -109,51 +131,36 @@ fn handler(command_text: &str) -> Value {
     })
 }
 
-fn hooks_file(agent: Agent, scope: Scope, home_root: &Path, project_root: &Path) -> PathBuf {
-    match (agent, scope) {
-        (Agent::Claude, Scope::User) => home_root.join(".claude").join("settings.json"),
-        (Agent::Claude, Scope::Project) => project_root.join(".claude").join("settings.json"),
-        (Agent::Antigravity, Scope::User) => {
-            home_root.join(".gemini").join("config").join("hooks.json")
+pub(crate) fn validate(agent: Agent, file: &Path) -> Result<(), io::Error> {
+    let root = read_object(file)?;
+    if matches!(agent, Agent::Claude | Agent::Codex)
+        && let Some(hooks_val) = root.get(HOOKS_KEY)
+    {
+        let hooks = hooks_val
+            .as_object()
+            .ok_or_else(|| invalid(file, "的 hooks 不是对象"))?;
+        for entry in entries(agent) {
+            if let Some(event_val) = hooks.get(entry.event)
+                && !event_val.is_array()
+            {
+                return Err(invalid(file, &format!("的 hooks.{} 不是数组", entry.event)));
+            }
         }
-        (Agent::Antigravity, Scope::Project) => project_root.join(".agents").join("hooks.json"),
-        (Agent::Codex, Scope::User) => home_root.join(".codex").join("hooks.json"),
-        (Agent::Codex, Scope::Project) => project_root.join(".codex").join("hooks.json"),
+    }
+    Ok(())
+}
+
+pub(crate) fn install(agent: Agent, file: &Path, exe: &Path) -> Result<Outcome, io::Error> {
+    match agent {
+        Agent::Claude | Agent::Codex => hooks_key_install(agent, file, exe),
+        Agent::Antigravity => antigravity_install(file, exe),
     }
 }
 
-pub(crate) fn install(
-    agent: Agent,
-    scope: Scope,
-    home_root: &Path,
-    project_root: &Path,
-    exe: &Path,
-) -> Result<Outcome, io::Error> {
-    if agent == Agent::Codex {
-        return Ok(Outcome::Absent);
-    }
-    let file = hooks_file(agent, scope, home_root, project_root);
+pub(crate) fn uninstall(agent: Agent, file: &Path) -> Result<Outcome, io::Error> {
     match agent {
-        Agent::Claude => claude_install(&file, exe),
-        Agent::Antigravity => antigravity_install(&file, exe),
-        Agent::Codex => Ok(Outcome::Absent),
-    }
-}
-
-pub(crate) fn uninstall(
-    agent: Agent,
-    scope: Scope,
-    home_root: &Path,
-    project_root: &Path,
-) -> Result<Outcome, io::Error> {
-    if agent == Agent::Codex {
-        return Ok(Outcome::Absent);
-    }
-    let file = hooks_file(agent, scope, home_root, project_root);
-    match agent {
-        Agent::Claude => claude_uninstall(&file),
-        Agent::Antigravity => antigravity_uninstall(&file),
-        Agent::Codex => Ok(Outcome::Absent),
+        Agent::Claude | Agent::Codex => hooks_key_uninstall(agent, file),
+        Agent::Antigravity => antigravity_uninstall(file),
     }
 }
 
@@ -205,53 +212,50 @@ fn write_root(file: &Path, root: Map<String, Value>) -> Result<(), io::Error> {
     write_atomic(file, &text)
 }
 
-fn claude_install(file: &Path, exe: &Path) -> Result<Outcome, io::Error> {
+fn hooks_key_install(agent: Agent, file: &Path, exe: &Path) -> Result<Outcome, io::Error> {
     let mut root = read_object(file)?;
-    let mut hooks = match root.remove(CLAUDE_HOOKS_KEY) {
+    let mut hooks = match root.remove(HOOKS_KEY) {
         Some(value) => value
             .as_object()
             .cloned()
             .ok_or_else(|| invalid(file, "的 hooks 不是对象"))?,
         None => Map::new(),
     };
-    for entry in entries(Agent::Claude) {
+    for entry in entries(agent) {
         let mut groups = hooks
             .get(entry.event)
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        groups.retain(|g| !is_our_group(g, &entry, Agent::Claude));
+        groups.retain(|g| !is_our_group(g, &entry, agent));
         let mut group = Map::new();
         if let Some(matcher) = entry.matcher {
             group.insert("matcher".to_owned(), Value::String(matcher.to_owned()));
         }
         group.insert(
             "hooks".to_owned(),
-            Value::Array(vec![handler(&command(exe, &entry, Agent::Claude))]),
+            Value::Array(vec![handler(&command(exe, &entry, agent))]),
         );
         groups.push(Value::Object(group));
         hooks.insert(entry.event.to_owned(), Value::Array(groups));
     }
-    root.insert(CLAUDE_HOOKS_KEY.to_owned(), Value::Object(hooks));
+    root.insert(HOOKS_KEY.to_owned(), Value::Object(hooks));
     write_root(file, root)?;
     Ok(Outcome::Written)
 }
 
-fn claude_uninstall(file: &Path) -> Result<Outcome, io::Error> {
+fn hooks_key_uninstall(agent: Agent, file: &Path) -> Result<Outcome, io::Error> {
     let mut root = read_object(file)?;
-    let Some(mut hooks) = root
-        .remove(CLAUDE_HOOKS_KEY)
-        .and_then(|v| v.as_object().cloned())
-    else {
+    let Some(mut hooks) = root.remove(HOOKS_KEY).and_then(|v| v.as_object().cloned()) else {
         return Ok(Outcome::Absent);
     };
     let mut removed = false;
-    for entry in entries(Agent::Claude) {
+    for entry in entries(agent) {
         let Some(groups) = hooks.get_mut(entry.event).and_then(Value::as_array_mut) else {
             continue;
         };
         let before = groups.len();
-        groups.retain(|g| !is_our_group(g, &entry, Agent::Claude));
+        groups.retain(|g| !is_our_group(g, &entry, agent));
         if groups.len() != before {
             removed = true;
         }
@@ -262,8 +266,8 @@ fn claude_uninstall(file: &Path) -> Result<Outcome, io::Error> {
     if !removed {
         return Ok(Outcome::Absent);
     }
-    if !hooks.is_empty() {
-        root.insert(CLAUDE_HOOKS_KEY.to_owned(), Value::Object(hooks));
+    if agent == Agent::Codex || !hooks.is_empty() {
+        root.insert(HOOKS_KEY.to_owned(), Value::Object(hooks));
     }
     write_root(file, root)?;
     Ok(Outcome::Removed)
@@ -378,7 +382,7 @@ mod tests {
     fn claude_pre_tool_use_group_shape() {
         let dir = tempdir().expect("临时目录");
         let file = dir.path().join("settings.json");
-        claude_install(&file, &exe()).expect("安装应成功");
+        hooks_key_install(Agent::Claude, &file, &exe()).expect("安装应成功");
         let group = claude_group_text(&file, "PreToolUse");
         let groups = group.as_array().expect("事件应为组数组");
         assert_eq!(groups.len(), 1);
@@ -400,7 +404,7 @@ mod tests {
     fn claude_other_events_are_matcher_less_groups() {
         let dir = tempdir().expect("临时目录");
         let file = dir.path().join("settings.json");
-        claude_install(&file, &exe()).expect("安装应成功");
+        hooks_key_install(Agent::Claude, &file, &exe()).expect("安装应成功");
         for event in ["SubagentStart", "SubagentStop", "Stop"] {
             let groups = claude_group_text(&file, event)
                 .as_array()
@@ -457,24 +461,100 @@ mod tests {
     }
 
     #[test]
-    fn hooks_file_paths_follow_host_layout() {
-        let home = Path::new("HOME");
-        let project = Path::new("PROJECT");
+    fn codex_entries_cover_four_events_with_mcp_only_matcher() {
+        let all = entries(Agent::Codex);
+        assert_eq!(all.len(), 4);
         assert_eq!(
-            hooks_file(Agent::Claude, Scope::User, home, project),
-            PathBuf::from("HOME/.claude/settings.json")
+            all[0],
+            Entry {
+                event: "PreToolUse",
+                matcher: Some(CODEX_PRE_TOOL_USE_MATCHER),
+                cli: "pre-tool-use",
+            }
         );
         assert_eq!(
-            hooks_file(Agent::Claude, Scope::Project, home, project),
-            PathBuf::from("PROJECT/.claude/settings.json")
+            all[1],
+            Entry {
+                event: "SubagentStart",
+                matcher: None,
+                cli: "worker-start",
+            }
         );
         assert_eq!(
-            hooks_file(Agent::Antigravity, Scope::User, home, project),
-            PathBuf::from("HOME/.gemini/config/hooks.json")
+            all[2],
+            Entry {
+                event: "SubagentStop",
+                matcher: None,
+                cli: "worker-stop",
+            }
         );
         assert_eq!(
-            hooks_file(Agent::Antigravity, Scope::Project, home, project),
-            PathBuf::from("PROJECT/.agents/hooks.json")
+            all[3],
+            Entry {
+                event: "Stop",
+                matcher: None,
+                cli: "stop",
+            }
         );
+    }
+
+    #[test]
+    fn validate_handles_missing_whitespace_and_rejects_malformed() {
+        let dir = tempdir().expect("临时目录");
+        let missing = dir.path().join("missing.json");
+        validate(Agent::Codex, &missing).expect("不存在按空对象放行");
+
+        let blank = dir.path().join("blank.json");
+        fs::write(&blank, "  \n\t ").expect("写空白文件");
+        validate(Agent::Codex, &blank).expect("空白按空对象放行");
+
+        let broken = dir.path().join("broken.json");
+        fs::write(&broken, "{broken").expect("写损坏 JSON");
+        assert_eq!(
+            validate(Agent::Codex, &broken).expect_err("应报错").kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        let not_obj = dir.path().join("array.json");
+        fs::write(&not_obj, "[]").expect("写数组");
+        assert_eq!(
+            validate(Agent::Codex, &not_obj).expect_err("应报错").kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        let hooks_not_obj = dir.path().join("hooks_arr.json");
+        fs::write(&hooks_not_obj, r#"{"hooks":[]}"#).expect("写非法 hooks");
+        assert_eq!(
+            validate(Agent::Codex, &hooks_not_obj)
+                .expect_err("应报错")
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        let event_not_arr = dir.path().join("event_obj.json");
+        fs::write(&event_not_arr, r#"{"hooks":{"Stop":{}}}"#).expect("写非法 event");
+        assert_eq!(
+            validate(Agent::Codex, &event_not_arr)
+                .expect_err("应报错")
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
+    fn codex_uninstall_empty_keeps_empty_hooks_object() {
+        let dir = tempdir().expect("临时目录");
+        let file = dir.path().join("hooks.json");
+        assert_eq!(
+            install(Agent::Codex, &file, &exe()).expect("安装"),
+            Outcome::Written
+        );
+        assert_eq!(
+            uninstall(Agent::Codex, &file).expect("卸载"),
+            Outcome::Removed
+        );
+        let after: Value =
+            serde_json::from_str(&fs::read_to_string(&file).expect("读文件")).expect("合法 JSON");
+        assert_eq!(after, json!({ "hooks": {} }));
     }
 }

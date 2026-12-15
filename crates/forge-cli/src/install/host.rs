@@ -1,5 +1,5 @@
 //! 宿主落点表：每个（宿主 × 范围）的目标路径与行为差异，落点全部由此给出；
-//! 其余模块不出现 `.claude` / `.gemini` 字面路径。
+//! 其余模块不出现 `.claude` / `.gemini` / `.codex` 字面路径。
 use std::path::{Path, PathBuf};
 
 use super::args::{Agent, Scope};
@@ -25,6 +25,7 @@ pub(crate) struct Layout {
     pub skill_dir: PathBuf,
     pub agents_dir: PathBuf,
     pub settings_file: Option<PathBuf>,
+    pub hooks_file: PathBuf,
 }
 
 pub(crate) fn layout(agent: Agent, scope: Scope, home_root: &Path, project_root: &Path) -> Layout {
@@ -36,6 +37,7 @@ pub(crate) fn layout(agent: Agent, scope: Scope, home_root: &Path, project_root:
             skill_dir: home_root.join(".claude").join("skills"),
             agents_dir: home_root.join(".claude").join("agents"),
             settings_file: None,
+            hooks_file: home_root.join(".claude").join("settings.json"),
         },
         (Agent::Claude, Scope::Project) => Layout {
             mcp_channel: McpChannel::JsonFile,
@@ -44,6 +46,7 @@ pub(crate) fn layout(agent: Agent, scope: Scope, home_root: &Path, project_root:
             skill_dir: project_root.join(".claude").join("skills"),
             agents_dir: project_root.join(".claude").join("agents"),
             settings_file: None,
+            hooks_file: project_root.join(".claude").join("settings.json"),
         },
         (Agent::Antigravity, Scope::User) => Layout {
             mcp_channel: McpChannel::JsonFile,
@@ -62,6 +65,7 @@ pub(crate) fn layout(agent: Agent, scope: Scope, home_root: &Path, project_root:
                     .join("antigravity-cli")
                     .join("settings.json"),
             ),
+            hooks_file: home_root.join(".gemini").join("config").join("hooks.json"),
         },
         (Agent::Antigravity, Scope::Project) => Layout {
             mcp_channel: McpChannel::JsonFile,
@@ -70,6 +74,7 @@ pub(crate) fn layout(agent: Agent, scope: Scope, home_root: &Path, project_root:
             skill_dir: project_root.join(".agents").join("skills"),
             agents_dir: project_root.join(".agents").join("agents"),
             settings_file: None,
+            hooks_file: project_root.join(".agents").join("hooks.json"),
         },
         (Agent::Codex, Scope::User) => Layout {
             mcp_channel: McpChannel::TomlFile,
@@ -78,6 +83,7 @@ pub(crate) fn layout(agent: Agent, scope: Scope, home_root: &Path, project_root:
             skill_dir: home_root.join(".codex").join("skills"),
             agents_dir: home_root.join(".codex").join("agents"),
             settings_file: None,
+            hooks_file: home_root.join(".codex").join("hooks.json"),
         },
         (Agent::Codex, Scope::Project) => Layout {
             mcp_channel: McpChannel::TomlFile,
@@ -86,6 +92,7 @@ pub(crate) fn layout(agent: Agent, scope: Scope, home_root: &Path, project_root:
             skill_dir: project_root.join(".agents").join("skills"),
             agents_dir: project_root.join(".codex").join("agents"),
             settings_file: None,
+            hooks_file: project_root.join(".codex").join("hooks.json"),
         },
     }
 }
@@ -121,6 +128,7 @@ mod tests {
         assert_eq!(l.skill_dir, Path::new("HOME/.claude/skills"));
         assert_eq!(l.agents_dir, Path::new("HOME/.claude/agents"));
         assert_eq!(l.settings_file, None);
+        assert_eq!(l.hooks_file, Path::new("HOME/.claude/settings.json"));
         assert_eq!(duplicate_policy(Agent::Claude), DuplicatePolicy::Skip);
     }
 
@@ -133,6 +141,7 @@ mod tests {
         assert_eq!(l.skill_dir, Path::new("PROJECT/.claude/skills"));
         assert_eq!(l.agents_dir, Path::new("PROJECT/.claude/agents"));
         assert_eq!(l.settings_file, None);
+        assert_eq!(l.hooks_file, Path::new("PROJECT/.claude/settings.json"));
     }
 
     #[test]
@@ -153,6 +162,7 @@ mod tests {
             l.settings_file.as_deref(),
             Some(Path::new("HOME/.gemini/antigravity-cli/settings.json"))
         );
+        assert_eq!(l.hooks_file, Path::new("HOME/.gemini/config/hooks.json"));
         assert_eq!(
             duplicate_policy(Agent::Antigravity),
             DuplicatePolicy::Overwrite
@@ -171,6 +181,7 @@ mod tests {
         assert_eq!(l.agents_dir, Path::new("PROJECT/.agents/agents"));
         assert_eq!(l.agents_md, None);
         assert_eq!(l.settings_file, None);
+        assert_eq!(l.hooks_file, Path::new("PROJECT/.agents/hooks.json"));
     }
 
     #[test]
@@ -215,6 +226,7 @@ mod tests {
         assert_eq!(l.skill_dir, Path::new("HOME/.codex/skills"));
         assert_eq!(l.agents_dir, Path::new("HOME/.codex/agents"));
         assert_eq!(l.settings_file, None);
+        assert_eq!(l.hooks_file, Path::new("HOME/.codex/hooks.json"));
         assert_eq!(duplicate_policy(Agent::Codex), DuplicatePolicy::Overwrite);
     }
 
@@ -230,6 +242,7 @@ mod tests {
         assert_eq!(l.skill_dir, Path::new("PROJECT/.agents/skills"));
         assert_eq!(l.agents_dir, Path::new("PROJECT/.codex/agents"));
         assert_eq!(l.settings_file, None);
+        assert_eq!(l.hooks_file, Path::new("PROJECT/.codex/hooks.json"));
     }
 
     #[test]
