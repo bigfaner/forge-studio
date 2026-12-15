@@ -12,7 +12,7 @@ description: 调度某容器的任务：领取、派发原生 subagent 执行、
 用户要求调度某容器的任务（如「调度 <容器>」）时，按四步推进：
 
 1. 首次调 `claim_task(slug)` 绑定本会话与该容器的 task-loop，并领取第一张任务。
-2. 按回执种类行动（见「七种回执的固定行动」）；领到则按回执给的专家名直接派原生 subagent，提示只写回执给出的结构化占位。
+2. 按回执种类行动（见「七种回执的固定行动」）；领到则按回执给的子代理名直接派原生 subagent，提示只写回执给出的结构化占位。
 3. worker 返回后只记摘要，不替它结算，然后直接结束本轮响应：Stop hook 会自动领取下一张并把同款回执送来。
 4. 收到 Stop 送来的回执即视为已领取，直接按回执派发下一个 worker。
 
@@ -23,7 +23,7 @@ description: 调度某容器的任务：领取、派发原生 subagent 执行、
 - Claude Code：`Agent(subagent_type=<type>, prompt=<prompt>)`
 - Antigravity：`invoke_subagent(Subagents=[{TypeName: <type>, Role: "worker", Prompt: <prompt>}])`（`Role` 的取值以 Antigravity 真机核实结论为准）
 
-派发提示必须是结构化占位，不要另写简报正文：编码任务 `forge-dispatch: kind=task; slug=<slug>; local_id=<local_id>`，阻塞处置 `forge-dispatch: kind=triage; slug=<slug>; local_id=<local_id>`——键序固定、以 `; ` 分隔。子代理类型必须写回执给的专家名（指定专家未安装时写 `forge-worker`，处置写 `triage-analyst`）；写成别的名字，worker 既拿不到任务简报也拿不到工作纪律。
+派发提示必须是结构化占位，不要另写简报正文：编码任务 `forge-dispatch: kind=task; slug=<slug>; local_id=<local_id>`，阻塞处置 `forge-dispatch: kind=triage; slug=<slug>; local_id=<local_id>`——键序固定、以 `; ` 分隔。子代理类型必须写回执给的子代理名（指定子代理未安装时写 `forge-worker`，处置写 `triage-analyst`）；写成别的名字，worker 既拿不到任务简报也拿不到工作纪律。
 
 ## 循环纪律
 
@@ -37,7 +37,7 @@ description: 调度某容器的任务：领取、派发原生 subagent 执行、
 
 | 回执 | 行动 |
 |---|---|
-| 领到（claimed） | 按回执专家名派原生 subagent（指定专家未安装时改派 `forge-worker`） |
+| 领到（claimed） | 按回执子代理名派原生 subagent（指定子代理未安装时改派 `forge-worker`） |
 | 要求处置（triage_required） | 派 `triage-analyst`；拿到报告与决策后调 `submit_triage`；不自行建卡 |
 | 处置进行中（triage_in_progress） | 「已派发处置子代理」为否或需重派时派 `triage-analyst`，否则等结果 |
 | 达到并发上限（concurrency_limit_reached） | 等待执行中 worker 完成；「worker 已结束却未结算」为是时，先向用户说明并征得同意，再 `transition_task` 转已中断后重新 `claim_task` |

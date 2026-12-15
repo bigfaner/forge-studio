@@ -24,7 +24,7 @@ description: 把共识终态（spec / 用户直接拆解）转化为任务容器
 - 粒度：一任务 = agent 一次可独立收口的委派粒度；逐 AC 映射承担——每条 AC 判据原文落到恰好一个任务的 `acceptance_criteria`（一格一 AC）。
   - 粒度过大上限：验收判据 >3 条，或 `scope` 跨 ≥4 个互不相关的目录。命中上限即粒度过大信号——建议再拆，由拆解 agent 自行斟酌。
 - 依赖排序：拆解产出按执行序排列；`depends_on` 用批内 `local_id` 表达（批内互引合法）。要让既有任务等待新任务：新任务建卡时写 `depends_on`，再用 update_task 调整后继任务的依赖（两步，不原子）；依赖边错误（漏边、多边、时序颠倒）经 update_task 的 `depends_on` 增删（`add` / `remove`）修正。
-- 专家指派：每任务**必填** `expert` = 专家键（形制 ^[a-z][a-z0-9-]*$，如 ui-craftsman / feature-builder）；可用专家键经 list_experts 查询——专家团在场时键须存在且启用，缺席时只校验键形制。
+- 子代理指派：每任务**必填** `expert` = 子代理档案键（形制 ^[a-z][a-z0-9-]*$，如 ui-craftsman / feature-builder），工具只校验形制；可用键即 `forge install` 分发到宿主的子代理档案名，键须取自其中，派发时按名点名。
 - tiers（交付档位）：每任务**必填非空**，取值限工具 schema 六档词表（`ui` `public-api` `internal-api` `function` `chore` `docs`；多个档从严）。定档规则：
   - 任务档位取自验收判据写明的验证方式；判据未写时按档位判别流程确定（判别流程图与六档含义见 spec 协作总纲：交付物非实现代码 → `docs`/`chore`；实现代码全用替身可验证 → `function`；需真实模块参与且调用方在边界外 → `ui`（用户）/`public-api`（程序或命令行）；边界内 → `internal-api`。声明类文件按实现代码处理，改变对外行为的配置按其被测面重判）。
   - 测试代码不走判别流程，直接取被测面的档位：单元测试属 `function`，集成测试属 `internal-api`，e2e 脚本属 `ui` 或 `public-api`。
@@ -51,7 +51,7 @@ add_tasks({
     {
       local_id: "<批内唯一 id>",
       title: "<任务标题>",
-      expert: "<专家键>",
+      expert: "<子代理键>",
       tiers: ["<交付档位>"],             // 必填非空，六档词表见工具 schema；spec tiers 子集
       brief: "<任务目标正文>",
       acceptance_criteria: ["<对应 AC 判据原文——逐字一致>"],
@@ -72,9 +72,9 @@ add_tasks({
 
 ## 五、收尾复核（建卡后、派发前）
 
-全批建卡、自查清单过完后，收尾固定委派拆解复核专家 `task-reviewer` 对整批任务卡做一轮复核。委派由**主会话**执行（该档案主会话可见，worker 子会话不可见）。
+全批建卡、自查清单过完后，收尾固定委派拆解复核子代理 `task-reviewer` 对整批任务卡做一轮复核。委派由**主会话**执行（该档案主会话可见，worker 子会话不可见）。
 
-- 输入来源：主会话委派前经 forge_resolve_path（spec.dir，入参 spec slug）解析出 spec.md 绝对路径，连同容器 slug 一并写入委派指令；专家不自行解析目录，读 spec.md 与任务卡复核。
+- 输入来源：主会话委派前经 forge_resolve_path（spec.dir，入参 spec slug）解析出 spec.md 绝对路径，连同容器 slug 一并写入委派指令；子代理不自行解析目录，读 spec.md 与任务卡复核。
 - 无 spec 的拆解径：委派指令不带 spec.md 路径，复核跳过「对 spec 的忠实度」面，其余四面照常。
 - 复核的五个面：
   1. 对 spec 的忠实度——每条判据落到恰好一个任务且逐字一致；spec 方案的承诺都有任务承载；任务不夹带 spec 没要求的内容。
@@ -86,13 +86,13 @@ add_tasks({
   - **阻断级**（穷举）：漏判据、判据改写、判据互斥、任务冲突、不可执行、任务夹带 spec 没要求的内容、spec 方案的承诺无任务承载。阻断级问题必须修订后才进入派发。
   - **建议级**：除阻断级枚举项外的其余意见，由拆解 agent 自行斟酌；粒度过大（命中第三节上限）属建议级。
 - 修订：只经 update_task 改写任务卡；依赖边错误经 update_task 的 `depends_on` 增删（`add` / `remove`）修正；现有工具不能删任务，无法改写的多余任务呈给用户。
-- 复审：修订后交同一专家复审一轮；仍有阻断级问题则停下呈给用户。
+- 复审：修订后交同一子代理复审一轮；仍有阻断级问题则停下呈给用户。
 - 问题出在 spec 自身（如判据互斥）时不改 spec，停下呈给用户。
 
 ## 六、自查清单（提交前逐条对照）
 
 1. `local_id`：批内唯一（重复拒全批）；带 `fix_of` 时形制 `fix-<n>`（block_source true）或 `disc-<n>`。
-2. `title` 非空；`expert` 为合法专家键（见拆解规则·专家指派）；`tiers` 非空且属六档词表；spec 在场时逐任务档位都在 spec tiers 内（与收尾模板第 2 步的对应关系清单一致）。
+2. `title` 非空；`expert` 为合法子代理键（见拆解规则·子代理指派）；`tiers` 非空且属六档词表；spec 在场时逐任务档位都在 spec tiers 内（与收尾模板第 2 步的对应关系清单一致）。
 3. `brief` 正文格已填（spec 缺席任务的定义源）。
 4. `scope`：结构化三键 created/modified/removed；元素为相对项目根路径；同一路径不得跨数组重复；未知键即错。
 5. `context`：KEY=VALUE 数组，键唯一。

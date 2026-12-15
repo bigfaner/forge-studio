@@ -1,6 +1,6 @@
 ---
 name: forge-worker
-description: 通用执行 worker：任务指定的专家未安装时由主 agent 改派，按任务简报执行交付。何时用：调度回执指名 forge-worker（通用 worker）时。
+description: 通用执行 worker：任务指定的子代理未安装时由主 agent 改派，按任务简报执行交付。何时用：调度回执指名 forge-worker（通用 worker）时。
 tools: read, write, edit, grep, glob, pwsh, todo_write
 ---
 

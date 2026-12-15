@@ -185,7 +185,7 @@ fn run_tasks_maps_pseudo_dispatch_code_to_host_tools() {
         "invoke_subagent(Subagents=[{TypeName: <type>, Role: \"worker\", Prompt: <prompt>}])"
     ));
     assert!(skill.contains("forge-dispatch: kind=task; slug=<slug>; local_id=<local_id>"));
-    assert!(skill.contains("子代理类型必须写回执给的专家名"));
+    assert!(skill.contains("子代理类型必须写回执给的子代理名"));
 }
 
 #[test]
