@@ -208,7 +208,7 @@ fn dispatch_call(
     };
     let validity = validity_domain(&paths.project_root);
     let Ok(guard) = kernel.conn.lock() else {
-        return HookOutcome::Pass;
+        return HookOutcome::Diagnostics(vec!["连接锁中毒，放行".to_owned()]);
     };
     let input = PreToolUseDispatch {
         session_id: session.session_id.as_deref().unwrap_or_default(),
@@ -222,7 +222,10 @@ fn dispatch_call(
             HookOutcome::RewriteInput(Value::Object(updated))
         }
         Ok(PreToolUseOutcome::Deny(reason)) => HookOutcome::Deny(reason),
-        Ok(PreToolUseOutcome::Pass) | Err(_) => HookOutcome::Pass,
+        Ok(PreToolUseOutcome::Pass) => HookOutcome::Pass,
+        Err(error) => {
+            HookOutcome::Diagnostics(vec![format!("pre-tool-use 内核失败，原样放行：{error}")])
+        }
     }
 }
 
@@ -238,7 +241,7 @@ fn worker_start_entry(kernel: &Kernel, session: &normalize::SessionCtx) -> HookO
         return HookOutcome::Pass;
     };
     let Ok(guard) = kernel.conn.lock() else {
-        return HookOutcome::Pass;
+        return HookOutcome::Diagnostics(vec!["连接锁中毒，放行".to_owned()]);
     };
     let input = WorkerStartInput {
         session_id,
@@ -259,7 +262,9 @@ fn worker_start_entry(kernel: &Kernel, session: &normalize::SessionCtx) -> HookO
             inject: None,
             diagnostics,
         }) => HookOutcome::Diagnostics(diagnostics),
-        Err(_) => HookOutcome::Pass,
+        Err(error) => {
+            HookOutcome::Diagnostics(vec![format!("worker-start 内核失败，放行：{error}")])
+        }
     }
 }
 
@@ -280,7 +285,7 @@ fn worker_stop_entry(
     };
     let paths = dispatch_paths(session.cwd.as_deref());
     let Ok(guard) = kernel.conn.lock() else {
-        return HookOutcome::Pass;
+        return HookOutcome::Diagnostics(vec!["连接锁中毒，放行".to_owned()]);
     };
     let input = WorkerStopInput {
         session_id,
@@ -290,7 +295,10 @@ fn worker_stop_entry(
     };
     match worker_stop(&guard, kernel.clock.as_ref(), &input) {
         Ok(WorkerStopOutcome::Block(reason)) => HookOutcome::StopReason(reason),
-        Ok(WorkerStopOutcome::Pass) | Err(_) => HookOutcome::Pass,
+        Ok(WorkerStopOutcome::Pass) => HookOutcome::Pass,
+        Err(error) => {
+            HookOutcome::Diagnostics(vec![format!("worker-stop 内核失败，放行：{error}")])
+        }
     }
 }
 
