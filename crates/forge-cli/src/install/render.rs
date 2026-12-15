@@ -61,8 +61,8 @@ fn subagent_name(host: Host) -> &'static str {
     }
 }
 
-fn expert_tool_name(host: Host, tool: &str) -> Result<Vec<&'static str>, RenderError> {
-    let name = |n: &'static str| Ok(vec![n]);
+fn expert_tool_name(host: Host, tool: &str) -> Result<Vec<String>, RenderError> {
+    let name = |n: &'static str| Ok(vec![n.to_string()]);
     match host {
         Host::ClaudeCode => match tool {
             "read" => name("Read"),
@@ -91,12 +91,11 @@ fn expert_tool_name(host: Host, tool: &str) -> Result<Vec<&'static str>, RenderE
             "read" | "grep" | "glob" => name("read_file"),
             "edit" => name("edit_file"),
             "write" => name("write_file"),
-            "pwsh" => Ok(vec!["run_command", "manage_task"]),
-            // Antigravity 经 call_mcp_tool 寻址 MCP 工具，子代理白名单不收 MCP 工具名。
-            "todo_write" | "job_list" | "job_output" | "job_kill" | "submit_task"
-            | "query_task" | "task_stats" | "list_tasks" | "submit_triage" | "get_bug"
-            | "list_bugs" | "record_bug" | "resolve_bug" | "knowledge_search"
-            | "knowledge_browse" | "knowledge_read" => Ok(vec![]),
+            "pwsh" => Ok(vec!["run_command".to_string(), "manage_task".to_string()]),
+            "todo_write" | "job_list" | "job_output" | "job_kill" => Ok(vec![]),
+            "submit_task" | "query_task" | "task_stats" | "list_tasks" | "submit_triage"
+            | "get_bug" | "list_bugs" | "record_bug" | "resolve_bug" | "knowledge_search"
+            | "knowledge_browse" | "knowledge_read" => Ok(vec![tool_name(host, tool)]),
             _ => Err(RenderError::UnmappedTool(tool.to_string())),
         },
     }
@@ -106,7 +105,7 @@ pub(crate) fn render_expert_tools(
     host: Host,
     tools: &[&str],
 ) -> Result<Option<String>, RenderError> {
-    let mut names: Vec<&'static str> = Vec::new();
+    let mut names: Vec<String> = Vec::new();
     for tool in tools {
         for name in expert_tool_name(host, tool)? {
             if !names.contains(&name) {
@@ -435,18 +434,25 @@ mod tests {
     }
 
     #[test]
-    fn agy_drops_forge_settlement_tools() {
+    fn agy_maps_forge_settlement_tools_to_mcp_forge_names() {
         assert_eq!(
-            render_expert_tools(
+            expert_tools(
+                Host::Antigravity,
+                &["submit_task", "query_task", "task_stats", "list_tasks"]
+            ),
+            "tools:\n  - mcp_forge_submit_task\n  - mcp_forge_query_task\n  - mcp_forge_task_stats\n  - mcp_forge_list_tasks"
+        );
+        assert_eq!(
+            expert_tools(
+                Host::Antigravity,
+                &["submit_triage", "get_bug", "list_bugs"]
+            ),
+            "tools:\n  - mcp_forge_submit_triage\n  - mcp_forge_get_bug\n  - mcp_forge_list_bugs"
+        );
+        assert_eq!(
+            expert_tools(
                 Host::Antigravity,
                 &[
-                    "submit_task",
-                    "query_task",
-                    "task_stats",
-                    "list_tasks",
-                    "submit_triage",
-                    "get_bug",
-                    "list_bugs",
                     "record_bug",
                     "resolve_bug",
                     "knowledge_search",
@@ -454,7 +460,7 @@ mod tests {
                     "knowledge_read"
                 ]
             ),
-            Ok(None)
+            "tools:\n  - mcp_forge_record_bug\n  - mcp_forge_resolve_bug\n  - mcp_forge_knowledge_search\n  - mcp_forge_knowledge_browse\n  - mcp_forge_knowledge_read"
         );
     }
 

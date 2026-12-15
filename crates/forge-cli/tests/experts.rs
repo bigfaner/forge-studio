@@ -366,6 +366,28 @@ fn claude_code_render_matches_pre_change_baseline_byte_for_byte() {
 }
 
 #[test]
+fn agy_render_matches_baseline_byte_for_byte() {
+    let baseline = |relative: &str| {
+        let path = format!(
+            "{}/tests/fixture/agy-baseline/experts-agy/{relative}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        fs::read(&path).ok()
+    };
+    for (name, content) in expert::EXPERTS {
+        let Some(baseline) = baseline(&format!("{name}.md")) else {
+            continue;
+        };
+        let rendered = must(render_expert(Host::Antigravity, content));
+        assert_eq!(
+            rendered.as_bytes(),
+            baseline,
+            "{name} 按 Antigravity 渲染与基线逐字节相同"
+        );
+    }
+}
+
+#[test]
 fn install_skips_existing_file_without_marker() {
     let root = must(tempdir());
     must(fs::create_dir_all(agents_dir(root.path())));
