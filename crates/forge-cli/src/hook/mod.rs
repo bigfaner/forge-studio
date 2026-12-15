@@ -20,14 +20,13 @@ use forge_dispatch::hooks::{
 use forge_dispatch::stop::{StopBlock, StopDecision, StopSession, hook_stop};
 use forge_infra::forge_home::discover_forge_home;
 use forge_infra::ports::{
-    Clock, CommandRunner, EnvProbe, FsCanonicalize, SystemClock, SystemProbe, SystemRunner,
+    Clock, CommandRunner, FsCanonicalize, SystemClock, SystemProbe, SystemRunner,
 };
 use forge_infra::project_key::{ProjectKeyDeps, resolve_project_key};
-use forge_mcp::render::ExpertProbe;
+use forge_mcp::render::{HostAgentDirProbe, ProbeContext};
 use serde_json::{Map, Value};
 
-use crate::install::args::{Agent, Scope};
-use crate::install::host::layout;
+use crate::install::args::Agent;
 
 use normalize::{EntryKind, NormalizedInput, ToolCall};
 use render::HookOutcome;
@@ -386,8 +385,16 @@ fn stop_entry(kernel: &Kernel, input: &normalize::StopInput, agent: Agent) -> Ho
     };
     match hook_stop(&mut guard, kernel.clock.as_ref(), &session_input) {
         Ok(StopDecision::Block(StopBlock::Receipt(receipt))) => {
-            let probe = HookExpertProbe::new(agent, session);
-            render::stop_reason(&receipt, &probe)
+            let probe = HostAgentDirProbe::from_env(&SystemProbe);
+            let project_root = paths
+                .as_ref()
+                .map(|resolved| resolved.project_root.clone())
+                .or_else(|| session.cwd.as_deref().map(PathBuf::from));
+            let probe_ctx = ProbeContext {
+                session_id,
+                project_root: project_root.as_deref(),
+            };
+            render::stop_reason(&receipt, &probe, &probe_ctx)
         }
         Ok(StopDecision::Block(StopBlock::Text(reason))) => HookOutcome::StopReason(reason),
         _ => HookOutcome::Pass,
@@ -409,64 +416,6 @@ fn agent_label(agent: Agent) -> &'static str {
         Agent::Antigravity => "agy",
         Agent::Codex => "codex",
     }
-}
-
-/// 宿主专家存在性探针：专家定义由 install 落在各宿主 agents 目录，落点表给出
-/// 项目与用户两个候选位置（design §1：专家是否已安装由装配层告诉调度域）。
-struct HookExpertProbe {
-    agent: Agent,
-    project_root: PathBuf,
-    home_root: Option<PathBuf>,
-}
-
-impl HookExpertProbe {
-    fn new(agent: Agent, session: &normalize::SessionCtx) -> Self {
-        Self {
-            agent,
-            project_root: PathBuf::from(session.cwd.clone().unwrap_or_default()),
-            home_root: user_home(),
-        }
-    }
-
-    fn installed_in(&self, dir: &std::path::Path, expert: &str) -> bool {
-        let path = match self.agent {
-            Agent::Claude => dir.join(format!("{expert}.md")),
-            Agent::Antigravity => dir.join(expert).join("agent.md"),
-            Agent::Codex => dir.join(format!("{expert}.toml")),
-        };
-        std::fs::metadata(&path).is_ok_and(|meta| meta.is_file())
-    }
-}
-
-impl ExpertProbe for HookExpertProbe {
-    fn is_installed(&self, expert: &str) -> bool {
-        if self.installed_in(
-            &layout(
-                self.agent,
-                Scope::Project,
-                std::path::Path::new(""),
-                &self.project_root,
-            )
-            .agents_dir,
-            expert,
-        ) {
-            return true;
-        }
-        self.home_root.as_ref().is_some_and(|home_root| {
-            self.installed_in(
-                &layout(self.agent, Scope::User, home_root, &self.project_root).agents_dir,
-                expert,
-            )
-        })
-    }
-}
-
-fn user_home() -> Option<PathBuf> {
-    SystemProbe
-        .env_var("USERPROFILE")
-        .filter(|home| !home.is_empty())
-        .or_else(|| SystemProbe.env_var("HOME").filter(|home| !home.is_empty()))
-        .map(PathBuf::from)
 }
 
 /// `pre-tool-use` 的 MCP 支路：拦 Studio MCP 工具时并入会话参数后放行——零查库、

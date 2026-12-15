@@ -3,7 +3,9 @@
 //! 领取回执的单一事实源在 [`crate::tools::claim_tools::render_claim_receipt`]，
 //! 此处转出口供 `forge hook stop` 复用同一份渲染。
 
-pub use crate::tools::claim_tools::{ExpertProbe, render_claim_receipt};
+pub use crate::tools::claim_tools::{
+    ExpertProbe, HostAgentDirProbe, ProbeContext, ProbeHost, render_claim_receipt,
+};
 
 use forge_spec::machines::SpecStatus;
 use forge_spec::repos::{SpecRow, spec_status_to_str};

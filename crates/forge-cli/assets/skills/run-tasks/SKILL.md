@@ -22,6 +22,7 @@ description: 调度某容器的任务：领取、派发原生 subagent 执行、
 
 - Claude Code：`Agent(subagent_type=<type>, prompt=<prompt>)`
 - Antigravity：`invoke_subagent(TypeName=<type>, Role="worker", Prompt=<prompt>)`
+- Codex：`spawn_agent(agent_type=<type>, message=<prompt>)`（派发后按需用 `wait_agent` 等待结果）
 
 派发提示必须是结构化占位，不要另写简报正文：编码任务 `forge-dispatch: kind=task; slug=<slug>; local_id=<local_id>`，阻塞处置 `forge-dispatch: kind=triage; slug=<slug>; local_id=<local_id>`——键序固定、以 `; ` 分隔。子代理类型必须写回执给的子代理名（指定子代理未安装时写 `forge-worker`，处置写 `triage-analyst`）；写成别的名字，worker 既拿不到任务简报也拿不到工作纪律。
 

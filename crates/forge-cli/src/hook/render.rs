@@ -5,7 +5,7 @@
 use serde_json::{Value, json};
 
 use forge_dispatch::claim::ClaimReceipt;
-use forge_mcp::render::{ExpertProbe, render_claim_receipt};
+use forge_mcp::render::{ExpertProbe, ProbeContext, render_claim_receipt};
 
 use crate::install::args::Agent;
 
@@ -25,8 +25,12 @@ pub(crate) enum HookOutcome {
 
 /// `hook stop` 拦停正文的单源入口：与 MCP `claim_task` 用同一份回执渲染。
 #[must_use]
-pub(crate) fn stop_reason(receipt: &ClaimReceipt, experts: &dyn ExpertProbe) -> HookOutcome {
-    HookOutcome::StopReason(render_claim_receipt(receipt, experts))
+pub(crate) fn stop_reason(
+    receipt: &ClaimReceipt,
+    experts: &dyn ExpertProbe,
+    ctx: &ProbeContext<'_>,
+) -> HookOutcome {
+    HookOutcome::StopReason(render_claim_receipt(receipt, experts, ctx))
 }
 
 /// 渲染为宿主信封；`None` 表示该宿主放行时不写任何输出（Claude Code 的空输出）。
@@ -100,12 +104,12 @@ mod tests {
     use super::{Agent, EntryKind, HookOutcome, render};
     use crate::hook::agent::session_prefix;
     use forge_dispatch::claim::{ClaimReceipt, ClaimedReceipt};
-    use forge_mcp::render::{ExpertProbe, render_claim_receipt};
+    use forge_mcp::render::{ExpertProbe, ProbeContext, render_claim_receipt};
 
     struct FixedProbe;
 
     impl ExpertProbe for FixedProbe {
-        fn is_installed(&self, _expert: &str) -> bool {
+        fn is_installed(&self, _expert: &str, _ctx: &ProbeContext<'_>) -> bool {
             true
         }
     }
@@ -219,12 +223,16 @@ mod tests {
     #[test]
     fn stop_reason_delegates_to_the_single_source_claim_receipt_renderer() {
         let receipt = claimed();
-        let HookOutcome::StopReason(text) = super::stop_reason(&receipt, &FixedProbe) else {
+        let ctx = ProbeContext {
+            session_id: "claude-code:s1",
+            project_root: None,
+        };
+        let HookOutcome::StopReason(text) = super::stop_reason(&receipt, &FixedProbe, &ctx) else {
             panic!("应为 StopReason");
         };
         assert_eq!(
             text,
-            render_claim_receipt(&receipt, &FixedProbe),
+            render_claim_receipt(&receipt, &FixedProbe, &ctx),
             "stop 拦停正文必须与 claim_task 回执渲染逐字一致"
         );
         assert!(text.contains("Agent(type=\"feature-builder\""));

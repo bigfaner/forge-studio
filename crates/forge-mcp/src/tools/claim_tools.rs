@@ -4,7 +4,7 @@
 //!
 //! 专家存在性由装配层探针注入（`ServerCtx` 持 `ExpertProbe`），本域不读宿主目录。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use forge_dispatch::brief::{self, GENERIC_WORKER, TRIAGE_ANALYST};
@@ -22,39 +22,104 @@ use crate::tools::task_db_call;
 
 pub const CLAIM_TOOL_NAMES: [&str; 2] = ["claim_task", "stop_task_loop"];
 
-/// 宿主专家存在性探针：装配层注入，替代实现只在测试侧组合根装配。
-pub trait ExpertProbe: Send + Sync {
-    fn is_installed(&self, expert: &str) -> bool;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbeHost {
+    ClaudeCode,
+    Antigravity,
+    Codex,
 }
 
-/// 生产探针：执行阶段专家定义落在本宿主 agents 目录（Claude Code 为
-/// `~/.claude/agents/<专家名>.md`）；探不到 HOME 时一律按未安装处置。
-#[derive(Debug)]
+impl ProbeHost {
+    #[must_use]
+    pub fn from_session_id(session_id: &str) -> Option<Self> {
+        if session_id.starts_with("claude-code:") {
+            Some(Self::ClaudeCode)
+        } else if session_id.starts_with("agy:") {
+            Some(Self::Antigravity)
+        } else if session_id.starts_with("codex:") {
+            Some(Self::Codex)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ProbeContext<'a> {
+    pub session_id: &'a str,
+    pub project_root: Option<&'a Path>,
+}
+
+/// 宿主专家存在性探针：装配层注入，替代实现只在测试侧组合根装配。
+pub trait ExpertProbe: Send + Sync {
+    fn is_installed(&self, expert: &str, ctx: &ProbeContext<'_>) -> bool;
+}
+
+/// 生产探针：按调用方宿主前缀与项目根动态探测项目级与用户级 agents 目录。
+#[derive(Debug, Clone)]
 pub struct HostAgentDirProbe {
-    agents_dir: Option<PathBuf>,
+    home_root: Option<PathBuf>,
 }
 
 impl HostAgentDirProbe {
     #[must_use]
     pub fn from_env(probe: &dyn EnvProbe) -> Self {
-        let home = probe
+        let home_root = probe
             .env_var("USERPROFILE")
             .filter(|home| !home.is_empty())
-            .or_else(|| probe.env_var("HOME").filter(|home| !home.is_empty()));
-        Self {
-            agents_dir: home.map(|home| PathBuf::from(home).join(".claude").join("agents")),
-        }
+            .or_else(|| probe.env_var("HOME").filter(|home| !home.is_empty()))
+            .map(PathBuf::from);
+        Self { home_root }
+    }
+
+    #[must_use]
+    pub fn with_home_root(home_root: Option<PathBuf>) -> Self {
+        Self { home_root }
     }
 }
 
 impl ExpertProbe for HostAgentDirProbe {
-    fn is_installed(&self, expert: &str) -> bool {
-        let Some(agents_dir) = self.agents_dir.as_ref() else {
+    fn is_installed(&self, expert: &str, ctx: &ProbeContext<'_>) -> bool {
+        let Some(host) = ProbeHost::from_session_id(ctx.session_id) else {
             return false;
         };
-        let definition = agents_dir.join(format!("{expert}.md"));
-        std::fs::metadata(&definition).is_ok_and(|meta| meta.is_file())
+        if let Some(project_root) = ctx.project_root {
+            let project_dir = project_agents_dir(host, project_root);
+            if is_expert_file_installed(host, &project_dir, expert) {
+                return true;
+            }
+        }
+        let Some(home_root) = self.home_root.as_deref() else {
+            return false;
+        };
+        let user_dir = user_agents_dir(host, home_root);
+        is_expert_file_installed(host, &user_dir, expert)
     }
+}
+
+fn project_agents_dir(host: ProbeHost, project_root: &Path) -> PathBuf {
+    match host {
+        ProbeHost::ClaudeCode => project_root.join(".claude").join("agents"),
+        ProbeHost::Antigravity => project_root.join(".agents").join("agents"),
+        ProbeHost::Codex => project_root.join(".codex").join("agents"),
+    }
+}
+
+fn user_agents_dir(host: ProbeHost, home_root: &Path) -> PathBuf {
+    match host {
+        ProbeHost::ClaudeCode => home_root.join(".claude").join("agents"),
+        ProbeHost::Antigravity => home_root.join(".gemini").join("config").join("agents"),
+        ProbeHost::Codex => home_root.join(".codex").join("agents"),
+    }
+}
+
+fn is_expert_file_installed(host: ProbeHost, agents_dir: &Path, expert: &str) -> bool {
+    let definition = match host {
+        ProbeHost::ClaudeCode => agents_dir.join(format!("{expert}.md")),
+        ProbeHost::Antigravity => agents_dir.join(expert).join("agent.md"),
+        ProbeHost::Codex => agents_dir.join(format!("{expert}.toml")),
+    };
+    std::fs::metadata(&definition).is_ok_and(|meta| meta.is_file())
 }
 
 pub(crate) fn claim_tool_routes() -> Result<Vec<ToolRoute<ForgeServer>>, ForgeMcpError> {
@@ -97,8 +162,10 @@ async fn handle_claim_task(ctx: &ServerCtx, args: ClaimTaskArgs) -> Result<Strin
     let address = ctx
         .resolver
         .resolve(cwd.as_deref().or(args.project_path.as_deref()))?;
+    let project_root = address.project_root;
     let project_key = address.project_key;
     let slug = args.slug.clone();
+    let claim_session_id = session_id.clone();
     let clock = Arc::clone(&ctx.clock);
     let receipt = task_db_call!(ctx, |conn| {
         let mut conn = conn;
@@ -108,12 +175,20 @@ async fn handle_claim_task(ctx: &ServerCtx, args: ClaimTaskArgs) -> Result<Strin
             &ClaimStepInput {
                 project_key: &project_key,
                 slug: &slug,
-                session_id: &session_id,
+                session_id: &claim_session_id,
             },
         )
         .map_err(|error| ForgeMcpError::from_dispatch(&error))
     })?;
-    Ok(render_claim_receipt(&receipt, ctx.expert_probe.as_ref()))
+    let probe_ctx = ProbeContext {
+        session_id: &session_id,
+        project_root: Some(&project_root),
+    };
+    Ok(render_claim_receipt(
+        &receipt,
+        ctx.expert_probe.as_ref(),
+        &probe_ctx,
+    ))
 }
 
 fn route_stop_task_loop() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
@@ -168,16 +243,20 @@ pub(crate) fn session_context_missing() -> ForgeMcpError {
         "ERR_SESSION_CONTEXT_MISSING",
         "缺少 hook 注入的会话上下文（session_id / cwd）",
         json!({
-            "hint": "请先运行 forge install --agent claude（或 agy）安装 hook 并重启会话；不要手填或猜测 session_id",
+            "hint": "请先运行 forge install --agent claude（或 agy / codex）安装 hook 并重启会话；不要手填或猜测 session_id",
         }),
     )
 }
 
-/// 单源回执渲染：`claim_task` 工具与 `forge hook stop` 拦停共用；渲染器不接收宿主参数。
+/// 单源回执渲染：`claim_task` 工具与 `forge hook stop` 拦停共用。
 #[must_use]
-pub fn render_claim_receipt(receipt: &ClaimReceipt, experts: &dyn ExpertProbe) -> String {
+pub fn render_claim_receipt(
+    receipt: &ClaimReceipt,
+    experts: &dyn ExpertProbe,
+    ctx: &ProbeContext<'_>,
+) -> String {
     match receipt {
-        ClaimReceipt::Claimed(claimed) => render_claimed(claimed, experts),
+        ClaimReceipt::Claimed(claimed) => render_claimed(claimed, experts, ctx),
         ClaimReceipt::TriageRequired(triage) => render_triage_required(triage),
         ClaimReceipt::TriageInProgress {
             slug,
@@ -197,6 +276,7 @@ pub fn render_claim_receipt(receipt: &ClaimReceipt, experts: &dyn ExpertProbe) -
 fn render_claimed(
     claimed: &forge_dispatch::claim::ClaimedReceipt,
     experts: &dyn ExpertProbe,
+    ctx: &ProbeContext<'_>,
 ) -> String {
     let diagnostic_lines = claimed
         .diagnostics
@@ -210,7 +290,7 @@ fn render_claimed(
         ""
     };
     let expert = claimed.expert.as_deref();
-    let installed = expert.is_none_or(|name| experts.is_installed(name));
+    let installed = expert.is_none_or(|name| experts.is_installed(name, ctx));
     if installed {
         let expert_name = expert.unwrap_or(GENERIC_WORKER);
         let mut lines = vec![format!(
@@ -406,4 +486,120 @@ fn agent_call(subagent_type: &str, prompt: &str) -> String {
 
 fn placeholder_text(kind: brief::DispatchKind, slug: &str, local_id: &str) -> String {
     brief::placeholder_text(kind, slug, local_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use tempfile::tempdir;
+
+    use super::{ExpertProbe, HostAgentDirProbe, ProbeContext, ProbeHost, session_context_missing};
+
+    #[test]
+    fn probe_host_parses_known_session_id_prefixes() {
+        assert_eq!(
+            ProbeHost::from_session_id("claude-code:abc"),
+            Some(ProbeHost::ClaudeCode)
+        );
+        assert_eq!(
+            ProbeHost::from_session_id("agy:xyz"),
+            Some(ProbeHost::Antigravity)
+        );
+        assert_eq!(
+            ProbeHost::from_session_id("codex:thread-1"),
+            Some(ProbeHost::Codex)
+        );
+        assert_eq!(ProbeHost::from_session_id("unknown:1"), None);
+        assert_eq!(ProbeHost::from_session_id("codex"), None);
+        assert_eq!(ProbeHost::from_session_id(""), None);
+    }
+
+    #[test]
+    fn host_agent_dir_probe_checks_project_and_user_dirs_across_all_hosts() {
+        let home = tempdir().expect("home tempdir");
+        let project = tempdir().expect("project tempdir");
+        let probe = HostAgentDirProbe::with_home_root(Some(home.path().to_path_buf()));
+
+        let claude_user = home.path().join(".claude").join("agents");
+        fs::create_dir_all(&claude_user).expect("mkdir claude user");
+        fs::write(claude_user.join("user-expert.md"), "md").expect("write claude user");
+
+        let agy_project = project
+            .path()
+            .join(".agents")
+            .join("agents")
+            .join("agy-expert");
+        fs::create_dir_all(&agy_project).expect("mkdir agy project");
+        fs::write(agy_project.join("agent.md"), "md").expect("write agy project");
+
+        let codex_user = home.path().join(".codex").join("agents");
+        fs::create_dir_all(&codex_user).expect("mkdir codex user");
+        fs::write(codex_user.join("codex-user.toml"), "toml").expect("write codex user");
+
+        let codex_project = project.path().join(".codex").join("agents");
+        fs::create_dir_all(&codex_project).expect("mkdir codex project");
+        fs::write(codex_project.join("codex-proj.toml"), "toml").expect("write codex project");
+
+        let claude_ctx = ProbeContext {
+            session_id: "claude-code:s1",
+            project_root: Some(project.path()),
+        };
+        assert!(probe.is_installed("user-expert", &claude_ctx));
+        assert!(!probe.is_installed("codex-user", &claude_ctx));
+
+        let agy_ctx = ProbeContext {
+            session_id: "agy:s2",
+            project_root: Some(project.path()),
+        };
+        assert!(probe.is_installed("agy-expert", &agy_ctx));
+        assert!(!probe.is_installed("user-expert", &agy_ctx));
+
+        let codex_ctx = ProbeContext {
+            session_id: "codex:s3",
+            project_root: Some(project.path()),
+        };
+        assert!(probe.is_installed("codex-user", &codex_ctx));
+        assert!(probe.is_installed("codex-proj", &codex_ctx));
+        assert!(!probe.is_installed("user-expert", &codex_ctx));
+
+        let unknown_ctx = ProbeContext {
+            session_id: "other:s4",
+            project_root: Some(project.path()),
+        };
+        assert!(!probe.is_installed("codex-proj", &unknown_ctx));
+    }
+
+    #[test]
+    fn host_agent_dir_probe_requires_regular_file_and_handles_missing_roots() {
+        let project = tempdir().expect("project tempdir");
+        let dir_as_expert = project
+            .path()
+            .join(".codex")
+            .join("agents")
+            .join("dir-only.toml");
+        fs::create_dir_all(&dir_as_expert).expect("mkdir dir_as_expert");
+
+        let probe = HostAgentDirProbe::with_home_root(None);
+        let ctx = ProbeContext {
+            session_id: "codex:s1",
+            project_root: Some(project.path()),
+        };
+        assert!(!probe.is_installed("dir-only", &ctx));
+        assert!(!probe.is_installed(
+            "missing",
+            &ProbeContext {
+                session_id: "codex:s1",
+                project_root: None,
+            }
+        ));
+    }
+
+    #[test]
+    fn session_context_missing_hint_mentions_codex() {
+        let error = session_context_missing();
+        assert_eq!(error.code, "ERR_SESSION_CONTEXT_MISSING");
+        let hint = error.data["hint"].as_str().expect("hint string");
+        assert!(hint.contains("codex"), "hint should mention codex: {hint}");
+    }
 }

@@ -8,7 +8,7 @@ use forge_dispatch::claim::{
     BusyTask, ClaimReceipt, ClaimedReceipt, EscalationItem, ScheduleBlockedReceipt,
     TriageRequiredReceipt,
 };
-use forge_mcp::render::render_claim_receipt;
+use forge_mcp::render::{ProbeContext, render_claim_receipt};
 use serde_json::{Value, json};
 use support::{call_tool, fixed_expert_probe, project_key_of, session_with_expert_probe};
 
@@ -39,11 +39,19 @@ fn busy() -> BusyTask {
     }
 }
 
+fn probe_ctx() -> ProbeContext<'static> {
+    ProbeContext {
+        session_id: "claude-code:test",
+        project_root: None,
+    }
+}
+
 #[test]
 fn claimed_with_an_installed_expert_matches_the_api_usage_sample() {
     let text = render_claim_receipt(
         &ClaimReceipt::Claimed(claimed()),
         &*fixed_expert_probe(&[INSTALLED]),
+        &probe_ctx(),
     );
     let expected = "\
 ✓ 已领取任务：spec-slug/1.2（第 1 次尝试）
@@ -64,6 +72,7 @@ fn claimed_with_a_missing_expert_reroutes_to_the_generic_worker() {
     let text = render_claim_receipt(
         &ClaimReceipt::Claimed(receipt),
         &*fixed_expert_probe(&[INSTALLED]),
+        &probe_ctx(),
     );
     let expected = "\
 ✓ 已领取任务：spec-slug/1.2（第 1 次尝试 · 指定专家未安装）
@@ -84,7 +93,11 @@ fn claimed_resume_and_generic_expert_shape_the_first_line_and_worker_line() {
     receipt.resumed = true;
     receipt.attempt_seq = 2;
     receipt.expert = None;
-    let text = render_claim_receipt(&ClaimReceipt::Claimed(receipt), &*fixed_expert_probe(&[]));
+    let text = render_claim_receipt(
+        &ClaimReceipt::Claimed(receipt),
+        &*fixed_expert_probe(&[]),
+        &probe_ctx(),
+    );
     assert!(
         text.starts_with("✓ 已领取任务：spec-slug/1.2（第 2 次尝试 · 续接已中断任务）"),
         "{text}"
@@ -113,6 +126,7 @@ fn triage_required_matches_the_api_usage_sample() {
             fix_chain_remaining: 5,
         }),
         &*fixed_expert_probe(&[]),
+        &probe_ctx(),
     );
     let expected = "\
 ⚠ 需要阻塞处置：spec-slug/1.3
@@ -135,6 +149,7 @@ fn triage_in_progress_distinguishes_waiting_from_redispatch() {
                 analyst_dispatched: dispatched,
             },
             &*fixed_expert_probe(&[]),
+            &probe_ctx(),
         )
     };
     let waiting = base(false);
@@ -169,6 +184,7 @@ fn concurrency_limit_reached_matches_the_api_usage_sample() {
     let text = render_claim_receipt(
         &ClaimReceipt::ConcurrencyLimitReached { busy: vec![busy()] },
         &*fixed_expert_probe(&[]),
+        &probe_ctx(),
     );
     let expected = "\
 ⏳ 达到并发上限：spec-slug/1.2 正在进行中
@@ -192,6 +208,7 @@ fn schedule_blocked_matches_the_api_usage_sample() {
             chain: vec!["task-kernel".to_owned(), "spec-slug".to_owned()],
         }),
         &*fixed_expert_probe(&[]),
+        &probe_ctx(),
     );
     let expected = "\
 ✗ 编排门拒绝：容器 spec-slug 暂不可领取
@@ -217,6 +234,7 @@ fn awaiting_human_lists_the_pending_escalations() {
             }],
         },
         &*fixed_expert_probe(&[]),
+        &probe_ctx(),
     );
     let expected = "\
 ⚠ 运行待裁决：容器存在需人工介入的事项
@@ -235,6 +253,7 @@ fn no_claimable_tasks_inlines_the_closing_guide_with_the_review_list() {
             review_pending: vec!["1.1".to_owned(), "1.2".to_owned(), "1.3".to_owned()],
         },
         &*fixed_expert_probe(&[]),
+        &probe_ctx(),
     );
     let expected = "\
 ✓ 没有可领取任务：容器 spec-slug 本轮执行完毕（已解除活跃会话绑定）
@@ -253,6 +272,7 @@ fn no_claimable_tasks_inlines_the_closing_guide_with_the_review_list() {
             review_pending: Vec::new(),
         },
         &*fixed_expert_probe(&[]),
+        &probe_ctx(),
     );
     assert!(empty.contains("- 待复核任务：无"), "{empty}");
     assert!(
@@ -281,7 +301,7 @@ fn every_receipt_form_is_pure_three_part_text_without_json_or_brief_body() {
         },
     ];
     for receipt in &receipts {
-        let text = render_claim_receipt(receipt, &*fixed_expert_probe(&[]));
+        let text = render_claim_receipt(receipt, &*fixed_expert_probe(&[]), &probe_ctx());
         let lines: Vec<&str> = text.lines().collect();
         assert!(lines.len() >= 2, "回执至少首行 + 下一步：{text}");
         assert!(

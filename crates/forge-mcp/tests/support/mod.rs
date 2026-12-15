@@ -191,7 +191,7 @@ struct FixedExpertProbe {
 }
 
 impl forge_mcp::render::ExpertProbe for FixedExpertProbe {
-    fn is_installed(&self, expert: &str) -> bool {
+    fn is_installed(&self, expert: &str, _ctx: &forge_mcp::render::ProbeContext<'_>) -> bool {
         self.installed.iter().any(|name| name == expert)
     }
 }
