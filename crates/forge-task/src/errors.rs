@@ -130,6 +130,8 @@ pub enum TaskError {
     SchemaVersionAhead { found: u32, max: u32 },
     #[error("db open failed: {0}")]
     DbOpen(String),
+    #[error("结算后处理诊断（结算已落账，不回滚）：{}", fmt_list(.diagnostics))]
+    SettleHookDiagnostics { diagnostics: Vec<String> },
 }
 
 fn fmt_list(values: &[String]) -> String {
@@ -238,6 +240,7 @@ impl TaskError {
             Self::MigrationDigestMismatch { .. } => "ERR_DB_OPEN_DIGEST_MISMATCH",
             Self::SchemaVersionAhead { .. } => "ERR_DB_OPEN_VERSION_AHEAD",
             Self::DbOpen(_) => "ERR_DB_OPEN_IO",
+            Self::SettleHookDiagnostics { .. } => "ERR_SETTLE_HOOK_DIAGNOSTICS",
         }
     }
 }

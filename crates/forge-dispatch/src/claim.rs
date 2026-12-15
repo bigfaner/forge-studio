@@ -48,6 +48,8 @@ pub struct ClaimedReceipt {
     pub title: String,
     /// 任务卡指定的专家（缺席 = 改派通用 worker）。
     pub expert: Option<String>,
+    /// 联动等后置处理的 fail-soft 诊断（不影响已生效的领取）。
+    pub diagnostics: Vec<String>,
 }
 
 /// 执行中占用者：任务键、已进行时长与 worker 启停事实（达并发上限回执的构成）。
@@ -112,19 +114,19 @@ pub enum ClaimReceipt {
 }
 
 #[derive(Serialize, Deserialize)]
-struct ProgressCounts {
-    pending: u32,
-    in_progress: u32,
-    completed: u32,
-    blocked: u32,
+pub(crate) struct ProgressCounts {
+    pub pending: u32,
+    pub in_progress: u32,
+    pub completed: u32,
+    pub blocked: u32,
 }
 
 #[derive(Serialize, Deserialize)]
-struct ProgressPayload {
-    verb: String,
-    status: String,
-    local_id: Option<String>,
-    counts: ProgressCounts,
+pub(crate) struct ProgressPayload {
+    pub verb: String,
+    pub status: String,
+    pub local_id: Option<String>,
+    pub counts: ProgressCounts,
 }
 
 #[derive(Deserialize)]
@@ -173,7 +175,8 @@ pub fn claim_step(
     };
     match claim(conn, clock, &kernel_input) {
         Ok(outcome) => {
-            let claimed = record_attempt(conn, clock, input, &outcome)?;
+            let mut claimed = record_attempt(conn, clock, input, &outcome)?;
+            link_first_claim(conn, clock, input, &mut claimed);
             Ok(ClaimReceipt::Claimed(claimed))
         }
         Err(TaskError::NoClaimableTask { .. }) => close_drained_container(conn, clock, input),
@@ -183,6 +186,38 @@ pub fn claim_step(
             })
         }
         Err(error) => Err(DispatchError::from(error)),
+    }
+}
+
+/// 首次领取联动（裁决 28）：失败不影响已生效的领取，只进回执诊断。
+fn link_first_claim(
+    conn: &Connection,
+    clock: &dyn Clock,
+    input: &ClaimStepInput<'_>,
+    claimed: &mut ClaimedReceipt,
+) {
+    let is_first_claim = EventLog::new(conn, clock)
+        .list_by_scope(input.project_key, Stream::Attempt, Some(input.slug))
+        .map_or(0, |events| {
+            events
+                .iter()
+                .filter(|event| event.event_type == EventType::AttemptClaimed)
+                .count()
+        })
+        == 1;
+    if !is_first_claim {
+        return;
+    }
+    match crate::linkage::ensure_spec_in_progress(conn, clock, input.project_key, input.slug) {
+        Ok(Some((from, to))) => {
+            claimed
+                .diagnostics
+                .push(format!("[spec-linkage] spec {from} → {to}（容器首次领取）"));
+        }
+        Ok(None) => {}
+        Err(error) => claimed
+            .diagnostics
+            .push(format!("[{}] {error}", error.code())),
     }
 }
 
@@ -419,6 +454,7 @@ fn record_attempt_in_open_transaction(
         resumed,
         title,
         expert,
+        diagnostics: Vec::new(),
     })
 }
 
@@ -510,7 +546,7 @@ fn container_task_count(
     Ok(u64::try_from(count).unwrap_or(u64::MAX))
 }
 
-fn container_counts(
+pub(crate) fn container_counts(
     conn: &Connection,
     project_key: &str,
     slug: &str,

@@ -42,6 +42,8 @@ pub enum DispatchError {
     ExternalContainerNotFound(String),
     #[error("本会话没有活跃的 task-loop 绑定")]
     NotBound,
+    #[error("结算后处理连接工厂打开库失败：{0}")]
+    HookConnUnavailable(String),
 }
 
 impl DispatchError {
@@ -65,6 +67,7 @@ impl DispatchError {
             Self::TriageAttemptsExceeded => "ERR_TRIAGE_ATTEMPTS_EXCEEDED",
             Self::ExternalContainerNotFound(_) => "ERR_EXTERNAL_CONTAINER_NOT_FOUND",
             Self::NotBound => "ERR_NOT_BOUND",
+            Self::HookConnUnavailable(_) => "ERR_SETTLE_HOOK_CONN",
         }
     }
 }

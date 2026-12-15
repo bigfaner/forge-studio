@@ -24,6 +24,7 @@ fn claimed() -> ClaimedReceipt {
         resumed: false,
         title: "实现 dispatch_events 单表迁移与按流查询".to_owned(),
         expert: Some(INSTALLED.to_owned()),
+        diagnostics: Vec::new(),
     }
 }
 

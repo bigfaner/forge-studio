@@ -1,3 +1,5 @@
+use forge_dispatch::settle::{self, DebtDeclaration, ReportRecoveryPaths, SettleContext};
+use forge_infra::forge_dirs::{DirParams, DirSources, registry, resolve};
 use forge_task::review::ReviewMatched;
 use forge_task::submit::{
     BlockedInfo, ChangedFiles, EvidenceDebt, RuntimeEvidence, SettlementGates, SubmitInput,
@@ -7,6 +9,7 @@ use rmcp::handler::server::router::tool::ToolRoute;
 use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::errors::ForgeMcpError;
@@ -37,6 +40,31 @@ fn route_review_task_ac() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
 
 fn str_refs(values: &[String]) -> Vec<&str> {
     values.iter().map(String::as_str).collect()
+}
+
+/// 报告回收两端路径按 forge_dirs 单源解析（`task_loop.task_dir` 与
+/// `spec.dossier_dir`）；解析失败 = 本次回收恒性跳过（结算后处理内 fail-soft）。
+fn resolve_report_paths(
+    ctx: &ServerCtx,
+    address: &crate::tools::context::ProjectAddress,
+    slug: &str,
+    local_id: &str,
+) -> Option<ReportRecoveryPaths> {
+    let mut params = DirParams::new();
+    params.insert("slug".to_owned(), slug.to_owned());
+    params.insert("localId".to_owned(), local_id.to_owned());
+    let sources = DirSources {
+        forge_home: ctx.resolver.forge_home(),
+        workspace_root: address.workspace_root.clone(),
+        project_root: address.project_root.clone(),
+    };
+    let dirs = resolve(&registry(), &sources, &params).ok()?;
+    let task_dir: PathBuf = dirs.get("task_loop.task_dir")?.dir.clone()?;
+    let issues_dir: PathBuf = dirs.get("spec.dossier_dir")?.dir.clone()?;
+    Some(ReportRecoveryPaths {
+        task_dir,
+        issues_dir,
+    })
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
@@ -182,10 +210,40 @@ async fn handle_submit_task(
     let summary = non_empty(args.summary.clone());
     let commit_hash = non_empty(args.commit_hash.clone());
     let clock = Arc::clone(&ctx.clock);
-    let project_key = address.project_key;
+    let project_key = address.project_key.clone();
     let slug = args.slug.clone();
     let local_id = args.local_id.clone();
     let checkout_root = address.project_root.to_string_lossy().into_owned();
+    let report_paths = resolve_report_paths(ctx, &address, &slug, &local_id);
+    let settle_ctx = SettleContext {
+        project_key: project_key.clone(),
+        slug: slug.clone(),
+        local_id: local_id.clone(),
+        result,
+        commit_hash: commit_hash.clone(),
+        files: file_groups_owned
+            .as_ref()
+            .map_or_default(|(_, _, _, top)| top.clone()),
+        evidence_debt: debt_owned
+            .as_ref()
+            .map(|(suite, specs, note)| DebtDeclaration {
+                suite: suite.clone(),
+                specs: specs.clone(),
+                note: note.clone(),
+            }),
+        report_paths,
+        project_root: address.project_root.clone(),
+        conn_factory: settle::shared_conn_factory(
+            ctx.resolver
+                .forge_home()
+                .join("db")
+                .join("forge")
+                .join("forge.db"),
+        ),
+        clock: Arc::clone(&ctx.clock),
+        runner: Arc::clone(&ctx.runner),
+    };
+    let hook = settle::settle_hook(settle_ctx);
     let outcome = task_db_call!(ctx, |conn| {
         let mut conn = conn;
         let blocked = blocked_owned
@@ -315,7 +373,7 @@ async fn handle_submit_task(
             checkout_root: Some(&checkout_root),
             session_id: None,
         };
-        forge_task::submit::submit(&mut conn, clock.as_ref(), &input)
+        forge_task::submit::submit_with_hook(&mut conn, clock.as_ref(), &input, Some(&hook))
             .map_err(|err| ForgeMcpError::from_task(&err))
     })?;
     let mut lines = vec![
@@ -341,10 +399,16 @@ async fn handle_submit_task(
         ));
     }
     let next_steps: Vec<String> = match (receipt_is_success, receipt_has_debt) {
-        (true, true) => vec!["欠账卡已自动派生，不要手工建卡；下一轮领取会带上".to_owned()],
-        (true, false) => vec!["本卡完成；下一张由调度工具领取".to_owned()],
+        (true, true) => vec![
+            "欠账卡已自动派生（依赖本卡），不要手工建卡；下一轮领取会带上".to_owned(),
+            "向主 agent 汇报简洁摘要并立即结束回合——不要继续领卡、不要自行建卡、不要重复结算".to_owned(),
+        ],
+        (true, false) => vec![
+            "向主 agent 汇报简洁摘要并立即结束回合——不要继续领卡、不要自行建卡、不要重复结算".to_owned(),
+        ],
         (false, _) => vec![
-            "源任务已被阻塞并自动建修复卡（见 list_tasks 的 fix- 卡）；等待修复卡被领取即可，不要直接改源任务".to_owned(),
+            "受阻结算已落账，内核已同事务创建修复卡（见 list_tasks 的 fix- 卡）；后续处置与修复卡重派归主 agent 与处置层决定".to_owned(),
+            "向主 agent 汇报受阻原因（kind 与 recurrence_of）与处置建议，然后立即结束回合".to_owned(),
         ],
     };
     Ok(render::task_write_receipt(
@@ -406,7 +470,9 @@ async fn handle_review_task_ac(
             ))
         })
         .collect::<Result<Vec<_>, ForgeMcpError>>()?;
-    let outcome = task_db_call!(ctx, |conn| {
+    let runner = Arc::clone(&ctx.runner);
+    let project_root = address.project_root.clone();
+    let (outcome, review_diagnostics) = task_db_call!(ctx, |conn| {
         let mut conn = conn;
         let source_refs: Vec<Vec<&str>> = results
             .iter()
@@ -432,8 +498,26 @@ async fn handle_review_task_ac(
             note: note.as_deref(),
             caller,
         };
-        forge_task::review::review_task_ac(&mut conn, clock.as_ref(), &input)
-            .map_err(|err| ForgeMcpError::from_task(&err))
+        let outcome = forge_task::review::review_task_ac(&mut conn, clock.as_ref(), &input)
+            .map_err(|err| ForgeMcpError::from_task(&err))?;
+        let mut diagnostics = Vec::new();
+        if !matches!(outcome.result, SubmitResult::Success) {
+            match settle::record_review_wave(
+                &conn,
+                clock.as_ref(),
+                runner.as_ref(),
+                &project_key,
+                &slug,
+                &project_root,
+            ) {
+                Ok(Some(wave_seq)) => diagnostics.push(format!(
+                    "[review-wave] recorded review-wave-{wave_seq} for {slug}（判据复核未达成）"
+                )),
+                Ok(None) => {}
+                Err(error) => diagnostics.push(format!("[review-wave] {error}")),
+            }
+        }
+        Ok((outcome, diagnostics))
     })?;
     let review_success = matches!(outcome.result, SubmitResult::Success);
     let mut lines = vec![format!(
@@ -463,6 +547,9 @@ async fn handle_review_task_ac(
     }
     if !outcome.unaligned.is_empty() {
         lines.push(format!("- unaligned: {}", outcome.unaligned.join(" / ")));
+    }
+    for diagnostic in &review_diagnostics {
+        lines.push(format!("- diagnostics: {diagnostic}"));
     }
     if !outcome.absorbed.is_empty() {
         lines.push(format!("- absorbed: {}", outcome.absorbed.len()));

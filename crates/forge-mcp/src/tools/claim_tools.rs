@@ -210,6 +210,11 @@ fn render_claimed(
     claimed: &forge_dispatch::claim::ClaimedReceipt,
     experts: &dyn ExpertProbe,
 ) -> String {
+    let diagnostic_lines = claimed
+        .diagnostics
+        .iter()
+        .map(|diagnostic| format!("- 诊断：{diagnostic}"))
+        .collect::<Vec<_>>();
     let key = format!("{}/{}", claimed.slug, claimed.local_id);
     let resumed_suffix = if claimed.resumed {
         " · 续接已中断任务"
@@ -233,6 +238,7 @@ fn render_claimed(
             lines.push(format!("- 派发子代理：{expert_name}"));
         }
         lines.push(format!("- 续接已中断任务：{}", yes_no(claimed.resumed)));
+        lines.extend(diagnostic_lines);
         lines.push(next_step(&format!(
             "{}；不要把简报正文贴进主会话；本任务只派发这一次；worker 返回后只记录摘要，绝不代为调用 submit_task，然后直接结束本轮响应",
             agent_call(expert_name, &placeholder_text(brief::DispatchKind::Task, &claimed.slug, &claimed.local_id))
@@ -250,6 +256,7 @@ fn render_claimed(
         lines.push(format!("- 指定专家：{expert_name}（未在当前宿主安装）"));
         lines.push(format!("- 派发子代理：{GENERIC_WORKER}（通用 worker）"));
         lines.push(format!("- 续接已中断任务：{}", yes_no(claimed.resumed)));
+        lines.extend(diagnostic_lines);
         lines.push(next_step(&format!(
             "{}；本任务只派发这一次；worker 返回后只记录摘要，绝不代为调用 submit_task，然后直接结束本轮响应",
             agent_call(GENERIC_WORKER, &placeholder_text(brief::DispatchKind::Task, &claimed.slug, &claimed.local_id))

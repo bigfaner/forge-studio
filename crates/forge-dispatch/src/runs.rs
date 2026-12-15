@@ -418,6 +418,15 @@ pub fn run_status(
 
 /// 开启瞬间容器已有的最大修正波次号（无则 0），作修正波去重边界（design §4）。
 fn base_wave_seq(conn: &Connection, project_key: &str, slug: &str) -> Result<u32, DispatchError> {
+    container_max_wave_seq(conn, project_key, slug)
+}
+
+/// 容器 `task_checkpoints` 中当前最大 `review-wave-N` 波次号（无则 0）。
+pub fn container_max_wave_seq(
+    conn: &Connection,
+    project_key: &str,
+    slug: &str,
+) -> Result<u32, DispatchError> {
     let max: i64 = conn.query_row(
         "SELECT COALESCE(MAX(wave_seq), 0) FROM task_checkpoints \
          WHERE project_key = ?1 AND slug = ?2 AND mark = 'review-wave-N'",

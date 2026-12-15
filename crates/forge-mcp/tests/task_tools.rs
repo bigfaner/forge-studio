@@ -507,7 +507,7 @@ async fn submit_settle_and_review_flow_end_to_end() {
                 "artifacts": ["evidence/it.rs"],
                 "tiers": { "integration": ["evidence/it.rs"] },
             },
-            "files": { "created": ["evidence/it.rs"], "modified": [], "removed": [] },
+            "files": { "created": [".forge/docs/note.md"], "modified": [], "removed": [] },
             "commit_hash": "abc123base",
             "gate": { "compile": true, "fmt": true, "lint": true, "test": true },
             "project_path": project_arg(&session),
