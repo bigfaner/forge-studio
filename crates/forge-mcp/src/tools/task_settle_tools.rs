@@ -502,6 +502,26 @@ async fn handle_review_task_ac(
             .map_err(|err| ForgeMcpError::from_task(&err))?;
         let mut diagnostics = Vec::new();
         if !matches!(outcome.result, SubmitResult::Success) {
+            let repo = forge_task::repos::TaskRepo::new(&conn);
+            if let Ok(Some(task_id)) = repo.container_task_id(&project_key, &slug, &local_id) {
+                match forge_dispatch::escalations::resolve_open_kinds(
+                    &conn,
+                    clock.as_ref(),
+                    &project_key,
+                    &slug,
+                    &task_id,
+                    &[forge_dispatch::escalations::BRANCH_CHECK_KIND],
+                    "判据复核未达成，任务离开已完成态",
+                ) {
+                    Ok(kinds) => {
+                        for kind in kinds {
+                            diagnostics
+                                .push(format!("[escalation.resolved] {kind}（任务离开已完成态）"));
+                        }
+                    }
+                    Err(error) => diagnostics.push(format!("[escalation.resolved] {error}")),
+                }
+            }
             match settle::record_review_wave(
                 &conn,
                 clock.as_ref(),

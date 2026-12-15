@@ -127,7 +127,7 @@ async fn handle_record_impl_checkpoint(
     let clock = Arc::clone(&ctx.clock);
     let project_key = address.project_key;
     let slug = args.slug.clone();
-    let checkpoint = task_db_call!(ctx, |conn| {
+    let (checkpoint, retro_lines) = task_db_call!(ctx, |conn| {
         let stats = forge_task::list::task_stats(
             &conn,
             &TaskStatsInput {
@@ -168,13 +168,33 @@ async fn handle_record_impl_checkpoint(
                 evidence_debts_total: debts_total,
             },
         };
-        forge_task::checkpoints::append_checkpoint(&conn, clock.as_ref(), &input)
-            .map_err(|err| ForgeMcpError::from_task(&err))
+        let checkpoint = forge_task::checkpoints::append_checkpoint(&conn, clock.as_ref(), &input)
+            .map_err(|err| ForgeMcpError::from_task(&err))?;
+        let retro_lines = if matches!(mark, CheckpointMark::RetroDone) {
+            forge_dispatch::progress::on_retro_done(&conn, clock.as_ref(), &project_key, &slug)
+        } else {
+            Vec::new()
+        };
+        Ok((checkpoint, retro_lines))
     })?;
-    let wave = checkpoint
-        .wave_seq
-        .map_or(String::new(), |wave| format!("（波次 {wave}）"));
-    let lines = vec![
+    Ok(render::task_write_receipt(
+        format!(
+            "✓ 检查点已登记：{}/{}{}",
+            args.slug,
+            checkpoint.mark.as_str(),
+            wave_suffix(checkpoint.wave_seq)
+        ),
+        checkpoint_receipt_lines(&checkpoint, &retro_lines),
+        &checkpoint_next_steps(&checkpoint),
+    ))
+}
+
+fn wave_suffix(wave_seq: Option<u32>) -> String {
+    wave_seq.map_or(String::new(), |wave| format!("（波次 {wave}）"))
+}
+
+fn checkpoint_receipt_lines(checkpoint: &Checkpoint, retro_lines: &[String]) -> Vec<String> {
+    let mut lines = vec![
         format!(
             "json: {}",
             json!({
@@ -196,21 +216,18 @@ async fn handle_record_impl_checkpoint(
             checkpoint.snapshots.evidence_debts_total
         ),
     ];
-    let next_steps = if matches!(checkpoint.mark, CheckpointMark::RetroDone) {
+    for line in retro_lines {
+        lines.push(format!("- retroDone: {line}"));
+    }
+    lines
+}
+
+fn checkpoint_next_steps(checkpoint: &Checkpoint) -> Vec<String> {
+    if matches!(checkpoint.mark, CheckpointMark::RetroDone) {
         vec!["该容器收口完成，可按编排链推进下一容器".to_owned()]
     } else {
         vec!["继续推进容器任务；容器收口时记 retro-done".to_owned()]
-    };
-    Ok(render::task_write_receipt(
-        format!(
-            "✓ 检查点已登记：{}/{}{}",
-            args.slug,
-            checkpoint.mark.as_str(),
-            wave
-        ),
-        lines,
-        &next_steps,
-    ))
+    }
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]

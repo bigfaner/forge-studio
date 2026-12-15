@@ -89,7 +89,7 @@ async fn handle_transition_task(
     let project_key = address.project_key;
     let slug = args.slug.clone();
     let local_id = args.local_id.clone();
-    let from_status = task_db_call!(ctx, |conn| {
+    let (from_status, resolved_escalations, escalation_diag) = task_db_call!(ctx, |conn| {
         let repo = TaskRepo::new(&conn);
         let task_id = resolve_task_id(&repo, &project_key, &slug, &local_id)?;
         let outcome = forge_task::transition::transition_via_tool(
@@ -103,12 +103,36 @@ async fn handle_transition_task(
             },
         )
         .map_err(|err| ForgeMcpError::from_task(&err))?;
-        Ok(outcome.from_status)
+        let (mut resolved, mut diag) = (Vec::new(), None);
+        if outcome.from_status == TaskStatus::Blocked && to_status != TaskStatus::Blocked {
+            match forge_dispatch::escalations::resolve_open_kinds(
+                &conn,
+                clock.as_ref(),
+                &project_key,
+                &slug,
+                &task_id,
+                &forge_dispatch::escalations::BLOCKED_KINDS,
+                &reason,
+            ) {
+                Ok(kinds) => resolved = kinds,
+                Err(error) => diag = Some(format!("[escalation.resolved] 解除失败：{error}")),
+            }
+        }
+        Ok((outcome.from_status, resolved, diag))
     })?;
     let mut lines = vec![format!(
         "json: {}",
         json!({ "slug": args.slug, "localId": args.local_id, "from": from_status.as_str(), "to": to_status.as_str() })
     )];
+    if !resolved_escalations.is_empty() {
+        lines.push(format!(
+            "- resolvedEscalations: {}",
+            resolved_escalations.join(", ")
+        ));
+    }
+    if let Some(diag) = escalation_diag {
+        lines.push(format!("- diagnostics: {diag}"));
+    }
     if to_status == TaskStatus::Interrupted {
         lines.push("- 附注：已中断不自动恢复；重跑用 requeue_task 修订简报后排回待领取".to_owned());
     }

@@ -2,11 +2,13 @@
 //! 折叠是纯函数；写入走写前查重（`idx_dispatch_events_entity` 取同实体最新行，
 //! 已为 `escalation.opened` 则幂等跳过），支持在调用方已开启的写事务内落行。
 
+use std::collections::HashMap;
+
 use forge_infra::ports::Clock;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::errors::DispatchError;
-use crate::events::{DispatchAppend, DispatchEvent, EventLog, EventType};
+use crate::events::{DispatchAppend, DispatchEvent, EventLog, EventType, Stream};
 
 /// 受阻三类待裁决：任务离开受阻态即解除（design 2.4 第 5 条）。
 pub const BLOCKED_KINDS: [&str; 3] = ["triage_over_limit", "escalated", "triage_replay_failed"];
@@ -40,8 +42,7 @@ pub fn fold_open<'e>(
     events: &'e [DispatchEvent],
     status_of: &dyn Fn(&str) -> Option<String>,
 ) -> Vec<(&'e DispatchEvent, EscalationOpenedPayload)> {
-    let mut latest: std::collections::HashMap<&str, &DispatchEvent> =
-        std::collections::HashMap::new();
+    let mut latest: HashMap<&str, &DispatchEvent> = HashMap::new();
     for event in events {
         latest.insert(event.entity_id.as_deref().unwrap_or(""), event);
     }
@@ -191,6 +192,80 @@ pub fn resolve_escalation_in_open_transaction(
         })?,
     })?;
     Ok(true)
+}
+
+/// 路由后处理（design §2.4 第 5 条）：任务离开对应状态面后，按 kind 清单解除该任务
+/// 尚未解除的待裁决。返回本次实际解除的 kind 清单（升序，幂等跳过已解除项）。
+pub fn resolve_open_kinds(
+    conn: &Connection,
+    clock: &dyn Clock,
+    project_key: &str,
+    slug: &str,
+    task_id: &str,
+    kinds: &[&str],
+    reason: &str,
+) -> Result<Vec<String>, DispatchError> {
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    let outcome = resolve_open_kinds_in_open_transaction(
+        conn,
+        clock,
+        project_key,
+        slug,
+        task_id,
+        kinds,
+        reason,
+    );
+    if outcome.is_ok() {
+        conn.execute_batch("COMMIT")?;
+    } else {
+        let _ = conn.execute_batch("ROLLBACK");
+    }
+    outcome
+}
+
+pub fn resolve_open_kinds_in_open_transaction(
+    conn: &Connection,
+    clock: &dyn Clock,
+    project_key: &str,
+    slug: &str,
+    task_id: &str,
+    kinds: &[&str],
+    reason: &str,
+) -> Result<Vec<String>, DispatchError> {
+    let events =
+        EventLog::new(conn, clock).list_by_scope(project_key, Stream::Escalation, Some(slug))?;
+    let mut latest: HashMap<&str, &DispatchEvent> = HashMap::new();
+    for event in &events {
+        latest.insert(event.entity_id.as_deref().unwrap_or(""), event);
+    }
+    let mut resolved: Vec<String> = Vec::new();
+    for event in latest.into_values() {
+        if event.event_type != EventType::EscalationOpened {
+            continue;
+        }
+        let Ok(payload) = serde_json::from_str::<EscalationOpenedPayload>(&event.payload_json)
+        else {
+            continue;
+        };
+        if payload.task_id != task_id || !kinds.contains(&payload.kind.as_str()) {
+            continue;
+        }
+        resolve_escalation_in_open_transaction(
+            conn,
+            clock,
+            &EscalationResolveInput {
+                project_key,
+                slug,
+                kind: &payload.kind,
+                task_id,
+                local_id: &payload.local_id,
+                reason,
+            },
+        )?;
+        resolved.push(payload.kind);
+    }
+    resolved.sort();
+    Ok(resolved)
 }
 
 #[cfg(test)]

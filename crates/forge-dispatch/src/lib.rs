@@ -9,6 +9,7 @@ pub mod escalations;
 pub mod events;
 pub mod linkage;
 pub mod migrations;
+pub mod progress;
 pub mod runs;
 pub mod schedule;
 pub mod settle;

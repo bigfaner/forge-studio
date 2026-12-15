@@ -335,6 +335,89 @@ fn advance_on_settlement_in_open_transaction(
     Ok(lines)
 }
 
+/// retro-done 收口（spec 2.10 第 5 步）：待确认且复核通过（投影全 met）的目标自动完成。
+/// 幂等：仅 `awaiting_confirmation` 且投影全 `met` 的目标流转到 `completed`。
+pub fn auto_complete_goals_on_retro_done(
+    conn: &Connection,
+    clock: &dyn Clock,
+    project_key: &str,
+    slug: &str,
+) -> Result<Vec<String>, DispatchError> {
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    let outcome = auto_complete_goals_in_open_transaction(conn, clock, project_key, slug);
+    match outcome {
+        Ok(lines) => {
+            conn.execute_batch("COMMIT")?;
+            Ok(lines)
+        }
+        Err(error) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(error)
+        }
+    }
+}
+
+fn auto_complete_goals_in_open_transaction(
+    conn: &Connection,
+    clock: &dyn Clock,
+    project_key: &str,
+    slug: &str,
+) -> Result<Vec<String>, DispatchError> {
+    let repos = Repos::new(conn);
+    let Some(spec) = repos
+        .specs
+        .get_by_slug(project_key, slug)
+        .map_err(DispatchError::from)?
+    else {
+        return Ok(Vec::new());
+    };
+    let goals = repos
+        .specs
+        .list_goals_by_spec(&spec.id)
+        .map_err(DispatchError::from)?;
+    if goals.is_empty() {
+        return Ok(Vec::new());
+    }
+    let tasks = container_task_criteria(conn, project_key, slug)?;
+    let mut lines = Vec::new();
+    for goal in &goals {
+        let current =
+            goal_status_of(&goal.goal_status).ok_or_else(|| DispatchError::InvalidStoredValue {
+                field: "goal_status",
+                value: goal.goal_status.clone(),
+            })?;
+        if current != GoalStatus::AwaitingConfirmation {
+            continue;
+        }
+        let acs = repos
+            .specs
+            .list_acs_by_goal(&goal.id)
+            .map_err(DispatchError::from)?;
+        let states: Vec<CriterionState> = acs
+            .iter()
+            .map(|ac| project_criterion(conn, &tasks, &ac.criterion))
+            .collect::<Result<Vec<_>, DispatchError>>()?;
+        if !CriterionProjection::of(&states).all_met {
+            continue;
+        }
+        if !GOAL_MACHINE.can_transition(current, GoalStatus::Completed) {
+            continue;
+        }
+        update_goal_status(
+            conn,
+            &goal.id,
+            current,
+            GoalStatus::Completed,
+            &now_of(clock),
+        )?;
+        lines.push(format!(
+            "goal #{} [{}] awaiting_confirmation → completed（retro-done 自动确认）",
+            goal.sort_key, goal.title
+        ));
+    }
+    Ok(lines)
+}
+
 fn update_goal_status(
     conn: &Connection,
     goal_id: &str,
