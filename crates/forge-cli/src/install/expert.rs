@@ -6,6 +6,14 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub(crate) const MARKER: &str = "<!-- forge-studio:expert -->";
+pub(crate) const CODEX_MARKER: &str = "# forge-studio:expert";
+
+pub(crate) fn marker_for(host: super::render::Host) -> &'static str {
+    match host {
+        super::render::Host::ClaudeCode | super::render::Host::Antigravity => MARKER,
+        super::render::Host::Codex => CODEX_MARKER,
+    }
+}
 
 /// (文件名, 正本)；正本经 `include_str!` 编译内嵌。
 pub(crate) const EXPERTS: &[(&str, &str)] = &[
@@ -87,6 +95,7 @@ fn expert_file(host: super::render::Host, agents: &Path, name: &str) -> PathBuf 
     match host {
         super::render::Host::ClaudeCode => agents.join(format!("{name}.md")),
         super::render::Host::Antigravity => agents.join(name).join("agent.md"),
+        super::render::Host::Codex => agents.join(format!("{name}.toml")),
     }
 }
 
@@ -95,10 +104,11 @@ fn expert_file(host: super::render::Host, agents: &Path, name: &str) -> PathBuf 
     reason = "跳过已有非托管专家文件时需向标准错误提示用户"
 )]
 pub(crate) fn install(agents: &Path, host: super::render::Host) -> Result<(), super::InstallError> {
+    let marker = marker_for(host);
     for (name, content) in EXPERTS {
         let target = expert_file(host, agents, name);
         if let Ok(existing) = fs::read_to_string(&target)
-            && !existing.contains(MARKER)
+            && !existing.contains(marker)
         {
             eprintln!(
                 "[forge-studio] 跳过已存在的专家文件（无归属标记）：{}",
@@ -113,12 +123,13 @@ pub(crate) fn install(agents: &Path, host: super::render::Host) -> Result<(), su
 }
 
 pub(crate) fn uninstall(agents: &Path, host: super::render::Host) -> io::Result<()> {
+    let marker = marker_for(host);
     for (name, _) in EXPERTS {
         let target = expert_file(host, agents, name);
         let Ok(existing) = fs::read_to_string(&target) else {
             continue;
         };
-        if existing.contains(MARKER) {
+        if existing.contains(marker) {
             fs::remove_file(&target)?;
             if host == super::render::Host::Antigravity
                 && let Some(dir) = target.parent()

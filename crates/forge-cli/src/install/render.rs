@@ -7,10 +7,14 @@
     )
 )]
 
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Host {
     ClaudeCode,
     Antigravity,
+    Codex,
 }
 
 #[derive(Debug, PartialEq)]
@@ -42,7 +46,7 @@ impl std::fmt::Display for RenderError {
 
 fn tool_name(host: Host, tool: &str) -> String {
     match host {
-        Host::ClaudeCode => format!("mcp__forge__{tool}"),
+        Host::ClaudeCode | Host::Codex => format!("mcp__forge__{tool}"),
         Host::Antigravity => format!("mcp_forge_{tool}"),
     }
 }
@@ -51,6 +55,7 @@ fn ask_name(host: Host) -> &'static str {
     match host {
         Host::ClaudeCode => "AskUserQuestion",
         Host::Antigravity => "ask_question",
+        Host::Codex => "request_user_input",
     }
 }
 
@@ -58,6 +63,7 @@ fn subagent_name(host: Host) -> &'static str {
     match host {
         Host::ClaudeCode => "Task",
         Host::Antigravity => "invoke_subagent",
+        Host::Codex => "spawn_agent",
     }
 }
 
@@ -98,6 +104,7 @@ fn expert_tool_name(host: Host, tool: &str) -> Result<Vec<String>, RenderError> 
             | "knowledge_browse" | "knowledge_read" => Ok(vec![]),
             _ => Err(RenderError::UnmappedTool(tool.to_string())),
         },
+        Host::Codex => Ok(vec![]),
     }
 }
 
@@ -105,6 +112,9 @@ pub(crate) fn render_expert_tools(
     host: Host,
     tools: &[&str],
 ) -> Result<Option<String>, RenderError> {
+    if host == Host::Codex {
+        return Ok(None);
+    }
     let mut names: Vec<String> = Vec::new();
     for tool in tools {
         for name in expert_tool_name(host, tool)? {
@@ -126,6 +136,7 @@ pub(crate) fn render_expert_tools(
                 .collect::<Vec<_>>()
                 .join("\n")
         ),
+        Host::Codex => unreachable!(),
     }))
 }
 
@@ -201,11 +212,92 @@ fn render_frontmatter_fields(host: Host, fields: &ExpertFrontmatter<'_>) -> Stri
     out
 }
 
+fn is_readonly_expert(tools: &[&str]) -> bool {
+    !tools
+        .iter()
+        .any(|tool| matches!(*tool, "write" | "edit" | "pwsh"))
+}
+
+fn strip_trailing_expert_marker(body: &str) -> String {
+    let trimmed = body.trim_end_matches(['\r', '\n']);
+    let Some(without_marker) = trimmed.strip_suffix(super::expert::MARKER) else {
+        return body.to_string();
+    };
+    let clean = without_marker.trim_end_matches(['\r', '\n']);
+    if clean.is_empty() {
+        String::new()
+    } else {
+        format!("{clean}\n")
+    }
+}
+
+fn render_codex_expert(fields: &ExpertFrontmatter<'_>, body: &str) -> String {
+    let mut doc = toml_edit::DocumentMut::new();
+    doc["name"] = toml_edit::value(fields.name);
+    doc["description"] = toml_edit::value(fields.description);
+    if is_readonly_expert(&fields.tools) {
+        doc["sandbox_mode"] = toml_edit::value("read-only");
+    }
+    doc["developer_instructions"] = toml_edit::value(strip_trailing_expert_marker(body));
+    let mut out = doc.to_string();
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(super::expert::CODEX_MARKER);
+    out.push('\n');
+    out
+}
+
 pub(crate) fn render_expert(host: Host, canonical: &str) -> Result<String, RenderError> {
     let (fields, body) = parse_expert_frontmatter(canonical)?;
+    if host == Host::Codex {
+        return Ok(render_codex_expert(&fields, body));
+    }
     let mut out = render_frontmatter_fields(host, &fields);
     out.push_str(body);
     Ok(out)
+}
+
+fn has_disable_model_invocation(canonical: &str) -> bool {
+    let rest = canonical
+        .strip_prefix("---\n")
+        .or_else(|| canonical.strip_prefix("---\r\n"));
+    let Some(rest) = rest else {
+        return false;
+    };
+    let frontmatter = if let Some((fm, _)) = rest.split_once("\n---\n") {
+        fm
+    } else if let Some((fm, _)) = rest.split_once("\r\n---\r\n") {
+        fm
+    } else if let Some(fm) = rest.strip_suffix("\n---") {
+        fm
+    } else if let Some(fm) = rest.strip_suffix("\r\n---") {
+        fm
+    } else {
+        return false;
+    };
+    frontmatter.lines().any(|line| {
+        line.split_once(':')
+            .is_some_and(|(k, v)| k.trim() == "disable-model-invocation" && v.trim() == "true")
+    })
+}
+
+pub(crate) fn render_skill_files(
+    host: Host,
+    canonical: &str,
+) -> Result<BTreeMap<PathBuf, String>, RenderError> {
+    let mut files = BTreeMap::new();
+    files.insert(
+        PathBuf::from("SKILL.md"),
+        render_method_text(host, canonical)?,
+    );
+    if host == Host::Codex && has_disable_model_invocation(canonical) {
+        files.insert(
+            PathBuf::from("agents/openai.yaml"),
+            "policy:\n  allow_implicit_invocation: false\n".to_string(),
+        );
+    }
+    Ok(files)
 }
 
 pub(crate) fn render_method_text(host: Host, text: &str) -> Result<String, RenderError> {
@@ -585,5 +677,86 @@ mod tests {
             render_expert(Host::Antigravity, "---\nname: architect\ndescription: d\ninheritMcp: true\n---\n正文\n"),
             Err(RenderError::UnsupportedFrontmatterField(k)) if k == "inheritMcp"
         ));
+    }
+
+    #[test]
+    fn codex_placeholders_map_to_codex_names() {
+        assert_eq!(
+            rendered(Host::Codex, "{{tool:create_spec}}"),
+            "mcp__forge__create_spec"
+        );
+        assert_eq!(rendered(Host::Codex, "{{ask}}"), "request_user_input");
+        assert_eq!(rendered(Host::Codex, "{{subagent}}"), "spawn_agent");
+    }
+
+    #[test]
+    fn codex_render_skill_files_generates_openai_yaml_only_when_disabled() {
+        let disabled =
+            "---\nname: grilling\ndescription: d\ndisable-model-invocation: true\n---\n正文。\n";
+        let codex_files = render_skill_files(Host::Codex, disabled).expect("渲染应成功");
+        assert_eq!(codex_files.len(), 2);
+        assert_eq!(
+            codex_files
+                .get(&PathBuf::from("SKILL.md"))
+                .map(String::as_str),
+            Some(disabled)
+        );
+        assert_eq!(
+            codex_files
+                .get(&PathBuf::from("agents/openai.yaml"))
+                .map(String::as_str),
+            Some("policy:\n  allow_implicit_invocation: false\n")
+        );
+
+        let body_mentions_only = "---\nname: to-spec\ndescription: d\n---\n正文里提到 disable-model-invocation: true。\n";
+        let no_yaml = render_skill_files(Host::Codex, body_mentions_only).expect("渲染应成功");
+        assert_eq!(no_yaml.len(), 1);
+        assert!(no_yaml.contains_key(&PathBuf::from("SKILL.md")));
+
+        for other in [Host::ClaudeCode, Host::Antigravity] {
+            let other_files = render_skill_files(other, disabled).expect("渲染应成功");
+            assert_eq!(other_files.len(), 1);
+            assert!(other_files.contains_key(&PathBuf::from("SKILL.md")));
+        }
+    }
+
+    #[test]
+    fn codex_render_expert_tools_returns_none() {
+        assert_eq!(
+            render_expert_tools(Host::Codex, &["read", "write", "pwsh"]).expect("不应报错"),
+            None
+        );
+    }
+
+    #[test]
+    fn codex_render_expert_escapes_backslashes_and_triple_quotes() {
+        let source = "---\nname: architect\ndescription: 描述含\"引号\"与\\反斜杠\ntools: read, write\n---\n\n路径 C:\\Users\\test\\file\n代码块：\n\"\"\"python\nprint('hi')\n\"\"\"\n<!-- forge-studio:expert -->\n";
+        let rendered = render_expert(Host::Codex, source).expect("Codex 渲染应成功");
+        assert!(rendered.ends_with("# forge-studio:expert\n"));
+        let doc: toml_edit::DocumentMut = rendered.parse().expect("产物必须是合法 TOML");
+        assert_eq!(doc["name"].as_str(), Some("architect"));
+        assert_eq!(
+            doc["description"].as_str(),
+            Some("描述含\"引号\"与\\反斜杠")
+        );
+        assert!(doc.get("sandbox_mode").is_none());
+        assert_eq!(
+            doc["developer_instructions"].as_str(),
+            Some("\n路径 C:\\Users\\test\\file\n代码块：\n\"\"\"python\nprint('hi')\n\"\"\"\n")
+        );
+    }
+
+    #[test]
+    fn codex_render_expert_sets_sandbox_mode_for_readonly_only() {
+        for tools in ["", "read, grep, glob"] {
+            let rendered = render_expert(Host::Codex, &canonical(tools)).expect("渲染应成功");
+            let doc: toml_edit::DocumentMut = rendered.parse().expect("合法 TOML");
+            assert_eq!(doc["sandbox_mode"].as_str(), Some("read-only"));
+        }
+        for tools in ["read, write", "read, edit", "read, pwsh"] {
+            let rendered = render_expert(Host::Codex, &canonical(tools)).expect("渲染应成功");
+            let doc: toml_edit::DocumentMut = rendered.parse().expect("合法 TOML");
+            assert!(doc.get("sandbox_mode").is_none());
+        }
     }
 }

@@ -501,3 +501,71 @@ fn uninstall_without_install_is_noop() {
     ));
     assert!(!agents_dir(root.path()).exists(), "无安装时不建目录");
 }
+
+const CODEX_BUILTIN_SUBAGENT_NAMES: &[&str] = &["default", "worker", "explorer"];
+const CODEX_READONLY_EXPERTS: &[&str] = &["task-reviewer", "triage-analyst", "test-master"];
+
+#[test]
+fn expert_names_do_not_collide_with_codex_builtin_subagents() {
+    for (name, content) in expert::EXPERTS {
+        let (fm, _) = frontmatter(content);
+        let expert_name = some(fm_field(fm, "name"));
+        assert_eq!(expert_name, *name);
+        assert!(
+            !CODEX_BUILTIN_SUBAGENT_NAMES.contains(&expert_name.as_str()),
+            "专家名 {expert_name} 与 Codex 内置子代理重名"
+        );
+    }
+}
+
+#[test]
+fn codex_render_all_experts_produces_valid_toml_and_matches_contract() {
+    assert_eq!(expert::EXPERTS.len(), 18);
+    for (name, content) in expert::EXPERTS {
+        let (fm, body) = frontmatter(content);
+        let expected_desc = some(fm_field(fm, "description"));
+        let expected_body = body
+            .trim_end_matches(['\r', '\n'])
+            .strip_suffix(expert::MARKER)
+            .map_or_else(
+                || body.to_string(),
+                |s| format!("{}\n", s.trim_end_matches(['\r', '\n'])),
+            );
+
+        let rendered = must(render_expert(Host::Codex, content));
+        assert!(
+            rendered.ends_with(&format!("{}\n", expert::CODEX_MARKER)),
+            "{name} 尾行应带 Codex 归属标记"
+        );
+
+        let doc: toml_edit::DocumentMut = must(rendered.parse());
+        assert_eq!(doc["name"].as_str(), Some(*name), "{name} TOML name 一致");
+        assert_eq!(
+            doc["description"].as_str(),
+            Some(expected_desc.as_str()),
+            "{name} TOML description 一致"
+        );
+        let instructions = some(doc["developer_instructions"].as_str());
+        assert!(
+            !instructions.contains(expert::MARKER),
+            "{name} developer_instructions 应剥离 HTML 归属标记"
+        );
+        assert_eq!(
+            instructions, expected_body,
+            "{name} developer_instructions 应完整保留正文"
+        );
+
+        if CODEX_READONLY_EXPERTS.contains(name) {
+            assert_eq!(
+                doc["sandbox_mode"].as_str(),
+                Some("read-only"),
+                "{name} 只读专家应输出 sandbox_mode = read-only"
+            );
+        } else {
+            assert!(
+                doc.get("sandbox_mode").is_none(),
+                "{name} 非只读专家应省略 sandbox_mode"
+            );
+        }
+    }
+}

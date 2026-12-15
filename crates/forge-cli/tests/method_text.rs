@@ -5,7 +5,9 @@
 #[path = "../src/install/mod.rs"]
 mod install;
 
-use install::render::{Host, render_method_text};
+use std::path::PathBuf;
+
+use install::render::{Host, render_method_text, render_skill_files};
 
 const GRILLING: &str = include_str!("../assets/skills/grilling/SKILL.md");
 const TO_SPEC: &str = include_str!("../assets/skills/to-spec/SKILL.md");
@@ -248,16 +250,82 @@ fn canonical_assets_contain_no_host_tool_or_capability_names() {
 
 #[test]
 fn rendered_assets_contain_no_leftover_placeholders() {
-    for host in [Host::ClaudeCode, Host::Antigravity] {
-        for (asset, text) in [
-            ("grilling", GRILLING),
-            ("to-spec", TO_SPEC),
-            ("tenets", TENETS),
-        ] {
+    for host in [Host::ClaudeCode, Host::Antigravity, Host::Codex] {
+        for (asset, text) in install::SKILLS.iter().copied().chain([("tenets", TENETS)]) {
             let out = rendered(host, text);
             assert!(
                 !out.contains("{{") && !out.contains("}}"),
                 "{asset} 按 {host:?} 渲染后仍留有占位符记号"
+            );
+        }
+    }
+}
+
+#[test]
+fn codex_rendered_skills_and_tenets_use_codex_names_only() {
+    let grilling = rendered(Host::Codex, GRILLING);
+    for name in ["request_user_input", "spawn_agent"] {
+        assert!(
+            grilling.contains(name),
+            "grilling 缺 Codex 真实名「{name}」"
+        );
+    }
+    for forbidden in [
+        "mcp__forge__",
+        "AskUserQuestion",
+        "ask_question",
+        "invoke_subagent",
+    ] {
+        assert!(
+            !grilling.contains(forbidden),
+            "Codex grilling 不应出现「{forbidden}」"
+        );
+    }
+
+    let to_spec = rendered(Host::Codex, TO_SPEC);
+    for name in [
+        "mcp__forge__create_spec",
+        "mcp__forge__forge_resolve_path",
+        "mcp__forge__list_specs",
+    ] {
+        assert!(
+            to_spec.contains(name),
+            "to-spec 缺 Codex 真实工具名「{name}」"
+        );
+    }
+    assert!(
+        !to_spec.contains("mcp_forge_"),
+        "Codex to-spec 不应出现 Antigravity 前缀"
+    );
+
+    let tenets = rendered(Host::Codex, TENETS);
+    for name in ["mcp__forge__forge_dirs", "mcp__forge__forge_resolve_path"] {
+        assert!(
+            tenets.contains(name),
+            "tenets 缺 Codex 真实工具名「{name}」"
+        );
+    }
+}
+
+#[test]
+fn codex_render_skill_files_generates_openai_yaml_for_grilling_only() {
+    for (name, content) in install::SKILLS {
+        let files = match render_skill_files(Host::Codex, content) {
+            Ok(files) => files,
+            Err(e) => unreachable!("{name} 渲染失败：{e}"),
+        };
+        assert!(files.contains_key(&PathBuf::from("SKILL.md")));
+        if *name == "grilling" {
+            assert_eq!(
+                files
+                    .get(&PathBuf::from("agents/openai.yaml"))
+                    .map(String::as_str),
+                Some("policy:\n  allow_implicit_invocation: false\n")
+            );
+        } else {
+            assert!(
+                !files.contains_key(&PathBuf::from("agents/openai.yaml")),
+                "{name} 不应生成 agents/openai.yaml"
             );
         }
     }
