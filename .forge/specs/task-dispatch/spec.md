@@ -559,7 +559,7 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
 | 1 | Claude Code command 型 `PreToolUse` 返回的 `updatedInput` 对 MCP 工具生效，子代理发起的调用也触发 | 已核实，成立（3.3 真机实测）；超时后自填值原样到达的情形见 3.7 |
 | 2 | Antigravity `PreToolUse` 的 `overwrite` 对 eager 注册的 Studio 工具与 `invoke_subagent.Subagents[].Prompt` 生效，附带的改参提示不误导模型 | Studio 工具改回懒加载拦 `call_mcp_tool`；若 `invoke_subagent` 的 `Prompt` 改写受限，改在 `SessionStart` 注入或由 worker 调 `query_task` 读完整简报 |
 | 3 | Antigravity 子代理会话是否触发 `SessionStart` 与 `Stop`；上下文压缩后是否再触发 `SessionStart` | 若不触发 `SessionStart`，在 `PreToolUse` 拦 `invoke_subagent` 时将核心纪律前缀并入首条 `Prompt`（无独立纪律文件，并入时去掉尾部的 `submit-task` 技能指引行，Antigravity 本期不装技能）；裁决 13 在该宿主上随之改写 |
-| 4 | 定义文件 `tools` 能否写 MCP 工具名；工具收窄后技能加载工具是否仍可用（`submit-task` 技能「按需加载」的前提） | 前者核实不到则 worker 面改由工具内的调用者校验守住；后者核实不到则把 `submit_task` 的字段填写指引并入启动注入正文（受一万字符上限约束） |
+| 4 | 定义文件 `tools` 能否写 MCP 工具名；工具收窄后技能加载工具是否仍可用（`submit-task` 技能「按需加载」的前提） | 两宿主均已真机核实成立：Claude Code 见 3.5 取证 R11（`.forge/probes/task-dispatch/report-r2-r11.md`，`mcp__forge__*` 写入 `tools` 生效，`submit-task` 技能可按需加载）；Antigravity 由用户在另一台机器的 agy 上核实（`create_spec` 等 `mcp_forge_*` 实名写入 `tools` 生效，2026-12-15），两宿主的专家 `tools` 均映射为实名 |
 | 5 | Antigravity hook 命令的工作目录；`Stop` 放行时 `decision` 取 `stop` 是否被接受（文档只约束非 `continue` 即放行） | 命令写绝对路径无论结论如何都照做；放行取值按核实结果改渲染层单点常量 |
 | 6 | Antigravity 的 `Stop` 强制继续上限（`terminationReason` 取值含 `MAX_FORCED_INVOCATIONS`，上限存在但次数未载明）以及 `reason` 注入长度上限 | 以主会话无新进展的连续拦停累计 8 次自兜底（有新领取/新处置推进即清零） |
 | 7 | Claude Code command 型 `PreToolUse` 对内置 `Agent` / `Task` 工具返回 `permissionDecision: "allow"` + `updatedInput.prompt` 改写子代理首条 prompt 生效且不触 auto 模式分类器拒收 | 已核实，成立（3.3 真机实测，见 `.forge/spikes/claude-hook-agent-prompt/README.md`）：四种权限模式全过、14.8k 无截断、与 `SubagentStart` 双通道并存；改写时须同返 `permissionDecision: "allow"` 并保留 `run_in_background` 等未改字段（若在第三方网关 `auto` 模式下省略 `allow` 会被 `auto_mode_unchecked` 拒收） |
@@ -585,7 +585,7 @@ lint 文件的改动须经用户批准。领取决词接受前置谓词、结算
 
 - **总纲**：方案 3.4、3.5 与目标 4、6、8 的判据改为指向 task-kernel 与本 spec；spec 域的 Goal 与 AC 不动，沿用规格 MCP 切片的先例。无人值守驱动复用本调度域这一点，届时在节点 13 的 spec 里落判据。
 - **规格 MCP 切片**（待验收）：寻址缺省补「调用携带的会话工作目录」一级；`install` 多写 hook 配置。只在文档里记录，不改其状态。
-- **agy-install**（已批准）：本 spec 在它的 `--agent agy` 与落点表上加 hooks.json 条目，不改它的资产与 MCP 条目。它把全部工具注册为 eager，是本 spec 在 Antigravity 上拦截 Studio 工具的前提；它的「待核对」一条（eager 注册的工具是否受子代理 `tools` 白名单约束）与本 spec 3.6 第 4 项是同一件事，取证结果两边共用。
+- **agy-install**（已批准）：本 spec 在它的 `--agent agy` 与落点表上加 hooks.json 条目，不改它的资产与 MCP 条目。它把全部工具注册为 eager，是本 spec 在 Antigravity 上拦截 Studio 工具的前提；它的「待核对」一条（eager 注册的工具是否受子代理 `tools` 白名单约束）与本 spec 3.6 第 4 项是同一件事，已随 3.6 第 4 项在 Antigravity 上核实成立，`mcp_forge_*` 实名可写入专家 `tools`。
 - **grilling 技能正文**：切片把它改写成自足文本时，没有带上欠账规则。本 spec 补上。dsh 的协作规则与这边静态文本是两份正本，对账测试归能力管理节点。
 
 ## 4. 裁决记录

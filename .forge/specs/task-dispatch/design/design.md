@@ -407,7 +407,7 @@ flowchart TB
 | Claude Code 的 command 型 `PreToolUse` 对内置 `Agent` / `Task` 返回 `permissionDecision: allow` + `updatedInput.prompt` 生效且不被 auto 模式拒收 | 已核实，成立（`.forge/spikes/claude-hook-agent-prompt/README.md`） | 四种权限模式全过、14.8k 无截断、与 `SubagentStart` 双通道并存；改写时须同返 `permissionDecision: allow` 并保留 `run_in_background` 等未改字段；极端降级仍留 `query_task` 完整简报 |
 | Antigravity 的 `overwrite` 对 eager 注册的 Studio 工具与 `invoke_subagent.Subagents[].Prompt` 生效 | Antigravity，本期不取证 | Studio 工具改回懒加载拦 `call_mcp_tool`；`Prompt` 改写受限时回落 `SessionStart` 或 `query_task` |
 | Antigravity 子代理会话触发 `SessionStart` 与 `Stop`，压缩后再触发 | Antigravity，本期不取证 | 核心纪律前缀并入 `invoke_subagent` 首条 `Prompt`（无独立纪律文件），裁决 13 在该宿主上随之改写 |
-| 定义文件 `tools` 能否写 MCP 工具名 | Claude Code（3.6 第 4 项） | worker 面改由内核的调用者类别校验守住 |
+| 定义文件 `tools` 能否写 MCP 工具名 | 两宿主均已真机核实成立（Claude Code 见 3.5 R11；Antigravity 由用户在 agy 上核实 `mcp_forge_*` 生效） | 专家 `tools` 在两宿主均映射为 MCP 实名（`mcp__forge__*` / `mcp_forge_*`） |
 | Antigravity hook 进程的退出码语义、工作目录、`Stop` 放行的取值 | Antigravity，本期不取证 | 退出码恒为 0 与绝对路径两条照做；放行取值只改渲染层单点常量 |
 | Antigravity 的 `Stop` 自动继续上限与 `reason` 长度上限 | Antigravity，本期不取证 | 以无新进展连续拦停 8 次自兜底；回执仅含指令与路径键不含简报正文 |
 
