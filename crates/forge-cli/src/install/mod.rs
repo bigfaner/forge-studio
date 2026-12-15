@@ -156,6 +156,26 @@ pub(crate) fn run_with_reporter(
     claude: Option<&str>,
     emit: &mut dyn FnMut(bool, &str),
 ) -> Result<(), InstallError> {
+    run_with_reporter_at(
+        args,
+        home_root,
+        project_root,
+        runner,
+        claude,
+        chrono::Utc::now(),
+        emit,
+    )
+}
+
+pub(crate) fn run_with_reporter_at(
+    args: &InstallArgs,
+    home_root: &Path,
+    project_root: &Path,
+    runner: &dyn CommandRunner,
+    claude: Option<&str>,
+    now_utc: chrono::DateTime<chrono::Utc>,
+    emit: &mut dyn FnMut(bool, &str),
+) -> Result<(), InstallError> {
     let exe = std::env::current_exe()?;
     let layout = host::layout(args.agent, args.scope, home_root, project_root);
     let registry_outcome = match (layout.mcp_channel, layout.mcp_file) {
@@ -224,9 +244,11 @@ pub(crate) fn run_with_reporter(
             let tenets = render::render_method_text(host, TENETS)?;
             block::install(agents_md, &tenets)?;
         }
+        let mut backup_batch = (args.scope == Scope::Project)
+            .then(|| skill::BackupBatch::new(project_root, args.agent, now_utc));
         for (name, content) in SKILLS {
             let files = render::render_skill_files(host, content)?;
-            skill::install_dir(&layout.skill_dir, name, &files)?;
+            skill::install_dir(&layout.skill_dir, name, &files, backup_batch.as_mut())?;
         }
         expert::install(&layout.agents_dir, host)?;
         if args.agent != Agent::Codex {
@@ -234,27 +256,37 @@ pub(crate) fn run_with_reporter(
                 hooks::install(args.agent, args.scope, home_root, project_root, &exe)?;
             report_hooks(&hooks_outcome, emit);
         }
-        match args.agent {
-            Agent::Claude => {}
-            Agent::Antigravity => {
-                for hint in AGY_HINTS {
-                    emit(true, hint);
-                }
-            }
-            Agent::Codex => {
-                emit(true, CODEX_SCOPE_CONFLICT_HINT);
-                if args.scope == Scope::Project {
-                    for hint in CODEX_PROJECT_HINTS {
-                        emit(true, hint);
-                    }
-                }
-            }
+        if let Some(backup_dir) = backup_batch
+            .as_ref()
+            .and_then(skill::BackupBatch::created_dir)
+        {
+            emit(true, &format!("已备份冲突技能到：{}", backup_dir.display()));
         }
+        emit_install_hints(args.agent, args.scope, emit);
     }
     if let Some(outcome) = registry_outcome {
         report_registry(&outcome, emit);
     }
     Ok(())
+}
+
+fn emit_install_hints(agent: Agent, scope: Scope, emit: &mut dyn FnMut(bool, &str)) {
+    match agent {
+        Agent::Claude => {}
+        Agent::Antigravity => {
+            for hint in AGY_HINTS {
+                emit(true, hint);
+            }
+        }
+        Agent::Codex => {
+            emit(true, CODEX_SCOPE_CONFLICT_HINT);
+            if scope == Scope::Project {
+                for hint in CODEX_PROJECT_HINTS {
+                    emit(true, hint);
+                }
+            }
+        }
+    }
 }
 
 fn report_mcpjson(file: &Path, outcome: &mcpjson::Outcome, emit: &mut dyn FnMut(bool, &str)) {
