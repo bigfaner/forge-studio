@@ -17,6 +17,7 @@
 /.forge/tmp/
 /.forge/worktrees/
 /.forge/logs/
+/.forge/backup/
 /.forge/state.json
 /.forge/forge.db
 /.forge/**/*.png
