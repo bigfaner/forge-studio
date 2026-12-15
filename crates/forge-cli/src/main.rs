@@ -1,5 +1,6 @@
 mod agy;
 mod claude;
+mod codex;
 mod completions;
 mod hook;
 mod install;
@@ -35,6 +36,8 @@ enum Cli {
     Claude(claude::ClaudeArgs),
     #[command(about = "在指定目录启动 agy 会话")]
     Agy(agy::AgyArgs),
+    #[command(about = "在指定目录启动 Codex CLI 会话")]
+    Codex(codex::CodexArgs),
     #[command(about = "worktree 管理（完整单词子命令）")]
     Worktree(worktree::WorktreeArgs),
     #[command(about = "输出动态 Tab 补全注册脚本")]
@@ -121,6 +124,7 @@ fn main() -> ExitCode {
         Cli::Version(args) => version::run(&args),
         Cli::Claude(args) => claude::run(&args),
         Cli::Agy(args) => agy::run(&args),
+        Cli::Codex(args) => codex::run(&args),
         Cli::Worktree(args) => args.run(),
         Cli::Completions(args) => {
             let mut command = Cli::command();
