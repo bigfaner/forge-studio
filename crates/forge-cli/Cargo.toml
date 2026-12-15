@@ -16,11 +16,16 @@ forge-dispatch.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
 serde_json.workspace = true
+toml_edit.workspace = true
+chrono.workspace = true
 
 forge-db.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[package.metadata.cargo-machete]
+ignored = ["chrono"]
 
 [lints]
 workspace = true

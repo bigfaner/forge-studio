@@ -7,6 +7,7 @@ pub(crate) mod expert;
 pub(crate) mod hooks;
 pub(crate) mod host;
 pub(crate) mod mcpjson;
+pub(crate) mod mcptoml;
 pub(crate) mod permissions;
 pub(crate) mod registry;
 pub(crate) mod render;

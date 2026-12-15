@@ -25,6 +25,7 @@ schemars = "1"
 sha2 = "0.11"
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+toml_edit = { version = "0.22", default-features = false, features = ["parse", "display"] }
 thiserror = "2"
 clap = { version = "4.6", features = ["derive"] }
 clap_complete = { version = "4.6", features = ["unstable-dynamic"] }
