@@ -675,7 +675,7 @@ fn agy_worker_without_root_conversation_id_is_blocked_via_transcript_task_id() {
     std::fs::write(
         &worker_transcript,
         format!(
-            "{{\"step_index\":0,\"content\":\"- TASK_ID: {SLUG}/{}\\n完成实现并提交\"}}\n",
+            "{{\"step_index\":0,\"content\":\"- TASK_KEY: {SLUG}/{}\\n完成实现并提交\"}}\n",
             claimed.local_id
         ),
     )
@@ -697,7 +697,7 @@ fn agy_worker_without_root_conversation_id_is_blocked_via_transcript_task_id() {
         .expect("hook stop")
     };
     let StopDecision::Block(StopBlock::Text(reason)) = decision else {
-        panic!("无 rootConversationId 的 Agy worker 应经 transcript TASK_ID 拦停：{decision:?}");
+        panic!("无 rootConversationId 的 Agy worker 应经 transcript TASK_KEY 拦停：{decision:?}");
     };
     assert!(reason.contains("submit_task"), "{reason}");
     assert!(

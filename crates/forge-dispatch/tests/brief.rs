@@ -76,7 +76,7 @@ fn brief_is_deterministic_and_carries_verbatim_goal_criteria_scope_context_and_p
         "{first}"
     );
     for line in [
-        "- TASK_ID: spec-slug/1.2",
+        "- TASK_KEY: spec-slug/1.2",
         "- PROJECT_ROOT: ",
         "- TASK_DIR: ",
         "- RESUME_FILE: ",

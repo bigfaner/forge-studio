@@ -995,14 +995,16 @@ fn locate_attempt(
 }
 
 /// 扫描 transcript 前若干行（兼容块数组与 `- ` 列表前缀），取首个
-/// `TASK_ID: <slug>/<local_id>`。
+/// `TASK_KEY: <slug>/<local_id>`（兼容旧 `TASK_ID: `）。
 fn transcript_task_id(path: &str) -> Option<String> {
     let raw = std::fs::read_to_string(path).ok()?;
     for line in raw.lines().take(TRANSCRIPT_SCAN_LINES) {
-        let Some(index) = line.find("TASK_ID: ") else {
+        let rest = ["TASK_KEY: ", "TASK_ID: "]
+            .into_iter()
+            .find_map(|prefix| line.find(prefix).map(|index| &line[index + prefix.len()..]));
+        let Some(rest) = rest else {
             continue;
         };
-        let rest = &line[index + "TASK_ID: ".len()..];
         let value: String = rest
             .chars()
             .take_while(|c| !matches!(c, '"' | ' ' | '\\' | '\n'))
@@ -1030,9 +1032,9 @@ mod tests {
         std::fs::write(
             &path,
             concat!(
-                r#"{"type":"user","message":{"content":[{"type":"text","text":"- 任务目录锚点：TASK_ID: demo-slug/3.2\n缩进行为绝对路径"}]}}"#,
+                r#"{"type":"user","message":{"content":[{"type":"text","text":"- 任务目录锚点：TASK_KEY: demo-slug/3.2\n缩进行为绝对路径"}]}}"#,
                 "\n",
-                r#"{"type":"assistant","message":{"content":" TASK_ID: other/9 "}}"#,
+                r#"{"type":"assistant","message":{"content":" TASK_KEY: other/9 "}}"#,
             ),
         )
         .expect("write transcript");

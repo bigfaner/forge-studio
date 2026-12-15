@@ -321,7 +321,7 @@ fn claude_task_dispatch_rewrites_prompt_and_keeps_unchanged_fields() {
     assert_eq!(updated["description"], "派发 worker");
     let prompt = updated["prompt"].as_str().expect("prompt");
     assert!(
-        prompt.contains(&format!("TASK_ID: {SLUG}/{LOCAL_ID}")),
+        prompt.contains(&format!("TASK_KEY: {SLUG}/{LOCAL_ID}")),
         "{prompt}"
     );
     assert!(
@@ -590,7 +590,7 @@ fn worker_stop_locates_via_transcript_task_id() {
     std::fs::write(
         &transcript,
         concat!(
-            r##"{"type":"user","message":{"content":[{"type":"text","text":"# hook 内核：TASK_ID: hook-spec/1.1\n## 验收条件"}]}}"##,
+            r##"{"type":"user","message":{"content":[{"type":"text","text":"# hook 内核：TASK_KEY: hook-spec/1.1\n## 验收条件"}]}}"##,
             "\n"
         ),
     )
@@ -662,7 +662,7 @@ fn agy_dispatch_records_expected_type_and_rewrites_prompt() {
     assert_eq!(overwrite.len(), 1, "顶层浅合并只覆写 Prompt：{overwrite:?}");
     let prompt = overwrite["Prompt"].as_str().expect("prompt");
     assert!(prompt.contains("## 核心纪律"), "Agy 合并注入恒定纪律");
-    assert!(prompt.contains("TASK_ID: "), "Prompt 改写为任务简报");
+    assert!(prompt.contains("TASK_KEY: "), "Prompt 改写为任务简报");
     let guard = lock(&fx.shared);
     let expected = payloads(&guard, "attempt", "attempt.expected_type");
     assert_eq!(expected.len(), 1, "恰记一行期望类型：{expected:?}");

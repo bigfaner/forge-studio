@@ -639,7 +639,7 @@ mod tests {
         assert!(text.contains("AC 逐项核查不变量"), "{text}");
         assert!(text.contains("按需加载 submit-task 技能"), "{text}");
         assert!(!text.contains('{'), "零花括号占位变量");
-        assert!(!text.contains("TASK_ID: "), "不含任务键实值");
+        assert!(!text.contains("TASK_KEY: "), "不含任务键实值");
         assert!(!text.contains("质量门禁"), "不按复杂度选门禁");
         assert!(text.chars().count() < 10_000, "远低于一万字符上限");
     }

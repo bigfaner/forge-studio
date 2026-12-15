@@ -247,7 +247,7 @@ pub fn compose_dispatch_brief(
 fn meta_block(task: &BriefTask, paths: &BriefPaths) -> String {
     let mut lines = vec![
         "## 元数据".to_owned(),
-        format!("- TASK_ID: {}/{}", task.slug, task.local_id),
+        format!("- TASK_KEY: {}/{}", task.slug, task.local_id),
         format!("- PROJECT_ROOT: {}", display(paths.project_root.as_path())),
         format!("- TASK_DIR: {}", display(paths.task_dir.as_path())),
         format!("- RESUME_FILE: {}", display(paths.resume_file().as_path())),
