@@ -84,8 +84,6 @@ pub struct PreToolUseDispatch<'a> {
     pub paths: &'a DispatchPaths,
     /// 简报 `<resume>` 段的效度域（调用方按当前 HEAD / 基线解析，fail-soft 空串）。
     pub validity_domain: &'a str,
-    /// Antigravity 无法在 `SessionStart` 区分 worker 时，由 `PreToolUse` 合并注入恒定纪律。
-    pub worker_core: Option<&'a str>,
     pub tool: DispatchTool,
 }
 
@@ -221,11 +219,7 @@ fn agy_dispatch(
                 Err(reason) => return Ok(PreToolUseOutcome::Deny(reason)),
             };
             record_expected_type(conn, clock, input, &attempt, type_name)?;
-            let brief = compose_task_brief(conn, input, &attempt)?;
-            match input.worker_core.filter(|core| !core.trim().is_empty()) {
-                Some(core) => format!("{core}\n\n{brief}"),
-                None => brief,
-            }
+            compose_task_brief(conn, input, &attempt)?
         }
         DispatchKind::Triage => {
             if let Err(reason) = verify_triage(conn, clock, input, &placeholder, type_name) {
@@ -664,6 +658,16 @@ pub fn worker_start(
     {
         return Ok(WorkerStartOutcome::default());
     }
+    if input.agent_type.is_none() {
+        return worker_start_by_expected_type(
+            &log,
+            &project_key,
+            &slug,
+            &events,
+            &in_flight,
+            input,
+        );
+    }
     let matched_attempts: Vec<&&AttemptRecord> = in_flight
         .iter()
         .filter(|record| type_matches(record, input.agent_type))
@@ -732,6 +736,61 @@ fn has_worker_started(events: &[DispatchEvent], attempt_id: &str) -> bool {
         event.entity_id.as_deref() == Some(attempt_id)
             && event.event_type == EventType::AttemptWorkerStarted
     })
+}
+
+fn worker_start_by_expected_type(
+    log: &EventLog<'_>,
+    project_key: &str,
+    slug: &str,
+    events: &[DispatchEvent],
+    in_flight: &[&AttemptRecord],
+    input: &WorkerStartInput<'_>,
+) -> Result<WorkerStartOutcome, DispatchError> {
+    let expected_unstarted: Vec<(&AttemptRecord, String)> = in_flight
+        .iter()
+        .filter(|record| !has_worker_started(events, &record.attempt_id))
+        .filter_map(|record| expected_type_for(events, &record.attempt_id).map(|ty| (*record, ty)))
+        .collect();
+    if expected_unstarted.is_empty() {
+        return Ok(WorkerStartOutcome::default());
+    }
+    if expected_unstarted.len() == 1 {
+        let (record, expected_type) = &expected_unstarted[0];
+        log.append(&DispatchAppend {
+            project_key: project_key.to_owned(),
+            slug: Some(slug.to_owned()),
+            event_type: EventType::AttemptWorkerStarted,
+            entity_id: Some(record.attempt_id.clone()),
+            session_id: Some(input.session_id.to_owned()),
+            payload: serde_json::json!({
+                "task_id": record.claim.task_id,
+                "worker_agent_id": input.agent_id,
+                "agent_type": expected_type,
+                "matched_generic": expected_type == GENERIC_WORKER,
+            }),
+        })?;
+    }
+    Ok(WorkerStartOutcome {
+        inject: Some(input.worker_core.to_owned()),
+        diagnostics: Vec::new(),
+    })
+}
+
+fn expected_type_for(events: &[DispatchEvent], attempt_id: &str) -> Option<String> {
+    events
+        .iter()
+        .rev()
+        .find(|event| {
+            event.entity_id.as_deref() == Some(attempt_id)
+                && event.event_type == EventType::AttemptExpectedType
+        })
+        .and_then(|event| serde_json::from_str::<ExpectedTypePayload>(&event.payload_json).ok())
+        .and_then(|payload| payload.expected_types.into_iter().next())
+}
+
+#[derive(serde::Deserialize)]
+struct ExpectedTypePayload {
+    expected_types: Vec<String>,
 }
 
 /// 无活跃绑定（含已解绑）时按 `(session_id, agent_id)` 回落 `attempt` 流：

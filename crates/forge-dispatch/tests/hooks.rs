@@ -234,10 +234,6 @@ fn dispatch(
     tool: DispatchTool,
 ) -> Result<PreToolUseOutcome, forge_dispatch::errors::DispatchError> {
     let guard = lock(&fx.shared);
-    let worker_core = match &tool {
-        DispatchTool::Agy { .. } => Some("## 核心纪律\n必须调用 submit_task 结算"),
-        DispatchTool::Claude { .. } => None,
-    };
     pre_tool_use_dispatch(
         &guard,
         clock,
@@ -246,7 +242,6 @@ fn dispatch(
             from_main_session: from_main,
             paths: &fx.paths,
             validity_domain: "head-sha",
-            worker_core,
             tool,
         },
     )
@@ -661,13 +656,40 @@ fn agy_dispatch_records_expected_type_and_rewrites_prompt() {
     };
     assert_eq!(overwrite.len(), 1, "顶层浅合并只覆写 Prompt：{overwrite:?}");
     let prompt = overwrite["Prompt"].as_str().expect("prompt");
-    assert!(prompt.contains("## 核心纪律"), "Agy 合并注入恒定纪律");
+    assert!(
+        !prompt.contains("## 核心纪律"),
+        "Agy 首条 Prompt 保持纯任务简报"
+    );
     assert!(prompt.contains("TASK_KEY: "), "Prompt 改写为任务简报");
     let guard = lock(&fx.shared);
     let expected = payloads(&guard, "attempt", "attempt.expected_type");
     assert_eq!(expected.len(), 1, "恰记一行期望类型：{expected:?}");
     let payload: serde_json::Value = serde_json::from_str(&expected[0]).expect("json");
     assert_eq!(payload["expected_types"][0], GENERIC_WORKER);
+    drop(guard);
+
+    let started = start_worker(&fx, &clock, SESSION, "agy:child-1", None);
+    assert_eq!(
+        started.inject.as_deref(),
+        Some(WORKER_CORE),
+        "Agy SessionStart 无 TypeName 时凭 expected_type 绑定并注入 WORKER_CORE"
+    );
+    let unrelated = start_worker(&fx, &clock, SESSION, "agy:child-unrelated", None);
+    assert_eq!(
+        unrelated.inject, None,
+        "无待启动 expected_type 尝试的非任务子代理不注入纪律"
+    );
+    let guard = lock(&fx.shared);
+    let ws = payloads(&guard, "attempt", "attempt.worker_started");
+    assert_eq!(ws.len(), 1, "恰绑一次 worker_started：{ws:?}");
+    let ws_payload: serde_json::Value = serde_json::from_str(&ws[0]).expect("json");
+    assert_eq!(ws_payload["worker_agent_id"], "agy:child-1");
+    assert_eq!(ws_payload["agent_type"], GENERIC_WORKER);
+    assert_eq!(
+        payloads(&guard, "attempt", "attempt.agent_type_mismatch").len(),
+        0,
+        "非任务子代理不应误记类型偏离"
+    );
 }
 
 #[test]
