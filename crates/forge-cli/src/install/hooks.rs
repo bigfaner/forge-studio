@@ -84,14 +84,12 @@ fn entries(agent: Agent) -> Vec<Entry> {
                 cli: "stop",
             },
         ],
+        Agent::Codex => Vec::new(),
     }
 }
 
 fn agent_flag(agent: Agent) -> &'static str {
-    match agent {
-        Agent::Claude => "claude",
-        Agent::Antigravity => "agy",
-    }
+    agent.as_str()
 }
 
 fn command(exe: &Path, entry: &Entry, agent: Agent) -> String {
@@ -119,6 +117,8 @@ fn hooks_file(agent: Agent, scope: Scope, home_root: &Path, project_root: &Path)
             home_root.join(".gemini").join("config").join("hooks.json")
         }
         (Agent::Antigravity, Scope::Project) => project_root.join(".agents").join("hooks.json"),
+        (Agent::Codex, Scope::User) => home_root.join(".codex").join("hooks.json"),
+        (Agent::Codex, Scope::Project) => project_root.join(".codex").join("hooks.json"),
     }
 }
 
@@ -129,10 +129,14 @@ pub(crate) fn install(
     project_root: &Path,
     exe: &Path,
 ) -> Result<Outcome, io::Error> {
+    if agent == Agent::Codex {
+        return Ok(Outcome::Absent);
+    }
     let file = hooks_file(agent, scope, home_root, project_root);
     match agent {
         Agent::Claude => claude_install(&file, exe),
         Agent::Antigravity => antigravity_install(&file, exe),
+        Agent::Codex => Ok(Outcome::Absent),
     }
 }
 
@@ -142,10 +146,14 @@ pub(crate) fn uninstall(
     home_root: &Path,
     project_root: &Path,
 ) -> Result<Outcome, io::Error> {
+    if agent == Agent::Codex {
+        return Ok(Outcome::Absent);
+    }
     let file = hooks_file(agent, scope, home_root, project_root);
     match agent {
         Agent::Claude => claude_uninstall(&file),
         Agent::Antigravity => antigravity_uninstall(&file),
+        Agent::Codex => Ok(Outcome::Absent),
     }
 }
 

@@ -5,6 +5,7 @@ pub(crate) fn session_prefix(agent: Agent) -> &'static str {
     match agent {
         Agent::Claude => "claude-code:",
         Agent::Antigravity => "agy:",
+        Agent::Codex => "codex:",
     }
 }
 

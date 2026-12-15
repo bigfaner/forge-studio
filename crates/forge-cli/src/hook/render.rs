@@ -35,6 +35,7 @@ pub(crate) fn render(agent: Agent, entry: EntryKind, outcome: &HookOutcome) -> O
     match agent {
         Agent::Claude => claude(entry, outcome),
         Agent::Antigravity => antigravity(entry, outcome),
+        Agent::Codex => None,
     }
 }
 

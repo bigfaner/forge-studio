@@ -232,3 +232,62 @@ fn tenets_block_carries_no_scheduling_content() {
     assert!(!install::TENETS.contains("task-loop"));
     assert!(!install::TENETS.contains("worker"));
 }
+
+#[test]
+fn codex_install_writes_skills_and_openai_yaml_by_scope() {
+    let home = must(tempdir());
+    let project = must(tempdir());
+    let runner = NoopRunner;
+
+    must(install::run(
+        &InstallArgs {
+            agent: Agent::Codex,
+            scope: Scope::User,
+            uninstall: false,
+        },
+        home.path(),
+        project.path(),
+        &runner,
+        None,
+    ));
+
+    for (name, content) in SKILLS {
+        let dir = home.path().join(".codex").join("skills").join(name);
+        assert_eq!(
+            must(fs::read_to_string(dir.join("SKILL.md"))),
+            must(render_method_text(Host::Codex, content)),
+        );
+        let yaml = dir.join("agents").join("openai.yaml");
+        if *name == "grilling" {
+            assert!(must(fs::read_to_string(yaml)).contains("allow_implicit_invocation: false"));
+        } else {
+            assert!(!yaml.exists());
+        }
+    }
+
+    must(install::run(
+        &InstallArgs {
+            agent: Agent::Codex,
+            scope: Scope::Project,
+            uninstall: false,
+        },
+        home.path(),
+        project.path(),
+        &runner,
+        None,
+    ));
+
+    for (name, content) in SKILLS {
+        let dir = project.path().join(".agents").join("skills").join(name);
+        assert_eq!(
+            must(fs::read_to_string(dir.join("SKILL.md"))),
+            must(render_method_text(Host::Codex, content)),
+        );
+        let yaml = dir.join("agents").join("openai.yaml");
+        if *name == "grilling" {
+            assert!(must(fs::read_to_string(yaml)).contains("allow_implicit_invocation: false"));
+        } else {
+            assert!(!yaml.exists());
+        }
+    }
+}

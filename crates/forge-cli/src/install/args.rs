@@ -5,6 +5,17 @@ pub(crate) enum Agent {
     Claude,
     #[value(name = "agy")]
     Antigravity,
+    Codex,
+}
+
+impl Agent {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Agent::Claude => "claude",
+            Agent::Antigravity => "agy",
+            Agent::Codex => "codex",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
@@ -25,7 +36,10 @@ impl std::fmt::Display for Scope {
 
 #[derive(Debug, Parser)]
 pub(crate) struct InstallArgs {
-    #[arg(long, help = "目标 agent，只接受 claude 或 agy，其余值报错退出码 2")]
+    #[arg(
+        long,
+        help = "目标 agent，只接受 claude、agy 或 codex，其余值报错退出码 2"
+    )]
     pub(crate) agent: Agent,
 
     #[arg(

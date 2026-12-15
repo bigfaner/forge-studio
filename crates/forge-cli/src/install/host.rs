@@ -8,6 +8,7 @@ use super::args::{Agent, Scope};
 pub(crate) enum McpChannel {
     Registry,
     JsonFile,
+    TomlFile,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,13 +71,29 @@ pub(crate) fn layout(agent: Agent, scope: Scope, home_root: &Path, project_root:
             agents_dir: project_root.join(".agents").join("agents"),
             settings_file: None,
         },
+        (Agent::Codex, Scope::User) => Layout {
+            mcp_channel: McpChannel::TomlFile,
+            mcp_file: Some(home_root.join(".codex").join("config.toml")),
+            agents_md: Some(home_root.join(".codex").join("AGENTS.md")),
+            skill_dir: home_root.join(".codex").join("skills"),
+            agents_dir: home_root.join(".codex").join("agents"),
+            settings_file: None,
+        },
+        (Agent::Codex, Scope::Project) => Layout {
+            mcp_channel: McpChannel::TomlFile,
+            mcp_file: Some(project_root.join(".codex").join("config.toml")),
+            agents_md: None,
+            skill_dir: project_root.join(".agents").join("skills"),
+            agents_dir: project_root.join(".codex").join("agents"),
+            settings_file: None,
+        },
     }
 }
 
 pub(crate) fn duplicate_policy(agent: Agent) -> DuplicatePolicy {
     match agent {
         Agent::Claude => DuplicatePolicy::Skip,
-        Agent::Antigravity => DuplicatePolicy::Overwrite,
+        Agent::Antigravity | Agent::Codex => DuplicatePolicy::Overwrite,
     }
 }
 
@@ -181,5 +198,43 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn codex_user_paths() {
+        let l = layout(Agent::Codex, Scope::User, &home(), &project());
+        assert_eq!(l.mcp_channel, McpChannel::TomlFile);
+        assert_eq!(
+            l.mcp_file.as_deref(),
+            Some(Path::new("HOME/.codex/config.toml"))
+        );
+        assert_eq!(
+            l.agents_md.as_deref(),
+            Some(Path::new("HOME/.codex/AGENTS.md"))
+        );
+        assert_eq!(l.skill_dir, Path::new("HOME/.codex/skills"));
+        assert_eq!(l.agents_dir, Path::new("HOME/.codex/agents"));
+        assert_eq!(l.settings_file, None);
+        assert_eq!(duplicate_policy(Agent::Codex), DuplicatePolicy::Overwrite);
+    }
+
+    #[test]
+    fn codex_project_paths() {
+        let l = layout(Agent::Codex, Scope::Project, &home(), &project());
+        assert_eq!(l.mcp_channel, McpChannel::TomlFile);
+        assert_eq!(
+            l.mcp_file.as_deref(),
+            Some(Path::new("PROJECT/.codex/config.toml"))
+        );
+        assert_eq!(l.agents_md, None);
+        assert_eq!(l.skill_dir, Path::new("PROJECT/.agents/skills"));
+        assert_eq!(l.agents_dir, Path::new("PROJECT/.codex/agents"));
+        assert_eq!(l.settings_file, None);
+    }
+
+    #[test]
+    fn codex_user_never_targets_home_agents_skills() {
+        let l = layout(Agent::Codex, Scope::User, &home(), &project());
+        assert!(!l.skill_dir.starts_with(home().join(".agents")));
     }
 }

@@ -1,11 +1,3 @@
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "消费方（install/mod.rs 接线）由同一 spec 的后续任务接入"
-    )
-)]
-
 use std::fmt;
 use std::fs;
 use std::io;

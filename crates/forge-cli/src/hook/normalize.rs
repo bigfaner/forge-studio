@@ -76,6 +76,9 @@ pub(crate) fn normalize(
     agent: Agent,
     raw: &str,
 ) -> Result<NormalizedInput, String> {
+    if agent == Agent::Codex {
+        return Err("Codex 调度 hooks 尚未接入".to_owned());
+    }
     let value: Value =
         serde_json::from_str(raw).map_err(|error| format!("标准输入不是合法 JSON：{error}"))?;
     let object = value
@@ -87,6 +90,7 @@ pub(crate) fn normalize(
             let call = match agent {
                 Agent::Claude => claude_tool_call(object),
                 Agent::Antigravity => agy_tool_call(object),
+                Agent::Codex => ToolCall::PassThrough,
             };
             Ok(NormalizedInput::PreToolUse { session, call })
         }
@@ -111,7 +115,7 @@ fn session_of(agent: Agent, object: &serde_json::Map<String, Value>) -> SessionC
     let raw_session = str_field(
         object,
         match agent {
-            Agent::Claude => "session_id",
+            Agent::Claude | Agent::Codex => "session_id",
             Agent::Antigravity => "conversationId",
         },
     );
@@ -119,14 +123,14 @@ fn session_of(agent: Agent, object: &serde_json::Map<String, Value>) -> SessionC
         .as_deref()
         .map(|s| prefixed_session_id(agent, s));
     let is_worker = match agent {
-        Agent::Claude => str_field(object, "agent_id").is_some(),
+        Agent::Claude | Agent::Codex => str_field(object, "agent_id").is_some(),
         Agent::Antigravity => {
             let root = str_field(object, "rootConversationId");
             root.is_some() && root != str_field(object, "conversationId")
         }
     };
     let root_session_id = match agent {
-        Agent::Claude => None,
+        Agent::Claude | Agent::Codex => None,
         Agent::Antigravity => {
             str_field(object, "rootConversationId").map(|root| prefixed_session_id(agent, &root))
         }
@@ -137,7 +141,7 @@ fn session_of(agent: Agent, object: &serde_json::Map<String, Value>) -> SessionC
         cwd: str_field(object, "cwd"),
         agent_id: str_field(object, "agent_id"),
         agent_type: match agent {
-            Agent::Claude => str_field(object, "agent_type"),
+            Agent::Claude | Agent::Codex => str_field(object, "agent_type"),
             Agent::Antigravity => str_field(object, "TypeName"),
         },
         is_worker,

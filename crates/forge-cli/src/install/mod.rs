@@ -18,8 +18,8 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use args::Agent;
 pub(crate) use args::InstallArgs;
+use args::{Agent, Scope};
 pub(crate) use block::write_atomic;
 pub(crate) use forge_infra::ports::CommandRunner;
 
@@ -94,6 +94,7 @@ fn render_host(agent: Agent) -> render::Host {
     match agent {
         Agent::Claude => render::Host::ClaudeCode,
         Agent::Antigravity => render::Host::Antigravity,
+        Agent::Codex => render::Host::Codex,
     }
 }
 
@@ -106,6 +107,13 @@ impl From<io::Error> for InstallError {
 const AGY_HINTS: [&str; 2] = [
     "提示：请在 Antigravity App 界面放行 forge 的 MCP 工具（App 侧权限不在本命令写入范围内）。",
     "提示：全局与项目级同时定义同名服务 forge 时会冲突，先运行的服务占住名字。",
+];
+
+const CODEX_SCOPE_CONFLICT_HINT: &str =
+    "提示：用户级与项目级同时定义同名服务 forge 时会冲突，请避免两级同时安装。";
+const CODEX_PROJECT_HINTS: [&str; 2] = [
+    "提示：项目级 .codex/config.toml 仅在 Codex 受信任项目中生效。",
+    "提示：项目级 .agents/skills/ 与 Antigravity 项目级技能路径重合，请留意跨宿主覆盖冲突风险。",
 ];
 
 /// 卸载清场的收尾：目录只在变空时移除（NotFound / 非空都视为无需处理），尽力而为不阻塞卸载。
@@ -163,16 +171,31 @@ pub(crate) fn run_with_reporter(
                 let entry = match args.agent {
                     Agent::Claude => mcpjson::service_entry(&exe),
                     Agent::Antigravity => mcpjson::antigravity_entry(&exe),
+                    Agent::Codex => {
+                        return Err(InstallError::Io(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "Codex 不使用 JSON MCP 配置",
+                        )));
+                    }
                 };
                 mcpjson::install(&file, entry, host::duplicate_policy(args.agent))?
             };
             report_mcpjson(&file, &json_outcome, emit);
             None
         }
-        (host::McpChannel::JsonFile, None) => {
+        (host::McpChannel::TomlFile, Some(file)) => {
+            let toml_outcome = if args.uninstall {
+                mcptoml::uninstall(&file)?
+            } else {
+                mcptoml::install(&file, &exe, host::duplicate_policy(args.agent))?
+            };
+            report_mcptoml(&file, &toml_outcome, emit);
+            None
+        }
+        (host::McpChannel::JsonFile | host::McpChannel::TomlFile, None) => {
             return Err(InstallError::Io(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "落点表缺少 MCP JSON 文件路径",
+                "落点表缺少 MCP 配置文件路径",
             )));
         }
     };
@@ -184,30 +207,47 @@ pub(crate) fn run_with_reporter(
             block::uninstall(agents_md)?;
         }
         for (name, _) in SKILLS {
-            skill::uninstall(&layout.skill_dir.join(name).join("SKILL.md"))?;
+            skill::uninstall_dir(&layout.skill_dir, name, skill::MANAGED_REL_PATHS)?;
         }
         expert::uninstall(&layout.agents_dir, render_host(args.agent))?;
-        let hooks_outcome = hooks::uninstall(args.agent, args.scope, home_root, project_root)?;
-        report_hooks(&hooks_outcome, emit);
+        if args.agent != Agent::Codex {
+            let hooks_outcome = hooks::uninstall(args.agent, args.scope, home_root, project_root)?;
+            report_hooks(&hooks_outcome, emit);
+        }
     } else {
         if let Some(settings) = &layout.settings_file {
             let outcome = permissions::install(settings)?;
             report_permissions(&outcome, emit);
         }
+        let host = render_host(args.agent);
         if let Some(agents_md) = &layout.agents_md {
-            let tenets = render::render_method_text(render_host(args.agent), TENETS)?;
+            let tenets = render::render_method_text(host, TENETS)?;
             block::install(agents_md, &tenets)?;
         }
         for (name, content) in SKILLS {
-            let rendered = render::render_method_text(render_host(args.agent), content)?;
-            skill::install(&layout.skill_dir.join(name).join("SKILL.md"), &rendered)?;
+            let files = render::render_skill_files(host, content)?;
+            skill::install_dir(&layout.skill_dir, name, &files)?;
         }
-        expert::install(&layout.agents_dir, render_host(args.agent))?;
-        let hooks_outcome = hooks::install(args.agent, args.scope, home_root, project_root, &exe)?;
-        report_hooks(&hooks_outcome, emit);
-        if args.agent == Agent::Antigravity {
-            for hint in AGY_HINTS {
-                emit(true, hint);
+        expert::install(&layout.agents_dir, host)?;
+        if args.agent != Agent::Codex {
+            let hooks_outcome =
+                hooks::install(args.agent, args.scope, home_root, project_root, &exe)?;
+            report_hooks(&hooks_outcome, emit);
+        }
+        match args.agent {
+            Agent::Claude => {}
+            Agent::Antigravity => {
+                for hint in AGY_HINTS {
+                    emit(true, hint);
+                }
+            }
+            Agent::Codex => {
+                emit(true, CODEX_SCOPE_CONFLICT_HINT);
+                if args.scope == Scope::Project {
+                    for hint in CODEX_PROJECT_HINTS {
+                        emit(true, hint);
+                    }
+                }
             }
         }
     }
@@ -227,6 +267,21 @@ fn report_mcpjson(file: &Path, outcome: &mcpjson::Outcome, emit: &mut dyn FnMut(
             emit(true, &format!("{name}：{outcome}"));
         }
         mcpjson::Outcome::Skipped | mcpjson::Outcome::Absent => {
+            emit(false, &format!("{name}：{outcome}"));
+        }
+    }
+}
+
+fn report_mcptoml(file: &Path, outcome: &mcptoml::Outcome, emit: &mut dyn FnMut(bool, &str)) {
+    let name = match file.file_name() {
+        Some(n) => n.to_string_lossy().into_owned(),
+        None => String::new(),
+    };
+    match outcome {
+        mcptoml::Outcome::Written | mcptoml::Outcome::Removed => {
+            emit(true, &format!("{name}：{outcome}"));
+        }
+        mcptoml::Outcome::Skipped | mcptoml::Outcome::Absent => {
             emit(false, &format!("{name}：{outcome}"));
         }
     }

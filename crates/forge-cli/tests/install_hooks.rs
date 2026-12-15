@@ -155,12 +155,14 @@ fn repeated_install_is_idempotent_for_both_hosts() {
                 .join(".gemini")
                 .join("config")
                 .join("hooks.json"),
+            Agent::Codex => continue,
         };
         let root = read_json(&file);
         let text = must(serde_json::to_string(&root));
         let needle = match agent {
             Agent::Claude => "hook stop --agent claude",
             Agent::Antigravity => "hook stop --agent agy",
+            Agent::Codex => continue,
         };
         assert_eq!(
             text.matches(needle).count(),

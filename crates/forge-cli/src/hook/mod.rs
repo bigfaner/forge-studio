@@ -377,6 +377,7 @@ fn agent_label(agent: Agent) -> &'static str {
     match agent {
         Agent::Claude => "claude-code",
         Agent::Antigravity => "agy",
+        Agent::Codex => "codex",
     }
 }
 
@@ -401,6 +402,7 @@ impl HookExpertProbe {
         let path = match self.agent {
             Agent::Claude => dir.join(format!("{expert}.md")),
             Agent::Antigravity => dir.join(expert).join("agent.md"),
+            Agent::Codex => dir.join(format!("{expert}.toml")),
         };
         std::fs::metadata(&path).is_ok_and(|meta| meta.is_file())
     }
@@ -463,6 +465,7 @@ fn pre_tool_use(agent: Agent, session: &normalize::SessionCtx, call: &ToolCall) 
             HookOutcome::RewriteInput(Value::Object(updated))
         }
         Agent::Antigravity => HookOutcome::RewriteInput(Value::Object(session_params)),
+        Agent::Codex => HookOutcome::Pass,
     }
 }
 
