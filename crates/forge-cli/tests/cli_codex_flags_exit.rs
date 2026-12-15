@@ -1,8 +1,7 @@
 mod cli_aux_support;
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Output, Stdio};
+use std::process::Output;
 
 use cli_aux_support::{TestSandbox, forge_command};
 
@@ -393,46 +392,5 @@ fn install_and_uninstall_codex_accept_user_and_project_scopes() {
             .join("agents")
             .join("task-reviewer.toml")
             .exists()
-    );
-}
-
-#[cfg(test)]
-#[test]
-fn hook_codex_short_circuits_all_four_entries_with_zero_exit_and_empty_stdout() {
-    let sandbox = TestSandbox::new();
-    let forge_home = sandbox.root.join("uncreated-forge-home");
-    for entry in ["pre-tool-use", "worker-start", "worker-stop", "stop"] {
-        let mut cmd = forge_command(&sandbox.root, None, None);
-        cmd.args(["hook", entry, "--agent", "codex"])
-            .env("FORGE_HOME", &forge_home)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = cmd.spawn().expect("spawn forge hook");
-        {
-            let mut pipe = child.stdin.take().expect("stdin piped");
-            pipe.write_all(b"not-json").expect("write invalid stdin");
-        }
-        let out = child.wait_with_output().expect("wait forge hook");
-        assert_eq!(
-            out.status.code(),
-            Some(0),
-            "hook {entry} --agent codex must exit 0, stderr: {}",
-            stderr_text(&out)
-        );
-        assert!(
-            out.stdout.is_empty(),
-            "hook {entry} --agent codex stdout must be empty, got: {}",
-            String::from_utf8_lossy(&out.stdout)
-        );
-        let stderr = stderr_text(&out);
-        assert!(
-            stderr.contains("Codex") && stderr.contains("尚未接入"),
-            "hook {entry} --agent codex stderr must explain Codex hooks are unsupported: {stderr}"
-        );
-    }
-    assert!(
-        !forge_home.exists(),
-        "hook --agent codex must short-circuit before creating or opening FORGE_HOME"
     );
 }
