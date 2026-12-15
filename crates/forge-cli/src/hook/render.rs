@@ -232,4 +232,29 @@ mod tests {
         assert!(!text.contains("## 任务目标"), "回执不含简报正文");
         assert_eq!(session_prefix(Agent::Claude), "claude-code:");
     }
+
+    #[test]
+    fn codex_renders_none_for_all_entries_and_outcomes() {
+        let outcomes = [
+            HookOutcome::Pass,
+            HookOutcome::Inject("text".to_owned()),
+            HookOutcome::Deny("reason".to_owned()),
+            HookOutcome::RewriteInput(json!({ "a": 1 })),
+            HookOutcome::StopReason("stop".to_owned()),
+            HookOutcome::Diagnostics(vec!["diag".to_owned()]),
+        ];
+        for entry in [
+            EntryKind::PreToolUse,
+            EntryKind::WorkerStart,
+            EntryKind::WorkerStop,
+            EntryKind::Stop,
+        ] {
+            for outcome in &outcomes {
+                assert!(
+                    render(Agent::Codex, entry, outcome).is_none(),
+                    "Codex 尚未接入渲染应恒为 None：{entry:?} / {outcome:?}"
+                );
+            }
+        }
+    }
 }

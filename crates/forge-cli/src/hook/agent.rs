@@ -29,6 +29,11 @@ mod tests {
     }
 
     #[test]
+    fn codex_maps_to_the_codex_prefix() {
+        assert_eq!(session_prefix(Agent::Codex), "codex:");
+    }
+
+    #[test]
     fn prefixed_session_id_prepends_the_agent_prefix() {
         assert_eq!(
             prefixed_session_id(Agent::Claude, "abc-123"),
@@ -37,6 +42,10 @@ mod tests {
         assert_eq!(
             prefixed_session_id(Agent::Antigravity, "conv-9"),
             "agy:conv-9"
+        );
+        assert_eq!(
+            prefixed_session_id(Agent::Codex, "thread-1"),
+            "codex:thread-1"
         );
     }
 }

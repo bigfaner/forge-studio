@@ -1,4 +1,4 @@
-//! `forge hook <入口> --agent <claude|agy>`：读标准输入 JSON → 归一 → 调内核 → 按宿主渲染
+//! `forge hook <入口> --agent <claude|agy|codex>`：读标准输入 JSON → 归一 → 调内核 → 按宿主渲染
 //! 到标准输出。任何失败路径退出码恒 0，原因写标准错误，标准输出不留半截 JSON（spec 2.5）。
 //! 子命令在进程内直接装配调度域并开与 MCP 服务同一个库，不经 MCP 调用。
 
@@ -65,7 +65,7 @@ pub(crate) struct HookArgs {
 
     #[arg(
         long,
-        help = "目标 agent，只接受 claude 或 agy（与 install --agent 统一）"
+        help = "目标 agent，只接受 claude、agy 或 codex（与 install --agent 统一）"
     )]
     pub(crate) agent: Agent,
 }
@@ -87,24 +87,41 @@ fn assemble() -> Result<Kernel, String> {
 }
 
 pub(crate) fn run(args: &HookArgs) -> std::process::ExitCode {
-    let kernel = match assemble() {
-        Ok(kernel) => kernel,
-        Err(diagnostic) => {
-            hook_stderr(&diagnostic);
+    run_with_codex_gate(args, &mut |diagnostic| hook_stderr(diagnostic), || {
+        let kernel = match assemble() {
+            Ok(kernel) => kernel,
+            Err(diagnostic) => {
+                hook_stderr(&diagnostic);
+                return std::process::ExitCode::SUCCESS;
+            }
+        };
+        let mut raw = String::new();
+        if std::io::stdin().read_to_string(&mut raw).is_err() {
+            hook_stderr("标准输入读取失败");
             return std::process::ExitCode::SUCCESS;
         }
-    };
-    let mut raw = String::new();
-    if std::io::stdin().read_to_string(&mut raw).is_err() {
-        hook_stderr("标准输入读取失败");
+        match execute(args, &kernel, &raw) {
+            Ok(Some(value)) => hook_stdout(&value),
+            Ok(None) => {}
+            Err(diagnostic) => hook_stderr(&diagnostic),
+        }
+        std::process::ExitCode::SUCCESS
+    })
+}
+
+fn run_with_codex_gate<F>(
+    args: &HookArgs,
+    emit_err: &mut dyn FnMut(&str),
+    run_normal: F,
+) -> std::process::ExitCode
+where
+    F: FnOnce() -> std::process::ExitCode,
+{
+    if args.agent == Agent::Codex {
+        emit_err("Codex 调度 hooks 尚未接入（归属 codex-dispatch），本次调用已忽略");
         return std::process::ExitCode::SUCCESS;
     }
-    match execute(args, &kernel, &raw) {
-        Ok(Some(value)) => hook_stdout(&value),
-        Ok(None) => {}
-        Err(diagnostic) => hook_stderr(&diagnostic),
-    }
-    std::process::ExitCode::SUCCESS
+    run_normal()
 }
 
 #[expect(
@@ -612,5 +629,50 @@ mod tests {
         assert!(!text.contains("TASK_ID: "), "不含任务键实值");
         assert!(!text.contains("质量门禁"), "不按复杂度选门禁");
         assert!(text.chars().count() < 10_000, "远低于一万字符上限");
+    }
+
+    #[test]
+    fn hook_args_help_lists_codex_and_parses_codex_agent() {
+        use clap::{CommandFactory, Parser};
+
+        let parsed = super::HookArgs::try_parse_from(["hook", "pre-tool-use", "--agent", "codex"])
+            .expect("--agent codex 应解析成功");
+        assert_eq!(parsed.agent, Agent::Codex);
+
+        let help = super::HookArgs::command().render_help().to_string();
+        assert!(help.contains("codex"), "help 应列出 codex：{help}");
+    }
+
+    #[test]
+    fn codex_short_circuits_before_assemble_and_returns_success() {
+        let mut stderr_lines = Vec::new();
+        let code = super::run_with_codex_gate(
+            &super::HookArgs {
+                entry: super::EntryArg::PreToolUse,
+                agent: Agent::Codex,
+            },
+            &mut |line| stderr_lines.push(line.to_owned()),
+            || panic!("Codex 短路后绝不应调用 assemble"),
+        );
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert_eq!(stderr_lines.len(), 1);
+        assert!(
+            stderr_lines[0].contains("codex-dispatch"),
+            "stderr 应含不支持诊断：{stderr_lines:?}"
+        );
+    }
+
+    #[test]
+    fn codex_enum_arms_are_closed_in_hook_mod() {
+        assert_eq!(super::agent_label(Agent::Codex), "codex");
+        let outcome = super::pre_tool_use(
+            Agent::Codex,
+            &session(),
+            &ToolCall::StudioMcp {
+                tool_name: "claim_task".to_owned(),
+                input: Some(map(&json!({ "slug": "demo" }))),
+            },
+        );
+        assert_eq!(outcome, HookOutcome::Pass);
     }
 }
