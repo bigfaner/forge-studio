@@ -318,6 +318,8 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "clap_complete",
+ "forge-db",
+ "forge-dispatch",
  "forge-infra",
  "forge-mcp",
  "serde_json",

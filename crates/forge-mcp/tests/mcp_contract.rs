@@ -97,6 +97,8 @@ async fn tools_list_exposes_exactly_the_builtin_tools() {
         "dispatch",
         "run_task",
         "task_loop",
+        "hook_",
+        "dispatch_task",
     ] {
         assert!(
             !names

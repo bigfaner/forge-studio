@@ -25,6 +25,8 @@ enum Cli {
     Mcp,
     #[command(about = "安装方法文本、专家档案与 MCP 登记")]
     Install(install::InstallArgs),
+    #[command(about = "宿主 hook 入口（pre-tool-use / worker-start / worker-stop / stop）")]
+    Hook(hook::HookArgs),
     #[command(about = "卸载方法文本、专家档案、MCP 登记与放行规则")]
     Uninstall(install::InstallArgs),
     #[command(about = "打印 forge 版本号")]
@@ -111,6 +113,7 @@ fn main() -> ExitCode {
             }
         }
         Cli::Install(args) => install_exit_code(&args),
+        Cli::Hook(args) => hook::run(&args),
         Cli::Uninstall(mut args) => {
             args.uninstall = true;
             install_exit_code(&args)

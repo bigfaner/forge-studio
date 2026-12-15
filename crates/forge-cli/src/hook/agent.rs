@@ -1,9 +1,5 @@
 use crate::install::args::Agent;
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "hook 子命令接入前映射暂无生产调用方，先行落位")
-)]
 #[must_use]
 pub(crate) fn session_prefix(agent: Agent) -> &'static str {
     match agent {
@@ -12,10 +8,6 @@ pub(crate) fn session_prefix(agent: Agent) -> &'static str {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "hook 子命令接入前映射暂无生产调用方，先行落位")
-)]
 #[must_use]
 pub(crate) fn prefixed_session_id(agent: Agent, session_id: &str) -> String {
     format!("{}{session_id}", session_prefix(agent))
