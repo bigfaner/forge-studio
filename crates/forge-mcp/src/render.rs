@@ -12,7 +12,7 @@ use forge_spec::repos::{SpecRow, spec_status_to_str};
 pub fn task_write_receipt(headline: String, lines: Vec<String>, next_steps: &[String]) -> String {
     let mut all = vec![headline];
     all.extend(lines);
-    all.push(format!("下一步：{}", next_steps.join("；")));
+    all.push(format!("\n下一步：{}", next_steps.join("；")));
     all.join("\n")
 }
 

@@ -397,7 +397,7 @@ fn yes_no(value: bool) -> &'static str {
 }
 
 fn next_step(action: &str) -> String {
-    format!("下一步：{action}")
+    format!("\n下一步：{action}")
 }
 
 fn agent_call(subagent_type: &str, prompt: &str) -> String {

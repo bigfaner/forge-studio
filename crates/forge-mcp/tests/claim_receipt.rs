@@ -52,6 +52,7 @@ fn claimed_with_an_installed_expert_matches_the_api_usage_sample() {
 - 标题：实现 dispatch_events 单表迁移与按流查询
 - 派发子代理：feature-builder
 - 续接已中断任务：否
+
 下一步：Agent(type=\"feature-builder\", prompt=\"forge-dispatch: kind=task; slug=spec-slug; local_id=1.2\")；不要把简报正文贴进主会话；本任务只派发这一次；worker 返回后只记录摘要，绝不代为调用 submit_task，然后直接结束本轮响应";
     assert_eq!(text, expected);
 }
@@ -72,6 +73,7 @@ fn claimed_with_a_missing_expert_reroutes_to_the_generic_worker() {
 - 指定专家：perf-tuner（未在当前宿主安装）
 - 派发子代理：forge-worker（通用 worker）
 - 续接已中断任务：否
+
 下一步：Agent(type=\"forge-worker\", prompt=\"forge-dispatch: kind=task; slug=spec-slug; local_id=1.2\")；本任务只派发这一次；worker 返回后只记录摘要，绝不代为调用 submit_task，然后直接结束本轮响应";
     assert_eq!(text, expected);
 }
@@ -118,6 +120,7 @@ fn triage_required_matches_the_api_usage_sample() {
 - 任务键：spec-slug/1.3
 - 受阻原因：cargo gate 报 spec-slug 缺 rusqlite 白名单登记
 - 处置余量：已提交 1 / 3 次；剩余修复链深度 5
+
 下一步：Agent(type=\"triage-analyst\", prompt=\"forge-dispatch: kind=triage; slug=spec-slug; local_id=1.3\")；收到报告与决策后调用 submit_triage(slug=\"spec-slug\", local_id=\"1.3\", decision=..., report=...)；不要自行建卡";
     assert_eq!(text, expected);
 }
@@ -173,6 +176,7 @@ fn concurrency_limit_reached_matches_the_api_usage_sample() {
 - 已进行时长：420 秒
 - worker 已启动：是
 - worker 已结束却未结算：否
+
 下一步：等待执行中 worker 完成并由其自行调用 submit_task；若「worker 已结束却未结算」为「是」，须先向用户说明并征得同意，再调用 transition_task(slug=\"spec-slug\", local_id=\"1.2\", to_status=\"interrupted\", reason=\"...\") 后重新 claim_task；绝不代为调用 submit_task";
     assert_eq!(text, expected);
 }
@@ -196,6 +200,7 @@ fn schedule_blocked_matches_the_api_usage_sample() {
 - 原因代码：prev_not_completed
 - 当前链头：task-kernel
 - 编排链：task-kernel → spec-slug
+
 下一步：向用户如实转达编排链顺序；请先推进链头容器 task-kernel 完成收口，或经用户同意后用 update_schedule / stop_schedule 调整编排链";
     assert_eq!(text, expected);
 }
@@ -217,6 +222,7 @@ fn awaiting_human_lists_the_pending_escalations() {
 ⚠ 运行待裁决：容器存在需人工介入的事项
 - 待裁决数：1
 - 待裁决 1：[triage_over_limit] spec-slug/1.3 — 处置提交已达 3 次上限（2026-12-14T03:10:00.000Z）
+
 下一步：将上述待裁决事项完整转达给用户并暂停该容器推进；待用户裁决并解除对应状态后再调用 claim_task 恢复";
     assert_eq!(text, expected);
 }
@@ -237,6 +243,7 @@ fn no_claimable_tasks_inlines_the_closing_guide_with_the_review_list() {
   1. 交叉评审：逐张核对本容器已完成且带判据的任务（1.1、1.2、1.3），对照真实代码与测试证据调用 review_task_ac(slug=\"spec-slug\", local_id=\"<id>\", results=[...])
   2. 返工重跑：若任意任务复核未达成，内核会自动把该任务转已中断并派生修复卡——此时再调用 claim_task(slug=\"spec-slug\") 重开运行、重新绑定本会话并派发修复卡
   3. 容器收尾：待全部任务复核通过且无待修卡后，调用 record_impl_checkpoint(slug=\"spec-slug\", mark=\"retro-done\") 落库四项飞轮指标并推进编排链与规格目标
+
 下一步：从第 1 步开始对 1.1、1.2、1.3 逐张执行 review_task_ac；全部通过且无待修卡后调用 record_impl_checkpoint(slug=\"spec-slug\", mark=\"retro-done\")";
     assert_eq!(text, expected);
 

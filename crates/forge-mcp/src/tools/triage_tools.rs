@@ -205,7 +205,7 @@ pub fn render_submit_receipt(slug: &str, local_id: &str, applied: &TriageApplied
 }
 
 fn next_step(action: &str) -> String {
-    format!("下一步：{action}")
+    format!("\n下一步：{action}")
 }
 
 /// 错误信封：链深超限按 api-usage 契约给出「改拆余量」指引，其余走单源映射。
