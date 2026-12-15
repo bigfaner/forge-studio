@@ -21,7 +21,7 @@ description: 调度某容器的任务：领取、派发原生 subagent 执行、
 回执 `下一步：` 里的 `Agent(type=…, prompt=…)` 是宿主无关的伪代码，不是工具名：`type` 是子代理类型，`prompt` 原样照抄（结构化占位全文）。到本宿主真实派发工具的参数对应关系：
 
 - Claude Code：`Agent(subagent_type=<type>, prompt=<prompt>)`
-- Antigravity：`invoke_subagent(Subagents=[{TypeName: <type>, Role: "worker", Prompt: <prompt>}])`（`Role` 的取值以 Antigravity 真机核实结论为准）
+- Antigravity：`invoke_subagent(TypeName=<type>, Role="worker", Prompt=<prompt>)`
 
 派发提示必须是结构化占位，不要另写简报正文：编码任务 `forge-dispatch: kind=task; slug=<slug>; local_id=<local_id>`，阻塞处置 `forge-dispatch: kind=triage; slug=<slug>; local_id=<local_id>`——键序固定、以 `; ` 分隔。子代理类型必须写回执给的子代理名（指定子代理未安装时写 `forge-worker`，处置写 `triage-analyst`）；写成别的名字，worker 既拿不到任务简报也拿不到工作纪律。
 

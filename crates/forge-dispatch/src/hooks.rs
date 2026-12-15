@@ -70,7 +70,7 @@ impl DispatchPaths {
 pub enum DispatchTool {
     /// Claude Code `Agent` / `Task`：`tool_input` 全量。
     Claude { input: Map<String, Value> },
-    /// Antigravity `invoke_subagent`：`args` 全量（含 `Subagents` 数组）。
+    /// Antigravity `invoke_subagent`：顶层平铺参数（`TypeName`、`Role`、`Prompt` 等）。
     Agy { input: Map<String, Value> },
 }
 
@@ -205,68 +205,36 @@ fn agy_dispatch(
     input: &PreToolUseDispatch<'_>,
     tool_input: &Map<String, Value>,
 ) -> Result<PreToolUseOutcome, DispatchError> {
-    let Some(subagents) = tool_input.get("Subagents").and_then(Value::as_array) else {
+    let Some(prompt) = tool_input.get("Prompt").and_then(Value::as_str) else {
         return Ok(PreToolUseOutcome::Pass);
     };
-    let any_placeholder = subagents.iter().any(|slot| {
-        slot.get("Prompt")
-            .and_then(Value::as_str)
-            .is_some_and(|prompt| parse_dispatch_placeholder(prompt).is_some())
-    });
-    if !any_placeholder {
+    let Some(placeholder) = parse_dispatch_placeholder(prompt) else {
         return Ok(PreToolUseOutcome::Pass);
-    }
-    let mut rewritten: Vec<Map<String, Value>> = Vec::with_capacity(subagents.len());
-    let mut recorded_attempts: Vec<String> = Vec::new();
-    for slot in subagents {
-        let Some(object) = slot.as_object() else {
-            return Ok(PreToolUseOutcome::Pass);
-        };
-        let placeholder = object
-            .get("Prompt")
-            .and_then(Value::as_str)
-            .and_then(parse_dispatch_placeholder);
-        let Some(placeholder) = placeholder else {
-            rewritten.push(object.clone());
-            continue;
-        };
-        let type_name = object
-            .get("TypeName")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        match placeholder.kind {
-            DispatchKind::Task => {
-                let attempt =
-                    match verify_task(conn, clock, input, &placeholder, type_name, "TypeName") {
-                        Ok(attempt) => attempt,
-                        Err(reason) => return Ok(PreToolUseOutcome::Deny(reason)),
-                    };
-                if !recorded_attempts.contains(&attempt.attempt_id) {
-                    record_expected_type(conn, clock, input, &attempt, type_name)?;
-                    recorded_attempts.push(attempt.attempt_id.clone());
-                }
-                let brief = compose_task_brief(conn, input, &attempt)?;
-                let mut item = object.clone();
-                item.insert("Prompt".to_owned(), Value::String(brief));
-                rewritten.push(item);
-            }
-            DispatchKind::Triage => {
-                if let Err(reason) = verify_triage(conn, clock, input, &placeholder, type_name) {
-                    return Ok(PreToolUseOutcome::Deny(reason));
-                }
-                record_analyst_dispatched(conn, clock, input, &placeholder)?;
-                let prompt = compose_triage_prompt_text(conn, input, &placeholder)?;
-                let mut item = object.clone();
-                item.insert("Prompt".to_owned(), Value::String(prompt));
-                rewritten.push(item);
-            }
+    };
+    let type_name = tool_input
+        .get("TypeName")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let rewritten = match placeholder.kind {
+        DispatchKind::Task => {
+            let attempt = match verify_task(conn, clock, input, &placeholder, type_name, "TypeName")
+            {
+                Ok(attempt) => attempt,
+                Err(reason) => return Ok(PreToolUseOutcome::Deny(reason)),
+            };
+            record_expected_type(conn, clock, input, &attempt, type_name)?;
+            compose_task_brief(conn, input, &attempt)?
         }
-    }
+        DispatchKind::Triage => {
+            if let Err(reason) = verify_triage(conn, clock, input, &placeholder, type_name) {
+                return Ok(PreToolUseOutcome::Deny(reason));
+            }
+            record_analyst_dispatched(conn, clock, input, &placeholder)?;
+            compose_triage_prompt_text(conn, input, &placeholder)?
+        }
+    };
     let mut overwrite = Map::new();
-    overwrite.insert(
-        "Subagents".to_owned(),
-        Value::Array(rewritten.into_iter().map(Value::Object).collect()),
-    );
+    overwrite.insert("Prompt".to_owned(), Value::String(rewritten));
     Ok(PreToolUseOutcome::Rewrite(overwrite))
 }
 

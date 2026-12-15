@@ -376,7 +376,7 @@ mod tests {
             "conversationId": "conv-child",
             "rootConversationId": "conv-root",
             "cwd": "Z:/proj",
-            "toolCall": { "name": "invoke_subagent", "args": { "Subagents": [ { "Prompt": "p", "Role": "worker", "TypeName": "forge-worker" } ] } },
+            "toolCall": { "name": "invoke_subagent", "args": { "Prompt": "p", "Role": "worker", "TypeName": "forge-worker" } },
         })
         .to_string();
         let NormalizedInput::PreToolUse { session, call } =
@@ -389,7 +389,7 @@ mod tests {
             panic!("应归为 DispatchAgy");
         };
         let input = input.expect("args 应为对象");
-        assert_eq!(input["Subagents"][0]["TypeName"], "forge-worker");
+        assert_eq!(input["TypeName"], "forge-worker");
     }
 
     #[test]
@@ -477,5 +477,19 @@ mod tests {
         let error =
             normalize(EntryKind::Stop, Agent::Claude, "[1,2]").expect_err("顶层数组应归一失败");
         assert!(error.contains("顶层"), "{error}");
+    }
+
+    #[test]
+    fn codex_normalization_returns_unsupported_error() {
+        for entry in [
+            EntryKind::PreToolUse,
+            EntryKind::WorkerStart,
+            EntryKind::WorkerStop,
+            EntryKind::Stop,
+        ] {
+            let error = normalize(entry, Agent::Codex, "{}")
+                .expect_err("Codex 调度 hooks 尚未接入应返回错误");
+            assert_eq!(error, "Codex 调度 hooks 尚未接入");
+        }
     }
 }

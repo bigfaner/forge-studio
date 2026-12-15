@@ -186,7 +186,7 @@ fn agy_invoke_subagent_passes_through_with_explicit_allow() {
         "conversationId": "conv-1",
         "rootConversationId": "conv-1",
         "cwd": home.project(),
-        "toolCall": { "name": "invoke_subagent", "args": { "Subagents": [ { "Prompt": "p", "Role": "worker", "TypeName": "forge-worker" } ] } },
+        "toolCall": { "name": "invoke_subagent", "args": { "Prompt": "p", "Role": "worker", "TypeName": "forge-worker" } },
     })
     .to_string();
     let (stdout, stderr, code) = run_hook(&home, "pre-tool-use", "agy", &stdin);

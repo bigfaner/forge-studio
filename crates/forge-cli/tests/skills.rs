@@ -181,9 +181,7 @@ fn run_tasks_maps_pseudo_dispatch_code_to_host_tools() {
     let skill = run_tasks();
     assert!(skill.contains("`Agent(type=…, prompt=…)` 是宿主无关的伪代码"));
     assert!(skill.contains("Agent(subagent_type=<type>, prompt=<prompt>)"));
-    assert!(skill.contains(
-        "invoke_subagent(Subagents=[{TypeName: <type>, Role: \"worker\", Prompt: <prompt>}])"
-    ));
+    assert!(skill.contains("invoke_subagent(TypeName=<type>, Role=\"worker\", Prompt=<prompt>)"));
     assert!(skill.contains("forge-dispatch: kind=task; slug=<slug>; local_id=<local_id>"));
     assert!(skill.contains("子代理类型必须写回执给的子代理名"));
 }

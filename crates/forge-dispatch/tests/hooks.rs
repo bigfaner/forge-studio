@@ -641,31 +641,27 @@ fn agy_dispatch_records_expected_type_and_rewrites_prompt() {
     claimed(&fx, &clock, SESSION);
     let tool = DispatchTool::Agy {
         input: serde_json::json!({
-            "Subagents": [
-                { "Prompt": PLACEHOLDER, "Role": "worker", "TypeName": GENERIC_WORKER, "Workspace": "w" },
-                { "Prompt": "普通说明", "Role": "reviewer", "TypeName": "reviewer" }
-            ]
+            "Prompt": PLACEHOLDER,
+            "Role": "worker",
+            "TypeName": GENERIC_WORKER,
+            "Workspace": "inherit"
         })
         .as_object()
         .expect("object")
         .clone(),
     };
-    let outcome = dispatch(&fx, &clock, SESSION, true, tool.clone()).expect("dispatch");
+    let outcome = dispatch(&fx, &clock, SESSION, true, tool).expect("dispatch");
     let PreToolUseOutcome::Rewrite(overwrite) = outcome else {
         panic!("应改写：{outcome:?}");
     };
-    let subagents = overwrite["Subagents"].as_array().expect("array");
-    assert_eq!(subagents.len(), 2, "保留数组内每项未改字段");
-    assert_eq!(subagents[0]["TypeName"], GENERIC_WORKER);
-    assert_eq!(subagents[0]["Workspace"], "w");
+    assert_eq!(overwrite.len(), 1, "顶层浅合并只覆写 Prompt：{overwrite:?}");
     assert!(
-        subagents[0]["Prompt"]
+        overwrite["Prompt"]
             .as_str()
             .expect("prompt")
             .contains("TASK_ID: "),
-        "首条 Prompt 改写为任务简报"
+        "Prompt 改写为任务简报"
     );
-    assert_eq!(subagents[1]["Prompt"], "普通说明", "无占位项原样保留");
     let guard = lock(&fx.shared);
     let expected = payloads(&guard, "attempt", "attempt.expected_type");
     assert_eq!(expected.len(), 1, "恰记一行期望类型：{expected:?}");
