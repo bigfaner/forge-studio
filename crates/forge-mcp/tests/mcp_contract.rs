@@ -1362,9 +1362,13 @@ async fn update_spec_recomputes_goal_advance_for_settlements_missed_by_linkage()
     let project_path = session.project_root.to_string_lossy().to_string();
     let receipt = settle_single_task_goal(&session, &project_path).await;
     assert!(
-        receipt.contains("pending → in_progress")
-            && receipt.contains("in_progress → auto_reviewing"),
-        "单任务 Goal 须在同一次结算里经 start 进到复核：{receipt}"
+        receipt.contains("✓ 结算完成：advance/1 → completed"),
+        "单任务结算应完成：{receipt}"
+    );
+    assert_eq!(
+        goal_status_of_db(&session),
+        "auto_reviewing",
+        "单任务 Goal 须在同一次结算里经 start 进到复核"
     );
 
     assert_eq!(
