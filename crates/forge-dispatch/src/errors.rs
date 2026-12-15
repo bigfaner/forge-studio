@@ -48,6 +48,8 @@ pub enum DispatchError {
     DispatchReconciled(String),
     #[error("目录解析失败：{0}")]
     DirResolution(String),
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
 }
 
 impl DispatchError {
@@ -55,7 +57,7 @@ impl DispatchError {
     #[must_use]
     pub fn code(&self) -> &'static str {
         match self {
-            Self::Sqlite(_) | Self::PayloadJson(_) => "ERR_DISPATCH_INTERNAL",
+            Self::Sqlite(_) | Self::PayloadJson(_) | Self::Io(_) => "ERR_DISPATCH_INTERNAL",
             Self::Task(error) => error.code(),
             Self::SlugConstraint(_) => "ERR_DISPATCH_SLUG_CONSTRAINT",
             Self::InvalidStoredValue { .. } => "ERR_DISPATCH_INVALID_STORED_VALUE",

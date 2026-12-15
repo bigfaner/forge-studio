@@ -3,7 +3,7 @@
 //! 拦不拦、注入什么都在本切片；宿主差异归 forge-cli 的归一与渲染（spec 2.5）。
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use chrono::DateTime;
 use forge_infra::forge_dirs::{DirParams, DirSources, registry, resolve};
@@ -96,6 +96,10 @@ pub enum PreToolUseOutcome {
     Pass,
 }
 
+pub const MERGED_CONTEXT_INLINE_LIMIT: usize = 8_000;
+pub const DISPATCH_BRIEF_FILE_NAME: &str = "dispatch-brief.md";
+pub const TRIAGE_PROMPT_FILE_NAME: &str = "triage-prompt.md";
+
 /// `worker-start` 输入。
 #[derive(Debug, Clone)]
 pub struct WorkerStartInput<'a> {
@@ -104,6 +108,16 @@ pub struct WorkerStartInput<'a> {
     pub agent_type: Option<&'a str>,
     /// 恒定纪律正文（`worker-core.md` 资产，零占位变量）由调用方传入。
     pub worker_core: &'a str,
+}
+
+#[derive(Debug, Clone)]
+pub struct MergedWorkerStartInput<'a> {
+    pub session_id: &'a str,
+    pub agent_id: &'a str,
+    pub agent_type: Option<&'a str>,
+    pub worker_core: &'a str,
+    pub paths: Option<&'a DispatchPaths>,
+    pub validity_domain: &'a str,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -126,6 +140,7 @@ pub struct WorkerStopInput<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkerStopOutcome {
     Block(String),
+    Diagnostics(Vec<String>),
     Pass,
 }
 
@@ -195,43 +210,112 @@ fn claude_dispatch(
     }
 }
 
+enum AgySlotOutcome {
+    Pass,
+    Rewrite(String),
+    Deny(String),
+}
+
 fn agy_dispatch(
     conn: &Connection,
     clock: &dyn Clock,
     input: &PreToolUseDispatch<'_>,
     tool_input: &Map<String, Value>,
 ) -> Result<PreToolUseOutcome, DispatchError> {
-    let Some(prompt) = tool_input.get("Prompt").and_then(Value::as_str) else {
+    if let Some(subagents) = tool_input.get("Subagents").and_then(Value::as_array) {
+        return agy_dispatch_batch(conn, clock, input, subagents);
+    }
+    let mut recorded = Vec::new();
+    match rewrite_agy_slot(conn, clock, input, tool_input, &mut recorded)? {
+        AgySlotOutcome::Pass => Ok(PreToolUseOutcome::Pass),
+        AgySlotOutcome::Deny(reason) => Ok(PreToolUseOutcome::Deny(reason)),
+        AgySlotOutcome::Rewrite(rewritten) => {
+            let mut overwrite = Map::new();
+            overwrite.insert("Prompt".to_owned(), Value::String(rewritten));
+            Ok(PreToolUseOutcome::Rewrite(overwrite))
+        }
+    }
+}
+
+fn agy_dispatch_batch(
+    conn: &Connection,
+    clock: &dyn Clock,
+    input: &PreToolUseDispatch<'_>,
+    subagents: &[Value],
+) -> Result<PreToolUseOutcome, DispatchError> {
+    let mut rewritten: Vec<Map<String, Value>> = Vec::with_capacity(subagents.len());
+    let mut recorded = Vec::new();
+    let mut any_rewritten = false;
+    for slot in subagents {
+        let Some(object) = slot.as_object() else {
+            return Ok(PreToolUseOutcome::Pass);
+        };
+        match rewrite_agy_slot(conn, clock, input, object, &mut recorded)? {
+            AgySlotOutcome::Pass => rewritten.push(object.clone()),
+            AgySlotOutcome::Deny(reason) => return Ok(PreToolUseOutcome::Deny(reason)),
+            AgySlotOutcome::Rewrite(prompt) => {
+                any_rewritten = true;
+                let mut item = object.clone();
+                item.insert("Prompt".to_owned(), Value::String(prompt));
+                rewritten.push(item);
+            }
+        }
+    }
+    if !any_rewritten {
         return Ok(PreToolUseOutcome::Pass);
+    }
+    let mut overwrite = Map::new();
+    overwrite.insert(
+        "Subagents".to_owned(),
+        Value::Array(rewritten.into_iter().map(Value::Object).collect()),
+    );
+    Ok(PreToolUseOutcome::Rewrite(overwrite))
+}
+
+fn rewrite_agy_slot(
+    conn: &Connection,
+    clock: &dyn Clock,
+    input: &PreToolUseDispatch<'_>,
+    slot: &Map<String, Value>,
+    recorded_attempts: &mut Vec<String>,
+) -> Result<AgySlotOutcome, DispatchError> {
+    let Some(prompt) = slot.get("Prompt").and_then(Value::as_str) else {
+        return Ok(AgySlotOutcome::Pass);
     };
     let Some(placeholder) = parse_dispatch_placeholder(prompt) else {
-        return Ok(PreToolUseOutcome::Pass);
+        return Ok(AgySlotOutcome::Pass);
     };
-    let type_name = tool_input
+    let type_name = slot
         .get("TypeName")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let rewritten = match placeholder.kind {
+    match placeholder.kind {
         DispatchKind::Task => {
             let attempt = match verify_task(conn, clock, input, &placeholder, type_name, "TypeName")
             {
                 Ok(attempt) => attempt,
-                Err(reason) => return Ok(PreToolUseOutcome::Deny(reason)),
+                Err(reason) => return Ok(AgySlotOutcome::Deny(reason)),
             };
-            record_expected_type(conn, clock, input, &attempt, type_name)?;
-            compose_task_brief(conn, input, &attempt)?
+            if !recorded_attempts.contains(&attempt.attempt_id) {
+                record_expected_type(conn, clock, input, &attempt, type_name)?;
+                recorded_attempts.push(attempt.attempt_id.clone());
+            }
+            Ok(AgySlotOutcome::Rewrite(compose_task_brief(
+                conn, input, &attempt,
+            )?))
         }
         DispatchKind::Triage => {
             if let Err(reason) = verify_triage(conn, clock, input, &placeholder, type_name) {
-                return Ok(PreToolUseOutcome::Deny(reason));
+                return Ok(AgySlotOutcome::Deny(reason));
             }
             record_analyst_dispatched(conn, clock, input, &placeholder)?;
-            compose_triage_prompt_text(conn, input, &placeholder)?
+            Ok(AgySlotOutcome::Rewrite(compose_triage_prompt_text(
+                conn,
+                input,
+                &placeholder,
+            )?))
         }
-    };
-    let mut overwrite = Map::new();
-    overwrite.insert("Prompt".to_owned(), Value::String(rewritten));
-    Ok(PreToolUseOutcome::Rewrite(overwrite))
+    }
 }
 
 /// 严格四重校验（task 支路）：session 对账 + `local_id` 精确定位当前执行尝试 + 类型匹配。
@@ -342,7 +426,15 @@ fn compose_task_brief(
     input: &PreToolUseDispatch<'_>,
     attempt: &AttemptRecord,
 ) -> Result<String, DispatchError> {
-    let paths = &input.paths;
+    compose_task_brief_with(conn, input.paths, input.validity_domain, attempt)
+}
+
+fn compose_task_brief_with(
+    conn: &Connection,
+    paths: &DispatchPaths,
+    validity_domain: &str,
+    attempt: &AttemptRecord,
+) -> Result<String, DispatchError> {
     let card = load_card(conn, &paths.project_key, &attempt.claim.task_id)?;
     let task_dir = paths.task_dir(&attempt.claim.local_id)?;
     let spec_dir = paths.spec_dir(&attempt.slug);
@@ -366,7 +458,7 @@ fn compose_task_brief(
         spec_file: spec_dir.join("spec.md"),
         design_dir: spec_dir.join("design"),
     };
-    compose_dispatch_brief(&brief_task, &brief_paths, input.validity_domain)
+    compose_dispatch_brief(&brief_task, &brief_paths, validity_domain)
 }
 
 fn compose_triage_prompt_text(
@@ -374,10 +466,18 @@ fn compose_triage_prompt_text(
     input: &PreToolUseDispatch<'_>,
     placeholder: &DispatchPlaceholder,
 ) -> Result<String, DispatchError> {
-    let paths = &input.paths;
-    let task_id = container_task_id(conn, paths, &placeholder.slug, &placeholder.local_id)?;
+    compose_triage_prompt_for(conn, input.paths, &placeholder.slug, &placeholder.local_id)
+}
+
+fn compose_triage_prompt_for(
+    conn: &Connection,
+    paths: &DispatchPaths,
+    slug: &str,
+    local_id: &str,
+) -> Result<String, DispatchError> {
+    let task_id = container_task_id(conn, paths, slug, local_id)?;
     let card = load_card(conn, &paths.project_key, &task_id)?;
-    let counts = container_counts(conn, &paths.project_key, &placeholder.slug)?;
+    let counts = container_counts(conn, &paths.project_key, slug)?;
     let pool = TriagePoolSnapshot {
         pending: counts.pending,
         in_progress: counts.in_progress,
@@ -387,7 +487,7 @@ fn compose_triage_prompt_text(
     let depth = fix_chain_depth(&TaskRepo::new(conn), &task_id)?;
     let reason = blocked_reason(conn, &paths.project_key, &task_id)?;
     Ok(compose_triage_prompt(&TriagePromptInput {
-        task_key: format!("{}/{}", placeholder.slug, placeholder.local_id),
+        task_key: format!("{slug}/{local_id}"),
         title: card.title,
         expert_label: card.expert.unwrap_or_else(|| "通用 worker".to_owned()),
         brief: card.brief,
@@ -412,10 +512,34 @@ fn record_analyst_dispatched(
     input: &PreToolUseDispatch<'_>,
     placeholder: &DispatchPlaceholder,
 ) -> Result<(), DispatchError> {
-    let paths = &input.paths;
-    let task_id = container_task_id(conn, paths, &placeholder.slug, &placeholder.local_id)?;
+    record_analyst_dispatched_for(
+        conn,
+        clock,
+        &input.paths.project_key,
+        &placeholder.slug,
+        &placeholder.local_id,
+        input.session_id,
+    )
+}
+
+fn record_analyst_dispatched_for(
+    conn: &Connection,
+    clock: &dyn Clock,
+    project_key: &str,
+    slug: &str,
+    local_id: &str,
+    session_id: &str,
+) -> Result<(), DispatchError> {
+    let task_id = TaskRepo::new(conn)
+        .container_task_id(project_key, slug, local_id)?
+        .ok_or(DispatchError::Task(
+            forge_task::errors::TaskError::TaskNotFound {
+                project_key: project_key.to_owned(),
+                task_id: format!("{slug}/{local_id}"),
+            },
+        ))?;
     let events =
-        EventLog::new(conn, clock).list_by_entity(&paths.project_key, Stream::Triage, &task_id)?;
+        EventLog::new(conn, clock).list_by_entity(project_key, Stream::Triage, &task_id)?;
     let requested_seq = events
         .iter()
         .rev()
@@ -428,21 +552,21 @@ fn record_analyst_dispatched(
         return Ok(());
     }
     let run_id = fold_runs(&EventLog::new(conn, clock).list_by_scope(
-        &paths.project_key,
+        project_key,
         Stream::Run,
-        Some(&placeholder.slug),
+        Some(slug),
     )?)
     .run_id;
     EventLog::new(conn, clock).append(&DispatchAppend {
-        project_key: paths.project_key.clone(),
-        slug: Some(placeholder.slug.clone()),
+        project_key: project_key.to_owned(),
+        slug: Some(slug.to_owned()),
         event_type: EventType::TriageAnalystDispatched,
         entity_id: Some(task_id),
-        session_id: Some(input.session_id.to_owned()),
+        session_id: Some(session_id.to_owned()),
         payload: serde_json::json!({
             "run_id": run_id,
-            "local_id": placeholder.local_id,
-            "session_id": input.session_id,
+            "local_id": local_id,
+            "session_id": session_id,
         }),
     })?;
     Ok(())
@@ -629,6 +753,262 @@ fn recent_records(conn: &Connection, task_id: &str) -> Vec<TriageRecordLine> {
         return Vec::new();
     };
     rows.collect::<Result<Vec<_>, _>>().unwrap_or_default()
+}
+
+pub fn worker_start_merged(
+    conn: &Connection,
+    clock: &dyn Clock,
+    input: &MergedWorkerStartInput<'_>,
+) -> Result<WorkerStartOutcome, DispatchError> {
+    let container = active_binding(conn, clock, input.session_id)?.map_or_else(
+        || fallback_attempt_container(conn, clock, input.session_id, input.agent_id),
+        |binding| Ok(Some((binding.project_key, binding.slug))),
+    )?;
+    let Some((project_key, slug)) = container else {
+        return Ok(WorkerStartOutcome::default());
+    };
+    let Some(paths) = input.paths else {
+        return Ok(WorkerStartOutcome {
+            inject: None,
+            diagnostics: vec![format!(
+                "worker-start：缺少 cwd 解析上下文，跳过容器 {slug} 注入"
+            )],
+        });
+    };
+    if paths.project_key != project_key {
+        return Ok(WorkerStartOutcome {
+            inject: None,
+            diagnostics: vec![format!(
+                "worker-start：cwd 项目键 {} 与活跃绑定 {project_key} 不一致，跳过注入",
+                paths.project_key
+            )],
+        });
+    }
+    sweep_stalled(conn, clock, &project_key, &slug)?;
+    if input.agent_type == Some(TRIAGE_ANALYST)
+        && let Some((_task_id, local_id)) = pending_triage_task(conn, clock, &project_key, &slug)?
+    {
+        record_analyst_dispatched_for(
+            conn,
+            clock,
+            &project_key,
+            &slug,
+            &local_id,
+            input.session_id,
+        )?;
+        let prompt = compose_triage_prompt_for(conn, paths, &slug, &local_id)?;
+        let inject = inline_or_overflow_triage(paths, &local_id, prompt)?;
+        return Ok(WorkerStartOutcome {
+            inject: Some(inject),
+            diagnostics: Vec::new(),
+        });
+    }
+    let log = EventLog::new(conn, clock);
+    let events = log.list_by_scope(&project_key, Stream::Attempt, Some(&slug))?;
+    let records = fold_attempts(&events);
+    let in_flight: Vec<&AttemptRecord> = executing(&records, |task_id| {
+        task_status(conn, &project_key, task_id).ok().flatten()
+    });
+    if in_flight.is_empty() {
+        return Ok(WorkerStartOutcome::default());
+    }
+    let matched: Vec<&AttemptRecord> = in_flight
+        .iter()
+        .copied()
+        .filter(|record| type_matches(record, input.agent_type))
+        .collect();
+    if matched.is_empty() {
+        return handle_merged_mismatch(&log, &project_key, &slug, &in_flight, input);
+    }
+    let attempt =
+        match resolve_merged_target_attempt(&log, &project_key, &slug, &events, &matched, input)? {
+            Ok(attempt) => attempt,
+            Err(diagnostics) => {
+                return Ok(WorkerStartOutcome {
+                    inject: None,
+                    diagnostics,
+                });
+            }
+        };
+    let brief = compose_task_brief_with(conn, paths, input.validity_domain, attempt)?;
+    let inject =
+        inline_or_overflow_brief(paths, input.worker_core, &attempt.claim.local_id, &brief)?;
+    Ok(WorkerStartOutcome {
+        inject: Some(inject),
+        diagnostics: Vec::new(),
+    })
+}
+
+fn resolve_merged_target_attempt<'a>(
+    log: &EventLog<'_>,
+    project_key: &str,
+    slug: &str,
+    events: &[DispatchEvent],
+    matched: &[&'a AttemptRecord],
+    input: &MergedWorkerStartInput<'_>,
+) -> Result<Result<&'a AttemptRecord, Vec<String>>, DispatchError> {
+    if let Some(bound) = bound_attempt_for_worker(events, matched, input.session_id, input.agent_id)
+    {
+        return Ok(Ok(bound));
+    }
+    let unstarted: Vec<&AttemptRecord> = matched
+        .iter()
+        .copied()
+        .filter(|record| !has_worker_started(events, &record.attempt_id))
+        .collect();
+    if unstarted.len() == 1 {
+        let record = unstarted[0];
+        append_worker_started(log, project_key, slug, record, input)?;
+        return Ok(Ok(record));
+    }
+    if unstarted.is_empty() && matched.len() == 1 {
+        return Ok(Ok(matched[0]));
+    }
+    Ok(Err(vec![format!(
+        "worker-start：容器 {slug} 有多条匹配类型 {:?} 的在途尝试，不猜测归属",
+        input.agent_type
+    )]))
+}
+
+fn bound_attempt_for_worker<'a>(
+    events: &[DispatchEvent],
+    matched: &[&'a AttemptRecord],
+    session_id: &str,
+    agent_id: &str,
+) -> Option<&'a AttemptRecord> {
+    for event in events.iter().rev() {
+        if event.event_type != EventType::AttemptWorkerStarted
+            || event.session_id.as_deref() != Some(session_id)
+        {
+            continue;
+        }
+        let Ok(payload) = serde_json::from_str::<WorkerStartedPayload>(&event.payload_json) else {
+            continue;
+        };
+        if payload.worker_agent_id != agent_id {
+            continue;
+        }
+        if let Some(attempt_id) = event.entity_id.as_deref()
+            && let Some(record) = matched.iter().copied().find(|r| r.attempt_id == attempt_id)
+        {
+            return Some(record);
+        }
+    }
+    None
+}
+
+fn append_worker_started(
+    log: &EventLog<'_>,
+    project_key: &str,
+    slug: &str,
+    record: &AttemptRecord,
+    input: &MergedWorkerStartInput<'_>,
+) -> Result<(), DispatchError> {
+    log.append(&DispatchAppend {
+        project_key: project_key.to_owned(),
+        slug: Some(slug.to_owned()),
+        event_type: EventType::AttemptWorkerStarted,
+        entity_id: Some(record.attempt_id.clone()),
+        session_id: Some(input.session_id.to_owned()),
+        payload: serde_json::json!({
+            "task_id": record.claim.task_id,
+            "worker_agent_id": input.agent_id,
+            "agent_type": input.agent_type.unwrap_or_default(),
+            "matched_generic": input.agent_type == Some(GENERIC_WORKER),
+        }),
+    })?;
+    Ok(())
+}
+
+fn handle_merged_mismatch(
+    log: &EventLog<'_>,
+    project_key: &str,
+    slug: &str,
+    in_flight: &[&AttemptRecord],
+    input: &MergedWorkerStartInput<'_>,
+) -> Result<WorkerStartOutcome, DispatchError> {
+    let mut outcome = WorkerStartOutcome::default();
+    if in_flight.len() == 1 {
+        let record = in_flight[0];
+        log.append(&DispatchAppend {
+            project_key: project_key.to_owned(),
+            slug: Some(slug.to_owned()),
+            event_type: EventType::AttemptAgentTypeMismatch,
+            entity_id: Some(record.attempt_id.clone()),
+            session_id: Some(input.session_id.to_owned()),
+            payload: serde_json::json!({
+                "task_id": record.claim.task_id,
+                "worker_agent_id": input.agent_id,
+                "actual_agent_type": input.agent_type.unwrap_or_default(),
+            }),
+        })?;
+    } else {
+        outcome.diagnostics.push(format!(
+            "worker-start：容器 {slug} 有 {} 条在途尝试且启动类型 {:?} 均不匹配，不猜测归属",
+            in_flight.len(),
+            input.agent_type
+        ));
+    }
+    Ok(outcome)
+}
+
+fn inline_or_overflow_brief(
+    paths: &DispatchPaths,
+    worker_core: &str,
+    local_id: &str,
+    brief: &str,
+) -> Result<String, DispatchError> {
+    let merged = format!("{worker_core}\n\n---\n\n{brief}");
+    if merged.chars().count() <= MERGED_CONTEXT_INLINE_LIMIT {
+        return Ok(merged);
+    }
+    let brief_path = paths.task_dir(local_id)?.join(DISPATCH_BRIEF_FILE_NAME);
+    atomic_write_file(&brief_path, brief)?;
+    Ok(format!(
+        "{worker_core}\n\n---\n\n任务简报正文超过内联上限，已完整写入以下绝对路径文件，开工前必须先完整读取该文件：\n{}",
+        brief_path.display()
+    ))
+}
+
+fn inline_or_overflow_triage(
+    paths: &DispatchPaths,
+    local_id: &str,
+    prompt: String,
+) -> Result<String, DispatchError> {
+    if prompt.chars().count() <= MERGED_CONTEXT_INLINE_LIMIT {
+        return Ok(prompt);
+    }
+    let prompt_path = paths.task_dir(local_id)?.join(TRIAGE_PROMPT_FILE_NAME);
+    atomic_write_file(&prompt_path, &prompt)?;
+    Ok(format!(
+        "处置提示词正文超过内联上限，已完整写入以下绝对路径文件，处置前必须先完整读取该文件：\n{}",
+        prompt_path.display()
+    ))
+}
+
+fn atomic_write_file(path: &Path, content: &str) -> Result<(), DispatchError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("file");
+    let tmp_name = format!(
+        ".{file_name}.tmp-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    );
+    let tmp_path = path.with_file_name(tmp_name);
+    if let Err(error) = std::fs::write(&tmp_path, content.as_bytes()) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(error.into());
+    }
+    if let Err(error) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(error.into());
+    }
+    Ok(())
 }
 
 pub fn worker_start(
@@ -846,19 +1226,30 @@ fn container_has_pending_triage(
     project_key: &str,
     slug: &str,
 ) -> Result<bool, DispatchError> {
+    Ok(pending_triage_task(conn, clock, project_key, slug)?.is_some())
+}
+
+fn pending_triage_task(
+    conn: &Connection,
+    clock: &dyn Clock,
+    project_key: &str,
+    slug: &str,
+) -> Result<Option<(String, String)>, DispatchError> {
     let mut statement = conn.prepare(
-        "SELECT id FROM task_tasks \
-         WHERE project_key = ?1 AND slug = ?2 AND task_status = 'blocked'",
+        "SELECT id, local_id FROM task_tasks \
+         WHERE project_key = ?1 AND slug = ?2 AND task_status = 'blocked' ORDER BY id",
     )?;
-    let ids = statement
-        .query_map(params![project_key, slug], |row| row.get::<_, String>(0))?
+    let candidates = statement
+        .query_map(params![project_key, slug], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
         .collect::<Result<Vec<_>, _>>()?;
-    for task_id in ids {
+    for (task_id, local_id) in candidates {
         if pending_of(conn, clock, project_key, &task_id)?.is_some() {
-            return Ok(true);
+            return Ok(Some((task_id, local_id)));
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 /// 执行超时告警巡检：worker 已启动、仍在执行且超过阈值 → `attempt.stalled`（去重）。
@@ -914,8 +1305,16 @@ pub fn worker_stop(
     clock: &dyn Clock,
     input: &WorkerStopInput<'_>,
 ) -> Result<WorkerStopOutcome, DispatchError> {
-    let Some((project_key, slug, record)) = locate_attempt(conn, clock, input)? else {
-        return Ok(WorkerStopOutcome::Pass);
+    let (project_key, slug, record) = match locate_attempt(conn, clock, input)? {
+        LocateAttempt::Found {
+            project_key,
+            slug,
+            record,
+        } => (project_key, slug, *record),
+        LocateAttempt::Ambiguous(diagnostics) => {
+            return Ok(WorkerStopOutcome::Diagnostics(diagnostics));
+        }
+        LocateAttempt::NotFound => return Ok(WorkerStopOutcome::Pass),
     };
     sweep_stalled(conn, clock, &project_key, &slug)?;
     let log = EventLog::new(conn, clock);
@@ -977,13 +1376,23 @@ pub fn worker_stop(
     )))
 }
 
+enum LocateAttempt {
+    Found {
+        project_key: String,
+        slug: String,
+        record: Box<AttemptRecord>,
+    },
+    Ambiguous(Vec<String>),
+    NotFound,
+}
+
 /// 定位：优先 `(session_id, agent_id)` 精确匹配已启动尝试；Claude Code 多尝试未绑定时
-/// 扫描 `agent_transcript_path` 前若干条 user 消息的 `TASK_ID` 反查。
+/// 扫描 `agent_transcript_path` 前若干条 user 消息的 `TASK_ID` 反查；最后回落活跃绑定单尝试。
 fn locate_attempt(
     conn: &Connection,
     clock: &dyn Clock,
     input: &WorkerStopInput<'_>,
-) -> Result<Option<(String, String, AttemptRecord)>, DispatchError> {
+) -> Result<LocateAttempt, DispatchError> {
     let events = EventLog::new(conn, clock).list_by_session(input.session_id, Stream::Attempt)?;
     for event in events.iter().rev() {
         if event.event_type != EventType::AttemptWorkerStarted {
@@ -1012,7 +1421,11 @@ fn locate_attempt(
             .find(|record| record.attempt_id == attempt_id)
             .cloned()
         {
-            return Ok(Some((project_key, slug, record)));
+            return Ok(LocateAttempt::Found {
+                project_key,
+                slug,
+                record: Box::new(record),
+            });
         }
     }
     if let (Some(paths), Some(transcript)) = (input.paths, input.transcript_path)
@@ -1031,10 +1444,38 @@ fn locate_attempt(
             .find(|record| record.claim.task_id == task_id)
             .cloned()
         {
-            return Ok(Some((paths.project_key.clone(), slug.to_owned(), record)));
+            return Ok(LocateAttempt::Found {
+                project_key: paths.project_key.clone(),
+                slug: slug.to_owned(),
+                record: Box::new(record),
+            });
         }
     }
-    Ok(None)
+    let Some(binding) = active_binding(conn, clock, input.session_id)? else {
+        return Ok(LocateAttempt::NotFound);
+    };
+    let records = fold_attempts(&EventLog::new(conn, clock).list_by_scope(
+        &binding.project_key,
+        Stream::Attempt,
+        Some(&binding.slug),
+    )?);
+    let unsettled: Vec<&AttemptRecord> = executing(&records, |task_id| {
+        task_status(conn, &binding.project_key, task_id)
+            .ok()
+            .flatten()
+    });
+    match unsettled.len() {
+        1 => Ok(LocateAttempt::Found {
+            project_key: binding.project_key,
+            slug: binding.slug,
+            record: Box::new(unsettled[0].clone()),
+        }),
+        n if n > 1 => Ok(LocateAttempt::Ambiguous(vec![format!(
+            "worker-stop：容器 {} 有 {n} 条未结算在途尝试且未绑定 agent_id {}，不猜测归属",
+            binding.slug, input.agent_id
+        )])),
+        _ => Ok(LocateAttempt::NotFound),
+    }
 }
 
 /// 扫描 transcript 前若干行（兼容块数组与 `- ` 列表前缀），取首个

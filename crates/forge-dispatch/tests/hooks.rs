@@ -8,13 +8,16 @@ mod support;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use forge_dispatch::brief::GENERIC_WORKER;
+use forge_dispatch::brief::{GENERIC_WORKER, TRIAGE_ANALYST};
 use forge_dispatch::claim::{ClaimReceipt, ClaimStepInput, claim_step};
+use forge_dispatch::events::{DispatchAppend, EventLog, EventType};
 use forge_dispatch::hooks::{
-    DispatchPaths, DispatchTool, PreToolUseDispatch, PreToolUseOutcome, WorkerStartInput,
-    WorkerStartOutcome, WorkerStopInput, WorkerStopOutcome, pre_tool_use_dispatch, worker_start,
-    worker_stop,
+    DISPATCH_BRIEF_FILE_NAME, DispatchPaths, DispatchTool, MERGED_CONTEXT_INLINE_LIMIT,
+    MergedWorkerStartInput, PreToolUseDispatch, PreToolUseOutcome, TRIAGE_PROMPT_FILE_NAME,
+    WorkerStartInput, WorkerStartOutcome, WorkerStopInput, WorkerStopOutcome,
+    pre_tool_use_dispatch, worker_start, worker_start_merged, worker_stop,
 };
+use forge_dispatch::stop::{StopDecision, StopSession, hook_stop};
 use forge_task::add::AddTaskInput;
 use forge_task::machines::TaskAction;
 use forge_task::submit::{SubmitInput, SubmitResult, submit_with_hook};
@@ -477,13 +480,7 @@ fn worker_start_mismatch_records_deviation_and_triage_analyst_passes() {
 
     block_via_program(&fx, &clock, &claimed.task_id);
     claim_step_of(&fx, &clock, SESSION);
-    let outcome = start_worker(
-        &fx,
-        &clock,
-        SESSION,
-        "agent-t",
-        Some(forge_dispatch::brief::TRIAGE_ANALYST),
-    );
+    let outcome = start_worker(&fx, &clock, SESSION, "agent-t", Some(TRIAGE_ANALYST));
     assert_eq!(outcome.inject, None);
     let guard = lock(&fx.shared);
     assert_eq!(
@@ -693,6 +690,44 @@ fn agy_dispatch_records_expected_type_and_rewrites_prompt() {
 }
 
 #[test]
+fn agy_dispatch_supports_subagents_array_batch_shape() {
+    let fx = fixture();
+    let clock = fixed_clock();
+    {
+        let guard = lock(&fx.shared);
+        add_task(&guard, &clock);
+    }
+    claimed(&fx, &clock, SESSION);
+    let tool = DispatchTool::Agy {
+        input: serde_json::json!({
+            "Subagents": [
+                { "Prompt": PLACEHOLDER, "Role": "worker", "TypeName": GENERIC_WORKER, "Workspace": "w" },
+                { "Prompt": "普通说明", "Role": "reviewer", "TypeName": "reviewer" }
+            ]
+        })
+        .as_object()
+        .expect("object")
+        .clone(),
+    };
+    let outcome = dispatch(&fx, &clock, SESSION, true, tool).expect("dispatch");
+    let PreToolUseOutcome::Rewrite(overwrite) = outcome else {
+        panic!("应改写：{outcome:?}");
+    };
+    let subagents = overwrite["Subagents"].as_array().expect("array");
+    assert_eq!(subagents.len(), 2, "保留数组内每项未改字段");
+    assert_eq!(subagents[0]["TypeName"], GENERIC_WORKER);
+    assert_eq!(subagents[0]["Workspace"], "w");
+    assert!(
+        subagents[0]["Prompt"]
+            .as_str()
+            .expect("prompt")
+            .contains("TASK_KEY: "),
+        "首条 Prompt 改写为任务简报"
+    );
+    assert_eq!(subagents[1]["Prompt"], "普通说明", "无占位项原样保留");
+}
+
+#[test]
 fn triage_dispatch_composes_prompt_and_records_analyst_dispatched_idempotently() {
     let fx = fixture();
     let clock = fixed_clock();
@@ -831,4 +866,509 @@ fn reclaim_after_unsettled_exit_seals_stale_attempt_and_reconciles_exactly_one()
         matches!(outcome, PreToolUseOutcome::Rewrite(_)),
         "{outcome:?}"
     );
+}
+
+const CODEX_SESSION: &str = "codex:session-01";
+
+#[cfg(test)]
+fn add_task_with_brief(
+    conn: &rusqlite::Connection,
+    clock: &FixedClock,
+    title: &str,
+    brief: &str,
+) -> forge_task::add::AddTaskResult {
+    forge_task::add::add_task(
+        conn,
+        clock,
+        &AddTaskInput {
+            project_key: PROJECT_KEY,
+            slug: SLUG,
+            title,
+            brief: Some(brief),
+            acceptance_criteria_json: Some(r#"["判据一"]"#),
+            priority: Some("P0"),
+            tiers_json: Some(r#"["internal-api"]"#),
+            scope_json: Some(r#"{"created":["a.rs"],"modified":[]}"#),
+            context_json: Some(r#"{"DOMAIN":"hook-spec"}"#),
+            depends_on: &[],
+            source_task: None,
+            block_source: false,
+        },
+    )
+    .expect("add task with brief")
+}
+
+#[cfg(test)]
+fn start_merged(
+    fx: &Fixture,
+    clock: &FixedClock,
+    session: &str,
+    agent_id: &str,
+    agent_type: Option<&str>,
+    paths: Option<&DispatchPaths>,
+) -> WorkerStartOutcome {
+    let guard = lock(&fx.shared);
+    worker_start_merged(
+        &guard,
+        clock,
+        &MergedWorkerStartInput {
+            session_id: session,
+            agent_id,
+            agent_type,
+            worker_core: WORKER_CORE,
+            paths,
+            validity_domain: "test-sha",
+        },
+    )
+    .expect("worker_start_merged")
+}
+
+#[cfg(test)]
+fn claim_second_in_flight(fx: &Fixture, clock: &FixedClock, session: &str) {
+    let mut guard = lock(&fx.shared);
+    let pred = forge_dispatch::concurrency::concurrency_predicate(
+        PROJECT_KEY.to_owned(),
+        SLUG.to_owned(),
+        2,
+    );
+    let claimed = forge_task::claim::claim(
+        &mut guard,
+        clock,
+        &forge_task::claim::ClaimInput {
+            project_key: PROJECT_KEY,
+            slug: SLUG,
+            local_id: None,
+            session_id: session,
+            predicate: Some(&pred),
+        },
+    )
+    .expect("claim second");
+    let run_id = forge_dispatch::runs::active_binding(&guard, clock, session)
+        .expect("active binding")
+        .expect("binding exists")
+        .run_id;
+    EventLog::new(&guard, clock)
+        .append(&DispatchAppend {
+            project_key: PROJECT_KEY.to_owned(),
+            slug: Some(SLUG.to_owned()),
+            event_type: EventType::AttemptClaimed,
+            entity_id: Some(format!("attempt-{}", uuid::Uuid::new_v4().simple())),
+            session_id: Some(session.to_owned()),
+            payload: serde_json::json!({
+                "run_id": run_id,
+                "task_id": claimed.task_id,
+                "local_id": claimed.local_id,
+                "attempt_seq": 1,
+                "expert": Option::<String>::None,
+            }),
+        })
+        .expect("append second attempt");
+}
+
+#[cfg(test)]
+fn has_tmp_files(dir: &std::path::Path) -> bool {
+    std::fs::read_dir(dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| entry.file_name().to_string_lossy().contains(".tmp-"))
+}
+
+#[test]
+fn merged_start_8000_chars_inlines_and_8001_chars_writes_atomic_brief_file() {
+    let clock = fixed_clock();
+    let fx_base = fixture();
+    {
+        let guard = lock(&fx_base.shared);
+        add_task_with_brief(&guard, &clock, "边界基准", "BASE");
+    }
+    claimed(&fx_base, &clock, CODEX_SESSION);
+    let base_outcome = start_merged(
+        &fx_base,
+        &clock,
+        CODEX_SESSION,
+        "agent-base",
+        Some(GENERIC_WORKER),
+        Some(&fx_base.paths),
+    );
+    let Some(base_text) = base_outcome.inject else {
+        panic!("基准合并正文应注入");
+    };
+    let delta = MERGED_CONTEXT_INLINE_LIMIT - base_text.chars().count();
+
+    let fx_exact = fixture();
+    let exact_brief = format!("BASE{}", "汉".repeat(delta));
+    {
+        let guard = lock(&fx_exact.shared);
+        add_task_with_brief(&guard, &clock, "边界基准", &exact_brief);
+    }
+    let claimed_exact = claimed(&fx_exact, &clock, CODEX_SESSION);
+    let exact_outcome = start_merged(
+        &fx_exact,
+        &clock,
+        CODEX_SESSION,
+        "agent-exact",
+        Some(GENERIC_WORKER),
+        Some(&fx_exact.paths),
+    );
+    assert_eq!(exact_outcome.diagnostics, [] as [String; 0]);
+    let Some(exact_text) = exact_outcome.inject else {
+        panic!("恰好 8,000 字符应内联注入");
+    };
+    assert_eq!(exact_text.chars().count(), MERGED_CONTEXT_INLINE_LIMIT);
+    assert!(exact_text.len() > 12_000, "多字节中文应使字节数远超 8,000");
+    assert!(exact_text.contains(WORKER_CORE));
+    assert!(exact_text.contains(&exact_brief));
+    let exact_task_dir = fx_exact
+        .paths
+        .task_dir(&claimed_exact.local_id)
+        .expect("task dir");
+    assert!(!exact_task_dir.join(DISPATCH_BRIEF_FILE_NAME).exists());
+    {
+        let guard = lock(&fx_exact.shared);
+        assert_eq!(
+            payloads(&guard, "attempt", "attempt.worker_started").len(),
+            1
+        );
+    }
+
+    let fx_over = fixture();
+    let over_brief = format!(
+        "BASE_HEAD_SENTINEL_{}_MID_SENTINEL_{}_TAIL_SENTINEL",
+        "汉".repeat(delta),
+        "字".repeat(40)
+    );
+    {
+        let guard = lock(&fx_over.shared);
+        add_task_with_brief(&guard, &clock, "边界基准", &over_brief);
+    }
+    let claimed_over = claimed(&fx_over, &clock, CODEX_SESSION);
+    let over_outcome = start_merged(
+        &fx_over,
+        &clock,
+        CODEX_SESSION,
+        "agent-over",
+        Some(GENERIC_WORKER),
+        Some(&fx_over.paths),
+    );
+    assert_eq!(over_outcome.diagnostics, [] as [String; 0]);
+    let Some(over_text) = over_outcome.inject else {
+        panic!("超 8,000 字符应注入纪律与绝对路径指令");
+    };
+    assert!(over_text.chars().count() <= MERGED_CONTEXT_INLINE_LIMIT);
+    assert!(over_text.contains(WORKER_CORE));
+    assert!(!over_text.contains("MID_SENTINEL"));
+    assert!(!over_text.contains("TAIL_SENTINEL"));
+
+    let over_task_dir = fx_over
+        .paths
+        .task_dir(&claimed_over.local_id)
+        .expect("over task dir");
+    let brief_file = over_task_dir.join(DISPATCH_BRIEF_FILE_NAME);
+    assert!(brief_file.starts_with(&fx_over.paths.forge_home));
+    assert!(!brief_file.starts_with(&fx_over.paths.project_root));
+    assert!(over_text.contains(&brief_file.display().to_string()));
+    assert!(!has_tmp_files(&over_task_dir));
+    let disk_brief = std::fs::read_to_string(&brief_file).expect("read brief file");
+    assert!(disk_brief.contains("BASE_HEAD_SENTINEL_"));
+    assert!(disk_brief.contains("MID_SENTINEL"));
+    assert!(disk_brief.contains("TAIL_SENTINEL"));
+}
+
+#[test]
+fn merged_start_is_idempotent_and_falls_back_after_driver_detached() {
+    let fx = fixture();
+    let clock = fixed_clock();
+    {
+        let guard = lock(&fx.shared);
+        add_task(&guard, &clock);
+    }
+    claimed(&fx, &clock, CODEX_SESSION);
+    let first = start_merged(
+        &fx,
+        &clock,
+        CODEX_SESSION,
+        "agent-1",
+        Some(GENERIC_WORKER),
+        Some(&fx.paths),
+    );
+    let second = start_merged(
+        &fx,
+        &clock,
+        CODEX_SESSION,
+        "agent-1",
+        Some(GENERIC_WORKER),
+        Some(&fx.paths),
+    );
+    let Some(first_text) = first.inject.as_deref() else {
+        panic!("首次启动应注入");
+    };
+    assert!(first_text.contains(WORKER_CORE));
+    assert_eq!(first.inject, second.inject);
+    {
+        let guard = lock(&fx.shared);
+        assert_eq!(
+            payloads(&guard, "attempt", "attempt.worker_started").len(),
+            1
+        );
+        forge_dispatch::runs::stop_task_loop(&guard, &clock, CODEX_SESSION).expect("detach");
+    }
+    let after_detach = start_merged(
+        &fx,
+        &clock,
+        CODEX_SESSION,
+        "agent-1",
+        Some(GENERIC_WORKER),
+        Some(&fx.paths),
+    );
+    assert_eq!(after_detach.inject, first.inject);
+    let guard = lock(&fx.shared);
+    assert_eq!(
+        payloads(&guard, "attempt", "attempt.worker_started").len(),
+        1
+    );
+}
+
+#[test]
+fn merged_start_reconciles_cwd_project_key() {
+    let fx = fixture();
+    let clock = fixed_clock();
+    {
+        let guard = lock(&fx.shared);
+        add_task(&guard, &clock);
+    }
+    claimed(&fx, &clock, CODEX_SESSION);
+    let wrong_paths = DispatchPaths {
+        project_key: "other-project-key".to_owned(),
+        project_root: fx.paths.project_root.clone(),
+        forge_home: fx.paths.forge_home.clone(),
+    };
+    let wrong_outcome = start_merged(
+        &fx,
+        &clock,
+        CODEX_SESSION,
+        "agent-1",
+        Some(GENERIC_WORKER),
+        Some(&wrong_paths),
+    );
+    assert_eq!(wrong_outcome.inject, None);
+    assert_eq!(wrong_outcome.diagnostics.len(), 1);
+
+    let missing_outcome = start_merged(
+        &fx,
+        &clock,
+        CODEX_SESSION,
+        "agent-1",
+        Some(GENERIC_WORKER),
+        None,
+    );
+    assert_eq!(missing_outcome.inject, None);
+    assert_eq!(missing_outcome.diagnostics.len(), 1);
+
+    let guard = lock(&fx.shared);
+    assert_eq!(
+        payloads(&guard, "attempt", "attempt.worker_started"),
+        [] as [String; 0]
+    );
+    assert!(!fx.paths.task_dir(LOCAL_ID).expect("task dir").exists());
+}
+
+#[test]
+fn merged_start_triage_analyst_injects_idempotently_and_overflows_to_file() {
+    let fx = fixture();
+    let clock = fixed_clock();
+    {
+        let guard = lock(&fx.shared);
+        add_task(&guard, &clock);
+    }
+    let claimed_task = claimed(&fx, &clock, CODEX_SESSION);
+    block_via_program(&fx, &clock, &claimed_task.task_id);
+    claim_step_of(&fx, &clock, CODEX_SESSION);
+
+    let first = start_merged(
+        &fx,
+        &clock,
+        CODEX_SESSION,
+        "triage-1",
+        Some(TRIAGE_ANALYST),
+        Some(&fx.paths),
+    );
+    let second = start_merged(
+        &fx,
+        &clock,
+        CODEX_SESSION,
+        "triage-2",
+        Some(TRIAGE_ANALYST),
+        Some(&fx.paths),
+    );
+    let Some(prompt) = first.inject else {
+        panic!("triage-analyst 应注入完整处置提示词");
+    };
+    assert_eq!(Some(prompt.clone()), second.inject);
+    assert!(!prompt.contains(WORKER_CORE));
+    assert!(prompt.contains("hook-spec/1.1"));
+    {
+        let guard = lock(&fx.shared);
+        assert_eq!(
+            payloads(&guard, "triage", "triage.analyst_dispatched").len(),
+            1
+        );
+        assert_eq!(
+            payloads(&guard, "attempt", "attempt.agent_type_mismatch"),
+            [] as [String; 0]
+        );
+    }
+
+    let fx_over = fixture();
+    let long_brief = format!("TRIAGE_HEAD_{}_TRIAGE_TAIL", "汉".repeat(8_200));
+    {
+        let guard = lock(&fx_over.shared);
+        add_task_with_brief(&guard, &clock, "超长处置", &long_brief);
+    }
+    let over_claimed = claimed(&fx_over, &clock, CODEX_SESSION);
+    block_via_program(&fx_over, &clock, &over_claimed.task_id);
+    claim_step_of(&fx_over, &clock, CODEX_SESSION);
+
+    let over_outcome = start_merged(
+        &fx_over,
+        &clock,
+        CODEX_SESSION,
+        "triage-over",
+        Some(TRIAGE_ANALYST),
+        Some(&fx_over.paths),
+    );
+    let Some(over_text) = over_outcome.inject else {
+        panic!("超长处置提示词应注入绝对路径指令");
+    };
+    assert!(over_text.chars().count() <= MERGED_CONTEXT_INLINE_LIMIT);
+    assert!(!over_text.contains(WORKER_CORE));
+    assert!(!over_text.contains("TRIAGE_TAIL"));
+    let over_task_dir = fx_over
+        .paths
+        .task_dir(&over_claimed.local_id)
+        .expect("over task dir");
+    let triage_file = over_task_dir.join(TRIAGE_PROMPT_FILE_NAME);
+    assert!(over_text.contains(&triage_file.display().to_string()));
+    assert!(!has_tmp_files(&over_task_dir));
+    let disk_prompt = std::fs::read_to_string(&triage_file).expect("read triage file");
+    assert!(disk_prompt.contains("TRIAGE_HEAD_"));
+    assert!(disk_prompt.contains("TRIAGE_TAIL"));
+}
+
+#[test]
+fn merged_start_mismatch_records_single_and_diagnoses_multiple() {
+    let fx = fixture();
+    let clock = fixed_clock();
+    {
+        let guard = lock(&fx.shared);
+        add_task(&guard, &clock);
+        add_task(&guard, &clock);
+    }
+    claimed(&fx, &clock, CODEX_SESSION);
+
+    let single = start_merged(
+        &fx,
+        &clock,
+        CODEX_SESSION,
+        "explorer-1",
+        Some("explorer"),
+        Some(&fx.paths),
+    );
+    assert_eq!(single.inject, None);
+    assert_eq!(single.diagnostics, [] as [String; 0]);
+    {
+        let guard = lock(&fx.shared);
+        assert_eq!(
+            payloads(&guard, "attempt", "attempt.agent_type_mismatch").len(),
+            1
+        );
+    }
+
+    claim_second_in_flight(&fx, &clock, CODEX_SESSION);
+    let multi = start_merged(
+        &fx,
+        &clock,
+        CODEX_SESSION,
+        "explorer-2",
+        Some("explorer"),
+        Some(&fx.paths),
+    );
+    assert_eq!(multi.inject, None);
+    assert_eq!(multi.diagnostics.len(), 1);
+    let guard = lock(&fx.shared);
+    assert_eq!(
+        payloads(&guard, "attempt", "attempt.agent_type_mismatch").len(),
+        1
+    );
+}
+
+#[test]
+fn worker_stop_falls_back_to_single_unstarted_attempt_and_diagnoses_multiple() {
+    let fx = fixture();
+    let clock = fixed_clock();
+    {
+        let guard = lock(&fx.shared);
+        add_task(&guard, &clock);
+        add_task(&guard, &clock);
+    }
+    let claimed_task = claimed(&fx, &clock, CODEX_SESSION);
+
+    let first = stop_worker(&fx, &clock, CODEX_SESSION, "agent-unknown", None);
+    let WorkerStopOutcome::Block(reason) = first else {
+        panic!("单尝试未绑定首次应拦停：{first:?}");
+    };
+    assert!(
+        reason.contains(&format!("hook-spec/{}", claimed_task.local_id)),
+        "{reason}"
+    );
+    assert!(reason.contains("submit_task"), "{reason}");
+    {
+        let guard = lock(&fx.shared);
+        assert_eq!(
+            payloads(&guard, "attempt", "attempt.submit_reminded").len(),
+            1
+        );
+    }
+
+    let second = stop_worker(&fx, &clock, CODEX_SESSION, "agent-unknown", None);
+    assert_eq!(second, WorkerStopOutcome::Pass);
+    {
+        let guard = lock(&fx.shared);
+        let stopped = payloads(&guard, "attempt", "attempt.worker_stopped");
+        assert_eq!(stopped.len(), 1);
+        let payload: serde_json::Value = serde_json::from_str(&stopped[0]).expect("json");
+        assert_eq!(payload["settled"], false);
+        assert_eq!(payload["exited_without_submit"], true);
+    }
+
+    let fx2 = fixture();
+    {
+        let guard = lock(&fx2.shared);
+        add_task(&guard, &clock);
+        add_task(&guard, &clock);
+    }
+    claimed(&fx2, &clock, CODEX_SESSION);
+    claim_second_in_flight(&fx2, &clock, CODEX_SESSION);
+    let ambiguous = stop_worker(&fx2, &clock, CODEX_SESSION, "agent-unknown-2", None);
+    let WorkerStopOutcome::Diagnostics(diags) = ambiguous else {
+        panic!("多尝试未绑定应返回 Diagnostics：{ambiguous:?}");
+    };
+    assert_eq!(diags.len(), 1);
+
+    let mut guard = lock(&fx2.shared);
+    let stop_decision = hook_stop(
+        &mut guard,
+        &clock,
+        &StopSession {
+            session_id: CODEX_SESSION,
+            agent_id: "agent-unknown-2",
+            agent: "codex",
+            is_worker: true,
+            paths: Some(&fx2.paths),
+            transcript_path: None,
+        },
+    )
+    .expect("hook_stop");
+    assert_eq!(stop_decision, StopDecision::Allow);
 }

@@ -102,7 +102,7 @@ fn run_worker_stop(
     )?;
     Ok(match outcome {
         WorkerStopOutcome::Block(reason) => StopDecision::Block(StopBlock::Text(reason)),
-        WorkerStopOutcome::Pass => StopDecision::Allow,
+        WorkerStopOutcome::Diagnostics(_) | WorkerStopOutcome::Pass => StopDecision::Allow,
     })
 }
 
