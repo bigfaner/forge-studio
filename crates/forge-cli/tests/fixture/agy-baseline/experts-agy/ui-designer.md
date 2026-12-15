@@ -4,10 +4,6 @@ description: 产出界面设计方案——布局、信息层级、交互形态�
 tools:
   - read_file
   - write_file
-  - mcp_forge_submit_task
-  - mcp_forge_query_task
-  - mcp_forge_task_stats
-  - mcp_forge_list_tasks
 subagent: true
 mainAgent: false
 model: inherit

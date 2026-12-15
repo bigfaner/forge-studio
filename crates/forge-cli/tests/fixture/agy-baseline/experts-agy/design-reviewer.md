@@ -4,10 +4,6 @@ description: 评审技术设计的机制正确性、边界周密性与实现收�
 tools:
   - read_file
   - write_file
-  - mcp_forge_submit_task
-  - mcp_forge_query_task
-  - mcp_forge_task_stats
-  - mcp_forge_list_tasks
 subagent: true
 mainAgent: false
 model: inherit

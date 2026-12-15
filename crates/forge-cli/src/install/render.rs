@@ -92,10 +92,10 @@ fn expert_tool_name(host: Host, tool: &str) -> Result<Vec<String>, RenderError> 
             "edit" => name("edit_file"),
             "write" => name("write_file"),
             "pwsh" => Ok(vec!["run_command".to_string(), "manage_task".to_string()]),
-            "todo_write" | "job_list" | "job_output" | "job_kill" => Ok(vec![]),
-            "submit_task" | "query_task" | "task_stats" | "list_tasks" | "submit_triage"
-            | "get_bug" | "list_bugs" | "record_bug" | "resolve_bug" | "knowledge_search"
-            | "knowledge_browse" | "knowledge_read" => Ok(vec![tool_name(host, tool)]),
+            "todo_write" | "job_list" | "job_output" | "job_kill" | "submit_task"
+            | "query_task" | "task_stats" | "list_tasks" | "submit_triage" | "get_bug"
+            | "list_bugs" | "record_bug" | "resolve_bug" | "knowledge_search"
+            | "knowledge_browse" | "knowledge_read" => Ok(vec![]),
             _ => Err(RenderError::UnmappedTool(tool.to_string())),
         },
     }
@@ -434,34 +434,20 @@ mod tests {
     }
 
     #[test]
-    fn agy_maps_forge_settlement_tools_to_mcp_forge_names() {
-        assert_eq!(
-            expert_tools(
-                Host::Antigravity,
-                &["submit_task", "query_task", "task_stats", "list_tasks"]
-            ),
-            "tools:\n  - mcp_forge_submit_task\n  - mcp_forge_query_task\n  - mcp_forge_task_stats\n  - mcp_forge_list_tasks"
-        );
-        assert_eq!(
-            expert_tools(
-                Host::Antigravity,
-                &["submit_triage", "get_bug", "list_bugs"]
-            ),
-            "tools:\n  - mcp_forge_submit_triage\n  - mcp_forge_get_bug\n  - mcp_forge_list_bugs"
-        );
-        assert_eq!(
-            expert_tools(
-                Host::Antigravity,
-                &[
-                    "record_bug",
-                    "resolve_bug",
-                    "knowledge_search",
-                    "knowledge_browse",
-                    "knowledge_read"
-                ]
-            ),
-            "tools:\n  - mcp_forge_record_bug\n  - mcp_forge_resolve_bug\n  - mcp_forge_knowledge_search\n  - mcp_forge_knowledge_browse\n  - mcp_forge_knowledge_read"
-        );
+    fn agy_omits_forge_mcp_tools_from_agent_frontmatter() {
+        for raw_tools in [
+            "submit_task, query_task, task_stats, list_tasks",
+            "submit_triage, get_bug, list_bugs",
+            "record_bug, resolve_bug, knowledge_search, knowledge_browse, knowledge_read",
+        ] {
+            let rendered =
+                render_expert(Host::Antigravity, &canonical(raw_tools)).expect("渲染应成功");
+            assert!(!rendered.contains("tools:"), "纯 MCP 工具不应输出 tools 行");
+            assert!(!rendered.contains("mcp_"), "frontmatter 不应含 mcp_ 项");
+        }
+        let mixed = expert_tools(Host::Antigravity, &["read", "submit_task", "query_task"]);
+        assert_eq!(mixed, "tools:\n  - read_file");
+        assert!(!mixed.contains("mcp_"));
     }
 
     const EXPERT_BODY: &str = "\n你是架构专家。\n\n## 职责\n\n- 审视分层与依赖方向。\n\n## 边界\n\n- 最小必要。\n\n## 信条\n\n好的架构让每一次迭代都比上一次更便宜。\n\n<!-- forge-studio:expert -->\n";

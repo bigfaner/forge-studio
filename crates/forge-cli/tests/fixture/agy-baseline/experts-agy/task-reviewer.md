@@ -3,10 +3,6 @@ name: task-reviewer
 description: 复核拆解出的任务批次是否忠实于 spec——判据逐字对账、互斥与夹带、任务间冲突、档位复核、可执行性，分级给出阻断级与建议级结论。何时用：建卡之后派发之前的批次复核关口。
 tools:
   - read_file
-  - mcp_forge_submit_task
-  - mcp_forge_query_task
-  - mcp_forge_task_stats
-  - mcp_forge_list_tasks
 subagent: true
 mainAgent: false
 model: inherit

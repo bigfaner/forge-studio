@@ -7,10 +7,6 @@ tools:
   - edit_file
   - run_command
   - manage_task
-  - mcp_forge_submit_task
-  - mcp_forge_query_task
-  - mcp_forge_task_stats
-  - mcp_forge_list_tasks
 subagent: true
 mainAgent: false
 model: inherit
