@@ -1,6 +1,7 @@
 #[path = "../src/install/mod.rs"]
 mod install;
 
+use serde_json::Value;
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -71,6 +72,20 @@ fn run_with_log(
     res.map(|()| lines)
 }
 
+fn assert_user_hooks_written(home_hooks: &Path) {
+    let home_hooks_json: Value = must(serde_json::from_slice(&must(fs::read(home_hooks))));
+    assert_eq!(home_hooks_json.get("user_hook"), Some(&Value::Bool(true)));
+    let Some(hooks_obj) = home_hooks_json.get("hooks").and_then(Value::as_object) else {
+        unreachable!("user install must write hooks object into ~/.codex/hooks.json");
+    };
+    for event in ["PreToolUse", "SubagentStart", "SubagentStop", "Stop"] {
+        assert!(
+            hooks_obj.contains_key(event),
+            "missing Codex hook event {event}"
+        );
+    }
+}
+
 #[test]
 fn user_install_writes_config_tenets_skills_experts_and_respects_sentinels() {
     let home = must(tempdir());
@@ -133,7 +148,7 @@ fn user_install_writes_config_tenets_skills_experts_and_respects_sentinels() {
         );
     }
 
-    assert_eq!(must(fs::read(&home_hooks)), b"{\"user_hook\":true}\n");
+    assert_user_hooks_written(&home_hooks);
     assert_eq!(must(fs::read(&project_hooks)), b"{\"project_hook\":true}\n");
     assert_eq!(must(fs::read(&project_agents_md)), b"# Project Agents\n");
     assert!(!home.path().join(".agents").join("skills").exists());
