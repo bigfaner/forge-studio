@@ -224,6 +224,7 @@ async fn transition_receipt_carries_terminal_stage_and_ledger_actor() {
     assert!(
         receipt.contains("阶段指令（评审派发）")
             && receipt.contains("不派评审，等用户自行审阅")
+            && receipt.contains("是否评审与评审哪些方面两项都经用户确认")
             && receipt.contains("评审结论在对话里汇总、不落盘"),
         "送审回执须带评审派发阶段指令：{receipt}"
     );
@@ -246,6 +247,7 @@ async fn transition_receipt_carries_terminal_stage_and_ledger_actor() {
     assert!(
         receipt.contains("阶段指令（设计）")
             && receipt.contains("不做设计")
+            && receipt.contains("是否设计与设计哪些方面两项都经用户确认")
             && receipt.contains("是否执行由用户明确指示"),
         "批准边须带设计阶段指令：{receipt}"
     );

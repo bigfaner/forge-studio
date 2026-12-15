@@ -172,9 +172,9 @@ fn stage_instruction(from_status: &str, to: SpecStatus) -> Option<String> {
     Some(instruction.to_owned())
 }
 
-const REVIEW_DISPATCH_INSTRUCTION: &str = "阶段指令（评审派发）：评审只经用户选择触发——先在回复里向用户确认是否派专家评审，三选一：①派评审，评审方面按 spec 内容确定；②派评审，由用户指定重点评审的方面（架构与设计 / 自洽性 / 可测试性 / 量级与拆批）；③不派评审，等用户自行审阅。用户未选前不自行开始评审；选派后每个方面请一位对口专家，评审结论在对话里汇总、不落盘。";
+const REVIEW_DISPATCH_INSTRUCTION: &str = "阶段指令（评审派发）：评审只经用户确认触发——先在回复里向用户确认是否派专家评审，三选一：①派评审，由 agent 按 spec 内容提出候选评审方面（架构与设计 / 自洽性 / 可测试性 / 量级与拆批），经用户确认后执行；②派评审，由用户指定重点评审的方面；③不派评审，等用户自行审阅。是否评审与评审哪些方面两项都经用户确认，确认前不派评审；派评审时每个方面请一位对口专家，评审结论在对话里汇总、不落盘。";
 
-const DESIGN_PROCEED_INSTRUCTION: &str = "阶段指令（设计）：设计只经用户选择触发——先在回复里向用户确认是否做设计，三选一：①做设计，范围按 spec 内容与档位确定；②做设计，只出设计文档（只写 design.md，不做线框图、原型和接口手册）；③不做设计。用户未选前不自行开始设计，也不拆解任务；选做设计走 to-design 技能，只设计当前 spec 的 AC 要求的内容；之后拆解任务走 to-tasks 技能，是否执行由用户明确指示。";
+const DESIGN_PROCEED_INSTRUCTION: &str = "阶段指令（设计）：设计只经用户确认触发——先在回复里向用户确认是否做设计，三选一：①做设计，由 agent 按 spec 内容与档位提出候选范围（design.md 任何档位必出；ui 档位 design/ui-usage.md；public-api 档位 design/api-usage.md；其余产物如线框图、原型、接口手册），经用户确认后执行；②做设计，只出设计文档（只写 design.md）；③不做设计。是否设计与设计哪些方面两项都经用户确认，确认前不设计也不拆解任务；做设计走 to-design 技能，只设计当前 spec 的 AC 要求的内容；之后拆解任务走 to-tasks 技能，是否执行由用户明确指示。";
 
 const RE_REVIEW_HINT: &str = "修订后重新派评审：重新派 spec-reviewer 调 review_goal（复核行只追加、读最新文档），不经状态流转";
 
