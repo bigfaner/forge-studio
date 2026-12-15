@@ -227,11 +227,16 @@ fn dispatch_call(
     let Ok(guard) = kernel.conn.lock() else {
         return HookOutcome::Diagnostics(vec!["连接锁中毒，放行".to_owned()]);
     };
+    let worker_core = match &tool {
+        DispatchTool::Agy { .. } => Some(WORKER_CORE),
+        DispatchTool::Claude { .. } => None,
+    };
     let input = PreToolUseDispatch {
         session_id: session.session_id.as_deref().unwrap_or_default(),
         from_main_session: !session.is_worker,
         paths: &paths,
         validity_domain: &validity,
+        worker_core,
         tool,
     };
     match pre_tool_use_dispatch(&guard, kernel.clock.as_ref(), &input) {
@@ -247,8 +252,13 @@ fn dispatch_call(
 }
 
 fn worker_start_entry(kernel: &Kernel, session: &normalize::SessionCtx) -> HookOutcome {
-    let Some(session_id) = session.session_id.as_deref() else {
+    let Some(raw_session_id) = session.session_id.as_deref() else {
         return HookOutcome::Pass;
+    };
+    let session_id = if session.is_worker {
+        worker_session_id(session).unwrap_or(raw_session_id)
+    } else {
+        raw_session_id
     };
     let Some(agent_id) = session
         .agent_id
@@ -365,11 +375,14 @@ fn stop_entry(kernel: &Kernel, input: &normalize::StopInput, agent: Agent) -> Ho
         .as_deref()
         .or(session.session_id.as_deref())
         .unwrap_or(session_id);
+    let paths = dispatch_paths(session.cwd.as_deref());
     let session_input = StopSession {
         session_id,
         agent_id,
         agent: agent_label(agent),
         is_worker: session.is_worker,
+        paths: paths.as_ref(),
+        transcript_path: input.transcript_path.as_deref(),
     };
     match hook_stop(&mut guard, kernel.clock.as_ref(), &session_input) {
         Ok(StopDecision::Block(StopBlock::Receipt(receipt))) => {

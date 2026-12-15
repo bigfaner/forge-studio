@@ -138,6 +138,8 @@ fn stop_as(fx: &Fixture, clock: &FixedClock, session: &str, is_worker: bool) -> 
                 "claude-code"
             },
             is_worker,
+            paths: None,
+            transcript_path: None,
         },
     )
     .expect("hook stop")
@@ -204,6 +206,8 @@ fn stop_worker(fx: &Fixture, clock: &FixedClock, session: &str, agent_id: &str) 
             agent_id,
             agent: "agy",
             is_worker: true,
+            paths: None,
+            transcript_path: None,
         },
     )
     .expect("worker hook stop")
@@ -653,4 +657,75 @@ fn agy_worker_session_stop_goes_through_worker_end_semantics() {
     let payload: serde_json::Value = serde_json::from_str(&stopped[0]).expect("json");
     assert_eq!(payload["settled"], false);
     assert_eq!(payload["exited_without_submit"], true);
+}
+
+#[test]
+fn agy_worker_without_root_conversation_id_is_blocked_via_transcript_task_id() {
+    let fx = fixture();
+    let clock = fixed_clock();
+    add_tasks(&fx, &clock, 1);
+    let claimed = claim(&fx, &clock, AGY_SESSION);
+    let root = fx.db_path.parent().expect("db dir");
+    let paths = forge_dispatch::hooks::DispatchPaths {
+        project_key: PROJECT_KEY.to_owned(),
+        project_root: root.join("project"),
+        forge_home: root.join("forge-home"),
+    };
+    let worker_transcript = root.join("worker-transcript.jsonl");
+    std::fs::write(
+        &worker_transcript,
+        format!(
+            "{{\"step_index\":0,\"content\":\"- TASK_ID: {SLUG}/{}\\n完成实现并提交\"}}\n",
+            claimed.local_id
+        ),
+    )
+    .expect("write worker transcript");
+    let decision = {
+        let mut guard = lock(&fx.shared);
+        hook_stop(
+            &mut guard,
+            &clock,
+            &StopSession {
+                session_id: "agy:conv-child-no-root",
+                agent_id: "agy:conv-child-no-root",
+                agent: "agy",
+                is_worker: false,
+                paths: Some(&paths),
+                transcript_path: Some(worker_transcript.to_str().expect("utf8 path")),
+            },
+        )
+        .expect("hook stop")
+    };
+    let StopDecision::Block(StopBlock::Text(reason)) = decision else {
+        panic!("无 rootConversationId 的 Agy worker 应经 transcript TASK_ID 拦停：{decision:?}");
+    };
+    assert!(reason.contains("submit_task"), "{reason}");
+    assert!(
+        reason.contains(&format!("{SLUG}/{}", claimed.local_id)),
+        "{reason}"
+    );
+
+    let normal_transcript = root.join("normal-transcript.jsonl");
+    std::fs::write(
+        &normal_transcript,
+        "{\"step_index\":0,\"content\":\"普通对话，不含任务标识\"}\n",
+    )
+    .expect("write normal transcript");
+    let normal_decision = {
+        let mut guard = lock(&fx.shared);
+        hook_stop(
+            &mut guard,
+            &clock,
+            &StopSession {
+                session_id: "agy:conv-normal",
+                agent_id: "agy:conv-normal",
+                agent: "agy",
+                is_worker: false,
+                paths: Some(&paths),
+                transcript_path: Some(normal_transcript.to_str().expect("utf8 path")),
+            },
+        )
+        .expect("normal hook stop")
+    };
+    assert_eq!(normal_decision, StopDecision::Allow, "普通对话应放行");
 }

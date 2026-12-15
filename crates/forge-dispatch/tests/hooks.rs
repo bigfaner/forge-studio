@@ -234,6 +234,10 @@ fn dispatch(
     tool: DispatchTool,
 ) -> Result<PreToolUseOutcome, forge_dispatch::errors::DispatchError> {
     let guard = lock(&fx.shared);
+    let worker_core = match &tool {
+        DispatchTool::Agy { .. } => Some("## 核心纪律\n必须调用 submit_task 结算"),
+        DispatchTool::Claude { .. } => None,
+    };
     pre_tool_use_dispatch(
         &guard,
         clock,
@@ -242,6 +246,7 @@ fn dispatch(
             from_main_session: from_main,
             paths: &fx.paths,
             validity_domain: "head-sha",
+            worker_core,
             tool,
         },
     )
@@ -655,13 +660,9 @@ fn agy_dispatch_records_expected_type_and_rewrites_prompt() {
         panic!("应改写：{outcome:?}");
     };
     assert_eq!(overwrite.len(), 1, "顶层浅合并只覆写 Prompt：{overwrite:?}");
-    assert!(
-        overwrite["Prompt"]
-            .as_str()
-            .expect("prompt")
-            .contains("TASK_ID: "),
-        "Prompt 改写为任务简报"
-    );
+    let prompt = overwrite["Prompt"].as_str().expect("prompt");
+    assert!(prompt.contains("## 核心纪律"), "Agy 合并注入恒定纪律");
+    assert!(prompt.contains("TASK_ID: "), "Prompt 改写为任务简报");
     let guard = lock(&fx.shared);
     let expected = payloads(&guard, "attempt", "attempt.expected_type");
     assert_eq!(expected.len(), 1, "恰记一行期望类型：{expected:?}");

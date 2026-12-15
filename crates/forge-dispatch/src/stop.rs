@@ -10,7 +10,7 @@ use crate::attempts::mark_dispatch_timeout_stalled;
 use crate::claim::{ClaimReceipt, ClaimStepInput, claim_step};
 use crate::errors::DispatchError;
 use crate::events::{DispatchAppend, EventLog, EventType, Stream};
-use crate::hooks::{WorkerStopInput, WorkerStopOutcome, worker_stop};
+use crate::hooks::{DispatchPaths, WorkerStopInput, WorkerStopOutcome, worker_stop};
 use crate::runs::{
     SessionBinding, active_binding, last_non_progress_stop_seq, non_progress_stop_count,
 };
@@ -40,6 +40,8 @@ pub struct StopSession<'a> {
     pub agent_id: &'a str,
     pub agent: &'a str,
     pub is_worker: bool,
+    pub paths: Option<&'a DispatchPaths>,
+    pub transcript_path: Option<&'a str>,
 }
 
 /// 拦停正文：主会话步进拦停携带原样回执（与 `claim_task` 同一渲染）。
@@ -62,22 +64,12 @@ pub fn hook_stop(
     session: &StopSession<'_>,
 ) -> Result<StopDecision, DispatchError> {
     if session.is_worker {
-        let outcome = worker_stop(
-            conn,
-            clock,
-            &WorkerStopInput {
-                session_id: session.session_id,
-                agent_id: session.agent_id,
-                paths: None,
-                transcript_path: None,
-            },
-        )?;
-        return Ok(match outcome {
-            WorkerStopOutcome::Block(reason) => StopDecision::Block(StopBlock::Text(reason)),
-            WorkerStopOutcome::Pass => StopDecision::Allow,
-        });
+        return run_worker_stop(conn, clock, session);
     }
     let Some(binding) = active_binding(conn, clock, session.session_id)? else {
+        if session.paths.is_some() && session.transcript_path.is_some() {
+            return run_worker_stop(conn, clock, session);
+        }
         return Ok(StopDecision::Allow);
     };
     mark_dispatch_timeout_stalled(conn, clock, &binding.project_key, &binding.slug)?;
@@ -91,6 +83,27 @@ pub fn hook_stop(
         },
     )?;
     route(conn, clock, &binding, session, receipt)
+}
+
+fn run_worker_stop(
+    conn: &Connection,
+    clock: &dyn Clock,
+    session: &StopSession<'_>,
+) -> Result<StopDecision, DispatchError> {
+    let outcome = worker_stop(
+        conn,
+        clock,
+        &WorkerStopInput {
+            session_id: session.session_id,
+            agent_id: session.agent_id,
+            paths: session.paths,
+            transcript_path: session.transcript_path,
+        },
+    )?;
+    Ok(match outcome {
+        WorkerStopOutcome::Block(reason) => StopDecision::Block(StopBlock::Text(reason)),
+        WorkerStopOutcome::Pass => StopDecision::Allow,
+    })
 }
 
 fn route(

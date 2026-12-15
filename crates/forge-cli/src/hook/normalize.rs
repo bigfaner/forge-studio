@@ -52,6 +52,7 @@ pub(crate) struct StopInput {
     pub fully_idle: Option<bool>,
     pub continuation_active: Option<bool>,
     pub termination_reason: Option<String>,
+    pub transcript_path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -107,6 +108,8 @@ pub(crate) fn normalize(
             fully_idle: bool_field(object, "fullyIdle"),
             continuation_active: bool_field(object, "continuationActive"),
             termination_reason: str_field(object, "terminationReason"),
+            transcript_path: str_field(object, "transcriptPath")
+                .or_else(|| str_field(object, "transcript_path")),
         })),
     }
 }

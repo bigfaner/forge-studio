@@ -84,6 +84,8 @@ pub struct PreToolUseDispatch<'a> {
     pub paths: &'a DispatchPaths,
     /// 简报 `<resume>` 段的效度域（调用方按当前 HEAD / 基线解析，fail-soft 空串）。
     pub validity_domain: &'a str,
+    /// Antigravity 无法在 `SessionStart` 区分 worker 时，由 `PreToolUse` 合并注入恒定纪律。
+    pub worker_core: Option<&'a str>,
     pub tool: DispatchTool,
 }
 
@@ -223,7 +225,11 @@ fn agy_dispatch(
                 Err(reason) => return Ok(PreToolUseOutcome::Deny(reason)),
             };
             record_expected_type(conn, clock, input, &attempt, type_name)?;
-            compose_task_brief(conn, input, &attempt)?
+            let brief = compose_task_brief(conn, input, &attempt)?;
+            match input.worker_core.filter(|core| !core.trim().is_empty()) {
+                Some(core) => format!("{core}\n\n{brief}"),
+                None => brief,
+            }
         }
         DispatchKind::Triage => {
             if let Err(reason) = verify_triage(conn, clock, input, &placeholder, type_name) {
@@ -978,6 +984,7 @@ fn locate_attempt(
         )?);
         if let Some(record) = records
             .iter()
+            .rev()
             .find(|record| record.claim.task_id == task_id)
             .cloned()
         {
