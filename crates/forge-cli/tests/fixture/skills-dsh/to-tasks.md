@@ -26,7 +26,7 @@ description: 把共识终态（spec / 用户直接拆解）转化为任务容器
 - 粒度：一任务 = agent 一次可独立收口的委派粒度；逐 AC 映射承担——每条 AC 判据原文落到恰好一个任务的 `acceptance_criteria`（一格一 AC）。
   - 粒度过大上限：验收判据 >3 条，或 `scope` 跨 ≥4 个互不相关的目录。命中上限即粒度过大信号——建议再拆，由拆解 agent 自行斟酌。
 - 依赖排序：拆解产出按执行序排列；`depends_on` 用批内 `local_id` 表达（批内互引合法）。要让既有任务等待新任务：新任务建卡时写 `depends_on`，再用 update_task 调整后继任务的依赖（两步，不原子）；依赖边错误（漏边、多边、时序颠倒）经 update_task 的 `depends_on` 增删（`add` / `remove`）修正。
-- 子代理指派：每任务**必填** `expert` = 子代理档案键（形制 ^[a-z][a-z0-9-]*$，如 ui-craftsman / feature-builder），工具只校验形制；可用键即 `forge install` 分发到宿主的子代理档案名，键须取自其中，派发时按名点名。
+- 子代理指派：每任务**必填** `expert` = 执行该任务的子代理 name（形制 ^[a-z][a-z0-9-]*$，如 ui-craftsman / feature-builder）；按各子代理的 description 选对口的一位，一位子代理对一个任务，派发时按名点名。
 - tiers（交付档位）：每任务**必填非空**，取值限工具 schema 六档词表（`ui` `public-api` `internal-api` `function` `chore` `docs`；多个档从严）。定档规则：
   - 任务档位取自验收判据写明的验证方式；判据未写时按档位判别流程确定（判别流程图与六档含义见 spec 协作总纲：交付物非实现代码 → `docs`/`chore`；实现代码全用替身可验证 → `function`；需真实模块参与且调用方在边界外 → `ui`（用户）/`public-api`（程序或命令行）；边界内 → `internal-api`。声明类文件按实现代码处理，改变对外行为的配置按其被测面重判）。
   - 测试代码不走判别流程，直接取被测面的档位：单元测试属 `function`，集成测试属 `internal-api`，e2e 脚本属 `ui` 或 `public-api`。
