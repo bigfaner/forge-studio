@@ -446,7 +446,7 @@ flowchart LR
 | `crates/forge-infra/src/forge_dirs/mod.rs`（改） | 补齐 `task_loop.runtime_dir` 与 `task_loop.task_dir` 目录键注册，供 `resume.md` 读取与结算报告回收单源解析 |
 | `crates/forge-task/src/claim.rs`、`src/errors.rs`（改） | 领取谓词改成与 `requeue` 占用谓词同形的带连接形状；错误枚举加「谓词为假」的专用变体，供「回执达到并发上限」分支。调度域不另建领取写入点 |
 | `crates/forge-mcp/src/tools/{claim,triage,schedule}_tools.rs` | 新增工具（含 `stop_task_loop`）与单源回执渲染 `render_claim_receipt` |
-| `crates/forge-mcp/src/tools/task_settle_tools.rs`、`task_transition_tools.rs`、`task_query_tools.rs`（改） | `submit_task` 改调带回调的结算入口并更新面向 worker 的回执指引（汇报摘要即结束，blocked 归处置层决定）；`transition_task` 转离受阻态及 `review_task_ac` 转离已完成态后路由后处理写 `escalation.resolved`；`query_task` 输出完整 `brief` / `scope` / `context` 作降级兜底 |
+| `crates/forge-mcp/src/tools/task_settle_tools.rs`、`task_transition_tools.rs`、`task_query_tools.rs`（改） | `submit_task` 改调带回调的结算入口并更新面向 worker 的回执指引（汇报摘要即结束，blocked 归处置层决定）；`transition_task` 转离受阻态及 `review_task_ac` 转离已完成态后路由后处理写 `escalation.resolved`；`query_task` 新增可选参数 `include_brief`（缺省 `false`，不传时输出不变），传 `true` 时输出完整 `brief` / `scope` / `context` 作降级兜底 |
 | `crates/forge-mcp/src/db.rs`（改） | 规格与任务工具的开库入口已由 task-kernel 分支统一（`open_forge_db`）；本 spec 只在这个入口上追加调度域的迁移链，任务工具不再各自开库 |
 | `crates/forge-cli/src/install/mcpjson.rs`（改） | Antigravity 的 eager 清单并入任务工具与新增工具 |
 | `crates/forge-cli/src/install/mod.rs`（改） | 调度技能、结算技能登记进技能表；卸载走已有的 `uninstall` 子命令 |

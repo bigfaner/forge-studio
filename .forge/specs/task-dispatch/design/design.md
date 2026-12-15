@@ -50,7 +50,7 @@ hook 子命令与 MCP 服务是两个进程，通过同一开库路径（`forge-
 | `crates/forge-infra/src/forge_dirs/mod.rs`（改） | 补齐 `task_loop.runtime_dir` 与 `task_loop.task_dir` 目录键注册，供 `resume.md` 只读探查与结算报告回收单源解析 |
 | `crates/forge-task/src/claim.rs`、`errors.rs`（改） | 领取谓词改成带 `&Connection`、可返错的形状（同 `requeue` 占用谓词）；新增谓词拒绝专用错误变体（裁决 42） |
 | `crates/forge-mcp/src/tools/{claim,triage,schedule}_tools.rs` | 六个对外工具（含 `stop_task_loop`）与单源 `render_claim_receipt` |
-| `crates/forge-mcp/src/tools/task_settle_tools.rs`、`task_transition_tools.rs`、`task_query_tools.rs`、`db.rs`（改） | `submit_task` 接 `SettleHook` 并更新面向 worker 的回执指引（汇报摘要即结束，blocked 由处置流程决定）；`transition_task`（转离 `blocked`）与 `review_task_ac`（转离 `completed`）路由后处理写 `escalation.resolved`；`query_task` 输出完整 `brief`/`scope`/`context` 作 3.6 第 7 项降级兜底；`open_forge_db` 追加 `forge-studio` 迁移链 |
+| `crates/forge-mcp/src/tools/task_settle_tools.rs`、`task_transition_tools.rs`、`task_query_tools.rs`、`db.rs`（改） | `submit_task` 接 `SettleHook` 并更新面向 worker 的回执指引（汇报摘要即结束，blocked 由处置流程决定）；`transition_task`（转离 `blocked`）与 `review_task_ac`（转离 `completed`）路由后处理写 `escalation.resolved`；`query_task` 以可选参数 `include_brief`（缺省 `false`，不传时输出不变）控制输出完整 `brief`/`scope`/`context`，作 3.6 第 7 项降级兜底；`open_forge_db` 追加 `forge-studio` 迁移链 |
 | `crates/forge-cli/src/hook/{normalize,render}.rs` | 宿主输入归一（无判定）与按宿主 JSON 渲染（Claude Code / Antigravity），`stop` 复用 `forge-mcp` 的 `render_claim_receipt` |
 | `crates/forge-cli/src/install/mcpjson.rs`、`install/hooks.rs`、`install/mod.rs`（改） | Antigravity eager 工具清单补全、两宿主 hook 配置写入与摘除（Claude `PreToolUse` 匹配 `mcp__forge__\|^Agent$\|^Task$`）、调度与结算技能登记 |
 
@@ -383,7 +383,7 @@ flowchart TB
 - 四个 hook 入口不是 MCP 工具，是 `forge hook <入口> --agent <claude|agy>` 子命令，入口名 `pre-tool-use`、`worker-start`、`worker-stop`、`stop`；退出码恒为 0，失败原因写标准错误。
 - `submit_triage`：调度域做解析与预校验，执行经内核的建卡与阻塞，链深上限与外部容器存在性由内核错误码判定；每次提交均在 `triage` 流落行并按规则计次。
 - `task_stats` 在内核统计之上追加运行状态（含活跃驱动会话）、尝试记录、待裁决、编排链四个键，由可选参数 `include_dispatch`（缺省 `false`）控制：不传时入参与输出同内核版。
-- `query_task` 补齐完整 `brief`、`scope`、`context` 输出，供 3.6 第 7 项降级兜底与 worker 随时查阅。
+- `query_task` 新增可选参数 `include_brief`（缺省 `false`，不传时输出不变）；传 `true` 时补齐完整 `brief`、`scope`、`context` 输出，供 3.6 第 7 项降级兜底与 worker 随时查阅。
 - 逐工具的参数、全部回执原文示例（主 agent 侧、worker 侧与错误信封）、错误码，以及每个入口在两个宿主上的输入输出见 [api-usage.md](api-usage.md)。
 
 ---
