@@ -14,6 +14,7 @@ pub mod progress;
 pub mod runs;
 pub mod schedule;
 pub mod settle;
+pub mod stop;
 pub mod triage;
 
 use std::sync::Arc;

@@ -24,10 +24,6 @@ pub(crate) enum HookOutcome {
 }
 
 /// `hook stop` 拦停正文的单源入口：与 MCP `claim_task` 用同一份回执渲染。
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "hook stop 内核接线前暂无生产调用方，先行落位")
-)]
 #[must_use]
 pub(crate) fn stop_reason(receipt: &ClaimReceipt, experts: &dyn ExpertProbe) -> HookOutcome {
     HookOutcome::StopReason(render_claim_receipt(receipt, experts))

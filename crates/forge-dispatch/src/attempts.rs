@@ -4,9 +4,15 @@
 //! `AttemptRecord`。当前执行尝试的判定需交叉核对内核现态（design 2.4 第 2 条），
 //! 由调用方传入任务状态回看函数，折叠层不触库。
 
+use chrono::DateTime;
+use forge_infra::ports::Clock;
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
-use crate::events::{DispatchEvent, EventType};
+use crate::claim::task_status;
+use crate::errors::DispatchError;
+use crate::events::{DispatchEvent, EventLog, EventType, Stream};
+use crate::progress::{StalledInput, StalledKind, record_attempt_stalled};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttemptClaimedPayload {
@@ -135,6 +141,56 @@ pub fn executing(
             status_of(&record.claim.task_id).is_some_and(|status| status == "in_progress")
         })
         .collect()
+}
+
+/// 领取后无匹配 worker 启动信号的告警阈值（秒），与 `claim.rs` 的认领退回阈值同值：
+/// 超过即先标 `attempt.stalled(dispatch_timeout)`，退回本身由步进开头的认领退回执行。
+pub const DISPATCH_START_TIMEOUT_SECS: i64 = 7200;
+
+/// 领取后超时未启动巡检：当前执行尝试超过阈值仍无匹配 worker 启动信号时标
+/// `attempt.stalled(dispatch_timeout)`（同 `attempt_id` + `kind` 去重），不改任务状态。
+pub fn mark_dispatch_timeout_stalled(
+    conn: &Connection,
+    clock: &dyn Clock,
+    project_key: &str,
+    slug: &str,
+) -> Result<(), DispatchError> {
+    let events =
+        EventLog::new(conn, clock).list_by_scope(project_key, Stream::Attempt, Some(slug))?;
+    let records = fold(&events);
+    let now = clock.now();
+    for record in executing(&records, |task_id| {
+        task_status(conn, project_key, task_id).ok().flatten()
+    }) {
+        let started = events.iter().any(|event| {
+            event.entity_id.as_deref() == Some(record.attempt_id.as_str())
+                && event.event_type == EventType::AttemptWorkerStarted
+        });
+        if record.released || started {
+            continue;
+        }
+        let elapsed_secs = DateTime::parse_from_rfc3339(&record.claimed_at).map_or(0, |claimed| {
+            (now - claimed.with_timezone(&chrono::Utc))
+                .num_seconds()
+                .max(0)
+        });
+        if elapsed_secs <= DISPATCH_START_TIMEOUT_SECS {
+            continue;
+        }
+        record_attempt_stalled(
+            conn,
+            clock,
+            &StalledInput {
+                project_key,
+                slug,
+                attempt_id: &record.attempt_id,
+                task_id: &record.claim.task_id,
+                kind: StalledKind::DispatchTimeout,
+                elapsed_secs: u64::try_from(elapsed_secs).unwrap_or(u64::MAX),
+            },
+        )?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

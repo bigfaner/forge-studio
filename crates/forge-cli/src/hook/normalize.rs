@@ -20,6 +20,8 @@ pub(crate) enum EntryKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SessionCtx {
     pub session_id: Option<String>,
+    /// worker 会话的宿主根会话号（Antigravity `rootConversationId`，Claude 无子代理事件为 `None`）。
+    pub root_session_id: Option<String>,
     pub cwd: Option<String>,
     pub agent_id: Option<String>,
     pub agent_type: Option<String>,
@@ -123,8 +125,15 @@ fn session_of(agent: Agent, object: &serde_json::Map<String, Value>) -> SessionC
             root.is_some() && root != str_field(object, "conversationId")
         }
     };
+    let root_session_id = match agent {
+        Agent::Claude => None,
+        Agent::Antigravity => {
+            str_field(object, "rootConversationId").map(|root| prefixed_session_id(agent, &root))
+        }
+    };
     SessionCtx {
         session_id,
+        root_session_id,
         cwd: str_field(object, "cwd"),
         agent_id: str_field(object, "agent_id"),
         agent_type: match agent {

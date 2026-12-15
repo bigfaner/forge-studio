@@ -36,7 +36,7 @@ pub struct ClaimStepInput<'a> {
     pub session_id: &'a str,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ClaimedReceipt {
     pub task_id: String,
     pub slug: String,
@@ -63,7 +63,7 @@ pub struct BusyTask {
     pub exited_without_submit: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TriageRequiredReceipt {
     pub task_id: String,
     pub slug: String,
@@ -74,7 +74,7 @@ pub struct TriageRequiredReceipt {
     pub fix_chain_remaining: u64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ScheduleBlockedReceipt {
     pub slug: String,
     pub reason_code: String,
@@ -83,7 +83,7 @@ pub struct ScheduleBlockedReceipt {
     pub chain: Vec<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EscalationItem {
     pub kind: String,
     pub task_key: String,
@@ -91,7 +91,7 @@ pub struct EscalationItem {
     pub opened_at: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ClaimReceipt {
     Claimed(ClaimedReceipt),
     TriageRequired(TriageRequiredReceipt),

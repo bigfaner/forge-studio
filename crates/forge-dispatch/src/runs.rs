@@ -40,6 +40,12 @@ pub struct RunDriverDetachedPayload {
     pub reason: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunNonProgressStopPayload {
+    pub agent: String,
+    pub reason_kind: String,
+}
+
 /// 运行状态推导（spec 2.4）：待裁决 ＞ 已结束 ＞ 运行中，从未开启另计。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunStatus {
@@ -94,6 +100,31 @@ pub fn fold(events: &[DispatchEvent]) -> RunState {
         }
     }
     state
+}
+
+/// 无新进展连续拦停计数（design 2.4 第 6 条）：`seq` 晚于最近一次推进的拦停行数。
+#[must_use]
+pub fn non_progress_stop_count(run_events: &[DispatchEvent], last_progress_seq: i64) -> usize {
+    run_events
+        .iter()
+        .filter(|event| {
+            event.event_type == EventType::RunNonProgressStop && event.seq > last_progress_seq
+        })
+        .count()
+}
+
+/// 最近一次同类无进展拦停的 `seq`（`reason_kind` 匹配）；从未拦停返回 0。
+#[must_use]
+pub fn last_non_progress_stop_seq(run_events: &[DispatchEvent], reason_kind: &str) -> i64 {
+    run_events
+        .iter()
+        .rev()
+        .find(|event| {
+            event.event_type == EventType::RunNonProgressStop
+                && serde_json::from_str::<RunNonProgressStopPayload>(&event.payload_json)
+                    .is_ok_and(|payload| payload.reason_kind == reason_kind)
+        })
+        .map_or(0, |event| event.seq)
 }
 
 /// 会话号的 agent 前缀（`claude-code:<id>` → `claude-code`），由 install 写入的 hook 条目保证。
@@ -513,6 +544,46 @@ mod tests {
         let state = fold(&events);
         assert_eq!(state.run_id.as_deref(), Some("r2"));
         assert_eq!(state.driver.as_deref(), Some("claude-code:s2"));
+    }
+
+    fn non_progress(seq: i64, reason_kind: &str) -> DispatchEvent {
+        let mut event = event(
+            seq,
+            EventType::RunNonProgressStop,
+            "r1",
+            Some("claude-code:s1"),
+        );
+        event.payload_json = serde_json::to_string(&RunNonProgressStopPayload {
+            agent: "claude-code".to_owned(),
+            reason_kind: reason_kind.to_owned(),
+        })
+        .expect("payload");
+        event
+    }
+
+    #[test]
+    fn non_progress_count_only_counts_stops_after_the_latest_progress() {
+        let events = [
+            event(1, EventType::RunOpened, "r1", Some("claude-code:s1")),
+            non_progress(2, "awaiting_human"),
+            non_progress(3, "schedule_blocked"),
+            non_progress(4, "awaiting_human"),
+        ];
+        assert_eq!(non_progress_stop_count(&events, 1), 3);
+        assert_eq!(non_progress_stop_count(&events, 3), 1);
+        assert_eq!(non_progress_stop_count(&events, 4), 0);
+    }
+
+    #[test]
+    fn last_non_progress_stop_seq_is_keyed_by_reason_kind() {
+        let events = [
+            non_progress(2, "awaiting_human"),
+            non_progress(3, "schedule_blocked"),
+        ];
+        assert_eq!(last_non_progress_stop_seq(&events, "awaiting_human"), 2);
+        assert_eq!(last_non_progress_stop_seq(&events, "schedule_blocked"), 3);
+        assert_eq!(last_non_progress_stop_seq(&events, "other"), 0);
+        assert_eq!(last_non_progress_stop_seq(&[], "awaiting_human"), 0);
     }
 
     #[test]

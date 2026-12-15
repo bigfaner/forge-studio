@@ -16,14 +16,18 @@ use forge_dispatch::hooks::{
     WorkerStartOutcome, WorkerStopInput, WorkerStopOutcome, pre_tool_use_dispatch, worker_start,
     worker_stop,
 };
+
+use forge_dispatch::stop::{StopBlock, StopDecision, StopSession, hook_stop};
 use forge_infra::forge_home::discover_forge_home;
 use forge_infra::ports::{
-    Clock, CommandRunner, FsCanonicalize, SystemClock, SystemProbe, SystemRunner,
+    Clock, CommandRunner, EnvProbe, FsCanonicalize, SystemClock, SystemProbe, SystemRunner,
 };
 use forge_infra::project_key::{ProjectKeyDeps, resolve_project_key};
+use forge_mcp::render::ExpertProbe;
 use serde_json::{Map, Value};
 
-use crate::install::args::Agent;
+use crate::install::args::{Agent, Scope};
+use crate::install::host::layout;
 
 use normalize::{EntryKind, NormalizedInput, ToolCall};
 use render::HookOutcome;
@@ -147,7 +151,7 @@ fn execute(args: &HookArgs, kernel: &Kernel, raw: &str) -> Result<Option<Value>,
             agent_transcript_path,
             ..
         } => worker_stop_entry(kernel, &session, agent_transcript_path.as_deref()),
-        NormalizedInput::Stop(input) => stop_seam(input),
+        NormalizedInput::Stop(input) => stop_entry(kernel, &input, args.agent),
     };
     for diagnostic in &diagnostics_of(&outcome) {
         hook_stderr(diagnostic);
@@ -223,8 +227,13 @@ fn dispatch_call(
 }
 
 fn worker_start_entry(kernel: &Kernel, session: &normalize::SessionCtx) -> HookOutcome {
-    let (Some(session_id), Some(agent_id)) =
-        (session.session_id.as_deref(), session.agent_id.as_deref())
+    let Some(session_id) = session.session_id.as_deref() else {
+        return HookOutcome::Pass;
+    };
+    let Some(agent_id) = session
+        .agent_id
+        .as_deref()
+        .or(session.session_id.as_deref())
     else {
         return HookOutcome::Pass;
     };
@@ -259,8 +268,13 @@ fn worker_stop_entry(
     session: &normalize::SessionCtx,
     transcript_path: Option<&str>,
 ) -> HookOutcome {
-    let (Some(session_id), Some(agent_id)) =
-        (session.session_id.as_deref(), session.agent_id.as_deref())
+    let Some(session_id) = session.session_id.as_deref() else {
+        return HookOutcome::Pass;
+    };
+    let Some(agent_id) = session
+        .agent_id
+        .as_deref()
+        .or(session.session_id.as_deref())
     else {
         return HookOutcome::Pass;
     };
@@ -280,13 +294,14 @@ fn worker_stop_entry(
     }
 }
 
-/// `hook stop` 的放行缝：活跃绑定检查与步进内核由内核切片承载，接线前一律放行；
-/// 续接标记只作诊断写标准错误（spec 2.5），不影响判定。
+/// Antigravity 宿主强制结束续接的 `terminationReason`（spec 2.5：只写诊断不改判定）。
+const MAX_FORCED_INVOCATIONS: &str = "MAX_FORCED_INVOCATIONS";
+
 #[expect(
     clippy::print_stderr,
-    reason = "spec 2.5：stop 的续接标记写 stderr 诊断行供排查"
+    reason = "spec 2.5：stop 的续接标记与宿主强制结束写 stderr 诊断行供排查"
 )]
-fn stop_seam(input: normalize::StopInput) -> HookOutcome {
+fn stop_entry(kernel: &Kernel, input: &normalize::StopInput, agent: Agent) -> HookOutcome {
     let mut marks = Vec::new();
     if let Some(active) = input.stop_hook_active {
         marks.push(format!("stop_hook_active={active}"));
@@ -297,13 +312,121 @@ fn stop_seam(input: normalize::StopInput) -> HookOutcome {
     if let Some(num) = input.execution_num {
         marks.push(format!("executionNum={num}"));
     }
-    if let Some(reason) = input.termination_reason {
+    if let Some(reason) = &input.termination_reason {
         marks.push(format!("terminationReason={reason}"));
     }
     if !marks.is_empty() {
         eprintln!("forge hook stop: {}", marks.join(" "));
     }
-    HookOutcome::Pass
+    let session = &input.session;
+    let Some(session_id) = session.session_id.as_deref() else {
+        return HookOutcome::Pass;
+    };
+    if input.termination_reason.as_deref() == Some(MAX_FORCED_INVOCATIONS) {
+        eprintln!(
+            "forge hook stop: terminationReason={MAX_FORCED_INVOCATIONS}（宿主强制结束续接，不改变判定、不落事件）"
+        );
+    }
+    let Ok(mut guard) = kernel.conn.lock() else {
+        return HookOutcome::Pass;
+    };
+    let session_id = if session.is_worker {
+        worker_session_id(session).unwrap_or(session_id)
+    } else {
+        session_id
+    };
+    let agent_id = session
+        .agent_id
+        .as_deref()
+        .or(session.session_id.as_deref())
+        .unwrap_or(session_id);
+    let session_input = StopSession {
+        session_id,
+        agent_id,
+        agent: agent_label(agent),
+        is_worker: session.is_worker,
+    };
+    match hook_stop(&mut guard, kernel.clock.as_ref(), &session_input) {
+        Ok(StopDecision::Block(StopBlock::Receipt(receipt))) => {
+            let probe = HookExpertProbe::new(agent, session);
+            render::stop_reason(&receipt, &probe)
+        }
+        Ok(StopDecision::Block(StopBlock::Text(reason))) => HookOutcome::StopReason(reason),
+        _ => HookOutcome::Pass,
+    }
+}
+
+/// worker 会话（Antigravity 子代理）的容器对账会话号：用宿主根会话号反查活跃绑定，
+/// 子代理标识仍用其自身会话号（与 Claude 的 `session_id` + `agent_id` 模型对齐）。
+fn worker_session_id(session: &normalize::SessionCtx) -> Option<&str> {
+    session
+        .root_session_id
+        .as_deref()
+        .or(session.session_id.as_deref())
+}
+
+fn agent_label(agent: Agent) -> &'static str {
+    match agent {
+        Agent::Claude => "claude-code",
+        Agent::Antigravity => "agy",
+    }
+}
+
+/// 宿主专家存在性探针：专家定义由 install 落在各宿主 agents 目录，落点表给出
+/// 项目与用户两个候选位置（design §1：专家是否已安装由装配层告诉调度域）。
+struct HookExpertProbe {
+    agent: Agent,
+    project_root: PathBuf,
+    home_root: Option<PathBuf>,
+}
+
+impl HookExpertProbe {
+    fn new(agent: Agent, session: &normalize::SessionCtx) -> Self {
+        Self {
+            agent,
+            project_root: PathBuf::from(session.cwd.clone().unwrap_or_default()),
+            home_root: user_home(),
+        }
+    }
+
+    fn installed_in(&self, dir: &std::path::Path, expert: &str) -> bool {
+        let path = match self.agent {
+            Agent::Claude => dir.join(format!("{expert}.md")),
+            Agent::Antigravity => dir.join(expert).join("agent.md"),
+        };
+        std::fs::metadata(&path).is_ok_and(|meta| meta.is_file())
+    }
+}
+
+impl ExpertProbe for HookExpertProbe {
+    fn is_installed(&self, expert: &str) -> bool {
+        if self.installed_in(
+            &layout(
+                self.agent,
+                Scope::Project,
+                std::path::Path::new(""),
+                &self.project_root,
+            )
+            .agents_dir,
+            expert,
+        ) {
+            return true;
+        }
+        self.home_root.as_ref().is_some_and(|home_root| {
+            self.installed_in(
+                &layout(self.agent, Scope::User, home_root, &self.project_root).agents_dir,
+                expert,
+            )
+        })
+    }
+}
+
+fn user_home() -> Option<PathBuf> {
+    SystemProbe
+        .env_var("USERPROFILE")
+        .filter(|home| !home.is_empty())
+        .or_else(|| SystemProbe.env_var("HOME").filter(|home| !home.is_empty()))
+        .map(PathBuf::from)
 }
 
 /// `pre-tool-use` 的 MCP 支路：拦 Studio MCP 工具时并入会话参数后放行——零查库、
@@ -363,6 +486,7 @@ mod tests {
     fn session() -> SessionCtx {
         SessionCtx {
             session_id: Some("claude-code:sess-1".to_owned()),
+            root_session_id: None,
             cwd: Some("Z:/proj".to_owned()),
             agent_id: None,
             agent_type: None,
@@ -451,6 +575,7 @@ mod tests {
     fn session_params_skip_absent_fields() {
         let empty = session_params(&SessionCtx {
             session_id: None,
+            root_session_id: None,
             cwd: None,
             agent_id: None,
             agent_type: None,
