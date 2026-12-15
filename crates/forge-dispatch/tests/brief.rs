@@ -352,6 +352,10 @@ fn closing_guide_names_the_three_steps_with_the_pending_review_list() {
     let lines = closing_guide_lines("spec-slug", &["1.1".to_owned(), "1.2".to_owned()]);
     let guide = lines.join("\n");
     assert!(guide.contains("1. 交叉评审："), "{guide}");
+    assert!(guide.contains("architect-reviewer"), "{guide}");
+    assert!(guide.contains("code-reviewer"), "{guide}");
+    assert!(guide.contains("ac-auditor"), "{guide}");
+    assert!(guide.contains("复盘"), "{guide}");
     assert!(guide.contains("（1.1、1.2）"), "{guide}");
     assert!(guide.contains("claim_task(slug=\"spec-slug\")"), "{guide}");
     assert!(

@@ -259,11 +259,11 @@ fn no_claimable_tasks_inlines_the_closing_guide_with_the_review_list() {
 ✓ 没有可领取任务：容器 spec-slug 本轮执行完毕（已解除活跃会话绑定）
 - 待复核任务：1.1、1.2、1.3
 - 收尾指引（按序执行，无需另读外部文件）：
-  1. 交叉评审：逐张核对本容器已完成且带判据的任务（1.1、1.2、1.3），对照真实代码与测试证据调用 review_task_ac(slug=\"spec-slug\", local_id=\"<id>\", results=[...])
-  2. 返工重跑：若任意任务复核未达成，内核会自动把该任务转已中断并派生修复卡——此时再调用 claim_task(slug=\"spec-slug\") 重开运行、重新绑定本会话并派发修复卡
-  3. 容器收尾：待全部任务复核通过且无待修卡后，调用 record_impl_checkpoint(slug=\"spec-slug\", mark=\"retro-done\") 落库四项飞轮指标并推进编排链与规格目标
+  1. 交叉评审：并行派发 architect-reviewer、code-reviewer 与 ac-auditor 三个子代理交叉评审本容器交付，并对照真实代码与测试证据逐张核对已完成且带判据的任务（1.1、1.2、1.3），调用 review_task_ac(slug=\"spec-slug\", local_id=\"<id>\", results=[...])
+  2. 返工重跑：若评审发现阻断问题或任意任务复核未达成，内核会自动把对应任务转已中断并派生修复卡——此时再调用 claim_task(slug=\"spec-slug\") 重开运行、重新绑定本会话并派发修复卡
+  3. 复盘与收尾：待全部任务复核通过且无待修卡后，结合三方评审意见与执行过程做一次复盘（提炼可沉淀为 lint/脚本/技能的改进项），再调用 record_impl_checkpoint(slug=\"spec-slug\", mark=\"retro-done\") 落库四项飞轮指标并推进编排链与规格目标
 
-下一步：从第 1 步开始对 1.1、1.2、1.3 逐张执行 review_task_ac；全部通过且无待修卡后调用 record_impl_checkpoint(slug=\"spec-slug\", mark=\"retro-done\")";
+下一步：从第 1 步开始派 architect-reviewer、code-reviewer 与 ac-auditor 交叉评审，并对 1.1、1.2、1.3 逐张执行 review_task_ac；全部通过且无待修卡后做复盘并调用 record_impl_checkpoint(slug=\"spec-slug\", mark=\"retro-done\")";
     assert_eq!(text, expected);
 
     let empty = render_claim_receipt(

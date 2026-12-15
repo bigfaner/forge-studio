@@ -526,7 +526,7 @@ const DECISION_RULES: [&str; 22] = [
     "注意：bug 台账尚未交付，本提示词不携带复发链信号；如需缺陷背景，请在报告正文说明并交由主会话排查。",
 ];
 
-/// `no_claimable_tasks` 回执的内联收尾指引三步（交叉评审 → 返工重跑 → 容器收尾）。
+/// `no_claimable_tasks` 回执的内联收尾指引三步（交叉评审 → 返工重跑 → 复盘与收尾）。
 /// 待复核清单行与「下一步」行由回执渲染层拼装。
 #[must_use]
 pub fn closing_guide_lines(slug: &str, review_pending: &[String]) -> Vec<String> {
@@ -537,13 +537,13 @@ pub fn closing_guide_lines(slug: &str, review_pending: &[String]) -> Vec<String>
     };
     vec![
         format!(
-            "  1. 交叉评审：逐张核对本容器已完成且带判据的任务（{listed}），对照真实代码与测试证据调用 review_task_ac(slug=\"{slug}\", local_id=\"<id>\", results=[...])"
+            "  1. 交叉评审：并行派发 architect-reviewer、code-reviewer 与 ac-auditor 三个子代理交叉评审本容器交付，并对照真实代码与测试证据逐张核对已完成且带判据的任务（{listed}），调用 review_task_ac(slug=\"{slug}\", local_id=\"<id>\", results=[...])"
         ),
         format!(
-            "  2. 返工重跑：若任意任务复核未达成，内核会自动把该任务转已中断并派生修复卡——此时再调用 claim_task(slug=\"{slug}\") 重开运行、重新绑定本会话并派发修复卡"
+            "  2. 返工重跑：若评审发现阻断问题或任意任务复核未达成，内核会自动把对应任务转已中断并派生修复卡——此时再调用 claim_task(slug=\"{slug}\") 重开运行、重新绑定本会话并派发修复卡"
         ),
         format!(
-            "  3. 容器收尾：待全部任务复核通过且无待修卡后，调用 record_impl_checkpoint(slug=\"{slug}\", mark=\"retro-done\") 落库四项飞轮指标并推进编排链与规格目标"
+            "  3. 复盘与收尾：待全部任务复核通过且无待修卡后，结合三方评审意见与执行过程做一次复盘（提炼可沉淀为 lint/脚本/技能的改进项），再调用 record_impl_checkpoint(slug=\"{slug}\", mark=\"retro-done\") 落库四项飞轮指标并推进编排链与规格目标"
         ),
     ]
 }

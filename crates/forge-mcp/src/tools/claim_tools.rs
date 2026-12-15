@@ -465,7 +465,7 @@ fn render_no_claimable_tasks(slug: &str, review_pending: &[String]) -> String {
         )
     } else {
         format!(
-            "从第 1 步开始对 {listed} 逐张执行 review_task_ac；全部通过且无待修卡后调用 record_impl_checkpoint(slug=\"{slug}\", mark=\"retro-done\")",
+            "从第 1 步开始派 architect-reviewer、code-reviewer 与 ac-auditor 交叉评审，并对 {listed} 逐张执行 review_task_ac；全部通过且无待修卡后做复盘并调用 record_impl_checkpoint(slug=\"{slug}\", mark=\"retro-done\")",
         )
     };
     lines.push(next_step(&next));

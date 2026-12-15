@@ -44,7 +44,7 @@ description: 调度某容器的任务：领取、派发原生 subagent 执行、
 | 达到并发上限（concurrency_limit_reached） | 等待执行中 worker 完成；「worker 已结束却未结算」为是时，先向用户说明并征得同意，再 `transition_task` 转已中断后重新 `claim_task` |
 | 被编排门拒（schedule_blocked） | 向用户如实转达编排链顺序，不绕过 |
 | 待裁决（awaiting_human） | 把待裁决事项完整转达用户并暂停推进 |
-| 没有任务（no_claimable_tasks） | 按回执内联收尾指引执行：逐张 `review_task_ac` 交叉评审 → 有修复卡再 `claim_task` 重开 → 全过后 `record_impl_checkpoint(mark="retro-done")` |
+| 没有任务（no_claimable_tasks） | 按回执内联收尾指引执行：派 `architect-reviewer` / `code-reviewer` / `ac-auditor` 交叉评审并逐张 `review_task_ac` → 有修复卡再 `claim_task` 重开 → 全过后复盘并调 `record_impl_checkpoint(mark="retro-done")` |
 
 ## 协作规则（调度专用）
 
