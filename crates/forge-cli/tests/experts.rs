@@ -199,7 +199,7 @@ fn tool_mapping_follows_replacement_table() {
                     "{name} 工具白名单"
                 );
             }
-            "security-auditor" => {
+            "security-auditor" | "ac-auditor" => {
                 assert_eq!(
                     some(fm_field(fm, "tools")),
                     "Read, Grep, Glob, Bash",
@@ -210,13 +210,6 @@ fn tool_mapping_follows_replacement_table() {
                 assert_eq!(
                     some(fm_field(fm, "tools")),
                     "Read, Glob, Grep",
-                    "{name} 工具白名单"
-                );
-            }
-            "ac-auditor" => {
-                assert_eq!(
-                    some(fm_field(fm, "tools")),
-                    "Read, Grep, Glob, Bash",
                     "{name} 工具白名单"
                 );
             }

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
-    "include_dispatch": {
+    "include_loop_status": {
       "default": null,
       "description": "Append the dispatch face (run status, active driver session, attempt records with lifecycle flags, open escalations, schedule chain) folded from dispatch_events. Default false keeps the kernel-identical output.",
       "type": [

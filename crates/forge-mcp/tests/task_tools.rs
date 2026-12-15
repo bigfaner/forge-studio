@@ -985,8 +985,8 @@ async fn task_tool_input_schemas_match_the_dsh_pinned_contract() {
         fields.remove("cwd");
         fields.remove("project_path");
         if name == "task_stats" {
-            // include_dispatch 是本 spec 2.11 新增的可选参数，缺省 false 时与内核版一致。
-            fields.remove("include_dispatch");
+            // include_loop_status 是本 spec 2.11 新增的可选参数，缺省 false 时与内核版一致。
+            fields.remove("include_loop_status");
         }
         if name == "query_task" {
             // include_brief 是本 spec 3.1 新增的可选参数，缺省 false 时与内核版一致。
@@ -1118,6 +1118,7 @@ async fn task_statuses_cover_the_eight_state_vocabulary() {
 }
 
 fn dispatch_fixture(session: &TaskSession, slug: &str) {
+    use forge_dispatch::events::EventType as Et;
     let mut conn = forge_task::migrations::open_task_db(
         &session.forge_home.join("db").join("forge").join("forge.db"),
         &test_now().format("%Y-%m-%d").to_string(),
@@ -1151,8 +1152,13 @@ fn dispatch_fixture(session: &TaskSession, slug: &str) {
         })
         .expect("调度事件追加失败");
     };
-    use forge_dispatch::events::EventType as Et;
-    append(Et::RunOpened, Some(slug), Some("run-1"), Some("claude-code:driver"), json!({}));
+    append(
+        Et::RunOpened,
+        Some(slug),
+        Some("run-1"),
+        Some("claude-code:driver"),
+        json!({}),
+    );
     append(
         Et::AttemptClaimed,
         Some(slug),
@@ -1173,12 +1179,24 @@ fn dispatch_fixture(session: &TaskSession, slug: &str) {
         Some("claude-code:driver"),
         json!({ "worker_agent_id": "agent-1" }),
     );
-    append(Et::ScheduleCreated, None, Some("chain-1"), None, json!({ "slugs": [slug, "beta"] }));
-    append(Et::ScheduleNodeDone, None, Some("chain-1"), None, json!({ "slug": slug }));
+    append(
+        Et::ScheduleCreated,
+        None,
+        Some("chain-1"),
+        None,
+        json!({ "slugs": [slug, "beta"] }),
+    );
+    append(
+        Et::ScheduleNodeDone,
+        None,
+        Some("chain-1"),
+        None,
+        json!({ "slug": slug }),
+    );
 }
 
 #[tokio::test]
-async fn task_stats_without_include_dispatch_matches_the_kernel_face() {
+async fn task_stats_without_include_loop_status_matches_the_kernel_face() {
     let session = session();
     add_tasks(&session, "alpha", json!([task_item("1", json!({}))]))
         .await
@@ -1187,7 +1205,14 @@ async fn task_stats_without_include_dispatch_matches_the_kernel_face() {
 
     let project_wide = task_stats(&session).await;
     assert!(project_wide.contains("- total: 1"), "{project_wide}");
-    for banned in ["运行状态", "活跃驱动会话", "当前执行尝试", "待裁决", "编排链", "runStatus"] {
+    for banned in [
+        "运行状态",
+        "活跃驱动会话",
+        "当前执行尝试",
+        "待裁决",
+        "编排链",
+        "runStatus",
+    ] {
         assert!(
             !project_wide.contains(banned),
             "缺省不得携带调度面「{banned}」：{project_wide}"
@@ -1199,7 +1224,7 @@ async fn task_stats_without_include_dispatch_matches_the_kernel_face() {
         "task_stats",
         json!({
             "slug": "alpha",
-            "include_dispatch": false,
+            "include_loop_status": false,
             "project_path": project_arg(&session),
         }),
     )
@@ -1212,13 +1237,13 @@ async fn task_stats_without_include_dispatch_matches_the_kernel_face() {
     for banned in ["活跃驱动会话", "当前执行尝试", "编排链"] {
         assert!(
             !explicit_false.contains(banned),
-            "include_dispatch=false 不得携带调度面「{banned}」：{explicit_false}"
+            "include_loop_status=false 不得携带调度面「{banned}」：{explicit_false}"
         );
     }
 }
 
 #[tokio::test]
-async fn task_stats_include_dispatch_exposes_run_driver_attempt_and_chain() {
+async fn task_stats_include_loop_status_exposes_run_driver_attempt_and_chain() {
     let session = session();
     add_tasks(&session, "alpha", json!([task_item("1", json!({}))]))
         .await
@@ -1230,7 +1255,7 @@ async fn task_stats_include_dispatch_exposes_run_driver_attempt_and_chain() {
         "task_stats",
         json!({
             "slug": "alpha",
-            "include_dispatch": true,
+            "include_loop_status": true,
             "project_path": project_arg(&session),
         }),
     )
@@ -1255,7 +1280,7 @@ async fn task_stats_include_dispatch_exposes_run_driver_attempt_and_chain() {
     let project_wide = call_tool(
         &session,
         "task_stats",
-        json!({ "include_dispatch": true, "project_path": project_arg(&session) }),
+        json!({ "include_loop_status": true, "project_path": project_arg(&session) }),
     )
     .await
     .expect("task_stats 应成功");
@@ -1293,7 +1318,10 @@ async fn query_task_renders_full_brief_scope_and_context() {
     )
     .await
     .expect("query_task 应成功");
-    assert!(query.contains("- brief: # 任务简报"), "缺省只出简报首行：{query}");
+    assert!(
+        query.contains("- brief: # 任务简报"),
+        "缺省只出简报首行：{query}"
+    );
     for banned in ["brief: |", "TASK_DIR", "- scope:", "DOMAIN=forge-studio"] {
         assert!(
             !query.contains(banned),
@@ -1315,7 +1343,13 @@ async fn query_task_renders_full_brief_scope_and_context() {
     .expect("query_task 应成功");
     assert!(full.contains("- brief: |"), "brief 应整段呈现：{full}");
     assert!(full.contains("    # 任务简报"), "{full}");
-    assert!(full.contains("    - TASK_DIR: Z:\\tmp\\brief-spec"), "{full}");
+    assert!(
+        full.contains("    - TASK_DIR: Z:\\tmp\\brief-spec"),
+        "{full}"
+    );
     assert!(full.contains("- scope:"), "{full}");
-    assert!(full.contains("DOMAIN=forge-studio"), "context 应完整呈现：{full}");
+    assert!(
+        full.contains("\"DOMAIN\":\"forge-studio\""),
+        "context 应完整呈现：{full}"
+    );
 }

@@ -41,7 +41,7 @@ fn route_query_task() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
 fn route_task_stats() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<TaskStatsArgs>(
         "task_stats",
-        "Read task-pool statistics: total count, distribution across the eight task statuses (zeroes included), and unmetPending (pending tasks whose prerequisites are not yet terminal). Container-scoped calls carry the derived run status (running / awaiting_human / ended / never_opened); with include_dispatch=true the response additionally carries the dispatch face folded from dispatch_events — active driver session, attempt records with lifecycle flags (worker started / submit reminded / stopped unsettled / agent type mismatch / stalled / released), open escalations, and the project schedule chain with node order and completed nodes. Omitted or false keeps the kernel-identical output. Optionally scoped to one container via slug; omitted = whole project. Read-only.",
+        "Read task-pool statistics: total count, distribution across the eight task statuses (zeroes included), and unmetPending (pending tasks whose prerequisites are not yet terminal). Container-scoped calls carry the derived run status (running / awaiting_human / ended / never_opened); with include_loop_status=true the response additionally carries the dispatch face folded from dispatch_events — active driver session, attempt records with lifecycle flags (worker started / submit reminded / stopped unsettled / agent type mismatch / stalled / released), open escalations, and the project schedule chain with node order and completed nodes. Omitted or false keeps the kernel-identical output. Optionally scoped to one container via slug; omitted = whole project. Read-only.",
         ctx_route!(handle_task_stats),
     )
 }
@@ -182,12 +182,13 @@ async fn handle_query_task(ctx: &ServerCtx, args: QueryTaskArgs) -> Result<Strin
                 lines.push(format!("    {line}"));
             }
         }
-        for (label, section) in
-            [("scope", task.scope.as_ref()), ("context", task.context.as_ref())]
-        {
+        for (label, section) in [
+            ("scope", task.scope.as_ref()),
+            ("context", task.context.as_ref()),
+        ] {
             if let Some(section) = section {
-                let rendered = serde_json::to_string(section)
-                    .map_or_else(|_| "(invalid json)".to_owned(), |text| text);
+                let rendered =
+                    serde_json::to_string(section).unwrap_or_else(|_| "(invalid json)".to_owned());
                 lines.push(format!("- {label}: {rendered}"));
             }
         }
@@ -271,6 +272,10 @@ async fn handle_query_task(ctx: &ServerCtx, args: QueryTaskArgs) -> Result<Strin
     ))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "内核统计与调度面逐行渲染是同一段回执装配，拆节会打散呈现顺序"
+)]
 async fn handle_task_stats(ctx: &ServerCtx, args: TaskStatsArgs) -> Result<String, ForgeMcpError> {
     let address = ctx.resolver.resolve(args.project_path.as_deref())?;
     let project_key = address.project_key;
@@ -278,7 +283,7 @@ async fn handle_task_stats(ctx: &ServerCtx, args: TaskStatsArgs) -> Result<Strin
         .slug
         .as_deref()
         .map_or("整个项目".to_owned(), |slug| format!("容器 {slug}"));
-    let include_dispatch = args.include_dispatch.unwrap_or(false);
+    let include_loop_status = args.include_loop_status.unwrap_or(false);
     let clock = Arc::clone(&ctx.clock);
     let snapshot = task_db_call!(ctx, |conn| {
         let input = TaskStatsInput {
@@ -287,16 +292,15 @@ async fn handle_task_stats(ctx: &ServerCtx, args: TaskStatsArgs) -> Result<Strin
         };
         let stats = forge_task::list::task_stats(&conn, &input)
             .map_err(|err| ForgeMcpError::from_task(&err))?;
-        let from_dispatch = |error: forge_dispatch::errors::DispatchError| {
-            ForgeMcpError::from_dispatch(&error)
-        };
+        let from_dispatch =
+            |error: forge_dispatch::errors::DispatchError| ForgeMcpError::from_dispatch(&error);
         let status_of = |task_id: &str| {
             forge_task::repos::TaskRepo::new(&conn)
                 .status_of(&project_key, task_id)
                 .ok()
                 .flatten()
         };
-        if !include_dispatch {
+        if !include_loop_status {
             let run_status = args
                 .slug
                 .as_deref()
@@ -398,7 +402,11 @@ async fn handle_task_stats(ctx: &ServerCtx, args: TaskStatsArgs) -> Result<Strin
                 ));
                 lines.push(format!(
                     "  - worker 启动时间：{}",
-                    attempt.flags.worker_started_at.as_deref().unwrap_or("未启动"),
+                    attempt
+                        .flags
+                        .worker_started_at
+                        .as_deref()
+                        .unwrap_or("未启动"),
                 ));
                 lines.push(format!(
                     "  - 已提醒结算：{}",
@@ -413,7 +421,10 @@ async fn handle_task_stats(ctx: &ServerCtx, args: TaskStatsArgs) -> Result<Strin
                     yes_no(attempt.flags.agent_type_mismatch)
                 ));
                 lines.push(format!("  - 超时告警：{}", yes_no(attempt.flags.stalled)));
-                lines.push(format!("  - 已认领退回：{}", yes_no(attempt.flags.released)));
+                lines.push(format!(
+                    "  - 已认领退回：{}",
+                    yes_no(attempt.flags.released)
+                ));
             }
             None => lines.push(format!(
                 "- 尝试记录：共 {} 次，当前无执行中尝试",
@@ -429,7 +440,7 @@ async fn handle_task_stats(ctx: &ServerCtx, args: TaskStatsArgs) -> Result<Strin
         let count = stats.by_status.get(status.as_str()).copied().unwrap_or(0);
         lines.push(format!("- {}: {}", status.as_str(), count));
     }
-    if include_dispatch && chain.chain_id.is_some() {
+    if include_loop_status && chain.chain_id.is_some() {
         lines.push(format!("- 编排链：{}", chain_line(&chain)));
     }
     let suggestion = if pending > 0 {
@@ -448,11 +459,7 @@ async fn handle_task_stats(ctx: &ServerCtx, args: TaskStatsArgs) -> Result<Strin
 }
 
 fn yes_no(value: bool) -> &'static str {
-    if value {
-        "是"
-    } else {
-        "否"
-    }
+    if value { "是" } else { "否" }
 }
 
 struct ContainerDispatch {
@@ -473,6 +480,10 @@ struct ExecutingAttemptView {
 }
 
 #[derive(Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "六个独立尝试生命周期标志，由事件折叠所得，非互斥状态机"
+)]
 struct AttemptFlags {
     worker_started_at: Option<String>,
     submit_reminded: bool,
@@ -490,9 +501,8 @@ fn container_dispatch(
     status_of: &dyn Fn(&str) -> Option<String>,
 ) -> Result<ContainerDispatch, ForgeMcpError> {
     use forge_dispatch::events::{EventType, Stream};
-    let from_dispatch = |error: forge_dispatch::errors::DispatchError| {
-        ForgeMcpError::from_dispatch(&error)
-    };
+    let from_dispatch =
+        |error: forge_dispatch::errors::DispatchError| ForgeMcpError::from_dispatch(&error);
     let run_events = log
         .list_by_scope(project_key, Stream::Run, Some(slug))
         .map_err(from_dispatch)?;
@@ -560,11 +570,7 @@ fn attempt_flags(
             EventType::AttemptWorkerStopped => {
                 let settled = serde_json::from_str::<serde_json::Value>(&event.payload_json)
                     .ok()
-                    .and_then(|payload| {
-                        payload
-                            .get("settled")
-                            .and_then(serde_json::Value::as_bool)
-                    })
+                    .and_then(|payload| payload.get("settled").and_then(serde_json::Value::as_bool))
                     .unwrap_or(true);
                 flags.stopped_unsettled = !settled;
             }
@@ -653,7 +659,7 @@ pub struct TaskStatsArgs {
         description = "Append the dispatch face (run status, active driver session, attempt records with lifecycle flags, open escalations, schedule chain) folded from dispatch_events. Default false keeps the kernel-identical output."
     )]
     #[serde(default)]
-    pub include_dispatch: Option<bool>,
+    pub include_loop_status: Option<bool>,
     #[schemars(
         with = "String",
         description = "Optional project root (absolute path). Defaults to the server process working directory."
