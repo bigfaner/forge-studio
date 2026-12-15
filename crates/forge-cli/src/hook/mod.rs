@@ -405,7 +405,7 @@ fn stop_entry(kernel: &Kernel, input: &normalize::StopInput, agent: Agent) -> Ho
         );
     }
     let Ok(mut guard) = kernel.conn.lock() else {
-        return HookOutcome::Pass;
+        return HookOutcome::Diagnostics(vec!["连接锁中毒，放行".to_owned()]);
     };
     let session_id = if session.is_worker {
         worker_session_id(session).unwrap_or(session_id)

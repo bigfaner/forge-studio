@@ -1,11 +1,4 @@
 //! 占位符适配表与渲染：宿主无关正本里的占位符按宿主映射为方法文本。
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "消费方（block/skill/expert 的宿主渲染接线）由同一 spec 的后续任务接入"
-    )
-)]
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -193,12 +186,15 @@ fn split_at_closing_delimiter(rest: &str) -> Result<(&str, &str), RenderError> {
     }
 }
 
-fn render_frontmatter_fields(host: Host, fields: &ExpertFrontmatter<'_>) -> String {
+fn render_frontmatter_fields(
+    host: Host,
+    fields: &ExpertFrontmatter<'_>,
+) -> Result<String, RenderError> {
     let mut out = format!(
         "---\nname: {}\ndescription: {}\n",
         fields.name, fields.description
     );
-    if let Ok(Some(tools)) = render_expert_tools(host, &fields.tools) {
+    if let Some(tools) = render_expert_tools(host, &fields.tools)? {
         out.push_str(&tools);
         out.push('\n');
     }
@@ -209,7 +205,7 @@ fn render_frontmatter_fields(host: Host, fields: &ExpertFrontmatter<'_>) -> Stri
         out.push_str("commandExecutionPolicy: sandbox\n");
     }
     out.push_str("---\n");
-    out
+    Ok(out)
 }
 
 fn is_readonly_expert(tools: &[&str]) -> bool {
@@ -253,7 +249,7 @@ pub(crate) fn render_expert(host: Host, canonical: &str) -> Result<String, Rende
     if host == Host::Codex {
         return Ok(render_codex_expert(&fields, body));
     }
-    let mut out = render_frontmatter_fields(host, &fields);
+    let mut out = render_frontmatter_fields(host, &fields)?;
     out.push_str(body);
     Ok(out)
 }

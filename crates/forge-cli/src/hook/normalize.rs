@@ -1,6 +1,6 @@
-//! 宿主 hook 输入归一（无判定）：把 Claude Code / Antigravity 的事件 JSON 映射为宿主无关
-//! 的入口输入结构；拦不拦、注入什么都在内核，本层只做映射（spec 2.5）。缺失字段容错为
-//! `None`，只有 JSON 本身不可解析才归一失败。
+//! 宿主 hook 输入归一（无判定）：把 Claude Code / Antigravity / Codex 的事件 JSON 映射为
+//! 宿主无关的入口输入结构；Claude Code / Antigravity 缺失字段容错为 `None`，Codex 校验必填
+//! 字段并收敛至 `NormalizeError`。
 
 use std::fmt;
 
