@@ -15,6 +15,7 @@ use std::sync::Arc;
 use crate::errors::ForgeMcpError;
 use crate::render;
 use crate::server::{ForgeServer, ServerCtx};
+use crate::tools::claim_tools::session_context_missing;
 use crate::tools::spec_tools::{ctx_route, dyn_tool_route, non_empty};
 use crate::tools::task_db_call;
 
@@ -25,7 +26,7 @@ pub(crate) fn task_settle_tool_routes() -> Result<Vec<ToolRoute<ForgeServer>>, F
 fn route_submit_task() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<SubmitTaskArgs>(
         "submit_task",
-        "Settle a task (the worker's closing obligation). Results are success or blocked only — there is no waiting / nothing-to-do shape; explain those in your summary and stop instead of calling this tool. Four gates, any failure rejects with zero rows written: (1) criteria closed one by one — ac_results must align with the definition side in the same count and order, every item met, evidence on met items; (2) per-tier checks — ui/public-api tiers need real-machine evidence or an evidence-debt declaration, internal-api needs an integration test path, function needs a unit test path; every tiers path must appear in artifacts and artifacts must exist on disk; (3) evidence debt — only for ui/public-api tiers, specs must be e2e journey spec files present in the checkout; (4) delivery — commit_hash required when files are declared, and the top-level file list must equal the group union minus removals. gate{compile,fmt,lint,test} must be given together (all-or-none). blocked requires a non-empty reason and a kind classification (new-problem / same-family-recurrence); recurrence_of is accepted without validation. On blocked the kernel creates a fix card and blocks the source task in the same transaction.",
+        "Settle a task (the worker's closing obligation). Results are success or blocked only — there is no waiting / nothing-to-do shape; explain those in your summary and stop instead of calling this tool. Session params (session_id / cwd) are injected by the installed hook — never fill them by hand; a call without them is rejected. Four gates, any failure rejects with zero rows written: (1) criteria closed one by one — ac_results must align with the definition side in the same count and order, every item met, evidence on met items; (2) per-tier checks — ui/public-api tiers need real-machine evidence or an evidence-debt declaration, internal-api needs an integration test path, function needs a unit test path; every tiers path must appear in artifacts and artifacts must exist on disk; (3) evidence debt — only for ui/public-api tiers, specs must be e2e journey spec files present in the checkout; (4) delivery — commit_hash required when files are declared, and the top-level file list must equal the group union minus removals. gate{compile,fmt,lint,test} must be given together (all-or-none). blocked requires a non-empty reason and a kind classification (new-problem / same-family-recurrence); recurrence_of is accepted without validation. On blocked the kernel creates a fix card and blocks the source task in the same transaction.",
         ctx_route!(handle_submit_task),
     )
 }
@@ -33,7 +34,7 @@ fn route_submit_task() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
 fn route_review_task_ac() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<ReviewTaskAcArgs>(
         "review_task_ac",
-        "Acceptance-criteria review — the 'done but not done right' reconciliation pass, run per completed task during container wrap-up; requires the caller identity argument (caller: main-agent | worker — the caller fills it itself until the dispatch-domain hook delivers it; workers are rejected and out-of-vocabulary or missing values are rejected with zero rows written). Each result's criterion must match the definition-side criteria or a historical settlement item verbatim (full-width / whitespace drift tolerated); sources on a result absorb historical settlement items and the union must cover every unalignable item of the latest settlement. The review appends one review-sourced settlement row; when any criterion is unmet, the completed task moves to interrupted and a fix card is derived (consuming fix-chain depth) — derivation failure is reported as a diagnostic without rolling back the review row.",
+        "Acceptance-criteria review — the 'done but not done right' reconciliation pass, run per completed task during container wrap-up; requires the caller identity argument (caller: main-agent | worker — the caller fills it itself; workers are rejected and out-of-vocabulary or missing values are rejected with zero rows written). Session params (session_id / cwd) are injected by the installed hook — never fill them by hand; a call without them is rejected. Each result's criterion must match the definition-side criteria or a historical settlement item verbatim (full-width / whitespace drift tolerated); sources on a result absorb historical settlement items and the union must cover every unalignable item of the latest settlement. The review appends one review-sourced settlement row; when any criterion is unmet, the completed task moves to interrupted and a fix card is derived (consuming fix-chain depth) — derivation failure is reported as a diagnostic without rolling back the review row.",
         ctx_route!(handle_review_task_ac),
     )
 }
@@ -116,7 +117,18 @@ async fn handle_submit_task(
     ctx: &ServerCtx,
     args: SubmitTaskArgs,
 ) -> Result<String, ForgeMcpError> {
-    let address = ctx.resolver.resolve(args.project_path.as_deref())?;
+    let Some(session_id) = args
+        .session_id
+        .clone()
+        .map(|session| session.trim().to_owned())
+        .filter(|session| !session.is_empty())
+    else {
+        return Err(session_context_missing());
+    };
+    let cwd = args.cwd.clone().filter(|cwd| !cwd.trim().is_empty());
+    let address = ctx
+        .resolver
+        .resolve_with_session(args.project_path.as_deref(), cwd.as_deref())?;
     let result = match args.result {
         SettleResultArg::Success => SubmitResult::Success,
         SettleResultArg::Blocked => SubmitResult::Blocked,
@@ -371,7 +383,7 @@ async fn handle_submit_task(
             evidence,
             evidence_debt,
             checkout_root: Some(&checkout_root),
-            session_id: None,
+            session_id: Some(&session_id),
         };
         forge_task::submit::submit_with_hook(&mut conn, clock.as_ref(), &input, Some(&hook))
             .map_err(|err| ForgeMcpError::from_task(&err))
@@ -431,7 +443,18 @@ async fn handle_review_task_ac(
     ctx: &ServerCtx,
     args: ReviewTaskAcArgs,
 ) -> Result<String, ForgeMcpError> {
-    let address = ctx.resolver.resolve(args.project_path.as_deref())?;
+    let Some(_) = args
+        .session_id
+        .clone()
+        .map(|session| session.trim().to_owned())
+        .filter(|session| !session.is_empty())
+    else {
+        return Err(session_context_missing());
+    };
+    let cwd = args.cwd.clone().filter(|cwd| !cwd.trim().is_empty());
+    let address = ctx
+        .resolver
+        .resolve_with_session(args.project_path.as_deref(), cwd.as_deref())?;
     let clock = Arc::clone(&ctx.clock);
     let project_key = address.project_key;
     let slug = args.slug.clone();
@@ -661,7 +684,19 @@ pub struct SubmitTaskArgs {
     pub notes: Option<String>,
     #[schemars(
         with = "String",
-        description = "Optional project root (absolute path). Defaults to the server process working directory."
+        description = "Session id with agent prefix, injected by the hook. Never fill by hand; absent calls are rejected."
+    )]
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[schemars(
+        with = "String",
+        description = "Session working directory injected by the hook; first address-resolution default. Never fill by hand."
+    )]
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[schemars(
+        with = "String",
+        description = "Optional project root (absolute path). Defaults to the session cwd then the server process working directory."
     )]
     #[serde(default)]
     pub project_path: Option<String>,
@@ -807,7 +842,19 @@ pub struct ReviewTaskAcArgs {
     pub note: Option<String>,
     #[schemars(
         with = "String",
-        description = "Optional project root (absolute path). Defaults to the server process working directory."
+        description = "Session id with agent prefix, injected by the hook. Never fill by hand; absent calls are rejected."
+    )]
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[schemars(
+        with = "String",
+        description = "Session working directory injected by the hook; first address-resolution default. Never fill by hand."
+    )]
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[schemars(
+        with = "String",
+        description = "Optional project root (absolute path). Defaults to the session cwd then the server process working directory."
     )]
     #[serde(default)]
     pub project_path: Option<String>,

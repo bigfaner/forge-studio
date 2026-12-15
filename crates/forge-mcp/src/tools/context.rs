@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use forge_infra::ports::{Canonicalize, CommandRunner, EnvProbe};
@@ -58,10 +58,31 @@ impl ProjectResolver {
     }
 
     pub fn resolve(&self, project_path: Option<&str>) -> Result<ProjectAddress, ForgeMcpError> {
-        let raw = match project_path {
-            Some(raw) if !raw.trim().is_empty() => PathBuf::from(raw),
-            _ => self.probe.cwd(),
-        };
+        self.resolve_with_session(project_path, None)
+    }
+
+    /// 项目寻址缺省顺序：hook 并入的会话工作目录 → project_path → MCP 进程工作目录；
+    /// hook 并入值覆盖模型自填的同名值。
+    pub fn resolve_with_session(
+        &self,
+        project_path: Option<&str>,
+        session_cwd: Option<&str>,
+    ) -> Result<ProjectAddress, ForgeMcpError> {
+        let raw = session_cwd
+            .map(str::trim)
+            .filter(|cwd| !cwd.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                project_path
+                    .map(str::trim)
+                    .filter(|path| !path.is_empty())
+                    .map(PathBuf::from)
+            })
+            .unwrap_or_else(|| self.probe.cwd());
+        self.resolve_raw(&raw)
+    }
+
+    fn resolve_raw(&self, raw: &Path) -> Result<ProjectAddress, ForgeMcpError> {
         let raw_str = raw.to_string_lossy().into_owned();
         if let Ok(cache) = self.cache.lock()
             && let Some(hit) = cache.get(&raw_str)
@@ -73,10 +94,10 @@ impl ProjectResolver {
             runner: self.runner.as_ref(),
         };
         let resolution =
-            resolve_project_key(&raw, &deps).map_err(|e| ForgeMcpError::from_key(&e))?;
+            resolve_project_key(raw, &deps).map_err(|e| ForgeMcpError::from_key(&e))?;
         let canonical = self
             .canonicalize
-            .canonical(&raw)
+            .canonical(raw)
             .map_err(|_| ForgeMcpError::from_key(&KeyError::Unreachable(raw_str.clone())))?;
         let address = ProjectAddress {
             project_key: resolution.key,
@@ -109,7 +130,7 @@ impl EnvProbe for ProbeRef<'_> {
         self.0.env_var(name)
     }
 
-    fn path_exists(&self, path: &std::path::Path) -> bool {
+    fn path_exists(&self, path: &Path) -> bool {
         self.0.path_exists(path)
     }
 
@@ -141,6 +162,89 @@ mod tests {
         fn cwd(&self) -> PathBuf {
             self.cwd.clone()
         }
+    }
+
+    struct SessionProbe {
+        cwd: PathBuf,
+    }
+
+    impl EnvProbe for SessionProbe {
+        fn env_var(&self, _name: &str) -> Option<String> {
+            None
+        }
+
+        fn path_exists(&self, path: &Path) -> bool {
+            path.exists()
+        }
+
+        fn cwd(&self) -> PathBuf {
+            self.cwd.clone()
+        }
+    }
+
+    struct FsCanonicalizeFake;
+
+    impl Canonicalize for FsCanonicalizeFake {
+        fn canonical(&self, path: &Path) -> std::io::Result<PathBuf> {
+            fs::canonicalize(path)
+        }
+    }
+
+    fn session_resolver(cwd: PathBuf) -> ProjectResolver {
+        ProjectResolver::new(
+            Arc::new(SessionProbe { cwd }),
+            Arc::new(FsCanonicalizeFake),
+            Arc::new(NeverRun),
+        )
+    }
+
+    fn prepared_dir(guard: &tempfile::TempDir, name: &str) -> PathBuf {
+        let dir = guard.path().join(name);
+        fs::create_dir_all(&dir).expect("夹具目录创建失败");
+        dir
+    }
+
+    fn canonical(path: &Path) -> PathBuf {
+        fs::canonicalize(path).expect("夹具目录规范化失败")
+    }
+
+    #[test]
+    fn session_cwd_is_the_first_addressing_default() {
+        let guard = tempfile::tempdir().expect("临时目录创建失败");
+        let session_dir = prepared_dir(&guard, "session");
+        let project_dir = prepared_dir(&guard, "project");
+        let process_dir = prepared_dir(&guard, "process");
+        let resolver = session_resolver(process_dir);
+        let address = resolver
+            .resolve_with_session(
+                Some(project_dir.to_string_lossy().as_ref()),
+                Some(session_dir.to_string_lossy().as_ref()),
+            )
+            .expect("会话寻址失败");
+        assert_eq!(address.workspace_root, canonical(&session_dir));
+    }
+
+    #[test]
+    fn project_path_takes_over_when_session_cwd_is_absent() {
+        let guard = tempfile::tempdir().expect("临时目录创建失败");
+        let project_dir = prepared_dir(&guard, "project");
+        let process_dir = prepared_dir(&guard, "process");
+        let resolver = session_resolver(process_dir);
+        let address = resolver
+            .resolve_with_session(Some(project_dir.to_string_lossy().as_ref()), None)
+            .expect("project_path 寻址失败");
+        assert_eq!(address.workspace_root, canonical(&project_dir));
+    }
+
+    #[test]
+    fn process_cwd_is_the_last_addressing_default() {
+        let guard = tempfile::tempdir().expect("临时目录创建失败");
+        let process_dir = prepared_dir(&guard, "process");
+        let resolver = session_resolver(process_dir.clone());
+        let address = resolver
+            .resolve_with_session(None, None)
+            .expect("进程 cwd 寻址失败");
+        assert_eq!(address.workspace_root, canonical(&process_dir));
     }
 
     struct NeverCanonicalize;

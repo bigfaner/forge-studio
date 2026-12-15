@@ -1,6 +1,7 @@
 mod agy;
 mod claude;
 mod completions;
+mod hook;
 mod install;
 mod resolve;
 mod version;

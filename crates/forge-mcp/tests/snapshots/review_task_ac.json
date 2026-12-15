@@ -47,6 +47,11 @@
       "description": "Caller identity: main-agent | worker. Required — the caller fills this itself until the dispatch-domain hook delivers it; workers are rejected.",
       "type": "string"
     },
+    "cwd": {
+      "default": null,
+      "description": "Session working directory injected by the hook; first address-resolution default. Never fill by hand.",
+      "type": "string"
+    },
     "local_id": {
       "description": "Local task key within the container.",
       "type": "string"
@@ -58,7 +63,7 @@
     },
     "project_path": {
       "default": null,
-      "description": "Optional project root (absolute path). Defaults to the server process working directory.",
+      "description": "Optional project root (absolute path). Defaults to the session cwd then the server process working directory.",
       "type": "string"
     },
     "results": {
@@ -67,6 +72,11 @@
         "$ref": "#/$defs/ReviewResultArg"
       },
       "type": "array"
+    },
+    "session_id": {
+      "default": null,
+      "description": "Session id with agent prefix, injected by the hook. Never fill by hand; absent calls are rejected.",
+      "type": "string"
     },
     "slug": {
       "description": "Container slug.",

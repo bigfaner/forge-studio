@@ -267,6 +267,11 @@
       "description": "Commit hash containing the change; required when files are declared.",
       "type": "string"
     },
+    "cwd": {
+      "default": null,
+      "description": "Session working directory injected by the hook; first address-resolution default. Never fill by hand.",
+      "type": "string"
+    },
     "evidence": {
       "anyOf": [
         {
@@ -336,12 +341,17 @@
     },
     "project_path": {
       "default": null,
-      "description": "Optional project root (absolute path). Defaults to the server process working directory.",
+      "description": "Optional project root (absolute path). Defaults to the session cwd then the server process working directory.",
       "type": "string"
     },
     "result": {
       "$ref": "#/$defs/SettleResultArg",
       "description": "Settlement verdict: success | blocked."
+    },
+    "session_id": {
+      "default": null,
+      "description": "Session id with agent prefix, injected by the hook. Never fill by hand; absent calls are rejected.",
+      "type": "string"
     },
     "slug": {
       "description": "Container slug.",

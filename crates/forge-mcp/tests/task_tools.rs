@@ -152,6 +152,9 @@ fn project_arg(session: &TaskSession) -> Value {
     json!(session.project_root.to_string_lossy())
 }
 
+/// hook 并入的会话号（写入工具会话门要求的参数；cwd 缺省走进程 cwd）。
+const SESSION_ID: &str = "claude-code:task-tools";
+
 async fn add_tasks(session: &TaskSession, slug: &str, tasks: Value) -> ToolOutcome {
     call_tool(
         session,
@@ -482,6 +485,7 @@ async fn submit_settle_and_review_flow_end_to_end() {
             "summary": "已完成",
             "ac_results": [{ "met": true, "evidence": "ok" }],
             "project_path": project_arg(&session),
+            "session_id": SESSION_ID,
         }),
     )
     .await
@@ -511,6 +515,7 @@ async fn submit_settle_and_review_flow_end_to_end() {
             "commit_hash": "abc123base",
             "gate": { "compile": true, "fmt": true, "lint": true, "test": true },
             "project_path": project_arg(&session),
+            "session_id": SESSION_ID,
         }),
     )
     .await
@@ -530,6 +535,7 @@ async fn submit_settle_and_review_flow_end_to_end() {
                 { "criterion": "判据乙达成", "met": true, "evidence": "复核通过" },
             ],
             "project_path": project_arg(&session),
+            "session_id": SESSION_ID,
         }),
     )
     .await
@@ -554,6 +560,7 @@ async fn review_task_ac_requires_caller_identity_and_rejects_worker() {
     let base_args = json!({
         "slug": "caller-spec",
         "local_id": "1",
+        "session_id": SESSION_ID,
         "results": [
             { "criterion": "判据 1 达成", "met": true, "evidence": "复核通过" },
         ],
@@ -973,6 +980,9 @@ async fn task_tool_input_schemas_match_the_dsh_pinned_contract() {
         let schema = serde_json::to_value(&tool.input_schema).expect("schema 序列化失败");
         let mut actual = extract_node(&schema, schema.get("$defs"));
         let fields = actual["fields"].as_object_mut().expect("顶层应为对象节点");
+        // session_id / cwd 是本 spec 新增的 hook 并入会话参数，不属于 dsh 钉住的入参结构。
+        fields.remove("session_id");
+        fields.remove("cwd");
         fields.remove("project_path");
         if name == "review_task_ac" {
             fields.remove("caller");
@@ -1005,6 +1015,7 @@ async fn submit_task_blocked_requires_reason_and_kind_in_vocabulary() {
             "result": "blocked",
             "blocked": { "reason": "上游规格缺失" },
             "project_path": project_arg(&session),
+            "session_id": SESSION_ID,
         }),
     )
     .await
@@ -1020,6 +1031,7 @@ async fn submit_task_blocked_requires_reason_and_kind_in_vocabulary() {
             "result": "blocked",
             "blocked": { "reason": "上游规格缺失", "kind": "flaky" },
             "project_path": project_arg(&session),
+            "session_id": SESSION_ID,
         }),
     )
     .await
@@ -1035,6 +1047,7 @@ async fn submit_task_blocked_requires_reason_and_kind_in_vocabulary() {
             "result": "blocked",
             "blocked": { "kind": "new-problem" },
             "project_path": project_arg(&session),
+            "session_id": SESSION_ID,
         }),
     )
     .await
@@ -1050,6 +1063,7 @@ async fn submit_task_blocked_requires_reason_and_kind_in_vocabulary() {
             "result": "success",
             "blocked": { "reason": "上游规格缺失", "kind": "new-problem" },
             "project_path": project_arg(&session),
+            "session_id": SESSION_ID,
         }),
     )
     .await
