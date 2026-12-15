@@ -40,7 +40,7 @@ pub const MILESTONE_TOOL_NAMES: [&str; 6] = [
 fn route_create_milestone() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<CreateMilestoneArgs>(
         "create_milestone",
-        "Create a milestone under a roadmap: seq is assigned server-side (returned in the snapshot — address it by milestone_id afterwards). Module AC entries (ac_json) may point back to roadmap AC entry ids via address. The first milestone starts in_progress immediately.",
+        "Create a milestone under a roadmap (seq assigned server-side; first milestone starts in_progress).",
         ctx_route!(handle_create_milestone),
     )
 }
@@ -48,7 +48,7 @@ fn route_create_milestone() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
 fn route_update_milestone() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<UpdateMilestoneArgs>(
         "update_milestone",
-        "Update milestone fields (title / brief / ac_json full replacement; address validation same gate as create). Path resolution = roadmap_slug + milestone_id.",
+        "Update milestone fields (title/brief/ac_json full replacement).",
         ctx_route!(handle_update_milestone),
     )
 }
@@ -56,7 +56,7 @@ fn route_update_milestone() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
 fn route_move_milestone() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<MoveMilestoneArgs>(
         "move_milestone",
-        "Move a milestone to a relative position: give exactly one of before / after (a sibling milestone_id) — everything else shifts automatically. Full new order is returned (zero re-query).",
+        "Reorder a milestone relative to a sibling (give exactly one of before/after).",
         ctx_route!(handle_move_milestone),
     )
 }
@@ -64,7 +64,7 @@ fn route_move_milestone() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
 fn route_transition_milestone() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<TransitionMilestoneArgs>(
         "transition_milestone",
-        "Transition a milestone along its state machine (legal edges: pending→in_progress, in_progress→awaiting_acceptance, awaiting_acceptance→completed (human-only), awaiting_acceptance→in_progress (note required)). awaiting_acceptance→completed is human-only — it is rejected through the MCP tools; carry it out only after an explicit user decision made outside this channel. The return edge (awaiting_acceptance → in_progress) requires a note. Chain edges (next milestone start / roadmap awaiting_acceptance) fire atomically in the same transaction. The transition is written atomically with its ledger entry; the actor is fixed to the conversation tool channel.",
+        "Transition milestone state (pending→in_progress→awaiting_acceptance; awaiting_acceptance→in_progress requires note; →completed is human-only).",
         ctx_route!(handle_transition_milestone),
     )
 }
@@ -72,7 +72,7 @@ fn route_transition_milestone() -> Result<ToolRoute<ForgeServer>, ForgeMcpError>
 fn route_query_milestone() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<QueryMilestoneArgs>(
         "query_milestone",
-        "Query one milestone: snapshot (milestoneId always carried). include=['specs'] adds the linked spec cards (slug/status/goalCount); include=['achievement'] adds the derived achievement (all linked specs completed?).",
+        "Query one milestone snapshot. Optional include: specs | achievement. Read-only.",
         ctx_route!(handle_query_milestone),
     )
 }
@@ -80,7 +80,7 @@ fn route_query_milestone() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
 fn route_list_milestones() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<ListMilestonesArgs>(
         "list_milestones",
-        "List milestones of a roadmap (seq order; ids always carried). Read-only.",
+        "List milestones of a roadmap in seq order. Read-only.",
         ctx_route!(handle_list_milestones),
     )
 }
@@ -390,10 +390,7 @@ pub struct CreateMilestoneArgs {
     #[serde(default)]
     /// 模块级 AC 条目清单。
     pub ac_json: Option<Vec<AcEntryArg>>,
-    #[schemars(
-        with = "String",
-        description = "Optional project root (absolute path). Defaults to the server process working directory."
-    )]
+    #[schemars(with = "String", description = "Project root (abs path).")]
     #[serde(default)]
     pub project_path: Option<String>,
 }
@@ -414,10 +411,7 @@ pub struct UpdateMilestoneArgs {
     #[serde(default)]
     /// AC 条目全集（全量替换）。
     pub ac_json: Option<Vec<AcEntryArg>>,
-    #[schemars(
-        with = "String",
-        description = "Optional project root (absolute path). Defaults to the server process working directory."
-    )]
+    #[schemars(with = "String", description = "Project root (abs path).")]
     #[serde(default)]
     pub project_path: Option<String>,
 }
@@ -440,10 +434,7 @@ pub struct MoveMilestoneArgs {
     )]
     #[serde(default)]
     pub after: Option<String>,
-    #[schemars(
-        with = "String",
-        description = "Optional project root (absolute path). Defaults to the server process working directory."
-    )]
+    #[schemars(with = "String", description = "Project root (abs path).")]
     #[serde(default)]
     pub project_path: Option<String>,
 }
@@ -465,10 +456,7 @@ pub struct TransitionMilestoneArgs {
     )]
     #[serde(default)]
     pub note: Option<String>,
-    #[schemars(
-        with = "String",
-        description = "Optional project root (absolute path). Defaults to the server process working directory."
-    )]
+    #[schemars(with = "String", description = "Project root (abs path).")]
     #[serde(default)]
     pub project_path: Option<String>,
 }
@@ -490,10 +478,7 @@ pub struct QueryMilestoneArgs {
     #[serde(default)]
     /// include 扩展。
     pub include: Option<Vec<MilestoneInclude>>,
-    #[schemars(
-        with = "String",
-        description = "Optional project root (absolute path). Defaults to the server process working directory."
-    )]
+    #[schemars(with = "String", description = "Project root (abs path).")]
     #[serde(default)]
     pub project_path: Option<String>,
 }
@@ -502,10 +487,7 @@ pub struct QueryMilestoneArgs {
 pub struct ListMilestonesArgs {
     #[schemars(description = "Parent roadmap slug.")]
     pub roadmap_slug: String,
-    #[schemars(
-        with = "String",
-        description = "Optional project root (absolute path). Defaults to the server process working directory."
-    )]
+    #[schemars(with = "String", description = "Project root (abs path).")]
     #[serde(default)]
     pub project_path: Option<String>,
 }

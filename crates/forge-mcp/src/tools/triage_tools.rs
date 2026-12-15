@@ -26,7 +26,7 @@ pub(crate) fn triage_tool_routes() -> Result<Vec<ToolRoute<ForgeServer>>, ForgeM
 fn route_submit_triage() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<SubmitTriageArgs>(
         "submit_triage",
-        "Submit a triage decision (add-fix / split-remainder / wait-external / escalate) with the triage-analyst report for a blocked task. Every submission is recorded and counted against the 3-attempt limit since the task's last successful settlement. Session params (session_id / cwd) are injected by the installed hook — never fill them by hand; a call without them is rejected.",
+        "Submit a triage decision (add-fix|split-remainder|wait-external|escalate) with full report for a blocked task (3-attempt limit). Hook injects session_id/cwd.",
         ctx_route!(handle_submit_triage),
     )
 }
@@ -42,22 +42,13 @@ pub struct SubmitTriageArgs {
         description = "Full triage-analyst report body; an empty report is rejected and counted."
     )]
     pub report: String,
-    #[schemars(
-        with = "String",
-        description = "Session id with agent prefix, injected by the hook. Never fill by hand; absent calls are rejected."
-    )]
+    #[schemars(with = "String", description = "Hook-injected; do not fill.")]
     #[serde(default)]
     pub session_id: Option<String>,
-    #[schemars(
-        with = "String",
-        description = "Session working directory injected by the hook; first address-resolution default. Never fill by hand."
-    )]
+    #[schemars(with = "String", description = "Hook-injected; do not fill.")]
     #[serde(default)]
     pub cwd: Option<String>,
-    #[schemars(
-        with = "String",
-        description = "Optional project root override; defaults to the session cwd then the server process working directory."
-    )]
+    #[schemars(with = "String", description = "Project root (abs path).")]
     #[serde(default)]
     pub project_path: Option<String>,
 }

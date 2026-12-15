@@ -38,10 +38,7 @@ pub struct RestoreContextArgs {
     )]
     #[serde(default)]
     pub include: Option<Vec<RestoreInclude>>,
-    #[schemars(
-        with = "String",
-        description = "Optional project root (absolute path). Defaults to the server process working directory."
-    )]
+    #[schemars(with = "String", description = "Project root (abs path).")]
     #[serde(default)]
     pub project_path: Option<String>,
 }

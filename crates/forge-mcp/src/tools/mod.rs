@@ -58,12 +58,14 @@ use forge_spec::repos::objective_status_to_str;
 use std::sync::LazyLock;
 
 use crate::errors::ForgeMcpError;
+use crate::tools::claim_tools::CLAIM_TOOL_NAMES;
 use crate::tools::dir_tools::DIR_TOOL_NAMES;
 use crate::tools::milestone_tools::MILESTONE_TOOL_NAMES;
 use crate::tools::restore::RESTORE_TOOL_NAME;
 use crate::tools::roadmap_tools::ROADMAP_TOOL_NAMES;
 use crate::tools::schedule_tools::SCHEDULE_TOOL_NAMES;
 use crate::tools::spec_tools::SPEC_TOOL_NAMES;
+use crate::tools::triage_tools::TRIAGE_TOOL_NAMES;
 
 pub static TOOL_NAMES: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
     [
@@ -71,7 +73,10 @@ pub static TOOL_NAMES: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
         &ROADMAP_TOOL_NAMES[..],
         &MILESTONE_TOOL_NAMES[..],
         &DIR_TOOL_NAMES[..],
+        &TASK_TOOL_NAMES[..],
         &SCHEDULE_TOOL_NAMES[..],
+        &CLAIM_TOOL_NAMES[..],
+        &TRIAGE_TOOL_NAMES[..],
         &[RESTORE_TOOL_NAME],
     ]
     .concat()

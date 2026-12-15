@@ -1,48 +1,33 @@
 {
-  "$defs": {
-    "StatusArg": {
-      "enum": [
-        "pending",
-        "in_progress",
-        "completed",
-        "blocked",
-        "suspended",
-        "interrupted",
-        "skipped",
-        "rejected"
-      ],
-      "type": "string"
-    }
-  },
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "project_path": {
-      "default": null,
-      "description": "Optional project root (absolute path). Defaults to the server process working directory.",
+      "description": "Project root (abs path).",
       "type": "string"
     },
     "search": {
-      "default": null,
       "description": "Free-text filter, server-side substring match over summary fields.",
       "type": "string"
     },
     "slug": {
-      "default": null,
       "description": "Optional container slug scope; omitted = whole project.",
-      "type": [
-        "string",
-        "null"
-      ]
+      "type": "string"
     },
     "status": {
       "description": "Status chips filter (subset of pending/in_progress/completed/blocked/suspended/interrupted/skipped/rejected); empty or omitted = all.",
       "items": {
-        "$ref": "#/$defs/StatusArg"
+        "enum": [
+          "pending",
+          "in_progress",
+          "completed",
+          "blocked",
+          "suspended",
+          "interrupted",
+          "skipped",
+          "rejected"
+        ],
+        "type": "string"
       },
-      "type": [
-        "array",
-        "null"
-      ]
+      "type": "array"
     }
   },
   "type": "object"

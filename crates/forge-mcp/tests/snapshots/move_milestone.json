@@ -1,13 +1,10 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "after": {
-      "default": null,
       "description": "Insert after this milestone_id (mutually exclusive with before).",
       "type": "string"
     },
     "before": {
-      "default": null,
       "description": "Insert before this milestone_id (mutually exclusive with after).",
       "type": "string"
     },
@@ -16,8 +13,7 @@
       "type": "string"
     },
     "project_path": {
-      "default": null,
-      "description": "Optional project root (absolute path). Defaults to the server process working directory.",
+      "description": "Project root (abs path).",
       "type": "string"
     },
     "roadmap_slug": {

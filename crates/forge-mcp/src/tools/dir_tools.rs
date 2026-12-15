@@ -162,10 +162,7 @@ pub struct ForgeDirsArgs {
     )]
     #[serde(default, rename = "dirKey")]
     pub dir_key: Option<String>,
-    #[schemars(
-        with = "String",
-        description = "Optional project root (absolute path). Defaults to the server process working directory."
-    )]
+    #[schemars(with = "String", description = "Project root (abs path).")]
     #[serde(default)]
     pub project_path: Option<String>,
 }
@@ -189,10 +186,7 @@ pub struct ForgeResolvePathArgs {
     )]
     #[serde(default, rename = "localId")]
     pub local_id: Option<String>,
-    #[schemars(
-        with = "String",
-        description = "Optional project root (absolute path). Defaults to the server process working directory."
-    )]
+    #[schemars(with = "String", description = "Project root (abs path).")]
     #[serde(default)]
     pub project_path: Option<String>,
 }

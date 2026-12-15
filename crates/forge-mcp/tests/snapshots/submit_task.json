@@ -1,139 +1,119 @@
 {
-  "$defs": {
-    "AcResultArg": {
-      "properties": {
-        "evidence": {
-          "default": null,
-          "description": "One-line proof (test/command + result; long output goes to disk, pass only the path).",
-          "type": "string"
+  "properties": {
+    "ac_results": {
+      "description": "Per-AC results in definition order (no criterion text).",
+      "items": {
+        "properties": {
+          "evidence": {
+            "description": "One-line proof or file path.",
+            "type": "string"
+          },
+          "met": {
+            "type": "boolean"
+          }
         },
-        "met": {
-          "description": "Whether this criterion is verified.",
-          "type": "boolean"
-        }
+        "required": [
+          "met"
+        ],
+        "type": "object"
       },
-      "required": [
-        "met"
-      ],
-      "type": "object"
+      "type": "array"
     },
-    "BlockKindArg": {
-      "enum": [
-        "new-problem",
-        "same-family-recurrence"
-      ],
-      "type": "string"
-    },
-    "BlockedArg": {
+    "blocked": {
+      "description": "Required for result=blocked.",
       "properties": {
         "kind": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/BlockKindArg"
-            },
-            {
-              "type": "null"
-            }
+          "description": "Required when blocked is given.",
+          "enum": [
+            "new-problem",
+            "same-family-recurrence"
           ],
-          "description": "Root-cause classification: new-problem | same-family-recurrence; required whenever blocked is given."
+          "type": "string"
         },
         "reason": {
-          "default": null,
-          "description": "Why the task is blocked (non-empty).",
+          "description": "Non-empty block reason.",
           "type": "string"
         },
         "recurrence_of": {
-          "default": null,
-          "description": "Predecessor bug id from the ledger recurrence chain (optional, accepted without validation this phase).",
+          "description": "Predecessor bug id.",
           "type": "string"
         }
       },
       "type": "object"
     },
-    "EvidenceArg": {
+    "commit_hash": {
+      "description": "Required when files declared.",
+      "type": "string"
+    },
+    "cwd": {
+      "description": "Hook-injected; do not fill.",
+      "type": "string"
+    },
+    "evidence": {
+      "description": "Real-machine evidence (artifacts must exist on disk).",
       "properties": {
         "artifacts": {
-          "default": null,
-          "description": "Artifact paths (screenshots/logs/trace/test files); every entry must exist on disk.",
+          "description": "Existing file paths on disk.",
           "items": {
             "type": "string"
           },
-          "type": [
-            "array",
-            "null"
-          ]
+          "type": "array"
         },
         "face": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/EvidenceFaceArg"
-            },
-            {
-              "type": "null"
-            }
+          "enum": [
+            "ui",
+            "public-api"
           ],
-          "description": "Primary runtime face the end consumer perceives: ui | public-api."
+          "type": "string"
         },
         "note": {
-          "default": null,
-          "description": "Evidence method and environment notes (optional).",
           "type": "string"
         },
         "tiers": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TiersArg"
+          "description": "Test paths subset of artifacts.",
+          "properties": {
+            "integration": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             },
-            {
-              "type": "null"
+            "unit": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             }
-          ],
-          "description": "Delivery-tier test paths taken from artifacts: {integration[], unit[]}."
+          },
+          "type": "object"
         }
       },
       "type": "object"
     },
-    "EvidenceDebtArg": {
+    "evidence_debt": {
+      "description": "Evidence debt (ui/public-api only).",
       "properties": {
         "note": {
-          "default": null,
-          "description": "What evidence is owed and why (optional).",
           "type": "string"
         },
         "specs": {
-          "default": null,
-          "description": "Spec paths the owed e2e assertions cover (must be e2e journey spec files present in the checkout).",
+          "description": "Existing e2e journey spec paths.",
           "items": {
             "type": "string"
           },
-          "type": [
-            "array",
-            "null"
-          ]
+          "type": "array"
         },
         "suite": {
-          "default": null,
-          "description": "e2e evidence-debt suite name (e.g. 'e2e').",
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         }
       },
       "type": "object"
     },
-    "EvidenceFaceArg": {
-      "enum": [
-        "ui",
-        "public-api"
-      ],
-      "type": "string"
-    },
-    "FilesArg": {
+    "files": {
+      "description": "Changed files (requires commit_hash).",
       "properties": {
         "created": {
           "default": [],
-          "description": "Files created by this task.",
           "items": {
             "type": "string"
           },
@@ -141,7 +121,6 @@
         },
         "modified": {
           "default": [],
-          "description": "Files modified by this task.",
           "items": {
             "type": "string"
           },
@@ -149,7 +128,6 @@
         },
         "removed": {
           "default": [],
-          "description": "Files deleted by this task.",
           "items": {
             "type": "string"
           },
@@ -158,199 +136,54 @@
       },
       "type": "object"
     },
-    "GateArg": {
+    "gate": {
+      "description": "Gate booleans (all-or-none).",
       "properties": {
         "compile": {
-          "default": null,
-          "description": "Type check / build passed.",
-          "type": [
-            "boolean",
-            "null"
-          ]
+          "type": "boolean"
         },
         "coverage": {
-          "default": null,
-          "description": "Optional fraction of tests covered (0-1).",
           "format": "double",
-          "type": [
-            "number",
-            "null"
-          ]
+          "type": "number"
         },
         "fmt": {
-          "default": null,
-          "description": "Formatting passed.",
-          "type": [
-            "boolean",
-            "null"
-          ]
+          "type": "boolean"
         },
         "lint": {
-          "default": null,
-          "description": "Lint passed.",
-          "type": [
-            "boolean",
-            "null"
-          ]
+          "type": "boolean"
         },
         "test": {
-          "default": null,
-          "description": "Tests passed.",
-          "type": [
-            "boolean",
-            "null"
-          ]
+          "type": "boolean"
         }
       },
       "type": "object"
     },
-    "SettleResultArg": {
+    "key_decisions": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "local_id": {
+      "description": "Local task key.",
+      "type": "string"
+    },
+    "notes": {
+      "type": "string"
+    },
+    "project_path": {
+      "description": "Project root (abs path).",
+      "type": "string"
+    },
+    "result": {
       "enum": [
         "success",
         "blocked"
       ],
       "type": "string"
     },
-    "TiersArg": {
-      "properties": {
-        "integration": {
-          "default": null,
-          "description": "Integration test paths covering the changed surface (required non-empty when the card declares internal-api).",
-          "items": {
-            "type": "string"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        "unit": {
-          "default": null,
-          "description": "Unit test paths covering the changed surface (required non-empty when the card declares function).",
-          "items": {
-            "type": "string"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        }
-      },
-      "type": "object"
-    }
-  },
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "properties": {
-    "ac_results": {
-      "description": "Acceptance-criterion verification results — one item per criterion, same count and order as the task definition; each item {met, evidence?} with evidence a one-line proof (test/command + result; long output goes to disk, pass only the path). Do not restate criterion text — the tool fills it verbatim from the definition; omitting counts as 0 items.",
-      "items": {
-        "$ref": "#/$defs/AcResultArg"
-      },
-      "type": [
-        "array",
-        "null"
-      ]
-    },
-    "blocked": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/BlockedArg"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "description": "Required for result=blocked: {reason (non-empty), kind: new-problem | same-family-recurrence, recurrence_of?}; kind is required whenever blocked is given."
-    },
-    "commit_hash": {
-      "default": null,
-      "description": "Commit hash containing the change; required when files are declared.",
-      "type": "string"
-    },
-    "cwd": {
-      "default": null,
-      "description": "Session working directory injected by the hook; first address-resolution default. Never fill by hand.",
-      "type": "string"
-    },
-    "evidence": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/EvidenceArg"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "description": "Real-machine evidence {face: ui|public-api, artifacts[], tiers{integration[], unit[]}, note?}; every tiers path must appear in artifacts and artifacts must exist on disk."
-    },
-    "evidence_debt": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/EvidenceDebtArg"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "description": "Evidence-debt declaration {suite, specs[], note?}; only for cards whose tiers include ui or public-api, specs must be e2e journey spec files present in the checkout."
-    },
-    "files": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/FilesArg"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "description": "Changed files {created[], modified[], removed[]}; commit_hash is required when files are declared."
-    },
-    "gate": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/GateArg"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "description": "Quality gate results {compile?, fmt?, lint?, test?, coverage?} — the four booleans must be given together (all-or-none)."
-    },
-    "key_decisions": {
-      "default": null,
-      "description": "Key decisions, split out of the summary.",
-      "items": {
-        "type": "string"
-      },
-      "type": [
-        "array",
-        "null"
-      ]
-    },
-    "local_id": {
-      "description": "Local task key within the container.",
-      "type": "string"
-    },
-    "notes": {
-      "default": null,
-      "description": "Free-form notes.",
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "project_path": {
-      "default": null,
-      "description": "Optional project root (absolute path). Defaults to the session cwd then the server process working directory.",
-      "type": "string"
-    },
-    "result": {
-      "$ref": "#/$defs/SettleResultArg",
-      "description": "Settlement verdict: success | blocked."
-    },
     "session_id": {
-      "default": null,
-      "description": "Session id with agent prefix, injected by the hook. Never fill by hand; absent calls are rejected.",
+      "description": "Hook-injected; do not fill.",
       "type": "string"
     },
     "slug": {
@@ -358,8 +191,7 @@
       "type": "string"
     },
     "summary": {
-      "default": null,
-      "description": "One-line result sentence; required for result=success.",
+      "description": "Required for success.",
       "type": "string"
     }
   },

@@ -21,7 +21,7 @@ pub(crate) fn task_card_tool_routes() -> Result<Vec<ToolRoute<ForgeServer>>, For
 fn route_add_tasks() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<AddTasksArgs>(
         "add_tasks",
-        "Submit a batch of task cards to one container in a single call (single item = batch of one). The whole batch is validated before any write: any invalid item rejects the entire batch with zero rows written and every problem reported at once. Never split a batch across calls. Each item needs a batch-unique localId, non-empty title, expert key (^[a-z][a-z0-9-]*$), non-empty delivery tiers (subset of ui / public-api / internal-api / function / chore / docs when a spec with the same slug exists), and verbatim acceptance criteria (no paraphrasing when decomposing a spec). depends_on declares prerequisites by localId (batch members or existing container tasks); dangling refs or cycles reject the batch. fix_of ({localId, blockSource?}) requests a fix/discussion card: blockSource defaults to true and blocks the source task in the same transaction — the returned localId is server-allocated (fix-<n> / disc-<n>).",
+        "Atomically add a batch of task cards to one container (validated all-or-none; never split a batch across calls). Use verbatim spec ACs.",
         ctx_route!(handle_add_tasks),
     )
 }
@@ -29,7 +29,7 @@ fn route_add_tasks() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
 fn route_update_task() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<UpdateTaskArgs>(
         "update_task",
-        "Update one task card's fields or adjust dependencies incrementally. Only pending / blocked / suspended cards are editable — locked statuses are rejected (use transition_task / requeue_task first). fix source and chain depth are immutable. depends_on is incremental ({add[], remove[]}); the graph is re-checked for cycles after the change and a rejected cycle leaves dependencies untouched.",
+        "Update a pending/blocked/suspended task card or adjust depends_on ({add[], remove[]}); cycles rejected atomically.",
         ctx_route!(handle_update_task),
     )
 }
@@ -600,70 +600,49 @@ async fn handle_update_task(
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct AddTasksArgs {
-    #[schemars(description = "Container slug shared by every item in this batch.")]
+    #[schemars(description = "Container slug.")]
     pub slug: String,
-    #[schemars(
-        description = "Task cards to add, at least one; the whole batch is validated before any write and rejected atomically."
-    )]
+    #[schemars(description = "Non-empty task batch (atomic).")]
     pub tasks: Vec<AddTaskItemArg>,
-    #[schemars(
-        with = "String",
-        description = "Optional project root (absolute path). Defaults to the server process working directory."
-    )]
+    #[schemars(with = "String", description = "Project root (abs path).")]
     #[serde(default)]
     pub project_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct AddTaskItemArg {
-    #[schemars(
-        description = "Required; batch-unique local task key within the container (e.g. '2.1'); fix cards get a server-allocated fix-<n> / disc-<n> key."
-    )]
+    #[schemars(description = "Required batch-unique id (e.g. '1.1').")]
     #[serde(default)]
     pub local_id: Option<String>,
-    #[schemars(description = "Required non-empty task title.")]
+    #[schemars(description = "Required task title.")]
     #[serde(default)]
     pub title: Option<String>,
-    #[schemars(description = "Optional worker brief body.")]
+    #[schemars(description = "Worker brief.")]
     #[serde(default)]
     pub brief: Option<String>,
-    #[schemars(description = "Required; expert key, form ^[a-z][a-z0-9-]*$.")]
+    #[schemars(description = "Required expert key (^[a-z][a-z0-9-]*$).")]
     #[serde(default)]
     pub expert: Option<String>,
-    #[schemars(
-        description = "Required non-empty; delivery tiers of the deliverable (ui / public-api / internal-api / function / chore / docs); multiple tiers take the strictest interpretation."
-    )]
+    #[schemars(description = "Required non-empty tiers.")]
     #[serde(default)]
     pub tiers: Option<Vec<TierArg>>,
-    #[schemars(
-        description = "Required non-empty; acceptance criterion list (verbatim criterion text when decomposing from a spec)."
-    )]
+    #[schemars(description = "Required non-empty verbatim ACs.")]
     #[serde(default)]
     pub acceptance_criteria: Option<Vec<String>>,
-    #[schemars(description = "Optional priority: P0 / P1 / P2.")]
     #[serde(default)]
     pub priority: Option<PriorityArg>,
-    #[schemars(description = "Optional complexity: low / medium / high.")]
     #[serde(default)]
     pub complexity: Option<ComplexityArg>,
-    #[schemars(
-        description = "Optional scope {created[], modified[], removed[]}, relative forward-slash paths."
-    )]
+    #[schemars(description = "Relative forward-slash paths.")]
     #[serde(default)]
     pub scope: Option<ScopeArg>,
-    #[schemars(
-        description = "Optional context entries, each KEY=VALUE with unique non-empty keys."
-    )]
+    #[schemars(description = "Unique KEY=VALUE entries.")]
     #[serde(default)]
     pub context: Option<Vec<String>>,
-    #[schemars(
-        description = "Optional prerequisite localIds (batch members or existing container tasks); dangling refs or cycles reject the whole batch."
-    )]
+    #[schemars(description = "Prerequisite local_ids (no cycles).")]
     #[serde(default)]
     pub depends_on: Option<Vec<String>>,
-    #[schemars(
-        description = "Optional fix-chain request {slug?, localId, blockSource?}: blockSource defaults to true and blocks the source task in the same transaction; the source must be in the same container."
-    )]
+    #[schemars(description = "Derive fix/disc card from source task.")]
     #[serde(default)]
     pub fix_of: Option<FixOfArg>,
 }
@@ -671,31 +650,23 @@ pub struct AddTaskItemArg {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct ScopeArg {
     #[serde(default)]
-    #[schemars(description = "Files created by this task.")]
     pub created: Option<Vec<String>>,
     #[serde(default)]
-    #[schemars(description = "Files modified by this task.")]
     pub modified: Option<Vec<String>>,
     #[serde(default)]
-    #[schemars(description = "Files removed by this task.")]
     pub removed: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct FixOfArg {
     #[serde(default)]
-    #[schemars(
-        with = "String",
-        description = "Container slug of the source task; must match the batch container slug."
-    )]
+    #[schemars(with = "String", description = "Source slug (must match batch).")]
     pub slug: Option<String>,
     #[serde(default)]
-    #[schemars(description = "Local id of the source task inside the container.")]
+    #[schemars(description = "Source local_id.")]
     pub local_id: Option<String>,
     #[serde(default)]
-    #[schemars(
-        description = "Block the source task (default true): pending-wait edge + source moved to blocked in the same transaction."
-    )]
+    #[schemars(description = "Block source task (default true).")]
     pub block_source: Option<bool>,
 }
 
@@ -703,49 +674,37 @@ pub struct FixOfArg {
 pub struct UpdateTaskArgs {
     #[schemars(description = "Container slug.")]
     pub slug: String,
-    #[schemars(description = "Local task key within the container.")]
+    #[schemars(description = "Local task key.")]
     pub local_id: String,
-    #[schemars(with = "String", description = "New title (optional).")]
+    #[schemars(with = "String")]
     #[serde(default)]
     pub title: Option<String>,
-    #[schemars(with = "String", description = "New brief (optional).")]
+    #[schemars(with = "String")]
     #[serde(default)]
     pub brief: Option<String>,
-    #[schemars(
-        with = "String",
-        description = "New expert key, form ^[a-z][a-z0-9-]*$ (optional)."
-    )]
+    #[schemars(with = "String", description = "Expert key (^[a-z][a-z0-9-]*$).")]
     #[serde(default)]
     pub expert: Option<String>,
-    #[schemars(description = "New priority: P0 / P1 / P2 (optional).")]
     #[serde(default)]
     pub priority: Option<PriorityArg>,
-    #[schemars(description = "New complexity: low / medium / high (optional).")]
     #[serde(default)]
     pub complexity: Option<ComplexityArg>,
-    #[schemars(description = "Full acceptance-criteria replacement, non-empty (optional).")]
+    #[schemars(description = "Full AC replacement (non-empty).")]
     #[serde(default)]
     pub acceptance_criteria: Option<Vec<String>>,
-    #[schemars(description = "Full tiers replacement, non-empty six-tier vocabulary (optional).")]
+    #[schemars(description = "Full tiers replacement (non-empty).")]
     #[serde(default)]
     pub tiers: Option<Vec<TierArg>>,
-    #[schemars(
-        description = "Full scope replacement {created[], modified[], removed[]} (optional)."
-    )]
+    #[schemars(description = "Full scope replacement.")]
     #[serde(default)]
     pub scope: Option<ScopeArg>,
-    #[schemars(description = "Full context replacement, KEY=VALUE entries (optional).")]
+    #[schemars(description = "Full KEY=VALUE replacement.")]
     #[serde(default)]
     pub context: Option<Vec<String>>,
-    #[schemars(
-        description = "Optional incremental dependency change {add[], remove[]}; at least one key non-empty, cycles rejected atomically."
-    )]
+    #[schemars(description = "Incremental depends_on change.")]
     #[serde(default)]
     pub depends_on: Option<DependsOnArg>,
-    #[schemars(
-        with = "String",
-        description = "Optional project root (absolute path). Defaults to the server process working directory."
-    )]
+    #[schemars(with = "String", description = "Project root (abs path).")]
     #[serde(default)]
     pub project_path: Option<String>,
 }
@@ -753,10 +712,8 @@ pub struct UpdateTaskArgs {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct DependsOnArg {
     #[serde(default)]
-    #[schemars(description = "Local ids to add as prerequisites.")]
     pub add: Option<Vec<String>>,
     #[serde(default)]
-    #[schemars(description = "Existing prerequisite local ids to remove.")]
     pub remove: Option<Vec<String>>,
 }
 

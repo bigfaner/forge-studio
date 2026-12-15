@@ -26,7 +26,7 @@ pub(crate) fn task_settle_tool_routes() -> Result<Vec<ToolRoute<ForgeServer>>, F
 fn route_submit_task() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<SubmitTaskArgs>(
         "submit_task",
-        "Settle a task (the worker's closing obligation). Results are success or blocked only — there is no waiting / nothing-to-do shape; explain those in your summary and stop instead of calling this tool. Session params (session_id / cwd) are injected by the installed hook — never fill them by hand; a call without them is rejected. Four gates, any failure rejects with zero rows written: (1) criteria closed one by one — ac_results must align with the definition side in the same count and order, every item met, evidence on met items; (2) per-tier checks — ui/public-api tiers need real-machine evidence or an evidence-debt declaration, internal-api needs an integration test path, function needs a unit test path; every tiers path must appear in artifacts and artifacts must exist on disk; (3) evidence debt — only for ui/public-api tiers, specs must be e2e journey spec files present in the checkout; (4) delivery — commit_hash required when files are declared, and the top-level file list must equal the group union minus removals. gate{compile,fmt,lint,test} must be given together (all-or-none). blocked requires a non-empty reason and a kind classification (new-problem / same-family-recurrence); recurrence_of is accepted without validation. On blocked the kernel creates a fix card and blocks the source task in the same transaction.",
+        "Settle a task (success|blocked). Hook injects session_id/cwd; never fill manually. Enforces AC, tier evidence/debt, and commit_hash gates atomically.",
         ctx_route!(handle_submit_task),
     )
 }
@@ -34,7 +34,7 @@ fn route_submit_task() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
 fn route_review_task_ac() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<ReviewTaskAcArgs>(
         "review_task_ac",
-        "Acceptance-criteria review — the 'done but not done right' reconciliation pass, run per completed task during container wrap-up; requires the caller identity argument (caller: main-agent | worker — the caller fills it itself; workers are rejected and out-of-vocabulary or missing values are rejected with zero rows written). Session params (session_id / cwd) are injected by the installed hook — never fill them by hand; a call without them is rejected. Each result's criterion must match the definition-side criteria or a historical settlement item verbatim (full-width / whitespace drift tolerated); sources on a result absorb historical settlement items and the union must cover every unalignable item of the latest settlement. The review appends one review-sourced settlement row; when any criterion is unmet, the completed task moves to interrupted and a fix card is derived (consuming fix-chain depth) — derivation failure is reported as a diagnostic without rolling back the review row.",
+        "Reconcile completed task ACs during wrap-up (caller=main-agent; hook injects session_id/cwd). Unmet ACs move task to interrupted and derive a fix card.",
         ctx_route!(handle_review_task_ac),
     )
 }
@@ -630,109 +630,67 @@ async fn handle_review_task_ac(
 pub struct SubmitTaskArgs {
     #[schemars(description = "Container slug.")]
     pub slug: String,
-    #[schemars(description = "Local task key within the container.")]
+    #[schemars(description = "Local task key.")]
     pub local_id: String,
-    #[schemars(description = "Settlement verdict: success | blocked.")]
     pub result: SettleResultArg,
-    #[schemars(
-        with = "String",
-        description = "One-line result sentence; required for result=success."
-    )]
+    #[schemars(with = "String", description = "Required for success.")]
     #[serde(default)]
     pub summary: Option<String>,
-    #[schemars(
-        description = "Acceptance-criterion verification results — one item per criterion, same count and order as the task definition; each item {met, evidence?} with evidence a one-line proof (test/command + result; long output goes to disk, pass only the path). Do not restate criterion text — the tool fills it verbatim from the definition; omitting counts as 0 items."
-    )]
+    #[schemars(description = "Per-AC results in definition order (no criterion text).")]
     #[serde(default)]
     pub ac_results: Option<Vec<AcResultArg>>,
-    #[schemars(
-        description = "Real-machine evidence {face: ui|public-api, artifacts[], tiers{integration[], unit[]}, note?}; every tiers path must appear in artifacts and artifacts must exist on disk."
-    )]
+    #[schemars(description = "Real-machine evidence (artifacts must exist on disk).")]
     #[serde(default)]
     pub evidence: Option<EvidenceArg>,
-    #[schemars(
-        description = "Evidence-debt declaration {suite, specs[], note?}; only for cards whose tiers include ui or public-api, specs must be e2e journey spec files present in the checkout."
-    )]
+    #[schemars(description = "Evidence debt (ui/public-api only).")]
     #[serde(default)]
     pub evidence_debt: Option<EvidenceDebtArg>,
-    #[schemars(
-        description = "Changed files {created[], modified[], removed[]}; commit_hash is required when files are declared."
-    )]
+    #[schemars(description = "Changed files (requires commit_hash).")]
     #[serde(default)]
     pub files: Option<FilesArg>,
-    #[schemars(
-        with = "String",
-        description = "Commit hash containing the change; required when files are declared."
-    )]
+    #[schemars(with = "String", description = "Required when files declared.")]
     #[serde(default)]
     pub commit_hash: Option<String>,
-    #[schemars(
-        description = "Quality gate results {compile?, fmt?, lint?, test?, coverage?} — the four booleans must be given together (all-or-none)."
-    )]
+    #[schemars(description = "Gate booleans (all-or-none).")]
     #[serde(default)]
     pub gate: Option<GateArg>,
-    #[schemars(
-        description = "Required for result=blocked: {reason (non-empty), kind: new-problem | same-family-recurrence, recurrence_of?}; kind is required whenever blocked is given."
-    )]
+    #[schemars(description = "Required for result=blocked.")]
     #[serde(default)]
     pub blocked: Option<BlockedArg>,
-    #[schemars(description = "Key decisions, split out of the summary.")]
     #[serde(default)]
     pub key_decisions: Option<Vec<String>>,
-    #[schemars(description = "Free-form notes.")]
     #[serde(default)]
     pub notes: Option<String>,
-    #[schemars(
-        with = "String",
-        description = "Session id with agent prefix, injected by the hook. Never fill by hand; absent calls are rejected."
-    )]
+    #[schemars(with = "String", description = "Hook-injected; do not fill.")]
     #[serde(default)]
     pub session_id: Option<String>,
-    #[schemars(
-        with = "String",
-        description = "Session working directory injected by the hook; first address-resolution default. Never fill by hand."
-    )]
+    #[schemars(with = "String", description = "Hook-injected; do not fill.")]
     #[serde(default)]
     pub cwd: Option<String>,
-    #[schemars(
-        with = "String",
-        description = "Optional project root (absolute path). Defaults to the session cwd then the server process working directory."
-    )]
+    #[schemars(with = "String", description = "Project root (abs path).")]
     #[serde(default)]
     pub project_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct AcResultArg {
-    #[schemars(description = "Whether this criterion is verified.")]
     pub met: bool,
-    #[schemars(
-        with = "String",
-        description = "One-line proof (test/command + result; long output goes to disk, pass only the path)."
-    )]
+    #[schemars(with = "String", description = "One-line proof or file path.")]
     #[serde(default)]
     pub evidence: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct EvidenceArg {
-    #[schemars(description = "Primary runtime face the end consumer perceives: ui | public-api.")]
     #[serde(default)]
     pub face: Option<EvidenceFaceArg>,
-    #[schemars(
-        description = "Artifact paths (screenshots/logs/trace/test files); every entry must exist on disk."
-    )]
+    #[schemars(description = "Existing file paths on disk.")]
     #[serde(default)]
     pub artifacts: Option<Vec<String>>,
-    #[schemars(
-        description = "Delivery-tier test paths taken from artifacts: {integration[], unit[]}."
-    )]
+    #[schemars(description = "Test paths subset of artifacts.")]
     #[serde(default)]
     pub tiers: Option<TiersArg>,
-    #[schemars(
-        with = "String",
-        description = "Evidence method and environment notes (optional)."
-    )]
+    #[schemars(with = "String")]
     #[serde(default)]
     pub note: Option<String>,
 }
@@ -740,31 +698,19 @@ pub struct EvidenceArg {
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 pub struct TiersArg {
     #[serde(default)]
-    #[schemars(
-        description = "Integration test paths covering the changed surface (required non-empty when the card declares internal-api)."
-    )]
     pub integration: Option<Vec<String>>,
     #[serde(default)]
-    #[schemars(
-        description = "Unit test paths covering the changed surface (required non-empty when the card declares function)."
-    )]
     pub unit: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct EvidenceDebtArg {
-    #[schemars(description = "e2e evidence-debt suite name (e.g. 'e2e').")]
     #[serde(default)]
     pub suite: Option<String>,
-    #[schemars(
-        description = "Spec paths the owed e2e assertions cover (must be e2e journey spec files present in the checkout)."
-    )]
+    #[schemars(description = "Existing e2e journey spec paths.")]
     #[serde(default)]
     pub specs: Option<Vec<String>>,
-    #[schemars(
-        with = "String",
-        description = "What evidence is owed and why (optional)."
-    )]
+    #[schemars(with = "String")]
     #[serde(default)]
     pub note: Option<String>,
 }
@@ -772,49 +718,36 @@ pub struct EvidenceDebtArg {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct FilesArg {
     #[serde(default)]
-    #[schemars(description = "Files created by this task.")]
     pub created: Vec<String>,
     #[serde(default)]
-    #[schemars(description = "Files modified by this task.")]
     pub modified: Vec<String>,
     #[serde(default)]
-    #[schemars(description = "Files deleted by this task.")]
     pub removed: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct GateArg {
     #[serde(default)]
-    #[schemars(description = "Type check / build passed.")]
     pub compile: Option<bool>,
     #[serde(default)]
-    #[schemars(description = "Formatting passed.")]
     pub fmt: Option<bool>,
     #[serde(default)]
-    #[schemars(description = "Lint passed.")]
     pub lint: Option<bool>,
     #[serde(default)]
-    #[schemars(description = "Tests passed.")]
     pub test: Option<bool>,
     #[serde(default)]
-    #[schemars(description = "Optional fraction of tests covered (0-1).")]
     pub coverage: Option<f64>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct BlockedArg {
-    #[schemars(with = "String", description = "Why the task is blocked (non-empty).")]
+    #[schemars(with = "String", description = "Non-empty block reason.")]
     #[serde(default)]
     pub reason: Option<String>,
-    #[schemars(
-        description = "Root-cause classification: new-problem | same-family-recurrence; required whenever blocked is given."
-    )]
+    #[schemars(description = "Required when blocked is given.")]
     #[serde(default)]
     pub kind: Option<BlockKindArg>,
-    #[schemars(
-        with = "String",
-        description = "Predecessor bug id from the ledger recurrence chain (optional, accepted without validation this phase)."
-    )]
+    #[schemars(with = "String", description = "Predecessor bug id.")]
     #[serde(default)]
     pub recurrence_of: Option<String>,
 }
@@ -823,59 +756,39 @@ pub struct BlockedArg {
 pub struct ReviewTaskAcArgs {
     #[schemars(description = "Container slug.")]
     pub slug: String,
-    #[schemars(description = "Local task key within the container.")]
+    #[schemars(description = "Local task key.")]
     pub local_id: String,
     #[schemars(
         with = "String",
-        description = "Caller identity: main-agent | worker. Required — the caller fills this itself until the dispatch-domain hook delivers it; workers are rejected."
+        description = "main-agent | worker (workers rejected)."
     )]
     pub caller: String,
-    #[schemars(
-        description = "One result per criterion: {criterion (verbatim from the definition side or a historical settlement item), met, evidence, sources?}."
-    )]
+    #[schemars(description = "Per-AC review verdicts.")]
     pub results: Vec<ReviewResultArg>,
-    #[schemars(
-        with = "String",
-        description = "Optional review note (stored as the settlement row summary)."
-    )]
+    #[schemars(with = "String")]
     #[serde(default)]
     pub note: Option<String>,
-    #[schemars(
-        with = "String",
-        description = "Session id with agent prefix, injected by the hook. Never fill by hand; absent calls are rejected."
-    )]
+    #[schemars(with = "String", description = "Hook-injected; do not fill.")]
     #[serde(default)]
     pub session_id: Option<String>,
-    #[schemars(
-        with = "String",
-        description = "Session working directory injected by the hook; first address-resolution default. Never fill by hand."
-    )]
+    #[schemars(with = "String", description = "Hook-injected; do not fill.")]
     #[serde(default)]
     pub cwd: Option<String>,
-    #[schemars(
-        with = "String",
-        description = "Optional project root (absolute path). Defaults to the session cwd then the server process working directory."
-    )]
+    #[schemars(with = "String", description = "Project root (abs path).")]
     #[serde(default)]
     pub project_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct ReviewResultArg {
-    #[schemars(
-        description = "Criterion text, verbatim hit against definition-side criteria or historical settlement items."
-    )]
+    #[schemars(description = "Verbatim AC or historical item.")]
     #[serde(default)]
     pub criterion: Option<String>,
-    #[schemars(description = "Whether this criterion is met.")]
     #[serde(default)]
     pub met: Option<bool>,
-    #[schemars(description = "Evidence for the verdict.")]
     #[serde(default)]
     pub evidence: Option<String>,
-    #[schemars(
-        description = "Historical settlement item texts absorbed by this verdict; the union must cover every unalignable item of the latest settlement."
-    )]
+    #[schemars(description = "Absorbed unalignable historical items.")]
     #[serde(default)]
     pub sources: Option<Vec<String>>,
 }

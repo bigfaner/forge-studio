@@ -22,7 +22,7 @@ pub(crate) fn schedule_tool_routes() -> Result<Vec<ToolRoute<ForgeServer>>, Forg
 fn route_create_schedule() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<CreateScheduleArgs>(
         "create_schedule",
-        "Create the project orchestration chain in the given order (order = execution order; each item is a container slug). At most one open chain per project: an existing open chain is replaced by the new one. The list must contain at least one slug. Does not require session parameters.",
+        "Create/replace the project's open container execution chain (ordered slugs, non-empty).",
         ctx_route!(handle_create_schedule),
     )
 }
@@ -30,7 +30,7 @@ fn route_create_schedule() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
 fn route_update_schedule() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<UpdateScheduleArgs>(
         "update_schedule",
-        "Append slugs to the tail of the open chain and/or remove slugs from it (at least one of append/remove must be non-empty); completed-node marks converge into the new list automatically. Rejected when there is no open chain. Does not require session parameters.",
+        "Append and/or remove slugs on the open orchestration chain.",
         ctx_route!(handle_update_schedule),
     )
 }
@@ -38,7 +38,7 @@ fn route_update_schedule() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
 fn route_stop_schedule() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<StopScheduleArgs>(
         "stop_schedule",
-        "Close the open orchestration chain and record the reason (required, non-empty); after closing, the orchestration gate always passes. Rejected when there is no open chain. Does not require session parameters.",
+        "Close the open orchestration chain with a non-empty reason.",
         ctx_route!(handle_stop_schedule),
     )
 }
@@ -144,10 +144,7 @@ pub struct CreateScheduleArgs {
         description = "Ordered container slugs: the order is the execution order; at least one item."
     )]
     pub slugs: Vec<String>,
-    #[schemars(
-        with = "String",
-        description = "Optional project root (absolute path). Defaults to the server process working directory."
-    )]
+    #[schemars(with = "String", description = "Project root (abs path).")]
     #[serde(default)]
     pub project_path: Option<String>,
 }
@@ -160,10 +157,7 @@ pub struct UpdateScheduleArgs {
     #[schemars(description = "Slugs removed from the chain.")]
     #[serde(default)]
     pub remove: Option<Vec<String>>,
-    #[schemars(
-        with = "String",
-        description = "Optional project root (absolute path). Defaults to the server process working directory."
-    )]
+    #[schemars(with = "String", description = "Project root (abs path).")]
     #[serde(default)]
     pub project_path: Option<String>,
 }
@@ -172,10 +166,7 @@ pub struct UpdateScheduleArgs {
 pub struct StopScheduleArgs {
     #[schemars(description = "Required non-empty reason recorded on schedule.stopped.")]
     pub reason: String,
-    #[schemars(
-        with = "String",
-        description = "Optional project root (absolute path). Defaults to the server process working directory."
-    )]
+    #[schemars(with = "String", description = "Project root (abs path).")]
     #[serde(default)]
     pub project_path: Option<String>,
 }

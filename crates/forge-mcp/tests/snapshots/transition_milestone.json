@@ -1,18 +1,15 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "milestone_id": {
       "description": "Milestone id.",
       "type": "string"
     },
     "note": {
-      "default": null,
       "description": "Transition note; REQUIRED on the return edge (awaiting_acceptance → in_progress) — missing note is rejected.",
       "type": "string"
     },
     "project_path": {
-      "default": null,
-      "description": "Optional project root (absolute path). Defaults to the server process working directory.",
+      "description": "Project root (abs path).",
       "type": "string"
     },
     "roadmap_slug": {

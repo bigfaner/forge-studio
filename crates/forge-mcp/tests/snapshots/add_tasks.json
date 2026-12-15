@@ -1,239 +1,129 @@
 {
-  "$defs": {
-    "AddTaskItemArg": {
-      "properties": {
-        "acceptance_criteria": {
-          "default": null,
-          "description": "Required non-empty; acceptance criterion list (verbatim criterion text when decomposing from a spec).",
-          "items": {
-            "type": "string"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        "brief": {
-          "default": null,
-          "description": "Optional worker brief body.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "complexity": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ComplexityArg"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Optional complexity: low / medium / high."
-        },
-        "context": {
-          "default": null,
-          "description": "Optional context entries, each KEY=VALUE with unique non-empty keys.",
-          "items": {
-            "type": "string"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        "depends_on": {
-          "default": null,
-          "description": "Optional prerequisite localIds (batch members or existing container tasks); dangling refs or cycles reject the whole batch.",
-          "items": {
-            "type": "string"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        "expert": {
-          "default": null,
-          "description": "Required; expert key, form ^[a-z][a-z0-9-]*$.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "fix_of": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/FixOfArg"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Optional fix-chain request {slug?, localId, blockSource?}: blockSource defaults to true and blocks the source task in the same transaction; the source must be in the same container."
-        },
-        "local_id": {
-          "default": null,
-          "description": "Required; batch-unique local task key within the container (e.g. '2.1'); fix cards get a server-allocated fix-<n> / disc-<n> key.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "priority": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/PriorityArg"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Optional priority: P0 / P1 / P2."
-        },
-        "scope": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ScopeArg"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Optional scope {created[], modified[], removed[]}, relative forward-slash paths."
-        },
-        "tiers": {
-          "default": null,
-          "description": "Required non-empty; delivery tiers of the deliverable (ui / public-api / internal-api / function / chore / docs); multiple tiers take the strictest interpretation.",
-          "items": {
-            "$ref": "#/$defs/TierArg"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        "title": {
-          "default": null,
-          "description": "Required non-empty task title.",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "type": "object"
-    },
-    "ComplexityArg": {
-      "enum": [
-        "low",
-        "medium",
-        "high"
-      ],
-      "type": "string"
-    },
-    "FixOfArg": {
-      "properties": {
-        "block_source": {
-          "default": null,
-          "description": "Block the source task (default true): pending-wait edge + source moved to blocked in the same transaction.",
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "local_id": {
-          "default": null,
-          "description": "Local id of the source task inside the container.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "slug": {
-          "default": null,
-          "description": "Container slug of the source task; must match the batch container slug.",
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
-    "PriorityArg": {
-      "enum": [
-        "P0",
-        "P1",
-        "P2"
-      ],
-      "type": "string"
-    },
-    "ScopeArg": {
-      "properties": {
-        "created": {
-          "default": null,
-          "description": "Files created by this task.",
-          "items": {
-            "type": "string"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        "modified": {
-          "default": null,
-          "description": "Files modified by this task.",
-          "items": {
-            "type": "string"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        "removed": {
-          "default": null,
-          "description": "Files removed by this task.",
-          "items": {
-            "type": "string"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        }
-      },
-      "type": "object"
-    },
-    "TierArg": {
-      "enum": [
-        "ui",
-        "public-api",
-        "internal-api",
-        "function",
-        "chore",
-        "docs"
-      ],
-      "type": "string"
-    }
-  },
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "project_path": {
-      "default": null,
-      "description": "Optional project root (absolute path). Defaults to the server process working directory.",
+      "description": "Project root (abs path).",
       "type": "string"
     },
     "slug": {
-      "description": "Container slug shared by every item in this batch.",
+      "description": "Container slug.",
       "type": "string"
     },
     "tasks": {
-      "description": "Task cards to add, at least one; the whole batch is validated before any write and rejected atomically.",
+      "description": "Non-empty task batch (atomic).",
       "items": {
-        "$ref": "#/$defs/AddTaskItemArg"
+        "properties": {
+          "acceptance_criteria": {
+            "description": "Required non-empty verbatim ACs.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "brief": {
+            "description": "Worker brief.",
+            "type": "string"
+          },
+          "complexity": {
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ],
+            "type": "string"
+          },
+          "context": {
+            "description": "Unique KEY=VALUE entries.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "depends_on": {
+            "description": "Prerequisite local_ids (no cycles).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "expert": {
+            "description": "Required expert key (^[a-z][a-z0-9-]*$).",
+            "type": "string"
+          },
+          "fix_of": {
+            "description": "Derive fix/disc card from source task.",
+            "properties": {
+              "block_source": {
+                "description": "Block source task (default true).",
+                "type": "boolean"
+              },
+              "local_id": {
+                "description": "Source local_id.",
+                "type": "string"
+              },
+              "slug": {
+                "description": "Source slug (must match batch).",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "local_id": {
+            "description": "Required batch-unique id (e.g. '1.1').",
+            "type": "string"
+          },
+          "priority": {
+            "enum": [
+              "P0",
+              "P1",
+              "P2"
+            ],
+            "type": "string"
+          },
+          "scope": {
+            "description": "Relative forward-slash paths.",
+            "properties": {
+              "created": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "modified": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "removed": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          },
+          "tiers": {
+            "description": "Required non-empty tiers.",
+            "items": {
+              "enum": [
+                "ui",
+                "public-api",
+                "internal-api",
+                "function",
+                "chore",
+                "docs"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "description": "Required task title.",
+            "type": "string"
+          }
+        },
+        "type": "object"
       },
       "type": "array"
     }

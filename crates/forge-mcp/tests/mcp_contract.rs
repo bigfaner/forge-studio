@@ -91,6 +91,12 @@ async fn tools_list_exposes_exactly_the_builtin_tools() {
     let mut expected = EXPECTED_TOOL_NAMES.to_vec();
     expected.sort_unstable();
     assert_eq!(names, expected, "工具清单与冻结的内置工具集不一致");
+    let mut exported = forge_mcp::tools::TOOL_NAMES.clone();
+    exported.sort_unstable();
+    assert_eq!(
+        exported, names,
+        "TOOL_NAMES 必须与 MCP 路由注册表保持完全一致"
+    );
     for banned in [
         "enter_spec",
         "exit_spec",
@@ -106,6 +112,67 @@ async fn tools_list_exposes_exactly_the_builtin_tools() {
                 .any(|n| n.contains(banned) && *n != "stop_task_loop"),
             "工具集不应含 {banned} 类工具：{names:?}"
         );
+    }
+}
+
+#[tokio::test]
+async fn tools_list_schemas_are_host_compatible() {
+    let session = session();
+    let tools = session
+        .client
+        .list_tools(None)
+        .await
+        .expect("tools/list 失败");
+    let mut total_bytes = 0usize;
+    for tool in &tools.tools {
+        let actual = serde_json::to_value(&tool.input_schema).expect("schema 序列化失败");
+        assert_host_compatible_schema(tool.name.as_ref(), &actual, "$");
+        let compact = serde_json::to_string(&json!({
+            "name": tool.name,
+            "description": tool.description,
+            "parameters": actual,
+        }))
+        .expect("工具定义序列化失败");
+        let size = compact.len();
+        assert!(
+            size < 4096,
+            "工具 {} 紧凑 schema 为 {}B，须小于 4096B（否则宿主 eager 加载会丢弃）",
+            tool.name,
+            size
+        );
+        total_bytes += size;
+    }
+    assert!(
+        total_bytes <= 32_768,
+        "全部工具紧凑 schema 总计 {total_bytes}B，超过 32KB token 预算"
+    );
+}
+
+fn assert_host_compatible_schema(tool: &str, value: &Value, path: &str) {
+    match value {
+        Value::Object(map) => {
+            for banned in ["$defs", "$ref", "anyOf", "oneOf", "allOf", "not"] {
+                assert!(
+                    !map.contains_key(banned),
+                    "工具 {tool} 的 schema 在 {path} 含宿主不兼容关键字 {banned}"
+                );
+            }
+            if let Some(ty) = map.get("type") {
+                assert!(
+                    ty.is_string(),
+                    "工具 {tool} 的 schema 在 {path}.type 含联合类型 {ty}（须归约为单类型字符串）"
+                );
+            }
+            for (k, child) in map {
+                assert_host_compatible_schema(tool, child, &format!("{path}.{k}"));
+            }
+        }
+        Value::Array(items) => {
+            for (i, item) in items.iter().enumerate() {
+                assert_host_compatible_schema(tool, item, &format!("{path}[{i}]"));
+            }
+        }
+        _ => {}
     }
 }
 

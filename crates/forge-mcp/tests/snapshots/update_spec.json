@@ -1,19 +1,15 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "doc_path": {
-      "default": null,
       "description": "New spec doc registration path (optional; old doc file is kept).",
       "type": "string"
     },
     "milestone_id": {
-      "default": null,
       "description": "New milestone link (optional; linkability guarded by the service layer — same gate as create_spec).",
       "type": "string"
     },
     "project_path": {
-      "default": null,
-      "description": "Optional project root (absolute path). Defaults to the server process working directory.",
+      "description": "Project root (abs path).",
       "type": "string"
     },
     "slug": {
@@ -21,7 +17,6 @@
       "type": "string"
     },
     "tiers": {
-      "default": null,
       "description": "New delivery tiers (optional; closed set, legacy four-tier values are accepted and converted on write): ui / public-api / internal-api / function / chore / docs.",
       "items": {
         "type": "string"
@@ -29,7 +24,6 @@
       "type": "array"
     },
     "title": {
-      "default": null,
       "description": "New title (optional).",
       "type": "string"
     }

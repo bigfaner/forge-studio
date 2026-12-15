@@ -1,81 +1,52 @@
 {
-  "$defs": {
-    "ReviewResultArg": {
-      "properties": {
-        "criterion": {
-          "default": null,
-          "description": "Criterion text, verbatim hit against definition-side criteria or historical settlement items.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "evidence": {
-          "default": null,
-          "description": "Evidence for the verdict.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "met": {
-          "default": null,
-          "description": "Whether this criterion is met.",
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "sources": {
-          "default": null,
-          "description": "Historical settlement item texts absorbed by this verdict; the union must cover every unalignable item of the latest settlement.",
-          "items": {
-            "type": "string"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        }
-      },
-      "type": "object"
-    }
-  },
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "caller": {
-      "description": "Caller identity: main-agent | worker. Required — the caller fills this itself until the dispatch-domain hook delivers it; workers are rejected.",
+      "description": "main-agent | worker (workers rejected).",
       "type": "string"
     },
     "cwd": {
-      "default": null,
-      "description": "Session working directory injected by the hook; first address-resolution default. Never fill by hand.",
+      "description": "Hook-injected; do not fill.",
       "type": "string"
     },
     "local_id": {
-      "description": "Local task key within the container.",
+      "description": "Local task key.",
       "type": "string"
     },
     "note": {
-      "default": null,
-      "description": "Optional review note (stored as the settlement row summary).",
       "type": "string"
     },
     "project_path": {
-      "default": null,
-      "description": "Optional project root (absolute path). Defaults to the session cwd then the server process working directory.",
+      "description": "Project root (abs path).",
       "type": "string"
     },
     "results": {
-      "description": "One result per criterion: {criterion (verbatim from the definition side or a historical settlement item), met, evidence, sources?}.",
+      "description": "Per-AC review verdicts.",
       "items": {
-        "$ref": "#/$defs/ReviewResultArg"
+        "properties": {
+          "criterion": {
+            "description": "Verbatim AC or historical item.",
+            "type": "string"
+          },
+          "evidence": {
+            "type": "string"
+          },
+          "met": {
+            "type": "boolean"
+          },
+          "sources": {
+            "description": "Absorbed unalignable historical items.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
       },
       "type": "array"
     },
     "session_id": {
-      "default": null,
-      "description": "Session id with agent prefix, injected by the hook. Never fill by hand; absent calls are rejected.",
+      "description": "Hook-injected; do not fill.",
       "type": "string"
     },
     "slug": {

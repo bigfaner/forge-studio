@@ -20,7 +20,7 @@ pub(crate) fn task_transition_tool_routes() -> Result<Vec<ToolRoute<ForgeServer>
 fn route_transition_task() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<TransitionTaskArgs>(
         "transition_task",
-        "Manual correction transition for one task; a non-empty reason is required and lands in the audit timeline. Tool-face edges only (human-only edges and anything off this list are rejected with ERR_INVALID_TRANSITION): pending → suspended / blocked / skipped / rejected; in_progress → suspended / interrupted; blocked → pending / skipped / rejected; interrupted → pending / suspended / skipped / rejected; suspended → pending / skipped / rejected; skipped → pending / rejected; rejected → pending. completed and in_progress are not legal targets — completion goes through submit_task and in_progress only comes from claiming. There is no parameter that declares a validation face; MCP calls are always validated on the tool face.",
+        "Manual task status correction with non-empty reason (tool-face edges only; completed/in_progress disallowed).",
         ctx_route!(handle_transition_task),
     )
 }
@@ -28,7 +28,7 @@ fn route_transition_task() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
 fn route_requeue_task() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<RequeueTaskArgs>(
         "requeue_task",
-        "Revise the brief of an in_progress or interrupted task and put it back to pending in the same transaction; in-flight occupancy is re-checked inside the transaction and rejected (ERR_TASK_LOCKED) when the card is occupied or in another status. Use for workers that ended without settling after the stop was released; do not call it on normally in-flight tasks.",
+        "Atomically revise brief and return an unoccupied in_progress/interrupted task to pending with non-empty reason.",
         ctx_route!(handle_requeue_task),
     )
 }
@@ -215,7 +215,7 @@ async fn handle_requeue_task(
 pub struct TransitionTaskArgs {
     #[schemars(description = "Container slug.")]
     pub slug: String,
-    #[schemars(description = "Local task key within the container.")]
+    #[schemars(description = "Local task key.")]
     pub local_id: String,
     #[schemars(
         description = "Target status: pending | suspended | blocked | skipped | rejected | interrupted. completed and in_progress are not legal targets (completion goes through submit_task; in_progress only comes from claiming)."
@@ -226,10 +226,7 @@ pub struct TransitionTaskArgs {
         description = "Non-empty reason, stored in the audit timeline."
     )]
     pub reason: String,
-    #[schemars(
-        with = "String",
-        description = "Optional project root (absolute path). Defaults to the server process working directory."
-    )]
+    #[schemars(with = "String", description = "Project root (abs path).")]
     #[serde(default)]
     pub project_path: Option<String>,
 }
@@ -238,7 +235,7 @@ pub struct TransitionTaskArgs {
 pub struct RequeueTaskArgs {
     #[schemars(description = "Container slug.")]
     pub slug: String,
-    #[schemars(description = "Local task key within the container.")]
+    #[schemars(description = "Local task key.")]
     pub local_id: String,
     #[schemars(
         with = "String",
@@ -250,10 +247,7 @@ pub struct RequeueTaskArgs {
         description = "Non-empty reason, stored in the audit timeline."
     )]
     pub reason: String,
-    #[schemars(
-        with = "String",
-        description = "Optional project root (absolute path). Defaults to the server process working directory."
-    )]
+    #[schemars(with = "String", description = "Project root (abs path).")]
     #[serde(default)]
     pub project_path: Option<String>,
 }

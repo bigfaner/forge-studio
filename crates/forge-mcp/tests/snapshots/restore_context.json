@@ -1,5 +1,4 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "include": {
       "description": "Optional blocks, closed set: doc | goals | transitions | roadmap. Unknown values are rejected. Default = all blocks.",
@@ -9,8 +8,7 @@
       "type": "array"
     },
     "project_path": {
-      "default": null,
-      "description": "Optional project root (absolute path). Defaults to the server process working directory.",
+      "description": "Project root (abs path).",
       "type": "string"
     },
     "slug": {

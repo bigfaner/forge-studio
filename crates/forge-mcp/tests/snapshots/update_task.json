@@ -1,6 +1,16 @@
 {
-  "$defs": {
-    "ComplexityArg": {
+  "properties": {
+    "acceptance_criteria": {
+      "description": "Full AC replacement (non-empty).",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "brief": {
+      "type": "string"
+    },
+    "complexity": {
       "enum": [
         "low",
         "medium",
@@ -8,34 +18,40 @@
       ],
       "type": "string"
     },
-    "DependsOnArg": {
+    "context": {
+      "description": "Full KEY=VALUE replacement.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "depends_on": {
+      "description": "Incremental depends_on change.",
       "properties": {
         "add": {
-          "default": null,
-          "description": "Local ids to add as prerequisites.",
           "items": {
             "type": "string"
           },
-          "type": [
-            "array",
-            "null"
-          ]
+          "type": "array"
         },
         "remove": {
-          "default": null,
-          "description": "Existing prerequisite local ids to remove.",
           "items": {
             "type": "string"
           },
-          "type": [
-            "array",
-            "null"
-          ]
+          "type": "array"
         }
       },
       "type": "object"
     },
-    "PriorityArg": {
+    "expert": {
+      "description": "Expert key (^[a-z][a-z0-9-]*$).",
+      "type": "string"
+    },
+    "local_id": {
+      "description": "Local task key.",
+      "type": "string"
+    },
+    "priority": {
       "enum": [
         "P0",
         "P1",
@@ -43,163 +59,54 @@
       ],
       "type": "string"
     },
-    "ScopeArg": {
-      "properties": {
-        "created": {
-          "default": null,
-          "description": "Files created by this task.",
-          "items": {
-            "type": "string"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        "modified": {
-          "default": null,
-          "description": "Files modified by this task.",
-          "items": {
-            "type": "string"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        "removed": {
-          "default": null,
-          "description": "Files removed by this task.",
-          "items": {
-            "type": "string"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        }
-      },
-      "type": "object"
-    },
-    "TierArg": {
-      "enum": [
-        "ui",
-        "public-api",
-        "internal-api",
-        "function",
-        "chore",
-        "docs"
-      ],
-      "type": "string"
-    }
-  },
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "properties": {
-    "acceptance_criteria": {
-      "default": null,
-      "description": "Full acceptance-criteria replacement, non-empty (optional).",
-      "items": {
-        "type": "string"
-      },
-      "type": [
-        "array",
-        "null"
-      ]
-    },
-    "brief": {
-      "default": null,
-      "description": "New brief (optional).",
-      "type": "string"
-    },
-    "complexity": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/ComplexityArg"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "New complexity: low / medium / high (optional)."
-    },
-    "context": {
-      "default": null,
-      "description": "Full context replacement, KEY=VALUE entries (optional).",
-      "items": {
-        "type": "string"
-      },
-      "type": [
-        "array",
-        "null"
-      ]
-    },
-    "depends_on": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/DependsOnArg"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "description": "Optional incremental dependency change {add[], remove[]}; at least one key non-empty, cycles rejected atomically."
-    },
-    "expert": {
-      "default": null,
-      "description": "New expert key, form ^[a-z][a-z0-9-]*$ (optional).",
-      "type": "string"
-    },
-    "local_id": {
-      "description": "Local task key within the container.",
-      "type": "string"
-    },
-    "priority": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/PriorityArg"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "New priority: P0 / P1 / P2 (optional)."
-    },
     "project_path": {
-      "default": null,
-      "description": "Optional project root (absolute path). Defaults to the server process working directory.",
+      "description": "Project root (abs path).",
       "type": "string"
     },
     "scope": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/ScopeArg"
+      "description": "Full scope replacement.",
+      "properties": {
+        "created": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
-        {
-          "type": "null"
+        "modified": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "removed": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
-      ],
-      "description": "Full scope replacement {created[], modified[], removed[]} (optional)."
+      },
+      "type": "object"
     },
     "slug": {
       "description": "Container slug.",
       "type": "string"
     },
     "tiers": {
-      "default": null,
-      "description": "Full tiers replacement, non-empty six-tier vocabulary (optional).",
+      "description": "Full tiers replacement (non-empty).",
       "items": {
-        "$ref": "#/$defs/TierArg"
+        "enum": [
+          "ui",
+          "public-api",
+          "internal-api",
+          "function",
+          "chore",
+          "docs"
+        ],
+        "type": "string"
       },
-      "type": [
-        "array",
-        "null"
-      ]
+      "type": "array"
     },
     "title": {
-      "default": null,
-      "description": "New title (optional).",
       "type": "string"
     }
   },

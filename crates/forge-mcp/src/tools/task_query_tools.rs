@@ -25,7 +25,7 @@ pub(crate) fn task_query_tool_routes() -> Result<Vec<ToolRoute<ForgeServer>>, Fo
 fn route_list_tasks() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<ListTasksArgs>(
         "list_tasks",
-        "List task cards (lightweight: natural key, status, priority, title, prerequisite count, session count — no brief or criteria). Optional container scope via slug, free-text search (server-side substring match over summary fields), and status chips filter (empty or omitted = all). Active tasks come first.",
+        "List lightweight task cards (optional slug, search, status filter). Read-only.",
         ctx_route!(handle_list_tasks),
     )
 }
@@ -33,7 +33,7 @@ fn route_list_tasks() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
 fn route_query_task() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<QueryTaskArgs>(
         "query_task",
-        "Query one task card by container slug + local id: full snapshot (including tiers), prerequisites, waiting-on-me successors, execution record timeline (rendered tail capped at 50 rows; complete in the domain), session links, and context for aligning submit_task ac_results with the definition side. With include_brief=true the response additionally carries the complete brief / scope / context fields (fallback when the dispatch brief channel is unavailable); omitted or false keeps the kernel-identical output.",
+        "Query one task card snapshot, prerequisites, successors, and record timeline (include_brief=true adds brief/scope/context). Read-only.",
         ctx_route!(handle_query_task),
     )
 }
@@ -41,7 +41,7 @@ fn route_query_task() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
 fn route_task_stats() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<TaskStatsArgs>(
         "task_stats",
-        "Read task-pool statistics: total count, distribution across the eight task statuses (zeroes included), and unmetPending (pending tasks whose prerequisites are not yet terminal). Container-scoped calls carry the derived run status (running / awaiting_human / ended / never_opened); with include_loop_status=true the response additionally carries the dispatch face folded from dispatch_events — active driver session, attempt records with lifecycle flags (worker started / submit reminded / stopped unsettled / agent type mismatch / stalled / released), open escalations, and the project schedule chain with node order and completed nodes. Omitted or false keeps the kernel-identical output. Optionally scoped to one container via slug; omitted = whole project. Read-only.",
+        "Read task-pool status distribution and unmetPending (include_loop_status=true adds dispatch run/attempts/escalations/schedule). Read-only.",
         ctx_route!(handle_task_stats),
     )
 }
@@ -623,10 +623,7 @@ pub struct ListTasksArgs {
     )]
     #[serde(default)]
     pub status: Option<Vec<StatusArg>>,
-    #[schemars(
-        with = "String",
-        description = "Optional project root (absolute path). Defaults to the server process working directory."
-    )]
+    #[schemars(with = "String", description = "Project root (abs path).")]
     #[serde(default)]
     pub project_path: Option<String>,
 }
@@ -635,17 +632,14 @@ pub struct ListTasksArgs {
 pub struct QueryTaskArgs {
     #[schemars(description = "Container slug.")]
     pub slug: String,
-    #[schemars(description = "Local task key within the container.")]
+    #[schemars(description = "Local task key.")]
     pub local_id: String,
     #[schemars(
         description = "Include the complete brief / scope / context fields (dispatch brief fallback). Default false keeps the kernel-identical output."
     )]
     #[serde(default)]
     pub include_brief: Option<bool>,
-    #[schemars(
-        with = "String",
-        description = "Optional project root (absolute path). Defaults to the server process working directory."
-    )]
+    #[schemars(with = "String", description = "Project root (abs path).")]
     #[serde(default)]
     pub project_path: Option<String>,
 }
@@ -660,10 +654,7 @@ pub struct TaskStatsArgs {
     )]
     #[serde(default)]
     pub include_loop_status: Option<bool>,
-    #[schemars(
-        with = "String",
-        description = "Optional project root (absolute path). Defaults to the server process working directory."
-    )]
+    #[schemars(with = "String", description = "Project root (abs path).")]
     #[serde(default)]
     pub project_path: Option<String>,
 }

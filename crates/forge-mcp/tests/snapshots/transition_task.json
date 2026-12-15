@@ -1,26 +1,11 @@
 {
-  "$defs": {
-    "TransitionTargetArg": {
-      "enum": [
-        "pending",
-        "suspended",
-        "blocked",
-        "skipped",
-        "rejected",
-        "interrupted"
-      ],
-      "type": "string"
-    }
-  },
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "local_id": {
-      "description": "Local task key within the container.",
+      "description": "Local task key.",
       "type": "string"
     },
     "project_path": {
-      "default": null,
-      "description": "Optional project root (absolute path). Defaults to the server process working directory.",
+      "description": "Project root (abs path).",
       "type": "string"
     },
     "reason": {
@@ -32,8 +17,16 @@
       "type": "string"
     },
     "to_status": {
-      "$ref": "#/$defs/TransitionTargetArg",
-      "description": "Target status: pending | suspended | blocked | skipped | rejected | interrupted. completed and in_progress are not legal targets (completion goes through submit_task; in_progress only comes from claiming)."
+      "description": "Target status: pending | suspended | blocked | skipped | rejected | interrupted. completed and in_progress are not legal targets (completion goes through submit_task; in_progress only comes from claiming).",
+      "enum": [
+        "pending",
+        "suspended",
+        "blocked",
+        "skipped",
+        "rejected",
+        "interrupted"
+      ],
+      "type": "string"
     }
   },
   "required": [

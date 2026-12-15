@@ -1,5 +1,4 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "ac_json": {
       "description": "模块级 AC 条目清单。",
@@ -10,13 +9,11 @@
       "type": "array"
     },
     "brief": {
-      "default": null,
       "description": "Optional brief.",
       "type": "string"
     },
     "project_path": {
-      "default": null,
-      "description": "Optional project root (absolute path). Defaults to the server process working directory.",
+      "description": "Project root (abs path).",
       "type": "string"
     },
     "roadmap_slug": {

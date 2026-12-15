@@ -1,117 +1,80 @@
 {
-    "$defs":  {
-                  "TriageDecisionArgs":  {
-                                             "properties":  {
-                                                                "acceptance_criteria":  {
-                                                                                            "default":  [
-
-                                                                                                        ],
-                                                                                            "description":  "add-fix / split-remainder: non-empty acceptance criteria of the created card.",
-                                                                                            "items":  {
-                                                                                                          "type":  "string"
-                                                                                                      },
-                                                                                            "type":  "array"
-                                                                                        },
-                                                                "action":  {
-                                                                               "default":  null,
-                                                                               "description":  "One of add-fix / split-remainder / wait-external / escalate.",
-                                                                               "type":  [
-                                                                                            "string",
-                                                                                            "null"
-                                                                                        ]
-                                                                           },
-                                                                "brief":  {
-                                                                              "default":  null,
-                                                                              "description":  "add-fix / split-remainder: brief of the fix / remainder card.",
-                                                                              "type":  [
-                                                                                           "string",
-                                                                                           "null"
-                                                                                       ]
-                                                                          },
-                                                                "escalation_note":  {
-                                                                                        "default":  null,
-                                                                                        "description":  "escalate: escalation note saved with the awaiting-human record.",
-                                                                                        "type":  [
-                                                                                                     "string",
-                                                                                                     "null"
-                                                                                                 ]
-                                                                                    },
-                                                                "expert":  {
-                                                                               "default":  null,
-                                                                               "description":  "Optional expert override; defaults inherit from the source task.",
-                                                                               "type":  [
-                                                                                            "string",
-                                                                                            "null"
-                                                                                        ]
-                                                                           },
-                                                                "external_container":  {
-                                                                                           "default":  null,
-                                                                                           "description":  "wait-external: external container slug that must exist.",
-                                                                                           "type":  [
-                                                                                                        "string",
-                                                                                                        "null"
-                                                                                                    ]
-                                                                                       },
-                                                                "tiers":  {
-                                                                              "default":  [
-
-                                                                                          ],
-                                                                              "description":  "Optional delivery tiers; defaults inherit from the source task.",
-                                                                              "items":  {
-                                                                                            "type":  "string"
-                                                                                        },
-                                                                              "type":  "array"
-                                                                          },
-                                                                "title":  {
-                                                                              "default":  null,
-                                                                              "description":  "add-fix / split-remainder: title of the fix / remainder card.",
-                                                                              "type":  [
-                                                                                           "string",
-                                                                                           "null"
-                                                                                       ]
-                                                                          }
-                                                            },
-                                             "type":  "object"
-                                         }
-              },
-    "$schema":  "https://json-schema.org/draft/2020-12/schema",
-    "properties":  {
-                       "cwd":  {
-                                   "default":  null,
-                                   "description":  "Session working directory injected by the hook; first address-resolution default. Never fill by hand.",
-                                   "type":  "string"
-                               },
-                       "decision":  {
-                                        "$ref":  "#/$defs/TriageDecisionArgs"
-                                    },
-                       "local_id":  {
-                                        "description":  "Local id of the blocked task.",
-                                        "type":  "string"
-                                    },
-                       "project_path":  {
-                                            "default":  null,
-                                            "description":  "Optional project root override; defaults to the session cwd then the server process working directory.",
-                                            "type":  "string"
-                                        },
-                       "report":  {
-                                      "description":  "Full triage-analyst report body; an empty report is rejected and counted.",
-                                      "type":  "string"
-                                  },
-                       "session_id":  {
-                                          "default":  null,
-                                          "description":  "Session id with agent prefix, injected by the hook. Never fill by hand; absent calls are rejected.",
-                                          "type":  "string"
-                                      },
-                       "slug":  {
-                                    "description":  "Container slug of the blocked task.",
-                                    "type":  "string"
-                                }
-                   },
-    "required":  [
-                     "slug",
-                     "local_id",
-                     "decision",
-                     "report"
-                 ],
-    "type":  "object"
+  "properties": {
+    "cwd": {
+      "description": "Hook-injected; do not fill.",
+      "type": "string"
+    },
+    "decision": {
+      "properties": {
+        "acceptance_criteria": {
+          "default": [],
+          "description": "add-fix / split-remainder: non-empty acceptance criteria of the created card.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "action": {
+          "description": "One of add-fix / split-remainder / wait-external / escalate.",
+          "type": "string"
+        },
+        "brief": {
+          "description": "add-fix / split-remainder: brief of the fix / remainder card.",
+          "type": "string"
+        },
+        "escalation_note": {
+          "description": "escalate: escalation note saved with the awaiting-human record.",
+          "type": "string"
+        },
+        "expert": {
+          "description": "Optional expert override; defaults inherit from the source task.",
+          "type": "string"
+        },
+        "external_container": {
+          "description": "wait-external: external container slug that must exist.",
+          "type": "string"
+        },
+        "tiers": {
+          "default": [],
+          "description": "Optional delivery tiers; defaults inherit from the source task.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "title": {
+          "description": "add-fix / split-remainder: title of the fix / remainder card.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "local_id": {
+      "description": "Local id of the blocked task.",
+      "type": "string"
+    },
+    "project_path": {
+      "description": "Project root (abs path).",
+      "type": "string"
+    },
+    "report": {
+      "description": "Full triage-analyst report body; an empty report is rejected and counted.",
+      "type": "string"
+    },
+    "session_id": {
+      "description": "Hook-injected; do not fill.",
+      "type": "string"
+    },
+    "slug": {
+      "description": "Container slug of the blocked task.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "slug",
+    "local_id",
+    "decision",
+    "report"
+  ],
+  "type": "object"
 }

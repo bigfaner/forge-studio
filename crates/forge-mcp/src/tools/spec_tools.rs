@@ -53,7 +53,7 @@ pub const SPEC_TOOL_NAMES: [&str; 6] = [
 fn route_create_spec() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<CreateSpecArgs>(
         "create_spec",
-        "Create a spec with its full Goal + AC set in one atomic call (spec row + goals + ACs + doc registration + spec.md file; any failure rolls everything back — no half state). Doc path defaults to .forge/specs/{slug}/spec.md. New specs start in draft.",
+        "Atomically create a draft spec with its full Goal+AC set and spec.md doc.",
         ctx_route!(handle_create_spec),
     )
 }
@@ -61,7 +61,7 @@ fn route_create_spec() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
 fn route_update_spec() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<UpdateSpecArgs>(
         "update_spec",
-        "Update spec fields (title / tiers / doc registration path / milestone link). Rejected when the spec is completed (frozen snapshot) or the doc path collides with another spec.",
+        "Update spec title/tiers/doc_path/milestone_id (rejected when completed).",
         ctx_route!(handle_update_spec),
     )
 }
@@ -69,7 +69,7 @@ fn route_update_spec() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
 fn route_replace_spec_goals() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<ReplaceSpecGoalsArgs>(
         "replace_spec_goals",
-        "Replace the full Goal + AC set of a spec in one atomic call (delete-and-reinsert under a single transaction). Goal set must not be empty; completed specs are frozen.",
+        "Atomically replace a spec's full Goal+AC set (non-empty; rejected when completed).",
         ctx_route!(handle_replace_spec_goals),
     )
 }
@@ -77,7 +77,7 @@ fn route_replace_spec_goals() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
 fn route_transition_spec() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<TransitionSpecArgs>(
         "transition_spec",
-        "Transition a spec along its state machine (legal edges: draft→awaiting_approval, draft→discarded (human-only), awaiting_approval→approved, awaiting_approval→draft (note required), awaiting_approval→discarded (human-only), approved→in_progress, approved→discarded (human-only), in_progress→awaiting_acceptance, in_progress→discarded (human-only), awaiting_acceptance→completed (human-only), awaiting_acceptance→in_progress (note required), awaiting_acceptance→discarded (human-only), discarded→draft (human-only)). Human-only edges are rejected through the MCP tools — carry them out only after an explicit user decision made outside this channel. return (awaiting_acceptance → in_progress) requires a note. approved→in_progress is an internal mechanical edge with no tool. The transition is written atomically with its ledger entry; the actor is fixed to the conversation tool channel.",
+        "Transition spec state (draft→awaiting_approval→approved→in_progress→awaiting_acceptance; return edges require note; →completed/→discarded/restore are human-only).",
         ctx_route!(handle_transition_spec),
     )
 }
@@ -85,7 +85,7 @@ fn route_transition_spec() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
 fn route_query_spec() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<QuerySpecArgs>(
         "query_spec",
-        "Query one spec: snapshot + goal count by default. include (closed set: goals | acProjection | latestReviews | transitions) expands layers — goals list, per-goal AC projection states (live evaluation), per-goal latest review reports, and the transition ledger tail. Unknown include values are rejected. Read-only with no side effects.",
+        "Query one spec snapshot. Optional include: goals | acProjection | latestReviews | transitions. Read-only.",
         ctx_route!(handle_query_spec),
     )
 }
@@ -93,7 +93,7 @@ fn route_query_spec() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
 fn route_list_specs() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<ListSpecsArgs>(
         "list_specs",
-        "List specs of the current project (ordered by status, then by most recently updated), optionally filtered by status. Read-only.",
+        "List project specs, optionally filtered by status. Read-only.",
         ctx_route!(handle_list_specs),
     )
 }
@@ -131,8 +131,115 @@ pub(crate) type ReceiptFuture =
     std::pin::Pin<Box<dyn Future<Output = Result<String, ForgeMcpError>> + Send>>;
 
 pub(crate) fn input_schema<A: JsonSchema + 'static>() -> Result<Arc<JsonObject>, ForgeMcpError> {
-    schema_for_input::<A>()
-        .map_err(|err| ForgeMcpError::schema_derive(format!("工具入参 schema 派生失败：{err}")))
+    let raw = schema_for_input::<A>()
+        .map_err(|err| ForgeMcpError::schema_derive(format!("工具入参 schema 派生失败：{err}")))?;
+    let mut obj = (*raw).clone();
+    flatten_schema(&mut obj);
+    Ok(Arc::new(obj))
+}
+
+fn flatten_schema(root: &mut JsonObject) {
+    root.remove("$schema");
+    let defs = root
+        .remove("$defs")
+        .and_then(|v| match v {
+            Value::Object(map) => Some(map),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let mut value = Value::Object(std::mem::take(root));
+    inline_value(&mut value, &defs, 0);
+    if let Value::Object(map) = value {
+        *root = map;
+    }
+}
+
+fn inline_value(value: &mut Value, defs: &JsonObject, depth: usize) {
+    if depth > 16 {
+        return;
+    }
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                inline_value(item, defs, depth + 1);
+            }
+        }
+        Value::Object(map) => {
+            if expand_ref_or_nullable(map, defs) {
+                inline_value(value, defs, depth + 1);
+                return;
+            }
+            if matches!(map.get("default"), Some(Value::Null)) {
+                map.remove("default");
+            }
+            collapse_nullable_type(map);
+            for child in map.values_mut() {
+                inline_value(child, defs, depth + 1);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn expand_ref_or_nullable(map: &mut JsonObject, defs: &JsonObject) -> bool {
+    if let Some(target) = map
+        .get("$ref")
+        .and_then(Value::as_str)
+        .and_then(|r| r.strip_prefix("#/$defs/"))
+        .and_then(|name| defs.get(name))
+        .and_then(Value::as_object)
+        .cloned()
+    {
+        map.remove("$ref");
+        merge_into(map, target);
+        return true;
+    }
+
+    if let Some(branch) = single_non_null_any_of(map) {
+        map.remove("anyOf");
+        merge_into(map, branch);
+        return true;
+    }
+
+    false
+}
+
+fn single_non_null_any_of(map: &JsonObject) -> Option<JsonObject> {
+    let variants = map.get("anyOf")?.as_array()?;
+    let non_null: Vec<&Value> = variants
+        .iter()
+        .filter(|v| {
+            v.as_object()
+                .and_then(|o| o.get("type"))
+                .and_then(Value::as_str)
+                != Some("null")
+        })
+        .collect();
+    if non_null.len() == 1 && non_null.len() < variants.len() {
+        return non_null[0].as_object().cloned();
+    }
+    None
+}
+
+fn merge_into(map: &mut JsonObject, mut base: JsonObject) {
+    for (k, v) in std::mem::take(map) {
+        base.insert(k, v);
+    }
+    *map = base;
+}
+
+fn collapse_nullable_type(map: &mut JsonObject) {
+    let Some(types) = map.get("type").and_then(Value::as_array) else {
+        return;
+    };
+    let non_null: Vec<&str> = types
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|t| *t != "null")
+        .collect();
+    if non_null.len() == 1 {
+        map.insert("type".to_owned(), Value::String(non_null[0].to_owned()));
+    }
 }
 
 pub(crate) fn parse_args<A: DeserializeOwned>(
@@ -432,10 +539,7 @@ pub struct CreateSpecArgs {
     )]
     #[serde(default)]
     pub milestone_id: Option<String>,
-    #[schemars(
-        with = "String",
-        description = "Optional project root (absolute path). Defaults to the server process working directory."
-    )]
+    #[schemars(with = "String", description = "Project root (abs path).")]
     #[serde(default)]
     pub project_path: Option<String>,
 }
@@ -465,10 +569,7 @@ pub struct UpdateSpecArgs {
     )]
     #[serde(default)]
     pub milestone_id: Option<String>,
-    #[schemars(
-        with = "String",
-        description = "Optional project root (absolute path). Defaults to the server process working directory."
-    )]
+    #[schemars(with = "String", description = "Project root (abs path).")]
     #[serde(default)]
     pub project_path: Option<String>,
 }
@@ -480,10 +581,7 @@ pub struct ReplaceSpecGoalsArgs {
     /// Goal 全集。
     #[schemars(schema_with = "goals_schema")]
     pub goals: Vec<GoalArg>,
-    #[schemars(
-        with = "String",
-        description = "Optional project root (absolute path). Defaults to the server process working directory."
-    )]
+    #[schemars(with = "String", description = "Project root (abs path).")]
     #[serde(default)]
     pub project_path: Option<String>,
 }
@@ -529,10 +627,7 @@ pub struct TransitionSpecArgs {
     )]
     #[serde(default)]
     pub note: Option<String>,
-    #[schemars(
-        with = "String",
-        description = "Optional project root (absolute path). Defaults to the server process working directory."
-    )]
+    #[schemars(with = "String", description = "Project root (abs path).")]
     #[serde(default)]
     pub project_path: Option<String>,
 }
@@ -554,10 +649,7 @@ pub struct QuerySpecArgs {
     #[schemars(schema_with = "include_schema")]
     #[serde(default)]
     pub include: Option<Vec<QueryInclude>>,
-    #[schemars(
-        with = "String",
-        description = "Optional project root (absolute path). Defaults to the server process working directory."
-    )]
+    #[schemars(with = "String", description = "Project root (abs path).")]
     #[serde(default)]
     pub project_path: Option<String>,
 }
@@ -596,10 +688,7 @@ pub struct ListSpecsArgs {
     )]
     #[serde(default)]
     pub status_filter: Option<StatusFilter>,
-    #[schemars(
-        with = "String",
-        description = "Optional project root (absolute path). Defaults to the server process working directory."
-    )]
+    #[schemars(with = "String", description = "Project root (abs path).")]
     #[serde(default)]
     pub project_path: Option<String>,
 }

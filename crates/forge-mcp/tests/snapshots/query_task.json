@@ -1,21 +1,15 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "include_brief": {
-      "default": null,
       "description": "Include the complete brief / scope / context fields (dispatch brief fallback). Default false keeps the kernel-identical output.",
-      "type": [
-        "boolean",
-        "null"
-      ]
+      "type": "boolean"
     },
     "local_id": {
-      "description": "Local task key within the container.",
+      "description": "Local task key.",
       "type": "string"
     },
     "project_path": {
-      "default": null,
-      "description": "Optional project root (absolute path). Defaults to the server process working directory.",
+      "description": "Project root (abs path).",
       "type": "string"
     },
     "slug": {

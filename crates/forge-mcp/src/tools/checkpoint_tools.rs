@@ -28,7 +28,7 @@ pub(crate) fn checkpoint_tool_routes() -> Result<Vec<ToolRoute<ForgeServer>>, Fo
 fn route_record_impl_checkpoint() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<RecordImplCheckpointArgs>(
         "record_impl_checkpoint",
-        "Append one append-only implementation checkpoint for a container: the flywheel four counts (tasks / commits / fixes / evidence debts), the base commit, and the review wave are computed server-side — do not pass them. Use first-pass-complete when all tasks passed the first time, review-wave-<n> after a rework wave (wave = max + 1 when the ordinal is omitted), retro-done at container wrap-up, otherwise stabilized / merged / derived-to-child as needed. The same milestone key (container + mark + wave) is rejected on repeat; derived-to-child is outside the unique key and may repeat.",
+        "Append an implementation checkpoint for a container (metrics/wave computed server-side). Marks: first-pass-complete|retro-done|stabilized|merged|derived-to-child|review-wave-<n>.",
         ctx_route!(handle_record_impl_checkpoint),
     )
 }
@@ -36,7 +36,7 @@ fn route_record_impl_checkpoint() -> Result<ToolRoute<ForgeServer>, ForgeMcpErro
 fn route_query_impl_checkpoints() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<QueryImplCheckpointsArgs>(
         "query_impl_checkpoints",
-        "Query the checkpoint ledger and the four flywheel metrics (first-pass rate, rework ratio, review waves, fix density; zero denominators resolve to 0; review-sourced settlement rows are excluded). With slug: one container's chronological timeline + metrics. Without slug: the cross-container checklist; a container that fails to read is listed under failedContainers without affecting the others. Optional marks filter (closed vocabulary).",
+        "Query checkpoint ledger and flywheel metrics for one container (with slug) or across containers (without slug). Read-only.",
         ctx_route!(handle_query_impl_checkpoints),
     )
 }
@@ -400,10 +400,7 @@ pub struct RecordImplCheckpointArgs {
         description = "One of first-pass-complete / retro-done / stabilized / merged / derived-to-child, or review-wave-<n> (stored as review-wave-N with that ordinal; without the ordinal the wave is max + 1)."
     )]
     pub mark: String,
-    #[schemars(
-        with = "String",
-        description = "Optional project root (absolute path). Defaults to the server process working directory."
-    )]
+    #[schemars(with = "String", description = "Project root (abs path).")]
     #[serde(default)]
     pub project_path: Option<String>,
 }
@@ -420,10 +417,7 @@ pub struct QueryImplCheckpointsArgs {
     )]
     #[serde(default)]
     pub marks: Option<Vec<CheckpointMarkArg>>,
-    #[schemars(
-        with = "String",
-        description = "Optional project root (absolute path). Defaults to the server process working directory."
-    )]
+    #[schemars(with = "String", description = "Project root (abs path).")]
     #[serde(default)]
     pub project_path: Option<String>,
 }

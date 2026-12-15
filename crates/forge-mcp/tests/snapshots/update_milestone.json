@@ -1,5 +1,4 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "ac_json": {
       "description": "AC 条目全集（全量替换）。",
@@ -10,7 +9,6 @@
       "type": "array"
     },
     "brief": {
-      "default": null,
       "description": "New brief (optional).",
       "type": "string"
     },
@@ -19,8 +17,7 @@
       "type": "string"
     },
     "project_path": {
-      "default": null,
-      "description": "Optional project root (absolute path). Defaults to the server process working directory.",
+      "description": "Project root (abs path).",
       "type": "string"
     },
     "roadmap_slug": {
@@ -28,7 +25,6 @@
       "type": "string"
     },
     "title": {
-      "default": null,
       "description": "New title (optional).",
       "type": "string"
     }

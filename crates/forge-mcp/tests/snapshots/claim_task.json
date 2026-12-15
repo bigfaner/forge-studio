@@ -1,19 +1,15 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "cwd": {
-      "default": null,
-      "description": "Session working directory injected by the hook; first address-resolution default. Never fill by hand.",
+      "description": "Hook-injected; do not fill.",
       "type": "string"
     },
     "project_path": {
-      "default": null,
-      "description": "Optional project root override; defaults to the session cwd then the server process working directory.",
+      "description": "Project root (abs path).",
       "type": "string"
     },
     "session_id": {
-      "default": null,
-      "description": "Session id with agent prefix, injected by the hook. Never fill by hand; absent calls are rejected.",
+      "description": "Hook-injected; do not fill.",
       "type": "string"
     },
     "slug": {

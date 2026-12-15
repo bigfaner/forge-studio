@@ -64,7 +64,7 @@ pub(crate) fn claim_tool_routes() -> Result<Vec<ToolRoute<ForgeServer>>, ForgeMc
 fn route_claim_task() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<ClaimTaskArgs>(
         "claim_task",
-        "Step-claim the next task of a container and bind this session to its task loop on the first successful entry. Concurrency cap, orchestration gate, blocked-task triage and escalation checks all run inside this call. Session params (session_id / cwd) are injected by the installed hook — never fill them by hand; a call without them is rejected.",
+        "Step-claim the next task of a container and bind this session to its task loop. Hook injects session_id/cwd; never fill manually.",
         ctx_route!(handle_claim_task),
     )
 }
@@ -73,22 +73,13 @@ fn route_claim_task() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
 pub struct ClaimTaskArgs {
     #[schemars(description = "Container slug.")]
     pub slug: String,
-    #[schemars(
-        with = "String",
-        description = "Session id with agent prefix, injected by the hook. Never fill by hand; absent calls are rejected."
-    )]
+    #[schemars(with = "String", description = "Hook-injected; do not fill.")]
     #[serde(default)]
     pub session_id: Option<String>,
-    #[schemars(
-        with = "String",
-        description = "Session working directory injected by the hook; first address-resolution default. Never fill by hand."
-    )]
+    #[schemars(with = "String", description = "Hook-injected; do not fill.")]
     #[serde(default)]
     pub cwd: Option<String>,
-    #[schemars(
-        with = "String",
-        description = "Optional project root override; defaults to the session cwd then the server process working directory."
-    )]
+    #[schemars(with = "String", description = "Project root (abs path).")]
     #[serde(default)]
     pub project_path: Option<String>,
 }
@@ -128,17 +119,14 @@ async fn handle_claim_task(ctx: &ServerCtx, args: ClaimTaskArgs) -> Result<Strin
 fn route_stop_task_loop() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<StopTaskLoopArgs>(
         "stop_task_loop",
-        "Detach this session from its active task loop: records run.driver_detached so later Stop events stop auto-claiming, while the container run, tasks and concurrency slots stay untouched. The next claim_task re-binds. Returns ERR_NOT_BOUND when this session has no active binding. Session params (session_id / cwd) are injected by the installed hook — never fill them by hand.",
+        "Detach this session from its active task loop (records run.driver_detached; keeps run/tasks/slots intact). Hook injects session_id.",
         ctx_route!(handle_stop_task_loop),
     )
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct StopTaskLoopArgs {
-    #[schemars(
-        with = "String",
-        description = "Session id with agent prefix, injected by the hook. Never fill by hand; absent calls are rejected."
-    )]
+    #[schemars(with = "String", description = "Hook-injected; do not fill.")]
     #[serde(default)]
     pub session_id: Option<String>,
 }
