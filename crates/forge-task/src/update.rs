@@ -468,24 +468,17 @@ fn is_absolute_path(path: &str) -> bool {
 
 fn context_issue(json: &str) -> Option<String> {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
-        return Some("context 须是字符串数组".to_owned());
+        return Some("context 须是 JSON 对象".to_owned());
     };
-    let Some(entries) = value.as_array() else {
-        return Some("context 须是字符串数组".to_owned());
+    let Some(entries) = value.as_object() else {
+        return Some("context 须是 JSON 对象".to_owned());
     };
-    let mut seen_keys: HashSet<&str> = HashSet::new();
-    for entry in entries {
-        let Some(text) = entry.as_str() else {
-            return Some("context 含非字符串条目".to_owned());
-        };
-        let Some((key, _)) = text.split_once('=') else {
-            return Some(format!("context 条目 '{text}' 缺 '='"));
-        };
+    for (key, entry) in entries {
         if key.is_empty() {
             return Some("context 键为空".to_owned());
         }
-        if !seen_keys.insert(key) {
-            return Some(format!("context 键 '{key}' 重复"));
+        if entry.as_str().is_none() {
+            return Some("context 含非字符串值".to_owned());
         }
     }
     None

@@ -14,6 +14,8 @@
 //!
 //! 局部键分配纯函数见本文件下半部（`allocate_local_id`）。
 
+use std::collections::BTreeMap;
+
 use chrono::SecondsFormat;
 use forge_infra::ports::Clock;
 use forge_infra::tiers::Tier;
@@ -408,21 +410,17 @@ fn ac_json_is_valid(ac_json: Option<&str>) -> bool {
     !items.is_empty() && items.iter().all(|item| !item.trim().is_empty())
 }
 
-/// context_json 规范形（键序无关）：KEY=VALUE 条目数组按键排序后比较；解析失败原样区分。
+/// context_json 规范形（键序无关）：对象按键排序后序列化比较；解析失败原样区分。
 fn canonical_context(context_json: Option<&str>) -> Option<String> {
     let json = context_json?;
-    let Ok(entries) = serde_json::from_str::<Vec<String>>(json) else {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
         return Some(json.to_owned());
     };
-    let mut keyed: Vec<(&str, &str)> = entries
-        .iter()
-        .map(|entry| {
-            let (key, _) = entry.split_once('=').unwrap_or((entry.as_str(), ""));
-            (key, entry.as_str())
-        })
-        .collect();
-    keyed.sort_by(|a, b| a.0.cmp(b.0));
-    let sorted: Vec<&str> = keyed.into_iter().map(|(_, entry)| entry).collect();
+    let Some(entries) = value.as_object() else {
+        return Some(json.to_owned());
+    };
+    let sorted: BTreeMap<&str, &serde_json::Value> =
+        entries.iter().map(|(k, v)| (k.as_str(), v)).collect();
     Some(serde_json::to_string(&sorted).unwrap_or_else(|_| json.to_owned()))
 }
 
@@ -913,28 +911,20 @@ fn validate_context_json(index: usize, json: &str) -> Option<BatchItemError> {
             "context",
             "ERR_CONTEXT_INVALID",
             message,
-            "context 须是 KEY=VALUE 字符串数组，键唯一且非空",
+            "context 须是键值均为字符串的 JSON 对象，键非空",
         )
     };
     let value = scope_json_value(json)?;
-    let Some(entries) = value.as_array() else {
-        return Some(invalid("context 须是字符串数组".to_owned()));
+    let Some(entries) = value.as_object() else {
+        return Some(invalid("context 须是 JSON 对象".to_owned()));
     };
-    let mut seen_keys: Vec<&str> = Vec::new();
-    for entry in entries {
-        let Some(text) = entry.as_str() else {
-            return Some(invalid("context 含非字符串条目".to_owned()));
-        };
-        let Some((key, _)) = text.split_once('=') else {
-            return Some(invalid(format!("context 条目 '{text}' 缺 '='")));
-        };
+    for (key, entry) in entries {
         if key.is_empty() {
             return Some(invalid("context 键为空".to_owned()));
         }
-        if seen_keys.contains(&key) {
-            return Some(invalid(format!("context 键 '{key}' 重复")));
+        if entry.as_str().is_none() {
+            return Some(invalid("context 含非字符串值".to_owned()));
         }
-        seen_keys.push(key);
     }
     None
 }

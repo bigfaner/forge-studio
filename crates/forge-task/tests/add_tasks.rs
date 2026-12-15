@@ -571,13 +571,13 @@ fn batch_scope_malformed_shape_is_rejected_with_zero_rows() {
 }
 
 #[test]
-fn batch_context_with_unique_keys_passes() {
+fn batch_context_object_passes_and_stores_object_json() {
     let file = tempfile::NamedTempFile::new().expect("temp db");
     let conn = open_task_db(file.path());
 
     let items = [batch_item_with_context(
         "1.1",
-        r#"["DISCIPLINE=dsh","FLAGS=P1"]"#,
+        r#"{"DISCIPLINE":"dsh","FLAGS":"P1"}"#,
     )];
     let results = forge_task::add::batch_add_tasks(
         &conn,
@@ -592,19 +592,17 @@ fn batch_context_with_unique_keys_passes() {
     .expect("valid context");
     assert_eq!(results.len(), 1);
     assert_eq!(task_count(&conn), 1);
-}
-
-#[test]
-fn batch_context_duplicate_key_is_rejected_with_zero_rows() {
-    let file = tempfile::NamedTempFile::new().expect("temp db");
-    let conn = open_task_db(file.path());
-
-    let items = [batch_item_with_context("1.1", r#"["FLAGS=P1","FLAGS=P2"]"#)];
-    let error = assert_batch_rejected_zero_rows(&conn, &items).expect("batch must be rejected");
-    let (index, field, code) = single_batch_error_fields(&error).expect("BatchInvalid");
-    assert_eq!(index, 0);
-    assert_eq!(field, "context");
-    assert_eq!(code, "ERR_CONTEXT_INVALID");
+    let stored: Option<String> = conn
+        .query_row(
+            "SELECT context_json FROM task_tasks WHERE local_id = '1.1'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("row");
+    assert_eq!(
+        stored.as_deref(),
+        Some(r#"{"DISCIPLINE":"dsh","FLAGS":"P1"}"#)
+    );
 }
 
 #[test]
@@ -612,7 +610,13 @@ fn batch_context_malformed_entry_is_rejected_with_zero_rows() {
     let file = tempfile::NamedTempFile::new().expect("temp db");
     let conn = open_task_db(file.path());
 
-    let malformed = [r#"["FLAGS"]"#, r#"["=VALUE"]"#, r#""FLAGS=P1""#, r"[1]"];
+    let malformed = [
+        r#"["FLAGS=P1"]"#,
+        r#"{"":"VALUE"}"#,
+        r#"{"FLAGS":1}"#,
+        r#""FLAGS=P1""#,
+        r"[1]",
+    ];
     for (index, context_json) in malformed.iter().enumerate() {
         let items = [batch_item_with_context("1.1", context_json)];
         let error = assert_batch_rejected_zero_rows(&conn, &items).expect("batch must be rejected");
@@ -630,7 +634,7 @@ fn batch_scope_and_context_errors_collect_across_items_with_zero_rows() {
 
     let items = [
         batch_item_with_scope("1.1", r#"{"extra":["x.rs"]}"#),
-        batch_item_with_context("1.2", r#"["A=1","A=2"]"#),
+        batch_item_with_context("1.2", r#"{"":"1"}"#),
     ];
     let error = assert_batch_rejected_zero_rows(&conn, &items).expect("batch must be rejected");
     let TaskError::BatchInvalid { errors, .. } = &error else {
@@ -746,7 +750,7 @@ fn same_source_brief_and_context_reuses_active_fix_card() {
             "1.1",
             true,
             "修复请求",
-            Some(r#"["FLAGS=P1","DISCIPLINE=dsh"]"#),
+            Some(r#"{"FLAGS":"P1","DISCIPLINE":"dsh"}"#),
             Some(r#"["判据一"]"#),
         ),
     )
@@ -760,7 +764,7 @@ fn same_source_brief_and_context_reuses_active_fix_card() {
             "1.1",
             true,
             "修复请求",
-            Some(r#"["DISCIPLINE=dsh","FLAGS=P1"]"#),
+            Some(r#"{"DISCIPLINE":"dsh","FLAGS":"P1"}"#),
             Some(r#"["判据一"]"#),
         ),
     )

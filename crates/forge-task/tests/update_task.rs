@@ -503,7 +503,11 @@ fn field_validation_rejects_and_writes_nothing() {
     let mut scope_input = base("valid-spec", &card.local_id);
     scope_input.scope_json = Some(r#"{"unknown": []}"#);
     let mut context_input = base("valid-spec", &card.local_id);
-    context_input.context_json = Some(r#"["no-equals"]"#);
+    context_input.context_json = Some(r#"["FLAGS=P1"]"#);
+    let mut context_empty_key = base("valid-spec", &card.local_id);
+    context_empty_key.context_json = Some(r#"{"":"V"}"#);
+    let mut context_non_string_value = base("valid-spec", &card.local_id);
+    context_non_string_value.context_json = Some(r#"{"FLAGS":1}"#);
     let mut priority_input = base("valid-spec", &card.local_id);
     priority_input.priority = Some("P9");
 
@@ -518,6 +522,8 @@ fn field_validation_rejects_and_writes_nothing() {
         (tiers_input, "ERR_TIERS_INVALID"),
         (scope_input, "ERR_SCOPE_INVALID"),
         (context_input, "ERR_CONTEXT_INVALID"),
+        (context_empty_key, "ERR_CONTEXT_INVALID"),
+        (context_non_string_value, "ERR_CONTEXT_INVALID"),
         (priority_input, "ERR_TOOL_ARGS_INVALID"),
     ];
     for (input, code) in &cases {
@@ -528,6 +534,22 @@ fn field_validation_rejects_and_writes_nothing() {
     assert_eq!(
         field_of(&conn, &card.local_id, "title").as_deref(),
         Some("切片任务")
+    );
+}
+
+#[test]
+fn update_context_object_passes_and_stores_object_json() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let conn = open_task_db(&root.path().join("t.db"));
+    let clock = fixed_clock();
+    let card = add_fixture_task(&conn, &clock, "ctx-spec", &[]);
+
+    let mut input = base("ctx-spec", &card.local_id);
+    input.context_json = Some(r#"{"E2E_DEBT_SPECS":"specs/a.md","FLAGS":"P1"}"#);
+    update_task(&conn, &clock, &input).expect("valid object context");
+    assert_eq!(
+        field_of(&conn, &card.local_id, "context_json").as_deref(),
+        Some(r#"{"E2E_DEBT_SPECS":"specs/a.md","FLAGS":"P1"}"#)
     );
 }
 
