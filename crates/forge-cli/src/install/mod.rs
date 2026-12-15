@@ -4,6 +4,7 @@
 pub(crate) mod args;
 pub(crate) mod block;
 pub(crate) mod expert;
+pub(crate) mod hooks;
 pub(crate) mod host;
 pub(crate) mod mcpjson;
 pub(crate) mod permissions;
@@ -185,6 +186,8 @@ pub(crate) fn run_with_reporter(
             skill::uninstall(&layout.skill_dir.join(name).join("SKILL.md"))?;
         }
         expert::uninstall(&layout.agents_dir, render_host(args.agent))?;
+        let hooks_outcome = hooks::uninstall(args.agent, args.scope, home_root, project_root)?;
+        report_hooks(&hooks_outcome, emit);
     } else {
         if let Some(settings) = &layout.settings_file {
             let outcome = permissions::install(settings)?;
@@ -199,6 +202,8 @@ pub(crate) fn run_with_reporter(
             skill::install(&layout.skill_dir.join(name).join("SKILL.md"), &rendered)?;
         }
         expert::install(&layout.agents_dir, render_host(args.agent))?;
+        let hooks_outcome = hooks::install(args.agent, args.scope, home_root, project_root, &exe)?;
+        report_hooks(&hooks_outcome, emit);
         if args.agent == Agent::Antigravity {
             for hint in AGY_HINTS {
                 emit(true, hint);
@@ -234,6 +239,13 @@ fn report_permissions(outcome: &permissions::Outcome, emit: &mut dyn FnMut(bool,
         permissions::Outcome::AlreadyAllowed | permissions::Outcome::NotAllowed => {
             emit(false, &format!("{outcome}"));
         }
+    }
+}
+
+fn report_hooks(outcome: &hooks::Outcome, emit: &mut dyn FnMut(bool, &str)) {
+    match outcome {
+        hooks::Outcome::Written | hooks::Outcome::Removed => emit(true, &format!("{outcome}")),
+        hooks::Outcome::Absent => emit(false, &format!("{outcome}")),
     }
 }
 
