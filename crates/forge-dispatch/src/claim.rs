@@ -161,9 +161,10 @@ pub fn claim_step(
     // 事务内的并发上限谓词仍是原子防线。
     if in_progress_count(conn, project_key, slug)? >= CONCURRENCY_LIMIT {
         reattach_detached_owner(conn, clock, input)?;
-        return Ok(ClaimReceipt::ConcurrencyLimitReached {
-            busy: busy_tasks(conn, clock, input)?,
-        });
+        conn.execute_batch("BEGIN")?;
+        let busy = busy_tasks(conn, clock, input);
+        conn.execute_batch("COMMIT")?;
+        return Ok(ClaimReceipt::ConcurrencyLimitReached { busy: busy? });
     }
     let predicate =
         concurrency_predicate(project_key.to_owned(), slug.to_owned(), CONCURRENCY_LIMIT);
