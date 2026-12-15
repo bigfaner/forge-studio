@@ -664,18 +664,30 @@ fn codex_cli_subprocesses_fail_open_with_exit_zero_on_invalid_stdin() {
     let forge_home = dir.path().join("forge-home");
     std::fs::create_dir_all(&forge_home).expect("create forge_home");
 
-    for (entry, bad_stdin) in [
-        ("pre-tool-use", "{broken"),
+    for (entry, missing_field_json) in [
+        ("pre-tool-use", r#"{"session_id":"s1"}"#),
         ("worker-start", r#"{"session_id":"s1"}"#),
         ("worker-stop", r#"{"session_id":"s1"}"#),
-        ("stop", "[]"),
+        ("stop", "{}"),
     ] {
-        let (stdout, stderr, code) = run_cli_hook(&forge_home, entry, bad_stdin);
-        assert_eq!(code, 0, "{entry} 退出码应恒为 0");
-        assert_eq!(stdout, "", "{entry} 失败时 stdout 必须为空");
-        assert!(
-            stderr.contains("forge hook:"),
-            "{entry} 失败时 stderr 应含诊断：{stderr}"
-        );
+        for (case, bad_stdin) in [
+            ("invalid_json", "{broken"),
+            ("empty_stdin", ""),
+            ("missing_required_field", missing_field_json),
+        ] {
+            let (stdout, stderr, code) = run_cli_hook(&forge_home, entry, bad_stdin);
+            assert_eq!(code, 0, "{entry}/{case} 退出码应恒为 0");
+            assert_eq!(stdout, "", "{entry}/{case} 失败时 stdout 必须为空");
+            assert!(
+                stderr.contains("forge hook:"),
+                "{entry}/{case} 失败时 stderr 应含诊断：{stderr}"
+            );
+            if case == "missing_required_field" {
+                assert!(
+                    stderr.contains("缺少必填字段"),
+                    "{entry}/{case} 失败时 stderr 应指出缺必填字段：{stderr}"
+                );
+            }
+        }
     }
 }
