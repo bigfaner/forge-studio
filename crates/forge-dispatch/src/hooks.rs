@@ -131,10 +131,6 @@ pub enum WorkerStopOutcome {
     Pass,
 }
 
-// ---------------------------------------------------------------------------
-// pre-tool-use 派发支路
-// ---------------------------------------------------------------------------
-
 pub fn pre_tool_use_dispatch(
     conn: &Connection,
     clock: &dyn Clock,
@@ -502,10 +498,6 @@ fn reconcile_failure(error: impl std::fmt::Display) -> String {
     format!("派发对账失败：{error}")
 }
 
-// ---------------------------------------------------------------------------
-// 任务卡读取与简报合成输入
-// ---------------------------------------------------------------------------
-
 struct TaskCard {
     title: String,
     expert: Option<String>,
@@ -644,10 +636,6 @@ fn recent_records(conn: &Connection, task_id: &str) -> Vec<TriageRecordLine> {
     };
     rows.collect::<Result<Vec<_>, _>>().unwrap_or_default()
 }
-
-// ---------------------------------------------------------------------------
-// worker-start：恒定纪律注入与尝试绑定
-// ---------------------------------------------------------------------------
 
 pub fn worker_start(
     conn: &Connection,
@@ -861,10 +849,6 @@ pub fn sweep_stalled(
     }
     Ok(())
 }
-
-// ---------------------------------------------------------------------------
-// worker-stop：只拦一次（直接走 attempt 流，不依赖活跃绑定）
-// ---------------------------------------------------------------------------
 
 pub fn worker_stop(
     conn: &Connection,

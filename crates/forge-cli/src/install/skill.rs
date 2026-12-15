@@ -353,7 +353,17 @@ mod tests {
             Some(&mut batch),
         ));
 
-        assert!(batch.created_dir().is_some());
+        assert_eq!(
+            batch.created_dir(),
+            Some(
+                root.path()
+                    .join(".forge")
+                    .join("backup")
+                    .join("agy")
+                    .join("2026-12-15T10-30-45Z")
+                    .as_path()
+            )
+        );
         assert!(!target.join("extra").exists());
     }
 }

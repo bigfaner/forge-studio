@@ -87,6 +87,7 @@ fn git_runner(branch: &'static str, containing: Vec<&'static str>) -> Arc<dyn Co
 
 #[derive(Clone)]
 struct Fixture {
+    _root: Arc<tempfile::TempDir>,
     shared: forge_db::SharedConn,
     project_root: PathBuf,
     db_path: PathBuf,
@@ -94,11 +95,14 @@ struct Fixture {
 
 fn fixture() -> Fixture {
     let root = tempfile::tempdir().expect("tempdir");
-    let shared = open_forge_db(&root.path().join("t.db"));
+    let project_root = root.path().to_path_buf();
+    let db_path = project_root.join("t.db");
+    let shared = open_forge_db(&db_path);
     Fixture {
+        _root: Arc::new(root),
         shared,
-        project_root: root.path().to_path_buf(),
-        db_path: root.path().join("t.db"),
+        project_root,
+        db_path,
     }
 }
 

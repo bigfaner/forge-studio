@@ -270,7 +270,17 @@ fn backup_failure_aborts_fail_closed_and_preserves_old_skill_dir() {
         project.path(),
         now,
     );
-    assert!(res.is_err(), "备份目录不可创建时必须报错中止");
+    let err = res.expect_err("备份目录不可创建时必须报错中止");
+    let install::InstallError::Io(io_err) = err else {
+        unreachable!("预期为 IO 错误，实际收到：{err:?}");
+    };
+    assert!(
+        matches!(
+            io_err.kind(),
+            std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::NotADirectory
+        ),
+        "预期为 AlreadyExists 或 NotADirectory，实际收到：{io_err:?}"
+    );
 
     assert_eq!(
         must(fs::read(grilling_dir.join("SKILL.md"))),
