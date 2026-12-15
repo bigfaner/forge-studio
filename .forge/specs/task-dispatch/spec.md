@@ -427,7 +427,7 @@ flowchart LR
 | 扩展 | `task_stats` 增运行状态、当前执行尝试与各会话的领取情况、待裁决、编排链 |
 | 沿用 | `submit_task`、`transition_task`、`record_impl_checkpoint` |
 
-对外工具的命名是动宾结构。`task_stats` 是 dsh 既有名字，为同名同参不改：入参不变，响应面增加的部分由调度域提供，forge-mcp 组装，任务域不含调度查询。四个 hook 入口不是 MCP 工具，是 `forge hook <入口>` 子命令。
+对外工具的命名是动宾结构。`task_stats` 是 dsh 既有名字，保持同名：新增一个可选参数 `include_dispatch`（缺省 `false`），不传时入参与输出都与内核版相同；传 `true` 时响应面增加调度面（运行状态、活跃驱动会话、尝试记录、待裁决、编排链），由调度域提供、forge-mcp 组装，任务域不含调度查询。四个 hook 入口不是 MCP 工具，是 `forge hook <入口>` 子命令。
 
 ### 2.15 交付档位
 
