@@ -133,7 +133,7 @@ impl ForgeServer {
     clippy::unused_async_trait_impl,
     reason = "rmcp tool_handler 宏生成的 async handler 无 await 点，形状由 SDK 决定"
 )]
-#[tool_handler(router = self.tool_router, name = "forge", version = "0.2.0")]
+#[tool_handler(router = self.tool_router, name = "forge", version = "0.2.1")]
 impl ServerHandler for ForgeServer {}
 
 pub fn open_service(deps: &ServerDeps) -> Result<SpecService, ForgeMcpError> {
