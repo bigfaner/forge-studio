@@ -314,7 +314,7 @@ checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
 name = "forge-agents"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "forge-infra",
  "serde_json",
@@ -324,7 +324,7 @@ dependencies = [
 
 [[package]]
 name = "forge-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "clap",
@@ -341,7 +341,7 @@ dependencies = [
 
 [[package]]
 name = "forge-db"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "rusqlite",
  "serde_json",
@@ -352,7 +352,7 @@ dependencies = [
 
 [[package]]
 name = "forge-dispatch"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "forge-db",
@@ -369,7 +369,7 @@ dependencies = [
 
 [[package]]
 name = "forge-infra"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "sha2",
@@ -379,7 +379,7 @@ dependencies = [
 
 [[package]]
 name = "forge-lints"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -388,7 +388,7 @@ dependencies = [
 
 [[package]]
 name = "forge-mcp"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "forge-agents",
@@ -408,7 +408,7 @@ dependencies = [
 
 [[package]]
 name = "forge-spec"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "forge-db",
@@ -423,7 +423,7 @@ dependencies = [
 
 [[package]]
 name = "forge-task"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "forge-db",
