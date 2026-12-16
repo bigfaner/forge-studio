@@ -27,8 +27,7 @@ use serde_json::{Map, Value};
 
 use crate::install::args::AgentArg;
 use forge_agents::{
-    Agent, AgentDefinition, SessionParamMerge, ToolCallShape, WorkerStartAssembly,
-    envelope::HookOutcome,
+    Agent, AgentDefinition, HookOutcome, SessionParamMerge, ToolCallShape, WorkerStartAssembly,
 };
 
 use normalize::{EntryKind, NormalizedInput, ToolCall};
@@ -143,7 +142,7 @@ pub(crate) fn execute(
     for diagnostic in &diagnostics_of(&outcome) {
         hook_stderr(diagnostic);
     }
-    Ok(forge_agents::envelope::render(
+    Ok(forge_agents::render(
         agent.definition(),
         entry_kind,
         &outcome,

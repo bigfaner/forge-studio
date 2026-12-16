@@ -5,7 +5,7 @@ use std::path::Path;
 
 use forge_agents::Agent;
 
-pub(crate) use forge_agents::hooks_config::Outcome;
+pub(crate) use forge_agents::Outcome;
 
 pub(crate) fn validate(agent: Agent, file: &Path) -> Result<(), io::Error> {
     forge_agents::validate(agent.definition(), file)

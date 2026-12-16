@@ -516,7 +516,7 @@ fn codex_worker_start_rejects_mismatched_cwd_project_key_with_diagnostics() {
         .to_string(),
     )
     .expect("execute_outcome 应成功");
-    let forge_agents::envelope::HookOutcome::Diagnostics(lines) = outcome else {
+    let forge_agents::HookOutcome::Diagnostics(lines) = outcome else {
         panic!("cwd 不一致应产出 Diagnostics，实际：{outcome:?}");
     };
     assert_eq!(lines.len(), 1);

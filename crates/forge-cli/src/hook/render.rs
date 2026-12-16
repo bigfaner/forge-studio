@@ -4,7 +4,7 @@
 use forge_dispatch::claim::ClaimReceipt;
 use forge_mcp::render::{ExpertProbe, ProbeContext, render_claim_receipt};
 
-use forge_agents::envelope::HookOutcome;
+use forge_agents::HookOutcome;
 
 #[must_use]
 pub(crate) fn stop_reason(

@@ -1,9 +1,7 @@
 //! 信封矩阵（格式 × 入口 × 输出形状）：`render(...).map(|v| v.to_string())` 对基线逐字符相等。
 //! 基线字符串由迁移前实现的 render 一次性产出并硬编码（评审留痕），Deny 与 Diagnostics 形状、
 //! 以及 Pass/Diagnostics 的 None 格均在矩阵内；任一格模板键、必填字段或 None 判定漂移即红。
-use forge_agents::envelope::{HookOutcome, render};
-use forge_agents::normalize::EntryKind;
-use forge_agents::{AGENTS, Agent};
+use forge_agents::{AGENTS, Agent, EntryKind, HookOutcome, render};
 
 const DENY_REASON: &str = "拒绝原因";
 const INJECT_TEXT: &str = "纪律正文";
