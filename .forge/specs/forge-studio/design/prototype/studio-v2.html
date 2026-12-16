@@ -380,24 +380,28 @@
   .ac-item { padding: 6px 10px; border-top: 1px solid var(--bd-1); font-size: 12px; color: var(--tx-2); background: var(--bg-surface); }
   .ac-item.hl { background: var(--accent-soft); color: var(--tx-1); }
   .task-card { border: 1px solid var(--bd-1); border-radius: var(--radius-sm); background: var(--bg-surface); overflow: hidden; }
-  .task-card.hl { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .task-card.hl { border-color: #93c5fd; box-shadow: 0 1px 4px rgba(59, 130, 246, 0.08); background: #f8fbff; }
   .task-card-h { padding: 8px 10px; display: flex; align-items: center; gap: 7px; cursor: pointer; }
   .task-card-h:hover { background: var(--bg-hover); }
   .task-inline-det { padding: 8px 12px; border-top: 1px solid var(--bd-1); background: #fafbfc; font-size: 12px; color: var(--tx-2); display: flex; flex-direction: column; gap: 6px; }
   .dag-wrap { padding: 18px 16px 14px; overflow: auto; }
-  .dag-canvas { position: relative; display: inline-flex; flex-direction: column; gap: 44px; align-items: center; min-width: 100%; padding: 6px 0; }
+  .dag-canvas { position: relative; display: inline-flex; flex-direction: column; gap: 54px; align-items: center; min-width: 100%; padding: 6px 0; }
   .dag-canvas svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; }
   .dag-row { display: flex; gap: 24px; justify-content: center; position: relative; z-index: 2; }
   .dag-node { width: 205px; padding: 9px 11px; border-radius: 9px; border: 1px solid var(--bd-2); background: var(--bg-surface); cursor: pointer; display: flex; flex-direction: column; gap: 4px; transition: border-color 0.12s, box-shadow 0.12s; }
-  .dag-node:hover, .dag-node.hl { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent); }
+  .dag-node:hover, .dag-node.hl { border-color: #93c5fd; background: #f8fbff; box-shadow: 0 1px 4px rgba(59, 130, 246, 0.08); }
+  .dag-node.hl-pass { border-color: #86efac; background: #f6fef9; box-shadow: 0 1px 4px rgba(34, 197, 94, 0.08); }
+  .dag-node.hl-wait { border-color: #fcd34d; background: #fffdf5; box-shadow: 0 1px 4px rgba(245, 158, 11, 0.08); }
+  .dag-node.hl-block { border-color: #fca5a5; background: #fff8f8; box-shadow: 0 1px 4px rgba(239, 68, 68, 0.08); }
+  .dag-node.dim { opacity: 0.28; }
   .dag-node.done { opacity: 0.78; background: #f9fafb; }
   .dag-legend { display: flex; align-items: center; justify-content: center; gap: 16px; margin-top: 12px; font-size: 11.5px; color: var(--tx-3); }
   .dag-legend span { display: inline-flex; align-items: center; gap: 6px; }
   .dag-legend i { width: 18px; height: 2px; display: inline-block; border-radius: 2px; }
-  .swim-wrap { display: flex; gap: 10px; padding: 14px; overflow-x: auto; align-items: flex-start; }
-  .swim-col { min-width: 186px; width: 186px; flex-shrink: 0; background: var(--bg-app); border: 1px solid var(--bd-1); border-radius: var(--radius-sm); padding: 8px; display: flex; flex-direction: column; gap: 7px; }
-  .swim-col.empty { min-width: 96px; width: 96px; opacity: 0.65; }
-  .swim-col-h { font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 5px; padding: 2px 4px; }
+  .swim-wrap { display: flex; gap: 10px; padding: 16px; overflow-x: auto; align-items: flex-start; }
+  .swim-col { min-width: 178px; width: 178px; flex-shrink: 0; background: var(--bg-app); border: 1px solid var(--bd-1); border-radius: var(--radius-sm); padding: 8px; display: flex; flex-direction: column; gap: 7px; }
+  .swim-col.empty { min-width: 112px; width: auto; opacity: 0.65; }
+  .swim-col-h { font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 5px; padding: 2px 4px; white-space: nowrap; }
   .swim-card { padding: 8px; border-radius: 8px; background: var(--bg-surface); border: 1px solid var(--bd-1); cursor: pointer; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
   .swim-card:hover { border-color: var(--accent); }
 
@@ -468,7 +472,7 @@
   .cselect-opt.active { background: var(--bg-active); font-weight: 600; }
   .modal-backdrop { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.36); display: flex; align-items: center; justify-content: center; padding: 24px; }
   .modal { background: var(--bg-surface); border: 1px solid var(--bd-2); border-radius: 12px; box-shadow: var(--shadow-pop); width: 660px; max-width: 94vw; max-height: 88vh; display: flex; flex-direction: column; overflow: hidden; }
-  .modal.wide { width: 1040px; }
+  .modal.wide { width: 1120px; }
   .modal.sm { width: 460px; }
   .modal-h { padding: 12px 16px; border-bottom: 1px solid var(--bd-1); display: flex; align-items: center; justify-content: space-between; font-weight: 600; font-size: 14px; }
   .modal-b { padding: 14px 16px; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 12px; }
@@ -508,6 +512,49 @@
   .rt-m .mv.na { color: var(--tx-4); }
   .rt-m .mn { font-size: 12px; font-weight: 600; color: var(--tx-2); }
   .rt-m .mw { font-size: 11px; color: var(--tx-3); line-height: 1.35; }
+
+  /* Roadmap X-Ray Graph */
+  .xr-bar {
+    height: 40px; padding: 0 16px; background: var(--bg-surface); border-bottom: 1px solid var(--bd-1);
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-shrink: 0;
+  }
+  .xr-viewport { flex: 1; overflow: auto; padding: 18px 22px 28px; position: relative; min-height: 0; background: var(--bg-app); }
+  .xr-stage { position: relative; display: inline-block; min-width: 100%; transform-origin: top left; }
+  .xr-svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; }
+  .xr-cols { display: grid; grid-template-columns: repeat(4, 240px); gap: 68px; position: relative; z-index: 2; align-items: start; }
+  .xr-col { display: flex; flex-direction: column; gap: 10px; }
+  .xr-col-h { font-size: 11.5px; font-weight: 600; color: var(--tx-3); padding: 0 2px 4px; border-bottom: 1px dashed var(--bd-2); display: flex; justify-content: space-between; }
+  .xr-node {
+    background: var(--bg-surface); border: 1px solid var(--bd-2); border-radius: 8px;
+    overflow: hidden; transition: opacity 0.14s, border-color 0.14s, box-shadow 0.14s;
+  }
+  .xr-node.hl { border-color: #93c5fd; box-shadow: 0 1px 4px rgba(59, 130, 246, 0.08); background: #f8fbff; }
+  .xr-node.hl-pass { border-color: #86efac; box-shadow: 0 1px 4px rgba(34, 197, 94, 0.08); background: #f6fef9; }
+  .xr-node.hl-wait { border-color: #fcd34d; box-shadow: 0 1px 4px rgba(245, 158, 11, 0.08); background: #fffdf5; }
+  .xr-node.hl-block { border-color: #fca5a5; box-shadow: 0 1px 4px rgba(239, 68, 68, 0.08); background: #fff8f8; }
+  .xr-node.dim { opacity: 0.22; }
+  .xr-node-h {
+    padding: 8px 10px; display: flex; align-items: flex-start; gap: 6px; cursor: pointer;
+  }
+  .xr-node-h:hover { background: var(--bg-hover); }
+  .xr-node-titles { flex: 1; min-width: 0; }
+  .xr-node-name { font-weight: 600; font-size: 12.5px; color: var(--tx-1); line-height: 1.35; word-break: break-word; }
+  .xr-node-slug { font-family: var(--mono); font-size: 11px; color: var(--tx-3); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .xr-caret {
+    width: 18px; height: 18px; border: none; background: transparent; color: var(--tx-3);
+    border-radius: 4px; display: inline-flex; align-items: center; justify-content: center;
+    font-size: 10px; flex-shrink: 0; margin-top: 1px;
+  }
+  .xr-caret:hover { background: var(--bd-1); color: var(--tx-1); }
+  .xr-acs { border-top: 1px solid var(--bd-1); background: #fafbfc; }
+  .xr-ac {
+    padding: 5px 10px; border-bottom: 1px solid var(--bd-1); font-size: 11.5px; color: var(--tx-2);
+    display: flex; align-items: flex-start; gap: 6px; line-height: 1.4; transition: background 0.12s, opacity 0.12s;
+  }
+  .xr-ac:last-child { border-bottom: none; }
+  .xr-ac.hl { background: var(--accent-soft); color: var(--tx-1); }
+  .xr-ac.dim { opacity: 0.3; }
+  .xr-ac-id { font-family: var(--mono); font-size: 10.5px; color: var(--tx-3); flex-shrink: 0; padding-top: 1px; }
 
   .toast-host { position: fixed; top: 48px; left: 50%; transform: translateX(-50%); z-index: 200; display: flex; flex-direction: column; gap: 6px; pointer-events: none; }
   .toast { background: #111827; color: #fff; padding: 7px 14px; border-radius: 999px; font-size: 12.5px; box-shadow: 0 6px 20px rgba(0,0,0,0.2); }
@@ -621,6 +668,9 @@
     projCfgTab: 'skills',
     selectedProjCfgId: 'project-deploy',
     currentSpecSlug: null,
+    currentRoadmapXray: null,
+    xrCollapsed: {},
+    xrZoom: 1,
     detailTaskView: 'ac',
     docDockFile: null,
     rmFilter: { q: '', status: '' },
@@ -675,9 +725,30 @@
             { id: 'M2', title: 'M2 调度与多宿主接入', status: 'in_progress', acs: ['R2', 'R3'], specs: ['task-dispatch', 'codex-install', 'bug-ledger'] },
             { id: 'M3', title: 'M3 桌面看板', status: 'pending', acs: ['R3'], specs: ['forge-ui'] }
           ]
+        },
+        {
+          slug: 'lightweight-cli', title: '轻量级 CLI 与多宿主安装器', brief: '统一三宿主安装、项目级技能备份与交互启动器', status: 'awaiting_acceptance',
+          acs: [{ id: 'L1', text: 'Codex / Claude / Antigravity 统一安装与卸载' }, { id: 'L2', text: '项目级技能冲突先备份再覆盖' }],
+          milestones: [
+            { id: 'LM1', title: 'M1 三宿主安装器', status: 'awaiting_acceptance', acs: ['L1', 'L2'], specs: ['codex-install'] }
+          ]
         }
       ],
       specs: [
+        {
+          slug: 'spec-core', title: '规格与路线图内核', status: 'completed', tier: 'internal-api', roadmap: 'forge-studio-v1', milestone: 'M1 数据与规格内核', created: '2026-12-02', updated: '2026-12-08',
+          docs: [{ dir: '.forge/specs/spec-core/', name: 'spec.md', content: '# 规格内核\n\n维护规格、目标、里程碑、路线图状态机与共库 WAL 兼容。' }],
+          goals: [{ id: 'G1', title: 'G1 共库读写与状态机', acs: [{ id: 'S1', text: '打开 dsh-forge 真实 WAL 库零结构改动' }] }],
+          tasks: [{ id: '1.1', title: '实现四台状态机边表与 WAL 仓储', status: 'completed', expert: 'feature-builder', acs: ['S1'], deps: [], duration: '19m', session: 'codex:ses_1a01', summary: '契约测试全绿。', tl: [['12-07 10:00','完成结算']] }],
+          retro: { metrics: { firstPass: '100%', rework: '0', waves: '1', bugs: '0' }, timeline: [] }
+        },
+        {
+          slug: 'task-kernel', title: '任务卡与结算门内核', status: 'completed', tier: 'internal-api', roadmap: 'forge-studio-v1', milestone: 'M1 数据与规格内核', created: '2026-12-05', updated: '2026-12-10',
+          docs: [{ dir: '.forge/specs/task-kernel/', name: 'spec.md', content: '# 任务卡内核\n\n批量建卡、依赖防环与四道结算门。' }],
+          goals: [{ id: 'G1', title: 'G1 任务卡与四道门', acs: [{ id: 'K1', text: '依赖成环时原子拒绝并回报完整环路径' }] }],
+          tasks: [{ id: '1.1', title: '实现批量建卡与防环依赖校验', status: 'completed', expert: 'feature-builder', acs: ['K1'], deps: [], duration: '24m', session: 'codex:ses_1b12', summary: '全部单测与集成测试通过。', tl: [['12-09 16:20','完成结算']] }],
+          retro: { metrics: { firstPass: '100%', rework: '0', waves: '1', bugs: '0' }, timeline: [] }
+        },
         {
           slug: 'task-dispatch', title: '事件驱动任务调度', status: 'in_progress', tier: 'internal-api', roadmap: 'forge-studio-v1', milestone: 'M2 调度与多宿主接入', created: '2026-12-10', updated: '2026-12-16',
           docs: [
@@ -1159,7 +1230,9 @@
     const proj = currentProject();
     if (state.nav === 'projects') {
       if (!proj) crumbs.innerHTML = `<span class="crumb-sep">›</span><span class="crumb-chip cur">项目列表</span>`;
-      else if (state.currentSpecSlug) {
+      else if (state.currentRoadmapXray) {
+        crumbs.innerHTML = `<span class="crumb-sep">›</span><button class="crumb-btn" id="crumbToProjList">项目</button><span class="crumb-sep">›</span><button class="crumb-chip" id="crumbProjChip">${esc(proj.name)} ▾</button><span class="crumb-sep">›</span><button class="crumb-chip" id="crumbRmChip">${esc(state.currentRoadmapXray)} ▾</button>`;
+      } else if (state.currentSpecSlug) {
         crumbs.innerHTML = `<span class="crumb-sep">›</span><button class="crumb-btn" id="crumbToProjList">项目</button><span class="crumb-sep">›</span><button class="crumb-chip" id="crumbProjChip">${esc(proj.name)} ▾</button><span class="crumb-sep">›</span><span class="crumb-chip cur">${esc(state.currentSpecSlug)}</span>`;
       } else {
         crumbs.innerHTML = `<span class="crumb-sep">›</span><button class="crumb-btn" id="crumbToProjList">项目</button><span class="crumb-sep">›</span><button class="crumb-chip" id="crumbProjChip">${esc(proj.name)} ▾</button>`;
@@ -1176,15 +1249,21 @@
       ? `<span class="dot amber"></span>Agent 同步 · ${pending} 项待处理 ▾`
       : `<span class="dot green"></span>3 个 Agent 已同步 ▾`;
 
-    if ($('#crumbToProjList')) $('#crumbToProjList').onclick = () => { state.currentSpecSlug = null; state.currentProjectId = null; renderAll(); };
+    if ($('#crumbToProjList')) $('#crumbToProjList').onclick = () => { state.currentSpecSlug = null; state.currentRoadmapXray = null; state.currentProjectId = null; renderAll(); };
     if ($('#crumbProjChip')) {
       $('#crumbProjChip').onclick = (e) => {
-        if (state.currentSpecSlug) { state.currentSpecSlug = null; state.docDockFile = null; renderAll(); return; }
+        if (state.currentSpecSlug || state.currentRoadmapXray) { state.currentSpecSlug = null; state.currentRoadmapXray = null; state.docDockFile = null; renderAll(); return; }
         openProjectSwitcher($('#crumbProjChip'));
         e.stopPropagation();
       };
       $('#crumbProjChip').onmouseenter = () => showProjectDirsTip($('#crumbProjChip'), proj);
       $('#crumbProjChip').onmouseleave = () => scheduleHidePopover();
+    }
+    if ($('#crumbRmChip')) {
+      $('#crumbRmChip').onclick = (e) => {
+        e.stopPropagation();
+        openRoadmapSwitcher($('#crumbRmChip'), proj);
+      };
     }
   }
 
@@ -1273,20 +1352,21 @@
       { id: 'config', label: '能力与配置' }
     ];
 
-    const isSpecDetail = !!state.currentSpecSlug;
+    const isSubDetail = !!(state.currentSpecSlug || state.currentRoadmapXray);
     host.innerHTML = `
-      ${isSpecDetail ? '' : `<div class="subtabs">
+      ${isSubDetail ? '' : `<div class="subtabs">
         <div class="subtab-list">
           ${tabs.map(t => `<button class="subtab ${state.projTab === t.id ? 'active' : ''}" data-ptab="${t.id}">
             ${t.label}${t.badge ? `<span class="nav-badge">${t.badge}</span>` : ''}
           </button>`).join('')}
         </div>
       </div>`}
-      <div id="projBody" class="${!isSpecDetail && (state.projTab === 'config' || state.projTab === 'active') ? 'page-fixed' : 'page-scroll'}"></div>`;
+      <div id="projBody" class="${state.currentRoadmapXray || (!isSubDetail && (state.projTab === 'config' || state.projTab === 'active')) ? 'page-fixed' : 'page-scroll'}"></div>`;
 
-    host.querySelectorAll('[data-ptab]').forEach(b => b.onclick = () => { state.currentSpecSlug = null; state.projTab = b.dataset.ptab; renderAll(); });
+    host.querySelectorAll('[data-ptab]').forEach(b => b.onclick = () => { state.currentSpecSlug = null; state.currentRoadmapXray = null; state.projTab = b.dataset.ptab; renderAll(); });
 
     const body = $('#projBody');
+    if (state.currentRoadmapXray) return renderRoadmapXray(body, proj, proj.roadmaps.find(r => r.slug === state.currentRoadmapXray) || proj.roadmaps[0]);
     if (state.currentSpecSlug) return renderSpecDetail(body, proj, proj.specs.find(s => s.slug === state.currentSpecSlug));
     if (state.projTab === 'overview') return renderProjectOverview(body, proj);
     if (state.projTab === 'active') return renderProjectActiveMerged(body, proj);
@@ -1314,7 +1394,7 @@
         <div class="blk-b">${rms.map(rm => {
           const exp = !!state.expandedRoadmaps[rm.slug];
           return `<div class="rm-row">
-            <div class="rm-head"><span class="rm-title" data-open-rm="${rm.slug}">${esc(rm.slug)}</span>${statusPill(rm.status, { clickable: true, kind: 'roadmap', id: rm.slug })}<span class="pill mono">${rm.acs.length} AC</span><div class="row-right"><button class="btn sm" data-toggle-rm="${rm.slug}">${exp ? '收起' : '展开'}</button></div></div>
+            <div class="rm-head"><span class="rm-title" data-open-rm="${rm.slug}">${esc(rm.slug)}</span>${statusPill(rm.status, { clickable: true, kind: 'roadmap', id: rm.slug })}<span class="pill mono">${rm.acs.length} AC</span><div class="row-right"><button class="btn sm" data-xray-rm="${rm.slug}">透视</button><button class="btn sm" data-toggle-rm="${rm.slug}">${exp ? '收起' : '展开'}</button></div></div>
             <div class="rm-brief">${esc(rm.brief)}</div>
             ${exp ? `<div class="ms-strip">${rm.milestones.map(ms => `<div class="ms-card"><div class="ms-card-h"><span class="ms-name" data-open-ms="${rm.slug}:${ms.id}">${esc(ms.title)}</span>${statusPill(ms.status, { clickable: true, kind: 'milestone', id: rm.slug + ':' + ms.id })}</div>${ms.specs.map(slug => { const sp = proj.specs.find(x => x.slug === slug); return `<div class="ms-spec" data-open-spec="${slug}"><span style="font-family:var(--mono)">${esc(slug)}</span>${sp ? statusPill(sp.status, { specMode: true }) : ''}</div>`; }).join('')}</div>`).join('')}</div>` : ''}
           </div>`;
@@ -1412,6 +1492,7 @@
     $('#bugQ').oninput = (e) => { state.bugFilter.q = e.target.value; renderAll(); };
     if ($('#btnResetBug')) $('#btnResetBug').onclick = () => { state.bugFilter = { q:'', status:'', type:'', chainRoot:'' }; renderAll(); };
     if ($('#btnGoActive')) $('#btnGoActive').onclick = () => { state.projTab = 'active'; renderAll(); };
+    body.querySelectorAll('[data-xray-rm]').forEach(b => b.onclick = (e) => { e.stopPropagation(); state.currentRoadmapXray = b.dataset.xrayRm; state.currentSpecSlug = null; renderAll(); });
     body.querySelectorAll('[data-toggle-rm]').forEach(b => b.onclick = (e) => { e.stopPropagation(); state.expandedRoadmaps[b.dataset.toggleRm] = !state.expandedRoadmaps[b.dataset.toggleRm]; renderAll(); });
     body.querySelectorAll('[data-open-rm]').forEach(el => el.onclick = () => pushModal({ type: 'roadmap', rm: proj.roadmaps.find(r => r.slug === el.dataset.openRm) }));
     body.querySelectorAll('[data-open-ms]').forEach(el => el.onclick = () => { const [rs, msId] = el.dataset.openMs.split(':'); const rm = proj.roadmaps.find(r => r.slug === rs); pushModal({ type: 'milestone', rm, ms: rm.milestones.find(m => m.id === msId) }); });
@@ -1424,6 +1505,385 @@
     body.querySelectorAll('[data-stat-type]').forEach(el => el.onclick = () => { state.bugFilter.type = state.bugFilter.type === el.dataset.statType ? '' : el.dataset.statType; renderAll(); });
     body.querySelectorAll('[data-stat-chain]').forEach(el => el.onclick = () => { const id = el.dataset.statChain; state.bugFilter = { q:'', status:'', type:'', chainRoot: state.bugFilter.chainRoot === id ? '' : id }; state.expandedBugChains[id] = true; renderAll(); });
     bindTransitionPills(body);
+  }
+
+  function openRoadmapSwitcher(anchor, proj) {
+    clearTimeout(hidePopTimer);
+    const r = anchor.getBoundingClientRect();
+    $('#popoverHost').innerHTML = `<div class="popover" style="top:${r.bottom+6}px;left:${r.left}px;min-width:240px">
+      <div style="font-size:11px;color:var(--tx-3);padding:4px 6px">切换透视 Roadmap</div>
+      ${proj.roadmaps.map(rm => `<button class="nav-item ${rm.slug===state.currentRoadmapXray?'active':''}" style="width:100%" data-sw-rm="${esc(rm.slug)}">
+        <span class="nav-label" style="font-family:var(--mono)">${esc(rm.slug)}</span>
+        ${statusPill(rm.status)}
+      </button>`).join('')}
+    </div>`;
+    document.querySelectorAll('[data-sw-rm]').forEach(b => b.onclick = () => {
+      state.currentRoadmapXray = b.dataset.swRm;
+      closePopover();
+      renderAll();
+    });
+  }
+
+  function renderRoadmapXray(body, proj, rm) {
+    if (!rm) {
+      body.innerHTML = `<div style="padding:32px;text-align:center;color:var(--tx-3)">该项目暂无 Roadmap</div>`;
+      return;
+    }
+    const specMap = Object.fromEntries(proj.specs.map(s => [s.slug, s]));
+    const rmSpecs = [];
+    const seenSpec = new Set();
+    rm.milestones.forEach(ms => {
+      ms.specs.forEach(slug => {
+        if (!seenSpec.has(slug) && specMap[slug]) {
+          seenSpec.add(slug);
+          rmSpecs.push({ spec: specMap[slug], msId: ms.id });
+        }
+      });
+    });
+    const rmTasks = [];
+    rmSpecs.forEach(({ spec }) => {
+      spec.tasks.forEach(t => rmTasks.push({ task: t, spec }));
+    });
+
+    const isCol = (key) => !!state.xrCollapsed[rm.slug + ':' + key];
+    const rmNodeId = 'rm:' + rm.slug;
+    const allNodeKeys = [
+      rmNodeId,
+      ...rm.milestones.map(m => 'ms:' + m.id),
+      ...rmSpecs.map(({ spec }) => 'sp:' + spec.slug),
+      ...rmTasks.map(({ spec, task }) => 'tk:' + spec.slug + ':' + task.id)
+    ];
+
+    // Build graph edges across 4 columns (through AC anchors)
+    const edges = [];
+    // 1) Roadmap AC -> Milestone AC (or Milestone node)
+    rm.milestones.forEach(ms => {
+      ms.acs.forEach(acId => {
+        edges.push({
+          fromNode: rmNodeId, fromAnchor: `rmac:${acId}`,
+          toNode: 'ms:' + ms.id, toAnchor: `msac:${ms.id}:${acId}`
+        });
+      });
+    });
+    // 2) Milestone AC -> Spec (and Spec ACs)
+    rm.milestones.forEach(ms => {
+      const mSpecs = ms.specs.map(s => specMap[s]).filter(Boolean);
+      ms.acs.forEach((acId, ai) => {
+        if (!mSpecs.length) return;
+        const targets = mSpecs.length === 1 ? mSpecs : (ms.acs.length === 1 ? mSpecs : [mSpecs[ai % mSpecs.length]]);
+        targets.forEach(sp => {
+          edges.push({
+            fromNode: 'ms:' + ms.id, fromAnchor: `msac:${ms.id}:${acId}`,
+            toNode: 'sp:' + sp.slug, toAnchor: `sp:${sp.slug}`
+          });
+        });
+        if (ai === ms.acs.length - 1 && mSpecs.length > ms.acs.length) {
+          for (let si = ms.acs.length; si < mSpecs.length; si++) {
+            edges.push({
+              fromNode: 'ms:' + ms.id, fromAnchor: `msac:${ms.id}:${acId}`,
+              toNode: 'sp:' + mSpecs[si].slug, toAnchor: `sp:${mSpecs[si].slug}`
+            });
+          }
+        }
+      });
+    });
+    // 3) Spec AC -> Task
+    rmSpecs.forEach(({ spec }) => {
+      spec.tasks.forEach(t => {
+        const acs = t.acs && t.acs.length ? t.acs : [];
+        if (!acs.length) {
+          edges.push({ fromNode: 'sp:' + spec.slug, fromAnchor: `sp:${spec.slug}`, toNode: `tk:${spec.slug}:${t.id}`, toAnchor: `tk:${spec.slug}:${t.id}` });
+        } else {
+          acs.forEach(acId => {
+            edges.push({
+              fromNode: 'sp:' + spec.slug, fromAnchor: `spac:${spec.slug}:${acId}`,
+              toNode: `tk:${spec.slug}:${t.id}`, toAnchor: `tk:${spec.slug}:${t.id}`
+            });
+          });
+        }
+      });
+    });
+
+    const zoomPct = Math.round(state.xrZoom * 100);
+    body.innerHTML = `
+      <div class="xr-bar">
+        <div style="display:flex;align-items:center;gap:10px;min-width:0">
+          <b>${esc(rm.title)}</b>
+          <span style="font-size:12px;color:var(--tx-3)">${rm.acs.length} AC · ${rm.milestones.length} 里程碑 · ${rmSpecs.length} Spec · ${rmTasks.length} 任务</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px">
+          <button class="btn sm" id="xrExpandAll">全部展开</button>
+          <button class="btn sm" id="xrCollapseAll">全部折叠</button>
+          <span style="width:1px;height:16px;background:var(--bd-1);margin:0 4px"></span>
+          <button class="btn sm" id="xrZoomOut">−</button>
+          <span style="font-family:var(--mono);font-size:11.5px;min-width:38px;text-align:center">${zoomPct}%</span>
+          <button class="btn sm" id="xrZoomIn">+</button>
+          <button class="btn sm" id="xrZoomReset">100%</button>
+        </div>
+      </div>
+      <div class="xr-viewport" id="xrViewport">
+        <div class="xr-stage" id="xrStage" style="transform:scale(${state.xrZoom})">
+          <svg class="xr-svg" id="xrSvg"></svg>
+          <div class="xr-cols">
+            <!-- Col 1: Roadmap -->
+            <div class="xr-col">
+              <div class="xr-col-h"><span>Roadmap</span><span>1</span></div>
+              <div class="xr-node" data-xnode="${esc(rmNodeId)}">
+                <div class="xr-node-h" data-xopen="roadmap:${esc(rm.slug)}">
+                  <button type="button" class="xr-caret" data-xcaret="${esc(rmNodeId)}">${isCol(rmNodeId) ? '▸' : '▾'}</button>
+                  <div class="xr-node-titles">
+                    <div class="xr-node-name">${esc(rm.title)}</div>
+                    <div class="xr-node-slug">${esc(rm.slug)}</div>
+                  </div>
+                  ${statusPill(rm.status, { clickable: true, kind: 'roadmap', id: rm.slug })}
+                </div>
+                ${isCol(rmNodeId) ? '' : `<div class="xr-acs">
+                  ${rm.acs.map(a => `<div class="xr-ac" data-xanchor="rmac:${esc(a.id)}" data-xowner="${esc(rmNodeId)}">
+                    <span class="xr-ac-id">${esc(a.id)}</span>
+                    <span>${esc(a.text)}</span>
+                  </div>`).join('')}
+                </div>`}
+              </div>
+            </div>
+
+            <!-- Col 2: Milestones -->
+            <div class="xr-col">
+              <div class="xr-col-h"><span>Milestone</span><span>${rm.milestones.length}</span></div>
+              ${rm.milestones.map(ms => {
+                const nid = 'ms:' + ms.id;
+                const col = isCol(nid);
+                return `<div class="xr-node" data-xnode="${esc(nid)}">
+                  <div class="xr-node-h" data-xopen="milestone:${esc(rm.slug)}:${esc(ms.id)}">
+                    <button type="button" class="xr-caret" data-xcaret="${esc(nid)}">${col ? '▸' : '▾'}</button>
+                    <div class="xr-node-titles">
+                      <div class="xr-node-name">${esc(ms.title)}</div>
+                      <div class="xr-node-slug">${esc(ms.id)}</div>
+                    </div>
+                    ${statusPill(ms.status, { clickable: true, kind: 'milestone', id: rm.slug + ':' + ms.id })}
+                  </div>
+                  ${col ? '' : `<div class="xr-acs">
+                    ${ms.acs.map(acId => {
+                      const found = rm.acs.find(a => a.id === acId);
+                      return `<div class="xr-ac" data-xanchor="msac:${esc(ms.id)}:${esc(acId)}" data-xowner="${esc(nid)}">
+                        <span class="xr-ac-id">${esc(acId)}</span>
+                        <span>${esc(found ? found.text : acId)}</span>
+                      </div>`;
+                    }).join('')}
+                  </div>`}
+                </div>`;
+              }).join('')}
+            </div>
+
+            <!-- Col 3: Specs -->
+            <div class="xr-col">
+              <div class="xr-col-h"><span>Spec</span><span>${rmSpecs.length}</span></div>
+              ${rmSpecs.map(({ spec }) => {
+                const nid = 'sp:' + spec.slug;
+                const col = isCol(nid);
+                const acs = spec.goals.flatMap(g => g.acs);
+                return `<div class="xr-node" data-xnode="${esc(nid)}" data-xanchor="${esc(nid)}">
+                  <div class="xr-node-h" data-xopen="specSummary:${esc(spec.slug)}">
+                    <button type="button" class="xr-caret" data-xcaret="${esc(nid)}">${col ? '▸' : '▾'}</button>
+                    <div class="xr-node-titles">
+                      <div class="xr-node-name">${esc(spec.title)}</div>
+                      <div class="xr-node-slug">${esc(spec.slug)}</div>
+                    </div>
+                    ${statusPill(spec.status, { clickable: true, kind: 'spec', id: spec.slug, specMode: true })}
+                  </div>
+                  ${col ? '' : `<div class="xr-acs">
+                    ${acs.map(a => `<div class="xr-ac" data-xanchor="spac:${esc(spec.slug)}:${esc(a.id)}" data-xowner="${esc(nid)}">
+                      <span class="xr-ac-id">${esc(a.id)}</span>
+                      <span>${esc(a.text)}</span>
+                    </div>`).join('') || '<div class="xr-ac" style="color:var(--tx-4)">暂无 AC</div>'}
+                  </div>`}
+                </div>`;
+              }).join('')}
+            </div>
+
+            <!-- Col 4: Tasks -->
+            <div class="xr-col">
+              <div class="xr-col-h"><span>Task</span><span>${rmTasks.length}</span></div>
+              ${rmTasks.map(({ spec, task }) => {
+                const nid = `tk:${spec.slug}:${task.id}`;
+                const col = isCol(nid);
+                const acMap = Object.fromEntries(spec.goals.flatMap(g => g.acs).map(a => [a.id, a.text]));
+                return `<div class="xr-node" data-xnode="${esc(nid)}" data-xanchor="${esc(nid)}">
+                  <div class="xr-node-h" data-xopen="taskDetail:${esc(spec.slug)}:${esc(task.id)}">
+                    <button type="button" class="xr-caret" data-xcaret="${esc(nid)}">${col ? '▸' : '▾'}</button>
+                    <div class="xr-node-titles">
+                      <div class="xr-node-name">${esc(task.title)}</div>
+                      <div class="xr-node-slug">${esc(spec.slug)} #${esc(task.id)}</div>
+                    </div>
+                    ${statusPill(task.status, { clickable: true, kind: 'task', id: spec.slug + ':' + task.id })}
+                  </div>
+                  ${col ? '' : `<div class="xr-acs">
+                    ${(task.acs || []).map(aid => `<div class="xr-ac" data-xowner="${esc(nid)}">
+                      <span class="xr-ac-id">${esc(aid)}</span>
+                      <span>${esc(acMap[aid] || aid)}</span>
+                    </div>`).join('') || '<div class="xr-ac" style="color:var(--tx-4)">无直接 AC</div>'}
+                  </div>`}
+                </div>`;
+              }).join('') || '<div style="padding:14px;color:var(--tx-4);font-size:12px">暂无任务</div>'}
+            </div>
+          </div>
+        </div>
+      </div>`;
+
+    $('#xrExpandAll').onclick = () => { allNodeKeys.forEach(k => { state.xrCollapsed[rm.slug + ':' + k] = false; }); renderAll(); };
+    $('#xrCollapseAll').onclick = () => { allNodeKeys.forEach(k => { state.xrCollapsed[rm.slug + ':' + k] = true; }); renderAll(); };
+    $('#xrZoomOut').onclick = () => { state.xrZoom = Math.max(0.7, +(state.xrZoom - 0.1).toFixed(2)); renderAll(); };
+    $('#xrZoomIn').onclick = () => { state.xrZoom = Math.min(1.3, +(state.xrZoom + 0.1).toFixed(2)); renderAll(); };
+    $('#xrZoomReset').onclick = () => { state.xrZoom = 1; renderAll(); };
+
+    body.querySelectorAll('[data-xcaret]').forEach(b => b.onclick = (e) => {
+      e.stopPropagation();
+      const k = rm.slug + ':' + b.dataset.xcaret;
+      state.xrCollapsed[k] = !state.xrCollapsed[k];
+      renderAll();
+    });
+    body.querySelectorAll('[data-xopen]').forEach(el => el.onclick = (e) => {
+      if (e.target.closest('[data-xcaret]') || e.target.closest('[data-tr-kind]')) return;
+      const parts = el.dataset.xopen.split(':');
+      const kind = parts[0];
+      if (kind === 'roadmap') pushModal({ type: 'roadmap', rm });
+      else if (kind === 'milestone') {
+        const ms = rm.milestones.find(x => x.id === parts[2]);
+        if (ms) pushModal({ type: 'milestone', rm, ms });
+      } else if (kind === 'specSummary') {
+        const sp = specMap[parts[1]];
+        if (sp) pushModal({ type: 'specSummary', spec: sp });
+      } else if (kind === 'taskDetail') {
+        const sp = specMap[parts[1]];
+        const t = sp?.tasks.find(x => x.id === parts[2]);
+        if (sp && t) pushModal({ type: 'taskDetail', spec: sp, task: t });
+      }
+    });
+
+    const nodeStatusMap = { [rmNodeId]: rm.status };
+    rm.milestones.forEach(m => { nodeStatusMap['ms:' + m.id] = m.status; });
+    rmSpecs.forEach(({ spec }) => { nodeStatusMap['sp:' + spec.slug] = spec.status; });
+    rmTasks.forEach(({ spec, task }) => { nodeStatusMap[`tk:${spec.slug}:${task.id}`] = task.status; });
+
+    bindTransitionPills(body);
+    requestAnimationFrame(() => drawXrayWires(body, edges, nodeStatusMap));
+  }
+
+  function drawXrayWires(body, edges, nodeStatusMap) {
+    const stage = body.querySelector('#xrStage');
+    const svg = body.querySelector('#xrSvg');
+    if (!stage || !svg) return;
+    const scale = state.xrZoom || 1;
+    const sr = stage.getBoundingClientRect();
+    let paths = '';
+    edges.forEach((ed, idx) => {
+      const fromEl = stage.querySelector(`[data-xanchor="${ed.fromAnchor}"]`) || stage.querySelector(`[data-xnode="${ed.fromNode}"]`);
+      const toEl = stage.querySelector(`[data-xanchor="${ed.toAnchor}"]`) || stage.querySelector(`[data-xnode="${ed.toNode}"]`);
+      if (!fromEl || !toEl) return;
+      const fr = fromEl.getBoundingClientRect();
+      const tr = toEl.getBoundingClientRect();
+      const x1 = (fr.right - sr.left) / scale;
+      const y1 = (fr.top - sr.top + fr.height / 2) / scale;
+      const x2 = (tr.left - sr.left) / scale;
+      const y2 = (tr.top - sr.top + tr.height / 2) / scale;
+      const cx = (x1 + x2) / 2;
+      paths += `<path d="M ${x1} ${y1} C ${cx} ${y1}, ${cx} ${y2}, ${x2} ${y2}" fill="none" stroke="#cbd5e1" stroke-width="1.3" data-xe="${idx}" />`;
+    });
+    svg.innerHTML = paths;
+
+    const highlightChain = (seedNodeId, seedAnchorId) => {
+      const upHitNodes = new Set(), upHitEdges = new Set();
+      const dnHitNodes = new Set(), dnHitEdges = new Set();
+      const hitAnchors = new Set(seedAnchorId ? [seedAnchorId] : []);
+
+      // 1) Strictly upstream (to -> from)
+      const upNodes = new Set((!seedAnchorId || seedAnchorId.startsWith('spac:')) ? [seedNodeId] : []);
+      const upAnchors = new Set(seedAnchorId ? [seedAnchorId] : []);
+      let changed = true;
+      while (changed) {
+        changed = false;
+        edges.forEach((ed, idx) => {
+          if (upHitEdges.has(idx)) return;
+          if (upAnchors.has(ed.toAnchor) || upNodes.has(ed.toNode)) {
+            upHitEdges.add(idx);
+            upHitNodes.add(ed.fromNode);
+            if (ed.toNode !== seedNodeId) upHitNodes.add(ed.toNode);
+            hitAnchors.add(ed.fromAnchor); hitAnchors.add(ed.toAnchor);
+            upAnchors.add(ed.fromAnchor);
+            if (!ed.fromAnchor.startsWith('msac:') && !ed.fromAnchor.startsWith('rmac:')) upNodes.add(ed.fromNode);
+            changed = true;
+          }
+        });
+      }
+
+      // 2) Strictly downstream (from -> to)
+      const dnNodes = new Set(seedAnchorId ? [] : [seedNodeId]);
+      const dnAnchors = new Set(seedAnchorId ? [seedAnchorId] : []);
+      changed = true;
+      while (changed) {
+        changed = false;
+        edges.forEach((ed, idx) => {
+          if (dnHitEdges.has(idx) || upHitEdges.has(idx)) return;
+          if (dnAnchors.has(ed.fromAnchor) || dnNodes.has(ed.fromNode)) {
+            dnHitEdges.add(idx);
+            dnHitNodes.add(ed.toNode);
+            hitAnchors.add(ed.fromAnchor); hitAnchors.add(ed.toAnchor);
+            dnAnchors.add(ed.toAnchor);
+            if (!ed.toAnchor.startsWith('msac:')) dnNodes.add(ed.toNode);
+            changed = true;
+          }
+        });
+      }
+
+      const allHitNodes = new Set([seedNodeId, ...upHitNodes, ...dnHitNodes]);
+      stage.querySelectorAll('[data-xnode]').forEach(el => {
+        const nid = el.dataset.xnode;
+        el.classList.remove('hl', 'hl-pass', 'hl-wait', 'hl-block', 'dim');
+        if (nid === seedNodeId || dnHitNodes.has(nid)) {
+          el.classList.add('hl');
+        } else if (upHitNodes.has(nid)) {
+          const st = nodeStatusMap[nid];
+          el.classList.add(st === 'completed' ? 'hl-pass' : st === 'blocked' ? 'hl-block' : 'hl-wait');
+        } else {
+          el.classList.add('dim');
+        }
+      });
+      stage.querySelectorAll('.xr-ac').forEach(el => {
+        const a = el.dataset.xanchor;
+        const on = a ? hitAnchors.has(a) : allHitNodes.has(el.dataset.xowner);
+        el.classList.toggle('hl', on && allHitNodes.has(el.dataset.xowner));
+        el.classList.toggle('dim', !on);
+      });
+      svg.querySelectorAll('path[data-xe]').forEach(p => {
+        const idx = Number(p.dataset.xe);
+        const ed = edges[idx];
+        if (upHitEdges.has(idx)) {
+          const st = nodeStatusMap[ed.fromNode];
+          const c = st === 'completed' ? '#4ade80' : st === 'blocked' ? '#f87171' : '#fbbf24';
+          p.setAttribute('stroke', c);
+          p.setAttribute('stroke-width', '1.4');
+        } else if (dnHitEdges.has(idx)) {
+          p.setAttribute('stroke', '#93c5fd');
+          p.setAttribute('stroke-width', '1.4');
+        } else {
+          p.setAttribute('stroke', '#e5e7eb');
+          p.setAttribute('stroke-width', '1');
+        }
+      });
+    };
+
+    const clearChain = () => {
+      stage.querySelectorAll('.hl, .hl-pass, .hl-wait, .hl-block, .dim').forEach(el => el.classList.remove('hl', 'hl-pass', 'hl-wait', 'hl-block', 'dim'));
+      svg.querySelectorAll('path[data-xe]').forEach(p => { p.setAttribute('stroke', '#cbd5e1'); p.setAttribute('stroke-width', '1.3'); });
+    };
+
+    stage.querySelectorAll('[data-xnode]').forEach(el => {
+      el.onmouseenter = () => highlightChain(el.dataset.xnode, null);
+      el.onmouseleave = clearChain;
+    });
+    stage.querySelectorAll('.xr-ac[data-xanchor]').forEach(el => {
+      el.onmouseenter = (e) => { e.stopPropagation(); highlightChain(el.dataset.xowner, el.dataset.xanchor); };
+      el.onmouseleave = clearChain;
+    });
   }
 
   function renderSpecDetail(body, proj, sp) {
@@ -1604,9 +2064,9 @@
           </div>`).join('')}
         </div>
         <div class="dag-legend">
-          <span><i style="background:#16a34a"></i>前置已完成</span>
-          <span><i style="background:#94a3b8"></i>前置未完成</span>
-          <span>悬停节点高亮上下游依赖，点击打开任务详情</span>
+          <span><i style="background:#4ade80"></i>可通过前置（已完成）</span>
+          <span><i style="background:#fbbf24"></i>不可通过前置（未完成）</span>
+          <span><i style="background:#f87171"></i>受阻前置</span>
         </div>
       </div>`;
       container.querySelectorAll('[data-dag-task]').forEach(el => el.onclick = () => pushModal({type:'taskDetail',spec:sp,task:sp.tasks.find(x=>x.id===el.dataset.dagTask)}));
@@ -1627,53 +2087,124 @@
     if (!canvas || !svg) return;
     const cr = canvas.getBoundingClientRect();
     const byId = Object.fromEntries(sp.tasks.map(t => [t.id, t]));
+    const mkMarker = (id, color) => `<marker id="${id}" viewBox="0 0 10 10" refX="1.5" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M 1.5 1.8 L 8.5 5 L 1.5 8.2 Z" fill="#ffffff" stroke="${color}" stroke-width="1.2" stroke-linejoin="round" /></marker>`;
     const defs = `<defs>
-      <marker id="arrG_${scopeKey}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#16a34a" /></marker>
-      <marker id="arrN_${scopeKey}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#94a3b8" /></marker>
-      <marker id="arrB_${scopeKey}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#2563eb" /></marker>
-      <marker id="arrD_${scopeKey}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#e5e7eb" /></marker>
+      ${mkMarker(`arrG_${scopeKey}`, '#4ade80')}
+      ${mkMarker(`arrW_${scopeKey}`, '#fbbf24')}
+      ${mkMarker(`arrR_${scopeKey}`, '#f87171')}
+      ${mkMarker(`arrN_${scopeKey}`, '#94a3b8')}
+      ${mkMarker(`arrB_${scopeKey}`, '#93c5fd')}
+      ${mkMarker(`arrD_${scopeKey}`, '#e5e7eb')}
     </defs>`;
-    let paths = '';
+
+    const outCount = {}, outSeen = {};
+    const inCount = {}, inSeen = {};
+    const edges = [];
     sp.tasks.forEach(t => {
-      const toEl = canvas.querySelector(`[data-dag-task="${t.id}"]`);
-      if (!toEl) return;
-      const tr = toEl.getBoundingClientRect();
-      const x2 = tr.left - cr.left + tr.width / 2;
-      const y2 = tr.top - cr.top - 2;
-      (t.deps || []).forEach(depId => {
-        const fromEl = canvas.querySelector(`[data-dag-task="${depId}"]`);
-        if (!fromEl) return;
-        const fr = fromEl.getBoundingClientRect();
-        const x1 = fr.left - cr.left + fr.width / 2;
-        const y1 = fr.bottom - cr.top;
-        const cy = (y1 + y2) / 2;
-        const done = byId[depId]?.status === 'completed';
-        const stroke = done ? '#16a34a' : '#94a3b8';
-        const marker = done ? `url(#arrG_${scopeKey})` : `url(#arrN_${scopeKey})`;
-        paths += `<path d="M ${x1} ${y1} C ${x1} ${cy}, ${x2} ${cy}, ${x2} ${y2}" fill="none" stroke="${stroke}" stroke-width="1.6" marker-end="${marker}" data-df="${esc(depId)}" data-dt="${esc(t.id)}" data-done="${done?'1':'0'}" />`;
+      (t.deps || []).forEach(d => {
+        if (!byId[d]) return;
+        outCount[d] = (outCount[d] || 0) + 1;
+        inCount[t.id] = (inCount[t.id] || 0) + 1;
+        edges.push({ from: d, to: t.id });
       });
     });
+
+    const baseStyleForDep = (depId) => {
+      const st = byId[depId]?.status;
+      if (st === 'completed') return { color: '#4ade80', marker: `url(#arrG_${scopeKey})` };
+      if (st === 'blocked') return { color: '#f87171', marker: `url(#arrR_${scopeKey})` };
+      return { color: '#94a3b8', marker: `url(#arrN_${scopeKey})` };
+    };
+
+    let paths = '';
+    edges.forEach((ed, idx) => {
+      const fromEl = canvas.querySelector(`[data-dag-task="${ed.from}"]`);
+      const toEl = canvas.querySelector(`[data-dag-task="${ed.to}"]`);
+      if (!fromEl || !toEl) return;
+      const fr = fromEl.getBoundingClientRect(), tr = toEl.getBoundingClientRect();
+      const oi = outSeen[ed.from] || 0; outSeen[ed.from] = oi + 1;
+      const ii = inSeen[ed.to] || 0; inSeen[ed.to] = ii + 1;
+      const oSpread = outCount[ed.from] > 1 ? (oi - (outCount[ed.from] - 1) / 2) * 26 : 0;
+      const iSpread = inCount[ed.to] > 1 ? (ii - (inCount[ed.to] - 1) / 2) * 26 : 0;
+
+      const x1 = fr.left - cr.left + fr.width / 2 + oSpread;
+      const y1 = fr.bottom - cr.top;
+      const x2 = tr.left - cr.left + tr.width / 2 + iSpread;
+      const y2 = tr.top - cr.top - 7;
+      const dy = Math.max(18, (y2 - y1) * 0.52);
+      const bs = baseStyleForDep(ed.from);
+      paths += `<path d="M ${x1} ${y1} C ${x1} ${y1 + dy}, ${x2} ${y2 - dy}, ${x2} ${y2}" fill="none" stroke="${bs.color}" stroke-width="1.15" stroke-linecap="round" marker-end="${bs.marker}" data-ei="${idx}" data-df="${esc(ed.from)}" data-dt="${esc(ed.to)}" />`;
+    });
     svg.innerHTML = defs + paths;
-    const hl = (id) => {
-      svg.querySelectorAll('path[data-df]').forEach(p => {
-        const hit = p.dataset.df === id || p.dataset.dt === id;
-        p.setAttribute('stroke', hit ? '#2563eb' : '#e5e7eb');
-        p.setAttribute('stroke-width', hit ? '2.2' : '1.2');
-        p.setAttribute('marker-end', hit ? `url(#arrB_${scopeKey})` : `url(#arrD_${scopeKey})`);
-        if (hit) {
-          canvas.querySelector(`[data-dag-task="${p.dataset.df}"]`)?.classList.add('hl');
-          canvas.querySelector(`[data-dag-task="${p.dataset.dt}"]`)?.classList.add('hl');
+
+    const hl = (seedId) => {
+      const ancNodes = new Set(), ancEdges = new Set();
+      let frontier = new Set([seedId]);
+      while (frontier.size) {
+        const next = new Set();
+        edges.forEach((ed, idx) => {
+          if (frontier.has(ed.to) && !ancEdges.has(idx)) {
+            ancEdges.add(idx);
+            if (!ancNodes.has(ed.from)) { ancNodes.add(ed.from); next.add(ed.from); }
+          }
+        });
+        frontier = next;
+      }
+      const descNodes = new Set(), descEdges = new Set();
+      frontier = new Set([seedId]);
+      while (frontier.size) {
+        const next = new Set();
+        edges.forEach((ed, idx) => {
+          if (frontier.has(ed.from) && !descEdges.has(idx)) {
+            descEdges.add(idx);
+            if (!descNodes.has(ed.to)) { descNodes.add(ed.to); next.add(ed.to); }
+          }
+        });
+        frontier = next;
+      }
+
+      canvas.querySelectorAll('[data-dag-task]').forEach(el => {
+        const id = el.dataset.dagTask;
+        el.classList.remove('hl', 'hl-pass', 'hl-wait', 'hl-block', 'dim');
+        if (id === seedId || descNodes.has(id)) {
+          el.classList.add('hl');
+        } else if (ancNodes.has(id)) {
+          const st = byId[id]?.status;
+          el.classList.add(st === 'completed' ? 'hl-pass' : st === 'blocked' ? 'hl-block' : 'hl-wait');
+        } else {
+          el.classList.add('dim');
+        }
+      });
+
+      svg.querySelectorAll('path[data-ei]').forEach(p => {
+        const idx = Number(p.dataset.ei);
+        const fromSt = byId[p.dataset.df]?.status;
+        if (ancEdges.has(idx)) {
+          const c = fromSt === 'completed' ? '#4ade80' : fromSt === 'blocked' ? '#f87171' : '#fbbf24';
+          const mk = fromSt === 'completed' ? `url(#arrG_${scopeKey})` : fromSt === 'blocked' ? `url(#arrR_${scopeKey})` : `url(#arrW_${scopeKey})`;
+          p.setAttribute('stroke', c);
+          p.setAttribute('stroke-width', '1.4');
+          p.setAttribute('marker-end', mk);
+        } else if (descEdges.has(idx)) {
+          p.setAttribute('stroke', '#93c5fd');
+          p.setAttribute('stroke-width', '1.4');
+          p.setAttribute('marker-end', `url(#arrB_${scopeKey})`);
+        } else {
+          p.setAttribute('stroke', '#e5e7eb');
+          p.setAttribute('stroke-width', '1');
+          p.setAttribute('marker-end', `url(#arrD_${scopeKey})`);
         }
       });
     };
+
     const clr = () => {
-      svg.querySelectorAll('path[data-df]').forEach(p => {
-        const done = p.dataset.done === '1';
-        p.setAttribute('stroke', done ? '#16a34a' : '#94a3b8');
-        p.setAttribute('stroke-width', '1.6');
-        p.setAttribute('marker-end', done ? `url(#arrG_${scopeKey})` : `url(#arrN_${scopeKey})`);
+      canvas.querySelectorAll('[data-dag-task]').forEach(el => el.classList.remove('hl', 'hl-pass', 'hl-wait', 'hl-block', 'dim'));
+      svg.querySelectorAll('path[data-ei]').forEach(p => {
+        const bs = baseStyleForDep(p.dataset.df);
+        p.setAttribute('stroke', bs.color);
+        p.setAttribute('stroke-width', '1.15');
+        p.setAttribute('marker-end', bs.marker);
       });
-      canvas.querySelectorAll('.dag-node.hl').forEach(el => el.classList.remove('hl'));
     };
     canvas.querySelectorAll('[data-dag-task]').forEach(el => {
       el.onmouseenter = () => hl(el.dataset.dagTask);
@@ -1700,7 +2231,7 @@
     map.querySelectorAll('[data-ac-id]').forEach(el => { el.onmouseenter = () => hlWire(map,'ac',el.dataset.acId); el.onmouseleave = () => clrWire(map); });
     map.querySelectorAll('[data-task-id]').forEach(el => { el.onmouseenter = () => hlWire(map,'task',el.dataset.taskId); el.onmouseleave = () => clrWire(map); });
   }
-  function hlWire(map, k, id) { map.querySelectorAll('svg path').forEach(p => { const h = k==='ac'?p.dataset.wireAc===id:p.dataset.wireTask===id; p.setAttribute('stroke',h?'#2563eb':'#e5e7eb'); p.setAttribute('stroke-width',h?'2':'1'); if(h){ map.querySelector(`[data-ac-id="${p.dataset.wireAc}"]`)?.classList.add('hl'); map.querySelector(`[data-task-id="${p.dataset.wireTask}"]`)?.classList.add('hl'); } }); }
+  function hlWire(map, k, id) { map.querySelectorAll('svg path').forEach(p => { const h = k==='ac'?p.dataset.wireAc===id:p.dataset.wireTask===id; p.setAttribute('stroke',h?'#93c5fd':'#e5e7eb'); p.setAttribute('stroke-width',h?'1.4':'1'); if(h){ map.querySelector(`[data-ac-id="${p.dataset.wireAc}"]`)?.classList.add('hl'); map.querySelector(`[data-task-id="${p.dataset.wireTask}"]`)?.classList.add('hl'); } }); }
   function clrWire(map) { map.querySelectorAll('svg path').forEach(p => { p.setAttribute('stroke','#cbd5e1'); p.setAttribute('stroke-width','1.2'); }); map.querySelectorAll('.hl').forEach(e=>e.classList.remove('hl')); }
 
   function renderProjectActiveMerged(body, proj) {
@@ -2758,6 +3289,39 @@
         mountTaskThreeViews(bd.querySelector(`#mtb_${idx}`), m.spec, m.view, 'modal_' + idx);
         bd.querySelectorAll('[data-mtv]').forEach(b => b.onclick = () => { m.view = b.dataset.mtv; renderModals(); });
       }
+      else if (m.type === 'specSummary') {
+        const sp = m.spec;
+        const acs = sp.goals.flatMap(g => g.acs);
+        bd.innerHTML = `<div class="modal">
+          <div class="modal-h">
+            <div style="display:flex;align-items:center;gap:8px">
+              <span>Spec · ${esc(sp.title)}</span>
+              ${statusPill(sp.status, { clickable: true, kind: 'spec', id: sp.slug, specMode: true })}
+            </div>
+            <div style="display:flex;align-items:center;gap:8px">
+              <button class="btn sm primary" id="ssOpenDet_${idx}">进入 Spec 详情</button>
+              <button class="btn sm" data-close-m>✕</button>
+            </div>
+          </div>
+          <div class="modal-b" style="gap:6px">
+            <div class="ovl-kv"><span class="k">Slug</span><span class="v" style="font-family:var(--mono)">${esc(sp.slug)}</span></div>
+            <div class="ovl-kv"><span class="k">归属</span><span class="v">${esc(sp.roadmap)} › ${esc(sp.milestone)}</span></div>
+            <div class="ovl-kv"><span class="k">交付档位</span><span class="v"><span class="pill mono">${esc(sp.tier)}</span></span></div>
+            <div class="ovl-kv"><span class="k">任务进度</span><span class="v">${sp.tasks.filter(t=>t.status==='completed').length} / ${sp.tasks.length} 已完成</span></div>
+            <div class="ovl-kv"><span class="k">验收判据</span><span class="v" style="display:flex;flex-direction:column;gap:4px">
+              ${acs.map(a => `<div><span class="pill mono" style="margin-right:6px">${esc(a.id)}</span>${esc(a.text)}</div>`).join('') || '<span style="color:var(--tx-3)">暂无 AC</span>'}
+            </span></div>
+          </div>
+        </div>`;
+        host.appendChild(bd);
+        bindTransitionPills(bd);
+        bd.querySelector(`#ssOpenDet_${idx}`).onclick = () => {
+          state.modals = [];
+          state.currentRoadmapXray = null;
+          state.currentSpecSlug = sp.slug;
+          renderAll();
+        };
+      }
       else if (m.type === 'taskDetail') {
         const t = m.task;
         const acMap = {};
@@ -2785,7 +3349,6 @@
               ${tl.map(x => `<div class="tl-line"><span class="tm">${esc(x[0])}</span><span>${esc(x[1])}</span></div>`).join('')}
             </span></div>
           </div>
-          <div class="modal-f"><button class="btn" data-close-m>关闭 (Esc)</button></div>
         </div>`;
         host.appendChild(bd);
         bindTransitionPills(bd);
@@ -2903,10 +3466,7 @@
             <button class="btn sm" data-close-m>✕</button>
           </div>
           <div class="modal-b" style="padding:12px 16px">
-            <div style="font-size:12px;color:var(--tx-3);display:flex;justify-content:space-between">
-              <span>${esc(subtitle)}</span>
-              <span>悬停任意 AC 或${isRm?'里程碑':'Spec'}高亮对应承载连线</span>
-            </div>
+            <div style="font-size:12px;color:var(--tx-3)">${esc(subtitle)}</div>
             <div class="blk">
               <div class="blk-h">
                 <span>${isRm ? 'Roadmap AC' : '里程碑 AC'} (${leftNodes.length})</span>
@@ -2971,8 +3531,8 @@
           const hl = (side, id) => {
             svg.querySelectorAll('path').forEach(p => {
               const hit = side === 'l' ? p.dataset.eFrom === id : p.dataset.eTo === id;
-              p.setAttribute('stroke', hit ? '#2563eb' : '#e5e7eb');
-              p.setAttribute('stroke-width', hit ? '2.2' : '1');
+              p.setAttribute('stroke', hit ? '#93c5fd' : '#e5e7eb');
+              p.setAttribute('stroke-width', hit ? '1.4' : '1');
               if (hit) {
                 map.querySelector(`[data-l-node="${p.dataset.eFrom}"]`)?.classList.add('hl');
                 map.querySelector(`[data-r-node="${p.dataset.eTo}"]`)?.classList.add('hl');
@@ -3161,7 +3721,7 @@
   });
 
   document.addEventListener('click', (e) => {
-    if (!e.target.closest('#popoverHost') && !e.target.closest('#crumbProjChip') && !e.target.closest('select.select')) {
+    if (!e.target.closest('#popoverHost') && !e.target.closest('#crumbProjChip') && !e.target.closest('#crumbRmChip') && !e.target.closest('select.select')) {
       activeCustomSelect = null;
       closePopover();
     }
@@ -3174,7 +3734,7 @@
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); pushModal({ type: 'cmd' }); }
     if (e.ctrlKey && e.altKey && e.key.toLowerCase() === 'g') { e.preventDefault(); jumpToActiveDecisions(); }
   });
-  window.addEventListener('resize', () => { if (state.nav==='projects' && state.currentSpecSlug && (state.detailTaskView==='ac' || state.detailTaskView==='dag')) renderAll(); });
+  window.addEventListener('resize', () => { if (state.nav==='projects' && (state.currentRoadmapXray || (state.currentSpecSlug && (state.detailTaskView==='ac' || state.detailTaskView==='dag')))) renderAll(); });
 
   renderAll();
 })();
