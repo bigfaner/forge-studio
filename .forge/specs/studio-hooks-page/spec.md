@@ -44,6 +44,7 @@ flowchart LR
 | `crates/forge-ui/src/hooks_page.rs`（新增） | 页面模块：业务状态 + 迁移函数 + 三栏页 layout；数据经 `forge_agents::views::hook_view` |
 | `crates/forge-ui/src/pages.rs` | 加一条登记 |
 | `crates/forge-ui/src/catalog.rs` | 复用 exe 定位；hooks 文件路径解析，调用 `hook_view` |
+| `lints/src/lib.rs` 与其测试 | 新增源码扫描规则：forge-ui 内出现 `hooks_config::` 即红（改受保护文件，用户已批准） |
 
 ## tiers 交付档位
 
@@ -61,4 +62,5 @@ flowchart LR
    - AC: 最右侧说明面板显示所选 Agent 对当前入口的作用与输入字段逐项说明（来自 HookView 的字段说明列表，含按入口标出的必填）；切换 Agent 时同步更新（ui）
 2. G2 质量门
    - AC: cargo gate 全绿；forge-ui 的内部依赖仍只有 forge-agents 与 forge-mcp，且本 spec 不新增依赖（chore）
+   - AC: lints 源码扫描新增一条规则：crates/forge-ui/src 下任何文件出现 hooks_config:: 即红——Hooks 页数据只经 forge_agents::views 取得；规则有正反两例测试（chore）
    - AC: 界面走查使用 release 构建截图取证一张，在 1280 档主区宽度下（ui）

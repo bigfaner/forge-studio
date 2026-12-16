@@ -8,7 +8,7 @@ tier: ui
 取证: release 构建截图 × 1，1280 档
 ```
 
-> **归属修订（用户裁决，2026-12-17）**：读面 `mcp_registration` / `mcp_registered` 归 `capability-views` 交付；本文出现的这两个读面名一律读作 `McpView` 的对应字段（形态 / 落点 / 重复策略 / 条目文本 / 手工命令 / 状态），页面只调 `mcp_view`。
+> **归属修订（用户裁决，2026-12-17）**：读面归 `capability-views` 交付；本页数据全部来自 `mcp_view` 返回的 `McpView`（形态 / 落点 / 重复策略 / 条目文本 / 手工命令 / 状态），页面不调用 `install::mcp_*`。
 
 本文说明 MCP 页的使用方式：每条给出「原型锚点（选择器 / 函数名）→ 本 spec 的呈现」。凡因 spec 裁决偏离原型的呈现，集中列在「偏离项」一节；组件与令牌形态沿用应用壳 spec 的 ui-usage.md 口径，正文不重复定义。
 
@@ -57,7 +57,7 @@ flowchart TB
 | 行 | 内容 | 形态 |
 |---|---|---|
 | 1 | 显示名（`identity.display_name`） | mono 加粗 |
-| 2 | 用户级落点形态（`mcp_registration` 返回的落点摘要） | mono 11.5px `--tx-3`；注册表形态显示「注册表（claude mcp add）」，文件形态显示文件名（如 `config.toml`、`mcp_config.json`、`.mcp.json`） |
+| 2 | 用户级落点形态（`McpView` 的形态字段） | mono 11.5px `--tx-3`；注册表形态显示「注册表（claude mcp add）」，文件形态显示文件名（如 `config.toml`、`mcp_config.json`、`.mcp.json`） |
 | 3 | 登记状态徽标 | `.pill` 形态：已登记=绿、未登记=中性、注册表形态=中性「注册表」、文件不可解析=琥珀（见 §2.4 状态词汇） |
 
 - **与 Agent 集成页左栏的区分判据**（同 `.item-card` 家族，逐位对照时看内容行）：
@@ -81,21 +81,21 @@ flowchart TB
 
 | 键 | 值来源 | 形态 |
 |---|---|---|
-| 形态 | `mcp_registration(...).format` | 中文文案：注册表 / JSON 条目 / JSON 条目（含 eager 清单）/ TOML 表 |
+| 形态 | `McpView.format` | 中文文案：注册表 / JSON 条目 / JSON 条目（含 eager 清单）/ TOML 表 |
 | 落点 | 文件路径或注册表说明 | mono 11.5px；注册表形态显示说明文案「由 `claude mcp add` 写入 Claude Code 内部注册表」 |
-| 重复策略 | 读面返回的重复策略 | 中文文案（已有同名键时的处理语义） |
-| 状态 | `mcp_registered(...)` | pill 徽标（见 2.4）；文件不可解析时琥珀 + 原因 |
+| 重复策略 | `McpView` 的重复策略字段 | 中文文案（已有同名键时的处理语义） |
+| 状态 | `McpView` 的状态字段（`ViewStatus`） | pill 徽标（见 2.4）；文件不可解析时琥珀 + 原因 |
 
 - 选 `.ovl-kv` 而非多个 `.blk` 的理由：四项是同一登记事实的正交属性，键值行密度低、逐项可扫读；`.blk` 家族保留给「块状内容」（条目文本、命令、提示列表）。
 
 ### 2.2 落点路径
 
 - 原型锚点：`blk-tools` 内 `targetAg.paths.mcpUser` 路径文本（mono 11px `--tx-3`，renderMcpPage 第 2896 行）。
-- 本 spec 呈现：完整用户级路径在登记描述的「落点」键值行给出（mono）；条目预览块头右侧保留同款路径文本（§3.2），两处同源（同一读面返回值），不重复计算。
+- 本 spec 呈现：完整用户级路径在登记描述的「落点」键值行给出（mono）；条目预览块头右侧保留同款路径文本（§3.2），两处同源（同一 `McpView`），不重复计算。
 
 ### 2.3 文件不可解析
 
-- 本 spec 呈现：状态行标**琥珀**（amber pill：`--amber-bg / --amber-bd / #92400e` 系，原型 `.decision-blk .blk-h` 的琥珀词汇），值区附原因文本——`mcp_registered` 返回的**带文件名前缀的原因**（如 `config.toml: 无法解析`），原样展示不转译。
+- 本 spec 呈现：状态行标**琥珀**（amber pill：`--amber-bg / --amber-bd / #92400e` 系，原型 `.decision-blk .blk-h` 的琥珀词汇），值区附原因文本——`ViewStatus::Unavailable` 带出的**带文件名前缀的原因**（如 `config.toml: 无法解析`），原样展示不转译。
 
 ### 2.4 状态词汇（本页全集）
 
@@ -120,7 +120,7 @@ flowchart TB
 ### 3.2 Agent 下拉切换
 
 - 原型锚点：`#selMcpAg` 的 `onchange → renderAll()`（切换后整页重渲）。
-- 本 spec 呈现：下拉列出 AGENTS 全部 Agent，切换即重取该 Agent 的 `mcp_registration` / `mcp_registered` 读面结果，登记描述、条目预览、安装提示三块联动刷新；纯状态迁移有单元测试。
+- 本 spec 呈现：下拉列出 AGENTS 全部 Agent，切换即重取该 Agent 的 `mcp_view` 结果（`McpView`），登记描述、条目预览、安装提示三块联动刷新；纯状态迁移有单元测试。
 
 ### 3.3 JSON 高亮的落地口径（目标形态）
 
@@ -128,8 +128,8 @@ flowchart TB
 - 本 spec 呈现：JSON 形态（`JsonEntry` / `JsonEntryWithEagerTools`）的条目文本用**等宽块 + 同构五色着色**呈现——
   - 等宽块：mono 12px、`#f8fafc` 底、上下 12px/左右 14px 内距（`.json-pre` 尺寸口径），pre 语义不换行、横向滚动；
   - 着色：键 / 字符串 / 数字 / 布尔-null / 标点五类，色值与字重取原型 `.jk/.js/.jn/.jb/.jp` 同值（落到 gpui-kit 即为这五组前景色令牌映射，**可行性由主题映射 Spike 裁定，本文只描述目标形态，不在此下结论**）；
-  - 内容 = `mcp_registration` 返回的条目文本，与安装写入同一渲染与序列化函数（pretty + 换行），页面不复制不重排。
-- TOML 形态（Codex `config.toml`）：呈现为**同一等宽块容器**，内容为 forge 表段（读面渲染产物）；着色以 TOML 语法的同构五色为**目标形态**（键 / 字符串 / 表头 / 注释 / 标点），具体映射同样由主题映射 Spike 给出，本页不自行发明色值。无着色回退态：纯 mono 块亦可接受（Spike 未落地前的降级路径）。
+  - 内容 = `McpView` 的条目文本字段，与安装写入同一渲染与序列化函数（pretty + 换行），页面不复制不重排。
+- TOML 形态（Codex `config.toml`）：呈现为**同一等宽块容器**，内容为 forge 表段（`McpView` 的条目文本字段）；着色以 TOML 语法的同构五色为**目标形态**（键 / 字符串 / 表头 / 注释 / 标点），具体映射同样由主题映射 Spike 给出，本页不自行发明色值。无着色回退态：纯 mono 块亦可接受（Spike 未落地前的降级路径）。
 - eager 工具清单（Antigravity）：条目文本内含 `TOOL_NAMES` 注入的清单（来源 `forge_mcp::tools::TOOL_NAMES`），页面如实渲染，不做折叠或摘要。
 
 ---
@@ -138,11 +138,11 @@ flowchart TB
 
 ### 4.1 状态与说明
 
-- 本 spec 呈现：登记状态徽标用**中性「注册表」pill**；登记描述的「落点」行显示注册表说明（「需在 Claude Code 内查看」语义，文案：**「注册表登记，需在 Claude Code 内查看」**）。本页不发起外部 `claude` 命令（读面以拒绝执行的替身命令执行器证明），因此**没有**「已登记/未登记」二态可显示——徽标恒为中性，不猜状态。
+- 本 spec 呈现：登记状态徽标用**中性「注册表」pill**；登记描述的「落点」行显示注册表说明（「需在 Claude Code 内查看」语义，文案：**「注册表登记，需在 Claude Code 内查看」**）。本页不发起外部 `claude` 命令（`mcp_view` 对注册表形态不读盘，capability-views 以替身命令执行器证明），因此**没有**「已登记/未登记」二态可显示——徽标恒为中性，不猜状态。
 
 ### 4.2 手工命令块
 
-- 本 spec 呈现：条目预览块（`.blk-h`「条目预览」）在注册表形态下显示**两条手工命令**——登记命令与移除命令（文本来自 `mcp_registration` 附带的手工登记/移除命令，与 `registry` 的输出生成函数同源）：
+- 本 spec 呈现：条目预览块（`.blk-h`「条目预览」）在注册表形态下显示**两条手工命令**——登记命令与移除命令（文本来自 `McpView` 的手工命令字段，与 `registry` 的输出生成函数同源）：
   - 命令文本用 `pre.json-pre` 同款等宽块承载（mono 12px、`#f8fafc` 底）——**合适**：`.json-pre` 本质是「等宽 pre 块」，命令是单行/少量行等宽文本，形态同构；不做 JSON 着色，纯 mono 呈现；
   - 每条命令块右下配**复制按钮**（gpui-kit `clipboard` 能力），点击复制命令原文，成功后按钮文案短暂变「已复制」（<2 秒档反馈，不弹 toast）；
   - 移除命令与登记命令分两块或同块两段均可，实现取一即可；推荐同块两段（`.ovl-sec .st` 小标题「登记」/「移除」分段），减少块数量。
@@ -170,7 +170,7 @@ flowchart TB
 | M2 | 左栏是多服务清单（`globalMcps`），每卡含启用开关 `.switch` 与「内置·只读 / 自定义」pill | 左栏是 AGENTS 各 Agent 卡（显示名 / 落点形态 / 登记状态徽标），无开关 | spec 方案：按 Agent 建模，不做启用开关（启用态无状态源） |
 | M3 | 编辑头有「删除」按钮（非内置时） | 无删除 | 同 M1 |
 | M4 | 编辑头有「安装到 Agent」主按钮 + 安装模态 | 无安装入口；登记与移除随 Agent 集成页按 Agent 整体执行 | spec「不做」清单；按钮粒度须与执行粒度一致（沿用 D11 裁决） |
-| M5 | 右栏只有「配置预览 (JSON 高亮)」一块 | 右栏三块：登记描述（形态/落点/重复策略/状态）、条目预览、安装提示 | spec G2 AC 要求；读面 `mcp_registration` / `mcp_registered` 提供数据 |
+| M5 | 右栏只有「配置预览 (JSON 高亮)」一块 | 右栏三块：登记描述（形态/落点/重复策略/状态）、条目预览、安装提示 | spec G2 AC 要求；`mcp_view` 返回的 `McpView` 提供数据 |
 | M6 | 计数「N 项」= MCP 服务数 | 计数「N 个 Agent」= AGENTS 清单数 | 左栏建模对象从服务换为 Agent |
 | M7 | 预览内容 = 整个 `{ mcpServers: {...} }` 配置对象 | 条目预览 = 将写入的 forge 单条条目文本（与安装写入同源） | spec G1 AC：条目文本与安装写入走同一渲染函数 |
 

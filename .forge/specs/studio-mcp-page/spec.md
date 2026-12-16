@@ -44,6 +44,7 @@ flowchart LR
 | `crates/forge-ui/src/mcp_page.rs`（新增） | 页面模块：业务状态 + 迁移函数 + 页 layout；数据经 `forge_agents::views::mcp_view` |
 | `crates/forge-ui/src/pages.rs` | 加一条登记 |
 | `crates/forge-ui/src/catalog.rs` | 复用 exe 定位；调用 `mcp_view` |
+| `lints/src/lib.rs` 与其测试 | 新增源码扫描规则：forge-ui 内出现 `install::mcp_` 即红（改受保护文件，用户已批准） |
 
 ## tiers 交付档位
 
@@ -61,4 +62,5 @@ flowchart LR
    - AC: 右栏列出该 Agent 的安装提示，按作用域过滤（仅项目级的提示不在用户级视图显示）（ui）
 2. G2 质量门
    - AC: cargo gate 全绿；forge-ui 的内部依赖仍只有 forge-agents 与 forge-mcp，且本 spec 不新增依赖（chore）
+   - AC: lints 源码扫描新增一条规则：crates/forge-ui/src 下任何文件出现 install::mcp_ 即红——MCP 页数据只经 forge_agents::views 取得；规则有正反两例测试（chore）
    - AC: 界面走查使用 release 构建截图取证一张（ui）
