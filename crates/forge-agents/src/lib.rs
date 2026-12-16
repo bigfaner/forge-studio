@@ -1,5 +1,6 @@
 mod agents;
 mod definition;
+pub mod envelope;
 mod format;
 pub mod hooks_config;
 mod layout;
@@ -12,6 +13,7 @@ pub use definition::{
     HooksShape, Identity, InstallDefinition, McpConfig, SessionParamMerge, ToolCallShape,
     ToolNames, WorkerDetection, WorkerStartAssembly, agent_index, from_session_prefix,
 };
+pub use envelope::HookOutcome;
 pub use format::{
     DecisionTemplate, EnvelopeFill, ExpertFormat, HookEnvelope, MarkdownRules, McpFormat, TomlRules,
 };

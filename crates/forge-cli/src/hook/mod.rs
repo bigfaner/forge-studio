@@ -26,10 +26,9 @@ use forge_mcp::render::{ExpertProbe, HostAgentDirProbe, ProbeContext};
 use serde_json::{Map, Value};
 
 use crate::install::args::AgentArg;
-use forge_agents::{Agent, ToolCallShape};
+use forge_agents::{Agent, ToolCallShape, envelope::HookOutcome};
 
 use normalize::{EntryKind, NormalizedInput, ToolCall};
-use render::HookOutcome;
 
 /// dsh `worker-core` 核心段资产：任务无关恒定纪律正文（`worker-start` 原样注入）。
 pub(crate) const WORKER_CORE: &str = include_str!("../../assets/prompts/worker-core.md");
@@ -141,7 +140,11 @@ pub(crate) fn execute(
     for diagnostic in &diagnostics_of(&outcome) {
         hook_stderr(diagnostic);
     }
-    Ok(render::render(agent, entry_kind, &outcome))
+    Ok(forge_agents::envelope::render(
+        agent.definition(),
+        entry_kind,
+        &outcome,
+    ))
 }
 
 pub(crate) fn execute_outcome(
