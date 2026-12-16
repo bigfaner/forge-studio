@@ -213,3 +213,135 @@ invalid:
         let ne_right = Agent::ClaudeCode != agent;
         eq_left && eq_right && ne_left && ne_right
     }
+
+---
+id: forge-agent-single-source-agents-fn
+valid:
+  - |
+    // 纯数据 const：无 fn 不报
+    pub const CODEX: AgentDefinition = AgentDefinition {
+        hook: HookDefinition { worker_start: WorkerStartAssembly::Merged },
+    };
+    impl Agent {
+        pub const CODEX_BADGE: &'static str = "codex";
+    }
+  - |
+    // 内联 #[cfg(test)] mod tests 豁免
+    #[cfg(test)]
+    mod tests {
+        fn helper() {}
+        pub fn wrong_first(entry: &HookEntry, d: &AgentDefinition) {}
+    }
+  - |
+    // crates/*/tests/ 目录由 files/ignores 路径级豁免，rule-test 片段不带真实路径，
+    // 以内联 mod tests 形态代表测试侧文件；路径级豁免由 ast-grep scan 全仓回扫核实
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn pin_layouts() {
+            assert_eq!(Agent::ALL.len(), 3);
+        }
+    }
+invalid:
+  - |
+    // src/agents/ 出现任何 fn 即报（f 正向）
+    fn lookup(agent: Agent) -> usize {
+        agent as usize
+    }
+  - |
+    // const fn 同样是函数定义（f 正向）
+    pub const fn badge(agent: Agent) -> &'static str {
+        "codex"
+    }
+  - |
+    // impl 块内的方法也算 fn（f 正向）
+    impl Agent {
+        pub fn describe(&self) -> &'static str {
+            "x"
+        }
+    }
+
+---
+id: forge-agent-single-source-fn-first-param
+valid:
+  - |
+    // 首参 &AgentDefinition：多行签名与返回类型均不报
+    pub fn normalize(
+        definition: &AgentDefinition,
+        entry: EntryKind,
+        raw: &str,
+    ) -> Result<NormalizedInput, NormalizeError> {
+        todo!()
+    }
+  - |
+    // 首参 Agent 与按值 AgentDefinition 不报
+    pub fn install(agent: Agent, root: &Path) {}
+    pub fn consume(definition: AgentDefinition) {}
+  - |
+    // 白名单三项：from_session_prefix / agent_index / RelPath::resolve
+    pub fn from_session_prefix(session_id: &str) -> Option<Agent> {
+        None
+    }
+    pub const fn agent_index(agent: Agent) -> usize {
+        agent as usize
+    }
+    impl RelPath {
+        pub fn resolve(&self, root: &Path) -> PathBuf {
+            root.to_path_buf()
+        }
+    }
+  - |
+    // self/&self 接收者方法不在约定面内（Agent 自身方法）
+    impl Agent {
+        pub const fn definition(self) -> &'static AgentDefinition {
+            todo!()
+        }
+        pub const fn layout(&self, scope: Scope) -> Layout {
+            todo!()
+        }
+    }
+  - |
+    // pub(crate) 与私有 fn 非公开 API，不报
+    pub(crate) const fn as_str(self) -> &'static str {
+        "x"
+    }
+    fn helper(entry: &HookEntry, raw: &str) -> u8 {
+        0
+    }
+  - |
+    // 内联 mod tests 豁免
+    #[cfg(test)]
+    mod tests {
+        pub fn wrong_first(entry: &HookEntry, d: &AgentDefinition) {}
+        fn rendered(agent: Agent, text: &str) -> String {
+            text.to_string()
+        }
+    }
+  - |
+    // crates/*/tests/ 目录由 files/ignores 路径级豁免，rule-test 片段不带真实路径，
+    // 以内联 mod tests 形态代表测试侧文件；路径级豁免由 ast-grep scan 全仓回扫核实
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn pin_envelope_matrix() {
+            assert_eq!(ENVELOPE_CASES.len(), 6);
+        }
+    }
+invalid:
+  - |
+    // 公开函数首参不是 Agent/&AgentDefinition 且不在白名单（g 正向）
+    pub fn install_hooks(entry: &HookEntry, definition: &AgentDefinition) {}
+  - |
+    // AgentDefinition 出现在第二参不算首参约定（g 正向）
+    pub fn swapped(x: u32, definition: &AgentDefinition) {}
+  - |
+    // 零参公开函数同样违反首参约定（g 正向）
+    pub fn zero() -> u8 {
+        0
+    }
+  - |
+    // pub const fn 同在公开 API 约定面内（g 正向）
+    pub const fn badge(marker: &str) -> &'static str {
+        marker
+    }

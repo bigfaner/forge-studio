@@ -128,3 +128,103 @@ rule:
           kind: impl_item
           regex: '(?s)impl ProbeHost'
           stopBy: end
+
+---
+id: forge-agent-single-source-agents-fn
+language: Rust
+severity: error
+files:
+  - "crates/forge-agents/src/agents/**/*.rs"
+ignores:
+  - "**/tests.rs"
+  - "**/tests/**/*.rs"
+message: "src/agents/ 下的应用定义是纯数据，不得出现任何 fn"
+note: |
+  子规则 f（architecture.md §5）：应用定义是纯数据 const，逻辑一律放解释器层
+  （definition.rs / hooks_config.rs / render.rs / normalize.rs / envelope.rs / probe.rs）。
+  内联 #[cfg(test)] mod tests 豁免；crates/*/tests/ 由 files/ignores 路径级豁免，
+  rule-test 片段不带真实路径，路径级豁免由 ast-grep scan 全仓回扫核实。
+rule:
+  all:
+    - kind: function_item
+    - not:
+        inside:
+          stopBy: end
+          any:
+            - kind: mod_item
+            - kind: impl_item
+            - kind: function_item
+          follows:
+            kind: attribute_item
+            regex: '^\s*#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*$'
+            stopBy:
+              not:
+                any:
+                  - kind: attribute_item
+                  - kind: line_comment
+                  - kind: block_comment
+
+---
+id: forge-agent-single-source-fn-first-param
+language: Rust
+severity: error
+files:
+  - "crates/forge-agents/src/**/*.rs"
+ignores:
+  - "**/tests.rs"
+  - "**/tests/**/*.rs"
+message: "forge-agents 公开函数首参必须是 Agent 或 &AgentDefinition（白名单外）"
+note: |
+  子规则 g（architecture.md §5 统一 API 约定）：对外统一 API 的 pub fn 首参为
+  Agent 或 &AgentDefinition；白名单按函数名登记 from_session_prefix / agent_index /
+  RelPath::resolve。首参为 self/&self 的方法（Agent 自身接收者，如 fn definition）
+  不在约定面内，不报。pub(crate) 与私有 fn 非公开 API，不报。
+  首参判定锚 parameters 的首个 parameter（not follows 前序 parameter），类型文本
+  须精确匹配 Agent / &AgentDefinition；带生命周期的引用类型（如 &'a AgentDefinition）
+  为已知不命中面，出现时按本 note 收口。
+  内联 mod tests 与 crates/*/tests/ 豁免，路径级豁免由 ast-grep scan 全仓回扫核实。
+rule:
+  all:
+    - kind: function_item
+    - has:
+        kind: visibility_modifier
+        regex: '^pub$'
+    - not:
+        has:
+          field: name
+          kind: identifier
+          regex: '^(?:from_session_prefix|agent_index|resolve)$'
+    - not:
+        has:
+          field: parameters
+          has:
+            kind: self_parameter
+    - not:
+        has:
+          field: parameters
+          has:
+            kind: parameter
+            all:
+              - not:
+                  follows:
+                    kind: parameter
+                    stopBy: end
+              - has:
+                  field: type
+                  regex: '^(?:&\s*)?AgentDefinition$|^Agent$'
+    - not:
+        inside:
+          stopBy: end
+          any:
+            - kind: mod_item
+            - kind: impl_item
+            - kind: function_item
+          follows:
+            kind: attribute_item
+            regex: '^\s*#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*$'
+            stopBy:
+              not:
+                any:
+                  - kind: attribute_item
+                  - kind: line_comment
+                  - kind: block_comment
