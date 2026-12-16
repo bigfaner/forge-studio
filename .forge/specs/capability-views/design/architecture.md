@@ -2,10 +2,12 @@
 
 spec：`.forge/specs/capability-views/spec.md`（已批准）。本文只做结构与接口设计，不改码。引用一律给真实代码 `文件:行号`。
 
+> **归属修订（用户裁决，2026-12-17）**：hook 与 MCP 的读面（`installed_entries` / `entry_preview` / `mcp_registration` / `mcp_registered`）与 `HookDefinition` 的说明数据由本 spec 交付，与视图函数同在 forge-agents 一处；无状态说明面板组件由本 spec G3 在 `forge-ui/src/widgets.rs` 交付；Hooks 页与 MCP 页的页面模块由各自页面 spec 交付、只消费 View。读面的内部设计（新文件 `install/mcp_read.rs`、复用 `entry_text / forge_table_text / add_command / remove_command`、错误口径对齐 `validate`）沿用 `studio-mcp-page/design/architecture.md` §1.1–§1.2 与 §2，内容有效、归属在本 spec；Hooks 读面的错误口径与 `is_our_group` 泛化沿用 `studio-hooks-page` 原方案段（已并入本 spec G1 AC2–AC3）。
+
 ## 结论先行
 
 1. `views.rs` 放 `crates/forge-agents/src/views.rs`，lib.rs 加 `mod views;` + `pub use`；四个结构**全部 owned**（`String`/`PathBuf`），仅声明侧常量字段用 `&'static str`；**视图函数不返回 `Result`**，读盘/渲染失败进视图内的状态枚举 `ViewStatus::Unavailable(String)`，页面据此标琥珀。
-2. 四个视图函数首参：`skill_view / expert_view / hook_view` 用 `&AgentDefinition`，`mcp_view` 用 `Agent`（与其组合的读面 `install::mcp_registration / mcp_registered` 首参一致，见 studio-mcp-page spec G1）——均满足 lint 子规则 g；内部只按 `ExpertFormat / HooksShape / McpFormat` 分臂。
+2. 四个视图函数首参：`skill_view / expert_view / hook_view` 用 `&AgentDefinition`，`mcp_view` 用 `Agent`（与其组合的读面 `install::mcp_registration / mcp_registered` 首参一致，见本 spec G1）——均满足 lint 子规则 g；内部只按 `ExpertFormat / HooksShape / McpFormat` 分臂。
 3. `HookDefinition` 只加两个字段：`fields: &'static [FieldSpec]`、`purposes: &'static [(HookEntry, &'static str)]`，数据落在三个 `agents/*.rs` const；钉表测试只新增「required ⊆ fields」「purposes 覆盖全部入口」两条断言，不重钉 `install.entries` 与 `input.required` 的具体内容（已有测试钉住，见下文 §3）。
 4. 与在途改动的同文件冲突面集中在 `definition.rs`：`session-identity-boundary` 先行（删 `Identity.session_prefix` 及其测试），本 spec 之后进，只动 `HookDefinition` 结构体与新增测试；`render.rs` 只改两处可见性。
 5. 读面复用不重写：`hook_view` 调 `hooks_config::{installed_entries, entry_preview}`，`mcp_view` 调 `install::{mcp_registration, mcp_registered}`；`hooks_config.rs` 另需提升 `event_name / entry_cli / command` 为 `pub(crate)` 供事件名与命令字段，`render.rs` 提升 `has_disable_model_invocation / is_readonly_expert`。
@@ -233,10 +235,10 @@ pub fn mcp_view(
 - **expert_view**：产物文本来自 `render::render_expert`（`render.rs:210-220`），落点来自 `render::expert_file`（`render.rs:297-307`），种类按 `ExpertFormat` 臂。`sandbox_mode` = `ExpertFormat::Toml(rules)` 且 `is_readonly_expert(正本 tools)`（`render.rs:174-178`，提升 `pub(crate)`）→ `Some(rules.readonly_sandbox_mode)`。`mcp_tool_note` 按 `expert_tool_map` 表内容派生（存在映射为 `&[]` 的条目即该宿主不落盘 MCP 工具，如 `definition.rs:478-513` 的 agy 表）——按表形状，不按应用名。`RenderError` → `Unavailable`。
 - **hook_view**：对 `definition.hook.install.entries`（`definition.rs:66`）逐条装配：
   - `event_name / matcher` 直读条目表；`event_name` 经提升 `pub(crate)` 的 `hooks_config::event_name`（`hooks_config.rs:40-48`），命令经 `hooks_config::command`（`hooks_config.rs:73-80`，提升 `pub(crate)`）；
-  - `preview` 调读面 `hooks_config::entry_preview(definition, entry, exe)`（studio-hooks-page G1 交付，`hooks_config.rs` 新增，纯函数不触盘）；
-  - `installed` 调读面 `hooks_config::installed_entries(definition, hooks_file)`（同上交付）一次，`Ok(list)` 时逐条 `list.contains(&entry)`，`Err(e)` 时整体 `status: Unavailable` 且每条 `Err(format!("{e}"))`；
+  - `preview` 调读面 `hooks_config::entry_preview(definition, entry, exe)`（本 spec G1 交付，`hooks_config.rs` 新增，纯函数不触盘）；
+  - `installed` 调读面 `hooks_config::installed_entries(definition, hooks_file)`（本 spec G1 交付）一次，`Ok(list)` 时逐条 `list.contains(&entry)`，`Err(e)` 时整体 `status: Unavailable` 且每条 `Err(format!("{e}"))`；
   - `purpose / fields` 查 `definition.hook.purposes` 与 `fields`，`required` 以 `input.required`（`definition.rs:99`）为真值按入口标记，required 字段排前。
-- **mcp_view**：`format / duplicate` 直读 `definition.install.layout(scope).mcp`（`layout.rs:21-42`）；`entry_text / target / manual` 调读面 `install::mcp_registration(agent, scope, home_root, project_root, exe, eager_tool_names)`（studio-mcp-page G1 交付，首参 `Agent`，`install/mod.rs:103` 同款参数注入风格）；`registered` 调 `install::mcp_registered(agent, scope, root)`，返回值与 `McpRegistered` 一一映射，`Invalid(reason)` 原样带出；`hints` 过滤 `definition.install.hints`（`definition.rs:40`）按传入 scope 剔除 `HintScope::ProjectOnly`（口径同 `install/mod.rs:329-340`）。
+- **mcp_view**：`format / duplicate` 直读 `definition.install.layout(scope).mcp`（`layout.rs:21-42`）；`entry_text / target / manual` 调读面 `install::mcp_registration(agent, scope, home_root, project_root, exe, eager_tool_names)`（本 spec G1 交付，首参 `Agent`，`install/mod.rs:103` 同款参数注入风格）；`registered` 调 `install::mcp_registered(agent, scope, root)`，返回值与 `McpRegistered` 一一映射，`Invalid(reason)` 原样带出；`hints` 过滤 `definition.install.hints`（`definition.rs:40`）按传入 scope 剔除 `HintScope::ProjectOnly`（口径同 `install/mod.rs:329-340`）。
 
 **错误传递总结**：两个 hook 读面与 mcp_registered 的 `io::Error` 在视图内就地转 `String`（`ViewStatus::Unavailable` / `McpRegistered::Invalid` / `installed: Err`），视图函数零 `Result` 返回；`mcp_registration` 是纯描述函数，无 io 错误面。
 
@@ -298,7 +300,7 @@ pub struct HookDefinition {
 
 ### 3.4 跨 spec 冲突核对
 
-`studio-hooks-page` G1 要求定义承载「作用 + 字段逐项说明」并有测试「字段说明覆盖 required 字段」。核对结论：**同一份数据，不是两份**——本 spec 的 `HookDefinition.fields / purposes` 就是它的「说明数据」，其覆盖性断言由 §3.3 的新增钉表测试满足；studio-hooks-page 的 `tests/hooks_config_read.rs` 不再重复该断言（其 spec 改动范围表 `studio-hooks-page/spec.md:51` 对应同一触点）。需在两份 spec 的执行任务里互相引用，避免实现时建两张表。无死路冲突；`studio-hooks-manage`（表单消费 `HookDefinition.fields`）只读不写，无冲突。
+`studio-hooks-page` 只消费 HookView 的字段说明列表，不另有说明数据。覆盖性断言由 §3.3 的钉表测试满足，读面集成测试不重复该断言。`studio-hooks-manage`（表单消费 `HookDefinition.fields`）只读不写，无冲突。
 
 ---
 
@@ -307,7 +309,8 @@ pub struct HookDefinition {
 | 在途 spec | 触点 | 本 spec 触点 | 冲突面与顺序 |
 |---|---|---|---|
 | `session-identity-boundary`（先行） | `definition.rs` 删 `Identity.session_prefix`（`definition.rs:29`）、删 `from_session_prefix`（`definition.rs:180-190`）及其测试（`definition.rs:517-539`）、改 `normalize.rs` | 同文件改 `HookDefinition`（`definition.rs:55-61`）、新增 `FieldSpec` 类型与两条测试（tests mod 末尾） | **结构体区域零重叠**；测试模块同文件追加——必须等它先落地，避免 tests mod 的增删交错返工两次（spec 头部 `前置` 已写明顺序，spec.md:7）。本 spec 不碰 `Identity`、`normalize.rs` |
-| `install-kernel`（已落地） | `install/mod.rs` 的 `InstallRequest`（`install/mod.rs:74-100`）与 `run` 编排（`install/mod.rs:103-206`） | 本 spec **不改 `install/`**；`mcp_view` 只组合调用 studio-mcp-page 交付的读面 `mcp_registration / mcp_registered` | 无同文件冲突。studio-mcp-page 会在 `install/{mod.rs,mcpjson.rs,mcptoml.rs,registry.rs}` 加读面——那是它的触点，本 spec 的 `views.rs` 只做调用方，`install/` 文件零改动 |
+| `install-kernel`（已落地） | `install/mod.rs` 的 `InstallRequest`（`install/mod.rs:74-100`）与 `run` 编排（`install/mod.rs:103-206`） | 本 spec 在 `install/{mod.rs,mcpjson.rs,mcptoml.rs,registry.rs}` 加读面 `mcp_registration / mcp_registered`，只新增函数、复用既有渲染与读写函数，不改 `InstallRequest` 与 `run` | 同文件追加，无语句重叠；任务卡开工时先核对 install-kernel 已落地版本 |
+| `studio-shell-skills-experts`（先行） | `forge-ui/src/{pages.rs,catalog.rs,widgets.rs}` | G3 在 `widgets.rs` 加说明面板，技能页、专家团页改为渲染 SkillView / ExpertView | 同文件追加；Hooks 页与 MCP 页不在本 spec 建，归各自页面 spec |
 | 本 spec 自身 | `definition.rs`（HookDefinition + FieldSpec + 测试）、`render.rs`（两处可见性：`render.rs:174` `is_readonly_expert`、`render.rs:222` `has_disable_model_invocation`）、`hooks_config.rs`（三处可见性：`event_name / entry_cli / command`）、新增 `views.rs`、`lib.rs`（mod + pub use + 扫描清单） | — | `render.rs` / `hooks_config.rs` 的改动均为单行 `fn` → `pub(crate) fn`，与 `studio-shell-skills-experts`（只消费，不改这两个文件）无冲突 |
 
 同文件改动顺序约定：`session-identity-boundary` → 本 spec 的 `definition.rs`/`render.rs`/`hooks_config.rs` 可见性 → `views.rs` + `lib.rs` → 页面接入（G2，归各页面 spec 的任务）。
@@ -325,16 +328,16 @@ flowchart TB
         AGT["agents/{claude_code,antigravity,codex}.rs<br/>纯数据 const 填充"]
         FMT["format.rs<br/>ExpertFormat · McpFormat"]
         REN["render.rs<br/>render_skill_files/render_expert/expert_file<br/>pub(crate): has_disable_model_invocation · is_readonly_expert"]
-        HC["hooks_config.rs<br/>读面: installed_entries · entry_preview（studio-hooks-page 交付）<br/>pub(crate): event_name · entry_cli · command"]
-        INST["install/<br/>读面: mcp_registration · mcp_registered（studio-mcp-page 交付）"]
+        HC["hooks_config.rs<br/>读面（本 spec 交付）: installed_entries · entry_preview<br/>pub(crate): event_name · entry_cli · command"]
+        INST["install/<br/>读面（本 spec 交付）: mcp_registration · mcp_registered"]
         VW["views.rs（新增）<br/>skill_view/expert_view/hook_view/mcp_view<br/>+ 四个 *View 结构 + ViewStatus"]
         LIB["lib.rs<br/>mod views + pub use + 首参钉表"]
     end
-    subgraph UI["crates/forge-ui（页面各自渲染）"]
-        SP["skills_page / experts_page"]
-        HP["hooks_page"]
-        MP["mcp_page"]
-        W["widgets：徽标行 · 等宽块 · 说明面板"]
+    subgraph UI["crates/forge-ui"]
+        SP["skills_page / experts_page<br/>（本 spec G3 接入）"]
+        HP["hooks_page（studio-hooks-page 交付）"]
+        MP["mcp_page（studio-mcp-page 交付）"]
+        W["widgets：徽标行 · 等宽块 · 说明面板（本 spec G3 交付）"]
     end
     AGT --> DEF
     DEF --> FMT
@@ -359,7 +362,7 @@ flowchart LR
     subgraph DECL["声明侧（schema，纯数据）"]
         HD["HookDefinition<br/>install.entries · input.required<br/>fields · purposes"]
     end
-    subgraph READ["读面（页面 spec 交付，不重写）"]
+    subgraph READ["读面（本 spec G1 交付）"]
         IE["hooks_config::installed_entries"]
         EP["hooks_config::entry_preview"]
         MR["install::mcp_registration"]
@@ -400,5 +403,5 @@ flowchart LR
 ### 5.4 留给实现的三条检查点
 
 1. `lib.rs:91-128` 扫描清单加 `views.rs`，且 `public_fns_first_param_is_definition`（`lib.rs:49-67`）追加四个函数指针。
-2. `hooks_config.rs` 提升 `event_name / entry_cli / command` 为 `pub(crate)` 时，勿改变其签名；`installed_entries / entry_preview` 归 studio-hooks-page 交付，本 spec 任务只做调用，不提前实现。
+2. `hooks_config.rs` 提升 `event_name / entry_cli / command` 为 `pub(crate)` 时，勿改变其签名；`installed_entries / entry_preview` 与 `mcp_registration / mcp_registered` 由本 spec 的读面任务卡先交付，视图任务卡依赖它们。
 3. `views.rs` 内的说明文案（`condition`、`mcp_tool_note`）是解释器层文案，按 Agent 形状书写，不出现 `.claude/.gemini/.codex` 与 `Agent::` 变体（子规则 b/c/d/e）。

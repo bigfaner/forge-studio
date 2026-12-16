@@ -5,7 +5,8 @@ spec: capability-views
 author: test-master
 created: 2026-12
 依据: spec.md（读面归属已裁决）、studio-shell-skills-experts/design/test-strategy.md 范式、install-kernel spec 子规则 g 语义、crates/forge-agents 现有测试落位（#[cfg(test)] 内联 + tests/install_run.rs）与 tempfile dev-dependency 现状
-范围: 只管 forge-agents 侧（views 模块、HookDefinition 扩展、render.rs 两处 pub(crate) 提升）；消费方页面的测试归各自页面 spec
+范围: forge-agents 侧（读面 installed_entries / entry_preview / mcp_registration / mcp_registered、views 模块、HookDefinition 扩展、render.rs 两处 pub(crate) 提升）与 G3 的技能页/专家团页接入、说明面板组件；Hooks 页与 MCP 页的测试归各自页面 spec
+编号说明: 读面归属修订后 spec 为 G1 六条 + G2 三条 + G3 两条；本文用例编号中的 G1.9 / G1.10 对应现行 G2 AC3（视图与读面一致），其余按顺序对应
 ```
 
 ## 0. 总图：测试金字塔
@@ -98,14 +99,9 @@ flowchart TB
 
 - **本 spec（capability-views）**：钉死「视图函数输出 == 声明 + 读面」这一层——视图对同一输入的输出是确定真值，由 G1.5–G1.10 判死。
 - **页面 spec**：只测一条对接断言——「页面取到的预览/数据 == 对同一 Agent 调视图函数的输出」；**不重复测视图内部**（不重验字段说明内容、条件派生、与读面的一致性——那些在本 spec 已判死，页面侧重复断言会形成双份维护且口径漂移）。页面侧的其余测试（渲染、交互、走查）与视图内部完全解耦：视图结构是纯数据，页面侧以固定结构字面量构造即可测渲染，不必真调视图函数（除那条对接断言外）。
+### 测试顺序
 
-### 读面尚未交付时的测试顺序
-
-**裁决：不 stub。** 替身进正式代码违反铁律（替身只落测试进程且经组合根注入；给读面做可切换 stub 即在生产装配路径留测试痕迹），且替身读面会让 G1.9/G1.10 的「与读面一致」断言不可红。建议排序：
-
-1. **第一波（不依赖读面，可先行）**：HookDefinition 扩展 + 全部单元用例（G1.1–G1.8）+ render.rs 两处 pub(crate) 提升。这一波独立可交付、独立可红。
-2. **第二波（排在 studio-hooks-page / studio-mcp-page 的读面交付之后）**：hook_view / mcp_view 装配 + 集成用例 G1.9/G1.10。若读面晚于本 spec 落地，本 spec 就先交第一波，第二波挂起等读面——**不改为「先对替身读面测」的降级方案**；等待期内 views.rs 中 hook_view / mcp_view 可先落纯装配骨架但不合入其集成测试声称的「已完成」，避免假绿。
-3. 页面 spec 的对接断言天然排在本 spec 第二波之后（页面消费视图结构）。
+读面与视图同在本 spec，不做 stub，无两波问题。任务卡顺序：读面（hooks_config / install）与 HookDefinition 扩展先行，views 模块的 hook_view / mcp_view 集成用例（视图与读面逐字段相等）排在读面之后；两者共用同一套 tempdir 装盘夹具。页面 spec 的对接断言排在本 spec 之后（页面消费视图结构）。
 
 ## 5. 质量门要点
 

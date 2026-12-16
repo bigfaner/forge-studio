@@ -3,7 +3,7 @@
 ```yaml
 spec: capability-views
 created: 2026-12
-status: 待评审（第二轮：读面归属已裁决）
+status: 已批准（读面归属已裁决：读面与视图同在本 spec 闭合）
 前置: install-kernel；session-identity-boundary（它对 definition.rs 的删除先行，避免同文件返工两次）；studio-shell-skills-experts（G3 页面接入）
 读面归属（用户裁决修订）: hook 与 MCP 的读面（entry_preview / installed_entries / mcp_registration / mcp_registered）与 HookDefinition 的说明数据由本 spec 交付，与视图函数同在 forge-agents 一处；hooks-page 与 mcp-page 只做页面、消费 View。链路为 读面 → 视图 → 页面渲染，全在本 spec 内闭合。
 消费方: studio-shell-skills-experts（技能页、专家团页）、studio-hooks-page、studio-mcp-page、studio-hooks-manage（表单）
@@ -38,7 +38,7 @@ flowchart LR
   - `ExpertView`：产物文本、产物种类、落点文件、状态。
   - `HookView`：事件名、匹配器、命令、文件落点、字段说明列表、状态。
   - `McpView`：形态、落点或注册表说明、重复策略、条目文本、手工命令、提示、状态。
-- **共用小零件**：`widgets` 里已有的徽标行、等宽文本块、说明面板；不新造「变体组件」。
+- **共用小零件**：徽标行、等宽文本块沿用应用壳 spec 的 `widgets`；无状态说明面板（标题 + 字段行）由本 spec G3 交付，技能页、专家团页与后续 Hooks 页共用；不新造「变体组件」。
 
 ## 改动范围
 
@@ -47,11 +47,15 @@ flowchart LR
 | `crates/forge-agents/src/definition.rs` 与 `agents/*.rs` | `HookDefinition` 新增 `fields: &[FieldSpec]` 与 `purposes`；钉表测试同步 |
 | `crates/forge-agents/src/views.rs`（新增）与 `lib.rs` | 四个视图函数与四个结构，门面公开 |
 | `crates/forge-agents/src/render.rs` | `has_disable_model_invocation`、`is_readonly_expert` 提升为 `pub(crate)` |
-| `crates/forge-agents/src/hooks_config.rs`、`install/` | 不改读面；视图组合调用页面 spec 交付的读面 |
-| 四份页面 spec 的页面模块 | 改为消费对应视图结构 |
+| `crates/forge-agents/src/hooks_config.rs` | 新增公开读面 `installed_entries`、`entry_preview`；`is_our_group` 泛化为形态无关的命中判定（否则直接数组形状的 Agent 全空）；`event_name / entry_cli / command` 提升为 `pub(crate)` |
+| `crates/forge-agents/src/install/{mod.rs,mcpjson.rs,mcptoml.rs,registry.rs}` | 新增公开读面 `mcp_registration`、`mcp_registered`；复用既有条目渲染与读写函数 |
+| `crates/forge-agents/tests/{hooks_config_read.rs,mcp_read.rs}`（新增） | 读面集成测试：临时目录写入后读回；缺失与空文件、非法文件口径；注册表形态以替身命令执行器证明不发起外部命令 |
+| `crates/forge-ui/src/widgets.rs` | 新增无状态说明面板组件 |
+| 技能页、专家团页的页面模块 | 改为渲染 SkillView / ExpertView；Hooks 页与 MCP 页由各自页面 spec 消费 HookView / McpView |
 
 ## tiers 交付档位
 
+- `internal-api`：hook 与 MCP 的读面临时目录集成测试（注册表形态用替身命令执行器）。
 - `function`：声明与四个视图函数，单元测试。
 - `ui`：页面各自渲染，走查在各页面 spec。
 - `chore`：质量门。

@@ -124,7 +124,7 @@ flowchart LR
     M -->|目标 Agent 同步| R
 ```
 
-- 原型锚点：`.split-page`（两栏，`--split-left-w` 可拖）——本页在 split 语义上扩展为三栏：左栏沿用 `.split-left/.item-card` 形态；中栏+右栏经 `resizable` 共享可拖宽度，右栏可折叠（折叠后中栏占满）。说明面板是新的无状态组件（归 studio-hooks-page 交付，本 spec 只消费 HookView 的字段说明列表）。
+- 原型锚点：`.split-page`（两栏，`--split-left-w` 可拖）——本页在 split 语义上扩展为三栏：左栏沿用 `.split-left/.item-card` 形态；中栏+右栏经 `resizable` 共享可拖宽度，右栏可折叠（折叠后中栏占满）。说明面板是无状态组件（本 spec G3 在 widgets 交付，Hooks 页只消费 HookView 的字段说明列表）。
 - 1280 档主区约 1100px，三栏并排偏紧；走查截图在 1280 档取证（含折叠态或拖宽后的取证帧）。
 
 ### 3.2 中栏：HookView 的详情字段
@@ -188,7 +188,7 @@ flowchart LR
 |---|---|---|---|
 | 徽标行 | `.pill` / `.pill.green` / `.pill mono` / `.mini-b` / `multiAgentBadges` | `.pill` 家族、`.mini-b`（10.5px、4px 圆角、title=Agent 名）、`multiAgentBadges` | 四页（列表卡用 `.mini-b`，详情头用 `.pill`） |
 | 等宽文本块 | `.code-area` / `.md-view` / `.preview-area` / `pre.json-pre` | 对应选择器 | 技能页（三段内容）、专家团页（产物）、Hooks 页（命令与片段）、MCP 页（条目与手工命令） |
-| 说明面板 | 无状态面板：标题 + 字段行（mono 字段名 + 说明文本） | 原型 `.blk/.blk-h` 骨架承载；面板组件本体由 studio-hooks-page 交付 | 技能/专家团页（派生字段说明）、Hooks 页（入口作用与字段说明） |
+| 说明面板 | 无状态面板：标题 + 字段行（mono 字段名 + 说明文本） | 原型 `.blk/.blk-h` 骨架承载；面板组件本体由本 spec G3 交付 | 技能/专家团页（派生字段说明）、Hooks 页（入口作用与字段说明） |
 | 文件清单 | `.pkg-tree-h` + `.tree-node` 树 | `.pkg-split` 左窄列 | 仅技能页 |
 
 各页独有部分：技能页 = 文件树 + 三段切换 + 条件产物 pill；专家团页 = 两段切换 + 落点路径文本；Hooks 页 = 三栏布局 + 折叠说明面板 + 按 Agent 分组详情；MCP 页 = Agent 列表卡 + 登记描述 + 手工命令块 + 提示区。四页互不引用对方的渲染函数与模块状态。
