@@ -33,7 +33,7 @@ use forge_agents::{
 use normalize::{EntryKind, NormalizedInput, ToolCall};
 
 /// dsh `worker-core` 核心段资产：任务无关恒定纪律正文（`worker-start` 原样注入）。
-pub(crate) const WORKER_CORE: &str = include_str!("../../assets/prompts/worker-core.md");
+pub(crate) const WORKER_CORE: &str = include_str!("../../../../assets/prompts/worker-core.md");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum EntryArg {

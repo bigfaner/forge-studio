@@ -4,30 +4,22 @@
 
 use std::path::PathBuf;
 
-use forge_agents::{Agent, render_method_text, render_skill_files};
+use forge_agents::{Agent, SKILLS, TENETS, render_method_text, render_skill_files};
 
-const GRILLING: &str = include_str!("../../forge-cli/assets/skills/grilling/SKILL.md");
-const TO_SPEC: &str = include_str!("../../forge-cli/assets/skills/to-spec/SKILL.md");
-const TENETS: &str = include_str!("../../forge-cli/assets/prompts/tenets.md");
-const TO_DESIGN: &str = include_str!("../../forge-cli/assets/skills/to-design/SKILL.md");
-const TO_TASKS: &str = include_str!("../../forge-cli/assets/skills/to-tasks/SKILL.md");
-const RUN_TASKS: &str = include_str!("../../forge-cli/assets/skills/run-tasks/SKILL.md");
-const SUBMIT_TASK: &str = include_str!("../../forge-cli/assets/skills/submit-task/SKILL.md");
-const SKILLS_TEXTS: [(&str, &str); 3] = [
-    ("grilling", GRILLING),
-    ("to-spec", TO_SPEC),
-    ("to-design", TO_DESIGN),
-];
+fn skill(name: &str) -> &'static str {
+    match SKILLS.iter().find(|(known, _)| *known == name) {
+        Some((_, text)) => text,
+        None => unreachable!("公开清单缺技能 {name}"),
+    }
+}
 
-/// (技能名, 正本)，与 forge-cli install/mod.rs 的 SKILLS 清单同序。
-const SKILLS: [(&str, &str); 6] = [
-    ("grilling", GRILLING),
-    ("to-spec", TO_SPEC),
-    ("to-design", TO_DESIGN),
-    ("to-tasks", TO_TASKS),
-    ("run-tasks", RUN_TASKS),
-    ("submit-task", SUBMIT_TASK),
-];
+fn skills_texts() -> [(&'static str, &'static str); 3] {
+    [
+        ("grilling", skill("grilling")),
+        ("to-spec", skill("to-spec")),
+        ("to-design", skill("to-design")),
+    ]
+}
 
 fn rendered(agent: Agent, text: &str) -> String {
     match render_method_text(agent.definition(), text) {
@@ -67,7 +59,7 @@ fn grilling_has_four_steps_and_hands_off_to_to_spec() {
         "Step 4：终局确认",
         "交棒：共识清单",
     ] {
-        assert!(GRILLING.contains(step), "技能缺「{step}」");
+        assert!(skill("grilling").contains(step), "技能缺「{step}」");
     }
     for moved in [
         "create_spec",
@@ -76,7 +68,10 @@ fn grilling_has_four_steps_and_hands_off_to_to_spec() {
         "交付档位",
         "list_specs",
     ] {
-        assert!(!GRILLING.contains(moved), "grilling 不该再承担「{moved}」");
+        assert!(
+            !skill("grilling").contains(moved),
+            "grilling 不该再承担「{moved}」"
+        );
     }
 }
 
@@ -89,7 +84,7 @@ fn grilling_restated_premise_is_the_design_tree_root() {
         "先发散，再收敛",
         "此时不探索代码库、文档与既有 Spec",
     ] {
-        assert!(GRILLING.contains(text), "技能缺「{text}」");
+        assert!(skill("grilling").contains(text), "技能缺「{text}」");
     }
 }
 
@@ -102,7 +97,7 @@ fn grilling_uses_requirements_analysis_vocabulary() {
         "可行性风险",
         "共识清单",
     ] {
-        assert!(GRILLING.contains(text), "技能缺术语「{text}」");
+        assert!(skill("grilling").contains(text), "技能缺术语「{text}」");
     }
     for banned in [
         "共识包",
@@ -112,7 +107,10 @@ fn grilling_uses_requirements_analysis_vocabulary() {
         "沉默假设",
         "触点",
     ] {
-        assert!(!GRILLING.contains(banned), "技能不该用生造词「{banned}」");
+        assert!(
+            !skill("grilling").contains(banned),
+            "技能不该用生造词「{banned}」"
+        );
     }
 }
 
@@ -126,7 +124,7 @@ fn to_spec_has_six_steps() {
         "Step 5：注册",
         "### 提示送审",
     ] {
-        assert!(TO_SPEC.contains(step), "技能缺「{step}」");
+        assert!(skill("to-spec").contains(step), "技能缺「{step}」");
     }
 }
 
@@ -140,22 +138,25 @@ fn to_spec_lists_six_tiers_with_meanings() {
         ("| chore |", "行为中性的工程事务"),
         ("| docs |", "给人读的说明"),
     ] {
-        let row = TO_SPEC
+        let row = skill("to-spec")
             .lines()
             .find(|line| line.starts_with(tier))
             .unwrap_or_default();
         assert!(row.contains(meaning), "档位 {tier} 的含义不对或缺失：{row}");
     }
     assert!(
-        TO_SPEC.contains("## 交付档位") && TO_SPEC.contains("对照下文「交付档位」章定档"),
+        skill("to-spec").contains("## 交付档位")
+            && skill("to-spec").contains("对照下文「交付档位」章定档"),
         "档位章应名为「交付档位」且被 Step 2 指向"
     );
 }
 
 #[test]
 fn to_spec_has_tier_decision_flowchart() {
-    let start = TO_SPEC.find("```mermaid\nflowchart TD").unwrap_or_default();
-    let block = &TO_SPEC[start..];
+    let start = skill("to-spec")
+        .find("```mermaid\nflowchart TD")
+        .unwrap_or_default();
+    let block = &skill("to-spec")[start..];
     assert!(block.contains("交付物是实现代码吗"), "缺判别流程图的首问");
     assert!(
         block.contains("验证需要真实模块或外部资源参与吗"),
@@ -167,7 +168,7 @@ fn to_spec_has_tier_decision_flowchart() {
 #[test]
 fn to_spec_has_startup_rules() {
     for text in ["起步：定位目录与 slug", "可用工具：", "成文前先调"] {
-        assert!(TO_SPEC.contains(text), "技能缺起步规则「{text}」");
+        assert!(skill("to-spec").contains(text), "技能缺起步规则「{text}」");
     }
 }
 
@@ -180,21 +181,25 @@ fn to_spec_has_draft_writing_rules() {
         "AC 判据逐条原子化",
         "改动文件清单",
     ] {
-        assert!(TO_SPEC.contains(text), "技能缺草稿成文规则「{text}」");
+        assert!(
+            skill("to-spec").contains(text),
+            "技能缺草稿成文规则「{text}」"
+        );
     }
 }
 
 #[test]
 fn to_spec_states_slug_rule_and_dedupes_before_resolving_directory() {
-    let dedupe_at = TO_SPEC
+    let dedupe_at = skill("to-spec")
         .find("slug 用小写英文、连字符分词")
         .expect("缺 slug 取值规则");
-    let resolve_at = TO_SPEC
+    let resolve_at = skill("to-spec")
         .find("调 `{{tool:forge_resolve_path}}`（dest = `spec.dir`")
         .expect("缺规格目录解析");
     assert!(dedupe_at < resolve_at, "slug 查重须在解析规格目录之前");
     assert!(
-        rendered(Agent::ClaudeCode, TO_SPEC).contains("成文前先调 `mcp__forge__list_specs` 查重"),
+        rendered(Agent::ClaudeCode, skill("to-spec"))
+            .contains("成文前先调 `mcp__forge__list_specs` 查重"),
         "缺成文前查重"
     );
 }
@@ -202,14 +207,17 @@ fn to_spec_states_slug_rule_and_dedupes_before_resolving_directory() {
 #[test]
 fn to_spec_treats_send_for_review_and_approval_as_consent() {
     assert!(
-        TO_SPEC.contains("用户指向送审或批准，即视为同意"),
+        skill("to-spec").contains("用户指向送审或批准，即视为同意"),
         "缺送审与批准视为同意的规则"
     );
 }
 
 #[test]
 fn to_spec_forbids_delegating_human_only_transitions() {
-    assert!(TO_SPEC.contains("人专流转不代做"), "缺人专流转不代做");
+    assert!(
+        skill("to-spec").contains("人专流转不代做"),
+        "缺人专流转不代做"
+    );
 }
 
 #[test]
@@ -226,7 +234,7 @@ fn skills_do_not_reference_dsh_only_tools_or_skills() {
         "触点",
         "forge_dirs",
     ] {
-        for (name, text) in SKILLS_TEXTS {
+        for (name, text) in skills_texts() {
             assert!(!text.contains(banned), "{name} 不该引用「{banned}」");
         }
     }
@@ -234,7 +242,7 @@ fn skills_do_not_reference_dsh_only_tools_or_skills() {
 
 #[test]
 fn to_spec_resolves_doc_location_via_forge_resolve_path_only() {
-    let rendered = rendered(Agent::ClaudeCode, TO_SPEC);
+    let rendered = rendered(Agent::ClaudeCode, skill("to-spec"));
     assert!(
         rendered.contains("`mcp__forge__forge_resolve_path`（dest = `spec.dir`"),
         "规格目录应经 forge_resolve_path 解析"
@@ -251,7 +259,7 @@ fn canonical_assets_contain_no_host_tool_or_capability_names() {
         "ask_question",
         "invoke_subagent",
     ] {
-        for (name, text) in SKILLS_TEXTS {
+        for (name, text) in skills_texts() {
             assert!(!text.contains(banned), "{name} 正本不该出现「{banned}」");
         }
         assert!(!TENETS.contains(banned), "正本不该出现「{banned}」");
@@ -273,7 +281,7 @@ fn rendered_assets_contain_no_leftover_placeholders() {
 
 #[test]
 fn codex_rendered_skills_and_tenets_use_codex_names_only() {
-    let grilling = rendered(Agent::Codex, GRILLING);
+    let grilling = rendered(Agent::Codex, skill("grilling"));
     for name in ["request_user_input", "spawn_agent"] {
         assert!(
             grilling.contains(name),
@@ -292,7 +300,7 @@ fn codex_rendered_skills_and_tenets_use_codex_names_only() {
         );
     }
 
-    let to_spec = rendered(Agent::Codex, TO_SPEC);
+    let to_spec = rendered(Agent::Codex, skill("to-spec"));
     for name in [
         "mcp__forge__create_spec",
         "mcp__forge__forge_resolve_path",
@@ -325,7 +333,7 @@ fn codex_render_skill_files_generates_openai_yaml_for_grilling_only() {
             Err(e) => unreachable!("{name} 渲染失败：{e}"),
         };
         assert!(files.contains_key(&PathBuf::from("SKILL.md")));
-        if name == "grilling" {
+        if *name == "grilling" {
             assert_eq!(
                 files
                     .get(&PathBuf::from("agents/openai.yaml"))
@@ -343,7 +351,7 @@ fn codex_render_skill_files_generates_openai_yaml_for_grilling_only() {
 
 #[test]
 fn skill_descriptions_state_output_lands_in_forge_spec_store() {
-    for (name, text) in SKILLS_TEXTS {
+    for (name, text) in skills_texts() {
         assert!(
             description(text).contains("Forge 的 spec 库"),
             "{name} description 应写明产出落 Forge 的 spec 库：{}",
@@ -354,7 +362,7 @@ fn skill_descriptions_state_output_lands_in_forge_spec_store() {
 
 #[test]
 fn skill_descriptions_omit_trigger_conditions() {
-    for (name, text) in SKILLS_TEXTS {
+    for (name, text) in skills_texts() {
         let description = description(text);
         assert!(
             !description.contains("何时用") && !description.contains("触发"),
@@ -367,7 +375,7 @@ fn skill_descriptions_omit_trigger_conditions() {
 fn grilling_frontmatter_disables_model_invocation_for_both_hosts() {
     for agent in [Agent::ClaudeCode, Agent::Antigravity] {
         assert!(
-            frontmatter(agent, GRILLING).contains("disable-model-invocation: true"),
+            frontmatter(agent, skill("grilling")).contains("disable-model-invocation: true"),
             "{agent:?} 渲染出的 grilling SKILL.md frontmatter 应含 disable-model-invocation: true"
         );
     }
@@ -377,7 +385,7 @@ fn grilling_frontmatter_disables_model_invocation_for_both_hosts() {
 fn to_spec_frontmatter_allows_model_invocation_for_both_hosts() {
     for agent in [Agent::ClaudeCode, Agent::Antigravity] {
         assert!(
-            !frontmatter(agent, TO_SPEC).contains("disable-model-invocation"),
+            !frontmatter(agent, skill("to-spec")).contains("disable-model-invocation"),
             "{agent:?} 渲染出的 to-spec SKILL.md frontmatter 不该禁用模型触发"
         );
     }
@@ -385,7 +393,7 @@ fn to_spec_frontmatter_allows_model_invocation_for_both_hosts() {
 
 #[test]
 fn claude_code_rendered_skills_use_real_claude_code_tool_names_only() {
-    let grilling = rendered(Agent::ClaudeCode, GRILLING);
+    let grilling = rendered(Agent::ClaudeCode, skill("grilling"));
     for name in ["AskUserQuestion", "Task"] {
         assert!(grilling.contains(name), "grilling 缺真实名「{name}」");
     }
@@ -394,7 +402,7 @@ fn claude_code_rendered_skills_use_real_claude_code_tool_names_only() {
         "grilling 不调 MCP 工具，不该出现 forge 工具名"
     );
 
-    let to_spec = rendered(Agent::ClaudeCode, TO_SPEC);
+    let to_spec = rendered(Agent::ClaudeCode, skill("to-spec"));
     for name in [
         "mcp__forge__create_spec",
         "mcp__forge__forge_resolve_path",
@@ -421,14 +429,14 @@ fn claude_code_rendered_skills_use_real_claude_code_tool_names_only() {
 
 #[test]
 fn agy_rendered_skills_use_antigravity_names_only() {
-    let grilling = rendered(Agent::Antigravity, GRILLING);
+    let grilling = rendered(Agent::Antigravity, skill("grilling"));
     for name in ["ask_question", "invoke_subagent"] {
         assert!(
             grilling.contains(name),
             "grilling 缺 Antigravity 真实名「{name}」"
         );
     }
-    let to_spec = rendered(Agent::Antigravity, TO_SPEC);
+    let to_spec = rendered(Agent::Antigravity, skill("to-spec"));
     assert!(
         to_spec.contains("mcp_forge_forge_resolve_path"),
         "to-spec 缺 Antigravity 真实名「mcp_forge_forge_resolve_path」"
@@ -457,9 +465,9 @@ fn to_design_has_six_steps_and_delegates_subagents_by_name() {
         "ui-designer",
         "test-master",
     ] {
-        assert!(TO_DESIGN.contains(step), "技能缺「{step}」");
+        assert!(skill("to-design").contains(step), "技能缺「{step}」");
     }
-    let rendered = rendered(Agent::ClaudeCode, TO_DESIGN);
+    let rendered = rendered(Agent::ClaudeCode, skill("to-design"));
     assert!(
         rendered.contains("`mcp__forge__forge_resolve_path`（dest = `spec.dir`"),
         "设计目录应经 forge_resolve_path 解析"
@@ -470,7 +478,7 @@ fn to_design_has_six_steps_and_delegates_subagents_by_name() {
 fn to_design_frontmatter_allows_model_invocation_for_both_hosts() {
     for agent in [Agent::ClaudeCode, Agent::Antigravity] {
         assert!(
-            !frontmatter(agent, TO_DESIGN).contains("disable-model-invocation"),
+            !frontmatter(agent, skill("to-design")).contains("disable-model-invocation"),
             "{agent:?} 渲染出的 to-design SKILL.md frontmatter 不该禁用模型触发"
         );
     }

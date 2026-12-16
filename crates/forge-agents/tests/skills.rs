@@ -1,24 +1,7 @@
 //! 拆解技能的内容判据：快照变换逐字节比对、关键文本约束、伪代码到宿主工具名映射。
 //! 编排落盘判据（install::run 驱动）留 forge-cli tests/skills.rs。
 
-use forge_agents::{Agent, render_method_text};
-
-const GRILLING: &str = include_str!("../../forge-cli/assets/skills/grilling/SKILL.md");
-const TO_SPEC: &str = include_str!("../../forge-cli/assets/skills/to-spec/SKILL.md");
-const TO_DESIGN: &str = include_str!("../../forge-cli/assets/skills/to-design/SKILL.md");
-const TO_TASKS: &str = include_str!("../../forge-cli/assets/skills/to-tasks/SKILL.md");
-const RUN_TASKS: &str = include_str!("../../forge-cli/assets/skills/run-tasks/SKILL.md");
-const SUBMIT_TASK: &str = include_str!("../../forge-cli/assets/skills/submit-task/SKILL.md");
-
-/// (技能名, 正本)，与 forge-cli install/mod.rs 的 SKILLS 清单同序。
-const SKILLS: &[(&str, &str)] = &[
-    ("grilling", GRILLING),
-    ("to-spec", TO_SPEC),
-    ("to-design", TO_DESIGN),
-    ("to-tasks", TO_TASKS),
-    ("run-tasks", RUN_TASKS),
-    ("submit-task", SUBMIT_TASK),
-];
+use forge_agents::{Agent, SKILLS, TENETS, render_method_text};
 
 fn must<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
     match result {
@@ -194,7 +177,7 @@ fn grilling_restricts_evidence_debt_to_ui_and_public_api() {
 
 #[test]
 fn tenets_block_carries_no_scheduling_content() {
-    let tenets = include_str!("../../forge-cli/assets/prompts/tenets.md");
+    let tenets = TENETS;
     assert!(!tenets.contains("claim_task"));
     assert!(!tenets.contains("task-loop"));
     assert!(!tenets.contains("worker"));

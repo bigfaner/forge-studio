@@ -12,11 +12,16 @@ use forge_infra::ports::{RunError, RunOutput};
 use forge_agents::{Agent, render_method_text};
 
 use install::{
-    CommandRunner, InstallArgs, TENETS,
+    CommandRunner, InstallArgs, SKILLS, TENETS,
     args::{AgentArg, Scope},
 };
 
-const GRILLING: &str = include_str!("../assets/skills/grilling/SKILL.md");
+fn grilling() -> &'static str {
+    match SKILLS.iter().find(|(name, _)| *name == "grilling") {
+        Some((_, text)) => text,
+        None => unreachable!("公开清单缺技能 grilling"),
+    }
+}
 const BEGIN: &str = "<!-- forge-studio:tenets v0 -->";
 const END: &str = "<!-- /forge-studio:tenets -->";
 
@@ -86,7 +91,7 @@ fn user_install_writes_grilling_skill() {
         .join("SKILL.md");
     assert_eq!(
         must(fs::read_to_string(skill)),
-        claude_rendered(GRILLING),
+        claude_rendered(grilling()),
         "装出的技能应是 Claude Code 渲染产物"
     );
 }
@@ -200,7 +205,7 @@ fn project_install_writes_project_skill_and_keeps_instructions() {
         .join("SKILL.md");
     assert_eq!(
         must(fs::read_to_string(skill)),
-        claude_rendered(GRILLING),
+        claude_rendered(grilling()),
         "装出的技能应是 Claude Code 渲染产物"
     );
     assert_eq!(

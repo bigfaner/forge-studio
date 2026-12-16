@@ -2,6 +2,7 @@
 //! （白名单：`from_session_prefix`、`agent_index`、`RelPath::resolve`），调用方永不按应用名分支。
 
 mod agents;
+mod assets;
 mod definition;
 mod envelope;
 mod format;
@@ -11,6 +12,7 @@ mod normalize;
 mod probe;
 mod render;
 
+pub use assets::{EXPERTS, SKILLS, TENETS};
 pub use definition::{
     AGENTS, Agent, AgentDefinition, CallToolFields, ExpertFileLayout, ExpertToolMap, HintScope,
     HookDefinition, HookEntry, HookEvent, HookInput, HookInstall, HooksShape, Identity,
@@ -95,6 +97,7 @@ mod tests {
         });
         let expected = [
             "lib.rs",
+            "assets.rs",
             "envelope.rs",
             "format.rs",
             "hooks_config.rs",

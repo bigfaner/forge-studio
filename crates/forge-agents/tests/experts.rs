@@ -3,83 +3,7 @@
 
 use std::fs;
 
-use forge_agents::{Agent, MARKER, marker_for, render_expert, render_method_text};
-
-/// 专家正典清单；正本经 `include_str!` 编译内嵌（物理资产随 forge-cli）。
-const EXPERTS: &[(&str, &str)] = &[
-    (
-        "architect",
-        include_str!("../../forge-cli/assets/experts/architect.md"),
-    ),
-    (
-        "design-reviewer",
-        include_str!("../../forge-cli/assets/experts/design-reviewer.md"),
-    ),
-    (
-        "formal-verifier",
-        include_str!("../../forge-cli/assets/experts/formal-verifier.md"),
-    ),
-    (
-        "ui-designer",
-        include_str!("../../forge-cli/assets/experts/ui-designer.md"),
-    ),
-    (
-        "test-master",
-        include_str!("../../forge-cli/assets/experts/test-master.md"),
-    ),
-    (
-        "security-auditor",
-        include_str!("../../forge-cli/assets/experts/security-auditor.md"),
-    ),
-    (
-        "task-reviewer",
-        include_str!("../../forge-cli/assets/experts/task-reviewer.md"),
-    ),
-    (
-        "ac-auditor",
-        include_str!("../../forge-cli/assets/experts/ac-auditor.md"),
-    ),
-    (
-        "feature-builder",
-        include_str!("../../forge-cli/assets/experts/feature-builder.md"),
-    ),
-    (
-        "refactor-surgeon",
-        include_str!("../../forge-cli/assets/experts/refactor-surgeon.md"),
-    ),
-    (
-        "ui-craftsman",
-        include_str!("../../forge-cli/assets/experts/ui-craftsman.md"),
-    ),
-    (
-        "tech-writer",
-        include_str!("../../forge-cli/assets/experts/tech-writer.md"),
-    ),
-    (
-        "test-runner",
-        include_str!("../../forge-cli/assets/experts/test-runner.md"),
-    ),
-    (
-        "test-script-author",
-        include_str!("../../forge-cli/assets/experts/test-script-author.md"),
-    ),
-    (
-        "test-contract-author",
-        include_str!("../../forge-cli/assets/experts/test-contract-author.md"),
-    ),
-    (
-        "test-journey-author",
-        include_str!("../../forge-cli/assets/experts/test-journey-author.md"),
-    ),
-    (
-        "triage-analyst",
-        include_str!("../../forge-cli/assets/experts/triage-analyst.md"),
-    ),
-    (
-        "forge-worker",
-        include_str!("../../forge-cli/assets/experts/forge-worker.md"),
-    ),
-];
+use forge_agents::{Agent, EXPERTS, MARKER, TENETS, marker_for, render_expert, render_method_text};
 
 /// 结算/读面工具：执行阶段专家与通用 worker 白名单必含的 MCP 工具名（档案正本经适配表变换得出）。
 const SETTLEMENT_READ_TOOLS: &[&str] = &[
@@ -333,7 +257,7 @@ fn claude_code_render_matches_pre_change_baseline_byte_for_byte() {
             "{name} 按 Claude Code 渲染与改动前逐字节相同"
         );
     }
-    let tenets = include_str!("../../forge-cli/assets/prompts/tenets.md");
+    let tenets = TENETS;
     if let Some(baseline) = baseline("tenets.md") {
         assert_eq!(
             must(render_method_text(Agent::ClaudeCode.definition(), tenets)).as_bytes(),

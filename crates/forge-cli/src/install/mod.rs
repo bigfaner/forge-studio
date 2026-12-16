@@ -21,37 +21,8 @@ pub(crate) use args::InstallArgs;
 use args::Scope;
 pub(crate) use block::write_atomic;
 use forge_agents::{Agent, AgentDefinition, DuplicatePolicy, HintScope, McpFormat};
+pub(crate) use forge_agents::{SKILLS, TENETS};
 pub(crate) use forge_infra::ports::CommandRunner;
-
-pub(crate) const TENETS: &str = include_str!("../../assets/prompts/tenets.md");
-
-/// (技能名, 正本)；安装落到 agent 应用的 `skills/<技能名>/SKILL.md`。
-pub(crate) const SKILLS: &[(&str, &str)] = &[
-    (
-        "grilling",
-        include_str!("../../assets/skills/grilling/SKILL.md"),
-    ),
-    (
-        "to-spec",
-        include_str!("../../assets/skills/to-spec/SKILL.md"),
-    ),
-    (
-        "to-design",
-        include_str!("../../assets/skills/to-design/SKILL.md"),
-    ),
-    (
-        "to-tasks",
-        include_str!("../../assets/skills/to-tasks/SKILL.md"),
-    ),
-    (
-        "run-tasks",
-        include_str!("../../assets/skills/run-tasks/SKILL.md"),
-    ),
-    (
-        "submit-task",
-        include_str!("../../assets/skills/submit-task/SKILL.md"),
-    ),
-];
 
 #[derive(Debug)]
 pub(crate) enum InstallError {
