@@ -249,3 +249,27 @@ flowchart TB
 | 重扫反馈 | toast 深底白字胶囊（顶部居中、约 2.6s） |
 | 正本跳转 | 点「正本 ↗」切到对应页且对应条目选中（左栏 `.item-card.active`） |
 | exe 缺失 | 拔掉 forge 可执行文件时安装按钮禁用并显示原因文案 |
+
+## 7. 落地映射：原型 CSS → gpui-kit（来源：Spike `.forge/spikes/gpui-theme-mapping/README.md`）
+
+GPUI 没有 CSS。本文所有原型锚点按下列方式落地，**全局令牌走主题 JSON，局部锚点走代码组合**；逐像素复刻 CSS 层叠不是目标形态，等价形态已由 Spike 以 release 构建实测跑通。
+
+| 原型 CSS | gpui-kit 落地 | 依据 |
+|---|---|---|
+| `:root` 调色板（bg-app/surface/subtle/hover/active、bd-1/2/3、tx-1..4、accent、amber/green/red） | 一张主题 JSON（`studio-theme.json`）按名装载进 `ThemeColor`：bg-app→background、bg-surface→popover/sidebar/title_bar、bg-subtle→secondary/muted、bg-hover→secondary_hover、bg-active→secondary_active、bd-1→border、tx-1→foreground、tx-2→secondary_foreground、tx-3→muted_foreground、accent→primary/link/ring、green→success、amber→warning、red→danger | `Theme::update` + `apply_config`（theme/mod.rs:308、schema.rs:1087）；`--bg-hover/active`→`secondary_hover/active`（theme_color.rs:227/231） |
+| bd-2/3、amber-bg、green-bd、tx-4 等软色 | 不进 `ThemeColor`（无语义槽位），应用层 `rgb()` 常量 | Spike 已验证 |
+| 13px 正文、11.5 / 12 / 12.5 / 15px 各级 | 主题 `font_size=13` 为基准；元素级 `text_size(px(n))` 任意小数 px | Spike 实测五档 |
+| `--mono` 等宽族、中文字体 | 主题 `mono_font.family`（Consolas）；元素级 `font_family`（styled.rs:708）；中文用本地化族名 `Microsoft YaHei UI` | Spike 约束一 |
+| `--radius-md/sm/xs`、pill 999px | 主题 `radius=10` 一档；sm/xs 元素级 `rounded(px(6|4))`；pill `rounded_full()`（mod.rs:62） | Spike 实测 |
+| 间距刻度 2–16px | `px(px(n))` / `p_1..p_6` 任意 | — |
+| CSS grid（app-shell 行列、split-page 两列） | `v_flex`/`h_flex` + 固定宽列 `flex_shrink_0` + `flex_1().min_w_0()`（styled.rs:181） | Spike `shell` 模式 |
+| `:hover` / `:active` / `.active` | `Styled::hover`（div.rs:865）、`active`（div.rs:1607）；`.active` 用索引状态 + `when()` | Spike 实测 |
+| `::after` 下划线（subtab） | `relative()` 容器 + `absolute()` 2px 子元素 | Spike 实测 |
+| sticky 表头 | `DataTable` 表头独立渲染天然固定（delegate.rs:77） | Spike 200 行实测 |
+| `text-overflow: ellipsis` | `text_ellipsis()`（styled.rs:89） | Spike 实测 |
+| JSON 五色高亮（`.jk/.js/.jn/.jb/.jp`）、TOML 着色 | 等宽块内逐 token `text_color(rgb())`；Spike 未单独实测着色，按此落地并在走查核对 | 本表 |
+| focus ring | `Theme::focus_ring` / `ring` 令牌 | Spike |
+
+**做不到与替代**：通用 `transition`（侧栏 0.16s 展开）→ 瞬时切换（采用）或 `with_animation` 手写补间（animation.rs:98，只用于少数焦点交互）；伪元素 → `relative` + `absolute` 子元素；CSS 层叠 / `:root` 作用域 → 组合函数 + 全局主题双层；`filter: brightness`、`box-shadow` → 预置 hover 色；任意容器 sticky → 仅组件内建（DataTable / Diff），普通滚动区用「表头独立渲染」结构替代。
+
+证据：`.forge/spikes/gpui-theme-mapping/shell.png`、`widgets.png`（release，1493×1072；像素抽检 `#f7f8fa` / `#ffffff` 逐位命中）。
