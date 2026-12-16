@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use forge_agents::{Agent, AgentDefinition, Scope, agent_index, agents_dir, from_session_prefix};
 use forge_dispatch::brief::{self, GENERIC_WORKER, TRIAGE_ANALYST};
 use forge_dispatch::claim::{ClaimReceipt, ClaimStepInput};
 use forge_infra::ports::EnvProbe;
@@ -30,16 +31,20 @@ pub enum ProbeHost {
 }
 
 impl ProbeHost {
+    /// 下标与 [`Agent`] 变体声明顺序一致（结构 pin，forge-agents 侧有 const 断言）。
+    pub const ALL: [Self; 3] = [Self::ClaudeCode, Self::Antigravity, Self::Codex];
+
     #[must_use]
     pub fn from_session_id(session_id: &str) -> Option<Self> {
-        if session_id.starts_with("claude-code:") {
-            Some(Self::ClaudeCode)
-        } else if session_id.starts_with("agy:") {
-            Some(Self::Antigravity)
-        } else if session_id.starts_with("codex:") {
-            Some(Self::Codex)
-        } else {
-            None
+        from_session_prefix(session_id).map(|agent| Self::ALL[agent_index(agent)])
+    }
+
+    #[must_use]
+    pub fn definition(self) -> &'static AgentDefinition {
+        match self {
+            Self::ClaudeCode => Agent::ClaudeCode.definition(),
+            Self::Antigravity => Agent::Antigravity.definition(),
+            Self::Codex => Agent::Codex.definition(),
         }
     }
 }
@@ -83,43 +88,19 @@ impl ExpertProbe for HostAgentDirProbe {
         let Some(host) = ProbeHost::from_session_id(ctx.session_id) else {
             return false;
         };
+        let definition = host.definition();
         if let Some(project_root) = ctx.project_root {
-            let project_dir = project_agents_dir(host, project_root);
-            if is_expert_file_installed(host, &project_dir, expert) {
+            let project_dir = agents_dir(definition, Scope::Project, project_root);
+            if forge_agents::is_expert_file_installed(definition, &project_dir, expert) {
                 return true;
             }
         }
         let Some(home_root) = self.home_root.as_deref() else {
             return false;
         };
-        let user_dir = user_agents_dir(host, home_root);
-        is_expert_file_installed(host, &user_dir, expert)
+        let user_dir = agents_dir(definition, Scope::User, home_root);
+        forge_agents::is_expert_file_installed(definition, &user_dir, expert)
     }
-}
-
-fn project_agents_dir(host: ProbeHost, project_root: &Path) -> PathBuf {
-    match host {
-        ProbeHost::ClaudeCode => project_root.join(".claude").join("agents"),
-        ProbeHost::Antigravity => project_root.join(".agents").join("agents"),
-        ProbeHost::Codex => project_root.join(".codex").join("agents"),
-    }
-}
-
-fn user_agents_dir(host: ProbeHost, home_root: &Path) -> PathBuf {
-    match host {
-        ProbeHost::ClaudeCode => home_root.join(".claude").join("agents"),
-        ProbeHost::Antigravity => home_root.join(".gemini").join("config").join("agents"),
-        ProbeHost::Codex => home_root.join(".codex").join("agents"),
-    }
-}
-
-fn is_expert_file_installed(host: ProbeHost, agents_dir: &Path, expert: &str) -> bool {
-    let definition = match host {
-        ProbeHost::ClaudeCode => agents_dir.join(format!("{expert}.md")),
-        ProbeHost::Antigravity => agents_dir.join(expert).join("agent.md"),
-        ProbeHost::Codex => agents_dir.join(format!("{expert}.toml")),
-    };
-    std::fs::metadata(&definition).is_ok_and(|meta| meta.is_file())
 }
 
 pub(crate) fn claim_tool_routes() -> Result<Vec<ToolRoute<ForgeServer>>, ForgeMcpError> {
