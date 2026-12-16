@@ -8,7 +8,7 @@ files:
   - "crates/forge-dispatch/src/**/*.rs"
 ignores:
   - "**/tests.rs"
-  - "**/tests/**/*.rs"
+  - "crates/*/tests/**/*.rs"
 message: "领域内核公开签名不得以 forge_infra:: 限定路径直接引用机制层类型（forge-domain-api-no-infra-leak-path）"
 note: |
   依据 .forge/adr/2026-12-16-domain-api-self-contained.md：领域内核（forge-agents/forge-spec/
@@ -72,9 +72,35 @@ files:
   - "crates/forge-spec/src/**/*.rs"
   - "crates/forge-task/src/**/*.rs"
   - "crates/forge-dispatch/src/**/*.rs"
+# 存量暂列，清偿 spec 每清一文件摘一条。
 ignores:
+  - "crates/forge-agents/src/install/mod.rs"
+  - "crates/forge-dispatch/src/attempts.rs"
+  - "crates/forge-dispatch/src/claim.rs"
+  - "crates/forge-dispatch/src/escalations.rs"
+  - "crates/forge-dispatch/src/events.rs"
+  - "crates/forge-dispatch/src/hooks.rs"
+  - "crates/forge-dispatch/src/lib.rs"
+  - "crates/forge-dispatch/src/linkage.rs"
+  - "crates/forge-dispatch/src/progress.rs"
+  - "crates/forge-dispatch/src/runs.rs"
+  - "crates/forge-dispatch/src/schedule.rs"
+  - "crates/forge-dispatch/src/settle.rs"
+  - "crates/forge-dispatch/src/stop.rs"
+  - "crates/forge-dispatch/src/triage.rs"
+  - "crates/forge-spec/src/service.rs"
+  - "crates/forge-task/src/add.rs"
+  - "crates/forge-task/src/audit.rs"
+  - "crates/forge-task/src/checkpoints.rs"
+  - "crates/forge-task/src/claim.rs"
+  - "crates/forge-task/src/fixchain.rs"
+  - "crates/forge-task/src/machines.rs"
+  - "crates/forge-task/src/review.rs"
+  - "crates/forge-task/src/submit.rs"
+  - "crates/forge-task/src/transition.rs"
+  - "crates/forge-task/src/update.rs"
   - "**/tests.rs"
-  - "**/tests/**/*.rs"
+  - "crates/*/tests/**/*.rs"
 message: "领域内核公开签名不得出现机制层类型短名（forge-domain-api-no-infra-leak-short）"
 note: |
   与 forge-domain-api-no-infra-leak-path 同题的第二只手：四个内核几乎全部经
@@ -85,6 +111,7 @@ note: |
   StateDef、EdgeMeta、MachineError、DirParams、DirSources）；当前这些名字只在 forge-infra
   定义，域内 crate 零同名。公开面范围与豁免链同 path 规则；use 声明本身与门面 pub use
   再导出不报（再导出正是 ADR 要求的修复形态）。
+  ignores 前段的内核 src 文件为存量暂列：清偿 spec 每清一个文件从中摘除一条。
   已知漏报面：`use forge_infra::X as Y` 别名后的 Y（清单按机制层实名登记，别名不命中）、
   经 `type X = forge_infra::Y` 引入的别名 X。
   已知误报面：域内 crate 将来定义同名类型时改 per-crate files 拆分；清单随 forge-infra
