@@ -5,7 +5,7 @@ use std::path::Path;
 
 use toml_edit::{Array, DocumentMut, Item, Table, value};
 
-use forge_agents::DuplicatePolicy;
+use crate::DuplicatePolicy;
 
 use super::write_atomic;
 

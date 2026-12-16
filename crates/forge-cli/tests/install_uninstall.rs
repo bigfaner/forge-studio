@@ -3,15 +3,16 @@
 mod install;
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use tempfile::tempdir;
 
 use forge_infra::ports::{RunError, RunOutput};
 
+use forge_agents::install::BlockError;
 use install::{
     CommandRunner, InstallArgs, InstallError,
     args::{AgentArg, Scope},
-    block::BlockError,
 };
 
 const BEGIN: &str = "<!-- forge-studio:tenets v0 -->";
@@ -201,5 +202,14 @@ fn project_uninstall_removes_project_skill_dir() {
     assert!(
         !skill_dir(project.path()).exists(),
         "卸载后项目技能目录移除"
+    );
+}
+#[test]
+fn exe_path_failure_message_is_pinned() {
+    let err = InstallError::Io(io::Error::other("boom"));
+    assert_eq!(
+        format!("install failed: {err}"),
+        "install failed: 安装写入失败：boom",
+        "可执行文件路径取值失败的最终文案与现状一致"
     );
 }

@@ -9,7 +9,7 @@ pub(crate) const BEGIN: &str = "<!-- forge-studio:tenets v0 -->";
 pub(crate) const END: &str = "<!-- /forge-studio:tenets -->";
 
 #[derive(Debug)]
-pub(crate) enum BlockError {
+pub enum BlockError {
     Unpaired,
     Io(io::Error),
 }

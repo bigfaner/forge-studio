@@ -19,7 +19,7 @@ pub(crate) enum Outcome {
 }
 
 #[derive(Debug)]
-pub(crate) enum RegistryError {
+pub enum RegistryError {
     Failed(String),
     ClaudeMissing { manual_command: String },
 }
@@ -94,5 +94,75 @@ fn dispatch(
             manual_command: manual_command.to_owned(),
         }),
         Err(err) => Err(RegistryError::Failed(err.message)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use forge_infra::ports::{RunError, RunOutput};
+    use std::path::Path;
+
+    use super::*;
+
+    struct RecordingRunner {
+        fail_message: Option<String>,
+    }
+
+    impl RecordingRunner {
+        fn failing(message: &str) -> Self {
+            Self {
+                fail_message: Some(message.to_owned()),
+            }
+        }
+    }
+
+    impl CommandRunner for RecordingRunner {
+        fn run(&self, _: &str, _: &[&str], _: Option<&Path>) -> Result<RunOutput, RunError> {
+            if let Some(message) = &self.fail_message {
+                return Err(RunError {
+                    message: message.clone(),
+                });
+            }
+            Ok(RunOutput {
+                stdout: String::new(),
+                stderr: String::new(),
+                code: 0,
+            })
+        }
+    }
+
+    #[test]
+    fn missing_claude_errors_and_prints_copyable_command() {
+        let runner = RecordingRunner { fail_message: None };
+        let exe = std::env::current_exe().expect("测试进程应有可执行路径");
+        match install(&runner, Path::new(&exe), None) {
+            Err(RegistryError::ClaudeMissing { manual_command }) => {
+                assert_eq!(
+                    manual_command,
+                    format!("claude mcp add --scope user forge -- {} mcp", exe.display()),
+                    "可复制的完整登记命令"
+                );
+            }
+            other => unreachable!("claude 缺席应报 ClaudeMissing：{other:?}"),
+        }
+        match uninstall(&runner, None) {
+            Err(RegistryError::ClaudeMissing { manual_command }) => {
+                assert_eq!(
+                    manual_command, "claude mcp remove forge",
+                    "卸载缺席时给手工移除命令"
+                );
+            }
+            other => unreachable!("卸载缺席应报 ClaudeMissing：{other:?}"),
+        }
+    }
+
+    #[test]
+    fn runner_failure_surfaces_as_registry_error() {
+        let runner = RecordingRunner::failing("spawn 失败");
+        let outcome = install(&runner, Path::new("forge.exe"), Some("claude"));
+        assert!(
+            matches!(outcome, Err(RegistryError::Failed(_))),
+            "命令执行失败应原样上抛"
+        );
     }
 }

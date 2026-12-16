@@ -1,0 +1,401 @@
+//! install / uninstall 的编排：MCP 登记最先执行（claude 用户级经 claude mcp，其余走落点表给出的 JSON 文件），
+//! 失败在任何文件写入之前上抛；登记成功后才落托管块、技能与专家档案。
+
+mod block;
+mod expert;
+mod hooks;
+mod mcpjson;
+mod mcptoml;
+mod permissions;
+mod registry;
+mod render;
+mod skill;
+
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::Path;
+
+use chrono::{DateTime, Utc};
+
+use forge_infra::ports::CommandRunner;
+
+use crate::{Agent, AgentDefinition, DuplicatePolicy, HintScope, McpFormat, SKILLS, Scope, TENETS};
+
+pub use block::BlockError;
+pub(crate) use block::write_atomic;
+
+#[derive(Debug)]
+pub enum InstallError {
+    Block(BlockError),
+    Registry(registry::RegistryError),
+    Render(render::RenderError),
+    Io(io::Error),
+}
+
+impl fmt::Display for InstallError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            InstallError::Block(e) => write!(f, "{e}"),
+            InstallError::Registry(e) => write!(f, "{e}"),
+            InstallError::Render(e) => write!(f, "{e}"),
+            InstallError::Io(e) => write!(f, "安装写入失败：{e}"),
+        }
+    }
+}
+
+impl From<BlockError> for InstallError {
+    fn from(e: BlockError) -> Self {
+        InstallError::Block(e)
+    }
+}
+
+impl From<registry::RegistryError> for InstallError {
+    fn from(e: registry::RegistryError) -> Self {
+        InstallError::Registry(e)
+    }
+}
+
+impl From<render::RenderError> for InstallError {
+    fn from(e: render::RenderError) -> Self {
+        InstallError::Render(e)
+    }
+}
+
+impl From<io::Error> for InstallError {
+    fn from(e: io::Error) -> Self {
+        InstallError::Io(e)
+    }
+}
+
+/// 编排的环境输入：作用域、落点根、本可执行文件路径、命令执行器、
+/// claude 解析值、时钟与 eager 工具清单，全部由调用方注入。
+#[derive(Clone, Copy)]
+pub struct InstallRequest<'a> {
+    pub scope: Scope,
+    pub uninstall: bool,
+    pub home_root: &'a Path,
+    pub project_root: &'a Path,
+    pub exe: &'a Path,
+    pub runner: &'a dyn CommandRunner,
+    /// `claude`：已在 PATH 上解析出的启动命令；`None` 表示缺席，登记直接报错不发起调用。
+    pub claude: Option<&'a str>,
+    pub now_utc: DateTime<Utc>,
+    pub eager_tool_names: &'a [&'a str],
+}
+
+impl fmt::Debug for InstallRequest<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InstallRequest")
+            .field("scope", &self.scope)
+            .field("uninstall", &self.uninstall)
+            .field("home_root", &self.home_root)
+            .field("project_root", &self.project_root)
+            .field("exe", &self.exe)
+            .field("claude", &self.claude)
+            .field("now_utc", &self.now_utc)
+            .field("eager_tool_names", &self.eager_tool_names)
+            .finish_non_exhaustive()
+    }
+}
+
+/// 输出经 `emit(to_stdout, line)` 报告，供调用方装配到标准输出或收集器。
+pub fn run(
+    agent: Agent,
+    request: &InstallRequest<'_>,
+    emit: &mut dyn FnMut(bool, &str),
+) -> Result<(), InstallError> {
+    let InstallRequest {
+        scope,
+        uninstall,
+        home_root,
+        project_root,
+        exe,
+        runner,
+        claude,
+        now_utc,
+        eager_tool_names,
+    } = *request;
+    let definition = agent.definition();
+    let layout = if scope == Scope::Project {
+        definition.install.project
+    } else {
+        definition.install.user
+    };
+    let root: &Path = if scope == Scope::Project {
+        project_root
+    } else {
+        home_root
+    };
+    let paths = resolve_paths(&layout, root);
+    if !uninstall {
+        hooks::validate(agent, &paths.hooks_file)?;
+    }
+    let registry_outcome = match layout.mcp.format {
+        McpFormat::Registry => Some(if uninstall {
+            registry::uninstall(runner, claude)?
+        } else {
+            registry::install(runner, exe, claude)?
+        }),
+        McpFormat::JsonEntry => {
+            install_mcpjson(
+                exe,
+                paths.mcp_file.as_deref(),
+                uninstall,
+                layout.mcp.duplicate,
+                mcpjson::service_entry,
+                emit,
+            )?;
+            None
+        }
+        McpFormat::JsonEntryWithEagerTools => {
+            let tool_names = eager_tool_names;
+            install_mcpjson(
+                exe,
+                paths.mcp_file.as_deref(),
+                uninstall,
+                layout.mcp.duplicate,
+                |exe| mcpjson::eager_tools_entry(exe, tool_names),
+                emit,
+            )?;
+            None
+        }
+        McpFormat::Toml => {
+            let Some(file) = &paths.mcp_file else {
+                return Err(missing_mcp_file());
+            };
+            let toml_outcome = if uninstall {
+                mcptoml::uninstall(file)?
+            } else {
+                mcptoml::install(file, exe, layout.mcp.duplicate)?
+            };
+            report_mcptoml(file, &toml_outcome, emit);
+            None
+        }
+    };
+    if uninstall {
+        uninstall_assets(
+            paths.permissions_file.as_deref(),
+            paths.agents_md.as_deref(),
+            &paths.skill_dir,
+            &paths.agents_dir,
+            agent,
+            &paths.hooks_file,
+            emit,
+        )?;
+    } else {
+        install_assets(
+            paths.permissions_file.as_deref(),
+            paths.agents_md.as_deref(),
+            &paths.skill_dir,
+            &paths.agents_dir,
+            agent,
+            definition,
+            &paths.hooks_file,
+            exe,
+            scope,
+            project_root,
+            now_utc,
+            emit,
+        )?;
+    }
+    if let Some(outcome) = registry_outcome {
+        report_registry(&outcome, emit);
+    }
+    Ok(())
+}
+
+/// 落点表的解析值：按作用域根目录一次解析，编排内不再触碰相对路径。
+struct ResolvedPaths {
+    mcp_file: Option<std::path::PathBuf>,
+    agents_md: Option<std::path::PathBuf>,
+    skill_dir: std::path::PathBuf,
+    agents_dir: std::path::PathBuf,
+    permissions_file: Option<std::path::PathBuf>,
+    hooks_file: std::path::PathBuf,
+}
+
+fn resolve_paths(layout: &crate::Layout, root: &Path) -> ResolvedPaths {
+    ResolvedPaths {
+        mcp_file: layout.mcp_file.map(|p| p.resolve(root)),
+        agents_md: layout.agents_md.map(|p| p.resolve(root)),
+        skill_dir: layout.skill_dir.resolve(root),
+        agents_dir: layout.agents_dir.resolve(root),
+        permissions_file: layout.permissions.map(|p| p.resolve(root)),
+        hooks_file: layout.hooks_file.resolve(root),
+    }
+}
+/// 卸载清场的收尾：目录只在变空时移除（NotFound / 非空都视为无需处理），尽力而为不阻塞卸载。
+pub(crate) fn prune_dir_if_empty(dir: &Path) {
+    let _ = fs::remove_dir(dir);
+}
+
+fn uninstall_assets(
+    permissions_file: Option<&Path>,
+    agents_md: Option<&Path>,
+    skill_dir: &Path,
+    agents_dir: &Path,
+    agent: Agent,
+    hooks_file: &Path,
+    emit: &mut dyn FnMut(bool, &str),
+) -> Result<(), InstallError> {
+    if let Some(settings) = permissions_file {
+        permissions::uninstall(settings)?;
+    }
+    if let Some(agents_md) = agents_md {
+        block::uninstall(agents_md)?;
+    }
+    for (name, _) in SKILLS {
+        skill::uninstall_dir(skill_dir, name, skill::MANAGED_REL_PATHS)?;
+    }
+    expert::uninstall(agents_dir, agent.definition())?;
+    let hooks_outcome = hooks::uninstall(agent, hooks_file)?;
+    report_hooks(&hooks_outcome, emit);
+    Ok(())
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "install 资产落点的解析值整体传入"
+)]
+fn install_assets(
+    permissions_file: Option<&Path>,
+    agents_md: Option<&Path>,
+    skill_dir: &Path,
+    agents_dir: &Path,
+    agent: Agent,
+    definition: &AgentDefinition,
+    hooks_file: &Path,
+    exe: &Path,
+    scope: Scope,
+    project_root: &Path,
+    now_utc: DateTime<Utc>,
+    emit: &mut dyn FnMut(bool, &str),
+) -> Result<(), InstallError> {
+    if let Some(settings) = permissions_file {
+        let outcome = permissions::install(settings)?;
+        report_permissions(&outcome, emit);
+    }
+    if let Some(agents_md) = agents_md {
+        let tenets = render::render_method_text(definition, TENETS)?;
+        block::install(agents_md, &tenets)?;
+    }
+    let mut backup_batch =
+        (scope == Scope::Project).then(|| skill::BackupBatch::new(project_root, agent, now_utc));
+    for (name, content) in SKILLS {
+        let files = render::render_skill_files(definition, content)?;
+        skill::install_dir(skill_dir, name, &files, backup_batch.as_mut())?;
+    }
+    expert::install(agents_dir, definition)?;
+    let hooks_outcome = hooks::install(agent, hooks_file, exe)?;
+    report_hooks(&hooks_outcome, emit);
+    if let Some(backup_dir) = backup_batch
+        .as_ref()
+        .and_then(skill::BackupBatch::created_dir)
+    {
+        emit(true, &format!("已备份冲突技能到：{}", backup_dir.display()));
+    }
+    emit_install_hints(definition, scope, emit);
+    Ok(())
+}
+
+fn missing_mcp_file() -> InstallError {
+    InstallError::Io(io::Error::new(
+        io::ErrorKind::InvalidData,
+        "落点表缺少 MCP 配置文件路径",
+    ))
+}
+
+fn install_mcpjson(
+    exe: &Path,
+    file: Option<&Path>,
+    uninstall: bool,
+    duplicate: DuplicatePolicy,
+    entry: impl Fn(&Path) -> serde_json::Value,
+    emit: &mut dyn FnMut(bool, &str),
+) -> Result<(), InstallError> {
+    let Some(file) = file else {
+        return Err(missing_mcp_file());
+    };
+    let outcome = if uninstall {
+        mcpjson::uninstall(file)?
+    } else {
+        mcpjson::install(file, entry(exe), duplicate)?
+    };
+    report_mcpjson(file, &outcome, emit);
+    Ok(())
+}
+
+fn emit_install_hints(
+    definition: &AgentDefinition,
+    scope: Scope,
+    emit: &mut dyn FnMut(bool, &str),
+) {
+    for (hint_scope, hint) in definition.install.hints {
+        if *hint_scope == HintScope::ProjectOnly && scope != Scope::Project {
+            continue;
+        }
+        emit(true, hint);
+    }
+}
+
+fn report_mcpjson(file: &Path, outcome: &mcpjson::Outcome, emit: &mut dyn FnMut(bool, &str)) {
+    let name = match file.file_name() {
+        Some(n) => n.to_string_lossy().into_owned(),
+        None => String::new(),
+    };
+    match outcome {
+        mcpjson::Outcome::Written | mcpjson::Outcome::Removed => {
+            emit(true, &format!("{name}：{outcome}"));
+        }
+        mcpjson::Outcome::Skipped | mcpjson::Outcome::Absent => {
+            emit(false, &format!("{name}：{outcome}"));
+        }
+    }
+}
+
+fn report_mcptoml(file: &Path, outcome: &mcptoml::Outcome, emit: &mut dyn FnMut(bool, &str)) {
+    let name = match file.file_name() {
+        Some(n) => n.to_string_lossy().into_owned(),
+        None => String::new(),
+    };
+    match outcome {
+        mcptoml::Outcome::Written | mcptoml::Outcome::Removed => {
+            emit(true, &format!("{name}：{outcome}"));
+        }
+        mcptoml::Outcome::Skipped | mcptoml::Outcome::Absent => {
+            emit(false, &format!("{name}：{outcome}"));
+        }
+    }
+}
+
+fn report_permissions(outcome: &permissions::Outcome, emit: &mut dyn FnMut(bool, &str)) {
+    match outcome {
+        permissions::Outcome::Added | permissions::Outcome::Removed => {
+            emit(true, &format!("{outcome}"));
+        }
+        permissions::Outcome::AlreadyAllowed | permissions::Outcome::NotAllowed => {
+            emit(false, &format!("{outcome}"));
+        }
+    }
+}
+
+fn report_hooks(outcome: &hooks::Outcome, emit: &mut dyn FnMut(bool, &str)) {
+    match outcome {
+        hooks::Outcome::Written | hooks::Outcome::Removed => emit(true, &format!("{outcome}")),
+        hooks::Outcome::Absent => emit(false, &format!("{outcome}")),
+    }
+}
+
+fn report_registry(outcome: &registry::Outcome, emit: &mut dyn FnMut(bool, &str)) {
+    match outcome {
+        registry::Outcome::Registered => emit(true, "MCP 服务已登记（claude mcp，forge）"),
+        registry::Outcome::Skipped {
+            reason,
+            manual_command,
+        } => {
+            emit(false, &format!("MCP 登记跳过：{reason}"));
+            emit(true, manual_command);
+        }
+    }
+}

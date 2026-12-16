@@ -9,12 +9,11 @@ use tempfile::tempdir;
 
 use forge_infra::ports::{RunError, RunOutput};
 
-use forge_agents::{Agent, render_expert, render_method_text};
+use forge_agents::{Agent, EXPERTS, SKILLS, render_expert, render_method_text};
 
 use install::{
-    CommandRunner, InstallArgs, SKILLS,
+    CommandRunner, InstallArgs,
     args::{AgentArg, Scope},
-    expert,
 };
 
 const BEGIN_BLOCK: &str = "<!-- forge-studio:tenets v0 -->";
@@ -140,7 +139,7 @@ fn user_install_writes_config_tenets_skills_experts_and_respects_sentinels() {
         }
     }
 
-    for (name, content) in expert::EXPERTS {
+    for (name, content) in EXPERTS {
         let toml_path = home
             .path()
             .join(".codex")
@@ -205,7 +204,7 @@ fn project_install_writes_project_paths_skips_agents_md_and_emits_project_hints(
         }
     }
 
-    for (name, content) in expert::EXPERTS {
+    for (name, content) in EXPERTS {
         let toml_path = project
             .path()
             .join(".codex")

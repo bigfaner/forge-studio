@@ -7,11 +7,11 @@ use std::fs;
 use std::path::Path;
 use tempfile::tempdir;
 
-use forge_agents::{Agent, render_method_text};
+use forge_agents::{Agent, SKILLS, render_method_text};
 use forge_infra::ports::{RunError, RunOutput};
 
 use install::{
-    CommandRunner, InstallArgs, SKILLS,
+    CommandRunner, InstallArgs,
     args::{AgentArg, Scope},
 };
 

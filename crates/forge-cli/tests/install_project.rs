@@ -12,7 +12,6 @@ use forge_infra::ports::{RunError, RunOutput};
 use install::{
     CommandRunner, InstallArgs, InstallError,
     args::{AgentArg, Scope},
-    mcpjson::{DuplicatePolicy, Outcome as JsonOutcome},
 };
 
 /// 测试里的确定性取值：失败即视为用例前置步骤被破坏。
@@ -20,13 +19,6 @@ fn must<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
     match result {
         Ok(value) => value,
         Err(e) => unreachable!("前置步骤失败：{e:?}"),
-    }
-}
-
-fn some<T>(value: Option<T>) -> T {
-    match value {
-        Some(v) => v,
-        None => unreachable!("前置步骤失败：缺值"),
     }
 }
 
@@ -57,13 +49,6 @@ impl RecordingRunner {
     fn new() -> Self {
         Self {
             fail_message: None,
-            calls: std::sync::Mutex::new(Vec::new()),
-        }
-    }
-
-    fn failing(message: &str) -> Self {
-        Self {
-            fail_message: Some(message.to_owned()),
             calls: std::sync::Mutex::new(Vec::new()),
         }
     }
@@ -173,71 +158,6 @@ fn project_install_keeps_other_entries_and_only_adds_forge() {
 }
 
 #[test]
-fn project_install_skips_when_forge_entry_exists() {
-    let project = must(tempdir());
-    let before = r#"{
-  "mcpServers": {
-    "forge": { "command": "custom-forge", "args": ["mcp"] }
-  }
-}
-"#;
-    must(fs::write(mcp_json(project.path()), before));
-
-    let exe_path = PathBuf::from(exe_text());
-    let outcome = must(install::mcpjson::install(
-        &mcp_json(project.path()),
-        install::mcpjson::service_entry(&exe_path),
-        DuplicatePolicy::Skip,
-    ));
-    assert_eq!(outcome, JsonOutcome::Skipped, "已有同名条目应跳过");
-    assert_eq!(
-        must(fs::read_to_string(mcp_json(project.path()))),
-        before,
-        "跳过时文件零变化"
-    );
-}
-
-#[test]
-fn project_uninstall_removes_forge_and_keeps_others() {
-    let home = must(tempdir());
-    let project = must(tempdir());
-    must(install::run(
-        &args(Scope::Project, false),
-        home.path(),
-        project.path(),
-        &NoopRunnerStub,
-        Some("claude"),
-    ));
-    must(fs::write(
-        mcp_json(project.path()),
-        r#"{
-  "mcpServers": {
-    "forge": { "command": "x", "args": ["mcp"] },
-    "other": { "command": "node", "args": ["server.js"] }
-  }
-}
-"#,
-    ));
-
-    let outcome = must(install::mcpjson::uninstall(&mcp_json(project.path())));
-    assert_eq!(outcome, JsonOutcome::Removed);
-    let servers = read_json(project.path())
-        .get("mcpServers")
-        .and_then(|v| v.as_object())
-        .expect("mcpServers 应为对象")
-        .to_owned();
-    assert!(!servers.contains_key("forge"), "forge 键应被移除");
-    assert_eq!(servers.len(), 1, "其余条目不动");
-    assert_eq!(
-        some(servers.get("other")).get("command"),
-        Some(&serde_json::Value::String("node".to_owned()))
-    );
-
-    let absent = must(install::mcpjson::uninstall(&mcp_json(project.path())));
-    assert_eq!(absent, JsonOutcome::Absent, "二次卸载无事可做");
-}
-
-#[test]
 fn user_install_calls_claude_mcp_add_with_expected_arguments() {
     let home = must(tempdir());
     let runner = RecordingRunner::new();
@@ -319,36 +239,5 @@ fn missing_claude_errors_and_prints_copyable_command() {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_empty(),
         "claude 缺席时不发起调用"
-    );
-
-    let exe = exe_text();
-    match install::registry::install(&runner, Path::new(&exe), None) {
-        Err(install::registry::RegistryError::ClaudeMissing { manual_command }) => {
-            assert_eq!(
-                manual_command,
-                format!("claude mcp add --scope user forge -- {exe} mcp"),
-                "可复制的完整登记命令"
-            );
-        }
-        other => unreachable!("claude 缺席应报 ClaudeMissing：{other:?}"),
-    }
-    match install::registry::uninstall(&runner, None) {
-        Err(install::registry::RegistryError::ClaudeMissing { manual_command }) => {
-            assert_eq!(
-                manual_command, "claude mcp remove forge",
-                "卸载缺席时给手工移除命令"
-            );
-        }
-        other => unreachable!("卸载缺席应报 ClaudeMissing：{other:?}"),
-    }
-}
-
-#[test]
-fn runner_failure_surfaces_as_registry_error() {
-    let runner = RecordingRunner::failing("spawn 失败");
-    let outcome = install::registry::install(&runner, Path::new("forge.exe"), Some("claude"));
-    assert!(
-        matches!(outcome, Err(install::registry::RegistryError::Failed(_))),
-        "命令执行失败应原样上抛"
     );
 }

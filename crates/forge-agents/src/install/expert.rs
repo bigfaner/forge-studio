@@ -1,24 +1,23 @@
 //! 专家分发：档案清单经渲染后落点，frontmatter 由渲染生成，
-//! 按文件尾归属标记决定覆盖与卸载；渲染与文件形态解释在 forge-agents。
+//! 按文件尾归属标记决定覆盖与卸载。
 
-use forge_agents::AgentDefinition;
 use std::fs;
 use std::io;
 use std::path::Path;
 
-pub(crate) use forge_agents::EXPERTS;
+use crate::{AgentDefinition, EXPERTS, expert_file, marker_for, render_expert};
+
+use super::InstallError;
+use super::write_atomic;
 
 #[expect(
     clippy::print_stderr,
     reason = "跳过已有非托管专家文件时需向标准错误提示用户"
 )]
-pub(crate) fn install(
-    agents: &Path,
-    definition: &AgentDefinition,
-) -> Result<(), super::InstallError> {
-    let marker = forge_agents::marker_for(definition);
+pub(crate) fn install(agents: &Path, definition: &AgentDefinition) -> Result<(), InstallError> {
+    let marker = marker_for(definition);
     for (name, content) in EXPERTS {
-        let target = forge_agents::expert_file(definition, agents, name);
+        let target = expert_file(definition, agents, name);
         if let Ok(existing) = fs::read_to_string(&target)
             && !existing.contains(marker)
         {
@@ -28,16 +27,16 @@ pub(crate) fn install(
             );
             continue;
         }
-        let rendered = forge_agents::render_expert(definition, content)?;
-        super::write_atomic(&target, &rendered)?;
+        let rendered = render_expert(definition, content)?;
+        write_atomic(&target, &rendered)?;
     }
     Ok(())
 }
 
 pub(crate) fn uninstall(agents: &Path, definition: &AgentDefinition) -> io::Result<()> {
-    let marker = forge_agents::marker_for(definition);
+    let marker = marker_for(definition);
     for (name, _) in EXPERTS {
-        let target = forge_agents::expert_file(definition, agents, name);
+        let target = expert_file(definition, agents, name);
         let Ok(existing) = fs::read_to_string(&target) else {
             continue;
         };

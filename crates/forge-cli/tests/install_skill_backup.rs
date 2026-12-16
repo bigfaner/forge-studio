@@ -11,11 +11,11 @@ use tempfile::tempdir;
 use forge_infra::ports::{RunError, RunOutput};
 
 use install::{
-    CommandRunner, InstallArgs, SKILLS,
+    CommandRunner, InstallArgs,
     args::{AgentArg, Scope},
 };
 
-use forge_agents::Agent;
+use forge_agents::{Agent, SKILLS};
 
 struct RejectAnyCallRunner {
     calls: AtomicUsize,

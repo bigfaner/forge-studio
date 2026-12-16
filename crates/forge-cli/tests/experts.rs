@@ -7,13 +7,12 @@ use std::fs;
 use std::path::Path;
 use tempfile::tempdir;
 
-use forge_agents::{Agent, MARKER, render_expert};
+use forge_agents::{Agent, EXPERTS, MARKER, render_expert};
 use forge_infra::ports::{RunError, RunOutput};
 
 use install::{
     CommandRunner, InstallArgs,
     args::{AgentArg, Scope},
-    expert,
 };
 
 /// 缺席判定不在本组判据焦点内：统一注入 claude 已在 PATH 上的形态。
@@ -161,7 +160,7 @@ fn repeated_install_overwrites_file_with_marker() {
         &NoopRunner,
     ));
     let (_, content) = frontmatter(some(
-        expert::EXPERTS
+        EXPERTS
             .iter()
             .find(|(name, _)| *name == "architect")
             .map(|(_, c)| *c),
@@ -180,7 +179,7 @@ fn repeated_install_overwrites_file_with_marker() {
     ));
 
     let asset = some(
-        expert::EXPERTS
+        EXPERTS
             .iter()
             .find(|(name, _)| *name == "architect")
             .map(|(_, c)| *c),

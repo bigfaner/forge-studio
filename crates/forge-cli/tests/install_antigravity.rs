@@ -9,12 +9,11 @@ use tempfile::tempdir;
 
 use forge_infra::ports::{RunError, RunOutput};
 
-use forge_agents::{Agent, render_expert, render_method_text};
+use forge_agents::{Agent, EXPERTS, SKILLS, render_expert, render_method_text};
 
 use install::{
-    CommandRunner, InstallArgs, SKILLS,
+    CommandRunner, InstallArgs,
     args::{AgentArg, Scope},
-    expert,
 };
 
 const GRILLING: &str = SKILLS[0].1;
@@ -168,7 +167,7 @@ fn user_install_writes_seven_experts_under_home() {
     ));
 
     assert_eq!(installed_expert_names(&agents), expected_expert_names());
-    for (name, content) in expert::EXPERTS {
+    for (name, content) in EXPERTS {
         let rendered = must(render_expert(Agent::Antigravity.definition(), content));
         assert_eq!(
             must(fs::read_to_string(expert_file(&agents, name))),

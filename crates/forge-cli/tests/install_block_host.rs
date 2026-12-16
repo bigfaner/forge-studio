@@ -8,12 +8,12 @@ use tempfile::tempdir;
 
 use forge_infra::ports::{RunError, RunOutput};
 
-use forge_agents::{Agent, render_method_text};
+use forge_agents::{Agent, TENETS, render_method_text};
 
+use forge_agents::install::BlockError;
 use install::{
-    CommandRunner, InstallArgs, InstallError, TENETS,
+    CommandRunner, InstallArgs, InstallError,
     args::{AgentArg, Scope},
-    block::BlockError,
 };
 
 const BEGIN: &str = "<!-- forge-studio:tenets v0 -->";

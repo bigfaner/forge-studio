@@ -9,10 +9,10 @@ use tempfile::tempdir;
 
 use forge_infra::ports::{RunError, RunOutput};
 
-use forge_agents::{Agent, render_method_text};
+use forge_agents::{Agent, SKILLS, TENETS, render_method_text};
 
 use install::{
-    CommandRunner, InstallArgs, SKILLS, TENETS,
+    CommandRunner, InstallArgs,
     args::{AgentArg, Scope},
 };
 

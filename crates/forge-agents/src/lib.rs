@@ -7,6 +7,7 @@ mod definition;
 mod envelope;
 mod format;
 mod hooks_config;
+pub mod install;
 mod layout;
 mod normalize;
 mod probe;
@@ -98,13 +99,22 @@ mod tests {
         let expected = [
             "lib.rs",
             "assets.rs",
+            "block.rs",
             "envelope.rs",
+            "expert.rs",
             "format.rs",
+            "hooks.rs",
             "hooks_config.rs",
+            "mod.rs",
             "layout.rs",
+            "mcpjson.rs",
+            "mcptoml.rs",
             "normalize.rs",
+            "permissions.rs",
             "probe.rs",
+            "registry.rs",
             "render.rs",
+            "skill.rs",
         ];
         for name in expected {
             assert!(

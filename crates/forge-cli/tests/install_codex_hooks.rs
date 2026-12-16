@@ -14,10 +14,9 @@ use forge_infra::ports::{RunError, RunOutput};
 use install::{
     CommandRunner, InstallArgs, InstallError,
     args::{AgentArg, Scope},
-    hooks::{self, Outcome},
 };
 
-use forge_agents::Agent;
+use forge_agents::{Agent, Outcome, install as hooks_install, uninstall as hooks_uninstall};
 
 const CODEX_PRE_TOOL_USE_MATCHER: &str = "mcp__forge__.*";
 
@@ -279,11 +278,19 @@ fn repeat_install_with_changed_exe_replaces_idempotently() {
     ));
 
     assert_eq!(
-        must(hooks::install(Agent::Codex, &hooks_file, &old_exe)),
+        must(hooks_install(
+            Agent::Codex.definition(),
+            &hooks_file,
+            &old_exe
+        )),
         Outcome::Written
     );
     assert_eq!(
-        must(hooks::install(Agent::Codex, &hooks_file, &new_exe)),
+        must(hooks_install(
+            Agent::Codex.definition(),
+            &hooks_file,
+            &new_exe
+        )),
         Outcome::Written
     );
 
@@ -371,7 +378,7 @@ fn invalid_hooks_json_aborts_install_with_zero_writes() {
 fn uninstall_when_absent_returns_absent_without_creating_file() {
     let dir = must(tempdir());
     let missing = dir.path().join(".codex").join("hooks.json");
-    let outcome = must(hooks::uninstall(Agent::Codex, &missing));
+    let outcome = must(hooks_uninstall(Agent::Codex.definition(), &missing));
     assert_eq!(outcome, Outcome::Absent);
     assert!(!missing.exists());
 

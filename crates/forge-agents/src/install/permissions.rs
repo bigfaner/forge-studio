@@ -298,34 +298,44 @@ mod tests {
     }
 
     mod wiring {
+        use super::*;
         use tempfile::tempdir;
 
-        use super::super::super::InstallArgs;
-        use super::super::super::args::{AgentArg, Scope};
+        use super::super::super::InstallRequest;
         use super::super::super::run;
-        use super::*;
+        use crate::Agent;
+        use crate::layout::Scope;
+        use forge_infra::ports::{CommandRunner, RunError, RunOutput};
+        use serde_json::json;
         use std::path::Path;
 
         struct RefuseRunner;
 
-        impl forge_infra::ports::CommandRunner for RefuseRunner {
-            fn run(
-                &self,
-                _: &str,
-                _: &[&str],
-                _: Option<&Path>,
-            ) -> Result<forge_infra::ports::RunOutput, forge_infra::ports::RunError> {
-                Err(forge_infra::ports::RunError {
+        impl CommandRunner for RefuseRunner {
+            fn run(&self, _: &str, _: &[&str], _: Option<&Path>) -> Result<RunOutput, RunError> {
+                Err(RunError {
                     message: "Antigravity 安装不得调用命令执行器".to_owned(),
                 })
             }
         }
 
-        fn agy_args(scope: Scope, uninstall: bool) -> InstallArgs {
-            InstallArgs {
-                agent: AgentArg::Antigravity,
+        fn agy_request<'a>(
+            scope: Scope,
+            uninstall: bool,
+            home: &'a Path,
+            project: &'a Path,
+            exe: &'a Path,
+        ) -> InstallRequest<'a> {
+            InstallRequest {
                 scope,
                 uninstall,
+                home_root: home,
+                project_root: project,
+                exe,
+                runner: &RefuseRunner,
+                claude: None,
+                now_utc: chrono::Utc::now(),
+                eager_tool_names: &[],
             }
         }
 
@@ -333,23 +343,20 @@ mod tests {
         fn agy_user_install_adds_rule_and_uninstall_removes_it() {
             let home = tempdir().expect("临时 HOME");
             let project = tempdir().expect("临时项目");
+            let exe = std::env::current_exe().expect("测试进程应有可执行路径");
             run(
-                &agy_args(Scope::User, false),
-                home.path(),
-                project.path(),
-                &RefuseRunner,
-                None,
+                Agent::Antigravity,
+                &agy_request(Scope::User, false, home.path(), project.path(), &exe),
+                &mut |_, _| {},
             )
             .expect("安装应成功");
             let file = settings_path(home.path());
             assert!(contains_rule(&file));
             assert!(file.exists());
             run(
-                &agy_args(Scope::User, true),
-                home.path(),
-                project.path(),
-                &RefuseRunner,
-                None,
+                Agent::Antigravity,
+                &agy_request(Scope::User, true, home.path(), project.path(), &exe),
+                &mut |_, _| {},
             )
             .expect("卸载应成功");
             assert_eq!(read_json(&file)["permissions"]["allow"], json!([]));
@@ -359,12 +366,11 @@ mod tests {
         fn agy_project_install_does_not_write_settings() {
             let home = tempdir().expect("临时 HOME");
             let project = tempdir().expect("临时项目");
+            let exe = std::env::current_exe().expect("测试进程应有可执行路径");
             run(
-                &agy_args(Scope::Project, false),
-                home.path(),
-                project.path(),
-                &RefuseRunner,
-                None,
+                Agent::Antigravity,
+                &agy_request(Scope::Project, false, home.path(), project.path(), &exe),
+                &mut |_, _| {},
             )
             .expect("安装应成功");
             assert!(
