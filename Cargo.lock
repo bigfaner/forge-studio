@@ -313,12 +313,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
+name = "forge-agents"
+version = "0.2.0"
+dependencies = [
+ "forge-infra",
+]
+
+[[package]]
 name = "forge-cli"
 version = "0.2.0"
 dependencies = [
  "chrono",
  "clap",
  "clap_complete",
+ "forge-agents",
  "forge-db",
  "forge-dispatch",
  "forge-infra",
@@ -380,6 +388,7 @@ name = "forge-mcp"
 version = "0.2.0"
 dependencies = [
  "chrono",
+ "forge-agents",
  "forge-db",
  "forge-dispatch",
  "forge-infra",

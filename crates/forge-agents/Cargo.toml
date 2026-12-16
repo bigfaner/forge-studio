@@ -1,0 +1,15 @@
+[package]
+name = "forge-agents"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+forge-infra.workspace = true
+
+[package.metadata.cargo-machete]
+ignored = ["forge-infra"]
+
+[lints]
+workspace = true

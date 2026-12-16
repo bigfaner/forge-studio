@@ -11,10 +11,11 @@ use forge_lints::{
 };
 use tempfile::TempDir;
 
-const REGISTERED: [(&str, &[&str]); 8] = [
+const REGISTERED: [(&str, &[&str]); 9] = [
     (
         "forge-cli",
         &[
+            "forge-agents",
             "forge-mcp",
             "forge-dispatch",
             "forge-spec",
@@ -25,6 +26,7 @@ const REGISTERED: [(&str, &[&str]); 8] = [
     (
         "forge-mcp",
         &[
+            "forge-agents",
             "forge-dispatch",
             "forge-spec",
             "forge-task",
@@ -32,6 +34,7 @@ const REGISTERED: [(&str, &[&str]); 8] = [
             "forge-db",
         ],
     ),
+    ("forge-agents", &["forge-infra"]),
     (
         "forge-dispatch",
         &["forge-task", "forge-spec", "forge-infra", "forge-db"],
@@ -139,6 +142,22 @@ fn compliant_workspace_has_no_diagnostic() {
     assert_eq!(check_workspace(&f.metadata()), Vec::new());
 }
 
+#[test]
+fn forge_agents_dependency_on_forbidden_internal_crate_is_rejected() {
+    let mut f = Fixture::compliant();
+    f.pkg_mut("forge-agents").dependencies.push(DepMeta {
+        name: "forge-spec".to_owned(),
+        kind: None,
+        features: Vec::new(),
+    });
+
+    let diags = check_workspace(&f.metadata());
+    let text = rendered(&diags).join("\n");
+    assert!(diags.iter().any(|d| d.rule == BOUNDARIES
+        && d.location == "crates/forge-agents/Cargo.toml"
+        && d.message.contains("forge-spec")));
+    assert!(text.contains("help:"), "诊断应包含可执行修复指引：{text}");
+}
 #[test]
 fn forbidden_internal_and_external_deps_cover_normal_dev_and_build() {
     let mut f = Fixture::compliant();
