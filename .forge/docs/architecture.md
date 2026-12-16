@@ -18,9 +18,10 @@
 ```mermaid
 flowchart LR
     cli["forge-cli<br/>二进制入口"] --> mcp["forge-mcp<br/>协议适配"]
+    cli --> disp["forge-dispatch<br/>调度域"]
     mcp --> spec["forge-spec<br/>规格域"]
-    mcp --> task["forge-task<br/>任务域（规划中）"]
-    mcp --> disp["forge-dispatch<br/>调度域（规划中）"]
+    mcp --> task["forge-task<br/>任务域"]
+    mcp --> disp
     disp --> task
     disp --> spec
     spec --> infra["forge-infra<br/>跨域机制"]
@@ -28,6 +29,8 @@ flowchart LR
     disp --> infra
     infra --> db["forge-db<br/>数据库"]
     spec --> db
+    task --> db
+    disp --> db
 ```
 
 - 依赖单向，不回环。**下层不认识上层**：数据库不认识路径与状态机，机制层不认识业务，领域内核不认识 MCP，协议适配不认识命令行。
@@ -72,11 +75,11 @@ flowchart LR
 
 规格域：四台状态机（规格、目标、里程碑、路线图）与隐含流转、迁移语句、仓储、服务、文档落盘、恢复现场。
 
-### forge-task（规划中）
+### forge-task
 
 任务域：迁移、建卡、依赖、状态机三面、领取决词、结算门、判据复核、修复链、审计、读面、检查点。见 `specs/task-kernel/spec.md`。
 
-### forge-dispatch（规划中）
+### forge-dispatch
 
 调度域：步进领取、工人槽、调度表与尝试记录、编排链、处置簿、进度与通知、简报合成、结算后处理与规格联动。见 `specs/task-dispatch/spec.md`。
 
@@ -86,7 +89,7 @@ MCP 服务：工具路由、项目寻址（显式路径优先，缺省取会话�
 
 ### forge-cli
 
-二进制入口（对外可执行文件名 `forge`）：`mcp`、`install`、`version`、`claude`、`agy`、`worktree`、`completions` 等子命令的装配；安装写入技能、专家定义、托管块、hook 配置、MCP 登记。方法文本与专家档案作为资产内嵌在可执行文件里，是分发的正本。
+二进制入口（对外可执行文件名 `forge`）：`mcp`、`install`、`uninstall`、`hook`、`version`、`claude`、`agy`、`codex`、`worktree`、`completions` 子命令的装配；安装写入技能、专家定义、托管块、hook 配置、MCP 登记。方法文本与专家档案作为资产内嵌在可执行文件里，是分发的正本。
 
 ## 测试分层与模块的对应
 
