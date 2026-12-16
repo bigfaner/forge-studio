@@ -1,5 +1,6 @@
 //! install 子命令的适配层：编排与各落点写入在 forge-agents 的 `install::run`，
-//! 这里只做 clap 参数到内核注入值的转换，并在命令行装配可执行文件路径与报告。
+//! 这里只做 clap 参数到内核注入值的转换，并在命令行装配可执行文件路径与报告；
+//! 时钟与 stdout/stderr 报告回调由 main.rs 装配。
 
 pub(crate) mod args;
 
@@ -7,9 +8,11 @@ use std::path::Path;
 
 pub(crate) use args::InstallArgs;
 use args::Scope;
-pub(crate) use forge_agents::install::{InstallError, InstallRequest};
+pub(crate) use forge_agents::install::InstallError;
+use forge_agents::install::InstallRequest;
 pub(crate) use forge_infra::ports::CommandRunner;
 
+#[cfg(test)]
 pub(crate) fn run(
     args: &InstallArgs,
     home_root: &Path,
@@ -24,8 +27,6 @@ pub(crate) fn run(
         runner,
         claude,
         &mut |stdout, line| {
-            #[expect(clippy::print_stdout, reason = "install 子命令的报告写标准输出")]
-            #[expect(clippy::print_stderr, reason = "install 的跳过报告按口径写标准错误")]
             if stdout {
                 println!("{line}");
             } else {
@@ -36,6 +37,7 @@ pub(crate) fn run(
 }
 
 /// 输出经 `emit(to_stdout, line)` 报告，供断言 stdout 文本的测试注入收集器。
+#[cfg(test)]
 pub(crate) fn run_with_reporter(
     args: &InstallArgs,
     home_root: &Path,

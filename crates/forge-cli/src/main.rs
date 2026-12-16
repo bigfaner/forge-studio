@@ -94,7 +94,23 @@ fn install_exit_code(args: &install::InstallArgs) -> ExitCode {
         Ok(search) => resolve::locate("claude", &search).map(|p| p.to_string_lossy().into_owned()),
         Err(message) => return fail(&format!("install failed: {message}")),
     };
-    match install::run(args, &home, &project, &InstallRunner, claude.as_deref()) {
+    match install::run_with_reporter_at(
+        args,
+        &home,
+        &project,
+        &InstallRunner,
+        claude.as_deref(),
+        chrono::Utc::now(),
+        &mut |stdout, line| {
+            #[expect(clippy::print_stdout, reason = "install 子命令的报告写标准输出")]
+            #[expect(clippy::print_stderr, reason = "install 的跳过报告按口径写标准错误")]
+            if stdout {
+                println!("{line}");
+            } else {
+                eprintln!("{line}");
+            }
+        },
+    ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => fail(&format!("install failed: {err}")),
     }
