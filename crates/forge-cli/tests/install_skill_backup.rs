@@ -1,5 +1,91 @@
-#[path = "../src/install/mod.rs"]
-mod install;
+mod install {
+    use std::path::Path;
+
+    pub(crate) use forge_agents::install::{InstallError, InstallRequest};
+
+    pub(crate) use forge_infra::ports::CommandRunner;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum AgentArg {
+        Claude,
+        Antigravity,
+        Codex,
+    }
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub(crate) enum Scope {
+        #[default]
+        User,
+        Project,
+    }
+
+    impl std::fmt::Display for Scope {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Scope::User => write!(f, "user"),
+                Scope::Project => write!(f, "project"),
+            }
+        }
+    }
+
+    pub(crate) mod args {
+        pub(crate) use super::{AgentArg, Scope};
+    }
+
+    #[derive(Debug)]
+    pub(crate) struct InstallArgs {
+        pub(crate) agent: AgentArg,
+        pub(crate) scope: Scope,
+        pub(crate) uninstall: bool,
+    }
+
+    #[cfg(test)]
+    fn dispatch(
+        args: &InstallArgs,
+        home_root: &Path,
+        project_root: &Path,
+        runner: &dyn CommandRunner,
+        claude: Option<&str>,
+        now_utc: chrono::DateTime<chrono::Utc>,
+        emit: &mut dyn FnMut(bool, &str),
+    ) -> Result<(), InstallError> {
+        let agent = match args.agent {
+            AgentArg::Claude => forge_agents::Agent::ClaudeCode,
+            AgentArg::Antigravity => forge_agents::Agent::Antigravity,
+            AgentArg::Codex => forge_agents::Agent::Codex,
+        };
+        let scope = match args.scope {
+            Scope::User => forge_agents::Scope::User,
+            Scope::Project => forge_agents::Scope::Project,
+        };
+        let exe = std::env::current_exe().map_err(InstallError::Io)?;
+        let request = InstallRequest {
+            scope,
+            uninstall: args.uninstall,
+            home_root,
+            project_root,
+            exe: &exe,
+            runner,
+            claude,
+            now_utc,
+            eager_tool_names: &forge_mcp::tools::TOOL_NAMES,
+        };
+        forge_agents::install::run(agent, &request, emit)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn run_with_reporter_at(
+        args: &InstallArgs,
+        home_root: &Path,
+        project_root: &Path,
+        runner: &dyn CommandRunner,
+        claude: Option<&str>,
+        now_utc: chrono::DateTime<chrono::Utc>,
+        emit: &mut dyn FnMut(bool, &str),
+    ) -> Result<(), InstallError> {
+        dispatch(args, home_root, project_root, runner, claude, now_utc, emit)
+    }
+}
 
 use std::fs;
 use std::path::{Path, PathBuf};

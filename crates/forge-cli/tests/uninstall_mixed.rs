@@ -1,8 +1,105 @@
 //! 卸载混合第三方条目：预置输入夹具 → 卸载 → 与改动前 `forge uninstall` 产出的期望夹具整文件逐字节比对。
 //! 输入夹具覆盖 hooks 配置全部已声明分组形状（带 matcher 组、不带 matcher 组、第三方专属事件、
 //! 顶层第三方键；Antigravity 另有组数组与直接 handler 数组两种形状），来源见 fixture/uninstall/ORIGIN.md。
-#[path = "../src/install/mod.rs"]
-mod install;
+mod install {
+    use std::path::Path;
+
+    pub(crate) use forge_agents::install::{InstallError, InstallRequest};
+
+    pub(crate) use forge_infra::ports::CommandRunner;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum AgentArg {
+        Claude,
+        Antigravity,
+        Codex,
+    }
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub(crate) enum Scope {
+        #[default]
+        User,
+        #[expect(
+            dead_code,
+            reason = "测试装配 shim 保留完整枚举形状，本文件用例不构造该变体"
+        )]
+        Project,
+    }
+
+    impl std::fmt::Display for Scope {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Scope::User => write!(f, "user"),
+                Scope::Project => write!(f, "project"),
+            }
+        }
+    }
+
+    pub(crate) mod args {
+        pub(crate) use super::{AgentArg, Scope};
+    }
+
+    #[derive(Debug)]
+    pub(crate) struct InstallArgs {
+        pub(crate) agent: AgentArg,
+        pub(crate) scope: Scope,
+        pub(crate) uninstall: bool,
+    }
+
+    #[cfg(test)]
+    fn dispatch(
+        args: &InstallArgs,
+        home_root: &Path,
+        project_root: &Path,
+        runner: &dyn CommandRunner,
+        claude: Option<&str>,
+        now_utc: chrono::DateTime<chrono::Utc>,
+        emit: &mut dyn FnMut(bool, &str),
+    ) -> Result<(), InstallError> {
+        let agent = match args.agent {
+            AgentArg::Claude => forge_agents::Agent::ClaudeCode,
+            AgentArg::Antigravity => forge_agents::Agent::Antigravity,
+            AgentArg::Codex => forge_agents::Agent::Codex,
+        };
+        let scope = match args.scope {
+            Scope::User => forge_agents::Scope::User,
+            Scope::Project => forge_agents::Scope::Project,
+        };
+        let exe = std::env::current_exe().map_err(InstallError::Io)?;
+        let request = InstallRequest {
+            scope,
+            uninstall: args.uninstall,
+            home_root,
+            project_root,
+            exe: &exe,
+            runner,
+            claude,
+            now_utc,
+            eager_tool_names: &forge_mcp::tools::TOOL_NAMES,
+        };
+        forge_agents::install::run(agent, &request, emit)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn run_with_reporter(
+        args: &InstallArgs,
+        home_root: &Path,
+        project_root: &Path,
+        runner: &dyn CommandRunner,
+        claude: Option<&str>,
+        emit: &mut dyn FnMut(bool, &str),
+    ) -> Result<(), InstallError> {
+        dispatch(
+            args,
+            home_root,
+            project_root,
+            runner,
+            claude,
+            chrono::Utc::now(),
+            emit,
+        )
+    }
+}
 
 use std::fs;
 use std::path::Path;
