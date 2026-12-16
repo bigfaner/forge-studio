@@ -33,7 +33,7 @@ impl NonProgressKind {
     }
 }
 
-/// `hook_stop` 输入：带前缀会话号、宿主标识与 worker 分流标志（Agy worker 以根会话号对账）。
+/// `hook_stop` 输入：带前缀会话号、agent 应用标识与 worker 分流标志（Agy worker 以根会话号对账）。
 #[derive(Debug, Clone, Copy)]
 pub struct StopSession<'a> {
     pub session_id: &'a str,

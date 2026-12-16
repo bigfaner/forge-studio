@@ -1,6 +1,6 @@
 //! hook 内核切片（design §3.4）：`pre-tool-use` 派发支路（主会话守卫 + 严格四重校验 +
 //! 首条 prompt 现拼改写）、`worker-start` 恒定纪律注入与尝试绑定、`worker-stop` 只拦一次。
-//! 拦不拦、注入什么都在本切片；宿主差异归 forge-cli 的归一与渲染（spec 2.5）。
+//! 拦不拦、注入什么都在本切片；agent 应用差异归 forge-cli 的归一与渲染（spec 2.5）。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

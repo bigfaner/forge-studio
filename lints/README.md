@@ -26,7 +26,7 @@ cargo install --locked ast-grep cargo-deny cargo-machete cargo-hack
 |---|---|---|---|
 | 1 | `forge-lints` | `lints/src/lib.rs` | 基于 `cargo metadata` 检查内部依赖白名单、受控外部库（`rmcp`/`rusqlite`/`tokio`/`clap`）按 crate 隔离、正式 `[dependencies]` 禁引入测试专用库与测试专用 feature、所有工作区成员继承 `[lints] workspace = true` |
 | 2 | `ast-grep test` | `sgconfig.yml`、`lints/rule-tests/*.yml` | 验证每条源码 AST 规则「该报的能报、不该报的不报」 |
-| 3 | `ast-grep scan` | `lints/rules/*.yml` | AST 级扫描：注释禁任务号/bug 编号/文件行号、错误码 `ERR_*` 全大写、`forge-infra` 禁引规格域、`forge-db` 只有数据库、`forge-mcp` 禁豁免 stdout lint、正式源码禁读测试环境变量/禁定义显式测试替身/禁测试开关后门（开关字段/参数/方法/变体/`cfg!(test)`/函数内 `#[cfg(test)]`）/禁裸放 `#[test]` 函数、测试禁弱断言（`is_ok`/`is_err`/`is_some`/`!is_empty`/`len() > 0`）、单元与集成测试禁触达真实数据库与生产环境（真实库路径片段、生产缝 `SystemProbe`/`SystemRunner`/`FsCanonicalize`/`SystemClock`、直读 `FORGE_HOME`/`DSH_HOME`/`APPDATA`/`HOME`；例外文件 `crates/*/tests/real_*.rs` 里的每个测试必须带 `#[ignore]`） |
+| 3 | `ast-grep scan` | `lints/rules/*.yml` | AST 级扫描：注释禁任务号/bug 编号/文件行号、错误码 `ERR_*` 全大写、`forge-infra` 禁引规格域、`forge-db` 只有数据库、`forge-mcp` 禁豁免 stdout lint、正式源码禁读测试环境变量/禁定义显式测试替身/禁测试开关后门（开关字段/参数/方法/变体/`cfg!(test)`/函数内 `#[cfg(test)]`）/禁裸放 `#[test]` 函数、测试禁弱断言（`is_ok`/`is_err`/`is_some`/`!is_empty`/`len() > 0`）、单元与集成测试禁触达真实数据库与生产环境（真实库路径片段、生产缝 `SystemProbe`/`SystemRunner`/`FsCanonicalize`/`SystemClock`、直读 `FORGE_HOME`/`DSH_HOME`/`APPDATA`/`HOME`；例外文件 `crates/*/tests/real_*.rs` 里的每个测试必须带 `#[ignore]`）、agent 应用单源守卫 `forge-agent-single-source`（详见下文专节） |
 | 4 | `comment-density` | `lints/src/comment_density.rs` | 基于 `ast-grep`（`tree-sitter-rust`）统计纯注释行占比：每个 `.rs` 文件纯注释行（含 `//`、`///`、`//!`、`/* */`，带代码尾随注释不计）不得超过 `max(1 行, 非空行 5%)` |
 | 5 | `cargo fmt` | `rustfmt.toml` | Rust 2024 风格与统一 LF 行尾 |
 | 6 | `cargo clippy` | `Cargo.toml`、`clippy.toml` | 编译与 pedantic 检查、防上帝函数（行数 ≤ 100 / 认知复杂度 ≤ 20 / 嵌套 ≤ 5 / 参数 ≤ 7）、全套命名规范（`non_ascii_idents`/`nonstandard_style`/`upper_case_acronyms`/`wrong_self_convention`/`renamed_function_params`/`redundant_test_prefix`/`disallowed_names` 等）、正式路径与测试防假绿（`cfg_not_test`/`assertions_on_result_states`/`assertions_on_constants`）、API 规范（`missing_debug_implementations`/`unreachable_pub`）、禁 `unsafe`/`unwrap`/`expect`/`panic`/`todo`/`unimplemented`/`exit`、禁 `std::io::stdout` 与 `tokio::io::stdout`、强制 `#[expect(..., reason = "...")]` |
@@ -35,6 +35,21 @@ cargo install --locked ast-grep cargo-deny cargo-machete cargo-hack
 | 9 | `cargo deny` | `deny.toml` | 安全公告（RustSec）、开源许可证白名单、工作区依赖复用与未用检查、来源白名单 |
 | 10 | `cargo machete` | 各 crate `Cargo.toml` | 检测未使用的依赖（骨架预留依赖需在 `[package.metadata.cargo-machete]` 显式声明，接入后移除） |
 | 11 | `cargo test` | 全工作区 | 运行 `--workspace --all-features` 全部单测、集成测试与文档测试 |
+
+## 源码规则登记：`forge-agent-single-source`
+
+三个 agent 应用（Claude Code / Antigravity / Codex）的差异只允许出现在 `crates/forge-agents/src/agents/<应用>.rs` 的纯数据定义里；其余源码一律经 `forge-agents` 统一 API 按格式/行为枚举分派，不按应用分派。规则文件 `lints/rules/forge-agent-single-source.yml`（三个 id），正反用例在 `lints/rule-tests/forge-agent-single-source-test.yml`。
+
+- **扫描范围**：`crates/*/src/**/*.rs` 非测试源码；豁免 `crates/forge-agents/src/agents/**`（纯数据文件本体）与全部测试文件（内联 `#[cfg(test)] mod tests` 经豁免链排除，`crates/*/tests/` 与 `**/tests.rs` 经 `ignores` 路径级排除）。forge-dispatch 的 `DispatchTool::{Claude, Agy}` 表达派发入参形状，属既有裁决范围外，不在守卫面内。
+- **子规则 a**：禁止在单源定义点之外定义含应用名变体（`Claude`/`ClaudeCode`/`Antigravity`/`Agy`/`Codex`）的 agent/host 枚举；`Agent` / `AgentArg` / `ProbeHost` 三个既有定义点豁免（单源本体、clap 参数枚举、forge-mcp 对外签名），重定义须换名（如 `AgentKind`）。
+- **子规则 b**：禁止 `.claude` / `.gemini` / `.codex` 应用配置目录片段字面量（须以 `.` 开头才命中；`.agents` 等非清单路径不命中）。
+- **子规则 c**：禁止 `claude-code:` / `agy:` / `codex:` 会话前缀字面量（须以冒号结尾才命中；裸应用名词面量不命中）。
+- **子规则 d**：禁止 `Agent::$V` 变体作 `match` 匹配臂。
+- **子规则 e**：禁止 `Agent::$V` 参与等值/不等比较（`==` 与 `!=` 双向）。
+- **子规则 f**：`crates/forge-agents/src/agents/**` 纯数据文件内禁止任何 `fn`。
+- **子规则 g**：`crates/forge-agents` 公开函数首参必须是 `Agent` 或 `&AgentDefinition`；按函数名白名单豁免 `from_session_prefix` / `agent_index` / `RelPath::resolve`（查表/反查辅助与数据类型自身方法）。
+- **函数级豁免与同名误放行面**：`fn definition` 与 `fn from_session_prefix`（限 `crates/forge-agents/src/definition.rs`）是约束圈定的唯一合法变体名查表点，按函数名豁免；代价是这两个函数名下若新增非查表的 `Agent::$V` 匹配/比较，守卫同样不报——豁免不得复用扩散到其他文件或同名函数，此面靠 review 收口。`From<AgentArg> for Agent`、`AgentArg::as_str`、`impl ProbeHost` 三处豁免同理。
+- **已知残余（守卫不覆盖，靠 review 约定收口）**：`matches!(agent, Agent::Codex)` 宏调用、`use …::Agent::*` 后的裸变体臂、`crate::Agent::` / `foo::Agent::` 限定路径三类写法，d/e 均不命中；残余样本固化在 rule-test 的 valid 用例中。若真实代码出现并造成实质漏报风险，再评估 regex 兜底并在本节登记其误报面。
 
 ## 告警与豁免规范
 
