@@ -26,7 +26,10 @@ use forge_mcp::render::{ExpertProbe, HostAgentDirProbe, ProbeContext};
 use serde_json::{Map, Value};
 
 use crate::install::args::AgentArg;
-use forge_agents::{Agent, ToolCallShape, envelope::HookOutcome};
+use forge_agents::{
+    Agent, AgentDefinition, SessionParamMerge, ToolCallShape, WorkerStartAssembly,
+    envelope::HookOutcome,
+};
 
 use normalize::{EntryKind, NormalizedInput, ToolCall};
 
@@ -154,31 +157,34 @@ pub(crate) fn execute_outcome(
 ) -> Result<HookOutcome, String> {
     let entry_kind = args.entry.into();
     let agent = Agent::from(args.agent);
-    let normalized = normalize::normalize(agent.definition(), entry_kind, raw)?;
+    let definition = agent.definition();
+    let normalized = normalize::normalize(definition, entry_kind, raw)?;
     Ok(match normalized {
         NormalizedInput::PreToolUse { session, call } => match call {
-            ToolCall::StudioMcp { .. } => pre_tool_use(agent, &session, &call),
+            ToolCall::StudioMcp { .. } => {
+                pre_tool_use(definition.hook.session_params, &session, &call)
+            }
             ToolCall::Dispatch { input } => {
-                dispatch_call(kernel, &session, dispatch_tool(agent, input))
+                dispatch_call(kernel, &session, dispatch_tool(definition, input))
             }
             ToolCall::PassThrough => HookOutcome::Pass,
         },
-        NormalizedInput::WorkerStart { session } => match agent {
-            Agent::Codex => worker_start_codex_entry(kernel, &session),
-            Agent::ClaudeCode | Agent::Antigravity => worker_start_entry(kernel, &session),
+        NormalizedInput::WorkerStart { session } => match definition.hook.worker_start {
+            WorkerStartAssembly::Plain => worker_start_entry(kernel, &session),
+            WorkerStartAssembly::Merged => worker_start_merged_entry(kernel, &session),
         },
         NormalizedInput::WorkerStop {
             session,
             agent_transcript_path,
             ..
         } => worker_stop_entry(kernel, &session, agent_transcript_path.as_deref()),
-        NormalizedInput::Stop(input) => stop_entry(kernel, &input, agent),
+        NormalizedInput::Stop(input) => stop_entry(kernel, &input, definition.identity.cli_name),
     })
 }
 
-fn dispatch_tool(agent: Agent, input: Option<Map<String, Value>>) -> DispatchTool {
+fn dispatch_tool(definition: &AgentDefinition, input: Option<Map<String, Value>>) -> DispatchTool {
     let input = input.unwrap_or_default();
-    match agent.definition().hook.input.tool_call {
+    match definition.hook.input.tool_call {
         ToolCallShape::Flat { .. } => DispatchTool::Claude { input },
         ToolCallShape::Nested { .. } => DispatchTool::Agy { input },
     }
@@ -294,7 +300,7 @@ fn worker_start_entry(kernel: &Kernel, session: &normalize::SessionCtx) -> HookO
     }
 }
 
-fn worker_start_codex_entry(kernel: &Kernel, session: &normalize::SessionCtx) -> HookOutcome {
+fn worker_start_merged_entry(kernel: &Kernel, session: &normalize::SessionCtx) -> HookOutcome {
     if !session.is_worker {
         return HookOutcome::Pass;
     }
@@ -380,7 +386,7 @@ const MAX_FORCED_INVOCATIONS: &str = "MAX_FORCED_INVOCATIONS";
     clippy::print_stderr,
     reason = "spec 2.5：stop 的续接标记与宿主强制结束写 stderr 诊断行供排查"
 )]
-fn stop_entry(kernel: &Kernel, input: &normalize::StopInput, agent: Agent) -> HookOutcome {
+fn stop_entry(kernel: &Kernel, input: &normalize::StopInput, label: &'static str) -> HookOutcome {
     let mut marks = Vec::new();
     if let Some(active) = input.stop_hook_active {
         marks.push(format!("stop_hook_active={active}"));
@@ -423,7 +429,7 @@ fn stop_entry(kernel: &Kernel, input: &normalize::StopInput, agent: Agent) -> Ho
     let session_input = StopSession {
         session_id,
         agent_id,
-        agent: agent_label(agent),
+        agent: label,
         is_worker: session.is_worker,
         paths: paths.as_ref(),
         transcript_path: input.transcript_path.as_deref(),
@@ -455,17 +461,13 @@ fn worker_session_id(session: &normalize::SessionCtx) -> Option<&str> {
         .or(session.session_id.as_deref())
 }
 
-fn agent_label(agent: Agent) -> &'static str {
-    match agent {
-        Agent::ClaudeCode => "claude-code",
-        Agent::Antigravity => "agy",
-        Agent::Codex => "codex",
-    }
-}
-
 /// `pre-tool-use` 的 MCP 支路：拦 Studio MCP 工具时并入会话参数后放行——零查库、
 /// 零绑定、不承载业务判定（design §3.0 节点①）；派发支路走 `dispatch_call`。
-fn pre_tool_use(agent: Agent, session: &normalize::SessionCtx, call: &ToolCall) -> HookOutcome {
+fn pre_tool_use(
+    merge: SessionParamMerge,
+    session: &normalize::SessionCtx,
+    call: &ToolCall,
+) -> HookOutcome {
     let ToolCall::StudioMcp {
         tool_name: _,
         input,
@@ -477,8 +479,8 @@ fn pre_tool_use(agent: Agent, session: &normalize::SessionCtx, call: &ToolCall) 
     if session_params.is_empty() {
         return HookOutcome::Pass;
     }
-    match agent {
-        Agent::ClaudeCode | Agent::Codex => {
+    match merge {
+        SessionParamMerge::IntoInput => {
             let Some(input) = input.clone() else {
                 return HookOutcome::Pass;
             };
@@ -488,7 +490,7 @@ fn pre_tool_use(agent: Agent, session: &normalize::SessionCtx, call: &ToolCall) 
             }
             HookOutcome::RewriteInput(Value::Object(updated))
         }
-        Agent::Antigravity => HookOutcome::RewriteInput(Value::Object(session_params)),
+        SessionParamMerge::ReplaceInput => HookOutcome::RewriteInput(Value::Object(session_params)),
     }
 }
 
@@ -540,7 +542,7 @@ mod tests {
             ..session()
         };
         let merged = super::pre_tool_use(
-            Agent::ClaudeCode,
+            Agent::ClaudeCode.definition().hook.session_params,
             &subagent,
             &ToolCall::StudioMcp {
                 tool_name: "mcp__forge__claim_task".to_owned(),
@@ -564,7 +566,7 @@ mod tests {
     #[test]
     fn agy_mcp_merge_overwrite_carries_only_session_params() {
         let merged = super::pre_tool_use(
-            Agent::Antigravity,
+            Agent::Antigravity.definition().hook.session_params,
             &session(),
             &ToolCall::StudioMcp {
                 tool_name: "task_stats".to_owned(),
@@ -583,19 +585,23 @@ mod tests {
     #[test]
     fn dispatch_and_foreign_calls_pass_through_without_session_params() {
         let outcome = super::pre_tool_use(
-            Agent::ClaudeCode,
+            Agent::ClaudeCode.definition().hook.session_params,
             &session(),
             &ToolCall::Dispatch { input: None },
         );
         assert_eq!(outcome, HookOutcome::Pass);
-        let outcome = super::pre_tool_use(Agent::Antigravity, &session(), &ToolCall::PassThrough);
+        let outcome = super::pre_tool_use(
+            Agent::Antigravity.definition().hook.session_params,
+            &session(),
+            &ToolCall::PassThrough,
+        );
         assert_eq!(outcome, HookOutcome::Pass);
     }
 
     #[test]
     fn mcp_call_without_tool_input_object_passes_through() {
         let outcome = super::pre_tool_use(
-            Agent::ClaudeCode,
+            Agent::ClaudeCode.definition().hook.session_params,
             &session(),
             &ToolCall::StudioMcp {
                 tool_name: "mcp__forge__claim_task".to_owned(),
@@ -651,7 +657,7 @@ mod tests {
 
     #[test]
     fn codex_enum_arms_are_closed_in_hook_mod() {
-        assert_eq!(super::agent_label(Agent::Codex), "codex");
+        assert_eq!(Agent::Codex.definition().identity.cli_name, "codex");
         let codex_session = SessionCtx {
             session_id: Some("codex:thread-1".to_owned()),
             root_session_id: None,
@@ -661,7 +667,7 @@ mod tests {
             is_worker: false,
         };
         let outcome = super::pre_tool_use(
-            Agent::Codex,
+            Agent::Codex.definition().hook.session_params,
             &codex_session,
             &ToolCall::StudioMcp {
                 tool_name: "mcp__forge__claim_task".to_owned(),
