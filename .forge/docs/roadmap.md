@@ -11,6 +11,7 @@
 |---|---|---|
 | `dsh-forge-lite` 复刻 dsh-forge 轻量级路线 | 规格访谈与规格内核、任务卡内核与拆解、任务调度 | 进行中，节点 1 在途 |
 | `forge-studio` Forge Studio 交付路线图 | bug 台账、看板、能力管理余项、知识库、项目与 worktree、打包、无人值守 | 进行中 |
+| `studio-ui` Studio 界面路线图 | 以原型 studio-v2 为准：骨架 + 技能 + 专家团 + Agent 集成最小闭环，再依次补能力页、项目管理各页与设置；安装内核归位（install-kernel）为前置节点 | 进行中，M1 在途 |
 
 ## 轻量级路线的节点
 
