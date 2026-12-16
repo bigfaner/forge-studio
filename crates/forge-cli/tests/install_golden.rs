@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use install::args::{Agent, Scope};
+use install::args::{AgentArg, Scope};
 use install::{CommandRunner, InstallArgs};
 
 const GOLDEN_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixture/golden");
@@ -136,11 +136,19 @@ fn compare_tree(golden_cell: &Path, actual_root: &Path, label: &str) {
     }
 }
 
+use forge_agents::Agent;
+fn arg_of(agent: Agent) -> AgentArg {
+    match agent {
+        Agent::ClaudeCode => AgentArg::Claude,
+        Agent::Antigravity => AgentArg::Antigravity,
+        Agent::Codex => AgentArg::Codex,
+    }
+}
 #[cfg(test)]
 fn run_golden_cell(agent: Agent, scope: Scope) {
     let home = must(tempdir());
     let args = InstallArgs {
-        agent,
+        agent: arg_of(agent),
         scope,
         uninstall: false,
     };
@@ -151,18 +159,18 @@ fn run_golden_cell(agent: Agent, scope: Scope) {
         &NoopRunner,
         Some("claude"),
     ));
-    let cell = format!("{}-{}", agent.as_str(), scope);
+    let cell = format!("{}-{}", agent.definition().identity.cli_name, scope);
     compare_tree(&Path::new(GOLDEN_ROOT).join(&cell), home.path(), &cell);
 }
 
 #[test]
 fn golden_claude_user_tree_matches() {
-    run_golden_cell(Agent::Claude, Scope::User);
+    run_golden_cell(Agent::ClaudeCode, Scope::User);
 }
 
 #[test]
 fn golden_claude_project_tree_matches() {
-    run_golden_cell(Agent::Claude, Scope::Project);
+    run_golden_cell(Agent::ClaudeCode, Scope::Project);
 }
 
 #[test]

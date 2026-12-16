@@ -19,8 +19,9 @@ use std::io;
 use std::path::Path;
 
 pub(crate) use args::InstallArgs;
-use args::{Agent, Scope};
+use args::Scope;
 pub(crate) use block::write_atomic;
+use forge_agents::Agent;
 pub(crate) use forge_infra::ports::CommandRunner;
 
 pub(crate) const TENETS: &str = include_str!("../../assets/prompts/tenets.md");
@@ -92,7 +93,7 @@ impl From<render::RenderError> for InstallError {
 
 fn render_host(agent: Agent) -> render::Host {
     match agent {
-        Agent::Claude => render::Host::ClaudeCode,
+        Agent::ClaudeCode => render::Host::ClaudeCode,
         Agent::Antigravity => render::Host::Antigravity,
         Agent::Codex => render::Host::Codex,
     }
@@ -178,9 +179,10 @@ pub(crate) fn run_with_reporter_at(
     emit: &mut dyn FnMut(bool, &str),
 ) -> Result<(), InstallError> {
     let exe = std::env::current_exe()?;
-    let layout = host::layout(args.agent, args.scope, home_root, project_root);
+    let agent = Agent::from(args.agent);
+    let layout = host::layout(agent, args.scope, home_root, project_root);
     if !args.uninstall {
-        hooks::validate(args.agent, &layout.hooks_file)?;
+        hooks::validate(agent, &layout.hooks_file)?;
     }
     let registry_outcome = match (layout.mcp_channel, layout.mcp_file) {
         (host::McpChannel::Registry, _) => Some(if args.uninstall {
@@ -192,8 +194,8 @@ pub(crate) fn run_with_reporter_at(
             let json_outcome = if args.uninstall {
                 mcpjson::uninstall(&file)?
             } else {
-                let entry = match args.agent {
-                    Agent::Claude => mcpjson::service_entry(&exe),
+                let entry = match agent {
+                    Agent::ClaudeCode => mcpjson::service_entry(&exe),
                     Agent::Antigravity => mcpjson::antigravity_entry(&exe),
                     Agent::Codex => {
                         return Err(InstallError::Io(io::Error::new(
@@ -202,7 +204,7 @@ pub(crate) fn run_with_reporter_at(
                         )));
                     }
                 };
-                mcpjson::install(&file, entry, host::duplicate_policy(args.agent))?
+                mcpjson::install(&file, entry, host::duplicate_policy(agent))?
             };
             report_mcpjson(&file, &json_outcome, emit);
             None
@@ -211,7 +213,7 @@ pub(crate) fn run_with_reporter_at(
             let toml_outcome = if args.uninstall {
                 mcptoml::uninstall(&file)?
             } else {
-                mcptoml::install(&file, &exe, host::duplicate_policy(args.agent))?
+                mcptoml::install(&file, &exe, host::duplicate_policy(agent))?
             };
             report_mcptoml(&file, &toml_outcome, emit);
             None
@@ -233,27 +235,27 @@ pub(crate) fn run_with_reporter_at(
         for (name, _) in SKILLS {
             skill::uninstall_dir(&layout.skill_dir, name, skill::MANAGED_REL_PATHS)?;
         }
-        expert::uninstall(&layout.agents_dir, render_host(args.agent))?;
-        let hooks_outcome = hooks::uninstall(args.agent, &layout.hooks_file)?;
+        expert::uninstall(&layout.agents_dir, render_host(agent))?;
+        let hooks_outcome = hooks::uninstall(agent, &layout.hooks_file)?;
         report_hooks(&hooks_outcome, emit);
     } else {
         if let Some(settings) = &layout.settings_file {
             let outcome = permissions::install(settings)?;
             report_permissions(&outcome, emit);
         }
-        let host = render_host(args.agent);
+        let host = render_host(agent);
         if let Some(agents_md) = &layout.agents_md {
             let tenets = render::render_method_text(host, TENETS)?;
             block::install(agents_md, &tenets)?;
         }
         let mut backup_batch = (args.scope == Scope::Project)
-            .then(|| skill::BackupBatch::new(project_root, args.agent, now_utc));
+            .then(|| skill::BackupBatch::new(project_root, agent, now_utc));
         for (name, content) in SKILLS {
             let files = render::render_skill_files(host, content)?;
             skill::install_dir(&layout.skill_dir, name, &files, backup_batch.as_mut())?;
         }
         expert::install(&layout.agents_dir, host)?;
-        let hooks_outcome = hooks::install(args.agent, &layout.hooks_file, &exe)?;
+        let hooks_outcome = hooks::install(agent, &layout.hooks_file, &exe)?;
         report_hooks(&hooks_outcome, emit);
         if let Some(backup_dir) = backup_batch
             .as_ref()
@@ -261,7 +263,7 @@ pub(crate) fn run_with_reporter_at(
         {
             emit(true, &format!("已备份冲突技能到：{}", backup_dir.display()));
         }
-        emit_install_hints(args.agent, args.scope, emit);
+        emit_install_hints(agent, args.scope, emit);
     }
     if let Some(outcome) = registry_outcome {
         report_registry(&outcome, emit);
@@ -271,7 +273,7 @@ pub(crate) fn run_with_reporter_at(
 
 fn emit_install_hints(agent: Agent, scope: Scope, emit: &mut dyn FnMut(bool, &str)) {
     match agent {
-        Agent::Claude => {}
+        Agent::ClaudeCode => {}
         Agent::Antigravity => {
             for hint in AGY_HINTS {
                 emit(true, hint);

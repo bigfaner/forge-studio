@@ -2,7 +2,8 @@
 //! 其余模块不出现 `.claude` / `.gemini` / `.codex` 字面路径。
 use std::path::{Path, PathBuf};
 
-use super::args::{Agent, Scope};
+use super::args::Scope;
+use forge_agents::Agent;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum McpChannel {
@@ -30,7 +31,7 @@ pub(crate) struct Layout {
 
 pub(crate) fn layout(agent: Agent, scope: Scope, home_root: &Path, project_root: &Path) -> Layout {
     match (agent, scope) {
-        (Agent::Claude, Scope::User) => Layout {
+        (Agent::ClaudeCode, Scope::User) => Layout {
             mcp_channel: McpChannel::Registry,
             mcp_file: None,
             agents_md: Some(home_root.join(".claude").join("CLAUDE.md")),
@@ -39,7 +40,7 @@ pub(crate) fn layout(agent: Agent, scope: Scope, home_root: &Path, project_root:
             settings_file: None,
             hooks_file: home_root.join(".claude").join("settings.json"),
         },
-        (Agent::Claude, Scope::Project) => Layout {
+        (Agent::ClaudeCode, Scope::Project) => Layout {
             mcp_channel: McpChannel::JsonFile,
             mcp_file: Some(project_root.join(".mcp.json")),
             agents_md: None,
@@ -99,7 +100,7 @@ pub(crate) fn layout(agent: Agent, scope: Scope, home_root: &Path, project_root:
 
 pub(crate) fn duplicate_policy(agent: Agent) -> DuplicatePolicy {
     match agent {
-        Agent::Claude => DuplicatePolicy::Skip,
+        Agent::ClaudeCode => DuplicatePolicy::Skip,
         Agent::Antigravity | Agent::Codex => DuplicatePolicy::Overwrite,
     }
 }
@@ -118,7 +119,7 @@ mod tests {
 
     #[test]
     fn claude_user_keeps_existing_paths() {
-        let l = layout(Agent::Claude, Scope::User, &home(), &project());
+        let l = layout(Agent::ClaudeCode, Scope::User, &home(), &project());
         assert_eq!(l.mcp_channel, McpChannel::Registry);
         assert_eq!(l.mcp_file, None);
         assert_eq!(
@@ -129,12 +130,12 @@ mod tests {
         assert_eq!(l.agents_dir, Path::new("HOME/.claude/agents"));
         assert_eq!(l.settings_file, None);
         assert_eq!(l.hooks_file, Path::new("HOME/.claude/settings.json"));
-        assert_eq!(duplicate_policy(Agent::Claude), DuplicatePolicy::Skip);
+        assert_eq!(duplicate_policy(Agent::ClaudeCode), DuplicatePolicy::Skip);
     }
 
     #[test]
     fn claude_project_keeps_existing_paths() {
-        let l = layout(Agent::Claude, Scope::Project, &home(), &project());
+        let l = layout(Agent::ClaudeCode, Scope::Project, &home(), &project());
         assert_eq!(l.mcp_channel, McpChannel::JsonFile);
         assert_eq!(l.mcp_file.as_deref(), Some(Path::new("PROJECT/.mcp.json")));
         assert_eq!(l.agents_md, None);

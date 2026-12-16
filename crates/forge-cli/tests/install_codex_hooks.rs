@@ -13,9 +13,11 @@ use forge_infra::ports::{RunError, RunOutput};
 
 use install::{
     CommandRunner, InstallArgs, InstallError,
-    args::{Agent, Scope},
+    args::{AgentArg, Scope},
     hooks::{self, Outcome},
 };
+
+use forge_agents::Agent;
 
 const CODEX_PRE_TOOL_USE_MATCHER: &str = "mcp__forge__.*";
 
@@ -58,7 +60,7 @@ fn must_ref<T>(value: Option<T>, message: &str) -> T {
 
 fn codex_args(scope: Scope, uninstall: bool) -> InstallArgs {
     InstallArgs {
-        agent: Agent::Codex,
+        agent: AgentArg::Codex,
         scope,
         uninstall,
     }

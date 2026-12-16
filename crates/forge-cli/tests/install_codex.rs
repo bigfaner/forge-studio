@@ -11,7 +11,7 @@ use forge_infra::ports::{RunError, RunOutput};
 
 use install::{
     CommandRunner, InstallArgs, SKILLS,
-    args::{Agent, Scope},
+    args::{AgentArg, Scope},
     expert,
     render::{Host, render_expert, render_method_text},
 };
@@ -51,7 +51,7 @@ fn must<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
 
 fn codex_args(scope: Scope, uninstall: bool) -> InstallArgs {
     InstallArgs {
-        agent: Agent::Codex,
+        agent: AgentArg::Codex,
         scope,
         uninstall,
     }

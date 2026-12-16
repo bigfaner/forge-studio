@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 
-use super::args::Agent;
+use forge_agents::Agent;
 
 pub(crate) const MANAGED_REL_PATHS: &[&str] = &["SKILL.md", "agents/openai.yaml"];
 
@@ -23,7 +23,7 @@ impl BackupBatch {
             backup_root: project_root
                 .join(".forge")
                 .join("backup")
-                .join(agent.as_str()),
+                .join(agent.definition().identity.cli_name),
             timestamp: now_utc.format("%Y-%m-%dT%H-%M-%SZ").to_string(),
             batch_dir: None,
         }

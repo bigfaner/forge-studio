@@ -373,7 +373,7 @@ mod tests {
 
         use super::super::super::CommandRunner;
         use super::super::super::InstallArgs;
-        use super::super::super::args::{Agent, Scope};
+        use super::super::super::args::{AgentArg, Scope};
         use super::{MCP_ARG, SERVICE, TOOL_NAMES, fs, json};
         use forge_infra::ports::{RunError, RunOutput};
         use std::path::Path;
@@ -390,7 +390,7 @@ mod tests {
 
         fn agy_args(scope: Scope, uninstall: bool) -> InstallArgs {
             InstallArgs {
-                agent: Agent::Antigravity,
+                agent: AgentArg::Antigravity,
                 scope,
                 uninstall,
             }

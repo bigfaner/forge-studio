@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use forge_dispatch::claim::ClaimReceipt;
 use forge_mcp::render::{ExpertProbe, ProbeContext, render_claim_receipt};
 
-use crate::install::args::Agent;
+use forge_agents::Agent;
 
 use super::normalize::EntryKind;
 
@@ -37,7 +37,7 @@ pub(crate) fn stop_reason(
 #[must_use]
 pub(crate) fn render(agent: Agent, entry: EntryKind, outcome: &HookOutcome) -> Option<Value> {
     match agent {
-        Agent::Claude | Agent::Codex => claude(entry, outcome),
+        Agent::ClaudeCode | Agent::Codex => claude(entry, outcome),
         Agent::Antigravity => antigravity(entry, outcome),
     }
 }
@@ -131,7 +131,7 @@ mod tests {
     fn claude_pre_tool_use_rewrite_wraps_updated_input_with_allow() {
         let outcome = HookOutcome::RewriteInput(json!({ "slug": "demo" }));
         let value =
-            render(Agent::Claude, EntryKind::PreToolUse, &outcome).expect("改写应产出 JSON");
+            render(Agent::ClaudeCode, EntryKind::PreToolUse, &outcome).expect("改写应产出 JSON");
         assert_eq!(value["hookSpecificOutput"]["hookEventName"], "PreToolUse");
         assert_eq!(value["hookSpecificOutput"]["permissionDecision"], "allow");
         assert_eq!(value["hookSpecificOutput"]["updatedInput"]["slug"], "demo");
@@ -141,7 +141,7 @@ mod tests {
     fn claude_worker_start_wraps_additional_context() {
         let outcome = HookOutcome::Inject("纪律正文".to_owned());
         let value =
-            render(Agent::Claude, EntryKind::WorkerStart, &outcome).expect("注入应产出 JSON");
+            render(Agent::ClaudeCode, EntryKind::WorkerStart, &outcome).expect("注入应产出 JSON");
         assert_eq!(
             value["hookSpecificOutput"]["hookEventName"],
             "SubagentStart"
@@ -152,14 +152,14 @@ mod tests {
     #[test]
     fn claude_block_reason_and_empty_pass() {
         let value = render(
-            Agent::Claude,
+            Agent::ClaudeCode,
             EntryKind::WorkerStop,
             &HookOutcome::StopReason("结算提示".to_owned()),
         )
         .expect("拦停应产出 JSON");
         assert_eq!(value, json!({ "decision": "block", "reason": "结算提示" }));
         let value = render(
-            Agent::Claude,
+            Agent::ClaudeCode,
             EntryKind::Stop,
             &HookOutcome::StopReason("回执".to_owned()),
         )
@@ -172,7 +172,7 @@ mod tests {
             EntryKind::Stop,
         ] {
             assert!(
-                render(Agent::Claude, entry, &HookOutcome::Pass).is_none(),
+                render(Agent::ClaudeCode, entry, &HookOutcome::Pass).is_none(),
                 "Claude 放行输出应为空：{entry:?}"
             );
         }
@@ -237,7 +237,7 @@ mod tests {
         assert!(text.contains("Agent(type=\"feature-builder\""));
         assert!(text.contains("demo/1.2"));
         assert!(!text.contains("## 任务目标"), "回执不含简报正文");
-        assert_eq!(session_prefix(Agent::Claude), "claude-code:");
+        assert_eq!(session_prefix(Agent::ClaudeCode), "claude-code:");
     }
 
     #[test]

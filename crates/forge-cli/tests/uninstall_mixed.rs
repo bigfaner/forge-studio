@@ -7,7 +7,7 @@ mod install;
 use std::fs;
 use std::path::Path;
 
-use install::args::{Agent, Scope};
+use install::args::{AgentArg, Scope};
 use install::{CommandRunner, InstallArgs};
 
 const FIXTURE_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixture/uninstall");
@@ -40,7 +40,7 @@ fn must<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
 }
 
 #[cfg(test)]
-fn uninstall_case(agent: Agent, rel: &[&str], input: &str, expected: &str, label: &str) {
+fn uninstall_case(agent: AgentArg, rel: &[&str], input: &str, expected: &str, label: &str) {
     let home = must(tempdir());
     let hooks_file = rel
         .iter()
@@ -75,7 +75,7 @@ fn uninstall_case(agent: Agent, rel: &[&str], input: &str, expected: &str, label
 #[test]
 fn claude_uninstall_removes_empty_event_keys_and_keeps_third_party() {
     uninstall_case(
-        Agent::Claude,
+        AgentArg::Claude,
         &[".claude", "settings.json"],
         "claude-hooks.json",
         "claude-hooks-expected.json",
@@ -86,7 +86,7 @@ fn claude_uninstall_removes_empty_event_keys_and_keeps_third_party() {
 #[test]
 fn codex_uninstall_keeps_hooks_key_with_third_party() {
     uninstall_case(
-        Agent::Codex,
+        AgentArg::Codex,
         &[".codex", "hooks.json"],
         "codex-hooks.json",
         "codex-hooks-expected.json",
@@ -97,7 +97,7 @@ fn codex_uninstall_keeps_hooks_key_with_third_party() {
 #[test]
 fn agy_uninstall_removes_top_level_key_only() {
     uninstall_case(
-        Agent::Antigravity,
+        AgentArg::Antigravity,
         &[".gemini", "config", "hooks.json"],
         "agy-hooks.json",
         "agy-hooks-expected.json",

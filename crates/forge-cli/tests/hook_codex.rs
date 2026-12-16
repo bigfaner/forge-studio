@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use hook::{EntryArg, HookArgs, Kernel, WORKER_CORE, execute, execute_outcome};
-use install::args::Agent;
+use install::args::AgentArg;
 
 struct FixedClock(DateTime<Utc>);
 
@@ -231,7 +231,7 @@ impl CodexHarness {
         execute(
             &HookArgs {
                 entry,
-                agent: Agent::Codex,
+                agent: AgentArg::Codex,
             },
             &self.kernel,
             &payload.to_string(),
@@ -504,7 +504,7 @@ fn codex_worker_start_rejects_mismatched_cwd_project_key_with_diagnostics() {
     let outcome = execute_outcome(
         &HookArgs {
             entry: EntryArg::WorkerStart,
-            agent: Agent::Codex,
+            agent: AgentArg::Codex,
         },
         &h.kernel,
         &json!({

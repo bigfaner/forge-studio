@@ -9,8 +9,8 @@ use std::path::Path;
 
 use serde_json::{Map, Value};
 
-use super::args::Agent;
 use super::write_atomic;
+use forge_agents::Agent;
 
 const HOOKS_KEY: &str = "hooks";
 const AGY_HOOK_NAME: &str = "forge-studio";
@@ -45,7 +45,7 @@ struct Entry {
 
 fn entries(agent: Agent) -> Vec<Entry> {
     match agent {
-        Agent::Claude => vec![
+        Agent::ClaudeCode => vec![
             Entry {
                 event: "PreToolUse",
                 matcher: Some(CLAUDE_PRE_TOOL_USE_MATCHER),
@@ -111,7 +111,7 @@ fn entries(agent: Agent) -> Vec<Entry> {
 }
 
 fn agent_flag(agent: Agent) -> &'static str {
-    agent.as_str()
+    agent.definition().identity.cli_name
 }
 
 fn command(exe: &Path, entry: &Entry, agent: Agent) -> String {
@@ -133,7 +133,7 @@ fn handler(command_text: &str) -> Value {
 
 pub(crate) fn validate(agent: Agent, file: &Path) -> Result<(), io::Error> {
     let root = read_object(file)?;
-    if matches!(agent, Agent::Claude | Agent::Codex)
+    if matches!(agent, Agent::ClaudeCode | Agent::Codex)
         && let Some(hooks_val) = root.get(HOOKS_KEY)
     {
         let hooks = hooks_val
@@ -152,14 +152,14 @@ pub(crate) fn validate(agent: Agent, file: &Path) -> Result<(), io::Error> {
 
 pub(crate) fn install(agent: Agent, file: &Path, exe: &Path) -> Result<Outcome, io::Error> {
     match agent {
-        Agent::Claude | Agent::Codex => hooks_key_install(agent, file, exe),
+        Agent::ClaudeCode | Agent::Codex => hooks_key_install(agent, file, exe),
         Agent::Antigravity => antigravity_install(file, exe),
     }
 }
 
 pub(crate) fn uninstall(agent: Agent, file: &Path) -> Result<Outcome, io::Error> {
     match agent {
-        Agent::Claude | Agent::Codex => hooks_key_uninstall(agent, file),
+        Agent::ClaudeCode | Agent::Codex => hooks_key_uninstall(agent, file),
         Agent::Antigravity => antigravity_uninstall(file),
     }
 }
@@ -322,7 +322,7 @@ mod tests {
 
     #[test]
     fn claude_entries_cover_four_events_with_pre_tool_use_matcher() {
-        let all = entries(Agent::Claude);
+        let all = entries(Agent::ClaudeCode);
         assert_eq!(all.len(), 4);
         assert_eq!(all[0].event, "PreToolUse");
         assert_eq!(all[0].matcher, Some(CLAUDE_PRE_TOOL_USE_MATCHER));
@@ -373,7 +373,7 @@ mod tests {
             cli: "stop",
         };
         assert_eq!(
-            command(&exe(), &entry, Agent::Claude),
+            command(&exe(), &entry, Agent::ClaudeCode),
             "\"C:\\tools\\forge.exe\" hook stop --agent claude"
         );
     }
@@ -382,7 +382,7 @@ mod tests {
     fn claude_pre_tool_use_group_shape() {
         let dir = tempdir().expect("临时目录");
         let file = dir.path().join("settings.json");
-        hooks_key_install(Agent::Claude, &file, &exe()).expect("安装应成功");
+        hooks_key_install(Agent::ClaudeCode, &file, &exe()).expect("安装应成功");
         let group = claude_group_text(&file, "PreToolUse");
         let groups = group.as_array().expect("事件应为组数组");
         assert_eq!(groups.len(), 1);
@@ -404,7 +404,7 @@ mod tests {
     fn claude_other_events_are_matcher_less_groups() {
         let dir = tempdir().expect("临时目录");
         let file = dir.path().join("settings.json");
-        hooks_key_install(Agent::Claude, &file, &exe()).expect("安装应成功");
+        hooks_key_install(Agent::ClaudeCode, &file, &exe()).expect("安装应成功");
         for event in ["SubagentStart", "SubagentStop", "Stop"] {
             let groups = claude_group_text(&file, event)
                 .as_array()

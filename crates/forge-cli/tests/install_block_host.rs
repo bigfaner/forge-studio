@@ -10,7 +10,7 @@ use forge_infra::ports::{RunError, RunOutput};
 
 use install::{
     CommandRunner, InstallArgs, InstallError, TENETS,
-    args::{Agent, Scope},
+    args::{AgentArg, Scope},
     block::BlockError,
     render::{Host, render_method_text},
 };
@@ -48,7 +48,7 @@ fn some<T>(value: Option<T>) -> T {
 
 fn agy_args(scope: Scope, uninstall: bool) -> InstallArgs {
     InstallArgs {
-        agent: Agent::Antigravity,
+        agent: AgentArg::Antigravity,
         scope,
         uninstall,
     }

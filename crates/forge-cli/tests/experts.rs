@@ -10,7 +10,7 @@ use forge_infra::ports::{RunError, RunOutput};
 
 use install::{
     CommandRunner, InstallArgs,
-    args::{Agent, Scope},
+    args::{AgentArg, Scope},
     expert,
     render::{Host, render_expert, render_method_text},
 };
@@ -114,7 +114,7 @@ fn some<T>(value: Option<T>) -> T {
 
 fn install_args(scope: Scope) -> InstallArgs {
     InstallArgs {
-        agent: Agent::Claude,
+        agent: AgentArg::Claude,
         scope,
         uninstall: false,
     }
@@ -122,7 +122,7 @@ fn install_args(scope: Scope) -> InstallArgs {
 
 fn uninstall_args(scope: Scope) -> InstallArgs {
     InstallArgs {
-        agent: Agent::Claude,
+        agent: AgentArg::Claude,
         scope,
         uninstall: true,
     }

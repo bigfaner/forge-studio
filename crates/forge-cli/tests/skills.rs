@@ -10,7 +10,7 @@ use forge_infra::ports::{RunError, RunOutput};
 
 use install::{
     CommandRunner, InstallArgs, SKILLS,
-    args::{Agent, Scope},
+    args::{AgentArg, Scope},
     render::{Host, render_method_text},
 };
 
@@ -44,7 +44,7 @@ fn some<T>(value: Option<T>) -> T {
 
 fn install_args(scope: Scope) -> InstallArgs {
     InstallArgs {
-        agent: Agent::Claude,
+        agent: AgentArg::Claude,
         scope,
         uninstall: false,
     }
@@ -246,7 +246,7 @@ fn codex_install_writes_skills_and_openai_yaml_by_scope() {
 
     must(install::run(
         &InstallArgs {
-            agent: Agent::Codex,
+            agent: AgentArg::Codex,
             scope: Scope::User,
             uninstall: false,
         },
@@ -272,7 +272,7 @@ fn codex_install_writes_skills_and_openai_yaml_by_scope() {
 
     must(install::run(
         &InstallArgs {
-            agent: Agent::Codex,
+            agent: AgentArg::Codex,
             scope: Scope::Project,
             uninstall: false,
         },

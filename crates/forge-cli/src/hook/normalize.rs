@@ -6,7 +6,7 @@ use std::fmt;
 
 use serde_json::Value;
 
-use crate::install::args::Agent;
+use forge_agents::Agent;
 
 use super::agent::prefixed_session_id;
 
@@ -130,7 +130,7 @@ pub(crate) fn normalize(
     match entry {
         EntryKind::PreToolUse => {
             let call = match agent {
-                Agent::Claude => claude_tool_call(object),
+                Agent::ClaudeCode => claude_tool_call(object),
                 Agent::Antigravity => agy_tool_call(object),
                 Agent::Codex => codex_tool_call(object),
             };
@@ -159,7 +159,7 @@ fn session_of(agent: Agent, object: &serde_json::Map<String, Value>) -> SessionC
     let raw_session = str_field(
         object,
         match agent {
-            Agent::Claude | Agent::Codex => "session_id",
+            Agent::ClaudeCode | Agent::Codex => "session_id",
             Agent::Antigravity => "conversationId",
         },
     );
@@ -167,14 +167,14 @@ fn session_of(agent: Agent, object: &serde_json::Map<String, Value>) -> SessionC
         .as_deref()
         .map(|s| prefixed_session_id(agent, s));
     let is_worker = match agent {
-        Agent::Claude | Agent::Codex => str_field(object, "agent_id").is_some(),
+        Agent::ClaudeCode | Agent::Codex => str_field(object, "agent_id").is_some(),
         Agent::Antigravity => {
             let root = str_field(object, "rootConversationId");
             root.is_some() && root != str_field(object, "conversationId")
         }
     };
     let root_session_id = match agent {
-        Agent::Claude | Agent::Codex => None,
+        Agent::ClaudeCode | Agent::Codex => None,
         Agent::Antigravity => {
             str_field(object, "rootConversationId").map(|root| prefixed_session_id(agent, &root))
         }
@@ -185,7 +185,7 @@ fn session_of(agent: Agent, object: &serde_json::Map<String, Value>) -> SessionC
         cwd: str_field(object, "cwd"),
         agent_id: str_field(object, "agent_id"),
         agent_type: match agent {
-            Agent::Claude | Agent::Codex => str_field(object, "agent_type"),
+            Agent::ClaudeCode | Agent::Codex => str_field(object, "agent_type"),
             Agent::Antigravity => str_field(object, "TypeName"),
         },
         is_worker,
@@ -318,7 +318,7 @@ mod tests {
         })
         .to_string();
         let NormalizedInput::PreToolUse { session, call } =
-            normalize(EntryKind::PreToolUse, Agent::Claude, &raw).expect("归一应成功")
+            normalize(EntryKind::PreToolUse, Agent::ClaudeCode, &raw).expect("归一应成功")
         else {
             panic!("应为 PreToolUse");
         };
@@ -345,7 +345,7 @@ mod tests {
         })
         .to_string();
         let NormalizedInput::PreToolUse { session, call } =
-            normalize(EntryKind::PreToolUse, Agent::Claude, &raw).expect("归一应成功")
+            normalize(EntryKind::PreToolUse, Agent::ClaudeCode, &raw).expect("归一应成功")
         else {
             panic!("应为 PreToolUse");
         };
@@ -363,7 +363,7 @@ mod tests {
         assert_eq!(input["run_in_background"], false);
         let NormalizedInput::PreToolUse { call, .. } = normalize(
             EntryKind::PreToolUse,
-            Agent::Claude,
+            Agent::ClaudeCode,
             &json!({ "session_id": "s", "cwd": "c", "tool_name": "Task", "tool_input": { "prompt": "p" } })
                 .to_string(),
         )
@@ -379,7 +379,7 @@ mod tests {
         let raw = json!({ "session_id": "", "cwd": "", "tool_name": "Bash", "tool_input": {} })
             .to_string();
         let NormalizedInput::PreToolUse { session, call } =
-            normalize(EntryKind::PreToolUse, Agent::Claude, &raw).expect("归一应成功")
+            normalize(EntryKind::PreToolUse, Agent::ClaudeCode, &raw).expect("归一应成功")
         else {
             panic!("应为 PreToolUse");
         };
@@ -496,7 +496,7 @@ mod tests {
             session,
             stop_hook_active,
             agent_transcript_path,
-        } = normalize(EntryKind::WorkerStop, Agent::Claude, &raw).expect("归一应成功")
+        } = normalize(EntryKind::WorkerStop, Agent::ClaudeCode, &raw).expect("归一应成功")
         else {
             panic!("应为 WorkerStop");
         };
@@ -533,7 +533,7 @@ mod tests {
         let claude = json!({ "session_id": "sess-1", "cwd": "Z:/proj", "stop_hook_active": false })
             .to_string();
         let NormalizedInput::Stop(input) =
-            normalize(EntryKind::Stop, Agent::Claude, &claude).expect("归一应成功")
+            normalize(EntryKind::Stop, Agent::ClaudeCode, &claude).expect("归一应成功")
         else {
             panic!("应为 Stop");
         };
@@ -547,12 +547,12 @@ mod tests {
 
     #[test]
     fn invalid_json_is_a_normalization_error() {
-        let error = normalize(EntryKind::Stop, Agent::Claude, "not-json")
+        let error = normalize(EntryKind::Stop, Agent::ClaudeCode, "not-json")
             .expect_err("非法 JSON 应归一失败");
         assert!(matches!(error, NormalizeError::InvalidJson(_)), "{error}");
         assert!(error.to_string().contains("合法 JSON"), "{error}");
         let error =
-            normalize(EntryKind::Stop, Agent::Claude, "[1,2]").expect_err("顶层数组应归一失败");
+            normalize(EntryKind::Stop, Agent::ClaudeCode, "[1,2]").expect_err("顶层数组应归一失败");
         assert_eq!(error, NormalizeError::RootNotObject);
         assert!(error.to_string().contains("顶层"), "{error}");
     }

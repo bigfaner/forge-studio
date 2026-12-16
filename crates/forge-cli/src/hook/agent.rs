@@ -1,9 +1,9 @@
-use crate::install::args::Agent;
+use forge_agents::Agent;
 
 #[must_use]
 pub(crate) fn session_prefix(agent: Agent) -> &'static str {
     match agent {
-        Agent::Claude => "claude-code:",
+        Agent::ClaudeCode => "claude-code:",
         Agent::Antigravity => "agy:",
         Agent::Codex => "codex:",
     }
@@ -20,7 +20,7 @@ mod tests {
 
     #[test]
     fn claude_maps_to_the_claude_code_prefix() {
-        assert_eq!(session_prefix(Agent::Claude), "claude-code:");
+        assert_eq!(session_prefix(Agent::ClaudeCode), "claude-code:");
     }
 
     #[test]
@@ -36,7 +36,7 @@ mod tests {
     #[test]
     fn prefixed_session_id_prepends_the_agent_prefix() {
         assert_eq!(
-            prefixed_session_id(Agent::Claude, "abc-123"),
+            prefixed_session_id(Agent::ClaudeCode, "abc-123"),
             "claude-code:abc-123"
         );
         assert_eq!(

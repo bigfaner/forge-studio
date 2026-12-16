@@ -12,8 +12,10 @@ use forge_infra::ports::{RunError, RunOutput};
 
 use install::{
     CommandRunner, InstallArgs, SKILLS,
-    args::{Agent, Scope},
+    args::{AgentArg, Scope},
 };
+
+use forge_agents::Agent;
 
 struct RejectAnyCallRunner {
     calls: AtomicUsize,
@@ -49,9 +51,17 @@ fn fixed_utc() -> DateTime<Utc> {
     )
 }
 
+fn arg_of(agent: Agent) -> AgentArg {
+    match agent {
+        Agent::ClaudeCode => AgentArg::Claude,
+        Agent::Antigravity => AgentArg::Antigravity,
+        Agent::Codex => AgentArg::Codex,
+    }
+}
+
 fn project_args(agent: Agent) -> InstallArgs {
     InstallArgs {
-        agent,
+        agent: arg_of(agent),
         scope: Scope::Project,
         uninstall: false,
     }
@@ -81,7 +91,7 @@ fn run_at(
 
 fn skill_dir_for(project: &Path, agent: Agent) -> PathBuf {
     match agent {
-        Agent::Claude => project.join(".claude").join("skills"),
+        Agent::ClaudeCode => project.join(".claude").join("skills"),
         Agent::Antigravity | Agent::Codex => project.join(".agents").join("skills"),
     }
 }
@@ -89,7 +99,7 @@ fn skill_dir_for(project: &Path, agent: Agent) -> PathBuf {
 #[test]
 fn project_install_backs_up_differing_tree_for_all_three_hosts_and_prints_path() {
     let now = fixed_utc();
-    for agent in [Agent::Claude, Agent::Antigravity, Agent::Codex] {
+    for agent in [Agent::ClaudeCode, Agent::Antigravity, Agent::Codex] {
         let home = must(tempdir());
         let project = must(tempdir());
         let grilling_dir = skill_dir_for(project.path(), agent).join("grilling");
@@ -111,7 +121,7 @@ fn project_install_backs_up_differing_tree_for_all_three_hosts_and_prints_path()
             .path()
             .join(".forge")
             .join("backup")
-            .join(agent.as_str())
+            .join(agent.definition().identity.cli_name)
             .join("2026-12-15T10-30-45Z");
         let backed_up_grilling = expected_backup.join("skills").join("grilling");
         assert_eq!(
@@ -213,7 +223,7 @@ fn cross_host_codex_to_agy_and_back_leaves_zero_residue() {
 #[test]
 fn identical_skill_tree_skips_backup_creation() {
     let now = fixed_utc();
-    for agent in [Agent::Claude, Agent::Antigravity, Agent::Codex] {
+    for agent in [Agent::ClaudeCode, Agent::Antigravity, Agent::Codex] {
         let home = must(tempdir());
         let project = must(tempdir());
 
@@ -401,7 +411,7 @@ fn user_scope_never_creates_project_backup() {
     let now = fixed_utc();
 
     let user_args = InstallArgs {
-        agent: Agent::Codex,
+        agent: AgentArg::Codex,
         scope: Scope::User,
         uninstall: false,
     };

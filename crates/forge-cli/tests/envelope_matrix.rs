@@ -8,12 +8,11 @@ mod install_args;
 mod install {
     pub(crate) use super::install_args as args;
 }
-
 #[expect(dead_code, reason = "集成测试直接挂载 hook 模块驱动信封渲染")]
 #[path = "../src/hook/mod.rs"]
 mod hook;
 
-use install::args::Agent;
+use forge_agents::Agent;
 
 use hook::normalize::EntryKind;
 use hook::render::{HookOutcome, render};
@@ -283,7 +282,7 @@ fn decision_stop_rows() -> Vec<Row> {
 
 #[cfg(test)]
 fn matrix() -> Vec<Row> {
-    let mut rows = hookspec_rows(Agent::Claude);
+    let mut rows = hookspec_rows(Agent::ClaudeCode);
     rows.extend(hookspec_rows(Agent::Codex));
     rows.extend(decision_pre_and_start_rows());
     rows.extend(decision_stop_rows());
@@ -312,7 +311,7 @@ fn matrix_enumerates_all_format_entry_shape_cells() {
         72,
         "矩阵应含 claude/codex/agy × 4 入口 × 6 形状全格"
     );
-    for agent in [Agent::Claude, Agent::Codex, Agent::Antigravity] {
+    for agent in [Agent::ClaudeCode, Agent::Codex, Agent::Antigravity] {
         let own: Vec<&Row> = rows.iter().filter(|(a, ..)| *a == agent).collect();
         let shapes: BTreeSet<&str> = own.iter().map(|(_, _, shape, _, _)| *shape).collect();
         assert_eq!(shapes.len(), 6, "形状缺格：{agent:?}");

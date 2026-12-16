@@ -26,7 +26,8 @@ use forge_infra::project_key::{ProjectKeyDeps, resolve_project_key};
 use forge_mcp::render::{ExpertProbe, HostAgentDirProbe, ProbeContext};
 use serde_json::{Map, Value};
 
-use crate::install::args::Agent;
+use crate::install::args::AgentArg;
+use forge_agents::Agent;
 
 use normalize::{EntryKind, NormalizedInput, ToolCall};
 use render::HookOutcome;
@@ -66,7 +67,7 @@ pub(crate) struct HookArgs {
         long,
         help = "目标 agent，只接受 claude、agy 或 codex（与 install --agent 统一）"
     )]
-    pub(crate) agent: Agent,
+    pub(crate) agent: AgentArg,
 }
 
 /// 调度域装配句柄：共享连接与时钟供 hook 内核切片直接调用。
@@ -136,11 +137,12 @@ pub(crate) fn execute(
     raw: &str,
 ) -> Result<Option<Value>, String> {
     let entry_kind = args.entry.into();
+    let agent = Agent::from(args.agent);
     let outcome = execute_outcome(args, kernel, raw)?;
     for diagnostic in &diagnostics_of(&outcome) {
         hook_stderr(diagnostic);
     }
-    Ok(render::render(args.agent, entry_kind, &outcome))
+    Ok(render::render(agent, entry_kind, &outcome))
 }
 
 pub(crate) fn execute_outcome(
@@ -149,10 +151,11 @@ pub(crate) fn execute_outcome(
     raw: &str,
 ) -> Result<HookOutcome, String> {
     let entry_kind = args.entry.into();
-    let normalized = normalize::normalize(entry_kind, args.agent, raw)?;
+    let agent = Agent::from(args.agent);
+    let normalized = normalize::normalize(entry_kind, agent, raw)?;
     Ok(match normalized {
         NormalizedInput::PreToolUse { session, call } => match call {
-            ToolCall::StudioMcp { .. } => pre_tool_use(args.agent, &session, &call),
+            ToolCall::StudioMcp { .. } => pre_tool_use(agent, &session, &call),
             ToolCall::DispatchClaude { input } => dispatch_call(
                 kernel,
                 &session,
@@ -169,16 +172,16 @@ pub(crate) fn execute_outcome(
             ),
             ToolCall::PassThrough => HookOutcome::Pass,
         },
-        NormalizedInput::WorkerStart { session } => match args.agent {
+        NormalizedInput::WorkerStart { session } => match agent {
             Agent::Codex => worker_start_codex_entry(kernel, &session),
-            Agent::Claude | Agent::Antigravity => worker_start_entry(kernel, &session),
+            Agent::ClaudeCode | Agent::Antigravity => worker_start_entry(kernel, &session),
         },
         NormalizedInput::WorkerStop {
             session,
             agent_transcript_path,
             ..
         } => worker_stop_entry(kernel, &session, agent_transcript_path.as_deref()),
-        NormalizedInput::Stop(input) => stop_entry(kernel, &input, args.agent),
+        NormalizedInput::Stop(input) => stop_entry(kernel, &input, agent),
     })
 }
 
@@ -455,7 +458,7 @@ fn worker_session_id(session: &normalize::SessionCtx) -> Option<&str> {
 
 fn agent_label(agent: Agent) -> &'static str {
     match agent {
-        Agent::Claude => "claude-code",
+        Agent::ClaudeCode => "claude-code",
         Agent::Antigravity => "agy",
         Agent::Codex => "codex",
     }
@@ -476,7 +479,7 @@ fn pre_tool_use(agent: Agent, session: &normalize::SessionCtx, call: &ToolCall) 
         return HookOutcome::Pass;
     }
     match agent {
-        Agent::Claude | Agent::Codex => {
+        Agent::ClaudeCode | Agent::Codex => {
             let Some(input) = input.clone() else {
                 return HookOutcome::Pass;
             };
@@ -512,7 +515,7 @@ fn session_params(session: &normalize::SessionCtx) -> Map<String, Value> {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{Agent, HookOutcome, ToolCall, session_params};
+    use super::{Agent, AgentArg, HookOutcome, ToolCall, session_params};
     use crate::hook::normalize::SessionCtx;
 
     fn session() -> SessionCtx {
@@ -538,7 +541,7 @@ mod tests {
             ..session()
         };
         let merged = super::pre_tool_use(
-            Agent::Claude,
+            Agent::ClaudeCode,
             &subagent,
             &ToolCall::StudioMcp {
                 tool_name: "mcp__forge__claim_task".to_owned(),
@@ -581,7 +584,7 @@ mod tests {
     #[test]
     fn dispatch_and_foreign_calls_pass_through_without_session_params() {
         let outcome = super::pre_tool_use(
-            Agent::Claude,
+            Agent::ClaudeCode,
             &session(),
             &ToolCall::DispatchClaude { input: None },
         );
@@ -593,7 +596,7 @@ mod tests {
     #[test]
     fn mcp_call_without_tool_input_object_passes_through() {
         let outcome = super::pre_tool_use(
-            Agent::Claude,
+            Agent::ClaudeCode,
             &session(),
             &ToolCall::StudioMcp {
                 tool_name: "mcp__forge__claim_task".to_owned(),
@@ -641,7 +644,7 @@ mod tests {
 
         let parsed = super::HookArgs::try_parse_from(["hook", "pre-tool-use", "--agent", "codex"])
             .expect("--agent codex 应解析成功");
-        assert_eq!(parsed.agent, Agent::Codex);
+        assert_eq!(parsed.agent, AgentArg::Codex);
 
         let help = super::HookArgs::command().render_help().to_string();
         assert!(help.contains("codex"), "help 应列出 codex：{help}");

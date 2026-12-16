@@ -11,7 +11,7 @@ use forge_infra::ports::{RunError, RunOutput};
 
 use install::{
     CommandRunner, InstallArgs, InstallError,
-    args::{Agent, Scope},
+    args::{AgentArg, Scope},
     host::DuplicatePolicy,
     mcpjson::Outcome as JsonOutcome,
 };
@@ -33,7 +33,7 @@ fn some<T>(value: Option<T>) -> T {
 
 fn args(scope: Scope, uninstall: bool) -> InstallArgs {
     InstallArgs {
-        agent: Agent::Claude,
+        agent: AgentArg::Claude,
         scope,
         uninstall,
     }

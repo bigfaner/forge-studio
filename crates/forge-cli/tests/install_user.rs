@@ -11,7 +11,7 @@ use forge_infra::ports::{RunError, RunOutput};
 
 use install::{
     CommandRunner, InstallArgs, TENETS,
-    args::{Agent, Scope},
+    args::{AgentArg, Scope},
     render::{Host, render_method_text},
 };
 
@@ -53,7 +53,7 @@ fn some<T>(value: Option<T>) -> T {
 
 fn install_args(scope: Scope) -> InstallArgs {
     InstallArgs {
-        agent: Agent::Claude,
+        agent: AgentArg::Claude,
         scope,
         uninstall: false,
     }

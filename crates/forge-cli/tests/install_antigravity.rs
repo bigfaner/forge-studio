@@ -11,7 +11,7 @@ use forge_infra::ports::{RunError, RunOutput};
 
 use install::{
     CommandRunner, InstallArgs, SKILLS,
-    args::{Agent, Scope},
+    args::{AgentArg, Scope},
     expert,
     render::{Host, render_expert, render_method_text},
 };
@@ -64,7 +64,7 @@ fn must<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
 
 fn install_args(scope: Scope) -> InstallArgs {
     InstallArgs {
-        agent: Agent::Antigravity,
+        agent: AgentArg::Antigravity,
         scope,
         uninstall: false,
     }
@@ -271,7 +271,7 @@ fn install_hints_are_absent_from_stderr_and_uninstall() {
 
     let home = must(tempdir());
     let uninstall = InstallArgs {
-        agent: Agent::Antigravity,
+        agent: AgentArg::Antigravity,
         scope: Scope::User,
         uninstall: true,
     };
@@ -287,7 +287,7 @@ fn install_hints_are_absent_from_stderr_and_uninstall() {
 
 fn agy_uninstall_args(scope: Scope) -> InstallArgs {
     InstallArgs {
-        agent: Agent::Antigravity,
+        agent: AgentArg::Antigravity,
         scope,
         uninstall: true,
     }

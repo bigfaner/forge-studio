@@ -12,8 +12,10 @@ use forge_infra::ports::{RunError, RunOutput};
 
 use install::{
     InstallArgs,
-    args::{Agent, Scope},
+    args::{AgentArg, Scope},
 };
+
+use forge_agents::Agent;
 
 const CLAUDE_PRE_TOOL_USE_MATCHER: &str = "mcp__forge__|^Agent$|^Task$";
 const AGY_PRE_TOOL_USE_MATCHER: &str = "call_mcp_tool|mcp_forge_.*|invoke_subagent";
@@ -44,9 +46,16 @@ fn must_ref<T>(value: Option<T>, message: &str) -> T {
     }
 }
 
+fn arg_of(agent: Agent) -> AgentArg {
+    match agent {
+        Agent::ClaudeCode => AgentArg::Claude,
+        Agent::Antigravity => AgentArg::Antigravity,
+        Agent::Codex => AgentArg::Codex,
+    }
+}
 fn install_args(agent: Agent) -> InstallArgs {
     InstallArgs {
-        agent,
+        agent: arg_of(agent),
         scope: Scope::User,
         uninstall: false,
     }
@@ -54,7 +63,7 @@ fn install_args(agent: Agent) -> InstallArgs {
 
 fn uninstall_args(agent: Agent) -> InstallArgs {
     InstallArgs {
-        agent,
+        agent: arg_of(agent),
         scope: Scope::User,
         uninstall: true,
     }
@@ -84,7 +93,7 @@ fn assert_command(handler: &Value, suffix: &str) {
 #[test]
 fn claude_install_writes_four_entries_into_user_settings() {
     let home = must(tempdir());
-    run_home(Agent::Claude, false, home.path());
+    run_home(Agent::ClaudeCode, false, home.path());
 
     let file = home.path().join(".claude").join("settings.json");
     let root = read_json(&file);
@@ -144,12 +153,12 @@ fn agy_install_writes_three_entries_without_worker_stop() {
 #[test]
 fn repeated_install_is_idempotent_for_both_hosts() {
     let home = must(tempdir());
-    for agent in [Agent::Claude, Agent::Antigravity] {
+    for agent in [Agent::ClaudeCode, Agent::Antigravity] {
         run_home(agent, false, home.path());
         run_home(agent, false, home.path());
 
         let file = match agent {
-            Agent::Claude => home.path().join(".claude").join("settings.json"),
+            Agent::ClaudeCode => home.path().join(".claude").join("settings.json"),
             Agent::Antigravity => home
                 .path()
                 .join(".gemini")
@@ -160,7 +169,7 @@ fn repeated_install_is_idempotent_for_both_hosts() {
         let root = read_json(&file);
         let text = must(serde_json::to_string(&root));
         let needle = match agent {
-            Agent::Claude => "hook stop --agent claude",
+            Agent::ClaudeCode => "hook stop --agent claude",
             Agent::Antigravity => "hook stop --agent agy",
             Agent::Codex => continue,
         };
@@ -176,7 +185,7 @@ fn repeated_install_is_idempotent_for_both_hosts() {
 fn uninstall_removes_only_own_entries_and_keeps_foreign_content() {
     let home = must(tempdir());
     let file = home.path().join(".claude").join("settings.json");
-    run_home(Agent::Claude, false, home.path());
+    run_home(Agent::ClaudeCode, false, home.path());
 
     let mut root = read_json(&file);
     root["model"] = json!("opus");
@@ -197,7 +206,7 @@ fn uninstall_removes_only_own_entries_and_keeps_foreign_content() {
     let other_stop = root["hooks"]["Stop"][1].clone();
     must(fs::write(&file, must(serde_json::to_string_pretty(&root))));
 
-    run_home(Agent::Claude, true, home.path());
+    run_home(Agent::ClaudeCode, true, home.path());
 
     let after = read_json(&file);
     assert_eq!(after["model"], json!("opus"), "hooks 之外的键不动");
@@ -241,7 +250,7 @@ fn agy_uninstall_removes_own_key_and_keeps_others() {
 #[test]
 fn uninstall_without_files_is_noop() {
     let home = must(tempdir());
-    for agent in [Agent::Claude, Agent::Antigravity] {
+    for agent in [Agent::ClaudeCode, Agent::Antigravity] {
         run_home(agent, true, home.path());
     }
     assert!(
@@ -255,7 +264,7 @@ fn agy_project_scope_lands_in_agents_hooks_json() {
     let home = must(tempdir());
     let project = must(tempdir());
     let args = InstallArgs {
-        agent: Agent::Antigravity,
+        agent: AgentArg::Antigravity,
         scope: Scope::Project,
         uninstall: false,
     };
