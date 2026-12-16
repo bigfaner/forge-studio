@@ -1,0 +1,115 @@
+id: forge-agent-single-source
+valid:
+  - |
+    // AgentArg 枚举定义点豁免（clap 参数枚举，既有裁决保留）
+    #[derive(clap::ValueEnum, Clone)]
+    pub enum AgentArg {
+        Claude,
+        #[value(name = "agy")]
+        Antigravity,
+        Codex,
+    }
+  - |
+    // ProbeHost 枚举定义点豁免（forge-mcp 对外签名，既有裁决保留）
+    pub enum ProbeHost {
+        ClaudeCode,
+        Antigravity,
+        Codex,
+    }
+  - |
+    // From 转换点与 as_str 取值表豁免；"agy"/"codex" 不带冒号不命中前缀规则
+    impl From<AgentArg> for Agent {
+        fn from(v: AgentArg) -> Self {
+            match v {
+                AgentArg::Claude => Agent::ClaudeCode,
+                AgentArg::Antigravity => Agent::Antigravity,
+                AgentArg::Codex => Agent::Codex,
+            }
+        }
+    }
+    impl AgentArg {
+        pub(crate) fn as_str(self) -> &'static str {
+            match self {
+                AgentArg::Claude => "claude",
+                AgentArg::Antigravity => "agy",
+                AgentArg::Codex => "codex",
+            }
+        }
+    }
+  - |
+    // impl ProbeHost 定义点豁免：内部前缀字面量与变体名不报
+    impl ProbeHost {
+        pub fn from_session_id(session_id: &str) -> Option<Self> {
+            if session_id.starts_with("claude-code:") {
+                Some(Self::ClaudeCode)
+            } else if session_id.starts_with("agy:") {
+                Some(Self::Antigravity)
+            } else if session_id.starts_with("codex:") {
+                Some(Self::Codex)
+            } else {
+                None
+            }
+        }
+    }
+  - |
+    // 内联 #[cfg(test)] mod tests 豁免
+    #[cfg(test)]
+    mod tests {
+        pub enum Agent {
+            ClaudeCode,
+            Codex,
+        }
+        const PREFIX: &str = "codex:abc";
+        const DIR: &str = ".codex";
+    }
+  - |
+    // .agents 等非清单路径与裸应用名词面量不命中
+    pub const SKILL_DIR: &str = ".agents/skills";
+    pub const CLI_NAME: &str = "codex";
+  - |
+    // 单源正名豁免：forge-agents definition.rs 的 Agent 枚举本体
+    pub enum Agent {
+        ClaudeCode,
+        Antigravity,
+        Codex,
+    }
+  - |
+    // 注释里的应用名字样不报（b/c 锚 string_literal）
+    // 配置目录是 .claude，会话前缀是 agy:
+    pub fn noop() {}
+invalid:
+  - |
+    // a. 单源外的应用名变体枚举重定义
+    pub enum AgentKind {
+        ClaudeCode,
+        Antigravity,
+        Codex,
+    }
+  - |
+    // a. 枚举名含 host
+    pub enum HostKind {
+        Claude,
+        Codex,
+    }
+  - |
+    // b. .claude 路径片段字面量
+    pub const SETTINGS_FILE: &str = ".claude/settings.json";
+  - |
+    // b. .gemini 路径片段字面量
+    pub const GEMINI_DIR: &str = ".gemini";
+  - |
+    // b. .codex 路径片段字面量
+    pub const CODEX_DIR: &str = ".codex";
+  - |
+    // c. claude-code: 前缀字面量
+    pub fn is_claude(session_id: &str) -> bool {
+        session_id.starts_with("claude-code:abc")
+    }
+  - |
+    // c. agy: 前缀字面量
+    pub fn is_agy(session_id: &str) -> bool {
+        session_id.starts_with("agy:xyz")
+    }
+  - |
+    // c. codex: 前缀字面量
+    pub const EXAMPLE_SESSION: &str = "codex:abc";
