@@ -1,4 +1,5 @@
 use crate::format::{ExpertFormat, HookEnvelope, McpFormat};
+use crate::layout::Layout;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Agent {
@@ -30,6 +31,8 @@ pub struct Identity {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InstallDefinition {
+    pub user: Layout,
+    pub project: Layout,
     pub mcp: McpConfig,
     pub expert: ExpertFormat,
     pub expert_file: ExpertFileLayout,

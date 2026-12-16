@@ -1,6 +1,7 @@
 mod agents;
 mod definition;
 mod format;
+mod layout;
 
 pub use definition::{
     AGENTS, Agent, AgentDefinition, DuplicatePolicy, ExpertFileLayout, HookDefinition, Identity,
@@ -9,3 +10,4 @@ pub use definition::{
 pub use format::{
     DecisionTemplate, EnvelopeFill, ExpertFormat, HookEnvelope, MarkdownRules, McpFormat, TomlRules,
 };
+pub use layout::{Layout, RelPath, Scope};
