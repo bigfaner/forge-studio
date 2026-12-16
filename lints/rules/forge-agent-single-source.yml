@@ -7,13 +7,11 @@ ignores:
   - "crates/forge-agents/src/agents/**"
   - "**/tests.rs"
   - "**/tests/**/*.rs"
-message: "禁止在单源定义点之外重定义含应用名变体的 agent/host 枚举，禁止出现 .claude/.gemini/.codex 目录片段与 claude-code:/agy:/codex: 会话前缀字面量"
+message: "禁止出现 .claude/.gemini/.codex 目录片段与 claude-code:/agy:/codex: 会话前缀字面量，禁止以 Agent:: 变体作匹配臂或等值比较"
 note: |
   修复：应用特有信息收敛到 crates/forge-agents/src/agents/<应用>.rs 的纯数据 const；
   解释器与消费方一律按格式/行为枚举分臂，路径与前缀改读 definition 字段。
-  子规则 a 按枚举正名豁免 Agent / AgentArg / ProbeHost 三个既有定义点
-  （forge-agents 单源定义本体、clap 参数枚举、forge-mcp 对外签名）；
-  变体重定义请换名（如 AgentKind），变体的 Agent:: 使用由子规则 d/e 收口。
+  应用名变体的枚举重定义由同主题规则 forge-agent-single-source-enum-redefine 按路径级豁免守住。
   b/c 规则按子串匹配，注意词边界：目录片段须以 . 开头（如 .claude），前缀须以冒号结尾
   （如 codex:）；不带冒号的裸应用名词面量（如 "codex"）与 .agents 等非清单路径不命中。
   d/e 只锚 Agent:: 限定路径的匹配臂与等值比较：matches! 宏调用、use …::Agent::* 后的裸变体臂、
@@ -21,22 +19,6 @@ note: |
   （退路见 architecture.md §5 的 regex 兜底评估）。AgentArg:: 不命中（标识符边界）。
 rule:
   any:
-    # a. 应用名变体的枚举定义：枚举名含 agent/host 且变体名命中应用名
-    - kind: enum_item
-      all:
-        - has:
-            field: name
-            kind: type_identifier
-            regex: '(?i:agent|host)'
-        - has:
-            field: body
-            stopBy: end
-            has:
-              kind: enum_variant
-              has:
-                field: name
-                kind: identifier
-                regex: '^(?:Claude|ClaudeCode|Antigravity|Agy|Codex)$'
     # b. 应用配置目录片段字面量
     - kind: string_literal
       regex: '\.claude|\.gemini|\.codex'
@@ -93,13 +75,8 @@ rule:
                   - kind: line_comment
                   - kind: block_comment
       # 单源正名与既有裁决枚举（forge-agents definition.rs 的 Agent、clap 的 AgentArg、forge-mcp 的 ProbeHost）
-      - kind: enum_item
-        has:
-          field: name
-          kind: type_identifier
-          regex: '^(?:Agent|AgentArg|ProbeHost)$'
-      # definition.rs 查表：fn definition 与 fn from_session_prefix 是约束 3 圈定的
-      # 唯一合法变体名出现点（豁免范围仅限 forge-agents 的 definition.rs，勿复用扩散）
+      # 查表函数：fn definition 与 fn from_session_prefix 是约束 3 圈定的唯一合法变体名
+      # 出现点（含 forge-mcp 的 ProbeHost::definition），按函数名豁免，勿复用扩散
       - inside:
           kind: function_item
           regex: '(?s)fn definition\('
@@ -118,17 +95,56 @@ rule:
           kind: impl_item
           regex: '(?s)From<AgentArg> for Agent'
           stopBy: end
-      # AgentArg::as_str（--agent 取值表）
-      - inside:
-          kind: function_item
-          regex: '(?s)fn as_str.*AgentArg'
+---
+id: forge-agent-single-source-enum-redefine
+language: Rust
+severity: error
+files:
+  - "crates/*/src/**/*.rs"
+ignores:
+  - "crates/forge-agents/src/definition.rs"
+  - "crates/forge-cli/src/install/args.rs"
+  - "crates/forge-mcp/src/tools/claim_tools.rs"
+  - "**/tests.rs"
+  - "**/tests/**/*.rs"
+message: "禁止在既有定义点之外重定义含应用名变体的 agent/host 枚举"
+note: |
+  子规则 a（architecture.md §5）：Agent / AgentArg / ProbeHost 三个既有定义点按文件路径豁免
+  （forge-agents 单源本体、clap 参数枚举、forge-mcp 对外签名）；其它文件里的同名或换名重定义
+  （如 AgentKind { ClaudeCode, … }）一律报错。变体的 Agent:: 使用由主规则 d/e 收口。
+rule:
+  all:
+    - kind: enum_item
+      all:
+        - has:
+            field: name
+            kind: type_identifier
+            regex: '(?i:agent|host)'
+        - has:
+            field: body
+            stopBy: end
+            has:
+              kind: enum_variant
+              has:
+                field: name
+                kind: identifier
+                regex: '^(?:Claude|ClaudeCode|Antigravity|Agy|Codex)$'
+    - not:
+        inside:
           stopBy: end
-      # ProbeHost 定义点（claim_tools）
-      - inside:
-          kind: impl_item
-          regex: '(?s)impl ProbeHost'
-          stopBy: end
-
+          any:
+            - kind: mod_item
+            - kind: impl_item
+            - kind: function_item
+          follows:
+            kind: attribute_item
+            regex: '^\s*#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*$'
+            stopBy:
+              not:
+                any:
+                  - kind: attribute_item
+                  - kind: line_comment
+                  - kind: block_comment
 ---
 id: forge-agent-single-source-agents-fn
 language: Rust

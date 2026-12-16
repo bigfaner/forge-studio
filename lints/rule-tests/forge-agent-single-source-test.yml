@@ -1,23 +1,7 @@
 id: forge-agent-single-source
 valid:
   - |
-    // AgentArg 枚举定义点豁免（clap 参数枚举，既有裁决保留）
-    #[derive(clap::ValueEnum, Clone)]
-    pub enum AgentArg {
-        Claude,
-        #[value(name = "agy")]
-        Antigravity,
-        Codex,
-    }
-  - |
-    // ProbeHost 枚举定义点豁免（forge-mcp 对外签名，既有裁决保留）
-    pub enum ProbeHost {
-        ClaudeCode,
-        Antigravity,
-        Codex,
-    }
-  - |
-    // From 转换点与 as_str 取值表豁免；"agy"/"codex" 不带冒号不命中前缀规则
+    // From 转换点豁免；AgentArg:: 臂不锚 Agent:: 限定路径
     impl From<AgentArg> for Agent {
         fn from(v: AgentArg) -> Self {
             match v {
@@ -27,27 +11,15 @@ valid:
             }
         }
     }
-    impl AgentArg {
-        pub(crate) fn as_str(self) -> &'static str {
-            match self {
-                AgentArg::Claude => "claude",
-                AgentArg::Antigravity => "agy",
-                AgentArg::Codex => "codex",
-            }
-        }
-    }
   - |
-    // impl ProbeHost 定义点豁免：内部前缀字面量与变体名不报
+    // 查表函数豁免：forge-mcp 的 ProbeHost::definition 以 Agent:: 变体查表，按函数名 definition 豁免
+    // （impl ProbeHost 整块不再豁免：块内其它函数的 Agent:: 匹配臂仍受 d/e 约束）
     impl ProbeHost {
-        pub fn from_session_id(session_id: &str) -> Option<Self> {
-            if session_id.starts_with("claude-code:") {
-                Some(Self::ClaudeCode)
-            } else if session_id.starts_with("agy:") {
-                Some(Self::Antigravity)
-            } else if session_id.starts_with("codex:") {
-                Some(Self::Codex)
-            } else {
-                None
+        pub fn definition(self) -> &'static AgentDefinition {
+            match Self::ALL[agent_index(self)] {
+                Agent::ClaudeCode => &CLAUDE_CODE,
+                Agent::Antigravity => &ANTIGRAVITY,
+                Agent::Codex => &CODEX,
             }
         }
     }
@@ -66,13 +38,6 @@ valid:
     // .agents 等非清单路径与裸应用名词面量不命中
     pub const SKILL_DIR: &str = ".agents/skills";
     pub const CLI_NAME: &str = "codex";
-  - |
-    // 单源正名豁免：forge-agents definition.rs 的 Agent 枚举本体
-    pub enum Agent {
-        ClaudeCode,
-        Antigravity,
-        Codex,
-    }
   - |
     // 注释里的应用名字样不报（b/c 锚 string_literal）
     // 配置目录是 .claude，会话前缀是 agy:
@@ -152,19 +117,6 @@ valid:
         by_macro && bare && qualified
     }
 invalid:
-  - |
-    // a. 单源外的应用名变体枚举重定义
-    pub enum AgentKind {
-        ClaudeCode,
-        Antigravity,
-        Codex,
-    }
-  - |
-    // a. 枚举名含 host
-    pub enum HostKind {
-        Claude,
-        Codex,
-    }
   - |
     // b. .claude 路径片段字面量
     pub const SETTINGS_FILE: &str = ".claude/settings.json";
@@ -344,4 +296,37 @@ invalid:
     // pub const fn 同在公开 API 约定面内（g 正向）
     pub const fn badge(marker: &str) -> &'static str {
         marker
+    }
+---
+
+id: forge-agent-single-source-enum-redefine
+valid:
+  - |
+    // 内联 #[cfg(test)] mod tests 豁免
+    #[cfg(test)]
+    mod tests {
+        pub enum AgentKind {
+            ClaudeCode,
+        }
+    }
+invalid:
+  - |
+    // a. 单源外的应用名变体枚举换名重定义
+    pub enum AgentKind {
+        ClaudeCode,
+        Antigravity,
+        Codex,
+    }
+  - |
+    // a. 枚举名含 host
+    pub enum HostKind {
+        Claude,
+        Codex,
+    }
+  - |
+    // a. 既有定义点之外的同名重定义同样报错（豁免按文件路径，不按枚举名）
+    pub enum Agent {
+        ClaudeCode,
+        Antigravity,
+        Codex,
     }
