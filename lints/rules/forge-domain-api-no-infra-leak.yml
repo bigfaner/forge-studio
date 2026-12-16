@@ -100,7 +100,7 @@ note: |
   门面已 pub use 再导出的名字（再导出的名字在本 crate 公开签名里不报，这正是 ADR 要求的
   修复形态）；清单为空时删除本 id，不留空正则。当前全集 19 名（CommandRunner、SystemRunner、
   RunError、RunOutput、Clock、SystemClock、EnvProbe、SystemProbe、FsCanonicalize、
-  PathCanonicalize、Tier、StateMachine、MachineConfig、StateEdge、StateDef、EdgeMeta、
+  Canonicalize、Tier、StateMachine、MachineConfig、StateEdge、StateDef、EdgeMeta、
   MachineError、DirParams、DirSources），forge-agents 门面已再导出 CommandRunner
   （pub use forge_infra::ports::CommandRunner），清单 = 全集 − {CommandRunner} = 18 名。
   公开面范围与豁免链同 path 规则；use 声明本身与门面 pub use 再导出不报。
@@ -111,7 +111,7 @@ note: |
 rule:
   all:
     - kind: type_identifier
-      regex: '^(?:SystemRunner|RunError|RunOutput|Clock|SystemClock|EnvProbe|SystemProbe|FsCanonicalize|PathCanonicalize|Tier|StateMachine|MachineConfig|StateEdge|StateDef|EdgeMeta|MachineError|DirParams|DirSources)$'
+      regex: '^(?:SystemRunner|RunError|RunOutput|Clock|SystemClock|EnvProbe|SystemProbe|FsCanonicalize|Canonicalize|Tier|StateMachine|MachineConfig|StateEdge|StateDef|EdgeMeta|MachineError|DirParams|DirSources)$'
     - not:
         inside:
           stopBy: end
@@ -185,7 +185,7 @@ note: |
   门面已 pub use 再导出的名字（再导出的名字在本 crate 公开签名里不报，这正是 ADR 要求的
   修复形态）；清单为空时删除本 id，不留空正则。当前全集 19 名（CommandRunner、SystemRunner、
   RunError、RunOutput、Clock、SystemClock、EnvProbe、SystemProbe、FsCanonicalize、
-  PathCanonicalize、Tier、StateMachine、MachineConfig、StateEdge、StateDef、EdgeMeta、
+  Canonicalize、Tier、StateMachine、MachineConfig、StateEdge、StateDef、EdgeMeta、
   MachineError、DirParams、DirSources），forge-spec 门面已再导出 Clock
   （pub use forge_infra::ports::Clock），清单 = 全集 − {Clock} = 18 名。
   公开面范围与豁免链同 path 规则；use 声明本身与门面 pub use 再导出不报。
@@ -196,7 +196,7 @@ note: |
 rule:
   all:
     - kind: type_identifier
-      regex: '^(?:CommandRunner|SystemRunner|RunError|RunOutput|SystemClock|EnvProbe|SystemProbe|FsCanonicalize|PathCanonicalize|Tier|StateMachine|MachineConfig|StateEdge|StateDef|EdgeMeta|MachineError|DirParams|DirSources)$'
+      regex: '^(?:CommandRunner|SystemRunner|RunError|RunOutput|SystemClock|EnvProbe|SystemProbe|FsCanonicalize|Canonicalize|Tier|StateMachine|MachineConfig|StateEdge|StateDef|EdgeMeta|MachineError|DirParams|DirSources)$'
     - not:
         inside:
           stopBy: end
@@ -270,7 +270,7 @@ note: |
   门面已 pub use 再导出的名字（再导出的名字在本 crate 公开签名里不报，这正是 ADR 要求的
   修复形态）；清单为空时删除本 id，不留空正则。当前全集 19 名（CommandRunner、SystemRunner、
   RunError、RunOutput、Clock、SystemClock、EnvProbe、SystemProbe、FsCanonicalize、
-  PathCanonicalize、Tier、StateMachine、MachineConfig、StateEdge、StateDef、EdgeMeta、
+  Canonicalize、Tier、StateMachine、MachineConfig、StateEdge、StateDef、EdgeMeta、
   MachineError、DirParams、DirSources），forge-task 门面已再导出 Clock、Tier、StateMachine、
   MachineError，清单 = 全集 − {Clock, Tier, StateMachine, MachineError} = 15 名。
   公开面范围与豁免链同 path 规则；use 声明本身与门面 pub use 再导出不报。
@@ -281,7 +281,7 @@ note: |
 rule:
   all:
     - kind: type_identifier
-      regex: '^(?:CommandRunner|SystemRunner|RunError|RunOutput|SystemClock|EnvProbe|SystemProbe|FsCanonicalize|PathCanonicalize|MachineConfig|StateEdge|StateDef|EdgeMeta|DirParams|DirSources)$'
+      regex: '^(?:CommandRunner|SystemRunner|RunError|RunOutput|SystemClock|EnvProbe|SystemProbe|FsCanonicalize|Canonicalize|MachineConfig|StateEdge|StateDef|EdgeMeta|DirParams|DirSources)$'
     - not:
         inside:
           stopBy: end
@@ -355,7 +355,7 @@ note: |
   门面已 pub use 再导出的名字（再导出的名字在本 crate 公开签名里不报，这正是 ADR 要求的
   修复形态）；清单为空时删除本 id，不留空正则。当前全集 19 名（CommandRunner、SystemRunner、
   RunError、RunOutput、Clock、SystemClock、EnvProbe、SystemProbe、FsCanonicalize、
-  PathCanonicalize、Tier、StateMachine、MachineConfig、StateEdge、StateDef、EdgeMeta、
+  Canonicalize、Tier、StateMachine、MachineConfig、StateEdge、StateDef、EdgeMeta、
   MachineError、DirParams、DirSources），forge-dispatch 门面已再导出 Clock、CommandRunner，
   清单 = 全集 − {Clock, CommandRunner} = 17 名。
   公开面范围与豁免链同 path 规则；use 声明本身与门面 pub use 再导出不报。
@@ -366,7 +366,7 @@ note: |
 rule:
   all:
     - kind: type_identifier
-      regex: '^(?:SystemRunner|RunError|RunOutput|SystemClock|EnvProbe|SystemProbe|FsCanonicalize|PathCanonicalize|Tier|StateMachine|MachineConfig|StateEdge|StateDef|EdgeMeta|MachineError|DirParams|DirSources)$'
+      regex: '^(?:SystemRunner|RunError|RunOutput|SystemClock|EnvProbe|SystemProbe|FsCanonicalize|Canonicalize|Tier|StateMachine|MachineConfig|StateEdge|StateDef|EdgeMeta|MachineError|DirParams|DirSources)$'
     - not:
         inside:
           stopBy: end
