@@ -1,0 +1,46 @@
+{
+  "hooks": {
+    "Notification": [
+      {
+        "hooks": [
+          {
+            "command": "third-party notify",
+            "timeout": 5,
+            "type": "command"
+          }
+        ],
+        "matcher": ".*"
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "third-party lint",
+            "timeout": 5,
+            "type": "command"
+          }
+        ],
+        "matcher": "Bash"
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "command": "third-party audit",
+            "timeout": 3,
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  },
+  "thirdPartyRoot": {
+    "enabled": true,
+    "events": [
+      "SessionStart",
+      "Stop"
+    ]
+  }
+}

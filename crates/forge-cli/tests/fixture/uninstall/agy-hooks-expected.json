@@ -1,0 +1,21 @@
+{
+  "otherTool": {
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "third-party read hook",
+            "type": "command"
+          }
+        ],
+        "matcher": "read_file"
+      }
+    ],
+    "SessionStart": [
+      {
+        "command": "third-party session hook",
+        "type": "command"
+      }
+    ]
+  }
+}

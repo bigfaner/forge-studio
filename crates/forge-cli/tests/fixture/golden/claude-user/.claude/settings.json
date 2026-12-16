@@ -1,0 +1,49 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "\"Z:\\project\\dsh\\forge-studio\\target\\release\\forge.exe\" hook pre-tool-use --agent claude",
+            "timeout": 10,
+            "type": "command"
+          }
+        ],
+        "matcher": "mcp__forge__|^Agent$|^Task$"
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "command": "\"Z:\\project\\dsh\\forge-studio\\target\\release\\forge.exe\" hook stop --agent claude",
+            "timeout": 10,
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "command": "\"Z:\\project\\dsh\\forge-studio\\target\\release\\forge.exe\" hook worker-start --agent claude",
+            "timeout": 10,
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "command": "\"Z:\\project\\dsh\\forge-studio\\target\\release\\forge.exe\" hook worker-stop --agent claude",
+            "timeout": 10,
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  }
+}

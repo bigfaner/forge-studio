@@ -1,0 +1,73 @@
+{
+  "thirdPartyRoot": {
+    "enabled": true,
+    "events": ["SessionStart", "Stop"]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "mcp__forge__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"C:\\tools\\forge.exe\" hook pre-tool-use --agent codex",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "third-party lint",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"C:\\tools\\forge.exe\" hook worker-start --agent codex",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "third-party audit",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"C:\\tools\\forge.exe\" hook worker-stop --agent codex",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "third-party notify",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

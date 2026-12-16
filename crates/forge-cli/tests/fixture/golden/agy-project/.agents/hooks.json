@@ -1,0 +1,30 @@
+{
+  "forge-studio": {
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "\"Z:\\project\\dsh\\forge-studio\\target\\release\\forge.exe\" hook pre-tool-use --agent agy",
+            "timeout": 10,
+            "type": "command"
+          }
+        ],
+        "matcher": "call_mcp_tool|mcp_forge_.*|invoke_subagent"
+      }
+    ],
+    "SessionStart": [
+      {
+        "command": "\"Z:\\project\\dsh\\forge-studio\\target\\release\\forge.exe\" hook worker-start --agent agy",
+        "timeout": 10,
+        "type": "command"
+      }
+    ],
+    "Stop": [
+      {
+        "command": "\"Z:\\project\\dsh\\forge-studio\\target\\release\\forge.exe\" hook stop --agent agy",
+        "timeout": 10,
+        "type": "command"
+      }
+    ]
+  }
+}

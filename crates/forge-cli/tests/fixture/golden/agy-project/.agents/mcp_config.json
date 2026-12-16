@@ -1,0 +1,123 @@
+{
+  "mcpServers": {
+    "forge": {
+      "args": [
+        "mcp"
+      ],
+      "command": "Z:\\project\\dsh\\forge-studio\\target\\release\\forge.exe",
+      "tools": {
+        "add_tasks": {
+          "eager": true
+        },
+        "claim_task": {
+          "eager": true
+        },
+        "create_milestone": {
+          "eager": true
+        },
+        "create_roadmap": {
+          "eager": true
+        },
+        "create_schedule": {
+          "eager": true
+        },
+        "create_spec": {
+          "eager": true
+        },
+        "forge_dirs": {
+          "eager": true
+        },
+        "forge_resolve_path": {
+          "eager": true
+        },
+        "list_milestones": {
+          "eager": true
+        },
+        "list_roadmaps": {
+          "eager": true
+        },
+        "list_specs": {
+          "eager": true
+        },
+        "list_tasks": {
+          "eager": true
+        },
+        "move_milestone": {
+          "eager": true
+        },
+        "query_impl_checkpoints": {
+          "eager": true
+        },
+        "query_milestone": {
+          "eager": true
+        },
+        "query_roadmap": {
+          "eager": true
+        },
+        "query_spec": {
+          "eager": true
+        },
+        "query_task": {
+          "eager": true
+        },
+        "record_impl_checkpoint": {
+          "eager": true
+        },
+        "replace_spec_goals": {
+          "eager": true
+        },
+        "requeue_task": {
+          "eager": true
+        },
+        "restore_context": {
+          "eager": true
+        },
+        "review_task_ac": {
+          "eager": true
+        },
+        "stop_schedule": {
+          "eager": true
+        },
+        "stop_task_loop": {
+          "eager": true
+        },
+        "submit_task": {
+          "eager": true
+        },
+        "submit_triage": {
+          "eager": true
+        },
+        "task_stats": {
+          "eager": true
+        },
+        "transition_milestone": {
+          "eager": true
+        },
+        "transition_roadmap": {
+          "eager": true
+        },
+        "transition_spec": {
+          "eager": true
+        },
+        "transition_task": {
+          "eager": true
+        },
+        "update_milestone": {
+          "eager": true
+        },
+        "update_roadmap": {
+          "eager": true
+        },
+        "update_schedule": {
+          "eager": true
+        },
+        "update_spec": {
+          "eager": true
+        },
+        "update_task": {
+          "eager": true
+        }
+      }
+    }
+  }
+}

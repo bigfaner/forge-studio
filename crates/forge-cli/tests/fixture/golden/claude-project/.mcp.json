@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "forge": {
+      "args": [
+        "mcp"
+      ],
+      "command": "Z:\\project\\dsh\\forge-studio\\target\\release\\forge.exe"
+    }
+  }
+}

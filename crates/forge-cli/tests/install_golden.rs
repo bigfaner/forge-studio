@@ -1,0 +1,186 @@
+//! 六格安装产物金样：整目录树文件集合相等 + 每文件字节相等，exe 绝对路径两侧统一替换为 `<EXE>`。
+//! 基线由改动前实现的真实 forge install 产出（stub claude 吞 `claude mcp add`），来源见
+//! fixture/golden/ORIGIN.md；任何落点、渲染或 hooks 形状的字节漂移即红。
+//!
+//! exe 归一：金样内嵌采集时的 `target/release/forge.exe` 绝对路径（由 CARGO_MANIFEST_DIR
+//! 上溯两级推导，仓内相对、不做正则模糊匹配），实际产物内嵌测试进程 `current_exe` 绝对路径；
+//! 两侧各自的 JSON 转义形态（反斜杠翻倍）与原始形态都替换为 `<EXE>` 后逐字节比对。
+#[path = "../src/install/mod.rs"]
+mod install;
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use install::args::{Agent, Scope};
+use install::{CommandRunner, InstallArgs};
+
+const GOLDEN_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixture/golden");
+
+#[cfg(test)]
+struct NoopRunner;
+
+#[cfg(test)]
+impl CommandRunner for NoopRunner {
+    fn run(&self, _: &str, _: &[&str], _: Option<&Path>) -> Result<RunOutput, RunError> {
+        Ok(RunOutput {
+            stdout: String::new(),
+            stderr: String::new(),
+            code: 0,
+        })
+    }
+}
+
+#[cfg(test)]
+use forge_infra::ports::{RunError, RunOutput};
+#[cfg(test)]
+use tempfile::tempdir;
+
+#[cfg(test)]
+fn must<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
+    match result {
+        Ok(value) => value,
+        Err(error) => unreachable!("前置步骤失败：{error:?}"),
+    }
+}
+
+#[cfg(test)]
+fn walk(dir: &Path, prefix: &Path, out: &mut BTreeSet<PathBuf>) {
+    for entry in must(fs::read_dir(dir)) {
+        let entry = must(entry);
+        let path = entry.path();
+        let rel = prefix.join(entry.file_name());
+        if path.is_dir() {
+            walk(&path, &rel, out);
+        } else {
+            out.insert(rel);
+        }
+    }
+}
+
+#[cfg(test)]
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if haystack.len() < needle.len() {
+        return None;
+    }
+    (0..=haystack.len() - needle.len()).find(|&i| &haystack[i..i + needle.len()] == needle)
+}
+
+#[cfg(test)]
+fn replace_all(haystack: &[u8], needle: &[u8], replacement: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(haystack.len());
+    let mut rest = haystack;
+    while let Some(index) = find_subslice(rest, needle) {
+        out.extend_from_slice(&rest[..index]);
+        out.extend_from_slice(replacement);
+        rest = &rest[index + needle.len()..];
+    }
+    out.extend_from_slice(rest);
+    out
+}
+
+#[cfg(test)]
+fn exe_needles() -> Vec<String> {
+    let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("manifest 上溯两级到工作区根")
+        .to_path_buf();
+    let captured_exe = workspace_root
+        .join("target")
+        .join("release")
+        .join("forge.exe")
+        .to_string_lossy()
+        .into_owned();
+    let test_exe = std::env::current_exe()
+        .expect("当前测试二进制路径")
+        .to_string_lossy()
+        .into_owned();
+    let mut needles = Vec::new();
+    for exe in [captured_exe, test_exe] {
+        needles.push(exe.replace('\\', "\\\\"));
+        needles.push(exe);
+    }
+    needles
+}
+
+#[cfg(test)]
+fn with_exe_placeholder(bytes: &[u8]) -> Vec<u8> {
+    let mut out = bytes.to_vec();
+    for needle in exe_needles() {
+        out = replace_all(&out, needle.as_bytes(), b"<EXE>");
+    }
+    out
+}
+
+#[cfg(test)]
+fn compare_tree(golden_cell: &Path, actual_root: &Path, label: &str) {
+    let (mut golden_files, mut actual_files) = (BTreeSet::new(), BTreeSet::new());
+    walk(golden_cell, Path::new(""), &mut golden_files);
+    walk(actual_root, Path::new(""), &mut actual_files);
+    if golden_files != actual_files {
+        let golden_only: Vec<_> = golden_files.difference(&actual_files).collect();
+        let actual_only: Vec<_> = actual_files.difference(&golden_files).collect();
+        panic!(
+            "[{label}] 文件集合不一致：golden 独有 {golden_only:?}，actual 独有 {actual_only:?}"
+        );
+    }
+    for rel in &golden_files {
+        let golden = must(fs::read(golden_cell.join(rel)));
+        let actual = must(fs::read(actual_root.join(rel)));
+        assert_eq!(
+            with_exe_placeholder(&golden),
+            with_exe_placeholder(&actual),
+            "[{label}] 字节不一致：{rel:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+fn run_golden_cell(agent: Agent, scope: Scope) {
+    let home = must(tempdir());
+    let args = InstallArgs {
+        agent,
+        scope,
+        uninstall: false,
+    };
+    must(install::run(
+        &args,
+        home.path(),
+        home.path(),
+        &NoopRunner,
+        Some("claude"),
+    ));
+    let cell = format!("{}-{}", agent.as_str(), scope);
+    compare_tree(&Path::new(GOLDEN_ROOT).join(&cell), home.path(), &cell);
+}
+
+#[test]
+fn golden_claude_user_tree_matches() {
+    run_golden_cell(Agent::Claude, Scope::User);
+}
+
+#[test]
+fn golden_claude_project_tree_matches() {
+    run_golden_cell(Agent::Claude, Scope::Project);
+}
+
+#[test]
+fn golden_agy_user_tree_matches() {
+    run_golden_cell(Agent::Antigravity, Scope::User);
+}
+
+#[test]
+fn golden_agy_project_tree_matches() {
+    run_golden_cell(Agent::Antigravity, Scope::Project);
+}
+
+#[test]
+fn golden_codex_user_tree_matches() {
+    run_golden_cell(Agent::Codex, Scope::User);
+}
+
+#[test]
+fn golden_codex_project_tree_matches() {
+    run_golden_cell(Agent::Codex, Scope::Project);
+}

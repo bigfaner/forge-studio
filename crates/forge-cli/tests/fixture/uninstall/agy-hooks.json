@@ -1,0 +1,49 @@
+{
+  "otherTool": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "third-party session hook"
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "read_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "third-party read hook"
+          }
+        ]
+      }
+    ]
+  },
+  "forge-studio": {
+    "PreToolUse": [
+      {
+        "matcher": "call_mcp_tool|mcp_forge_.*|invoke_subagent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"C:\\tools\\forge.exe\" hook pre-tool-use --agent agy",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "\"C:\\tools\\forge.exe\" hook worker-start --agent agy",
+        "timeout": 10
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "\"C:\\tools\\forge.exe\" hook stop --agent agy",
+        "timeout": 10
+      }
+    ]
+  }
+}

@@ -1,0 +1,4 @@
+[mcp_servers.forge]
+command = 'Z:\project\dsh\forge-studio\target\release\forge.exe'
+args = ["mcp"]
+default_tools_approval_mode = "approve"
