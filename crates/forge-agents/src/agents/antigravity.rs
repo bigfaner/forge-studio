@@ -1,10 +1,10 @@
 use crate::definition::{
-    AgentDefinition, DuplicatePolicy, ExpertFileLayout, ExpertToolMap, HintScope, HookDefinition,
-    HookEntry, HookEvent, HookInput, HookInstall, HooksShape, Identity, InstallDefinition,
-    McpConfig, SessionParamMerge, ToolCallShape, ToolNames, WorkerDetection, WorkerStartAssembly,
+    AgentDefinition, ExpertFileLayout, ExpertToolMap, HintScope, HookDefinition, HookEntry,
+    HookEvent, HookInput, HookInstall, HooksShape, Identity, InstallDefinition, SessionParamMerge,
+    ToolCallShape, ToolNames, WorkerDetection, WorkerStartAssembly,
 };
 use crate::format::{DecisionTemplate, ExpertFormat, HookEnvelope, MarkdownRules, McpFormat};
-use crate::layout::{Layout, RelPath};
+use crate::layout::{DuplicatePolicy, Layout, McpConfig, RelPath};
 
 pub(crate) const ANTIGRAVITY: AgentDefinition = AgentDefinition {
     identity: Identity {
@@ -13,6 +13,10 @@ pub(crate) const ANTIGRAVITY: AgentDefinition = AgentDefinition {
     },
     install: InstallDefinition {
         user: Layout {
+            mcp: McpConfig {
+                format: McpFormat::JsonEntryWithEagerTools,
+                duplicate: DuplicatePolicy::Overwrite,
+            },
             mcp_file: Some(RelPath(".gemini/config/mcp_config.json")),
             agents_md: Some(RelPath(".gemini/config/AGENTS.md")),
             skill_dir: RelPath(".gemini/config/skills"),
@@ -21,16 +25,16 @@ pub(crate) const ANTIGRAVITY: AgentDefinition = AgentDefinition {
             hooks_file: RelPath(".gemini/config/hooks.json"),
         },
         project: Layout {
+            mcp: McpConfig {
+                format: McpFormat::JsonEntryWithEagerTools,
+                duplicate: DuplicatePolicy::Overwrite,
+            },
             mcp_file: Some(RelPath(".agents/mcp_config.json")),
             agents_md: None,
             skill_dir: RelPath(".agents/skills"),
             agents_dir: RelPath(".agents/agents"),
             permissions: None,
             hooks_file: RelPath(".agents/hooks.json"),
-        },
-        mcp: McpConfig {
-            format: McpFormat::JsonEntryWithEagerTools,
-            duplicate: DuplicatePolicy::Overwrite,
         },
         expert: ExpertFormat::Markdown(MarkdownRules {
             tools_inline: false,

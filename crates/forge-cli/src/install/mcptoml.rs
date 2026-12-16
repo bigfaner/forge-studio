@@ -5,7 +5,8 @@ use std::path::Path;
 
 use toml_edit::{Array, DocumentMut, Item, Table, value};
 
-use super::host::DuplicatePolicy;
+use forge_agents::DuplicatePolicy;
+
 use super::write_atomic;
 
 pub(crate) const SERVICE: &str = "forge";

@@ -192,3 +192,74 @@ fn golden_codex_user_tree_matches() {
 fn golden_codex_project_tree_matches() {
     run_golden_cell(Agent::Codex, Scope::Project);
 }
+
+#[cfg(test)]
+fn install_stdout_lines(agent: Agent, scope: Scope) -> Vec<String> {
+    let home = must(tempdir());
+    let args = InstallArgs {
+        agent: arg_of(agent),
+        scope,
+        uninstall: false,
+    };
+    let mut lines = Vec::new();
+    must(install::run_with_reporter(
+        &args,
+        home.path(),
+        home.path(),
+        &NoopRunner,
+        Some("claude"),
+        &mut |stdout, line| {
+            if stdout {
+                lines.push(line.to_owned());
+            }
+        },
+    ));
+    lines
+}
+
+/// 提示行基线：逐字取自改动前实现的三个常量与两级分组顺序。
+#[cfg(test)]
+fn expected_hints(agent: Agent, scope: Scope) -> Vec<&'static str> {
+    match (agent, scope) {
+        (Agent::Antigravity, _) => vec![
+            "提示：请在 Antigravity App 界面放行 forge 的 MCP 工具（App 侧权限不在本命令写入范围内）。",
+            "提示：全局与项目级同时定义同名服务 forge 时会冲突，先运行的服务占住名字。",
+        ],
+        (Agent::Codex, Scope::User) => vec![
+            "提示：用户级与项目级同时定义同名服务 forge 时会冲突，请避免两级同时安装。",
+            "提示：Codex 对本地/项目 hooks.json 按内容哈希做信任审查，请在 Codex 交互界面中执行一次 /hooks 确认信任。",
+        ],
+        (Agent::Codex, Scope::Project) => vec![
+            "提示：用户级与项目级同时定义同名服务 forge 时会冲突，请避免两级同时安装。",
+            "提示：Codex 对本地/项目 hooks.json 按内容哈希做信任审查，请在 Codex 交互界面中执行一次 /hooks 确认信任。",
+            "提示：项目级 .codex/config.toml 仅在 Codex 受信任项目中生效。",
+            "提示：项目级 .agents/skills/ 与 Antigravity 项目级技能路径重合，请留意跨宿主覆盖冲突风险。",
+        ],
+        (Agent::ClaudeCode, _) => vec![],
+    }
+}
+
+#[test]
+fn install_hints_line_sequence_matches_pre_change_output() {
+    for (agent, scope) in [
+        (Agent::ClaudeCode, Scope::User),
+        (Agent::ClaudeCode, Scope::Project),
+        (Agent::Antigravity, Scope::User),
+        (Agent::Antigravity, Scope::Project),
+        (Agent::Codex, Scope::User),
+        (Agent::Codex, Scope::Project),
+    ] {
+        let lines = install_stdout_lines(agent, scope);
+        let expected = expected_hints(agent, scope);
+        assert!(
+            lines.len() >= expected.len(),
+            "{agent:?} {scope:?} stdout 行数少于提示行数：{lines:?}"
+        );
+        let tail = &lines[lines.len() - expected.len()..];
+        assert_eq!(
+            tail,
+            expected.as_slice(),
+            "{agent:?} {scope:?} 提示行序与改动前不一致"
+        );
+    }
+}

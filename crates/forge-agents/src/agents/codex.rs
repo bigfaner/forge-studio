@@ -1,10 +1,10 @@
 use crate::definition::{
-    AgentDefinition, DuplicatePolicy, ExpertFileLayout, ExpertToolMap, HintScope, HookDefinition,
-    HookEntry, HookEvent, HookInput, HookInstall, HooksShape, Identity, InstallDefinition,
-    McpConfig, SessionParamMerge, ToolCallShape, ToolNames, WorkerDetection, WorkerStartAssembly,
+    AgentDefinition, ExpertFileLayout, ExpertToolMap, HintScope, HookDefinition, HookEntry,
+    HookEvent, HookInput, HookInstall, HooksShape, Identity, InstallDefinition, SessionParamMerge,
+    ToolCallShape, ToolNames, WorkerDetection, WorkerStartAssembly,
 };
 use crate::format::{EnvelopeFill, ExpertFormat, HookEnvelope, McpFormat, TomlRules};
-use crate::layout::{Layout, RelPath};
+use crate::layout::{DuplicatePolicy, Layout, McpConfig, RelPath};
 
 pub(crate) const CODEX: AgentDefinition = AgentDefinition {
     identity: Identity {
@@ -13,6 +13,10 @@ pub(crate) const CODEX: AgentDefinition = AgentDefinition {
     },
     install: InstallDefinition {
         user: Layout {
+            mcp: McpConfig {
+                format: McpFormat::Toml,
+                duplicate: DuplicatePolicy::Overwrite,
+            },
             mcp_file: Some(RelPath(".codex/config.toml")),
             agents_md: Some(RelPath(".codex/AGENTS.md")),
             skill_dir: RelPath(".codex/skills"),
@@ -21,16 +25,16 @@ pub(crate) const CODEX: AgentDefinition = AgentDefinition {
             hooks_file: RelPath(".codex/hooks.json"),
         },
         project: Layout {
+            mcp: McpConfig {
+                format: McpFormat::Toml,
+                duplicate: DuplicatePolicy::Overwrite,
+            },
             mcp_file: Some(RelPath(".codex/config.toml")),
             agents_md: None,
             skill_dir: RelPath(".agents/skills"),
             agents_dir: RelPath(".codex/agents"),
             permissions: None,
             hooks_file: RelPath(".codex/hooks.json"),
-        },
-        mcp: McpConfig {
-            format: McpFormat::Toml,
-            duplicate: DuplicatePolicy::Overwrite,
         },
         expert: ExpertFormat::Toml(TomlRules {
             readonly_sandbox_mode: "read-only",

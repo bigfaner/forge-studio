@@ -1,5 +1,5 @@
-use crate::format::{ExpertFormat, HookEnvelope, McpFormat};
-use crate::layout::Layout;
+use crate::format::{ExpertFormat, HookEnvelope};
+use crate::layout::{Layout, Scope};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Agent {
@@ -33,7 +33,6 @@ pub struct Identity {
 pub struct InstallDefinition {
     pub user: Layout,
     pub project: Layout,
-    pub mcp: McpConfig,
     pub expert: ExpertFormat,
     pub expert_file: ExpertFileLayout,
     pub expert_tool_map: ExpertToolMap,
@@ -143,18 +142,6 @@ pub struct CallToolFields {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct McpConfig {
-    pub format: McpFormat,
-    pub duplicate: DuplicatePolicy,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DuplicatePolicy {
-    Skip,
-    Overwrite,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExpertFileLayout {
     pub extension: &'static str,
     pub nested_file: Option<&'static str>,
@@ -165,6 +152,16 @@ pub struct ToolNames {
     pub mcp_prefix: &'static str,
     pub ask: &'static str,
     pub dispatch: &'static str,
+}
+
+impl InstallDefinition {
+    #[must_use]
+    pub const fn layout(&self, scope: Scope) -> Layout {
+        match scope {
+            Scope::User => self.user,
+            Scope::Project => self.project,
+        }
+    }
 }
 
 impl Agent {
@@ -195,7 +192,7 @@ pub const fn agent_index(agent: Agent) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::format::{DecisionTemplate, EnvelopeFill, MarkdownRules, TomlRules};
+    use crate::format::{DecisionTemplate, EnvelopeFill, MarkdownRules, McpFormat, TomlRules};
 
     #[test]
     fn agents_holds_exactly_three_variants_in_declaration_order() {
@@ -572,13 +569,16 @@ mod tests {
     #[test]
     fn format_enums_carry_app_neutral_arms() {
         for agent in AGENTS {
-            let install = &agent.definition().install;
-            match install.mcp.format {
-                McpFormat::Registry
-                | McpFormat::JsonEntry
-                | McpFormat::JsonEntryWithEagerTools
-                | McpFormat::Toml => {}
+            for scope in [Scope::User, Scope::Project] {
+                let layout = agent.definition().install.layout(scope);
+                match layout.mcp.format {
+                    McpFormat::Registry
+                    | McpFormat::JsonEntry
+                    | McpFormat::JsonEntryWithEagerTools
+                    | McpFormat::Toml => {}
+                }
             }
+            let install = &agent.definition().install;
             match install.expert {
                 ExpertFormat::Markdown(MarkdownRules {
                     tools_inline: _,

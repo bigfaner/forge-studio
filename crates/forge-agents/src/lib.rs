@@ -8,17 +8,17 @@ pub mod normalize;
 pub mod render;
 
 pub use definition::{
-    AGENTS, Agent, AgentDefinition, CallToolFields, DuplicatePolicy, ExpertFileLayout,
-    ExpertToolMap, HintScope, HookDefinition, HookEntry, HookEvent, HookInput, HookInstall,
-    HooksShape, Identity, InstallDefinition, McpConfig, SessionParamMerge, ToolCallShape,
-    ToolNames, WorkerDetection, WorkerStartAssembly, agent_index, from_session_prefix,
+    AGENTS, Agent, AgentDefinition, CallToolFields, ExpertFileLayout, ExpertToolMap, HintScope,
+    HookDefinition, HookEntry, HookEvent, HookInput, HookInstall, HooksShape, Identity,
+    InstallDefinition, SessionParamMerge, ToolCallShape, ToolNames, WorkerDetection,
+    WorkerStartAssembly, agent_index, from_session_prefix,
 };
 pub use envelope::HookOutcome;
 pub use format::{
     DecisionTemplate, EnvelopeFill, ExpertFormat, HookEnvelope, MarkdownRules, McpFormat, TomlRules,
 };
 pub use hooks_config::{Outcome, install, uninstall, validate};
-pub use layout::{Layout, RelPath, Scope};
+pub use layout::{DuplicatePolicy, Layout, McpConfig, RelPath, Scope};
 pub use normalize::{
     EntryKind, NormalizeError, NormalizedInput, SessionCtx, StopInput, ToolCall, normalize,
 };

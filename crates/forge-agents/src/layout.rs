@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use crate::format::McpFormat;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
     User,
@@ -17,7 +19,20 @@ impl RelPath {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct McpConfig {
+    pub format: McpFormat,
+    pub duplicate: DuplicatePolicy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DuplicatePolicy {
+    Skip,
+    Overwrite,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Layout {
+    pub mcp: McpConfig,
     pub mcp_file: Option<RelPath>,
     pub agents_md: Option<RelPath>,
     pub skill_dir: RelPath,
@@ -28,20 +43,39 @@ pub struct Layout {
 
 #[cfg(test)]
 mod tests {
-    use super::{Layout, RelPath};
+    use super::{DuplicatePolicy, Layout, McpConfig, RelPath};
     use crate::agents::{ANTIGRAVITY, CLAUDE_CODE, CODEX};
     use crate::definition::AgentDefinition;
+    use crate::format::McpFormat;
     use std::path::Path;
 
     const CLAUDE: AgentDefinition = CLAUDE_CODE;
     const AGY: AgentDefinition = ANTIGRAVITY;
     const CODEX_DEF: AgentDefinition = CODEX;
 
+    const CLAUDE_MCP: McpConfig = McpConfig {
+        format: McpFormat::Registry,
+        duplicate: DuplicatePolicy::Skip,
+    };
+    const CLAUDE_PROJECT_MCP: McpConfig = McpConfig {
+        format: McpFormat::JsonEntry,
+        duplicate: DuplicatePolicy::Skip,
+    };
+    const AGY_MCP: McpConfig = McpConfig {
+        format: McpFormat::JsonEntryWithEagerTools,
+        duplicate: DuplicatePolicy::Overwrite,
+    };
+    const CODEX_MCP: McpConfig = McpConfig {
+        format: McpFormat::Toml,
+        duplicate: DuplicatePolicy::Overwrite,
+    };
+
     #[test]
     fn claude_user_layout_matches_existing_targets() {
         assert_eq!(
             CLAUDE.install.user,
             Layout {
+                mcp: CLAUDE_MCP,
                 mcp_file: None,
                 agents_md: Some(RelPath(".claude/CLAUDE.md")),
                 skill_dir: RelPath(".claude/skills"),
@@ -57,6 +91,7 @@ mod tests {
         assert_eq!(
             CLAUDE.install.project,
             Layout {
+                mcp: CLAUDE_PROJECT_MCP,
                 mcp_file: Some(RelPath(".mcp.json")),
                 agents_md: None,
                 skill_dir: RelPath(".claude/skills"),
@@ -72,6 +107,7 @@ mod tests {
         assert_eq!(
             AGY.install.user,
             Layout {
+                mcp: AGY_MCP,
                 mcp_file: Some(RelPath(".gemini/config/mcp_config.json")),
                 agents_md: Some(RelPath(".gemini/config/AGENTS.md")),
                 skill_dir: RelPath(".gemini/config/skills"),
@@ -87,6 +123,7 @@ mod tests {
         assert_eq!(
             AGY.install.project,
             Layout {
+                mcp: AGY_MCP,
                 mcp_file: Some(RelPath(".agents/mcp_config.json")),
                 agents_md: None,
                 skill_dir: RelPath(".agents/skills"),
@@ -102,6 +139,7 @@ mod tests {
         assert_eq!(
             CODEX_DEF.install.user,
             Layout {
+                mcp: CODEX_MCP,
                 mcp_file: Some(RelPath(".codex/config.toml")),
                 agents_md: Some(RelPath(".codex/AGENTS.md")),
                 skill_dir: RelPath(".codex/skills"),
@@ -117,6 +155,7 @@ mod tests {
         assert_eq!(
             CODEX_DEF.install.project,
             Layout {
+                mcp: CODEX_MCP,
                 mcp_file: Some(RelPath(".codex/config.toml")),
                 agents_md: None,
                 skill_dir: RelPath(".agents/skills"),

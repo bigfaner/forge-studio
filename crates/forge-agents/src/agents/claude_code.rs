@@ -1,10 +1,10 @@
 use crate::definition::{
-    AgentDefinition, DuplicatePolicy, ExpertFileLayout, ExpertToolMap, HookDefinition, HookEntry,
-    HookEvent, HookInput, HookInstall, HooksShape, Identity, InstallDefinition, McpConfig,
-    SessionParamMerge, ToolCallShape, ToolNames, WorkerDetection, WorkerStartAssembly,
+    AgentDefinition, ExpertFileLayout, ExpertToolMap, HookDefinition, HookEntry, HookEvent,
+    HookInput, HookInstall, HooksShape, Identity, InstallDefinition, SessionParamMerge,
+    ToolCallShape, ToolNames, WorkerDetection, WorkerStartAssembly,
 };
 use crate::format::{EnvelopeFill, ExpertFormat, HookEnvelope, MarkdownRules, McpFormat};
-use crate::layout::{Layout, RelPath};
+use crate::layout::{DuplicatePolicy, Layout, McpConfig, RelPath};
 
 pub(crate) const CLAUDE_CODE: AgentDefinition = AgentDefinition {
     identity: Identity {
@@ -13,6 +13,10 @@ pub(crate) const CLAUDE_CODE: AgentDefinition = AgentDefinition {
     },
     install: InstallDefinition {
         user: Layout {
+            mcp: McpConfig {
+                format: McpFormat::Registry,
+                duplicate: DuplicatePolicy::Skip,
+            },
             mcp_file: None,
             agents_md: Some(RelPath(".claude/CLAUDE.md")),
             skill_dir: RelPath(".claude/skills"),
@@ -21,16 +25,16 @@ pub(crate) const CLAUDE_CODE: AgentDefinition = AgentDefinition {
             hooks_file: RelPath(".claude/settings.json"),
         },
         project: Layout {
+            mcp: McpConfig {
+                format: McpFormat::JsonEntry,
+                duplicate: DuplicatePolicy::Skip,
+            },
             mcp_file: Some(RelPath(".mcp.json")),
             agents_md: None,
             skill_dir: RelPath(".claude/skills"),
             agents_dir: RelPath(".claude/agents"),
             permissions: None,
             hooks_file: RelPath(".claude/settings.json"),
-        },
-        mcp: McpConfig {
-            format: McpFormat::Registry,
-            duplicate: DuplicatePolicy::Skip,
         },
         expert: ExpertFormat::Markdown(MarkdownRules {
             tools_inline: true,

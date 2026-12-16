@@ -12,8 +12,7 @@ use forge_infra::ports::{RunError, RunOutput};
 use install::{
     CommandRunner, InstallArgs, InstallError,
     args::{AgentArg, Scope},
-    host::DuplicatePolicy,
-    mcpjson::Outcome as JsonOutcome,
+    mcpjson::{DuplicatePolicy, Outcome as JsonOutcome},
 };
 
 /// 测试里的确定性取值：失败即视为用例前置步骤被破坏。

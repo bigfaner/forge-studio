@@ -10,7 +10,8 @@ use serde_json::{Map, Value};
 
 use forge_mcp::tools::TOOL_NAMES;
 
-use super::host::DuplicatePolicy;
+pub(crate) use forge_agents::DuplicatePolicy;
+
 use super::write_atomic;
 
 pub(crate) const SERVICE: &str = "forge";

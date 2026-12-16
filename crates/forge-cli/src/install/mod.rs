@@ -5,7 +5,6 @@ pub(crate) mod args;
 pub(crate) mod block;
 pub(crate) mod expert;
 pub(crate) mod hooks;
-pub(crate) mod host;
 pub(crate) mod mcpjson;
 pub(crate) mod mcptoml;
 pub(crate) mod permissions;
@@ -21,7 +20,7 @@ use std::path::Path;
 pub(crate) use args::InstallArgs;
 use args::Scope;
 pub(crate) use block::write_atomic;
-use forge_agents::Agent;
+use forge_agents::{Agent, AgentDefinition, DuplicatePolicy, HintScope, McpFormat};
 pub(crate) use forge_infra::ports::CommandRunner;
 
 pub(crate) const TENETS: &str = include_str!("../../assets/prompts/tenets.md");
@@ -97,19 +96,6 @@ impl From<io::Error> for InstallError {
     }
 }
 
-const AGY_HINTS: [&str; 2] = [
-    "提示：请在 Antigravity App 界面放行 forge 的 MCP 工具（App 侧权限不在本命令写入范围内）。",
-    "提示：全局与项目级同时定义同名服务 forge 时会冲突，先运行的服务占住名字。",
-];
-
-const CODEX_SCOPE_CONFLICT_HINT: &str =
-    "提示：用户级与项目级同时定义同名服务 forge 时会冲突，请避免两级同时安装。";
-const CODEX_HOOKS_TRUST_HINT: &str = "提示：Codex 对本地/项目 hooks.json 按内容哈希做信任审查，请在 Codex 交互界面中执行一次 /hooks 确认信任。";
-const CODEX_PROJECT_HINTS: [&str; 2] = [
-    "提示：项目级 .codex/config.toml 仅在 Codex 受信任项目中生效。",
-    "提示：项目级 .agents/skills/ 与 Antigravity 项目级技能路径重合，请留意跨宿主覆盖冲突风险。",
-];
-
 /// 卸载清场的收尾：目录只在变空时移除（NotFound / 非空都视为无需处理），尽力而为不阻塞卸载。
 pub(crate) fn prune_dir_if_empty(dir: &Path) {
     let _ = fs::remove_dir(dir);
@@ -172,90 +158,92 @@ pub(crate) fn run_with_reporter_at(
 ) -> Result<(), InstallError> {
     let exe = std::env::current_exe()?;
     let agent = Agent::from(args.agent);
-    let layout = host::layout(agent, args.scope, home_root, project_root);
+    let definition = agent.definition();
+    let layout = if args.scope == Scope::Project {
+        definition.install.project
+    } else {
+        definition.install.user
+    };
+    let root: &Path = if args.scope == Scope::Project {
+        project_root
+    } else {
+        home_root
+    };
+    let mcp_file = layout.mcp_file.map(|p| p.resolve(root));
+    let agents_md = layout.agents_md.map(|p| p.resolve(root));
+    let skill_dir = layout.skill_dir.resolve(root);
+    let agents_dir = layout.agents_dir.resolve(root);
+    let permissions_file = layout.permissions.map(|p| p.resolve(root));
+    let hooks_file = layout.hooks_file.resolve(root);
     if !args.uninstall {
-        hooks::validate(agent, &layout.hooks_file)?;
+        hooks::validate(agent, &hooks_file)?;
     }
-    let registry_outcome = match (layout.mcp_channel, layout.mcp_file) {
-        (host::McpChannel::Registry, _) => Some(if args.uninstall {
+    let registry_outcome = match layout.mcp.format {
+        McpFormat::Registry => Some(if args.uninstall {
             registry::uninstall(runner, claude)?
         } else {
             registry::install(runner, &exe, claude)?
         }),
-        (host::McpChannel::JsonFile, Some(file)) => {
-            let json_outcome = if args.uninstall {
-                mcpjson::uninstall(&file)?
-            } else {
-                let entry = match agent {
-                    Agent::ClaudeCode => mcpjson::service_entry(&exe),
-                    Agent::Antigravity => mcpjson::antigravity_entry(&exe),
-                    Agent::Codex => {
-                        return Err(InstallError::Io(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "Codex 不使用 JSON MCP 配置",
-                        )));
-                    }
-                };
-                mcpjson::install(&file, entry, host::duplicate_policy(agent))?
-            };
-            report_mcpjson(&file, &json_outcome, emit);
+        McpFormat::JsonEntry => {
+            install_mcpjson(
+                &exe,
+                mcp_file.as_deref(),
+                args.uninstall,
+                layout.mcp.duplicate,
+                mcpjson::service_entry,
+                emit,
+            )?;
             None
         }
-        (host::McpChannel::TomlFile, Some(file)) => {
+        McpFormat::JsonEntryWithEagerTools => {
+            install_mcpjson(
+                &exe,
+                mcp_file.as_deref(),
+                args.uninstall,
+                layout.mcp.duplicate,
+                mcpjson::antigravity_entry,
+                emit,
+            )?;
+            None
+        }
+        McpFormat::Toml => {
+            let Some(file) = &mcp_file else {
+                return Err(missing_mcp_file());
+            };
             let toml_outcome = if args.uninstall {
-                mcptoml::uninstall(&file)?
+                mcptoml::uninstall(file)?
             } else {
-                mcptoml::install(&file, &exe, host::duplicate_policy(agent))?
+                mcptoml::install(file, &exe, layout.mcp.duplicate)?
             };
-            report_mcptoml(&file, &toml_outcome, emit);
+            report_mcptoml(file, &toml_outcome, emit);
             None
-        }
-        (host::McpChannel::JsonFile | host::McpChannel::TomlFile, None) => {
-            return Err(InstallError::Io(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "落点表缺少 MCP 配置文件路径",
-            )));
         }
     };
     if args.uninstall {
-        if let Some(settings) = &layout.settings_file {
-            permissions::uninstall(settings)?;
-        }
-        if let Some(agents_md) = &layout.agents_md {
-            block::uninstall(agents_md)?;
-        }
-        for (name, _) in SKILLS {
-            skill::uninstall_dir(&layout.skill_dir, name, skill::MANAGED_REL_PATHS)?;
-        }
-        expert::uninstall(&layout.agents_dir, agent.definition())?;
-        let hooks_outcome = hooks::uninstall(agent, &layout.hooks_file)?;
-        report_hooks(&hooks_outcome, emit);
+        uninstall_assets(
+            permissions_file.as_deref(),
+            agents_md.as_deref(),
+            &skill_dir,
+            &agents_dir,
+            agent,
+            &hooks_file,
+            emit,
+        )?;
     } else {
-        if let Some(settings) = &layout.settings_file {
-            let outcome = permissions::install(settings)?;
-            report_permissions(&outcome, emit);
-        }
-        let definition = agent.definition();
-        if let Some(agents_md) = &layout.agents_md {
-            let tenets = render::render_method_text(definition, TENETS)?;
-            block::install(agents_md, &tenets)?;
-        }
-        let mut backup_batch = (args.scope == Scope::Project)
-            .then(|| skill::BackupBatch::new(project_root, agent, now_utc));
-        for (name, content) in SKILLS {
-            let files = render::render_skill_files(definition, content)?;
-            skill::install_dir(&layout.skill_dir, name, &files, backup_batch.as_mut())?;
-        }
-        expert::install(&layout.agents_dir, definition)?;
-        let hooks_outcome = hooks::install(agent, &layout.hooks_file, &exe)?;
-        report_hooks(&hooks_outcome, emit);
-        if let Some(backup_dir) = backup_batch
-            .as_ref()
-            .and_then(skill::BackupBatch::created_dir)
-        {
-            emit(true, &format!("已备份冲突技能到：{}", backup_dir.display()));
-        }
-        emit_install_hints(agent, args.scope, emit);
+        install_assets(
+            permissions_file.as_deref(),
+            agents_md.as_deref(),
+            &skill_dir,
+            &agents_dir,
+            agent,
+            definition,
+            &hooks_file,
+            &exe,
+            args.scope,
+            project_root,
+            now_utc,
+            emit,
+        )?;
     }
     if let Some(outcome) = registry_outcome {
         report_registry(&outcome, emit);
@@ -263,23 +251,112 @@ pub(crate) fn run_with_reporter_at(
     Ok(())
 }
 
-fn emit_install_hints(agent: Agent, scope: Scope, emit: &mut dyn FnMut(bool, &str)) {
-    match agent {
-        Agent::ClaudeCode => {}
-        Agent::Antigravity => {
-            for hint in AGY_HINTS {
-                emit(true, hint);
-            }
+fn uninstall_assets(
+    permissions_file: Option<&Path>,
+    agents_md: Option<&Path>,
+    skill_dir: &Path,
+    agents_dir: &Path,
+    agent: Agent,
+    hooks_file: &Path,
+    emit: &mut dyn FnMut(bool, &str),
+) -> Result<(), InstallError> {
+    if let Some(settings) = permissions_file {
+        permissions::uninstall(settings)?;
+    }
+    if let Some(agents_md) = agents_md {
+        block::uninstall(agents_md)?;
+    }
+    for (name, _) in SKILLS {
+        skill::uninstall_dir(skill_dir, name, skill::MANAGED_REL_PATHS)?;
+    }
+    expert::uninstall(agents_dir, agent.definition())?;
+    let hooks_outcome = hooks::uninstall(agent, hooks_file)?;
+    report_hooks(&hooks_outcome, emit);
+    Ok(())
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "install 资产落点的解析值整体传入"
+)]
+fn install_assets(
+    permissions_file: Option<&Path>,
+    agents_md: Option<&Path>,
+    skill_dir: &Path,
+    agents_dir: &Path,
+    agent: Agent,
+    definition: &AgentDefinition,
+    hooks_file: &Path,
+    exe: &Path,
+    scope: Scope,
+    project_root: &Path,
+    now_utc: chrono::DateTime<chrono::Utc>,
+    emit: &mut dyn FnMut(bool, &str),
+) -> Result<(), InstallError> {
+    if let Some(settings) = permissions_file {
+        let outcome = permissions::install(settings)?;
+        report_permissions(&outcome, emit);
+    }
+    if let Some(agents_md) = agents_md {
+        let tenets = render::render_method_text(definition, TENETS)?;
+        block::install(agents_md, &tenets)?;
+    }
+    let mut backup_batch =
+        (scope == Scope::Project).then(|| skill::BackupBatch::new(project_root, agent, now_utc));
+    for (name, content) in SKILLS {
+        let files = render::render_skill_files(definition, content)?;
+        skill::install_dir(skill_dir, name, &files, backup_batch.as_mut())?;
+    }
+    expert::install(agents_dir, definition)?;
+    let hooks_outcome = hooks::install(agent, hooks_file, exe)?;
+    report_hooks(&hooks_outcome, emit);
+    if let Some(backup_dir) = backup_batch
+        .as_ref()
+        .and_then(skill::BackupBatch::created_dir)
+    {
+        emit(true, &format!("已备份冲突技能到：{}", backup_dir.display()));
+    }
+    emit_install_hints(definition, scope, emit);
+    Ok(())
+}
+
+fn missing_mcp_file() -> InstallError {
+    InstallError::Io(io::Error::new(
+        io::ErrorKind::InvalidData,
+        "落点表缺少 MCP 配置文件路径",
+    ))
+}
+
+fn install_mcpjson(
+    exe: &Path,
+    file: Option<&Path>,
+    uninstall: bool,
+    duplicate: DuplicatePolicy,
+    entry: fn(&Path) -> serde_json::Value,
+    emit: &mut dyn FnMut(bool, &str),
+) -> Result<(), InstallError> {
+    let Some(file) = file else {
+        return Err(missing_mcp_file());
+    };
+    let outcome = if uninstall {
+        mcpjson::uninstall(file)?
+    } else {
+        mcpjson::install(file, entry(exe), duplicate)?
+    };
+    report_mcpjson(file, &outcome, emit);
+    Ok(())
+}
+
+fn emit_install_hints(
+    definition: &AgentDefinition,
+    scope: Scope,
+    emit: &mut dyn FnMut(bool, &str),
+) {
+    for (hint_scope, hint) in definition.install.hints {
+        if *hint_scope == HintScope::ProjectOnly && scope != Scope::Project {
+            continue;
         }
-        Agent::Codex => {
-            emit(true, CODEX_SCOPE_CONFLICT_HINT);
-            emit(true, CODEX_HOOKS_TRUST_HINT);
-            if scope == Scope::Project {
-                for hint in CODEX_PROJECT_HINTS {
-                    emit(true, hint);
-                }
-            }
-        }
+        emit(true, hint);
     }
 }
 
