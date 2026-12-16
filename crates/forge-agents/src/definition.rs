@@ -36,12 +36,110 @@ pub struct InstallDefinition {
     pub mcp: McpConfig,
     pub expert: ExpertFormat,
     pub expert_file: ExpertFileLayout,
+    pub expert_tool_map: ExpertToolMap,
     pub tools: ToolNames,
+    pub hints: &'static [(HintScope, &'static str)],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HintScope {
+    Always,
+    ProjectOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExpertToolMap {
+    pub entries: &'static [(&'static str, &'static [&'static str])],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HookDefinition {
+    pub install: HookInstall,
+    pub input: HookInput,
     pub envelope: HookEnvelope,
+    pub worker_start: WorkerStartAssembly,
+    pub session_params: SessionParamMerge,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HookInstall {
+    pub shape: HooksShape,
+    pub entries: &'static [(HookEvent, Option<&'static str>, HookEntry)],
+    pub keep_empty_hooks_on_uninstall: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookEvent {
+    PreToolUse,
+    SubagentStart,
+    SubagentStop,
+    SessionStart,
+    Stop,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookEntry {
+    PreToolUse,
+    WorkerStart,
+    WorkerStop,
+    Stop,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HooksShape {
+    HooksKey,
+    TopLevelKey(&'static str),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HookInput {
+    pub session_id: &'static str,
+    pub root_session_id: Option<&'static str>,
+    pub agent_type: Option<&'static str>,
+    pub worker: WorkerDetection,
+    pub required: &'static [(HookEntry, &'static [&'static str])],
+    pub tool_call: ToolCallShape,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerDetection {
+    AgentIdPresent,
+    RootDiffersFromConversation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerStartAssembly {
+    Plain,
+    Merged,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionParamMerge {
+    IntoInput,
+    ReplaceInput,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolCallShape {
+    Flat {
+        dispatch_tools: &'static [&'static str],
+    },
+    Nested {
+        mcp: CallToolFields,
+        dispatch_tools: &'static [&'static str],
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CallToolFields {
+    pub container: &'static str,
+    pub name: &'static str,
+    pub args: &'static str,
+    pub server: &'static str,
+    pub server_name: &'static str,
+    pub tool: &'static str,
+    pub arguments: &'static str,
+    pub eager_prefix: &'static str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,6 +223,297 @@ mod tests {
             assert_eq!(identity.cli_name, cli_name);
             assert_eq!(install.expert_file.extension, extension);
         }
+    }
+
+    #[test]
+    fn every_install_entry_event_maps_to_its_matching_hook_entry() {
+        for agent in AGENTS {
+            for (event, _, entry) in agent.definition().hook.install.entries {
+                assert_eq!(
+                    match event {
+                        HookEvent::PreToolUse => Some(HookEntry::PreToolUse),
+                        HookEvent::SubagentStart | HookEvent::SessionStart => {
+                            Some(HookEntry::WorkerStart)
+                        }
+                        HookEvent::SubagentStop => Some(HookEntry::WorkerStop),
+                        HookEvent::Stop => Some(HookEntry::Stop),
+                    },
+                    Some(*entry),
+                    "{agent:?} 条目 {event:?} 不在四入口映射内"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn hook_entry_tables_carry_app_event_names_and_matchers() {
+        let claude = Agent::ClaudeCode.definition().hook.install;
+        assert_eq!(
+            claude,
+            HookInstall {
+                shape: HooksShape::HooksKey,
+                entries: &[
+                    (
+                        HookEvent::PreToolUse,
+                        Some("mcp__forge__|^Agent$|^Task$"),
+                        HookEntry::PreToolUse
+                    ),
+                    (HookEvent::SubagentStart, None, HookEntry::WorkerStart),
+                    (HookEvent::SubagentStop, None, HookEntry::WorkerStop),
+                    (HookEvent::Stop, None, HookEntry::Stop),
+                ],
+                keep_empty_hooks_on_uninstall: false,
+            }
+        );
+        let agy = Agent::Antigravity.definition().hook.install;
+        assert_eq!(
+            agy,
+            HookInstall {
+                shape: HooksShape::TopLevelKey("forge-studio"),
+                entries: &[
+                    (
+                        HookEvent::PreToolUse,
+                        Some("call_mcp_tool|mcp_forge_.*|invoke_subagent"),
+                        HookEntry::PreToolUse
+                    ),
+                    (HookEvent::SessionStart, None, HookEntry::WorkerStart),
+                    (HookEvent::Stop, None, HookEntry::Stop),
+                ],
+                keep_empty_hooks_on_uninstall: false,
+            }
+        );
+        let codex = Agent::Codex.definition().hook.install;
+        assert_eq!(
+            codex,
+            HookInstall {
+                shape: HooksShape::HooksKey,
+                entries: &[
+                    (
+                        HookEvent::PreToolUse,
+                        Some("mcp__forge__.*"),
+                        HookEntry::PreToolUse
+                    ),
+                    (HookEvent::SubagentStart, None, HookEntry::WorkerStart),
+                    (HookEvent::SubagentStop, None, HookEntry::WorkerStop),
+                    (HookEvent::Stop, None, HookEntry::Stop),
+                ],
+                keep_empty_hooks_on_uninstall: true,
+            }
+        );
+    }
+
+    #[test]
+    fn hook_input_tables_carry_field_names_worker_detection_and_required() {
+        let claude = &Agent::ClaudeCode.definition().hook;
+        assert_eq!(
+            claude.input,
+            HookInput {
+                session_id: "session_id",
+                root_session_id: None,
+                agent_type: None,
+                worker: WorkerDetection::AgentIdPresent,
+                required: &[],
+                tool_call: ToolCallShape::Flat {
+                    dispatch_tools: &["Agent", "Task"],
+                },
+            }
+        );
+        assert_eq!(claude.worker_start, WorkerStartAssembly::Plain);
+        assert_eq!(claude.session_params, SessionParamMerge::IntoInput);
+
+        let agy = &Agent::Antigravity.definition().hook;
+        assert_eq!(
+            agy.input,
+            HookInput {
+                session_id: "conversationId",
+                root_session_id: Some("rootConversationId"),
+                agent_type: Some("TypeName"),
+                worker: WorkerDetection::RootDiffersFromConversation,
+                required: &[],
+                tool_call: ToolCallShape::Nested {
+                    mcp: CallToolFields {
+                        container: "toolCall",
+                        name: "name",
+                        args: "args",
+                        server: "ServerName",
+                        server_name: "forge",
+                        tool: "ToolName",
+                        arguments: "Arguments",
+                        eager_prefix: "mcp_forge_",
+                    },
+                    dispatch_tools: &["invoke_subagent"],
+                },
+            }
+        );
+        assert_eq!(agy.worker_start, WorkerStartAssembly::Plain);
+        assert_eq!(agy.session_params, SessionParamMerge::ReplaceInput);
+
+        let codex = &Agent::Codex.definition().hook;
+        assert_eq!(
+            codex.input,
+            HookInput {
+                session_id: "session_id",
+                root_session_id: None,
+                agent_type: None,
+                worker: WorkerDetection::AgentIdPresent,
+                required: &[
+                    (
+                        HookEntry::PreToolUse,
+                        &["session_id", "tool_name"] as &'static [&'static str]
+                    ),
+                    (
+                        HookEntry::WorkerStart,
+                        &["session_id", "agent_id", "agent_type", "cwd"]
+                    ),
+                    (HookEntry::WorkerStop, &["session_id", "agent_id"]),
+                    (HookEntry::Stop, &["session_id"]),
+                ],
+                tool_call: ToolCallShape::Flat {
+                    dispatch_tools: &[],
+                },
+            }
+        );
+        assert_eq!(codex.worker_start, WorkerStartAssembly::Merged);
+        assert_eq!(codex.session_params, SessionParamMerge::IntoInput);
+    }
+
+    #[test]
+    fn hints_are_scoped_per_app() {
+        let scopes = |agent: Agent| -> Vec<HintScope> {
+            agent
+                .definition()
+                .install
+                .hints
+                .iter()
+                .map(|(scope, _)| *scope)
+                .collect()
+        };
+        assert_eq!(Agent::ClaudeCode.definition().install.hints, &[]);
+        assert_eq!(
+            scopes(Agent::Antigravity),
+            vec![HintScope::Always, HintScope::Always]
+        );
+        assert_eq!(
+            scopes(Agent::Codex),
+            vec![
+                HintScope::Always,
+                HintScope::Always,
+                HintScope::ProjectOnly,
+                HintScope::ProjectOnly
+            ]
+        );
+    }
+
+    #[test]
+    fn codex_hints_pin_install_warning_texts() {
+        let codex_hints = Agent::Codex.definition().install.hints;
+        assert_eq!(
+            codex_hints,
+            &[
+                (
+                    HintScope::Always,
+                    "提示：用户级与项目级同时定义同名服务 forge 时会冲突，请避免两级同时安装。"
+                ),
+                (
+                    HintScope::Always,
+                    "提示：Codex 对本地/项目 hooks.json 按内容哈希做信任审查，请在 Codex 交互界面中执行一次 /hooks 确认信任。"
+                ),
+                (
+                    HintScope::ProjectOnly,
+                    "提示：项目级 .codex/config.toml 仅在 Codex 受信任项目中生效。"
+                ),
+                (
+                    HintScope::ProjectOnly,
+                    "提示：项目级 .agents/skills/ 与 Antigravity 项目级技能路径重合，请留意跨宿主覆盖冲突风险。"
+                ),
+            ]
+        );
+        let agy_hints = Agent::Antigravity.definition().install.hints;
+        assert_eq!(
+            agy_hints,
+            &[
+                (
+                    HintScope::Always,
+                    "提示：请在 Antigravity App 界面放行 forge 的 MCP 工具（App 侧权限不在本命令写入范围内）。"
+                ),
+                (
+                    HintScope::Always,
+                    "提示：全局与项目级同时定义同名服务 forge 时会冲突，先运行的服务占住名字。"
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn expert_tool_maps_copy_existing_branch_tables() {
+        let claude = Agent::ClaudeCode
+            .definition()
+            .install
+            .expert_tool_map
+            .entries;
+        assert_eq!(
+            claude,
+            &[
+                ("read", &["Read"] as &[&str]),
+                ("grep", &["Grep"]),
+                ("glob", &["Glob"]),
+                ("edit", &["Edit"]),
+                ("write", &["Write"]),
+                ("pwsh", &["Bash"]),
+                ("todo_write", &["TodoWrite"]),
+                ("job_list", &[]),
+                ("job_output", &[]),
+                ("job_kill", &[]),
+                ("submit_task", &["mcp__forge__submit_task"]),
+                ("query_task", &["mcp__forge__query_task"]),
+                ("task_stats", &["mcp__forge__task_stats"]),
+                ("list_tasks", &["mcp__forge__list_tasks"]),
+                ("submit_triage", &["mcp__forge__submit_triage"]),
+                ("get_bug", &["mcp__forge__get_bug"]),
+                ("list_bugs", &["mcp__forge__list_bugs"]),
+                ("record_bug", &["mcp__forge__record_bug"]),
+                ("resolve_bug", &["mcp__forge__resolve_bug"]),
+                ("knowledge_search", &["mcp__forge__knowledge_search"]),
+                ("knowledge_browse", &["mcp__forge__knowledge_browse"]),
+                ("knowledge_read", &["mcp__forge__knowledge_read"]),
+            ]
+        );
+        let agy = Agent::Antigravity
+            .definition()
+            .install
+            .expert_tool_map
+            .entries;
+        assert_eq!(
+            agy,
+            &[
+                ("read", &["read_file"] as &[&str]),
+                ("grep", &["read_file"]),
+                ("glob", &["read_file"]),
+                ("edit", &["edit_file"]),
+                ("write", &["write_file"]),
+                ("pwsh", &["run_command", "manage_task"]),
+                ("todo_write", &[]),
+                ("job_list", &[]),
+                ("job_output", &[]),
+                ("job_kill", &[]),
+                ("submit_task", &[]),
+                ("query_task", &[]),
+                ("task_stats", &[]),
+                ("list_tasks", &[]),
+                ("submit_triage", &[]),
+                ("get_bug", &[]),
+                ("list_bugs", &[]),
+                ("record_bug", &[]),
+                ("resolve_bug", &[]),
+                ("knowledge_search", &[]),
+                ("knowledge_browse", &[]),
+                ("knowledge_read", &[]),
+            ]
+        );
+        assert_eq!(
+            Agent::Codex.definition().install.expert_tool_map.entries,
+            &[] as &[(&str, &[&str])]
+        );
     }
 
     #[test]

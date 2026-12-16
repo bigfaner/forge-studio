@@ -1,6 +1,7 @@
 use crate::definition::{
-    AgentDefinition, DuplicatePolicy, ExpertFileLayout, HookDefinition, Identity,
-    InstallDefinition, McpConfig, ToolNames,
+    AgentDefinition, DuplicatePolicy, ExpertFileLayout, ExpertToolMap, HintScope, HookDefinition,
+    HookEntry, HookEvent, HookInput, HookInstall, HooksShape, Identity, InstallDefinition,
+    McpConfig, SessionParamMerge, ToolCallShape, ToolNames, WorkerDetection, WorkerStartAssembly,
 };
 use crate::format::{DecisionTemplate, ExpertFormat, HookEnvelope, MarkdownRules, McpFormat};
 use crate::layout::{Layout, RelPath};
@@ -44,13 +45,84 @@ pub(crate) const ANTIGRAVITY: AgentDefinition = AgentDefinition {
             extension: "md",
             nested_file: Some("agent.md"),
         },
+        expert_tool_map: ExpertToolMap {
+            entries: &[
+                ("read", &["read_file"]),
+                ("grep", &["read_file"]),
+                ("glob", &["read_file"]),
+                ("edit", &["edit_file"]),
+                ("write", &["write_file"]),
+                ("pwsh", &["run_command", "manage_task"]),
+                ("todo_write", &[]),
+                ("job_list", &[]),
+                ("job_output", &[]),
+                ("job_kill", &[]),
+                ("submit_task", &[]),
+                ("query_task", &[]),
+                ("task_stats", &[]),
+                ("list_tasks", &[]),
+                ("submit_triage", &[]),
+                ("get_bug", &[]),
+                ("list_bugs", &[]),
+                ("record_bug", &[]),
+                ("resolve_bug", &[]),
+                ("knowledge_search", &[]),
+                ("knowledge_browse", &[]),
+                ("knowledge_read", &[]),
+            ],
+        },
         tools: ToolNames {
             mcp_prefix: "mcp_forge_",
             ask: "ask_question",
             dispatch: "invoke_subagent",
         },
+        hints: &[
+            (
+                HintScope::Always,
+                "提示：请在 Antigravity App 界面放行 forge 的 MCP 工具（App 侧权限不在本命令写入范围内）。",
+            ),
+            (
+                HintScope::Always,
+                "提示：全局与项目级同时定义同名服务 forge 时会冲突，先运行的服务占住名字。",
+            ),
+        ],
     },
     hook: HookDefinition {
+        install: HookInstall {
+            shape: HooksShape::TopLevelKey("forge-studio"),
+            entries: &[
+                (
+                    HookEvent::PreToolUse,
+                    Some("call_mcp_tool|mcp_forge_.*|invoke_subagent"),
+                    HookEntry::PreToolUse,
+                ),
+                (HookEvent::SessionStart, None, HookEntry::WorkerStart),
+                (HookEvent::Stop, None, HookEntry::Stop),
+            ],
+            keep_empty_hooks_on_uninstall: false,
+        },
+        input: HookInput {
+            session_id: "conversationId",
+            root_session_id: Some("rootConversationId"),
+            agent_type: Some("TypeName"),
+            worker: WorkerDetection::RootDiffersFromConversation,
+            required: &[],
+            tool_call: ToolCallShape::Nested {
+                mcp: crate::definition::CallToolFields {
+                    container: "toolCall",
+                    name: "name",
+                    args: "args",
+                    server: "ServerName",
+                    server_name: "forge",
+                    tool: "ToolName",
+                    arguments: "Arguments",
+                    eager_prefix: "mcp_forge_",
+                },
+                dispatch_tools: &["invoke_subagent"],
+            },
+        },
         envelope: HookEnvelope::Decision(DecisionTemplate { stop_pass: "stop" }),
+        worker_start: WorkerStartAssembly::Plain,
+        session_params: SessionParamMerge::ReplaceInput,
     },
 };

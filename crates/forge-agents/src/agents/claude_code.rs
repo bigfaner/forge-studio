@@ -1,6 +1,7 @@
 use crate::definition::{
-    AgentDefinition, DuplicatePolicy, ExpertFileLayout, HookDefinition, Identity,
-    InstallDefinition, McpConfig, ToolNames,
+    AgentDefinition, DuplicatePolicy, ExpertFileLayout, ExpertToolMap, HookDefinition, HookEntry,
+    HookEvent, HookInput, HookInstall, HooksShape, Identity, InstallDefinition, McpConfig,
+    SessionParamMerge, ToolCallShape, ToolNames, WorkerDetection, WorkerStartAssembly,
 };
 use crate::format::{EnvelopeFill, ExpertFormat, HookEnvelope, MarkdownRules, McpFormat};
 use crate::layout::{Layout, RelPath};
@@ -39,16 +40,69 @@ pub(crate) const CLAUDE_CODE: AgentDefinition = AgentDefinition {
             extension: "md",
             nested_file: None,
         },
+        expert_tool_map: ExpertToolMap {
+            entries: &[
+                ("read", &["Read"]),
+                ("grep", &["Grep"]),
+                ("glob", &["Glob"]),
+                ("edit", &["Edit"]),
+                ("write", &["Write"]),
+                ("pwsh", &["Bash"]),
+                ("todo_write", &["TodoWrite"]),
+                ("job_list", &[]),
+                ("job_output", &[]),
+                ("job_kill", &[]),
+                ("submit_task", &["mcp__forge__submit_task"]),
+                ("query_task", &["mcp__forge__query_task"]),
+                ("task_stats", &["mcp__forge__task_stats"]),
+                ("list_tasks", &["mcp__forge__list_tasks"]),
+                ("submit_triage", &["mcp__forge__submit_triage"]),
+                ("get_bug", &["mcp__forge__get_bug"]),
+                ("list_bugs", &["mcp__forge__list_bugs"]),
+                ("record_bug", &["mcp__forge__record_bug"]),
+                ("resolve_bug", &["mcp__forge__resolve_bug"]),
+                ("knowledge_search", &["mcp__forge__knowledge_search"]),
+                ("knowledge_browse", &["mcp__forge__knowledge_browse"]),
+                ("knowledge_read", &["mcp__forge__knowledge_read"]),
+            ],
+        },
         tools: ToolNames {
             mcp_prefix: "mcp__forge__",
             ask: "AskUserQuestion",
             dispatch: "Task",
         },
+        hints: &[],
     },
     hook: HookDefinition {
+        install: HookInstall {
+            shape: HooksShape::HooksKey,
+            entries: &[
+                (
+                    HookEvent::PreToolUse,
+                    Some("mcp__forge__|^Agent$|^Task$"),
+                    HookEntry::PreToolUse,
+                ),
+                (HookEvent::SubagentStart, None, HookEntry::WorkerStart),
+                (HookEvent::SubagentStop, None, HookEntry::WorkerStop),
+                (HookEvent::Stop, None, HookEntry::Stop),
+            ],
+            keep_empty_hooks_on_uninstall: false,
+        },
+        input: HookInput {
+            session_id: "session_id",
+            root_session_id: None,
+            agent_type: None,
+            worker: WorkerDetection::AgentIdPresent,
+            required: &[],
+            tool_call: ToolCallShape::Flat {
+                dispatch_tools: &["Agent", "Task"],
+            },
+        },
         envelope: HookEnvelope::HookSpecific(EnvelopeFill {
             pre_tool_use_event: "PreToolUse",
             worker_start_event: "SubagentStart",
         }),
+        worker_start: WorkerStartAssembly::Plain,
+        session_params: SessionParamMerge::IntoInput,
     },
 };
