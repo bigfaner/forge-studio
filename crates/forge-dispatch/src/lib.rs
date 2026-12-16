@@ -19,7 +19,7 @@ pub mod triage;
 
 use std::sync::Arc;
 
-use forge_infra::ports::Clock;
+pub use forge_infra::ports::{Clock, CommandRunner};
 use rusqlite::Connection;
 
 use crate::errors::DispatchError;

@@ -21,6 +21,7 @@ pub use definition::{
     WorkerStartAssembly, agent_index, from_session_prefix,
 };
 pub use envelope::{HookOutcome, render};
+pub use forge_infra::ports::CommandRunner;
 pub use format::{
     DecisionTemplate, EnvelopeFill, ExpertFormat, HookEnvelope, MarkdownRules, McpFormat, TomlRules,
 };

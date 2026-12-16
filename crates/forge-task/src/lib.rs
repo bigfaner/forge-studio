@@ -16,6 +16,10 @@ pub mod submit;
 pub mod transition;
 pub mod update;
 
+pub use forge_infra::ports::Clock;
+pub use forge_infra::status_machine::{MachineError, StateMachine};
+pub use forge_infra::tiers::Tier;
+
 #[must_use]
 pub fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()

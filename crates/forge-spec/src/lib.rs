@@ -10,6 +10,8 @@ pub mod roadmap;
 pub mod service;
 pub mod specs;
 
+pub use forge_infra::ports::Clock;
+
 #[must_use]
 pub fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()

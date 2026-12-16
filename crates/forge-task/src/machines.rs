@@ -5,7 +5,9 @@
 
 use std::sync::LazyLock;
 
-use forge_infra::status_machine::{EdgeMeta, MachineConfig, StateDef, StateEdge, StateMachine};
+use forge_infra::status_machine::{
+    EdgeMeta, MachineConfig, MachineError, StateDef, StateEdge, StateMachine,
+};
 
 use crate::errors::TaskError;
 
@@ -348,7 +350,7 @@ pub enum AssemblyError {
     #[error(transparent)]
     ActionMissesEdge(#[from] ActionMissesEdge),
     #[error(transparent)]
-    Machine(#[from] forge_infra::status_machine::MachineError),
+    Machine(#[from] MachineError),
 }
 
 /// 三张边表与动作表的装配产物：调用方先过引擎校验边，再查动作表。

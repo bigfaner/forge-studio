@@ -101,7 +101,8 @@ note: |
   修复形态）；清单为空时删除本 id，不留空正则。当前全集 19 名（CommandRunner、SystemRunner、
   RunError、RunOutput、Clock、SystemClock、EnvProbe、SystemProbe、FsCanonicalize、
   PathCanonicalize、Tier、StateMachine、MachineConfig、StateEdge、StateDef、EdgeMeta、
-  MachineError、DirParams、DirSources），forge-agents 门面暂未再导出，清单 = 全集。
+  MachineError、DirParams、DirSources），forge-agents 门面已再导出 CommandRunner
+  （pub use forge_infra::ports::CommandRunner），清单 = 全集 − {CommandRunner} = 18 名。
   公开面范围与豁免链同 path 规则；use 声明本身与门面 pub use 再导出不报。
   已知漏报面：`use forge_infra::X as Y` 别名后的 Y（清单按机制层实名登记，别名不命中）、
   经 `type X = forge_infra::Y` 引入的别名 X。
@@ -110,7 +111,7 @@ note: |
 rule:
   all:
     - kind: type_identifier
-      regex: '^(?:CommandRunner|SystemRunner|RunError|RunOutput|Clock|SystemClock|EnvProbe|SystemProbe|FsCanonicalize|PathCanonicalize|Tier|StateMachine|MachineConfig|StateEdge|StateDef|EdgeMeta|MachineError|DirParams|DirSources)$'
+      regex: '^(?:SystemRunner|RunError|RunOutput|Clock|SystemClock|EnvProbe|SystemProbe|FsCanonicalize|PathCanonicalize|Tier|StateMachine|MachineConfig|StateEdge|StateDef|EdgeMeta|MachineError|DirParams|DirSources)$'
     - not:
         inside:
           stopBy: end
@@ -174,7 +175,6 @@ severity: error
 files:
   - "crates/forge-spec/src/**/*.rs"
 ignores:
-  - "crates/forge-spec/src/service.rs"
   - "**/tests.rs"
   - "crates/*/tests/**/*.rs"
 message: "领域内核公开签名不得出现机制层类型短名（forge-domain-api-no-infra-leak-short-spec）"
@@ -186,7 +186,8 @@ note: |
   修复形态）；清单为空时删除本 id，不留空正则。当前全集 19 名（CommandRunner、SystemRunner、
   RunError、RunOutput、Clock、SystemClock、EnvProbe、SystemProbe、FsCanonicalize、
   PathCanonicalize、Tier、StateMachine、MachineConfig、StateEdge、StateDef、EdgeMeta、
-  MachineError、DirParams、DirSources），forge-spec 门面暂未再导出，清单 = 全集。
+  MachineError、DirParams、DirSources），forge-spec 门面已再导出 Clock
+  （pub use forge_infra::ports::Clock），清单 = 全集 − {Clock} = 18 名。
   公开面范围与豁免链同 path 规则；use 声明本身与门面 pub use 再导出不报。
   已知漏报面：`use forge_infra::X as Y` 别名后的 Y（清单按机制层实名登记，别名不命中）、
   经 `type X = forge_infra::Y` 引入的别名 X。
@@ -195,7 +196,7 @@ note: |
 rule:
   all:
     - kind: type_identifier
-      regex: '^(?:CommandRunner|SystemRunner|RunError|RunOutput|Clock|SystemClock|EnvProbe|SystemProbe|FsCanonicalize|PathCanonicalize|Tier|StateMachine|MachineConfig|StateEdge|StateDef|EdgeMeta|MachineError|DirParams|DirSources)$'
+      regex: '^(?:CommandRunner|SystemRunner|RunError|RunOutput|SystemClock|EnvProbe|SystemProbe|FsCanonicalize|PathCanonicalize|Tier|StateMachine|MachineConfig|StateEdge|StateDef|EdgeMeta|MachineError|DirParams|DirSources)$'
     - not:
         inside:
           stopBy: end
@@ -259,16 +260,6 @@ severity: error
 files:
   - "crates/forge-task/src/**/*.rs"
 ignores:
-  - "crates/forge-task/src/add.rs"
-  - "crates/forge-task/src/audit.rs"
-  - "crates/forge-task/src/checkpoints.rs"
-  - "crates/forge-task/src/claim.rs"
-  - "crates/forge-task/src/fixchain.rs"
-  - "crates/forge-task/src/machines.rs"
-  - "crates/forge-task/src/review.rs"
-  - "crates/forge-task/src/submit.rs"
-  - "crates/forge-task/src/transition.rs"
-  - "crates/forge-task/src/update.rs"
   - "**/tests.rs"
   - "crates/*/tests/**/*.rs"
 message: "领域内核公开签名不得出现机制层类型短名（forge-domain-api-no-infra-leak-short-task）"
@@ -280,7 +271,8 @@ note: |
   修复形态）；清单为空时删除本 id，不留空正则。当前全集 19 名（CommandRunner、SystemRunner、
   RunError、RunOutput、Clock、SystemClock、EnvProbe、SystemProbe、FsCanonicalize、
   PathCanonicalize、Tier、StateMachine、MachineConfig、StateEdge、StateDef、EdgeMeta、
-  MachineError、DirParams、DirSources），forge-task 门面暂未再导出，清单 = 全集。
+  MachineError、DirParams、DirSources），forge-task 门面已再导出 Clock、Tier、StateMachine、
+  MachineError，清单 = 全集 − {Clock, Tier, StateMachine, MachineError} = 15 名。
   公开面范围与豁免链同 path 规则；use 声明本身与门面 pub use 再导出不报。
   已知漏报面：`use forge_infra::X as Y` 别名后的 Y（清单按机制层实名登记，别名不命中）、
   经 `type X = forge_infra::Y` 引入的别名 X。
@@ -289,7 +281,7 @@ note: |
 rule:
   all:
     - kind: type_identifier
-      regex: '^(?:CommandRunner|SystemRunner|RunError|RunOutput|Clock|SystemClock|EnvProbe|SystemProbe|FsCanonicalize|PathCanonicalize|Tier|StateMachine|MachineConfig|StateEdge|StateDef|EdgeMeta|MachineError|DirParams|DirSources)$'
+      regex: '^(?:CommandRunner|SystemRunner|RunError|RunOutput|SystemClock|EnvProbe|SystemProbe|FsCanonicalize|PathCanonicalize|MachineConfig|StateEdge|StateDef|EdgeMeta|DirParams|DirSources)$'
     - not:
         inside:
           stopBy: end
@@ -353,19 +345,6 @@ severity: error
 files:
   - "crates/forge-dispatch/src/**/*.rs"
 ignores:
-  - "crates/forge-dispatch/src/attempts.rs"
-  - "crates/forge-dispatch/src/claim.rs"
-  - "crates/forge-dispatch/src/escalations.rs"
-  - "crates/forge-dispatch/src/events.rs"
-  - "crates/forge-dispatch/src/hooks.rs"
-  - "crates/forge-dispatch/src/lib.rs"
-  - "crates/forge-dispatch/src/linkage.rs"
-  - "crates/forge-dispatch/src/progress.rs"
-  - "crates/forge-dispatch/src/runs.rs"
-  - "crates/forge-dispatch/src/schedule.rs"
-  - "crates/forge-dispatch/src/settle.rs"
-  - "crates/forge-dispatch/src/stop.rs"
-  - "crates/forge-dispatch/src/triage.rs"
   - "**/tests.rs"
   - "crates/*/tests/**/*.rs"
 message: "领域内核公开签名不得出现机制层类型短名（forge-domain-api-no-infra-leak-short-dispatch）"
@@ -377,7 +356,8 @@ note: |
   修复形态）；清单为空时删除本 id，不留空正则。当前全集 19 名（CommandRunner、SystemRunner、
   RunError、RunOutput、Clock、SystemClock、EnvProbe、SystemProbe、FsCanonicalize、
   PathCanonicalize、Tier、StateMachine、MachineConfig、StateEdge、StateDef、EdgeMeta、
-  MachineError、DirParams、DirSources），forge-dispatch 门面暂未再导出，清单 = 全集。
+  MachineError、DirParams、DirSources），forge-dispatch 门面已再导出 Clock、CommandRunner，
+  清单 = 全集 − {Clock, CommandRunner} = 17 名。
   公开面范围与豁免链同 path 规则；use 声明本身与门面 pub use 再导出不报。
   已知漏报面：`use forge_infra::X as Y` 别名后的 Y（清单按机制层实名登记，别名不命中）、
   经 `type X = forge_infra::Y` 引入的别名 X。
@@ -386,7 +366,7 @@ note: |
 rule:
   all:
     - kind: type_identifier
-      regex: '^(?:CommandRunner|SystemRunner|RunError|RunOutput|Clock|SystemClock|EnvProbe|SystemProbe|FsCanonicalize|PathCanonicalize|Tier|StateMachine|MachineConfig|StateEdge|StateDef|EdgeMeta|MachineError|DirParams|DirSources)$'
+      regex: '^(?:SystemRunner|RunError|RunOutput|SystemClock|EnvProbe|SystemProbe|FsCanonicalize|PathCanonicalize|Tier|StateMachine|MachineConfig|StateEdge|StateDef|EdgeMeta|MachineError|DirParams|DirSources)$'
     - not:
         inside:
           stopBy: end
