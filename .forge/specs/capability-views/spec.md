@@ -4,8 +4,8 @@
 spec: capability-views
 created: 2026-12
 status: 待评审（第二轮：读面归属已裁决）
-前置: install-kernel；session-identity-boundary（它对 definition.rs 的删除先行，避免同文件返工两次）
-读面归属: 读面由页面 spec 交付（studio-hooks-page 的 entry_preview / installed_entries，studio-mcp-page 的 mcp_registration / mcp_registered），本 spec 的 hook_view / mcp_view 是其上的组合层，不重写读面；链路为 读面 → 视图 → 页面渲染。
+前置: install-kernel；session-identity-boundary（它对 definition.rs 的删除先行，避免同文件返工两次）；studio-shell-skills-experts（G3 页面接入）
+读面归属（用户裁决修订）: hook 与 MCP 的读面（entry_preview / installed_entries / mcp_registration / mcp_registered）与 HookDefinition 的说明数据由本 spec 交付，与视图函数同在 forge-agents 一处；hooks-page 与 mcp-page 只做页面、消费 View。链路为 读面 → 视图 → 页面渲染，全在本 spec 内闭合。
 消费方: studio-shell-skills-experts（技能页、专家团页）、studio-hooks-page、studio-mcp-page、studio-hooks-manage（表单）
 参照: crates/forge-agents/src/{definition.rs,format.rs,render.rs,hooks_config.rs,install/}
 ```
@@ -58,11 +58,17 @@ flowchart LR
 
 ## Goals
 
-1. G1 定义与各能力视图
-   - AC: forge-agents 的 HookDefinition 扩展为完整的 hook 声明：保留 install.entries（入口、事件名、匹配器）与 input（字段名、按入口的 required）为唯一真值，新增 fields（每项 FieldSpec：字段名、显示名、种类，不含必填）与 purposes（每个入口的作用一句话）；三个 Agent 各自定义，不另起声明类型、不重复真值；有钉表测试断言每个入口 required 列出的字段名都在 fields 里，视图按入口把 required 字段标为必填（function）
-   - AC: forge-agents 新增 views 模块，四种能力各自的视图函数返回各自的结构，不共用统一信封：skill_view -> SkillView（文件清单与各文件文本、落点目录、条件产物与条件字段及其触发条件、状态），expert_view -> ExpertView（产物文本、产物种类、落点文件、自动追加的字段：extra_fields 为定义常量、sandbox_mode 按正本 tools 条件派生、该 Agent 不落盘的 MCP 工具、状态），hook_view -> HookView（事件名、匹配器、命令、文件落点、字段说明列表、状态），mcp_view -> McpView（形态、落点或注册表说明、重复策略、条目文本、手工命令、提示、状态）；首参 &AgentDefinition 或 Agent，只按形状枚举分臂，不以应用变体分臂（function）
-   - AC: hook_view 与 mcp_view 是组合层：复用 studio-hooks-page 与 studio-mcp-page 定义并交付的读面（entry_preview、installed_entries、mcp_registration、mcp_registered），views.rs 只补声明侧说明并装配成结构，不重写读面；条件派生的判定（has_disable_model_invocation、is_readonly_expert）提升为 pub(crate) 供视图复用，不重写（function）
-   - AC: 每个视图函数有单元测试：hook 与 mcp 视图断言与声明及读面一致；skill 与 expert 视图断言文件清单与落点与 render_skill_files、render_expert 的输出一致，含 Codex 条件文件与条件 sandbox_mode 两例（function）
-2. G2 页面接入
+1. G1 定义、读面与各能力视图
+   - AC: 三个 Agent 定义各自以纯数据 const 承载每个 hook 入口的说明：作用一句话，以及输入字段逐项说明（字段名与含义）；说明按 Agent 分别书写，不假设同名入口的字段相同；承载在 HookDefinition 的 fields（每项 FieldSpec：字段名、显示名、种类，不含必填）与 purposes 中，保留 install.entries 与 input（含按入口的 required）为唯一真值，不另起声明类型；有钉表测试断言每个入口 required 列出的字段名都在 fields 里（internal-api）
+   - AC: forge_agents::hooks_config 新增两个公开读面函数：installed_entries(definition: &AgentDefinition, file: &Path) -> Result<Vec<HookEntry>, io::Error>，返回 hooks 文件中已存在的本应用条目，标记命中即为已装，不校验 exe 与 matcher 是否与当前定义一致、不区分过旧；entry_preview(definition: &AgentDefinition, entry: HookEntry, exe: &Path) -> String，返回单条目将写入的配置片段，纯函数不触盘。命中判定覆盖组包裹与直接数组两种形状（internal-api）
+   - AC: 两个读面函数有集成测试：临时目录里经 install 写入后读回的条目与片段和写入一致，两种形状都覆盖；文件缺失与空文件返回空集合，非法 JSON 与键类型错误返回带文件名前缀的 InvalidData 错误，全程不写盘；每个 Agent 的每个入口都有说明且字段说明覆盖定义里 required 列出的字段（internal-api）
+   - AC: forge_agents::install 新增公开读面 mcp_registration(agent, scope, root, exe, eager_tool_names)：返回 forge 服务的登记描述——落点形态（注册表 / JSON 条目 / 带 eager 清单的 JSON 条目 / TOML 表）、文件路径或注册表说明、重复策略、将写入的条目文本，注册表形态附可复制的手工登记与移除命令；条目文本与安装写入走同一渲染与序列化函数（JSON 为 pretty 加换行，TOML 为 forge 表段），不复制（internal-api）
+   - AC: forge_agents::install 新增公开读面 mcp_registered(agent, scope, root)：读盘返回登记状态——已登记、未登记、注册表形态（不读盘）、文件不可解析（带文件名前缀的原因）；不写盘。已登记 = 服务键存在，不校验条目的 command 是否与当前 exe 一致（internal-api）
+   - AC: 两个读面有集成测试：临时目录经 install 写入后，文件里的 forge 条目与读面条目文本解析后相等、状态为已登记，三种文件形态都覆盖；注册表形态断言手工登记与移除命令文本与 registry 的输出生成函数一致、状态为注册表形态，并以拒绝执行的替身命令执行器证明读面不发起外部命令；卸载后为未登记；非法文件返回明确错误且不写盘（internal-api）
+2. G2 各能力视图
+   - AC: forge-agents 新增 views 模块，四种能力各自的视图函数返回各自的结构，不共用统一信封：skill_view -> SkillView（文件清单与各文件文本、落点目录、条件产物与条件字段及其触发条件、状态），expert_view -> ExpertView（产物文本、产物种类、落点文件、自动追加的字段：extra_fields 为定义常量、sandbox_mode 按正本 tools 条件派生、该 Agent 不落盘的 MCP 工具、状态），hook_view -> HookView（事件名、匹配器、命令、文件落点、字段说明列表、状态），mcp_view -> McpView（形态、落点或注册表说明、重复策略、条目文本、手工命令、提示、状态）；首参 &AgentDefinition 或 Agent，只按形状枚举分臂，不以应用变体分臂；读盘或渲染失败进 ViewStatus::Unavailable(原因)，不返回 Result（function）
+   - AC: hook_view 与 mcp_view 组合同 spec 的读面（installed_entries、entry_preview、mcp_registration、mcp_registered），views.rs 只补声明侧说明并装配成结构；条件派生的判定（has_disable_model_invocation、is_readonly_expert）提升为 pub(crate) 供视图复用，不重写（function）
+   - AC: 每个视图函数有测试：hook 与 mcp 视图在同一临时目录下与读面输出逐字段相等；skill 与 expert 视图断言文件清单与落点与 render_skill_files、render_expert 的输出一致，含 Codex 条件文件与条件 sandbox_mode 两例（function）
+3. G3 页面接入
    - AC: 技能页、专家团页、Hooks 页、MCP 页各自渲染自己的视图结构，可共用现有小零件（徽标行、等宽文本块、说明面板）；页面模块内无按应用的分支，由 lint 子规则 d/e 守住（ui）
    - AC: cargo gate 全绿；forge-ui 不新增对 forge-agents 以外内部 crate 的依赖（chore）

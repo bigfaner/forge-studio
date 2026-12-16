@@ -65,16 +65,12 @@ flowchart LR
 
 ## Goals
 
-1. G1 Hook 读面与说明数据
-   - AC: 三个 Agent 定义各自以纯数据 const 承载每个 hook 入口的说明：作用一句话，以及输入字段逐项说明（字段名与含义）；说明按 Agent 分别书写，不假设同名入口的字段相同（internal-api）
-   - AC: forge_agents::hooks_config 新增两个公开读面函数：installed_entries(definition: &AgentDefinition, file: &Path) -> Result<Vec<HookEntry>, io::Error>，返回 hooks 文件中已存在的本应用条目，标记命中即为已装，不校验 exe 与 matcher 是否与当前定义一致、不区分过旧；entry_preview(definition: &AgentDefinition, entry: HookEntry, exe: &Path) -> String，返回单条目将写入的配置片段，纯函数不触盘。命中判定覆盖组包裹与直接数组两种形状（internal-api）
-   - AC: 两个读面函数有集成测试：临时目录里经 install 写入后读回的条目与片段和写入一致，两种形状都覆盖；文件缺失与空文件返回空集合，非法 JSON 与键类型错误返回带文件名前缀的 InvalidData 错误，全程不写盘；每个 Agent 的每个入口都有说明且字段说明覆盖定义里 required 列出的字段（internal-api）
-2. G2 Hooks 页
+1. G1 Hooks 页
    - AC: Hooks 页经页面注册表登记，应用壳代码零改动；页面业务状态为纯数据结构，状态迁移有单元测试（function）
    - AC: 左栏列出定义中的 hook 入口（PreToolUse、WorkerStart、WorkerStop、Stop），每条显示入口名与每个 Agent 的安装徽标（ui）
-   - AC: 中栏按 Agent 分组列出事件、匹配器、执行命令、hooks 文件落点与状态；读盘（校验或读面）返回错误时该 Agent 行标琥珀并显示错误信息（ui）
-   - AC: 「JSON 配置片段预览」显示所选 Agent 将写入的片段，可切换目标 Agent，内容来自 forge_agents 的公开读面函数；exe 未定位时片段以占位路径渲染并说明原因（ui）
-   - AC: 最右侧说明面板显示所选 Agent 对当前入口的作用与输入字段逐项说明，内容来自 Agent 定义；切换 Agent 时同步更新（ui）
-3. G3 质量门
+   - AC: 中栏按 Agent 分组列出事件、匹配器、执行命令、hooks 文件落点与状态；读盘状态为不可用（ViewStatus::Unavailable）时该 Agent 行标瑚珀并显示原因（ui）
+   - AC: 「JSON 配置片段预览」显示所选 Agent 的条目片段，可切换目标 Agent，内容来自 HookView 的片段字段；exe 未定位时片段以占位路径渲染并说明原因（ui）
+   - AC: 最右侧说明面板显示所选 Agent 对当前入口的作用与输入字段逐项说明（来自 HookView 的字段说明列表，含按入口标出的必填）；切换 Agent 时同步更新（ui）
+2. G2 质量门
    - AC: cargo gate 全绿；forge-ui 的内部依赖仍只有 forge-agents 与 forge-mcp，且本 spec 不新增依赖（chore）
    - AC: 界面走查使用 release 构建截图取证一张，在 1280 档主区宽度下（ui）

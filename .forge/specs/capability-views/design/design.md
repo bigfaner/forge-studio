@@ -6,10 +6,12 @@ created: 2026-12
 status: 已汇总，待用户审阅
 产物: design/architecture.md（architect）· design/ui-usage.md（ui-designer）· design/test-strategy.md（test-master）
 依据: spec.md（已批准）、.forge/adr/2026-12-16-domain-api-self-contained.md
-排期裁决: 本 spec 整体排在 studio-hooks-page / studio-mcp-page 的读面落地之后（用户裁决，不分波）
+排期裁决: 紧跟 studio-shell-skills-experts 之后（读面并入本 spec，用户裁决）
 ```
 
 本文汇总三份专家产出，逐 Goal 对齐 AC；只引用，不另起设计。
+
+> **归属修订（用户裁决，2026-12-17）**：hook 与 MCP 的读面（`installed_entries` / `entry_preview` / `mcp_registration` / `mcp_registered`）与 `HookDefinition` 的说明数据改由本 spec 交付，与视图函数同在 forge-agents 一处；本文「读面由页面 spec 交付」的表述作废，G1 相应扩为「定义、读面与各能力视图」，测试不再有「排在页面读面之后」的两波问题。实现细节仍以本文与 architecture.md 为准（读面的签名、复用路径、错误口径不变，只是归属移动）。
 
 ## 1. 架构（来源：architecture.md）
 
@@ -55,7 +57,7 @@ status: 已汇总，待用户审阅
 - `skill_view` / `expert_view` 纯组合归单元；`hook_view` / `mcp_view` 组合读盘读面归集成（tempdir 造 hooks / MCP 配置）。不写 e2e，页面渲染走查归各页面 spec。
 - 钉表走 `AGENTS` 全量遍历：required ⊆ fields；空 required 的 Agent 断言必填列表 == 空集。同一入口（WorkerStart）三个 Agent 各在自己的 tempdir 装盘下逐字段与定义相等，并与读面同目录输出相等。
 - 条件派生两例：Codex 技能含 / 不含 `disable-model-invocation` → `openai.yaml` 有 / 无；只读 vs 含写工具 → `sandbox_mode` 有 / 无，并断言 `pub(crate)` 判定与视图同输入同输出。
-- 不 stub 读面：替身读面使一致性断言不可红——这是本 spec 整体排在 hooks-page / mcp-page 读面之后的根因（排期裁决见文首）。
+- 不 stub 读面：读面与视图同在本 spec，一致性断言在同一个临时目录上直接可红。
 - 落位：单元内联 `#[cfg(test)]`；集成 `crates/forge-agents/tests/views_read_face.rs`；无新增 dev-dependency。
 
 ## 4. 逐 Goal 对齐
@@ -68,4 +70,4 @@ status: 已汇总，待用户审阅
 ## 5. 裁决记录
 
 1. 错误形态：状态进结构（`ViewStatus`），不返回 `Result`。
-2. 排期：本 spec 整体排在 `studio-hooks-page` / `studio-mcp-page` 的读面之后，不分波。
+2. 排期：读面并入本 spec（原「整体排在页面读面之后」的裁决由此修订），本 spec 紧跟壳之后。

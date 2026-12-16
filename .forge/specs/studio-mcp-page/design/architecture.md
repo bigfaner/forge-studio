@@ -1,5 +1,7 @@
 # studio-mcp-page 架构设计：install 两个 MCP 读面与 forge-ui 的 MCP 页
 
+> **归属修订（用户裁决，2026-12-17）**：本文 §1.1–1.2 描述的两个读面（`mcp_registration` / `mcp_registered`）及其复用路径、集成测试，改由 `capability-views` spec 交付（读面与 `mcp_view` 同处 forge-agents）；本 spec 只做页面（§1.3 与 ui-usage）。读面的设计与测试内容原样有效，归属移动不改细节。
+
 spec：`.forge/specs/studio-mcp-page/spec.md`（已批准）。本文只做结构与接口设计，不改码；引用一律给真实代码 `文件:行号`。
 
 ## 结论先行
