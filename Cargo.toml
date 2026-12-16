@@ -9,7 +9,7 @@ rust-version = "1.100"
 publish = false
 
 [workspace.dependencies]
- forge-agents = { path = "crates/forge-agents" }
+forge-agents = { path = "crates/forge-agents" }
 forge-db = { path = "crates/forge-db" }
 forge-dispatch = { path = "crates/forge-dispatch" }
 forge-infra = { path = "crates/forge-infra" }

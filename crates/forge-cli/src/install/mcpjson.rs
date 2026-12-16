@@ -37,7 +37,7 @@ impl fmt::Display for Outcome {
     }
 }
 
-/// Claude Code 条目：命令为本可执行文件的绝对路径，参数为 `mcp` 子命令。
+/// 平铺条目（JsonEntry）：命令为本可执行文件的绝对路径，参数为 `mcp` 子命令。
 pub(crate) fn service_entry(exe: &Path) -> Value {
     serde_json::json!({
         "command": exe.to_string_lossy(),
@@ -45,8 +45,8 @@ pub(crate) fn service_entry(exe: &Path) -> Value {
     })
 }
 
-/// Antigravity 条目：注册表里的全部工具各一条 `eager: true`，清单取自 forge-mcp 的 TOOL_NAMES。
-pub(crate) fn antigravity_entry(exe: &Path) -> Value {
+/// 带 eager 工具清单的条目（JsonEntryWithEagerTools）：注册表里的全部工具各一条 `eager: true`，清单取自 forge-mcp 的 TOOL_NAMES。
+pub(crate) fn eager_tools_entry(exe: &Path) -> Value {
     let mut tools = Map::new();
     for name in TOOL_NAMES.iter() {
         tools.insert((*name).to_owned(), serde_json::json!({ "eager": true }));
@@ -138,21 +138,21 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_entry_command_is_exe_absolute_path() {
+    fn eager_tools_entry_command_is_exe_absolute_path() {
         assert_eq!(
-            antigravity_entry(&exe())["command"],
+            eager_tools_entry(&exe())["command"],
             Value::String(exe().to_string_lossy().into_owned())
         );
     }
 
     #[test]
-    fn antigravity_entry_args_is_mcp() {
-        assert_eq!(antigravity_entry(&exe())["args"], json!([MCP_ARG]));
+    fn eager_tools_entry_args_is_mcp() {
+        assert_eq!(eager_tools_entry(&exe())["args"], json!([MCP_ARG]));
     }
 
     #[test]
-    fn antigravity_entry_tools_cover_registry_with_eager_true() {
-        let entry = antigravity_entry(&exe());
+    fn eager_tools_entry_tools_cover_registry_with_eager_true() {
+        let entry = eager_tools_entry(&exe());
         let tools = entry["tools"].as_object().expect("tools 应为 JSON 对象");
         assert_eq!(tools.len(), TOOL_NAMES.len());
         for name in TOOL_NAMES.iter() {
@@ -172,7 +172,7 @@ mod tests {
             .join(".gemini")
             .join("config")
             .join("mcp_config.json");
-        let outcome = install(&file, antigravity_entry(&exe()), DuplicatePolicy::Overwrite)
+        let outcome = install(&file, eager_tools_entry(&exe()), DuplicatePolicy::Overwrite)
             .expect("安装应成功");
         assert_eq!(outcome, Outcome::Written);
         let text = fs::read_to_string(&file).expect("落点文件应存在");
@@ -245,7 +245,7 @@ mod tests {
 "#,
         )
         .expect("种入既有配置");
-        let outcome = install(&file, antigravity_entry(&exe()), DuplicatePolicy::Overwrite)
+        let outcome = install(&file, eager_tools_entry(&exe()), DuplicatePolicy::Overwrite)
             .expect("安装应成功");
         assert_eq!(
             outcome,
@@ -291,7 +291,7 @@ mod tests {
         let dir = tempdir().expect("临时目录");
         let file = dir.path().join("mcp_config.json");
         fs::write(&file, "  \r\n\t ").expect("种入纯空白文件");
-        install(&file, antigravity_entry(&exe()), DuplicatePolicy::Overwrite).expect("安装应成功");
+        install(&file, eager_tools_entry(&exe()), DuplicatePolicy::Overwrite).expect("安装应成功");
         let root: Value =
             serde_json::from_str(&fs::read_to_string(&file).expect("读取")).expect("JSON");
         assert_eq!(

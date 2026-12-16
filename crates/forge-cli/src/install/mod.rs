@@ -201,7 +201,7 @@ pub(crate) fn run_with_reporter_at(
                 mcp_file.as_deref(),
                 args.uninstall,
                 layout.mcp.duplicate,
-                mcpjson::antigravity_entry,
+                mcpjson::eager_tools_entry,
                 emit,
             )?;
             None

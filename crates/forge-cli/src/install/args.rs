@@ -19,20 +19,6 @@ impl From<AgentArg> for Agent {
     }
 }
 
-impl AgentArg {
-    #[expect(
-        dead_code,
-        reason = "`--agent` 取值字面量的守卫豁免点（From 之外唯一 AgentArg 匹配处）；生产消费点已迁 definition().identity.cli_name"
-    )]
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            AgentArg::Claude => "claude",
-            AgentArg::Antigravity => "agy",
-            AgentArg::Codex => "codex",
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
 pub(crate) enum Scope {
     #[default]
