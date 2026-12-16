@@ -1,6 +1,8 @@
 # studio-mcp-page 测试策略
 
-被测面：`forge_agents::install` 两个读面（`mcp_registration` / `mcp_registered`）+ forge-ui MCP 页纯逻辑。
+被测面：forge-ui MCP 页纯逻辑与呈现。
+
+> **归属修订（用户裁决，2026-12-17）**：两个读面（`mcp_registration` / `mcp_registered`）与其集成测试归 `capability-views`（G1 AC5–AC6）；本文的 internal-api 两行与相关用例随之移交，本 spec 只留 function（页面纯逻辑）与 ui（走查）两档。
 依据：spec.md、已定裁决（同一渲染函数、已登记 = 服务键存在、注册表形态零外部命令、错误口径对齐 `validate`）、`crates/forge-agents/src/install/mcpjson.rs` 的 `RefuseRunner` 范式与 `crates/forge-agents/tests/install_run.rs` 的注入范式。
 
 ## 1. 分层选型

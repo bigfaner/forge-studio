@@ -8,6 +8,8 @@ tier: ui
 取证: release 构建截图 × 1，1280 档
 ```
 
+> **归属修订（用户裁决，2026-12-17）**：读面 `mcp_registration` / `mcp_registered` 归 `capability-views` 交付；本文出现的这两个读面名一律读作 `McpView` 的对应字段（形态 / 落点 / 重复策略 / 条目文本 / 手工命令 / 状态），页面只调 `mcp_view`。
+
 本文说明 MCP 页的使用方式：每条给出「原型锚点（选择器 / 函数名）→ 本 spec 的呈现」。凡因 spec 裁决偏离原型的呈现，集中列在「偏离项」一节；组件与令牌形态沿用应用壳 spec 的 ui-usage.md 口径，正文不重复定义。
 
 本页只做**查看**：按 Agent 看 forge 服务（正本仅一个内置服务）在各 Agent 的登记形态、条目预览与安装提示。新增/编辑/删除/启用、按 Agent 的登记与移除不在本页（留 `studio-mcp-manage`）。

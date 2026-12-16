@@ -3,10 +3,10 @@
 ```yaml
 spec: studio-hooks-page
 created: 2026-12
-status: 待评审（设计评审两轮通过）
-前置: studio-shell-skills-experts（应用壳、页面注册表、组件与正本目录）
+status: 已批准；读面已并入 capability-views（用户裁决），本 spec 只做页面
+前置: studio-shell-skills-experts（应用壳、页面注册表、组件与正本目录）；capability-views（hook_view 与说明面板）
 后续: studio-hooks-manage（启用、自定义 hook、按单项安装——本 spec 只做查看）
-参照: .forge/specs/forge-studio/design/prototype/studio-v2.html（renderHooksPage）、crates/forge-agents/src/{definition.rs,hooks_config.rs,agents/*.rs}
+参照: .forge/specs/forge-studio/design/prototype/studio-v2.html（renderHooksPage）、.forge/specs/capability-views/design/architecture.md（HookView 字段表）
 ```
 
 ## 用例图
@@ -16,11 +16,9 @@ flowchart LR
     U["开发者"] --> H["Hooks 页：选入口 · 看各 Agent 状态与片段 · 看该 Agent 的说明"]
     H --> Shell["应用壳（按页面注册表渲染）"]
     Shell -.建页.-> H
-    H --> R1["hooks_config::installed_entries"]
-    H --> R2["hooks_config::entry_preview"]
-    H --> DOC["Agent 定义里的说明数据<br/>作用 · 字段逐项说明"]
-    R1 --> D["各 Agent 用户级 hooks 文件"]
-    R2 --> DEF["Agent 定义：事件 · 匹配器 · 入口 · 命令格式"]
+    H --> V["hook_view → HookView<br/>（capability-views 交付）"]
+    V --> D["各 Agent 用户级 hooks 文件"]
+    V --> DEF["Agent 定义：事件 · 匹配器 · 入口 · 命令格式 · 说明"]
 ```
 
 ## 用户旅程
@@ -32,33 +30,23 @@ flowchart LR
 
 ## 方案
 
-- **按 Agent 定义建模**：hook 的正本不是全局清单，而是每个 Agent 定义里的安装条目（`definition.hook.install.entries`：事件、匹配器、入口）与文件形状（`hook.install.shape`）；入口只有 `HookEntry` 的四个变体。界面按入口组织左栏，按 Agent 展开差异。
-- **按 Agent 的说明数据**：每个 Agent 定义以纯数据 const 承载每个入口的说明——作用一句话 + 输入字段逐项说明（字段名、含义）。各 Agent 分别书写，不假设同名入口字段相同：例如 WorkerStart 在 Claude Code 是 `SubagentStart`、以 `agent_id` 判工人；在 Antigravity 是 `SessionStart`、以根会话号判工人，输入为 `conversationId / rootConversationId / TypeName`；在 Codex 是 `SubagentStart` 且合并会话参数、四个必需字段。字段说明至少覆盖定义里 `required` 列出的字段。
-- **三栏 layout**：左栏入口列表 → 中栏按 Agent 的详情与片段预览 → 最右侧说明面板（所选 Agent 对当前入口的作用与字段）。说明面板是新的无状态组件，只收说明数据。说明面板与中栏经 `resizable` 共享可拖宽度，且可折叠——1280 档主区约 1100px，三栏并排偏紧；走查截图在 1280 档取证。
-- **读面由 forge-agents 提供**：`hooks_config` 现只有 `validate / install / uninstall`，缺两个读面，首参均为 `&AgentDefinition`（lint 子规则 g）：
-  - `installed_entries(definition, file) -> Result<Vec<HookEntry>, io::Error>`：文件中已存在的本应用条目。**已装 = 标记命中**（`hook <入口> --agent <cli>`），不校验 exe 与 matcher 是否与当前定义一致、不区分过旧。命中判定要覆盖两种形状：`HooksKey` 的组包裹（`group.hooks[]`）与 `TopLevelKey` 的直接 handler 数组——现有 `is_our_group` 只认前者，需泛化为形态无关的判定，否则 Antigravity 全空。
-  - `entry_preview(definition, entry, exe) -> String`：单条目将写入的配置片段（事件、匹配器、`"<exe>" hook <入口> --agent <cli>`、超时），纯函数不触盘。
-  - 错误口径对齐 `validate`：文件缺失与空文件返回空集合；非法 JSON、顶层非对象、键类型错误返回带文件名前缀的 `InvalidData`。
-- **异常行的触发源**：读盘（校验或读面）任一返回错误即标琥珀并显示错误信息。`validate` 对 `TopLevelKey` 形状只做 JSON 与顶层对象检查，两种形状覆盖面不同，本 spec 不扩展 `validate`。
-- **exe 口径**：片段预览里的可执行文件路径与 Agent 集成页同一口径（同目录 `forge`，再 PATH）；定位函数的搜索输入经参数注入。exe 未定位时片段以占位路径渲染并说明原因（本页只读，没有可禁用的按钮）。
-- **架构约束**：沿用应用壳 spec 的组件化、模块化、layout 分层；本页只在 `pages.rs` 加一条登记，复用 `widgets` 的页头、分段切换、徽标行、等宽文本块，新增说明面板组件。
+- **数据只来自 HookView**：事件名、匹配器、命令、落点、片段、安装状态、入口作用与字段说明全部取自 `hook_view` 的 `HookView / HookEntryView / HookFieldDoc`（capability-views G1/G2 交付）。本页不调用 `hooks_config::*`，不读定义里的说明数据。
+- **三栏 layout**：左栏入口列表 → 中栏按 Agent 的详情与片段预览 → 最右侧说明面板（所选 Agent 对当前入口的作用与字段）。说明面板复用 `widgets` 的无状态组件（capability-views 交付），只收说明数据。说明面板与中栏经 `resizable` 共享可拖宽度，且可折叠——1280 档主区约 1100px，三栏并排偏紧；走查截图在 1280 档取证。
+- **异常行**：条目状态为 `ViewStatus::Unavailable` 时标琥珀并显示原因。
+- **exe 口径**：片段预览里的可执行文件路径与 Agent 集成页同一口径（同目录 `forge`，再 PATH）；定位函数的搜索输入经参数注入。exe 未定位时页面向 `hook_view` 传占位路径，片段以占位路径渲染并说明原因（本页只读，没有可禁用的按钮）。
+- **架构约束**：沿用应用壳 spec 的组件化、模块化、layout 分层；本页只在 `pages.rs` 加一条登记，复用 `widgets` 的页头、分段切换、徽标行、等宽文本块、说明面板。
 - **不做**（留给 `studio-hooks-manage`）：启用开关——正本与存储没有启用态；自定义 hook 与新建/保存/删除——没有自定义正本的存储位置；按单项安装——hook 随 Agent 集成页按 Agent 整体安装/卸载。
 
 ## 改动范围
 
 | 触点 | 动作 |
 |---|---|
-| `crates/forge-agents/src/agents/{claude_code,antigravity,codex}.rs` 与 `definition.rs` | 定义增按入口的说明数据（作用 + 字段逐项说明），`HookDefinition` 增对应字段；纯数据 const |
-| `crates/forge-agents/src/hooks_config.rs` | 新增公开 `installed_entries`、`entry_preview`；复用 `entries`、`marker`、`handler`、`invalid`；`is_our_group` 泛化为形态无关的命中判定 |
-| `crates/forge-agents/tests/hooks_config_read.rs`（新增） | 读面集成测试：两种形状写入后读回；缺失与空文件为空集合；非法 JSON 与键类型错误为错误；说明覆盖 required 字段 |
-| `crates/forge-ui/src/hooks_page.rs`（新增） | 页面模块：业务状态 + 迁移函数 + 三栏页 layout |
-| `crates/forge-ui/src/widgets.rs` | 新增说明面板组件（无状态） |
+| `crates/forge-ui/src/hooks_page.rs`（新增） | 页面模块：业务状态 + 迁移函数 + 三栏页 layout；数据经 `forge_agents::views::hook_view` |
 | `crates/forge-ui/src/pages.rs` | 加一条登记 |
-| `crates/forge-ui/src/catalog.rs` | 复用 exe 定位；加 hook 安装状态的读盘封装 |
+| `crates/forge-ui/src/catalog.rs` | 复用 exe 定位；hooks 文件路径解析，调用 `hook_view` |
 
 ## tiers 交付档位
 
-- `internal-api`：forge-agents 的两个读面函数与说明数据，临时目录集成测试。
 - `function`：页面注册与业务状态的纯逻辑，单元测试。
 - `ui`：页面交互与呈现，release 构建截图走查。
 - `chore`：依赖边界不变，质量门。
@@ -68,7 +56,7 @@ flowchart LR
 1. G1 Hooks 页
    - AC: Hooks 页经页面注册表登记，应用壳代码零改动；页面业务状态为纯数据结构，状态迁移有单元测试（function）
    - AC: 左栏列出定义中的 hook 入口（PreToolUse、WorkerStart、WorkerStop、Stop），每条显示入口名与每个 Agent 的安装徽标（ui）
-   - AC: 中栏按 Agent 分组列出事件、匹配器、执行命令、hooks 文件落点与状态；读盘状态为不可用（ViewStatus::Unavailable）时该 Agent 行标瑚珀并显示原因（ui）
+   - AC: 中栏按 Agent 分组列出事件、匹配器、执行命令、hooks 文件落点与状态；读盘状态为不可用（ViewStatus::Unavailable）时该 Agent 行标琥珀并显示原因（ui）
    - AC: 「JSON 配置片段预览」显示所选 Agent 的条目片段，可切换目标 Agent，内容来自 HookView 的片段字段；exe 未定位时片段以占位路径渲染并说明原因（ui）
    - AC: 最右侧说明面板显示所选 Agent 对当前入口的作用与输入字段逐项说明（来自 HookView 的字段说明列表，含按入口标出的必填）；切换 Agent 时同步更新（ui）
 2. G2 质量门

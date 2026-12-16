@@ -140,15 +140,15 @@ impl McpState {
 }
 ```
 
-- 渲染数据不进状态、渲染时现算：左栏遍历 `AGENTS`，每条显示 `identity.display_name` + `McpFormat` 落点形态 + 状态徽标；徽标来自 `mcp_registered`（页选中时逐个查询，3 个 Agent × 一次读文件，UI 线程同步可承受，口径同 catalog 重扫裁决 `studio-shell-skills-experts/design/architecture.md:109`）。`Invalid / Err` 统一标琥珀并显示原因（spec.md:29）。
-- 右栏：`mcp_registration(agent, Scope::User, &env.home_root, &exe, &TOOL_NAMES)` 一次取全——形态、`McpTarget`（文件路径或注册表说明）、重复策略、条目预览（等宽文本块 `widgets::mono_block`）、Registry 形态的手工命令（可复制）、hints（`McpState` 页只看用户级，读面已按 scope 过滤 `ProjectOnly`）。
-- **exe 未定位**：`catalog::locate` 返回 `None` 时（`studio-shell-skills-experts/design/architecture.md:107`），`mcp_registration` 仍照调，`exe` 传占位路径常量 `<forge 可执行文件路径>`；条目预览与手工命令以占位文本渲染，右栏另加一行说明原因。与 Hooks 页口径逐字对齐（`studio-hooks-page/spec.md:43、76`）——本页只读，无按钮可禁用。
+- 渲染数据不进状态、渲染时现算：左栏遍历 `AGENTS`，每条显示 `identity.display_name` + `McpFormat` 落点形态 + 状态徽标；徽标来自 `mcp_view` 的状态字段（页选中时逐个查询，3 个 Agent × 一次读文件，UI 线程同步可承受，口径同 catalog 重扫裁决 `studio-shell-skills-experts/design/architecture.md:109`）。`Unavailable` 统一标琥珀并显示原因（spec.md:29）。
+- 右栏：`mcp_view(agent, Scope::User, &env.home_root, &env.project_root, &exe, &TOOL_NAMES)` 一次取全 `McpView`——形态、落点（文件路径或注册表说明）、重复策略、条目文本（等宽文本块 `widgets::mono_block`）、Registry 形态的手工命令（可复制）、hints（视图已按 scope 剔除 `ProjectOnly`）。
+- **exe 未定位**：`catalog::locate` 返回 `None` 时（`studio-shell-skills-experts/design/architecture.md:107`），`mcp_view` 仍照调，`exe` 传占位路径常量 `<forge 可执行文件路径>`；条目预览与手工命令以占位文本渲染，右栏另加一行说明原因。与 Hooks 页口径逐字对齐（`studio-hooks-page/spec.md` 方案节）——本页只读，无按钮可禁用。
 - 分层：页 layout（页头 + resizable 分栏）→ 区块 → `widgets`（页头、徽标行、等宽文本块复用，`studio-shell-skills-experts/design/architecture.md:198`）；数据经参数下传，页内无 `Agent::` 变体臂、无 `.claude/.gemini/.codex` 字面量（路径一律走读面返回的 owned `PathBuf`）。
 
 ### 4.2 登记与 catalog
 
 - `pages.rs` 加一条 `PageEntry { meta: PageMeta { id: PageId::Mcp, … }, build, apply }`——`PageId` 加 `Mcp` 变体、`PAGES` 数组加一条，建页函数内建实体 + 订阅 `NavEvent`（`studio-shell-skills-experts/design/architecture.md:9-32` 的既定机制），应用壳代码零改动（spec.md:71）。
-- `catalog.rs` 加读盘封装：`fn mcp_registered_state(agent_ix: usize, home_root: &Path) -> Result<McpRegistered, String>`——包一层 `forge_agents::install::mcp_registered`，`Err(e)` 转 `String`；供左栏徽标复用，不在页面里散落 io 处理。
+- `catalog.rs` 加调用封装：`fn mcp_view_of(agent_ix: usize, env: &AssetEnv, exe: &Path) -> McpView`——包一层 `forge_agents::views::mcp_view`，供左栏徽标与右栏复用。
 
 ---
 
@@ -165,7 +165,7 @@ impl McpState {
 | `crates/forge-agents/tests/mcp_read.rs` | 新增 | 四形态写入后读回一致；卸载后 Absent；非法文件 Invalid 带前缀且零写入；Registry 手工命令逐字断言 |
 | `crates/forge-ui/src/mcp_page.rs` | 新增 | `McpState` + 迁移 + 页 layout（function + ui 两档） |
 | `crates/forge-ui/src/pages.rs` | 加一条 | `PageId::Mcp` + `PAGES` 登记 |
-| `crates/forge-ui/src/catalog.rs` | 加封装 | `mcp_registered_state` 徽标读盘封装 |
+| `crates/forge-ui/src/catalog.rs` | 加封装 | `mcp_view_of` 调用封装 |
 
 依赖方向：`mcp_read → {mcpjson, mcptoml, registry, definition, layout, format}`（forge-agents 内部）；`mcp_page → forge_agents::install（读面）+ catalog + widgets + pages`；`catalog → forge-agents（+ forge-mcp 仅 TOOL_NAMES）`。forge-ui 外部依赖不变：仍只有 forge-agents 与 forge-mcp（spec.md:77）。
 
@@ -179,7 +179,7 @@ flowchart LR
         MT_W["mcptoml::install<br/>service_table → write_doc"]
         RG_W["registry::install/uninstall<br/>dispatch → add/remove_command"]
     end
-    subgraph READ["读面（本 spec 新增，mcp_read.rs）"]
+    subgraph READ["读面（capability-views 交付，mcp_read.rs；设计见本文 §1–§2）"]
         REG["mcp_registration<br/>→ McpRegistration"]
         RGD["mcp_registered<br/>→ io::Result&lt;McpRegistered&gt;"]
         ET["mcpjson::entry_text<br/>（新增，同 write_root 序列化口径）"]
@@ -195,7 +195,7 @@ flowchart LR
     RUN --> MJ_W & MT_W & RG_W
     REG --> SE & ST & AC
     RGD --> RS
-    UI["forge-ui mcp_page / capability-views mcp_view"] --> REG & RGD
+    UI["capability-views mcp_view"] --> REG & RGD
 ```
 
 ### 5.3 跨 spec 冲突核对
@@ -204,7 +204,7 @@ flowchart LR
 |---|---|---|---|
 | `session-identity-boundary`（改 forge-mcp 依赖） | 删 forge-mcp → forge-agents 依赖与 lint 白名单（其 spec.md:41）、删子规则 g 白名单的 `from_session_prefix\|agent_index` | 本 spec 对 forge-mcp 的依赖仅 `TOOL_NAMES`（forge-mcp 自有常量，`tools/mod.rs:70`），不依赖 forge-mcp → forge-agents 的任何面；本 spec 不改子规则 g 白名单（读面首参 `Agent` 天然合规） | **无冲突**。时序无所谓；若它先落地，白名单收窄不影响本 spec 的两个函数名 |
 | `domain-api-leak-paydown`（改 install/mod.rs 的 ignores 与 InstallRequest） | 在 `studio-shell-skills-experts` 的 `InstallRequest::system` 落地后摘 `install/mod.rs:80` 的 ignores 条目（其 spec.md:32、60） | 本 spec 在 `install/mod.rs` 只加 `mod mcp_read;` + `pub use`，不新增带签名的 pub fn、不碰 `InstallRequest`（:74-100）与 `run` | **同文件零重叠**（仅 mod 声明区追加）。读面签名与结构无 forge-infra 类型，规则 B 收窄后的新基线对本文件零新增命中。时序：本 spec 已声明排在 `studio-shell-skills-experts` 之后（spec.md:7），`InstallRequest::system` 先于本读面落地即可，摘 ignores 由 `domain-api-leak-paydown` G2 执行，互不阻塞 |
-| `capability-views`（`mcp_view` 组合本读面） | 其设计已假定 `install::{mcp_registration, mcp_registered}` 存在（其 architecture.md:11、239） | 本 spec 交付这两个函数 | 命名/四态与 `McpRegistered` 逐一映射成立；其 `Err(e)` 分支由它映射进 `ViewStatus::Unavailable`——需在其实施任务里补一行映射登记（非死路，其 `McpView.registered` 无 Err 臂，琥珀语义归 `status` 字段） |
+| `capability-views`（交付读面与 `mcp_view`） | 其设计假定 `install::{mcp_registration, mcp_registered}` 存在（其 architecture.md） | 本 spec 消费 `McpView`，不交付读面 | 命名/四态与 `McpRegistered` 逐一映射成立；其 `Err(e)` 分支由它映射进 `ViewStatus::Unavailable`——需在其实施任务里补一行映射登记（非死路，其 `McpView.registered` 无 Err 臂，琥珀语义归 `status` 字段） |
 
 ### 5.4 G1–G3 对齐表
 
@@ -214,7 +214,7 @@ flowchart LR
 | G1·AC2 `mcp_registered` 读面 | `install/mcp_read.rs` | §1.2 四态枚举 + `io::Result` 裁决；键判定复用 `read_servers / read_doc` 与 `uninstall` 同口径（§2.3）；不取 `exe` 参数使「不校验 command」成为类型约束 |
 | G1·AC3 读面集成测试 | `crates/forge-agents/tests/mcp_read.rs` | 三种文件形态写后读回解析相等（§2.2）；Registry 手工命令与 `registry::add_command/remove_command` 逐字相等；无外部命令为签名级证明 + 替身断言（§2.3）；卸载后 Absent；非法文件 Invalid 带前缀且零写入（§1.3） |
 | G2·AC1 页面注册与纯状态 | `mcp_page.rs`、`pages.rs` | §4.1 `McpState` 纯迁移单测；§4.2 `PageId::Mcp` 一条登记，壳零改动 |
-| G2·AC2–AC5 左栏/右栏/预览/提示 | `mcp_page.rs`、`catalog.rs`、`widgets` | §4.1 徽标经 `catalog::mcp_registered_state`；右栏一次 `mcp_registration` 取全；exe 占位路径口径（`studio-hooks-page/spec.md:43`）；hints 由读面按 scope 过滤 |
+| G2·AC2–AC5 左栏/右栏/预览/提示 | `mcp_page.rs`、`catalog.rs`、`widgets` | §4.1 徽标经 `catalog::mcp_view_of`；右栏一次 `mcp_view` 取全；exe 占位路径口径（`studio-hooks-page/spec.md:43`）；hints 由读面按 scope 过滤 |
 | G3·AC1 质量门与依赖 | `Cargo.toml`、lints | forge-ui 依赖面不变（forge-agents + forge-mcp 仅 TOOL_NAMES）；读面首参合规免改 lint 登记面（§1.2）；mod.rs 无新签名免触发规则 B（§5.3） |
 | G3·AC2 release 截图走查 | forge-ui | 沿用壳 spec 的走查取证口径 |
 
@@ -222,4 +222,4 @@ flowchart LR
 
 1. `mcpjson.rs:99-100` 的解析错误改走 `invalid(file, …)` 时，同步核对 `mcpjson.rs:327` 既有断言（只查 kind，应保持绿）。
 2. `mcptoml::forge_table_text` 的插入形状必须与 `install()` 的 `ensure_servers_table + insert(SERVICE, Item::Table(service_table(exe)))`（`mcptoml.rs:45-49`）完全同构，否则「解析后相等」口径失守。
-3. 左栏徽标的读盘发生在 UI 线程，`mcp_registered` 每次调用只读一个文件（Registry 形态零读盘），3 Agent 合计 ≤ 3 次——不做缓存，若 `studio-mcp-manage` 后续加写路径再评估进 catalog 快照。
+3. 左栏徽标的读盘发生在 UI 线程，`mcp_view` 每次调用只读一个文件（Registry 形态零读盘），3 Agent 合计 ≤ 3 次——不做缓存，若 `studio-mcp-manage` 后续加写路径再评估进 catalog 快照。

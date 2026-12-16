@@ -30,14 +30,14 @@ status: 已汇总，待用户审阅
 
 ### 1.3 页面侧
 
-- `mcp_page.rs`：`McpState { selected_ix, error }` 纯数据迁移；右栏一次 `mcp_registration` 取全；exe 未定位传占位路径 `<forge 可执行文件路径>`（与 Hooks 页口径一致）。
-- `pages.rs` 加一条 `PageId::Mcp` 登记，壳零改动；`catalog.rs` 加 `mcp_registered_state` 徽标封装。
+- `mcp_page.rs`：`McpState { selected_ix, error }` 纯数据迁移；右栏一次 `mcp_view` 取全（McpView）；exe 未定位传占位路径 `<forge 可执行文件路径>`（与 Hooks 页口径一致）。
+- `pages.rs` 加一条 `PageId::Mcp` 登记，壳零改动；`catalog.rs` 加 `mcp_view` 的调用封装。
 
 ### 1.4 跨 spec 边界
 
 - `session-identity-boundary` 收窄 forge-mcp 白名单不影响本 spec（只读 `TOOL_NAMES`）。
 - `domain-api-leak-paydown` 摘 `install/mod.rs` 的 ignores 与本 spec 的一行级 mod.rs 改动零重叠。
-- `capability-views` 的 `mcp_view` 组合本 spec 的读面，本 spec 不依赖它。
+- `capability-views` 交付 `mcp_view` 与读面，本 spec 是它的消费方；§1.1–§1.2 的读面设计内容有效、归属在 capability-views。
 
 ## 2. UI 使用方式（来源：ui-usage.md，对齐原型 `renderMcpPage`）
 
