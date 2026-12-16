@@ -227,16 +227,18 @@ async fn handle_submit_task(
     let local_id = args.local_id.clone();
     let checkout_root = address.project_root.to_string_lossy().into_owned();
     let report_paths = resolve_report_paths(ctx, &address, &slug, &local_id);
-    let settle_ctx = SettleContext {
-        project_key: project_key.clone(),
-        slug: slug.clone(),
-        local_id: local_id.clone(),
+    let settle_ctx = SettleContext::with_clock_and_runner(
+        Arc::clone(&ctx.clock),
+        Arc::clone(&ctx.runner),
+        project_key.clone(),
+        slug.clone(),
+        local_id.clone(),
         result,
-        commit_hash: commit_hash.clone(),
-        files: file_groups_owned
+        commit_hash.clone(),
+        file_groups_owned
             .as_ref()
             .map_or_default(|(_, _, _, top)| top.clone()),
-        evidence_debt: debt_owned
+        debt_owned
             .as_ref()
             .map(|(suite, specs, note)| DebtDeclaration {
                 suite: suite.clone(),
@@ -244,17 +246,15 @@ async fn handle_submit_task(
                 note: note.clone(),
             }),
         report_paths,
-        project_root: address.project_root.clone(),
-        conn_factory: settle::shared_conn_factory(
+        address.project_root.clone(),
+        settle::shared_conn_factory(
             ctx.resolver
                 .forge_home()
                 .join("db")
                 .join("forge")
                 .join("forge.db"),
         ),
-        clock: Arc::clone(&ctx.clock),
-        runner: Arc::clone(&ctx.runner),
-    };
+    );
     let hook = settle::settle_hook(settle_ctx);
     let outcome = task_db_call!(ctx, |conn| {
         let mut conn = conn;

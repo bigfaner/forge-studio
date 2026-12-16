@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use forge_infra::ports::{Clock, CommandRunner};
+use forge_infra::ports::{Clock, CommandRunner, SystemClock, SystemRunner};
 use forge_task::add::{AddTaskInput, add_task};
 use forge_task::checkpoints::{
     AppendCheckpointInput, CheckpointMark, CheckpointSnapshots, append_checkpoint,
@@ -98,8 +98,80 @@ pub struct SettleContext {
     pub report_paths: Option<ReportRecoveryPaths>,
     pub project_root: PathBuf,
     pub conn_factory: SettleConnFactory,
-    pub clock: Arc<dyn Clock>,
-    pub runner: Arc<dyn CommandRunner>,
+    clock: Arc<dyn Clock>,
+    runner: Arc<dyn CommandRunner>,
+}
+
+impl SettleContext {
+    /// 生产构造：装配 forge-infra 的系统时钟与命令执行器。
+    #[must_use]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "结算入参快照逐项承载，装配点展开最直白"
+    )]
+    pub fn new(
+        project_key: String,
+        slug: String,
+        local_id: String,
+        result: SubmitResult,
+        commit_hash: Option<String>,
+        files: Vec<String>,
+        evidence_debt: Option<DebtDeclaration>,
+        report_paths: Option<ReportRecoveryPaths>,
+        project_root: PathBuf,
+        conn_factory: SettleConnFactory,
+    ) -> Self {
+        Self::with_clock_and_runner(
+            Arc::new(SystemClock),
+            Arc::new(SystemRunner),
+            project_key,
+            slug,
+            local_id,
+            result,
+            commit_hash,
+            files,
+            evidence_debt,
+            report_paths,
+            project_root,
+            conn_factory,
+        )
+    }
+
+    /// 测试注入构造：替身时钟与执行器只经构造参数进入。
+    #[must_use]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "结算入参快照逐项承载，装配点展开最直白"
+    )]
+    pub fn with_clock_and_runner(
+        clock: Arc<dyn Clock>,
+        runner: Arc<dyn CommandRunner>,
+        project_key: String,
+        slug: String,
+        local_id: String,
+        result: SubmitResult,
+        commit_hash: Option<String>,
+        files: Vec<String>,
+        evidence_debt: Option<DebtDeclaration>,
+        report_paths: Option<ReportRecoveryPaths>,
+        project_root: PathBuf,
+        conn_factory: SettleConnFactory,
+    ) -> Self {
+        Self {
+            project_key,
+            slug,
+            local_id,
+            result,
+            commit_hash,
+            files,
+            evidence_debt,
+            report_paths,
+            project_root,
+            conn_factory,
+            clock,
+            runner,
+        }
+    }
 }
 
 impl std::fmt::Debug for SettleContext {

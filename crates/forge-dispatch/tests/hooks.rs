@@ -156,20 +156,22 @@ fn block_via_program(fx: &Fixture, clock: &FixedClock, task_id: &str) {
 fn settle(fx: &Fixture, clock: &FixedClock, local_id: &str) {
     std::fs::write(fx.paths.project_root.join("evidence.log"), "evidence").expect("evidence file");
     let mut guard = lock(&fx.shared);
-    let hook = forge_dispatch::settle::settle_hook(forge_dispatch::settle::SettleContext {
-        project_key: PROJECT_KEY.to_owned(),
-        slug: SLUG.to_owned(),
-        local_id: local_id.to_owned(),
-        result: SubmitResult::Success,
-        commit_hash: None,
-        files: Vec::new(),
-        evidence_debt: None,
-        report_paths: None,
-        project_root: fx.paths.project_root.clone(),
-        conn_factory: forge_dispatch::settle::shared_conn_factory(fx.db_path.clone()),
-        clock: Arc::new(FixedClock(clock.0)),
-        runner: Arc::new(FailingRunner),
-    });
+    let hook = forge_dispatch::settle::settle_hook(
+        forge_dispatch::settle::SettleContext::with_clock_and_runner(
+            Arc::new(FixedClock(clock.0)),
+            Arc::new(FailingRunner),
+            PROJECT_KEY.to_owned(),
+            SLUG.to_owned(),
+            local_id.to_owned(),
+            SubmitResult::Success,
+            None,
+            Vec::new(),
+            None,
+            None,
+            fx.paths.project_root.clone(),
+            forge_dispatch::settle::shared_conn_factory(fx.db_path.clone()),
+        ),
+    );
     let ac_results_json =
         Some(serde_json::json!([{ "criterion": "判据一", "met": true }]).to_string());
     submit_with_hook(

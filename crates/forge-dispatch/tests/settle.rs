@@ -251,20 +251,20 @@ fn submit(
         }
         SubmitResult::Blocked => None,
     };
-    let ctx = SettleContext {
-        project_key: PROJECT_KEY.to_owned(),
-        slug: slug.to_owned(),
-        local_id: local_id.to_owned(),
-        result,
-        commit_hash: payload.commit_hash.map(str::to_owned),
-        files: payload.files,
-        evidence_debt: payload.debt,
-        report_paths: payload.report_paths,
-        project_root: fx.project_root.clone(),
-        conn_factory: settle::shared_conn_factory(fx.db_path.clone()),
-        clock: Arc::new(FixedClock(clock.0)),
+    let ctx = SettleContext::with_clock_and_runner(
+        Arc::new(FixedClock(clock.0)),
         runner,
-    };
+        PROJECT_KEY.to_owned(),
+        slug.to_owned(),
+        local_id.to_owned(),
+        result,
+        payload.commit_hash.map(str::to_owned),
+        payload.files,
+        payload.debt,
+        payload.report_paths,
+        fx.project_root.clone(),
+        settle::shared_conn_factory(fx.db_path.clone()),
+    );
     let hook = settle::settle_hook(ctx);
     forge_task::submit::submit_with_hook(
         &mut guard,
@@ -536,20 +536,20 @@ fn transition_failure_opens_branch_check_rollback_escalation() {
         seq: outcome.seq,
         hook_diagnostics: Vec::new(),
     };
-    let ctx = SettleContext {
-        project_key: PROJECT_KEY.to_owned(),
-        slug: "settle-spec".to_owned(),
-        local_id: claimed.local_id.clone(),
-        result: SubmitResult::Success,
-        commit_hash: Some("abc123".to_owned()),
-        files: vec!["crates/x/src/lib.rs".to_owned()],
-        evidence_debt: None,
-        report_paths: None,
-        project_root: fx.project_root.clone(),
-        conn_factory: settle::shared_conn_factory(fx.db_path.clone()),
-        clock: Arc::new(clock_at(FIXED_NOW)),
-        runner: git_runner("", vec![]),
-    };
+    let ctx = SettleContext::with_clock_and_runner(
+        Arc::new(clock_at(FIXED_NOW)),
+        git_runner("", vec![]),
+        PROJECT_KEY.to_owned(),
+        "settle-spec".to_owned(),
+        claimed.local_id.clone(),
+        SubmitResult::Success,
+        Some("abc123".to_owned()),
+        vec!["crates/x/src/lib.rs".to_owned()],
+        None,
+        None,
+        fx.project_root.clone(),
+        settle::shared_conn_factory(fx.db_path.clone()),
+    );
     let hook = settle::settle_hook(ctx);
     let error = hook(&fabricated).expect_err("转移失败必须留下诊断");
     assert!(
@@ -1197,4 +1197,78 @@ fn linkage_failure_keeps_the_settlement_and_reports_structured_diagnostics() {
         "{:?}",
         outcome.hook_diagnostics
     );
+}
+
+#[test]
+fn production_constructor_assembles_the_settle_context_in_process() {
+    let fx = fixture();
+    let clock = fixed_clock();
+    create_spec(
+        &fx,
+        "settle-spec",
+        vec![GoalInput {
+            title: "目标一".to_owned(),
+            brief: None,
+            acs: vec!["判据甲达成".to_owned()],
+        }],
+    );
+    let task = add(
+        &lock(&fx.shared),
+        &clock,
+        "settle-spec",
+        "生产构造结算",
+        None,
+        &[],
+        None,
+        false,
+    );
+    let claimed = expect_claimed(step(&fx, &clock, "settle-spec").expect("claim"));
+
+    let hook = settle::settle_hook(SettleContext::new(
+        PROJECT_KEY.to_owned(),
+        "settle-spec".to_owned(),
+        claimed.local_id.clone(),
+        SubmitResult::Success,
+        None,
+        Vec::new(),
+        None,
+        None,
+        fx.project_root.clone(),
+        settle::shared_conn_factory(fx.db_path.clone()),
+    ));
+    let mut guard = lock(&fx.shared);
+    forge_task::submit::submit_with_hook(
+        &mut guard,
+        &clock,
+        &SubmitInput {
+            project_key: PROJECT_KEY,
+            slug: "settle-spec",
+            local_id: &claimed.local_id,
+            result: SubmitResult::Success,
+            summary: Some("生产构造结算"),
+            blocked: None,
+            ac_results_json: None,
+            commit_hash: None,
+            files: None,
+            file_groups: None,
+            gates: None,
+            evidence: None,
+            evidence_debt: None,
+            checkout_root: Some(fx.project_root.to_string_lossy().as_ref()),
+            session_id: Some(SESSION),
+        },
+        Some(&hook),
+    )
+    .expect("submit with hook");
+    drop(guard);
+    assert_eq!(status_of(&lock(&fx.shared), &task.task_id), "completed");
+    let settled: i64 = lock(&fx.shared)
+        .query_row(
+            "SELECT COUNT(*) FROM dispatch_events \
+             WHERE project_key = ?1 AND event_type = 'attempt.settled'",
+            params![PROJECT_KEY],
+            |row| row.get(0),
+        )
+        .expect("attempt.settled count");
+    assert_eq!(settled, 1, "生产构造的五步后处理照常落账");
 }
