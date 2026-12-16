@@ -1,26 +1,36 @@
 //! 方法文本正本的内容判据：断言各节与关键条目在场、正本只写占位符、
-//! 两宿主渲染产物各自落在该宿主的真实工具名与 frontmatter 约定上。
+//! 各应用渲染产物各自落在该应用的真实工具名与 frontmatter 约定上。
 //! 结构性的条目另由人对照正本核对。
-
-#[path = "../src/install/mod.rs"]
-mod install;
 
 use std::path::PathBuf;
 
-use install::render::{Host, render_method_text, render_skill_files};
+use forge_agents::{Agent, render_method_text, render_skill_files};
 
-const GRILLING: &str = include_str!("../assets/skills/grilling/SKILL.md");
-const TO_SPEC: &str = include_str!("../assets/skills/to-spec/SKILL.md");
-const TENETS: &str = include_str!("../assets/prompts/tenets.md");
-const TO_DESIGN: &str = include_str!("../assets/skills/to-design/SKILL.md");
+const GRILLING: &str = include_str!("../../forge-cli/assets/skills/grilling/SKILL.md");
+const TO_SPEC: &str = include_str!("../../forge-cli/assets/skills/to-spec/SKILL.md");
+const TENETS: &str = include_str!("../../forge-cli/assets/prompts/tenets.md");
+const TO_DESIGN: &str = include_str!("../../forge-cli/assets/skills/to-design/SKILL.md");
+const TO_TASKS: &str = include_str!("../../forge-cli/assets/skills/to-tasks/SKILL.md");
+const RUN_TASKS: &str = include_str!("../../forge-cli/assets/skills/run-tasks/SKILL.md");
+const SUBMIT_TASK: &str = include_str!("../../forge-cli/assets/skills/submit-task/SKILL.md");
 const SKILLS_TEXTS: [(&str, &str); 3] = [
     ("grilling", GRILLING),
     ("to-spec", TO_SPEC),
     ("to-design", TO_DESIGN),
 ];
 
-fn rendered(host: Host, text: &str) -> String {
-    match render_method_text(host, text) {
+/// (技能名, 正本)，与 forge-cli install/mod.rs 的 SKILLS 清单同序。
+const SKILLS: [(&str, &str); 6] = [
+    ("grilling", GRILLING),
+    ("to-spec", TO_SPEC),
+    ("to-design", TO_DESIGN),
+    ("to-tasks", TO_TASKS),
+    ("run-tasks", RUN_TASKS),
+    ("submit-task", SUBMIT_TASK),
+];
+
+fn rendered(agent: Agent, text: &str) -> String {
+    match render_method_text(agent.definition(), text) {
         Ok(out) => out,
         Err(e) => unreachable!("正本占位符应可全部识别：{e}"),
     }
@@ -33,8 +43,8 @@ fn description(text: &str) -> &str {
     }
 }
 
-fn frontmatter(host: Host, text: &str) -> String {
-    let rendered = rendered(host, text);
+fn frontmatter(agent: Agent, text: &str) -> String {
+    let rendered = rendered(agent, text);
     let delimiter = "\n---\n";
     let end = match rendered.find(delimiter) {
         Some(end) => end + delimiter.len(),
@@ -184,7 +194,7 @@ fn to_spec_states_slug_rule_and_dedupes_before_resolving_directory() {
         .expect("缺规格目录解析");
     assert!(dedupe_at < resolve_at, "slug 查重须在解析规格目录之前");
     assert!(
-        rendered(Host::ClaudeCode, TO_SPEC).contains("成文前先调 `mcp__forge__list_specs` 查重"),
+        rendered(Agent::ClaudeCode, TO_SPEC).contains("成文前先调 `mcp__forge__list_specs` 查重"),
         "缺成文前查重"
     );
 }
@@ -224,7 +234,7 @@ fn skills_do_not_reference_dsh_only_tools_or_skills() {
 
 #[test]
 fn to_spec_resolves_doc_location_via_forge_resolve_path_only() {
-    let rendered = rendered(Host::ClaudeCode, TO_SPEC);
+    let rendered = rendered(Agent::ClaudeCode, TO_SPEC);
     assert!(
         rendered.contains("`mcp__forge__forge_resolve_path`（dest = `spec.dir`"),
         "规格目录应经 forge_resolve_path 解析"
@@ -250,12 +260,12 @@ fn canonical_assets_contain_no_host_tool_or_capability_names() {
 
 #[test]
 fn rendered_assets_contain_no_leftover_placeholders() {
-    for host in [Host::ClaudeCode, Host::Antigravity, Host::Codex] {
-        for (asset, text) in install::SKILLS.iter().copied().chain([("tenets", TENETS)]) {
-            let out = rendered(host, text);
+    for agent in [Agent::ClaudeCode, Agent::Antigravity, Agent::Codex] {
+        for (asset, text) in SKILLS.iter().copied().chain([("tenets", TENETS)]) {
+            let out = rendered(agent, text);
             assert!(
                 !out.contains("{{") && !out.contains("}}"),
-                "{asset} 按 {host:?} 渲染后仍留有占位符记号"
+                "{asset} 按 {agent:?} 渲染后仍留有占位符记号"
             );
         }
     }
@@ -263,7 +273,7 @@ fn rendered_assets_contain_no_leftover_placeholders() {
 
 #[test]
 fn codex_rendered_skills_and_tenets_use_codex_names_only() {
-    let grilling = rendered(Host::Codex, GRILLING);
+    let grilling = rendered(Agent::Codex, GRILLING);
     for name in ["request_user_input", "spawn_agent"] {
         assert!(
             grilling.contains(name),
@@ -282,7 +292,7 @@ fn codex_rendered_skills_and_tenets_use_codex_names_only() {
         );
     }
 
-    let to_spec = rendered(Host::Codex, TO_SPEC);
+    let to_spec = rendered(Agent::Codex, TO_SPEC);
     for name in [
         "mcp__forge__create_spec",
         "mcp__forge__forge_resolve_path",
@@ -298,7 +308,7 @@ fn codex_rendered_skills_and_tenets_use_codex_names_only() {
         "Codex to-spec 不应出现 Antigravity 前缀"
     );
 
-    let tenets = rendered(Host::Codex, TENETS);
+    let tenets = rendered(Agent::Codex, TENETS);
     for name in ["mcp__forge__forge_dirs", "mcp__forge__forge_resolve_path"] {
         assert!(
             tenets.contains(name),
@@ -309,13 +319,13 @@ fn codex_rendered_skills_and_tenets_use_codex_names_only() {
 
 #[test]
 fn codex_render_skill_files_generates_openai_yaml_for_grilling_only() {
-    for (name, content) in install::SKILLS {
-        let files = match render_skill_files(Host::Codex, content) {
+    for (name, content) in SKILLS {
+        let files = match render_skill_files(Agent::Codex.definition(), content) {
             Ok(files) => files,
             Err(e) => unreachable!("{name} 渲染失败：{e}"),
         };
         assert!(files.contains_key(&PathBuf::from("SKILL.md")));
-        if *name == "grilling" {
+        if name == "grilling" {
             assert_eq!(
                 files
                     .get(&PathBuf::from("agents/openai.yaml"))
@@ -355,27 +365,27 @@ fn skill_descriptions_omit_trigger_conditions() {
 
 #[test]
 fn grilling_frontmatter_disables_model_invocation_for_both_hosts() {
-    for host in [Host::ClaudeCode, Host::Antigravity] {
+    for agent in [Agent::ClaudeCode, Agent::Antigravity] {
         assert!(
-            frontmatter(host, GRILLING).contains("disable-model-invocation: true"),
-            "{host:?} 渲染出的 grilling SKILL.md frontmatter 应含 disable-model-invocation: true"
+            frontmatter(agent, GRILLING).contains("disable-model-invocation: true"),
+            "{agent:?} 渲染出的 grilling SKILL.md frontmatter 应含 disable-model-invocation: true"
         );
     }
 }
 
 #[test]
 fn to_spec_frontmatter_allows_model_invocation_for_both_hosts() {
-    for host in [Host::ClaudeCode, Host::Antigravity] {
+    for agent in [Agent::ClaudeCode, Agent::Antigravity] {
         assert!(
-            !frontmatter(host, TO_SPEC).contains("disable-model-invocation"),
-            "{host:?} 渲染出的 to-spec SKILL.md frontmatter 不该禁用模型触发"
+            !frontmatter(agent, TO_SPEC).contains("disable-model-invocation"),
+            "{agent:?} 渲染出的 to-spec SKILL.md frontmatter 不该禁用模型触发"
         );
     }
 }
 
 #[test]
 fn claude_code_rendered_skills_use_real_claude_code_tool_names_only() {
-    let grilling = rendered(Host::ClaudeCode, GRILLING);
+    let grilling = rendered(Agent::ClaudeCode, GRILLING);
     for name in ["AskUserQuestion", "Task"] {
         assert!(grilling.contains(name), "grilling 缺真实名「{name}」");
     }
@@ -384,7 +394,7 @@ fn claude_code_rendered_skills_use_real_claude_code_tool_names_only() {
         "grilling 不调 MCP 工具，不该出现 forge 工具名"
     );
 
-    let to_spec = rendered(Host::ClaudeCode, TO_SPEC);
+    let to_spec = rendered(Agent::ClaudeCode, TO_SPEC);
     for name in [
         "mcp__forge__create_spec",
         "mcp__forge__forge_resolve_path",
@@ -411,14 +421,14 @@ fn claude_code_rendered_skills_use_real_claude_code_tool_names_only() {
 
 #[test]
 fn agy_rendered_skills_use_antigravity_names_only() {
-    let grilling = rendered(Host::Antigravity, GRILLING);
+    let grilling = rendered(Agent::Antigravity, GRILLING);
     for name in ["ask_question", "invoke_subagent"] {
         assert!(
             grilling.contains(name),
             "grilling 缺 Antigravity 真实名「{name}」"
         );
     }
-    let to_spec = rendered(Host::Antigravity, TO_SPEC);
+    let to_spec = rendered(Agent::Antigravity, TO_SPEC);
     assert!(
         to_spec.contains("mcp_forge_forge_resolve_path"),
         "to-spec 缺 Antigravity 真实名「mcp_forge_forge_resolve_path」"
@@ -449,7 +459,7 @@ fn to_design_has_six_steps_and_delegates_subagents_by_name() {
     ] {
         assert!(TO_DESIGN.contains(step), "技能缺「{step}」");
     }
-    let rendered = rendered(Host::ClaudeCode, TO_DESIGN);
+    let rendered = rendered(Agent::ClaudeCode, TO_DESIGN);
     assert!(
         rendered.contains("`mcp__forge__forge_resolve_path`（dest = `spec.dir`"),
         "设计目录应经 forge_resolve_path 解析"
@@ -458,10 +468,10 @@ fn to_design_has_six_steps_and_delegates_subagents_by_name() {
 
 #[test]
 fn to_design_frontmatter_allows_model_invocation_for_both_hosts() {
-    for host in [Host::ClaudeCode, Host::Antigravity] {
+    for agent in [Agent::ClaudeCode, Agent::Antigravity] {
         assert!(
-            !frontmatter(host, TO_DESIGN).contains("disable-model-invocation"),
-            "{host:?} 渲染出的 to-design SKILL.md frontmatter 不该禁用模型触发"
+            !frontmatter(agent, TO_DESIGN).contains("disable-model-invocation"),
+            "{agent:?} 渲染出的 to-design SKILL.md frontmatter 不该禁用模型触发"
         );
     }
 }
@@ -524,7 +534,7 @@ fn tenets_has_artifact_management_rules() {
 
 #[test]
 fn rendered_tenets_defer_directory_facts_to_tools_with_real_tool_names() {
-    let rendered = rendered(Host::ClaudeCode, TENETS);
+    let rendered = rendered(Agent::ClaudeCode, TENETS);
     for text in [
         "mcp__forge__forge_dirs",
         "mcp__forge__forge_resolve_path",

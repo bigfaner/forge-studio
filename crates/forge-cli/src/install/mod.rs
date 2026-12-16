@@ -91,14 +91,6 @@ impl From<render::RenderError> for InstallError {
     }
 }
 
-fn render_host(agent: Agent) -> render::Host {
-    match agent {
-        Agent::ClaudeCode => render::Host::ClaudeCode,
-        Agent::Antigravity => render::Host::Antigravity,
-        Agent::Codex => render::Host::Codex,
-    }
-}
-
 impl From<io::Error> for InstallError {
     fn from(e: io::Error) -> Self {
         InstallError::Io(e)
@@ -235,7 +227,7 @@ pub(crate) fn run_with_reporter_at(
         for (name, _) in SKILLS {
             skill::uninstall_dir(&layout.skill_dir, name, skill::MANAGED_REL_PATHS)?;
         }
-        expert::uninstall(&layout.agents_dir, render_host(agent))?;
+        expert::uninstall(&layout.agents_dir, agent.definition())?;
         let hooks_outcome = hooks::uninstall(agent, &layout.hooks_file)?;
         report_hooks(&hooks_outcome, emit);
     } else {
@@ -243,18 +235,18 @@ pub(crate) fn run_with_reporter_at(
             let outcome = permissions::install(settings)?;
             report_permissions(&outcome, emit);
         }
-        let host = render_host(agent);
+        let definition = agent.definition();
         if let Some(agents_md) = &layout.agents_md {
-            let tenets = render::render_method_text(host, TENETS)?;
+            let tenets = render::render_method_text(definition, TENETS)?;
             block::install(agents_md, &tenets)?;
         }
         let mut backup_batch = (args.scope == Scope::Project)
             .then(|| skill::BackupBatch::new(project_root, agent, now_utc));
         for (name, content) in SKILLS {
-            let files = render::render_skill_files(host, content)?;
+            let files = render::render_skill_files(definition, content)?;
             skill::install_dir(&layout.skill_dir, name, &files, backup_batch.as_mut())?;
         }
-        expert::install(&layout.agents_dir, host)?;
+        expert::install(&layout.agents_dir, definition)?;
         let hooks_outcome = hooks::install(agent, &layout.hooks_file, &exe)?;
         report_hooks(&hooks_outcome, emit);
         if let Some(backup_dir) = backup_batch

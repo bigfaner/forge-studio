@@ -9,11 +9,12 @@ use tempfile::tempdir;
 
 use forge_infra::ports::{RunError, RunOutput};
 
+use forge_agents::{Agent, render_expert, render_method_text};
+
 use install::{
     CommandRunner, InstallArgs, SKILLS,
     args::{AgentArg, Scope},
     expert,
-    render::{Host, render_expert, render_method_text},
 };
 
 const BEGIN_BLOCK: &str = "<!-- forge-studio:tenets v0 -->";
@@ -126,7 +127,10 @@ fn user_install_writes_config_tenets_skills_experts_and_respects_sentinels() {
     for (name, content) in SKILLS {
         let skill_dir = home.path().join(".codex").join("skills").join(name);
         let skill_md = must(fs::read_to_string(skill_dir.join("SKILL.md")));
-        assert_eq!(skill_md, must(render_method_text(Host::Codex, content)));
+        assert_eq!(
+            skill_md,
+            must(render_method_text(Agent::Codex.definition(), content))
+        );
         let yaml_path = skill_dir.join("agents").join("openai.yaml");
         if *name == "grilling" {
             let yaml = must(fs::read_to_string(&yaml_path));
@@ -144,7 +148,7 @@ fn user_install_writes_config_tenets_skills_experts_and_respects_sentinels() {
             .join(format!("{name}.toml"));
         assert_eq!(
             must(fs::read_to_string(&toml_path)),
-            must(render_expert(Host::Codex, content))
+            must(render_expert(Agent::Codex.definition(), content))
         );
     }
 
@@ -188,7 +192,10 @@ fn project_install_writes_project_paths_skips_agents_md_and_emits_project_hints(
     for (name, content) in SKILLS {
         let skill_dir = project.path().join(".agents").join("skills").join(name);
         let skill_md = must(fs::read_to_string(skill_dir.join("SKILL.md")));
-        assert_eq!(skill_md, must(render_method_text(Host::Codex, content)));
+        assert_eq!(
+            skill_md,
+            must(render_method_text(Agent::Codex.definition(), content))
+        );
         let yaml_path = skill_dir.join("agents").join("openai.yaml");
         if *name == "grilling" {
             let yaml = must(fs::read_to_string(&yaml_path));
@@ -206,7 +213,7 @@ fn project_install_writes_project_paths_skips_agents_md_and_emits_project_hints(
             .join(format!("{name}.toml"));
         assert_eq!(
             must(fs::read_to_string(&toml_path)),
-            must(render_expert(Host::Codex, content))
+            must(render_expert(Agent::Codex.definition(), content))
         );
     }
 

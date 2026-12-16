@@ -1,19 +1,10 @@
-//! 专家分发：档案清单经宿主渲染后落点，frontmatter 由宿主渲染生成，
-//! 按文件尾归属标记决定覆盖与卸载。
+//! 专家分发：档案清单经渲染后落点，frontmatter 由渲染生成，
+//! 按文件尾归属标记决定覆盖与卸载；渲染与文件形态解释在 forge-agents。
 
+use forge_agents::AgentDefinition;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
-
-pub(crate) const MARKER: &str = "<!-- forge-studio:expert -->";
-pub(crate) const CODEX_MARKER: &str = "# forge-studio:expert";
-
-pub(crate) fn marker_for(host: super::render::Host) -> &'static str {
-    match host {
-        super::render::Host::ClaudeCode | super::render::Host::Antigravity => MARKER,
-        super::render::Host::Codex => CODEX_MARKER,
-    }
-}
+use std::path::Path;
 
 /// (文件名, 正本)；正本经 `include_str!` 编译内嵌。
 pub(crate) const EXPERTS: &[(&str, &str)] = &[
@@ -91,22 +82,17 @@ pub(crate) const EXPERTS: &[(&str, &str)] = &[
     ),
 ];
 
-fn expert_file(host: super::render::Host, agents: &Path, name: &str) -> PathBuf {
-    match host {
-        super::render::Host::ClaudeCode => agents.join(format!("{name}.md")),
-        super::render::Host::Antigravity => agents.join(name).join("agent.md"),
-        super::render::Host::Codex => agents.join(format!("{name}.toml")),
-    }
-}
-
 #[expect(
     clippy::print_stderr,
     reason = "跳过已有非托管专家文件时需向标准错误提示用户"
 )]
-pub(crate) fn install(agents: &Path, host: super::render::Host) -> Result<(), super::InstallError> {
-    let marker = marker_for(host);
+pub(crate) fn install(
+    agents: &Path,
+    definition: &AgentDefinition,
+) -> Result<(), super::InstallError> {
+    let marker = forge_agents::marker_for(definition);
     for (name, content) in EXPERTS {
-        let target = expert_file(host, agents, name);
+        let target = forge_agents::expert_file(definition, agents, name);
         if let Ok(existing) = fs::read_to_string(&target)
             && !existing.contains(marker)
         {
@@ -116,22 +102,22 @@ pub(crate) fn install(agents: &Path, host: super::render::Host) -> Result<(), su
             );
             continue;
         }
-        let rendered = super::render::render_expert(host, content)?;
+        let rendered = forge_agents::render_expert(definition, content)?;
         super::write_atomic(&target, &rendered)?;
     }
     Ok(())
 }
 
-pub(crate) fn uninstall(agents: &Path, host: super::render::Host) -> io::Result<()> {
-    let marker = marker_for(host);
+pub(crate) fn uninstall(agents: &Path, definition: &AgentDefinition) -> io::Result<()> {
+    let marker = forge_agents::marker_for(definition);
     for (name, _) in EXPERTS {
-        let target = expert_file(host, agents, name);
+        let target = forge_agents::expert_file(definition, agents, name);
         let Ok(existing) = fs::read_to_string(&target) else {
             continue;
         };
         if existing.contains(marker) {
             fs::remove_file(&target)?;
-            if host == super::render::Host::Antigravity
+            if definition.install.expert_file.nested_file.is_some()
                 && let Some(dir) = target.parent()
                 && dir != agents
             {

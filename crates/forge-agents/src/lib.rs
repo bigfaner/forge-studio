@@ -1,13 +1,22 @@
 mod agents;
 mod definition;
 mod format;
+pub mod hooks_config;
 mod layout;
+pub mod render;
 
 pub use definition::{
-    AGENTS, Agent, AgentDefinition, DuplicatePolicy, ExpertFileLayout, HookDefinition, Identity,
-    InstallDefinition, McpConfig, ToolNames, agent_index, from_session_prefix,
+    AGENTS, Agent, AgentDefinition, CallToolFields, DuplicatePolicy, ExpertFileLayout,
+    ExpertToolMap, HintScope, HookDefinition, HookEntry, HookEvent, HookInput, HookInstall,
+    HooksShape, Identity, InstallDefinition, McpConfig, SessionParamMerge, ToolCallShape,
+    ToolNames, WorkerDetection, WorkerStartAssembly, agent_index, from_session_prefix,
 };
 pub use format::{
     DecisionTemplate, EnvelopeFill, ExpertFormat, HookEnvelope, MarkdownRules, McpFormat, TomlRules,
 };
+pub use hooks_config::{Outcome, install, uninstall, validate};
 pub use layout::{Layout, RelPath, Scope};
+pub use render::{
+    MARKER, RenderError, expert_file, marker_for, render_expert, render_expert_tools,
+    render_method_text, render_skill_files,
+};

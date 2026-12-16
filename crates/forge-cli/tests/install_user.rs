@@ -9,10 +9,11 @@ use tempfile::tempdir;
 
 use forge_infra::ports::{RunError, RunOutput};
 
+use forge_agents::{Agent, render_method_text};
+
 use install::{
     CommandRunner, InstallArgs, TENETS,
     args::{AgentArg, Scope},
-    render::{Host, render_method_text},
 };
 
 const GRILLING: &str = include_str!("../assets/skills/grilling/SKILL.md");
@@ -20,7 +21,7 @@ const BEGIN: &str = "<!-- forge-studio:tenets v0 -->";
 const END: &str = "<!-- /forge-studio:tenets -->";
 
 fn claude_rendered(text: &str) -> String {
-    must(render_method_text(Host::ClaudeCode, text))
+    must(render_method_text(Agent::ClaudeCode.definition(), text))
 }
 
 /// 只让登记路径返回成功，判据焦点在文件落点上。
