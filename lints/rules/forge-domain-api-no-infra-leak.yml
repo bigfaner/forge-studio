@@ -13,11 +13,14 @@ message: "领域内核公开签名不得以 forge_infra:: 限定路径直接引�
 note: |
   依据 .forge/adr/2026-12-16-domain-api-self-contained.md：领域内核（forge-agents/forge-spec/
   forge-task/forge-dispatch）的公开 API 必须自洽，调用方只依赖该内核 crate 即可完成调用；
-  pub fn（含 where / trait bound）、pub trait 方法签名、pub struct 字段、pub enum 变体字段中
-  直接以 forge_infra:: 限定的类型一律报错。修复：确需暴露的机制能力经本 crate 门面 pub use
-  再导出，以本 crate 的名字出现在公开签名；生产路径提供自洽构造函数，不要求调用方认识机制层。
-  已知漏报面：`use forge_infra::X as Y` 别名后的 Y、经 `type X = forge_infra::Y` 类型别名
-  间接暴露（由短名规则 forge-domain-api-no-infra-leak-short 部分兜底，别名不在清单内即漏）。
+  公开面中直接以 forge_infra:: 限定的类型一律报错。公开面 = pub fn（含 where / trait bound）
+  与 pub trait 方法签名、pub struct / pub union 的 pub 字段、pub enum 全部变体字段、pub type
+  别名声明、impl <机制层 trait> 的 trait 位置；pub fn 只看签名（参数、返回、where、泛型约束），
+  不看函数体，私有字段与私有项不报。已知保守边界：元组结构体按字段清单级判定（清单里任一字段
+  带 pub 即整清单视为公开，全私有元组不报），混排可见性的元组可能多报。修复：确需暴露的机制能力经本 crate 门面 pub use 再导出，
+  以本 crate 的名字出现在公开签名；生产路径提供自洽构造函数，不要求调用方认识机制层。
+  已知漏报面：`use forge_infra::X as Y` 别名后的 Y（由短名规则 forge-domain-api-no-infra-leak-
+  short-* 按内核部分兜底，别名不在清单内即漏）、非 pub type 别名间接暴露。
   已知误报面：域内 crate 将来定义与机制层同名类型时，本规则会误伤——届时把 files 拆成
   per-crate 列表、对定义同名类型的 crate 收窄或摘出。
   `#[cfg(test)]` 注入缝与全部测试文件豁免（测试替身只经构造参数注入，属注入路径非生产路径）。
@@ -31,15 +34,11 @@ rule:
     - inside:
         stopBy: end
         any:
-          - kind: function_item
+          - kind: field_declaration
             has:
               kind: visibility_modifier
               regex: '^pub$'
-          - kind: trait_item
-            has:
-              kind: visibility_modifier
-              regex: '^pub$'
-          - kind: struct_item
+          - kind: ordered_field_declaration_list
             has:
               kind: visibility_modifier
               regex: '^pub$'
@@ -47,6 +46,26 @@ rule:
             has:
               kind: visibility_modifier
               regex: '^pub$'
+          - kind: type_item
+            has:
+              kind: visibility_modifier
+              regex: '^pub$'
+          - kind: trait_item
+            has:
+              kind: visibility_modifier
+              regex: '^pub$'
+          - kind: impl_item
+            has:
+              field: trait
+              kind: scoped_type_identifier
+          - kind: function_item
+            has:
+              kind: visibility_modifier
+              regex: '^pub$'
+    - not:
+        inside:
+          stopBy: end
+          kind: block
     - not:
         inside:
           stopBy: end
@@ -64,17 +83,276 @@ rule:
                   - kind: line_comment
                   - kind: block_comment
 ---
-id: forge-domain-api-no-infra-leak-short
+id: forge-domain-api-no-infra-leak-short-agents
 language: Rust
 severity: error
 files:
   - "crates/forge-agents/src/**/*.rs"
-  - "crates/forge-spec/src/**/*.rs"
-  - "crates/forge-task/src/**/*.rs"
-  - "crates/forge-dispatch/src/**/*.rs"
-# 存量暂列，清偿 spec 每清一文件摘一条。
 ignores:
   - "crates/forge-agents/src/install/mod.rs"
+  - "**/tests.rs"
+  - "crates/*/tests/**/*.rs"
+message: "领域内核公开签名不得出现机制层类型短名（forge-domain-api-no-infra-leak-short-agents）"
+note: |
+  与 forge-domain-api-no-infra-leak-path 同题的第二只手：内核几乎全部经 `use forge_infra::…`
+  导入后以短名出现，ast-grep 不解析 use 导入，只匹配限定路径会漏掉绝大多数存量。
+  本 id 按内核配置（forge-agents），清单 = forge-infra 全部 pub 机制层类型全集减去本 crate
+  门面已 pub use 再导出的名字（再导出的名字在本 crate 公开签名里不报，这正是 ADR 要求的
+  修复形态）；清单为空时删除本 id，不留空正则。当前全集 19 名（CommandRunner、SystemRunner、
+  RunError、RunOutput、Clock、SystemClock、EnvProbe、SystemProbe、FsCanonicalize、
+  PathCanonicalize、Tier、StateMachine、MachineConfig、StateEdge、StateDef、EdgeMeta、
+  MachineError、DirParams、DirSources），forge-agents 门面暂未再导出，清单 = 全集。
+  公开面范围与豁免链同 path 规则；use 声明本身与门面 pub use 再导出不报。
+  已知漏报面：`use forge_infra::X as Y` 别名后的 Y（清单按机制层实名登记，别名不命中）、
+  经 `type X = forge_infra::Y` 引入的别名 X。
+  已知误报面：本 crate 将来定义同名类型时，把该名字从清单摘出或收窄 files；清单随
+  forge-infra 机制层类型增删同步维护。
+rule:
+  all:
+    - kind: type_identifier
+      regex: '^(?:CommandRunner|SystemRunner|RunError|RunOutput|Clock|SystemClock|EnvProbe|SystemProbe|FsCanonicalize|PathCanonicalize|Tier|StateMachine|MachineConfig|StateEdge|StateDef|EdgeMeta|MachineError|DirParams|DirSources)$'
+    - not:
+        inside:
+          stopBy: end
+          kind: use_declaration
+    - inside:
+        stopBy: end
+        any:
+          - kind: field_declaration
+            has:
+              kind: visibility_modifier
+              regex: '^pub$'
+          - kind: ordered_field_declaration_list
+            has:
+              kind: visibility_modifier
+              regex: '^pub$'
+          - kind: enum_item
+            has:
+              kind: visibility_modifier
+              regex: '^pub$'
+          - kind: type_item
+            has:
+              kind: visibility_modifier
+              regex: '^pub$'
+          - kind: trait_item
+            has:
+              kind: visibility_modifier
+              regex: '^pub$'
+          - kind: impl_item
+            has:
+              field: trait
+              stopBy: end
+              kind: type_identifier
+          - kind: function_item
+            has:
+              kind: visibility_modifier
+              regex: '^pub$'
+    - not:
+        inside:
+          stopBy: end
+          kind: block
+    - not:
+        inside:
+          stopBy: end
+          any:
+            - kind: mod_item
+            - kind: impl_item
+            - kind: function_item
+          follows:
+            kind: attribute_item
+            regex: '^\s*#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*$'
+            stopBy:
+              not:
+                any:
+                  - kind: attribute_item
+                  - kind: line_comment
+                  - kind: block_comment
+---
+id: forge-domain-api-no-infra-leak-short-spec
+language: Rust
+severity: error
+files:
+  - "crates/forge-spec/src/**/*.rs"
+ignores:
+  - "crates/forge-spec/src/service.rs"
+  - "**/tests.rs"
+  - "crates/*/tests/**/*.rs"
+message: "领域内核公开签名不得出现机制层类型短名（forge-domain-api-no-infra-leak-short-spec）"
+note: |
+  与 forge-domain-api-no-infra-leak-path 同题的第二只手：内核几乎全部经 `use forge_infra::…`
+  导入后以短名出现，ast-grep 不解析 use 导入，只匹配限定路径会漏掉绝大多数存量。
+  本 id 按内核配置（forge-spec），清单 = forge-infra 全部 pub 机制层类型全集减去本 crate
+  门面已 pub use 再导出的名字（再导出的名字在本 crate 公开签名里不报，这正是 ADR 要求的
+  修复形态）；清单为空时删除本 id，不留空正则。当前全集 19 名（CommandRunner、SystemRunner、
+  RunError、RunOutput、Clock、SystemClock、EnvProbe、SystemProbe、FsCanonicalize、
+  PathCanonicalize、Tier、StateMachine、MachineConfig、StateEdge、StateDef、EdgeMeta、
+  MachineError、DirParams、DirSources），forge-spec 门面暂未再导出，清单 = 全集。
+  公开面范围与豁免链同 path 规则；use 声明本身与门面 pub use 再导出不报。
+  已知漏报面：`use forge_infra::X as Y` 别名后的 Y（清单按机制层实名登记，别名不命中）、
+  经 `type X = forge_infra::Y` 引入的别名 X。
+  已知误报面：本 crate 将来定义同名类型时，把该名字从清单摘出或收窄 files；清单随
+  forge-infra 机制层类型增删同步维护。
+rule:
+  all:
+    - kind: type_identifier
+      regex: '^(?:CommandRunner|SystemRunner|RunError|RunOutput|Clock|SystemClock|EnvProbe|SystemProbe|FsCanonicalize|PathCanonicalize|Tier|StateMachine|MachineConfig|StateEdge|StateDef|EdgeMeta|MachineError|DirParams|DirSources)$'
+    - not:
+        inside:
+          stopBy: end
+          kind: use_declaration
+    - inside:
+        stopBy: end
+        any:
+          - kind: field_declaration
+            has:
+              kind: visibility_modifier
+              regex: '^pub$'
+          - kind: ordered_field_declaration_list
+            has:
+              kind: visibility_modifier
+              regex: '^pub$'
+          - kind: enum_item
+            has:
+              kind: visibility_modifier
+              regex: '^pub$'
+          - kind: type_item
+            has:
+              kind: visibility_modifier
+              regex: '^pub$'
+          - kind: trait_item
+            has:
+              kind: visibility_modifier
+              regex: '^pub$'
+          - kind: impl_item
+            has:
+              field: trait
+              stopBy: end
+              kind: type_identifier
+          - kind: function_item
+            has:
+              kind: visibility_modifier
+              regex: '^pub$'
+    - not:
+        inside:
+          stopBy: end
+          kind: block
+    - not:
+        inside:
+          stopBy: end
+          any:
+            - kind: mod_item
+            - kind: impl_item
+            - kind: function_item
+          follows:
+            kind: attribute_item
+            regex: '^\s*#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*$'
+            stopBy:
+              not:
+                any:
+                  - kind: attribute_item
+                  - kind: line_comment
+                  - kind: block_comment
+---
+id: forge-domain-api-no-infra-leak-short-task
+language: Rust
+severity: error
+files:
+  - "crates/forge-task/src/**/*.rs"
+ignores:
+  - "crates/forge-task/src/add.rs"
+  - "crates/forge-task/src/audit.rs"
+  - "crates/forge-task/src/checkpoints.rs"
+  - "crates/forge-task/src/claim.rs"
+  - "crates/forge-task/src/fixchain.rs"
+  - "crates/forge-task/src/machines.rs"
+  - "crates/forge-task/src/review.rs"
+  - "crates/forge-task/src/submit.rs"
+  - "crates/forge-task/src/transition.rs"
+  - "crates/forge-task/src/update.rs"
+  - "**/tests.rs"
+  - "crates/*/tests/**/*.rs"
+message: "领域内核公开签名不得出现机制层类型短名（forge-domain-api-no-infra-leak-short-task）"
+note: |
+  与 forge-domain-api-no-infra-leak-path 同题的第二只手：内核几乎全部经 `use forge_infra::…`
+  导入后以短名出现，ast-grep 不解析 use 导入，只匹配限定路径会漏掉绝大多数存量。
+  本 id 按内核配置（forge-task），清单 = forge-infra 全部 pub 机制层类型全集减去本 crate
+  门面已 pub use 再导出的名字（再导出的名字在本 crate 公开签名里不报，这正是 ADR 要求的
+  修复形态）；清单为空时删除本 id，不留空正则。当前全集 19 名（CommandRunner、SystemRunner、
+  RunError、RunOutput、Clock、SystemClock、EnvProbe、SystemProbe、FsCanonicalize、
+  PathCanonicalize、Tier、StateMachine、MachineConfig、StateEdge、StateDef、EdgeMeta、
+  MachineError、DirParams、DirSources），forge-task 门面暂未再导出，清单 = 全集。
+  公开面范围与豁免链同 path 规则；use 声明本身与门面 pub use 再导出不报。
+  已知漏报面：`use forge_infra::X as Y` 别名后的 Y（清单按机制层实名登记，别名不命中）、
+  经 `type X = forge_infra::Y` 引入的别名 X。
+  已知误报面：本 crate 将来定义同名类型时，把该名字从清单摘出或收窄 files；清单随
+  forge-infra 机制层类型增删同步维护。
+rule:
+  all:
+    - kind: type_identifier
+      regex: '^(?:CommandRunner|SystemRunner|RunError|RunOutput|Clock|SystemClock|EnvProbe|SystemProbe|FsCanonicalize|PathCanonicalize|Tier|StateMachine|MachineConfig|StateEdge|StateDef|EdgeMeta|MachineError|DirParams|DirSources)$'
+    - not:
+        inside:
+          stopBy: end
+          kind: use_declaration
+    - inside:
+        stopBy: end
+        any:
+          - kind: field_declaration
+            has:
+              kind: visibility_modifier
+              regex: '^pub$'
+          - kind: ordered_field_declaration_list
+            has:
+              kind: visibility_modifier
+              regex: '^pub$'
+          - kind: enum_item
+            has:
+              kind: visibility_modifier
+              regex: '^pub$'
+          - kind: type_item
+            has:
+              kind: visibility_modifier
+              regex: '^pub$'
+          - kind: trait_item
+            has:
+              kind: visibility_modifier
+              regex: '^pub$'
+          - kind: impl_item
+            has:
+              field: trait
+              stopBy: end
+              kind: type_identifier
+          - kind: function_item
+            has:
+              kind: visibility_modifier
+              regex: '^pub$'
+    - not:
+        inside:
+          stopBy: end
+          kind: block
+    - not:
+        inside:
+          stopBy: end
+          any:
+            - kind: mod_item
+            - kind: impl_item
+            - kind: function_item
+          follows:
+            kind: attribute_item
+            regex: '^\s*#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*$'
+            stopBy:
+              not:
+                any:
+                  - kind: attribute_item
+                  - kind: line_comment
+                  - kind: block_comment
+---
+id: forge-domain-api-no-infra-leak-short-dispatch
+language: Rust
+severity: error
+files:
+  - "crates/forge-dispatch/src/**/*.rs"
+ignores:
   - "crates/forge-dispatch/src/attempts.rs"
   - "crates/forge-dispatch/src/claim.rs"
   - "crates/forge-dispatch/src/escalations.rs"
@@ -88,34 +366,23 @@ ignores:
   - "crates/forge-dispatch/src/settle.rs"
   - "crates/forge-dispatch/src/stop.rs"
   - "crates/forge-dispatch/src/triage.rs"
-  - "crates/forge-spec/src/service.rs"
-  - "crates/forge-task/src/add.rs"
-  - "crates/forge-task/src/audit.rs"
-  - "crates/forge-task/src/checkpoints.rs"
-  - "crates/forge-task/src/claim.rs"
-  - "crates/forge-task/src/fixchain.rs"
-  - "crates/forge-task/src/machines.rs"
-  - "crates/forge-task/src/review.rs"
-  - "crates/forge-task/src/submit.rs"
-  - "crates/forge-task/src/transition.rs"
-  - "crates/forge-task/src/update.rs"
   - "**/tests.rs"
   - "crates/*/tests/**/*.rs"
-message: "领域内核公开签名不得出现机制层类型短名（forge-domain-api-no-infra-leak-short）"
+message: "领域内核公开签名不得出现机制层类型短名（forge-domain-api-no-infra-leak-short-dispatch）"
 note: |
-  与 forge-domain-api-no-infra-leak-path 同题的第二只手：四个内核几乎全部经
-  `use forge_infra::…` 导入后以短名出现，ast-grep 不解析 use 导入，只匹配限定路径会漏掉
-  绝大多数存量。本规则按已知机制层类型名清单匹配 type_identifier（CommandRunner、
-  SystemRunner、RunError、RunOutput、Clock、SystemClock、EnvProbe、SystemProbe、
-  FsCanonicalize、PathCanonicalize、Tier、StateMachine、MachineConfig、StateEdge、
-  StateDef、EdgeMeta、MachineError、DirParams、DirSources）；当前这些名字只在 forge-infra
-  定义，域内 crate 零同名。公开面范围与豁免链同 path 规则；use 声明本身与门面 pub use
-  再导出不报（再导出正是 ADR 要求的修复形态）。
-  ignores 前段的内核 src 文件为存量暂列：清偿 spec 每清一个文件从中摘除一条。
+  与 forge-domain-api-no-infra-leak-path 同题的第二只手：内核几乎全部经 `use forge_infra::…`
+  导入后以短名出现，ast-grep 不解析 use 导入，只匹配限定路径会漏掉绝大多数存量。
+  本 id 按内核配置（forge-dispatch），清单 = forge-infra 全部 pub 机制层类型全集减去本 crate
+  门面已 pub use 再导出的名字（再导出的名字在本 crate 公开签名里不报，这正是 ADR 要求的
+  修复形态）；清单为空时删除本 id，不留空正则。当前全集 19 名（CommandRunner、SystemRunner、
+  RunError、RunOutput、Clock、SystemClock、EnvProbe、SystemProbe、FsCanonicalize、
+  PathCanonicalize、Tier、StateMachine、MachineConfig、StateEdge、StateDef、EdgeMeta、
+  MachineError、DirParams、DirSources），forge-dispatch 门面暂未再导出，清单 = 全集。
+  公开面范围与豁免链同 path 规则；use 声明本身与门面 pub use 再导出不报。
   已知漏报面：`use forge_infra::X as Y` 别名后的 Y（清单按机制层实名登记，别名不命中）、
   经 `type X = forge_infra::Y` 引入的别名 X。
-  已知误报面：域内 crate 将来定义同名类型时改 per-crate files 拆分；清单随 forge-infra
-  机制层类型增删同步维护。
+  已知误报面：本 crate 将来定义同名类型时，把该名字从清单摘出或收窄 files；清单随
+  forge-infra 机制层类型增删同步维护。
 rule:
   all:
     - kind: type_identifier
@@ -127,15 +394,11 @@ rule:
     - inside:
         stopBy: end
         any:
-          - kind: function_item
+          - kind: field_declaration
             has:
               kind: visibility_modifier
               regex: '^pub$'
-          - kind: trait_item
-            has:
-              kind: visibility_modifier
-              regex: '^pub$'
-          - kind: struct_item
+          - kind: ordered_field_declaration_list
             has:
               kind: visibility_modifier
               regex: '^pub$'
@@ -143,6 +406,27 @@ rule:
             has:
               kind: visibility_modifier
               regex: '^pub$'
+          - kind: type_item
+            has:
+              kind: visibility_modifier
+              regex: '^pub$'
+          - kind: trait_item
+            has:
+              kind: visibility_modifier
+              regex: '^pub$'
+          - kind: impl_item
+            has:
+              field: trait
+              stopBy: end
+              kind: type_identifier
+          - kind: function_item
+            has:
+              kind: visibility_modifier
+              regex: '^pub$'
+    - not:
+        inside:
+          stopBy: end
+          kind: block
     - not:
         inside:
           stopBy: end

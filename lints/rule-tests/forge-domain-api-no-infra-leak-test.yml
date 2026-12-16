@@ -15,6 +15,19 @@ valid:
         tier: Tier,
     }
   - |
+    // pub struct 内私有字段与私有元组字段不报（收窄：struct 分支只看 pub 字段）
+    pub struct Cache {
+        tier: forge_infra::Tier,
+        probe: forge_infra::SystemProbe,
+    }
+    pub struct Tup(forge_infra::Clock);
+  - |
+    // pub fn 函数体不报（收窄：pub fn 分支只看签名）
+    pub fn go() -> usize {
+        let _t: forge_infra::Tier = forge_infra::SystemProbe::probe();
+        1
+    }
+  - |
     // self 参数不含类型标识，不报；impl 块内 pub 方法签名干净则不报
     pub struct LocalRunner;
     impl LocalRunner {
@@ -51,7 +64,7 @@ invalid:
         Vec::new()
     }
   - |
-    // pub struct 字段与 pub enum 变体字段中的限定路径
+    // pub struct pub 字段与 pub enum 变体字段中的限定路径
     pub struct InstallRequest {
         pub runner: forge_infra::CommandRunner,
     }
@@ -61,6 +74,9 @@ invalid:
         },
     }
   - |
+    // pub 元组结构体字段中的限定路径
+    pub struct Tup(pub forge_infra::Clock);
+  - |
     // pub fn where 约束中的机制层 trait（约束迫使调用方认识机制类型）
     pub fn drive<T>(target: T) -> T
     where
@@ -69,15 +85,25 @@ invalid:
         target
     }
   - |
+    // pub type 别名声明暴露机制层类型
+    pub type Clock2 = forge_infra::SystemClock;
+  - |
+    // impl 机制层 trait：trait 位置直接引用 forge_infra 路径
+    impl forge_infra::PathCanonicalize for Local {
+        fn canon(&self) -> std::path::PathBuf {
+            todo!()
+        }
+    }
+  - |
     // pub trait 方法签名（无 visibility_modifier，可见性继承自 pub trait）
     pub trait RunnerSource {
         fn build(&self) -> forge_infra::SystemRunner;
     }
 ---
-id: forge-domain-api-no-infra-leak-short
+id: forge-domain-api-no-infra-leak-short-agents
 valid:
   - |
-    // use 声明本身与门面再导出不报
+    // use 声明本身与门面 pub use 再导出不报
     use forge_infra::{CommandRunner, SystemClock};
     pub use forge_infra::{RunError, EnvProbe};
   - |
@@ -89,6 +115,20 @@ valid:
     }
     struct InternalMachine {
         edge: StateEdge,
+    }
+  - |
+    // pub struct 内私有字段与私有元组字段不报（收窄：struct 分支只看 pub 字段）
+    pub struct Cache {
+        tier: Tier,
+        probe: SystemProbe,
+    }
+    pub struct Tup(Clock);
+  - |
+    // pub fn 函数体不报（收窄：pub fn 分支只看签名）
+    pub fn go() -> usize {
+        let _t: Tier = SystemProbe::probe();
+        StateMachine::default();
+        1
     }
   - |
     // self 参数与域内自有类型名不报
@@ -121,7 +161,16 @@ invalid:
         Ok(1)
     }
   - |
-    // pub struct 字段与 pub enum 变体字段中的短名
+    // pub fn where 约束中的短名 trait bound
+    use forge_infra::FsCanonicalize;
+    pub fn canonicalize<P>(path: P) -> P
+    where
+        P: FsCanonicalize,
+    {
+        path
+    }
+  - |
+    // pub struct pub 字段与 pub enum 变体字段中的短名
     use forge_infra::SystemClock;
     pub struct InstallRequest {
         pub clock: SystemClock,
@@ -132,6 +181,84 @@ invalid:
         },
     }
   - |
+    // pub 元组结构体字段中的短名
+    pub struct Tup(pub Clock);
+  - |
+    // pub type 别名声明暴露机制层短名
+    pub type Clock2 = SystemClock;
+  - |
+    // impl 机制层 trait：trait 位置的短名
+    use forge_infra::StateMachine;
+    pub struct Engine;
+    impl StateMachine<u8> for Engine {}
+  - |
+    // pub trait 方法签名中的短名（无 visibility_modifier，可见性继承自 pub trait）
+    use forge_infra::EnvProbe;
+    pub trait ProbeSource {
+        fn probe(&self) -> EnvProbe;
+    }
+---
+id: forge-domain-api-no-infra-leak-short-spec
+valid:
+  - |
+    // use 声明本身与门面 pub use 再导出不报
+    use forge_infra::{CommandRunner, SystemClock};
+    pub use forge_infra::{RunError, EnvProbe};
+  - |
+    // 私有 fn 与私有 struct 中经 use 导入的短名不报
+    use forge_infra::CommandRunner;
+    use forge_infra::StateEdge;
+    fn schedule(r: &CommandRunner) -> Option<StateEdge> {
+        r.next()
+    }
+    struct InternalMachine {
+        edge: StateEdge,
+    }
+  - |
+    // pub struct 内私有字段与私有元组字段不报（收窄：struct 分支只看 pub 字段）
+    pub struct Cache {
+        tier: Tier,
+        probe: SystemProbe,
+    }
+    pub struct Tup(Clock);
+  - |
+    // pub fn 函数体不报（收窄：pub fn 分支只看签名）
+    pub fn go() -> usize {
+        let _t: Tier = SystemProbe::probe();
+        StateMachine::default();
+        1
+    }
+  - |
+    // self 参数与域内自有类型名不报
+    pub struct Machine;
+    impl Machine {
+        pub fn drive(self) -> bool {
+            true
+        }
+    }
+  - |
+    // 清单外同名前缀（词边界）：MachineRunner、Machines 不在清单内
+    pub struct MachineRunner;
+    pub fn take(machines: usize) -> usize {
+        machines
+    }
+  - |
+    // 内联 #[cfg(test)] 注入缝豁免
+    #[cfg(test)]
+    mod tests {
+        use forge_infra::SystemRunner;
+        pub fn fake() -> SystemRunner {
+            SystemRunner::new()
+        }
+    }
+invalid:
+  - |
+    // pub fn 参数与返回经 use 导入后的短名
+    use forge_infra::{CommandRunner, RunError};
+    pub fn install(runner: CommandRunner) -> Result<usize, RunError> {
+        Ok(1)
+    }
+  - |
     // pub fn where 约束中的短名 trait bound
     use forge_infra::FsCanonicalize;
     pub fn canonicalize<P>(path: P) -> P
@@ -140,6 +267,224 @@ invalid:
     {
         path
     }
+  - |
+    // pub struct pub 字段与 pub enum 变体字段中的短名
+    use forge_infra::SystemClock;
+    pub struct InstallRequest {
+        pub clock: SystemClock,
+    }
+    pub enum Scan {
+        ScanDir {
+            params: DirParams,
+        },
+    }
+  - |
+    // pub 元组结构体字段中的短名
+    pub struct Tup(pub Clock);
+  - |
+    // pub type 别名声明暴露机制层短名
+    pub type Clock2 = SystemClock;
+  - |
+    // impl 机制层 trait：trait 位置的短名
+    use forge_infra::StateMachine;
+    pub struct Engine;
+    impl StateMachine<u8> for Engine {}
+  - |
+    // pub trait 方法签名中的短名（无 visibility_modifier，可见性继承自 pub trait）
+    use forge_infra::EnvProbe;
+    pub trait ProbeSource {
+        fn probe(&self) -> EnvProbe;
+    }
+---
+id: forge-domain-api-no-infra-leak-short-task
+valid:
+  - |
+    // use 声明本身与门面 pub use 再导出不报
+    use forge_infra::{CommandRunner, SystemClock};
+    pub use forge_infra::{RunError, EnvProbe};
+  - |
+    // 私有 fn 与私有 struct 中经 use 导入的短名不报
+    use forge_infra::CommandRunner;
+    use forge_infra::StateEdge;
+    fn schedule(r: &CommandRunner) -> Option<StateEdge> {
+        r.next()
+    }
+    struct InternalMachine {
+        edge: StateEdge,
+    }
+  - |
+    // pub struct 内私有字段与私有元组字段不报（收窄：struct 分支只看 pub 字段）
+    pub struct Cache {
+        tier: Tier,
+        probe: SystemProbe,
+    }
+    pub struct Tup(Clock);
+  - |
+    // pub fn 函数体不报（收窄：pub fn 分支只看签名）
+    pub fn go() -> usize {
+        let _t: Tier = SystemProbe::probe();
+        StateMachine::default();
+        1
+    }
+  - |
+    // self 参数与域内自有类型名不报
+    pub struct Machine;
+    impl Machine {
+        pub fn drive(self) -> bool {
+            true
+        }
+    }
+  - |
+    // 清单外同名前缀（词边界）：MachineRunner、Machines 不在清单内
+    pub struct MachineRunner;
+    pub fn take(machines: usize) -> usize {
+        machines
+    }
+  - |
+    // 内联 #[cfg(test)] 注入缝豁免
+    #[cfg(test)]
+    mod tests {
+        use forge_infra::SystemRunner;
+        pub fn fake() -> SystemRunner {
+            SystemRunner::new()
+        }
+    }
+invalid:
+  - |
+    // pub fn 参数与返回经 use 导入后的短名
+    use forge_infra::{CommandRunner, RunError};
+    pub fn install(runner: CommandRunner) -> Result<usize, RunError> {
+        Ok(1)
+    }
+  - |
+    // pub fn where 约束中的短名 trait bound
+    use forge_infra::FsCanonicalize;
+    pub fn canonicalize<P>(path: P) -> P
+    where
+        P: FsCanonicalize,
+    {
+        path
+    }
+  - |
+    // pub struct pub 字段与 pub enum 变体字段中的短名
+    use forge_infra::SystemClock;
+    pub struct InstallRequest {
+        pub clock: SystemClock,
+    }
+    pub enum Scan {
+        ScanDir {
+            params: DirParams,
+        },
+    }
+  - |
+    // pub 元组结构体字段中的短名
+    pub struct Tup(pub Clock);
+  - |
+    // pub type 别名声明暴露机制层短名
+    pub type Clock2 = SystemClock;
+  - |
+    // impl 机制层 trait：trait 位置的短名
+    use forge_infra::StateMachine;
+    pub struct Engine;
+    impl StateMachine<u8> for Engine {}
+  - |
+    // pub trait 方法签名中的短名（无 visibility_modifier，可见性继承自 pub trait）
+    use forge_infra::EnvProbe;
+    pub trait ProbeSource {
+        fn probe(&self) -> EnvProbe;
+    }
+---
+id: forge-domain-api-no-infra-leak-short-dispatch
+valid:
+  - |
+    // use 声明本身与门面 pub use 再导出不报
+    use forge_infra::{CommandRunner, SystemClock};
+    pub use forge_infra::{RunError, EnvProbe};
+  - |
+    // 私有 fn 与私有 struct 中经 use 导入的短名不报
+    use forge_infra::CommandRunner;
+    use forge_infra::StateEdge;
+    fn schedule(r: &CommandRunner) -> Option<StateEdge> {
+        r.next()
+    }
+    struct InternalMachine {
+        edge: StateEdge,
+    }
+  - |
+    // pub struct 内私有字段与私有元组字段不报（收窄：struct 分支只看 pub 字段）
+    pub struct Cache {
+        tier: Tier,
+        probe: SystemProbe,
+    }
+    pub struct Tup(Clock);
+  - |
+    // pub fn 函数体不报（收窄：pub fn 分支只看签名）
+    pub fn go() -> usize {
+        let _t: Tier = SystemProbe::probe();
+        StateMachine::default();
+        1
+    }
+  - |
+    // self 参数与域内自有类型名不报
+    pub struct Machine;
+    impl Machine {
+        pub fn drive(self) -> bool {
+            true
+        }
+    }
+  - |
+    // 清单外同名前缀（词边界）：MachineRunner、Machines 不在清单内
+    pub struct MachineRunner;
+    pub fn take(machines: usize) -> usize {
+        machines
+    }
+  - |
+    // 内联 #[cfg(test)] 注入缝豁免
+    #[cfg(test)]
+    mod tests {
+        use forge_infra::SystemRunner;
+        pub fn fake() -> SystemRunner {
+            SystemRunner::new()
+        }
+    }
+invalid:
+  - |
+    // pub fn 参数与返回经 use 导入后的短名
+    use forge_infra::{CommandRunner, RunError};
+    pub fn install(runner: CommandRunner) -> Result<usize, RunError> {
+        Ok(1)
+    }
+  - |
+    // pub fn where 约束中的短名 trait bound
+    use forge_infra::FsCanonicalize;
+    pub fn canonicalize<P>(path: P) -> P
+    where
+        P: FsCanonicalize,
+    {
+        path
+    }
+  - |
+    // pub struct pub 字段与 pub enum 变体字段中的短名
+    use forge_infra::SystemClock;
+    pub struct InstallRequest {
+        pub clock: SystemClock,
+    }
+    pub enum Scan {
+        ScanDir {
+            params: DirParams,
+        },
+    }
+  - |
+    // pub 元组结构体字段中的短名
+    pub struct Tup(pub Clock);
+  - |
+    // pub type 别名声明暴露机制层短名
+    pub type Clock2 = SystemClock;
+  - |
+    // impl 机制层 trait：trait 位置的短名
+    use forge_infra::StateMachine;
+    pub struct Engine;
+    impl StateMachine<u8> for Engine {}
   - |
     // pub trait 方法签名中的短名（无 visibility_modifier，可见性继承自 pub trait）
     use forge_infra::EnvProbe;
