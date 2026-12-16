@@ -77,6 +77,80 @@ valid:
     // 注释里的应用名字样不报（b/c 锚 string_literal）
     // 配置目录是 .claude，会话前缀是 agy:
     pub fn noop() {}
+  - |
+    // definition.rs 查表豁免：fn definition 是变体名出现的合法点（豁免链登记，范围仅限 definition.rs）
+    impl Agent {
+        pub const fn definition(self) -> &'static AgentDefinition {
+            match self {
+                Agent::ClaudeCode => &CLAUDE_CODE,
+                Agent::Antigravity => &ANTIGRAVITY,
+                Agent::Codex => &CODEX,
+            }
+        }
+    }
+    const _: () = assert!(Agent::ClaudeCode as usize == 0 && Agent::Codex as usize == 2);
+  - |
+    // from_session_prefix 豁免：前缀反查按字段读表（此处的变体匹配与比较是为固化豁免链防误伤）
+    pub fn from_session_prefix(session_id: &str) -> Option<Agent> {
+        if session_id.starts_with("claude-code:") {
+            Some(Agent::ClaudeCode)
+        } else if agent == Agent::Codex {
+            None
+        } else {
+            AGENTS
+                .iter()
+                .copied()
+                .find(|agent| session_id.starts_with(agent.definition().identity.session_prefix))
+        }
+    }
+  - |
+    // AgentArg:: 匹配臂与比较不命中 d/e（锚的是 Agent:: 精确限定路径）
+    fn describe(v: AgentArg) -> &'static str {
+        match v {
+            AgentArg::Claude => "claude",
+            _ => "other",
+        }
+    }
+    fn is_agy(v: AgentArg) -> bool {
+        v == AgentArg::Antigravity
+    }
+  - |
+    // forge-agents 通用解释器：Agent 作不透明值传入 definition()，不触及变体名
+    fn install(agent: Agent) {
+        let d = agent.definition();
+        match d.hook.install.shape {
+            HooksShape::HooksKey => {}
+            HooksShape::TopLevelKey(_) => {}
+        }
+    }
+  - |
+    // src/agents/** 纯数据文件形态（ignores 豁免）：Self:: 查表臂不锚 Agent:: 限定路径
+    // 注：ignores 是路径级豁免，rule-test 片段不带真实路径，b/c 字面量豁免由全仓回扫核实
+    pub const CODEX: AgentDefinition = AgentDefinition {
+        hook: HookDefinition { worker_start: WorkerStartAssembly::Merged },
+    };
+    impl Agent {
+        pub const fn lookup(self) -> usize {
+            match self {
+                Self::ClaudeCode => 0,
+                Self::Antigravity => 1,
+                Self::Codex => 2,
+            }
+        }
+    }
+  - |
+    // 残余样本（守卫不覆盖，靠 review 约定收口；退路见 architecture.md §5 regex 兜底评估）：
+    // ① matches! 宏调用（token_tree 非 match_arm）② use 后裸变体臂 ③ 限定路径 crate::Agent::
+    use crate::Agent::*;
+    fn residuals(agent: Agent) -> bool {
+        let by_macro = matches!(agent, Agent::Codex);
+        let bare = match agent {
+            Codex => true,
+            _ => false,
+        };
+        let qualified = agent == crate::Agent::Antigravity;
+        by_macro && bare && qualified
+    }
 invalid:
   - |
     // a. 单源外的应用名变体枚举重定义
@@ -113,3 +187,29 @@ invalid:
   - |
     // c. codex: 前缀字面量
     pub const EXAMPLE_SESSION: &str = "codex:abc";
+  - |
+    // d. Agent:: 变体作匹配臂（消费方按应用名分支）
+    fn route(agent: Agent) -> &'static str {
+        match agent {
+            Agent::ClaudeCode => "claude",
+            _ => "other",
+        }
+    }
+  - |
+    // d. forge-agents 解释器内同样受控：解释器只按格式/行为枚举分臂，不得匹配 Agent:: 变体
+    fn render_envelope(agent: Agent, entry: EntryKind) -> Option<Value> {
+        let d = agent.definition();
+        match agent {
+            Agent::Antigravity => decision(entry),
+            _ => hook_specific(entry, d),
+        }
+    }
+  - |
+    // e. Agent:: 变体等值与不等比较（两侧方向）
+    fn checks(agent: Agent) -> bool {
+        let eq_left = agent == Agent::Codex;
+        let eq_right = Agent::Antigravity == agent;
+        let ne_left = agent != Agent::ClaudeCode;
+        let ne_right = Agent::ClaudeCode != agent;
+        eq_left && eq_right && ne_left && ne_right
+    }

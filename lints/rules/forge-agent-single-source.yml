@@ -16,6 +16,9 @@ note: |
   变体重定义请换名（如 AgentKind），变体的 Agent:: 使用由子规则 d/e 收口。
   b/c 规则按子串匹配，注意词边界：目录片段须以 . 开头（如 .claude），前缀须以冒号结尾
   （如 codex:）；不带冒号的裸应用名词面量（如 "codex"）与 .agents 等非清单路径不命中。
+  d/e 只锚 Agent:: 限定路径的匹配臂与等值比较：matches! 宏调用、use …::Agent::* 后的裸变体臂、
+  crate::Agent::（及 foo::Agent::）限定路径三类为已知残余，守卫不覆盖，靠 review 约定收口
+  （退路见 architecture.md §5 的 regex 兜底评估）。AgentArg:: 不命中（标识符边界）。
 rule:
   any:
     # a. 应用名变体的枚举定义：枚举名含 agent/host 且变体名命中应用名
@@ -40,6 +43,37 @@ rule:
     # c. 会话前缀字面量
     - kind: string_literal
       regex: '\b(?:claude-code|agy|codex):'
+    # d. Agent:: 变体作匹配臂（只覆盖 match 显式臂；scoped_identifier 保证 Agent:: 精确限定）
+    - kind: scoped_identifier
+      all:
+        - has:
+            field: path
+            kind: identifier
+            regex: '^Agent$'
+        - has:
+            field: name
+            kind: identifier
+            regex: '^(?:ClaudeCode|Antigravity|Codex)$'
+      inside:
+        kind: match_arm
+        stopBy: end
+    # e. Agent:: 变体参与等值/不等比较（== 与 != 两侧方向同批登记）
+    - all:
+        - kind: binary_expression
+          has:
+            field: operator
+            regex: '^(?:==|!=)$'
+        - has:
+            kind: scoped_identifier
+            all:
+              - has:
+                  field: path
+                  kind: identifier
+                  regex: '^Agent$'
+              - has:
+                  field: name
+                  kind: identifier
+                  regex: '^(?:ClaudeCode|Antigravity|Codex)$'
   not:
     any:
       # 内联 #[cfg(test)] mod tests
@@ -64,6 +98,21 @@ rule:
           field: name
           kind: type_identifier
           regex: '^(?:Agent|AgentArg|ProbeHost)$'
+      # definition.rs 查表：fn definition 与 fn from_session_prefix 是约束 3 圈定的
+      # 唯一合法变体名出现点（豁免范围仅限 forge-agents 的 definition.rs，勿复用扩散）
+      - inside:
+          kind: function_item
+          regex: '(?s)fn definition\('
+          stopBy: end
+      - inside:
+          kind: function_item
+          regex: '(?s)fn from_session_prefix'
+          stopBy: end
+      # definition.rs 判别式 pin const（assert! 中 Agent:: 变体判别式，architecture.md §3.7 裁决）
+      - inside:
+          kind: const_item
+          regex: '(?s)assert!.*Agent'
+          stopBy: end
       # 唯一 From 转换点
       - inside:
           kind: impl_item
