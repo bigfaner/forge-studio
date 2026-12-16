@@ -2,7 +2,7 @@
 //! 同一份 `render_claim_receipt`，回执为纯文本三段（首行结论 / `- 标签：值` /
 //! `下一步：`），零简报正文、不夹 JSON、不解释派发伪代码与 hook。
 //!
-//! 专家存在性由装配层探针注入（`ServerCtx` 持 `ExpertProbe`），本域不读宿主目录。
+//! 专家存在性由装配层探针注入（`ServerCtx` 持 `ExpertProbe`），本域不读 agent 应用目录。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -55,12 +55,12 @@ pub struct ProbeContext<'a> {
     pub project_root: Option<&'a Path>,
 }
 
-/// 宿主专家存在性探针：装配层注入，替代实现只在测试侧组合根装配。
+/// agent 应用专家存在性探针：装配层注入，替代实现只在测试侧组合根装配。
 pub trait ExpertProbe: Send + Sync {
     fn is_installed(&self, expert: &str, ctx: &ProbeContext<'_>) -> bool;
 }
 
-/// 生产探针：按调用方宿主前缀与项目根动态探测项目级与用户级 agents 目录。
+/// 生产探针：按调用方 agent 应用前缀与项目根动态探测项目级与用户级 agents 目录。
 #[derive(Debug, Clone)]
 pub struct HostAgentDirProbe {
     home_root: Option<PathBuf>,

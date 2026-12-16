@@ -1,4 +1,4 @@
-//! `forge hook <入口> --agent <claude|agy|codex>`：读标准输入 JSON → 归一 → 调内核 → 按宿主渲染
+//! `forge hook <入口> --agent <claude|agy|codex>`：读标准输入 JSON → 归一 → 调内核 → 按 agent 应用渲染
 //! 到标准输出。任何失败路径退出码恒 0，原因写标准错误，标准输出不留半截 JSON（spec 2.5）。
 //! 子命令在进程内直接装配调度域并开与 MCP 服务同一个库，不经 MCP 调用。
 
@@ -378,7 +378,7 @@ fn worker_stop_entry(
     }
 }
 
-/// Antigravity 宿主强制结束续接的 `terminationReason`（spec 2.5：只写诊断不改判定）。
+/// Antigravity agent 应用强制结束续接的 `terminationReason`（spec 2.5：只写诊断不改判定）。
 const MAX_FORCED_INVOCATIONS: &str = "MAX_FORCED_INVOCATIONS";
 
 #[expect(
@@ -451,7 +451,7 @@ fn stop_entry(kernel: &Kernel, input: &normalize::StopInput, label: &'static str
     }
 }
 
-/// worker 会话（Antigravity 子代理）的容器对账会话号：用宿主根会话号反查活跃绑定，
+/// worker 会话（Antigravity 子代理）的容器对账会话号：用 agent 应用根会话号反查活跃绑定，
 /// 子代理标识仍用其自身会话号（与 Claude 的 `session_id` + `agent_id` 模型对齐）。
 fn worker_session_id(session: &normalize::SessionCtx) -> Option<&str> {
     session

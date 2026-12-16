@@ -21,9 +21,11 @@ flowchart LR
     cli --> disp["forge-dispatch<br/>调度域"]
     mcp --> spec["forge-spec<br/>规格域"]
     mcp --> task["forge-task<br/>任务域"]
-    mcp --> disp
+    mcp --> agents["forge-agents<br/>agent 应用域内核"]
+    cli --> agents
     disp --> task
     disp --> spec
+    agents --> infra
     spec --> infra["forge-infra<br/>跨域机制"]
     task --> infra
     disp --> infra
@@ -37,6 +39,7 @@ flowchart LR
 - **领域内核之间只在确有联动时依赖**，并且写进对应 spec：调度域依赖任务域与规格域，任务域不依赖规格域。
 - 界面将来直接复用领域内核，不经过 MCP 层，所以领域内核保持同步、不依赖协议库。
 - 边界由 `lints` 机械守住：每个 crate 允许依赖哪些内部 crate 登记在依赖白名单里，未登记即违规；新增 crate 先登记再写代码。
+- **独立成包的判据**：有自己的状态或持久化，或有两个以上跨层消费者，才独立成 crate；否则先作消费者内部模块。
 
 ## 各层的职责与边界
 
@@ -70,6 +73,10 @@ flowchart LR
 | `status_machine` | 通用状态机引擎：声明式边表、非法边报错 |
 | `tiers` | 六档交付档位词表与旧值换算 |
 | `ports` | 外部世界的测试缝：环境探针、路径规范化、命令执行器、时钟 |
+
+### forge-agents
+
+agent 应用域内核：单源声明式定义与读定义的解释器。定义承载 agent 应用集成词表与外部应用契约数据（身份、安装落点、hook 契约，每应用一条 `const`）；解释器按定义分派，产出 agent 应用无关的输入输出值，GUI、CLI、MCP 三方共用。模块划分见 `specs/host-descriptions/design/architecture.md`。
 
 ### forge-spec
 

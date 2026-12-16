@@ -1,4 +1,4 @@
-//! 资产渲染解释器：宿主无关正本里的占位符与 frontmatter 按定义分派渲染，
+//! 资产渲染解释器：agent 应用无关正本里的占位符与 frontmatter 按定义分派渲染，
 //! 格式差异全部经 `ExpertFormat` 臂与 `install.tools`、`expert_tool_map` 承载。
 
 use std::collections::BTreeMap;

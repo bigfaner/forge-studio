@@ -1,4 +1,4 @@
-//! 技能文件：多文件原子写入与逐级空目录卸载。落点由宿主落点表给出。
+//! 技能文件：多文件原子写入与逐级空目录卸载。落点由 agent 应用落点表给出。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;

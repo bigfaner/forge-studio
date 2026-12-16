@@ -38,7 +38,7 @@ pub struct ServerCtx {
     pub resolver: ProjectResolver,
     pub clock: Arc<dyn Clock>,
     pub runner: Arc<dyn CommandRunner>,
-    /// 宿主专家存在性探针：由装配层注入，claim 回执据此改派通用 worker。
+    /// agent 应用专家存在性探针：由装配层注入，claim 回执据此改派通用 worker。
     pub expert_probe: Arc<dyn ExpertProbe>,
 }
 
@@ -69,7 +69,7 @@ impl ServerCtx {
         }
     }
 
-    /// 装配点换装专家探针（测试侧组合根注入替身；生产装配恒用宿主 agents 目录探针）。
+    /// 装配点换装专家探针（测试侧组合根注入替身；生产装配恒用 agent 应用 agents 目录探针）。
     #[must_use]
     pub fn with_expert_probe(mut self, probe: Arc<dyn ExpertProbe>) -> Self {
         self.expert_probe = probe;

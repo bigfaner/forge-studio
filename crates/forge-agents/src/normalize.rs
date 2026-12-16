@@ -57,7 +57,7 @@ impl HookEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionCtx {
     pub session_id: Option<String>,
-    /// worker 会话的宿主根会话号（`rootConversationId`，无子代理事件为 `None`）。
+    /// worker 会话的 agent 应用根会话号（`rootConversationId`，无子代理事件为 `None`）。
     pub root_session_id: Option<String>,
     pub cwd: Option<String>,
     pub agent_id: Option<String>,
@@ -65,7 +65,7 @@ pub struct SessionCtx {
     pub is_worker: bool,
 }
 
-/// 工具调用的宿主无关归类；派发支路的严格校验与改写在内核切片落。
+/// 工具调用的 agent 应用无关归类；派发支路的严格校验与改写在内核切片落。
 #[derive(Debug, Clone, PartialEq)]
 pub enum ToolCall {
     StudioMcp {

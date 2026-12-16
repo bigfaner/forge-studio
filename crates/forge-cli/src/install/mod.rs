@@ -25,7 +25,7 @@ pub(crate) use forge_infra::ports::CommandRunner;
 
 pub(crate) const TENETS: &str = include_str!("../../assets/prompts/tenets.md");
 
-/// (技能名, 正本)；安装落到宿主的 `skills/<技能名>/SKILL.md`。
+/// (技能名, 正本)；安装落到 agent 应用的 `skills/<技能名>/SKILL.md`。
 pub(crate) const SKILLS: &[(&str, &str)] = &[
     (
         "grilling",
