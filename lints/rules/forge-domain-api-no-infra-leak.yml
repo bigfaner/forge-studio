@@ -1,0 +1,134 @@
+id: forge-domain-api-no-infra-leak-path
+language: Rust
+severity: error
+files:
+  - "crates/forge-agents/src/**/*.rs"
+  - "crates/forge-spec/src/**/*.rs"
+  - "crates/forge-task/src/**/*.rs"
+  - "crates/forge-dispatch/src/**/*.rs"
+ignores:
+  - "**/tests.rs"
+  - "**/tests/**/*.rs"
+message: "领域内核公开签名不得以 forge_infra:: 限定路径直接引用机制层类型（forge-domain-api-no-infra-leak-path）"
+note: |
+  依据 .forge/adr/2026-12-16-domain-api-self-contained.md：领域内核（forge-agents/forge-spec/
+  forge-task/forge-dispatch）的公开 API 必须自洽，调用方只依赖该内核 crate 即可完成调用；
+  pub fn（含 where / trait bound）、pub trait 方法签名、pub struct 字段、pub enum 变体字段中
+  直接以 forge_infra:: 限定的类型一律报错。修复：确需暴露的机制能力经本 crate 门面 pub use
+  再导出，以本 crate 的名字出现在公开签名；生产路径提供自洽构造函数，不要求调用方认识机制层。
+  已知漏报面：`use forge_infra::X as Y` 别名后的 Y、经 `type X = forge_infra::Y` 类型别名
+  间接暴露（由短名规则 forge-domain-api-no-infra-leak-short 部分兜底，别名不在清单内即漏）。
+  已知误报面：域内 crate 将来定义与机制层同名类型时，本规则会误伤——届时把 files 拆成
+  per-crate 列表、对定义同名类型的 crate 收窄或摘出。
+  `#[cfg(test)]` 注入缝与全部测试文件豁免（测试替身只经构造参数注入，属注入路径非生产路径）。
+rule:
+  all:
+    - kind: scoped_type_identifier
+    - has:
+        field: path
+        kind: identifier
+        regex: '^forge_infra$'
+    - inside:
+        stopBy: end
+        any:
+          - kind: function_item
+            has:
+              kind: visibility_modifier
+              regex: '^pub$'
+          - kind: trait_item
+            has:
+              kind: visibility_modifier
+              regex: '^pub$'
+          - kind: struct_item
+            has:
+              kind: visibility_modifier
+              regex: '^pub$'
+          - kind: enum_item
+            has:
+              kind: visibility_modifier
+              regex: '^pub$'
+    - not:
+        inside:
+          stopBy: end
+          any:
+            - kind: mod_item
+            - kind: impl_item
+            - kind: function_item
+          follows:
+            kind: attribute_item
+            regex: '^\s*#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*$'
+            stopBy:
+              not:
+                any:
+                  - kind: attribute_item
+                  - kind: line_comment
+                  - kind: block_comment
+---
+id: forge-domain-api-no-infra-leak-short
+language: Rust
+severity: error
+files:
+  - "crates/forge-agents/src/**/*.rs"
+  - "crates/forge-spec/src/**/*.rs"
+  - "crates/forge-task/src/**/*.rs"
+  - "crates/forge-dispatch/src/**/*.rs"
+ignores:
+  - "**/tests.rs"
+  - "**/tests/**/*.rs"
+message: "领域内核公开签名不得出现机制层类型短名（forge-domain-api-no-infra-leak-short）"
+note: |
+  与 forge-domain-api-no-infra-leak-path 同题的第二只手：四个内核几乎全部经
+  `use forge_infra::…` 导入后以短名出现，ast-grep 不解析 use 导入，只匹配限定路径会漏掉
+  绝大多数存量。本规则按已知机制层类型名清单匹配 type_identifier（CommandRunner、
+  SystemRunner、RunError、RunOutput、Clock、SystemClock、EnvProbe、SystemProbe、
+  FsCanonicalize、PathCanonicalize、Tier、StateMachine、MachineConfig、StateEdge、
+  StateDef、EdgeMeta、MachineError、DirParams、DirSources）；当前这些名字只在 forge-infra
+  定义，域内 crate 零同名。公开面范围与豁免链同 path 规则；use 声明本身与门面 pub use
+  再导出不报（再导出正是 ADR 要求的修复形态）。
+  已知漏报面：`use forge_infra::X as Y` 别名后的 Y（清单按机制层实名登记，别名不命中）、
+  经 `type X = forge_infra::Y` 引入的别名 X。
+  已知误报面：域内 crate 将来定义同名类型时改 per-crate files 拆分；清单随 forge-infra
+  机制层类型增删同步维护。
+rule:
+  all:
+    - kind: type_identifier
+      regex: '^(?:CommandRunner|SystemRunner|RunError|RunOutput|Clock|SystemClock|EnvProbe|SystemProbe|FsCanonicalize|PathCanonicalize|Tier|StateMachine|MachineConfig|StateEdge|StateDef|EdgeMeta|MachineError|DirParams|DirSources)$'
+    - not:
+        inside:
+          stopBy: end
+          kind: use_declaration
+    - inside:
+        stopBy: end
+        any:
+          - kind: function_item
+            has:
+              kind: visibility_modifier
+              regex: '^pub$'
+          - kind: trait_item
+            has:
+              kind: visibility_modifier
+              regex: '^pub$'
+          - kind: struct_item
+            has:
+              kind: visibility_modifier
+              regex: '^pub$'
+          - kind: enum_item
+            has:
+              kind: visibility_modifier
+              regex: '^pub$'
+    - not:
+        inside:
+          stopBy: end
+          any:
+            - kind: mod_item
+            - kind: impl_item
+            - kind: function_item
+          follows:
+            kind: attribute_item
+            regex: '^\s*#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*$'
+            stopBy:
+              not:
+                any:
+                  - kind: attribute_item
+                  - kind: line_comment
+                  - kind: block_comment
