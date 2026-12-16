@@ -3,6 +3,7 @@ mod definition;
 mod format;
 pub mod hooks_config;
 mod layout;
+pub mod normalize;
 pub mod render;
 
 pub use definition::{
@@ -16,6 +17,9 @@ pub use format::{
 };
 pub use hooks_config::{Outcome, install, uninstall, validate};
 pub use layout::{Layout, RelPath, Scope};
+pub use normalize::{
+    EntryKind, NormalizeError, NormalizedInput, SessionCtx, StopInput, ToolCall, normalize,
+};
 pub use render::{
     MARKER, RenderError, expert_file, marker_for, render_expert, render_expert_tools,
     render_method_text, render_skill_files,

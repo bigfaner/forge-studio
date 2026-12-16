@@ -2,7 +2,6 @@
 //! 到标准输出。任何失败路径退出码恒 0，原因写标准错误，标准输出不留半截 JSON（spec 2.5）。
 //! 子命令在进程内直接装配调度域并开与 MCP 服务同一个库，不经 MCP 调用。
 
-pub(crate) mod agent;
 pub(crate) mod normalize;
 pub(crate) mod render;
 
@@ -27,7 +26,7 @@ use forge_mcp::render::{ExpertProbe, HostAgentDirProbe, ProbeContext};
 use serde_json::{Map, Value};
 
 use crate::install::args::AgentArg;
-use forge_agents::Agent;
+use forge_agents::{Agent, ToolCallShape};
 
 use normalize::{EntryKind, NormalizedInput, ToolCall};
 use render::HookOutcome;
@@ -152,24 +151,13 @@ pub(crate) fn execute_outcome(
 ) -> Result<HookOutcome, String> {
     let entry_kind = args.entry.into();
     let agent = Agent::from(args.agent);
-    let normalized = normalize::normalize(entry_kind, agent, raw)?;
+    let normalized = normalize::normalize(agent.definition(), entry_kind, raw)?;
     Ok(match normalized {
         NormalizedInput::PreToolUse { session, call } => match call {
             ToolCall::StudioMcp { .. } => pre_tool_use(agent, &session, &call),
-            ToolCall::DispatchClaude { input } => dispatch_call(
-                kernel,
-                &session,
-                DispatchTool::Claude {
-                    input: input.unwrap_or_default(),
-                },
-            ),
-            ToolCall::DispatchAgy { input } => dispatch_call(
-                kernel,
-                &session,
-                DispatchTool::Agy {
-                    input: input.unwrap_or_default(),
-                },
-            ),
+            ToolCall::Dispatch { input } => {
+                dispatch_call(kernel, &session, dispatch_tool(agent, input))
+            }
             ToolCall::PassThrough => HookOutcome::Pass,
         },
         NormalizedInput::WorkerStart { session } => match agent {
@@ -183,6 +171,14 @@ pub(crate) fn execute_outcome(
         } => worker_stop_entry(kernel, &session, agent_transcript_path.as_deref()),
         NormalizedInput::Stop(input) => stop_entry(kernel, &input, agent),
     })
+}
+
+fn dispatch_tool(agent: Agent, input: Option<Map<String, Value>>) -> DispatchTool {
+    let input = input.unwrap_or_default();
+    match agent.definition().hook.input.tool_call {
+        ToolCallShape::Flat { .. } => DispatchTool::Claude { input },
+        ToolCallShape::Nested { .. } => DispatchTool::Agy { input },
+    }
 }
 
 fn diagnostics_of(outcome: &HookOutcome) -> Vec<String> {
@@ -586,7 +582,7 @@ mod tests {
         let outcome = super::pre_tool_use(
             Agent::ClaudeCode,
             &session(),
-            &ToolCall::DispatchClaude { input: None },
+            &ToolCall::Dispatch { input: None },
         );
         assert_eq!(outcome, HookOutcome::Pass);
         let outcome = super::pre_tool_use(Agent::Antigravity, &session(), &ToolCall::PassThrough);
