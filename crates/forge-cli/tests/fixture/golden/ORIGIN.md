@@ -9,5 +9,6 @@
   3. 运行真实 `forge install --agent <X> --scope <Y>`；
   4. 沙箱整树归档至 `<agent>-<scope>/`（forge 的全部落点均在家目录/项目根内，`claude mcp` 登记走进程外通道，不在目录树内）。
 
+- `run-tasks/SKILL.md` 六格刷新：来源提交 `c0216ed`（run-tasks 技能文本改版）之上用同一采集命令重产出该文件，其余文件仍为 `12f8940` 产物；rebase 整合时随 origin 改动更新。
 - 平台：Windows x86_64（金样为平台产物；hooks 命令与 MCP 配置中的 exe 绝对路径由比对侧
   `install_golden.rs` 统一替换为 `<EXE>` 后逐字节比对）。

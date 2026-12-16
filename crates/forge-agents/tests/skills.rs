@@ -146,7 +146,10 @@ fn run_tasks_maps_pseudo_dispatch_code_to_host_tools() {
     assert!(skill.contains("子代理类型必须写回执给的子代理名"));
 
     assert!(must(render_method_text(Agent::ClaudeCode.definition(), skill)).contains("Task"));
-    assert!(must(render_method_text(Agent::Antigravity.definition(), skill)).contains("invoke_subagent"));
+    assert!(
+        must(render_method_text(Agent::Antigravity.definition(), skill))
+            .contains("invoke_subagent")
+    );
     assert!(must(render_method_text(Agent::Codex.definition(), skill)).contains("spawn_agent"));
 }
 
