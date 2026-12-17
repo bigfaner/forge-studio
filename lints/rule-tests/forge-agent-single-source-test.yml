@@ -55,20 +55,6 @@ valid:
     }
     const _: () = assert!(Agent::ClaudeCode as usize == 0 && Agent::Codex as usize == 2);
   - |
-    // from_session_prefix 豁免：前缀反查按字段读表（此处的变体匹配与比较是为固化豁免链防误伤）
-    pub fn from_session_prefix(session_id: &str) -> Option<Agent> {
-        if session_id.starts_with("claude-code:") {
-            Some(Agent::ClaudeCode)
-        } else if agent == Agent::Codex {
-            None
-        } else {
-            AGENTS
-                .iter()
-                .copied()
-                .find(|agent| session_id.starts_with(agent.definition().identity.session_prefix))
-        }
-    }
-  - |
     // AgentArg:: 匹配臂与比较不命中 d/e（锚的是 Agent:: 精确限定路径）
     fn describe(v: AgentArg) -> &'static str {
         match v {
@@ -126,19 +112,6 @@ invalid:
   - |
     // b. .codex 路径片段字面量
     pub const CODEX_DIR: &str = ".codex";
-  - |
-    // c. claude-code: 前缀字面量
-    pub fn is_claude(session_id: &str) -> bool {
-        session_id.starts_with("claude-code:abc")
-    }
-  - |
-    // c. agy: 前缀字面量
-    pub fn is_agy(session_id: &str) -> bool {
-        session_id.starts_with("agy:xyz")
-    }
-  - |
-    // c. codex: 前缀字面量
-    pub const EXAMPLE_SESSION: &str = "codex:abc";
   - |
     // d. Agent:: 变体作匹配臂（消费方按应用名分支）
     fn route(agent: Agent) -> &'static str {
@@ -231,18 +204,7 @@ valid:
     pub fn install(agent: Agent, root: &Path) {}
     pub fn consume(definition: AgentDefinition) {}
   - |
-    // 白名单三项：from_session_prefix / agent_index / RelPath::resolve
-    pub fn from_session_prefix(session_id: &str) -> Option<Agent> {
-        None
-    }
-    pub const fn agent_index(agent: Agent) -> usize {
-        agent as usize
-    }
-    impl RelPath {
-        pub fn resolve(&self, root: &Path) -> PathBuf {
-            root.to_path_buf()
-        }
-    }
+    // 白名单唯一项：RelPath::resolve（数据类型自身解析方法）
   - |
     // self/&self 接收者方法不在约定面内（Agent 自身方法）
     impl Agent {
@@ -330,3 +292,24 @@ invalid:
         Antigravity,
         Codex,
     }
+---
+id: forge-agent-single-source-prefix-literal
+valid:
+  - |
+    // 裸应用名词面量与注释里的前缀字样不命中（c 须以冒号结尾且锚 string_literal）
+    // 会话前缀是 agy:，唯一前缀表在 session_identity.rs
+    pub const CLI_NAME: &str = "codex";
+invalid:
+  - |
+    // c. claude-code: 前缀字面量
+    pub fn is_claude(session_id: &str) -> bool {
+        session_id.starts_with("claude-code:abc")
+    }
+  - |
+    // c. agy: 前缀字面量
+    pub fn is_agy(session_id: &str) -> bool {
+        session_id.starts_with("agy:xyz")
+    }
+  - |
+    // c. codex: 前缀字面量
+    pub const EXAMPLE_SESSION: &str = "codex:abc";

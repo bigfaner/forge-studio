@@ -26,7 +26,6 @@ const REGISTERED: [(&str, &[&str]); 9] = [
     (
         "forge-mcp",
         &[
-            "forge-agents",
             "forge-dispatch",
             "forge-spec",
             "forge-task",
@@ -158,6 +157,21 @@ fn forge_agents_dependency_on_forbidden_internal_crate_is_rejected() {
         && d.message.contains("forge-spec")));
     assert!(text.contains("help:"), "诊断应包含可执行修复指引：{text}");
 }
+#[test]
+fn forge_mcp_dependency_on_forbidden_internal_crate_is_rejected() {
+    let mut f = Fixture::compliant();
+    f.pkg_mut("forge-mcp").dependencies.push(DepMeta {
+        name: "forge-agents".to_owned(),
+        kind: None,
+        features: Vec::new(),
+    });
+
+    let diags = check_workspace(&f.metadata());
+    assert!(diags.iter().any(|d| d.rule == BOUNDARIES
+        && d.location == "crates/forge-mcp/Cargo.toml"
+        && d.message.contains("forge-agents")));
+}
+
 #[test]
 fn forbidden_internal_and_external_deps_cover_normal_dev_and_build() {
     let mut f = Fixture::compliant();

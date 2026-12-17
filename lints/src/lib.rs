@@ -84,7 +84,6 @@ pub fn internal_allowed() -> BTreeMap<&'static str, &'static [&'static str]> {
         (
             "forge-mcp",
             &[
-                "forge-agents",
                 "forge-dispatch",
                 "forge-spec",
                 "forge-task",

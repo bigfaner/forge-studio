@@ -7,13 +7,14 @@ ignores:
   - "crates/forge-agents/src/agents/**"
   - "**/tests.rs"
   - "**/tests/**/*.rs"
-message: "禁止出现 .claude/.gemini/.codex 目录片段与 claude-code:/agy:/codex: 会话前缀字面量，禁止以 Agent:: 变体作匹配臂或等值比较"
+message: "禁止出现 .claude/.gemini/.codex 目录片段字面量，禁止以 Agent:: 变体作匹配臂或等值比较"
 note: |
   修复：应用特有信息收敛到 crates/forge-agents/src/agents/<应用>.rs 的纯数据 const；
-  解释器与消费方一律按格式/行为枚举分臂，路径与前缀改读 definition 字段。
-  应用名变体的枚举重定义由同主题规则 forge-agent-single-source-enum-redefine 按路径级豁免守住。
-  b/c 规则按子串匹配，注意词边界：目录片段须以 . 开头（如 .claude），前缀须以冒号结尾
-  （如 codex:）；不带冒号的裸应用名词面量（如 "codex"）与 .agents 等非清单路径不命中。
+  解释器与消费方一律按格式/行为枚举分臂，路径改读 definition 字段。
+  会话前缀字面量由同主题规则 forge-agent-single-source-prefix-literal 收口（dispatch 的
+  session_identity.rs 前缀表按路径豁免）。
+  b 规则按子串匹配，注意词边界：目录片段须以 . 开头（如 .claude）；不带冒号的裸应用名
+  词面量（如 "codex"）与 .agents 等非清单路径不命中。
   d/e 只锚 Agent:: 限定路径的匹配臂与等值比较：matches! 宏调用、use …::Agent::* 后的裸变体臂、
   crate::Agent::（及 foo::Agent::）限定路径三类为已知残余，守卫不覆盖，靠 review 约定收口
   （退路见 architecture.md §5 的 regex 兜底评估）。AgentArg:: 不命中（标识符边界）。
@@ -22,9 +23,6 @@ rule:
     # b. 应用配置目录片段字面量
     - kind: string_literal
       regex: '\.claude|\.gemini|\.codex'
-    # c. 会话前缀字面量
-    - kind: string_literal
-      regex: '\b(?:claude-code|agy|codex):'
     # d. Agent:: 变体作匹配臂（只覆盖 match 显式臂；scoped_identifier 保证 Agent:: 精确限定）
     - kind: scoped_identifier
       all:
@@ -74,16 +72,12 @@ rule:
                   - kind: attribute_item
                   - kind: line_comment
                   - kind: block_comment
-      # 单源正名与既有裁决枚举（forge-agents definition.rs 的 Agent、clap 的 AgentArg、forge-mcp 的 ProbeHost）
-      # 查表函数：fn definition 与 fn from_session_prefix 是约束 3 圈定的唯一合法变体名
-      # 出现点（含 forge-mcp 的 ProbeHost::definition），按函数名豁免，勿复用扩散
+      # 单源正名与既有裁决枚举（forge-agents definition.rs 的 Agent、clap 的 AgentArg）
+      # 查表函数：fn definition 是约束 3 圈定的唯一合法变体名出现点（forge-agents definition.rs
+      # 的 Agent::definition），按函数名豁免，勿复用扩散
       - inside:
           kind: function_item
           regex: '(?s)fn definition\('
-          stopBy: end
-      - inside:
-          kind: function_item
-          regex: '(?s)fn from_session_prefix'
           stopBy: end
       # definition.rs 判别式 pin const（assert! 中 Agent:: 变体判别式，architecture.md §3.7 裁决）
       - inside:
@@ -96,6 +90,41 @@ rule:
           regex: '(?s)From<AgentArg> for Agent'
           stopBy: end
 ---
+id: forge-agent-single-source-prefix-literal
+language: Rust
+severity: error
+files:
+  - "crates/*/src/**/*.rs"
+ignores:
+  - "crates/forge-dispatch/src/session_identity.rs"
+  - "**/tests.rs"
+  - "**/tests/**/*.rs"
+message: "禁止 claude-code:/agy:/codex: 会话前缀字面量；唯一前缀表为 crates/forge-dispatch/src/session_identity.rs"
+note: |
+  子规则 c（architecture.md §5）：会话前缀字面量作为「表」只允许出现在 dispatch 的
+  session_identity.rs（该文件头标记注释与本 note 互引，按路径豁免登记于本规则 ignores）。
+  前缀须以冒号结尾才命中；裸应用名词面量（如 "codex"）不命中。测试夹具中的会话号
+  （crates/*/tests/ 与内联 #[cfg(test)] mod tests）是合法使用，不在禁止面。
+rule:
+  kind: string_literal
+  regex: '\b(?:claude-code|agy|codex):'
+  not:
+    inside:
+      stopBy: end
+      any:
+        - kind: mod_item
+        - kind: impl_item
+        - kind: function_item
+      follows:
+        kind: attribute_item
+        regex: '^\s*#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*$'
+        stopBy:
+          not:
+            any:
+              - kind: attribute_item
+              - kind: line_comment
+              - kind: block_comment
+---
 id: forge-agent-single-source-enum-redefine
 language: Rust
 severity: error
@@ -104,13 +133,12 @@ files:
 ignores:
   - "crates/forge-agents/src/definition.rs"
   - "crates/forge-cli/src/install/args.rs"
-  - "crates/forge-mcp/src/tools/claim_tools.rs"
   - "**/tests.rs"
   - "**/tests/**/*.rs"
 message: "禁止在既有定义点之外重定义含应用名变体的 agent/host 枚举"
 note: |
-  子规则 a（architecture.md §5）：Agent / AgentArg / ProbeHost 三个既有定义点按文件路径豁免
-  （forge-agents 单源本体、clap 参数枚举、forge-mcp 对外签名）；其它文件里的同名或换名重定义
+  子规则 a（architecture.md §5）：Agent / AgentArg 两个既有定义点按文件路径豁免
+  （forge-agents 单源本体、clap 参数枚举）；其它文件里的同名或换名重定义
   （如 AgentKind { ClaudeCode, … }）一律报错。变体的 Agent:: 使用由主规则 d/e 收口。
 rule:
   all:
@@ -192,9 +220,9 @@ ignores:
 message: "forge-agents 公开函数首参必须是 Agent 或 &AgentDefinition（白名单外）"
 note: |
   子规则 g（architecture.md §5 统一 API 约定）：对外统一 API 的 pub fn 首参为
-  Agent 或 &AgentDefinition；白名单按函数名登记 from_session_prefix / agent_index /
-  RelPath::resolve。首参为 self/&self 的方法（Agent 自身接收者，如 fn definition）
-  不在约定面内，不报。pub(crate) 与私有 fn 非公开 API，不报。
+  Agent 或 &AgentDefinition；白名单按函数名登记 RelPath::resolve。
+  首参为 self/&self 的方法（Agent 自身接收者，如 fn definition）不在约定面内，不报。
+  pub(crate) 与私有 fn 非公开 API，不报。
   首参判定锚 parameters 的首个 parameter（not follows 前序 parameter），类型文本
   须精确匹配 Agent / &AgentDefinition；带生命周期的引用类型（如 &'a AgentDefinition）
   为已知不命中面，出现时按本 note 收口。
@@ -209,7 +237,7 @@ rule:
         has:
           field: name
           kind: identifier
-          regex: '^(?:from_session_prefix|agent_index|resolve)$'
+          regex: '^(?:resolve)$'
     - not:
         has:
           field: parameters

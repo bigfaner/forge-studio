@@ -1,4 +1,4 @@
-// forge-domain-session-prefix-table：全仓唯一的执行器会话前缀表（lint 规则 c 按路径豁免，见 lints 登记任务）。
+// forge-domain-session-prefix-table：全仓唯一的执行器会话前缀表（规则 c 按路径豁免：forge-agent-single-source-prefix-literal）
 
 /// 会话前缀对应的执行器清单。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

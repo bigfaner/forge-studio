@@ -38,17 +38,17 @@ cargo install --locked ast-grep cargo-deny cargo-machete cargo-hack
 
 ## 源码规则登记：`forge-agent-single-source`
 
-三个 agent 应用（Claude Code / Antigravity / Codex）的差异只允许出现在 `crates/forge-agents/src/agents/<应用>.rs` 的纯数据定义里；其余源码一律经 `forge-agents` 统一 API 按格式/行为枚举分派，不按应用分派。规则文件 `lints/rules/forge-agent-single-source.yml`（四个 id，同主题共文件），正反用例在 `lints/rule-tests/forge-agent-single-source-test.yml`。
+三个 agent 应用（Claude Code / Antigravity / Codex）的差异只允许出现在 `crates/forge-agents/src/agents/<应用>.rs` 的纯数据定义里；其余源码一律经 `forge-agents` 统一 API 按格式/行为枚举分派，不按应用分派。规则文件 `lints/rules/forge-agent-single-source.yml`（五个 id，同主题共文件），正反用例在 `lints/rule-tests/forge-agent-single-source-test.yml`。
 
 - **扫描范围**：`crates/*/src/**/*.rs` 非测试源码；豁免 `crates/forge-agents/src/agents/**`（纯数据文件本体）与全部测试文件（内联 `#[cfg(test)] mod tests` 经豁免链排除，`crates/*/tests/` 与 `**/tests.rs` 经 `ignores` 路径级排除）。forge-dispatch 的 `DispatchTool::{Claude, Agy}` 表达派发入参形状，属既有裁决范围外，不在守卫面内。
-- **子规则 a**（独立 id `forge-agent-single-source-enum-redefine`）：禁止在既有定义点之外定义含应用名变体（`Claude`/`ClaudeCode`/`Antigravity`/`Agy`/`Codex`）的 agent/host 枚举；`Agent` / `AgentArg` / `ProbeHost` 三个既有定义点按**文件路径**豁免（`crates/forge-agents/src/definition.rs`、`crates/forge-cli/src/install/args.rs`、`crates/forge-mcp/src/tools/claim_tools.rs`），其它文件里的同名或换名重定义一律报错。
+- **子规则 a**（独立 id `forge-agent-single-source-enum-redefine`）：禁止在既有定义点之外定义含应用名变体（`Claude`/`ClaudeCode`/`Antigravity`/`Agy`/`Codex`）的 agent/host 枚举；`Agent` / `AgentArg` 两个既有定义点按**文件路径**豁免（`crates/forge-agents/src/definition.rs`、`crates/forge-cli/src/install/args.rs`），其它文件里的同名或换名重定义一律报错。
 - **子规则 b**：禁止 `.claude` / `.gemini` / `.codex` 应用配置目录片段字面量（须以 `.` 开头才命中；`.agents` 等非清单路径不命中）。
-- **子规则 c**：禁止 `claude-code:` / `agy:` / `codex:` 会话前缀字面量（须以冒号结尾才命中；裸应用名词面量不命中）。
+- **子规则 c**（独立 id `forge-agent-single-source-prefix-literal`）：禁止 `claude-code:` / `agy:` / `codex:` 会话前缀字面量（须以冒号结尾才命中；裸应用名词面量不命中）。前缀字面量作为「表」唯一合法出现点是 `crates/forge-dispatch/src/session_identity.rs`（该文件头标记注释与规则 note 互引），按路径豁免登记于该规则的 `ignores`。
 - **子规则 d**：禁止 `Agent::$V` 变体作 `match` 匹配臂。
 - **子规则 e**：禁止 `Agent::$V` 参与等值/不等比较（`==` 与 `!=` 双向）。
 - **子规则 f**：`crates/forge-agents/src/agents/**` 纯数据文件内禁止任何 `fn`。
-- **子规则 g**：`crates/forge-agents` 公开函数首参必须是 `Agent` 或 `&AgentDefinition`；按函数名白名单豁免 `from_session_prefix` / `agent_index` / `RelPath::resolve`（查表/反查辅助与数据类型自身方法）。
-- **函数级豁免与同名误放行面**：`fn definition` 与 `fn from_session_prefix`（含 forge-mcp 的 `ProbeHost::definition`）是约束圈定的唯一合法变体名查表点，按函数名豁免；代价是这两个函数名下若新增非查表的 `Agent::$V` 匹配/比较，守卫同样不报——豁免不得复用扩散到其他文件或同名函数，此面靠 review 收口。`From<AgentArg> for Agent` 一处豁免同理；`impl ProbeHost` 不再整块豁免。
+- **子规则 g**：`crates/forge-agents` 公开函数首参必须是 `Agent` 或 `&AgentDefinition`；按函数名白名单豁免 `RelPath::resolve`（数据类型自身解析方法）。
+- **函数级豁免与同名误放行面**：`fn definition`（forge-agents definition.rs 的 `Agent::definition`）是约束圈定的唯一合法变体名查表点，按函数名豁免；代价是该函数名下若新增非查表的 `Agent::$V` 匹配/比较，守卫同样不报——豁免不得复用扩散到其他文件或同名函数，此面靠 review 收口。`From<AgentArg> for Agent` 一处豁免同理。
 - **已知残余（守卫不覆盖，靠 review 约定收口）**：`matches!(agent, Agent::Codex)` 宏调用、`use …::Agent::*` 后的裸变体臂、`crate::Agent::` / `foo::Agent::` 限定路径三类写法，d/e 均不命中；残余样本固化在 rule-test 的 valid 用例中。若真实代码出现并造成实质漏报风险，再评估 regex 兜底并在本节登记其误报面。
 
 ## 告警与豁免规范
