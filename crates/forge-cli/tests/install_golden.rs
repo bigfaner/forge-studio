@@ -1,10 +1,14 @@
-//! 六格安装产物金样：整目录树文件集合相等 + 每文件字节相等，exe 绝对路径两侧统一替换为 `<EXE>`。
+//! 六格安装产物金样：整目录树文件集合相等 + 每文件内容相等，exe 绝对路径两侧统一替换为 `<EXE>`。
 //! 基线由改动前实现的真实 forge install 产出（stub claude 吞 `claude mcp add`），来源见
-//! fixture/golden/ORIGIN.md；任何落点、渲染或 hooks 形状的字节漂移即红。
+//! fixture/golden/ORIGIN.md；任何落点、渲染或 hooks 形状的内容漂移即红。
 //!
 //! exe 归一：金样内嵌采集时的 `target/release/forge.exe` 绝对路径（由 CARGO_MANIFEST_DIR
 //! 上溯两级推导，仓内相对、不做正则模糊匹配），实际产物内嵌测试进程 `current_exe` 绝对路径；
-//! 两侧各自的 JSON 转义形态（反斜杠翻倍）与原始形态都替换为 `<EXE>` 后逐字节比对。
+//! 两侧各自的 JSON 转义形态（反斜杠翻倍）与原始形态都替换为 `<EXE>` 后比对。
+//!
+//! JSON 产物按键序无关的值比较：workspace 统一构建启用 serde_json preserve_order，
+//! 单独构建则不带，产物键序随构建所选包集合变化，硬编码任一键序都会在另一种调用方式下复发；
+//! golden 基线仍保留原字节形态。解析失败的产物（无 JSON 语义的纯文本）保持字节比较。
 mod install {
     use std::path::Path;
 
@@ -244,13 +248,17 @@ fn compare_tree(golden_cell: &Path, actual_root: &Path, label: &str) {
         );
     }
     for rel in &golden_files {
-        let golden = must(fs::read(golden_cell.join(rel)));
-        let actual = must(fs::read(actual_root.join(rel)));
-        assert_eq!(
-            with_exe_placeholder(&golden),
-            with_exe_placeholder(&actual),
-            "[{label}] 字节不一致：{rel:?}"
-        );
+        let golden = with_exe_placeholder(&must(fs::read(golden_cell.join(rel))));
+        let actual = with_exe_placeholder(&must(fs::read(actual_root.join(rel))));
+        let golden_json = serde_json::from_slice::<serde_json::Value>(&golden).ok();
+        let actual_json = serde_json::from_slice::<serde_json::Value>(&actual).ok();
+        match (golden_json, actual_json) {
+            (Some(golden_value), Some(actual_value)) => assert_eq!(
+                golden_value, actual_value,
+                "[{label}] JSON 值不一致：{rel:?}"
+            ),
+            _ => assert_eq!(golden, actual, "[{label}] 字节不一致：{rel:?}"),
+        }
     }
 }
 
