@@ -7,9 +7,9 @@ use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, AnyElement, App, ClickEvent, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    AnyElement, App, ClickEvent, Entity, FontWeight, InteractiveElement as _, IntoElement,
     MouseButton, MouseDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, anchored, deferred, div, point, px,
+    Styled as _, Window, div, px,
 };
 
 #[must_use]
@@ -214,7 +214,6 @@ impl FloatingPanelState {
 #[must_use]
 pub fn floating_note_panel(
     cx: &App,
-    window: &Window,
     title: &str,
     fields: &[NoteField],
     state: FloatingPanelState,
@@ -252,7 +251,7 @@ pub fn floating_note_panel(
                 .child(hint),
         );
     let panel = if state.collapsed {
-        v_flex().child(header)
+        v_flex().flex_shrink_0().child(header)
     } else {
         v_flex()
             .w(px(520.))
@@ -285,26 +284,17 @@ pub fn floating_note_panel(
                     }))
             }))
     };
-    let viewport = window.viewport_size();
-    deferred(
-        anchored()
-            .anchor(Anchor::BottomRight)
-            .position(point(
-                viewport.width - px(state.dx.max(0.0)),
-                viewport.height - px(state.dy.max(0.0)),
-            ))
-            .child(
-                panel
-                    .bg(popover)
-                    .border_1()
-                    .border_color(border)
-                    .rounded(radius)
-                    .overflow_hidden()
-                    .shadow_md(),
-            ),
-    )
-    .with_priority(gpui_kit::base::POPUP_PRIORITY)
-    .into_any_element()
+    panel
+        .absolute()
+        .bottom(px(state.dy.max(0.0)))
+        .right(px(state.dx.max(0.0)))
+        .bg(popover)
+        .border_1()
+        .border_color(border)
+        .rounded(radius)
+        .overflow_hidden()
+        .shadow_md()
+        .into_any_element()
 }
 
 #[derive(Clone, Copy, Debug)]

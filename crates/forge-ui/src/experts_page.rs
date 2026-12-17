@@ -307,21 +307,13 @@ impl ExpertsPage {
     fn panel_down_listener(
         &mut self,
         cx: &mut Context<Self>,
-        window: &Window,
         fields: &[widgets::NoteField],
     ) -> AnyElement {
         let on_down = cx.listener(|page, event: &MouseDownEvent, _, _| {
             page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));
             page.panel_moved = 0.0;
         });
-        widgets::floating_note_panel(
-            cx,
-            window,
-            "落盘差异说明",
-            fields,
-            self.state.panel,
-            on_down,
-        )
+        widgets::floating_note_panel(cx, "落盘差异说明", fields, self.state.panel, on_down)
     }
 
     fn render_list(&mut self, root: &Path, cx: &mut Context<Self>) -> AnyElement {
@@ -368,24 +360,26 @@ impl ExpertsPage {
     fn render_detail(
         &mut self,
         root: &Path,
-        window: &Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> (AnyElement, Option<AnyElement>) {
         let theme = cx.theme().clone();
         let muted = theme.muted_foreground;
         let Some(name) = self.state.selected.clone() else {
-            return v_flex()
-                .flex_1()
-                .min_h_0()
-                .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(muted)
-                        .child("请选择一个专家"),
-                )
-                .into_any_element();
+            return (
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(muted)
+                            .child("请选择一个专家"),
+                    )
+                    .into_any_element(),
+                None,
+            );
         };
         let badges = expert_badges(root, &name);
         let head = detail_head(cx, &name, &badges);
@@ -393,6 +387,7 @@ impl ExpertsPage {
         let preview_agent_ix = self.state.preview_agent_ix;
         let toolbar = render_toolbar(view, preview_agent_ix, cx);
         let source = expert_source(&name).unwrap_or("");
+        let mut panel = None;
         let rows: Vec<AnyElement> = match view {
             ExpertView::MarkdownPreview => vec![markdown_block(source).into_any_element()],
             ExpertView::AgentRender => {
@@ -422,6 +417,8 @@ impl ExpertsPage {
                     page.panel_drag = None;
                     cx.notify();
                 });
+                panel =
+                    (!note_fields.is_empty()).then(|| self.panel_down_listener(cx, &note_fields));
                 vec![
                     div()
                         .relative()
@@ -437,35 +434,32 @@ impl ExpertsPage {
                                 .overflow_y_scroll()
                                 .child(agent_render_block(cx, &expert_view)),
                         )
-                        .when(!note_fields.is_empty(), |area| {
-                            area.child(
-                                self.panel_down_listener(cx, window, &note_fields)
-                                    .into_any_element(),
-                            )
-                        })
                         .into_any_element(),
                 ]
             }
         };
-        v_flex()
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .child(head)
-            .child(toolbar)
-            .children(rows)
-            .into_any_element()
+        (
+            v_flex()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .child(head)
+                .child(toolbar)
+                .children(rows)
+                .into_any_element(),
+            panel,
+        )
     }
 }
 
 impl Render for ExpertsPage {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let entries = catalog::experts();
         let count = format!("{} 位", self.state.visible(&entries).len());
         let root = user_root();
         let list = self.render_list(&root, cx);
-        let detail = self.render_detail(&root, window, cx);
+        let (detail, panel) = self.render_detail(&root, cx);
         let search = widgets::search_input(&self.search, 160.);
         let header = widgets::page_header(cx, "专家团", &count, search.into_any_element());
         v_flex()
@@ -475,12 +469,15 @@ impl Render for ExpertsPage {
             .bg(theme.background)
             .child(header)
             .child(
-                div().flex_1().min_h_0().child(
-                    h_resizable("experts-split")
-                        .child(resizable_panel().size(px(285.)).flex_none().child(list))
-                        .child(resizable_panel().child(detail)),
+                div().relative().flex_1().min_h_0().child(
+                    div().flex_1().min_h_0().child(
+                        h_resizable("experts-split")
+                            .child(resizable_panel().size(px(285.)).flex_none().child(list))
+                            .child(resizable_panel().child(detail)),
+                    ),
                 ),
             )
+            .children(panel)
     }
 }
 
