@@ -32,6 +32,7 @@ flowchart LR
   - 公开字段直露：`SettleContext`（settle.rs:101-102）由本 spec 提侧建造者；`InstallRequest` 的构造函数 `InstallRequest::system` **由 `studio-shell-skills-experts` 实现**（ADR 指定），install/mod.rs 的 ignores 条目也由该 spec 在构造函数落地后摘除（用户裁决：移交）——消歧双写。
 - **与在途 spec 的交叉**：`session-identity-boundary` 在 forge-cli 装配 `agents_dir`/`is_expert_file_installed`，forge-cli 不在规则范围、两者签名不含机制层类型，无冲突；`capability-views` 给 `HookDefinition` 加的 `FieldSpec` 是 forge-agents 本地类型，不在清单，无冲突。
 - **收口判据**：ignores 中除 `install/mod.rs`（归 studio-shell-skills-experts）外的内核 src 文件条目全摘，**测试豁免保留**（`**/tests.rs`、`crates/*/tests/**/*.rs`）；scan 零命中；gate 全绿；收尾一次性 diff forge-infra 的 pub 类型清单与规则 B 全集（清单同步义务已由规则 note 承载）。
+- **评审勘误（不改 AC 文字）**：封闭清单里的 `DirSources` 在 inventory 无命中，实际再导出 5 个类型；「机制层类型全集（19 名）」指内核公开面实际引用的机制层类型闭包，不是 forge-infra 全部 pub 类型（约 40 个）。
 - **顺序**：G1（规则）→ 重扫 → G2（清偿）→ G3（收口）。G3 的零命中只能在 G1、G2 落地后验收。
 
 ## 改动范围
