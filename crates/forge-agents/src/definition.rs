@@ -26,6 +26,7 @@ pub struct AgentDefinition {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Identity {
     pub cli_name: &'static str,
+    pub display_name: &'static str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,9 +191,10 @@ mod tests {
 
     #[test]
     fn definition_has_exactly_identity_install_hook() {
-        for ((agent, cli_name), extension) in AGENTS
+        for (((agent, cli_name), display_name), extension) in AGENTS
             .iter()
             .zip(["claude", "agy", "codex"])
+            .zip(["Claude Code", "Antigravity", "Codex"])
             .zip(["md", "md", "toml"])
         {
             let AgentDefinition {
@@ -201,6 +203,7 @@ mod tests {
                 hook: _,
             } = agent.definition();
             assert_eq!(identity.cli_name, cli_name);
+            assert_eq!(identity.display_name, display_name);
             assert_eq!(install.expert_file.extension, extension);
         }
     }
