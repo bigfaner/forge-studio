@@ -21,7 +21,7 @@ flowchart LR
     cli --> disp["forge-dispatch<br/>调度域"]
     mcp --> spec["forge-spec<br/>规格域"]
     mcp --> task["forge-task<br/>任务域"]
-    mcp --> agents["forge-agents<br/>agent 应用域内核"]
+    cli --> agents["forge-agents<br/>agent 应用域内核"]
     cli --> agents
     disp --> task
     disp --> spec
@@ -48,7 +48,7 @@ flowchart LR
 | 数据库 | 开库、迁移、指纹校验、事务 | 不含任何路径、键、状态机、业务 |
 | 跨域机制 | 换一个领域也成立的机制：forge 根发现、目录键注册表、项目键、通用状态机引擎、档位词表、外部世界的测试缝 | 不含任何领域的边表与业务规则 |
 | 领域内核 | 各自的规则：边表、状态流转、守卫、结算、台账 | 不依赖协议库，不做输入输出的格式化 |
-| 协议适配 | 把领域服务暴露成 MCP 工具：参数解析、回执渲染、错误码映射、项目寻址、连接级身份 | 不写业务规则，规则一律下沉到领域内核 |
+| 协议适配 | 把领域服务暴露成 MCP 工具：参数解析、回执渲染、错误码映射、项目寻址；连接级身份由 dispatch 的会话身份规则提供，MCP 层只调用 | 不写业务规则，规则一律下沉到领域内核 |
 | 二进制入口 | 子命令装配、参数解析与输出装配 | 不写业务规则，不做安装与卸载编排（归 forge-agents） |
 
 **引擎与边表分开放。** 通用状态机引擎在跨域机制层，不认业务；规格、目标、里程碑、路线图、任务的边表与隐含流转属于各自的领域内核。
@@ -76,7 +76,7 @@ flowchart LR
 
 ### forge-agents
 
-agent 应用域内核：单源声明式定义与读定义的解释器。定义承载 agent 应用集成词表与外部应用契约数据（身份、安装落点、hook 契约，每应用一条 `const`）；解释器按定义分派，产出 agent 应用无关的输入输出值，GUI、CLI、MCP 三方共用。模块划分见 `specs/host-descriptions/design/architecture.md`。
+agent 应用域内核：单源声明式定义与读定义的解释器。定义承载 agent 应用集成词表与外部应用契约数据（身份、安装落点、hook 契约，每应用一条 `const`）；身份只剩 `cli_name`（`crates/forge-agents/src/definition.rs` 的 `Identity`），不含会话前缀——会话前缀由 forge-dispatch 的会话身份规则提供（见下文 forge-dispatch）。解释器按定义分派，产出 agent 应用无关的输入输出值，GUI、CLI、MCP 三方共用。模块划分见 `specs/host-descriptions/design/architecture.md`。
 
 安装解释器的公开入口是 `forge_agents::install::run`：编排安装与卸载（MCP 登记、托管块、技能、专家档案、hook 配置），各落点写入收在 `install` 模块私有的子模块里；作用域、落点根、可执行文件路径、命令执行器、时钟等环境输入全部经 `InstallRequest` 由调用方注入。方法文本与专家档案的正本是仓库根 `assets/` 下的物理文件，经 `include_str!` 编译内嵌。
 
@@ -92,9 +92,16 @@ agent 应用域内核：单源声明式定义与读定义的解释器。定义�
 
 调度域：步进领取、工人槽、调度表与尝试记录、编排链、处置簿、进度与通知、简报合成、结算后处理与规格联动。见 `specs/task-dispatch/spec.md`。
 
+**会话身份规则**（`crates/forge-dispatch/src/session_identity.rs`，全仓唯一的会话前缀表）：
+
+- `Executor` 枚举与会话前缀表：`claude-code:`、`agy:`、`codex:` 各映射一个执行器。
+- `executor_of`：从规范会话号严格反查执行器，未匹配已知前缀返回 `None`。
+- `executor_label`：永不失败的宽松标签，匹配返回执行器名，未匹配返回冒号前段。
+- `qualify`：拼规范会话号，如 `qualify(Executor::Agy, "conv-1")` → `"agy:conv-1"`。
+
 ### forge-mcp
 
-MCP 服务：工具路由、项目寻址（显式路径优先，缺省取会话或进程的工作目录）、回执渲染、错误映射。受控的协议库只有这一层能直接依赖。
+MCP 服务：工具路由、项目寻址（显式路径优先，缺省取会话或进程的工作目录）、回执渲染、错误映射。受控的协议库只有这一层能直接依赖。不依赖 forge-agents：专家探测经 `ExpertProbe` trait 由装配层注入（`crates/forge-mcp/src/server.rs` 的 `ServerDeps::expert_probe`；生产实现在 forge-cli 的 `crates/forge-cli/src/expert_probe.rs`）；连接级身份调用 forge-dispatch 的 `session_identity`（`executor_of` / `executor_label`）。
 
 ### forge-cli
 
