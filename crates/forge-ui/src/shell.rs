@@ -7,16 +7,13 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::sidebar::{Sidebar, SidebarCollapsible, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyView, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
-    px, rgb, rgba,
+    AnyView, Context, FontWeight, Hsla, IntoElement, ParentElement as _, Render, SharedString,
+    Styled as _, Subscription, Window, div, px, rgb,
 };
 
 use crate::catalog;
-use crate::integration_page::IntegrationPage;
-use crate::pages::{ConfirmOverlay, NavEvent, PAGES, PageId, PageSeed};
+use crate::pages::{NavEvent, PAGES, PageId, PageSeed};
 
 const SIDEBAR_WIDTH: f32 = 168.;
 const TOPBAR_HEIGHT: f32 = 40.;
@@ -27,7 +24,6 @@ pub struct Studio {
     views: HashMap<PageId, AnyView>,
     nav_collapsed: bool,
     pending_selection: Option<(PageId, String)>,
-    pub(crate) pending_confirm: Option<ConfirmOverlay>,
     subscriptions: Vec<Subscription>,
 }
 
@@ -37,10 +33,6 @@ impl std::fmt::Debug for Studio {
             .field("current", &self.current)
             .field("nav_collapsed", &self.nav_collapsed)
             .field("pending_selection", &self.pending_selection)
-            .field(
-                "pending_confirm",
-                &self.pending_confirm.as_ref().map(|overlay| &overlay.title),
-            )
             .finish_non_exhaustive()
     }
 }
@@ -53,7 +45,6 @@ impl Studio {
             views: HashMap::new(),
             nav_collapsed: false,
             pending_selection: None,
-            pending_confirm: None,
             subscriptions: Vec::new(),
         }
     }
@@ -85,7 +76,6 @@ impl Studio {
         };
         let mount = (entry.build)(window, cx, &PageSeed { selection });
         self.subscriptions.push(mount.nav_events);
-        self.subscriptions.push(mount.confirm_events);
         self.views.insert(page, mount.view.clone());
         mount.view
     }
@@ -209,9 +199,7 @@ impl Render for Studio {
         let topbar = self.render_topbar(cx);
         let status_bar = Self::render_status_bar();
         let sidebar = self.render_sidebar(cx);
-        let confirm = self.pending_confirm.clone();
         v_flex()
-            .relative()
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
@@ -227,154 +215,7 @@ impl Render for Studio {
                 ),
             )
             .child(status_bar)
-            .when_some(confirm, |root, overlay| {
-                root.child(render_confirm_overlay(&overlay, cx))
-            })
     }
-}
-
-fn render_confirm_overlay(
-    overlay: &ConfirmOverlay,
-    cx: &mut Context<Studio>,
-) -> impl IntoElement + use<> {
-    let theme = cx.theme().clone();
-    let border = theme.border;
-    let popover = theme.popover;
-    div()
-        .absolute()
-        .inset_0()
-        .occlude()
-        .bg(rgba(0x0f_17_2a_5c))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            v_flex()
-                .w(px(660.))
-                .max_h(px(820.))
-                .bg(popover)
-                .border_1()
-                .border_color(border)
-                .rounded(px(12.))
-                .overflow_hidden()
-                .child(confirm_header(overlay, cx))
-                .child(confirm_body(overlay, cx))
-                .child(confirm_footer(overlay, border)),
-        )
-}
-
-fn confirm_header(overlay: &ConfirmOverlay, cx: &mut Context<Studio>) -> impl IntoElement + use<> {
-    let theme = cx.theme().clone();
-    let page = overlay.page.clone();
-    h_flex()
-        .flex_shrink_0()
-        .justify_between()
-        .items_center()
-        .px(px(16.))
-        .py(px(12.))
-        .border_b_1()
-        .border_color(theme.border)
-        .child(
-            div()
-                .text_size(px(13.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(overlay.title.clone()),
-        )
-        .child(
-            Button::new("confirm-close")
-                .ghost()
-                .small()
-                .label("✕")
-                .on_click(move |_, _, cx| {
-                    let _ = page.update(cx, IntegrationPage::cancel_confirm);
-                }),
-        )
-}
-
-fn confirm_body(overlay: &ConfirmOverlay, cx: &mut Context<Studio>) -> impl IntoElement + use<> {
-    let theme = cx.theme().clone();
-    let mono = theme.mono_font_family.clone();
-    let muted = theme.muted_foreground;
-    v_flex()
-        .p_4()
-        .gap_2()
-        .min_h_0()
-        .id("confirm-body")
-        .overflow_y_scroll()
-        .child(div().text_size(px(12.)).child(overlay.note.clone()))
-        .child(
-            v_flex()
-                .flex_shrink_0()
-                .max_h(px(320.))
-                .id("confirm-entries")
-                .overflow_y_scroll()
-                .gap_1()
-                .children(
-                    overlay
-                        .entries
-                        .iter()
-                        .enumerate()
-                        .map(|(ix, (name, path))| {
-                            h_flex()
-                                .flex_shrink_0()
-                                .gap_2()
-                                .id(SharedString::from(format!("confirm-entry-{ix}")))
-                                .child(
-                                    div()
-                                        .font_family(mono.clone())
-                                        .text_size(px(12.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .w(px(140.))
-                                        .text_ellipsis()
-                                        .child(name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .font_family(mono.clone())
-                                        .flex_1()
-                                        .text_size(px(11.))
-                                        .text_color(muted)
-                                        .text_ellipsis()
-                                        .child(path.clone()),
-                                )
-                        }),
-                ),
-        )
-}
-
-fn confirm_footer(overlay: &ConfirmOverlay, border: Hsla) -> impl IntoElement + use<> {
-    let page = overlay.page.clone();
-    let page_ok = overlay.page.clone();
-    let agent_ix = overlay.agent_ix;
-    let uninstall = overlay.uninstall;
-    h_flex()
-        .flex_shrink_0()
-        .justify_end()
-        .gap_2()
-        .px(px(16.))
-        .py(px(12.))
-        .border_t_1()
-        .border_color(border)
-        .child(
-            Button::new("confirm-cancel")
-                .outline()
-                .small()
-                .label("取消")
-                .on_click(move |_, _, cx| {
-                    let _ = page.update(cx, IntegrationPage::cancel_confirm);
-                }),
-        )
-        .child(
-            Button::new("confirm-ok")
-                .primary()
-                .small()
-                .label(overlay.ok_label.clone())
-                .on_click(move |_, _, cx| {
-                    let _ = page_ok.update(cx, |page, cx| {
-                        page.begin_run(agent_ix, uninstall, cx);
-                    });
-                }),
-        )
 }
 
 #[cfg(test)]
@@ -388,7 +229,6 @@ mod tests {
             views: HashMap::new(),
             nav_collapsed: false,
             pending_selection: None,
-            pending_confirm: None,
             subscriptions: Vec::new(),
         }
     }

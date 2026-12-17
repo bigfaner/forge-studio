@@ -3,9 +3,12 @@ use std::path::{Path, PathBuf};
 use forge_agents::install::InstallRequest;
 use forge_agents::{AGENTS, AgentDefinition, EXPERTS, SKILLS, Scope, agents_dir, expert_file};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AppContext as _, Context, Entity, EventEmitter, FontWeight, InteractiveElement as _,
@@ -15,8 +18,46 @@ use gpui_kit::{
 
 use crate::Studio;
 use crate::catalog;
-use crate::pages::{ConfirmEvent, ConfirmOverlay, NavEvent, PageSeed, SelectionKind};
+use crate::pages::{NavEvent, PageSeed, SelectionKind};
 use crate::widgets;
+
+#[must_use]
+fn confirm_entry_list(cx: &gpui_kit::App, entries: &[Row]) -> impl IntoElement {
+    let theme = cx.theme();
+    let mono = theme.mono_font_family.clone();
+    let muted = theme.muted_foreground;
+    v_flex()
+        .id("confirm-entries")
+        .max_h(px(320.))
+        .overflow_y_scroll()
+        .gap_1()
+        .children(entries.iter().enumerate().map(|(ix, row)| {
+            let name = row.name.clone();
+            let path = row.path.display().to_string();
+            h_flex()
+                .flex_shrink_0()
+                .gap_2()
+                .id(SharedString::from(format!("confirm-entry-{ix}")))
+                .child(
+                    div()
+                        .font_family(mono.clone())
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .w(px(140.))
+                        .text_ellipsis()
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .font_family(mono.clone())
+                        .flex_1()
+                        .text_size(px(11.))
+                        .text_color(muted)
+                        .text_ellipsis()
+                        .child(path),
+                )
+        }))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunAction {
@@ -500,7 +541,6 @@ impl std::fmt::Debug for IntegrationPage {
 }
 
 impl EventEmitter<NavEvent> for IntegrationPage {}
-impl EventEmitter<ConfirmEvent> for IntegrationPage {}
 
 fn env_var(name: &str) -> Option<String> {
     std::env::var(name).ok()
@@ -589,7 +629,7 @@ impl IntegrationPage {
         });
     }
 
-    fn open_confirm(&mut self, action: RunAction, _window: &mut Window, cx: &mut Context<Self>) {
+    fn open_confirm(&mut self, action: RunAction, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.busy {
             return;
         }
@@ -597,45 +637,74 @@ impl IntegrationPage {
             .state
             .clone()
             .apply(IntegrationEvent::OpenConfirm(action));
+        cx.notify();
+        let page = cx.entity().downgrade();
         let agent_ix = self.selected_agent_ix();
         let display = self.state.selected_agent.clone().unwrap_or_default();
         let uninstall = action == RunAction::Uninstall;
         let root = self.root.clone();
-        let entries: Vec<(String, String)> = agent_definition(&display)
-            .map_or_else(Vec::new, |definition| canonical_rows(definition, &root))
-            .into_iter()
-            .map(|row| (row.name, row.path.display().to_string()))
-            .collect();
-        let count = entries.len();
-        let note = if uninstall {
-            "将从该 Agent 的用户级目录移除全部 Forge 托管的技能与专家档案，外部自建内容不受影响。"
-        } else {
-            "将把全部 Forge 托管的技能与专家写入该 Agent 的用户级目录，外部自建内容不受影响。"
-        };
-        cx.emit(ConfirmEvent::Opened(Box::new(ConfirmOverlay {
-            title: format!("{}到 {}（用户级）", action.label(), display),
-            note: note.to_string(),
-            entries,
-            ok_label: format!("执行{} ({count})", action.label()),
-            page: cx.entity().downgrade(),
-            agent_ix,
-            uninstall,
-        })));
-        cx.notify();
+        window.open_dialog(cx, move |dialog, _, cx: &mut gpui_kit::App| {
+            let entries = agent_definition(&display)
+                .map_or_else(Vec::new, |definition| canonical_rows(definition, &root));
+            let count = entries.len();
+            let ok_label = if uninstall {
+                format!("执行卸载 ({count})")
+            } else {
+                format!("执行安装 ({count})")
+            };
+            let ok_id = if uninstall {
+                "confirm-uninstall"
+            } else {
+                "confirm-install"
+            };
+            let busy_note = if uninstall {
+                "将从该 Agent 的用户级目录移除全部 Forge 托管的技能与专家档案，外部自建内容不受影响。"
+            } else {
+                "将把全部 Forge 托管的技能与专家写入该 Agent 的用户级目录，外部自建内容不受影响。"
+            };
+            dialog
+                .w(px(660.))
+                .title(format!("{}到 {}（用户级）", action.label(), display))
+                .child(
+                    v_flex()
+                        .p_4()
+                        .gap_2()
+                        .child(div().text_size(px(12.)).child(busy_note))
+                        .child(confirm_entry_list(cx, &entries)),
+                )
+                .footer(
+                    DialogFooter::new()
+                        .gap_2()
+                        .child(DialogClose::new().child(
+                            Button::new("dialog-cancel").outline().small().label("取消"),
+                        ))
+                        .child(DialogAction::new().child(
+                            Button::new(ok_id).primary().small().label(ok_label),
+                        )),
+                )
+                .on_ok({
+                    let page = page.clone();
+                    move |_, _, cx| {
+                        let _ = page.update(cx, |page, cx| page.begin_run(agent_ix, uninstall, cx));
+                        true
+                    }
+                })
+                .on_cancel({
+                    let page = page.clone();
+                    move |_, _, cx| {
+                        let _ = page.update(cx, IntegrationPage::cancel_confirm);
+                        true
+                    }
+                })
+        });
     }
 
-    pub(crate) fn cancel_confirm(&mut self, cx: &mut Context<Self>) {
+    fn cancel_confirm(&mut self, cx: &mut Context<Self>) {
         self.state = self.state.clone().apply(IntegrationEvent::CancelConfirm);
-        cx.emit(ConfirmEvent::Closed);
         cx.notify();
     }
 
-    pub(crate) fn begin_run(
-        &mut self,
-        agent_ix: Option<usize>,
-        uninstall: bool,
-        cx: &mut Context<Self>,
-    ) {
+    fn begin_run(&mut self, agent_ix: Option<usize>, uninstall: bool, cx: &mut Context<Self>) {
         let Some(agent_ix) = agent_ix else {
             return;
         };
@@ -643,7 +712,6 @@ impl IntegrationPage {
             .state
             .clone()
             .apply(IntegrationEvent::BeginRun(RunAction::of(uninstall)));
-        cx.emit(ConfirmEvent::Closed);
         cx.notify();
         let env = self.env.clone();
         let exe = self.exe.clone();

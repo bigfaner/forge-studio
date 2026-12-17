@@ -1,4 +1,4 @@
-use gpui_kit::{AnyView, Context, EventEmitter, Subscription, WeakEntity, Window};
+use gpui_kit::{AnyView, Context, EventEmitter, Subscription, Window};
 
 use crate::{Studio, experts_page, integration_page, skills_page};
 
@@ -27,29 +27,6 @@ pub struct NavEvent {
     pub name: String,
 }
 
-/// 确认对话框的呈现数据：页面侧组装，应用壳以全窗口遮罩呈现。
-///
-/// 上游 gpui-kit Dialog 的 popup 呈现路径在本机 1493×1072 release 下
-/// 含中文按钮即整面不绘制（最小复现见走查记录），因此确认对话框改为
-/// 应用壳普通绘制路径承载，不走 Dialog。
-#[derive(Debug, Clone)]
-pub struct ConfirmOverlay {
-    pub title: String,
-    pub note: String,
-    pub entries: Vec<(String, String)>,
-    pub ok_label: String,
-    pub page: WeakEntity<integration_page::IntegrationPage>,
-    pub agent_ix: Option<usize>,
-    pub uninstall: bool,
-}
-
-/// 页面发出的确认对话框生命周期事件。
-#[derive(Debug)]
-pub enum ConfirmEvent {
-    Opened(Box<ConfirmOverlay>),
-    Closed,
-}
-
 #[derive(Debug)]
 pub struct PageMeta {
     pub id: PageId,
@@ -69,7 +46,6 @@ pub struct PageSeed {
 pub struct PageMount {
     pub view: AnyView,
     pub nav_events: Subscription,
-    pub confirm_events: Subscription,
 }
 
 impl std::fmt::Debug for PageMount {
@@ -88,41 +64,19 @@ pub struct PageEntry {
     pub build: PageMounter,
 }
 
-fn mount<E>(
+fn mount<E: EventEmitter<NavEvent> + gpui_kit::Render>(
     build: impl FnOnce(&mut Window, &mut Context<Studio>, &PageSeed) -> gpui_kit::Entity<E>,
     window: &mut Window,
     cx: &mut Context<Studio>,
     seed: &PageSeed,
-) -> PageMount
-where
-    E: EventEmitter<NavEvent> + EventEmitter<ConfirmEvent> + gpui_kit::Render,
-{
+) -> PageMount {
     let page = build(window, cx, seed);
     let nav_events = cx.subscribe(&page, |studio: &mut Studio, _, event: &NavEvent, _| {
         studio.navigate(event);
     });
-    let confirm_events = cx.subscribe_in(
-        &page,
-        window,
-        |studio: &mut Studio,
-         _,
-         event: &ConfirmEvent,
-         _window: &mut Window,
-         cx: &mut Context<Studio>| match event {
-            ConfirmEvent::Opened(overlay) => {
-                studio.pending_confirm = Some((**overlay).clone());
-                cx.notify();
-            }
-            ConfirmEvent::Closed => {
-                studio.pending_confirm = None;
-                cx.notify();
-            }
-        },
-    );
     PageMount {
         view: page.into(),
         nav_events,
-        confirm_events,
     }
 }
 

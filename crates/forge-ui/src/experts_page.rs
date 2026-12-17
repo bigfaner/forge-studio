@@ -14,7 +14,7 @@ use gpui_kit::{
 
 use crate::Studio;
 use crate::catalog::{self, Entry};
-use crate::pages::{ConfirmEvent, NavEvent, PageSeed};
+use crate::pages::{NavEvent, PageSeed};
 use crate::widgets;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,7 +122,6 @@ impl std::fmt::Debug for ExpertsPage {
 }
 
 impl EventEmitter<NavEvent> for ExpertsPage {}
-impl EventEmitter<ConfirmEvent> for ExpertsPage {}
 
 pub fn build(
     window: &mut Window,
