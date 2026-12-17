@@ -28,6 +28,9 @@
 
 - 组件在 `crates/component/src/`，行为层在 `crates/base/src/`，样例在 `examples/`。
 - 可行性结论见 `.forge/spikes/gpui-windows/README.md`：中文渲染、十万行表格、停靠布局三项可行；字体族名用本地化名；性能只认 release 构建。
+- 版本：钉 `gpui-kit = "=1.0.0"`（官方 GPUI 0.3.0 后端）；本地参照仓库 origin 为上游镜像。
+- `h_flex()` 自带 `items_center()`（`crates/base/src/styled.rs`）：行容器里放列必须显式 `self_stretch`，否则列高收缩为内容高并被垂直居中。
+- `deny.toml` 的许可证 allow 因其传递依赖多出 7 项（0BSD、BSD-2/3-Clause、BSL-1.0、CC0-1.0、ISC、MPL-2.0：tiny-skia、rustls、notify、dwrote 等），2026-12-17 经用户批准保留整类 allow。
 
 ## 技术选型
 
