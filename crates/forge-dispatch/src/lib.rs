@@ -13,6 +13,7 @@ pub mod migrations;
 pub mod progress;
 pub mod runs;
 pub mod schedule;
+pub mod session_identity;
 pub mod settle;
 pub mod stop;
 pub mod triage;

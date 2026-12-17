@@ -9,6 +9,7 @@ use crate::claim::task_status;
 use crate::errors::DispatchError;
 use crate::escalations::fold_open;
 use crate::events::{DispatchAppend, DispatchEvent, EventLog, EventType, Stream};
+use crate::session_identity;
 
 /// 运行现值：`run_id` 由 `run.opened` 开启、逢 `run.ended` 清空；`driver` 是当前活跃驱动会话。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -127,10 +128,10 @@ pub fn last_non_progress_stop_seq(run_events: &[DispatchEvent], reason_kind: &st
         .map_or(0, |event| event.seq)
 }
 
-/// 会话号的 agent 前缀（`claude-code:<id>` → `claude-code`），由 install 写入的 hook 条目保证。
+/// 会话号的执行器标签（`claude-code:<id>` → `claude-code`），委托 `session_identity::executor_label`。
 #[must_use]
 pub fn agent_of(session_id: &str) -> &str {
-    session_id.split(':').next().unwrap_or(session_id)
+    session_identity::executor_label(session_id)
 }
 
 /// `run` 流写入器：连接与时钟注入。
@@ -173,7 +174,7 @@ impl<'c> RunLog<'c> {
                     Some(run_id.clone()),
                     Some(session_id),
                     serde_json::to_value(RunDriverAttachedPayload {
-                        agent: agent_of(session_id).to_owned(),
+                        agent: session_identity::executor_label(session_id).to_owned(),
                     })?,
                 )?;
             }
@@ -187,7 +188,7 @@ impl<'c> RunLog<'c> {
                 Some(run_id.clone()),
                 Some(session_id),
                 serde_json::to_value(RunOpenedPayload {
-                    agent: agent_of(session_id).to_owned(),
+                    agent: session_identity::executor_label(session_id).to_owned(),
                     reopen: !events.is_empty(),
                     base_wave_seq: base_wave_seq(self.conn, project_key, slug)?,
                 })?,
@@ -307,7 +308,7 @@ impl<'c> RunLog<'c> {
             Some(run_id),
             Some(session_id),
             serde_json::to_value(RunDriverAttachedPayload {
-                agent: agent_of(session_id).to_owned(),
+                agent: session_identity::executor_label(session_id).to_owned(),
             })?,
         )?;
         Ok(true)
@@ -415,7 +416,7 @@ fn detach_active_in_open_transaction(
         entity_id: Some(binding.run_id.clone()),
         session_id: Some(session_id.to_owned()),
         payload: serde_json::to_value(RunDriverDetachedPayload {
-            agent: agent_of(session_id).to_owned(),
+            agent: session_identity::executor_label(session_id).to_owned(),
             reason: DETACH_REASON.to_owned(),
         })?,
     })?;
