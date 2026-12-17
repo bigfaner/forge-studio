@@ -4,8 +4,10 @@ use forge_agents::install::InstallRequest;
 use forge_agents::{AGENTS, AgentDefinition, EXPERTS, SKILLS, Scope, agents_dir, expert_file};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
 use gpui_kit::component::tag::Tag;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
@@ -448,15 +450,15 @@ impl TableDelegate for IntegrationDelegate {
 
     fn column(&self, col_ix: usize, _: &gpui_kit::App) -> Column {
         match col_ix {
-            0 => Column::new("kind", "类型").width(px(64.)),
-            1 => Column::new("name", "名称").width(px(150.)),
-            2 => Column::new("source", "来源").width(px(100.)),
+            0 => Column::new("kind", "类型").width(px(56.)),
+            1 => Column::new("name", "名称").width(px(130.)),
+            2 => Column::new("source", "来源").width(px(88.)),
             3 => Column::new("path", "磁盘落点")
-                .width(px(340.))
+                .width(px(268.))
                 .resizable(true)
-                .min_width(px(200.)),
-            4 => Column::new("status", "状态").width(px(72.)),
-            _ => Column::new("action", "操作").width(px(88.)),
+                .min_width(px(120.)),
+            4 => Column::new("status", "状态").width(px(56.)),
+            _ => Column::new("action", "操作").width(px(88.)).fixed_right(),
         }
     }
 
@@ -487,12 +489,21 @@ impl TableDelegate for IntegrationDelegate {
             } else {
                 "Forge 托管"
             })),
-            3 => div()
-                .font_family(mono)
-                .text_size(px(11.5))
-                .text_color(muted)
-                .text_ellipsis()
-                .child(row.path.display().to_string()),
+            3 => {
+                let full_path = row.path.display().to_string();
+                div().child(
+                    div()
+                        .id(SharedString::from(format!("path-{row_ix}")))
+                        .font_family(mono)
+                        .text_size(px(11.5))
+                        .text_color(muted)
+                        .text_ellipsis()
+                        .child(full_path.clone())
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(full_path.clone()).build(window, cx)
+                        }),
+                )
+            }
             4 => div().child(if row.external {
                 Tag::secondary().small().child("外部")
             } else if row.installed {
@@ -627,6 +638,12 @@ impl IntegrationPage {
             table.delegate_mut().rows = computed;
             table.refresh(cx);
         });
+    }
+
+    fn rescan_with_toast(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.rescan(cx);
+        let agent = self.state.selected_agent.clone().unwrap_or_default();
+        window.push_notification(Notification::info(format!("已完成 {agent} 磁盘扫描")), cx);
     }
 
     fn open_confirm(&mut self, action: RunAction, window: &mut Window, cx: &mut Context<Self>) {
@@ -803,8 +820,8 @@ impl IntegrationPage {
                             .ghost()
                             .small()
                             .label("↻ 重新扫描磁盘")
-                            .on_click(cx.listener(|page, _, _, cx| {
-                                page.rescan(cx);
+                            .on_click(cx.listener(|page, _, window, cx| {
+                                page.rescan_with_toast(window, cx);
                                 cx.notify();
                             })),
                     )
