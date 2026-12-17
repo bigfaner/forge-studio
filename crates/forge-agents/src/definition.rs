@@ -26,7 +26,6 @@ pub struct AgentDefinition {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Identity {
     pub cli_name: &'static str,
-    pub session_prefix: &'static str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,19 +175,6 @@ impl Agent {
     }
 }
 
-#[must_use]
-pub fn from_session_prefix(session_id: &str) -> Option<Agent> {
-    AGENTS
-        .iter()
-        .copied()
-        .find(|agent| session_id.starts_with(agent.definition().identity.session_prefix))
-}
-
-#[must_use]
-pub const fn agent_index(agent: Agent) -> usize {
-    agent as usize
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,9 +186,6 @@ mod tests {
             AGENTS,
             [Agent::ClaudeCode, Agent::Antigravity, Agent::Codex]
         );
-        for (index, agent) in AGENTS.iter().enumerate() {
-            assert_eq!(agent_index(*agent), index);
-        }
     }
 
     #[test]
@@ -511,31 +494,6 @@ mod tests {
             Agent::Codex.definition().install.expert_tool_map.entries,
             &[] as &[(&str, &[&str])]
         );
-    }
-
-    #[test]
-    fn session_prefixes_are_unique_and_defined_once_per_agent() {
-        let prefixes: Vec<_> = AGENTS
-            .iter()
-            .map(|a| a.definition().identity.session_prefix)
-            .collect();
-        for (i, p) in prefixes.iter().enumerate() {
-            assert!(p.ends_with(':'));
-            for q in prefixes.iter().skip(i + 1) {
-                assert_ne!(p, q);
-            }
-        }
-        assert_eq!(prefixes, ["claude-code:", "agy:", "codex:"]);
-    }
-
-    #[test]
-    fn from_session_prefix_maps_each_agent_and_rejects_unknown() {
-        for agent in AGENTS {
-            let id = format!("{}abc-123", agent.definition().identity.session_prefix);
-            assert_eq!(from_session_prefix(&id), Some(agent));
-        }
-        assert_eq!(from_session_prefix("other-tool:abc"), None);
-        assert_eq!(from_session_prefix(""), None);
     }
 
     #[test]

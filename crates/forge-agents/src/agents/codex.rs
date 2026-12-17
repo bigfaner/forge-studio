@@ -7,10 +7,7 @@ use crate::format::{EnvelopeFill, ExpertFormat, HookEnvelope, McpFormat, TomlRul
 use crate::layout::{DuplicatePolicy, Layout, McpConfig, RelPath};
 
 pub(crate) const CODEX: AgentDefinition = AgentDefinition {
-    identity: Identity {
-        cli_name: "codex",
-        session_prefix: "codex:",
-    },
+    identity: Identity { cli_name: "codex" },
     install: InstallDefinition {
         user: Layout {
             mcp: McpConfig {

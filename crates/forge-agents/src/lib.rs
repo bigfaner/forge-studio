@@ -1,5 +1,5 @@
 //! forge-agents 门面：对外只有一套 API，公开函数首参为 `Agent` 或 `&AgentDefinition`
-//! （白名单：`from_session_prefix`、`agent_index`、`RelPath::resolve`），调用方永不按应用名分支。
+//! （白名单：`RelPath::resolve`），调用方永不按应用名分支。
 
 mod agents;
 mod assets;
@@ -18,7 +18,7 @@ pub use definition::{
     AGENTS, Agent, AgentDefinition, CallToolFields, ExpertFileLayout, ExpertToolMap, HintScope,
     HookDefinition, HookEntry, HookEvent, HookInput, HookInstall, HooksShape, Identity,
     InstallDefinition, SessionParamMerge, ToolCallShape, ToolNames, WorkerDetection,
-    WorkerStartAssembly, agent_index, from_session_prefix,
+    WorkerStartAssembly,
 };
 pub use envelope::{HookOutcome, render};
 pub use forge_infra::ports::CommandRunner;
@@ -69,8 +69,6 @@ mod tests {
 
     #[test]
     fn lookup_helpers_first_param_pins() {
-        let _: fn(&str) -> Option<Agent> = from_session_prefix;
-        let _: fn(Agent) -> usize = agent_index;
         let _: fn(Agent) -> &'static AgentDefinition = Agent::definition;
     }
 

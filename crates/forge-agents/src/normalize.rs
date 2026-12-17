@@ -53,7 +53,7 @@ impl HookEntry {
     }
 }
 
-/// 带前缀会话号与子代理标识（`session_id` 已按应用前缀映射）。
+/// 宿主输入的原始会话号与子代理标识（会话号换为规范前缀号由 hook 装配层经 dispatch qualify 落）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionCtx {
     pub session_id: Option<String>,
@@ -162,9 +162,7 @@ fn validate_required(
 fn session_of(definition: &AgentDefinition, object: &serde_json::Map<String, Value>) -> SessionCtx {
     let input = &definition.hook.input;
     let raw_session = str_field(object, input.session_id);
-    let session_id = raw_session
-        .as_deref()
-        .map(|s| format!("{}{s}", definition.identity.session_prefix));
+    let session_id = raw_session;
     let is_worker = match input.worker {
         WorkerDetection::AgentIdPresent => str_field(object, AGENT_ID_FIELD).is_some(),
         WorkerDetection::RootDiffersFromConversation => {
@@ -172,9 +170,9 @@ fn session_of(definition: &AgentDefinition, object: &serde_json::Map<String, Val
             root.is_some() && root != str_field(object, input.session_id)
         }
     };
-    let root_session_id = input.root_session_id.and_then(|field| {
-        str_field(object, field).map(|root| format!("{}{root}", definition.identity.session_prefix))
-    });
+    let root_session_id = input
+        .root_session_id
+        .and_then(|field| str_field(object, field));
     SessionCtx {
         session_id,
         root_session_id,
@@ -289,7 +287,7 @@ mod tests {
     }
 
     #[test]
-    fn claude_pre_tool_use_mcp_tool_keeps_full_input_and_prefixes_session() {
+    fn claude_pre_tool_use_mcp_tool_keeps_full_input_and_raw_session() {
         let raw = json!({
             "session_id": "sess-1",
             "cwd": "Z:/proj",
@@ -302,7 +300,7 @@ mod tests {
         else {
             panic!("应为 PreToolUse");
         };
-        assert_eq!(session.session_id.as_deref(), Some("claude-code:sess-1"));
+        assert_eq!(session.session_id.as_deref(), Some("sess-1"));
         assert_eq!(session.cwd.as_deref(), Some("Z:/proj"));
         assert!(!session.is_worker);
         let ToolCall::StudioMcp { tool_name, input } = call else {
@@ -385,7 +383,7 @@ mod tests {
         else {
             panic!("应为 PreToolUse");
         };
-        assert_eq!(session.session_id.as_deref(), Some("agy:conv-1"));
+        assert_eq!(session.session_id.as_deref(), Some("conv-1"));
         assert_eq!(session.cwd, None);
         assert!(!session.is_worker);
         let ToolCall::StudioMcp { tool_name, input } = call else {
@@ -441,7 +439,7 @@ mod tests {
             panic!("应为 PreToolUse");
         };
         assert!(session.is_worker);
-        assert_eq!(session.root_session_id.as_deref(), Some("agy:conv-root"));
+        assert_eq!(session.root_session_id.as_deref(), Some("conv-root"));
         let ToolCall::Dispatch { input } = call else {
             panic!("应归为 Dispatch");
         };
@@ -464,7 +462,7 @@ mod tests {
             panic!("应为 WorkerStart");
         };
         assert!(session.is_worker);
-        assert_eq!(session.session_id.as_deref(), Some("agy:conv-child"));
+        assert_eq!(session.session_id.as_deref(), Some("conv-child"));
         let raw = json!({
             "session_id": "sess-1",
             "agent_id": "agent-9",
@@ -520,10 +518,7 @@ mod tests {
         };
         assert_eq!(input.stop_hook_active, Some(false));
         assert_eq!(input.continuation_active, None);
-        assert_eq!(
-            input.session.session_id.as_deref(),
-            Some("claude-code:sess-1")
-        );
+        assert_eq!(input.session.session_id.as_deref(), Some("sess-1"));
     }
 
     #[test]
@@ -575,7 +570,7 @@ mod tests {
         else {
             panic!("应为 PreToolUse");
         };
-        assert_eq!(session.session_id.as_deref(), Some("codex:sess-01"));
+        assert_eq!(session.session_id.as_deref(), Some("sess-01"));
         assert_eq!(session.cwd.as_deref(), Some("/repo/forge-studio"));
         assert_eq!(session.root_session_id, None);
         assert_eq!(session.agent_id, None);
@@ -612,7 +607,7 @@ mod tests {
         else {
             panic!("应为 PreToolUse");
         };
-        assert_eq!(session.session_id.as_deref(), Some("codex:sess-01"));
+        assert_eq!(session.session_id.as_deref(), Some("sess-01"));
         assert_eq!(session.cwd.as_deref(), Some("/repo/forge-studio"));
         assert_eq!(session.agent_id.as_deref(), Some("sub-9a"));
         assert_eq!(session.agent_type.as_deref(), Some("feature-builder"));
@@ -668,7 +663,7 @@ mod tests {
         else {
             panic!("应为 WorkerStart");
         };
-        assert_eq!(session.session_id.as_deref(), Some("codex:sess-01"));
+        assert_eq!(session.session_id.as_deref(), Some("sess-01"));
         assert_eq!(session.agent_id.as_deref(), Some("sub-9a"));
         assert_eq!(session.agent_type.as_deref(), Some("feature-builder"));
         assert_eq!(session.cwd.as_deref(), Some("/repo/forge-studio"));
@@ -689,7 +684,7 @@ mod tests {
         else {
             panic!("应为 WorkerStop");
         };
-        assert_eq!(session.session_id.as_deref(), Some("codex:sess-01"));
+        assert_eq!(session.session_id.as_deref(), Some("sess-01"));
         assert_eq!(session.agent_id.as_deref(), Some("sub-9a"));
         assert_eq!(stop_hook_active, Some(true));
         assert_eq!(agent_transcript_path, None);
@@ -705,7 +700,7 @@ mod tests {
         else {
             panic!("应为 Stop");
         };
-        assert_eq!(stop.session.session_id.as_deref(), Some("codex:sess-01"));
+        assert_eq!(stop.session.session_id.as_deref(), Some("sess-01"));
         assert_eq!(stop.session.cwd.as_deref(), Some("/repo/forge-studio"));
         assert_eq!(stop.stop_hook_active, Some(false));
     }

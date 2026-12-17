@@ -7,10 +7,7 @@ use crate::format::{DecisionTemplate, ExpertFormat, HookEnvelope, MarkdownRules,
 use crate::layout::{DuplicatePolicy, Layout, McpConfig, RelPath};
 
 pub(crate) const ANTIGRAVITY: AgentDefinition = AgentDefinition {
-    identity: Identity {
-        cli_name: "agy",
-        session_prefix: "agy:",
-    },
+    identity: Identity { cli_name: "agy" },
     install: InstallDefinition {
         user: Layout {
             mcp: McpConfig {

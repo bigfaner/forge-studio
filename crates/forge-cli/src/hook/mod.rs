@@ -16,6 +16,7 @@ use forge_dispatch::hooks::{
     pre_tool_use_dispatch, worker_start, worker_start_merged, worker_stop,
 };
 
+use forge_dispatch::session_identity::{Executor, qualify};
 use forge_dispatch::stop::{StopBlock, StopDecision, StopSession, hook_stop};
 use forge_infra::forge_home::discover_forge_home;
 use forge_infra::ports::{
@@ -30,7 +31,7 @@ use forge_agents::{
     Agent, AgentDefinition, HookOutcome, SessionParamMerge, ToolCallShape, WorkerStartAssembly,
 };
 
-use normalize::{EntryKind, NormalizedInput, ToolCall};
+use normalize::{EntryKind, NormalizedInput, SessionCtx, ToolCall};
 
 /// dsh `worker-core` 核心段资产：任务无关恒定纪律正文（`worker-start` 原样注入）。
 pub(crate) const WORKER_CORE: &str = include_str!("../../../../assets/prompts/worker-core.md");
@@ -158,6 +159,7 @@ pub(crate) fn execute_outcome(
     let agent = Agent::from(args.agent);
     let definition = agent.definition();
     let normalized = normalize::normalize(definition, entry_kind, raw)?;
+    let normalized = qualify_session_ctx(executor_of(args.agent), normalized);
     Ok(match normalized {
         NormalizedInput::PreToolUse { session, call } => match call {
             ToolCall::StudioMcp { .. } => {
@@ -187,6 +189,49 @@ fn dispatch_tool(definition: &AgentDefinition, input: Option<Map<String, Value>>
         ToolCallShape::Flat { .. } => DispatchTool::Claude { input },
         ToolCallShape::Nested { .. } => DispatchTool::Agy { input },
     }
+}
+
+fn executor_of(agent: AgentArg) -> Executor {
+    match agent {
+        AgentArg::Claude => Executor::ClaudeCode,
+        AgentArg::Antigravity => Executor::Agy,
+        AgentArg::Codex => Executor::Codex,
+    }
+}
+
+fn qualify_session_ctx(executor: Executor, normalized: NormalizedInput) -> NormalizedInput {
+    match normalized {
+        NormalizedInput::PreToolUse { session, call } => NormalizedInput::PreToolUse {
+            session: qualify_session(executor, session),
+            call,
+        },
+        NormalizedInput::WorkerStart { session } => NormalizedInput::WorkerStart {
+            session: qualify_session(executor, session),
+        },
+        NormalizedInput::WorkerStop {
+            session,
+            stop_hook_active,
+            agent_transcript_path,
+        } => NormalizedInput::WorkerStop {
+            session: qualify_session(executor, session),
+            stop_hook_active,
+            agent_transcript_path,
+        },
+        NormalizedInput::Stop(mut input) => {
+            input.session = qualify_session(executor, input.session);
+            NormalizedInput::Stop(input)
+        }
+    }
+}
+
+fn qualify_session(executor: Executor, mut session: SessionCtx) -> SessionCtx {
+    if let Some(id) = session.session_id.take() {
+        session.session_id = Some(qualify(executor, &id));
+    }
+    if let Some(root) = session.root_session_id.take() {
+        session.root_session_id = Some(qualify(executor, &root));
+    }
+    session
 }
 
 fn diagnostics_of(outcome: &HookOutcome) -> Vec<String> {
@@ -224,11 +269,7 @@ fn validity_domain(project_root: &Path) -> String {
     }
 }
 
-fn dispatch_call(
-    kernel: &Kernel,
-    session: &normalize::SessionCtx,
-    tool: DispatchTool,
-) -> HookOutcome {
+fn dispatch_call(kernel: &Kernel, session: &SessionCtx, tool: DispatchTool) -> HookOutcome {
     let Some(paths) = dispatch_paths(session.cwd.as_deref(), &kernel.forge_home) else {
         hook_stderr("pre-tool-use：cwd 缺失或不可达，派发调用原样放行（spec 3.7 跨目录限制）");
         return HookOutcome::Pass;
@@ -256,7 +297,7 @@ fn dispatch_call(
     }
 }
 
-fn worker_start_entry(kernel: &Kernel, session: &normalize::SessionCtx) -> HookOutcome {
+fn worker_start_entry(kernel: &Kernel, session: &SessionCtx) -> HookOutcome {
     if !session.is_worker {
         return HookOutcome::Pass;
     }
@@ -299,7 +340,7 @@ fn worker_start_entry(kernel: &Kernel, session: &normalize::SessionCtx) -> HookO
     }
 }
 
-fn worker_start_merged_entry(kernel: &Kernel, session: &normalize::SessionCtx) -> HookOutcome {
+fn worker_start_merged_entry(kernel: &Kernel, session: &SessionCtx) -> HookOutcome {
     if !session.is_worker {
         return HookOutcome::Pass;
     }
@@ -345,7 +386,7 @@ fn worker_start_merged_entry(kernel: &Kernel, session: &normalize::SessionCtx) -
 
 fn worker_stop_entry(
     kernel: &Kernel,
-    session: &normalize::SessionCtx,
+    session: &SessionCtx,
     transcript_path: Option<&str>,
 ) -> HookOutcome {
     let Some(session_id) = session.session_id.as_deref() else {
@@ -453,7 +494,7 @@ fn stop_entry(kernel: &Kernel, input: &normalize::StopInput, label: &'static str
 
 /// worker 会话（Antigravity 子代理）的容器对账会话号：用 agent 应用根会话号反查活跃绑定，
 /// 子代理标识仍用其自身会话号（与 Claude 的 `session_id` + `agent_id` 模型对齐）。
-fn worker_session_id(session: &normalize::SessionCtx) -> Option<&str> {
+fn worker_session_id(session: &SessionCtx) -> Option<&str> {
     session
         .root_session_id
         .as_deref()
@@ -462,11 +503,7 @@ fn worker_session_id(session: &normalize::SessionCtx) -> Option<&str> {
 
 /// `pre-tool-use` 的 MCP 支路：拦 Studio MCP 工具时并入会话参数后放行——零查库、
 /// 零绑定、不承载业务判定（design §3.0 节点①）；派发支路走 `dispatch_call`。
-fn pre_tool_use(
-    merge: SessionParamMerge,
-    session: &normalize::SessionCtx,
-    call: &ToolCall,
-) -> HookOutcome {
+fn pre_tool_use(merge: SessionParamMerge, session: &SessionCtx, call: &ToolCall) -> HookOutcome {
     let ToolCall::StudioMcp {
         tool_name: _,
         input,
@@ -494,7 +531,7 @@ fn pre_tool_use(
 }
 
 /// 并入的会话参数：带前缀会话号、工作目录（覆盖模型自填的同名值），子代理另带标识与类型。
-fn session_params(session: &normalize::SessionCtx) -> Map<String, Value> {
+fn session_params(session: &SessionCtx) -> Map<String, Value> {
     let mut params = Map::new();
     if let Some(session_id) = session.session_id.as_ref() {
         params.insert("session_id".to_owned(), Value::String(session_id.clone()));
