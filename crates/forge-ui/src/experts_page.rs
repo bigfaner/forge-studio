@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use forge_agents::{AGENTS, EXPERTS, Scope, agents_dir, expert_file, render_expert};
+use forge_agents::{AGENTS, EXPERTS, ViewStatus};
 use gpui_kit::base::text::markdown;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
@@ -8,8 +8,9 @@ use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    InteractiveElement as _, IntoElement, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    div, px,
 };
 
 use crate::Studio;
@@ -110,6 +111,9 @@ impl ExpertsState {
 pub struct ExpertsPage {
     state: ExpertsState,
     search: Entity<InputState>,
+    panel: widgets::FloatingPanelState,
+    panel_drag: Option<(f32, f32)>,
+    panel_moved: f32,
     _search_events: Subscription,
 }
 
@@ -151,6 +155,9 @@ pub fn build(
         ExpertsPage {
             state,
             search,
+            panel: widgets::FloatingPanelState::docked(),
+            panel_drag: None,
+            panel_moved: 0.0,
             _search_events: search_events,
         }
     })
@@ -185,37 +192,16 @@ fn expert_source(name: &str) -> Option<&'static str> {
         .map(|(_, source)| *source)
 }
 
-fn expert_install_path(
-    definition: &forge_agents::AgentDefinition,
-    root: &Path,
-    name: &str,
-) -> PathBuf {
-    let dir = agents_dir(definition, Scope::User, root);
-    expert_file(definition, &dir, name)
-}
-
-fn markdown_block(source: &str) -> AnyElement {
-    div()
-        .flex_1()
-        .min_h_0()
-        .p_4()
-        .child(markdown(source))
-        .into_any_element()
-}
-
-fn agent_render_block(cx: &App, source: &str, agent_ix: usize, install_path: &Path) -> AnyElement {
+fn agent_render_block(cx: &App, view: &forge_agents::ExpertView) -> AnyElement {
     let theme = cx.theme();
     let mono = theme.mono_font_family.clone();
     let muted = theme.muted_foreground;
-    let definition = AGENTS[agent_ix].definition();
-    let path_label = install_path.display().to_string();
-    let rendered = match render_expert(definition, source) {
-        Ok(output) => output,
-        Err(error) => error.to_string(),
+    let path_label = view.target_file.display().to_string();
+    let artifact = match &view.status {
+        ViewStatus::Unavailable(reason) => reason.clone(),
+        ViewStatus::Ready => view.artifact_text.clone(),
     };
     v_flex()
-        .flex_1()
-        .min_h_0()
         .child(
             div()
                 .font_family(mono)
@@ -225,7 +211,16 @@ fn agent_render_block(cx: &App, source: &str, agent_ix: usize, install_path: &Pa
                 .py(px(6.))
                 .child(path_label),
         )
-        .child(widgets::mono_text_block(cx, &rendered))
+        .child(widgets::mono_text_lines(cx, &artifact))
+        .into_any_element()
+}
+
+fn markdown_block(source: &str) -> AnyElement {
+    div()
+        .flex_1()
+        .min_h_0()
+        .p_4()
+        .child(markdown(source))
         .into_any_element()
 }
 
@@ -302,6 +297,45 @@ fn render_toolbar(
 }
 
 impl ExpertsPage {
+    fn floating_panel(
+        &mut self,
+        cx: &mut Context<Self>,
+        fields: &[widgets::NoteField],
+    ) -> AnyElement {
+        let panel_down = cx.listener(|page, event: &MouseDownEvent, _, _| {
+            page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));
+            page.panel_moved = 0.0;
+        });
+        let panel_move = cx.listener(|page, event: &MouseMoveEvent, _, cx| {
+            let Some((last_x, last_y)) = page.panel_drag else {
+                return;
+            };
+            let dx = event.position.x.as_f32() - last_x;
+            let dy = event.position.y.as_f32() - last_y;
+            page.panel.dx = (page.panel.dx - dx).max(0.0);
+            page.panel.dy = (page.panel.dy - dy).max(0.0);
+            page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));
+            page.panel_moved += dx.abs() + dy.abs();
+            cx.notify();
+        });
+        let panel_up = cx.listener(|page, _: &MouseUpEvent, _, cx| {
+            if page.panel_moved < 4.0 {
+                page.panel.collapsed = !page.panel.collapsed;
+            }
+            page.panel_drag = None;
+            cx.notify();
+        });
+        widgets::floating_note_panel(
+            cx,
+            "落盘差异说明",
+            fields,
+            self.panel,
+            panel_down,
+            panel_move,
+            panel_up,
+        )
+    }
+
     fn render_list(&mut self, root: &Path, cx: &mut Context<Self>) -> AnyElement {
         let entries = catalog::experts();
         let visible: Vec<&Entry> = self.state.visible(&entries);
@@ -366,12 +400,29 @@ impl ExpertsPage {
         let preview_agent_ix = self.state.preview_agent_ix;
         let toolbar = render_toolbar(view, preview_agent_ix, cx);
         let source = expert_source(&name).unwrap_or("");
-        let content = match view {
-            ExpertView::MarkdownPreview => markdown_block(source),
+        let rows: Vec<AnyElement> = match view {
+            ExpertView::MarkdownPreview => vec![markdown_block(source).into_any_element()],
             ExpertView::AgentRender => {
-                let definition = AGENTS[preview_agent_ix].definition();
-                let install_path = expert_install_path(definition, root, &name);
-                agent_render_block(cx, source, preview_agent_ix, &install_path)
+                let expert_view = catalog::expert_view(preview_agent_ix, root, &name);
+                let note_fields = catalog::expert_note_fields(&expert_view);
+                vec![
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .id("expert-content")
+                                .overflow_y_scroll()
+                                .child(agent_render_block(cx, &expert_view)),
+                        )
+                        .when(!note_fields.is_empty(), |area| {
+                            area.child(self.floating_panel(cx, &note_fields).into_any_element())
+                        })
+                        .into_any_element(),
+                ]
             }
         };
         v_flex()
@@ -380,15 +431,7 @@ impl ExpertsPage {
             .min_w_0()
             .child(head)
             .child(toolbar)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .min_w_0()
-                    .id("expert-content")
-                    .overflow_y_scroll()
-                    .child(content),
-            )
+            .children(rows)
             .into_any_element()
     }
 }
@@ -555,19 +598,21 @@ mod tests {
     }
 
     #[test]
-    fn expert_install_path_follows_agent_expert_file_shape() {
+    fn expert_view_target_file_follows_agent_expert_file_shape() {
+        use forge_agents::{Scope, agents_dir};
+
         let (name, _) = EXPERTS[0];
         let root = std::env::temp_dir();
-        for agent in AGENTS {
-            let definition = agent.definition();
-            let dir = agents_dir(definition, Scope::User, &root);
-            let path = expert_install_path(definition, &root, name);
-            let nested = definition.install.expert_file.nested_file;
+        for (ix, agent) in AGENTS.iter().enumerate() {
+            let def = agent.definition();
+            let view = catalog::expert_view(ix, &root, name);
+            let dir = agents_dir(def, Scope::User, &root);
+            let nested = def.install.expert_file.nested_file;
             if let Some(nested) = nested {
-                assert_eq!(path, dir.join(name).join(nested));
+                assert_eq!(view.target_file, dir.join(name).join(nested));
             } else {
-                let extension = definition.install.expert_file.extension;
-                assert_eq!(path, dir.join(format!("{name}.{extension}")));
+                let extension = def.install.expert_file.extension;
+                assert_eq!(view.target_file, dir.join(format!("{name}.{extension}")));
             }
         }
     }

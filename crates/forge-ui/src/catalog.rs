@@ -4,10 +4,87 @@ use forge_agents::{
     AGENTS, AgentDefinition, EXPERTS, SKILLS, Scope, agents_dir, is_expert_file_installed,
 };
 
+use crate::widgets;
+
 #[derive(Debug)]
 pub struct Entry {
     pub name: &'static str,
     pub description: &'static str,
+}
+
+#[must_use]
+pub fn skill_view(agent_ix: usize, root: &Path, name: &str) -> forge_agents::SkillView {
+    let agent = AGENTS.get(agent_ix).copied().unwrap_or(AGENTS[0]);
+    forge_agents::skill_view(
+        agent.definition(),
+        root,
+        name,
+        skill_source(name).unwrap_or(""),
+    )
+}
+
+#[must_use]
+pub fn expert_view(agent_ix: usize, root: &Path, name: &str) -> forge_agents::ExpertView {
+    let agent = AGENTS.get(agent_ix).copied().unwrap_or(AGENTS[0]);
+    forge_agents::expert_view(
+        agent.definition(),
+        root,
+        name,
+        expert_source(name).unwrap_or(""),
+    )
+}
+
+#[must_use]
+pub fn skill_note_fields(view: &forge_agents::SkillView) -> Vec<widgets::NoteField> {
+    view.files
+        .iter()
+        .filter_map(|file| {
+            file.condition.map(|text| widgets::NoteField {
+                name: file.rel_path.clone(),
+                text: text.to_string(),
+            })
+        })
+        .collect()
+}
+
+#[must_use]
+pub fn expert_note_fields(view: &forge_agents::ExpertView) -> Vec<widgets::NoteField> {
+    let mut fields: Vec<widgets::NoteField> = view
+        .extra_fields
+        .iter()
+        .map(|(name, text)| widgets::NoteField {
+            name: (*name).to_string(),
+            text: format!("{text}（触发条件：始终）"),
+        })
+        .collect();
+    fields.push(widgets::NoteField {
+        name: "sandbox_mode".to_string(),
+        text: match view.sandbox_mode {
+            Some(mode) => format!("只读专家时追加 sandbox_mode: {mode}"),
+            None => "非只读专家不追加 sandbox_mode".to_string(),
+        },
+    });
+    if let Some(note) = view.mcp_tool_note {
+        fields.push(widgets::NoteField {
+            name: "MCP 工具".to_string(),
+            text: note.to_string(),
+        });
+    }
+    fields
+}
+
+fn skill_source(name: &str) -> Option<&'static str> {
+    SKILLS
+        .iter()
+        .find(|(skill, _)| *skill == name)
+        .map(|(_, source)| *source)
+}
+
+fn expert_source(name: &str) -> Option<&'static str> {
+    EXPERTS
+        .iter()
+        .find(|(expert, _)| *expert == name)
+        .map(|(_, source)| *source)
 }
 
 #[must_use]

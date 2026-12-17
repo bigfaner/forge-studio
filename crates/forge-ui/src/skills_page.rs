@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use forge_agents::{AGENTS, Agent, SKILLS, render_skill_files};
+use forge_agents::{AGENTS, SKILLS, ViewStatus};
 use gpui_kit::base::text::markdown;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
@@ -9,8 +9,9 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    InteractiveElement as _, IntoElement, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    div, px,
 };
 
 use crate::Studio;
@@ -114,6 +115,9 @@ impl SkillsState {
 pub struct SkillsPage {
     state: SkillsState,
     search: Entity<InputState>,
+    panel: widgets::FloatingPanelState,
+    panel_drag: Option<(f32, f32)>,
+    panel_moved: f32,
     _search_events: Subscription,
 }
 
@@ -151,6 +155,9 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> 
         SkillsPage {
             state,
             search,
+            panel: widgets::FloatingPanelState::docked(),
+            panel_drag: None,
+            panel_moved: 0.0,
             _search_events: search_events,
         }
     })
@@ -185,24 +192,15 @@ fn skill_source(name: &str) -> Option<&'static str> {
         .map(|(_, source)| *source)
 }
 
-fn preview_agent(index: usize) -> Agent {
-    AGENTS.get(index).copied().unwrap_or(AGENTS[0])
-}
-
-fn agent_render_block(cx: &App, source: &str, agent_ix: usize) -> AnyElement {
+fn agent_render_block(cx: &App, view: &forge_agents::SkillView) -> AnyElement {
     let theme = cx.theme();
     let mono = theme.mono_font_family.clone();
     let muted = theme.muted_foreground;
-    let definition = preview_agent(agent_ix).definition();
-    match render_skill_files(definition, source) {
-        Ok(files) => v_flex()
-            .flex_1()
-            .min_h_0()
-            .children(files.iter().map(|(path, content)| {
-                let label = path.display().to_string();
-                let text = content.clone();
+    match &view.status {
+        ViewStatus::Unavailable(reason) => widgets::mono_text_block(cx, reason).into_any_element(),
+        ViewStatus::Ready => v_flex()
+            .children(view.files.iter().map(|file| {
                 v_flex()
-                    .flex_shrink_0()
                     .child(
                         div()
                             .font_family(mono.clone())
@@ -210,12 +208,11 @@ fn agent_render_block(cx: &App, source: &str, agent_ix: usize) -> AnyElement {
                             .text_color(muted)
                             .px(px(16.))
                             .py(px(6.))
-                            .child(label),
+                            .child(file.rel_path.clone()),
                     )
-                    .child(widgets::mono_text_block(cx, &text))
+                    .child(widgets::mono_text_lines(cx, &file.text))
             }))
             .into_any_element(),
-        Err(error) => widgets::mono_text_block(cx, &error.to_string()).into_any_element(),
     }
 }
 
@@ -256,16 +253,15 @@ fn detail_head(cx: &App, name: &str, badges: &[widgets::InstallBadge]) -> AnyEle
 fn render_toolbar(
     view: SkillView,
     preview_agent_ix: usize,
+    target_dir: Option<String>,
     cx: &mut Context<SkillsPage>,
 ) -> AnyElement {
-    let border = cx.theme().border;
-    h_flex()
-        .flex_shrink_0()
-        .px(px(16.))
-        .py(px(8.))
+    let theme = cx.theme();
+    let border = theme.border;
+    let mono = theme.mono_font_family.clone();
+    let muted = theme.muted_foreground;
+    let segments = h_flex()
         .gap_2()
-        .border_b_1()
-        .border_color(border)
         .child(
             widgets::segmented(
                 "skills-view-seg",
@@ -297,11 +293,71 @@ fn render_toolbar(
                 )
                 .into_any_element(),
             )
+        });
+    h_flex()
+        .flex_shrink_0()
+        .px(px(16.))
+        .py(px(8.))
+        .gap_2()
+        .justify_between()
+        .border_b_1()
+        .border_color(border)
+        .child(segments.flex_shrink_0())
+        .when_some(target_dir, |row, dir| {
+            row.child(
+                div()
+                    .min_w_0()
+                    .flex_shrink_1()
+                    .font_family(mono)
+                    .text_size(px(11.5))
+                    .text_color(muted)
+                    .text_ellipsis()
+                    .child(dir),
+            )
         })
         .into_any_element()
 }
 
 impl SkillsPage {
+    fn floating_panel(
+        &mut self,
+        cx: &mut Context<Self>,
+        fields: &[widgets::NoteField],
+    ) -> AnyElement {
+        let panel_down = cx.listener(|page, event: &MouseDownEvent, _, _| {
+            page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));
+            page.panel_moved = 0.0;
+        });
+        let panel_move = cx.listener(|page, event: &MouseMoveEvent, _, cx| {
+            let Some((last_x, last_y)) = page.panel_drag else {
+                return;
+            };
+            let dx = event.position.x.as_f32() - last_x;
+            let dy = event.position.y.as_f32() - last_y;
+            page.panel.dx = (page.panel.dx - dx).max(0.0);
+            page.panel.dy = (page.panel.dy - dy).max(0.0);
+            page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));
+            page.panel_moved += dx.abs() + dy.abs();
+            cx.notify();
+        });
+        let panel_up = cx.listener(|page, _: &MouseUpEvent, _, cx| {
+            if page.panel_moved < 4.0 {
+                page.panel.collapsed = !page.panel.collapsed;
+            }
+            page.panel_drag = None;
+            cx.notify();
+        });
+        widgets::floating_note_panel(
+            cx,
+            "落盘差异说明",
+            fields,
+            self.panel,
+            panel_down,
+            panel_move,
+            panel_up,
+        )
+    }
+
     fn render_list(&mut self, root: &Path, cx: &mut Context<Self>) -> AnyElement {
         let entries = catalog::skills();
         let visible: Vec<&Entry> = self.state.visible(&entries);
@@ -369,15 +425,21 @@ impl SkillsPage {
         }];
         let view = self.state.view;
         let preview_agent_ix = self.state.preview_agent_ix;
-        let toolbar = render_toolbar(view, preview_agent_ix, cx);
+        let skill_view = catalog::skill_view(preview_agent_ix, root, &name);
+        let target_dir =
+            (view == SkillView::AgentRender).then(|| skill_view.target_dir.display().to_string());
+        let toolbar = render_toolbar(view, preview_agent_ix, target_dir, cx);
         let tree = widgets::file_list(cx, "技能包文件 (1)", &files, Some("SKILL.md"), |_, _, _| {});
         let source = skill_source(&name).unwrap_or("");
+        let note_fields = catalog::skill_note_fields(&skill_view);
+        let show_panel = view == SkillView::AgentRender;
         let content = match view {
             SkillView::Source => widgets::mono_text_block(cx, source).into_any_element(),
             SkillView::MarkdownPreview => markdown_block(source),
-            SkillView::AgentRender => agent_render_block(cx, source, preview_agent_ix),
+            SkillView::AgentRender => agent_render_block(cx, &skill_view),
         };
         v_flex()
+            .relative()
             .flex_1()
             .min_h_0()
             .min_w_0()
@@ -407,6 +469,9 @@ impl SkillsPage {
                             .child(content),
                     ),
             )
+            .when(show_panel, |column| {
+                column.child(self.floating_panel(cx, &note_fields).into_any_element())
+            })
             .into_any_element()
     }
 }

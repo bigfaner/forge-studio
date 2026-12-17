@@ -8,8 +8,8 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    px,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 #[must_use]
@@ -169,6 +169,133 @@ pub fn mono_text_block(cx: &App, text: &str) -> impl IntoElement {
         .text_size(px(12.5))
         .text_color(theme.foreground)
         .child(text)
+}
+
+#[must_use]
+pub fn mono_text_lines(cx: &App, text: &str) -> impl IntoElement {
+    let theme = cx.theme();
+    let mono = theme.mono_font_family.clone();
+    let popover = theme.popover;
+    let text = text.to_string();
+    div()
+        .px(px(14.))
+        .py(px(12.))
+        .bg(popover)
+        .font_family(mono)
+        .text_size(px(12.5))
+        .text_color(theme.foreground)
+        .child(text)
+}
+
+#[derive(Clone, Debug)]
+pub struct NoteField {
+    pub name: String,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FloatingPanelState {
+    pub collapsed: bool,
+    pub dx: f32,
+    pub dy: f32,
+}
+
+impl FloatingPanelState {
+    #[must_use]
+    pub fn docked() -> Self {
+        Self {
+            collapsed: false,
+            dx: 16.0,
+            dy: 16.0,
+        }
+    }
+}
+
+#[must_use]
+pub fn floating_note_panel(
+    cx: &App,
+    title: &str,
+    fields: &[NoteField],
+    state: FloatingPanelState,
+    on_down: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    on_move: impl Fn(&MouseMoveEvent, &mut Window, &mut App) + 'static,
+    on_up: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let theme = cx.theme();
+    let mono = theme.mono_font_family.clone();
+    let muted = theme.muted_foreground;
+    let border = theme.border;
+    let popover = theme.popover;
+    let radius = theme.radius;
+    let title = title.to_string();
+    let hint = if state.collapsed { "展开" } else { "收起" };
+    let rows = fields.to_vec();
+    let header = h_flex()
+        .on_mouse_down(MouseButton::Left, on_down)
+        .on_mouse_move(on_move)
+        .on_mouse_up(MouseButton::Left, on_up)
+        .justify_between()
+        .px(px(14.))
+        .py(px(7.))
+        .gap_2()
+        .border_b_1()
+        .border_color(border)
+        .child(
+            div()
+                .text_size(px(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .child(
+            div()
+                .font_family(mono.clone())
+                .text_size(px(11.))
+                .text_color(muted)
+                .child(hint),
+        );
+    v_flex()
+        .absolute()
+        .right(px(state.dx.max(0.0)))
+        .bottom(px(state.dy.max(0.0)))
+        .w(px(520.))
+        .when(state.collapsed, |panel| panel.w(px(240.)))
+        .opacity(0.88)
+        .bg(popover)
+        .border_1()
+        .border_color(border)
+        .rounded(radius)
+        .overflow_hidden()
+        .child(header)
+        .when(!state.collapsed, |panel| {
+            panel.children(rows.chunks(2).map(|pair| {
+                h_flex()
+                    .px(px(14.))
+                    .py(px(6.))
+                    .gap_3()
+                    .children(pair.iter().map(|field| {
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .font_family(mono.clone())
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(12.))
+                                    .child(field.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_size(px(12.))
+                                    .text_color(muted)
+                                    .child(field.text.clone()),
+                            )
+                    }))
+            }))
+        })
+        .into_any_element()
 }
 
 #[derive(Clone, Copy, Debug)]
