@@ -7,9 +7,9 @@ use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    Anchor, AnyElement, App, ClickEvent, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, anchored, deferred, div, point, px,
 };
 
 #[must_use]
@@ -214,12 +214,11 @@ impl FloatingPanelState {
 #[must_use]
 pub fn floating_note_panel(
     cx: &App,
+    window: &Window,
     title: &str,
     fields: &[NoteField],
     state: FloatingPanelState,
     on_down: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-    on_move: impl Fn(&MouseMoveEvent, &mut Window, &mut App) + 'static,
-    on_up: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let theme = cx.theme();
     let mono = theme.mono_font_family.clone();
@@ -232,14 +231,13 @@ pub fn floating_note_panel(
     let rows = fields.to_vec();
     let header = h_flex()
         .on_mouse_down(MouseButton::Left, on_down)
-        .on_mouse_move(on_move)
-        .on_mouse_up(MouseButton::Left, on_up)
-        .justify_between()
         .px(px(14.))
         .py(px(7.))
         .gap_2()
-        .border_b_1()
-        .border_color(border)
+        .whitespace_nowrap()
+        .when(!state.collapsed, |bar| {
+            bar.justify_between().border_b_1().border_color(border)
+        })
         .child(
             div()
                 .text_size(px(12.5))
@@ -253,21 +251,13 @@ pub fn floating_note_panel(
                 .text_color(muted)
                 .child(hint),
         );
-    v_flex()
-        .absolute()
-        .right(px(state.dx.max(0.0)))
-        .bottom(px(state.dy.max(0.0)))
-        .w(px(520.))
-        .when(state.collapsed, |panel| panel.w(px(240.)))
-        .opacity(0.88)
-        .bg(popover)
-        .border_1()
-        .border_color(border)
-        .rounded(radius)
-        .overflow_hidden()
-        .child(header)
-        .when(!state.collapsed, |panel| {
-            panel.children(rows.chunks(2).map(|pair| {
+    let panel = if state.collapsed {
+        v_flex().child(header)
+    } else {
+        v_flex()
+            .w(px(520.))
+            .child(header)
+            .children(rows.chunks(2).map(|pair| {
                 h_flex()
                     .px(px(14.))
                     .py(px(6.))
@@ -294,8 +284,27 @@ pub fn floating_note_panel(
                             )
                     }))
             }))
-        })
-        .into_any_element()
+    };
+    let viewport = window.viewport_size();
+    deferred(
+        anchored()
+            .anchor(Anchor::BottomRight)
+            .position(point(
+                viewport.width - px(state.dx.max(0.0)),
+                viewport.height - px(state.dy.max(0.0)),
+            ))
+            .child(
+                panel
+                    .bg(popover)
+                    .border_1()
+                    .border_color(border)
+                    .rounded(radius)
+                    .overflow_hidden()
+                    .shadow_md(),
+            ),
+    )
+    .with_priority(gpui_kit::base::POPUP_PRIORITY)
+    .into_any_element()
 }
 
 #[derive(Clone, Copy, Debug)]

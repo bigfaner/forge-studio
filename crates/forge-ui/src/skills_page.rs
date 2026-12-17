@@ -8,10 +8,10 @@ use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
-    div, px,
+    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FontWeight,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, div, px,
 };
 
 use crate::Studio;
@@ -46,20 +46,23 @@ pub fn view_of(index: usize) -> SkillView {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SkillsState {
     pub selected: Option<String>,
     pub query: String,
     pub view: SkillView,
     pub preview_agent_ix: usize,
+    pub panel: widgets::FloatingPanelState,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum SkillsEvent {
     Select(Option<String>),
     Query(String),
     SetView(SkillView),
     SetPreviewAgent(usize),
+    ToggleNotePanel,
+    MoveNotePanel { dx: f32, dy: f32 },
 }
 
 impl SkillsState {
@@ -70,6 +73,7 @@ impl SkillsState {
             query: String::new(),
             view: SkillView::Source,
             preview_agent_ix: 0,
+            panel: widgets::FloatingPanelState::docked(),
         }
     }
 
@@ -90,6 +94,11 @@ impl SkillsState {
             SkillsEvent::SetView(view) => state.view = view,
             SkillsEvent::SetPreviewAgent(index) => {
                 state.preview_agent_ix = index.min(AGENTS.len().saturating_sub(1));
+            }
+            SkillsEvent::ToggleNotePanel => state.panel.collapsed = !state.panel.collapsed,
+            SkillsEvent::MoveNotePanel { dx, dy } => {
+                state.panel.dx = (state.panel.dx - dx).max(0.0);
+                state.panel.dy = (state.panel.dy - dy).max(0.0);
             }
         }
         state
@@ -115,7 +124,6 @@ impl SkillsState {
 pub struct SkillsPage {
     state: SkillsState,
     search: Entity<InputState>,
-    panel: widgets::FloatingPanelState,
     panel_drag: Option<(f32, f32)>,
     panel_moved: f32,
     _search_events: Subscription,
@@ -155,7 +163,6 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> 
         SkillsPage {
             state,
             search,
-            panel: widgets::FloatingPanelState::docked(),
             panel_drag: None,
             panel_moved: 0.0,
             _search_events: search_events,
@@ -319,42 +326,23 @@ fn render_toolbar(
 }
 
 impl SkillsPage {
-    fn floating_panel(
+    fn panel_down_listener(
         &mut self,
         cx: &mut Context<Self>,
+        window: &Window,
         fields: &[widgets::NoteField],
     ) -> AnyElement {
-        let panel_down = cx.listener(|page, event: &MouseDownEvent, _, _| {
+        let on_down = cx.listener(|page, event: &MouseDownEvent, _, _| {
             page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));
             page.panel_moved = 0.0;
         });
-        let panel_move = cx.listener(|page, event: &MouseMoveEvent, _, cx| {
-            let Some((last_x, last_y)) = page.panel_drag else {
-                return;
-            };
-            let dx = event.position.x.as_f32() - last_x;
-            let dy = event.position.y.as_f32() - last_y;
-            page.panel.dx = (page.panel.dx - dx).max(0.0);
-            page.panel.dy = (page.panel.dy - dy).max(0.0);
-            page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));
-            page.panel_moved += dx.abs() + dy.abs();
-            cx.notify();
-        });
-        let panel_up = cx.listener(|page, _: &MouseUpEvent, _, cx| {
-            if page.panel_moved < 4.0 {
-                page.panel.collapsed = !page.panel.collapsed;
-            }
-            page.panel_drag = None;
-            cx.notify();
-        });
         widgets::floating_note_panel(
             cx,
+            window,
             "落盘差异说明",
             fields,
-            self.panel,
-            panel_down,
-            panel_move,
-            panel_up,
+            self.state.panel,
+            on_down,
         )
     }
 
@@ -399,23 +387,61 @@ impl SkillsPage {
             .into_any_element()
     }
 
-    fn render_detail(&mut self, root: &Path, cx: &mut Context<Self>) -> AnyElement {
+    fn with_panel_tracking(container: Div, cx: &mut Context<Self>) -> Div {
+        let on_move = cx.listener(|page, event: &MouseMoveEvent, _, cx| {
+            let Some((last_x, last_y)) = page.panel_drag else {
+                return;
+            };
+            let dx = event.position.x.as_f32() - last_x;
+            let dy = event.position.y.as_f32() - last_y;
+            page.state = page
+                .state
+                .clone()
+                .apply(SkillsEvent::MoveNotePanel { dx, dy }, &catalog::skills());
+            page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));
+            page.panel_moved += dx.abs() + dy.abs();
+            cx.notify();
+        });
+        let on_up = cx.listener(|page, _: &MouseUpEvent, _, cx| {
+            if page.panel_moved < 4.0 {
+                page.state = page
+                    .state
+                    .clone()
+                    .apply(SkillsEvent::ToggleNotePanel, &catalog::skills());
+            }
+            page.panel_drag = None;
+            cx.notify();
+        });
+        container
+            .on_mouse_move(on_move)
+            .on_mouse_up(MouseButton::Left, on_up)
+    }
+
+    fn render_detail(
+        &mut self,
+        root: &Path,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, Option<AnyElement>) {
         let theme = cx.theme().clone();
         let muted = theme.muted_foreground;
         let border = theme.border;
         let Some(name) = self.state.selected.clone() else {
-            return v_flex()
-                .flex_1()
-                .min_h_0()
-                .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(muted)
-                        .child("请选择一个技能"),
-                )
-                .into_any_element();
+            return (
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(muted)
+                            .child("请选择一个技能"),
+                    )
+                    .into_any_element(),
+                None,
+            );
         };
         let badges = skill_badges(root, &name);
         let head = detail_head(cx, &name, &badges);
@@ -438,52 +464,57 @@ impl SkillsPage {
             SkillView::MarkdownPreview => markdown_block(source),
             SkillView::AgentRender => agent_render_block(cx, &skill_view),
         };
-        v_flex()
-            .relative()
+        let detail = v_flex()
             .flex_1()
             .min_h_0()
             .min_w_0()
             .child(head)
             .child(toolbar)
             .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        v_flex()
-                            .w(px(210.))
-                            .flex_shrink_0()
-                            .self_stretch()
-                            .border_r_1()
-                            .border_color(border)
-                            .p_2()
-                            .child(tree),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .self_stretch()
-                            .min_w_0()
-                            .id("skill-content")
-                            .overflow_y_scroll()
-                            .child(content),
-                    ),
-            )
-            .when(show_panel, |column| {
-                column.child(self.floating_panel(cx, &note_fields).into_any_element())
-            })
-            .into_any_element()
+                div().relative().flex_1().min_h_0().child(
+                    h_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .child(
+                            v_flex()
+                                .w(px(210.))
+                                .flex_shrink_0()
+                                .self_stretch()
+                                .border_r_1()
+                                .border_color(border)
+                                .p_2()
+                                .child(tree),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .self_stretch()
+                                .min_w_0()
+                                .id("skill-content")
+                                .overflow_y_scroll()
+                                .child(content),
+                        ),
+                ),
+            );
+        let panel = show_panel.then(|| {
+            self.panel_down_listener(cx, window, &note_fields)
+                .into_any_element()
+        });
+        (
+            Self::with_panel_tracking(detail, cx).into_any_element(),
+            panel,
+        )
     }
 }
 
 impl Render for SkillsPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let entries = catalog::skills();
         let count = format!("{} 项", self.state.visible(&entries).len());
         let root = user_root();
         let list = self.render_list(&root, cx);
-        let detail = self.render_detail(&root, cx);
+        let (detail, panel) = self.render_detail(&root, window, cx);
         let search = widgets::search_input(&self.search, 170.);
         let header = widgets::page_header(cx, "技能", &count, search.into_any_element());
         v_flex()
@@ -493,11 +524,18 @@ impl Render for SkillsPage {
             .bg(theme.background)
             .child(header)
             .child(
-                div().flex_1().min_h_0().child(
-                    h_resizable("skills-split")
-                        .child(resizable_panel().size(px(285.)).flex_none().child(list))
-                        .child(resizable_panel().child(detail)),
-                ),
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div().flex_1().min_h_0().child(
+                            h_resizable("skills-split")
+                                .child(resizable_panel().size(px(285.)).flex_none().child(list))
+                                .child(resizable_panel().child(detail)),
+                        ),
+                    )
+                    .children(panel),
             )
     }
 }
@@ -525,6 +563,14 @@ mod tests {
         assert_eq!(state.selected.as_deref(), Some("a"));
         assert_eq!(state.query, "");
         assert_eq!(state.view, SkillView::Source);
+    }
+
+    #[test]
+    fn initial_docks_note_panel_expanded_at_corner() {
+        let state = SkillsState::initial(&[]);
+        assert!(!state.panel.collapsed);
+        assert_eq!(state.panel.dx, 16.0);
+        assert_eq!(state.panel.dy, 16.0);
     }
 
     #[test]
@@ -623,6 +669,41 @@ mod tests {
     fn set_preview_agent_clamps_beyond_agents() {
         let state = SkillsState::initial(&[]).apply(SkillsEvent::SetPreviewAgent(99), &[]);
         assert_eq!(state.preview_agent_ix, AGENTS.len() - 1);
+    }
+
+    #[test]
+    fn toggle_note_panel_flips_collapsed() {
+        let state = SkillsState::initial(&[]);
+        let state = apply(&state, SkillsEvent::ToggleNotePanel, &[]);
+        assert!(state.panel.collapsed);
+        let state = apply(&state, SkillsEvent::ToggleNotePanel, &[]);
+        assert!(!state.panel.collapsed);
+    }
+
+    #[test]
+    fn move_note_panel_shifts_corner_offsets() {
+        let state = SkillsState::initial(&[]).apply(
+            SkillsEvent::MoveNotePanel {
+                dx: -24.0,
+                dy: -10.0,
+            },
+            &[],
+        );
+        assert_eq!(state.panel.dx, 40.0);
+        assert_eq!(state.panel.dy, 26.0);
+    }
+
+    #[test]
+    fn move_note_panel_clamps_at_zero() {
+        let state = SkillsState::initial(&[]).apply(
+            SkillsEvent::MoveNotePanel {
+                dx: f32::MAX,
+                dy: f32::MAX,
+            },
+            &[],
+        );
+        assert_eq!(state.panel.dx, 0.0);
+        assert_eq!(state.panel.dy, 0.0);
     }
 
     #[test]

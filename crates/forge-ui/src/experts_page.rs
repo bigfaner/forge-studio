@@ -8,9 +8,9 @@ use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
-    div, px,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, div, px,
 };
 
 use crate::Studio;
@@ -42,20 +42,23 @@ pub fn view_of(index: usize) -> ExpertView {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ExpertsState {
     pub selected: Option<String>,
     pub query: String,
     pub view: ExpertView,
     pub preview_agent_ix: usize,
+    pub panel: widgets::FloatingPanelState,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ExpertsEvent {
     Select(Option<String>),
     Query(String),
     SetView(ExpertView),
     SetPreviewAgent(usize),
+    ToggleNotePanel,
+    MoveNotePanel { dx: f32, dy: f32 },
 }
 
 impl ExpertsState {
@@ -66,6 +69,7 @@ impl ExpertsState {
             query: String::new(),
             view: ExpertView::MarkdownPreview,
             preview_agent_ix: 0,
+            panel: widgets::FloatingPanelState::docked(),
         }
     }
 
@@ -86,6 +90,11 @@ impl ExpertsState {
             ExpertsEvent::SetView(view) => state.view = view,
             ExpertsEvent::SetPreviewAgent(index) => {
                 state.preview_agent_ix = index.min(AGENTS.len().saturating_sub(1));
+            }
+            ExpertsEvent::ToggleNotePanel => state.panel.collapsed = !state.panel.collapsed,
+            ExpertsEvent::MoveNotePanel { dx, dy } => {
+                state.panel.dx = (state.panel.dx - dx).max(0.0);
+                state.panel.dy = (state.panel.dy - dy).max(0.0);
             }
         }
         state
@@ -111,7 +120,6 @@ impl ExpertsState {
 pub struct ExpertsPage {
     state: ExpertsState,
     search: Entity<InputState>,
-    panel: widgets::FloatingPanelState,
     panel_drag: Option<(f32, f32)>,
     panel_moved: f32,
     _search_events: Subscription,
@@ -155,7 +163,6 @@ pub fn build(
         ExpertsPage {
             state,
             search,
-            panel: widgets::FloatingPanelState::docked(),
             panel_drag: None,
             panel_moved: 0.0,
             _search_events: search_events,
@@ -297,42 +304,23 @@ fn render_toolbar(
 }
 
 impl ExpertsPage {
-    fn floating_panel(
+    fn panel_down_listener(
         &mut self,
         cx: &mut Context<Self>,
+        window: &Window,
         fields: &[widgets::NoteField],
     ) -> AnyElement {
-        let panel_down = cx.listener(|page, event: &MouseDownEvent, _, _| {
+        let on_down = cx.listener(|page, event: &MouseDownEvent, _, _| {
             page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));
             page.panel_moved = 0.0;
         });
-        let panel_move = cx.listener(|page, event: &MouseMoveEvent, _, cx| {
-            let Some((last_x, last_y)) = page.panel_drag else {
-                return;
-            };
-            let dx = event.position.x.as_f32() - last_x;
-            let dy = event.position.y.as_f32() - last_y;
-            page.panel.dx = (page.panel.dx - dx).max(0.0);
-            page.panel.dy = (page.panel.dy - dy).max(0.0);
-            page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));
-            page.panel_moved += dx.abs() + dy.abs();
-            cx.notify();
-        });
-        let panel_up = cx.listener(|page, _: &MouseUpEvent, _, cx| {
-            if page.panel_moved < 4.0 {
-                page.panel.collapsed = !page.panel.collapsed;
-            }
-            page.panel_drag = None;
-            cx.notify();
-        });
         widgets::floating_note_panel(
             cx,
+            window,
             "落盘差异说明",
             fields,
-            self.panel,
-            panel_down,
-            panel_move,
-            panel_up,
+            self.state.panel,
+            on_down,
         )
     }
 
@@ -377,7 +365,12 @@ impl ExpertsPage {
             .into_any_element()
     }
 
-    fn render_detail(&mut self, root: &Path, cx: &mut Context<Self>) -> AnyElement {
+    fn render_detail(
+        &mut self,
+        root: &Path,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
         let muted = theme.muted_foreground;
         let Some(name) = self.state.selected.clone() else {
@@ -405,11 +398,37 @@ impl ExpertsPage {
             ExpertView::AgentRender => {
                 let expert_view = catalog::expert_view(preview_agent_ix, root, &name);
                 let note_fields = catalog::expert_note_fields(&expert_view);
+                let on_panel_move = cx.listener(|page, event: &MouseMoveEvent, _, cx| {
+                    let Some((last_x, last_y)) = page.panel_drag else {
+                        return;
+                    };
+                    let dx = event.position.x.as_f32() - last_x;
+                    let dy = event.position.y.as_f32() - last_y;
+                    page.state = page
+                        .state
+                        .clone()
+                        .apply(ExpertsEvent::MoveNotePanel { dx, dy }, &catalog::experts());
+                    page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));
+                    page.panel_moved += dx.abs() + dy.abs();
+                    cx.notify();
+                });
+                let on_panel_up = cx.listener(|page, _: &MouseUpEvent, _, cx| {
+                    if page.panel_moved < 4.0 {
+                        page.state = page
+                            .state
+                            .clone()
+                            .apply(ExpertsEvent::ToggleNotePanel, &catalog::experts());
+                    }
+                    page.panel_drag = None;
+                    cx.notify();
+                });
                 vec![
                     div()
                         .relative()
                         .flex_1()
                         .min_h_0()
+                        .on_mouse_move(on_panel_move)
+                        .on_mouse_up(MouseButton::Left, on_panel_up)
                         .child(
                             div()
                                 .flex_1()
@@ -419,7 +438,10 @@ impl ExpertsPage {
                                 .child(agent_render_block(cx, &expert_view)),
                         )
                         .when(!note_fields.is_empty(), |area| {
-                            area.child(self.floating_panel(cx, &note_fields).into_any_element())
+                            area.child(
+                                self.panel_down_listener(cx, window, &note_fields)
+                                    .into_any_element(),
+                            )
                         })
                         .into_any_element(),
                 ]
@@ -437,13 +459,13 @@ impl ExpertsPage {
 }
 
 impl Render for ExpertsPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let entries = catalog::experts();
         let count = format!("{} 位", self.state.visible(&entries).len());
         let root = user_root();
         let list = self.render_list(&root, cx);
-        let detail = self.render_detail(&root, cx);
+        let detail = self.render_detail(&root, window, cx);
         let search = widgets::search_input(&self.search, 160.);
         let header = widgets::page_header(cx, "专家团", &count, search.into_any_element());
         v_flex()
@@ -491,6 +513,45 @@ mod tests {
     fn initial_without_entries_selects_nothing() {
         let state = ExpertsState::initial(&[]);
         assert_eq!(state.selected, None);
+    }
+
+    #[test]
+    fn initial_docks_note_panel_expanded_at_corner() {
+        let state = ExpertsState::initial(&[]);
+        assert!(!state.panel.collapsed);
+        assert_eq!(state.panel.dx, 16.0);
+        assert_eq!(state.panel.dy, 16.0);
+    }
+
+    #[test]
+    fn toggle_note_panel_flips_collapsed() {
+        let state = ExpertsState::initial(&[]);
+        let state = apply(&state, ExpertsEvent::ToggleNotePanel, &[]);
+        assert!(state.panel.collapsed);
+        let state = apply(&state, ExpertsEvent::ToggleNotePanel, &[]);
+        assert!(!state.panel.collapsed);
+    }
+
+    #[test]
+    fn move_note_panel_shifts_corner_offsets_and_clamps_at_zero() {
+        let state = ExpertsState::initial(&[]).apply(
+            ExpertsEvent::MoveNotePanel {
+                dx: -8.0,
+                dy: -30.0,
+            },
+            &[],
+        );
+        assert_eq!(state.panel.dx, 24.0);
+        assert_eq!(state.panel.dy, 46.0);
+        let state = state.apply(
+            ExpertsEvent::MoveNotePanel {
+                dx: f32::MAX,
+                dy: f32::MAX,
+            },
+            &[],
+        );
+        assert_eq!(state.panel.dx, 0.0);
+        assert_eq!(state.panel.dy, 0.0);
     }
 
     #[test]
