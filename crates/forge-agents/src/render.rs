@@ -95,13 +95,15 @@ pub fn render_expert_tools(
     }))
 }
 
-struct ExpertFrontmatter<'a> {
-    name: &'a str,
-    description: &'a str,
-    tools: Vec<&'a str>,
+pub(crate) struct ExpertFrontmatter<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) description: &'a str,
+    pub(crate) tools: Vec<&'a str>,
 }
 
-fn parse_expert_frontmatter(source: &str) -> Result<(ExpertFrontmatter<'_>, &str), RenderError> {
+pub(crate) fn parse_expert_frontmatter(
+    source: &str,
+) -> Result<(ExpertFrontmatter<'_>, &str), RenderError> {
     let rest = source
         .strip_prefix("---\n")
         .ok_or(RenderError::MalformedFrontmatter)?;
@@ -171,7 +173,7 @@ fn render_frontmatter_fields(
     Ok(out)
 }
 
-fn is_readonly_expert(tools: &[&str]) -> bool {
+pub(crate) fn is_readonly_expert(tools: &[&str]) -> bool {
     !tools
         .iter()
         .any(|tool| matches!(*tool, "write" | "edit" | "pwsh"))
@@ -219,7 +221,7 @@ pub fn render_expert(definition: &AgentDefinition, canonical: &str) -> Result<St
     }
 }
 
-fn has_disable_model_invocation(canonical: &str) -> bool {
+pub(crate) fn has_disable_model_invocation(canonical: &str) -> bool {
     let rest = canonical
         .strip_prefix("---\n")
         .or_else(|| canonical.strip_prefix("---\r\n"));

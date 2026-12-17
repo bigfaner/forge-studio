@@ -12,12 +12,13 @@ mod layout;
 mod normalize;
 mod probe;
 mod render;
+mod views;
 
 pub use assets::{EXPERTS, SKILLS, TENETS};
 pub use definition::{
-    AGENTS, Agent, AgentDefinition, CallToolFields, ExpertFileLayout, ExpertToolMap, HintScope,
-    HookDefinition, HookEntry, HookEvent, HookInput, HookInstall, HooksShape, Identity,
-    InstallDefinition, SessionParamMerge, ToolCallShape, ToolNames, WorkerDetection,
+    AGENTS, Agent, AgentDefinition, CallToolFields, ExpertFileLayout, ExpertToolMap, FieldKind,
+    FieldSpec, HintScope, HookDefinition, HookEntry, HookEvent, HookInput, HookInstall, HooksShape,
+    Identity, InstallDefinition, SessionParamMerge, ToolCallShape, ToolNames, WorkerDetection,
     WorkerStartAssembly,
 };
 pub use envelope::{HookOutcome, render};
@@ -34,6 +35,10 @@ pub use probe::{agents_dir, is_expert_file_installed};
 pub use render::{
     MARKER, RenderError, expert_file, marker_for, render_expert, render_expert_tools,
     render_method_text, render_skill_files,
+};
+pub use views::{
+    ExpertView, HookEntryView, HookFieldDoc, HookView, McpView, SkillFileView, SkillView,
+    ViewStatus, expert_view, hook_view, mcp_view, skill_view,
 };
 
 #[cfg(test)]
@@ -65,6 +70,10 @@ mod tests {
         let _: fn(&AgentDefinition, &Path, &str) -> PathBuf = expert_file;
         let _: fn(&AgentDefinition) -> &'static str = marker_for;
         let _: fn(&RelPath, &Path) -> PathBuf = RelPath::resolve;
+        let _: fn(&AgentDefinition, &Path, &str, &str) -> SkillView = skill_view;
+        let _: fn(&AgentDefinition, &Path, &str, &str) -> ExpertView = expert_view;
+        let _: fn(&AgentDefinition, &Path, &Path) -> HookView = hook_view;
+        let _: fn(Agent, Scope, &Path, &Path, &Path, &[&str]) -> McpView = mcp_view;
     }
 
     #[test]
@@ -114,6 +123,7 @@ mod tests {
             "registry.rs",
             "render.rs",
             "skill.rs",
+            "views.rs",
         ];
         for name in expected {
             assert!(
