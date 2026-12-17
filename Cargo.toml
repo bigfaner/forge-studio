@@ -17,7 +17,7 @@ forge-spec = { path = "crates/forge-spec" }
 forge-task = { path = "crates/forge-task" }
 forge-mcp = { path = "crates/forge-mcp" }
 forge-ui = { path = "crates/forge-ui" }
-gpui-kit = "=0.13.0"
+gpui-kit = "=1.0.0"
 
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 rmcp = { version = "3.13", features = ["transport-io"] }
