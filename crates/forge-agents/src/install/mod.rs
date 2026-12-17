@@ -4,6 +4,7 @@
 mod block;
 mod expert;
 mod hooks;
+mod mcp_read;
 mod mcpjson;
 mod mcptoml;
 mod permissions;
@@ -24,6 +25,9 @@ use crate::{Agent, AgentDefinition, DuplicatePolicy, HintScope, McpFormat, SKILL
 
 pub use block::BlockError;
 pub(crate) use block::write_atomic;
+pub use mcp_read::{
+    McpManualCommands, McpRegistered, McpRegistration, McpTarget, mcp_registered, mcp_registration,
+};
 
 #[derive(Debug)]
 pub enum InstallError {

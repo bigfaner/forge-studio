@@ -74,7 +74,7 @@ pub(crate) fn uninstall(file: &Path) -> Result<Outcome, io::Error> {
     Ok(Outcome::Removed)
 }
 
-fn service_table(exe: &Path) -> Table {
+pub(crate) fn service_table(exe: &Path) -> Table {
     let mut entry = Table::new();
     entry.insert("command", value(exe.to_string_lossy().as_ref()));
     let mut args = Array::new();
@@ -98,7 +98,7 @@ fn ensure_servers_table<'a>(
         .ok_or_else(|| invalid(file, "的 mcp_servers 不是表"))
 }
 
-fn read_doc(file: &Path) -> Result<Option<DocumentMut>, io::Error> {
+pub(crate) fn read_doc(file: &Path) -> Result<Option<DocumentMut>, io::Error> {
     let text = match fs::read_to_string(file) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -119,6 +119,35 @@ fn write_doc(file: &Path, doc: &DocumentMut) -> Result<(), io::Error> {
         text.push('\n');
     }
     write_atomic(file, &text)
+}
+
+/// forge 表段文本：插入形状与 `install` 的 `ensure_servers_table + insert` 完全同构，
+/// 序列化口径与 `write_doc` 一致（补尾换行）。
+pub(crate) fn forge_table_text(exe: &Path) -> String {
+    let mut doc = DocumentMut::new();
+    let mut servers = Table::new();
+    servers.set_implicit(true);
+    servers.insert(SERVICE, Item::Table(service_table(exe)));
+    doc.insert(SERVERS_KEY, Item::Table(servers));
+    let mut text = doc.to_string();
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text
+}
+
+/// 服务键是否已登记：与 `uninstall` 的 `remove(SERVICE)` 同一层键判定。
+pub(crate) fn service_registered(file: &Path) -> Result<bool, io::Error> {
+    let Some(doc) = read_doc(file)? else {
+        return Ok(false);
+    };
+    match doc.get(SERVERS_KEY) {
+        None => Ok(false),
+        Some(item) => item
+            .as_table()
+            .map(|servers| servers.contains_key(SERVICE))
+            .ok_or_else(|| invalid(file, "的 mcp_servers 不是表")),
+    }
 }
 
 fn invalid(file: &Path, message: &str) -> io::Error {

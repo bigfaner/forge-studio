@@ -87,7 +87,15 @@ fn invalid(file: &Path, message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("{name} {message}"))
 }
 
-fn read_servers(file: &Path) -> Result<(Value, Map<String, Value>), io::Error> {
+/// 条目文本：与 `write_root` 的整文序列化同口径（pretty + 尾换行）。
+#[expect(clippy::expect_used, reason = "Value 的键恒为字符串，序列化不可能失败")]
+pub(crate) fn entry_text(entry: &Value) -> String {
+    let mut text = serde_json::to_string_pretty(entry).expect("Value 序列化不会失败");
+    text.push('\n');
+    text
+}
+
+pub(crate) fn read_servers(file: &Path) -> Result<(Value, Map<String, Value>), io::Error> {
     let text = match fs::read_to_string(file) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
@@ -96,8 +104,8 @@ fn read_servers(file: &Path) -> Result<(Value, Map<String, Value>), io::Error> {
     if text.trim().is_empty() {
         return Ok((Value::Object(Map::new()), Map::new()));
     }
-    let root: Value = serde_json::from_str(&text)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+    let root: Value =
+        serde_json::from_str(&text).map_err(|e| invalid(file, &format!("JSON 解析失败：{e}")))?;
     let object = root
         .as_object()
         .ok_or_else(|| invalid(file, "顶层不是 JSON 对象"))?;
