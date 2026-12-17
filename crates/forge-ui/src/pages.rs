@@ -1,8 +1,8 @@
-use gpui_kit::{AnyView, AppContext as _, Context, Window};
+use gpui_kit::{AnyView, Context, Window};
 
-use crate::Studio;
+use crate::{Studio, experts_page, integration_page, skills_page};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PageId {
     Skills,
     Experts,
@@ -22,7 +22,13 @@ pub struct PageMeta {
     pub order: u32,
 }
 
-pub type PageBuilder = fn(&mut Window, &mut Context<Studio>) -> AnyView;
+/// 选中项注入种子：跨页跳转时由应用壳在目标页创建时传入。
+#[derive(Debug)]
+pub struct PageSeed {
+    pub selection: Option<String>,
+}
+
+pub type PageBuilder = fn(&mut Window, &mut Context<Studio>, &PageSeed) -> AnyView;
 
 #[derive(Debug)]
 pub struct PageEntry {
@@ -39,7 +45,7 @@ pub static PAGES: [PageEntry; 3] = [
             group: "主导航",
             order: 10,
         },
-        build: pending_build,
+        build: skills_page::build,
     },
     PageEntry {
         meta: PageMeta {
@@ -49,7 +55,7 @@ pub static PAGES: [PageEntry; 3] = [
             group: "主导航",
             order: 20,
         },
-        build: pending_build,
+        build: experts_page::build,
     },
     PageEntry {
         meta: PageMeta {
@@ -59,7 +65,7 @@ pub static PAGES: [PageEntry; 3] = [
             group: "主导航",
             order: 30,
         },
-        build: pending_build,
+        build: integration_page::build,
     },
 ];
 
@@ -87,18 +93,6 @@ pub fn grouped_pages() -> Vec<PageGroup> {
 
     groups.sort_by_key(|group| group.pages[0].meta.order);
     groups
-}
-
-struct PendingPage;
-
-impl gpui_kit::Render for PendingPage {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui_kit::IntoElement {
-        gpui_kit::div()
-    }
-}
-
-fn pending_build(_: &mut Window, cx: &mut Context<Studio>) -> AnyView {
-    cx.new(|_| PendingPage).into()
 }
 
 #[cfg(test)]
