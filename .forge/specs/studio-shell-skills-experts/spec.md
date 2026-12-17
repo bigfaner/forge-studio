@@ -106,7 +106,7 @@ flowchart LR
 ## tiers 交付档位
 
 - `ui`：应用壳与三页的交互与呈现，验证方式为 release 构建截图走查。
-- `internal-api`：页面安装/卸载动作进程内组装真实 `forge-agents` 入口（eager 工具清单同源注入），临时目录验证落盘；真机取证在本机 Claude Code 上装→看表→卸→看表。
+- `internal-api`：页面安装/卸载动作进程内组装真实 `forge-agents` 入口（eager 工具清单同源注入），临时目录验证落盘；真机取证在本机 Claude Code 上装→看表→卸→看表，以临时用户目录（HOME / USERPROFILE）隔离，不动真实 `~/.claude`。
 - `function`：正本目录、页面注册表与页面业务状态的纯逻辑，验证方式为单元测试（临时目录）。
 - `chore`：依赖登记、字体族名约束与开工前置，验证方式为质量门。
 
@@ -147,7 +147,7 @@ flowchart LR
    - AC: MCP 登记用的可执行文件路径取与 forge-studio 同目录的 forge，找不到再取 PATH 上的 forge；都取不到时安装按钮禁用并说明原因，绝不回退为 forge-studio 自身（function）
    - AC: 「正本 ↗」跳到技能页或专家团页并选中对应条目（ui）
    - AC: 页面的安装与卸载动作有集成测试：以临时目录作用户目录、进程内组装真实 forge-agents 入口，断言落盘结果（internal-api）
-   - AC: 真机取证：在本机 Claude Code 上安装→表格可见→卸载→表格清空，附前后截图；取证前记录 ~/.claude 相关文件现状并经用户同意改动，断言只针对 forge 正本条目，卸载后核对托管块之外的内容未被波及（internal-api）
+   - AC: 真机取证：在本机 Claude Code 上安装→表格可见→卸载→表格清空，附前后截图；取证以临时用户目录隔离（forge-studio 与其拉起的 claude 子进程的 HOME / USERPROFILE 指向同一临时目录），不改动真实的 ~/.claude；断言只针对 forge 正本条目，卸载后核对托管块之外的内容未被波及（internal-api）
    - AC: 开工前置：forge_agents::install::run 由 install-kernel 定稿后，本 spec 才拆解开工（chore）
 6. G6 质量门与边界
    - AC: 安装与卸载调用 forge_agents::install::run 时，eager_tool_names 取自 forge_mcp::tools::TOOL_NAMES，与 forge-cli 的取值同源（internal-api）
