@@ -29,9 +29,9 @@ flowchart LR
 - **新基线（评审 B4）**：规则改动落地后重扫，更新 `inventory.md`；旧计数（71 条）作废，后续一切判据锚定新基线与 diff 证据。`machines.rs:351` 的规则 A 命中（`#[from] forge_infra::status_machine::MachineError`）入账。
 - **清偿分两类**：
   - 注入缝（约 87%）：四个内核门面一次性再导出**封闭清单** 6 个类型（Clock、CommandRunner、Tier、StateMachine、MachineError、DirSources），签名不动；`machines.rs` 的 `program()/tool()/human()` 访问器随再导出不再计入。
-  - 公开字段直露：`SettleContext`（settle.rs:101-102）由本 spec 提侧建造者；`InstallRequest` 的构造函数 `InstallRequest::system` **由 `studio-shell-skills-experts` 实现**（ADR 指定），本 spec 只在它落地后摘除 `install/mod.rs:80` 的 ignores 条目——消歧双写。
+  - 公开字段直露：`SettleContext`（settle.rs:101-102）由本 spec 提侧建造者；`InstallRequest` 的构造函数 `InstallRequest::system` **由 `studio-shell-skills-experts` 实现**（ADR 指定），install/mod.rs 的 ignores 条目也由该 spec 在构造函数落地后摘除（用户裁决：移交）——消歧双写。
 - **与在途 spec 的交叉**：`session-identity-boundary` 在 forge-cli 装配 `agents_dir`/`is_expert_file_installed`，forge-cli 不在规则范围、两者签名不含机制层类型，无冲突；`capability-views` 给 `HookDefinition` 加的 `FieldSpec` 是 forge-agents 本地类型，不在清单，无冲突。
-- **收口判据**：ignores 中 25 个内核 src 文件条目全摘，**测试豁免保留**（`**/tests.rs`、`crates/*/tests/**/*.rs`）；scan 零命中；gate 全绿；收尾一次性 diff forge-infra 的 pub 类型清单与规则 B 全集（清单同步义务已由规则 note 承载）。
+- **收口判据**：ignores 中除 `install/mod.rs`（归 studio-shell-skills-experts）外的内核 src 文件条目全摘，**测试豁免保留**（`**/tests.rs`、`crates/*/tests/**/*.rs`）；scan 零命中；gate 全绿；收尾一次性 diff forge-infra 的 pub 类型清单与规则 B 全集（清单同步义务已由规则 note 承载）。
 - **顺序**：G1（规则）→ 重扫 → G2（清偿）→ G3（收口）。G3 的零命中只能在 G1、G2 落地后验收。
 
 ## 改动范围
@@ -43,7 +43,7 @@ flowchart LR
 | `crates/{forge-agents,forge-spec,forge-task,forge-dispatch}/src/lib.rs` | 门面 `pub use forge_infra::…` 再导出封闭清单 6 类型 |
 | `crates/forge-dispatch/src/settle.rs` | `SettleContext` 建造者，字段不再 pub 直露 |
 | `crates/forge-task/src/machines.rs` | :8 use 补入 MachineError；:351 去掉 forge_infra:: 限定 |
-| `lints/rules/...yml` ignores | 按文件逐条摘除 25 个内核 src 条目 |
+| `lints/rules/...yml` ignores | 按文件逐条摘除内核 src 条目（install/mod.rs 除外，归 studio-shell-skills-experts） |
 
 ## tiers 交付档位
 
@@ -57,6 +57,6 @@ flowchart LR
    - AC: 规则改动落地后重扫并更新 inventory.md 为新基线（含 machines.rs:351 的规则 A 命中入账），后续计数与零命中判据一律锚定新基线与 diff 证据，不锚定旧计数（chore）
 2. G2 清偿
    - AC: 四个内核门面一次性再导出 inventory 全部命中的机制层类型（封闭清单：Clock、CommandRunner、Tier、StateMachine、MachineError、DirSources），签名不动；machines.rs 的 program/tool/human 访问器随再导出不再计入泄漏，machines.rs:351 去掉 forge_infra:: 限定路径改走本 crate 名字；各内核规则 B 清单相应移除该内核已再导出的名字；对应 ignores 条目摘除（chore）
-   - AC: InstallRequest 与 SettleContext 提供自洽构造函数、公开字段不再直露机制层类型：InstallRequest 的构造函数由 studio-shell-skills-experts 实现，本 spec 只在该 spec 落地后摘除 install/mod.rs:80 的 ignores 条目；SettleContext 的建造者由本 spec 实现（settle.rs:101-102）；对应 ignores 摘除（internal-api）
+   - AC: InstallRequest 与 SettleContext 提供自洽构造函数、公开字段不再直露机制层类型：SettleContext 提供建造者、公开字段不再直露机制层类型（settle.rs:101-102），对应 ignores 摘除；InstallRequest 的构造函数 InstallRequest::system 与 install/mod.rs:80 的 ignores 摘除均归 studio-shell-skills-experts，本 spec 不动该文件（internal-api）
 3. G3 收口
-   - AC: G1 与 G2 落地后：规则 B ignores 中 25 个内核 src 文件条目全部摘除，测试豁免（**/tests.rs 与 crates/*/tests/**/*.rs）保留；ast-grep scan 零命中；cargo gate 全绿；清偿收尾时一次性 diff forge-infra 的 pub 机制层类型全集（19 名）与规则 B 全集，不一致即补（chore）
+   - AC: G1 与 G2 落地后：规则 B ignores 中除 crates/forge-agents/src/install/mod.rs（归 studio-shell-skills-experts）外的内核 src 文件条目全部摘除，测试豁免（**/tests.rs 与 crates/*/tests/**/*.rs）保留；ast-grep scan 零命中；cargo gate 全绿；清偿收尾时一次性 diff forge-infra 的 pub 机制层类型全集（19 名）与规则 B 全集，不一致即补（chore）

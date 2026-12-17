@@ -93,6 +93,7 @@ flowchart LR
 | `lints/src/lib.rs` `internal_allowed()` | 登记 `forge-ui → [forge-agents, forge-mcp, forge-infra]` | 用户已批准；forge-mcp 仅读 `TOOL_NAMES`，forge-infra 仅 dev-dependency 供测试替身 |
 | `crates/forge-agents/src/definition.rs` 与 `agents/*.rs` | `Identity` 增 `display_name` | 单源定义 |
 | `crates/forge-agents/src/install/mod.rs` | 新增 `InstallRequest::system(...)` 生产构造函数，内部装配 `SystemRunner` | 业务 API 不露出机制层类型 |
+| `lints/rules/forge-domain-api-no-infra-leak.yml` | `InstallRequest::system` 落地后摘除 ignores 中 `crates/forge-agents/src/install/mod.rs` 条目（由 domain-api-leak-paydown 移交） | 清偿收尾 |
 | `crates/forge-ui/src/main.rs` | 应用启动、主窗口 | 沿用 Spike 的 `application().with_assets()` 写法 |
 | `crates/forge-ui/src/pages.rs` | 页面注册表：元数据 + 建页函数；本 spec 注册技能、专家团、Agent 集成 | 纯逻辑，单测分组与排序 |
 | `crates/forge-ui/src/catalog.rs` | 清单、描述提取、搜索过滤、安装状态、外部自建判定、forge 二进制定位 | `forge_agents::{agents_dir, is_expert_file_installed, expert_file, SKILLS, EXPERTS}` |
@@ -151,6 +152,7 @@ flowchart LR
 6. G6 质量门与边界
    - AC: 安装与卸载调用 forge_agents::install::run 时，eager_tool_names 取自 forge_mcp::tools::TOOL_NAMES，与 forge-cli 的取值同源（internal-api）
    - AC: 界面经 forge_agents 提供的生产构造函数（如 InstallRequest::system）取得执行器与环境，forge-ui 的代码里不出现 forge-infra 的类型（CommandRunner 等），业务 API 的签名不向调用方露出机制层类型（internal-api）
+   - AC: InstallRequest::system 落地后摘除 lint 规则 B ignores 中的 crates/forge-agents/src/install/mod.rs 条目（由 domain-api-leak-paydown 移交），ast-grep scan 零命中、rule-tests 全过（chore）
    - AC: cargo gate 全绿；forge-ui 的内部依赖只有 forge-agents 与 forge-mcp（后者仅用于读取 TOOL_NAMES），forge-infra 仅作 dev-dependency 供测试代码自写替身命令执行器、正式代码零引用，三者登记在 lints 的依赖白名单（chore）
    - AC: 正本目录与页面注册表的纯逻辑（描述提取、搜索过滤、安装状态、外部自建判定、注册表的分组与排序）有单元测试，测试用临时目录，不读真实用户目录（function）
    - AC: 界面走查使用 release 构建截图取证：骨架、技能页、专家团页、Agent 集成页各一张（ui）
