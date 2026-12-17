@@ -16,6 +16,7 @@ status: 草稿
 - 用户裁决：**库能渲染的图类型全部渲染，不人为降级**；只有库不支持或解析/渲染失败才退化为代码块（带一行错误提示，不静默）。
 - 用户裁决：封装放**专门目录** `crates/forge-ui/src/diagrams/` 统一管理，附规范文档。
 - 候选库：[Merman](https://github.com/Latias94/merman)（Zed 编辑器在用，对齐 Mermaid 12.4，有 CJK 文本测量回调）、[mermaid-rs-renderer](https://github.com/toeverything/mermaid-rs-renderer)（23 类图）。选型由 G1 Spike 定。
+- **消费方不限于两页**（用户告知）：Forge Studio 后续会在应用内查看 spec.md 等文档。因此 Markdown 渲染（frontmatter 表格、mermaid 图、代码块）必须收成 `widgets` 的**单一共享入口**（输入 markdown 文本 + 主题 token，输出渲染结果，页面不感知块类型分支），diagrams 模块只对该入口负责；G3 的两页接入是首个消费者，文档查看页（另立 spec）直接复用，不再各写一份 `markdown_block`。
 
 ## 用例图
 
