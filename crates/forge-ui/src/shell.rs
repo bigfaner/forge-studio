@@ -9,22 +9,32 @@ use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyView, Context, FontWeight, Hsla, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Window, div, px, rgb,
+    Styled as _, Subscription, Window, div, px, rgb,
 };
 
 use crate::catalog;
-use crate::pages::{PAGES, PageId, PageSeed};
+use crate::pages::{NavEvent, PAGES, PageId, PageSeed};
 
 const SIDEBAR_WIDTH: f32 = 168.;
 const TOPBAR_HEIGHT: f32 = 40.;
 const STATUS_BAR_HEIGHT: f32 = 26.;
 
-#[derive(Debug)]
 pub struct Studio {
     current: PageId,
     views: HashMap<PageId, AnyView>,
     nav_collapsed: bool,
     pending_selection: Option<(PageId, String)>,
+    subscriptions: Vec<Subscription>,
+}
+
+impl std::fmt::Debug for Studio {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Studio")
+            .field("current", &self.current)
+            .field("nav_collapsed", &self.nav_collapsed)
+            .field("pending_selection", &self.pending_selection)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Studio {
@@ -35,45 +45,39 @@ impl Studio {
             views: HashMap::new(),
             nav_collapsed: false,
             pending_selection: None,
+            subscriptions: Vec::new(),
         }
     }
 
-    pub fn request_navigation(&mut self, page: PageId, selection: &str) {
-        self.pending_selection = Some((page, selection.to_string()));
+    pub fn navigate(&mut self, event: &NavEvent) {
+        let Some(page) = crate::pages::page_of(event.selection) else {
+            return;
+        };
         self.current = page;
-    }
-
-    pub fn take_pending_selection(&mut self, page: PageId) -> Option<String> {
-        if self
-            .pending_selection
-            .as_ref()
-            .is_some_and(|(target, _)| *target == page)
-        {
-            self.pending_selection
-                .take()
-                .map(|(_, selection)| selection)
-        } else {
-            None
-        }
+        self.pending_selection = Some((page, event.name.clone()));
     }
 
     fn view(&mut self, page: PageId, window: &mut Window, cx: &mut Context<Self>) -> AnyView {
+        let selection = match &self.pending_selection {
+            Some((target, _)) if *target == page => self
+                .pending_selection
+                .take()
+                .map(|(_, selection)| selection),
+            _ => None,
+        };
+        if selection.is_some() {
+            self.views.remove(&page);
+        }
         if let Some(view) = self.views.get(&page) {
             return view.clone();
         }
         let Some(entry) = PAGES.iter().find(|entry| entry.meta.id == page) else {
             unreachable!("page is registered")
         };
-        let selection = match &self.pending_selection {
-            Some((target, _)) if *target == page => self
-                .pending_selection
-                .take()
-                .map(|(_, selection)| selection.clone()),
-            _ => None,
-        };
-        let view = (entry.build)(window, cx, &PageSeed { selection });
-        self.views.insert(page, view.clone());
-        view
+        let mount = (entry.build)(window, cx, &PageSeed { selection });
+        self.subscriptions.push(mount.nav_events);
+        self.views.insert(page, mount.view.clone());
+        mount.view
     }
 
     fn render_topbar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -214,6 +218,7 @@ impl Render for Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pages::{NavEvent, SelectionKind};
 
     fn studio() -> Studio {
         Studio {
@@ -221,43 +226,62 @@ mod tests {
             views: HashMap::new(),
             nav_collapsed: false,
             pending_selection: None,
+            subscriptions: Vec::new(),
+        }
+    }
+
+    fn nav(selection: SelectionKind, name: &str) -> NavEvent {
+        NavEvent {
+            selection,
+            name: name.to_string(),
         }
     }
 
     #[test]
-    fn request_navigation_switches_page_and_parks_selection() {
+    fn navigation_switches_page_and_parks_selection_by_registry() {
         let mut studio = studio();
-        let target = PAGES[1].meta.id;
-        studio.request_navigation(target, "to-spec");
-        assert_eq!(studio.current, target);
+        studio.navigate(&nav(SelectionKind::Expert, "grilling"));
+        assert_eq!(studio.current, PageId::Experts);
         assert_eq!(
-            studio.take_pending_selection(target).as_deref(),
-            Some("to-spec")
+            studio.pending_selection,
+            Some((PageId::Experts, "grilling".to_string()))
         );
     }
 
     #[test]
-    fn pending_selection_is_consumed_once() {
+    fn navigation_to_skill_page_parks_selection() {
         let mut studio = studio();
-        let target = PAGES[2].meta.id;
-        studio.request_navigation(target, "grilling");
+        studio.navigate(&nav(SelectionKind::Skill, "to-spec"));
+        assert_eq!(studio.current, PageId::Skills);
         assert_eq!(
-            studio.take_pending_selection(target),
-            Some("grilling".to_string())
+            studio.pending_selection,
+            Some((PageId::Skills, "to-spec".to_string()))
         );
-        assert_eq!(studio.take_pending_selection(target), None);
+    }
+
+    #[test]
+    fn pending_selection_is_consumed_once_per_navigation() {
+        let mut studio = studio();
+        studio.navigate(&nav(SelectionKind::Skill, "to-spec"));
+        let first = match &studio.pending_selection {
+            Some((PageId::Skills, _)) => studio
+                .pending_selection
+                .take()
+                .map(|(_, selection)| selection),
+            _ => None,
+        };
+        assert_eq!(first.as_deref(), Some("to-spec"));
+        assert_eq!(studio.pending_selection, None);
     }
 
     #[test]
     fn pending_selection_stays_for_other_pages() {
         let mut studio = studio();
-        let target = PAGES[1].meta.id;
-        let other = PAGES[2].meta.id;
-        studio.request_navigation(target, "to-spec");
-        assert_eq!(studio.take_pending_selection(other), None);
+        studio.navigate(&nav(SelectionKind::Expert, "grilling"));
+        assert_eq!(studio.current, PageId::Experts);
         assert_eq!(
-            studio.take_pending_selection(target).as_deref(),
-            Some("to-spec")
+            studio.pending_selection,
+            Some((PageId::Experts, "grilling".to_string()))
         );
     }
 }

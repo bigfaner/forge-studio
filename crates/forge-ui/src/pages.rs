@@ -1,4 +1,4 @@
-use gpui_kit::{AnyView, Context, Window};
+use gpui_kit::{AnyView, Context, EventEmitter, Subscription, Window};
 
 use crate::{Studio, experts_page, integration_page, skills_page};
 
@@ -13,6 +13,20 @@ impl PageId {
     pub const ALL: [PageId; 3] = [PageId::Skills, PageId::Experts, PageId::Integration];
 }
 
+/// 跨页跳转的选中类别：只描述条目属于哪类正本，不携带具体应用。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SelectionKind {
+    Skill,
+    Expert,
+}
+
+/// 页面发出的跨页跳转请求：跳到某类正本所在页并选中某条目。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NavEvent {
+    pub selection: SelectionKind,
+    pub name: String,
+}
+
 #[derive(Debug)]
 pub struct PageMeta {
     pub id: PageId,
@@ -20,20 +34,58 @@ pub struct PageMeta {
     pub icon: gpui_kit::assets::IconName,
     pub group: &'static str,
     pub order: u32,
+    pub selection: Option<SelectionKind>,
 }
 
-/// 选中项注入种子：跨页跳转时由应用壳在目标页创建时传入。
+/// 选中项注入种子：跨页跳转时由应用壳在目标页创建/激活时传入。
 #[derive(Debug)]
 pub struct PageSeed {
     pub selection: Option<String>,
 }
 
-pub type PageBuilder = fn(&mut Window, &mut Context<Studio>, &PageSeed) -> AnyView;
+pub struct PageMount {
+    pub view: AnyView,
+    pub nav_events: Subscription,
+}
+
+impl std::fmt::Debug for PageMount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PageMount")
+            .field("view", &self.view)
+            .finish_non_exhaustive()
+    }
+}
+
+pub type PageMounter = fn(&mut Window, &mut Context<Studio>, &PageSeed) -> PageMount;
 
 #[derive(Debug)]
 pub struct PageEntry {
     pub meta: PageMeta,
-    pub build: PageBuilder,
+    pub build: PageMounter,
+}
+
+fn mount<E: EventEmitter<NavEvent> + gpui_kit::Render>(
+    build: impl FnOnce(&mut Window, &mut Context<Studio>, &PageSeed) -> gpui_kit::Entity<E>,
+    window: &mut Window,
+    cx: &mut Context<Studio>,
+    seed: &PageSeed,
+) -> PageMount {
+    let page = build(window, cx, seed);
+    let nav_events = cx.subscribe(&page, |studio: &mut Studio, _, event: &NavEvent, _| {
+        studio.navigate(event);
+    });
+    PageMount {
+        view: page.into(),
+        nav_events,
+    }
+}
+
+#[must_use]
+pub fn page_of(selection: SelectionKind) -> Option<PageId> {
+    PAGES
+        .iter()
+        .find(|entry| entry.meta.selection == Some(selection))
+        .map(|entry| entry.meta.id)
 }
 
 pub static PAGES: [PageEntry; 3] = [
@@ -44,8 +96,9 @@ pub static PAGES: [PageEntry; 3] = [
             icon: gpui_kit::assets::IconName::Star,
             group: "主导航",
             order: 10,
+            selection: Some(SelectionKind::Skill),
         },
-        build: skills_page::build,
+        build: |window, cx, seed| mount(skills_page::build, window, cx, seed),
     },
     PageEntry {
         meta: PageMeta {
@@ -54,8 +107,9 @@ pub static PAGES: [PageEntry; 3] = [
             icon: gpui_kit::assets::IconName::User,
             group: "主导航",
             order: 20,
+            selection: Some(SelectionKind::Expert),
         },
-        build: experts_page::build,
+        build: |window, cx, seed| mount(experts_page::build, window, cx, seed),
     },
     PageEntry {
         meta: PageMeta {
@@ -64,8 +118,9 @@ pub static PAGES: [PageEntry; 3] = [
             icon: gpui_kit::assets::IconName::PanelRight,
             group: "主导航",
             order: 30,
+            selection: None,
         },
-        build: integration_page::build,
+        build: |window, cx, seed| mount(integration_page::build, window, cx, seed),
     },
 ];
 
@@ -164,5 +219,16 @@ mod tests {
         let mut sorted = first_orders.clone();
         sorted.sort_unstable();
         assert_eq!(first_orders, sorted);
+    }
+
+    #[test]
+    fn selection_kind_maps_to_registered_page() {
+        assert_eq!(page_of(SelectionKind::Skill), Some(PageId::Skills));
+        assert_eq!(page_of(SelectionKind::Expert), Some(PageId::Experts));
+    }
+
+    #[test]
+    fn selection_kinds_are_paged_without_app_variants() {
+        assert_ne!(SelectionKind::Skill, SelectionKind::Expert);
     }
 }
