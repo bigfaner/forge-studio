@@ -593,3 +593,7 @@ forge-cli：`main.rs`、`install/{mod,block,expert,hooks,host,render,skill,mcpjs
 6. **`HookOutcome` 归属复核点**：`HookOutcome` 以纯值枚举迁入 forge-agents（§2.2）；若实现中发现某个变体必须携带 forge-dispatch 的类型（如 `StopReason` 内持 `ClaimReceipt`），按 §2.2 切法改为携带已渲染字符串，不得引入 forge-dispatch 依赖。
 7. **`ProbeHost` 显式判别式**：forge-agents 侧的 const 断言（§3.7）已纳入步 2；forge-mcp 侧是否给 `ProbeHost` 加 `#[repr(u8)]`/显式判别式以启用同型 const 断言，步 6 视改动量决定（§3.7），不加则以既有测试 `probe_host_parses_known_session_id_prefixes`（claim_tools.rs:499-516）为行为级兜底。
 8. **守卫子规则 d 的 regex 兜底**：三类残余（`matches!`、`use …::*` 裸变体臂、`crate::Agent::` 限定路径）默认靠 rule-test 残余样本 + review 约定收口；若步 7 验证中残余漏报造成实质风险，按 §5 退路启 regex 兜底并在 `lints/README.md` 登记误报面。
+
+## 后记
+
+本文按验收时的边界写就，正本不改写。会话身份边界已由 session-identity-boundary 调整：agent 定义的身份只剩 `cli_name`（`crates/forge-agents/src/definition.rs` 的 `Identity`），不再含 `session_prefix`；会话前缀表移至 forge-dispatch 的 `session_identity`（`executor_of` / `executor_label` / `qualify`，`crates/forge-dispatch/src/session_identity.rs`）；forge-mcp 不再保留 `ProbeHost` 与 `from_session_prefix`/`agent_index`，专家探针经 `ExpertProbe` trait 由装配层注入（生产实现在 `crates/forge-cli/src/expert_probe.rs`）。正文相关陈述以当前代码为准。

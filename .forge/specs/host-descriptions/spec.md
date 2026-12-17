@@ -29,7 +29,7 @@ flowchart LR
 
 | 组 | 内容 |
 |---|---|
-| 身份 | 会话前缀、`--agent` 取值、事件台账里的应用标签 |
+| 身份 | `--agent` 取值（`cli_name`）；会话前缀与事件台账应用标签不在定义里，由 forge-dispatch 的会话身份规则提供（`crates/forge-dispatch/src/session_identity.rs`） |
 | 落点 | 用户级与项目级各一条：指令文件、技能目录、专家目录、权限文件、hooks 文件、MCP 配置文件；必选字段不用 `Option` |
 | MCP 配置 | 配置格式；重复条目策略（跳过 ∣ 覆写） |
 | 资产渲染 | 工具名前缀、提问工具名、派发工具名、专家工具名映射表、专家档案格式、专家文件形态 |
@@ -45,10 +45,10 @@ flowchart LR
 - MCP 配置格式（注册表 ∣ JSON 条目 ∣ JSON 条目带 eager 工具清单 ∣ TOML）；MCP 条目形状由格式决定
 - hook 信封格式（`hookSpecificOutput` 形 ∣ `decision` 形）；信封模板挂在格式上，应用定义只引用格式并给出各入口的填充值
 
-**解释器**：forge-cli 的 `install/*` 与 `hook/*`、forge-mcp 的专家探测改读定义，按定义里的格式与行为枚举分派，不按应用分派。forge-cli 保留 clap 派生的命令行枚举，改名 `AgentArg`，加一处穷尽 `From<AgentArg> for Agent`，对 `AgentArg` 的 `match` 只出现在 `From` 与 `as_str`。forge-mcp 的 `ProbeHost` 类型与签名保留，`from_session_id` 改读 forge-agents 的前缀表。
+**解释器**：forge-cli 的 `install/*` 与 `hook/*`、forge-mcp 的专家探测改读定义，按定义里的格式与行为枚举分派，不按应用分派。forge-cli 保留 clap 派生的命令行枚举，改名 `AgentArg`，加一处穷尽 `From<AgentArg> for Agent`，对 `AgentArg` 的 `match` 只出现在 `From` 与 `as_str`。forge-mcp 不保留 `ProbeHost`：专家探测经 `ExpertProbe` trait 由装配层注入（`crates/forge-mcp/src/server.rs`，生产实现在 `crates/forge-cli/src/expert_probe.rs`），会话前缀反查读 forge-dispatch 的 `session_identity::executor_of`。
 
-**内部组织**：forge-agents 分三层，对外只有一套 API。统一 API 以 `Agent` 或 `&AgentDefinition` 为入参，调用方不按应用名分支；通用解释器只按格式与行为枚举分臂，不含应用名；每个应用的特有信息只在 `src/agents/<应用>.rs` 一个文件里，纯数据、不含函数。除 `src/agents/` 下的应用文件与 `Agent::definition()` 的查表外，crate 内不出现应用变体名。对外统一 API 的公开函数首参为 `Agent` 或 `&AgentDefinition`（`from_session_prefix`、`agent_index`、`RelPath::resolve` 除外）。
-**机械守卫**：新增 ast-grep 规则，应用定义模块之外的非测试源码不得定义以应用名为变体的枚举、不得出现应用配置目录与会话前缀字面量、不得以 `Agent::` 限定路径的变体作匹配臂或等值比较。forge-cli 的 `AgentArg` 枚举及其 `From`、`as_str` 实现、forge-mcp 的 `ProbeHost` 定义点豁免；内联 `mod tests` 与 `crates/*/tests/` 豁免。
+**内部组织**：forge-agents 分三层，对外只有一套 API。统一 API 以 `Agent` 或 `&AgentDefinition` 为入参，调用方不按应用名分支；通用解释器只按格式与行为枚举分臂，不含应用名；每个应用的特有信息只在 `src/agents/<应用>.rs` 一个文件里，纯数据、不含函数。除 `src/agents/` 下的应用文件与 `Agent::definition()` 的查表外，crate 内不出现应用变体名。对外统一 API 的公开函数首参为 `Agent` 或 `&AgentDefinition`（`RelPath::resolve` 除外）。
+**机械守卫**：新增 ast-grep 规则，应用定义模块之外的非测试源码不得定义以应用名为变体的枚举、不得出现应用配置目录与会话前缀字面量、不得以 `Agent::` 限定路径的变体作匹配臂或等值比较。forge-cli 的 `AgentArg` 枚举及其 `From`、`as_str` 实现豁免；内联 `mod tests` 与 `crates/*/tests/` 豁免。
 
 **逐字节不变的证据**：
 
@@ -70,10 +70,10 @@ flowchart LR
 | `crates/forge-cli/src/install/args.rs` | 改：clap 枚举改名 `AgentArg`，加 `From<AgentArg> for Agent` |
 | `crates/forge-cli/src/install/{host,hooks,render,mod,expert,skill,mcpjson}.rs` | 改：落点、条目、渲染、MCP 条目与重复策略、提示改读定义；`render::Host` 并入 `Agent` |
 | `crates/forge-cli/src/hook/{agent,normalize,render,mod}.rs` | 改：前缀、字段名、worker 判定、工具调用形状、必填校验、信封、两处行为策略改读定义 |
-| `crates/forge-mcp/src/tools/claim_tools.rs` | 改：`ProbeHost` 保留类型，`from_session_id` 与目录表改读定义 |
+| `crates/forge-mcp/src/tools/claim_tools.rs` | 改：专家探测改经 `ExpertProbe` trait 注入，会话前缀反查改读 forge-dispatch 的会话身份规则 |
 | `crates/forge-cli/tests/fixture/` | 新增：三应用 × 两范围的安装产物目录树金样 |
 | `crates/forge-cli/tests/` | 改：金样比对、混合第三方条目卸载、`--agent` 非法值退出码 2 与帮助文案的锚定用例 |
-| `lints/rules/forge-agent-single-source.yml`、`lints/rule-tests/` | 新增：守卫规则与正反用例，反向用例含 `AgentArg::Claude =>`、`AgentArg` 与 `ProbeHost` 的定义点 |
+| `lints/rules/forge-agent-single-source.yml`、`lints/rule-tests/` | 新增：守卫规则与正反用例，反向用例含 `AgentArg::Claude =>`、`AgentArg` 的定义点 |
 | `lints/README.md` | 改：登记规则 |
 | `.forge/docs/architecture.md` | 改：模块清单与依赖图补 `forge-agents`；补「独立成包的判据」：有自己的状态或持久化，或有两个以上跨层消费者，才独立成 crate，否则先作消费者内部模块 |
 | `crates/**/src/**/*.rs` 的源码注释 | 改：「宿主」改称「agent 应用」；已完成 spec 的文档不动 |

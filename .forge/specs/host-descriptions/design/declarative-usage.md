@@ -204,3 +204,7 @@ pub fn render_expert(definition: &AgentDefinition, canonical: &str) -> Result<St
 - **同格式的第四个应用**：加一条 `const`、`Agent` 一个变体、forge-cli `AgentArg` 一个变体、守卫规则的字面量清单。不碰任何解释器。前提是 spec 第 2 节的差异全集都已数据化；漏一处，第四个应用就得改那一处的解释器。
 - **新格式的应用**（如 YAML）：对应格式枚举加一臂、写一族读写函数；编译器强制补全所有 `match`。
 - **新信封形状的应用**：`HookEnvelope` 加一臂、补模板族。
+
+## 后记
+
+本文按验收时的边界写就，正本不改写。会话身份边界已由 session-identity-boundary 调整：agent 定义的身份只剩 `cli_name`（`crates/forge-agents/src/definition.rs` 的 `Identity`），不再含 `session_prefix`；会话前缀表移至 forge-dispatch 的 `session_identity`（`executor_of` / `executor_label` / `qualify`，`crates/forge-dispatch/src/session_identity.rs`）；forge-mcp 不再保留 `ProbeHost` 与 `from_session_prefix`/`agent_index`，专家探针经 `ExpertProbe` trait 由装配层注入（生产实现在 `crates/forge-cli/src/expert_probe.rs`）。正文相关陈述以当前代码为准。

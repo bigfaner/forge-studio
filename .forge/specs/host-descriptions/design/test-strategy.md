@@ -200,3 +200,7 @@ AC 编号 = goals 顺序号：G1-x＝Goal1 第 x 条（共 14 条），G2-1~G2-3
 5. **forge-agents 公开 API 面**：迁移用例（experts/skills/method_text、install_* 的渲染函数取用）依赖 forge-agents 对渲染/归一/信封函数的公开导出与具体文件名，接口清单由 architect 定；首参规则的机械白名单（G3-13）已由 architecture.md §3.9 给出，本文按「forge-agents 内联 / src/agents/<应用>.rs 内联 / forge-agents tests/」表述，不预判具体文件名。
 
 > 原未决事项「src/agents/ 内禁止 fn 超出 spec G3 AC 清单」与「G1-12 签名面无法纯机械守卫」已关闭：主会话已把对应守卫补进 spec（G3-11、G3-12/G3-13），规则方案见 architecture.md §3.9。
+
+## 后记
+
+本文按验收时的边界写就，正本不改写。会话身份边界已由 session-identity-boundary 调整：agent 定义的身份只剩 `cli_name`（`crates/forge-agents/src/definition.rs` 的 `Identity`），不再含 `session_prefix`；会话前缀表移至 forge-dispatch 的 `session_identity`（`executor_of` / `executor_label` / `qualify`，`crates/forge-dispatch/src/session_identity.rs`）；forge-mcp 不再保留 `ProbeHost` 与 `from_session_prefix`/`agent_index`，专家探针经 `ExpertProbe` trait 由装配层注入（生产实现在 `crates/forge-cli/src/expert_probe.rs`）。正文相关陈述以当前代码为准。

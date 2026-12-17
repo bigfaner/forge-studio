@@ -87,3 +87,7 @@ forge-agents 产出宿主无关的输入输出值，forge-cli 负责与调度内
 - 守卫子规则的豁免链以 `ast-grep test` 实测为准。
 - 金样捕获的环境细节（stub `claude` 脚本、tempdir 布局）在步 0 任务里落实。
 - `hook/mod.rs` 内联测试按归一面随归一模块迁，以 architect 的拆分为准。
+
+## 后记
+
+本文按验收时的边界写就，正本不改写。会话身份边界已由 session-identity-boundary 调整：agent 定义的身份只剩 `cli_name`（`crates/forge-agents/src/definition.rs` 的 `Identity`），不再含 `session_prefix`；会话前缀表移至 forge-dispatch 的 `session_identity`（`executor_of` / `executor_label` / `qualify`，`crates/forge-dispatch/src/session_identity.rs`）；forge-mcp 不再保留 `ProbeHost` 与 `from_session_prefix`/`agent_index`，专家探针经 `ExpertProbe` trait 由装配层注入（生产实现在 `crates/forge-cli/src/expert_probe.rs`）。正文相关陈述以当前代码为准。
