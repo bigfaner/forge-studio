@@ -1,6 +1,9 @@
-//! 信封矩阵（格式 × 入口 × 输出形状）：`render(...).map(|v| v.to_string())` 对基线逐字符相等。
-//! 基线字符串由迁移前实现的 render 一次性产出并硬编码（评审留痕），Deny 与 Diagnostics 形状、
-//! 以及 Pass/Diagnostics 的 None 格均在矩阵内；任一格模板键、必填字段或 None 判定漂移即红。
+//! 信封矩阵（格式 × 入口 × 输出形状）：`render(...)` 与基线字面量两侧解析为
+//! `serde_json::Value` 后按值比较——Value 相等与键序无关，信封键序随构建所选
+//! 包集合（serde_json preserve_order feature）漂移属合法。基线字符串由迁移前
+//! 实现的 render 一次性产出并硬编码（评审留痕），Deny 与 Diagnostics 形状、
+//! 以及 Pass/Diagnostics 的 None 格均在矩阵内；任一格模板键、必填字段、字段值
+//! 或 None 判定漂移即红。
 use forge_agents::{AGENTS, Agent, EntryKind, HookOutcome, render};
 
 const DENY_REASON: &str = "拒绝原因";
@@ -268,10 +271,12 @@ fn matrix() -> Vec<Row> {
 #[test]
 fn envelope_matches_pre_change_baseline_cell_by_cell() {
     for (index, (agent, entry, shape, outcome, expected)) in matrix().into_iter().enumerate() {
-        let actual = render(agent.definition(), entry, &outcome()).map(|v| v.to_string());
+        let actual = render(agent.definition(), entry, &outcome());
+        let expected = expected.map(|text| {
+            serde_json::from_str::<serde_json::Value>(text).expect("基线字面量必须是合法 JSON")
+        });
         assert_eq!(
-            actual.as_deref(),
-            expected,
+            actual, expected,
             "信封矩阵第 {index} 格漂移：{agent:?} × {entry:?} × {shape}"
         );
     }
