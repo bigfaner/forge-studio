@@ -23,9 +23,10 @@ use forge_infra::ports::{
     Clock, CommandRunner, FsCanonicalize, SystemClock, SystemProbe, SystemRunner,
 };
 use forge_infra::project_key::{ProjectKeyDeps, resolve_project_key};
-use forge_mcp::render::{ExpertProbe, HostAgentDirProbe, ProbeContext};
+use forge_mcp::render::{ExpertProbe, ProbeContext};
 use serde_json::{Map, Value};
 
+use crate::expert_probe::HostAgentDirProbe;
 use crate::install::args::AgentArg;
 use forge_agents::{
     Agent, AgentDefinition, HookOutcome, SessionParamMerge, ToolCallShape, WorkerStartAssembly,

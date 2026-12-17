@@ -125,6 +125,7 @@ pub(crate) fn session() -> TestSession {
         cwd: project_root.clone(),
     });
     let deps = ServerDeps {
+        expert_probe: fixed_expert_probe(&[]),
         probe,
         canonicalize: Arc::new(TestCanonicalize),
         runner: Arc::new(TestRunner),
@@ -148,6 +149,7 @@ pub(crate) fn session_with_expert_probe(installed: &[&str]) -> TestSession {
         cwd: project_root.clone(),
     });
     let deps = ServerDeps {
+        expert_probe: fixed_expert_probe(&[]),
         probe,
         canonicalize: Arc::new(TestCanonicalize),
         runner: Arc::new(TestRunner),

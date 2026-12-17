@@ -391,7 +391,6 @@ name = "forge-mcp"
 version = "0.2.1"
 dependencies = [
  "chrono",
- "forge-agents",
  "forge-db",
  "forge-dispatch",
  "forge-infra",

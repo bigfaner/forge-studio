@@ -1,11 +1,37 @@
 #![cfg(test)]
 
+#[path = "../src/expert_probe.rs"]
+mod expert_probe;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use forge_mcp::render::ExpertProbe;
-use forge_mcp::tools::claim_tools::{HostAgentDirProbe, ProbeContext};
+use forge_infra::ports::EnvProbe;
+use forge_mcp::render::{ExpertProbe, ProbeContext};
 use tempfile::tempdir;
+
+use expert_probe::HostAgentDirProbe;
+
+struct HomeProbe(Option<PathBuf>);
+
+impl EnvProbe for HomeProbe {
+    fn env_var(&self, name: &str) -> Option<String> {
+        if name != "USERPROFILE" {
+            return None;
+        }
+        self.0
+            .as_ref()
+            .map(|home| home.to_string_lossy().into_owned())
+    }
+
+    fn path_exists(&self, _path: &Path) -> bool {
+        false
+    }
+
+    fn cwd(&self) -> PathBuf {
+        PathBuf::new()
+    }
+}
 
 fn write_expert(dir: &Path, expert: &str, shape: ExpertShape) -> PathBuf {
     let path = match shape {
@@ -55,7 +81,7 @@ const CASES: [Case; 3] = [
 fn probe_finds_experts_in_user_level_dirs_for_all_hosts() {
     let home = tempdir().expect("home tempdir");
     let project = tempdir().expect("project tempdir");
-    let probe = HostAgentDirProbe::with_home_root(Some(home.path().to_path_buf()));
+    let probe = HostAgentDirProbe::from_env(&HomeProbe(Some(home.path().to_path_buf())));
     for case in &CASES {
         let expert = format!("u-{}", case.session_id.split(':').next().expect("prefix"));
         write_expert(&(case.user_dir)(home.path()), &expert, case.shape);
@@ -75,7 +101,7 @@ fn probe_finds_experts_in_user_level_dirs_for_all_hosts() {
 fn probe_finds_experts_in_project_level_dirs_for_all_hosts() {
     let home = tempdir().expect("home tempdir");
     let project = tempdir().expect("project tempdir");
-    let probe = HostAgentDirProbe::with_home_root(Some(home.path().to_path_buf()));
+    let probe = HostAgentDirProbe::from_env(&HomeProbe(Some(home.path().to_path_buf())));
     for case in &CASES {
         let expert = format!("p-{}", case.session_id.split(':').next().expect("prefix"));
         write_expert(&(case.project_dir)(project.path()), &expert, case.shape);
@@ -95,7 +121,7 @@ fn probe_finds_experts_in_project_level_dirs_for_all_hosts() {
 fn probe_returns_false_when_neither_level_has_the_file() {
     let home = tempdir().expect("home tempdir");
     let project = tempdir().expect("project tempdir");
-    let probe = HostAgentDirProbe::with_home_root(Some(home.path().to_path_buf()));
+    let probe = HostAgentDirProbe::from_env(&HomeProbe(Some(home.path().to_path_buf())));
     for case in &CASES {
         let ctx = ProbeContext {
             session_id: case.session_id,
@@ -112,7 +138,7 @@ fn probe_returns_false_when_neither_level_has_the_file() {
 #[test]
 fn probe_without_project_root_only_checks_user_level() {
     let home = tempdir().expect("home tempdir");
-    let probe = HostAgentDirProbe::with_home_root(Some(home.path().to_path_buf()));
+    let probe = HostAgentDirProbe::from_env(&HomeProbe(Some(home.path().to_path_buf())));
     for case in &CASES {
         let expert = "user-only";
         write_expert(&(case.user_dir)(home.path()), expert, case.shape);
@@ -128,7 +154,7 @@ fn probe_without_project_root_only_checks_user_level() {
 fn probe_ignores_dirs_of_other_hosts() {
     let home = tempdir().expect("home tempdir");
     let project = tempdir().expect("project tempdir");
-    let probe = HostAgentDirProbe::with_home_root(Some(home.path().to_path_buf()));
+    let probe = HostAgentDirProbe::from_env(&HomeProbe(Some(home.path().to_path_buf())));
     let claude = &CASES[0];
     write_expert(&(claude.user_dir)(home.path()), "cross", claude.shape);
     write_expert(&(claude.project_dir)(project.path()), "cross", claude.shape);

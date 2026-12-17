@@ -116,6 +116,7 @@ fn session_with_runner(runner: Arc<dyn CommandRunner>) -> TaskSession {
     let clock = Arc::new(TestClock);
     forge_spec::service::SpecService::open(&forge_home, clock.as_ref()).expect("预建库失败");
     let deps = forge_mcp::server::ServerDeps {
+        expert_probe: support::fixed_expert_probe(&[]),
         probe,
         canonicalize: Arc::new(TestCanonicalize),
         runner,

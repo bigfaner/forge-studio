@@ -13,6 +13,10 @@ mod install {
 #[path = "../src/hook/mod.rs"]
 mod hook;
 
+#[expect(dead_code, reason = "集成测试经 Kernel 注入替身探针，不构造生产探针")]
+#[path = "../src/expert_probe.rs"]
+mod expert_probe;
+
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};

@@ -2,6 +2,7 @@ mod agy;
 mod claude;
 mod codex;
 mod completions;
+mod expert_probe;
 mod hook;
 mod install;
 mod resolve;
@@ -120,8 +121,12 @@ fn main() -> ExitCode {
     CompleteEnv::with_factory(Cli::command).complete();
     match Cli::parse() {
         Cli::Mcp => {
+            let probe = std::sync::Arc::new(SystemProbe);
             let deps = ServerDeps {
-                probe: std::sync::Arc::new(SystemProbe),
+                expert_probe: std::sync::Arc::new(expert_probe::HostAgentDirProbe::from_env(
+                    probe.as_ref(),
+                )),
+                probe,
                 canonicalize: std::sync::Arc::new(FsCanonicalize),
                 runner: std::sync::Arc::new(McpRunner),
                 clock: std::sync::Arc::new(SystemClock),

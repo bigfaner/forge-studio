@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::db::BlockingDb;
 use crate::errors::ForgeMcpError;
-use crate::tools::claim_tools::{ExpertProbe, HostAgentDirProbe};
+use crate::tools::claim_tools::ExpertProbe;
 use crate::tools::context::ProjectResolver;
 use crate::tools::{
     checkpoint_tools, claim_tools, dir_tools, milestone_tools, restore, roadmap_tools,
@@ -19,6 +19,7 @@ use crate::tools::{
 
 #[derive(Clone)]
 pub struct ServerDeps {
+    pub expert_probe: Arc<dyn ExpertProbe>,
     pub probe: Arc<dyn EnvProbe>,
     pub canonicalize: Arc<dyn Canonicalize>,
     pub runner: Arc<dyn CommandRunner>,
@@ -56,8 +57,7 @@ impl ServerCtx {
             deps.canonicalize,
             Arc::clone(&deps.runner),
         );
-        let expert_probe: Arc<dyn ExpertProbe> =
-            Arc::new(HostAgentDirProbe::from_env(deps.probe.as_ref()));
+        let expert_probe = deps.expert_probe;
         let task_conn = db.shared_conn();
         Self {
             db,

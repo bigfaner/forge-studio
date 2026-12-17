@@ -73,6 +73,7 @@ async fn spec_and_task_tools_share_one_open_with_single_migration_application() 
         cwd: project_root.clone(),
     });
     let deps = forge_mcp::server::ServerDeps {
+        expert_probe: support::fixed_expert_probe(&[]),
         probe,
         canonicalize: Arc::new(support::TestCanonicalize),
         runner: Arc::new(support::TestRunner),
