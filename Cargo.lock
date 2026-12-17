@@ -2096,6 +2096,7 @@ dependencies = [
  "forge-infra",
  "forge-mcp",
  "gpui-kit",
+ "tempfile",
 ]
 
 [[package]]

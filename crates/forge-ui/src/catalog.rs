@@ -1,4 +1,8 @@
-use forge_agents::{AGENTS, EXPERTS, SKILLS};
+use std::path::{Path, PathBuf};
+
+use forge_agents::{
+    AGENTS, AgentDefinition, EXPERTS, SKILLS, Scope, agents_dir, is_expert_file_installed,
+};
 
 #[derive(Debug)]
 pub struct Entry {
@@ -39,6 +43,108 @@ pub fn matches(query: &str, name: &str, entry_description: &str) -> bool {
         || entry_description.to_lowercase().contains(&query)
 }
 
+#[must_use]
+pub fn skill_installed(definition: &AgentDefinition, root: &Path, name: &str) -> bool {
+    let skill_file = user_layout(definition)
+        .skill_dir
+        .resolve(root)
+        .join(name)
+        .join("SKILL.md");
+    is_file(&skill_file)
+}
+
+#[must_use]
+pub fn expert_installed(definition: &AgentDefinition, root: &Path, name: &str) -> bool {
+    is_expert_file_installed(definition, &user_agents_dir(definition, root), name)
+}
+
+#[must_use]
+pub fn external_skills(definition: &AgentDefinition, root: &Path) -> Vec<String> {
+    let known = skill_names();
+    directory_names(&user_layout(definition).skill_dir.resolve(root))
+        .into_iter()
+        .filter(|name| !known.contains(&name.as_str()))
+        .collect()
+}
+
+#[must_use]
+pub fn external_experts(definition: &AgentDefinition, root: &Path) -> Vec<String> {
+    let known = expert_names();
+    let agents_dir = user_agents_dir(definition, root);
+    expert_names_in(&agents_dir, definition)
+        .into_iter()
+        .filter(|name| !known.contains(&name.as_str()))
+        .collect()
+}
+
+#[must_use]
+pub fn locate_forge(base_dir: &Path, path_entries: &[PathBuf]) -> Option<PathBuf> {
+    let executable = forge_executable_name();
+    std::iter::once(base_dir)
+        .chain(path_entries.iter().map(PathBuf::as_path))
+        .map(|dir| dir.join(&executable))
+        .find(|candidate| is_file(candidate))
+}
+
+fn user_layout(definition: &AgentDefinition) -> forge_agents::Layout {
+    definition.install.layout(Scope::User)
+}
+
+fn user_agents_dir(definition: &AgentDefinition, root: &Path) -> PathBuf {
+    agents_dir(definition, Scope::User, root)
+}
+
+fn expert_names_in(agents_dir: &Path, definition: &AgentDefinition) -> Vec<String> {
+    let shape = definition.install.expert_file;
+    match shape.nested_file {
+        Some(nested_file) => directory_names(agents_dir)
+            .into_iter()
+            .filter(|name| is_file(&agents_dir.join(name).join(nested_file)))
+            .collect(),
+        None => file_names(agents_dir)
+            .into_iter()
+            .filter(|name| {
+                Path::new(name)
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case(shape.extension))
+            })
+            .map(|name| name[..name.len() - shape.extension.len() - 1].to_string())
+            .collect(),
+    }
+}
+
+fn forge_executable_name() -> String {
+    format!("forge{}", std::env::consts::EXE_SUFFIX)
+}
+
+fn directory_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = read_dir_names(dir)
+        .filter(|name| dir.join(name).is_dir())
+        .collect();
+    names.sort();
+    names
+}
+
+fn file_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = read_dir_names(dir)
+        .filter(|name| is_file(&dir.join(name)))
+        .collect();
+    names.sort();
+    names
+}
+
+fn read_dir_names(dir: &Path) -> impl Iterator<Item = String> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().into_string().ok())
+}
+
+fn is_file(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|meta| meta.is_file())
+}
+
 fn entries(list: &[(&'static str, &'static str)]) -> Vec<Entry> {
     list.iter()
         .map(|(name, source)| Entry {
@@ -59,8 +165,20 @@ fn frontmatter(source: &str) -> Option<&str> {
     }
 }
 
+fn skill_names() -> Vec<&'static str> {
+    SKILLS.iter().map(|(name, _)| *name).collect()
+}
+
+fn expert_names() -> Vec<&'static str> {
+    EXPERTS.iter().map(|(name, _)| *name).collect()
+}
+
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
+    use tempfile::tempdir;
+
     use super::*;
 
     #[test]
@@ -153,5 +271,194 @@ mod tests {
             .collect();
         assert_eq!(agent_display_names(), expected);
         assert_eq!(agent_display_names().len(), AGENTS.len());
+    }
+
+    #[test]
+    fn skill_installed_follows_user_skill_dir_layout() {
+        let dir = tempdir().expect("home tempdir");
+        let skill_name = SKILLS[0].0;
+        for agent in AGENTS {
+            let def = agent.definition();
+            assert!(!skill_installed(def, dir.path(), skill_name));
+            let skill_dir = def
+                .install
+                .layout(Scope::User)
+                .skill_dir
+                .resolve(dir.path());
+            fs::create_dir_all(skill_dir.join(skill_name)).expect("mkdir skill");
+            fs::write(skill_dir.join(skill_name).join("SKILL.md"), "# 技能").expect("write skill");
+        }
+        for agent in AGENTS {
+            assert!(skill_installed(agent.definition(), dir.path(), SKILLS[0].0));
+        }
+    }
+
+    #[test]
+    fn skill_without_skill_md_is_not_installed() {
+        let dir = tempdir().expect("home tempdir");
+        let def = AGENTS[0].definition();
+        let skill_dir = def
+            .install
+            .layout(Scope::User)
+            .skill_dir
+            .resolve(dir.path());
+        fs::create_dir_all(skill_dir.join(SKILLS[0].0)).expect("mkdir skill");
+        assert!(!skill_installed(def, dir.path(), SKILLS[0].0));
+    }
+
+    #[test]
+    fn expert_installed_follows_agent_expert_file_shape() {
+        let dir = tempdir().expect("home tempdir");
+        let claude = AGENTS
+            .iter()
+            .find(|a| a.definition().install.expert_file.nested_file.is_none())
+            .expect("flat agent")
+            .definition();
+        let nested = AGENTS
+            .iter()
+            .find(|a| a.definition().install.expert_file.nested_file.is_some())
+            .expect("nested agent")
+            .definition();
+        let expert_name = EXPERTS[0].0;
+
+        let claude_agents = user_agents_dir(claude, dir.path());
+        fs::create_dir_all(&claude_agents).expect("mkdir claude agents");
+        fs::write(claude_agents.join(format!("{expert_name}.md")), "md").expect("write flat");
+        assert!(expert_installed(claude, dir.path(), expert_name));
+
+        let nested_agents = user_agents_dir(nested, dir.path());
+        fs::create_dir_all(nested_agents.join(expert_name)).expect("mkdir nested");
+        fs::write(nested_agents.join(expert_name).join("agent.md"), "md").expect("write nested");
+        assert!(expert_installed(nested, dir.path(), expert_name));
+    }
+
+    #[test]
+    fn external_skills_are_subdirectories_outside_the_embedded_list() {
+        let dir = tempdir().expect("home tempdir");
+        let def = AGENTS[0].definition();
+        let skill_dir = def
+            .install
+            .layout(Scope::User)
+            .skill_dir
+            .resolve(dir.path());
+        assert_eq!(external_skills(def, dir.path()), Vec::<String>::new());
+
+        fs::create_dir_all(skill_dir.join("my-own-skill")).expect("mkdir external");
+        fs::create_dir_all(skill_dir.join(SKILLS[0].0)).expect("mkdir known");
+        fs::write(skill_dir.join("stray-file.md"), "").expect("write file");
+
+        assert_eq!(external_skills(def, dir.path()), vec!["my-own-skill"]);
+    }
+
+    #[test]
+    fn external_experts_are_flat_files_matching_the_agent_extension() {
+        let dir = tempdir().expect("home tempdir");
+        let flat = AGENTS
+            .iter()
+            .map(|agent| agent.definition())
+            .find(|def| def.install.expert_file.nested_file.is_none())
+            .expect("flat agent");
+        let agents_dir = user_agents_dir(flat, dir.path());
+        fs::create_dir_all(&agents_dir).expect("mkdir agents");
+
+        assert_eq!(external_experts(flat, dir.path()), Vec::<String>::new());
+
+        fs::write(agents_dir.join("outsider.md"), "").expect("write external");
+        fs::write(agents_dir.join("wrong.txt"), "").expect("write stray");
+        fs::create_dir_all(agents_dir.join("some-dir")).expect("mkdir dir");
+
+        assert_eq!(external_experts(flat, dir.path()), vec!["outsider"]);
+    }
+
+    #[test]
+    fn external_experts_are_nested_dirs_containing_the_nested_file() {
+        let dir = tempdir().expect("home tempdir");
+        let nested = AGENTS
+            .iter()
+            .map(|agent| agent.definition())
+            .find(|def| def.install.expert_file.nested_file.is_some())
+            .expect("nested agent");
+        let nested_file = nested.install.expert_file.nested_file.expect("nested file");
+        let agents_dir = user_agents_dir(nested, dir.path());
+        fs::create_dir_all(agents_dir.join("custom")).expect("mkdir custom");
+        fs::write(agents_dir.join("custom").join(nested_file), "").expect("write nested file");
+        fs::create_dir_all(agents_dir.join("hollow")).expect("mkdir hollow dir");
+
+        assert_eq!(external_experts(nested, dir.path()), vec!["custom"]);
+    }
+
+    #[test]
+    fn embedded_entries_are_never_external() {
+        let dir = tempdir().expect("home tempdir");
+        for agent in AGENTS {
+            let def = agent.definition();
+            let layout = def.install.layout(Scope::User);
+            let skill_dir = layout.skill_dir.resolve(dir.path());
+            let agents_dir = user_agents_dir(def, dir.path());
+            fs::create_dir_all(&agents_dir).expect("mkdir agents dir");
+            for (skill, _) in SKILLS {
+                fs::create_dir_all(skill_dir.join(skill)).expect("mkdir skill");
+            }
+            if let Some(nested) = def.install.expert_file.nested_file {
+                for (expert, _) in EXPERTS {
+                    fs::create_dir_all(agents_dir.join(expert)).expect("mkdir expert");
+                    fs::write(agents_dir.join(expert).join(nested), "").expect("write expert");
+                }
+            } else {
+                let extension = def.install.expert_file.extension;
+                for (expert, _) in EXPERTS {
+                    fs::write(agents_dir.join(format!("{expert}.{extension}")), "")
+                        .expect("write expert");
+                }
+            }
+            assert_eq!(external_skills(def, dir.path()), Vec::<String>::new());
+            assert_eq!(external_experts(def, dir.path()), Vec::<String>::new());
+        }
+    }
+
+    #[test]
+    fn locate_forge_prefers_sibling_of_base_dir() {
+        let base = tempdir().expect("base tempdir");
+        let first = tempdir().expect("first path tempdir");
+        let second = tempdir().expect("second path tempdir");
+        fs::write(base.path().join(forge_executable_name()), "").expect("write base forge");
+        fs::write(first.path().join(forge_executable_name()), "").expect("write path forge");
+
+        let located = locate_forge(
+            base.path(),
+            &[first.path().to_path_buf(), second.path().to_path_buf()],
+        );
+        assert_eq!(located, Some(base.path().join(forge_executable_name())));
+    }
+
+    #[test]
+    fn locate_forge_falls_back_to_path_in_order() {
+        let base = tempdir().expect("base tempdir");
+        let first = tempdir().expect("first path tempdir");
+        let second = tempdir().expect("second path tempdir");
+        fs::write(second.path().join(forge_executable_name()), "").expect("write forge");
+
+        let located = locate_forge(
+            base.path(),
+            &[first.path().to_path_buf(), second.path().to_path_buf()],
+        );
+        assert_eq!(located, Some(second.path().join(forge_executable_name())));
+    }
+
+    #[test]
+    fn locate_forge_without_any_hit_is_none() {
+        let base = tempdir().expect("base tempdir");
+        let path_entry = tempdir().expect("path tempdir");
+        assert_eq!(
+            locate_forge(base.path(), &[path_entry.path().to_path_buf()]),
+            None
+        );
+    }
+
+    #[test]
+    fn locate_forge_ignores_directories_named_like_the_executable() {
+        let base = tempdir().expect("base tempdir");
+        fs::create_dir_all(base.path().join(forge_executable_name())).expect("mkdir fake forge");
+        assert_eq!(locate_forge(base.path(), &[]), None);
     }
 }
