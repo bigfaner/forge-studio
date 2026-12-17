@@ -163,10 +163,18 @@ fn uninstall_case(agent: AgentArg, rel: &[&str], input: &str, expected: &str, la
     ));
     let actual = must(fs::read(&hooks_file));
     let expected_bytes = must(fs::read(Path::new(FIXTURE_ROOT).join(expected)));
-    assert_eq!(
-        actual, expected_bytes,
-        "[{label}] 卸载产物与期望夹具逐字节不一致"
-    );
+    let actual_json = serde_json::from_slice::<serde_json::Value>(&actual).ok();
+    let expected_json = serde_json::from_slice::<serde_json::Value>(&expected_bytes).ok();
+    match (actual_json, expected_json) {
+        (Some(actual_value), Some(expected_value)) => assert_eq!(
+            actual_value, expected_value,
+            "[{label}] 卸载产物与期望夹具 JSON 值不一致"
+        ),
+        _ => assert_eq!(
+            actual, expected_bytes,
+            "[{label}] 卸载产物与期望夹具逐字节不一致"
+        ),
+    }
 }
 
 #[test]

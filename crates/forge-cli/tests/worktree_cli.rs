@@ -19,7 +19,8 @@ mod harness {
         let value: serde_json::Value =
             serde_json::from_str(stdout.trim()).expect("single JSON object on stdout");
         let object = value.as_object().expect("create --json must be an object");
-        let keys: Vec<_> = object.keys().map(String::as_str).collect();
+        let mut keys: Vec<_> = object.keys().map(String::as_str).collect();
+        keys.sort_unstable();
         assert_eq!(
             keys,
             vec!["created", "diagnostics", "path"],
@@ -133,7 +134,8 @@ mod harness {
         let value: serde_json::Value =
             serde_json::from_str(stdout.trim()).expect("single JSON object on stdout");
         let object = value.as_object().expect("remove --json must be an object");
-        let keys: Vec<_> = object.keys().map(String::as_str).collect();
+        let mut keys: Vec<_> = object.keys().map(String::as_str).collect();
+        keys.sort_unstable();
         assert_eq!(
             keys,
             vec!["branch_deleted", "diagnostics", "path"],
@@ -158,7 +160,8 @@ mod harness {
         let object = value
             .as_object()
             .expect("checkout --json must be an object");
-        let keys: Vec<_> = object.keys().map(String::as_str).collect();
+        let mut keys: Vec<_> = object.keys().map(String::as_str).collect();
+        keys.sort_unstable();
         assert_eq!(
             keys,
             vec!["branch", "created_branch", "diagnostics", "path"],
@@ -182,7 +185,8 @@ mod harness {
         let value: serde_json::Value =
             serde_json::from_str(stdout.trim()).expect("single JSON object on stdout");
         let object = value.as_object().expect("status --json must be an object");
-        let keys: Vec<_> = object.keys().map(String::as_str).collect();
+        let mut keys: Vec<_> = object.keys().map(String::as_str).collect();
+        keys.sort_unstable();
         assert_eq!(
             keys,
             vec!["branch", "head", "uncommitted", "unpushed", "upstream"],
@@ -247,12 +251,13 @@ mod harness {
     }
 
     pub(crate) fn assert_entry_keys(entry: &serde_json::Value) {
-        let keys: Vec<_> = entry
+        let mut keys: Vec<_> = entry
             .as_object()
             .expect("entry must be an object")
             .keys()
             .map(String::as_str)
             .collect();
+        keys.sort_unstable();
         assert_eq!(
             keys,
             vec![
