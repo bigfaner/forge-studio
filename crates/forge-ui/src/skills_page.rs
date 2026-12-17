@@ -1,8 +1,14 @@
+use std::path::{Path, PathBuf};
+
+use forge_agents::{AGENTS, SKILLS};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, v_flex};
+use gpui_kit::component::resizable::{h_resizable, resizable_panel};
+use gpui_kit::component::tag::Tag;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render,
-    Styled as _, Subscription, Window, div,
+    AnyElement, AppContext as _, Context, Entity, EventEmitter, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 
 use crate::Studio;
@@ -122,24 +128,175 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> 
     })
 }
 
+fn user_root() -> PathBuf {
+    std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .map_or_else(
+            |_| std::env::current_dir().unwrap_or_default(),
+            PathBuf::from,
+        )
+}
+
+fn skill_badges(root: &Path, name: &str) -> Vec<widgets::InstallBadge> {
+    AGENTS
+        .iter()
+        .map(|agent| {
+            let definition = agent.definition();
+            widgets::InstallBadge {
+                agent: definition.identity.display_name,
+                installed: catalog::skill_installed(definition, root, name),
+            }
+        })
+        .collect()
+}
+
+fn skill_source(name: &str) -> Option<&'static str> {
+    SKILLS
+        .iter()
+        .find(|(skill, _)| *skill == name)
+        .map(|(_, source)| *source)
+}
+
+impl SkillsPage {
+    fn render_list(&mut self, root: &Path, cx: &mut Context<Self>) -> AnyElement {
+        let entries = catalog::skills();
+        let visible: Vec<&Entry> = self.state.visible(&entries);
+        let selected = self.state.selected.clone();
+        let cards: Vec<AnyElement> = visible
+            .into_iter()
+            .enumerate()
+            .map(|(ix, entry)| {
+                let name = entry.name;
+                let badges = skill_badges(root, name);
+                let active = selected.as_deref() == Some(name);
+                widgets::entry_card(
+                    cx,
+                    widgets::EntryCard {
+                        index: ix,
+                        active,
+                        name,
+                        description: entry.description,
+                        builtin: true,
+                        badges: &badges,
+                    },
+                    cx.listener(move |page, _, _, cx| {
+                        page.state = page.state.clone().apply(
+                            SkillsEvent::Select(Some(name.to_string())),
+                            &catalog::skills(),
+                        );
+                        cx.notify();
+                    }),
+                )
+                .into_any_element()
+            })
+            .collect();
+        v_flex()
+            .id("skill-list")
+            .size_full()
+            .overflow_y_scroll()
+            .py(px(6.))
+            .children(cards)
+            .into_any_element()
+    }
+
+    fn render_detail(&mut self, root: &Path, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let mono = theme.mono_font_family.clone();
+        let muted = theme.muted_foreground;
+        let popover = theme.popover;
+        let border = theme.border;
+        let Some(name) = self.state.selected.clone() else {
+            return v_flex()
+                .flex_1()
+                .min_h_0()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(muted)
+                        .child("请选择一个技能"),
+                )
+                .into_any_element();
+        };
+        let badges = skill_badges(root, &name);
+        let head = h_flex()
+            .flex_shrink_0()
+            .px(px(16.))
+            .py(px(12.))
+            .gap_2()
+            .bg(popover)
+            .border_b_1()
+            .border_color(border)
+            .child(
+                div()
+                    .font_family(mono)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(15.))
+                    .child(name.clone()),
+            )
+            .child(widgets::install_badges(&badges))
+            .child(Tag::secondary().small().child("内置"));
+        let files = vec![widgets::FileNode {
+            name: "SKILL.md",
+            depth: 0,
+        }];
+        let tree = widgets::file_list(cx, "技能包文件 (1)", &files, Some("SKILL.md"), |_, _, _| {});
+        let source = skill_source(&name).unwrap_or("");
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .child(head)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        v_flex()
+                            .w(px(210.))
+                            .flex_shrink_0()
+                            .border_r_1()
+                            .border_color(border)
+                            .p_2()
+                            .child(tree),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .id("skill-content")
+                            .overflow_y_scroll()
+                            .child(widgets::mono_text_block(cx, source)),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
 impl Render for SkillsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let entries = catalog::skills();
-        let visible = self.state.visible(&entries).len();
+        let count = format!("{} 项", self.state.visible(&entries).len());
+        let root = user_root();
+        let list = self.render_list(&root, cx);
+        let detail = self.render_detail(&root, cx);
         let search = widgets::search_input(&self.search, 170.);
+        let header = widgets::page_header(cx, "技能", &count, search.into_any_element());
         v_flex()
             .flex_1()
             .min_h_0()
             .min_w_0()
             .bg(theme.background)
-            .child(widgets::page_header(
-                cx,
-                "技能",
-                &format!("{visible} 项"),
-                search.into_any_element(),
-            ))
-            .child(div().flex_1())
+            .child(header)
+            .child(
+                div().flex_1().min_h_0().child(
+                    h_resizable("skills-split")
+                        .child(resizable_panel().size(px(285.)).flex_none().child(list))
+                        .child(resizable_panel().child(detail)),
+                ),
+            )
     }
 }
 
@@ -253,6 +410,13 @@ mod tests {
         let list = entries(&[("a", "甲"), ("b", "乙")]);
         let state = SkillsState::initial(&list).apply(SkillsEvent::Select(Some("b".into())), &list);
         assert_eq!(state.selected.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn skill_source_returns_canonical_source_by_name() {
+        let (name, source) = SKILLS[0];
+        assert_eq!(skill_source(name), Some(source));
+        assert_eq!(skill_source("不存在的技能"), None);
     }
 
     #[test]
