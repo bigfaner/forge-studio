@@ -1,7 +1,8 @@
 use crate::definition::{
-    AgentDefinition, ExpertFileLayout, ExpertToolMap, HintScope, HookDefinition, HookEntry,
-    HookEvent, HookInput, HookInstall, HooksShape, Identity, InstallDefinition, SessionParamMerge,
-    ToolCallShape, ToolNames, WorkerDetection, WorkerStartAssembly,
+    AgentDefinition, ExpertFileLayout, ExpertToolMap, FieldKind, FieldSpec, HintScope,
+    HookDefinition, HookEntry, HookEvent, HookInput, HookInstall, HooksShape, Identity,
+    InstallDefinition, SessionParamMerge, ToolCallShape, ToolNames, WorkerDetection,
+    WorkerStartAssembly,
 };
 use crate::format::{EnvelopeFill, ExpertFormat, HookEnvelope, McpFormat, TomlRules};
 use crate::layout::{DuplicatePolicy, Layout, McpConfig, RelPath};
@@ -108,5 +109,50 @@ pub(crate) const CODEX: AgentDefinition = AgentDefinition {
         }),
         worker_start: WorkerStartAssembly::Merged,
         session_params: SessionParamMerge::IntoInput,
+        fields: &[
+            FieldSpec {
+                name: "session_id",
+                display_name: "会话 ID",
+                kind: FieldKind::Text,
+            },
+            FieldSpec {
+                name: "tool_name",
+                display_name: "工具名",
+                kind: FieldKind::Text,
+            },
+            FieldSpec {
+                name: "agent_id",
+                display_name: "代理 ID",
+                kind: FieldKind::Text,
+            },
+            FieldSpec {
+                name: "agent_type",
+                display_name: "代理类型",
+                kind: FieldKind::Text,
+            },
+            FieldSpec {
+                name: "cwd",
+                display_name: "工作目录",
+                kind: FieldKind::Path,
+            },
+        ],
+        purposes: &[
+            (
+                HookEntry::PreToolUse,
+                "拦截对 forge MCP 工具的调用，把会话与工具参数合并后转发给 forge hook 处理。",
+            ),
+            (
+                HookEntry::WorkerStart,
+                "在 SubagentStart 事件里以会话 ID、代理 ID、代理类型与工作目录四个必需字段向 forge 登记子代理。",
+            ),
+            (
+                HookEntry::WorkerStop,
+                "在 SubagentStop 事件里以会话 ID 与代理 ID 识别结束的子代理，向 forge 注销。",
+            ),
+            (
+                HookEntry::Stop,
+                "在 Stop 事件里以会话 ID 向 forge 上报主会话结束，等 forge 给出放行裁决后才放行。",
+            ),
+        ],
     },
 };

@@ -1,7 +1,8 @@
 use crate::definition::{
-    AgentDefinition, ExpertFileLayout, ExpertToolMap, HintScope, HookDefinition, HookEntry,
-    HookEvent, HookInput, HookInstall, HooksShape, Identity, InstallDefinition, SessionParamMerge,
-    ToolCallShape, ToolNames, WorkerDetection, WorkerStartAssembly,
+    AgentDefinition, ExpertFileLayout, ExpertToolMap, FieldKind, FieldSpec, HintScope,
+    HookDefinition, HookEntry, HookEvent, HookInput, HookInstall, HooksShape, Identity,
+    InstallDefinition, SessionParamMerge, ToolCallShape, ToolNames, WorkerDetection,
+    WorkerStartAssembly,
 };
 use crate::format::{DecisionTemplate, ExpertFormat, HookEnvelope, MarkdownRules, McpFormat};
 use crate::layout::{DuplicatePolicy, Layout, McpConfig, RelPath};
@@ -128,5 +129,36 @@ pub(crate) const ANTIGRAVITY: AgentDefinition = AgentDefinition {
         envelope: HookEnvelope::Decision(DecisionTemplate { stop_pass: "stop" }),
         worker_start: WorkerStartAssembly::Plain,
         session_params: SessionParamMerge::ReplaceInput,
+        fields: &[
+            FieldSpec {
+                name: "conversationId",
+                display_name: "会话号",
+                kind: FieldKind::Text,
+            },
+            FieldSpec {
+                name: "rootConversationId",
+                display_name: "根会话号",
+                kind: FieldKind::Text,
+            },
+            FieldSpec {
+                name: "TypeName",
+                display_name: "代理类型名",
+                kind: FieldKind::Text,
+            },
+        ],
+        purposes: &[
+            (
+                HookEntry::PreToolUse,
+                "拦截 call_mcp_tool、mcp_forge_* 工具与 invoke_subagent 派发调用，把会话与工具参数合并后转发给 forge hook 处理。",
+            ),
+            (
+                HookEntry::WorkerStart,
+                "在 SessionStart 事件里以根会话号与会话号是否不同判别工作进程，向 forge 登记新会话。",
+            ),
+            (
+                HookEntry::Stop,
+                "在 Stop 事件里向 forge 上报会话结束，等 forge 给出放行裁决后才放行。",
+            ),
+        ],
     },
 };

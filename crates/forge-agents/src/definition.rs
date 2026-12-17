@@ -58,6 +58,21 @@ pub struct HookDefinition {
     pub envelope: HookEnvelope,
     pub worker_start: WorkerStartAssembly,
     pub session_params: SessionParamMerge,
+    pub fields: &'static [FieldSpec],
+    pub purposes: &'static [(HookEntry, &'static str)],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FieldSpec {
+    pub name: &'static str,
+    pub display_name: &'static str,
+    pub kind: FieldKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldKind {
+    Text,
+    Path,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -358,6 +373,40 @@ mod tests {
         );
         assert_eq!(codex.worker_start, WorkerStartAssembly::Merged);
         assert_eq!(codex.session_params, SessionParamMerge::IntoInput);
+    }
+
+    #[test]
+    fn required_field_names_are_all_documented_in_fields() {
+        for agent in AGENTS {
+            let hook = &agent.definition().hook;
+            for (entry, names) in hook.input.required {
+                for name in *names {
+                    assert!(
+                        hook.fields.iter().any(|spec| spec.name == *name),
+                        "{agent:?} 入口 {entry:?} 必填字段 {name} 不在 fields 里"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn purposes_cover_exactly_the_mounted_entries() {
+        for agent in AGENTS {
+            let hook = agent.definition().hook;
+            let mounted: Vec<HookEntry> = hook
+                .install
+                .entries
+                .iter()
+                .map(|(_, _, entry)| *entry)
+                .collect();
+            let documented: Vec<HookEntry> =
+                hook.purposes.iter().map(|(entry, _)| *entry).collect();
+            assert_eq!(
+                documented, mounted,
+                "{agent:?} 的 purposes 与挂载入口不一致"
+            );
+        }
     }
 
     #[test]
