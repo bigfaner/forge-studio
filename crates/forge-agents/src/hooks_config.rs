@@ -31,13 +31,13 @@ impl fmt::Display for Outcome {
     }
 }
 
-struct Entry {
-    event: &'static str,
-    matcher: Option<&'static str>,
-    cli: &'static str,
+pub(crate) struct Entry {
+    pub(crate) event: &'static str,
+    pub(crate) matcher: Option<&'static str>,
+    pub(crate) cli: &'static str,
 }
 
-fn event_name(event: HookEvent) -> &'static str {
+pub(crate) fn event_name(event: HookEvent) -> &'static str {
     match event {
         HookEvent::PreToolUse => "PreToolUse",
         HookEvent::SubagentStart => "SubagentStart",
@@ -47,7 +47,7 @@ fn event_name(event: HookEvent) -> &'static str {
     }
 }
 
-fn entry_cli(entry: HookEntry) -> &'static str {
+pub(crate) fn entry_cli(entry: HookEntry) -> &'static str {
     match entry {
         HookEntry::PreToolUse => "pre-tool-use",
         HookEntry::WorkerStart => "worker-start",
@@ -70,7 +70,7 @@ fn entries(definition: &AgentDefinition) -> Vec<Entry> {
         .collect()
 }
 
-fn command(exe: &Path, entry: &Entry, definition: &AgentDefinition) -> String {
+pub(crate) fn command(exe: &Path, entry: &Entry, definition: &AgentDefinition) -> String {
     format!(
         "\"{}\" hook {} --agent {}",
         exe.display(),
@@ -87,6 +87,15 @@ fn handler(command_text: &str) -> Value {
     })
 }
 
+fn group_with(matcher: Option<&'static str>, handler: Value) -> Value {
+    let mut group = Map::new();
+    if let Some(matcher) = matcher {
+        group.insert("matcher".to_owned(), Value::String(matcher.to_owned()));
+    }
+    group.insert("hooks".to_owned(), Value::Array(vec![handler]));
+    Value::Object(group)
+}
+
 fn marker(entry: &Entry, definition: &AgentDefinition) -> String {
     format!(
         "hook {} --agent {}",
@@ -94,18 +103,19 @@ fn marker(entry: &Entry, definition: &AgentDefinition) -> String {
     )
 }
 
-fn is_our_group(group: &Value, entry: &Entry, definition: &AgentDefinition) -> bool {
+fn handler_matches(node: &Value, needle: &str) -> bool {
+    node.get("command")
+        .and_then(Value::as_str)
+        .is_some_and(|c| c.contains(needle))
+}
+
+fn is_our_entry(node: &Value, entry: &Entry, definition: &AgentDefinition) -> bool {
     let needle = marker(entry, definition);
-    group
-        .get("hooks")
-        .and_then(Value::as_array)
-        .is_some_and(|handlers| {
-            handlers.iter().any(|h| {
-                h.get("command")
-                    .and_then(Value::as_str)
-                    .is_some_and(|c| c.contains(&needle))
-            })
-        })
+    handler_matches(node, &needle)
+        || node
+            .get("hooks")
+            .and_then(Value::as_array)
+            .is_some_and(|handlers| handlers.iter().any(|h| handler_matches(h, &needle)))
 }
 
 fn read_object(file: &Path) -> Result<Map<String, Value>, io::Error> {
@@ -117,8 +127,7 @@ fn read_object(file: &Path) -> Result<Map<String, Value>, io::Error> {
     if text.trim().is_empty() {
         return Ok(Map::new());
     }
-    let root: Value = serde_json::from_str(&text)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+    let root: Value = serde_json::from_str(&text).map_err(|e| invalid(file, &e.to_string()))?;
     root.as_object()
         .cloned()
         .ok_or_else(|| invalid(file, "顶层不是 JSON 对象"))
@@ -172,6 +181,78 @@ pub fn validate(definition: &AgentDefinition, file: &Path) -> Result<(), io::Err
     Ok(())
 }
 
+pub fn installed_entries(
+    definition: &AgentDefinition,
+    file: &Path,
+) -> Result<Vec<HookEntry>, io::Error> {
+    let root = read_object(file)?;
+    let mut installed = Vec::new();
+    for (event, matcher, entry) in definition.hook.install.entries {
+        let item = Entry {
+            event: event_name(*event),
+            matcher: *matcher,
+            cli: entry_cli(*entry),
+        };
+        let Some(event_val) = event_value(&root, definition, file, item.event)? else {
+            continue;
+        };
+        let nodes = event_val
+            .as_array()
+            .ok_or_else(|| invalid(file, &format!("的 {} 不是数组", item.event)))?;
+        if nodes
+            .iter()
+            .any(|node| is_our_entry(node, &item, definition))
+        {
+            installed.push(*entry);
+        }
+    }
+    Ok(installed)
+}
+
+#[must_use]
+pub fn entry_preview(definition: &AgentDefinition, entry: HookEntry, exe: &Path) -> String {
+    let Some(&(event, matcher, _)) = definition
+        .hook
+        .install
+        .entries
+        .iter()
+        .find(|(_, _, listed)| *listed == entry)
+    else {
+        return String::new();
+    };
+    let item = Entry {
+        event: event_name(event),
+        matcher,
+        cli: entry_cli(entry),
+    };
+    let handler = handler(&command(exe, &item, definition));
+    let value = match definition.hook.install.shape {
+        HooksShape::TopLevelKey(_) if matcher.is_none() => Value::Array(vec![handler]),
+        _ => Value::Array(vec![group_with(matcher, handler)]),
+    };
+    let fragment = serde_json::json!({ item.event: value });
+    serde_json::to_string_pretty(&fragment).unwrap_or_default()
+}
+
+fn event_value<'a>(
+    root: &'a Map<String, Value>,
+    definition: &AgentDefinition,
+    file: &Path,
+    event: &str,
+) -> Result<Option<&'a Value>, io::Error> {
+    let container = match definition.hook.install.shape {
+        HooksShape::HooksKey => HOOKS_KEY,
+        HooksShape::TopLevelKey(name) => name,
+    };
+    let Some(node) = root.get(container) else {
+        return Ok(None);
+    };
+    let events = node
+        .as_object()
+        .ok_or_else(|| invalid(file, &format!("的 {container} 不是对象")))?;
+    Ok(events.get(event))
+}
+
 pub fn install(
     definition: &AgentDefinition,
     file: &Path,
@@ -209,16 +290,11 @@ fn hooks_key_install(
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        groups.retain(|g| !is_our_group(g, &entry, definition));
-        let mut group = Map::new();
-        if let Some(matcher) = entry.matcher {
-            group.insert("matcher".to_owned(), Value::String(matcher.to_owned()));
-        }
-        group.insert(
-            "hooks".to_owned(),
-            Value::Array(vec![handler(&command(exe, &entry, definition))]),
-        );
-        groups.push(Value::Object(group));
+        groups.retain(|g| !is_our_entry(g, &entry, definition));
+        groups.push(group_with(
+            entry.matcher,
+            handler(&command(exe, &entry, definition)),
+        ));
         hooks.insert(entry.event.to_owned(), Value::Array(groups));
     }
     root.insert(HOOKS_KEY.to_owned(), Value::Object(hooks));
@@ -237,7 +313,7 @@ fn hooks_key_uninstall(definition: &AgentDefinition, file: &Path) -> Result<Outc
             continue;
         };
         let before = groups.len();
-        groups.retain(|g| !is_our_group(g, &entry, definition));
+        groups.retain(|g| !is_our_entry(g, &entry, definition));
         if groups.len() != before {
             removed = true;
         }
