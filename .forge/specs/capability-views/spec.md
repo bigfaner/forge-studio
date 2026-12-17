@@ -38,7 +38,7 @@ flowchart LR
   - `ExpertView`：产物文本、产物种类、落点文件、状态。
   - `HookView`：事件名、匹配器、命令、文件落点、字段说明列表、状态。
   - `McpView`：形态、落点或注册表说明、重复策略、条目文本、手工命令、提示、状态。
-- **共用小零件**：徽标行、等宽文本块沿用应用壳 spec 的 `widgets`；无状态说明面板（标题 + 字段行）由本 spec G3 交付，供后续 Hooks 页使用——技能页、专家团页不挂该面板（用户裁决：原型无此面板，页面呈现以原型为准）；不新造「变体组件」。
+- **共用小零件**：徽标行、等宽文本块沿用应用壳 spec 的 `widgets`；说明面板（标题 + 字段行）由本 spec G3 交付，形态为半透明悬浮、可折叠、可拖动、不占内容区（用户裁决），技能页、专家团页与后续 Hooks 页共用；不新造「变体组件」。
 
 ## 改动范围
 
@@ -74,5 +74,5 @@ flowchart LR
    - AC: hook_view 与 mcp_view 组合同 spec 的读面（installed_entries、entry_preview、mcp_registration、mcp_registered），views.rs 只补声明侧说明并装配成结构；条件派生的判定（has_disable_model_invocation、is_readonly_expert）提升为 pub(crate) 供视图复用，不重写（function）
    - AC: 每个视图函数有测试：hook 与 mcp 视图在同一临时目录下与读面输出逐字段相等（与读面集成测试共用临时目录装盘夹具）；skill 与 expert 视图断言文件清单与落点与 render_skill_files、render_expert 的输出一致，含 Codex 条件文件与条件 sandbox_mode 两例（function）
 3. G3 页面接入
-   - AC: 技能页、专家团页改为渲染各自的 SkillView / ExpertView，页面呈现与原型一致：不挂「落盘差异说明」面板（用户裁决：原型无此面板，不得挤占或遮挡内容区），派生字段只留在 View 结构里；forge-ui 的 widgets 交付无状态说明面板组件（标题 + 字段行）供后续 Hooks 页使用；Hooks 页与 MCP 页对 HookView / McpView 的渲染由各自页面 spec 交付，本 spec 不建这两页；页面模块内无按应用的分支，由 lint 子规则 d/e 守住（ui）
+   - AC: 技能页、专家团页改为渲染各自的 SkillView / ExpertView，派生字段以「落盘差异说明」悬浮面板呈现（用户裁决）：半透明、悬浮于内容区之上不占布局高度、可折叠为标题条、可拖动改变位置、默认收起或停靠角落不遮挡正文主体；forge-ui 的 widgets 交付该说明面板组件（标题 + 字段行 + 折叠 + 拖动），供技能页、专家团页与后续 Hooks 页共用；Hooks 页与 MCP 页对 HookView / McpView 的渲染由各自页面 spec 交付，本 spec 不建这两页；页面模块内无按应用的分支，由 lint 子规则 d/e 守住（ui）
    - AC: cargo gate 全绿；forge-ui 不新增对 forge-agents 以外内部 crate 的依赖（chore）
