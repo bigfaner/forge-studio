@@ -854,6 +854,80 @@ fn project_install_backup_dir_uses_injected_clock() {
     assert_eq!(lines, expected, "备份行应出现在 hook 报告之后、提示之前");
 }
 
+fn drive_request(agent: Agent, request: &InstallRequest<'_>) -> Vec<(bool, String)> {
+    let mut lines: Vec<(bool, String)> = Vec::new();
+    run(agent, request, &mut |stdout, line| {
+        lines.push((stdout, line.to_owned()));
+    })
+    .expect("system 构造的安装应成功");
+    lines
+}
+
+#[test]
+fn system_constructor_matches_literal_injection() {
+    let agent = Agent::Antigravity;
+    let scope = Scope::User;
+    let home_system = TempDir::new().expect("system 侧临时 HOME");
+    let home_literal = TempDir::new().expect("字面量侧临时 HOME");
+    let project_system = TempDir::new().expect("system 侧临时项目");
+    let project_literal = TempDir::new().expect("字面量侧临时项目");
+    let exe = home_system.path().join("bin").join("forge");
+    let eager_tool_names: &[&str] = EAGER_TOOLS;
+
+    let runner = FakeRunner::default();
+    let via_system = drive_request(
+        agent,
+        &InstallRequest::system(
+            scope,
+            home_system.path(),
+            project_system.path(),
+            &exe,
+            Some("claude"),
+            fixed_now(),
+            eager_tool_names,
+        ),
+    );
+    let via_literal = drive_request(
+        agent,
+        &InstallRequest {
+            scope,
+            uninstall: false,
+            home_root: home_literal.path(),
+            project_root: project_literal.path(),
+            exe: &exe,
+            runner: &runner,
+            claude: Some("claude"),
+            now_utc: fixed_now(),
+            eager_tool_names,
+        },
+    );
+
+    assert_eq!(
+        via_system, via_literal,
+        "system 构造与字面量注入的报告行应一致"
+    );
+
+    let layout = scope_layout(agent, scope);
+    for rel in [
+        layout.mcp_file.expect("agy 用户级应有 MCP JSON"),
+        layout.agents_md.expect("agy 应有指令文件"),
+        layout.permissions.expect("agy 用户级应有 settings"),
+        layout.hooks_file,
+    ] {
+        let system_file = rel.resolve(home_system.path());
+        let literal_file = rel.resolve(home_literal.path());
+        assert_eq!(
+            fs::read_to_string(&system_file).expect("system 侧落点文件应存在"),
+            fs::read_to_string(&literal_file).expect("字面量侧落点文件应存在"),
+            "落点文件 {rel:?} 的内容在两条构造路径下应一致",
+        );
+    }
+    assert_skills_installed(agent, scope, home_system.path());
+    assert_skills_installed(agent, scope, home_literal.path());
+    assert_experts_installed(agent, scope, home_system.path());
+    assert_experts_installed(agent, scope, home_literal.path());
+}
+
 #[test]
 fn claude_user_install_errors_when_claude_missing_before_any_write() {
     let home = TempDir::new().expect("临时 HOME");

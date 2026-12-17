@@ -89,7 +89,6 @@ severity: error
 files:
   - "crates/forge-agents/src/**/*.rs"
 ignores:
-  - "crates/forge-agents/src/install/mod.rs"
   - "**/tests.rs"
   - "crates/*/tests/**/*.rs"
 message: "领域内核公开签名不得出现机制层类型短名（forge-domain-api-no-infra-leak-short-agents）"

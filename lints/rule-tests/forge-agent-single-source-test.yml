@@ -204,7 +204,16 @@ valid:
     pub fn install(agent: Agent, root: &Path) {}
     pub fn consume(definition: AgentDefinition) {}
   - |
-    // 白名单唯一项：RelPath::resolve（数据类型自身解析方法）
+    // 白名单项：RelPath::resolve（数据类型自身解析方法）
+    // 白名单项：InstallRequest::system（生产构造函数，先于任何实例存在，无 Agent 首参可用）
+    impl Foo {
+        pub fn resolve(self, root: &Path) -> PathBuf {
+            todo!()
+        }
+        pub fn system(scope: Scope, home_root: &Path) -> Foo {
+            todo!()
+        }
+    }
   - |
     // self/&self 接收者方法不在约定面内（Agent 自身方法）
     impl Agent {

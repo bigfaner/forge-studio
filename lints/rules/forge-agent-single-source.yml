@@ -237,7 +237,7 @@ rule:
         has:
           field: name
           kind: identifier
-          regex: '^(?:resolve)$'
+          regex: '^(?:resolve|system)$'
     - not:
         has:
           field: parameters

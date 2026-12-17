@@ -18,7 +18,7 @@ use std::path::Path;
 
 use chrono::{DateTime, Utc};
 
-use forge_infra::ports::CommandRunner;
+use forge_infra::ports::{CommandRunner, SystemRunner};
 
 use crate::{Agent, AgentDefinition, DuplicatePolicy, HintScope, McpFormat, SKILLS, Scope, TENETS};
 
@@ -82,6 +82,32 @@ pub struct InstallRequest<'a> {
     pub claude: Option<&'a str>,
     pub now_utc: DateTime<Utc>,
     pub eager_tool_names: &'a [&'a str],
+}
+
+impl<'a> InstallRequest<'a> {
+    /// 生产装配入口：执行器取 forge-infra 的 SystemRunner，调用方无需认识机制层。
+    #[must_use]
+    pub fn system(
+        scope: Scope,
+        home_root: &'a Path,
+        project_root: &'a Path,
+        exe: &'a Path,
+        claude: Option<&'a str>,
+        now_utc: DateTime<Utc>,
+        eager_tool_names: &'a [&'a str],
+    ) -> Self {
+        Self {
+            scope,
+            uninstall: false,
+            home_root,
+            project_root,
+            exe,
+            runner: &SystemRunner,
+            claude,
+            now_utc,
+            eager_tool_names,
+        }
+    }
 }
 
 impl fmt::Debug for InstallRequest<'_> {
