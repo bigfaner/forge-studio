@@ -391,6 +391,7 @@ impl SkillsPage {
                         v_flex()
                             .w(px(210.))
                             .flex_shrink_0()
+                            .self_stretch()
                             .border_r_1()
                             .border_color(border)
                             .p_2()
@@ -399,6 +400,7 @@ impl SkillsPage {
                     .child(
                         div()
                             .flex_1()
+                            .self_stretch()
                             .min_w_0()
                             .id("skill-content")
                             .overflow_y_scroll()

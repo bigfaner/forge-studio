@@ -157,13 +157,16 @@ pub fn entry_card(
 pub fn mono_text_block(cx: &App, text: &str) -> impl IntoElement {
     let theme = cx.theme();
     let mono = theme.mono_font_family.clone();
+    let popover = theme.popover;
     let text = text.to_string();
     div()
         .flex_1()
         .min_h_0()
-        .p_4()
+        .px(px(14.))
+        .py(px(12.))
+        .bg(popover)
         .font_family(mono)
-        .text_size(px(12.))
+        .text_size(px(12.5))
         .text_color(theme.foreground)
         .child(text)
 }

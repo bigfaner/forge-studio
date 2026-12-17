@@ -871,6 +871,7 @@ impl IntegrationPage {
         v_flex()
             .w(px(285.))
             .flex_shrink_0()
+            .self_stretch()
             .id("agent-list")
             .overflow_y_scroll()
             .py(px(6.))
@@ -944,6 +945,7 @@ impl Render for IntegrationPage {
                     .child(
                         v_flex()
                             .flex_1()
+                            .self_stretch()
                             .min_w_0()
                             .min_h_0()
                             .border_l_1()

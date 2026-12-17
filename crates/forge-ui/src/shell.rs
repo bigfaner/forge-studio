@@ -205,11 +205,14 @@ impl Render for Studio {
             .text_color(theme.foreground)
             .child(topbar)
             .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(sidebar)
-                    .child(v_flex().flex_1().min_w_0().min_h_0().child(view)),
+                h_flex().flex_1().min_h_0().child(sidebar).child(
+                    v_flex()
+                        .flex_1()
+                        .self_stretch()
+                        .min_w_0()
+                        .min_h_0()
+                        .child(view),
+                ),
             )
             .child(status_bar)
     }
