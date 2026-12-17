@@ -1,13 +1,15 @@
 use std::path::{Path, PathBuf};
 
-use forge_agents::AGENTS;
+use forge_agents::{AGENTS, EXPERTS, Scope, agents_dir, expert_file, render_expert};
+use gpui_kit::base::text::markdown;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
-use gpui_kit::component::{ActiveTheme as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 
 use crate::Studio;
@@ -21,11 +23,30 @@ pub enum ExpertView {
     AgentRender,
 }
 
+pub const VIEW_OPTIONS: [&str; 2] = ["Markdown 预览", "Agent 产物"];
+
+#[must_use]
+pub fn view_index(view: ExpertView) -> usize {
+    match view {
+        ExpertView::MarkdownPreview => 0,
+        ExpertView::AgentRender => 1,
+    }
+}
+
+#[must_use]
+pub fn view_of(index: usize) -> ExpertView {
+    match index {
+        1 => ExpertView::AgentRender,
+        _ => ExpertView::MarkdownPreview,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExpertsState {
     pub selected: Option<String>,
     pub query: String,
     pub view: ExpertView,
+    pub preview_agent_ix: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,6 +54,7 @@ pub enum ExpertsEvent {
     Select(Option<String>),
     Query(String),
     SetView(ExpertView),
+    SetPreviewAgent(usize),
 }
 
 impl ExpertsState {
@@ -42,6 +64,7 @@ impl ExpertsState {
             selected: entries.first().map(|entry| entry.name.to_string()),
             query: String::new(),
             view: ExpertView::MarkdownPreview,
+            preview_agent_ix: 0,
         }
     }
 
@@ -60,6 +83,9 @@ impl ExpertsState {
                 }
             }
             ExpertsEvent::SetView(view) => state.view = view,
+            ExpertsEvent::SetPreviewAgent(index) => {
+                state.preview_agent_ix = index.min(AGENTS.len().saturating_sub(1));
+            }
         }
         state
     }
@@ -152,6 +178,129 @@ fn expert_badges(root: &Path, name: &str) -> Vec<widgets::InstallBadge> {
         .collect()
 }
 
+fn expert_source(name: &str) -> Option<&'static str> {
+    EXPERTS
+        .iter()
+        .find(|(expert, _)| *expert == name)
+        .map(|(_, source)| *source)
+}
+
+fn expert_install_path(
+    definition: &forge_agents::AgentDefinition,
+    root: &Path,
+    name: &str,
+) -> PathBuf {
+    let dir = agents_dir(definition, Scope::User, root);
+    expert_file(definition, &dir, name)
+}
+
+fn markdown_block(source: &str) -> AnyElement {
+    div()
+        .flex_1()
+        .min_h_0()
+        .p_4()
+        .child(markdown(source))
+        .into_any_element()
+}
+
+fn agent_render_block(cx: &App, source: &str, agent_ix: usize, install_path: &Path) -> AnyElement {
+    let theme = cx.theme();
+    let mono = theme.mono_font_family.clone();
+    let muted = theme.muted_foreground;
+    let definition = AGENTS[agent_ix].definition();
+    let path_label = install_path.display().to_string();
+    let rendered = match render_expert(definition, source) {
+        Ok(output) => output,
+        Err(error) => error.to_string(),
+    };
+    v_flex()
+        .flex_1()
+        .min_h_0()
+        .child(
+            div()
+                .font_family(mono)
+                .text_size(px(11.5))
+                .text_color(muted)
+                .px(px(16.))
+                .py(px(6.))
+                .child(path_label),
+        )
+        .child(widgets::mono_text_block(cx, &rendered))
+        .into_any_element()
+}
+
+fn detail_head(cx: &App, name: &str, badges: &[widgets::InstallBadge]) -> AnyElement {
+    let theme = cx.theme();
+    let mono = theme.mono_font_family.clone();
+    let popover = theme.popover;
+    let border = theme.border;
+    h_flex()
+        .flex_shrink_0()
+        .px(px(16.))
+        .py(px(12.))
+        .gap_2()
+        .bg(popover)
+        .border_b_1()
+        .border_color(border)
+        .child(
+            div()
+                .font_family(mono)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(15.))
+                .child(name.to_string()),
+        )
+        .child(widgets::install_badges(badges))
+        .into_any_element()
+}
+
+fn render_toolbar(
+    view: ExpertView,
+    preview_agent_ix: usize,
+    cx: &mut Context<ExpertsPage>,
+) -> AnyElement {
+    let border = cx.theme().border;
+    h_flex()
+        .flex_shrink_0()
+        .px(px(16.))
+        .py(px(8.))
+        .gap_2()
+        .border_b_1()
+        .border_color(border)
+        .child(
+            widgets::segmented(
+                "experts-view-seg",
+                &VIEW_OPTIONS,
+                view_index(view),
+                cx.listener(|page, index: &usize, _, cx| {
+                    page.state = page
+                        .state
+                        .clone()
+                        .apply(ExpertsEvent::SetView(view_of(*index)), &catalog::experts());
+                    cx.notify();
+                }),
+            )
+            .into_any_element(),
+        )
+        .when(view == ExpertView::AgentRender, |row| {
+            row.child(
+                widgets::segmented(
+                    "experts-agent-seg",
+                    &catalog::agent_display_names(),
+                    preview_agent_ix,
+                    cx.listener(|page, index: &usize, _, cx| {
+                        page.state = page
+                            .state
+                            .clone()
+                            .apply(ExpertsEvent::SetPreviewAgent(*index), &catalog::experts());
+                        cx.notify();
+                    }),
+                )
+                .into_any_element(),
+            )
+        })
+        .into_any_element()
+}
+
 impl ExpertsPage {
     fn render_list(&mut self, root: &Path, cx: &mut Context<Self>) -> AnyElement {
         let entries = catalog::experts();
@@ -194,19 +343,51 @@ impl ExpertsPage {
             .into_any_element()
     }
 
-    fn render_detail(cx: &Context<Self>) -> AnyElement {
+    fn render_detail(&mut self, root: &Path, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let muted = theme.muted_foreground;
+        let Some(name) = self.state.selected.clone() else {
+            return v_flex()
+                .flex_1()
+                .min_h_0()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(muted)
+                        .child("请选择一个专家"),
+                )
+                .into_any_element();
+        };
+        let badges = expert_badges(root, &name);
+        let head = detail_head(cx, &name, &badges);
+        let view = self.state.view;
+        let preview_agent_ix = self.state.preview_agent_ix;
+        let toolbar = render_toolbar(view, preview_agent_ix, cx);
+        let source = expert_source(&name).unwrap_or("");
+        let content = match view {
+            ExpertView::MarkdownPreview => markdown_block(source),
+            ExpertView::AgentRender => {
+                let definition = AGENTS[preview_agent_ix].definition();
+                let install_path = expert_install_path(definition, root, &name);
+                agent_render_block(cx, source, preview_agent_ix, &install_path)
+            }
+        };
         v_flex()
             .flex_1()
             .min_h_0()
-            .items_center()
-            .justify_center()
+            .min_w_0()
+            .child(head)
+            .child(toolbar)
             .child(
                 div()
-                    .text_size(px(12.5))
-                    .text_color(muted)
-                    .child("请选择一个专家"),
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .id("expert-content")
+                    .overflow_y_scroll()
+                    .child(content),
             )
             .into_any_element()
     }
@@ -219,7 +400,7 @@ impl Render for ExpertsPage {
         let count = format!("{} 位", self.state.visible(&entries).len());
         let root = user_root();
         let list = self.render_list(&root, cx);
-        let detail = Self::render_detail(cx);
+        let detail = self.render_detail(&root, cx);
         let search = widgets::search_input(&self.search, 160.);
         let header = widgets::page_header(cx, "专家团", &count, search.into_any_element());
         v_flex()
@@ -260,6 +441,7 @@ mod tests {
         let state = ExpertsState::initial(&list);
         assert_eq!(state.selected.as_deref(), Some("architect"));
         assert_eq!(state.view, ExpertView::MarkdownPreview);
+        assert_eq!(state.preview_agent_ix, 0);
     }
 
     #[test]
@@ -339,6 +521,55 @@ mod tests {
             &list,
         );
         assert_eq!(state.view, ExpertView::AgentRender);
+    }
+
+    #[test]
+    fn set_preview_agent_records_index() {
+        let state = ExpertsState::initial(&[]).apply(ExpertsEvent::SetPreviewAgent(1), &[]);
+        assert_eq!(state.preview_agent_ix, 1);
+    }
+
+    #[test]
+    fn set_preview_agent_clamps_beyond_agents() {
+        let state = ExpertsState::initial(&[]).apply(ExpertsEvent::SetPreviewAgent(99), &[]);
+        assert_eq!(state.preview_agent_ix, AGENTS.len() - 1);
+    }
+
+    #[test]
+    fn view_index_and_of_roundtrip() {
+        for (view, index) in [
+            (ExpertView::MarkdownPreview, 0),
+            (ExpertView::AgentRender, 1),
+        ] {
+            assert_eq!(view_index(view), index);
+            assert_eq!(view_of(index), view);
+        }
+        assert_eq!(view_of(2), ExpertView::MarkdownPreview);
+    }
+
+    #[test]
+    fn expert_source_returns_canonical_source_by_name() {
+        let (name, source) = EXPERTS[0];
+        assert_eq!(expert_source(name), Some(source));
+        assert_eq!(expert_source("不存在的专家"), None);
+    }
+
+    #[test]
+    fn expert_install_path_follows_agent_expert_file_shape() {
+        let (name, _) = EXPERTS[0];
+        let root = std::env::temp_dir();
+        for agent in AGENTS {
+            let definition = agent.definition();
+            let dir = agents_dir(definition, Scope::User, &root);
+            let path = expert_install_path(definition, &root, name);
+            let nested = definition.install.expert_file.nested_file;
+            if let Some(nested) = nested {
+                assert_eq!(path, dir.join(name).join(nested));
+            } else {
+                let extension = definition.install.expert_file.extension;
+                assert_eq!(path, dir.join(format!("{name}.{extension}")));
+            }
+        }
     }
 
     #[test]
