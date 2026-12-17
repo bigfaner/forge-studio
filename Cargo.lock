@@ -2092,6 +2092,7 @@ dependencies = [
 name = "forge-ui"
 version = "0.2.1"
 dependencies = [
+ "chrono",
  "forge-agents",
  "forge-infra",
  "forge-mcp",

@@ -1,10 +1,14 @@
 use std::path::{Path, PathBuf};
 
+use forge_agents::install::InstallRequest;
 use forge_agents::{AGENTS, AgentDefinition, EXPERTS, SKILLS, Scope, agents_dir, expert_file};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AppContext as _, Context, Entity, EventEmitter, FontWeight, InteractiveElement as _,
@@ -17,14 +21,197 @@ use crate::catalog;
 use crate::pages::{NavEvent, PageSeed, SelectionKind};
 use crate::widgets;
 
+#[must_use]
+fn confirm_entry_list(cx: &gpui_kit::App, entries: &[Row]) -> impl IntoElement {
+    let theme = cx.theme();
+    let mono = theme.mono_font_family.clone();
+    let muted = theme.muted_foreground;
+    v_flex()
+        .id("confirm-entries")
+        .max_h(px(320.))
+        .overflow_y_scroll()
+        .gap_1()
+        .children(entries.iter().enumerate().map(|(ix, row)| {
+            let name = row.name.clone();
+            let path = row.path.display().to_string();
+            h_flex()
+                .flex_shrink_0()
+                .gap_2()
+                .id(SharedString::from(format!("confirm-entry-{ix}")))
+                .child(
+                    div()
+                        .font_family(mono.clone())
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .w(px(140.))
+                        .text_ellipsis()
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .font_family(mono.clone())
+                        .flex_1()
+                        .text_size(px(11.))
+                        .text_color(muted)
+                        .text_ellipsis()
+                        .child(path),
+                )
+        }))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunAction {
+    Install,
+    Uninstall,
+}
+
+impl RunAction {
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            RunAction::Install => "安装",
+            RunAction::Uninstall => "卸载",
+        }
+    }
+
+    #[must_use]
+    pub fn of(uninstall: bool) -> Self {
+        if uninstall {
+            RunAction::Uninstall
+        } else {
+            RunAction::Install
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineKind {
+    Info,
+    Notice,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportLine {
+    pub action: RunAction,
+    pub kind: LineKind,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunOutcome {
+    pub action: RunAction,
+    pub error: Option<String>,
+    pub lines: Vec<ReportLine>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InstallEnv {
+    pub home_root: PathBuf,
+    pub project_root: PathBuf,
+    pub base_dir: PathBuf,
+    pub path_entries: Vec<PathBuf>,
+}
+
+impl InstallEnv {
+    #[must_use]
+    pub fn collect() -> Self {
+        Self {
+            home_root: user_root(env_var),
+            project_root: std::env::current_dir().unwrap_or_default(),
+            base_dir: std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(Path::to_path_buf))
+                .unwrap_or_default(),
+            path_entries: std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+                .collect(),
+        }
+    }
+}
+
+#[must_use]
+pub fn forge_exe(env: &InstallEnv) -> Option<PathBuf> {
+    catalog::locate_forge(&env.base_dir, &env.path_entries)
+}
+
+#[must_use]
+pub fn claude_command(path_entries: &[PathBuf]) -> Option<PathBuf> {
+    let executable = format!("claude{}", std::env::consts::EXE_SUFFIX);
+    path_entries
+        .iter()
+        .map(|dir| dir.join(&executable))
+        .find(|candidate| candidate.is_file())
+}
+
+pub fn perform(
+    agent_ix: usize,
+    uninstall: bool,
+    env: &InstallEnv,
+    exe: &Path,
+    claude: Option<&str>,
+) -> (Result<(), String>, Vec<ReportLine>) {
+    let action = RunAction::of(uninstall);
+    let Some(agent) = AGENTS.get(agent_ix) else {
+        let error = format!("未知的 Agent 序号 {agent_ix}");
+        return (
+            Err(error.clone()),
+            vec![ReportLine {
+                action,
+                kind: LineKind::Error,
+                text: error,
+            }],
+        );
+    };
+    let mut lines = Vec::new();
+    let mut request = InstallRequest::system(
+        Scope::User,
+        &env.home_root,
+        &env.project_root,
+        exe,
+        claude,
+        chrono::Utc::now(),
+        &forge_mcp::tools::TOOL_NAMES,
+    );
+    request.uninstall = uninstall;
+    let result = {
+        let mut emit = |stdout: bool, text: &str| {
+            lines.push(ReportLine {
+                action,
+                kind: if stdout {
+                    LineKind::Info
+                } else {
+                    LineKind::Notice
+                },
+                text: text.to_owned(),
+            });
+        };
+        forge_agents::install::run(*agent, &request, &mut emit).map_err(|error| error.to_string())
+    };
+    if let Err(error) = &result {
+        lines.push(ReportLine {
+            action,
+            kind: LineKind::Error,
+            text: error.clone(),
+        });
+    }
+    (result, lines)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IntegrationState {
     pub selected_agent: Option<String>,
+    pub pending: Option<RunAction>,
+    pub busy: bool,
+    pub report: Vec<ReportLine>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IntegrationEvent {
     SelectAgent(Option<String>),
+    OpenConfirm(RunAction),
+    CancelConfirm,
+    BeginRun(RunAction),
+    FinishRun(RunOutcome),
 }
 
 impl IntegrationState {
@@ -32,6 +219,9 @@ impl IntegrationState {
     pub fn initial(agent_names: &[&str]) -> Self {
         Self {
             selected_agent: agent_names.first().map(|name| (*name).to_string()),
+            pending: None,
+            busy: false,
+            report: Vec::new(),
         }
     }
 
@@ -40,8 +230,42 @@ impl IntegrationState {
         let mut state = self;
         match event {
             IntegrationEvent::SelectAgent(agent) => state.selected_agent = agent,
+            IntegrationEvent::OpenConfirm(action) => {
+                if !state.busy {
+                    state.pending = Some(action);
+                }
+            }
+            IntegrationEvent::CancelConfirm => state.pending = None,
+            IntegrationEvent::BeginRun(_) => {
+                state.busy = true;
+                state.pending = None;
+                state.report = Vec::new();
+            }
+            IntegrationEvent::FinishRun(outcome) => {
+                state.busy = false;
+                state.pending = None;
+                let mut report = outcome.lines;
+                if let Some(error) = outcome.error {
+                    report.push(ReportLine {
+                        action: outcome.action,
+                        kind: LineKind::Error,
+                        text: error,
+                    });
+                }
+                state.report = report;
+            }
         }
         state
+    }
+
+    #[must_use]
+    pub fn install_enabled(&self, forge_found: bool) -> bool {
+        !self.busy && self.pending.is_none() && forge_found
+    }
+
+    #[must_use]
+    pub fn uninstall_enabled(&self) -> bool {
+        !self.busy && self.pending.is_none()
     }
 }
 
@@ -299,6 +523,9 @@ impl TableDelegate for IntegrationDelegate {
 pub struct IntegrationPage {
     state: IntegrationState,
     root: PathBuf,
+    env: InstallEnv,
+    exe: Option<PathBuf>,
+    claude: Option<PathBuf>,
     rows_agent: Option<String>,
     table: Entity<TableState<IntegrationDelegate>>,
 }
@@ -333,6 +560,9 @@ pub fn build(
         state = state.apply(IntegrationEvent::SelectAgent(Some(agent.clone())));
     }
     let root = user_root(env_var);
+    let env = InstallEnv::collect();
+    let exe = forge_exe(&env);
+    let claude = claude_command(&env.path_entries);
     let rows_agent = state.selected_agent.clone();
     let initial_rows = rows_agent
         .as_deref()
@@ -348,6 +578,9 @@ pub fn build(
         IntegrationPage {
             state,
             root,
+            env,
+            exe,
+            claude,
             rows_agent,
             table,
         }
@@ -355,6 +588,13 @@ pub fn build(
 }
 
 impl IntegrationPage {
+    fn selected_agent_ix(&self) -> Option<usize> {
+        let name = self.state.selected_agent.as_deref()?;
+        AGENTS
+            .iter()
+            .position(|agent| agent.definition().identity.display_name == name)
+    }
+
     fn sync_rows(&mut self, cx: &mut Context<Self>) {
         let Some(agent) = self.state.selected_agent.clone() else {
             return;
@@ -371,6 +611,253 @@ impl IntegrationPage {
             table.delegate_mut().rows = computed;
             table.refresh(cx);
         });
+    }
+
+    fn rescan(&mut self, cx: &mut Context<Self>) {
+        let Some(definition) = self
+            .state
+            .selected_agent
+            .as_deref()
+            .and_then(agent_definition)
+        else {
+            return;
+        };
+        let computed = rows(definition, &self.root);
+        self.table.update(cx, |table, cx| {
+            table.delegate_mut().rows = computed;
+            table.refresh(cx);
+        });
+    }
+
+    fn open_confirm(&mut self, action: RunAction, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.busy {
+            return;
+        }
+        self.state = self
+            .state
+            .clone()
+            .apply(IntegrationEvent::OpenConfirm(action));
+        cx.notify();
+        let page = cx.entity().downgrade();
+        let agent_ix = self.selected_agent_ix();
+        let display = self.state.selected_agent.clone().unwrap_or_default();
+        let uninstall = action == RunAction::Uninstall;
+        let root = self.root.clone();
+        window.open_dialog(cx, move |dialog, _, cx: &mut gpui_kit::App| {
+            let entries = agent_definition(&display)
+                .map_or_else(Vec::new, |definition| canonical_rows(definition, &root));
+            let count = entries.len();
+            let ok_label = if uninstall {
+                format!("执行卸载 ({count})")
+            } else {
+                format!("执行安装 ({count})")
+            };
+            let ok_id = if uninstall {
+                "confirm-uninstall"
+            } else {
+                "confirm-install"
+            };
+            let busy_note = if uninstall {
+                "将从该 Agent 的用户级目录移除全部 Forge 托管的技能与专家档案，外部自建内容不受影响。"
+            } else {
+                "将把全部 Forge 托管的技能与专家写入该 Agent 的用户级目录，外部自建内容不受影响。"
+            };
+            dialog
+                .w(px(660.))
+                .title(format!("{}到 {}（用户级）", action.label(), display))
+                .child(
+                    v_flex()
+                        .p_4()
+                        .gap_2()
+                        .child(div().text_size(px(12.)).child(busy_note))
+                        .child(confirm_entry_list(cx, &entries)),
+                )
+                .footer(
+                    DialogFooter::new()
+                        .gap_2()
+                        .child(DialogClose::new().child(
+                            Button::new("dialog-cancel").outline().small().label("取消"),
+                        ))
+                        .child(DialogAction::new().child(
+                            Button::new(ok_id).primary().small().label(ok_label),
+                        )),
+                )
+                .on_ok({
+                    let page = page.clone();
+                    move |_, _, cx| {
+                        let _ = page.update(cx, |page, cx| page.begin_run(agent_ix, uninstall, cx));
+                        true
+                    }
+                })
+                .on_cancel({
+                    let page = page.clone();
+                    move |_, _, cx| {
+                        let _ = page.update(cx, IntegrationPage::cancel_confirm);
+                        true
+                    }
+                })
+        });
+    }
+
+    fn cancel_confirm(&mut self, cx: &mut Context<Self>) {
+        self.state = self.state.clone().apply(IntegrationEvent::CancelConfirm);
+        cx.notify();
+    }
+
+    fn begin_run(&mut self, agent_ix: Option<usize>, uninstall: bool, cx: &mut Context<Self>) {
+        let Some(agent_ix) = agent_ix else {
+            return;
+        };
+        self.state = self
+            .state
+            .clone()
+            .apply(IntegrationEvent::BeginRun(RunAction::of(uninstall)));
+        cx.notify();
+        let env = self.env.clone();
+        let exe = self.exe.clone();
+        let claude = self
+            .claude
+            .as_ref()
+            .map(|command| command.to_string_lossy().into_owned());
+        cx.spawn(async move |page, cx| {
+            let outcome = cx
+                .background_spawn(async move {
+                    match exe {
+                        Some(exe) => {
+                            let (result, lines) =
+                                perform(agent_ix, uninstall, &env, &exe, claude.as_deref());
+                            RunOutcome {
+                                action: RunAction::of(uninstall),
+                                error: result.err(),
+                                lines,
+                            }
+                        }
+                        None => RunOutcome {
+                            action: RunAction::of(uninstall),
+                            error: Some("未找到 forge 可执行文件，安装未执行".into()),
+                            lines: vec![ReportLine {
+                                action: RunAction::of(uninstall),
+                                kind: LineKind::Error,
+                                text: "未找到 forge 可执行文件，安装未执行".into(),
+                            }],
+                        },
+                    }
+                })
+                .await;
+            let _ = page.update(cx, |page, cx| {
+                page.state = page
+                    .state
+                    .clone()
+                    .apply(IntegrationEvent::FinishRun(outcome));
+                page.rescan(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn render_toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let muted = theme.muted_foreground;
+        let forge_found = self.exe.is_some();
+        h_flex()
+            .flex_shrink_0()
+            .gap_2()
+            .px(px(12.))
+            .py(px(8.))
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                Button::new("install-to-agent")
+                    .primary()
+                    .small()
+                    .label("安装到此 Agent")
+                    .disabled(!self.state.install_enabled(forge_found))
+                    .on_click(cx.listener(|page, _, window, cx| {
+                        page.open_confirm(RunAction::Install, window, cx);
+                    })),
+            )
+            .child(
+                Button::new("uninstall-from-agent")
+                    .danger()
+                    .small()
+                    .label("从此 Agent 卸载")
+                    .disabled(!self.state.uninstall_enabled())
+                    .on_click(cx.listener(|page, _, window, cx| {
+                        page.open_confirm(RunAction::Uninstall, window, cx);
+                    })),
+            )
+            .when(!forge_found, |row| {
+                row.child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(muted)
+                        .child("未找到 forge 可执行文件（同目录与 PATH），无法执行安装"),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .child(
+                        Button::new("rescan-disk")
+                            .ghost()
+                            .small()
+                            .label("↻ 重新扫描磁盘")
+                            .on_click(cx.listener(|page, _, _, cx| {
+                                page.rescan(cx);
+                                cx.notify();
+                            })),
+                    )
+                    .flex()
+                    .justify_end(),
+            )
+    }
+
+    fn render_report(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let mono = theme.mono_font_family.clone();
+        let muted = theme.muted_foreground;
+        v_flex()
+            .flex_shrink_0()
+            .max_h(px(180.))
+            .id("run-report")
+            .overflow_y_scroll()
+            .gap_1()
+            .px(px(12.))
+            .py(px(8.))
+            .border_t_1()
+            .border_color(theme.border)
+            .when(self.state.report.is_empty(), |block| {
+                block.child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(muted)
+                        .child("尚无执行报告"),
+                )
+            })
+            .when(!self.state.report.is_empty(), |block| {
+                block.children(self.state.report.iter().enumerate().map(|(ix, line)| {
+                    let action_label = line.action.label();
+                    let status_tag = match line.kind {
+                        LineKind::Error => Tag::danger().small().child("失败"),
+                        LineKind::Notice => Tag::secondary().small().child("提示"),
+                        LineKind::Info => Tag::secondary().small().child("完成"),
+                    };
+                    h_flex()
+                        .flex_shrink_0()
+                        .gap_2()
+                        .child(Tag::secondary().small().child(action_label))
+                        .child(status_tag)
+                        .child(
+                            div()
+                                .font_family(mono.clone())
+                                .text_size(px(11.5))
+                                .text_ellipsis()
+                                .child(line.text.clone()),
+                        )
+                        .id(SharedString::from(format!("report-line-{ix}")))
+                }))
+            })
     }
 
     fn render_agent_cards(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -448,6 +935,7 @@ impl Render for IntegrationPage {
                 "查看各 Agent 实际安装了什么",
                 div().into_any_element(),
             ))
+            .child(self.render_toolbar(cx))
             .child(
                 h_flex()
                     .flex_1()
@@ -463,6 +951,7 @@ impl Render for IntegrationPage {
                             .child(DataTable::new(&self.table).small()),
                     ),
             )
+            .child(self.render_report(cx))
     }
 }
 
@@ -483,10 +972,25 @@ mod tests {
             .expect("flat expert agent")
     }
 
+    fn registry_agent_ix() -> Option<usize> {
+        AGENTS.iter().position(|agent| {
+            agent.definition().install.user.mcp.format == forge_agents::McpFormat::Registry
+        })
+    }
+
+    fn json_agent_ix() -> Option<usize> {
+        AGENTS.iter().position(|agent| {
+            agent.definition().install.user.mcp.format != forge_agents::McpFormat::Registry
+        })
+    }
+
     #[test]
     fn initial_state_selects_first_agent() {
         let state = IntegrationState::initial(&["Claude Code", "Codex"]);
         assert_eq!(state.selected_agent.as_deref(), Some("Claude Code"));
+        assert!(!state.busy);
+        assert_eq!(state.pending, None);
+        assert_eq!(state.report.len(), 0);
     }
 
     #[test]
@@ -502,6 +1006,198 @@ mod tests {
             .apply(IntegrationEvent::SelectAgent(Some("B".into())))
             .apply(IntegrationEvent::SelectAgent(None));
         assert_eq!(state.selected_agent, None);
+    }
+
+    #[test]
+    fn confirm_open_and_cancel_track_pending() {
+        let state = IntegrationState::initial(&["A"])
+            .apply(IntegrationEvent::OpenConfirm(RunAction::Install));
+        assert_eq!(state.pending, Some(RunAction::Install));
+        assert!(!state.install_enabled(true), "确认对话框开着时按钮禁用");
+        assert!(!state.uninstall_enabled());
+        let state = state.apply(IntegrationEvent::CancelConfirm);
+        assert_eq!(state.pending, None);
+    }
+
+    #[test]
+    fn busy_blocks_everything_until_finish() {
+        let state =
+            IntegrationState::initial(&["A"]).apply(IntegrationEvent::BeginRun(RunAction::Install));
+        assert!(state.busy);
+        assert_eq!(state.pending, None, "开始执行时对话框应已关闭");
+        assert_eq!(state.report.len(), 0, "开始执行时清空上一轮报告");
+        assert!(!state.install_enabled(true));
+        assert!(!state.uninstall_enabled());
+
+        let state = state.apply(IntegrationEvent::OpenConfirm(RunAction::Uninstall));
+        assert_eq!(state.pending, None, "执行期间不开新确认");
+
+        let state = state.apply(IntegrationEvent::FinishRun(RunOutcome {
+            action: RunAction::Install,
+            error: Some("boom".into()),
+            lines: vec![ReportLine {
+                action: RunAction::Install,
+                kind: LineKind::Info,
+                text: "写入完成".into(),
+            }],
+        }));
+        assert!(!state.busy);
+        assert!(state.install_enabled(true));
+        assert!(state.uninstall_enabled());
+        assert_eq!(state.report.len(), 2);
+        assert_eq!(state.report[0].text, "写入完成");
+        let final_line = &state.report[1];
+        assert_eq!(final_line.kind, LineKind::Error);
+        assert_eq!(final_line.text, "boom", "失败收尾行呈现错误摘要");
+    }
+
+    #[test]
+    fn install_requires_forge_executable() {
+        let state = IntegrationState::initial(&["A"]);
+        assert!(!state.install_enabled(false), "exe 缺失时安装禁用");
+        assert!(state.install_enabled(true));
+        assert!(state.uninstall_enabled(), "卸载不依赖 forge 可执行文件");
+    }
+
+    #[test]
+    fn run_action_labels_follow_uninstall_flag() {
+        assert_eq!(RunAction::of(false), RunAction::Install);
+        assert_eq!(RunAction::of(false).label(), "安装");
+        assert_eq!(RunAction::of(true), RunAction::Uninstall);
+        assert_eq!(RunAction::of(true).label(), "卸载");
+    }
+
+    #[test]
+    fn perform_installs_assets_in_process_and_reports_lines() {
+        let Some(agent_ix) = json_agent_ix() else {
+            return;
+        };
+        let home = tempdir().expect("临时 HOME");
+        let project = tempdir().expect("临时项目");
+        let env = InstallEnv {
+            home_root: home.path().to_path_buf(),
+            project_root: project.path().to_path_buf(),
+            base_dir: PathBuf::new(),
+            path_entries: Vec::new(),
+        };
+        let exe = home.path().join("forge.exe");
+        let (result, lines) = perform(agent_ix, false, &env, &exe, None);
+        let definition = AGENTS[agent_ix].definition();
+        let skill = definition
+            .install
+            .user
+            .skill_dir
+            .resolve(home.path())
+            .join(SKILLS[0].0)
+            .join("SKILL.md");
+        assert!(skill.is_file(), "进程内安装应落盘技能：{result:?}");
+        result.expect("非 claude 登记形态的 Agent 安装应成功");
+        assert!(
+            lines.iter().any(|line| line.kind == LineKind::Info),
+            "安装过程应逐条产生报告行，不静默：{lines:?}"
+        );
+        assert!(lines.iter().all(|line| line.action == RunAction::Install));
+    }
+
+    #[test]
+    fn perform_uninstall_reports_each_line() {
+        let Some(agent_ix) = json_agent_ix() else {
+            return;
+        };
+        let home = tempdir().expect("临时 HOME");
+        let project = tempdir().expect("临时项目");
+        let env = InstallEnv {
+            home_root: home.path().to_path_buf(),
+            project_root: project.path().to_path_buf(),
+            base_dir: PathBuf::new(),
+            path_entries: Vec::new(),
+        };
+        let exe = home.path().join("forge.exe");
+        let (installed, _) = perform(agent_ix, false, &env, &exe, None);
+        installed.expect("安装应成功");
+        let (result, lines) = perform(agent_ix, true, &env, &exe, None);
+        result.expect("卸载应成功");
+        assert!(
+            lines.iter().all(|line| line.action == RunAction::Uninstall),
+            "卸载报告行携带卸载动作"
+        );
+        let definition = AGENTS[agent_ix].definition();
+        let skill = definition
+            .install
+            .user
+            .skill_dir
+            .resolve(home.path())
+            .join(SKILLS[0].0)
+            .join("SKILL.md");
+        assert!(!skill.is_file(), "卸载后技能应移除");
+    }
+
+    #[test]
+    fn perform_surfaces_registry_failure_as_error_line() {
+        let Some(agent_ix) = registry_agent_ix() else {
+            return;
+        };
+        let home = tempdir().expect("临时 HOME");
+        let project = tempdir().expect("临时项目");
+        let env = InstallEnv {
+            home_root: home.path().to_path_buf(),
+            project_root: project.path().to_path_buf(),
+            base_dir: PathBuf::new(),
+            path_entries: Vec::new(),
+        };
+        let exe = home.path().join("forge.exe");
+        let (result, lines) = perform(agent_ix, false, &env, &exe, None);
+        let error = result.expect_err("claude 缺席时登记应显式报错");
+        assert!(
+            error.contains("claude 不在 PATH 上"),
+            "缺席报错须给出指引：{error}"
+        );
+        assert!(
+            lines.iter().any(|line| line.kind == LineKind::Error),
+            "失败必须以失败行呈现，不静默"
+        );
+    }
+
+    #[test]
+    fn perform_rejects_unknown_agent_index() {
+        let env = InstallEnv::default();
+        let (result, lines) = perform(AGENTS.len(), false, &env, Path::new("forge"), None);
+        let error = result.expect_err("未知序号应报错");
+        assert_eq!(error, format!("未知的 Agent 序号 {}", AGENTS.len()));
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].kind, LineKind::Error);
+    }
+
+    #[test]
+    fn forge_exe_uses_locate_forge_over_env_entries() {
+        let base = tempdir().expect("base tempdir");
+        let path_dir = tempdir().expect("path tempdir");
+        fs::write(base.path().join("forge.exe"), "").expect("write forge");
+        let env = InstallEnv {
+            base_dir: base.path().to_path_buf(),
+            path_entries: vec![path_dir.path().to_path_buf()],
+            ..InstallEnv::default()
+        };
+        assert_eq!(forge_exe(&env), Some(base.path().join("forge.exe")));
+
+        let empty = InstallEnv {
+            base_dir: base.path().to_path_buf(),
+            path_entries: vec![path_dir.path().to_path_buf()],
+            ..InstallEnv::default()
+        };
+        fs::remove_file(base.path().join("forge.exe")).expect("remove forge");
+        assert_eq!(forge_exe(&empty), None, "都找不到时为 None，不回退自身");
+    }
+
+    #[test]
+    fn claude_command_scans_path_entries_only() {
+        let dir = tempdir().expect("path tempdir");
+        assert_eq!(claude_command(&[dir.path().to_path_buf()]), None);
+        fs::write(dir.path().join("claude.exe"), "").expect("write claude");
+        assert_eq!(
+            claude_command(&[dir.path().to_path_buf()]),
+            Some(dir.path().join("claude.exe"))
+        );
     }
 
     #[test]
