@@ -1,8 +1,13 @@
+use std::path::{Path, PathBuf};
+
+use forge_agents::AGENTS;
 use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render,
-    Styled as _, Subscription, Window, div,
+    AnyElement, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, div, px,
 };
 
 use crate::Studio;
@@ -125,24 +130,111 @@ pub fn build(
     })
 }
 
+fn user_root() -> PathBuf {
+    std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .map_or_else(
+            |_| std::env::current_dir().unwrap_or_default(),
+            PathBuf::from,
+        )
+}
+
+fn expert_badges(root: &Path, name: &str) -> Vec<widgets::InstallBadge> {
+    AGENTS
+        .iter()
+        .map(|agent| {
+            let definition = agent.definition();
+            widgets::InstallBadge {
+                agent: definition.identity.display_name,
+                installed: catalog::expert_installed(definition, root, name),
+            }
+        })
+        .collect()
+}
+
+impl ExpertsPage {
+    fn render_list(&mut self, root: &Path, cx: &mut Context<Self>) -> AnyElement {
+        let entries = catalog::experts();
+        let visible: Vec<&Entry> = self.state.visible(&entries);
+        let selected = self.state.selected.clone();
+        let cards: Vec<AnyElement> = visible
+            .into_iter()
+            .enumerate()
+            .map(|(ix, entry)| {
+                let name = entry.name;
+                let badges = expert_badges(root, name);
+                let active = selected.as_deref() == Some(name);
+                widgets::entry_card(
+                    cx,
+                    widgets::EntryCard {
+                        index: ix,
+                        active,
+                        name,
+                        description: entry.description,
+                        builtin: true,
+                        badges: &badges,
+                    },
+                    cx.listener(move |page, _, _, cx| {
+                        page.state = page.state.clone().apply(
+                            ExpertsEvent::Select(Some(name.to_string())),
+                            &catalog::experts(),
+                        );
+                        cx.notify();
+                    }),
+                )
+                .into_any_element()
+            })
+            .collect();
+        v_flex()
+            .id("expert-list")
+            .size_full()
+            .overflow_y_scroll()
+            .py(px(6.))
+            .children(cards)
+            .into_any_element()
+    }
+
+    fn render_detail(cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let muted = theme.muted_foreground;
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(muted)
+                    .child("请选择一个专家"),
+            )
+            .into_any_element()
+    }
+}
+
 impl Render for ExpertsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let entries = catalog::experts();
-        let visible = self.state.visible(&entries).len();
+        let count = format!("{} 位", self.state.visible(&entries).len());
+        let root = user_root();
+        let list = self.render_list(&root, cx);
+        let detail = Self::render_detail(cx);
         let search = widgets::search_input(&self.search, 160.);
+        let header = widgets::page_header(cx, "专家团", &count, search.into_any_element());
         v_flex()
             .flex_1()
             .min_h_0()
             .min_w_0()
             .bg(theme.background)
-            .child(widgets::page_header(
-                cx,
-                "专家团",
-                &format!("{visible} 位"),
-                search.into_any_element(),
-            ))
-            .child(div().flex_1())
+            .child(header)
+            .child(
+                div().flex_1().min_h_0().child(
+                    h_resizable("experts-split")
+                        .child(resizable_panel().size(px(285.)).flex_none().child(list))
+                        .child(resizable_panel().child(detail)),
+                ),
+            )
     }
 }
 
@@ -171,6 +263,12 @@ mod tests {
     }
 
     #[test]
+    fn initial_without_entries_selects_nothing() {
+        let state = ExpertsState::initial(&[]);
+        assert_eq!(state.selected, None);
+    }
+
+    #[test]
     fn select_records_requested_entry() {
         let list = entries(&[("architect", "架构师"), ("reviewer", "评审")]);
         let state = apply(
@@ -182,20 +280,30 @@ mod tests {
     }
 
     #[test]
-    fn query_filters_and_falls_back_selection() {
-        let list = entries(&[("architect", "架构师"), ("reviewer", "评审")]);
+    fn query_filters_entries_by_name_or_description() {
+        let list = entries(&[("architect", "架构与裁决"), ("reviewer", "落成 Spec")]);
         let state = apply(
             &ExpertsState::initial(&list),
-            ExpertsEvent::Select(Some("architect".into())),
+            ExpertsEvent::Query("spec".into()),
             &list,
         );
-        let state = apply(&state, ExpertsEvent::Query("评审".into()), &list);
         let names: Vec<&str> = state
             .visible(&list)
             .iter()
             .map(|entry| entry.name)
             .collect();
         assert_eq!(names, vec!["reviewer"]);
+    }
+
+    #[test]
+    fn query_falls_back_selection_to_first_visible() {
+        let list = entries(&[("architect", "架构与裁决"), ("reviewer", "落成 Spec")]);
+        let state = apply(
+            &ExpertsState::initial(&list),
+            ExpertsEvent::Select(Some("architect".into())),
+            &list,
+        );
+        let state = apply(&state, ExpertsEvent::Query("spec".into()), &list);
         assert_eq!(state.selected.as_deref(), Some("reviewer"));
     }
 
@@ -211,6 +319,18 @@ mod tests {
     }
 
     #[test]
+    fn empty_query_restores_everything() {
+        let list = entries(&[("architect", "架构师"), ("reviewer", "评审")]);
+        let state = apply(
+            &ExpertsState::initial(&list),
+            ExpertsEvent::Query("评审".into()),
+            &list,
+        );
+        let state = apply(&state, ExpertsEvent::Query(String::new()), &list);
+        assert_eq!(state.visible(&list).len(), 2);
+    }
+
+    #[test]
     fn set_view_switches_to_agent_render() {
         let list = entries(&[("architect", "架构师")]);
         let state = apply(
@@ -219,6 +339,14 @@ mod tests {
             &list,
         );
         assert_eq!(state.view, ExpertView::AgentRender);
+    }
+
+    #[test]
+    fn seed_selection_is_applied_as_select_event() {
+        let list = entries(&[("architect", "架构师"), ("reviewer", "评审")]);
+        let state = ExpertsState::initial(&list)
+            .apply(ExpertsEvent::Select(Some("reviewer".into())), &list);
+        assert_eq!(state.selected.as_deref(), Some("reviewer"));
     }
 
     #[test]
