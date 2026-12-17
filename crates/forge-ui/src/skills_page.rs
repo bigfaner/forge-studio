@@ -1,12 +1,14 @@
 use std::path::{Path, PathBuf};
 
-use forge_agents::{AGENTS, SKILLS};
+use forge_agents::{AGENTS, Agent, SKILLS, render_skill_files};
+use gpui_kit::base::text::markdown;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, Entity, EventEmitter, FontWeight,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
@@ -23,11 +25,32 @@ pub enum SkillView {
     AgentRender,
 }
 
+pub const VIEW_OPTIONS: [&str; 3] = ["源文", "Markdown 预览", "Agent 渲染"];
+
+#[must_use]
+pub fn view_index(view: SkillView) -> usize {
+    match view {
+        SkillView::Source => 0,
+        SkillView::MarkdownPreview => 1,
+        SkillView::AgentRender => 2,
+    }
+}
+
+#[must_use]
+pub fn view_of(index: usize) -> SkillView {
+    match index {
+        1 => SkillView::MarkdownPreview,
+        2 => SkillView::AgentRender,
+        _ => SkillView::Source,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SkillsState {
     pub selected: Option<String>,
     pub query: String,
     pub view: SkillView,
+    pub preview_agent_ix: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,6 +58,7 @@ pub enum SkillsEvent {
     Select(Option<String>),
     Query(String),
     SetView(SkillView),
+    SetPreviewAgent(usize),
 }
 
 impl SkillsState {
@@ -44,6 +68,7 @@ impl SkillsState {
             selected: entries.first().map(|entry| entry.name.to_string()),
             query: String::new(),
             view: SkillView::Source,
+            preview_agent_ix: 0,
         }
     }
 
@@ -62,6 +87,9 @@ impl SkillsState {
                 }
             }
             SkillsEvent::SetView(view) => state.view = view,
+            SkillsEvent::SetPreviewAgent(index) => {
+                state.preview_agent_ix = index.min(AGENTS.len().saturating_sub(1));
+            }
         }
         state
     }
@@ -157,6 +185,122 @@ fn skill_source(name: &str) -> Option<&'static str> {
         .map(|(_, source)| *source)
 }
 
+fn preview_agent(index: usize) -> Agent {
+    AGENTS.get(index).copied().unwrap_or(AGENTS[0])
+}
+
+fn agent_render_block(cx: &App, source: &str, agent_ix: usize) -> AnyElement {
+    let theme = cx.theme();
+    let mono = theme.mono_font_family.clone();
+    let muted = theme.muted_foreground;
+    let definition = preview_agent(agent_ix).definition();
+    match render_skill_files(definition, source) {
+        Ok(files) => v_flex()
+            .flex_1()
+            .min_h_0()
+            .children(files.iter().map(|(path, content)| {
+                let label = path.display().to_string();
+                let text = content.clone();
+                v_flex()
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .font_family(mono.clone())
+                            .text_size(px(11.5))
+                            .text_color(muted)
+                            .px(px(16.))
+                            .py(px(6.))
+                            .child(label),
+                    )
+                    .child(widgets::mono_text_block(cx, &text))
+            }))
+            .into_any_element(),
+        Err(error) => widgets::mono_text_block(cx, &error.to_string()).into_any_element(),
+    }
+}
+
+fn markdown_block(source: &str) -> AnyElement {
+    div()
+        .flex_1()
+        .min_h_0()
+        .p_4()
+        .child(markdown(source))
+        .into_any_element()
+}
+
+fn detail_head(cx: &App, name: &str, badges: &[widgets::InstallBadge]) -> AnyElement {
+    let theme = cx.theme();
+    let mono = theme.mono_font_family.clone();
+    let popover = theme.popover;
+    let border = theme.border;
+    h_flex()
+        .flex_shrink_0()
+        .px(px(16.))
+        .py(px(12.))
+        .gap_2()
+        .bg(popover)
+        .border_b_1()
+        .border_color(border)
+        .child(
+            div()
+                .font_family(mono)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(15.))
+                .child(name.to_string()),
+        )
+        .child(widgets::install_badges(badges))
+        .child(Tag::secondary().small().child("内置"))
+        .into_any_element()
+}
+
+fn render_toolbar(
+    view: SkillView,
+    preview_agent_ix: usize,
+    cx: &mut Context<SkillsPage>,
+) -> AnyElement {
+    let border = cx.theme().border;
+    h_flex()
+        .flex_shrink_0()
+        .px(px(16.))
+        .py(px(8.))
+        .gap_2()
+        .border_b_1()
+        .border_color(border)
+        .child(
+            widgets::segmented(
+                "skills-view-seg",
+                &VIEW_OPTIONS,
+                view_index(view),
+                cx.listener(|page, index: &usize, _, cx| {
+                    page.state = page
+                        .state
+                        .clone()
+                        .apply(SkillsEvent::SetView(view_of(*index)), &catalog::skills());
+                    cx.notify();
+                }),
+            )
+            .into_any_element(),
+        )
+        .when(view == SkillView::AgentRender, |row| {
+            row.child(
+                widgets::segmented(
+                    "skills-agent-seg",
+                    &catalog::agent_display_names(),
+                    preview_agent_ix,
+                    cx.listener(|page, index: &usize, _, cx| {
+                        page.state = page
+                            .state
+                            .clone()
+                            .apply(SkillsEvent::SetPreviewAgent(*index), &catalog::skills());
+                        cx.notify();
+                    }),
+                )
+                .into_any_element(),
+            )
+        })
+        .into_any_element()
+}
+
 impl SkillsPage {
     fn render_list(&mut self, root: &Path, cx: &mut Context<Self>) -> AnyElement {
         let entries = catalog::skills();
@@ -201,9 +345,7 @@ impl SkillsPage {
 
     fn render_detail(&mut self, root: &Path, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let mono = theme.mono_font_family.clone();
         let muted = theme.muted_foreground;
-        let popover = theme.popover;
         let border = theme.border;
         let Some(name) = self.state.selected.clone() else {
             return v_flex()
@@ -220,34 +362,27 @@ impl SkillsPage {
                 .into_any_element();
         };
         let badges = skill_badges(root, &name);
-        let head = h_flex()
-            .flex_shrink_0()
-            .px(px(16.))
-            .py(px(12.))
-            .gap_2()
-            .bg(popover)
-            .border_b_1()
-            .border_color(border)
-            .child(
-                div()
-                    .font_family(mono)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(15.))
-                    .child(name.clone()),
-            )
-            .child(widgets::install_badges(&badges))
-            .child(Tag::secondary().small().child("内置"));
+        let head = detail_head(cx, &name, &badges);
         let files = vec![widgets::FileNode {
             name: "SKILL.md",
             depth: 0,
         }];
+        let view = self.state.view;
+        let preview_agent_ix = self.state.preview_agent_ix;
+        let toolbar = render_toolbar(view, preview_agent_ix, cx);
         let tree = widgets::file_list(cx, "技能包文件 (1)", &files, Some("SKILL.md"), |_, _, _| {});
         let source = skill_source(&name).unwrap_or("");
+        let content = match view {
+            SkillView::Source => widgets::mono_text_block(cx, source).into_any_element(),
+            SkillView::MarkdownPreview => markdown_block(source),
+            SkillView::AgentRender => agent_render_block(cx, source, preview_agent_ix),
+        };
         v_flex()
             .flex_1()
             .min_h_0()
             .min_w_0()
             .child(head)
+            .child(toolbar)
             .child(
                 h_flex()
                     .flex_1()
@@ -267,7 +402,7 @@ impl SkillsPage {
                             .min_w_0()
                             .id("skill-content")
                             .overflow_y_scroll()
-                            .child(widgets::mono_text_block(cx, source)),
+                            .child(content),
                     ),
             )
             .into_any_element()
@@ -403,6 +538,37 @@ mod tests {
             &list,
         );
         assert_eq!(state.view, SkillView::AgentRender);
+    }
+
+    #[test]
+    fn initial_preview_agent_is_first() {
+        let state = SkillsState::initial(&entries(&[("a", "甲")]));
+        assert_eq!(state.preview_agent_ix, 0);
+    }
+
+    #[test]
+    fn set_preview_agent_records_index() {
+        let state = SkillsState::initial(&[]).apply(SkillsEvent::SetPreviewAgent(1), &[]);
+        assert_eq!(state.preview_agent_ix, 1);
+    }
+
+    #[test]
+    fn set_preview_agent_clamps_beyond_agents() {
+        let state = SkillsState::initial(&[]).apply(SkillsEvent::SetPreviewAgent(99), &[]);
+        assert_eq!(state.preview_agent_ix, AGENTS.len() - 1);
+    }
+
+    #[test]
+    fn view_index_and_of_roundtrip() {
+        for (view, index) in [
+            (SkillView::Source, 0),
+            (SkillView::MarkdownPreview, 1),
+            (SkillView::AgentRender, 2),
+        ] {
+            assert_eq!(view_index(view), index);
+            assert_eq!(view_of(index), view);
+        }
+        assert_eq!(view_of(3), SkillView::Source);
     }
 
     #[test]
