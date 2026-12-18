@@ -1,4 +1,5 @@
 pub mod catalog;
+pub mod diagrams;
 pub mod experts_page;
 pub mod hooks_page;
 pub mod icons;
@@ -166,5 +167,6 @@ pub fn run_app() {
                 |window, cx| cx.new(|cx| Studio::new(window, cx)),
             )
             .detach_and_log_err(cx);
+            diagrams::warm_up(cx);
         });
 }
