@@ -140,18 +140,18 @@ mod tests {
     use super::*;
     use gpui_kit::rgb;
 
-    fn studio_app(cx: &mut gpui_kit::TestAppContext) -> (DiagramTheme, Hsla, Hsla) {
+    fn studio_app(cx: &mut gpui_kit::TestAppContext) -> (DiagramTheme, Hsla) {
         cx.update(|cx: &mut App| {
             gpui_kit::init(cx);
             crate::apply_studio_theme(cx);
             let theme = cx.theme();
-            (DiagramTheme::from_app(cx), theme.primary, theme.foreground)
+            (DiagramTheme::from_app(cx), theme.foreground)
         })
     }
 
     #[gpui_kit::test]
     fn maps_colors_from_app_theme(cx: &mut gpui_kit::TestAppContext) {
-        let (diagram, primary, foreground) = studio_app(cx);
+        let (diagram, foreground) = studio_app(cx);
         let lib = diagram.to_lib_theme();
         assert_eq!(lib.primary_color, hex(diagram.popover, diagram.background));
         assert_eq!(lib.text_color, hex(foreground, diagram.background));
@@ -159,7 +159,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn opaque_foreground_is_not_swallowed_by_background(cx: &mut gpui_kit::TestAppContext) {
-        let (diagram, _, foreground) = studio_app(cx);
+        let (diagram, foreground) = studio_app(cx);
         let text = hex(foreground, diagram.background);
         let bg = hex(diagram.background, diagram.background);
         assert_ne!(text, bg, "不透明前景色被背景吞没：文字与背景同色");
@@ -167,7 +167,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn token_hash_tracks_theme_changes(cx: &mut gpui_kit::TestAppContext) {
-        let (diagram, _, _) = studio_app(cx);
+        let (diagram, _) = studio_app(cx);
         let mut darker = diagram.clone();
         darker.foreground = rgb(0x00_0000).into();
         assert_ne!(diagram.token_hash(), darker.token_hash());
@@ -175,7 +175,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn does_not_set_font_family(cx: &mut gpui_kit::TestAppContext) {
-        let (diagram, _, _) = studio_app(cx);
+        let (diagram, _) = studio_app(cx);
         assert_eq!(
             diagram.to_lib_theme().font_family,
             mermaid_rs_renderer::Theme::mermaid_default().font_family

@@ -156,7 +156,7 @@ fn assert_label_not_clipped(svg: &str, label: &str) {
         .filter(|text| text.content.contains(label))
         .collect::<Vec<_>>();
     assert!(
-        !long_texts.is_empty(),
+        texts.iter().any(|text| text.content.contains(label)),
         "长标签 {label:?} 未出现在任何 <text>"
     );
     for text in long_texts {
