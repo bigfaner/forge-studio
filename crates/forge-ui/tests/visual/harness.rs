@@ -21,6 +21,7 @@ pub(crate) type Expect = Box<dyn Fn(&Studio, &Window, &App)>;
 pub(crate) enum Anchor {
     At(Point<Pixels>),
     By(ElementId),
+    LeftEdge(ElementId),
     Segment { bar: &'static str, index: usize },
 }
 
@@ -33,6 +34,12 @@ pub(crate) enum Step {
         control: &'static str,
         from: Anchor,
         to: Point<Pixels>,
+    },
+    DragBy {
+        control: &'static str,
+        at: Anchor,
+        dx: Pixels,
+        dy: Pixels,
     },
     DragMid {
         control: &'static str,
@@ -61,6 +68,11 @@ pub(crate) enum Step {
         at: Point<Pixels>,
     },
     Snapshot(&'static str),
+    ExpectWidth {
+        element: &'static str,
+        min: Pixels,
+        max: Pixels,
+    },
     ProbePixel {
         at: Point<Pixels>,
         expected: Rgb,
@@ -140,6 +152,11 @@ fn resolve(window: &mut Window, at: &Anchor) -> Point<Pixels> {
     match at {
         Anchor::At(position) => *position,
         Anchor::By(element) => window.find(element.clone()).bounds().center(),
+        Anchor::LeftEdge(element) => {
+            let bounds = window.find(element.clone()).bounds();
+            let y = window.viewport_size().height.min(bounds.top() + px(200.));
+            point(bounds.left() - px(2.), y)
+        }
         Anchor::Segment { bar, index } => {
             let tab = window
                 .within(ElementId::from(*bar))
@@ -375,6 +392,18 @@ fn apply_step(
             let from = resolve(window, from);
             drag(window, from, *to, cx);
         }
+        Step::DragBy { at, dx, dy, .. } => {
+            let from = resolve(window, at);
+            drag(window, from, point(from.x + *dx, from.y + *dy), cx);
+        }
+        Step::ExpectWidth { element, min, max } => {
+            frame(window, cx);
+            let width = window.find(ElementId::from(*element)).bounds().size.width;
+            assert!(
+                width >= *min && width <= *max,
+                "{element} 宽度 {width:?} 不在 [{min:?}, {max:?}]"
+            );
+        }
         Step::DragMid { from, to, name, .. } => {
             drag_mid(window, *from, *to, out, scenario, name, cx);
         }
@@ -408,6 +437,9 @@ fn describe(step: &Step) -> String {
         Step::Hover { control, .. } => format!("悬停 {control}"),
         Step::TitleBarPress { control, .. } => format!("标题栏按下并抬起 {control}"),
         Step::Drag { control, .. } => format!("拖动 {control}"),
+        Step::DragBy { control, dx, .. } => {
+            format!("按位移拖动 {control} dx={}", dx.as_f32())
+        }
         Step::DragMid { control, name, .. } => format!("拖动中截图 {control} → {name}"),
         Step::Resize { size } => {
             format!("调整窗口 {}x{}", size.width.as_f32(), size.height.as_f32())
@@ -416,6 +448,7 @@ fn describe(step: &Step) -> String {
         Step::Keystrokes { text } => format!("键入 {text}"),
         Step::ExpectState(_) => "状态断言".to_string(),
         Step::Snapshot(name) => format!("截图 {name}"),
+        Step::ExpectWidth { element, .. } => format!("断言 {element} 宽度"),
         Step::ProbePixel { expected, .. } => format!("像素探针 {expected:?}"),
     }
 }

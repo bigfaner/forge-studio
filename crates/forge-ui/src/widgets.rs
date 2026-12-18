@@ -465,13 +465,15 @@ pub fn file_list(
     let active = active.map(str::to_string);
     v_flex()
         .flex_shrink_0()
-        .child(
-            div()
-                .text_size(px(11.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(muted)
-                .child(title),
-        )
+        .when(!title.is_empty(), |list| {
+            list.child(
+                div()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(muted)
+                    .child(title),
+            )
+        })
         .children(entries.iter().map(|node| {
             let node_id = SharedString::from(format!("file-{}-{}", node.depth, node.name));
             let is_active = active.as_deref() == Some(node.name);
@@ -483,6 +485,9 @@ pub fn file_list(
                 .pr(px(6.))
                 .flex()
                 .items_center()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
                 .font_family(mono.clone())
                 .text_size(px(12.))
                 .when(is_active, |row| row.bg(active_bg))

@@ -8,7 +8,7 @@ use forge_ui::pages::PageId;
 use forge_ui::skills_page::{SkillView, SkillsPage};
 use forge_ui::{Studio, widgets};
 use gpui_kit::component::GlobalState;
-use gpui_kit::{App, Pixels, Point, Size, Window, point, px, size};
+use gpui_kit::{App, ElementId, Pixels, Point, Size, Window, point, px, size};
 
 use crate::harness::{
     Anchor, Expect, HEADER_BACKGROUND, Rgb, Scenario, Step, VIEW_HEADER_PROBE, id, nav, segment,
@@ -193,11 +193,7 @@ fn click(control: &'static str, at: Anchor) -> Step {
     Step::Click { control, at }
 }
 
-fn skills_scenarios() -> Vec<Scenario> {
-    let codex_ix = catalog::agent_display_names()
-        .iter()
-        .position(|name| *name == "Codex")
-        .expect("Agent 列表应含 Codex");
+fn skills_view_scenarios() -> Vec<Scenario> {
     let default_source = scenario(
         "skills-default-source",
         vec![
@@ -232,6 +228,10 @@ fn skills_scenarios() -> Vec<Scenario> {
             Step::Snapshot("markdown-preview-frontmatter-table"),
         ],
     );
+    vec![default_source, markdown_preview]
+}
+
+fn skills_panel_scenarios(codex_ix: usize) -> Vec<Scenario> {
     let agent_render = scenario(
         "skills-agent-render-panel-expanded",
         vec![
@@ -297,16 +297,45 @@ fn skills_scenarios() -> Vec<Scenario> {
             Step::Snapshot("no-diff-panel-hidden"),
         ],
     );
-    vec![
-        default_source,
-        markdown_preview,
-        agent_render,
-        panel_collapsed,
-        panel_dragged,
-        no_diff,
-    ]
+    vec![agent_render, panel_collapsed, panel_dragged, no_diff]
 }
 
+fn skills_tree_scenario() -> Scenario {
+    scenario(
+        "skills-tree-resize",
+        vec![
+            Step::ExpectWidth {
+                element: "skill-tree",
+                min: px(148.),
+                max: px(152.),
+            },
+            Step::Snapshot("tree-default"),
+            Step::DragBy {
+                control: "文件树列拖动条",
+                at: Anchor::LeftEdge(ElementId::from("skill-content")),
+                dx: px(120.),
+                dy: px(0.),
+            },
+            Step::ExpectWidth {
+                element: "skill-tree",
+                min: px(265.),
+                max: px(275.),
+            },
+            Step::Snapshot("tree-widened"),
+        ],
+    )
+}
+
+fn skills_scenarios() -> Vec<Scenario> {
+    let codex_ix = catalog::agent_display_names()
+        .iter()
+        .position(|name| *name == "Codex")
+        .expect("Agent 列表应含 Codex");
+    let mut scenarios = skills_view_scenarios();
+    scenarios.extend(skills_panel_scenarios(codex_ix));
+    scenarios.push(skills_tree_scenario());
+    scenarios
+}
 fn experts_scenarios() -> Vec<Scenario> {
     vec![
         scenario(

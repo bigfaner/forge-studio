@@ -9,7 +9,7 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FontWeight,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, px,
+    Subscription, TestSupportExt as _, Window, div, px,
 };
 
 use crate::Studio;
@@ -489,7 +489,7 @@ impl SkillsPage {
         let target_dir =
             (view == SkillView::AgentRender).then(|| skill_view.target_dir.display().to_string());
         let toolbar = render_toolbar(view, preview_agent_ix, target_dir, cx);
-        let tree = widgets::file_list(cx, "技能包文件 (1)", &files, Some("SKILL.md"), |_, _, _| {});
+        let tree = widgets::file_list(cx, "", &files, Some("SKILL.md"), |_, _, _| {});
         let source = skill_source(&name).unwrap_or("");
         let note_fields = catalog::skill_note_fields(&skill_view);
         let show_panel = note_panel_visible(view, &note_fields);
@@ -506,27 +506,35 @@ impl SkillsPage {
             .child(toolbar)
             .child(
                 div().relative().flex_1().min_h_0().child(
-                    h_flex()
-                        .flex_1()
-                        .min_h_0()
+                    h_resizable("skills-tree-split")
                         .child(
-                            v_flex()
-                                .w(px(210.))
-                                .flex_shrink_0()
+                            resizable_panel()
+                                .size(px(150.))
+                                .size_range(px(100.)..px(f32::MAX))
                                 .self_stretch()
-                                .border_r_1()
-                                .border_color(border)
-                                .p_2()
-                                .child(tree),
+                                .child(
+                                    v_flex()
+                                        .id("skill-tree")
+                                        .test_support()
+                                        .size_full()
+                                        .overflow_y_scroll()
+                                        .px_2()
+                                        .py_1()
+                                        .border_r_1()
+                                        .border_color(border)
+                                        .child(tree),
+                                ),
                         )
                         .child(
-                            div()
-                                .flex_1()
-                                .self_stretch()
-                                .min_w_0()
-                                .id("skill-content")
-                                .overflow_y_scroll()
-                                .child(content),
+                            resizable_panel().self_stretch().child(
+                                div()
+                                    .id("skill-content")
+                                    .test_support()
+                                    .size_full()
+                                    .min_w_0()
+                                    .overflow_y_scroll()
+                                    .child(content),
+                            ),
                         ),
                 ),
             );
