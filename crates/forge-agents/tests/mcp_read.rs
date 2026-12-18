@@ -7,57 +7,17 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, TimeZone, Utc};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use toml_edit::DocumentMut;
 
 use forge_agents::{
     Agent, DuplicatePolicy, HintScope, McpFormat, Scope,
-    install::{InstallRequest, McpRegistered, McpTarget, mcp_registered, mcp_registration, run},
+    install::{McpRegistered, McpTarget, mcp_registered, mcp_registration},
 };
-use forge_infra::ports::{CommandRunner, RunError, RunOutput};
 
-const EAGER_TOOLS: &[&str] = &["alpha", "beta"];
-
-struct RefuseRunner;
-
-impl CommandRunner for RefuseRunner {
-    fn run(&self, _: &str, _: &[&str], _: Option<&Path>) -> Result<RunOutput, RunError> {
-        Err(RunError {
-            message: "读面测试不得发起外部命令".to_owned(),
-        })
-    }
-}
-
-fn fixed_now() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 12, 17, 8, 0, 0)
-        .single()
-        .expect("固定时间应有效")
-}
-
-fn drive_install(
-    agent: Agent,
-    scope: Scope,
-    uninstall: bool,
-    home: &Path,
-    project: &Path,
-    exe: &Path,
-) {
-    let runner = RefuseRunner;
-    let request = InstallRequest {
-        scope,
-        uninstall,
-        home_root: home,
-        project_root: project,
-        exe,
-        runner: &runner,
-        claude: None,
-        now_utc: fixed_now(),
-        eager_tool_names: EAGER_TOOLS,
-    };
-    run(agent, &request, &mut |_, _| {}).expect("安装/卸载应成功");
-}
+mod common;
+use common::{EAGER_TOOLS, drive};
 
 fn mcp_file_of(agent: Agent, scope: Scope, root: &Path) -> PathBuf {
     let def = agent.definition();
@@ -123,7 +83,7 @@ fn claude_project_json_entry_roundtrip() {
     let scope = Scope::Project;
     let root = project.path();
     let exe = home.path().join("bin").join("forge");
-    drive_install(agent, scope, false, home.path(), root, &exe);
+    drive(agent, scope, false, home.path(), root, &exe);
 
     let reg = mcp_registration(agent, scope, root, &exe, EAGER_TOOLS);
     assert_common_file_registration(
@@ -145,7 +105,7 @@ fn claude_project_json_entry_roundtrip() {
         McpRegistered::Registered
     );
 
-    drive_install(agent, scope, true, home.path(), root, &exe);
+    drive(agent, scope, true, home.path(), root, &exe);
     assert_eq!(
         mcp_registered(agent, scope, root).expect("读状态应成功"),
         McpRegistered::Absent,
@@ -161,7 +121,7 @@ fn antigravity_user_eager_roundtrip() {
     let scope = Scope::User;
     let root = home.path();
     let exe = home.path().join("bin").join("forge");
-    drive_install(agent, scope, false, root, project.path(), &exe);
+    drive(agent, scope, false, root, project.path(), &exe);
 
     let reg = mcp_registration(agent, scope, root, &exe, EAGER_TOOLS);
     assert_common_file_registration(
@@ -191,7 +151,7 @@ fn antigravity_user_eager_roundtrip() {
         McpRegistered::Registered
     );
 
-    drive_install(agent, scope, true, root, project.path(), &exe);
+    drive(agent, scope, true, root, project.path(), &exe);
     assert_eq!(
         mcp_registered(agent, scope, root).expect("读状态应成功"),
         McpRegistered::Absent
@@ -206,7 +166,7 @@ fn codex_user_toml_roundtrip() {
     let scope = Scope::User;
     let root = home.path();
     let exe = home.path().join("bin").join("forge");
-    drive_install(agent, scope, false, root, project.path(), &exe);
+    drive(agent, scope, false, root, project.path(), &exe);
 
     let reg = mcp_registration(agent, scope, root, &exe, EAGER_TOOLS);
     assert_common_file_registration(
@@ -234,7 +194,7 @@ fn codex_user_toml_roundtrip() {
         McpRegistered::Registered
     );
 
-    drive_install(agent, scope, true, root, project.path(), &exe);
+    drive(agent, scope, true, root, project.path(), &exe);
     assert_eq!(
         mcp_registered(agent, scope, root).expect("读状态应成功"),
         McpRegistered::Absent
@@ -348,7 +308,7 @@ fn registration_is_pure_and_independent_of_disk_state() {
     let exe = home.path().join("bin").join("forge");
     let reg = mcp_registration(agent, scope, home.path(), &exe, EAGER_TOOLS);
 
-    drive_install(agent, scope, false, home.path(), project.path(), &exe);
+    drive(agent, scope, false, home.path(), project.path(), &exe);
     let reg_after = mcp_registration(agent, scope, home.path(), &exe, EAGER_TOOLS);
     assert_eq!(reg, reg_after, "登记描述是纯函数，安装前后输出不变");
 }

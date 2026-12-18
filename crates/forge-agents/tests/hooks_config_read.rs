@@ -9,65 +9,13 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, TimeZone, Utc};
 use serde_json::Value;
 use tempfile::TempDir;
 
-use forge_agents::{
-    Agent, HookEntry, HooksShape, Scope, entry_preview, install::InstallRequest, install::run,
-    installed_entries,
-};
-use forge_infra::ports::{CommandRunner, RunError, RunOutput};
+use forge_agents::{Agent, HookEntry, HooksShape, Scope, entry_preview, installed_entries};
 
-const EAGER_TOOLS: &[&str] = &["alpha", "beta"];
-
-struct RefuseRunner;
-
-impl CommandRunner for RefuseRunner {
-    fn run(&self, _: &str, _: &[&str], _: Option<&Path>) -> Result<RunOutput, RunError> {
-        Err(RunError {
-            message: "读面测试不得发起外部命令".to_owned(),
-        })
-    }
-}
-
-fn fixed_now() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 12, 17, 8, 0, 0)
-        .single()
-        .expect("固定时间应有效")
-}
-
-fn drive_install(agent: Agent, home: &Path, project: &Path, exe: &Path) {
-    let runner = RefuseRunner;
-    let request = InstallRequest {
-        scope: Scope::User,
-        uninstall: false,
-        home_root: home,
-        project_root: project,
-        exe,
-        runner: &runner,
-        claude: None,
-        now_utc: fixed_now(),
-        eager_tool_names: EAGER_TOOLS,
-    };
-    run(agent, &request, &mut |_, _| {}).expect("安装应成功");
-}
-
-fn drive_uninstall(agent: Agent, home: &Path, project: &Path, exe: &Path) {
-    let runner = RefuseRunner;
-    let request = InstallRequest {
-        scope: Scope::User,
-        uninstall: true,
-        home_root: home,
-        project_root: project,
-        exe,
-        runner: &runner,
-        claude: None,
-        now_utc: fixed_now(),
-        eager_tool_names: EAGER_TOOLS,
-    };
-    run(agent, &request, &mut |_, _| {}).expect("卸载应成功");
-}
+mod common;
+use common::drive;
 
 fn hooks_file_of(agent: Agent, root: &Path) -> PathBuf {
     agent.definition().install.user.hooks_file.resolve(root)
@@ -116,7 +64,7 @@ fn installed_entries_and_preview_match_installed_file_for_both_shapes() {
         let home = TempDir::new().expect("临时 HOME");
         let project = TempDir::new().expect("临时项目");
         let exe = home.path().join("bin").join("forge");
-        drive_install(agent, home.path(), project.path(), &exe);
+        drive(agent, Scope::User, false, home.path(), project.path(), &exe);
 
         let file = hooks_file_of(agent, home.path());
         let before = file_bytes(&file).expect("hooks 文件应存在");
@@ -149,7 +97,7 @@ fn installed_entries_and_preview_match_installed_file_for_both_shapes() {
             "读面全程不写盘"
         );
 
-        drive_uninstall(agent, home.path(), project.path(), &exe);
+        drive(agent, Scope::User, true, home.path(), project.path(), &exe);
         let after = installed_entries(definition, &file).expect("卸载后读回应成功");
         assert!(after.is_empty(), "卸载后不应再命中任何条目");
     }
