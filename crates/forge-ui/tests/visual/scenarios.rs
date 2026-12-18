@@ -135,8 +135,12 @@ fn skill_catalog_source(name: &str) -> &'static str {
 fn markdown_body(source: &'static str) -> &'static str {
     let rest = source.strip_prefix("---\n").expect("正本缺 frontmatter");
     let closing = rest.find("\n---").expect("frontmatter 未闭合");
-    let after = &rest[closing + 1..].strip_prefix("---").expect("frontmatter 结尾");
-    after.strip_prefix('\n').unwrap_or(after)
+    let after = &rest[closing + 1..]
+        .strip_prefix("---")
+        .expect("frontmatter 结尾");
+    after
+        .strip_prefix('\n')
+        .unwrap_or(after)
         .trim_start_matches('\n')
 }
 
@@ -267,12 +271,14 @@ fn expect_mcp_file_entry(studio: &Studio, _window: &Window, cx: &App) {
 }
 
 fn expect_mcp_clipboard_register(_studio: &Studio, _window: &Window, cx: &App) {
-    let Some(item) = cx.read_from_clipboard() else {
-        eprintln!("mcp-copy: 剪贴板不可读，回退为按钮无异常断言");
-        return;
-    };
-    let Some(text) = item.text() else {
-        eprintln!("mcp-copy: 剪贴板无文本，回退为按钮无异常断言");
+    let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+        assert!(
+            std::env::var_os("FORGE_VISUAL_CLIPBOARD_DEGRADE").is_some(),
+            "mcp-copy: 剪贴板不可读，剪贴板断言未执行；确认环境后设 FORGE_VISUAL_CLIPBOARD_DEGRADE=1 显式降级"
+        );
+        eprintln!(
+            "mcp-copy: 剪贴板不可读，FORGE_VISUAL_CLIPBOARD_DEGRADE 生效，回退为按钮无异常断言"
+        );
         return;
     };
     assert!(
