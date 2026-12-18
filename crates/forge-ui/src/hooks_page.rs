@@ -84,6 +84,11 @@ pub fn entry_cards(root: &Path) -> Vec<HookEntryCard> {
     let views: Vec<forge_agents::HookView> = (0..AGENTS.len())
         .map(|agent_ix| catalog::hook_view(agent_ix, root))
         .collect();
+    entry_cards_from(&views)
+}
+
+#[must_use]
+fn entry_cards_from(views: &[forge_agents::HookView]) -> Vec<HookEntryCard> {
     let entry_count = views
         .iter()
         .map(|view| view.entries.len())
@@ -91,9 +96,18 @@ pub fn entry_cards(root: &Path) -> Vec<HookEntryCard> {
         .unwrap_or(0);
     (0..entry_count)
         .map(|entry_ix| {
+            let event_name = views
+                .iter()
+                .find_map(|view| {
+                    view.entries
+                        .get(entry_ix)
+                        .map(|entry| entry.event_name)
+                        .filter(|name| !name.is_empty())
+                })
+                .unwrap_or("—");
             let base = views.iter().find_map(|view| view.entries.get(entry_ix));
             HookEntryCard {
-                event_name: base.map_or("", |entry| entry.event_name),
+                event_name,
                 matcher: base.and_then(|entry| entry.matcher),
                 installed: views
                     .iter()
@@ -701,6 +715,8 @@ impl Render for HooksPage {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     fn card(event_name: &'static str) -> HookEntryCard {
@@ -820,6 +836,55 @@ mod tests {
     fn matcher_text_placeholders_missing_matcher() {
         assert_eq!(matcher_text(Some("Bash")), "Bash");
         assert_eq!(matcher_text(None), "—");
+    }
+
+    fn hook_view(entries: Vec<forge_agents::HookEntryView>) -> forge_agents::HookView {
+        forge_agents::HookView {
+            hooks_file: PathBuf::from("hooks.json"),
+            entries,
+            status: forge_agents::ViewStatus::Ready,
+        }
+    }
+
+    fn hook_entry(event_name: &'static str) -> forge_agents::HookEntryView {
+        forge_agents::HookEntryView {
+            entry: forge_agents::HookEntry::PreToolUse,
+            event_name,
+            matcher: None,
+            command: String::new(),
+            preview: String::new(),
+            installed: Ok(false),
+            purpose: "",
+            fields: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn entry_cards_fallback_takes_first_non_empty_event_name() {
+        let views = vec![
+            hook_view(vec![hook_entry("")]),
+            hook_view(vec![hook_entry("SessionStart")]),
+        ];
+        let cards = entry_cards_from(&views);
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].event_name, "SessionStart");
+        assert_eq!(
+            cards[0].installed,
+            vec![Ok(false), Ok(false)],
+            "每个 Agent 各一条安装状态"
+        );
+    }
+
+    #[test]
+    fn entry_cards_fall_back_to_placeholder_when_every_event_name_is_empty() {
+        let views = vec![hook_view(vec![hook_entry("")]), hook_view(vec![])];
+        let cards = entry_cards_from(&views);
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].event_name, "—");
+        assert_eq!(
+            cards[0].installed[1],
+            Err("该 Agent 未定义此入口".to_string())
+        );
     }
 
     fn entry_view(
