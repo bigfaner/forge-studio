@@ -332,6 +332,14 @@ impl SkillsPage {
         note_panel_visible(self.state.view, &self.note_fields())
     }
 
+    pub fn select(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.state = self.state.clone().apply(
+            SkillsEvent::Select(Some(name.to_string())),
+            &catalog::skills(),
+        );
+        cx.notify();
+    }
+
     fn panel_down_listener(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let on_down = cx.listener(|page, event: &MouseDownEvent, _, _| {
             page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));

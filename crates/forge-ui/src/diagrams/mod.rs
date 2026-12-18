@@ -1,5 +1,6 @@
 pub mod cache;
 pub mod fallback;
+pub mod markdown;
 pub mod parse;
 pub mod render;
 pub mod theme;

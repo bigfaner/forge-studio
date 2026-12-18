@@ -693,7 +693,10 @@ pub fn markdown_block(cx: &App, source: &str) -> AnyElement {
         .when(!entries.is_empty(), |col| {
             col.child(frontmatter_table(cx, &entries))
         })
-        .child(markdown(body.trim_start_matches('\n')))
+        .child(
+            markdown(body.trim_start_matches('\n'))
+                .markdown_extensions(crate::diagrams::markdown::extensions()),
+        )
         .into_any_element()
 }
 

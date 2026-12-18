@@ -18,6 +18,20 @@ use crate::harness::{
     settle_stable, settle_when,
 };
 
+fn select_skill(name: &'static str) -> Step {
+    Step::Act {
+        describe: "选择技能",
+        action: Box::new(move |studio, _, cx| {
+            let view = studio
+                .read(cx)
+                .page_view(PageId::Skills)
+                .expect("技能页视图缺失");
+            let page = view.downcast::<SkillsPage>().expect("技能页视图类型不符");
+            page.update(cx, |page, cx| page.select(name, cx));
+        }),
+    }
+}
+
 const TITLE_BAR_CENTER_Y: Pixels = px(20.);
 const TITLE_BAR_BACKGROUND: Rgb = (0xff, 0xff, 0xff);
 const TITLE_BAR_BORDER: Rgb = (0xe5, 0xe7, 0xeb);
@@ -309,7 +323,23 @@ fn skills_view_scenarios() -> Vec<Scenario> {
             Step::Snapshot("markdown-preview-frontmatter-table"),
         ],
     );
-    vec![default_source, markdown_preview]
+    let markdown_mermaid = scenario(
+        "skills-markdown-mermaid",
+        vec![
+            select_skill("to-design"),
+            click(
+                "技能视图分段切换 → Markdown 预览",
+                segment("skills-view-seg", 1),
+            ),
+            Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
+                let state = skills_state(studio, cx);
+                assert_eq!(state.view, SkillView::MarkdownPreview);
+                assert_eq!(state.selected.as_deref(), Some("to-design"));
+            })),
+            Step::Snapshot("markdown-preview-mermaid-flowchart"),
+        ],
+    );
+    vec![default_source, markdown_preview, markdown_mermaid]
 }
 
 fn skills_panel_scenarios(codex_ix: usize) -> Vec<Scenario> {

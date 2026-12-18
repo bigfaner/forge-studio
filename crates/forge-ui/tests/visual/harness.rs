@@ -18,6 +18,8 @@ pub(crate) type Rgb = (u8, u8, u8);
 
 pub(crate) type Expect = Box<dyn Fn(&Studio, &Window, &App)>;
 
+pub(crate) type Act = Box<dyn Fn(&gpui_kit::Entity<Studio>, &mut Window, &mut App)>;
+
 pub(crate) type Wait = Box<dyn Fn(&Studio, &Window, &App) -> bool>;
 
 pub(crate) enum Anchor {
@@ -72,6 +74,10 @@ pub(crate) enum Step {
         until: Wait,
     },
     ExpectState(Expect),
+    Act {
+        describe: &'static str,
+        action: Act,
+    },
     Hover {
         control: &'static str,
         at: Anchor,
@@ -462,6 +468,7 @@ fn apply_step(
         Step::Scroll { at, delta, .. } => scroll(window, at, *delta, cx),
         Step::Keystrokes { text } => keystrokes(window, text, cx),
         Step::ExpectState(expect) => expect(studio.read(cx), window, cx),
+        Step::Act { action, .. } => action(studio, window, cx),
         Step::Snapshot(name) => {
             snapshot(window, cx, out, scenario, name);
         }
@@ -501,6 +508,7 @@ fn describe(step: &Step) -> String {
         Step::Keystrokes { text } => format!("键入 {text}"),
         Step::Settle { describe, .. } => format!("等待 {describe}"),
         Step::ExpectState(_) => "状态断言".to_string(),
+        Step::Act { describe, .. } => format!("状态注入 {describe}"),
         Step::Snapshot(name) => format!("截图 {name}"),
         Step::ExpectWidth { element, .. } => format!("断言 {element} 宽度"),
         Step::ProbePixel { expected, .. } => format!("像素探针 {expected:?}"),
