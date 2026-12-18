@@ -9,19 +9,24 @@ use std::process::{Command, ExitCode, Stdio};
     reason = "CLI 入口需要向标准错误报告参数错误或定位失败"
 )]
 fn main() -> ExitCode {
+    let mut args = env::args().skip(1);
+    let command = args.next();
+    if command.as_deref() == Some("commit-msg") {
+        return run_commit_msg(args.next().as_deref());
+    }
+
     let Some(root) = workspace_root() else {
         eprintln!("error[forge-lints]: 找不到工作区根目录");
         return ExitCode::FAILURE;
     };
 
-    let mut args = env::args().skip(1);
-    match args.next().as_deref() {
+    match command.as_deref() {
         None | Some("boundaries") => run_boundaries(&root),
         Some("comments") => run_comment_density(&root, find_ast_grep().as_deref()),
         Some("gate") => run_gate(&root),
         Some(other) => {
             eprintln!(
-                "error[forge-lints]: 未知子命令 `{other}`\n   = help: 用法：`cargo lint`（边界检查）、`cargo run -p forge-lints -- comments`（注释密度）或 `cargo gate`（全套质量门）"
+                "error[forge-lints]: 未知子命令 `{other}`\n   = help: 用法：`cargo lint`（边界检查）、`cargo run -p forge-lints -- comments`（注释密度）、`commit-msg <msgfile>`（提交信息校验）或 `cargo gate`（全套质量门）"
             );
             ExitCode::FAILURE
         }
@@ -100,6 +105,50 @@ fn run_comment_density(root: &Path, ast_grep_bin: Option<&str>) -> ExitCode {
         "FAILED: 共 {} 个文件注释密度超标（上限 max(1 行, 非空行 5%)）",
         diagnostics.len()
     );
+    ExitCode::FAILURE
+}
+
+#[expect(
+    clippy::print_stderr,
+    reason = "commit-msg 子命令需要打印 rustc 同形诊断与定位失败信息"
+)]
+fn run_commit_msg(msgfile: Option<&str>) -> ExitCode {
+    let Some(msgfile) = msgfile else {
+        eprintln!("error[forge-lints]: 用法：forge-lints commit-msg <msgfile>");
+        return ExitCode::FAILURE;
+    };
+
+    let cwd = match env::current_dir() {
+        Ok(dir) => dir,
+        Err(err) => {
+            eprintln!("error[forge-lints]: 无法读取当前目录：{err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let Some(root) = forge_lints::repo_root_from(&cwd) else {
+        eprintln!("error[forge-lints]: 从当前目录向上找不到工作区根（需含 Cargo.toml 与 lints/）");
+        return ExitCode::FAILURE;
+    };
+
+    let first_line = match forge_lints::read_first_line(Path::new(msgfile)) {
+        Ok(line) => line,
+        Err(err) => {
+            eprintln!("error[{}]: {err}", forge_lints::COMMIT_MSG);
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let errors = forge_lints::check_commit_msg(&first_line, &forge_lints::FsProbe::new(root));
+    if errors.is_empty() {
+        return ExitCode::SUCCESS;
+    }
+
+    for error in &errors {
+        eprintln!("error[{}]: {}", forge_lints::COMMIT_MSG, error.message);
+        eprintln!(" --> {msgfile}:1:{}", error.column);
+        eprintln!("  = help: {}", forge_lints::EXPECTED_FORM);
+    }
+    eprintln!("提交被拒绝：修复提交信息首行后重试");
     ExitCode::FAILURE
 }
 

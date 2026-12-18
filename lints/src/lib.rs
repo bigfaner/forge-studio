@@ -1,4 +1,5 @@
 pub mod comment_density;
+pub mod commit_msg;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -11,6 +12,10 @@ use serde::Deserialize;
 pub use comment_density::{
     ByteSpan, COMMENT_DENSITY, CommentStats, check_comment_density, count_comment_lines,
     diagnostic_for_stats,
+};
+pub use commit_msg::{
+    COMMIT_MSG, CommitMsgError, EXPECTED_FORM, FsProbe, PathProbe, check_commit_msg,
+    read_first_line, repo_root_from,
 };
 
 pub const BOUNDARIES: &str = "crate-boundaries";
