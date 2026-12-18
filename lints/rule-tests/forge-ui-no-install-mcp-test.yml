@@ -1,0 +1,16 @@
+id: forge-ui-no-install-mcp
+valid:
+  - |
+    use forge_agents::views::mcp_view;
+  - |
+    use forge_agents::install::McpRegistration;
+  - |
+    fn ok() { forge_agents::views::mcp_view(); }
+invalid:
+  - |
+    use forge_agents::install::mcp_list;
+  - |
+    fn bad() { forge_agents::install::mcp_list(); }
+  - |
+    use forge_agents::install;
+    fn bad() { install::mcp_list(); }

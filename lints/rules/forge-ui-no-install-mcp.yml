@@ -1,0 +1,12 @@
+id: forge-ui-no-install-mcp
+language: Rust
+severity: error
+files:
+  - "crates/forge-ui/src/**/*.rs"
+message: "forge-ui 禁止直接调用 forge_agents::install::mcp_*；MCP 页数据只经 forge_agents::views 取得"
+note: |
+  修复：改用 forge_agents::views::mcp_view；
+  forge-ui 不引用 forge_agents::install 的 mcp_* 函数（use 引入、完整限定路径、use install 后短路径三种写法均拦截）。
+rule:
+  kind: scoped_identifier
+  regex: '(?:^|::)install::mcp_'
