@@ -31,7 +31,7 @@ flowchart LR
 ## 方案
 
 - **按 Agent 建模**：正本只有一个内置服务 `forge`，没有「MCP 清单」；差异全在落地形态——`McpFormat { Registry, JsonEntry, JsonEntryWithEagerTools, Toml }`。原型的多服务、新增、删除、启用开关没有正本支撑，不做。
-- **数据只来自 McpView**：形态、落点或注册表说明、重复策略、条目文本、手工命令、提示与登记状态全部取自 `mcp_view` 的 `McpView`（capability-views G1/G2 交付）。本页不调用 `install::mcp_*`；eager 工具清单的注入是 `mcp_view` 的事，本页不接触 `forge_mcp`。
+- **数据只来自 McpView**：形态、落点或注册表说明、重复策略、条目文本、手工命令、提示与登记状态全部取自 `mcp_view` 的 `McpView`（capability-views G1/G2 交付）。本页不调用 `install::mcp_*`；eager 工具清单由 `catalog` 注入 `mcp_view`，页面不接触 `forge_mcp`。
 - **注册表形态的状态**：视图如实标「注册表登记，需在 Claude Code 内查看」，本页不跑外部命令，只展示手工命令。
 - **安装提示**：视图已按作用域过滤——本页只看用户级，`ProjectOnly` 的提示不在 McpView 里。
 - **架构约束**：沿用应用壳 spec 的组件化、模块化、layout 分层；只在 `pages.rs` 加一条登记，复用 `widgets` 的页头、徽标行、等宽文本块。
@@ -43,8 +43,9 @@ flowchart LR
 |---|---|
 | `crates/forge-ui/src/mcp_page.rs`（新增） | 页面模块：业务状态 + 迁移函数 + 页 layout；数据经 `forge_agents::views::mcp_view` |
 | `crates/forge-ui/src/pages.rs` | 加一条登记 |
+| `crates/forge-ui/src/icons.rs`、`assets/icons/mcp.svg` | 导航图标：与现有 skills.svg 同族的线条 SVG |
 | `crates/forge-ui/src/catalog.rs` | 复用 exe 定位；调用 `mcp_view` |
-| `lints/src/lib.rs` 与其测试 | 新增源码扫描规则：forge-ui 内出现 `install::mcp_` 即红（改受保护文件，用户已批准） |
+| `lints/rules/` 与 `lints/rule-tests/` | ast-grep 源码扫描规则：forge-ui 内出现 `install::mcp_` 即红（改受保护文件，用户已批准） |
 
 ## tiers 交付档位
 
