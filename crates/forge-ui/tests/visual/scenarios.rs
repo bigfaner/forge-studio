@@ -7,11 +7,19 @@ use forge_ui::integration_page::{IntegrationPage, RunAction};
 use forge_ui::pages::PageId;
 use forge_ui::skills_page::{SkillView, SkillsPage};
 use forge_ui::{Studio, widgets};
+use gpui_kit::component::GlobalState;
 use gpui_kit::{App, Pixels, Point, Size, Window, point, px, size};
 
 use crate::harness::{
-    Anchor, Expect, HEADER_BACKGROUND, Scenario, Step, VIEW_HEADER_PROBE, id, nav, segment,
+    Anchor, Expect, HEADER_BACKGROUND, Rgb, Scenario, Step, VIEW_HEADER_PROBE, id, nav, segment,
 };
+
+const TITLE_BAR_CENTER_Y: Pixels = px(20.);
+const TITLE_BAR_BACKGROUND: Rgb = (0xff, 0xff, 0xff);
+const TITLE_BAR_BORDER: Rgb = (0xe5, 0xe7, 0xeb);
+const BRAND_BADGE_BACKGROUND: Rgb = (0x11, 0x18, 0x27);
+const CLOSE_HOVER_BACKGROUND: Rgb = (0xdc, 0x26, 0x26);
+const MINIMIZE_HOVER_BACKGROUND: Rgb = (0xee, 0xf1, 0xf5);
 
 const STUDIO_SIZE: Size<Pixels> = Size {
     width: px(1180.),
@@ -281,9 +289,78 @@ fn sidebar_scenarios() -> Vec<Scenario> {
     )]
 }
 
+fn titlebar_scenarios() -> Vec<Scenario> {
+    let full = scenario(
+        "shell-titlebar",
+        vec![
+            Step::Snapshot("titlebar-full"),
+            Step::ProbePixel {
+                at: point(px(300.), TITLE_BAR_CENTER_Y),
+                expected: TITLE_BAR_BACKGROUND,
+            },
+            Step::ProbePixel {
+                at: point(px(14.), TITLE_BAR_CENTER_Y),
+                expected: BRAND_BADGE_BACKGROUND,
+            },
+            Step::ProbePixel {
+                at: point(px(600.), px(39.3)),
+                expected: TITLE_BAR_BORDER,
+            },
+        ],
+    );
+    let hover = scenario(
+        "shell-titlebar-controls-hover",
+        vec![
+            Step::Snapshot("controls-default"),
+            Step::Hover {
+                control: "最小化窗口按钮",
+                at: id("minimize"),
+            },
+            Step::ProbePixel {
+                at: point(px(1092.), px(8.)),
+                expected: MINIMIZE_HOVER_BACKGROUND,
+            },
+            Step::Snapshot("controls-hover-minimize"),
+            Step::Hover {
+                control: "关闭窗口按钮",
+                at: id("close"),
+            },
+            Step::Snapshot("controls-hover-close"),
+            Step::ProbePixel {
+                at: point(px(1162.), px(8.)),
+                expected: CLOSE_HOVER_BACKGROUND,
+            },
+        ],
+    );
+    let drag = scenario(
+        "shell-titlebar-drag",
+        vec![
+            Step::ExpectState(Box::new(|_: &Studio, _: &Window, cx: &App| {
+                assert!(
+                    !GlobalState::is_text_selection_suppressed(cx),
+                    "标题栏按下前文本选择不应被抑制"
+                );
+            })),
+            Step::TitleBarPress {
+                control: "标题栏拖动区",
+                at: point(px(300.), TITLE_BAR_CENTER_Y),
+            },
+            Step::ExpectState(Box::new(|_: &Studio, _: &Window, cx: &App| {
+                assert!(
+                    GlobalState::is_text_selection_suppressed(cx),
+                    "标题栏按下应抑制文本选择（拖动语义）"
+                );
+            })),
+            Step::Snapshot("titlebar-after-press"),
+        ],
+    );
+    vec![full, hover, drag]
+}
+
 #[must_use]
 pub(crate) fn all() -> Vec<Scenario> {
-    let mut scenarios = skills_scenarios();
+    let mut scenarios = titlebar_scenarios();
+    scenarios.extend(skills_scenarios());
     scenarios.extend(experts_scenarios());
     scenarios.extend(integration_scenarios());
     scenarios.extend(sidebar_scenarios());

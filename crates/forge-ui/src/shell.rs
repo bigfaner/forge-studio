@@ -1,14 +1,14 @@
 use std::collections::HashMap;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::breadcrumb::{Breadcrumb, BreadcrumbItem};
+use gpui_kit::component::TitleBar;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::sidebar::{Sidebar, SidebarCollapsible, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyView, Context, FontWeight, Hsla, IntoElement, ParentElement as _, Render, SharedString,
+    AnyView, Context, FontWeight, IntoElement, ParentElement as _, Render, SharedString,
     Styled as _, Subscription, Window, div, px, rgb,
 };
 
@@ -16,7 +16,7 @@ use crate::catalog;
 use crate::pages::{NavEvent, PAGES, PageId, PageSeed};
 
 const SIDEBAR_WIDTH: f32 = 168.;
-const TOPBAR_HEIGHT: f32 = 40.;
+const TITLE_BAR_HEIGHT: f32 = 40.;
 const STATUS_BAR_HEIGHT: f32 = 26.;
 
 pub struct Studio {
@@ -95,19 +95,14 @@ impl Studio {
         mount.view
     }
 
-    fn render_topbar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn render_title_bar(cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
-        let current_name = page_display_name(self.current);
         let mono = theme.mono_font_family.clone();
-        let crumb_mono = theme.mono_font_family.clone();
-        h_flex()
-            .h(px(TOPBAR_HEIGHT))
-            .flex_shrink_0()
-            .px(px(12.))
-            .items_center()
+        TitleBar::new()
+            .h(px(TITLE_BAR_HEIGHT))
             .bg(theme.title_bar)
-            .border_b_1()
             .border_color(theme.border)
+            .text_color(theme.foreground)
             .child(
                 h_flex()
                     .items_center()
@@ -132,22 +127,6 @@ impl Studio {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Forge Studio"),
                     ),
-            )
-            .child(
-                div().ml(px(6.)).child(
-                    Breadcrumb::new().child(
-                        BreadcrumbItem::new(current_name)
-                            .font_family(crumb_mono)
-                            .text_size(px(12.))
-                            .h(px(24.))
-                            .px(px(9.))
-                            .rounded_full()
-                            .border_1()
-                            .border_color(bd2())
-                            .bg(theme.popover)
-                            .text_color(theme.foreground),
-                    ),
-                ),
             )
     }
 
@@ -195,30 +174,19 @@ impl Studio {
     }
 }
 
-fn page_display_name(page: PageId) -> &'static str {
-    PAGES
-        .iter()
-        .find(|entry| entry.meta.id == page)
-        .map_or("", |entry| entry.meta.display_name)
-}
-
-fn bd2() -> Hsla {
-    rgb(0xd1_d5db).into()
-}
-
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let current = self.current;
         let view = self.view(current, window, cx);
-        let topbar = self.render_topbar(cx);
+        let title_bar = Self::render_title_bar(cx);
         let status_bar = Self::render_status_bar();
         let sidebar = self.render_sidebar(cx);
         v_flex()
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
-            .child(topbar)
+            .child(title_bar)
             .child(
                 h_flex().flex_1().min_h_0().child(sidebar).child(
                     v_flex()

@@ -46,6 +46,14 @@ pub(crate) enum Step {
         text: &'static str,
     },
     ExpectState(Expect),
+    Hover {
+        control: &'static str,
+        at: Anchor,
+    },
+    TitleBarPress {
+        control: &'static str,
+        at: Point<Pixels>,
+    },
     Snapshot(&'static str),
     ProbePixel {
         at: Point<Pixels>,
@@ -204,6 +212,38 @@ fn drag(window: &mut Window, from: Point<Pixels>, to: Point<Pixels>, cx: &mut Ap
     );
 }
 
+fn hover(window: &mut Window, at: &Anchor, cx: &mut App) {
+    frame(window, cx);
+    let position = resolve(window, at);
+    move_pointer(window, position, false, cx);
+}
+
+fn title_bar_press(window: &mut Window, at: Point<Pixels>, cx: &mut App) {
+    frame(window, cx);
+    move_pointer(window, at, false, cx);
+    dispatch(
+        window,
+        MouseDownEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        },
+        cx,
+    );
+    dispatch(
+        window,
+        MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        },
+        cx,
+    );
+}
+
 fn scroll(window: &mut Window, at: &Anchor, delta: Point<Pixels>, cx: &mut App) {
     frame(window, cx);
     let position = resolve(window, at);
@@ -256,6 +296,8 @@ fn apply_step(
     match step {
         Step::Resize { .. } => {}
         Step::Click { at, .. } => click(window, at, cx),
+        Step::Hover { at, .. } => hover(window, at, cx),
+        Step::TitleBarPress { at, .. } => title_bar_press(window, *at, cx),
         Step::Drag { from, to, .. } => drag(window, *from, *to, cx),
         Step::Scroll { at, delta, .. } => scroll(window, at, *delta, cx),
         Step::Keystrokes { text } => keystrokes(window, text, cx),
@@ -284,6 +326,8 @@ fn apply_step(
 fn describe(step: &Step) -> String {
     match step {
         Step::Click { control, .. } => format!("点击 {control}"),
+        Step::Hover { control, .. } => format!("悬停 {control}"),
+        Step::TitleBarPress { control, .. } => format!("标题栏按下并抬起 {control}"),
         Step::Drag { control, .. } => format!("拖动 {control}"),
         Step::Resize { size } => {
             format!("调整窗口 {}x{}", size.width.as_f32(), size.height.as_f32())

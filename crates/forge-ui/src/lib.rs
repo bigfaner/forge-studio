@@ -6,10 +6,11 @@ pub mod shell;
 pub mod skills_page;
 pub mod widgets;
 
+use gpui_kit::component::TitleBar;
 use gpui_kit::component::theme::{Theme, ThemeRegistry};
 use gpui_kit::{
-    App, AppContext as _, Bounds, Pixels, Point, Size, TaskExt as _, TitlebarOptions, WindowBounds,
-    WindowOptions, px,
+    App, AppContext as _, Bounds, Pixels, Point, Size, TaskExt as _, WindowBounds, WindowOptions,
+    px,
 };
 
 pub use shell::Studio;
@@ -97,11 +98,7 @@ pub fn studio_window_options(size: Size<Pixels>) -> WindowOptions {
             },
             size,
         })),
-        titlebar: Some(TitlebarOptions {
-            title: Some("Forge Studio".into()),
-            ..Default::default()
-        }),
-        ..Default::default()
+        ..TitleBar::window_options()
     }
 }
 
