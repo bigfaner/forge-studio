@@ -121,7 +121,7 @@ fn mix_color(hasher: &mut DefaultHasher, color: Hsla) {
     reason = "把 0..1 浮点通道量化为 0..255 字节是十六进制色值的定义"
 )]
 fn hex(color: Hsla, background: Hsla) -> String {
-    let rgba = color.blend(background).to_rgb();
+    let rgba = background.blend(color).to_rgb();
     let byte = |channel: f32| ((channel.clamp(0., 1.)) * 255.).round() as u8;
     format!(
         "#{:02x}{:02x}{:02x}",
@@ -151,6 +151,14 @@ mod tests {
         let lib = diagram.to_lib_theme();
         assert_eq!(lib.primary_color, hex(primary, diagram.background));
         assert_eq!(lib.text_color, hex(foreground, diagram.background));
+    }
+
+    #[gpui_kit::test]
+    fn opaque_foreground_is_not_swallowed_by_background(cx: &mut gpui_kit::TestAppContext) {
+        let (diagram, _, foreground) = studio_app(cx);
+        let text = hex(foreground, diagram.background);
+        let bg = hex(diagram.background, diagram.background);
+        assert_ne!(text, bg, "不透明前景色被背景吞没：文字与背景同色");
     }
 
     #[gpui_kit::test]
