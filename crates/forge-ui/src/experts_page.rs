@@ -1,7 +1,6 @@
 use std::path::{Path, PathBuf};
 
 use forge_agents::{AGENTS, EXPERTS, ViewStatus};
-use gpui_kit::base::text::markdown;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
@@ -229,15 +228,6 @@ fn agent_render_block(cx: &App, view: &forge_agents::ExpertView) -> AnyElement {
         .into_any_element()
 }
 
-fn markdown_block(source: &str) -> AnyElement {
-    div()
-        .flex_1()
-        .min_h_0()
-        .p_4()
-        .child(markdown(source))
-        .into_any_element()
-}
-
 fn detail_head(cx: &App, name: &str, badges: &[widgets::InstallBadge]) -> AnyElement {
     let theme = cx.theme();
     let mono = theme.mono_font_family.clone();
@@ -443,7 +433,9 @@ impl ExpertsPage {
         let source = expert_source(&name).unwrap_or("");
         let mut panel = None;
         let rows: Vec<AnyElement> = match view {
-            ExpertView::MarkdownPreview => vec![markdown_block(source).into_any_element()],
+            ExpertView::MarkdownPreview => {
+                vec![widgets::markdown_block(cx, source).into_any_element()]
+            }
             ExpertView::AgentRender => {
                 let expert_view = catalog::expert_view(preview_agent_ix, root, &name);
                 let note_fields = catalog::expert_note_fields(&expert_view);

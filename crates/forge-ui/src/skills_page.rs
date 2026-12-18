@@ -1,7 +1,6 @@
 use std::path::{Path, PathBuf};
 
 use forge_agents::{AGENTS, SKILLS, ViewStatus};
-use gpui_kit::base::text::markdown;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
@@ -227,15 +226,6 @@ fn agent_render_block(cx: &App, view: &forge_agents::SkillView) -> AnyElement {
             }))
             .into_any_element(),
     }
-}
-
-fn markdown_block(source: &str) -> AnyElement {
-    div()
-        .flex_1()
-        .min_h_0()
-        .p_4()
-        .child(markdown(source))
-        .into_any_element()
 }
 
 fn detail_head(cx: &App, name: &str, badges: &[widgets::InstallBadge]) -> AnyElement {
@@ -505,7 +495,7 @@ impl SkillsPage {
         let show_panel = note_panel_visible(view, &note_fields);
         let content = match view {
             SkillView::Source => widgets::mono_text_block(cx, source).into_any_element(),
-            SkillView::MarkdownPreview => markdown_block(source),
+            SkillView::MarkdownPreview => widgets::markdown_block(cx, source),
             SkillView::AgentRender => agent_render_block(cx, &skill_view),
         };
         let detail = v_flex()

@@ -114,6 +114,19 @@ fn expect_skills_panel_dragged(studio: &Studio, _window: &Window, cx: &App) {
     assert_eq!(state.panel.dy, 56.0);
 }
 
+fn expect_skills_markdown_preview(studio: &Studio, _window: &Window, cx: &App) {
+    let state = skills_state(studio, cx);
+    assert_eq!(state.view, SkillView::MarkdownPreview);
+    assert_eq!(state.selected.as_deref(), Some(catalog::skills()[0].name));
+}
+
+fn expect_experts_markdown_preview(studio: &Studio, _window: &Window, cx: &App) {
+    let state = experts_state(studio, cx);
+    assert_eq!(studio.current_page(), PageId::Experts);
+    assert_eq!(state.view, ExpertView::MarkdownPreview);
+    assert_eq!(state.selected.as_deref(), Some(catalog::experts()[0].name));
+}
+
 fn expect_experts(studio: &Studio, _window: &Window, cx: &App) {
     let state = experts_state(studio, cx);
     assert_eq!(studio.current_page(), PageId::Experts);
@@ -208,6 +221,17 @@ fn skills_scenarios() -> Vec<Scenario> {
             Step::Snapshot("default-search-cleared"),
         ],
     );
+    let markdown_preview = scenario(
+        "skills-markdown-preview",
+        vec![
+            click(
+                "技能视图分段切换 → Markdown 预览",
+                segment("skills-view-seg", 1),
+            ),
+            Step::ExpectState(Box::new(expect_skills_markdown_preview)),
+            Step::Snapshot("markdown-preview-frontmatter-table"),
+        ],
+    );
     let agent_render = scenario(
         "skills-agent-render-panel-expanded",
         vec![
@@ -275,6 +299,7 @@ fn skills_scenarios() -> Vec<Scenario> {
     );
     vec![
         default_source,
+        markdown_preview,
         agent_render,
         panel_collapsed,
         panel_dragged,
@@ -283,18 +308,28 @@ fn skills_scenarios() -> Vec<Scenario> {
 }
 
 fn experts_scenarios() -> Vec<Scenario> {
-    vec![scenario(
-        "experts-agent-output-panel",
-        vec![
-            click("侧栏导航 → 专家团", nav("nav-20")),
-            click(
-                "专家视图分段切换 → Agent 产物",
-                segment("experts-view-seg", 1),
-            ),
-            Step::ExpectState(Box::new(expect_experts)),
-            Step::Snapshot("experts-agent-output"),
-        ],
-    )]
+    vec![
+        scenario(
+            "experts-markdown-preview",
+            vec![
+                click("侧栏导航 → 专家团", nav("nav-20")),
+                Step::ExpectState(Box::new(expect_experts_markdown_preview)),
+                Step::Snapshot("markdown-preview-frontmatter-table"),
+            ],
+        ),
+        scenario(
+            "experts-agent-output-panel",
+            vec![
+                click("侧栏导航 → 专家团", nav("nav-20")),
+                click(
+                    "专家视图分段切换 → Agent 产物",
+                    segment("experts-view-seg", 1),
+                ),
+                Step::ExpectState(Box::new(expect_experts)),
+                Step::Snapshot("experts-agent-output"),
+            ],
+        ),
+    ]
 }
 
 fn integration_scenarios() -> Vec<Scenario> {
