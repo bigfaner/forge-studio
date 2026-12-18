@@ -1,0 +1,8 @@
+flowchart LR
+  subgraph 组A["技能页"]
+    A1["技能列表"] --> A2["技能详情"]
+  end
+  subgraph 组B["专家团页"]
+    B1["专家列表"] --> B2["专家详情"]
+  end
+  A2 --> B1

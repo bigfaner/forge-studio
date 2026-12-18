@@ -1,0 +1,4 @@
+flowchart TB
+  M["mermaid 块"] --> D{"diagrams 入口"}
+  D -->|库支持| S["SVG 渲染"]
+  D -->|失败| F["代码块回退"]
