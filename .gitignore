@@ -1,5 +1,6 @@
 # Rust 构建与格式化临时产物
 /target/
+/vendor/*/target/
 **/*.rs.bk
 
 # 本机个人配置与敏感凭据
