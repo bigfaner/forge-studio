@@ -4,7 +4,7 @@ use gpui_kit::base::text::{MarkdownExtensions, MarkdownNode, markdown_ast};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
-    Styled as _, Window,
+    Styled as _, TestSupportExt as _, Window,
 };
 
 use crate::diagrams;
@@ -47,6 +47,7 @@ fn render_block(node: &MarkdownNode, _window: &mut Window, cx: &mut App) -> AnyE
         .w_full()
         .min_w_0()
         .id(id)
+        .test_support()
         .child(h_flex().child(diagrams::render(cx, source)))
         .into_any_element()
 }

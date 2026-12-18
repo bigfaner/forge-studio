@@ -11,7 +11,7 @@ use forge_ui::skills_page::{SkillView, SkillsPage};
 use forge_ui::{Studio, widgets};
 use gpui_kit::component::GlobalState;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{App, ElementId, Pixels, Point, Size, Window, point, px, size};
+use gpui_kit::{App, ElementId, Pixels, Point, SharedString, Size, Window, point, px, size};
 
 use crate::harness::{
     Anchor, Expect, HEADER_BACKGROUND, Rgb, Scenario, Step, VIEW_HEADER_PROBE, id, nav, segment,
@@ -114,6 +114,49 @@ fn expect_skills_no_diff_hides_panel(studio: &Studio, _window: &Window, cx: &App
 
 fn expect_skills_search_filtered(studio: &Studio, _window: &Window, cx: &App) {
     assert_eq!(skills_state(studio, cx).query, "渲染");
+}
+
+fn expert_catalog_source(name: &str) -> &'static str {
+    forge_agents::EXPERTS
+        .iter()
+        .find(|(expert, _)| *expert == name)
+        .expect("专家正本缺失")
+        .1
+}
+
+fn skill_catalog_source(name: &str) -> &'static str {
+    forge_agents::SKILLS
+        .iter()
+        .find(|(skill, _)| *skill == name)
+        .expect("技能正本缺失")
+        .1
+}
+
+fn markdown_body(source: &'static str) -> &'static str {
+    let rest = source.strip_prefix("---\n").expect("正本缺 frontmatter");
+    let closing = rest.find("\n---").expect("frontmatter 未闭合");
+    let after = &rest[closing + 1..].strip_prefix("---").expect("frontmatter 结尾");
+    after.strip_prefix('\n').unwrap_or(after)
+        .trim_start_matches('\n')
+}
+
+fn expect_mermaid_block_rendered(source: &'static str) -> Step {
+    let id = {
+        let body = markdown_body(source);
+        let offset = body.find("```mermaid").expect("正本缺 mermaid 块");
+        ElementId::from(SharedString::from(format!("mermaid-block-{offset}")))
+    };
+    settle_when("mermaid 块渲染收敛", move |_, window, _| {
+        let Some(block) = window.try_find(id.clone()) else {
+            return false;
+        };
+        let bounds = block.bounds().size;
+        assert!(
+            bounds.width > px(100.) && bounds.height > px(50.),
+            "mermaid 块 bounds {bounds:?} 应为真实渲染尺寸（宽>100px、高>50px）"
+        );
+        true
+    })
 }
 
 fn expect_skills_search_cleared(studio: &Studio, _window: &Window, cx: &App) {
@@ -336,6 +379,7 @@ fn skills_view_scenarios() -> Vec<Scenario> {
                 assert_eq!(state.view, SkillView::MarkdownPreview);
                 assert_eq!(state.selected.as_deref(), Some("to-design"));
             })),
+            expect_mermaid_block_rendered(skill_catalog_source("to-design")),
             Step::Snapshot("markdown-preview-mermaid-flowchart"),
         ],
     );
@@ -467,6 +511,44 @@ fn experts_scenarios() -> Vec<Scenario> {
                 ),
                 Step::ExpectState(Box::new(expect_experts)),
                 Step::Snapshot("experts-agent-output"),
+            ],
+        ),
+    ]
+}
+
+fn diagrams_scenarios() -> Vec<Scenario> {
+    let expect_skills_mermaid_state = |studio: &Studio, _: &Window, cx: &App| {
+        let state = skills_state(studio, cx);
+        assert_eq!(state.view, SkillView::MarkdownPreview);
+        assert_eq!(state.selected.as_deref(), Some("to-design"));
+    };
+    let expect_experts_mermaid_state = |studio: &Studio, _: &Window, cx: &App| {
+        let state = experts_state(studio, cx);
+        assert_eq!(studio.current_page(), PageId::Experts);
+        assert_eq!(state.view, ExpertView::MarkdownPreview);
+        assert_eq!(state.selected.as_deref(), Some("architect"));
+    };
+    vec![
+        scenario(
+            "diagrams-skills-mermaid",
+            vec![
+                select_skill("to-design"),
+                click(
+                    "技能视图分段切换 → Markdown 预览",
+                    segment("skills-view-seg", 1),
+                ),
+                Step::ExpectState(Box::new(expect_skills_mermaid_state)),
+                expect_mermaid_block_rendered(skill_catalog_source("to-design")),
+                Step::Snapshot("mermaid-flowchart"),
+            ],
+        ),
+        scenario(
+            "diagrams-experts-mermaid",
+            vec![
+                click("侧栏导航 → 专家团", nav("nav-20")),
+                Step::ExpectState(Box::new(expect_experts_mermaid_state)),
+                expect_mermaid_block_rendered(expert_catalog_source("architect")),
+                Step::Snapshot("mermaid-flowchart"),
             ],
         ),
     ]
@@ -811,6 +893,7 @@ pub(crate) fn all() -> Vec<Scenario> {
     let mut scenarios = titlebar_scenarios();
     scenarios.extend(skills_scenarios());
     scenarios.extend(experts_scenarios());
+    scenarios.extend(diagrams_scenarios());
     scenarios.extend(integration_scenarios());
     scenarios.extend(sidebar_scenarios());
     scenarios.extend(mcp_scenarios());
