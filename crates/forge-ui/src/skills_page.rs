@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use forge_agents::{AGENTS, SKILLS, ViewStatus};
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -173,15 +173,6 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> 
             _search_events: search_events,
         }
     })
-}
-
-fn user_root() -> PathBuf {
-    std::env::var("USERPROFILE")
-        .or_else(|_| std::env::var("HOME"))
-        .map_or_else(
-            |_| std::env::current_dir().unwrap_or_default(),
-            PathBuf::from,
-        )
 }
 
 fn skill_badges(root: &Path, name: &str) -> Vec<widgets::InstallBadge> {
@@ -378,7 +369,7 @@ impl SkillsPage {
         let Some(name) = self.state.selected.as_deref() else {
             return Vec::new();
         };
-        let view = catalog::skill_view(self.state.preview_agent_ix, &user_root(), name);
+        let view = catalog::skill_view(self.state.preview_agent_ix, &catalog::user_root(), name);
         catalog::skill_note_fields(&view)
     }
 
@@ -559,7 +550,7 @@ impl Render for SkillsPage {
         let theme = cx.theme().clone();
         let entries = catalog::skills();
         let count = format!("{} 项", self.state.visible(&entries).len());
-        let root = user_root();
+        let root = catalog::user_root();
         let list = self.render_list(&root, cx);
         let (detail, panel) = self.render_detail(&root, cx);
         let search = widgets::search_input(&self.search, 170.);

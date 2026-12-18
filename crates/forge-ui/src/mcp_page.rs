@@ -182,12 +182,7 @@ impl EventEmitter<NavEvent> for McpPage {}
 
 #[must_use]
 pub fn user_root() -> PathBuf {
-    std::env::var("USERPROFILE")
-        .or_else(|_| std::env::var("HOME"))
-        .map_or_else(
-            |_| std::env::current_dir().unwrap_or_default(),
-            PathBuf::from,
-        )
+    catalog::user_root()
 }
 
 pub fn build(_window: &mut Window, cx: &mut Context<Studio>, _seed: &PageSeed) -> Entity<McpPage> {

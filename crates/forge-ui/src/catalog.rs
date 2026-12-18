@@ -56,12 +56,7 @@ pub fn forge_exe_located() -> bool {
 
 #[must_use]
 pub fn user_root() -> PathBuf {
-    std::env::var("USERPROFILE")
-        .or_else(|_| std::env::var("HOME"))
-        .map_or_else(
-            |_| std::env::current_dir().unwrap_or_default(),
-            PathBuf::from,
-        )
+    crate::integration_page::user_root(|name| std::env::var(name).ok())
 }
 
 #[must_use]

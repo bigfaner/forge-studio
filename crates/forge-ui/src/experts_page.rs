@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use forge_agents::{AGENTS, EXPERTS, ViewStatus};
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -174,15 +174,6 @@ pub fn build(
             _search_events: search_events,
         }
     })
-}
-
-fn user_root() -> PathBuf {
-    std::env::var("USERPROFILE")
-        .or_else(|_| std::env::var("HOME"))
-        .map_or_else(
-            |_| std::env::current_dir().unwrap_or_default(),
-            PathBuf::from,
-        )
 }
 
 fn expert_badges(root: &Path, name: &str) -> Vec<widgets::InstallBadge> {
@@ -494,7 +485,7 @@ impl Render for ExpertsPage {
         let theme = cx.theme().clone();
         let entries = catalog::experts();
         let count = format!("{} 位", self.state.visible(&entries).len());
-        let root = user_root();
+        let root = catalog::user_root();
         let list = self.render_list(&root, cx);
         let (detail, panel) = self.render_detail(&root, cx);
         let search = widgets::search_input(&self.search, 160.);
