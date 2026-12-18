@@ -136,38 +136,17 @@ pub struct HookFieldDoc {
 }
 
 // ---------- McpView ----------
+// 实现现状（crates/forge-agents/src/views.rs）：McpView 组合读面返回值而非平铺字段，
+// McpRegistration / McpTarget / McpManualCommands / McpRegistered 的正本在
+// install/mcp_read.rs（经 forge_agents::install 与 views 双门面导出），视图不再另设命名。
 pub struct McpView {
-    pub format: McpFormat,
-    /// 落点或注册表说明：文件形态为 Some(PathBuf)，Registry 为注册表说明文案
-    pub target: McpTarget,
-    pub duplicate: DuplicatePolicy,
-    /// 将写入的条目文本（install::mcp_registration，与安装写入同一渲染函数）
-    pub entry_text: String,
-    /// 仅 Registry 形态：手工登记与移除命令
-    pub manual: Option<McpManualCommands>,
-    /// 安装提示，按 HintScope 过滤（视图按传入 scope 过滤 ProjectOnly）
-    pub hints: Vec<&'static str>,
-    /// 读面 install::mcp_registered 的结果：已登记 / 未登记 / 注册表形态（不读盘）/
-    /// 文件不可解析（带文件名前缀原因）
-    pub registered: McpRegistered,
-}
-
-pub enum McpTarget {
-    File(PathBuf),
-    Registry,
-}
-
-pub struct McpManualCommands {
-    pub register: String,
-    pub remove: String,
-}
-
-/// 与 install::mcp_registered 的返回对齐（归视图命名），不做第二次读盘
-pub enum McpRegistered {
-    Registered,
-    NotRegistered,
-    RegistryForm,
-    Invalid(String),
+    /// 一次读面调用取全的登记描述（形态、落点、重复策略、条目文本、手工命令、hints）
+    pub registration: McpRegistration,
+    /// 读面 install::mcp_registered 的结果：Ok(四态 Registered/Absent/RegistryForm/Invalid)
+    /// 或 Err(io 错误文本，读面规格外失败原样折进 Err，不做第二次读盘)
+    pub registered: Result<McpRegistered, String>,
+    /// 视图状态：Ready / Unavailable(原因)，页面标琥珀展示
+    pub status: ViewStatus,
 }
 ```
 
