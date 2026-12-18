@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use forge_agents::install::{McpRegistered, McpRegistration, McpTarget};
+use forge_agents::views::{McpRegistered, McpRegistration, McpTarget};
 use forge_agents::{DuplicatePolicy, McpFormat, McpView, ViewStatus};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
@@ -552,9 +552,10 @@ impl Render for McpPage {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::path::PathBuf;
 
-    use forge_agents::install::{McpManualCommands, McpRegistration};
+    use forge_agents::views::{McpManualCommands, McpRegistration};
     use forge_agents::{DuplicatePolicy, ViewStatus};
 
     use super::*;
@@ -817,5 +818,33 @@ mod tests {
         assert_ne!(McpStatus::Absent, McpStatus::Invalid);
         assert_ne!(McpStatus::Unavailable, McpStatus::Invalid);
         assert_eq!(McpStatus::RegistryForm, McpStatus::RegistryForm);
+    }
+
+    #[test]
+    fn forge_ui_never_imports_view_shape_types_from_install() {
+        fn scan(dir: &Path, hits: &mut Vec<PathBuf>) {
+            for entry in fs::read_dir(dir).expect("src 目录可读").flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    scan(&path, hits);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    let text = fs::read_to_string(&path).expect("源码可读");
+                    let imports_install_view_shapes = text.lines().any(|line| {
+                        line.trim_start().starts_with("use forge_agents::install")
+                            && line.contains("Mcp")
+                    });
+                    if imports_install_view_shapes {
+                        hits.push(path);
+                    }
+                }
+            }
+        }
+        let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut hits = Vec::new();
+        scan(&src, &mut hits);
+        assert!(
+            hits.is_empty(),
+            "forge-ui 源码只经 forge_agents::views 取视图，不得直引 install：{hits:?}"
+        );
     }
 }

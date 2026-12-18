@@ -12,7 +12,7 @@ mod layout;
 mod normalize;
 mod probe;
 mod render;
-mod views;
+pub mod views;
 
 pub use assets::{EXPERTS, SKILLS, TENETS};
 pub use definition::{
@@ -37,8 +37,9 @@ pub use render::{
     render_method_text, render_skill_files,
 };
 pub use views::{
-    ExpertView, HookEntryView, HookFieldDoc, HookView, McpView, SkillFileView, SkillView,
-    ViewStatus, expert_view, hook_view, mcp_view, skill_view,
+    ExpertView, HookEntryView, HookFieldDoc, HookView, McpManualCommands, McpRegistered,
+    McpRegistration, McpTarget, McpView, SkillFileView, SkillView, ViewStatus, expert_view,
+    hook_view, mcp_view, skill_view,
 };
 
 #[cfg(test)]

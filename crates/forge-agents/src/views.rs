@@ -9,7 +9,8 @@ use crate::format::ExpertFormat;
 use crate::hooks_config::{
     Entry, command, entry_cli, entry_preview, event_name, installed_entries,
 };
-use crate::install::{McpRegistered, McpRegistration, mcp_registered, mcp_registration};
+pub use crate::install::{McpManualCommands, McpRegistered, McpRegistration, McpTarget};
+use crate::install::{mcp_registered, mcp_registration};
 use crate::layout::Scope;
 use crate::render::{
     expert_file, has_disable_model_invocation, is_readonly_expert, parse_expert_frontmatter,
