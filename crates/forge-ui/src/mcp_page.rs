@@ -6,8 +6,8 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, ElementId, Entity, EventEmitter,
+    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
@@ -267,14 +267,14 @@ fn mono_value(cx: &App, text: &str) -> impl IntoElement {
         .child(text.to_string())
 }
 
-fn copy_button(id: &'static str, text: String) -> impl IntoElement {
+fn copy_button(id: impl Into<ElementId>, text: String) -> impl IntoElement {
     Button::new(id)
         .small()
         .label("复制")
         .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
 }
 
-fn command_row(cx: &App, label: &str, id: &'static str, command: &str) -> impl IntoElement {
+fn command_row(cx: &App, label: &str, id: impl Into<ElementId>, command: &str) -> impl IntoElement {
     let theme = cx.theme();
     h_flex()
         .items_center()

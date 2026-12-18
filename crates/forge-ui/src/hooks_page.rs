@@ -7,8 +7,8 @@ use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::{ActiveTheme as _, IndexPath, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, ElementId, Entity, EventEmitter,
+    FontWeight, InteractiveElement as _, IntoElement, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window, div, px,
 };
@@ -324,14 +324,21 @@ impl HooksPage {
     }
 }
 
-fn copy_button(id: &'static str, text: String) -> impl IntoElement {
+fn copy_button(id: impl Into<ElementId>, text: String) -> impl IntoElement {
     Button::new(id)
         .small()
         .label("复制")
         .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
 }
 
-fn command_row(cx: &App, label: &str, id: &'static str, command: &str, amber: bool) -> AnyElement {
+fn command_row(
+    cx: &App,
+    label: &str,
+    id: impl Into<ElementId>,
+    command: &str,
+    amber: bool,
+) -> AnyElement {
+    let id = id.into();
     let theme = cx.theme();
     let amber_text = crate::soft_amber().text;
     h_flex()
@@ -348,7 +355,7 @@ fn command_row(cx: &App, label: &str, id: &'static str, command: &str, amber: bo
         )
         .child(
             div()
-                .id(SharedString::from(id))
+                .id(id.clone())
                 .flex_1()
                 .min_w_0()
                 .font_family(theme.mono_font_family.clone())
@@ -515,8 +522,7 @@ impl HooksPage {
                     .unavailable_reason
                     .clone()
                     .or_else(|| block.installed.as_ref().err().cloned());
-                let command_id: &'static str =
-                    Box::leak(format!("hooks-copy-command-{agent_ix}").into_boxed_str());
+                let command_id = SharedString::from(format!("hooks-copy-command-{agent_ix}"));
                 let event_value = block
                     .event_name
                     .map_or_else(|| "—".to_string(), ToString::to_string);
