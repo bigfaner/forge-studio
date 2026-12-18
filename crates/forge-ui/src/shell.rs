@@ -1,28 +1,81 @@
 use std::collections::HashMap;
 
-use gpui_kit::assets::IconName;
 use gpui_kit::component::TitleBar;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use gpui_kit::component::sidebar::{Sidebar, SidebarCollapsible, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyView, Context, FontWeight, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Window, div, px, rgb,
+    AnyView, AppContext as _, Axis, Context, DragMoveEvent, FontWeight, InteractiveElement as _,
+    IntoElement, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement as _, Pixels, Render,
+    SharedString, Styled as _, Subscription, Window, div, px, rgb,
 };
 
 use crate::catalog;
+use crate::icons::NavIcon;
 use crate::pages::{NavEvent, PAGES, PageId, PageSeed};
 
-const SIDEBAR_WIDTH: f32 = 168.;
+pub const SIDEBAR_DEFAULT_WIDTH: f32 = 168.;
+pub const SIDEBAR_MIN_WIDTH: f32 = 54.;
+pub const SIDEBAR_MAX_WIDTH: f32 = 320.;
+pub const SIDEBAR_COLLAPSED_WIDTH: f32 = SIDEBAR_MIN_WIDTH;
 const TITLE_BAR_HEIGHT: f32 = 40.;
 const STATUS_BAR_HEIGHT: f32 = 26.;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SidebarLayout {
+    pub width: f32,
+    pub collapsed: bool,
+}
+
+#[must_use]
+pub fn apply_sidebar_width(dragged: f32) -> SidebarLayout {
+    if dragged < SIDEBAR_MIN_WIDTH {
+        SidebarLayout {
+            width: SIDEBAR_COLLAPSED_WIDTH,
+            collapsed: true,
+        }
+    } else {
+        SidebarLayout {
+            width: dragged.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH),
+            collapsed: false,
+        }
+    }
+}
+
+#[must_use]
+pub fn expand_sidebar(width: f32) -> SidebarLayout {
+    if width <= SIDEBAR_COLLAPSED_WIDTH {
+        SidebarLayout {
+            width: SIDEBAR_DEFAULT_WIDTH,
+            collapsed: false,
+        }
+    } else {
+        SidebarLayout {
+            width,
+            collapsed: false,
+        }
+    }
+}
+
+struct SidebarResize;
+
+struct SidebarResizeGhost;
+
+impl Render for SidebarResizeGhost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
 
 pub struct Studio {
     current: PageId,
     views: HashMap<PageId, AnyView>,
     nav_collapsed: bool,
+    sidebar_width: f32,
+    resizing: Option<(Pixels, Pixels)>,
     pending_selection: Option<(PageId, String)>,
     subscriptions: Vec<Subscription>,
 }
@@ -32,6 +85,8 @@ impl std::fmt::Debug for Studio {
         f.debug_struct("Studio")
             .field("current", &self.current)
             .field("nav_collapsed", &self.nav_collapsed)
+            .field("sidebar_width", &self.sidebar_width)
+            .field("resizing", &self.resizing)
             .field("pending_selection", &self.pending_selection)
             .finish_non_exhaustive()
     }
@@ -44,6 +99,8 @@ impl Studio {
             current: PAGES[0].meta.id,
             views: HashMap::new(),
             nav_collapsed: false,
+            sidebar_width: SIDEBAR_DEFAULT_WIDTH,
+            resizing: None,
             pending_selection: None,
             subscriptions: Vec::new(),
         }
@@ -57,6 +114,15 @@ impl Studio {
     #[must_use]
     pub fn nav_collapsed(&self) -> bool {
         self.nav_collapsed
+    }
+
+    #[must_use]
+    pub fn sidebar_width(&self) -> f32 {
+        if self.nav_collapsed {
+            SIDEBAR_COLLAPSED_WIDTH
+        } else {
+            self.sidebar_width
+        }
     }
 
     #[must_use]
@@ -139,6 +205,7 @@ impl Studio {
                 SidebarMenuItem::new(entry.meta.display_name)
                     .id(SharedString::from(format!("nav-{}", entry.meta.order)))
                     .icon(Icon::new(entry.meta.icon))
+                    .collapsed(collapsed)
                     .active(page == current)
                     .on_click(cx.listener(move |studio, _, _, _| studio.current = page)),
             )
@@ -147,20 +214,28 @@ impl Studio {
             Button::new("toggle-nav")
                 .ghost()
                 .small()
-                .icon(Icon::new(IconName::PanelLeftOpen))
-                .on_click(cx.listener(|studio, _, _, _| studio.nav_collapsed = false))
+                .icon(Icon::new(NavIcon::Expand))
+                .on_click(cx.listener(|studio, _, _, _| {
+                    let layout = expand_sidebar(studio.sidebar_width);
+                    studio.sidebar_width = layout.width;
+                    studio.nav_collapsed = layout.collapsed;
+                }))
         } else {
             Button::new("toggle-nav")
                 .ghost()
                 .small()
-                .icon(Icon::new(IconName::PanelLeftClose))
+                .icon(Icon::new(NavIcon::Collapse))
                 .label("收起")
                 .on_click(cx.listener(|studio, _, _, _| studio.nav_collapsed = true))
         };
+        let width = if collapsed {
+            px(SIDEBAR_COLLAPSED_WIDTH)
+        } else {
+            px(self.sidebar_width)
+        };
         Sidebar::new("studio-sidebar")
-            .collapsible(SidebarCollapsible::Icon)
-            .collapsed(collapsed)
-            .w(px(SIDEBAR_WIDTH))
+            .collapsible(SidebarCollapsible::None)
+            .w(width)
             .footer(footer)
             .child(menu)
     }
@@ -182,20 +257,50 @@ impl Render for Studio {
         let title_bar = Self::render_title_bar(cx);
         let status_bar = Self::render_status_bar();
         let sidebar = self.render_sidebar(cx);
+        let resizer = resize_handle("sidebar-resizer", Axis::Horizontal)
+            .inside(HandleEdge::Leading)
+            .on_drag(SidebarResize, |_, _, _, cx| cx.new(|_| SidebarResizeGhost))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|studio, event: &MouseDownEvent, _, _| {
+                    studio.resizing = Some((event.position.x, px(studio.sidebar_width)));
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|studio, _: &MouseUpEvent, _, _| studio.resizing = None),
+            );
         v_flex()
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(title_bar)
             .child(
-                h_flex().flex_1().min_h_0().child(sidebar).child(
-                    v_flex()
-                        .flex_1()
-                        .self_stretch()
-                        .min_w_0()
-                        .min_h_0()
-                        .child(view),
-                ),
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .on_drag_move(cx.listener(
+                        |studio, event: &DragMoveEvent<SidebarResize>, _, _| {
+                            let Some((origin_x, start_width)) = studio.resizing else {
+                                return;
+                            };
+                            let dragged = start_width + (event.event.position.x - origin_x);
+                            let layout = apply_sidebar_width(dragged.as_f32());
+                            studio.sidebar_width = layout.width;
+                            studio.nav_collapsed = layout.collapsed;
+                        },
+                    ))
+                    .child(sidebar)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .self_stretch()
+                            .min_w_0()
+                            .min_h_0()
+                            .relative()
+                            .child(resizer)
+                            .child(view),
+                    ),
             )
             .child(status_bar)
     }
@@ -211,6 +316,8 @@ mod tests {
             current: PAGES[0].meta.id,
             views: HashMap::new(),
             nav_collapsed: false,
+            sidebar_width: SIDEBAR_DEFAULT_WIDTH,
+            resizing: None,
             pending_selection: None,
             subscriptions: Vec::new(),
         }
@@ -269,5 +376,75 @@ mod tests {
             studio.pending_selection,
             Some((PageId::Experts, "grilling".to_string()))
         );
+    }
+
+    #[test]
+    fn dragging_below_collapse_threshold_collapses_to_icon_width() {
+        let layout = apply_sidebar_width(SIDEBAR_MIN_WIDTH - 0.1);
+        assert_eq!(
+            layout,
+            SidebarLayout {
+                width: SIDEBAR_COLLAPSED_WIDTH,
+                collapsed: true
+            }
+        );
+    }
+
+    #[test]
+    fn dragging_above_threshold_stays_expanded_in_range() {
+        let layout = apply_sidebar_width(200.);
+        assert_eq!(
+            layout,
+            SidebarLayout {
+                width: 200.,
+                collapsed: false
+            }
+        );
+    }
+
+    #[test]
+    fn dragging_over_max_width_clamps() {
+        let layout = apply_sidebar_width(SIDEBAR_MAX_WIDTH + 100.);
+        assert_eq!(
+            layout,
+            SidebarLayout {
+                width: SIDEBAR_MAX_WIDTH,
+                collapsed: false
+            }
+        );
+    }
+
+    #[test]
+    fn expanding_from_drag_collapse_restores_default_width() {
+        let layout = expand_sidebar(SIDEBAR_COLLAPSED_WIDTH);
+        assert_eq!(
+            layout,
+            SidebarLayout {
+                width: SIDEBAR_DEFAULT_WIDTH,
+                collapsed: false
+            }
+        );
+    }
+
+    #[test]
+    fn expanding_keeps_a_user_resized_width() {
+        let layout = expand_sidebar(240.);
+        assert_eq!(
+            layout,
+            SidebarLayout {
+                width: 240.,
+                collapsed: false
+            }
+        );
+    }
+
+    #[test]
+    fn collapsed_width_query_reports_icon_width() {
+        let mut studio = studio();
+        studio.nav_collapsed = true;
+        studio.sidebar_width = 240.;
+        assert_eq!(studio.sidebar_width(), SIDEBAR_COLLAPSED_WIDTH);
+        studio.nav_collapsed = false;
+        assert_eq!(studio.sidebar_width(), 240.);
     }
 }

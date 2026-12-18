@@ -1,5 +1,6 @@
 pub mod catalog;
 pub mod experts_page;
+pub mod icons;
 pub mod integration_page;
 pub mod pages;
 pub mod shell;
@@ -153,7 +154,7 @@ pub fn studio_window_options(size: Size<Pixels>) -> WindowOptions {
 
 pub fn run_app() {
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(icons::StudioAssets)
         .run(|cx: &mut App| {
             gpui_kit::init(cx);
             apply_studio_theme(cx);

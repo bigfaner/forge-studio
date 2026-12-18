@@ -1,5 +1,6 @@
 use gpui_kit::{AnyView, Context, EventEmitter, Subscription, Window};
 
+use crate::icons::NavIcon;
 use crate::{Studio, experts_page, integration_page, skills_page};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -31,7 +32,7 @@ pub struct NavEvent {
 pub struct PageMeta {
     pub id: PageId,
     pub display_name: &'static str,
-    pub icon: gpui_kit::assets::IconName,
+    pub icon: NavIcon,
     pub group: &'static str,
     pub order: u32,
     pub selection: Option<SelectionKind>,
@@ -93,7 +94,7 @@ pub static PAGES: [PageEntry; 3] = [
         meta: PageMeta {
             id: PageId::Skills,
             display_name: "技能",
-            icon: gpui_kit::assets::IconName::Star,
+            icon: NavIcon::Skills,
             group: "主导航",
             order: 10,
             selection: Some(SelectionKind::Skill),
@@ -104,7 +105,7 @@ pub static PAGES: [PageEntry; 3] = [
         meta: PageMeta {
             id: PageId::Experts,
             display_name: "专家团",
-            icon: gpui_kit::assets::IconName::User,
+            icon: NavIcon::Experts,
             group: "主导航",
             order: 20,
             selection: Some(SelectionKind::Expert),
@@ -115,7 +116,7 @@ pub static PAGES: [PageEntry; 3] = [
         meta: PageMeta {
             id: PageId::Integration,
             display_name: "Agent 集成",
-            icon: gpui_kit::assets::IconName::PanelRight,
+            icon: NavIcon::Integrations,
             group: "主导航",
             order: 30,
             selection: None,

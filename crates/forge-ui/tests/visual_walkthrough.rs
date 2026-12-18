@@ -32,7 +32,7 @@ fn main() {
     harness::write_index(&out, &scenarios);
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(forge_ui::icons::StudioAssets)
         .with_quit_mode(gpui_kit::QuitMode::Explicit)
         .run(move |cx| {
             gpui_kit::init(cx);

@@ -136,6 +136,13 @@ fn expect_nav(collapsed: bool) -> Expect {
     })
 }
 
+fn expect_sidebar(width: f32, collapsed: bool) -> Expect {
+    Box::new(move |studio: &Studio, _: &Window, _: &App| {
+        assert_eq!(studio.nav_collapsed(), collapsed);
+        assert_eq!(studio.sidebar_width(), width);
+    })
+}
+
 fn scroll_content() -> Step {
     Step::Scroll {
         control: "技能源文内容区",
@@ -273,7 +280,7 @@ fn integration_scenarios() -> Vec<Scenario> {
 }
 
 fn sidebar_scenarios() -> Vec<Scenario> {
-    vec![scenario(
+    let toggle = scenario(
         "sidebar-collapse-expand",
         vec![
             click("侧栏导航 → 技能", nav("nav-10")),
@@ -286,7 +293,33 @@ fn sidebar_scenarios() -> Vec<Scenario> {
             Step::ExpectState(expect_nav(false)),
             Step::Snapshot("sidebar-reexpanded"),
         ],
-    )]
+    );
+    let resize = scenario(
+        "sidebar-resize-drag",
+        vec![
+            Step::Snapshot("sidebar-expanded"),
+            Step::DragMid {
+                control: "侧栏分隔条",
+                from: point(px(172.), px(400.)),
+                to: point(px(40.), px(400.)),
+                name: "sidebar-dragging",
+            },
+            Step::ExpectState(expect_sidebar(
+                forge_ui::shell::SIDEBAR_COLLAPSED_WIDTH,
+                true,
+            )),
+            Step::Snapshot("sidebar-drag-collapsed"),
+            Step::DragMid {
+                control: "侧栏分隔条",
+                from: point(px(58.), px(400.)),
+                to: point(px(260.), px(400.)),
+                name: "sidebar-redragging",
+            },
+            Step::ExpectState(expect_sidebar(256., false)),
+            Step::Snapshot("sidebar-resized"),
+        ],
+    );
+    vec![toggle, resize]
 }
 
 fn titlebar_scenarios() -> Vec<Scenario> {

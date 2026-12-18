@@ -34,6 +34,12 @@ pub(crate) enum Step {
         from: Point<Pixels>,
         to: Point<Pixels>,
     },
+    DragMid {
+        control: &'static str,
+        from: Point<Pixels>,
+        to: Point<Pixels>,
+        name: &'static str,
+    },
     Resize {
         size: Size<Pixels>,
     },
@@ -212,6 +218,73 @@ fn drag(window: &mut Window, from: Point<Pixels>, to: Point<Pixels>, cx: &mut Ap
     );
 }
 
+fn drag_mid(
+    window: &mut Window,
+    from: Point<Pixels>,
+    to: Point<Pixels>,
+    out: &Path,
+    scenario: &str,
+    name: &str,
+    cx: &mut App,
+) {
+    frame(window, cx);
+    move_pointer(window, from, false, cx);
+    dispatch(
+        window,
+        MouseDownEvent {
+            button: MouseButton::Left,
+            position: from,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        },
+        cx,
+    );
+    for step in 1..=4 {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "插值步序号转比例，个位数精度足够"
+        )]
+        let fraction = step as f32 / 8.;
+        move_pointer(
+            window,
+            point(
+                from.x + (to.x - from.x) * fraction,
+                from.y + (to.y - from.y) * fraction,
+            ),
+            true,
+            cx,
+        );
+    }
+    snapshot(window, cx, out, scenario, name);
+    for step in 5..=8 {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "插值步序号转比例，个位数精度足够"
+        )]
+        let fraction = step as f32 / 8.;
+        move_pointer(
+            window,
+            point(
+                from.x + (to.x - from.x) * fraction,
+                from.y + (to.y - from.y) * fraction,
+            ),
+            true,
+            cx,
+        );
+    }
+    dispatch(
+        window,
+        MouseUpEvent {
+            button: MouseButton::Left,
+            position: to,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        },
+        cx,
+    );
+}
+
 fn hover(window: &mut Window, at: &Anchor, cx: &mut App) {
     frame(window, cx);
     let position = resolve(window, at);
@@ -299,6 +372,9 @@ fn apply_step(
         Step::Hover { at, .. } => hover(window, at, cx),
         Step::TitleBarPress { at, .. } => title_bar_press(window, *at, cx),
         Step::Drag { from, to, .. } => drag(window, *from, *to, cx),
+        Step::DragMid { from, to, name, .. } => {
+            drag_mid(window, *from, *to, out, scenario, name, cx);
+        }
         Step::Scroll { at, delta, .. } => scroll(window, at, *delta, cx),
         Step::Keystrokes { text } => keystrokes(window, text, cx),
         Step::ExpectState(expect) => expect(studio.read(cx), window, cx),
@@ -329,6 +405,7 @@ fn describe(step: &Step) -> String {
         Step::Hover { control, .. } => format!("悬停 {control}"),
         Step::TitleBarPress { control, .. } => format!("标题栏按下并抬起 {control}"),
         Step::Drag { control, .. } => format!("拖动 {control}"),
+        Step::DragMid { control, name, .. } => format!("拖动中截图 {control} → {name}"),
         Step::Resize { size } => {
             format!("调整窗口 {}x{}", size.width.as_f32(), size.height.as_f32())
         }
