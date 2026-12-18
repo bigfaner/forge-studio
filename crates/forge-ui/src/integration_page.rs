@@ -1,6 +1,7 @@
+use std::io;
 use std::path::{Path, PathBuf};
 
-use forge_agents::install::InstallRequest;
+use forge_agents::install::{InstallError, InstallRequest};
 use forge_agents::{AGENTS, AgentDefinition, EXPERTS, SKILLS, Scope, agents_dir, expert_file};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
@@ -150,16 +151,16 @@ pub fn perform(
     env: &InstallEnv,
     exe: &Path,
     claude: Option<&str>,
-) -> (Result<(), String>, Vec<ReportLine>) {
+) -> (Result<(), InstallError>, Vec<ReportLine>) {
     let action = RunAction::of(uninstall);
     let Some(agent) = AGENTS.get(agent_ix) else {
-        let error = format!("未知的 Agent 序号 {agent_ix}");
+        let text = format!("未知的 Agent 序号 {agent_ix}");
         return (
-            Err(error.clone()),
+            Err(InstallError::Io(io::Error::other(text.clone()))),
             vec![ReportLine {
                 action,
                 kind: LineKind::Error,
-                text: error,
+                text,
             }],
         );
     };
@@ -186,13 +187,13 @@ pub fn perform(
                 text: text.to_owned(),
             });
         };
-        forge_agents::install::run(*agent, &request, &mut emit).map_err(|error| error.to_string())
+        forge_agents::install::run(*agent, &request, &mut emit)
     };
     if let Err(error) = &result {
         lines.push(ReportLine {
             action,
             kind: LineKind::Error,
-            text: error.clone(),
+            text: error.to_string(),
         });
     }
     (result, lines)
@@ -789,7 +790,7 @@ impl IntegrationPage {
                                 perform(agent_ix, uninstall, &env, &exe, claude.as_deref());
                             RunOutcome {
                                 action: RunAction::of(uninstall),
-                                error: result.err(),
+                                error: result.err().map(|error| error.to_string()),
                                 lines,
                             }
                         }
@@ -1045,16 +1046,20 @@ mod tests {
             .expect("flat expert agent")
     }
 
-    fn registry_agent_ix() -> Option<usize> {
-        AGENTS.iter().position(|agent| {
-            agent.definition().install.user.mcp.format == forge_agents::McpFormat::Registry
-        })
+    fn registry_agent_ix() -> usize {
+        AGENTS.iter()
+            .position(|agent| {
+                agent.definition().install.user.mcp.format == forge_agents::McpFormat::Registry
+            })
+            .expect("清单应含 Registry 形态的 Agent")
     }
 
-    fn json_agent_ix() -> Option<usize> {
-        AGENTS.iter().position(|agent| {
-            agent.definition().install.user.mcp.format != forge_agents::McpFormat::Registry
-        })
+    fn json_agent_ix() -> usize {
+        AGENTS.iter()
+            .position(|agent| {
+                agent.definition().install.user.mcp.format != forge_agents::McpFormat::Registry
+            })
+            .expect("清单应含非 Registry 形态的 Agent")
     }
 
     #[test]
@@ -1152,9 +1157,7 @@ mod tests {
 
     #[test]
     fn perform_installs_assets_in_process_and_reports_lines() {
-        let Some(agent_ix) = json_agent_ix() else {
-            return;
-        };
+        let agent_ix = json_agent_ix();
         let home = tempdir().expect("临时 HOME");
         let project = tempdir().expect("临时项目");
         let env = InstallEnv {
@@ -1184,9 +1187,7 @@ mod tests {
 
     #[test]
     fn perform_uninstall_reports_each_line() {
-        let Some(agent_ix) = json_agent_ix() else {
-            return;
-        };
+        let agent_ix = json_agent_ix();
         let home = tempdir().expect("临时 HOME");
         let project = tempdir().expect("临时项目");
         let env = InstallEnv {
@@ -1217,9 +1218,7 @@ mod tests {
 
     #[test]
     fn perform_surfaces_registry_failure_as_error_line() {
-        let Some(agent_ix) = registry_agent_ix() else {
-            return;
-        };
+        let agent_ix = registry_agent_ix();
         let home = tempdir().expect("临时 HOME");
         let project = tempdir().expect("临时项目");
         let env = InstallEnv {
@@ -1232,8 +1231,8 @@ mod tests {
         let (result, lines) = perform(agent_ix, false, &env, &exe, None);
         let error = result.expect_err("claude 缺席时登记应显式报错");
         assert!(
-            error.contains("claude 不在 PATH 上"),
-            "缺席报错须给出指引：{error}"
+            matches!(error, InstallError::Registry(_)),
+            "缺席登记应报 Registry typed 变体：{error:?}"
         );
         assert!(
             lines.iter().any(|line| line.kind == LineKind::Error),
@@ -1246,7 +1245,10 @@ mod tests {
         let env = InstallEnv::default();
         let (result, lines) = perform(AGENTS.len(), false, &env, Path::new("forge"), None);
         let error = result.expect_err("未知序号应报错");
-        assert_eq!(error, format!("未知的 Agent 序号 {}", AGENTS.len()));
+        assert!(
+            matches!(error, InstallError::Io(ref e) if e.to_string().contains("未知的 Agent 序号")),
+            "未知序号应报显式错误：{lines:?}"
+        );
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].kind, LineKind::Error);
     }

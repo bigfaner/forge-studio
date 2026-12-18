@@ -406,8 +406,8 @@ fn registry_agent_without_claude_fails_explicitly_before_any_write() {
         .expect_err("claude 缺席时登记应显式报错");
 
     assert!(
-        error.to_string().contains("claude 不在 PATH 上"),
-        "缺席报错须给出指引：{error}"
+        matches!(error, InstallError::Registry(_)),
+        "缺席登记应报 Registry typed 变体：{error:?}"
     );
     assert!(fixture.runner.calls().is_empty(), "缺席时不应发起任何命令");
     assert_all_canonical_cleared(agent, &fixture);
