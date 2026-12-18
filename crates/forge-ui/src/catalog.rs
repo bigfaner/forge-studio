@@ -6,6 +6,8 @@ use forge_agents::{
 
 use crate::widgets;
 
+const FORGE_EXE_PLACEHOLDER: &str = "<forge 可执行文件路径>";
+
 #[derive(Debug)]
 pub struct Entry {
     pub name: &'static str,
@@ -32,6 +34,29 @@ pub fn expert_view(agent_ix: usize, root: &Path, name: &str) -> forge_agents::Ex
         name,
         expert_source(name).unwrap_or(""),
     )
+}
+
+#[must_use]
+pub fn mcp_view(agent_ix: usize, root: &Path) -> forge_agents::McpView {
+    let agent = AGENTS.get(agent_ix).copied().unwrap_or(AGENTS[0]);
+    forge_agents::mcp_view(
+        agent,
+        Scope::User,
+        root,
+        root,
+        &forge_exe(),
+        &forge_mcp::tools::TOOL_NAMES,
+    )
+}
+
+fn forge_exe() -> PathBuf {
+    let base_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+        .unwrap_or_default();
+    let path_entries: Vec<PathBuf> =
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
+    locate_forge(&base_dir, &path_entries).unwrap_or_else(|| PathBuf::from(FORGE_EXE_PLACEHOLDER))
 }
 
 #[must_use]

@@ -1,17 +1,23 @@
 use gpui_kit::{AnyView, Context, EventEmitter, Subscription, Window};
 
 use crate::icons::NavIcon;
-use crate::{Studio, experts_page, integration_page, skills_page};
+use crate::{Studio, experts_page, integration_page, mcp_page, skills_page};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PageId {
     Skills,
     Experts,
     Integration,
+    Mcp,
 }
 
 impl PageId {
-    pub const ALL: [PageId; 3] = [PageId::Skills, PageId::Experts, PageId::Integration];
+    pub const ALL: [PageId; 4] = [
+        PageId::Skills,
+        PageId::Experts,
+        PageId::Integration,
+        PageId::Mcp,
+    ];
 }
 
 /// 跨页跳转的选中类别：只描述条目属于哪类正本，不携带具体应用。
@@ -89,7 +95,7 @@ pub fn page_of(selection: SelectionKind) -> Option<PageId> {
         .map(|entry| entry.meta.id)
 }
 
-pub static PAGES: [PageEntry; 3] = [
+pub static PAGES: [PageEntry; 4] = [
     PageEntry {
         meta: PageMeta {
             id: PageId::Skills,
@@ -122,6 +128,17 @@ pub static PAGES: [PageEntry; 3] = [
             selection: None,
         },
         build: |window, cx, seed| mount(integration_page::build, window, cx, seed),
+    },
+    PageEntry {
+        meta: PageMeta {
+            id: PageId::Mcp,
+            display_name: "MCP",
+            icon: NavIcon::Mcp,
+            group: "主导航",
+            order: 40,
+            selection: None,
+        },
+        build: |window, cx, seed| mount(mcp_page::build, window, cx, seed),
     },
 ];
 
@@ -196,7 +213,7 @@ mod tests {
             .iter()
             .map(|entry| entry.meta.display_name)
             .collect();
-        assert_eq!(display_names, vec!["技能", "专家团", "Agent 集成"]);
+        assert_eq!(display_names, vec!["技能", "专家团", "Agent 集成", "MCP"]);
     }
 
     #[test]
@@ -207,7 +224,7 @@ mod tests {
             .iter()
             .map(|entry| entry.meta.order)
             .collect();
-        assert_eq!(orders, vec![10, 20, 30]);
+        assert_eq!(orders, vec![10, 20, 30, 40]);
     }
 
     #[test]
