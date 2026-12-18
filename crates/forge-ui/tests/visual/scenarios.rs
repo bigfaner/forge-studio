@@ -371,6 +371,8 @@ fn skills_view_scenarios() -> Vec<Scenario> {
             ),
             Step::ExpectState(Box::new(expect_skills_markdown_preview)),
             Step::Snapshot("markdown-preview-frontmatter-table"),
+            scroll_content(),
+            Step::Snapshot("markdown-preview-scrolled"),
         ],
     );
     let markdown_mermaid = scenario(

@@ -250,8 +250,6 @@ pub fn mono_text_block(cx: &App, text: &str) -> impl IntoElement {
     let popover = theme.popover;
     let text = text.to_string();
     div()
-        .flex_1()
-        .min_h_0()
         .px(px(14.))
         .py(px(12.))
         .bg(popover)
@@ -686,8 +684,6 @@ pub fn frontmatter_table(cx: &App, entries: &[FrontmatterEntry]) -> AnyElement {
 pub fn markdown_block(cx: &App, source: &str) -> AnyElement {
     let (entries, body) = split_frontmatter(source).map_or((Vec::new(), source), |(e, b)| (e, b));
     v_flex()
-        .flex_1()
-        .min_h_0()
         .p_4()
         .gap_3()
         .when(!entries.is_empty(), |col| {
