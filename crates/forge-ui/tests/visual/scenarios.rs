@@ -647,6 +647,10 @@ fn expect_hooks_second_entry(studio: &Studio, _window: &Window, cx: &App) {
     assert_eq!(hooks_state(studio, cx).active_entry(), 1);
 }
 
+fn expect_hooks_preview_agent_switched(studio: &Studio, _window: &Window, cx: &App) {
+    assert_eq!(hooks_state(studio, cx).preview_agent_ix, 1);
+}
+
 fn hooks_scenarios() -> Vec<Scenario> {
     let wide = |name: &'static str, steps: Vec<Step>| Scenario {
         name,
@@ -669,6 +673,17 @@ fn hooks_scenarios() -> Vec<Scenario> {
                 click("Hooks 入口列表第 2 条", id("hooks-entry-1")),
                 Step::ExpectState(Box::new(expect_hooks_second_entry)),
                 Step::Snapshot("hooks-second-entry"),
+            ],
+        ),
+        wide(
+            "hooks-note-agent-switch",
+            vec![
+                click("侧栏导航 → Hooks", nav("nav-50")),
+                click("目标 Agent 下拉", id("hooks-preview-agent")),
+                Step::Keystrokes { text: "down" },
+                Step::Keystrokes { text: "enter" },
+                Step::ExpectState(Box::new(expect_hooks_preview_agent_switched)),
+                Step::Snapshot("hooks-note-agent-switch"),
             ],
         ),
     ]
