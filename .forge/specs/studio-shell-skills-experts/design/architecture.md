@@ -30,7 +30,7 @@ pub type SelectionApplier = fn(&AnyView, &Selection, &mut Window, &mut App) -> b
 ```
 
   跳转表与注册表同文件同数组（一个登记 = meta + build + apply），壳仍零改动扩展。
-- **建页后生命周期：一次建页、整个会话保活，切页不销毁重建。** 依据：页持有 `Entity<InputState>`/`Entity<TableState>` 等有状态叶子（spec.md:49），销毁重建会丢搜索词、焦点与滚动位置，违背「各页的持久状态放各页自己的实体」（spec.md:62）；三页内存可忽略。切页只是主区 child 换成另一 AnyView（GPUI 未挂载的视图不参与渲染）。徽标等磁盘事实不靠重建刷新，靠 catalog 快照广播（§2）。
+- **建页后生命周期（规划「一次建页、整个会话保活，切页不销毁重建」未采纳）**：实际做法是**导航带选中项时销毁重建目标页**——壳收到 `Navigate` 后置 `pending_selection`，渲染时该选中项命中目标页则 `views.remove(&page)`（`shell.rs:141-151`），下次渲染经 `PageSeed { selection }` 建页并立即消费选中项；无选中项的切页复用已建页实体。取舍：经 `SelectionApplier` 向已建页注入需要壳 downcast 页实体并跨视图调 `select()`，与 `AnyView` 的不透明性冲突；重建使壳无需触碰页内部状态，代价是目标页的搜索词等页内输入态在带选中项导航时丢失（待办：若需保留，重建建页时以 `PageSeed` 回填或改回注入式）。徽标等磁盘事实的刷新不依赖重建，见 §2。
 
 ### 依据
 
@@ -64,15 +64,7 @@ impl SkillsState {
 - `InputState` 由页实体创建（`InputState::new(window, cx)`，Spike `main.rs:137`），页在 `InputEvent::Change` 订阅里把值同步进 `state.query`（spec.md:49 裁决的同步方向）。集成页的 `Entity<TableState<InstallTable>>` 同理，delegate 直接读页状态行集（Spike `main.rs:411-437` 的 delegate 写法）。
 - **预览目标 Agent 用下标存，不用 `Agent` 值比较**：`preview_agent_ix: usize` 索引 `AGENTS`，取定义走 `AGENTS[ix].definition()`。理由：lint 子规则 e 禁 `Agent::` 变体参与 `==`（`lints/rules/forge-agent-single-source.yml:42-58`），下标选择器天然不命中 d/e；分段控件按 `AGENTS` 遍历生成、显示 `identity.display_name`，无变体臂。
 - 渲染层：页 layout（页头 + `resizable` 分栏）→ 区块 → `widgets.rs` 组件，每层只排布、数据经参数下传（spec.md:52）。
-- **catalog 所有权与刷新链**：`catalog::CatalogSnapshot` 作为 gpui `Global`（gpui_kit 有 Global 机制，`gpui-kit/crates/component/src/lib.rs:103` `GlobalState`），由壳在建窗时灌初始快照；重扫由集成页触发、壳执行：
-
-```
-集成页「安装完成」→ EventEmitter<NavEvent::Rescan>? 不跨页——
-集成页直接调 catalog::rescan(cx: &mut App)（重扫纯函数，§3）→ cx.set_global(快照)
-→ 各页 cx.observe_global::<CatalogSnapshot> 置 dirty → 下帧渲染读新快照，徽标即刷新
-```
-
-  壳不感知快照内容（符合 spec.md:62「壳不感知页持久状态」——catalog 是共享基础设施，不是页状态）；三页互不引用，各自只依赖 catalog。
+- **catalog 刷新驱动（规划 `CatalogSnapshot` 作 gpui `Global` + 各页 `observe_global` 广播未采纳）**：实际做法是**各页 render 时经 catalog 直读磁盘**——`catalog::skill_view / expert_view / mcp_view / hook_view`（`catalog.rs:18-40`）按当前 Agent 与正本名即时构建视图，无进程级快照、无跨页广播。取舍：省去 Global 状态与 observe 链，磁盘事实天然最新；代价是每次渲染重复 `metadata`/读盘，量级毫秒级（spec.md:81 已裁决 UI 线程同步重扫可接受）。安装动作完成后的视图更新由页自身在动作收尾时重新取视图达成，不依赖全局广播。
 - 专家团页同构：`ExpertsState { query, selected, view: ExpertView(Markdown|Agent), preview_agent_ix }`，默认 Markdown 预览（spec.md:137）。
 - 集成页状态：`IntegrationState { selected_agent_ix: usize, rows: Vec<InstallRow>, busy: Option<usize>, reports: Vec<ReportLine>, exe_available: Option<PathBuf>, exe_missing_reason: Option<String> }`。
 
@@ -84,6 +76,8 @@ impl SkillsState {
 - Global 广播：`gpui-kit/crates/component/src/lib.rs:103`；`cx.observe_global` 为 gpui 标准响应式通道，替代手工逐页通知。
 
 ## 3. `catalog` 模块
+
+> 本节为规划稿；`CatalogSnapshot(Global)` / `rescan` / `set_global` 路线未采纳，实际刷新做法见 §2「catalog 刷新驱动」。`description / matches / skill_state / expert_state / locate` 等纯函数与 exe 定位口径仍按本节执行。
 
 ### 结论
 
