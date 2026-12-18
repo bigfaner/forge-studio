@@ -8,8 +8,9 @@ use gpui_kit::component::{ActiveTheme as _, IndexPath, Sizable as _, h_flex, v_f
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, px,
+    InteractiveElement as _, IntoElement, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window, div, px,
 };
 
 use crate::Studio;
@@ -176,9 +177,33 @@ fn agent_hook_block(agent_ix: usize, entry_ix: usize, root: &Path) -> AgentHookB
     }
 }
 
+#[must_use]
+pub fn hook_note_fields(entry: &forge_agents::HookEntryView) -> Vec<widgets::NoteField> {
+    let mut fields = Vec::new();
+    if !entry.purpose.is_empty() {
+        fields.push(widgets::NoteField {
+            name: "作用".to_string(),
+            text: entry.purpose.to_string(),
+        });
+    }
+    fields.extend(entry.fields.iter().map(|field| widgets::NoteField {
+        name: field.display_name.to_string(),
+        text: format!(
+            "{} · {:?}{}",
+            field.name,
+            field.kind,
+            if field.required { " · 必填" } else { "" }
+        ),
+    }));
+    fields
+}
+
 pub struct HooksPage {
     state: HooksState,
     agent_select: Entity<AgentSelectState>,
+    panel_ctl: widgets::FloatingPanelCtl,
+    panel_drag: Option<(f32, f32)>,
+    panel_moved: f32,
 }
 
 impl std::fmt::Debug for HooksPage {
@@ -202,6 +227,9 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, _seed: &PageSeed) ->
         HooksPage {
             state: HooksState::initial(entries),
             agent_select,
+            panel_ctl: widgets::FloatingPanelCtl::default(),
+            panel_drag: None,
+            panel_moved: 0.0,
         }
     })
 }
@@ -210,6 +238,69 @@ impl HooksPage {
     #[must_use]
     pub fn state(&self) -> &HooksState {
         &self.state
+    }
+
+    fn hook_note_fields(&self, root: &Path) -> Vec<widgets::NoteField> {
+        let view = catalog::hook_view(self.state.preview_agent_ix, root);
+        view.entries
+            .get(self.state.active_entry())
+            .map_or_else(Vec::new, hook_note_fields)
+    }
+
+    fn panel_down_listener(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let on_down = cx.listener(|page, event: &MouseDownEvent, _, _| {
+            page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));
+            page.panel_moved = 0.0;
+        });
+        let on_move = cx.listener(|page, event: &MouseMoveEvent, _, cx| {
+            let Some((last_x, last_y)) = page.panel_drag else {
+                return;
+            };
+            let dx = event.position.x.as_f32() - last_x;
+            let dy = event.position.y.as_f32() - last_y;
+            page.state = page.state.clone().apply(HooksEvent::MovePanel { dx, dy });
+            page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));
+            page.panel_moved += dx.abs() + dy.abs();
+            cx.notify();
+        });
+        let on_up = Self::panel_up_listener(cx);
+        let agent_name = catalog::agent_display_names()
+            .get(self.state.preview_agent_ix)
+            .copied()
+            .unwrap_or("");
+        let title = format!("说明 · {agent_name}");
+        let fields = self.hook_note_fields(&catalog::user_root());
+        div()
+            .id("hooks-note-panel")
+            .test_support()
+            .child(div().id("hooks-note-header").test_support().child(
+                widgets::floating_note_panel(
+                    cx,
+                    &title,
+                    &fields,
+                    self.state.panel,
+                    &self.panel_ctl,
+                    widgets::FloatingPanelHandlers {
+                        on_down: Box::new(on_down),
+                        on_move: Box::new(on_move),
+                        on_up: Box::new(on_up),
+                    },
+                ),
+            ))
+            .into_any_element()
+    }
+
+    fn panel_up_listener(
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static {
+        cx.listener(|page, _: &MouseUpEvent, _, cx| {
+            let clicked = page.panel_drag.is_some() && page.panel_moved < 4.0;
+            page.panel_drag = None;
+            if clicked {
+                page.state = page.state.clone().apply(HooksEvent::TogglePanel);
+            }
+            cx.notify();
+        })
     }
 
     fn on_agent_confirmed(
@@ -570,6 +661,8 @@ impl Render for HooksPage {
         let count = format!("{} 项入口", self.state.entries.len());
         let list = self.render_entry_list(cx);
         let detail = self.render_detail(&root, cx);
+        let panel =
+            (!self.hook_note_fields(&root).is_empty()).then(|| self.panel_down_listener(cx));
         let header = widgets::page_header(cx, "Hooks", &count, div().into_any_element());
         v_flex()
             .flex_1()
@@ -596,6 +689,7 @@ impl Render for HooksPage {
                         ),
                 ),
             )
+            .children(panel)
     }
 }
 
@@ -720,5 +814,69 @@ mod tests {
     fn matcher_text_placeholders_missing_matcher() {
         assert_eq!(matcher_text(Some("Bash")), "Bash");
         assert_eq!(matcher_text(None), "—");
+    }
+
+    fn entry_view(
+        purpose: &'static str,
+        fields: Vec<forge_agents::HookFieldDoc>,
+    ) -> forge_agents::HookEntryView {
+        forge_agents::HookEntryView {
+            entry: forge_agents::HookEntry::PreToolUse,
+            event_name: "PreToolUse",
+            matcher: None,
+            command: String::new(),
+            preview: String::new(),
+            installed: Ok(false),
+            purpose,
+            fields,
+        }
+    }
+
+    #[test]
+    fn note_fields_lead_with_purpose_then_field_rows() {
+        let entry = entry_view(
+            "拦截工具调用",
+            vec![
+                forge_agents::HookFieldDoc {
+                    name: "session_id",
+                    display_name: "会话 ID",
+                    kind: forge_agents::FieldKind::Text,
+                    required: true,
+                },
+                forge_agents::HookFieldDoc {
+                    name: "tool_input",
+                    display_name: "工具输入",
+                    kind: forge_agents::FieldKind::Path,
+                    required: false,
+                },
+            ],
+        );
+        let fields = hook_note_fields(&entry);
+        assert_eq!(fields.len(), 3);
+        assert_eq!(fields[0].name, "作用");
+        assert_eq!(fields[0].text, "拦截工具调用");
+        assert_eq!(fields[1].name, "会话 ID");
+        assert_eq!(fields[1].text, "session_id · Text · 必填");
+        assert_eq!(fields[2].text, "tool_input · Path");
+    }
+
+    #[test]
+    fn empty_purpose_and_fields_hide_panel() {
+        assert_eq!(hook_note_fields(&entry_view("", vec![])).len(), 0);
+        let with_field = entry_view(
+            "",
+            vec![forge_agents::HookFieldDoc {
+                name: "n",
+                display_name: "N",
+                kind: forge_agents::FieldKind::Text,
+                required: false,
+            }],
+        );
+        let fields = hook_note_fields(&with_field);
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].text, "n · Text");
+        let purpose_only = hook_note_fields(&entry_view("有作用", vec![]));
+        assert_eq!(purpose_only.len(), 1);
+        assert_eq!(purpose_only[0].name, "作用");
     }
 }
