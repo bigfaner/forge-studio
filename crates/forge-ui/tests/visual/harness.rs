@@ -32,6 +32,13 @@ pub(crate) enum Step {
         control: &'static str,
         at: Anchor,
     },
+    ClickUntil {
+        control: &'static str,
+        at: Point<Pixels>,
+        dy: Pixels,
+        max_steps: usize,
+        until: Wait,
+    },
     Drag {
         control: &'static str,
         from: Anchor,
@@ -413,6 +420,24 @@ fn apply_step(
     match step {
         Step::Resize { .. } | Step::Settle { .. } => {}
         Step::Click { at, .. } => click(window, at, cx),
+        Step::ClickUntil {
+            control,
+            at,
+            dy,
+            max_steps,
+            until,
+        } => {
+            let mut position = *at;
+            for _ in 0..*max_steps {
+                click(window, &Anchor::At(position), cx);
+                frame(window, cx);
+                if until(studio.read(cx), window, cx) {
+                    return;
+                }
+                position.y += *dy;
+            }
+            panic!("点击 {control} 扫描 {max_steps} 步仍未达到期望状态");
+        }
         Step::Hover { at, .. } => hover(window, at, cx),
         Step::TitleBarPress { at, .. } => title_bar_press(window, *at, cx),
         Step::Drag { from, to, .. } => {
@@ -461,6 +486,7 @@ fn apply_step(
 fn describe(step: &Step) -> String {
     match step {
         Step::Click { control, .. } => format!("点击 {control}"),
+        Step::ClickUntil { control, .. } => format!("点击 {control} 直至状态收敛"),
         Step::Hover { control, .. } => format!("悬停 {control}"),
         Step::TitleBarPress { control, .. } => format!("标题栏按下并抬起 {control}"),
         Step::Drag { control, .. } => format!("拖动 {control}"),
