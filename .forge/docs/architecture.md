@@ -94,10 +94,10 @@ agent 应用域内核：单源声明式定义与读定义的解释器。定义�
 
 **会话身份规则**（`crates/forge-dispatch/src/session_identity.rs`，全仓唯一的会话前缀表）：
 
-- `Executor` 枚举与会话前缀表：`claude-code:`、`agy:`、`codex:` 各映射一个执行器。
+- `Agent` 枚举与会话前缀表：`claude-code:`、`agy:`、`codex:` 各映射一个 agent 应用；调度域不依赖 forge-agents，自持这份同名轻量枚举，`cli_name` 给出对应的宿主 CLI 名。
 - `executor_of`：从规范会话号严格反查执行器，未匹配已知前缀返回 `None`。
 - `executor_label`：永不失败的宽松标签，匹配返回执行器名，未匹配返回冒号前段。
-- `qualify`：拼规范会话号，如 `qualify(Executor::Agy, "conv-1")` → `"agy:conv-1"`。
+- `qualify`：拼规范会话号，如 `qualify(Agent::Agy, "conv-1")` → `"agy:conv-1"`。
 
 ### forge-mcp
 
