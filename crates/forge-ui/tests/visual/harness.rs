@@ -31,7 +31,7 @@ pub(crate) enum Step {
     },
     Drag {
         control: &'static str,
-        from: Point<Pixels>,
+        from: Anchor,
         to: Point<Pixels>,
     },
     DragMid {
@@ -371,7 +371,10 @@ fn apply_step(
         Step::Click { at, .. } => click(window, at, cx),
         Step::Hover { at, .. } => hover(window, at, cx),
         Step::TitleBarPress { at, .. } => title_bar_press(window, *at, cx),
-        Step::Drag { from, to, .. } => drag(window, *from, *to, cx),
+        Step::Drag { from, to, .. } => {
+            let from = resolve(window, from);
+            drag(window, from, *to, cx);
+        }
         Step::DragMid { from, to, name, .. } => {
             drag_mid(window, *from, *to, out, scenario, name, cx);
         }

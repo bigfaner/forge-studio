@@ -27,7 +27,11 @@ fn main() {
         return;
     }
     stub_forge_binary();
-    let scenarios = scenarios::all();
+    let only = std::env::var("FORGE_VISUAL_ONLY").ok();
+    let mut scenarios = scenarios::all();
+    if let Some(only) = only {
+        scenarios.retain(|scenario| scenario.name == only);
+    }
     let out = harness::output_dir();
     harness::write_index(&out, &scenarios);
 

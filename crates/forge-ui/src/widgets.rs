@@ -6,9 +6,9 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    MouseButton, MouseDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, px,
+    AnyElement, App, Bounds, ClickEvent, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 #[must_use]
@@ -300,14 +300,48 @@ impl FloatingPanelState {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct FloatingPanelCtl {
+    header_bounds: std::rc::Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>,
+}
+
+pub type MouseHandler<E> = Box<dyn Fn(&E, &mut Window, &mut App)>;
+
+pub struct FloatingPanelHandlers {
+    pub on_down: MouseHandler<MouseDownEvent>,
+    pub on_move: MouseHandler<MouseMoveEvent>,
+    pub on_up: MouseHandler<MouseUpEvent>,
+}
+
+impl std::fmt::Debug for FloatingPanelHandlers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FloatingPanelHandlers")
+            .finish_non_exhaustive()
+    }
+}
+
+impl FloatingPanelCtl {
+    fn contains_header(&self, position: Point<Pixels>) -> bool {
+        self.header_bounds
+            .borrow()
+            .is_some_and(|bounds| bounds.contains(&position))
+    }
+}
+
 #[must_use]
 pub fn floating_note_panel(
     cx: &App,
     title: &str,
     fields: &[NoteField],
     state: FloatingPanelState,
-    on_down: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    ctl: &FloatingPanelCtl,
+    handlers: FloatingPanelHandlers,
 ) -> AnyElement {
+    let FloatingPanelHandlers {
+        on_down,
+        on_move,
+        on_up,
+    } = handlers;
     let theme = cx.theme();
     let mono = theme.mono_font_family.clone();
     let muted = theme.muted_foreground;
@@ -317,28 +351,43 @@ pub fn floating_note_panel(
     let title = title.to_string();
     let hint = if state.collapsed { "展开" } else { "收起" };
     let rows = fields.to_vec();
-    let header = h_flex()
-        .on_mouse_down(MouseButton::Left, on_down)
-        .px(px(14.))
-        .py(px(7.))
-        .gap_2()
-        .whitespace_nowrap()
-        .when(!state.collapsed, |bar| {
-            bar.justify_between().border_b_1().border_color(border)
-        })
-        .child(
-            div()
-                .text_size(px(12.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title),
-        )
-        .child(
-            div()
-                .font_family(mono.clone())
-                .text_size(px(11.))
-                .text_color(muted)
-                .child(hint),
-        );
+    let header_capture = {
+        let bounds = std::rc::Rc::clone(&ctl.header_bounds);
+        move |child_bounds: Vec<Bounds<Pixels>>, _: &mut Window, _: &mut App| {
+            *bounds.borrow_mut() = child_bounds.first().copied();
+        }
+    };
+    let header_down = {
+        let ctl = ctl.clone();
+        move |event: &MouseDownEvent, window: &mut Window, cx: &mut App| {
+            if ctl.contains_header(event.position) {
+                on_down(event, window, cx);
+            }
+        }
+    };
+    let header = div().on_children_prepainted(header_capture).child(
+        h_flex()
+            .px(px(14.))
+            .py(px(7.))
+            .gap_2()
+            .whitespace_nowrap()
+            .when(!state.collapsed, |bar| {
+                bar.justify_between().border_b_1().border_color(border)
+            })
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .font_family(mono.clone())
+                    .text_size(px(11.))
+                    .text_color(muted)
+                    .child(hint),
+            ),
+    );
     let panel = if state.collapsed {
         v_flex().flex_shrink_0().child(header)
     } else {
@@ -377,11 +426,13 @@ pub fn floating_note_panel(
         .absolute()
         .bottom(px(state.dy.max(0.0)))
         .right(px(state.dx.max(0.0)))
+        .on_mouse_down(MouseButton::Left, header_down)
+        .on_mouse_move(on_move)
+        .on_mouse_up(MouseButton::Left, on_up)
         .bg(popover)
         .border_1()
         .border_color(border)
         .rounded(radius)
-        .overflow_hidden()
         .shadow_md()
         .into_any_element()
 }

@@ -45,6 +45,11 @@ pub fn view_of(index: usize) -> SkillView {
     }
 }
 
+#[must_use]
+pub fn note_panel_visible(view: SkillView, note_fields: &[widgets::NoteField]) -> bool {
+    view == SkillView::AgentRender && !note_fields.is_empty()
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct SkillsState {
     pub selected: Option<String>,
@@ -123,6 +128,7 @@ impl SkillsState {
 pub struct SkillsPage {
     state: SkillsState,
     search: Entity<InputState>,
+    panel_ctl: widgets::FloatingPanelCtl,
     panel_drag: Option<(f32, f32)>,
     panel_moved: f32,
     _search_events: Subscription,
@@ -162,6 +168,7 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> 
         SkillsPage {
             state,
             search,
+            panel_ctl: widgets::FloatingPanelCtl::default(),
             panel_drag: None,
             panel_moved: 0.0,
             _search_events: search_events,
@@ -330,16 +337,67 @@ impl SkillsPage {
         &self.state
     }
 
-    fn panel_down_listener(
-        &mut self,
-        cx: &mut Context<Self>,
-        fields: &[widgets::NoteField],
-    ) -> AnyElement {
+    #[must_use]
+    pub fn note_panel_visible(&self) -> bool {
+        note_panel_visible(self.state.view, &self.note_fields())
+    }
+
+    fn panel_down_listener(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let on_down = cx.listener(|page, event: &MouseDownEvent, _, _| {
             page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));
             page.panel_moved = 0.0;
         });
-        widgets::floating_note_panel(cx, "落盘差异说明", fields, self.state.panel, on_down)
+        let on_move = cx.listener(|page, event: &MouseMoveEvent, _, cx| {
+            let Some((last_x, last_y)) = page.panel_drag else {
+                return;
+            };
+            let dx = event.position.x.as_f32() - last_x;
+            let dy = event.position.y.as_f32() - last_y;
+            page.state = page
+                .state
+                .clone()
+                .apply(SkillsEvent::MoveNotePanel { dx, dy }, &catalog::skills());
+            page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));
+            page.panel_moved += dx.abs() + dy.abs();
+            cx.notify();
+        });
+        let on_up = Self::panel_up_listener(cx);
+        widgets::floating_note_panel(
+            cx,
+            "落盘差异说明",
+            &self.note_fields(),
+            self.state.panel,
+            &self.panel_ctl,
+            widgets::FloatingPanelHandlers {
+                on_down: Box::new(on_down),
+                on_move: Box::new(on_move),
+                on_up: Box::new(on_up),
+            },
+        )
+    }
+
+    fn note_fields(&self) -> Vec<widgets::NoteField> {
+        let Some(name) = self.state.selected.as_deref() else {
+            return Vec::new();
+        };
+        let view = catalog::skill_view(self.state.preview_agent_ix, &user_root(), name);
+        catalog::skill_note_fields(&view)
+    }
+
+    fn panel_up_listener(
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static {
+        cx.listener(|page, _: &MouseUpEvent, _, cx| {
+            let clicked = page.panel_drag.is_some() && page.panel_moved < 4.0;
+            page.panel_drag = None;
+            if clicked {
+                page.state = page
+                    .state
+                    .clone()
+                    .apply(SkillsEvent::ToggleNotePanel, &catalog::skills());
+            }
+            cx.notify();
+        })
     }
 
     fn render_list(&mut self, root: &Path, cx: &mut Context<Self>) -> AnyElement {
@@ -398,16 +456,7 @@ impl SkillsPage {
             page.panel_moved += dx.abs() + dy.abs();
             cx.notify();
         });
-        let on_up = cx.listener(|page, _: &MouseUpEvent, _, cx| {
-            if page.panel_drag.is_some() && page.panel_moved < 4.0 {
-                page.state = page
-                    .state
-                    .clone()
-                    .apply(SkillsEvent::ToggleNotePanel, &catalog::skills());
-            }
-            page.panel_drag = None;
-            cx.notify();
-        });
+        let on_up = Self::panel_up_listener(cx);
         container
             .on_mouse_move(on_move)
             .on_mouse_up(MouseButton::Left, on_up)
@@ -453,7 +502,7 @@ impl SkillsPage {
         let tree = widgets::file_list(cx, "技能包文件 (1)", &files, Some("SKILL.md"), |_, _, _| {});
         let source = skill_source(&name).unwrap_or("");
         let note_fields = catalog::skill_note_fields(&skill_view);
-        let show_panel = view == SkillView::AgentRender;
+        let show_panel = note_panel_visible(view, &note_fields);
         let content = match view {
             SkillView::Source => widgets::mono_text_block(cx, source).into_any_element(),
             SkillView::MarkdownPreview => markdown_block(source),
@@ -491,7 +540,7 @@ impl SkillsPage {
                         ),
                 ),
             );
-        let panel = show_panel.then(|| self.panel_down_listener(cx, &note_fields));
+        let panel = show_panel.then(|| self.panel_down_listener(cx));
         (
             Self::with_panel_tracking(detail, cx).into_any_element(),
             panel,
@@ -702,6 +751,18 @@ mod tests {
         );
         assert_eq!(state.panel.dx, 0.0);
         assert_eq!(state.panel.dy, 0.0);
+    }
+
+    #[test]
+    fn note_panel_visible_tracks_view_and_fields() {
+        let fields = vec![widgets::NoteField {
+            name: "agents/openai.yaml".into(),
+            text: "追加".into(),
+        }];
+        assert!(note_panel_visible(SkillView::AgentRender, &fields));
+        assert!(!note_panel_visible(SkillView::AgentRender, &[]));
+        assert!(!note_panel_visible(SkillView::Source, &fields));
+        assert!(!note_panel_visible(SkillView::MarkdownPreview, &fields));
     }
 
     #[test]

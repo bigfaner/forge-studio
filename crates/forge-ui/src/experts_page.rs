@@ -42,6 +42,11 @@ pub fn view_of(index: usize) -> ExpertView {
     }
 }
 
+#[must_use]
+pub fn note_panel_visible(view: ExpertView, note_fields: &[widgets::NoteField]) -> bool {
+    view == ExpertView::AgentRender && !note_fields.is_empty()
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExpertsState {
     pub selected: Option<String>,
@@ -120,6 +125,7 @@ impl ExpertsState {
 pub struct ExpertsPage {
     state: ExpertsState,
     search: Entity<InputState>,
+    panel_ctl: widgets::FloatingPanelCtl,
     panel_drag: Option<(f32, f32)>,
     panel_moved: f32,
     _search_events: Subscription,
@@ -163,6 +169,7 @@ pub fn build(
         ExpertsPage {
             state,
             search,
+            panel_ctl: widgets::FloatingPanelCtl::default(),
             panel_drag: None,
             panel_moved: 0.0,
             _search_events: search_events,
@@ -318,7 +325,49 @@ impl ExpertsPage {
             page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));
             page.panel_moved = 0.0;
         });
-        widgets::floating_note_panel(cx, "落盘差异说明", fields, self.state.panel, on_down)
+        let on_move = cx.listener(|page, event: &MouseMoveEvent, _, cx| {
+            let Some((last_x, last_y)) = page.panel_drag else {
+                return;
+            };
+            let dx = event.position.x.as_f32() - last_x;
+            let dy = event.position.y.as_f32() - last_y;
+            page.state = page
+                .state
+                .clone()
+                .apply(ExpertsEvent::MoveNotePanel { dx, dy }, &catalog::experts());
+            page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));
+            page.panel_moved += dx.abs() + dy.abs();
+            cx.notify();
+        });
+        let on_up = Self::panel_up_listener(cx);
+        widgets::floating_note_panel(
+            cx,
+            "落盘差异说明",
+            fields,
+            self.state.panel,
+            &self.panel_ctl,
+            widgets::FloatingPanelHandlers {
+                on_down: Box::new(on_down),
+                on_move: Box::new(on_move),
+                on_up: Box::new(on_up),
+            },
+        )
+    }
+
+    fn panel_up_listener(
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static {
+        cx.listener(|page, _: &MouseUpEvent, _, cx| {
+            let clicked = page.panel_drag.is_some() && page.panel_moved < 4.0;
+            page.panel_drag = None;
+            if clicked {
+                page.state = page
+                    .state
+                    .clone()
+                    .apply(ExpertsEvent::ToggleNotePanel, &catalog::experts());
+            }
+            cx.notify();
+        })
     }
 
     fn render_list(&mut self, root: &Path, cx: &mut Context<Self>) -> AnyElement {
@@ -412,18 +461,9 @@ impl ExpertsPage {
                     page.panel_moved += dx.abs() + dy.abs();
                     cx.notify();
                 });
-                let on_panel_up = cx.listener(|page, _: &MouseUpEvent, _, cx| {
-                    if page.panel_drag.is_some() && page.panel_moved < 4.0 {
-                        page.state = page
-                            .state
-                            .clone()
-                            .apply(ExpertsEvent::ToggleNotePanel, &catalog::experts());
-                    }
-                    page.panel_drag = None;
-                    cx.notify();
-                });
-                panel =
-                    (!note_fields.is_empty()).then(|| self.panel_down_listener(cx, &note_fields));
+                let on_panel_up = Self::panel_up_listener(cx);
+                panel = note_panel_visible(view, &note_fields)
+                    .then(|| self.panel_down_listener(cx, &note_fields));
                 vec![
                     div()
                         .relative()
@@ -645,6 +685,17 @@ mod tests {
     fn set_preview_agent_clamps_beyond_agents() {
         let state = ExpertsState::initial(&[]).apply(ExpertsEvent::SetPreviewAgent(99), &[]);
         assert_eq!(state.preview_agent_ix, AGENTS.len() - 1);
+    }
+
+    #[test]
+    fn note_panel_visible_tracks_view_and_fields() {
+        let fields = vec![widgets::NoteField {
+            name: "sandbox_mode".into(),
+            text: "追加".into(),
+        }];
+        assert!(note_panel_visible(ExpertView::AgentRender, &fields));
+        assert!(!note_panel_visible(ExpertView::AgentRender, &[]));
+        assert!(!note_panel_visible(ExpertView::MarkdownPreview, &fields));
     }
 
     #[test]

@@ -27,10 +27,7 @@ const STUDIO_SIZE: Size<Pixels> = Size {
 };
 
 fn panel_header(window_size: Size<Pixels>) -> Point<Pixels> {
-    point(
-        window_size.width - px(16. + 260.),
-        window_size.height - px(58.),
-    )
+    point(window_size.width - px(462.), window_size.height - px(110.))
 }
 
 fn page_of(studio: &Studio, page: PageId) -> gpui_kit::AnyView {
@@ -70,11 +67,31 @@ fn expect_skills_source(studio: &Studio, _window: &Window, cx: &App) {
     assert_eq!(state.query, "");
 }
 
-fn expect_skills_agent_render(studio: &Studio, _window: &Window, cx: &App) {
+fn skills_panel_visible(studio: &Studio, cx: &App) -> bool {
+    let view = page_of(studio, PageId::Skills)
+        .downcast::<SkillsPage>()
+        .unwrap_or_else(|_| panic!("技能页视图类型不符"));
+    view.read(cx).note_panel_visible()
+}
+
+fn expect_skills_agent_render_with_agent(studio: &Studio, _window: &Window, cx: &App) {
     let state = skills_state(studio, cx);
     assert_eq!(state.view, SkillView::AgentRender);
     assert!(!state.panel.collapsed);
     assert_eq!(state.panel, widgets::FloatingPanelState::docked());
+    assert!(
+        skills_panel_visible(studio, cx),
+        "有落盘差异的目标 Agent 应显示说明面板"
+    );
+}
+
+fn expect_skills_no_diff_hides_panel(studio: &Studio, _window: &Window, cx: &App) {
+    let state = skills_state(studio, cx);
+    assert_eq!(state.view, SkillView::AgentRender);
+    assert!(
+        !skills_panel_visible(studio, cx),
+        "无落盘差异的目标 Agent 应隐藏整个面板（含标题条）"
+    );
 }
 
 fn expect_skills_search_filtered(studio: &Studio, _window: &Window, cx: &App) {
@@ -164,6 +181,10 @@ fn click(control: &'static str, at: Anchor) -> Step {
 }
 
 fn skills_scenarios() -> Vec<Scenario> {
+    let codex_ix = catalog::agent_display_names()
+        .iter()
+        .position(|name| *name == "Codex")
+        .expect("Agent 列表应含 Codex");
     let default_source = scenario(
         "skills-default-source",
         vec![
@@ -194,7 +215,11 @@ fn skills_scenarios() -> Vec<Scenario> {
                 "技能视图分段切换 → Agent 渲染",
                 segment("skills-view-seg", 2),
             ),
-            Step::ExpectState(Box::new(expect_skills_agent_render)),
+            click(
+                "技能目标 Agent 分段切换 → Codex",
+                segment("skills-agent-seg", codex_ix),
+            ),
+            Step::ExpectState(Box::new(expect_skills_agent_render_with_agent)),
             Step::Snapshot("agent-render-panel-expanded"),
         ],
     );
@@ -204,6 +229,10 @@ fn skills_scenarios() -> Vec<Scenario> {
             click(
                 "技能视图分段切换 → Agent 渲染",
                 segment("skills-view-seg", 2),
+            ),
+            click(
+                "技能目标 Agent 分段切换 → Codex",
+                segment("skills-agent-seg", codex_ix),
             ),
             click(
                 "落盘差异说明面板标题条",
@@ -220,16 +249,37 @@ fn skills_scenarios() -> Vec<Scenario> {
                 "技能视图分段切换 → Agent 渲染",
                 segment("skills-view-seg", 2),
             ),
+            click(
+                "技能目标 Agent 分段切换 → Codex",
+                segment("skills-agent-seg", codex_ix),
+            ),
             Step::Drag {
                 control: "落盘差异说明面板标题条",
-                from: panel_header(STUDIO_SIZE),
-                to: point(STUDIO_SIZE.width - px(376.), STUDIO_SIZE.height - px(98.)),
+                from: Anchor::At(panel_header(STUDIO_SIZE)),
+                to: point(STUDIO_SIZE.width - px(562.), STUDIO_SIZE.height - px(150.)),
             },
             Step::ExpectState(Box::new(expect_skills_panel_dragged)),
             Step::Snapshot("panel-dragged"),
         ],
     );
-    vec![default_source, agent_render, panel_collapsed, panel_dragged]
+    let no_diff = scenario(
+        "skills-agent-render-no-diff-hides-panel",
+        vec![
+            click(
+                "技能视图分段切换 → Agent 渲染",
+                segment("skills-view-seg", 2),
+            ),
+            Step::ExpectState(Box::new(expect_skills_no_diff_hides_panel)),
+            Step::Snapshot("no-diff-panel-hidden"),
+        ],
+    );
+    vec![
+        default_source,
+        agent_render,
+        panel_collapsed,
+        panel_dragged,
+        no_diff,
+    ]
 }
 
 fn experts_scenarios() -> Vec<Scenario> {
