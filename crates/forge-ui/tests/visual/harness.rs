@@ -152,6 +152,23 @@ pub(crate) fn output_dir() -> PathBuf {
     )
 }
 
+#[test]
+fn output_dir_resolves_under_workspace_root_forge_tmp() {
+    let dir = output_dir();
+    let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("crate 上两级即工作区根");
+    assert!(
+        dir.starts_with(workspace_root),
+        "走查产物应落工作区根而非源码树内：{dir:?}"
+    );
+    assert!(
+        dir.ends_with(Path::new(".forge/tmp/walkthrough/visual")),
+        "默认落点应为工作区根 .forge/tmp/walkthrough/visual：{dir:?}"
+    );
+}
+
 #[expect(clippy::cast_precision_loss, reason = "像素坐标转整型截断即可")]
 #[expect(clippy::cast_possible_truncation, reason = "像素坐标转整型截断即可")]
 #[expect(clippy::cast_sign_loss, reason = "像素坐标恒为正")]
