@@ -6,7 +6,6 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
-use gpui_kit::component::tag::Tag;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
@@ -478,17 +477,25 @@ impl TableDelegate for IntegrationDelegate {
         let mono = theme.mono_font_family.clone();
         let muted = theme.muted_foreground;
         match col_ix {
-            0 => div().child(Tag::secondary().small().child(row.kind.label())),
+            0 => h_flex().child(widgets::pill(
+                cx,
+                widgets::PillVariant::Default,
+                row.kind.label(),
+            )),
             1 => div()
                 .font_family(mono)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(12.))
                 .child(row.name),
-            2 => div().child(Tag::secondary().small().child(if row.external {
-                "外部自建"
-            } else {
-                "Forge 托管"
-            })),
+            2 => h_flex().child(widgets::pill(
+                cx,
+                widgets::PillVariant::Default,
+                if row.external {
+                    "外部自建"
+                } else {
+                    "Forge 托管"
+                },
+            )),
             3 => {
                 let full_path = row.path.display().to_string();
                 div().child(
@@ -504,12 +511,12 @@ impl TableDelegate for IntegrationDelegate {
                         }),
                 )
             }
-            4 => div().child(if row.external {
-                Tag::secondary().small().child("外部")
+            4 => h_flex().child(if row.external {
+                widgets::pill(cx, widgets::PillVariant::Default, "外部")
             } else if row.installed {
-                Tag::success().small().child("已装")
+                widgets::pill(cx, widgets::PillVariant::Green, "已装")
             } else {
-                Tag::secondary().small().child("未装")
+                widgets::pill(cx, widgets::PillVariant::Default, "未装")
             }),
             _ => div().when_some(
                 (!row.external).then(|| {
@@ -698,7 +705,7 @@ impl IntegrationPage {
                     DialogFooter::new()
                         .gap_2()
                         .child(DialogClose::new().child(
-                            Button::new("dialog-cancel").outline().small().label("取消"),
+                            Button::new("dialog-cancel").small().label("取消"),
                         ))
                         .child(DialogAction::new().child(
                             Button::new(ok_id).primary().small().label(ok_label),
@@ -860,16 +867,22 @@ impl IntegrationPage {
             .when(!self.state.report.is_empty(), |block| {
                 block.children(self.state.report.iter().enumerate().map(|(ix, line)| {
                     let action_label = line.action.label();
-                    let status_tag = match line.kind {
-                        LineKind::Error => Tag::danger().small().child("失败"),
-                        LineKind::Notice => Tag::secondary().small().child("提示"),
-                        LineKind::Info => Tag::secondary().small().child("完成"),
+                    let status_pill = match line.kind {
+                        LineKind::Error => widgets::pill(cx, widgets::PillVariant::Red, "失败"),
+                        LineKind::Notice => {
+                            widgets::pill(cx, widgets::PillVariant::Default, "提示")
+                        }
+                        LineKind::Info => widgets::pill(cx, widgets::PillVariant::Default, "完成"),
                     };
                     h_flex()
                         .flex_shrink_0()
                         .gap_2()
-                        .child(Tag::secondary().small().child(action_label))
-                        .child(status_tag)
+                        .child(widgets::pill(
+                            cx,
+                            widgets::PillVariant::Default,
+                            action_label,
+                        ))
+                        .child(status_pill)
                         .child(
                             div()
                                 .font_family(mono.clone())
@@ -902,11 +915,14 @@ impl IntegrationPage {
                 let display_name = card.display_name;
                 let is_active = selected.as_deref() == Some(display_name);
                 let badge = if card.missing == 0 {
-                    Tag::success().small().child("全部已装")
+                    widgets::pill(cx, widgets::PillVariant::Green, "全部已装").into_any_element()
                 } else {
-                    Tag::secondary()
-                        .small()
-                        .child(format!("未装 {} 项", card.missing))
+                    widgets::pill(
+                        cx,
+                        widgets::PillVariant::Default,
+                        format!("未装 {} 项", card.missing),
+                    )
+                    .into_any_element()
                 };
                 let base_dir = card.base_dir.display().to_string();
                 div()

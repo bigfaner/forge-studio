@@ -9,8 +9,8 @@ pub mod widgets;
 use gpui_kit::component::TitleBar;
 use gpui_kit::component::theme::{Theme, ThemeRegistry};
 use gpui_kit::{
-    App, AppContext as _, Bounds, Pixels, Point, Size, TaskExt as _, WindowBounds, WindowOptions,
-    px,
+    App, AppContext as _, Bounds, Hsla, Pixels, Point, Size, TaskExt as _, WindowBounds,
+    WindowOptions, px, rgb,
 };
 
 pub use shell::Studio;
@@ -40,6 +40,15 @@ const STUDIO_THEME: &str = r##"{
         "primary.background": "#2563eb",
         "primary.hover.background": "#1d4ed8",
         "primary.foreground": "#ffffff",
+        "button.background": "#ffffff",
+        "button.hover.background": "#eef1f5",
+        "button.active.background": "#e6ecf5",
+        "button.foreground": "#4b5563",
+        "button.primary.background": "#2563eb",
+        "button.primary.hover.background": "#1d4ed8",
+        "button.primary.active.background": "#1e40af",
+        "button.primary.foreground": "#ffffff",
+        "input.border": "#d1d5db",
         "muted.background": "#f1f3f6",
         "muted.foreground": "#6b7280",
         "popover.background": "#ffffff",
@@ -70,6 +79,46 @@ const STUDIO_THEME: &str = r##"{
 }"##;
 
 const STUDIO_THEME_NAME: &str = "Studio V2 Light";
+
+#[derive(Clone, Copy, Debug)]
+pub struct SoftPalette {
+    pub bg: Hsla,
+    pub border: Hsla,
+    pub text: Hsla,
+}
+
+fn soft(bg: u32, border: u32, text: u32) -> SoftPalette {
+    SoftPalette {
+        bg: rgb(bg).into(),
+        border: rgb(border).into(),
+        text: rgb(text).into(),
+    }
+}
+
+#[must_use]
+pub fn soft_green() -> SoftPalette {
+    soft(0xF0_FD_F4, 0xBB_F7_D0, 0x15_80_3D)
+}
+
+#[must_use]
+pub fn soft_amber() -> SoftPalette {
+    soft(0xFF_FB_EB, 0xFD_E6_8A, 0xB4_53_09)
+}
+
+#[must_use]
+pub fn soft_red() -> SoftPalette {
+    soft(0xFE_F2_F2, 0xFE_CA_CA, 0xB9_1C_1C)
+}
+
+#[must_use]
+pub fn soft_accent() -> SoftPalette {
+    soft(0xEF_F6_FF, 0xBD_DB_FE, 0x1D_4E_D8)
+}
+
+#[must_use]
+pub fn border_strong() -> Hsla {
+    rgb(0xD1_D5_DB).into()
+}
 
 pub const DEFAULT_WINDOW_SIZE: Size<Pixels> = Size {
     width: px(1180.),

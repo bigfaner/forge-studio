@@ -4,8 +4,7 @@ use forge_agents::{AGENTS, SKILLS, ViewStatus};
 use gpui_kit::base::text::markdown;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
-use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FontWeight,
@@ -252,8 +251,8 @@ fn detail_head(cx: &App, name: &str, badges: &[widgets::InstallBadge]) -> AnyEle
                 .text_size(px(15.))
                 .child(name.to_string()),
         )
-        .child(widgets::install_badges(badges))
-        .child(Tag::secondary().small().child("内置"))
+        .child(widgets::install_badges(cx, badges))
+        .child(widgets::pill(cx, widgets::PillVariant::Default, "内置"))
         .into_any_element()
 }
 

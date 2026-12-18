@@ -251,7 +251,7 @@ fn detail_head(cx: &App, name: &str, badges: &[widgets::InstallBadge]) -> AnyEle
                 .text_size(px(15.))
                 .child(name.to_string()),
         )
-        .child(widgets::install_badges(badges))
+        .child(widgets::install_badges(cx, badges))
         .into_any_element()
 }
 

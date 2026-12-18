@@ -3,7 +3,6 @@ use gpui_kit::component::Selectable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -70,6 +69,96 @@ pub fn segmented(
         .on_click(on_click)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MiniBadgeState {
+    Default,
+    Synced,
+    Warn,
+}
+
+#[must_use]
+pub fn mini_badge(
+    cx: &App,
+    state: MiniBadgeState,
+    text: impl Into<SharedString>,
+) -> impl IntoElement {
+    let theme = cx.theme();
+    let (bg, border, fg) = match state {
+        MiniBadgeState::Default => (theme.muted, theme.border, theme.muted_foreground),
+        MiniBadgeState::Synced => {
+            let green = crate::soft_green();
+            (green.bg, green.border, green.text)
+        }
+        MiniBadgeState::Warn => {
+            let amber = crate::soft_amber();
+            (amber.bg, amber.border, amber.text)
+        }
+    };
+    h_flex()
+        .flex_shrink_0()
+        .items_center()
+        .px(px(6.))
+        .py(px(1.))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(border)
+        .bg(bg)
+        .text_size(px(10.5))
+        .text_color(fg)
+        .whitespace_nowrap()
+        .child(text.into())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PillVariant {
+    Default,
+    Green,
+    Amber,
+    Red,
+    Accent,
+}
+
+#[must_use]
+pub fn pill(cx: &App, variant: PillVariant, text: impl Into<SharedString>) -> impl IntoElement {
+    let theme = cx.theme();
+    let (bg, border, fg) = match variant {
+        PillVariant::Default => (
+            theme.secondary,
+            crate::border_strong(),
+            theme.secondary_foreground,
+        ),
+        PillVariant::Green => {
+            let green = crate::soft_green();
+            (green.bg, green.border, green.text)
+        }
+        PillVariant::Amber => {
+            let amber = crate::soft_amber();
+            (amber.bg, amber.border, amber.text)
+        }
+        PillVariant::Red => {
+            let red = crate::soft_red();
+            (red.bg, red.border, red.text)
+        }
+        PillVariant::Accent => {
+            let accent = crate::soft_accent();
+            (accent.bg, accent.border, accent.text)
+        }
+    };
+    h_flex()
+        .flex_shrink_0()
+        .h(px(20.))
+        .items_center()
+        .px(px(8.))
+        .rounded_full()
+        .border_1()
+        .border_color(border)
+        .bg(bg)
+        .text_size(px(11.5))
+        .text_color(fg)
+        .whitespace_nowrap()
+        .child(text.into())
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct InstallBadge {
     pub agent: &'static str,
@@ -77,14 +166,14 @@ pub struct InstallBadge {
 }
 
 #[must_use]
-pub fn install_badges(badges: &[InstallBadge]) -> impl IntoElement {
+pub fn install_badges(cx: &App, badges: &[InstallBadge]) -> impl IntoElement {
     h_flex().gap_1().children(badges.iter().map(|badge| {
-        let tag = if badge.installed {
-            Tag::success()
+        let state = if badge.installed {
+            MiniBadgeState::Synced
         } else {
-            Tag::secondary()
+            MiniBadgeState::Default
         };
-        tag.small().child(badge.agent)
+        mini_badge(cx, state, badge.agent)
     }))
 }
 
@@ -147,9 +236,9 @@ pub fn entry_card(
                 .gap_1()
                 .mt_1()
                 .when(builtin, |row| {
-                    row.child(Tag::secondary().small().child("内置"))
+                    row.child(pill(cx, PillVariant::Default, "内置"))
                 })
-                .child(install_badges(&badges)),
+                .child(install_badges(cx, &badges)),
         )
 }
 

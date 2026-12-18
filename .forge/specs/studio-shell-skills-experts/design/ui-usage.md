@@ -270,6 +270,9 @@ GPUI 没有 CSS。本文所有原型锚点按下列方式落地，**全局令牌
 | `text-overflow: ellipsis` | `text_ellipsis()`（styled.rs:89） | Spike 实测 |
 | JSON 五色高亮（`.jk/.js/.jn/.jb/.jp`）、TOML 着色 | 等宽块内逐 token `text_color(rgb())`；Spike 未单独实测着色，按此落地并在走查核对 | 本表 |
 | focus ring | `Theme::focus_ring` / `ring` 令牌 | Spike |
+| `.mini-b` 徽标（10.5px、padding 1px 6px、圆角 4px；默认 `--bg-subtle/--bd-1/--tx-3`，`.synced` 软绿、`.warn` 软琥珀） | 无状态 `widgets::mini_badge(cx, MiniBadgeState, text)`：中性色取 `ThemeColor` 的 `muted`/`border`/`muted_foreground` 槽位，软色三件套取 `forge_ui` 主题区 `soft_green/soft_amber` 调色板 | 原型 CSS 规则（studio-v2.html `.mini-b`） |
+| `.pill` 胶囊（高 20px、圆角 999px、padding 0 8px；默认 `--bg-subtle/--bd-2/--tx-2`，green/amber/red/accent 四个软色变体） | 无状态 `widgets::pill(cx, PillVariant, text)`：默认态 `secondary` + `border_strong()`（bd-2）+ `secondary_foreground`，变体取 `soft_green/soft_amber/soft_red/soft_accent` 调色板；不用 kit 实心 `Tag` 变体 | 原型 CSS 规则（studio-v2.html `.pill`） |
+| `.btn` / `.btn.primary`（描边 `--bd-2`、字 `--tx-2`、悬停 `--bg-hover`；主按钮 `--accent` 底白字） | 主题 JSON `button.background/foreground/hover.background/active.background` + `button.primary.*` 映射按钮槽位；Default 按钮描边走 `input.border`（bd-2）；kit `Button::default()/primary()` 直接生效 | 原型 CSS 规则（studio-v2.html `.btn`） |
 
 **做不到与替代**：通用 `transition`（侧栏 0.16s 展开）→ 瞬时切换（采用）或 `with_animation` 手写补间（animation.rs:98，只用于少数焦点交互）；伪元素 → `relative` + `absolute` 子元素；CSS 层叠 / `:root` 作用域 → 组合函数 + 全局主题双层；`filter: brightness`、`box-shadow` → 预置 hover 色；任意容器 sticky → 仅组件内建（DataTable / Diff），普通滚动区用「表头独立渲染」结构替代。
 
