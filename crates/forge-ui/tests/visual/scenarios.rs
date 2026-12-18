@@ -12,6 +12,7 @@ use gpui_kit::{App, ElementId, Pixels, Point, Size, Window, point, px, size};
 
 use crate::harness::{
     Anchor, Expect, HEADER_BACKGROUND, Rgb, Scenario, Step, VIEW_HEADER_PROBE, id, nav, segment,
+    settle_stable, settle_when,
 };
 
 const TITLE_BAR_CENTER_Y: Pixels = px(20.);
@@ -386,7 +387,11 @@ fn integration_scenarios() -> Vec<Scenario> {
             click("安装到此 Agent", id("install-to-agent")),
             Step::ExpectState(expect_dialog(true)),
             Step::Snapshot("install-dialog"),
+            settle_stable("对话框入场收敛", "dialog-cancel"),
             click("对话框取消", id("dialog-cancel")),
+            settle_when("对话框关闭", |studio, _, cx| {
+                integration_state(studio, cx).pending.is_none()
+            }),
             Step::ExpectState(expect_dialog(false)),
         ],
     );

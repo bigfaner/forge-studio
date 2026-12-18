@@ -18,6 +18,8 @@ pub(crate) type Rgb = (u8, u8, u8);
 
 pub(crate) type Expect = Box<dyn Fn(&Studio, &Window, &App)>;
 
+pub(crate) type Wait = Box<dyn Fn(&Studio, &Window, &App) -> bool>;
+
 pub(crate) enum Anchor {
     At(Point<Pixels>),
     By(ElementId),
@@ -58,6 +60,10 @@ pub(crate) enum Step {
     Keystrokes {
         text: &'static str,
     },
+    Settle {
+        describe: &'static str,
+        until: Wait,
+    },
     ExpectState(Expect),
     Hover {
         control: &'static str,
@@ -83,6 +89,27 @@ pub(crate) struct Scenario {
     pub name: &'static str,
     pub size: Size<Pixels>,
     pub steps: Vec<Step>,
+}
+
+pub(crate) fn settle_when(
+    describe: &'static str,
+    until: impl Fn(&Studio, &Window, &App) -> bool + 'static,
+) -> Step {
+    Step::Settle {
+        describe,
+        until: Box::new(until),
+    }
+}
+
+pub(crate) fn settle_stable(describe: &'static str, element: &'static str) -> Step {
+    let last = std::cell::RefCell::new(None);
+    settle_when(describe, move |_, window, _| {
+        let bounds = window.find(element).bounds();
+        let mut seen = last.borrow_mut();
+        let stable = *seen == Some(bounds);
+        *seen = Some(bounds);
+        stable
+    })
 }
 
 pub(crate) fn id(name: &'static str) -> Anchor {
@@ -384,7 +411,7 @@ fn apply_step(
     cx: &mut App,
 ) {
     match step {
-        Step::Resize { .. } => {}
+        Step::Resize { .. } | Step::Settle { .. } => {}
         Step::Click { at, .. } => click(window, at, cx),
         Step::Hover { at, .. } => hover(window, at, cx),
         Step::TitleBarPress { at, .. } => title_bar_press(window, *at, cx),
@@ -446,6 +473,7 @@ fn describe(step: &Step) -> String {
         }
         Step::Scroll { control, .. } => format!("滚动 {control}"),
         Step::Keystrokes { text } => format!("键入 {text}"),
+        Step::Settle { describe, .. } => format!("等待 {describe}"),
         Step::ExpectState(_) => "状态断言".to_string(),
         Step::Snapshot(name) => format!("截图 {name}"),
         Step::ExpectWidth { element, .. } => format!("断言 {element} 宽度"),
@@ -516,21 +544,54 @@ async fn apply_resize(handle: gpui_kit::AnyWindowHandle, size: Size<Pixels>, cx:
     );
 }
 
+const SETTLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+const SETTLE_POLL: std::time::Duration = std::time::Duration::from_millis(20);
+
+async fn settle(
+    handle: gpui_kit::AnyWindowHandle,
+    studio: &gpui_kit::Entity<Studio>,
+    describe: &str,
+    until: &Wait,
+    cx: &mut AsyncApp,
+) {
+    let deadline = std::time::Instant::now() + SETTLE_TIMEOUT;
+    loop {
+        let settled = handle
+            .update(cx, |_, window, cx| {
+                frame(window, cx);
+                until(studio.read(cx), window, cx)
+            })
+            .expect("等待状态收敛期间窗口失效");
+        if settled {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "等待 {describe} 超过 {SETTLE_TIMEOUT:?} 仍未收敛"
+        );
+        cx.background_executor().timer(SETTLE_POLL).await;
+    }
+}
+
 pub(crate) async fn run(scenario: &Scenario, out: &Path, cx: &mut AsyncApp) {
     let (handle, studio) = open_studio(scenario.size, cx).await;
     handle
         .update(cx, |_, window, cx| frame(window, cx))
         .expect("首帧绘制失败");
     for step in &scenario.steps {
-        if let Step::Resize { size } = step {
-            apply_resize(handle, *size, cx).await;
-            continue;
+        match step {
+            Step::Resize { size } => apply_resize(handle, *size, cx).await,
+            Step::Settle { describe, until } => {
+                settle(handle, &studio, describe, until, cx).await;
+            }
+            _ => {
+                handle
+                    .update(cx, |_, window, cx| {
+                        apply_step(step, &studio, out, scenario.name, window, cx);
+                    })
+                    .expect("执行走查步骤失败");
+            }
         }
-        handle
-            .update(cx, |_, window, cx| {
-                apply_step(step, &studio, out, scenario.name, window, cx);
-            })
-            .expect("执行走查步骤失败");
     }
     handle
         .update(cx, |_, window, _| window.remove_window())
