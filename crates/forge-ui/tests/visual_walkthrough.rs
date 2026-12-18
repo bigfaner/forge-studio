@@ -1,0 +1,48 @@
+//! 进程内视觉走查入口：`cargo test -p forge-ui --test visual_walkthrough -- --run`（缺省零开销返回）。
+
+#[path = "visual/harness.rs"]
+mod harness;
+#[path = "visual/scenarios.rs"]
+mod scenarios;
+
+use std::path::PathBuf;
+
+#[cfg(test)]
+fn stub_forge_binary() -> PathBuf {
+    let exe_dir = std::env::current_exe()
+        .expect("定位测试可执行文件")
+        .parent()
+        .expect("测试可执行文件所在目录")
+        .to_path_buf();
+    let forge = exe_dir.join(format!("forge{}", std::env::consts::EXE_SUFFIX));
+    if !forge.exists() {
+        std::fs::write(&forge, b"").expect("写入 forge 占位可执行文件");
+    }
+    forge
+}
+
+fn main() {
+    let run_requested = std::env::args().any(|arg| arg == "--run");
+    if !run_requested {
+        return;
+    }
+    stub_forge_binary();
+    let scenarios = scenarios::all();
+    let out = harness::output_dir();
+    harness::write_index(&out, &scenarios);
+
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .with_quit_mode(gpui_kit::QuitMode::Explicit)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            forge_ui::apply_studio_theme(cx);
+            cx.spawn(async move |cx| {
+                for scenario in scenarios {
+                    harness::run(&scenario, &out, cx).await;
+                }
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+}

@@ -599,6 +599,11 @@ pub fn build(
 }
 
 impl IntegrationPage {
+    #[must_use]
+    pub fn state(&self) -> &IntegrationState {
+        &self.state
+    }
+
     fn selected_agent_ix(&self) -> Option<usize> {
         let name = self.state.selected_agent.as_deref()?;
         AGENTS

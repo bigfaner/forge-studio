@@ -17,9 +17,15 @@ gpui-kit.workspace = true
 
 [dev-dependencies]
 forge-infra.workspace = true
+gpui-kit = { workspace = true, features = ["test-support"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
 serde_json.workspace = true
 tempfile.workspace = true
 toml_edit.workspace = true
+
+[[test]]
+name = "visual_walkthrough"
+harness = false
 
 [lints]
 workspace = true

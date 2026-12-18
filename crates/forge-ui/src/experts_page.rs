@@ -304,6 +304,11 @@ fn render_toolbar(
 }
 
 impl ExpertsPage {
+    #[must_use]
+    pub fn state(&self) -> &ExpertsState {
+        &self.state
+    }
+
     fn panel_down_listener(
         &mut self,
         cx: &mut Context<Self>,
@@ -408,7 +413,7 @@ impl ExpertsPage {
                     cx.notify();
                 });
                 let on_panel_up = cx.listener(|page, _: &MouseUpEvent, _, cx| {
-                    if page.panel_moved < 4.0 {
+                    if page.panel_drag.is_some() && page.panel_moved < 4.0 {
                         page.state = page
                             .state
                             .clone()
@@ -472,8 +477,14 @@ impl Render for ExpertsPage {
                 div().relative().flex_1().min_h_0().child(
                     div().flex_1().min_h_0().child(
                         h_resizable("experts-split")
-                            .child(resizable_panel().size(px(285.)).flex_none().child(list))
-                            .child(resizable_panel().child(detail)),
+                            .child(
+                                resizable_panel()
+                                    .size(px(285.))
+                                    .flex_none()
+                                    .self_stretch()
+                                    .child(list),
+                            )
+                            .child(resizable_panel().self_stretch().child(detail)),
                     ),
                 ),
             )

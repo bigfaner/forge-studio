@@ -1,0 +1,291 @@
+//! 首批走查场景：技能页、专家团页、Agent 集成页、侧栏折叠。
+#![cfg(test)]
+
+use forge_ui::catalog;
+use forge_ui::experts_page::{ExpertView, ExpertsPage};
+use forge_ui::integration_page::{IntegrationPage, RunAction};
+use forge_ui::pages::PageId;
+use forge_ui::skills_page::{SkillView, SkillsPage};
+use forge_ui::{Studio, widgets};
+use gpui_kit::{App, Pixels, Point, Size, Window, point, px, size};
+
+use crate::harness::{
+    Anchor, Expect, HEADER_BACKGROUND, Scenario, Step, VIEW_HEADER_PROBE, id, nav, segment,
+};
+
+const STUDIO_SIZE: Size<Pixels> = Size {
+    width: px(1180.),
+    height: px(820.),
+};
+
+fn panel_header(window_size: Size<Pixels>) -> Point<Pixels> {
+    point(
+        window_size.width - px(16. + 260.),
+        window_size.height - px(58.),
+    )
+}
+
+fn page_of(studio: &Studio, page: PageId) -> gpui_kit::AnyView {
+    studio
+        .page_view(page)
+        .unwrap_or_else(|| panic!("页面 {page:?} 尚未创建"))
+}
+
+fn skills_state<'a>(studio: &'a Studio, cx: &'a App) -> &'a forge_ui::skills_page::SkillsState {
+    let view = page_of(studio, PageId::Skills)
+        .downcast::<SkillsPage>()
+        .unwrap_or_else(|_| panic!("技能页视图类型不符"));
+    view.read(cx).state()
+}
+
+fn experts_state<'a>(studio: &'a Studio, cx: &'a App) -> &'a forge_ui::experts_page::ExpertsState {
+    let view = page_of(studio, PageId::Experts)
+        .downcast::<ExpertsPage>()
+        .unwrap_or_else(|_| panic!("专家页视图类型不符"));
+    view.read(cx).state()
+}
+
+fn integration_state<'a>(
+    studio: &'a Studio,
+    cx: &'a App,
+) -> &'a forge_ui::integration_page::IntegrationState {
+    let view = page_of(studio, PageId::Integration)
+        .downcast::<IntegrationPage>()
+        .unwrap_or_else(|_| panic!("集成页视图类型不符"));
+    view.read(cx).state()
+}
+
+fn expect_skills_source(studio: &Studio, _window: &Window, cx: &App) {
+    let state = skills_state(studio, cx);
+    assert_eq!(state.view, SkillView::Source);
+    assert_eq!(state.selected.as_deref(), Some(catalog::skills()[0].name));
+    assert_eq!(state.query, "");
+}
+
+fn expect_skills_agent_render(studio: &Studio, _window: &Window, cx: &App) {
+    let state = skills_state(studio, cx);
+    assert_eq!(state.view, SkillView::AgentRender);
+    assert!(!state.panel.collapsed);
+    assert_eq!(state.panel, widgets::FloatingPanelState::docked());
+}
+
+fn expect_skills_search_filtered(studio: &Studio, _window: &Window, cx: &App) {
+    assert_eq!(skills_state(studio, cx).query, "渲染");
+}
+
+fn expect_skills_search_cleared(studio: &Studio, _window: &Window, cx: &App) {
+    assert_eq!(skills_state(studio, cx).query, "");
+}
+
+fn expect_skills_panel_collapsed(studio: &Studio, _window: &Window, cx: &App) {
+    assert!(skills_state(studio, cx).panel.collapsed);
+}
+
+fn expect_skills_panel_dragged(studio: &Studio, _window: &Window, cx: &App) {
+    let state = skills_state(studio, cx);
+    assert_eq!(state.view, SkillView::AgentRender);
+    assert!(!state.panel.collapsed);
+    assert_eq!(state.panel.dx, 116.0);
+    assert_eq!(state.panel.dy, 56.0);
+}
+
+fn expect_experts(studio: &Studio, _window: &Window, cx: &App) {
+    let state = experts_state(studio, cx);
+    assert_eq!(studio.current_page(), PageId::Experts);
+    assert_eq!(state.view, ExpertView::AgentRender);
+    assert_eq!(state.selected.as_deref(), Some(catalog::experts()[0].name));
+}
+
+fn expect_integration_selected(studio: &Studio, _window: &Window, cx: &App) {
+    let state = integration_state(studio, cx);
+    assert_eq!(studio.current_page(), PageId::Integration);
+    assert_eq!(
+        state.selected_agent.as_deref(),
+        Some(catalog::agent_display_names()[0])
+    );
+}
+
+fn expect_viewport(expected: Size<Pixels>) -> Expect {
+    Box::new(move |_: &Studio, window: &Window, _: &App| {
+        assert_eq!(window.viewport_size(), expected);
+    })
+}
+
+fn expect_dialog(open: bool) -> Expect {
+    Box::new(move |studio: &Studio, _: &Window, cx: &App| {
+        let pending = integration_state(studio, cx).pending;
+        if open {
+            assert_eq!(pending, Some(RunAction::Install));
+        } else {
+            assert_eq!(pending, None);
+        }
+    })
+}
+
+fn expect_nav(collapsed: bool) -> Expect {
+    Box::new(move |studio: &Studio, _: &Window, _: &App| {
+        assert_eq!(studio.nav_collapsed(), collapsed);
+    })
+}
+
+fn scroll_content() -> Step {
+    Step::Scroll {
+        control: "技能源文内容区",
+        at: Anchor::At(point(px(700.), px(400.))),
+        delta: point(px(0.), px(-240.)),
+    }
+}
+
+fn scenario(name: &'static str, steps: Vec<Step>) -> Scenario {
+    Scenario {
+        name,
+        size: STUDIO_SIZE,
+        steps,
+    }
+}
+
+fn click(control: &'static str, at: Anchor) -> Step {
+    Step::Click { control, at }
+}
+
+fn skills_scenarios() -> Vec<Scenario> {
+    let default_source = scenario(
+        "skills-default-source",
+        vec![
+            Step::Snapshot("default-source"),
+            Step::ExpectState(Box::new(expect_skills_source)),
+            Step::ProbePixel {
+                at: VIEW_HEADER_PROBE,
+                expected: HEADER_BACKGROUND,
+            },
+            scroll_content(),
+            Step::Snapshot("default-scrolled"),
+            click(
+                "技能搜索框",
+                Anchor::At(point(STUDIO_SIZE.width - px(101.), px(59.))),
+            ),
+            Step::Keystrokes { text: "渲染" },
+            Step::ExpectState(Box::new(expect_skills_search_filtered)),
+            Step::Keystrokes { text: "ctrl-a" },
+            Step::Keystrokes { text: "backspace" },
+            Step::ExpectState(Box::new(expect_skills_search_cleared)),
+            Step::Snapshot("default-search-cleared"),
+        ],
+    );
+    let agent_render = scenario(
+        "skills-agent-render-panel-expanded",
+        vec![
+            click(
+                "技能视图分段切换 → Agent 渲染",
+                segment("skills-view-seg", 2),
+            ),
+            Step::ExpectState(Box::new(expect_skills_agent_render)),
+            Step::Snapshot("agent-render-panel-expanded"),
+        ],
+    );
+    let panel_collapsed = scenario(
+        "skills-panel-collapsed",
+        vec![
+            click(
+                "技能视图分段切换 → Agent 渲染",
+                segment("skills-view-seg", 2),
+            ),
+            click(
+                "落盘差异说明面板标题条",
+                Anchor::At(panel_header(STUDIO_SIZE)),
+            ),
+            Step::ExpectState(Box::new(expect_skills_panel_collapsed)),
+            Step::Snapshot("panel-collapsed"),
+        ],
+    );
+    let panel_dragged = scenario(
+        "skills-panel-dragged",
+        vec![
+            click(
+                "技能视图分段切换 → Agent 渲染",
+                segment("skills-view-seg", 2),
+            ),
+            Step::Drag {
+                control: "落盘差异说明面板标题条",
+                from: panel_header(STUDIO_SIZE),
+                to: point(STUDIO_SIZE.width - px(376.), STUDIO_SIZE.height - px(98.)),
+            },
+            Step::ExpectState(Box::new(expect_skills_panel_dragged)),
+            Step::Snapshot("panel-dragged"),
+        ],
+    );
+    vec![default_source, agent_render, panel_collapsed, panel_dragged]
+}
+
+fn experts_scenarios() -> Vec<Scenario> {
+    vec![scenario(
+        "experts-agent-output-panel",
+        vec![
+            click("侧栏导航 → 专家团", nav("nav-20")),
+            click(
+                "专家视图分段切换 → Agent 产物",
+                segment("experts-view-seg", 1),
+            ),
+            Step::ExpectState(Box::new(expect_experts)),
+            Step::Snapshot("experts-agent-output"),
+        ],
+    )]
+}
+
+fn integration_scenarios() -> Vec<Scenario> {
+    let table = scenario(
+        "integration-table-narrow-wide",
+        vec![
+            click("侧栏导航 → Agent 集成", nav("nav-30")),
+            Step::ExpectState(Box::new(expect_integration_selected)),
+            Step::Resize {
+                size: size(px(1100.), px(760.)),
+            },
+            Step::ExpectState(expect_viewport(size(px(1100.), px(760.)))),
+            Step::Snapshot("table-narrow"),
+            Step::Resize {
+                size: size(px(1500.), px(900.)),
+            },
+            Step::ExpectState(expect_viewport(size(px(1500.), px(900.)))),
+            Step::Snapshot("table-wide"),
+        ],
+    );
+    let dialog = scenario(
+        "integration-install-dialog-cancel",
+        vec![
+            click("侧栏导航 → Agent 集成", nav("nav-30")),
+            click("安装到此 Agent", id("install-to-agent")),
+            Step::ExpectState(expect_dialog(true)),
+            Step::Snapshot("install-dialog"),
+            click("对话框取消", id("dialog-cancel")),
+            Step::ExpectState(expect_dialog(false)),
+        ],
+    );
+    vec![table, dialog]
+}
+
+fn sidebar_scenarios() -> Vec<Scenario> {
+    vec![scenario(
+        "sidebar-collapse-expand",
+        vec![
+            click("侧栏导航 → 技能", nav("nav-10")),
+            Step::ExpectState(expect_nav(false)),
+            Step::Snapshot("sidebar-expanded"),
+            click("侧栏收起", id("toggle-nav")),
+            Step::ExpectState(expect_nav(true)),
+            Step::Snapshot("sidebar-collapsed"),
+            click("侧栏展开", id("toggle-nav")),
+            Step::ExpectState(expect_nav(false)),
+            Step::Snapshot("sidebar-reexpanded"),
+        ],
+    )]
+}
+
+#[must_use]
+pub(crate) fn all() -> Vec<Scenario> {
+    let mut scenarios = skills_scenarios();
+    scenarios.extend(experts_scenarios());
+    scenarios.extend(integration_scenarios());
+    scenarios.extend(sidebar_scenarios());
+    scenarios
+}

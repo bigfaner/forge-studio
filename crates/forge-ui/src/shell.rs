@@ -49,6 +49,21 @@ impl Studio {
         }
     }
 
+    #[must_use]
+    pub fn current_page(&self) -> PageId {
+        self.current
+    }
+
+    #[must_use]
+    pub fn nav_collapsed(&self) -> bool {
+        self.nav_collapsed
+    }
+
+    #[must_use]
+    pub fn page_view(&self, page: PageId) -> Option<AnyView> {
+        self.views.get(&page).cloned()
+    }
+
     pub fn navigate(&mut self, event: &NavEvent) {
         let Some(page) = crate::pages::page_of(event.selection) else {
             return;

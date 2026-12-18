@@ -1,0 +1,380 @@
+//! 进程内视觉走查：真实 Application + 真窗口驱动场景，render_to_image 出 PNG。
+//! 运行：cargo test -p forge-ui --test visual_walkthrough -- --run
+#![cfg(test)]
+
+use std::path::{Path, PathBuf};
+
+use forge_ui::{Studio, studio_window_options};
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{
+    App, AppContext as _, AsyncApp, ElementId, InputEvent, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, Size,
+    Window, point, px,
+};
+
+const DEFAULT_OUT: &str = ".forge/tmp/walkthrough/visual";
+
+pub(crate) type Rgb = (u8, u8, u8);
+
+pub(crate) type Expect = Box<dyn Fn(&Studio, &Window, &App)>;
+
+pub(crate) enum Anchor {
+    At(Point<Pixels>),
+    By(ElementId),
+    Segment { bar: &'static str, index: usize },
+}
+
+pub(crate) enum Step {
+    Click {
+        control: &'static str,
+        at: Anchor,
+    },
+    Drag {
+        control: &'static str,
+        from: Point<Pixels>,
+        to: Point<Pixels>,
+    },
+    Resize {
+        size: Size<Pixels>,
+    },
+    Scroll {
+        control: &'static str,
+        at: Anchor,
+        delta: Point<Pixels>,
+    },
+    Keystrokes {
+        text: &'static str,
+    },
+    ExpectState(Expect),
+    Snapshot(&'static str),
+    ProbePixel {
+        at: Point<Pixels>,
+        expected: Rgb,
+    },
+}
+
+pub(crate) struct Scenario {
+    pub name: &'static str,
+    pub size: Size<Pixels>,
+    pub steps: Vec<Step>,
+}
+
+pub(crate) fn id(name: &'static str) -> Anchor {
+    Anchor::By(ElementId::from(name))
+}
+
+#[must_use]
+pub(crate) fn nav(name: &'static str) -> Anchor {
+    Anchor::By(ElementId::NamedChild(
+        std::sync::Arc::new(ElementId::from(name)),
+        "0".into(),
+    ))
+}
+
+pub(crate) fn segment(bar: &'static str, index: usize) -> Anchor {
+    Anchor::Segment { bar, index }
+}
+
+#[must_use]
+pub(crate) fn output_dir() -> PathBuf {
+    std::env::var("FORGE_VISUAL_OUT").map_or_else(
+        |_| {
+            let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            manifest.join("..").join("..").join(DEFAULT_OUT)
+        },
+        PathBuf::from,
+    )
+}
+
+#[expect(clippy::cast_precision_loss, reason = "像素坐标转整型截断即可")]
+#[expect(clippy::cast_possible_truncation, reason = "像素坐标转整型截断即可")]
+#[expect(clippy::cast_sign_loss, reason = "像素坐标恒为正")]
+fn probe_point(image: &image::RgbaImage, viewport: Size<Pixels>, at: Point<Pixels>) -> (u32, u32) {
+    let scale = image.width() as f32 / viewport.width.as_f32();
+    let x = at.x.as_f32() * scale;
+    let y = at.y.as_f32() * scale;
+    (x as u32, y as u32)
+}
+
+fn color_near(actual: image::Rgba<u8>, expected: Rgb) -> bool {
+    let [r, g, b, _] = actual.0;
+    [r, g, b]
+        .iter()
+        .zip([expected.0, expected.1, expected.2])
+        .all(|(&got, want)| i32::from(got).abs_diff(i32::from(want)) <= 12)
+}
+fn frame(window: &mut Window, cx: &mut App) {
+    window.refresh();
+    window.draw(cx).clear(cx);
+}
+
+fn dispatch<E: InputEvent>(window: &mut Window, event: E, cx: &mut App) {
+    window.dispatch_event(event.to_platform_input(), cx);
+    frame(window, cx);
+}
+
+fn move_pointer(window: &mut Window, position: Point<Pixels>, pressed: bool, cx: &mut App) {
+    let event = MouseMoveEvent {
+        position,
+        modifiers: Modifiers::default(),
+        pressed_button: pressed.then_some(MouseButton::Left),
+    };
+    dispatch(window, event, cx);
+}
+
+fn resolve(window: &mut Window, at: &Anchor) -> Point<Pixels> {
+    match at {
+        Anchor::At(position) => *position,
+        Anchor::By(element) => window.find(element.clone()).bounds().center(),
+        Anchor::Segment { bar, index } => {
+            let tab = window
+                .within(ElementId::from(*bar))
+                .find(ElementId::Integer(*index as u64));
+            tab.bounds().center()
+        }
+    }
+}
+
+fn click(window: &mut Window, at: &Anchor, cx: &mut App) {
+    frame(window, cx);
+    let position = resolve(window, at);
+    move_pointer(window, position, false, cx);
+    dispatch(
+        window,
+        MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        },
+        cx,
+    );
+    dispatch(
+        window,
+        MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        },
+        cx,
+    );
+}
+
+fn drag(window: &mut Window, from: Point<Pixels>, to: Point<Pixels>, cx: &mut App) {
+    frame(window, cx);
+    move_pointer(window, from, false, cx);
+    dispatch(
+        window,
+        MouseDownEvent {
+            button: MouseButton::Left,
+            position: from,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        },
+        cx,
+    );
+    for step in 1..=8 {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "插值步序号转比例，个位数精度足够"
+        )]
+        let fraction = step as f32 / 8.;
+        move_pointer(
+            window,
+            point(
+                from.x + (to.x - from.x) * fraction,
+                from.y + (to.y - from.y) * fraction,
+            ),
+            true,
+            cx,
+        );
+    }
+    dispatch(
+        window,
+        MouseUpEvent {
+            button: MouseButton::Left,
+            position: to,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        },
+        cx,
+    );
+}
+
+fn scroll(window: &mut Window, at: &Anchor, delta: Point<Pixels>, cx: &mut App) {
+    frame(window, cx);
+    let position = resolve(window, at);
+    move_pointer(window, position, false, cx);
+    dispatch(
+        window,
+        ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(delta),
+            modifiers: Modifiers::default(),
+            ..Default::default()
+        },
+        cx,
+    );
+}
+
+fn keystrokes(window: &mut Window, text: &str, cx: &mut App) {
+    frame(window, cx);
+    for unit in text.split(' ') {
+        let mut key = Keystroke::parse_with_os(unit, cx.platform_info().os)
+            .expect("走查按键须是合法 keystroke");
+        if unit.chars().count() == 1 {
+            key.key_char = Some(unit.to_string());
+        }
+        window.dispatch_keystroke(key, cx);
+        frame(window, cx);
+    }
+}
+
+fn snapshot(window: &mut Window, cx: &mut App, out: &Path, scenario: &str, name: &str) -> PathBuf {
+    frame(window, cx);
+    let image = window
+        .render_to_image()
+        .expect("真实窗口 render_to_image 失败");
+    let dir = out.join(scenario);
+    std::fs::create_dir_all(&dir).expect("创建截图目录");
+    let path = dir.join(format!("{name}.png"));
+    image.save(&path).expect("写入走查截图");
+    path
+}
+
+fn apply_step(
+    step: &Step,
+    studio: &gpui_kit::Entity<Studio>,
+    out: &Path,
+    scenario: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    match step {
+        Step::Resize { .. } => {}
+        Step::Click { at, .. } => click(window, at, cx),
+        Step::Drag { from, to, .. } => drag(window, *from, *to, cx),
+        Step::Scroll { at, delta, .. } => scroll(window, at, *delta, cx),
+        Step::Keystrokes { text } => keystrokes(window, text, cx),
+        Step::ExpectState(expect) => expect(studio.read(cx), window, cx),
+        Step::Snapshot(name) => {
+            snapshot(window, cx, out, scenario, name);
+        }
+        Step::ProbePixel { at, expected } => {
+            frame(window, cx);
+            let image = window
+                .render_to_image()
+                .expect("像素探针 render_to_image 失败");
+            let pixel = image.get_pixel(
+                probe_point(&image, window.viewport_size(), *at).0,
+                probe_point(&image, window.viewport_size(), *at).1,
+            );
+            assert!(
+                color_near(*pixel, *expected),
+                "像素探针 {at:?} 期望 {expected:?} 实测 {:?}",
+                pixel.0
+            );
+        }
+    }
+}
+
+fn describe(step: &Step) -> String {
+    match step {
+        Step::Click { control, .. } => format!("点击 {control}"),
+        Step::Drag { control, .. } => format!("拖动 {control}"),
+        Step::Resize { size } => {
+            format!("调整窗口 {}x{}", size.width.as_f32(), size.height.as_f32())
+        }
+        Step::Scroll { control, .. } => format!("滚动 {control}"),
+        Step::Keystrokes { text } => format!("键入 {text}"),
+        Step::ExpectState(_) => "状态断言".to_string(),
+        Step::Snapshot(name) => format!("截图 {name}"),
+        Step::ProbePixel { expected, .. } => format!("像素探针 {expected:?}"),
+    }
+}
+
+pub(crate) fn write_index(out: &Path, scenarios: &[Scenario]) {
+    use std::fmt::Write as _;
+
+    let mut index = String::from("# 视觉走查场景\n\n");
+    for scenario in scenarios {
+        let _ = writeln!(
+            index,
+            "## {}（窗口 {}x{}）",
+            scenario.name,
+            scenario.size.width.as_f32(),
+            scenario.size.height.as_f32()
+        );
+        for (ix, step) in scenario.steps.iter().enumerate() {
+            let _ = writeln!(index, "- {}. {}", ix + 1, describe(step));
+        }
+        index.push('\n');
+    }
+    let _ = std::fs::create_dir_all(out);
+    let _ = std::fs::write(out.join("index.md"), index);
+}
+
+async fn open_studio(
+    size: Size<Pixels>,
+    cx: &mut AsyncApp,
+) -> (gpui_kit::AnyWindowHandle, gpui_kit::Entity<Studio>) {
+    let opening = cx.update(|cx| {
+        gpui_kit::open_window(studio_window_options(size), cx, |window, cx| {
+            cx.new(|cx| Studio::new(window, cx))
+        })
+    });
+    let (handle, studio) = opening.await.expect("走查窗口未打开");
+    (handle, studio)
+}
+
+async fn apply_resize(handle: gpui_kit::AnyWindowHandle, size: Size<Pixels>, cx: &mut AsyncApp) {
+    handle
+        .update(cx, |_, window, _| window.resize(size))
+        .expect("窗口 resize 失败");
+    for _ in 0..50 {
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(20))
+            .await;
+        let settled = handle
+            .update(cx, |_, window, cx| {
+                window.bounds_changed(cx);
+                window.viewport_size() == size
+            })
+            .expect("等待窗口 resize 失败");
+        if settled {
+            handle
+                .update(cx, |_, window, cx| frame(window, cx))
+                .expect("resize 后重绘失败");
+            return;
+        }
+    }
+    panic!("窗口 resize 未在期限内生效：{size:?}");
+}
+
+pub(crate) async fn run(scenario: &Scenario, out: &Path, cx: &mut AsyncApp) {
+    let (handle, studio) = open_studio(scenario.size, cx).await;
+    handle
+        .update(cx, |_, window, cx| frame(window, cx))
+        .expect("首帧绘制失败");
+    for step in &scenario.steps {
+        if let Step::Resize { size } = step {
+            apply_resize(handle, *size, cx).await;
+            continue;
+        }
+        handle
+            .update(cx, |_, window, cx| {
+                apply_step(step, &studio, out, scenario.name, window, cx);
+            })
+            .expect("执行走查步骤失败");
+    }
+    handle
+        .update(cx, |_, window, _| window.remove_window())
+        .expect("关闭走查窗口失败");
+}
+
+pub(crate) const VIEW_HEADER_PROBE: Point<Pixels> = point(px(700.), px(59.));
+
+pub(crate) const HEADER_BACKGROUND: Rgb = (0xff, 0xff, 0xff);
