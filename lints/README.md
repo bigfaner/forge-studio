@@ -10,7 +10,7 @@
 cargo gate
 ```
 
-仅跑架构依赖边界快检可用 `cargo lint`，仅跑注释密度快检可用 `cargo run -p forge-lints -- comments`。
+仅跑架构依赖边界快检可用 `cargo lint`，仅跑注释密度快检可用 `cargo run -p forge-lints -- comments`，仅校验一条提交信息可用 `cargo run -p forge-lints -- commit-msg <msgfile>`（由 `githooks/commit-msg` 钩子在本地提交时自动调用，见 `githooks/README.md`）。
 
 首次在新开发机初始化开发期 CLI 工具（全平台支持，不进入任何产品 crate 依赖）：
 
@@ -50,6 +50,10 @@ cargo install --locked ast-grep cargo-deny cargo-machete cargo-hack
 - **子规则 g**：`crates/forge-agents` 公开函数首参必须是 `Agent` 或 `&AgentDefinition`；按函数名白名单豁免 `RelPath::resolve`（数据类型自身解析方法）。
 - **函数级豁免与同名误放行面**：`fn definition`（forge-agents definition.rs 的 `Agent::definition`）是约束圈定的唯一合法变体名查表点，按函数名豁免；代价是该函数名下若新增非查表的 `Agent::$V` 匹配/比较，守卫同样不报——豁免不得复用扩散到其他文件或同名函数，此面靠 review 收口。`From<AgentArg> for Agent` 一处豁免同理。
 - **已知残余（守卫不覆盖，靠 review 约定收口）**：`matches!(agent, Agent::Codex)` 宏调用、`use …::Agent::*` 后的裸变体臂、`crate::Agent::` / `foo::Agent::` 限定路径三类写法，d/e 均不命中；残余样本固化在 rule-test 的 valid 用例中。若真实代码出现并造成实质漏报风险，再评估 regex 兜底并在本节登记其误报面。
+
+## 检查项登记：`commit-msg`（提交信息归属键）
+
+forge-lints 的 `commit-msg <msgfile>` 子命令对提交信息首行做归属键校验：`<type>(<owner>)!: <subject>` 或任务卡简写 `<slug>/<local_id>: <subject>`；type 固定枚举，owner 六类（文档域保留字、工程事务保留字、crate、spec、任务卡、Spike）按固定判定顺序逐段校验，`Revert "`、`Merge `、`fixup! `、`squash! `、`amend! `前缀放行，其余拒绝（fail-closed）。正反用例在 `lints/tests/`，随 `cargo gate` 跑（不依赖 sh）。钩子薄壳在 `githooks/commit-msg`，配置与规范全文见 `githooks/README.md`；`githooks/` 与本子命令列入根 `AGENTS.md` 受保护清单。
 
 ## 告警与豁免规范
 
