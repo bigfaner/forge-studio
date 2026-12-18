@@ -136,7 +136,10 @@ mod tests {
             );
         }
         for path in &files {
-            let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+            let file_name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
             assert!(
                 expected.contains(&file_name),
                 "扫描发现未登记的源文件 {file_name}——新增内部文件须登记进扫描清单"

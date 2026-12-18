@@ -427,7 +427,10 @@ mod tests {
         );
         assert_eq!(
             toml,
-            vec![(false, "mcp_config.json：已存在同名条目 forge，跳过".to_owned())]
+            vec![(
+                false,
+                "mcp_config.json：已存在同名条目 forge，跳过".to_owned()
+            )]
         );
     }
 
