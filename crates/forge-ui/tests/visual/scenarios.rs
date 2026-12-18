@@ -4,10 +4,12 @@
 use forge_ui::catalog;
 use forge_ui::experts_page::{ExpertView, ExpertsPage};
 use forge_ui::integration_page::{IntegrationPage, RunAction};
+use forge_ui::mcp_page::{McpPage, user_root};
 use forge_ui::pages::PageId;
 use forge_ui::skills_page::{SkillView, SkillsPage};
 use forge_ui::{Studio, widgets};
 use gpui_kit::component::GlobalState;
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, ElementId, Pixels, Point, Size, Window, point, px, size};
 
 use crate::harness::{
@@ -141,6 +143,83 @@ fn expect_integration_selected(studio: &Studio, _window: &Window, cx: &App) {
     assert_eq!(
         state.selected_agent.as_deref(),
         Some(catalog::agent_display_names()[0])
+    );
+}
+
+fn agent_card_ix(display_name: &str) -> usize {
+    catalog::agent_display_names()
+        .iter()
+        .position(|name| *name == display_name)
+        .unwrap_or_else(|| panic!("Agent 列表应含 {display_name}"))
+}
+
+const MCP_LIST_CLICK_X: Pixels = px(400.);
+const MCP_CARD_TOP: Pixels = px(82.4);
+const MCP_CARD_PITCH: Pixels = px(82.4);
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "Agent 序号转坐标，个位数精度足够"
+)]
+fn agent_card(display_name: &str) -> Anchor {
+    let y = MCP_CARD_TOP + MCP_CARD_PITCH * (agent_card_ix(display_name) as f32 + 0.5);
+    Anchor::At(point(MCP_LIST_CLICK_X, px(y.as_f32())))
+}
+
+fn mcp_state_debug(studio: &Studio, cx: &App) -> String {
+    let view = page_of(studio, PageId::Mcp)
+        .downcast::<McpPage>()
+        .unwrap_or_else(|_| panic!("MCP 页视图类型不符"));
+    format!("{:?}", view.read(cx))
+}
+
+fn expect_mcp_selected(studio: &Studio, cx: &App, display_name: &str) {
+    assert_eq!(studio.current_page(), PageId::Mcp);
+    assert!(
+        mcp_state_debug(studio, cx).contains(&format!("selected: Some(\"{display_name}\")")),
+        "MCP 页应选中 {display_name}，实际 {}",
+        mcp_state_debug(studio, cx)
+    );
+}
+
+fn expect_mcp_default(studio: &Studio, _window: &Window, cx: &App) {
+    expect_mcp_selected(studio, cx, catalog::agent_display_names()[0]);
+}
+
+fn expect_mcp_registry_manual(studio: &Studio, window: &Window, cx: &App) {
+    expect_mcp_selected(studio, cx, "Claude Code");
+    assert_eq!(
+        window.find_all(ElementId::from("mcp-copy-register")).len(),
+        1,
+        "注册表形态 Agent 应恰好展示一条登记命令"
+    );
+}
+
+fn expect_mcp_file_entry(studio: &Studio, _window: &Window, cx: &App) {
+    expect_mcp_selected(studio, cx, "Codex");
+    let view = catalog::mcp_view(agent_card_ix("Codex"), &user_root());
+    let entry = view
+        .registration
+        .entry_text
+        .unwrap_or_else(|| panic!("Codex 条目预览应为文件形态"));
+    assert!(
+        entry.contains("[mcp_servers.forge]"),
+        "Codex 条目预览应含 forge 的 TOML 表，实际 {entry:?}"
+    );
+}
+
+fn expect_mcp_clipboard_register(_studio: &Studio, _window: &Window, cx: &App) {
+    let Some(item) = cx.read_from_clipboard() else {
+        eprintln!("mcp-copy: 剪贴板不可读，回退为按钮无异常断言");
+        return;
+    };
+    let Some(text) = item.text() else {
+        eprintln!("mcp-copy: 剪贴板无文本，回退为按钮无异常断言");
+        return;
+    };
+    assert!(
+        text.contains("claude mcp add"),
+        "剪贴板应含登记命令，实际 {text:?}"
     );
 }
 
@@ -509,6 +588,46 @@ fn titlebar_scenarios() -> Vec<Scenario> {
     vec![full, hover, drag]
 }
 
+fn mcp_scenarios() -> Vec<Scenario> {
+    let default = scenario(
+        "mcp-default",
+        vec![
+            click("侧栏导航 → MCP", nav("nav-40")),
+            Step::ExpectState(Box::new(expect_mcp_default)),
+            Step::Snapshot("mcp-default"),
+        ],
+    );
+    let registry = scenario(
+        "mcp-registry-agent",
+        vec![
+            click("侧栏导航 → MCP", nav("nav-40")),
+            click("MCP Agent 列表 → Claude Code", agent_card("Claude Code")),
+            Step::ExpectState(Box::new(expect_mcp_registry_manual)),
+            Step::Snapshot("registry-manual-commands"),
+        ],
+    );
+    let file = scenario(
+        "mcp-file-agent",
+        vec![
+            click("侧栏导航 → MCP", nav("nav-40")),
+            click("MCP Agent 列表 → Codex", agent_card("Codex")),
+            Step::ExpectState(Box::new(expect_mcp_file_entry)),
+            Step::Snapshot("file-entry-preview"),
+        ],
+    );
+    let copy = scenario(
+        "mcp-copy",
+        vec![
+            click("侧栏导航 → MCP", nav("nav-40")),
+            click("MCP Agent 列表 → Claude Code", agent_card("Claude Code")),
+            click("复制登记命令", id("mcp-copy-register")),
+            Step::ExpectState(Box::new(expect_mcp_clipboard_register)),
+            Step::Snapshot("after-copy"),
+        ],
+    );
+    vec![default, registry, file, copy]
+}
+
 #[must_use]
 pub(crate) fn all() -> Vec<Scenario> {
     let mut scenarios = titlebar_scenarios();
@@ -516,5 +635,6 @@ pub(crate) fn all() -> Vec<Scenario> {
     scenarios.extend(experts_scenarios());
     scenarios.extend(integration_scenarios());
     scenarios.extend(sidebar_scenarios());
+    scenarios.extend(mcp_scenarios());
     scenarios
 }
