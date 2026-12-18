@@ -1,0 +1,5 @@
+#!/bin/sh
+bin=target/release/forge-lints; [ -x "$bin.exe" ] && bin="$bin.exe"
+if [ -x "$bin" ]; then "$bin" commit-msg "$1" && exit 0; else cargo run -q -p forge-lints -- commit-msg "$1" && exit 0; fi
+echo "提交被拒：提交信息不符合 <type>(<owner>): <subject> 规范，或校验器不可用；详见 githooks/README.md" >&2
+exit 1
