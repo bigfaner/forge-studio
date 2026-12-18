@@ -395,7 +395,12 @@ async fn apply_resize(handle: gpui_kit::AnyWindowHandle, size: Size<Pixels>, cx:
             return;
         }
     }
-    panic!("窗口 resize 未在期限内生效：{size:?}");
+    panic!(
+        "窗口 resize 未在期限内生效：请求 {size:?}，实际 viewport {:?}",
+        handle
+            .update(cx, |_, window, _| window.viewport_size())
+            .unwrap_or_default()
+    );
 }
 
 pub(crate) async fn run(scenario: &Scenario, out: &Path, cx: &mut AsyncApp) {

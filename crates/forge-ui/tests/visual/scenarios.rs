@@ -247,14 +247,14 @@ fn integration_scenarios() -> Vec<Scenario> {
             click("侧栏导航 → Agent 集成", nav("nav-30")),
             Step::ExpectState(Box::new(expect_integration_selected)),
             Step::Resize {
-                size: size(px(1100.), px(760.)),
+                size: size(px(1492.), px(880.)),
             },
-            Step::ExpectState(expect_viewport(size(px(1100.), px(760.)))),
+            Step::ExpectState(expect_viewport(size(px(1492.), px(880.)))),
             Step::Snapshot("table-narrow"),
             Step::Resize {
-                size: size(px(1500.), px(900.)),
+                size: size(px(1560.), px(880.)),
             },
-            Step::ExpectState(expect_viewport(size(px(1500.), px(900.)))),
+            Step::ExpectState(expect_viewport(size(px(1560.), px(880.)))),
             Step::Snapshot("table-wide"),
         ],
     );

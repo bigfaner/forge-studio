@@ -13,7 +13,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AppContext as _, Context, Entity, EventEmitter, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, WeakEntity, Window, div, px,
 };
 
@@ -435,7 +435,18 @@ pub fn agent_cards(root: &Path) -> Vec<AgentCard> {
 
 struct IntegrationDelegate {
     rows: Vec<Row>,
+    path_width: Pixels,
     page: WeakEntity<IntegrationPage>,
+}
+
+const FIXED_COLUMNS_WIDTH: f32 = 418.;
+const LAST_EMPTY_COL_WIDTH: f32 = 12.;
+const PATH_MIN_WIDTH: f32 = 120.;
+const PATH_DEFAULT_WIDTH: f32 = 268.;
+
+#[must_use]
+fn path_column_width(viewport: Pixels) -> Pixels {
+    (viewport - px(FIXED_COLUMNS_WIDTH) - px(LAST_EMPTY_COL_WIDTH)).max(px(PATH_MIN_WIDTH))
 }
 
 impl TableDelegate for IntegrationDelegate {
@@ -453,7 +464,7 @@ impl TableDelegate for IntegrationDelegate {
             1 => Column::new("name", "名称").width(px(130.)),
             2 => Column::new("source", "来源").width(px(88.)),
             3 => Column::new("path", "磁盘落点")
-                .width(px(268.))
+                .width(self.path_width)
                 .resizable(true)
                 .min_width(px(120.)),
             4 => Column::new("status", "状态").width(px(56.)),
@@ -590,6 +601,7 @@ pub fn build(
         let page = cx.entity();
         let delegate = IntegrationDelegate {
             rows: initial_rows,
+            path_width: px(PATH_DEFAULT_WIDTH),
             page: page.downgrade(),
         };
         let table = cx.new(|cx| TableState::new(delegate, window, cx));
@@ -616,6 +628,26 @@ impl IntegrationPage {
         AGENTS
             .iter()
             .position(|agent| agent.definition().identity.display_name == name)
+    }
+
+    fn sync_path_column(&mut self, cx: &mut Context<Self>) {
+        let viewport = self
+            .table
+            .read(cx)
+            .horizontal_scroll_handle
+            .bounds()
+            .size
+            .width;
+        if viewport <= px(0.) {
+            return;
+        }
+        let path_width = path_column_width(viewport);
+        self.table.update(cx, |table, cx| {
+            if table.delegate().path_width != path_width {
+                table.delegate_mut().path_width = path_width;
+                table.refresh(cx);
+            }
+        });
     }
 
     fn sync_rows(&mut self, cx: &mut Context<Self>) {
@@ -961,6 +993,7 @@ impl IntegrationPage {
 
 impl Render for IntegrationPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_path_column(cx);
         self.sync_rows(cx);
         let theme = cx.theme().clone();
         v_flex()
@@ -1022,6 +1055,16 @@ mod tests {
         AGENTS.iter().position(|agent| {
             agent.definition().install.user.mcp.format != forge_agents::McpFormat::Registry
         })
+    }
+
+    #[test]
+    fn path_column_eats_remaining_width_on_wide_viewport() {
+        assert_eq!(path_column_width(px(1200.)), px(770.));
+    }
+
+    #[test]
+    fn path_column_clamps_to_min_width_on_narrow_viewport() {
+        assert_eq!(path_column_width(px(400.)), px(120.));
     }
 
     #[test]
