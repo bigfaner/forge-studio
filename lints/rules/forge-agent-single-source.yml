@@ -133,12 +133,14 @@ files:
 ignores:
   - "crates/forge-agents/src/definition.rs"
   - "crates/forge-cli/src/install/args.rs"
+  - "crates/forge-dispatch/src/session_identity.rs"
   - "**/tests.rs"
   - "**/tests/**/*.rs"
 message: "禁止在既有定义点之外重定义含应用名变体的 agent/host 枚举"
 note: |
-  子规则 a（architecture.md §5）：Agent / AgentArg 两个既有定义点按文件路径豁免
-  （forge-agents 单源本体、clap 参数枚举）；其它文件里的同名或换名重定义
+  子规则 a（architecture.md §5）：Agent / AgentArg / 会话身份 Agent 三个既有定义点按文件路径豁免
+  （forge-agents 单源本体、clap 参数枚举、forge-dispatch 的会话身份枚举——调度域不依赖
+  forge-agents，自持同名轻量枚举）；其它文件里的同名或换名重定义
   （如 AgentKind { ClaudeCode, … }）一律报错。变体的 Agent:: 使用由主规则 d/e 收口。
 rule:
   all:
