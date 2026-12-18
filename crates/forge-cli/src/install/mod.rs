@@ -12,51 +12,6 @@ pub(crate) use forge_agents::install::InstallError;
 use forge_agents::install::InstallRequest;
 pub(crate) use forge_infra::ports::CommandRunner;
 
-#[cfg(test)]
-pub(crate) fn run(
-    args: &InstallArgs,
-    home_root: &Path,
-    project_root: &Path,
-    runner: &dyn CommandRunner,
-    claude: Option<&str>,
-) -> Result<(), InstallError> {
-    run_with_reporter(
-        args,
-        home_root,
-        project_root,
-        runner,
-        claude,
-        &mut |stdout, line| {
-            if stdout {
-                println!("{line}");
-            } else {
-                eprintln!("{line}");
-            }
-        },
-    )
-}
-
-/// 输出经 `emit(to_stdout, line)` 报告，供断言 stdout 文本的测试注入收集器。
-#[cfg(test)]
-pub(crate) fn run_with_reporter(
-    args: &InstallArgs,
-    home_root: &Path,
-    project_root: &Path,
-    runner: &dyn CommandRunner,
-    claude: Option<&str>,
-    emit: &mut dyn FnMut(bool, &str),
-) -> Result<(), InstallError> {
-    run_with_reporter_at(
-        args,
-        home_root,
-        project_root,
-        runner,
-        claude,
-        chrono::Utc::now(),
-        emit,
-    )
-}
-
 pub(crate) fn run_with_reporter_at(
     args: &InstallArgs,
     home_root: &Path,
@@ -121,12 +76,14 @@ mod tests {
     fn claude_absence_surfaces_as_registry_error_before_any_write() {
         let home = tempdir().expect("临时 HOME");
         let project = tempdir().expect("临时项目");
-        let result = run(
+        let result = run_with_reporter_at(
             &args(Scope::User, false),
             home.path(),
             project.path(),
             &RefuseRunner,
             None,
+            chrono::Utc::now(),
+            &mut |_, _| {},
         );
         assert!(
             matches!(result, Err(InstallError::Registry(_))),

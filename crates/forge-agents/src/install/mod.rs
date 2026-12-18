@@ -199,7 +199,7 @@ pub fn run(
             } else {
                 mcptoml::install(file, exe, layout.mcp.duplicate)?
             };
-            report_mcptoml(file, &toml_outcome, emit);
+            report_mcp(file, &toml_outcome, emit);
             None
         }
     };
@@ -352,7 +352,7 @@ fn install_mcpjson(
     } else {
         mcpjson::install(file, entry(exe), duplicate)?
     };
-    report_mcpjson(file, &outcome, emit);
+    report_mcp(file, &outcome, emit);
     Ok(())
 }
 
@@ -369,34 +369,27 @@ fn emit_install_hints(
     }
 }
 
-fn report_mcpjson(file: &Path, outcome: &mcpjson::Outcome, emit: &mut dyn FnMut(bool, &str)) {
-    let name = match file.file_name() {
-        Some(n) => n.to_string_lossy().into_owned(),
-        None => String::new(),
-    };
-    match outcome {
-        mcpjson::Outcome::Written | mcpjson::Outcome::Removed => {
-            emit(true, &format!("{name}：{outcome}"));
-        }
-        mcpjson::Outcome::Skipped | mcpjson::Outcome::Absent => {
-            emit(false, &format!("{name}：{outcome}"));
-        }
+trait McpFileOutcome: fmt::Display {
+    fn changed(&self) -> bool;
+}
+
+impl McpFileOutcome for mcpjson::Outcome {
+    fn changed(&self) -> bool {
+        matches!(self, mcpjson::Outcome::Written | mcpjson::Outcome::Removed)
     }
 }
 
-fn report_mcptoml(file: &Path, outcome: &mcptoml::Outcome, emit: &mut dyn FnMut(bool, &str)) {
-    let name = match file.file_name() {
-        Some(n) => n.to_string_lossy().into_owned(),
-        None => String::new(),
-    };
-    match outcome {
-        mcptoml::Outcome::Written | mcptoml::Outcome::Removed => {
-            emit(true, &format!("{name}：{outcome}"));
-        }
-        mcptoml::Outcome::Skipped | mcptoml::Outcome::Absent => {
-            emit(false, &format!("{name}：{outcome}"));
-        }
+impl McpFileOutcome for mcptoml::Outcome {
+    fn changed(&self) -> bool {
+        matches!(self, mcptoml::Outcome::Written | mcptoml::Outcome::Removed)
     }
+}
+
+fn report_mcp(file: &Path, outcome: &impl McpFileOutcome, emit: &mut dyn FnMut(bool, &str)) {
+    let name = file
+        .file_name()
+        .map_or(String::new(), |name| name.to_string_lossy().into_owned());
+    emit(outcome.changed(), &format!("{name}：{outcome}"));
 }
 
 fn report_permissions(outcome: &permissions::Outcome, emit: &mut dyn FnMut(bool, &str)) {
@@ -426,6 +419,51 @@ fn report_registry(outcome: &registry::Outcome, emit: &mut dyn FnMut(bool, &str)
         } => {
             emit(false, &format!("MCP 登记跳过：{reason}"));
             emit(true, manual_command);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::{McpFileOutcome, mcpjson, mcptoml, report_mcp};
+
+    fn report_lines<O: McpFileOutcome>(file: &Path, outcome: &O) -> Vec<(bool, String)> {
+        let mut lines = Vec::new();
+        report_mcp(file, outcome, &mut |ok, line| {
+            lines.push((ok, line.to_owned()));
+        });
+        lines
+    }
+
+    #[test]
+    fn mcp_json_and_toml_outcomes_report_through_one_path() {
+        let file = Path::new("/root/cwd/mcp_config.json");
+        let json = report_lines(file, &mcpjson::Outcome::Written);
+        let toml = report_lines(file, &mcptoml::Outcome::Skipped);
+        assert_eq!(
+            json,
+            vec![(true, "mcp_config.json：已写入 forge 条目".to_owned())]
+        );
+        assert_eq!(
+            toml,
+            vec![(false, "mcp_config.json：已存在同名条目 forge，跳过".to_owned())]
+        );
+    }
+
+    #[test]
+    fn mcp_outcome_changed_routes_to_stdout_flag() {
+        let file = Path::new("x.toml");
+        for (outcome, expect_ok) in [
+            (mcptoml::Outcome::Written, true),
+            (mcptoml::Outcome::Removed, true),
+            (mcptoml::Outcome::Skipped, false),
+            (mcptoml::Outcome::Absent, false),
+        ] {
+            let lines = report_lines(file, &outcome);
+            assert_eq!(lines.len(), 1, "{outcome}");
+            assert_eq!(lines[0].0, expect_ok, "{outcome}");
         }
     }
 }
