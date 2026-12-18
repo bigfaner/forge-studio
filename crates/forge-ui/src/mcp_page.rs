@@ -817,26 +817,33 @@ mod tests {
 
     #[test]
     fn forge_ui_never_imports_view_shape_types_from_install() {
-        fn scan(dir: &Path, hits: &mut Vec<PathBuf>) {
-            for entry in fs::read_dir(dir).expect("src 目录可读").flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    scan(&path, hits);
-                } else if path.extension().is_some_and(|ext| ext == "rs") {
-                    let text = fs::read_to_string(&path).expect("源码可读");
-                    let imports_install_view_shapes = text.lines().any(|line| {
-                        line.trim_start().starts_with("use forge_agents::install")
-                            && line.contains("Mcp")
-                    });
-                    if imports_install_view_shapes {
-                        hits.push(path);
+        fn rust_sources(dir: &Path) -> Vec<PathBuf> {
+            fs::read_dir(dir)
+                .expect("src 目录可读")
+                .flatten()
+                .map(|entry| entry.path())
+                .flat_map(|path| {
+                    if path.is_dir() {
+                        rust_sources(&path)
+                    } else if path.extension().is_some_and(|ext| ext == "rs") {
+                        vec![path]
+                    } else {
+                        Vec::new()
                     }
-                }
-            }
+                })
+                .collect()
+        }
+        fn imports_install_view_shapes(path: &Path) -> bool {
+            let text = fs::read_to_string(path).expect("源码可读");
+            text.lines().any(|line| {
+                line.trim_start().starts_with("use forge_agents::install") && line.contains("Mcp")
+            })
         }
         let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut hits = Vec::new();
-        scan(&src, &mut hits);
+        let hits: Vec<PathBuf> = rust_sources(&src)
+            .into_iter()
+            .filter(|path| imports_install_view_shapes(path))
+            .collect();
         assert!(
             hits.is_empty(),
             "forge-ui 源码只经 forge_agents::views 取视图，不得直引 install：{hits:?}"

@@ -1047,7 +1047,8 @@ mod tests {
     }
 
     fn registry_agent_ix() -> usize {
-        AGENTS.iter()
+        AGENTS
+            .iter()
             .position(|agent| {
                 agent.definition().install.user.mcp.format == forge_agents::McpFormat::Registry
             })
@@ -1055,7 +1056,8 @@ mod tests {
     }
 
     fn json_agent_ix() -> usize {
-        AGENTS.iter()
+        AGENTS
+            .iter()
             .position(|agent| {
                 agent.definition().install.user.mcp.format != forge_agents::McpFormat::Registry
             })

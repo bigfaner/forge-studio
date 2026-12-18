@@ -842,7 +842,7 @@ mod tests {
         forge_agents::HookView {
             hooks_file: PathBuf::from("hooks.json"),
             entries,
-            status: forge_agents::ViewStatus::Ready,
+            status: ViewStatus::Ready,
         }
     }
 
