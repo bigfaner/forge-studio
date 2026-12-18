@@ -49,6 +49,24 @@ pub fn mcp_view(agent_ix: usize, root: &Path) -> forge_agents::McpView {
     )
 }
 
+#[must_use]
+pub fn user_root() -> PathBuf {
+    std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .map_or_else(
+            |_| std::env::current_dir().unwrap_or_default(),
+            PathBuf::from,
+        )
+}
+
+#[must_use]
+pub fn hook_view(agent_ix: usize, root: &Path) -> forge_agents::HookView {
+    let agent = AGENTS.get(agent_ix).copied().unwrap_or(AGENTS[0]);
+    let definition = agent.definition();
+    let hooks_file = user_layout(definition).hooks_file.resolve(root);
+    forge_agents::hook_view(definition, &hooks_file, &forge_exe())
+}
+
 fn forge_exe() -> PathBuf {
     let base_dir = std::env::current_exe()
         .ok()

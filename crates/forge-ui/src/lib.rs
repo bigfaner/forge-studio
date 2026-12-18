@@ -1,5 +1,6 @@
 pub mod catalog;
 pub mod experts_page;
+pub mod hooks_page;
 pub mod icons;
 pub mod integration_page;
 pub mod mcp_page;

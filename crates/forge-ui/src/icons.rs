@@ -10,6 +10,7 @@ pub enum NavIcon {
     Experts,
     Integrations,
     Mcp,
+    Hooks,
     Collapse,
     Expand,
 }
@@ -22,6 +23,7 @@ impl NavIcon {
             Self::Experts => "icons/experts.svg",
             Self::Integrations => "icons/integrations.svg",
             Self::Mcp => "icons/mcp.svg",
+            Self::Hooks => "icons/hooks.svg",
             Self::Collapse => "icons/sidebar-collapse.svg",
             Self::Expand => "icons/sidebar-expand.svg",
         }
@@ -53,6 +55,10 @@ const NAV_ICON_ASSETS: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/integrations.svg"),
     ),
     ("icons/mcp.svg", include_bytes!("../assets/icons/mcp.svg")),
+    (
+        "icons/hooks.svg",
+        include_bytes!("../assets/icons/hooks.svg"),
+    ),
     (
         "icons/sidebar-collapse.svg",
         include_bytes!("../assets/icons/sidebar-collapse.svg"),
@@ -90,6 +96,7 @@ mod tests {
             NavIcon::Experts,
             NavIcon::Integrations,
             NavIcon::Mcp,
+            NavIcon::Hooks,
             NavIcon::Collapse,
             NavIcon::Expand,
         ] {
@@ -108,6 +115,7 @@ mod tests {
             NavIcon::Experts,
             NavIcon::Integrations,
             NavIcon::Mcp,
+            NavIcon::Hooks,
             NavIcon::Collapse,
             NavIcon::Expand,
         ]
@@ -116,7 +124,7 @@ mod tests {
         .collect();
         paths.sort_unstable();
         paths.dedup();
-        assert_eq!(paths.len(), 6);
+        assert_eq!(paths.len(), 7);
     }
 
     #[test]

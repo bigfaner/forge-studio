@@ -1,7 +1,7 @@
 use gpui_kit::{AnyView, Context, EventEmitter, Subscription, Window};
 
 use crate::icons::NavIcon;
-use crate::{Studio, experts_page, integration_page, mcp_page, skills_page};
+use crate::{Studio, experts_page, hooks_page, integration_page, mcp_page, skills_page};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PageId {
@@ -9,14 +9,16 @@ pub enum PageId {
     Experts,
     Integration,
     Mcp,
+    Hooks,
 }
 
 impl PageId {
-    pub const ALL: [PageId; 4] = [
+    pub const ALL: [PageId; 5] = [
         PageId::Skills,
         PageId::Experts,
         PageId::Integration,
         PageId::Mcp,
+        PageId::Hooks,
     ];
 }
 
@@ -95,7 +97,7 @@ pub fn page_of(selection: SelectionKind) -> Option<PageId> {
         .map(|entry| entry.meta.id)
 }
 
-pub static PAGES: [PageEntry; 4] = [
+pub static PAGES: [PageEntry; 5] = [
     PageEntry {
         meta: PageMeta {
             id: PageId::Skills,
@@ -139,6 +141,17 @@ pub static PAGES: [PageEntry; 4] = [
             selection: None,
         },
         build: |window, cx, seed| mount(mcp_page::build, window, cx, seed),
+    },
+    PageEntry {
+        meta: PageMeta {
+            id: PageId::Hooks,
+            display_name: "Hooks",
+            icon: NavIcon::Hooks,
+            group: "主导航",
+            order: 50,
+            selection: None,
+        },
+        build: |window, cx, seed| mount(hooks_page::build, window, cx, seed),
     },
 ];
 
@@ -213,7 +226,10 @@ mod tests {
             .iter()
             .map(|entry| entry.meta.display_name)
             .collect();
-        assert_eq!(display_names, vec!["技能", "专家团", "Agent 集成", "MCP"]);
+        assert_eq!(
+            display_names,
+            vec!["技能", "专家团", "Agent 集成", "MCP", "Hooks"]
+        );
     }
 
     #[test]
@@ -224,7 +240,7 @@ mod tests {
             .iter()
             .map(|entry| entry.meta.order)
             .collect();
-        assert_eq!(orders, vec![10, 20, 30, 40]);
+        assert_eq!(orders, vec![10, 20, 30, 40, 50]);
     }
 
     #[test]
