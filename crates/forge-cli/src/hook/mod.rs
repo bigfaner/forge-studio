@@ -16,7 +16,7 @@ use forge_dispatch::hooks::{
     pre_tool_use_dispatch, worker_start, worker_start_merged, worker_stop,
 };
 
-use forge_dispatch::session_identity::{Executor, qualify};
+use forge_dispatch::session_identity::qualify;
 use forge_dispatch::stop::{StopBlock, StopDecision, StopSession, hook_stop};
 use forge_infra::forge_home::discover_forge_home;
 use forge_infra::ports::{
@@ -192,15 +192,18 @@ fn dispatch_tool(definition: &AgentDefinition, input: Option<Map<String, Value>>
     }
 }
 
-fn executor_of(agent: AgentArg) -> Executor {
+fn executor_of(agent: AgentArg) -> forge_dispatch::session_identity::Agent {
     match agent {
-        AgentArg::Claude => Executor::ClaudeCode,
-        AgentArg::Antigravity => Executor::Agy,
-        AgentArg::Codex => Executor::Codex,
+        AgentArg::Claude => forge_dispatch::session_identity::Agent::ClaudeCode,
+        AgentArg::Antigravity => forge_dispatch::session_identity::Agent::Agy,
+        AgentArg::Codex => forge_dispatch::session_identity::Agent::Codex,
     }
 }
 
-fn qualify_session_ctx(executor: Executor, normalized: NormalizedInput) -> NormalizedInput {
+fn qualify_session_ctx(
+    executor: forge_dispatch::session_identity::Agent,
+    normalized: NormalizedInput,
+) -> NormalizedInput {
     match normalized {
         NormalizedInput::PreToolUse { session, call } => NormalizedInput::PreToolUse {
             session: qualify_session(executor, session),
@@ -225,7 +228,10 @@ fn qualify_session_ctx(executor: Executor, normalized: NormalizedInput) -> Norma
     }
 }
 
-fn qualify_session(executor: Executor, mut session: SessionCtx) -> SessionCtx {
+fn qualify_session(
+    executor: forge_dispatch::session_identity::Agent,
+    mut session: SessionCtx,
+) -> SessionCtx {
     if let Some(id) = session.session_id.take() {
         session.session_id = Some(qualify(executor, &id));
     }

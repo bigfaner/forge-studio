@@ -3,21 +3,15 @@
 use std::path::PathBuf;
 
 use forge_agents::{AGENTS, AgentDefinition, Scope, agents_dir, is_expert_file_installed};
-use forge_dispatch::session_identity::{Executor, executor_of};
+use forge_dispatch::session_identity::{Agent as SessionAgent, executor_of};
 use forge_infra::ports::EnvProbe;
 use forge_mcp::render::{ExpertProbe, ProbeContext};
 
-const EXECUTOR_CLI_NAMES: [(Executor, &str); 3] = [
-    (Executor::ClaudeCode, "claude"),
-    (Executor::Agy, "agy"),
-    (Executor::Codex, "codex"),
-];
+fn definition_of(executor: SessionAgent) -> Option<&'static AgentDefinition> {
+    definition_of_cli_name(executor.cli_name())
+}
 
-fn definition_of(executor: Executor) -> Option<&'static AgentDefinition> {
-    let cli_name = EXECUTOR_CLI_NAMES
-        .iter()
-        .find(|(known, _)| *known == executor)
-        .map(|(_, cli_name)| *cli_name)?;
+fn definition_of_cli_name(cli_name: &str) -> Option<&'static AgentDefinition> {
     AGENTS
         .iter()
         .find(|agent| agent.definition().identity.cli_name == cli_name)
@@ -60,5 +54,35 @@ impl ExpertProbe for HostAgentDirProbe {
         };
         let user_dir = agents_dir(definition, Scope::User, home_root);
         is_expert_file_installed(definition, &user_dir, expert)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_session_agent_cli_name_resolves_to_exactly_one_agent_definition() {
+        for executor in [
+            SessionAgent::ClaudeCode,
+            SessionAgent::Agy,
+            SessionAgent::Codex,
+        ] {
+            let cli_name = executor.cli_name();
+            let resolved: Vec<&str> = AGENTS
+                .iter()
+                .filter(|agent| agent.definition().identity.cli_name == cli_name)
+                .map(|agent| agent.definition().identity.cli_name)
+                .collect();
+            assert_eq!(
+                resolved,
+                vec![cli_name],
+                "{cli_name} 应对应且只对应一个 Agent 定义"
+            );
+            assert_eq!(
+                definition_of(executor).map(|definition| definition.identity.cli_name),
+                Some(cli_name)
+            );
+        }
     }
 }
