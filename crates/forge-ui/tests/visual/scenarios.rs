@@ -272,8 +272,9 @@ fn expect_mcp_file_entry(studio: &Studio, _window: &Window, cx: &App) {
 
 fn expect_mcp_clipboard_register(_studio: &Studio, _window: &Window, cx: &App) {
     let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+        let degrade_requested = std::env::var_os("FORGE_VISUAL_CLIPBOARD_DEGRADE").is_some();
         assert!(
-            std::env::var_os("FORGE_VISUAL_CLIPBOARD_DEGRADE").is_some(),
+            degrade_requested,
             "mcp-copy: 剪贴板不可读，剪贴板断言未执行；确认环境后设 FORGE_VISUAL_CLIPBOARD_DEGRADE=1 显式降级"
         );
         eprintln!(
