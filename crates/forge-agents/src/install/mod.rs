@@ -214,20 +214,7 @@ pub fn run(
             emit,
         )?;
     } else {
-        install_assets(
-            paths.permissions_file.as_deref(),
-            paths.agents_md.as_deref(),
-            &paths.skill_dir,
-            &paths.agents_dir,
-            agent,
-            definition,
-            &paths.hooks_file,
-            exe,
-            scope,
-            project_root,
-            now_utc,
-            emit,
-        )?;
+        install_assets(&paths, agent, exe, scope, project_root, now_utc, emit)?;
     }
     if let Some(outcome) = registry_outcome {
         report_registry(&outcome, emit);
@@ -284,29 +271,21 @@ fn uninstall_assets(
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "install 资产落点的解析值整体传入"
-)]
 fn install_assets(
-    permissions_file: Option<&Path>,
-    agents_md: Option<&Path>,
-    skill_dir: &Path,
-    agents_dir: &Path,
+    paths: &ResolvedPaths,
     agent: Agent,
-    definition: &AgentDefinition,
-    hooks_file: &Path,
     exe: &Path,
     scope: Scope,
     project_root: &Path,
     now_utc: DateTime<Utc>,
     emit: &mut dyn FnMut(bool, &str),
 ) -> Result<(), InstallError> {
-    if let Some(settings) = permissions_file {
+    let definition = agent.definition();
+    if let Some(settings) = paths.permissions_file.as_deref() {
         let outcome = permissions::install(settings)?;
         report_permissions(&outcome, emit);
     }
-    if let Some(agents_md) = agents_md {
+    if let Some(agents_md) = paths.agents_md.as_deref() {
         let tenets = render::render_method_text(definition, TENETS)?;
         block::install(agents_md, &tenets)?;
     }
@@ -314,10 +293,10 @@ fn install_assets(
         (scope == Scope::Project).then(|| skill::BackupBatch::new(project_root, agent, now_utc));
     for (name, content) in SKILLS {
         let files = render::render_skill_files(definition, content)?;
-        skill::install_dir(skill_dir, name, &files, backup_batch.as_mut())?;
+        skill::install_dir(&paths.skill_dir, name, &files, backup_batch.as_mut())?;
     }
-    expert::install(agents_dir, definition)?;
-    let hooks_outcome = hooks::install(agent, hooks_file, exe)?;
+    expert::install(&paths.agents_dir, definition)?;
+    let hooks_outcome = hooks::install(agent, &paths.hooks_file, exe)?;
     report_hooks(&hooks_outcome, emit);
     if let Some(backup_dir) = backup_batch
         .as_ref()
