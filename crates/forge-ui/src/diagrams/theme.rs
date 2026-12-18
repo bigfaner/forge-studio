@@ -15,6 +15,7 @@ pub struct DiagramTheme {
     accent_foreground: Hsla,
     border: Hsla,
     foreground: Hsla,
+    muted_foreground: Hsla,
     background: Hsla,
     popover: Hsla,
     font_size: f32,
@@ -33,6 +34,7 @@ impl DiagramTheme {
             accent_foreground: theme.accent_foreground,
             border: theme.border,
             foreground: theme.foreground,
+            muted_foreground: theme.muted_foreground,
             background: theme.background,
             popover: theme.popover,
             font_size: f32::from(theme.font_size),
@@ -52,6 +54,7 @@ impl DiagramTheme {
             self.accent_foreground,
             self.border,
             self.foreground,
+            self.muted_foreground,
             self.background,
             self.popover,
         ] {
@@ -66,10 +69,10 @@ impl DiagramTheme {
         let mut theme = LibTheme::mermaid_default();
         let bg = self.background;
         let c = |color: Hsla| hex(color, bg);
-        theme.primary_color = c(self.primary);
-        theme.primary_text_color = c(self.primary_foreground);
+        theme.primary_color = c(self.popover);
+        theme.primary_text_color = c(self.foreground);
         theme.primary_border_color = c(self.border);
-        theme.line_color = c(self.border);
+        theme.line_color = c(self.muted_foreground);
         theme.secondary_color = c(self.secondary);
         theme.tertiary_color = c(self.muted);
         theme.edge_label_background = c(self.popover);
@@ -102,6 +105,7 @@ pub(crate) fn test_theme() -> DiagramTheme {
         accent_foreground: color(0x11_1827),
         border: color(0xe5_e7eb),
         foreground: color(0x11_1827),
+        muted_foreground: color(0x6b_7280),
         background: color(0xf7_f8fa),
         popover: color(0xff_ffff),
         font_size: 13.,
@@ -149,7 +153,7 @@ mod tests {
     fn maps_colors_from_app_theme(cx: &mut gpui_kit::TestAppContext) {
         let (diagram, primary, foreground) = studio_app(cx);
         let lib = diagram.to_lib_theme();
-        assert_eq!(lib.primary_color, hex(primary, diagram.background));
+        assert_eq!(lib.primary_color, hex(diagram.popover, diagram.background));
         assert_eq!(lib.text_color, hex(foreground, diagram.background));
     }
 
