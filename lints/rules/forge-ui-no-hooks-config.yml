@@ -1,0 +1,12 @@
+id: forge-ui-no-hooks-config
+language: Rust
+severity: error
+files:
+  - "crates/forge-ui/src/**/*.rs"
+message: "forge-ui 禁止直接引用 forge_agents::hooks_config；Hooks 页数据只经 forge_agents::views 取得"
+note: |
+  修复：改用 forge_agents::views::hook_view；
+  forge-ui 不引用 forge_agents::hooks_config（use 路径、全路径调用、use 后短路径调用，以及花括号 use、glob use、use as 别名六种写法均拦截）。
+rule:
+  kind: scoped_identifier
+  regex: '(?:^|::)hooks_config(?:$|::)'

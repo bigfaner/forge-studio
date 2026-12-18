@@ -1,0 +1,23 @@
+id: forge-ui-no-hooks-config
+valid:
+  - |
+    use forge_agents::views::hook_view;
+  - |
+    fn ok() { forge_agents::views::hook_view(); }
+  - |
+    use forge_agents::install;
+    fn ok() { install::mcp_list(); }
+invalid:
+  - |
+    use forge_agents::hooks_config::entry_preview;
+  - |
+    fn bad() { forge_agents::hooks_config::entry_preview(); }
+  - |
+    use forge_agents::hooks_config;
+    fn bad() { hooks_config::entry_preview(); }
+  - |
+    use forge_agents::{hooks_config::entry_preview, views::hook_view};
+  - |
+    use forge_agents::hooks_config::*;
+  - |
+    use forge_agents::hooks_config as hc;
