@@ -50,6 +50,11 @@ pub fn mcp_view(agent_ix: usize, root: &Path) -> forge_agents::McpView {
 }
 
 #[must_use]
+pub fn forge_exe_located() -> bool {
+    forge_exe().as_path() != Path::new(FORGE_EXE_PLACEHOLDER)
+}
+
+#[must_use]
 pub fn user_root() -> PathBuf {
     std::env::var("USERPROFILE")
         .or_else(|_| std::env::var("HOME"))

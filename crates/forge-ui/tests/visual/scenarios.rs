@@ -3,6 +3,7 @@
 
 use forge_ui::catalog;
 use forge_ui::experts_page::{ExpertView, ExpertsPage};
+use forge_ui::hooks_page::{HooksPage, HooksState};
 use forge_ui::integration_page::{IntegrationPage, RunAction};
 use forge_ui::mcp_page::{McpPage, user_root};
 use forge_ui::pages::PageId;
@@ -628,6 +629,51 @@ fn mcp_scenarios() -> Vec<Scenario> {
     vec![default, registry, file, copy]
 }
 
+fn hooks_state<'a>(studio: &'a Studio, cx: &'a App) -> &'a HooksState {
+    let view = page_of(studio, PageId::Hooks)
+        .downcast::<HooksPage>()
+        .unwrap_or_else(|_| panic!("Hooks 页视图类型不符"));
+    view.read(cx).state()
+}
+
+fn expect_hooks_default(studio: &Studio, _window: &Window, cx: &App) {
+    assert_eq!(studio.current_page(), PageId::Hooks);
+    let state = hooks_state(studio, cx);
+    assert_eq!(state.preview_agent_ix, 0);
+    assert_eq!(state.active_entry(), 0, "默认应选中第一条入口");
+}
+
+fn expect_hooks_second_entry(studio: &Studio, _window: &Window, cx: &App) {
+    assert_eq!(hooks_state(studio, cx).active_entry(), 1);
+}
+
+fn hooks_scenarios() -> Vec<Scenario> {
+    let wide = |name: &'static str, steps: Vec<Step>| Scenario {
+        name,
+        size: size(px(1280.), px(820.)),
+        steps,
+    };
+    vec![
+        wide(
+            "hooks-default",
+            vec![
+                click("侧栏导航 → Hooks", nav("nav-50")),
+                Step::ExpectState(Box::new(expect_hooks_default)),
+                Step::Snapshot("hooks-default"),
+            ],
+        ),
+        wide(
+            "hooks-second-entry",
+            vec![
+                click("侧栏导航 → Hooks", nav("nav-50")),
+                click("Hooks 入口列表第 2 条", id("hooks-entry-1")),
+                Step::ExpectState(Box::new(expect_hooks_second_entry)),
+                Step::Snapshot("hooks-second-entry"),
+            ],
+        ),
+    ]
+}
+
 #[must_use]
 pub(crate) fn all() -> Vec<Scenario> {
     let mut scenarios = titlebar_scenarios();
@@ -636,5 +682,6 @@ pub(crate) fn all() -> Vec<Scenario> {
     scenarios.extend(integration_scenarios());
     scenarios.extend(sidebar_scenarios());
     scenarios.extend(mcp_scenarios());
+    scenarios.extend(hooks_scenarios());
     scenarios
 }
