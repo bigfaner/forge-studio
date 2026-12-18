@@ -99,7 +99,7 @@ pub fn command_row(
 }
 
 #[must_use]
-pub fn kv_row(cx: &App, key: &str, value: AnyElement) -> AnyElement {
+pub fn kv_row(cx: &App, key: &str, value: impl IntoElement) -> AnyElement {
     let theme = cx.theme();
     h_flex()
         .border_b_1()

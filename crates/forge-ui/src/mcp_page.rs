@@ -6,7 +6,7 @@ use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    InteractiveElement as _, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
@@ -198,6 +198,14 @@ fn mono_value(cx: &App, text: &str) -> impl IntoElement {
         .child(text.to_string())
 }
 
+fn count_text(cx: &App, text: Option<String>) -> impl IntoElement {
+    let theme = cx.theme();
+    div()
+        .text_size(px(11.5))
+        .text_color(theme.muted_foreground)
+        .when_some(text, ParentElement::child)
+}
+
 impl McpPage {
     fn selected_view(&self, root: &Path) -> Option<(usize, McpView)> {
         let ix = self.state.selected_index()?;
@@ -343,7 +351,7 @@ fn description_block(cx: &App, view: &McpView) -> AnyElement {
             .child(widgets::kv_row(
                 cx,
                 "落点",
-                mono_value(cx, &target_text(&registration.target)).into_any_element(),
+                mono_value(cx, &target_text(&registration.target)),
             ))
             .child(widgets::kv_row(
                 cx,
@@ -378,15 +386,7 @@ fn description_block(cx: &App, view: &McpView) -> AnyElement {
 
 fn preview_block(cx: &App, registration: &McpRegistration) -> AnyElement {
     let muted = cx.theme().muted_foreground;
-    let tools = file_target_text(&registration.target)
-        .map(|target| {
-            div()
-                .text_size(px(11.5))
-                .text_color(muted)
-                .child(target)
-                .into_any_element()
-        })
-        .unwrap_or_else(|| div().into_any_element());
+    let tools = count_text(cx, file_target_text(&registration.target)).into_any_element();
     widgets::section_block(
         cx,
         "条目预览",
@@ -428,11 +428,7 @@ fn hints_block(cx: &App, registration: &McpRegistration) -> AnyElement {
     widgets::section_block(
         cx,
         "安装提示",
-        div()
-            .text_size(px(11.5))
-            .text_color(cx.theme().muted_foreground)
-            .child(format!("{} 条", registration.hints.len()))
-            .into_any_element(),
+        count_text(cx, Some(format!("{} 条", registration.hints.len()))).into_any_element(),
         v_flex()
             .px(px(14.))
             .py(px(8.))
