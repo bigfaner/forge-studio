@@ -1,14 +1,13 @@
 use std::path::Path;
 
 use forge_agents::{AGENTS, ViewStatus};
-use gpui_kit::component::button::Button;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::{ActiveTheme as _, IndexPath, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, ElementId, Entity, EventEmitter,
-    FontWeight, InteractiveElement as _, IntoElement, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
+    InteractiveElement as _, IntoElement, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window, div, px,
 };
@@ -338,49 +337,6 @@ impl HooksPage {
     }
 }
 
-fn copy_button(id: impl Into<ElementId>, text: String) -> impl IntoElement {
-    Button::new(id)
-        .small()
-        .label("复制")
-        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
-}
-
-fn command_row(
-    cx: &App,
-    label: &str,
-    id: impl Into<ElementId>,
-    command: &str,
-    amber: bool,
-) -> AnyElement {
-    let id = id.into();
-    let theme = cx.theme();
-    let amber_text = crate::soft_amber().text;
-    h_flex()
-        .items_center()
-        .gap_2()
-        .px(px(14.))
-        .py(px(8.))
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_size(px(11.5))
-                .text_color(theme.muted_foreground)
-                .child(label.to_string()),
-        )
-        .child(
-            div()
-                .id(id.clone())
-                .flex_1()
-                .min_w_0()
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(12.))
-                .when(amber, |row| row.text_color(amber_text))
-                .child(command.to_string()),
-        )
-        .child(copy_button(id, command.to_string()))
-        .into_any_element()
-}
-
 fn kv_value(cx: &App, text: &str, amber: bool) -> AnyElement {
     let theme = cx.theme();
     let amber_text = crate::soft_amber().text;
@@ -392,66 +348,6 @@ fn kv_value(cx: &App, text: &str, amber: bool) -> AnyElement {
         .when(amber, |row| row.text_color(amber_text))
         .child(text.to_string())
         .into_any_element()
-}
-
-fn kv_row(cx: &App, key: &str, value: AnyElement) -> AnyElement {
-    let theme = cx.theme();
-    h_flex()
-        .border_b_1()
-        .border_color(theme.border)
-        .child(
-            div()
-                .w(px(84.))
-                .flex_shrink_0()
-                .self_stretch()
-                .px(px(10.))
-                .py(px(6.))
-                .text_size(px(12.))
-                .text_color(theme.muted_foreground)
-                .child(key.to_string()),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .px(px(10.))
-                .py(px(6.))
-                .text_size(px(12.5))
-                .child(value),
-        )
-        .into_any_element()
-}
-
-fn section_block(
-    cx: &App,
-    title: &str,
-    tools: impl IntoElement,
-    body: impl IntoElement,
-) -> impl IntoElement {
-    let theme = cx.theme();
-    v_flex()
-        .flex_shrink_0()
-        .border_1()
-        .border_color(theme.border)
-        .rounded(theme.radius)
-        .overflow_hidden()
-        .child(
-            h_flex()
-                .items_center()
-                .justify_between()
-                .px(px(14.))
-                .py(px(8.))
-                .border_b_1()
-                .border_color(theme.border)
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(title.to_string()),
-                )
-                .child(tools),
-        )
-        .child(body)
 }
 
 impl HooksPage {
@@ -580,10 +476,10 @@ impl HooksPage {
                     v_flex()
                         .child(file_row)
                         .children(reason_line)
-                        .child(kv_row(cx, "事件", kv_value(cx, &event_value, amber)))
-                        .child(kv_row(cx, "匹配器", kv_value(cx, &matcher_value, amber)))
+                        .child(widgets::kv_row(cx, "事件", kv_value(cx, &event_value, amber)))
+                        .child(widgets::kv_row(cx, "匹配器", kv_value(cx, &matcher_value, amber)))
                         .children(block.command.clone().map(|command| {
-                            command_row(cx, "执行命令", command_id, &command, amber)
+                            widgets::command_row(cx, "执行命令", command_id, &command, amber)
                         }));
                 div()
                     .id(SharedString::from(format!("hooks-agent-block-{agent_ix}")))
@@ -635,7 +531,7 @@ impl HooksPage {
                 block
                     .preview
                     .clone()
-                    .map(|preview| copy_button("hooks-copy-preview", preview)),
+                    .map(|preview| widgets::copy_button("hooks-copy-preview", preview)),
             );
         let body = v_flex()
             .when(!exe_located, |col| {
@@ -655,7 +551,7 @@ impl HooksPage {
                     .clone()
                     .map(|preview| widgets::mono_text_lines(cx, &preview).into_any_element()),
             );
-        section_block(cx, "JSON 配置片段预览", tools, body).into_any_element()
+        widgets::section_block(cx, "JSON 配置片段预览", tools.into_any_element(), body)
     }
 
     fn render_detail(&mut self, root: &Path, cx: &mut Context<Self>) -> impl IntoElement + use<> {

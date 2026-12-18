@@ -2,12 +2,11 @@ use std::path::{Path, PathBuf};
 
 use forge_agents::views::{McpRegistered, McpRegistration, McpTarget};
 use forge_agents::{DuplicatePolicy, McpFormat, McpView, ViewStatus};
-use gpui_kit::component::button::Button;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, ElementId, Entity, EventEmitter,
-    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
@@ -191,107 +190,12 @@ pub fn build(_window: &mut Window, cx: &mut Context<Studio>, _seed: &PageSeed) -
     cx.new(|_| McpPage { state })
 }
 
-fn section_block(
-    cx: &App,
-    title: &str,
-    count: Option<String>,
-    body: impl IntoElement,
-) -> impl IntoElement {
-    let theme = cx.theme();
-    let muted = theme.muted_foreground;
-    v_flex()
-        .flex_shrink_0()
-        .border_1()
-        .border_color(theme.border)
-        .rounded(theme.radius)
-        .overflow_hidden()
-        .child(
-            h_flex()
-                .items_center()
-                .gap_2()
-                .px(px(14.))
-                .py(px(8.))
-                .border_b_1()
-                .border_color(theme.border)
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(title.to_string()),
-                )
-                .when_some(count, |row, count| {
-                    row.child(div().text_size(px(11.5)).text_color(muted).child(count))
-                }),
-        )
-        .child(body)
-}
-
-fn kv_row(cx: &App, key: &str, value: impl IntoElement) -> impl IntoElement {
-    let theme = cx.theme();
-    let muted = theme.muted_foreground;
-    h_flex()
-        .border_b_1()
-        .border_color(theme.border)
-        .child(
-            div()
-                .w(px(84.))
-                .flex_shrink_0()
-                .self_stretch()
-                .px(px(10.))
-                .py(px(6.))
-                .text_size(px(12.))
-                .text_color(muted)
-                .child(key.to_string()),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .px(px(10.))
-                .py(px(6.))
-                .text_size(px(12.5))
-                .child(value),
-        )
-}
-
 fn mono_value(cx: &App, text: &str) -> impl IntoElement {
     let theme = cx.theme();
     div()
         .font_family(theme.mono_font_family.clone())
         .text_size(px(11.5))
         .child(text.to_string())
-}
-
-fn copy_button(id: impl Into<ElementId>, text: String) -> impl IntoElement {
-    Button::new(id)
-        .small()
-        .label("复制")
-        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
-}
-
-fn command_row(cx: &App, label: &str, id: impl Into<ElementId>, command: &str) -> impl IntoElement {
-    let theme = cx.theme();
-    h_flex()
-        .items_center()
-        .gap_2()
-        .px(px(14.))
-        .py(px(8.))
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_size(px(11.5))
-                .text_color(theme.muted_foreground)
-                .child(label.to_string()),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(12.))
-                .child(command.to_string()),
-        )
-        .child(copy_button(id, command.to_string()))
 }
 
 impl McpPage {
@@ -424,47 +328,49 @@ fn description_block(cx: &App, view: &McpView) -> AnyElement {
     let registration = &view.registration;
     let (variant, text) = status_pill(card_status(view));
     let reason = detail_reason(view);
-    section_block(
+    widgets::section_block(
         cx,
         "登记描述",
-        None,
+        div().into_any_element(),
         v_flex()
-            .child(kv_row(
+            .child(widgets::kv_row(
                 cx,
                 "形态",
-                div().child(format_label(registration.format)),
+                div()
+                    .child(format_label(registration.format))
+                    .into_any_element(),
             ))
-            .child(kv_row(
+            .child(widgets::kv_row(
                 cx,
                 "落点",
-                mono_value(cx, &target_text(&registration.target)),
+                mono_value(cx, &target_text(&registration.target)).into_any_element(),
             ))
-            .child(kv_row(
+            .child(widgets::kv_row(
                 cx,
                 "重复策略",
-                div().child(duplicate_label(registration.duplicate)),
+                div()
+                    .child(duplicate_label(registration.duplicate))
+                    .into_any_element(),
             ))
-            .child(
-                kv_row(
-                    cx,
-                    "状态",
-                    h_flex()
-                        .items_center()
-                        .gap_2()
-                        .flex_wrap()
-                        .child(widgets::pill(cx, variant, text))
-                        .when_some(reason, |row, reason| {
-                            row.child(
-                                div()
-                                    .min_w_0()
-                                    .text_size(px(11.5))
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(reason),
-                            )
-                        }),
-                )
-                .into_any_element(),
-            )
+            .child(widgets::kv_row(
+                cx,
+                "状态",
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(widgets::pill(cx, variant, text))
+                    .when_some(reason, |row, reason| {
+                        row.child(
+                            div()
+                                .min_w_0()
+                                .text_size(px(11.5))
+                                .text_color(cx.theme().muted_foreground)
+                                .child(reason),
+                        )
+                    })
+                    .into_any_element(),
+            ))
             .into_any_element(),
     )
     .into_any_element()
@@ -472,10 +378,19 @@ fn description_block(cx: &App, view: &McpView) -> AnyElement {
 
 fn preview_block(cx: &App, registration: &McpRegistration) -> AnyElement {
     let muted = cx.theme().muted_foreground;
-    section_block(
+    let tools = file_target_text(&registration.target)
+        .map(|target| {
+            div()
+                .text_size(px(11.5))
+                .text_color(muted)
+                .child(target)
+                .into_any_element()
+        })
+        .unwrap_or_else(|| div().into_any_element());
+    widgets::section_block(
         cx,
         "条目预览",
-        file_target_text(&registration.target),
+        tools,
         match &registration.entry_text {
             Some(text) => widgets::mono_text_lines(cx, text).into_any_element(),
             None => v_flex()
@@ -488,17 +403,19 @@ fn preview_block(cx: &App, registration: &McpRegistration) -> AnyElement {
                         .child("注册表登记，需在 Claude Code 内查看"),
                 )
                 .when_some(registration.manual.as_ref(), |col, manual| {
-                    col.child(command_row(
+                    col.child(widgets::command_row(
                         cx,
                         "登记",
                         "mcp-copy-register",
                         &manual.register,
+                        false,
                     ))
-                    .child(command_row(
+                    .child(widgets::command_row(
                         cx,
                         "移除",
                         "mcp-copy-remove",
                         &manual.remove,
+                        false,
                     ))
                 })
                 .into_any_element(),
@@ -508,10 +425,14 @@ fn preview_block(cx: &App, registration: &McpRegistration) -> AnyElement {
 }
 
 fn hints_block(cx: &App, registration: &McpRegistration) -> AnyElement {
-    section_block(
+    widgets::section_block(
         cx,
         "安装提示",
-        Some(format!("{} 条", registration.hints.len())),
+        div()
+            .text_size(px(11.5))
+            .text_color(cx.theme().muted_foreground)
+            .child(format!("{} 条", registration.hints.len()))
+            .into_any_element(),
         v_flex()
             .px(px(14.))
             .py(px(8.))
