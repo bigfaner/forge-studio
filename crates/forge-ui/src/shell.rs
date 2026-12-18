@@ -10,7 +10,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyView, AppContext as _, Axis, Context, DragMoveEvent, FontWeight, InteractiveElement as _,
     IntoElement, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement as _, Pixels, Render,
-    SharedString, Styled as _, Subscription, Window, div, px, rgb,
+    SharedString, Styled as _, Subscription, Window, div, px,
 };
 
 use crate::catalog;
@@ -184,7 +184,7 @@ impl Studio {
                             .font_family(mono)
                             .text_size(px(11.))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(0xff_ff_ff))
+                            .text_color(theme.background)
                             .child("F"),
                     )
                     .child(
