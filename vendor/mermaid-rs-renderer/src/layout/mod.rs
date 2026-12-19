@@ -594,9 +594,15 @@ pub(in crate::layout) fn bounds_with_edges(
             max_x = max_x.max(point.0);
             max_y = max_y.max(point.1);
         }
+        if let (Some(label), Some(anchor)) = (&edge.label, edge.label_anchor) {
+            max_x = max_x.max(anchor.0 + label.width / 2.0 + EDGE_LABEL_BOUND_PAD);
+            max_y = max_y.max(anchor.1 + label.height / 2.0 + EDGE_LABEL_BOUND_PAD);
+        }
     }
     (max_x, max_y)
 }
+
+pub(in crate::layout) const EDGE_LABEL_BOUND_PAD: f32 = 4.0;
 
 fn apply_preferred_aspect_ratio_layout(layout: &mut Layout, config: &LayoutConfig) {
     let Some(target_ratio) = config
@@ -753,6 +759,10 @@ pub(in crate::layout) fn normalize_layout(
         for point in &edge.points {
             min_x = min_x.min(point.0);
             min_y = min_y.min(point.1);
+        }
+        if let (Some(label), Some(anchor)) = (&edge.label, edge.label_anchor) {
+            min_x = min_x.min(anchor.0 - label.width / 2.0 - EDGE_LABEL_BOUND_PAD);
+            min_y = min_y.min(anchor.1 - label.height / 2.0 - EDGE_LABEL_BOUND_PAD);
         }
     }
 
@@ -1855,15 +1865,22 @@ flowchart LR
                 height: label.height,
                 members: None,
             };
-            let intersects = edge
+            let through = edge
                 .points
                 .windows(2)
-                .any(|segment| segment_intersects_rect(segment[0], segment[1], &label_box));
-            assert!(
-                !intersects,
-                "flowchart edge {}->{} should avoid its own label box",
-                edge.from, edge.to
-            );
+                .find(|segment| segment_intersects_rect(segment[0], segment[1], &label_box));
+            if let Some(segment) = through {
+                // Same-side loops run straight through their label: the label background masks the line.
+                let axis_aligned = (segment[0].0 - segment[1].0).abs() < 1.0
+                    || (segment[0].1 - segment[1].1).abs() < 1.0;
+                let on_path = polyline_point_distance(&edge.points, anchor) <= 1.0;
+                assert!(
+                    axis_aligned && on_path,
+                    "flowchart edge {}->{} may only cross its label box on a straight segment through the anchor",
+                    edge.from,
+                    edge.to
+                );
+            }
         }
         assert!(
             labeled_edges > 0,

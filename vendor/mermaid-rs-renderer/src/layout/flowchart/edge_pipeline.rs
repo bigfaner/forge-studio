@@ -800,6 +800,7 @@ pub(in crate::layout) fn build_routed_edges(ctx: RoutedEdgeBuildContext<'_>) -> 
                 edge_label_pad_x,
                 edge_label_pad_y,
                 update_obstacle: true,
+                obstacles: &obstacles,
             };
             route_labels::sync_route_label_plan_with_points(*idx, &mut points, &mut sync_ctx);
         }
@@ -815,6 +816,14 @@ pub(in crate::layout) fn build_routed_edges(ctx: RoutedEdgeBuildContext<'_>) -> 
     }
 
     post_route::apply_edge_path_cleanup(graph, nodes, &mut routed_points, config);
+    post_route::settle_same_side_loops(
+        graph,
+        nodes,
+        &mut routed_points,
+        &mut route_label_plans,
+        edge_route_labels,
+        config,
+    );
 
     if route_labels_via {
         for idx in 0..routed_points.len() {
@@ -828,6 +837,7 @@ pub(in crate::layout) fn build_routed_edges(ctx: RoutedEdgeBuildContext<'_>) -> 
                 edge_label_pad_x,
                 edge_label_pad_y,
                 update_obstacle: false,
+                obstacles: &obstacles,
             };
             route_labels::sync_route_label_plan_with_points(
                 idx,

@@ -967,7 +967,7 @@ pub fn render_svg(layout: &Layout, theme: &Theme, config: &LayoutConfig) -> Stri
             crate::ir::DiagramKind::Class
             | crate::ir::DiagramKind::State
             | crate::ir::DiagramKind::Er => 1.0,
-            _ => 2.0,
+            _ => 1.5,
         };
         for (edge_idx, edge) in layout.edges.iter().enumerate() {
             let d = points_to_path(&edge.points);
@@ -1082,7 +1082,7 @@ pub fn render_svg(layout: &Layout, theme: &Theme, config: &LayoutConfig) -> Stri
                 let (pad_x, pad_y) = edge_label_padding(layout.kind, config);
                 let (fill_opacity, stroke_opacity) = match layout.kind {
                     crate::ir::DiagramKind::State => (0.7, 0.25),
-                    crate::ir::DiagramKind::Flowchart => (0.95, 0.45),
+                    crate::ir::DiagramKind::Flowchart => (0.95, 0.0),
                     _ => (0.85, 0.35),
                 };
                 let label_scale = if layout.kind == crate::ir::DiagramKind::State {
@@ -1556,6 +1556,8 @@ pub fn render_svg(layout: &Layout, theme: &Theme, config: &LayoutConfig) -> Stri
     svg
 }
 
+const EDGE_CORNER_RADIUS: f32 = 8.0;
+
 fn points_to_path(points: &[(f32, f32)]) -> String {
     if points.is_empty() {
         return String::new();
@@ -1565,12 +1567,83 @@ fn points_to_path(points: &[(f32, f32)]) -> String {
         return format!("M {:.3},{:.3}", deduped[0].0, deduped[0].1);
     }
     let mut d = format!("M {:.3},{:.3}", deduped[0].0, deduped[0].1);
-    for (x, y) in deduped.iter().skip(1) {
-        d.push_str(&format!(" L {:.3},{:.3}", x, y));
+    let mut index = 1;
+    while index < deduped.len() {
+        let previous = deduped[index - 1];
+        let current = deduped[index];
+        let Some(next) = deduped.get(index + 1).copied() else {
+            d.push_str(&format!(" L {:.3},{:.3}", current.0, current.1));
+            break;
+        };
+        if is_diagonal(previous, current) || is_diagonal(current, next) {
+            let (c1, c2) = curve_controls(previous, current, next);
+            d.push_str(&format!(
+                " C {:.3},{:.3} {:.3},{:.3} {:.3},{:.3}",
+                c1.0, c1.1, c2.0, c2.1, next.0, next.1
+            ));
+            index += 2;
+            continue;
+        }
+        if is_corner(previous, current, next) {
+            let radius = EDGE_CORNER_RADIUS
+                .min(distance(previous, current) / 2.0)
+                .min(distance(current, next) / 2.0);
+            let (in_x, in_y) = step_toward(current, previous, radius);
+            let (out_x, out_y) = step_toward(current, next, radius);
+            d.push_str(&format!(
+                " L {:.3},{:.3} Q {:.3},{:.3} {:.3},{:.3}",
+                in_x, in_y, current.0, current.1, out_x, out_y
+            ));
+        } else {
+            d.push_str(&format!(" L {:.3},{:.3}", current.0, current.1));
+        }
+        index += 1;
     }
     d
 }
 
+fn is_diagonal(from: (f32, f32), to: (f32, f32)) -> bool {
+    (from.0 - to.0).abs() > 0.01 && (from.1 - to.1).abs() > 0.01
+}
+
+fn curve_controls(
+    from: (f32, f32),
+    through: (f32, f32),
+    to: (f32, f32),
+) -> ((f32, f32), (f32, f32)) {
+    let ratio = 0.75;
+    (
+        (
+            from.0 + (through.0 - from.0) * ratio,
+            from.1 + (through.1 - from.1) * ratio,
+        ),
+        (
+            to.0 + (through.0 - to.0) * ratio,
+            to.1 + (through.1 - to.1) * ratio,
+        ),
+    )
+}
+
+fn is_corner(previous: (f32, f32), corner: (f32, f32), next: (f32, f32)) -> bool {
+    let (in_dx, in_dy) = (corner.0 - previous.0, corner.1 - previous.1);
+    let (out_dx, out_dy) = (next.0 - corner.0, next.1 - corner.1);
+    (in_dx * out_dy - in_dy * out_dx).abs() > 0.01
+}
+
+fn distance(from: (f32, f32), to: (f32, f32)) -> f32 {
+    ((to.0 - from.0).powi(2) + (to.1 - from.1).powi(2)).sqrt()
+}
+
+fn step_toward(from: (f32, f32), to: (f32, f32), step: f32) -> (f32, f32) {
+    let len = distance(from, to);
+    if len <= f32::EPSILON {
+        return to;
+    }
+    (
+        from.0 + (to.0 - from.0) / len * step,
+        from.1 + (to.1 - from.1) / len * step,
+    )
+}
 fn dedupe_points(points: &[(f32, f32)]) -> Vec<(f32, f32)> {
     let mut out = Vec::with_capacity(points.len());
     for point in points.iter().copied() {
@@ -5607,15 +5680,14 @@ fn edge_decoration_svg(
 }
 
 fn arrowhead_svg(point: (f32, f32), angle_deg: f32, stroke: &str, stroke_width: f32) -> String {
-    let size = (stroke_width * 2.2 + 6.0).clamp(6.0, 14.0);
-    let half = size * 0.6;
+    let size = 8.0;
+    let half = 4.0;
+    let head_width = (stroke_width * 0.8).clamp(1.4, 2.4);
     let (x, y) = point;
     let join = " stroke-linejoin=\"round\" stroke-linecap=\"round\"";
     format!(
-        "<g transform=\"translate({x:.2} {y:.2}) rotate({angle_deg:.2})\"><polygon points=\"0,0 {neg_size:.2},{half:.2} {neg_size:.2},{neg_half:.2}\" fill=\"{stroke}\" stroke=\"{stroke}\" stroke-width=\"{stroke_width}\"{join}/></g>",
-        neg_size = -size,
-        half = half,
-        neg_half = -half,
+        "<g transform=\"translate({x:.2} {y:.2}) rotate({angle_deg:.2})\"><path d=\"M {:.2},{:.2} L 0,0 L {:.2},{:.2}\" fill=\"none\" stroke=\"{stroke}\" stroke-width=\"{head_width:.2}\"{join}/></g>",
+        -size, half, -size, -half
     )
 }
 
@@ -6223,5 +6295,33 @@ mod tests {
         assert_eq!(c.green(), 1.0);
         assert_eq!(c.blue(), 0.0);
         assert_eq!(c.alpha(), 128.0 / 255.0);
+    }
+    #[test]
+    fn points_to_path_rounds_orthogonal_corners_and_smooths_diagonal_jogs() {
+        let orthogonal = points_to_path(&[(0.0, 0.0), (0.0, 40.0), (60.0, 40.0), (60.0, 80.0)]);
+        assert_eq!(
+            orthogonal,
+            "M 0.000,0.000 L 0.000,32.000 Q 0.000,40.000 8.000,40.000 L 52.000,40.000 Q 60.000,40.000 60.000,48.000 L 60.000,80.000"
+        );
+        let jog = points_to_path(&[(0.0, 0.0), (0.0, 20.0), (12.0, 32.0), (12.0, 60.0)]);
+        assert_eq!(
+            jog,
+            "M 0.000,0.000 C 0.000,15.000 3.000,23.000 12.000,32.000 L 12.000,60.000"
+        );
+        assert_eq!(
+            points_to_path(&[(0.0, 0.0), (30.0, 0.0)]),
+            "M 0.000,0.000 L 30.000,0.000"
+        );
+    }
+
+    #[test]
+    fn arrowhead_is_open_chevron() {
+        let svg = arrowhead_svg((10.0, 20.0), 90.0, "#888888", 1.5);
+        assert!(svg.contains("fill=\"none\""), "{svg}");
+        assert!(
+            svg.contains("d=\"M -8.00,4.00 L 0,0 L -8.00,-4.00\""),
+            "{svg}"
+        );
+        assert!(svg.contains("stroke=\"#888888\""), "{svg}");
     }
 }

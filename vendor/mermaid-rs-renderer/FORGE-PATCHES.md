@@ -1,0 +1,34 @@
+# Forge Studio 本地补丁说明
+
+vendor 副本基于 crates.io `mermaid-rs-renderer 0.2.2`。每条补丁按「位置 → 改动 → 为什么」记录，便于对照上游新版本逐条重放或撤销；补丁编号与 `DIAGRAMS_LIB_VERSION` 的 `+forge.N` 后缀对应。退出条件见 `crates/forge-ui/src/diagrams/README.md`。
+
+## forge.1 — CJK 文本测量
+
+- `src/layout/text.rs`、`src/text_metrics.rs`：CJK 字宽从固定回退系数 0.568em 改为经 fontdb 真实测量，消除中文长标签溢出。
+- `src/layout/sequence.rs`：随上述测量调整序列图几何。
+- diff 正本：`.forge/spikes/mermaid-rendering/mermaid-rs-renderer/upstream-pr.diff`（Spike 产物，不入 git）。
+
+## forge.2 — 连线观感与回边/标签布局
+
+通用规则，不针对特定图例；均附单元测试。
+
+| 位置 | 改动 | 为什么 |
+|:--|:--|:--|
+| `src/render.rs` `points_to_path` | 折线输出改为圆角路径：直角拐点用二次贝塞尔（半径 ≤ 8px、≤ 相邻两段各一半）；含斜段的拐点用三次贝塞尔平滑 | 原输出全部是 `L` 硬折线，斜向过渡段呈锯齿；对齐 mermaid 的圆角/平滑连线观感 |
+| `src/render.rs` `arrowhead_svg` | 流程图覆盖层箭头由实心三角改为开放式燕尾（8×8，描边随线宽 0.8 倍，限 1.4–2.4px） | 实心三角尺寸随线宽放大到 14px，视觉过重；开放箭头与线同色同宽 |
+| `src/render.rs` 边路径 | 流程图基础线宽 2 → 1.5 | 与 mermaid 默认线宽一致，减轻画面重量 |
+| `src/render.rs` 边标签 | 流程图边标签框描边透明度 0.45 → 0 | 标签只需底色遮线，描边在虚线/回边上形成杂乱小框 |
+| `src/layout/mod.rs` `bounds_with_edges` / `normalize_layout` | 画布边界计入边标签外沿（+4px） | 标签被抬到节点行之外时曾越出画布被裁切 |
+| `src/layout/flowchart/route_labels.rs` `provisional_route_label_center` | 两端端口同侧（成环）的边，预留标签中心沿端口外法线抬出「标签跨轴半尺寸 + 边距」 | 原规则把标签放在两端口中点，即节点底边上，标签压住节点且路径被迫绕行 |
+| `src/layout/flowchart/route_labels.rs` `initialize_route_label_plans` | 成环标签若与已预留的其它标签重叠，沿外法线步进 8px 直到不重叠 | 同侧多条环边的标签曾互相叠压 |
+| `src/layout/flowchart/route_labels.rs` `detour_flowchart_path_around_label` | ① 绕行候选段若穿过节点则弃用；② 路径以轴向直线穿过标签中心的，保持不绕行 | ①原候选只比长度，绕行段从节点内部穿过；②成环边由标签底色遮线即可，绕行反而产生贴边的锯齿 |
+| `src/layout/flowchart/post_route.rs` `settle_same_side_loops`（新增，`edge_pipeline.rs` 在路径清理后调用） | 两端stub均垂直于主轴、标签位于两端之外的成环边，重建为「下 → 沿通道 → 上」三段，通道取标签中心，越过通道带内的节点并避开同侧已占通道，标签中心同步落到通道上 | 路由器对成环边给出贴节点底边的浅环或反向折返，标签与路径错位 |
+| `src/layout/mod.rs` 测试 `flowchart_labels_stay_attached_after_path_postprocess` | 原断言「边不得穿过自身标签框」放宽为：仅允许轴向直线段穿过且锚点在路径上 | 承载上条成环边穿标签的设计变更，其余边仍须绕行 |
+
+### 上游已知失败（与补丁无关）
+
+`layout::tests::dense_flowchart_keeps_mid_span_edge_reasonably_direct` 在未打补丁的 0.2.2 源码上同样失败（B→E path=486.1 / manhattan=168.1），非本补丁引入。
+
+### 主题侧
+
+颜色映射不在 vendor 内，见 `crates/forge-ui/src/diagrams/theme.rs`：节点文字与描边取 `primary` 的淡色（0.85 / 0.55），连线取 `muted_foreground` 的淡色（0.55），边标签底取页面背景色。
