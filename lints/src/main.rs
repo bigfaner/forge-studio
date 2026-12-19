@@ -7,6 +7,8 @@ use std::process::{Command, ExitCode, Stdio};
 use std::thread::JoinHandle;
 
 use chrono::Utc;
+use forge_lints::gate_scope::{GateScope, resolve_scope};
+use forge_lints::load_metadata;
 
 #[expect(
     clippy::print_stderr,
@@ -27,10 +29,10 @@ fn main() -> ExitCode {
     match command.as_deref() {
         None | Some("boundaries") => run_boundaries(&root),
         Some("comments") => run_comment_density(&root, find_ast_grep().as_deref()),
-        Some("gate") => run_gate(&root),
+        Some("gate") => run_gate(&root, args),
         Some(other) => {
             eprintln!(
-                "error[forge-lints]: 未知子命令 `{other}`\n   = help: 用法：`cargo lint`（边界检查）、`cargo run -p forge-lints -- comments`（注释密度）、`commit-msg <msgfile>`（提交信息校验）或 `cargo gate`（全套质量门）"
+                "error[forge-lints]: 未知子命令 `{other}`\n   = help: 用法：`cargo lint`（边界检查）、`cargo run -p forge-lints -- comments`（注释密度）、`commit-msg <msgfile>`（提交信息校验）或 `cargo gate [--changed[=<rev>]] [-p <crate>...]`（全套质量门）"
             );
             ExitCode::FAILURE
         }
@@ -49,7 +51,7 @@ fn workspace_root() -> Option<PathBuf> {
     reason = "CLI 边界检查需要打印诊断与通过状态"
 )]
 fn run_boundaries(root: &Path) -> ExitCode {
-    let metadata = match forge_lints::load_metadata(root) {
+    let metadata = match load_metadata(root) {
         Ok(meta) => meta,
         Err(err) => {
             eprintln!("error[forge-lints]: {err}");
@@ -185,11 +187,105 @@ enum ToolRequirement<'a> {
 struct StepSpec<'a> {
     name: &'static str,
     program: &'a Path,
-    args: &'a [&'a str],
+    args: Vec<String>,
     envs: &'a [(&'a str, &'a str)],
     requirement: ToolRequirement<'a>,
-    display_cmd: &'a str,
-    fix_hint: &'a str,
+    display_cmd: String,
+    fix_hint: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ScopeArg {
+    Full,
+    Changed(String),
+    Packages(Vec<String>),
+}
+
+impl ScopeArg {
+    fn parse(args: impl Iterator<Item = String>) -> Result<Self, String> {
+        let mut scope = Self::Full;
+        let mut packages = Vec::new();
+        let mut expect_package = false;
+        for arg in args {
+            match (expect_package, arg.as_str()) {
+                (true, name) => {
+                    packages.push(name.to_owned());
+                    expect_package = false;
+                }
+                (false, "-p" | "--package") => expect_package = true,
+                (false, "--changed") => scope = Self::Changed("HEAD".to_owned()),
+                (false, _) if let Some(rev) = arg.strip_prefix("--changed=") => {
+                    scope = Self::Changed(rev.to_owned());
+                }
+                (false, other) => return Err(format!("未知参数 `{other}`")),
+            }
+        }
+        if expect_package {
+            return Err("`-p` 后缺少 crate 名".to_owned());
+        }
+        if !packages.is_empty() {
+            if matches!(scope, Self::Changed(_)) {
+                return Err("`--changed` 与 `-p` 不能同时使用".to_owned());
+            }
+            scope = Self::Packages(packages);
+        }
+        Ok(scope)
+    }
+}
+
+fn resolve_gate_scope(root: &Path, arg: ScopeArg) -> Result<GateScope, String> {
+    let metadata = load_metadata(root)?;
+    match arg {
+        ScopeArg::Full => Ok(GateScope::Workspace),
+        ScopeArg::Changed(rev) => {
+            let paths = changed_paths(root, &rev)?;
+            let refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+            Ok(resolve_scope(&metadata, &refs))
+        }
+        ScopeArg::Packages(names) => {
+            let members: Vec<&str> = metadata
+                .packages
+                .iter()
+                .filter(|pkg| metadata.workspace_members.contains(&pkg.id))
+                .map(|pkg| pkg.name.as_str())
+                .collect();
+            for name in &names {
+                if !members.contains(&name.as_str()) {
+                    return Err(format!("`{name}` 不是 workspace 成员"));
+                }
+            }
+            Ok(GateScope::Packages(names))
+        }
+    }
+}
+
+fn changed_paths(root: &Path, rev: &str) -> Result<Vec<PathBuf>, String> {
+    let queries = [
+        ["diff", "--name-only", "-z", rev],
+        ["ls-files", "--others", "--exclude-standard", "-z"],
+    ];
+    let mut paths = Vec::new();
+    for args in queries {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .output()
+            .map_err(|err| format!("无法执行 `git {}`：{err}", args.join(" ")))?;
+        if !output.status.success() {
+            return Err(format!(
+                "`git {}` 失败：{}",
+                args.join(" "),
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        paths.extend(
+            String::from_utf8_lossy(&output.stdout)
+                .split('\0')
+                .filter(|path| !path.is_empty())
+                .map(PathBuf::from),
+        );
+    }
+    Ok(paths)
 }
 
 #[expect(
@@ -197,14 +293,23 @@ struct StepSpec<'a> {
     clippy::print_stderr,
     reason = "统一质量门入口需要逐项打印步骤标题与最终汇总"
 )]
-fn run_gate(root: &Path) -> ExitCode {
+fn run_gate(root: &Path, args: impl Iterator<Item = String>) -> ExitCode {
+    let scope = match ScopeArg::parse(args).and_then(|arg| resolve_gate_scope(root, arg)) {
+        Ok(scope) => scope,
+        Err(err) => {
+            eprintln!("error[gate-scope]: {err}");
+            eprintln!("   = help: 用法：`cargo gate [--changed[=<rev>]] [-p <crate>...]`");
+            return ExitCode::FAILURE;
+        }
+    };
     let cargo = cargo_bin();
     let sg = find_ast_grep();
     let stamp = utc_stamp();
     prune_gate_logs(&root.join(".forge").join("tmp").join("gate"));
+    println!("==> 质量门编译与测试范围：{}", scope.describe());
 
     let mut steps = run_lint_steps(root, sg.as_deref(), &stamp);
-    steps.extend(run_cargo_steps(root, &cargo, &stamp));
+    steps.extend(run_cargo_steps(root, &cargo, &stamp, &scope));
 
     clean_test_pdbs(root);
 
@@ -237,7 +342,7 @@ fn run_gate(root: &Path) -> ExitCode {
         for command in &failed {
             eprintln!("  只复跑失败项：{command}");
         }
-        eprintln!("  修完各失败项后跑一次 `cargo gate` 确认全绿");
+        eprintln!("  修完各失败项后用同样的参数复跑 `cargo gate` 确认全绿");
         ExitCode::FAILURE
     }
 }
@@ -406,87 +511,101 @@ fn run_lint_steps(root: &Path, sg: Option<&str>, stamp: &str) -> Vec<GateStep> {
     vec![boundary_step, ast_test, ast_scan, comment_step]
 }
 
-fn run_cargo_steps(root: &Path, cargo: &Path, stamp: &str) -> Vec<GateStep> {
+fn run_cargo_steps(root: &Path, cargo: &Path, stamp: &str, scope: &GateScope) -> Vec<GateStep> {
     let machete = PathBuf::from("cargo-machete");
+    let selector = scope.selector();
+    let selector_display = selector.join(" ");
+    let scoped = |args: &[&str], display: &str| {
+        (
+            selector
+                .iter()
+                .cloned()
+                .chain(args.iter().map(|arg| (*arg).to_owned()))
+                .collect::<Vec<_>>(),
+            format!("{selector_display} {display}"),
+        )
+    };
+    let (clippy_args, clippy_display) = scoped(
+        &["--all-targets", "--all-features", "--", "-D", "warnings"],
+        "--all-targets --all-features -- -D warnings",
+    );
+    let (doc_args, doc_display) =
+        scoped(&["--no-deps", "--all-features"], "--no-deps --all-features");
+    let (hack_args, hack_display) = scoped(&["--feature-powerset"], "--feature-powerset");
+    let (test_args, test_display) = scoped(&["--all-features"], "--all-features");
+    let own = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+
     let specs = [
         StepSpec {
             name: "5/11 cargo fmt（代码格式）",
             program: cargo,
-            args: &["fmt", "--all", "--", "--check"],
+            args: own(&["fmt", "--all", "--", "--check"]),
             envs: &[],
             requirement: ToolRequirement::None,
-            display_cmd: "cargo fmt --all -- --check",
+            display_cmd: "cargo fmt --all -- --check".to_owned(),
             fix_hint: "运行 `cargo fmt --all` 自动格式化后再复跑",
         },
         StepSpec {
             name: "6/11 cargo clippy（静态检查）",
             program: cargo,
-            args: &[
-                "clippy",
-                "--workspace",
-                "--all-targets",
-                "--all-features",
-                "--",
-                "-D",
-                "warnings",
-            ],
+            args: [vec!["clippy".to_owned()], clippy_args].concat(),
             envs: &[],
             requirement: ToolRequirement::None,
-            display_cmd: "cargo clippy --workspace --all-targets --all-features -- -D warnings",
+            display_cmd: format!("cargo clippy {clippy_display}"),
             fix_hint: "按 clippy 报错位置修复；确需豁免请使用 `#[expect(..., reason = \"...\")]`",
         },
         StepSpec {
             name: "7/11 cargo doc（文档与断链检查）",
             program: cargo,
-            args: &["doc", "--workspace", "--no-deps", "--all-features"],
+            args: [vec!["doc".to_owned()], doc_args].concat(),
             envs: &[("RUSTDOCFLAGS", "-D warnings")],
             requirement: ToolRequirement::None,
-            display_cmd: "RUSTDOCFLAGS=\"-D warnings\" cargo doc --workspace --no-deps --all-features",
+            display_cmd: format!("RUSTDOCFLAGS=\"-D warnings\" cargo doc {doc_display}"),
             fix_hint: "修复文档注释中的断链或裸 URL",
         },
         StepSpec {
             name: "8/11 cargo hack（feature 组合编译）",
             program: cargo,
-            args: &["hack", "check", "--workspace", "--feature-powerset"],
+            args: [vec!["hack".to_owned(), "check".to_owned()], hack_args].concat(),
             envs: &[],
             requirement: ToolRequirement::CargoSubcommand {
                 subcommand: "hack",
                 install_cmd: "cargo install --locked cargo-hack",
             },
-            display_cmd: "cargo hack check --workspace --feature-powerset",
+            display_cmd: format!("cargo hack check {hack_display}"),
             fix_hint: "修复特定 feature 组合下的条件编译错误（如缺少 #[cfg(feature = \"...\")] 门控）",
         },
         StepSpec {
             name: "9/11 cargo deny（安全公告 / 许可证 / 依赖规范）",
             program: cargo,
-            args: &["deny", "check"],
+            args: own(&["deny", "check"]),
             envs: &[],
             requirement: ToolRequirement::CargoSubcommand {
                 subcommand: "deny",
                 install_cmd: "cargo install --locked cargo-deny",
             },
-            display_cmd: "cargo deny check",
+            display_cmd: "cargo deny check".to_owned(),
             fix_hint: "按 cargo-deny 输出的依赖链修复许可证、安全公告或工作区依赖重复问题，或经评审更新 deny.toml",
         },
         StepSpec {
             name: "10/11 cargo machete（未使用依赖检查）",
             program: &machete,
-            args: &[],
+            args: own(&[]),
             envs: &[],
             requirement: ToolRequirement::Binary {
                 bin: "cargo-machete",
                 install_cmd: "cargo install --locked cargo-machete",
             },
-            display_cmd: "cargo machete",
+            display_cmd: "cargo machete".to_owned(),
             fix_hint: "移除 Cargo.toml 中未使用的依赖；骨架预留依赖需在 [package.metadata.cargo-machete] 显式登记",
         },
         StepSpec {
-            name: "11/11 cargo test（工作区全量测试）",
+            name: "11/11 cargo test（测试）",
             program: cargo,
-            args: &["test", "--workspace", "--all-features"],
+            args: [vec!["test".to_owned()], test_args].concat(),
             envs: &[],
             requirement: ToolRequirement::None,
-            display_cmd: "cargo test --workspace --all-features",
+            display_cmd: format!("cargo test {test_display}"),
             fix_hint: "根据失败测试名称定位并修复回归",
         },
     ];
@@ -580,7 +699,7 @@ fn run_step(root: &Path, cargo: &Path, spec: &StepSpec<'_>, stamp: &str) -> Gate
         return GateStep {
             name: spec.name,
             outcome: StepOutcome::Failed {
-                command: spec.display_cmd.to_owned(),
+                command: spec.display_cmd.clone(),
                 fix_hint: format!("先安装工具：`{install_cmd}`"),
                 log: None,
             },
@@ -588,7 +707,7 @@ fn run_step(root: &Path, cargo: &Path, spec: &StepSpec<'_>, stamp: &str) -> Gate
     }
 
     let mut cmd = Command::new(spec.program);
-    cmd.args(spec.args).current_dir(root);
+    cmd.args(&spec.args).current_dir(root);
     for &(key, value) in spec.envs {
         cmd.env(key, value);
     }
@@ -604,7 +723,7 @@ fn run_step(root: &Path, cargo: &Path, spec: &StepSpec<'_>, stamp: &str) -> Gate
             return GateStep {
                 name: spec.name,
                 outcome: StepOutcome::Failed {
-                    command: spec.display_cmd.to_owned(),
+                    command: spec.display_cmd.clone(),
                     fix_hint: spec.fix_hint.to_owned(),
                     log: None,
                 },
@@ -632,7 +751,7 @@ fn run_step(root: &Path, cargo: &Path, spec: &StepSpec<'_>, stamp: &str) -> Gate
             GateStep {
                 name: spec.name,
                 outcome: StepOutcome::Failed {
-                    command: spec.display_cmd.to_owned(),
+                    command: spec.display_cmd.clone(),
                     fix_hint: spec.fix_hint.to_owned(),
                     log: Some(log),
                 },

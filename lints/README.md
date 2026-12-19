@@ -10,6 +10,8 @@
 cargo gate
 ```
 
+任务卡内只验改动影响的范围：`cargo gate --changed`（相对 `HEAD` 的改动，含未跟踪文件）、`cargo gate --changed=<rev>`（相对指定提交）或 `cargo gate -p <crate>...`（显式指定）。范围 = 改动所在的 workspace 成员 ∪ 其全部反向依赖，只收窄 6/7/8/11 四项编译与测试，其余七项始终全量；任一改动路径落在 workspace 成员之外（根 `Cargo.toml`、`lints/`、`vendor/`、`deny.toml` 等）或无改动时回退全工作区。任务循环全部完成后、进入收口评审前须跑一次不带参数的全量 `cargo gate`。
+
 仅跑架构依赖边界快检可用 `cargo lint`，仅跑注释密度快检可用 `cargo run -p forge-lints -- comments`，仅校验一条提交信息可用 `cargo run -p forge-lints -- commit-msg <msgfile>`（由 `githooks/commit-msg` 钩子在本地提交时自动调用，见 `githooks/README.md`）。
 
 首次在新开发机初始化开发期 CLI 工具（全平台支持，不进入任何产品 crate 依赖）：
@@ -34,7 +36,7 @@ cargo install --locked ast-grep cargo-deny cargo-machete cargo-hack
 | 8 | `cargo hack` | 各 crate `[features]` | 验证 `--feature-powerset` 下每个 feature 组合均可编译 |
 | 9 | `cargo deny` | `deny.toml` | 安全公告（RustSec）、开源许可证白名单、工作区依赖复用与未用检查、来源白名单 |
 | 10 | `cargo machete` | 各 crate `Cargo.toml` | 检测未使用的依赖（骨架预留依赖需在 `[package.metadata.cargo-machete]` 显式声明，接入后移除） |
-| 11 | `cargo test` | 全工作区 | 运行 `--workspace --all-features` 全部单测、集成测试与文档测试 |
+| 11 | `cargo test` | 全工作区 | 按范围（默认全工作区）以 `--all-features` 运行全部单测、集成测试与文档测试 |
 
 ## 源码规则登记：`forge-agent-single-source`
 

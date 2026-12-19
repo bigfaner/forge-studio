@@ -1,5 +1,6 @@
 pub mod comment_density;
 pub mod commit_msg;
+pub mod gate_scope;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
