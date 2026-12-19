@@ -472,15 +472,22 @@ impl HooksPage {
                     .text_size(px(11.5))
                     .text_color(muted)
                     .child(block.hooks_file.clone());
-                let body =
-                    v_flex()
-                        .child(file_row)
-                        .children(reason_line)
-                        .child(widgets::kv_row(cx, "事件", kv_value(cx, &event_value, amber)))
-                        .child(widgets::kv_row(cx, "匹配器", kv_value(cx, &matcher_value, amber)))
-                        .children(block.command.clone().map(|command| {
-                            widgets::command_row(cx, "执行命令", command_id, &command, amber)
-                        }));
+                let body = v_flex()
+                    .child(file_row)
+                    .children(reason_line)
+                    .child(widgets::kv_row(
+                        cx,
+                        "事件",
+                        kv_value(cx, &event_value, amber),
+                    ))
+                    .child(widgets::kv_row(
+                        cx,
+                        "匹配器",
+                        kv_value(cx, &matcher_value, amber),
+                    ))
+                    .children(block.command.clone().map(|command| {
+                        widgets::command_row(cx, "执行命令", command_id, &command, amber)
+                    }));
                 div()
                     .id(SharedString::from(format!("hooks-agent-block-{agent_ix}")))
                     .test_support()
