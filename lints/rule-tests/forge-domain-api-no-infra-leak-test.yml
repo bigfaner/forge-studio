@@ -99,6 +99,11 @@ invalid:
     pub trait RunnerSource {
         fn build(&self) -> forge_infra::SystemRunner;
     }
+  - |
+    // pub fn 参数位与返回位经 impl Trait 暴露机制层类型
+    pub fn f(p: &impl forge_infra::EnvProbe) -> impl forge_infra::SystemRunner {
+        p
+    }
 ---
 id: forge-domain-api-no-infra-leak-short-agents
 valid:
@@ -196,6 +201,11 @@ invalid:
     use forge_infra::EnvProbe;
     pub trait ProbeSource {
         fn probe(&self) -> EnvProbe;
+    }
+  - |
+    // pub fn 参数位与返回位经 impl Trait 暴露机制层短名
+    pub fn f(p: &impl EnvProbe) -> impl SystemRunner {
+        SystemRunner::new()
     }
 ---
 id: forge-domain-api-no-infra-leak-short-spec
@@ -295,6 +305,11 @@ invalid:
     pub trait ProbeSource {
         fn probe(&self) -> EnvProbe;
     }
+  - |
+    // pub fn 参数位与返回位经 impl Trait 暴露机制层短名
+    pub fn f(p: &impl EnvProbe) -> impl SystemRunner {
+        SystemRunner::new()
+    }
 ---
 id: forge-domain-api-no-infra-leak-short-task
 valid:
@@ -393,6 +408,11 @@ invalid:
     pub trait ProbeSource {
         fn probe(&self) -> EnvProbe;
     }
+  - |
+    // pub fn 参数位与返回位经 impl Trait 暴露机制层短名
+    pub fn f(p: &impl EnvProbe) -> impl SystemRunner {
+        SystemRunner::new()
+    }
 ---
 id: forge-domain-api-no-infra-leak-short-dispatch
 valid:
@@ -490,4 +510,9 @@ invalid:
     use forge_infra::EnvProbe;
     pub trait ProbeSource {
         fn probe(&self) -> EnvProbe;
+    }
+  - |
+    // pub fn 参数位与返回位经 impl Trait 暴露机制层短名
+    pub fn f(p: &impl EnvProbe) -> impl SystemRunner {
+        SystemRunner::new()
     }

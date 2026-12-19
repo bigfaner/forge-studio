@@ -15,8 +15,9 @@ note: |
   forge-task/forge-dispatch）的公开 API 必须自洽，调用方只依赖该内核 crate 即可完成调用；
   公开面中直接以 forge_infra:: 限定的类型一律报错。公开面 = pub fn（含 where / trait bound）
   与 pub trait 方法签名、pub struct / pub union 的 pub 字段、pub enum 全部变体字段、pub type
-  别名声明、impl <机制层 trait> 的 trait 位置；pub fn 只看签名（参数、返回、where、泛型约束），
-  不看函数体，私有字段与私有项不报。已知保守边界：元组结构体按字段清单级判定（清单里任一字段
+  别名声明、impl <机制层 trait> 的 trait 位置；pub fn 只看签名（参数、返回、where、泛型约束，
+  含参数位与返回位的 impl Trait / abstract_type），不看函数体（函数体由 not-inside-block
+  收窄，valid 用例「pub fn 函数体不报」钉住），私有字段与私有项不报。已知保守边界：元组结构体按字段清单级判定（清单里任一字段
   带 pub 即整清单视为公开，全私有元组不报），混排可见性的元组可能多报。修复：确需暴露的机制能力经本 crate 门面 pub use 再导出，
   以本 crate 的名字出现在公开签名；生产路径提供自洽构造函数，不要求调用方认识机制层。
   已知漏报面：`use forge_infra::X as Y` 别名后的 Y（由短名规则 forge-domain-api-no-infra-leak-
@@ -62,6 +63,15 @@ rule:
             has:
               kind: visibility_modifier
               regex: '^pub$'
+          - inside:
+              stopBy: end
+              kind: abstract_type
+              inside:
+                stopBy: end
+                kind: function_item
+                has:
+                  kind: visibility_modifier
+                  regex: '^pub$'
     - not:
         inside:
           stopBy: end
@@ -147,6 +157,15 @@ rule:
             has:
               kind: visibility_modifier
               regex: '^pub$'
+          - inside:
+              stopBy: end
+              kind: abstract_type
+              inside:
+                stopBy: end
+                kind: function_item
+                has:
+                  kind: visibility_modifier
+                  regex: '^pub$'
     - not:
         inside:
           stopBy: end
@@ -232,6 +251,15 @@ rule:
             has:
               kind: visibility_modifier
               regex: '^pub$'
+          - inside:
+              stopBy: end
+              kind: abstract_type
+              inside:
+                stopBy: end
+                kind: function_item
+                has:
+                  kind: visibility_modifier
+                  regex: '^pub$'
     - not:
         inside:
           stopBy: end
@@ -317,6 +345,15 @@ rule:
             has:
               kind: visibility_modifier
               regex: '^pub$'
+          - inside:
+              stopBy: end
+              kind: abstract_type
+              inside:
+                stopBy: end
+                kind: function_item
+                has:
+                  kind: visibility_modifier
+                  regex: '^pub$'
     - not:
         inside:
           stopBy: end
@@ -402,6 +439,15 @@ rule:
             has:
               kind: visibility_modifier
               regex: '^pub$'
+          - inside:
+              stopBy: end
+              kind: abstract_type
+              inside:
+                stopBy: end
+                kind: function_item
+                has:
+                  kind: visibility_modifier
+                  regex: '^pub$'
     - not:
         inside:
           stopBy: end
