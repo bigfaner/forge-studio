@@ -1,0 +1,516 @@
+//! forge_agents::install 单项入口的集成测试：tempdir 作用户目录与项目目录，
+//! AssetEnv 注入作用域、两个根与时钟；只触技能与专家落点，不触 MCP、hooks、permissions、托管块。
+
+#![expect(clippy::expect_used, reason = "集成测试夹具：expect 失败即测试失败")]
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, TimeZone, Utc};
+use tempfile::TempDir;
+
+use forge_agents::{
+    Agent, EXPERTS, SKILLS, Scope, expert_file,
+    install::{
+        AssetEnv, ExpertRef, InstallRequest, SkillRef, install_expert, install_skill, run,
+        uninstall_expert, uninstall_skill,
+    },
+    render_expert, render_skill_files, tree_digest,
+};
+use forge_infra::ports::{CommandRunner, RunError, RunOutput};
+
+fn fixed_now() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 12, 15, 10, 30, 45)
+        .single()
+        .expect("固定时间应有效")
+}
+
+struct Env {
+    home: TempDir,
+    project: TempDir,
+}
+
+impl Env {
+    fn new() -> Self {
+        Self {
+            home: TempDir::new().expect("临时 HOME"),
+            project: TempDir::new().expect("临时项目"),
+        }
+    }
+
+    fn asset_env(&self, scope: Scope) -> AssetEnv<'_> {
+        AssetEnv {
+            scope,
+            home_root: self.home.path(),
+            project_root: self.project.path(),
+            now_utc: fixed_now(),
+        }
+    }
+}
+
+fn lines(act: impl FnOnce(&mut dyn FnMut(bool, &str))) -> Vec<(bool, String)> {
+    let mut lines = Vec::new();
+    act(&mut |ok, line| lines.push((ok, line.to_owned())));
+    lines
+}
+
+fn layout(agent: Agent, scope: Scope) -> forge_agents::Layout {
+    let def = agent.definition();
+    if scope == Scope::Project {
+        def.install.project
+    } else {
+        def.install.user
+    }
+}
+
+fn scope_root(env: &Env, scope: Scope) -> &Path {
+    if scope == Scope::Project {
+        env.project.path()
+    } else {
+        env.home.path()
+    }
+}
+
+fn read_tree(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn walk(dir: &Path, prefix: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in fs::read_dir(dir).expect("目录应可读") {
+            let entry = entry.expect("条目应可读");
+            let rel = prefix.join(entry.file_name());
+            let file_type = entry.file_type().expect("类型应可读");
+            if file_type.is_dir() {
+                walk(&entry.path(), &rel, out);
+            } else {
+                out.insert(rel, fs::read(entry.path()).expect("文件应可读"));
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(dir, Path::new(""), &mut out);
+    out
+}
+
+fn sample_files() -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    files.insert(
+        PathBuf::from("SKILL.md"),
+        "---\nname: my-skill\n---\n正文\n".as_bytes().to_vec(),
+    );
+    files.insert(
+        PathBuf::from("scripts/run.sh"),
+        vec![
+            0x23, 0x21, 0x2f, 0x62, 0x69, 0x6e, 0x2f, 0x73, 0x68, 0x0a, 0xff, 0xfe, 0x01,
+        ],
+    );
+    files.insert(
+        PathBuf::from("refs/notes/a.md"),
+        "# 笔记\n".as_bytes().to_vec(),
+    );
+    files
+}
+
+#[test]
+fn custom_skill_install_is_byte_exact_and_digest_matches_tree() {
+    let env = Env::new();
+    let agent = Agent::Codex;
+    let files = sample_files();
+
+    let lines = lines(|emit| {
+        let digest = install_skill(
+            agent,
+            &env.asset_env(Scope::User),
+            &SkillRef::Custom {
+                name: "my-skill",
+                files: &files,
+            },
+            emit,
+        )
+        .expect("自定义技能安装应成功");
+        let target_tree = read_tree(
+            &layout(agent, Scope::User)
+                .skill_dir
+                .resolve(scope_root(&env, Scope::User))
+                .join("my-skill"),
+        );
+        assert_eq!(
+            digest.rendered_sha256,
+            tree_digest(&target_tree),
+            "返回摘要应等于落点整树摘要"
+        );
+    });
+
+    assert_eq!(
+        lines,
+        vec![(true, "已安装技能：my-skill".to_owned())],
+        "安装报告应逐行归属 stdout"
+    );
+    let target = layout(agent, Scope::User)
+        .skill_dir
+        .resolve(scope_root(&env, Scope::User))
+        .join("my-skill");
+    assert_eq!(read_tree(&target), files, "落点整树应与正本字节一致");
+}
+
+#[test]
+fn custom_skill_uninstall_removes_whole_tree() {
+    let env = Env::new();
+    let agent = Agent::Codex;
+    let files = sample_files();
+
+    install_skill(
+        agent,
+        &env.asset_env(Scope::User),
+        &SkillRef::Custom {
+            name: "my-skill",
+            files: &files,
+        },
+        &mut |_, _| {},
+    )
+    .expect("安装应成功");
+    let lines = lines(|emit| {
+        uninstall_skill(agent, &env.asset_env(Scope::User), "my-skill", emit).expect("卸载应成功");
+    });
+
+    assert_eq!(lines, vec![(true, "已卸载技能：my-skill".to_owned())]);
+    let target = layout(agent, Scope::User)
+        .skill_dir
+        .resolve(scope_root(&env, Scope::User))
+        .join("my-skill");
+    assert!(!target.exists(), "卸载后落点目录不应存在");
+}
+
+#[test]
+fn custom_expert_install_uninstall_roundtrip_matches_rendered_source() {
+    let env = Env::new();
+    let agent = Agent::Codex;
+    let def = agent.definition();
+    let source = "---\nname: my-expert\ndescription: 自定义专家\n---\n自定义专家正文\n";
+    let agents_dir = layout(agent, Scope::User)
+        .agents_dir
+        .resolve(scope_root(&env, Scope::User));
+
+    let rendered_expected = render_expert(def, source).expect("渲染应成功");
+    let digest = install_expert(
+        agent,
+        &env.asset_env(Scope::User),
+        &ExpertRef::Custom {
+            name: "my-expert",
+            source,
+        },
+        &mut |_, _| {},
+    )
+    .expect("自定义专家安装应成功");
+    let target = expert_file(def, &agents_dir, "my-expert");
+    assert_eq!(
+        fs::read_to_string(&target).expect("专家文件应存在"),
+        rendered_expected,
+        "自定义专家落点应为渲染产物"
+    );
+    assert_eq!(
+        digest.rendered_sha256,
+        hex_sha256(rendered_expected.as_bytes()),
+        "返回摘要应为渲染字节的 sha256"
+    );
+
+    uninstall_expert(
+        agent,
+        &env.asset_env(Scope::User),
+        "my-expert",
+        &mut |_, _| {},
+    )
+    .expect("卸载应成功");
+    assert!(!target.exists(), "卸载后专家文件不应存在");
+}
+
+#[test]
+fn install_rejects_entry_point_file_without_writing() {
+    let env = Env::new();
+    let agent = Agent::Codex;
+    let skill_dir = layout(agent, Scope::User)
+        .skill_dir
+        .resolve(scope_root(&env, Scope::User));
+    fs::create_dir_all(&skill_dir).expect("建目录");
+    let target = skill_dir.join("my-skill");
+    fs::write(&target, "占位普通文件".as_bytes()).expect("种入普通文件");
+
+    let err = install_skill(
+        agent,
+        &env.asset_env(Scope::User),
+        &SkillRef::Custom {
+            name: "my-skill",
+            files: &sample_files(),
+        },
+        &mut |_, _| {},
+    )
+    .expect_err("落点为普通文件应拒装");
+
+    let forge_agents::install::InstallError::Io(e) = &err else {
+        panic!("应归为 IO 错误：{err:?}");
+    };
+    assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
+    assert!(
+        err.to_string().contains("my-skill"),
+        "报告应含条目名：{err}"
+    );
+    assert_eq!(
+        fs::read(&target).expect("原文件应保留"),
+        "占位普通文件".as_bytes(),
+        "拒装应零落盘"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn install_rejects_symlink_in_target_tree_without_writing() {
+    use std::os::unix::fs::symlink;
+
+    let env = Env::new();
+    let agent = Agent::Codex;
+    let skill_dir = layout(agent, Scope::User)
+        .skill_dir
+        .resolve(scope_root(&env, Scope::User));
+    let target = skill_dir.join("my-skill");
+    fs::create_dir_all(&target).expect("建目录");
+    fs::write(target.join("SKILL.md"), "旧内容".as_bytes()).expect("种入旧文件");
+    symlink("/etc/hostname", target.join("escape")).expect("创建符号链接需开发者环境");
+
+    let err = install_skill(
+        agent,
+        &env.asset_env(Scope::User),
+        &SkillRef::Custom {
+            name: "my-skill",
+            files: &sample_files(),
+        },
+        &mut |_, _| {},
+    )
+    .expect_err("落点含符号链接应拒装");
+
+    assert!(
+        err.to_string().contains("my-skill"),
+        "报告应含条目名：{err}"
+    );
+    assert_eq!(
+        fs::read_to_string(target.join("SKILL.md")).expect("旧文件应保留"),
+        "旧内容",
+        "拒装应零落盘"
+    );
+}
+
+#[test]
+fn reinstall_replaces_modified_tree_and_backs_up_on_project_scope() {
+    let env = Env::new();
+    let agent = Agent::Codex;
+    let files = sample_files();
+    let skill_dir = layout(agent, Scope::Project)
+        .skill_dir
+        .resolve(scope_root(&env, Scope::Project));
+    let target = skill_dir.join("my-skill");
+
+    install_skill(
+        agent,
+        &env.asset_env(Scope::Project),
+        &SkillRef::Custom {
+            name: "my-skill",
+            files: &files,
+        },
+        &mut |_, _| {},
+    )
+    .expect("首次安装应成功");
+    fs::write(target.join("SKILL.md"), "被人手改\n".as_bytes()).expect("手改落点");
+    fs::create_dir_all(target.join("extra")).expect("种入多余子目录");
+    fs::write(target.join("extra/orphan.txt"), "孤儿".as_bytes()).expect("种入孤儿文件");
+
+    let lines = lines(|emit| {
+        install_skill(
+            agent,
+            &env.asset_env(Scope::Project),
+            &SkillRef::Custom {
+                name: "my-skill",
+                files: &files,
+            },
+            emit,
+        )
+        .expect("重装应成功");
+    });
+    assert_eq!(
+        read_tree(&target),
+        files,
+        "重装后落点应与应落盘一致，无孤儿"
+    );
+
+    let backup = env
+        .project
+        .path()
+        .join(".forge")
+        .join("backup")
+        .join("codex")
+        .join("2026-12-15T10-30-45Z");
+    assert!(backup.exists(), "项目级冲突应产生备份目录");
+    assert_eq!(
+        fs::read_to_string(backup.join("skills").join("my-skill").join("SKILL.md"))
+            .expect("备份应存在"),
+        "被人手改\n",
+        "备份应含被替换的旧文件"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|(ok, line)| *ok && line.starts_with("已备份冲突技能到：")),
+        "报告应含备份行"
+    );
+}
+
+#[test]
+fn single_entry_does_not_touch_hooks_mcp_permissions_or_managed_block() {
+    let env = Env::new();
+    let agent = Agent::Codex;
+    let scope = Scope::User;
+    let lay = layout(agent, scope);
+    let root = scope_root(&env, scope);
+    let mut sentinels: Vec<(PathBuf, String)> = Vec::new();
+    for (label, path) in [
+        ("hooks", lay.hooks_file.resolve(root)),
+        (
+            "mcp",
+            lay.mcp_file.expect("codex 应有 MCP 配置").resolve(root),
+        ),
+        (
+            "block",
+            lay.agents_md.expect("codex 应有指令文件").resolve(root),
+        ),
+    ] {
+        fs::create_dir_all(path.parent().expect("父目录")).expect("建目录");
+        fs::write(&path, format!("{label} 哨兵\n")).expect("种入哨兵");
+        sentinels.push((path, format!("{label} 哨兵\n")));
+    }
+
+    install_skill(
+        agent,
+        &env.asset_env(scope),
+        &SkillRef::Custom {
+            name: "my-skill",
+            files: &sample_files(),
+        },
+        &mut |_, _| {},
+    )
+    .expect("技能安装应成功");
+    install_expert(
+        agent,
+        &env.asset_env(scope),
+        &ExpertRef::Custom {
+            name: "my-expert",
+            source: "---\nname: my-expert\ndescription: 自定义专家\n---\n正文\n",
+        },
+        &mut |_, _| {},
+    )
+    .expect("专家安装应成功");
+
+    for (path, content) in sentinels {
+        assert_eq!(
+            fs::read_to_string(&path).expect("哨兵文件应保留"),
+            content,
+            "瘦身环境不得触碰 {}",
+            path.display()
+        );
+    }
+}
+
+#[derive(Default)]
+struct FakeRunner;
+
+impl CommandRunner for FakeRunner {
+    fn run(&self, _: &str, _: &[&str], _: Option<&Path>) -> Result<RunOutput, RunError> {
+        Ok(RunOutput {
+            stdout: String::new(),
+            stderr: String::new(),
+            code: 0,
+        })
+    }
+}
+
+fn drive_run(env: &Env, agent: Agent, scope: Scope, uninstall: bool) {
+    let exe = env.home.path().join("bin").join("forge");
+    let request = InstallRequest {
+        scope,
+        uninstall,
+        home_root: env.home.path(),
+        project_root: env.project.path(),
+        exe: &exe,
+        runner: &FakeRunner,
+        claude_command: None,
+        now_utc: fixed_now(),
+        eager_tool_names: &[],
+    };
+    run(agent, &request, &mut |_, _| {}).expect("整体安装/卸载应成功");
+}
+
+fn hex_sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+#[test]
+fn builtin_single_install_matches_run_install_artifacts_byte_for_byte() {
+    let env = Env::new();
+    let agent = Agent::Codex;
+    let scope = Scope::User;
+    let skill_name = SKILLS[0].0;
+    let expert_name = EXPERTS[0].0;
+    let def = agent.definition();
+    let root = scope_root(&env, scope);
+    let skill_target = layout(agent, scope)
+        .skill_dir
+        .resolve(root)
+        .join(skill_name);
+    let expert_target = expert_file(
+        def,
+        &layout(agent, scope).agents_dir.resolve(root),
+        expert_name,
+    );
+
+    drive_run(&env, agent, scope, false);
+    let snapshot = read_tree(&skill_target);
+    let expert_snapshot = fs::read_to_string(&expert_target).expect("专家文件应存在");
+
+    drive_run(&env, agent, scope, true);
+    assert!(!skill_target.exists(), "整体卸载后技能落点应清场");
+
+    let skill_digest = install_skill(
+        agent,
+        &env.asset_env(scope),
+        &SkillRef::Builtin { name: skill_name },
+        &mut |_, _| {},
+    )
+    .expect("内置技能单项安装应成功");
+    install_expert(
+        agent,
+        &env.asset_env(scope),
+        &ExpertRef::Builtin { name: expert_name },
+        &mut |_, _| {},
+    )
+    .expect("内置专家单项安装应成功");
+
+    assert_eq!(
+        read_tree(&skill_target),
+        snapshot,
+        "单项安装与整体安装的技能落点应逐字一致"
+    );
+    assert_eq!(
+        fs::read_to_string(&expert_target).expect("专家文件应存在"),
+        expert_snapshot,
+        "单项安装与整体安装的专家落点应逐字一致"
+    );
+    let rendered = render_skill_files(def, SKILLS[0].1).expect("渲染应成功");
+    let rendered_bytes: BTreeMap<PathBuf, Vec<u8>> = rendered
+        .iter()
+        .map(|(rel, text)| (rel.clone(), text.as_bytes().to_vec()))
+        .collect();
+    assert_eq!(tree_digest(&rendered_bytes), tree_digest(&snapshot));
+    assert_eq!(skill_digest.rendered_sha256, tree_digest(&snapshot));
+}

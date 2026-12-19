@@ -95,7 +95,115 @@ fn allocate_batch_dir(backup_root: &Path, timestamp: &str) -> io::Result<PathBuf
     ))
 }
 
-fn trees_match(target_dir: &Path, desired: &BTreeMap<PathBuf, String>) -> bool {
+pub(crate) fn install_tree_dir(
+    skill_dir: &Path,
+    name: &str,
+    files: &BTreeMap<PathBuf, Vec<u8>>,
+    backup: Option<&mut BackupBatch>,
+) -> io::Result<()> {
+    let target_dir = skill_dir.join(name);
+    match fs::symlink_metadata(&target_dir) {
+        Ok(meta) => {
+            if !meta.file_type().is_dir() {
+                return Err(reject_entry(
+                    name,
+                    &format!("落点不是目录：{}", target_dir.display()),
+                ));
+            }
+            check_regular_tree(&target_dir, name)?;
+            if trees_match(&target_dir, files) {
+                return Ok(());
+            }
+            if let Some(batch) = backup {
+                let batch_dir = batch.ensure_dir()?;
+                copy_tree(&target_dir, &batch_dir.join("skills").join(name))?;
+            }
+            fs::remove_dir_all(&target_dir)?;
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    write_tree_atomically(&target_dir, files)
+}
+
+pub(crate) fn uninstall_tree_dir(skill_dir: &Path, name: &str) -> io::Result<()> {
+    let target_dir = skill_dir.join(name);
+    match fs::symlink_metadata(&target_dir) {
+        Ok(_) => fs::remove_dir_all(&target_dir)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    }
+    super::prune_dir_if_empty(skill_dir);
+    Ok(())
+}
+
+fn reject_entry(name: &str, detail: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, format!("技能 {name}：{detail}"))
+}
+
+fn check_regular_tree(dir: &Path, name: &str) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let path = entry.path();
+        if file_type.is_symlink() {
+            return Err(reject_entry(
+                name,
+                &format!("落点含符号链接：{}", path.display()),
+            ));
+        }
+        if file_type.is_dir() {
+            check_regular_tree(&path, name)?;
+        } else if !file_type.is_file() {
+            return Err(reject_entry(
+                name,
+                &format!("落点含非常规文件：{}", path.display()),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn write_tree_atomically(target: &Path, files: &BTreeMap<PathBuf, Vec<u8>>) -> io::Result<()> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| io::Error::other("目标目录缺少父目录"))?;
+    let target_name = target
+        .file_name()
+        .ok_or_else(|| io::Error::other("目标目录缺少名称"))?
+        .to_string_lossy()
+        .into_owned();
+    let staging = parent.join(format!(".tmp-{target_name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&staging);
+    let staged = stage_tree(&staging, files);
+    match staged {
+        Ok(()) => match fs::rename(&staging, target) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                let _ = fs::remove_dir_all(&staging);
+                Err(e)
+            }
+        },
+        Err(e) => {
+            let _ = fs::remove_dir_all(&staging);
+            Err(e)
+        }
+    }
+}
+
+fn stage_tree(dir: &Path, files: &BTreeMap<PathBuf, Vec<u8>>) -> io::Result<()> {
+    for (rel, bytes) in files {
+        let file = dir.join(rel);
+        let parent = file
+            .parent()
+            .ok_or_else(|| io::Error::other("树内路径缺少父目录"))?;
+        fs::create_dir_all(parent)?;
+        fs::write(&file, bytes)?;
+    }
+    Ok(())
+}
+
+fn trees_match<B: AsRef<[u8]>>(target_dir: &Path, desired: &BTreeMap<PathBuf, B>) -> bool {
     let Ok(meta) = fs::symlink_metadata(target_dir) else {
         return false;
     };
@@ -121,11 +229,11 @@ fn trees_match(target_dir: &Path, desired: &BTreeMap<PathBuf, String>) -> bool {
     desired.iter().all(|(rel, content)| {
         actual_files
             .get(rel)
-            .is_some_and(|bytes| bytes.as_slice() == content.as_bytes())
+            .is_some_and(|bytes| bytes.as_slice() == content.as_ref())
     })
 }
 
-fn collect_expected_dirs(desired: &BTreeMap<PathBuf, String>) -> BTreeSet<PathBuf> {
+fn collect_expected_dirs<B>(desired: &BTreeMap<PathBuf, B>) -> BTreeSet<PathBuf> {
     let mut dirs = BTreeSet::new();
     for rel in desired.keys() {
         let mut cur = rel.parent();

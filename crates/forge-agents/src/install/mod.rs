@@ -12,16 +12,22 @@ mod registry;
 mod render;
 mod skill;
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 
 use forge_infra::ports::{CommandRunner, SystemRunner};
 
-use crate::{Agent, AgentDefinition, DuplicatePolicy, HintScope, McpFormat, SKILLS, Scope, TENETS};
+use crate::capabilities::digests::file_digest;
+use crate::capabilities::tree_digest;
+use crate::{
+    Agent, AgentDefinition, DuplicatePolicy, EXPERTS, HintScope, McpFormat, SKILLS, Scope, TENETS,
+    render_expert,
+};
 
 pub use block::BlockError;
 pub(crate) use block::write_atomic;
@@ -129,6 +135,162 @@ impl fmt::Debug for InstallRequest<'_> {
     }
 }
 
+/// 单项入口的瘦身环境：作用域、两个根与时钟，由调用方注入；
+/// 不含 exe / 执行器 / eager 清单，不做 hooks 校验，不触 MCP 登记、hooks、permissions、托管块。
+#[derive(Clone, Copy, Debug)]
+pub struct AssetEnv<'a> {
+    pub scope: Scope,
+    pub home_root: &'a Path,
+    pub project_root: &'a Path,
+    pub now_utc: DateTime<Utc>,
+}
+
+#[derive(Debug)]
+pub enum SkillRef<'a> {
+    Builtin {
+        name: &'a str,
+    },
+    Custom {
+        name: &'a str,
+        files: &'a BTreeMap<PathBuf, Vec<u8>>,
+    },
+}
+
+#[derive(Debug)]
+pub enum ExpertRef<'a> {
+    Builtin { name: &'a str },
+    Custom { name: &'a str, source: &'a str },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledDigest {
+    pub rendered_sha256: String,
+}
+
+pub fn install_skill(
+    agent: Agent,
+    env: &AssetEnv<'_>,
+    skill: &SkillRef<'_>,
+    emit: &mut dyn FnMut(bool, &str),
+) -> Result<InstalledDigest, InstallError> {
+    let (skill_dir, _) = scope_dirs(agent, env);
+    let (name, files) = match skill {
+        SkillRef::Builtin { name } => {
+            let rendered = render::render_skill_files(
+                agent.definition(),
+                builtin_content(SKILLS, name, "技能")?,
+            )?;
+            (
+                *name,
+                rendered
+                    .iter()
+                    .map(|(rel, text)| (rel.clone(), text.as_bytes().to_vec()))
+                    .collect::<BTreeMap<PathBuf, Vec<u8>>>(),
+            )
+        }
+        SkillRef::Custom { name, files } => (*name, (*files).clone()),
+    };
+    let digest = tree_digest(&files);
+    let mut backup = (env.scope == Scope::Project)
+        .then(|| skill::BackupBatch::new(env.project_root, agent, env.now_utc));
+    skill::install_tree_dir(&skill_dir, name, &files, backup.as_mut())?;
+    report_backup(backup.as_ref(), emit);
+    emit(true, &format!("已安装技能：{name}"));
+    Ok(InstalledDigest {
+        rendered_sha256: digest,
+    })
+}
+
+pub fn uninstall_skill(
+    agent: Agent,
+    env: &AssetEnv<'_>,
+    name: &str,
+    emit: &mut dyn FnMut(bool, &str),
+) -> Result<(), InstallError> {
+    let (skill_dir, _) = scope_dirs(agent, env);
+    if SKILLS.iter().any(|(existing, _)| *existing == name) {
+        skill::uninstall_dir(&skill_dir, name, skill::MANAGED_REL_PATHS)?;
+    } else {
+        skill::uninstall_tree_dir(&skill_dir, name)?;
+    }
+    emit(true, &format!("已卸载技能：{name}"));
+    Ok(())
+}
+
+pub fn install_expert(
+    agent: Agent,
+    env: &AssetEnv<'_>,
+    expert: &ExpertRef<'_>,
+    emit: &mut dyn FnMut(bool, &str),
+) -> Result<InstalledDigest, InstallError> {
+    let (_, agents_dir) = scope_dirs(agent, env);
+    let definition = agent.definition();
+    let (name, source) = match expert {
+        ExpertRef::Builtin { name } => (*name, builtin_content(EXPERTS, name, "专家")?),
+        ExpertRef::Custom { name, source } => (*name, *source),
+    };
+    let rendered = render_expert(definition, source)?;
+    let digest = file_digest(rendered.as_bytes());
+    expert::install_custom(&agents_dir, definition, name, &rendered)?;
+    emit(true, &format!("已安装专家：{name}"));
+    Ok(InstalledDigest {
+        rendered_sha256: digest,
+    })
+}
+
+pub fn uninstall_expert(
+    agent: Agent,
+    env: &AssetEnv<'_>,
+    name: &str,
+    emit: &mut dyn FnMut(bool, &str),
+) -> Result<(), InstallError> {
+    let (_, agents_dir) = scope_dirs(agent, env);
+    expert::uninstall_one(&agents_dir, agent.definition(), name)?;
+    emit(true, &format!("已卸载专家：{name}"));
+    Ok(())
+}
+
+fn scope_dirs(agent: Agent, env: &AssetEnv<'_>) -> (PathBuf, PathBuf) {
+    let definition = agent.definition();
+    let layout = if env.scope == Scope::Project {
+        definition.install.project
+    } else {
+        definition.install.user
+    };
+    let root = if env.scope == Scope::Project {
+        env.project_root
+    } else {
+        env.home_root
+    };
+    (
+        layout.skill_dir.resolve(root),
+        layout.agents_dir.resolve(root),
+    )
+}
+
+fn builtin_content<'a>(
+    table: &'a [(&'static str, &'static str)],
+    name: &str,
+    kind: &str,
+) -> Result<&'a str, InstallError> {
+    table
+        .iter()
+        .find(|(existing, _)| *existing == name)
+        .map(|(_, content)| *content)
+        .ok_or_else(|| {
+            InstallError::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("未知{kind}条目：{name}"),
+            ))
+        })
+}
+
+fn report_backup(backup: Option<&skill::BackupBatch>, emit: &mut dyn FnMut(bool, &str)) {
+    if let Some(dir) = backup.and_then(skill::BackupBatch::created_dir) {
+        emit(true, &format!("已备份冲突技能到：{}", dir.display()));
+    }
+}
+
 /// 输出经 `emit(to_stdout, line)` 报告，供调用方装配到标准输出或收集器。
 pub fn run(
     agent: Agent,
@@ -224,12 +386,12 @@ pub fn run(
 
 /// 落点表的解析值：按作用域根目录一次解析，编排内不再触碰相对路径。
 struct ResolvedPaths {
-    mcp_file: Option<std::path::PathBuf>,
-    agents_md: Option<std::path::PathBuf>,
-    skill_dir: std::path::PathBuf,
-    agents_dir: std::path::PathBuf,
-    permissions_file: Option<std::path::PathBuf>,
-    hooks_file: std::path::PathBuf,
+    mcp_file: Option<PathBuf>,
+    agents_md: Option<PathBuf>,
+    skill_dir: PathBuf,
+    agents_dir: PathBuf,
+    permissions_file: Option<PathBuf>,
+    hooks_file: PathBuf,
 }
 
 fn resolve_paths(layout: &crate::Layout, root: &Path) -> ResolvedPaths {
