@@ -1226,8 +1226,9 @@ impl ExpertsPage {
                 .into_any_element()
             })
             .collect();
-        v_flex()
+        div()
             .id("expert-list")
+            .test_support()
             .size_full()
             .overflow_y_scroll()
             .py(px(6.))
@@ -1718,17 +1719,15 @@ impl Render for ExpertsPage {
             .child(header)
             .child(
                 div().relative().flex_1().min_h_0().child(
-                    div().flex_1().min_h_0().child(
-                        h_resizable("experts-split")
-                            .child(
-                                resizable_panel()
-                                    .size(px(285.))
-                                    .flex_none()
-                                    .self_stretch()
-                                    .child(list),
-                            )
-                            .child(resizable_panel().self_stretch().child(detail)),
-                    ),
+                    h_resizable("experts-split")
+                        .child(
+                            resizable_panel()
+                                .size(px(285.))
+                                .flex_none()
+                                .self_stretch()
+                                .child(list),
+                        )
+                        .child(resizable_panel().self_stretch().child(detail)),
                 ),
             )
             .children(panel)

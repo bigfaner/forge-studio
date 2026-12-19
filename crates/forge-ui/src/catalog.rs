@@ -135,14 +135,14 @@ fn custom_entries(
 }
 
 #[must_use]
-pub fn skill_view(agent_ix: usize, root: &Path, name: &str) -> forge_agents::SkillView {
+pub fn skill_view(
+    agent_ix: usize,
+    root: &Path,
+    name: &str,
+    canonical: &str,
+) -> forge_agents::SkillView {
     let agent = AGENTS.get(agent_ix).copied().unwrap_or(AGENTS[0]);
-    forge_agents::skill_view(
-        agent.definition(),
-        root,
-        name,
-        skill_source(name).unwrap_or(""),
-    )
+    forge_agents::skill_view(agent.definition(), root, name, canonical)
 }
 
 #[must_use]
@@ -234,13 +234,6 @@ pub fn expert_note_fields(view: &forge_agents::ExpertView) -> Vec<widgets::NoteF
         });
     }
     fields
-}
-
-fn skill_source(name: &str) -> Option<&'static str> {
-    SKILLS
-        .iter()
-        .find(|(skill, _)| *skill == name)
-        .map(|(_, source)| *source)
 }
 
 fn expert_source(name: &str) -> Option<&'static str> {

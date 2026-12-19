@@ -69,6 +69,7 @@ pub struct SkillsState {
     pub selected: Option<String>,
     pub query: String,
     pub view: SkillView,
+    pub view_file: PathBuf,
     pub preview_agent_ix: usize,
     pub panel: widgets::FloatingPanelState,
     pub edit: Option<EditDraft>,
@@ -216,6 +217,7 @@ pub enum WriteJob {
 #[derive(Clone, Debug, PartialEq)]
 pub enum SkillsEvent {
     Select(Option<String>),
+    SelectViewFile(PathBuf),
     Query(String),
     SetView(SkillView),
     SetPreviewAgent(usize),
@@ -249,6 +251,7 @@ impl SkillsState {
             selected: entries.first().map(|entry| entry.name.clone()),
             query: String::new(),
             view: SkillView::Source,
+            view_file: PathBuf::from("SKILL.md"),
             preview_agent_ix: 0,
             panel: widgets::FloatingPanelState::docked(),
             edit: None,
@@ -269,7 +272,11 @@ impl SkillsState {
     pub fn apply(self, event: SkillsEvent, entries: &[Entry]) -> Self {
         let mut state = self;
         match event {
-            SkillsEvent::Select(selection) => state.selected = selection,
+            SkillsEvent::Select(selection) => {
+                state.selected = selection;
+                state.view_file = PathBuf::from("SKILL.md");
+            }
+            SkillsEvent::SelectViewFile(path) => state.view_file = path,
             SkillsEvent::Query(query) => {
                 state.query = query;
                 if !state.selected_is_visible(entries) {
@@ -396,7 +403,7 @@ impl SkillsState {
 }
 
 #[must_use]
-pub fn tree_nodes(files: &BTreeMap<PathBuf, String>) -> Vec<widgets::FileNode> {
+pub fn tree_nodes<V>(files: &BTreeMap<PathBuf, V>) -> Vec<widgets::FileNode> {
     let mut paths: BTreeSet<PathBuf> = BTreeSet::new();
     for path in files.keys() {
         let mut ancestors = PathBuf::new();
@@ -589,6 +596,29 @@ fn skill_source(name: &str) -> Option<&'static str> {
         .iter()
         .find(|(skill, _)| *skill == name)
         .map(|(_, source)| *source)
+}
+
+pub fn view_source_files(
+    entry: &Entry,
+    forge_home: &Path,
+) -> Result<BTreeMap<PathBuf, String>, String> {
+    match entry.origin {
+        catalog::Origin::Builtin => {
+            let mut files = BTreeMap::new();
+            files.insert(
+                PathBuf::from("SKILL.md"),
+                skill_source(&entry.name).unwrap_or("").to_string(),
+            );
+            Ok(files)
+        }
+        catalog::Origin::Custom => capabilities::read_skill(forge_home, &entry.name)
+            .map(|raw| {
+                raw.into_iter()
+                    .map(|(path, bytes)| (path, String::from_utf8_lossy(&bytes).into_owned()))
+                    .collect()
+            })
+            .map_err(|error| error.to_string()),
+    }
 }
 
 fn agent_render_block(cx: &App, view: &forge_agents::SkillView) -> AnyElement {
@@ -1409,8 +1439,29 @@ impl SkillsPage {
         let Some(name) = self.state.selected.as_deref() else {
             return Vec::new();
         };
-        let view = catalog::skill_view(self.state.preview_agent_ix, &catalog::user_root(), name);
+        let entries = catalog::skills();
+        let Some(entry) = entries.iter().find(|entry| entry.name == name) else {
+            return Vec::new();
+        };
+        let canonical = view_source_files(entry, &catalog::forge_home())
+            .ok()
+            .and_then(|files| files.get(Path::new("SKILL.md")).cloned())
+            .unwrap_or_default();
+        let view = catalog::skill_view(
+            self.state.preview_agent_ix,
+            &catalog::user_root(),
+            name,
+            &canonical,
+        );
         catalog::skill_note_fields(&view)
+    }
+
+    fn select_view_file(&mut self, rel: &str, cx: &mut Context<Self>) {
+        self.state = self.state.clone().apply(
+            SkillsEvent::SelectViewFile(PathBuf::from(rel)),
+            &catalog::skills(),
+        );
+        cx.notify();
     }
 
     fn panel_up_listener(
@@ -1473,8 +1524,9 @@ impl SkillsPage {
                 .into_any_element()
             })
             .collect();
-        v_flex()
+        div()
             .id("skill-list")
+            .test_support()
             .size_full()
             .overflow_y_scroll()
             .py(px(6.))
@@ -1823,19 +1875,46 @@ impl SkillsPage {
             &open_install,
             &open_edit,
         );
-        let files = vec![widgets::FileNode {
-            rel: "SKILL.md".to_string(),
-            name: "SKILL.md".to_string(),
-            depth: 0,
-        }];
+        let files = match view_source_files(&entry, &catalog::forge_home()) {
+            Ok(files) => files,
+            Err(error) => {
+                let mut files = BTreeMap::new();
+                files.insert(
+                    PathBuf::from("SKILL.md"),
+                    format!("读取技能正本失败：{error}"),
+                );
+                files
+            }
+        };
+        let nodes = tree_nodes(&files);
+        let active = if files.contains_key(&self.state.view_file) {
+            self.state.view_file.clone()
+        } else {
+            PathBuf::from("SKILL.md")
+        };
         let view = self.state.view;
         let preview_agent_ix = self.state.preview_agent_ix;
-        let skill_view = catalog::skill_view(preview_agent_ix, root, &name);
+        let skill_view = catalog::skill_view(
+            preview_agent_ix,
+            root,
+            &name,
+            files.get(Path::new("SKILL.md")).map_or("", String::as_str),
+        );
         let target_dir =
             (view == SkillView::AgentRender).then(|| skill_view.target_dir.display().to_string());
         let toolbar = self.render_toolbar(view, target_dir, cx);
-        let tree = widgets::file_list(cx, "", &files, Some("SKILL.md"), |_, _, _| {});
-        let source = skill_source(&name).unwrap_or("");
+        let page_tree = cx.entity();
+        let active_rel = active.display().to_string();
+        let tree = widgets::file_list(
+            cx,
+            "",
+            &nodes,
+            Some(active_rel.as_str()),
+            move |rel: &str, _, cx: &mut App| {
+                page_tree.update(cx, |page, cx| page.select_view_file(rel, cx));
+            },
+        );
+        let source = files.get(&active).map_or("", String::as_str);
         let note_fields = catalog::skill_note_fields(&skill_view);
         let show_panel = note_panel_visible(view, &note_fields);
         let content = match view {
@@ -2027,17 +2106,15 @@ impl Render for SkillsPage {
                     .flex_1()
                     .min_h_0()
                     .child(
-                        div().flex_1().min_h_0().child(
-                            h_resizable("skills-split")
-                                .child(
-                                    resizable_panel()
-                                        .size(px(285.))
-                                        .flex_none()
-                                        .self_stretch()
-                                        .child(list),
-                                )
-                                .child(resizable_panel().self_stretch().child(detail)),
-                        ),
+                        h_resizable("skills-split")
+                            .child(
+                                resizable_panel()
+                                    .size(px(285.))
+                                    .flex_none()
+                                    .self_stretch()
+                                    .child(list),
+                            )
+                            .child(resizable_panel().self_stretch().child(detail)),
                     )
                     .children(panel),
             )
@@ -2069,6 +2146,60 @@ mod tests {
 
     fn apply(initial: &SkillsState, event: SkillsEvent, list: &[Entry]) -> SkillsState {
         initial.clone().apply(event, list)
+    }
+
+    #[test]
+    fn view_source_files_custom_entry_reads_canonical_tree() {
+        let home = tempfile::tempdir().expect("home tempdir");
+        let name = "view-skill";
+        let mut files = BTreeMap::new();
+        files.insert(
+            PathBuf::from("SKILL.md"),
+            format!("---\nname: {name}\ndescription: 测试\n---\n\n正文").into_bytes(),
+        );
+        files.insert(PathBuf::from("refs/notes.md"), "备注".as_bytes().to_vec());
+        capabilities::create_skill(home.path(), name).expect("create skill");
+        capabilities::save_skill(home.path(), name, &files).expect("save skill");
+        let custom = Entry {
+            origin: catalog::Origin::Custom,
+            ..entry(name, "测试")
+        };
+        let source_files = view_source_files(&custom, home.path()).expect("read tree");
+        let paths: Vec<PathBuf> = source_files.keys().cloned().collect();
+        assert_eq!(
+            paths,
+            vec![PathBuf::from("SKILL.md"), PathBuf::from("refs/notes.md")]
+        );
+        assert_eq!(
+            source_files
+                .get(Path::new("refs/notes.md"))
+                .map(String::as_str),
+            Some("备注")
+        );
+    }
+
+    #[test]
+    fn view_source_files_builtin_entry_returns_embedded_single_file() {
+        let home = tempfile::tempdir().expect("home tempdir");
+        let (name, source) = SKILLS[0];
+        let source_files = view_source_files(&entry(name, "内置"), home.path()).expect("read");
+        assert_eq!(source_files.len(), 1);
+        assert_eq!(
+            source_files.get(Path::new("SKILL.md")).map(String::as_str),
+            Some(source)
+        );
+    }
+
+    #[test]
+    fn select_view_file_records_path_and_select_resets_it() {
+        let state = apply(
+            &SkillsState::initial(&[]),
+            SkillsEvent::SelectViewFile(PathBuf::from("refs/notes.md")),
+            &[],
+        );
+        assert_eq!(state.view_file, PathBuf::from("refs/notes.md"));
+        let state = apply(&state, SkillsEvent::Select(Some("a".into())), &[]);
+        assert_eq!(state.view_file, PathBuf::from("SKILL.md"));
     }
 
     #[test]

@@ -354,6 +354,28 @@ fn scroll_content() -> Step {
     }
 }
 
+fn scroll_list(list_id: &'static str) -> Step {
+    Step::Scroll {
+        control: "左侧条目列表",
+        at: Anchor::By(ElementId::from(list_id)),
+        delta: point(px(0.), px(1000.)),
+    }
+}
+
+fn expect_list_bounded(list_id: &'static str, viewport_height: Pixels) -> Step {
+    Step::Act {
+        describe: "列表容器高度被视口约束（溢出可滚动）",
+        action: Box::new(move |_, window, _| {
+            let bounds = window.find(ElementId::from(list_id)).bounds();
+            assert!(
+                bounds.origin.y + bounds.size.height <= viewport_height
+                    && bounds.size.height < px(1500.),
+                "列表容器应被视口高度约束（溢出可滚动），实际 bounds {bounds:?}"
+            );
+        }),
+    }
+}
+
 fn scenario(name: &'static str, steps: Vec<Step>) -> Scenario {
     Scenario {
         name,
@@ -378,6 +400,10 @@ fn skills_view_scenarios() -> Vec<Scenario> {
             },
             scroll_content(),
             Step::Snapshot("default-scrolled"),
+            scroll_list("skill-list"),
+            scroll_list("skill-list"),
+            Step::Snapshot("list-scrolled"),
+            expect_list_bounded("skill-list", STUDIO_SIZE.height),
             click(
                 "技能搜索框",
                 Anchor::At(point(STUDIO_SIZE.width - px(101.), px(59.))),
@@ -650,6 +676,10 @@ fn experts_scenarios() -> Vec<Scenario> {
             vec![
                 click("侧栏导航 → 专家团", nav("nav-20")),
                 Step::ExpectState(Box::new(expect_experts_markdown_preview)),
+                scroll_list("expert-list"),
+                scroll_list("expert-list"),
+                Step::Snapshot("markdown-preview-list-scrolled"),
+                expect_list_bounded("expert-list", STUDIO_SIZE.height),
                 Step::Snapshot("markdown-preview-frontmatter-table"),
             ],
         ),
