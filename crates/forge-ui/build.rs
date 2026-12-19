@@ -3,11 +3,11 @@ fn main() {
     if !windows {
         return;
     }
-    if winresource::WindowsResource::new()
+    if let Err(error) = winresource::WindowsResource::new()
         .set_icon("assets/studio-icon.ico")
         .compile()
-        .is_err()
     {
+        eprintln!("forge-ui winresource compile failed: {error}");
         std::process::exit(1);
     }
 }
