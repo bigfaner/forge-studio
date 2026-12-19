@@ -1,0 +1,25 @@
+id: forge-ui-page-no-direct-tag
+valid:
+  - |
+    use gpui_kit::component::button::Button;
+    use gpui_kit::component::{h_flex, v_flex};
+    fn row(cx: &gpui_kit::App) -> impl IntoElement {
+        h_flex().child(Button::new("ok")).child(crate::widgets::status_tag(cx))
+    }
+  - |
+    // 注释里的 tag::Tag 不是代码取用
+    fn s() -> &'static str { "tag::Tag 字符串字面量不报" }
+  - |
+    use gpui_kit::component::tag::TagVariants as _;
+    fn v(t: gpui_kit::component::tag::TagVariant) -> bool { t.is_success() }
+invalid:
+  - |
+    use gpui_kit::component::tag::Tag;
+  - |
+    use gpui_kit::component::tag::{Tag, TagVariants};
+  - |
+    use gpui_kit::component::{h_flex, tag::Tag};
+  - |
+    fn chip() -> impl IntoElement {
+        gpui_kit::component::tag::Tag::new("ok")
+    }

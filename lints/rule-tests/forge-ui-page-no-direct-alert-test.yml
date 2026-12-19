@@ -1,0 +1,24 @@
+id: forge-ui-page-no-direct-alert
+valid:
+  - |
+    use gpui_kit::component::{h_flex, v_flex};
+    fn bar(cx: &gpui_kit::App) -> impl IntoElement {
+        v_flex().child(crate::widgets::danger_alert("失败", cx))
+    }
+  - |
+    // 注释里的 alert::Alert 不是代码取用
+    fn s() -> &'static str { "alert::Alert 字符串字面量不报" }
+  - |
+    use gpui_kit::component::notification::Notification;
+    fn n() -> Notification { Notification::new("saved") }
+invalid:
+  - |
+    use gpui_kit::component::alert::Alert;
+  - |
+    use gpui_kit::component::alert::{Alert, AlertVariants};
+  - |
+    use gpui_kit::component::{h_flex, alert::Alert};
+  - |
+    fn tip() -> impl IntoElement {
+        gpui_kit::component::alert::Alert::warning("注意")
+    }

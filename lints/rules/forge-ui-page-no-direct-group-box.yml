@@ -1,0 +1,17 @@
+id: forge-ui-page-no-direct-group-box
+language: Rust
+severity: error
+files:
+  - "crates/forge-ui/src/*_page.rs"
+  - "crates/forge-ui/src/shell.rs"
+message: "页面文件直接取用 gpui-kit GroupBox；分组框必须经 widgets 预设"
+note: |
+  修复：改用 forge-ui widgets 预设（widgets::section_block），页面只传语义不传样式。
+  漏报边界：宏定义体内的路径、页面内间接包装函数、通配导入（use gpui_kit::component::group_box::*）不被本规则命中，由 G2 结构规则与评审兜底。
+  将来出现合法直用场景，走显式豁免清单并经评审批准，不放宽本规则特征。
+rule:
+  any:
+    - kind: scoped_identifier
+      regex: '\bgroup_box::(GroupBox|GroupBoxVariants)\b'
+    - kind: use_declaration
+      regex: '\bgroup_box::\{[^{}]*\b(GroupBox|GroupBoxVariants)\b'

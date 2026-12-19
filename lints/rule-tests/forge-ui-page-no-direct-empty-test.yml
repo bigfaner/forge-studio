@@ -1,0 +1,22 @@
+id: forge-ui-page-no-direct-empty
+valid:
+  - |
+    use gpui_kit::component::{h_flex, v_flex};
+    fn page(cx: &gpui_kit::App) -> impl IntoElement {
+        v_flex().child(crate::widgets::empty_state("暂无数据", cx))
+    }
+  - |
+    // 注释里的 empty::Empty 不是代码取用
+    fn s() -> &'static str { "empty::Empty 字符串字面量不报" }
+  - |
+    use gpui_kit::component::dialog::DialogFooter;
+    fn f() -> DialogFooter { DialogFooter::default() }
+invalid:
+  - |
+    use gpui_kit::component::empty::{Empty, EmptyHeader, EmptyTitle};
+  - |
+    use gpui_kit::component::{h_flex, empty::EmptyContent};
+  - |
+    fn blank() -> impl IntoElement {
+        gpui_kit::component::empty::Empty::new()
+    }

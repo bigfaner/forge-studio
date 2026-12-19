@@ -1,0 +1,22 @@
+id: forge-ui-page-no-direct-description-list
+valid:
+  - |
+    use gpui_kit::component::{h_flex, v_flex};
+    fn table(cx: &gpui_kit::App) -> impl IntoElement {
+        v_flex().child(crate::widgets::frontmatter_table(&[], cx))
+    }
+  - |
+    // 注释里的 description_list::DescriptionList 不是代码取用
+    fn s() -> &'static str { "description_list::DescriptionList 字符串字面量不报" }
+  - |
+    use gpui_kit::component::table::{Column, DataTable};
+    fn t() -> Column { Column::new("name") }
+invalid:
+  - |
+    use gpui_kit::component::description_list::{DescriptionList, DescriptionItem};
+  - |
+    use gpui_kit::component::{h_flex, description_list::DescriptionText};
+  - |
+    fn kv() -> impl IntoElement {
+        gpui_kit::component::description_list::DescriptionList::new()
+    }

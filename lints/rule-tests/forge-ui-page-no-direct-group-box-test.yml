@@ -1,0 +1,26 @@
+id: forge-ui-page-no-direct-group-box
+valid:
+  - |
+    use gpui_kit::component::{h_flex, v_flex};
+    fn group(cx: &gpui_kit::App) -> impl IntoElement {
+        v_flex().child(crate::widgets::section_block("标题", cx))
+    }
+  - |
+    // 注释里的 group_box::GroupBox 不是代码取用
+    fn s() -> &'static str { "group_box::GroupBox 字符串字面量不报" }
+  - |
+    use gpui_kit::component::sidebar::{Sidebar, SidebarMenu};
+    fn sb() -> Sidebar { Sidebar::new() }
+invalid:
+  - |
+    use gpui_kit::component::group_box::GroupBox;
+  - |
+    use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants};
+  - |
+    use gpui_kit::component::{h_flex, group_box::GroupBox};
+  - |
+    use gpui_kit::component::group_box::GroupBoxVariants as _;
+  - |
+    fn box_() -> impl IntoElement {
+        gpui_kit::component::group_box::GroupBox::primary()
+    }

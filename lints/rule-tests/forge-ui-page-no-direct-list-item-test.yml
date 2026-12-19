@@ -1,0 +1,24 @@
+id: forge-ui-page-no-direct-list-item
+valid:
+  - |
+    use gpui_kit::component::{h_flex, v_flex};
+    fn card(cx: &gpui_kit::App) -> impl IntoElement {
+        v_flex().child(crate::widgets::entry_card(cx))
+    }
+  - |
+    // 注释里的 list::ListItem 不是代码取用
+    fn s() -> &'static str { "list::ListItem 字符串字面量不报" }
+  - |
+    use gpui_kit::component::resizable::{h_resizable, resizable_panel};
+    fn r() -> impl IntoElement { h_resizable("pane") }
+invalid:
+  - |
+    use gpui_kit::component::list::ListItem;
+  - |
+    use gpui_kit::component::list::{ListItem, ListState};
+  - |
+    use gpui_kit::component::{h_flex, list::ListItem};
+  - |
+    fn item() -> impl IntoElement {
+        gpui_kit::component::list::ListItem::new("entry-1")
+    }

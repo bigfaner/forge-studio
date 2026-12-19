@@ -1,0 +1,24 @@
+id: forge-ui-page-no-direct-clipboard
+valid:
+  - |
+    use gpui_kit::component::{h_flex, v_flex};
+    fn row(cx: &gpui_kit::App) -> impl IntoElement {
+        h_flex().child(crate::widgets::copy_button("abc", "copy-1", cx))
+    }
+  - |
+    // 注释里的 clipboard::Clipboard 不是代码取用
+    fn s() -> &'static str { "clipboard::Clipboard 字符串字面量不报" }
+  - |
+    use gpui_kit::component::button::Button;
+    fn b() -> Button { Button::new("copy") }
+invalid:
+  - |
+    use gpui_kit::component::clipboard::Clipboard;
+  - |
+    use gpui_kit::component::clipboard::{Clipboard, ClipboardVariants};
+  - |
+    use gpui_kit::component::{h_flex, clipboard::Clipboard};
+  - |
+    fn cp() -> impl IntoElement {
+        gpui_kit::component::clipboard::Clipboard::new("abc")
+    }
