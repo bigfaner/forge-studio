@@ -79,3 +79,8 @@ rest_pat_in_fully_bound_structs = "warn"
 mem_forget = "warn"
 rc_buffer = "warn"
 rc_mutex = "warn"
+
+[profile.walkthrough]
+inherits = "release"
+opt-level = 1
+debug = 1

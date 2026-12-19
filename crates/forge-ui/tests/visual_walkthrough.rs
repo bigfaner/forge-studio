@@ -1,4 +1,4 @@
-//! 进程内视觉走查入口：`cargo test -p forge-ui --test visual_walkthrough -- --run`（缺省零开销返回）。
+//! 进程内视觉走查入口：`cargo test -p forge-ui --profile walkthrough --test visual_walkthrough -- --run`（缺省零开销返回）。`walkthrough` profile 继承 release、opt-level 1、带调试信息：GPUI 需要优化后才能代表真实渲染，但 full release 编译要 15s+，opt-level 1 约 5s 且画面像素等价。
 
 #[path = "visual/harness.rs"]
 mod harness;
