@@ -1,15 +1,13 @@
-use forge_lints::commit_msg::check_commit_msg;
 use forge_lints::FsProbe;
+use forge_lints::commit_msg::check_commit_msg;
 
 fn repo_root() -> std::path::PathBuf {
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let root = manifest_dir
-        .parent()
-        .expect("manifest dir has parent")
-        .to_path_buf();
+    let root = manifest_dir.parent().unwrap_or(manifest_dir).to_path_buf();
     assert!(
         root.join("Cargo.toml").is_file() && root.join("lints").is_dir(),
-        "workspace root not found at {root:?}"
+        "workspace root not found at {}",
+        root.display()
     );
     root
 }
@@ -24,7 +22,10 @@ fn real_layout_accepts_existing_crates() {
     for owner in ["forge-db", "forge-cli", "forge-agents", "forge-infra"] {
         let line = format!("feat({owner}): real layout probe");
         let errors = check_commit_msg(&line, &probe);
-        assert!(errors.is_empty(), "expected `{line}` to pass, got {errors:?}");
+        assert!(
+            errors.is_empty(),
+            "expected `{line}` to pass, got {errors:?}"
+        );
     }
 }
 
@@ -34,7 +35,10 @@ fn real_layout_accepts_existing_spec_slug() {
     for owner in ["forge-studio", "commit-owner-key-hook"] {
         let line = format!("fix({owner}): real layout probe");
         let errors = check_commit_msg(&line, &probe);
-        assert!(errors.is_empty(), "expected `{line}` to pass, got {errors:?}");
+        assert!(
+            errors.is_empty(),
+            "expected `{line}` to pass, got {errors:?}"
+        );
     }
 }
 
@@ -42,7 +46,10 @@ fn real_layout_accepts_existing_spec_slug() {
 fn real_layout_accepts_task_card_of_existing_spec() {
     let probe = real_probe();
     let errors = check_commit_msg("fix(forge-studio/1.1): real layout probe", &probe);
-    assert!(errors.is_empty(), "expected task card to pass, got {errors:?}");
+    assert!(
+        errors.is_empty(),
+        "expected task card to pass, got {errors:?}"
+    );
 }
 
 #[test]
@@ -79,8 +86,7 @@ fn real_layout_rejects_wrong_case_crate_even_on_case_insensitive_fs() {
 
 #[test]
 fn repo_root_from_locates_workspace_root_from_lints_dir() {
-    let root = forge_lints::commit_msg::repo_root_from(std::path::Path::new(env!(
-        "CARGO_MANIFEST_DIR"
-    )));
+    let root =
+        forge_lints::commit_msg::repo_root_from(std::path::Path::new(env!("CARGO_MANIFEST_DIR")));
     assert_eq!(root.as_deref(), Some(repo_root().as_path()));
 }
