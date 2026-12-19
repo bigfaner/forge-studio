@@ -74,6 +74,28 @@ pub fn registry() -> Vec<DirKeyEntry> {
             resolve: |sources, _resolved, _params| Ok(sources.forge_home.clone()),
         },
         DirKeyEntry {
+            key: "capabilities.home",
+            description: "自定义技能与专家正本根目录（capabilities/，含 skills/、experts/、manifest.json、digests.json）",
+            deps: &["forge.home"],
+            params: &[],
+            resolve: |_sources, resolved, _params| {
+                let home = resolved.get("forge.home").ok_or(DirError::UnresolvedDep {
+                    key: "capabilities.home",
+                    dep: "forge.home".to_owned(),
+                })?;
+                Ok(home.join("capabilities"))
+            },
+        },
+    ]
+    .into_iter()
+    .chain(project_entries())
+    .chain(task_loop_entries())
+    .collect()
+}
+
+fn project_entries() -> Vec<DirKeyEntry> {
+    vec![
+        DirKeyEntry {
             key: "project.runtime_dir",
             description: "项目运行时产物根目录",
             deps: &["forge.home", "projectRoot"],
@@ -159,9 +181,6 @@ pub fn registry() -> Vec<DirKeyEntry> {
             },
         },
     ]
-    .into_iter()
-    .chain(task_loop_entries())
-    .collect()
 }
 
 fn task_loop_entries() -> Vec<DirKeyEntry> {

@@ -1,4 +1,4 @@
-//! 目录键注册表契约测试：十一键、描述文本逐字一致、解析规则与缺参形态。
+//! 目录键注册表契约测试：十二键、描述文本逐字一致、解析规则与缺参形态。
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -19,12 +19,13 @@ fn empty_params() -> DirParams {
 }
 
 #[test]
-fn registry_holds_exactly_eleven_keys_in_order() {
+fn registry_holds_exactly_twelve_keys_in_order() {
     let keys: Vec<&str> = registry().iter().map(|e| e.key).collect();
     assert_eq!(
         keys,
         vec![
             "forge.home",
+            "capabilities.home",
             "project.runtime_dir",
             "project.docs_dir",
             "project.probes_dir",
@@ -49,6 +50,10 @@ fn descriptions_are_verbatim_with_reference() {
             .map_or("", |e| e.description)
     };
     assert_eq!(description_of("forge.home"), "forge 根");
+    assert_eq!(
+        description_of("capabilities.home"),
+        "自定义技能与专家正本根目录（capabilities/，含 skills/、experts/、manifest.json、digests.json）"
+    );
     assert_eq!(
         description_of("project.runtime_dir"),
         "项目运行时产物根目录"
@@ -85,6 +90,10 @@ fn paramless_keys_resolve_to_expected_paths() -> Result<(), Box<dyn Error>> {
             .unwrap_or_else(|| PathBuf::from("<missing>"))
     };
     assert_eq!(dir_of("forge.home"), PathBuf::from(r"X:\forge-home"));
+    assert_eq!(
+        dir_of("capabilities.home"),
+        PathBuf::from(r"X:\forge-home").join("capabilities")
+    );
     assert_eq!(
         dir_of("project.runtime_dir"),
         PathBuf::from(r"X:\forge-home")
@@ -180,7 +189,23 @@ fn unknown_key_error_carries_valid_keys() {
     };
     assert_eq!(err.code(), "ERR_DIR_PATH_INVALID");
     assert!(err.to_string().contains("bogus.key"));
-    assert_eq!(valid.len(), 11);
+    assert_eq!(valid.len(), 12);
+}
+
+#[test]
+fn capabilities_home_without_forged_home_dep_is_unresolved_dep() {
+    let entry = registry()
+        .into_iter()
+        .find(|e| e.key == "capabilities.home")
+        .expect("capabilities.home 条目应存在");
+    let resolved = BTreeMap::new();
+    let err = entry
+        .resolve(&sources(), &resolved, &empty_params())
+        .expect_err("缺 forge.home 解析应失败");
+    assert!(
+        matches!(err, DirError::UnresolvedDep { key: "capabilities.home", ref dep } if dep == "forge.home")
+    );
+    assert_eq!(err.code(), "ERR_DIR_PATH_INVALID");
 }
 
 #[test]

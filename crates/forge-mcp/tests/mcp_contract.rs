@@ -1115,7 +1115,7 @@ fn assert_dir(actual: &Value, expected: &Path) {
 }
 
 #[tokio::test]
-async fn forge_dirs_lists_all_eleven_keys_with_resolved_paths() {
+async fn forge_dirs_lists_all_twelve_keys_with_resolved_paths() {
     let session = session();
     let value = call_dir(
         &session,
@@ -1126,8 +1126,12 @@ async fn forge_dirs_lists_all_eleven_keys_with_resolved_paths() {
     .expect("forge_dirs 应成功");
     assert_eq!(value["ok"], true);
     let paths = value["paths"].as_array().expect("paths 应为数组");
-    assert_eq!(paths.len(), 11, "注册表恰十一键：{value}");
+    assert_eq!(paths.len(), 12, "注册表恰十二键：{value}");
     assert_dir(&dir_row(&value, "forge.home")["dir"], &session.forge_home);
+    assert_dir(
+        &dir_row(&value, "capabilities.home")["dir"],
+        &session.forge_home.join("capabilities"),
+    );
     assert_dir(
         &dir_row(&value, "project.probes_dir")["dir"],
         &session.project_root.join(".forge/probes"),

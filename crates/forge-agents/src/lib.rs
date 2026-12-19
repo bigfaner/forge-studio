@@ -3,6 +3,7 @@
 
 mod agents;
 mod assets;
+pub mod capabilities;
 mod definition;
 mod envelope;
 mod format;
@@ -15,6 +16,7 @@ mod render;
 pub mod views;
 
 pub use assets::{EXPERTS, SKILLS, TENETS};
+pub use capabilities::{CapabilityError, CapabilityKind, CustomEntry, tree_digest};
 pub use definition::{
     AGENTS, Agent, AgentDefinition, CallToolFields, ExpertFileLayout, ExpertToolMap, FieldKind,
     FieldSpec, HintScope, HookDefinition, HookEntry, HookEvent, HookInput, HookInstall, HooksShape,
@@ -109,6 +111,10 @@ mod tests {
             "lib.rs",
             "assets.rs",
             "block.rs",
+            "digests.rs",
+            "manifest.rs",
+            "naming.rs",
+            "tree.rs",
             "envelope.rs",
             "expert.rs",
             "format.rs",

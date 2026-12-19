@@ -217,6 +217,7 @@ severity: error
 files:
   - "crates/forge-agents/src/**/*.rs"
 ignores:
+  - "crates/forge-agents/src/capabilities/**"
   - "**/tests.rs"
   - "**/tests/**/*.rs"
 message: "forge-agents 公开函数首参必须是 Agent 或 &AgentDefinition（白名单外）"
