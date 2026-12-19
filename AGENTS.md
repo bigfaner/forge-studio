@@ -35,10 +35,15 @@ lints/README.md                质量门十一项：每项守什么、配置在�
 - **错误码契约与可观测性**：错误一律按 typed 错误码分支与判断，禁止按 `message` 文案子串或格式匹配；人专边（`human_only`）、必填理由边（`note_required`）、冻结态写拒绝与外部输入（路径、slug、相对路径、AC 结构）须 fail-closed 拒收且零落库；关键失败与降级路径必须输出结构化诊断，不静默吞错；UI 面对未映射错误码须有通用兜底，不向终端用户裸露内部错误码。
 - **正式路径零测试后门与外部装配真机取证**：正式装配路径（`main` / 注册表 / 工厂）禁止任何测试替身、测试开关或测试环境变量（**默认关闭 ≠ 边界正确**），替身只经构造参数或 trait 在测试组合根注入；凡与进程外世界交互的装配代码（`git`/`claude` 等子进程、真实文件系统布局、stdio MCP 传输、网络与 OS 特性），**fake 契约测试全绿不算交付**，须补同成因真机端到端取证，对齐上游时逐行核对装配与流接线（不止抄常量），并确认失败路径收敛至显式报错。
 - **跨平台与子进程纪律**：路径分隔符、大小写、相对路径与符号链接/目录联接须兼容 Windows / macOS / Linux，平台专有命令与大小写归一显式隔离在 `#[cfg(windows)]` / `#[cfg(unix)]`；外部命令一律传参数数组，禁 `cmd /c` 壳包装与字符串拼接；Windows 桌面/无控制台父进程下起子进程须 `CREATE_NO_WINDOW` 且退出整树回收；质量门与任务一律 run-once，禁用 `--watch`。
-- **产品分层与界面硬约束**：换一个宿主项目仍成立的能力（目录解析、项目键算法、状态边表等）必须落进程序与工具，文档与工具结果冲突时以工具为准；界面遵守**所见即所得（WYSIWYG）**（显示态 = 生效态，动作显式传参，不依赖不可见隐式记忆或「先落别处再纠正」中间态）；中文系统指定中文字体须用本地化族名（如 `Microsoft YaHei UI` 或内置字体族名，不用 `SimSun` 等英文名）；性能取证与最终走查截图使用 release 构建，日常开发走查用 `--profile walkthrough`（继承 release、opt-level 1，热态编译 2s，画面像素等价）；走查入口在 debug 构建下拒绝运行并给出提示（来源：`.forge/spikes/gpui-windows/README.md`）。
+- **产品分层与界面硬约束**：换一个宿主项目仍成立的能力（目录解析、项目键算法、状态边表等）必须落进程序与工具，文档与工具结果冲突时以工具为准；界面遵守**所见即所得（WYSIWYG）**（显示态 = 生效态，动作显式传参，不依赖不可见隐式记忆或「先落别处再纠正」中间态）；中文系统指定中文字体须用本地化族名（如 `Microsoft YaHei UI` 或内置字体族名，不用 `SimSun` 等英文名）。
 
 ## 提交与质量门纪律
 
+- **走查与构建档位**（先选对档位再跑，不要跑错再改）：
+  - 日常开发走查：`cargo test -p forge-ui --profile walkthrough --test visual_walkthrough -- --run`（继承 release、opt-level 1，热态 2s，画面像素等价）。
+  - 最终取证截图与性能取证：加 `--release`。
+  - **不要**用默认 debug 跑 `--run`：入口会 panic 拒绝（GPUI 在 debug 下渲染不代表真实画面）。
+  - 只跑一个场景：`FORGE_VISUAL_ONLY=<场景名>`；截图落点 `FORGE_VISUAL_OUT` 必须是绝对路径。
 - 改代码后跑唯一质量门 `cargo gate`，全绿再提交；机械规则明细见 `lints/README.md`，选型原则与新增流程见 `lints/AGENTS.md`。
 - **提交信息须带归属键**：首行形式 `<type>(<owner>)!: <subject>` 或 `<slug>/<local_id>: <subject>`；规范全文（type 枚举、六类 owner 判定、保留放行）见 [`githooks/README.md`](githooks/README.md)。每个 clone 须配置一次 `git config core.hooksPath githooks` 启用本地 commit-msg 校验；`--no-verify` 可绕过，但绕过的提交须在提交说明正文或任务结算 notes 写明原因。
 - 按逻辑单元分批提交，只 `git add` 指名路径，不夹带无关改动与超范围修改；禁止 `git add -f` 绕过 `.gitignore`。
