@@ -164,9 +164,35 @@ fn check_regular_tree(dir: &Path, name: &str) -> io::Result<()> {
     Ok(())
 }
 
+pub(crate) trait SwapFs {
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
+    fn remove_dir_all(&self, path: &Path) -> io::Result<()>;
+}
+
+struct RealFs;
+
+impl SwapFs for RealFs {
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        fs::rename(from, to)
+    }
+
+    fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
+        fs::remove_dir_all(path)
+    }
+}
+
 pub(crate) fn write_tree_atomically(
     target: &Path,
     files: &BTreeMap<PathBuf, Vec<u8>>,
+) -> io::Result<()> {
+    write_tree_atomically_with_recovery(target, files, &RealFs, |_| Ok(()))
+}
+
+pub(crate) fn write_tree_atomically_with_recovery(
+    target: &Path,
+    files: &BTreeMap<PathBuf, Vec<u8>>,
+    fs_ops: &impl SwapFs,
+    recover_from_backup: impl FnOnce(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
     let parent = target
         .parent()
@@ -178,25 +204,112 @@ pub(crate) fn write_tree_atomically(
         .into_owned();
     let staging = parent.join(format!(".tmp-{target_name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&staging);
-    let staged = stage_tree(&staging, files);
-    match staged {
-        Ok(()) => {
-            if fs::symlink_metadata(target).is_ok() {
-                fs::remove_dir_all(target)?;
-            }
-            match fs::rename(&staging, target) {
-                Ok(()) => Ok(()),
-                Err(e) => {
-                    let _ = fs::remove_dir_all(&staging);
-                    Err(e)
-                }
-            }
-        }
-        Err(e) => {
-            let _ = fs::remove_dir_all(&staging);
-            Err(e)
+    if let Err(e) = stage_tree(&staging, files) {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(e);
+    }
+    let swapped = swap_in(
+        parent,
+        target,
+        &target_name,
+        &staging,
+        fs_ops,
+        recover_from_backup,
+    );
+    if swapped.is_err() {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    swapped
+}
+
+fn swap_in(
+    parent: &Path,
+    target: &Path,
+    target_name: &str,
+    staging: &Path,
+    fs_ops: &impl SwapFs,
+    recover_from_backup: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let backup = if fs::symlink_metadata(target).is_ok() {
+        let backup = allocate_sibling_backup(parent, target_name)?;
+        fs_ops.rename(target, &backup)?;
+        Some(backup)
+    } else {
+        None
+    };
+    let Some(backup) = backup else {
+        return fs_ops.rename(staging, target);
+    };
+    if let Err(e) = fs_ops.rename(staging, target) {
+        return Err(restore_backup(target, &backup, fs_ops, &e));
+    }
+    if let Err(e) = recover_from_backup(&backup) {
+        return Err(restore_backup(target, &backup, fs_ops, &e));
+    }
+    if let Err(e) = fs_ops.remove_dir_all(&backup) {
+        warn_backup_cleanup(&backup, &e);
+    }
+    Ok(())
+}
+
+fn restore_backup(
+    target: &Path,
+    backup: &Path,
+    fs_ops: &impl SwapFs,
+    cause: &io::Error,
+) -> io::Error {
+    if fs::symlink_metadata(target).is_ok()
+        && let Err(e) = fs_ops.remove_dir_all(target)
+    {
+        return io::Error::new(
+            cause.kind(),
+            format!(
+                "换入失败且旧目录恢复失败，备份保留于 {}（清场错误：{e}；起因：{cause}）",
+                backup.display()
+            ),
+        );
+    }
+    match fs_ops.rename(backup, target) {
+        Ok(()) => io::Error::new(
+            cause.kind(),
+            format!("换入失败，旧目录已恢复（{}）：{cause}", target.display()),
+        ),
+        Err(rb) => io::Error::new(
+            cause.kind(),
+            format!(
+                "换入失败且旧目录恢复失败，备份保留于 {}（恢复错误：{rb}；换入错误：{cause}）",
+                backup.display()
+            ),
+        ),
+    }
+}
+
+#[expect(
+    clippy::print_stderr,
+    reason = "备份清理失败时须向用户保留备份位置，不静默吞错"
+)]
+fn warn_backup_cleanup(backup: &Path, cause: &io::Error) {
+    eprintln!(
+        "[forge-studio] 备份清理失败，已保留备份目录：{}（{cause}）",
+        backup.display()
+    );
+}
+
+fn allocate_sibling_backup(parent: &Path, target_name: &str) -> io::Result<PathBuf> {
+    let base = parent.join(format!(".bak-{target_name}"));
+    if fs::symlink_metadata(&base).is_err() {
+        return Ok(base);
+    }
+    for suffix in 1_u64.. {
+        let candidate = parent.join(format!(".bak-{target_name}-{suffix}"));
+        if fs::symlink_metadata(&candidate).is_err() {
+            return Ok(candidate);
         }
     }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "无法分配唯一备份目录",
+    ))
 }
 
 fn stage_tree(dir: &Path, files: &BTreeMap<PathBuf, Vec<u8>>) -> io::Result<()> {
@@ -481,5 +594,153 @@ mod tests {
             )
         );
         assert!(!target.join("extra").exists());
+    }
+
+    struct FailSwapInFs;
+
+    impl SwapFs for FailSwapInFs {
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            let from_staging = from
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with(".tmp-"));
+            if from_staging {
+                return Err(io::Error::other("注入的换入失败"));
+            }
+            fs::rename(from, to)
+        }
+
+        fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
+            fs::remove_dir_all(path)
+        }
+    }
+
+    fn old_tree() -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut files = BTreeMap::new();
+        files.insert(PathBuf::from("SKILL.md"), b"old body\n".to_vec());
+        files.insert(PathBuf::from("refs/old/a.md"), b"old note\n".to_vec());
+        files
+    }
+
+    fn seed_old_tree(target: &Path, files: &BTreeMap<PathBuf, Vec<u8>>) {
+        must(stage_tree(target, files));
+    }
+
+    fn sibling_names(target: &Path) -> Vec<String> {
+        let parent = must(target.parent().ok_or("missing parent"));
+        let prefix = format!(
+            ".bak-{}",
+            must(target.file_name().ok_or("missing name")).to_string_lossy()
+        );
+        let mut names = Vec::new();
+        for entry in must(fs::read_dir(parent)) {
+            let entry = must(entry);
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with(&prefix) || name.starts_with(".tmp-") {
+                names.push(name);
+            }
+        }
+        names
+    }
+
+    #[test]
+    fn swap_in_failure_restores_old_tree_at_user_scope_layout() {
+        let root = must(tempdir());
+        let target = root
+            .path()
+            .join(".agents")
+            .join("codex")
+            .join("skills")
+            .join("my-skill");
+        seed_old_tree(&target, &old_tree());
+        let mut new_files = BTreeMap::new();
+        new_files.insert(PathBuf::from("SKILL.md"), b"new body\n".to_vec());
+
+        let result =
+            write_tree_atomically_with_recovery(&target, &new_files, &FailSwapInFs, |_| Ok(()));
+
+        let err = result.expect_err("注入的换入失败应报错");
+        assert!(
+            err.to_string().contains("换入失败"),
+            "错误应来自换入回滚路径：{err}"
+        );
+        assert!(
+            trees_match(&target, &old_tree()),
+            "换入失败后旧树应完整保留"
+        );
+        assert_eq!(sibling_names(&target), Vec::<String>::new());
+    }
+
+    #[test]
+    fn swap_in_failure_restores_old_tree_at_project_scope_layout() {
+        let root = must(tempdir());
+        let target = root.path().join(".forge").join("skills").join("my-skill");
+        seed_old_tree(&target, &old_tree());
+        let mut new_files = BTreeMap::new();
+        new_files.insert(PathBuf::from("SKILL.md"), b"new body\n".to_vec());
+
+        let result =
+            write_tree_atomically_with_recovery(&target, &new_files, &FailSwapInFs, |_| Ok(()));
+
+        let err = result.expect_err("注入的换入失败应报错");
+        assert!(
+            err.to_string().contains("换入失败"),
+            "错误应来自换入回滚路径：{err}"
+        );
+        assert!(
+            trees_match(&target, &old_tree()),
+            "换入失败后旧树应完整保留"
+        );
+        assert_eq!(sibling_names(&target), Vec::<String>::new());
+    }
+
+    #[test]
+    fn recover_callback_failure_restores_old_tree() {
+        let root = must(tempdir());
+        let target = root.path().join("skills").join("my-skill");
+        seed_old_tree(&target, &old_tree());
+        let mut new_files = BTreeMap::new();
+        new_files.insert(PathBuf::from("SKILL.md"), b"new body\n".to_vec());
+
+        let result = write_tree_atomically_with_recovery(&target, &new_files, &RealFs, |_| {
+            Err(io::Error::other("注入的补回失败"))
+        });
+
+        let err = result.expect_err("回调失败应报错");
+        assert!(
+            err.to_string().contains("换入失败"),
+            "错误应来自回调回滚路径：{err}"
+        );
+        assert!(
+            trees_match(&target, &old_tree()),
+            "回调失败后旧树应完整保留"
+        );
+        assert_eq!(sibling_names(&target), Vec::<String>::new());
+    }
+
+    #[test]
+    fn successful_swap_deletes_backup_and_writes_new_tree() {
+        let root = must(tempdir());
+        let target = root.path().join("skills").join("my-skill");
+        seed_old_tree(&target, &old_tree());
+        let mut new_files = BTreeMap::new();
+        new_files.insert(PathBuf::from("SKILL.md"), b"new body\n".to_vec());
+
+        must(write_tree_atomically_with_recovery(
+            &target,
+            &new_files,
+            &RealFs,
+            |_| Ok(()),
+        ));
+
+        assert_eq!(
+            must(fs::read(target.join("SKILL.md"))),
+            b"new body\n".to_vec(),
+            "成功换入后落点应为新树"
+        );
+        assert_eq!(
+            sibling_names(&target),
+            Vec::<String>::new(),
+            "成功换入后应删除备份目录，不应残留"
+        );
     }
 }

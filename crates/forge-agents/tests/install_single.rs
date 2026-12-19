@@ -361,6 +361,51 @@ fn reinstall_replaces_modified_tree_and_backs_up_on_project_scope() {
 }
 
 #[test]
+fn user_scope_reinstall_replaces_modified_tree_without_backup_dir() {
+    let env = Env::new();
+    let agent = Agent::Codex;
+    let files = sample_files();
+    let skill_dir = layout(agent, Scope::User)
+        .skill_dir
+        .resolve(scope_root(&env, Scope::User));
+    let target = skill_dir.join("my-skill");
+
+    install_skill(
+        agent,
+        &env.asset_env(Scope::User),
+        &SkillRef::Custom {
+            name: "my-skill",
+            files: &files,
+        },
+        &mut |_, _| {},
+    )
+    .expect("首次安装应成功");
+    fs::write(target.join("SKILL.md"), "被人手改\n".as_bytes()).expect("手改落点");
+    fs::create_dir_all(target.join("extra")).expect("种入多余子目录");
+    fs::write(target.join("extra/orphan.txt"), "孤儿".as_bytes()).expect("种入孤儿文件");
+
+    install_skill(
+        agent,
+        &env.asset_env(Scope::User),
+        &SkillRef::Custom {
+            name: "my-skill",
+            files: &files,
+        },
+        &mut |_, _| {},
+    )
+    .expect("重装应成功");
+    assert_eq!(
+        read_tree(&target),
+        files,
+        "用户级重装后落点应与应落盘一致，无孤儿"
+    );
+    assert!(
+        !env.home.path().join(".forge").join("backup").exists(),
+        "用户级重装不应产生项目备份目录"
+    );
+}
+
+#[test]
 fn single_entry_does_not_touch_hooks_mcp_permissions_or_managed_block() {
     let env = Env::new();
     let agent = Agent::Codex;
