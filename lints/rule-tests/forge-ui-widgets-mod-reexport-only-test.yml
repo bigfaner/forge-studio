@@ -1,0 +1,23 @@
+id: forge-ui-widgets-mod-reexport-only
+valid:
+  - |
+    mod tag;
+    mod entry;
+  - |
+    mod clipboard;
+    pub use clipboard::copy_button;
+  - |
+    // 子模块 re-export 面板
+    mod note;
+    pub use note::{NoteField, floating_note_panel};
+  - |
+    pub use header::{AgentSelectState, page_header};
+invalid:
+  - |
+    pub fn pill(cx: &crate::prelude::App) {}
+  - |
+    pub struct EntryCard<'a> { pub name: &'a str }
+  - |
+    const NOTE_PANEL_EDGE_MARGIN: f32 = 16.0;
+  - |
+    impl std::fmt::Debug for EntryCard<'_> {}
