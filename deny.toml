@@ -38,10 +38,6 @@ duplicates = "deny"
 include-path-dependencies = true
 unused = "deny"
 
-[bans.std-replacements]
-scope = "workspace"
-level = "warn"
-
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
