@@ -201,6 +201,7 @@ fn run_gate(root: &Path) -> ExitCode {
     let cargo = cargo_bin();
     let sg = find_ast_grep();
     let stamp = utc_stamp();
+    prune_gate_logs(&root.join(".forge").join("tmp").join("gate"));
 
     let mut steps = run_lint_steps(root, sg.as_deref(), &stamp);
     steps.extend(run_cargo_steps(root, &cargo, &stamp));
@@ -241,6 +242,24 @@ fn run_gate(root: &Path) -> ExitCode {
 
 fn utc_stamp() -> String {
     Utc::now().format("%Y%m%dT%H%M%SZ").to_string()
+}
+
+const GATE_LOG_TTL: chrono::Duration = chrono::Duration::minutes(30);
+
+fn prune_gate_logs(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let cutoff = Utc::now() - GATE_LOG_TTL;
+    for entry in entries.flatten() {
+        let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else {
+            continue;
+        };
+        let modified: chrono::DateTime<Utc> = modified.into();
+        if modified < cutoff {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn gate_log_path(root: &Path, stamp: &str, step: &str) -> PathBuf {
