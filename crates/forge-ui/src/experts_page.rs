@@ -9,6 +9,7 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::switch::Switch;
@@ -232,16 +233,7 @@ impl ExpertsState {
                     edit.source = source;
                 }
             }
-            ExpertsEvent::ToggleEnabled { name, enabled } => {
-                state.reports.push(ReportLine {
-                    ok: true,
-                    text: if enabled {
-                        format!("已启用专家 {name}")
-                    } else {
-                        format!("已禁用专家 {name}")
-                    },
-                });
-            }
+            ExpertsEvent::ToggleEnabled { .. } => {}
             ExpertsEvent::PickAgents(indices) => {
                 if let Some(pick) = &mut state.install_pick {
                     toggle_pick(pick, &indices);
@@ -584,13 +576,24 @@ fn detail_head(
         .into_any_element()
 }
 
+#[must_use]
+pub fn enabled_message(name: &str, enabled: bool) -> String {
+    if enabled {
+        format!("已启用专家 {name}")
+    } else {
+        format!("已禁用专家 {name}")
+    }
+}
+
 fn entry_toggle(page: Entity<ExpertsPage>, name: String, enabled: bool) -> AnyElement {
     Switch::new(SharedString::from(format!("expert-toggle-{name}")))
         .small()
         .checked(enabled)
         .tooltip("启用/禁用")
-        .on_click(move |checked: &bool, _, cx: &mut App| {
-            page.update(cx, |page, cx| page.toggle_enabled(&name, *checked, cx));
+        .on_click(move |checked: &bool, window, cx: &mut App| {
+            page.update(cx, |page, cx| {
+                page.toggle_enabled(&name, *checked, window, cx);
+            });
         })
         .into_any_element()
 }
@@ -757,7 +760,7 @@ impl ExpertsPage {
         cx.notify();
     }
 
-    fn save_edit(&mut self, cx: &mut Context<Self>) {
+    fn save_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(edit) = self.state.edit.clone() else {
             return;
         };
@@ -774,22 +777,29 @@ impl ExpertsPage {
                     .state
                     .clone()
                     .apply(ExpertsEvent::Save, &catalog::experts());
-                self.state.reports.push(ReportLine {
-                    ok: true,
-                    text: format!("已保存专家 {}", edit.name),
-                });
+                window.push_notification(
+                    Notification::success(format!("已保存专家 {}", edit.name)),
+                    cx,
+                );
             }
             Err(error) => {
                 self.state = self.state.clone().apply(
                     ExpertsEvent::SaveFailed(error.to_string()),
                     &catalog::experts(),
                 );
+                window.push_notification(Notification::error(format!("保存专家失败：{error}")), cx);
             }
         }
         cx.notify();
     }
 
-    fn toggle_enabled(&mut self, name: &str, enabled: bool, cx: &mut Context<Self>) {
+    fn toggle_enabled(
+        &mut self,
+        name: &str,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let home = catalog::forge_home();
         match capabilities::set_enabled(&home, CapabilityKind::Expert, name, enabled) {
             Ok(()) => {
@@ -800,11 +810,9 @@ impl ExpertsPage {
                     },
                     &catalog::experts(),
                 );
+                window.push_notification(Notification::success(enabled_message(name, enabled)), cx);
             }
-            Err(error) => self.state.reports.push(ReportLine {
-                ok: false,
-                text: error.to_string(),
-            }),
+            Err(error) => window.push_notification(Notification::error(error.to_string()), cx),
         }
         cx.notify();
     }
@@ -1350,7 +1358,9 @@ impl ExpertsPage {
                             .primary()
                             .label("保存")
                             .disabled(busy || !name_valid)
-                            .on_click(cx.listener(|page, _, _, cx| page.save_edit(cx))),
+                            .on_click(cx.listener(|page, _, window, cx| {
+                                page.save_edit(window, cx);
+                            })),
                     )
                     .child(
                         Button::new("expert-cancel")
@@ -2016,7 +2026,7 @@ mod tests {
     }
 
     #[test]
-    fn toggle_enabled_flips_the_report_word() {
+    fn toggle_enabled_reports_via_toast_not_report_lines() {
         let state = ExpertsState::initial(&[]).apply(
             ExpertsEvent::ToggleEnabled {
                 name: "my-expert".into(),
@@ -2024,18 +2034,9 @@ mod tests {
             },
             &[],
         );
-        assert_eq!(state.reports[0].text, "已禁用专家 my-expert");
-        let state = state.apply(
-            ExpertsEvent::ToggleEnabled {
-                name: "my-expert".into(),
-                enabled: true,
-            },
-            &[],
-        );
-        assert_eq!(
-            state.reports.last().expect("report").text,
-            "已启用专家 my-expert"
-        );
+        assert_eq!(state.reports.len(), 0, "结果应走 toast，不落报告行");
+        assert_eq!(enabled_message("my-expert", false), "已禁用专家 my-expert");
+        assert_eq!(enabled_message("my-expert", true), "已启用专家 my-expert");
     }
 
     fn custom_entry(installed: usize) -> Entry {

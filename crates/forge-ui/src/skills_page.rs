@@ -9,6 +9,7 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::switch::Switch;
@@ -352,16 +353,7 @@ impl SkillsState {
                 }
                 state.adding_file = false;
             }
-            SkillsEvent::ToggleEnabled { name, enabled } => {
-                state.reports.push(ReportLine {
-                    ok: true,
-                    text: if enabled {
-                        format!("已启用技能 {name}")
-                    } else {
-                        format!("已禁用技能 {name}")
-                    },
-                });
-            }
+            SkillsEvent::ToggleEnabled { .. } => {}
             SkillsEvent::PickAgents(indices) => {
                 if let Some(pick) = &mut state.install_pick {
                     toggle_pick(pick, &indices);
@@ -779,13 +771,24 @@ fn detail_head(
         .into_any_element()
 }
 
+#[must_use]
+pub fn enabled_message(name: &str, enabled: bool) -> String {
+    if enabled {
+        format!("已启用技能 {name}")
+    } else {
+        format!("已禁用技能 {name}")
+    }
+}
+
 fn entry_toggle(page: Entity<SkillsPage>, name: String, enabled: bool) -> AnyElement {
     Switch::new(SharedString::from(format!("skill-toggle-{name}")))
         .small()
         .checked(enabled)
         .tooltip("启用/禁用")
-        .on_click(move |checked: &bool, _, cx: &mut App| {
-            page.update(cx, |page, cx| page.toggle_enabled(&name, *checked, cx));
+        .on_click(move |checked: &bool, window, cx: &mut App| {
+            page.update(cx, |page, cx| {
+                page.toggle_enabled(&name, *checked, window, cx);
+            });
         })
         .into_any_element()
 }
@@ -982,10 +985,10 @@ impl SkillsPage {
                 .map(|(path, bytes)| (path, String::from_utf8_lossy(&bytes).into_owned()))
                 .collect(),
             Err(error) => {
-                self.state.reports.push(ReportLine {
-                    ok: false,
-                    text: format!("读取技能正本失败：{error}"),
-                });
+                window.push_notification(
+                    Notification::error(format!("读取技能正本失败：{error}")),
+                    cx,
+                );
                 cx.notify();
                 return;
             }
@@ -1001,7 +1004,7 @@ impl SkillsPage {
         cx.notify();
     }
 
-    fn save_edit(&mut self, cx: &mut Context<Self>) {
+    fn save_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(edit) = self.state.edit.clone() else {
             return;
         };
@@ -1023,40 +1026,48 @@ impl SkillsPage {
                     .state
                     .clone()
                     .apply(SkillsEvent::Save, &catalog::skills());
-                self.state.reports.push(ReportLine {
-                    ok: true,
-                    text: format!("已保存技能 {}", edit.name),
-                });
+                window.push_notification(
+                    Notification::success(format!("已保存技能 {}", edit.name)),
+                    cx,
+                );
             }
             Err(error) => {
                 self.state = self.state.clone().apply(
                     SkillsEvent::SaveFailed(error.to_string()),
                     &catalog::skills(),
                 );
+                window.push_notification(Notification::error(format!("保存技能失败：{error}")), cx);
             }
         }
         cx.notify();
     }
 
-    pub fn commit_new_file(&mut self, raw: &str, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn commit_new_file(&mut self, raw: &str, window: &mut Window, cx: &mut Context<Self>) {
         match validate_rel_path(raw) {
             Ok(path) => {
                 self.state = self
                     .state
                     .clone()
-                    .apply(SkillsEvent::CommitNewFile(path), &catalog::skills());
+                    .apply(SkillsEvent::CommitNewFile(path.clone()), &catalog::skills());
+                window.push_notification(
+                    Notification::success(format!("已新建文件 {}", path.display())),
+                    cx,
+                );
             }
             Err(reason) => {
-                self.state.reports.push(ReportLine {
-                    ok: false,
-                    text: format!("路径越界：{reason}"),
-                });
+                window.push_notification(Notification::error(format!("路径越界：{reason}")), cx);
             }
         }
         cx.notify();
     }
 
-    fn toggle_enabled(&mut self, name: &str, enabled: bool, cx: &mut Context<Self>) {
+    fn toggle_enabled(
+        &mut self,
+        name: &str,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let home = catalog::forge_home();
         match capabilities::set_enabled(&home, CapabilityKind::Skill, name, enabled) {
             Ok(()) => {
@@ -1067,11 +1078,9 @@ impl SkillsPage {
                     },
                     &catalog::skills(),
                 );
+                window.push_notification(Notification::success(enabled_message(name, enabled)), cx);
             }
-            Err(error) => self.state.reports.push(ReportLine {
-                ok: false,
-                text: error.to_string(),
-            }),
+            Err(error) => window.push_notification(Notification::error(error.to_string()), cx),
         }
         cx.notify();
     }
@@ -1666,7 +1675,9 @@ impl SkillsPage {
                             .primary()
                             .label("保存")
                             .disabled(busy || !name_valid)
-                            .on_click(cx.listener(|page, _, _, cx| page.save_edit(cx))),
+                            .on_click(cx.listener(|page, _, window, cx| {
+                                page.save_edit(window, cx);
+                            })),
                     )
                     .child(
                         Button::new("skill-cancel")
@@ -2589,7 +2600,7 @@ mod tests {
     }
 
     #[test]
-    fn toggle_enabled_flips_the_report_word() {
+    fn toggle_enabled_reports_via_toast_not_report_lines() {
         let state = SkillsState::initial(&[]).apply(
             SkillsEvent::ToggleEnabled {
                 name: "my-skill".into(),
@@ -2597,19 +2608,9 @@ mod tests {
             },
             &[],
         );
-        assert_eq!(state.reports.len(), 1);
-        assert_eq!(state.reports[0].text, "已禁用技能 my-skill");
-        let state = SkillsState::initial(&[]).apply(
-            SkillsEvent::ToggleEnabled {
-                name: "my-skill".into(),
-                enabled: true,
-            },
-            &[],
-        );
-        assert_eq!(
-            state.reports.last().expect("report").text,
-            "已启用技能 my-skill"
-        );
+        assert_eq!(state.reports.len(), 0, "结果应走 toast，不落报告行");
+        assert_eq!(enabled_message("my-skill", false), "已禁用技能 my-skill");
+        assert_eq!(enabled_message("my-skill", true), "已启用技能 my-skill");
     }
 
     #[test]

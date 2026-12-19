@@ -628,7 +628,12 @@ fn experts_write_scenarios() -> Vec<Scenario> {
             Step::Snapshot("builtin-readonly"),
         ],
     );
-    let lifecycle = scenario(
+    let lifecycle = experts_custom_lifecycle_scenario();
+    vec![install_dialog, builtin_readonly, lifecycle]
+}
+
+fn experts_custom_lifecycle_scenario() -> Scenario {
+    scenario(
         "experts-custom-lifecycle",
         vec![
             click("侧栏导航 → 专家团", nav("nav-20")),
@@ -636,11 +641,28 @@ fn experts_write_scenarios() -> Vec<Scenario> {
             click("新建专家名称输入框", id("expert-edit-name")),
             Step::Keystrokes { text: "e2eexpert" },
             click("保存按钮", id("expert-save")),
-            settle_when("保存报告行出现", |studio, _, cx| {
-                let state = experts_state(studio, cx);
-                !state.busy && !state.reports.is_empty() && state.reports[0].ok
+            settle_when("保存 toast 出现", |_, window, _| {
+                window.try_find(ElementId::from("notification")).is_some()
             }),
-            Step::Snapshot("custom-created-report"),
+            Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
+                assert!(
+                    experts_state(studio, cx).reports.is_empty(),
+                    "保存结果应走 toast，不落报告行"
+                );
+            })),
+            Step::Snapshot("custom-created-toast"),
+            select_expert("e2eexpert"),
+            click("自定义专家启用开关", id("expert-toggle-e2eexpert")),
+            settle_when("启用 toast 出现", |_, window, _| {
+                window.try_find(ElementId::from("notification")).is_some()
+            }),
+            Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
+                assert!(
+                    experts_state(studio, cx).reports.is_empty(),
+                    "启用结果应走 toast，不落报告行"
+                );
+            })),
+            Step::Snapshot("custom-toggle-toast"),
             select_expert("e2eexpert"),
             click("自定义专家编辑按钮", id("expert-edit-e2eexpert")),
             Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
@@ -665,8 +687,7 @@ fn experts_write_scenarios() -> Vec<Scenario> {
             }),
             Step::Snapshot("custom-install-report"),
         ],
-    );
-    vec![install_dialog, builtin_readonly, lifecycle]
+    )
 }
 
 fn experts_scenarios() -> Vec<Scenario> {
@@ -1215,11 +1236,57 @@ fn install_report_scenario() -> Scenario {
     )
 }
 
+fn skills_save_toast_scenario() -> Scenario {
+    scenario(
+        "skills-save-toast",
+        vec![
+            preset_walk_skill(),
+            select_skill(WALK_SKILL),
+            click("详情头编辑按钮", id("skill-edit-walk-skill")),
+            Step::ExpectState(Box::new(expect_existing_edit_draft)),
+            click("保存按钮", id("skill-save")),
+            settle_when("保存 toast 出现", |_, window, _| {
+                window.try_find(ElementId::from("notification")).is_some()
+            }),
+            Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
+                assert!(
+                    skills_state(studio, cx).reports.is_empty(),
+                    "保存结果应走 toast，不落报告行"
+                );
+            })),
+            Step::Snapshot("save-toast"),
+        ],
+    )
+}
+
+fn skills_toggle_toast_scenario() -> Scenario {
+    scenario(
+        "skills-toggle-toast",
+        vec![
+            preset_walk_skill(),
+            select_skill(WALK_SKILL),
+            click("自定义技能启用开关", id("skill-toggle-walk-skill")),
+            settle_when("启用 toast 出现", |_, window, _| {
+                window.try_find(ElementId::from("notification")).is_some()
+            }),
+            Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
+                assert!(
+                    skills_state(studio, cx).reports.is_empty(),
+                    "启用结果应走 toast，不落报告行"
+                );
+            })),
+            Step::Snapshot("toggle-toast"),
+        ],
+    )
+}
+
 fn capability_edit_scenarios() -> Vec<Scenario> {
     vec![
         edit_new_skill_scenario(),
         edit_existing_skill_scenario(),
         install_report_scenario(),
+        skills_save_toast_scenario(),
+        skills_toggle_toast_scenario(),
     ]
 }
 
