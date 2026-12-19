@@ -6,10 +6,16 @@ mod tree;
 pub use tree::tree_digest;
 
 use std::collections::BTreeMap;
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use forge_infra::forge_dirs::{DirError, DirParams, DirSources, registry, resolve};
 use thiserror::Error;
+
+use crate::install::write_atomic;
+use crate::render_expert;
+use crate::{AGENTS, RenderError};
 
 #[derive(Debug, Error)]
 pub enum CapabilityError {
@@ -19,8 +25,26 @@ pub enum CapabilityError {
     DuplicateName,
     #[error("能力树内相对路径越界")]
     InvalidRelPath,
+    #[error("条目不存在")]
+    EntryMissing,
+    #[error("技能树根下缺少 SKILL.md")]
+    MissingSkillMd,
+    #[error("frontmatter name 与条目名不一致")]
+    NameMismatch,
+    #[error("检测到符号链接或非常规文件")]
+    UnsupportedFileType,
+    #[error("正本渲染失败：{0}")]
+    Render(RenderError),
+    #[error("文件写入失败：{0}")]
+    Io(#[from] io::Error),
     #[error("目录解析失败")]
     Dir(#[from] DirError),
+}
+
+impl From<RenderError> for CapabilityError {
+    fn from(e: RenderError) -> Self {
+        CapabilityError::Render(e)
+    }
 }
 
 impl CapabilityError {
@@ -30,6 +54,12 @@ impl CapabilityError {
             CapabilityError::InvalidName => "ERR_CAPABILITY_NAME_INVALID",
             CapabilityError::DuplicateName => "ERR_CAPABILITY_NAME_DUPLICATE",
             CapabilityError::InvalidRelPath => "ERR_CAPABILITY_REL_PATH_INVALID",
+            CapabilityError::EntryMissing => "ERR_CAPABILITY_ENTRY_MISSING",
+            CapabilityError::MissingSkillMd => "ERR_CAPABILITY_SKILL_MD_MISSING",
+            CapabilityError::NameMismatch => "ERR_CAPABILITY_NAME_MISMATCH",
+            CapabilityError::UnsupportedFileType => "ERR_CAPABILITY_FILE_TYPE_UNSUPPORTED",
+            CapabilityError::Render(_) => "ERR_CAPABILITY_RENDER_FAILED",
+            CapabilityError::Io(_) => "ERR_CAPABILITY_IO",
             CapabilityError::Dir(err) => err.code(),
         }
     }
@@ -41,7 +71,7 @@ pub enum CapabilityKind {
     Expert,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CustomEntry {
     pub kind: CapabilityKind,
     pub name: String,
@@ -51,7 +81,12 @@ pub struct CustomEntry {
     pub agents: BTreeMap<String, Option<String>>,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "1.2 接入公开读写 API"))]
+#[derive(Debug)]
+pub struct Listing {
+    pub entries: Vec<CustomEntry>,
+    pub reports: Vec<String>,
+}
+
 fn capabilities_root(forge_home: &Path) -> Result<PathBuf, CapabilityError> {
     let sources = DirSources {
         forge_home: forge_home.to_path_buf(),
@@ -68,6 +103,341 @@ fn capabilities_root(forge_home: &Path) -> Result<PathBuf, CapabilityError> {
         }))
 }
 
+fn skills_dir(cap_root: &Path, name: &str) -> PathBuf {
+    cap_root.join("skills").join(name)
+}
+
+fn experts_file(cap_root: &Path, name: &str) -> PathBuf {
+    cap_root.join("experts").join(format!("{name}.md"))
+}
+
+pub fn list(forge_home: &Path) -> Result<Listing, CapabilityError> {
+    let cap_root = capabilities_root(forge_home)?;
+    let (manifest, mut reports) = manifest::load(&cap_root);
+    let (file_digests, digest_reports) = digests::load(&cap_root);
+    reports.extend(digest_reports);
+    let mut entries = Vec::new();
+    entries.extend(skill_entries(&cap_root, &manifest, &file_digests)?);
+    entries.extend(expert_entries(&cap_root, &manifest, &file_digests)?);
+    Ok(Listing { entries, reports })
+}
+
+fn skill_entries(
+    cap_root: &Path,
+    manifest: &manifest::ManifestFile,
+    file_digests: &digests::DigestsFile,
+) -> Result<Vec<CustomEntry>, CapabilityError> {
+    let mut entries = Vec::new();
+    let Ok(read) = fs::read_dir(cap_root.join("skills")) else {
+        return Ok(entries);
+    };
+    for entry in read {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let description = fs::read_to_string(entry.path().join("SKILL.md"))
+            .ok()
+            .and_then(|text| frontmatter_field(&text, "description").map(str::to_owned))
+            .unwrap_or_default();
+        let entry_digests = file_digests.skills.get(&name);
+        entries.push(CustomEntry {
+            kind: CapabilityKind::Skill,
+            enabled: !manifest.disabled_skills.iter().any(|n| n == &name),
+            canonical: entry_digests.and_then(|d| d.canonical.clone()),
+            agents: entry_digests.map_or_else(BTreeMap::new, |d| d.agents.clone()),
+            description,
+            name,
+        });
+    }
+    Ok(entries)
+}
+
+fn expert_entries(
+    cap_root: &Path,
+    manifest: &manifest::ManifestFile,
+    file_digests: &digests::DigestsFile,
+) -> Result<Vec<CustomEntry>, CapabilityError> {
+    let mut entries = Vec::new();
+    let Ok(read) = fs::read_dir(cap_root.join("experts")) else {
+        return Ok(entries);
+    };
+    for entry in read {
+        let entry = entry?;
+        let path = entry.path();
+        if !entry.file_type()?.is_file() || path.extension().is_none_or(|ext| ext != "md") {
+            continue;
+        }
+        let name = path
+            .file_stem()
+            .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
+        let description = fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| frontmatter_field(&text, "description").map(str::to_owned))
+            .unwrap_or_default();
+        let entry_digests = file_digests.experts.get(&name);
+        entries.push(CustomEntry {
+            kind: CapabilityKind::Expert,
+            enabled: !manifest.disabled_experts.iter().any(|n| n == &name),
+            canonical: entry_digests.and_then(|d| d.canonical.clone()),
+            agents: entry_digests.map_or_else(BTreeMap::new, |d| d.agents.clone()),
+            description,
+            name,
+        });
+    }
+    Ok(entries)
+}
+
+fn frontmatter_field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    let rest = text.strip_prefix("---\n")?;
+    let frontmatter = rest.split_once("\n---\n").map(|(fm, _)| fm)?;
+    frontmatter.lines().find_map(|line| {
+        line.split_once(':')
+            .filter(|(k, _)| k.trim() == key)
+            .map(|(_, v)| v.trim())
+    })
+}
+
+pub fn create_skill(forge_home: &Path, name: &str) -> Result<(), CapabilityError> {
+    let cap_root = capabilities_root(forge_home)?;
+    naming::validate_name(name)?;
+    naming::check_duplicates(name)?;
+    let dir = skills_dir(&cap_root, name);
+    if fs::symlink_metadata(&dir).is_ok() {
+        return Err(CapabilityError::DuplicateName);
+    }
+    write_atomic(&dir.join("SKILL.md"), &entry_template(name))?;
+    Ok(())
+}
+
+pub fn create_expert(forge_home: &Path, name: &str) -> Result<(), CapabilityError> {
+    let cap_root = capabilities_root(forge_home)?;
+    naming::validate_name(name)?;
+    naming::check_duplicates(name)?;
+    let file = experts_file(&cap_root, name);
+    if fs::symlink_metadata(&file).is_ok() {
+        return Err(CapabilityError::DuplicateName);
+    }
+    write_atomic(&file, &entry_template(name))?;
+    Ok(())
+}
+
+fn entry_template(name: &str) -> String {
+    format!("---\nname: {name}\ndescription: \n---\n\n")
+}
+
+pub fn read_skill(
+    forge_home: &Path,
+    name: &str,
+) -> Result<BTreeMap<PathBuf, Vec<u8>>, CapabilityError> {
+    let cap_root = capabilities_root(forge_home)?;
+    naming::validate_name(name)?;
+    let dir = skills_dir(&cap_root, name);
+    open_entry_dir(&dir)?;
+    let mut files = BTreeMap::new();
+    collect_tree(&dir, Path::new(""), &mut files)?;
+    Ok(files)
+}
+
+pub fn read_expert(forge_home: &Path, name: &str) -> Result<String, CapabilityError> {
+    let cap_root = capabilities_root(forge_home)?;
+    naming::validate_name(name)?;
+    match fs::read_to_string(experts_file(&cap_root, name)) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Err(CapabilityError::EntryMissing),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn open_entry_dir(dir: &Path) -> Result<(), CapabilityError> {
+    match fs::symlink_metadata(dir) {
+        Ok(meta) if meta.is_dir() => Ok(()),
+        Ok(_) => Err(CapabilityError::EntryMissing),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Err(CapabilityError::EntryMissing),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn collect_tree(
+    dir: &Path,
+    rel_prefix: &Path,
+    files: &mut BTreeMap<PathBuf, Vec<u8>>,
+) -> Result<(), CapabilityError> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let rel = if rel_prefix.as_os_str().is_empty() {
+            PathBuf::from(entry.file_name())
+        } else {
+            rel_prefix.join(entry.file_name())
+        };
+        if file_type.is_symlink() {
+            return Err(CapabilityError::UnsupportedFileType);
+        }
+        if file_type.is_dir() {
+            collect_tree(&entry.path(), &rel, files)?;
+        } else if file_type.is_file() {
+            files.insert(rel, fs::read(entry.path())?);
+        } else {
+            return Err(CapabilityError::UnsupportedFileType);
+        }
+    }
+    Ok(())
+}
+
+pub fn save_skill(
+    forge_home: &Path,
+    name: &str,
+    files: &BTreeMap<PathBuf, Vec<u8>>,
+) -> Result<(), CapabilityError> {
+    let cap_root = capabilities_root(forge_home)?;
+    naming::validate_name(name)?;
+    for rel in files.keys() {
+        naming::validate_rel_path(rel)?;
+    }
+    let skill_md = files
+        .get(Path::new("SKILL.md"))
+        .ok_or(CapabilityError::MissingSkillMd)?;
+    let text = std::str::from_utf8(skill_md)
+        .map_err(|_| CapabilityError::Render(RenderError::MalformedFrontmatter))?;
+    let file_name = frontmatter_field(text, "name").ok_or(CapabilityError::NameMismatch)?;
+    if file_name != name {
+        return Err(CapabilityError::NameMismatch);
+    }
+    let target = skills_dir(&cap_root, name);
+    write_tree_atomically(&target, files)?;
+    record_canonical(&cap_root, CapabilityKind::Skill, name, &tree_digest(files))?;
+    Ok(())
+}
+
+fn write_tree_atomically(
+    target: &Path,
+    files: &BTreeMap<PathBuf, Vec<u8>>,
+) -> Result<(), CapabilityError> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| io::Error::other("目标目录缺少父目录"))?;
+    let target_name = target
+        .file_name()
+        .ok_or_else(|| io::Error::other("目标目录缺少名称"))?
+        .to_string_lossy()
+        .into_owned();
+    let staging = parent.join(format!(".tmp-{target_name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&staging);
+    let staged = stage_tree(&staging, files);
+    match staged {
+        Ok(()) => {
+            if fs::symlink_metadata(target).is_ok() {
+                fs::remove_dir_all(target)?;
+            }
+            match fs::rename(&staging, target) {
+                Ok(()) => Ok(()),
+                Err(e) => {
+                    let _ = fs::remove_dir_all(&staging);
+                    Err(e.into())
+                }
+            }
+        }
+        Err(e) => {
+            let _ = fs::remove_dir_all(&staging);
+            Err(e.into())
+        }
+    }
+}
+
+fn stage_tree(dir: &Path, files: &BTreeMap<PathBuf, Vec<u8>>) -> io::Result<()> {
+    for (rel, bytes) in files {
+        let file = dir.join(rel);
+        let parent = file
+            .parent()
+            .ok_or_else(|| io::Error::other("树内路径缺少父目录"))?;
+        fs::create_dir_all(parent)?;
+        fs::write(&file, bytes)?;
+    }
+    Ok(())
+}
+
+pub fn save_expert(forge_home: &Path, name: &str, source: &str) -> Result<(), CapabilityError> {
+    let cap_root = capabilities_root(forge_home)?;
+    naming::validate_name(name)?;
+    for agent in &AGENTS {
+        render_expert(agent.definition(), source)?;
+    }
+    write_atomic(&experts_file(&cap_root, name), source)?;
+    record_canonical(
+        &cap_root,
+        CapabilityKind::Expert,
+        name,
+        &digests::file_digest(source.as_bytes()),
+    )?;
+    Ok(())
+}
+
+fn record_canonical(
+    cap_root: &Path,
+    kind: CapabilityKind,
+    name: &str,
+    canonical: &str,
+) -> Result<(), CapabilityError> {
+    let (mut file, _) = digests::load(cap_root);
+    let table = match kind {
+        CapabilityKind::Skill => &mut file.skills,
+        CapabilityKind::Expert => &mut file.experts,
+    };
+    let entry = table.entry(name.to_owned()).or_default();
+    entry.canonical = Some(canonical.to_owned());
+    digests::store(cap_root, &file)
+}
+
+pub fn delete(forge_home: &Path, kind: CapabilityKind, name: &str) -> Result<(), CapabilityError> {
+    let cap_root = capabilities_root(forge_home)?;
+    naming::validate_name(name)?;
+    match kind {
+        CapabilityKind::Skill => {
+            let dir = skills_dir(&cap_root, name);
+            if fs::symlink_metadata(&dir).is_ok() {
+                fs::remove_dir_all(&dir)?;
+            }
+        }
+        CapabilityKind::Expert => {
+            let file = experts_file(&cap_root, name);
+            if fs::symlink_metadata(&file).is_ok() {
+                fs::remove_file(&file)?;
+            }
+        }
+    }
+    let (mut manifest, _) = manifest::load(&cap_root);
+    manifest.disabled_skills.retain(|n| n != name);
+    manifest.disabled_experts.retain(|n| n != name);
+    manifest::store(&cap_root, &manifest)?;
+    let (mut file, _) = digests::load(&cap_root);
+    file.skills.remove(name);
+    file.experts.remove(name);
+    digests::store(&cap_root, &file)
+}
+
+pub fn set_enabled(
+    forge_home: &Path,
+    kind: CapabilityKind,
+    name: &str,
+    enabled: bool,
+) -> Result<(), CapabilityError> {
+    let cap_root = capabilities_root(forge_home)?;
+    naming::validate_name(name)?;
+    let (mut manifest, _) = manifest::load(&cap_root);
+    let disabled = match kind {
+        CapabilityKind::Skill => &mut manifest.disabled_skills,
+        CapabilityKind::Expert => &mut manifest.disabled_experts,
+    };
+    if enabled {
+        disabled.retain(|n| n != name);
+    } else if !disabled.iter().any(|n| n == name) {
+        disabled.push(name.to_owned());
+    }
+    manifest::store(&cap_root, &manifest)
+}
+
 #[cfg(test)]
 mod tests {
     use tempfile::tempdir;
@@ -79,5 +449,19 @@ mod tests {
         let home = tempdir().expect("临时目录应可创建");
         let root = capabilities_root(home.path()).expect("解析应成功");
         assert_eq!(root, home.path().join("capabilities"));
+    }
+
+    #[test]
+    fn frontmatter_field_reads_name_and_description() {
+        let text = "---\nname: my-skill\ndescription: 描述\n---\n正文\n";
+        assert_eq!(frontmatter_field(text, "name"), Some("my-skill"));
+        assert_eq!(frontmatter_field(text, "description"), Some("描述"));
+        assert_eq!(frontmatter_field(text, "missing"), None);
+    }
+
+    #[test]
+    fn frontmatter_field_ignores_non_frontmatter_lines() {
+        let text = "没有 frontmatter 的正文";
+        assert_eq!(frontmatter_field(text, "name"), None);
     }
 }

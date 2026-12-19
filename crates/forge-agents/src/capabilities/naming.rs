@@ -3,7 +3,6 @@ use std::path::{Component, Path};
 use super::CapabilityError;
 use crate::assets::{EXPERTS, SKILLS};
 
-#[cfg_attr(not(test), expect(dead_code, reason = "1.2 接入 create/save 入口"))]
 pub(crate) fn validate_name(name: &str) -> Result<(), CapabilityError> {
     let valid = !name.is_empty()
         && name
@@ -16,7 +15,6 @@ pub(crate) fn validate_name(name: &str) -> Result<(), CapabilityError> {
     }
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "1.2 接入 create/save 入口"))]
 pub(crate) fn check_duplicates(name: &str) -> Result<(), CapabilityError> {
     let builtin = SKILLS
         .iter()
@@ -29,10 +27,6 @@ pub(crate) fn check_duplicates(name: &str) -> Result<(), CapabilityError> {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "1.2 接入 read_skill/save_skill")
-)]
 pub(crate) fn validate_rel_path(rel: &Path) -> Result<(), CapabilityError> {
     let text = rel.to_str().ok_or(CapabilityError::InvalidRelPath)?;
     if text.is_empty() || rel.is_absolute() {
