@@ -1,8 +1,8 @@
 //! `--agent` 的黑盒判据：非法值退出码 2，帮助文案逐项列出可取值（clap 文案变化即红）。
 use std::process::Command;
 
-const AGENT_HELP: &str =
-    "--agent <AGENT>  目标 agent，只接受 claude、agy 或 codex，其余值报错退出码 2";
+const AGENT_ARG: &str = "--agent <AGENT>";
+const AGENT_HELP: &str = "目标 agent，只接受 claude、agy 或 codex，其余值报错退出码 2";
 const POSSIBLE_VALUES: &str = "[possible values: claude, agy, codex]";
 
 #[cfg(test)]
@@ -33,6 +33,7 @@ fn agent_help_lists_exact_values() {
         .expect("启动 forge");
     assert_eq!(output.status.code(), Some(0));
     let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains(AGENT_ARG), "actual help: {stdout}");
     assert!(stdout.contains(AGENT_HELP), "actual help: {stdout}");
     assert!(stdout.contains(POSSIBLE_VALUES), "actual help: {stdout}");
 }

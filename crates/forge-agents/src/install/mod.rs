@@ -12,6 +12,7 @@ mod registry;
 mod render;
 mod skill;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
@@ -200,7 +201,7 @@ pub fn install_skill(
     emit: &mut dyn FnMut(bool, &str),
 ) -> Result<InstalledDigest, InstallError> {
     let (skill_dir, _) = scope_dirs(agent, env);
-    let (name, files) = match skill {
+    let (name, files): (&str, Cow<'_, BTreeMap<PathBuf, Vec<u8>>>) = match skill {
         SkillRef::Builtin { name } => {
             let rendered = render::render_skill_files(
                 agent.definition(),
@@ -208,13 +209,15 @@ pub fn install_skill(
             )?;
             (
                 *name,
-                rendered
-                    .iter()
-                    .map(|(rel, text)| (rel.clone(), text.as_bytes().to_vec()))
-                    .collect::<BTreeMap<PathBuf, Vec<u8>>>(),
+                Cow::Owned(
+                    rendered
+                        .iter()
+                        .map(|(rel, text)| (rel.clone(), text.as_bytes().to_vec()))
+                        .collect::<BTreeMap<PathBuf, Vec<u8>>>(),
+                ),
             )
         }
-        SkillRef::Custom { name, files } => (*name, (*files).clone()),
+        SkillRef::Custom { name, files } => (*name, Cow::Borrowed(*files)),
     };
     let digest = tree_digest(&files);
     let mut backup = (env.scope == Scope::Project)

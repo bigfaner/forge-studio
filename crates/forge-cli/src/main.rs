@@ -25,7 +25,10 @@ use forge_mcp::ServerDeps;
 enum Cli {
     #[command(about = "MCP 服务（stdio 传输）")]
     Mcp,
-    #[command(about = "安装方法文本、专家档案与 MCP 登记")]
+    #[command(
+        about = "安装方法文本、专家档案与 MCP 登记",
+        long_about = "安装方法文本、专家档案与 MCP 登记。\n\n落盘成功后逐条记录自定义条目的渲染摘要；若某条摘要记录失败，命令整体报错退出，但文件落盘已完成——界面显示未知，重新执行 install 即可收敛。"
+    )]
     Install(install::InstallArgs),
     #[command(about = "宿主 hook 入口（pre-tool-use / worker-start / worker-stop / stop）")]
     Hook(hook::HookArgs),

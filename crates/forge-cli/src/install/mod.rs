@@ -1,6 +1,9 @@
 //! install 子命令的适配层：编排与各落点写入在 forge-agents 的 `install::run`，
 //! 这里只做 clap 参数到内核注入值的转换，并在命令行装配可执行文件路径与报告；
 //! 时钟与 stdout/stderr 报告回调由 main.rs 装配。
+//!
+//! 窗口语义：install 落盘成功后再逐条 record_rendered，任一失败即整体报错退出——
+//! 此时文件落盘已完成，仅摘要缺失导致界面显示未知，重新 install 可收敛。
 
 pub(crate) mod args;
 
@@ -121,6 +124,17 @@ mod tests {
             scope,
             uninstall,
         }
+    }
+
+    #[test]
+    fn install_help_states_summary_record_window_semantics() {
+        use clap::CommandFactory;
+        let long_about = crate::Cli::command()
+            .find_subcommand("install")
+            .and_then(|cmd| cmd.get_long_about().map(|t| t.to_string()))
+            .expect("install 子命令须带 long_about");
+        assert!(long_about.contains("落盘已完成"));
+        assert!(long_about.contains("重新执行 install"));
     }
 
     #[test]
