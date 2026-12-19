@@ -243,26 +243,13 @@ fn expert_source(name: &str) -> Option<&'static str> {
         .map(|(_, source)| *source)
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "forge 根解析失败即无法定位能力目录，直接中止进程"
+)]
 #[must_use]
 pub fn forge_home() -> PathBuf {
-    let env = |name: &str| {
-        std::env::var(name)
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-    };
-    if let Some(home) = env("FORGE_HOME") {
-        return PathBuf::from(home);
-    }
-    if let Some(dsh) = env("DSH_HOME") {
-        return PathBuf::from(dsh).join("forge");
-    }
-    if let Some(appdata) = env("APPDATA") {
-        return PathBuf::from(appdata)
-            .join("dsh-desktop")
-            .join("harness")
-            .join("forge");
-    }
-    user_root().join(".dsh").join("forge")
+    capabilities::forge_home().expect("forge 根解析失败")
 }
 
 #[must_use]
@@ -439,6 +426,12 @@ mod tests {
                 .collect()
         };
         (builtin_only(&scan.skills), builtin_only(&scan.experts))
+    }
+
+    #[test]
+    fn forge_home_delegates_to_forge_agents_passthrough() {
+        let expected = capabilities::forge_home().expect("生产透传应成功");
+        assert_eq!(forge_home(), expected);
     }
 
     #[test]

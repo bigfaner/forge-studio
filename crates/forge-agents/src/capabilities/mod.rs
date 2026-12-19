@@ -10,6 +10,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use forge_infra::forge_dirs::{DirError, DirParams, DirSources, registry, resolve};
+use forge_infra::ports::SystemProbe;
 use thiserror::Error;
 
 use crate::digest::file_digest;
@@ -43,6 +44,10 @@ pub enum CapabilityError {
     Io(#[from] io::Error),
     #[error("目录解析失败：{message}")]
     Dir { code: &'static str, message: String },
+}
+
+pub fn forge_home() -> io::Result<PathBuf> {
+    forge_infra::forge_home::discover_forge_home(&SystemProbe).map(|home| home.root)
 }
 
 impl From<DirError> for CapabilityError {
