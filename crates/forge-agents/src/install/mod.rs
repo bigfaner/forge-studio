@@ -73,7 +73,7 @@ impl From<io::Error> for InstallError {
 }
 
 /// 编排的环境输入：作用域、落点根、本可执行文件路径、命令执行器、
-/// claude 解析值、时钟与 eager 工具清单，全部由调用方注入。
+/// claude 启动命令解析值、时钟与 eager 工具清单，全部由调用方注入。
 #[derive(Clone, Copy)]
 pub struct InstallRequest<'a> {
     pub scope: Scope,
@@ -82,8 +82,8 @@ pub struct InstallRequest<'a> {
     pub project_root: &'a Path,
     pub exe: &'a Path,
     pub runner: &'a dyn CommandRunner,
-    /// `claude`：已在 PATH 上解析出的启动命令；`None` 表示缺席，登记直接报错不发起调用。
-    pub claude: Option<&'a str>,
+    /// `claude_command`：已在 PATH 上解析出的 claude 启动命令；`None` 表示缺席，登记直接报错不发起调用。
+    pub claude_command: Option<&'a str>,
     pub now_utc: DateTime<Utc>,
     pub eager_tool_names: &'a [&'a str],
 }
@@ -96,7 +96,7 @@ impl<'a> InstallRequest<'a> {
         home_root: &'a Path,
         project_root: &'a Path,
         exe: &'a Path,
-        claude: Option<&'a str>,
+        claude_command: Option<&'a str>,
         now_utc: DateTime<Utc>,
         eager_tool_names: &'a [&'a str],
     ) -> Self {
@@ -107,7 +107,7 @@ impl<'a> InstallRequest<'a> {
             project_root,
             exe,
             runner: &SystemRunner,
-            claude,
+            claude_command,
             now_utc,
             eager_tool_names,
         }
@@ -122,7 +122,7 @@ impl fmt::Debug for InstallRequest<'_> {
             .field("home_root", &self.home_root)
             .field("project_root", &self.project_root)
             .field("exe", &self.exe)
-            .field("claude", &self.claude)
+            .field("claude_command", &self.claude_command)
             .field("now_utc", &self.now_utc)
             .field("eager_tool_names", &self.eager_tool_names)
             .finish_non_exhaustive()
@@ -142,7 +142,7 @@ pub fn run(
         project_root,
         exe,
         runner,
-        claude,
+        claude_command,
         now_utc,
         eager_tool_names,
     } = *request;
@@ -163,9 +163,9 @@ pub fn run(
     }
     let registry_outcome = match layout.mcp.format {
         McpFormat::Registry => Some(if uninstall {
-            registry::uninstall(runner, claude)?
+            registry::uninstall(runner, claude_command)?
         } else {
-            registry::install(runner, exe, claude)?
+            registry::install(runner, exe, claude_command)?
         }),
         McpFormat::JsonEntry => {
             install_mcpjson(

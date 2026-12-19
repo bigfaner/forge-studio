@@ -53,7 +53,7 @@ mod install {
         home_root: &Path,
         project_root: &Path,
         runner: &dyn CommandRunner,
-        claude: Option<&str>,
+        claude_command: Option<&str>,
         now_utc: chrono::DateTime<chrono::Utc>,
         emit: &mut dyn FnMut(bool, &str),
     ) -> Result<(), InstallError> {
@@ -74,7 +74,7 @@ mod install {
             project_root,
             exe: &exe,
             runner,
-            claude,
+            claude_command,
             now_utc,
             eager_tool_names: &forge_mcp::tools::TOOL_NAMES,
         };
@@ -87,7 +87,7 @@ mod install {
         home_root: &Path,
         project_root: &Path,
         runner: &dyn CommandRunner,
-        claude: Option<&str>,
+        claude_command: Option<&str>,
         emit: &mut dyn FnMut(bool, &str),
     ) -> Result<(), InstallError> {
         dispatch(
@@ -95,7 +95,7 @@ mod install {
             home_root,
             project_root,
             runner,
-            claude,
+            claude_command,
             chrono::Utc::now(),
             emit,
         )

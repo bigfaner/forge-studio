@@ -52,7 +52,7 @@ pub(crate) fn remove_command() -> String {
 pub(crate) fn install(
     runner: &dyn CommandRunner,
     exe: &Path,
-    claude: Option<&str>,
+    claude_command: Option<&str>,
 ) -> Result<Outcome, RegistryError> {
     let exe_text = exe.to_string_lossy().into_owned();
     let args = [
@@ -65,24 +65,24 @@ pub(crate) fn install(
         exe_text.as_str(),
         MCP_ARG,
     ];
-    dispatch(runner, claude, &args, &add_command(exe))
+    dispatch(runner, claude_command, &args, &add_command(exe))
 }
 
 pub(crate) fn uninstall(
     runner: &dyn CommandRunner,
-    claude: Option<&str>,
+    claude_command: Option<&str>,
 ) -> Result<Outcome, RegistryError> {
     let args = ["mcp", "remove", SERVICE];
-    dispatch(runner, claude, &args, &remove_command())
+    dispatch(runner, claude_command, &args, &remove_command())
 }
 
 fn dispatch(
     runner: &dyn CommandRunner,
-    claude: Option<&str>,
+    claude_command: Option<&str>,
     args: &[&str],
     manual_command: &str,
 ) -> Result<Outcome, RegistryError> {
-    let Some(program) = claude else {
+    let Some(program) = claude_command else {
         return Err(RegistryError::ClaudeMissing {
             manual_command: manual_command.to_owned(),
         });

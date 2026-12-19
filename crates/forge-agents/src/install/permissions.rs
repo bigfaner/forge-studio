@@ -333,7 +333,7 @@ mod tests {
                 project_root: project,
                 exe,
                 runner: &RefuseRunner,
-                claude: None,
+                claude_command: None,
                 now_utc: chrono::Utc::now(),
                 eager_tool_names: &[],
             }

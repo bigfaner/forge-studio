@@ -69,7 +69,7 @@ impl Fixture {
         &self,
         agent: Agent,
         uninstall: bool,
-        claude: Option<&str>,
+        claude_command: Option<&str>,
     ) -> Result<Vec<String>, InstallError> {
         let request = InstallRequest {
             scope: Scope::User,
@@ -78,7 +78,7 @@ impl Fixture {
             project_root: self.project.path(),
             exe: &self.exe,
             runner: &self.runner,
-            claude,
+            claude_command,
             now_utc: chrono::Utc::now(),
             eager_tool_names: eager_tools(),
         };

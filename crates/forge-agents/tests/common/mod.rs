@@ -44,7 +44,7 @@ pub(crate) fn drive(
         project_root: project,
         exe,
         runner: &runner,
-        claude: None,
+        claude_command: None,
         now_utc: fixed_now(),
         eager_tool_names: EAGER_TOOLS,
     };

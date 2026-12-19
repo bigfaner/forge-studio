@@ -150,7 +150,7 @@ pub fn perform(
     uninstall: bool,
     env: &InstallEnv,
     exe: &Path,
-    claude: Option<&str>,
+    claude_command: Option<&str>,
 ) -> (Result<(), InstallError>, Vec<ReportLine>) {
     let action = RunAction::of(uninstall);
     let Some(agent) = AGENTS.get(agent_ix) else {
@@ -170,7 +170,7 @@ pub fn perform(
         &env.home_root,
         &env.project_root,
         exe,
-        claude,
+        claude_command,
         chrono::Utc::now(),
         &forge_mcp::tools::TOOL_NAMES,
     );

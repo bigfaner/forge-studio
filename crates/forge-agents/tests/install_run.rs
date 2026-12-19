@@ -69,7 +69,7 @@ impl Env<'_> {
         agent: Agent,
         scope: Scope,
         uninstall: bool,
-        claude: Option<&str>,
+        claude_command: Option<&str>,
     ) -> Result<Vec<(bool, String)>, InstallError> {
         let request = InstallRequest {
             scope,
@@ -78,7 +78,7 @@ impl Env<'_> {
             project_root: self.project,
             exe: self.exe,
             runner: self.runner,
-            claude,
+            claude_command,
             now_utc: fixed_now(),
             eager_tool_names: EAGER_TOOLS,
         };
@@ -896,7 +896,7 @@ fn system_constructor_matches_literal_injection() {
             project_root: project_literal.path(),
             exe: &exe,
             runner: &runner,
-            claude: Some("claude"),
+            claude_command: Some("claude"),
             now_utc: fixed_now(),
             eager_tool_names,
         },
