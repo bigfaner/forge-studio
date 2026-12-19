@@ -441,13 +441,12 @@ struct IntegrationDelegate {
 }
 
 const FIXED_COLUMNS_WIDTH: f32 = 418.;
-const LAST_EMPTY_COL_WIDTH: f32 = 12.;
 const PATH_MIN_WIDTH: f32 = 120.;
 const PATH_DEFAULT_WIDTH: f32 = 268.;
 
 #[must_use]
 fn path_column_width(viewport: Pixels) -> Pixels {
-    (viewport - px(FIXED_COLUMNS_WIDTH) - px(LAST_EMPTY_COL_WIDTH)).max(px(PATH_MIN_WIDTH))
+    (viewport - px(FIXED_COLUMNS_WIDTH)).max(px(PATH_MIN_WIDTH))
 }
 
 impl TableDelegate for IntegrationDelegate {
@@ -987,7 +986,7 @@ impl IntegrationPage {
                             .text_ellipsis()
                             .child(base_dir),
                     )
-                    .child(badge)
+                    .child(h_flex().child(badge))
             }))
     }
 }
@@ -1066,7 +1065,7 @@ mod tests {
 
     #[test]
     fn path_column_eats_remaining_width_on_wide_viewport() {
-        assert_eq!(path_column_width(px(1200.)), px(770.));
+        assert_eq!(path_column_width(px(1200.)), px(782.));
     }
 
     #[test]
