@@ -77,6 +77,7 @@ fn typed_form_with_each_owner_class_passes() {
     assert_pass("docs(references)!: reindex design docs");
     assert_pass("docs(roadmap): mark milestone done");
     assert_pass("docs(agents): update agent contract");
+    assert_pass("docs(specs): revise spec document");
     assert_pass("chore(lints): bump rule severity");
     assert_pass("chore(hooks): add commit-msg shell");
     assert_pass("chore(deps): bump rmcp");

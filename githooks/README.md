@@ -7,7 +7,7 @@ commit-msg 钩子在本地提交时校验首行归属键，规范正本在本文
 - 形式：`<type>(<owner>)!: <subject>` 或任务卡简写 `<slug>/<local_id>: <subject>`。
 - type 固定枚举：`feat | fix | refactor | test | docs | specs | chore | lint | build | spike`。
 - owner 可枚举、可校验、允许逗号多联（每段独立走完整判定，**判定顺序固定**：保留字 → crate → spec → 任务卡形式 → spike 前缀）：
-  - 文档域保留字：`adr | architecture | references | roadmap | agents`；
+  - 文档域保留字：`adr | architecture | references | roadmap | agents | specs`；文档域与 spec owner 亦可用已存在的 spec slug（如 `docs(forge-studio): …`），按 spec 判定接受；
   - 工程事务保留字：`lints | hooks | lock | deps | release | workspace | scripts | gitignore`；
   - crate：`crates/<owner>/Cargo.toml` 存在；
   - spec：`.forge/specs/<slug>/spec.md` 存在；

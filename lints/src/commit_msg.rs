@@ -8,7 +8,14 @@ pub const EXPECTED_FORM: &str =
 const COMMIT_TYPES: &[&str] = &[
     "feat", "fix", "refactor", "test", "docs", "specs", "chore", "lint", "build", "spike",
 ];
-const DOC_RESERVED_OWNERS: &[&str] = &["adr", "architecture", "references", "roadmap", "agents"];
+const DOC_RESERVED_OWNERS: &[&str] = &[
+    "adr",
+    "architecture",
+    "references",
+    "roadmap",
+    "agents",
+    "specs",
+];
 const INFRA_RESERVED_OWNERS: &[&str] = &[
     "lints",
     "hooks",
