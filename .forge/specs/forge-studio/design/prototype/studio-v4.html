@@ -1112,9 +1112,9 @@
           { k: '知识库', v: '.knowledge/' },
           { k: 'Lint', v: 'lints/' }
         ],
-        hostAgent: 'dsh',
+        hostAgent: 'codex',
         agents: {
-          dsh: { skills: [], experts: [], hooks: [], mcp: [] }
+          codex: { skills: [], experts: [], hooks: [], mcp: [] }
         }
       },
       roadmaps: [
@@ -1164,7 +1164,8 @@
     collapsedDirs: {},
     collapsedTree: {},
     treeMore: {},             // 左树子节点分批展开：key → true 表示已展开全部
-    pages: {},                // 列表分页游标：key → 页序（0 起）  };
+    pages: {},                // 列表分页游标：key → 页序（0 起）
+  };
 
   /* ── Accessors & Helpers ───────────────────────────────── */
   const proj = () => projects.find(p => p.id === ui.projectId) || projects[0];
@@ -1439,8 +1440,7 @@
   const HOST_LAYOUTS = {
     claude: { label: 'Claude Code', skills: '.claude/skills/', skillFile: n => `${n}/SKILL.md`, experts: '.claude/agents/', expertFile: n => `${n}.md`, hooks: '.claude/settings.json', mcp: '.mcp.json' },
     codex: { label: 'Codex', skills: '.agents/skills/', skillFile: n => `${n}/SKILL.md`, experts: '.codex/agents/', expertFile: n => `${n}.toml`, hooks: '.codex/hooks.json', mcp: '.codex/config.toml' },
-    antigravity: { label: 'Antigravity', skills: '.agents/skills/', skillFile: n => `${n}/SKILL.md`, experts: '.agents/agents/', expertFile: n => `${n}.md`, hooks: '.agents/hooks.json', mcp: '.agents/mcp_config.json' },
-    dsh: { label: 'DSH', skills: '.dsh/skills/', skillFile: n => `${n}/SKILL.md`, experts: '.dsh/experts/', expertFile: n => `${n}.md`, hooks: '.dsh/settings.json', mcp: '.mcp.json' }
+    antigravity: { label: 'Antigravity', skills: '.agents/skills/', skillFile: n => `${n}/SKILL.md`, experts: '.agents/agents/', expertFile: n => `${n}.md`, hooks: '.agents/hooks.json', mcp: '.agents/mcp_config.json' }
   };
 
   /* ── Project Config Card (read-only: directories + per-host experts/skills/MCP/Hook, click → dialog) ─ */
