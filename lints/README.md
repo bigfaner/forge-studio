@@ -42,7 +42,7 @@ cargo install --locked ast-grep cargo-deny cargo-machete cargo-hack
 
 三个 agent 应用（Claude Code / Antigravity / Codex）的差异只允许出现在 `crates/forge-agents/src/agents/<应用>.rs` 的纯数据定义里；其余源码一律经 `forge-agents` 统一 API 按格式/行为枚举分派，不按应用分派。规则文件 `lints/rules/forge-agent-single-source.yml`（五个 id，同主题共文件），正反用例在 `lints/rule-tests/forge-agent-single-source-test.yml`。
 
-- **扫描范围**：`crates/*/src/**/*.rs` 非测试源码；豁免 `crates/forge-agents/src/agents/**`（纯数据文件本体）与全部测试文件（内联 `#[cfg(test)] mod tests` 经豁免链排除，`crates/*/tests/` 与 `**/tests.rs` 经 `ignores` 路径级排除）。forge-dispatch 的 `DispatchTool::{Claude, Agy}` 表达派发入参形状，属既有裁决范围外，不在守卫面内。
+- **扫描范围**：`crates/*/src/**/*.rs` 非测试源码；豁免 `crates/forge-agents/src/agents/**`（纯数据文件本体）与全部测试文件（内联 `#[cfg(test)] mod tests` 经豁免链排除，`crates/*/tests/` 与 `**/tests.rs` 经 `ignores` 路径级排除）。forge-dispatch 的 `DispatchTool::{Claude, Agy}` 表达派发入参形状，属既有裁决范围外，不在守卫面内。`crates/forge-agents/src/capabilities/**`（能力域自持 API）与 `crates/forge-agents/src/digest.rs`（中立叶子摘要助手）按路径豁免，不适用子规则 g 的首参约定（digest.rs 的豁免于 2026-12-19 经用户追认）。
 - **子规则 a**（独立 id `forge-agent-single-source-enum-redefine`）：禁止在既有定义点之外定义含应用名变体（`Claude`/`ClaudeCode`/`Antigravity`/`Agy`/`Codex`）的 agent/host 枚举；`Agent` / `AgentArg` / 会话身份 `Agent` 三个既有定义点按**文件路径**豁免（`crates/forge-agents/src/definition.rs`、`crates/forge-cli/src/install/args.rs`、`crates/forge-dispatch/src/session_identity.rs`——调度域不依赖 forge-agents，自持同名轻量枚举），其它文件里的同名或换名重定义一律报错。
 - **子规则 b**：禁止 `.claude` / `.gemini` / `.codex` 应用配置目录片段字面量（须以 `.` 开头才命中；`.agents` 等非清单路径不命中）。
 - **子规则 c**（独立 id `forge-agent-single-source-prefix-literal`）：禁止 `claude-code:` / `agy:` / `codex:` 会话前缀字面量（须以冒号结尾才命中；裸应用名词面量不命中）。前缀字面量作为「表」唯一合法出现点是 `crates/forge-dispatch/src/session_identity.rs`（该文件头标记注释与规则 note 互引），按路径豁免登记于该规则的 `ignores`。
