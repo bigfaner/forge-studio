@@ -45,6 +45,7 @@ lints/README.md                质量门十一项：每项守什么、配置在�
   - **不要**用默认 debug 跑 `--run`：入口会 panic 拒绝（GPUI 在 debug 下渲染不代表真实画面）。
   - 只跑一个场景：`FORGE_VISUAL_ONLY=<场景名>`；截图落点 `FORGE_VISUAL_OUT` 必须是绝对路径。
 - 质量门：提交前跑 `cargo gate` 全绿。任务卡内用 `cargo gate -p <改动 crate>`，任务循环收尾跑一次不带参数的全量；迭代中只用 `cargo check -p` 与 `cargo test -p <crate> <过滤>`，不跑全量；不自设 `CARGO_TARGET_DIR`。参数见 `cargo gate -h`，明细见 `lints/README.md`，新增流程见 `lints/AGENTS.md`。
+- 后台 cargo 编译未结束时，不编辑正在被编译的 crate 的源文件：rustc 此期间持有源文件句柄，写入会报 `ReplaceFileW EIO (Win32 1175)`，等编译结束再改，不重试。
 - **提交信息须带归属键**：首行形式 `<type>(<owner>)!: <subject>` 或 `<slug>/<local_id>: <subject>`；规范全文（type 枚举、六类 owner 判定、保留放行）见 [`githooks/README.md`](githooks/README.md)。每个 clone 须配置一次 `git config core.hooksPath githooks` 启用本地 commit-msg 校验；`--no-verify` 可绕过，但绕过的提交须在提交说明正文或任务结算 notes 写明原因。
 - 按逻辑单元分批提交，只 `git add` 指名路径，不夹带无关改动与超范围修改；禁止 `git add -f` 绕过 `.gitignore`。
 - **工作区 HEAD 恒挂在分支上，禁止游离 HEAD 下提交**：对比历史用 `git show` / `git diff`，不直接 `git checkout <提交>`。
