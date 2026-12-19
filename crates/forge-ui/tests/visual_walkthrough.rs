@@ -26,6 +26,8 @@ fn main() {
     if !run_requested {
         return;
     }
+    #[cfg(debug_assertions)]
+    panic!("走查必须用优化构建：开发用 --profile walkthrough（热态 2s），取证用 --release；debug 下 GPUI 渲染不代表真实画面");
     stub_forge_binary();
     let only = std::env::var("FORGE_VISUAL_ONLY").ok();
     let mut scenarios = scenarios::all();
