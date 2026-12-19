@@ -2101,6 +2101,7 @@ dependencies = [
 name = "forge-lints"
 version = "0.4.0"
 dependencies = [
+ "chrono",
  "serde",
  "serde_json",
  "tempfile",

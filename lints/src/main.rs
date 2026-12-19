@@ -1,8 +1,12 @@
 //! 架构边界检查与统一质量门（`cargo lint` / `cargo gate`）入口。
 
 use std::env;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::thread::JoinHandle;
+
+use chrono::Utc;
 
 #[expect(
     clippy::print_stderr,
@@ -159,7 +163,11 @@ struct GateStep {
 
 enum StepOutcome {
     Passed,
-    Failed { command: String, fix_hint: String },
+    Failed {
+        command: String,
+        fix_hint: String,
+        log: Option<PathBuf>,
+    },
 }
 
 enum ToolRequirement<'a> {
@@ -192,38 +200,72 @@ struct StepSpec<'a> {
 fn run_gate(root: &Path) -> ExitCode {
     let cargo = cargo_bin();
     let sg = find_ast_grep();
+    let stamp = utc_stamp();
 
-    let mut steps = run_lint_steps(root, sg.as_deref());
-    steps.extend(run_cargo_steps(root, &cargo));
+    let mut steps = run_lint_steps(root, sg.as_deref(), &stamp);
+    steps.extend(run_cargo_steps(root, &cargo, &stamp));
 
     println!("\n================ 质量门汇总 ================");
-    let mut failed = 0usize;
+    let mut failed = Vec::new();
     for step in &steps {
         match &step.outcome {
             StepOutcome::Passed => println!("  PASS  {}", step.name),
-            StepOutcome::Failed { command, fix_hint } => {
-                failed += 1;
+            StepOutcome::Failed {
+                command,
+                fix_hint,
+                log,
+            } => {
+                failed.push(command.clone());
                 eprintln!("  FAIL  {}", step.name);
                 eprintln!("        复现：{command}");
+                if let Some(log) = log {
+                    eprintln!("        日志：{}（完整输出）", log.display());
+                }
                 eprintln!("        修复：{fix_hint}");
             }
         }
     }
 
-    if failed == 0 {
+    if failed.is_empty() {
         println!("ALL GATES PASSED ({}/{})", steps.len(), steps.len());
         ExitCode::SUCCESS
     } else {
-        eprintln!(
-            "\nGATE FAILED: {failed}/{} 项未通过（按上方指引一次修全后复跑 `cargo gate`）",
-            steps.len()
-        );
+        eprintln!("\nGATE FAILED: {}/{} 项未通过", failed.len(), steps.len());
+        for command in &failed {
+            eprintln!("  只复跑失败项：{command}");
+        }
+        eprintln!("  修完各失败项后跑一次 `cargo gate` 确认全绿");
         ExitCode::FAILURE
     }
 }
 
+fn utc_stamp() -> String {
+    Utc::now().format("%Y%m%dT%H%M%SZ").to_string()
+}
+
+fn gate_log_path(root: &Path, stamp: &str, step: &str) -> PathBuf {
+    let num = step.split('/').next().unwrap_or("0");
+    let words: Vec<&str> = step
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|w| w.len() >= 3)
+        .collect();
+    let name = format!("{num}-{}", words.join("-"));
+    let dir = root.join(".forge").join("tmp").join("gate");
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join(format!("{stamp}-{name}.log"))
+}
+
+fn write_gate_log(path: &Path, stdout: &[u8], stderr: &[u8]) {
+    use std::io::Write as _;
+    if let Ok(mut file) = std::fs::File::create(path) {
+        let _ = file.write_all(stdout);
+        let _ = file.write_all(b"\n--- stderr ---\n");
+        let _ = file.write_all(stderr);
+    }
+}
+
 #[expect(clippy::print_stdout, reason = "打印边界与注释密度检查步骤标题")]
-fn run_lint_steps(root: &Path, sg: Option<&str>) -> Vec<GateStep> {
+fn run_lint_steps(root: &Path, sg: Option<&str>, stamp: &str) -> Vec<GateStep> {
     println!("==> 1/11 forge-lints（架构边界与 lint 继承）");
     let boundary_step = GateStep {
         name: "1/11 forge-lints（架构边界与 lint 继承）",
@@ -235,6 +277,7 @@ fn run_lint_steps(root: &Path, sg: Option<&str>) -> Vec<GateStep> {
                 fix_hint:
                     "按上方 error[...] 中的 help 指引修正依赖边界或补全 `[lints] workspace = true`"
                         .to_owned(),
+                log: None,
             }
         },
     };
@@ -242,6 +285,7 @@ fn run_lint_steps(root: &Path, sg: Option<&str>) -> Vec<GateStep> {
     let ast_test = run_ast_grep_step(
         root,
         sg,
+        stamp,
         "2/11 ast-grep test（源码规则自测）",
         &["test", "--skip-snapshot-tests"],
         "ast-grep test --skip-snapshot-tests",
@@ -250,6 +294,7 @@ fn run_lint_steps(root: &Path, sg: Option<&str>) -> Vec<GateStep> {
     let ast_scan = run_ast_grep_step(
         root,
         sg,
+        stamp,
         "3/11 ast-grep scan（源码规则扫描）",
         &["scan"],
         "ast-grep scan",
@@ -266,6 +311,7 @@ fn run_lint_steps(root: &Path, sg: Option<&str>) -> Vec<GateStep> {
                 command: "cargo run -p forge-lints -- comments".to_owned(),
                 fix_hint: "删去复述代码或类型的冗余注释，使每个文件纯注释行 ≤ max(1, 非空行 5%)"
                     .to_owned(),
+                log: None,
             }
         },
     };
@@ -273,7 +319,7 @@ fn run_lint_steps(root: &Path, sg: Option<&str>) -> Vec<GateStep> {
     vec![boundary_step, ast_test, ast_scan, comment_step]
 }
 
-fn run_cargo_steps(root: &Path, cargo: &Path) -> Vec<GateStep> {
+fn run_cargo_steps(root: &Path, cargo: &Path, stamp: &str) -> Vec<GateStep> {
     let machete = PathBuf::from("cargo-machete");
     let specs = [
         StepSpec {
@@ -359,7 +405,7 @@ fn run_cargo_steps(root: &Path, cargo: &Path) -> Vec<GateStep> {
     ];
     specs
         .iter()
-        .map(|spec| run_step(root, cargo, spec))
+        .map(|spec| run_step(root, cargo, spec, stamp))
         .collect()
 }
 
@@ -371,6 +417,7 @@ fn run_cargo_steps(root: &Path, cargo: &Path) -> Vec<GateStep> {
 fn run_ast_grep_step(
     root: &Path,
     bin: Option<&str>,
+    stamp: &str,
     name: &'static str,
     args: &[&str],
     display_cmd: &str,
@@ -385,31 +432,48 @@ fn run_ast_grep_step(
             outcome: StepOutcome::Failed {
                 command: display_cmd.to_owned(),
                 fix_hint: "先安装工具：`cargo install --locked ast-grep`".to_owned(),
+                log: None,
             },
         };
     };
 
-    let status = Command::new(program).args(args).current_dir(root).status();
+    let mut cmd = Command::new(program);
+    cmd.args(args).current_dir(root);
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            eprintln!("error[gate-exec]: 启动 `{program}` 失败：{err}");
+            return GateStep {
+                name,
+                outcome: StepOutcome::Failed {
+                    command: display_cmd.to_owned(),
+                    fix_hint: "确认 `ast-grep` 已正确安装并在 PATH 中".to_owned(),
+                    log: None,
+                },
+            };
+        }
+    };
+    let out_reader = spawn_tee(child.stdout.take(), false);
+    let err_reader = spawn_tee(child.stderr.take(), true);
+    let status = child.wait();
+    let out_buf = out_reader.join().unwrap_or_default();
+    let err_buf = err_reader.join().unwrap_or_default();
 
     match status {
         Ok(exit) if exit.success() => GateStep {
             name,
             outcome: StepOutcome::Passed,
         },
-        Ok(_) => GateStep {
-            name,
-            outcome: StepOutcome::Failed {
-                command: display_cmd.to_owned(),
-                fix_hint: fix_hint.to_owned(),
-            },
-        },
-        Err(err) => {
-            eprintln!("error[gate-exec]: 启动 `{program}` 失败：{err}");
+        _ => {
+            let log = gate_log_path(root, stamp, name);
+            write_gate_log(&log, &out_buf, &err_buf);
             GateStep {
                 name,
                 outcome: StepOutcome::Failed {
                     command: display_cmd.to_owned(),
-                    fix_hint: "确认 `ast-grep` 已正确安装并在 PATH 中".to_owned(),
+                    fix_hint: fix_hint.to_owned(),
+                    log: Some(log),
                 },
             }
         }
@@ -421,7 +485,7 @@ fn run_ast_grep_step(
     clippy::print_stderr,
     reason = "打印当前执行的门禁步骤与缺失工具错误"
 )]
-fn run_step(root: &Path, cargo: &Path, spec: &StepSpec<'_>) -> GateStep {
+fn run_step(root: &Path, cargo: &Path, spec: &StepSpec<'_>, stamp: &str) -> GateStep {
     println!("\n==> {}", spec.name);
     if let Some((missing_name, install_cmd)) = missing_tool(cargo, &spec.requirement) {
         eprintln!("error[missing-tool]: 未安装 `{missing_name}`");
@@ -431,6 +495,7 @@ fn run_step(root: &Path, cargo: &Path, spec: &StepSpec<'_>) -> GateStep {
             outcome: StepOutcome::Failed {
                 command: spec.display_cmd.to_owned(),
                 fix_hint: format!("先安装工具：`{install_cmd}`"),
+                log: None,
             },
         };
     }
@@ -440,33 +505,86 @@ fn run_step(root: &Path, cargo: &Path, spec: &StepSpec<'_>) -> GateStep {
     for &(key, value) in spec.envs {
         cmd.env(key, value);
     }
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
 
-    match cmd.status() {
-        Ok(exit) if exit.success() => GateStep {
-            name: spec.name,
-            outcome: StepOutcome::Passed,
-        },
-        Ok(_) => GateStep {
-            name: spec.name,
-            outcome: StepOutcome::Failed {
-                command: spec.display_cmd.to_owned(),
-                fix_hint: spec.fix_hint.to_owned(),
-            },
-        },
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
         Err(err) => {
             eprintln!(
                 "error[gate-exec]: 启动 `{}` 失败：{err}",
                 spec.program.display()
             );
+            return GateStep {
+                name: spec.name,
+                outcome: StepOutcome::Failed {
+                    command: spec.display_cmd.to_owned(),
+                    fix_hint: spec.fix_hint.to_owned(),
+                    log: None,
+                },
+            };
+        }
+    };
+
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let out_reader = spawn_tee(stdout, false);
+    let err_reader = spawn_tee(stderr, true);
+
+    let status = child.wait();
+    let out_buf = out_reader.join().unwrap_or_default();
+    let err_buf = err_reader.join().unwrap_or_default();
+
+    match status {
+        Ok(exit) if exit.success() => GateStep {
+            name: spec.name,
+            outcome: StepOutcome::Passed,
+        },
+        _ => {
+            let log = gate_log_path(root, stamp, spec.name);
+            write_gate_log(&log, &out_buf, &err_buf);
             GateStep {
                 name: spec.name,
                 outcome: StepOutcome::Failed {
                     command: spec.display_cmd.to_owned(),
                     fix_hint: spec.fix_hint.to_owned(),
+                    log: Some(log),
                 },
             }
         }
     }
+}
+
+#[expect(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    clippy::disallowed_methods,
+    reason = "tee 子进程输出到终端同时留副本供失败日志"
+)]
+fn spawn_tee(pipe: Option<impl Read + Send + 'static>, to_stderr: bool) -> JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let Some(mut reader) = pipe else {
+            return buf;
+        };
+        let mut chunk = [0u8; 8192];
+        loop {
+            match reader.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    buf.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&chunk[..n]);
+                    if to_stderr {
+                        eprint!("{text}");
+                    } else {
+                        print!("{text}");
+                    }
+                    let _ = std::io::stdout().flush();
+                    let _ = std::io::stderr().flush();
+                }
+            }
+        }
+        buf
+    })
 }
 
 fn missing_tool<'a>(cargo: &Path, req: &ToolRequirement<'a>) -> Option<(&'a str, &'a str)> {
