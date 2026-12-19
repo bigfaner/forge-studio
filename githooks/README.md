@@ -4,7 +4,7 @@ commit-msg 钩子在本地提交时校验首行归属键，规范正本在本文
 
 ## 提交信息规范
 
-- 形式：`<type>(<owner>)!: <subject>` 或任务卡简写 `<slug>/<local_id>: <subject>`。
+- 形式：`<type>(<owner>)!: <subject>` 或任务卡简写 `<slug>/<local_id>: <subject>`；`!` 可省略（`<type>(<owner>): <subject>` 同样接受）。
 - type 固定枚举：`feat | fix | refactor | test | docs | specs | chore | lint | build | spike`。
 - owner 可枚举、可校验、允许逗号多联（每段独立走完整判定，**判定顺序固定**：保留字 → crate → spec → 任务卡形式 → spike 前缀）：
   - 文档域保留字：`adr | architecture | references | roadmap | agents | specs`；文档域与 spec owner 亦可用已存在的 spec slug（如 `docs(forge-studio): …`），按 spec 判定接受；
@@ -35,7 +35,7 @@ git config core.hooksPath githooks
 cargo build --release -p forge-lints
 ```
 
-钩子经 `cargo run -q -p forge-lints -- commit-msg "$1"` 调用校验子命令；sh 缺失或 cargo 不可用时**拒绝提交并提示**（fail-closed），不静默放行。
+钩子优先直连预构建校验器（依次探测 `target/release/forge-lints`、`target/debug/forge-lints`，任一存在即直接调用），两者都不存在时回退 `cargo run -q -p forge-lints -- commit-msg "$1"`；校验器不可用（sh 缺失或 cargo 失败）时**拒绝提交并提示**（fail-closed），不静默放行。
 
 ## 绕过留痕
 
