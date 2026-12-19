@@ -345,6 +345,7 @@ fn run_gate(root: &Path, args: impl Iterator<Item = String>) -> ExitCode {
     println!("==> 质量门编译与测试范围：{}", scope.describe());
 
     let mut steps = run_lint_steps(root, sg.as_deref(), &stamp);
+    steps.push(run_fmt_step(root, &cargo));
     steps.extend(run_cargo_steps(root, &cargo, &stamp, &scope));
 
     clean_test_pdbs(root);
@@ -599,15 +600,6 @@ fn run_cargo_steps(root: &Path, cargo: &Path, stamp: &str, scope: &GateScope) ->
 
     let mut specs = vec![
         StepSpec {
-            name: "5/11 cargo fmt（代码格式）",
-            program: cargo,
-            args: own(&["fmt", "--all", "--", "--check"]),
-            envs: &[],
-            requirement: ToolRequirement::None,
-            display_cmd: "cargo fmt --all -- --check".to_owned(),
-            fix_hint: "运行 `cargo fmt --all` 自动格式化后再复跑",
-        },
-        StepSpec {
             name: "6/11 cargo clippy（静态检查）",
             program: cargo,
             args: [vec!["clippy".to_owned()], clippy_args].concat(),
@@ -740,6 +732,80 @@ fn run_ast_grep_step(
     }
 }
 
+/// 先自动格式化再核对：格式问题不该到检查时才暴露，门禁自己修掉并告知改了哪些文件。
+#[expect(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "打印格式化步骤标题与被自动改动的文件清单"
+)]
+fn run_fmt_step(root: &Path, cargo: &Path) -> GateStep {
+    const NAME: &str = "5/11 cargo fmt（代码格式，先自动格式化再核对）";
+    println!("\n==> {NAME}");
+    let probe = Command::new(cargo)
+        .args(["fmt", "--all", "--", "--check"])
+        .current_dir(root)
+        .output();
+    let Ok(probe) = probe else {
+        eprintln!("error[gate-exec]: 无法执行 `cargo fmt --all`");
+        return fmt_failure("确认 cargo 可用后复跑");
+    };
+    let pending = unformatted_files(&String::from_utf8_lossy(&probe.stdout));
+    if pending.is_empty() && probe.status.success() {
+        println!("   格式无需改动");
+        return GateStep {
+            name: NAME,
+            outcome: StepOutcome::Passed,
+        };
+    }
+    if pending.is_empty() {
+        eprintln!("{}", String::from_utf8_lossy(&probe.stderr));
+        return fmt_failure("按上方 rustfmt 报错修复语法后复跑");
+    }
+    let apply = Command::new(cargo)
+        .args(["fmt", "--all"])
+        .current_dir(root)
+        .output();
+    let applied = match apply {
+        Ok(out) if out.status.success() => Ok(()),
+        Ok(out) => Err(String::from_utf8_lossy(&out.stderr).into_owned()),
+        Err(err) => Err(err.to_string()),
+    };
+    if let Err(stderr) = applied {
+        eprintln!("{stderr}");
+        return fmt_failure("按上方 rustfmt 报错修复语法后复跑");
+    }
+    println!("   已自动格式化 {} 个文件，请一并提交：", pending.len());
+    for file in &pending {
+        println!("   - {file}");
+    }
+    GateStep {
+        name: NAME,
+        outcome: StepOutcome::Passed,
+    }
+}
+
+fn fmt_failure(fix_hint: &str) -> GateStep {
+    GateStep {
+        name: "5/11 cargo fmt（代码格式，先自动格式化再核对）",
+        outcome: StepOutcome::Failed {
+            command: "cargo fmt --all".to_owned(),
+            fix_hint: fix_hint.to_owned(),
+            log: None,
+        },
+    }
+}
+
+fn unformatted_files(check_stdout: &str) -> Vec<String> {
+    check_stdout
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("Diff in "))
+        .map(|rest| {
+            rest.trim_end_matches(|c: char| c == ':' || c.is_ascii_digit())
+                .trim_start_matches(r"\\?\")
+                .to_owned()
+        })
+        .collect()
+}
 #[expect(
     clippy::print_stdout,
     clippy::print_stderr,
