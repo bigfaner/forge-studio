@@ -8,6 +8,17 @@ mod scenarios;
 use std::path::PathBuf;
 
 const ISOLATION_MARKER: &str = "FORGE_WALKTHROUGH_ISOLATED";
+const WALKTHROUGH_HOME_MARKER: &str = "FORGE_WALKTHROUGH_HOME";
+
+#[cfg(test)]
+struct WallClock;
+
+#[cfg(test)]
+impl forge_infra::ports::Clock for WallClock {
+    fn now(&self) -> chrono::DateTime<chrono::Utc> {
+        chrono::Utc::now()
+    }
+}
 
 #[cfg(test)]
 fn stub_forge_binary() -> PathBuf {
@@ -39,9 +50,28 @@ impl TempForgeHome {
                 .expect("系统时钟早于 UNIX_EPOCH")
                 .as_millis()
         ));
-        std::fs::create_dir_all(&path).expect("创建临时 FORGE_HOME");
+        std::fs::create_dir_all(path.join("db").join("forge")).expect("创建临时库目录");
+        forge_mcp::db::open_forge_db(&path, &WallClock).expect("临时 FORGE_HOME 建库失败");
         Self { path }
     }
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "隔离走查子进程必须显式带临时根标记，缺失即装配错误应立即暴露"
+)]
+fn assert_forge_home_is_temp_root() {
+    let declared = std::env::var_os(WALKTHROUGH_HOME_MARKER)
+        .map(PathBuf::from)
+        .expect("隔离走查子进程必须带临时根标记");
+    let resolved = forge_ui::catalog::forge_home();
+    assert_eq!(
+        resolved,
+        declared,
+        "隔离走查解析到的 forge 根回退到了真实根：{} ≠ 临时根 {}",
+        resolved.display(),
+        declared.display()
+    );
 }
 
 #[expect(
@@ -58,6 +88,7 @@ fn run_isolated() -> ! {
     let status = std::process::Command::new(exe)
         .arg("--run")
         .env(ISOLATION_MARKER, "1")
+        .env(WALKTHROUGH_HOME_MARKER, &temp_home.path)
         .env("FORGE_HOME", &temp_home.path)
         .env("USERPROFILE", &temp_home.path)
         .env("HOME", &temp_home.path)
@@ -93,6 +124,7 @@ fn main() {
     if std::env::var_os(ISOLATION_MARKER).is_none() {
         run_isolated();
     }
+    assert_forge_home_is_temp_root();
     let only = std::env::var("FORGE_VISUAL_ONLY").ok();
     let mut scenarios = scenarios::all();
     if let Some(only) = only {
