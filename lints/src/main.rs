@@ -10,16 +10,50 @@ use chrono::Utc;
 use forge_lints::gate_scope::{GateScope, resolve_scope};
 use forge_lints::load_metadata;
 
+const USAGE: &str = "用法：
+  cargo lint                                   架构边界快检
+  cargo run -p forge-lints -- comments         注释密度快检
+  cargo run -p forge-lints -- commit-msg <msgfile>   提交信息校验
+  cargo gate [范围参数]                         全套十一项质量门
+  <任一命令> -h | --help                        查看该命令的帮助";
+
+const GATE_HELP: &str = "cargo gate — 全套十一项质量门
+
+用法：cargo gate [--changed[=<rev>] | -p <crate>...]
+
+范围参数（只收窄 6 clippy / 7 doc / 8 hack / 9 11 test 四项，其余七项始终全量）：
+  （不带参数）            全工作区；任务循环收尾、收口评审前跑一次
+  --changed               相对 HEAD 的改动（含未跟踪文件）所在 crate 及其全部反向依赖
+  --changed=<rev>         同上，改动相对指定提交
+  -p, --package <crate>   显式指定 crate，可重复
+
+任一改动路径落在 workspace 成员之外（根 Cargo.toml、lints/、vendor/、deny.toml 等）、
+无改动或 git 执行失败时回退全工作区；crate 名不是 workspace 成员则直接报错。
+全绿退出 0；失败项打印复现命令、日志路径与修复指引，退出 1。";
+
+#[expect(clippy::print_stdout, reason = "-h/--help 把用法打印到标准输出")]
+fn print_help(text: &str) -> ExitCode {
+    println!("{text}");
+    ExitCode::SUCCESS
+}
+
 #[expect(
     clippy::print_stderr,
     reason = "CLI 入口需要向标准错误报告参数错误或定位失败"
 )]
 fn main() -> ExitCode {
-    let mut args = env::args().skip(1);
-    let command = args.next();
-    if command.as_deref() == Some("commit-msg") {
-        return run_commit_msg(args.next().as_deref());
+    let mut raw = env::args().skip(1);
+    let command = raw.next();
+    if matches!(command.as_deref(), Some("-h" | "--help")) {
+        return print_help(USAGE);
     }
+    if command.as_deref() == Some("commit-msg") {
+        return run_commit_msg(raw.next().as_deref());
+    }
+    let args: Vec<String> = raw.collect();
+    let wants_help = args
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "-h" | "--help"));
 
     let Some(root) = workspace_root() else {
         eprintln!("error[forge-lints]: 找不到工作区根目录");
@@ -27,13 +61,13 @@ fn main() -> ExitCode {
     };
 
     match command.as_deref() {
+        Some("gate") if wants_help => print_help(GATE_HELP),
+        Some("boundaries" | "comments") if wants_help => print_help(USAGE),
         None | Some("boundaries") => run_boundaries(&root),
         Some("comments") => run_comment_density(&root, find_ast_grep().as_deref()),
-        Some("gate") => run_gate(&root, args),
+        Some("gate") => run_gate(&root, args.into_iter()),
         Some(other) => {
-            eprintln!(
-                "error[forge-lints]: 未知子命令 `{other}`\n   = help: 用法：`cargo lint`（边界检查）、`cargo run -p forge-lints -- comments`（注释密度）、`commit-msg <msgfile>`（提交信息校验）或 `cargo gate [--changed[=<rev>]] [-p <crate>...]`（全套质量门）"
-            );
+            eprintln!("error[forge-lints]: 未知子命令 `{other}`\n   = help: {USAGE}");
             ExitCode::FAILURE
         }
     }
@@ -298,7 +332,9 @@ fn run_gate(root: &Path, args: impl Iterator<Item = String>) -> ExitCode {
         Ok(scope) => scope,
         Err(err) => {
             eprintln!("error[gate-scope]: {err}");
-            eprintln!("   = help: 用法：`cargo gate [--changed[=<rev>]] [-p <crate>...]`");
+            eprintln!(
+                "   = help: 用法：`cargo gate [--changed[=<rev>] | -p <crate>...]`，详见 `cargo gate -h`"
+            );
             return ExitCode::FAILURE;
         }
     };
