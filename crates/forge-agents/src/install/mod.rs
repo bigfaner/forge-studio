@@ -92,6 +92,28 @@ pub struct InstallRequest<'a> {
     pub claude_command: Option<&'a str>,
     pub now_utc: DateTime<Utc>,
     pub eager_tool_names: &'a [&'a str],
+    /// 调用方（capabilities 编排）列出的自定义条目；`run` 不读 forge 根。
+    /// 安装只含已启用的、卸载含全部注入条目，取舍由调用方负责。
+    pub custom_skills: &'a [CustomSkill<'a>],
+    pub custom_experts: &'a [CustomExpert<'a>],
+}
+
+#[derive(Debug)]
+pub struct CustomSkill<'a> {
+    pub name: &'a str,
+    pub files: &'a BTreeMap<PathBuf, Vec<u8>>,
+}
+
+#[derive(Debug)]
+pub struct CustomExpert<'a> {
+    pub name: &'a str,
+    pub source: &'a str,
+}
+
+#[derive(Debug)]
+pub struct CustomAssets<'a> {
+    pub skills: &'a [CustomSkill<'a>],
+    pub experts: &'a [CustomExpert<'a>],
 }
 
 impl<'a> InstallRequest<'a> {
@@ -116,6 +138,8 @@ impl<'a> InstallRequest<'a> {
             claude_command,
             now_utc,
             eager_tool_names,
+            custom_skills: &[],
+            custom_experts: &[],
         }
     }
 }
@@ -285,6 +309,42 @@ fn builtin_content<'a>(
         })
 }
 
+fn validate_custom_assets(
+    definition: &AgentDefinition,
+    custom_skills: &[CustomSkill<'_>],
+    custom_experts: &[CustomExpert<'_>],
+) -> Result<(), InstallError> {
+    for skill in custom_skills {
+        if !skill.files.contains_key(Path::new("SKILL.md")) {
+            return Err(custom_reject("技能", skill.name, "缺少 SKILL.md"));
+        }
+    }
+    for expert in custom_experts {
+        render_expert(definition, expert.source)
+            .map_err(|e| custom_render_error("专家", expert.name, &e))?;
+    }
+    Ok(())
+}
+
+fn custom_reject(kind: &str, name: &str, detail: &str) -> InstallError {
+    InstallError::Io(io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("{kind} {name}：{detail}"),
+    ))
+}
+
+fn custom_asset_error(kind: &str, name: &str, e: &io::Error) -> InstallError {
+    InstallError::Io(io::Error::new(e.kind(), format!("{kind} {name}：{e}")))
+}
+
+fn custom_install_error(kind: &str, name: &str, e: &InstallError) -> InstallError {
+    InstallError::Io(io::Error::other(format!("{kind} {name}：{e}")))
+}
+
+fn custom_render_error(kind: &str, name: &str, e: &render::RenderError) -> InstallError {
+    custom_reject(kind, name, &format!("渲染失败：{e}"))
+}
+
 fn report_backup(backup: Option<&skill::BackupBatch>, emit: &mut dyn FnMut(bool, &str)) {
     if let Some(dir) = backup.and_then(skill::BackupBatch::created_dir) {
         emit(true, &format!("已备份冲突技能到：{}", dir.display()));
@@ -307,8 +367,13 @@ pub fn run(
         claude_command,
         now_utc,
         eager_tool_names,
+        custom_skills,
+        custom_experts,
     } = *request;
     let definition = agent.definition();
+    if !uninstall {
+        validate_custom_assets(definition, custom_skills, custom_experts)?;
+    }
     let layout = if scope == Scope::Project {
         definition.install.project
     } else {
@@ -323,30 +388,74 @@ pub fn run(
     if !uninstall {
         hooks::validate(agent, &paths.hooks_file)?;
     }
-    let registry_outcome = match layout.mcp.format {
+    let mcp = McpStep {
+        runner,
+        exe,
+        claude_command,
+        eager_tool_names,
+    };
+    let registry_outcome = register_mcp(&mcp, &layout, &paths, uninstall, emit)?;
+    let custom = CustomAssets {
+        skills: custom_skills,
+        experts: custom_experts,
+    };
+    if uninstall {
+        uninstall_assets(&paths, agent, &custom, emit)?;
+    } else {
+        let env = AssetEnv {
+            scope,
+            home_root,
+            project_root,
+            now_utc,
+        };
+        install_assets(&paths, agent, exe, &env, &custom, emit)?;
+    }
+    if let Some(outcome) = registry_outcome {
+        report_registry(&outcome, emit);
+    }
+    Ok(())
+}
+
+struct McpStep<'a> {
+    runner: &'a dyn CommandRunner,
+    exe: &'a Path,
+    claude_command: Option<&'a str>,
+    eager_tool_names: &'a [&'a str],
+}
+
+fn register_mcp(
+    mcp: &McpStep<'_>,
+    layout: &crate::Layout,
+    paths: &ResolvedPaths,
+    uninstall: bool,
+    emit: &mut dyn FnMut(bool, &str),
+) -> Result<Option<registry::Outcome>, InstallError> {
+    let format = layout.mcp.format;
+    let duplicate = layout.mcp.duplicate;
+    let outcome = match format {
         McpFormat::Registry => Some(if uninstall {
-            registry::uninstall(runner, claude_command)?
+            registry::uninstall(mcp.runner, mcp.claude_command)?
         } else {
-            registry::install(runner, exe, claude_command)?
+            registry::install(mcp.runner, mcp.exe, mcp.claude_command)?
         }),
         McpFormat::JsonEntry => {
             install_mcpjson(
-                exe,
+                mcp.exe,
                 paths.mcp_file.as_deref(),
                 uninstall,
-                layout.mcp.duplicate,
+                duplicate,
                 mcpjson::service_entry,
                 emit,
             )?;
             None
         }
         McpFormat::JsonEntryWithEagerTools => {
-            let tool_names = eager_tool_names;
+            let tool_names = mcp.eager_tool_names;
             install_mcpjson(
-                exe,
+                mcp.exe,
                 paths.mcp_file.as_deref(),
                 uninstall,
-                layout.mcp.duplicate,
+                duplicate,
                 |exe| mcpjson::eager_tools_entry(exe, tool_names),
                 emit,
             )?;
@@ -359,29 +468,13 @@ pub fn run(
             let toml_outcome = if uninstall {
                 mcptoml::uninstall(file)?
             } else {
-                mcptoml::install(file, exe, layout.mcp.duplicate)?
+                mcptoml::install(file, mcp.exe, duplicate)?
             };
             report_mcp(file, &toml_outcome, emit);
             None
         }
     };
-    if uninstall {
-        uninstall_assets(
-            paths.permissions_file.as_deref(),
-            paths.agents_md.as_deref(),
-            &paths.skill_dir,
-            &paths.agents_dir,
-            agent,
-            &paths.hooks_file,
-            emit,
-        )?;
-    } else {
-        install_assets(&paths, agent, exe, scope, project_root, now_utc, emit)?;
-    }
-    if let Some(outcome) = registry_outcome {
-        report_registry(&outcome, emit);
-    }
-    Ok(())
+    Ok(outcome)
 }
 
 /// 落点表的解析值：按作用域根目录一次解析，编排内不再触碰相对路径。
@@ -410,25 +503,30 @@ pub(crate) fn prune_dir_if_empty(dir: &Path) {
 }
 
 fn uninstall_assets(
-    permissions_file: Option<&Path>,
-    agents_md: Option<&Path>,
-    skill_dir: &Path,
-    agents_dir: &Path,
+    paths: &ResolvedPaths,
     agent: Agent,
-    hooks_file: &Path,
+    custom: &CustomAssets<'_>,
     emit: &mut dyn FnMut(bool, &str),
 ) -> Result<(), InstallError> {
-    if let Some(settings) = permissions_file {
+    if let Some(settings) = paths.permissions_file.as_deref() {
         permissions::uninstall(settings)?;
     }
-    if let Some(agents_md) = agents_md {
+    if let Some(agents_md) = paths.agents_md.as_deref() {
         block::uninstall(agents_md)?;
     }
     for (name, _) in SKILLS {
-        skill::uninstall_dir(skill_dir, name, skill::MANAGED_REL_PATHS)?;
+        skill::uninstall_dir(&paths.skill_dir, name, skill::MANAGED_REL_PATHS)?;
     }
-    expert::uninstall(agents_dir, agent.definition())?;
-    let hooks_outcome = hooks::uninstall(agent, hooks_file)?;
+    for entry in custom.skills {
+        skill::uninstall_tree_dir(&paths.skill_dir, entry.name)
+            .map_err(|e| custom_asset_error("技能", entry.name, &e))?;
+    }
+    expert::uninstall(&paths.agents_dir, agent.definition())?;
+    for entry in custom.experts {
+        expert::uninstall_one(&paths.agents_dir, agent.definition(), entry.name)
+            .map_err(|e| custom_asset_error("专家", entry.name, &e))?;
+    }
+    let hooks_outcome = hooks::uninstall(agent, &paths.hooks_file)?;
     report_hooks(&hooks_outcome, emit);
     Ok(())
 }
@@ -437,9 +535,8 @@ fn install_assets(
     paths: &ResolvedPaths,
     agent: Agent,
     exe: &Path,
-    scope: Scope,
-    project_root: &Path,
-    now_utc: DateTime<Utc>,
+    env: &AssetEnv<'_>,
+    custom: &CustomAssets<'_>,
     emit: &mut dyn FnMut(bool, &str),
 ) -> Result<(), InstallError> {
     let definition = agent.definition();
@@ -451,13 +548,28 @@ fn install_assets(
         let tenets = render::render_method_text(definition, TENETS)?;
         block::install(agents_md, &tenets)?;
     }
-    let mut backup_batch =
-        (scope == Scope::Project).then(|| skill::BackupBatch::new(project_root, agent, now_utc));
+    let mut backup_batch = (env.scope == Scope::Project)
+        .then(|| skill::BackupBatch::new(env.project_root, agent, env.now_utc));
     for (name, content) in SKILLS {
         let files = render::render_skill_files(definition, content)?;
         skill::install_dir(&paths.skill_dir, name, &files, backup_batch.as_mut())?;
     }
+    for entry in custom.skills {
+        skill::install_tree_dir(
+            &paths.skill_dir,
+            entry.name,
+            entry.files,
+            backup_batch.as_mut(),
+        )
+        .map_err(|e| custom_asset_error("技能", entry.name, &e))?;
+    }
     expert::install(&paths.agents_dir, definition)?;
+    for entry in custom.experts {
+        let rendered = render_expert(definition, entry.source)
+            .map_err(|e| custom_render_error("专家", entry.name, &e))?;
+        expert::install_custom(&paths.agents_dir, definition, entry.name, &rendered)
+            .map_err(|e| custom_install_error("专家", entry.name, &e))?;
+    }
     let hooks_outcome = hooks::install(agent, &paths.hooks_file, exe)?;
     report_hooks(&hooks_outcome, emit);
     if let Some(backup_dir) = backup_batch
@@ -466,7 +578,7 @@ fn install_assets(
     {
         emit(true, &format!("已备份冲突技能到：{}", backup_dir.display()));
     }
-    emit_install_hints(definition, scope, emit);
+    emit_install_hints(definition, env.scope, emit);
     Ok(())
 }
 

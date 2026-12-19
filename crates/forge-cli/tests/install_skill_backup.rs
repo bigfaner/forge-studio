@@ -69,6 +69,8 @@ mod install {
             claude_command,
             now_utc,
             eager_tool_names: &forge_mcp::tools::TOOL_NAMES,
+            custom_skills: &[],
+            custom_experts: &[],
         };
         forge_agents::install::run(agent, &request, emit)
     }

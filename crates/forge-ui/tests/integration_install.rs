@@ -81,6 +81,8 @@ impl Fixture {
             claude_command,
             now_utc: chrono::Utc::now(),
             eager_tool_names: eager_tools(),
+            custom_skills: &[],
+            custom_experts: &[],
         };
         let mut lines: Vec<String> = Vec::new();
         run(agent, &request, &mut |_, line| lines.push(line.to_owned())).map(|()| lines)

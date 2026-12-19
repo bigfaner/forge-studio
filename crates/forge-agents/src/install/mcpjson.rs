@@ -490,6 +490,8 @@ mod tests {
                 claude_command: None,
                 now_utc: chrono::Utc::now(),
                 eager_tool_names: TEST_TOOLS,
+                custom_skills: &[],
+                custom_experts: &[],
             }
         }
 

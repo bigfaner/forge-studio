@@ -81,6 +81,8 @@ impl Env<'_> {
             claude_command,
             now_utc: fixed_now(),
             eager_tool_names: EAGER_TOOLS,
+            custom_skills: &[],
+            custom_experts: &[],
         };
         let mut lines: Vec<(bool, String)> = Vec::new();
         run(agent, &request, &mut |stdout, line| {
@@ -899,6 +901,8 @@ fn system_constructor_matches_literal_injection() {
             claude_command: Some("claude"),
             now_utc: fixed_now(),
             eager_tool_names,
+            custom_skills: &[],
+            custom_experts: &[],
         },
     );
 

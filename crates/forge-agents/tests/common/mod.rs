@@ -47,6 +47,8 @@ pub(crate) fn drive(
         claude_command: None,
         now_utc: fixed_now(),
         eager_tool_names: EAGER_TOOLS,
+        custom_skills: &[],
+        custom_experts: &[],
     };
     run(agent, &request, &mut |_, _| {}).expect("安装/卸载应成功");
 }

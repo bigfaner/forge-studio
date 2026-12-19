@@ -8,8 +8,9 @@ use std::path::Path;
 
 pub(crate) use args::InstallArgs;
 use args::Scope;
+use forge_agents::capabilities::{CapabilityKind, CustomEntry};
 pub(crate) use forge_agents::install::InstallError;
-use forge_agents::install::InstallRequest;
+use forge_agents::install::{CustomExpert, CustomSkill, InstallRequest};
 pub(crate) use forge_infra::ports::CommandRunner;
 
 pub(crate) fn run_with_reporter_at(
@@ -23,6 +24,39 @@ pub(crate) fn run_with_reporter_at(
 ) -> Result<(), InstallError> {
     let exe = std::env::current_exe().map_err(InstallError::Io)?;
     let agent = forge_agents::Agent::from(args.agent);
+    let listing = forge_agents::capabilities::list(home_root)
+        .map_err(|e| InstallError::Io(std::io::Error::other(e.to_string())))?;
+    let selected: Vec<&CustomEntry> = listing
+        .entries
+        .iter()
+        .filter(|entry| args.uninstall || entry.enabled)
+        .collect();
+    let mut skill_files = Vec::new();
+    let mut expert_sources = Vec::new();
+    if !args.uninstall {
+        for entry in &selected {
+            match entry.kind {
+                CapabilityKind::Skill => {
+                    let files = forge_agents::capabilities::read_skill(home_root, &entry.name)
+                        .map_err(|e| entry_error("技能", &entry.name, &e))?;
+                    skill_files.push((entry.name.as_str(), files));
+                }
+                CapabilityKind::Expert => {
+                    let source = forge_agents::capabilities::read_expert(home_root, &entry.name)
+                        .map_err(|e| entry_error("专家", &entry.name, &e))?;
+                    expert_sources.push((entry.name.as_str(), source));
+                }
+            }
+        }
+    }
+    let custom_skills: Vec<CustomSkill> = skill_files
+        .iter()
+        .map(|(name, files)| CustomSkill { name, files })
+        .collect();
+    let custom_experts: Vec<CustomExpert> = expert_sources
+        .iter()
+        .map(|(name, source)| CustomExpert { name, source })
+        .collect();
     let request = InstallRequest {
         scope: kernel_scope(args.scope),
         uninstall: args.uninstall,
@@ -33,8 +67,25 @@ pub(crate) fn run_with_reporter_at(
         claude_command,
         now_utc,
         eager_tool_names: &forge_mcp::tools::TOOL_NAMES,
+        custom_skills: &custom_skills,
+        custom_experts: &custom_experts,
     };
-    forge_agents::install::run(agent, &request, emit)
+    let outcome = forge_agents::install::run(agent, &request, emit);
+    if outcome.is_ok() && !args.uninstall {
+        for entry in &selected {
+            forge_agents::capabilities::record_rendered(home_root, entry.kind, &entry.name, agent)
+                .map_err(|e| entry_error("自定义条目", &entry.name, &e))?;
+        }
+    }
+    outcome
+}
+
+fn entry_error(
+    kind: &str,
+    name: &str,
+    e: &forge_agents::capabilities::CapabilityError,
+) -> InstallError {
+    InstallError::Io(std::io::Error::other(format!("{kind} {name}：{e}")))
 }
 
 fn kernel_scope(scope: Scope) -> forge_agents::Scope {

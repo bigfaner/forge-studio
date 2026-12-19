@@ -440,6 +440,8 @@ fn drive_run(env: &Env, agent: Agent, scope: Scope, uninstall: bool) {
         claude_command: None,
         now_utc: fixed_now(),
         eager_tool_names: &[],
+        custom_skills: &[],
+        custom_experts: &[],
     };
     run(agent, &request, &mut |_, _| {}).expect("整体安装/卸载应成功");
 }

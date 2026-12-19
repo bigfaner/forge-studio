@@ -14,8 +14,12 @@ use forge_infra::forge_dirs::{DirError, DirParams, DirSources, registry, resolve
 use thiserror::Error;
 
 use crate::install::write_atomic;
+use crate::install::{
+    AssetEnv, ExpertRef, InstallError, SkillRef, install_expert, install_skill, uninstall_expert,
+    uninstall_skill,
+};
 use crate::render_expert;
-use crate::{AGENTS, RenderError};
+use crate::{AGENTS, Agent, RenderError};
 
 #[derive(Debug, Error)]
 pub enum CapabilityError {
@@ -44,6 +48,15 @@ pub enum CapabilityError {
 impl From<RenderError> for CapabilityError {
     fn from(e: RenderError) -> Self {
         CapabilityError::Render(e)
+    }
+}
+
+impl From<InstallError> for CapabilityError {
+    fn from(e: InstallError) -> Self {
+        match e {
+            InstallError::Render(render) => CapabilityError::Render(render),
+            other => CapabilityError::Io(io::Error::other(other.to_string())),
+        }
     }
 }
 
@@ -436,6 +449,157 @@ pub fn set_enabled(
         disabled.push(name.to_owned());
     }
     manifest::store(&cap_root, &manifest)
+}
+
+pub fn install_custom_skill(
+    forge_home: &Path,
+    agent: Agent,
+    env: &AssetEnv<'_>,
+    name: &str,
+    emit: &mut dyn FnMut(bool, &str),
+) -> Result<(), CapabilityError> {
+    let files = read_skill(forge_home, name)?;
+    let digest = install_skill(
+        agent,
+        env,
+        &SkillRef::Custom {
+            name,
+            files: &files,
+        },
+        emit,
+    )?;
+    record_agent_digest(
+        forge_home,
+        CapabilityKind::Skill,
+        name,
+        agent,
+        &digest.rendered_sha256,
+    )
+}
+
+pub fn uninstall_custom_skill(
+    forge_home: &Path,
+    agent: Agent,
+    env: &AssetEnv<'_>,
+    name: &str,
+    emit: &mut dyn FnMut(bool, &str),
+) -> Result<(), CapabilityError> {
+    uninstall_skill(agent, env, name, emit)?;
+    clear_agent_digest(forge_home, CapabilityKind::Skill, name, agent)
+}
+
+pub fn install_custom_expert(
+    forge_home: &Path,
+    agent: Agent,
+    env: &AssetEnv<'_>,
+    name: &str,
+    emit: &mut dyn FnMut(bool, &str),
+) -> Result<(), CapabilityError> {
+    let source = read_expert(forge_home, name)?;
+    let digest = install_expert(
+        agent,
+        env,
+        &ExpertRef::Custom {
+            name,
+            source: &source,
+        },
+        emit,
+    )?;
+    record_agent_digest(
+        forge_home,
+        CapabilityKind::Expert,
+        name,
+        agent,
+        &digest.rendered_sha256,
+    )
+}
+
+pub fn uninstall_custom_expert(
+    forge_home: &Path,
+    agent: Agent,
+    env: &AssetEnv<'_>,
+    name: &str,
+    emit: &mut dyn FnMut(bool, &str),
+) -> Result<(), CapabilityError> {
+    uninstall_expert(agent, env, name, emit)?;
+    clear_agent_digest(forge_home, CapabilityKind::Expert, name, agent)
+}
+
+pub fn record_rendered(
+    forge_home: &Path,
+    kind: CapabilityKind,
+    name: &str,
+    agent: Agent,
+) -> Result<(), CapabilityError> {
+    let digest =
+        rendered_digest(forge_home, kind, name, agent)?.ok_or(CapabilityError::EntryMissing)?;
+    record_agent_digest(forge_home, kind, name, agent, &digest)
+}
+
+pub fn rendered_digest(
+    forge_home: &Path,
+    kind: CapabilityKind,
+    name: &str,
+    agent: Agent,
+) -> Result<Option<String>, CapabilityError> {
+    match kind {
+        CapabilityKind::Skill => match read_skill(forge_home, name) {
+            Ok(files) => Ok(Some(tree_digest(&files))),
+            Err(CapabilityError::EntryMissing) => Ok(None),
+            Err(e) => Err(e),
+        },
+        CapabilityKind::Expert => match read_expert(forge_home, name) {
+            Ok(source) => {
+                let rendered = render_expert(agent.definition(), &source)?;
+                Ok(Some(digests::file_digest(rendered.as_bytes())))
+            }
+            Err(CapabilityError::EntryMissing) => Ok(None),
+            Err(e) => Err(e),
+        },
+    }
+}
+
+fn record_agent_digest(
+    forge_home: &Path,
+    kind: CapabilityKind,
+    name: &str,
+    agent: Agent,
+    digest: &str,
+) -> Result<(), CapabilityError> {
+    let cap_root = capabilities_root(forge_home)?;
+    let (mut file, _) = digests::load(&cap_root);
+    let table = match kind {
+        CapabilityKind::Skill => &mut file.skills,
+        CapabilityKind::Expert => &mut file.experts,
+    };
+    table
+        .entry(name.to_owned())
+        .or_default()
+        .agents
+        .insert(agent_digest_key(agent), Some(digest.to_owned()));
+    digests::store(&cap_root, &file)
+}
+
+fn clear_agent_digest(
+    forge_home: &Path,
+    kind: CapabilityKind,
+    name: &str,
+    agent: Agent,
+) -> Result<(), CapabilityError> {
+    let cap_root = capabilities_root(forge_home)?;
+    let (mut file, _) = digests::load(&cap_root);
+    let table = match kind {
+        CapabilityKind::Skill => &mut file.skills,
+        CapabilityKind::Expert => &mut file.experts,
+    };
+    if let Some(entry) = table.get_mut(name) {
+        entry.agents.remove(&agent_digest_key(agent));
+    }
+    digests::store(&cap_root, &file)
+}
+
+fn agent_digest_key(agent: Agent) -> String {
+    agent.definition().identity.cli_name.to_owned()
 }
 
 #[cfg(test)]
