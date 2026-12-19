@@ -1,9 +1,8 @@
 pub mod digests;
 pub mod manifest;
 mod naming;
-mod tree;
 
-pub use tree::tree_digest;
+pub use crate::digest::tree_digest;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -13,10 +12,11 @@ use std::path::{Path, PathBuf};
 use forge_infra::forge_dirs::{DirError, DirParams, DirSources, registry, resolve};
 use thiserror::Error;
 
+use crate::digest::file_digest;
 use crate::install::write_atomic;
 use crate::install::{
     AssetEnv, ExpertRef, InstallError, SkillRef, install_expert, install_skill, uninstall_expert,
-    uninstall_skill,
+    uninstall_skill, write_tree_atomically,
 };
 use crate::render_expert;
 use crate::{AGENTS, Agent, RenderError, Scope, agents_dir};
@@ -335,53 +335,6 @@ pub fn save_skill(
     Ok(())
 }
 
-fn write_tree_atomically(
-    target: &Path,
-    files: &BTreeMap<PathBuf, Vec<u8>>,
-) -> Result<(), CapabilityError> {
-    let parent = target
-        .parent()
-        .ok_or_else(|| io::Error::other("目标目录缺少父目录"))?;
-    let target_name = target
-        .file_name()
-        .ok_or_else(|| io::Error::other("目标目录缺少名称"))?
-        .to_string_lossy()
-        .into_owned();
-    let staging = parent.join(format!(".tmp-{target_name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&staging);
-    let staged = stage_tree(&staging, files);
-    match staged {
-        Ok(()) => {
-            if fs::symlink_metadata(target).is_ok() {
-                fs::remove_dir_all(target)?;
-            }
-            match fs::rename(&staging, target) {
-                Ok(()) => Ok(()),
-                Err(e) => {
-                    let _ = fs::remove_dir_all(&staging);
-                    Err(e.into())
-                }
-            }
-        }
-        Err(e) => {
-            let _ = fs::remove_dir_all(&staging);
-            Err(e.into())
-        }
-    }
-}
-
-fn stage_tree(dir: &Path, files: &BTreeMap<PathBuf, Vec<u8>>) -> io::Result<()> {
-    for (rel, bytes) in files {
-        let file = dir.join(rel);
-        let parent = file
-            .parent()
-            .ok_or_else(|| io::Error::other("树内路径缺少父目录"))?;
-        fs::create_dir_all(parent)?;
-        fs::write(&file, bytes)?;
-    }
-    Ok(())
-}
-
 pub fn save_expert(forge_home: &Path, name: &str, source: &str) -> Result<(), CapabilityError> {
     let cap_root = capabilities_root(forge_home)?;
     naming::validate_name(name)?;
@@ -393,7 +346,7 @@ pub fn save_expert(forge_home: &Path, name: &str, source: &str) -> Result<(), Ca
         &cap_root,
         CapabilityKind::Expert,
         name,
-        &digests::file_digest(source.as_bytes()),
+        &file_digest(source.as_bytes()),
     )?;
     Ok(())
 }
@@ -562,7 +515,7 @@ pub fn rendered_digest(
         CapabilityKind::Expert => match read_expert(forge_home, name) {
             Ok(source) => {
                 let rendered = render_expert(agent.definition(), &source)?;
-                Ok(Some(digests::file_digest(rendered.as_bytes())))
+                Ok(Some(file_digest(rendered.as_bytes())))
             }
             Err(CapabilityError::EntryMissing) => Ok(None),
             Err(e) => Err(e),
@@ -683,7 +636,7 @@ pub fn on_disk_digest(
                 None => agents_dir.join(format!("{name}.{}", shape.extension)),
             };
             match fs::read(&path) {
-                Ok(bytes) => Ok(Some(digests::file_digest(&bytes))),
+                Ok(bytes) => Ok(Some(file_digest(&bytes))),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
                 Err(e) => Err(e.into()),
             }

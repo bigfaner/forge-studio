@@ -22,8 +22,7 @@ use chrono::{DateTime, Utc};
 
 use forge_infra::ports::{CommandRunner, SystemRunner};
 
-use crate::capabilities::digests::file_digest;
-use crate::capabilities::tree_digest;
+use crate::digest::{file_digest, tree_digest};
 use crate::{
     Agent, AgentDefinition, DuplicatePolicy, EXPERTS, HintScope, McpFormat, SKILLS, Scope, TENETS,
     render_expert,
@@ -34,6 +33,7 @@ pub(crate) use block::write_atomic;
 pub use mcp_read::{
     McpManualCommands, McpRegistered, McpRegistration, McpTarget, mcp_registered, mcp_registration,
 };
+pub(crate) use skill::write_tree_atomically;
 
 #[derive(Debug)]
 pub enum InstallError {

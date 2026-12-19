@@ -218,12 +218,14 @@ files:
   - "crates/forge-agents/src/**/*.rs"
 ignores:
   - "crates/forge-agents/src/capabilities/**"
+  - "crates/forge-agents/src/digest.rs"
   - "**/tests.rs"
   - "**/tests/**/*.rs"
 message: "forge-agents 公开函数首参必须是 Agent 或 &AgentDefinition（白名单外）"
 note: |
   子规则 g（architecture.md §5 统一 API 约定）：对外统一 API 的 pub fn 首参为
   Agent 或 &AgentDefinition；白名单按函数名登记 RelPath::resolve。
+  capabilities/**（能力域自持 API）与 digest.rs（中立叶子摘要助手）按路径豁免。
   首参为 self/&self 的方法（Agent 自身接收者，如 fn definition）不在约定面内，不报。
   pub(crate) 与私有 fn 非公开 API，不报。
   首参判定锚 parameters 的首个 parameter（not follows 前序 parameter），类型文本

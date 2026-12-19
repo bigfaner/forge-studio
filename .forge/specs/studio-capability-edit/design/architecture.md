@@ -237,7 +237,7 @@ pub custom_experts: &'a [CustomExpert<'a>],
 
 - 渲染确定性是裁决前提（spec.md:52「渲染确定性保证等价」），内存字节与最终落盘字节一致；回读多做一次全树 IO 且引入读时窗口。
 - 内置技能：`render_skill_files` 产出的 `BTreeMap<PathBuf, String>` 直接喂 `tree_digest`；自定义技能：落盘内容即正本字节，`InstalledDigest` 等于 canonical（跨 Agent 天然一致）。
-- 摘要算法（唯一实现，capabilities 内）：相对路径分隔符归一为 `/`，按归一路径的 UTF-8 字节序排序，逐文件 `sha256(file_bytes)`，再对逐行 `<归一路径>\n<文件sha256>\n` 拼接做总 sha256。与遍历顺序、平台分隔符无关（spec.md:55，AC G1-3）。
+- 摘要算法（唯一实现，crate 根中立叶子模块 `src/digest.rs`）：相对路径分隔符归一为 `/`，按归一路径的 UTF-8 字节序排序，逐文件 `sha256(file_bytes)`，再对逐行 `<归一路径>\n<文件sha256>\n` 拼接做总 sha256。与遍历顺序、平台分隔符无关（spec.md:55，AC G1-3）。capabilities 与 install 都从 `digest.rs` 引入，二者不互相引用摘要助手。
 
 ### 4.3 digests.json 与 manifest.json 的原子写与崩溃窗口
 
@@ -267,10 +267,13 @@ pub custom_experts: &'a [CustomExpert<'a>],
 ```text
 crates/forge-infra/src/forge_dirs/mod.rs     登记 capabilities.home（§1.1）
 crates/forge-agents/src/capabilities/        新模块：mod.rs（API/错误/状态判定）、manifest.rs、digests.rs、
-                                             naming.rs、tree.rs（越界校验 + 树摘要）
+                                             naming.rs（digests.json 账本与命名校验；树摘要下沉 digest.rs）
+crates/forge-agents/src/digest.rs            中立叶子模块：file_digest / tree_digest（唯一实现），
+                                             capabilities 与 install 都从它引，不互相引用
 crates/forge-agents/src/install/mod.rs       AssetEnv、CustomSkill/CustomExpert、InstallRequest 两字段、
                                              四个单项入口、run 遍历点扩展
-crates/forge-agents/src/install/skill.rs     install_tree_dir / uninstall_tree_dir
+crates/forge-agents/src/install/skill.rs     install_tree_dir / uninstall_tree_dir / write_tree_atomically（整树原子写唯一例程，
+                                             pub(crate)，capabilities::save_skill 共用）
 crates/forge-agents/src/install/expert.rs    install_custom / uninstall_custom（pub(crate)）
 crates/forge-agents/src/lib.rs               pub mod capabilities + 门面 pub use；扫描清单无需改
                                              （新文件自动入扫描，capabilities 源码无 Agent:: 变体）
@@ -282,6 +285,7 @@ crates/forge-ui/src/{skills_page,experts_page,catalog}.rs   §5
 ```mermaid
 flowchart LR
     subgraph fa["forge-agents"]
+        DIG["digest.rs\nfile_digest / tree_digest"]
         CAP["capabilities\n正本/manifest/digests/状态判定"]
         INST["install\nrun + 四个单项入口 + AssetEnv"]
         SKILL["install/skill.rs\ninstall_dir | install_tree_dir"]
@@ -293,8 +297,11 @@ flowchart LR
     UI["forge-ui\ncatalog + 两页"]
     CAP -->|"解析 capabilities.home（私有）"| FI
     CAP -->|"读正本→调单项入口→记摘要"| INST
+    CAP -->|"算摘要"| DIG
+    INST -->|"算落点摘要"| DIG
     INST --> SKILL
     INST --> EXP
+    CAP -->|"save_skill 共用 write_tree_atomically"| SKILL
     CAP --> DEF
     INST --> DEF
     CLI -->|"list(enabled) 注入 InstallRequest"| INST
@@ -302,7 +309,7 @@ flowchart LR
     UI -->|"catalog 读落点/内置"| DEF
 ```
 
-依赖方向不变量：forge-ui 仍只依赖 forge-agents 与 forge-mcp（G4）；capabilities 与 install 同 crate 互调，方向是 capabilities → install（install 不 back-call capabilities，摘要账本只由 capabilities 写）；forge-infra 只被私有解析触到，公开面零泄漏。
+依赖方向不变量：forge-ui 仍只依赖 forge-agents 与 forge-mcp（G4）；capabilities 与 install 同 crate 互调，方向是 capabilities → install（install 不 back-call capabilities，摘要账本只由 capabilities 写）；摘要助手（digest.rs）与整树原子写例程（install/skill.rs `write_tree_atomically`）各只有一份实现，capabilities 只引不复写；forge-infra 只被私有解析触到，公开面零泄漏。
 
 ### 6.2 lint 豁免写法与冲突面
 

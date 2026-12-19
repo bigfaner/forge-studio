@@ -5,17 +5,22 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 #[must_use]
+pub fn file_digest(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
+}
+
+#[must_use]
 pub fn tree_digest(files: &BTreeMap<PathBuf, Vec<u8>>) -> String {
     let mut entries: Vec<(String, String)> = files
         .iter()
-        .map(|(path, bytes)| (normalize(path), hex(&Sha256::digest(bytes)[..])))
+        .map(|(path, bytes)| (normalize(path), hex(&Sha256::digest(bytes))))
         .collect();
     entries.sort_by(|(a, _), (b, _)| a.as_bytes().cmp(b.as_bytes()));
     let mut joined = String::new();
     for (rel, file_hash) in entries {
         let _ = write!(joined, "{rel}\n{file_hash}\n");
     }
-    hex(&Sha256::digest(joined.as_bytes())[..])
+    hex(&Sha256::digest(joined.as_bytes()))
 }
 
 fn normalize(path: &Path) -> String {
@@ -35,13 +40,21 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
-    use super::tree_digest;
+    use super::{file_digest, tree_digest};
 
     fn sample() -> BTreeMap<PathBuf, Vec<u8>> {
         let mut files = BTreeMap::new();
         files.insert(PathBuf::from("a.txt"), b"hello".to_vec());
         files.insert(PathBuf::from("b/c.txt"), b"world".to_vec());
         files
+    }
+
+    #[test]
+    fn file_digest_matches_sha256_hex() {
+        assert_eq!(
+            file_digest(b"hello"),
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        );
     }
 
     #[test]

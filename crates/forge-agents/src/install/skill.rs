@@ -164,7 +164,10 @@ fn check_regular_tree(dir: &Path, name: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn write_tree_atomically(target: &Path, files: &BTreeMap<PathBuf, Vec<u8>>) -> io::Result<()> {
+pub(crate) fn write_tree_atomically(
+    target: &Path,
+    files: &BTreeMap<PathBuf, Vec<u8>>,
+) -> io::Result<()> {
     let parent = target
         .parent()
         .ok_or_else(|| io::Error::other("目标目录缺少父目录"))?;
@@ -177,13 +180,18 @@ fn write_tree_atomically(target: &Path, files: &BTreeMap<PathBuf, Vec<u8>>) -> i
     let _ = fs::remove_dir_all(&staging);
     let staged = stage_tree(&staging, files);
     match staged {
-        Ok(()) => match fs::rename(&staging, target) {
-            Ok(()) => Ok(()),
-            Err(e) => {
-                let _ = fs::remove_dir_all(&staging);
-                Err(e)
+        Ok(()) => {
+            if fs::symlink_metadata(target).is_ok() {
+                fs::remove_dir_all(target)?;
             }
-        },
+            match fs::rename(&staging, target) {
+                Ok(()) => Ok(()),
+                Err(e) => {
+                    let _ = fs::remove_dir_all(&staging);
+                    Err(e)
+                }
+            }
+        }
         Err(e) => {
             let _ = fs::remove_dir_all(&staging);
             Err(e)

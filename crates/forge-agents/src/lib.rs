@@ -5,6 +5,7 @@ mod agents;
 mod assets;
 pub mod capabilities;
 mod definition;
+mod digest;
 mod envelope;
 mod format;
 mod hooks_config;
@@ -17,7 +18,7 @@ pub mod views;
 
 pub use assets::{EXPERTS, SKILLS, TENETS};
 pub use capabilities::{
-    CapabilityError, CapabilityKind, CustomEntry, EntryStatus, StatusFacts, status_of, tree_digest,
+    CapabilityError, CapabilityKind, CustomEntry, EntryStatus, StatusFacts, status_of,
 };
 pub use definition::{
     AGENTS, Agent, AgentDefinition, CallToolFields, ExpertFileLayout, ExpertToolMap, FieldKind,
@@ -25,6 +26,7 @@ pub use definition::{
     Identity, InstallDefinition, SessionParamMerge, ToolCallShape, ToolNames, WorkerDetection,
     WorkerStartAssembly,
 };
+pub use digest::{file_digest, tree_digest};
 pub use envelope::{HookOutcome, render};
 pub use forge_infra::ports::CommandRunner;
 pub use format::{
@@ -114,9 +116,9 @@ mod tests {
             "assets.rs",
             "block.rs",
             "digests.rs",
+            "digest.rs",
             "manifest.rs",
             "naming.rs",
-            "tree.rs",
             "envelope.rs",
             "expert.rs",
             "format.rs",
