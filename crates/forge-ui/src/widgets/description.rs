@@ -1,8 +1,10 @@
+use gpui_kit::InteractiveElement as _;
 use gpui_kit::base::text::markdown;
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::description_list::{DescriptionItem, DescriptionList, DescriptionText};
+use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, Styled as _, div, px};
+use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, Styled as _, TestSupportExt as _, div, px};
 
 #[derive(Debug)]
 pub struct FrontmatterEntry {
@@ -143,49 +145,35 @@ fn frontmatter_entries(front: &str) -> Option<Vec<FrontmatterEntry>> {
 
 #[must_use]
 pub fn frontmatter_table(cx: &App, entries: &[FrontmatterEntry]) -> AnyElement {
-    let theme = cx.theme();
-    let mono = theme.mono_font_family.clone();
-    let border = theme.border;
-    let key_bg = theme.secondary;
-    let muted = theme.muted_foreground;
-    v_flex()
-        .flex_shrink_0()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(border)
-        .overflow_hidden()
-        .children(entries.iter().enumerate().map(|(ix, entry)| {
-            let is_last = ix + 1 == entries.len();
-            h_flex()
-                .when(!is_last, |row| row.border_b_1().border_color(border))
-                .child(
-                    div()
-                        .w(px(150.))
-                        .flex_shrink_0()
-                        .self_stretch()
-                        .font_family(mono.clone())
-                        .text_size(px(12.))
-                        .text_color(muted)
-                        .bg(key_bg)
-                        .px(px(10.))
-                        .py(px(6.))
-                        .child(entry.key.clone()),
+    let mono = cx.theme().mono_font_family.clone();
+    let items = entries.iter().map(|entry| {
+        DescriptionItem::new(DescriptionText::AnyElement(
+            div()
+                .font_family(mono.clone())
+                .text_size(px(12.))
+                .child(entry.key.clone())
+                .into_any_element(),
+        ))
+        .value(DescriptionText::AnyElement(
+            div()
+                .children(
+                    entry
+                        .value
+                        .lines()
+                        .map(|line| div().child(line.to_string())),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(12.5))
-                        .px(px(10.))
-                        .py(px(6.))
-                        .children(
-                            entry
-                                .value
-                                .lines()
-                                .map(|line| div().child(line.to_string())),
-                        ),
-                )
-        }))
+                .into_any_element(),
+        ))
+    });
+    div()
+        .id("frontmatter-table")
+        .test_support()
+        .child(
+            DescriptionList::horizontal()
+                .columns(1)
+                .label_width(px(150.))
+                .children(items),
+        )
         .into_any_element()
 }
 

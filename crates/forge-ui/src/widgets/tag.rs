@@ -1,7 +1,37 @@
-use crate::{border_strong, soft_accent, soft_amber, soft_green, soft_red};
-use gpui_kit::component::ActiveTheme as _;
+use crate::soft_accent;
+use forge_agents::EntryStatus;
+use gpui_kit::component::Sizable as _;
 use gpui_kit::component::h_flex;
-use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, SharedString, Styled as _, px};
+use gpui_kit::component::tag::Tag;
+use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, SharedString, Styled as _};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TagPreset {
+    Secondary,
+    SecondaryOutline,
+    Success,
+    Warning,
+    Danger,
+    Accent,
+}
+
+impl TagPreset {
+    #[must_use]
+    pub fn tag(self) -> Tag {
+        let tag = match self {
+            Self::Secondary => Tag::secondary(),
+            Self::SecondaryOutline => Tag::secondary().outline(),
+            Self::Success => Tag::success(),
+            Self::Warning => Tag::warning(),
+            Self::Danger => Tag::danger(),
+            Self::Accent => {
+                let accent = soft_accent();
+                Tag::custom(accent.bg, accent.text, accent.border)
+            }
+        };
+        tag.small().rounded_full()
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MiniBadgeState {
@@ -11,36 +41,21 @@ pub enum MiniBadgeState {
 }
 
 #[must_use]
+pub fn mini_badge_preset(state: MiniBadgeState) -> TagPreset {
+    match state {
+        MiniBadgeState::Default => TagPreset::SecondaryOutline,
+        MiniBadgeState::Synced => TagPreset::Success,
+        MiniBadgeState::Warn => TagPreset::Warning,
+    }
+}
+
+#[must_use]
 pub fn mini_badge(
-    cx: &App,
+    _cx: &App,
     state: MiniBadgeState,
     text: impl Into<SharedString>,
 ) -> impl IntoElement {
-    let theme = cx.theme();
-    let (bg, border, fg) = match state {
-        MiniBadgeState::Default => (theme.muted, theme.border, theme.muted_foreground),
-        MiniBadgeState::Synced => {
-            let green = soft_green();
-            (green.bg, green.border, green.text)
-        }
-        MiniBadgeState::Warn => {
-            let amber = soft_amber();
-            (amber.bg, amber.border, amber.text)
-        }
-    };
-    h_flex()
-        .flex_shrink_0()
-        .items_center()
-        .px(px(6.))
-        .py(px(1.))
-        .rounded(px(4.))
-        .border_1()
-        .border_color(border)
-        .bg(bg)
-        .text_size(px(10.5))
-        .text_color(fg)
-        .whitespace_nowrap()
-        .child(text.into())
+    mini_badge_preset(state).tag().child(text.into())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,41 +69,20 @@ pub enum PillVariant {
 }
 
 #[must_use]
-pub fn pill(cx: &App, variant: PillVariant, text: impl Into<SharedString>) -> impl IntoElement {
-    let theme = cx.theme();
-    let (bg, border, fg) = match variant {
-        PillVariant::Default => (theme.secondary, border_strong(), theme.secondary_foreground),
-        PillVariant::Green => {
-            let green = soft_green();
-            (green.bg, green.border, green.text)
-        }
-        PillVariant::Amber => {
-            let amber = soft_amber();
-            (amber.bg, amber.border, amber.text)
-        }
-        PillVariant::Red => {
-            let red = soft_red();
-            (red.bg, red.border, red.text)
-        }
-        PillVariant::Accent => {
-            let accent = soft_accent();
-            (accent.bg, accent.border, accent.text)
-        }
-        PillVariant::Gray => (theme.muted, border_strong(), theme.muted_foreground),
-    };
-    h_flex()
-        .flex_shrink_0()
-        .h(px(20.))
-        .items_center()
-        .px(px(8.))
-        .rounded_full()
-        .border_1()
-        .border_color(border)
-        .bg(bg)
-        .text_size(px(11.5))
-        .text_color(fg)
-        .whitespace_nowrap()
-        .child(text.into())
+pub fn pill_preset(variant: PillVariant) -> TagPreset {
+    match variant {
+        PillVariant::Default => TagPreset::Secondary,
+        PillVariant::Green => TagPreset::Success,
+        PillVariant::Amber => TagPreset::Warning,
+        PillVariant::Red => TagPreset::Danger,
+        PillVariant::Accent => TagPreset::Accent,
+        PillVariant::Gray => TagPreset::SecondaryOutline,
+    }
+}
+
+#[must_use]
+pub fn pill(_cx: &App, variant: PillVariant, text: impl Into<SharedString>) -> impl IntoElement {
+    pill_preset(variant).tag().child(text.into())
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -110,80 +104,141 @@ pub fn install_badges(cx: &App, badges: &[InstallBadge]) -> impl IntoElement {
 }
 
 #[must_use]
-pub fn status_word(status: forge_agents::EntryStatus) -> &'static str {
+pub fn status_word(status: EntryStatus) -> &'static str {
     match status {
-        forge_agents::EntryStatus::Installed => "已装",
-        forge_agents::EntryStatus::Missing => "未装",
-        forge_agents::EntryStatus::Stale => "待更新",
-        forge_agents::EntryStatus::PendingUninstall => "待卸载",
-        forge_agents::EntryStatus::Foreign => "外部",
-        forge_agents::EntryStatus::Unknown => "未知",
+        EntryStatus::Installed => "已装",
+        EntryStatus::Missing => "未装",
+        EntryStatus::Stale => "待更新",
+        EntryStatus::PendingUninstall => "待卸载",
+        EntryStatus::Foreign => "外部",
+        EntryStatus::Unknown => "未知",
     }
 }
 
 #[must_use]
-pub fn status_pill_variant(status: forge_agents::EntryStatus) -> PillVariant {
+pub fn status_tag_preset(status: EntryStatus) -> TagPreset {
     match status {
-        forge_agents::EntryStatus::Installed => PillVariant::Green,
-        forge_agents::EntryStatus::Missing | forge_agents::EntryStatus::Foreign => {
-            PillVariant::Default
-        }
-        forge_agents::EntryStatus::Stale | forge_agents::EntryStatus::PendingUninstall => {
-            PillVariant::Amber
-        }
-        forge_agents::EntryStatus::Unknown => PillVariant::Gray,
+        EntryStatus::Installed => TagPreset::Success,
+        EntryStatus::Missing => TagPreset::Secondary,
+        EntryStatus::Stale | EntryStatus::PendingUninstall => TagPreset::Warning,
+        EntryStatus::Foreign | EntryStatus::Unknown => TagPreset::SecondaryOutline,
     }
 }
 
 #[must_use]
-fn status_mini_state(status: forge_agents::EntryStatus) -> MiniBadgeState {
+pub fn status_pill_variant(status: EntryStatus) -> PillVariant {
     match status {
-        forge_agents::EntryStatus::Installed => MiniBadgeState::Synced,
-        forge_agents::EntryStatus::Stale | forge_agents::EntryStatus::PendingUninstall => {
-            MiniBadgeState::Warn
-        }
+        EntryStatus::Installed => PillVariant::Green,
+        EntryStatus::Missing => PillVariant::Default,
+        EntryStatus::Stale | EntryStatus::PendingUninstall => PillVariant::Amber,
+        EntryStatus::Foreign | EntryStatus::Unknown => PillVariant::Gray,
+    }
+}
+
+#[must_use]
+pub fn status_tag(_cx: &App, status: EntryStatus, text: impl Into<SharedString>) -> AnyElement {
+    h_flex()
+        .flex_shrink_0()
+        .child(status_tag_preset(status).tag().child(text.into()))
+        .into_any_element()
+}
+
+#[must_use]
+pub fn status_badges(cx: &App, agents: &[&'static str], statuses: &[EntryStatus]) -> AnyElement {
+    h_flex()
+        .gap_1()
+        .children(agents.iter().zip(statuses).map(|(agent, status)| {
+            mini_badge(cx, status_mini_state(*status), status_text(agent, *status))
+        }))
+        .into_any_element()
+}
+
+#[must_use]
+pub fn status_pills(cx: &App, agents: &[&'static str], statuses: &[EntryStatus]) -> AnyElement {
+    h_flex()
+        .gap_1()
+        .children(agents.iter().zip(statuses).map(|(agent, status)| {
+            pill(
+                cx,
+                status_pill_variant(*status),
+                status_text(agent, *status),
+            )
+        }))
+        .into_any_element()
+}
+
+fn status_text(agent: &'static str, status: EntryStatus) -> SharedString {
+    format!("{agent} {}", status_word(status)).into()
+}
+
+#[must_use]
+fn status_mini_state(status: EntryStatus) -> MiniBadgeState {
+    match status {
+        EntryStatus::Installed => MiniBadgeState::Synced,
+        EntryStatus::Stale | EntryStatus::PendingUninstall => MiniBadgeState::Warn,
         _ => MiniBadgeState::Default,
     }
 }
 
-#[must_use]
-pub fn status_badges(
-    cx: &App,
-    agents: &[&'static str],
-    statuses: &[forge_agents::EntryStatus],
-) -> AnyElement {
-    h_flex()
-        .gap_1()
-        .children(agents.iter().zip(statuses).map(|(agent, status)| {
-            let word = status_word(*status);
-            let text: SharedString = match *status {
-                forge_agents::EntryStatus::Installed | forge_agents::EntryStatus::Missing => {
-                    (*agent).into()
-                }
-                _ => format!("{agent} {word}").into(),
-            };
-            mini_badge(cx, status_mini_state(*status), text)
-        }))
-        .into_any_element()
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-#[must_use]
-pub fn status_pills(
-    cx: &App,
-    agents: &[&'static str],
-    statuses: &[forge_agents::EntryStatus],
-) -> AnyElement {
-    h_flex()
-        .gap_1()
-        .children(agents.iter().zip(statuses).map(|(agent, status)| {
-            let word = status_word(*status);
-            let text: SharedString = match *status {
-                forge_agents::EntryStatus::Installed | forge_agents::EntryStatus::Missing => {
-                    (*agent).into()
-                }
-                _ => format!("{agent} {word}").into(),
-            };
-            pill(cx, status_pill_variant(*status), text)
-        }))
-        .into_any_element()
+    #[test]
+    fn status_words_carry_state_semantics() {
+        assert_eq!(status_word(EntryStatus::Installed), "已装");
+        assert_eq!(status_word(EntryStatus::Missing), "未装");
+        assert_eq!(status_word(EntryStatus::Stale), "待更新");
+        assert_eq!(status_word(EntryStatus::PendingUninstall), "待卸载");
+        assert_eq!(status_word(EntryStatus::Foreign), "外部");
+        assert_eq!(status_word(EntryStatus::Unknown), "未知");
+    }
+
+    #[test]
+    fn status_tag_variants_follow_color_discipline() {
+        assert_eq!(
+            status_tag_preset(EntryStatus::Installed),
+            TagPreset::Success
+        );
+        assert_eq!(
+            status_tag_preset(EntryStatus::Missing),
+            TagPreset::Secondary
+        );
+        assert_eq!(status_tag_preset(EntryStatus::Stale), TagPreset::Warning);
+        assert_eq!(
+            status_tag_preset(EntryStatus::PendingUninstall),
+            TagPreset::Warning
+        );
+        assert_eq!(
+            status_tag_preset(EntryStatus::Foreign),
+            TagPreset::SecondaryOutline
+        );
+        assert_eq!(
+            status_tag_preset(EntryStatus::Unknown),
+            TagPreset::SecondaryOutline
+        );
+    }
+
+    #[test]
+    fn pill_variants_map_to_presets() {
+        assert_eq!(pill_preset(PillVariant::Default), TagPreset::Secondary);
+        assert_eq!(pill_preset(PillVariant::Green), TagPreset::Success);
+        assert_eq!(pill_preset(PillVariant::Amber), TagPreset::Warning);
+        assert_eq!(pill_preset(PillVariant::Red), TagPreset::Danger);
+        assert_eq!(pill_preset(PillVariant::Accent), TagPreset::Accent);
+        assert_eq!(pill_preset(PillVariant::Gray), TagPreset::SecondaryOutline);
+    }
+
+    #[test]
+    fn mini_badge_states_map_to_presets() {
+        assert_eq!(
+            mini_badge_preset(MiniBadgeState::Default),
+            TagPreset::SecondaryOutline
+        );
+        assert_eq!(
+            mini_badge_preset(MiniBadgeState::Synced),
+            TagPreset::Success
+        );
+        assert_eq!(mini_badge_preset(MiniBadgeState::Warn), TagPreset::Warning);
+    }
 }

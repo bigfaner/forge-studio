@@ -11,6 +11,7 @@ use forge_ui::mcp_page::{McpPage, user_root};
 use forge_ui::pages::PageId;
 use forge_ui::skills_page::{SkillView, SkillsPage};
 use forge_ui::{Studio, widgets};
+use gpui_kit::AppContext as _;
 use gpui_kit::component::GlobalState;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, ElementId, Pixels, Point, SharedString, Size, Window, point, px, size};
@@ -40,6 +41,8 @@ const TITLE_BAR_BORDER: Rgb = (0xe5, 0xe7, 0xeb);
 const BRAND_BADGE_BACKGROUND: Rgb = (0x11, 0x18, 0x27);
 const CLOSE_HOVER_BACKGROUND: Rgb = (0xdc, 0x26, 0x26);
 const MINIMIZE_HOVER_BACKGROUND: Rgb = (0xee, 0xf1, 0xf5);
+const STATUS_TAG_CORNER_BACKGROUND: Rgb = (0xf7, 0xf8, 0xfa);
+const STATUS_TAG_CORNER_PROBE: Point<Pixels> = point(px(180.), px(136.));
 
 const STUDIO_SIZE: Size<Pixels> = Size {
     width: px(1180.),
@@ -414,6 +417,16 @@ fn skills_view_scenarios() -> Vec<Scenario> {
             Step::Keystrokes { text: "backspace" },
             Step::ExpectState(Box::new(expect_skills_search_cleared)),
             Step::Snapshot("default-search-cleared"),
+            Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
+                assert!(
+                    window.try_find(ElementId::from("entry-card-0")).is_some(),
+                    "条目卡预设（ListItem）应在元素树中在场"
+                );
+            })),
+            Step::ProbePixel {
+                at: STATUS_TAG_CORNER_PROBE,
+                expected: STATUS_TAG_CORNER_BACKGROUND,
+            },
         ],
     );
     let markdown_preview = scenario(
@@ -424,6 +437,14 @@ fn skills_view_scenarios() -> Vec<Scenario> {
                 segment("skills-view-seg", 1),
             ),
             Step::ExpectState(Box::new(expect_skills_markdown_preview)),
+            Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
+                assert!(
+                    window
+                        .try_find(ElementId::from("frontmatter-table"))
+                        .is_some(),
+                    "frontmatter 表预设（DescriptionList）应在元素树中在场"
+                );
+            })),
             Step::Snapshot("markdown-preview-frontmatter-table"),
             scroll_content(),
             Step::Snapshot("markdown-preview-scrolled"),
@@ -928,6 +949,25 @@ fn mcp_scenarios() -> Vec<Scenario> {
             click("侧栏导航 → MCP", nav("nav-40")),
             Step::ExpectState(Box::new(expect_mcp_default)),
             Step::Snapshot("mcp-default"),
+            Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
+                assert!(
+                    window
+                        .try_find(ElementId::from("section-block-登记描述"))
+                        .is_some(),
+                    "分组框预设（GroupBox）应在元素树中在场"
+                );
+                assert!(
+                    window
+                        .try_find(ElementId::from("mcp-copy-register"))
+                        .is_some(),
+                    "复制按钮预设（Clipboard）应在元素树中在场"
+                );
+            })),
+            Step::ExpectWidth {
+                element: "kv-key-形态",
+                min: px(83.),
+                max: px(85.),
+            },
         ],
     );
     let registry = scenario(
@@ -1290,6 +1330,119 @@ fn capability_edit_scenarios() -> Vec<Scenario> {
     ]
 }
 
+struct PresetFixtures;
+
+fn assert_preset_present(window: &Window, id: &'static str) {
+    window
+        .try_find(ElementId::from(id))
+        .unwrap_or_else(|| panic!("预设 {id} 应在元素树中在场"));
+}
+
+impl gpui_kit::Render for PresetFixtures {
+    fn render(
+        &mut self,
+        _: &mut Window,
+        _: &mut gpui_kit::Context<Self>,
+    ) -> impl gpui_kit::IntoElement {
+        use gpui_kit::InteractiveElement as _;
+        use gpui_kit::ParentElement as _;
+        use gpui_kit::Styled as _;
+        use gpui_kit::TestSupportExt as _;
+        use gpui_kit::component::v_flex;
+        use gpui_kit::div;
+        v_flex()
+            .p_4()
+            .gap_3()
+            .child(widgets::empty_state(
+                "暂无条目",
+                Some("尚无可展示的数据"),
+                None,
+            ))
+            .child(
+                div()
+                    .id("fixture-warning")
+                    .test_support()
+                    .child(widgets::warning_alert(
+                        "warning-alert",
+                        "读盘失败：配置文件损坏",
+                    )),
+            )
+            .child(
+                div()
+                    .id("fixture-danger")
+                    .test_support()
+                    .child(widgets::danger_alert(
+                        "danger-alert",
+                        "保存失败：路径非法",
+                    )),
+            )
+    }
+}
+
+fn presets_fixture_scenario() -> Scenario {
+    let fixture: std::rc::Rc<std::cell::RefCell<Option<gpui_kit::AnyWindowHandle>>> =
+        std::rc::Rc::default();
+    let asserted = std::rc::Rc::new(std::cell::Cell::new(false));
+    let open_and_assert = {
+        let fixture = std::rc::Rc::clone(&fixture);
+        let asserted = std::rc::Rc::clone(&asserted);
+        Step::Act {
+            describe: "打开预设夹具窗口并断言预设元素树在场",
+            action: Box::new(move |_, _, cx| {
+                let fixture = std::rc::Rc::clone(&fixture);
+                let asserted = std::rc::Rc::clone(&asserted);
+                cx.spawn(async move |cx| {
+                    let opening = cx.update(|cx| {
+                        gpui_kit::open_window(
+                            forge_ui::studio_window_options(size(px(480.), px(360.))),
+                            cx,
+                            |_, cx| cx.new(|_| PresetFixtures),
+                        )
+                    });
+                    let (handle, _view) = opening.await.expect("打开夹具窗口失败");
+                    handle
+                        .update(cx, |_, window, cx| {
+                            window.refresh();
+                            window.draw(cx).clear(cx);
+                        })
+                        .expect("夹具窗口首帧绘制失败");
+                    handle
+                        .update(cx, |_, window, _| {
+                            assert_preset_present(window, "fixture-warning");
+                            assert_preset_present(window, "fixture-danger");
+                            assert_preset_present(window, "empty-state");
+                        })
+                        .expect("夹具窗口断言失败");
+                    *fixture.borrow_mut() = Some(handle);
+                    asserted.set(true);
+                })
+                .detach();
+            }),
+        }
+    };
+    let wait_assertion = settle_when("夹具在场断言收敛", {
+        let asserted = std::rc::Rc::clone(&asserted);
+        move |_, _, _| asserted.get()
+    });
+    let close = {
+        let fixture = std::rc::Rc::clone(&fixture);
+        Step::Act {
+            describe: "关闭预设夹具窗口",
+            action: Box::new(move |_, _, cx| {
+                if let Some(handle) = fixture.borrow_mut().take() {
+                    handle
+                        .update(cx, |_, window, _| window.remove_window())
+                        .expect("关闭夹具窗口失败");
+                }
+            }),
+        }
+    };
+    scenario(
+        "presets-alert-empty-fixtures",
+        vec![open_and_assert, wait_assertion, close],
+    )
+}
+
 #[must_use]
 pub(crate) fn all() -> Vec<Scenario> {
     let mut scenarios = titlebar_scenarios();
@@ -1301,5 +1454,6 @@ pub(crate) fn all() -> Vec<Scenario> {
     scenarios.extend(mcp_scenarios());
     scenarios.extend(hooks_scenarios());
     scenarios.extend(capability_edit_scenarios());
+    scenarios.push(presets_fixture_scenario());
     scenarios
 }
