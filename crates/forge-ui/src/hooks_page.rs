@@ -260,7 +260,7 @@ impl HooksPage {
             .map_or_else(Vec::new, hook_note_fields)
     }
 
-    fn panel_down_listener(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn panel_down_listener(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let on_down = cx.listener(|page, event: &MouseDownEvent, _, _| {
             page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));
             page.panel_moved = 0.0;
@@ -289,6 +289,7 @@ impl HooksPage {
             .child(div().id("hooks-note-header").test_support().child(
                 widgets::floating_note_panel(
                     cx,
+                    window.viewport_size().width,
                     &title,
                     &fields,
                     self.state.panel,
@@ -578,14 +579,14 @@ impl HooksPage {
 }
 
 impl Render for HooksPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let root = catalog::user_root();
         let count = format!("{} 项入口", self.state.entries.len());
         let list = self.render_entry_list(cx);
         let detail = self.render_detail(&root, cx);
-        let panel =
-            (!self.hook_note_fields(&root).is_empty()).then(|| self.panel_down_listener(cx));
+        let panel = (!self.hook_note_fields(&root).is_empty())
+            .then(|| self.panel_down_listener(window, cx));
         let header = widgets::page_header(cx, "Hooks", &count, div().into_any_element());
         v_flex()
             .flex_1()

@@ -494,6 +494,13 @@ fn note_panel_width(cx: &App, title: &str, hint: &str, fields: &[NoteField]) -> 
     px(header_w.as_f32().max(field_w) + 28.)
 }
 
+const NOTE_PANEL_EDGE_MARGIN: f32 = 16.0;
+
+fn clamped_panel_width(measured: Pixels, viewport: Pixels) -> Pixels {
+    let cap = (viewport.as_f32() - 2.0 * NOTE_PANEL_EDGE_MARGIN).max(0.0);
+    px(measured.as_f32().min(cap))
+}
+
 fn note_field_rows(
     rows: Vec<NoteField>,
     mono: SharedString,
@@ -526,6 +533,7 @@ fn note_field_rows(
 #[must_use]
 pub fn floating_note_panel(
     cx: &App,
+    viewport_w: Pixels,
     title: &str,
     fields: &[NoteField],
     state: FloatingPanelState,
@@ -560,7 +568,7 @@ pub fn floating_note_panel(
             }
         }
     };
-    let panel_w = note_panel_width(cx, &title, hint, fields);
+    let panel_w = clamped_panel_width(note_panel_width(cx, &title, hint, fields), viewport_w);
     let header = div().on_children_prepainted(header_capture).child(
         h_flex()
             .px(px(14.))
@@ -893,6 +901,19 @@ mod tests {
         assert_eq!(entries[0].value, "read\nwrite");
         assert_eq!(entries[1].value, "第一行\n第二行");
         assert_eq!(entries[2].value, "折叠一段 折叠二段\n新段落");
+    }
+
+    #[test]
+    fn panel_width_uses_measured_when_below_viewport_cap() {
+        assert_eq!(clamped_panel_width(px(500.), px(1600.)), px(500.));
+    }
+
+    #[test]
+    fn panel_width_clamps_to_viewport_minus_edge_margins() {
+        assert_eq!(
+            clamped_panel_width(px(5000.), px(800.)),
+            px(800. - 2.0 * NOTE_PANEL_EDGE_MARGIN)
+        );
     }
 
     #[test]

@@ -323,6 +323,7 @@ impl ExpertsPage {
 
     fn panel_down_listener(
         &mut self,
+        window: &mut Window,
         cx: &mut Context<Self>,
         fields: &[widgets::NoteField],
     ) -> AnyElement {
@@ -347,6 +348,7 @@ impl ExpertsPage {
         let on_up = Self::panel_up_listener(cx);
         widgets::floating_note_panel(
             cx,
+            window.viewport_size().width,
             "落盘差异说明",
             fields,
             self.state.panel,
@@ -419,6 +421,7 @@ impl ExpertsPage {
     fn render_detail(
         &mut self,
         root: &Path,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (AnyElement, Option<AnyElement>) {
         let theme = cx.theme().clone();
@@ -470,7 +473,7 @@ impl ExpertsPage {
                 });
                 let on_panel_up = Self::panel_up_listener(cx);
                 panel = note_panel_visible(view, &note_fields)
-                    .then(|| self.panel_down_listener(cx, &note_fields));
+                    .then(|| self.panel_down_listener(window, cx, &note_fields));
                 vec![
                     div()
                         .relative()
@@ -505,13 +508,13 @@ impl ExpertsPage {
 }
 
 impl Render for ExpertsPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let entries = catalog::experts();
         let count = format!("{} 位", self.state.visible(&entries).len());
         let root = catalog::user_root();
         let list = self.render_list(&root, cx);
-        let (detail, panel) = self.render_detail(&root, cx);
+        let (detail, panel) = self.render_detail(&root, window, cx);
         let search = widgets::search_input(&self.search, 160.);
         let header = widgets::page_header(cx, "专家团", &count, search.into_any_element());
         v_flex()

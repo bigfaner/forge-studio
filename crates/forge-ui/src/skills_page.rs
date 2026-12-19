@@ -359,7 +359,7 @@ impl SkillsPage {
         cx.notify();
     }
 
-    fn panel_down_listener(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn panel_down_listener(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let on_down = cx.listener(|page, event: &MouseDownEvent, _, _| {
             page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));
             page.panel_moved = 0.0;
@@ -381,6 +381,7 @@ impl SkillsPage {
         let on_up = Self::panel_up_listener(cx);
         widgets::floating_note_panel(
             cx,
+            window.viewport_size().width,
             "落盘差异说明",
             &self.note_fields(),
             self.state.panel,
@@ -482,6 +483,7 @@ impl SkillsPage {
     fn render_detail(
         &mut self,
         root: &Path,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (AnyElement, Option<AnyElement>) {
         let theme = cx.theme().clone();
@@ -565,7 +567,7 @@ impl SkillsPage {
                         ),
                 ),
             );
-        let panel = show_panel.then(|| self.panel_down_listener(cx));
+        let panel = show_panel.then(|| self.panel_down_listener(window, cx));
         (
             Self::with_panel_tracking(detail, cx).into_any_element(),
             panel,
@@ -574,13 +576,13 @@ impl SkillsPage {
 }
 
 impl Render for SkillsPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let entries = catalog::skills();
         let count = format!("{} 项", self.state.visible(&entries).len());
         let root = catalog::user_root();
         let list = self.render_list(&root, cx);
-        let (detail, panel) = self.render_detail(&root, cx);
+        let (detail, panel) = self.render_detail(&root, window, cx);
         let search = widgets::search_input(&self.search, 170.);
         let header = widgets::page_header(cx, "技能", &count, search.into_any_element());
         v_flex()
