@@ -31,6 +31,20 @@ const GATE_HELP: &str = "cargo gate — 全套十一项质量门
 无改动或 git 执行失败时回退全工作区；crate 名不是 workspace 成员则直接报错。
 全绿退出 0；失败项打印复现命令、日志路径与修复指引，退出 1。";
 
+#[cfg(test)]
+mod unformatted_files_tests {
+    use super::unformatted_files;
+
+    #[test]
+    fn keeps_digits_in_file_names_and_strips_line_suffix() {
+        let report =
+            "Diff in Z:\\proj\\src\\foo2.rs at line 12:\nDiff in \\\\?\\Z:\\proj\\mod3.rs:7:\n";
+        assert_eq!(
+            unformatted_files(report),
+            ["Z:\\proj\\src\\foo2.rs", "Z:\\proj\\mod3.rs"]
+        );
+    }
+}
 #[expect(clippy::print_stdout, reason = "-h/--help 把用法打印到标准输出")]
 fn print_help(text: &str) -> ExitCode {
     println!("{text}");
@@ -800,7 +814,9 @@ fn unformatted_files(check_stdout: &str) -> Vec<String> {
         .lines()
         .filter_map(|line| line.trim().strip_prefix("Diff in "))
         .map(|rest| {
-            rest.trim_end_matches(|c: char| c == ':' || c.is_ascii_digit())
+            rest.strip_suffix(':')
+                .and_then(|body| body.rsplit_once(" at line "))
+                .map_or(rest, |(file, _)| file)
                 .trim_start_matches(r"\\?\")
                 .to_owned()
         })
