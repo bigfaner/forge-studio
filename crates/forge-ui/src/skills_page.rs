@@ -154,26 +154,54 @@ pub fn file_template(rel: &Path) -> String {
     }
 }
 
-pub fn validate_rel_path(input: &str) -> Result<PathBuf, String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelPathError {
+    Empty,
+    Absolute,
+    DriveLetter,
+    ParentDir,
+}
+
+impl std::fmt::Display for RelPathError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let text = match self {
+            Self::Empty => "路径为空",
+            Self::Absolute => "路径不允许绝对路径",
+            Self::DriveLetter => "路径不允许盘符",
+            Self::ParentDir => "路径不允许 ..",
+        };
+        f.write_str(text)
+    }
+}
+
+pub fn validate_rel_path(input: &str) -> Result<PathBuf, RelPathError> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
-        return Err("路径为空".to_string());
+        return Err(RelPathError::Empty);
     }
     let normalized = trimmed.replace('\\', "/");
     if normalized.starts_with('/') {
-        return Err("路径不允许绝对路径".to_string());
+        return Err(RelPathError::Absolute);
     }
     if normalized.contains(':') {
-        return Err("路径不允许盘符".to_string());
+        return Err(RelPathError::DriveLetter);
     }
     let path = PathBuf::from(&normalized);
     if path
         .components()
         .any(|component| component == std::path::Component::ParentDir)
     {
-        return Err("路径不允许 ..".to_string());
+        return Err(RelPathError::ParentDir);
     }
     Ok(path)
+}
+
+#[must_use]
+pub fn new_path_error_message(error: RelPathError) -> String {
+    match error {
+        RelPathError::Empty => error.to_string(),
+        other => format!("路径越界：{other}"),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1066,8 +1094,9 @@ impl SkillsPage {
                     cx,
                 );
             }
-            Err(reason) => {
-                window.push_notification(Notification::error(format!("路径越界：{reason}")), cx);
+            Err(error) => {
+                let message = new_path_error_message(error);
+                window.push_notification(Notification::error(message), cx);
             }
         }
         cx.notify();
@@ -2016,11 +2045,17 @@ pub fn valid_draft_name(name: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
+// User 作用域从不读 project_root（scope_dirs 取 home_root，备份仅 Project 作用域建）；
+// 空路径让误用的 Project 读径当场暴露，而不是落到用户根下。
+fn no_project_root() -> &'static Path {
+    Path::new("")
+}
+
 fn perform_write(job: &WriteJob, home: &Path, scope: &Path) -> WriteOutcome {
     let env = AssetEnv {
         scope: forge_agents::Scope::User,
         home_root: scope,
-        project_root: scope,
+        project_root: no_project_root(),
         now_utc: Utc::now(),
     };
     let mut lines: Vec<ReportLine> = Vec::new();
@@ -2598,17 +2633,35 @@ mod tests {
         );
         assert_eq!(
             validate_rel_path("../escape.md"),
-            Err("路径不允许 ..".to_string())
+            Err(RelPathError::ParentDir)
         );
-        assert_eq!(
-            validate_rel_path("/abs.md"),
-            Err("路径不允许绝对路径".to_string())
-        );
+        assert_eq!(validate_rel_path("/abs.md"), Err(RelPathError::Absolute));
         assert_eq!(
             validate_rel_path("C:\\abs.md"),
-            Err("路径不允许盘符".to_string())
+            Err(RelPathError::DriveLetter)
         );
-        assert_eq!(validate_rel_path("  "), Err("路径为空".to_string()));
+        assert_eq!(validate_rel_path("  "), Err(RelPathError::Empty));
+    }
+
+    #[test]
+    fn new_path_error_message_classifies_by_error_kind() {
+        assert_eq!(
+            new_path_error_message(RelPathError::Empty),
+            "路径为空",
+            "空路径不是越界，不冠「路径越界」"
+        );
+        assert_eq!(
+            new_path_error_message(RelPathError::ParentDir),
+            "路径越界：路径不允许 .."
+        );
+        assert_eq!(
+            new_path_error_message(RelPathError::Absolute),
+            "路径越界：路径不允许绝对路径"
+        );
+        assert_eq!(
+            new_path_error_message(RelPathError::DriveLetter),
+            "路径越界：路径不允许盘符"
+        );
     }
 
     #[test]
