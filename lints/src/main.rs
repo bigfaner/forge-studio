@@ -21,7 +21,7 @@ const GATE_HELP: &str = "cargo gate — 全套十一项质量门
 
 用法：cargo gate [--changed[=<rev>] | -p <crate>...]
 
-范围参数（只收窄 6 clippy / 7 doc / 8 hack / 9 11 test 四项，其余七项始终全量）：
+范围参数（只收窄 6 clippy / 7 doc / 8 hack / 11 test 四项，其余七项始终全量）：
   （不带参数）            全工作区；任务循环收尾、收口评审前跑一次
   --changed               相对 HEAD 的改动（含未跟踪文件）所在 crate 及其全部反向依赖
   --changed=<rev>         同上，改动相对指定提交
