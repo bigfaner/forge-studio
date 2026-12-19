@@ -41,8 +41,17 @@ pub enum CapabilityError {
     Render(RenderError),
     #[error("文件写入失败：{0}")]
     Io(#[from] io::Error),
-    #[error("目录解析失败")]
-    Dir(#[from] DirError),
+    #[error("目录解析失败：{message}")]
+    Dir { code: &'static str, message: String },
+}
+
+impl From<DirError> for CapabilityError {
+    fn from(err: DirError) -> Self {
+        CapabilityError::Dir {
+            code: err.code(),
+            message: err.to_string(),
+        }
+    }
 }
 
 impl From<RenderError> for CapabilityError {
@@ -73,7 +82,7 @@ impl CapabilityError {
             CapabilityError::UnsupportedFileType => "ERR_CAPABILITY_FILE_TYPE_UNSUPPORTED",
             CapabilityError::Render(_) => "ERR_CAPABILITY_RENDER_FAILED",
             CapabilityError::Io(_) => "ERR_CAPABILITY_IO",
-            CapabilityError::Dir(err) => err.code(),
+            CapabilityError::Dir { code, .. } => code,
         }
     }
 }
@@ -110,10 +119,12 @@ fn capabilities_root(forge_home: &Path) -> Result<PathBuf, CapabilityError> {
     resolved
         .get("capabilities.home")
         .and_then(|dir| dir.dir.clone())
-        .ok_or(CapabilityError::Dir(DirError::UnknownKey {
-            key: "capabilities.home".to_owned(),
-            valid: Vec::new(),
-        }))
+        .ok_or_else(|| {
+            CapabilityError::from(DirError::UnknownKey {
+                key: "capabilities.home".to_owned(),
+                valid: Vec::new(),
+            })
+        })
 }
 
 fn skills_dir(cap_root: &Path, name: &str) -> PathBuf {
@@ -733,6 +744,35 @@ mod tests {
         let home = tempdir().expect("临时目录应可创建");
         let root = capabilities_root(home.path()).expect("解析应成功");
         assert_eq!(root, home.path().join("capabilities"));
+    }
+
+    #[test]
+    fn dir_errors_map_to_stable_code_and_message_with_zero_disk_writes() {
+        let home = tempdir().expect("临时目录应可创建");
+
+        let errors = [
+            DirError::UnknownKey {
+                key: "capabilities.home".to_owned(),
+                valid: Vec::new(),
+            },
+            DirError::MissingParam {
+                key: "spec.dir",
+                param: "slug",
+            },
+            DirError::UnresolvedDep {
+                key: "spec.dossier_dir",
+                dep: "spec.dir".to_owned(),
+            },
+        ];
+        for err in errors {
+            let text = err.to_string();
+            let mapped = CapabilityError::from(err);
+            assert_eq!(mapped.code(), "ERR_DIR_PATH_INVALID");
+            assert_eq!(mapped.to_string(), format!("目录解析失败：{text}"));
+        }
+
+        let remaining = fs::read_dir(home.path()).expect("目录应可读").count();
+        assert_eq!(remaining, 0);
     }
 
     #[test]
