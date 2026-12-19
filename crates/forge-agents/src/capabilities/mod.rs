@@ -655,6 +655,7 @@ pub fn status_of(facts: &StatusFacts) -> EntryStatus {
 pub fn on_disk_digest(
     kind: CapabilityKind,
     agent: Agent,
+    scope: Scope,
     scope_root: &Path,
     name: &str,
 ) -> Result<Option<String>, CapabilityError> {
@@ -663,7 +664,7 @@ pub fn on_disk_digest(
         CapabilityKind::Skill => {
             let dir = definition
                 .install
-                .layout(Scope::User)
+                .layout(scope)
                 .skill_dir
                 .resolve(scope_root)
                 .join(name);
@@ -675,7 +676,7 @@ pub fn on_disk_digest(
             Ok(Some(tree_digest(&files)))
         }
         CapabilityKind::Expert => {
-            let agents_dir = agents_dir(definition, Scope::User, scope_root);
+            let agents_dir = agents_dir(definition, scope, scope_root);
             let shape = &definition.install.expert_file;
             let path = match shape.nested_file {
                 Some(nested) => agents_dir.join(name).join(nested),
@@ -716,6 +717,7 @@ pub fn status(
     kind: CapabilityKind,
     name: &str,
     agent: Agent,
+    scope: Scope,
     scope_root: &Path,
     enabled: bool,
 ) -> EntryStatus {
@@ -723,7 +725,9 @@ pub fn status(
     let rendered = rendered_digest(forge_home, kind, name, agent)
         .ok()
         .flatten();
-    let on_disk = on_disk_digest(kind, agent, scope_root, name).ok().flatten();
+    let on_disk = on_disk_digest(kind, agent, scope, scope_root, name)
+        .ok()
+        .flatten();
     status_of(&StatusFacts {
         installed: on_disk.is_some(),
         enabled,
@@ -773,6 +777,115 @@ mod tests {
 
         let remaining = fs::read_dir(home.path()).expect("目录应可读").count();
         assert_eq!(remaining, 0);
+    }
+
+    #[test]
+    fn on_disk_digest_uses_project_scope_layout_for_skills() {
+        let root = tempdir().expect("临时目录应可创建");
+        let dir = Agent::Codex
+            .definition()
+            .install
+            .layout(Scope::Project)
+            .skill_dir
+            .resolve(root.path())
+            .join("my-skill");
+        fs::create_dir_all(&dir).expect("创建技能目录应成功");
+        fs::write(dir.join("SKILL.md"), "---\nname: my-skill\n---\n").expect("写入应成功");
+
+        let user_root = tempdir().expect("临时目录应可创建");
+        let user_dir = Agent::Codex
+            .definition()
+            .install
+            .layout(Scope::User)
+            .skill_dir
+            .resolve(user_root.path())
+            .join("my-skill");
+        fs::create_dir_all(&user_dir).expect("创建技能目录应成功");
+        fs::write(user_dir.join("SKILL.md"), "---\nname: my-skill\n---\n").expect("写入应成功");
+        let expected = on_disk_digest(
+            CapabilityKind::Skill,
+            Agent::Codex,
+            Scope::User,
+            user_root.path(),
+            "my-skill",
+        )
+        .expect("摘要应成功");
+
+        let project = on_disk_digest(
+            CapabilityKind::Skill,
+            Agent::Codex,
+            Scope::Project,
+            root.path(),
+            "my-skill",
+        )
+        .expect("摘要应成功");
+        assert_eq!(project, expected, "项目级落点摘要应与同内容用户级一致");
+
+        let user = on_disk_digest(
+            CapabilityKind::Skill,
+            Agent::Codex,
+            Scope::User,
+            root.path(),
+            "my-skill",
+        )
+        .expect("摘要应成功");
+        assert_eq!(user, None, "项目级落点不应命中用户级布局");
+    }
+
+    #[test]
+    fn on_disk_digest_uses_user_scope_layout_for_skills() {
+        let root = tempdir().expect("临时目录应可创建");
+        let dir = Agent::Codex
+            .definition()
+            .install
+            .layout(Scope::User)
+            .skill_dir
+            .resolve(root.path())
+            .join("my-skill");
+        fs::create_dir_all(&dir).expect("创建技能目录应成功");
+        fs::write(dir.join("SKILL.md"), "---\nname: my-skill\n---\n").expect("写入应成功");
+
+        let project_root = tempdir().expect("临时目录应可创建");
+        let project_dir = Agent::Codex
+            .definition()
+            .install
+            .layout(Scope::Project)
+            .skill_dir
+            .resolve(project_root.path())
+            .join("my-skill");
+        fs::create_dir_all(&project_dir).expect("创建技能目录应成功");
+        fs::write(project_dir.join("SKILL.md"), "---\nname: my-skill\n---\n").expect("写入应成功");
+        let project_tree_digest = on_disk_digest(
+            CapabilityKind::Skill,
+            Agent::Codex,
+            Scope::Project,
+            project_root.path(),
+            "my-skill",
+        )
+        .expect("摘要应成功");
+
+        let user = on_disk_digest(
+            CapabilityKind::Skill,
+            Agent::Codex,
+            Scope::User,
+            root.path(),
+            "my-skill",
+        )
+        .expect("摘要应成功");
+        assert_eq!(
+            user, project_tree_digest,
+            "用户级落点摘要应与同内容项目级一致"
+        );
+
+        let project = on_disk_digest(
+            CapabilityKind::Skill,
+            Agent::Codex,
+            Scope::Project,
+            root.path(),
+            "my-skill",
+        )
+        .expect("摘要应成功");
+        assert_eq!(project, None, "用户级落点不应命中项目级布局");
     }
 
     #[test]

@@ -37,10 +37,16 @@ pub fn digest_prefix(digest: Option<&str>) -> String {
 }
 
 #[must_use]
-pub fn rescan(forge_home: &Path, scope_root: &Path) -> Scan {
+pub fn rescan(forge_home: &Path, scope: Scope, scope_root: &Path) -> Scan {
     Scan {
-        skills: merge(SKILLS, CapabilityKind::Skill, forge_home, scope_root),
-        experts: merge(EXPERTS, CapabilityKind::Expert, forge_home, scope_root),
+        skills: merge(SKILLS, CapabilityKind::Skill, forge_home, scope, scope_root),
+        experts: merge(
+            EXPERTS,
+            CapabilityKind::Expert,
+            forge_home,
+            scope,
+            scope_root,
+        ),
     }
 }
 
@@ -48,11 +54,12 @@ fn merge(
     list: &[(&'static str, &'static str)],
     kind: CapabilityKind,
     forge_home: &Path,
+    scope: Scope,
     scope_root: &Path,
 ) -> Vec<Entry> {
     builtin_entries(list, kind, scope_root)
         .into_iter()
-        .chain(custom_entries(forge_home, kind, scope_root))
+        .chain(custom_entries(forge_home, kind, scope, scope_root))
         .collect()
 }
 
@@ -90,7 +97,12 @@ fn builtin_entries(
         .collect()
 }
 
-fn custom_entries(forge_home: &Path, kind: CapabilityKind, scope_root: &Path) -> Vec<Entry> {
+fn custom_entries(
+    forge_home: &Path,
+    kind: CapabilityKind,
+    scope: Scope,
+    scope_root: &Path,
+) -> Vec<Entry> {
     let Ok(listing) = capabilities::list(forge_home) else {
         return Vec::new();
     };
@@ -107,6 +119,7 @@ fn custom_entries(forge_home: &Path, kind: CapabilityKind, scope_root: &Path) ->
                         kind,
                         &entry.name,
                         *agent,
+                        scope,
                         scope_root,
                         entry.enabled,
                     )
@@ -261,12 +274,12 @@ pub fn forge_home() -> PathBuf {
 
 #[must_use]
 pub fn skills() -> Vec<Entry> {
-    rescan(&forge_home(), &user_root()).skills
+    rescan(&forge_home(), Scope::User, &user_root()).skills
 }
 
 #[must_use]
 pub fn experts() -> Vec<Entry> {
-    rescan(&forge_home(), &user_root()).experts
+    rescan(&forge_home(), Scope::User, &user_root()).experts
 }
 
 #[must_use]
@@ -438,7 +451,7 @@ mod tests {
     #[test]
     fn builtin_skill_count_matches_embedded_list() {
         let dir = tempdir().expect("home tempdir");
-        let scan = rescan(dir.path(), dir.path());
+        let scan = rescan(dir.path(), Scope::User, dir.path());
         let (skills, experts) = builtin(&scan);
         assert_eq!(skills.len(), SKILLS.len());
         assert_eq!(experts.len(), EXPERTS.len());
@@ -447,7 +460,7 @@ mod tests {
     #[test]
     fn builtin_entries_keep_list_order_and_names() {
         let dir = tempdir().expect("home tempdir");
-        let scan = rescan(dir.path(), dir.path());
+        let scan = rescan(dir.path(), Scope::User, dir.path());
         let (skills, experts) = builtin(&scan);
         let skill_names: Vec<&str> = skills.iter().map(|entry| entry.name.as_str()).collect();
         let expected: Vec<&str> = SKILLS.iter().map(|(name, _)| *name).collect();
@@ -460,7 +473,7 @@ mod tests {
     #[test]
     fn builtin_entries_are_enabled_with_per_agent_presence() {
         let dir = tempdir().expect("home tempdir");
-        let scan = rescan(dir.path(), dir.path());
+        let scan = rescan(dir.path(), Scope::User, dir.path());
         for entry in &scan.skills {
             assert_eq!(entry.origin, Origin::Builtin);
             assert!(entry.enabled);
@@ -471,7 +484,7 @@ mod tests {
     #[test]
     fn description_of_every_embedded_skill_is_non_empty() {
         let dir = tempdir().expect("home tempdir");
-        let scan = rescan(dir.path(), dir.path());
+        let scan = rescan(dir.path(), Scope::User, dir.path());
         for entry in builtin(&scan).0 {
             assert_ne!(entry.description, "", "技能 {} 缺描述", entry.name);
         }
@@ -480,7 +493,7 @@ mod tests {
     #[test]
     fn description_of_every_embedded_expert_is_non_empty() {
         let dir = tempdir().expect("home tempdir");
-        let scan = rescan(dir.path(), dir.path());
+        let scan = rescan(dir.path(), Scope::User, dir.path());
         for entry in builtin(&scan).1 {
             assert_ne!(entry.description, "", "专家 {} 缺描述", entry.name);
         }
@@ -544,7 +557,7 @@ mod tests {
         seed_custom_skill(home.path(), "my-skill", "v1");
         install_custom_skill_tree(scope.path(), "my-skill", "v1");
 
-        let scan = rescan(home.path(), scope.path());
+        let scan = rescan(home.path(), Scope::User, scope.path());
         assert_eq!(
             scan.skills
                 .iter()
@@ -563,7 +576,7 @@ mod tests {
     #[test]
     fn rescan_without_capabilities_dir_has_no_custom_entries() {
         let home = tempdir().expect("home tempdir");
-        let scan = rescan(home.path(), home.path());
+        let scan = rescan(home.path(), Scope::User, home.path());
         assert!(
             scan.skills
                 .iter()
@@ -580,7 +593,7 @@ mod tests {
         capabilities::set_enabled(home.path(), CapabilityKind::Skill, "my-skill", false)
             .expect("disable");
 
-        let scan = rescan(home.path(), scope.path());
+        let scan = rescan(home.path(), Scope::User, scope.path());
         let entry = custom_entry(&scan, "my-skill");
         assert!(!entry.enabled);
         assert_eq!(
@@ -598,7 +611,7 @@ mod tests {
         capabilities::save_skill(home.path(), "my-skill", &skill_files("my-skill", "v2"))
             .expect("save v2");
 
-        let scan = rescan(home.path(), scope.path());
+        let scan = rescan(home.path(), Scope::User, scope.path());
         assert_eq!(
             custom_entry(&scan, "my-skill").statuses,
             vec![EntryStatus::Stale; AGENTS.len()]
@@ -620,10 +633,38 @@ mod tests {
             .join("my-skill");
         fs::write(dir.join("SKILL.md"), "手改内容").expect("mutate on-disk");
 
-        let scan = rescan(home.path(), scope.path());
+        let scan = rescan(home.path(), Scope::User, scope.path());
         let statuses = &custom_entry(&scan, "my-skill").statuses;
         assert_eq!(statuses[0], EntryStatus::Foreign);
         assert_eq!(statuses[1], EntryStatus::Installed);
+    }
+
+    #[test]
+    fn rescan_evaluates_custom_entries_under_project_scope() {
+        let home = tempdir().expect("home tempdir");
+        let scope = tempdir().expect("scope tempdir");
+        seed_custom_skill(home.path(), "my-skill", "v1");
+        for agent in AGENTS {
+            let dir = agent
+                .definition()
+                .install
+                .layout(Scope::Project)
+                .skill_dir
+                .resolve(scope.path())
+                .join("my-skill");
+            fs::create_dir_all(&dir).expect("mkdir skill dir");
+            fs::write(
+                dir.join("SKILL.md"),
+                skill_files("my-skill", "v1")[&PathBuf::from("SKILL.md")].as_slice(),
+            )
+            .expect("write SKILL.md");
+        }
+
+        let scan = rescan(home.path(), Scope::Project, scope.path());
+        assert_eq!(
+            custom_entry(&scan, "my-skill").statuses,
+            vec![EntryStatus::Installed; AGENTS.len()]
+        );
     }
 
     #[test]
@@ -631,7 +672,7 @@ mod tests {
         let home = tempdir().expect("home tempdir");
         seed_custom_skill(home.path(), "my-skill", "v1");
 
-        let scan = rescan(home.path(), home.path());
+        let scan = rescan(home.path(), Scope::User, home.path());
         assert_eq!(
             custom_entry(&scan, "my-skill").statuses,
             vec![EntryStatus::Missing; AGENTS.len()]
@@ -647,7 +688,7 @@ mod tests {
         fs::remove_file(home.path().join("capabilities").join("digests.json"))
             .expect("remove digests");
 
-        let scan = rescan(home.path(), scope.path());
+        let scan = rescan(home.path(), Scope::User, scope.path());
         assert_eq!(
             custom_entry(&scan, "my-skill").statuses,
             vec![EntryStatus::Unknown; AGENTS.len()]
@@ -666,7 +707,7 @@ mod tests {
         )
         .expect("write illegal manifest");
 
-        let scan = rescan(home.path(), scope.path());
+        let scan = rescan(home.path(), Scope::User, scope.path());
         let entry = custom_entry(&scan, "my-skill");
         assert!(entry.enabled, "非法 manifest 视为空名单");
         assert_eq!(entry.statuses, vec![EntryStatus::Installed; AGENTS.len()]);
