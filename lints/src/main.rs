@@ -814,11 +814,15 @@ fn unformatted_files(check_stdout: &str) -> Vec<String> {
         .lines()
         .filter_map(|line| line.trim().strip_prefix("Diff in "))
         .map(|rest| {
-            rest.strip_suffix(':')
-                .and_then(|body| body.rsplit_once(" at line "))
-                .map_or(rest, |(file, _)| file)
-                .trim_start_matches(r"\\?\")
-                .to_owned()
+            let body = rest.strip_suffix(':').unwrap_or(rest);
+            let file = match body.rsplit_once(" at line ") {
+                Some((file, _)) => file,
+                None => match body.rsplit_once(':') {
+                    Some((file, line)) if line.bytes().all(|b| b.is_ascii_digit()) => file,
+                    _ => body,
+                },
+            };
+            file.trim_start_matches(r"\\?\").to_owned()
         })
         .collect()
 }
