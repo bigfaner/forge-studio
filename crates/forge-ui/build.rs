@@ -7,7 +7,11 @@ fn main() {
         .set_icon("assets/studio-icon.ico")
         .compile()
     {
-        eprintln!("forge-ui winresource compile failed: {error}");
+        use std::io::Write as _;
+        let _ = writeln!(
+            std::io::stderr(),
+            "forge-ui winresource compile failed: {error}"
+        );
         std::process::exit(1);
     }
 }
