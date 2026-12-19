@@ -36,7 +36,7 @@ cargo install --locked ast-grep cargo-deny cargo-machete cargo-hack
 | 8 | `cargo hack` | 各 crate `[features]` | 验证 `--feature-powerset` 下每个 feature 组合均可编译 |
 | 9 | `cargo deny` | `deny.toml` | 安全公告（RustSec）、开源许可证白名单、工作区依赖复用与未用检查、来源白名单 |
 | 10 | `cargo machete` | 各 crate `Cargo.toml` | 检测未使用的依赖（骨架预留依赖需在 `[package.metadata.cargo-machete]` 显式声明，接入后移除） |
-| 11 | `cargo test` | 全工作区 | 按范围（默认全工作区）以 `--all-features` 运行全部单测、集成测试与文档测试 |
+| 11 | `cargo test` | 全工作区 | 按范围（默认全工作区）以 `--all-features` 分两次调用运行全部单测、集成测试（`--tests`）与文档测试（`--doc`）；不在同一次调用里混跑，因为同选多个包时 doctest 的依赖产物变体会解析错位（`-p forge-agents -p forge-lints` 即复现 E0463） |
 
 ## 源码规则登记：`forge-agent-single-source`
 

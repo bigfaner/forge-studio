@@ -547,6 +547,32 @@ fn run_lint_steps(root: &Path, sg: Option<&str>, stamp: &str) -> Vec<GateStep> {
     vec![boundary_step, ast_test, ast_scan, comment_step]
 }
 
+/// 单测与文档测试分两次调用：同一次调用混选多个包时，doctest 的依赖产物变体会解析错位
+///（`-p forge-agents -p forge-lints` 即复现 E0463），分开调用则各自正确。
+fn test_step_specs<'a>(
+    cargo: &'a Path,
+    test_args: &[String],
+    test_display: &str,
+) -> Vec<StepSpec<'a>> {
+    let test = |kind: &'static str, name: &'static str| StepSpec {
+        name,
+        program: cargo,
+        args: [
+            vec!["test".to_owned()],
+            test_args.to_vec(),
+            vec![kind.to_owned()],
+        ]
+        .concat(),
+        envs: &[],
+        requirement: ToolRequirement::None,
+        display_cmd: format!("cargo test {test_display} {kind}"),
+        fix_hint: "根据失败测试名称定位并修复回归",
+    };
+    vec![
+        test("--tests", "11/11 cargo test（单测与集成测试）"),
+        test("--doc", "11/11 cargo test（文档测试）"),
+    ]
+}
 fn run_cargo_steps(root: &Path, cargo: &Path, stamp: &str, scope: &GateScope) -> Vec<GateStep> {
     let machete = PathBuf::from("cargo-machete");
     let selector = scope.selector();
@@ -571,7 +597,7 @@ fn run_cargo_steps(root: &Path, cargo: &Path, stamp: &str, scope: &GateScope) ->
     let (test_args, test_display) = scoped(&["--all-features"], "--all-features");
     let own = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
 
-    let specs = [
+    let mut specs = vec![
         StepSpec {
             name: "5/11 cargo fmt（代码格式）",
             program: cargo,
@@ -635,16 +661,8 @@ fn run_cargo_steps(root: &Path, cargo: &Path, stamp: &str, scope: &GateScope) ->
             display_cmd: "cargo machete".to_owned(),
             fix_hint: "移除 Cargo.toml 中未使用的依赖；骨架预留依赖需在 [package.metadata.cargo-machete] 显式登记",
         },
-        StepSpec {
-            name: "11/11 cargo test（测试）",
-            program: cargo,
-            args: [vec!["test".to_owned()], test_args].concat(),
-            envs: &[],
-            requirement: ToolRequirement::None,
-            display_cmd: format!("cargo test {test_display}"),
-            fix_hint: "根据失败测试名称定位并修复回归",
-        },
     ];
+    specs.extend(test_step_specs(cargo, &test_args, &test_display));
     specs
         .iter()
         .map(|spec| run_step(root, cargo, spec, stamp))
