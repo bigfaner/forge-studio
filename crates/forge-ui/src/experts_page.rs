@@ -3,7 +3,8 @@ use std::path::Path;
 use forge_agents::{AGENTS, EXPERTS, ViewStatus};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::{ActiveTheme as _, IndexPath, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
@@ -24,6 +25,8 @@ pub enum ExpertView {
 }
 
 pub const VIEW_OPTIONS: [&str; 2] = ["Markdown 预览", "Agent 产物"];
+
+type AgentSelectState = SelectState<Vec<&'static str>>;
 
 #[must_use]
 pub fn view_index(view: ExpertView) -> usize {
@@ -124,6 +127,7 @@ impl ExpertsState {
 pub struct ExpertsPage {
     state: ExpertsState,
     search: Entity<InputState>,
+    agent_select: Entity<AgentSelectState>,
     panel_ctl: widgets::FloatingPanelCtl,
     panel_drag: Option<(f32, f32)>,
     panel_moved: f32,
@@ -152,6 +156,16 @@ pub fn build(
         state = state.apply(ExpertsEvent::Select(Some(name.clone())), &entries);
     }
     cx.new(|cx| {
+        let agent_select = cx.new(|cx| {
+            SelectState::new(
+                catalog::agent_display_names(),
+                Some(IndexPath::new(0)),
+                window,
+                cx,
+            )
+        });
+        cx.subscribe_in(&agent_select, window, ExpertsPage::on_agent_confirmed)
+            .detach();
         let search_events = cx.subscribe(
             &search,
             |page, _, event: &InputEvent, cx: &mut Context<ExpertsPage>| {
@@ -168,6 +182,7 @@ pub fn build(
         ExpertsPage {
             state,
             search,
+            agent_select,
             panel_ctl: widgets::FloatingPanelCtl::default(),
             panel_drag: None,
             panel_moved: 0.0,
@@ -243,55 +258,64 @@ fn detail_head(cx: &App, name: &str, badges: &[widgets::InstallBadge]) -> AnyEle
         .into_any_element()
 }
 
-fn render_toolbar(
-    view: ExpertView,
-    preview_agent_ix: usize,
-    cx: &mut Context<ExpertsPage>,
-) -> AnyElement {
-    let border = cx.theme().border;
-    h_flex()
-        .flex_shrink_0()
-        .px(px(16.))
-        .py(px(8.))
-        .gap_2()
-        .border_b_1()
-        .border_color(border)
-        .child(
-            widgets::segmented(
-                "experts-view-seg",
-                &VIEW_OPTIONS,
-                view_index(view),
-                cx.listener(|page, index: &usize, _, cx| {
-                    page.state = page
-                        .state
-                        .clone()
-                        .apply(ExpertsEvent::SetView(view_of(*index)), &catalog::experts());
-                    cx.notify();
-                }),
-            )
-            .into_any_element(),
-        )
-        .when(view == ExpertView::AgentRender, |row| {
-            row.child(
+impl ExpertsPage {
+    fn render_toolbar(&mut self, view: ExpertView, cx: &mut Context<Self>) -> AnyElement {
+        let border = cx.theme().border;
+        h_flex()
+            .flex_shrink_0()
+            .px(px(16.))
+            .py(px(8.))
+            .gap_2()
+            .border_b_1()
+            .border_color(border)
+            .child(
                 widgets::segmented(
-                    "experts-agent-seg",
-                    &catalog::agent_display_names(),
-                    preview_agent_ix,
+                    "experts-view-seg",
+                    &VIEW_OPTIONS,
+                    view_index(view),
                     cx.listener(|page, index: &usize, _, cx| {
                         page.state = page
                             .state
                             .clone()
-                            .apply(ExpertsEvent::SetPreviewAgent(*index), &catalog::experts());
+                            .apply(ExpertsEvent::SetView(view_of(*index)), &catalog::experts());
                         cx.notify();
                     }),
                 )
                 .into_any_element(),
             )
-        })
-        .into_any_element()
-}
+            .when(view == ExpertView::AgentRender, |row| {
+                row.child(
+                    Select::new(&self.agent_select)
+                        .id("experts-agent-select")
+                        .small(),
+                )
+            })
+            .into_any_element()
+    }
 
-impl ExpertsPage {
+    fn on_agent_confirmed(
+        &mut self,
+        _: &Entity<AgentSelectState>,
+        event: &SelectEvent<Vec<&'static str>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let SelectEvent::Confirm(value) = event;
+        let Some(name) = value.as_deref() else {
+            return;
+        };
+        if let Some(ix) = catalog::agent_display_names()
+            .iter()
+            .position(|agent| *agent == name)
+        {
+            self.state = self
+                .state
+                .clone()
+                .apply(ExpertsEvent::SetPreviewAgent(ix), &catalog::experts());
+            cx.notify();
+        }
+    }
+
     #[must_use]
     pub fn state(&self) -> &ExpertsState {
         &self.state
@@ -420,7 +444,7 @@ impl ExpertsPage {
         let head = detail_head(cx, &name, &badges);
         let view = self.state.view;
         let preview_agent_ix = self.state.preview_agent_ix;
-        let toolbar = render_toolbar(view, preview_agent_ix, cx);
+        let toolbar = self.render_toolbar(view, cx);
         let source = expert_source(&name).unwrap_or("");
         let mut panel = None;
         let rows: Vec<AnyElement> = match view {

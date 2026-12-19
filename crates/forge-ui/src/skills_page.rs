@@ -3,7 +3,8 @@ use std::path::Path;
 use forge_agents::{AGENTS, SKILLS, ViewStatus};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::{ActiveTheme as _, IndexPath, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FontWeight,
@@ -25,6 +26,8 @@ pub enum SkillView {
 }
 
 pub const VIEW_OPTIONS: [&str; 3] = ["源文", "Markdown 预览", "Agent 渲染"];
+
+type AgentSelectState = SelectState<Vec<&'static str>>;
 
 #[must_use]
 pub fn view_index(view: SkillView) -> usize {
@@ -127,6 +130,7 @@ impl SkillsState {
 pub struct SkillsPage {
     state: SkillsState,
     search: Entity<InputState>,
+    agent_select: Entity<AgentSelectState>,
     panel_ctl: widgets::FloatingPanelCtl,
     panel_drag: Option<(f32, f32)>,
     panel_moved: f32,
@@ -151,6 +155,16 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> 
         state = state.apply(SkillsEvent::Select(Some(name.clone())), &entries);
     }
     cx.new(|cx| {
+        let agent_select = cx.new(|cx| {
+            SelectState::new(
+                catalog::agent_display_names(),
+                Some(IndexPath::new(0)),
+                window,
+                cx,
+            )
+        });
+        cx.subscribe_in(&agent_select, window, SkillsPage::on_agent_confirmed)
+            .detach();
         let search_events = cx.subscribe(
             &search,
             |page, _, event: &InputEvent, cx: &mut Context<SkillsPage>| {
@@ -167,6 +181,7 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> 
         SkillsPage {
             state,
             search,
+            agent_select,
             panel_ctl: widgets::FloatingPanelCtl::default(),
             panel_drag: None,
             panel_moved: 0.0,
@@ -244,75 +259,65 @@ fn detail_head(cx: &App, name: &str, badges: &[widgets::InstallBadge]) -> AnyEle
         .into_any_element()
 }
 
-fn render_toolbar(
-    view: SkillView,
-    preview_agent_ix: usize,
-    target_dir: Option<String>,
-    cx: &mut Context<SkillsPage>,
-) -> AnyElement {
-    let theme = cx.theme();
-    let border = theme.border;
-    let mono = theme.mono_font_family.clone();
-    let muted = theme.muted_foreground;
-    let segments = h_flex()
-        .gap_2()
-        .child(
-            widgets::segmented(
-                "skills-view-seg",
-                &VIEW_OPTIONS,
-                view_index(view),
-                cx.listener(|page, index: &usize, _, cx| {
-                    page.state = page
-                        .state
-                        .clone()
-                        .apply(SkillsEvent::SetView(view_of(*index)), &catalog::skills());
-                    cx.notify();
-                }),
-            )
-            .into_any_element(),
-        )
-        .when(view == SkillView::AgentRender, |row| {
-            row.child(
+impl SkillsPage {
+    fn render_toolbar(
+        &mut self,
+        view: SkillView,
+        target_dir: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let border = theme.border;
+        let mono = theme.mono_font_family.clone();
+        let muted = theme.muted_foreground;
+        let segments = h_flex()
+            .gap_2()
+            .child(
                 widgets::segmented(
-                    "skills-agent-seg",
-                    &catalog::agent_display_names(),
-                    preview_agent_ix,
+                    "skills-view-seg",
+                    &VIEW_OPTIONS,
+                    view_index(view),
                     cx.listener(|page, index: &usize, _, cx| {
                         page.state = page
                             .state
                             .clone()
-                            .apply(SkillsEvent::SetPreviewAgent(*index), &catalog::skills());
+                            .apply(SkillsEvent::SetView(view_of(*index)), &catalog::skills());
                         cx.notify();
                     }),
                 )
                 .into_any_element(),
             )
-        });
-    h_flex()
-        .flex_shrink_0()
-        .px(px(16.))
-        .py(px(8.))
-        .gap_2()
-        .justify_between()
-        .border_b_1()
-        .border_color(border)
-        .child(segments.flex_shrink_0())
-        .when_some(target_dir, |row, dir| {
-            row.child(
-                div()
-                    .min_w_0()
-                    .flex_shrink_1()
-                    .font_family(mono)
-                    .text_size(px(11.5))
-                    .text_color(muted)
-                    .text_ellipsis()
-                    .child(dir),
-            )
-        })
-        .into_any_element()
-}
+            .when(view == SkillView::AgentRender, |row| {
+                row.child(
+                    Select::new(&self.agent_select)
+                        .id("skills-agent-select")
+                        .small(),
+                )
+            });
+        h_flex()
+            .flex_shrink_0()
+            .px(px(16.))
+            .py(px(8.))
+            .gap_2()
+            .justify_between()
+            .border_b_1()
+            .border_color(border)
+            .child(segments.flex_shrink_0())
+            .when_some(target_dir, |row, dir| {
+                row.child(
+                    div()
+                        .min_w_0()
+                        .flex_shrink_1()
+                        .font_family(mono)
+                        .text_size(px(11.5))
+                        .text_color(muted)
+                        .text_ellipsis()
+                        .child(dir),
+                )
+            })
+            .into_any_element()
+    }
 
-impl SkillsPage {
     #[must_use]
     pub fn state(&self) -> &SkillsState {
         &self.state
@@ -321,6 +326,29 @@ impl SkillsPage {
     #[must_use]
     pub fn note_panel_visible(&self) -> bool {
         note_panel_visible(self.state.view, &self.note_fields())
+    }
+
+    fn on_agent_confirmed(
+        &mut self,
+        _: &Entity<AgentSelectState>,
+        event: &SelectEvent<Vec<&'static str>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let SelectEvent::Confirm(value) = event;
+        let Some(name) = value.as_deref() else {
+            return;
+        };
+        if let Some(ix) = catalog::agent_display_names()
+            .iter()
+            .position(|agent| *agent == name)
+        {
+            self.state = self
+                .state
+                .clone()
+                .apply(SkillsEvent::SetPreviewAgent(ix), &catalog::skills());
+            cx.notify();
+        }
     }
 
     pub fn select(&mut self, name: &str, cx: &mut Context<Self>) {
@@ -487,7 +515,7 @@ impl SkillsPage {
         let skill_view = catalog::skill_view(preview_agent_ix, root, &name);
         let target_dir =
             (view == SkillView::AgentRender).then(|| skill_view.target_dir.display().to_string());
-        let toolbar = render_toolbar(view, preview_agent_ix, target_dir, cx);
+        let toolbar = self.render_toolbar(view, target_dir, cx);
         let tree = widgets::file_list(cx, "", &files, Some("SKILL.md"), |_, _, _| {});
         let source = skill_source(&name).unwrap_or("");
         let note_fields = catalog::skill_note_fields(&skill_view);

@@ -199,6 +199,20 @@ fn expect_experts(studio: &Studio, _window: &Window, cx: &App) {
     assert_eq!(state.selected.as_deref(), Some(catalog::experts()[0].name));
 }
 
+fn expect_experts_agent_switched(studio: &Studio, _window: &Window, cx: &App) {
+    let state = experts_state(studio, cx);
+    assert_eq!(state.view, ExpertView::AgentRender);
+    assert_eq!(
+        state.preview_agent_ix, 1,
+        "下拉确认后 preview_agent_ix 应指向第 2 个 Agent"
+    );
+    assert_eq!(
+        state.selected.as_deref(),
+        Some(catalog::experts()[0].name),
+        "Agent 切换不应改变当前专家"
+    );
+}
+
 fn expect_integration_selected(studio: &Studio, _window: &Window, cx: &App) {
     let state = integration_state(studio, cx);
     assert_eq!(studio.current_page(), PageId::Integration);
@@ -395,52 +409,49 @@ fn skills_view_scenarios() -> Vec<Scenario> {
     vec![default_source, markdown_preview, markdown_mermaid]
 }
 
+fn select_agent(id: &'static str, target_ix: usize) -> Vec<Step> {
+    let mut steps = vec![
+        click("目标 Agent 下拉", crate::harness::id(id)),
+        Step::Snapshot("agent-select-open"),
+    ];
+    for _ in 0..target_ix {
+        steps.push(Step::Keystrokes { text: "down" });
+    }
+    steps.push(Step::Keystrokes { text: "enter" });
+    steps
+}
+
 fn skills_panel_scenarios(codex_ix: usize) -> Vec<Scenario> {
+    let to_codex = |rest: Vec<Step>| {
+        let mut steps = vec![click(
+            "技能视图分段切换 → Agent 渲染",
+            segment("skills-view-seg", 2),
+        )];
+        steps.extend(select_agent("skills-agent-select", codex_ix));
+        steps.extend(rest);
+        steps
+    };
     let agent_render = scenario(
         "skills-agent-render-panel-expanded",
-        vec![
-            click(
-                "技能视图分段切换 → Agent 渲染",
-                segment("skills-view-seg", 2),
-            ),
-            click(
-                "技能目标 Agent 分段切换 → Codex",
-                segment("skills-agent-seg", codex_ix),
-            ),
+        to_codex(vec![
             Step::ExpectState(Box::new(expect_skills_agent_render_with_agent)),
             Step::Snapshot("agent-render-panel-expanded"),
-        ],
+        ]),
     );
     let panel_collapsed = scenario(
         "skills-panel-collapsed",
-        vec![
-            click(
-                "技能视图分段切换 → Agent 渲染",
-                segment("skills-view-seg", 2),
-            ),
-            click(
-                "技能目标 Agent 分段切换 → Codex",
-                segment("skills-agent-seg", codex_ix),
-            ),
+        to_codex(vec![
             click(
                 "落盘差异说明面板标题条",
                 Anchor::At(panel_header(STUDIO_SIZE)),
             ),
             Step::ExpectState(Box::new(expect_skills_panel_collapsed)),
             Step::Snapshot("panel-collapsed"),
-        ],
+        ]),
     );
     let panel_dragged = scenario(
         "skills-panel-dragged",
-        vec![
-            click(
-                "技能视图分段切换 → Agent 渲染",
-                segment("skills-view-seg", 2),
-            ),
-            click(
-                "技能目标 Agent 分段切换 → Codex",
-                segment("skills-agent-seg", codex_ix),
-            ),
+        to_codex(vec![
             Step::Drag {
                 control: "落盘差异说明面板标题条",
                 from: Anchor::At(panel_header(STUDIO_SIZE)),
@@ -448,7 +459,7 @@ fn skills_panel_scenarios(codex_ix: usize) -> Vec<Scenario> {
             },
             Step::ExpectState(Box::new(expect_skills_panel_dragged)),
             Step::Snapshot("panel-dragged"),
-        ],
+        ]),
     );
     let no_diff = scenario(
         "skills-agent-render-no-diff-hides-panel",
@@ -522,6 +533,21 @@ fn experts_scenarios() -> Vec<Scenario> {
                 Step::Snapshot("experts-agent-output"),
             ],
         ),
+        scenario("experts-agent-select-switch", {
+            let mut steps = vec![
+                click("侧栏导航 → 专家团", nav("nav-20")),
+                click(
+                    "专家视图分段切换 → Agent 产物",
+                    segment("experts-view-seg", 1),
+                ),
+            ];
+            steps.extend(select_agent("experts-agent-select", 1));
+            steps.extend(vec![
+                Step::ExpectState(Box::new(expect_experts_agent_switched)),
+                Step::Snapshot("experts-agent-switched"),
+            ]);
+            steps
+        }),
     ]
 }
 
