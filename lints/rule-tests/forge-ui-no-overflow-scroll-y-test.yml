@@ -1,0 +1,17 @@
+id: forge-ui-no-overflow-scroll-y
+valid:
+  - |
+    fn ok() { div().overflow_y_scrollbar().rounded(); }
+  - |
+    fn overflow_y_scroll() -> u32 { 1 }
+    fn ok() { let _ = overflow_y_scroll(); }
+  - |
+    // overflow_y_scroll 在注释中出现
+    fn ok() { let s = "overflow_y_scroll"; let _ = s; }
+  - |
+    fn ok() { div().overflow_hidden(); }
+invalid:
+  - |
+    fn bad() { div().overflow_y_scroll().rounded(); }
+  - |
+    fn bad(v: gpui::AnyDiv) { v.overflow_y_scroll(); }

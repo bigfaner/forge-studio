@@ -1,0 +1,12 @@
+id: forge-ui-no-overflow-scroll
+language: Rust
+severity: error
+files:
+  - "crates/forge-ui/src/**/*.rs"
+message: "禁止使用 gpui 原生无滚动条的滚动容器 overflow_scroll；改用 *_scrollbar 版本"
+note: |
+  修复：改为 overflow_scrollbar()（或带轴的 scrollbar 变体）。
+  漏报边界：宏定义体内的调用不被 ast-grep 匹配（macro_rules! 展开前扫描），
+  已知并接受；新增宏内滚动容器靠 review 收口。
+rule:
+  pattern: $OBJ.overflow_scroll()
