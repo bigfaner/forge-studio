@@ -11,7 +11,7 @@ commit-msg 钩子在本地提交时校验首行归属键，规范正本在本文
   - 工程事务保留字：`lints | hooks | lock | deps | release | workspace | scripts | gitignore`；
   - crate：`crates/<owner>/Cargo.toml` 存在；
   - spec：`.forge/specs/<slug>/spec.md` 存在；
-  - 任务卡：`<slug>/<local_id>`，id 形如 `\d+\.\d+` / `fix-\d+` / `disc-\d+`，slug 须为存在的 spec；
+  - 任务卡：`<slug>/<local_id>`，id 为 `1.1` 形式的数字编号，或小写词加序号（`fix-1`、`disc-2`、`arch-1`、`align-g1-1`），slug 须为存在的 spec；
   - Spike：owner 形如 `spike-<name>`，`.forge/spikes/<name>/` 存在。
 - 保留放行首行前缀：`Revert "`、`Merge `、`fixup! `、`squash! `、`amend! `（git 自动生成的工作流信息）。
 - 无 owner / owner 不在集合 / type 不在枚举 → 拒绝提交。

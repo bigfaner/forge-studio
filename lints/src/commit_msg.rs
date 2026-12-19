@@ -176,7 +176,7 @@ fn classify_owner(owner: &str, probe: &impl PathProbe) -> Result<(), String> {
             return Err(format!("任务卡 slug `{slug}` 不是已存在的 spec"));
         }
         return Err(format!(
-            "任务卡 id `{id}` 不匹配 `\\d+\\.\\d+` / `fix-\\d+` / `disc-\\d+`"
+            "任务卡 id `{id}` 不匹配：须为 `1.1` 形式的数字编号，或 `fix-1` / `arch-1` 形式的小写词加序号"
         ));
     }
     if let Some(name) = owner.strip_prefix("spike-") {
@@ -192,10 +192,22 @@ fn is_task_id(id: &str) -> bool {
     if let Some((major, minor)) = id.split_once('.') {
         return is_digits(major) && is_digits(minor);
     }
-    match id.split_once('-') {
-        Some(("fix" | "disc", digits)) => is_digits(digits),
-        _ => false,
+    let segments: Vec<&str> = id.split('-').collect();
+    match segments.split_last() {
+        Some((serial, words)) => {
+            is_digits(serial)
+                && !words.is_empty()
+                && words.iter().all(|word| is_lowercase_word(word))
+        }
+        None => false,
     }
+}
+
+fn is_lowercase_word(text: &str) -> bool {
+    text.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
 fn is_digits(text: &str) -> bool {

@@ -99,6 +99,9 @@ fn task_card_form_passes() {
     assert_pass("fix(forge-studio/12.3): fix dispatch");
     assert_pass("chore(forge-studio/fix-7): fix hook shell");
     assert_pass("chore(forge-studio/disc-4): discuss scope");
+    assert_pass("chore(forge-studio/arch-1): fix by named card");
+    assert_pass("chore(forge-studio/align-g1-1): alignment card");
+    assert_pass("chore(forge-studio/nbl-12): follow-up card");
 }
 
 #[test]
@@ -196,19 +199,22 @@ fn accepts_multi_owner_list_with_all_valid_segments() {
 
 #[test]
 fn rejects_task_card_with_bad_id() {
-    let err = assert_fail("chore(commit-owner-key-hook/abc): x");
-    assert!(
-        err.message.contains("任务卡 id `abc` 不匹配"),
-        "{}",
-        err.message
-    );
-
-    let err = assert_fail("chore(forge-studio/fix-1.2): x");
-    assert!(
-        err.message.contains("任务卡 id `fix-1.2` 不匹配"),
-        "{}",
-        err.message
-    );
+    for id in [
+        "abc",
+        "fix-1.2",
+        "1",
+        "Arch-1",
+        "arch-",
+        "arch-01-x",
+        "arch-1-",
+    ] {
+        let err = assert_fail(&format!("chore(forge-studio/{id}): x"));
+        assert!(
+            err.message.contains(&format!("任务卡 id `{id}` 不匹配")),
+            "{}",
+            err.message
+        );
+    }
 }
 
 #[test]
