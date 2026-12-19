@@ -209,10 +209,40 @@ pub struct ReportLine {
 
 #[derive(Clone, Debug)]
 pub enum WriteJob {
-    InstallBuiltin { name: String, agents: Vec<usize> },
-    InstallCustom { name: String, agents: Vec<usize> },
-    Uninstall { name: String, agents: Vec<usize> },
-    Delete { name: String, agents: Vec<usize> },
+    InstallBuiltin {
+        name: String,
+        agents: Vec<usize>,
+    },
+    InstallCustom {
+        name: String,
+        agents: Vec<usize>,
+    },
+    Uninstall {
+        name: String,
+        agents: Vec<usize>,
+    },
+    Delete {
+        name: String,
+        agents: Vec<usize>,
+    },
+    Save {
+        name: String,
+        files: BTreeMap<PathBuf, Vec<u8>>,
+        is_new: bool,
+    },
+    SetEnabled {
+        name: String,
+        enabled: bool,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub enum WriteOutcome {
+    Installed(Vec<ReportLine>),
+    Saved { name: String },
+    SaveFailed { name: String, reason: String },
+    Toggled { name: String, enabled: bool },
+    ToggleFailed { reason: String },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -787,8 +817,8 @@ fn entry_toggle(page: Entity<SkillsPage>, name: String, enabled: bool) -> AnyEle
         .checked(enabled)
         .tooltip("启用/禁用")
         .on_click(move |checked: &bool, window, cx: &mut App| {
-            page.update(cx, |page, cx| {
-                page.toggle_enabled(&name, *checked, window, cx);
+            page.update(cx, |_page, cx| {
+                SkillsPage::toggle_enabled(&name, *checked, window, cx);
             });
         })
         .into_any_element()
@@ -1005,42 +1035,23 @@ impl SkillsPage {
         cx.notify();
     }
 
-    fn save_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn save_edit(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(edit) = self.state.edit.clone() else {
             return;
         };
-        let home = catalog::forge_home();
         let files: BTreeMap<PathBuf, Vec<u8>> = edit
             .files
             .iter()
             .map(|(path, text)| (path.clone(), text.clone().into_bytes()))
             .collect();
-        let outcome = (|| {
-            if edit.is_new {
-                capabilities::create_skill(&home, &edit.name)?;
-            }
-            capabilities::save_skill(&home, &edit.name, &files)
-        })();
-        match outcome {
-            Ok(()) => {
-                self.state = self
-                    .state
-                    .clone()
-                    .apply(SkillsEvent::Save, &catalog::skills());
-                window.push_notification(
-                    Notification::success(format!("已保存技能 {}", edit.name)),
-                    cx,
-                );
-            }
-            Err(error) => {
-                self.state = self.state.clone().apply(
-                    SkillsEvent::SaveFailed(error.to_string()),
-                    &catalog::skills(),
-                );
-                window.push_notification(Notification::error(format!("保存技能失败：{error}")), cx);
-            }
-        }
-        cx.notify();
+        Self::spawn_write(
+            WriteJob::Save {
+                name: edit.name,
+                files,
+                is_new: edit.is_new,
+            },
+            cx,
+        );
     }
 
     pub fn commit_new_file(&mut self, raw: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1062,28 +1073,14 @@ impl SkillsPage {
         cx.notify();
     }
 
-    fn toggle_enabled(
-        &mut self,
-        name: &str,
-        enabled: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let home = catalog::forge_home();
-        match capabilities::set_enabled(&home, CapabilityKind::Skill, name, enabled) {
-            Ok(()) => {
-                self.state = self.state.clone().apply(
-                    SkillsEvent::ToggleEnabled {
-                        name: name.to_string(),
-                        enabled,
-                    },
-                    &catalog::skills(),
-                );
-                window.push_notification(Notification::success(enabled_message(name, enabled)), cx);
-            }
-            Err(error) => window.push_notification(Notification::error(error.to_string()), cx),
-        }
-        cx.notify();
+    fn toggle_enabled(name: &str, enabled: bool, _window: &mut Window, cx: &mut Context<Self>) {
+        Self::spawn_write(
+            WriteJob::SetEnabled {
+                name: name.to_string(),
+                enabled,
+            },
+            cx,
+        );
     }
 
     #[expect(
@@ -1393,21 +1390,46 @@ impl SkillsPage {
         };
         self.state = self.state.clone().apply(event, &catalog::skills());
         cx.notify();
+        Self::spawn_write(job, cx);
+    }
+
+    fn spawn_write(job: WriteJob, cx: &mut Context<Self>) {
         let home = catalog::forge_home();
         let scope = catalog::user_root();
         cx.spawn(async move |page, cx| {
-            let reports = cx
+            let outcome = cx
                 .background_spawn(async move { perform_write(&job, &home, &scope) })
                 .await;
-            let _ = page.update(cx, |page, cx| {
-                page.state = page
-                    .state
-                    .clone()
-                    .apply(SkillsEvent::SetBusy(false), &catalog::skills());
-                page.state = page
-                    .state
-                    .clone()
-                    .apply(SkillsEvent::AppendReports(reports), &catalog::skills());
+            let _ = page.update_in(cx, |page, window, cx| {
+                let mut events: Vec<SkillsEvent> = Vec::new();
+                let mut toast = None;
+                match outcome {
+                    WriteOutcome::Installed(reports) => {
+                        events.push(SkillsEvent::SetBusy(false));
+                        events.push(SkillsEvent::AppendReports(reports));
+                    }
+                    WriteOutcome::Saved { name } => {
+                        events.push(SkillsEvent::Save);
+                        toast = Some(Notification::success(format!("已保存技能 {name}")));
+                    }
+                    WriteOutcome::SaveFailed { reason, .. } => {
+                        events.push(SkillsEvent::SaveFailed(reason.clone()));
+                        toast = Some(Notification::error(format!("保存技能失败：{reason}")));
+                    }
+                    WriteOutcome::Toggled { name, enabled } => {
+                        toast = Some(Notification::success(enabled_message(&name, enabled)));
+                        events.push(SkillsEvent::ToggleEnabled { name, enabled });
+                    }
+                    WriteOutcome::ToggleFailed { reason } => {
+                        toast = Some(Notification::error(reason));
+                    }
+                }
+                for event in events {
+                    page.state = page.state.clone().apply(event, &catalog::skills());
+                }
+                if let Some(note) = toast {
+                    window.push_notification(note, cx);
+                }
                 cx.notify();
             });
         })
@@ -1994,7 +2016,7 @@ pub fn valid_draft_name(name: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
-fn perform_write(job: &WriteJob, home: &Path, scope: &Path) -> Vec<ReportLine> {
+fn perform_write(job: &WriteJob, home: &Path, scope: &Path) -> WriteOutcome {
     let env = AssetEnv {
         scope: forge_agents::Scope::User,
         home_root: scope,
@@ -2070,8 +2092,49 @@ fn perform_write(job: &WriteJob, home: &Path, scope: &Path) -> Vec<ReportLine> {
                 }
             }
         }
+        WriteJob::Save {
+            name,
+            files,
+            is_new,
+        } => return perform_save(home, name, files, *is_new),
+        WriteJob::SetEnabled { name, enabled } => return perform_set_enabled(home, name, *enabled),
     }
-    lines
+    WriteOutcome::Installed(lines)
+}
+
+fn perform_save(
+    home: &Path,
+    name: &str,
+    files: &BTreeMap<PathBuf, Vec<u8>>,
+    is_new: bool,
+) -> WriteOutcome {
+    let outcome = (|| {
+        if is_new {
+            capabilities::create_skill(home, name)?;
+        }
+        capabilities::save_skill(home, name, files)
+    })();
+    match outcome {
+        Ok(()) => WriteOutcome::Saved {
+            name: name.to_owned(),
+        },
+        Err(error) => WriteOutcome::SaveFailed {
+            name: name.to_owned(),
+            reason: error.to_string(),
+        },
+    }
+}
+
+fn perform_set_enabled(home: &Path, name: &str, enabled: bool) -> WriteOutcome {
+    match capabilities::set_enabled(home, CapabilityKind::Skill, name, enabled) {
+        Ok(()) => WriteOutcome::Toggled {
+            name: name.to_owned(),
+            enabled,
+        },
+        Err(error) => WriteOutcome::ToggleFailed {
+            reason: error.to_string(),
+        },
+    }
 }
 
 impl Render for SkillsPage {
