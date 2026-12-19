@@ -43,6 +43,10 @@ impl TextNode {
         attr_value(&self.attributes, name).and_then(|value| value.trim().parse().ok())
     }
 
+    fn fill(&self) -> Option<&str> {
+        attr_value(&self.attributes, "fill")
+    }
+
     fn font_size(&self) -> f64 {
         self.attr("font-size").unwrap_or(13.0)
     }
@@ -61,6 +65,10 @@ impl TextNode {
 impl Shape {
     fn attr(&self, name: &str) -> Option<f64> {
         attr_value(&self.attributes, name).and_then(|value| value.trim().parse().ok())
+    }
+
+    fn fill(&self) -> Option<&str> {
+        attr_value(&self.attributes, "fill")
     }
 }
 
@@ -124,6 +132,32 @@ fn root_svg_tag(svg: &str) -> &str {
     &after[..=end]
 }
 
+fn canvas_fill(svg: &str) -> Option<String> {
+    shapes(svg, "rect")
+        .into_iter()
+        .find(|rect| rect.attr("x") == Some(0.) && rect.attr("y") == Some(0.))
+        .and_then(|rect| rect.fill().map(str::to_owned))
+}
+
+fn assert_text_fill_differs_from_background(svg: &str) {
+    let background = canvas_fill(svg).expect("渲染结果应有画布底色 rect");
+    let texts = text_nodes(svg);
+    assert!(
+        texts.iter().any(|text| text.fill().is_some()),
+        "渲染结果没有任何带 fill 的 <text>"
+    );
+    for text in &texts {
+        let Some(fill) = text.fill() else {
+            continue;
+        };
+        assert_ne!(
+            fill, background,
+            "文字 fill={fill} 被压成背景 fill={background}（标签 {:?}）",
+            text.content
+        );
+    }
+}
+
 fn assert_structure(svg: &str, expected_texts: &[&str]) {
     let root = root_svg_tag(svg);
     assert!(
@@ -133,6 +167,7 @@ fn assert_structure(svg: &str, expected_texts: &[&str]) {
         "根 svg 缺 width/height/viewBox"
     );
     assert!(!svg.contains("<foreignObject"), "出现 foreignObject");
+    assert_text_fill_differs_from_background(svg);
     let texts = text_nodes(svg);
     assert!(
         texts.len() >= expected_texts.len(),
