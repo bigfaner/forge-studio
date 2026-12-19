@@ -523,8 +523,126 @@ fn skills_scenarios() -> Vec<Scenario> {
     scenarios.push(skills_tree_scenario());
     scenarios
 }
+fn select_expert(name: &'static str) -> Step {
+    Step::Act {
+        describe: "选择专家",
+        action: Box::new(move |studio, _, cx| {
+            let view = studio
+                .read(cx)
+                .page_view(PageId::Experts)
+                .expect("专家团页视图缺失");
+            let page = view
+                .downcast::<ExpertsPage>()
+                .expect("专家团页视图类型不符");
+            page.update(cx, |page, cx| page.select(name, cx));
+        }),
+    }
+}
+
+fn experts_write_scenarios() -> Vec<Scenario> {
+    let builtin_first = catalog::experts()[0].name.clone();
+    let builtin_install_id = match builtin_first.as_str() {
+        "architect" => "expert-install-architect",
+        other => panic!("首个内置专家应为 architect，实际 {other}"),
+    };
+    let builtin_readonly_id = match builtin_first.as_str() {
+        "architect" => "architect",
+        other => panic!("首个内置专家应为 architect，实际 {other}"),
+    };
+    let install_dialog = scenario(
+        "experts-install-dialog-builtin",
+        vec![
+            click("侧栏导航 → 专家团", nav("nav-20")),
+            click("内置专家安装按钮", id(builtin_install_id)),
+            Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
+                assert!(
+                    experts_state(studio, cx).install_pick.is_some(),
+                    "点击安装按钮应进入 Agent 多选态"
+                );
+            })),
+            Step::Snapshot("install-dialog"),
+            click("安装对话框取消", id("expert-install-cancel")),
+            Step::Keystrokes { text: "escape" },
+            settle_when("安装对话框关闭", |_, window, _| {
+                window
+                    .try_find(ElementId::from("expert-install-cancel"))
+                    .is_none()
+            }),
+        ],
+    );
+    let builtin_readonly = scenario(
+        "experts-builtin-readonly",
+        vec![
+            click("侧栏导航 → 专家团", nav("nav-20")),
+            Step::ExpectState(Box::new(
+                move |_studio: &Studio, window: &Window, _cx: &App| {
+                    let entry = &catalog::experts()[0];
+                    assert_eq!(entry.origin, catalog::Origin::Builtin);
+                    assert_eq!(entry.name, builtin_readonly_id);
+                    for id in [
+                        "expert-edit-architect",
+                        "expert-delete-architect",
+                        "expert-toggle-architect",
+                    ] {
+                        assert!(
+                            window.try_find(ElementId::from(id)).is_none(),
+                            "内置专家不应渲染 {id}"
+                        );
+                    }
+                    assert!(
+                        window
+                            .try_find(ElementId::from("expert-install-architect"))
+                            .is_some(),
+                        "内置专家仍可安装"
+                    );
+                },
+            )),
+            Step::Snapshot("builtin-readonly"),
+        ],
+    );
+    let lifecycle = scenario(
+        "experts-custom-lifecycle",
+        vec![
+            click("侧栏导航 → 专家团", nav("nav-20")),
+            click("新建专家按钮", id("expert-new")),
+            click("新建专家名称输入框", id("expert-edit-name")),
+            Step::Keystrokes { text: "e2eexpert" },
+            click("保存按钮", id("expert-save")),
+            settle_when("保存报告行出现", |studio, _, cx| {
+                let state = experts_state(studio, cx);
+                !state.busy && !state.reports.is_empty() && state.reports[0].ok
+            }),
+            Step::Snapshot("custom-created-report"),
+            select_expert("e2eexpert"),
+            click("自定义专家编辑按钮", id("expert-edit-e2eexpert")),
+            Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
+                let state = experts_state(studio, cx);
+                assert!(
+                    state
+                        .edit
+                        .as_ref()
+                        .is_some_and(|draft| draft.name == "e2eexpert"),
+                    "编辑按钮应进入源文编辑态"
+                );
+            })),
+            Step::Snapshot("custom-edit"),
+            click("取消编辑", id("expert-cancel")),
+            click("自定义专家安装按钮", id("expert-install-e2eexpert")),
+            Step::Snapshot("custom-install-dialog"),
+            click("勾选首个 Agent", id("expert-install-opt-0")),
+            click("确认安装", id("expert-install-confirm")),
+            settle_when("安装报告行出现", |studio, _, cx| {
+                let state = experts_state(studio, cx);
+                !state.busy && !state.reports.is_empty() && state.reports[0].ok
+            }),
+            Step::Snapshot("custom-install-report"),
+        ],
+    );
+    vec![install_dialog, builtin_readonly, lifecycle]
+}
+
 fn experts_scenarios() -> Vec<Scenario> {
-    vec![
+    let mut scenarios = vec![
         scenario(
             "experts-markdown-preview",
             vec![
@@ -560,7 +678,9 @@ fn experts_scenarios() -> Vec<Scenario> {
             ]);
             steps
         }),
-    ]
+    ];
+    scenarios.extend(experts_write_scenarios());
+    scenarios
 }
 
 fn diagrams_scenarios() -> Vec<Scenario> {

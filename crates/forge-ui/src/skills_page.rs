@@ -8,7 +8,7 @@ use forge_agents::{AGENTS, Agent, SKILLS, ViewStatus};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
+use gpui_kit::component::dialog::{DialogAction, DialogFooter};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
@@ -617,6 +617,10 @@ fn agent_render_block(cx: &App, view: &forge_agents::SkillView) -> AnyElement {
 
 type DetailAction = dyn Fn(&Entry, &mut Window, &mut App);
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "详情头把名称、徽标、摘要与动作按钮排成一行，拆分会散落排布上下文"
+)]
 fn detail_head(
     cx: &App,
     root: &Path,
@@ -676,7 +680,10 @@ fn detail_head(
                 .child(entry.name.clone()),
         )
         .when(builtin, |head| {
-            head.child(widgets::install_badges(cx, &skill_badges(root, &entry.name)))
+            head.child(widgets::install_badges(
+                cx,
+                &skill_badges(root, &entry.name),
+            ))
         })
         .when(!builtin, |head| {
             head.child(widgets::status_pills(
@@ -1101,9 +1108,10 @@ impl SkillsPage {
                 .footer(
                     DialogFooter::new()
                         .gap_2()
-                        .child(DialogClose::new().child(
-                            Button::new("skill-delete-cancel").small().label("取消"),
-                        ))
+                        .child(Button::new("skill-delete-cancel")
+                            .small()
+                            .label("取消")
+                            .on_click(|_, window, cx| window.close_dialog(cx)))
                         .child(DialogAction::new().child(
                             Button::new("skill-delete-confirm")
                                 .small()
@@ -1234,8 +1242,10 @@ impl SkillsPage {
                     DialogFooter::new()
                         .gap_2()
                         .child(
-                            DialogClose::new()
-                                .child(Button::new("skill-install-cancel").small().label("取消")),
+                            Button::new("skill-install-cancel")
+                                .small()
+                                .label("取消")
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
                         .child(
                             DialogAction::new().child(
@@ -1833,7 +1843,8 @@ impl SkillsPage {
     }
 }
 
-fn valid_draft_name(name: &str) -> bool {
+#[must_use]
+pub fn valid_draft_name(name: &str) -> bool {
     !name.is_empty()
         && name
             .chars()
