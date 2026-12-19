@@ -250,6 +250,16 @@
   }
   .seg-btn:hover { color: var(--tx-1); }
   .seg-btn.active { background: var(--bg-surface); color: var(--tx-1); font-weight: 600; box-shadow: 0 1px 2px rgba(17,24,39,0.06); }
+  .msel-wrap { position: relative; display: inline-flex; }
+  .msel-btn { display: inline-flex; align-items: center; height: 26px; padding: 0 9px; border: 1px solid var(--bd-2); border-radius: var(--radius-sm); background: var(--bg-surface); color: var(--tx-2); font-size: 11.5px; max-width: 360px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .msel-btn strong { font-family: var(--mono); margin: 0 2px; }
+  .msel-btn:hover { background: var(--bg-hover); color: var(--tx-1); }
+  .msel-btn.on { border-color: var(--bd-2); color: var(--tx-1); font-weight: 600; }
+  .msel-btn.on strong { color: var(--amber); }
+  .msel-pop { position: fixed; z-index: 40; min-width: 240px; max-height: 60vh; overflow-y: auto; padding: 6px; background: var(--bg-surface); border: 1px solid var(--bd-2); border-radius: var(--radius-lg); box-shadow: var(--shadow-pop); }
+  .msel-opt { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: var(--radius-sm); font-size: 12px; color: var(--tx-1); cursor: pointer; }
+  .msel-opt:hover { background: var(--bg-hover); }
+  .msel-opt .meta { margin-left: auto; font: 11px var(--mono); color: var(--tx-4); }
 
   .mini-bar { width: 58px; height: 5px; border-radius: 99px; background: var(--bd-1); overflow: hidden; display: inline-block; vertical-align: middle; }
   .mini-bar i { display: block; height: 100%; background: var(--green-dot); border-radius: 99px; }
@@ -354,7 +364,8 @@
     background: var(--bg-surface); text-align: left; display: flex; flex-direction: column; gap: 2px;
   }
   .kpi:hover { border-color: var(--bd-2); background: #fcfcfd; }
-  .kpi.active { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
+  .kpi.active { border-color: var(--bd-2); background: var(--bg-surface); }
+  .kpi.active strong { text-decoration: underline; text-decoration-color: var(--bd-2); text-underline-offset: 4px; }
   .kpi small { font-size: 11px; color: var(--tx-3); }
   .kpi strong { font: 650 15.5px/1.15 var(--mono); color: var(--tx-1); }
   .kpi.green strong { color: var(--green); }
@@ -374,6 +385,13 @@
   .dense-meta { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
   .row-actions { display: flex; align-items: center; gap: 5px; opacity: 0.28; transition: opacity 0.12s; }
   .dense-row:hover .row-actions, .dense-row.selected .row-actions { opacity: 1; }
+  .list-cap { max-height: 392px; overflow-y: auto; }
+  .tbl-cap { max-height: 460px; overflow: auto; }
+  .tbl-cap thead th { position: sticky; top: 0; z-index: 1; }
+  .pager { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 8px 14px; border-top: 1px solid var(--bd-1); background: #fafbfc; font-size: 11.5px; color: var(--tx-3); }
+  .pager-sub { justify-content: flex-end; color: var(--tx-4); padding: 6px 14px; }
+  .rail-item.tree-more { padding-left: 20px; font-size: 11.5px; color: var(--tx-3); }
+  .rail-item.tree-more:hover { background: transparent; color: var(--tx-1); text-decoration: underline; text-underline-offset: 3px; }
 
   /* ── Wide Center Markdown Reader (Solves narrow right-bar issue) ─ */
   .doc-reader-card { display: flex; flex-direction: column; min-height: 460px; }
@@ -386,6 +404,7 @@
   .md-wide p { margin: 0 0 10px; color: var(--tx-2); }
   .md-wide ul { margin: 4px 0 12px 20px; padding: 0; color: var(--tx-2); }
   .md-wide li { margin-bottom: 4px; }
+  .doc-image { min-height: 320px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; border: 1px dashed var(--bd-2); border-radius: var(--radius-md); background: var(--bg-subtle); color: var(--tx-3); font-size: 13px; }
   .md-wide code { font: 12px var(--mono); background: var(--bg-subtle); padding: 1px 5px; border-radius: 4px; color: var(--tx-1); }
   .md-wide pre {
     padding: 12px 14px; border-radius: var(--radius-md); background: var(--bg-subtle);
@@ -399,22 +418,39 @@
   .xr-col { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
   .xr-col-h { font: 600 11px var(--mono); color: var(--tx-3); padding-bottom: 5px; border-bottom: 1px dashed var(--bd-2); display: flex; justify-content: space-between; }
   .xr-node {
-    border: 1px solid var(--bd-1); border-radius: var(--radius-md); background: var(--bg-surface);
+    border: 1px solid var(--bd-2); border-radius: 8px; background: var(--bg-surface);
     overflow: hidden; transition: opacity 0.14s, border-color 0.14s, box-shadow 0.14s;
   }
-  .xr-node.dim { opacity: 0.28; }
-  .xr-node.hl { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
+  .xr-node.hl { border-color: #93c5fd; box-shadow: 0 1px 4px rgba(59, 130, 246, 0.08); background: #f8fbff; }
+  .xr-node.hl-pass { border-color: #86efac; box-shadow: 0 1px 4px rgba(34, 197, 94, 0.08); background: #f6fef9; }
+  .xr-node.hl-wait { border-color: #fcd34d; box-shadow: 0 1px 4px rgba(245, 158, 11, 0.08); background: #fffdf5; }
+  .xr-node.hl-block { border-color: #fca5a5; box-shadow: 0 1px 4px rgba(239, 68, 68, 0.08); background: #fff8f8; }
+  .xr-node.dim { opacity: 0.22; }
   .xr-node-h {
-    padding: 7px 10px; background: #fafbfc; border-bottom: 1px solid var(--bd-1);
-    display: flex; align-items: center; justify-content: space-between; gap: 6px; cursor: pointer;
+    padding: 8px 10px; display: flex; align-items: flex-start; gap: 6px; cursor: pointer;
   }
-  .xr-node-h b { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .xr-node-h:hover { background: var(--bg-hover); }
+  .xr-node-titles { flex: 1; min-width: 0; }
+  .xr-node-name { font-weight: 600; font-size: 12.5px; color: var(--tx-1); line-height: 1.35; word-break: break-word; }
+  .xr-node-slug { font-family: var(--mono); font-size: 11px; color: var(--tx-3); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .xr-caret {
+    width: 18px; height: 18px; border: none; background: transparent; color: var(--tx-3);
+    border-radius: 4px; display: inline-flex; align-items: center; justify-content: center;
+    font-size: 10px; flex-shrink: 0; margin-top: 1px;
+  }
+  .xr-caret:hover { background: var(--bd-1); color: var(--tx-1); }
+  .xr-acs { border-top: 1px solid var(--bd-1); background: #fafbfc; }
   .xr-ac {
-    padding: 6px 10px; border-bottom: 1px solid var(--bd-1); font-size: 11.5px; color: var(--tx-2);
-    display: flex; align-items: flex-start; gap: 6px; cursor: pointer;
+    padding: 5px 10px; border-bottom: 1px solid var(--bd-1); font-size: 11.5px; color: var(--tx-2);
+    display: flex; align-items: flex-start; gap: 6px; line-height: 1.4; transition: background 0.12s, opacity 0.12s;
+    cursor: pointer;
   }
-  .xr-ac:last-child { border-bottom: 0; }
-  .xr-ac:hover, .xr-ac.hl { background: var(--bg-active); color: var(--tx-1); }
+  .xr-ac:last-child { border-bottom: none; }
+  .xr-ac:hover, .xr-ac.hl { background: #eff6ff; color: var(--tx-1); }
+  .xr-ac.dim { opacity: 0.3; }
+  .xr-ac-id { font-family: var(--mono); font-size: 10.5px; color: var(--tx-3); flex-shrink: 0; padding-top: 1px; }
+  .xr-ac .dot { margin-top: 4px; }
+  .xr-note { padding: 6px 10px; font-size: 11.5px; color: var(--tx-3); border-top: 1px solid var(--bd-1); }
 
   /* ── Spec Detail: AC↔Task SVG Link + DAG SVG Wires ─────── */
   .link-wrap { position: relative; padding: 14px; }
@@ -422,21 +458,31 @@
   .link-grid { position: relative; z-index: 2; display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.95fr); gap: 56px; align-items: start; }
   .link-col { display: flex; flex-direction: column; gap: 8px; }
   .link-node {
-    padding: 9px 11px; border: 1px solid var(--bd-1); border-radius: var(--radius-md);
-    background: var(--bg-surface); cursor: pointer; transition: opacity 0.14s, border-color 0.14s;
+    padding: 9px 11px; border: 1px solid var(--bd-2); border-radius: 8px;
+    background: var(--bg-surface); cursor: pointer; transition: opacity 0.14s, border-color 0.14s, box-shadow 0.14s;
   }
-  .link-node:hover, .link-node.hl { border-color: var(--ink); background: #fcfcfd; }
-  .link-node.dim { opacity: 0.3; }
+  .link-node:hover { background: var(--bg-hover); }
+  .link-node.hl { border-color: #93c5fd; box-shadow: 0 1px 4px rgba(59, 130, 246, 0.08); background: #f8fbff; }
+  .link-node.hl-pass { border-color: #86efac; box-shadow: 0 1px 4px rgba(34, 197, 94, 0.08); background: #f6fef9; }
+  .link-node.hl-wait { border-color: #fcd34d; box-shadow: 0 1px 4px rgba(245, 158, 11, 0.08); background: #fffdf5; }
+  .link-node.hl-block { border-color: #fca5a5; box-shadow: 0 1px 4px rgba(239, 68, 68, 0.08); background: #fff8f8; }
+  .link-node.dim { opacity: 0.22; }
 
   .dag-wrap { position: relative; padding: 16px 14px; }
   .dag-svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; }
   .dag-rows { position: relative; z-index: 2; display: flex; flex-direction: column; gap: 36px; }
   .dag-row { display: flex; justify-content: center; gap: 16px; flex-wrap: wrap; }
   .dag-node {
-    width: 215px; padding: 9px 11px; border: 1px solid var(--bd-1); border-radius: var(--radius-md);
+    width: 215px; padding: 9px 11px; border: 1px solid var(--bd-2); border-radius: 8px;
     background: var(--bg-surface); cursor: pointer; display: flex; flex-direction: column; gap: 5px;
+    transition: opacity 0.14s, border-color 0.14s, box-shadow 0.14s;
   }
-  .dag-node:hover, .dag-node.selected { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
+  .dag-node:hover { background: var(--bg-hover); }
+  .dag-node.hl { border-color: #93c5fd; box-shadow: 0 1px 4px rgba(59, 130, 246, 0.08); background: #f8fbff; }
+  .dag-node.hl-pass { border-color: #86efac; box-shadow: 0 1px 4px rgba(34, 197, 94, 0.08); background: #f6fef9; }
+  .dag-node.hl-wait { border-color: #fcd34d; box-shadow: 0 1px 4px rgba(245, 158, 11, 0.08); background: #fffdf5; }
+  .dag-node.hl-block { border-color: #fca5a5; box-shadow: 0 1px 4px rgba(239, 68, 68, 0.08); background: #fff8f8; }
+  .dag-node.dim { opacity: 0.22; }
 
   .swim-cols { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; padding: 12px 14px; }
   .swim-col { background: var(--bg-subtle); border-radius: var(--radius-md); padding: 8px; display: flex; flex-direction: column; gap: 7px; }
@@ -452,10 +498,40 @@
   .ac-ev { margin-top: 5px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 
   /* ── Bug Ledger: Charts + Full Table ───────────────────── */
-  .chart-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .chart-grid { display: grid; grid-template-columns: 230px 230px minmax(0, 1fr); gap: 10px; }
   .chart-card { padding: 11px 13px; display: flex; flex-direction: column; gap: 8px; }
+  .donut { display: flex; align-items: center; gap: 12px; }
+  .donut svg { flex-shrink: 0; }
+  .donut-legend { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--tx-2); }
+  .donut-item { display: flex; align-items: center; gap: 6px; }
+  .donut-item .grow { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .donut-item b { font: 600 12px var(--mono); color: var(--tx-1); }
+  .donut-item .pct { font: 11px var(--mono); color: var(--tx-4); width: 34px; text-align: right; }
+  .chart-empty { color: var(--tx-4); font-size: 11.5px; padding: 12px 0; }
+  .vchart { display: flex; align-items: flex-start; gap: 6px; min-height: 104px; }
+  .vaxis { flex: 0 0 22px; height: 60px; margin-top: 14px; display: flex; flex-direction: column; justify-content: space-between; font: 10px var(--mono); color: var(--tx-4); text-align: right; }
+  .vplot { flex: 1; min-width: 0; position: relative; display: flex; align-items: flex-start; gap: 6px; padding-top: 14px; }
+  .vgrid { position: absolute; left: 0; right: 0; top: 14px; height: 60px; pointer-events: none; }
+  .vgrid i { position: absolute; left: 0; right: 0; height: 1px; background: var(--bg-hover); }
+  .vgrid i:nth-child(1) { top: 0; }
+  .vgrid i:nth-child(2) { top: 30px; }
+  .vgrid i:nth-child(3) { top: 60px; background: var(--bd-2); }
+  .vcol { position: relative; flex: 1 1 0; min-width: 0; display: grid; grid-template-rows: 60px auto; justify-items: center; cursor: pointer; transition: opacity 0.12s; }
+  .vplot:has(.vcol.on) .vcol:not(.on) { opacity: 0.35; }
+  .vcol.on .vlabel { color: var(--tx-1); font-weight: 600; }
+  .donut-item.clickable { cursor: pointer; border-radius: var(--radius-sm); margin: 0 -4px; padding: 1px 4px; }
+  .donut-item.clickable:hover { background: var(--bg-hover); }
+  .donut-item.on { background: var(--bg-active); color: var(--tx-1); }
+  svg [data-chart-bst] { transition: opacity 0.12s; }
+  svg [data-chart-bst]:hover { opacity: 0.8; }
+  .vbar { position: relative; width: 100%; max-width: 28px; height: 60px; display: flex; align-items: flex-end; }
+  .vbar i { display: block; width: 100%; border-radius: 3px 3px 0 0; }
+  .vbar b { position: absolute; top: -14px; left: 0; right: 0; text-align: center; font: 500 10.5px var(--mono); color: var(--tx-2); }
+  .vlabel { width: 100%; padding-top: 6px; font: 10.5px var(--mono); color: var(--tx-3); text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .vmore { font-size: 11px; color: var(--tx-4); text-align: right; }
   .chart-card h4 { margin: 0; font-size: 11.5px; font-weight: 600; color: var(--tx-3); display: flex; justify-content: space-between; }
-  .bar-row { display: grid; grid-template-columns: 56px minmax(0, 1fr) 28px; align-items: center; gap: 8px; font-size: 11.5px; }
+  .bar-row { display: grid; grid-template-columns: 64px minmax(0, 1fr) 28px; align-items: center; gap: 10px; font-size: 11.5px; }
+  .bar-row > span:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .bar-track { height: 7px; border-radius: 99px; background: var(--bg-subtle); overflow: hidden; }
   .bar-fill { height: 100%; border-radius: 99px; background: var(--ink); }
   .bar-fill.red { background: var(--red-dot); }
@@ -489,6 +565,13 @@
   .kv:last-child { border-bottom: 0; }
   .kv span:first-child { color: var(--tx-3); }
   .kv span:last-child { font-family: var(--mono); color: var(--tx-1); text-align: right; }
+  .cfg-path { min-width: 0; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; }
+  .cfg-row { width: 100%; border: 0; background: transparent; padding: 4px 0; text-align: left; border-bottom: 1px solid var(--bd-1); border-radius: 0; cursor: pointer; }
+  .cfg-row:hover { background: var(--bg-hover); }
+  .dlg-sec-h { font-size: 11px; font-weight: 600; color: var(--tx-3); text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 6px; }
+  .dlg-ac { margin: 0; padding-left: 18px; font-size: 12.5px; line-height: 1.7; color: var(--tx-2); }
+  .cfg-row span:first-child { color: var(--tx-1); flex-shrink: 0; }
+  .kv .cfg-desc { flex: 1; min-width: 0; margin-left: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; font-family: var(--sans); font-size: 11.5px; color: var(--tx-3); }
 
   .trace-row { padding: 6px 0; border-bottom: 1px solid var(--bd-1); font-size: 12px; }
   .trace-row:last-child { border-bottom: 0; }
@@ -515,11 +598,23 @@
   }
   .dlg-box.wide { width: 800px; max-width: 92vw; }
   .dlg-box.wide .dlg-body { max-height: 68vh; padding: 18px 22px; }
+  .dlg-box.doc-wide { width: 1200px; max-width: 94vw; }
+  .dlg-box.doc-wide .dlg-body { max-height: 80vh; padding: 12px 22px; overflow: auto; }
+  .dlg-box.doc-wide .dlg-body > * { flex-shrink: 0; }
+  .doc-shot.z1 { max-width: none !important; max-height: none !important; cursor: zoom-out !important; }
   .dlg-head {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
     padding: 11px 15px; border-bottom: 1px solid var(--bd-1); background: #fafbfc;
   }
   .dlg-head strong { font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .doc-nav { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .doc-meta-block { border: 1px solid var(--bd-1); border-radius: var(--radius-md); background: #fcfcfd; padding: 6px 11px; margin-bottom: 14px; }
+  .doc-kv { display: flex; gap: 12px; padding: 4px 0; font-size: 12px; border-bottom: 1px solid var(--bd-1); align-items: baseline; }
+  .doc-kv:last-child { border-bottom: 0; }
+  .doc-kv > span:first-child { color: var(--tx-3); flex: 0 0 60px; }
+  .doc-kv > span:last-child { color: var(--tx-1); min-width: 0; overflow-wrap: anywhere; }
+  .doc-path { border: 0; background: transparent; padding: 0; text-align: left; color: var(--tx-1); min-width: 0; overflow-wrap: anywhere; cursor: pointer; border-bottom: 1px dashed transparent; }
+  .doc-path:hover { color: var(--ink); border-bottom-color: var(--bd-2); }
   .dlg-body { padding: 14px 15px; display: flex; flex-direction: column; gap: 10px; max-height: 62vh; overflow-y: auto; }
   .dlg-foot {
     display: flex; align-items: center; justify-content: flex-end; gap: 8px;
@@ -528,6 +623,11 @@
   .meta-grid {
     display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 24px;
   }
+  .dlg-box.stacked { width: 690px; }
+  .dlg-box.stacked .meta-grid { grid-template-columns: minmax(0, 1fr); }
+  .dlg-box.stacked .meta-cell { flex-wrap: nowrap; }
+  .dlg-box.stacked .meta-v { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dlg-box.stacked .meta-v .pill { white-space: nowrap; }
   .meta-cell {
     display: flex; align-items: baseline; gap: 10px; padding: 3px 0; font-size: 12px; min-width: 0;
   }
@@ -537,6 +637,8 @@
 
   .toast { position: fixed; bottom: 34px; right: 16px; padding: 8px 13px; border-radius: var(--radius-md); background: var(--ink); color: #fff; font-size: 12px; box-shadow: var(--shadow-pop); z-index: 70; opacity: 0; transform: translateY(6px); pointer-events: none; transition: all 0.16s ease; }
   .toast.show { opacity: 1; transform: translateY(0); }
+  .tip { position: fixed; z-index: 80; max-width: 360px; padding: 5px 9px; border-radius: var(--radius-sm); background: var(--ink); color: #fff; font-size: 12px; line-height: 1.45; box-shadow: var(--shadow-pop); pointer-events: none; opacity: 0; transform: translateY(3px); transition: opacity 0.1s ease, transform 0.1s ease; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .tip.show { opacity: 1; transform: translateY(0); }
 
   @media (max-width: 1120px) {
     .wb-body, .wb-body.wide-center { grid-template-columns: 200px minmax(0, 1fr); }
@@ -572,7 +674,6 @@
     </div>
 
     <div class="tb-right">
-      <button class="sync-pill warn" id="btnSyncPill"><span class="dot amber"></span><span>1 项待同步</span></button>
       <button class="cmd-btn" id="btnCmd"><span>命令面板</span><span class="kbd">⌘K</span></button>
     </div>
   </header>
@@ -597,7 +698,7 @@
       <span id="sbWorkers"></span>
     </div>
     <div class="sb-group">
-      <span style="font-family:var(--mono)">forge.db · WAL</span>
+      <span style="font-family:var(--mono)">forge.db</span>
       <span><span class="kbd">⌘K</span> 命令面板</span>
     </div>
   </footer>
@@ -617,6 +718,7 @@
 </div>
 
 <div class="toast" id="toast"></div>
+<div class="tip" id="tip"></div>
 
 <script>
 (() => {
@@ -651,6 +753,51 @@
     }
   };
 
+  /* ── Task runtime evidence: {forge.home}/projects/{key}/{slug}/{local_id}/{NNN-attempt}/… ─ */
+  const RT = 'Z:/dsh_desktop_data/harness/forge/projects/Z-project-dsh-forge-studio@02e715a6/task-dispatch';
+  const SHOTS = 'Z:/dsh_desktop_data/harness/forge/projects/Z-project-dsh-forge-studio@02e715a6/capability-views/disc-1/001-baseline-check';
+  Object.assign(docsStore, {
+    [`${RT}/1.1/001-claim-impl/gate-report.log`]: {
+      title: 'cargo gate 全绿日志', updated: '12-15 11:36', size: '1.2 KB',
+      body: `\`\`\`text\n[1/4] cargo fmt --check            PASS (0.6s)\n[2/4] cargo clippy -D warnings     PASS (7.4s)\n[3/4] cargo nextest run -p forge-dispatch   PASS (31 passed, 0 failed, 4.1s)\n[4/4] forge-lints dep-boundary     PASS (0 violations)\n\`\`\`\n工作目录：\`${RT}/1.1/001-claim-impl\`；提交 \`4a91e0b\`。`
+    },
+    [`${RT}/1.1/001-claim-impl/concurrent-claim.log`]: {
+      title: '8 并发领取真机取证', updated: '12-15 11:30', size: '0.9 KB',
+      body: `在临时 SQLite WAL **文件库**上起 8 个独立连接同时调用 \`claim_task\`：\n- 成功 1 个（\`slot-1\`），拒绝 7 个，错误码均为 \`TASK_ALREADY_CLAIMED\`\n- \`dispatch_attempts\` 恰增 1 行，\`task_tasks.task_status\` 只变更一次\n\n\`\`\`text\n15:09:04.101  conn#3  claim → ok        slot-1\n15:09:04.103  conn#7  claim → TASK_ALREADY_CLAIMED\n15:09:04.104  conn#1  claim → TASK_ALREADY_CLAIMED\n… (共 8 行)\n\`\`\``
+    },
+    [`${RT}/1.1/001-claim-impl/walkthrough-1600/claim-slots.png`]: { title: 'claim-slots.png', updated: '12-15 11:31', size: '184 KB', body: '', src: `${SHOTS}/skills-default-source/default-source.png` },
+    [`${RT}/1.1/001-claim-impl/walkthrough-1600/claim-slots-hover.png`]: { title: 'claim-slots-hover.png', updated: '12-15 11:31', size: '181 KB', body: '', src: `${SHOTS}/shell-titlebar-controls-hover/controls-hover-close.png` },
+    [`${RT}/1.1/001-claim-impl/slot-full-rejected.log`]: {
+      title: '槽位满拒绝与占用清单', updated: '12-15 11:34', size: '0.4 KB',
+      body: `\`\`\`json\n{"code":"SLOTS_FULL","occupied":[{"slot":"slot-1","task":"task-dispatch#1.1"},{"slot":"slot-2","task":"task-dispatch#2.1"},{"slot":"slot-3","task":"task-dispatch#2.2"}]}\n\`\`\`\nmaxSlots=3 时第 4 次领取被拒，响应携带完整占用清单。`
+    },
+    [`${RT}/2.1/001-attempt-ledger/interrupted-marked.log`]: {
+      title: '崩溃后标记 interrupted 核验', updated: '12-15 12:02', size: '0.5 KB',
+      body: `\`\`\`text\nkill -9 worker(pid 48212) → 无 submit_task 回执\nloop 恢复：attempt#2 → interrupted，task_status=in_progress 保持，不重新派发\n\`\`\`\n重启循环 3 次均未自动重领，符合「崩溃不猜测」。`
+    },
+    [`${RT}/2.1/001-attempt-ledger/walkthrough-1600/worker-interrupted.png`]: { title: 'worker-interrupted.png', updated: '12-15 12:03', size: '176 KB', body: '', src: `${SHOTS}/skills-agent-render-panel-expanded/agent-render-panel-expanded.png` },
+    [`${RT}/2.1/fix-1/001-windows-reap/reap-tree.log`]: {
+      title: 'fix-1：Windows 子进程整树回收', updated: '12-16 09:40', size: '0.4 KB',
+      body: `修复卡 fix-1（修复源 task-dispatch#2.1）：无控制台父进程起子进程时注入 \`CREATE_NO_WINDOW\`，退出时 \`taskkill /T\` 整树回收。\n\n\`\`\`text\nworker(pid 51230) exited → tree reaped: 51230, 51244, 51251\nattempt → interrupted（无回执，未重领）\n\`\`\``
+    },
+    [`${RT}/2.2/001-requeue-tx/requeue-audit.log`]: {
+      title: 'requeue 同事务审计行', updated: '12-15 13:10', size: '0.3 KB',
+      body: `\`\`\`text\nBEGIN\n  UPDATE task_tasks SET brief_json=? WHERE id='…'\n  INSERT INTO task_records(verb='requeue', note='简报缺少并发约束，修订后重排')\nCOMMIT  -- 7ms\n\`\`\`\n简报更新与审计记录同事务，无中间态。`
+    },
+    [`${RT}/3.1/001-triage/triage.log`]: {
+      title: 'triage 派生修复卡记录', updated: '12-15 14:20', size: '0.6 KB',
+      body: `\`\`\`text\ntriage #1 bug-ledger#2.2 → add-fix  fix-1 (feature-builder)\ntriage #2 bug-ledger#2.2 → add-fix  fix-2\ntriage #3 bug-ledger#2.2 → escalate   (达到上限 3)\n\`\`\`\n第 4 次 triage 被拒：\`TRIAGE_LIMIT_REACHED\`。`
+    },
+    [`${RT}/3.1/001-triage/walkthrough-1600/triage-fix-card.png`]: { title: 'triage-fix-card.png', updated: '12-15 14:21', size: '198 KB', body: '', src: `${SHOTS}/integration-table-narrow-wide/table-wide.png` },
+    [`${RT}/3.2/001-human-only/human-only-rejected.log`]: {
+      title: 'MCP 越权验收被拒', updated: '12-15 15:12', size: '0.3 KB',
+      body: `\`\`\`text\ntransition_spec(task-dispatch, awaiting_acceptance → completed) via forge-mcp\n→ HUMAN_ONLY_EDGE (fail-closed，零落库)\ntransition_spec(…) via Studio UI → ok\n\`\`\``
+    },
+    [`${SHOTS}/shell-titlebar/titlebar-full.png`]: { title: 'titlebar-full.png', updated: '12-17 10:02', size: '212 KB', body: '' },
+    [`${SHOTS}/skills-default-source/default-source.png`]: { title: 'default-source.png', updated: '12-17 10:03', size: '236 KB', body: '' },
+    [`${SHOTS}/integration-install-dialog-cancel/install-dialog.png`]: { title: 'install-dialog.png', updated: '12-17 10:04', size: '158 KB', body: '' }
+  });
+
   /* ── Seeded Projects ───────────────────────────────────── */
   const projects = [
     {
@@ -658,7 +805,39 @@
       name: 'forge-studio',
       projectKey: '-Users-fanhuifeng.1-projects-github-fhf-forge-studio@a7774c84',
       desc: '事件驱动任务中心 (Rust + GPUI)',
-      config: { hostAgent: 'claude', maxSlots: 3, managedBlock: 'v1.4 · 校验一致' },
+      config: { maxSlots: 3, hostAgent: 'claude',
+        dirs: [
+          { k: '文档根', v: '.forge/' },
+          { k: '规格', v: '.forge/specs/' },
+          { k: 'ADR', v: '.forge/adr/' },
+          { k: '探针', v: '.forge/probes/' },
+          { k: 'Spike', v: '.forge/spikes/' },
+          { k: '圆桌纪要', v: '.forge/roundtables/' },
+          { k: '临时区', v: '.forge/tmp/' },
+          { k: 'Worktree', v: '.forge/worktrees/' },
+          { k: '知识库', v: '.knowledge/' },
+          { k: 'Lint', v: 'lints/' }
+        ],
+        agents: {
+          claude: {
+            skills: [
+              { name: 'grilling', desc: '就用户的计划、决策或想法持续追问到底，直至达成共享理解，并沉淀为 Spec 文档注册进 spec 域', detail: '## 何时用\n用户想检验自己的想法、使用「grill」类触发语、或提出新想法需要成 Spec 时。\n\n## 流程\n1. 定锚现有事实\n2. 逐项追问并给选项\n3. 收敛为 Goal + AC\n4. create_spec 落库' },
+              { name: 'fix-bug', desc: 'TDD 修缺陷工作流：理解 → 复现 → 失败测试先行 → 最小修复 → 质量门 → 原子提交', detail: '## 两阶段落库\n- 诊断后 record_bug 登记\n- 提交后 resolve_bug 回填终态' }
+            ],
+            experts: [
+              { name: 'feature-builder', desc: '按任务简报实现功能，跑质量门后经 submit_task 结算', detail: '## 职责\n实现、自测、结算。\n\n## 边界\n不改受保护 lint 文件，不合并到 main。' },
+              { name: 'spec-reviewer', desc: '对进入复核的 Goal 逐条比对 AC 投影并提交复核结论', detail: '## 职责\n调 review_goal，复核行只追加。' }
+            ],
+            hooks: [
+              { type: 'PreToolUse', name: 'forge-guard', desc: 'PreToolUse', detail: '校验 MCP 工具自填参数，不合规即拒收。' },
+              { type: 'SubagentStart', name: 'forge-context', desc: 'SubagentStart', detail: '子代理启动时注入任务恢复现场。' }
+            ],
+            mcp: [
+              { name: 'forge', desc: 'Forge MCP 工具路由：spec / task / bug / roadmap 全套工具', detail: '经 `.mcp.json` 的 `mcpServers.forge` 注册，stdio 传输。' }
+            ]
+          }
+        }
+      },
       roadmaps: [
         {
           slug: 'dsh-forge-lite', title: 'dsh-forge-lite 轻量级内核闭环', status: 'awaiting_acceptance',
@@ -693,7 +872,7 @@
           slug: 'forge-studio', title: 'forge-studio 完整交付路线图', status: 'in_progress',
           acs: [
             { id: 'F-AC1', text: 'Bug 台账支持登记、复发链反查与统计筛选', met: false },
-            { id: 'F-AC2', text: '桌面工作台覆盖项目总览、进行中与验收闭环', met: false }
+            { id: 'F-AC2', text: '桌面工作台覆盖概览、进行中与验收闭环', met: false }
           ],
           milestones: [
             { id: 'M4', title: 'M4 Bug 台账内核', status: 'in_progress', acDone: 1, acTotal: 2, note: '复发链查询进行中，2.2 受阻待修', acs: ['F-AC1'], specs: ['bug-ledger'],
@@ -703,7 +882,7 @@
               ] },
             { id: 'M7', title: 'M7 桌面界面', status: 'pending', acDone: 0, acTotal: 5, note: '按已裁决设计推进 GPUI 实现', acs: ['F-AC2'], specs: [],
               moduleAcs: [
-                { id: 'M7-AC1', text: 'GPUI 工作台落地项目总览、透视与验收流', met: false, address: 'F-AC2', specs: [] }
+                { id: 'M7-AC1', text: 'GPUI 工作台落地概览、透视与验收流', met: false, address: 'F-AC2', specs: [] }
               ] }
           ]
         }
@@ -783,20 +962,37 @@
           ],
           goals: [
             { id: 'G1', title: '原子领取与工人槽约束', acs: [
-              { id: 'AC-1.1', text: '并发领取同一就绪任务仅 1 个会话成功，其余返回 typed 错误码且零脏写', status: 'met', taskId: '1.1', commit: '4a91e0b', gate: 'PASS', artifacts: ['evidence/concurrent-claim.log'], debt: null },
-              { id: 'AC-1.2', text: '工人槽满时拒绝超额领取并返回当前占用清单', status: 'met', taskId: '1.1', commit: '4a91e0b', gate: 'PASS', artifacts: ['evidence/gate-report.log'], debt: null }
+              { id: 'AC-1.1', text: '并发领取同一就绪任务仅 1 个会话成功，其余返回 typed 错误码且零脏写', status: 'met', taskId: '1.1', commit: '4a91e0b', gate: 'PASS', artifacts: [`${RT}/1.1/001-claim-impl/concurrent-claim.log`, `${RT}/1.1/001-claim-impl/walkthrough-1600/claim-slots.png`, `${RT}/1.1/001-claim-impl/walkthrough-1600/claim-slots-hover.png`, `${RT}/1.1/001-claim-impl/gate-report.log`], debt: null },
+              { id: 'AC-1.2', text: '工人槽满时拒绝超额领取并返回当前占用清单', status: 'met', taskId: '1.1', commit: '4a91e0b', gate: 'PASS', artifacts: [`${RT}/1.1/001-claim-impl/slot-full-rejected.log`, `${RT}/1.1/001-claim-impl/gate-report.log`], debt: null }
             ]},
             { id: 'G2', title: '中断核销与崩溃不猜测', acs: [
-              { id: 'AC-2.1', text: '子进程异常退出且无回执时标为 interrupted，禁止静默重试', status: 'met', taskId: '2.1', commit: '7c22d19', gate: 'PASS', artifacts: ['evidence/gate-report.log'], debt: null },
-              { id: 'AC-2.2', text: 'requeue_task 同事务修订简报并写入审计原因', status: 'met', taskId: '2.2', commit: '9e08f41', gate: 'PASS', artifacts: ['evidence/gate-report.log'], debt: null }
+              { id: 'AC-2.1', text: '子进程异常退出且无回执时标为 interrupted，禁止静默重试', status: 'met', taskId: '2.1', commit: '7c22d19', gate: 'PASS', artifacts: [`${RT}/2.1/001-attempt-ledger/interrupted-marked.log`, `${RT}/2.1/001-attempt-ledger/walkthrough-1600/worker-interrupted.png`], debt: null,
+                tasks: [
+                  { taskId: '2.1', commit: '7c22d19', gate: 'PASS', artifacts: [`${RT}/2.1/001-attempt-ledger/interrupted-marked.log`, `${RT}/2.1/001-attempt-ledger/walkthrough-1600/worker-interrupted.png`] },
+                  { taskId: 'fix-1', commit: 'a3f9c02', gate: 'PASS', artifacts: [`${RT}/2.1/fix-1/001-windows-reap/reap-tree.log`] }
+                ] },
+              { id: 'AC-2.2', text: 'requeue_task 同事务修订简报并写入审计原因', status: 'met', taskId: '2.2', commit: '9e08f41', gate: 'PASS', artifacts: [`${RT}/2.2/001-requeue-tx/requeue-audit.log`], debt: null }
             ]},
             { id: 'G3', title: '受阻处置与人专验收守卫', acs: [
-              { id: 'AC-3.1', text: 'blocked 任务经 submit_triage 派生修复卡并阻塞源任务，上限 3 次', status: 'met', taskId: '3.1', commit: 'b15c802', gate: 'PASS', artifacts: ['evidence/gate-report.log'], debt: null },
-              { id: 'AC-3.2', text: 'MCP 禁止直接标 completed，仅 Studio UI 人专边可验收', status: 'met', taskId: '3.2', commit: 'd40a77e', gate: 'PASS', artifacts: ['evidence/gate-report.log'], debt: null }
+              { id: 'AC-3.1', text: 'blocked 任务经 submit_triage 派生修复卡并阻塞源任务，上限 3 次', status: 'met', taskId: '3.1', commit: 'b15c802', gate: 'PASS', artifacts: [`${RT}/3.1/001-triage/triage.log`, `${RT}/3.1/001-triage/walkthrough-1600/triage-fix-card.png`], debt: null },
+              { id: 'AC-3.2', text: 'MCP 禁止直接标 completed，仅 Studio UI 人专边可验收', status: 'met', taskId: '3.2', commit: 'd40a77e', gate: 'PASS', artifacts: [`${RT}/3.2/001-human-only/human-only-rejected.log`], debt: null }
             ]}
           ],
           tasks: [
-            { id: '1.1', title: '实现步进领取与槽位守卫', status: 'completed', stage: 0, expert: 'feature-builder', priority: 'P0', complexity: 'high', fixOf: null, deps: [], acs: ['AC-1.1', 'AC-1.2'], commit: '4a91e0b', scope: ['crates/forge-dispatch/src/claim.rs', 'crates/forge-dispatch/tests/claim.rs'], brief: '在 forge-dispatch 实现 claim_task 原子事务与并发冲突错误码。', gate: { compile: true, fmt: true, lint: true, test: true } },
+            { id: '1.1', title: '实现步进领取与槽位守卫', status: 'completed', stage: 0, expert: 'feature-builder', priority: 'P0', complexity: 'high', tiers: ['internal-api', 'function'], fixOf: null, deps: [], waitingOnMe: ['2.1', '2.2'], acs: ['AC-1.1', 'AC-1.2'], createdAt: '12-15 09:12', updatedAt: '12-15 11:40', actualDurationMs: 1480000, sessionCount: 1,
+              brief: '在 forge-dispatch 实现 claim_task 原子事务与并发冲突错误码。\n\n### 约束\n- 写事务 ≤ 5 秒，事务内不做文件 IO\n- 并发冲突返回 `TASK_ALREADY_CLAIMED`，零脏写',
+              context: { SOURCE_FILES: 'crates/forge-dispatch/src/claim.rs', SKIP_EVAL_GATE: '1' },
+              scope: { created: ['crates/forge-dispatch/src/claim.rs', 'crates/forge-dispatch/tests/claim.rs'], modified: ['crates/forge-dispatch/src/lib.rs'], removed: [] },
+              gate: { compile: true, fmt: true, lint: true, test: true, coverage: 0.86 },
+              settlement: { seq: 1, result: 'success', commit: '4a91e0b', acSummary: '2/2 达标', createdAt: '12-15 11:38', summary: 'claim_task 原子事务落地；8 并发真机取证 1 成功 7 拒绝，dispatch_attempts 恰增 1 行。',
+                files: { created: ['crates/forge-dispatch/src/claim.rs', 'crates/forge-dispatch/tests/claim.rs'], modified: ['crates/forge-dispatch/src/lib.rs'], removed: [] } },
+              evidence: { face: 'internal-api', artifacts: [`${RT}/1.1/001-claim-impl/concurrent-claim.log`, `${RT}/1.1/001-claim-impl/walkthrough-1600/claim-slots.png`, `${RT}/1.1/001-claim-impl/gate-report.log`], integration: ['crates/forge-dispatch/tests/claim.rs'], unit: ['crates/forge-dispatch/src/claim.rs'], note: '真实临时 WAL 文件库，8 连接并发领取；截图为 1600 宽 release 走查。' },
+              sessions: [{ sessionId: 'sess-4c91e0', source: 'link' }, { sessionId: 'sess-4c91e0', source: 'record' }],
+              records: [
+                { verb: 'created', from: null, to: 'pending', actor: 'ui', sessionId: null, note: 'add_tasks 批量建卡', createdAt: '12-15 09:12' },
+                { verb: 'claim', from: 'pending', to: 'in_progress', actor: 'plugin-tool', sessionId: 'sess-4c91e0', loopSourced: true, note: 'slot-1 · expert=feature-builder', createdAt: '12-15 10:10' },
+                { verb: 'submit', from: 'in_progress', to: 'completed', actor: 'plugin-tool', sessionId: 'sess-4c91e0', note: 'result=success · ac_results=2/2 · commit=4a91e0b', createdAt: '12-15 11:38' }
+              ] },
             { id: '2.1', title: '实现中断核销与尝试台账', status: 'completed', stage: 1, expert: 'feature-builder', priority: 'P0', complexity: 'medium', fixOf: null, deps: ['1.1'], acs: ['AC-2.1'], commit: '7c22d19', scope: ['crates/forge-dispatch/src/attempts.rs'], brief: '区分明确失败与未观察终态，避免崩溃后重复派发。', gate: { compile: true, fmt: true, lint: true, test: true } },
             { id: '2.2', title: '实现 requeue_task 同事务修订', status: 'completed', stage: 1, expert: 'feature-builder', priority: 'P1', complexity: 'low', fixOf: null, deps: ['1.1'], acs: ['AC-2.2'], commit: '9e08f41', scope: ['crates/forge-task/src/update.rs'], brief: '原子更新简报并追加审计原因记录。', gate: { compile: true, fmt: true, lint: true, test: true } },
             { id: '3.1', title: '实现 triage 处置与修复卡派生', status: 'completed', stage: 2, expert: 'feature-builder', priority: 'P1', complexity: 'medium', fixOf: null, deps: ['2.1'], acs: ['AC-3.1'], commit: 'b15c802', scope: ['crates/forge-dispatch/src/triage.rs'], brief: '支持 add-fix / split-remainder / escalate，强制 3 次上限。', gate: { compile: true, fmt: true, lint: true, test: true } },
@@ -903,7 +1099,24 @@
       name: 'dsh-forge',
       projectKey: '-Users-fanhuifeng.1-projects-github-fhf-dsh-forge@91a4736d',
       desc: '参照内核仓 (plugins 分支 · 共用 forge.db)',
-      config: { hostAgent: 'dsh', maxSlots: 2, managedBlock: 'v1.4 · 校验一致' },
+      config: { maxSlots: 2,
+        dirs: [
+          { k: '文档根', v: '.forge/' },
+          { k: '规格', v: '.forge/specs/' },
+          { k: 'ADR', v: '.forge/adr/' },
+          { k: '探针', v: '.forge/probes/' },
+          { k: 'Spike', v: '.forge/spikes/' },
+          { k: '圆桌纪要', v: '.forge/roundtables/' },
+          { k: '临时区', v: '.forge/tmp/' },
+          { k: 'Worktree', v: '.forge/worktrees/' },
+          { k: '知识库', v: '.knowledge/' },
+          { k: 'Lint', v: 'lints/' }
+        ],
+        hostAgent: 'dsh',
+        agents: {
+          dsh: { skills: [], experts: [], hooks: [], mcp: [] }
+        }
+      },
       roadmaps: [
         {
           slug: 'plugins-parity', title: '插件对账基线', status: 'completed',
@@ -940,17 +1153,18 @@
     taskFilter: 'all',
     ovMilestoneFilter: 'all',
     bugStatusFilter: 'all',
-    bugTypeFilter: 'all',
+    bugTypeFilter: [],        // 选中的错误类型（空 = 全部）
+    bugTypeOpen: false,
     bugOnlyRecurrence: false,
+    bugOnlyFirst: false,
     bugSearch: '',
-    editingConfig: false,     // inline edit toggle inside overview!
     activeDocPath: null,      // renders WIDE in center canvas!
     docFullscreen: false,     // expands doc across left + center + right panes
     selectedItem: null,
     collapsedDirs: {},
     collapsedTree: {},
-    syncPending: 1
-  };
+    treeMore: {},             // 左树子节点分批展开：key → true 表示已展开全部
+    pages: {},                // 列表分页游标：key → 页序（0 起）  };
 
   /* ── Accessors & Helpers ───────────────────────────────── */
   const proj = () => projects.find(p => p.id === ui.projectId) || projects[0];
@@ -966,6 +1180,31 @@
     toast._t = setTimeout(() => el.classList.remove('show'), 2100);
   }
 
+  /* 自绘 tooltip：任何带 title 的元素在首次悬浮时转成 data-tip，之后统一走这里，不再弹原生气泡 */
+  (() => {
+    const tip = $('#tip');
+    let hideTimer = null;
+    const tipSource = el => el?.closest?.('[data-tip], [title]');
+    const show = (src, x, y) => {
+      if (src.hasAttribute('title')) { src.dataset.tip = src.getAttribute('title'); src.removeAttribute('title'); }
+      const text = src.dataset.tip;
+      if (!text) return;
+      clearTimeout(hideTimer);
+      tip.textContent = text;
+      tip.classList.add('show');
+      const r = tip.getBoundingClientRect();
+      const px = Math.min(x + 12, window.innerWidth - r.width - 8);
+      const py = y + 18 + r.height > window.innerHeight ? y - r.height - 8 : y + 18;
+      tip.style.left = `${Math.max(8, px)}px`;
+      tip.style.top = `${py}px`;
+    };
+    const hide = () => { hideTimer = setTimeout(() => tip.classList.remove('show'), 60); };
+    document.addEventListener('mouseover', e => { const src = tipSource(e.target); if (src) show(src, e.clientX, e.clientY); else hide(); });
+    document.addEventListener('mousemove', e => { if (tip.classList.contains('show')) { const r = tip.getBoundingClientRect(); tip.style.left = `${Math.max(8, Math.min(e.clientX + 12, window.innerWidth - r.width - 8))}px`; tip.style.top = `${(e.clientY + 18 + r.height > window.innerHeight ? e.clientY - r.height - 8 : e.clientY + 18)}px`; } });
+    document.addEventListener('mouseout', e => { if (!tipSource(e.relatedTarget)) hide(); });
+    document.addEventListener('mousedown', () => tip.classList.remove('show'));
+  })();
+
   function statusBadge(st, tr = null) {
     const map = {
       draft: ['草稿', ''], awaiting_approval: ['待审批', 'amber'], approved: ['已批准', ''],
@@ -975,7 +1214,7 @@
       blocked: ['阻塞', 'red'], pending: ['待开始', ''],
       suspended: ['挂起', ''], interrupted: ['中断', 'amber'],
       skipped: ['已跳过', ''], rejected: ['已拒绝', 'red'], discarded: ['已废弃', ''],
-      open: ['待修复', 'red'], fixed: ['已修复', 'green'], unresolved: ['未解决', 'amber']
+      open: ['待修复', 'red'], fixed: ['已修复', 'green'], unresolved: ['无法复现', 'amber'], closed: ['已关闭', '']
     };
     const [label, tone] = map[st] || [st, ''];
     const dotCls = st === 'working' || st === 'in_progress' ? 'spin' : (tone || '');
@@ -985,9 +1224,77 @@
     return `<span class="pill ${tone}"><span class="dot ${dotCls}"></span>${esc(label)}</span>`;
   }
 
+  /* AC ↔ 任务是多对多：一条判据可被多张任务覆盖，达标 = 全部命中任务的最新结算都 met */
+  const acTasks = a => a.tasks || [{ taskId: a.taskId, commit: a.commit, gate: a.gate, artifacts: a.artifacts || [], debt: a.debt }];
+  const acText = (sp, acId) => sp.goals.flatMap(g => g.acs).find(x => x.id === acId)?.text || acId;
+  /* 列表分页：每页 PAGE_SIZE 条，按 offset/limit 取；左树子节点先露 TREE_BATCH 个，点「更多」逐步展开 */
+  const PAGE_SIZE = 10;
+  const TREE_BATCH = 5;
+  const slicePage = (list, key) => {
+    const pages = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
+    const page = Math.min(ui.pages[key] || 0, pages - 1);
+    return { rows: list.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE), total: list.length, pages, page };
+  };
+  const renderPager = (pg, key) => pg.total <= PAGE_SIZE
+    ? ''
+    : `<div class="pager"><span>第 ${pg.page + 1} / ${pg.pages} 页</span><button class="btn xs" data-page="${key}:-1" ${pg.page === 0 ? 'disabled' : ''}>‹ 上一页</button><button class="btn xs" data-page="${key}:1" ${pg.page >= pg.pages - 1 ? 'disabled' : ''}>下一页 ›</button></div>`;
+  const showKids = (list, key, n = TREE_BATCH) => {
+    const shown = list.slice(0, ui.treeMore[key] ? list.length : n);
+    return { shown, more: !ui.treeMore[key] && list.length > n, hidden: list.length - shown.length };
+  };
+  const renderTreeMore = (kit, key) => kit.more ? `<button class="rail-item tree-more" data-tree-more="${esc(key)}"><span class="grow" style="font-size:11.5px;color:var(--tx-3)">展开更多（还有 ${kit.hidden} 项）</span></button>` : '';
+  /* 未完成的排前面：待裁决类（待评审 / 待验收 / 阻塞）→ 进行中 → 待开始 → 已完成 / 已废弃 */
+  const progressRank = st => ({ awaiting_approval: 0, awaiting_acceptance: 0, blocked: 0, auto_reviewing: 0, open: 0, in_progress: 1, working: 1, unresolved: 1, interrupted: 1, pending: 2, draft: 2, approved: 2, suspended: 2 }[st] ?? 2) + (['completed', 'discarded', 'fixed', 'closed'].includes(st) ? 10 : 0);
+  const unfinishedFirst = list => list.map((x, i) => [x, i]).sort((a, b) => progressRank(a[0].status) - progressRank(b[0].status) || a[1] - b[1]).map(([x]) => x);
+  /* 错误类型纵向柱图：同亮度同饱和的一组色，按序取色保证相邻不同；条数按容器宽度算，上限 20 */
+  const TYPE_PALETTE = ['#2563eb', '#7c3aed', '#0891b2', '#059669', '#d97706', '#dc2626', '#db2777', '#4f46e5', '#0d9488', '#9333ea', '#ca8a04', '#65a30d'];
+  const typeColor = i => TYPE_PALETTE[i % TYPE_PALETTE.length];
+  /* 环形图：SVG 描边弧段，占比只在悬浮 tooltip 里给；右侧图例只列名称与计数 */
+  function renderDonut(segs, keyOf = null) {
+    const total = segs.reduce((a, s) => a + s[1], 0) || 1;
+    const r = 30, c = 2 * Math.PI * r;
+    let offset = 0;
+    const arcs = segs.filter(s => s[1] > 0).map(s => {
+      const len = s[1] / total * c;
+      const tip = `${esc(s[0])}：${s[1]} 条 · ${Math.round(s[1] / total * 100)}%${keyOf ? '（点击筛选）' : ''}`;
+      const el = `<circle cx="36" cy="36" r="${r}" fill="none" stroke="${s[2]}" stroke-width="12" stroke-dasharray="${len - 1.5} ${c - len + 1.5}" stroke-dashoffset="${-offset}" transform="rotate(-90 36 36)" ${keyOf ? `data-chart-bst="${esc(keyOf(s))}" style="cursor:pointer"` : 'style="cursor:default"'} title="${tip}"></circle>`;
+      offset += len;
+      return el;
+    }).join('');
+    return `<div class="donut"><svg viewBox="0 0 72 72" width="72" height="72">${arcs}<text x="36" y="35" text-anchor="middle" font-size="15" font-weight="650" fill="var(--tx-1)" font-family="var(--mono)">${total}</text><text x="36" y="48" text-anchor="middle" font-size="9" fill="var(--tx-4)">条</text></svg>
+      <div class="donut-legend">${segs.map(s => { const k = keyOf ? keyOf(s) : null; const on = k && (k === '__rec__' ? ui.bugOnlyRecurrence : k === '__first__' ? ui.bugOnlyFirst : ui.bugStatusFilter === k); return `<div class="donut-item${k ? ' clickable' : ''}${on ? ' on' : ''}" ${k ? `data-chart-bst="${esc(k)}"` : ''} title="${esc(s[0])}：${s[1]} 条 · ${Math.round(s[1] / total * 100)}%${k ? '（点击筛选，再点取消）' : ''}"><span class="dot" style="background:${s[2]};${s[1] ? '' : 'opacity:.35'}"></span><span class="grow" style="${s[1] ? '' : 'color:var(--tx-4)'}">${s[0]}</span><b style="${s[1] ? '' : 'color:var(--tx-4);font-weight:400'}">${s[1]}</b></div>`; }).join('')}</div></div>`;
+  }
+  function renderTypeChart(types, max) {
+    if (!types.length) return '<div class="chart-empty">暂无数据</div>';
+    const shown = types.slice(0, max);
+    const top = shown[0][1] || 1;
+    const totalShown = shown.reduce((a, s) => a + s[1], 0);
+    const ticks = [top, Math.ceil(top / 2), 0];
+    return `<div class="vchart">
+      <div class="vaxis">${ticks.map(t => `<span>${t}</span>`).join('')}</div>
+      <div class="vplot">
+        <div class="vgrid">${ticks.map((_, i) => `<i style="top:${i * 30}px"></i>`).join('')}</div>
+        ${shown.map(([k, n], i) => `
+        <div class="vcol ${ui.bugTypeFilter.includes(k) ? 'on' : ''}" data-chart-btype="${esc(k)}" title="${esc(k)}：${n} 条 · 占已显示 ${totalShown ? Math.round(n / totalShown * 100) : 0}%（点击筛选，再点取消）">
+          <div class="vbar"><i style="height:${Math.max(0, Math.round(n / top * 100))}%;background:${typeColor(i)}"></i><b>${n}</b></div>
+          <span class="vlabel">${esc(k)}</span>
+        </div>`).join('')}
+      </div>
+    </div>
+    ${types.length > max ? `<div class="vmore">另有 ${types.length - max} 类未显示，可在下方筛选查看</div>` : ''}`;
+  }
+  /* 多选按钮文案：放得下就列全；放不下（> 26 字）列前几项 + 总数 */
+  const bugTypeLabel = picked => {
+    if (!picked.length) return '错误类型';
+    const full = picked.join('、');
+    if (full.length <= 26) return `错误类型：${esc(full)}`;
+    let shown = '';
+    for (const k of picked) { const next = shown ? `${shown}、${k}` : k; if (next.length > 18) break; shown = next; }
+    return `错误类型：${esc(shown)} 等 <strong>${picked.length}</strong>`;
+  };
+
   function specAcStats(sp) {
-    const all = sp.goals.flatMap(g => g.acs);
-    const met = all.filter(a => a.status === 'met').length;
+    const all = sp.goals.flatMap(g => g.acs);    const met = all.filter(a => a.status === 'met').length;
     return { met, total: all.length, pct: all.length ? Math.round((met / all.length) * 100) : 0 };
   }
 
@@ -996,7 +1303,6 @@
     const p = proj();
     ui.specSlug = null;
     ui.activeDocPath = null;
-    ui.editingConfig = false;
     ui.roadmapSlug = p.roadmaps[0]?.slug || '';
     ui.ovMilestoneFilter = 'all';
     ui.projTab = 'overview';
@@ -1105,7 +1411,7 @@
     } else if (ui.projTab === 'bugs') {
       crumbs.push({ label: 'Bug 台账', run: ui.activeDocPath ? () => { ui.activeDocPath = null; } : null });
     } else {
-      crumbs.push({ label: '项目总览', run: ui.activeDocPath ? () => { ui.activeDocPath = null; } : null });
+      crumbs.push({ label: '概览', run: ui.activeDocPath ? () => { ui.activeDocPath = null; } : null });
     }
     if (ui.activeDocPath) {
       crumbs.push({ label: ui.activeDocPath.split('/').pop(), mono: true });
@@ -1120,11 +1426,7 @@
     }).join('');
     $('#crumbs').querySelectorAll('[data-crumb-idx]').forEach(b => b.onclick = () => {
       crumbs[Number(b.dataset.crumbIdx)]?.run?.(); renderAll();
-    });
-
-    $('#btnSyncPill').className = `sync-pill ${ui.syncPending ? 'warn' : ''}`;
-    $('#btnSyncPill').innerHTML = ui.syncPending ? `<span class="dot amber"></span><span>${ui.syncPending} 项待同步</span>` : `<span class="dot green"></span><span>宿主已同步</span>`;
-    $('#sbDecisions').innerHTML = decCount ? `<span class="dot amber"></span> ${decCount} 项待裁决` : `<span class="dot green"></span> 待裁决已清空`;
+    });    $('#sbDecisions').innerHTML = decCount ? `<span class="dot amber"></span> ${decCount} 项待裁决` : `<span class="dot green"></span> 待裁决已清空`;
     $('#sbDecisions').className = `sb-btn ${decCount ? 'amber' : ''}`;
     const rw = p.workers.filter(w => w.status === 'in_progress').length;
     $('#sbWorkers').innerHTML = `<span class="dot ${rw ? 'spin' : 'green'}"></span> ${rw} 个工人运行中 · ${p.config.maxSlots} 槽位`;
@@ -1133,28 +1435,61 @@
     document.querySelectorAll('[data-ptab]').forEach(b => b.onclick = () => { ui.nav = 'projects'; ui.specSlug = null; ui.activeDocPath = null; ui.projTab = b.dataset.ptab; renderAll(); });
   }
 
-  /* ── Inline Project Config Card (Real project context fields only) ─ */
-  function renderInlineConfigCard() {
-    const p = proj();
-    const c = p.config;
-    if (!ui.editingConfig) {
-      return `
-        <div class="ins-box">
-          <h4><span>项目配置</span><button class="btn xs ghost" id="btnEditCfg">编辑</button></h4>
-          <div class="kv"><span>推荐宿主</span><span>${esc(c.hostAgent)}</span></div>
-          <div class="kv"><span>并发槽位</span><span>${c.maxSlots} 槽</span></div>
-          <div class="kv"><span>托管块</span><span style="color:var(--green)">${esc(c.managedBlock)}</span></div>
-        </div>`;
-    }
-    return `
-      <div class="ins-box" style="border-color:var(--ink);background:#fff">
-        <h4><span>编辑项目配置</span><button class="btn xs ghost" id="btnCancelCfg">取消</button></h4>
-        <div class="kv"><span>推荐宿主</span><select class="select" id="cfgAgent">${['claude','codex','dsh','agy'].map(a=>`<option value="${a}" ${c.hostAgent===a?'selected':''}>${a}</option>`).join('')}</select></div>
-        <div class="kv"><span>并发槽位</span><input class="input" id="cfgSlots" type="number" min="1" max="8" value="${c.maxSlots}" style="width:62px;text-align:right" /></div>
-        <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:8px">
-          <button class="btn xs primary" id="btnSaveCfg">保存</button>
-        </div>
+  /* ── Per-host layout: where each agent app reads skills / experts / hooks / MCP inside a project ─ */
+  const HOST_LAYOUTS = {
+    claude: { label: 'Claude Code', skills: '.claude/skills/', skillFile: n => `${n}/SKILL.md`, experts: '.claude/agents/', expertFile: n => `${n}.md`, hooks: '.claude/settings.json', mcp: '.mcp.json' },
+    codex: { label: 'Codex', skills: '.agents/skills/', skillFile: n => `${n}/SKILL.md`, experts: '.codex/agents/', expertFile: n => `${n}.toml`, hooks: '.codex/hooks.json', mcp: '.codex/config.toml' },
+    antigravity: { label: 'Antigravity', skills: '.agents/skills/', skillFile: n => `${n}/SKILL.md`, experts: '.agents/agents/', expertFile: n => `${n}.md`, hooks: '.agents/hooks.json', mcp: '.agents/mcp_config.json' },
+    dsh: { label: 'DSH', skills: '.dsh/skills/', skillFile: n => `${n}/SKILL.md`, experts: '.dsh/experts/', expertFile: n => `${n}.md`, hooks: '.dsh/settings.json', mcp: '.mcp.json' }
+  };
+
+  /* ── Project Config Card (read-only: directories + per-host experts/skills/MCP/Hook, click → dialog) ─ */
+  function renderProjectConfigCard() {
+    const c = proj().config;
+    const L = HOST_LAYOUTS[c.hostAgent];
+    const a = c.agents[c.hostAgent] || { skills: [], experts: [], hooks: [], mcp: [] };
+    const listRow = (kind, item, name, desc) => `
+      <button class="kv cfg-row" data-cfg-item="${kind}:${esc(item.name)}" title="${esc(desc)}">
+        <span>${esc(name)}</span>
+        <span class="cfg-desc">${esc(desc)}</span>
+      </button>`;
+    const listSection = (kind, title, source, items, emptyText, nameOf, descOf) => `
+      <div class="ins-box">
+        <h4><span>${title}</span><span class="cfg-path" style="font-weight:500" title="${esc(source)}">${esc(source)}</span></h4>
+        ${items.map(i => listRow(kind, i, nameOf(i), descOf(i))).join('') || `<div style="padding:2px 0;font-size:11.5px;color:var(--tx-4)">${emptyText}</div>`}
       </div>`;
+    return `
+      <div class="ins-box">
+        <h4><span>产物目录</span></h4>
+        ${c.dirs.map(d => `<div class="kv"><span>${esc(d.k)}</span><span class="cfg-path" title="${esc(d.v)}">${esc(d.v)}</span></div>`).join('')}
+      </div>
+      ${listSection('expert', '项目专家', L.experts, a.experts, '暂无项目专家', i => i.name, i => i.desc)}
+      ${listSection('skill', '项目技能', L.skills, a.skills, '暂无项目技能', i => i.name, i => i.desc)}
+      ${listSection('mcp', 'MCP 服务', L.mcp, a.mcp, '未配置 MCP', i => i.name, i => i.desc)}
+      ${listSection('hook', 'Hook', L.hooks, a.hooks, '未托管 Hook', i => i.type, i => i.name)}`;
+  }
+
+  function openHostItemDialog(kind, name) {
+    const c = proj().config;
+    const L = HOST_LAYOUTS[c.hostAgent];
+    const a = c.agents[c.hostAgent];
+    const found = {
+      expert: () => [a.experts.find(x => x.name === name), '专家', `${L.experts}${L.expertFile(name)}`],
+      skill: () => [a.skills.find(x => x.name === name), '技能', `${L.skills}${L.skillFile(name)}`],
+      mcp: () => [a.mcp.find(x => x.name === name), 'MCP 服务', L.mcp],
+      hook: () => [a.hooks.find(x => x.name === name), 'Hook', L.hooks]
+    }[kind]?.();
+    if (!found || !found[0]) return;
+    const [item, label, path] = found;
+    const title = kind === 'hook' ? `${item.type} · ${item.name}` : item.name;
+    openNodeDialog({
+      title,
+      badgeHtml: `<span class="pill">${esc(L.label)} · ${esc(label)}</span>`,
+      wide: true,
+      rows: [['名称', esc(item.name)], ['类型', esc(label)], ['文件', `<span class="cfg-path" style="max-width:none">${esc(path)}</span>`]],
+      bodyLabel: '说明',
+      bodyHtml: `<div class="md-wide" style="padding:2px 0 0;max-width:none">${renderMdInnerHtml(item.detail || item.desc || '暂无说明')}</div>`
+    });
   }
 
   /* ── Node-Scoped Right Inspector (Only Overview & Spec have right pane) ─ */
@@ -1181,16 +1516,8 @@
         </div>`;
     }
     return `
-      <div class="ins-head"><strong>${esc(p.name)}</strong><span class="pill green">WAL</span></div>
-      <div class="ins-box">
-        <h4>项目信息</h4>
-        <div style="color:var(--tx-2);font-size:12px;margin-bottom:6px">${esc(p.desc)}</div>
-        <div class="kv"><span>project_key</span><span style="max-width:165px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(p.projectKey || p.id)}">${esc(p.projectKey || p.id)}</span></div>
-        <div class="kv"><span>路线图</span><span>${p.roadmaps.length} 条</span></div>
-        <div class="kv"><span>规格总数</span><span>${p.specs.length} 份</span></div>
-        <div class="kv"><span>共享库</span><span>forge.db</span></div>
-      </div>
-      ${renderInlineConfigCard()}`;
+      <div class="ins-head"><strong>${esc(p.name)}</strong></div>
+      ${renderProjectConfigCard()}`;
   }
 
   function renderSpecInspector() {
@@ -1209,21 +1536,17 @@
         <div class="kv"><span>AC 达标</span><span>${ac.met}/${ac.total} (${ac.pct}%)</span></div>
       </div>
       <div class="ins-box">
-        <h4>检查点指标 (task_checkpoints)</h4>
-        <div class="kv"><span>mark</span><span>${esc(cp.mark)}</span></div>
-        <div class="kv"><span>tasks_total</span><span>${cp.tasks_total}</span></div>
-        <div class="kv"><span>commits_total</span><span>${cp.commits_total}</span></div>
-        <div class="kv"><span>fixes_total</span><span>${cp.fixes_total}</span></div>
-        <div class="kv"><span>evidence_debts</span><span>${cp.evidence_debts_total}</span></div>
+        <h4>检查点指标</h4>
+        <div class="kv"><span>检查点</span><span>${esc(cp.mark)}</span></div>
+        <div class="kv"><span>任务数</span><span>${cp.tasks_total}</span></div>
+        <div class="kv"><span>提交数</span><span>${cp.commits_total}</span></div>
+        <div class="kv"><span>修复数</span><span>${cp.fixes_total}</span></div>
+        <div class="kv"><span>证据欠账</span><span>${cp.evidence_debts_total}</span></div>
       </div>
       <div class="ins-box">
-        <h4>文档与证据</h4>
-        ${sp.docs.map(d => `<button class="rail-item ${ui.activeDocPath === d.path ? 'active' : ''}" data-open-doc="${esc(d.path)}"><span>⌁</span><span class="grow" style="font-family:var(--mono);font-size:11.5px">${esc(d.name)}</span><span class="meta">${esc(d.dir)}</span></button>`).join('')}
-      </div>
-      ${sp.status === 'awaiting_acceptance' ? `
-      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
-        <button class="btn sm green" data-quick-accept="${esc(sp.slug)}">✓ 一键验收</button>
-      </div>` : ''}`;
+        <h4>文档</h4>
+        ${sp.docs.filter(d => d.dir !== '证据').map(d => `<button class="rail-item ${ui.activeDocPath === d.path ? 'active' : ''}" data-open-doc="${esc(d.path)}"><span>⌁</span><span class="grow" style="font-family:var(--mono);font-size:11.5px">${esc(d.name)}</span><span class="meta">${esc(d.dir)}</span></button>`).join('')}
+      </div>`;
   }
 
   /* ── Unified Left Project Tree (Roadmap -> Milestone -> Spec + Standalone Specs + Bug Ledger) ─ */
@@ -1240,7 +1563,7 @@
       <aside class="wb-rail">
         <div class="rail-sec">
           <button class="rail-item ${ui.projTab === 'overview' && !ui.specSlug ? 'active' : ''}" data-tree-home="1">
-            <span class="dot ${decCount ? 'amber' : 'green'}"></span><span class="grow">项目总览</span>${decCount ? `<span class="pill amber" style="height:16px;padding:0 5px;font-size:10.5px">${decCount}</span>` : `<span class="meta">${p.specs.length}</span>`}
+            <span class="dot ${decCount ? 'amber' : 'green'}"></span><span class="grow">概览</span>${decCount ? `<span class="pill amber" style="height:16px;padding:0 5px;font-size:10.5px">${decCount}</span>` : `<span class="meta">${p.specs.length}</span>`}
           </button>
           <button class="rail-item ${ui.projTab === 'bugs' && !ui.specSlug ? 'active' : ''}" data-ptab-jump="bugs">
             <span class="dot ${openBugs ? 'red' : 'green'}"></span><span class="grow">Bug 台账</span>${openBugs ? `<span class="pill red" style="height:16px;padding:0 5px;font-size:10.5px">${openBugs}</span>` : `<span class="meta">${p.bugs.length}</span>`}
@@ -1258,10 +1581,11 @@
                   <button class="tree-toggle" data-tree-toggle="${esc(rmKey)}" title="展开/折叠">${isCol(rmKey) ? '▸' : '▾'}</button>
                   <span class="grow" style="font-family:var(--mono);font-size:12px">${esc(rm.slug)}</span>
                 </div>
-                ${isCol(rmKey) ? '' : rm.milestones.map(m => {
+                ${isCol(rmKey) ? '' : (() => { const kit = showKids(unfinishedFirst(rm.milestones), rmKey); return kit.shown.map(m => {
                   const msKey = 'ms:' + m.id;
-                  const msSpecs = (m.specs || []).map(slug => specMap[slug]).filter(Boolean);
+                  const msSpecs = unfinishedFirst((m.specs || []).map(slug => specMap[slug]).filter(Boolean));
                   const msActive = ui.projTab === 'milestone' && ui.ovMilestoneFilter === m.id && !ui.specSlug;
+                  const spKit = showKids(msSpecs, msKey);
                   return `
                     <div>
                       <div class="rail-item tree-lvl-2 ${msActive ? 'active' : ''}" data-ms-filter="${esc(m.id)}" style="cursor:pointer">
@@ -1272,24 +1596,24 @@
                         <span class="grow">${esc(m.title)}</span>
                         <span class="meta">${m.acDone}/${m.acTotal}</span>
                       </div>
-                      ${(!msSpecs.length || isCol(msKey)) ? '' : msSpecs.map(sp => `
+                      ${(!msSpecs.length || isCol(msKey)) ? '' : spKit.shown.map(sp => `
                         <button class="rail-item tree-lvl-3 ${ui.specSlug === sp.slug ? 'active' : ''}" data-open-spec="${esc(sp.slug)}">
                           <span class="dot ${sp.status === 'completed' ? 'green' : sp.status === 'awaiting_acceptance' ? 'amber' : 'spin'}"></span>
                           <span class="grow">${esc(sp.slug)}</span>
-                        </button>`).join('')}
+                        </button>`).join('') + renderTreeMore(spKit, 'mspec:' + m.id)}
                     </div>`;
-                }).join('')}
+                }).join('') + renderTreeMore(kit, rmKey); })()}
               </div>`;
           }).join('')}
         </div>
 
         <div class="rail-sec">
           <div class="rail-title"><span>独立 Spec</span><span>${standaloneSpecs.length}</span></div>
-          ${standaloneSpecs.length ? standaloneSpecs.map(sp => `
+          ${standaloneSpecs.length ? (() => { const kit = showKids(unfinishedFirst(standaloneSpecs), 'standalone'); return kit.shown.map(sp => `
             <button class="rail-item ${ui.specSlug === sp.slug ? 'active' : ''}" data-open-spec="${esc(sp.slug)}">
               <span class="dot ${sp.status === 'completed' ? 'green' : sp.status === 'awaiting_acceptance' ? 'amber' : 'spin'}"></span>
               <span class="grow" style="font-family:var(--mono);font-size:12px">${esc(sp.slug)}</span>
-            </button>`).join('') : `<div style="padding:4px 8px;font-size:11.5px;color:var(--tx-4)">暂无独立 Spec</div>`}
+            </button>`).join('') + renderTreeMore(kit, 'standalone'); })() : `<div style="padding:4px 8px;font-size:11.5px;color:var(--tx-4)">暂无独立 Spec</div>`}
         </div>
       </aside>`;
   }
@@ -1306,29 +1630,36 @@
     const runningWorkers = p.workers.filter(w => w.status === 'in_progress').length;
 
     let activeBodyHtml = '';
+    const ovPg = list => slicePage(list, 'ov:' + ui.activeSubView);
+    const activePager = pg => `<div class="list-cap">${activeBodyHtml}</div>${renderPager(pg, 'ov:' + ui.activeSubView)}`;
+    let activePg = null;
     if (ui.activeSubView === 'live') {
-      activeBodyHtml = p.workers.length ? p.workers.map(w => `
+      const pg = activePg = ovPg(p.workers);
+      activeBodyHtml = pg.rows.length ? pg.rows.map(w => `
         <div class="dense-row ${ui.selectedItem?.kind === 'worker' && ui.selectedItem.id === w.id ? 'selected' : ''}" data-sel-worker="${esc(w.id)}">
           <div class="dense-main"><strong><span style="font-family:var(--mono);margin-right:6px">${esc(w.taskId)}</span>${esc(w.title)}</strong><small>${esc(w.expert)} · ${esc(w.sessionId)} · ${esc(w.startedAt)}</small></div>
           <div class="dense-meta">${statusBadge(w.status)}</div>
           <div></div>
         </div>`).join('') : `<div style="padding:14px;color:var(--tx-3);text-align:center">空闲</div>`;
     } else if (ui.activeSubView === 'attempts') {
-      activeBodyHtml = p.attempts.map(a => `
+      const pg = activePg = ovPg(p.attempts);
+      activeBodyHtml = pg.rows.map(a => `
         <div class="dense-row" ${a.workerId ? `data-sel-worker="${esc(a.workerId)}"` : ''}>
           <div class="dense-main"><strong><span style="font-family:var(--mono);margin-right:6px">${esc(a.id)}</span>${esc(a.task)}</strong><small>${esc(a.expert)} · ${esc(a.createdAt)} · ${esc(a.result)}</small></div>
           <div class="dense-meta">${statusBadge(a.status)}</div>
           <div></div>
         </div>`).join('');
     } else if (ui.activeSubView === 'timeline') {
-      activeBodyHtml = p.timeline.map(ev => `
+      const pg = activePg = ovPg(p.timeline);
+      activeBodyHtml = pg.rows.map(ev => `
         <div class="dense-row">
           <div class="dense-main"><strong>${esc(ev.text)}</strong><small style="font-family:var(--mono)">${esc(ev.kind)}</small></div>
           <div class="dense-meta"><span style="font:11.5px var(--mono);color:var(--tx-3)">${esc(ev.time)}</span></div>
           <div></div>
         </div>`).join('');
     } else {
-      activeBodyHtml = p.audit.map(a => `
+      const pg = activePg = ovPg(p.audit);
+      activeBodyHtml = pg.rows.map(a => `
         <div class="dense-row">
           <div class="dense-main"><strong><span style="font-family:var(--mono);margin-right:6px">${esc(a.action)}</span>${esc(a.detail)}</strong><small>${esc(a.actor)}</small></div>
           <div class="dense-meta"><span style="font:11.5px var(--mono);color:var(--tx-3)">${esc(a.time)}</span></div>
@@ -1338,11 +1669,11 @@
 
     const centerContent = ui.activeDocPath ? renderWideMarkdownHtml(ui.activeDocPath) : `
       <div class="kpi-strip">
-        <button class="kpi ${decs.length ? 'amber' : 'green'}" id="kpiDecJump"><small>待裁决</small><strong>${decs.length}</strong></button>
-        <button class="kpi ${waitingSpecs ? 'amber' : ''}" data-ms-filter="all"><small>待验收规格</small><strong>${waitingSpecs}</strong></button>
-        <button class="kpi green" data-open-rm="${esc(p.roadmaps[0]?.slug || '')}"><small>AC 达标</small><strong>${metAc}/${totalAc}</strong></button>
-        <button class="kpi ${openBugs.length ? 'red' : 'green'}" data-ptab-jump="bugs"><small>未闭环 Bug</small><strong>${openBugs.length}</strong></button>
-        <button class="kpi" id="kpiWorkJump"><small>运行中工人</small><strong>${runningWorkers}/${p.config.maxSlots}</strong></button>
+        <button class="kpi ${decs.length ? 'amber' : 'green'}" id="kpiDecJump" title="点击定位到下方「待裁决」区"><small>待裁决</small><strong>${decs.length}</strong></button>
+        <button class="kpi ${waitingSpecs ? 'amber' : ''}" data-ms-filter="all" title="点击查看全部规格进度"><small>待验收规格</small><strong>${waitingSpecs}</strong></button>
+        <button class="kpi green" data-open-rm="${esc(p.roadmaps[0]?.slug || '')}" title="点击打开 Roadmap 透视，逐条查看 AC"><small>AC 达标</small><strong>${metAc}/${totalAc}</strong></button>
+        <button class="kpi ${openBugs.length ? 'red' : 'green'}" data-ptab-jump="bugs" title="点击打开 Bug 台账"><small>未闭环 Bug</small><strong>${openBugs.length}</strong></button>
+        <button class="kpi" id="kpiWorkJump" title="点击定位到下方「进行中」区"><small>正在执行的任务</small><strong>${runningWorkers}/${p.config.maxSlots}</strong></button>
       </div>
 
       ${decs.length ? `
@@ -1371,7 +1702,7 @@
             <button class="seg-btn ${ui.activeSubView === 'audit' ? 'active' : ''}" data-asv="audit">审计</button>
           </div>
         </div>
-        ${activeBodyHtml}
+        ${activePager(activePg)}
       </div>
 
       <div class="card">
@@ -1379,7 +1710,7 @@
           <h3>规格进度 ${ui.ovMilestoneFilter !== 'all' ? `· ${esc(ui.ovMilestoneFilter)}` : ''}</h3>
           <span class="sub">${specs.length} 份</span>
         </div>
-        ${specs.map(s => {
+        ${(() => { const pg = slicePage(unfinishedFirst(specs), 'ovSpecs'); return `<div class="list-cap">${pg.rows.map(s => {
           const ac = specAcStats(s);
           const sel = ui.selectedItem?.kind === 'spec' && ui.selectedItem.id === s.slug;
           return `
@@ -1393,11 +1724,9 @@
                 <span style="font:11.5px var(--mono);color:var(--tx-2)">${ac.met}/${ac.total} AC</span>
                 ${statusBadge(s.status, { kind: 'spec', id: s.slug })}
               </div>
-              <div class="row-actions">
-                ${s.status === 'awaiting_acceptance' ? `<button class="btn xs green" data-quick-accept="${esc(s.slug)}">✓ 验收</button>` : ''}
-              </div>
+              <div class="row-actions"></div>
             </div>`;
-        }).join('')}
+        }).join('')}</div>${renderPager(pg, 'ovSpecs')}`; })()}
       </div>
 
       <div class="card">
@@ -1409,7 +1738,7 @@
           <div class="dense-row" data-sel-bug="${esc(b.id)}">
             <div class="dense-main">
               <strong><span style="font-family:var(--mono);margin-right:6px">${esc(b.id)}</span>${esc(b.summary)}</strong>
-              <small>${esc(b.sourceTaskId || b.spec)} · ${esc(b.reporter)}${b.recurrenceOf ? ` · 复发自 ${esc(b.recurrenceOf)}` : ''}</small>
+              <small>${esc(b.sourceTaskId || b.spec)} · ${esc(b.reporter)}${b.recurrenceOf ? ` · 前序 ${esc(b.recurrenceOf)}` : ''}</small>
             </div>
             <div class="dense-meta">${b.errorType ? `<span class="pill">${esc(b.errorType)}</span>` : ''}${statusBadge(b.bugStatus, { kind: 'bug', id: b.id })}</div>
             <div></div>
@@ -1436,15 +1765,15 @@
     });
     if ($('#kpiDecJump')) $('#kpiDecJump').onclick = () => $('#secDecisions')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     if ($('#kpiWorkJump')) $('#kpiWorkJump').onclick = () => $('#secActive')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    bindInlineConfigEvents();
+    stage.querySelectorAll('[data-cfg-item]').forEach(el => el.onclick = () => { const [kind, name] = el.dataset.cfgItem.split(':'); openHostItemDialog(kind, name); });
     bindCommonEvents(stage);
   }
 
   /* ── X-Ray & Detail Dialog (Meta Top, Brief/Report Bottom) ─ */
-  function openNodeDialog({ title, badgeHtml = '', rows = [], desc = '', bodyLabel = '', bodyHtml = '', wide = false, primaryAction = null }) {
+  function openNodeDialog({ title, badgeHtml = '', rows = [], desc = '', bodyLabel = '', bodyHtml = '', wide = false, stacked = false, primaryAction = null }) {
     const box = $('#nodeDialogBox');
     box.classList.toggle('wide', !!wide);
-    box.innerHTML = `
+    box.classList.toggle('stacked', !!stacked);    box.innerHTML = `
       <div class="dlg-head">
         <div style="display:flex;align-items:center;gap:8px;min-width:0">
           <strong>${esc(title)}</strong>${badgeHtml}
@@ -1456,19 +1785,18 @@
         ${rows.length ? `<div class="ins-box" style="margin:0"><div class="meta-grid">${rows.map(([k, v]) => `<div class="meta-cell"><span class="meta-k">${esc(k)}</span><span class="meta-v">${v}</span></div>`).join('')}</div></div>` : ''}
         ${bodyHtml ? `<div class="ins-box" style="margin:0;background:var(--bg-surface)">${bodyLabel ? `<h4>${esc(bodyLabel)}</h4>` : ''}${bodyHtml}</div>` : ''}
       </div>
+      ${primaryAction ? `
       <div class="dlg-foot">
-        <button class="btn sm" id="btnDlgCancel">关闭</button>
-        ${primaryAction ? `<button class="btn sm primary" id="btnDlgPrimary">${esc(primaryAction.label)}</button>` : ''}
-      </div>`;
+        <button class="btn sm primary" id="btnDlgPrimary">${esc(primaryAction.label)}</button>
+      </div>` : ''}`;
     $('#nodeDialog').hidden = false;
     $('#btnDlgClose').onclick = closeNodeDialog;
-    $('#btnDlgCancel').onclick = closeNodeDialog;
     if (primaryAction) $('#btnDlgPrimary').onclick = () => { closeNodeDialog(); primaryAction.run(); renderAll(); };
   }
   function renderHistoryCard(items = []) {
     return `
       <div class="card">
-        <div class="card-head"><h3>状态流转与复核记录 (spec_transitions / spec_reviews)</h3><span class="sub">${items.length} 条</span></div>
+        <div class="card-head"><h3>修订记录</h3><span class="sub">${items.length} 条</span></div>
         ${items.length ? items.map(h => `
           <div class="dense-row" style="cursor:default">
             <div class="dense-main">
@@ -1489,56 +1817,68 @@
   }
 
   let activeDocDlgNav = null;
-  function openDecisionDocDialog(decId, startIdx = 0) {
-    const p = proj();
-    const dec = p.decisions.find(d => d.id === decId);
-    if (!dec || !dec.refs?.length) return;
-    let idx = Math.max(0, Math.min(startIdx, dec.refs.length - 1));
+  const isImagePath = path => /\.(png|jpe?g|gif|webp|svg)$/i.test(path);
+
+  /* ── Evidence / doc viewer: one dialog, prev/next across the whole list, markdown or image ─ */
+  function openDocSequenceDialog(paths, startIdx = 0, owner = null) {
+    if (!paths?.length) return;
+    let idx = Math.max(0, Math.min(startIdx, paths.length - 1));
     const paint = () => {
-      const path = dec.refs[idx];
-      const doc = docsStore[path] || { title: path, updated: '—', size: '—', body: '（文档内容预览）' };
+      const path = paths[idx];
+      const doc = docsStore[path] || { title: path.split('/').pop(), updated: '—', size: '—', body: '（文档内容预览）' };
       const box = $('#nodeDialogBox');
-      box.classList.add('wide');
+      box.classList.add('doc-wide');
+      const body = String(doc.body).replace(/^##\s+.*\n+/, '');
+      const content = isImagePath(path)
+        ? `<figure class="doc-image" style="margin:0;min-height:0;padding:10px;border-style:solid;background:#fff;display:flex;flex-direction:column;align-items:center"><img class="doc-shot" src="file:///${esc(doc.src || path)}" alt="${esc(path)}" title="点击切换 1:1" style="display:block;max-width:100%;height:auto;max-height:calc(80vh - 190px);border:1px solid var(--bd-1);border-radius:var(--radius-sm);box-shadow:var(--shadow-pop);cursor:zoom-in" onerror="this.parentNode.querySelector('.doc-image-fallback').hidden=false;this.hidden=true" /><figcaption hidden style="display:flex;flex-direction:column;align-items:center;gap:6px;padding:40px;color:var(--tx-3)">截图文件未找到<br/><span style="font:11px var(--mono);color:var(--tx-4)">${esc(path)}</span></figcaption></figure>`
+        : `<div class="md-wide doc-md" style="padding:0;max-width:860px;margin:0 auto">${renderMdInnerHtml(body)}</div>`;
+      const ownerPill = !owner ? '' : owner.kind === 'ac'
+        ? `<div class="doc-kv"><span>关联 AC</span><span><b style="font-family:var(--mono)">${esc(owner.id)}</b>${owner.text ? ` · ${esc(owner.text)}` : ''}</span></div>${owner.taskId ? `<div class="doc-kv"><span>关联任务</span><span><b style="font-family:var(--mono)">${esc(owner.taskId)}</b></span></div>` : ''}`
+        : `<div class="doc-kv"><span>裁决项</span><span><b style="font-family:var(--mono)">${esc(owner.id)}</b>${owner.text ? ` · ${esc(owner.text)}` : ''}</span></div>`;
+      const metaBlock = `
+        <div class="doc-meta-block">
+          <div class="doc-kv"><span>路径</span><button class="doc-path" title="点击在文件浏览器中打开所属文件夹" data-open-folder="${esc(path)}" style="font-family:var(--mono)">${esc(path)}</button></div>
+          <div class="doc-kv"><span>类型</span><span>${isImagePath(path) ? '图片' : '文档'}${!isImagePath(path) ? ` · 更新 ${esc(doc.updated)} · ${esc(doc.size)}` : ''}</span></div>
+          ${ownerPill}
+        </div>`;
       box.innerHTML = `
         <div class="dlg-head">
-          <div style="display:flex;align-items:center;gap:8px;min-width:0">
-            <strong>${esc(doc.title)}</strong>
-            <span class="sub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(path)}</span>
-          </div>
-          <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
-            <span style="font:11.5px var(--mono);color:var(--tx-3)">${idx + 1} / ${dec.refs.length}</span>
+          <strong title="${esc(doc.title)}">${esc(doc.title)}</strong>
+          <div class="doc-nav">
+            ${paths.length > 1 ? `<span style="font:11.5px var(--mono);color:var(--tx-3)">${idx + 1} / ${paths.length}</span>
             <button class="btn xs" id="btnDocPrev" ${idx === 0 ? 'disabled' : ''}>← 上一个</button>
-            <button class="btn xs" id="btnDocNext" ${idx === dec.refs.length - 1 ? 'disabled' : ''}>下一个 →</button>
+            <button class="btn xs" id="btnDocNext" ${idx === paths.length - 1 ? 'disabled' : ''}>下一个 →</button>` : ''}
             <button class="btn xs ghost" id="btnDlgClose">×</button>
           </div>
         </div>
-        <div class="dlg-body">
-          <div class="md-wide" style="padding:0;max-width:none">${renderMdInnerHtml(doc.body)}</div>
-        </div>
-        <div class="dlg-foot" style="justify-content:space-between;flex-wrap:wrap">
-          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
-            ${dec.refs.map((r, ri) => `<button class="chip-file" style="${ri===idx?'border-color:var(--ink);color:var(--tx-1)':''}" data-doc-jump="${ri}">⌁ ${esc(r.split('/').pop())}</button>`).join('')}
-          </div>
-          <div style="display:flex;align-items:center;gap:6px">
-            <button class="btn sm ghost" data-copy-dlg="${esc(path)}">复制路径</button>
-            <button class="btn sm" id="btnDlgCancel">关闭</button>
-          </div>
-        </div>`;
+        <div class="dlg-body">${metaBlock}${content}</div>
+        ${paths.length > 1 ? `
+        <div class="dlg-foot" style="justify-content:flex-start;flex-wrap:wrap">
+          ${paths.map((r, ri) => `<button class="chip-file" style="${ri===idx?'border-color:var(--ink);color:var(--tx-1)':''}" data-doc-jump="${ri}">${isImagePath(r) ? '▣' : '⌁'} ${esc(r.split('/').pop())}</button>`).join('')}
+        </div>` : ''}`;
       $('#btnDlgClose').onclick = closeNodeDialog;
-      $('#btnDlgCancel').onclick = closeNodeDialog;
-      $('#btnDocPrev').onclick = () => { if (idx > 0) { idx--; paint(); } };
-      $('#btnDocNext').onclick = () => { if (idx < dec.refs.length - 1) { idx++; paint(); } };
+      const shot = box.querySelector('.doc-shot');
+      if (shot) shot.onclick = () => shot.classList.toggle('z1');
+      const folderBtn = box.querySelector('[data-open-folder]');
+      if (folderBtn) folderBtn.onclick = () => toast(`已打开文件夹：${folderBtn.dataset.openFolder.replace(/\/[^/]*$/, '')}`);
+      if ($('#btnDocPrev')) $('#btnDocPrev').onclick = () => { if (idx > 0) { idx--; paint(); } };
+      if ($('#btnDocNext')) $('#btnDocNext').onclick = () => { if (idx < paths.length - 1) { idx++; paint(); } };
       box.querySelectorAll('[data-doc-jump]').forEach(b => b.onclick = () => { idx = Number(b.dataset.docJump); paint(); });
-      box.querySelectorAll('[data-copy-dlg]').forEach(b => b.onclick = () => { navigator.clipboard?.writeText(b.dataset.copyDlg); toast(`已复制路径：${b.dataset.copyDlg}`); });
     };
     activeDocDlgNav = (dir) => {
       const next = idx + dir;
-      if (next >= 0 && next < dec.refs.length) { idx = next; paint(); }
+      if (next >= 0 && next < paths.length) { idx = next; paint(); }
     };
     $('#nodeDialog').hidden = false;
     paint();
   }
 
+  function openDecisionDocDialog(decId, startIdx = 0) {
+    const dec = proj().decisions.find(d => d.id === decId);
+    if (dec) openDocSequenceDialog(dec.refs, startIdx, { kind: 'decision', id: dec.id, text: dec.title });
+  }
+
+  /* ── Task Detail: field set mirrors query_task (TaskSnapshot + include ×4) and latest settlement ─ */
   function openTaskDetailDialog(specSlug, taskId) {
     const p = proj();
     const sp = p.specs.find(s => s.slug === (specSlug || ui.specSlug)) || curSpec();
@@ -1546,30 +1886,63 @@
     if (!t) return;
     const g = t.gate || {};
     const gateTxt = [g.compile && 'compile', g.fmt && 'fmt', g.lint && 'lint', g.test && 'test'].filter(Boolean).join(' · ') || '待结算';
-    const scopeHtml = (t.scope || []).length
-      ? `<div style="margin-top:10px;padding-top:8px;border-top:1px solid var(--bd-1)"><div style="font-size:11px;font-weight:600;color:var(--tx-3);margin-bottom:5px">SCOPE FILES</div>${t.scope.map(f => `<div style="font:11.5px/1.6 var(--mono);color:var(--tx-2)">${esc(f)}</div>`).join('')}</div>`
-      : '';
+    const depList = (ids) => ids.length ? ids.map(id => sp.tasks.find(x => x.id === id)).filter(Boolean)
+      .map(d => `<span class="pill" style="cursor:pointer" data-tr-kind="task" data-tr-id="${esc(d.id)}" data-tr-spec="${esc(sp.slug)}">${statusBadge(d.status, { kind: 'task', id: d.id, spec: sp.slug })} ${esc(sp.slug)}#${esc(d.id)}</span>`).join(' ')
+      : '<span style="color:var(--tx-4)">无</span>';
+    const sec = (label, inner) => inner ? `<div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--bd-1)"><div class="dlg-sec-h">${esc(label)}</div>${inner}</div>` : '';
+    const fileList = (title, files) => files?.length ? `<div style="margin-top:4px"><div style="font-size:11px;color:var(--tx-3);margin-bottom:2px">${esc(title)}</div>${files.map(f => `<div style="font:11.5px/1.6 var(--mono);color:var(--tx-2)">${esc(f)}</div>`).join('')}</div>` : '';
+    const scope = t.scope || {};
+    const ctx = Object.entries(t.context || {});
+    const ev = t.evidence;
+    const st = t.settlement;
+    const records = t.records || [];
+    const sessions = t.sessions || [];
+    const tierChips = (t.tiers || []).map(x => `<span class="tier-chip">${esc(x)}</span>`).join('') || '—';
     openNodeDialog({
       title: `任务 ${sp.slug}#${t.id}`,
       badgeHtml: statusBadge(t.status, { kind: 'task', id: t.id, spec: sp.slug }),
       desc: t.title,
       wide: true,
       rows: [
-        ['slug / local_id', esc(`${sp.slug}#${t.id}`)],
-        ['task_type', esc(t.expert)],
-        ['priority', esc(t.priority || 'P1')],
-        ['complexity', esc(t.complexity || 'medium')],
-        ['覆盖 AC', esc((t.acs || []).join(', ') || '—')],
-        ['前置依赖', esc((t.deps || []).join(', ') || '无')],
-        ['fix_of', esc(t.fixOf || '—')],
-        ['commit_hash', esc(t.commit || '—')],
-        ['gate', g.test ? `<span style="color:var(--green)">${esc(gateTxt)}</span>` : esc(gateTxt)]
+        ['任务标识', esc(`${sp.slug}#${t.id}`)],
+        ['所属 Spec', esc(sp.slug)],
+        ['专家', esc(t.expert || '—')],
+        ['交付档位', `<div class="tier-chips" style="justify-content:flex-start;max-width:none">${tierChips}</div>`],
+        ['优先级', esc(t.priority || '—')],
+        ['复杂度', esc(t.complexity || '—')],
+        ['修复来源', t.fixOf ? `<span class="pill" style="cursor:pointer" data-tr-kind="task" data-tr-id="${esc(t.fixOf)}" data-tr-spec="${esc(sp.slug)}">${esc(sp.slug)}#${esc(t.fixOf)}</span>` : '—'],
+        ['挂接会话', esc(t.sessions?.length ? `${t.sessions.length} 个` : '—')],
+        ['实际耗时', esc(t.actualDurationMs != null ? `${Math.round(t.actualDurationMs / 60000)} 分钟` : '—')],
+        ['创建时间', esc(t.createdAt || '—')],
+        ['更新时间', esc(t.updatedAt || '—')]
       ],
-      bodyLabel: '任务简报 (brief)',
-      bodyHtml: `<div class="md-wide" style="padding:2px 0 0;max-width:none">${renderMdInnerHtml(t.brief || '暂无简报')}</div>${scopeHtml}`,
-      primaryAction: ui.specSlug !== sp.slug
-        ? { label: '进入所属 Spec', run: () => { ui.specSlug = sp.slug; ui.activeDocPath = null; } }
-        : null
+      bodyLabel: '任务简报',
+      bodyHtml: `
+        <div class="md-wide" style="padding:2px 0 0;max-width:none">${renderMdInnerHtml(t.brief || '暂无简报')}</div>
+        ${sec('验收标准', (t.acs || []).length ? `<ul class="dlg-ac">${t.acs.map(id => { const a = sp.goals.flatMap(g => g.acs).find(x => x.id === id); return `<li>${statusBadge(a?.status || 'unmet')} ${esc(a?.text || id)}</li>`; }).join('')}</ul>` : '')}
+        ${sec('范围', (scope.created?.length || scope.modified?.length || scope.removed?.length) ? `${fileList('新建', scope.created)}${fileList('修改', scope.modified)}${fileList('删除', scope.removed)}` : '')}
+        ${sec('上下文', ctx.length ? ctx.map(([k, v]) => `<div class="kv"><span>${esc(k)}</span><span style="text-align:left">${esc(v)}</span></div>`).join('') : '')}
+        ${sec('依赖关系', `<div class="kv"><span>前置任务</span><span style="flex-wrap:wrap;justify-content:flex-end">${depList(t.deps || [])}</span></div><div class="kv"><span>后继任务</span><span style="flex-wrap:wrap;justify-content:flex-end">${depList(t.waitingOnMe || [])}</span></div>`)}
+        ${st ? sec('最近结算', `
+          <div class="kv"><span>结果</span><span>${statusBadge(st.result === 'success' ? 'completed' : st.result, { kind: 'task', id: t.id, spec: sp.slug })}</span></div>
+          <div class="kv"><span>提交哈希</span><span>${esc(st.commit || '—')}</span></div>
+          <div class="kv"><span>质量门</span><span style="color:${g.test ? 'var(--green)' : 'var(--tx-1)'}">${esc(gateTxt)}${g.coverage != null ? ` · 覆盖率 ${Math.round(g.coverage * 100)}%` : ''}</span></div>
+          <div class="kv"><span>AC 结果</span><span>${esc(st.acSummary || '—')}</span></div>
+          ${st.files ? fileList('改动文件', [...(st.files.created || []), ...(st.files.modified || []), ...(st.files.removed || []).map(f => `− ${f}`)]) : ''}
+          ${st.debt ? `<div class="kv"><span>证据欠账</span><span style="text-align:left">${esc(st.debt.suite)} · ${esc((st.debt.specs || []).join(', '))}</span></div>` : ''}
+          ${st.summary ? `<div style="margin-top:6px;font-size:12px;color:var(--tx-2)">${esc(st.summary)}</div>` : ''}
+          <div style="margin-top:4px;font-size:11px;color:var(--tx-4)">第 ${esc(st.seq)} 次 · ${esc(st.createdAt)}</div>`) : ''}
+        ${ev ? sec('运行证据', `
+          <div class="kv"><span>验证面</span><span>${esc(ev.face)}</span></div>
+          ${fileList('产物', ev.artifacts)}${fileList('集成测试', ev.integration)}${fileList('单元测试', ev.unit)}
+          ${ev.note ? `<div style="margin-top:4px;font-size:12px;color:var(--tx-2)">${esc(ev.note)}</div>` : ''}`) : ''}
+        ${sec('挂接会话', sessions.length ? sessions.map(s => `<div class="kv"><span style="font-family:var(--mono)">${esc(s.sessionId)}</span><span>${s.source === 'link' ? '派发会话' : '执行会话'}</span></div>`).join('') : '')}
+        ${sec('修订记录', records.length ? records.map(r => `
+          <div class="trace-row">
+            <div class="trace-top"><b style="font-family:var(--mono);font-size:11.5px">${esc(r.verb)}</b><span style="font-family:var(--mono);font-size:11px;color:var(--tx-4)">${esc(r.createdAt)}</span></div>
+            <div style="font-size:11.5px;color:var(--tx-3);margin-top:2px">${r.from || r.to ? `${statusBadge(r.from)} <span style="color:var(--tx-4)">→</span> ${statusBadge(r.to)}` : ''}${r.loopSourced ? ' <span class="pill">loop</span>' : ''} · ${esc(r.actor)}${r.sessionId ? ` · <span style="font-family:var(--mono)">${esc(r.sessionId)}</span>` : ''}</div>
+            ${r.note ? `<div class="trace-detail">${esc(r.note)}</div>` : ''}
+          </div>`).join('') : '')}`
     });
     $('#nodeDialogBox').querySelectorAll('[data-tr-kind]').forEach(el => el.onclick = e => {
       e.stopPropagation(); openTransitionDialog(el.dataset.trKind, el.dataset.trId, el.dataset.trSpec || null);
@@ -1584,11 +1957,11 @@
     const fieldsHtml = `
       <div class="md-wide" style="padding:2px 0 0;max-width:none">
         <h3>Bug 描述</h3><p>${esc(bug.bugDesc)}</p>
-        <h3>复现步骤 (Trigger)</h3><p>${esc(bug.triggerDesc)}</p>
-        <h3>预期行为 (Expected)</h3><p>${esc(bug.expected)}</p>
-        <h3>实际行为 (Actual)</h3><p>${esc(bug.actual)}</p>
-        ${bug.fixApproach ? `<h3>修复方案 (fixApproach)</h3><p>${esc(bug.fixApproach)}</p>` : ''}
-        ${bug.unresolvedReason ? `<h3>未解决原因 (unresolvedReason)</h3><p>${esc(bug.unresolvedReason)}</p>` : ''}
+        <h3>复现步骤</h3><p>${esc(bug.triggerDesc)}</p>
+        <h3>预期行为</h3><p>${esc(bug.expected)}</p>
+        <h3>实际行为</h3><p>${esc(bug.actual)}</p>
+        ${bug.fixApproach ? `<h3>修复方案</h3><p>${esc(bug.fixApproach)}</p>` : ''}
+        ${bug.unresolvedReason ? `<h3>未解决原因</h3><p>${esc(bug.unresolvedReason)}</p>` : ''}
         ${probeDoc ? `<h3>探针报告 · ${esc(bug.doc)}</h3>${renderMdInnerHtml(probeDoc.body)}` : ''}
       </div>`;
     openNodeDialog({
@@ -1597,16 +1970,16 @@
       desc: bug.summary,
       wide: true,
       rows: [
-        ['errorType', esc(bug.errorType || '—')],
-        ['sourceTaskId', esc(bug.sourceTaskId || '—')],
-        ['suspected', esc(bug.suspected || '—')],
-        ['recurrenceOf', esc(bug.recurrenceOf || '链根')],
-        ['reporter', esc(bug.reporter)],
-        ['fixer', esc(bug.fixer || '—')],
-        ['commitHash', esc(bug.commitHash || '—')],
-        ['branch', esc(bug.branch || '—')],
-        ['createdAt', esc(bug.createdAt)],
-        ['updatedAt', esc(bug.updatedAt)]
+        ['错误类型', esc(bug.errorType || '—')],
+        ['首发任务', bug.sourceTaskId ? `<span class="pill" style="cursor:pointer" data-tr-kind="task" data-tr-id="${esc(bug.sourceTaskId.split('#')[1])}" data-tr-spec="${esc(bug.sourceTaskId.split('#')[0])}">${esc(bug.sourceTaskId)}</span>` : '—'],
+        ['疑似位置', esc(bug.suspected || '—')],
+        ['前序 Bug', bug.recurrenceOf ? `<span class="pill red" style="cursor:pointer" data-dlg-bug="${esc(bug.recurrenceOf)}">${esc(bug.recurrenceOf)}</span>` : '<span style="color:var(--tx-4)">无 · 链根</span>'],
+        ['报告人', esc(bug.reporter)],
+        ['修复人', esc(bug.fixer || '—')],
+        ['提交哈希', esc(bug.commitHash || '—')],
+        ['分支', esc(bug.branch || '—')],
+        ['登记时间', esc(bug.createdAt)],
+        ['更新时间', esc(bug.updatedAt)]
       ],
       bodyLabel: '详情与探针报告',
       bodyHtml: fieldsHtml
@@ -1614,11 +1987,14 @@
     $('#nodeDialogBox').querySelectorAll('[data-tr-kind]').forEach(el => el.onclick = e => {
       e.stopPropagation(); openTransitionDialog(el.dataset.trKind, el.dataset.trId, el.dataset.trSpec || null);
     });
+    $('#nodeDialogBox').querySelectorAll('[data-dlg-bug]').forEach(el => el.onclick = e => {
+      e.stopPropagation(); openBugDetailDialog(el.dataset.dlgBug);
+    });
   }
 
   function closeNodeDialog() {
     $('#nodeDialog').hidden = true;
-    $('#nodeDialogBox').classList.remove('wide');
+    $('#nodeDialogBox').classList.remove('wide', 'doc-wide');
     activeDocDlgNav = null;
   }
 
@@ -1635,7 +2011,7 @@
     },
     milestone: {
       pending: [{ to: 'in_progress', desc: '开始推进：转入进行中', note: false }],
-      in_progress: [{ to: 'awaiting_acceptance', desc: '送验收：旗下 Spec 全部完成，提交验收', note: false, requireChildrenCompleted: true }],
+      in_progress: [{ to: 'awaiting_acceptance', desc: '送验收：下属 Spec 全部完成，提交验收', note: false, requireChildrenCompleted: true }],
       awaiting_acceptance: [
         { to: 'completed', desc: '确认完成：人工验收通过（人专边）', note: false, requireChildrenCompleted: true },
         { to: 'in_progress', desc: '退回继续：验收未通过（须填说明）', note: true }
@@ -1731,7 +2107,7 @@
       const unmetDeps = (entity.deps || []).filter(d => sp.tasks.find(x => x.id === d)?.status !== 'completed');
       evidenceItems = [
         ['前置依赖', unmetDeps.length ? `未完成: ${unmetDeps.join(', ')}` : '全部满足', unmetDeps.length === 0],
-        ['Commit', entity.commit || '暂无', !!entity.commit],
+        ['提交哈希', entity.settlement?.commit || entity.commit || '暂无', !!(entity.settlement?.commit || entity.commit)],
         ['门禁', entity.gate?.test ? 'PASS' : '待验证', !!entity.gate?.test]
       ];
     } else if (kind === 'bug') {
@@ -1802,7 +2178,7 @@
         pickedIdx = Number(b.dataset.trPick); paint();
       });
       $('#nodeDialogBox').querySelectorAll('[data-tr-doc]').forEach(b => b.onclick = () => {
-        closeNodeDialog(); ui.activeDocPath = b.dataset.trDoc; renderAll();
+        openDocSequenceDialog(evidenceDocs, Math.max(0, evidenceDocs.indexOf(b.dataset.trDoc)));
       });
       if ($('#trNoteInput')) {
         $('#trNoteInput').oninput = e => {
@@ -1879,7 +2255,7 @@
       </div>
 
       <div class="card">
-        <div class="card-head"><h3>Milestone 透视 · 自身 AC ↔ Spec</h3><span class="sub">${modAcs.length} 条模块 AC · ${msSpecs.length} 份 Spec</span></div>
+        <div class="card-head"><h3>AC ↔ Spec</h3><span class="sub">${modAcs.length} 条模块 AC · ${msSpecs.length} 份 Spec</span></div>
         <div class="link-wrap" id="msLinkCanvas">
           <svg class="link-svg" id="msLinkSvg"></svg>
           <div class="link-grid">
@@ -1921,7 +2297,7 @@
 
       ${msBugs.length ? `
       <div class="card">
-        <div class="card-head"><h3>旗下 Spec 关联 Bug</h3><span class="sub">${msBugs.length} 条</span></div>
+        <div class="card-head"><h3>相关 Bug</h3><span class="sub">${msBugs.length} 条</span></div>
         ${msBugs.map(b => `
           <div class="dense-row" data-sel-bug="${esc(b.id)}">
             <div class="dense-main"><strong><span style="font-family:var(--mono);margin-right:6px">${esc(b.id)}</span>${esc(b.summary)}</strong><small>${esc(b.sourceTaskId || b.spec)} · ${esc(b.reporter)}</small></div>
@@ -1946,6 +2322,23 @@
     }
   }
 
+  function openSpecSummary(slug) {
+    const sp = proj().specs.find(s => s.slug === slug);
+    if (!sp) return;
+    const ac = specAcStats(sp);
+    openNodeDialog({
+      title: sp.slug, badgeHtml: statusBadge(sp.status), desc: sp.title, stacked: true,
+      rows: [
+        ['标题', esc(sp.title)],
+        ['里程碑', esc(sp.milestone || '独立 Spec')],
+        ['档位', `<div class="tier-chips" style="justify-content:flex-start;max-width:none">${(sp.tiers || []).map(t => `<span class="tier-chip">${esc(t)}</span>`).join('')}</div>`],
+        ['AC 达标', `${ac.met}/${ac.total} (${ac.pct}%)`],
+        ['任务进度', `${sp.tasks.filter(t => t.status === 'completed').length}/${sp.tasks.length}`]
+      ],
+      primaryAction: { label: '进入 Spec', run: () => { ui.specSlug = sp.slug; ui.activeDocPath = null; ui.selectedItem = null; } }
+    });
+  }
+
   function bindDialogTriggers(root, rm) {
     const p = proj();
     root.querySelectorAll('[data-dlg-rac]').forEach(el => el.onclick = e => {
@@ -1954,77 +2347,63 @@
       if (!rac) return;
       const holders = rm.milestones.filter(m => (m.acs || []).includes(rac.id)).map(m => m.title);
       openNodeDialog({
-        title: `${rac.id} · 产品 AC`, badgeHtml: statusBadge(rac.met ? 'met' : 'pending'),
-        desc: rac.text,
-        rows: [['所属路线图', esc(rm.slug)], ['承接 Milestone', esc(holders.join('、') || '无')]]
+        title: rac.id, badgeHtml: statusBadge(rac.met ? 'met' : 'pending'), desc: rac.text, stacked: true,
+        rows: [['所属路线图', esc(rm.slug)], ['承接里程碑', esc(holders.join('、') || '无')]]
       });
     });
-    root.querySelectorAll('[data-dlg-mac]').forEach(el => el.onclick = e => {
+    root.querySelectorAll('[data-dlg-msac]').forEach(el => el.onclick = e => {
       e.stopPropagation();
-      const ms = rm?.milestones.find(m => (m.moduleAcs || []).some(a => a.id === el.dataset.dlgMac));
-      const ma = ms?.moduleAcs?.find(a => a.id === el.dataset.dlgMac);
+      const [msId, maId] = el.dataset.dlgMsac.split(':');
+      const ms = rm?.milestones.find(m => m.id === msId);
+      const ma = ms?.moduleAcs?.find(a => a.id === maId);
       if (!ma) return;
       openNodeDialog({
-        title: `${ma.id} · 模块 AC`, badgeHtml: statusBadge(ma.met ? 'met' : 'pending'),
-        desc: ma.text,
-        rows: [['承接产品 AC', esc(ma.address)], ['关联 Spec', esc((ma.specs || []).join(', ') || '无')]]
+        title: ma.id, badgeHtml: statusBadge(ma.met ? 'met' : 'pending'), desc: ma.text, stacked: true,
+        rows: [['所属里程碑', esc(ms.title)], ['承接产品 AC', esc(ma.address || '—')], ['挂接 Spec', esc((ma.specs || []).join(', ') || '无')]]
       });
     });
     root.querySelectorAll('[data-dlg-ms]').forEach(el => el.onclick = e => {
       e.stopPropagation();
       const ms = p.roadmaps.flatMap(r => r.milestones).find(m => m.id === el.dataset.dlgMs);
       if (!ms) return;
+      const specList = (ms.specs || []).map(s => p.specs.find(x => x.slug === s)).filter(Boolean);
       openNodeDialog({
-        title: ms.title, badgeHtml: statusBadge(ms.status), desc: ms.note,
-        rows: [['模块 AC', `${ms.acDone}/${ms.acTotal}`], ['承接产品 AC', esc((ms.acs || []).join(', '))], ['挂接 Spec', esc((ms.specs || []).join(', ') || '无')]],
-        primaryAction: { label: '进入 Milestone', run: () => { ui.ovMilestoneFilter = ms.id; ui.projTab = 'milestone'; ui.specSlug = null; ui.activeDocPath = null; } }
-      });
-    });
-    root.querySelectorAll('[data-dlg-spec]').forEach(el => el.onclick = e => {
-      e.stopPropagation();
-      const sp = p.specs.find(s => s.slug === el.dataset.dlgSpec);
-      if (!sp) return;
-      const ac = specAcStats(sp);
-      openNodeDialog({
-        title: sp.slug, badgeHtml: statusBadge(sp.status), desc: sp.title,
+        title: ms.title, badgeHtml: statusBadge(ms.status), desc: ms.note, stacked: true,
         rows: [
-          ['里程碑', esc(sp.milestone)],
-          ['档位', `<div class="tier-chips">${(sp.tiers || []).map(t => `<span class="tier-chip">${esc(t)}</span>`).join('')}</div>`],
-          ['AC 达标', `${ac.met}/${ac.total} (${ac.pct}%)`],
-          ['任务进度', `${sp.tasks.filter(t => t.status === 'completed').length}/${sp.tasks.length}`]
+          ['标识', esc(ms.id)],
+          ['模块 AC', `${ms.acDone}/${ms.acTotal}`],
+          ['承接产品 AC', esc((ms.acs || []).join('、') || '无')],
+          ['挂接 Spec', specList.map(s => `<span class="pill" style="cursor:pointer" data-dlg-spec="${esc(s.slug)}">${esc(s.slug)}</span>`).join(' ') || '无']
         ],
-        primaryAction: { label: '进入 Spec', run: () => { ui.specSlug = sp.slug; ui.activeDocPath = null; ui.selectedItem = null; } }
+        primaryAction: { label: '进入里程碑', run: () => { ui.ovMilestoneFilter = ms.id; ui.projTab = 'milestone'; ui.specSlug = null; ui.activeDocPath = null; } }
       });
+      $('#nodeDialogBox').querySelectorAll('[data-dlg-spec]').forEach(b => b.onclick = ev => { ev.stopPropagation(); openSpecSummary(b.dataset.dlgSpec); });
     });
+    root.querySelectorAll('[data-dlg-spec]').forEach(el => el.onclick = e => { e.stopPropagation(); openSpecSummary(el.dataset.dlgSpec); });
     root.querySelectorAll('[data-dlg-spac]').forEach(el => el.onclick = e => {
       e.stopPropagation();
       const [slug, acId] = el.dataset.dlgSpac.split(':');
       const sp = p.specs.find(s => s.slug === slug);
       const a = sp?.goals.flatMap(g => g.acs).find(x => x.id === acId);
       if (!a) return;
+      const ts = acTasks(a);
       openNodeDialog({
-        title: `${slug} · ${a.id}`, badgeHtml: statusBadge(a.status), desc: a.text,
-        rows: [['关联任务', esc(a.taskId)], ['Commit', esc(a.commit || '—')], ['门禁', esc(a.gate)]],
+        title: `${a.id} · ${sp.title}`, badgeHtml: statusBadge(a.status), desc: a.text, stacked: true,
+        rows: [
+          ['所属 Spec', esc(slug)],
+          ['覆盖任务', ts.map(t => `<span class="pill" style="cursor:pointer" data-dlg-task="${esc(slug)}:${esc(t.taskId)}">任务 ${esc(t.taskId)}</span>`).join(' ') || '无'],
+          ['提交哈希', esc(ts.map(t => t.commit).filter(Boolean).join('、') || '—')],
+          ['质量门', esc(ts.map(t => t.gate).join('、') || '—')]
+        ],
         primaryAction: { label: '进入 Spec', run: () => { ui.specSlug = slug; ui.activeDocPath = null; ui.selectedItem = { kind: 'task', id: a.taskId }; } }
       });
+      $('#nodeDialogBox').querySelectorAll('[data-dlg-task]').forEach(b => b.onclick = ev => { ev.stopPropagation(); openTaskDetailDialog(slug, b.dataset.dlgTask.split(':')[1]); });
     });
     root.querySelectorAll('[data-dlg-task]').forEach(el => el.onclick = e => {
       e.stopPropagation();
       const [slug, tid] = el.dataset.dlgTask.split(':');
-      openTaskDialog(slug, tid);
+      openTaskDetailDialog(slug, tid);
     });
-  }
-
-  function bindInlineConfigEvents() {
-    const p = proj();
-    if ($('#btnEditCfg')) $('#btnEditCfg').onclick = () => { ui.editingConfig = true; renderAll(); };
-    if ($('#btnCancelCfg')) $('#btnCancelCfg').onclick = () => { ui.editingConfig = false; renderAll(); };
-    if ($('#btnSaveCfg')) $('#btnSaveCfg').onclick = () => {
-      p.config.hostAgent = $('#cfgAgent').value;
-      p.config.maxSlots = Number($('#cfgSlots').value) || 2;
-      ui.editingConfig = false;
-      toast('项目配置已保存'); renderAll();
-    };
   }
 
   /* ── Page 2: Roadmap 4-Column X-Ray with SVG Links ─────── */
@@ -2036,17 +2415,39 @@
     rm.milestones.forEach(ms => ms.specs.forEach(slug => { if (specMap[slug] && !rmSpecs.includes(specMap[slug])) rmSpecs.push(specMap[slug]); }));
     const rmTasks = rmSpecs.flatMap(sp => sp.tasks.map(t => ({ sp, t })));
 
-    // Build cross-column edges: Roadmap AC -> Milestone -> Spec AC -> Task
+    // Edges follow the ownership chain: Roadmap → 产品 AC → 模块 AC → Milestone → Spec → Spec AC → Task → Task AC 行
+    // 节点内的 AC 行不画线（同卡片内），只参与高亮；线只跨卡片
     const edges = [];
     rm.milestones.forEach(ms => {
-      (ms.acs || []).forEach(rac => edges.push({ from: `rac:${rac}`, to: `ms:${ms.id}` }));
-      (ms.specs || []).forEach(slug => { if (specMap[slug]) edges.push({ from: `ms:${ms.id}`, to: `sp:${slug}` }); });
+      const msSpecs = (ms.specs || []).filter(s => specMap[s]);
+      if ((ms.moduleAcs || []).length) {
+        (ms.moduleAcs || []).forEach(ma => {
+          if (ma.address) edges.push({ from: `rac:${ma.address}`, to: `msac:${ms.id}:${ma.id}` });
+          msSpecs.forEach(slug => edges.push({ from: `msac:${ms.id}:${ma.id}`, to: `sp:${slug}` }));
+        });
+      } else {
+        (ms.acs || []).forEach(rac => edges.push({ from: `rac:${rac}`, to: `ms:${ms.id}` }));
+        msSpecs.forEach(slug => edges.push({ from: `ms:${ms.id}`, to: `sp:${slug}` }));
+      }
     });
     rmSpecs.forEach(sp => {
       sp.tasks.forEach(t => {
         (t.acs || []).forEach(acId => edges.push({ from: `spac:${sp.slug}:${acId}`, to: `tk:${sp.slug}:${t.id}` }));
       });
     });
+    const spByKey = slug => specMap[slug];
+    const statusOf = key => {
+      const [kind, a, b] = key.split(':');
+      if (kind === 'tk') return spByKey(a)?.tasks.find(t => t.id === b)?.status;
+      if (kind === 'tkac') return spByKey(a)?.tasks.find(t => t.id === b)?.status;
+      if (kind === 'sp') return specMap[a]?.status;
+      if (kind === 'ms') return rm.milestones.find(m => m.id === a)?.status;
+      if (kind === 'rac') return rm.acs.find(x => x.id === a)?.met ? 'completed' : 'in_progress';
+      if (kind === 'spac') { const s = specMap[a]; return s?.goals.flatMap(g => g.acs).find(x => x.id === b)?.status === 'met' ? 'completed' : 'in_progress'; }
+      if (kind === 'msac') { const m = rm.milestones.find(x => x.id === a); return m?.moduleAcs?.find(x => x.id === b)?.met ? 'completed' : 'in_progress'; }
+      if (kind === 'rm') return rm.status;
+      return undefined;
+    };
 
     stage.innerHTML = `
       <div class="wb-wrap">
@@ -2071,40 +2472,57 @@
               <div class="xr-grid">
                 <!-- Col 1: Roadmap ACs -->
                 <div class="xr-col">
-                  <div class="xr-col-h"><span>1. ROADMAP AC</span><span>${rm.acs.length}</span></div>
-                  <div class="xr-node">
-                    <div class="xr-node-h"><b>${esc(rm.slug)}</b></div>
-                    ${rm.acs.map(a => `<div class="xr-ac" data-xr-anchor="rac:${esc(a.id)}" data-dlg-rac="${esc(a.id)}"><span class="dot ${a.met?'green':'amber'}" style="margin-top:4px"></span><div><b style="font-family:var(--mono)">${esc(a.id)}</b> ${esc(a.text)}</div></div>`).join('')}
+                  <div class="xr-col-h"><span>Roadmap</span><span>${rm.acs.length}</span></div>
+                  <div class="xr-node" data-xr-anchor="rm:${esc(rm.slug)}">
+                    <div class="xr-node-h">
+                      <span class="xr-caret">▾</span>
+                      <div class="xr-node-titles"><div class="xr-node-name">${esc(rm.title)}</div><div class="xr-node-slug">${esc(rm.slug)}</div></div>
+                      ${statusBadge(rm.status || 'in_progress', { kind: 'roadmap', id: rm.slug })}
+                    </div>
+                    <div class="xr-acs">
+                    ${rm.acs.map(a => `<div class="xr-ac" data-xr-anchor="rac:${esc(a.id)}" data-dlg-rac="${esc(a.id)}"><span class="dot ${a.met?'green':'amber'}"></span><span class="xr-ac-id">${esc(a.id)}</span><div>${esc(a.text)}</div></div>`).join('')}
+                    </div>
                   </div>
                 </div>
 
                 <!-- Col 2: Milestones -->
                 <div class="xr-col">
-                  <div class="xr-col-h"><span>2. MILESTONES</span><span>${rm.milestones.length}</span></div>
+                  <div class="xr-col-h"><span>Milestone</span><span>${rm.milestones.length}</span></div>
                   ${rm.milestones.map(m => `
                     <div class="xr-node" data-xr-anchor="ms:${esc(m.id)}" data-dlg-ms="${esc(m.id)}">
-                      <div class="xr-node-h"><b>${esc(m.title)}</b>${statusBadge(m.status)}</div>
-                      <div class="xr-ac">${esc(m.note)}</div>
+                      <div class="xr-node-h">
+                        <span class="xr-caret">▾</span>
+                        <div class="xr-node-titles"><div class="xr-node-name">${esc(m.title)}</div><div class="xr-node-slug">${esc(m.id)}</div></div>
+                        ${statusBadge(m.status)}
+                      </div>
+                      <div class="xr-acs">${(m.moduleAcs || []).map(ma => `<div class="xr-ac" data-xr-anchor="msac:${esc(m.id)}:${esc(ma.id)}" data-dlg-msac="${esc(m.id)}:${esc(ma.id)}"><span class="dot ${ma.met?'green':'amber'}"></span><span class="xr-ac-id">${esc(ma.id)}</span><div>${esc(ma.text)}</div></div>`).join('')}</div>
                     </div>`).join('')}
                 </div>
 
                 <!-- Col 3: Specs & Spec ACs -->
                 <div class="xr-col">
-                  <div class="xr-col-h"><span>3. SPEC & AC</span><span>${rmSpecs.length}</span></div>
+                  <div class="xr-col-h"><span>Spec</span><span>${rmSpecs.length}</span></div>
                   ${rmSpecs.map(sp => `
-                    <div class="xr-node" data-xr-anchor="sp:${esc(sp.slug)}">
-                      <div class="xr-node-h" data-dlg-spec="${esc(sp.slug)}"><b style="font-family:var(--mono)">${esc(sp.slug)}</b>${statusBadge(sp.status)}</div>
-                      ${sp.goals.flatMap(g => g.acs).map(a => `<div class="xr-ac" data-xr-anchor="spac:${esc(sp.slug)}:${esc(a.id)}" data-dlg-spac="${esc(sp.slug)}:${esc(a.id)}"><span class="dot ${a.status==='met'?'green':'amber'}" style="margin-top:4px"></span><div><b style="font-family:var(--mono)">${esc(a.id)}</b> ${esc(a.text.slice(0, 26))}…</div></div>`).join('')}
+                    <div class="xr-node" data-xr-anchor="sp:${esc(sp.slug)}" data-dlg-spec="${esc(sp.slug)}">
+                      <div class="xr-node-h">
+                        <span class="xr-caret">▾</span>
+                        <div class="xr-node-titles"><div class="xr-node-name">${esc(sp.title)}</div><div class="xr-node-slug">${esc(sp.slug)}</div></div>
+                        ${statusBadge(sp.status)}
+                      </div>
+                      <div class="xr-acs">${sp.goals.flatMap(g => g.acs).map(a => `<div class="xr-ac" data-xr-anchor="spac:${esc(sp.slug)}:${esc(a.id)}" data-dlg-spac="${esc(sp.slug)}:${esc(a.id)}"><span class="dot ${a.status==='met'?'green':'amber'}"></span><span class="xr-ac-id">${esc(a.id)}</span><div>${esc(a.text)}</div></div>`).join('')}</div>
                     </div>`).join('') || '<div style="color:var(--tx-4);font-size:12px">暂无挂接 Spec</div>'}
                 </div>
 
                 <!-- Col 4: Tasks -->
                 <div class="xr-col">
-                  <div class="xr-col-h"><span>4. TASKS</span><span>${rmTasks.length}</span></div>
+                  <div class="xr-col-h"><span>Task</span><span>${rmTasks.length}</span></div>
                   ${rmTasks.map(({ sp, t }) => `
                     <div class="xr-node" data-xr-anchor="tk:${esc(sp.slug)}:${esc(t.id)}" data-dlg-task="${esc(sp.slug)}:${esc(t.id)}">
-                      <div class="xr-node-h"><b style="font-family:var(--mono)">${esc(sp.slug)}#${esc(t.id)}</b>${statusBadge(t.status)}</div>
-                      <div class="xr-ac">${esc(t.title)}</div>
+                      <div class="xr-node-h">
+                        <div class="xr-node-titles"><div class="xr-node-name">${esc(t.title)}</div><div class="xr-node-slug">${esc(sp.slug)}#${esc(t.id)}</div></div>
+                        ${statusBadge(t.status)}
+                      </div>
+                      <div class="xr-acs">${(t.acs || []).map(acId => `<div class="xr-ac" data-xr-anchor="tkac:${esc(sp.slug)}:${esc(t.id)}:${esc(acId)}"><span class="xr-ac-id">${esc(acId)}</span><div>${esc(acText(sp, acId))}</div></div>`).join('')}</div>
                     </div>`).join('') || '<div style="color:var(--tx-4);font-size:12px">暂无任务</div>'}
                 </div>
               </div>
@@ -2116,13 +2534,14 @@
       </div>`;
 
     stage.querySelectorAll('[data-sw-rm]').forEach(b => b.onclick = () => { ui.roadmapSlug = b.dataset.swRm; renderAll(); });
+    stage.querySelectorAll('.xr-caret').forEach(c => c.onclick = e => { e.stopPropagation(); const acs = c.closest('.xr-node').querySelector('.xr-acs'); if (acs) { acs.hidden = !acs.hidden; c.textContent = acs.hidden ? '▸' : '▾'; } });
     bindDialogTriggers(stage, rm);
     bindCommonEvents(stage);
 
-    requestAnimationFrame(() => drawBipartiteWires($('#xrCanvas'), $('#xrSvg'), edges, 'data-xr-anchor'));
+    requestAnimationFrame(() => drawBipartiteWires($('#xrCanvas'), $('#xrSvg'), edges, 'data-xr-anchor', statusOf));
   }
 
-  function drawBipartiteWires(canvas, svg, edges, attr) {
+  function drawBipartiteWires(canvas, svg, edges, attr, statusOf = null) {
     if (!canvas || !svg) return;
     const cr = canvas.getBoundingClientRect();
     const w = canvas.scrollWidth, h = canvas.scrollHeight;
@@ -2133,52 +2552,87 @@
       const t = canvas.querySelector(`[${attr}="${CSS.escape(ed.to)}"]`);
       if (!f || !t) return;
       const fr = f.getBoundingClientRect(), tr = t.getBoundingClientRect();
+      if (!fr.width || !tr.width) return;
       const x1 = fr.right - cr.left + canvas.scrollLeft;
       const y1 = fr.top - cr.top + fr.height / 2 + canvas.scrollTop;
       const x2 = tr.left - cr.left + canvas.scrollLeft;
       const y2 = tr.top - cr.top + tr.height / 2 + canvas.scrollTop;
-      const dx = Math.max(24, (x2 - x1) * 0.48);
-      paths += `<path d="M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}" fill="none" stroke="#cbd5e1" stroke-width="1.35" data-ef="${esc(ed.from)}" data-et="${esc(ed.to)}" data-ei="${idx}" />`;
+      const cx = (x1 + x2) / 2;
+      paths += `<path d="M ${x1} ${y1} C ${cx} ${y1}, ${cx} ${y2}, ${x2} ${y2}" fill="none" stroke="#cbd5e1" stroke-width="1.3" data-ef="${esc(ed.from)}" data-et="${esc(ed.to)}" data-ei="${idx}" />`;
     });
     svg.innerHTML = paths;
 
-    // Hover chain highlighting (forward + backward)
+    // Hover chain (studio-v2 口径)：上游（归属方向）按来源状态染色，下游（产出方向）蓝，兄弟蓝，其余压暗
     const anchors = canvas.querySelectorAll(`[${attr}]`);
+    const HL_CLASSES = ['hl', 'hl-pass', 'hl-wait', 'hl-block', 'dim'];
+    const statusClass = st => st === 'completed' ? 'hl-pass' : st === 'blocked' ? 'hl-block' : 'hl-wait';
+    const statusColor = st => st === 'completed' ? '#4ade80' : st === 'blocked' ? '#f87171' : '#fbbf24';
+    // kin：同一卡片内的卡片本体与各行互为亲缘，任一亮则同亮；闭包沿亲缘 + 连线传递
+    const owners = new Map();
+    anchors.forEach(a => {
+      const k = a.getAttribute(attr);
+      let owner = a.parentElement.closest(`[${attr}]`);
+      if (owner) owners.set(k, owner.getAttribute(attr));
+    });
+    // 亲缘只向上：行亮则所属卡片亮；卡片因连线而亮时，卡内其它行不跟着亮（悬浮卡片本体除外）
+    const hit = (set, k) => { if (set.has(k)) return true; let o = owners.get(k); while (o) { if (set.has(o)) return true; o = owners.get(o); } return false; };
+    const ownerClosure = set => { const out = new Set(set); [...set].forEach(k => { let o = owners.get(k); while (o) { out.add(o); o = owners.get(o); } }); return out; };
     const highlight = (seed) => {
-      const lit = new Set([seed]);
+      const up = new Set([seed]), upEdges = new Set();
       let changed = true;
       while (changed) {
         changed = false;
-        edges.forEach(e => {
-          if (lit.has(e.from) && !lit.has(e.to)) { lit.add(e.to); changed = true; }
-          if (lit.has(e.to) && !lit.has(e.from)) { lit.add(e.from); changed = true; }
-          // Also connect sp:<slug> with its spac:<slug>:*
-          if (e.from.startsWith('spac:')) {
-            const spKey = 'sp:' + e.from.split(':')[1];
-            if (lit.has(spKey) && !lit.has(e.from)) { lit.add(e.from); changed = true; }
-            if (lit.has(e.from) && !lit.has(spKey)) { lit.add(spKey); changed = true; }
-          }
+        edges.forEach((e, i) => {
+          if (upEdges.has(i) || !hit(up, e.to)) return;
+          upEdges.add(i); up.add(e.from); changed = true;
         });
       }
+      const down = new Set([seed]), downEdges = new Set();
+      changed = true;
+      while (changed) {
+        changed = false;
+        edges.forEach((e, i) => {
+          if (downEdges.has(i) || upEdges.has(i) || !hit(down, e.from)) return;
+          downEdges.add(i); down.add(e.to); changed = true;
+        });
+      }
+      const lit = new Set([...up, ...down]);
+      // 兄弟只在「悬浮的是子节点」时扩展：与它同父的其它子节点一起亮；悬浮父节点不向同级扩展
+      edges.forEach(e => {
+        if (e.to !== seed) return;
+        edges.forEach(e2 => { if (e2.from === e.from) { lit.add(e2.to); lit.add(e2.from); } });
+      });
+      const litAll = ownerClosure(lit);
+      anchors.forEach(a => { if (owners.get(a.getAttribute(attr)) === seed) litAll.add(a.getAttribute(attr)); });
       svg.querySelectorAll('path').forEach(p => {
-        const on = lit.has(p.dataset.ef) && lit.has(p.dataset.et);
-        p.setAttribute('stroke', on ? '#111827' : '#e5e7eb');
-        p.setAttribute('stroke-width', on ? '2' : '1');
+        const i = Number(p.dataset.ei);
+        if (upEdges.has(i)) {
+          p.setAttribute('stroke', statusColor(statusOf ? statusOf(edges[i].from) : 'completed'));
+          p.setAttribute('stroke-width', '1.4');
+        } else if (downEdges.has(i) || (litAll.has(p.dataset.ef) && litAll.has(p.dataset.et))) {
+          p.setAttribute('stroke', '#93c5fd'); p.setAttribute('stroke-width', '1.4');
+        } else {
+          p.setAttribute('stroke', '#e5e7eb'); p.setAttribute('stroke-width', '1');
+        }
       });
       anchors.forEach(a => {
         const k = a.getAttribute(attr);
-        a.classList.toggle('hl', lit.has(k));
-        a.classList.toggle('dim', !lit.has(k));
+        a.classList.remove(...HL_CLASSES);
+        if (k === seed || down.has(k)) a.classList.add('hl');
+        else if (up.has(k)) a.classList.add(statusClass(statusOf ? statusOf(k) : 'completed'));
+        else if (litAll.has(k)) a.classList.add('hl');
+        else a.classList.add('dim');
       });
     };
     const clear = () => {
-      svg.querySelectorAll('path').forEach(p => { p.setAttribute('stroke', '#cbd5e1'); p.setAttribute('stroke-width', '1.35'); });
-      anchors.forEach(a => { a.classList.remove('hl', 'dim'); });
+      svg.querySelectorAll('path').forEach(p => { p.setAttribute('stroke', '#cbd5e1'); p.setAttribute('stroke-width', '1.3'); });
+      anchors.forEach(a => a.classList.remove(...HL_CLASSES));
     };
     anchors.forEach(a => {
-      a.onmouseenter = () => highlight(a.getAttribute(attr));
-      a.onmouseleave = clear;
+      a.onmouseenter = (e) => { if (e.target.closest(`[${attr}]`) !== a) return; e.stopPropagation(); highlight(a.getAttribute(attr)); };
+      a.onmouseleave = (e) => { if (e.target.closest(`[${attr}]`) !== a) return; clear(); };
     });
+    canvas.onmouseleave = clear;
   }
 
   /* ── Page 4: Full Bug Ledger (Aligned strictly to BugCard DTO) ─ */
@@ -2193,8 +2647,9 @@
 
     const filtered = p.bugs.filter(b => {
       if (ui.bugStatusFilter !== 'all' && b.bugStatus !== ui.bugStatusFilter) return false;
-      if (ui.bugTypeFilter !== 'all' && (b.errorType || '未分类') !== ui.bugTypeFilter) return false;
+      if (ui.bugTypeFilter.length && !ui.bugTypeFilter.includes(b.errorType || '未分类')) return false;
       if (ui.bugOnlyRecurrence && !b.recurrenceOf) return false;
+      if (ui.bugOnlyFirst && b.recurrenceOf) return false;
       if (ui.bugSearch) {
         const hay = [b.id, b.summary, b.bugDesc, b.triggerDesc, b.expected, b.actual, b.errorType, b.spec].join(' ').toLowerCase();
         if (!hay.includes(ui.bugSearch.toLowerCase())) return false;
@@ -2206,41 +2661,43 @@
       <!-- Statistics Charts (Strictly Real BugCard Dimensions) -->
       <div class="chart-grid">
         <div class="card chart-card">
-          <h4><span>按 bugStatus 分布</span><span>共 ${p.bugs.length} 条</span></h4>
-          ${[['待修复 open','open','red'],['已修复 fixed','fixed','green'],['未解决 unresolved','unresolved','amber']].map(([l,k,c]) => `
-            <div class="bar-row"><span style="width:96px">${l}</span><div class="bar-track"><div class="bar-fill ${c}" style="width:${Math.round((cnt(k)/total)*100)}%"></div></div><span style="font-family:var(--mono);text-align:right">${cnt(k)}</span></div>`).join('')}
+          <h4><span>按状态分布</span><span>共 ${p.bugs.length} 条</span></h4>
+          ${renderDonut([['待修复', cnt('open'), 'var(--red-dot)', 'open'], ['已修复', cnt('fixed'), 'var(--green-dot)', 'fixed'], ['无法复现', cnt('unresolved'), 'var(--amber-dot)', 'unresolved'], ['已关闭', cnt('closed'), 'var(--tx-4)', 'closed']], s => s[3])}
         </div>
         <div class="card chart-card">
-          <h4><span>按 errorType 分布</span><span>${types.length} 类</span></h4>
-          ${types.slice(0, 4).map(([k, n]) => `
-            <div class="bar-row"><span style="font-family:var(--mono)">${esc(k)}</span><div class="bar-track"><div class="bar-fill" style="width:${Math.round((n/total)*100)}%"></div></div><span style="font-family:var(--mono);text-align:right">${n}</span></div>`).join('') || '<div style="color:var(--tx-4);font-size:11.5px">暂无数据</div>'}
+          <h4><span>复发链</span><span>复发 / 首次</span></h4>
+          ${renderDonut([['复发', recCnt, 'var(--amber-dot)'], ['首次登记', p.bugs.length - recCnt, 'var(--green-dot)']], s => s[0] === '复发' ? '__rec__' : '__first__')}
         </div>
-        <div class="card chart-card">
-          <h4><span>复发链 (recurrenceOf)</span><span>链根 vs 复发</span></h4>
-          <div class="bar-row"><span>复发条数</span><div class="bar-track"><div class="bar-fill amber" style="width:${Math.round((recCnt/total)*100)}%"></div></div><span style="font-family:var(--mono);text-align:right">${recCnt}</span></div>
-          <div class="bar-row"><span>首次登记</span><div class="bar-track"><div class="bar-fill green" style="width:${Math.round(((p.bugs.length-recCnt)/total)*100)}%"></div></div><span style="font-family:var(--mono);text-align:right">${p.bugs.length - recCnt}</span></div>
+        <div class="card chart-card chart-grow">
+          <h4><span>按错误类型分布</span><span id="typeChartTotal">${types.length} 类</span></h4>
+          <div id="typeChart"></div>
         </div>
       </div>
 
       <!-- Full Ledger Table -->
       <div class="card">
+        <div class="card-head"><h3>Bug 列表</h3><span class="sub">共 ${filtered.length} 条</span></div>
         <div class="filter-bar">
           <div class="seg">
-            ${[['all','全部'],['open','待修复'],['fixed','已修复'],['unresolved','未解决']].map(([k,l]) => `<button class="seg-btn ${ui.bugStatusFilter===k?'active':''}" data-bst="${k}">${l}</button>`).join('')}
+            ${[['all','全部'],['open','待修复'],['fixed','已修复'],['unresolved','无法复现'],['closed','已关闭']].map(([k,l]) => `<button class="seg-btn ${ui.bugStatusFilter===k?'active':''}" data-bst="${k}">${l}</button>`).join('')}
           </div>
-          <div class="seg">
-            <button class="seg-btn ${ui.bugTypeFilter==='all'?'active':''}" data-btype="all">全类型</button>
-            ${types.slice(0, 4).map(([k]) => `<button class="seg-btn ${ui.bugTypeFilter===k?'active':''}" data-btype="${esc(k)}">${esc(k)}</button>`).join('')}
+          <div class="msel-wrap">
+            <button class="msel-btn ${ui.bugTypeFilter.length ? 'on' : ''}" id="btnBugType" title="按错误类型多选筛选">${bugTypeLabel(ui.bugTypeFilter)}<span style="color:var(--tx-4);margin-left:4px">▾</span></button>
+            ${ui.bugTypeOpen ? `<div class="msel-pop" id="bugTypePop">
+              <label class="msel-opt"><input type="checkbox" value="__all__" ${!ui.bugTypeFilter.length ? 'checked' : ''} /> <span>全部</span><span class="meta">${p.bugs.length}</span></label>
+              <div style="height:1px;background:var(--bd-1);margin:4px 2px"></div>
+              ${types.map(([k, n]) => `<label class="msel-opt"><input type="checkbox" value="${esc(k)}" ${ui.bugTypeFilter.includes(k) ? 'checked' : ''} /> <span style="font-family:var(--mono)">${esc(k)}</span><span class="meta">${n}</span></label>`).join('')}
+            </div>` : ''}
           </div>
           <button class="btn xs ${ui.bugOnlyRecurrence?'amber':''}" id="btnBugRec">仅看复发链 (${recCnt})</button>
-          <input class="input" id="bugSearchInput" placeholder="搜索摘要 / 描述 / errorType…" value="${esc(ui.bugSearch)}" style="margin-left:auto;width:200px" />
+          <input class="input" id="bugSearchInput" placeholder="搜索摘要 / 描述 / 错误类型…" value="${esc(ui.bugSearch)}" style="width:220px" />
         </div>
-        <table class="tbl">
+        ${(() => { const pg = slicePage(unfinishedFirst(filtered), 'bugs'); return `<div class="tbl-cap"><table class="tbl">
           <thead>
-            <tr><th style="width:82px">bugId</th><th>summary / sourceTaskId</th><th style="width:108px">errorType</th><th style="width:94px">bugStatus</th><th style="width:96px">recurrenceOf</th><th style="width:92px">reporter</th><th style="width:96px">commitHash</th></tr>
+            <tr><th style="width:82px">编号</th><th>摘要 / 首发任务</th><th style="width:108px">错误类型</th><th style="width:94px">状态</th><th style="width:96px">前序 Bug</th><th style="width:92px">报告人</th><th style="width:96px">提交哈希</th></tr>
           </thead>
           <tbody>
-            ${filtered.map(b => `
+            ${pg.rows.map(b => `
               <tr data-sel-bug="${esc(b.id)}">
                 <td style="font-family:var(--mono);font-weight:600">${esc(b.id)}</td>
                 <td><div style="font-weight:500">${esc(b.summary)}</div><div style="font-size:11px;color:var(--tx-3)">${esc(b.sourceTaskId || b.spec)}${b.suspected ? ` · ${esc(b.suspected)}` : ''}</div></td>
@@ -2251,7 +2708,7 @@
                 <td style="font-family:var(--mono);font-size:11.5px;color:var(--tx-3)">${esc(b.commitHash || '—')}</td>
               </tr>`).join('') || `<tr><td colspan="7" style="text-align:center;color:var(--tx-3);padding:22px">无匹配 Bug</td></tr>`}
           </tbody>
-        </table>
+        </table></div>${renderPager(pg, 'bugs')}`; })()}
       </div>`;
 
     stage.innerHTML = `
@@ -2262,9 +2719,43 @@
         </div>
       </div>`;
 
-    stage.querySelectorAll('[data-bst]').forEach(b => b.onclick = () => { ui.bugStatusFilter = b.dataset.bst; ui.activeDocPath = null; renderAll(); });
-    stage.querySelectorAll('[data-btype]').forEach(b => b.onclick = () => { ui.bugTypeFilter = b.dataset.btype; renderAll(); });
-    if ($('#btnBugRec')) $('#btnBugRec').onclick = () => { ui.bugOnlyRecurrence = !ui.bugOnlyRecurrence; renderAll(); };
+    stage.querySelectorAll('[data-bst]').forEach(b => b.onclick = () => { ui.bugStatusFilter = b.dataset.bst; ui.bugOnlyRecurrence = false; ui.bugOnlyFirst = false; ui.pages.bugs = 0; ui.activeDocPath = null; renderAll(); });
+    if ($('#btnBugType')) {
+      const tc = $('#typeChart');
+      const maxBars = Math.min(20, Math.max(1, Math.floor(tc.clientWidth / 56)));
+      tc.innerHTML = renderTypeChart(types, maxBars);
+      $('#btnBugType').onclick = e => { e.stopPropagation(); ui.bugTypeOpen = !ui.bugTypeOpen; renderAll(); };
+      stage.querySelectorAll('.msel-opt input').forEach(cb => cb.onchange = () => {
+        if (cb.value === '__all__') ui.bugTypeFilter = [];
+        else ui.bugTypeFilter = cb.checked ? [...ui.bugTypeFilter, cb.value] : ui.bugTypeFilter.filter(x => x !== cb.value);
+        ui.pages.bugs = 0;
+        renderAll();
+      });
+      const pop = $('#bugTypePop');
+      if (pop) {
+        const btn = $('#btnBugType');
+        const r = btn.getBoundingClientRect();
+        const w = Math.max(r.width, pop.scrollWidth);
+        btn.style.width = `${w}px`; pop.style.width = `${w}px`;
+        pop.style.left = `${r.left}px`; pop.style.top = `${r.bottom + 6}px`;
+        pop.style.maxHeight = `${Math.max(160, window.innerHeight - r.bottom - 24)}px`;
+      }
+    }
+    if ($('#btnBugRec')) $('#btnBugRec').onclick = () => { ui.bugOnlyRecurrence = !ui.bugOnlyRecurrence; ui.bugOnlyFirst = false; ui.pages.bugs = 0; renderAll(); };
+    stage.querySelectorAll('[data-chart-bst]').forEach(el => el.onclick = e => {
+      e.stopPropagation();
+      const k = el.dataset.chartBst;
+      if (k === '__rec__') { ui.bugOnlyRecurrence = !ui.bugOnlyRecurrence; ui.bugOnlyFirst = false; }
+      else if (k === '__first__') { ui.bugOnlyFirst = !ui.bugOnlyFirst; ui.bugOnlyRecurrence = false; }
+      else ui.bugStatusFilter = ui.bugStatusFilter === k ? 'all' : k;
+      ui.pages.bugs = 0; renderAll();
+    });
+    stage.querySelectorAll('[data-chart-btype]').forEach(el => el.onclick = e => {
+      e.stopPropagation();
+      const k = el.dataset.chartBtype;
+      ui.bugTypeFilter = ui.bugTypeFilter.includes(k) ? ui.bugTypeFilter.filter(x => x !== k) : [...ui.bugTypeFilter, k];
+      ui.pages.bugs = 0; renderAll();
+    });
     if ($('#bugSearchInput')) $('#bugSearchInput').oninput = e => { ui.bugSearch = e.target.value; renderAll(); };
     bindCommonEvents(stage);
   }
@@ -2312,7 +2803,7 @@
                       <b style="font-family:var(--mono);font-size:11.5px">${esc(t.id)}</b>${statusBadge(t.status)}
                     </div>
                     <div style="font-size:12.5px;font-weight:500">${esc(t.title)}</div>
-                    <div style="font-size:11px;color:var(--tx-3);margin-top:4px">${esc(t.expert)} · ${esc(t.commit || '进行中')}</div>
+                    <div style="font-size:11px;color:var(--tx-3);margin-top:4px">${esc(t.expert)} · ${esc(t.settlement?.commit || t.commit || '进行中')}</div>
                   </div>`).join('')}
               </div>
             </div>
@@ -2321,33 +2812,57 @@
         mainHtml = sp.goals.map(g => `
           <div class="goal-blk" id="goal-${esc(g.id)}">
             <div class="goal-head"><b>${esc(g.id)} · ${esc(g.title)}</b><span class="pill green">${g.acs.filter(a=>a.status==='met').length}/${g.acs.length} AC</span></div>
-            ${g.acs.map(a => `
-              <div class="ac-row ${ui.selectedItem?.kind === 'task' && ui.selectedItem.id === a.taskId ? 'selected' : ''}" data-sel-task="${esc(a.taskId)}">
+            ${g.acs.map(a => {
+              const ts = acTasks(a);
+              const allArts = ts.flatMap(t => t.artifacts || []);
+              const sel = ui.selectedItem?.kind === 'task' && ts.some(t => t.taskId === ui.selectedItem.id);
+              return `
+              <div class="ac-row ${sel ? 'selected' : ''}" data-sel-task="${esc(a.taskId)}">
                 <span class="dot ${a.status === 'met' ? 'green' : 'amber'}" style="margin-top:5px"></span>
                 <div>
                   <div style="font-size:12.5px"><b style="font-family:var(--mono);margin-right:6px">${esc(a.id)}</b>${esc(a.text)}</div>
-                  <div class="ac-ev">
-                    <span class="pill">任务 ${esc(a.taskId)}</span>
-                    ${a.commit ? `<span class="pill" style="font-family:var(--mono)">${esc(a.commit)}</span>` : ''}
-                    <span class="pill ${a.gate === 'PASS' ? 'green' : ''}">gate: ${esc(a.gate)}</span>
-                    ${a.artifacts.map(path => `<button class="chip-file" data-open-doc="${esc(path)}">⌁ ${esc(path.split('/').pop())}</button>`).join('')}
-                    ${a.debt ? `<span class="pill amber">欠账: ${esc(a.debt)}</span>` : ''}
-                  </div>
+                  ${ts.map(t => {
+                    const base = allArts.indexOf(t.artifacts?.[0]);
+                    return `
+                    <div class="ac-ev" style="margin-top:4px">
+                      <span class="pill" style="cursor:pointer" data-tr-kind="task" data-tr-id="${esc(t.taskId)}" data-tr-spec="${esc(sp.slug)}">任务 ${esc(t.taskId)}</span>
+                      ${t.commit ? `<span class="pill" style="font-family:var(--mono)">${esc(t.commit)}</span>` : ''}
+                      <span class="pill ${t.gate === 'PASS' ? 'green' : ''}">gate: ${esc(t.gate)}</span>
+                      ${(t.artifacts || []).map(path => { const ai = allArts.indexOf(path); return `<button class="chip-file" data-doc-seq="${esc(allArts.join('|'))}" data-doc-idx="${ai}" data-doc-owner="${esc(a.id)}|${esc(a.text)}|${esc(t.taskId)}">${isImagePath(path) ? '▣' : '⌁'} ${esc(path.split('/').pop())}</button>`; }).join('')}
+                      ${t.debt ? `<span class="pill amber">欠账: ${esc(t.debt)}</span>` : ''}
+                    </div>`;
+                  }).join('')}
                 </div>
-                <span style="color:var(--tx-4);font-size:12px">检视 ›</span>
-              </div>`).join('')}
+              </div>`;
+            }).join('')}
           </div>`).join('');
       } else if (ui.specView === 'dag') {
-        const stages = [0, 1, 2].map(st => filteredTasks.filter(t => t.stage === st)).filter(l => l.length);
+        // 层级按依赖最长路径推（根为 0），同层按其前置在上层的顺序排，减少交叉
+        const depth = {};
+        const depthOf = (id, seen = new Set()) => {
+          if (depth[id] != null) return depth[id];
+          if (seen.has(id)) return 0;
+          const t = sp.tasks.find(x => x.id === id);
+          const ds = (t?.deps || []).filter(d => sp.tasks.some(x => x.id === d));
+          depth[id] = ds.length ? 1 + Math.max(...ds.map(d => depthOf(d, new Set([...seen, id])))) : 0;
+          return depth[id];
+        };
+        sp.tasks.forEach(t => depthOf(t.id));
+        const rows = [];
+        filteredTasks.forEach(t => (rows[depth[t.id]] ||= []).push(t));
+        rows.forEach((row, ri) => row.sort((a, b) => {
+          const pa = (a.deps || [])[0] || '', pb = (b.deps || [])[0] || '';
+          return ri === 0 ? a.id.localeCompare(b.id, undefined, { numeric: true }) : (rows[ri - 1].findIndex(x => x.id === pa) - rows[ri - 1].findIndex(x => x.id === pb)) || a.id.localeCompare(b.id, undefined, { numeric: true });
+        }));
         mainHtml = `
           <div class="dag-wrap" id="dagCanvas">
             <svg class="dag-svg" id="dagSvg"></svg>
             <div class="dag-rows">
-              ${stages.map(row => `<div class="dag-row">${row.map(t => `
+              ${rows.filter(Boolean).map(row => `<div class="dag-row">${row.map(t => `
                 <div class="dag-node ${ui.selectedItem?.kind === 'task' && ui.selectedItem.id === t.id ? 'selected' : ''}" data-dag-id="${esc(t.id)}" data-sel-task="${esc(t.id)}">
                   <div style="display:flex;justify-content:space-between;align-items:center"><b style="font-family:var(--mono);font-size:11.5px">${esc(t.id)}</b>${statusBadge(t.status)}</div>
                   <div style="font-size:12.5px;font-weight:500">${esc(t.title)}</div>
-                  <div style="font-size:11px;color:var(--tx-3)">${esc(t.expert)} · ${esc(t.commit || '进行中')}</div>
+                  <div style="font-size:11px;color:var(--tx-3)">${esc(t.expert)} · ${esc(t.settlement?.commit || t.commit || '进行中')}</div>
                 </div>`).join('')}</div>`).join('')}
             </div>
           </div>`;
@@ -2384,7 +2899,7 @@
           <div class="card-head"><h3>Bug</h3><span class="sub">${spBugs.length} 条</span></div>
           ${spBugs.map(b => `
             <div class="dense-row" data-sel-bug="${esc(b.id)}">
-              <div class="dense-main"><strong><span style="font-family:var(--mono);margin-right:6px">${esc(b.id)}</span>${esc(b.summary)}</strong><small>${esc(b.sourceTaskId || b.spec)} · ${esc(b.reporter)}${b.recurrenceOf ? ` · 复发自 ${esc(b.recurrenceOf)}` : ''}</small></div>
+              <div class="dense-main"><strong><span style="font-family:var(--mono);margin-right:6px">${esc(b.id)}</span>${esc(b.summary)}</strong><small>${esc(b.sourceTaskId || b.spec)} · ${esc(b.reporter)}${b.recurrenceOf ? ` · 前序 ${esc(b.recurrenceOf)}` : ''}</small></div>
               <div class="dense-meta">${b.errorType ? `<span class="pill" style="font-family:var(--mono)">${esc(b.errorType)}</span>` : ''}${statusBadge(b.bugStatus, { kind: 'bug', id: b.id })}</div>
               <div></div>
             </div>`).join('')}
@@ -2422,7 +2937,12 @@
     bindCommonEvents(stage);
 
     if (!ui.activeDocPath && ui.specView === 'ac-link') {
-      requestAnimationFrame(() => drawBipartiteWires($('#acLinkCanvas'), $('#acLinkSvg'), acEdges, 'data-ac-anchor'));
+      requestAnimationFrame(() => drawBipartiteWires($('#acLinkCanvas'), $('#acLinkSvg'), acEdges, 'data-ac-anchor', key => {
+        const [kind, id] = key.split(':');
+        if (kind === 'tk') return sp.tasks.find(t => t.id === id)?.status;
+        const ac = sp.goals.flatMap(g => g.acs).find(a => a.id === id);
+        return ac?.status === 'met' ? 'completed' : 'in_progress';
+      }));
     } else if (!ui.activeDocPath && ui.specView === 'dag') {
       requestAnimationFrame(() => drawDagWires($('#dagCanvas'), $('#dagSvg'), sp));
     }
@@ -2433,22 +2953,62 @@
     const cr = canvas.getBoundingClientRect();
     svg.setAttribute('width', canvas.scrollWidth); svg.setAttribute('height', canvas.scrollHeight);
     const byId = Object.fromEntries(sp.tasks.map(t => [t.id, t]));
+    const mkMarker = (id, color) => `<marker id="${id}" viewBox="0 0 10 10" refX="1.5" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M 1.5 1.8 L 8.5 5 L 1.5 8.2 Z" fill="#ffffff" stroke="${color}" stroke-width="1.2" stroke-linejoin="round" /></marker>`;
+    svg.innerHTML = `<defs>${mkMarker('arrG', '#4ade80')}${mkMarker('arrW', '#fbbf24')}${mkMarker('arrR', '#f87171')}${mkMarker('arrN', '#94a3b8')}${mkMarker('arrB', '#93c5fd')}${mkMarker('arrD', '#e5e7eb')}</defs>`;
+    const baseStyle = depId => {
+      const st = byId[depId]?.status;
+      if (st === 'completed') return { color: '#4ade80', marker: 'url(#arrG)' };
+      if (st === 'blocked') return { color: '#f87171', marker: 'url(#arrR)' };
+      return { color: '#94a3b8', marker: 'url(#arrN)' };
+    };
+    const outCount = {}, inCount = {}, outSeen = {}, inSeen = {}, edges = [];
+    sp.tasks.forEach(t => (t.deps || []).forEach(d => { if (byId[d]) { outCount[d] = (outCount[d] || 0) + 1; inCount[t.id] = (inCount[t.id] || 0) + 1; edges.push({ from: d, to: t.id }); } }));
     let paths = '';
-    sp.tasks.forEach(t => {
-      (t.deps || []).forEach(dep => {
-        const f = canvas.querySelector(`[data-dag-id="${CSS.escape(dep)}"]`);
-        const to = canvas.querySelector(`[data-dag-id="${CSS.escape(t.id)}"]`);
-        if (!f || !to) return;
-        const fr = f.getBoundingClientRect(), tr = to.getBoundingClientRect();
-        const x1 = fr.left - cr.left + fr.width / 2, y1 = fr.bottom - cr.top;
-        const x2 = tr.left - cr.left + tr.width / 2, y2 = tr.top - cr.top;
-        const dy = Math.max(16, (y2 - y1) * 0.5);
-        const st = byId[dep]?.status;
-        const col = st === 'completed' ? '#16a34a' : st === 'blocked' ? '#dc2626' : '#94a3b8';
-        paths += `<path d="M ${x1} ${y1} C ${x1} ${y1 + dy}, ${x2} ${y2 - dy}, ${x2} ${y2}" fill="none" stroke="${col}" stroke-width="1.5" />`;
-      });
+    edges.forEach((ed, idx) => {
+      const f = canvas.querySelector(`[data-dag-id="${CSS.escape(ed.from)}"]`);
+      const to = canvas.querySelector(`[data-dag-id="${CSS.escape(ed.to)}"]`);
+      if (!f || !to) return;
+      const fr = f.getBoundingClientRect(), tr = to.getBoundingClientRect();
+      const oi = outSeen[ed.from] || 0; outSeen[ed.from] = oi + 1;
+      const ii = inSeen[ed.to] || 0; inSeen[ed.to] = ii + 1;
+      const oSpread = outCount[ed.from] > 1 ? (oi - (outCount[ed.from] - 1) / 2) * 26 : 0;
+      const iSpread = inCount[ed.to] > 1 ? (ii - (inCount[ed.to] - 1) / 2) * 26 : 0;
+      const x1 = fr.left - cr.left + fr.width / 2 + oSpread + canvas.scrollLeft, y1 = fr.bottom - cr.top + canvas.scrollTop;
+      const x2 = tr.left - cr.left + tr.width / 2 + iSpread + canvas.scrollLeft, y2 = tr.top - cr.top + canvas.scrollTop - 7;
+      const dy = Math.max(18, (y2 - y1) * 0.52);
+      const bs = baseStyle(ed.from);
+      paths += `<path d="M ${x1} ${y1} C ${x1} ${y1 + dy}, ${x2} ${y2 - dy}, ${x2} ${y2}" fill="none" stroke="${bs.color}" stroke-width="1.15" stroke-linecap="round" marker-end="${bs.marker}" data-ei="${idx}" data-df="${esc(ed.from)}" data-dt="${esc(ed.to)}" />`;
     });
-    svg.innerHTML = paths;
+    svg.innerHTML += paths;
+    const HL = ['hl', 'hl-pass', 'hl-wait', 'hl-block', 'dim'];
+    const stClass = st => st === 'completed' ? 'hl-pass' : st === 'blocked' ? 'hl-block' : 'hl-wait';
+    const nodes = canvas.querySelectorAll('[data-dag-id]');
+    const hl = seed => {
+      const anc = new Set(), ancE = new Set(), desc = new Set(), descE = new Set();
+      let frontier = new Set([seed]);
+      while (frontier.size) { const next = new Set(); edges.forEach((e, i) => { if (frontier.has(e.to) && !ancE.has(i)) { ancE.add(i); if (!anc.has(e.from)) { anc.add(e.from); next.add(e.from); } } }); frontier = next; }
+      frontier = new Set([seed]);
+      while (frontier.size) { const next = new Set(); edges.forEach((e, i) => { if (frontier.has(e.from) && !descE.has(i)) { descE.add(i); if (!desc.has(e.to)) { desc.add(e.to); next.add(e.to); } } }); frontier = next; }
+      nodes.forEach(el => {
+        const id = el.dataset.dagId;
+        el.classList.remove(...HL);
+        if (id === seed || desc.has(id)) el.classList.add('hl');
+        else if (anc.has(id)) el.classList.add(stClass(byId[id]?.status));
+        else el.classList.add('dim');
+      });
+      svg.querySelectorAll('path[data-ei]').forEach(p => {
+        const i = Number(p.dataset.ei), st = byId[p.dataset.df]?.status;
+        if (ancE.has(i)) { p.setAttribute('stroke', st === 'completed' ? '#4ade80' : st === 'blocked' ? '#f87171' : '#fbbf24'); p.setAttribute('stroke-width', '1.4'); p.setAttribute('marker-end', st === 'completed' ? 'url(#arrG)' : st === 'blocked' ? 'url(#arrR)' : 'url(#arrW)'); }
+        else if (descE.has(i)) { p.setAttribute('stroke', '#93c5fd'); p.setAttribute('stroke-width', '1.4'); p.setAttribute('marker-end', 'url(#arrB)'); }
+        else { p.setAttribute('stroke', '#e5e7eb'); p.setAttribute('stroke-width', '1'); p.setAttribute('marker-end', 'url(#arrD)'); }
+      });
+    };
+    const clr = () => {
+      nodes.forEach(el => el.classList.remove(...HL));
+      svg.querySelectorAll('path[data-ei]').forEach(p => { const bs = baseStyle(p.dataset.df); p.setAttribute('stroke', bs.color); p.setAttribute('stroke-width', '1.15'); p.setAttribute('marker-end', bs.marker); });
+    };
+    nodes.forEach(el => { el.onmouseenter = () => hl(el.dataset.dagId); el.onmouseleave = clr; });
+    canvas.onmouseleave = clr;
   }
 
   /* ── Shared Actions & Bindings ─────────────────────────── */
@@ -2487,6 +3047,8 @@
     stage.querySelectorAll('[data-tree-toggle]').forEach(el => el.onclick = e => {
       e.stopPropagation(); const k = el.dataset.treeToggle; ui.collapsedTree[k] = !ui.collapsedTree[k]; renderAll();
     });
+    stage.querySelectorAll('[data-tree-more]').forEach(el => el.onclick = e => { e.stopPropagation(); ui.treeMore[el.dataset.treeMore] = true; renderAll(); });
+    stage.querySelectorAll('[data-page]').forEach(el => el.onclick = e => { e.stopPropagation(); const [key, dir] = el.dataset.page.split(':'); ui.pages[key] = Math.max(0, (ui.pages[key] || 0) + Number(dir)); renderAll(); });
     stage.querySelectorAll('[data-open-rm]').forEach(el => el.onclick = e => {
       if (e.target.closest('[data-tree-toggle]')) return;
       e.stopPropagation(); ui.nav = 'projects'; ui.specSlug = null; ui.activeDocPath = null; ui.roadmapSlug = el.dataset.openRm; ui.projTab = 'roadmap'; renderAll();
@@ -2516,9 +3078,13 @@
     });
     stage.querySelectorAll('[data-quick-dispatch]').forEach(el => el.onclick = e => { e.stopPropagation(); toast(`已派发 ${el.dataset.quickDispatch} 就绪任务`); });
     stage.querySelectorAll('[data-bug-fix]').forEach(el => el.onclick = e => { e.stopPropagation(); toast(`已为 ${el.dataset.bugFix} 生成修复任务卡`); });
-    // Opening a doc ALWAYS renders WIDE in center canvas!
     stage.querySelectorAll('[data-open-doc]').forEach(el => el.onclick = e => {
-      e.stopPropagation(); ui.activeDocPath = el.dataset.openDoc; renderAll();
+      e.stopPropagation(); openDocSequenceDialog([el.dataset.openDoc]);
+    });
+    stage.querySelectorAll('[data-doc-seq]').forEach(el => el.onclick = e => {
+      e.stopPropagation();
+      const [acId, acText, taskId] = (el.dataset.docOwner || '||').split('|');
+      openDocSequenceDialog(el.dataset.docSeq.split('|'), Number(el.dataset.docIdx) || 0, acId ? { kind: 'ac', id: acId, text: acText, taskId } : null);
     });
     stage.querySelectorAll('[data-sel-worker]').forEach(el => el.onclick = e => {
       e.stopPropagation(); ui.selectedItem = { kind: 'worker', id: el.dataset.selWorker }; renderAll();
@@ -2586,9 +3152,7 @@
 
   $('#btnBrand').onclick = () => { ui.nav = 'projects'; ui.specSlug = null; ui.activeDocPath = null; ui.projTab = 'overview'; renderAll(); };
   $('#btnProjSwitch').onclick = e => { e.stopPropagation(); $('#projPop').hidden = !$('#projPop').hidden; };
-  document.addEventListener('click', () => { $('#projPop').hidden = true; });
-  $('#btnSyncPill').onclick = () => { ui.syncPending = 0; toast('已同步技能短桩与专家定义到各宿主 Agent'); renderAll(); };
-  $('#btnCmd').onclick = openCmd;
+  document.addEventListener('click', (e) => { $('#projPop').hidden = true; if (ui.bugTypeOpen && !e.target.closest('.msel-wrap')) { ui.bugTypeOpen = false; renderAll(); } });  $('#btnCmd').onclick = openCmd;
   $('#sbDecisions').onclick = () => { ui.nav = 'projects'; ui.specSlug = null; ui.activeDocPath = null; ui.projTab = 'overview'; renderAll(); };
   $('#cmdModal').onclick = e => { if (e.target.id === 'cmdModal') closeCmd(); };
   $('#nodeDialog').onclick = e => { if (e.target.id === 'nodeDialog') closeNodeDialog(); };
