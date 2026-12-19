@@ -206,6 +206,8 @@ fn run_gate(root: &Path) -> ExitCode {
     let mut steps = run_lint_steps(root, sg.as_deref(), &stamp);
     steps.extend(run_cargo_steps(root, &cargo, &stamp));
 
+    clean_test_pdbs(root);
+
     println!("\n================ 质量门汇总 ================");
     let mut failed = Vec::new();
     for step in &steps {
@@ -242,6 +244,72 @@ fn run_gate(root: &Path) -> ExitCode {
 
 fn utc_stamp() -> String {
     Utc::now().format("%Y%m%dT%H%M%SZ").to_string()
+}
+
+fn collect_test_pdb_files(target_root: &Path) -> Vec<PathBuf> {
+    let mut pdbs = Vec::new();
+    let Ok(profiles) = std::fs::read_dir(target_root) else {
+        return pdbs;
+    };
+    for profile in profiles.flatten() {
+        let Ok(builds) = std::fs::read_dir(profile.path().join("build")) else {
+            continue;
+        };
+        for package in builds.flatten() {
+            let Ok(hashes) = std::fs::read_dir(package.path()) else {
+                continue;
+            };
+            for hash in hashes.flatten() {
+                let Ok(outputs) = std::fs::read_dir(hash.path().join("out")) else {
+                    continue;
+                };
+                pdbs.extend(outputs.flatten().map(|entry| entry.path()).filter(
+                    |path| matches!(path.extension(), Some(ext) if ext.eq_ignore_ascii_case("pdb")),
+                ));
+            }
+        }
+    }
+    pdbs
+}
+
+#[expect(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "报告测试 PDB 回收结果与不可删除文件的告警"
+)]
+fn clean_test_pdbs(root: &Path) {
+    let target_root =
+        env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), PathBuf::from);
+    let mut removed = 0_u64;
+    let mut freed_bytes = 0_u64;
+    let mut warnings = Vec::new();
+
+    for path in collect_test_pdb_files(&target_root) {
+        let len = std::fs::metadata(&path).map_or_default(|meta| meta.len());
+        match std::fs::remove_file(&path) {
+            Ok(()) => {
+                removed += 1;
+                freed_bytes += len;
+            }
+            Err(err) => warnings.push(format!("{}: {err}", path.display())),
+        }
+    }
+    if warnings.is_empty() && removed == 0 && !target_root.join("build").exists() {
+        eprintln!(
+            "warn[pdb-clean]: 读 {} 失败，跳过测试 PDB 回收",
+            target_root.display()
+        );
+        return;
+    }
+
+    for warning in &warnings {
+        eprintln!("warn[pdb-clean]: 未能删除 {warning}");
+    }
+    println!(
+        "==> 测试 PDB 回收：删除 {removed} 个文件，释放 {} MB（{} 条告警）",
+        freed_bytes / (1024 * 1024),
+        warnings.len()
+    );
 }
 
 const GATE_LOG_TTL: chrono::Duration = chrono::Duration::minutes(30);
