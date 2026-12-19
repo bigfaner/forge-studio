@@ -142,9 +142,20 @@ fn canvas_fill(svg: &str) -> Option<String> {
 fn assert_text_fill_differs_from_background(svg: &str) {
     let background = canvas_fill(svg).expect("渲染结果应有画布底色 rect");
     let texts = text_nodes(svg);
-    assert!(
-        texts.iter().any(|text| text.fill().is_some()),
-        "渲染结果没有任何带 fill 的 <text>"
+    let filled = texts
+        .iter()
+        .filter_map(|text| text.fill().map(|fill| (text.content.as_str(), fill)))
+        .collect::<Vec<_>>();
+    let distinct = filled.iter().find(|(_, fill)| *fill != background);
+    assert_ne!(
+        distinct,
+        None,
+        "渲染结果没有任何 <text>，或所有文字 fill 都被压成背景 fill={background}：{}",
+        filled
+            .iter()
+            .map(|(content, fill)| format!("{content}={fill}"))
+            .collect::<Vec<_>>()
+            .join(", ")
     );
     for text in &texts {
         let Some(fill) = text.fill() else {
