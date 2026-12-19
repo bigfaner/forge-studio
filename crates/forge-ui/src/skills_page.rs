@@ -1,17 +1,27 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use forge_agents::{AGENTS, SKILLS, ViewStatus};
-use gpui_kit::component::input::{InputEvent, InputState};
+use chrono::Utc;
+use forge_agents::capabilities::{self, CapabilityKind, EntryStatus};
+use forge_agents::install::{AssetEnv, SkillRef, install_skill};
+use forge_agents::{AGENTS, Agent, SKILLS, ViewStatus};
+use gpui_kit::component::button::Button;
+use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-use gpui_kit::component::{ActiveTheme as _, IndexPath, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FontWeight,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
-    Subscription, TestSupportExt as _, Window, div, px,
+    MouseUpEvent, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled, Subscription, TestSupportExt as _, Window, div, px,
 };
 
 use crate::Studio;
@@ -27,6 +37,7 @@ pub enum SkillView {
 }
 
 pub const VIEW_OPTIONS: [&str; 3] = ["源文", "Markdown 预览", "Agent 渲染"];
+pub const EDIT_VIEW_OPTIONS: [&str; 2] = ["源文", "Markdown 预览"];
 
 type AgentSelectState = SelectState<Vec<&'static str>>;
 
@@ -62,7 +73,11 @@ pub struct SkillsState {
     pub panel: widgets::FloatingPanelState,
     pub edit: Option<EditDraft>,
     pub install_pick: Option<InstallPick>,
+    pub delete_pick: Option<String>,
     pub reports: Vec<ReportLine>,
+    pub busy: bool,
+    pub save_error: Option<String>,
+    pub adding_file: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -70,11 +85,105 @@ pub struct EditDraft {
     pub name: String,
     pub files: BTreeMap<PathBuf, String>,
     pub is_new: bool,
+    pub active: PathBuf,
+}
+
+impl EditDraft {
+    #[must_use]
+    pub fn new_draft(name: &str) -> Self {
+        let mut files = BTreeMap::new();
+        files.insert(PathBuf::from("SKILL.md"), draft_template(name));
+        Self {
+            name: name.to_string(),
+            files,
+            is_new: true,
+            active: PathBuf::from("SKILL.md"),
+        }
+    }
+
+    #[must_use]
+    pub fn existing(name: &str, files: BTreeMap<PathBuf, String>) -> Self {
+        Self {
+            name: name.to_string(),
+            files,
+            is_new: false,
+            active: PathBuf::from("SKILL.md"),
+        }
+    }
+}
+
+#[must_use]
+pub fn draft_template(name: &str) -> String {
+    format!("---\nname: {name}\ndescription: \n---\n\n")
+}
+
+#[must_use]
+pub fn with_frontmatter_name(source: &str, name: &str) -> String {
+    let Some(rest) = source.strip_prefix("---\n") else {
+        return source.to_string();
+    };
+    let Some(closing) = rest.find("\n---") else {
+        return source.to_string();
+    };
+    let front = &rest[..closing];
+    let rewritten: String = front
+        .lines()
+        .map(|line| {
+            if line.trim_start().starts_with("name:") {
+                format!("name: {name}")
+            } else {
+                line.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("---\n{rewritten}{}", &rest[closing..])
+}
+
+#[must_use]
+pub fn file_template(rel: &Path) -> String {
+    match rel.extension().and_then(|ext| ext.to_str()) {
+        Some("json") => "{\n}\n".to_string(),
+        Some("md") => rel
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .map_or_else(String::new, |stem| format!("# {stem}\n")),
+        _ => format!("# {}\n", rel.display()),
+    }
+}
+
+pub fn validate_rel_path(input: &str) -> Result<PathBuf, String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err("路径为空".to_string());
+    }
+    let normalized = trimmed.replace('\\', "/");
+    if normalized.starts_with('/') {
+        return Err("路径不允许绝对路径".to_string());
+    }
+    if normalized.contains(':') {
+        return Err("路径不允许盘符".to_string());
+    }
+    let path = PathBuf::from(&normalized);
+    if path
+        .components()
+        .any(|component| component == std::path::Component::ParentDir)
+    {
+        return Err("路径不允许 ..".to_string());
+    }
+    Ok(path)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickMode {
+    Install,
+    Uninstall,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct InstallPick {
     pub name: String,
+    pub mode: PickMode,
     pub selected: BTreeSet<usize>,
 }
 
@@ -96,6 +205,14 @@ pub struct ReportLine {
     pub text: String,
 }
 
+#[derive(Clone, Debug)]
+pub enum WriteJob {
+    InstallBuiltin { name: String, agents: Vec<usize> },
+    InstallCustom { name: String, agents: Vec<usize> },
+    Uninstall { name: String, agents: Vec<usize> },
+    Delete { name: String, agents: Vec<usize> },
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum SkillsEvent {
     Select(Option<String>),
@@ -107,10 +224,21 @@ pub enum SkillsEvent {
     BeginEdit(EditDraft),
     UpdateDraft(EditDraft),
     Save,
+    SaveFailed(String),
     CancelEdit,
+    SelectDraftFile(PathBuf),
+    SetDraftName(String),
+    SetDraftSource(String),
+    ToggleAddFile(bool),
+    CommitNewFile(PathBuf),
     ToggleEnabled { name: String, enabled: bool },
     PickAgents(Vec<usize>),
     ConfirmInstall,
+    BeginDelete(String),
+    CancelDelete,
+    ConfirmDelete,
+    SetBusy(bool),
+    AppendReports(Vec<ReportLine>),
     DismissReports,
 }
 
@@ -125,11 +253,19 @@ impl SkillsState {
             panel: widgets::FloatingPanelState::docked(),
             edit: None,
             install_pick: None,
+            delete_pick: None,
             reports: Vec::new(),
+            busy: false,
+            save_error: None,
+            adding_file: false,
         }
     }
 
     #[must_use]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "事件归约一一对应，拆分会割裂状态机语义"
+    )]
     pub fn apply(self, event: SkillsEvent, entries: &[Entry]) -> Self {
         let mut state = self;
         match event {
@@ -152,13 +288,64 @@ impl SkillsState {
                 state.panel.dx = (state.panel.dx - dx).max(0.0);
                 state.panel.dy = (state.panel.dy - dy).max(0.0);
             }
-            SkillsEvent::BeginEdit(draft) => state.edit = Some(draft),
+            SkillsEvent::BeginEdit(draft) => {
+                state.edit = Some(draft);
+                state.save_error = None;
+                state.adding_file = false;
+                state.view = SkillView::Source;
+            }
             SkillsEvent::UpdateDraft(draft) => {
                 if editing_entry_matches(state.edit.as_ref(), &draft.name) {
                     state.edit = Some(draft);
                 }
             }
-            SkillsEvent::Save | SkillsEvent::CancelEdit => state.edit = None,
+            SkillsEvent::Save => {
+                state.edit = None;
+                state.save_error = None;
+            }
+            SkillsEvent::SaveFailed(reason) => state.save_error = Some(reason),
+            SkillsEvent::CancelEdit => {
+                state.edit = None;
+                state.save_error = None;
+                state.adding_file = false;
+            }
+            SkillsEvent::SelectDraftFile(path) => {
+                if let Some(edit) = &mut state.edit
+                    && edit.files.contains_key(&path)
+                {
+                    edit.active = path;
+                }
+            }
+            SkillsEvent::SetDraftName(name) => {
+                if let Some(edit) = &mut state.edit
+                    && edit.is_new
+                {
+                    edit.name.clone_from(&name);
+                    let source = edit
+                        .files
+                        .entry(PathBuf::from("SKILL.md"))
+                        .or_insert_with(|| draft_template(&name));
+                    *source = with_frontmatter_name(source, &name);
+                }
+            }
+            SkillsEvent::SetDraftSource(source) => {
+                if let Some(edit) = &mut state.edit
+                    && let Some(existing) = edit.files.get_mut(&edit.active)
+                {
+                    *existing = source;
+                }
+            }
+            SkillsEvent::ToggleAddFile(open) => state.adding_file = open,
+            SkillsEvent::CommitNewFile(path) => {
+                if let Some(edit) = &mut state.edit
+                    && !edit.files.contains_key(&path)
+                {
+                    let template = file_template(&path);
+                    edit.files.insert(path.clone(), template);
+                    edit.active = path;
+                }
+                state.adding_file = false;
+            }
             SkillsEvent::ToggleEnabled { name, enabled } => {
                 state.reports.push(ReportLine {
                     ok: true,
@@ -174,7 +361,18 @@ impl SkillsState {
                     toggle_pick(pick, &indices);
                 }
             }
-            SkillsEvent::ConfirmInstall => state.install_pick = None,
+            SkillsEvent::ConfirmInstall => {
+                state.install_pick = None;
+                state.busy = true;
+            }
+            SkillsEvent::BeginDelete(name) => state.delete_pick = Some(name),
+            SkillsEvent::CancelDelete => state.delete_pick = None,
+            SkillsEvent::ConfirmDelete => {
+                state.delete_pick = None;
+                state.busy = true;
+            }
+            SkillsEvent::SetBusy(busy) => state.busy = busy,
+            SkillsEvent::AppendReports(lines) => state.reports.extend(lines),
             SkillsEvent::DismissReports => state.reports.clear(),
         }
         state
@@ -197,14 +395,81 @@ impl SkillsState {
     }
 }
 
+#[must_use]
+pub fn tree_nodes(files: &BTreeMap<PathBuf, String>) -> Vec<widgets::FileNode> {
+    let mut paths: BTreeSet<PathBuf> = BTreeSet::new();
+    for path in files.keys() {
+        let mut ancestors = PathBuf::new();
+        for component in path.components() {
+            ancestors.push(component);
+            paths.insert(ancestors.clone());
+        }
+    }
+    paths
+        .into_iter()
+        .map(|path| widgets::FileNode {
+            depth: path.components().count().saturating_sub(1),
+            rel: path.display().to_string(),
+            name: path.file_name().map_or_else(
+                || path.display().to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            ),
+        })
+        .collect()
+}
+
+#[must_use]
+pub fn installed_agents(entry: &Entry) -> Vec<usize> {
+    entry
+        .statuses
+        .iter()
+        .enumerate()
+        .filter(|(_, status)| **status != EntryStatus::Missing)
+        .map(|(ix, _)| ix)
+        .collect()
+}
+
+#[must_use]
+pub fn pending_uninstall_agents(entry: &Entry) -> Vec<usize> {
+    entry
+        .statuses
+        .iter()
+        .enumerate()
+        .filter(|(_, status)| **status == EntryStatus::PendingUninstall)
+        .map(|(ix, _)| ix)
+        .collect()
+}
+
+#[must_use]
+pub fn default_install_selection(entry: &Entry) -> BTreeSet<usize> {
+    entry
+        .statuses
+        .iter()
+        .enumerate()
+        .filter(|(_, status)| {
+            matches!(
+                **status,
+                EntryStatus::Missing | EntryStatus::Stale | EntryStatus::Unknown
+            )
+        })
+        .map(|(ix, _)| ix)
+        .collect()
+}
+
 pub struct SkillsPage {
     state: SkillsState,
     search: Entity<InputState>,
+    name_input: Entity<InputState>,
+    tree_input: Entity<InputState>,
+    source_area: Entity<TextareaState>,
     agent_select: Entity<AgentSelectState>,
     panel_ctl: widgets::FloatingPanelCtl,
     panel_drag: Option<(f32, f32)>,
     panel_moved: f32,
     _search_events: Subscription,
+    _name_events: Subscription,
+    _tree_events: Subscription,
+    _source_events: Subscription,
 }
 
 impl std::fmt::Debug for SkillsPage {
@@ -220,6 +485,10 @@ impl EventEmitter<NavEvent> for SkillsPage {}
 pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entity<SkillsPage> {
     let entries = catalog::skills();
     let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索技能…"));
+    let name_input =
+        cx.new(|cx| InputState::new(window, cx).placeholder("技能标识（小写字母、数字、连字符）"));
+    let tree_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入文件名，回车创建"));
+    let source_area = cx.new(|cx| TextareaState::new(window, cx).rows(18));
     let mut state = SkillsState::initial(&entries);
     if let Some(name) = &seed.selection {
         state = state.apply(SkillsEvent::Select(Some(name.clone())), &entries);
@@ -248,14 +517,56 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> 
                 }
             },
         );
+        let name_events = cx.subscribe(
+            &name_input,
+            |page, _, event: &InputEvent, cx: &mut Context<SkillsPage>| {
+                if matches!(event, InputEvent::Change) {
+                    let name = page.name_input.read(cx).value().to_string();
+                    page.state = page
+                        .state
+                        .clone()
+                        .apply(SkillsEvent::SetDraftName(name), &catalog::skills());
+                    cx.notify();
+                }
+            },
+        );
+        let tree_events = cx.subscribe_in(
+            &tree_input,
+            window,
+            |page, _, event: &InputEvent, window: &mut Window, cx: &mut Context<SkillsPage>| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    let raw = page.tree_input.read(cx).value().to_string();
+                    page.commit_new_file(&raw, window, cx);
+                }
+            },
+        );
+        let source_events = cx.subscribe(
+            &source_area,
+            |page, _, event: &InputEvent, cx: &mut Context<SkillsPage>| {
+                if matches!(event, InputEvent::Change) {
+                    let source = page.source_area.read(cx).value().to_string();
+                    page.state = page
+                        .state
+                        .clone()
+                        .apply(SkillsEvent::SetDraftSource(source), &catalog::skills());
+                    cx.notify();
+                }
+            },
+        );
         SkillsPage {
             state,
             search,
+            name_input,
+            tree_input,
+            source_area,
             agent_select,
             panel_ctl: widgets::FloatingPanelCtl::default(),
             panel_drag: None,
             panel_moved: 0.0,
             _search_events: search_events,
+            _name_events: name_events,
+            _tree_events: tree_events,
+            _source_events: source_events,
         }
     })
 }
@@ -304,13 +615,53 @@ fn agent_render_block(cx: &App, view: &forge_agents::SkillView) -> AnyElement {
     }
 }
 
-fn detail_head(cx: &App, name: &str, badges: &[widgets::InstallBadge]) -> AnyElement {
+type DetailAction = dyn Fn(&Entry, &mut Window, &mut App);
+
+fn detail_head(
+    cx: &App,
+    root: &Path,
+    entry: &Entry,
+    busy: bool,
+    on_delete: &std::rc::Rc<DetailAction>,
+    on_install: &std::rc::Rc<DetailAction>,
+) -> AnyElement {
     let theme = cx.theme();
     let mono = theme.mono_font_family.clone();
+    let muted = theme.muted_foreground;
     let popover = theme.popover;
     let border = theme.border;
+    let builtin = entry.origin == catalog::Origin::Builtin;
+    let uninstalling = !pending_uninstall_agents(entry).is_empty();
+    let install_id = SharedString::from(format!("skill-install-{}", entry.name));
+    let delete_id = SharedString::from(format!("skill-delete-{}", entry.name));
+    let install_disabled = busy || (!builtin && !entry.enabled && !uninstalling);
+    let entry = entry.clone();
+    let entry_for_delete = entry.clone();
+    let on_delete = std::rc::Rc::clone(on_delete);
+    let on_install = std::rc::Rc::clone(on_install);
+    let digest_row = h_flex()
+        .gap_1()
+        .when_some(entry.canonical.as_deref(), |row, digest| {
+            let prefix: String = digest.chars().take(8).collect();
+            row.child(
+                div()
+                    .font_family(mono.clone())
+                    .text_size(px(10.5))
+                    .text_color(muted)
+                    .child(format!("sha {prefix}")),
+            )
+        })
+        .when(!builtin && !entry.enabled, |row| {
+            row.child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(muted)
+                    .child("已禁用，启用后可安装"),
+            )
+        });
     h_flex()
         .flex_shrink_0()
+        .flex_wrap()
         .px(px(16.))
         .py(px(12.))
         .gap_2()
@@ -322,13 +673,122 @@ fn detail_head(cx: &App, name: &str, badges: &[widgets::InstallBadge]) -> AnyEle
                 .font_family(mono)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(15.))
-                .child(name.to_string()),
+                .child(entry.name.clone()),
         )
-        .child(widgets::install_badges(cx, badges))
-        .child(widgets::pill(cx, widgets::PillVariant::Default, "内置"))
+        .when(builtin, |head| {
+            head.child(widgets::install_badges(cx, &skill_badges(root, &entry.name)))
+        })
+        .when(!builtin, |head| {
+            head.child(widgets::status_pills(
+                cx,
+                &catalog::agent_display_names(),
+                &entry.statuses,
+            ))
+        })
+        .child(digest_row)
+        .child(
+            h_flex()
+                .ml_auto()
+                .items_center()
+                .gap_2()
+                .child(
+                    Button::new(install_id)
+                        .small()
+                        .primary()
+                        .label(if uninstalling {
+                            "从 Agent 卸载"
+                        } else {
+                            "安装到 Agent"
+                        })
+                        .disabled(install_disabled)
+                        .on_click({
+                            let on_install = std::rc::Rc::clone(&on_install);
+                            let entry = entry.clone();
+                            move |_, window, cx| on_install(&entry, window, cx)
+                        }),
+                )
+                .when(!builtin, |row| {
+                    row.child(
+                        Button::new(delete_id)
+                            .small()
+                            .danger()
+                            .label("删除")
+                            .disabled(busy)
+                            .on_click({
+                                let on_delete = std::rc::Rc::clone(&on_delete);
+                                let entry = entry_for_delete.clone();
+                                move |_, window, cx| on_delete(&entry, window, cx)
+                            }),
+                    )
+                }),
+        )
         .into_any_element()
 }
 
+fn entry_toggle(page: Entity<SkillsPage>, name: String, enabled: bool) -> AnyElement {
+    Switch::new(SharedString::from(format!("skill-toggle-{name}")))
+        .small()
+        .checked(enabled)
+        .tooltip("启用/禁用")
+        .on_click(move |checked: &bool, _, cx: &mut App| {
+            page.update(cx, |page, cx| page.toggle_enabled(&name, *checked, cx));
+        })
+        .into_any_element()
+}
+#[expect(
+    clippy::too_many_arguments,
+    reason = "对话框行是纯渲染函数，参数均为渲染所需上下文"
+)]
+fn install_pick_row(
+    page: &gpui_kit::WeakEntity<SkillsPage>,
+    ix: usize,
+    agent: &'static str,
+    enabled: bool,
+    checked: bool,
+    status: Option<EntryStatus>,
+    border: gpui_kit::Hsla,
+    cx: &mut App,
+) -> AnyElement {
+    let mut row = h_flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .px(px(10.))
+        .py(px(6.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(border);
+    row = if enabled {
+        row.child(
+            Checkbox::new(SharedString::from(format!("skill-install-opt-{ix}")))
+                .small()
+                .label(agent)
+                .checked(checked)
+                .on_click({
+                    let page = page.clone();
+                    move |_, _, cx| {
+                        page.update(cx, |page, cx| page.pick_agent(ix, cx)).ok();
+                    }
+                }),
+        )
+    } else {
+        row.child(
+            div()
+                .text_size(px(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(agent),
+        )
+    };
+    if let Some(status) = status {
+        row = row.child(widgets::pill(
+            cx,
+            widgets::status_pill_variant(status),
+            widgets::status_word(status),
+        ));
+    }
+    row.into_any_element()
+}
 impl SkillsPage {
     fn render_toolbar(
         &mut self,
@@ -429,6 +889,441 @@ impl SkillsPage {
         cx.notify();
     }
 
+    fn sync_edit_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.state.edit.clone() else {
+            return;
+        };
+        self.name_input.update(cx, |input, cx| {
+            input.set_value(edit.name.as_str(), window, cx);
+        });
+        let source = edit.files.get(&edit.active).map_or("", String::as_str);
+        self.source_area.update(cx, |area, cx| {
+            area.set_value(source, window, cx);
+        });
+        self.tree_input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+        });
+    }
+
+    pub fn begin_edit(&mut self, draft: EditDraft, window: &mut Window, cx: &mut Context<Self>) {
+        self.state = self
+            .state
+            .clone()
+            .apply(SkillsEvent::BeginEdit(draft), &catalog::skills());
+        self.sync_edit_inputs(window, cx);
+        cx.notify();
+    }
+
+    fn begin_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.begin_edit(EditDraft::new_draft(""), window, cx);
+    }
+
+    pub fn cancel_edit(&mut self, cx: &mut Context<Self>) {
+        self.state = self
+            .state
+            .clone()
+            .apply(SkillsEvent::CancelEdit, &catalog::skills());
+        cx.notify();
+    }
+
+    fn save_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(edit) = self.state.edit.clone() else {
+            return;
+        };
+        let home = catalog::forge_home();
+        let files: BTreeMap<PathBuf, Vec<u8>> = edit
+            .files
+            .iter()
+            .map(|(path, text)| (path.clone(), text.clone().into_bytes()))
+            .collect();
+        let outcome = (|| {
+            if edit.is_new {
+                capabilities::create_skill(&home, &edit.name)?;
+            }
+            capabilities::save_skill(&home, &edit.name, &files)
+        })();
+        match outcome {
+            Ok(()) => {
+                self.state = self
+                    .state
+                    .clone()
+                    .apply(SkillsEvent::Save, &catalog::skills());
+                self.state.reports.push(ReportLine {
+                    ok: true,
+                    text: format!("已保存技能 {}", edit.name),
+                });
+            }
+            Err(error) => {
+                self.state = self.state.clone().apply(
+                    SkillsEvent::SaveFailed(error.to_string()),
+                    &catalog::skills(),
+                );
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn commit_new_file(&mut self, raw: &str, _window: &mut Window, cx: &mut Context<Self>) {
+        match validate_rel_path(raw) {
+            Ok(path) => {
+                self.state = self
+                    .state
+                    .clone()
+                    .apply(SkillsEvent::CommitNewFile(path), &catalog::skills());
+            }
+            Err(reason) => {
+                self.state.reports.push(ReportLine {
+                    ok: false,
+                    text: format!("路径越界：{reason}"),
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    fn toggle_enabled(&mut self, name: &str, enabled: bool, cx: &mut Context<Self>) {
+        let home = catalog::forge_home();
+        match capabilities::set_enabled(&home, CapabilityKind::Skill, name, enabled) {
+            Ok(()) => {
+                self.state = self.state.clone().apply(
+                    SkillsEvent::ToggleEnabled {
+                        name: name.to_string(),
+                        enabled,
+                    },
+                    &catalog::skills(),
+                );
+            }
+            Err(error) => self.state.reports.push(ReportLine {
+                ok: false,
+                text: error.to_string(),
+            }),
+        }
+        cx.notify();
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "删除确认对话框的落点行、文案与确认动作一体成形，拆分会散落上下文"
+    )]
+    fn open_delete_dialog(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.busy {
+            return;
+        }
+        let Some(entry) = catalog::skills()
+            .iter()
+            .find(|entry| entry.name == name)
+            .cloned()
+        else {
+            return;
+        };
+        self.state = self.state.clone().apply(
+            SkillsEvent::BeginDelete(name.to_string()),
+            &catalog::skills(),
+        );
+        cx.notify();
+        let page = cx.entity().downgrade();
+        let scope = catalog::user_root();
+        let agents = catalog::agent_display_names();
+        let installed = installed_agents(&entry);
+        let count = installed.len();
+        let label = if count > 0 {
+            format!("删除并卸载 ({count})")
+        } else {
+            "删除".to_string()
+        };
+        let border = cx.theme().border;
+        let mono = cx.theme().mono_font_family.clone();
+        let muted = cx.theme().muted_foreground;
+        let name = name.to_string();
+        let entry_name = entry.name.clone();
+        window.open_dialog(cx, move |dialog, _, cx: &mut App| {
+            let rows: Vec<AnyElement> = installed
+                .iter()
+                .map(|&ix| {
+                    let definition = AGENTS[ix].definition();
+                    let path = definition
+                        .install
+                        .layout(forge_agents::Scope::User)
+                        .skill_dir
+                        .resolve(&scope)
+                        .join(&entry_name);
+                    h_flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap_2()
+                        .px(px(10.))
+                        .py(px(6.))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(border)
+                        .child(widgets::pill(cx, widgets::PillVariant::Default, agents[ix]))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .font_family(mono.clone())
+                                .text_size(px(11.5))
+                                .text_ellipsis()
+                                .child(path.display().to_string()),
+                        )
+                        .into_any_element()
+                })
+                .collect();
+            dialog
+                .w(px(560.))
+                .title(format!("删除「{name}」"))
+                .child(
+                    v_flex()
+                        .p_4()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .child("将删除正本（技能为整目录树）。"),
+                        )
+                        .when(!rows.is_empty(), |block| {
+                            block
+                                .child(
+                                    div().text_size(px(12.)).child(
+                                        "将从以下 Agent 级联卸载（只卸技能/专家资产，不动 MCP、hooks、托管块）：",
+                                    ),
+                                )
+                                .children(rows)
+                        })
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(muted)
+                                .child(
+                                    "删除后正本与各 Agent 落点一并移除，不可撤销；落点删除前不做备份。",
+                                ),
+                        ),
+                )
+                .footer(
+                    DialogFooter::new()
+                        .gap_2()
+                        .child(DialogClose::new().child(
+                            Button::new("skill-delete-cancel").small().label("取消"),
+                        ))
+                        .child(DialogAction::new().child(
+                            Button::new("skill-delete-confirm")
+                                .small()
+                                .danger()
+                                .label(label.clone()),
+                        )),
+                )
+                .on_ok({
+                    let page = page.clone();
+                    let name = std::rc::Rc::new(name.clone());
+                    let installed = std::rc::Rc::new(installed.clone());
+                    move |_, _, cx| {
+                        let _ = page.update(cx, |page, cx| page.confirm_delete((*name).clone(), (*installed).clone(), cx));
+                        true
+                    }
+                })
+        });
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "安装对话框的逐 Agent 复选行、禁用说明与确认动作一体成形，拆分会散落上下文"
+    )]
+    fn open_install_dialog(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.busy {
+            return;
+        }
+        let Some(entry) = catalog::skills()
+            .iter()
+            .find(|entry| entry.name == name)
+            .cloned()
+        else {
+            return;
+        };
+        let uninstalling = !pending_uninstall_agents(&entry).is_empty();
+        let mode = if uninstalling {
+            PickMode::Uninstall
+        } else {
+            PickMode::Install
+        };
+        let default_selected = if uninstalling {
+            installed_agents(&entry).into_iter().collect()
+        } else {
+            default_install_selection(&entry)
+        };
+        let builtin = entry.origin == catalog::Origin::Builtin;
+        let name = name.to_string();
+        self.state.install_pick = Some(InstallPick {
+            name: name.clone(),
+            mode,
+            selected: default_selected,
+        });
+        cx.notify();
+        let page = cx.entity().downgrade();
+        let agents = catalog::agent_display_names();
+        let statuses = entry.statuses.clone();
+        let enabled = entry.enabled || builtin || uninstalling;
+        let border = cx.theme().border;
+        window.open_dialog(cx, move |dialog, _, cx: &mut App| {
+            let selected_count = page.upgrade().map_or(0, |page| {
+                page.read(cx)
+                    .state
+                    .install_pick
+                    .as_ref()
+                    .map_or(0, |pick| pick.selected.len())
+            });
+            let verb = if mode == PickMode::Uninstall {
+                "执行卸载"
+            } else {
+                "立即安装"
+            };
+            let label = format!("{verb} ({selected_count})");
+            let ok_id = if mode == PickMode::Uninstall {
+                "skill-install-uninstall"
+            } else {
+                "skill-install-confirm"
+            };
+            let mut body = v_flex().p_4().gap_2();
+            if enabled {
+                body = body.child(
+                    div()
+                        .text_size(px(12.))
+                        .child(if mode == PickMode::Uninstall {
+                            "勾选要卸载的目标 Agent（用户级落点）："
+                        } else {
+                            "勾选要安装的目标 Agent（用户级全局落点）："
+                        }),
+                );
+            } else {
+                body = body.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(crate::soft_amber().text)
+                        .child("该条目已禁用，启用后才能安装"),
+                );
+            }
+            for (ix, &agent) in agents.iter().enumerate() {
+                let checked = page.upgrade().and_then(|page| {
+                    page.read(cx)
+                        .state
+                        .install_pick
+                        .as_ref()
+                        .map(|pick| pick.selected.contains(&ix))
+                });
+                body = body.child(install_pick_row(
+                    &page,
+                    ix,
+                    agent,
+                    enabled,
+                    checked.unwrap_or(false),
+                    statuses.get(ix).copied(),
+                    border,
+                    cx,
+                ));
+            }
+            dialog
+                .w(px(560.))
+                .title(format!(
+                    "{}「{name}」到 Agent",
+                    if mode == PickMode::Uninstall {
+                        "卸载"
+                    } else {
+                        "安装"
+                    }
+                ))
+                .child(body)
+                .footer(
+                    DialogFooter::new()
+                        .gap_2()
+                        .child(
+                            DialogClose::new()
+                                .child(Button::new("skill-install-cancel").small().label("取消")),
+                        )
+                        .child(
+                            DialogAction::new().child(
+                                Button::new(ok_id)
+                                    .small()
+                                    .primary()
+                                    .label(label)
+                                    .disabled(!enabled || selected_count == 0),
+                            ),
+                        ),
+                )
+                .on_ok({
+                    let page = page.clone();
+                    move |_, _, cx| {
+                        page.update(cx, |page, cx| page.run_install_pick(builtin, cx))
+                            .ok();
+                        true
+                    }
+                })
+        });
+    }
+
+    fn pick_agent(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.state = self
+            .state
+            .clone()
+            .apply(SkillsEvent::PickAgents(vec![ix]), &catalog::skills());
+        cx.notify();
+    }
+
+    fn run_install_pick(&mut self, builtin: bool, cx: &mut Context<Self>) {
+        let Some(pick) = self.state.install_pick.clone() else {
+            return;
+        };
+        let job = match pick.mode {
+            PickMode::Install => {
+                if builtin {
+                    WriteJob::InstallBuiltin {
+                        name: pick.name,
+                        agents: pick.selected.into_iter().collect(),
+                    }
+                } else {
+                    WriteJob::InstallCustom {
+                        name: pick.name,
+                        agents: pick.selected.into_iter().collect(),
+                    }
+                }
+            }
+            PickMode::Uninstall => WriteJob::Uninstall {
+                name: pick.name,
+                agents: pick.selected.into_iter().collect(),
+            },
+        };
+        self.run_write(job, cx);
+    }
+
+    fn confirm_delete(&mut self, name: String, agents: Vec<usize>, cx: &mut Context<Self>) {
+        self.run_write(WriteJob::Delete { name, agents }, cx);
+    }
+
+    fn run_write(&mut self, job: WriteJob, cx: &mut Context<Self>) {
+        let event = match &job {
+            WriteJob::Delete { .. } => SkillsEvent::ConfirmDelete,
+            _ => SkillsEvent::ConfirmInstall,
+        };
+        self.state = self.state.clone().apply(event, &catalog::skills());
+        cx.notify();
+        let home = catalog::forge_home();
+        let scope = catalog::user_root();
+        cx.spawn(async move |page, cx| {
+            let reports = cx
+                .background_spawn(async move { perform_write(&job, &home, &scope) })
+                .await;
+            let _ = page.update(cx, |page, cx| {
+                page.state = page
+                    .state
+                    .clone()
+                    .apply(SkillsEvent::SetBusy(false), &catalog::skills());
+                page.state = page
+                    .state
+                    .clone()
+                    .apply(SkillsEvent::AppendReports(reports), &catalog::skills());
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn panel_down_listener(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let on_down = cx.listener(|page, event: &MouseDownEvent, _, _| {
             page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));
@@ -492,13 +1387,23 @@ impl SkillsPage {
         let entries = catalog::skills();
         let visible: Vec<&Entry> = self.state.visible(&entries);
         let selected = self.state.selected.clone();
+        let agents = catalog::agent_display_names();
         let cards: Vec<AnyElement> = visible
             .into_iter()
             .enumerate()
             .map(|(ix, entry)| {
                 let name = entry.name.clone();
                 let name_for_select = name.clone();
-                let badges = skill_badges(root, &name);
+                let builtin = entry.origin == catalog::Origin::Builtin;
+                let badges = if builtin {
+                    widgets::install_badges(cx, &skill_badges(root, &name)).into_any_element()
+                } else {
+                    widgets::status_badges(cx, &agents, &entry.statuses)
+                };
+                let page_toggle = cx.entity();
+                let enabled = entry.enabled;
+                let toggle =
+                    (!builtin).then(|| entry_toggle(page_toggle.clone(), name.clone(), enabled));
                 let active = selected.as_deref() == Some(name.as_str());
                 widgets::entry_card(
                     cx,
@@ -507,8 +1412,9 @@ impl SkillsPage {
                         active,
                         name: &name,
                         description: &entry.description,
-                        builtin: entry.origin == catalog::Origin::Builtin,
-                        badges: &badges,
+                        builtin,
+                        badges,
+                        toggle,
                     },
                     cx.listener(move |page, _, _, cx| {
                         page.state = page.state.clone().apply(
@@ -551,6 +1457,243 @@ impl SkillsPage {
             .on_mouse_up(MouseButton::Left, on_up)
     }
 
+    fn render_report(&self, cx: &App) -> Option<AnyElement> {
+        if self.state.reports.is_empty() {
+            return None;
+        }
+        let theme = cx.theme();
+        let mono = theme.mono_font_family.clone();
+        let muted = theme.muted_foreground;
+        Some(
+            v_flex()
+                .id("skill-report")
+                .flex_shrink_0()
+                .max_h(px(160.))
+                .gap_1()
+                .px(px(16.))
+                .py(px(8.))
+                .border_t_1()
+                .border_color(theme.border)
+                .overflow_y_scroll()
+                .children(self.state.reports.iter().enumerate().map(|(ix, line)| {
+                    let status = if line.ok {
+                        widgets::pill(cx, widgets::PillVariant::Green, "完成")
+                    } else {
+                        widgets::pill(cx, widgets::PillVariant::Red, "失败")
+                    };
+                    h_flex()
+                        .id(SharedString::from(format!("skill-report-{ix}")))
+                        .flex_shrink_0()
+                        .gap_2()
+                        .child(status)
+                        .child(
+                            div()
+                                .min_w_0()
+                                .font_family(mono.clone())
+                                .text_size(px(11.5))
+                                .text_ellipsis()
+                                .text_color(muted)
+                                .child(line.text.clone()),
+                        )
+                }))
+                .into_any_element(),
+        )
+    }
+
+    fn select_draft_file(&mut self, rel: &str, cx: &mut Context<Self>) {
+        self.state = self.state.clone().apply(
+            SkillsEvent::SelectDraftFile(PathBuf::from(rel)),
+            &catalog::skills(),
+        );
+        cx.notify();
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "编辑态工具条、文件树与内容区是一屏布局，拆分反而割裂布局上下文"
+    )]
+    fn render_edit(
+        &mut self,
+        draft: &EditDraft,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let border = theme.border;
+        let muted = theme.muted_foreground;
+        let mono = theme.mono_font_family.clone();
+        let popover = theme.popover;
+        let view = self.state.view;
+        let nodes = tree_nodes(&draft.files);
+        let active = draft.active.display().to_string();
+        let source = draft.files.get(&draft.active).map_or("", String::as_str);
+        let busy = self.state.busy;
+        let save_error = self.state.save_error.clone();
+        let name_valid = !draft.is_new || valid_draft_name(&draft.name);
+        let name_error =
+            (draft.is_new && !name_valid).then(|| "名称只能用小写字母、数字与连字符".to_string());
+        let tree_input = Input::new(&self.tree_input).small().w_full();
+        let toolbar = h_flex()
+            .flex_shrink_0()
+            .px(px(16.))
+            .py(px(8.))
+            .gap_2()
+            .items_center()
+            .border_b_1()
+            .border_color(border)
+            .child(Input::new(&self.name_input).small().w(px(240.)))
+            .child(widgets::segmented(
+                "skill-edit-seg",
+                &EDIT_VIEW_OPTIONS,
+                view_index(view).min(1),
+                cx.listener(|page, index: &usize, _, cx| {
+                    page.state = page
+                        .state
+                        .clone()
+                        .apply(SkillsEvent::SetView(view_of(*index)), &catalog::skills());
+                    cx.notify();
+                }),
+            ))
+            .child(
+                h_flex()
+                    .ml_auto()
+                    .gap_2()
+                    .child(
+                        Button::new("skill-save")
+                            .small()
+                            .primary()
+                            .label("保存")
+                            .disabled(busy || !name_valid)
+                            .on_click(cx.listener(|page, _, _, cx| page.save_edit(cx))),
+                    )
+                    .child(
+                        Button::new("skill-cancel")
+                            .small()
+                            .ghost()
+                            .label("取消")
+                            .on_click(cx.listener(|page, _, _, cx| page.cancel_edit(cx))),
+                    ),
+            );
+        let error_row = v_flex()
+            .flex_shrink_0()
+            .when_some(name_error.clone(), |row, reason| {
+                row.child(
+                    div()
+                        .px(px(16.))
+                        .py(px(4.))
+                        .text_size(px(12.))
+                        .text_color(crate::soft_amber().text)
+                        .child(reason),
+                )
+            })
+            .when_some(save_error.clone(), |row, reason| {
+                row.child(
+                    div()
+                        .px(px(16.))
+                        .py(px(4.))
+                        .text_size(px(12.))
+                        .text_color(crate::soft_red().text)
+                        .child(format!("保存失败：{reason}")),
+                )
+            });
+        let page = cx.entity();
+        let tree = widgets::file_list(
+            cx,
+            "",
+            &nodes,
+            Some(active.as_str()),
+            move |rel: &str, _, cx: &mut App| {
+                page.update(cx, |page, cx| page.select_draft_file(rel, cx));
+            },
+        );
+        let content: AnyElement = match view {
+            SkillView::MarkdownPreview => widgets::markdown_block(cx, source),
+            _ => div()
+                .id("skill-edit-source")
+                .test_support()
+                .size_full()
+                .min_h_0()
+                .bg(popover)
+                .font_family(mono.clone())
+                .text_size(px(12.5))
+                .child(Textarea::new(&self.source_area).bordered(false).h_full())
+                .into_any_element(),
+        };
+        let tree_panel = v_flex()
+            .id("skill-tree")
+            .test_support()
+            .size_full()
+            .overflow_y_scroll()
+            .px_2()
+            .py_1()
+            .border_r_1()
+            .border_color(border)
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_1()
+                    .pb_1()
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(muted)
+                            .child("文件"),
+                    )
+                    .child(
+                        Button::new("skill-add-file")
+                            .small()
+                            .ghost()
+                            .label("＋ 文件")
+                            .on_click(cx.listener(|page, _, _, cx| {
+                                let open = !page.state.adding_file;
+                                page.state = page
+                                    .state
+                                    .clone()
+                                    .apply(SkillsEvent::ToggleAddFile(open), &catalog::skills());
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .when(self.state.adding_file, |panel| panel.child(tree_input))
+            .child(tree);
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .child(toolbar)
+            .child(error_row)
+            .child(
+                div().relative().flex_1().min_h_0().child(
+                    h_resizable("skill-edit-split")
+                        .child(
+                            resizable_panel()
+                                .size(px(190.))
+                                .size_range(px(120.)..px(f32::MAX))
+                                .self_stretch()
+                                .child(tree_panel),
+                        )
+                        .child(
+                            resizable_panel().self_stretch().child(
+                                div()
+                                    .id("skill-content")
+                                    .test_support()
+                                    .size_full()
+                                    .min_w_0()
+                                    .overflow_y_scroll()
+                                    .child(content),
+                            ),
+                        ),
+                ),
+            )
+            .into_any_element()
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "详情区按编辑态与只读态分叉渲染，拆分会割裂两条分支的布局骨架"
+    )]
     fn render_detail(
         &mut self,
         root: &Path,
@@ -560,27 +1703,65 @@ impl SkillsPage {
         let theme = cx.theme().clone();
         let muted = theme.muted_foreground;
         let border = theme.border;
-        let Some(name) = self.state.selected.clone() else {
+        let empty = || {
+            v_flex()
+                .flex_1()
+                .min_h_0()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(muted)
+                        .child("请选择一个技能"),
+                )
+                .into_any_element()
+        };
+        if let Some(draft) = self.state.edit.clone() {
+            let report = self.render_report(cx);
+            let detail = self.render_edit(&draft, window, cx);
+            let mut container = v_flex().flex_1().min_h_0().min_w_0().child(detail);
+            if let Some(report) = report {
+                container = container.child(report);
+            }
             return (
-                v_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .text_color(muted)
-                            .child("请选择一个技能"),
-                    )
-                    .into_any_element(),
+                Self::with_panel_tracking(container, cx).into_any_element(),
                 None,
             );
+        }
+        let Some(name) = self.state.selected.clone() else {
+            return (empty(), None);
         };
-        let badges = skill_badges(root, &name);
-        let head = detail_head(cx, &name, &badges);
+        let Some(entry) = catalog::skills()
+            .iter()
+            .find(|entry| entry.name == name)
+            .cloned()
+        else {
+            return (empty(), None);
+        };
+        let busy = self.state.busy;
+        let page = cx.entity().downgrade();
+        let page_delete = page.clone();
+        let open_delete: std::rc::Rc<DetailAction> =
+            std::rc::Rc::new(move |entry: &Entry, window, cx| {
+                let _ = page_delete.upgrade().map(|page| {
+                    page.update(cx, |page, cx| {
+                        page.open_delete_dialog(&entry.name, window, cx);
+                    });
+                });
+            });
+        let open_install: std::rc::Rc<DetailAction> =
+            std::rc::Rc::new(move |entry: &Entry, window, cx| {
+                let _ = page.upgrade().map(|page| {
+                    page.update(cx, |page, cx| {
+                        page.open_install_dialog(&entry.name, window, cx);
+                    });
+                });
+            });
+        let head = detail_head(cx, root, &entry, busy, &open_delete, &open_install);
         let files = vec![widgets::FileNode {
-            name: "SKILL.md",
+            rel: "SKILL.md".to_string(),
+            name: "SKILL.md".to_string(),
             depth: 0,
         }];
         let view = self.state.view;
@@ -638,6 +1819,12 @@ impl SkillsPage {
                         ),
                 ),
             );
+        let report = self.render_report(cx);
+        let detail = if let Some(report) = report {
+            detail.child(report)
+        } else {
+            detail
+        };
         let panel = show_panel.then(|| self.panel_down_listener(window, cx));
         (
             Self::with_panel_tracking(detail, cx).into_any_element(),
@@ -646,16 +1833,123 @@ impl SkillsPage {
     }
 }
 
+fn valid_draft_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+fn perform_write(job: &WriteJob, home: &Path, scope: &Path) -> Vec<ReportLine> {
+    let env = AssetEnv {
+        scope: forge_agents::Scope::User,
+        home_root: scope,
+        project_root: scope,
+        now_utc: Utc::now(),
+    };
+    let mut lines: Vec<ReportLine> = Vec::new();
+    let mut emit = |ok: bool, text: &str| {
+        lines.push(ReportLine {
+            ok,
+            text: text.to_string(),
+        });
+    };
+    let agents_of = |indices: &[usize]| -> Vec<Agent> {
+        indices
+            .iter()
+            .filter_map(|&ix| AGENTS.get(ix).copied())
+            .collect()
+    };
+    match job {
+        WriteJob::InstallBuiltin { name, agents } => {
+            for agent in agents_of(agents) {
+                if let Err(error) =
+                    install_skill(agent, &env, &SkillRef::Builtin { name }, &mut emit)
+                {
+                    emit(false, &error.to_string());
+                }
+            }
+        }
+        WriteJob::InstallCustom { name, agents } => {
+            for agent in agents_of(agents) {
+                if let Err(error) =
+                    capabilities::install_custom_skill(home, agent, &env, name, &mut emit)
+                {
+                    emit(false, &error.to_string());
+                }
+            }
+        }
+        WriteJob::Uninstall { name, agents } => {
+            for agent in agents_of(agents) {
+                if let Err(error) =
+                    capabilities::uninstall_custom_skill(home, agent, &env, name, &mut emit)
+                {
+                    emit(false, &error.to_string());
+                }
+            }
+        }
+        WriteJob::Delete { name, agents } => {
+            let mut failed = false;
+            for agent in agents_of(agents) {
+                if let Err(error) =
+                    capabilities::uninstall_custom_skill(home, agent, &env, name, &mut emit)
+                {
+                    failed = true;
+                    emit(false, &error.to_string());
+                }
+            }
+            if failed {
+                lines.push(ReportLine {
+                    ok: false,
+                    text: "存在卸载失败，正本保留未删".to_string(),
+                });
+            } else {
+                match capabilities::delete(home, CapabilityKind::Skill, name) {
+                    Ok(()) => lines.push(ReportLine {
+                        ok: true,
+                        text: format!("已删除技能 {name}"),
+                    }),
+                    Err(error) => lines.push(ReportLine {
+                        ok: false,
+                        text: error.to_string(),
+                    }),
+                }
+            }
+        }
+    }
+    lines
+}
+
 impl Render for SkillsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let entries = catalog::skills();
         let count = format!("{} 项", self.state.visible(&entries).len());
         let root = catalog::user_root();
+        let busy = self.state.busy;
+        let editing = self.state.edit.is_some();
         let list = self.render_list(&root, cx);
         let (detail, panel) = self.render_detail(&root, window, cx);
         let search = widgets::search_input(&self.search, 170.);
-        let header = widgets::page_header(cx, "技能", &count, search.into_any_element());
+        let header = widgets::page_header(
+            cx,
+            "技能",
+            &count,
+            h_flex()
+                .gap_2()
+                .child(search.into_any_element())
+                .child(
+                    Button::new("skill-new")
+                        .small()
+                        .primary()
+                        .label("＋ 新建技能")
+                        .disabled(busy || editing)
+                        .on_click(cx.listener(|page, _, window, cx| {
+                            page.begin_new(window, cx);
+                        })),
+                )
+                .into_any_element(),
+        );
         v_flex()
             .flex_1()
             .min_h_0()
@@ -794,7 +2088,7 @@ mod tests {
             SkillsEvent::Query("甲".into()),
             &list,
         );
-        let state = apply(&state, SkillsEvent::Query(String::new()), &list);
+        let state = state.apply(SkillsEvent::Query(String::new()), &list);
         assert_eq!(state.visible(&list).len(), 2);
     }
 
@@ -832,7 +2126,7 @@ mod tests {
         let state = SkillsState::initial(&[]);
         let state = apply(&state, SkillsEvent::ToggleNotePanel, &[]);
         assert!(state.panel.collapsed);
-        let state = apply(&state, SkillsEvent::ToggleNotePanel, &[]);
+        let state = state.apply(SkillsEvent::ToggleNotePanel, &[]);
         assert!(!state.panel.collapsed);
     }
 
@@ -904,6 +2198,7 @@ mod tests {
             name: name.to_string(),
             files,
             is_new: false,
+            active: PathBuf::from("SKILL.md"),
         }
     }
 
@@ -947,6 +2242,153 @@ mod tests {
     }
 
     #[test]
+    fn save_failed_keeps_draft_and_reason() {
+        let state = SkillsState::initial(&[]).apply(SkillsEvent::BeginEdit(draft("my-skill")), &[]);
+        let state = state.apply(SkillsEvent::SaveFailed("frontmatter".into()), &[]);
+        assert_eq!(
+            state.save_error.as_deref(),
+            Some("frontmatter"),
+            "失败时草稿保留且报错原因在编辑态可见"
+        );
+        assert!(state.edit.as_ref().is_some_and(|d| d.name == "my-skill"));
+    }
+
+    #[test]
+    fn new_draft_template_carries_frontmatter() {
+        let draft = EditDraft::new_draft("my-skill");
+        assert!(draft.is_new);
+        assert_eq!(
+            draft.files.get(Path::new("SKILL.md")).expect("template"),
+            "---\nname: my-skill\ndescription: \n---\n\n"
+        );
+        assert_eq!(draft.active, PathBuf::from("SKILL.md"));
+    }
+
+    #[test]
+    fn set_draft_name_rewrites_frontmatter_only_for_new() {
+        let state =
+            SkillsState::initial(&[]).apply(SkillsEvent::BeginEdit(EditDraft::new_draft("")), &[]);
+        let state = state.apply(SkillsEvent::SetDraftName("my-skill".into()), &[]);
+        let edit = state.edit.expect("edit state");
+        assert_eq!(edit.name, "my-skill");
+        assert_eq!(
+            edit.files.get(Path::new("SKILL.md")).expect("template"),
+            "---\nname: my-skill\ndescription: \n---\n\n"
+        );
+
+        let state = SkillsState::initial(&[]).apply(SkillsEvent::BeginEdit(draft("old")), &[]);
+        let state = state.apply(SkillsEvent::SetDraftName("new".into()), &[]);
+        let edit = state.edit.expect("edit state");
+        assert_eq!(edit.name, "old", "既有条目名称不可改");
+        assert_eq!(
+            edit.files.get(Path::new("SKILL.md")).expect("source"),
+            "---\nname: old\n---\n"
+        );
+    }
+
+    #[test]
+    fn set_draft_source_writes_active_file_only() {
+        let state = SkillsState::initial(&[]).apply(SkillsEvent::BeginEdit(draft("my-skill")), &[]);
+        let state = state.apply(
+            SkillsEvent::CommitNewFile(PathBuf::from("refs/notes.md")),
+            &[],
+        );
+        let state = state.apply(SkillsEvent::SetDraftSource("# 新内容".into()), &[]);
+        let edit = state.edit.expect("edit state");
+        assert_eq!(edit.active, PathBuf::from("refs/notes.md"));
+        assert_eq!(
+            edit.files.get(Path::new("refs/notes.md")).expect("file"),
+            "# 新内容"
+        );
+    }
+
+    #[test]
+    fn commit_new_file_fills_template_by_extension() {
+        let state = SkillsState::initial(&[]).apply(SkillsEvent::BeginEdit(draft("my-skill")), &[]);
+        let state = state.apply(
+            SkillsEvent::CommitNewFile(PathBuf::from("refs/data.json")),
+            &[],
+        );
+        let edit = state.edit.expect("edit state");
+        assert_eq!(
+            edit.files.get(Path::new("refs/data.json")).expect("json"),
+            "{\n}\n"
+        );
+        assert_eq!(
+            file_template(Path::new("refs/notes.md")),
+            "# notes\n",
+            "md 文件按文件名给标题模板"
+        );
+    }
+
+    #[test]
+    fn validate_rel_path_rejects_escape_and_absolute() {
+        assert_eq!(
+            validate_rel_path("refs/notes.md"),
+            Ok(PathBuf::from("refs/notes.md"))
+        );
+        assert_eq!(
+            validate_rel_path("../escape.md"),
+            Err("路径不允许 ..".to_string())
+        );
+        assert_eq!(
+            validate_rel_path("/abs.md"),
+            Err("路径不允许绝对路径".to_string())
+        );
+        assert_eq!(
+            validate_rel_path("C:\\abs.md"),
+            Err("路径不允许盘符".to_string())
+        );
+        assert_eq!(validate_rel_path("  "), Err("路径为空".to_string()));
+    }
+
+    #[test]
+    fn toggle_add_file_flips_and_commit_closes() {
+        let state = SkillsState::initial(&[]).apply(SkillsEvent::BeginEdit(draft("my-skill")), &[]);
+        let state = state.apply(SkillsEvent::ToggleAddFile(true), &[]);
+        assert!(state.adding_file);
+        let state = state.apply(SkillsEvent::CommitNewFile(PathBuf::from("extra.md")), &[]);
+        assert!(!state.adding_file);
+    }
+
+    #[test]
+    fn select_draft_file_only_switches_to_existing_files() {
+        let state = SkillsState::initial(&[]).apply(SkillsEvent::BeginEdit(draft("my-skill")), &[]);
+        let state = state.apply(
+            SkillsEvent::SelectDraftFile(PathBuf::from("missing.md")),
+            &[],
+        );
+        assert_eq!(
+            state.edit.expect("edit").active,
+            PathBuf::from("SKILL.md"),
+            "不存在的文件不切换"
+        );
+    }
+
+    #[test]
+    fn tree_nodes_expose_dirs_before_files_with_depth() {
+        let mut files = BTreeMap::new();
+        files.insert(PathBuf::from("SKILL.md"), String::new());
+        files.insert(PathBuf::from("refs/notes.md"), String::new());
+        let nodes = tree_nodes(&files);
+        assert_eq!(nodes.len(), 3, "SKILL.md、refs 目录与 notes.md");
+        assert_eq!(nodes[0].name, "SKILL.md");
+        assert_eq!(nodes[0].depth, 0);
+        assert_eq!(nodes[1].name, "refs");
+        assert_eq!(nodes[1].depth, 0);
+        assert_eq!(nodes[2].name, "notes.md");
+        assert_eq!(nodes[2].depth, 1);
+    }
+
+    #[test]
+    fn valid_draft_name_enforces_slug_rule() {
+        assert!(valid_draft_name("my-skill-2"));
+        assert!(!valid_draft_name(""));
+        assert!(!valid_draft_name("My-Skill"));
+        assert!(!valid_draft_name("有中文"));
+    }
+
+    #[test]
     fn toggle_enabled_flips_the_report_word() {
         let state = SkillsState::initial(&[]).apply(
             SkillsEvent::ToggleEnabled {
@@ -957,7 +2399,7 @@ mod tests {
         );
         assert_eq!(state.reports.len(), 1);
         assert_eq!(state.reports[0].text, "已禁用技能 my-skill");
-        let state = state.apply(
+        let state = SkillsState::initial(&[]).apply(
             SkillsEvent::ToggleEnabled {
                 name: "my-skill".into(),
                 enabled: true,
@@ -974,6 +2416,7 @@ mod tests {
     fn pick_agents_toggles_set_membership() {
         let pick = InstallPick {
             name: "my-skill".into(),
+            mode: PickMode::Install,
             selected: BTreeSet::from([0]),
         };
         let state = SkillsState::initial(&[]).apply(SkillsEvent::BeginEdit(draft("my-skill")), &[]);
@@ -994,9 +2437,10 @@ mod tests {
     }
 
     #[test]
-    fn confirm_install_closes_pick_dialog_and_dismiss_reports_clears() {
+    fn confirm_install_closes_pick_dialog_and_sets_busy() {
         let pick = InstallPick {
             name: "my-skill".into(),
+            mode: PickMode::Install,
             selected: BTreeSet::from([0]),
         };
         let state = SkillsState {
@@ -1009,8 +2453,79 @@ mod tests {
         };
         let state = state.apply(SkillsEvent::ConfirmInstall, &[]);
         assert_eq!(state.install_pick, None);
+        assert!(state.busy);
+        let state = state.apply(SkillsEvent::SetBusy(false), &[]);
+        assert!(!state.busy);
         let state = state.apply(SkillsEvent::DismissReports, &[]);
         assert_eq!(state.reports, Vec::new());
+    }
+
+    #[test]
+    fn delete_pick_opens_and_confirm_or_cancel_closes() {
+        let state =
+            SkillsState::initial(&[]).apply(SkillsEvent::BeginDelete("my-skill".into()), &[]);
+        assert_eq!(state.delete_pick.as_deref(), Some("my-skill"));
+        let state = state.apply(SkillsEvent::CancelDelete, &[]);
+        assert_eq!(state.delete_pick, None);
+        let state =
+            SkillsState::initial(&[]).apply(SkillsEvent::BeginDelete("my-skill".into()), &[]);
+        let state = state.apply(SkillsEvent::ConfirmDelete, &[]);
+        assert_eq!(state.delete_pick, None);
+        assert!(state.busy);
+    }
+
+    #[test]
+    fn append_reports_extends_lines() {
+        let state = SkillsState::initial(&[]).apply(
+            SkillsEvent::AppendReports(vec![ReportLine {
+                ok: true,
+                text: "已安装技能 a".into(),
+            }]),
+            &[],
+        );
+        assert_eq!(state.reports.len(), 1);
+    }
+
+    fn custom_entry(installed: usize) -> Entry {
+        let mut statuses = vec![EntryStatus::Missing; AGENTS.len()];
+        for status in statuses.iter_mut().take(installed) {
+            *status = EntryStatus::Installed;
+        }
+        Entry {
+            name: "my-skill".to_string(),
+            description: String::new(),
+            origin: catalog::Origin::Custom,
+            enabled: true,
+            canonical: Some("0123456789abcdef".to_string()),
+            statuses,
+        }
+    }
+
+    #[test]
+    fn installed_agents_lists_every_non_missing_index() {
+        let entry = custom_entry(2);
+        assert_eq!(installed_agents(&entry), vec![0, 1]);
+    }
+
+    #[test]
+    fn pending_uninstall_agents_only_lists_disabled_installed() {
+        let mut entry = custom_entry(2);
+        entry.enabled = false;
+        entry.statuses = vec![EntryStatus::PendingUninstall, EntryStatus::Missing];
+        assert_eq!(pending_uninstall_agents(&entry), vec![0]);
+    }
+
+    #[test]
+    fn default_install_selection_prefers_missing_stale_unknown() {
+        let mut entry = custom_entry(AGENTS.len());
+        entry.statuses = vec![
+            EntryStatus::Installed,
+            EntryStatus::Stale,
+            EntryStatus::Unknown,
+            EntryStatus::Foreign,
+        ];
+        let selected = default_install_selection(&entry);
+        assert_eq!(selected, BTreeSet::from([1, 2]), "已装与被手改默认不勾");
     }
 
     #[test]
@@ -1018,6 +2533,18 @@ mod tests {
         let (name, source) = SKILLS[0];
         assert_eq!(skill_source(name), Some(source));
         assert_eq!(skill_source("不存在的技能"), None);
+    }
+
+    #[test]
+    fn with_frontmatter_name_rewrites_only_the_name_line() {
+        assert_eq!(
+            with_frontmatter_name("---\nname: old\ndescription: 说明\n---\n\n正文", "new"),
+            "---\nname: new\ndescription: 说明\n---\n\n正文"
+        );
+        assert_eq!(
+            with_frontmatter_name("# 无 frontmatter", "new"),
+            "# 无 frontmatter"
+        );
     }
 
     #[test]

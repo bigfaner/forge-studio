@@ -238,15 +238,35 @@ fn expert_source(name: &str) -> Option<&'static str> {
 }
 
 #[must_use]
+pub fn forge_home() -> PathBuf {
+    let env = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+    };
+    if let Some(home) = env("FORGE_HOME") {
+        return PathBuf::from(home);
+    }
+    if let Some(dsh) = env("DSH_HOME") {
+        return PathBuf::from(dsh).join("forge");
+    }
+    if let Some(appdata) = env("APPDATA") {
+        return PathBuf::from(appdata)
+            .join("dsh-desktop")
+            .join("harness")
+            .join("forge");
+    }
+    user_root().join(".dsh").join("forge")
+}
+
+#[must_use]
 pub fn skills() -> Vec<Entry> {
-    let root = user_root();
-    rescan(&root, &root).skills
+    rescan(&forge_home(), &user_root()).skills
 }
 
 #[must_use]
 pub fn experts() -> Vec<Entry> {
-    let root = user_root();
-    rescan(&root, &root).experts
+    rescan(&forge_home(), &user_root()).experts
 }
 
 #[must_use]

@@ -228,6 +228,7 @@ pub enum PillVariant {
     Amber,
     Red,
     Accent,
+    Gray,
 }
 
 #[must_use]
@@ -255,6 +256,7 @@ pub fn pill(cx: &App, variant: PillVariant, text: impl Into<SharedString>) -> im
             let accent = crate::soft_accent();
             (accent.bg, accent.border, accent.text)
         }
+        PillVariant::Gray => (theme.muted, crate::border_strong(), theme.muted_foreground),
     };
     h_flex()
         .flex_shrink_0()
@@ -289,14 +291,105 @@ pub fn install_badges(cx: &App, badges: &[InstallBadge]) -> impl IntoElement {
     }))
 }
 
-#[derive(Clone, Copy, Debug)]
+#[must_use]
+pub fn status_word(status: forge_agents::EntryStatus) -> &'static str {
+    match status {
+        forge_agents::EntryStatus::Installed => "已装",
+        forge_agents::EntryStatus::Missing => "未装",
+        forge_agents::EntryStatus::Stale => "待更新",
+        forge_agents::EntryStatus::PendingUninstall => "待卸载",
+        forge_agents::EntryStatus::Foreign => "外部",
+        forge_agents::EntryStatus::Unknown => "未知",
+    }
+}
+
+#[must_use]
+pub fn status_pill_variant(status: forge_agents::EntryStatus) -> PillVariant {
+    match status {
+        forge_agents::EntryStatus::Installed => PillVariant::Green,
+        forge_agents::EntryStatus::Missing | forge_agents::EntryStatus::Foreign => {
+            PillVariant::Default
+        }
+        forge_agents::EntryStatus::Stale | forge_agents::EntryStatus::PendingUninstall => {
+            PillVariant::Amber
+        }
+        forge_agents::EntryStatus::Unknown => PillVariant::Gray,
+    }
+}
+
+#[must_use]
+fn status_mini_state(status: forge_agents::EntryStatus) -> MiniBadgeState {
+    match status {
+        forge_agents::EntryStatus::Installed => MiniBadgeState::Synced,
+        forge_agents::EntryStatus::Stale | forge_agents::EntryStatus::PendingUninstall => {
+            MiniBadgeState::Warn
+        }
+        _ => MiniBadgeState::Default,
+    }
+}
+
+#[must_use]
+pub fn status_badges(
+    cx: &App,
+    agents: &[&'static str],
+    statuses: &[forge_agents::EntryStatus],
+) -> AnyElement {
+    h_flex()
+        .gap_1()
+        .children(agents.iter().zip(statuses).map(|(agent, status)| {
+            let word = status_word(*status);
+            let text: SharedString = match *status {
+                forge_agents::EntryStatus::Installed | forge_agents::EntryStatus::Missing => {
+                    (*agent).into()
+                }
+                _ => format!("{agent} {word}").into(),
+            };
+            mini_badge(cx, status_mini_state(*status), text)
+        }))
+        .into_any_element()
+}
+
+#[must_use]
+pub fn status_pills(
+    cx: &App,
+    agents: &[&'static str],
+    statuses: &[forge_agents::EntryStatus],
+) -> AnyElement {
+    h_flex()
+        .gap_1()
+        .children(agents.iter().zip(statuses).map(|(agent, status)| {
+            let word = status_word(*status);
+            let text: SharedString = match *status {
+                forge_agents::EntryStatus::Installed | forge_agents::EntryStatus::Missing => {
+                    (*agent).into()
+                }
+                _ => format!("{agent} {word}").into(),
+            };
+            pill(cx, status_pill_variant(*status), text)
+        }))
+        .into_any_element()
+}
+
 pub struct EntryCard<'a> {
     pub index: usize,
     pub active: bool,
     pub name: &'a str,
     pub description: &'a str,
     pub builtin: bool,
-    pub badges: &'a [InstallBadge],
+    pub badges: AnyElement,
+    pub toggle: Option<AnyElement>,
+}
+
+impl std::fmt::Debug for EntryCard<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EntryCard")
+            .field("index", &self.index)
+            .field("active", &self.active)
+            .field("name", &self.name)
+            .field("description", &self.description)
+            .field("builtin", &self.builtin)
+            .finish_non_exhaustive()
+    }
 }
 
 #[must_use]
@@ -316,7 +409,8 @@ pub fn entry_card(
     let builtin = card.builtin;
     let name = card.name.to_string();
     let description = card.description.to_string();
-    let badges = card.badges.to_vec();
+    let badges = card.badges;
+    let toggle = card.toggle;
     v_flex()
         .id(SharedString::from(format!("entry-card-{index}")))
         .flex_shrink_0()
@@ -328,11 +422,20 @@ pub fn entry_card(
         .when(!active, |card| card.hover(|card| card.bg(hover_bg)))
         .on_click(on_select)
         .child(
-            div()
-                .font_family(mono.clone())
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(13.))
-                .child(name),
+            h_flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .min_w_0()
+                        .font_family(mono.clone())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(13.))
+                        .text_ellipsis()
+                        .child(name),
+                )
+                .children(toggle),
         )
         .when(!description.is_empty(), |card| {
             card.child(
@@ -350,7 +453,7 @@ pub fn entry_card(
                 .when(builtin, |row| {
                     row.child(pill(cx, PillVariant::Default, "内置"))
                 })
-                .child(install_badges(cx, &badges)),
+                .child(badges),
         )
 }
 
@@ -616,9 +719,10 @@ pub fn floating_note_panel(
         .into_any_element()
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct FileNode {
-    pub name: &'static str,
+    pub rel: String,
+    pub name: String,
     pub depth: usize,
 }
 
@@ -632,7 +736,7 @@ pub fn file_list(
     title: &str,
     entries: &[FileNode],
     active: Option<&str>,
-    on_select: impl Fn(&ClickEvent, &mut Window, &mut App) + Clone + 'static,
+    on_select: impl Fn(&str, &mut Window, &mut App) + Clone + 'static,
 ) -> impl IntoElement {
     let theme = cx.theme();
     let mono = theme.mono_font_family.clone();
@@ -652,9 +756,10 @@ pub fn file_list(
                     .child(title),
             )
         })
-        .children(entries.iter().map(|node| {
-            let node_id = SharedString::from(format!("file-{}-{}", node.depth, node.name));
-            let is_active = active.as_deref() == Some(node.name);
+        .children(entries.iter().enumerate().map(|(ix, node)| {
+            let node_id = SharedString::from(format!("file-{ix}-{}", node.name));
+            let is_active = active.as_deref() == Some(node.name.as_str());
+            let rel = node.rel.clone();
             div()
                 .id(node_id)
                 .h(px(26.))
@@ -670,8 +775,11 @@ pub fn file_list(
                 .text_size(px(12.))
                 .when(is_active, |row| row.bg(active_bg))
                 .when(!is_active, |row| row.hover(|row| row.bg(hover_bg)))
-                .on_click(on_select.clone())
-                .child(node.name)
+                .on_click({
+                    let on_select = on_select.clone();
+                    move |_, window, cx| on_select(rel.as_str(), window, cx)
+                })
+                .child(node.name.clone())
         }))
 }
 

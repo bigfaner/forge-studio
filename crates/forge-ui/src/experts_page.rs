@@ -467,7 +467,8 @@ impl ExpertsPage {
                         name: &name,
                         description: &entry.description,
                         builtin: entry.origin == catalog::Origin::Builtin,
-                        badges: &badges,
+                        badges: widgets::install_badges(cx, &badges).into_any_element(),
+                        toggle: None,
                     },
                     cx.listener(move |page, _, _, cx| {
                         page.state = page.state.clone().apply(
