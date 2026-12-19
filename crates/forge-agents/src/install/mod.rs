@@ -169,6 +169,8 @@ pub struct AssetEnv<'a> {
     pub now_utc: DateTime<Utc>,
 }
 
+type BackupRecover<'a> = Box<dyn FnOnce(&Path) -> io::Result<()> + 'a>;
+
 #[derive(Debug)]
 pub enum SkillRef<'a> {
     Builtin {
@@ -217,12 +219,63 @@ pub fn install_skill(
     let digest = tree_digest(&files);
     let mut backup = (env.scope == Scope::Project)
         .then(|| skill::BackupBatch::new(env.project_root, agent, env.now_utc));
-    skill::install_tree_dir(&skill_dir, name, &files, backup.as_mut())?;
+    let recover: BackupRecover<'_> = match skill {
+        SkillRef::Builtin { .. } => Box::new(|swap_backup| {
+            restore_unmanaged_from_backup(swap_backup, &skill_dir.join(name), &files)
+        }),
+        SkillRef::Custom { .. } => Box::new(|_| Ok(())),
+    };
+    skill::install_tree_dir(&skill_dir, name, &files, backup.as_mut(), recover)?;
     report_backup(backup.as_ref(), emit);
     emit(true, &format!("已安装技能：{name}"));
     Ok(InstalledDigest {
         rendered_sha256: digest,
     })
+}
+
+/// 把换入备份中不属于托管清单的文件补回新树；补回失败由换入例程回滚整次替换。
+fn restore_unmanaged_from_backup(
+    swap_backup: &Path,
+    target_dir: &Path,
+    manifest: &BTreeMap<PathBuf, Vec<u8>>,
+) -> io::Result<()> {
+    fn walk(
+        src: &Path,
+        dst: &Path,
+        rel: &Path,
+        manifest: &BTreeMap<PathBuf, Vec<u8>>,
+    ) -> io::Result<()> {
+        for entry in fs::read_dir(src)? {
+            let entry = entry?;
+            let file_type = entry.file_type()?;
+            let child_rel = rel.join(entry.file_name());
+            if file_type.is_dir() {
+                walk(
+                    &entry.path(),
+                    &dst.join(entry.file_name()),
+                    &child_rel,
+                    manifest,
+                )?;
+            } else if file_type.is_file() {
+                if manifest.contains_key(&child_rel) {
+                    continue;
+                }
+                let dst_file = dst.join(entry.file_name());
+                let parent = dst_file
+                    .parent()
+                    .ok_or_else(|| io::Error::other("补回路径缺少父目录"))?;
+                fs::create_dir_all(parent)?;
+                fs::copy(entry.path(), &dst_file)?;
+            } else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("备份含非常规文件：{}", entry.path().display()),
+                ));
+            }
+        }
+        Ok(())
+    }
+    walk(swap_backup, target_dir, Path::new(""), manifest)
 }
 
 pub fn uninstall_skill(
@@ -560,6 +613,7 @@ fn install_assets(
             entry.name,
             entry.files,
             backup_batch.as_mut(),
+            |_| Ok(()),
         )
         .map_err(|e| custom_asset_error("技能", entry.name, &e))?;
     }

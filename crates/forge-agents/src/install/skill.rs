@@ -100,6 +100,7 @@ pub(crate) fn install_tree_dir(
     name: &str,
     files: &BTreeMap<PathBuf, Vec<u8>>,
     backup: Option<&mut BackupBatch>,
+    recover_from_backup: impl FnOnce(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
     let target_dir = skill_dir.join(name);
     match fs::symlink_metadata(&target_dir) {
@@ -118,12 +119,11 @@ pub(crate) fn install_tree_dir(
                 let batch_dir = batch.ensure_dir()?;
                 copy_tree(&target_dir, &batch_dir.join("skills").join(name))?;
             }
-            fs::remove_dir_all(&target_dir)?;
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    write_tree_atomically(&target_dir, files)
+    write_tree_atomically_with_recovery(&target_dir, files, &RealFs, recover_from_backup)
 }
 
 pub(crate) fn uninstall_tree_dir(skill_dir: &Path, name: &str) -> io::Result<()> {

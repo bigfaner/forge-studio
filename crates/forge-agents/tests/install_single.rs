@@ -406,6 +406,75 @@ fn user_scope_reinstall_replaces_modified_tree_without_backup_dir() {
 }
 
 #[test]
+fn builtin_single_install_restores_unmanaged_files_and_updates_managed() {
+    let env = Env::new();
+    let agent = Agent::Codex;
+    let scope = Scope::User;
+    let skill_name = SKILLS[0].0;
+    let def = agent.definition();
+    let target = layout(agent, scope)
+        .skill_dir
+        .resolve(scope_root(&env, scope))
+        .join(skill_name);
+
+    install_skill(
+        agent,
+        &env.asset_env(scope),
+        &SkillRef::Builtin { name: skill_name },
+        &mut |_, _| {},
+    )
+    .expect("首次安装应成功");
+    fs::create_dir_all(target.join("refs")).expect("建非托管子目录");
+    fs::write(target.join("refs/user-notes.md"), "用户笔记\n".as_bytes()).expect("种入非托管文件");
+    fs::create_dir_all(target.join("extra")).expect("建非托管子目录");
+    fs::write(target.join("extra/keep.bin"), [0xff, 0x00, 0x7f]).expect("种入非托管二进制");
+    fs::write(target.join("SKILL.md"), "被人手改\n".as_bytes()).expect("手改托管文件");
+
+    install_skill(
+        agent,
+        &env.asset_env(scope),
+        &SkillRef::Builtin { name: skill_name },
+        &mut |_, _| {},
+    )
+    .expect("重装应成功");
+
+    assert_eq!(
+        fs::read(target.join("refs/user-notes.md")).expect("非托管文件应保留"),
+        "用户笔记\n".as_bytes(),
+        "非托管文件应原样补回"
+    );
+    assert_eq!(
+        fs::read(target.join("extra/keep.bin")).expect("非托管二进制应保留"),
+        vec![0xff, 0x00, 0x7f],
+        "非托管二进制应逐字节补回"
+    );
+    let rendered: BTreeMap<PathBuf, Vec<u8>> = render_skill_files(def, SKILLS[0].1)
+        .expect("渲染应成功")
+        .iter()
+        .map(|(rel, text)| (rel.clone(), text.as_bytes().to_vec()))
+        .collect();
+    for (rel, content) in &rendered {
+        assert_eq!(
+            fs::read(target.join(rel)).expect("托管文件应存在"),
+            *content,
+            "托管文件应更新为本次渲染结果：{}",
+            rel.display()
+        );
+    }
+    let mut expected = rendered;
+    expected.insert(
+        PathBuf::from("refs/user-notes.md"),
+        "用户笔记\n".as_bytes().to_vec(),
+    );
+    expected.insert(PathBuf::from("extra/keep.bin"), vec![0xff, 0x00, 0x7f]);
+    assert_eq!(
+        read_tree(&target),
+        expected,
+        "重装后落点应为托管渲染树加补回的非托管文件"
+    );
+}
+
+#[test]
 fn single_entry_does_not_touch_hooks_mcp_permissions_or_managed_block() {
     let env = Env::new();
     let agent = Agent::Codex;
