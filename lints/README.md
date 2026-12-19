@@ -10,7 +10,7 @@
 cargo gate
 ```
 
-任务卡内只验改动影响的范围：`cargo gate --changed`（相对 `HEAD` 的改动，含未跟踪文件）、`cargo gate --changed=<rev>`（相对指定提交）或 `cargo gate -p <crate>...`（显式指定）。范围 = 改动所在的 workspace 成员 ∪ 其全部反向依赖，只收窄 6/7/8/11 四项编译与测试，其余七项始终全量；任一改动路径落在 workspace 成员之外（根 `Cargo.toml`、`lints/`、`vendor/`、`deny.toml` 等）或无改动时回退全工作区。任务循环全部完成后、进入收口评审前须跑一次不带参数的全量 `cargo gate`。
+任务卡内只验改动影响的范围：`cargo gate --changed`（相对 `HEAD` 的改动，含未跟踪文件）、`cargo gate --changed=<rev>`（相对指定提交）或 `cargo gate -p <crate>...`（显式指定），完整参数说明见 `cargo gate -h`，各子命令均支持 `-h`。范围 = 改动所在的 workspace 成员 ∪ 其全部反向依赖，只收窄 6/7/8/11 四项编译与测试，其余七项始终全量；任一改动路径落在 workspace 成员之外（根 `Cargo.toml`、`lints/`、`vendor/`、`deny.toml` 等）或无改动时回退全工作区。任务循环全部完成后、进入收口评审前须跑一次不带参数的全量 `cargo gate`。
 
 仅跑架构依赖边界快检可用 `cargo lint`，仅跑注释密度快检可用 `cargo run -p forge-lints -- comments`，仅校验一条提交信息可用 `cargo run -p forge-lints -- commit-msg <msgfile>`（由 `githooks/commit-msg` 钩子在本地提交时自动调用，见 `githooks/README.md`）。
 
