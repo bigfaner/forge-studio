@@ -554,7 +554,7 @@ pub struct IntegrationPage {
     root: PathBuf,
     env: InstallEnv,
     exe: Option<PathBuf>,
-    claude: Option<PathBuf>,
+    claude_command: Option<PathBuf>,
     rows_agent: Option<String>,
     table: Entity<TableState<IntegrationDelegate>>,
 }
@@ -591,7 +591,7 @@ pub fn build(
     let root = user_root(env_var);
     let env = InstallEnv::collect();
     let exe = forge_exe(&env);
-    let claude = claude_command(&env.path_entries);
+    let claude_command = claude_command(&env.path_entries);
     let rows_agent = state.selected_agent.clone();
     let initial_rows = rows_agent
         .as_deref()
@@ -610,7 +610,7 @@ pub fn build(
             root,
             env,
             exe,
-            claude,
+            claude_command,
             rows_agent,
             table,
         }
@@ -776,8 +776,8 @@ impl IntegrationPage {
         cx.notify();
         let env = self.env.clone();
         let exe = self.exe.clone();
-        let claude = self
-            .claude
+        let claude_command = self
+            .claude_command
             .as_ref()
             .map(|command| command.to_string_lossy().into_owned());
         cx.spawn(async move |page, cx| {
@@ -786,7 +786,7 @@ impl IntegrationPage {
                     match exe {
                         Some(exe) => {
                             let (result, lines) =
-                                perform(agent_ix, uninstall, &env, &exe, claude.as_deref());
+                                perform(agent_ix, uninstall, &env, &exe, claude_command.as_deref());
                             RunOutcome {
                                 action: RunAction::of(uninstall),
                                 error: result.err().map(|error| error.to_string()),
