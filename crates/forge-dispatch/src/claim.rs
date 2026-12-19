@@ -33,7 +33,7 @@ const NO_TASK_CLOSE_REASON: &str = "no_claimable_tasks";
 pub struct ClaimStepInput<'a> {
     pub project_key: &'a str,
     pub slug: &'a str,
-    /// 带 agent 前缀的会话号（`claude-code:` / `agy:`），由 hook 注入。
+    /// 规范会话号：带 agent 前缀（`claude-code:` / `agy:`），由调用方经 `session_identity::qualify` 换号后传入。
     pub session_id: &'a str,
 }
 
