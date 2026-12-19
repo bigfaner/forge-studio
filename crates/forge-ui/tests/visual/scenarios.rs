@@ -521,8 +521,8 @@ fn skills_tree_scenario() -> Scenario {
         vec![
             Step::ExpectWidth {
                 element: "skill-tree",
-                min: px(148.),
-                max: px(152.),
+                min: px(188.),
+                max: px(192.),
             },
             Step::Snapshot("tree-default"),
             Step::DragBy {
@@ -533,8 +533,8 @@ fn skills_tree_scenario() -> Scenario {
             },
             Step::ExpectWidth {
                 element: "skill-tree",
-                min: px(265.),
-                max: px(275.),
+                min: px(305.),
+                max: px(315.),
             },
             Step::Snapshot("tree-widened"),
         ],

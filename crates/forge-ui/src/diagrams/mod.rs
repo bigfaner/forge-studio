@@ -8,7 +8,11 @@ pub mod theme;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
-use gpui_kit::{AnyElement, App, Image, ImageFormat, IntoElement as _, Styled as _, img, px};
+use gpui_kit::{
+    AnyElement, App, Image, ImageFormat, InteractiveElement as _, IntoElement as _, ObjectFit,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, StyledImage as _, div, img,
+    px,
+};
 
 pub use fallback::Fallback;
 pub use render::DIAGRAMS_LIB_VERSION;
@@ -62,10 +66,16 @@ fn hash(source: &str) -> u64 {
 fn svg_element(svg: &str) -> AnyElement {
     let image = Image::from_bytes(ImageFormat::Svg, svg.as_bytes().to_vec());
     let (width, height) = svg_size(svg);
-    img(Arc::new(image))
-        .w(px(width))
-        .h(px(height))
-        .max_w_full()
+    div()
+        .id("diagram-scroll")
+        .overflow_x_scroll()
+        .child(
+            img(Arc::new(image))
+                .min_w(px(width))
+                .w_full()
+                .aspect_ratio(width / height)
+                .object_fit(ObjectFit::Contain),
+        )
         .into_any_element()
 }
 

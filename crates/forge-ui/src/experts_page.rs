@@ -8,10 +8,9 @@ use forge_agents::{AGENTS, EXPERTS, Scope, ViewStatus, agents_dir};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::dialog::{DialogAction, DialogFooter};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, WindowExt as _, h_flex, v_flex,
@@ -610,6 +609,12 @@ fn install_pick_row(
     border: gpui_kit::Hsla,
     cx: &mut App,
 ) -> AnyElement {
+    let pick = {
+        let page = page.clone();
+        move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
+            page.update(cx, |page, cx| page.pick_agent(ix, cx)).ok();
+        }
+    };
     let mut row = h_flex()
         .flex_shrink_0()
         .items_center()
@@ -619,28 +624,26 @@ fn install_pick_row(
         .py(px(6.))
         .rounded(px(6.))
         .border_1()
-        .border_color(border);
-    row = if enabled {
-        row.child(
+        .border_color(border)
+        .id(SharedString::from(format!("expert-install-row-{ix}")));
+    if enabled {
+        row = row.cursor_pointer().on_click(pick.clone());
+    }
+    if enabled {
+        row = row.child(
             Checkbox::new(SharedString::from(format!("expert-install-opt-{ix}")))
                 .small()
                 .label(agent)
-                .checked(checked)
-                .on_click({
-                    let page = page.clone();
-                    move |_, _, cx| {
-                        page.update(cx, |page, cx| page.pick_agent(ix, cx)).ok();
-                    }
-                }),
-        )
+                .checked(checked),
+        );
     } else {
-        row.child(
+        row = row.child(
             div()
                 .text_size(px(12.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(agent),
-        )
-    };
+        );
+    }
     if let Some(status) = status {
         row = row.child(widgets::pill(
             cx,
@@ -678,9 +681,8 @@ impl ExpertsPage {
             )
             .when(view == ExpertView::AgentRender, |row| {
                 row.child(
-                    Select::new(&self.agent_select)
-                        .id("experts-agent-select")
-                        .small(),
+                    widgets::agent_select(cx, &self.agent_select, "experts-agent-select")
+                        .into_any_element(),
                 )
             })
             .into_any_element()
@@ -895,22 +897,20 @@ impl ExpertsPage {
                                 ),
                         ),
                 )
-                .footer(
-                    DialogFooter::new()
-                        .gap_2()
-                        .child(
-                            Button::new("expert-delete-cancel")
-                                .small()
-                                .label("取消")
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                        )
-                        .child(DialogAction::new().child(
-                            Button::new("expert-delete-confirm")
-                                .small()
-                                .danger()
-                                .label(label.clone()),
-                        )),
-                )
+                .footer(widgets::dialog_footer_buttons(
+                    "expert-delete-cancel",
+                    "expert-delete-confirm",
+                    label.clone(),
+                    Button::danger,
+                    {
+                        let page = page.clone();
+                        let name = std::rc::Rc::new(name.clone());
+                        let installed = std::rc::Rc::new(installed.clone());
+                        move |_, _, cx| {
+                            run_confirm_delete(&page, (*name).clone(), (*installed).clone(), cx);
+                        }
+                    },
+                ))
                 .on_ok({
                     let page = page.clone();
                     let name = std::rc::Rc::new(name.clone());
@@ -1030,25 +1030,24 @@ impl ExpertsPage {
                     }
                 ))
                 .child(body)
-                .footer(
-                    DialogFooter::new()
-                        .gap_2()
-                        .child(
-                            Button::new("expert-install-cancel")
-                                .small()
-                                .label("取消")
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                        )
-                        .child(
-                            DialogAction::new().child(
-                                Button::new(ok_id)
-                                    .small()
-                                    .primary()
-                                    .label(label)
-                                    .disabled(!enabled || selected_count == 0),
-                            ),
-                        ),
-                )
+                .footer(widgets::dialog_footer_buttons(
+                    "expert-install-cancel",
+                    ok_id,
+                    label.clone(),
+                    move |button| {
+                        button
+                            .primary()
+                            .label(label.clone())
+                            .disabled(!enabled || selected_count == 0)
+                    },
+                    {
+                        let page = page.clone();
+                        move |_, _, cx| {
+                            page.update(cx, |page, cx| page.run_install_pick(builtin, cx))
+                                .ok();
+                        }
+                    },
+                ))
                 .on_ok({
                     let page = page.clone();
                     move |_, _, cx| {
@@ -1722,7 +1721,7 @@ impl Render for ExpertsPage {
                     h_resizable("experts-split")
                         .child(
                             resizable_panel()
-                                .size(px(285.))
+                                .size(px(340.))
                                 .flex_none()
                                 .self_stretch()
                                 .child(list),

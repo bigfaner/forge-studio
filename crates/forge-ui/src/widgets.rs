@@ -1,9 +1,13 @@
+use crate::catalog;
 use gpui_kit::base::text::markdown;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Selectable as _;
 use gpui_kit::component::Sizable as _;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button;
+use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::select::{Select, SelectState};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::gpui::Div;
@@ -52,6 +56,57 @@ pub fn page_header(cx: &App, title: &str, count: &str, trailing: AnyElement) -> 
 #[must_use]
 pub fn search_input(state: &Entity<InputState>, width: f32) -> impl IntoElement {
     Input::new(state).w(px(width))
+}
+
+pub type AgentSelectState = SelectState<Vec<&'static str>>;
+
+#[must_use]
+pub fn agent_select(
+    cx: &App,
+    state: &Entity<AgentSelectState>,
+    id: &'static str,
+) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    let font = Font {
+        family: theme.font_family.clone(),
+        ..Font::default()
+    };
+    let text_system = WindowTextSystem::new(std::sync::Arc::clone(cx.text_system()));
+    let longest = catalog::agent_display_names()
+        .iter()
+        .map(|name| text_width(name, &font, px(13.), &text_system).as_f32())
+        .fold(0.0_f32, f32::max);
+    let width = px(longest + 56.);
+    div()
+        .w(width)
+        .child(Select::new(state).id(id).small().w_full().menu_width(width))
+        .into_any_element()
+}
+
+#[must_use]
+pub fn dialog_footer_buttons(
+    cancel_id: impl Into<ElementId>,
+    primary_id: impl Into<ElementId>,
+    primary_label: impl Into<SharedString>,
+    primary: impl FnOnce(Button) -> Button,
+    on_primary: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> DialogFooter {
+    DialogFooter::new()
+        .gap_2()
+        .child(
+            Button::new(cancel_id)
+                .small()
+                .label("取消")
+                .on_click(|_, window, cx| window.close_dialog(cx)),
+        )
+        .child(
+            primary(Button::new(primary_id).small().label(primary_label)).on_click(
+                move |event, window, cx| {
+                    on_primary(event, window, cx);
+                    window.close_dialog(cx);
+                },
+            ),
+        )
 }
 
 #[must_use]
