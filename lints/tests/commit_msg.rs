@@ -180,6 +180,21 @@ fn rejects_empty_owner_segment_in_multi_owner_list() {
 }
 
 #[test]
+fn rejects_mixed_owner_list_with_one_invalid_segment() {
+    let err = assert_fail("feat(forge-db, nope): add index");
+    assert!(
+        err.message.contains("owner `nope` 不在允许集合"),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
+fn accepts_multi_owner_list_with_all_valid_segments() {
+    assert_pass("feat(forge-db, forge-cli, adr, hooks, commit-owner-key-hook): multi");
+}
+
+#[test]
 fn rejects_task_card_with_bad_id() {
     let err = assert_fail("chore(commit-owner-key-hook/abc): x");
     assert!(
