@@ -75,12 +75,7 @@ pub fn section_block(
     div()
         .id(SharedString::from(format!("section-block-{title}")))
         .test_support()
-        .child(
-            GroupBox::new()
-                .outline()
-                .title(head)
-                .child(body),
-        )
+        .child(GroupBox::new().outline().title(head).child(body))
         .into_any_element()
 }
 

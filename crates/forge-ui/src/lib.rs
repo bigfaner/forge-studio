@@ -76,6 +76,8 @@ const STUDIO_THEME: &str = r##"{
         "danger.hover.background": "#b91c1c",
         "ring": "#2563eb",
         "selection.background": "#e6ecf5",
+        "list.active.background": "#e6ecf5",
+        "list.hover.background": "#eef1f5",
         "tab_bar.background": "#ffffff",
         "switch.background": "#d4d4d4"
       }
