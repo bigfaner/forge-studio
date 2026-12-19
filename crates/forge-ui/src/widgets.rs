@@ -6,12 +6,13 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::gpui::Div;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Bounds, ClickEvent, ClipboardItem, ElementId, Entity, FontWeight,
+    AnyElement, App, Bounds, ClickEvent, ClipboardItem, ElementId, Entity, Font, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement as _, Pixels, Point, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, px,
+    Styled as _, TextRun, Window, WindowTextSystem, black, div, px,
 };
 
 #[must_use]
@@ -437,6 +438,91 @@ impl FloatingPanelCtl {
     }
 }
 
+fn text_width(text: &str, font: &Font, size: Pixels, text_system: &WindowTextSystem) -> Pixels {
+    if text.is_empty() {
+        return px(0.);
+    }
+    text_system
+        .layout_line(
+            text,
+            size,
+            &[TextRun {
+                len: text.len(),
+                font: font.clone(),
+                color: black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            }],
+            None,
+        )
+        .width
+}
+
+fn note_panel_width(cx: &App, title: &str, hint: &str, fields: &[NoteField]) -> Pixels {
+    let theme = cx.theme();
+    let text_system = WindowTextSystem::new(std::sync::Arc::clone(cx.text_system()));
+    let ui_semibold = Font {
+        family: theme.font_family.clone(),
+        weight: FontWeight::SEMIBOLD,
+        ..Font::default()
+    };
+    let ui_regular = Font {
+        family: theme.font_family.clone(),
+        ..Font::default()
+    };
+    let mono_semibold = Font {
+        family: theme.mono_font_family.clone(),
+        weight: FontWeight::SEMIBOLD,
+        ..Font::default()
+    };
+    let mono_regular = Font {
+        family: theme.mono_font_family.clone(),
+        ..Font::default()
+    };
+    let header_w = text_width(title, &ui_semibold, px(12.5), &text_system)
+        + px(8.)
+        + text_width(hint, &mono_regular, px(11.), &text_system);
+    let field_w = fields
+        .iter()
+        .map(|field| {
+            text_width(&field.name, &mono_semibold, px(12.), &text_system)
+                + px(6.)
+                + text_width(&field.text, &ui_regular, px(12.), &text_system)
+        })
+        .fold(0.0_f32, |acc, w| acc.max(w.as_f32()));
+    px(header_w.as_f32().max(field_w) + 28.)
+}
+
+fn note_field_rows(
+    rows: Vec<NoteField>,
+    mono: SharedString,
+    muted: Hsla,
+) -> impl Iterator<Item = Div> + use<> {
+    rows.into_iter().map(move |field| {
+        h_flex()
+            .px(px(14.))
+            .py(px(6.))
+            .gap_1p5()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .font_family(mono.clone())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(12.))
+                    .child(field.name.clone()),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .whitespace_nowrap()
+                    .text_size(px(12.))
+                    .text_color(muted)
+                    .child(field.text.clone()),
+            )
+    })
+}
+
 #[must_use]
 pub fn floating_note_panel(
     cx: &App,
@@ -474,6 +560,7 @@ pub fn floating_note_panel(
             }
         }
     };
+    let panel_w = note_panel_width(cx, &title, hint, fields);
     let header = div().on_children_prepainted(header_capture).child(
         h_flex()
             .px(px(14.))
@@ -487,7 +574,7 @@ pub fn floating_note_panel(
                 div()
                     .text_size(px(12.5))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
+                    .child(title.clone()),
             )
             .child(
                 div()
@@ -500,36 +587,11 @@ pub fn floating_note_panel(
     let panel = if state.collapsed {
         v_flex().flex_shrink_0().child(header)
     } else {
-        v_flex()
-            .w(px(520.))
-            .child(header)
-            .children(rows.chunks(2).map(|pair| {
-                h_flex()
-                    .px(px(14.))
-                    .py(px(6.))
-                    .gap_3()
-                    .children(pair.iter().map(|field| {
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_1p5()
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .font_family(mono.clone())
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_size(px(12.))
-                                    .child(field.name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .text_size(px(12.))
-                                    .text_color(muted)
-                                    .child(field.text.clone()),
-                            )
-                    }))
-            }))
+        v_flex().w(panel_w).child(header).children(note_field_rows(
+            rows.clone(),
+            mono.clone(),
+            muted,
+        ))
     };
     panel
         .absolute()
