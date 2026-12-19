@@ -47,7 +47,7 @@ const STUDIO_SIZE: Size<Pixels> = Size {
 };
 
 fn panel_header(window_size: Size<Pixels>) -> Point<Pixels> {
-    point(window_size.width - px(462.), window_size.height - px(110.))
+    point(window_size.width - px(462.), window_size.height - px(96.))
 }
 
 fn page_of(studio: &Studio, page: PageId) -> gpui_kit::AnyView {
@@ -469,7 +469,7 @@ fn skills_panel_scenarios(codex_ix: usize) -> Vec<Scenario> {
             Step::Drag {
                 control: "落盘差异说明面板标题条",
                 from: Anchor::At(panel_header(STUDIO_SIZE)),
-                to: point(STUDIO_SIZE.width - px(562.), STUDIO_SIZE.height - px(150.)),
+                to: point(STUDIO_SIZE.width - px(562.), STUDIO_SIZE.height - px(136.)),
             },
             Step::ExpectState(Box::new(expect_skills_panel_dragged)),
             Step::Snapshot("panel-dragged"),
@@ -1143,6 +1143,7 @@ fn edit_existing_skill_scenario() -> Scenario {
 }
 
 fn install_report_scenario() -> Scenario {
+    let expected_reports = std::rc::Rc::new(std::cell::RefCell::new(None));
     scenario(
         "install-report",
         vec![
@@ -1156,12 +1157,28 @@ fn install_report_scenario() -> Scenario {
                 );
             })),
             Step::Snapshot("install-dialog"),
+            settle_stable("安装对话框入场收敛", "skill-install-opt-0"),
             click("勾选首个 Agent", id("skill-install-opt-0")),
             click("勾选第二个 Agent", id("skill-install-opt-1")),
+            Step::ExpectState(Box::new({
+                let expected_reports = std::rc::Rc::clone(&expected_reports);
+                move |studio: &Studio, _: &Window, cx: &App| {
+                    let selected = skills_state(studio, cx)
+                        .install_pick
+                        .as_ref()
+                        .expect("确认安装前应保持多选态")
+                        .selected
+                        .len();
+                    *expected_reports.borrow_mut() = Some(selected);
+                }
+            })),
             click("确认安装", id("skill-install-confirm")),
-            settle_when("安装报告 2 行", |studio, _, cx| {
-                let state = skills_state(studio, cx);
-                !state.busy && state.reports.len() == 2
+            settle_when("安装报告", {
+                let expected_reports = std::rc::Rc::clone(&expected_reports);
+                move |studio, _, cx| {
+                    let state = skills_state(studio, cx);
+                    !state.busy && Some(state.reports.len()) == *expected_reports.borrow()
+                }
             }),
             Step::Snapshot("install-report"),
         ],

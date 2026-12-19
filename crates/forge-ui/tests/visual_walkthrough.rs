@@ -7,6 +7,8 @@ mod scenarios;
 
 use std::path::PathBuf;
 
+const ISOLATION_MARKER: &str = "FORGE_WALKTHROUGH_ISOLATED";
+
 #[cfg(test)]
 fn stub_forge_binary() -> PathBuf {
     let exe_dir = std::env::current_exe()
@@ -19,6 +21,50 @@ fn stub_forge_binary() -> PathBuf {
         std::fs::write(&forge, b"").expect("写入 forge 占位可执行文件");
     }
     forge
+}
+
+#[cfg(test)]
+struct TempForgeHome {
+    path: PathBuf,
+}
+
+#[cfg(test)]
+impl TempForgeHome {
+    fn create() -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "forge-walkthrough-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("系统时钟早于 UNIX_EPOCH")
+                .as_millis()
+        ));
+        std::fs::create_dir_all(&path).expect("创建临时 FORGE_HOME");
+        Self { path }
+    }
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "走查入口装配失败应立即 panic 暴露，而非静默降级"
+)]
+#[expect(
+    clippy::exit,
+    reason = "父进程以子进程退出码结束走查，测试入口无其他返回路径"
+)]
+fn run_isolated() -> ! {
+    let temp_home = TempForgeHome::create();
+    let exe = std::env::current_exe().expect("定位测试可执行文件");
+    let status = std::process::Command::new(exe)
+        .arg("--run")
+        .env(ISOLATION_MARKER, "1")
+        .env("FORGE_HOME", &temp_home.path)
+        .env("USERPROFILE", &temp_home.path)
+        .env("HOME", &temp_home.path)
+        .status()
+        .expect("启动隔离走查子进程");
+    let _ = std::fs::remove_dir_all(&temp_home.path);
+    std::process::exit(status.code().unwrap_or(1));
 }
 
 #[cfg(debug_assertions)]
@@ -44,6 +90,9 @@ fn main() {
         reject_debug_walkthrough();
     }
     stub_forge_binary();
+    if std::env::var_os(ISOLATION_MARKER).is_none() {
+        run_isolated();
+    }
     let only = std::env::var("FORGE_VISUAL_ONLY").ok();
     let mut scenarios = scenarios::all();
     if let Some(only) = only {
