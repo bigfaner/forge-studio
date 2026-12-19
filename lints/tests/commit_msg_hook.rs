@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
+#[cfg(test)]
 fn repo_root() -> PathBuf {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -8,15 +9,18 @@ fn repo_root() -> PathBuf {
         .to_path_buf();
     assert!(
         root.join("Cargo.toml").is_file() && root.join("githooks").is_dir(),
-        "workspace root not found at {root:?}"
+        "workspace root not found at {}",
+        root.display()
     );
     root
 }
 
+#[cfg(test)]
 fn hook_path() -> PathBuf {
     repo_root().join("githooks").join("commit-msg")
 }
 
+#[cfg(test)]
 fn run_hook(cwd: &std::path::Path, msg_path: &std::path::Path, clear_path: bool) -> Option<Output> {
     let mut command = Command::new("sh");
     command
@@ -35,12 +39,14 @@ fn run_hook(cwd: &std::path::Path, msg_path: &std::path::Path, clear_path: bool)
     }
 }
 
+#[cfg(test)]
 fn write_msg_file(name: &str, line: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!("commit-msg-hook-{}-{name}", std::process::id()));
     std::fs::write(&path, line).expect("write msg file");
     path
 }
 
+#[cfg(test)]
 fn stderr_text(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
