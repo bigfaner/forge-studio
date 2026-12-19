@@ -9,6 +9,9 @@ publish.workspace = true
 name = "forge-studio"
 path = "src/main.rs"
 
+[build-dependencies]
+winresource = "=0.1.34"
+
 [dependencies]
 chrono.workspace = true
 forge-agents.workspace = true

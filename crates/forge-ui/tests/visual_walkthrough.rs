@@ -27,7 +27,16 @@ fn main() {
         return;
     }
     #[cfg(debug_assertions)]
-    panic!("走查必须用优化构建：开发用 --profile walkthrough（热态 2s），取证用 --release；debug 下 GPUI 渲染不代表真实画面");
+    {
+        #[expect(
+            clippy::panic,
+            reason = "走查入口守卫：debug 档位渲染失真，直接拒绝运行并提示正确档位"
+        )]
+        #[expect(unreachable_code, reason = "守卫 panic 之后的生产分支仅在优化构建可达")]
+        panic!(
+            "走查必须用优化构建：开发用 --profile walkthrough（热态 2s），取证用 --release；debug 下 GPUI 渲染不代表真实画面"
+        );
+    }
     stub_forge_binary();
     let only = std::env::var("FORGE_VISUAL_ONLY").ok();
     let mut scenarios = scenarios::all();

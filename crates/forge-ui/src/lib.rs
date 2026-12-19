@@ -161,6 +161,7 @@ pub fn run_app() {
         .run(|cx: &mut App| {
             gpui_kit::init(cx);
             apply_studio_theme(cx);
+            cx.set_app_identity("dev.forge.studio", "Forge Studio");
             gpui_kit::open_window(
                 studio_window_options(DEFAULT_WINDOW_SIZE),
                 cx,
