@@ -50,6 +50,9 @@ pub fn entry_card(
     let toggle = std::cell::RefCell::new(card.toggle);
     let index = card.index;
     let active = card.active;
+    // ListItem 选中底色被主题层钳到低透明度，且组件内部在实例样式合并之后重设背景，
+    // 同链 .bg 覆盖不到；改为外层垫同色实底，半透明叠加同色后仍为本色。
+    let list_active = theme.list_active.alpha(1.0);
     let body = v_flex()
         .min_w_0()
         .child(
@@ -81,6 +84,22 @@ pub fn entry_card(
                 })
                 .child(badges),
         );
+    div()
+        .when(active, |row| row.bg(list_active))
+        .child(list_item(
+            index, active, border, on_select, body, has_toggle, toggle,
+        ))
+}
+
+fn list_item(
+    index: usize,
+    active: bool,
+    border: gpui_kit::Hsla,
+    on_select: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    body: impl IntoElement,
+    has_toggle: bool,
+    toggle: std::cell::RefCell<Option<AnyElement>>,
+) -> ListItem {
     ListItem::new(SharedString::from(format!("entry-card-{index}")))
         .selected(active)
         .px(px(12.))

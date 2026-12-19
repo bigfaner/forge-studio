@@ -17,8 +17,8 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, ElementId, Pixels, Point, SharedString, Size, Window, point, px, size};
 
 use crate::harness::{
-    Anchor, Expect, HEADER_BACKGROUND, Rgb, Scenario, Step, VIEW_HEADER_PROBE, id, nav, segment,
-    settle_stable, settle_when,
+    Anchor, Expect, HEADER_BACKGROUND, Rgb, Scenario, Step, VIEW_HEADER_PROBE, expect_pixel, id,
+    nav, segment, settle_stable, settle_when,
 };
 
 fn select_skill(name: &'static str) -> Step {
@@ -44,6 +44,23 @@ const MINIMIZE_HOVER_BACKGROUND: Rgb = (0xee, 0xf1, 0xf5);
 const STATUS_TAG_CORNER_BACKGROUND: Rgb = (0xf7, 0xf8, 0xfa);
 const TAG_WARNING_BACKGROUND: Rgb = (0xd9, 0x77, 0x06);
 const STATUS_TAG_CORNER_PROBE: Point<Pixels> = point(px(180.), px(136.));
+const ENTRY_SELECTED_BACKGROUND: Rgb = (0xe6, 0xec, 0xf5);
+const ENTRY_HOVER_BACKGROUND: Rgb = (0xee, 0xf1, 0xf5);
+
+fn probe_entry_row(element: &'static str, describe: &'static str, expected: Rgb) -> Step {
+    Step::Act {
+        describe,
+        action: Box::new(move |_, window, cx| {
+            let bounds = window.find(ElementId::from(element)).bounds();
+            expect_pixel(
+                window,
+                cx,
+                point(bounds.left() + px(6.), bounds.top() + px(5.)),
+                expected,
+            );
+        }),
+    }
+}
 
 const STUDIO_SIZE: Size<Pixels> = Size {
     width: px(1180.),
@@ -392,10 +409,54 @@ fn click(control: &'static str, at: Anchor) -> Step {
     Step::Click { control, at }
 }
 
+fn select_first_skill(describe: &'static str) -> Step {
+    Step::Act {
+        describe,
+        action: Box::new(|studio, _, cx| {
+            let view = studio
+                .read(cx)
+                .page_view(PageId::Skills)
+                .expect("技能页视图缺失");
+            let page = view.downcast::<SkillsPage>().expect("技能页视图类型不符");
+            page.update(cx, |page, cx| {
+                page.select(catalog::skills()[0].name.as_str(), cx);
+            });
+        }),
+    }
+}
+
+fn expect_first_skill_selected() -> Step {
+    Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
+        assert_eq!(
+            skills_state(studio, cx).selected.as_deref(),
+            Some(catalog::skills()[0].name.as_str()),
+            "探针前选中态必须落在首个技能上"
+        );
+    }))
+}
+
+fn selected_hover_probe_steps() -> Vec<Step> {
+    vec![
+        Step::Scroll {
+            control: "左侧条目列表",
+            at: Anchor::By(ElementId::from("skill-list")),
+            delta: point(px(0.), px(-2000.)),
+        },
+        select_first_skill("选择首个技能（搜索清空后选择态被重置）"),
+        expect_first_skill_selected(),
+        probe_entry_row("entry-card-0", "选中行像素探针", ENTRY_SELECTED_BACKGROUND),
+        Step::Hover {
+            control: "条目卡",
+            at: id("entry-card-1"),
+        },
+        Step::Snapshot("entry-selected-hover"),
+        probe_entry_row("entry-card-1", "悬停行像素探针", ENTRY_HOVER_BACKGROUND),
+    ]
+}
+
 fn skills_view_scenarios() -> Vec<Scenario> {
-    let default_source = scenario(
-        "skills-default-source",
-        vec![
+    let default_source = scenario("skills-default-source", {
+        let mut steps = vec![
             Step::Snapshot("default-source"),
             Step::ExpectState(Box::new(expect_skills_source)),
             Step::ProbePixel {
@@ -428,8 +489,10 @@ fn skills_view_scenarios() -> Vec<Scenario> {
                 at: STATUS_TAG_CORNER_PROBE,
                 expected: STATUS_TAG_CORNER_BACKGROUND,
             },
-        ],
-    );
+        ];
+        steps.extend(selected_hover_probe_steps());
+        steps
+    });
     let markdown_preview = scenario(
         "skills-markdown-preview",
         vec![

@@ -489,21 +489,7 @@ fn apply_step(
         Step::Snapshot(name) => {
             snapshot(window, cx, out, scenario, name);
         }
-        Step::ProbePixel { at, expected } => {
-            frame(window, cx);
-            let image = window
-                .render_to_image()
-                .expect("像素探针 render_to_image 失败");
-            let pixel = image.get_pixel(
-                probe_point(&image, window.viewport_size(), *at).0,
-                probe_point(&image, window.viewport_size(), *at).1,
-            );
-            assert!(
-                color_near(*pixel, *expected),
-                "像素探针 {at:?} 期望 {expected:?} 实测 {:?}",
-                pixel.0
-            );
-        }
+        Step::ProbePixel { at, expected } => expect_pixel(window, cx, *at, *expected),
     }
 }
 
@@ -647,6 +633,22 @@ pub(crate) async fn run(scenario: &Scenario, out: &Path, cx: &mut AsyncApp) {
     handle
         .update(cx, |_, window, _| window.remove_window())
         .expect("关闭走查窗口失败");
+}
+
+pub(crate) fn expect_pixel(window: &mut Window, cx: &mut App, at: Point<Pixels>, expected: Rgb) {
+    frame(window, cx);
+    let image = window
+        .render_to_image()
+        .expect("像素探针 render_to_image 失败");
+    let pixel = image.get_pixel(
+        probe_point(&image, window.viewport_size(), at).0,
+        probe_point(&image, window.viewport_size(), at).1,
+    );
+    assert!(
+        color_near(*pixel, expected),
+        "像素探针 {at:?} 期望 {expected:?} 实测 {:?}",
+        pixel.0
+    );
 }
 
 pub(crate) const VIEW_HEADER_PROBE: Point<Pixels> = point(px(700.), px(59.));
