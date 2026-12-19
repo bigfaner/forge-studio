@@ -1066,7 +1066,7 @@ fn walk_skill_source() -> String {
 }
 
 fn capability_home() -> PathBuf {
-    forge_ui::catalog::forge_home()
+    catalog::forge_home()
 }
 
 fn preset_walk_skill() -> Step {
