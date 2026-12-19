@@ -29,13 +29,13 @@ commit-msg 钩子在本地提交时校验首行归属键，规范正本在本文
 git config core.hooksPath githooks
 ```
 
-首次在本机需要可用的 cargo；建议先预热构建，避免首次提交时全量编译卡住：
+每个 clone 须自行构建一次校验器，否则钩子拒绝提交并提示构建命令：
 
 ```text
-cargo build --release -p forge-lints
+cargo build -p forge-lints
 ```
 
-钩子优先直连预构建校验器（依次探测 `target/release/forge-lints`、`target/debug/forge-lints`，任一存在即直接调用），两者都不存在时回退 `cargo run -q -p forge-lints -- commit-msg "$1"`；校验器不可用（sh 缺失或 cargo 失败）时**拒绝提交并提示**（fail-closed），不静默放行。
+钩子只调用预构建校验器：在 `target/release/forge-lints` 与 `target/debug/forge-lints` 中取**较新者**，校验器早于 `lints/src` 源码时向 stderr 告警规则可能过期；两者都不存在时**不在提交路径上编译**（提交期触发的 cargo 构建既慢又会作废其它构建缓存），直接拒绝提交并提示构建命令；校验失败同样拒绝提交（fail-closed），不静默放行。
 
 ## 绕过留痕
 

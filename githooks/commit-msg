@@ -1,8 +1,17 @@
 #!/bin/sh
+# 校验器取 release/debug 中较新者；缺失时拒绝提交并给出构建命令，不在提交路径上编译。
+bin=""
 for base in target/release/forge-lints target/debug/forge-lints; do
-  bin="$base"; [ -x "$bin.exe" ] && bin="$bin.exe"
-  if [ -x "$bin" ]; then "$bin" commit-msg "$1" && exit 0; fi
+  [ -x "$base.exe" ] && base="$base.exe"
+  if [ -x "$base" ] && { [ -z "$bin" ] || [ "$base" -nt "$bin" ]; }; then bin="$base"; fi
 done
-cargo run -q -p forge-lints -- commit-msg "$1" && exit 0
-echo "提交被拒：提交信息不符合 <type>(<owner>): <subject> 规范，或校验器不可用；详见 githooks/README.md" >&2
+if [ -z "$bin" ]; then
+  echo "提交被拒：找不到预构建的提交信息校验器；请先执行 \`cargo build -p forge-lints\` 再提交（详见 githooks/README.md）" >&2
+  exit 1
+fi
+if [ -n "$(find lints/src -name '*.rs' -newer "$bin" -print -quit 2>/dev/null)" ]; then
+  echo "warn[commit-msg]: 校验器早于 lints/src 源码，规则可能过期；建议重新执行 \`cargo build -p forge-lints\`" >&2
+fi
+"$bin" commit-msg "$1" && exit 0
+echo "提交被拒：提交信息不符合 <type>(<owner>)!: <subject> 规范；详见 githooks/README.md" >&2
 exit 1
