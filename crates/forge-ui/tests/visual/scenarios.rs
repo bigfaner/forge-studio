@@ -42,6 +42,7 @@ const BRAND_BADGE_BACKGROUND: Rgb = (0x11, 0x18, 0x27);
 const CLOSE_HOVER_BACKGROUND: Rgb = (0xdc, 0x26, 0x26);
 const MINIMIZE_HOVER_BACKGROUND: Rgb = (0xee, 0xf1, 0xf5);
 const STATUS_TAG_CORNER_BACKGROUND: Rgb = (0xf7, 0xf8, 0xfa);
+const TAG_WARNING_BACKGROUND: Rgb = (0xd9, 0x77, 0x06);
 const STATUS_TAG_CORNER_PROBE: Point<Pixels> = point(px(180.), px(136.));
 
 const STUDIO_SIZE: Size<Pixels> = Size {
@@ -1107,6 +1108,10 @@ fn hooks_scenarios() -> Vec<Scenario> {
                 click("侧栏导航 → Hooks", nav("nav-50")),
                 Step::ExpectState(Box::new(expect_hooks_default)),
                 Step::Snapshot("hooks-default"),
+                Step::ProbePixel {
+                    at: point(px(254.), px(321.)),
+                    expected: TAG_WARNING_BACKGROUND,
+                },
             ],
         ),
         at_1280(
@@ -1371,10 +1376,7 @@ impl gpui_kit::Render for PresetFixtures {
                 div()
                     .id("fixture-danger")
                     .test_support()
-                    .child(widgets::danger_alert(
-                        "danger-alert",
-                        "保存失败：路径非法",
-                    )),
+                    .child(widgets::danger_alert("danger-alert", "保存失败：路径非法")),
             )
     }
 }

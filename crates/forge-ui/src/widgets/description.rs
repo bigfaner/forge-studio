@@ -4,7 +4,9 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::description_list::{DescriptionItem, DescriptionList, DescriptionText};
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, Styled as _, TestSupportExt as _, div, px};
+use gpui_kit::{
+    AnyElement, App, IntoElement, ParentElement as _, Styled as _, TestSupportExt as _, div, px,
+};
 
 #[derive(Debug)]
 pub struct FrontmatterEntry {
