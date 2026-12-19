@@ -6,6 +6,7 @@ use forge_agents::{AGENTS, AgentDefinition, EXPERTS, SKILLS, Scope, agents_dir, 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
@@ -29,9 +30,9 @@ fn confirm_entry_list(cx: &gpui_kit::App, entries: &[Row]) -> impl IntoElement {
     let mono = theme.mono_font_family.clone();
     let muted = theme.muted_foreground;
     v_flex()
-        .id("confirm-entries")
         .max_h(px(320.))
-        .overflow_y_scroll()
+        .overflow_y_scrollbar()
+        .id("confirm-entries")
         .gap_1()
         .children(entries.iter().enumerate().map(|(ix, row)| {
             let name = row.name.clone();
@@ -881,8 +882,8 @@ impl IntegrationPage {
         v_flex()
             .flex_shrink_0()
             .max_h(px(180.))
+            .overflow_y_scrollbar()
             .id("run-report")
-            .overflow_y_scroll()
             .gap_1()
             .px(px(12.))
             .py(px(8.))
@@ -939,8 +940,8 @@ impl IntegrationPage {
             .w(px(285.))
             .flex_shrink_0()
             .self_stretch()
+            .overflow_y_scrollbar()
             .id("agent-list")
-            .overflow_y_scroll()
             .py(px(6.))
             .px(px(6.))
             .children(cards.into_iter().enumerate().map(move |(ix, card)| {

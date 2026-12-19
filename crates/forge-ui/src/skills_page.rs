@@ -11,6 +11,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
@@ -1541,9 +1542,7 @@ impl SkillsPage {
             .id("skill-list")
             .test_support()
             .size_full()
-            .overflow_y_scroll()
-            .py(px(6.))
-            .children(cards)
+            .child(div().overflow_y_scrollbar().py(px(6.)).children(cards))
             .into_any_element()
     }
 
@@ -1585,7 +1584,7 @@ impl SkillsPage {
                 .py(px(8.))
                 .border_t_1()
                 .border_color(theme.border)
-                .overflow_y_scroll()
+                .overflow_y_scrollbar()
                 .children(self.state.reports.iter().enumerate().map(|(ix, line)| {
                     let status = if line.ok {
                         widgets::pill(cx, widgets::PillVariant::Green, "完成")
@@ -1732,45 +1731,44 @@ impl SkillsPage {
                 .child(Textarea::new(&self.source_area).bordered(false).h_full())
                 .into_any_element(),
         };
-        let tree_panel = v_flex()
-            .id("skill-tree")
-            .test_support()
-            .size_full()
-            .overflow_y_scroll()
-            .px_2()
-            .py_1()
-            .border_r_1()
-            .border_color(border)
-            .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_1()
-                    .pb_1()
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(muted)
-                            .child("文件"),
-                    )
-                    .child(
-                        Button::new("skill-add-file")
-                            .small()
-                            .ghost()
-                            .label("＋ 文件")
-                            .on_click(cx.listener(|page, _, _, cx| {
-                                let open = !page.state.adding_file;
-                                page.state = page
-                                    .state
-                                    .clone()
-                                    .apply(SkillsEvent::ToggleAddFile(open), &catalog::skills());
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .when(self.state.adding_file, |panel| panel.child(tree_input))
-            .child(tree);
+        let tree_panel = v_flex().id("skill-tree").test_support().size_full().child(
+            v_flex()
+                .overflow_y_scrollbar()
+                .px_2()
+                .py_1()
+                .border_r_1()
+                .border_color(border)
+                .child(
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_1()
+                        .pb_1()
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(muted)
+                                .child("文件"),
+                        )
+                        .child(
+                            Button::new("skill-add-file")
+                                .small()
+                                .ghost()
+                                .label("＋ 文件")
+                                .on_click(cx.listener(|page, _, _, cx| {
+                                    let open = !page.state.adding_file;
+                                    page.state = page.state.clone().apply(
+                                        SkillsEvent::ToggleAddFile(open),
+                                        &catalog::skills(),
+                                    );
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .when(self.state.adding_file, |panel| panel.child(tree_input))
+                .child(tree),
+        );
         v_flex()
             .flex_1()
             .min_h_0()
@@ -1794,8 +1792,7 @@ impl SkillsPage {
                                     .test_support()
                                     .size_full()
                                     .min_w_0()
-                                    .overflow_y_scroll()
-                                    .child(content),
+                                    .child(div().overflow_y_scrollbar().child(content)),
                             ),
                         ),
                 ),
@@ -1952,16 +1949,15 @@ impl SkillsPage {
                                 .size_range(px(100.)..px(f32::MAX))
                                 .self_stretch()
                                 .child(
-                                    v_flex()
-                                        .id("skill-tree")
-                                        .test_support()
-                                        .size_full()
-                                        .overflow_y_scroll()
-                                        .px_2()
-                                        .py_1()
-                                        .border_r_1()
-                                        .border_color(border)
-                                        .child(tree),
+                                    v_flex().id("skill-tree").test_support().size_full().child(
+                                        v_flex()
+                                            .overflow_y_scrollbar()
+                                            .px_2()
+                                            .py_1()
+                                            .border_r_1()
+                                            .border_color(border)
+                                            .child(tree),
+                                    ),
                                 ),
                         )
                         .child(
@@ -1971,8 +1967,7 @@ impl SkillsPage {
                                     .test_support()
                                     .size_full()
                                     .min_w_0()
-                                    .overflow_y_scroll()
-                                    .child(content),
+                                    .child(div().overflow_y_scrollbar().child(content)),
                             ),
                         ),
                 ),

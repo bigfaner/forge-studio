@@ -2,6 +2,7 @@ use std::path::Path;
 
 use forge_agents::{AGENTS, ViewStatus};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::{ActiveTheme as _, IndexPath, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -363,57 +364,60 @@ impl HooksPage {
             .id("hooks-entry-list")
             .test_support()
             .size_full()
-            .overflow_y_scroll()
-            .py(px(6.))
-            .px(px(6.))
-            .border_r_1()
-            .border_color(theme.border)
-            .children(self.state.entries.iter().enumerate().map(|(ix, card)| {
-                let badges: Vec<_> = card
-                    .installed
-                    .iter()
-                    .enumerate()
-                    .map(|(agent_ix, installed)| {
-                        widgets::mini_badge(
-                            cx,
-                            mini_badge_state(installed),
-                            agent_names.get(agent_ix).copied().unwrap_or(""),
-                        )
-                    })
-                    .collect();
-                let matcher = card.matcher.map(ToString::to_string);
+            .child(
                 v_flex()
-                    .id(SharedString::from(format!("hooks-entry-{ix}")))
-                    .test_support()
-                    .flex_shrink_0()
-                    .px(px(12.))
-                    .py(px(10.))
-                    .border_b_1()
+                    .overflow_y_scrollbar()
+                    .py(px(6.))
+                    .px(px(6.))
+                    .border_r_1()
                     .border_color(theme.border)
-                    .when(ix == active, |row| row.bg(active_bg))
-                    .when(ix != active, |row| row.hover(|row| row.bg(hover_bg)))
-                    .on_click(cx.listener(move |page, _, _, cx| {
-                        page.state = page.state.clone().apply(HooksEvent::SelectEntry(ix));
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .font_family(theme.mono_font_family.clone())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(13.))
-                            .child(card.event_name),
-                    )
-                    .when_some(matcher.clone(), |row, matcher| {
-                        row.child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(muted)
-                                .text_ellipsis()
-                                .child(matcher),
-                        )
-                    })
-                    .child(h_flex().flex_wrap().gap_1().mt_1().children(badges))
-            }))
+                    .children(self.state.entries.iter().enumerate().map(|(ix, card)| {
+                        let badges: Vec<_> = card
+                            .installed
+                            .iter()
+                            .enumerate()
+                            .map(|(agent_ix, installed)| {
+                                widgets::mini_badge(
+                                    cx,
+                                    mini_badge_state(installed),
+                                    agent_names.get(agent_ix).copied().unwrap_or(""),
+                                )
+                            })
+                            .collect();
+                        let matcher = card.matcher.map(ToString::to_string);
+                        v_flex()
+                            .id(SharedString::from(format!("hooks-entry-{ix}")))
+                            .test_support()
+                            .flex_shrink_0()
+                            .px(px(12.))
+                            .py(px(10.))
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .when(ix == active, |row| row.bg(active_bg))
+                            .when(ix != active, |row| row.hover(|row| row.bg(hover_bg)))
+                            .on_click(cx.listener(move |page, _, _, cx| {
+                                page.state = page.state.clone().apply(HooksEvent::SelectEntry(ix));
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(13.))
+                                    .child(card.event_name),
+                            )
+                            .when_some(matcher.clone(), |row, matcher| {
+                                row.child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(muted)
+                                        .text_ellipsis()
+                                        .child(matcher),
+                                )
+                            })
+                            .child(h_flex().flex_wrap().gap_1().mt_1().children(badges))
+                    })),
+            )
     }
 
     fn render_agent_blocks(
@@ -567,12 +571,11 @@ impl HooksPage {
         let blocks = Self::render_agent_blocks(entry_ix, root, cx);
         let preview = self.render_preview(entry_ix, root, cx);
         div()
-            .id("hooks-detail")
-            .test_support()
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
+            .id("hooks-detail")
             .p(px(16.))
             .child(v_flex().gap_3().children(blocks).child(preview))
     }

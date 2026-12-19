@@ -8,10 +8,10 @@ pub mod theme;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
     AnyElement, App, Image, ImageFormat, InteractiveElement as _, IntoElement as _, ObjectFit,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, StyledImage as _, div, img,
-    px,
+    ParentElement as _, Styled as _, StyledImage as _, div, img, px,
 };
 
 pub use fallback::Fallback;
@@ -68,7 +68,7 @@ fn svg_element(svg: &str) -> AnyElement {
     let (width, height) = svg_size(svg);
     div()
         .id("diagram-scroll")
-        .overflow_x_scroll()
+        .overflow_x_scrollbar()
         .child(
             img(Arc::new(image))
                 .min_w(px(width))

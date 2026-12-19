@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use forge_agents::views::{McpRegistered, McpRegistration, McpTarget};
 use forge_agents::{DuplicatePolicy, McpFormat, McpView, ViewStatus};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -222,8 +223,8 @@ impl McpPage {
             .w(px(285.))
             .flex_shrink_0()
             .self_stretch()
+            .overflow_y_scrollbar()
             .id("mcp-agent-list")
-            .overflow_y_scroll()
             .py(px(6.))
             .px(px(6.))
             .children(self.state.agents.iter().enumerate().map(|(ix, card)| {
@@ -312,10 +313,10 @@ impl McpPage {
             .child(head)
             .child(
                 div()
-                    .id("mcp-detail")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
+                    .id("mcp-detail")
                     .p(px(16.))
                     .child(
                         v_flex()

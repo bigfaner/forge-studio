@@ -11,6 +11,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
@@ -1237,9 +1238,7 @@ impl ExpertsPage {
             .id("expert-list")
             .test_support()
             .size_full()
-            .overflow_y_scroll()
-            .py(px(6.))
-            .children(cards)
+            .child(div().overflow_y_scrollbar().py(px(6.)).children(cards))
             .into_any_element()
     }
 
@@ -1281,7 +1280,7 @@ impl ExpertsPage {
                 .py(px(8.))
                 .border_t_1()
                 .border_color(theme.border)
-                .overflow_y_scroll()
+                .overflow_y_scrollbar()
                 .children(self.state.reports.iter().enumerate().map(|(ix, line)| {
                     let status = if line.ok {
                         widgets::pill(cx, widgets::PillVariant::Green, "完成")
@@ -1420,7 +1419,7 @@ impl ExpertsPage {
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
                     .child(content),
             )
             .into_any_element()
@@ -1564,8 +1563,8 @@ impl ExpertsPage {
                             div()
                                 .flex_1()
                                 .min_h_0()
+                                .overflow_y_scrollbar()
                                 .id("expert-content")
-                                .overflow_y_scroll()
                                 .child(agent_render_block(cx, &expert_view)),
                         )
                         .into_any_element(),
@@ -1580,11 +1579,11 @@ impl ExpertsPage {
             .child(toolbar)
             .child(
                 div()
-                    .id("expert-content")
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
+                    .id("expert-content")
                     .border_b_1()
                     .border_color(border)
                     .children(rows),
