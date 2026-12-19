@@ -3,9 +3,13 @@ valid:
   - |
     use forge_agents::views::mcp_view;
   - |
-    use forge_agents::install::McpRegistration;
-  - |
-    fn ok() { forge_agents::views::mcp_view(); }
+    // 安装写径放行：花括号 use 合法类型、全限定 run 调用、裸 use 模块后调 run
+    use forge_agents::install::{InstallError, InstallRequest, run};
+    use forge_agents::install;
+    fn ok(agent: forge_agents::AgentArg, req: forge_agents::install::InstallRequest) -> Result<(), forge_agents::install::InstallError> {
+        forge_agents::install::run(agent, &req, &mut |_, _| {});
+        install::run(agent, &req, &mut |_, _| {})
+    }
 invalid:
   - |
     use forge_agents::install::mcp_list;
@@ -14,3 +18,28 @@ invalid:
   - |
     use forge_agents::install;
     fn bad() { install::mcp_list(); }
+  - |
+    // 全限定路径引用视图形状类型
+    fn bad(r: forge_agents::install::McpRegistration) -> forge_agents::install::McpRegistered { r }
+---
+id: forge-ui-no-install-mcp-use
+valid:
+  - |
+    use forge_agents::install::{InstallError, InstallRequest};
+  - |
+    use forge_agents::install;
+  - |
+    use forge_agents::views::{mcp_view, McpView};
+  - |
+    fn ok() { forge_agents::install::run(1, &(), &mut |_, _| {}); }
+invalid:
+  - |
+    use forge_agents::install::{mcp_list};
+  - |
+    use forge_agents::install::{McpTarget};
+  - |
+    use forge_agents::install::{InstallError, mcp_list};
+  - |
+    use forge_agents::install::*;
+  - |
+    use forge_agents::install as inst;

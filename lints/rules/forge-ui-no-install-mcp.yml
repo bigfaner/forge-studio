@@ -3,10 +3,45 @@ language: Rust
 severity: error
 files:
   - "crates/forge-ui/src/**/*.rs"
-message: "forge-ui 禁止直接调用 forge_agents::install::mcp_*；MCP 页数据只经 forge_agents::views 取得"
+message: "forge-ui 禁止直接引用 forge_agents::install 的 mcp_* 函数与 MCP 视图形状类型；MCP 页数据只经 forge_agents::views 取得"
 note: |
-  修复：改用 forge_agents::views::mcp_view；
-  forge-ui 不引用 forge_agents::install 的 mcp_* 函数（use 引入、完整限定路径、use install 后短路径三种写法均拦截）。
+  修复：改用 forge_agents::views（mcp_view 及 McpView 系列）。
+  forge-ui 不引用 forge_agents::install 的 mcp_registration / mcp_registered 函数与
+  McpRegistered / McpRegistration / McpTarget / McpManualCommands 视图形状类型；
+  安装写径（InstallRequest / InstallError / install::run）不受限。
+  本规则拦完整限定路径（use 引入、全路径调用、use install 后短路径）；
+  花括号 use / glob use / 别名 use 由 forge-ui-no-install-mcp-use 拦截。
 rule:
-  kind: scoped_identifier
-  regex: '(?:^|::)install::mcp_'
+  any:
+    - kind: scoped_identifier
+      regex: '(?:^|::)install::(?:mcp_[a-z_0-9]+|Mcp(?:Registered|Registration|Target|ManualCommands))'
+    - kind: scoped_type_identifier
+      regex: '(?:^|::)install::(?:mcp_[a-z_0-9]+|Mcp(?:Registered|Registration|Target|ManualCommands))'
+---
+id: forge-ui-no-install-mcp-use
+language: Rust
+severity: error
+files:
+  - "crates/forge-ui/src/**/*.rs"
+message: "forge-ui 禁止以花括号/glob/别名 use 引入 forge_agents::install 的 mcp_* 函数与 MCP 视图形状类型"
+note: |
+  修复：MCP 页数据改经 forge_agents::views 取得；安装写径只按名引入
+  forge_agents::install::{InstallError, InstallRequest, run}。
+  本规则拦三条绕行写法：花括号 use 的清单中出现 mcp_* 函数或 McpRegistered /
+  McpRegistration / McpTarget / McpManualCommands、对 install 模块的 glob use
+  （`install::*` 无法排除 mcp_*，一律报）、对 install 模块的别名 use
+  （`use forge_agents::install as X`）。已知漏报面：glob/别名引入后的短名使用
+  （`mcp_list()`、`X::mcp_list()`）AST 不解析 use 绑定，不命中——与
+  forge-ui-no-hooks-config 的残余面同口径，靠 review 收口。
+rule:
+  all:
+    - any:
+        - pattern: 'use forge_agents::install as $X'
+        - pattern: 'use forge_agents::install::*'
+        - all:
+            - kind: identifier
+              regex: '^(?:mcp_[a-z_0-9]+|McpRegistered|McpRegistration|McpTarget|McpManualCommands)$'
+            - inside:
+                stopBy: end
+                kind: scoped_use_list
+                regex: '^(?:[A-Za-z_0-9]+::)*install::\{'
