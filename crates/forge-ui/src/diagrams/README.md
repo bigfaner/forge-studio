@@ -55,22 +55,20 @@ Markdown 预览中 ```mermaid 代码块的统一渲染入口：输入 mermaid �
 
 ## 3. 主题映射表
 
-`DiagramTheme`（`theme.rs`）在渲染入口从 `cx.theme()` 取 token，经 `to_lib_theme()` 映射为库 `Theme` 字段。所有颜色经 `blend(background)` 后转十六进制，全部走主题 token，无硬编码色值：
+`DiagramTheme`（`theme.rs`）在渲染入口从 `cx.theme()` 取 token，经 `to_lib_theme()` 映射为库 `Theme` 字段。所有颜色以背景为底 `background.blend(color)` 后转十六进制（blend 接收者是底色，参数是叠于其上的色；底不透明时结果即参数色），全部走主题 token，无硬编码色值：
 
-| DiagramTheme 字段 | 库 Theme 字段 | cx.theme() token |
-|:--|:--|:--|
-| primary | primary_color | primary |
-| primary_foreground | primary_text_color | primary_foreground |
-| secondary | secondary_color | secondary |
-| muted | tertiary_color、cluster_background | muted |
-| accent | sequence_activation_fill | accent |
-| accent_foreground | sequence_activation_border | accent_foreground |
-| border | primary_border_color、line_color、cluster_border、sequence_actor_border、sequence_actor_line、sequence_note_border | border |
-| foreground | text_color | foreground |
-| background | background | background |
-| popover | edge_label_background、sequence_note_fill | popover |
-| secondary_foreground | （当前无对应库字段，仅参与 token_hash） | secondary_foreground |
-| font_size | font_size | font_size |
+| cx.theme() token | DiagramTheme 字段 | 库 Theme 字段 | 说明 |
+|:--|:--|:--|:--|
+| popover | popover | primary_color、edge_label_background、sequence_note_fill | 节点主体填充——库的 primary 是节点色（浅）非强调色 |
+| foreground | foreground | primary_text_color、text_color | 节点文字与通用文字 |
+| border | border | primary_border_color、cluster_border、sequence_actor_border、sequence_actor_line、sequence_note_border | 节点/分组/序列图描边 |
+| muted_foreground | muted_foreground | line_color | 连线与箭头 |
+| secondary | secondary | secondary_color、sequence_actor_fill | |
+| muted | muted | tertiary_color、cluster_background | |
+| accent / accent_foreground | accent / accent_foreground | sequence_activation_fill / sequence_activation_border | |
+| background | background | background | 画布底色，也是 blend 的底 |
+| primary / primary_foreground / secondary_foreground | — | （不映射，仅参与 token_hash） | 无对应库字段 |
+| font_size | font_size | font_size | |
 
 无字体字段：库按 `Theme` 公开字段走统一字体栈（默认 `Inter,…,Segoe UI`），没有 per-主题字体注入点，设置字体无处生效；Spike 亦实测应用侧补救均无效（`recommendation.md` 第 6 条），故不映射字体。
 
