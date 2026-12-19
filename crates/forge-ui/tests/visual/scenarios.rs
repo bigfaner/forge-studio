@@ -1066,11 +1066,7 @@ fn walk_skill_source() -> String {
 }
 
 fn capability_home() -> PathBuf {
-    std::env::var("FORGE_HOME")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .map(PathBuf::from)
-        .expect("能力写路径走查须预先设置 FORGE_HOME 指向 tempdir")
+    forge_ui::catalog::forge_home()
 }
 
 fn preset_walk_skill() -> Step {
