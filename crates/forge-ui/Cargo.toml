@@ -1,4 +1,4 @@
-[package]
+﻿[package]
 name = "forge-ui"
 version.workspace = true
 edition.workspace = true
@@ -30,6 +30,9 @@ toml_edit.workspace = true
 [[test]]
 name = "visual_walkthrough"
 harness = false
+
+[[test]]
+name = "visual_compare"
 
 [lints]
 workspace = true
