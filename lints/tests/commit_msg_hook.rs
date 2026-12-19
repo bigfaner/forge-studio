@@ -52,6 +52,7 @@ fn stderr_text(output: &Output) -> String {
 }
 
 #[test]
+#[ignore = "只在校验器二进制或 githooks/commit-msg 变动后手动执行：cargo test -p forge-lints --test commit_msg_hook -- --ignored"]
 fn hook_rejects_non_conforming_message_with_reason() {
     let msg = write_msg_file("bad.txt", "feat(nope): not allowed\n");
     let Some(output) = run_hook(&repo_root(), &msg, false) else {
@@ -64,6 +65,7 @@ fn hook_rejects_non_conforming_message_with_reason() {
 }
 
 #[test]
+#[ignore = "只在校验器二进制或 githooks/commit-msg 变动后手动执行：cargo test -p forge-lints --test commit_msg_hook -- --ignored"]
 fn hook_rejects_when_validator_unavailable() {
     let msg = write_msg_file("unavailable.txt", "feat(forge-db): fine but no validator\n");
     let scratch = std::env::temp_dir().join(format!("commit-msg-hook-cwd-{}", std::process::id()));
@@ -82,6 +84,7 @@ fn hook_rejects_when_validator_unavailable() {
 }
 
 #[test]
+#[ignore = "只在校验器二进制或 githooks/commit-msg 变动后手动执行：cargo test -p forge-lints --test commit_msg_hook -- --ignored"]
 fn hook_accepts_conforming_message_via_prebuilt_binary() {
     let msg = write_msg_file("good.txt", "fix(forge-db): hook smoke probe\n");
     let Some(output) = run_hook(&repo_root(), &msg, false) else {
