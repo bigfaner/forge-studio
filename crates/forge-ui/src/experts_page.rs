@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use forge_agents::{AGENTS, EXPERTS, ViewStatus};
@@ -56,6 +57,40 @@ pub struct ExpertsState {
     pub view: ExpertView,
     pub preview_agent_ix: usize,
     pub panel: widgets::FloatingPanelState,
+    pub edit: Option<ExpertDraft>,
+    pub install_pick: Option<InstallPick>,
+    pub reports: Vec<ReportLine>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExpertDraft {
+    pub name: String,
+    pub source: String,
+    pub is_new: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct InstallPick {
+    pub name: String,
+    pub selected: BTreeSet<usize>,
+}
+
+fn editing_entry_matches(edit: Option<&ExpertDraft>, name: &str) -> bool {
+    edit.is_some_and(|editing| editing.name == *name)
+}
+
+fn toggle_pick(pick: &mut InstallPick, indices: &[usize]) {
+    for index in indices {
+        if !pick.selected.remove(index) {
+            pick.selected.insert(*index);
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReportLine {
+    pub ok: bool,
+    pub text: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -66,17 +101,28 @@ pub enum ExpertsEvent {
     SetPreviewAgent(usize),
     ToggleNotePanel,
     MoveNotePanel { dx: f32, dy: f32 },
+    BeginEdit(ExpertDraft),
+    UpdateDraft(ExpertDraft),
+    Save,
+    CancelEdit,
+    ToggleEnabled { name: String, enabled: bool },
+    PickAgents(Vec<usize>),
+    ConfirmInstall,
+    DismissReports,
 }
 
 impl ExpertsState {
     #[must_use]
     pub fn initial(entries: &[Entry]) -> Self {
         Self {
-            selected: entries.first().map(|entry| entry.name.to_string()),
+            selected: entries.first().map(|entry| entry.name.clone()),
             query: String::new(),
             view: ExpertView::MarkdownPreview,
             preview_agent_ix: 0,
             panel: widgets::FloatingPanelState::docked(),
+            edit: None,
+            install_pick: None,
+            reports: Vec::new(),
         }
     }
 
@@ -91,7 +137,7 @@ impl ExpertsState {
                     state.selected = state
                         .visible(entries)
                         .first()
-                        .map(|entry| entry.name.to_string());
+                        .map(|entry| entry.name.clone());
                 }
             }
             ExpertsEvent::SetView(view) => state.view = view,
@@ -103,6 +149,30 @@ impl ExpertsState {
                 state.panel.dx = (state.panel.dx - dx).max(0.0);
                 state.panel.dy = (state.panel.dy - dy).max(0.0);
             }
+            ExpertsEvent::BeginEdit(draft) => state.edit = Some(draft),
+            ExpertsEvent::UpdateDraft(draft) => {
+                if editing_entry_matches(state.edit.as_ref(), &draft.name) {
+                    state.edit = Some(draft);
+                }
+            }
+            ExpertsEvent::Save | ExpertsEvent::CancelEdit => state.edit = None,
+            ExpertsEvent::ToggleEnabled { name, enabled } => {
+                state.reports.push(ReportLine {
+                    ok: true,
+                    text: if enabled {
+                        format!("已启用专家 {name}")
+                    } else {
+                        format!("已禁用专家 {name}")
+                    },
+                });
+            }
+            ExpertsEvent::PickAgents(indices) => {
+                if let Some(pick) = &mut state.install_pick {
+                    toggle_pick(pick, &indices);
+                }
+            }
+            ExpertsEvent::ConfirmInstall => state.install_pick = None,
+            ExpertsEvent::DismissReports => state.reports.clear(),
         }
         state
     }
@@ -111,7 +181,7 @@ impl ExpertsState {
     pub fn visible<'a>(&self, entries: &'a [Entry]) -> Vec<&'a Entry> {
         entries
             .iter()
-            .filter(|entry| catalog::matches(&self.query, entry.name, entry.description))
+            .filter(|entry| catalog::matches(&self.query, &entry.name, &entry.description))
             .collect()
     }
 
@@ -119,7 +189,7 @@ impl ExpertsState {
         self.selected.as_ref().is_none_or(|selected| {
             self.visible(entries)
                 .iter()
-                .any(|entry| entry.name == selected)
+                .any(|entry| entry.name.as_str() == selected)
         })
     }
 }
@@ -385,22 +455,23 @@ impl ExpertsPage {
             .into_iter()
             .enumerate()
             .map(|(ix, entry)| {
-                let name = entry.name;
-                let badges = expert_badges(root, name);
-                let active = selected.as_deref() == Some(name);
+                let name = entry.name.clone();
+                let name_for_select = name.clone();
+                let badges = expert_badges(root, &name);
+                let active = selected.as_deref() == Some(name.as_str());
                 widgets::entry_card(
                     cx,
                     widgets::EntryCard {
                         index: ix,
                         active,
-                        name,
-                        description: entry.description,
-                        builtin: true,
+                        name: &name,
+                        description: &entry.description,
+                        builtin: entry.origin == catalog::Origin::Builtin,
                         badges: &badges,
                     },
                     cx.listener(move |page, _, _, cx| {
                         page.state = page.state.clone().apply(
-                            ExpertsEvent::Select(Some(name.to_string())),
+                            ExpertsEvent::Select(Some(name_for_select.clone())),
                             &catalog::experts(),
                         );
                         cx.notify();
@@ -547,10 +618,21 @@ mod tests {
     use super::*;
     use crate::pages::SelectionKind;
 
-    fn entries(names: &[(&'static str, &'static str)]) -> Vec<Entry> {
+    fn entry(name: &str, description: &str) -> Entry {
+        Entry {
+            name: name.to_string(),
+            description: description.to_string(),
+            origin: catalog::Origin::Builtin,
+            enabled: true,
+            canonical: None,
+            statuses: Vec::new(),
+        }
+    }
+
+    fn entries(names: &[(&str, &str)]) -> Vec<Entry> {
         names
             .iter()
-            .map(|(name, description)| Entry { name, description })
+            .map(|(name, description)| entry(name, description))
             .collect()
     }
 
@@ -634,7 +716,7 @@ mod tests {
         let names: Vec<&str> = state
             .visible(&list)
             .iter()
-            .map(|entry| entry.name)
+            .map(|entry| entry.name.as_str())
             .collect();
         assert_eq!(names, vec!["reviewer"]);
     }
@@ -753,6 +835,120 @@ mod tests {
         let state = ExpertsState::initial(&list)
             .apply(ExpertsEvent::Select(Some("reviewer".into())), &list);
         assert_eq!(state.selected.as_deref(), Some("reviewer"));
+    }
+
+    fn draft(name: &str) -> ExpertDraft {
+        ExpertDraft {
+            name: name.to_string(),
+            source: format!("---\nname: {name}\ndescription: \n---\n\n"),
+            is_new: false,
+        }
+    }
+
+    #[test]
+    fn begin_edit_enters_edit_state_with_source_buffer() {
+        let state =
+            ExpertsState::initial(&[]).apply(ExpertsEvent::BeginEdit(draft("my-expert")), &[]);
+        let editing = state.edit.expect("edit state");
+        assert_eq!(editing.name, "my-expert");
+        assert!(editing.source.contains("name: my-expert"));
+        assert!(!editing.is_new);
+    }
+
+    #[test]
+    fn update_draft_edits_source_of_the_same_entry() {
+        let state =
+            ExpertsState::initial(&[]).apply(ExpertsEvent::BeginEdit(draft("my-expert")), &[]);
+        let mut changed = draft("my-expert");
+        changed.source.push_str("# 正文");
+        let state = state.apply(ExpertsEvent::UpdateDraft(changed), &[]);
+        assert!(state.edit.expect("edit state").source.ends_with("# 正文"));
+    }
+
+    #[test]
+    fn update_draft_ignores_other_entries_buffer() {
+        let state =
+            ExpertsState::initial(&[]).apply(ExpertsEvent::BeginEdit(draft("my-expert")), &[]);
+        let state = state.apply(ExpertsEvent::UpdateDraft(draft("other")), &[]);
+        assert_eq!(state.edit.expect("edit state").name, "my-expert");
+    }
+
+    #[test]
+    fn save_and_cancel_edit_leave_edit_state() {
+        let state =
+            ExpertsState::initial(&[]).apply(ExpertsEvent::BeginEdit(draft("my-expert")), &[]);
+        assert!(state.edit.as_ref().is_some_and(|d| d.name == "my-expert"));
+        let state = state.apply(ExpertsEvent::Save, &[]);
+        assert_eq!(state.edit, None);
+        let state =
+            ExpertsState::initial(&[]).apply(ExpertsEvent::BeginEdit(draft("my-expert")), &[]);
+        let state = state.apply(ExpertsEvent::CancelEdit, &[]);
+        assert_eq!(state.edit, None);
+    }
+
+    #[test]
+    fn toggle_enabled_flips_the_report_word() {
+        let state = ExpertsState::initial(&[]).apply(
+            ExpertsEvent::ToggleEnabled {
+                name: "my-expert".into(),
+                enabled: false,
+            },
+            &[],
+        );
+        assert_eq!(state.reports[0].text, "已禁用专家 my-expert");
+        let state = state.apply(
+            ExpertsEvent::ToggleEnabled {
+                name: "my-expert".into(),
+                enabled: true,
+            },
+            &[],
+        );
+        assert_eq!(
+            state.reports.last().expect("report").text,
+            "已启用专家 my-expert"
+        );
+    }
+
+    #[test]
+    fn pick_agents_toggles_set_membership() {
+        let pick = InstallPick {
+            name: "my-expert".into(),
+            selected: BTreeSet::from([0]),
+        };
+        let state = ExpertsState {
+            install_pick: Some(pick),
+            ..ExpertsState::initial(&[])
+        };
+        let state = state.apply(ExpertsEvent::PickAgents(vec![1, 0]), &[]);
+        let pick = state.install_pick.as_ref().expect("pick");
+        assert_eq!(pick.selected, BTreeSet::from([1]));
+        let state = state.apply(ExpertsEvent::PickAgents(vec![2, 2]), &[]);
+        let pick = state.install_pick.as_ref().expect("pick");
+        assert_eq!(
+            pick.selected,
+            BTreeSet::from([1]),
+            "重复勾选同一个下标视为取消"
+        );
+    }
+
+    #[test]
+    fn confirm_install_closes_pick_dialog_and_dismiss_reports_clears() {
+        let pick = InstallPick {
+            name: "my-expert".into(),
+            selected: BTreeSet::from([0]),
+        };
+        let state = ExpertsState {
+            install_pick: Some(pick),
+            reports: vec![ReportLine {
+                ok: true,
+                text: "已安装".into(),
+            }],
+            ..ExpertsState::initial(&[])
+        };
+        let state = state.apply(ExpertsEvent::ConfirmInstall, &[]);
+        assert_eq!(state.install_pick, None);
+        let state = state.apply(ExpertsEvent::DismissReports, &[]);
+        assert_eq!(state.reports, Vec::new());
     }
 
     #[test]

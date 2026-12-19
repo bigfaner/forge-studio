@@ -81,7 +81,10 @@ fn integration_state<'a>(
 fn expect_skills_source(studio: &Studio, _window: &Window, cx: &App) {
     let state = skills_state(studio, cx);
     assert_eq!(state.view, SkillView::Source);
-    assert_eq!(state.selected.as_deref(), Some(catalog::skills()[0].name));
+    assert_eq!(
+        state.selected.as_deref(),
+        Some(catalog::skills()[0].name.as_str())
+    );
     assert_eq!(state.query, "");
 }
 
@@ -182,21 +185,30 @@ fn expect_skills_panel_dragged(studio: &Studio, _window: &Window, cx: &App) {
 fn expect_skills_markdown_preview(studio: &Studio, _window: &Window, cx: &App) {
     let state = skills_state(studio, cx);
     assert_eq!(state.view, SkillView::MarkdownPreview);
-    assert_eq!(state.selected.as_deref(), Some(catalog::skills()[0].name));
+    assert_eq!(
+        state.selected.as_deref(),
+        Some(catalog::skills()[0].name.as_str())
+    );
 }
 
 fn expect_experts_markdown_preview(studio: &Studio, _window: &Window, cx: &App) {
     let state = experts_state(studio, cx);
     assert_eq!(studio.current_page(), PageId::Experts);
     assert_eq!(state.view, ExpertView::MarkdownPreview);
-    assert_eq!(state.selected.as_deref(), Some(catalog::experts()[0].name));
+    assert_eq!(
+        state.selected.as_deref(),
+        Some(catalog::experts()[0].name.as_str())
+    );
 }
 
 fn expect_experts(studio: &Studio, _window: &Window, cx: &App) {
     let state = experts_state(studio, cx);
     assert_eq!(studio.current_page(), PageId::Experts);
     assert_eq!(state.view, ExpertView::AgentRender);
-    assert_eq!(state.selected.as_deref(), Some(catalog::experts()[0].name));
+    assert_eq!(
+        state.selected.as_deref(),
+        Some(catalog::experts()[0].name.as_str())
+    );
 }
 
 fn expect_experts_agent_switched(studio: &Studio, _window: &Window, cx: &App) {
@@ -208,7 +220,7 @@ fn expect_experts_agent_switched(studio: &Studio, _window: &Window, cx: &App) {
     );
     assert_eq!(
         state.selected.as_deref(),
-        Some(catalog::experts()[0].name),
+        Some(catalog::experts()[0].name.as_str()),
         "Agent 切换不应改变当前专家"
     );
 }

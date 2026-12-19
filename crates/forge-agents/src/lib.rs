@@ -16,7 +16,9 @@ mod render;
 pub mod views;
 
 pub use assets::{EXPERTS, SKILLS, TENETS};
-pub use capabilities::{CapabilityError, CapabilityKind, CustomEntry, tree_digest};
+pub use capabilities::{
+    CapabilityError, CapabilityKind, CustomEntry, EntryStatus, StatusFacts, status_of, tree_digest,
+};
 pub use definition::{
     AGENTS, Agent, AgentDefinition, CallToolFields, ExpertFileLayout, ExpertToolMap, FieldKind,
     FieldSpec, HintScope, HookDefinition, HookEntry, HookEvent, HookInput, HookInstall, HooksShape,

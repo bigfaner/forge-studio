@@ -1,4 +1,5 @@
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 use forge_agents::{AGENTS, SKILLS, ViewStatus};
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -59,6 +60,40 @@ pub struct SkillsState {
     pub view: SkillView,
     pub preview_agent_ix: usize,
     pub panel: widgets::FloatingPanelState,
+    pub edit: Option<EditDraft>,
+    pub install_pick: Option<InstallPick>,
+    pub reports: Vec<ReportLine>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EditDraft {
+    pub name: String,
+    pub files: BTreeMap<PathBuf, String>,
+    pub is_new: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct InstallPick {
+    pub name: String,
+    pub selected: BTreeSet<usize>,
+}
+
+fn editing_entry_matches(edit: Option<&EditDraft>, name: &str) -> bool {
+    edit.is_some_and(|editing| editing.name == *name)
+}
+
+fn toggle_pick(pick: &mut InstallPick, indices: &[usize]) {
+    for index in indices {
+        if !pick.selected.remove(index) {
+            pick.selected.insert(*index);
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReportLine {
+    pub ok: bool,
+    pub text: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -69,17 +104,28 @@ pub enum SkillsEvent {
     SetPreviewAgent(usize),
     ToggleNotePanel,
     MoveNotePanel { dx: f32, dy: f32 },
+    BeginEdit(EditDraft),
+    UpdateDraft(EditDraft),
+    Save,
+    CancelEdit,
+    ToggleEnabled { name: String, enabled: bool },
+    PickAgents(Vec<usize>),
+    ConfirmInstall,
+    DismissReports,
 }
 
 impl SkillsState {
     #[must_use]
     pub fn initial(entries: &[Entry]) -> Self {
         Self {
-            selected: entries.first().map(|entry| entry.name.to_string()),
+            selected: entries.first().map(|entry| entry.name.clone()),
             query: String::new(),
             view: SkillView::Source,
             preview_agent_ix: 0,
             panel: widgets::FloatingPanelState::docked(),
+            edit: None,
+            install_pick: None,
+            reports: Vec::new(),
         }
     }
 
@@ -94,7 +140,7 @@ impl SkillsState {
                     state.selected = state
                         .visible(entries)
                         .first()
-                        .map(|entry| entry.name.to_string());
+                        .map(|entry| entry.name.clone());
                 }
             }
             SkillsEvent::SetView(view) => state.view = view,
@@ -106,6 +152,30 @@ impl SkillsState {
                 state.panel.dx = (state.panel.dx - dx).max(0.0);
                 state.panel.dy = (state.panel.dy - dy).max(0.0);
             }
+            SkillsEvent::BeginEdit(draft) => state.edit = Some(draft),
+            SkillsEvent::UpdateDraft(draft) => {
+                if editing_entry_matches(state.edit.as_ref(), &draft.name) {
+                    state.edit = Some(draft);
+                }
+            }
+            SkillsEvent::Save | SkillsEvent::CancelEdit => state.edit = None,
+            SkillsEvent::ToggleEnabled { name, enabled } => {
+                state.reports.push(ReportLine {
+                    ok: true,
+                    text: if enabled {
+                        format!("已启用技能 {name}")
+                    } else {
+                        format!("已禁用技能 {name}")
+                    },
+                });
+            }
+            SkillsEvent::PickAgents(indices) => {
+                if let Some(pick) = &mut state.install_pick {
+                    toggle_pick(pick, &indices);
+                }
+            }
+            SkillsEvent::ConfirmInstall => state.install_pick = None,
+            SkillsEvent::DismissReports => state.reports.clear(),
         }
         state
     }
@@ -114,7 +184,7 @@ impl SkillsState {
     pub fn visible<'a>(&self, entries: &'a [Entry]) -> Vec<&'a Entry> {
         entries
             .iter()
-            .filter(|entry| catalog::matches(&self.query, entry.name, entry.description))
+            .filter(|entry| catalog::matches(&self.query, &entry.name, &entry.description))
             .collect()
     }
 
@@ -122,7 +192,7 @@ impl SkillsState {
         self.selected.as_ref().is_none_or(|selected| {
             self.visible(entries)
                 .iter()
-                .any(|entry| entry.name == selected)
+                .any(|entry| entry.name.as_str() == selected)
         })
     }
 }
@@ -426,22 +496,23 @@ impl SkillsPage {
             .into_iter()
             .enumerate()
             .map(|(ix, entry)| {
-                let name = entry.name;
-                let badges = skill_badges(root, name);
-                let active = selected.as_deref() == Some(name);
+                let name = entry.name.clone();
+                let name_for_select = name.clone();
+                let badges = skill_badges(root, &name);
+                let active = selected.as_deref() == Some(name.as_str());
                 widgets::entry_card(
                     cx,
                     widgets::EntryCard {
                         index: ix,
                         active,
-                        name,
-                        description: entry.description,
-                        builtin: true,
+                        name: &name,
+                        description: &entry.description,
+                        builtin: entry.origin == catalog::Origin::Builtin,
                         badges: &badges,
                     },
                     cx.listener(move |page, _, _, cx| {
                         page.state = page.state.clone().apply(
-                            SkillsEvent::Select(Some(name.to_string())),
+                            SkillsEvent::Select(Some(name_for_select.clone())),
                             &catalog::skills(),
                         );
                         cx.notify();
@@ -619,10 +690,21 @@ mod tests {
     use super::*;
     use crate::pages::SelectionKind;
 
-    fn entries(names: &[(&'static str, &'static str)]) -> Vec<Entry> {
+    fn entry(name: &str, description: &str) -> Entry {
+        Entry {
+            name: name.to_string(),
+            description: description.to_string(),
+            origin: catalog::Origin::Builtin,
+            enabled: true,
+            canonical: None,
+            statuses: Vec::new(),
+        }
+    }
+
+    fn entries(names: &[(&str, &str)]) -> Vec<Entry> {
         names
             .iter()
-            .map(|(name, description)| Entry { name, description })
+            .map(|(name, description)| entry(name, description))
             .collect()
     }
 
@@ -675,7 +757,7 @@ mod tests {
         let names: Vec<&str> = state
             .visible(&list)
             .iter()
-            .map(|entry| entry.name)
+            .map(|entry| entry.name.as_str())
             .collect();
         assert_eq!(names, vec!["to-spec"]);
     }
@@ -810,6 +892,125 @@ mod tests {
         let list = entries(&[("a", "甲"), ("b", "乙")]);
         let state = SkillsState::initial(&list).apply(SkillsEvent::Select(Some("b".into())), &list);
         assert_eq!(state.selected.as_deref(), Some("b"));
+    }
+
+    fn draft(name: &str) -> EditDraft {
+        let mut files = BTreeMap::new();
+        files.insert(
+            PathBuf::from("SKILL.md"),
+            format!("---\nname: {name}\n---\n"),
+        );
+        EditDraft {
+            name: name.to_string(),
+            files,
+            is_new: false,
+        }
+    }
+
+    #[test]
+    fn begin_edit_enters_edit_state_with_buffer() {
+        let state = SkillsState::initial(&[]).apply(SkillsEvent::BeginEdit(draft("my-skill")), &[]);
+        let editing = state.edit.expect("edit state");
+        assert_eq!(editing.name, "my-skill");
+        assert!(editing.files.contains_key(Path::new("SKILL.md")));
+        assert!(!editing.is_new);
+    }
+
+    #[test]
+    fn update_draft_edits_buffer_of_the_same_entry() {
+        let state = SkillsState::initial(&[]).apply(SkillsEvent::BeginEdit(draft("my-skill")), &[]);
+        let mut changed = draft("my-skill");
+        changed
+            .files
+            .insert(PathBuf::from("refs/notes.md"), "# 补充".into());
+        let state = state.apply(SkillsEvent::UpdateDraft(changed), &[]);
+        let editing = state.edit.expect("edit state");
+        assert!(editing.files.contains_key(Path::new("refs/notes.md")));
+    }
+
+    #[test]
+    fn update_draft_ignores_other_entries_buffer() {
+        let state = SkillsState::initial(&[]).apply(SkillsEvent::BeginEdit(draft("my-skill")), &[]);
+        let state = state.apply(SkillsEvent::UpdateDraft(draft("other")), &[]);
+        assert_eq!(state.edit.expect("edit state").name, "my-skill");
+    }
+
+    #[test]
+    fn save_and_cancel_edit_leave_edit_state() {
+        let state = SkillsState::initial(&[]).apply(SkillsEvent::BeginEdit(draft("my-skill")), &[]);
+        assert!(state.edit.as_ref().is_some_and(|d| d.name == "my-skill"));
+        let state = state.apply(SkillsEvent::Save, &[]);
+        assert_eq!(state.edit, None);
+        let state = SkillsState::initial(&[]).apply(SkillsEvent::BeginEdit(draft("my-skill")), &[]);
+        let state = state.apply(SkillsEvent::CancelEdit, &[]);
+        assert_eq!(state.edit, None);
+    }
+
+    #[test]
+    fn toggle_enabled_flips_the_report_word() {
+        let state = SkillsState::initial(&[]).apply(
+            SkillsEvent::ToggleEnabled {
+                name: "my-skill".into(),
+                enabled: false,
+            },
+            &[],
+        );
+        assert_eq!(state.reports.len(), 1);
+        assert_eq!(state.reports[0].text, "已禁用技能 my-skill");
+        let state = state.apply(
+            SkillsEvent::ToggleEnabled {
+                name: "my-skill".into(),
+                enabled: true,
+            },
+            &[],
+        );
+        assert_eq!(
+            state.reports.last().expect("report").text,
+            "已启用技能 my-skill"
+        );
+    }
+
+    #[test]
+    fn pick_agents_toggles_set_membership() {
+        let pick = InstallPick {
+            name: "my-skill".into(),
+            selected: BTreeSet::from([0]),
+        };
+        let state = SkillsState::initial(&[]).apply(SkillsEvent::BeginEdit(draft("my-skill")), &[]);
+        let state = SkillsState {
+            install_pick: Some(pick),
+            ..state
+        };
+        let state = state.apply(SkillsEvent::PickAgents(vec![1, 0]), &[]);
+        let pick = state.install_pick.as_ref().expect("pick");
+        assert_eq!(pick.selected, BTreeSet::from([1]));
+        let state = state.apply(SkillsEvent::PickAgents(vec![2, 2]), &[]);
+        let pick = state.install_pick.as_ref().expect("pick");
+        assert_eq!(
+            pick.selected,
+            BTreeSet::from([1]),
+            "重复勾选同一个下标视为取消"
+        );
+    }
+
+    #[test]
+    fn confirm_install_closes_pick_dialog_and_dismiss_reports_clears() {
+        let pick = InstallPick {
+            name: "my-skill".into(),
+            selected: BTreeSet::from([0]),
+        };
+        let state = SkillsState {
+            install_pick: Some(pick),
+            reports: vec![ReportLine {
+                ok: true,
+                text: "已安装".into(),
+            }],
+            ..SkillsState::initial(&[])
+        };
+        let state = state.apply(SkillsEvent::ConfirmInstall, &[]);
+        assert_eq!(state.install_pick, None);
+        let state = state.apply(SkillsEvent::DismissReports, &[]);
+        assert_eq!(state.reports, Vec::new());
     }
 
     #[test]

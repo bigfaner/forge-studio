@@ -1,17 +1,124 @@
 use std::path::{Path, PathBuf};
 
 use forge_agents::{
-    AGENTS, AgentDefinition, EXPERTS, SKILLS, Scope, agents_dir, is_expert_file_installed,
+    AGENTS, AgentDefinition, CapabilityKind, EXPERTS, EntryStatus, SKILLS, Scope, agents_dir,
+    capabilities, is_expert_file_installed,
 };
 
 use crate::widgets;
 
 const FORGE_EXE_PLACEHOLDER: &str = "<forge 可执行文件路径>";
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    Builtin,
+    Custom,
+}
+
+#[derive(Debug, Clone)]
 pub struct Entry {
-    pub name: &'static str,
-    pub description: &'static str,
+    pub name: String,
+    pub description: String,
+    pub origin: Origin,
+    pub enabled: bool,
+    pub canonical: Option<String>,
+    pub statuses: Vec<EntryStatus>,
+}
+
+#[derive(Debug, Default)]
+pub struct Scan {
+    pub skills: Vec<Entry>,
+    pub experts: Vec<Entry>,
+}
+
+#[must_use]
+pub fn digest_prefix(digest: Option<&str>) -> String {
+    digest.unwrap_or_default().chars().take(8).collect()
+}
+
+#[must_use]
+pub fn rescan(forge_home: &Path, scope_root: &Path) -> Scan {
+    Scan {
+        skills: merge(SKILLS, CapabilityKind::Skill, forge_home, scope_root),
+        experts: merge(EXPERTS, CapabilityKind::Expert, forge_home, scope_root),
+    }
+}
+
+fn merge(
+    list: &[(&'static str, &'static str)],
+    kind: CapabilityKind,
+    forge_home: &Path,
+    scope_root: &Path,
+) -> Vec<Entry> {
+    builtin_entries(list, kind, scope_root)
+        .into_iter()
+        .chain(custom_entries(forge_home, kind, scope_root))
+        .collect()
+}
+
+fn builtin_entries(
+    list: &[(&'static str, &'static str)],
+    kind: CapabilityKind,
+    scope_root: &Path,
+) -> Vec<Entry> {
+    list.iter()
+        .map(|(name, source)| Entry {
+            statuses: AGENTS
+                .iter()
+                .map(|agent| {
+                    let installed = match kind {
+                        CapabilityKind::Skill => {
+                            skill_installed(agent.definition(), scope_root, name)
+                        }
+                        CapabilityKind::Expert => {
+                            expert_installed(agent.definition(), scope_root, name)
+                        }
+                    };
+                    if installed {
+                        EntryStatus::Installed
+                    } else {
+                        EntryStatus::Missing
+                    }
+                })
+                .collect(),
+            name: (*name).to_string(),
+            description: description(source).to_string(),
+            origin: Origin::Builtin,
+            enabled: true,
+            canonical: None,
+        })
+        .collect()
+}
+
+fn custom_entries(forge_home: &Path, kind: CapabilityKind, scope_root: &Path) -> Vec<Entry> {
+    let Ok(listing) = capabilities::list(forge_home) else {
+        return Vec::new();
+    };
+    listing
+        .entries
+        .into_iter()
+        .filter(|entry| entry.kind == kind)
+        .map(|entry| Entry {
+            statuses: AGENTS
+                .iter()
+                .map(|agent| {
+                    capabilities::status(
+                        forge_home,
+                        kind,
+                        &entry.name,
+                        *agent,
+                        scope_root,
+                        entry.enabled,
+                    )
+                })
+                .collect(),
+            name: entry.name,
+            description: entry.description,
+            origin: Origin::Custom,
+            enabled: entry.enabled,
+            canonical: entry.canonical,
+        })
+        .collect()
 }
 
 #[must_use]
@@ -132,12 +239,14 @@ fn expert_source(name: &str) -> Option<&'static str> {
 
 #[must_use]
 pub fn skills() -> Vec<Entry> {
-    entries(SKILLS)
+    let root = user_root();
+    rescan(&root, &root).skills
 }
 
 #[must_use]
 pub fn experts() -> Vec<Entry> {
-    entries(EXPERTS)
+    let root = user_root();
+    rescan(&root, &root).experts
 }
 
 #[must_use]
@@ -265,15 +374,6 @@ fn is_file(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|meta| meta.is_file())
 }
 
-fn entries(list: &[(&'static str, &'static str)]) -> Vec<Entry> {
-    list.iter()
-        .map(|(name, source)| Entry {
-            name,
-            description: description(source),
-        })
-        .collect()
-}
-
 fn frontmatter(source: &str) -> Option<&str> {
     let body = source.strip_prefix("---\n")?;
     let delimiter = body.find("\n---")?;
@@ -295,34 +395,352 @@ fn expert_names() -> Vec<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::fs;
 
+    use forge_agents::StatusFacts;
+    use forge_agents::capabilities::status_of;
     use tempfile::tempdir;
 
     use super::*;
 
-    #[test]
-    fn skills_length_matches_embedded_list() {
-        assert_eq!(skills().len(), SKILLS.len());
+    fn builtin(scan: &Scan) -> (Vec<Entry>, Vec<Entry>) {
+        let builtin_only = |entries: &[Entry]| -> Vec<Entry> {
+            entries
+                .iter()
+                .filter(|entry| entry.origin == Origin::Builtin)
+                .cloned()
+                .collect()
+        };
+        (builtin_only(&scan.skills), builtin_only(&scan.experts))
     }
 
     #[test]
-    fn experts_length_matches_embedded_list() {
-        assert_eq!(experts().len(), EXPERTS.len());
+    fn builtin_skill_count_matches_embedded_list() {
+        let dir = tempdir().expect("home tempdir");
+        let scan = rescan(dir.path(), dir.path());
+        let (skills, experts) = builtin(&scan);
+        assert_eq!(skills.len(), SKILLS.len());
+        assert_eq!(experts.len(), EXPERTS.len());
     }
 
     #[test]
-    fn skill_entries_keep_list_order_and_names() {
-        let names: Vec<&str> = skills().iter().map(|entry| entry.name).collect();
+    fn builtin_entries_keep_list_order_and_names() {
+        let dir = tempdir().expect("home tempdir");
+        let scan = rescan(dir.path(), dir.path());
+        let (skills, experts) = builtin(&scan);
+        let skill_names: Vec<&str> = skills.iter().map(|entry| entry.name.as_str()).collect();
         let expected: Vec<&str> = SKILLS.iter().map(|(name, _)| *name).collect();
-        assert_eq!(names, expected);
+        assert_eq!(skill_names, expected);
+        let expert_names: Vec<&str> = experts.iter().map(|entry| entry.name.as_str()).collect();
+        let expected: Vec<&str> = EXPERTS.iter().map(|(name, _)| *name).collect();
+        assert_eq!(expert_names, expected);
     }
 
     #[test]
-    fn expert_entries_keep_list_order_and_names() {
-        let names: Vec<&str> = experts().iter().map(|entry| entry.name).collect();
-        let expected: Vec<&str> = EXPERTS.iter().map(|(name, _)| *name).collect();
-        assert_eq!(names, expected);
+    fn builtin_entries_are_enabled_with_per_agent_presence() {
+        let dir = tempdir().expect("home tempdir");
+        let scan = rescan(dir.path(), dir.path());
+        for entry in &scan.skills {
+            assert_eq!(entry.origin, Origin::Builtin);
+            assert!(entry.enabled);
+            assert_eq!(entry.statuses, vec![EntryStatus::Missing; AGENTS.len()]);
+        }
+    }
+
+    #[test]
+    fn description_of_every_embedded_skill_is_non_empty() {
+        let dir = tempdir().expect("home tempdir");
+        let scan = rescan(dir.path(), dir.path());
+        for entry in builtin(&scan).0 {
+            assert_ne!(entry.description, "", "技能 {} 缺描述", entry.name);
+        }
+    }
+
+    #[test]
+    fn description_of_every_embedded_expert_is_non_empty() {
+        let dir = tempdir().expect("home tempdir");
+        let scan = rescan(dir.path(), dir.path());
+        for entry in builtin(&scan).1 {
+            assert_ne!(entry.description, "", "专家 {} 缺描述", entry.name);
+        }
+    }
+
+    #[test]
+    fn digest_prefix_takes_first_eight_chars() {
+        let digest = "0123456789abcdef";
+        assert_eq!(digest_prefix(Some(digest)), "01234567");
+        assert_eq!(digest_prefix(Some("abc")), "abc");
+        assert_eq!(digest_prefix(None), "");
+    }
+
+    fn skill_files(name: &str, body: &str) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut files = BTreeMap::new();
+        files.insert(
+            PathBuf::from("SKILL.md"),
+            format!("---\nname: {name}\ndescription: 测试\n---\n\n{body}").into_bytes(),
+        );
+        files
+    }
+
+    fn seed_custom_skill(forge_home: &Path, name: &str, body: &str) {
+        capabilities::create_skill(forge_home, name).expect("create skill");
+        capabilities::save_skill(forge_home, name, &skill_files(name, body)).expect("save skill");
+        for agent in AGENTS {
+            capabilities::record_rendered(forge_home, CapabilityKind::Skill, name, agent)
+                .expect("record rendered");
+        }
+    }
+
+    fn install_custom_skill_tree(scope_root: &Path, name: &str, body: &str) {
+        for agent in AGENTS {
+            let dir = agent
+                .definition()
+                .install
+                .layout(Scope::User)
+                .skill_dir
+                .resolve(scope_root)
+                .join(name);
+            fs::create_dir_all(&dir).expect("mkdir skill dir");
+            fs::write(
+                dir.join("SKILL.md"),
+                format!("---\nname: {name}\ndescription: 测试\n---\n\n{body}"),
+            )
+            .expect("write SKILL.md");
+        }
+    }
+
+    fn custom_entry<'a>(scan: &'a Scan, name: &str) -> &'a Entry {
+        scan.skills
+            .iter()
+            .find(|entry| entry.name == name && entry.origin == Origin::Custom)
+            .expect("custom skill entry")
+    }
+
+    #[test]
+    fn rescan_merges_builtin_and_custom_with_origin_and_enabled() {
+        let home = tempdir().expect("home tempdir");
+        let scope = tempdir().expect("scope tempdir");
+        seed_custom_skill(home.path(), "my-skill", "v1");
+        install_custom_skill_tree(scope.path(), "my-skill", "v1");
+
+        let scan = rescan(home.path(), scope.path());
+        assert_eq!(
+            scan.skills
+                .iter()
+                .filter(|entry| entry.origin == Origin::Custom)
+                .count(),
+            1
+        );
+        let entry = custom_entry(&scan, "my-skill");
+        assert_eq!(entry.origin, Origin::Custom);
+        assert!(entry.enabled);
+        assert_eq!(entry.statuses, vec![EntryStatus::Installed; AGENTS.len()]);
+        assert!(entry.canonical.as_deref().is_some_and(|d| d.len() == 64));
+        assert_eq!(builtin(&scan).0.len(), SKILLS.len(), "内置清单照常列出");
+    }
+
+    #[test]
+    fn rescan_without_capabilities_dir_has_no_custom_entries() {
+        let home = tempdir().expect("home tempdir");
+        let scan = rescan(home.path(), home.path());
+        assert!(
+            scan.skills
+                .iter()
+                .all(|entry| entry.origin == Origin::Builtin)
+        );
+    }
+
+    #[test]
+    fn rescan_marks_disabled_installed_entry_pending_uninstall() {
+        let home = tempdir().expect("home tempdir");
+        let scope = tempdir().expect("scope tempdir");
+        seed_custom_skill(home.path(), "my-skill", "v1");
+        install_custom_skill_tree(scope.path(), "my-skill", "v1");
+        capabilities::set_enabled(home.path(), CapabilityKind::Skill, "my-skill", false)
+            .expect("disable");
+
+        let scan = rescan(home.path(), scope.path());
+        let entry = custom_entry(&scan, "my-skill");
+        assert!(!entry.enabled);
+        assert_eq!(
+            entry.statuses,
+            vec![EntryStatus::PendingUninstall; AGENTS.len()]
+        );
+    }
+
+    #[test]
+    fn rescan_flags_stale_when_rendered_digest_differs_from_recorded() {
+        let home = tempdir().expect("home tempdir");
+        let scope = tempdir().expect("scope tempdir");
+        seed_custom_skill(home.path(), "my-skill", "v1");
+        install_custom_skill_tree(scope.path(), "my-skill", "v1");
+        capabilities::save_skill(home.path(), "my-skill", &skill_files("my-skill", "v2"))
+            .expect("save v2");
+
+        let scan = rescan(home.path(), scope.path());
+        assert_eq!(
+            custom_entry(&scan, "my-skill").statuses,
+            vec![EntryStatus::Stale; AGENTS.len()]
+        );
+    }
+
+    #[test]
+    fn rescan_flags_foreign_when_on_disk_digest_differs_from_recorded() {
+        let home = tempdir().expect("home tempdir");
+        let scope = tempdir().expect("scope tempdir");
+        seed_custom_skill(home.path(), "my-skill", "v1");
+        install_custom_skill_tree(scope.path(), "my-skill", "v1");
+        let dir = AGENTS[0]
+            .definition()
+            .install
+            .layout(Scope::User)
+            .skill_dir
+            .resolve(scope.path())
+            .join("my-skill");
+        fs::write(dir.join("SKILL.md"), "手改内容").expect("mutate on-disk");
+
+        let scan = rescan(home.path(), scope.path());
+        let statuses = &custom_entry(&scan, "my-skill").statuses;
+        assert_eq!(statuses[0], EntryStatus::Foreign);
+        assert_eq!(statuses[1], EntryStatus::Installed);
+    }
+
+    #[test]
+    fn rescan_flags_missing_when_installed_tree_is_gone() {
+        let home = tempdir().expect("home tempdir");
+        seed_custom_skill(home.path(), "my-skill", "v1");
+
+        let scan = rescan(home.path(), home.path());
+        assert_eq!(
+            custom_entry(&scan, "my-skill").statuses,
+            vec![EntryStatus::Missing; AGENTS.len()]
+        );
+    }
+
+    #[test]
+    fn rescan_flags_unknown_when_digest_record_is_missing() {
+        let home = tempdir().expect("home tempdir");
+        let scope = tempdir().expect("scope tempdir");
+        seed_custom_skill(home.path(), "my-skill", "v1");
+        install_custom_skill_tree(scope.path(), "my-skill", "v1");
+        fs::remove_file(home.path().join("capabilities").join("digests.json"))
+            .expect("remove digests");
+
+        let scan = rescan(home.path(), scope.path());
+        assert_eq!(
+            custom_entry(&scan, "my-skill").statuses,
+            vec![EntryStatus::Unknown; AGENTS.len()]
+        );
+    }
+
+    #[test]
+    fn rescan_survives_illegal_manifest_and_keeps_builtin() {
+        let home = tempdir().expect("home tempdir");
+        let scope = tempdir().expect("scope tempdir");
+        seed_custom_skill(home.path(), "my-skill", "v1");
+        install_custom_skill_tree(scope.path(), "my-skill", "v1");
+        fs::write(
+            home.path().join("capabilities").join("manifest.json"),
+            "不是 JSON",
+        )
+        .expect("write illegal manifest");
+
+        let scan = rescan(home.path(), scope.path());
+        let entry = custom_entry(&scan, "my-skill");
+        assert!(entry.enabled, "非法 manifest 视为空名单");
+        assert_eq!(entry.statuses, vec![EntryStatus::Installed; AGENTS.len()]);
+        assert_eq!(builtin(&scan).0.len(), SKILLS.len());
+    }
+
+    #[test]
+    fn status_of_maps_digest_table_inputs_to_exact_words() {
+        let recorded = Some("aaa".to_string());
+        let cases: &[(&StatusFacts, EntryStatus)] = &[
+            (
+                &StatusFacts {
+                    installed: false,
+                    enabled: true,
+                    recorded: recorded.clone(),
+                    rendered: recorded.clone(),
+                    on_disk: Some("aaa".into()),
+                },
+                EntryStatus::Missing,
+            ),
+            (
+                &StatusFacts {
+                    installed: true,
+                    enabled: true,
+                    recorded: None,
+                    rendered: recorded.clone(),
+                    on_disk: Some("aaa".into()),
+                },
+                EntryStatus::Unknown,
+            ),
+            (
+                &StatusFacts {
+                    installed: true,
+                    enabled: false,
+                    recorded: recorded.clone(),
+                    rendered: recorded.clone(),
+                    on_disk: Some("aaa".into()),
+                },
+                EntryStatus::PendingUninstall,
+            ),
+            (
+                &StatusFacts {
+                    installed: true,
+                    enabled: true,
+                    recorded: recorded.clone(),
+                    rendered: Some("bbb".into()),
+                    on_disk: Some("aaa".into()),
+                },
+                EntryStatus::Stale,
+            ),
+            (
+                &StatusFacts {
+                    installed: true,
+                    enabled: true,
+                    recorded: recorded.clone(),
+                    rendered: recorded.clone(),
+                    on_disk: Some("ccc".into()),
+                },
+                EntryStatus::Foreign,
+            ),
+            (
+                &StatusFacts {
+                    installed: true,
+                    enabled: true,
+                    recorded: recorded.clone(),
+                    rendered: recorded.clone(),
+                    on_disk: Some("aaa".into()),
+                },
+                EntryStatus::Installed,
+            ),
+        ];
+        for (facts, expected) in cases {
+            assert_eq!(status_of(facts), *expected, "facts = {facts:?}");
+        }
+    }
+
+    #[test]
+    fn status_of_prefers_missing_then_unknown_over_stale() {
+        let absent = StatusFacts {
+            installed: false,
+            enabled: false,
+            recorded: None,
+            rendered: None,
+            on_disk: None,
+        };
+        assert_eq!(status_of(&absent), EntryStatus::Missing);
+        let unrecorded = StatusFacts {
+            installed: true,
+            enabled: false,
+            recorded: None,
+            rendered: Some("bbb".into()),
+            on_disk: Some("ccc".into()),
+        };
+        assert_eq!(status_of(&unrecorded), EntryStatus::Unknown);
     }
 
     #[test]
@@ -344,20 +762,6 @@ mod tests {
     #[test]
     fn description_unclosed_frontmatter_is_empty() {
         assert_eq!(description("---\nname: demo\n正文"), "");
-    }
-
-    #[test]
-    fn description_of_every_embedded_skill_is_non_empty() {
-        for entry in skills() {
-            assert_ne!(entry.description, "", "技能 {} 缺描述", entry.name);
-        }
-    }
-
-    #[test]
-    fn description_of_every_embedded_expert_is_non_empty() {
-        for entry in experts() {
-            assert_ne!(entry.description, "", "专家 {} 缺描述", entry.name);
-        }
     }
 
     #[test]

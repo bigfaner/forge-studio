@@ -19,7 +19,7 @@ use crate::install::{
     uninstall_skill,
 };
 use crate::render_expert;
-use crate::{AGENTS, Agent, RenderError};
+use crate::{AGENTS, Agent, RenderError, Scope, agents_dir};
 
 #[derive(Debug, Error)]
 pub enum CapabilityError {
@@ -600,6 +600,126 @@ fn clear_agent_digest(
 
 fn agent_digest_key(agent: Agent) -> String {
     agent.definition().identity.cli_name.to_owned()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryStatus {
+    Installed,
+    Missing,
+    Foreign,
+    Stale,
+    PendingUninstall,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StatusFacts {
+    pub installed: bool,
+    pub enabled: bool,
+    pub recorded: Option<String>,
+    pub rendered: Option<String>,
+    pub on_disk: Option<String>,
+}
+
+#[must_use]
+pub fn status_of(facts: &StatusFacts) -> EntryStatus {
+    if !facts.installed {
+        return EntryStatus::Missing;
+    }
+    let Some(recorded) = facts.recorded.clone() else {
+        return EntryStatus::Unknown;
+    };
+    if !facts.enabled {
+        return EntryStatus::PendingUninstall;
+    }
+    if facts.rendered.as_deref() != Some(recorded.as_str()) {
+        return EntryStatus::Stale;
+    }
+    if facts.on_disk.as_deref() != Some(recorded.as_str()) {
+        return EntryStatus::Foreign;
+    }
+    EntryStatus::Installed
+}
+
+pub fn on_disk_digest(
+    kind: CapabilityKind,
+    agent: Agent,
+    scope_root: &Path,
+    name: &str,
+) -> Result<Option<String>, CapabilityError> {
+    let definition = agent.definition();
+    match kind {
+        CapabilityKind::Skill => {
+            let dir = definition
+                .install
+                .layout(Scope::User)
+                .skill_dir
+                .resolve(scope_root)
+                .join(name);
+            if !dir.is_dir() {
+                return Ok(None);
+            }
+            let mut files = BTreeMap::new();
+            collect_tree(&dir, Path::new(""), &mut files)?;
+            Ok(Some(tree_digest(&files)))
+        }
+        CapabilityKind::Expert => {
+            let agents_dir = agents_dir(definition, Scope::User, scope_root);
+            let shape = &definition.install.expert_file;
+            let path = match shape.nested_file {
+                Some(nested) => agents_dir.join(name).join(nested),
+                None => agents_dir.join(format!("{name}.{}", shape.extension)),
+            };
+            match fs::read(&path) {
+                Ok(bytes) => Ok(Some(digests::file_digest(&bytes))),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e.into()),
+            }
+        }
+    }
+}
+
+fn recorded_digest(
+    forge_home: &Path,
+    kind: CapabilityKind,
+    name: &str,
+    agent: Agent,
+) -> Option<String> {
+    let cap_root = capabilities_root(forge_home).ok()?;
+    let (file, _) = digests::load(&cap_root);
+    let table = match kind {
+        CapabilityKind::Skill => &file.skills,
+        CapabilityKind::Expert => &file.experts,
+    };
+    table
+        .get(name)?
+        .agents
+        .get(&agent_digest_key(agent))
+        .cloned()
+        .flatten()
+}
+
+#[must_use]
+pub fn status(
+    forge_home: &Path,
+    kind: CapabilityKind,
+    name: &str,
+    agent: Agent,
+    scope_root: &Path,
+    enabled: bool,
+) -> EntryStatus {
+    let recorded = recorded_digest(forge_home, kind, name, agent);
+    let rendered = rendered_digest(forge_home, kind, name, agent)
+        .ok()
+        .flatten();
+    let on_disk = on_disk_digest(kind, agent, scope_root, name).ok().flatten();
+    status_of(&StatusFacts {
+        installed: on_disk.is_some(),
+        enabled,
+        recorded,
+        rendered,
+        on_disk,
+    })
 }
 
 #[cfg(test)]
