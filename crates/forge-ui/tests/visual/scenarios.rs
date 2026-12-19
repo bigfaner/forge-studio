@@ -1083,23 +1083,6 @@ fn preset_walk_skill() -> Step {
     }
 }
 
-fn degrade(scenario: &'static str, assertion: &str, reason: &str) {
-    use std::io::Write as _;
-
-    let dir = crate::harness::output_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    let path = dir.join(format!("run-{scenario}.log"));
-    let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-    else {
-        eprintln!("DEGRADED: {assertion} {reason}（日志文件 {path:?} 打开失败）");
-        return;
-    };
-    let _ = writeln!(file, "DEGRADED: {assertion} {reason}");
-}
-
 fn edit_new_skill_scenario() -> Scenario {
     scenario(
         "edit-new-skill",
@@ -1137,45 +1120,6 @@ fn expect_existing_edit_draft(studio: &Studio, _: &Window, cx: &App) {
     assert_eq!(edit.name, WALK_SKILL);
 }
 
-fn begin_existing_edit(studio: &gpui_kit::Entity<Studio>, window: &mut Window, cx: &mut App) {
-    if window
-        .try_find(ElementId::from("skill-edit-walk-skill"))
-        .is_some()
-    {
-        return;
-    }
-    degrade(
-        "edit-existing-skill",
-        "点编辑进入既有技能编辑态",
-        "skills_page 未提供既有技能编辑入口（无 skill-edit-<name> 按钮，EditDraft::existing 无 UI 触发），改以 begin_edit 状态注入取证编辑态形态",
-    );
-    let mut files = std::collections::BTreeMap::new();
-    files.insert(
-        PathBuf::from("SKILL.md"),
-        std::fs::read_to_string(
-            capability_home()
-                .join("capabilities")
-                .join("skills")
-                .join(WALK_SKILL)
-                .join("SKILL.md"),
-        )
-        .expect("读取预置技能正本"),
-    );
-    let view = studio
-        .read(cx)
-        .page_view(PageId::Skills)
-        .expect("技能页视图缺失")
-        .downcast::<SkillsPage>()
-        .expect("技能页视图类型不符");
-    view.update(cx, |page, cx| {
-        page.begin_edit(
-            forge_ui::skills_page::EditDraft::existing(WALK_SKILL, files),
-            window,
-            cx,
-        );
-    });
-}
-
 fn edit_existing_skill_scenario() -> Scenario {
     scenario(
         "edit-existing-skill",
@@ -1183,10 +1127,7 @@ fn edit_existing_skill_scenario() -> Scenario {
             preset_walk_skill(),
             select_skill(WALK_SKILL),
             Step::ExpectState(Box::new(expect_walk_skill_selected)),
-            Step::Act {
-                describe: "进入既有技能编辑态",
-                action: Box::new(begin_existing_edit),
-            },
+            click("详情头编辑按钮", id("skill-edit-walk-skill")),
             Step::ExpectState(Box::new(expect_existing_edit_draft)),
             Step::Snapshot("edit-existing-source"),
             click(

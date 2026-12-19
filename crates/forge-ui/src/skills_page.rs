@@ -628,6 +628,7 @@ fn detail_head(
     busy: bool,
     on_delete: &std::rc::Rc<DetailAction>,
     on_install: &std::rc::Rc<DetailAction>,
+    on_edit: &std::rc::Rc<DetailAction>,
 ) -> AnyElement {
     let theme = cx.theme();
     let mono = theme.mono_font_family.clone();
@@ -638,11 +639,14 @@ fn detail_head(
     let uninstalling = !pending_uninstall_agents(entry).is_empty();
     let install_id = SharedString::from(format!("skill-install-{}", entry.name));
     let delete_id = SharedString::from(format!("skill-delete-{}", entry.name));
+    let edit_id = SharedString::from(format!("skill-edit-{}", entry.name));
     let install_disabled = busy || (!builtin && !entry.enabled && !uninstalling);
     let entry = entry.clone();
     let entry_for_delete = entry.clone();
+    let entry_for_edit = entry.clone();
     let on_delete = std::rc::Rc::clone(on_delete);
     let on_install = std::rc::Rc::clone(on_install);
+    let on_edit = std::rc::Rc::clone(on_edit);
     let digest_row = h_flex()
         .gap_1()
         .when_some(entry.canonical.as_deref(), |row, digest| {
@@ -698,6 +702,20 @@ fn detail_head(
                 .ml_auto()
                 .items_center()
                 .gap_2()
+                .when(!builtin, |row| {
+                    row.child(
+                        Button::new(edit_id)
+                            .small()
+                            .ghost()
+                            .label("编辑")
+                            .disabled(busy)
+                            .on_click({
+                                let on_edit = std::rc::Rc::clone(&on_edit);
+                                let entry = entry_for_edit.clone();
+                                move |_, window, cx| on_edit(&entry, window, cx)
+                            }),
+                    )
+                })
                 .child(
                     Button::new(install_id)
                         .small()
@@ -923,6 +941,24 @@ impl SkillsPage {
 
     fn begin_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.begin_edit(EditDraft::new_draft(""), window, cx);
+    }
+
+    fn begin_existing(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let files = match capabilities::read_skill(&catalog::forge_home(), name) {
+            Ok(raw) => raw
+                .into_iter()
+                .map(|(path, bytes)| (path, String::from_utf8_lossy(&bytes).into_owned()))
+                .collect(),
+            Err(error) => {
+                self.state.reports.push(ReportLine {
+                    ok: false,
+                    text: format!("读取技能正本失败：{error}"),
+                });
+                cx.notify();
+                return;
+            }
+        };
+        self.begin_edit(EditDraft::existing(name, files), window, cx);
     }
 
     pub fn cancel_edit(&mut self, cx: &mut Context<Self>) {
@@ -1760,15 +1796,33 @@ impl SkillsPage {
                     });
                 });
             });
+        let page_install = page.clone();
         let open_install: std::rc::Rc<DetailAction> =
             std::rc::Rc::new(move |entry: &Entry, window, cx| {
-                let _ = page.upgrade().map(|page| {
+                let _ = page_install.upgrade().map(|page| {
                     page.update(cx, |page, cx| {
                         page.open_install_dialog(&entry.name, window, cx);
                     });
                 });
             });
-        let head = detail_head(cx, root, &entry, busy, &open_delete, &open_install);
+        let page_edit = page.clone();
+        let open_edit: std::rc::Rc<DetailAction> =
+            std::rc::Rc::new(move |entry: &Entry, window, cx| {
+                let _ = page_edit.upgrade().map(|page| {
+                    page.update(cx, |page, cx| {
+                        page.begin_existing(&entry.name, window, cx);
+                    });
+                });
+            });
+        let head = detail_head(
+            cx,
+            root,
+            &entry,
+            busy,
+            &open_delete,
+            &open_install,
+            &open_edit,
+        );
         let files = vec![widgets::FileNode {
             rel: "SKILL.md".to_string(),
             name: "SKILL.md".to_string(),
