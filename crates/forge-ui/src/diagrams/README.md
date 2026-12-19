@@ -4,9 +4,9 @@ Markdown 预览中 ```mermaid 代码块的统一渲染入口：输入 mermaid �
 
 ## 1. 支持清单
 
-渲染库：mermaid-rs-renderer `0.2.2 + forge 补丁 1`（`DIAGRAMS_LIB_VERSION = "0.2.2+forge.1"`）。vendor 副本在 `vendor/mermaid-rs-renderer/`，经根 `Cargo.toml` 的 `[patch.crates-io]` 引入；补丁改三文件 `src/layout/text.rs`、`src/text_metrics.rs`、`src/layout/sequence.rs`，diff 正本在 `.forge/spikes/mermaid-rendering/mermaid-rs-renderer/upstream-pr.diff`（Spike 产物，不入 git）。
+渲染库：mermaid-rs-renderer `0.2.2 + forge 补丁 2`（`DIAGRAMS_LIB_VERSION = "0.2.2+forge.2"`）。vendor 副本在 `vendor/mermaid-rs-renderer/`，经根 `Cargo.toml` 的 `[patch.crates-io]` 引入；补丁逐条说明见 `vendor/mermaid-rs-renderer/FORGE-PATCHES.md`（位置 / 改动 / 为什么，随补丁递增），forge.1 的 diff 正本在 `.forge/spikes/mermaid-rendering/mermaid-rs-renderer/upstream-pr.diff`（Spike 产物，不入 git）。
 
-补丁内容：CJK 文本测量从固定回退系数 0.568em 改为经 fontdb 真实测量，消除中文长标签溢出；退出条件——上游发布版含等价修复后，删除 vendor 副本与 `[patch.crates-io]` 条目、改回 crates.io 依赖，并同步递增 `DIAGRAMS_LIB_VERSION`。
+补丁内容：forge.1——CJK 文本测量从固定回退系数 0.568em 改为经 fontdb 真实测量，消除中文长标签溢出；forge.2——连线圆角/斜段平滑、开放箭头、线宽 1.5、成环回边的标签外抬与通道重建、标签绕行不穿节点、画布边界计入标签；退出条件——上游发布版含等价修复后，删除 vendor 副本与 `[patch.crates-io]` 条目、改回 crates.io 依赖，并同步递增 `DIAGRAMS_LIB_VERSION`。
 
 支持判定按源文首个非空行首关键字（`parse.rs::classify`）。矩阵即 Spike 实测结果（耗时列为 release、同进程 10 次渲染中位数；来源 `.forge/spikes/mermaid-rendering/mermaid-rs-renderer/report.md`）：
 
@@ -59,15 +59,16 @@ Markdown 预览中 ```mermaid 代码块的统一渲染入口：输入 mermaid �
 
 | cx.theme() token | DiagramTheme 字段 | 库 Theme 字段 | 说明 |
 |:--|:--|:--|:--|
-| popover | popover | primary_color、edge_label_background、sequence_note_fill | 节点主体填充——库的 primary 是节点色（浅）非强调色 |
-| foreground | foreground | primary_text_color、text_color | 节点文字与通用文字 |
-| border | border | primary_border_color、cluster_border、sequence_actor_border、sequence_actor_line、sequence_note_border | 节点/分组/序列图描边 |
-| muted_foreground | muted_foreground | line_color | 连线与箭头 |
+| popover | popover | primary_color、sequence_note_fill | 节点主体填充——库的 primary 是节点色（浅）非强调色 |
+| primary | — | primary_text_color、primary_border_color | 节点文字与描边：primary 以 0.85 / 0.55 的不透明度叠在背景上的淡色（`tint`） |
+| foreground | foreground | text_color | 通用文字与边标签文字 |
+| border | border | cluster_border、sequence_actor_border、sequence_actor_line、sequence_note_border | 分组/序列图描边 |
+| muted_foreground | — | line_color | 连线与箭头：muted_foreground 以 0.55 不透明度叠在背景上的淡色 |
 | secondary | secondary | secondary_color、sequence_actor_fill | |
 | muted | muted | tertiary_color、cluster_background | |
 | accent / accent_foreground | accent / accent_foreground | sequence_activation_fill / sequence_activation_border | |
-| background | background | background | 画布底色，也是 blend 的底 |
-| primary / primary_foreground / secondary_foreground | — | （不映射，仅参与 token_hash） | 无对应库字段 |
+| background | background | background、edge_label_background | 画布底色与边标签底（遮线），也是 blend 的底 |
+| primary_foreground / secondary_foreground | — | （不映射，仅参与 token_hash） | 无对应库字段 |
 | font_size | font_size | font_size | |
 
 无字体字段：库按 `Theme` 公开字段走统一字体栈（默认 `Inter,…,Segoe UI`），没有 per-主题字体注入点，设置字体无处生效；Spike 亦实测应用侧补救均无效（`recommendation.md` 第 6 条），故不映射字体。

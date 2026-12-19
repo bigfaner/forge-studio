@@ -68,25 +68,25 @@ impl DiagramTheme {
     pub fn to_lib_theme(&self) -> LibTheme {
         let mut theme = LibTheme::mermaid_default();
         let bg = self.background;
-        let c = |color: Hsla| hex(color, bg);
-        theme.primary_color = c(self.popover);
-        theme.primary_text_color = c(self.foreground);
-        theme.primary_border_color = c(self.border);
-        theme.line_color = c(self.muted_foreground);
-        theme.secondary_color = c(self.secondary);
-        theme.tertiary_color = c(self.muted);
-        theme.edge_label_background = c(self.popover);
-        theme.cluster_background = c(self.muted);
-        theme.cluster_border = c(self.border);
-        theme.background = c(bg);
-        theme.text_color = c(self.foreground);
-        theme.sequence_actor_fill = c(self.secondary);
-        theme.sequence_actor_border = c(self.border);
-        theme.sequence_actor_line = c(self.border);
-        theme.sequence_note_fill = c(self.popover);
-        theme.sequence_note_border = c(self.border);
-        theme.sequence_activation_fill = c(self.accent);
-        theme.sequence_activation_border = c(self.accent_foreground);
+        let tint = |color: Hsla, factor: f32| hex(bg.blend(color.opacity(factor)), bg);
+        theme.primary_color = hex(self.popover, bg);
+        theme.primary_text_color = tint(self.primary, 0.85);
+        theme.primary_border_color = tint(self.primary, 0.55);
+        theme.line_color = tint(self.muted_foreground, 0.55);
+        theme.secondary_color = hex(self.secondary, bg);
+        theme.tertiary_color = hex(self.muted, bg);
+        theme.edge_label_background = hex(bg, bg);
+        theme.cluster_background = hex(self.muted, bg);
+        theme.cluster_border = hex(self.border, bg);
+        theme.background = hex(bg, bg);
+        theme.text_color = hex(self.foreground, bg);
+        theme.sequence_actor_fill = hex(self.secondary, bg);
+        theme.sequence_actor_border = hex(self.border, bg);
+        theme.sequence_actor_line = hex(self.border, bg);
+        theme.sequence_note_fill = hex(self.popover, bg);
+        theme.sequence_note_border = hex(self.border, bg);
+        theme.sequence_activation_fill = hex(self.accent, bg);
+        theme.sequence_activation_border = hex(self.accent_foreground, bg);
         theme.font_size = self.font_size;
         theme
     }
