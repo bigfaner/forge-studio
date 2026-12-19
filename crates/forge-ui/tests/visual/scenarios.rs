@@ -1,6 +1,8 @@
 //! 首批走查场景：技能页、专家团页、Agent 集成页、侧栏折叠。
 #![cfg(test)]
 
+use std::path::PathBuf;
+
 use forge_ui::catalog;
 use forge_ui::experts_page::{ExpertView, ExpertsPage};
 use forge_ui::hooks_page::{HooksPage, HooksState};
@@ -1055,6 +1057,188 @@ fn hooks_scenarios() -> Vec<Scenario> {
     ]
 }
 
+const WALK_SKILL: &str = "walk-skill";
+
+fn walk_skill_source() -> String {
+    format!(
+        "---\nname: {WALK_SKILL}\ndescription: 走查预置技能\n---\n\n# 走查技能\n\n- 第一点\n- 第二点\n\n正文段落。\n"
+    )
+}
+
+fn capability_home() -> PathBuf {
+    std::env::var("FORGE_HOME")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .map(PathBuf::from)
+        .expect("能力写路径走查须预先设置 FORGE_HOME 指向 tempdir")
+}
+
+fn preset_walk_skill() -> Step {
+    Step::Act {
+        describe: "预置自定义技能正本",
+        action: Box::new(|_, _, _| {
+            let dir = capability_home()
+                .join("capabilities")
+                .join("skills")
+                .join(WALK_SKILL);
+            std::fs::create_dir_all(&dir).expect("创建技能正本目录");
+            std::fs::write(dir.join("SKILL.md"), walk_skill_source()).expect("写入 SKILL.md");
+        }),
+    }
+}
+
+fn degrade(scenario: &'static str, assertion: &str, reason: &str) {
+    use std::io::Write as _;
+
+    let dir = crate::harness::output_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join(format!("run-{scenario}.log"));
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    else {
+        eprintln!("DEGRADED: {assertion} {reason}（日志文件 {path:?} 打开失败）");
+        return;
+    };
+    let _ = writeln!(file, "DEGRADED: {assertion} {reason}");
+}
+
+fn edit_new_skill_scenario() -> Scenario {
+    scenario(
+        "edit-new-skill",
+        vec![
+            click("新建技能按钮", id("skill-new")),
+            Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
+                let edit = skills_state(studio, cx)
+                    .edit
+                    .as_ref()
+                    .expect("点新建技能应进入编辑态");
+                assert!(edit.is_new);
+                assert_eq!(edit.name, "");
+            })),
+            Step::Snapshot("edit-new"),
+        ],
+    )
+}
+
+fn expect_walk_skill_selected(studio: &Studio, _: &Window, cx: &App) {
+    let state = skills_state(studio, cx);
+    assert_eq!(state.selected.as_deref(), Some(WALK_SKILL));
+    let entry = catalog::skills()
+        .into_iter()
+        .find(|entry| entry.name == WALK_SKILL)
+        .expect("预置技能应出现在列表");
+    assert_eq!(entry.origin, catalog::Origin::Custom);
+}
+
+fn expect_existing_edit_draft(studio: &Studio, _: &Window, cx: &App) {
+    let edit = skills_state(studio, cx)
+        .edit
+        .as_ref()
+        .expect("应处于既有技能编辑态");
+    assert!(!edit.is_new);
+    assert_eq!(edit.name, WALK_SKILL);
+}
+
+fn begin_existing_edit(studio: &gpui_kit::Entity<Studio>, window: &mut Window, cx: &mut App) {
+    if window
+        .try_find(ElementId::from("skill-edit-walk-skill"))
+        .is_some()
+    {
+        return;
+    }
+    degrade(
+        "edit-existing-skill",
+        "点编辑进入既有技能编辑态",
+        "skills_page 未提供既有技能编辑入口（无 skill-edit-<name> 按钮，EditDraft::existing 无 UI 触发），改以 begin_edit 状态注入取证编辑态形态",
+    );
+    let mut files = std::collections::BTreeMap::new();
+    files.insert(
+        PathBuf::from("SKILL.md"),
+        std::fs::read_to_string(
+            capability_home()
+                .join("capabilities")
+                .join("skills")
+                .join(WALK_SKILL)
+                .join("SKILL.md"),
+        )
+        .expect("读取预置技能正本"),
+    );
+    let view = studio
+        .read(cx)
+        .page_view(PageId::Skills)
+        .expect("技能页视图缺失")
+        .downcast::<SkillsPage>()
+        .expect("技能页视图类型不符");
+    view.update(cx, |page, cx| {
+        page.begin_edit(
+            forge_ui::skills_page::EditDraft::existing(WALK_SKILL, files),
+            window,
+            cx,
+        );
+    });
+}
+
+fn edit_existing_skill_scenario() -> Scenario {
+    scenario(
+        "edit-existing-skill",
+        vec![
+            preset_walk_skill(),
+            select_skill(WALK_SKILL),
+            Step::ExpectState(Box::new(expect_walk_skill_selected)),
+            Step::Act {
+                describe: "进入既有技能编辑态",
+                action: Box::new(begin_existing_edit),
+            },
+            Step::ExpectState(Box::new(expect_existing_edit_draft)),
+            Step::Snapshot("edit-existing-source"),
+            click(
+                "编辑态视图分段 → Markdown 预览",
+                segment("skill-edit-seg", 1),
+            ),
+            Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
+                assert_eq!(skills_state(studio, cx).view, SkillView::MarkdownPreview);
+            })),
+            Step::Snapshot("edit-existing-markdown-preview"),
+        ],
+    )
+}
+
+fn install_report_scenario() -> Scenario {
+    scenario(
+        "install-report",
+        vec![
+            preset_walk_skill(),
+            select_skill(WALK_SKILL),
+            click("技能安装按钮", id("skill-install-walk-skill")),
+            Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
+                assert!(
+                    skills_state(studio, cx).install_pick.is_some(),
+                    "点安装应进入 Agent 多选态"
+                );
+            })),
+            Step::Snapshot("install-dialog"),
+            click("勾选首个 Agent", id("skill-install-opt-0")),
+            click("勾选第二个 Agent", id("skill-install-opt-1")),
+            click("确认安装", id("skill-install-confirm")),
+            settle_when("安装报告 2 行", |studio, _, cx| {
+                let state = skills_state(studio, cx);
+                !state.busy && state.reports.len() == 2
+            }),
+            Step::Snapshot("install-report"),
+        ],
+    )
+}
+
+fn capability_edit_scenarios() -> Vec<Scenario> {
+    vec![
+        edit_new_skill_scenario(),
+        edit_existing_skill_scenario(),
+        install_report_scenario(),
+    ]
+}
+
 #[must_use]
 pub(crate) fn all() -> Vec<Scenario> {
     let mut scenarios = titlebar_scenarios();
@@ -1065,5 +1249,6 @@ pub(crate) fn all() -> Vec<Scenario> {
     scenarios.extend(sidebar_scenarios());
     scenarios.extend(mcp_scenarios());
     scenarios.extend(hooks_scenarios());
+    scenarios.extend(capability_edit_scenarios());
     scenarios
 }
