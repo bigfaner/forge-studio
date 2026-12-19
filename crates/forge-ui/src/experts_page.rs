@@ -1212,9 +1212,13 @@ impl ExpertsPage {
         })
     }
 
-    fn render_list(&mut self, root: &Path, cx: &mut Context<Self>) -> AnyElement {
-        let entries = catalog::experts();
-        let visible: Vec<&Entry> = self.state.visible(&entries);
+    fn render_list(
+        &mut self,
+        entries: &[Entry],
+        root: &Path,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let visible: Vec<&Entry> = self.state.visible(entries);
         let selected = self.state.selected.clone();
         let agents = catalog::agent_display_names();
         let cards: Vec<AnyElement> = visible
@@ -1453,6 +1457,7 @@ impl ExpertsPage {
     )]
     fn render_detail(
         &mut self,
+        entries: &[Entry],
         root: &Path,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1489,11 +1494,7 @@ impl ExpertsPage {
         let Some(name) = self.state.selected.clone() else {
             return (empty(), None);
         };
-        let Some(entry) = catalog::experts()
-            .iter()
-            .find(|entry| entry.name == name)
-            .cloned()
-        else {
+        let Some(entry) = entries.iter().find(|entry| entry.name == name).cloned() else {
             return (empty(), None);
         };
         let builtin = entry.origin == catalog::Origin::Builtin;
@@ -1755,8 +1756,8 @@ impl Render for ExpertsPage {
         let root = catalog::user_root();
         let busy = self.state.busy;
         let editing = self.state.edit.is_some();
-        let list = self.render_list(&root, cx);
-        let (detail, panel) = self.render_detail(&root, window, cx);
+        let list = self.render_list(&entries, &root, cx);
+        let (detail, panel) = self.render_detail(&entries, &root, window, cx);
         let search = widgets::search_input(&self.search, 160.);
         let header = widgets::page_header(
             cx,

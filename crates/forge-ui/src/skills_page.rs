@@ -974,7 +974,7 @@ impl SkillsPage {
 
     #[must_use]
     pub fn note_panel_visible(&self) -> bool {
-        note_panel_visible(self.state.view, &self.note_fields())
+        note_panel_visible(self.state.view, &self.note_fields(&catalog::skills()))
     }
 
     fn on_agent_confirmed(
@@ -1465,7 +1465,12 @@ impl SkillsPage {
         .detach();
     }
 
-    fn panel_down_listener(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn panel_down_listener(
+        &mut self,
+        entries: &[Entry],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let on_down = cx.listener(|page, event: &MouseDownEvent, _, _| {
             page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));
             page.panel_moved = 0.0;
@@ -1489,7 +1494,7 @@ impl SkillsPage {
             cx,
             window.viewport_size().width,
             "落盘差异说明",
-            &self.note_fields(),
+            &self.note_fields(entries),
             self.state.panel,
             &self.panel_ctl,
             widgets::FloatingPanelHandlers {
@@ -1500,11 +1505,10 @@ impl SkillsPage {
         )
     }
 
-    fn note_fields(&self) -> Vec<widgets::NoteField> {
+    fn note_fields(&self, entries: &[Entry]) -> Vec<widgets::NoteField> {
         let Some(name) = self.state.selected.as_deref() else {
             return Vec::new();
         };
-        let entries = catalog::skills();
         let Some(entry) = entries.iter().find(|entry| entry.name == name) else {
             return Vec::new();
         };
@@ -1545,9 +1549,13 @@ impl SkillsPage {
         })
     }
 
-    fn render_list(&mut self, root: &Path, cx: &mut Context<Self>) -> AnyElement {
-        let entries = catalog::skills();
-        let visible: Vec<&Entry> = self.state.visible(&entries);
+    fn render_list(
+        &mut self,
+        entries: &[Entry],
+        root: &Path,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let visible: Vec<&Entry> = self.state.visible(entries);
         let selected = self.state.selected.clone();
         let agents = catalog::agent_display_names();
         let cards: Vec<AnyElement> = visible
@@ -1857,6 +1865,7 @@ impl SkillsPage {
     )]
     fn render_detail(
         &mut self,
+        entries: &[Entry],
         root: &Path,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1893,11 +1902,7 @@ impl SkillsPage {
         let Some(name) = self.state.selected.clone() else {
             return (empty(), None);
         };
-        let Some(entry) = catalog::skills()
-            .iter()
-            .find(|entry| entry.name == name)
-            .cloned()
-        else {
+        let Some(entry) = entries.iter().find(|entry| entry.name == name).cloned() else {
             return (empty(), None);
         };
         let busy = self.state.busy;
@@ -2029,7 +2034,7 @@ impl SkillsPage {
         } else {
             detail
         };
-        let panel = show_panel.then(|| self.panel_down_listener(window, cx));
+        let panel = show_panel.then(|| self.panel_down_listener(entries, window, cx));
         (
             Self::with_panel_tracking(detail, cx).into_any_element(),
             panel,
@@ -2180,8 +2185,8 @@ impl Render for SkillsPage {
         let root = catalog::user_root();
         let busy = self.state.busy;
         let editing = self.state.edit.is_some();
-        let list = self.render_list(&root, cx);
-        let (detail, panel) = self.render_detail(&root, window, cx);
+        let list = self.render_list(&entries, &root, cx);
+        let (detail, panel) = self.render_detail(&entries, &root, window, cx);
         let search = widgets::search_input(&self.search, 170.);
         let header = widgets::page_header(
             cx,
