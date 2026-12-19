@@ -1,9 +1,9 @@
 {
   "lsp": {
     "rust-analyzer": {
-      "settings": {
-        "cargo": {
-          "targetDir": true
+      "initialization_options": {
+        "rust": {
+          "analyzerTargetDir": true
         }
       }
     }
