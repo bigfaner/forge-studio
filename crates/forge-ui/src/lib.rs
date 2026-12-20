@@ -79,7 +79,9 @@ const STUDIO_THEME: &str = r##"{
         "list.active.background": "#e6ecf5",
         "list.hover.background": "#eef1f5",
         "tab_bar.background": "#ffffff",
-        "switch.background": "#d4d4d4"
+        "switch.background": "#d4d4d4",
+        "description_list.label.background": "#f1f3f6",
+        "description_list.label.foreground": "#6b7280"
       }
     }
   ]
