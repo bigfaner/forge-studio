@@ -7,10 +7,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::base::text::{TextView, TextViewState};
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::description_list::{DescriptionItem, DescriptionList, DescriptionText};
 use gpui_kit::component::dialog::{Dialog, DialogFooter};
+use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::radio::Radio;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
@@ -765,6 +768,555 @@ pub fn detail_dialog(data: &DetailDialogData, _window: &mut Window, cx: &mut App
         dialog = dialog.footer(footer);
     }
     dialog
+}
+
+/// 状态流转弹窗（ui-usage §3.2，宽 460）：视图模型由页面模块从内核读面转换而来，
+/// 本模块不接内核类型、不做边规则二次校验——提交回调直接落内核写径。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransitionEdgeVerdict {
+    Switchable,
+    NoteRequired,
+    PreconditionsUnmet,
+}
+
+impl TransitionEdgeVerdict {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Switchable => "可切换",
+            Self::NoteRequired => "须填说明",
+            Self::PreconditionsUnmet => "不满足前置条件",
+        }
+    }
+
+    #[must_use]
+    pub const fn variant(self) -> crate::common::widgets::PillVariant {
+        match self {
+            Self::Switchable => crate::common::widgets::PillVariant::Green,
+            Self::NoteRequired => crate::common::widgets::PillVariant::Amber,
+            Self::PreconditionsUnmet => crate::common::widgets::PillVariant::Red,
+        }
+    }
+}
+
+/// 「审核证据核验」检查项：结果绿（通过）/ 琥珀（未过）。
+#[derive(Debug)]
+pub struct TransitionCheck {
+    pub label: SharedString,
+    pub passed: bool,
+}
+
+/// 一条可选目标状态边；`blocked_reason` 非空 = 禁用边（内联阻断原因）。
+#[derive(Debug)]
+pub struct TransitionEdge {
+    pub id: SharedString,
+    pub from_label: SharedString,
+    pub from_variant: crate::common::widgets::PillVariant,
+    pub to_label: SharedString,
+    pub to_variant: crate::common::widgets::PillVariant,
+    pub verdict: TransitionEdgeVerdict,
+    pub description: SharedString,
+    pub blocked_reason: Option<SharedString>,
+}
+
+impl TransitionEdge {
+    #[must_use]
+    pub fn is_blocked(&self) -> bool {
+        self.blocked_reason.is_some()
+    }
+}
+
+pub type TransitionConfirmAction = Rc<dyn Fn(&TransitionEdge, &str, &mut Window, &mut App)>;
+pub type TransitionDocsAction = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// 状态流转弹窗数据（页面模块转换后的视图模型）。
+pub struct TransitionDialogData {
+    pub title: SharedString,
+    pub status_variant: crate::common::widgets::PillVariant,
+    pub status_label: SharedString,
+    pub checks: Vec<TransitionCheck>,
+    pub docs: Vec<SharedString>,
+    pub edges: Vec<TransitionEdge>,
+    pub on_confirm: Option<TransitionConfirmAction>,
+    pub on_docs: Option<TransitionDocsAction>,
+}
+
+impl std::fmt::Debug for TransitionDialogData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TransitionDialogData")
+            .field("title", &self.title)
+            .field("status_variant", &self.status_variant)
+            .field("status_label", &self.status_label)
+            .field("checks", &self.checks)
+            .field("docs", &self.docs)
+            .field("edges", &self.edges)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for TransitionDialogState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TransitionDialogState")
+            .field("data", &self.data)
+            .field("selected", &self.selected)
+            .field("note", &self.note)
+            .field("docs_requested", &self.docs_requested)
+            .field("confirmed", &self.confirmed)
+            .finish_non_exhaustive()
+    }
+}
+
+pub struct TransitionDialogState {
+    data: TransitionDialogData,
+    selected: Option<usize>,
+    note: Entity<TextareaState>,
+    docs_requested: bool,
+    confirmed: Option<(SharedString, String)>,
+    on_confirm: Option<TransitionConfirmAction>,
+    on_docs: Option<TransitionDocsAction>,
+}
+
+impl TransitionDialogState {
+    #[must_use]
+    pub fn new(mut data: TransitionDialogData, window: &mut Window, cx: &mut App) -> Entity<Self> {
+        let on_confirm = data.on_confirm.take();
+        let on_docs = data.on_docs.take();
+        cx.new(|cx| Self {
+            data,
+            selected: None,
+            note: cx
+                .new(|cx| TextareaState::new(window, cx).placeholder("流转说明（记入审计台账）")),
+            docs_requested: false,
+            confirmed: None,
+            on_confirm,
+            on_docs,
+        })
+    }
+
+    #[must_use]
+    pub fn selected(&self) -> Option<usize> {
+        self.selected
+    }
+
+    #[must_use]
+    pub fn selected_edge(&self) -> Option<&TransitionEdge> {
+        self.selected.and_then(|ix| self.data.edges.get(ix))
+    }
+
+    #[must_use]
+    pub fn selected_note_required(&self) -> bool {
+        self.selected_edge()
+            .is_some_and(|edge| edge.verdict == TransitionEdgeVerdict::NoteRequired)
+    }
+
+    #[must_use]
+    pub fn docs_requested(&self) -> bool {
+        self.docs_requested
+    }
+
+    #[must_use]
+    pub fn confirmed(&self) -> Option<(&str, &str)> {
+        self.confirmed
+            .as_ref()
+            .map(|(id, note)| (id.as_ref(), note.as_str()))
+    }
+
+    #[must_use]
+    pub fn note_value(&self, cx: &App) -> String {
+        self.note.read(cx).value().to_string()
+    }
+
+    /// 直接写入理由（走查与页面装配用的状态注入入口，非用户输入旁路）。
+    pub fn set_note_value(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let note = self.note.clone();
+        note.update(cx, |note, cx| {
+            note.set_value(text, window, cx);
+        });
+        cx.notify();
+    }
+
+    /// 选中/换选目标边；越界与禁用边为空转（禁用边由内联阻断原因呈现，不可选）。
+    pub fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if self
+            .data
+            .edges
+            .get(ix)
+            .is_none_or(TransitionEdge::is_blocked)
+        {
+            return;
+        }
+        if self.selected == Some(ix) {
+            return;
+        }
+        self.selected = Some(ix);
+        cx.notify();
+    }
+
+    /// 清空选中与理由（重开弹窗时）。
+    pub fn open(
+        &mut self,
+        mut data: TransitionDialogData,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let on_confirm = data.on_confirm.take();
+        let on_docs = data.on_docs.take();
+        self.data = data;
+        self.selected = None;
+        self.docs_requested = false;
+        self.confirmed = None;
+        if let Some(on_confirm) = on_confirm {
+            self.on_confirm = Some(on_confirm);
+        }
+        if let Some(on_docs) = on_docs {
+            self.on_docs = Some(on_docs);
+        }
+        let note = self.note.clone();
+        note.update(cx, |note, cx| {
+            note.set_value(String::new(), window, cx);
+        });
+        cx.notify();
+    }
+
+    /// 确认条件（footer 确认按钮的 disabled 判据，不在提交回调外二次校验边规则）。
+    #[must_use]
+    pub fn can_confirm(&self, cx: &App) -> bool {
+        let Some(edge) = self.selected_edge() else {
+            return false;
+        };
+        if edge.is_blocked() {
+            return false;
+        }
+        !self.note_value(cx).trim().is_empty()
+    }
+
+    /// 确认切换：记录（边 id + 理由）并直发确认回调；回调内落内核写径，成功后由页面关弹窗。
+    pub fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.selected else {
+            return;
+        };
+        let note = self.note_value(cx);
+        if note.trim().is_empty() || self.data.edges[ix].is_blocked() {
+            return;
+        }
+        let edge = &self.data.edges[ix];
+        self.confirmed = Some((edge.id.clone(), note.clone()));
+        if let Some(on_confirm) = self.on_confirm.clone() {
+            on_confirm(edge, note.as_str(), window, cx);
+        }
+        cx.notify();
+    }
+
+    /// 参考文档 chip 点击：交给文档序列弹窗（回调由页面装配）。
+    pub fn open_docs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.docs_requested = true;
+        if let Some(on_docs) = self.on_docs.as_ref() {
+            on_docs(window, cx);
+        }
+        cx.notify();
+    }
+}
+
+fn transition_pill(variant: crate::common::widgets::PillVariant, text: SharedString) -> AnyElement {
+    div()
+        .child(
+            crate::common::widgets::pill_preset(variant)
+                .tag()
+                .child(text),
+        )
+        .into_any_element()
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "弹窗装配：核验/边卡/理由/footer 各段共用同一组主题常量，单函数保持上下文连贯"
+)]
+pub fn transition_dialog(
+    state: &Entity<TransitionDialogState>,
+    _window: &mut Window,
+    cx: &mut App,
+) -> Dialog {
+    let theme = cx.theme();
+    let muted = theme.muted_foreground;
+    let tx2 = theme.secondary_foreground;
+    let border = theme.border;
+    let ink = theme.primary;
+    let danger = theme.danger;
+    let selected = state.read(cx).selected;
+    let note_required = state.read(cx).selected_note_required();
+    let note_entity = state.read(cx).note.clone();
+    let weak = state.downgrade();
+
+    let checks =
+        v_flex()
+            .w_full()
+            .gap(px(6.))
+            .children(
+                state
+                    .read(cx)
+                    .data
+                    .checks
+                    .iter()
+                    .enumerate()
+                    .map(|(ix, check)| {
+                        let (word, color) = if check.passed {
+                            ("通过", theme.success)
+                        } else {
+                            ("未过", theme.warning)
+                        };
+                        h_flex()
+                            .id(SharedString::from(format!("tr-check-{ix}")))
+                            .test_support()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(tx2)
+                                    .child(check.label.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(color)
+                                    .child(word),
+                            )
+                    }),
+            );
+
+    let doc_chips = h_flex()
+        .id("tr-doc-chips")
+        .test_support()
+        .w_full()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.))
+        .children(
+            state
+                .read(cx)
+                .data
+                .docs
+                .iter()
+                .take(4)
+                .enumerate()
+                .map(|(ix, doc)| {
+                    Button::new(SharedString::from(format!("tr-doc-chip-{ix}")))
+                        .xsmall()
+                        .ghost()
+                        .child(
+                            Tag::secondary()
+                                .outline()
+                                .rounded(px(5.))
+                                .child(SharedString::from(format!("⌁ {doc}"))),
+                        )
+                        .on_click({
+                            let weak = weak.clone();
+                            move |_, window, cx| {
+                                let _ = weak.update(cx, |dialog, cx| dialog.open_docs(window, cx));
+                            }
+                        })
+                }),
+        );
+
+    let edge_cards = v_flex()
+        .id("tr-edges")
+        .test_support()
+        .w_full()
+        .gap(px(8.))
+        .children(
+            state
+                .read(cx)
+                .data
+                .edges
+                .iter()
+                .enumerate()
+                .map(|(ix, edge)| {
+                    let blocked = edge.is_blocked();
+                    let is_selected = selected == Some(ix);
+                    let weak = weak.clone();
+                    v_flex()
+                        .id(SharedString::from(format!("tr-edge-{ix}")))
+                        .test_support()
+                        .w_full()
+                        .gap(px(4.))
+                        .px(px(11.))
+                        .py(px(9.))
+                        .rounded(px(7.))
+                        .border_1()
+                        .border_color(if is_selected { ink } else { border })
+                        .when(is_selected, gpui_kit::Styled::border_2)
+                        .when(blocked, |card| card.opacity(0.55))
+                        .when(!blocked, |card| {
+                            card.on_click({
+                                let weak = weak.clone();
+                                move |_, _, cx| {
+                                    let _ = weak.update(cx, |dialog, cx| dialog.select(ix, cx));
+                                }
+                            })
+                        })
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(
+                                    Radio::new(SharedString::from(format!("tr-radio-{ix}")))
+                                        .checked(is_selected)
+                                        .disabled(blocked)
+                                        .on_click({
+                                            let weak = weak.clone();
+                                            move |_, _, cx| {
+                                                let _ = weak
+                                                    .update(cx, |dialog, cx| dialog.select(ix, cx));
+                                            }
+                                        }),
+                                )
+                                .child(transition_pill(edge.from_variant, edge.from_label.clone()))
+                                .child(div().text_size(px(12.)).text_color(muted).child("→"))
+                                .child(transition_pill(edge.to_variant, edge.to_label.clone()))
+                                .child(div().flex_1())
+                                .child(transition_pill(
+                                    edge.verdict.variant(),
+                                    SharedString::from(edge.verdict.label()),
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(muted)
+                                .child(edge.description.clone()),
+                        )
+                        .children(edge.blocked_reason.clone().map(|reason| {
+                            div()
+                                .id(SharedString::from(format!("tr-block-{ix}")))
+                                .test_support()
+                                .text_size(px(12.))
+                                .text_color(danger)
+                                .child(SharedString::from(format!("阻断原因：{reason}")))
+                        }))
+                }),
+        );
+
+    let note_block = v_flex()
+        .id("tr-note-block")
+        .test_support()
+        .w_full()
+        .gap(px(6.))
+        .child(
+            div()
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(tx2)
+                .child(if note_required {
+                    "流转说明（必填，记入审计台账）"
+                } else {
+                    "流转说明（记入审计台账）"
+                }),
+        )
+        .child(Textarea::new(&note_entity).h(px(64.)));
+
+    let empty_edges = state.read(cx).data.edges.is_empty();
+    let body = v_flex()
+        .id("tr-body")
+        .test_support()
+        .w_full()
+        .px(px(24.))
+        .py(px(16.))
+        .gap(px(12.))
+        .child(
+            v_flex()
+                .w_full()
+                .gap(px(8.))
+                .px(px(12.))
+                .py(px(10.))
+                .rounded(px(7.))
+                .border_1()
+                .border_color(border)
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(tx2)
+                        .child("审核证据核验"),
+                )
+                .child(checks)
+                .when(!state.read(cx).data.docs.is_empty(), |box_| {
+                    box_.child(doc_chips)
+                }),
+        )
+        .child(
+            v_flex()
+                .w_full()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(tx2)
+                        .child("可选目标状态"),
+                )
+                .when(empty_edges, |section| {
+                    section.child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(muted)
+                            .child("当前处于终态，无可用合法状态迁移。"),
+                    )
+                })
+                .when(!empty_edges, |section| section.child(edge_cards)),
+        )
+        .child(note_block);
+
+    let header = h_flex()
+        .w_full()
+        .items_center()
+        .gap(px(10.))
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.foreground)
+                .child(state.read(cx).data.title.clone()),
+        )
+        .child(transition_pill(
+            state.read(cx).data.status_variant,
+            state.read(cx).data.status_label.clone(),
+        ));
+
+    let weak_confirm = weak.clone();
+    let confirm_disabled = !state.read(cx).can_confirm(cx);
+    Dialog::new(cx)
+        .w(px(460.))
+        .title(header)
+        .close_button(true)
+        .overlay_closable(true)
+        .footer(
+            DialogFooter::new()
+                .gap_2()
+                .child(
+                    Button::new("tr-cancel")
+                        .small()
+                        .label("取消")
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                )
+                .child(
+                    Button::new("tr-confirm")
+                        .small()
+                        .primary()
+                        .label("确认切换")
+                        .disabled(confirm_disabled)
+                        .on_click(move |_, window, cx| {
+                            let _ =
+                                weak_confirm.update(cx, |dialog, cx| dialog.confirm(window, cx));
+                        }),
+                ),
+        )
+        .child(body)
 }
 
 #[cfg(test)]

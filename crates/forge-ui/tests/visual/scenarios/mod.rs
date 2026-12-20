@@ -34,4 +34,5 @@ scenario_modules!(
     presets,
     doc_dialog,
     node_dialog,
+    transition_dialog,
 );
