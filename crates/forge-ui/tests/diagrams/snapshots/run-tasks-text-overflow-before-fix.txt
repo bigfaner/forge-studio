@@ -1,0 +1,16 @@
+# run-tasks 调度流程图：文本越出根 viewBox 基线快照（修复前留痕）
+
+基线：工作树 HEAD 3395a2c（1.1 fix-1 d4fe62c + 1.2 + 1.3 合入后）。
+取证：cargo test -p forge-ui --test diagrams_fixtures -- --ignored
+（run_tasks_dispatch_flow_renders_full_label_set，#[ignore] 断言取红）。
+估宽函数与断言随本快照冻结：1.5 结算时以 3395a2c 为参照，
+git diff 3395a2c -- crates/forge-ui/tests/diagrams_fixtures.rs 须为空。
+修复前基线 SVG 落 .forge/tmp/studio-markdown-diagram-sizing/svg-before-fix/（不入 git）。
+
+viewBox = "0 0 2303.6963 756.12085"
+
+越界文本 "等待在途worker；若已结束未结算，征得用户同意后transition_task 转为状态interrupted 再 claim_task"
+  x = 2142.19  y = 396.19  font-size = 13  估宽 = 676.6500000000007  anchor = "middle"
+  横向占位 [1803.8649999999998, 2480.5150000000003] (viewBox 横向 [0, 2303.6963])  inside_h = false
+  纵向占位 [383.19, 398.79] (viewBox 纵向 [0, 756.12085])  inside_v = true
+  容差 = 103.4975000000001
