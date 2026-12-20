@@ -1,0 +1,29 @@
+id: assets-md-platform-neutral-skills
+valid:
+  - |
+    ---
+    name: some-skill
+    tools:
+      - git
+      - pwsh
+    ---
+    用 shell 一步步执行检查，git 只做提交与比对，每个检查只运行一次。
+  - |
+    排查子进程问题时按跨平台纪律处理：参数数组传参、退出整树回收，不写死任何平台细节。
+invalid:
+  - |
+    用 pwsh 执行检查脚本。
+  - |
+    在 cmd /c 壳里拼接参数再启动子进程。
+  - |
+    本检查只在 Windows 与 macOS 上成立。
+  - |
+    起子进程须带 CREATE_NO_WINDOW 标志。
+  - |
+    写入遇锁报 ReplaceFileW EIO 时等待重试。
+  - |
+    提交前先跑 `cargo gate`。
+  - |
+    截图经 FORGE_VISUAL_OUT 环境变量落盘。
+  - |
+    参照库检出在 Z:\project\github\gpui-kit。

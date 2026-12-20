@@ -1,0 +1,29 @@
+id: assets-md-platform-neutral-experts
+valid:
+  - |
+    ---
+    name: some-expert
+    tools:
+      - git
+      - pwsh
+    ---
+    先影响映射后动手，保持外部行为不变地改善结构。
+  - |
+    外部命令一律传参数数组，平台专有命令与大小写归一显式隔离在 cfg 分支里。
+invalid:
+  - |
+    执行环境命令时用 pwsh 包装。
+  - |
+    外部命令经 cmd /c 壳启动。
+  - |
+    目标平台为 Windows。
+  - |
+    桌面进程下子进程须 CREATE_NO_WINDOW。
+  - |
+    文件占用错误是 ReplaceFileW EIO。
+  - |
+    收尾跑一次 `cargo gate`。
+  - |
+    视觉取证用 FORGE_VISUAL_ONLY 过滤场景。
+  - |
+    参照仓库在 D:\software\rust 下。

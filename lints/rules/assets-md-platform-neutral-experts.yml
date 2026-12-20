@@ -1,0 +1,15 @@
+id: assets-md-platform-neutral-experts
+language: Markdown
+severity: error
+files:
+  - "assets/experts/*.md"
+message: "assets/experts 的 Markdown 必须平台无关：禁止出现平台专有命令、工具名或平台词"
+note: |
+  修复：技能与专家文档是跨宿主分发的资产，写法保持平台无关——
+  平台专有命令与子进程细节（pwsh / cmd /c、CREATE_NO_WINDOW、ReplaceFileW、盘符路径）
+  与平台名（Windows / macOS）应表达为中性约定或移入代码实现；
+  `cargo gate`、`FORGE_VISUAL_` 等本仓开发环境符号同样不得写死在资产正文。
+  frontmatter 的 tools: 行是工具白名单，属合法位置，不受本规则约束。
+rule:
+  kind: inline
+  regex: '\b(?:pwsh|cmd /c|Windows|macOS|CREATE_NO_WINDOW|ReplaceFileW|cargo gate)\b|\bFORGE_VISUAL_|[A-Za-z]:\\'
