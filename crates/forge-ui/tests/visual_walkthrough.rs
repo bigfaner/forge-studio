@@ -129,6 +129,8 @@ fn main() {
     let mut scenarios = scenarios::all();
     if let Some(only) = only {
         scenarios.retain(|scenario| scenario.name == only);
+    } else {
+        scenarios.retain(|scenario| !scenario.ignored);
     }
     let out = harness::output_dir();
     harness::write_index(&out, &scenarios);

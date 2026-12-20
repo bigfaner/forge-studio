@@ -143,6 +143,7 @@ fn settle_projects_loaded() -> Step {
 
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![Scenario {
+        ignored: false,
         name: "project-switcher",
         size: Size {
             width: px(1600.),

@@ -36,4 +36,5 @@ scenario_modules!(
     node_dialog,
     transition_dialog,
     tree_rail,
+    wire,
 );

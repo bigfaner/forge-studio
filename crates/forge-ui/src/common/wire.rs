@@ -5,6 +5,7 @@
 //! （读面装配在 `pages/project/tree_source.rs`）。行点击经 `TreeRowKey`
 //! 回调上抛，树内不直接挂页。
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -19,14 +20,22 @@ use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity, Window, div, px,
-    rgb,
+    InteractiveElement as _, IntoElement, ParentElement as _, Path, PathBuilder, Pixels, Point,
+    Render, SharedString, Size, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
+    WeakEntity, Window, canvas, div, point, px, rgb, size,
 };
 
+use crate::common::graph::{DagTask, layer};
+use crate::common::highlight::{
+    Edge as HlEdge, EdgeClass, EdgeKey, EdgeStatus, HighlightMemo, HighlightOut, Kinship, MemoKey,
+    NodeClass, NodeId,
+};
 use crate::common::sort::sort_by_rank;
 use crate::common::widgets::{PillVariant, pill_preset};
-use crate::theme::{DOT_AMBER, DOT_GREEN, DOT_NEUTRAL, TX_PLACEHOLDER, dot_color};
+use crate::theme::{
+    DIM_NODE_OPACITY, DOT_AMBER, DOT_GREEN, DOT_NEUTRAL, TX_PLACEHOLDER, border_strong, dot_color,
+    hl, wire,
+};
 
 /// 每层子节点先露个数，超出显示「展开更多（还有 n 项）」（裁决 22）。
 pub const CHILD_BATCH: usize = 5;
@@ -809,6 +818,553 @@ fn plain_dot(color: Hsla) -> AnyElement {
         .into_any_element()
 }
 
+// ===================== 连线画布与节点卡（ui-usage §5 / spec G6） =====================
+
+/// 节点列窗口默认个数；「展开更多」点一次放量一批（裁决 22 / 25）。
+pub const NODE_BATCH: usize = 20;
+
+/// 节点卡尺寸与列 / 行间距（layout 几何）。
+pub const CARD_WIDTH: f32 = 208.;
+pub const CARD_HEIGHT: f32 = 58.;
+pub const COLUMN_GAP: f32 = 72.;
+pub const ROW_GAP: f32 = 16.;
+
+/// 箭头小三角几何。
+pub const ARROW_LENGTH: f32 = 7.;
+pub const ARROW_HALF_HEIGHT: f32 = 4.;
+
+/// 边宽三档：默认 1.3 / 高亮 1.4 / 压暗 1。
+pub const WIRE_WIDTH_DIM: f32 = 1.0;
+pub const WIRE_WIDTH_IDLE: f32 = 1.3;
+pub const WIRE_WIDTH_LIT: f32 = 1.4;
+
+/// 连线画布节点（内核无关）：页面模块把内核任务 / spec 转换后喂入。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WireNode {
+    pub id: NodeId,
+    pub label: String,
+    pub sub: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WireEdge {
+    pub from: NodeId,
+    pub to: NodeId,
+    pub from_status: EdgeStatus,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WireModel {
+    pub nodes: Vec<WireNode>,
+    pub edges: Vec<WireEdge>,
+}
+
+/// 列窗口纯函数：默认前 `limit` 个，超出返回隐藏数。
+#[must_use]
+pub fn node_window(total: usize, limit: usize) -> (usize, Option<usize>) {
+    let visible = total.min(limit);
+    (visible, (total > visible).then(|| total - visible))
+}
+
+/// 「展开更多」点一次放量一批（裁决 25：逐批，非一次全展开）。
+#[must_use]
+pub fn expanded_limit(limit: usize, total: usize) -> usize {
+    total.min(limit + NODE_BATCH)
+}
+
+/// 节点卡几何盒（画布容器局部坐标）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NodeBox {
+    pub id: NodeId,
+    pub origin: Point<Pixels>,
+    pub size: Size<Pixels>,
+}
+
+/// DAG 分层布局：依赖最长路径分列，同列按层内顺序纵排。
+#[must_use]
+#[expect(clippy::cast_precision_loss, reason = "UI 规模行列序号，f32 精度足够")]
+pub fn layout(model: &WireModel, visible: usize) -> Vec<NodeBox> {
+    let tasks: Vec<DagTask> = model
+        .nodes
+        .iter()
+        .map(|node| DagTask {
+            id: node.id,
+            deps: model
+                .edges
+                .iter()
+                .filter(|edge| edge.to == node.id)
+                .map(|edge| edge.from)
+                .collect(),
+        })
+        .collect();
+    let columns = layer(&tasks);
+    let shown: HashSet<NodeId> = model
+        .nodes
+        .iter()
+        .take(visible)
+        .map(|node| node.id)
+        .collect();
+    let mut boxes = Vec::new();
+    for (column, ids) in columns.iter().enumerate() {
+        for (row, id) in ids.iter().enumerate() {
+            if !shown.contains(id) {
+                continue;
+            }
+            boxes.push(NodeBox {
+                id: *id,
+                origin: point(
+                    px(column as f32 * (CARD_WIDTH + COLUMN_GAP)),
+                    px(row as f32 * (CARD_HEIGHT + ROW_GAP)),
+                ),
+                size: size(px(CARD_WIDTH), px(CARD_HEIGHT)),
+            });
+        }
+    }
+    boxes
+}
+
+/// 边锚点几何：只跨卡片画线，端点缺失或尺寸为 0 的边不画。
+#[must_use]
+pub fn edge_anchors(boxes: &[NodeBox], edges: &[WireEdge]) -> Vec<(Point<Pixels>, Point<Pixels>)> {
+    let by_id: HashMap<NodeId, NodeBox> = boxes.iter().map(|node| (node.id, *node)).collect();
+    edges
+        .iter()
+        .filter_map(|edge| {
+            let (from, to) = (by_id.get(&edge.from)?, by_id.get(&edge.to)?);
+            let drawable = from.size.width > px(0.)
+                && from.size.height > px(0.)
+                && to.size.width > px(0.)
+                && to.size.height > px(0.);
+            drawable.then(|| {
+                let start = point(
+                    from.origin.x + from.size.width,
+                    from.origin.y + from.size.height * 0.5,
+                );
+                let end = point(to.origin.x, to.origin.y + to.size.height * 0.5);
+                (start, end)
+            })
+        })
+        .collect()
+}
+
+/// 边样式：EdgeClass → (颜色, 宽度)，取色全部出自 theme.rs。
+#[must_use]
+pub fn edge_style(class: EdgeClass) -> (u32, f32) {
+    match class {
+        EdgeClass::Idle => (wire::IDLE, WIRE_WIDTH_IDLE),
+        EdgeClass::Up { status } => (
+            match status {
+                EdgeStatus::Completed => wire::UP_PASS,
+                EdgeStatus::Blocked => wire::UP_BLOCK,
+                EdgeStatus::Other => wire::UP_WAIT,
+            },
+            WIRE_WIDTH_LIT,
+        ),
+        EdgeClass::Down | EdgeClass::Sibling => (wire::DOWN, WIRE_WIDTH_LIT),
+        EdgeClass::Dimmed => (wire::DIM, WIRE_WIDTH_DIM),
+    }
+}
+
+/// 节点卡四态色对（边框, 底色）；Normal / Dim 走常规卡面色。
+#[must_use]
+pub fn node_card_colors(class: NodeClass) -> Option<(u32, u32)> {
+    match class {
+        NodeClass::Hl => Some(hl::HL),
+        NodeClass::HlPass => Some(hl::HL_PASS),
+        NodeClass::HlWait => Some(hl::HL_WAIT),
+        NodeClass::HlBlock => Some(hl::HL_BLOCK),
+        NodeClass::Dim | NodeClass::Normal => None,
+    }
+}
+
+/// 一条边的绘制快照：渲染期派生，画线期只读。
+#[derive(Clone, Copy, Debug)]
+struct EdgePaint {
+    start: Point<Pixels>,
+    end: Point<Pixels>,
+    color: Hsla,
+    width: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct GeomKey {
+    width: f32,
+    height: f32,
+    edge_rev: u64,
+    layout_rev: u64,
+}
+
+/// 每条边缓存三档宽度的描边 path 与箭头 fill path；悬浮只换色与档位，不重建几何。
+struct CachedEdge {
+    start: Point<Pixels>,
+    end: Point<Pixels>,
+    strokes: [Option<Path>; 3],
+    arrow: Option<Path>,
+}
+
+#[derive(Default)]
+struct PathCache {
+    key: Option<GeomKey>,
+    edges: Vec<CachedEdge>,
+}
+
+const WIRE_WIDTH_SLOTS: [f32; 3] = [WIRE_WIDTH_DIM, WIRE_WIDTH_IDLE, WIRE_WIDTH_LIT];
+
+#[must_use]
+fn width_slot(width: f32) -> usize {
+    if width <= WIRE_WIDTH_DIM {
+        0
+    } else if width <= WIRE_WIDTH_IDLE {
+        1
+    } else {
+        2
+    }
+}
+
+/// 三次贝塞尔：控制点取中点垂直切线（两端控制点共享中点 x，各自 y）。
+fn stroke_path(start: Point<Pixels>, end: Point<Pixels>, width: f32) -> Option<Path> {
+    let mut builder = PathBuilder::stroke(px(width));
+    builder.move_to(start);
+    let mid_x = px(f32::midpoint(start.x.as_f32(), end.x.as_f32()));
+    builder.cubic_bezier_to(end, point(mid_x, start.y), point(mid_x, end.y));
+    builder.build().ok()
+}
+
+fn arrow_path(end: Point<Pixels>) -> Option<Path> {
+    let mut builder = PathBuilder::fill();
+    builder.add_polygon(
+        &[
+            end,
+            point(end.x - px(ARROW_LENGTH), end.y - px(ARROW_HALF_HEIGHT)),
+            point(end.x - px(ARROW_LENGTH), end.y + px(ARROW_HALF_HEIGHT)),
+        ],
+        true,
+    );
+    builder.build().ok()
+}
+
+fn ensure_paths(cache: &mut PathCache, key: GeomKey, paints: &[EdgePaint]) {
+    let unchanged = cache.key == Some(key)
+        && cache.edges.len() == paints.len()
+        && cache
+            .edges
+            .iter()
+            .zip(paints)
+            .all(|(cached, paint)| cached.start == paint.start && cached.end == paint.end);
+    if unchanged {
+        return;
+    }
+    cache.key = Some(key);
+    cache.edges = paints
+        .iter()
+        .map(|paint| CachedEdge {
+            start: paint.start,
+            end: paint.end,
+            strokes: WIRE_WIDTH_SLOTS.map(|width| stroke_path(paint.start, paint.end, width)),
+            arrow: arrow_path(paint.end),
+        })
+        .collect();
+}
+
+/// 连线画布 state：悬浮锚点与列窗口归属页面实体；highlight 结果按
+/// (锚点, 边集版本) memo，path 按 (画布尺寸, 边集版本, 布局版本) 缓存。
+pub struct WireCanvasState {
+    model: WireModel,
+    kin: Kinship,
+    hover: Option<NodeId>,
+    edge_rev: u64,
+    layout_rev: u64,
+    limit: usize,
+    memo: HighlightMemo,
+    paths: Rc<RefCell<PathCache>>,
+}
+
+impl std::fmt::Debug for WireCanvasState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WireCanvasState")
+            .field("hover", &self.hover)
+            .field("edge_rev", &self.edge_rev)
+            .field("layout_rev", &self.layout_rev)
+            .field("limit", &self.limit)
+            .finish_non_exhaustive()
+    }
+}
+
+impl WireCanvasState {
+    pub fn new(model: WireModel, _cx: &mut Context<Self>) -> Self {
+        Self {
+            model,
+            kin: Kinship::default(),
+            hover: None,
+            edge_rev: 0,
+            layout_rev: 0,
+            limit: NODE_BATCH,
+            memo: HighlightMemo::default(),
+            paths: Rc::default(),
+        }
+    }
+
+    /// 读面装配入口：模型替换后边集版本 +1，悬浮锚点清零。
+    pub fn set_model(&mut self, model: WireModel, kin: Kinship, cx: &mut Context<Self>) {
+        self.model = model;
+        self.kin = kin;
+        self.edge_rev += 1;
+        self.layout_rev += 1;
+        self.hover = None;
+        self.limit = NODE_BATCH;
+        cx.notify();
+    }
+
+    fn set_hover(&mut self, anchor: Option<NodeId>, cx: &mut Context<Self>) {
+        if self.hover != anchor {
+            self.hover = anchor;
+            cx.notify();
+        }
+    }
+
+    fn expand_more(&mut self, cx: &mut Context<Self>) {
+        let next = expanded_limit(self.limit, self.model.nodes.len());
+        if next != self.limit {
+            self.limit = next;
+            self.layout_rev += 1;
+            cx.notify();
+        }
+    }
+}
+
+impl Render for WireCanvasState {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let this = cx.entity().downgrade();
+        let highlight = self.highlight_out();
+        let visible = node_window(self.model.nodes.len(), self.limit).0;
+        let boxes = layout(&self.model, visible);
+        let anchors = edge_anchors(&boxes, &self.model.edges);
+        let paints = self.edge_paints(&highlight, &anchors);
+        let area = self.canvas_area(&highlight, &paints, &boxes, visible, &theme, &this);
+
+        let mut root = v_flex().w_full();
+        if let Some(hidden) = node_window(self.model.nodes.len(), self.limit).1 {
+            root = root.child(self.window_header(&theme, visible, hidden, this));
+        }
+        root.child(area)
+    }
+}
+
+impl WireCanvasState {
+    fn highlight_out(&mut self) -> HighlightOut {
+        let hl_edges: Vec<HlEdge> = self
+            .model
+            .edges
+            .iter()
+            .map(|edge| HlEdge {
+                from: edge.from,
+                to: edge.to,
+                from_status: edge.from_status,
+            })
+            .collect();
+        self.memo
+            .highlight(
+                &hl_edges,
+                MemoKey {
+                    anchor: self.hover,
+                    edge_rev: self.edge_rev,
+                },
+                &self.kin,
+            )
+            .clone()
+    }
+
+    fn edge_paints(
+        &self,
+        highlight: &HighlightOut,
+        anchors: &[(Point<Pixels>, Point<Pixels>)],
+    ) -> Vec<EdgePaint> {
+        self.model
+            .edges
+            .iter()
+            .zip(anchors)
+            .map(|(edge, (start, end))| {
+                let class = highlight
+                    .edge_class
+                    .get(&EdgeKey {
+                        from: edge.from,
+                        to: edge.to,
+                    })
+                    .copied()
+                    .unwrap_or(EdgeClass::Idle);
+                let (color, width) = edge_style(class);
+                EdgePaint {
+                    start: *start,
+                    end: *end,
+                    color: rgb(color).into(),
+                    width,
+                }
+            })
+            .collect()
+    }
+
+    /// 画布区：先画连线（canvas），再叠节点卡；几何 key = (画布尺寸, 边集版本, 布局版本)。
+    fn canvas_area(
+        &self,
+        highlight: &HighlightOut,
+        paints: &[EdgePaint],
+        boxes: &[NodeBox],
+        visible: usize,
+        theme: &Theme,
+        this: &WeakEntity<Self>,
+    ) -> AnyElement {
+        let area_width = boxes
+            .iter()
+            .map(|node| node.origin.x.as_f32() + node.size.width.as_f32())
+            .fold(0.0_f32, f32::max);
+        let area_height = boxes
+            .iter()
+            .map(|node| node.origin.y.as_f32() + node.size.height.as_f32())
+            .fold(0.0_f32, f32::max);
+        let geom_key = GeomKey {
+            width: area_width,
+            height: area_height,
+            edge_rev: self.edge_rev,
+            layout_rev: self.layout_rev,
+        };
+
+        let prepaint_cache = Rc::clone(&self.paths);
+        let paint_cache = Rc::clone(&self.paths);
+        let prepaint_paints = paints.to_vec();
+        let paint_paints = paints.to_vec();
+        let wires = canvas(
+            move |_, _, _| {
+                ensure_paths(&mut prepaint_cache.borrow_mut(), geom_key, &prepaint_paints);
+            },
+            move |_, (), window, _| {
+                let cache = paint_cache.borrow();
+                for (cached, paint) in cache.edges.iter().zip(&paint_paints) {
+                    let Some(stroke) = cached.strokes[width_slot(paint.width)].clone() else {
+                        continue;
+                    };
+                    window.paint_path(stroke, paint.color);
+                    if let Some(arrow) = cached.arrow.clone() {
+                        window.paint_path(arrow, paint.color);
+                    }
+                }
+            },
+        )
+        .w(px(area_width.max(1.)))
+        .h(px(area_height.max(1.)));
+
+        let mut area = div().relative().w_full().child(wires);
+        for node in &self.model.nodes[..visible] {
+            let Some(node_box) = boxes.iter().find(|box_ref| box_ref.id == node.id) else {
+                continue;
+            };
+            let class = highlight
+                .node_state
+                .get(&node.id)
+                .copied()
+                .unwrap_or(NodeClass::Normal);
+            area = area.child(node_card(node, *node_box, class, theme, this.clone()));
+        }
+        area.into_any_element()
+    }
+
+    /// 列窗口头：计数与「展开更多」置于画布上方，避免超视口画布把按钮推出可点区。
+    fn window_header(
+        &self,
+        theme: &Theme,
+        visible: usize,
+        hidden: usize,
+        this: WeakEntity<Self>,
+    ) -> impl IntoElement + use<> {
+        h_flex()
+            .justify_between()
+            .items_center()
+            .pb(px(8.))
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(theme.muted_foreground)
+                    .child(format!(
+                        "共 {} 个节点，已显示 {}",
+                        self.model.nodes.len(),
+                        visible
+                    )),
+            )
+            .child(
+                Button::new("wire-more")
+                    .ghost()
+                    .xsmall()
+                    .label(format!("展开更多（还有 {hidden} 个）"))
+                    .on_click(move |_, _, cx| {
+                        this.update(cx, WireCanvasState::expand_more).ok();
+                    }),
+            )
+    }
+}
+
+/// 节点卡：圆角 8、边 --bd-2、四态高亮换边框与底色、dim 整卡 .22。
+/// 卡级 mouseenter 只在事件目标是卡片本身时生效：卡内可悬浮子行由页面侧
+/// `.occlude_mouse()` 遮蔽卡片 hitbox（GPUI hover 语义），不在卡上过滤坐标。
+fn node_card(
+    node: &WireNode,
+    node_box: NodeBox,
+    class: NodeClass,
+    theme: &Theme,
+    canvas: WeakEntity<WireCanvasState>,
+) -> AnyElement {
+    let element_id = ElementId::from(SharedString::from(format!("wire-node-{}", node.id)));
+    let (border, background) = node_card_colors(class)
+        .map_or((border_strong(), theme.popover), |(border, background)| {
+            (rgb(border).into(), rgb(background).into())
+        });
+    let anchor = node.id;
+    div()
+        .id(element_id)
+        .test_support()
+        .absolute()
+        .left(node_box.origin.x)
+        .top(node_box.origin.y)
+        .w(node_box.size.width)
+        .rounded(px(8.))
+        .border_1()
+        .border_color(border)
+        .bg(background)
+        .px(px(10.))
+        .py(px(8.))
+        .when(class == NodeClass::Dim, |card| {
+            card.opacity(DIM_NODE_OPACITY)
+        })
+        .on_hover(move |hovering, _, cx| {
+            canvas
+                .update(cx, |state, cx| {
+                    state.set_hover(hovering.then_some(anchor), cx);
+                })
+                .ok();
+        })
+        .child(
+            div()
+                .text_size(px(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.foreground)
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(SharedString::from(node.label.clone())),
+        )
+        .children(node.sub.clone().map(|sub| {
+            div()
+                .mt(px(2.))
+                .font_family(theme.mono_font_family.clone())
+                .text_size(px(11.))
+                .text_color(theme.muted_foreground)
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(SharedString::from(sub))
+        }))
+        .into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -930,5 +1486,156 @@ mod tests {
         };
         assert_eq!(milestone.ac_done(), 5);
         assert_eq!(milestone.ac_total(), 12);
+    }
+
+    mod wire_canvas {
+        use super::*;
+
+        fn wire_node(id: NodeId) -> WireNode {
+            WireNode {
+                id,
+                label: format!("node-{id}"),
+                sub: None,
+            }
+        }
+
+        fn wire_edge(from: NodeId, to: NodeId, from_status: EdgeStatus) -> WireEdge {
+            WireEdge {
+                from,
+                to,
+                from_status,
+            }
+        }
+
+        fn chain_model(node_count: NodeId) -> WireModel {
+            WireModel {
+                nodes: (1..=node_count).map(wire_node).collect(),
+                edges: (1..node_count)
+                    .map(|id| wire_edge(id, id + 1, EdgeStatus::Other))
+                    .collect(),
+            }
+        }
+
+        #[test]
+        fn node_window_batches_by_twenty() {
+            assert_eq!(node_window(63, NODE_BATCH), (20, Some(43)));
+            assert_eq!(node_window(20, NODE_BATCH), (20, None));
+            assert_eq!(node_window(7, NODE_BATCH), (7, None));
+            assert_eq!(node_window(0, NODE_BATCH), (0, None));
+        }
+
+        #[test]
+        fn expand_more_advances_one_batch_per_click() {
+            assert_eq!(expanded_limit(NODE_BATCH, 63), 40);
+            assert_eq!(expanded_limit(40, 63), 60);
+            assert_eq!(expanded_limit(60, 63), 63);
+            assert_eq!(expanded_limit(60, 20), 20);
+        }
+
+        #[test]
+        fn layout_columns_follow_dependency_depth() {
+            let boxes = layout(&chain_model(3), 3);
+            assert_eq!(boxes.len(), 3);
+            assert_eq!(boxes[0].origin.x.as_f32(), 0.);
+            assert_eq!(
+                boxes[1].origin.x.as_f32(),
+                CARD_WIDTH + COLUMN_GAP,
+                "链式依赖逐列排布"
+            );
+            assert_eq!(boxes[0].size.width.as_f32(), CARD_WIDTH);
+            assert_eq!(boxes[0].size.height.as_f32(), CARD_HEIGHT);
+        }
+
+        #[test]
+        fn layout_shows_only_windowed_nodes() {
+            let boxes = layout(&chain_model(63), NODE_BATCH);
+            assert_eq!(boxes.len(), 20, "首帧渲染节点数与总量无关");
+        }
+
+        #[test]
+        fn edge_anchors_skip_missing_and_zero_size_endpoints() {
+            let model = chain_model(3);
+            let boxes = layout(&model, 3);
+            let full = edge_anchors(&boxes, &model.edges);
+            assert_eq!(full.len(), 2);
+            assert_eq!(full[0].0.x.as_f32(), CARD_WIDTH, "起点在源卡右缘中点");
+            assert_eq!(
+                full[0].1.x.as_f32(),
+                CARD_WIDTH + COLUMN_GAP,
+                "终点在目标卡左缘"
+            );
+
+            let collapsed = vec![NodeBox {
+                id: 1,
+                origin: point(px(0.), px(0.)),
+                size: size(px(0.), px(0.)),
+            }];
+            let skipped = edge_anchors(&collapsed, &[wire_edge(1, 2, EdgeStatus::Other)]);
+            assert!(skipped.is_empty(), "两端尺寸为 0 的边不画");
+
+            let missing = edge_anchors(&boxes, &[wire_edge(1, 99, EdgeStatus::Other)]);
+            assert!(missing.is_empty(), "端点不在画布内的边不画");
+        }
+
+        #[test]
+        fn edge_style_covers_all_classes() {
+            assert_eq!(edge_style(EdgeClass::Idle), (wire::IDLE, WIRE_WIDTH_IDLE));
+            assert_eq!(
+                edge_style(EdgeClass::Up {
+                    status: EdgeStatus::Completed
+                }),
+                (wire::UP_PASS, WIRE_WIDTH_LIT)
+            );
+            assert_eq!(
+                edge_style(EdgeClass::Up {
+                    status: EdgeStatus::Blocked
+                }),
+                (wire::UP_BLOCK, WIRE_WIDTH_LIT)
+            );
+            assert_eq!(
+                edge_style(EdgeClass::Up {
+                    status: EdgeStatus::Other
+                }),
+                (wire::UP_WAIT, WIRE_WIDTH_LIT)
+            );
+            assert_eq!(edge_style(EdgeClass::Down), (wire::DOWN, WIRE_WIDTH_LIT));
+            assert_eq!(edge_style(EdgeClass::Sibling), (wire::DOWN, WIRE_WIDTH_LIT));
+            assert_eq!(edge_style(EdgeClass::Dimmed), (wire::DIM, WIRE_WIDTH_DIM));
+        }
+
+        #[test]
+        fn node_card_colors_cover_four_states() {
+            assert_eq!(node_card_colors(NodeClass::Hl), Some(hl::HL));
+            assert_eq!(node_card_colors(NodeClass::HlPass), Some(hl::HL_PASS));
+            assert_eq!(node_card_colors(NodeClass::HlWait), Some(hl::HL_WAIT));
+            assert_eq!(node_card_colors(NodeClass::HlBlock), Some(hl::HL_BLOCK));
+            assert_eq!(node_card_colors(NodeClass::Dim), None);
+            assert_eq!(node_card_colors(NodeClass::Normal), None);
+        }
+
+        #[test]
+        fn highlight_four_states_flow_through_layout_pipeline() {
+            let model = chain_model(5);
+            let hl_edges: Vec<HlEdge> = model
+                .edges
+                .iter()
+                .map(|edge| HlEdge {
+                    from: edge.from,
+                    to: edge.to,
+                    from_status: edge.from_status,
+                })
+                .collect();
+            let out = crate::common::highlight::highlight(&hl_edges, Some(4), &Kinship::default());
+            assert_eq!(out.node_state[&1], NodeClass::HlWait);
+            assert_eq!(out.node_state[&4], NodeClass::Hl);
+            assert_eq!(out.node_state[&5], NodeClass::Hl);
+        }
+
+        #[test]
+        fn width_slot_orders_dim_idle_lit() {
+            assert_eq!(width_slot(WIRE_WIDTH_DIM), 0);
+            assert_eq!(width_slot(WIRE_WIDTH_IDLE), 1);
+            assert_eq!(width_slot(WIRE_WIDTH_LIT), 2);
+        }
     }
 }

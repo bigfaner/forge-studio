@@ -65,7 +65,7 @@ pub enum EdgeClass {
     Idle,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct HighlightOut {
     pub edge_class: HashMap<EdgeKey, EdgeClass>,
     pub node_state: HashMap<NodeId, NodeClass>,

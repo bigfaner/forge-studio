@@ -212,6 +212,7 @@ pub(super) fn scenario(name: &'static str, steps: Vec<Step>) -> Scenario {
         name,
         size: STUDIO_SIZE,
         steps,
+        ignored: false,
     }
 }
 

@@ -102,6 +102,8 @@ pub(crate) struct Scenario {
     pub name: &'static str,
     pub size: Size<Pixels>,
     pub steps: Vec<Step>,
+    /// #[ignore] 档位：仅 FORGE_VISUAL_ONLY 点名时执行（如 scale 取证）。
+    pub ignored: bool,
 }
 
 pub(crate) fn settle_when(

@@ -200,6 +200,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
 
 fn chrome_scenario() -> Scenario {
     Scenario {
+        ignored: false,
         name: "shell-chrome",
         size: Size {
             width: px(1600.),
@@ -267,6 +268,7 @@ fn crumbs_scenario() -> Scenario {
         ]
     };
     Scenario {
+        ignored: false,
         name: "shell-crumbs",
         size: Size {
             width: px(1600.),

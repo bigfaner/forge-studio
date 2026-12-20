@@ -119,6 +119,20 @@ pub mod hl {
     pub const HL_BLOCK: (u32, u32) = (0xfc_a5_a5, 0xff_f8_f8);
 }
 
+/// 连线画布边色（ui-usage §5）：默认 / 压暗 / 下游与兄弟 / 上游三态。
+pub mod wire {
+    pub const IDLE: u32 = 0xcb_d5_e1;
+    pub const DIM: u32 = 0xe5_e7_eb;
+    pub const DOWN: u32 = 0x93_c5_fd;
+    pub const UP_PASS: u32 = 0x4a_de_80;
+    pub const UP_BLOCK: u32 = 0xf8_71_71;
+    pub const UP_WAIT: u32 = 0xfb_bf_24;
+}
+
+/// 压暗透明度：dim 节点 .22、AC 行 .3（ui-usage §5）。
+pub const DIM_NODE_OPACITY: f32 = 0.22;
+pub const DIM_ROW_OPACITY: f32 = 0.3;
+
 /// 状态三色（状态点）：有待裁决琥珀 / 运行与完成绿 / 失败与 Bug 红。
 pub const DOT_AMBER: u32 = 0xd9_77_06;
 pub const DOT_GREEN: u32 = 0x16_a3_4a;

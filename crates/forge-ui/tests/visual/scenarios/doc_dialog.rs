@@ -282,6 +282,7 @@ fn doc_dialog_scenario() -> Scenario {
         Step::Snapshot("doc-path-request"),
     ]);
     Scenario {
+        ignored: false,
         name: "doc-dialog",
         size: DOC_DIALOG_SIZE,
         steps,

@@ -292,6 +292,7 @@ fn settle_hidden(describe: &'static str, target: &'static str) -> Step {
 
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![Scenario {
+        ignored: false,
         name: "tree-rail",
         size: TREE_RAIL_SIZE,
         steps: vec![
