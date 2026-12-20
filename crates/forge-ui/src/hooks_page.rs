@@ -229,6 +229,8 @@ impl std::fmt::Debug for HooksPage {
 
 impl EventEmitter<crate::pages::NavEvent> for HooksPage {}
 
+impl EventEmitter<crate::shell_counts::ShellStatus> for HooksPage {}
+
 pub fn build(window: &mut Window, cx: &mut Context<Studio>, _seed: &PageSeed) -> Entity<HooksPage> {
     let entries = entry_cards(&catalog::user_root());
     cx.new(|cx| {

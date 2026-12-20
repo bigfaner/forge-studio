@@ -2,6 +2,7 @@ use gpui_kit::{AppContext as _, Context, Entity, EventEmitter, IntoElement, Rend
 
 use crate::Studio;
 use crate::pages::{NavEvent, PageSeed};
+use crate::shell_counts::ShellStatus;
 
 #[derive(Debug)]
 pub struct LedgerPage;
@@ -13,6 +14,8 @@ impl Render for LedgerPage {
 }
 
 impl EventEmitter<NavEvent> for LedgerPage {}
+
+impl EventEmitter<ShellStatus> for LedgerPage {}
 
 pub fn build(_: &mut Window, cx: &mut Context<Studio>, _: &PageSeed) -> Entity<LedgerPage> {
     cx.new(|_| LedgerPage)

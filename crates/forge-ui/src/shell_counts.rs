@@ -17,6 +17,14 @@ use forge_task::list::{TaskStatsInput, task_stats};
 /// 调度槽位读面未落地前的静态容量（写进状态栏「M 槽位」）。
 pub const SHELL_SLOT_CAPACITY: u64 = 4;
 
+/// 写径失效令牌：内核写径完成后经 `Studio::invalidate` 上报的计数面。
+/// 壳收到任一令牌都整份重读一次（读模型 `shell_status` 落地前无分面读）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShellStatus {
+    Pending,
+    Workers,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ShellCounts {
     pub pending: u64,

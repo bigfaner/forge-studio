@@ -1,4 +1,6 @@
 use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
 
 use gpui_kit::component::TitleBar;
 use gpui_kit::component::badge::Badge;
@@ -22,7 +24,7 @@ use crate::icons::NavIcon;
 use crate::pages::{
     NavTarget, PAGES, PageGroup, PageGrouping, PageId, PageSeed, grouped_pages, page_of_nav,
 };
-use crate::shell_counts::{ShellCounts, load_shell_counts};
+use crate::shell_counts::{ShellCounts, ShellStatus, load_shell_counts};
 use crate::theme::{DOT_AMBER, DOT_GREEN, dot_color};
 
 pub const SIDEBAR_DEFAULT_WIDTH: f32 = 168.;
@@ -80,6 +82,10 @@ impl Render for SidebarResizeGhost {
     }
 }
 
+/// 壳计数读入口类型；测试组合根经构造注入计数替身，生产路径固定为
+/// `load_shell_counts`。
+pub type CountsLoader = Arc<dyn Fn(&Path) -> ShellCounts + Send + Sync>;
+
 pub struct Studio {
     current: PageId,
     nav_stack: Vec<NavTarget>,
@@ -89,6 +95,8 @@ pub struct Studio {
     resizing: Option<(Pixels, Pixels)>,
     pending_seed: Option<(PageId, PageSeed)>,
     counts: ShellCounts,
+    load_counts: CountsLoader,
+    reloads: u64,
     subscriptions: Vec<Subscription>,
 }
 
@@ -109,6 +117,11 @@ impl std::fmt::Debug for Studio {
 impl Studio {
     #[must_use]
     pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with_counts_loader(Arc::new(load_shell_counts), cx)
+    }
+
+    /// 组合根注入计数读入口的构造入口；生产装配固定走 `new`。
+    pub fn with_counts_loader(load_counts: CountsLoader, cx: &mut Context<Self>) -> Self {
         let mut studio = Self {
             current: PAGES[0].meta.id,
             nav_stack: Vec::new(),
@@ -118,16 +131,21 @@ impl Studio {
             resizing: None,
             pending_seed: None,
             counts: ShellCounts::default(),
+            load_counts,
+            reloads: 0,
             subscriptions: Vec::new(),
         };
         studio.reload_counts(cx);
         studio
     }
 
-    /// 壳级计数只在写径失效后重读（2.3 接管失效订阅）；首屏经此处按需读一次。
+    /// 壳级计数只在写径失效后重读一次（无定时器、无周期刷新）；首屏经此处按需读一次。
     pub fn reload_counts(&mut self, cx: &mut Context<Self>) {
+        self.reloads += 1;
+        let load = Arc::clone(&self.load_counts);
+        let home = catalog::forge_home();
         cx.spawn(async move |this, cx| {
-            let counts = load_shell_counts(&catalog::forge_home());
+            let counts = load(&home);
             this.update(cx, |studio, cx| {
                 studio.counts = counts;
                 cx.notify();
@@ -135,6 +153,16 @@ impl Studio {
             .ok();
         })
         .detach();
+    }
+
+    /// 写径回调：内核写径完成后由写侧上报失效令牌，壳据此重读一次。
+    pub fn invalidate(&mut self, _status: ShellStatus, cx: &mut Context<Self>) {
+        self.reload_counts(cx);
+    }
+
+    #[must_use]
+    pub fn reload_count(&self) -> u64 {
+        self.reloads
     }
 
     #[must_use]
@@ -201,6 +229,7 @@ impl Studio {
         };
         let mount = (entry.build)(window, cx, &seed.unwrap_or_default());
         self.subscriptions.push(mount.nav_events);
+        self.subscriptions.push(mount.shell_status);
         self.views.insert(page, mount.view.clone());
         mount.view
     }
@@ -647,6 +676,10 @@ impl Render for Studio {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use gpui_kit::test::TestWindowExt as _;
+
     use super::*;
     use crate::pages::{SelectionKind, SpecView};
 
@@ -660,6 +693,8 @@ mod tests {
             resizing: None,
             pending_seed: None,
             counts: ShellCounts::default(),
+            load_counts: Arc::new(load_shell_counts),
+            reloads: 0,
             subscriptions: Vec::new(),
         }
     }
@@ -823,5 +858,109 @@ mod tests {
         studio.drag_sidebar_width(200.);
         assert!(studio.nav_collapsed);
         assert_eq!(studio.sidebar_width, SIDEBAR_COLLAPSED_WIDTH);
+    }
+
+    fn counting_loader(calls: &Arc<AtomicU64>) -> CountsLoader {
+        let calls = Arc::clone(calls);
+        Arc::new(move |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            ShellCounts {
+                pending: 7,
+                ..ShellCounts::default()
+            }
+        })
+    }
+
+    fn open_studio(
+        cx: &mut gpui_kit::TestAppContext,
+        loader: CountsLoader,
+    ) -> (gpui_kit::WindowHandle<Studio>, gpui_kit::Entity<Studio>) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::apply_studio_theme(cx);
+        });
+        let mut entity = None;
+        let window = cx.add_window(|_, cx| {
+            let studio = Studio::with_counts_loader(loader, cx);
+            entity = Some(cx.entity());
+            studio
+        });
+        let entity = entity.expect("壳实体应在开窗时构造");
+        (window, entity)
+    }
+
+    #[gpui_kit::test]
+    fn invalidate_reloads_exactly_once(cx: &mut gpui_kit::TestAppContext) {
+        let calls = Arc::new(AtomicU64::new(0));
+        let (window, studio) = open_studio(cx, counting_loader(&calls));
+        cx.run_until_parked();
+        studio.update(cx, |studio, _| {
+            assert_eq!(studio.reload_count(), 1);
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            assert_eq!(studio.counts().pending, 7);
+        });
+        studio.update(cx, |studio, cx| {
+            studio.invalidate(ShellStatus::Pending, cx);
+        });
+        cx.run_until_parked();
+        studio.update(cx, |studio, _| {
+            assert_eq!(studio.reload_count(), 2, "一次失效恰一次重读");
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+        });
+        let _ = window;
+    }
+
+    #[gpui_kit::test]
+    fn idle_five_seconds_reloads_nothing(cx: &mut gpui_kit::TestAppContext) {
+        let calls = Arc::new(AtomicU64::new(0));
+        let (window, studio) = open_studio(cx, counting_loader(&calls));
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(5));
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+        })
+        .expect("渲染失败");
+        studio.update(cx, |studio, _| {
+            assert_eq!(
+                studio.reload_count(),
+                1,
+                "静置 5 s 无定时器无周期刷新，重读数不变"
+            );
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn page_shell_status_emission_routes_to_invalidate(cx: &mut gpui_kit::TestAppContext) {
+        let calls = Arc::new(AtomicU64::new(0));
+        let (window, studio) = open_studio(cx, counting_loader(&calls));
+        cx.run_until_parked();
+        studio.update(cx, |studio, _| {
+            studio.navigate(NavTarget::Overview, None);
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+        })
+        .expect("渲染失败");
+        studio.update(cx, |studio, cx| {
+            let page = studio
+                .page_view(PageId::Overview)
+                .and_then(|view| {
+                    view.downcast::<crate::pages::project::overview::OverviewPage>()
+                        .ok()
+                })
+                .expect("概览页已挂载");
+            page.update(cx, |_, cx| cx.emit(ShellStatus::Pending));
+        });
+        cx.run_until_parked();
+        studio.update(cx, |studio, _| {
+            assert_eq!(
+                studio.reload_count(),
+                2,
+                "页面写径失效经订阅路由到 invalidate，恰 +1"
+            );
+        });
     }
 }

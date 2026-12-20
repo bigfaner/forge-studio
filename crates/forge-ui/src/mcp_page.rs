@@ -180,6 +180,8 @@ impl std::fmt::Debug for McpPage {
 
 impl EventEmitter<NavEvent> for McpPage {}
 
+impl EventEmitter<crate::shell_counts::ShellStatus> for McpPage {}
+
 #[must_use]
 pub fn user_root() -> PathBuf {
     catalog::user_root()

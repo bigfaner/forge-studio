@@ -318,6 +318,8 @@ impl std::fmt::Debug for ExpertsPage {
 
 impl EventEmitter<NavEvent> for ExpertsPage {}
 
+impl EventEmitter<crate::shell_counts::ShellStatus> for ExpertsPage {}
+
 pub fn build<W: 'static>(
     window: &mut Window,
     cx: &mut Context<W>,

@@ -17,8 +17,9 @@ use gpui_kit::{
     AppContext as _, Bounds, Pixels, Point, Size, TaskExt as _, WindowBounds, WindowOptions, px,
 };
 
+pub use shell::CountsLoader;
 pub use shell::Studio;
-pub use shell_counts::{ShellCounts, load_shell_counts};
+pub use shell_counts::{ShellCounts, ShellStatus, load_shell_counts};
 pub use theme::{
     SoftPalette, apply_studio_theme, border_strong, dot_color, soft_accent, soft_amber, soft_green,
     soft_red, type_color,

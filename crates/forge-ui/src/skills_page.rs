@@ -536,6 +536,8 @@ impl std::fmt::Debug for SkillsPage {
 
 impl EventEmitter<NavEvent> for SkillsPage {}
 
+impl EventEmitter<crate::shell_counts::ShellStatus> for SkillsPage {}
+
 pub fn build<W: 'static>(
     window: &mut Window,
     cx: &mut Context<W>,

@@ -572,6 +572,8 @@ impl std::fmt::Debug for IntegrationPage {
 
 impl EventEmitter<NavEvent> for IntegrationPage {}
 
+impl EventEmitter<crate::shell_counts::ShellStatus> for IntegrationPage {}
+
 fn env_var(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }

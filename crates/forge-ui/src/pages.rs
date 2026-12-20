@@ -5,6 +5,7 @@ use gpui_kit::{AnyView, Context, EventEmitter, Subscription, Window};
 pub mod project;
 
 use crate::icons::NavIcon;
+use crate::shell_counts::ShellStatus;
 use crate::{Studio, experts_page, hooks_page, integration_page, mcp_page, skills_page};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -104,6 +105,7 @@ pub struct PageSeed {
 pub struct PageMount {
     pub view: AnyView,
     pub nav_events: Subscription,
+    pub shell_status: Subscription,
 }
 
 impl std::fmt::Debug for PageMount {
@@ -122,7 +124,7 @@ pub struct PageEntry {
     pub build: PageMounter,
 }
 
-fn mount<E: EventEmitter<NavEvent> + gpui_kit::Render>(
+fn mount<E: EventEmitter<NavEvent> + EventEmitter<ShellStatus> + gpui_kit::Render>(
     build: impl FnOnce(&mut Window, &mut Context<Studio>, &PageSeed) -> gpui_kit::Entity<E>,
     window: &mut Window,
     cx: &mut Context<Studio>,
@@ -132,9 +134,13 @@ fn mount<E: EventEmitter<NavEvent> + gpui_kit::Render>(
     let nav_events = cx.subscribe(&page, |studio: &mut Studio, _, event: &NavEvent, _| {
         studio.navigate(event.target.clone(), event.selection.clone());
     });
+    let shell_status = cx.subscribe(&page, |studio: &mut Studio, _, status: &ShellStatus, cx| {
+        studio.invalidate(*status, cx);
+    });
     PageMount {
         view: page.into(),
         nav_events,
+        shell_status,
     }
 }
 
