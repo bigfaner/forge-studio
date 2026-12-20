@@ -1,0 +1,43 @@
+id: forge-ui-no-timer
+valid:
+  - |
+    fn ok() {
+        cx.spawn(async move |this, cx| {
+            let counts = load_counts(&home);
+            this.update(cx, |studio, cx| { studio.counts = counts; });
+        })
+        .detach();
+    }
+  - |
+    // 一次性后台 Task 读不算定时器
+    let task = cx.background_executor().spawn(async { read_counts() });
+  - |
+    struct IntervalBar { interval: u64 }
+    fn ok(v: IntervalBar) -> u64 { v.interval }
+  - |
+    fn ok() { on_event(|_, _| reload_counts()); }
+invalid:
+  - |
+    use gpui::Timer;
+  - |
+    fn bad(cx: &gpui::App) {
+        cx.background_executor().timer(std::time::Duration::from_secs(1));
+    }
+  - |
+    fn bad(cx: &gpui::App) -> gpui::Task<()> {
+        cx.background_executor().timer(Duration::from_millis(100))
+    }
+  - |
+    fn bad() { set_interval(Duration::from_secs(1), || reload_counts()); }
+  - |
+    fn bad() { setInterval(Duration::from_secs(1), || reload_counts()); }
+  - |
+    // 周期刷新形态：spawn 循环 await timer
+    fn bad(cx: &gpui::App) {
+        cx.spawn(async move |_, _| {
+            loop {
+                background_executor().timer(Duration::from_secs(1)).await;
+                refresh();
+            }
+        });
+    }

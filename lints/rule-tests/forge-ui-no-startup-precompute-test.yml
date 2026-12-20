@@ -1,0 +1,54 @@
+id: forge-ui-no-startup-precompute
+valid:
+  - |
+    // 构造期只登记读入口（值捕获不是调用）
+    pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with_counts_loader(Arc::new(load_shell_counts), cx)
+    }
+  - |
+    // 首屏读放在方法内的后台 Task（一次性、写径失效触发）
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let mut s = Self { counts: ShellCounts::default(), load_counts: Arc::new(load_shell_counts) };
+        s.reload_counts(cx);
+        s
+    }
+  - |
+    // spawn 闭包内的一次性读放行
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        cx.spawn(async move |this, cx| {
+            let counts = load_shell_counts(&home);
+            this.update(cx, |s, _| { s.counts = counts; });
+        })
+        .detach();
+        Self {}
+    }
+invalid:
+  - |
+    pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
+        let counts = load_shell_counts(&home);
+        Self { counts }
+    }
+  - |
+    pub fn new() -> Self {
+        let rows = list_projects(&root);
+        Self { rows }
+    }
+  - |
+    pub fn new() -> Self {
+        let stats = task_stats(TaskStatsInput::default());
+        Self { stats }
+    }
+  - |
+    pub fn new() -> Self {
+        let counts = forge_task::list::task_stats(TaskStatsInput::default());
+        Self { counts }
+    }
+  - |
+    pub fn init(&mut self, root: &Path) {
+        self.counts = load_shell_counts(root);
+    }
+  - |
+    pub fn new() -> Self {
+        let p = project_counts(&root);
+        Self { p }
+    }

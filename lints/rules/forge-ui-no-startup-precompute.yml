@@ -1,0 +1,39 @@
+id: forge-ui-no-startup-precompute
+language: Rust
+severity: error
+files:
+  - "crates/forge-ui/src/lib.rs"
+  - "crates/forge-ui/src/shell.rs"
+message: "forge-ui 启动期禁止在构造函数（new / init）内同步做聚合读（load_shell_counts / task_stats / project_counts / list_*）"
+note: |
+  修复：构造期只登记读入口（CountsLoader / ProjectListSource 等函数指针或闭包），
+  首屏数据改为写径失效触发的 reload 或一次性后台 Task（cx.spawn）按需读；
+  参照 shell.rs：Studio::new 只登记 load_shell_counts，读发生在 reload_counts 的 spawn 里。
+  注意：作为值传入（Arc::new(load_shell_counts)）不是调用，放行；
+  spawn 闭包内的一次性读也放行，本规则只拦构造函数体内的同步调用。
+rule:
+  all:
+    - kind: function_item
+      has:
+        field: name
+        kind: identifier
+        regex: '^(new|init)$'
+    - has:
+        stopBy: end
+        kind: call_expression
+        not:
+          any:
+            - inside:
+                stopBy: end
+                kind: closure_expression
+        has:
+          field: function
+          any:
+            - kind: identifier
+              regex: '^(load_shell_counts|task_stats|project_counts)$'
+            - kind: scoped_identifier
+              regex: '(?:^|::)(?:load_shell_counts|task_stats|project_counts)$'
+            - kind: identifier
+              regex: '^list_\w+$'
+            - kind: scoped_identifier
+              regex: '(?:^|::)list_\w+$'

@@ -1,0 +1,29 @@
+id: forge-ui-no-timer
+language: Rust
+severity: error
+files:
+  - "crates/forge-ui/src/**/*.rs"
+message: "forge-ui 禁止定时器与周期刷新形态（Timer / setInterval / .timer() / .interval()）"
+note: |
+  修复：删除定时器与周期刷新，数据读面只在写径失效后按需读一次——
+  用事件回调或一次性后台 Task（cx.spawn）触发改读，
+  参照 shell.rs 的 reload_counts / reload_projects（读入口登记，写径失效后 spawn 重读一次）。
+  gpui 真实 API：BackgroundExecutor::timer(Duration) -> Task<()>（gpui 0.3.0 executor.rs）；
+  周期刷新形态即 spawn 循环内 await executor.timer(interval)；setInterval / cx.sleep 是
+  gpui-kit shell 的 JS 脚本面，Rust 侧不存在，但同形写法一并拦截。
+rule:
+  any:
+    - kind: identifier
+      regex: '^(Timer|setInterval|set_interval)$'
+    - kind: type_identifier
+      regex: '^Timer$'
+    - kind: scoped_identifier
+      regex: '(?:^|::)(?:Timer|setInterval|set_interval)$'
+    - kind: call_expression
+      has:
+        field: function
+        kind: field_expression
+        has:
+          field: field
+          kind: field_identifier
+          regex: '^(timer|interval|setInterval|set_interval)$'

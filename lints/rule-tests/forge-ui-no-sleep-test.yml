@@ -1,0 +1,30 @@
+id: forge-ui-no-sleep
+valid:
+  - |
+    fn ok() {
+        cx.spawn(async move |this, cx| {
+            let counts = load_counts(&home);
+            this.update(cx, |studio, _| { studio.counts = counts; });
+        })
+        .detach();
+    }
+  - |
+    enum HoverCardOp { OpenDelay(Duration), CloseDelay(Duration) }
+    fn ok(op: &HoverCardOp) -> bool { matches!(op, HoverCardOp::OpenDelay(_)) }
+  - |
+    fn ok(d: Duration) -> Duration { d }
+invalid:
+  - |
+    use std::thread::sleep;
+  - |
+    fn bad() { std::thread::sleep(Duration::from_millis(20)); }
+  - |
+    fn bad() { thread::sleep(Duration::from_millis(20)); }
+  - |
+    fn bad() { sleep(Duration::from_millis(20)); }
+  - |
+    fn bad() { sleep(Duration::from_millis(20)); refresh(); }
+  - |
+    fn bad() { let _d: Delay = Default::default(); }
+  - |
+    fn bad(cx: &TestContext) { cx.sleep(60_000); }

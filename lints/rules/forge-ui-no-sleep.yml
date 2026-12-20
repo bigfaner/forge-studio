@@ -1,0 +1,24 @@
+id: forge-ui-no-sleep
+language: Rust
+severity: error
+files:
+  - "crates/forge-ui/src/**/*.rs"
+message: "forge-ui 禁止 sleep / Delay 等阻塞等待形态（含循环轮询 sleep）"
+note: |
+  修复：删除 sleep / Delay 等待与轮询循环；等待由 gpui 任务调度承载——
+  一次性后台 Task（cx.spawn）完成后经 this.update 回写，不忙等、不轮询。
+  Delay 只按类型出现位拦截（type_identifier），不匹配 OpenDelay / CloseDelay 等
+  复合命名与路径段，避免误报。
+rule:
+  any:
+    - kind: identifier
+      regex: '^sleep$'
+    - kind: type_identifier
+      regex: '^Delay$'
+    - kind: scoped_identifier
+      regex: '(?:^|::)(?:sleep|Delay)$'
+    - kind: field_expression
+      has:
+        field: field
+        kind: field_identifier
+        regex: '^sleep$'
