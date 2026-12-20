@@ -5246,16 +5246,38 @@ fn split_on_ampersand(input: &str) -> Vec<&str> {
     parts
 }
 
+/// Blank the bodies of `|...|` pipe-label spans, keeping the delimiters.
+fn mask_pipe_label_content(masked: &str) -> String {
+    let mut result = String::with_capacity(masked.len());
+    let mut in_pipe_label = false;
+    for ch in masked.chars() {
+        match ch {
+            '|' => {
+                in_pipe_label = !in_pipe_label;
+                result.push(ch);
+            }
+            _ if in_pipe_label => result.push(' '),
+            _ => result.push(ch),
+        }
+    }
+    result
+}
 fn split_edge_chain(line: &str) -> Option<Vec<String>> {
-    let masked = mask_bracket_content(line);
-    if PIPE_LABEL_RE.is_match(&masked)
-        || QUOTED_LABEL_ARROW_RE.is_match(line)
-        || LABEL_ARROW_RE.is_match(&masked)
-        || COMPACT_DOTTED_LABEL_ARROW_RE.is_match(&masked)
+    let bracket_masked = mask_bracket_content(line);
+    if QUOTED_LABEL_ARROW_RE.is_match(line)
+        || LABEL_ARROW_RE.is_match(&bracket_masked)
+        || COMPACT_DOTTED_LABEL_ARROW_RE.is_match(&bracket_masked)
     {
         return None;
     }
 
+    // Pipe-labeled edges may still be chain continuations
+    // (`Fix -->|"是"| Reopen["..."] --> Receipt`), so they are not bail-outs:
+    // blank the pipe-label bodies too, or dashes inside an unquoted pipe label
+    // would be mistaken for arrow tokens. Root cause of the Reopen["调 label
+    // loss was bailing here and letting PIPE_LABEL_RE capture the rest of the
+    // chain as a single node token.
+    let masked = mask_pipe_label_content(&bracket_masked);
     let matches: Vec<regex::Match> = ARROW_TOKEN_RE.find_iter(&masked).collect();
     if matches.len() < 2 {
         return None;
@@ -6000,6 +6022,26 @@ mod tests {
         assert_eq!(parts, vec![r#"A["foo & bar"]"#, "B"]);
     }
 
+    #[test]
+    fn chained_edge_with_pipe_label_and_inline_bracket_label() {
+        let input =
+            "flowchart TD\nFix -->|\"是\"| Reopen[\"调 claim_task(slug) 重开\"] --> Receipt";
+        let parsed = parse_mermaid(input).unwrap();
+        assert_eq!(parsed.graph.edges.len(), 2, "chain must produce two edges");
+        assert_eq!(
+            parsed.graph.nodes["Reopen"].label,
+            "调 claim_task(slug) 重开"
+        );
+        assert_eq!(parsed.graph.edges[0].label.as_deref(), Some("\"是\""));
+    }
+
+    #[test]
+    fn chained_edge_pipe_label_content_with_dashes_not_mis_split() {
+        let input = "flowchart TD\nA -->|a-b| B --> C";
+        let parsed = parse_mermaid(input).unwrap();
+        assert_eq!(parsed.graph.edges.len(), 2);
+        assert_eq!(parsed.graph.nodes["B"].label, "B");
+    }
     #[test]
     fn parse_ampersand_in_node_label_not_split() {
         let input = r#"flowchart LR
