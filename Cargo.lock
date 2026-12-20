@@ -2130,6 +2130,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "forge-project"
+version = "0.5.0"
+dependencies = [
+ "forge-db",
+ "rusqlite",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "forge-spec"
 version = "0.5.0"
 dependencies = [

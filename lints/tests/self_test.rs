@@ -11,7 +11,7 @@ use forge_lints::{
 };
 use tempfile::TempDir;
 
-const REGISTERED: [(&str, &[&str]); 10] = [
+const REGISTERED: [(&str, &[&str]); 11] = [
     (
         "forge-cli",
         &[
@@ -31,6 +31,7 @@ const REGISTERED: [(&str, &[&str]); 10] = [
             "forge-task",
             "forge-infra",
             "forge-db",
+            "forge-project",
         ],
     ),
     ("forge-agents", &["forge-infra"]),
@@ -40,9 +41,13 @@ const REGISTERED: [(&str, &[&str]); 10] = [
     ),
     ("forge-spec", &["forge-infra", "forge-db"]),
     ("forge-task", &["forge-infra", "forge-db"]),
+    ("forge-project", &["forge-infra", "forge-db"]),
     ("forge-infra", &[]),
     ("forge-db", &[]),
-    ("forge-ui", &["forge-agents", "forge-mcp", "forge-infra"]),
+    (
+        "forge-ui",
+        &["forge-agents", "forge-mcp", "forge-infra", "forge-project"],
+    ),
     ("forge-lints", &[]),
 ];
 
