@@ -46,6 +46,8 @@ const TAG_WARNING_BACKGROUND: Rgb = (0xd9, 0x77, 0x06);
 const STATUS_TAG_CORNER_PROBE: Point<Pixels> = point(px(180.), px(136.));
 const ENTRY_SELECTED_BACKGROUND: Rgb = (0xe6, 0xec, 0xf5);
 const ENTRY_HOVER_BACKGROUND: Rgb = (0xee, 0xf1, 0xf5);
+const COPY_ICON_IDLE: Rgb = (0xf7, 0xf8, 0xfa);
+const COPY_ICON_COPIED: Rgb = (0x1c, 0x23, 0x31);
 
 fn probe_entry_row(element: &'static str, describe: &'static str, expected: Rgb) -> Step {
     Step::Act {
@@ -320,6 +322,11 @@ fn expect_mcp_file_entry(studio: &Studio, _window: &Window, cx: &App) {
 }
 
 fn expect_mcp_clipboard_register(_studio: &Studio, _window: &Window, cx: &App) {
+    let expected = catalog::mcp_view(agent_card_ix("Claude Code"), &user_root())
+        .registration
+        .manual
+        .expect("注册表形态应有登记命令")
+        .register;
     let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
         let degrade_requested = std::env::var_os("FORGE_VISUAL_CLIPBOARD_DEGRADE").is_some();
         assert!(
@@ -331,10 +338,20 @@ fn expect_mcp_clipboard_register(_studio: &Studio, _window: &Window, cx: &App) {
         );
         return;
     };
-    assert!(
-        text.contains("claude mcp add"),
-        "剪贴板应含登记命令，实际 {text:?}"
-    );
+    assert_eq!(text, expected, "剪贴板内容应等于登记命令预期文本");
+}
+
+fn copy_feedback_probe(describe: &'static str, expected: Rgb) -> Step {
+    Step::Act {
+        describe,
+        action: Box::new(move |_, window, cx| {
+            let center = window
+                .find(ElementId::from("mcp-copy-register"))
+                .bounds()
+                .center();
+            expect_pixel(window, cx, point(center.x, center.y + px(1.)), expected);
+        }),
+    }
 }
 
 fn expect_viewport(expected: Size<Pixels>) -> Expect {
@@ -1057,8 +1074,22 @@ fn mcp_scenarios() -> Vec<Scenario> {
         vec![
             click("侧栏导航 → MCP", nav("nav-40")),
             click("MCP Agent 列表 → Claude Code", agent_card("Claude Code")),
+            Step::ExpectState(Box::new(expect_mcp_registry_manual)),
+            copy_feedback_probe("复制前按钮图标为 Copy 形（未进入已复制态）", COPY_ICON_IDLE),
             click("复制登记命令", id("mcp-copy-register")),
             Step::ExpectState(Box::new(expect_mcp_clipboard_register)),
+            Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
+                assert!(
+                    window
+                        .try_find(ElementId::from("mcp-copy-register"))
+                        .is_some(),
+                    "复制反馈元素（Clipboard）点击后应在元素树中在场"
+                );
+            })),
+            copy_feedback_probe(
+                "复制后按钮图标为 Check 形（2 秒已复制反馈在场）",
+                COPY_ICON_COPIED,
+            ),
             Step::Snapshot("after-copy"),
         ],
     );
