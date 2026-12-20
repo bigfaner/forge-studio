@@ -1,4 +1,5 @@
 use forge_infra::ports::{Canonicalize, Clock, CommandRunner, EnvProbe};
+use forge_project::service::BugService;
 use forge_spec::service::SpecService;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::service::serve_server;
@@ -41,6 +42,8 @@ pub struct ServerCtx {
     pub runner: Arc<dyn CommandRunner>,
     /// agent 应用专家存在性探针：由装配层注入，claim 回执据此改派通用 worker。
     pub expert_probe: Arc<dyn ExpertProbe>,
+    /// bug 台账服务：共享同一连接；工具层 `spawn_blocking` 直调，不经 `task_db_call!`。
+    pub bug_service: Arc<BugService>,
 }
 
 impl std::fmt::Debug for ServerCtx {
@@ -59,6 +62,11 @@ impl ServerCtx {
         );
         let expert_probe = deps.expert_probe;
         let task_conn = db.shared_conn();
+        let bug_service = Arc::new(BugService::from_parts(
+            db.shared_conn(),
+            Arc::clone(&deps.runner),
+            Arc::clone(&deps.clock),
+        ));
         Self {
             db,
             task_conn,
@@ -66,6 +74,7 @@ impl ServerCtx {
             clock: deps.clock,
             runner: deps.runner,
             expert_probe,
+            bug_service,
         }
     }
 

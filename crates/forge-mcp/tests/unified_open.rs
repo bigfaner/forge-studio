@@ -109,7 +109,11 @@ async fn spec_and_task_tools_share_one_open_with_single_migration_application() 
         "后续工具调用不得再触发迁移备份：{backups:?}"
     );
 
-    let conn = forge_db::open_readonly(&db_file(&forge_home)).expect("只读核对开库失败");
+    assert_schema_meta_covers_all_domains(&db_file(&forge_home), task_migrations.len());
+}
+
+fn assert_schema_meta_covers_all_domains(db_path: &std::path::Path, task_migration_count: usize) {
+    let conn = forge_db::open_readonly(db_path).expect("只读核对开库失败");
     let mut stmt = conn
         .prepare("SELECT domain, version FROM schema_meta ORDER BY domain")
         .expect("schema_meta 查询失败");
@@ -125,20 +129,27 @@ async fn spec_and_task_tools_share_one_open_with_single_migration_application() 
     let mut spec_max = 0;
     let mut task_max = 0;
     let mut dispatch_max = 0;
+    let mut project_max = 0;
     for (domain, version) in &rows {
         match domain.as_str() {
             forge_spec::migrations::SPEC_DOMAIN => spec_max = spec_max.max(*version),
             "task-loop" => task_max = task_max.max(*version),
             forge_dispatch::migrations::STUDIO_DOMAIN => dispatch_max = dispatch_max.max(*version),
+            forge_project::migrations::PROJECT_DOMAIN => project_max = project_max.max(*version),
             other => panic!("schema_meta 出现未知域：{other}"),
         }
     }
+    let project_top = forge_project::migrations::project_migrations()
+        .last()
+        .expect("project 迁移链非空")
+        .version;
     assert_eq!(
-        (spec_max, task_max, dispatch_max),
+        (spec_max, task_max, dispatch_max, project_max),
         (
             spec_top,
             4,
-            forge_dispatch::migrations::STUDIO_VERSION_CEILING
+            forge_dispatch::migrations::STUDIO_VERSION_CEILING,
+            project_top
         ),
         "两侧工具应看到同一份 schema_meta：{rows:?}"
     );
@@ -150,8 +161,9 @@ async fn spec_and_task_tools_share_one_open_with_single_migration_application() 
     assert_eq!(
         usize::try_from(digests).expect("计数非法"),
         forge_spec::migrations::spec_migrations().len()
-            + task_migrations.len()
-            + forge_dispatch::migrations::dispatch_migrations().len(),
+            + task_migration_count
+            + forge_dispatch::migrations::dispatch_migrations().len()
+            + forge_project::migrations::project_migrations().len(),
         "各域指纹应各登记一次"
     );
 }

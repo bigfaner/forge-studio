@@ -2118,6 +2118,7 @@ dependencies = [
  "forge-db",
  "forge-dispatch",
  "forge-infra",
+ "forge-project",
  "forge-spec",
  "forge-task",
  "rmcp",

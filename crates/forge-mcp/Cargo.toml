@@ -11,6 +11,7 @@ forge-dispatch.workspace = true
 forge-task.workspace = true
 forge-spec.workspace = true
 forge-infra.workspace = true
+forge-project.workspace = true
 rmcp.workspace = true
 tokio.workspace = true
 serde.workspace = true
