@@ -123,6 +123,8 @@ pub mod hl {
 pub const DOT_AMBER: u32 = 0xd9_77_06;
 pub const DOT_GREEN: u32 = 0x16_a3_4a;
 pub const DOT_RED: u32 = 0xdc_26_26;
+pub const DOT_NEUTRAL: u32 = 0x9c_a3_af; // 中性点灰 --tx-4
+pub const TX_PLACEHOLDER: u32 = 0x9c_a3_af; // 占位 / 元信息文字 --tx-4
 
 #[must_use]
 pub fn dot_color(dot: u32) -> Hsla {

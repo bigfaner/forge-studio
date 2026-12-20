@@ -35,4 +35,5 @@ scenario_modules!(
     doc_dialog,
     node_dialog,
     transition_dialog,
+    tree_rail,
 );
