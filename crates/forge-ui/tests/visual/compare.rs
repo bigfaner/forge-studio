@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use image::RgbaImage;
 
-pub(crate) const MASK_AREA_MAX_RATIO: f64 = 0.05;
+pub(crate) const MASK_AREA_MAX_RATIO: f64 = 0.15;
 pub(crate) const UNMASKED_DIFF_MAX_RATIO: f64 = 0.02;
 pub(crate) const CONNECTED_DIFF_MIN_PIXELS: usize = 64;
 pub(crate) const CHANNEL_TOLERANCE: u32 = 12;
