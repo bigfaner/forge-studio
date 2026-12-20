@@ -3,6 +3,7 @@ pub mod fallback;
 pub mod markdown;
 pub mod parse;
 pub mod render;
+pub mod sizing;
 pub mod theme;
 
 use std::hash::{DefaultHasher, Hash, Hasher};
