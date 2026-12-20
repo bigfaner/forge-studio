@@ -1,0 +1,51 @@
+id: forge-ui-no-hand-entry-card
+valid:
+  - |
+    fn ok(on_click: fn()) {
+        div().border_b_1().on_click(on_click);
+    }
+  - |
+    fn ok(active: bool, bg: gpui::Hsla, on_click: fn()) {
+        v_flex()
+            .when(active, |row| row.bg(bg))
+            .on_click(on_click);
+    }
+  - |
+    fn ok(border: gpui::Hsla, bg: gpui::Hsla, on_click: fn()) {
+        v_flex()
+            .when(true, |row| row.bg(bg))
+            .border_b_1()
+            .border_color(border)
+            .hover(|row| row.bg(bg));
+    }
+  - |
+    // 页面自有布局：hover 底色不算选中态 .when(...bg(...)) 特征
+    fn ok(on_click: fn()) {
+        v_flex().border_b_1().hover(|row| row.bg(gray)).on_click(on_click);
+    }
+  - |
+    // 当链拆成中间变量分多步拼接时不命中（已知漏报面，见规则 note）
+    fn ok(active: bool, bg: gpui::Hsla, on_click: fn()) {
+        let base = v_flex().when(active, |row| row.bg(bg)).border_b_1();
+        base.on_click(on_click);
+    }
+invalid:
+  - |
+    fn bad(active: bool, bg: gpui::Hsla, border: gpui::Hsla) {
+        v_flex()
+            .px(px(12.))
+            .py(px(10.))
+            .border_b_1()
+            .border_color(border)
+            .when(active, |row| row.bg(bg))
+            .on_click(|_, _, _| {});
+    }
+  - |
+    fn bad(active: bool, bg: gpui::Hsla, border: gpui::Hsla) {
+        div()
+            .id("card-0")
+            .border_b_1()
+            .border_color(border)
+            .when(!active, |card| card.bg(bg))
+            .on_click(cx.listener(|page, _, _, cx| page.select(cx)));
+    }

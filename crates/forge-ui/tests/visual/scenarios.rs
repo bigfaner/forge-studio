@@ -1212,7 +1212,7 @@ fn hooks_scenarios() -> Vec<Scenario> {
             "hooks-switch-entry",
             vec![
                 click("侧栏导航 → Hooks", nav("nav-50")),
-                click("Hooks 入口列表第 2 条", id("hooks-entry-1")),
+                click("Hooks 入口列表第 2 条", id("entry-card-1")),
                 Step::ExpectState(Box::new(expect_hooks_entry_switched)),
                 Step::Snapshot("hooks-switch-entry"),
             ],

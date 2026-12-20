@@ -6,9 +6,8 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight, IntoElement,
+    ParentElement, Render, Styled as _, Window, div, px,
 };
 
 use crate::Studio;
@@ -214,10 +213,6 @@ impl McpPage {
     }
 
     fn render_agent_list(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme().clone();
-        let muted = theme.muted_foreground;
-        let hover_bg = theme.secondary_hover;
-        let active_bg = theme.secondary_active;
         let selected = self.state.selected;
         v_flex()
             .w(px(285.))
@@ -232,36 +227,26 @@ impl McpPage {
                 let is_active = selected == Some(name);
                 let (variant, text) = status_pill(card.status);
                 let format_label = card.format_label;
-                div()
-                    .id(SharedString::from(format!("mcp-agent-{ix}")))
-                    .flex_shrink_0()
-                    .px(px(12.))
-                    .py(px(10.))
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .when(is_active, |card| card.bg(active_bg))
-                    .when(!is_active, |card| card.hover(|card| card.bg(hover_bg)))
-                    .on_click(cx.listener(move |page, _, _, cx| {
-                        page.state = page
-                            .state
-                            .clone()
-                            .apply(McpEvent::SelectAgent(Some(name.to_string())));
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(name),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(muted)
-                            .text_ellipsis()
-                            .child(format_label),
-                    )
-                    .child(h_flex().mt_1().child(widgets::pill(cx, variant, text)))
+                let on_select = cx.listener(move |page, _, _, cx| {
+                    page.state = page
+                        .state
+                        .clone()
+                        .apply(McpEvent::SelectAgent(Some(name.to_string())));
+                    cx.notify();
+                });
+                widgets::entry_card(
+                    cx,
+                    widgets::EntryCard {
+                        index: ix,
+                        active: is_active,
+                        name,
+                        description: format_label,
+                        builtin: false,
+                        badges: widgets::pill(cx, variant, text).into_any_element(),
+                        toggle: None,
+                    },
+                    on_select,
+                )
             }))
     }
 

@@ -1,0 +1,24 @@
+id: forge-ui-no-hand-entry-card
+language: Rust
+severity: error
+files:
+  - "crates/forge-ui/src/*_page.rs"
+message: "页面文件手写条目卡片（方法链同时带选中态底色 + on_click + border_b_1）；改用 widgets::entry_card"
+note: |
+  结构规则（architecture.md §3 规则 A）：一条方法链同时携带三特征即判为手写条目卡片：
+  ① .when(cond, |it| it.bg(...)) 形态的选中态底色；
+  ② .on_click(...)；
+  ③ .border_b_1()。
+  只命中其一（页面自有分区布局、带点击的非条目行）不报。
+  修复：改用 widgets::entry_card（内部 gpui-kit ListItem，选中/悬停色走 list_active / list_hover 主题令牌）。
+  漏报边界（已知并接受，靠评审兜底）：宏定义体内的链、链拆成中间变量分多步拼接、
+  页面内一层局部 fn 间接构造的卡片不被命中；widgets/** 不在 files 范围内天然不报。
+rule:
+  all:
+    - pattern: $OBJ.on_click($H)
+    - has:
+        stopBy: end
+        pattern: $X.border_b_1()
+    - has:
+        stopBy: end
+        pattern: $W.when($C, |$I| $I.bg($BG))

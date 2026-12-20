@@ -9,8 +9,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
     InteractiveElement as _, IntoElement, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window, div, px,
+    ParentElement as _, Render, SharedString, Styled as _, TestSupportExt as _, Window, div, px,
 };
 
 use crate::Studio;
@@ -355,9 +354,6 @@ fn kv_value(cx: &App, text: &str, amber: bool) -> AnyElement {
 impl HooksPage {
     fn render_entry_list(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
-        let muted = theme.muted_foreground;
-        let hover_bg = theme.secondary_hover;
-        let active_bg = theme.secondary_active;
         let active = self.state.active_entry();
         let agent_names = catalog::agent_display_names();
         v_flex()
@@ -384,38 +380,27 @@ impl HooksPage {
                                 )
                             })
                             .collect();
-                        let matcher = card.matcher.map(ToString::to_string);
-                        v_flex()
-                            .id(SharedString::from(format!("hooks-entry-{ix}")))
-                            .test_support()
-                            .flex_shrink_0()
-                            .px(px(12.))
-                            .py(px(10.))
-                            .border_b_1()
-                            .border_color(theme.border)
-                            .when(ix == active, |row| row.bg(active_bg))
-                            .when(ix != active, |row| row.hover(|row| row.bg(hover_bg)))
-                            .on_click(cx.listener(move |page, _, _, cx| {
-                                page.state = page.state.clone().apply(HooksEvent::SelectEntry(ix));
-                                cx.notify();
-                            }))
-                            .child(
-                                div()
-                                    .font_family(theme.mono_font_family.clone())
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_size(px(13.))
-                                    .child(card.event_name),
-                            )
-                            .when_some(matcher.clone(), |row, matcher| {
-                                row.child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .text_color(muted)
-                                        .text_ellipsis()
-                                        .child(matcher),
-                                )
-                            })
-                            .child(h_flex().flex_wrap().gap_1().mt_1().children(badges))
+                        let on_select = cx.listener(move |page, _, _, cx| {
+                            page.state = page.state.clone().apply(HooksEvent::SelectEntry(ix));
+                            cx.notify();
+                        });
+                        widgets::entry_card(
+                            cx,
+                            widgets::EntryCard {
+                                index: ix,
+                                active: ix == active,
+                                name: card.event_name,
+                                description: card.matcher.unwrap_or(""),
+                                builtin: false,
+                                badges: h_flex()
+                                    .flex_wrap()
+                                    .gap_1()
+                                    .children(badges)
+                                    .into_any_element(),
+                                toggle: None,
+                            },
+                            on_select,
+                        )
                     })),
             )
     }

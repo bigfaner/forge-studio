@@ -37,7 +37,7 @@ pub fn entry_card(
     cx: &App,
     card: EntryCard<'_>,
     on_select: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
+) -> AnyElement {
     let theme = cx.theme();
     let mono = theme.mono_font_family.clone();
     let muted = theme.muted_foreground;
@@ -89,6 +89,7 @@ pub fn entry_card(
         .child(list_item(
             index, active, border, on_select, body, has_toggle, toggle,
         ))
+        .into_any_element()
 }
 
 fn list_item(

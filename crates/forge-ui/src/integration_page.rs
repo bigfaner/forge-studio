@@ -929,11 +929,6 @@ impl IntegrationPage {
     }
 
     fn render_agent_cards(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let mono = theme.mono_font_family.clone();
-        let muted = theme.muted_foreground;
-        let hover_bg = theme.secondary_hover;
-        let active_bg = theme.secondary_active;
         let selected = self.state.selected_agent.clone();
         let cards = agent_cards(&self.root);
         v_flex()
@@ -958,36 +953,25 @@ impl IntegrationPage {
                     .into_any_element()
                 };
                 let base_dir = card.base_dir.display().to_string();
-                div()
-                    .id(SharedString::from(format!("agent-card-{ix}")))
-                    .flex_shrink_0()
-                    .px(px(12.))
-                    .py(px(10.))
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .when(is_active, |card| card.bg(active_bg))
-                    .when(!is_active, |card| card.hover(|card| card.bg(hover_bg)))
-                    .on_click(cx.listener(move |page, _, _, cx| {
-                        page.state = page.state.clone().apply(IntegrationEvent::SelectAgent(Some(
-                            display_name.to_string(),
-                        )));
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(display_name),
-                    )
-                    .child(
-                        div()
-                            .font_family(mono.clone())
-                            .text_size(px(11.5))
-                            .text_color(muted)
-                            .text_ellipsis()
-                            .child(base_dir),
-                    )
-                    .child(h_flex().child(badge))
+                let on_select = cx.listener(move |page, _, _, cx| {
+                    page.state = page.state.clone().apply(IntegrationEvent::SelectAgent(Some(
+                        display_name.to_string(),
+                    )));
+                    cx.notify();
+                });
+                widgets::entry_card(
+                    cx,
+                    widgets::EntryCard {
+                        index: ix,
+                        active: is_active,
+                        name: display_name,
+                        description: &base_dir,
+                        builtin: false,
+                        badges: badge,
+                        toggle: None,
+                    },
+                    on_select,
+                )
             }))
     }
 }
