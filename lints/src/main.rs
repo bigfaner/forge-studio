@@ -407,7 +407,22 @@ fn run_gate(root: &Path, args: impl Iterator<Item = String>) -> ExitCode {
         }
         eprintln!("  修完各失败项后用同样的参数复跑 `cargo gate` 确认全绿");
     }
-    println!("GATE RESULT: {}", if passed { "PASSED" } else { "FAILED" });
+    let next = if passed {
+        String::new()
+    } else {
+        let is_cheap = |(name, _): &&(&str, String)| is_cheap_step(name);
+        let commands: Vec<&str> = failed
+            .iter()
+            .filter(is_cheap)
+            .chain(failed.iter().filter(|step| !is_cheap(step)))
+            .map(|(_, command)| command.as_str())
+            .collect();
+        format!(" | 只复跑：{}", commands.join(" ;; "))
+    };
+    println!(
+        "GATE RESULT: {}{next}",
+        if passed { "PASSED" } else { "FAILED" }
+    );
     if passed {
         ExitCode::SUCCESS
     } else {
