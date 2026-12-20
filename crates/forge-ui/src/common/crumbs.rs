@@ -1,1 +1,129 @@
-// 占位：后续卡实现导航栈到面包屑序列纯函数。
+#[derive(Debug)]
+pub struct Crumb {
+    pub label: String,
+    pub clickable: bool,
+}
+
+#[derive(Debug)]
+pub enum CrumbNode {
+    Overview,
+    Roadmap { slug: String },
+    Milestone { label: String },
+    Ledger,
+    Spec { slug: String, standalone: bool },
+    Doc { file_name: String },
+}
+
+#[must_use]
+pub fn crumbs(stack: &[CrumbNode]) -> Vec<Crumb> {
+    stack
+        .iter()
+        .enumerate()
+        .map(|(index, node)| Crumb {
+            label: label_of(node),
+            clickable: index + 1 < stack.len(),
+        })
+        .collect()
+}
+
+fn label_of(node: &CrumbNode) -> String {
+    match node {
+        CrumbNode::Overview => "概览".to_string(),
+        CrumbNode::Roadmap { slug } => slug.clone(),
+        CrumbNode::Milestone { label } => label.clone(),
+        CrumbNode::Ledger => "Bug 台账".to_string(),
+        CrumbNode::Spec { slug, standalone } => {
+            if *standalone {
+                "独立 Spec".to_string()
+            } else {
+                slug.clone()
+            }
+        }
+        CrumbNode::Doc { file_name } => file_name.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CrumbNode, crumbs};
+
+    fn labels(stack: &[CrumbNode]) -> Vec<String> {
+        crumbs(stack).into_iter().map(|c| c.label).collect()
+    }
+
+    fn clickables(stack: &[CrumbNode]) -> Vec<bool> {
+        crumbs(stack).into_iter().map(|c| c.clickable).collect()
+    }
+
+    #[test]
+    fn overview_only_stack() {
+        assert_eq!(labels(&[CrumbNode::Overview]), vec!["概览"]);
+        assert_eq!(clickables(&[CrumbNode::Overview]), vec![false]);
+    }
+
+    #[test]
+    fn roadmap_then_milestone_uses_slug_and_title() {
+        let stack = vec![
+            CrumbNode::Overview,
+            CrumbNode::Roadmap { slug: "r1".into() },
+            CrumbNode::Milestone {
+                label: "M1 交付".into(),
+            },
+        ];
+        assert_eq!(labels(&stack), vec!["概览", "r1", "M1 交付"]);
+        assert_eq!(clickables(&stack), vec![true, true, false]);
+    }
+
+    #[test]
+    fn standalone_spec_shows_standalone_label() {
+        let stack = vec![
+            CrumbNode::Overview,
+            CrumbNode::Spec {
+                slug: "orphan".into(),
+                standalone: true,
+            },
+        ];
+        assert_eq!(labels(&stack), vec!["概览", "独立 Spec"]);
+    }
+
+    #[test]
+    fn attached_spec_shows_slug() {
+        let stack = vec![
+            CrumbNode::Overview,
+            CrumbNode::Roadmap { slug: "r1".into() },
+            CrumbNode::Spec {
+                slug: "spec-a".into(),
+                standalone: false,
+            },
+        ];
+        assert_eq!(labels(&stack), vec!["概览", "r1", "spec-a"]);
+    }
+
+    #[test]
+    fn doc_appends_file_name_at_tail() {
+        let stack = vec![
+            CrumbNode::Overview,
+            CrumbNode::Spec {
+                slug: "spec-a".into(),
+                standalone: false,
+            },
+            CrumbNode::Doc {
+                file_name: "design.md".into(),
+            },
+        ];
+        assert_eq!(labels(&stack), vec!["概览", "spec-a", "design.md"]);
+        assert_eq!(clickables(&stack), vec![true, true, false]);
+    }
+
+    #[test]
+    fn ledger_shows_bug_ledger_label() {
+        let stack = vec![CrumbNode::Overview, CrumbNode::Ledger];
+        assert_eq!(labels(&stack), vec!["概览", "Bug 台账"]);
+        assert_eq!(clickables(&stack), vec![true, false]);
+    }
+
+    #[test]
+    fn empty_stack_yields_empty_sequence() {
+        assert!(crumbs(&[]).is_empty());
+    }
+}

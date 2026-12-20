@@ -1,1 +1,91 @@
-// 占位：后续卡实现分页 state 与 Pagination 渲染。
+pub const DEFAULT_PAGE_SIZE: usize = 10;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PagerState {
+    pub page: usize,
+    pub size: usize,
+    pub total: u64,
+}
+
+impl PagerState {
+    #[must_use]
+    pub fn new(total: u64) -> Self {
+        Self {
+            page: 1,
+            size: DEFAULT_PAGE_SIZE,
+            total,
+        }
+    }
+
+    #[must_use]
+    pub fn with_page(mut self, page: usize) -> Self {
+        self.page = page;
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PageWindow {
+    pub offset: u64,
+    pub total_pages: usize,
+    pub first: bool,
+    pub last: bool,
+}
+
+#[must_use]
+pub fn window(state: &PagerState) -> PageWindow {
+    let size = state.size.max(1) as u64;
+    let raw_pages = state.total.div_ceil(size);
+    let total_pages = usize::try_from(raw_pages).unwrap_or(usize::MAX);
+    let page = state.page.clamp(1, total_pages.max(1));
+    PageWindow {
+        offset: (page as u64 - 1) * size,
+        total_pages,
+        first: page <= 1,
+        last: page >= total_pages.max(1),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PagerState, window};
+
+    #[test]
+    fn zero_total_yields_single_empty_window() {
+        let w = window(&PagerState::new(0));
+        assert_eq!(w.total_pages, 0);
+        assert_eq!(w.offset, 0);
+        assert!(w.first && w.last);
+    }
+
+    #[test]
+    fn exact_pages_last_page_marks_last() {
+        let w = window(&PagerState::new(20).with_page(2));
+        assert_eq!(w.total_pages, 2);
+        assert_eq!(w.offset, 10);
+        assert!(w.last && !w.first);
+    }
+
+    #[test]
+    fn oversized_page_clamps_to_last_page() {
+        let w = window(&PagerState::new(20).with_page(99));
+        assert_eq!(w.offset, 10);
+        assert_eq!(w.total_pages, 2);
+        assert!(w.last);
+    }
+
+    #[test]
+    fn remainder_total_adds_one_page() {
+        let w = window(&PagerState::new(21));
+        assert_eq!(w.total_pages, 3);
+        assert_eq!(w.offset, 0);
+        assert!(w.first && !w.last);
+    }
+
+    #[test]
+    fn middle_page_is_neither_first_nor_last() {
+        let w = window(&PagerState::new(50).with_page(3));
+        assert_eq!(w.offset, 20);
+        assert!(!w.first && !w.last);
+    }
+}
