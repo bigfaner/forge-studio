@@ -24,6 +24,17 @@ pub enum BugOutcome {
     Closed,
 }
 
+impl BugOutcome {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Fixed => "fixed",
+            Self::Unresolved => "unresolved",
+            Self::Closed => "closed",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SessionContext {
     pub reporter_override: Option<String>,
@@ -156,11 +167,14 @@ impl std::fmt::Debug for BugService {
 
 type GitSoftFailSink = Box<dyn Fn(&str) + Send + Sync>;
 
+type TxWriteProbe = Box<dyn Fn(&str) -> Result<(), ProjectError> + Send + Sync>;
+
 pub struct BugService {
     conn: SharedConn,
     runner: Arc<dyn CommandRunner>,
     clock: Arc<dyn Clock>,
     on_git_soft_fail: Option<GitSoftFailSink>,
+    tx_write_probe: Option<TxWriteProbe>,
 }
 
 impl BugService {
@@ -177,6 +191,7 @@ impl BugService {
             runner,
             clock,
             on_git_soft_fail: None,
+            tx_write_probe: None,
         })
     }
 
@@ -190,11 +205,16 @@ impl BugService {
             runner,
             clock,
             on_git_soft_fail: None,
+            tx_write_probe: None,
         }
     }
 
     pub fn set_on_git_soft_fail(&mut self, sink: Option<GitSoftFailSink>) {
         self.on_git_soft_fail = sink;
+    }
+
+    pub fn set_tx_write_probe(&mut self, probe: Option<TxWriteProbe>) {
+        self.tx_write_probe = probe;
     }
 
     #[must_use]
@@ -308,6 +328,40 @@ impl BugService {
             &patch,
             session.session_id.as_deref(),
             &now,
+            self.tx_write_probe.as_ref(),
+        );
+        match outcome {
+            Ok(()) => conn.execute_batch("COMMIT")?,
+            Err(error) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                return Err(error);
+            }
+        }
+
+        let row = crate::repos::get_bug(&conn, &input.project_key, &input.bug_id)?.ok_or(
+            ProjectError::BugNotFound {
+                bug_id: input.bug_id.clone(),
+            },
+        )?;
+        Ok(BugCard { row })
+    }
+
+    pub fn resolve_bug(
+        &self,
+        input: &ResolveBugInput,
+        session: &SessionContext,
+    ) -> Result<BugCard, ProjectError> {
+        validate_resolve_input(input)?;
+        let mut conn = self.lock_conn()?;
+        let now = self.now();
+
+        let outcome = resolve_in_tx(
+            &mut conn,
+            input,
+            session.session_id.as_deref(),
+            session.reporter_override.as_deref(),
+            &now,
+            self.tx_write_probe.as_ref(),
         );
         match outcome {
             Ok(()) => conn.execute_batch("COMMIT")?,
@@ -534,9 +588,10 @@ fn update_in_tx(
     patch: &RecurrencePatch,
     session_id: Option<&str>,
     now: &str,
+    probe: Option<&TxWriteProbe>,
 ) -> Result<(), ProjectError> {
     begin_immediate(conn)?;
-    update_in_open_transaction(conn, input, patch, session_id, now)
+    update_in_open_transaction(conn, input, patch, session_id, now, probe)
 }
 
 fn update_in_open_transaction(
@@ -545,6 +600,7 @@ fn update_in_open_transaction(
     patch: &RecurrencePatch,
     session_id: Option<&str>,
     now: &str,
+    probe: Option<&TxWriteProbe>,
 ) -> Result<(), ProjectError> {
     let current = crate::repos::get_bug(conn, &input.project_key, &input.bug_id)?.ok_or(
         ProjectError::BugNotFound {
@@ -639,18 +695,248 @@ fn update_in_open_transaction(
         });
     }
 
-    crate::repos::insert_revision(
-        conn,
-        &BugRevisionRow {
-            bug_id: current.id.clone(),
-            revised_at: now.to_owned(),
-            revision_seq: crate::repos::next_revision_seq(conn, &current.id)?,
-            fields_changed_json: serde_json::to_string(&fields_changed)?,
-            note: input.note.clone(),
-            session_id: session_id.map(str::to_owned),
+    let revision = BugRevisionRow {
+        bug_id: current.id.clone(),
+        revised_at: now.to_owned(),
+        revision_seq: crate::repos::next_revision_seq(conn, &current.id)?,
+        fields_changed_json: serde_json::to_string(&fields_changed)?,
+        note: input.note.clone(),
+        session_id: session_id.map(str::to_owned),
+    };
+    crate::repos::insert_revision(conn, &revision)?;
+    if let Some(probe) = probe {
+        probe("update")?;
+    }
+    Ok(())
+}
+
+fn resolve_in_tx(
+    conn: &mut Connection,
+    input: &ResolveBugInput,
+    session_id: Option<&str>,
+    fixer_override: Option<&str>,
+    now: &str,
+    probe: Option<&TxWriteProbe>,
+) -> Result<(), ProjectError> {
+    begin_immediate(conn)?;
+    resolve_in_open_transaction(conn, input, session_id, fixer_override, now, probe)
+}
+
+fn resolve_in_open_transaction(
+    conn: &Connection,
+    input: &ResolveBugInput,
+    session_id: Option<&str>,
+    fixer_override: Option<&str>,
+    now: &str,
+    probe: Option<&TxWriteProbe>,
+) -> Result<(), ProjectError> {
+    let current = crate::repos::get_bug(conn, &input.project_key, &input.bug_id)?.ok_or(
+        ProjectError::BugNotFound {
+            bug_id: input.bug_id.clone(),
         },
     )?;
+    if current.bug_status != BugStatus::Open {
+        return Err(ProjectError::BugNotOpen {
+            bug_id: current.id.clone(),
+            status: current.bug_status.as_str().to_owned(),
+        });
+    }
+
+    let duplicate_of = duplicate_target_in_tx(conn, &input.project_key, &current.id, input)?;
+
+    let commit_hash = trimmed_field(input.commit_hash.as_deref());
+    let fix_approach = trimmed_field(input.fix_approach.as_deref());
+    let unresolved_reason = trimmed_field(input.unresolved_reason.as_deref());
+    let close_reason = trimmed_field(input.close_reason.as_deref());
+
+    let updated = crate::repos::resolve_bug_if_open(
+        conn,
+        &crate::repos::ResolveWrite {
+            bug_id: &current.id,
+            project_key: &input.project_key,
+            status: terminal_status(input.outcome),
+            commit_hash,
+            unresolved_reason,
+            fix_approach,
+            close_kind: input.close_kind,
+            close_reason,
+            duplicate_of: duplicate_of.as_deref(),
+            fixer: fixer_override,
+            fix_session_id: session_id,
+            updated_at: now,
+        },
+    )?;
+    if updated == 0 {
+        return Err(ProjectError::BugNotOpen {
+            bug_id: current.id.clone(),
+            status: current.bug_status.as_str().to_owned(),
+        });
+    }
+
+    let mut fields_changed = vec!["bug_status".to_owned()];
+    for (field, present) in [
+        ("commit_hash", commit_hash.is_some()),
+        ("fix_approach", fix_approach.is_some()),
+        ("unresolved_reason", unresolved_reason.is_some()),
+        ("close_kind", input.close_kind.is_some()),
+        ("close_reason", close_reason.is_some()),
+        ("duplicate_of", duplicate_of.is_some()),
+    ] {
+        if present {
+            fields_changed.push(field.to_owned());
+        }
+    }
+
+    let note = match input.outcome {
+        BugOutcome::Fixed => format!("fixed: {}", fix_approach.unwrap_or_default()),
+        BugOutcome::Unresolved => {
+            format!("unresolved: {}", unresolved_reason.unwrap_or_default())
+        }
+        BugOutcome::Closed => {
+            let kind_label = match input.close_kind {
+                Some(kind) => kind.as_str(),
+                None => "",
+            };
+            format!(
+                "closed ({kind_label}): {}",
+                close_reason.unwrap_or_default()
+            )
+        }
+    };
+
+    let revision = BugRevisionRow {
+        bug_id: current.id.clone(),
+        revised_at: now.to_owned(),
+        revision_seq: crate::repos::next_revision_seq(conn, &current.id)?,
+        fields_changed_json: serde_json::to_string(&fields_changed)?,
+        note,
+        session_id: session_id.map(str::to_owned),
+    };
+    crate::repos::insert_revision(conn, &revision)?;
+    if let Some(probe) = probe {
+        probe("resolve")?;
+    }
     Ok(())
+}
+
+fn duplicate_target_in_tx(
+    conn: &Connection,
+    project_key: &str,
+    self_id: &str,
+    input: &ResolveBugInput,
+) -> Result<Option<String>, ProjectError> {
+    if input.outcome != BugOutcome::Closed || input.close_kind != Some(CloseKind::Duplicate) {
+        return Ok(None);
+    }
+    let target = trimmed_field(input.duplicate_of.as_deref()).ok_or(
+        ProjectError::ResolutionFieldMissing {
+            outcome: input.outcome.as_str().to_owned(),
+            field: "duplicate_of",
+        },
+    )?;
+    if target == self_id {
+        return Err(ProjectError::DuplicateSelfRef);
+    }
+    let target_row = crate::repos::get_bug(conn, project_key, target)?.ok_or(
+        ProjectError::DuplicateTargetMissing {
+            bug_id: target.to_owned(),
+        },
+    )?;
+    if target_row.bug_status != BugStatus::Open {
+        return Err(ProjectError::DuplicateTargetClosed {
+            bug_id: target.to_owned(),
+        });
+    }
+    Ok(Some(target.to_owned()))
+}
+
+fn terminal_status(outcome: BugOutcome) -> BugStatus {
+    match outcome {
+        BugOutcome::Fixed => BugStatus::Fixed,
+        BugOutcome::Unresolved => BugStatus::Unresolved,
+        BugOutcome::Closed => BugStatus::Closed,
+    }
+}
+
+fn trimmed_field(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim).filter(|value| !value.is_empty())
+}
+
+fn validate_resolve_input(input: &ResolveBugInput) -> Result<(), ProjectError> {
+    parse_bug_ref(&input.bug_id).ok_or_else(|| ProjectError::BugRefInvalid {
+        field: "bug_id",
+        value: input.bug_id.clone(),
+    })?;
+    for (field, present) in foreign_resolution_fields(input) {
+        if present {
+            return Err(ProjectError::ResolutionFieldConflict {
+                outcome: input.outcome.as_str().to_owned(),
+                field,
+            });
+        }
+    }
+    match input.outcome {
+        BugOutcome::Fixed => {
+            let hash =
+                require_resolution_field(input, "commit_hash", input.commit_hash.as_deref())?;
+            crate::git::validate_commit_hash(hash)?;
+            require_resolution_field(input, "fix_approach", input.fix_approach.as_deref())?;
+        }
+        BugOutcome::Unresolved => {
+            require_resolution_field(
+                input,
+                "unresolved_reason",
+                input.unresolved_reason.as_deref(),
+            )?;
+        }
+        BugOutcome::Closed => {
+            if input.close_kind.is_none() {
+                return Err(ProjectError::ResolutionFieldMissing {
+                    outcome: input.outcome.as_str().to_owned(),
+                    field: "close_kind",
+                });
+            }
+            require_resolution_field(input, "close_reason", input.close_reason.as_deref())?;
+        }
+    }
+    Ok(())
+}
+
+fn foreign_resolution_fields(input: &ResolveBugInput) -> Vec<(&'static str, bool)> {
+    match input.outcome {
+        BugOutcome::Fixed => vec![
+            ("unresolved_reason", input.unresolved_reason.is_some()),
+            ("close_kind", input.close_kind.is_some()),
+            ("close_reason", input.close_reason.is_some()),
+            ("duplicate_of", input.duplicate_of.is_some()),
+        ],
+        BugOutcome::Unresolved => vec![
+            ("commit_hash", input.commit_hash.is_some()),
+            ("fix_approach", input.fix_approach.is_some()),
+            ("close_kind", input.close_kind.is_some()),
+            ("close_reason", input.close_reason.is_some()),
+            ("duplicate_of", input.duplicate_of.is_some()),
+        ],
+        BugOutcome::Closed => vec![
+            ("commit_hash", input.commit_hash.is_some()),
+            ("fix_approach", input.fix_approach.is_some()),
+            ("unresolved_reason", input.unresolved_reason.is_some()),
+        ],
+    }
+}
+
+fn require_resolution_field<'a>(
+    input: &ResolveBugInput,
+    field: &'static str,
+    value: Option<&'a str>,
+) -> Result<&'a str, ProjectError> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or(ProjectError::ResolutionFieldMissing {
+            outcome: input.outcome.as_str().to_owned(),
+            field,
+        })
 }
 
 fn normalized_some(value: &str) -> Option<String> {

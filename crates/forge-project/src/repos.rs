@@ -194,6 +194,48 @@ pub(crate) fn update_bug_if_open(conn: &Connection, bug: &BugRow) -> rusqlite::R
     )
 }
 
+pub(crate) struct ResolveWrite<'a> {
+    pub bug_id: &'a str,
+    pub project_key: &'a str,
+    pub status: BugStatus,
+    pub commit_hash: Option<&'a str>,
+    pub unresolved_reason: Option<&'a str>,
+    pub fix_approach: Option<&'a str>,
+    pub close_kind: Option<CloseKind>,
+    pub close_reason: Option<&'a str>,
+    pub duplicate_of: Option<&'a str>,
+    pub fixer: Option<&'a str>,
+    pub fix_session_id: Option<&'a str>,
+    pub updated_at: &'a str,
+}
+
+pub(crate) fn resolve_bug_if_open(
+    conn: &Connection,
+    write: &ResolveWrite<'_>,
+) -> rusqlite::Result<usize> {
+    conn.execute(
+        "UPDATE project_bugs SET
+        bug_status = ?3, commit_hash = ?4, unresolved_reason = ?5, fix_approach = ?6,
+        close_kind = ?7, close_reason = ?8, duplicate_of = ?9,
+        fix_session_id = ?10, fixer = ?11, updated_at = ?12
+    WHERE id = ?1 AND project_key = ?2 AND bug_status = 'open'",
+        params![
+            write.bug_id,
+            write.project_key,
+            write.status.as_str(),
+            write.commit_hash,
+            write.unresolved_reason,
+            write.fix_approach,
+            write.close_kind.map(CloseKind::as_str),
+            write.close_reason,
+            write.duplicate_of,
+            write.fix_session_id,
+            write.fixer,
+            write.updated_at,
+        ],
+    )
+}
+
 pub(crate) fn insert_revision(
     conn: &Connection,
     revision: &BugRevisionRow,

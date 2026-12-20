@@ -43,6 +43,13 @@ pub enum ProjectError {
     DuplicateTargetMissing { bug_id: String },
     #[error("duplicate target `{bug_id}` is already closed")]
     DuplicateTargetClosed { bug_id: String },
+    #[error("duplicate target must not be the bug itself")]
+    DuplicateSelfRef,
+    #[error("field `{field}` does not belong to resolution outcome `{outcome}`")]
+    ResolutionFieldConflict {
+        outcome: String,
+        field: &'static str,
+    },
     #[error("json serialization error: {0}")]
     Json(#[from] serde_json::Error),
 }
@@ -71,6 +78,8 @@ impl ProjectError {
             Self::ResolutionFieldMissing { .. } => "ERR_BUG_RESOLUTION_FIELD_MISSING",
             Self::DuplicateTargetMissing { .. } => "ERR_BUG_DUPLICATE_TARGET_MISSING",
             Self::DuplicateTargetClosed { .. } => "ERR_BUG_DUPLICATE_TARGET_CLOSED",
+            Self::DuplicateSelfRef => "ERR_BUG_DUPLICATE_SELF_REF",
+            Self::ResolutionFieldConflict { .. } => "ERR_BUG_RESOLUTION_FIELD_CONFLICT",
             Self::Json(_) => "ERR_JSON_SERIALIZATION",
         }
     }
