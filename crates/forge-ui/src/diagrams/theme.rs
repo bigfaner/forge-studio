@@ -42,6 +42,11 @@ impl DiagramTheme {
     }
 
     #[must_use]
+    pub(crate) fn font_size(&self) -> f32 {
+        self.font_size
+    }
+
+    #[must_use]
     pub fn token_hash(&self) -> u64 {
         let mut hasher = DefaultHasher::new();
         for color in [

@@ -10,6 +10,12 @@ pub struct Sizing {
     pub min_font_px: f32,
 }
 
+#[derive(Debug)]
+pub struct DisplayBounds {
+    pub min_w: f32,
+    pub max_w: f32,
+}
+
 #[must_use]
 pub fn diagram_sizing(
     svg: &str,
@@ -20,19 +26,56 @@ pub fn diagram_sizing(
 ) -> Sizing {
     let min_font = min_font_size(svg, default_font_size);
     let (inherent_w, inherent_h) = inherent;
-    let equivalent_w = inherent_w * MIN_EFFECTIVE_FONT_PX / min_font;
+    let equivalent_w = font_floor_width(inherent_w, min_font);
     let max_w = inherent_w.min(MAX_DISPLAY_WIDTH);
-    let mut display_w = equivalent_w.max(container_w.min(max_w));
-    let aspect = inherent_h / inherent_w;
-    let height_cap = viewport_h * HEIGHT_VIEWPORT_FRACTION;
-    if display_w * aspect > height_cap {
-        display_w = (height_cap / aspect).max(equivalent_w);
-    }
+    let base_w = equivalent_w.max(container_w.min(max_w));
+    let (display_w, display_h) =
+        height_capped_size(base_w, inherent_h / inherent_w, viewport_h, equivalent_w);
     Sizing {
         display_w,
-        display_h: display_w * aspect,
+        display_h,
         min_font_px: min_font * display_w / inherent_w,
     }
+}
+
+#[must_use]
+pub fn display_bounds(
+    svg: &str,
+    inherent: (f32, f32),
+    viewport_h: f32,
+    default_font_size: f32,
+) -> DisplayBounds {
+    DisplayBounds {
+        min_w: font_floor_width(inherent.0, min_font_size(svg, default_font_size)),
+        max_w: diagram_sizing(
+            svg,
+            inherent,
+            MAX_DISPLAY_WIDTH,
+            viewport_h,
+            default_font_size,
+        )
+        .display_w,
+    }
+}
+
+#[must_use]
+pub fn height_capped_size(
+    display_w: f32,
+    aspect: f32,
+    viewport_h: f32,
+    floor_w: f32,
+) -> (f32, f32) {
+    let height_cap = viewport_h * HEIGHT_VIEWPORT_FRACTION;
+    let capped_w = if display_w * aspect <= height_cap {
+        display_w
+    } else {
+        (height_cap / aspect).max(floor_w)
+    };
+    (capped_w, capped_w * aspect)
+}
+
+fn font_floor_width(inherent_w: f32, min_font: f32) -> f32 {
+    inherent_w * MIN_EFFECTIVE_FONT_PX / min_font
 }
 
 #[must_use]
@@ -171,5 +214,40 @@ mod tests {
         let equivalent_w = 600. * MIN_EFFECTIVE_FONT_PX / 16.0;
         assert_eq!(cramped.display_w, equivalent_w);
         assert_eq!(cramped.display_h, equivalent_w * 20.0);
+    }
+
+    #[test]
+    fn height_cap_keeps_uncapped_display_untouched() {
+        assert_eq!(height_capped_size(600., 0.5, 1000., 100.), (600., 300.));
+    }
+
+    #[test]
+    fn height_cap_shrinks_width_to_fit_the_viewport_fraction() {
+        assert_eq!(height_capped_size(600., 2.0, 1000., 100.), (400., 800.));
+    }
+
+    #[test]
+    fn height_cap_stops_at_the_font_floor_and_defers_to_page_scroll() {
+        let (w, h) = height_capped_size(600., 20.0, 1000., 500.);
+        assert_eq!((w, h), (500., 10_000.));
+        assert!(h > 1000. * HEIGHT_VIEWPORT_FRACTION);
+    }
+
+    #[test]
+    fn display_bounds_match_the_sizing_contract() {
+        let floor_w = 600. * MIN_EFFECTIVE_FONT_PX / 16.0;
+        let bounds = display_bounds("", (600., 400.), 100_000., DEFAULT_FONT_SIZE_PX);
+        assert_eq!(bounds.min_w, floor_w);
+        assert_eq!(bounds.max_w, 600.);
+        let tall = display_bounds("", (600., 1200.), 1000., DEFAULT_FONT_SIZE_PX);
+        assert_eq!(tall.min_w, floor_w);
+        assert_eq!(tall.max_w, floor_w);
+        let capped = display_bounds(
+            "<text font-size=\"32\"/>",
+            (2000., 500.),
+            100_000.,
+            DEFAULT_FONT_SIZE_PX,
+        );
+        assert_eq!(capped.max_w, MAX_DISPLAY_WIDTH);
     }
 }

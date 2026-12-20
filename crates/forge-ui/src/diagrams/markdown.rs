@@ -37,7 +37,7 @@ fn mermaid_block(node: &markdown_ast::Node) -> Option<MarkdownNode> {
     Some(MarkdownNode::new(NODE_NAME, ()).text(source))
 }
 
-fn render_block(node: &MarkdownNode, _window: &mut Window, cx: &mut App) -> AnyElement {
+fn render_block(node: &MarkdownNode, window: &mut Window, cx: &mut App) -> AnyElement {
     let source = node.as_text();
     let id = SharedString::from(format!(
         "mermaid-block-{}",
@@ -48,7 +48,7 @@ fn render_block(node: &MarkdownNode, _window: &mut Window, cx: &mut App) -> AnyE
         .min_w_0()
         .id(id)
         .test_support()
-        .child(h_flex().child(diagrams::render(cx, source)))
+        .child(h_flex().child(diagrams::render(window, cx, source)))
         .into_any_element()
 }
 
