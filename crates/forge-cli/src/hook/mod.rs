@@ -691,6 +691,10 @@ mod tests {
             text.contains("只复跑失败项：质量门由多项组成且输出列出失败项时"),
             "{text}"
         );
+        assert!(
+            text.contains("验收条件字面与实测不符时，该条标 unmet 或以 blocked 上呈"),
+            "{text}"
+        );
         assert!(!text.contains("按需加载"), "{text}");
         assert!(!text.contains('{'), "零花括号占位变量");
         assert!(!text.contains("TASK_KEY: "), "不含任务键实值");
