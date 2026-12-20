@@ -2,15 +2,15 @@
 //! 运行：cargo test -p forge-ui --test visual_walkthrough -- --run
 #![cfg(test)]
 
-use std::path::{Path, PathBuf};
-
-use forge_ui::{Studio, studio_window_options};
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     App, AppContext as _, AsyncApp, ElementId, InputEvent, Keystroke, Modifiers, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, Size,
     Window, point, px,
 };
+use std::path::{Path, PathBuf};
+
+use forge_ui::{Studio, studio_window_options};
 
 const DEFAULT_OUT: &str = ".forge/tmp/walkthrough/visual";
 
@@ -420,6 +420,36 @@ fn keystrokes(window: &mut Window, text: &str, cx: &mut App) {
     }
 }
 
+fn bounds_document(window: &Window) -> serde_json::Value {
+    let viewport = window.viewport_size();
+    let mut elements = serde_json::Map::new();
+    for element in window.elements() {
+        if !element.visible() {
+            continue;
+        }
+        let Some(id) = element.path().last() else {
+            continue;
+        };
+        let bounds = element.bounds();
+        let rect = serde_json::json!([
+            bounds.origin.x.as_f32(),
+            bounds.origin.y.as_f32(),
+            bounds.size.width.as_f32(),
+            bounds.size.height.as_f32(),
+        ]);
+        elements
+            .entry(id.to_string())
+            .or_insert_with(|| serde_json::Value::Array(Vec::new()))
+            .as_array_mut()
+            .expect("bounds 旁表按数组累积")
+            .push(rect);
+    }
+    serde_json::json!({
+        "viewport": [viewport.width.as_f32(), viewport.height.as_f32()],
+        "elements": elements,
+    })
+}
+
 fn snapshot(window: &mut Window, cx: &mut App, out: &Path, scenario: &str, name: &str) -> PathBuf {
     frame(window, cx);
     let image = window
@@ -429,6 +459,8 @@ fn snapshot(window: &mut Window, cx: &mut App, out: &Path, scenario: &str, name:
     std::fs::create_dir_all(&dir).expect("创建截图目录");
     let path = dir.join(format!("{name}.png"));
     image.save(&path).expect("写入走查截图");
+    let bounds_path = dir.join(format!("{name}.bounds.json"));
+    std::fs::write(&bounds_path, bounds_document(window).to_string()).expect("写入 bounds 旁表");
     path
 }
 

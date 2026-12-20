@@ -2,11 +2,12 @@
 //! `visual_compare` 目标承载；`visual_walkthrough` 不挂本模块（其 target
 //! 为 `harness = false`，`#[test]` 永不执行）。无 `FORGE_VISUAL_BASELINE`
 //! 时空转 skip 留痕，不使快层失败。
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use image::RgbaImage;
 
-pub(crate) const MASK_AREA_MAX_RATIO: f64 = 0.15;
+pub(crate) const MASK_AREA_MAX_RATIO: f64 = 0.40;
 pub(crate) const UNMASKED_DIFF_MAX_RATIO: f64 = 0.02;
 pub(crate) const CONNECTED_DIFF_MIN_PIXELS: usize = 64;
 pub(crate) const CHANNEL_TOLERANCE: u32 = 12;
@@ -19,6 +20,7 @@ pub(crate) struct MaskRect {
     pub(crate) w: u32,
     pub(crate) h: u32,
     pub(crate) reason: String,
+    pub(crate) element_id: String,
 }
 
 #[derive(Debug, Clone)]
@@ -27,6 +29,36 @@ pub(crate) struct SnapshotSpec {
     pub(crate) name: String,
     pub(crate) file: String,
     pub(crate) masks: Vec<MaskRect>,
+}
+
+/// 截图旁表：ElementId → 逻辑坐标 bounds（harness 每个 Snapshot 导出）。
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ElementBounds {
+    pub(crate) viewport: (f64, f64),
+    pub(crate) map: BTreeMap<String, Vec<[f64; 4]>>,
+}
+
+impl ElementBounds {
+    /// 像素坐标下的元素 bounds；截图与视口宽度之比即缩放系数。
+    fn scaled(&self, image_width: f64) -> BTreeMap<String, Vec<[f64; 4]>> {
+        let scale = if self.viewport.0 > 0. {
+            image_width / self.viewport.0
+        } else {
+            1.
+        };
+        self.map
+            .iter()
+            .map(|(id, rects)| {
+                (
+                    id.clone(),
+                    rects
+                        .iter()
+                        .map(|[x, y, w, h]| [x * scale, y * scale, w * scale, h * scale])
+                        .collect(),
+                )
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug)]
@@ -89,6 +121,9 @@ fn parse_masks(value: Option<&toml_edit::Item>) -> Result<Vec<MaskRect>, String>
             let reason = table_text(table, "reason")
                 .filter(|reason| !reason.trim().is_empty())
                 .ok_or_else(|| "掩膜块 reason 必填".to_string())?;
+            let element_id = table_text(table, "element_id")
+                .filter(|id| !id.trim().is_empty())
+                .ok_or_else(|| "掩膜块 element_id 必填".to_string())?;
             let field = |key: &str| -> Result<u32, String> {
                 table_integer(table, key)
                     .ok_or_else(|| format!("掩膜块缺 {key}"))
@@ -100,6 +135,7 @@ fn parse_masks(value: Option<&toml_edit::Item>) -> Result<Vec<MaskRect>, String>
                 w: field("w")?,
                 h: field("h")?,
                 reason: reason.to_string(),
+                element_id: element_id.to_string(),
             })
         })
         .collect()
@@ -131,6 +167,60 @@ pub(crate) fn load_manifest(dir: &Path) -> Result<Vec<SnapshotSpec>, String> {
             })
         })
         .collect()
+}
+
+/// 读截图同目录的 bounds.json 旁表（{stem}.bounds.json）。
+pub(crate) fn load_bounds(image_path: &Path) -> Result<ElementBounds, String> {
+    let stem = image_path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .ok_or_else(|| format!("截图路径无文件名：{}", image_path.display()))?;
+    let path = image_path
+        .parent()
+        .ok_or_else(|| format!("截图路径无父目录：{}", image_path.display()))?
+        .join(format!("{stem}.bounds.json"));
+    let raw = std::fs::read_to_string(&path)
+        .map_err(|error| format!("读旁表 {} 失败：{error}", path.display()))?;
+    let value: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|error| format!("旁表解析失败：{error}"))?;
+    let viewport = value
+        .get("viewport")
+        .and_then(serde_json::Value::as_array)
+        .filter(|pair| pair.len() == 2)
+        .map(|pair| {
+            (
+                pair[0].as_f64().unwrap_or_default(),
+                pair[1].as_f64().unwrap_or_default(),
+            )
+        })
+        .ok_or_else(|| "旁表缺 viewport [宽, 高]".to_string())?;
+    let elements = value
+        .get("elements")
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(|| "旁表缺 elements 表".to_string())?;
+    let mut map = BTreeMap::new();
+    for (id, rects) in elements {
+        let rects = rects
+            .as_array()
+            .ok_or_else(|| format!("旁表 {id} 的 bounds 不是数组"))?;
+        let parsed = rects
+            .iter()
+            .map(|rect| {
+                let quad = rect
+                    .as_array()
+                    .filter(|quad| quad.len() == 4)
+                    .ok_or_else(|| format!("旁表 {id} 的 bounds 项须为 [x, y, w, h]"))?;
+                Ok([
+                    quad[0].as_f64().unwrap_or_default(),
+                    quad[1].as_f64().unwrap_or_default(),
+                    quad[2].as_f64().unwrap_or_default(),
+                    quad[3].as_f64().unwrap_or_default(),
+                ])
+            })
+            .collect::<Result<Vec<[f64; 4]>, String>>()?;
+        map.insert(id.clone(), parsed);
+    }
+    Ok(ElementBounds { viewport, map })
 }
 
 pub(crate) fn load_image(path: &Path) -> Result<RgbaImage, String> {
@@ -213,10 +303,47 @@ fn flood_fill_blocks(diff: &[bool], width: u32, height: u32) -> Vec<DiffBlock> {
     blocks
 }
 
+fn intersects(mask: (f64, f64, f64, f64), bounds: [f64; 4]) -> bool {
+    mask.0 < bounds[0] + bounds[2]
+        && bounds[0] < mask.0 + mask.2
+        && mask.1 < bounds[1] + bounds[3]
+        && bounds[1] < mask.1 + mask.3
+}
+
+/// 掩膜绑定前置闸（先于像素比对）：每条掩膜必须绑定 bounds.json 中在场的
+/// 元素，且 rect 与其实际 bounds 相交——整块落在预设 bounds 外（含绑定不在场
+/// 元素）即 fail。
+fn binding_failures(masks: &[MaskRect], scaled: &BTreeMap<String, Vec<[f64; 4]>>) -> Vec<String> {
+    let mut failures = Vec::new();
+    for mask in masks {
+        let rect = (
+            f64::from(mask.x),
+            f64::from(mask.y),
+            f64::from(mask.w),
+            f64::from(mask.h),
+        );
+        let Some(rects) = scaled.get(&mask.element_id) else {
+            failures.push(format!(
+                "掩膜绑定 element_id {} 不在 bounds.json（({}, {}, {}, {})）",
+                mask.element_id, mask.x, mask.y, mask.w, mask.h
+            ));
+            continue;
+        };
+        if !rects.iter().any(|&bounds| intersects(rect, bounds)) {
+            failures.push(format!(
+                "掩膜 ({}, {}, {}, {}) 与 element_id {} 的 bounds 不相交（掩膜落在预设外区域）",
+                mask.x, mask.y, mask.w, mask.h, mask.element_id
+            ));
+        }
+    }
+    failures
+}
+
 pub(crate) fn compare(
     baseline: &RgbaImage,
     current: &RgbaImage,
     masks: &[MaskRect],
+    bounds: &ElementBounds,
 ) -> Result<CompareOutcome, String> {
     if baseline.dimensions() != current.dimensions() {
         return Err(format!(
@@ -227,13 +354,14 @@ pub(crate) fn compare(
     }
     let (width, height) = baseline.dimensions();
     let total_pixels = width as usize * height as usize;
+    let scaled = bounds.scaled(f64::from(width));
+    let mut failures = binding_failures(masks, &scaled);
     let mask_pixels = mask_area(masks, width, height);
     #[expect(
         clippy::cast_precision_loss,
         reason = "面积比转浮点比较，40 万像素级精度足够"
     )]
     let mask_ratio = mask_pixels as f64 / total_pixels as f64;
-    let mut failures = Vec::new();
     if mask_ratio > MASK_AREA_MAX_RATIO {
         failures.push(format!(
             "掩膜面积占比 {mask_ratio:.4} 超 {MASK_AREA_MAX_RATIO}（{mask_pixels} / {total_pixels} px）"

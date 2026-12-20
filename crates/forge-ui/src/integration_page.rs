@@ -16,7 +16,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AppContext as _, Context, Entity, EventEmitter, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, WeakEntity, Window, div, px,
+    Styled as _, TestSupportExt as _, WeakEntity, Window, div, px,
 };
 
 use crate::Studio;
@@ -931,48 +931,54 @@ impl IntegrationPage {
     fn render_agent_cards(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = self.state.selected_agent.clone();
         let cards = agent_cards(&self.root);
-        v_flex()
-            .w(px(285.))
+        div()
+            .id("agent-list")
+            .test_support()
             .flex_shrink_0()
             .self_stretch()
-            .overflow_y_scrollbar()
-            .id("agent-list")
-            .py(px(6.))
-            .px(px(6.))
-            .children(cards.into_iter().enumerate().map(move |(ix, card)| {
-                let display_name = card.display_name;
-                let is_active = selected.as_deref() == Some(display_name);
-                let badge = if card.missing == 0 {
-                    widgets::pill(cx, widgets::PillVariant::Green, "全部已装").into_any_element()
-                } else {
-                    widgets::pill(
-                        cx,
-                        widgets::PillVariant::Default,
-                        format!("未装 {} 项", card.missing),
-                    )
-                    .into_any_element()
-                };
-                let base_dir = card.base_dir.display().to_string();
-                let on_select = cx.listener(move |page, _, _, cx| {
-                    page.state = page.state.clone().apply(IntegrationEvent::SelectAgent(Some(
-                        display_name.to_string(),
-                    )));
-                    cx.notify();
-                });
-                widgets::entry_card(
-                    cx,
-                    widgets::EntryCard {
-                        index: ix,
-                        active: is_active,
-                        name: display_name,
-                        description: &base_dir,
-                        builtin: false,
-                        badges: badge,
-                        toggle: None,
-                    },
-                    on_select,
-                )
-            }))
+            .child(
+                v_flex()
+                    .w(px(285.))
+                    .overflow_y_scrollbar()
+                    .id("agent-list-scroll")
+                    .py(px(6.))
+                    .px(px(6.))
+                    .children(cards.into_iter().enumerate().map(move |(ix, card)| {
+                        let display_name = card.display_name;
+                        let is_active = selected.as_deref() == Some(display_name);
+                        let badge = if card.missing == 0 {
+                            widgets::pill(cx, widgets::PillVariant::Green, "全部已装")
+                                .into_any_element()
+                        } else {
+                            widgets::pill(
+                                cx,
+                                widgets::PillVariant::Default,
+                                format!("未装 {} 项", card.missing),
+                            )
+                            .into_any_element()
+                        };
+                        let base_dir = card.base_dir.display().to_string();
+                        let on_select = cx.listener(move |page, _, _, cx| {
+                            page.state = page.state.clone().apply(IntegrationEvent::SelectAgent(
+                                Some(display_name.to_string()),
+                            ));
+                            cx.notify();
+                        });
+                        widgets::entry_card(
+                            cx,
+                            widgets::EntryCard {
+                                index: ix,
+                                active: is_active,
+                                name: display_name,
+                                description: &base_dir,
+                                builtin: false,
+                                badges: badge,
+                                toggle: None,
+                            },
+                            on_select,
+                        )
+                    })),
+            )
     }
 }
 

@@ -98,6 +98,8 @@ pub fn detail_head(
         .border_color(border)
         .child(
             div()
+                .id(SharedString::from(format!("{id_prefix}-title")))
+                .test_support()
                 .font_family(mono)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(15.))

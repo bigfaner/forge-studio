@@ -6,8 +6,9 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight, IntoElement,
-    ParentElement, Render, Styled as _, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement, Render, Styled as _, TestSupportExt as _,
+    Window, div, px,
 };
 
 use crate::Studio;
@@ -214,40 +215,45 @@ impl McpPage {
 
     fn render_agent_list(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let selected = self.state.selected;
-        v_flex()
-            .w(px(285.))
+        div()
+            .id("mcp-agent-list")
+            .test_support()
             .flex_shrink_0()
             .self_stretch()
-            .overflow_y_scrollbar()
-            .id("mcp-agent-list")
-            .py(px(6.))
-            .px(px(6.))
-            .children(self.state.agents.iter().enumerate().map(|(ix, card)| {
-                let name = card.display_name;
-                let is_active = selected == Some(name);
-                let (variant, text) = status_pill(card.status);
-                let format_label = card.format_label;
-                let on_select = cx.listener(move |page, _, _, cx| {
-                    page.state = page
-                        .state
-                        .clone()
-                        .apply(McpEvent::SelectAgent(Some(name.to_string())));
-                    cx.notify();
-                });
-                widgets::entry_card(
-                    cx,
-                    widgets::EntryCard {
-                        index: ix,
-                        active: is_active,
-                        name,
-                        description: format_label,
-                        builtin: false,
-                        badges: widgets::pill(cx, variant, text).into_any_element(),
-                        toggle: None,
-                    },
-                    on_select,
-                )
-            }))
+            .child(
+                v_flex()
+                    .w(px(285.))
+                    .overflow_y_scrollbar()
+                    .id("mcp-agent-scroll")
+                    .py(px(6.))
+                    .px(px(6.))
+                    .children(self.state.agents.iter().enumerate().map(|(ix, card)| {
+                        let name = card.display_name;
+                        let is_active = selected == Some(name);
+                        let (variant, text) = status_pill(card.status);
+                        let format_label = card.format_label;
+                        let on_select = cx.listener(move |page, _, _, cx| {
+                            page.state = page
+                                .state
+                                .clone()
+                                .apply(McpEvent::SelectAgent(Some(name.to_string())));
+                            cx.notify();
+                        });
+                        widgets::entry_card(
+                            cx,
+                            widgets::EntryCard {
+                                index: ix,
+                                active: is_active,
+                                name,
+                                description: format_label,
+                                builtin: false,
+                                badges: widgets::pill(cx, variant, text).into_any_element(),
+                                toggle: None,
+                            },
+                            on_select,
+                        )
+                    })),
+            )
     }
 
     fn render_detail(&mut self, root: &Path, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -298,20 +304,27 @@ impl McpPage {
             .child(head)
             .child(
                 div()
+                    .id("mcp-detail")
+                    .test_support()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scrollbar()
-                    .id("mcp-detail")
-                    .p(px(16.))
                     .child(
-                        v_flex()
-                            .max_w(px(660.))
-                            .gap_3()
-                            .child(description)
-                            .child(preview)
-                            .when(!view.registration.hints.is_empty(), |col| {
-                                col.child(hints_block(cx, &view.registration))
-                            }),
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scrollbar()
+                            .id("mcp-detail-scroll")
+                            .p(px(16.))
+                            .child(
+                                v_flex()
+                                    .max_w(px(660.))
+                                    .gap_3()
+                                    .child(description)
+                                    .child(preview)
+                                    .when(!view.registration.hints.is_empty(), |col| {
+                                        col.child(hints_block(cx, &view.registration))
+                                    }),
+                            ),
                     ),
             )
             .into_any_element()

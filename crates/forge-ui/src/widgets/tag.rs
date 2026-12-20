@@ -3,7 +3,19 @@ use forge_agents::EntryStatus;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::h_flex;
 use gpui_kit::component::tag::Tag;
-use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, SharedString, Styled as _};
+use gpui_kit::{
+    AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, Styled as _, TestSupportExt as _, div,
+};
+
+fn tagged(id: SharedString, tag: Tag) -> AnyElement {
+    div()
+        .id(ElementId::Name(id))
+        .test_support()
+        .flex_shrink_0()
+        .child(tag)
+        .into_any_element()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TagPreset {
@@ -50,12 +62,12 @@ pub fn mini_badge_preset(state: MiniBadgeState) -> TagPreset {
 }
 
 #[must_use]
-pub fn mini_badge(
-    _cx: &App,
-    state: MiniBadgeState,
-    text: impl Into<SharedString>,
-) -> impl IntoElement {
-    mini_badge_preset(state).tag().child(text.into())
+pub fn mini_badge(_cx: &App, state: MiniBadgeState, text: impl Into<SharedString>) -> AnyElement {
+    let text = text.into();
+    tagged(
+        SharedString::from(format!("tag-{text}")),
+        mini_badge_preset(state).tag().child(text),
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,8 +93,12 @@ pub fn pill_preset(variant: PillVariant) -> TagPreset {
 }
 
 #[must_use]
-pub fn pill(_cx: &App, variant: PillVariant, text: impl Into<SharedString>) -> impl IntoElement {
-    pill_preset(variant).tag().child(text.into())
+pub fn pill(_cx: &App, variant: PillVariant, text: impl Into<SharedString>) -> AnyElement {
+    let text = text.into();
+    tagged(
+        SharedString::from(format!("tag-{text}")),
+        pill_preset(variant).tag().child(text),
+    )
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -137,10 +153,11 @@ pub fn status_pill_variant(status: EntryStatus) -> PillVariant {
 
 #[must_use]
 pub fn status_tag(_cx: &App, status: EntryStatus, text: impl Into<SharedString>) -> AnyElement {
-    h_flex()
-        .flex_shrink_0()
-        .child(status_tag_preset(status).tag().child(text.into()))
-        .into_any_element()
+    let text = text.into();
+    tagged(
+        SharedString::from(format!("tag-{text}")),
+        status_tag_preset(status).tag().child(text),
+    )
 }
 
 #[must_use]

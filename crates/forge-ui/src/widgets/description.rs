@@ -189,8 +189,10 @@ pub fn markdown_block(cx: &App, source: &str) -> AnyElement {
             col.child(frontmatter_table(cx, &entries))
         })
         .child(
-            markdown(body.trim_start_matches('\n'))
-                .markdown_extensions(crate::diagrams::markdown::extensions()),
+            div().id("markdown-body").test_support().child(
+                markdown(body.trim_start_matches('\n'))
+                    .markdown_extensions(crate::diagrams::markdown::extensions()),
+            ),
         )
         .into_any_element()
 }

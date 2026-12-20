@@ -11,7 +11,7 @@ use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Entity, Font, FontWeight, InteractiveElement as _, IntoElement, ParentElement,
-    SharedString, Styled as _, Window, WindowTextSystem, div, px,
+    SharedString, Styled as _, TestSupportExt as _, Window, WindowTextSystem, div, px,
 };
 
 use super::text::text_width;
@@ -91,6 +91,8 @@ pub fn view_toolbar(
         .justify_between()
         .border_b_1()
         .border_color(border)
+        .id(SharedString::from(format!("{id}-toolbar")))
+        .test_support()
         .child(segments.flex_shrink_0())
         .when_some(trailing, ParentElement::child)
         .into_any_element()
@@ -115,6 +117,8 @@ pub fn page_header(cx: &App, title: &str, count: &str, trailing: AnyElement) -> 
         .border_color(border)
         .child(
             h_flex()
+                .id("page-header")
+                .test_support()
                 .items_center()
                 .gap_2()
                 .child(
