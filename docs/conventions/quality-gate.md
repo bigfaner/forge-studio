@@ -5,7 +5,7 @@
 
 - 日常开发走查：`cargo test -p forge-ui --profile walkthrough --test visual_walkthrough -- --run`（继承 release、opt-level 1，热态 2s，画面像素等价）。
 - 最终取证截图与性能取证：加 `--release`。
-- **不要**用默认 debug 跑 `--run`：入口会 panic 拒绝。
+- **不要**用默认 debug 跑 `--run`：入口会 panic 拒绝（GPUI 在 debug 下渲染不代表真实画面）。
 - 只跑一个场景：`FORGE_VISUAL_ONLY=<场景名>`——单点验证一律用它，全量只在任务卡要求整批时跑。
 - 截图落点 `FORGE_VISUAL_OUT` 必须是绝对路径；剪贴板不可用时设 `FORGE_VISUAL_CLIPBOARD_DEGRADE=1` 降级并在结算 notes 注明，不在剪贴板上反复重试。
 
