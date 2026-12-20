@@ -19,28 +19,67 @@ pub fn render_svg(source: &str, theme: &DiagramTheme) -> Result<String, Fallback
         .map_err(|error| Fallback::Render(error.to_string()))
 }
 
-#[must_use]
-pub fn svg_size(svg: &str) -> (f32, f32) {
-    let attribute = |name: &str| {
-        svg.split(name)
-            .nth(1)
-            .and_then(|rest| rest.strip_prefix("=\""))
-            .and_then(|rest| rest.split('"').next())
-            .and_then(|value| value.trim().parse::<f32>().ok())
-    };
-    if let (Some(width), Some(height)) = (attribute("width"), attribute("height")) {
-        return (width, height);
+pub fn svg_size(svg: &str) -> Result<(f32, f32), Fallback> {
+    let tag =
+        root_svg_attributes(svg).ok_or_else(|| Fallback::Parse("缺少 <svg> 开标签".into()))?;
+    if let (Some(width), Some(height)) = (
+        numeric_attribute(tag, "width"),
+        numeric_attribute(tag, "height"),
+    ) {
+        return Ok((width, height));
     }
-    if let Some(view_box) = svg.split("viewBox").nth(1) {
+    if let Some(view_box) = string_attribute(tag, "viewBox") {
         let numbers: Vec<f32> = view_box
-            .split(&['"', ' '][..])
-            .filter_map(|part| part.trim().parse::<f32>().ok())
+            .split_whitespace()
+            .filter_map(|part| part.parse::<f32>().ok())
             .collect();
         if let [.., width, height] = numbers.as_slice() {
-            return (*width, *height);
+            return Ok((*width, *height));
         }
     }
-    (400., 300.)
+    Err(Fallback::Parse(
+        "SVG 缺少 width/height 属性与 viewBox".into(),
+    ))
+}
+
+#[must_use]
+pub fn root_svg_attributes(svg: &str) -> Option<&str> {
+    let start = svg.find("<svg")?;
+    let rest = &svg[start + "<svg".len()..];
+    if !(rest.starts_with(|c: char| c.is_ascii_whitespace()) || rest.starts_with('>')) {
+        return None;
+    }
+    let end = rest.find('>')?;
+    Some(&rest[..end])
+}
+
+fn string_attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let mut rest = tag;
+    while let Some(index) = rest.find(name) {
+        let before_ok = rest[..index]
+            .chars()
+            .next_back()
+            .is_none_or(|c| c.is_ascii_whitespace());
+        let after = &rest[index + name.len()..];
+        if before_ok
+            && let Some(value) = after
+                .strip_prefix('=')
+                .and_then(|rest| rest.strip_prefix('"'))
+                .and_then(|rest| rest.split('"').next())
+        {
+            return Some(value);
+        }
+        rest = after;
+    }
+    None
+}
+
+fn numeric_attribute(tag: &str, name: &str) -> Option<f32> {
+    string_attribute(tag, name)?
+        .trim()
+        .parse::<f32>()
+        .ok()
+        .filter(|value| value.is_finite())
 }
 
 #[cfg(test)]
@@ -59,13 +98,36 @@ mod tests {
     fn reads_width_height_then_view_box() {
         assert_eq!(
             svg_size("<svg width=\"120.5\" height=\"80\" xmlns=\"...\"></svg>"),
-            (120.5, 80.)
+            Ok((120.5, 80.))
         );
         assert_eq!(
             svg_size("<svg width=\"100%\" viewBox=\"0 0 239.3 281.9\"></svg>"),
-            (239.3, 281.9)
+            Ok((239.3, 281.9))
         );
-        assert_eq!(svg_size("<svg></svg>"), (400., 300.));
+    }
+
+    #[test]
+    fn falls_back_to_view_box_then_errors() {
+        assert_eq!(
+            svg_size("<svg viewBox=\"0 0 239.3 281.9\"></svg>"),
+            Ok((239.3, 281.9))
+        );
+        assert!(svg_size("<svg xmlns=\"...\"></svg>").is_err());
+        assert!(svg_size("").is_err());
+    }
+
+    #[test]
+    fn reads_attributes_only_from_root_svg_tag() {
+        assert_eq!(
+            svg_size(
+                "<svg data-width=\"7\" aria-label=\"height 9\" width=\"120.5\" height=\"80\"></svg>"
+            ),
+            Ok((120.5, 80.))
+        );
+        assert_eq!(
+            svg_size("<svg width=\"40\" height=\"30\"><rect width=\"9\" height=\"9\"/></svg>"),
+            Ok((40., 30.))
+        );
     }
 
     #[test]

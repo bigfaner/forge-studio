@@ -32,7 +32,7 @@ pub fn render(cx: &App, source: &str) -> AnyElement {
         theme_hash: theme.token_hash(),
     };
     if let Some(cached) = cache_get(&key) {
-        return svg_element(cached);
+        return svg_element(cached, source, cx);
     }
     match classify(source) {
         Verdict::Unsupported(reason) => {
@@ -42,7 +42,7 @@ pub fn render(cx: &App, source: &str) -> AnyElement {
             Ok(svg) => {
                 let image = Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()));
                 cache_put(key, Arc::clone(&image));
-                svg_element(image)
+                svg_element(image, source, cx)
             }
             Err(reason) => fallback_element(cx, source, &reason),
         },
@@ -64,22 +64,22 @@ fn hash(source: &str) -> u64 {
     hasher.finish()
 }
 
-fn svg_element(image: Arc<Image>) -> AnyElement {
-    let (width, height) = match std::str::from_utf8(&image.bytes) {
-        Ok(svg) => svg_size(svg),
-        Err(_) => svg_size(""),
-    };
-    div()
-        .id("diagram-scroll")
-        .overflow_x_scrollbar()
-        .child(
-            img(image)
-                .min_w(px(width))
-                .w_full()
-                .aspect_ratio(width / height)
-                .object_fit(ObjectFit::Contain),
-        )
-        .into_any_element()
+fn svg_element(image: Arc<Image>, source: &str, cx: &App) -> AnyElement {
+    let svg = std::str::from_utf8(&image.bytes).unwrap_or("");
+    match svg_size(svg) {
+        Ok((width, height)) => div()
+            .id("diagram-scroll")
+            .overflow_x_scrollbar()
+            .child(
+                img(image)
+                    .min_w(px(width))
+                    .w_full()
+                    .aspect_ratio(width / height)
+                    .object_fit(ObjectFit::Contain),
+            )
+            .into_any_element(),
+        Err(reason) => fallback_element(cx, source, &reason),
+    }
 }
 
 #[cfg(test)]
