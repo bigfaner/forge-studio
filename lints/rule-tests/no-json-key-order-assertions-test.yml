@@ -1,0 +1,36 @@
+id: no-json-key-order-assertions
+valid:
+  - |
+    fn value_comparison_is_allowed() {
+        // 解析为 Value 按值比较，键序无关——推荐形态。
+        let value: serde_json::Value = serde_json::from_str(receipt).unwrap();
+        assert_eq!(value, serde_json::json!({ "b": 2, "a": 1 }));
+        assert_eq!(json_object_after(&receipt, "evidence:"), serde_json::json!({ "face": "ui" }));
+    }
+  - |
+    fn non_json_literals_are_allowed() {
+        assert!(receipt.contains("\"acCount\":1"), "{receipt}");
+        assert!(text.contains("prefix {\"not json"), "{text}");
+        assert_eq!(name, "serde_json::to_string", "名字可含 JSON 片段");
+        assert_eq!(value.to_string(), "[]");
+    }
+  - |
+    fn to_string_result_substring_check_is_allowed() {
+        // contains 是键序无关的子串存在性检查，不在规则范围。
+        assert!(serde_json::to_string(&value).unwrap().contains("\"a\":"));
+    }
+invalid:
+  - |
+    fn contains_json_object_literal() {
+        assert!(
+            receipt.contains("evidence:{\"artifacts\":[\"<截图/报告路径>\"],\"face\":\"ui\"}"),
+            "{receipt}"
+        );
+    }
+  - |
+    fn assert_eq_on_serialized_string() {
+        assert_eq!(
+            serde_json::to_string(&value).unwrap(),
+            r#"{"artifacts":["<路径>"],"face":"ui"}"#
+        );
+    }

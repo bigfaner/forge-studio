@@ -1,0 +1,62 @@
+id: no-json-key-order-assertions
+snapshots:
+  "fn assert_eq_on_serialized_string() {\n    assert_eq!(\n        serde_json::to_string(&value).unwrap(),\n        r#\"{\"artifacts\":[\"<路径>\"],\"face\":\"ui\"}\"#\n    );\n}\n":
+    labels:
+    - source: |-
+        assert_eq!(
+                serde_json::to_string(&value).unwrap(),
+                r#"{"artifacts":["<路径>"],"face":"ui"}"#
+            )
+      style: primary
+      start: 42
+      end: 159
+    - source: assert_eq
+      style: secondary
+      start: 42
+      end: 51
+    - source: |-
+        (
+                serde_json::to_string(&value).unwrap(),
+                r#"{"artifacts":["<路径>"],"face":"ui"}"#
+            )
+      style: secondary
+      start: 52
+      end: 159
+    - source: |-
+        (
+                serde_json::to_string(&value).unwrap(),
+                r#"{"artifacts":["<路径>"],"face":"ui"}"#
+            )
+      style: secondary
+      start: 52
+      end: 159
+  "fn contains_json_object_literal() {\n    assert!(\n        receipt.contains(\"evidence:{\\\"artifacts\\\":[\\\"<截图/报告路径>\\\"],\\\"face\\\":\\\"ui\\\"}\"),\n        \"{receipt}\"\n    );\n}\n":
+    labels:
+    - source: |-
+        assert!(
+                receipt.contains("evidence:{\"artifacts\":[\"<截图/报告路径>\"],\"face\":\"ui\"}"),
+                "{receipt}"
+            )
+      style: primary
+      start: 40
+      end: 172
+    - source: assert
+      style: secondary
+      start: 40
+      end: 46
+    - source: |-
+        (
+                receipt.contains("evidence:{\"artifacts\":[\"<截图/报告路径>\"],\"face\":\"ui\"}"),
+                "{receipt}"
+            )
+      style: secondary
+      start: 47
+      end: 172
+    - source: |-
+        (
+                receipt.contains("evidence:{\"artifacts\":[\"<截图/报告路径>\"],\"face\":\"ui\"}"),
+                "{receipt}"
+            )
+      style: secondary
+      start: 47
+      end: 172

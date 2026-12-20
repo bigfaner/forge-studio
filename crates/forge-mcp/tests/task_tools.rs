@@ -13,7 +13,9 @@ use rmcp::model::InitializeResult;
 use rmcp::service::{RoleClient, RoleServer, RunningService, serve_directly};
 use serde_json::{Value, json};
 
-use support::{TestCanonicalize, TestClock, TestProbe, project_key_of, test_now};
+use support::{
+    TestCanonicalize, TestClock, TestProbe, json_object_after, project_key_of, test_now,
+};
 
 type ToolOutcome = Result<String, ToolError>;
 
@@ -1418,8 +1420,10 @@ async fn submit_preflight_returns_skeleton_writes_nothing_and_skeleton_settles()
         receipt.contains("\"unmet\":[\"ac_results\",\"evidence.face\",\"evidence.artifacts\"]"),
         "{receipt}"
     );
-    assert!(
-        receipt.contains("evidence:{\"artifacts\":[\"<截图/报告路径>\"],\"face\":\"ui\"}"),
+    // 键序随 serde_json preserve_order 漂移属合法，解析为 Value 按值比较。
+    assert_eq!(
+        json_object_after(&receipt, "evidence:"),
+        json!({ "face": "ui", "artifacts": ["<截图/报告路径>"] }),
         "{receipt}"
     );
     assert_eq!(settlement_count(&session), before, "preflight 不得写任何表");
@@ -1681,8 +1685,10 @@ async fn submit_missing_tier_evidence_copy_carries_minimal_shape() {
     .await
     .expect_err("internal-api 档缺证据应拒");
     assert_eq!(err.code, "ERR_RUNTIME_EVIDENCE_REQUIRED", "{err}");
-    assert!(
-        err.message.contains("最小形态：{\"artifacts\":[\"<集成测试路径>\"],\"tiers\":{\"integration\":[\"<集成测试路径>\"]}}"),
+    // 键序随 serde_json preserve_order 漂移属合法，解析为 Value 按值比较。
+    assert_eq!(
+        json_object_after(&err.message, "最小形态："),
+        json!({ "artifacts": ["<集成测试路径>"], "tiers": { "integration": ["<集成测试路径>"] } }),
         "{err}"
     );
 }

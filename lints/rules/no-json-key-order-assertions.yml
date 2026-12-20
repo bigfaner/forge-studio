@@ -1,0 +1,49 @@
+id: no-json-key-order-assertions
+language: Rust
+severity: error
+files:
+  - "crates/**/*.rs"
+  - "lints/**/*.rs"
+message: "测试禁止对多键 JSON 对象文本（含 {\" 开头的 JSON 字面量）或 serde_json::to_string(..) 结果做 assert!/assert_eq! 字符串断言"
+note: |
+  修复：serde_json `preserve_order` 特性随构建所选包集合（--workspace --all-features）开关，
+  JSON 对象键序在两种调用方式下漂移，硬编码任一键序的字符串断言都会在另一种方式下复发：
+  - `assert!(receipt.contains("evidence:{\"a\":1,\"b\":2}"))` → 解析为 `serde_json::Value` 后按值比较：
+    `assert_eq!(json_object_after(&receipt, "evidence:"), json!({"b": 2, "a": 1}));`
+  - `assert_eq!(serde_json::to_string(&v).unwrap(), r#"{"a":1,"b":2}"#)` →
+    `assert_eq!(v, json!({"b": 2, "a": 1}));`（Value 相等与键序无关，不弱化断言语义）
+  单键对象、数组与按键排序的规范形（canonical form）键序稳定，不在本规则范围。
+rule:
+  kind: macro_invocation
+  any:
+    # 宏实参含普通字符串内的多键 JSON 对象（{ 后跟转义引号 \"，转义引号只出现在字符串字面量内）
+    - all:
+        - has:
+            field: macro
+            regex: '^(?:core::)?assert(?:_eq)?$'
+        - has:
+            kind: token_tree
+            regex: '(?s)^\(.*\{\s*\\"'
+        - has:
+            kind: token_tree
+            regex: '(?s)^\(.*\\?":.*\\?":'
+    # 宏实参含以 JSON 对象开头的 raw 字符串字面量（r#"{" 形态）且为多键
+    - all:
+        - has:
+            field: macro
+            regex: '^(?:core::)?assert(?:_eq)?$'
+        - has:
+            kind: token_tree
+            regex: '(?s)^\(.*r#+?"\s*\{'
+        - has:
+            kind: token_tree
+            regex: '(?s)^\(.*":.*":'
+    # assert_eq! 的实参含 serde_json::to_string 调用（结果为键序随 preserve_order 漂移的 JSON 文本；
+    # assert! 下对 to_string 结果做 contains 的是键序无关的子串存在性检查，不在范围）
+    - all:
+        - has:
+            field: macro
+            regex: '^(?:core::)?assert_eq$'
+        - has:
+            kind: token_tree
+            regex: '(?s)^\(.*serde_json::to_string\s*\('

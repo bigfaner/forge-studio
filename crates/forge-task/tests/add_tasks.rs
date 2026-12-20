@@ -599,6 +599,7 @@ fn batch_context_object_passes_and_stores_object_json() {
             |row| row.get(0),
         )
         .expect("row");
+    // ast-grep-ignore: no-json-key-order-assertions —— context_json 规范形按键排序后存储，键序稳定
     assert_eq!(
         stored.as_deref(),
         Some(r#"{"DISCIPLINE":"dsh","FLAGS":"P1"}"#)

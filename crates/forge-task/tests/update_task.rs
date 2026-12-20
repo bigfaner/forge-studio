@@ -547,6 +547,7 @@ fn update_context_object_passes_and_stores_object_json() {
     let mut input = base("ctx-spec", &card.local_id);
     input.context_json = Some(r#"{"E2E_DEBT_SPECS":"specs/a.md","FLAGS":"P1"}"#);
     update_task(&conn, &clock, &input).expect("valid object context");
+    // ast-grep-ignore: no-json-key-order-assertions —— context_json 规范形按键排序后存储，键序稳定
     assert_eq!(
         field_of(&conn, &card.local_id, "context_json").as_deref(),
         Some(r#"{"E2E_DEBT_SPECS":"specs/a.md","FLAGS":"P1"}"#)

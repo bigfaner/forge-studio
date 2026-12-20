@@ -246,6 +246,7 @@ mod tests {
             Ok(_) => panic!("allow 非数组应报错"),
             Err(e) => assert_eq!(e.kind(), io::ErrorKind::InvalidData, "{e}"),
         }
+        // ast-grep-ignore: no-json-key-order-assertions —— 零写入检查，字面量为测试预置输入而非产品序列化
         assert_eq!(
             fs::read_to_string(&file).expect("读取"),
             r#"{"permissions":{"allow":"mcp(forge/*)"}}"#

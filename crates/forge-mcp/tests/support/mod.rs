@@ -274,3 +274,35 @@ pub(crate) fn ui_transition(session: &TestSession, slug: &str, to: SpecStatus, n
         )
         .expect("UI 流转失败");
 }
+
+/// 提取回执文本中 `marker` 后首个花括号平衡的 JSON 对象并解析为 `Value`，
+/// 供按键序无关的按值断言使用——serde_json `preserve_order` 特性随构建所选
+/// 包集合开关，回执内 JSON 对象键序会漂移，硬编码任一键序都会在另一种调用
+/// 方式下复发。值内含花括号的字符串会破坏平衡扫描，仅适用于占位/路径值。
+pub(crate) fn json_object_after(text: &str, marker: &str) -> Value {
+    let from = text
+        .find(marker)
+        .unwrap_or_else(|| panic!("回执缺少 {marker}：{text}"));
+    let open = from
+        + marker.len()
+        + text[from + marker.len()..].find('{').unwrap_or_else(|| {
+            panic!("回执 {marker} 后缺少 JSON 对象：{text}");
+        });
+    let mut depth = 0usize;
+    let mut close = None;
+    for (i, ch) in text[open..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(open + i + 1);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let raw = &text[open..close.expect("JSON 对象未闭合：{text}")];
+    serde_json::from_str(raw).expect("回执内 JSON 解析失败")
+}

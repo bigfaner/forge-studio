@@ -917,6 +917,8 @@ mod tests {
         AcAlignmentError, align_settled_criterion, align_submit_criteria, expected_shape,
         has_proper_prefix_pair, normalize_criterion,
     };
+    // min_evidence_json 键序随 preserve_order 特性漂移属合法，按 Value 相等（键序无关）断言
+    use serde_json::json;
 
     #[test]
     fn normalize_trims_and_folds_fullwidth() {
@@ -940,28 +942,28 @@ mod tests {
         let shape = expected_shape(&tiers(&["ui"]), 1);
         assert_eq!(shape.face, Some("ui"));
         assert_eq!(
-            shape.min_evidence_json().unwrap().to_string(),
-            r#"{"artifacts":["<截图/报告路径>"],"face":"ui"}"#
+            shape.min_evidence_json().unwrap(),
+            json!({"artifacts": ["<截图/报告路径>"], "face": "ui"})
         );
         let shape = expected_shape(&tiers(&["public-api"]), 1);
         assert_eq!(shape.face, Some("public-api"));
         assert_eq!(
-            shape.min_evidence_json().unwrap().to_string(),
-            r#"{"artifacts":["<截图/报告路径>"],"face":"public-api"}"#
+            shape.min_evidence_json().unwrap(),
+            json!({"artifacts": ["<截图/报告路径>"], "face": "public-api"})
         );
         let shape = expected_shape(&tiers(&["internal-api"]), 2);
         assert_eq!(shape.face, None);
         assert!(shape.needs_integration);
         assert_eq!(
-            shape.min_evidence_json().unwrap().to_string(),
-            r#"{"artifacts":["<集成测试路径>"],"tiers":{"integration":["<集成测试路径>"]}}"#
+            shape.min_evidence_json().unwrap(),
+            json!({"artifacts": ["<集成测试路径>"], "tiers": {"integration": ["<集成测试路径>"]}})
         );
         let shape = expected_shape(&tiers(&["function"]), 1);
         assert_eq!(shape.face, None);
         assert!(shape.needs_unit);
         assert_eq!(
-            shape.min_evidence_json().unwrap().to_string(),
-            r#"{"artifacts":["<单测路径>"],"tiers":{"unit":["<单测路径>"]}}"#
+            shape.min_evidence_json().unwrap(),
+            json!({"artifacts": ["<单测路径>"], "tiers": {"unit": ["<单测路径>"]}})
         );
         let shape = expected_shape(&tiers(&["chore"]), 0);
         assert_eq!(shape.face, None);
@@ -980,8 +982,8 @@ mod tests {
         assert_eq!(shape.face, Some("ui"));
         assert!(shape.needs_unit);
         assert_eq!(
-            shape.min_evidence_json().unwrap().to_string(),
-            r#"{"artifacts":["<截图/报告路径>","<单测路径>"],"face":"ui","tiers":{"unit":["<单测路径>"]}}"#
+            shape.min_evidence_json().unwrap(),
+            json!({"artifacts": ["<截图/报告路径>", "<单测路径>"], "face": "ui", "tiers": {"unit": ["<单测路径>"]}})
         );
     }
 
