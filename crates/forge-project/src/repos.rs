@@ -199,6 +199,8 @@ pub(crate) struct ResolveWrite<'a> {
     pub project_key: &'a str,
     pub status: BugStatus,
     pub commit_hash: Option<&'a str>,
+    pub worktree: Option<&'a str>,
+    pub branch: Option<&'a str>,
     pub unresolved_reason: Option<&'a str>,
     pub fix_approach: Option<&'a str>,
     pub close_kind: Option<CloseKind>,
@@ -215,15 +217,18 @@ pub(crate) fn resolve_bug_if_open(
 ) -> rusqlite::Result<usize> {
     conn.execute(
         "UPDATE project_bugs SET
-        bug_status = ?3, commit_hash = ?4, unresolved_reason = ?5, fix_approach = ?6,
-        close_kind = ?7, close_reason = ?8, duplicate_of = ?9,
-        fix_session_id = ?10, fixer = ?11, updated_at = ?12
+        bug_status = ?3, commit_hash = ?4, worktree = ?5, branch = ?6,
+        unresolved_reason = ?7, fix_approach = ?8,
+        close_kind = ?9, close_reason = ?10, duplicate_of = ?11,
+        fix_session_id = ?12, fixer = ?13, updated_at = ?14
     WHERE id = ?1 AND project_key = ?2 AND bug_status = 'open'",
         params![
             write.bug_id,
             write.project_key,
             write.status.as_str(),
             write.commit_hash,
+            write.worktree,
+            write.branch,
             write.unresolved_reason,
             write.fix_approach,
             write.close_kind.map(CloseKind::as_str),

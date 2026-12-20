@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use forge_db::SharedConn;
@@ -173,6 +173,7 @@ pub struct BugService {
     conn: SharedConn,
     runner: Arc<dyn CommandRunner>,
     clock: Arc<dyn Clock>,
+    git_cwd: Option<PathBuf>,
     on_git_soft_fail: Option<GitSoftFailSink>,
     tx_write_probe: Option<TxWriteProbe>,
 }
@@ -190,6 +191,7 @@ impl BugService {
             conn: Arc::new(Mutex::new(conn)),
             runner,
             clock,
+            git_cwd: Some(forge_root.to_path_buf()),
             on_git_soft_fail: None,
             tx_write_probe: None,
         })
@@ -204,6 +206,7 @@ impl BugService {
             conn,
             runner,
             clock,
+            git_cwd: None,
             on_git_soft_fail: None,
             tx_write_probe: None,
         }
@@ -306,6 +309,19 @@ impl BugService {
         })
     }
 
+    fn fix_evidence_for(&self, input: &ResolveBugInput) -> crate::git::FixEvidence {
+        if input.outcome != BugOutcome::Fixed {
+            return crate::git::FixEvidence::default();
+        }
+        let hash = trimmed_field(input.commit_hash.as_deref()).unwrap_or_default();
+        crate::git::resolve_fix_evidence(
+            self.runner.as_ref(),
+            self.git_cwd.as_deref(),
+            hash,
+            &|message| self.trace_git_soft_fail(message),
+        )
+    }
+
     pub fn update_bug(
         &self,
         input: &UpdateBugInput,
@@ -352,12 +368,14 @@ impl BugService {
         session: &SessionContext,
     ) -> Result<BugCard, ProjectError> {
         validate_resolve_input(input)?;
+        let evidence = self.fix_evidence_for(input);
         let mut conn = self.lock_conn()?;
         let now = self.now();
 
         let outcome = resolve_in_tx(
             &mut conn,
             input,
+            &evidence,
             session.session_id.as_deref(),
             session.reporter_override.as_deref(),
             &now,
@@ -713,18 +731,28 @@ fn update_in_open_transaction(
 fn resolve_in_tx(
     conn: &mut Connection,
     input: &ResolveBugInput,
+    evidence: &crate::git::FixEvidence,
     session_id: Option<&str>,
     fixer_override: Option<&str>,
     now: &str,
     probe: Option<&TxWriteProbe>,
 ) -> Result<(), ProjectError> {
     begin_immediate(conn)?;
-    resolve_in_open_transaction(conn, input, session_id, fixer_override, now, probe)
+    resolve_in_open_transaction(
+        conn,
+        input,
+        evidence,
+        session_id,
+        fixer_override,
+        now,
+        probe,
+    )
 }
 
 fn resolve_in_open_transaction(
     conn: &Connection,
     input: &ResolveBugInput,
+    evidence: &crate::git::FixEvidence,
     session_id: Option<&str>,
     fixer_override: Option<&str>,
     now: &str,
@@ -756,6 +784,8 @@ fn resolve_in_open_transaction(
             project_key: &input.project_key,
             status: terminal_status(input.outcome),
             commit_hash,
+            worktree: evidence.worktree.as_deref(),
+            branch: evidence.branch.as_deref(),
             unresolved_reason,
             fix_approach,
             close_kind: input.close_kind,
@@ -776,6 +806,8 @@ fn resolve_in_open_transaction(
     let mut fields_changed = vec!["bug_status".to_owned()];
     for (field, present) in [
         ("commit_hash", commit_hash.is_some()),
+        ("worktree", evidence.worktree.is_some()),
+        ("branch", evidence.branch.is_some()),
         ("fix_approach", fix_approach.is_some()),
         ("unresolved_reason", unresolved_reason.is_some()),
         ("close_kind", input.close_kind.is_some()),

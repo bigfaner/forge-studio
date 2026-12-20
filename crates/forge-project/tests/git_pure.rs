@@ -1,6 +1,6 @@
-//! commit_hash 形态校验单元测试（40 位小写十六进制，short 拒收为 typed 码）。
+//! commit_hash 形态校验与 worktree porcelain 解析单元测试。
 
-use forge_project::git::{COMMIT_HASH_RE, validate_commit_hash};
+use forge_project::git::{COMMIT_HASH_RE, parse_worktree_porcelain, validate_commit_hash};
 
 const FULL_HASH: &str = "0123456789abcdef0123456789abcdef01234567";
 
@@ -42,4 +42,43 @@ fn uppercase_and_non_hex_are_rejected_with_typed_code() {
             .code(),
         "ERR_BUG_COMMIT_HASH_INVALID"
     );
+}
+
+const PORCELAIN: &str = "worktree Z:\\repo\n\
+HEAD 0123456789abcdef0123456789abcdef01234567\n\
+branch refs/heads/main\n\
+\n\
+worktree Z:\\repo\\.forge\\worktrees\\plugins\n\
+HEAD cccccccccccccccccccccccccccccccccccccccc\n\
+branch refs/heads/plugins\n\
+\n\
+worktree Z:\\bare\n\
+bare\n\
+\n\
+worktree Z:\\detached\n\
+HEAD dddddddddddddddddddddddddddddddddddddddd\n\
+detached\n";
+
+#[test]
+fn porcelain_blocks_parse_into_entries_with_short_branch() {
+    let entries = parse_worktree_porcelain(PORCELAIN);
+    assert_eq!(entries.len(), 4);
+    assert_eq!(entries[0].path, r"Z:\repo");
+    assert_eq!(entries[0].head, "0123456789abcdef0123456789abcdef01234567");
+    assert_eq!(entries[0].branch.as_deref(), Some("main"));
+    assert_eq!(entries[1].branch.as_deref(), Some("plugins"));
+}
+
+#[test]
+fn porcelain_bare_and_detached_entries_have_no_branch() {
+    let entries = parse_worktree_porcelain(PORCELAIN);
+    assert_eq!(entries[2].branch, None);
+    assert_eq!(entries[3].branch, None);
+    assert_eq!(entries[3].head, "dddddddddddddddddddddddddddddddddddddddd");
+}
+
+#[test]
+fn porcelain_empty_output_yields_no_entries() {
+    assert_eq!(parse_worktree_porcelain("").len(), 0);
+    assert_eq!(parse_worktree_porcelain("\n\n").len(), 0);
 }
