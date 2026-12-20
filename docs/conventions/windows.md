@@ -1,10 +1,10 @@
 # 本机与平台（Windows / macOS / Linux）
 
-## 跨平台与子进程
+## 跨平台与子进程纪律
 
 - 路径分隔符、大小写、相对路径与符号链接/目录联接须兼容 Windows / macOS / Linux；平台专有命令与大小写归一显式隔离在 `#[cfg(windows)]` / `#[cfg(unix)]`。
 - 外部命令一律传参数数组，禁 `cmd /c` 壳包装与字符串拼接。
-- Windows 桌面/无控制台父进程下起子进程须 `CREATE_NO_WINDOW`，退出整树回收。
+- Windows 桌面/无控制台父进程下起子进程须 `CREATE_NO_WINDOW` 且退出整树回收。
 
 ## PowerShell
 

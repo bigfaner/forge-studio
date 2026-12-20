@@ -1,7 +1,7 @@
 # 质量门与走查
 
 <a id="walkthrough"></a>
-## 构建档位（先选对再跑）
+## 构建档位（先选对档位再跑，不要跑错再改）
 
 - 日常开发走查：`cargo test -p forge-ui --profile walkthrough --test visual_walkthrough -- --run`（继承 release、opt-level 1，热态 2s，画面像素等价）。
 - 最终取证截图与性能取证：加 `--release`。
@@ -14,11 +14,11 @@
 
 - 质量门的执行单位是改动面，不是任务数：任务卡内按其受影响的模块 / 目录收窄执行一次（如 `cargo gate -p <改动 crate>`）；全量门禁只在整批收口或合并点跑一次。
 - 提交前跑 `cargo gate` 全绿；任务循环收尾跑一次不带参数的全量。
-- **有红项时只复跑汇总里「只复跑失败项」列出的命令，修一项跑一项**；不读输出整套重跑属无效动作。
+- **gate 有红项时只复跑汇总里「只复跑失败项」列出的命令，修一项跑一项**；不读输出整套重跑属无效动作。
 - 质量门与任务一律 run-once，禁用 `--watch`。
 - 迭代中只用 `cargo check -p` 与 `cargo test -p <crate> <过滤>`，不跑全量；不自设 `CARGO_TARGET_DIR`。
 - 参数见 `cargo gate -h`，明细见 `lints/README.md`，新增流程见 `lints/AGENTS.md`。
 
 ## 后台编译与文件锁
 
-后台 cargo 编译未结束时，不编辑正在被编译的 crate 的源文件：rustc 持有源文件句柄，写入报 `ReplaceFileW EIO` 时**不重试同一文件、不长睡眠**——先改别的文件，等编译结束再回来。锁源处理见 `windows.md`。
+后台 cargo 编译未结束时，不编辑正在被编译的 crate 的源文件：rustc 此期间持有源文件句柄，写入会报 `ReplaceFileW EIO` 时**不重试同一文件、不长睡眠**——先改别的文件，等编译结束再回来。锁源处理见 `windows.md`。
