@@ -1,6 +1,7 @@
 mod alert;
 mod clipboard;
 mod description;
+mod detail;
 mod dialog;
 mod empty;
 mod entry;
@@ -14,6 +15,9 @@ mod text;
 pub use alert::{danger_alert, warning_alert};
 pub use clipboard::copy_button;
 pub use description::{FrontmatterEntry, frontmatter_table, markdown_block, split_frontmatter};
+pub use detail::{
+    DetailAction, agent_render_block, detail_badges, detail_head, entry_toggle, install_pick_row,
+};
 pub use dialog::dialog_footer_buttons;
 pub use empty::empty_state;
 pub use entry::{EntryCard, entry_card};

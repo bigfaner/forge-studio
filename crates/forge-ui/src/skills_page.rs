@@ -7,13 +7,11 @@ use forge_agents::install::{AssetEnv, SkillRef, install_skill};
 use forge_agents::{AGENTS, Agent, SKILLS, ViewStatus};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::select::{SelectEvent, SelectState};
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
@@ -21,11 +19,10 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FontWeight,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled, Subscription, TestSupportExt as _, Window, div, px,
+    MouseUpEvent, ParentElement as _, Render, SharedString, Styled, Subscription,
+    TestSupportExt as _, Window, div, px,
 };
 
-use crate::Studio;
 use crate::catalog::{self, Entry};
 use crate::pages::{NavEvent, PageSeed};
 use crate::widgets;
@@ -539,7 +536,11 @@ impl std::fmt::Debug for SkillsPage {
 
 impl EventEmitter<NavEvent> for SkillsPage {}
 
-pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entity<SkillsPage> {
+pub fn build<W: 'static>(
+    window: &mut Window,
+    cx: &mut Context<W>,
+    seed: &PageSeed,
+) -> Entity<SkillsPage> {
     let entries = catalog::skills();
     let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索技能…"));
     let name_input =
@@ -648,6 +649,21 @@ fn skill_source(name: &str) -> Option<&'static str> {
         .map(|(_, source)| *source)
 }
 
+fn skill_agent_render_parts(
+    view: &forge_agents::SkillView,
+) -> (Option<String>, Vec<(String, String)>) {
+    match &view.status {
+        ViewStatus::Unavailable(reason) => (Some(reason.clone()), Vec::new()),
+        ViewStatus::Ready => (
+            None,
+            view.files
+                .iter()
+                .map(|file| (file.rel_path.clone(), file.text.clone()))
+                .collect(),
+        ),
+    }
+}
+
 pub fn view_source_files(
     entry: &Entry,
     forge_home: &Path,
@@ -671,165 +687,6 @@ pub fn view_source_files(
     }
 }
 
-fn agent_render_block(cx: &App, view: &forge_agents::SkillView) -> AnyElement {
-    let theme = cx.theme();
-    let mono = theme.mono_font_family.clone();
-    let muted = theme.muted_foreground;
-    match &view.status {
-        ViewStatus::Unavailable(reason) => widgets::mono_text_block(cx, reason).into_any_element(),
-        ViewStatus::Ready => v_flex()
-            .children(view.files.iter().map(|file| {
-                v_flex()
-                    .child(
-                        div()
-                            .font_family(mono.clone())
-                            .text_size(px(11.5))
-                            .text_color(muted)
-                            .px(px(16.))
-                            .py(px(6.))
-                            .child(file.rel_path.clone()),
-                    )
-                    .child(widgets::mono_text_lines(cx, &file.text))
-            }))
-            .into_any_element(),
-    }
-}
-
-type DetailAction = dyn Fn(&Entry, &mut Window, &mut App);
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "详情头把名称、徽标、摘要与动作按钮排成一行，拆分会散落排布上下文"
-)]
-fn detail_head(
-    cx: &App,
-    root: &Path,
-    entry: &Entry,
-    busy: bool,
-    on_delete: &std::rc::Rc<DetailAction>,
-    on_install: &std::rc::Rc<DetailAction>,
-    on_edit: &std::rc::Rc<DetailAction>,
-) -> AnyElement {
-    let theme = cx.theme();
-    let mono = theme.mono_font_family.clone();
-    let muted = theme.muted_foreground;
-    let popover = theme.popover;
-    let border = theme.border;
-    let builtin = entry.origin == catalog::Origin::Builtin;
-    let uninstalling = !pending_uninstall_agents(entry).is_empty();
-    let install_id = SharedString::from(format!("skill-install-{}", entry.name));
-    let delete_id = SharedString::from(format!("skill-delete-{}", entry.name));
-    let edit_id = SharedString::from(format!("skill-edit-{}", entry.name));
-    let install_disabled = busy || (!builtin && !entry.enabled && !uninstalling);
-    let entry = entry.clone();
-    let entry_for_delete = entry.clone();
-    let entry_for_edit = entry.clone();
-    let on_delete = std::rc::Rc::clone(on_delete);
-    let on_install = std::rc::Rc::clone(on_install);
-    let on_edit = std::rc::Rc::clone(on_edit);
-    let digest_row = h_flex()
-        .gap_1()
-        .when_some(entry.canonical.as_deref(), |row, digest| {
-            let prefix: String = digest.chars().take(8).collect();
-            row.child(
-                div()
-                    .font_family(mono.clone())
-                    .text_size(px(10.5))
-                    .text_color(muted)
-                    .child(format!("sha {prefix}")),
-            )
-        })
-        .when(!builtin && !entry.enabled, |row| {
-            row.child(
-                div()
-                    .text_size(px(10.5))
-                    .text_color(muted)
-                    .child("已禁用，启用后可安装"),
-            )
-        });
-    h_flex()
-        .flex_shrink_0()
-        .flex_wrap()
-        .px(px(16.))
-        .py(px(12.))
-        .gap_2()
-        .bg(popover)
-        .border_b_1()
-        .border_color(border)
-        .child(
-            div()
-                .font_family(mono)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(15.))
-                .child(entry.name.clone()),
-        )
-        .when(builtin, |head| {
-            head.child(widgets::install_badges(
-                cx,
-                &skill_badges(root, &entry.name),
-            ))
-        })
-        .when(!builtin, |head| {
-            head.child(widgets::status_pills(
-                cx,
-                &catalog::agent_display_names(),
-                &entry.statuses,
-            ))
-        })
-        .child(digest_row)
-        .child(
-            h_flex()
-                .ml_auto()
-                .items_center()
-                .gap_2()
-                .when(!builtin, |row| {
-                    row.child(
-                        Button::new(edit_id)
-                            .small()
-                            .ghost()
-                            .label("编辑")
-                            .disabled(busy)
-                            .on_click({
-                                let on_edit = std::rc::Rc::clone(&on_edit);
-                                let entry = entry_for_edit.clone();
-                                move |_, window, cx| on_edit(&entry, window, cx)
-                            }),
-                    )
-                })
-                .child(
-                    Button::new(install_id)
-                        .small()
-                        .primary()
-                        .label(if uninstalling {
-                            "从 Agent 卸载"
-                        } else {
-                            "安装到 Agent"
-                        })
-                        .disabled(install_disabled)
-                        .on_click({
-                            let on_install = std::rc::Rc::clone(&on_install);
-                            let entry = entry.clone();
-                            move |_, window, cx| on_install(&entry, window, cx)
-                        }),
-                )
-                .when(!builtin, |row| {
-                    row.child(
-                        Button::new(delete_id)
-                            .small()
-                            .danger()
-                            .label("删除")
-                            .disabled(busy)
-                            .on_click({
-                                let on_delete = std::rc::Rc::clone(&on_delete);
-                                let entry = entry_for_delete.clone();
-                                move |_, window, cx| on_delete(&entry, window, cx)
-                            }),
-                    )
-                }),
-        )
-        .into_any_element()
-}
-
 #[must_use]
 pub fn enabled_message(name: &str, enabled: bool) -> String {
     if enabled {
@@ -839,76 +696,27 @@ pub fn enabled_message(name: &str, enabled: bool) -> String {
     }
 }
 
-fn entry_toggle(page: Entity<SkillsPage>, name: String, enabled: bool) -> AnyElement {
-    Switch::new(SharedString::from(format!("skill-toggle-{name}")))
-        .small()
-        .checked(enabled)
-        .tooltip("启用/禁用")
-        .on_click(move |checked: &bool, window, cx: &mut App| {
-            page.update(cx, |_page, cx| {
-                SkillsPage::toggle_enabled(&name, *checked, window, cx);
-            });
-        })
-        .into_any_element()
+fn toggle_enabled_action(
+    page: Entity<SkillsPage>,
+    name: String,
+) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+    move |checked: &bool, window, cx: &mut App| {
+        page.update(cx, |_, cx| {
+            SkillsPage::toggle_enabled(&name, *checked, window, cx);
+        });
+    }
 }
-#[expect(
-    clippy::too_many_arguments,
-    reason = "对话框行是纯渲染函数，参数均为渲染所需上下文"
-)]
-fn install_pick_row(
+
+fn pick_agent_action(
     page: &gpui_kit::WeakEntity<SkillsPage>,
     ix: usize,
-    agent: &'static str,
-    enabled: bool,
-    checked: bool,
-    status: Option<EntryStatus>,
-    border: gpui_kit::Hsla,
-    cx: &mut App,
-) -> AnyElement {
-    let pick = {
-        let page = page.clone();
-        move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
-            page.update(cx, |page, cx| page.pick_agent(ix, cx)).ok();
-        }
-    };
-    let mut row = h_flex()
-        .flex_shrink_0()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .px(px(10.))
-        .py(px(6.))
-        .rounded(px(6.))
-        .border_1()
-        .border_color(border)
-        .id(SharedString::from(format!("skill-install-row-{ix}")));
-    if enabled {
-        row = row.cursor_pointer().on_click(pick.clone());
+) -> impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + Clone + 'static {
+    let page = page.clone();
+    move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
+        page.update(cx, |page, cx| page.pick_agent(ix, cx)).ok();
     }
-    if enabled {
-        row = row.child(
-            Checkbox::new(SharedString::from(format!("skill-install-opt-{ix}")))
-                .small()
-                .label(agent)
-                .checked(checked),
-        );
-    } else {
-        row = row.child(
-            div()
-                .text_size(px(12.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(agent),
-        );
-    }
-    if let Some(status) = status {
-        row = row.child(widgets::pill(
-            cx,
-            widgets::status_pill_variant(status),
-            widgets::status_word(status),
-        ));
-    }
-    row.into_any_element()
 }
+
 impl SkillsPage {
     fn render_toolbar(
         &mut self,
@@ -1323,14 +1131,15 @@ impl SkillsPage {
                         .as_ref()
                         .map(|pick| pick.selected.contains(&ix))
                 });
-                body = body.child(install_pick_row(
-                    &page,
+                body = body.child(widgets::install_pick_row(
+                    "skill",
                     ix,
                     agent,
                     enabled,
                     checked.unwrap_or(false),
                     statuses.get(ix).copied(),
                     border,
+                    pick_agent_action(&page, ix),
                     cx,
                 ));
             }
@@ -1572,8 +1381,14 @@ impl SkillsPage {
                 };
                 let page_toggle = cx.entity();
                 let enabled = entry.enabled;
-                let toggle =
-                    (!builtin).then(|| entry_toggle(page_toggle.clone(), name.clone(), enabled));
+                let toggle = (!builtin).then(|| {
+                    let name = name.clone();
+                    widgets::entry_toggle(
+                        SharedString::from(format!("skill-toggle-{name}")),
+                        enabled,
+                        toggle_enabled_action(page_toggle, name),
+                    )
+                });
                 let active = selected.as_deref() == Some(name.as_str());
                 widgets::entry_card(
                     cx,
@@ -1908,7 +1723,7 @@ impl SkillsPage {
         let busy = self.state.busy;
         let page = cx.entity().downgrade();
         let page_delete = page.clone();
-        let open_delete: std::rc::Rc<DetailAction> =
+        let open_delete: std::rc::Rc<widgets::DetailAction> =
             std::rc::Rc::new(move |entry: &Entry, window, cx| {
                 let _ = page_delete.upgrade().map(|page| {
                     page.update(cx, |page, cx| {
@@ -1917,7 +1732,7 @@ impl SkillsPage {
                 });
             });
         let page_install = page.clone();
-        let open_install: std::rc::Rc<DetailAction> =
+        let open_install: std::rc::Rc<widgets::DetailAction> =
             std::rc::Rc::new(move |entry: &Entry, window, cx| {
                 let _ = page_install.upgrade().map(|page| {
                     page.update(cx, |page, cx| {
@@ -1926,7 +1741,7 @@ impl SkillsPage {
                 });
             });
         let page_edit = page.clone();
-        let open_edit: std::rc::Rc<DetailAction> =
+        let open_edit: std::rc::Rc<widgets::DetailAction> =
             std::rc::Rc::new(move |entry: &Entry, window, cx| {
                 let _ = page_edit.upgrade().map(|page| {
                     page.update(cx, |page, cx| {
@@ -1934,14 +1749,22 @@ impl SkillsPage {
                     });
                 });
             });
-        let head = detail_head(
+        let builtin = entry.origin == catalog::Origin::Builtin;
+        let badges = widgets::detail_badges(
             cx,
-            root,
+            builtin,
+            || skill_badges(root, &entry.name),
+            &entry.statuses,
+        );
+        let head = widgets::detail_head(
+            cx,
+            "skill",
             &entry,
             busy,
-            &open_delete,
-            &open_install,
-            &open_edit,
+            badges,
+            Some(open_edit),
+            Some(open_delete),
+            open_install,
         );
         let files = match view_source_files(&entry, &catalog::forge_home()) {
             Ok(files) => files,
@@ -1988,7 +1811,10 @@ impl SkillsPage {
         let content = match view {
             SkillView::Source => widgets::mono_text_block(cx, source).into_any_element(),
             SkillView::MarkdownPreview => widgets::markdown_block(cx, source),
-            SkillView::AgentRender => agent_render_block(cx, &skill_view),
+            SkillView::AgentRender => {
+                let (unavailable, files) = skill_agent_render_parts(&skill_view);
+                widgets::agent_render_block(cx, unavailable, &files)
+            }
         };
         let detail = v_flex()
             .flex_1()
@@ -2238,6 +2064,7 @@ impl Render for SkillsPage {
 mod tests {
     use super::*;
     use crate::pages::SelectionKind;
+    use gpui_kit::test::TestWindowExt as _;
 
     fn entry(name: &str, description: &str) -> Entry {
         Entry {
@@ -2871,5 +2698,366 @@ mod tests {
             name: "to-spec".into(),
         };
         assert_eq!(event.selection, SelectionKind::Skill);
+    }
+    const ROUTING_MARKER: &str = "FORGE_ROUTING_ISOLATED";
+
+    fn require_isolated() -> bool {
+        std::env::var_os(ROUTING_MARKER).is_some()
+    }
+
+    struct WallClock;
+
+    impl forge_infra::ports::Clock for WallClock {
+        fn now(&self) -> chrono::DateTime<Utc> {
+            Utc::now()
+        }
+    }
+
+    fn temp_forge_home() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("home tempdir");
+        std::fs::create_dir_all(dir.path().join("db").join("forge")).expect("创建临时库目录");
+        forge_mcp::db::open_forge_db(dir.path(), &WallClock).expect("临时 FORGE_HOME 建库失败");
+        dir
+    }
+
+    const ROUTING_TESTS: [&str; 4] = [
+        "skills_page::tests::detail_head_edit_callback_routes_to_page_edit",
+        "skills_page::tests::install_pick_row_callback_routes_to_page_pick",
+        "skills_page::tests::entry_toggle_callback_routes_to_page_toggle",
+        "skills_page::tests::agent_render_block_maps_page_view_into_render",
+    ];
+
+    #[test]
+    fn routing_callbacks_run_in_isolated_process() {
+        let home = temp_forge_home();
+        let exe = std::env::current_exe().expect("定位测试可执行文件");
+        for name in ROUTING_TESTS {
+            let status = std::process::Command::new(&exe)
+                .arg("--exact")
+                .arg(name)
+                .arg("--nocapture")
+                .env(ROUTING_MARKER, "1")
+                .env("FORGE_HOME", home.path())
+                .env("USERPROFILE", home.path())
+                .env("HOME", home.path())
+                .status()
+                .expect("启动隔离子进程");
+            assert!(status.success(), "路由单测 {name} 在隔离进程内失败");
+        }
+    }
+
+    fn open_page_window<V: Render + 'static>(
+        cx: &mut gpui_kit::TestAppContext,
+        seed: &PageSeed,
+        make_probe: impl FnOnce(&Entity<SkillsPage>) -> V,
+    ) -> (
+        gpui_kit::WindowHandle<gpui_kit::component::Root>,
+        Entity<SkillsPage>,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::apply_studio_theme(cx);
+        });
+        let mut page = None;
+        let window = cx.add_window(|window, cx| {
+            let page_entity = build(window, cx, seed);
+            let view = make_probe(&page_entity);
+            let view = cx.new(|_| view);
+            page = Some(page_entity);
+            gpui_kit::component::Root::new(view, window, cx)
+        });
+        let page = page.expect("页面实体应在开窗时构造");
+        (window, page)
+    }
+
+    fn click_in_window(
+        window: gpui_kit::WindowHandle<gpui_kit::component::Root>,
+        id: impl Into<gpui_kit::ElementId>,
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        })
+        .expect("窗口内点击失败");
+    }
+
+    struct HeadProbe {
+        page: Entity<SkillsPage>,
+        entry: Entry,
+    }
+
+    #[gpui_kit::test]
+    fn detail_head_edit_callback_routes_to_page_edit(cx: &mut gpui_kit::TestAppContext) {
+        if !require_isolated() {
+            return;
+        }
+        let home = catalog::forge_home();
+        let name = "route-skill";
+        let mut files = BTreeMap::new();
+        files.insert(
+            PathBuf::from("SKILL.md"),
+            format!("---\nname: {name}\ndescription: 路由\n---\n\n正文").into_bytes(),
+        );
+        capabilities::create_skill(&home, name).expect("create skill");
+        capabilities::save_skill(&home, name, &files).expect("save skill");
+        let entry = Entry {
+            name: name.to_string(),
+            description: "路由".to_string(),
+            origin: catalog::Origin::Custom,
+            enabled: true,
+            canonical: None,
+            statuses: Vec::new(),
+        };
+        let (window, page) =
+            open_page_window(cx, &PageSeed { selection: None }, |page| HeadProbe {
+                page: page.clone(),
+                entry: entry.clone(),
+            });
+        click_in_window(window, SharedString::from("skill-edit-route-skill"), cx);
+        let edit = page
+            .read_with(cx, |page, _| page.state.edit.clone())
+            .expect("点击编辑按钮应进入编辑态");
+        assert!(!edit.is_new);
+        assert_eq!(edit.name, name);
+        assert_eq!(
+            edit.files.get(Path::new("SKILL.md")).map(String::as_str),
+            Some(format!("---\nname: {name}\ndescription: 路由\n---\n\n正文").as_str())
+        );
+    }
+
+    fn page_edit_action(
+        page: &gpui_kit::WeakEntity<SkillsPage>,
+    ) -> std::rc::Rc<widgets::DetailAction> {
+        let page = page.clone();
+        std::rc::Rc::new(move |entry: &Entry, window, cx| {
+            let _ = page.upgrade().map(|page| {
+                page.update(cx, |page, cx| {
+                    page.begin_existing(&entry.name, window, cx);
+                });
+            });
+        })
+    }
+
+    fn page_install_action(
+        page: &gpui_kit::WeakEntity<SkillsPage>,
+    ) -> std::rc::Rc<widgets::DetailAction> {
+        let page = page.clone();
+        std::rc::Rc::new(move |entry: &Entry, window, cx| {
+            let _ = page.upgrade().map(|page| {
+                page.update(cx, |page, cx| {
+                    page.open_install_dialog(&entry.name, window, cx);
+                });
+            });
+        })
+    }
+
+    impl Render for HeadProbe {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let on_edit = page_edit_action(&self.page.downgrade());
+            let on_install = page_install_action(&self.page.downgrade());
+            let badges = div().into_any_element();
+            widgets::detail_head(
+                cx,
+                "skill",
+                &self.entry,
+                false,
+                badges,
+                Some(on_edit),
+                None,
+                on_install,
+            )
+        }
+    }
+
+    struct PickProbe {
+        page: Entity<SkillsPage>,
+    }
+
+    impl Render for PickProbe {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let border = cx.theme().border;
+            let agents = catalog::agent_display_names();
+            let mut body = v_flex();
+            for (ix, agent) in agents.iter().copied().enumerate().take(2) {
+                let checked = self
+                    .page
+                    .read(cx)
+                    .state
+                    .install_pick
+                    .as_ref()
+                    .is_some_and(|pick| pick.selected.contains(&ix));
+                let page = self.page.downgrade();
+                body = body.child(widgets::install_pick_row(
+                    "skill",
+                    ix,
+                    agent,
+                    true,
+                    checked,
+                    None,
+                    border,
+                    move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
+                        page.update(cx, |page, cx| page.pick_agent(ix, cx)).ok();
+                    },
+                    cx,
+                ));
+            }
+            body
+        }
+    }
+
+    #[gpui_kit::test]
+    fn install_pick_row_callback_routes_to_page_pick(cx: &mut gpui_kit::TestAppContext) {
+        if !require_isolated() {
+            return;
+        }
+        let _home = temp_forge_home();
+        let (window, page) = open_page_window(cx, &PageSeed { selection: None }, |page| {
+            PickProbe { page: page.clone() }
+        });
+        page.update(cx, |page, _| {
+            page.state.install_pick = Some(InstallPick {
+                name: "probe".into(),
+                mode: PickMode::Install,
+                selected: BTreeSet::new(),
+            });
+        });
+        click_in_window(window, "skill-install-row-0", cx);
+        let selected = page.read_with(cx, |page, _| {
+            page.state
+                .install_pick
+                .as_ref()
+                .expect("pick")
+                .selected
+                .clone()
+        });
+        assert_eq!(selected, BTreeSet::from([0]));
+        click_in_window(window, "skill-install-row-1", cx);
+        let selected = page.read_with(cx, |page, _| {
+            page.state
+                .install_pick
+                .as_ref()
+                .expect("pick")
+                .selected
+                .clone()
+        });
+        assert_eq!(selected, BTreeSet::from([0, 1]));
+    }
+
+    struct ToggleProbe {
+        page: Entity<SkillsPage>,
+        name: String,
+    }
+
+    impl Render for ToggleProbe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let page = self.page.clone();
+            let name = self.name.clone();
+            widgets::entry_toggle(
+                SharedString::from(format!("skill-toggle-{name}")),
+                true,
+                move |checked: &bool, window, cx: &mut App| {
+                    page.update(cx, |_, cx| {
+                        SkillsPage::toggle_enabled(&name, *checked, window, cx);
+                    });
+                },
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn entry_toggle_callback_routes_to_page_toggle(cx: &mut gpui_kit::TestAppContext) {
+        if !require_isolated() {
+            return;
+        }
+        let home = catalog::forge_home();
+        let name = "toggle-skill";
+        capabilities::create_skill(&home, name).expect("create skill");
+        let mut files = BTreeMap::new();
+        files.insert(
+            PathBuf::from("SKILL.md"),
+            format!("---\nname: {name}\ndescription: 开关\n---\n\n正文").into_bytes(),
+        );
+        capabilities::save_skill(&home, name, &files).expect("save skill");
+        let (window, _page) =
+            open_page_window(cx, &PageSeed { selection: None }, |page| ToggleProbe {
+                page: page.clone(),
+                name: name.to_string(),
+            });
+        click_in_window(
+            window,
+            SharedString::from(format!("skill-toggle-{name}")),
+            cx,
+        );
+        cx.run_until_parked();
+        let entries = catalog::skills();
+        let entry = entries
+            .iter()
+            .find(|entry| entry.name == name)
+            .expect("条目应在册");
+        assert!(!entry.enabled, "开关回调应把条目归约为禁用");
+        assert!(
+            entries
+                .iter()
+                .filter(|entry| entry.name != name)
+                .all(|entry| entry.enabled),
+            "开关回调不得波及其他条目"
+        );
+    }
+
+    struct RenderProbe {
+        view: forge_agents::SkillView,
+    }
+
+    impl Render for RenderProbe {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let (unavailable, files) = skill_agent_render_parts(&self.view);
+            div().child(widgets::agent_render_block(cx, unavailable, &files))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn agent_render_block_maps_page_view_into_render(cx: &mut gpui_kit::TestAppContext) {
+        if !require_isolated() {
+            return;
+        }
+        let _home = temp_forge_home();
+        let ready = forge_agents::SkillView {
+            target_dir: PathBuf::from("t"),
+            files: vec![forge_agents::SkillFileView {
+                rel_path: "SKILL.md".into(),
+                text: "渲染正文".into(),
+                condition: None,
+            }],
+            status: ViewStatus::Ready,
+        };
+        let (unavailable, files) = skill_agent_render_parts(&ready);
+        assert_eq!(unavailable, None);
+        assert_eq!(
+            files,
+            vec![("SKILL.md".to_string(), "渲染正文".to_string())]
+        );
+        let broken = forge_agents::SkillView {
+            target_dir: PathBuf::from("t"),
+            files: Vec::new(),
+            status: ViewStatus::Unavailable("正本缺失".into()),
+        };
+        let (unavailable, _) = skill_agent_render_parts(&broken);
+        assert_eq!(unavailable.as_deref(), Some("正本缺失"));
+
+        let (window, _) = open_page_window(cx, &PageSeed { selection: None }, |_| RenderProbe {
+            view: ready,
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+        })
+        .expect("就绪态渲染失败");
+        let (window, _) = open_page_window(cx, &PageSeed { selection: None }, |_| RenderProbe {
+            view: broken,
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+        })
+        .expect("不可用态渲染失败");
     }
 }

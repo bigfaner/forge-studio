@@ -7,25 +7,21 @@ use forge_agents::install::{AssetEnv, ExpertRef, install_expert};
 use forge_agents::{AGENTS, EXPERTS, Scope, ViewStatus, agents_dir};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::select::{SelectEvent, SelectState};
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled, Subscription, TestSupportExt as _, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, InteractiveElement as _,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
+    Render, SharedString, Styled, Subscription, TestSupportExt as _, Window, div, px,
 };
 
-use crate::Studio;
 use crate::catalog::{self, Entry};
 use crate::pages::{NavEvent, PageSeed};
 use crate::skills_page::{default_install_selection, installed_agents, pending_uninstall_agents};
@@ -328,9 +324,9 @@ impl std::fmt::Debug for ExpertsPage {
 
 impl EventEmitter<NavEvent> for ExpertsPage {}
 
-pub fn build(
+pub fn build<W: 'static>(
     window: &mut Window,
-    cx: &mut Context<Studio>,
+    cx: &mut Context<W>,
     seed: &PageSeed,
 ) -> Entity<ExpertsPage> {
     let entries = catalog::experts();
@@ -449,164 +445,16 @@ fn expert_target_file(
     )
 }
 
-fn agent_render_block(cx: &App, view: &forge_agents::ExpertView) -> AnyElement {
-    let theme = cx.theme();
-    let mono = theme.mono_font_family.clone();
-    let muted = theme.muted_foreground;
-    let path_label = view.target_file.display().to_string();
+fn expert_agent_render_parts(
+    view: &forge_agents::ExpertView,
+) -> (Option<String>, Vec<(String, String)>) {
+    let path = view.target_file.display().to_string();
     let artifact = match &view.status {
         ViewStatus::Unavailable(reason) => reason.clone(),
         ViewStatus::Ready => view.artifact_text.clone(),
     };
-    v_flex()
-        .child(
-            div()
-                .font_family(mono)
-                .text_size(px(11.5))
-                .text_color(muted)
-                .px(px(16.))
-                .py(px(6.))
-                .child(path_label),
-        )
-        .child(widgets::mono_text_lines(cx, &artifact))
-        .into_any_element()
+    (None, vec![(path, artifact)])
 }
-
-type DetailAction = dyn Fn(&Entry, &mut Window, &mut App);
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "详情头把名称、徽标、摘要与动作按钮排成一行，拆分会散落排布上下文"
-)]
-fn detail_head(
-    cx: &App,
-    root: &Path,
-    entry: &Entry,
-    busy: bool,
-    on_edit: &std::rc::Rc<DetailAction>,
-    on_delete: &std::rc::Rc<DetailAction>,
-    on_install: &std::rc::Rc<DetailAction>,
-) -> AnyElement {
-    let theme = cx.theme();
-    let mono = theme.mono_font_family.clone();
-    let muted = theme.muted_foreground;
-    let popover = theme.popover;
-    let border = theme.border;
-    let builtin = entry.origin == catalog::Origin::Builtin;
-    let uninstalling = !pending_uninstall_agents(entry).is_empty();
-    let install_id = SharedString::from(format!("expert-install-{}", entry.name));
-    let edit_id = SharedString::from(format!("expert-edit-{}", entry.name));
-    let delete_id = SharedString::from(format!("expert-delete-{}", entry.name));
-    let install_disabled = busy || (!builtin && !entry.enabled && !uninstalling);
-    let entry = entry.clone();
-    let entry_for_edit = entry.clone();
-    let entry_for_delete = entry.clone();
-    let on_edit = std::rc::Rc::clone(on_edit);
-    let on_delete = std::rc::Rc::clone(on_delete);
-    let on_install = std::rc::Rc::clone(on_install);
-    let digest_row = h_flex()
-        .gap_1()
-        .when_some(entry.canonical.as_deref(), |row, digest| {
-            let prefix: String = digest.chars().take(8).collect();
-            row.child(
-                div()
-                    .font_family(mono.clone())
-                    .text_size(px(10.5))
-                    .text_color(muted)
-                    .child(format!("sha {prefix}")),
-            )
-        })
-        .when(!builtin && !entry.enabled, |row| {
-            row.child(
-                div()
-                    .text_size(px(10.5))
-                    .text_color(muted)
-                    .child("已禁用，启用后可安装"),
-            )
-        });
-    h_flex()
-        .flex_shrink_0()
-        .flex_wrap()
-        .px(px(16.))
-        .py(px(12.))
-        .gap_2()
-        .bg(popover)
-        .border_b_1()
-        .border_color(border)
-        .child(
-            div()
-                .font_family(mono)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(15.))
-                .child(entry.name.clone()),
-        )
-        .when(builtin, |head| {
-            head.child(widgets::install_badges(
-                cx,
-                &expert_badges(root, &entry.name),
-            ))
-        })
-        .when(!builtin, |head| {
-            head.child(widgets::status_pills(
-                cx,
-                &catalog::agent_display_names(),
-                &entry.statuses,
-            ))
-        })
-        .child(digest_row)
-        .child(
-            h_flex()
-                .ml_auto()
-                .items_center()
-                .gap_2()
-                .when(!builtin, |row| {
-                    row.child(
-                        Button::new(edit_id)
-                            .small()
-                            .ghost()
-                            .label("编辑")
-                            .disabled(busy)
-                            .on_click({
-                                let on_edit = std::rc::Rc::clone(&on_edit);
-                                let entry = entry_for_edit.clone();
-                                move |_, window, cx| on_edit(&entry, window, cx)
-                            }),
-                    )
-                })
-                .child(
-                    Button::new(install_id)
-                        .small()
-                        .primary()
-                        .label(if uninstalling {
-                            "从 Agent 卸载"
-                        } else {
-                            "安装到 Agent"
-                        })
-                        .disabled(install_disabled)
-                        .on_click({
-                            let on_install = std::rc::Rc::clone(&on_install);
-                            let entry = entry.clone();
-                            move |_, window, cx| on_install(&entry, window, cx)
-                        }),
-                )
-                .when(!builtin, |row| {
-                    row.child(
-                        Button::new(delete_id)
-                            .small()
-                            .danger()
-                            .label("删除")
-                            .disabled(busy)
-                            .on_click({
-                                let on_delete = std::rc::Rc::clone(&on_delete);
-                                let entry = entry_for_delete.clone();
-                                move |_, window, cx| on_delete(&entry, window, cx)
-                            }),
-                    )
-                }),
-        )
-        .into_any_element()
-}
-
 #[must_use]
 pub fn enabled_message(name: &str, enabled: bool) -> String {
     if enabled {
@@ -616,76 +464,25 @@ pub fn enabled_message(name: &str, enabled: bool) -> String {
     }
 }
 
-fn entry_toggle(page: Entity<ExpertsPage>, name: String, enabled: bool) -> AnyElement {
-    Switch::new(SharedString::from(format!("expert-toggle-{name}")))
-        .small()
-        .checked(enabled)
-        .tooltip("启用/禁用")
-        .on_click(move |checked: &bool, window, cx: &mut App| {
-            page.update(cx, |_page, cx| {
-                ExpertsPage::toggle_enabled(&name, *checked, window, cx);
-            });
-        })
-        .into_any_element()
+fn toggle_enabled_action(
+    page: Entity<ExpertsPage>,
+    name: String,
+) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+    move |checked: &bool, window, cx: &mut App| {
+        page.update(cx, |_, cx| {
+            ExpertsPage::toggle_enabled(&name, *checked, window, cx);
+        });
+    }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "对话框行是纯渲染函数，参数均为渲染所需上下文"
-)]
-fn install_pick_row(
+fn pick_agent_action(
     page: &gpui_kit::WeakEntity<ExpertsPage>,
     ix: usize,
-    agent: &'static str,
-    enabled: bool,
-    checked: bool,
-    status: Option<forge_agents::EntryStatus>,
-    border: gpui_kit::Hsla,
-    cx: &mut App,
-) -> AnyElement {
-    let pick = {
-        let page = page.clone();
-        move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
-            page.update(cx, |page, cx| page.pick_agent(ix, cx)).ok();
-        }
-    };
-    let mut row = h_flex()
-        .flex_shrink_0()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .px(px(10.))
-        .py(px(6.))
-        .rounded(px(6.))
-        .border_1()
-        .border_color(border)
-        .id(SharedString::from(format!("expert-install-row-{ix}")));
-    if enabled {
-        row = row.cursor_pointer().on_click(pick.clone());
+) -> impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + Clone + 'static {
+    let page = page.clone();
+    move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
+        page.update(cx, |page, cx| page.pick_agent(ix, cx)).ok();
     }
-    if enabled {
-        row = row.child(
-            Checkbox::new(SharedString::from(format!("expert-install-opt-{ix}")))
-                .small()
-                .label(agent)
-                .checked(checked),
-        );
-    } else {
-        row = row.child(
-            div()
-                .text_size(px(12.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(agent),
-        );
-    }
-    if let Some(status) = status {
-        row = row.child(widgets::pill(
-            cx,
-            widgets::status_pill_variant(status),
-            widgets::status_word(status),
-        ));
-    }
-    row.into_any_element()
 }
 
 impl ExpertsPage {
@@ -1014,14 +811,15 @@ impl ExpertsPage {
                         .as_ref()
                         .map(|pick| pick.selected.contains(&ix))
                 });
-                body = body.child(install_pick_row(
-                    &page,
+                body = body.child(widgets::install_pick_row(
+                    "expert",
                     ix,
                     agent,
                     enabled,
                     checked.unwrap_or(false),
                     statuses.get(ix).copied(),
                     border,
+                    pick_agent_action(&page, ix),
                     cx,
                 ));
             }
@@ -1235,8 +1033,14 @@ impl ExpertsPage {
                 };
                 let page_toggle = cx.entity();
                 let enabled = entry.enabled;
-                let toggle =
-                    (!builtin).then(|| entry_toggle(page_toggle.clone(), name.clone(), enabled));
+                let toggle = (!builtin).then(|| {
+                    let name = name.clone();
+                    widgets::entry_toggle(
+                        SharedString::from(format!("expert-toggle-{name}")),
+                        enabled,
+                        toggle_enabled_action(page_toggle, name),
+                    )
+                });
                 let active = selected.as_deref() == Some(name.as_str());
                 widgets::entry_card(
                     cx,
@@ -1501,7 +1305,7 @@ impl ExpertsPage {
         let busy = self.state.busy;
         let page = cx.entity().downgrade();
         let page_edit = page.clone();
-        let open_edit: std::rc::Rc<DetailAction> =
+        let open_edit: std::rc::Rc<widgets::DetailAction> =
             std::rc::Rc::new(move |entry: &Entry, window, cx| {
                 let _ = page_edit.upgrade().map(|page| {
                     page.update(cx, |page, cx| {
@@ -1519,7 +1323,7 @@ impl ExpertsPage {
                 });
             });
         let page_delete = page.clone();
-        let open_delete: std::rc::Rc<DetailAction> =
+        let open_delete: std::rc::Rc<widgets::DetailAction> =
             std::rc::Rc::new(move |entry: &Entry, window, cx| {
                 let _ = page_delete.upgrade().map(|page| {
                     page.update(cx, |page, cx| {
@@ -1527,7 +1331,7 @@ impl ExpertsPage {
                     });
                 });
             });
-        let open_install: std::rc::Rc<DetailAction> =
+        let open_install: std::rc::Rc<widgets::DetailAction> =
             std::rc::Rc::new(move |entry: &Entry, window, cx| {
                 let _ = page.upgrade().map(|page| {
                     page.update(cx, |page, cx| {
@@ -1535,14 +1339,21 @@ impl ExpertsPage {
                     });
                 });
             });
-        let head = detail_head(
+        let badges = widgets::detail_badges(
             cx,
-            root,
+            builtin,
+            || expert_badges(root, &entry.name),
+            &entry.statuses,
+        );
+        let head = widgets::detail_head(
+            cx,
+            "expert",
             &entry,
             busy,
-            &open_edit,
-            &open_delete,
-            &open_install,
+            badges,
+            Some(open_edit),
+            Some(open_delete),
+            open_install,
         );
         let view = self.state.view;
         let preview_agent_ix = self.state.preview_agent_ix;
@@ -1588,7 +1399,11 @@ impl ExpertsPage {
                                 .min_h_0()
                                 .overflow_y_scrollbar()
                                 .id("expert-content")
-                                .child(agent_render_block(cx, &expert_view)),
+                                .child({
+                                    let (unavailable, files) =
+                                        expert_agent_render_parts(&expert_view);
+                                    widgets::agent_render_block(cx, unavailable, &files)
+                                }),
                         )
                         .into_any_element(),
                 );
@@ -1805,6 +1620,7 @@ impl Render for ExpertsPage {
 mod tests {
     use super::*;
     use crate::pages::SelectionKind;
+    use gpui_kit::test::TestWindowExt as _;
 
     fn entry(name: &str, description: &str) -> Entry {
         Entry {
@@ -2242,5 +2058,366 @@ mod tests {
             name: "reviewer".into(),
         };
         assert_eq!(event.selection, SelectionKind::Expert);
+    }
+
+    const ROUTING_MARKER: &str = "FORGE_ROUTING_ISOLATED";
+
+    fn require_isolated() -> bool {
+        std::env::var_os(ROUTING_MARKER).is_some()
+    }
+
+    struct WallClock;
+
+    impl forge_infra::ports::Clock for WallClock {
+        fn now(&self) -> chrono::DateTime<Utc> {
+            Utc::now()
+        }
+    }
+
+    fn temp_forge_home() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("home tempdir");
+        std::fs::create_dir_all(dir.path().join("db").join("forge")).expect("创建临时库目录");
+        forge_mcp::db::open_forge_db(dir.path(), &WallClock).expect("临时 FORGE_HOME 建库失败");
+        dir
+    }
+
+    const ROUTING_TESTS: [&str; 4] = [
+        "experts_page::tests::detail_head_edit_callback_routes_to_page_edit",
+        "experts_page::tests::install_pick_row_callback_routes_to_page_pick",
+        "experts_page::tests::entry_toggle_callback_routes_to_page_toggle",
+        "experts_page::tests::agent_render_block_maps_page_view_into_render",
+    ];
+
+    #[test]
+    fn routing_callbacks_run_in_isolated_process() {
+        let home = temp_forge_home();
+        let exe = std::env::current_exe().expect("定位测试可执行文件");
+        for name in ROUTING_TESTS {
+            let status = std::process::Command::new(&exe)
+                .arg("--exact")
+                .arg(name)
+                .arg("--nocapture")
+                .env(ROUTING_MARKER, "1")
+                .env("FORGE_HOME", home.path())
+                .env("USERPROFILE", home.path())
+                .env("HOME", home.path())
+                .status()
+                .expect("启动隔离子进程");
+            assert!(status.success(), "路由单测 {name} 在隔离进程内失败");
+        }
+    }
+
+    fn open_page_window<V: Render + 'static>(
+        cx: &mut gpui_kit::TestAppContext,
+        seed: &PageSeed,
+        make_probe: impl FnOnce(&Entity<ExpertsPage>) -> V,
+    ) -> (
+        gpui_kit::WindowHandle<gpui_kit::component::Root>,
+        Entity<ExpertsPage>,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::apply_studio_theme(cx);
+        });
+        let mut page = None;
+        let window = cx.add_window(|window, cx| {
+            let page_entity = build(window, cx, seed);
+            let view = make_probe(&page_entity);
+            let view = cx.new(|_| view);
+            page = Some(page_entity);
+            gpui_kit::component::Root::new(view, window, cx)
+        });
+        let page = page.expect("页面实体应在开窗时构造");
+        (window, page)
+    }
+
+    fn click_in_window(
+        window: gpui_kit::WindowHandle<gpui_kit::component::Root>,
+        id: impl Into<gpui_kit::ElementId>,
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        })
+        .expect("窗口内点击失败");
+    }
+
+    struct HeadProbe {
+        page: Entity<ExpertsPage>,
+        entry: Entry,
+    }
+
+    fn page_edit_action(
+        page: &gpui_kit::WeakEntity<ExpertsPage>,
+    ) -> std::rc::Rc<widgets::DetailAction> {
+        let page = page.clone();
+        std::rc::Rc::new(move |entry: &Entry, window, cx| {
+            let _ = page.upgrade().map(|page| {
+                page.update(cx, |page, cx| {
+                    let source = expert_render_source(&entry.name, false);
+                    page.begin_edit(
+                        ExpertDraft {
+                            name: entry.name.clone(),
+                            source,
+                            is_new: false,
+                        },
+                        window,
+                        cx,
+                    );
+                });
+            });
+        })
+    }
+
+    fn page_install_action(
+        page: &gpui_kit::WeakEntity<ExpertsPage>,
+    ) -> std::rc::Rc<widgets::DetailAction> {
+        let page = page.clone();
+        std::rc::Rc::new(move |entry: &Entry, window, cx| {
+            let _ = page.upgrade().map(|page| {
+                page.update(cx, |page, cx| {
+                    page.open_install_dialog(&entry.name, window, cx);
+                });
+            });
+        })
+    }
+
+    impl Render for HeadProbe {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let on_edit = page_edit_action(&self.page.downgrade());
+            let on_install = page_install_action(&self.page.downgrade());
+            let badges = div().into_any_element();
+            widgets::detail_head(
+                cx,
+                "expert",
+                &self.entry,
+                false,
+                badges,
+                Some(on_edit),
+                None,
+                on_install,
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn detail_head_edit_callback_routes_to_page_edit(cx: &mut gpui_kit::TestAppContext) {
+        if !require_isolated() {
+            return;
+        }
+        let _home = temp_forge_home();
+        let entry = Entry {
+            name: "route-expert".to_string(),
+            description: "路由".to_string(),
+            origin: catalog::Origin::Custom,
+            enabled: true,
+            canonical: None,
+            statuses: Vec::new(),
+        };
+        let (window, page) =
+            open_page_window(cx, &PageSeed { selection: None }, |page| HeadProbe {
+                page: page.clone(),
+                entry: entry.clone(),
+            });
+        click_in_window(window, SharedString::from("expert-edit-route-expert"), cx);
+        let edit = page
+            .read_with(cx, |page, _| page.state.edit.clone())
+            .expect("点击编辑按钮应进入编辑态");
+        assert!(!edit.is_new);
+        assert_eq!(edit.name, "route-expert");
+    }
+
+    struct PickProbe {
+        page: Entity<ExpertsPage>,
+    }
+
+    impl Render for PickProbe {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let border = cx.theme().border;
+            let agents = catalog::agent_display_names();
+            let mut body = v_flex();
+            for (ix, agent) in agents.iter().copied().enumerate().take(2) {
+                let checked = self
+                    .page
+                    .read(cx)
+                    .state
+                    .install_pick
+                    .as_ref()
+                    .is_some_and(|pick| pick.selected.contains(&ix));
+                let page = self.page.downgrade();
+                body = body.child(widgets::install_pick_row(
+                    "expert",
+                    ix,
+                    agent,
+                    true,
+                    checked,
+                    None,
+                    border,
+                    move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
+                        page.update(cx, |page, cx| page.pick_agent(ix, cx)).ok();
+                    },
+                    cx,
+                ));
+            }
+            body
+        }
+    }
+
+    #[gpui_kit::test]
+    fn install_pick_row_callback_routes_to_page_pick(cx: &mut gpui_kit::TestAppContext) {
+        if !require_isolated() {
+            return;
+        }
+        let _home = temp_forge_home();
+        let (window, page) = open_page_window(cx, &PageSeed { selection: None }, |page| {
+            PickProbe { page: page.clone() }
+        });
+        page.update(cx, |page, _| {
+            page.state.install_pick = Some(InstallPick {
+                name: "probe".into(),
+                mode: PickMode::Install,
+                selected: BTreeSet::new(),
+            });
+        });
+        click_in_window(window, "expert-install-row-0", cx);
+        let selected = page.read_with(cx, |page, _| {
+            page.state
+                .install_pick
+                .as_ref()
+                .expect("pick")
+                .selected
+                .clone()
+        });
+        assert_eq!(selected, BTreeSet::from([0]));
+        click_in_window(window, "expert-install-row-1", cx);
+        let selected = page.read_with(cx, |page, _| {
+            page.state
+                .install_pick
+                .as_ref()
+                .expect("pick")
+                .selected
+                .clone()
+        });
+        assert_eq!(selected, BTreeSet::from([0, 1]));
+    }
+
+    struct ToggleProbe {
+        page: Entity<ExpertsPage>,
+        name: String,
+    }
+
+    impl Render for ToggleProbe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let page = self.page.clone();
+            let name = self.name.clone();
+            widgets::entry_toggle(
+                SharedString::from(format!("expert-toggle-{name}")),
+                true,
+                move |checked: &bool, window, cx: &mut App| {
+                    page.update(cx, |_, cx| {
+                        ExpertsPage::toggle_enabled(&name, *checked, window, cx);
+                    });
+                },
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn entry_toggle_callback_routes_to_page_toggle(cx: &mut gpui_kit::TestAppContext) {
+        if !require_isolated() {
+            return;
+        }
+        let home = catalog::forge_home();
+        let name = "toggle-expert";
+        capabilities::create_expert(&home, name).expect("create expert");
+        let (window, _page) =
+            open_page_window(cx, &PageSeed { selection: None }, |page| ToggleProbe {
+                page: page.clone(),
+                name: name.to_string(),
+            });
+        click_in_window(
+            window,
+            SharedString::from(format!("expert-toggle-{name}")),
+            cx,
+        );
+        cx.run_until_parked();
+        let entries = catalog::experts();
+        let entry = entries
+            .iter()
+            .find(|entry| entry.name == name)
+            .expect("条目应在册");
+        assert!(!entry.enabled, "开关回调应把条目归约为禁用");
+        assert!(
+            entries
+                .iter()
+                .filter(|entry| entry.name != name)
+                .all(|entry| entry.enabled),
+            "开关回调不得波及其他条目"
+        );
+    }
+
+    struct RenderProbe {
+        view: forge_agents::ExpertView,
+    }
+
+    impl Render for RenderProbe {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let (unavailable, files) = expert_agent_render_parts(&self.view);
+            div().child(widgets::agent_render_block(cx, unavailable, &files))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn agent_render_block_maps_page_view_into_render(cx: &mut gpui_kit::TestAppContext) {
+        if !require_isolated() {
+            return;
+        }
+        let _home = temp_forge_home();
+        let ready = forge_agents::ExpertView {
+            artifact_kind: "AGENTS.md",
+            artifact_text: "渲染正文".into(),
+            target_file: std::path::PathBuf::from("AGENTS.md"),
+            extra_fields: &[],
+            sandbox_mode: None,
+            mcp_tool_note: None,
+            status: ViewStatus::Ready,
+        };
+        let (unavailable, files) = expert_agent_render_parts(&ready);
+        assert_eq!(unavailable, None);
+        assert_eq!(
+            files,
+            vec![("AGENTS.md".to_string(), "渲染正文".to_string())]
+        );
+        let broken = forge_agents::ExpertView {
+            artifact_kind: "AGENTS.md",
+            artifact_text: String::new(),
+            target_file: std::path::PathBuf::from("AGENTS.md"),
+            extra_fields: &[],
+            sandbox_mode: None,
+            mcp_tool_note: None,
+            status: ViewStatus::Unavailable("正本缺失".into()),
+        };
+        let (unavailable, files) = expert_agent_render_parts(&broken);
+        assert_eq!(unavailable, None);
+        assert_eq!(
+            files,
+            vec![("AGENTS.md".to_string(), "正本缺失".to_string())]
+        );
+
+        let (window, _) = open_page_window(cx, &PageSeed { selection: None }, |_| RenderProbe {
+            view: ready,
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+        })
+        .expect("就绪态渲染失败");
+        let (window, _) = open_page_window(cx, &PageSeed { selection: None }, |_| RenderProbe {
+            view: broken,
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+        })
+        .expect("不可用态渲染失败");
     }
 }
