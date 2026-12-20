@@ -1,0 +1,27 @@
+id: forge-ui-page-no-direct-tree
+valid:
+  - |
+    use gpui_kit::component::{h_flex, v_flex};
+    fn list(cx: &gpui_kit::App) -> impl IntoElement {
+        v_flex().child(crate::widgets::file_list(cx, tree_state()))
+    }
+    fn tree_state() -> gpui_kit::Entity<crate::widgets::TreeState> {
+        unreachable!()
+    }
+  - |
+    // 注释里的 tree::TreeState 不是代码取用
+    fn s() -> &'static str { "tree::TreeItem 字符串字面量不报" }
+  - |
+    use gpui_kit::component::resizable::{h_resizable, resizable_panel};
+    fn r() -> impl IntoElement { h_resizable("pane") }
+invalid:
+  - |
+    use gpui_kit::component::tree::TreeState;
+  - |
+    use gpui_kit::component::tree::{TreeState, TreeItem};
+  - |
+    use gpui_kit::component::{h_flex, tree::TreeState};
+  - |
+    fn state(cx: &mut gpui_kit::App) -> gpui_kit::Entity<gpui_kit::component::tree::TreeState> {
+        cx.new(|cx| gpui_kit::component::tree::TreeState::new(cx))
+    }

@@ -25,7 +25,7 @@ use gpui_kit::{
 
 use crate::catalog::{self, Entry};
 use crate::pages::{NavEvent, PageSeed};
-use crate::widgets::{self, ReportLine};
+use crate::widgets::{self, ReportLine, TreeState};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SkillView {
@@ -457,7 +457,7 @@ pub fn tree_nodes<V>(files: &BTreeMap<PathBuf, V>) -> Vec<widgets::FileNode> {
         .into_iter()
         .map(|path| widgets::FileNode {
             depth: path.components().count().saturating_sub(1),
-            rel: path.display().to_string(),
+            rel: path.display().to_string().replace('\\', "/"),
             name: path.file_name().map_or_else(
                 || path.display().to_string(),
                 |name| name.to_string_lossy().into_owned(),
@@ -514,10 +514,16 @@ pub struct SkillsPage {
     panel_ctl: widgets::FloatingPanelCtl,
     panel_drag: Option<(f32, f32)>,
     panel_moved: f32,
+    edit_tree: Entity<TreeState>,
+    view_tree: Entity<TreeState>,
+    edit_tree_sync: Option<(Vec<String>, String)>,
+    view_tree_sync: Option<(Vec<String>, String)>,
     _search_events: Subscription,
     _name_events: Subscription,
     _tree_events: Subscription,
     _source_events: Subscription,
+    _edit_tree_events: Subscription,
+    _view_tree_events: Subscription,
 }
 
 impl std::fmt::Debug for SkillsPage {
@@ -605,6 +611,14 @@ pub fn build<W: 'static>(
                 }
             },
         );
+        let edit_tree = cx.new(|cx| TreeState::new(cx));
+        let view_tree = cx.new(|cx| TreeState::new(cx));
+        let edit_tree_events = cx.observe(&edit_tree, |page, tree, cx| {
+            page.follow_tree_file(&tree, false, cx);
+        });
+        let view_tree_events = cx.observe(&view_tree, |page, tree, cx| {
+            page.follow_tree_file(&tree, true, cx);
+        });
         SkillsPage {
             state,
             search,
@@ -615,10 +629,16 @@ pub fn build<W: 'static>(
             panel_ctl: widgets::FloatingPanelCtl::default(),
             panel_drag: None,
             panel_moved: 0.0,
+            edit_tree,
+            view_tree,
+            edit_tree_sync: None,
+            view_tree_sync: None,
             _search_events: search_events,
             _name_events: name_events,
             _tree_events: tree_events,
             _source_events: source_events,
+            _edit_tree_events: edit_tree_events,
+            _view_tree_events: view_tree_events,
         }
     })
 }
@@ -709,6 +729,29 @@ fn pick_agent_action(
     move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
         page.update(cx, |page, cx| page.pick_agent(ix, cx)).ok();
     }
+}
+
+fn sync_file_tree(
+    tree: &Entity<TreeState>,
+    nodes: &[widgets::FileNode],
+    active: &str,
+    sync: &mut Option<(Vec<String>, String)>,
+    cx: &mut Context<SkillsPage>,
+) {
+    let signature: Vec<String> = nodes.iter().map(|node| node.rel.clone()).collect();
+    let active = active.replace('\\', "/");
+    let (known_files, known_active) = sync.clone().unwrap_or_else(|| (Vec::new(), String::new()));
+    if known_files == signature && known_active == active {
+        return;
+    }
+    let active_id = SharedString::from(active.clone());
+    tree.update(cx, |tree, cx| {
+        if known_files != signature {
+            tree.set_items(widgets::file_tree_items(nodes), cx);
+        }
+        tree.set_selected_index(tree.index_of(&active_id), cx);
+    });
+    *sync = Some((signature, active));
 }
 
 impl SkillsPage {
@@ -1319,6 +1362,70 @@ impl SkillsPage {
         cx.notify();
     }
 
+    #[must_use]
+    pub fn edit_tree(&self) -> &Entity<TreeState> {
+        &self.edit_tree
+    }
+
+    #[must_use]
+    pub fn view_tree(&self) -> &Entity<TreeState> {
+        &self.view_tree
+    }
+
+    fn follow_tree_file(
+        &mut self,
+        tree: &Entity<TreeState>,
+        viewing: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = tree
+            .read(cx)
+            .selected_item()
+            .map(|item| item.id.to_string())
+        else {
+            return;
+        };
+        let in_edit = self.state.edit.is_some();
+        if viewing == in_edit {
+            return;
+        }
+        if let Some(entry) = tree.read(cx).selected_entry()
+            && entry.is_folder()
+        {
+            return;
+        }
+        if viewing {
+            if self.state.view_file.as_path() != Path::new(id.as_str()) {
+                self.select_view_file(&id, cx);
+            }
+        } else if self
+            .state
+            .edit
+            .as_ref()
+            .is_some_and(|edit| edit.active.as_path() != Path::new(id.as_str()))
+        {
+            self.select_draft_file(&id, cx);
+        }
+    }
+
+    fn sync_edit_tree(
+        &mut self,
+        nodes: &[widgets::FileNode],
+        active: &str,
+        cx: &mut Context<Self>,
+    ) {
+        sync_file_tree(&self.edit_tree, nodes, active, &mut self.edit_tree_sync, cx);
+    }
+
+    fn sync_view_tree(
+        &mut self,
+        nodes: &[widgets::FileNode],
+        active: &str,
+        cx: &mut Context<Self>,
+    ) {
+        sync_file_tree(&self.view_tree, nodes, active, &mut self.view_tree_sync, cx);
+    }
+
     fn panel_up_listener(
         cx: &mut Context<Self>,
     ) -> impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static {
@@ -1517,16 +1624,8 @@ impl SkillsPage {
                     format!("保存失败：{reason}"),
                 ))
             });
-        let page = cx.entity();
-        let tree = widgets::file_list(
-            cx,
-            "",
-            &nodes,
-            Some(active.as_str()),
-            move |rel: &str, _, cx: &mut App| {
-                page.update(cx, |page, cx| page.select_draft_file(rel, cx));
-            },
-        );
+        self.sync_edit_tree(&nodes, active.as_str(), cx);
+        let tree = widgets::file_list(cx, &self.edit_tree);
         let content: AnyElement = match view {
             SkillView::MarkdownPreview => widgets::markdown_block(cx, source),
             _ => div()
@@ -1727,17 +1826,9 @@ impl SkillsPage {
         let target_dir =
             (view == SkillView::AgentRender).then(|| skill_view.target_dir.display().to_string());
         let toolbar = self.render_toolbar(view, target_dir, cx);
-        let page_tree = cx.entity();
-        let active_rel = active.display().to_string();
-        let tree = widgets::file_list(
-            cx,
-            "",
-            &nodes,
-            Some(active_rel.as_str()),
-            move |rel: &str, _, cx: &mut App| {
-                page_tree.update(cx, |page, cx| page.select_view_file(rel, cx));
-            },
-        );
+        let page_tree_active = active.display().to_string();
+        self.sync_view_tree(&nodes, page_tree_active.as_str(), cx);
+        let tree = widgets::file_list(cx, &self.view_tree);
         let source = files.get(&active).map_or("", String::as_str);
         let note_fields = catalog::skill_note_fields(&skill_view);
         let show_panel = note_panel_visible(view, &note_fields);

@@ -21,7 +21,7 @@ pub use detail::{
 pub use dialog::dialog_footer_buttons;
 pub use empty::empty_state;
 pub use entry::{EntryCard, entry_card};
-pub use file::{FileNode, file_list};
+pub use file::{FileNode, TreeState, file_list, file_tree_items};
 pub use header::{
     AgentSelectState, ReportLine, agent_select, page_header, render_report, search_input,
     view_toolbar,

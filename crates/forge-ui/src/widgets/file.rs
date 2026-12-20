@@ -1,10 +1,9 @@
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::v_flex;
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{
-    App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
-};
+use gpui_kit::component::list::ListItem;
+use gpui_kit::component::tree::{TreeItem, tree};
+
+pub use gpui_kit::component::tree::TreeState;
+use gpui_kit::{App, Entity, IntoElement, ParentElement as _, SharedString, Styled as _, px};
 
 #[derive(Clone, Debug)]
 pub struct FileNode {
@@ -14,58 +13,95 @@ pub struct FileNode {
 }
 
 #[must_use]
+pub fn file_tree_items(nodes: &[FileNode]) -> Vec<TreeItem> {
+    build_level(nodes, 0).0
+}
+
+fn build_level(nodes: &[FileNode], depth: usize) -> (Vec<TreeItem>, usize) {
+    let mut items = Vec::new();
+    let mut i = 0;
+    while nodes.get(i).is_some_and(|node| node.depth == depth) {
+        let node = &nodes[i];
+        i += 1;
+        let (children, consumed) = if nodes.get(i).is_some_and(|next| next.depth > depth) {
+            build_level(&nodes[i..], depth + 1)
+        } else {
+            (Vec::new(), 0)
+        };
+        let mut item = TreeItem::new(node.rel.as_str(), node.name.as_str());
+        if !children.is_empty() {
+            item = item.children(children).expanded(true);
+        }
+        items.push(item);
+        i += consumed;
+    }
+    (items, i)
+}
+
+#[must_use]
 #[expect(
     clippy::cast_precision_loss,
     reason = "树节点缩进深度为个位数，转 f32 无精度风险"
 )]
-pub fn file_list(
-    cx: &App,
-    title: &str,
-    entries: &[FileNode],
-    active: Option<&str>,
-    on_select: impl Fn(&str, &mut Window, &mut App) + Clone + 'static,
-) -> impl IntoElement {
-    let theme = cx.theme();
-    let mono = theme.mono_font_family.clone();
-    let muted = theme.muted_foreground;
-    let active_bg = theme.secondary_active;
-    let hover_bg = theme.secondary_hover;
-    let title = title.to_string();
-    let active = active.map(str::to_string);
-    v_flex()
-        .flex_shrink_0()
-        .when(!title.is_empty(), |list| {
-            list.child(
-                div()
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(muted)
-                    .child(title),
-            )
-        })
-        .children(entries.iter().enumerate().map(|(ix, node)| {
-            let node_id = SharedString::from(format!("file-{ix}-{}", node.name));
-            let is_active = active.as_deref() == Some(node.name.as_str());
-            let rel = node.rel.clone();
-            div()
-                .id(node_id)
-                .h(px(26.))
-                .flex_shrink_0()
-                .pl(px(node.depth as f32 * 14. + 6.))
-                .pr(px(6.))
-                .flex()
-                .items_center()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .font_family(mono.clone())
-                .text_size(px(12.))
-                .when(is_active, |row| row.bg(active_bg))
-                .when(!is_active, |row| row.hover(|row| row.bg(hover_bg)))
-                .on_click({
-                    let on_select = on_select.clone();
-                    move |_, window, cx| on_select(rel.as_str(), window, cx)
-                })
-                .child(node.name.clone())
-        }))
+pub fn file_list(cx: &App, state: &Entity<TreeState>) -> impl IntoElement {
+    let mono = cx.theme().mono_font_family.clone();
+    tree(state, move |_, entry, _, _, _| {
+        ListItem::new(SharedString::from(format!("file-tree-{}", entry.item().id)))
+            .h(px(26.))
+            .flex_shrink_0()
+            .pl(px(entry.depth() as f32 * 14. + 6.))
+            .pr(px(6.))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .font_family(mono.clone())
+            .text_size(px(12.))
+            .child(entry.item().label.clone())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(rel: &str, depth: usize) -> FileNode {
+        let name = rel.rsplit('/').next().unwrap_or(rel).to_string();
+        FileNode {
+            rel: rel.to_string(),
+            name,
+            depth,
+        }
+    }
+
+    #[test]
+    fn nested_nodes_fold_into_expanded_directories() {
+        let nodes = [
+            node("SKILL.md", 0),
+            node("refs", 0),
+            node("refs/notes.md", 1),
+        ];
+        let items = file_tree_items(&nodes);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].id.as_str(), "SKILL.md");
+        assert!(!items[0].is_folder());
+        assert!(items[1].is_folder());
+        assert!(items[1].is_expanded());
+        assert_eq!(items[1].children[0].id.as_str(), "refs/notes.md");
+        assert!(!items[1].children[0].is_folder());
+    }
+
+    #[test]
+    fn deep_paths_nest_recursively() {
+        let nodes = [
+            node("a", 0),
+            node("a/b", 1),
+            node("a/b/c.md", 2),
+            node("top.md", 0),
+        ];
+        let items = file_tree_items(&nodes);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].children[0].children[0].id.as_str(), "a/b/c.md");
+        assert!(items[0].is_expanded());
+        assert!(items[0].children[0].is_expanded());
+    }
 }

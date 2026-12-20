@@ -13,6 +13,7 @@ use forge_ui::skills_page::{SkillView, SkillsPage};
 use forge_ui::{Studio, widgets};
 use gpui_kit::AppContext as _;
 use gpui_kit::component::GlobalState;
+use gpui_kit::component::tree::TreeEntry;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, ElementId, Pixels, Point, SharedString, Size, Window, point, px, size};
 
@@ -1431,10 +1432,154 @@ fn skills_toggle_toast_scenario() -> Scenario {
     )
 }
 
+fn skills_page(studio: &Studio) -> gpui_kit::Entity<SkillsPage> {
+    page_of(studio, PageId::Skills)
+        .downcast::<SkillsPage>()
+        .unwrap_or_else(|_| panic!("技能页视图类型不符"))
+}
+
+fn write_refs_note() -> Step {
+    Step::Act {
+        describe: "预置技能子目录文件",
+        action: Box::new(|_, _, _| {
+            let dir = capability_home()
+                .join("capabilities")
+                .join("skills")
+                .join(WALK_SKILL)
+                .join("refs");
+            std::fs::create_dir_all(&dir).expect("创建 refs 目录");
+            std::fs::write(dir.join("notes.md"), "# notes\n").expect("写入 notes.md");
+        }),
+    }
+}
+
+fn tree_ids(studio: &Studio, cx: &App, edit: bool) -> Vec<String> {
+    let page = skills_page(studio);
+    let tree = if edit {
+        page.read(cx).edit_tree().clone()
+    } else {
+        page.read(cx).view_tree().clone()
+    };
+    let state = tree.read(cx);
+    let mut ids = Vec::new();
+    let mut ix = 0;
+    while let Some(entry) = state.entry(ix) {
+        ids.push(entry.item().id.to_string());
+        ix += 1;
+    }
+    ids
+}
+
+fn expect_tree_default_expanded(studio: &Studio, _: &Window, cx: &App) {
+    let edit = skills_state(studio, cx)
+        .edit
+        .as_ref()
+        .expect("应处于技能编辑态");
+    assert_eq!(edit.active.display().to_string(), "SKILL.md");
+    let tree = skills_page(studio).read(cx).edit_tree().read(cx);
+    assert_eq!(
+        tree.selected_item().map(|item| item.id.to_string()),
+        Some("SKILL.md".into()),
+        "编辑态文件树默认应选中 SKILL.md"
+    );
+    assert_eq!(
+        tree_ids(studio, cx, true),
+        ["SKILL.md", "refs", "refs/notes.md"],
+        "默认全展开：目录与子文件应同时以平铺条目在场"
+    );
+    assert!(tree.entry(1).is_some_and(TreeEntry::is_expanded));
+}
+
+fn expect_tree_selection_moved(studio: &Studio, _: &Window, cx: &App) {
+    let edit = skills_state(studio, cx)
+        .edit
+        .as_ref()
+        .expect("应处于技能编辑态");
+    assert_eq!(
+        edit.active.display().to_string(),
+        "SKILL.md",
+        "键入 down 后页面草稿应跟随树选中项回到 SKILL.md"
+    );
+    let tree = skills_page(studio).read(cx).edit_tree().read(cx);
+    assert_eq!(
+        tree.selected_item().map(|item| item.id.to_string()),
+        Some("SKILL.md".into())
+    );
+}
+
+fn expect_tree_click_selects_file(studio: &Studio, _: &Window, cx: &App) {
+    let edit = skills_state(studio, cx)
+        .edit
+        .as_ref()
+        .expect("应处于技能编辑态");
+    let tree = skills_page(studio).read(cx).edit_tree().read(cx);
+    assert_eq!(
+        edit.active.display().to_string(),
+        "refs/notes.md",
+        "点击子文件行应同步草稿活动文件"
+    );
+    assert_eq!(
+        tree.selected_item().map(|item| item.id.to_string()),
+        Some("refs/notes.md".into())
+    );
+}
+
+fn expect_tree_collapsed(studio: &Studio, _: &Window, cx: &App) {
+    let tree = skills_page(studio).read(cx).edit_tree().read(cx);
+    assert_eq!(
+        tree.selected_item().map(|item| item.id.to_string()),
+        Some("refs".into()),
+        "点击目录行应选中该目录"
+    );
+    assert!(
+        tree.entry(1).is_some_and(TreeEntry::is_folder) && tree.entry(2).is_none(),
+        "点击目录行应折叠子文件：refs 之后不应再有可见条目"
+    );
+}
+
+fn expect_tree_expanded(studio: &Studio, _: &Window, cx: &App) {
+    let tree = skills_page(studio).read(cx).edit_tree().read(cx);
+    assert_eq!(
+        tree.selected_item().map(|item| item.id.to_string()),
+        Some("refs".into())
+    );
+    assert!(
+        tree.entry(1).is_some_and(TreeEntry::is_expanded)
+            && tree
+                .entry(2)
+                .is_some_and(|entry| entry.item().id.as_str() == "refs/notes.md"),
+        "键入 right 应重新展开 refs 目录"
+    );
+}
+
+fn file_tree_nav_scenario() -> Scenario {
+    scenario(
+        "skills-file-tree-nav",
+        vec![
+            write_refs_note(),
+            preset_walk_skill(),
+            select_skill(WALK_SKILL),
+            click("详情头编辑按钮", id("skill-edit-walk-skill")),
+            Step::ExpectState(Box::new(expect_existing_edit_draft)),
+            Step::ExpectState(Box::new(expect_tree_default_expanded)),
+            click("文件树子文件行", id("file-tree-refs/notes.md")),
+            Step::ExpectState(Box::new(expect_tree_click_selects_file)),
+            Step::Keystrokes { text: "down" },
+            Step::ExpectState(Box::new(expect_tree_selection_moved)),
+            click("文件树目录行", id("file-tree-refs")),
+            Step::ExpectState(Box::new(expect_tree_collapsed)),
+            Step::Keystrokes { text: "right" },
+            Step::ExpectState(Box::new(expect_tree_expanded)),
+            Step::Snapshot("file-tree-nav"),
+        ],
+    )
+}
+
 fn capability_edit_scenarios() -> Vec<Scenario> {
     vec![
         edit_new_skill_scenario(),
         edit_existing_skill_scenario(),
+        file_tree_nav_scenario(),
         install_report_scenario(),
         skills_save_toast_scenario(),
         skills_toggle_toast_scenario(),
