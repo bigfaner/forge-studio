@@ -1,6 +1,5 @@
 #![expect(clippy::expect_used, reason = "结构断言辅助：解析失败即测试失败")]
 #![expect(clippy::panic, reason = "测试断言失败即 panic")]
-#![expect(clippy::cast_precision_loss, reason = "字数与属性值转浮点估算宽度即可")]
 
 use std::fs;
 use std::path::Path;
@@ -52,7 +51,7 @@ impl TextNode {
     }
 
     fn estimated_width(&self) -> f64 {
-        self.content.chars().count() as f64 * self.font_size()
+        estimated_text_width(&self.content, self.font_size())
     }
 
     fn anchor(&self) -> String {
@@ -230,6 +229,159 @@ fn assert_label_not_clipped(svg: &str, label: &str) {
             rx + rw
         );
     }
+}
+
+const ASCII_NARROW_PUNCT: &str = ".,:;'\"-!?";
+
+fn char_width_factor(c: char) -> f64 {
+    if c.is_ascii_alphanumeric() {
+        0.6
+    } else if ASCII_NARROW_PUNCT.contains(c) || c.is_ascii_whitespace() {
+        0.35
+    } else {
+        1.0
+    }
+}
+
+fn estimated_text_width(content: &str, font_size: f64) -> f64 {
+    content.chars().map(char_width_factor).sum::<f64>() * font_size
+}
+
+fn anchored_span(x: f64, width: f64, anchor: &str) -> (f64, f64) {
+    match anchor {
+        "middle" => (x - width / 2., x + width / 2.),
+        "end" => (x - width, x),
+        _ => (x, x + width),
+    }
+}
+
+fn width_tolerance(estimated: f64) -> f64 {
+    0.15 * estimated + 2.
+}
+
+struct ViewBox {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+fn root_view_box(svg: &str) -> ViewBox {
+    let root = root_svg_tag(svg);
+    let value = attr_value(root, "viewBox").expect("根 svg 应有 viewBox");
+    let mut nums = value
+        .split_whitespace()
+        .map(|token| token.parse::<f64>().expect("viewBox 应为四个数值"))
+        .collect::<Vec<_>>();
+    assert_eq!(nums.len(), 4, "viewBox 应为四个数值：{value:?}");
+    let height = nums.pop().expect("viewBox height");
+    let width = nums.pop().expect("viewBox width");
+    let y = nums.pop().expect("viewBox y");
+    let x = nums.pop().expect("viewBox x");
+    ViewBox {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+fn assert_text_within_root_view_box(svg: &str) {
+    let view_box = root_view_box(svg);
+    let mut violations = Vec::new();
+    for text in text_nodes(svg) {
+        let x = text
+            .attr("x")
+            .unwrap_or_else(|| panic!("text {:?} 缺 x", text.content));
+        let y = text
+            .attr("y")
+            .unwrap_or_else(|| panic!("text {:?} 缺 y", text.content));
+        let est = text.estimated_width();
+        let tolerance = width_tolerance(est);
+        let (left, right) = anchored_span(x, est, &text.anchor());
+        let font_size = text.font_size();
+        let top = y - font_size;
+        let bottom = y + 0.2 * font_size;
+        let horizontal_inside =
+            left >= view_box.x - tolerance && right <= view_box.x + view_box.width + tolerance;
+        let vertical_inside =
+            top >= view_box.y - tolerance && bottom <= view_box.y + view_box.height + tolerance;
+        if !horizontal_inside {
+            violations.push(format!(
+                "文本 {:?} 横向越界：x {x}，估宽 {est}，anchor {:?}，占位 [{left}, {right}]，viewBox 横向 [{}, {}]，容差 {tolerance}",
+                text.content,
+                text.anchor(),
+                view_box.x,
+                view_box.x + view_box.width,
+            ));
+        }
+        if !vertical_inside {
+            violations.push(format!(
+                "文本 {:?} 纵向越界：y {y}，字号 {font_size}，占位 [{top}, {bottom}]，viewBox 纵向 [{}, {}]，容差 {tolerance}",
+                text.content,
+                view_box.y,
+                view_box.y + view_box.height,
+            ));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "{} 条文本越出根 viewBox：\n{}",
+        violations.len(),
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn char_width_factor_table_is_locked() {
+    for c in "字图示意调度流程汉".chars() {
+        assert_eq!(char_width_factor(c), 1.0, "CJK 全角 {c} 应为 1.0em");
+    }
+    for c in "abzABZ019".chars() {
+        assert_eq!(char_width_factor(c), 0.6, "ASCII 字母数字 {c} 应为 0.6em");
+    }
+    for c in ".,:;'\"-!? ".chars() {
+        assert_eq!(
+            char_width_factor(c),
+            0.35,
+            "ASCII 窄标点/空白 {c:?} 应为 0.35em"
+        );
+    }
+    for c in "→（）🦀≠".chars() {
+        assert_eq!(char_width_factor(c), 1.0, "未知字符 {c} 保守按 1.0em");
+    }
+}
+
+#[test]
+fn estimated_text_width_sums_per_char() {
+    let size = 10.0;
+    assert_eq!(estimated_text_width("", size), 0.0);
+    assert_eq!(estimated_text_width("字", size), size);
+    assert_eq!(estimated_text_width("a", size), 0.6 * size);
+    assert_eq!(estimated_text_width(".", size), 0.35 * size);
+    assert_eq!(
+        estimated_text_width("a字.", size),
+        (0.6 + 1.0 + 0.35) * size
+    );
+}
+
+#[test]
+fn anchored_span_three_branches() {
+    assert_eq!(anchored_span(10.0, 6.0, "start"), (10.0, 16.0));
+    assert_eq!(anchored_span(10.0, 6.0, "middle"), (7.0, 13.0));
+    assert_eq!(anchored_span(10.0, 6.0, "end"), (4.0, 10.0));
+    assert_eq!(
+        anchored_span(10.0, 6.0, ""),
+        (10.0, 16.0),
+        "缺失 anchor 默认 start"
+    );
+}
+
+#[test]
+fn width_tolerance_formula_is_locked() {
+    assert_eq!(width_tolerance(100.0), 17.0);
+    assert_eq!(width_tolerance(0.0), 2.0);
+    assert_eq!(width_tolerance(40.0), 8.0);
 }
 
 #[gpui_kit::test]
@@ -463,5 +615,6 @@ fn run_tasks_dispatch_flow_renders_full_label_set(cx: &mut gpui_kit::TestAppCont
         assert_structure(&svg, &["按回执枚举分流"]);
         assert_labels_present(&svg, RUN_TASKS_NODE_LABELS);
         assert_labels_present(&svg, RUN_TASKS_EDGE_LABELS);
+        assert_text_within_root_view_box(&svg);
     });
 }
