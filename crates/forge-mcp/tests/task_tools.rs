@@ -888,6 +888,7 @@ fn dsh_input_contract() -> serde_json::Map<String, Value> {
                 "slug": s(),
                 "local_id": s(),
                 "result": e(&["success", "blocked"]),
+                "preflight": b(),
                 "summary": s(),
                 "gate": o(
                     &[],
@@ -1353,4 +1354,233 @@ async fn query_task_renders_full_brief_scope_and_context() {
         full.contains("\"DOMAIN\":\"forge-studio\""),
         "context 应完整呈现：{full}"
     );
+}
+
+fn settlement_count(session: &TaskSession) -> i64 {
+    let conn = forge_task::migrations::open_task_db(
+        &session.forge_home.join("db").join("forge").join("forge.db"),
+        &test_now().format("%Y-%m-%d").to_string(),
+    )
+    .expect("任务库打开失败");
+    conn.query_row("SELECT COUNT(*) FROM task_settlements", [], |row| {
+        row.get(0)
+    })
+    .expect("结算行计数失败")
+}
+
+#[tokio::test]
+async fn submit_preflight_returns_skeleton_writes_nothing_and_skeleton_settles() {
+    let session = session();
+    add_tasks(
+        &session,
+        "preflight-spec",
+        json!([task_item("1", json!({ "tiers": ["ui"] }))]),
+    )
+    .await
+    .expect("建卡失败");
+    claim_fixture(&session, "preflight-spec", "1");
+    let before = settlement_count(&session);
+
+    let receipt = call_tool(
+        &session,
+        "submit_task",
+        json!({
+            "slug": "preflight-spec",
+            "local_id": "1",
+            "result": "success",
+            "preflight": true,
+            "project_path": project_arg(&session),
+            "session_id": SESSION_ID,
+        }),
+    )
+    .await
+    .expect("preflight 应成功");
+    assert!(
+        receipt.contains("preflight：preflight-spec/1（未落账）"),
+        "{receipt}"
+    );
+    assert!(receipt.contains("\"acCount\":1"), "{receipt}");
+    assert!(receipt.contains("\"tiers\":[\"ui\"]"), "{receipt}");
+    assert!(
+        receipt.contains("\"unmet\":[\"ac_results\",\"evidence.face\",\"evidence.artifacts\"]"),
+        "{receipt}"
+    );
+    assert!(
+        receipt.contains("evidence:{\"artifacts\":[\"<截图/报告路径>\"],\"face\":\"ui\"}"),
+        "{receipt}"
+    );
+    assert_eq!(settlement_count(&session), before, "preflight 不得写任何表");
+
+    std::fs::create_dir_all(session.project_root.join("evidence")).expect("证据目录创建失败");
+    std::fs::write(
+        session.project_root.join("evidence").join("shot.png"),
+        b"png",
+    )
+    .expect("证据产物落盘失败");
+    let settle = call_tool(
+        &session,
+        "submit_task",
+        json!({
+            "slug": "preflight-spec",
+            "local_id": "1",
+            "result": "success",
+            "summary": "已完成",
+            "ac_results": [{ "met": true, "evidence": "ok" }],
+            "gate": { "compile": true, "fmt": true, "lint": true, "test": true },
+            "evidence": { "face": "ui", "artifacts": ["evidence/shot.png"] },
+            "project_path": project_arg(&session),
+            "session_id": SESSION_ID,
+        }),
+    )
+    .await
+    .expect("骨架照填判断性字段后应通过校验");
+    assert!(settle.contains("preflight-spec/1 → completed"), "{settle}");
+    assert_eq!(settlement_count(&session), before + 1, "落账恰一行");
+}
+
+#[tokio::test]
+async fn submit_ac_count_mismatch_copy_carries_fix_hint() {
+    let session = session();
+    add_tasks(
+        &session,
+        "ac-mismatch-spec",
+        json!([task_item("1", json!({}))]),
+    )
+    .await
+    .expect("建卡失败");
+    claim_fixture(&session, "ac-mismatch-spec", "1");
+    let err = call_tool(
+        &session,
+        "submit_task",
+        json!({
+            "slug": "ac-mismatch-spec",
+            "local_id": "1",
+            "result": "success",
+            "summary": "已完成",
+            "ac_results": [
+                { "met": true, "evidence": "ok" },
+                { "met": true, "evidence": "ok" },
+            ],
+            "project_path": project_arg(&session),
+            "session_id": SESSION_ID,
+        }),
+    )
+    .await
+    .expect_err("条数不符应拒");
+    assert_eq!(err.code, "ERR_AC_CRITERIA_MISMATCH", "{err}");
+    assert!(
+        err.message.contains("应为 ac_results:[{met,evidence}] × 1"),
+        "{err}"
+    );
+    assert!(
+        err.message.contains("一条判据拆成多条 met 时合并为一条"),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn submit_tier_paths_outside_artifacts_copy_carries_fix_hint() {
+    let session = session();
+    add_tasks(
+        &session,
+        "tier-path-spec",
+        json!([task_item("1", json!({}))]),
+    )
+    .await
+    .expect("建卡失败");
+    claim_fixture(&session, "tier-path-spec", "1");
+    let err = call_tool(
+        &session,
+        "submit_task",
+        json!({
+            "slug": "tier-path-spec",
+            "local_id": "1",
+            "result": "success",
+            "summary": "已完成",
+            "ac_results": [{ "met": true, "evidence": "ok" }],
+            "evidence": {
+                "face": "public-api",
+                "artifacts": ["evidence/shot.png"],
+                "tiers": { "integration": ["evidence/it.rs"] },
+            },
+            "project_path": project_arg(&session),
+            "session_id": SESSION_ID,
+        }),
+    )
+    .await
+    .expect_err("tiers 路径未入 artifacts 应拒");
+    assert_eq!(err.code, "ERR_EVIDENCE_TIER_NOT_IN_ARTIFACTS", "{err}");
+    assert!(
+        err.message
+            .contains("把该路径同时加入 evidence.artifacts（骨架见 preflight）"),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn submit_missing_tier_evidence_copy_carries_minimal_shape() {
+    let session = session();
+    add_tasks(
+        &session,
+        "min-shape-spec",
+        json!([task_item("1", json!({}))]),
+    )
+    .await
+    .expect("建卡失败");
+    claim_fixture(&session, "min-shape-spec", "1");
+    let err = call_tool(
+        &session,
+        "submit_task",
+        json!({
+            "slug": "min-shape-spec",
+            "local_id": "1",
+            "result": "success",
+            "summary": "已完成",
+            "ac_results": [{ "met": true, "evidence": "ok" }],
+            "project_path": project_arg(&session),
+            "session_id": SESSION_ID,
+        }),
+    )
+    .await
+    .expect_err("internal-api 档缺证据应拒");
+    assert_eq!(err.code, "ERR_RUNTIME_EVIDENCE_REQUIRED", "{err}");
+    assert!(
+        err.message.contains("最小形态：{\"artifacts\":[\"<集成测试路径>\"],\"tiers\":{\"integration\":[\"<集成测试路径>\"]}}"),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn submit_ui_card_evidence_without_face_carries_fix_hint() {
+    let session = session();
+    add_tasks(
+        &session,
+        "face-missing-spec",
+        json!([task_item("1", json!({ "tiers": ["ui"] }))]),
+    )
+    .await
+    .expect("建卡失败");
+    claim_fixture(&session, "face-missing-spec", "1");
+    let err = call_tool(
+        &session,
+        "submit_task",
+        json!({
+            "slug": "face-missing-spec",
+            "local_id": "1",
+            "result": "success",
+            "summary": "已完成",
+            "ac_results": [{ "met": true, "evidence": "ok" }],
+            "evidence": { "artifacts": ["evidence/shot.png"] },
+            "project_path": project_arg(&session),
+            "session_id": SESSION_ID,
+        }),
+    )
+    .await
+    .expect_err("ui 卡缺 face 应拒");
+    assert!(
+        err.message
+            .contains("evidence.face / evidence.artifacts — expected both given together"),
+        "{err}"
+    );
+    assert!(err.message.contains("ui → face:\"ui\""), "{err}");
 }

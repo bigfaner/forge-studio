@@ -9,7 +9,7 @@
 use chrono::SecondsFormat;
 use forge_infra::ports::Clock;
 use rusqlite::{Connection, TransactionBehavior, params};
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
 use crate::audit::{AuditActor, AuditAppend, TaskRecordRepo};
 use crate::errors::TaskError;
@@ -346,10 +346,9 @@ fn task_criteria_and_fix(
 
 /// ac_results 快照形状：`[{criterion, met, evidence?}]`，criterion 非空字符串、met 布尔。
 fn parse_ac_results(json: &str) -> Result<Vec<(String, bool)>, TaskError> {
-    let value: serde_json::Value =
-        serde_json::from_str(json).map_err(|error| TaskError::ToolArgsInvalid {
-            detail: format!("ac_results is not valid JSON: {error}"),
-        })?;
+    let value: Value = serde_json::from_str(json).map_err(|error| TaskError::ToolArgsInvalid {
+        detail: format!("ac_results is not valid JSON: {error}"),
+    })?;
     let items = value.as_array().ok_or(TaskError::ToolArgsInvalid {
         detail: "ac_results must be an array".to_owned(),
     })?;
@@ -361,17 +360,18 @@ fn parse_ac_results(json: &str) -> Result<Vec<(String, bool)>, TaskError> {
             })?;
             let criterion = object
                 .get("criterion")
-                .and_then(serde_json::Value::as_str)
+                .and_then(Value::as_str)
                 .filter(|criterion| !criterion.trim().is_empty())
                 .ok_or(TaskError::ToolArgsInvalid {
                     detail: "each ac_results entry needs a non-blank criterion".to_owned(),
                 })?;
-            let met = object
-                .get("met")
-                .and_then(serde_json::Value::as_bool)
-                .ok_or(TaskError::ToolArgsInvalid {
-                    detail: "each ac_results entry needs a boolean met".to_owned(),
-                })?;
+            let met =
+                object
+                    .get("met")
+                    .and_then(Value::as_bool)
+                    .ok_or(TaskError::ToolArgsInvalid {
+                        detail: "each ac_results entry needs a boolean met".to_owned(),
+                    })?;
             Ok((criterion.to_owned(), met))
         })
         .collect()
@@ -443,7 +443,7 @@ fn evidence_json(
     evidence: Option<&RuntimeEvidence<'_>>,
     debt: Option<&EvidenceDebt<'_>>,
 ) -> String {
-    let mut object = serde_json::Map::new();
+    let mut object = Map::new();
     object.insert(
         match result {
             SubmitResult::Success => "summary",
@@ -453,7 +453,7 @@ fn evidence_json(
         json!(payload),
     );
     if let Some(gates) = gates {
-        let mut gates_object = serde_json::Map::new();
+        let mut gates_object = Map::new();
         gates_object.insert("compile".to_owned(), json!(gates.compile));
         gates_object.insert("fmt".to_owned(), json!(gates.fmt));
         gates_object.insert("lint".to_owned(), json!(gates.lint));
@@ -461,13 +461,13 @@ fn evidence_json(
         if let Some(coverage) = gates.coverage {
             gates_object.insert("coverage".to_owned(), json!(coverage));
         }
-        object.insert("gates".to_owned(), serde_json::Value::Object(gates_object));
+        object.insert("gates".to_owned(), Value::Object(gates_object));
     }
     if let Some(files) = files {
         object.insert("files".to_owned(), json!(files));
     }
     if evidence.is_some() || debt.is_some() {
-        let mut fields = serde_json::Map::new();
+        let mut fields = Map::new();
         if let Some(evidence) = evidence {
             fields.insert(
                 "runtimeEvidence".to_owned(),
@@ -475,34 +475,90 @@ fn evidence_json(
             );
         }
         if let Some(debt) = debt {
-            let mut debt_object = serde_json::Map::new();
+            let mut debt_object = Map::new();
             debt_object.insert("suite".to_owned(), json!(debt.suite));
             debt_object.insert("specs".to_owned(), json!(debt.specs));
             if let Some(note) = debt.note {
                 debt_object.insert("note".to_owned(), json!(note));
             }
-            fields.insert(
-                "evidenceDebt".to_owned(),
-                serde_json::Value::Object(debt_object),
-            );
+            fields.insert("evidenceDebt".to_owned(), Value::Object(debt_object));
         }
-        object.insert("fields".to_owned(), serde_json::Value::Object(fields));
+        object.insert("fields".to_owned(), Value::Object(fields));
     }
-    serde_json::Value::Object(object).to_string()
+    Value::Object(object).to_string()
 }
 
-fn runtime_evidence_json(evidence: &RuntimeEvidence<'_>) -> serde_json::Value {
-    let mut tiers = serde_json::Map::new();
+fn runtime_evidence_json(evidence: &RuntimeEvidence<'_>) -> Value {
+    let mut tiers = Map::new();
     tiers.insert("integration".to_owned(), json!(evidence.integration));
     tiers.insert("unit".to_owned(), json!(evidence.unit));
-    let mut object = serde_json::Map::new();
+    let mut object = Map::new();
     object.insert("face".to_owned(), json!(evidence.face));
     object.insert("artifacts".to_owned(), json!(evidence.artifacts));
-    object.insert("tiers".to_owned(), serde_json::Value::Object(tiers));
+    object.insert("tiers".to_owned(), Value::Object(tiers));
     if let Some(note) = evidence.note {
         object.insert("note".to_owned(), json!(note));
     }
-    serde_json::Value::Object(object)
+    Value::Object(object)
+}
+
+/// 本卡按定义档位推出的最小合法 evidence 期望形状：preflight 骨架生成与
+/// 结算拒修法回显共用此单一来源，不得另写第二份形状定义。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpectedShape {
+    pub ac_count: usize,
+    pub tiers: Vec<String>,
+    pub face: Option<&'static str>,
+    pub needs_integration: bool,
+    pub needs_unit: bool,
+}
+
+#[must_use]
+pub fn expected_shape(tiers: &[String], ac_count: usize) -> ExpectedShape {
+    ExpectedShape {
+        ac_count,
+        tiers: tiers.to_vec(),
+        face: tiers.iter().find_map(|tier| match tier.as_str() {
+            "ui" => Some("ui"),
+            "public-api" => Some("public-api"),
+            _ => None,
+        }),
+        needs_integration: tiers.iter().any(|tier| tier == "internal-api"),
+        needs_unit: tiers.iter().any(|tier| tier == "function"),
+    }
+}
+
+impl ExpectedShape {
+    /// 本卡最小合法 evidence 形态；仅 chore / docs（无档）返回 None（省略 evidence）。
+    /// 多档合并：face + artifacts，tiers 测试路径同时列入 artifacts。
+    #[must_use]
+    pub fn min_evidence_json(&self) -> Option<Value> {
+        if self.face.is_none() && !self.needs_integration && !self.needs_unit {
+            return None;
+        }
+        let mut artifacts: Vec<Value> = Vec::new();
+        let mut tiers = Map::new();
+        if self.face.is_some() {
+            artifacts.push(json!("<截图/报告路径>"));
+        }
+        if self.needs_integration {
+            artifacts.push(json!("<集成测试路径>"));
+            tiers.insert("integration".to_owned(), json!(["<集成测试路径>"]));
+        }
+        if self.needs_unit {
+            artifacts.push(json!("<单测路径>"));
+            tiers.insert("unit".to_owned(), json!(["<单测路径>"]));
+        }
+        let mut object = Map::new();
+        if let Some(face) = self.face {
+            object.insert("face".to_owned(), json!(face));
+        }
+        object.insert("artifacts".to_owned(), Value::Array(artifacts));
+        if !tiers.is_empty() {
+            object.insert("tiers".to_owned(), Value::Object(tiers));
+        }
+        Some(Value::Object(object))
+    }
 }
 
 /// 定义侧档位集：读任务行的 tiers JSON 数组，缺省视为空（无档不设门，照 dsh `taskTiersOf`）。
@@ -858,8 +914,8 @@ pub fn align_submit_criteria(
 #[cfg(test)]
 mod tests {
     use super::{
-        AcAlignmentError, align_settled_criterion, align_submit_criteria, has_proper_prefix_pair,
-        normalize_criterion,
+        AcAlignmentError, align_settled_criterion, align_submit_criteria, expected_shape,
+        has_proper_prefix_pair, normalize_criterion,
     };
 
     #[test]
@@ -874,6 +930,59 @@ mod tests {
         for (input, expected) in cases {
             assert_eq!(normalize_criterion(input), expected, "input = {input:?}");
         }
+    }
+
+    #[test]
+    fn expected_shape_per_tier_min_evidence() {
+        let tiers = |names: &[&str]| -> Vec<String> {
+            names.iter().map(|name| (*name).to_owned()).collect()
+        };
+        let shape = expected_shape(&tiers(&["ui"]), 1);
+        assert_eq!(shape.face, Some("ui"));
+        assert_eq!(
+            shape.min_evidence_json().unwrap().to_string(),
+            r#"{"artifacts":["<截图/报告路径>"],"face":"ui"}"#
+        );
+        let shape = expected_shape(&tiers(&["public-api"]), 1);
+        assert_eq!(shape.face, Some("public-api"));
+        assert_eq!(
+            shape.min_evidence_json().unwrap().to_string(),
+            r#"{"artifacts":["<截图/报告路径>"],"face":"public-api"}"#
+        );
+        let shape = expected_shape(&tiers(&["internal-api"]), 2);
+        assert_eq!(shape.face, None);
+        assert!(shape.needs_integration);
+        assert_eq!(
+            shape.min_evidence_json().unwrap().to_string(),
+            r#"{"artifacts":["<集成测试路径>"],"tiers":{"integration":["<集成测试路径>"]}}"#
+        );
+        let shape = expected_shape(&tiers(&["function"]), 1);
+        assert_eq!(shape.face, None);
+        assert!(shape.needs_unit);
+        assert_eq!(
+            shape.min_evidence_json().unwrap().to_string(),
+            r#"{"artifacts":["<单测路径>"],"tiers":{"unit":["<单测路径>"]}}"#
+        );
+        let shape = expected_shape(&tiers(&["chore"]), 0);
+        assert_eq!(shape.face, None);
+        assert_eq!(shape.min_evidence_json(), None);
+        let shape = expected_shape(&[], 0);
+        assert_eq!(shape.min_evidence_json(), None);
+    }
+
+    #[test]
+    fn expected_shape_merges_multi_tiers_into_one_evidence() {
+        let tiers: Vec<String> = ["ui", "function"]
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect();
+        let shape = expected_shape(&tiers, 2);
+        assert_eq!(shape.face, Some("ui"));
+        assert!(shape.needs_unit);
+        assert_eq!(
+            shape.min_evidence_json().unwrap().to_string(),
+            r#"{"artifacts":["<截图/报告路径>","<单测路径>"],"face":"ui","tiers":{"unit":["<单测路径>"]}}"#
+        );
     }
 
     #[test]

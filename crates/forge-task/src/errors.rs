@@ -65,9 +65,16 @@ pub enum TaskError {
     AcCriteriaMismatch { detail: String },
     #[error("ac_results criterion not met: {detail}")]
     AcNotMet { detail: String },
-    #[error("runtime evidence required for tiers: {}", fmt_list(faces))]
+    #[error(
+        "runtime evidence required for tiers: {}\n修法：最小形态：{}（骨架见 preflight）",
+        fmt_list(faces),
+        fmt_min_shape(faces)
+    )]
     RuntimeEvidenceRequired { faces: Vec<String> },
-    #[error("evidence tier paths missing from artifacts: {}", fmt_list(paths))]
+    #[error(
+        "evidence tier paths missing from artifacts: {}\n修法：把该路径同时加入 evidence.artifacts（骨架见 preflight）",
+        fmt_list(paths)
+    )]
     EvidenceTierNotInArtifacts { paths: Vec<String> },
     #[error("evidence artifacts missing from disk: {}", fmt_list(paths))]
     EvidenceArtifactMissing { paths: Vec<String> },
@@ -136,6 +143,12 @@ pub enum TaskError {
 
 fn fmt_list(values: &[String]) -> String {
     values.join(", ")
+}
+
+fn fmt_min_shape(tiers: &[String]) -> String {
+    crate::submit::expected_shape(tiers, 0)
+        .min_evidence_json()
+        .map_or_else(String::new, |value| value.to_string())
 }
 
 fn fmt_cycle(path: &[String]) -> String {

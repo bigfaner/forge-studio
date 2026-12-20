@@ -175,6 +175,10 @@
       "description": "Project root (abs path).",
       "type": "string"
     },
+    "preflight": {
+      "description": "Validate only: return this card's minimal legal skeleton and per-field check results; nothing is written.",
+      "type": "boolean"
+    },
     "result": {
       "enum": [
         "success",

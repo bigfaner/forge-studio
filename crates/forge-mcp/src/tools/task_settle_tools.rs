@@ -26,7 +26,7 @@ pub(crate) fn task_settle_tool_routes() -> Result<Vec<ToolRoute<ForgeServer>>, F
 fn route_submit_task() -> Result<ToolRoute<ForgeServer>, ForgeMcpError> {
     dyn_tool_route::<SubmitTaskArgs>(
         "submit_task",
-        "Settle a task (success|blocked). Hook injects session_id/cwd; never fill manually. Enforces AC, tier evidence/debt, and commit_hash gates atomically.",
+        "Settle a task (success|blocked). Hook injects session_id/cwd; never fill manually. Enforces AC, tier evidence/debt, and commit_hash gates atomically. Call with preflight=true first to get this card's skeleton (nothing is written).",
         ctx_route!(handle_submit_task),
     )
 }
@@ -109,6 +109,126 @@ impl BlockKindArg {
     }
 }
 
+async fn preflight_receipt(
+    ctx: &ServerCtx,
+    args: &SubmitTaskArgs,
+    address: &crate::tools::context::ProjectAddress,
+) -> Result<String, ForgeMcpError> {
+    let project_key = address.project_key.clone();
+    let slug = args.slug.clone();
+    let local_id = args.local_id.clone();
+    let ac_given = args.ac_results.as_ref().map_or(0, Vec::len);
+    let evidence_given = args.evidence.clone();
+    task_db_call!(ctx, |conn| {
+        let definition = forge_task::query::query_task(
+            &conn,
+            &forge_task::query::QueryTaskInput {
+                project_key: &project_key,
+                slug: &slug,
+                local_id: &local_id,
+                include: forge_task::query::QueryInclude {
+                    prerequisites: false,
+                    waiting_on_me: false,
+                    records: false,
+                    sessions: false,
+                },
+            },
+        )
+        .map_err(|err| ForgeMcpError::from_task(&err))?;
+        let shape = forge_task::submit::expected_shape(
+            &definition.task.tiers,
+            definition.task.acceptance_criteria.len(),
+        );
+        Ok(render_preflight_receipt(
+            &slug,
+            &local_id,
+            &shape,
+            evidence_given.as_ref(),
+            ac_given,
+        ))
+    })
+}
+
+fn render_preflight_receipt(
+    slug: &str,
+    local_id: &str,
+    shape: &forge_task::submit::ExpectedShape,
+    evidence: Option<&EvidenceArg>,
+    ac_given: usize,
+) -> String {
+    let unmet = preflight_unmet(shape, evidence, ac_given);
+    [
+        format!("⚠ preflight：{slug}/{local_id}（未落账）"),
+        format!(
+            "json: {}",
+            json!({
+                "slug": slug,
+                "localId": local_id,
+                "acCount": shape.ac_count,
+                "tiers": shape.tiers,
+                "unmet": unmet,
+            })
+        ),
+        "骨架（照填判断性字段后提交）:".to_owned(),
+        preflight_skeleton(slug, local_id, shape),
+    ]
+    .join("\n")
+}
+
+fn preflight_unmet(
+    shape: &forge_task::submit::ExpectedShape,
+    evidence: Option<&EvidenceArg>,
+    ac_given: usize,
+) -> Vec<String> {
+    let mut unmet = Vec::new();
+    if ac_given != shape.ac_count {
+        unmet.push("ac_results".to_owned());
+    }
+    let face_given = evidence.and_then(|item| item.face).is_some();
+    let artifacts_given = evidence
+        .and_then(|item| item.artifacts.as_ref())
+        .is_some_and(|paths| !paths.is_empty());
+    let tiers = evidence.and_then(|item| item.tiers.as_ref());
+    let integration_given = tiers
+        .and_then(|tiers| tiers.integration.as_ref())
+        .is_some_and(|paths| !paths.is_empty());
+    let unit_given = tiers
+        .and_then(|tiers| tiers.unit.as_ref())
+        .is_some_and(|paths| !paths.is_empty());
+    let needs_evidence = shape.face.is_some() || shape.needs_integration || shape.needs_unit;
+    if shape.face.is_some() && !face_given {
+        unmet.push("evidence.face".to_owned());
+    }
+    if needs_evidence && !artifacts_given {
+        unmet.push("evidence.artifacts".to_owned());
+    }
+    if shape.needs_integration && !integration_given {
+        unmet.push("evidence.tiers.integration".to_owned());
+    }
+    if shape.needs_unit && !unit_given {
+        unmet.push("evidence.tiers.unit".to_owned());
+    }
+    unmet
+}
+
+fn preflight_skeleton(
+    slug: &str,
+    local_id: &str,
+    shape: &forge_task::submit::ExpectedShape,
+) -> String {
+    let ac_items = if shape.ac_count == 0 {
+        String::new()
+    } else {
+        vec!["{ \"met\": true, \"evidence\": \"<一行证据>\" }"; shape.ac_count].join(", ")
+    };
+    let evidence_part = shape.min_evidence_json().map_or(String::new(), |evidence| {
+        format!(",\n  evidence:{evidence}")
+    });
+    format!(
+        "submit_task({{ slug:\"{slug}\", local_id:\"{local_id}\", result:\"success\",\n  summary:\"<一句话结果>\",\n  ac_results:[{ac_items}],\n  gate:{{ compile:true, fmt:true, lint:true, test:true }}{evidence_part} }})"
+    )
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "结算四道门参数的形状转换与提交是同一调用的连续装配，拆分会让 borrow 层级更难读"
@@ -129,6 +249,9 @@ async fn handle_submit_task(
     let address = ctx
         .resolver
         .resolve_with_session(args.project_path.as_deref(), cwd.as_deref())?;
+    if args.preflight == Some(true) {
+        return preflight_receipt(ctx, &args, &address).await;
+    }
     let result = match args.result {
         SettleResultArg::Success => SubmitResult::Success,
         SettleResultArg::Blocked => SubmitResult::Blocked,
@@ -339,11 +462,24 @@ async fn handle_submit_task(
         )
         .map_err(|err| ForgeMcpError::from_task(&err))?;
         let definition_criteria = &definition.task.acceptance_criteria;
+        let expected_face =
+            forge_task::submit::expected_shape(&definition.task.tiers, definition_criteria.len())
+                .face;
+        if receipt_is_success
+            && let Some(expected_face) = expected_face
+            && let Some((face, artifacts, ..)) = evidence_owned.as_ref()
+            && (face.is_empty() || artifacts.is_empty())
+        {
+            return Err(ForgeMcpError::args_invalid(format!(
+                "evidence.face / evidence.artifacts — expected both given together；修法：ui → face:\"ui\"；public-api → face:\"public-api\"（本卡按档位应为 face:\"{expected_face}\"）"
+            )));
+        }
         if ac_results_owned.as_ref().map_or(0, Vec::len) != definition_criteria.len() {
+            let definition_count = definition_criteria.len();
             return Err(ForgeMcpError::spec_with(
                 "ERR_AC_CRITERIA_MISMATCH",
                 format!(
-                    "ac_results 条数不符：{} 项，任务定义 {} 条判据——同数同序逐条对齐",
+                    "ac_results 条数不符：{} 项，任务定义 {} 条判据——同数同序逐条对齐；修法：应为 ac_results:[{{met,evidence}}] × {definition_count}；一条判据拆成多条 met 时合并为一条",
                     ac_results_owned.as_ref().map_or(0, Vec::len),
                     definition_criteria.len()
                 ),
@@ -657,6 +793,11 @@ pub struct SubmitTaskArgs {
     #[schemars(description = "Required for result=blocked.")]
     #[serde(default)]
     pub blocked: Option<BlockedArg>,
+    #[schemars(
+        description = "Validate only: return this card's minimal legal skeleton and per-field check results; nothing is written."
+    )]
+    #[serde(default)]
+    pub preflight: Option<bool>,
     #[serde(default)]
     pub key_decisions: Option<Vec<String>>,
     #[serde(default)]
