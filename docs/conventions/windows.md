@@ -19,7 +19,7 @@
   ($all | Select-String 'GATE RESULT').Line      # 只认这行：PASSED / FAILED
   ```
 
-- 隔离场景下跑 `forge mcp`：先看标准错误首行 `forge mcp: FORGE_HOME 生效=…（来源=…）db=…`——`FORGE_HOME` 只在其下 `db/forge/forge.db` 已存在时才被采用，否则回退到 `DSH_HOME` / AppData（可能是宿主真实库）并打印警告；预建空库或删变量后再跑。
+- 隔离场景下起 `forge mcp`：先看标准错误首行 `forge mcp: FORGE_HOME 生效=…（来源=…）db=…`——`FORGE_HOME` 只在其下 `db/forge/forge.db` 已存在时才被采用，否则回退到 `DSH_HOME` / AppData（可能是宿主真实库）并打印警告；预建空库或删变量后再跑。取证链一律用 `real_stdio_evidence.rs` 的宿主，它替你做这一步核对（见 `quality-gate.md`）。
 - 后台 cargo 编译占用源文件时写入报 `ReplaceFileW EIO (Win32 1175)`：不重试同一文件、不睡眠等待（禁 `Start-Sleep` > 30s），先改别的文件，等编译结束再改。首次 EIO 时无 cargo 在跑，锁源可能是 rust-analyzer 或杀毒软件——取证后再定对策（如 `rust-analyzer.exclude` 掉走查输出目录）。
 
 ## 开发机环境

@@ -8,6 +8,7 @@
 - **不要**用默认 debug 跑 `--run`：入口会 panic 拒绝（GPUI 在 debug 下渲染不代表真实画面）。
 - 只跑一个场景：`FORGE_VISUAL_ONLY=<场景名>`——单点验证一律用它，全量只在任务卡要求整批时跑。
 - 截图落点 `FORGE_VISUAL_OUT` 必须是绝对路径；剪贴板不可用时设 `FORGE_VISUAL_CLIPBOARD_DEGRADE=1` 降级并在结算 notes 注明，不在剪贴板上反复重试。
+- **MCP stdio 真机取证不手写脚本**：用 `crates/forge-mcp/tests/real_stdio_evidence.rs` 的 `StdioEvidenceHost`（预建隔离 FORGE_HOME 与零字节空库、git 沙箱项目、启动后核对 forge 根来源、负例探针取 project_key 后预置 project 行、按 PID 定点回收）。新增取证链在该文件加 `#[ignore]` 测试复用宿主；运行 `cargo test -p forge-mcp --release --test real_stdio_evidence -- --ignored --nocapture`，产物目录由 `FORGE_EVIDENCE_OUT` 指定（绝对路径），forge 可执行由 `FORGE_EVIDENCE_FORGE_EXE` 指定（缺省 `target/release/forge`）。
 
 <a id="gate"></a>
 ## 质量门
