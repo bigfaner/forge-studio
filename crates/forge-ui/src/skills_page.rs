@@ -24,8 +24,8 @@ use gpui_kit::{
 };
 
 use crate::catalog::{self, Entry};
+use crate::common::widgets::{self, ReportLine, TreeState};
 use crate::pages::{NavEvent, PageSeed};
-use crate::widgets::{self, ReportLine, TreeState};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SkillView {

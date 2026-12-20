@@ -1,4 +1,5 @@
 pub mod catalog;
+pub mod common;
 pub mod diagrams;
 pub mod experts_page;
 pub mod hooks_page;
@@ -8,7 +9,6 @@ pub mod mcp_page;
 pub mod pages;
 pub mod shell;
 pub mod skills_page;
-pub mod widgets;
 
 use gpui_kit::component::TitleBar;
 use gpui_kit::component::theme::{Theme, ThemeRegistry};

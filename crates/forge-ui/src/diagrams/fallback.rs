@@ -1,4 +1,4 @@
-use crate::widgets::{PillVariant, mono_text_block, pill};
+use crate::common::widgets::{PillVariant, mono_text_block, pill};
 use gpui_kit::component::v_flex;
 use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, Styled as _};
 

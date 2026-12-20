@@ -1,5 +1,7 @@
 use gpui_kit::{AnyView, Context, EventEmitter, Subscription, Window};
 
+pub mod project;
+
 use crate::icons::NavIcon;
 use crate::{Studio, experts_page, hooks_page, integration_page, mcp_page, skills_page};
 

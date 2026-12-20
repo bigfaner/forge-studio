@@ -10,7 +10,7 @@ use forge_ui::integration_page::{IntegrationPage, RunAction};
 use forge_ui::mcp_page::{McpPage, user_root};
 use forge_ui::pages::PageId;
 use forge_ui::skills_page::{SkillView, SkillsPage};
-use forge_ui::{Studio, widgets};
+use forge_ui::{Studio, common::widgets};
 use gpui_kit::AppContext as _;
 use gpui_kit::component::GlobalState;
 use gpui_kit::component::tree::TreeEntry;

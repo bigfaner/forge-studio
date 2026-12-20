@@ -14,8 +14,8 @@ use gpui_kit::{
 
 use crate::Studio;
 use crate::catalog;
+use crate::common::widgets::{self, MiniBadgeState, PillVariant};
 use crate::pages::PageSeed;
-use crate::widgets::{self, MiniBadgeState, PillVariant};
 
 type AgentSelectState = SelectState<Vec<&'static str>>;
 

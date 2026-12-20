@@ -13,8 +13,8 @@ use gpui_kit::{
 
 use crate::Studio;
 use crate::catalog;
+use crate::common::widgets::{self, PillVariant};
 use crate::pages::{NavEvent, PageSeed};
-use crate::widgets::{self, PillVariant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum McpStatus {

@@ -5,7 +5,7 @@ use forge_agents::{
     capabilities, is_expert_file_installed,
 };
 
-use crate::widgets;
+use crate::common::widgets;
 
 const FORGE_EXE_PLACEHOLDER: &str = "<forge 可执行文件路径>";
 

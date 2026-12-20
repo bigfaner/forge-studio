@@ -23,10 +23,10 @@ use gpui_kit::{
 };
 
 use crate::catalog::{self, Entry};
+use crate::common::widgets::{self, ReportLine};
 use crate::pages::{NavEvent, PageSeed};
 use crate::skills_page::{default_install_selection, installed_agents, pending_uninstall_agents};
 use crate::skills_page::{draft_template, valid_draft_name, with_frontmatter_name};
-use crate::widgets::{self, ReportLine};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExpertView {

@@ -21,8 +21,8 @@ use gpui_kit::{
 
 use crate::Studio;
 use crate::catalog;
+use crate::common::widgets;
 use crate::pages::{NavEvent, PageSeed, SelectionKind};
-use crate::widgets;
 
 #[must_use]
 fn confirm_entry_list(cx: &gpui_kit::App, entries: &[Row]) -> impl IntoElement {
