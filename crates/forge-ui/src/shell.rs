@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use gpui_kit::component::TitleBar;
 use gpui_kit::component::badge::Badge;
-use gpui_kit::component::breadcrumb::{Breadcrumb, BreadcrumbItem};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::kbd::Kbd;
@@ -23,7 +22,7 @@ use gpui_kit::{
 
 use crate::catalog;
 use crate::common::crumbs::{self, CrumbNode};
-use crate::common::widgets::{PillVariant, pill_preset};
+use crate::common::widgets::{PillVariant, crumbs_bar, pill_preset};
 use crate::icons::NavIcon;
 use crate::pages::{
     NavTarget, PAGES, PageGroup, PageGrouping, PageId, PageSeed, grouped_pages, page_of_nav,
@@ -427,37 +426,22 @@ impl Studio {
     }
 
     /// 面包屑（§2.3）：导航栈 → 序列，首项恒「概览」；项目切换清栈后回「概览」。
+    /// 点击回跳经 `CrumbsBar`（common/widgets）包装的 gpui-kit `Breadcrumb`。
     fn render_crumbs(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme().clone();
-        let mono = theme.mono_font_family.clone();
         let nodes = crumb_nodes(&self.nav_stack);
         let items = crumbs::crumbs(&nodes);
         let studio = cx.entity().downgrade();
-        let last = items.len().saturating_sub(1);
-        let mut bar = Breadcrumb::new().text_size(px(12.5));
-        for (index, crumb) in items.into_iter().enumerate() {
-            let depth = index;
-            let is_last = index == last;
-            let studio = studio.clone();
-            let item = BreadcrumbItem::new(crumb.label)
-                .when(depth > 0, |item| item.font_family(mono.clone()))
-                .when(!is_last, move |item| {
-                    item.on_click(move |_, _, cx: &mut gpui_kit::App| {
-                        studio
-                            .update(cx, |studio, cx| studio.jump_back(depth, cx))
-                            .ok();
-                    })
-                })
-                .disabled(is_last);
-            bar = bar.child(item);
-        }
         div()
             .id("crumbs")
             .test_support()
             .flex_1()
             .min_w_0()
             .overflow_hidden()
-            .child(bar)
+            .child(crumbs_bar(cx, &items, move |depth, cx| {
+                studio
+                    .update(cx, |studio, cx| studio.jump_back(depth, cx))
+                    .ok();
+            }))
     }
 
     /// 回跳：栈截到目标深度并重放 seed（概览 = 清栈回首页）。
@@ -840,7 +824,8 @@ fn project_row(
 }
 
 /// 导航栈 → 面包屑节点序列：首项恒「概览」；Overview / Selection 不入序列。
-fn crumb_nodes(stack: &[NavTarget]) -> Vec<CrumbNode> {
+#[must_use]
+pub fn crumb_nodes(stack: &[NavTarget]) -> Vec<CrumbNode> {
     let mut nodes = vec![CrumbNode::Overview];
     for target in stack {
         match target {

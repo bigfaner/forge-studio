@@ -2,6 +2,8 @@
 pub struct Crumb {
     pub label: String,
     pub clickable: bool,
+    /// slug / 文件名级：等宽 12px（ui-usage §2.3 `.crumb-mono`）。
+    pub mono: bool,
 }
 
 #[derive(Debug)]
@@ -22,6 +24,7 @@ pub fn crumbs(stack: &[CrumbNode]) -> Vec<Crumb> {
         .map(|(index, node)| Crumb {
             label: label_of(node),
             clickable: index + 1 < stack.len(),
+            mono: mono_of(node),
         })
         .collect()
 }
@@ -40,6 +43,14 @@ fn label_of(node: &CrumbNode) -> String {
             }
         }
         CrumbNode::Doc { file_name } => file_name.clone(),
+    }
+}
+
+fn mono_of(node: &CrumbNode) -> bool {
+    match node {
+        CrumbNode::Roadmap { .. } | CrumbNode::Doc { .. } => true,
+        CrumbNode::Spec { standalone, .. } => !*standalone,
+        CrumbNode::Overview | CrumbNode::Milestone { .. } | CrumbNode::Ledger => false,
     }
 }
 
@@ -120,6 +131,37 @@ mod tests {
         let stack = vec![CrumbNode::Overview, CrumbNode::Ledger];
         assert_eq!(labels(&stack), vec!["概览", "Bug 台账"]);
         assert_eq!(clickables(&stack), vec![true, false]);
+    }
+
+    #[test]
+    fn mono_marks_slug_and_file_name_levels() {
+        let stack = vec![
+            CrumbNode::Overview,
+            CrumbNode::Roadmap { slug: "r1".into() },
+            CrumbNode::Milestone {
+                label: "M1 交付".into(),
+            },
+            CrumbNode::Spec {
+                slug: "spec-a".into(),
+                standalone: false,
+            },
+            CrumbNode::Doc {
+                file_name: "design.md".into(),
+            },
+            CrumbNode::Ledger,
+        ];
+        let items = crumbs(&stack);
+        let mono: Vec<bool> = items.iter().map(|c| c.mono).collect();
+        assert_eq!(
+            mono,
+            vec![false, true, false, true, true, false],
+            "等宽级 = Roadmap slug / Spec slug / 文件名；独立 Spec 显示名称，非等宽"
+        );
+        let standalone = crumbs(&[CrumbNode::Spec {
+            slug: "orphan".into(),
+            standalone: true,
+        }]);
+        assert!(!standalone[0].mono);
     }
 
     #[test]

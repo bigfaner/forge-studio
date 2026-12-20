@@ -12,10 +12,11 @@ use forge_spec::specs::{
     CreateSpecInput, GoalInput, TransitionActor, TransitionSpecInput,
 };
 use forge_spec::machines::SpecStatus;
+use forge_ui::pages::{NavTarget, PageId, SpecView};
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{ElementId, Size, px};
+use gpui_kit::{ElementId, Size, point, px};
 
-use crate::harness::{Scenario, Step, id};
+use crate::harness::{self, Anchor, Scenario, Step, id};
 use super::support::{click, expect_nav, settle_sidebar_width};
 
 struct WalkClock;
@@ -129,8 +130,76 @@ fn expect_nav_btn_size() -> Step {
     }
 }
 
+/// 面包屑走查用长 slug：等宽 12px 下超出 180 / 220px 上限，触发省略。
+const CRUMB_ROADMAP_SLUG: &str = "walk-roadmap-with-long-slug";
+const CRUMB_MILESTONE_ID: &str = "m1";
+const CRUMB_SPEC_SLUG: &str = "walk-spec-detail-with-a-long-slug-name";
+
+fn navigate_shell(target: NavTarget, describe: &'static str) -> Step {
+    Step::Act {
+        describe,
+        action: Box::new(move |studio, _, cx| {
+            studio.update(cx, |studio, cx| {
+                studio.navigate(target.clone(), None);
+                cx.notify();
+            });
+        }),
+    }
+}
+
+fn settle_page(page: PageId) -> Step {
+    Step::Settle {
+        describe: "页面切换收敛",
+        until: Box::new(move |studio, _, _| studio.current_page() == page),
+    }
+}
+
+fn expect_nav_stack(expected: Vec<NavTarget>) -> Step {
+    Step::ExpectState(Box::new(move |studio, _, _| {
+        assert_eq!(studio.nav_stack(), expected.as_slice());
+    }))
+}
+
+/// 顶栏（面包屑所在行，高 42）内实际绘制的文本快照。
+/// 面包屑序列断言：经壳的真实 nav_stack 派生（crumb_nodes + crumbs 纯函数），
+/// 逐级核对在场文案与可点性（末级不可点）。
+fn expect_crumbs(labels: &[&str], clickables: &[bool]) -> Step {
+    let labels: Vec<String> = labels.iter().map(|label| (*label).to_owned()).collect();
+    let clickables: Vec<bool> = clickables.to_vec();
+    Step::ExpectState(Box::new(move |studio, _, _| {
+        let items = forge_ui::common::crumbs::crumbs(&forge_ui::shell::crumb_nodes(
+            studio.nav_stack(),
+        ));
+        let actual_labels: Vec<String> =
+            items.iter().map(|crumb| crumb.label.clone()).collect();
+        let actual_clickables: Vec<bool> =
+            items.iter().map(|crumb| crumb.clickable).collect();
+        assert_eq!(actual_labels, labels, "面包屑各级应在场");
+        assert_eq!(actual_clickables, clickables, "末级不可点，非末级可点");
+    }))
+}
+
+/// 点击面包屑条内横向偏移处（相对条左缘）。
+/// 位置推导：条内项目自左向右排布，项间隔 = 6px + 14px 分隔箭头 + 6px——
+/// 「概览」≈25px 后 Roadmap 级起于 ≈51px 且长 slug 恒被 180px 封顶（末级起于 ≈290px），
+/// 100px 落在 Roadmap 级文本内、350px 落在末级文本内。
+fn click_crumbs_at(offset: f32, describe: &'static str) -> Step {
+    Step::Act {
+        describe,
+        action: Box::new(move |_, window, cx| {
+            let bounds = window.find(ElementId::from("crumbs")).bounds();
+            let at = point(bounds.left() + px(offset), bounds.center().y);
+            harness::click(window, &Anchor::At(at), cx);
+        }),
+    }
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
-    vec![Scenario {
+    vec![chrome_scenario(), crumbs_scenario()]
+}
+
+fn chrome_scenario() -> Scenario {
+    Scenario {
         name: "shell-chrome",
         size: Size {
             width: px(1600.),
@@ -178,5 +247,82 @@ pub(super) fn scenarios() -> Vec<Scenario> {
             Step::ExpectState(expect_nav(false)),
             Step::Snapshot("shell-rail-expanded"),
         ],
-    }]
+    }
+}
+
+fn crumbs_scenario() -> Scenario {
+    let deep_stack = || {
+        vec![
+            NavTarget::Roadmap {
+                slug: CRUMB_ROADMAP_SLUG.to_owned(),
+            },
+            NavTarget::Milestone {
+                roadmap: CRUMB_ROADMAP_SLUG.to_owned(),
+                id: CRUMB_MILESTONE_ID.to_owned(),
+            },
+            NavTarget::SpecDetail {
+                slug: CRUMB_SPEC_SLUG.to_owned(),
+                view: SpecView::AcLink,
+            },
+        ]
+    };
+    Scenario {
+        name: "shell-crumbs",
+        size: Size {
+            width: px(1600.),
+            height: px(820.),
+        },
+        steps: vec![
+            navigate_shell(
+                NavTarget::Roadmap {
+                    slug: CRUMB_ROADMAP_SLUG.to_owned(),
+                },
+                "导航到 Roadmap 透视",
+            ),
+            settle_page(PageId::RoadmapXray),
+            expect_crumbs(&["概览", CRUMB_ROADMAP_SLUG], &[true, false]),
+            Step::Snapshot("shell-crumbs-roadmap"),
+            navigate_shell(
+                NavTarget::Milestone {
+                    roadmap: CRUMB_ROADMAP_SLUG.to_owned(),
+                    id: CRUMB_MILESTONE_ID.to_owned(),
+                },
+                "导航到里程碑",
+            ),
+            settle_page(PageId::RoadmapXray),
+            expect_crumbs(
+                &["概览", CRUMB_ROADMAP_SLUG, CRUMB_MILESTONE_ID],
+                &[true, true, false],
+            ),
+            Step::Snapshot("shell-crumbs-milestone"),
+            navigate_shell(
+                NavTarget::SpecDetail {
+                    slug: CRUMB_SPEC_SLUG.to_owned(),
+                    view: SpecView::AcLink,
+                },
+                "导航到 Spec 详情",
+            ),
+            settle_page(PageId::SpecDetail),
+            expect_crumbs(
+                &[
+                    "概览",
+                    CRUMB_ROADMAP_SLUG,
+                    CRUMB_MILESTONE_ID,
+                    CRUMB_SPEC_SLUG,
+                ],
+                &[true, true, true, false],
+            ),
+            expect_nav_stack(deep_stack()),
+            Step::Snapshot("shell-crumbs-spec"),
+            click_crumbs_at(350., "点击末级面包屑（末级不可点，导航栈不变）"),
+            expect_nav_stack(deep_stack()),
+            click_crumbs_at(100., "点击 Roadmap 级回跳（pop 到该级）"),
+            settle_page(PageId::RoadmapXray),
+            expect_nav_stack(vec![NavTarget::Roadmap {
+                slug: CRUMB_ROADMAP_SLUG.to_owned(),
+            }]),
+            expect_crumbs(&["概览", CRUMB_ROADMAP_SLUG], &[true, false]),
+            Step::Snapshot("shell-crumbs-jumped-back"),
+        ],
+    }
 }

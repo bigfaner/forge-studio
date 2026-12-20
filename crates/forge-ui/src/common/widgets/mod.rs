@@ -1,5 +1,6 @@
 mod alert;
 mod clipboard;
+mod crumbs_bar;
 mod description;
 mod detail;
 mod dialog;
@@ -14,6 +15,7 @@ mod text;
 
 pub use alert::{danger_alert, warning_alert};
 pub use clipboard::copy_button;
+pub use crumbs_bar::crumbs_bar;
 pub use description::{FrontmatterEntry, frontmatter_table, markdown_block, split_frontmatter};
 pub use detail::{
     DetailAction, agent_render_block, detail_badges, detail_head, entry_toggle, install_pick_row,
