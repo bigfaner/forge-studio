@@ -6,15 +6,22 @@ use std::rc::Rc;
 
 use forge_ui::Studio;
 use forge_ui::catalog;
+use forge_ui::diagrams::theme::DiagramTheme;
 use forge_ui::experts_page::ExpertsPage;
 use forge_ui::integration_page::{IntegrationPage, RunAction};
 use forge_ui::pages::PageId;
 use forge_ui::skills_page::SkillsPage;
 use gpui_kit::test::TestWindowExt as _;
 
-use gpui_kit::{App, ElementId, Pixels, SharedString, Size, Window, point, px};
+use gpui_kit::{
+    App, ElementId, InputEvent as _, Modifiers, MouseMoveEvent, Pixels, ScrollDelta, ScrollEvent,
+    SharedString, Size, Window, point, px,
+};
 
-use crate::harness::{Anchor, Expect, Scenario, Step, settle_when};
+use crate::harness::{
+    Anchor, Expect, MIN_NON_CANVAS_RATIO, Scenario, Step, element_pixel_rect, hex_rgb,
+    non_canvas_ratio, sample_when, settle_when,
+};
 pub(super) fn select_skill(name: &'static str) -> Step {
     Step::Act {
         describe: "选择技能",
@@ -105,23 +112,90 @@ pub(super) fn markdown_body(source: &'static str) -> &'static str {
         .trim_start_matches('\n')
 }
 
+const MERMAID_SAMPLE_TIMEOUT_NOTE: &str = "mermaid 块渲染收敛（含非空白画布网格采样）";
+
 pub(super) fn expect_mermaid_block_rendered(source: &'static str) -> Step {
     let id = {
         let body = markdown_body(source);
         let offset = body.find("```mermaid").expect("正本缺 mermaid 块");
         ElementId::from(SharedString::from(format!("mermaid-block-{offset}")))
     };
-    settle_when("mermaid 块渲染收敛", move |_, window, _| {
-        let Some(block) = window.try_find(id.clone()) else {
+    let blank_reported = Cell::new(false);
+    let offscreen_reported = Cell::new(false);
+    sample_when(MERMAID_SAMPLE_TIMEOUT_NOTE, move |window, cx| {
+        let Some(diagram) = window
+            .find_all(ElementId::from("diagram"))
+            .into_iter()
+            .next()
+        else {
             return false;
         };
-        let bounds = block.bounds().size;
-        assert!(
-            bounds.width > px(100.) && bounds.height > px(50.),
-            "mermaid 块 bounds {bounds:?} 应为真实渲染尺寸（宽>100px、高>50px）"
-        );
-        true
+        let bounds = diagram.bounds();
+        let canvas = hex_rgb(&DiagramTheme::from_app(cx).to_lib_theme().background);
+        let image = window
+            .render_to_image()
+            .expect("网格采样 render_to_image 失败");
+        let Some(rect) = element_pixel_rect(&image, window.viewport_size(), bounds) else {
+            if !offscreen_reported.replace(true) {
+                eprintln!(
+                    "mermaid 块画布空白诊断：图 bounds {bounds:?} 与视口无有效交叠，滚动入视口后重采样"
+                );
+            }
+            scroll_diagram_into_view(window, cx, bounds);
+            return false;
+        };
+        let ratio = non_canvas_ratio(&image, rect, canvas);
+        if ratio >= MIN_NON_CANVAS_RATIO {
+            return true;
+        }
+        // svg 位图光栅化是异步的，bounds 在场不等于墨迹已落屏；持续空白到 settle 超时即红。
+        if !blank_reported.replace(true) {
+            eprintln!(
+                "mermaid 块画布空白诊断：图 bounds {bounds:?} 网格采样非画布底色占比 {ratio:.4} < {MIN_NON_CANVAS_RATIO}，画布底色 {canvas:?}（{id:?}）"
+            );
+        }
+        false
     })
+}
+
+/// 图与视口无交叠时把它滚回视口：采样只认已落屏像素，看不见的图不能算已渲染。
+fn scroll_diagram_into_view(window: &mut Window, cx: &mut App, bounds: gpui_kit::Bounds<Pixels>) {
+    let viewport = window.viewport_size();
+    let hit = point(
+        px(bounds
+            .origin
+            .x
+            .as_f32()
+            .max(60.)
+            .min(viewport.width.as_f32() - 40.)),
+        px(viewport.height.as_f32() * 0.6),
+    );
+    window.dispatch_event(
+        MouseMoveEvent {
+            position: hit,
+            modifiers: Modifiers::default(),
+            pressed_button: None,
+        }
+        .to_platform_input(),
+        cx,
+    );
+    window.render_frame(cx);
+    let dy = if bounds.origin.y.as_f32() > viewport.height.as_f32() {
+        px(-400.)
+    } else {
+        px(400.)
+    };
+    window.dispatch_event(
+        ScrollEvent {
+            position: hit,
+            delta: ScrollDelta::Pixels(point(px(0.), dy)),
+            modifiers: Modifiers::default(),
+            ..Default::default()
+        }
+        .to_platform_input(),
+        cx,
+    );
+    window.render_frame(cx);
 }
 
 pub(super) fn agent_card_ix(display_name: &str) -> usize {

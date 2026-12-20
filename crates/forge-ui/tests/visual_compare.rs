@@ -1,13 +1,22 @@
 //! 掩膜比对测试目标：基线自比（慢层收口）与比对器自反例单元（快层）。
 //! 快层默认无 `FORGE_VISUAL_BASELINE`，`baseline_masked_compare` 空转 skip。
+//! 网格采样反例也挂在本目标：visual_walkthrough 是带 `main` 的走查入口，承载不了 libtest 单测。
 #[path = "visual/compare.rs"]
 mod compare;
+#[expect(
+    dead_code,
+    reason = "harness 同时被 visual_walkthrough 目标完整复用，本目标只需采样函数"
+)]
+#[path = "visual/harness.rs"]
+mod harness;
 
 use compare::{
     CONNECTED_DIFF_MIN_PIXELS, ElementBounds, MASK_AREA_MAX_RATIO, MaskRect, SNAPSHOT_COUNT,
     baseline_dir_from_env, compare, load_bounds, load_image, load_manifest, mask_reasons,
     walkthrough_out_dir,
 };
+use gpui_kit::{Bounds, Size, point, px};
+use harness::{MIN_NON_CANVAS_RATIO, Rgb, non_canvas_ratio};
 use std::collections::BTreeMap;
 
 fn synthetic_pair(diff_at: Option<(u32, u32)>) -> (image::RgbaImage, image::RgbaImage) {
@@ -164,4 +173,121 @@ fn baseline_masked_compare() {
         failures.len(),
         failures.join("\n")
     );
+}
+
+const CANVAS: Rgb = (0xf7, 0xf8, 0xfa);
+
+fn canvas_image(width: u32, height: u32) -> image::RgbaImage {
+    let mut image = image::RgbaImage::new(width, height);
+    for pixel in image.pixels_mut() {
+        *pixel = image::Rgba([CANVAS.0, CANVAS.1, CANVAS.2, 0xff]);
+    }
+    image
+}
+
+#[test]
+fn blank_canvas_grid_sample_must_fail_threshold() {
+    let image = canvas_image(120, 80);
+    let ratio = non_canvas_ratio(&image, (0, 0, 120, 80), CANVAS);
+    assert_eq!(ratio, 0.);
+    assert!(
+        ratio < MIN_NON_CANVAS_RATIO,
+        "空白画布反例：纯画布底色合成图不得通过 {MIN_NON_CANVAS_RATIO} 门槛（ratio={ratio}）"
+    );
+}
+
+#[test]
+fn inked_canvas_grid_sample_must_pass_threshold() {
+    let mut image = canvas_image(120, 80);
+    for y in 5..=59 {
+        for x in 10..=59 {
+            image.put_pixel(x, y, image::Rgba([0x11, 0x18, 0x27, 0xff]));
+        }
+    }
+    let ratio = non_canvas_ratio(&image, (0, 0, 120, 80), CANVAS);
+    assert!(
+        ratio >= MIN_NON_CANVAS_RATIO,
+        "含墨迹合成图应通过门槛：ratio={ratio}"
+    );
+}
+
+#[test]
+fn node_fill_white_on_gray_canvas_counts_as_ink() {
+    let mut image = canvas_image(200, 160);
+    for y in 60..100 {
+        for x in 60..140 {
+            image.put_pixel(x, y, image::Rgba([0xff, 0xff, 0xff, 0xff]));
+        }
+    }
+    let ratio = non_canvas_ratio(&image, (0, 0, 200, 160), CANVAS);
+    assert!(
+        ratio >= MIN_NON_CANVAS_RATIO,
+        "节点填充 #ffffff 与画布 #f6f7f9 通道差 9 必须计入墨迹，否则只剩文字算墨迹、占比跌破门槛：ratio={ratio}"
+    );
+}
+
+#[test]
+fn strokes_thinner_than_min_grid_spacing_are_detected_by_strided_grid() {
+    let mut image = canvas_image(400, 160);
+    for y in 78..88 {
+        for x in 0..400 {
+            image.put_pixel(x, y, image::Rgba([0x11, 0x18, 0x27, 0xff]));
+        }
+    }
+    let ratio = non_canvas_ratio(&image, (0, 0, 400, 160), CANVAS);
+    assert!(
+        ratio >= MIN_NON_CANVAS_RATIO,
+        "细于最疏 5×5 网格间距的横贯笔画应被 8px 步进加密网格命中：ratio={ratio}"
+    );
+}
+
+#[test]
+fn rect_fully_outside_viewport_is_unsampleable() {
+    let image = canvas_image(1180, 820);
+    let bounds = Bounds::new(
+        point(px(200.), px(900.)),
+        Size {
+            width: px(300.),
+            height: px(150.),
+        },
+    );
+    assert!(
+        harness::element_pixel_rect(
+            &image,
+            Size {
+                width: px(1180.),
+                height: px(820.)
+            },
+            bounds
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn rect_partially_offscreen_is_clamped_to_image() {
+    let image = canvas_image(1180, 820);
+    let bounds = Bounds::new(
+        point(px(0.), px(700.)),
+        Size {
+            width: px(600.),
+            height: px(400.),
+        },
+    );
+    let rect = harness::element_pixel_rect(
+        &image,
+        Size {
+            width: px(1180.),
+            height: px(820.),
+        },
+        bounds,
+    )
+    .expect("部分在视口内应可采样");
+    assert_eq!(rect.2, 600);
+    assert_eq!(rect.3, 820);
+}
+
+#[test]
+fn hex_rgb_parses_svg_canvas_color() {
+    assert_eq!(harness::hex_rgb("#f7f8fa"), (0xf7, 0xf8, 0xfa));
 }

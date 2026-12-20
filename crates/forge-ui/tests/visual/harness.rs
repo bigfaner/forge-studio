@@ -4,9 +4,9 @@
 
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    App, AppContext as _, AsyncApp, ElementId, InputEvent, Keystroke, Modifiers, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, Size,
-    Window, point, px,
+    App, AppContext as _, AsyncApp, Bounds, ElementId, InputEvent, Keystroke, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta,
+    ScrollEvent, Size, Window, point, px,
 };
 use std::path::{Path, PathBuf};
 
@@ -21,6 +21,8 @@ pub(crate) type Expect = Box<dyn Fn(&Studio, &Window, &App)>;
 pub(crate) type Act = Box<dyn Fn(&gpui_kit::Entity<Studio>, &mut Window, &mut App)>;
 
 pub(crate) type Wait = Box<dyn Fn(&Studio, &Window, &App) -> bool>;
+
+pub(crate) type Sample = Box<dyn Fn(&mut Window, &mut App) -> bool>;
 
 pub(crate) enum Anchor {
     At(Point<Pixels>),
@@ -96,6 +98,11 @@ pub(crate) enum Step {
         at: Point<Pixels>,
         expected: Rgb,
     },
+    /// 与 Settle 同型的收敛等待，但闭包拿可变窗口与应用：像素级采样与滚动入视口需要。
+    SampleUntil {
+        describe: &'static str,
+        until: Sample,
+    },
 }
 
 pub(crate) struct Scenario {
@@ -111,6 +118,16 @@ pub(crate) fn settle_when(
     until: impl Fn(&Studio, &Window, &App) -> bool + 'static,
 ) -> Step {
     Step::Settle {
+        describe,
+        until: Box::new(until),
+    }
+}
+
+pub(crate) fn sample_when(
+    describe: &'static str,
+    until: impl Fn(&mut Window, &mut App) -> bool + 'static,
+) -> Step {
+    Step::SampleUntil {
         describe,
         until: Box::new(until),
     }
@@ -179,6 +196,97 @@ fn color_near(actual: image::Rgba<u8>, expected: Rgb) -> bool {
         .iter()
         .zip([expected.0, expected.1, expected.2])
         .all(|(&got, want)| i32::from(got).abs_diff(i32::from(want)) <= 12)
+}
+
+pub(crate) const GRID_MIN_SAMPLES_PER_AXIS: usize = 5;
+
+const GRID_STRIDE_PX: u32 = 8;
+
+// 画布底色是 SVG rect 的精确 hex 光栅化（实测无通道漂移）；容差必须小于
+// 节点填充 #ffffff 与画布 #f6f7f9 的通道差 9，否则整幅图的节点留白被当成画布，只剩文字算墨迹。
+const INK_TOLERANCE: u32 = 4;
+
+pub(crate) const MIN_NON_CANVAS_RATIO: f32 = 0.02;
+
+#[must_use]
+pub(crate) fn hex_rgb(hex: &str) -> Rgb {
+    let body = hex.strip_prefix('#').expect("画布底色应为 #rrggbb");
+    let byte = |range: std::ops::Range<usize>| {
+        u8::from_str_radix(&body[range], 16).expect("画布底色应为合法十六进制")
+    };
+    (byte(0..2), byte(2..4), byte(4..6))
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "像素坐标转整型截断即可，与 probe_point 同口径"
+)]
+#[must_use]
+pub(crate) fn element_pixel_rect(
+    image: &image::RgbaImage,
+    viewport: Size<Pixels>,
+    bounds: Bounds<Pixels>,
+) -> Option<(u32, u32, u32, u32)> {
+    let scale = image.width() as f32 / viewport.width.as_f32();
+    let left = bounds.origin.x.as_f32() * scale;
+    let top = bounds.origin.y.as_f32() * scale;
+    let right = left + bounds.size.width.as_f32() * scale;
+    let bottom = top + bounds.size.height.as_f32() * scale;
+    let clamp = |value: f32, limit: u32| value.max(0.).min(limit as f32);
+    let left = clamp(left, image.width());
+    let right = clamp(right, image.width());
+    let top = clamp(top, image.height());
+    let bottom = clamp(bottom, image.height());
+    if right - left < 1. || bottom - top < 1. {
+        return None;
+    }
+    Some((left as u32, top as u32, right as u32, bottom as u32))
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "采样轴数由 8px 步进取整且至少 5，usize 转下标 u32 不截断"
+)]
+fn grid_positions(origin: u32, end_exclusive: u32) -> Vec<u32> {
+    let span = end_exclusive - origin;
+    let count = (((span - 1) / GRID_STRIDE_PX) + 1).max(GRID_MIN_SAMPLES_PER_AXIS as u32);
+    let last = count - 1;
+    (0..count)
+        .map(|i| {
+            origin
+                + (span - 1)
+                    .checked_mul(i)
+                    .unwrap_or(0)
+                    .checked_div(last)
+                    .unwrap_or(0)
+        })
+        .collect()
+}
+
+#[expect(clippy::cast_precision_loss, reason = "占比转浮点，采样数千级无损")]
+#[must_use]
+pub(crate) fn non_canvas_ratio(
+    image: &image::RgbaImage,
+    rect: (u32, u32, u32, u32),
+    canvas: Rgb,
+) -> f32 {
+    let (x0, y0, x1, y1) = rect;
+    let xs = grid_positions(x0, x1);
+    let ys = grid_positions(y0, y1);
+    let inked = xs
+        .iter()
+        .flat_map(|&x| ys.iter().map(move |&y| (x, y)))
+        .filter(|&(x, y)| {
+            let [r, g, b, _] = image.get_pixel(x, y).0;
+            [r, g, b]
+                .iter()
+                .zip([canvas.0, canvas.1, canvas.2])
+                .any(|(&got, want)| i32::from(got).abs_diff(i32::from(want)) > INK_TOLERANCE)
+        })
+        .count();
+    inked as f32 / (xs.len() * ys.len()) as f32
 }
 pub(crate) fn frame(window: &mut Window, cx: &mut App) {
     window.refresh();
@@ -473,7 +581,7 @@ fn apply_step(
     cx: &mut App,
 ) {
     match step {
-        Step::Resize { .. } | Step::Settle { .. } => {}
+        Step::Resize { .. } | Step::Settle { .. } | Step::SampleUntil { .. } => {}
         Step::Click { at, .. } => click(window, at, cx),
         Step::ClickUntil {
             control,
@@ -541,7 +649,9 @@ fn describe(step: &Step) -> String {
         }
         Step::Scroll { control, .. } => format!("滚动 {control}"),
         Step::Keystrokes { text } => format!("键入 {text}"),
-        Step::Settle { describe, .. } => format!("等待 {describe}"),
+        Step::Settle { describe, .. } | Step::SampleUntil { describe, .. } => {
+            format!("等待 {describe}")
+        }
         Step::ExpectState(_) => "状态断言".to_string(),
         Step::Act { describe, .. } => format!("状态注入 {describe}"),
         Step::Snapshot(name) => format!("截图 {name}"),
@@ -642,6 +752,31 @@ async fn settle(
     }
 }
 
+async fn sample(
+    handle: gpui_kit::AnyWindowHandle,
+    describe: &str,
+    until: &Sample,
+    cx: &mut AsyncApp,
+) {
+    let deadline = std::time::Instant::now() + SETTLE_TIMEOUT;
+    loop {
+        let settled = handle
+            .update(cx, |_, window, cx| {
+                frame(window, cx);
+                until(window, cx)
+            })
+            .expect("像素采样期间窗口失效");
+        if settled {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "等待 {describe} 超过 {SETTLE_TIMEOUT:?} 仍未收敛"
+        );
+        cx.background_executor().timer(SETTLE_POLL).await;
+    }
+}
+
 pub(crate) async fn run(scenario: &Scenario, out: &Path, cx: &mut AsyncApp) {
     eprintln!("walkthrough scenario: {}", scenario.name);
     let (handle, studio) = open_studio(scenario.size, cx).await;
@@ -653,6 +788,9 @@ pub(crate) async fn run(scenario: &Scenario, out: &Path, cx: &mut AsyncApp) {
             Step::Resize { size } => apply_resize(handle, *size, cx).await,
             Step::Settle { describe, until } => {
                 settle(handle, &studio, describe, until, cx).await;
+            }
+            Step::SampleUntil { describe, until } => {
+                sample(handle, describe, until, cx).await;
             }
             _ => {
                 handle
