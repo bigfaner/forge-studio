@@ -525,6 +525,136 @@ fn update_rejects_note_missing_bad_ref_and_cross_project() {
 }
 
 #[test]
+fn record_rejects_recurrence_of_closed_target_without_writing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let service = ok_service(dir.path());
+    let closed_id = service
+        .record_bug(&input("closed target"), &fx_session("fx", "fx"))
+        .expect("record closed target")
+        .card
+        .row
+        .id;
+    let file = fx_db_file(dir.path());
+    // 过渡种子：终态行 2.2 时点尚无生产写径（resolve_bug 属 3.1），落地后由 fx_bug_states 替换。
+    let conn = support::reopen(&file);
+    conn.execute(
+        "UPDATE project_bugs SET bug_status = 'closed' WHERE id = ?1",
+        [&closed_id],
+    )
+    .expect("seed closed status");
+
+    let mut refer = input("refers closed");
+    refer.recurrence_of = Some(closed_id);
+    assert_eq!(
+        rejection_code(&file, || service
+            .record_bug(&refer, &fx_session("fx", "fx"))),
+        "ERR_BUG_RECURRENCE_TARGET_CLOSED"
+    );
+}
+
+#[test]
+fn update_rejects_repoint_to_closed_target_without_writing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let service = ok_service(dir.path());
+    let open_id = service
+        .record_bug(&input("open bug"), &fx_session("fx", "fx"))
+        .expect("record open bug")
+        .card
+        .row
+        .id;
+    let closed_id = service
+        .record_bug(&input("closed target"), &fx_session("fx", "fx"))
+        .expect("record closed target")
+        .card
+        .row
+        .id;
+    let file = fx_db_file(dir.path());
+    let conn = support::reopen(&file);
+    conn.execute(
+        "UPDATE project_bugs SET bug_status = 'closed' WHERE id = ?1",
+        [&closed_id],
+    )
+    .expect("seed closed status");
+
+    assert_eq!(
+        rejection_code(&file, || {
+            service.update_bug(
+                &UpdateBugInput {
+                    project_key: FX_PROJECT.to_owned(),
+                    bug_id: open_id.clone(),
+                    note: "repoint to closed".to_owned(),
+                    recurrence_of: Some(closed_id.clone()),
+                    ..UpdateBugInput::default()
+                },
+                &fx_session("fx", "fx"),
+            )
+        }),
+        "ERR_BUG_RECURRENCE_TARGET_CLOSED"
+    );
+}
+
+#[test]
+fn update_rejects_terminal_row_revision_without_revision_row() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let service = ok_service(dir.path());
+    let fixed_id = service
+        .record_bug(&input("fixed bug"), &fx_session("fx", "fx"))
+        .expect("record fixed bug")
+        .card
+        .row
+        .id;
+    let file = fx_db_file(dir.path());
+    let conn = support::reopen(&file);
+    conn.execute(
+        "UPDATE project_bugs SET bug_status = 'fixed' WHERE id = ?1",
+        [&fixed_id],
+    )
+    .expect("seed fixed status");
+
+    assert_eq!(
+        rejection_code(&file, || {
+            service.update_bug(
+                &UpdateBugInput {
+                    project_key: FX_PROJECT.to_owned(),
+                    bug_id: fixed_id.clone(),
+                    note: "must not edit terminal row".to_owned(),
+                    summary: Some("edited".to_owned()),
+                    ..UpdateBugInput::default()
+                },
+                &fx_session("fx", "fx"),
+            )
+        }),
+        "ERR_BUG_NOT_OPEN"
+    );
+}
+
+#[test]
+fn update_rejects_two_node_cycle_a_to_b_to_a() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let service = ok_service(dir.path());
+    let ids = fx_recurrence_chain(&service);
+    let file = fx_db_file(dir.path());
+    let root1 = &ids[0];
+    let child1 = &ids[1];
+
+    assert_eq!(
+        rejection_code(&file, || {
+            service.update_bug(
+                &UpdateBugInput {
+                    project_key: FX_PROJECT.to_owned(),
+                    bug_id: root1.clone(),
+                    note: "would close two-node cycle".to_owned(),
+                    recurrence_of: Some(child1.clone()),
+                    ..UpdateBugInput::default()
+                },
+                &fx_session("fx", "fx"),
+            )
+        }),
+        "ERR_BUG_RECURRENCE_CYCLE"
+    );
+}
+
+#[test]
 fn busy_write_surfaces_typed_busy_code_and_keeps_state() {
     let dir = tempfile::tempdir().expect("tempdir");
     let service = ok_service(dir.path());
