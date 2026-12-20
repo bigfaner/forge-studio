@@ -1,4 +1,4 @@
-﻿[package]
+[package]
 name = "forge-ui"
 version.workspace = true
 edition.workspace = true
@@ -21,6 +21,9 @@ mermaid-rs-renderer = { version = "0.2.2", default-features = false }
 
 [dev-dependencies]
 forge-infra.workspace = true
+forge-project.workspace = true
+forge-spec.workspace = true
+forge-task.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 serde_json.workspace = true
