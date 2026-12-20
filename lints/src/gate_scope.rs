@@ -92,6 +92,7 @@ mod tests {
         PackageMeta {
             id: name.to_owned(),
             name: name.to_owned(),
+            version: "0.0.0".to_owned(),
             manifest_path: PathBuf::from("/ws").join(dir).join("Cargo.toml"),
             dependencies: deps
                 .iter()

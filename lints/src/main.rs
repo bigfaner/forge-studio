@@ -110,12 +110,13 @@ fn run_boundaries(root: &Path) -> ExitCode {
     let diagnostics = forge_lints::check_workspace(&metadata);
     if diagnostics.is_empty() {
         println!(
-            "PASS {} / {} / {} / {} / {}",
+            "PASS {} / {} / {} / {} / {} / {}",
             forge_lints::BOUNDARIES,
             forge_lints::EXTERNAL_BOUNDARIES,
             forge_lints::NORMAL_FEATURES,
             forge_lints::PROD_NO_TEST_DEPS,
-            forge_lints::WORKSPACE_LINTS
+            forge_lints::WORKSPACE_LINTS,
+            forge_lints::VERSION_LITERAL
         );
         return ExitCode::SUCCESS;
     }
@@ -374,7 +375,7 @@ fn run_gate(root: &Path, args: impl Iterator<Item = String>) -> ExitCode {
                 fix_hint,
                 log,
             } => {
-                failed.push(command.clone());
+                failed.push((step.name, command.clone()));
                 eprintln!("  FAIL  {}", step.name);
                 eprintln!("        复现：{command}");
                 if let Some(log) = log {
@@ -385,17 +386,41 @@ fn run_gate(root: &Path, args: impl Iterator<Item = String>) -> ExitCode {
         }
     }
 
-    if failed.is_empty() {
+    let passed = failed.is_empty();
+    if passed {
         println!("ALL GATES PASSED ({}/{})", steps.len(), steps.len());
-        ExitCode::SUCCESS
     } else {
         eprintln!("\nGATE FAILED: {}/{} 项未通过", failed.len(), steps.len());
-        for command in &failed {
-            eprintln!("  只复跑失败项：{command}");
+        let (cheap, expensive): (Vec<_>, Vec<_>) =
+            failed.iter().partition(|(name, _)| is_cheap_step(name));
+        if !cheap.is_empty() {
+            eprintln!("  先修并只复跑廉价项（秒级，绿了再跑其余）：");
+            for (_, command) in &cheap {
+                eprintln!("    {command}");
+            }
+        }
+        if !expensive.is_empty() {
+            eprintln!("  再只复跑以下失败项（不要整套重跑）：");
+            for (_, command) in &expensive {
+                eprintln!("    {command}");
+            }
         }
         eprintln!("  修完各失败项后用同样的参数复跑 `cargo gate` 确认全绿");
+    }
+    println!("GATE RESULT: {}", if passed { "PASSED" } else { "FAILED" });
+    if passed {
+        ExitCode::SUCCESS
+    } else {
         ExitCode::FAILURE
     }
+}
+
+/// 廉价项 = 秒级、不触发编译的步骤；失败汇总把它们排在前面，避免红后整套重跑。
+fn is_cheap_step(name: &str) -> bool {
+    name.contains("forge-lints")
+        || name.contains("ast-grep")
+        || name.contains("comment-density")
+        || name.contains("cargo fmt")
 }
 
 fn utc_stamp() -> String {

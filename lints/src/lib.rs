@@ -24,6 +24,7 @@ pub const EXTERNAL_BOUNDARIES: &str = "external-boundaries";
 pub const NORMAL_FEATURES: &str = "forbidden-normal-features";
 pub const PROD_NO_TEST_DEPS: &str = "prod-no-test-deps";
 pub const WORKSPACE_LINTS: &str = "workspace-lints-inherit";
+pub const VERSION_LITERAL: &str = "version-literal-sync";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
@@ -56,6 +57,7 @@ pub struct CargoMetadata {
 pub struct PackageMeta {
     pub id: String,
     pub name: String,
+    pub version: String,
     pub manifest_path: PathBuf,
     pub dependencies: Vec<DepMeta>,
 }
@@ -235,6 +237,8 @@ pub fn check_workspace(metadata: &CargoMetadata) -> Vec<Diagnostic> {
             &exclusive,
             &mut out,
         );
+
+        out.extend(check_version_literal(pkg, &location));
     }
 
     for &registered in allowed.keys() {
@@ -252,6 +256,70 @@ pub fn check_workspace(metadata: &CargoMetadata) -> Vec<Diagnostic> {
     }
 
     out
+}
+
+/// rmcp 的 `tool_handler(version = …)` 只收字面量，无法引用 `CARGO_PKG_VERSION`，
+/// 这里守住它与其 crate 版本恒等；读不到字面量按 fail-closed 报错。
+#[must_use]
+pub fn check_version_literal(pkg: &PackageMeta, location: &str) -> Vec<Diagnostic> {
+    const CRATE: &str = "forge-mcp";
+    const SERVER_RS: &str = "src/server.rs";
+    if pkg.name != CRATE {
+        return Vec::new();
+    }
+    let server_rs = pkg
+        .manifest_path
+        .parent()
+        .map_or_else(|| PathBuf::from(SERVER_RS), |dir| dir.join(SERVER_RS));
+    let source = match fs::read_to_string(&server_rs) {
+        Ok(text) => text,
+        Err(err) => {
+            return vec![Diagnostic {
+                rule: VERSION_LITERAL,
+                location: location.to_owned(),
+                message: format!("无法读取 `{SERVER_RS}` 以校验版本字面量：{err}"),
+                note: None,
+                help: "确认 forge-mcp 源码布局为 src/server.rs".to_owned(),
+            }];
+        }
+    };
+    let Some(literal) = tool_handler_version(&source) else {
+        return vec![Diagnostic {
+            rule: VERSION_LITERAL,
+            location: SERVER_RS.to_owned(),
+            message: format!("`{CRATE}` 的 `tool_handler(version = \"…\")` 字面量未找到"),
+            note: Some("rmcp 宏只收字面量，守卫依赖该字面量在场".to_owned()),
+            help: format!("恢复 `tool_handler(…, version = \"{}\")` 写法", pkg.version),
+        }];
+    };
+    if literal == pkg.version {
+        return Vec::new();
+    }
+    vec![Diagnostic {
+        rule: VERSION_LITERAL,
+        location: SERVER_RS.to_owned(),
+        message: format!(
+            "`{CRATE}` 的 `tool_handler(version = \"{literal}\")` 与 crate 版本 `{}` 不一致",
+            pkg.version
+        ),
+        note: Some(
+            "对外面读 `CARGO_PKG_VERSION`，唯 rmcp 的 version 只收字面量；全工作区版本取根 Cargo.toml，递增单独成提交"
+                .to_owned(),
+        ),
+        help: format!(
+            "把字面量改回 `\"{}\"`；若确需递增，先改根 Cargo.toml 的 [workspace.package] version 并单独成提交",
+            pkg.version
+        ),
+    }]
+}
+
+#[must_use]
+pub fn tool_handler_version(source: &str) -> Option<&str> {
+    let rest = &source[source.find("tool_handler(")?..];
+    let args = &rest[..rest.find(')')?];
+    let after_key = &args[args.find("version")?..];
+    let value = &after_key[after_key.find('"')? + 1..];
+    Some(&value[..value.find('"')?])
 }
 
 fn check_lints_inheritance(pkg: &PackageMeta, location: &str, out: &mut Vec<Diagnostic>) {

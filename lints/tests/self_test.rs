@@ -5,9 +5,9 @@ use std::path::PathBuf;
 
 use forge_lints::{
     BOUNDARIES, ByteSpan, COMMENT_DENSITY, CargoMetadata, CommentStats, DepMeta, Diagnostic,
-    EXTERNAL_BOUNDARIES, NORMAL_FEATURES, PROD_NO_TEST_DEPS, PackageMeta, WORKSPACE_LINTS,
-    check_comment_density, check_workspace, count_comment_lines, diagnostic_for_stats,
-    inherits_workspace_lints,
+    EXTERNAL_BOUNDARIES, NORMAL_FEATURES, PROD_NO_TEST_DEPS, PackageMeta, VERSION_LITERAL,
+    WORKSPACE_LINTS, check_comment_density, check_workspace, count_comment_lines,
+    diagnostic_for_stats, inherits_workspace_lints, tool_handler_version,
 };
 use tempfile::TempDir;
 
@@ -82,9 +82,19 @@ impl Fixture {
                 "[package]\nname = \"x\"\n\n[lints]\nworkspace = true\n",
             )
             .expect("write manifest");
+            if name == "forge-mcp" {
+                let server_rs = manifest.parent().expect("parent").join("src/server.rs");
+                fs::create_dir_all(server_rs.parent().expect("parent")).expect("mkdir src");
+                fs::write(
+                    &server_rs,
+                    "#[tool_handler(router = self.tool_router, name = \"forge\", version = \"0.1.0\")]\n",
+                )
+                .expect("write server.rs");
+            }
             packages.push(PackageMeta {
                 id: format!("path+file:///{name}#0.1.0"),
                 name: name.to_owned(),
+                version: "0.1.0".to_owned(),
                 manifest_path: manifest,
                 dependencies: internal_deps
                     .iter()
@@ -246,6 +256,7 @@ fn unregistered_and_missing_workspace_members_are_reported() {
     f.packages.push(PackageMeta {
         id: "path+file:///forge-extra#0.1.0".to_owned(),
         name: "forge-extra".to_owned(),
+        version: "0.1.0".to_owned(),
         manifest_path: extra_manifest,
         dependencies: Vec::new(),
     });
@@ -328,6 +339,52 @@ fn prod_dependencies_reject_test_only_crates_and_features_while_dev_allowed() {
         !diags
             .iter()
             .any(|d| d.location == "crates/forge-infra/Cargo.toml")
+    );
+}
+
+#[test]
+fn tool_handler_version_literal_must_equal_crate_version() {
+    assert_eq!(
+        tool_handler_version(
+            "#[tool_handler(router = self.tool_router, name = \"forge\", version = \"0.5.0\")]\nimpl S {}"
+        ),
+        Some("0.5.0")
+    );
+    assert_eq!(tool_handler_version("fn tool_handler() {}"), None);
+    assert_eq!(
+        tool_handler_version("#[tool_handler(router = r, name = \"forge\")]"),
+        None
+    );
+
+    let mut f = Fixture::compliant();
+    let server_rs = f
+        .pkg_mut("forge-mcp")
+        .manifest_path
+        .parent()
+        .expect("parent")
+        .join("src/server.rs");
+    fs::write(
+        &server_rs,
+        "#[tool_handler(router = self.tool_router, name = \"forge\", version = \"0.6.0\")]\n",
+    )
+    .expect("bump literal");
+    let lines = rendered(&check_workspace(&f.metadata()));
+    assert!(
+        lines
+            .iter()
+            .any(|d| d.contains(VERSION_LITERAL) && d.contains("0.6.0")),
+        "字面量与 crate 版本不一致应报 version-literal-sync：{lines:?}"
+    );
+    assert!(
+        lines.iter().any(|d| d.contains("递增单独成提交")),
+        "诊断应给出修法：{lines:?}"
+    );
+
+    fs::write(&server_rs, "impl ForgeServer {}\n").expect("drop literal");
+    let lines = rendered(&check_workspace(&f.metadata()));
+    assert!(
+        lines.iter().any(|d| d.contains("字面量未找到")),
+        "字面量缺席应 fail-closed：{lines:?}"
     );
 }
 
