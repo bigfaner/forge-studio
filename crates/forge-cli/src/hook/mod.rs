@@ -679,7 +679,19 @@ mod tests {
         assert!(text.contains("submit_task"), "{text}");
         assert!(text.contains("blocked"), "{text}");
         assert!(text.contains("AC 逐项核查不变量"), "{text}");
-        assert!(text.contains("按需加载 submit-task 技能"), "{text}");
+        assert!(
+            text.contains("先读任务简报，再读其 CONVENTIONS 上下文指向的工作区约定小节"),
+            "{text}"
+        );
+        assert!(
+            text.contains("首次调用 submit_task 前必须先加载 submit-task 技能"),
+            "{text}"
+        );
+        assert!(
+            text.contains("只复跑失败项：质量门由多项组成且输出列出失败项时"),
+            "{text}"
+        );
+        assert!(!text.contains("按需加载"), "{text}");
         assert!(!text.contains('{'), "零花括号占位变量");
         assert!(!text.contains("TASK_KEY: "), "不含任务键实值");
         assert!(!text.contains("质量门禁"), "不按复杂度选门禁");
