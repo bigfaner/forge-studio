@@ -28,8 +28,7 @@ use super::support::{
 /// 元素 bounds 为浮点布局值，与像素级断言之间留亚像素容差。
 const BOUNDS_TOLERANCE_PX: f32 = 1.5;
 
-/// run-tasks 正文有两个 mermaid 块，`diagram` 各出现两次；
-/// `find_all` 按 bounds 原点排序，首个即目标——正本第一块「调度流程」图。
+/// `find_all` 按 bounds 原点排序，首个即正本第一块「调度流程」图。
 fn first_diagram(window: &Window) -> Option<gpui_kit::base::test_support::ElementSnapshot> {
     window.find_all(ElementId::from("diagram")).into_iter().next()
 }
@@ -77,9 +76,8 @@ fn expect_run_tasks_sizing(tier: &'static str, fence: &'static str) -> Step {
             let diagram = first_diagram(window)
                 .expect("调度流程图未渲染")
                 .bounds();
-            // Scrollable 包装会把调用方设置的 `diagram-scroll` id 重写为调用点组合 id，
-            // 元素树查不到滚动容器本身；溢出改用直接父容器 `markdown-body` 宽对照，
-            // 可滚动性由横滚行为取证（派发滚动事件后图原点位移）兜底。
+            // Scrollable 把 `diagram-scroll` id 重写为组合 id，树里查不到滚动容器；
+            // 溢出改用直接父容器 `markdown-body` 宽对照，可滚动性由横滚取证兜底。
             let body_w = window
                 .find(ElementId::from("markdown-body"))
                 .bounds()
@@ -91,9 +89,7 @@ fn expect_run_tasks_sizing(tier: &'static str, fence: &'static str) -> Step {
             let display_h = diagram.size.height.as_f32();
             let eff_font = min_font * display_w / inherent.0;
 
-            // 接线复刻：产品层用 min_w/max_w + w_full 表达契约，布局宽应为
-            // clamp(容器宽, min_w, max_w)。min_w/max_w 取自同一纯函数（display_bounds），
-            // 这里只验证「显示与计算一致」，不重复验算式本身。
+            // 只验证「显示与 display_bounds 计算一致」，不重复验算式本身。
             let bounds = display_bounds(
                 &svg,
                 inherent,
@@ -109,9 +105,7 @@ fn expect_run_tasks_sizing(tier: &'static str, fence: &'static str) -> Step {
                 bounds.min_w,
                 bounds.max_w
             );
-            // 不放大：字号下限未钳制时显示宽不超过 min(固有宽, MAX_DISPLAY_WIDTH)。
-            // run-tasks 图固有 2508px、最小字号 13px → 下限等效宽 ≈2122px > 900，
-            // 契约取字号下限胜过宽度上限（spec 钳制式与 sizing 单测已钉此语义）。
+            // run-tasks 图固有 2508px、最小字号 13px → 下限等效宽 ≈2122px > 900，字号下限胜过宽度上限。
             let floor_engaged = (display_w - floor_w).abs() <= BOUNDS_TOLERANCE_PX;
             assert!(
                 floor_engaged
@@ -152,7 +146,6 @@ fn expect_horizontal_scroll_shifts_diagram(tier: &'static str) -> Step {
     Step::Act {
         describe: "横向滚动行为取证：派发横滚事件并断言图位移",
         action: Box::new(move |_, window, cx| {
-            // 与 harness 的滚动步骤一致：先移动指针建立 hover 命中，再派发滚轮事件。
             let move_pointer = |window: &mut Window, cx: &mut App, position: Point<Pixels>| {
                 window
                     .dispatch_event(
@@ -181,8 +174,7 @@ fn expect_horizontal_scroll_shifts_diagram(tier: &'static str) -> Step {
                     );
                 window.render_frame(cx);
             };
-            // 窄档下图在视口外（正文未滚到图处）且图宽超出视口；
-            // 命中点取 markdown-body 可见区内一点（正文滚动容器），先纵滚把图带入视口。
+            // 窄档下图在视口外，命中点取正文滚动容器可见区内一点，先纵滚把图带入视口。
             let body_hit = |window: &Window| {
                 let body = window
                     .find(ElementId::from("markdown-body"))
