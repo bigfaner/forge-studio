@@ -373,3 +373,95 @@ fn oversized_source_falls_back_to_too_long(cx: &mut gpui_kit::TestAppContext) {
         assert_eq!(Fallback::TooLong.reason(), "源超过 32 KiB 上限");
     });
 }
+
+const RUN_TASKS_SKILL_DOC: &str = include_str!("../../../assets/skills/run-tasks/SKILL.md");
+
+fn dispatch_flow_source(skill_doc: &str) -> String {
+    let section = skill_doc
+        .find("## 调度流程")
+        .expect("run-tasks 正本缺「调度流程」小节");
+    let rest = &skill_doc[section..];
+    let fence = rest
+        .find("```mermaid\n")
+        .expect("「调度流程」小节缺 mermaid 块");
+    let after_fence = &rest[fence + "```mermaid\n".len()..];
+    let close = after_fence.find("\n```").expect("mermaid 块未闭合");
+    after_fence[..close].to_owned()
+}
+
+const RUN_TASKS_NODE_LABELS: &[&str] = &[
+    "用户要求调度某容器的任务",
+    "首次调 claim_task(slug)",
+    "按回执枚举分流",
+    "Stop hook 自动送回执",
+    "派回执指定的专家子代理（找不到该子代理时改派子代理 forge-worker）",
+    "派子代理 triage-analyst 分析阻塞 → 调 submit_triage，不自行建卡",
+    "未派发/需重派则派子代理 triage-analyst，否则等待",
+    "等待在途 worker；若已结束未结算，征得用户同意后 transition_task 转为状态 interrupted 再 claim_task",
+    "如实转达编排链顺序，不绕过",
+    "完整转达待裁决事项并暂停",
+    "派子代理 architect-reviewer / code-reviewer / ac-auditor 交叉评审 → 逐张 review_task_ac",
+    "只记摘要，不替它结算，结束本轮响应",
+    "产生修复卡？",
+    "调 claim_task(slug) 重开",
+    "复盘 → record_impl_checkpoint(mark='retro-done')",
+];
+
+const RUN_TASKS_EDGE_LABELS: &[&str] = &[
+    "回执：领到（claimed）",
+    "回执：要求处置（triage_required）",
+    "回执：处置进行中（triage_in_progress）",
+    "回执：达到并发上限（concurrency_limit_reached）",
+    "回执：被编排门拒（schedule_blocked）",
+    "回执：待裁决（awaiting_human）",
+    "回执：没有任务（no_claimable_tasks）",
+    "Stop 自动领取",
+];
+
+fn normalized_label(label: &str) -> String {
+    label.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+fn normalized_text_content(content: &str) -> String {
+    let unescaped = content
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&");
+    normalized_label(&unescaped)
+}
+
+fn assert_labels_present(svg: &str, labels: &[&str]) {
+    let texts = text_nodes(svg);
+    for label in labels {
+        let needle = normalized_label(label);
+        assert!(
+            texts
+                .iter()
+                .any(|text| normalized_text_content(&text.content).contains(&needle)),
+            "标签 {label:?} 未出现在任何 <text>；实际 text 节点：{:?}",
+            texts
+                .iter()
+                .map(|text| text.content.as_str())
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn run_tasks_dispatch_flow_renders_full_label_set(cx: &mut gpui_kit::TestAppContext) {
+    cx.update(|cx| {
+        let theme = studio_theme(cx);
+        let source = dispatch_flow_source(RUN_TASKS_SKILL_DOC);
+        assert!(
+            source.starts_with("flowchart TD"),
+            "截取的应为「调度流程」flowchart 块，实际开头：{:?}",
+            source.lines().next()
+        );
+        let svg = render_svg(&source, &theme).expect("run-tasks 调度流程图应渲染成功");
+        assert_structure(&svg, &["按回执枚举分流"]);
+        assert_labels_present(&svg, RUN_TASKS_NODE_LABELS);
+        assert_labels_present(&svg, RUN_TASKS_EDGE_LABELS);
+    });
+}
