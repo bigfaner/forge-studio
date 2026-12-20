@@ -158,8 +158,37 @@ impl ServerHandler for ForgeServer {}
 pub fn open_service(deps: &ServerDeps) -> Result<SpecService, ForgeMcpError> {
     let home = forge_infra::forge_home::discover_forge_home(&ProbeRef(&deps.probe))
         .map_err(|e| ForgeMcpError::serve(format!("forge 根兜底目录创建失败：{e}")))?;
+    report_forge_home(deps, &home);
     let shared = crate::db::open_forge_db(&home.root, deps.clock.as_ref())?;
     Ok(SpecService::from_shared(shared))
+}
+
+/// 启动期把生效的 forge 根与来源打到标准错误（宿主日志）：
+/// `FORGE_HOME` 只有在其下 db 已存在时才被采用，否则静默回退到宿主真实库——
+/// 隔离是否成立只有这里能看见。
+#[expect(
+    clippy::print_stderr,
+    reason = "启动诊断写标准错误，供宿主日志核对 forge 根来源"
+)]
+fn report_forge_home(deps: &ServerDeps, home: &forge_infra::forge_home::ForgeHome) {
+    let db = forge_infra::forge_home::forge_db_path(&home.root);
+    eprintln!(
+        "forge mcp: FORGE_HOME 生效={}（来源={}，新建={}) db={}",
+        home.root.display(),
+        home.level.label(),
+        home.created,
+        db.display()
+    );
+    if home.level != forge_infra::forge_home::FoundLevel::EnvForgeHome
+        && let Some(requested) = deps
+            .probe
+            .env_var("FORGE_HOME")
+            .filter(|v| !v.trim().is_empty())
+    {
+        eprintln!(
+            "forge mcp: 警告——FORGE_HOME={requested} 已设置但未采用：其下 db/forge/forge.db 不存在，已回退到上述来源。隔离场景请先在该目录预建空库或删除该变量。"
+        );
+    }
 }
 
 struct ProbeRef<'a>(&'a Arc<dyn EnvProbe>);

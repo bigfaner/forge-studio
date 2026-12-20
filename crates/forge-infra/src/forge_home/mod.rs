@@ -12,6 +12,26 @@ pub enum FoundLevel {
     UserDefault,
 }
 
+impl FoundLevel {
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::EnvForgeHome => "FORGE_HOME",
+            Self::EnvDshHome => "DSH_HOME/forge",
+            Self::AppData => "AppData",
+            Self::UserDefault => "user-default",
+        }
+    }
+}
+
+#[must_use]
+pub fn forge_db_path(root: &std::path::Path) -> PathBuf {
+    DB_SUBDIR
+        .iter()
+        .fold(root.to_path_buf(), |p, part| p.join(part))
+        .join(DB_FILE)
+}
+
 #[derive(Debug, Clone)]
 pub struct ForgeHome {
     pub root: PathBuf,
@@ -63,14 +83,6 @@ fn app_data_base(probe: &impl EnvProbe) -> Option<PathBuf> {
 }
 
 pub fn discover_forge_home(probe: &impl EnvProbe) -> Result<ForgeHome, io::Error> {
-    let db_path = |root: &PathBuf| {
-        let mut p = root.clone();
-        for part in DB_SUBDIR {
-            p.push(part);
-        }
-        p.join(DB_FILE)
-    };
-
     let candidates = [
         (
             FoundLevel::EnvForgeHome,
@@ -88,7 +100,7 @@ pub fn discover_forge_home(probe: &impl EnvProbe) -> Result<ForgeHome, io::Error
 
     for (level, root) in candidates {
         if let Some(root) = root
-            && probe.path_exists(&db_path(&root))
+            && probe.path_exists(&forge_db_path(&root))
         {
             return Ok(ForgeHome {
                 root,
