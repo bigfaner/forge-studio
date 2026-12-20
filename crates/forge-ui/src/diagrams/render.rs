@@ -112,8 +112,16 @@ mod tests {
             svg_size("<svg viewBox=\"0 0 239.3 281.9\"></svg>"),
             Ok((239.3, 281.9))
         );
-        assert!(svg_size("<svg xmlns=\"...\"></svg>").is_err());
-        assert!(svg_size("").is_err());
+        assert_eq!(
+            svg_size("<svg xmlns=\"...\"></svg>"),
+            Err(Fallback::Parse(
+                "SVG 缺少 width/height 属性与 viewBox".into()
+            ))
+        );
+        assert_eq!(
+            svg_size(""),
+            Err(Fallback::Parse("缺少 <svg> 开标签".into()))
+        );
     }
 
     #[test]
