@@ -15,6 +15,11 @@
 
 已发布（可能已被活库应用）的 `Migration` 严禁修改任何语句（含注释与重排），只能追加 `N+1` 版本；`ADD COLUMN` 须收敛式书写；不兼容结构变更须以同事务 DDL+DML 搬数脚本承载（append-only 表先撤触发器 → 回填 → 按原文复建），禁止废弃重建丢历史数据。
 
+<a id="deps"></a>
+## 改 crate 依赖
+
+改任何 `Cargo.toml` 的 `[dependencies]` / `[dev-dependencies]` / feature 后，先跑 `cargo lint`（秒级、不编译）——架构边界、受控外部库、测试专用库归位都在这里判，不要等 `cargo gate` 才发现。
+
 <a id="test-deps"></a>
 ## 测试与夹具的依赖边界
 
