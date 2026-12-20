@@ -1,0 +1,18 @@
+id: forge-ui-page-no-direct-sidebar
+language: Rust
+severity: error
+files:
+  - "crates/forge-ui/src/*_page.rs"
+message: "页面文件直接取用 gpui-kit sidebar 模块（Sidebar/SidebarMenu/SidebarMenuItem 等）；侧栏只在 shell.rs 装配，页面不存在合法直用场景"
+note: |
+  修复：侧栏是 shell 层结构组件，由 shell.rs 的 Studio 装配（Sidebar + SidebarCollapsible::Icon + SidebarMenu），
+  页面导航经 NavEvent/PAGES 注册接入，不得自行构造侧栏。
+  shell.rs 直接取用 Sidebar 是 spec（studio-ui-kit-reuse）认可的唯一例外，本规则 files 只列页面文件、不含 shell.rs。
+  漏报边界：宏定义体内的路径、通配导入（use gpui_kit::component::sidebar::*）不被本规则命中，由评审兜底。
+  将来出现合法直用场景，走显式豁免清单并经评审批准，不放宽本规则特征。
+rule:
+  any:
+    - kind: scoped_identifier
+      regex: '\bsidebar::(Sidebar[A-Za-z]*|COLLAPSED_WIDTH)\b'
+    - kind: use_declaration
+      regex: '\bsidebar::\{[^{}]*\b(Sidebar[A-Za-z]*|COLLAPSED_WIDTH)\b'

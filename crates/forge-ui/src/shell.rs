@@ -20,7 +20,7 @@ use crate::pages::{NavEvent, PAGES, PageId, PageSeed};
 pub const SIDEBAR_DEFAULT_WIDTH: f32 = 168.;
 pub const SIDEBAR_MIN_WIDTH: f32 = 54.;
 pub const SIDEBAR_MAX_WIDTH: f32 = 320.;
-pub const SIDEBAR_COLLAPSED_WIDTH: f32 = SIDEBAR_MIN_WIDTH;
+pub const SIDEBAR_COLLAPSED_WIDTH: f32 = 48.;
 const TITLE_BAR_HEIGHT: f32 = 40.;
 const STATUS_BAR_HEIGHT: f32 = 26.;
 
@@ -161,6 +161,15 @@ impl Studio {
         mount.view
     }
 
+    fn drag_sidebar_width(&mut self, dragged: f32) {
+        if self.nav_collapsed {
+            return;
+        }
+        let layout = apply_sidebar_width(dragged);
+        self.sidebar_width = layout.width;
+        self.nav_collapsed = layout.collapsed;
+    }
+
     fn render_title_bar(cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let mono = theme.mono_font_family.clone();
@@ -228,14 +237,10 @@ impl Studio {
                 .label("收起")
                 .on_click(cx.listener(|studio, _, _, _| studio.nav_collapsed = true))
         };
-        let width = if collapsed {
-            px(SIDEBAR_COLLAPSED_WIDTH)
-        } else {
-            px(self.sidebar_width)
-        };
         Sidebar::new("studio-sidebar")
-            .collapsible(SidebarCollapsible::None)
-            .w(width)
+            .collapsible(SidebarCollapsible::Icon)
+            .collapsed(collapsed)
+            .w(px(self.sidebar_width))
             .footer(footer)
             .child(menu)
     }
@@ -285,9 +290,7 @@ impl Render for Studio {
                                 return;
                             };
                             let dragged = start_width + (event.event.position.x - origin_x);
-                            let layout = apply_sidebar_width(dragged.as_f32());
-                            studio.sidebar_width = layout.width;
-                            studio.nav_collapsed = layout.collapsed;
+                            studio.drag_sidebar_width(dragged.as_f32());
                         },
                     ))
                     .child(sidebar)
@@ -446,5 +449,17 @@ mod tests {
         assert_eq!(studio.sidebar_width(), SIDEBAR_COLLAPSED_WIDTH);
         studio.nav_collapsed = false;
         assert_eq!(studio.sidebar_width(), 240.);
+    }
+
+    #[test]
+    fn dragging_below_threshold_collapses_without_dragging_wider_afterwards() {
+        let mut studio = studio();
+        studio.sidebar_width = 240.;
+        studio.drag_sidebar_width(SIDEBAR_MIN_WIDTH - 0.1);
+        assert!(studio.nav_collapsed);
+        assert_eq!(studio.sidebar_width, SIDEBAR_COLLAPSED_WIDTH);
+        studio.drag_sidebar_width(200.);
+        assert!(studio.nav_collapsed);
+        assert_eq!(studio.sidebar_width, SIDEBAR_COLLAPSED_WIDTH);
     }
 }

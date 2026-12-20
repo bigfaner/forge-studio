@@ -1,0 +1,25 @@
+id: forge-ui-page-no-direct-sidebar
+valid:
+  - |
+    use gpui_kit::component::{h_flex, v_flex};
+    fn nav(cx: &gpui_kit::App) -> impl IntoElement {
+        v_flex().child(h_flex())
+    }
+  - |
+    fn side_panel() -> impl IntoElement {
+        crate::widgets::entry_card(unreachable!(), unreachable!())
+    }
+  - |
+    // 注释里的 sidebar::SidebarMenu 不是代码取用
+    fn s() -> &'static str { "sidebar::SidebarMenuItem 字符串字面量不报" }
+invalid:
+  - |
+    use gpui_kit::component::sidebar::SidebarMenu;
+  - |
+    use gpui_kit::component::sidebar::{Sidebar, SidebarCollapsible};
+  - |
+    use gpui_kit::component::{h_flex, sidebar::SidebarMenuItem};
+  - |
+    fn menu() -> gpui_kit::component::sidebar::SidebarMenu {
+        gpui_kit::component::sidebar::SidebarMenu::new()
+    }

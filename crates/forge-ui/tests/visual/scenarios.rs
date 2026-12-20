@@ -385,6 +385,24 @@ fn expect_sidebar(width: f32, collapsed: bool) -> Expect {
     })
 }
 
+fn settle_sidebar_width(describe: &'static str) -> Step {
+    let last = std::cell::RefCell::new(None);
+    let stable_run = std::cell::Cell::new(0u32);
+    settle_when(describe, move |_, window, _| {
+        let bounds = window
+            .try_find(ElementId::from("toggle-nav"))
+            .map(|snapshot| snapshot.bounds());
+        let mut seen = last.borrow_mut();
+        if bounds.is_some() && *seen == bounds {
+            stable_run.set(stable_run.get() + 1);
+        } else {
+            stable_run.set(0);
+        }
+        *seen = bounds;
+        stable_run.get() >= 8
+    })
+}
+
 fn scroll_content() -> Step {
     Step::Scroll {
         control: "技能源文内容区",
@@ -921,9 +939,11 @@ fn sidebar_scenarios() -> Vec<Scenario> {
             Step::ExpectState(expect_nav(false)),
             Step::Snapshot("sidebar-expanded"),
             click("侧栏收起", id("toggle-nav")),
+            settle_sidebar_width("折叠宽度动画收敛"),
             Step::ExpectState(expect_nav(true)),
             Step::Snapshot("sidebar-collapsed"),
             click("侧栏展开", id("toggle-nav")),
+            settle_sidebar_width("展开宽度动画收敛"),
             Step::ExpectState(expect_nav(false)),
             Step::Snapshot("sidebar-reexpanded"),
         ],
@@ -935,9 +955,14 @@ fn sidebar_scenarios() -> Vec<Scenario> {
             Step::DragMid {
                 control: "侧栏分隔条",
                 from: point(px(172.), px(400.)),
-                to: point(px(40.), px(400.)),
+                to: point(px(260.), px(400.)),
                 name: "sidebar-dragging",
             },
+            Step::ExpectState(expect_sidebar(256., false)),
+            settle_sidebar_width("拖宽动画收敛"),
+            Step::Snapshot("sidebar-resized"),
+            click("侧栏收起", id("toggle-nav")),
+            settle_sidebar_width("折叠宽度动画收敛"),
             Step::ExpectState(expect_sidebar(
                 forge_ui::shell::SIDEBAR_COLLAPSED_WIDTH,
                 true,
@@ -945,12 +970,18 @@ fn sidebar_scenarios() -> Vec<Scenario> {
             Step::Snapshot("sidebar-drag-collapsed"),
             Step::DragMid {
                 control: "侧栏分隔条",
-                from: point(px(58.), px(400.)),
+                from: point(px(50.), px(400.)),
                 to: point(px(260.), px(400.)),
-                name: "sidebar-redragging",
+                name: "sidebar-collapsed-dragging",
             },
+            Step::ExpectState(expect_sidebar(
+                forge_ui::shell::SIDEBAR_COLLAPSED_WIDTH,
+                true,
+            )),
+            click("侧栏展开", id("toggle-nav")),
+            settle_sidebar_width("展开宽度动画收敛"),
             Step::ExpectState(expect_sidebar(256., false)),
-            Step::Snapshot("sidebar-resized"),
+            Step::Snapshot("sidebar-reexpanded"),
         ],
     );
     vec![toggle, resize]
