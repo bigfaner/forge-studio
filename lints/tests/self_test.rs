@@ -46,7 +46,15 @@ const REGISTERED: [(&str, &[&str]); 11] = [
     ("forge-db", &[]),
     (
         "forge-ui",
-        &["forge-agents", "forge-mcp", "forge-infra", "forge-project"],
+        &[
+            "forge-agents",
+            "forge-dispatch",
+            "forge-infra",
+            "forge-mcp",
+            "forge-project",
+            "forge-spec",
+            "forge-task",
+        ],
     ),
     ("forge-lints", &[]),
 ];

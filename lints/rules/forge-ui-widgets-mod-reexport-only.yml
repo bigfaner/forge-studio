@@ -2,7 +2,7 @@ id: forge-ui-widgets-mod-reexport-only
 language: Rust
 severity: error
 files:
-  - "crates/forge-ui/src/widgets/mod.rs"
+  - "crates/forge-ui/src/common/widgets/mod.rs"
 message: "widgets/mod.rs 只做 mod 声明与 pub use re-export，出现其它语句即违反目录模块结构规则"
 note: |
   修复：把实现移入 widgets/ 下按职责划分的子模块，mod.rs 仅保留 `mod <name>;` 与 `pub use <name>::<Item>;`。
