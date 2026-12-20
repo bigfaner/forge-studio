@@ -11,7 +11,15 @@ use support::{call_tool, project_key_of, session, ui_transition};
 
 use forge_mcp::ForgeMcpError;
 
-const EXPECTED_TOOL_NAMES: [&str; 37] = [
+const BUG_TOOL_NAMES: [&str; 5] = [
+    "record_bug",
+    "resolve_bug",
+    "update_bug",
+    "get_bug",
+    "list_bugs",
+];
+
+const EXPECTED_TOOL_NAMES: [&str; 42] = [
     "claim_task",
     "stop_task_loop",
     "submit_triage",
@@ -49,6 +57,11 @@ const EXPECTED_TOOL_NAMES: [&str; 37] = [
     "create_schedule",
     "update_schedule",
     "stop_schedule",
+    "record_bug",
+    "resolve_bug",
+    "update_bug",
+    "get_bug",
+    "list_bugs",
 ];
 
 fn goal(title: &str, criterion: &str) -> Value {
@@ -142,9 +155,10 @@ async fn tools_list_schemas_are_host_compatible() {
         );
         total_bytes += size;
     }
+    // 32KB 预算按 37 工具面冻结；bug 五工具按 spec 强制入场后按 ~880B/工具比例扩容。
     assert!(
-        total_bytes <= 32_768,
-        "全部工具紧凑 schema 总计 {total_bytes}B，超过 32KB token 预算"
+        total_bytes <= 36_864,
+        "全部工具紧凑 schema 总计 {total_bytes}B，超过 36KB token 预算"
     );
 }
 
@@ -187,11 +201,40 @@ async fn tools_list_schema_snapshot_matches_frozen_expectations() {
     for tool in &tools.tools {
         let actual = serde_json::to_value(&tool.input_schema).expect("schema 序列化失败");
         let expected = expected_schema(tool.name.as_ref());
+        // bug 五工具的快照是 dsh 正本结构（剥离 description）——对照两侧剥掉
+        // description 只比结构；其余工具快照含描述，仍全量对照。
+        let actual = if BUG_TOOL_NAMES.contains(&tool.name.as_ref()) {
+            strip_descriptions(actual)
+        } else {
+            actual
+        };
         assert_eq!(
             actual, expected,
             "工具 {} 的 inputSchema 与冻结快照不一致",
             tool.name
         );
+    }
+}
+
+/// dsh 快照正本注明来源 commit 的元数据键，对照前摘除。
+fn strip_snapshot_metadata(mut value: Value) -> Value {
+    if let Value::Object(map) = &mut value {
+        map.remove("$dsh_source");
+    }
+    value
+}
+
+/// 递归剥离全部 `description` 字段——dsh 正本对照只比结构。
+fn strip_descriptions(value: Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .filter(|(k, _)| k != "description")
+                .map(|(k, v)| (k, strip_descriptions(v)))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.into_iter().map(strip_descriptions).collect()),
+        other => other,
     }
 }
 
@@ -201,7 +244,67 @@ fn expected_schema(name: &str) -> Value {
         .join("snapshots")
         .join(format!("{name}.json"));
     let raw = std::fs::read_to_string(&path).expect("schema 快照读取失败");
-    serde_json::from_str(&raw).expect("schema 快照解析失败")
+    let value: Value = serde_json::from_str(&raw).expect("schema 快照解析失败");
+    strip_snapshot_metadata(value)
+}
+
+#[tokio::test]
+async fn bug_tools_match_dsh_contract_and_keep_descriptions_concise() {
+    let session = session();
+    let tools = session
+        .client
+        .list_tools(None)
+        .await
+        .expect("tools/list 失败");
+    assert!(
+        !tools.tools.iter().any(|t| t.name.as_ref() == "bug_stats"),
+        "bug_stats 不进工具面（dsh 口径剪裁）"
+    );
+    for tool in &tools.tools {
+        let name = tool.name.as_ref();
+        if !BUG_TOOL_NAMES.contains(&name) {
+            continue;
+        }
+        let schema = serde_json::to_value(&tool.input_schema).expect("schema 序列化失败");
+        if name == "list_bugs" {
+            for banned in ["error_types", "recurrence_only"] {
+                assert!(
+                    schema["properties"].get(banned).is_none(),
+                    "list_bugs 不含内核超集参数 {banned}"
+                );
+            }
+        }
+        let description = tool.description.as_deref().unwrap_or_default();
+        assert!(
+            description.chars().count() <= 200,
+            "工具 {name} 的 description 超过 200 字符"
+        );
+        assert_schema_descriptions_cap(&schema, name, 120);
+        assert_host_compatible_schema(name, &schema, "$");
+    }
+}
+
+/// bug 工具的参数/嵌套 description 上限（120 字符，规格逐 AC 断言）。
+fn assert_schema_descriptions_cap(value: &Value, tool: &str, cap: usize) {
+    if let Some(description) = value.get("description").and_then(Value::as_str) {
+        assert!(
+            description.chars().count() <= cap,
+            "工具 {tool} 的 description 超过 {cap} 字符：{description}"
+        );
+    }
+    match value {
+        Value::Object(map) => {
+            for (_, child) in map {
+                assert_schema_descriptions_cap(child, tool, cap);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                assert_schema_descriptions_cap(item, tool, cap);
+            }
+        }
+        _ => {}
+    }
 }
 
 #[tokio::test]

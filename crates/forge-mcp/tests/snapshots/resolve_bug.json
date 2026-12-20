@@ -1,0 +1,39 @@
+{
+  "$dsh_source": "dsh-forge@91a4736d plugins/project/host/tools/bug-tools.ts (dsh structure; descriptions stripped, hook transport keys session_id/cwd not in dsh schema)",
+  "properties": {
+    "bug_id": {
+      "type": "string"
+    },
+    "close_kind": {
+      "type": "string"
+    },
+    "close_reason": {
+      "type": "string"
+    },
+    "commit_hash": {
+      "type": "string"
+    },
+    "duplicate_of": {
+      "type": "string"
+    },
+    "fix_approach": {
+      "type": "string"
+    },
+    "outcome": {
+      "enum": [
+        "fixed",
+        "unresolved",
+        "closed"
+      ],
+      "type": "string"
+    },
+    "unresolved_reason": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "bug_id",
+    "outcome"
+  ],
+  "type": "object"
+}

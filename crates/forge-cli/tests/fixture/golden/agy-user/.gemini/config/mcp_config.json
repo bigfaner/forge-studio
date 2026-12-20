@@ -30,6 +30,12 @@
         "forge_resolve_path": {
           "eager": true
         },
+        "get_bug": {
+          "eager": true
+        },
+        "list_bugs": {
+          "eager": true
+        },
         "list_milestones": {
           "eager": true
         },
@@ -60,10 +66,16 @@
         "query_task": {
           "eager": true
         },
+        "record_bug": {
+          "eager": true
+        },
         "record_impl_checkpoint": {
           "eager": true
         },
         "replace_spec_goals": {
+          "eager": true
+        },
+        "resolve_bug": {
           "eager": true
         },
         "requeue_task": {
@@ -100,6 +112,9 @@
           "eager": true
         },
         "transition_task": {
+          "eager": true
+        },
+        "update_bug": {
           "eager": true
         },
         "update_milestone": {

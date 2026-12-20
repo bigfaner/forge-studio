@@ -1,0 +1,28 @@
+{
+  "$dsh_source": "dsh-forge@91a4736d plugins/project/host/tools/bug-tools.ts (dsh structure; descriptions stripped, hook transport keys session_id/cwd not in dsh schema; dsh number params offset/limit narrowed to non-negative integer at the boundary)",
+  "properties": {
+    "limit": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "offset": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "search": {
+      "type": "string"
+    },
+    "sort": {
+      "type": "string"
+    },
+    "status": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "type": "object"
+}

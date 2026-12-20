@@ -125,6 +125,11 @@ impl ForgeMcpError {
     }
 
     #[must_use]
+    pub fn from_project(err: &forge_project::ProjectError) -> Self {
+        Self::new(err.code(), err.to_string(), json!({ "code": err.code() }))
+    }
+
+    #[must_use]
     pub fn from_dispatch(err: &forge_dispatch::errors::DispatchError) -> Self {
         Self::new(err.code(), err.to_string(), json!({ "code": err.code() }))
     }

@@ -13,7 +13,7 @@ use crate::errors::ForgeMcpError;
 use crate::tools::claim_tools::ExpertProbe;
 use crate::tools::context::ProjectResolver;
 use crate::tools::{
-    checkpoint_tools, claim_tools, dir_tools, milestone_tools, restore, roadmap_tools,
+    bug_tools, checkpoint_tools, claim_tools, dir_tools, milestone_tools, restore, roadmap_tools,
     schedule_tools, spec_tools, task_cards_tools, task_query_tools, task_settle_tools,
     task_transition_tools, triage_tools,
 };
@@ -134,6 +134,9 @@ impl ForgeServer {
         for route in triage_tools::triage_tool_routes()? {
             tool_router.add_route(route);
         }
+        for route in bug_tools::bug_tool_routes()? {
+            tool_router.add_route(route);
+        }
         Ok(Self { ctx, tool_router })
     }
 }
@@ -142,7 +145,7 @@ impl ForgeServer {
     clippy::unused_async_trait_impl,
     reason = "rmcp tool_handler 宏生成的 async handler 无 await 点，形状由 SDK 决定"
 )]
-#[tool_handler(router = self.tool_router, name = "forge", version = "0.5.0")]
+#[tool_handler(router = self.tool_router, name = "forge", version = "0.6.0")]
 impl ServerHandler for ForgeServer {}
 
 pub fn open_service(deps: &ServerDeps) -> Result<SpecService, ForgeMcpError> {

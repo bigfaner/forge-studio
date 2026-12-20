@@ -1,3 +1,4 @@
+pub mod bug_tools;
 pub mod checkpoint_tools;
 pub mod claim_tools;
 pub mod context;
@@ -58,6 +59,7 @@ use forge_spec::repos::objective_status_to_str;
 use std::sync::LazyLock;
 
 use crate::errors::ForgeMcpError;
+use crate::tools::bug_tools::BUG_TOOL_NAMES;
 use crate::tools::claim_tools::CLAIM_TOOL_NAMES;
 use crate::tools::dir_tools::DIR_TOOL_NAMES;
 use crate::tools::milestone_tools::MILESTONE_TOOL_NAMES;
@@ -77,6 +79,7 @@ pub static TOOL_NAMES: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
         &SCHEDULE_TOOL_NAMES[..],
         &CLAIM_TOOL_NAMES[..],
         &TRIAGE_TOOL_NAMES[..],
+        &BUG_TOOL_NAMES[..],
         &[RESTORE_TOOL_NAME],
     ]
     .concat()

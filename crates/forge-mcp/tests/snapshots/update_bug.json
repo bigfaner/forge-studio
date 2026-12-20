@@ -1,0 +1,40 @@
+{
+  "$dsh_source": "dsh-forge@91a4736d plugins/project/host/tools/bug-tools.ts (dsh structure; descriptions stripped, hook transport keys session_id/cwd not in dsh schema)",
+  "properties": {
+    "actual": {
+      "type": "string"
+    },
+    "bug_desc": {
+      "type": "string"
+    },
+    "bug_id": {
+      "type": "string"
+    },
+    "error_type": {
+      "type": "string"
+    },
+    "expected": {
+      "type": "string"
+    },
+    "note": {
+      "type": "string"
+    },
+    "recurrence_of": {
+      "type": "string"
+    },
+    "summary": {
+      "type": "string"
+    },
+    "suspected": {
+      "type": "string"
+    },
+    "trigger_desc": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "bug_id",
+    "note"
+  ],
+  "type": "object"
+}

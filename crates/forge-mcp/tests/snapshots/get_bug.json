@@ -1,0 +1,12 @@
+{
+  "$dsh_source": "dsh-forge@91a4736d plugins/project/host/tools/bug-tools.ts (dsh structure; descriptions stripped, hook transport keys session_id/cwd not in dsh schema)",
+  "properties": {
+    "bug_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "bug_id"
+  ],
+  "type": "object"
+}
