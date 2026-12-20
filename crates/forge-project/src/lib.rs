@@ -12,6 +12,7 @@ pub use errors::ProjectError;
 pub use filter::{BugCard, BugListPage, ListSort};
 pub use repos::{BugRevisionRow, BugRow, BugStatus, CloseKind, ProjectRow};
 pub use service::{
-    BugOutcome, BugService, ListBugsInput, RecordBugInput, RecordBugResult, ResolveBugInput,
-    SessionContext, UpdateBugInput,
+    BugChainContext, BugErrorTypeAggregate, BugOutcome, BugRevision, BugService, BugStats,
+    BugStatsInput, GetBugResponse, ListBugsInput, RecordBugInput, RecordBugResult, RecurrenceSplit,
+    ResolveBugInput, SessionContext, UpdateBugInput,
 };

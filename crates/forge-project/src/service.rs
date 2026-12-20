@@ -7,9 +7,14 @@ use rusqlite::Connection;
 use uuid::Uuid;
 
 use crate::errors::ProjectError;
-use crate::filter::{BugCard, ListSort};
+use crate::filter::{
+    BugCard, BugListPage, ListSort, bug_search_keys, matches_search, matches_status, page_window,
+    sort_bugs, total_of,
+};
 use crate::migrations::open_project_db;
-use crate::recurrence::{detect_recurrence_cycle, parse_bug_ref};
+use crate::recurrence::{
+    build_bug_chain_context, detect_recurrence_cycle, full_edge_count, parse_bug_ref,
+};
 use crate::repos::{BugRevisionRow, BugRow, BugStatus, CloseKind};
 use crate::revision::{
     BUG_SUMMARY_MAX_CHARS, RecurrencePatch, append_field, recurrence_patch, replace_field,
@@ -395,6 +400,198 @@ impl BugService {
             },
         )?;
         Ok(BugCard { row })
+    }
+
+    pub fn list_bugs(&self, input: &ListBugsInput) -> Result<BugListPage, ProjectError> {
+        let conn = self.lock_conn()?;
+        let rows = crate::repos::list_bugs_by_project(&conn, input.project_key)?;
+        Ok(list_page_from_rows(&rows, input))
+    }
+
+    pub fn bug_stats(&self, input: &BugStatsInput) -> Result<BugStats, ProjectError> {
+        let conn = self.lock_conn()?;
+        let rows = crate::repos::list_bugs_by_project(&conn, input.project_key)?;
+        Ok(bug_stats_from_rows(&rows, input))
+    }
+
+    pub fn get_bug(&self, bug_id: &str) -> Result<GetBugResponse, ProjectError> {
+        let conn = self.lock_conn()?;
+        let row = crate::repos::get_bug_by_id(&conn, bug_id)?.ok_or(ProjectError::BugNotFound {
+            bug_id: bug_id.to_owned(),
+        })?;
+        let rows = crate::repos::list_bugs_by_project(&conn, &row.project_key)?;
+        let chain = build_bug_chain_context(&rows, &row.id).map(|ctx| BugChainContext {
+            entries: ctx.entries.into_iter().map(|row| BugCard { row }).collect(),
+            current_index: ctx.current_index,
+            length: ctx.length,
+            root_bug_id: ctx.root_bug_id,
+        });
+        let revisions = crate::repos::list_revisions(&conn, &row.id)?
+            .into_iter()
+            .map(revision_from_row)
+            .collect::<Result<Vec<_>, ProjectError>>()?;
+        let duplicate_target_closed = duplicate_target_closed_state(&conn, &row)?;
+        Ok(GetBugResponse {
+            card: BugCard { row },
+            chain,
+            revisions,
+            duplicate_target_closed,
+        })
+    }
+}
+
+struct ReadFilter<'a> {
+    status: &'a [BugStatus],
+    search: Option<&'a str>,
+    error_types: &'a [String],
+    recurrence_only: Option<bool>,
+}
+
+impl<'a> ReadFilter<'a> {
+    fn new(
+        status: &'a [BugStatus],
+        search: Option<&'a str>,
+        error_types: &'a [String],
+        recurrence_only: Option<bool>,
+    ) -> Self {
+        Self {
+            status,
+            search,
+            error_types,
+            recurrence_only,
+        }
+    }
+}
+
+fn filtered_cards(rows: &[BugRow], filter: &ReadFilter<'_>) -> Vec<BugCard> {
+    rows.iter()
+        .cloned()
+        .map(|row| BugCard { row })
+        .filter(|card| matches_status(card.row.bug_status, filter.status))
+        .filter(|card| matches_error_types(card.row.error_type.as_ref(), filter.error_types))
+        .filter(|card| matches_search(filter.search, &bug_search_keys(card)))
+        .filter(|card| matches_recurrence(rows, &card.row.id, filter.recurrence_only))
+        .collect()
+}
+
+fn matches_error_types(error_type: Option<&String>, wanted: &[String]) -> bool {
+    wanted.is_empty() || error_type.is_some_and(|label| wanted.iter().any(|w| w == label))
+}
+
+fn matches_recurrence(rows: &[BugRow], bug_id: &str, recurrence_only: Option<bool>) -> bool {
+    match recurrence_only {
+        None => true,
+        Some(recurrence) => recurrence == (full_edge_count(rows, bug_id) > 0),
+    }
+}
+
+fn list_page_from_rows(rows: &[BugRow], input: &ListBugsInput<'_>) -> BugListPage {
+    let filter = ReadFilter::new(
+        input.status,
+        input.search,
+        input.error_types,
+        input.recurrence_only,
+    );
+    let filtered = filtered_cards(rows, &filter);
+    let total = total_of(filtered.len());
+    let sorted = sort_bugs(filtered, input.sort);
+    let (start, count) = page_window(input.offset, input.limit, total);
+    let cards = sorted.into_iter().skip(start).take(count).collect();
+    BugListPage { cards, total }
+}
+
+fn bug_stats_from_rows(rows: &[BugRow], input: &BugStatsInput<'_>) -> BugStats {
+    let filter = ReadFilter::new(
+        input.status,
+        input.search,
+        input.error_types,
+        input.recurrence_only,
+    );
+    let cards = filtered_cards(rows, &filter);
+
+    let mut by_status = std::collections::BTreeMap::new();
+    for card in &cards {
+        *by_status.entry(card.row.bug_status).or_insert(0u64) += 1;
+    }
+
+    let mut labels: Vec<String> = Vec::new();
+    let mut aggregates: std::collections::HashMap<&str, BugErrorTypeAggregate> =
+        std::collections::HashMap::new();
+    for card in &cards {
+        let Some(label) = card.row.error_type.as_deref() else {
+            continue;
+        };
+        let entry = aggregates.entry(label).or_insert_with(|| {
+            labels.push(label.to_owned());
+            BugErrorTypeAggregate {
+                error_type: label.to_owned(),
+                total: 0,
+                open: 0,
+                fixed: 0,
+                last_seen_at: String::new(),
+            }
+        });
+        entry.total += 1;
+        if card.row.bug_status == BugStatus::Open {
+            entry.open += 1;
+        }
+        if card.row.bug_status == BugStatus::Fixed {
+            entry.fixed += 1;
+        }
+        if entry.last_seen_at.as_str() < card.row.updated_at.as_str() {
+            entry.last_seen_at.clone_from(&card.row.updated_at);
+        }
+    }
+    labels.sort_by(|a, b| {
+        aggregates[b.as_str()]
+            .total
+            .cmp(&aggregates[a.as_str()].total)
+            .then_with(|| a.cmp(b))
+    });
+    let by_error_type = labels
+        .iter()
+        .filter_map(|label| aggregates.get(label.as_str()).cloned())
+        .collect();
+
+    let recurrence = cards
+        .iter()
+        .filter(|card| full_edge_count(rows, &card.row.id) > 0)
+        .count() as u64;
+    let recurrence_split = RecurrenceSplit {
+        recurrence,
+        first_occurrence: cards.len() as u64 - recurrence,
+    };
+
+    BugStats {
+        by_status,
+        by_error_type,
+        recurrence: recurrence_split,
+    }
+}
+
+fn revision_from_row(row: BugRevisionRow) -> Result<BugRevision, ProjectError> {
+    let fields_changed = serde_json::from_str(&row.fields_changed_json)?;
+    Ok(BugRevision {
+        row,
+        fields_changed,
+    })
+}
+
+fn duplicate_target_closed_state(
+    conn: &Connection,
+    row: &BugRow,
+) -> Result<Option<String>, ProjectError> {
+    if row.close_kind != Some(CloseKind::Duplicate) {
+        return Ok(None);
+    }
+    let Some(target) = row.duplicate_of.as_deref() else {
+        return Ok(None);
+    };
+    match crate::repos::get_bug_by_id(conn, target)? {
+        Some(target_row) if target_row.bug_status == BugStatus::Closed => {
+            Ok(Some(target.to_owned()))
+        }
+        _ => Ok(None),
     }
 }
 

@@ -350,6 +350,109 @@ pub(crate) mod write_fixtures {
         vec![root1, child1, grand1, root2, child2]
     }
 
+    /// 三终态各一条（fixed / unresolved / closed），fixed 走 gitless fail-soft 占位。
+    pub(crate) fn fx_bug_states(service: &BugService) -> [String; 3] {
+        use forge_project::repos::CloseKind;
+        use forge_project::service::{BugOutcome, ResolveBugInput};
+
+        let fixed = service
+            .record_bug(
+                &fx_record_input("state fixed", Some("state")),
+                &fx_session("fx", "fx"),
+            )
+            .expect("record fixed")
+            .card
+            .row
+            .id;
+        service
+            .resolve_bug(
+                &ResolveBugInput {
+                    project_key: FX_PROJECT.to_owned(),
+                    bug_id: fixed.clone(),
+                    outcome: BugOutcome::Fixed,
+                    commit_hash: Some("0".repeat(40)),
+                    fix_approach: Some("minimal patch".to_owned()),
+                    ..ResolveBugInput {
+                        project_key: FX_PROJECT.to_owned(),
+                        bug_id: fixed.clone(),
+                        outcome: BugOutcome::Fixed,
+                        commit_hash: None,
+                        fix_approach: None,
+                        unresolved_reason: None,
+                        close_kind: None,
+                        close_reason: None,
+                        duplicate_of: None,
+                    }
+                },
+                &fx_session("fx", "fx-fixer"),
+            )
+            .expect("resolve fixed");
+        let unresolved = service
+            .record_bug(
+                &fx_record_input("state unresolved", Some("state")),
+                &fx_session("fx", "fx"),
+            )
+            .expect("record unresolved")
+            .card
+            .row
+            .id;
+        service
+            .resolve_bug(
+                &ResolveBugInput {
+                    project_key: FX_PROJECT.to_owned(),
+                    bug_id: unresolved.clone(),
+                    outcome: BugOutcome::Unresolved,
+                    unresolved_reason: Some("cannot reproduce".to_owned()),
+                    ..ResolveBugInput {
+                        project_key: FX_PROJECT.to_owned(),
+                        bug_id: unresolved.clone(),
+                        outcome: BugOutcome::Unresolved,
+                        commit_hash: None,
+                        fix_approach: None,
+                        unresolved_reason: None,
+                        close_kind: None,
+                        close_reason: None,
+                        duplicate_of: None,
+                    }
+                },
+                &fx_session("fx", "fx"),
+            )
+            .expect("resolve unresolved");
+        let closed = service
+            .record_bug(
+                &fx_record_input("state closed", Some("state")),
+                &fx_session("fx", "fx"),
+            )
+            .expect("record closed")
+            .card
+            .row
+            .id;
+        service
+            .resolve_bug(
+                &ResolveBugInput {
+                    project_key: FX_PROJECT.to_owned(),
+                    bug_id: closed.clone(),
+                    outcome: BugOutcome::Closed,
+                    close_kind: Some(CloseKind::NotABug),
+                    close_reason: Some("works as intended".to_owned()),
+                    ..ResolveBugInput {
+                        project_key: FX_PROJECT.to_owned(),
+                        bug_id: closed.clone(),
+                        outcome: BugOutcome::Closed,
+                        commit_hash: None,
+                        fix_approach: None,
+                        unresolved_reason: None,
+                        close_kind: None,
+                        close_reason: None,
+                        duplicate_of: None,
+                    }
+                },
+                &fx_session("fx", "fx"),
+            )
+            .expect("resolve closed");
+        [fixed, unresolved, closed]
+    }
+
     fn fx_record_recurrence(service: &BugService, summary: &str, recurrence_of: &str) -> String {
         let mut input = fx_record_input(summary, Some("chain"));
         input.recurrence_of = Some(recurrence_of.to_owned());

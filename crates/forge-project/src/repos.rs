@@ -1,12 +1,27 @@
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, params};
 
-const BUG_COLUMNS: &str = "id, project_key, summary, bug_desc, trigger_desc, expected, actual, \
-     suspected, error_type, bug_status, commit_hash, worktree, branch, unresolved_reason, \
-     fix_approach, close_kind, close_reason, duplicate_of, source_task_id, recurrence_of, \
-     container_slug, report_session_id, fix_session_id, fixer, reporter, created_at, updated_at";
+macro_rules! bug_columns {
+    () => {
+        "id, project_key, summary, bug_desc, trigger_desc, expected, actual, \
+         suspected, error_type, bug_status, commit_hash, worktree, branch, unresolved_reason, \
+         fix_approach, close_kind, close_reason, duplicate_of, source_task_id, recurrence_of, \
+         container_slug, report_session_id, fix_session_id, fixer, reporter, created_at, updated_at"
+    };
+}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+const BUG_COLUMNS: &str = bug_columns!();
+
+pub const LIST_BUGS_SQL: &str = concat!(
+    "SELECT ",
+    bug_columns!(),
+    " FROM project_bugs WHERE project_key = ?1"
+);
+
+pub const LIST_REVISIONS_SQL: &str = "SELECT bug_id, revised_at, revision_seq, fields_changed_json, note, session_id \
+     FROM project_bug_revisions WHERE bug_id = ?1 ORDER BY revision_seq ASC";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum BugStatus {
     Open,
     Fixed,
@@ -161,13 +176,27 @@ pub(crate) fn get_bug(
         .optional()
 }
 
+pub(crate) fn get_bug_by_id(conn: &Connection, bug_id: &str) -> rusqlite::Result<Option<BugRow>> {
+    let sql = format!("SELECT {BUG_COLUMNS} FROM project_bugs WHERE id = ?1");
+    conn.query_row(&sql, params![bug_id], bug_row_from)
+        .optional()
+}
+
 pub(crate) fn list_bugs_by_project(
     conn: &Connection,
     project_key: &str,
 ) -> rusqlite::Result<Vec<BugRow>> {
-    let sql = format!("SELECT {BUG_COLUMNS} FROM project_bugs WHERE project_key = ?1");
-    let mut statement = conn.prepare(&sql)?;
+    let mut statement = conn.prepare(LIST_BUGS_SQL)?;
     let rows = statement.query_map(params![project_key], bug_row_from)?;
+    rows.collect()
+}
+
+pub(crate) fn list_revisions(
+    conn: &Connection,
+    bug_id: &str,
+) -> rusqlite::Result<Vec<BugRevisionRow>> {
+    let mut statement = conn.prepare(LIST_REVISIONS_SQL)?;
+    let rows = statement.query_map(params![bug_id], revision_row_from)?;
     rows.collect()
 }
 
@@ -266,6 +295,17 @@ pub(crate) fn next_revision_seq(conn: &Connection, bug_id: &str) -> rusqlite::Re
         params![bug_id],
         |row| row.get(0),
     )
+}
+
+fn revision_row_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<BugRevisionRow> {
+    Ok(BugRevisionRow {
+        bug_id: row.get("bug_id")?,
+        revised_at: row.get("revised_at")?,
+        revision_seq: row.get("revision_seq")?,
+        fields_changed_json: row.get("fields_changed_json")?,
+        note: row.get("note")?,
+        session_id: row.get("session_id")?,
+    })
 }
 
 fn bug_row_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<BugRow> {
