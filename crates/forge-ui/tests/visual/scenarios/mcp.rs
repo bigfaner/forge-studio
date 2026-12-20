@@ -123,7 +123,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
             Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
                 assert!(
                     window
-                        .try_find(ElementId::from("section-block-登记描述"))
+                        .try_find(ElementId::from("card-登记描述"))
                         .is_some(),
                     "分组框预设（GroupBox）应在元素树中在场"
                 );

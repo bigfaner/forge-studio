@@ -225,6 +225,12 @@ mod theme_hex_guard {
                 files.push(entry);
             }
         }
+        let common = src.join("common");
+        if common.is_dir() {
+            for entry in walk(&common) {
+                files.push(entry);
+            }
+        }
         files
     }
 

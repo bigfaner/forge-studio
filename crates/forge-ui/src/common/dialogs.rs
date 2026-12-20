@@ -417,6 +417,7 @@ pub fn doc_sequence_dialog(
                 zoomed == Some(ix),
                 weak.clone(),
                 mono.clone(),
+                cx,
             )
         })
         .collect();
@@ -541,6 +542,7 @@ fn image_block(
     zoomed: bool,
     weak: WeakEntity<DocSequenceState>,
     mono: SharedString,
+    cx: &App,
 ) -> AnyElement {
     let Some(image) = slot else {
         return v_flex()
@@ -551,18 +553,18 @@ fn image_block(
             .gap(px(6.))
             .py(px(24.))
             .border_1()
-            .border_color(gpui_kit::rgb(0xe6_e8_ec))
+            .border_color(cx.theme().border)
             .rounded(px(7.))
             .child(
                 Label::new("截图文件未找到")
                     .text_size(px(12.))
-                    .text_color(gpui_kit::rgb(0x6b_72_80)),
+                    .text_color(cx.theme().muted_foreground),
             )
             .child(
                 div()
                     .text_size(px(11.))
                     .font_family(mono)
-                    .text_color(gpui_kit::rgb(0x9c_a3_af))
+                    .text_color(gpui_kit::rgb(crate::theme::TX_PLACEHOLDER))
                     .text_ellipsis()
                     .child("（缺失图片路径见正文引用）"),
             )

@@ -55,7 +55,7 @@ fn anchored(id: SharedString, tag: gpui_kit::component::tag::Tag) -> AnyElement 
 fn history_row(cx: &App, ix: usize, entry: &HistoryEntry, last: bool) -> AnyElement {
     let mono = cx.theme().mono_font_family.clone();
     let tx2 = cx.theme().secondary_foreground;
-    let tx4 = gpui_kit::rgb(0x9c_a3_af);
+    let tx4 = gpui_kit::rgb(crate::theme::TX_PLACEHOLDER);
     let pills = match &entry.line {
         HistoryLine::Transition { from, to } => h_flex()
             .flex_wrap()

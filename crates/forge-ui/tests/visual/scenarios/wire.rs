@@ -116,7 +116,7 @@ fn window_model(total: u64) -> WireModel {
 }
 
 fn card_id(id: u64) -> ElementId {
-    ElementId::from(SharedString::from(format!("wire-node-{id}")))
+    ElementId::from(SharedString::from(format!("node-{id}")))
 }
 
 type CanvasSlot = Rc<RefCell<Option<Entity<WireCanvasState>>>>;
@@ -172,7 +172,7 @@ impl WireWindow {
                         element
                             .path()
                             .last()
-                            .is_some_and(|id| id.to_string().starts_with("wire-node-"))
+                            .is_some_and(|id| id.to_string().starts_with("node-"))
                     })
                     .count()
             })
@@ -184,7 +184,7 @@ impl WireWindow {
             .update(cx, |_, window, cx| {
                 let bounds = window
                     .try_find(card_id(id))
-                    .unwrap_or_else(|| panic!("取色探针元素 wire-node-{id} 不在元素树中"))
+                    .unwrap_or_else(|| panic!("取色探针元素 node-{id} 不在元素树中"))
                     .bounds();
                 expect_pixel(
                     window,

@@ -1312,7 +1312,7 @@ fn node_card(
     theme: &Theme,
     canvas: WeakEntity<WireCanvasState>,
 ) -> AnyElement {
-    let element_id = ElementId::from(SharedString::from(format!("wire-node-{}", node.id)));
+    let element_id = ElementId::from(SharedString::from(format!("node-{}", node.id)));
     let (border, background) = node_card_colors(class)
         .map_or((border_strong(), theme.popover), |(border, background)| {
             (rgb(border).into(), rgb(background).into())

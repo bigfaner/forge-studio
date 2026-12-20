@@ -73,7 +73,7 @@ pub fn section_block(
         )
         .child(tools);
     div()
-        .id(SharedString::from(format!("section-block-{title}")))
+        .id(SharedString::from(format!("card-{title}")))
         .test_support()
         .child(GroupBox::new().outline().title(head).child(body))
         .into_any_element()
