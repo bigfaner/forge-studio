@@ -4,9 +4,9 @@ Markdown 预览中 ```mermaid 代码块的统一渲染入口：输入 mermaid �
 
 ## 1. 支持清单
 
-渲染库：mermaid-rs-renderer `0.2.2 + forge 补丁 2`（`DIAGRAMS_LIB_VERSION = "0.2.2+forge.2"`）。vendor 副本在 `vendor/mermaid-rs-renderer/`，经根 `Cargo.toml` 的 `[patch.crates-io]` 引入；补丁逐条说明见 `vendor/mermaid-rs-renderer/FORGE-PATCHES.md`（位置 / 改动 / 为什么，随补丁递增），forge.1 的 diff 正本在 `.forge/spikes/mermaid-rendering/mermaid-rs-renderer/upstream-pr.diff`（Spike 产物，不入 git）。
+渲染库：mermaid-rs-renderer `0.2.2 + forge 补丁 3`（`DIAGRAMS_LIB_VERSION = "0.2.2+forge.3"`）。vendor 副本在 `vendor/mermaid-rs-renderer/`，经根 `Cargo.toml` 的 `[patch.crates-io]` 引入；补丁逐条说明见 `vendor/mermaid-rs-renderer/FORGE-PATCHES.md`（位置 / 改动 / 为什么，随补丁递增），forge.1 的 diff 正本在 `.forge/spikes/mermaid-rendering/mermaid-rs-renderer/upstream-pr.diff`（Spike 产物，不入 git）。
 
-补丁内容：forge.1——CJK 文本测量从固定回退系数 0.568em 改为经 fontdb 真实测量，消除中文长标签溢出；forge.2——连线圆角/斜段平滑、开放箭头、线宽 1.5、成环回边的标签外抬与通道重建、标签绕行不穿节点、画布边界计入标签；退出条件——上游发布版含等价修复后，删除 vendor 副本与 `[patch.crates-io]` 条目、改回 crates.io 依赖，并同步递增 `DIAGRAMS_LIB_VERSION`。
+补丁内容：forge.1——CJK 文本测量从固定回退系数 0.568em 改为经 fontdb 真实测量，消除中文长标签溢出；forge.2——连线圆角/斜段平滑、开放箭头、线宽 1.5、成环回边的标签外抬与通道重建、标签绕行不穿节点、画布边界计入标签；forge.3——折行标签的整串单行占位在标签落位后计入画布右缘，多行标签经共享锚点量测不再越出 viewBox；退出条件——上游发布版含等价修复后，删除 vendor 副本与 `[patch.crates-io]` 条目、改回 crates.io 依赖，并同步递增 `DIAGRAMS_LIB_VERSION`。
 
 支持判定按源文首个非空行首关键字（`parse.rs::classify`）。矩阵即 Spike 实测结果（耗时列为 release、同进程 10 次渲染中位数；来源 `.forge/spikes/mermaid-rendering/mermaid-rs-renderer/report.md`）：
 

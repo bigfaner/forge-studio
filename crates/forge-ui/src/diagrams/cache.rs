@@ -138,4 +138,21 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &second));
         assert!(Arc::ptr_eq(&first, &image));
     }
+
+    #[test]
+    fn old_lib_version_entries_miss_after_lib_version_bump() {
+        let mut cache = LruCache::default();
+        let old_version_key = CacheKey {
+            lib_version: "0.2.2+forge.2",
+            ..key(1)
+        };
+        let stale = image(9);
+        cache.put(old_version_key, Arc::clone(&stale));
+        let current_key = CacheKey {
+            lib_version: crate::diagrams::render::DIAGRAMS_LIB_VERSION,
+            ..key(1)
+        };
+        assert!(cache.get(&current_key).is_none());
+        assert_same_image(cache.get(&old_version_key), &stale);
+    }
 }
