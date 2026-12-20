@@ -1,11 +1,11 @@
 {
   "properties": {
     "ac_results": {
-      "description": "Per-AC results in definition order (no criterion text).",
+      "description": "Per-AC results, one item per AC in definition order (count = this card's AC count; no criterion text). e.g. [{\"met\":true,\"evidence\":\"cargo test -p x ok\"}].",
       "items": {
         "properties": {
           "evidence": {
-            "description": "One-line proof or file path.",
+            "description": "One-line proof or file path, e.g. \"cargo test -p x -- --test ok\".",
             "type": "string"
           },
           "met": {
@@ -20,7 +20,7 @@
       "type": "array"
     },
     "blocked": {
-      "description": "Required for result=blocked.",
+      "description": "Required for result=blocked, e.g. {\"reason\":\"...\",\"kind\":\"new-problem\"}.",
       "properties": {
         "kind": {
           "description": "Required when blocked is given.",
@@ -31,7 +31,7 @@
           "type": "string"
         },
         "reason": {
-          "description": "Non-empty block reason.",
+          "description": "Non-empty block reason, e.g. \"环境无 dsh 运行时，无法复现\".",
           "type": "string"
         },
         "recurrence_of": {
@@ -42,7 +42,7 @@
       "type": "object"
     },
     "commit_hash": {
-      "description": "Required when files declared.",
+      "description": "Required when files declared, e.g. \"abc1234\".",
       "type": "string"
     },
     "cwd": {
@@ -50,7 +50,7 @@
       "type": "string"
     },
     "evidence": {
-      "description": "Real-machine evidence (artifacts must exist on disk).",
+      "description": "Real-machine evidence (artifacts must exist on disk); ui/public-api cards must give face+artifacts, tier paths must also appear in artifacts. e.g. {\"face\":\"ui\",\"artifacts\":[\"shots/001.png\"]}.",
       "properties": {
         "artifacts": {
           "description": "Existing file paths on disk.",
@@ -91,7 +91,7 @@
       "type": "object"
     },
     "evidence_debt": {
-      "description": "Evidence debt (ui/public-api only).",
+      "description": "Evidence debt (ui/public-api only), e.g. {\"suite\":\"e2e\",\"specs\":[\"spec.md\"]}.",
       "properties": {
         "note": {
           "type": "string"
@@ -110,7 +110,7 @@
       "type": "object"
     },
     "files": {
-      "description": "Changed files (requires commit_hash).",
+      "description": "Changed files (requires commit_hash), e.g. {\"created\":[\"src/a.rs\"]}.",
       "properties": {
         "created": {
           "default": [],
@@ -137,7 +137,7 @@
       "type": "object"
     },
     "gate": {
-      "description": "Gate booleans (all-or-none).",
+      "description": "Gate booleans, all-or-none; compile/fmt/lint/test required. e.g. {\"compile\":true,\"fmt\":true,\"lint\":true,\"test\":true}.",
       "properties": {
         "compile": {
           "type": "boolean"
@@ -156,6 +156,12 @@
           "type": "boolean"
         }
       },
+      "required": [
+        "compile",
+        "fmt",
+        "lint",
+        "test"
+      ],
       "type": "object"
     },
     "key_decisions": {
@@ -165,7 +171,7 @@
       "type": "array"
     },
     "local_id": {
-      "description": "Local task key.",
+      "description": "Local task key, e.g. \"2.2\".",
       "type": "string"
     },
     "notes": {
@@ -191,11 +197,11 @@
       "type": "string"
     },
     "slug": {
-      "description": "Container slug.",
+      "description": "Container slug, e.g. \"loop-efficiency-1\".",
       "type": "string"
     },
     "summary": {
-      "description": "Required for success.",
+      "description": "Required for success. One-line result, e.g. \"已完成：修复 X 并过 cargo gate\".",
       "type": "string"
     }
   },

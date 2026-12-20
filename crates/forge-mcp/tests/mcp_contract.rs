@@ -205,6 +205,58 @@ fn expected_schema(name: &str) -> Value {
 }
 
 #[tokio::test]
+async fn submit_task_schema_requires_gate_booleans_and_keeps_descriptions_concise() {
+    let session = session();
+    let tools = session
+        .client
+        .list_tools(None)
+        .await
+        .expect("tools/list 失败");
+    let tool = tools
+        .tools
+        .iter()
+        .find(|t| t.name.as_ref() == "submit_task")
+        .expect("submit_task 工具应存在");
+    let schema = serde_json::to_value(&tool.input_schema).expect("schema 序列化失败");
+    assert_schema_descriptions_concise(&schema, "$");
+    let gate = &schema["properties"]["gate"];
+    let gate_required = gate["required"].as_array().expect("gate.required 应为数组");
+    for key in ["compile", "fmt", "lint", "test"] {
+        assert!(
+            gate_required.iter().any(|v| v == key),
+            "gate.required 应含 {key}"
+        );
+    }
+    assert!(
+        !gate_required.iter().any(|v| v == "coverage"),
+        "coverage 应保持可选"
+    );
+    assert_eq!(gate["properties"]["coverage"]["type"], "number");
+}
+
+fn assert_schema_descriptions_concise(value: &Value, path: &str) {
+    if let Some(description) = value.get("description").and_then(Value::as_str) {
+        assert!(
+            description.chars().count() <= 200,
+            "{path} 的 description 超过 200 字符"
+        );
+    }
+    match value {
+        Value::Object(map) => {
+            for (k, child) in map {
+                assert_schema_descriptions_concise(child, &format!("{path}.{k}"));
+            }
+        }
+        Value::Array(items) => {
+            for (i, item) in items.iter().enumerate() {
+                assert_schema_descriptions_concise(item, &format!("{path}[{i}]"));
+            }
+        }
+        _ => {}
+    }
+}
+
+#[tokio::test]
 async fn create_spec_writes_receipt_and_persists_row_and_doc() {
     let session = session();
     let mut args = create_args("alpha");

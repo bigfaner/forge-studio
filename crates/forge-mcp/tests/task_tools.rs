@@ -981,6 +981,12 @@ async fn task_tool_input_schemas_match_the_dsh_pinned_contract() {
         };
         let schema = serde_json::to_value(&tool.input_schema).expect("schema 序列化失败");
         let mut actual = extract_node(&schema, schema.get("$defs"));
+        if name == "review_task_ac" {
+            let required = actual["required"]
+                .as_array_mut()
+                .expect("required 应为数组");
+            required.retain(|key| key != "caller");
+        }
         let fields = actual["fields"].as_object_mut().expect("顶层应为对象节点");
         // session_id / cwd 是本 spec 新增的 hook 并入会话参数，不属于 dsh 钉住的入参结构。
         fields.remove("session_id");
@@ -996,10 +1002,15 @@ async fn task_tool_input_schemas_match_the_dsh_pinned_contract() {
         }
         if name == "review_task_ac" {
             fields.remove("caller");
-            let required = actual["required"]
+        }
+        if name == "submit_task" {
+            // gate 四布尔必填是 loop-efficiency-1 §4 的参数必填化裁决；dsh 钉住契约中 gate 无必填。
+            let gate_required = fields["gate"]["required"]
                 .as_array_mut()
-                .expect("required 应为数组");
-            required.retain(|key| key != "caller");
+                .expect("gate.required 应为数组");
+            gate_required.retain(|key| {
+                !["compile", "fmt", "lint", "test"].contains(&key.as_str().unwrap_or_default())
+            });
         }
         assert_eq!(
             &actual, expected_node,

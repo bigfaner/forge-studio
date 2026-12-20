@@ -403,10 +403,10 @@ async fn handle_submit_task(
         let gates = gates_owned
             .as_ref()
             .map(|(compile, fmt, lint, test, coverage)| SettlementGates {
-                compile: *compile,
-                fmt: *fmt,
-                lint: *lint,
-                test: *test,
+                compile: Some(*compile),
+                fmt: Some(*fmt),
+                lint: Some(*lint),
+                test: Some(*test),
                 coverage: *coverage,
             });
         let (ev_face, ev_artifacts, ev_integration, ev_unit, ev_note) =
@@ -764,33 +764,51 @@ async fn handle_review_task_ac(
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct SubmitTaskArgs {
-    #[schemars(description = "Container slug.")]
+    #[schemars(description = "Container slug, e.g. \"loop-efficiency-1\".")]
     pub slug: String,
-    #[schemars(description = "Local task key.")]
+    #[schemars(description = "Local task key, e.g. \"2.2\".")]
     pub local_id: String,
     pub result: SettleResultArg,
-    #[schemars(with = "String", description = "Required for success.")]
+    #[schemars(
+        with = "String",
+        description = "Required for success. One-line result, e.g. \"已完成：修复 X 并过 cargo gate\"."
+    )]
     #[serde(default)]
     pub summary: Option<String>,
-    #[schemars(description = "Per-AC results in definition order (no criterion text).")]
+    #[schemars(
+        description = "Per-AC results, one item per AC in definition order (count = this card's AC count; no criterion text). e.g. [{\"met\":true,\"evidence\":\"cargo test -p x ok\"}]."
+    )]
     #[serde(default)]
     pub ac_results: Option<Vec<AcResultArg>>,
-    #[schemars(description = "Real-machine evidence (artifacts must exist on disk).")]
+    #[schemars(
+        description = "Real-machine evidence (artifacts must exist on disk); ui/public-api cards must give face+artifacts, tier paths must also appear in artifacts. e.g. {\"face\":\"ui\",\"artifacts\":[\"shots/001.png\"]}."
+    )]
     #[serde(default)]
     pub evidence: Option<EvidenceArg>,
-    #[schemars(description = "Evidence debt (ui/public-api only).")]
+    #[schemars(
+        description = "Evidence debt (ui/public-api only), e.g. {\"suite\":\"e2e\",\"specs\":[\"spec.md\"]}."
+    )]
     #[serde(default)]
     pub evidence_debt: Option<EvidenceDebtArg>,
-    #[schemars(description = "Changed files (requires commit_hash).")]
+    #[schemars(
+        description = "Changed files (requires commit_hash), e.g. {\"created\":[\"src/a.rs\"]}."
+    )]
     #[serde(default)]
     pub files: Option<FilesArg>,
-    #[schemars(with = "String", description = "Required when files declared.")]
+    #[schemars(
+        with = "String",
+        description = "Required when files declared, e.g. \"abc1234\"."
+    )]
     #[serde(default)]
     pub commit_hash: Option<String>,
-    #[schemars(description = "Gate booleans (all-or-none).")]
+    #[schemars(
+        description = "Gate booleans, all-or-none; compile/fmt/lint/test required. e.g. {\"compile\":true,\"fmt\":true,\"lint\":true,\"test\":true}."
+    )]
     #[serde(default)]
     pub gate: Option<GateArg>,
-    #[schemars(description = "Required for result=blocked.")]
+    #[schemars(
+        description = "Required for result=blocked, e.g. {\"reason\":\"...\",\"kind\":\"new-problem\"}."
+    )]
     #[serde(default)]
     pub blocked: Option<BlockedArg>,
     #[schemars(
@@ -816,7 +834,10 @@ pub struct SubmitTaskArgs {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct AcResultArg {
     pub met: bool,
-    #[schemars(with = "String", description = "One-line proof or file path.")]
+    #[schemars(
+        with = "String",
+        description = "One-line proof or file path, e.g. \"cargo test -p x -- --test ok\"."
+    )]
     #[serde(default)]
     pub evidence: Option<String>,
 }
@@ -867,22 +888,25 @@ pub struct FilesArg {
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "gate 四布尔是 MCP 入参的既有协议形状，逐项独立必填，非状态机语义"
+)]
 pub struct GateArg {
-    #[serde(default)]
-    pub compile: Option<bool>,
-    #[serde(default)]
-    pub fmt: Option<bool>,
-    #[serde(default)]
-    pub lint: Option<bool>,
-    #[serde(default)]
-    pub test: Option<bool>,
+    pub compile: bool,
+    pub fmt: bool,
+    pub lint: bool,
+    pub test: bool,
     #[serde(default)]
     pub coverage: Option<f64>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct BlockedArg {
-    #[schemars(with = "String", description = "Non-empty block reason.")]
+    #[schemars(
+        with = "String",
+        description = "Non-empty block reason, e.g. \"环境无 dsh 运行时，无法复现\"."
+    )]
     #[serde(default)]
     pub reason: Option<String>,
     #[schemars(description = "Required when blocked is given.")]
