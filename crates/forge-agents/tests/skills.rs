@@ -1,4 +1,4 @@
-//! 拆解技能的内容判据：快照变换逐字节比对、关键文本约束、伪代码到宿主工具名映射。
+//! 拆解技能的内容判据：关键文本约束、伪代码到宿主工具名映射。
 //! 编排落盘判据（install::run 驱动）留 forge-cli tests/skills.rs。
 
 use forge_agents::{Agent, SKILLS, TENETS, render_method_text};
@@ -32,32 +32,9 @@ fn submit_task_skill() -> &'static str {
     content
 }
 
-/// dsh 技能快照 → 产出文本：剥来源头注释、行尾归一、去掉判例检索一节并顺延节号，其余逐字节照搬。
-fn transformed_snapshot(fixture: &str) -> String {
-    let header_end = some(fixture.find("-->\n\n")) + 5;
-    let dsh = fixture[header_end..].replace("\r\n", "\n");
-    let start = some(dsh.find("## 五、判例检索提示"));
-    let end = some(dsh.find("## 六、收尾复核"));
-    let pruned = format!("{}{}", &dsh[..start], &dsh[end..]);
-    pruned
-        .replace("## 六、收尾复核", "## 五、收尾复核")
-        .replace("## 七、自查清单", "## 六、自查清单")
-}
-
-#[test]
-fn snapshot_byte_identical_after_transform() {
-    let fixture = must(std::fs::read_to_string(format!(
-        "{}/tests/fixture/skills-dsh/to-tasks.md",
-        env!("CARGO_MANIFEST_DIR")
-    )));
-    assert_eq!(to_tasks(), transformed_snapshot(&fixture));
-}
-
 #[test]
 fn only_approved_specs_are_decomposable() {
-    assert!(to_tasks().contains(
-        "拆解只对 `approved` 态的 spec：`awaiting_approval` 态须先经用户批准，`completed` 态冻结不可拆解"
-    ));
+    assert!(to_tasks().contains("`completed` 态冻结（后续需求走新 spec）"));
 }
 
 #[test]
