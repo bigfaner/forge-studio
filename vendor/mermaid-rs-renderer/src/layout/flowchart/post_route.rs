@@ -45,9 +45,62 @@ pub(super) fn settle_same_side_loops(
         return;
     }
     let horizontal = is_horizontal(graph.direction);
-    let main = |p: (f32, f32)| if horizontal { p.0 } else { p.1 };
-    let cross = |p: (f32, f32)| if horizontal { p.1 } else { p.0 };
-    let point = |m: f32, c: f32| if horizontal { (m, c) } else { (c, m) };
+    let margin = (config.node_spacing * 0.35).max(14.0);
+    let mut channels: Vec<(f32, f32, f32, f32)> = Vec::new();
+    for idx in 0..graph.edges.len() {
+        let rebuilt = rebuild_same_side_loop(
+            nodes,
+            routed_points,
+            route_label_plans,
+            edge_route_labels,
+            idx,
+            &mut channels,
+            horizontal,
+            margin,
+        );
+        if !rebuilt {
+            clear_router_loop_channel(
+                graph,
+                nodes,
+                routed_points,
+                route_label_plans,
+                idx,
+                horizontal,
+                margin,
+            );
+        }
+    }
+}
+
+fn main_coord(horizontal: bool, p: (f32, f32)) -> f32 {
+    if horizontal { p.0 } else { p.1 }
+}
+
+fn cross_coord(horizontal: bool, p: (f32, f32)) -> f32 {
+    if horizontal { p.1 } else { p.0 }
+}
+
+fn axis_point(horizontal: bool, m: f32, c: f32) -> (f32, f32) {
+    if horizontal { (m, c) } else { (c, m) }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "轴系闭包展开为独立函数后参数面显式化"
+)]
+fn rebuild_same_side_loop(
+    nodes: &BTreeMap<String, NodeLayout>,
+    routed_points: &mut [Vec<(f32, f32)>],
+    route_label_plans: &mut [Option<RouteLabelPlan>],
+    edge_route_labels: &[Option<TextBlock>],
+    idx: usize,
+    channels: &mut Vec<(f32, f32, f32, f32)>,
+    horizontal: bool,
+    margin: f32,
+) -> bool {
+    let main = |p: (f32, f32)| main_coord(horizontal, p);
+    let cross = |p: (f32, f32)| cross_coord(horizontal, p);
+    let point = |m: f32, c: f32| axis_point(horizontal, m, c);
     let node_rect = |node: &NodeLayout| {
         (
             main((node.x, node.y)),
@@ -56,81 +109,269 @@ pub(super) fn settle_same_side_loops(
             cross((node.x + node.width, node.y + node.height)),
         )
     };
-    let margin = (config.node_spacing * 0.35).max(14.0);
-    let mut channels: Vec<(f32, f32, f32, f32)> = Vec::new();
-    for idx in 0..graph.edges.len() {
-        let Some(plan) = route_label_plans
-            .get_mut(idx)
-            .and_then(|plan| plan.as_mut())
-        else {
-            continue;
-        };
-        let Some(label) = edge_route_labels.get(idx).and_then(|label| label.as_ref()) else {
-            continue;
-        };
-        let points = &routed_points[idx];
-        if points.len() < 3 {
-            continue;
-        }
-        let (start, end) = (points[0], points[points.len() - 1]);
-        let (start_next, end_prev) = (points[1], points[points.len() - 2]);
-        let sign = (cross(plan.center) - cross(start)) * (cross(plan.center) - cross(end));
-        if sign <= 0.0 {
-            continue;
-        }
-        let sign = (cross(plan.center) - cross(start)).signum();
-        let perpendicular_stub =
-            |from: (f32, f32), to: (f32, f32)| (main(from) - main(to)).abs() < 1.0;
-        if !perpendicular_stub(start, start_next) || !perpendicular_stub(end, end_prev) {
-            continue;
-        }
-        let band_near = if sign > 0.0 {
-            cross(start).max(cross(end))
-        } else {
-            cross(start).min(cross(end))
-        };
-        let mut channel = cross(plan.center);
-        let (main_start, main_end) = (main(start).min(main(end)), main(start).max(main(end)));
-        for _ in 0..2 {
-            for node in nodes.values() {
-                let (node_start, node_end, node_near, node_far) = node_rect(node);
-                let between = if sign > 0.0 {
-                    node_near < channel && node_far > band_near
-                } else {
-                    node_far > channel && node_near < band_near
-                };
-                if node_start < main_end && node_end > main_start && between {
-                    channel = if sign > 0.0 {
-                        channel.max(node_far + margin)
-                    } else {
-                        channel.min(node_near - margin)
-                    };
-                }
-            }
-        }
-        let label_cross = if horizontal {
-            label.height
-        } else {
-            label.width
-        };
-        for (other_start, other_end, other_channel, other_sign) in &channels {
-            if *other_sign == sign && *other_start < main_end && *other_end > main_start {
-                channel = if sign > 0.0 {
-                    channel.max(other_channel + label_cross + margin)
-                } else {
-                    channel.min(other_channel - label_cross - margin)
-                };
-            }
-        }
-        channels.push((main_start, main_end, channel, sign));
-        routed_points[idx] = vec![
-            start,
-            point(main(start), channel),
-            point(main(end), channel),
-            end,
-        ];
-        plan.center = point(main(plan.center), channel);
+    let Some(plan) = route_label_plans
+        .get_mut(idx)
+        .and_then(|plan| plan.as_mut())
+    else {
+        return false;
+    };
+    let Some(label) = edge_route_labels.get(idx).and_then(|label| label.as_ref()) else {
+        return false;
+    };
+    let points = &routed_points[idx];
+    if points.len() < 3 {
+        return false;
     }
+    let (start, end) = (points[0], points[points.len() - 1]);
+    let (start_next, end_prev) = (points[1], points[points.len() - 2]);
+    let sign = (cross(plan.center) - cross(start)) * (cross(plan.center) - cross(end));
+    if sign <= 0.0 {
+        return false;
+    }
+    let sign = (cross(plan.center) - cross(start)).signum();
+    let perpendicular_stub = |from: (f32, f32), to: (f32, f32)| (main(from) - main(to)).abs() < 1.0;
+    if !perpendicular_stub(start, start_next) || !perpendicular_stub(end, end_prev) {
+        return false;
+    }
+    let band_near = if sign > 0.0 {
+        cross(start).max(cross(end))
+    } else {
+        cross(start).min(cross(end))
+    };
+    let mut channel = cross(plan.center);
+    let (main_start, main_end) = (main(start).min(main(end)), main(start).max(main(end)));
+    for _ in 0..2 {
+        for node in nodes.values() {
+            let (node_start, node_end, node_near, node_far) = node_rect(node);
+            let between = if sign > 0.0 {
+                node_near < channel && node_far > band_near
+            } else {
+                node_far > channel && node_near < band_near
+            };
+            if node_start < main_end && node_end > main_start && between {
+                channel = if sign > 0.0 {
+                    channel.max(node_far + margin)
+                } else {
+                    channel.min(node_near - margin)
+                };
+            }
+        }
+    }
+    let label_cross = if horizontal {
+        label.height
+    } else {
+        label.width
+    };
+    for (other_start, other_end, other_channel, other_sign) in channels.iter() {
+        if *other_sign == sign && *other_start < main_end && *other_end > main_start {
+            channel = if sign > 0.0 {
+                channel.max(other_channel + label_cross + margin)
+            } else {
+                channel.min(other_channel - label_cross - margin)
+            };
+        }
+    }
+    channels.push((main_start, main_end, channel, sign));
+    routed_points[idx] = vec![
+        start,
+        point(main(start), channel),
+        point(main(end), channel),
+        end,
+    ];
+    plan.center = point(main(plan.center), channel);
+    true
+}
+
+/// 成环回边未被同侧重建接管时（如标签中心落在两端 cross 坐标之间、或路由器
+/// stub 与主轴平行），路由器自身给出的环通道可能纵穿节点：在不破坏两端 stub
+/// 的前提下把沿主轴的通道段平移到不穿节点的候选位置，找不到则保持原路径。
+fn clear_router_loop_channel(
+    graph: &Graph,
+    nodes: &BTreeMap<String, NodeLayout>,
+    routed_points: &mut [Vec<(f32, f32)>],
+    route_label_plans: &mut [Option<RouteLabelPlan>],
+    idx: usize,
+    horizontal: bool,
+    margin: f32,
+) {
+    let points = &routed_points[idx];
+    if points.len() < 4 {
+        return;
+    }
+    let (start, end) = (points[0], points[points.len() - 1]);
+    if main_coord(horizontal, end) >= main_coord(horizontal, start) - 1.0 {
+        return;
+    }
+    let own_from = &graph.edges[idx].from;
+    let own_to = &graph.edges[idx].to;
+    let is_own = |node: &NodeLayout| node.id == *own_from || node.id == *own_to;
+    let mut points = points.clone();
+    let first_channel = points
+        .windows(2)
+        .enumerate()
+        .skip(1)
+        .take_while(|(i, _)| *i < points.len() - 2)
+        .find(|(_, pair)| {
+            (cross_coord(horizontal, pair[0]) - cross_coord(horizontal, pair[1])).abs() <= 0.5
+        })
+        .map(|(_, pair)| cross_coord(horizontal, pair[0]));
+    let mut relocated_to: Option<f32> = None;
+    for _ in 0..4 {
+        let Some((seg_idx, new_cross)) =
+            find_channel_relocation(&points, nodes, horizontal, margin, &is_own)
+        else {
+            break;
+        };
+        points[seg_idx] = axis_point(
+            horizontal,
+            main_coord(horizontal, points[seg_idx]),
+            new_cross,
+        );
+        points[seg_idx + 1] = axis_point(
+            horizontal,
+            main_coord(horizontal, points[seg_idx + 1]),
+            new_cross,
+        );
+        if relocated_to.is_none() {
+            relocated_to = Some(new_cross);
+        }
+    }
+    let Some(new_cross) = relocated_to else {
+        return;
+    };
+    routed_points[idx] = points;
+    if let (Some(Some(plan)), Some(original_channel)) =
+        (route_label_plans.get_mut(idx), first_channel)
+        && (cross_coord(horizontal, plan.center) - original_channel).abs() < 1.0
+    {
+        plan.center = axis_point(horizontal, main_coord(horizontal, plan.center), new_cross);
+    }
+}
+
+type IsOwnNode<'a> = &'a dyn Fn(&NodeLayout) -> bool;
+
+fn find_channel_relocation(
+    points: &[(f32, f32)],
+    nodes: &BTreeMap<String, NodeLayout>,
+    horizontal: bool,
+    margin: f32,
+    is_own: IsOwnNode<'_>,
+) -> Option<(usize, f32)> {
+    for seg_idx in 1..points.len() - 2 {
+        let (a, b) = (points[seg_idx], points[seg_idx + 1]);
+        if (cross_coord(horizontal, a) - cross_coord(horizontal, b)).abs() > 0.5 {
+            continue;
+        }
+        if main_coord(horizontal, a) == main_coord(horizontal, b) {
+            continue;
+        }
+        let original_cross = cross_coord(horizontal, a);
+        let crosses = |cross_value: f32| {
+            let moved_a = axis_point(horizontal, main_coord(horizontal, a), cross_value);
+            let moved_b = axis_point(horizontal, main_coord(horizontal, b), cross_value);
+            let mut patched = points.to_vec();
+            patched[seg_idx] = moved_a;
+            patched[seg_idx + 1] = moved_b;
+            path_enters_node(&patched, nodes, horizontal, is_own)
+        };
+        if !crosses(original_cross) {
+            continue;
+        }
+        let seg_span = (
+            main_coord(horizontal, a).min(main_coord(horizontal, b)),
+            main_coord(horizontal, a).max(main_coord(horizontal, b)),
+        );
+        let mut candidates: Vec<f32> = Vec::new();
+        for node in nodes.values() {
+            if node.hidden || is_own(node) {
+                continue;
+            }
+            let (node_main_start, node_main_end) = if horizontal {
+                (node.x, node.x + node.width)
+            } else {
+                (node.y, node.y + node.height)
+            };
+            if node_main_start >= seg_span.1 || node_main_end <= seg_span.0 {
+                continue;
+            }
+            let (node_cross_near, node_cross_far) = if horizontal {
+                (node.y, node.y + node.height)
+            } else {
+                (node.x, node.x + node.width)
+            };
+            candidates.push(node_cross_near - margin);
+            candidates.push(node_cross_far + margin);
+        }
+        candidates.sort_by(|x, y| {
+            (x - original_cross)
+                .abs()
+                .total_cmp(&(y - original_cross).abs())
+        });
+        for candidate in candidates {
+            if !crosses(candidate) {
+                return Some((seg_idx, candidate));
+            }
+        }
+    }
+    None
+}
+
+fn path_enters_node(
+    points: &[(f32, f32)],
+    nodes: &BTreeMap<String, NodeLayout>,
+    horizontal: bool,
+    is_own: IsOwnNode<'_>,
+) -> bool {
+    let _ = horizontal;
+    for node in nodes.values() {
+        if node.hidden || is_own(node) {
+            continue;
+        }
+        let rect = (
+            node.x + 1.0,
+            node.y + 1.0,
+            node.x + node.width - 1.0,
+            node.y + node.height - 1.0,
+        );
+        for segment in points.windows(2) {
+            if segment_intersects_rect(segment[0], segment[1], rect) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn segment_intersects_rect(a: (f32, f32), b: (f32, f32), rect: (f32, f32, f32, f32)) -> bool {
+    let (x0, y0, x1, y1) = rect;
+    if x0 >= x1 || y0 >= y1 {
+        return false;
+    }
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let (mut t0, mut t1) = (0.0_f32, 1.0_f32);
+    for (p, q) in [
+        (-dx, a.0 - x0),
+        (dx, x1 - a.0),
+        (-dy, a.1 - y0),
+        (dy, y1 - a.1),
+    ] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return false;
+            }
+        } else {
+            let t = q / p;
+            if p < 0.0 {
+                t0 = t0.max(t);
+            } else {
+                t1 = t1.min(t);
+            }
+        }
+        if t0 > t1 {
+            return false;
+        }
+    }
+    true
 }
 
 pub(in crate::layout) fn build_edge_layouts(
@@ -407,5 +648,90 @@ mod tests {
         let (inner, outer) = (points[0][1].1, points[1][1].1);
         assert_eq!(inner, 50.0);
         assert!(outer >= inner + 14.0);
+    }
+
+    #[test]
+    fn settle_same_side_loops_relocates_router_loop_channel_off_nodes() {
+        let mut nodes = BTreeMap::new();
+        nodes.insert(
+            "EndTurn".to_string(),
+            node("EndTurn", 71.42, 494.12, 281.0, 49.5),
+        );
+        nodes.insert(
+            "Dispatch".to_string(),
+            node("Dispatch", 195.24, 360.19, 385.0, 69.0),
+        );
+        nodes.insert(
+            "StopHook".to_string(),
+            node("StopHook", 153.44, 0.0, 187.16, 49.5),
+        );
+        let original = vec![
+            (212.84, 494.12),
+            (212.84, 481.55),
+            (338.14, 481.55),
+            (338.14, 62.07),
+            (246.10, 62.07),
+            (246.10, 49.5),
+        ];
+        let mut points = vec![original.clone()];
+        let mut plans = vec![plan((229.47, 272.73))];
+        settle_same_side_loops(
+            &loop_graph(Direction::TopDown),
+            &nodes,
+            &mut points,
+            &mut plans,
+            &[label()],
+            &LayoutConfig::default(),
+        );
+        let channel = points[0][2].0;
+        assert_eq!(points[0][3].0, channel, "通道段应仍与主轴平行");
+        assert!(
+            channel < 195.24 || channel > 580.24,
+            "回边通道应避开 Dispatch 节点：{channel}"
+        );
+        assert_eq!(points[0][0], original[0], "起点 stub 不应变");
+        assert_eq!(points[0][5], original[5], "终点 stub 不应变");
+        assert_eq!(
+            plans[0].as_ref().map(|plan| plan.center),
+            Some((229.47, 272.73)),
+            "标签中心不在原通道上时不应被搬动"
+        );
+    }
+
+    #[test]
+    fn settle_same_side_loops_keeps_router_channel_when_no_clear_candidate() {
+        let mut nodes = BTreeMap::new();
+        nodes.insert(
+            "EndTurn".to_string(),
+            node("EndTurn", 71.42, 494.12, 281.0, 49.5),
+        );
+        nodes.insert(
+            "Dispatch".to_string(),
+            node("Dispatch", 195.24, 360.19, 385.0, 69.0),
+        );
+        nodes.insert("Wall".to_string(), node("Wall", 100.0, 460.0, 160.0, 40.0));
+        nodes.insert(
+            "StopHook".to_string(),
+            node("StopHook", 153.44, 0.0, 187.16, 49.5),
+        );
+        let original = vec![
+            (212.84, 494.12),
+            (212.84, 481.55),
+            (338.14, 481.55),
+            (338.14, 62.07),
+            (246.10, 62.07),
+            (246.10, 49.5),
+        ];
+        let mut points = vec![original.clone()];
+        let mut plans = vec![plan((229.47, 272.73))];
+        settle_same_side_loops(
+            &loop_graph(Direction::TopDown),
+            &nodes,
+            &mut points,
+            &mut plans,
+            &[label()],
+            &LayoutConfig::default(),
+        );
+        assert_eq!(points[0], original, "找不到不穿节点的候选通道时退回原路径");
     }
 }
