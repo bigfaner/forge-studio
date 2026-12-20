@@ -1,0 +1,267 @@
+//! 走查场景共享辅助：仅收被两个及以上场景模块引用的步骤、状态访问与常量。
+
+use std::path::PathBuf;
+
+use forge_ui::Studio;
+use forge_ui::catalog;
+use forge_ui::experts_page::ExpertsPage;
+use forge_ui::integration_page::{IntegrationPage, RunAction};
+use forge_ui::pages::PageId;
+use forge_ui::skills_page::SkillsPage;
+use gpui_kit::test::TestWindowExt as _;
+
+use gpui_kit::{App, ElementId, Pixels, SharedString, Size, Window, point, px};
+
+use crate::harness::{Anchor, Expect, Scenario, Step, settle_when};
+pub(super) fn select_skill(name: &'static str) -> Step {
+    Step::Act {
+        describe: "选择技能",
+        action: Box::new(move |studio, _, cx| {
+            let view = studio
+                .read(cx)
+                .page_view(PageId::Skills)
+                .expect("技能页视图缺失");
+            let page = view.downcast::<SkillsPage>().expect("技能页视图类型不符");
+            page.update(cx, |page, cx| page.select(name, cx));
+        }),
+    }
+}
+
+pub(super) const STUDIO_SIZE: Size<Pixels> = Size {
+    width: px(1180.),
+    height: px(820.),
+};
+
+pub(super) fn page_of(studio: &Studio, page: PageId) -> gpui_kit::AnyView {
+    studio
+        .page_view(page)
+        .unwrap_or_else(|| panic!("页面 {page:?} 尚未创建"))
+}
+
+pub(super) fn skills_state<'a>(
+    studio: &'a Studio,
+    cx: &'a App,
+) -> &'a forge_ui::skills_page::SkillsState {
+    let view = page_of(studio, PageId::Skills)
+        .downcast::<SkillsPage>()
+        .unwrap_or_else(|_| panic!("技能页视图类型不符"));
+    view.read(cx).state()
+}
+
+pub(super) fn experts_state<'a>(
+    studio: &'a Studio,
+    cx: &'a App,
+) -> &'a forge_ui::experts_page::ExpertsState {
+    let view = page_of(studio, PageId::Experts)
+        .downcast::<ExpertsPage>()
+        .unwrap_or_else(|_| panic!("专家页视图类型不符"));
+    view.read(cx).state()
+}
+
+pub(super) fn integration_state<'a>(
+    studio: &'a Studio,
+    cx: &'a App,
+) -> &'a forge_ui::integration_page::IntegrationState {
+    let view = page_of(studio, PageId::Integration)
+        .downcast::<IntegrationPage>()
+        .unwrap_or_else(|_| panic!("集成页视图类型不符"));
+    view.read(cx).state()
+}
+
+pub(super) fn skills_panel_visible(studio: &Studio, cx: &App) -> bool {
+    let view = page_of(studio, PageId::Skills)
+        .downcast::<SkillsPage>()
+        .unwrap_or_else(|_| panic!("技能页视图类型不符"));
+    view.read(cx).note_panel_visible()
+}
+
+pub(super) fn expert_catalog_source(name: &str) -> &'static str {
+    forge_agents::EXPERTS
+        .iter()
+        .find(|(expert, _)| *expert == name)
+        .expect("专家正本缺失")
+        .1
+}
+
+pub(super) fn skill_catalog_source(name: &str) -> &'static str {
+    forge_agents::SKILLS
+        .iter()
+        .find(|(skill, _)| *skill == name)
+        .expect("技能正本缺失")
+        .1
+}
+
+pub(super) fn markdown_body(source: &'static str) -> &'static str {
+    let rest = source.strip_prefix("---\n").expect("正本缺 frontmatter");
+    let closing = rest.find("\n---").expect("frontmatter 未闭合");
+    let after = &rest[closing + 1..]
+        .strip_prefix("---")
+        .expect("frontmatter 结尾");
+    after
+        .strip_prefix('\n')
+        .unwrap_or(after)
+        .trim_start_matches('\n')
+}
+
+pub(super) fn expect_mermaid_block_rendered(source: &'static str) -> Step {
+    let id = {
+        let body = markdown_body(source);
+        let offset = body.find("```mermaid").expect("正本缺 mermaid 块");
+        ElementId::from(SharedString::from(format!("mermaid-block-{offset}")))
+    };
+    settle_when("mermaid 块渲染收敛", move |_, window, _| {
+        let Some(block) = window.try_find(id.clone()) else {
+            return false;
+        };
+        let bounds = block.bounds().size;
+        assert!(
+            bounds.width > px(100.) && bounds.height > px(50.),
+            "mermaid 块 bounds {bounds:?} 应为真实渲染尺寸（宽>100px、高>50px）"
+        );
+        true
+    })
+}
+
+pub(super) fn agent_card_ix(display_name: &str) -> usize {
+    catalog::agent_display_names()
+        .iter()
+        .position(|name| *name == display_name)
+        .unwrap_or_else(|| panic!("Agent 列表应含 {display_name}"))
+}
+
+pub(super) fn expect_viewport(expected: Size<Pixels>) -> Expect {
+    Box::new(move |_: &Studio, window: &Window, _: &App| {
+        assert_eq!(window.viewport_size(), expected);
+    })
+}
+
+pub(super) fn expect_dialog(open: bool) -> Expect {
+    Box::new(move |studio: &Studio, _: &Window, cx: &App| {
+        let pending = integration_state(studio, cx).pending;
+        if open {
+            assert_eq!(pending, Some(RunAction::Install));
+        } else {
+            assert_eq!(pending, None);
+        }
+    })
+}
+
+pub(super) fn expect_nav(collapsed: bool) -> Expect {
+    Box::new(move |studio: &Studio, _: &Window, _: &App| {
+        assert_eq!(studio.nav_collapsed(), collapsed);
+    })
+}
+
+pub(super) fn expect_sidebar(width: f32, collapsed: bool) -> Expect {
+    Box::new(move |studio: &Studio, _: &Window, _: &App| {
+        assert_eq!(studio.nav_collapsed(), collapsed);
+        assert_eq!(studio.sidebar_width(), width);
+    })
+}
+
+pub(super) fn settle_sidebar_width(describe: &'static str) -> Step {
+    let last = std::cell::RefCell::new(None);
+    let stable_run = std::cell::Cell::new(0u32);
+    settle_when(describe, move |_, window, _| {
+        let bounds = window
+            .try_find(ElementId::from("toggle-nav"))
+            .map(|snapshot| snapshot.bounds());
+        let mut seen = last.borrow_mut();
+        if bounds.is_some() && *seen == bounds {
+            stable_run.set(stable_run.get() + 1);
+        } else {
+            stable_run.set(0);
+        }
+        *seen = bounds;
+        stable_run.get() >= 8
+    })
+}
+
+pub(super) fn scroll_content() -> Step {
+    Step::Scroll {
+        control: "技能源文内容区",
+        at: Anchor::At(point(px(700.), px(400.))),
+        delta: point(px(0.), px(-240.)),
+    }
+}
+
+pub(super) fn scroll_list(list_id: &'static str) -> Step {
+    Step::Scroll {
+        control: "左侧条目列表",
+        at: Anchor::By(ElementId::from(list_id)),
+        delta: point(px(0.), px(1000.)),
+    }
+}
+
+pub(super) fn expect_list_bounded(list_id: &'static str, viewport_height: Pixels) -> Step {
+    Step::Act {
+        describe: "列表容器高度被视口约束（溢出可滚动）",
+        action: Box::new(move |_, window, _| {
+            let bounds = window.find(ElementId::from(list_id)).bounds();
+            assert!(
+                bounds.origin.y + bounds.size.height <= viewport_height
+                    && bounds.size.height < px(1500.),
+                "列表容器应被视口高度约束（溢出可滚动），实际 bounds {bounds:?}"
+            );
+        }),
+    }
+}
+
+pub(super) fn scenario(name: &'static str, steps: Vec<Step>) -> Scenario {
+    Scenario {
+        name,
+        size: STUDIO_SIZE,
+        steps,
+    }
+}
+
+pub(super) fn click(control: &'static str, at: Anchor) -> Step {
+    Step::Click { control, at }
+}
+
+pub(super) fn select_agent(id: &'static str, target_ix: usize) -> Vec<Step> {
+    let mut steps = vec![
+        click("目标 Agent 下拉", crate::harness::id(id)),
+        Step::Snapshot("agent-select-open"),
+    ];
+    for _ in 0..target_ix {
+        steps.push(Step::Keystrokes { text: "down" });
+    }
+    steps.push(Step::Keystrokes { text: "enter" });
+    steps
+}
+
+pub(super) const WALK_SKILL: &str = "walk-skill";
+
+pub(super) fn walk_skill_source() -> String {
+    format!(
+        "---\nname: {WALK_SKILL}\ndescription: 走查预置技能\n---\n\n# 走查技能\n\n- 第一点\n- 第二点\n\n正文段落。\n"
+    )
+}
+
+pub(super) fn capability_home() -> PathBuf {
+    catalog::forge_home()
+}
+
+pub(super) fn preset_walk_skill() -> Step {
+    Step::Act {
+        describe: "预置自定义技能正本",
+        action: Box::new(|_, _, _| {
+            let dir = capability_home()
+                .join("capabilities")
+                .join("skills")
+                .join(WALK_SKILL);
+            std::fs::create_dir_all(&dir).expect("创建技能正本目录");
+            std::fs::write(dir.join("SKILL.md"), walk_skill_source()).expect("写入 SKILL.md");
+        }),
+    }
+}
+
+pub(super) fn assert_preset_label(window: &Window, id: &'static str, expected: &str) {
+    let snapshot = window.find(ElementId::from(id));
+    assert_eq!(
+        snapshot.label(),
+        Some(expected),
+        "预设 {id} 的可访问标签应为 {expected:?}"
+    );
+}

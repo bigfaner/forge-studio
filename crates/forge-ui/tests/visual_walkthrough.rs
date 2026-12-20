@@ -2,7 +2,7 @@
 
 #[path = "visual/harness.rs"]
 mod harness;
-#[path = "visual/scenarios.rs"]
+#[path = "visual/scenarios/mod.rs"]
 mod scenarios;
 
 use std::path::PathBuf;
