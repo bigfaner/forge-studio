@@ -1620,6 +1620,104 @@ async fn submit_ac_count_mismatch_copy_carries_fix_hint() {
 }
 
 #[tokio::test]
+async fn submit_blocked_settlement_without_ac_results_is_accepted() {
+    let session = session();
+    add_tasks(
+        &session,
+        "blocked-no-ac-spec",
+        json!([task_item(
+            "1",
+            json!({ "acceptance_criteria": ["判据甲达成", "判据乙达成"] }),
+        )]),
+    )
+    .await
+    .expect("建卡失败");
+    claim_fixture(&session, "blocked-no-ac-spec", "1");
+    let receipt = call_tool(
+        &session,
+        "submit_task",
+        json!({
+            "slug": "blocked-no-ac-spec",
+            "local_id": "1",
+            "result": "blocked",
+            "blocked": { "reason": "依赖的上游卡未交付", "kind": "new-problem" },
+            "project_path": project_arg(&session),
+            "session_id": SESSION_ID,
+        }),
+    )
+    .await
+    .expect("blocked 结算不带 ac_results 应放行");
+    assert!(receipt.contains("blocked-no-ac-spec/1 →"), "{receipt}");
+}
+
+#[tokio::test]
+async fn submit_blocked_settlement_with_ac_results_still_checks_count() {
+    let session = session();
+    add_tasks(
+        &session,
+        "blocked-ac-spec",
+        json!([task_item(
+            "1",
+            json!({ "acceptance_criteria": ["判据甲达成", "判据乙达成"] }),
+        )]),
+    )
+    .await
+    .expect("建卡失败");
+    claim_fixture(&session, "blocked-ac-spec", "1");
+    let err = call_tool(
+        &session,
+        "submit_task",
+        json!({
+            "slug": "blocked-ac-spec",
+            "local_id": "1",
+            "result": "blocked",
+            "ac_results": [{ "met": false, "evidence": "受阻：门禁未过" }],
+            "blocked": { "reason": "cargo gate 失败", "kind": "new-problem" },
+            "project_path": project_arg(&session),
+            "session_id": SESSION_ID,
+        }),
+    )
+    .await
+    .expect_err("blocked 带 ac_results 仍应校验条数");
+    assert_eq!(err.code, "ERR_AC_CRITERIA_MISMATCH", "{err}");
+}
+
+#[tokio::test]
+async fn submit_blocked_settlement_with_matching_ac_results_is_accepted() {
+    let session = session();
+    add_tasks(
+        &session,
+        "blocked-ac-match-spec",
+        json!([task_item(
+            "1",
+            json!({ "acceptance_criteria": ["判据甲达成", "判据乙达成"] }),
+        )]),
+    )
+    .await
+    .expect("建卡失败");
+    claim_fixture(&session, "blocked-ac-match-spec", "1");
+    let receipt = call_tool(
+        &session,
+        "submit_task",
+        json!({
+            "slug": "blocked-ac-match-spec",
+            "local_id": "1",
+            "result": "blocked",
+            "ac_results": [
+                { "met": false, "evidence": "受阻：门禁未过" },
+                { "met": false, "evidence": "受阻：依赖未交付" },
+            ],
+            "blocked": { "reason": "cargo gate 失败", "kind": "new-problem" },
+            "project_path": project_arg(&session),
+            "session_id": SESSION_ID,
+        }),
+    )
+    .await
+    .expect("blocked 带同数 ac_results 应放行");
+    assert!(receipt.contains("blocked-ac-match-spec/1 →"), "{receipt}");
+}
+
+#[tokio::test]
 async fn submit_tier_paths_outside_artifacts_copy_carries_fix_hint() {
     let session = session();
     add_tasks(

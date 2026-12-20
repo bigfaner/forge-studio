@@ -520,13 +520,20 @@ async fn handle_submit_task(
                 "evidence.face / evidence.artifacts — expected both given together；修法：ui → face:\"ui\"；public-api → face:\"public-api\"（本卡按档位应为 face:\"{expected_face}\"）"
             )));
         }
-        if ac_results_owned.as_ref().map_or(0, Vec::len) != definition_criteria.len() {
+        // Root cause: 条数校验原在 result 分支之后无差别生效，blocked 是
+        // 未完成上报、可无 ac_results——只在 success 强制，blocked 已给时仍校验。
+        let ac_given = ac_results_owned.as_ref().map_or(0, Vec::len);
+        let enforce_ac_count = match result {
+            SubmitResult::Success => true,
+            SubmitResult::Blocked => ac_given > 0,
+        };
+        if enforce_ac_count && ac_given != definition_criteria.len() {
             let definition_count = definition_criteria.len();
             return Err(ForgeMcpError::spec_with(
                 "ERR_AC_CRITERIA_MISMATCH",
                 format!(
                     "ac_results 条数不符：{} 项，任务定义 {} 条判据——同数同序逐条对齐；修法：应为 ac_results:[{{met,evidence}}] × {definition_count}；一条判据拆成多条 met 时合并为一条",
-                    ac_results_owned.as_ref().map_or(0, Vec::len),
+                    ac_given,
                     definition_criteria.len()
                 ),
                 json!({ "code": "ERR_AC_CRITERIA_MISMATCH" }),
