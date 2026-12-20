@@ -25,7 +25,7 @@ use gpui_kit::{
 
 use crate::catalog::{self, Entry};
 use crate::pages::{NavEvent, PageSeed};
-use crate::widgets;
+use crate::widgets::{self, ReportLine};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SkillView {
@@ -224,12 +224,6 @@ fn toggle_pick(pick: &mut InstallPick, indices: &[usize]) {
             pick.selected.insert(*index);
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct ReportLine {
-    pub ok: bool,
-    pub text: String,
 }
 
 #[derive(Clone, Debug)]
@@ -725,54 +719,39 @@ impl SkillsPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let border = theme.border;
         let mono = theme.mono_font_family.clone();
         let muted = theme.muted_foreground;
-        let segments = h_flex()
-            .gap_2()
-            .child(
-                widgets::segmented(
-                    "skills-view-seg",
-                    &VIEW_OPTIONS,
-                    view_index(view),
-                    cx.listener(|page, index: &usize, _, cx| {
-                        page.state = page
-                            .state
-                            .clone()
-                            .apply(SkillsEvent::SetView(view_of(*index)), &catalog::skills());
-                        cx.notify();
-                    }),
-                )
-                .into_any_element(),
-            )
-            .when(view == SkillView::AgentRender, |row| {
-                row.child(
-                    widgets::agent_select(cx, &self.agent_select, "skills-agent-select")
-                        .into_any_element(),
-                )
-            });
-        h_flex()
-            .flex_shrink_0()
-            .px(px(16.))
-            .py(px(8.))
-            .gap_2()
-            .justify_between()
-            .border_b_1()
-            .border_color(border)
-            .child(segments.flex_shrink_0())
-            .when_some(target_dir, |row, dir| {
-                row.child(
-                    div()
-                        .min_w_0()
-                        .flex_shrink_1()
-                        .font_family(mono)
-                        .text_size(px(11.5))
-                        .text_color(muted)
-                        .text_ellipsis()
-                        .child(dir),
-                )
-            })
-            .into_any_element()
+        let leading = (view == SkillView::AgentRender).then(|| {
+            widgets::agent_select(cx, &self.agent_select, "skills-agent-select").into_any_element()
+        });
+        let trailing = target_dir.map(|dir| {
+            div()
+                .min_w_0()
+                .flex_shrink_1()
+                .font_family(mono)
+                .text_size(px(11.5))
+                .text_color(muted)
+                .text_ellipsis()
+                .child(dir)
+                .id("skill-toolbar-dir")
+                .test_support()
+                .into_any_element()
+        });
+        widgets::view_toolbar(
+            cx,
+            "skills-view-seg",
+            &VIEW_OPTIONS,
+            view_index(view),
+            cx.listener(|page, index: &usize, _, cx| {
+                page.state = page
+                    .state
+                    .clone()
+                    .apply(SkillsEvent::SetView(view_of(*index)), &catalog::skills());
+                cx.notify();
+            }),
+            leading,
+            trailing,
+        )
     }
 
     #[must_use]
@@ -1442,46 +1421,7 @@ impl SkillsPage {
     }
 
     fn render_report(&self, cx: &App) -> Option<AnyElement> {
-        if self.state.reports.is_empty() {
-            return None;
-        }
-        let theme = cx.theme();
-        let mono = theme.mono_font_family.clone();
-        let muted = theme.muted_foreground;
-        Some(
-            v_flex()
-                .id("skill-report")
-                .flex_shrink_0()
-                .max_h(px(160.))
-                .gap_1()
-                .px(px(16.))
-                .py(px(8.))
-                .border_t_1()
-                .border_color(theme.border)
-                .overflow_y_scrollbar()
-                .children(self.state.reports.iter().enumerate().map(|(ix, line)| {
-                    let status = if line.ok {
-                        widgets::pill(cx, widgets::PillVariant::Green, "完成")
-                    } else {
-                        widgets::pill(cx, widgets::PillVariant::Red, "失败")
-                    };
-                    h_flex()
-                        .id(SharedString::from(format!("skill-report-{ix}")))
-                        .flex_shrink_0()
-                        .gap_2()
-                        .child(status)
-                        .child(
-                            div()
-                                .min_w_0()
-                                .font_family(mono.clone())
-                                .text_size(px(11.5))
-                                .text_ellipsis()
-                                .text_color(muted)
-                                .child(line.text.clone()),
-                        )
-                }))
-                .into_any_element(),
-        )
+        widgets::render_report(cx, "skill-report", &self.state.reports)
     }
 
     fn select_draft_file(&mut self, rel: &str, cx: &mut Context<Self>) {
@@ -2720,11 +2660,12 @@ mod tests {
         dir
     }
 
-    const ROUTING_TESTS: [&str; 4] = [
+    const ROUTING_TESTS: [&str; 5] = [
         "skills_page::tests::detail_head_edit_callback_routes_to_page_edit",
         "skills_page::tests::install_pick_row_callback_routes_to_page_pick",
         "skills_page::tests::entry_toggle_callback_routes_to_page_toggle",
         "skills_page::tests::agent_render_block_maps_page_view_into_render",
+        "skills_page::tests::toolbar_target_dir_hint_appears_only_in_agent_render",
     ];
 
     #[test]
@@ -3059,5 +3000,64 @@ mod tests {
             window.render_frame(cx);
         })
         .expect("不可用态渲染失败");
+    }
+
+    struct FullPageProbe {
+        page: Entity<SkillsPage>,
+    }
+
+    impl Render for FullPageProbe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.page.clone()
+        }
+    }
+
+    fn toolbar_contains(
+        window: gpui_kit::WindowHandle<gpui_kit::component::Root>,
+        id: &'static str,
+        cx: &mut gpui_kit::TestAppContext,
+    ) -> bool {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find(id).is_some()
+        })
+        .expect("窗口内查询失败")
+    }
+
+    #[gpui_kit::test]
+    fn toolbar_target_dir_hint_appears_only_in_agent_render(cx: &mut gpui_kit::TestAppContext) {
+        if !require_isolated() {
+            return;
+        }
+        let home = catalog::forge_home();
+        let name = "hint-skill";
+        let mut files = BTreeMap::new();
+        files.insert(
+            PathBuf::from("SKILL.md"),
+            format!("---\nname: {name}\ndescription: 提示\n---\n\n正文").into_bytes(),
+        );
+        capabilities::create_skill(&home, name).expect("create skill");
+        capabilities::save_skill(&home, name, &files).expect("save skill");
+        let (window, page) = open_page_window(
+            cx,
+            &PageSeed {
+                selection: Some(name.to_string()),
+            },
+            |page| FullPageProbe { page: page.clone() },
+        );
+        assert!(
+            !toolbar_contains(window, "skill-toolbar-dir", cx),
+            "非 Agent 渲染视图不得出现目标目录提示"
+        );
+        page.update(cx, |page, _| {
+            page.state = page.state.clone().apply(
+                SkillsEvent::SetView(SkillView::AgentRender),
+                &catalog::skills(),
+            );
+        });
+        assert!(
+            toolbar_contains(window, "skill-toolbar-dir", cx),
+            "Agent 渲染视图应出现目标目录提示"
+        );
     }
 }

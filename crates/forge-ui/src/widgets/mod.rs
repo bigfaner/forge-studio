@@ -22,7 +22,10 @@ pub use dialog::dialog_footer_buttons;
 pub use empty::empty_state;
 pub use entry::{EntryCard, entry_card};
 pub use file::{FileNode, file_list};
-pub use header::{AgentSelectState, agent_select, page_header, search_input};
+pub use header::{
+    AgentSelectState, ReportLine, agent_select, page_header, render_report, search_input,
+    view_toolbar,
+};
 pub use note::{
     FloatingPanelCtl, FloatingPanelHandlers, FloatingPanelState, MouseHandler, NoteField,
     floating_note_panel,

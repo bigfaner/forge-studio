@@ -26,7 +26,7 @@ use crate::catalog::{self, Entry};
 use crate::pages::{NavEvent, PageSeed};
 use crate::skills_page::{default_install_selection, installed_agents, pending_uninstall_agents};
 use crate::skills_page::{draft_template, valid_draft_name, with_frontmatter_name};
-use crate::widgets;
+use crate::widgets::{self, ReportLine};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExpertView {
@@ -116,12 +116,6 @@ fn toggle_pick(pick: &mut InstallPick, indices: &[usize]) {
             pick.selected.insert(*index);
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct ReportLine {
-    pub ok: bool,
-    pub text: String,
 }
 
 #[derive(Clone, Debug)]
@@ -487,36 +481,24 @@ fn pick_agent_action(
 
 impl ExpertsPage {
     fn render_toolbar(&mut self, view: ExpertView, cx: &mut Context<Self>) -> AnyElement {
-        let border = cx.theme().border;
-        h_flex()
-            .flex_shrink_0()
-            .px(px(16.))
-            .py(px(8.))
-            .gap_2()
-            .border_b_1()
-            .border_color(border)
-            .child(
-                widgets::segmented(
-                    "experts-view-seg",
-                    &VIEW_OPTIONS,
-                    view_index(view),
-                    cx.listener(|page, index: &usize, _, cx| {
-                        page.state = page
-                            .state
-                            .clone()
-                            .apply(ExpertsEvent::SetView(view_of(*index)), &catalog::experts());
-                        cx.notify();
-                    }),
-                )
-                .into_any_element(),
-            )
-            .when(view == ExpertView::AgentRender, |row| {
-                row.child(
-                    widgets::agent_select(cx, &self.agent_select, "experts-agent-select")
-                        .into_any_element(),
-                )
-            })
-            .into_any_element()
+        let leading = (view == ExpertView::AgentRender).then(|| {
+            widgets::agent_select(cx, &self.agent_select, "experts-agent-select").into_any_element()
+        });
+        widgets::view_toolbar(
+            cx,
+            "experts-view-seg",
+            &VIEW_OPTIONS,
+            view_index(view),
+            cx.listener(|page, index: &usize, _, cx| {
+                page.state = page
+                    .state
+                    .clone()
+                    .apply(ExpertsEvent::SetView(view_of(*index)), &catalog::experts());
+                cx.notify();
+            }),
+            leading,
+            None,
+        )
     }
 
     fn on_agent_confirmed(
@@ -1094,46 +1076,7 @@ impl ExpertsPage {
     }
 
     fn render_report(&self, cx: &App) -> Option<AnyElement> {
-        if self.state.reports.is_empty() {
-            return None;
-        }
-        let theme = cx.theme();
-        let mono = theme.mono_font_family.clone();
-        let muted = theme.muted_foreground;
-        Some(
-            v_flex()
-                .id("expert-report")
-                .flex_shrink_0()
-                .max_h(px(160.))
-                .gap_1()
-                .px(px(16.))
-                .py(px(8.))
-                .border_t_1()
-                .border_color(theme.border)
-                .overflow_y_scrollbar()
-                .children(self.state.reports.iter().enumerate().map(|(ix, line)| {
-                    let status = if line.ok {
-                        widgets::pill(cx, widgets::PillVariant::Green, "完成")
-                    } else {
-                        widgets::pill(cx, widgets::PillVariant::Red, "失败")
-                    };
-                    h_flex()
-                        .id(SharedString::from(format!("expert-report-{ix}")))
-                        .flex_shrink_0()
-                        .gap_2()
-                        .child(status)
-                        .child(
-                            div()
-                                .min_w_0()
-                                .font_family(mono.clone())
-                                .text_size(px(11.5))
-                                .text_ellipsis()
-                                .text_color(muted)
-                                .child(line.text.clone()),
-                        )
-                }))
-                .into_any_element(),
-        )
+        widgets::render_report(cx, "expert-report", &self.state.reports)
     }
 
     #[expect(
@@ -2081,11 +2024,12 @@ mod tests {
         dir
     }
 
-    const ROUTING_TESTS: [&str; 4] = [
+    const ROUTING_TESTS: [&str; 5] = [
         "experts_page::tests::detail_head_edit_callback_routes_to_page_edit",
         "experts_page::tests::install_pick_row_callback_routes_to_page_pick",
         "experts_page::tests::entry_toggle_callback_routes_to_page_toggle",
         "experts_page::tests::agent_render_block_maps_page_view_into_render",
+        "experts_page::tests::toolbar_never_shows_target_dir_hint",
     ];
 
     #[test]
@@ -2419,5 +2363,54 @@ mod tests {
             window.render_frame(cx);
         })
         .expect("不可用态渲染失败");
+    }
+
+    struct FullPageProbe {
+        page: Entity<ExpertsPage>,
+    }
+
+    impl Render for FullPageProbe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.page.clone()
+        }
+    }
+
+    fn toolbar_contains(
+        window: gpui_kit::WindowHandle<gpui_kit::component::Root>,
+        id: &'static str,
+        cx: &mut gpui_kit::TestAppContext,
+    ) -> bool {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find(id).is_some()
+        })
+        .expect("窗口内查询失败")
+    }
+
+    #[gpui_kit::test]
+    fn toolbar_never_shows_target_dir_hint(cx: &mut gpui_kit::TestAppContext) {
+        if !require_isolated() {
+            return;
+        }
+        let home = catalog::forge_home();
+        let name = "hint-expert";
+        capabilities::create_expert(&home, name).expect("create expert");
+        let (window, page) = open_page_window(
+            cx,
+            &PageSeed {
+                selection: Some(name.to_string()),
+            },
+            |page| FullPageProbe { page: page.clone() },
+        );
+        page.update(cx, |page, _| {
+            page.state = page.state.clone().apply(
+                ExpertsEvent::SetView(ExpertView::AgentRender),
+                &catalog::experts(),
+            );
+        });
+        assert!(
+            !toolbar_contains(window, "expert-toolbar-dir", cx),
+            "experts 工具条不得出现目标目录提示"
+        );
     }
 }
