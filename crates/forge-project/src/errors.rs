@@ -6,6 +6,10 @@ pub enum ProjectError {
     Busy(rusqlite::Error),
     #[error("db open failed: {0}")]
     DbOpen(String),
+    #[error("connection lock poisoned: previous panic left the shared connection untrusted")]
+    LockPoisoned,
+    #[error("project `{project_key}` does not exist")]
+    ProjectKeyMissing { project_key: String },
     #[error("migration digest mismatch at version {version}")]
     MigrationDigestMismatch { version: u32 },
     #[error("schema version {found} is ahead of supported maximum {max}")]
@@ -39,6 +43,8 @@ pub enum ProjectError {
     DuplicateTargetMissing { bug_id: String },
     #[error("duplicate target `{bug_id}` is already closed")]
     DuplicateTargetClosed { bug_id: String },
+    #[error("json serialization error: {0}")]
+    Json(#[from] serde_json::Error),
 }
 
 impl ProjectError {
@@ -48,6 +54,8 @@ impl ProjectError {
             Self::Sqlite(_) => "ERR_DB_ERROR",
             Self::Busy(_) => "ERR_DB_BUSY",
             Self::DbOpen(_) => "ERR_DB_OPEN_IO",
+            Self::LockPoisoned => "ERR_DB_LOCK_POISONED",
+            Self::ProjectKeyMissing { .. } => "ERR_PROJECT_KEY_MISSING",
             Self::MigrationDigestMismatch { .. } => "ERR_DB_OPEN_DIGEST_MISMATCH",
             Self::SchemaVersionAhead { .. } => "ERR_DB_OPEN_VERSION_AHEAD",
             Self::BugNotFound { .. } => "ERR_BUG_NOT_FOUND",
@@ -63,6 +71,7 @@ impl ProjectError {
             Self::ResolutionFieldMissing { .. } => "ERR_BUG_RESOLUTION_FIELD_MISSING",
             Self::DuplicateTargetMissing { .. } => "ERR_BUG_DUPLICATE_TARGET_MISSING",
             Self::DuplicateTargetClosed { .. } => "ERR_BUG_DUPLICATE_TARGET_CLOSED",
+            Self::Json(_) => "ERR_JSON_SERIALIZATION",
         }
     }
 }

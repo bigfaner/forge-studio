@@ -2133,10 +2133,14 @@ dependencies = [
 name = "forge-project"
 version = "0.5.0"
 dependencies = [
+ "chrono",
  "forge-db",
+ "forge-infra",
  "rusqlite",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "uuid",
 ]
 
 [[package]]

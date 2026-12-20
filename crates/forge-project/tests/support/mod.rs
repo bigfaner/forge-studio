@@ -164,3 +164,238 @@ pub(crate) fn domain_ledger_snapshot(file: &Path) -> (Vec<i64>, Vec<(i64, String
 pub(crate) fn migrations_digests() -> Vec<String> {
     statement_digests(&project_migrations())
 }
+
+#[cfg(test)]
+pub(crate) mod write_fixtures {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use chrono::TimeZone;
+    use forge_infra::ports::{Clock, CommandRunner, RunError, RunOutput};
+    use forge_project::service::{BugService, RecordBugInput, SessionContext, UpdateBugInput};
+
+    use super::reopen;
+
+    pub(crate) const FX_PROJECT: &str = "fx-project";
+
+    pub(crate) fn fx_db_file(dir: &Path) -> std::path::PathBuf {
+        dir.join("db").join("forge").join("forge.db")
+    }
+
+    pub(crate) fn bug_count(file: &Path) -> i64 {
+        scalar(&reopen(file), "SELECT COUNT(*) FROM project_bugs")
+    }
+
+    pub(crate) fn revision_count(file: &Path) -> i64 {
+        scalar(&reopen(file), "SELECT COUNT(*) FROM project_bug_revisions")
+    }
+
+    fn scalar(conn: &rusqlite::Connection, sql: &str) -> i64 {
+        conn.query_row(sql, [], |row| row.get(0))
+            .expect("scalar count query")
+    }
+
+    pub(crate) fn list_revision_seqs(conn: &rusqlite::Connection, bug_id: &str) -> Vec<i64> {
+        let mut statement = conn
+        .prepare("SELECT revision_seq FROM project_bug_revisions WHERE bug_id = ?1 ORDER BY revision_seq")
+        .expect("prepare revision seqs");
+        let rows = statement
+            .query_map([bug_id], |row| row.get(0))
+            .expect("query revision seqs");
+        rows.collect::<Result<Vec<_>, _>>().expect("revision seqs")
+    }
+
+    pub(crate) struct FixedClock;
+
+    impl Clock for FixedClock {
+        fn now(&self) -> chrono::DateTime<chrono::Utc> {
+            chrono::Utc
+                .with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
+                .single()
+                .expect("fixed clock instant")
+        }
+    }
+
+    /// git 缺席替身：所有命令都失败，验证 fail-soft 占位与留痕。
+    pub(crate) struct GitlessRunner;
+
+    impl CommandRunner for GitlessRunner {
+        fn run(
+            &self,
+            _program: &str,
+            _args: &[&str],
+            _cwd: Option<&Path>,
+        ) -> Result<RunOutput, RunError> {
+            Err(RunError {
+                message: "git unavailable in fixture".to_owned(),
+            })
+        }
+    }
+
+    /// 开临时文件库并预置 projects 行（project 行归属守卫的前置；projects 行
+    /// 写径属 studio-read-faces，此处按夹具允许面预置，bugs 与 revisions 只走写径）。
+    pub(crate) fn open_service(dir: &Path) -> BugService {
+        let service = BugService::open(dir, Arc::new(GitlessRunner), Arc::new(FixedClock))
+            .expect("open fixture service");
+        let conn = service.shared_conn();
+        let guard = conn.lock().expect("fixture conn lock");
+        guard
+        .execute(
+            "INSERT INTO project_projects (id, project_key, title, forge_dir, forge_dir_external, worktree_dir, archived, created_at, updated_at)
+             VALUES ('fx-project-id', ?1, 'Fixture Project', '', 0, '', 0, '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')",
+            rusqlite::params![FX_PROJECT],
+        )
+        .expect("seed fixture project row");
+        drop(guard);
+        service
+    }
+
+    pub(crate) fn seed_project_row(service: &BugService) {
+        let conn = service.shared_conn();
+        let guard = conn.lock().expect("fixture conn lock");
+        guard
+        .execute(
+            "INSERT INTO project_projects (id, project_key, title, forge_dir, forge_dir_external, worktree_dir, archived, created_at, updated_at)
+             VALUES ('fx-project-id', ?1, 'Fixture Project', '', 0, '', 0, '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')",
+            rusqlite::params![FX_PROJECT],
+        )
+        .expect("seed fixture project row");
+    }
+
+    pub(crate) fn fx_session(reporter: &str, session_id: &str) -> SessionContext {
+        SessionContext {
+            reporter_override: Some(reporter.to_owned()),
+            session_id: Some(session_id.to_owned()),
+        }
+    }
+
+    pub(crate) fn fx_record_input(summary: &str, error_type: Option<&str>) -> RecordBugInput {
+        RecordBugInput {
+            project_key: FX_PROJECT.to_owned(),
+            summary: summary.to_owned(),
+            bug_desc: format!("desc of {summary}"),
+            trigger_desc: format!("trigger of {summary}"),
+            expected: format!("expected of {summary}"),
+            actual: format!("actual of {summary}"),
+            suspected: None,
+            error_type: error_type.map(str::to_owned),
+            recurrence_of: None,
+            source_task_id: None,
+            container_slug: None,
+        }
+    }
+
+    /// 20+ 个 error_type 标签的登记集（label-01..label-22，含重复以形成频次序）。
+    pub(crate) fn fx_bug_types_20(service: &BugService) -> Vec<String> {
+        let labels: Vec<&str> = std::iter::repeat_n("timeout", 4)
+            .chain(std::iter::repeat_n("lint", 3))
+            .chain((1..=15).map(|i| match i {
+                1 => "borrow",
+                2 => "race",
+                3 => "deadlock",
+                4 => "io",
+                5 => "parse",
+                6 => "schema",
+                7 => "migration",
+                8 => "auth",
+                9 => "net",
+                10 => "ui",
+                11 => "alloc",
+                12 => "path",
+                13 => "encoding",
+                14 => "config",
+                _ => "schedule",
+            }))
+            .chain(["RustBorrow", "rust-borrow"])
+            .collect();
+        assert!(labels.len() >= 20);
+        labels
+            .iter()
+            .enumerate()
+            .map(|(index, label)| {
+                let input = fx_record_input(&format!("bug {index:02}"), Some(label));
+                service
+                    .record_bug(&input, &fx_session("fx-reporter", "fx-session"))
+                    .expect("fixture record")
+                    .card
+                    .row
+                    .id
+            })
+            .collect()
+    }
+
+    /// 两条复发链：root1 → child1 → grand1 与 root2 → child2，返回全部 id（根在前）。
+    pub(crate) fn fx_recurrence_chain(service: &BugService) -> Vec<String> {
+        let root1 = service
+            .record_bug(
+                &fx_record_input("root one", Some("chain")),
+                &fx_session("fx", "fx"),
+            )
+            .expect("record root1")
+            .card
+            .row
+            .id;
+        let child1 = fx_record_recurrence(service, "child one", &root1);
+        let grand1 = fx_record_recurrence(service, "grand child", &child1);
+        let root2 = service
+            .record_bug(
+                &fx_record_input("root two", Some("chain")),
+                &fx_session("fx", "fx"),
+            )
+            .expect("record root2")
+            .card
+            .row
+            .id;
+        let child2 = fx_record_recurrence(service, "child two", &root2);
+        vec![root1, child1, grand1, root2, child2]
+    }
+
+    fn fx_record_recurrence(service: &BugService, summary: &str, recurrence_of: &str) -> String {
+        let mut input = fx_record_input(summary, Some("chain"));
+        input.recurrence_of = Some(recurrence_of.to_owned());
+        service
+            .record_bug(&input, &fx_session("fx", "fx"))
+            .expect("fixture recurrence record")
+            .card
+            .row
+            .id
+    }
+
+    /// 经 update_bug 落两笔修订：先整体替换 summary，再追加 actual 段。
+    pub(crate) fn fx_bug_revisions(service: &BugService) -> String {
+        let bug_id = service
+            .record_bug(
+                &fx_record_input("revision target", Some("rev")),
+                &fx_session("fx", "fx"),
+            )
+            .expect("record revision target")
+            .card
+            .row
+            .id;
+        service
+            .update_bug(
+                &UpdateBugInput {
+                    project_key: FX_PROJECT.to_owned(),
+                    bug_id: bug_id.clone(),
+                    note: "first note".to_owned(),
+                    summary: Some("revised summary".to_owned()),
+                    ..UpdateBugInput::default()
+                },
+                &fx_session("fx", "fx"),
+            )
+            .expect("first revision");
+        service
+            .update_bug(
+                &UpdateBugInput {
+                    project_key: FX_PROJECT.to_owned(),
+                    bug_id: bug_id.clone(),
+                    note: "second note".to_owned(),
+                    actual: Some("appended finding".to_owned()),
+                    ..UpdateBugInput::default()
+                },
+                &fx_session("fx", "fx"),
+            )
+            .expect("second revision");
+        bug_id
+    }
+}

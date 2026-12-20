@@ -1,3 +1,11 @@
+use rusqlite::types::Type;
+use rusqlite::{Connection, OptionalExtension, params};
+
+const BUG_COLUMNS: &str = "id, project_key, summary, bug_desc, trigger_desc, expected, actual, \
+     suspected, error_type, bug_status, commit_hash, worktree, branch, unresolved_reason, \
+     fix_approach, close_kind, close_reason, duplicate_of, source_task_id, recurrence_of, \
+     container_slug, report_session_id, fix_session_id, fixer, reporter, created_at, updated_at";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BugStatus {
     Open,
@@ -89,4 +97,187 @@ pub struct ProjectRow {
     pub archived: bool,
     pub created_at: String,
     pub updated_at: String,
+}
+
+pub(crate) fn project_exists(conn: &Connection, project_key: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT 1 FROM project_projects WHERE project_key = ?1",
+        params![project_key],
+        |_| Ok(()),
+    )
+    .optional()
+    .map(|found| found.is_some())
+}
+
+pub(crate) fn insert_bug(conn: &Connection, bug: &BugRow) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO project_bugs (
+        id, project_key, summary, bug_desc, trigger_desc, expected, actual,
+        suspected, error_type, bug_status, commit_hash, worktree, branch,
+        unresolved_reason, fix_approach, close_kind, close_reason, duplicate_of,
+        source_task_id, recurrence_of, container_slug, report_session_id,
+        fix_session_id, fixer, reporter, created_at, updated_at
+    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
+        params![
+            bug.id,
+            bug.project_key,
+            bug.summary,
+            bug.bug_desc,
+            bug.trigger_desc,
+            bug.expected,
+            bug.actual,
+            bug.suspected,
+            bug.error_type,
+            bug.bug_status.as_str(),
+            bug.commit_hash,
+            bug.worktree,
+            bug.branch,
+            bug.unresolved_reason,
+            bug.fix_approach,
+            bug.close_kind.map(CloseKind::as_str),
+            bug.close_reason,
+            bug.duplicate_of,
+            bug.source_task_id,
+            bug.recurrence_of,
+            bug.container_slug,
+            bug.report_session_id,
+            bug.fix_session_id,
+            bug.fixer,
+            bug.reporter,
+            bug.created_at,
+            bug.updated_at,
+        ],
+    )
+    .map(|_| ())
+}
+
+pub(crate) fn get_bug(
+    conn: &Connection,
+    project_key: &str,
+    bug_id: &str,
+) -> rusqlite::Result<Option<BugRow>> {
+    let sql = format!("SELECT {BUG_COLUMNS} FROM project_bugs WHERE id = ?1 AND project_key = ?2");
+    conn.query_row(&sql, params![bug_id, project_key], bug_row_from)
+        .optional()
+}
+
+pub(crate) fn list_bugs_by_project(
+    conn: &Connection,
+    project_key: &str,
+) -> rusqlite::Result<Vec<BugRow>> {
+    let sql = format!("SELECT {BUG_COLUMNS} FROM project_bugs WHERE project_key = ?1");
+    let mut statement = conn.prepare(&sql)?;
+    let rows = statement.query_map(params![project_key], bug_row_from)?;
+    rows.collect()
+}
+
+pub(crate) fn update_bug_if_open(conn: &Connection, bug: &BugRow) -> rusqlite::Result<usize> {
+    conn.execute(
+        "UPDATE project_bugs SET
+        summary = ?3, bug_desc = ?4, trigger_desc = ?5, expected = ?6,
+        actual = ?7, suspected = ?8, error_type = ?9, recurrence_of = ?10,
+        updated_at = ?11
+    WHERE id = ?1 AND project_key = ?2 AND bug_status = 'open'",
+        params![
+            bug.id,
+            bug.project_key,
+            bug.summary,
+            bug.bug_desc,
+            bug.trigger_desc,
+            bug.expected,
+            bug.actual,
+            bug.suspected,
+            bug.error_type,
+            bug.recurrence_of,
+            bug.updated_at,
+        ],
+    )
+}
+
+pub(crate) fn insert_revision(
+    conn: &Connection,
+    revision: &BugRevisionRow,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO project_bug_revisions (bug_id, revised_at, revision_seq, fields_changed_json, note, session_id)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            revision.bug_id,
+            revision.revised_at,
+            revision.revision_seq,
+            revision.fields_changed_json,
+            revision.note,
+            revision.session_id,
+        ],
+    )
+    .map(|_| ())
+}
+
+pub(crate) fn next_revision_seq(conn: &Connection, bug_id: &str) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COALESCE(MAX(revision_seq), 0) + 1 FROM project_bug_revisions WHERE bug_id = ?1",
+        params![bug_id],
+        |row| row.get(0),
+    )
+}
+
+fn bug_row_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<BugRow> {
+    let status: String = row.get("bug_status")?;
+    let close_kind: Option<String> = row.get("close_kind")?;
+    Ok(BugRow {
+        id: row.get("id")?,
+        project_key: row.get("project_key")?,
+        summary: row.get("summary")?,
+        bug_desc: row.get("bug_desc")?,
+        trigger_desc: row.get("trigger_desc")?,
+        expected: row.get("expected")?,
+        actual: row.get("actual")?,
+        suspected: row.get("suspected")?,
+        error_type: row.get("error_type")?,
+        bug_status: status_of(&status)?,
+        commit_hash: row.get("commit_hash")?,
+        worktree: row.get("worktree")?,
+        branch: row.get("branch")?,
+        unresolved_reason: row.get("unresolved_reason")?,
+        fix_approach: row.get("fix_approach")?,
+        close_kind: close_kind.as_deref().map(kind_of).transpose()?,
+        close_reason: row.get("close_reason")?,
+        duplicate_of: row.get("duplicate_of")?,
+        source_task_id: row.get("source_task_id")?,
+        recurrence_of: row.get("recurrence_of")?,
+        container_slug: row.get("container_slug")?,
+        report_session_id: row.get("report_session_id")?,
+        fix_session_id: row.get("fix_session_id")?,
+        fixer: row.get("fixer")?,
+        reporter: row.get("reporter")?,
+        created_at: row.get("created_at")?,
+        updated_at: row.get("updated_at")?,
+    })
+}
+
+fn status_of(value: &str) -> rusqlite::Result<BugStatus> {
+    match value {
+        "open" => Ok(BugStatus::Open),
+        "fixed" => Ok(BugStatus::Fixed),
+        "unresolved" => Ok(BugStatus::Unresolved),
+        "closed" => Ok(BugStatus::Closed),
+        other => Err(rusqlite::Error::InvalidColumnType(
+            0,
+            other.to_owned(),
+            Type::Text,
+        )),
+    }
+}
+
+fn kind_of(value: &str) -> rusqlite::Result<CloseKind> {
+    match value {
+        "not-a-bug" => Ok(CloseKind::NotABug),
+        "duplicate" => Ok(CloseKind::Duplicate),
+        "wont-fix" => Ok(CloseKind::WontFix),
+        other => Err(rusqlite::Error::InvalidColumnType(
+            0,
+            other.to_owned(),
+            Type::Text,
+        )),
+    }
 }

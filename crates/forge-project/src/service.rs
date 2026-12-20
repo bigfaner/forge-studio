@@ -1,7 +1,21 @@
-use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
 
+use forge_db::SharedConn;
+use forge_infra::ports::{Clock, CommandRunner};
+use rusqlite::Connection;
+use uuid::Uuid;
+
+use crate::errors::ProjectError;
 use crate::filter::{BugCard, ListSort};
-use crate::repos::{BugRevisionRow, BugStatus, CloseKind};
+use crate::migrations::open_project_db;
+use crate::recurrence::{detect_recurrence_cycle, parse_bug_ref};
+use crate::repos::{BugRevisionRow, BugRow, BugStatus, CloseKind};
+use crate::revision::{
+    BUG_SUMMARY_MAX_CHARS, RecurrencePatch, append_field, recurrence_patch, replace_field,
+    summary_exceeds_limit,
+};
+use crate::suggestions::error_type_suggestions;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BugOutcome {
@@ -103,7 +117,7 @@ pub struct RecurrenceSplit {
 
 #[derive(Debug, Clone, Default)]
 pub struct BugStats {
-    pub by_status: BTreeMap<BugStatus, u64>,
+    pub by_status: std::collections::BTreeMap<BugStatus, u64>,
     pub by_error_type: Vec<BugErrorTypeAggregate>,
     pub recurrence: RecurrenceSplit,
 }
@@ -130,5 +144,528 @@ pub struct GetBugResponse {
     pub duplicate_target_closed: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-pub struct BugService;
+pub const ERROR_TYPE_SUGGESTION_LIMIT: usize = 20;
+
+pub const UNKNOWN_REPORTER: &str = "unknown";
+
+impl std::fmt::Debug for BugService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BugService").finish_non_exhaustive()
+    }
+}
+
+type GitSoftFailSink = Box<dyn Fn(&str) + Send + Sync>;
+
+pub struct BugService {
+    conn: SharedConn,
+    runner: Arc<dyn CommandRunner>,
+    clock: Arc<dyn Clock>,
+    on_git_soft_fail: Option<GitSoftFailSink>,
+}
+
+impl BugService {
+    pub fn open(
+        forge_root: &Path,
+        runner: Arc<dyn CommandRunner>,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, ProjectError> {
+        let file = forge_root.join("db").join("forge").join("forge.db");
+        let backup_date = clock.now().format("%Y-%m-%d").to_string();
+        let conn = open_project_db(&file, &backup_date)?;
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+            runner,
+            clock,
+            on_git_soft_fail: None,
+        })
+    }
+
+    pub fn from_parts(
+        conn: SharedConn,
+        runner: Arc<dyn CommandRunner>,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
+        Self {
+            conn,
+            runner,
+            clock,
+            on_git_soft_fail: None,
+        }
+    }
+
+    pub fn set_on_git_soft_fail(&mut self, sink: Option<GitSoftFailSink>) {
+        self.on_git_soft_fail = sink;
+    }
+
+    #[must_use]
+    pub fn shared_conn(&self) -> SharedConn {
+        Arc::clone(&self.conn)
+    }
+
+    fn lock_conn(&self) -> Result<MutexGuard<'_, Connection>, ProjectError> {
+        self.conn.lock().map_err(|_| ProjectError::LockPoisoned)
+    }
+
+    fn now(&self) -> String {
+        self.clock.now().to_rfc3339()
+    }
+
+    fn trace_git_soft_fail(&self, message: &str) {
+        if let Some(sink) = &self.on_git_soft_fail {
+            sink(message);
+        }
+    }
+
+    fn git_config(&self, key: &str) -> Option<String> {
+        let output = self.runner.run("git", &["config", key], None).ok()?;
+        (output.code == 0)
+            .then(|| output.stdout.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    }
+
+    fn resolve_reporter(&self, session: &SessionContext) -> String {
+        if let Some(overridden) = session
+            .reporter_override
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            return overridden.to_owned();
+        }
+        let name = self.git_config("user.name");
+        let email = self.git_config("user.email");
+        match (name, email) {
+            (Some(name), Some(email)) => format!("{name} <{email}>"),
+            (Some(name), None) => name,
+            (None, Some(email)) => email,
+            (None, None) => {
+                self.trace_git_soft_fail(
+                    "git identity absent: user.name and user.email both empty",
+                );
+                UNKNOWN_REPORTER.to_owned()
+            }
+        }
+    }
+
+    pub fn record_bug(
+        &self,
+        input: &RecordBugInput,
+        session: &SessionContext,
+    ) -> Result<RecordBugResult, ProjectError> {
+        validate_record_input(input)?;
+        let recurrence_of = normalized_recurrence_ref(input.recurrence_of.as_deref())?;
+        let reporter = self.resolve_reporter(session);
+        let mut conn = self.lock_conn()?;
+        let now = self.now();
+        let bug_id = Uuid::new_v4().to_string();
+
+        let outcome = record_in_tx(
+            &mut conn,
+            &bug_id,
+            input,
+            recurrence_of.as_deref(),
+            &reporter,
+            session.session_id.as_deref(),
+            &now,
+        );
+        match outcome {
+            Ok(()) => conn.execute_batch("COMMIT")?,
+            Err(error) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                return Err(error);
+            }
+        }
+
+        let rows = crate::repos::list_bugs_by_project(&conn, &input.project_key)?;
+        let suggestions = error_type_suggestions(&rows, ERROR_TYPE_SUGGESTION_LIMIT);
+        let row = crate::repos::get_bug(&conn, &input.project_key, &bug_id)?
+            .ok_or(ProjectError::BugNotFound { bug_id })?;
+        Ok(RecordBugResult {
+            card: BugCard { row },
+            error_type_suggestions: suggestions,
+        })
+    }
+
+    pub fn update_bug(
+        &self,
+        input: &UpdateBugInput,
+        session: &SessionContext,
+    ) -> Result<BugCard, ProjectError> {
+        validate_update_input(input)?;
+        let patch = recurrence_patch(input.recurrence_of.as_deref());
+        if let RecurrencePatch::Repoint(raw) = &patch {
+            parse_bug_ref(raw).ok_or_else(|| ProjectError::BugRefInvalid {
+                field: "recurrence_of",
+                value: raw.clone(),
+            })?;
+        }
+        let mut conn = self.lock_conn()?;
+        let now = self.now();
+
+        let outcome = update_in_tx(
+            &mut conn,
+            input,
+            &patch,
+            session.session_id.as_deref(),
+            &now,
+        );
+        match outcome {
+            Ok(()) => conn.execute_batch("COMMIT")?,
+            Err(error) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                return Err(error);
+            }
+        }
+
+        let row = crate::repos::get_bug(&conn, &input.project_key, &input.bug_id)?.ok_or(
+            ProjectError::BugNotFound {
+                bug_id: input.bug_id.clone(),
+            },
+        )?;
+        Ok(BugCard { row })
+    }
+}
+
+fn map_busy(error: rusqlite::Error) -> ProjectError {
+    let busy = matches!(
+        &error,
+        rusqlite::Error::SqliteFailure(ffi, _) if ffi.code == rusqlite::ErrorCode::DatabaseBusy
+    );
+    if busy {
+        ProjectError::Busy(error)
+    } else {
+        ProjectError::Sqlite(error)
+    }
+}
+
+fn begin_immediate(conn: &mut Connection) -> Result<(), ProjectError> {
+    conn.execute_batch("BEGIN IMMEDIATE").map_err(map_busy)
+}
+
+fn validate_record_input(input: &RecordBugInput) -> Result<(), ProjectError> {
+    require_text("summary", &input.summary)?;
+    if summary_exceeds_limit(&input.summary) {
+        return Err(ProjectError::BugSummaryTooLong {
+            max: BUG_SUMMARY_MAX_CHARS,
+        });
+    }
+    for (field, value) in [
+        ("bug_desc", &input.bug_desc),
+        ("trigger_desc", &input.trigger_desc),
+        ("expected", &input.expected),
+        ("actual", &input.actual),
+    ] {
+        require_text(field, value)?;
+    }
+    Ok(())
+}
+
+fn require_text(field: &'static str, value: &str) -> Result<(), ProjectError> {
+    if value.trim().is_empty() {
+        Err(ProjectError::BugRequiredFieldMissing { field })
+    } else {
+        Ok(())
+    }
+}
+
+fn normalized_recurrence_ref(raw: Option<&str>) -> Result<Option<String>, ProjectError> {
+    let Some(raw) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    parse_bug_ref(raw)
+        .map(Some)
+        .ok_or_else(|| ProjectError::BugRefInvalid {
+            field: "recurrence_of",
+            value: raw.to_owned(),
+        })
+}
+
+fn record_in_tx(
+    conn: &mut Connection,
+    bug_id: &str,
+    input: &RecordBugInput,
+    recurrence_of: Option<&str>,
+    reporter: &str,
+    session_id: Option<&str>,
+    now: &str,
+) -> Result<(), ProjectError> {
+    begin_immediate(conn)?;
+    record_in_open_transaction(
+        conn,
+        bug_id,
+        input,
+        recurrence_of,
+        reporter,
+        session_id,
+        now,
+    )
+}
+
+fn record_in_open_transaction(
+    conn: &Connection,
+    bug_id: &str,
+    input: &RecordBugInput,
+    recurrence_of: Option<&str>,
+    reporter: &str,
+    session_id: Option<&str>,
+    now: &str,
+) -> Result<(), ProjectError> {
+    if !crate::repos::project_exists(conn, &input.project_key)? {
+        return Err(ProjectError::ProjectKeyMissing {
+            project_key: input.project_key.clone(),
+        });
+    }
+    if let Some(target) = recurrence_of {
+        check_recurrence_target(conn, &input.project_key, target)?;
+        let rows = crate::repos::list_bugs_by_project(conn, &input.project_key)?;
+        if detect_recurrence_cycle(&rows, bug_id, target) {
+            return Err(ProjectError::RecurrenceCycle {
+                path: cycle_path(&rows, bug_id, target),
+            });
+        }
+    }
+    crate::repos::insert_bug(
+        conn,
+        &BugRow {
+            id: bug_id.to_owned(),
+            project_key: input.project_key.clone(),
+            summary: input.summary.clone(),
+            bug_desc: input.bug_desc.clone(),
+            trigger_desc: input.trigger_desc.clone(),
+            expected: input.expected.clone(),
+            actual: input.actual.clone(),
+            suspected: normalized_optional(input.suspected.as_deref()),
+            error_type: normalized_optional(input.error_type.as_deref()),
+            bug_status: BugStatus::Open,
+            commit_hash: None,
+            worktree: None,
+            branch: None,
+            unresolved_reason: None,
+            fix_approach: None,
+            close_kind: None,
+            close_reason: None,
+            duplicate_of: None,
+            source_task_id: input.source_task_id.clone(),
+            recurrence_of: recurrence_of.map(str::to_owned),
+            container_slug: input.container_slug.clone(),
+            report_session_id: session_id.map(str::to_owned),
+            fix_session_id: None,
+            fixer: None,
+            reporter: reporter.to_owned(),
+            created_at: now.to_owned(),
+            updated_at: now.to_owned(),
+        },
+    )?;
+    Ok(())
+}
+
+fn check_recurrence_target(
+    conn: &Connection,
+    project_key: &str,
+    target: &str,
+) -> Result<BugRow, ProjectError> {
+    let row = crate::repos::get_bug(conn, project_key, target)?.ok_or(
+        ProjectError::RecurrenceTargetMissing {
+            bug_id: target.to_owned(),
+        },
+    )?;
+    if row.bug_status != BugStatus::Open {
+        return Err(ProjectError::RecurrenceTargetClosed {
+            bug_id: target.to_owned(),
+        });
+    }
+    Ok(row)
+}
+
+fn cycle_path(rows: &[BugRow], self_id: &str, target: &str) -> String {
+    let mut path = vec![self_id.to_owned()];
+    let mut cursor = target.to_owned();
+    for _ in 0..crate::recurrence::RECURRENCE_CYCLE_MAX_DEPTH {
+        path.push(cursor.clone());
+        if cursor == self_id {
+            break;
+        }
+        let Some(row) = rows.iter().find(|r| r.id == cursor) else {
+            break;
+        };
+        let Some(parent) = row.recurrence_of.as_deref() else {
+            break;
+        };
+        cursor = parent.to_owned();
+    }
+    path.join(" -> ")
+}
+
+fn normalized_optional(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+fn validate_update_input(input: &UpdateBugInput) -> Result<(), ProjectError> {
+    parse_bug_ref(&input.bug_id).ok_or_else(|| ProjectError::BugRefInvalid {
+        field: "bug_id",
+        value: input.bug_id.clone(),
+    })?;
+    require_text("note", &input.note)?;
+    if let Some(summary) = &input.summary {
+        require_text("summary", summary)?;
+        if summary_exceeds_limit(summary) {
+            return Err(ProjectError::BugSummaryTooLong {
+                max: BUG_SUMMARY_MAX_CHARS,
+            });
+        }
+    }
+    for (field, value) in [
+        ("bug_desc", &input.bug_desc),
+        ("trigger_desc", &input.trigger_desc),
+        ("expected", &input.expected),
+    ] {
+        if let Some(value) = value {
+            require_text(field, value)?;
+        }
+    }
+    Ok(())
+}
+
+fn update_in_tx(
+    conn: &mut Connection,
+    input: &UpdateBugInput,
+    patch: &RecurrencePatch,
+    session_id: Option<&str>,
+    now: &str,
+) -> Result<(), ProjectError> {
+    begin_immediate(conn)?;
+    update_in_open_transaction(conn, input, patch, session_id, now)
+}
+
+fn update_in_open_transaction(
+    conn: &Connection,
+    input: &UpdateBugInput,
+    patch: &RecurrencePatch,
+    session_id: Option<&str>,
+    now: &str,
+) -> Result<(), ProjectError> {
+    let current = crate::repos::get_bug(conn, &input.project_key, &input.bug_id)?.ok_or(
+        ProjectError::BugNotFound {
+            bug_id: input.bug_id.clone(),
+        },
+    )?;
+    if current.bug_status != BugStatus::Open {
+        return Err(ProjectError::BugNotOpen {
+            bug_id: current.id.clone(),
+            status: current.bug_status.as_str().to_owned(),
+        });
+    }
+
+    let rows = crate::repos::list_bugs_by_project(conn, &input.project_key)?;
+    let new_recurrence_of = match patch {
+        RecurrencePatch::Unchanged => current.recurrence_of.clone(),
+        RecurrencePatch::Detach => None,
+        RecurrencePatch::Repoint(target) => {
+            if target == &current.id {
+                return Err(ProjectError::RecurrenceSelfRef);
+            }
+            let target_row = check_recurrence_target(conn, &input.project_key, target)?;
+            if target_row.id == current.id || detect_recurrence_cycle(&rows, &current.id, target) {
+                return Err(ProjectError::RecurrenceCycle {
+                    path: cycle_path(&rows, &current.id, target),
+                });
+            }
+            Some(target.clone())
+        }
+    };
+
+    let mut fields_changed: Vec<String> = Vec::new();
+    let mut next = current.clone();
+    now.clone_into(&mut next.updated_at);
+    next.recurrence_of.clone_from(&new_recurrence_of);
+
+    for (field, new_value) in [
+        (
+            "summary",
+            replace_field(&current.summary, input.summary.as_deref()),
+        ),
+        (
+            "bug_desc",
+            replace_field(&current.bug_desc, input.bug_desc.as_deref()),
+        ),
+        (
+            "trigger_desc",
+            replace_field(&current.trigger_desc, input.trigger_desc.as_deref()),
+        ),
+        (
+            "expected",
+            replace_field(&current.expected, input.expected.as_deref()),
+        ),
+    ] {
+        if let Some(value) = new_value {
+            fields_changed.push(field.to_owned());
+            match field {
+                "summary" => next.summary = value,
+                "bug_desc" => next.bug_desc = value,
+                "trigger_desc" => next.trigger_desc = value,
+                "expected" => next.expected = value,
+                other => unreachable!("untracked replace field: {other}"),
+            }
+        }
+    }
+
+    if let Some(value) = append_field(&current.actual, input.actual.as_deref(), now) {
+        fields_changed.push("actual".to_owned());
+        next.actual = value;
+    }
+    let current_suspected = current.suspected.clone().unwrap_or_default();
+    if let Some(value) = append_field(&current_suspected, input.suspected.as_deref(), now) {
+        fields_changed.push("suspected".to_owned());
+        next.suspected = normalized_some(&value);
+    }
+    if let Some(raw) = &input.error_type {
+        let new_error_type = raw.trim().to_owned();
+        if new_error_type != current.error_type.clone().unwrap_or_default() {
+            fields_changed.push("error_type".to_owned());
+            next.error_type = (!new_error_type.is_empty()).then_some(new_error_type);
+        }
+    }
+    if next.recurrence_of != current.recurrence_of {
+        fields_changed.push("recurrence_of".to_owned());
+    }
+
+    let updated = crate::repos::update_bug_if_open(conn, &next)?;
+    if updated == 0 {
+        return Err(ProjectError::BugNotOpen {
+            bug_id: current.id.clone(),
+            status: current.bug_status.as_str().to_owned(),
+        });
+    }
+
+    crate::repos::insert_revision(
+        conn,
+        &BugRevisionRow {
+            bug_id: current.id.clone(),
+            revised_at: now.to_owned(),
+            revision_seq: crate::repos::next_revision_seq(conn, &current.id)?,
+            fields_changed_json: serde_json::to_string(&fields_changed)?,
+            note: input.note.clone(),
+            session_id: session_id.map(str::to_owned),
+        },
+    )?;
+    Ok(())
+}
+
+fn normalized_some(value: &str) -> Option<String> {
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::recurrence::{build_bug_chain_context, full_edge_count};
+
+    #[test]
+    fn read_face_helpers_are_wired_to_pure_functions() {
+        let rows: Vec<BugRow> = Vec::new();
+        assert!(build_bug_chain_context(&rows, "x").is_none());
+        assert_eq!(full_edge_count(&rows, "x"), 0);
+    }
+}
