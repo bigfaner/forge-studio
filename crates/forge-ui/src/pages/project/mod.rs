@@ -1,1 +1,5 @@
-// 占位：项目四页由后续卡建立，本卡只落目录。
+// 占位：页面内容由后续卡实现，本卡只落四子页的注册占位。
+pub mod ledger;
+pub mod overview;
+pub mod roadmap_xray;
+pub mod spec_detail;

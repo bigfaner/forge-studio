@@ -15,7 +15,7 @@ use gpui_kit::{
 
 use crate::catalog;
 use crate::icons::NavIcon;
-use crate::pages::{NavEvent, PAGES, PageId, PageSeed};
+use crate::pages::{NavTarget, PAGES, PageGroup, PageId, PageSeed, page_of_nav};
 
 pub const SIDEBAR_DEFAULT_WIDTH: f32 = 168.;
 pub const SIDEBAR_MIN_WIDTH: f32 = 54.;
@@ -72,11 +72,12 @@ impl Render for SidebarResizeGhost {
 
 pub struct Studio {
     current: PageId,
+    nav_stack: Vec<NavTarget>,
     views: HashMap<PageId, AnyView>,
     nav_collapsed: bool,
     sidebar_width: f32,
     resizing: Option<(Pixels, Pixels)>,
-    pending_selection: Option<(PageId, String)>,
+    pending_seed: Option<(PageId, PageSeed)>,
     subscriptions: Vec<Subscription>,
 }
 
@@ -87,7 +88,8 @@ impl std::fmt::Debug for Studio {
             .field("nav_collapsed", &self.nav_collapsed)
             .field("sidebar_width", &self.sidebar_width)
             .field("resizing", &self.resizing)
-            .field("pending_selection", &self.pending_selection)
+            .field("nav_stack", &self.nav_stack)
+            .field("pending_seed", &self.pending_seed)
             .finish_non_exhaustive()
     }
 }
@@ -97,11 +99,12 @@ impl Studio {
     pub fn new(_: &mut Window, _: &mut Context<Self>) -> Self {
         Self {
             current: PAGES[0].meta.id,
+            nav_stack: Vec::new(),
             views: HashMap::new(),
             nav_collapsed: false,
             sidebar_width: SIDEBAR_DEFAULT_WIDTH,
             resizing: None,
-            pending_selection: None,
+            pending_seed: None,
             subscriptions: Vec::new(),
         }
     }
@@ -130,23 +133,31 @@ impl Studio {
         self.views.get(&page).cloned()
     }
 
-    pub fn navigate(&mut self, event: &NavEvent) {
-        let Some(page) = crate::pages::page_of(event.selection) else {
-            return;
-        };
+    #[must_use]
+    pub fn nav_stack(&self) -> &[NavTarget] {
+        &self.nav_stack
+    }
+
+    pub fn navigate(&mut self, target: NavTarget, selection: Option<String>) {
+        let page = page_of_nav(&target);
+        self.nav_stack.push(target.clone());
         self.current = page;
-        self.pending_selection = Some((page, event.name.clone()));
+        self.pending_seed = Some((
+            page,
+            PageSeed {
+                project_key: None,
+                nav: Some(target),
+                selection,
+            },
+        ));
     }
 
     fn view(&mut self, page: PageId, window: &mut Window, cx: &mut Context<Self>) -> AnyView {
-        let selection = match &self.pending_selection {
-            Some((target, _)) if *target == page => self
-                .pending_selection
-                .take()
-                .map(|(_, selection)| selection),
+        let seed = match &self.pending_seed {
+            Some((target, _)) if *target == page => self.pending_seed.take().map(|(_, seed)| seed),
             _ => None,
         };
-        if selection.is_some() {
+        if seed.is_some() {
             self.views.remove(&page);
         }
         if let Some(view) = self.views.get(&page) {
@@ -155,7 +166,7 @@ impl Studio {
         let Some(entry) = PAGES.iter().find(|entry| entry.meta.id == page) else {
             unreachable!("page is registered")
         };
-        let mount = (entry.build)(window, cx, &PageSeed { selection });
+        let mount = (entry.build)(window, cx, &seed.unwrap_or_default());
         self.subscriptions.push(mount.nav_events);
         self.views.insert(page, mount.view.clone());
         mount.view
@@ -208,17 +219,20 @@ impl Studio {
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let collapsed = self.nav_collapsed;
         let current = self.current;
-        let menu = PAGES.iter().fold(SidebarMenu::new(), |menu, entry| {
-            let page = entry.meta.id;
-            menu.child(
-                SidebarMenuItem::new(entry.meta.display_name)
-                    .id(SharedString::from(format!("nav-{}", entry.meta.order)))
-                    .icon(Icon::new(entry.meta.icon))
-                    .collapsed(collapsed)
-                    .active(page == current)
-                    .on_click(cx.listener(move |studio, _, _, _| studio.current = page)),
-            )
-        });
+        let menu = PAGES
+            .iter()
+            .filter(|entry| entry.meta.group == PageGroup::Main)
+            .fold(SidebarMenu::new(), |menu, entry| {
+                let page = entry.meta.id;
+                menu.child(
+                    SidebarMenuItem::new(entry.meta.label)
+                        .id(SharedString::from(format!("nav-{}", entry.meta.order)))
+                        .icon(Icon::new(entry.meta.icon))
+                        .collapsed(collapsed)
+                        .active(page == current)
+                        .on_click(cx.listener(move |studio, _, _, _| studio.current = page)),
+                )
+            });
         let footer = if collapsed {
             Button::new("toggle-nav")
                 .ghost()
@@ -312,73 +326,98 @@ impl Render for Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pages::{NavEvent, SelectionKind};
+    use crate::pages::{SelectionKind, SpecView};
 
     fn studio() -> Studio {
         Studio {
             current: PAGES[0].meta.id,
+            nav_stack: Vec::new(),
             views: HashMap::new(),
             nav_collapsed: false,
             sidebar_width: SIDEBAR_DEFAULT_WIDTH,
             resizing: None,
-            pending_selection: None,
+            pending_seed: None,
             subscriptions: Vec::new(),
         }
     }
 
-    fn nav(selection: SelectionKind, name: &str) -> NavEvent {
-        NavEvent {
-            selection,
-            name: name.to_string(),
-        }
+    fn nav(selection: SelectionKind, _name: &str) -> NavTarget {
+        NavTarget::Selection(selection)
     }
 
     #[test]
     fn navigation_switches_page_and_parks_selection_by_registry() {
         let mut studio = studio();
-        studio.navigate(&nav(SelectionKind::Expert, "grilling"));
-        assert_eq!(studio.current, PageId::Experts);
-        assert_eq!(
-            studio.pending_selection,
-            Some((PageId::Experts, "grilling".to_string()))
+        studio.navigate(
+            nav(SelectionKind::Expert, "grilling"),
+            Some("grilling".into()),
         );
+        assert_eq!(studio.current, PageId::Experts);
+        let (_, seed) = studio.pending_seed.as_ref().expect("seed parked");
+        assert_eq!(seed.selection.as_deref(), Some("grilling"));
+        assert_eq!(seed.nav, Some(NavTarget::Selection(SelectionKind::Expert)));
     }
 
     #[test]
     fn navigation_to_skill_page_parks_selection() {
         let mut studio = studio();
-        studio.navigate(&nav(SelectionKind::Skill, "to-spec"));
+        studio.navigate(nav(SelectionKind::Skill, "to-spec"), Some("to-spec".into()));
         assert_eq!(studio.current, PageId::Skills);
-        assert_eq!(
-            studio.pending_selection,
-            Some((PageId::Skills, "to-spec".to_string()))
+        let (_, seed) = studio.pending_seed.as_ref().expect("seed parked");
+        assert_eq!(seed.selection.as_deref(), Some("to-spec"));
+    }
+
+    #[test]
+    fn pending_seed_is_consumed_once_per_navigation() {
+        let mut studio = studio();
+        studio.navigate(nav(SelectionKind::Skill, "to-spec"), Some("to-spec".into()));
+        let seed = studio.pending_seed.take().expect("seed parked").1;
+        assert_eq!(seed.selection.as_deref(), Some("to-spec"));
+        assert_eq!(studio.pending_seed, None);
+    }
+
+    #[test]
+    fn pending_seed_stays_for_other_pages() {
+        let mut studio = studio();
+        studio.navigate(
+            nav(SelectionKind::Expert, "grilling"),
+            Some("grilling".into()),
         );
-    }
-
-    #[test]
-    fn pending_selection_is_consumed_once_per_navigation() {
-        let mut studio = studio();
-        studio.navigate(&nav(SelectionKind::Skill, "to-spec"));
-        let first = match &studio.pending_selection {
-            Some((PageId::Skills, _)) => studio
-                .pending_selection
-                .take()
-                .map(|(_, selection)| selection),
-            _ => None,
-        };
-        assert_eq!(first.as_deref(), Some("to-spec"));
-        assert_eq!(studio.pending_selection, None);
-    }
-
-    #[test]
-    fn pending_selection_stays_for_other_pages() {
-        let mut studio = studio();
-        studio.navigate(&nav(SelectionKind::Expert, "grilling"));
         assert_eq!(studio.current, PageId::Experts);
-        assert_eq!(
-            studio.pending_selection,
-            Some((PageId::Experts, "grilling".to_string()))
+        let (_, seed) = studio.pending_seed.as_ref().expect("seed parked");
+        assert_eq!(seed.selection.as_deref(), Some("grilling"));
+        assert_eq!(seed.nav, Some(NavTarget::Selection(SelectionKind::Expert)));
+    }
+
+    #[test]
+    fn navigation_records_nav_stack_and_seed_payload() {
+        let mut studio = studio();
+        studio.navigate(
+            NavTarget::SpecDetail {
+                slug: "studio-shell-common".into(),
+                view: SpecView::AcLink,
+            },
+            None,
         );
+        assert_eq!(studio.current, PageId::SpecDetail);
+        assert_eq!(
+            studio.nav_stack(),
+            &[NavTarget::SpecDetail {
+                slug: "studio-shell-common".into(),
+                view: SpecView::AcLink,
+            }]
+        );
+        let (_, seed) = studio.pending_seed.as_ref().expect("seed parked");
+        assert_eq!(
+            seed.nav,
+            Some(NavTarget::SpecDetail {
+                slug: "studio-shell-common".into(),
+                view: SpecView::AcLink,
+            })
+        );
+        studio.navigate(NavTarget::Ledger, None);
+        assert_eq!(studio.nav_stack().len(), 2);
+        assert_eq!(studio.current, PageId::Ledger);
     }
 
     #[test]

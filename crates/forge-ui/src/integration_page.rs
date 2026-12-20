@@ -22,7 +22,7 @@ use gpui_kit::{
 use crate::Studio;
 use crate::catalog;
 use crate::common::widgets;
-use crate::pages::{NavEvent, PageSeed, SelectionKind};
+use crate::pages::{NavEvent, NavTarget, PageSeed, SelectionKind};
 
 #[must_use]
 fn confirm_entry_list(cx: &gpui_kit::App, entries: &[Row]) -> impl IntoElement {
@@ -309,8 +309,8 @@ impl Row {
     #[must_use]
     pub fn nav_event(&self) -> NavEvent {
         NavEvent {
-            selection: self.kind.selection(),
-            name: self.name.clone(),
+            target: NavTarget::Selection(self.kind.selection()),
+            selection: Some(self.name.clone()),
         }
     }
 }
@@ -1435,15 +1435,15 @@ mod tests {
         assert_eq!(
             skill.nav_event(),
             NavEvent {
-                selection: SelectionKind::Skill,
-                name: "to-spec".into(),
+                target: NavTarget::Selection(SelectionKind::Skill),
+                selection: Some("to-spec".into()),
             }
         );
         assert_eq!(
             expert.nav_event(),
             NavEvent {
-                selection: SelectionKind::Expert,
-                name: "grilling".into(),
+                target: NavTarget::Selection(SelectionKind::Expert),
+                selection: Some("grilling".into()),
             }
         );
     }

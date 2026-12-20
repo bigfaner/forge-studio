@@ -1550,7 +1550,7 @@ impl Render for ExpertsPage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pages::SelectionKind;
+    use crate::pages::{NavTarget, SelectionKind};
     use gpui_kit::test::TestWindowExt as _;
 
     fn entry(name: &str, description: &str) -> Entry {
@@ -1985,10 +1985,10 @@ mod tests {
     #[test]
     fn selection_kind_targets_this_page() {
         let event = NavEvent {
-            selection: SelectionKind::Expert,
-            name: "reviewer".into(),
+            target: NavTarget::Selection(SelectionKind::Expert),
+            selection: Some("reviewer".into()),
         };
-        assert_eq!(event.selection, SelectionKind::Expert);
+        assert_eq!(event.target, NavTarget::Selection(SelectionKind::Expert));
     }
 
     const ROUTING_MARKER: &str = "FORGE_ROUTING_ISOLATED";
@@ -2147,11 +2147,10 @@ mod tests {
             canonical: None,
             statuses: Vec::new(),
         };
-        let (window, page) =
-            open_page_window(cx, &PageSeed { selection: None }, |page| HeadProbe {
-                page: page.clone(),
-                entry: entry.clone(),
-            });
+        let (window, page) = open_page_window(cx, &PageSeed::default(), |page| HeadProbe {
+            page: page.clone(),
+            entry: entry.clone(),
+        });
         click_in_window(window, SharedString::from("expert-edit-route-expert"), cx);
         let edit = page
             .read_with(cx, |page, _| page.state.edit.clone())
@@ -2202,8 +2201,8 @@ mod tests {
             return;
         }
         let _home = temp_forge_home();
-        let (window, page) = open_page_window(cx, &PageSeed { selection: None }, |page| {
-            PickProbe { page: page.clone() }
+        let (window, page) = open_page_window(cx, &PageSeed::default(), |page| PickProbe {
+            page: page.clone(),
         });
         page.update(cx, |page, _| {
             page.state.install_pick = Some(InstallPick {
@@ -2263,11 +2262,10 @@ mod tests {
         let home = catalog::forge_home();
         let name = "toggle-expert";
         capabilities::create_expert(&home, name).expect("create expert");
-        let (window, _page) =
-            open_page_window(cx, &PageSeed { selection: None }, |page| ToggleProbe {
-                page: page.clone(),
-                name: name.to_string(),
-            });
+        let (window, _page) = open_page_window(cx, &PageSeed::default(), |page| ToggleProbe {
+            page: page.clone(),
+            name: name.to_string(),
+        });
         click_in_window(
             window,
             SharedString::from(format!("expert-toggle-{name}")),
@@ -2337,16 +2335,14 @@ mod tests {
             vec![("AGENTS.md".to_string(), "正本缺失".to_string())]
         );
 
-        let (window, _) = open_page_window(cx, &PageSeed { selection: None }, |_| RenderProbe {
-            view: ready,
-        });
+        let (window, _) =
+            open_page_window(cx, &PageSeed::default(), |_| RenderProbe { view: ready });
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
         })
         .expect("就绪态渲染失败");
-        let (window, _) = open_page_window(cx, &PageSeed { selection: None }, |_| RenderProbe {
-            view: broken,
-        });
+        let (window, _) =
+            open_page_window(cx, &PageSeed::default(), |_| RenderProbe { view: broken });
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
         })
@@ -2387,6 +2383,7 @@ mod tests {
             cx,
             &PageSeed {
                 selection: Some(name.to_string()),
+                ..PageSeed::default()
             },
             |page| FullPageProbe { page: page.clone() },
         );

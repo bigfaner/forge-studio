@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use gpui_kit::{AnyView, Context, EventEmitter, Subscription, Window};
 
 pub mod project;
@@ -12,16 +14,49 @@ pub enum PageId {
     Integration,
     Mcp,
     Hooks,
+    Overview,
+    RoadmapXray,
+    SpecDetail,
+    Ledger,
 }
 
 impl PageId {
-    pub const ALL: [PageId; 5] = [
+    pub const ALL: [PageId; 9] = [
         PageId::Skills,
         PageId::Experts,
         PageId::Integration,
         PageId::Mcp,
         PageId::Hooks,
+        PageId::Overview,
+        PageId::RoadmapXray,
+        PageId::SpecDetail,
+        PageId::Ledger,
     ];
+}
+
+/// 「一个图标入口 → 多个子页」：项目管理组四子页共用一个侧栏入口。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PageGroup {
+    Project,
+    Main,
+}
+
+impl PageGroup {
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Project => "项目管理",
+            Self::Main => "主导航",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SpecView {
+    AcLink,
+    Evidence,
+    Dag,
+    Swimlane,
 }
 
 /// 跨页跳转的选中类别：只描述条目属于哪类正本，不携带具体应用。
@@ -31,26 +66,38 @@ pub enum SelectionKind {
     Expert,
 }
 
-/// 页面发出的跨页跳转请求：跳到某类正本所在页并选中某条目。
+/// 页面发出的导航目标；由应用壳记栈并注入目标页 seed。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NavTarget {
+    Overview,
+    Roadmap { slug: String },
+    Milestone { roadmap: String, id: String },
+    SpecDetail { slug: String, view: SpecView },
+    Ledger,
+    Selection(SelectionKind),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NavEvent {
-    pub selection: SelectionKind,
-    pub name: String,
+    pub target: NavTarget,
+    pub selection: Option<String>,
 }
 
 #[derive(Debug)]
 pub struct PageMeta {
     pub id: PageId,
-    pub display_name: &'static str,
-    pub icon: NavIcon,
-    pub group: &'static str,
     pub order: u32,
+    pub label: &'static str,
+    pub icon: NavIcon,
+    pub group: PageGroup,
     pub selection: Option<SelectionKind>,
 }
 
-/// 选中项注入种子：跨页跳转时由应用壳在目标页创建/激活时传入。
-#[derive(Debug)]
+/// 注入种子：跨页跳转时由应用壳在目标页创建/激活时传入。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PageSeed {
+    pub project_key: Option<String>,
+    pub nav: Option<NavTarget>,
     pub selection: Option<String>,
 }
 
@@ -83,7 +130,7 @@ fn mount<E: EventEmitter<NavEvent> + gpui_kit::Render>(
 ) -> PageMount {
     let page = build(window, cx, seed);
     let nav_events = cx.subscribe(&page, |studio: &mut Studio, _, event: &NavEvent, _| {
-        studio.navigate(event);
+        studio.navigate(event.target.clone(), event.selection.clone());
     });
     PageMount {
         view: page.into(),
@@ -99,81 +146,141 @@ pub fn page_of(selection: SelectionKind) -> Option<PageId> {
         .map(|entry| entry.meta.id)
 }
 
-pub static PAGES: [PageEntry; 5] = [
-    PageEntry {
-        meta: PageMeta {
-            id: PageId::Skills,
-            display_name: "技能",
-            icon: NavIcon::Skills,
-            group: "主导航",
-            order: 10,
-            selection: Some(SelectionKind::Skill),
+#[must_use]
+pub fn page_of_nav(target: &NavTarget) -> PageId {
+    match target {
+        NavTarget::Overview => PageId::Overview,
+        NavTarget::Roadmap { .. } | NavTarget::Milestone { .. } => PageId::RoadmapXray,
+        NavTarget::SpecDetail { .. } => PageId::SpecDetail,
+        NavTarget::Ledger => PageId::Ledger,
+        NavTarget::Selection(kind) => match page_of(*kind) {
+            Some(page) => page,
+            None => unreachable!("selection kind is registered"),
         },
-        build: |window, cx, seed| mount(skills_page::build, window, cx, seed),
-    },
-    PageEntry {
-        meta: PageMeta {
-            id: PageId::Experts,
-            display_name: "专家团",
-            icon: NavIcon::Experts,
-            group: "主导航",
-            order: 20,
-            selection: Some(SelectionKind::Expert),
+    }
+}
+
+pub static PAGES: LazyLock<Vec<PageEntry>> = LazyLock::new(|| {
+    vec![
+        PageEntry {
+            meta: PageMeta {
+                id: PageId::Overview,
+                order: 5,
+                label: "概览",
+                icon: NavIcon::Overview,
+                group: PageGroup::Project,
+                selection: None,
+            },
+            build: |window, cx, seed| mount(project::overview::build, window, cx, seed),
         },
-        build: |window, cx, seed| mount(experts_page::build, window, cx, seed),
-    },
-    PageEntry {
-        meta: PageMeta {
-            id: PageId::Integration,
-            display_name: "Agent 集成",
-            icon: NavIcon::Integrations,
-            group: "主导航",
-            order: 30,
-            selection: None,
+        PageEntry {
+            meta: PageMeta {
+                id: PageId::RoadmapXray,
+                order: 6,
+                label: "路线图透视",
+                icon: NavIcon::RoadmapXray,
+                group: PageGroup::Project,
+                selection: None,
+            },
+            build: |window, cx, seed| mount(project::roadmap_xray::build, window, cx, seed),
         },
-        build: |window, cx, seed| mount(integration_page::build, window, cx, seed),
-    },
-    PageEntry {
-        meta: PageMeta {
-            id: PageId::Mcp,
-            display_name: "MCP",
-            icon: NavIcon::Mcp,
-            group: "主导航",
-            order: 40,
-            selection: None,
+        PageEntry {
+            meta: PageMeta {
+                id: PageId::SpecDetail,
+                order: 7,
+                label: "规格详情",
+                icon: NavIcon::SpecDetail,
+                group: PageGroup::Project,
+                selection: None,
+            },
+            build: |window, cx, seed| mount(project::spec_detail::build, window, cx, seed),
         },
-        build: |window, cx, seed| mount(mcp_page::build, window, cx, seed),
-    },
-    PageEntry {
-        meta: PageMeta {
-            id: PageId::Hooks,
-            display_name: "Hooks",
-            icon: NavIcon::Hooks,
-            group: "主导航",
-            order: 50,
-            selection: None,
+        PageEntry {
+            meta: PageMeta {
+                id: PageId::Ledger,
+                order: 8,
+                label: "Bug 台账",
+                icon: NavIcon::Ledger,
+                group: PageGroup::Project,
+                selection: None,
+            },
+            build: |window, cx, seed| mount(project::ledger::build, window, cx, seed),
         },
-        build: |window, cx, seed| mount(hooks_page::build, window, cx, seed),
-    },
-];
+        PageEntry {
+            meta: PageMeta {
+                id: PageId::Skills,
+                order: 10,
+                label: "技能",
+                icon: NavIcon::Skills,
+                group: PageGroup::Main,
+                selection: Some(SelectionKind::Skill),
+            },
+            build: |window, cx, seed| mount(skills_page::build, window, cx, seed),
+        },
+        PageEntry {
+            meta: PageMeta {
+                id: PageId::Experts,
+                order: 20,
+                label: "专家团",
+                icon: NavIcon::Experts,
+                group: PageGroup::Main,
+                selection: Some(SelectionKind::Expert),
+            },
+            build: |window, cx, seed| mount(experts_page::build, window, cx, seed),
+        },
+        PageEntry {
+            meta: PageMeta {
+                id: PageId::Integration,
+                order: 30,
+                label: "Agent 集成",
+                icon: NavIcon::Integrations,
+                group: PageGroup::Main,
+                selection: None,
+            },
+            build: |window, cx, seed| mount(integration_page::build, window, cx, seed),
+        },
+        PageEntry {
+            meta: PageMeta {
+                id: PageId::Mcp,
+                order: 40,
+                label: "MCP",
+                icon: NavIcon::Mcp,
+                group: PageGroup::Main,
+                selection: None,
+            },
+            build: |window, cx, seed| mount(mcp_page::build, window, cx, seed),
+        },
+        PageEntry {
+            meta: PageMeta {
+                id: PageId::Hooks,
+                order: 50,
+                label: "Hooks",
+                icon: NavIcon::Hooks,
+                group: PageGroup::Main,
+                selection: None,
+            },
+            build: |window, cx, seed| mount(hooks_page::build, window, cx, seed),
+        },
+    ]
+});
 
 #[derive(Debug)]
-pub struct PageGroup {
-    pub name: &'static str,
+pub struct PageGrouping {
+    pub group: PageGroup,
     pub pages: Vec<&'static PageEntry>,
 }
 
 #[must_use]
-pub fn grouped_pages() -> Vec<PageGroup> {
+pub fn grouped_pages() -> Vec<PageGrouping> {
     let mut ordered: Vec<&PageEntry> = PAGES.iter().collect();
     ordered.sort_by_key(|entry| entry.meta.order);
 
-    let mut groups: Vec<PageGroup> = Vec::new();
+    let mut groups: Vec<PageGrouping> = Vec::new();
     for entry in ordered {
         match groups.last_mut() {
-            Some(group) if group.name == entry.meta.group => group.pages.push(entry),
-            _ => groups.push(PageGroup {
-                name: entry.meta.group,
+            Some(group) if group.group == entry.meta.group => group.pages.push(entry),
+            _ => groups.push(PageGrouping {
+                group: entry.meta.group,
                 pages: vec![entry],
             }),
         }
@@ -210,51 +317,58 @@ mod tests {
     }
 
     #[test]
-    fn registrations_carry_display_name_group_and_builder() {
-        for entry in &PAGES {
-            assert_ne!(entry.meta.display_name, "");
-            assert_ne!(entry.meta.group, "");
+    fn registrations_carry_label_group_and_builder() {
+        for entry in PAGES.iter() {
+            assert_ne!(entry.meta.label, "");
         }
     }
 
     #[test]
-    fn grouped_pages_keeps_one_group_in_order() {
-        let groups = grouped_pages();
-        assert_eq!(groups.len(), 1);
-        let group = &groups[0];
-        assert_eq!(group.name, "主导航");
-        let display_names: Vec<&str> = group
-            .pages
+    fn project_group_holds_four_subpages() {
+        let project: Vec<&PageEntry> = PAGES
             .iter()
-            .map(|entry| entry.meta.display_name)
+            .filter(|entry| entry.meta.group == PageGroup::Project)
             .collect();
+        let ids: Vec<PageId> = project.iter().map(|entry| entry.meta.id).collect();
         assert_eq!(
-            display_names,
-            vec!["技能", "专家团", "Agent 集成", "MCP", "Hooks"]
+            ids,
+            vec![
+                PageId::Overview,
+                PageId::RoadmapXray,
+                PageId::SpecDetail,
+                PageId::Ledger
+            ]
         );
+        assert_eq!(project[0].meta.group.label(), "项目管理");
     }
 
     #[test]
-    fn grouped_pages_sorts_entries_by_order_within_group() {
-        let groups = grouped_pages();
-        let orders: Vec<u32> = groups[0]
-            .pages
+    fn main_group_holds_five_top_level_pages() {
+        let main: Vec<PageId> = PAGES
             .iter()
-            .map(|entry| entry.meta.order)
+            .filter(|entry| entry.meta.group == PageGroup::Main)
+            .map(|entry| entry.meta.id)
             .collect();
-        assert_eq!(orders, vec![10, 20, 30, 40, 50]);
+        assert_eq!(
+            main,
+            vec![
+                PageId::Skills,
+                PageId::Experts,
+                PageId::Integration,
+                PageId::Mcp,
+                PageId::Hooks
+            ]
+        );
     }
 
     #[test]
     fn grouped_pages_orders_groups_by_their_first_entry() {
         let groups = grouped_pages();
-        let first_orders: Vec<u32> = groups
-            .iter()
-            .map(|group| group.pages[0].meta.order)
-            .collect();
-        let mut sorted = first_orders.clone();
-        sorted.sort_unstable();
-        assert_eq!(first_orders, sorted);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].group, PageGroup::Project);
+        assert_eq!(groups[0].pages[0].meta.id, PageId::Overview);
+        assert_eq!(groups[1].group, PageGroup::Main);
+        assert_eq!(groups[1].pages[0].meta.id, PageId::Skills);
     }
 
     #[test]
@@ -266,5 +380,83 @@ mod tests {
     #[test]
     fn selection_kinds_are_paged_without_app_variants() {
         assert_ne!(SelectionKind::Skill, SelectionKind::Expert);
+    }
+
+    #[test]
+    fn every_nav_target_maps_to_a_registered_page() {
+        let targets = vec![
+            NavTarget::Overview,
+            NavTarget::Roadmap { slug: "r".into() },
+            NavTarget::Milestone {
+                roadmap: "r".into(),
+                id: "m".into(),
+            },
+            NavTarget::SpecDetail {
+                slug: "s".into(),
+                view: SpecView::AcLink,
+            },
+            NavTarget::SpecDetail {
+                slug: "s".into(),
+                view: SpecView::Evidence,
+            },
+            NavTarget::SpecDetail {
+                slug: "s".into(),
+                view: SpecView::Dag,
+            },
+            NavTarget::SpecDetail {
+                slug: "s".into(),
+                view: SpecView::Swimlane,
+            },
+            NavTarget::Ledger,
+            NavTarget::Selection(SelectionKind::Skill),
+            NavTarget::Selection(SelectionKind::Expert),
+        ];
+        for target in &targets {
+            let page = page_of_nav(target);
+            assert!(
+                PAGES.iter().any(|entry| entry.meta.id == page),
+                "{target:?} 映射到未注册页面 {page:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn nav_target_maps_by_group_member() {
+        assert_eq!(page_of_nav(&NavTarget::Overview), PageId::Overview);
+        assert_eq!(
+            page_of_nav(&NavTarget::Roadmap { slug: "r".into() }),
+            PageId::RoadmapXray
+        );
+        assert_eq!(
+            page_of_nav(&NavTarget::Milestone {
+                roadmap: "r".into(),
+                id: "m".into()
+            }),
+            PageId::RoadmapXray
+        );
+        assert_eq!(
+            page_of_nav(&NavTarget::SpecDetail {
+                slug: "s".into(),
+                view: SpecView::Dag
+            }),
+            PageId::SpecDetail
+        );
+        assert_eq!(page_of_nav(&NavTarget::Ledger), PageId::Ledger);
+        assert_eq!(
+            page_of_nav(&NavTarget::Selection(SelectionKind::Skill)),
+            PageId::Skills
+        );
+        assert_eq!(
+            page_of_nav(&NavTarget::Selection(SelectionKind::Expert)),
+            PageId::Experts
+        );
+    }
+
+    #[test]
+    fn seed_defaults_to_empty() {
+        let seed = PageSeed::default();
+        assert_eq!(seed.project_key, None);
+        assert_eq!(seed.nav, None);
+        assert_eq!(seed.selection, None);
     }
 }

@@ -2087,7 +2087,7 @@ impl Render for SkillsPage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pages::SelectionKind;
+    use crate::pages::{NavTarget, SelectionKind};
     use gpui_kit::test::TestWindowExt as _;
 
     fn entry(name: &str, description: &str) -> Entry {
@@ -2718,10 +2718,10 @@ mod tests {
     #[test]
     fn selection_kind_targets_this_page() {
         let event = NavEvent {
-            selection: SelectionKind::Skill,
-            name: "to-spec".into(),
+            target: NavTarget::Selection(SelectionKind::Skill),
+            selection: Some("to-spec".into()),
         };
-        assert_eq!(event.selection, SelectionKind::Skill);
+        assert_eq!(event.target, NavTarget::Selection(SelectionKind::Skill));
     }
     const ROUTING_MARKER: &str = "FORGE_ROUTING_ISOLATED";
 
@@ -2834,11 +2834,10 @@ mod tests {
             canonical: None,
             statuses: Vec::new(),
         };
-        let (window, page) =
-            open_page_window(cx, &PageSeed { selection: None }, |page| HeadProbe {
-                page: page.clone(),
-                entry: entry.clone(),
-            });
+        let (window, page) = open_page_window(cx, &PageSeed::default(), |page| HeadProbe {
+            page: page.clone(),
+            entry: entry.clone(),
+        });
         click_in_window(window, SharedString::from("skill-edit-route-skill"), cx);
         let edit = page
             .read_with(cx, |page, _| page.state.edit.clone())
@@ -2937,8 +2936,8 @@ mod tests {
             return;
         }
         let _home = temp_forge_home();
-        let (window, page) = open_page_window(cx, &PageSeed { selection: None }, |page| {
-            PickProbe { page: page.clone() }
+        let (window, page) = open_page_window(cx, &PageSeed::default(), |page| PickProbe {
+            page: page.clone(),
         });
         page.update(cx, |page, _| {
             page.state.install_pick = Some(InstallPick {
@@ -3004,11 +3003,10 @@ mod tests {
             format!("---\nname: {name}\ndescription: 开关\n---\n\n正文").into_bytes(),
         );
         capabilities::save_skill(&home, name, &files).expect("save skill");
-        let (window, _page) =
-            open_page_window(cx, &PageSeed { selection: None }, |page| ToggleProbe {
-                page: page.clone(),
-                name: name.to_string(),
-            });
+        let (window, _page) = open_page_window(cx, &PageSeed::default(), |page| ToggleProbe {
+            page: page.clone(),
+            name: name.to_string(),
+        });
         click_in_window(
             window,
             SharedString::from(format!("skill-toggle-{name}")),
@@ -3070,16 +3068,14 @@ mod tests {
         let (unavailable, _) = skill_agent_render_parts(&broken);
         assert_eq!(unavailable.as_deref(), Some("正本缺失"));
 
-        let (window, _) = open_page_window(cx, &PageSeed { selection: None }, |_| RenderProbe {
-            view: ready,
-        });
+        let (window, _) =
+            open_page_window(cx, &PageSeed::default(), |_| RenderProbe { view: ready });
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
         })
         .expect("就绪态渲染失败");
-        let (window, _) = open_page_window(cx, &PageSeed { selection: None }, |_| RenderProbe {
-            view: broken,
-        });
+        let (window, _) =
+            open_page_window(cx, &PageSeed::default(), |_| RenderProbe { view: broken });
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
         })
@@ -3126,6 +3122,7 @@ mod tests {
             cx,
             &PageSeed {
                 selection: Some(name.to_string()),
+                ..PageSeed::default()
             },
             |page| FullPageProbe { page: page.clone() },
         );

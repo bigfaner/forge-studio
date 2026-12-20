@@ -11,11 +11,29 @@ pub enum NavIcon {
     Integrations,
     Mcp,
     Hooks,
+    Overview,
+    RoadmapXray,
+    SpecDetail,
+    Ledger,
     Collapse,
     Expand,
 }
 
 impl NavIcon {
+    pub const ALL: [NavIcon; 11] = [
+        Self::Skills,
+        Self::Experts,
+        Self::Integrations,
+        Self::Mcp,
+        Self::Hooks,
+        Self::Overview,
+        Self::RoadmapXray,
+        Self::SpecDetail,
+        Self::Ledger,
+        Self::Collapse,
+        Self::Expand,
+    ];
+
     #[must_use]
     pub fn path(self) -> &'static str {
         match self {
@@ -24,6 +42,10 @@ impl NavIcon {
             Self::Integrations => "icons/integrations.svg",
             Self::Mcp => "icons/mcp.svg",
             Self::Hooks => "icons/hooks.svg",
+            Self::Overview => "icons/overview.svg",
+            Self::RoadmapXray => "icons/roadmap-xray.svg",
+            Self::SpecDetail => "icons/spec-detail.svg",
+            Self::Ledger => "icons/ledger.svg",
             Self::Collapse => "icons/sidebar-collapse.svg",
             Self::Expand => "icons/sidebar-expand.svg",
         }
@@ -60,6 +82,22 @@ const NAV_ICON_ASSETS: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/hooks.svg"),
     ),
     (
+        "icons/overview.svg",
+        include_bytes!("../assets/icons/overview.svg"),
+    ),
+    (
+        "icons/roadmap-xray.svg",
+        include_bytes!("../assets/icons/roadmap-xray.svg"),
+    ),
+    (
+        "icons/spec-detail.svg",
+        include_bytes!("../assets/icons/spec-detail.svg"),
+    ),
+    (
+        "icons/ledger.svg",
+        include_bytes!("../assets/icons/ledger.svg"),
+    ),
+    (
         "icons/sidebar-collapse.svg",
         include_bytes!("../assets/icons/sidebar-collapse.svg"),
     ),
@@ -91,15 +129,7 @@ mod tests {
 
     #[test]
     fn nav_icons_resolve_to_registered_project_assets() {
-        for icon in [
-            NavIcon::Skills,
-            NavIcon::Experts,
-            NavIcon::Integrations,
-            NavIcon::Mcp,
-            NavIcon::Hooks,
-            NavIcon::Collapse,
-            NavIcon::Expand,
-        ] {
+        for icon in NavIcon::ALL {
             assert!(
                 NAV_ICON_ASSETS.iter().any(|(name, _)| *name == icon.path()),
                 "{} 未登记为项目资源",
@@ -110,21 +140,10 @@ mod tests {
 
     #[test]
     fn nav_icon_paths_are_unique() {
-        let mut paths: Vec<&str> = [
-            NavIcon::Skills,
-            NavIcon::Experts,
-            NavIcon::Integrations,
-            NavIcon::Mcp,
-            NavIcon::Hooks,
-            NavIcon::Collapse,
-            NavIcon::Expand,
-        ]
-        .map(NavIcon::path)
-        .into_iter()
-        .collect();
+        let mut paths: Vec<&str> = NavIcon::ALL.map(NavIcon::path).into_iter().collect();
         paths.sort_unstable();
         paths.dedup();
-        assert_eq!(paths.len(), 7);
+        assert_eq!(paths.len(), NavIcon::ALL.len());
     }
 
     #[test]
