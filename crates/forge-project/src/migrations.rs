@@ -1,5 +1,7 @@
 use forge_db::Migration;
 
+use crate::errors::ProjectError;
+
 pub const PROJECT_DOMAIN: &str = "project";
 pub const PROJECT_VERSION_CEILING: u32 = 2;
 
@@ -116,6 +118,26 @@ const V2_STATEMENTS: [&str; 6] = [
     "ALTER TABLE project_bugs_v2 RENAME TO project_bugs",
     "CREATE INDEX idx_project_bugs_status ON project_bugs(bug_status, created_at)",
 ];
+
+/// project 域开库入口：机制与拒绝语义由 forge-db 的开库代码承担，
+/// 两种拒开收敛为本域 typed 错误码（指纹不符、版本超限），均零写入。
+pub fn open_project_db(
+    file: &std::path::Path,
+    backup_date: &str,
+) -> Result<rusqlite::Connection, ProjectError> {
+    forge_db::open_database(file, PROJECT_DOMAIN, &project_migrations(), backup_date).map_err(|e| {
+        use forge_db::OpenError;
+        match e {
+            OpenError::DigestMismatch { version, .. } => {
+                ProjectError::MigrationDigestMismatch { version }
+            }
+            OpenError::VersionAhead { found, max } => {
+                ProjectError::SchemaVersionAhead { found, max }
+            }
+            other => ProjectError::DbOpen(other.to_string()),
+        }
+    })
+}
 
 #[must_use]
 pub fn project_migrations() -> Vec<Migration> {
