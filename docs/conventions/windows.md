@@ -11,6 +11,15 @@
 - 禁用自动变量与只读变量名作变量名：`$home`（与只读 `$HOME` 同名，大小写不敏感）、`$PID`、`$PSItem` 等——`Remove-Item $home` 会指向用户目录。
 - 读写 UTF-8 文件用 `[IO.File]::ReadAllLines/WriteAllLines` + `UTF8Encoding($false)`；`Get-Content` 默认编码会写坏中文。
 - 函数名避开别名（如 `r` = Invoke-History）；here-string 内不写 `$(if …)`。
+- 跑 `cargo gate` 等长命令不要用 `| Select-Object` 等管道截断输出——管道会吞掉 `$LASTEXITCODE`（绿跑记 exit 1，导致重复整套重跑）。固定写法：
+
+  ```powershell
+  $out = cargo gate <args> 2>&1 | Tee-Object -Variable all
+  $out | Select-Object -Last 15
+  ($all | Select-String 'GATE RESULT').Line      # 只认这行：PASSED / FAILED
+  ```
+
+- 隔离场景下跑 `forge mcp`：先看标准错误首行 `forge mcp: FORGE_HOME 生效=…（来源=…）db=…`——`FORGE_HOME` 只在其下 `db/forge/forge.db` 已存在时才被采用，否则回退到 `DSH_HOME` / AppData（可能是宿主真实库）并打印警告；预建空库或删变量后再跑。
 - 后台 cargo 编译占用源文件时写入报 `ReplaceFileW EIO (Win32 1175)`：不重试同一文件、不睡眠等待（禁 `Start-Sleep` > 30s），先改别的文件，等编译结束再改。首次 EIO 时无 cargo 在跑，锁源可能是 rust-analyzer 或杀毒软件——取证后再定对策（如 `rust-analyzer.exclude` 掉走查输出目录）。
 
 ## 开发机环境
