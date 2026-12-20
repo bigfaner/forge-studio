@@ -117,6 +117,8 @@ async fn preflight_receipt(
     let project_key = address.project_key.clone();
     let slug = args.slug.clone();
     let local_id = args.local_id.clone();
+    let result = args.result;
+    let blocked_given = args.blocked.clone();
     let ac_given = args.ac_results.as_ref().map_or(0, Vec::len);
     let evidence_given = args.evidence.clone();
     task_db_call!(ctx, |conn| {
@@ -143,8 +145,10 @@ async fn preflight_receipt(
             &slug,
             &local_id,
             &shape,
+            result,
             evidence_given.as_ref(),
             ac_given,
+            blocked_given.as_ref(),
         ))
     })
 }
@@ -153,26 +157,43 @@ fn render_preflight_receipt(
     slug: &str,
     local_id: &str,
     shape: &forge_task::submit::ExpectedShape,
+    result: Option<SettleResultArg>,
     evidence: Option<&EvidenceArg>,
     ac_given: usize,
+    blocked_given: Option<&BlockedArg>,
 ) -> String {
-    let unmet = preflight_unmet(shape, evidence, ac_given);
-    [
-        format!("⚠ preflight：{slug}/{local_id}（未落账）"),
-        format!(
+    let mut lines = vec![format!("⚠ preflight：{slug}/{local_id}（未落账）")];
+    let want_success = result.is_none_or(|r| matches!(r, SettleResultArg::Success));
+    let want_blocked = result.is_none_or(|r| matches!(r, SettleResultArg::Blocked));
+    if want_success {
+        lines.push("success 形态骨架（照填判断性字段后提交）:".to_owned());
+        lines.push(format!(
             "json: {}",
             json!({
+                "form": "success",
                 "slug": slug,
                 "localId": local_id,
                 "acCount": shape.ac_count,
                 "tiers": shape.tiers,
-                "unmet": unmet,
+                "unmet": preflight_unmet(shape, evidence, ac_given),
             })
-        ),
-        "骨架（照填判断性字段后提交）:".to_owned(),
-        preflight_skeleton(slug, local_id, shape),
-    ]
-    .join("\n")
+        ));
+        lines.push(preflight_skeleton(slug, local_id, shape));
+    }
+    if want_blocked {
+        lines.push("blocked 形态骨架（照填判断性字段后提交）:".to_owned());
+        lines.push(format!(
+            "json: {}",
+            json!({
+                "form": "blocked",
+                "slug": slug,
+                "localId": local_id,
+                "unmet": preflight_blocked_unmet(blocked_given),
+            })
+        ));
+        lines.push(preflight_blocked_skeleton(slug, local_id));
+    }
+    lines.join("\n")
 }
 
 fn preflight_unmet(
@@ -211,6 +232,20 @@ fn preflight_unmet(
     unmet
 }
 
+fn preflight_blocked_unmet(blocked: Option<&BlockedArg>) -> Vec<String> {
+    let mut unmet = Vec::new();
+    let reason_given = blocked
+        .and_then(|item| item.reason.as_ref())
+        .is_some_and(|reason| !reason.trim().is_empty());
+    if !reason_given {
+        unmet.push("blocked.reason".to_owned());
+    }
+    if blocked.and_then(|item| item.kind).is_none() {
+        unmet.push("blocked.kind".to_owned());
+    }
+    unmet
+}
+
 fn preflight_skeleton(
     slug: &str,
     local_id: &str,
@@ -226,6 +261,12 @@ fn preflight_skeleton(
     });
     format!(
         "submit_task({{ slug:\"{slug}\", local_id:\"{local_id}\", result:\"success\",\n  summary:\"<一句话结果>\",\n  ac_results:[{ac_items}],\n  gate:{{ compile:true, fmt:true, lint:true, test:true }}{evidence_part} }})"
+    )
+}
+
+fn preflight_blocked_skeleton(slug: &str, local_id: &str) -> String {
+    format!(
+        "submit_task({{ slug:\"{slug}\", local_id:\"{local_id}\", result:\"blocked\",\n  blocked:{{ reason:\"<受阻事项>\", kind:\"new-problem|same-family-recurrence\" }},\n  commit_hash:\"<已完成部分的提交 hash，如无可省>\" }})"
     )
 }
 
@@ -253,8 +294,13 @@ async fn handle_submit_task(
         return preflight_receipt(ctx, &args, &address).await;
     }
     let result = match args.result {
-        SettleResultArg::Success => SubmitResult::Success,
-        SettleResultArg::Blocked => SubmitResult::Blocked,
+        Some(SettleResultArg::Success) => SubmitResult::Success,
+        Some(SettleResultArg::Blocked) => SubmitResult::Blocked,
+        None => {
+            return Err(ForgeMcpError::args_invalid(
+                "result 必填——success 或 blocked；仅 preflight=true 的校验调用可省略",
+            ));
+        }
     };
     let blocked_owned = args
         .blocked
@@ -768,7 +814,11 @@ pub struct SubmitTaskArgs {
     pub slug: String,
     #[schemars(description = "Local task key, e.g. \"2.2\".")]
     pub local_id: String,
-    pub result: SettleResultArg,
+    #[schemars(
+        description = "Settle verdict; required unless preflight=true (then the skeleton covers the given form, or both when omitted). e.g. \"success\"."
+    )]
+    #[serde(default)]
+    pub result: Option<SettleResultArg>,
     #[schemars(
         with = "String",
         description = "Required for success. One-line result, e.g. \"已完成：修复 X 并过 cargo gate\"."

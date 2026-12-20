@@ -186,6 +186,7 @@
       "type": "boolean"
     },
     "result": {
+      "description": "Settle verdict; required unless preflight=true (then the skeleton covers the given form, or both when omitted). e.g. \"success\".",
       "enum": [
         "success",
         "blocked"
@@ -207,8 +208,7 @@
   },
   "required": [
     "slug",
-    "local_id",
-    "result"
+    "local_id"
   ],
   "type": "object"
 }

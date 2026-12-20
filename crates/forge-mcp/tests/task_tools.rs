@@ -883,7 +883,9 @@ fn dsh_input_contract() -> serde_json::Map<String, Value> {
         "query_task": o(&["slug", "local_id"], &json!({ "slug": s(), "local_id": s() })),
         "task_stats": o(&[], &json!({ "slug": s() })),
         "submit_task": o(
-            &["slug", "local_id", "result"],
+            // result 改可选是 loop-efficiency-1 §2.4 的 preflight 场景骨架裁决（仅 preflight 可省）；
+            // dsh 钉住契约中 result 必填，此处对齐本仓裁决。
+            &["slug", "local_id"],
             &json!({
                 "slug": s(),
                 "local_id": s(),
@@ -1447,6 +1449,130 @@ async fn submit_preflight_returns_skeleton_writes_nothing_and_skeleton_settles()
     .expect("骨架照填判断性字段后应通过校验");
     assert!(settle.contains("preflight-spec/1 → completed"), "{settle}");
     assert_eq!(settlement_count(&session), before + 1, "落账恰一行");
+}
+
+#[tokio::test]
+async fn preflight_with_result_success_returns_only_success_form() {
+    let session = session();
+    add_tasks(
+        &session,
+        "preflight-success-spec",
+        json!([task_item("1", json!({ "tiers": ["function"] }))]),
+    )
+    .await
+    .expect("建卡失败");
+    claim_fixture(&session, "preflight-success-spec", "1");
+    let receipt = call_tool(
+        &session,
+        "submit_task",
+        json!({
+            "slug": "preflight-success-spec",
+            "local_id": "1",
+            "result": "success",
+            "preflight": true,
+            "project_path": project_arg(&session),
+            "session_id": SESSION_ID,
+        }),
+    )
+    .await
+    .expect("preflight 应成功");
+    assert!(receipt.contains("success 形态骨架"), "{receipt}");
+    assert!(receipt.contains("summary:\"<一句话结果>\""), "{receipt}");
+    assert!(
+        receipt.contains("gate:{ compile:true, fmt:true, lint:true, test:true }"),
+        "{receipt}"
+    );
+    assert!(
+        receipt.contains(r#""tiers":{"unit":["<单测路径>"]}"#),
+        "{receipt}"
+    );
+    assert!(
+        !receipt.contains("blocked 形态骨架"),
+        "result=success 时不得回 blocked 形态：{receipt}"
+    );
+    assert!(
+        !receipt.contains("result:\"blocked\""),
+        "result=success 时不得回 blocked 骨架：{receipt}"
+    );
+}
+
+#[tokio::test]
+async fn preflight_with_result_blocked_returns_only_blocked_form() {
+    let session = session();
+    add_tasks(
+        &session,
+        "preflight-blocked-spec",
+        json!([task_item("1", json!({}))]),
+    )
+    .await
+    .expect("建卡失败");
+    claim_fixture(&session, "preflight-blocked-spec", "1");
+    let receipt = call_tool(
+        &session,
+        "submit_task",
+        json!({
+            "slug": "preflight-blocked-spec",
+            "local_id": "1",
+            "result": "blocked",
+            "preflight": true,
+            "project_path": project_arg(&session),
+            "session_id": SESSION_ID,
+        }),
+    )
+    .await
+    .expect("preflight 应成功");
+    assert!(receipt.contains("blocked 形态骨架"), "{receipt}");
+    assert!(
+        receipt.contains(
+            "blocked:{ reason:\"<受阻事项>\", kind:\"new-problem|same-family-recurrence\" }"
+        ),
+        "{receipt}"
+    );
+    assert!(receipt.contains("commit_hash:"), "{receipt}");
+    assert!(
+        receipt.contains("\"unmet\":[\"blocked.reason\",\"blocked.kind\"]"),
+        "{receipt}"
+    );
+    assert!(
+        !receipt.contains("success 形态骨架"),
+        "result=blocked 时不得回 success 形态：{receipt}"
+    );
+    assert!(
+        !receipt.contains("summary:\"<一句话结果>\""),
+        "result=blocked 时不得回 success 骨架：{receipt}"
+    );
+}
+
+#[tokio::test]
+async fn preflight_without_result_returns_both_forms_and_writes_nothing() {
+    let session = session();
+    add_tasks(
+        &session,
+        "preflight-both-spec",
+        json!([task_item("1", json!({ "tiers": ["ui"] }))]),
+    )
+    .await
+    .expect("建卡失败");
+    claim_fixture(&session, "preflight-both-spec", "1");
+    let before = settlement_count(&session);
+    let receipt = call_tool(
+        &session,
+        "submit_task",
+        json!({
+            "slug": "preflight-both-spec",
+            "local_id": "1",
+            "preflight": true,
+            "project_path": project_arg(&session),
+            "session_id": SESSION_ID,
+        }),
+    )
+    .await
+    .expect("preflight 应成功");
+    assert!(receipt.contains("success 形态骨架"), "{receipt}");
+    assert!(receipt.contains("blocked 形态骨架"), "{receipt}");
+    assert!(receipt.contains("summary:\"<一句话结果>\""), "{receipt}");
+    assert!(receipt.contains("result:\"blocked\""), "{receipt}");
+    assert_eq!(settlement_count(&session), before, "preflight 不得写任何表");
 }
 
 #[tokio::test]
