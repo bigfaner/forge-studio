@@ -223,7 +223,7 @@ fn resolve(window: &mut Window, at: &Anchor) -> Point<Pixels> {
     }
 }
 
-fn click(window: &mut Window, at: &Anchor, cx: &mut App) {
+pub(crate) fn click(window: &mut Window, at: &Anchor, cx: &mut App) {
     frame(window, cx);
     let position = resolve(window, at);
     move_pointer(window, position, false, cx);

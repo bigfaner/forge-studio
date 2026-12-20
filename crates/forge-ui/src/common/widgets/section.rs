@@ -79,6 +79,19 @@ pub fn section_block(
         .into_any_element()
 }
 
+/// 卡头右上计数（原型 `.card-head .sub`：等宽 11.5px `--tx-3`）。
+#[must_use]
+pub fn head_count(cx: &App, id: impl Into<ElementId>, text: impl Into<SharedString>) -> AnyElement {
+    div()
+        .id(id.into())
+        .test_support()
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_size(px(11.5))
+        .text_color(cx.theme().muted_foreground)
+        .child(text.into())
+        .into_any_element()
+}
+
 #[must_use]
 pub fn segmented(
     id: &'static str,

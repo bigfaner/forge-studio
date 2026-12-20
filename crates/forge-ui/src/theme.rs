@@ -164,6 +164,14 @@ pub fn soft_accent() -> SoftPalette {
     soft(0xEF_F6_FF, 0xBD_DB_FE, 0x1D_4E_D8)
 }
 
+/// 卡头与分页条浅底（原型 `#fafbfc`：CardHead / ListCap 分页条 / 过滤栏共用）。
+pub const HEAD_SURFACE: u32 = 0xfa_fb_fc;
+
+#[must_use]
+pub fn head_surface() -> Hsla {
+    rgb(HEAD_SURFACE).into()
+}
+
 #[must_use]
 pub fn border_strong() -> Hsla {
     rgb(0xD4_D8_DF).into()

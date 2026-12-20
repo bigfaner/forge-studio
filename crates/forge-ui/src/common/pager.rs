@@ -1,3 +1,14 @@
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::pagination::Pagination;
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::{
+    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    SharedString, Styled as _, TestSupportExt as _, Window, div, px,
+};
+
+use crate::theme::head_surface;
+
 pub const DEFAULT_PAGE_SIZE: usize = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +55,92 @@ pub fn window(state: &PagerState) -> PageWindow {
         first: page <= 1,
         last: page >= total_pages.max(1),
     }
+}
+
+/// 列表卡滚动容器上限（ui-usage §0.D）。
+pub const LIST_CAP_MAX_H: Pixels = px(392.);
+
+/// `DataTable` 例外上限（表头固定由 DataTable 自带）。
+pub const TABLE_CAP_MAX_H: Pixels = px(460.);
+
+/// ListCap / ListCap 容器：外层持 `max_h`（布局高被截断，走查按 bounds 断言），
+/// 内层 `Scrollable` 以 `size_full` 填满并在超出时滚动；显式 `id` 隔离各卡滚动位置。
+#[must_use]
+pub fn scroll_cap(
+    id: &'static str,
+    max_h: Pixels,
+    rows: impl IntoIterator<Item = AnyElement>,
+) -> AnyElement {
+    v_flex()
+        .id(id)
+        .test_support()
+        .w_full()
+        .max_h(max_h)
+        .child(
+            v_flex()
+                .overflow_y_scrollbar()
+                .id(SharedString::from(id))
+                .children(rows),
+        )
+        .into_any_element()
+}
+
+#[must_use]
+pub fn list_cap(id: &'static str, rows: impl IntoIterator<Item = AnyElement>) -> AnyElement {
+    scroll_cap(id, LIST_CAP_MAX_H, rows)
+}
+
+#[must_use]
+pub fn table_cap(id: &'static str, rows: impl IntoIterator<Item = AnyElement>) -> AnyElement {
+    scroll_cap(id, TABLE_CAP_MAX_H, rows)
+}
+
+/// Pager 分页条：「第 i / n 页」+ gpui-kit Pagination（compact），单页不渲染；
+/// 首末页禁用由 Pagination 内部承担。
+#[must_use]
+pub fn pager_bar(
+    cx: &App,
+    id: &'static str,
+    state: &PagerState,
+    on_page: impl Fn(&usize, &mut Window, &mut App) + 'static,
+) -> Option<AnyElement> {
+    let total_pages = window(state).total_pages;
+    if total_pages <= 1 {
+        return None;
+    }
+    let theme = cx.theme();
+    Some(
+        h_flex()
+            .id(SharedString::from(format!("{id}-bar")))
+            .test_support()
+            .items_center()
+            .justify_end()
+            .gap(px(8.))
+            .px(px(14.))
+            .py(px(8.))
+            .border_t_1()
+            .border_color(theme.border)
+            .bg(head_surface())
+            .text_size(px(11.5))
+            .text_color(theme.muted_foreground)
+            .child(
+                div()
+                    .id(SharedString::from(format!("{id}-label")))
+                    .test_support()
+                    .child(SharedString::from(format!(
+                        "第 {} / {} 页",
+                        state.page, total_pages
+                    ))),
+            )
+            .child(
+                Pagination::new(id)
+                    .current_page(state.page)
+                    .total_pages(total_pages)
+                    .compact()
+                    .on_click(on_page),
+            )
+            .into_any_element(),
+    )
 }
 
 #[cfg(test)]

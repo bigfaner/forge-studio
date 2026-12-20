@@ -30,7 +30,7 @@ pub use note::{
     FloatingPanelCtl, FloatingPanelHandlers, FloatingPanelState, MouseHandler, NoteField,
     floating_note_panel,
 };
-pub use section::{command_row, kv_row, section_block, segmented};
+pub use section::{command_row, head_count, kv_row, section_block, segmented};
 pub use tag::{
     InstallBadge, MiniBadgeState, PillVariant, TagPreset, install_badges, mini_badge,
     mini_badge_preset, pill, pill_preset, status_badges, status_pill_variant, status_pills,
