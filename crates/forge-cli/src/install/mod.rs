@@ -131,7 +131,7 @@ mod tests {
         use clap::CommandFactory;
         let long_about = crate::Cli::command()
             .find_subcommand("install")
-            .and_then(|cmd| cmd.get_long_about().map(|t| t.to_string()))
+            .and_then(|cmd| cmd.get_long_about().map(ToString::to_string))
             .expect("install 子命令须带 long_about");
         assert!(long_about.contains("落盘已完成"));
         assert!(long_about.contains("重新执行 install"));
