@@ -1,5 +1,5 @@
 use rusqlite::types::Type;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
 macro_rules! bug_columns {
     () => {
@@ -17,6 +17,27 @@ pub const LIST_BUGS_SQL: &str = concat!(
     bug_columns!(),
     " FROM project_bugs WHERE project_key = ?1"
 );
+
+pub const ALL_BUG_STATUSES: [BugStatus; 4] = [
+    BugStatus::Open,
+    BugStatus::Fixed,
+    BugStatus::Unresolved,
+    BugStatus::Closed,
+];
+
+#[must_use]
+pub fn list_bugs_sql(statuses: &[BugStatus]) -> String {
+    let selected: &[BugStatus] = if statuses.is_empty() {
+        &ALL_BUG_STATUSES
+    } else {
+        statuses
+    };
+    let placeholders = selected.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
+    format!(
+        "SELECT {BUG_COLUMNS} FROM project_bugs \
+         WHERE project_key = ?1 AND bug_status IN ({placeholders})"
+    )
+}
 
 pub const LIST_REVISIONS_SQL: &str = "SELECT bug_id, revised_at, revision_seq, fields_changed_json, note, session_id \
      FROM project_bug_revisions WHERE bug_id = ?1 ORDER BY revision_seq ASC";
@@ -188,6 +209,25 @@ pub(crate) fn list_bugs_by_project(
 ) -> rusqlite::Result<Vec<BugRow>> {
     let mut statement = conn.prepare(LIST_BUGS_SQL)?;
     let rows = statement.query_map(params![project_key], bug_row_from)?;
+    rows.collect()
+}
+
+pub(crate) fn list_bugs_by_status(
+    conn: &Connection,
+    project_key: &str,
+    statuses: &[BugStatus],
+) -> rusqlite::Result<Vec<BugRow>> {
+    let selected: &[BugStatus] = if statuses.is_empty() {
+        &ALL_BUG_STATUSES
+    } else {
+        statuses
+    };
+    let sql = list_bugs_sql(selected);
+    let binds = params_from_iter(
+        std::iter::once(project_key).chain(selected.iter().map(|status| status.as_str())),
+    );
+    let mut statement = conn.prepare(&sql)?;
+    let rows = statement.query_map(binds, bug_row_from)?;
     rows.collect()
 }
 

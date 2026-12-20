@@ -86,6 +86,53 @@ fn close_not_a_bug(service: &BugService, bug_id: &str) -> Result<(), ProjectErro
 }
 
 #[test]
+fn list_bugs_query_plan_hits_status_index() {
+    use std::iter;
+
+    use rusqlite::params_from_iter;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let service = open_service(dir.path());
+    fx_bug_types_20(&service);
+
+    let status_cases: Vec<Vec<BugStatus>> = vec![
+        vec![],
+        vec![BugStatus::Open],
+        vec![BugStatus::Open, BugStatus::Closed],
+    ];
+    let conn = service.shared_conn();
+    let guard = conn.lock().expect("fixture conn lock");
+    for statuses in &status_cases {
+        let selected: &[BugStatus] = if statuses.is_empty() {
+            &forge_project::repos::ALL_BUG_STATUSES
+        } else {
+            statuses
+        };
+        let sql = forge_project::repos::list_bugs_sql(statuses);
+        let binds: Vec<&str> = iter::once(FX_PROJECT)
+            .chain(selected.iter().map(|status| status.as_str()))
+            .collect();
+        let mut statement = guard
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .expect("prepare explain");
+        let details: Vec<String> = statement
+            .query_map(params_from_iter(binds.iter()), |row| row.get(3))
+            .expect("run explain")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("explain rows");
+        let plan = details.join("\n");
+        assert!(
+            plan.contains("idx_project_bugs_status"),
+            "list_bugs 热路径必须命中 idx_project_bugs_status，计划：{plan}"
+        );
+        assert!(
+            !plan.contains("SCAN project_bugs"),
+            "list_bugs 热路径禁止全表扫描，计划：{plan}"
+        );
+    }
+}
+
+#[test]
 fn list_bugs_empty_filter_returns_all_and_total_is_stable() {
     let dir = tempfile::tempdir().expect("tempdir");
     let service = open_service(dir.path());

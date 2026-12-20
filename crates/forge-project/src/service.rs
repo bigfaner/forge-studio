@@ -404,7 +404,7 @@ impl BugService {
 
     pub fn list_bugs(&self, input: &ListBugsInput) -> Result<BugListPage, ProjectError> {
         let conn = self.lock_conn()?;
-        let rows = crate::repos::list_bugs_by_project(&conn, input.project_key)?;
+        let rows = crate::repos::list_bugs_by_status(&conn, input.project_key, input.status)?;
         Ok(list_page_from_rows(&rows, input))
     }
 
