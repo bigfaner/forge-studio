@@ -4,26 +4,31 @@ use std::sync::Arc;
 
 use gpui_kit::component::TitleBar;
 use gpui_kit::component::badge::Badge;
+use gpui_kit::component::breadcrumb::{Breadcrumb, BreadcrumbItem};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::kbd::Kbd;
+use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use gpui_kit::component::sidebar::{Sidebar, SidebarCollapsible, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AnyView, AppContext as _, Axis, Context, DragMoveEvent, ElementId, FontWeight,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseUpEvent,
+    Anchor, AnyElement, AnyView, AppContext as _, Axis, Context, DragMoveEvent, ElementId,
+    FontWeight, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseUpEvent,
     ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, TestSupportExt as _, Window, div, px,
+    Subscription, TestSupportExt as _, WeakEntity, Window, div, px,
 };
 
 use crate::catalog;
+use crate::common::crumbs::{self, CrumbNode};
+use crate::common::widgets::{PillVariant, pill_preset};
 use crate::icons::NavIcon;
 use crate::pages::{
     NavTarget, PAGES, PageGroup, PageGrouping, PageId, PageSeed, grouped_pages, page_of_nav,
 };
+use crate::project_list::{ProjectListSource, ProjectRow, list_projects};
 use crate::shell_counts::{ShellCounts, ShellStatus, load_shell_counts};
 use crate::theme::{DOT_AMBER, DOT_GREEN, dot_color};
 
@@ -94,8 +99,11 @@ pub struct Studio {
     sidebar_width: f32,
     resizing: Option<(Pixels, Pixels)>,
     pending_seed: Option<(PageId, PageSeed)>,
+    project_key: Option<String>,
+    projects: Vec<ProjectRow>,
     counts: ShellCounts,
     load_counts: CountsLoader,
+    load_projects: ProjectListSource,
     reloads: u64,
     subscriptions: Vec<Subscription>,
 }
@@ -120,8 +128,17 @@ impl Studio {
         Self::with_counts_loader(Arc::new(load_shell_counts), cx)
     }
 
-    /// 组合根注入计数读入口的构造入口；生产装配固定走 `new`。
+    /// 组合根注入计数与项目清单读入口的构造入口；生产装配固定走 `new`。
     pub fn with_counts_loader(load_counts: CountsLoader, cx: &mut Context<Self>) -> Self {
+        Self::with_loaders(load_counts, Arc::new(list_projects), cx)
+    }
+
+    /// 测试组合根注入项目清单读入口的构造入口。
+    pub fn with_loaders(
+        load_counts: CountsLoader,
+        load_projects: ProjectListSource,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut studio = Self {
             current: PAGES[0].meta.id,
             nav_stack: Vec::new(),
@@ -130,12 +147,16 @@ impl Studio {
             sidebar_width: SIDEBAR_DEFAULT_WIDTH,
             resizing: None,
             pending_seed: None,
+            project_key: None,
+            projects: Vec::new(),
             counts: ShellCounts::default(),
             load_counts,
+            load_projects,
             reloads: 0,
             subscriptions: Vec::new(),
         };
         studio.reload_counts(cx);
+        studio.reload_projects(cx);
         studio
     }
 
@@ -158,6 +179,43 @@ impl Studio {
     /// 写径回调：内核写径完成后由写侧上报失效令牌，壳据此重读一次。
     pub fn invalidate(&mut self, _status: ShellStatus, cx: &mut Context<Self>) {
         self.reload_counts(cx);
+    }
+
+    /// 项目切换清单读入口：弹层打开时按需读一次，无定时器、无周期刷新。
+    pub fn reload_projects(&mut self, cx: &mut Context<Self>) {
+        let load = Arc::clone(&self.load_projects);
+        let home = catalog::forge_home();
+        cx.spawn(async move |this, cx| {
+            let projects = load(&home);
+            this.update(cx, |studio, cx| {
+                studio.projects = projects;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 项目切换 = 重建即重置：清空已挂载视图、重置各页 state、面包屑回「概览」。
+    pub fn switch_project(&mut self, project_key: &str, cx: &mut Context<Self>) {
+        self.project_key = Some(project_key.to_owned());
+        self.views.clear();
+        self.nav_stack.clear();
+        self.pending_seed = None;
+        self.current = PAGES[0].meta.id;
+        self.reload_counts(cx);
+        self.reload_projects(cx);
+        cx.notify();
+    }
+
+    #[must_use]
+    pub fn project_key(&self) -> Option<&str> {
+        self.project_key.as_deref()
+    }
+
+    #[must_use]
+    pub fn projects(&self) -> &[ProjectRow] {
+        &self.projects
     }
 
     #[must_use]
@@ -206,7 +264,7 @@ impl Studio {
         self.pending_seed = Some((
             page,
             PageSeed {
-                project_key: None,
+                project_key: self.project_key.clone(),
                 nav: Some(target),
                 selection,
             },
@@ -243,8 +301,8 @@ impl Studio {
         self.nav_collapsed = layout.collapsed;
     }
 
-    /// 顶栏 42：品牌 · 分隔 · 项目切换入口 · 面包屑占位；右「命令面板」+ Kbd。
-    fn render_top_bar(cx: &Context<Self>) -> impl IntoElement + use<> {
+    /// 顶栏 42：品牌 · 分隔 · 项目切换入口（弹层）· 面包屑；右「命令面板」+ Kbd。
+    fn render_top_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let mono = theme.mono_font_family.clone();
         TitleBar::new()
@@ -287,39 +345,8 @@ impl Studio {
                             ),
                     )
                     .child(div().w(px(1.)).h(px(16.)).flex_shrink_0().bg(theme.border))
-                    .child(
-                        Button::new("proj-switch")
-                            .outline()
-                            .h(px(26.))
-                            .rounded_full()
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .child(
-                                        div().size(px(7.)).rounded_full().bg(dot_color(DOT_GREEN)),
-                                    )
-                                    .child(
-                                        div()
-                                            .font_family(mono.clone())
-                                            .text_size(px(12.))
-                                            .child("项目"),
-                                    )
-                                    .child(Icon::new(IconName::ChevronDown).size_3()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("crumbs")
-                            .test_support()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.foreground)
-                            .child("概览"),
-                    ),
+                    .child(self.render_project_switch(cx))
+                    .child(self.render_crumbs(cx)),
             )
             .child(
                 h_flex()
@@ -334,6 +361,126 @@ impl Studio {
                     )
                     .child(Kbd::label("⌘K")),
             )
+    }
+
+    /// 项目切换入口（§2.2）：状态点（有待裁决琥珀 / 否则绿）+ 当前项目名等宽 12px + ▾，
+    /// 弹层 324（§2.1）——每项目一行名称 / 描述 / 三类 pill，当前项目高亮，
+    /// 点击切换并关闭，点外部关闭（gpui-kit Popover overlay_closable 默认真）。
+    fn render_project_switch(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let mono = theme.mono_font_family.clone();
+        let dot = if self.counts.pending > 0 {
+            dot_color(DOT_AMBER)
+        } else {
+            dot_color(DOT_GREEN)
+        };
+        let label = self.current_project_label();
+        let trigger = Button::new("proj-switch")
+            .outline()
+            .h(px(26.))
+            .rounded_full()
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(div().size(px(7.)).rounded_full().bg(dot))
+                    .child(
+                        div()
+                            .font_family(mono.clone())
+                            .text_size(px(12.))
+                            .child(label),
+                    )
+                    .child(Icon::new(IconName::ChevronDown).size_3()),
+            );
+        let projects = self.projects.clone();
+        let current_key = self.project_key.clone();
+        let studio = cx.entity().downgrade();
+        Popover::new("proj-pop")
+            .anchor(Anchor::TopLeft)
+            .offset(px(6.))
+            .trigger(trigger)
+            .content(move |_state: &mut PopoverState, _, cx| {
+                let theme = cx.theme().clone();
+                let popover = cx.entity();
+                let rows: Vec<AnyElement> = projects
+                    .iter()
+                    .map(|row| project_row(row, current_key.as_deref(), &theme, &popover, &studio))
+                    .collect();
+                v_flex()
+                    .id("proj-pop-content")
+                    .test_support()
+                    .w(px(324.))
+                    .gap(px(2.))
+                    .children(rows)
+            })
+    }
+
+    fn current_project_label(&self) -> String {
+        let Some(key) = &self.project_key else {
+            return "项目".to_owned();
+        };
+        self.projects
+            .iter()
+            .find(|row| &row.key == key)
+            .filter(|row| !row.title.is_empty())
+            .map_or_else(|| key.clone(), |row| row.title.clone())
+    }
+
+    /// 面包屑（§2.3）：导航栈 → 序列，首项恒「概览」；项目切换清栈后回「概览」。
+    fn render_crumbs(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let mono = theme.mono_font_family.clone();
+        let nodes = crumb_nodes(&self.nav_stack);
+        let items = crumbs::crumbs(&nodes);
+        let studio = cx.entity().downgrade();
+        let last = items.len().saturating_sub(1);
+        let mut bar = Breadcrumb::new().text_size(px(12.5));
+        for (index, crumb) in items.into_iter().enumerate() {
+            let depth = index;
+            let is_last = index == last;
+            let studio = studio.clone();
+            let item = BreadcrumbItem::new(crumb.label)
+                .when(depth > 0, |item| item.font_family(mono.clone()))
+                .when(!is_last, move |item| {
+                    item.on_click(move |_, _, cx: &mut gpui_kit::App| {
+                        studio
+                            .update(cx, |studio, cx| studio.jump_back(depth, cx))
+                            .ok();
+                    })
+                })
+                .disabled(is_last);
+            bar = bar.child(item);
+        }
+        div()
+            .id("crumbs")
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .child(bar)
+    }
+
+    /// 回跳：栈截到目标深度并重放 seed（概览 = 清栈回首页）。
+    pub fn jump_back(&mut self, depth: usize, cx: &mut Context<Self>) {
+        if depth == 0 || depth > self.nav_stack.len() {
+            self.nav_stack.clear();
+            self.current = PAGES[0].meta.id;
+            self.pending_seed = None;
+            cx.notify();
+            return;
+        }
+        let target = self.nav_stack[depth - 1].clone();
+        self.nav_stack.truncate(depth);
+        self.current = page_of_nav(&target);
+        self.pending_seed = Some((
+            self.current,
+            PageSeed {
+                project_key: self.project_key.clone(),
+                nav: Some(target),
+                selection: None,
+            },
+        ));
+        cx.notify();
     }
 
     /// 折叠图标钮 36×36：gpui-kit `SidebarMenuItem` 折叠行是 32px（行 p_2 ×
@@ -603,6 +750,159 @@ fn group_badge(group: PageGroup, pending: usize) -> usize {
     }
 }
 
+/// 弹层行（§2.1）：左名称（等宽 600 12.5）+ 描述（11px --tx-3），右三枚 pill；
+/// 当前项目 `--bg-active` 高亮，点击切换并关闭弹层。
+fn project_row(
+    row: &ProjectRow,
+    current_key: Option<&str>,
+    theme: &gpui_kit::component::theme::Theme,
+    popover: &gpui_kit::Entity<PopoverState>,
+    studio: &WeakEntity<Studio>,
+) -> AnyElement {
+    let active = current_key == Some(row.key.as_str());
+    let hover_bg = theme.list_hover;
+    let active_bg = theme.list_active;
+    let mono = theme.mono_font_family.clone();
+    let muted = theme.muted_foreground;
+    let row_id = ElementId::Name(SharedString::from(format!("proj-row-{}", row.key)));
+    let mut pills = h_flex().items_center().gap(px(4.)).flex_shrink_0();
+    if row.pending > 0 {
+        pills = pills.child(
+            pill_preset(PillVariant::Amber)
+                .tag()
+                .child(format!("{} 待裁决", row.pending)),
+        );
+    } else {
+        pills = pills.child(pill_preset(PillVariant::Green).tag().child("清空"));
+    }
+    if row.bugs > 0 {
+        pills = pills.child(
+            pill_preset(PillVariant::Red)
+                .tag()
+                .child(format!("{} Bug", row.bugs)),
+        );
+    }
+    if row.running > 0 {
+        pills = pills.child(
+            pill_preset(PillVariant::Gray)
+                .tag()
+                .child(format!("{} ⟳", row.running)),
+        );
+    }
+    let popover = popover.clone();
+    let studio = studio.clone();
+    let key = row.key.clone();
+    h_flex()
+        .id(row_id)
+        .test_support()
+        .items_center()
+        .justify_between()
+        .w_full()
+        .gap(px(8.))
+        .py(px(8.))
+        .px(px(10.))
+        .rounded(px(7.))
+        .cursor_pointer()
+        .when(active, |this| this.bg(active_bg))
+        .when(!active, |this| this.hover(move |this| this.bg(hover_bg)))
+        .on_click(move |_, window, cx| {
+            popover.update(cx, |state, cx| state.dismiss(window, cx));
+            studio
+                .update(cx, |studio, cx| studio.switch_project(&key, cx))
+                .ok();
+        })
+        .child(
+            v_flex()
+                .min_w_0()
+                .flex_1()
+                .child(
+                    div()
+                        .font_family(mono)
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(row.key.clone()),
+                )
+                .when(!row.title.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(muted)
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .child(row.title.clone()),
+                    )
+                }),
+        )
+        .child(pills)
+        .into_any_element()
+}
+
+/// 导航栈 → 面包屑节点序列：首项恒「概览」；Overview / Selection 不入序列。
+fn crumb_nodes(stack: &[NavTarget]) -> Vec<CrumbNode> {
+    let mut nodes = vec![CrumbNode::Overview];
+    for target in stack {
+        match target {
+            NavTarget::Overview | NavTarget::Selection(_) => {}
+            NavTarget::Roadmap { slug } => nodes.push(CrumbNode::Roadmap { slug: slug.clone() }),
+            NavTarget::Milestone { id, .. } => {
+                nodes.push(CrumbNode::Milestone { label: id.clone() });
+            }
+            NavTarget::SpecDetail { slug, .. } => nodes.push(CrumbNode::Spec {
+                slug: slug.clone(),
+                standalone: false,
+            }),
+            NavTarget::Ledger => nodes.push(CrumbNode::Ledger),
+        }
+    }
+    nodes
+}
+
+#[cfg(test)]
+mod shell_crumbs_tests {
+    use super::crumb_nodes;
+    use crate::common::crumbs::crumbs;
+    use crate::pages::{NavTarget, SelectionKind, SpecView};
+
+    #[test]
+    fn empty_stack_leads_with_overview() {
+        let items = crumbs(&crumb_nodes(&[]));
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].label, "概览");
+        assert!(!items[0].clickable);
+    }
+
+    #[test]
+    fn stack_maps_targets_and_marks_last_unclickable() {
+        let stack = vec![
+            NavTarget::Ledger,
+            NavTarget::SpecDetail {
+                slug: "spec-a".into(),
+                view: SpecView::AcLink,
+            },
+        ];
+        let items = crumbs(&crumb_nodes(&stack));
+        let labels: Vec<&str> = items.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, vec!["概览", "Bug 台账", "spec-a"]);
+        assert!(items[0].clickable && items[1].clickable && !items[2].clickable);
+    }
+
+    #[test]
+    fn overview_and_selection_targets_do_not_duplicate_crumbs() {
+        let stack = vec![
+            NavTarget::Overview,
+            NavTarget::Selection(SelectionKind::Skill),
+            NavTarget::Ledger,
+        ];
+        let labels: Vec<String> = crumbs(&crumb_nodes(&stack))
+            .into_iter()
+            .map(|c| c.label)
+            .collect();
+        assert_eq!(labels, vec!["概览", "Bug 台账"]);
+    }
+}
+
 fn rail_button_id(group: PageGroup, order: u32) -> ElementId {
     if group == PageGroup::Project {
         ElementId::from("nav-btn-project")
@@ -624,7 +924,7 @@ impl Render for Studio {
         let theme = cx.theme().clone();
         let current = self.current;
         let view = self.view(current, window, cx);
-        let top_bar = Self::render_top_bar(cx);
+        let top_bar = self.render_top_bar(cx);
         let status_bar = self.render_status_bar(cx);
         let sidebar = self.render_sidebar(cx);
         let resizer = resize_handle("sidebar-resizer", Axis::Horizontal)
@@ -692,8 +992,11 @@ mod tests {
             sidebar_width: SIDEBAR_DEFAULT_WIDTH,
             resizing: None,
             pending_seed: None,
+            project_key: None,
+            projects: Vec::new(),
             counts: ShellCounts::default(),
             load_counts: Arc::new(load_shell_counts),
+            load_projects: Arc::new(list_projects),
             reloads: 0,
             subscriptions: Vec::new(),
         }
@@ -961,6 +1264,44 @@ mod tests {
                 2,
                 "页面写径失效经订阅路由到 invalidate，恰 +1"
             );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn switch_project_clears_views_and_resets_breadcrumb(cx: &mut gpui_kit::TestAppContext) {
+        let calls = Arc::new(AtomicU64::new(0));
+        let (window, studio) = open_studio(cx, counting_loader(&calls));
+        cx.run_until_parked();
+        studio.update(cx, |studio, _| {
+            studio.navigate(NavTarget::Ledger, None);
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+        })
+        .expect("渲染失败");
+        studio.update(cx, |studio, _| {
+            studio
+                .page_view(PageId::Ledger)
+                .expect("切换前台账页已挂载");
+            assert_eq!(studio.current_page(), PageId::Ledger);
+        });
+        studio.update(cx, |studio, cx| {
+            studio.switch_project("proj-b", cx);
+        });
+        cx.run_until_parked();
+        studio.update(cx, |studio, _| {
+            assert_eq!(studio.project_key(), Some("proj-b"));
+            assert!(
+                studio.page_view(PageId::Ledger).is_none(),
+                "切换后已挂载视图被清空"
+            );
+            assert!(studio.nav_stack().is_empty(), "切换后导航栈清空");
+            assert_eq!(studio.current_page(), PageId::Overview, "重建即回概览");
+            let labels: Vec<String> = crumbs::crumbs(&crumb_nodes(studio.nav_stack()))
+                .into_iter()
+                .map(|crumb| crumb.label)
+                .collect();
+            assert_eq!(labels, vec!["概览"], "面包屑回「概览」");
         });
     }
 }

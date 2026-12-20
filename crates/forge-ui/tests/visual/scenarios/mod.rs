@@ -20,6 +20,7 @@ use crate::harness::Scenario;
 scenario_modules!(
     titlebar,
     shell,
+    project_switch,
     skills,
     experts,
     diagrams,

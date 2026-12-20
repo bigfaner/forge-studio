@@ -25,6 +25,49 @@ pub enum ShellStatus {
     Workers,
 }
 
+/// 单项目三类计数（弹层行）：待裁决 = spec 待评审/待验收 + task 阻塞（不含
+/// bug，bug 单独红 pill）；运行中在 forge-dispatch 运行态读面落地前恒 0。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProjectCounts {
+    pub pending: u64,
+    pub bugs: u64,
+    pub running: u64,
+}
+
+/// 弹层行与壳聚合共用同一口径：壳的 pending = 单项目 pending + bugs 求和。
+/// 连接经 `SpecService` 传递（forge-ui 不直依赖 forge-db，锁不跨调用持有）。
+#[must_use]
+pub fn project_counts(specs: &SpecService, project_key: &str) -> ProjectCounts {
+    let shared = specs.shared_conn();
+    let bugs = BugService::from_parts(
+        Arc::clone(&shared),
+        Arc::new(SystemRunner),
+        Arc::new(SystemClock),
+    );
+    ProjectCounts {
+        pending: spec_pending(specs, project_key) + blocked_tasks(specs, project_key),
+        bugs: bug_open(&bugs, project_key),
+        running: 0,
+    }
+}
+
+fn blocked_tasks(specs: &SpecService, project_key: &str) -> u64 {
+    let shared = specs.shared_conn();
+    let Ok(guard) = shared.lock() else {
+        return 0;
+    };
+    task_stats(
+        &guard,
+        &TaskStatsInput {
+            project_key,
+            slug: None,
+        },
+    )
+    .map_or(0, |stats| {
+        stats.by_status.get("blocked").copied().unwrap_or(0)
+    })
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ShellCounts {
     pub pending: u64,
@@ -45,11 +88,6 @@ pub fn load_shell_counts(forge_root: &Path) -> ShellCounts {
         return zero;
     };
     let specs = SpecService::from_shared(Arc::clone(&conn));
-    let bugs = BugService::from_parts(
-        Arc::clone(&conn),
-        Arc::new(SystemRunner),
-        Arc::new(SystemClock),
-    );
     let keys = match conn.lock() {
         Ok(guard) => {
             let Ok(mut statement) =
@@ -69,23 +107,8 @@ pub fn load_shell_counts(forge_root: &Path) -> ShellCounts {
     };
     let mut pending = 0;
     for key in &keys {
-        pending += spec_pending(&specs, key);
-        // 锁边界：直接 SQL 读在独立短作用域内完成，kernel 服务自行取锁，不跨调用持有。
-        let blocked = match conn.lock() {
-            Ok(guard) => task_stats(
-                &guard,
-                &TaskStatsInput {
-                    project_key: key,
-                    slug: None,
-                },
-            )
-            .map_or(0, |stats| {
-                stats.by_status.get("blocked").copied().unwrap_or(0)
-            }),
-            Err(_) => 0,
-        };
-        pending += blocked;
-        pending += bug_open(&bugs, key);
+        let counts = project_counts(&specs, key);
+        pending += counts.pending + counts.bugs;
     }
     ShellCounts {
         pending,
