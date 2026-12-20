@@ -81,7 +81,41 @@ Markdown 预览中 ```mermaid 代码块的统一渲染入口：输入 mermaid �
 
 ## 5. 缓存与失效
 
-- 进程内全局 LRU 缓存（`cache.rs`），容量 64 条，存渲染产出的 `Arc<Image>`；命中直接复用同一 Arc，零字节拷贝、不重建 Image。
-- 缓存键三元组（`CacheKey`）：`source_hash`（源文本哈希）、`lib_version`（`DIAGRAMS_LIB_VERSION`）、`theme_hash`（全部主题 token + 字号的哈希）。任一变化即未命中，重新渲染。
+- 进程内全局 LRU 缓存（`cache.rs`），容量 64 条，存渲染产出的 `Arc<Image>`（Image 载体是 SVG 字节，不是光栅化位图）；命中直接复用同一 Arc，零字节拷贝、不重建 Image。
+- 缓存键三元组（`CacheKey`）：`source_hash`（源文本哈希）、`lib_version`（`DIAGRAMS_LIB_VERSION`）、`theme_hash`（全部主题 token + 字号的哈希）。任一变化即未命中，重新渲染。尺寸换算在读取时从缓存的 SVG 字节解析，`CacheKey` 不变。
 - 失效仅由键变化驱动：源文本修改、库版本（含补丁）变更、主题切换或字号变化。无 TTL，不做持久化——SVG 可由源文本确定性重建，进程重启即冷缓存。
 - 回退结果（不支持/失败/超限）不进缓存，每次重算。
+
+## 6. 尺寸契约与已知限制
+
+### 6.1 责任边界
+
+尺寸分两方承担，各管一段：
+
+| 责任方 | 职责 | 落点 |
+|:--|:--|:--|
+| 渲染器（vendor 补丁 forge.2 / forge.3） | viewBox 包住全部可见墨迹（含端点与边标签外沿、折行标签的整串单行占位），不裁切；输出固定像素 width/height + 完整 viewBox | `vendor/mermaid-rs-renderer/`（说明见 `FORGE-PATCHES.md`） |
+| 显示侧 | 只做适配：按容器宽在 `[min_w, max_w]` 内等比缩放，不猜尺寸、不重排、不重渲染 | `mod.rs::svg_element` + `sizing.rs` |
+
+`svg_size`（`render.rs`）从 SVG 头读固有尺寸：优先 width/height 属性，缺省时回落 viewBox 尾两个数——这正是渲染器「固定像素 + 完整 viewBox」契约的消费端。
+
+### 6.2 尺寸公式
+
+常量与公式全部在 `sizing.rs`：
+
+- 常量：`MAX_DISPLAY_WIDTH = 900.0`、`MIN_EFFECTIVE_FONT_PX = 11.0`、`DEFAULT_FONT_SIZE_PX = 16.0`（无显式字号时的回落值）。
+- 最小字号：`min_font_size` 取 SVG 中全部 `font-size` 值的最小正值，无则回落 `DEFAULT_FONT_SIZE_PX`。
+- 等效宽（字号下限对应的下限宽）：`inherent_w × MIN_EFFECTIVE_FONT_PX / min_font`——缩到此宽以下时显示字号将低于 11px。
+- 显示宽：先取 `min(inherent_w, MAX_DISPLAY_WIDTH)` 为上限，再与容器宽夹在等效宽与上限之间（字号下限可越过 900 上限，即 `floor_w > max_w` 时以下限为准）。
+- 高度封顶：显示高超过 `viewport_h × 0.8` 时按比例收窄显示宽，收窄不破字号下限；破不下限就让超高交给页面滚动（`HEIGHT_VIEWPORT_FRACTION`）。
+- 显示字号：`min_font × display_w / inherent_w`，随缩放同比例变化。
+
+### 6.3 已知限制
+
+SVG 按固有尺寸**一次性光栅化为位图**，显示侧只是对这张位图的等比缩放：
+
+- 缩小是降采样：缩得越小文字越虚。「11px 可读」靠走查取证，不靠公式保证。
+- 高密度屏上位图按 1.0× 光栅化，先天偏软，再缩小更差。
+- 光栅化有 8192px 上限，超宽图在光栅化阶段就会失真，与显示侧缩放无关。
+
+缓存层不得下沉到位图或预光栅化。
