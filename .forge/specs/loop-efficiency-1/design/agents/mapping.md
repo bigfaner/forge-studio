@@ -1,7 +1,7 @@
 # AGENTS.md 旧条目 → 新结构对照表
 
 改完后逐条核对：旧 `AGENTS.md` 每条规则在本表有且只有一个落点，语义不改写。
-本表已按 6.2（旧文取法：`git show 056437eee3f2a4d4a2dd332fea155f8f7bd7930d^:AGENTS.md`）逐条逐子句核对完毕。
+本表已按 6.2 及 disc-1 修订（旧文取法：`git show 056437eee3f2a4d4a2dd332fea155f8f7bd7930d^:AGENTS.md`）逐条逐子句核对完毕，结论：无丢失。
 
 ## 逐条落点（含条内子句）
 
@@ -23,16 +23,15 @@
 | 编码纪律 · 零测试后门与真机取证 | 组合根禁替身、默认关闭 ≠ 边界正确、进程外交互真机取证、逐行核对接线、失败收敛显式报错 | `coding.md` 正式路径零测试后门 + 红线 5 |
 | 编码纪律 · 跨平台与子进程 | 路径兼容、cfg 隔离、参数数组禁壳包装、CREATE_NO_WINDOW 整树回收 | `windows.md` 跨平台与子进程 + 红线 6 |
 | 编码纪律 · 跨平台条末句 | run-once、禁 `--watch` | `quality-gate.md` 质量门 |
-| 编码纪律 · 产品分层与界面硬约束 | 能力落程序与工具、WYSIWYG、中文字体本地化族名；「文档与工具冲突以工具为准」 | `coding.md` 产品分层（末句落 `fact-checking.md` 条 4） |
+| 编码纪律 · 产品分层与界面硬约束 | 能力落程序与工具、WYSIWYG、中文字体本地化族名（含内置字体族名）；「文档与工具冲突以工具为准」 | `coding.md` 产品分层（末句落 `fact-checking.md` 条 4） |
 | 提交纪律 · 走查与构建档位 | walkthrough 档位、取证加 release、debug panic 原因、FORGE_VISUAL_ONLY、FORGE_VISUAL_OUT 绝对路径 | `quality-gate.md` 构建档位 + 红线 7 |
 | 提交纪律 · 质量门 | gate 全绿、任务卡 `-p` 收窄、收尾全量、迭代 check/test、禁自设 TARGET_DIR、红项只复跑失败项、`cargo gate -h`/lints 入口 | `quality-gate.md` 质量门 |
 | 提交纪律 · 后台 cargo 编译 EIO | 持句柄、`ReplaceFileW EIO`、不重试等编译结束 | `quality-gate.md` 后台编译与文件锁 + `windows.md` PowerShell |
 | 提交纪律 · 提交信息归属键 | 首行形式、githooks/README、hooksPath 配置、`--no-verify` 绕过须写明原因 | `git.md` 提交归属键 + 红线 8 |
-| 提交纪律 · 分批提交 | 指名路径 add、禁夹带、禁 `add -f`、禁游离 HEAD、禁擅自合并 main（列清单+diffstat+回归证据+用户批准） | `git.md` 提交与分支 + 红线 8 |
+| 提交纪律 · 分批提交 | 指名路径 add、禁夹带、禁 `add -f`、禁游离 HEAD（对比历史用 `git show` / `git diff`，不直接 `git checkout <提交>`）、禁擅自合并 main（列清单+diffstat+回归证据+用户批准） | `git.md` 提交与分支 + 红线 8 |
 | 提交纪律 · 受保护 lint 文件 | 受保护清单、不得为红灯变绿放宽 | `git.md` 受保护文件 + 红线 8 |
 | 提交纪律 · 版本号 | 语义化、workspace version、rmcp 字面量、1.0 前 MINOR/PATCH 口径、三位数、单独成提交 | `git.md` 版本号 + 红线 9 |
-| 评审重点 1–4 | 范围/抽象/豁免审计；可红性+禁桩面自证、夹具生产可达+不靠内部态直读、归因三层落位；隐蔽后门；并发与热查询 | `review.md` |
-| AGENTS.local.md | 开发机专有路径不入 git | `windows.md` 开发机环境 + `AGENTS.md` 开头引用 |
+| 评审重点 1–4 | 范围/抽象/豁免审计（清晰自解释）；可红性+禁桩面自证、夹具生产可达（手工种入假绿）+不靠内部态直读、归因三层落位（不为凑绿擅动正式实现或删改既有断言）；隐蔽后门（不以开关形式隐藏在正式逻辑中，并发锁用临时文件库而非内存库）；并发与热查询 | `review.md` || AGENTS.local.md | 开发机专有路径不入 git | `windows.md` 开发机环境 + `AGENTS.md` 开头引用 |
 
 ## 核对结果
 
@@ -42,6 +41,10 @@
   - `quality-gate.md` 构建档位：补回 debug 拒跑原因「GPUI 在 debug 下渲染不代表真实画面」。
   - `coding.md` 注释：补回「避免过期注释误导人与 agent」。
   - `review.md`：补回「敷衍自说明要求」「骨架接入后及时清理预留项」「禁桩面自证」「不靠内部态直读短路」。
+  - disc-1 修订（6.2 按条对照漏掉的子句，逐子句重核后补回，语义不改写）：
+    - `review.md`×5：「是否**清晰**自解释」「（手工种入生产写不出来的行即假绿）」「不为凑绿擅动正式实现或删改既有断言」「且不得以开关形式隐藏在正式逻辑中」「（并发锁用临时文件库**而非内存库**）」。
+    - `git.md`：「不直接 `git checkout <提交>`」。
+    - `coding.md`：「或内置字体族名」。
 - 唯一表述收敛（无规则损失，见逐条表首两行）：旧开头段 dsh/其它 agent 的访问路径差异收敛为「各 agent 经 MCP 工具」。
 
 ## 新增条目（无旧对应，来自本轮效率分析）

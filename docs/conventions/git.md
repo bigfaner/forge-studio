@@ -8,7 +8,7 @@
 ## 提交与分支
 
 - 按逻辑单元分批提交，只 `git add` 指名路径，不夹带无关改动与超范围修改；禁止 `git add -f` 绕过 `.gitignore`。
-- **工作区 HEAD 恒挂在分支上，禁止游离 HEAD 下提交**：对比历史用 `git show` / `git diff`。
+- **工作区 HEAD 恒挂在分支上，禁止游离 HEAD 下提交**：对比历史用 `git show` / `git diff`，不直接 `git checkout <提交>`。
 - **禁止 agent 擅自将分支合并到 `main`**：合并前须列出 commit 清单、diffstat 与回归证据，经用户明示批准。
 
 <a id="protected"></a>
