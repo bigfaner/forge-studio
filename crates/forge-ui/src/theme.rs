@@ -1,0 +1,252 @@
+//! Studio 主题正本：全部取色的唯一来源。
+//!
+//! 主题字段映射见 `.forge/specs/studio-shell-common/design/ui-usage.md` §0.B；
+//! 例外色（类型调色板、四态高亮、状态三色）只从这里引用，页面模块不写裸 hex
+//! （`theme_hex_guard` 测试强制）。
+
+use gpui_kit::{App, Hsla, rgb};
+
+const STUDIO_THEME: &str = r##"{
+  "themes": [
+    {
+      "is_default": false,
+      "name": "Studio Light",
+      "mode": "light",
+      "font.size": 13,
+      "font.family": "Microsoft YaHei UI",
+      "mono_font.family": "Consolas",
+      "mono_font.size": 12,
+      "radius": 7,
+      "radius.lg": 10,
+      "colors": {
+        "background": "#f6f7f9",
+        "foreground": "#111827",
+        "border": "#e6e8ec",
+        "input.border": "#d4d8df",
+        "secondary.background": "#ffffff",
+        "secondary.hover.background": "#eef0f4",
+        "secondary.active.background": "#eaedf2",
+        "secondary.foreground": "#4b5563",
+        "accent.background": "#eef0f4",
+        "accent.foreground": "#111827",
+        "primary.background": "#111827",
+        "primary.hover.background": "#272f3f",
+        "primary.foreground": "#ffffff",
+        "button.background": "#ffffff",
+        "button.hover.background": "#eef0f4",
+        "button.active.background": "#eaedf2",
+        "button.foreground": "#4b5563",
+        "button.primary.background": "#111827",
+        "button.primary.hover.background": "#272f3f",
+        "button.primary.active.background": "#272f3f",
+        "button.primary.foreground": "#ffffff",
+        "muted.background": "#f3f4f6",
+        "muted.foreground": "#6b7280",
+        "popover.background": "#ffffff",
+        "popover.foreground": "#111827",
+        "title_bar.background": "#ffffff",
+        "title_bar.border": "#e6e8ec",
+        "sidebar.background": "#ffffff",
+        "sidebar.foreground": "#4b5563",
+        "sidebar.border": "#e6e8ec",
+        "sidebar.accent.background": "#eaedf2",
+        "sidebar.accent.foreground": "#111827",
+        "ring": "#111827",
+        "selection.background": "#eaedf2",
+        "list.active.background": "#eaedf2",
+        "list.hover.background": "#eef0f4",
+        "tab_bar.background": "#ffffff",
+        "tab_bar.segmented.background": "#f3f4f6",
+        "tab.active.background": "#ffffff",
+        "tab.active.foreground": "#111827",
+        "description_list.label.background": "#f3f4f6",
+        "description_list.label.foreground": "#6b7280",
+        "success.background": "#f0fdf4",
+        "success.foreground": "#15803d",
+        "success.hover.background": "#bbf7d0",
+        "button.success.background": "#16a34a",
+        "button.success.hover.background": "#15803d",
+        "button.success.foreground": "#ffffff",
+        "warning.background": "#fffbeb",
+        "warning.foreground": "#b45309",
+        "warning.hover.background": "#fde68a",
+        "button.warning.background": "#d97706",
+        "button.warning.hover.background": "#b45309",
+        "button.warning.foreground": "#ffffff",
+        "danger.background": "#fef2f2",
+        "danger.foreground": "#b91c1c",
+        "danger.hover.background": "#fecaca",
+        "button.danger.background": "#dc2626",
+        "button.danger.hover.background": "#b91c1c",
+        "button.danger.foreground": "#ffffff"
+      }
+    }
+  ]
+}"##;
+
+const STUDIO_THEME_NAME: &str = "Studio Light";
+
+#[expect(
+    clippy::expect_used,
+    reason = "启动期主题解析失败即无法渲染，直接中止进程"
+)]
+pub fn apply_studio_theme(cx: &mut App) {
+    use gpui_kit::component::theme::{Theme, ThemeRegistry};
+
+    ThemeRegistry::global_mut(cx)
+        .load_themes_from_str(STUDIO_THEME)
+        .expect("解析 studio 主题 JSON");
+    let config = std::rc::Rc::clone(&ThemeRegistry::global(cx).themes()[STUDIO_THEME_NAME]);
+    Theme::update(cx, |theme| theme.apply_config(&config));
+}
+
+/// 类型调色板：按类型排序序号取色（ui-usage §0.B）。
+pub const TYPE_PALETTE: [u32; 12] = [
+    0x25_63_eb, 0x7c_3a_ed, 0x08_91_b2, 0x05_96_69, 0xd9_77_06, 0xdc_26_26, 0xdb_27_77, 0x4f_46_e5,
+    0x0d_94_88, 0x93_33_ea, 0xca_8a_04, 0x65_a3_0d,
+];
+
+#[must_use]
+pub fn type_color(index: usize) -> Hsla {
+    rgb(TYPE_PALETTE[index % TYPE_PALETTE.len()]).into()
+}
+
+/// 四态高亮色对：`(边框, 底色)`，连线画布与节点卡共用（ui-usage §5）。
+pub mod hl {
+    pub const HL: (u32, u32) = (0x93_c5_fd, 0xf8_fb_ff);
+    pub const HL_PASS: (u32, u32) = (0x86_ef_ac, 0xf6_fe_f9);
+    pub const HL_WAIT: (u32, u32) = (0xfc_d3_4d, 0xff_fd_f5);
+    pub const HL_BLOCK: (u32, u32) = (0xfc_a5_a5, 0xff_f8_f8);
+}
+
+/// 状态三色（状态点）：有待裁决琥珀 / 运行与完成绿 / 失败与 Bug 红。
+pub const DOT_AMBER: u32 = 0xd9_77_06;
+pub const DOT_GREEN: u32 = 0x16_a3_4a;
+pub const DOT_RED: u32 = 0xdc_26_26;
+
+#[must_use]
+pub fn dot_color(dot: u32) -> Hsla {
+    rgb(dot).into()
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SoftPalette {
+    pub bg: Hsla,
+    pub border: Hsla,
+    pub text: Hsla,
+}
+
+fn soft(bg: u32, border: u32, text: u32) -> SoftPalette {
+    SoftPalette {
+        bg: rgb(bg).into(),
+        border: rgb(border).into(),
+        text: rgb(text).into(),
+    }
+}
+
+#[must_use]
+pub fn soft_green() -> SoftPalette {
+    soft(0xF0_FD_F4, 0xBB_F7_D0, 0x15_80_3D)
+}
+
+#[must_use]
+pub fn soft_amber() -> SoftPalette {
+    soft(0xFF_FB_EB, 0xFD_E6_8A, 0xB4_53_09)
+}
+
+#[must_use]
+pub fn soft_red() -> SoftPalette {
+    soft(0xFE_F2_F2, 0xFE_CA_CA, 0xB9_1C_1C)
+}
+
+#[must_use]
+pub fn soft_accent() -> SoftPalette {
+    soft(0xEF_F6_FF, 0xBD_DB_FE, 0x1D_4E_D8)
+}
+
+#[must_use]
+pub fn border_strong() -> Hsla {
+    rgb(0xD4_D8_DF).into()
+}
+
+/// 墨底白字 12px 悬浮提示的覆写（Styled refinement 盖过 Tooltip 默认 popover 配色）。
+pub fn ink_tooltip()
+-> impl Fn(gpui_kit::component::tooltip::Tooltip) -> gpui_kit::component::tooltip::Tooltip {
+    |tooltip| {
+        use gpui_kit::Styled as _;
+        tooltip
+            .bg(rgb(0x11_18_27))
+            .text_color(rgb(0xff_ff_ff))
+            .text_size(gpui_kit::px(12.))
+    }
+}
+
+#[cfg(test)]
+mod theme_hex_guard {
+    use std::path::Path;
+
+    fn page_sources() -> Vec<std::path::PathBuf> {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(&src).expect("读 src 目录") {
+            let path = entry.expect("src 条目").path();
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if name.ends_with("_page.rs") || name == "shell.rs" {
+                files.push(path);
+            }
+        }
+        let pages = src.join("pages");
+        if pages.is_dir() {
+            for entry in walk(&pages) {
+                files.push(entry);
+            }
+        }
+        files
+    }
+
+    fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(dir).expect("读 pages 目录") {
+            let path = entry.expect("pages 条目").path();
+            if path.is_dir() {
+                files.extend(walk(&path));
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                files.push(path);
+            }
+        }
+        files
+    }
+
+    fn bare_hex_hits(source: &str) -> Vec<&str> {
+        let is_hex = |b: u8| b.is_ascii_hexdigit();
+        let mut hits = Vec::new();
+        let bytes = source.as_bytes();
+        for (ix, _) in source.char_indices() {
+            let (prefix_len, hex_len) = if bytes[ix..].starts_with(b"0x") {
+                (2usize, 6usize)
+            } else if bytes[ix] == b'#' {
+                (1usize, 6usize)
+            } else {
+                continue;
+            };
+            let hex = ix + prefix_len..ix + prefix_len + hex_len;
+            if hex.end <= bytes.len() && bytes[hex.clone()].iter().all(|&b| is_hex(b)) {
+                hits.push(&source[ix..hex.end]);
+            }
+        }
+        hits
+    }
+
+    #[test]
+    fn page_modules_carry_no_bare_hex_colors() {
+        for path in page_sources() {
+            let source = std::fs::read_to_string(&path).expect("读页面源码");
+            let hits = bare_hex_hits(&source);
+            assert!(
+                hits.is_empty(),
+                "页面模块 {} 不得写裸 hex 颜色，取色一律出自 theme.rs：{hits:?}",
+                path.display()
+            );
+        }
+    }
+}

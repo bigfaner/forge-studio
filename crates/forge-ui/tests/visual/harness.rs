@@ -186,7 +186,7 @@ fn color_near(actual: image::Rgba<u8>, expected: Rgb) -> bool {
         .zip([expected.0, expected.1, expected.2])
         .all(|(&got, want)| i32::from(got).abs_diff(i32::from(want)) <= 12)
 }
-fn frame(window: &mut Window, cx: &mut App) {
+pub(crate) fn frame(window: &mut Window, cx: &mut App) {
     window.refresh();
     window.draw(cx).clear(cx);
 }
@@ -450,7 +450,13 @@ fn bounds_document(window: &Window) -> serde_json::Value {
     })
 }
 
-fn snapshot(window: &mut Window, cx: &mut App, out: &Path, scenario: &str, name: &str) -> PathBuf {
+pub(crate) fn snapshot(
+    window: &mut Window,
+    cx: &mut App,
+    out: &Path,
+    scenario: &str,
+    name: &str,
+) -> PathBuf {
     frame(window, cx);
     let image = window
         .render_to_image()
