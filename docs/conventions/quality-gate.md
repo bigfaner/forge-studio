@@ -15,7 +15,7 @@
 
 - 质量门的执行单位是改动面，不是任务数：任务卡内用 `cargo gate --changed`（反向依赖闭包，含消费本改动的下游 crate 的 golden 与快照）；手点 `-p <crate>` 只在确知无下游消费时用。全量门禁只在整批收口或合并点跑一次。
 - 提交前跑 `cargo gate` 全绿；任务循环收尾跑一次不带参数的全量。
-- **结果只看末行标记** `GATE RESULT: PASSED|FAILED`，不读管道后的退出码（详见 `lints/README.md`「结果读取协议」）。
+- **结果只看末行标记** `GATE RESULT: PASSED|FAILED`，不读管道后的退出码（详见 `lints/README.md`「结果读取协议」）。红时末行同时带 `| 只复跑：<命令> ;; <命令>`，照抄其中的命令复跑，不整套重跑。
 - **gate 有红项时只复跑汇总列出的失败项：先修并复跑廉价项（forge-lints / ast-grep / comment-density / fmt），再复跑其余失败项**，修一组跑一组；不读输出整套重跑属无效动作。
 - 质量门与任务一律 run-once，禁用 `--watch`。
 - 迭代中只用 `cargo check -p` 与 `cargo test -p <crate> <过滤>`，不跑全量；不自设 `CARGO_TARGET_DIR`。

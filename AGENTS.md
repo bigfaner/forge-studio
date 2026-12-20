@@ -29,6 +29,7 @@ context: ["CONVENTIONS=docs/conventions/quality-gate.md#walkthrough,docs/convent
 | 引用参照仓库、真实库、gpui-kit，或工具结果与文档冲突 | `docs/conventions/fact-checking.md` | scope 含 `tests/real_db_*`、引用 dsh-forge |
 | 写代码、改 crate 结构、迁移、事务、错误码 | `docs/conventions/coding.md#migration` | scope 含 `migrations.rs` |
 | | `docs/conventions/coding.md#comments` | 其余任何代码改动 |
+| 写测试、夹具、走查数据 | `docs/conventions/coding.md#test-deps` | scope 含 `tests/` |
 | 跑质量门、走查、出截图、性能取证 | `docs/conventions/quality-gate.md#walkthrough` | tiers 含 ui |
 | | `docs/conventions/quality-gate.md#gate` | scope 含 `lints/` |
 | 提交、分支、合并、改受保护文件、升版本 | `docs/conventions/git.md#protected` | scope 含根 `Cargo.toml`、`clippy.toml`、`lints/`、`githooks/` |

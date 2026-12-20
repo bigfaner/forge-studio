@@ -10,6 +10,7 @@
 
 - 禁用自动变量与只读变量名作变量名：`$home`（与只读 `$HOME` 同名，大小写不敏感）、`$PID`、`$PSItem` 等——`Remove-Item $home` 会指向用户目录。
 - 读写 UTF-8 文件用 `[IO.File]::ReadAllLines/WriteAllLines` + `UTF8Encoding($false)`；`Get-Content` 默认编码会写坏中文。
+- 不用 pwsh 整文件重写源码（`Set-Content` / `Out-File` 覆盖 `.rs`）：编码与换行会被改坏。整文件改写用 write 工具，局部改动用 edit 工具。
 - 函数名避开别名（如 `r` = Invoke-History）；here-string 内不写 `$(if …)`。
 - 跑 `cargo gate` 等长命令不要用 `| Select-Object` 等管道截断输出——管道会吞掉 `$LASTEXITCODE`（绿跑记 exit 1，导致重复整套重跑）。固定写法：
 
