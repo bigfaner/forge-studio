@@ -1,5 +1,7 @@
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use gpui_kit::Image;
 
 const CAPACITY: usize = 64;
 
@@ -12,21 +14,21 @@ pub struct CacheKey {
 
 #[derive(Debug, Default)]
 pub struct LruCache {
-    map: HashMap<CacheKey, String>,
+    map: HashMap<CacheKey, Arc<Image>>,
     order: VecDeque<CacheKey>,
 }
 
 impl LruCache {
-    pub fn get(&mut self, key: &CacheKey) -> Option<&str> {
+    pub fn get(&mut self, key: &CacheKey) -> Option<Arc<Image>> {
         if !self.map.contains_key(key) {
             return None;
         }
         self.touch(key);
-        self.map.get(key).map(String::as_str)
+        self.map.get(key).cloned()
     }
 
-    pub fn put(&mut self, key: CacheKey, svg: String) {
-        let replaced = self.map.insert(key, svg).is_some();
+    pub fn put(&mut self, key: CacheKey, image: Arc<Image>) {
+        let replaced = self.map.insert(key, image).is_some();
         if replaced {
             self.touch(&key);
             return;
@@ -53,19 +55,22 @@ fn cache() -> &'static Mutex<LruCache> {
     CACHE.get_or_init(|| Mutex::new(LruCache::default()))
 }
 
-pub fn get(key: &CacheKey) -> Option<String> {
+#[must_use]
+pub fn get(key: &CacheKey) -> Option<Arc<Image>> {
     let mut guard = cache().lock().ok()?;
-    guard.get(key).map(str::to_owned)
+    guard.get(key)
 }
 
-pub fn put(key: CacheKey, svg: String) {
+pub fn put(key: CacheKey, image: Arc<Image>) {
     if let Ok(mut guard) = cache().lock() {
-        guard.put(key, svg);
+        guard.put(key, image);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::{Image, ImageFormat};
+
     use super::*;
 
     fn key(n: u64) -> CacheKey {
@@ -76,24 +81,39 @@ mod tests {
         }
     }
 
+    fn image(n: u64) -> Arc<Image> {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Svg,
+            format!("<svg>{n}</svg>").into_bytes(),
+        ))
+    }
+
+    fn assert_same_image(hit: Option<Arc<Image>>, expected: &Arc<Image>) {
+        let hit = hit.expect("expected a cache hit");
+        assert!(Arc::ptr_eq(&hit, expected));
+    }
+
     #[test]
     fn evicts_least_recently_used_beyond_capacity() {
         let mut cache = LruCache::default();
         for n in 0..CAPACITY as u64 {
-            cache.put(key(n), format!("svg-{n}"));
+            cache.put(key(n), image(n));
         }
-        assert_eq!(cache.get(&key(0)), Some("svg-0"));
-        cache.put(key(CAPACITY as u64), "svg-new".to_owned());
-        assert_eq!(cache.get(&key(1)), None);
-        assert_eq!(cache.get(&key(0)), Some("svg-0"));
-        assert_eq!(cache.get(&key(CAPACITY as u64)), Some("svg-new"));
+        let evicted = image(0);
+        cache.put(key(0), Arc::clone(&evicted));
+        let newcomer = image(CAPACITY as u64);
+        cache.put(key(CAPACITY as u64), Arc::clone(&newcomer));
+        assert!(cache.get(&key(1)).is_none());
+        assert_same_image(cache.get(&key(0)), &evicted);
+        assert_same_image(cache.get(&key(CAPACITY as u64)), &newcomer);
     }
 
     #[test]
     fn miss_on_changed_source_or_version_or_theme() {
         let mut cache = LruCache::default();
-        cache.put(key(1), "svg".to_owned());
-        assert_eq!(cache.get(&key(1)), Some("svg"));
+        let cached = image(1);
+        cache.put(key(1), Arc::clone(&cached));
+        assert_same_image(cache.get(&key(1)), &cached);
         assert!(cache.get(&key(2)).is_none());
         let version_changed = CacheKey {
             lib_version: "other",
@@ -105,5 +125,17 @@ mod tests {
         };
         assert!(cache.get(&version_changed).is_none());
         assert!(cache.get(&theme_changed).is_none());
+    }
+
+    #[test]
+    fn repeated_hits_return_the_same_arc_without_rebuilding_image() {
+        let key = key(1);
+        let image = image(1);
+        let mut cache = LruCache::default();
+        cache.put(key, Arc::clone(&image));
+        let first = cache.get(&key).expect("first hit");
+        let second = cache.get(&key).expect("second hit");
+        assert!(Arc::ptr_eq(&first, &second));
+        assert!(Arc::ptr_eq(&first, &image));
     }
 }

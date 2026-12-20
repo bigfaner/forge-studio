@@ -32,7 +32,7 @@ pub fn render(cx: &App, source: &str) -> AnyElement {
         theme_hash: theme.token_hash(),
     };
     if let Some(cached) = cache_get(&key) {
-        return svg_element(&cached);
+        return svg_element(cached);
     }
     match classify(source) {
         Verdict::Unsupported(reason) => {
@@ -40,8 +40,9 @@ pub fn render(cx: &App, source: &str) -> AnyElement {
         }
         Verdict::Supported | Verdict::KnownFlawed => match render_svg(source, &theme) {
             Ok(svg) => {
-                cache_put(key, svg.clone());
-                svg_element(&svg)
+                let image = Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()));
+                cache_put(key, Arc::clone(&image));
+                svg_element(image)
             }
             Err(reason) => fallback_element(cx, source, &reason),
         },
@@ -63,14 +64,16 @@ fn hash(source: &str) -> u64 {
     hasher.finish()
 }
 
-fn svg_element(svg: &str) -> AnyElement {
-    let image = Image::from_bytes(ImageFormat::Svg, svg.as_bytes().to_vec());
-    let (width, height) = svg_size(svg);
+fn svg_element(image: Arc<Image>) -> AnyElement {
+    let (width, height) = match std::str::from_utf8(&image.bytes) {
+        Ok(svg) => svg_size(svg),
+        Err(_) => svg_size(""),
+    };
     div()
         .id("diagram-scroll")
         .overflow_x_scrollbar()
         .child(
-            img(Arc::new(image))
+            img(image)
                 .min_w(px(width))
                 .w_full()
                 .aspect_ratio(width / height)
@@ -82,10 +85,29 @@ fn svg_element(svg: &str) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::diagrams::render::WARMUP_SOURCE;
 
     #[test]
     fn source_hash_is_stable_per_source() {
         assert_eq!(hash("flowchart"), hash("flowchart"));
         assert_ne!(hash("flowchart"), hash("flowchart "));
+    }
+
+    #[gpui_kit::test]
+    fn repeated_renders_of_same_source_share_one_cached_image(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx: &mut App| {
+            gpui_kit::init(cx);
+            crate::apply_studio_theme(cx);
+            let _ = render(cx, WARMUP_SOURCE);
+            let key = CacheKey {
+                source_hash: hash(WARMUP_SOURCE),
+                lib_version: DIAGRAMS_LIB_VERSION,
+                theme_hash: DiagramTheme::from_app(cx).token_hash(),
+            };
+            let first = cache_get(&key).expect("first render fills cache");
+            let _ = render(cx, WARMUP_SOURCE);
+            let second = cache_get(&key).expect("second render keeps cache entry");
+            assert!(Arc::ptr_eq(&first, &second));
+        });
     }
 }

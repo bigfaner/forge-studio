@@ -81,7 +81,7 @@ Markdown 预览中 ```mermaid 代码块的统一渲染入口：输入 mermaid �
 
 ## 5. 缓存与失效
 
-- 进程内全局 LRU 缓存（`cache.rs`），容量 64 条，存渲染产出的 SVG 字符串；命中即跳过分类与渲染。
+- 进程内全局 LRU 缓存（`cache.rs`），容量 64 条，存渲染产出的 `Arc<Image>`；命中直接复用同一 Arc，零字节拷贝、不重建 Image。
 - 缓存键三元组（`CacheKey`）：`source_hash`（源文本哈希）、`lib_version`（`DIAGRAMS_LIB_VERSION`）、`theme_hash`（全部主题 token + 字号的哈希）。任一变化即未命中，重新渲染。
 - 失效仅由键变化驱动：源文本修改、库版本（含补丁）变更、主题切换或字号变化。无 TTL，不做持久化——SVG 可由源文本确定性重建，进程重启即冷缓存。
 - 回退结果（不支持/失败/超限）不进缓存，每次重算。
