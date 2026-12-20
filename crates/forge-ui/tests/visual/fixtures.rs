@@ -36,6 +36,9 @@ use forge_task::list::{
 use forge_task::machines::TaskStatus;
 use forge_task::transition::{TransitionInput, transition_human};
 
+#[path = "fixtures/scale.rs"]
+pub(crate) mod scale;
+
 pub(crate) const FIX_PROJECT_KEY: &str = "studio-fixtures";
 pub(crate) const FIX_PROJECT_KEY_B: &str = "studio-fixtures-b";
 pub(crate) const FIX_TASK_CHAIN_SLUG: &str = "fx-chain";
