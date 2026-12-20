@@ -332,6 +332,640 @@ fn assert_text_within_root_view_box(svg: &str) {
     );
 }
 
+#[derive(Debug, Clone, Copy)]
+struct SamplePoint {
+    x: f64,
+    y: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RoundedRect {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    corner_radius: f64,
+}
+
+impl RoundedRect {
+    fn contains(&self, point: &SamplePoint) -> bool {
+        self.contains_with_slack(point, 0.)
+    }
+
+    fn contains_with_slack(&self, point: &SamplePoint, slack: f64) -> bool {
+        if point.x < self.x - slack
+            || point.x > self.x + self.width + slack
+            || point.y < self.y - slack
+            || point.y > self.y + self.height + slack
+        {
+            return false;
+        }
+        let radius = self
+            .corner_radius
+            .min(self.width / 2.)
+            .min(self.height / 2.);
+        if radius <= 0. {
+            return true;
+        }
+        let clamped_x = point.x.clamp(self.x + radius, self.x + self.width - radius);
+        let clamped_y = point
+            .y
+            .clamp(self.y + radius, self.y + self.height - radius);
+        let dx = point.x - clamped_x;
+        let dy = point.y - clamped_y;
+        dx * dx + dy * dy <= (radius + slack) * (radius + slack)
+    }
+}
+
+fn space_bounded_attr<'a>(attributes: &'a str, name: &str) -> Option<&'a str> {
+    let pattern = format!(" {name}=\"");
+    let start = attributes.find(&pattern)? + pattern.len();
+    let rest = &attributes[start..];
+    Some(rest.split('"').next().unwrap_or(""))
+}
+
+fn numeric_attr(attributes: &str, name: &str) -> Option<f64> {
+    space_bounded_attr(attributes, name).and_then(|value| value.trim().parse().ok())
+}
+
+struct RectRecord {
+    rect: RoundedRect,
+    edge_id: Option<String>,
+    semi_transparent: bool,
+    stroked_opaque: bool,
+    canvas_backdrop: bool,
+}
+
+fn svg_rect_records(svg: &str) -> Vec<RectRecord> {
+    shapes(svg, "rect")
+        .iter()
+        .map(|shape| {
+            let semi_transparent = space_bounded_attr(&shape.attributes, "fill-opacity").is_some()
+                || space_bounded_attr(&shape.attributes, "opacity").is_some();
+            let fill = space_bounded_attr(&shape.attributes, "fill");
+            let stroke = space_bounded_attr(&shape.attributes, "stroke");
+            let x = numeric_attr(&shape.attributes, "x").unwrap_or(0.);
+            let y = numeric_attr(&shape.attributes, "y").unwrap_or(0.);
+            RectRecord {
+                rect: RoundedRect {
+                    x,
+                    y,
+                    width: numeric_attr(&shape.attributes, "width").unwrap_or(0.),
+                    height: numeric_attr(&shape.attributes, "height").unwrap_or(0.),
+                    corner_radius: numeric_attr(&shape.attributes, "rx").unwrap_or(0.),
+                },
+                edge_id: space_bounded_attr(&shape.attributes, "data-edge-id").map(str::to_owned),
+                semi_transparent,
+                stroked_opaque: fill.is_some()
+                    && fill != Some("none")
+                    && stroke.is_some()
+                    && stroke != Some("none")
+                    && !semi_transparent,
+                canvas_backdrop: x == 0. && y == 0.,
+            }
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy)]
+enum PathSegment {
+    Line {
+        from: SamplePoint,
+        to: SamplePoint,
+    },
+    Quadratic {
+        from: SamplePoint,
+        control: SamplePoint,
+        to: SamplePoint,
+    },
+    Cubic {
+        from: SamplePoint,
+        control_a: SamplePoint,
+        control_b: SamplePoint,
+        to: SamplePoint,
+    },
+}
+
+impl PathSegment {
+    fn start(&self) -> SamplePoint {
+        match *self {
+            PathSegment::Line { from, .. }
+            | PathSegment::Quadratic { from, .. }
+            | PathSegment::Cubic { from, .. } => from,
+        }
+    }
+
+    fn end(&self) -> SamplePoint {
+        match *self {
+            PathSegment::Line { to, .. }
+            | PathSegment::Quadratic { to, .. }
+            | PathSegment::Cubic { to, .. } => to,
+        }
+    }
+
+    fn length(&self) -> f64 {
+        match *self {
+            PathSegment::Line { from, to } => point_distance(from, to),
+            PathSegment::Quadratic { from, control, to } => {
+                point_distance(from, control) + point_distance(control, to)
+            }
+            PathSegment::Cubic {
+                from,
+                control_a,
+                control_b,
+                to,
+            } => {
+                point_distance(from, control_a)
+                    + point_distance(control_a, control_b)
+                    + point_distance(control_b, to)
+            }
+        }
+    }
+
+    fn point_at(&self, t: f64) -> SamplePoint {
+        match *self {
+            PathSegment::Line { from, to } => lerp_point(from, to, t),
+            PathSegment::Quadratic { from, control, to } => SamplePoint {
+                x: quadratic_bezier(from.x, control.x, to.x, t),
+                y: quadratic_bezier(from.y, control.y, to.y, t),
+            },
+            PathSegment::Cubic {
+                from,
+                control_a,
+                control_b,
+                to,
+            } => SamplePoint {
+                x: cubic_bezier(from.x, control_a.x, control_b.x, to.x, t),
+                y: cubic_bezier(from.y, control_a.y, control_b.y, to.y, t),
+            },
+        }
+    }
+}
+
+fn point_distance(from: SamplePoint, to: SamplePoint) -> f64 {
+    ((to.x - from.x).powi(2) + (to.y - from.y).powi(2)).sqrt()
+}
+
+fn lerp_point(from: SamplePoint, to: SamplePoint, t: f64) -> SamplePoint {
+    SamplePoint {
+        x: from.x + (to.x - from.x) * t,
+        y: from.y + (to.y - from.y) * t,
+    }
+}
+
+fn quadratic_bezier(from: f64, control: f64, to: f64, t: f64) -> f64 {
+    let inverse = 1. - t;
+    inverse * inverse * from + 2. * inverse * t * control + t * t * to
+}
+
+fn cubic_bezier(from: f64, control_a: f64, control_b: f64, to: f64, t: f64) -> f64 {
+    let inverse = 1. - t;
+    inverse * inverse * inverse * from
+        + 3. * inverse * inverse * t * control_a
+        + 3. * inverse * t * t * control_b
+        + t * t * t * to
+}
+
+fn parse_coord_pair(token: &str) -> Option<SamplePoint> {
+    let (x, y) = token.split_once(',')?;
+    Some(SamplePoint {
+        x: x.trim().parse().ok()?,
+        y: y.trim().parse().ok()?,
+    })
+}
+
+fn path_command_token(token: &str) -> Option<char> {
+    let mut chars = token.chars();
+    let first = chars.next()?;
+    (chars.next().is_none() && first.is_ascii_uppercase()).then_some(first)
+}
+
+fn emit_path_command(
+    command: char,
+    points: &[SamplePoint],
+    position: &mut Option<SamplePoint>,
+) -> Vec<PathSegment> {
+    let mut segments = Vec::new();
+    match command {
+        'M' => {
+            *position = points.first().copied();
+        }
+        'L' => {
+            for point in points {
+                if let Some(from) = *position {
+                    segments.push(PathSegment::Line { from, to: *point });
+                }
+                *position = Some(*point);
+            }
+        }
+        'Q' => {
+            for pair in points.chunks(2) {
+                if pair.len() == 2
+                    && let Some(from) = *position
+                {
+                    segments.push(PathSegment::Quadratic {
+                        from,
+                        control: pair[0],
+                        to: pair[1],
+                    });
+                    *position = Some(pair[1]);
+                }
+            }
+        }
+        'C' => {
+            for triple in points.chunks(3) {
+                if triple.len() == 3
+                    && let Some(from) = *position
+                {
+                    segments.push(PathSegment::Cubic {
+                        from,
+                        control_a: triple[0],
+                        control_b: triple[1],
+                        to: triple[2],
+                    });
+                    *position = Some(triple[2]);
+                }
+            }
+        }
+        _ => {}
+    }
+    segments
+}
+
+fn parse_path_segments(d: &str) -> Vec<PathSegment> {
+    let mut segments = Vec::new();
+    let mut position: Option<SamplePoint> = None;
+    let mut command = ' ';
+    let mut pending: Vec<SamplePoint> = Vec::new();
+    for token in d.split_whitespace() {
+        if let Some(next) = path_command_token(token) {
+            if command != ' ' {
+                segments.extend(emit_path_command(command, &pending, &mut position));
+            }
+            command = next;
+            pending.clear();
+        } else if let Some(point) = parse_coord_pair(token) {
+            pending.push(point);
+        }
+    }
+    if command != ' ' {
+        segments.extend(emit_path_command(command, &pending, &mut position));
+    }
+    segments
+}
+
+const MIN_SAMPLE_INTERVALS_PER_SEGMENT: usize = 7;
+const DEGRADED_SAMPLE_INTERVALS_PER_SEGMENT: usize = 1;
+const MAX_SAMPLE_STEP_PX: f64 = 32.;
+const EDGE_ANCHOR_SLACK_PX: f64 = 2.;
+const LABEL_ZONE_PADDING_PX: f64 = 2.;
+
+#[derive(Debug, Clone, Copy)]
+enum SamplingDensity {
+    Full,
+    Degraded,
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "段长换算只用于加密采样，截断只会减少加密、不影响每段 ≥8 点的下限"
+)]
+#[expect(
+    clippy::cast_sign_loss,
+    reason = "length_steps 已先经 max(0.) 收敛为非负，符号损失不可能发生"
+)]
+fn sample_interval_count(segment: &PathSegment, density: SamplingDensity) -> usize {
+    match density {
+        SamplingDensity::Full => {
+            let length_steps = (segment.length() / MAX_SAMPLE_STEP_PX).ceil();
+            MIN_SAMPLE_INTERVALS_PER_SEGMENT.max(length_steps.max(0.) as usize)
+        }
+        SamplingDensity::Degraded => DEGRADED_SAMPLE_INTERVALS_PER_SEGMENT,
+    }
+}
+
+#[expect(clippy::cast_precision_loss, reason = "采样点序号转 f64 计算 t 参数")]
+fn sample_segment(segment: &PathSegment, density: SamplingDensity) -> Vec<SamplePoint> {
+    let intervals = sample_interval_count(segment, density);
+    (0..=intervals)
+        .map(|step| segment.point_at(step as f64 / intervals as f64))
+        .collect()
+}
+
+struct EdgeGeometry {
+    id: String,
+    start: SamplePoint,
+    end: SamplePoint,
+    segments: Vec<PathSegment>,
+}
+
+fn svg_edge_paths(svg: &str) -> Vec<EdgeGeometry> {
+    shapes(svg, "path")
+        .iter()
+        .filter(|shape| space_bounded_attr(&shape.attributes, "class") == Some("edgePath"))
+        .filter_map(|shape| {
+            let d = space_bounded_attr(&shape.attributes, "d")?;
+            let segments = parse_path_segments(d);
+            let start = segments.first()?.start();
+            let end = segments.last()?.end();
+            let id = space_bounded_attr(&shape.attributes, "data-edge-id")?.to_owned();
+            Some(EdgeGeometry {
+                id,
+                start,
+                end,
+                segments,
+            })
+        })
+        .collect()
+}
+
+fn edge_label_text_zones(svg: &str, label_anchor_rects: &[RoundedRect]) -> Vec<RoundedRect> {
+    text_nodes(svg)
+        .iter()
+        .filter_map(|text| {
+            let x = text.attr("x")?;
+            let y = text.attr("y")?;
+            let anchor_point = SamplePoint { x, y };
+            let anchored = label_anchor_rects
+                .iter()
+                .any(|rect| rect.contains(&anchor_point));
+            if !anchored {
+                return None;
+            }
+            let (left, right) = anchored_span(x, text.estimated_width(), &text.anchor());
+            let font_size = text.font_size();
+            Some(RoundedRect {
+                x: left - LABEL_ZONE_PADDING_PX,
+                y: y - font_size - LABEL_ZONE_PADDING_PX,
+                width: right - left + 2. * LABEL_ZONE_PADDING_PX,
+                height: font_size * 1.2 + 2. * LABEL_ZONE_PADDING_PX,
+                corner_radius: 0.,
+            })
+        })
+        .collect()
+}
+
+#[derive(Debug)]
+struct NodeCrossing {
+    edge_id: String,
+    node: RoundedRect,
+    point: SamplePoint,
+}
+
+fn anchored_node_indices(edge: &EdgeGeometry, nodes: &[RoundedRect]) -> Vec<usize> {
+    nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, node)| {
+            node.contains_with_slack(&edge.start, EDGE_ANCHOR_SLACK_PX)
+                || node.contains_with_slack(&edge.end, EDGE_ANCHOR_SLACK_PX)
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
+fn crossings_at_point(
+    edge_id: &str,
+    point: SamplePoint,
+    nodes: &[RoundedRect],
+    anchored: &[usize],
+    exclusion_zones: &[RoundedRect],
+) -> Vec<NodeCrossing> {
+    if exclusion_zones.iter().any(|zone| zone.contains(&point)) {
+        return Vec::new();
+    }
+    nodes
+        .iter()
+        .enumerate()
+        .filter(|(index, node)| !anchored.contains(index) && node.contains(&point))
+        .map(|(_, node)| NodeCrossing {
+            edge_id: edge_id.to_owned(),
+            node: *node,
+            point,
+        })
+        .collect()
+}
+
+fn node_crossings(
+    edges: &[EdgeGeometry],
+    nodes: &[RoundedRect],
+    exclusion_zones: &[RoundedRect],
+    density: SamplingDensity,
+) -> Vec<NodeCrossing> {
+    let mut crossings = Vec::new();
+    for edge in edges {
+        let anchored = anchored_node_indices(edge, nodes);
+        for segment in &edge.segments {
+            for point in sample_segment(segment, density) {
+                crossings.extend(crossings_at_point(
+                    &edge.id,
+                    point,
+                    nodes,
+                    &anchored,
+                    exclusion_zones,
+                ));
+            }
+        }
+    }
+    crossings
+}
+
+fn svg_node_crossing_reports(svg: &str, density: SamplingDensity) -> Vec<String> {
+    let records = svg_rect_records(svg);
+    let node_rects: Vec<RoundedRect> = records
+        .iter()
+        .filter(|record| record.stroked_opaque && !record.canvas_backdrop)
+        .map(|record| record.rect)
+        .collect();
+    let exclusion_zones: Vec<RoundedRect> = records
+        .iter()
+        .filter(|record| {
+            (record.semi_transparent || record.edge_id.is_some()) && !record.canvas_backdrop
+        })
+        .map(|record| record.rect)
+        .collect();
+    let label_anchor_rects: Vec<RoundedRect> = records
+        .iter()
+        .filter(|record| record.edge_id.is_some() && !record.canvas_backdrop)
+        .map(|record| record.rect)
+        .collect();
+    let mut zones = exclusion_zones;
+    zones.extend(edge_label_text_zones(svg, &label_anchor_rects));
+    let edges = svg_edge_paths(svg);
+    node_crossings(&edges, &node_rects, &zones, density)
+        .iter()
+        .map(|crossing| {
+            format!(
+                "边 {} 采样点 ({:.2},{:.2}) 落在节点 rect [{:.2},{:.2} w {:.2} h {:.2} rx {:.2}] 内",
+                crossing.edge_id,
+                crossing.point.x,
+                crossing.point.y,
+                crossing.node.x,
+                crossing.node.y,
+                crossing.node.width,
+                crossing.node.height,
+                crossing.node.corner_radius
+            )
+        })
+        .collect()
+}
+
+fn straight_edge(id: &str, from: (f64, f64), to: (f64, f64)) -> EdgeGeometry {
+    let start = SamplePoint {
+        x: from.0,
+        y: from.1,
+    };
+    let end = SamplePoint { x: to.0, y: to.1 };
+    EdgeGeometry {
+        id: id.to_owned(),
+        start,
+        end,
+        segments: vec![PathSegment::Line {
+            from: start,
+            to: end,
+        }],
+    }
+}
+
+fn crossing_fixture() -> (EdgeGeometry, RoundedRect) {
+    (
+        straight_edge("edge-0", (0., 50.), (200., 50.)),
+        RoundedRect {
+            x: 80.,
+            y: 20.,
+            width: 40.,
+            height: 60.,
+            corner_radius: 3.,
+        },
+    )
+}
+
+#[test]
+#[expect(
+    clippy::float_cmp,
+    reason = "d 字面量坐标是精确十进制数，解析结果按精确相等锁定"
+)]
+fn parse_path_segments_covers_line_quadratic_cubic() {
+    let segments = parse_path_segments("M 0,0 L 10,0 Q 14,0 14,4 C 14,8 10,10 6,10");
+    assert_eq!(segments.len(), 3);
+    assert!(
+        matches!(&segments[0], PathSegment::Line { from, to }
+            if from.x == 0. && from.y == 0. && to.x == 10. && to.y == 0.),
+        "首段应为 Line"
+    );
+    assert!(
+        matches!(&segments[1], PathSegment::Quadratic { control, .. }
+            if control.x == 14. && control.y == 0.),
+        "次段应为 Quadratic"
+    );
+    assert!(
+        matches!(&segments[2], PathSegment::Cubic { to, .. } if to.x == 6. && to.y == 10.),
+        "末段应为 Cubic"
+    );
+    let polyline = parse_path_segments("M 0,0 L 5,5 L 10,0");
+    assert_eq!(polyline.len(), 2);
+    assert_eq!(polyline[1].end().x, 10.);
+}
+
+#[test]
+fn rounded_rect_hit_respects_corner_radius() {
+    let rect = RoundedRect {
+        x: 0.,
+        y: 0.,
+        width: 10.,
+        height: 10.,
+        corner_radius: 3.,
+    };
+    assert!(rect.contains(&SamplePoint { x: 5., y: 0. }));
+    assert!(rect.contains(&SamplePoint { x: 1., y: 1. }));
+    assert!(
+        !rect.contains(&SamplePoint { x: 0.5, y: 0.5 }),
+        "圆角象限内距圆心超出半径不应命中"
+    );
+    assert!(!rect.contains(&SamplePoint { x: 11., y: 5. }));
+    let sharp = RoundedRect {
+        corner_radius: 0.,
+        ..rect
+    };
+    assert!(
+        sharp.contains(&SamplePoint { x: 0.5, y: 0.5 }),
+        "无 rx 时按直角矩形判定"
+    );
+}
+
+#[test]
+fn dense_sampling_detects_known_node_crossing() {
+    let (edge, node) = crossing_fixture();
+    let crossings = node_crossings(&[edge], &[node], &[], SamplingDensity::Full);
+    assert_eq!(
+        crossings.len(),
+        2,
+        "已知穿节点的折线应命中恰好两个内部采样点"
+    );
+    for crossing in &crossings {
+        assert!(
+            crossing.point.x > node.x && crossing.point.x < node.x + node.width,
+            "命中点应落在节点横向内部：{:.2}",
+            crossing.point.x
+        );
+    }
+}
+
+#[test]
+fn degraded_two_point_sampling_misses_known_node_crossing() {
+    let (edge, node) = crossing_fixture();
+    let crossings = node_crossings(&[edge], &[node], &[], SamplingDensity::Degraded);
+    assert!(
+        crossings.is_empty(),
+        "每段仅取两端点时应已知穿越漏检：{crossings:?}"
+    );
+}
+
+#[test]
+fn crossings_under_overlay_zones_are_not_reported() {
+    let (edge, node) = crossing_fixture();
+    let overlay = RoundedRect {
+        corner_radius: 0.,
+        ..node
+    };
+    let crossings = node_crossings(&[edge], &[node], &[overlay], SamplingDensity::Full);
+    assert!(
+        crossings.is_empty(),
+        "命中点落在半透明覆盖区/标签底 rect 内不应计穿越"
+    );
+}
+
+#[test]
+fn edge_anchored_nodes_are_exempt() {
+    let node = RoundedRect {
+        x: 80.,
+        y: 20.,
+        width: 40.,
+        height: 60.,
+        corner_radius: 3.,
+    };
+    let edge = straight_edge("edge-0", (100., 50.), (300., 50.));
+    let crossings = node_crossings(&[edge], &[node], &[], SamplingDensity::Full);
+    assert!(crossings.is_empty(), "边两端锚定的节点应豁免");
+}
+
+#[test]
+fn edge_anchor_slack_covers_rounded_corner() {
+    let node = RoundedRect {
+        x: 80.,
+        y: 20.,
+        width: 40.,
+        height: 60.,
+        corner_radius: 3.,
+    };
+    let edge = straight_edge("edge-0", (79., 50.), (300., 50.));
+    let crossings = node_crossings(&[edge], &[node], &[], SamplingDensity::Full);
+    assert!(
+        crossings.is_empty(),
+        "端点贴在圆角边界外侧 2px 容差内仍应豁免锚定节点"
+    );
+}
+
 #[test]
 fn char_width_factor_table_is_locked() {
     for c in "字图示意调度流程汉".chars() {
@@ -616,5 +1250,21 @@ fn run_tasks_dispatch_flow_renders_full_label_set(cx: &mut gpui_kit::TestAppCont
         assert_labels_present(&svg, RUN_TASKS_NODE_LABELS);
         assert_labels_present(&svg, RUN_TASKS_EDGE_LABELS);
         assert_text_within_root_view_box(&svg);
+    });
+}
+
+#[gpui_kit::test]
+fn run_tasks_dispatch_flow_edges_do_not_cross_nodes(cx: &mut gpui_kit::TestAppContext) {
+    cx.update(|cx| {
+        let theme = studio_theme(cx);
+        let source = dispatch_flow_source(RUN_TASKS_SKILL_DOC);
+        let svg = render_svg(&source, &theme).expect("run-tasks 调度流程图应渲染成功");
+        let reports = svg_node_crossing_reports(&svg, SamplingDensity::Full);
+        assert!(
+            reports.is_empty(),
+            "基准图存在边穿过其它节点的采样命中 {} 处：\n{}",
+            reports.len(),
+            reports.join("\n")
+        );
     });
 }
