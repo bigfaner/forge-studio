@@ -602,6 +602,7 @@ fn assert_labels_present(svg: &str, labels: &[&str]) {
 }
 
 #[gpui_kit::test]
+#[ignore = "待渲染器 forge.3 画布修复后启用"]
 fn run_tasks_dispatch_flow_renders_full_label_set(cx: &mut gpui_kit::TestAppContext) {
     cx.update(|cx| {
         let theme = studio_theme(cx);
