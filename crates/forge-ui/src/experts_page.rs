@@ -778,12 +778,10 @@ impl ExpertsPage {
                         }),
                 );
             } else {
-                body = body.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(crate::soft_amber().text)
-                        .child("该条目已禁用，启用后才能安装"),
-                );
+                body = body.child(widgets::warning_alert(
+                    "expert-install-disabled",
+                    "该条目已禁用，启用后才能安装",
+                ));
             }
             for (ix, &agent) in agents.iter().enumerate() {
                 let checked = page.upgrade().and_then(|page| {
@@ -1144,25 +1142,17 @@ impl ExpertsPage {
             );
         let error_row = v_flex()
             .flex_shrink_0()
+            .px(px(16.))
+            .py(px(4.))
+            .gap_1()
             .when_some(name_error.clone(), |row, reason| {
-                row.child(
-                    div()
-                        .px(px(16.))
-                        .py(px(4.))
-                        .text_size(px(12.))
-                        .text_color(crate::soft_amber().text)
-                        .child(reason),
-                )
+                row.child(widgets::warning_alert("expert-name-error", reason))
             })
             .when_some(save_error.clone(), |row, reason| {
-                row.child(
-                    div()
-                        .px(px(16.))
-                        .py(px(4.))
-                        .text_size(px(12.))
-                        .text_color(crate::soft_red().text)
-                        .child(format!("保存失败：{reason}")),
-                )
+                row.child(widgets::danger_alert(
+                    "expert-save-error",
+                    format!("保存失败：{reason}"),
+                ))
             });
         let content: AnyElement = match view {
             ExpertView::MarkdownPreview => div()
@@ -1210,7 +1200,6 @@ impl ExpertsPage {
         cx: &mut Context<Self>,
     ) -> (AnyElement, Option<AnyElement>) {
         let theme = cx.theme().clone();
-        let muted = theme.muted_foreground;
         let border = theme.border;
         let empty = || {
             v_flex()
@@ -1218,12 +1207,11 @@ impl ExpertsPage {
                 .min_h_0()
                 .items_center()
                 .justify_center()
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(muted)
-                        .child("请选择一个专家"),
-                )
+                .child(widgets::empty_state(
+                    "请选择一个专家",
+                    None::<&str>,
+                    None::<AnyElement>,
+                ))
                 .into_any_element()
         };
         if let Some(draft) = self.state.edit.clone() {

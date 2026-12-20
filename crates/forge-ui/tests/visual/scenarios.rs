@@ -1287,6 +1287,18 @@ fn edit_new_skill_scenario() -> Scenario {
                 assert_eq!(edit.name, "");
             })),
             Step::Snapshot("edit-new"),
+            settle_when("名称校验错误行出现", |_, window, _| {
+                window
+                    .try_find(ElementId::from("skill-name-error"))
+                    .is_some()
+            }),
+            Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
+                assert_preset_label(
+                    window,
+                    "skill-name-error",
+                    "名称只能用小写字母、数字与连字符",
+                );
+            })),
         ],
     )
 }
@@ -1437,6 +1449,15 @@ fn assert_preset_present(window: &Window, id: &'static str) {
         .unwrap_or_else(|| panic!("预设 {id} 应在元素树中在场"));
 }
 
+fn assert_preset_label(window: &Window, id: &'static str, expected: &str) {
+    let snapshot = window.find(ElementId::from(id));
+    assert_eq!(
+        snapshot.label(),
+        Some(expected),
+        "预设 {id} 的可访问标签应为 {expected:?}"
+    );
+}
+
 impl gpui_kit::Render for PresetFixtures {
     fn render(
         &mut self,
@@ -1507,6 +1528,13 @@ fn presets_fixture_scenario() -> Scenario {
                             assert_preset_present(window, "fixture-warning");
                             assert_preset_present(window, "fixture-danger");
                             assert_preset_present(window, "empty-state");
+                            assert_preset_label(window, "warning-alert", "读盘失败：配置文件损坏");
+                            assert_preset_label(window, "danger-alert", "保存失败：路径非法");
+                            assert_preset_label(
+                                window,
+                                "empty-state",
+                                "暂无条目：尚无可展示的数据",
+                            );
                         })
                         .expect("夹具窗口断言失败");
                     *fixture.borrow_mut() = Some(handle);
