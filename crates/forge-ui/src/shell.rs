@@ -1,28 +1,38 @@
 use std::collections::HashMap;
 
 use gpui_kit::component::TitleBar;
+use gpui_kit::component::badge::Badge;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use gpui_kit::component::sidebar::{Sidebar, SidebarCollapsible, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::status_bar::StatusBar;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyView, AppContext as _, Axis, Context, DragMoveEvent, FontWeight, InteractiveElement as _,
-    IntoElement, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement as _, Pixels, Render,
-    SharedString, Styled as _, Subscription, Window, div, px,
+    AnyElement, AnyView, AppContext as _, Axis, Context, DragMoveEvent, ElementId, FontWeight,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseUpEvent,
+    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, TestSupportExt as _, Window, div, px,
 };
 
 use crate::catalog;
 use crate::icons::NavIcon;
-use crate::pages::{NavTarget, PAGES, PageGroup, PageId, PageSeed, page_of_nav};
+use crate::pages::{
+    NavTarget, PAGES, PageGroup, PageGrouping, PageId, PageSeed, grouped_pages, page_of_nav,
+};
+use crate::shell_counts::{ShellCounts, load_shell_counts};
+use crate::theme::{DOT_AMBER, DOT_GREEN, dot_color};
 
 pub const SIDEBAR_DEFAULT_WIDTH: f32 = 168.;
 pub const SIDEBAR_MIN_WIDTH: f32 = 54.;
 pub const SIDEBAR_MAX_WIDTH: f32 = 320.;
 pub const SIDEBAR_COLLAPSED_WIDTH: f32 = 48.;
-const TITLE_BAR_HEIGHT: f32 = 40.;
-const STATUS_BAR_HEIGHT: f32 = 26.;
+pub const TOP_BAR_HEIGHT: f32 = 42.;
+pub const STATUS_BAR_HEIGHT: f32 = 24.;
+/// 折叠图标钮边长（ui-usage §1：.nav-btn 36×36）。
+pub const NAV_BTN_SIZE: f32 = 36.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SidebarLayout {
@@ -78,6 +88,7 @@ pub struct Studio {
     sidebar_width: f32,
     resizing: Option<(Pixels, Pixels)>,
     pending_seed: Option<(PageId, PageSeed)>,
+    counts: ShellCounts,
     subscriptions: Vec<Subscription>,
 }
 
@@ -90,14 +101,15 @@ impl std::fmt::Debug for Studio {
             .field("resizing", &self.resizing)
             .field("nav_stack", &self.nav_stack)
             .field("pending_seed", &self.pending_seed)
+            .field("counts", &self.counts)
             .finish_non_exhaustive()
     }
 }
 
 impl Studio {
     #[must_use]
-    pub fn new(_: &mut Window, _: &mut Context<Self>) -> Self {
-        Self {
+    pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut studio = Self {
             current: PAGES[0].meta.id,
             nav_stack: Vec::new(),
             views: HashMap::new(),
@@ -105,8 +117,29 @@ impl Studio {
             sidebar_width: SIDEBAR_DEFAULT_WIDTH,
             resizing: None,
             pending_seed: None,
+            counts: ShellCounts::default(),
             subscriptions: Vec::new(),
-        }
+        };
+        studio.reload_counts(cx);
+        studio
+    }
+
+    /// 壳级计数只在写径失效后重读（2.3 接管失效订阅）；首屏经此处按需读一次。
+    pub fn reload_counts(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let counts = load_shell_counts(&catalog::forge_home());
+            this.update(cx, |studio, cx| {
+                studio.counts = counts;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    #[must_use]
+    pub fn counts(&self) -> ShellCounts {
+        self.counts
     }
 
     #[must_use]
@@ -181,58 +214,151 @@ impl Studio {
         self.nav_collapsed = layout.collapsed;
     }
 
-    fn render_title_bar(cx: &Context<Self>) -> impl IntoElement + use<> {
+    /// 顶栏 42：品牌 · 分隔 · 项目切换入口 · 面包屑占位；右「命令面板」+ Kbd。
+    fn render_top_bar(cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let mono = theme.mono_font_family.clone();
         TitleBar::new()
-            .h(px(TITLE_BAR_HEIGHT))
+            .h(px(TOP_BAR_HEIGHT))
             .bg(theme.title_bar)
             .border_color(theme.border)
             .text_color(theme.foreground)
             .child(
                 h_flex()
+                    .id("topbar")
+                    .test_support()
+                    .h_full()
+                    .flex_1()
+                    .min_w_0()
                     .items_center()
                     .gap(px(8.))
                     .child(
-                        div()
-                            .flex()
-                            .size(px(20.))
-                            .rounded(px(5.))
-                            .bg(theme.foreground)
+                        h_flex()
                             .items_center()
-                            .justify_center()
-                            .font_family(mono)
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(theme.background)
-                            .child("F"),
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .size(px(20.))
+                                    .rounded(px(5.))
+                                    .bg(theme.foreground)
+                                    .items_center()
+                                    .justify_center()
+                                    .font_family(mono.clone())
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(theme.background)
+                                    .child("F"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Forge Studio"),
+                            ),
+                    )
+                    .child(div().w(px(1.)).h(px(16.)).flex_shrink_0().bg(theme.border))
+                    .child(
+                        Button::new("proj-switch")
+                            .outline()
+                            .h(px(26.))
+                            .rounded_full()
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(
+                                        div().size(px(7.)).rounded_full().bg(dot_color(DOT_GREEN)),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_family(mono.clone())
+                                            .text_size(px(12.))
+                                            .child("项目"),
+                                    )
+                                    .child(Icon::new(IconName::ChevronDown).size_3()),
+                            ),
                     )
                     .child(
                         div()
-                            .text_size(px(13.))
+                            .id("crumbs")
+                            .test_support()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_size(px(12.5))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Forge Studio"),
+                            .text_color(theme.foreground)
+                            .child("概览"),
                     ),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        Button::new("open-command-palette")
+                            .outline()
+                            .h(px(26.))
+                            .rounded_full()
+                            .label("命令面板"),
+                    )
+                    .child(Kbd::label("⌘K")),
             )
     }
 
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let collapsed = self.nav_collapsed;
-        let current = self.current;
-        let menu = PAGES
-            .iter()
-            .filter(|entry| entry.meta.group == PageGroup::Main)
-            .fold(SidebarMenu::new(), |menu, entry| {
-                let page = entry.meta.id;
-                menu.child(
-                    SidebarMenuItem::new(entry.meta.label)
-                        .id(SharedString::from(format!("nav-{}", entry.meta.order)))
-                        .icon(Icon::new(entry.meta.icon))
-                        .collapsed(collapsed)
-                        .active(page == current)
-                        .on_click(cx.listener(move |studio, _, _, _| studio.current = page)),
+    /// 折叠图标钮 36×36：gpui-kit `SidebarMenuItem` 折叠行是 32px（行 p_2 ×
+    /// 侧栏 p_2 常量、无样式钩子），36×36 与原型覆盖徽标不可达，故自绘。
+    fn render_rail_button(
+        id: impl Into<ElementId>,
+        icon: NavIcon,
+        active: bool,
+        badge: usize,
+        on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let page_active_bg = theme.list_active;
+        let page_hover_bg = theme.list_hover;
+        let page_fg = theme.sidebar_foreground;
+        let accent_fg = theme.sidebar_accent_foreground;
+        div()
+            .relative()
+            .flex_shrink_0()
+            .child(
+                div()
+                    .id(id)
+                    .size(px(NAV_BTN_SIZE))
+                    .rounded(px(7.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(page_fg)
+                    .when(active, |this| this.bg(page_active_bg).text_color(accent_fg))
+                    .when(!active, |this| {
+                        this.hover(move |this| this.bg(page_hover_bg))
+                    })
+                    .child(Icon::new(icon).size(px(17.)))
+                    .on_click(on_click)
+                    .test_support(),
+            )
+            .when(badge > 0, |this| {
+                this.child(
+                    div().absolute().top(px(0.)).right(px(-2.)).child(
+                        Badge::new()
+                            .count(badge)
+                            .max(99)
+                            .color(dot_color(DOT_AMBER))
+                            .small(),
+                    ),
                 )
-            });
+            })
+            .into_any_element()
+    }
+
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let collapsed = self.nav_collapsed;
         let footer = if collapsed {
             Button::new("toggle-nav")
                 .ghost()
@@ -251,21 +377,217 @@ impl Studio {
                 .label("收起")
                 .on_click(cx.listener(|studio, _, _, _| studio.nav_collapsed = true))
         };
+        let groups = grouped_pages();
+        let badge = usize::try_from(self.counts.pending).unwrap_or(0);
+        if collapsed {
+            Self::render_collapsed_rail(&groups, badge, self.current, &theme, footer, cx)
+                .into_any_element()
+        } else {
+            Self::render_expanded_menu(&groups, badge, self.current, footer, self.sidebar_width, cx)
+                .into_any_element()
+        }
+    }
+
+    /// 自绘 48 图标栏：gpui-kit `Sidebar` 只接受 `SidebarItem` 子元素（菜单行折叠态
+    /// 32px、无 36×36 样式钩子），折叠面整体自绘；展开面仍用官方 `Sidebar` +
+    /// `SidebarMenu`。
+    fn render_collapsed_rail(
+        groups: &[PageGrouping],
+        badge: usize,
+        current: PageId,
+        theme: &gpui_kit::component::theme::Theme,
+        footer: Button,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let mut rail = v_flex()
+            .w(px(SIDEBAR_COLLAPSED_WIDTH))
+            .h_full()
+            .flex_shrink_0()
+            .pt(px(8.))
+            .pb(px(8.))
+            .px(px(6.))
+            .gap(px(4.))
+            .items_center()
+            .bg(theme.sidebar)
+            .border_r_1()
+            .border_color(theme.border);
+        for (group_ix, group) in groups.iter().enumerate() {
+            if group_ix > 0 {
+                rail = rail.child(
+                    div()
+                        .my(px(2.))
+                        .w(px(22.))
+                        .h(px(1.))
+                        .flex_shrink_0()
+                        .bg(theme.border),
+                );
+            }
+            let entry = group.pages[0];
+            let page = entry.meta.id;
+            rail = rail.child(Self::render_rail_button(
+                rail_button_id(group.group, entry.meta.order),
+                entry.meta.icon,
+                group.pages.iter().any(|entry| entry.meta.id == current),
+                group_badge(group.group, badge),
+                cx.listener(move |studio, _, _, _| studio.current = page),
+                cx,
+            ));
+        }
+        rail.child(div().flex_1())
+            .child(div().flex().items_center().justify_center().child(footer))
+    }
+
+    fn render_expanded_menu(
+        groups: &[PageGrouping],
+        badge: usize,
+        current: PageId,
+        footer: Button,
+        sidebar_width: f32,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let mut menu = SidebarMenu::new();
+        for group in groups {
+            let entry = group.pages[0];
+            let page = entry.meta.id;
+            let mut item = SidebarMenuItem::new(entry.meta.label)
+                .id(SharedString::from(format!("nav-{}", entry.meta.order)))
+                .icon(Icon::new(entry.meta.icon))
+                .active(group.pages.iter().any(|entry| entry.meta.id == current))
+                .on_click(cx.listener(move |studio, _, _, _| studio.current = page));
+            let group_badge = group_badge(group.group, badge);
+            if group_badge > 0 {
+                item = item.suffix(move |_, _| nav_badge(group_badge));
+            }
+            menu = menu.child(item);
+        }
         Sidebar::new("studio-sidebar")
             .collapsible(SidebarCollapsible::Icon)
-            .collapsed(collapsed)
-            .w(px(self.sidebar_width))
+            .collapsed(false)
+            .w(px(sidebar_width))
             .footer(footer)
             .child(menu)
     }
 
-    fn render_status_bar() -> impl IntoElement + use<> {
-        let names = catalog::agent_display_names().join(" · ");
-        StatusBar::new()
-            .right(format!("已接入：{names}"))
-            .h(px(STATUS_BAR_HEIGHT))
-            .text_size(px(11.5))
+    fn render_status_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let mono = theme.mono_font_family.clone();
+        let muted = theme.muted_foreground;
+        let counts = self.counts;
+        let pending_label = if counts.pending > 0 {
+            format!("{} 项待裁决", counts.pending)
+        } else {
+            "待裁决已清空".to_owned()
+        };
+        let has_pending = counts.pending > 0;
+        let warn_fill = theme.warning;
+        let warn_text = theme.warning_foreground;
+        let workers_label = format!("{} 个工人运行中 · {} 槽位", counts.workers, counts.slots);
+        div().id("statusbar").test_support().child(
+            StatusBar::new()
+                .h(px(STATUS_BAR_HEIGHT))
+                .text_size(px(11.5))
+                .text_color(muted)
+                .left(
+                    h_flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(if has_pending {
+                            Button::new("statusbar-pending")
+                                .ghost()
+                                .xsmall()
+                                .text_color(warn_text)
+                                .bg(warn_fill)
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .child(
+                                            div()
+                                                .size(px(7.))
+                                                .rounded_full()
+                                                .bg(dot_color(DOT_AMBER)),
+                                        )
+                                        .child(
+                                            div()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(pending_label),
+                                        ),
+                                )
+                                .on_click(cx.listener(|studio, _, _, _| {
+                                    studio.navigate(NavTarget::Overview, None);
+                                }))
+                        } else {
+                            Button::new("statusbar-pending")
+                                .ghost()
+                                .xsmall()
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .child(
+                                            div()
+                                                .size(px(7.))
+                                                .rounded_full()
+                                                .bg(dot_color(DOT_GREEN)),
+                                        )
+                                        .child(pending_label),
+                                )
+                                .on_click(cx.listener(|studio, _, _, _| {
+                                    studio.navigate(NavTarget::Overview, None);
+                                }))
+                        })
+                        .child(
+                            div().id("statusbar-workers").test_support().child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(
+                                        div().size(px(7.)).rounded_full().bg(dot_color(DOT_GREEN)),
+                                    )
+                                    .child(workers_label),
+                            ),
+                        ),
+                )
+                .right(
+                    h_flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(div().font_family(mono.clone()).child("forge.db"))
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(Kbd::label("⌘K"))
+                                .child("命令面板"),
+                        ),
+                ),
+        )
     }
+}
+
+/// 徽标只挂项目管理入口（待裁决聚合），主导航组无徽标。
+fn group_badge(group: PageGroup, pending: usize) -> usize {
+    if group == PageGroup::Project {
+        pending
+    } else {
+        0
+    }
+}
+
+fn rail_button_id(group: PageGroup, order: u32) -> ElementId {
+    if group == PageGroup::Project {
+        ElementId::from("nav-btn-project")
+    } else {
+        ElementId::from(SharedString::from(format!("nav-btn-{order}")))
+    }
+}
+
+fn nav_badge(count: usize) -> Badge {
+    Badge::new()
+        .count(count)
+        .max(99)
+        .color(dot_color(DOT_AMBER))
+        .small()
 }
 
 impl Render for Studio {
@@ -273,8 +595,8 @@ impl Render for Studio {
         let theme = cx.theme().clone();
         let current = self.current;
         let view = self.view(current, window, cx);
-        let title_bar = Self::render_title_bar(cx);
-        let status_bar = Self::render_status_bar();
+        let top_bar = Self::render_top_bar(cx);
+        let status_bar = self.render_status_bar(cx);
         let sidebar = self.render_sidebar(cx);
         let resizer = resize_handle("sidebar-resizer", Axis::Horizontal)
             .inside(HandleEdge::Leading)
@@ -293,7 +615,7 @@ impl Render for Studio {
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
-            .child(title_bar)
+            .child(top_bar)
             .child(
                 h_flex()
                     .flex_1()
@@ -337,6 +659,7 @@ mod tests {
             sidebar_width: SIDEBAR_DEFAULT_WIDTH,
             resizing: None,
             pending_seed: None,
+            counts: ShellCounts::default(),
             subscriptions: Vec::new(),
         }
     }

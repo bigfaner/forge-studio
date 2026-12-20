@@ -8,6 +8,7 @@ pub mod integration_page;
 pub mod mcp_page;
 pub mod pages;
 pub mod shell;
+pub mod shell_counts;
 pub mod skills_page;
 pub mod theme;
 
@@ -17,6 +18,7 @@ use gpui_kit::{
 };
 
 pub use shell::Studio;
+pub use shell_counts::{ShellCounts, load_shell_counts};
 pub use theme::{
     SoftPalette, apply_studio_theme, border_strong, dot_color, soft_accent, soft_amber, soft_green,
     soft_red, type_color,

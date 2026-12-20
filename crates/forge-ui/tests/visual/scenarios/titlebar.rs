@@ -14,7 +14,7 @@ use crate::harness::{
     Rgb, Scenario, Step,
     id,
 };
-const TITLE_BAR_CENTER_Y: Pixels = px(20.);
+const TITLE_BAR_CENTER_Y: Pixels = px(21.);
 const TITLE_BAR_BACKGROUND: Rgb = (0xff, 0xff, 0xff);
 const TITLE_BAR_BORDER: Rgb = (0xe6, 0xe8, 0xec);
 const BRAND_BADGE_BACKGROUND: Rgb = (0x11, 0x18, 0x27);
@@ -35,7 +35,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
                 expected: BRAND_BADGE_BACKGROUND,
             },
             Step::ProbePixel {
-                at: point(px(600.), px(39.3)),
+                at: point(px(600.), px(41.3)),
                 expected: TITLE_BAR_BORDER,
             },
         ],
