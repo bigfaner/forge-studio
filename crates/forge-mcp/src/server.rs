@@ -5,6 +5,7 @@ use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::service::serve_server;
 use rmcp::transport::io::stdio;
 use rmcp::{ServerHandler, tool_handler};
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -62,11 +63,17 @@ impl ServerCtx {
         );
         let expert_probe = deps.expert_probe;
         let task_conn = db.shared_conn();
-        let bug_service = Arc::new(BugService::from_parts(
+        let mut bug_service = BugService::from_parts(
             db.shared_conn(),
             Arc::clone(&deps.runner),
             Arc::clone(&deps.clock),
-        ));
+        );
+        // reporter 缺席的 fail-soft 留痕走 stderr 缝（stdio 传输面 stderr 不承载协议帧）。
+        bug_service.set_on_git_soft_fail(Some(Box::new(|message| {
+            let mut stderr = std::io::stderr();
+            let _ = stderr.write_all(format!("bug service git soft-fail: {message}\n").as_bytes());
+        })));
+        let bug_service = Arc::new(bug_service);
         Self {
             db,
             task_conn,
