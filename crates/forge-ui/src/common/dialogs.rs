@@ -3,21 +3,23 @@
 //! 正文 TextViewState 同一实体翻页 set_text，图片按路径 LRU ≤ 32，底部 chip 列表。
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::base::text::{TextView, TextViewState};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::Dialog;
+use gpui_kit::component::description_list::{DescriptionItem, DescriptionList, DescriptionText};
+use gpui_kit::component::dialog::{Dialog, DialogFooter};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, EntityId, FocusHandle, FontWeight, Image, ImageFormat,
-    InteractiveElement as _, IntoElement as _, KeyDownEvent, ObjectFit, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
-    TestSupportExt as _, WeakEntity, Window, div, img, px,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EntityId, FocusHandle,
+    FontWeight, Image, ImageFormat, InteractiveElement as _, IntoElement as _, KeyDownEvent,
+    ObjectFit, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, TestSupportExt as _, WeakEntity, Window, div, img, px,
 };
 
 /// 可注入的「打开所属文件夹」opener（裁决 23：UI 档只发请求，不真开）。
@@ -536,7 +538,7 @@ fn image_block(
     zoomed: bool,
     weak: WeakEntity<DocSequenceState>,
     mono: SharedString,
-) -> gpui_kit::AnyElement {
+) -> AnyElement {
     let Some(image) = slot else {
         return v_flex()
             .id(SharedString::from(format!("doc-image-missing-{ix}")))
@@ -564,7 +566,7 @@ fn image_block(
             .into_any_element();
     };
 
-    let toggle = move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
+    let toggle = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
         let _ = weak.update(cx, |dialog, cx| dialog.toggle_zoom(ix, cx));
     };
     let element = img(Arc::clone(&image)).object_fit(ObjectFit::Contain);
@@ -595,6 +597,174 @@ fn image_block(
             .child(element.w_full().max_h(height_cap))
             .into_any_element()
     }
+}
+
+/// 节点详情弹窗两型（ui-usage §3.4）：stacked 宽 690 单列键列 68、值不折行；
+/// wide 宽 800 两列。只读无 footer，有「进入…」动作时 footer 只放该动作。
+/// 数据已由页面模块转换完毕，此处不接内核类型。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DetailDialogKind {
+    Stacked,
+    Wide,
+}
+
+/// 行值：纯文本或状态 pill（variant + 词），每次装配重新渲染成元素。
+#[derive(Clone, Debug)]
+pub enum DetailValue {
+    Text(SharedString),
+    Pill(crate::common::widgets::PillVariant, SharedString),
+}
+
+/// 一行键值：值已由调用方装配（纯文本或状态 pill）。
+#[derive(Debug)]
+pub struct DetailRow {
+    pub label: SharedString,
+    pub value: DetailValue,
+}
+
+impl DetailRow {
+    #[must_use]
+    pub fn text(label: impl Into<SharedString>, value: impl Into<SharedString>) -> Self {
+        Self {
+            label: label.into(),
+            value: DetailValue::Text(value.into()),
+        }
+    }
+
+    #[must_use]
+    pub fn pill(
+        label: impl Into<SharedString>,
+        variant: crate::common::widgets::PillVariant,
+        text: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            value: DetailValue::Pill(variant, text.into()),
+        }
+    }
+}
+
+impl DetailValue {
+    fn element(self) -> AnyElement {
+        match self {
+            Self::Text(text) => div().child(text).into_any_element(),
+            Self::Pill(variant, text) => div()
+                .child(
+                    crate::common::widgets::pill_preset(variant)
+                        .tag()
+                        .child(text),
+                )
+                .into_any_element(),
+        }
+    }
+}
+
+/// 节点详情弹窗的「进入…」动作：footer 只放这一个动作，不附带取消。
+pub struct DetailAction {
+    pub id: &'static str,
+    pub label: SharedString,
+    #[expect(
+        clippy::type_complexity,
+        reason = "回调签名随 gpui 事件管线而定，包装类型反而加间接层"
+    )]
+    pub on_click: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
+}
+
+impl std::fmt::Debug for DetailAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DetailAction")
+            .field("id", &self.id)
+            .field("label", &self.label)
+            .finish_non_exhaustive()
+    }
+}
+
+/// 节点详情弹窗数据（页面模块转换后的视图模型）。
+#[derive(Debug)]
+pub struct DetailDialogData {
+    pub title: SharedString,
+    pub desc: Option<SharedString>,
+    pub kind: DetailDialogKind,
+    pub rows: Vec<DetailRow>,
+    pub action: Option<DetailAction>,
+}
+
+pub fn detail_dialog(data: &DetailDialogData, _window: &mut Window, cx: &mut App) -> Dialog {
+    let stacked = data.kind == DetailDialogKind::Stacked;
+    let theme = cx.theme();
+    let width = px(if stacked { 690. } else { 800. });
+    let title = div()
+        .text_size(px(13.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme.foreground)
+        .child(data.title.clone());
+
+    let rows = data
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(ix, row)| {
+            let label = div()
+                .id(SharedString::from(format!("detail-key-{ix}")))
+                .test_support()
+                .child(row.label.clone());
+            let value = div()
+                .id(SharedString::from(format!("detail-value-{ix}")))
+                .test_support()
+                .child(row.value.clone().element());
+            let value = if stacked {
+                value.whitespace_nowrap()
+            } else {
+                value
+            };
+            DescriptionItem::new(DescriptionText::AnyElement(label.into_any_element()))
+                .value(DescriptionText::AnyElement(value.into_any_element()))
+        })
+        .collect::<Vec<_>>();
+
+    let list = DescriptionList::horizontal()
+        .bordered(true)
+        .columns(if stacked { 1 } else { 2 })
+        .label_width(px(68.))
+        .children(rows);
+
+    let mut body = v_flex()
+        .id("detail-body")
+        .test_support()
+        .w_full()
+        .px(px(24.))
+        .py(px(16.))
+        .gap(px(12.))
+        .child(div().w_full().child(list));
+    if let Some(desc) = &data.desc {
+        body = body.child(
+            div()
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.foreground)
+                .child(desc.clone()),
+        );
+    }
+
+    let mut dialog = Dialog::new(cx)
+        .w(width)
+        .title(title)
+        .close_button(true)
+        .overlay_closable(true)
+        .child(body);
+    if let Some(action) = &data.action {
+        let on_click = Rc::clone(&action.on_click);
+        // Button::on_click 只收闭包，Rc<dyn Fn> 必须经闭包转发。
+        let footer = DialogFooter::new().child(
+            Button::new(action.id)
+                .small()
+                .primary()
+                .label(action.label.clone())
+                .on_click(move |event, window, cx| on_click(event, window, cx)),
+        );
+        dialog = dialog.footer(footer);
+    }
+    dialog
 }
 
 #[cfg(test)]

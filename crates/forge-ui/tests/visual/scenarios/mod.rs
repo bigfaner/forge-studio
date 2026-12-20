@@ -33,4 +33,5 @@ scenario_modules!(
     list_capacity,
     presets,
     doc_dialog,
+    node_dialog,
 );

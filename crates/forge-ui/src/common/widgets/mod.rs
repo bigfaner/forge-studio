@@ -8,6 +8,7 @@ mod empty;
 mod entry;
 mod file;
 mod header;
+mod history;
 mod note;
 mod section;
 mod tag;
@@ -28,6 +29,7 @@ pub use header::{
     AgentSelectState, ReportLine, agent_select, page_header, render_report, search_input,
     view_toolbar,
 };
+pub use history::{HistoryEntry, HistoryLine, HistoryPill, HistoryVerdict, history_card};
 pub use note::{
     FloatingPanelCtl, FloatingPanelHandlers, FloatingPanelState, MouseHandler, NoteField,
     floating_note_panel,
