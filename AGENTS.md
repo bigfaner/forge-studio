@@ -35,6 +35,7 @@ context: ["CONVENTIONS=docs/conventions/quality-gate.md#walkthrough,docs/convent
 | | `docs/conventions/git.md#version` | scope 含 `Cargo.toml` version |
 | 写 shell 命令、起子进程、处理路径 | `docs/conventions/windows.md` | scope 含 `build.rs`、子进程装配、`.ps1`/`.sh` |
 | 评审他人改动 | `docs/conventions/review.md` | 评审类任务 |
+| 编写或修改 UI 走查场景 | `crates/forge-ui/tests/AGENTS.md` | scope 含 `crates/forge-ui/tests/visual/` |
 | 质量门十一项明细 | `lints/README.md` | — |
 | 架构原则与 crate 边界 | `.forge/docs/architecture.md` | scope 跨 crate |
 | 参照仓库用法、技术选型、各 spec 设计文档索引 | `.forge/docs/references.md` | — |
