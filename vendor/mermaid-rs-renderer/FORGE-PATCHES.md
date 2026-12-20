@@ -32,3 +32,10 @@ vendor 副本基于 crates.io `mermaid-rs-renderer 0.2.2`。每条补丁按「�
 ### 主题侧
 
 颜色映射不在 vendor 内，见 `crates/forge-ui/src/diagrams/theme.rs`：节点文字与描边取 `primary` 的淡色（0.85 / 0.55），连线取 `muted_foreground` 的淡色（0.55），边标签底取页面背景色。
+
+## forge.3 — 折行标签整串单行占位计入画布边界
+
+| 位置 | 改动 | 为什么 |
+|:--|:--|:--|
+| `src/layout/mod.rs` `expand_bounds_for_full_label_spans`（新增，`compute_layout_with_metrics` 在标签落位与序列图边界收口之后调用） | 按节点与边标签（中心/起止）锚点的「整串未折行单行占位」（锚点 + 全串宽/2，宽度按测量字体基线 max(font_size,16) 实测）向右扩宽画布；只扩右缘、不平移几何 | 多行标签渲染为同一 `<text>` 下共享锚点的多个 tspan，而画布边界只按节点盒（最长折行行宽 + 内边距）计；消费方把整串当单行、以共享锚点为中点估宽时，右端越出 viewBox（红断言定位：run-tasks「等待在途 worker…」节点，锚点 2142.19 + 估宽半 338 > 2303.7 + 容差 103.5）。扩边在标签落位之后进行，不改变落位决策 |
+| `src/layout/mod.rs` 测试 `canvas_covers_full_unwrapped_label_span_of_wrapped_node_labels`、`single_line_labels_do_not_expand_canvas_beyond_node_box` | 锁定扩边行为 | 单行标签画布已由节点盒覆盖，扩边不得画蛇添足 |

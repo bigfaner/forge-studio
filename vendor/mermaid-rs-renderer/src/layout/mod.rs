@@ -208,6 +208,7 @@ pub fn compute_layout_with_metrics(
     if matches!(layout.diagram, DiagramData::Sequence(_)) {
         sequence::finalize_sequence_layout_bounds(&mut layout);
     }
+    expand_bounds_for_full_label_spans(&mut layout, theme, config);
     stage_metrics.label_placement_us = stage_metrics
         .label_placement_us
         .saturating_add(label_start.elapsed().as_micros());
@@ -797,6 +798,66 @@ pub(in crate::layout) fn normalize_layout(
     }
 }
 
+// Multi-line labels render as one <text> per label with per-line tspans, but
+// the ink of each line is anchored at the same x. Consumers that measure the
+// label as a single line spanning all of its text need the canvas to cover
+// that span, so bounds are re-checked here — after label placement has fixed
+// every anchor — using the label's full unwrapped width.  Only the right
+// edge grows: normalisation already keeps every anchor at or beyond the
+// boundary pad, and widening without shifting keeps every existing
+// coordinate untouched.
+fn expand_bounds_for_full_label_spans(layout: &mut Layout, theme: &Theme, config: &LayoutConfig) {
+    let font_size = theme.font_size.max(16.0);
+    let mut max_right = f32::NEG_INFINITY;
+    let cover = |center: f32, width: f32, max_right: &mut f32| {
+        *max_right = max_right.max(center + width / 2.0);
+    };
+
+    for node in layout.nodes.values() {
+        if node.label.lines.iter().all(|line| line.trim().is_empty()) {
+            continue;
+        }
+        let width = full_label_span_width(&node.label, font_size, theme, config);
+        let center = node.x + node.width / 2.0;
+        cover(center, width, &mut max_right);
+    }
+    for edge in &layout.edges {
+        for (label, anchor) in [
+            (&edge.label, edge.label_anchor),
+            (&edge.start_label, edge.start_label_anchor),
+            (&edge.end_label, edge.end_label_anchor),
+        ] {
+            if let (Some(label), Some((anchor_x, _))) = (label, anchor) {
+                if label.lines.iter().all(|line| line.trim().is_empty()) {
+                    continue;
+                }
+                let width = full_label_span_width(label, font_size, theme, config);
+                cover(anchor_x, width, &mut max_right);
+            }
+        }
+    }
+
+    if !max_right.is_finite() {
+        return;
+    }
+    layout.width = layout.width.max(max_right + LAYOUT_BOUNDARY_PAD);
+}
+
+fn full_label_span_width(
+    label: &TextBlock,
+    font_size: f32,
+    theme: &Theme,
+    config: &LayoutConfig,
+) -> f32 {
+    let full_text: String = label.lines.concat();
+    text_width(
+        &full_text,
+        font_size,
+        theme.font_family.as_str(),
+        config.fast_text_metrics,
+    )
+}
+
 fn resolve_node_style(node_id: &str, graph: &Graph) -> crate::ir::NodeStyle {
     let mut style = crate::ir::NodeStyle::default();
 
@@ -1118,6 +1179,55 @@ mod tests {
         config.max_label_width_chars = 8;
         let block = measure_label("this is a long label", &theme, &config);
         assert!(block.lines.len() > 1);
+    }
+
+    #[test]
+    fn canvas_covers_full_unwrapped_label_span_of_wrapped_node_labels() {
+        let parsed = parse_mermaid(
+            r#"
+flowchart LR
+    A["first"] --> B["等待在途 worker；若已结束未结算，征得用户同意后 transition_task 转为状态 interrupted 再 claim_task"]
+"#,
+        )
+        .expect("parse failed");
+        let theme = Theme::modern();
+        let layout = compute_layout(&parsed.graph, &theme, &LayoutConfig::default());
+        let measure_font = theme.font_size.max(16.0);
+        for node in layout.nodes.values() {
+            if node.label.lines.iter().all(|line| line.trim().is_empty()) {
+                continue;
+            }
+            let full = text_width(
+                &node.label.lines.concat(),
+                measure_font,
+                theme.font_family.as_str(),
+                false,
+            );
+            let center = node.x + node.width / 2.0;
+            assert!(
+                center + full / 2.0 <= layout.width + 1e-3,
+                "node {} full label span {} exceeds canvas width {}",
+                node.id,
+                center + full / 2.0,
+                layout.width
+            );
+        }
+    }
+
+    #[test]
+    fn single_line_labels_do_not_expand_canvas_beyond_node_box() {
+        let parsed = parse_mermaid(
+            r#"
+flowchart LR
+    A["短标签"] --> B["another"]
+"#,
+        )
+        .expect("parse failed");
+        let baseline = compute_layout(&parsed.graph, &Theme::modern(), &LayoutConfig::default());
+        assert!(baseline.width > 0.0);
+        let (raw_w, raw_h) = bounds_with_edges(&baseline.nodes, &baseline.subgraphs, &baseline.edges);
+        assert!(baseline.width >= raw_w);
+        assert!(baseline.height >= raw_h);
     }
 
     #[test]
