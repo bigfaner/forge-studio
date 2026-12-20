@@ -12,7 +12,7 @@ use forge_infra::worktree::{
     checkout, list, remove,
 };
 
-use worktree_support::{TempRepo, add_origin, init_bare_remote, init_repo, run_git};
+use worktree_support::{TempRepo, TestGitRunner, add_origin, init_bare_remote, init_repo, run_git};
 
 fn deps(repo: &TempRepo) -> WorktreeDeps<'_> {
     WorktreeDeps {
@@ -242,7 +242,8 @@ fn list_outside_git_repository_is_rejected() {
     let empty = tempfile::tempdir().expect("tempdir");
     let err = list(
         &WorktreeDeps {
-            runner: &worktree_support::TestGitRunner::new(empty.path().join("cfg")),
+            runner: &TestGitRunner::new(empty.path().join("cfg"))
+                .with_sandbox_ceiling(empty.path()),
             canonicalize: &worktree_support::TestCanonicalize,
         },
         empty.path(),
@@ -351,10 +352,13 @@ fn remove_rejects_unregistered_targets() {
 
 #[test]
 fn remove_outside_git_repository_is_rejected() {
-    let repo = seeded_repo();
     let empty = tempfile::tempdir().expect("tempdir");
+    let runner = TestGitRunner::new(empty.path().join("cfg")).with_sandbox_ceiling(empty.path());
     let err = remove(
-        &deps(&repo),
+        &WorktreeDeps {
+            runner: &runner,
+            canonicalize: &worktree_support::TestCanonicalize,
+        },
         &remove_request(empty.path(), "wt-a", None, false),
     )
     .expect_err("非仓 cwd 须拒绝");

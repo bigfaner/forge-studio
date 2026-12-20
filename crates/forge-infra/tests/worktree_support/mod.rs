@@ -44,6 +44,7 @@ pub(crate) struct TestGitRunner {
     records: Mutex<Vec<RecordedCall>>,
     failures: Mutex<Vec<FailureInjection>>,
     global_config: PathBuf,
+    ceiling: Option<PathBuf>,
 }
 
 impl TestGitRunner {
@@ -52,7 +53,15 @@ impl TestGitRunner {
             records: Mutex::new(Vec::new()),
             failures: Mutex::new(Vec::new()),
             global_config,
+            ceiling: None,
         }
+    }
+
+    /// 限定 git 向上查找的边界：临时目录的祖先可能是真实 git 仓库，
+    /// 不设 ceiling 时「仓库外」用例会把它误判为仓库。
+    pub(crate) fn with_sandbox_ceiling(mut self, sandbox_root: &Path) -> Self {
+        self.ceiling = sandbox_root.parent().map(Path::to_path_buf);
+        self
     }
 
     pub(crate) fn records(&self) -> Vec<RecordedCall> {
@@ -112,6 +121,9 @@ impl TestGitRunner {
         }
         command.env("GIT_CONFIG_GLOBAL", &self.global_config);
         command.env("GIT_CONFIG_NOSYSTEM", "1");
+        if let Some(ceiling) = &self.ceiling {
+            command.env("GIT_CEILING_DIRECTORIES", ceiling);
+        }
         for (name, value) in spec.env_overrides {
             match value {
                 Some(value) => {
@@ -224,7 +236,7 @@ pub(crate) fn init_repo() -> TempRepo {
     let global_config = dir.path().join("empty.gitconfig");
     std::fs::write(&global_config, "").expect("空全局 gitconfig");
     let repo = TempRepo {
-        runner: TestGitRunner::new(global_config),
+        runner: TestGitRunner::new(global_config).with_sandbox_ceiling(dir.path()),
         canonicalize: TestCanonicalize,
         dir,
     };
@@ -258,7 +270,7 @@ pub(crate) fn init_bare_remote() -> TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
     let global_config = dir.path().join("empty.gitconfig");
     std::fs::write(&global_config, "").expect("空全局 gitconfig");
-    let runner = TestGitRunner::new(global_config);
+    let runner = TestGitRunner::new(global_config).with_sandbox_ceiling(dir.path());
     let output = runner
         .run(
             "git",

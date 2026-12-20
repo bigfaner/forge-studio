@@ -29,7 +29,7 @@ pub(crate) fn windows_system_vars() -> Vec<(&'static str, OsString)> {
 }
 
 #[cfg(test)]
-fn minimal_env(cmd: &mut Command, git_config_global: &Path) {
+fn minimal_env(cmd: &mut Command, sandbox_root: &Path, git_config_global: &Path) {
     cmd.env_clear();
     #[cfg(windows)]
     cmd.envs(windows_system_vars());
@@ -38,6 +38,11 @@ fn minimal_env(cmd: &mut Command, git_config_global: &Path) {
     cmd.env("PATHEXT", ".CMD");
     cmd.env("GIT_CONFIG_GLOBAL", git_config_global);
     cmd.env("GIT_CONFIG_NOSYSTEM", "1");
+    // TMP 的祖先目录可能是 git 仓库：让 git 向上查找时在 sandbox 边界停住，
+    // 否则仓库外用例会把开发机临时目录上层误判为仓库。
+    if let Some(ceiling) = sandbox_root.parent() {
+        cmd.env("GIT_CEILING_DIRECTORIES", ceiling);
+    }
 }
 
 #[cfg(test)]
@@ -96,7 +101,7 @@ impl TestSandbox {
     pub(crate) fn git(&self, args: &[&str]) {
         let mut cmd = Command::new("git");
         cmd.args(args).current_dir(&self.root);
-        minimal_env(&mut cmd, &self.git_config_global);
+        minimal_env(&mut cmd, &self.root, &self.git_config_global);
         let output = cmd.output().expect("git command");
         assert!(
             output.status.success(),
@@ -108,7 +113,7 @@ impl TestSandbox {
     }
 
     pub(crate) fn forge(&self, args: &[&str]) -> Output {
-        let mut cmd = forge_command(&self.root, &self.git_config_global);
+        let mut cmd = forge_command(&self.root, &self.root, &self.git_config_global);
         cmd.args(args);
         cmd.output().expect("forge run")
     }
@@ -125,7 +130,7 @@ impl TestSandbox {
     }
 
     pub(crate) fn complete(&self, words: &[&str], current: &str) -> (i32, String) {
-        let mut cmd = forge_command(&self.root, &self.git_config_global);
+        let mut cmd = forge_command(&self.root, &self.root, &self.git_config_global);
         cmd.env("COMPLETE", "bash");
         cmd.env("_CLAP_COMPLETE_INDEX", (words.len() + 1).to_string());
         cmd.arg("--").arg("forge");
@@ -151,9 +156,9 @@ impl TestSandbox {
 }
 
 #[cfg(test)]
-pub(crate) fn forge_command(cwd: &Path, git_config_global: &Path) -> Command {
+pub(crate) fn forge_command(cwd: &Path, sandbox_root: &Path, git_config_global: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_forge"));
     cmd.current_dir(cwd);
-    minimal_env(&mut cmd, git_config_global);
+    minimal_env(&mut cmd, sandbox_root, git_config_global);
     cmd
 }

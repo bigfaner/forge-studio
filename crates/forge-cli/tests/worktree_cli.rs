@@ -79,7 +79,7 @@ mod harness {
     }
 
     pub(crate) fn forge_from(cwd: &Path, sandbox: &TestSandbox, args: &[&str]) -> Output {
-        let mut cmd = forge_command(cwd, &sandbox.git_config_global);
+        let mut cmd = forge_command(cwd, &sandbox.root, &sandbox.git_config_global);
         cmd.args(args);
         cmd.output().expect("forge run")
     }
@@ -299,7 +299,7 @@ mod cross_contract_harness {
         envs: &[(&str, &str)],
         args: &[&str],
     ) -> Output {
-        let mut cmd = forge_command(&sandbox.root, &sandbox.git_config_global);
+        let mut cmd = forge_command(&sandbox.root, &sandbox.root, &sandbox.git_config_global);
         for (key, value) in envs {
             cmd.env(key, value);
         }
