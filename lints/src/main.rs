@@ -219,6 +219,11 @@ enum StepOutcome {
         fix_hint: String,
         log: Option<PathBuf>,
     },
+    Skipped,
+}
+
+fn step_failed(step: &GateStep) -> bool {
+    matches!(step.outcome, StepOutcome::Failed { .. })
 }
 
 enum ToolRequirement<'a> {
@@ -361,15 +366,35 @@ fn run_gate(root: &Path, args: impl Iterator<Item = String>) -> ExitCode {
 
     let mut steps = run_lint_steps(root, sg.as_deref(), &stamp);
     steps.push(run_fmt_step(root, &cargo));
-    steps.extend(run_cargo_steps(root, &cargo, &stamp, &scope));
+    let cargo_specs = cargo_step_specs(&cargo, &scope);
+    if steps.iter().any(step_failed) {
+        steps.extend(skipped_steps(&cargo_specs));
+    } else {
+        steps.extend(run_cargo_steps(root, &cargo_specs, &stamp));
+    }
 
     clean_test_pdbs(root);
 
+    if print_summary(&steps) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// 打印逐项结果与失败汇总，返回是否全部通过。
+#[expect(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "质量门汇总是给人与 agent 读的回执，逐项与末行标记都必须可见"
+)]
+fn print_summary(steps: &[GateStep]) -> bool {
     println!("\n================ 质量门汇总 ================");
     let mut failed = Vec::new();
-    for step in &steps {
+    for step in steps {
         match &step.outcome {
             StepOutcome::Passed => println!("  PASS  {}", step.name),
+            StepOutcome::Skipped => println!("  SKIP  {}", step.name),
             StepOutcome::Failed {
                 command,
                 fix_hint,
@@ -387,46 +412,62 @@ fn run_gate(root: &Path, args: impl Iterator<Item = String>) -> ExitCode {
     }
 
     let passed = failed.is_empty();
+    let skipped: Vec<&str> = steps
+        .iter()
+        .filter(|step| matches!(step.outcome, StepOutcome::Skipped))
+        .map(|step| step.name)
+        .collect();
     if passed {
         println!("ALL GATES PASSED ({}/{})", steps.len(), steps.len());
     } else {
         eprintln!("\nGATE FAILED: {}/{} 项未通过", failed.len(), steps.len());
-        let (cheap, expensive): (Vec<_>, Vec<_>) =
-            failed.iter().partition(|(name, _)| is_cheap_step(name));
-        if !cheap.is_empty() {
-            eprintln!("  先修并只复跑廉价项（秒级，绿了再跑其余）：");
-            for (_, command) in &cheap {
-                eprintln!("    {command}");
+        if !skipped.is_empty() {
+            eprintln!("  未执行（前序失败即停，修复后整套复跑时再验）：");
+            for name in &skipped {
+                eprintln!("    {name}");
             }
         }
-        if !expensive.is_empty() {
-            eprintln!("  再只复跑以下失败项（不要整套重跑）：");
-            for (_, command) in &expensive {
-                eprintln!("    {command}");
-            }
-        }
+        print_failed_commands(&failed);
         eprintln!("  修完各失败项后用同样的参数复跑 `cargo gate` 确认全绿");
     }
     let next = if passed {
         String::new()
     } else {
-        let is_cheap = |(name, _): &&(&str, String)| is_cheap_step(name);
-        let commands: Vec<&str> = failed
+        let (cheap, expensive): (Vec<_>, Vec<_>) =
+            failed.iter().partition(|(name, _)| is_cheap_step(name));
+        let commands: Vec<&str> = cheap
             .iter()
-            .filter(is_cheap)
-            .chain(failed.iter().filter(|step| !is_cheap(step)))
+            .chain(expensive.iter())
             .map(|(_, command)| command.as_str())
             .collect();
-        format!(" | 只复跑：{}", commands.join(" ;; "))
+        format!(
+            " | 只复跑：{} | 未执行：{}",
+            commands.join(" ;; "),
+            skipped.join(" ;; ")
+        )
     };
     println!(
         "GATE RESULT: {}{next}",
         if passed { "PASSED" } else { "FAILED" }
     );
-    if passed {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
+    passed
+}
+
+#[expect(clippy::print_stderr, reason = "失败项复跑命令是回执的一部分")]
+fn print_failed_commands(failed: &[(&str, String)]) {
+    let (cheap, expensive): (Vec<_>, Vec<_>) =
+        failed.iter().partition(|(name, _)| is_cheap_step(name));
+    if !cheap.is_empty() {
+        eprintln!("  先修并只复跑廉价项（秒级，绿了再跑其余）：");
+        for (_, command) in &cheap {
+            eprintln!("    {command}");
+        }
+    }
+    if !expensive.is_empty() {
+        eprintln!("  再只复跑以下失败项（不要整套重跑）：");
+        for (_, command) in &expensive {
+            eprintln!("    {command}");
+        }
     }
 }
 
@@ -628,8 +669,9 @@ fn test_step_specs<'a>(
         test("--doc", "11/11 cargo test（文档测试）"),
     ]
 }
-fn run_cargo_steps(root: &Path, cargo: &Path, stamp: &str, scope: &GateScope) -> Vec<GateStep> {
-    let machete = PathBuf::from("cargo-machete");
+fn cargo_step_specs<'a>(cargo: &'a Path, scope: &GateScope) -> Vec<StepSpec<'a>> {
+    static MACHETE: std::sync::LazyLock<PathBuf> =
+        std::sync::LazyLock::new(|| PathBuf::from("cargo-machete"));
     let selector = scope.selector();
     let selector_display = selector.join(" ");
     let scoped = |args: &[&str], display: &str| {
@@ -697,7 +739,7 @@ fn run_cargo_steps(root: &Path, cargo: &Path, stamp: &str, scope: &GateScope) ->
         },
         StepSpec {
             name: "10/11 cargo machete（未使用依赖检查）",
-            program: &machete,
+            program: &MACHETE,
             args: own(&[]),
             envs: &[],
             requirement: ToolRequirement::Binary {
@@ -710,9 +752,36 @@ fn run_cargo_steps(root: &Path, cargo: &Path, stamp: &str, scope: &GateScope) ->
     ];
     specs.extend(test_step_specs(cargo, &test_args, &test_display));
     specs
+}
+
+fn skipped_steps(specs: &[StepSpec<'_>]) -> Vec<GateStep> {
+    specs
         .iter()
-        .map(|spec| run_step(root, cargo, spec, stamp))
+        .map(|spec| GateStep {
+            name: spec.name,
+            outcome: StepOutcome::Skipped,
+        })
         .collect()
+}
+
+/// 按序执行，首个失败之后的步骤不执行（记 Skipped）：前序已红时后序编译与测试只是浪费。
+fn run_cargo_steps(root: &Path, specs: &[StepSpec<'_>], stamp: &str) -> Vec<GateStep> {
+    let mut steps = Vec::new();
+    let mut failed_at = None;
+    for spec in specs {
+        let step = run_step(root, spec.program, spec, stamp);
+        if step_failed(&step) {
+            failed_at = Some(steps.len());
+        }
+        steps.push(step);
+        if failed_at.is_some() {
+            break;
+        }
+    }
+    if let Some(at) = failed_at {
+        steps.extend(skipped_steps(&specs[at + 1..]));
+    }
+    steps
 }
 
 #[expect(
