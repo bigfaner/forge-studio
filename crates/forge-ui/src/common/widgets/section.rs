@@ -111,17 +111,24 @@ pub fn segmented(
         .on_click(on_click)
 }
 
+/// KvRow：默认键列宽 84（hooks / mcp 元信息口径）。
 #[must_use]
-pub fn kv_row(_cx: &App, key: &str, value: impl IntoElement) -> AnyElement {
+pub fn kv_row(cx: &App, key: &str, value: impl IntoElement) -> AnyElement {
+    kv_row_w(cx, 84., key, value)
+}
+
+/// KvRow 指定键列宽（右栏检查点指标 / 标题盒对齐 68，ui-usage §3.7）。
+#[must_use]
+pub fn kv_row_w(_cx: &App, key_width: f32, key: &str, value: impl IntoElement) -> AnyElement {
     let label = div()
         .id(ElementId::from(SharedString::from(format!("kv-key-{key}"))))
         .test_support()
-        .w(px(84.))
+        .w(px(key_width))
         .child(key.to_string());
     DescriptionList::horizontal()
         .bordered(false)
         .columns(1)
-        .label_width(px(84.))
+        .label_width(px(key_width))
         .child(
             DescriptionItem::new(DescriptionText::AnyElement(label.into_any_element()))
                 .value(DescriptionText::AnyElement(value.into_any_element())),

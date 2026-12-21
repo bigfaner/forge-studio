@@ -220,6 +220,18 @@ pub fn is_image_artifact(name: &str) -> bool {
     })
 }
 
+/// 档位 chip（`.tier-chip`）：outline 等宽 11px（ui-usage §3.7 右栏盒①，多枚）。
+#[must_use]
+pub fn tier_chip(cx: &App, text: impl Into<SharedString>) -> Tag {
+    let text = text.into();
+    Tag::secondary().outline().rounded(px(5.)).child(
+        div()
+            .font_family(cx.theme().mono_font_family.clone())
+            .text_size(px(11.))
+            .child(text),
+    )
+}
+
 /// 证据 chip（`.chip-file`）：outline 圆角 5 等宽 11px，前缀按扩展名
 /// （▣ 图片 / ⌁ 其余）。可点时由调用方用 `Button::ghost().child(chip)` 包裹。
 #[must_use]

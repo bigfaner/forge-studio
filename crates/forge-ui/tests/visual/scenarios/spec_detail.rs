@@ -17,6 +17,9 @@ use forge_spec::service::SpecService;
 use forge_spec::specs::{CreateSpecInput, GoalInput, TransitionActor, TransitionSpecInput};
 use forge_task::add::{BatchAddTaskItem, BatchAddTasksInput, batch_add_tasks};
 use forge_task::audit::AuditActor;
+use forge_task::checkpoints::{
+    AppendCheckpointInput, CheckpointMark, CheckpointSnapshots, append_checkpoint,
+};
 use forge_task::claim::{ClaimInput, claim as claim_task};
 use forge_task::machines::TaskStatus;
 use forge_task::submit::{
@@ -72,6 +75,11 @@ const BUG_AC: &str = "走查 Bug 卡判据";
 
 const HIST_SLUG: &str = "sd-hist";
 const HIST_AC: &str = "走查修订记录判据";
+
+const INS_SLUG: &str = "sd-ins";
+const INS_ROADMAP: &str = "sd-ins-rm";
+const INS_MILESTONE: &str = "走查右栏里程碑";
+const INS_AC: &str = "走查右栏判据";
 
 /// AC 连线视图容器左右内边距（页面 wrapper `px(14)` ×2）：实测列宽折算源 = 容器宽 − 内边距。
 const VIEW_INSET: f32 = 28.;
@@ -2025,6 +2033,241 @@ fn history_scenario() -> Scenario {
     }
 }
 
+/// 右栏夹具 spec：挂里程碑（树三级入口 + 里程碑出处）、双档位、检查点两条
+/// （first-pass-complete 未合并 + merged，四快照取最新行）、design.md 落规格
+/// 同目录（盒③设计文档数据源）。
+fn build_inspector_fixture() {
+    let home = catalog::forge_home();
+    crate::project_seed::seed_project_row(&home, "p-sd-ins", PROJECT_KEY, "右栏走查项目");
+    let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
+    let specs = SpecService::from_shared(Arc::clone(&conn));
+    let writer = FsDocWriter {
+        project_root: home.join("project"),
+    };
+    let roadmap = specs
+        .create_roadmap(
+            &CreateRoadmapInput {
+                project_key: PROJECT_KEY.to_owned(),
+                slug: INS_ROADMAP.to_owned(),
+                title: "走查右栏路线图".to_owned(),
+                brief: None,
+                ac_entries: None,
+            },
+            WallClock.now(),
+        )
+        .expect("建右栏走查 roadmap");
+    let milestone = specs
+        .create_milestone(
+            &CreateMilestoneInput {
+                roadmap_id: roadmap.id.clone(),
+                title: INS_MILESTONE.to_owned(),
+                brief: None,
+                ac_entries: None,
+            },
+            WallClock.now(),
+        )
+        .expect("建右栏走查里程碑");
+    specs
+        .create_spec(
+            &CreateSpecInput {
+                project_key: PROJECT_KEY.to_owned(),
+                slug: INS_SLUG.to_owned(),
+                title: "走查右栏规格".to_owned(),
+                tiers: Some(vec!["ui".to_owned(), "internal-api".to_owned()]),
+                goals: vec![GoalInput {
+                    title: "G1".to_owned(),
+                    brief: None,
+                    acs: vec![INS_AC.to_owned()],
+                }],
+                doc_rel_path: None,
+                doc_content: None,
+                milestone_id: Some(milestone.id),
+            },
+            &writer,
+            WallClock.now(),
+        )
+        .expect("建右栏走查 spec");
+    std::fs::write(
+        home
+            .join("project")
+            .join(".forge")
+            .join("specs")
+            .join(INS_SLUG)
+            .join("design.md"),
+        "# 设计\n\n右栏文档清单走查设计文档。\n",
+    )
+    .expect("写走查 design.md");
+    let ac_json: &'static str = Box::leak(format!(r#"["{INS_AC}"]"#).into_boxed_str());
+    flow_fixture_tasks!(
+        conn,
+        INS_SLUG,
+        [("sd-ins-a", "右栏走查任务甲", ac_json, TaskStatus::Completed)]
+    );
+    let checkpoint = |snapshots: CheckpointSnapshots, mark: CheckpointMark| {
+        let guard = conn.lock().expect("连接锁");
+        append_checkpoint(
+            &guard,
+            &WallClock,
+            &AppendCheckpointInput {
+                project_key: PROJECT_KEY,
+                slug: INS_SLUG,
+                mark,
+                wave_seq: None,
+                base_commit_hash: "fx-ins-commit",
+                snapshots,
+            },
+        )
+        .expect("写走查检查点");
+    };
+    checkpoint(
+        CheckpointSnapshots {
+            tasks_total: 2,
+            commits_total: 1,
+            fixes_total: 0,
+            evidence_debts_total: 0,
+        },
+        CheckpointMark::FirstPassComplete,
+    );
+    checkpoint(
+        CheckpointSnapshots {
+            tasks_total: 2,
+            commits_total: 1,
+            fixes_total: 1,
+            evidence_debts_total: 1,
+        },
+        CheckpointMark::Merged,
+    );
+}
+
+/// detail-inspector 场景（1600 宽取证）：右栏三盒——slug + 状态 pill、盒①
+/// 标题 / 里程碑 / 档位 TierChip / AC 达标比、盒②检查点指标中文五项、盒③
+/// 文档两项点击开单文件文档序列弹窗；「一键验收」try_find None。
+#[expect(
+    clippy::too_many_lines,
+    reason = "夹具构造 + 三盒逐项在场断言按时间线连续展开，拆分会割裂数据侧与显示侧对应"
+)]
+fn inspector_scenario() -> Scenario {
+    build_inspector_fixture();
+    let caret_roadmap: &'static str =
+        Box::leak(format!("tree-caret-rm-{INS_ROADMAP}").into_boxed_str());
+    let caret_milestone: &'static str =
+        Box::leak(format!("tree-caret-ms-{INS_ROADMAP}-1").into_boxed_str());
+    let spec_row: &'static str = Box::leak(format!("tree-spec-{INS_SLUG}").into_boxed_str());
+    Scenario {
+        name: "detail-inspector",
+        size: SIZE,
+        ignored: false,
+        steps: vec![
+            click("路线图展开箭头", by(caret_roadmap)),
+            settle_when("里程碑行出现", move |_, window, _| {
+                window.try_find(eid(caret_milestone)).is_some()
+            }),
+            click("里程碑展开箭头", by(caret_milestone)),
+            settle_when("spec 三级行出现", move |_, window, _| {
+                window.try_find(eid(spec_row)).is_some()
+            }),
+            click("spec 三级行（左树真实入口）", by(spec_row)),
+            Step::Settle {
+                describe: "切页到规格详情并携带 slug 导航目标",
+                until: Box::new(|studio, _, _| {
+                    studio.current_page() == PageId::SpecDetail
+                        && studio.nav_stack().last().is_some_and(|target| {
+                            matches!(
+                                target,
+                                forge_ui::pages::NavTarget::SpecDetail { slug, .. }
+                                    if slug == INS_SLUG
+                            )
+                        })
+                }),
+            },
+            settle_detail_loaded(),
+            Step::ExpectState(Box::new(|studio, window, cx| {
+                // 数据侧：读面右栏读数与检查点四快照（显示 = 数据同一来源）。
+                let page = page_of(studio);
+                let inspector = page.read(cx).inspector().expect("右栏读数已装载");
+                assert_eq!(inspector.checkpoints.total, 2, "两条检查点");
+                assert_eq!(inspector.checkpoints.completed, 1, "仅 merged 计已完成");
+                let snapshot = inspector.checkpoints.snapshots.expect("四快照在场");
+                assert_eq!(
+                    (
+                        snapshot.tasks_total,
+                        snapshot.commits_total,
+                        snapshot.fixes_total,
+                        snapshot.evidence_debts_total
+                    ),
+                    (2, 1, 1, 1),
+                    "四快照取最新检查点行"
+                );
+                // 显示侧：头 + 盒①（标题 / 里程碑 / 档位 / AC 达标）。
+                for id in [
+                    "sd-ins-head",
+                    "sd-ins-slug",
+                    "sd-ins-status",
+                    "sd-ins-box-head",
+                    "sd-ins-title",
+                    "sd-ins-milestone",
+                    "sd-ins-tiers",
+                    "sd-ins-tier-ui",
+                    "sd-ins-tier-internal-api",
+                    "sd-ins-ac",
+                ] {
+                    let element = window
+                        .try_find(eid(id))
+                        .unwrap_or_else(|| panic!("右栏元素 {id} 应在场"));
+                    assert!(element.visible(), "右栏元素 {id} 应可见");
+                }
+            })),
+            Step::ExpectState(Box::new(|_studio, window, _cx| {
+                // 显示侧：盒②检查点指标中文五项（含键名在场）。
+                for id in [
+                    "kv-key-检查点",
+                    "sd-ins-cp",
+                    "kv-key-任务数",
+                    "sd-ins-tasks",
+                    "kv-key-提交数",
+                    "sd-ins-commits",
+                    "kv-key-修复数",
+                    "sd-ins-fixes",
+                    "kv-key-证据欠账",
+                    "sd-ins-debts",
+                ] {
+                    let element = window
+                        .try_find(eid(id))
+                        .unwrap_or_else(|| panic!("检查点指标 {id} 应在场"));
+                    assert!(element.visible(), "检查点指标 {id} 应可见");
+                }
+                assert!(
+                    window.try_find(eid("sd-ins-cp-empty")).is_none(),
+                    "有检查点不应渲染整盒空态文案"
+                );
+            })),
+            Step::ExpectState(Box::new(|_studio, window, _cx| {
+                // 显示侧：盒③文档两项在场且可达；不设「一键验收」。
+                for id in ["sd-ins-box-docs", "sd-ins-doc-0", "sd-ins-doc-1"] {
+                    let element = window
+                        .try_find(eid(id))
+                        .unwrap_or_else(|| panic!("文档元素 {id} 应在场"));
+                    assert!(element.visible(), "文档元素 {id} 应可见");
+                }
+                assert!(
+                    window.try_find(eid_dyn("一键验收")).is_none(),
+                    "右栏不设「一键验收」"
+                );
+            })),
+            Step::Snapshot("detail-inspector"),
+            click("文档行：规格", by("sd-ins-doc-0")),
+            Step::Settle {
+                describe: "文档序列弹窗入场（单文件）",
+                until: Box::new(|studio, window, cx| {
+                    window.try_find(eid("doc-body")).is_some()
+                        && page_of(studio).read(cx).ins_doc_view(cx) == Some((1, 0))
+                }),
+            },
+            Step::Snapshot("detail-inspector-doc"),
+        ],
+    }
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![
         head_scenario(),
@@ -2038,5 +2281,6 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         evidence_doc_scenario(),
         bugs_scenario(),
         history_scenario(),
+        inspector_scenario(),
     ]
 }

@@ -4,15 +4,17 @@
 //! `StudioDecisionFaces` 的 TransitionDialog（预选对应边，不直写库）；
 //! 四视图容器由 2.2–2.5 填充，投影缓存的消费收口在 2.9。
 //! 四视图卡之下依次为 Bug 卡（读模型 bugs 非空才渲染，行点击开 common 的
-//! Bug 详情弹窗）与修订记录卡（common HistoryCard，置最下）。
+//! Bug 详情弹窗）与修订记录卡（common HistoryCard，置最下）；右栏 SpecInspector
+//! （ui-usage §3.7：slug+状态 pill / 概览 / 检查点指标 / 文档）在本文件底部。
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use forge_dispatch::studio_read::{
-    AcEvidence, AcTaskRef, BugCard, GetBugResponse, GoalNode, HistoryRow, SpecDetailCard, TaskCard,
+    AcEvidence, AcTaskRef, BugCard, CheckpointMetrics, DocRef, GetBugResponse, GoalNode,
+    HistoryRow, Inspector, SpecDetailCard, TaskCard,
 };
 use forge_spec::machines::{SPEC_MACHINE, SpecStatus};
 use gpui_kit::component::ActiveTheme as _;
@@ -38,7 +40,8 @@ use crate::common::dialogs::{
 use crate::common::highlight::{Kinship, NodeId};
 use crate::common::widgets::{
     HistoryEntry, HistoryLine, HistoryPill, KpiCell, KpiClick, KpiTone, PillVariant, chip_file,
-    head_count, history_card, kpi_strip, kpi_strip_skeleton, pill, section_block,
+    head_count, history_card, kpi_strip, kpi_strip_skeleton, kv_row_w, pill, section_block,
+    tier_chip,
 };
 use crate::common::wire::{
     NodeClickHandler, RowClickHandler, TreeRailModel, TreeRailState, WireCanvasState,
@@ -137,6 +140,8 @@ pub struct SpecDetailPage {
     transition_target: Option<String>,
     /// AC 证据文档序列弹窗状态（chip 点击时装配，供走查断言序列与起始页）。
     evidence_docs: Option<Entity<DocSequenceState>>,
+    /// 右栏盒③文档弹窗状态（单文件序列，点击行时装配，供走查断言）。
+    ins_doc: Option<Entity<DocSequenceState>>,
     /// Bug 详情弹窗装配缓存（common BugDialog 入口，同 bug 不重拉）。
     bug_cache: BugDetailCache,
     /// 已装载的 Bug 详情（行点击置目标，render 开窗）。
@@ -328,19 +333,27 @@ pub fn evidence_sequence(card: &SpecDetailCard, goal_index: usize, ac_index: usi
         })
 }
 
-/// 产物 → 文档序列条目：根 = `decision_doc_root`（forge 根下 project/），
-/// 文件缺失走「文档未找到」占位；元信息经 related 带「关联 AC」「关联任务」。
+/// 读盘一个相对路径文档（决策文档根下）：返回（文件名 / 绝对路径 / 正文 / 大小），
+/// 缺失走「文档未找到」占位——空数据与读失败可区分。
 #[must_use]
-fn evidence_doc_file(root: &Path, artifact: &str, related: &[SharedString]) -> DocFile {
-    let path = root.join(artifact);
+fn read_doc_file(root: &Path, rel_path: &str) -> (String, PathBuf, String, String) {
+    let path = root.join(rel_path);
     let markdown =
-        std::fs::read_to_string(&path).unwrap_or_else(|_| format!("（文档未找到：{artifact}）"));
+        std::fs::read_to_string(&path).unwrap_or_else(|_| format!("（文档未找到：{rel_path}）"));
     let name = path.file_name().map_or_else(
-        || artifact.to_owned(),
+        || rel_path.to_owned(),
         |name| name.to_string_lossy().into_owned(),
     );
     let size = std::fs::metadata(&path)
         .map_or_else(|_| "—".to_owned(), |meta| format!("{} B", meta.len()));
+    (name, path, markdown, size)
+}
+
+/// 产物 → 文档序列条目：根 = `decision_doc_root`（forge 根下 project/），
+/// 文件缺失走「文档未找到」占位；元信息经 related 带「关联 AC」「关联任务」。
+#[must_use]
+fn evidence_doc_file(root: &Path, artifact: &str, related: &[SharedString]) -> DocFile {
+    let (name, path, markdown, size) = read_doc_file(root, artifact);
     DocFile {
         name: SharedString::from(name),
         path,
@@ -353,6 +366,48 @@ fn evidence_doc_file(root: &Path, artifact: &str, related: &[SharedString]) -> D
         updated: SharedString::from("—"),
         size: SharedString::from(size),
         related: related.to_vec(),
+    }
+}
+
+/// AC 达标比 `met/total (pct%)`（ui-usage §3.7 盒①；total 0 无百分比，只给 0/0）。
+#[must_use]
+pub fn ac_ratio_text(met: u64, total: u64) -> String {
+    match met.checked_mul(100).and_then(|pct| pct.checked_div(total)) {
+        Some(pct) => format!("{met}/{total} ({pct}%)"),
+        None => "0/0".to_owned(),
+    }
+}
+
+/// 右栏盒③文档条目（ui-usage §3.7 只列规格与设计）：规格 = spec_docs 的 spec.md 行，
+/// 设计 = 同目录 design.md（约定落在规格旁）；无规格行时整盒为空。
+#[must_use]
+pub fn inspector_doc_entries(docs: &[DocRef]) -> Vec<(SharedString, String)> {
+    let Some(spec) = docs.iter().find(|doc| doc.name == "spec.md") else {
+        return Vec::new();
+    };
+    let design_path = if spec.dir.is_empty() {
+        "design.md".to_owned()
+    } else {
+        format!("{}/design.md", spec.dir)
+    };
+    vec![
+        ("规格".into(), spec.path.clone()),
+        ("设计".into(), design_path),
+    ]
+}
+
+/// 右栏盒③文档条目 → 文档序列单文件（kind = 规格 / 设计，读盘缺失走占位）。
+#[must_use]
+fn ins_doc_file(root: &Path, rel_path: &str, kind: &str) -> DocFile {
+    let (name, path, markdown, size) = read_doc_file(root, rel_path);
+    DocFile {
+        name: SharedString::from(name),
+        path,
+        markdown: SharedString::from(markdown),
+        kind: SharedString::from(kind.to_owned()),
+        updated: SharedString::from("—"),
+        size: SharedString::from(size),
+        related: Vec::new(),
     }
 }
 
@@ -598,6 +653,39 @@ impl SpecDetailPage {
         self.evidence_docs
             .as_ref()
             .map(|docs| (docs.read(cx).len(), docs.read(cx).index()))
+    }
+
+    /// 右栏盒③文档弹窗：条数与当前页（0 起）。
+    #[must_use]
+    pub fn ins_doc_view(&self, cx: &App) -> Option<(usize, usize)> {
+        self.ins_doc
+            .as_ref()
+            .map(|docs| (docs.read(cx).len(), docs.read(cx).index()))
+    }
+
+    /// 详情卡右栏读数（检查点指标 / 文档清单，走查断言数据侧）。
+    #[must_use]
+    pub fn inspector(&self) -> Option<&Inspector> {
+        self.spec.as_ref().map(|card| &card.inspector)
+    }
+
+    /// 盒③文档行点击 → 文档序列弹窗（单文件，ui-usage §3.7）。
+    pub fn open_ins_doc(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(card) = self.spec.as_ref() else {
+            return;
+        };
+        let Some((kind, rel_path)) = inspector_doc_entries(&card.inspector.docs)
+            .into_iter()
+            .nth(index)
+        else {
+            return;
+        };
+        let file = ins_doc_file(&decision_doc_root(), &rel_path, &kind);
+        let state = DocSequenceState::new(vec![file], |_, _, _| (), cx);
+        self.ins_doc = Some(state.clone());
+        window.open_dialog(cx, move |_, window, cx| {
+            doc_sequence_dialog(&state, window, cx)
+        });
     }
 
     /// 证据视图任务 pill 点击：写流转弹窗目标 state（弹窗由 2.8 接线）。
@@ -1536,6 +1624,276 @@ fn bug_dialog_links(
     (task_link, predecessor_link)
 }
 
+const INS_KEY_WIDTH: f32 = 68.;
+
+/// 盒内键值行的值（带查询 id；单行省略）。
+fn ins_value(id: &'static str, text: impl Into<SharedString>) -> impl IntoElement {
+    div()
+        .id(id)
+        .test_support()
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .text_size(px(12.))
+        .child(text.into())
+}
+
+/// 盒容器（ui-usage §3.7 `.ins-box`）：边框圆角盒，title 为 (查询 id, 文案)。
+fn ins_box(
+    id: &'static str,
+    title: Option<(&'static str, &str)>,
+    cx: &App,
+    body: Vec<AnyElement>,
+) -> AnyElement {
+    let theme = cx.theme();
+    let mut box_el = v_flex()
+        .id(id)
+        .test_support()
+        .w_full()
+        .flex_col()
+        .gap(px(10.))
+        .border_1()
+        .border_color(theme.border)
+        .rounded(px(8.))
+        .p(px(12.));
+    if let Some((title_id, title)) = title {
+        box_el = box_el.child(
+            div()
+                .id(title_id)
+                .test_support()
+                .text_size(px(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title.to_owned()),
+        );
+    }
+    box_el.children(body).into_any_element()
+}
+
+/// 右栏头（`.ins-head`）：slug 600 + 状态 pill。
+fn ins_head(cx: &App, card: &SpecDetailCard) -> AnyElement {
+    let status_variant =
+        spec_status_of(&card.head.status).map_or(PillVariant::Gray, spec_status_variant);
+    h_flex()
+        .id("sd-ins-head")
+        .test_support()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(px(8.))
+        .child(
+            div()
+                .id("sd-ins-slug")
+                .test_support()
+                .min_w_0()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(card.head.slug.clone()),
+        )
+        .child(
+            div()
+                .id("sd-ins-status")
+                .test_support()
+                .flex_shrink_0()
+                .child(pill(cx, status_variant, card.head.status.clone())),
+        )
+        .into_any_element()
+}
+
+/// 盒① 概览（ui-usage §3.7）：标题 / 里程碑 / 档位（tier-chip 多枚）/ AC 达标比。
+fn ins_overview_box(cx: &App, card: &SpecDetailCard) -> AnyElement {
+    let tier_chips = if card.head.tiers.is_empty() {
+        ins_value("sd-ins-tiers", "—").into_any_element()
+    } else {
+        h_flex()
+            .id("sd-ins-tiers")
+            .test_support()
+            .flex_wrap()
+            .gap(px(4.))
+            .children(card.head.tiers.iter().map(|tier| {
+                div()
+                    .id(ElementId::Name(SharedString::from(format!(
+                        "sd-ins-tier-{tier}"
+                    ))))
+                    .test_support()
+                    .child(tier_chip(cx, tier.clone()))
+            }))
+            .into_any_element()
+    };
+    ins_box(
+        "sd-ins-box-head",
+        None,
+        cx,
+        vec![
+            kv_row_w(
+                cx,
+                INS_KEY_WIDTH,
+                "标题",
+                ins_value("sd-ins-title", card.head.title.clone()),
+            )
+            .into_any_element(),
+            kv_row_w(
+                cx,
+                INS_KEY_WIDTH,
+                "里程碑",
+                ins_value(
+                    "sd-ins-milestone",
+                    card.head
+                        .milestone_title
+                        .clone()
+                        .unwrap_or_else(|| "—".to_owned()),
+                ),
+            )
+            .into_any_element(),
+            kv_row_w(cx, INS_KEY_WIDTH, "档位", tier_chips).into_any_element(),
+            kv_row_w(
+                cx,
+                INS_KEY_WIDTH,
+                "AC 达标",
+                ins_value(
+                    "sd-ins-ac",
+                    ac_ratio_text(card.kpi.ac_met, card.kpi.ac_total),
+                ),
+            )
+            .into_any_element(),
+        ],
+    )
+    .into_any_element()
+}
+
+/// 盒② 检查点指标（ui-usage §3.7）：中文五项；无检查点整盒空态文案。
+fn ins_checkpoints_box(cx: &App, metrics: &CheckpointMetrics) -> AnyElement {
+    let theme = cx.theme();
+    let body = match metrics.snapshots {
+        None => v_flex().child(
+            div()
+                .id("sd-ins-cp-empty")
+                .test_support()
+                .text_size(px(12.))
+                .text_color(theme.muted_foreground)
+                .child("暂无检查点"),
+        ),
+        Some(snapshot) => v_flex()
+            .gap(px(6.))
+            .child(kv_row_w(
+                cx,
+                INS_KEY_WIDTH,
+                "检查点",
+                ins_value(
+                    "sd-ins-cp",
+                    format!("{}/{}", metrics.completed, metrics.total),
+                ),
+            ))
+            .child(kv_row_w(
+                cx,
+                INS_KEY_WIDTH,
+                "任务数",
+                ins_value("sd-ins-tasks", snapshot.tasks_total.to_string()),
+            ))
+            .child(kv_row_w(
+                cx,
+                INS_KEY_WIDTH,
+                "提交数",
+                ins_value("sd-ins-commits", snapshot.commits_total.to_string()),
+            ))
+            .child(kv_row_w(
+                cx,
+                INS_KEY_WIDTH,
+                "修复数",
+                ins_value("sd-ins-fixes", snapshot.fixes_total.to_string()),
+            ))
+            .child(kv_row_w(
+                cx,
+                INS_KEY_WIDTH,
+                "证据欠账",
+                ins_value("sd-ins-debts", snapshot.evidence_debts_total.to_string()),
+            )),
+    };
+    ins_box(
+        "sd-ins-box-checkpoints",
+        Some(("sd-ins-cp-title", "检查点指标")),
+        cx,
+        vec![body.into_any_element()],
+    )
+    .into_any_element()
+}
+
+/// 盒③ 文档（ui-usage §3.7）：只列规格与设计，点击开文档序列弹窗（单文件）。
+fn ins_docs_box(cx: &App, page: &WeakEntity<SpecDetailPage>, docs: &[DocRef]) -> AnyElement {
+    let theme = cx.theme();
+    let doc_rows = inspector_doc_entries(docs)
+        .into_iter()
+        .enumerate()
+        .map(|(index, (kind, rel_path))| {
+            let name = Path::new(&rel_path).file_name().map_or_else(
+                || rel_path.clone(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+            Button::new(SharedString::from(format!("sd-ins-doc-{index}")))
+                .xsmall()
+                .ghost()
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .font_family(theme.mono_font_family.clone())
+                                .text_size(px(11.))
+                                .child(format!("⌁ {name}")),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(theme.muted_foreground)
+                                .child(kind.clone()),
+                        ),
+                )
+                .on_click({
+                    let page = page.clone();
+                    move |_, window, cx| {
+                        page.update(cx, |page: &mut SpecDetailPage, cx| {
+                            page.open_ins_doc(index, window, cx);
+                        })
+                        .ok();
+                    }
+                })
+                .into_any_element()
+        })
+        .collect();
+    ins_box(
+        "sd-ins-box-docs",
+        Some(("sd-ins-docs-title", "文档")),
+        cx,
+        doc_rows,
+    )
+    .into_any_element()
+}
+
+/// 右栏 SpecInspector（ui-usage §3.7）：ins-head slug 600 + 状态 pill；盒① 标题 /
+/// 里程碑 / 档位（tier-chip 多枚）/ AC 达标比；盒②检查点指标五项（无检查点空态）；
+/// 盒③文档只列规格与设计（点击开单文件弹窗）；不设「一键验收」。
+fn inspector_body(
+    cx: &App,
+    page: &WeakEntity<SpecDetailPage>,
+    card: &SpecDetailCard,
+) -> AnyElement {
+    v_flex()
+        .id("sd-ins-body")
+        .test_support()
+        .w_full()
+        .flex_col()
+        .gap(px(12.))
+        .p(px(12.))
+        .child(ins_head(cx, card))
+        .child(ins_overview_box(cx, card))
+        .child(ins_checkpoints_box(cx, &card.inspector.checkpoints))
+        .child(ins_docs_box(cx, page, &card.inspector.docs))
+        .into_any_element()
+}
+
 impl Render for SpecDetailPage {
     #[expect(
         clippy::too_many_lines,
@@ -1678,9 +2036,14 @@ impl Render for SpecDetailPage {
             .w(px(INSPECTOR_WIDTH))
             .flex_shrink_0()
             .h_full()
+            .overflow_y_scroll() // ast-grep-ignore: forge-ui-no-overflow-scroll-y
             .bg(theme.popover)
             .border_l_1()
-            .border_color(theme.border);
+            .border_color(theme.border)
+            .children(
+                card.as_ref()
+                    .map(|card| inspector_body(cx, &page, card)),
+            );
 
         h_flex()
             .flex_1()
@@ -1760,6 +2123,7 @@ pub fn build(
             task_dialog_target: None,
             transition_target: None,
             evidence_docs: None,
+            ins_doc: None,
             bug_cache: new_detail_cache(),
             bug_detail: None,
             bug_pending_open: false,
@@ -1846,6 +2210,37 @@ mod tests {
                 docs: Vec::<DocRef>::new(),
             },
         }
+    }
+
+    #[test]
+    fn ac_ratio_text_shows_met_total_with_pct() {
+        assert_eq!(ac_ratio_text(1, 1), "1/1 (100%)");
+        assert_eq!(ac_ratio_text(1, 3), "1/3 (33%)");
+        assert_eq!(ac_ratio_text(0, 0), "0/0", "total 0 无百分比");
+    }
+
+    #[test]
+    fn inspector_doc_entries_list_spec_and_design_only() {
+        let docs = vec![DocRef {
+            name: "spec.md".to_owned(),
+            dir: ".forge/specs/sd".to_owned(),
+            path: ".forge/specs/sd/spec.md".to_owned(),
+        }];
+        assert_eq!(
+            inspector_doc_entries(&docs),
+            vec![
+                (
+                    SharedString::from("规格"),
+                    ".forge/specs/sd/spec.md".to_owned(),
+                ),
+                (
+                    SharedString::from("设计"),
+                    ".forge/specs/sd/design.md".to_owned(),
+                ),
+            ],
+            "盒③只列规格与设计：设计取规格同目录 design.md 约定"
+        );
+        assert!(inspector_doc_entries(&[]).is_empty(), "无规格行整盒为空");
     }
 
     #[test]
@@ -1952,8 +2347,6 @@ mod tests {
 
     #[test]
     fn bug_card_renders_only_with_bugs_and_rows_carry_id_summary_meta() {
-        // bug_card 是渲染函数，行为面由走查取证；此处只锁状态 pill 映射与
-        // history 条目转换（纯函数）。
         let mut card = card();
         assert!(card.bugs.is_empty(), "夹具默认无 Bug");
         card.bugs.push(BugCard {
