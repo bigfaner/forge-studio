@@ -580,6 +580,60 @@ pub(crate) fn fx_transition_states(env: &FixtureEnv) {
     .expect("夹具任务流转失败");
 }
 
+/// 受阻任务夹具：经生产写径建卡并流转到 blocked，供待裁决「受阻 · 待处置」行走查。
+/// 返回 task_id（pending_decisions 受阻行的 key）。
+pub(crate) fn fx_blocked_task(
+    env: &FixtureEnv,
+    project_key: &str,
+    slug: &str,
+    local_id: &str,
+    title: &str,
+) -> String {
+    let shared = env.specs().shared_conn();
+    let conn = shared.lock().expect("夹具连接锁中毒");
+    let clock = FixClock;
+    let added = batch_add_tasks(
+        &conn,
+        &clock,
+        &BatchAddTasksInput {
+            project_key,
+            slug,
+            spec_tiers: None,
+            tasks: &[BatchAddTaskItem {
+                local_id,
+                title,
+                brief: None,
+                acceptance_criteria_json: Some(FIX_TASK_AC_JSON),
+                priority: None,
+                tiers_json: Some(FIX_TASK_TIERS_JSON),
+                scope_json: None,
+                context_json: None,
+                depends_on: &[],
+                before: &[],
+            }],
+        },
+    )
+    .expect("夹具受阻卡建卡失败");
+    let task_id = added
+        .first()
+        .expect("夹具受阻卡建卡回执缺任务")
+        .task_id
+        .clone();
+    transition_human(
+        &conn,
+        &clock,
+        &TransitionInput {
+            project_key,
+            task_id: &task_id,
+            to_status: TaskStatus::Blocked,
+            reason: "夹具受阻：待裁决走查样例",
+        },
+        AuditActor::Core,
+    )
+    .expect("夹具受阻卡流转失败");
+    task_id
+}
+
 /// 证据文件夹具：真 PNG、损坏 PNG、不存在路径各一，附一份引用它们的 spec 文档。
 #[derive(Debug)]
 pub(crate) struct DocsFixture {

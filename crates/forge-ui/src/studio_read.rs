@@ -9,10 +9,24 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use forge_compose::open_forge_db;
+use forge_dispatch::DispatchService;
 use forge_dispatch::studio_read::{ShellStatusInput, SqliteStudioReader, StudioReader};
-use forge_infra::ports::SystemClock;
+use forge_infra::ports::{Clock, SystemClock};
 use forge_project::{ProjectCounters, ProjectSummary, list_projects as kernel_list_projects};
+use forge_spec::doc_writer::FsDocWriter;
+use forge_spec::machines::SpecStatus;
+use forge_spec::service::SpecService;
+use forge_spec::specs::{TransitionActor, TransitionSpecInput};
+use forge_task::audit::AuditActor;
+use forge_task::fixchain::{BlockedFixCardInput, create_blocked_fix_card};
+use forge_task::machines::TaskStatus;
+use forge_task::query::{TaskDetailInput, task_detail};
+use forge_task::transition::{TransitionInput, transition_human};
 
+use crate::pages::project::overview::{DecisionWrite, WriteFailure};
+use crate::pages::project::overview_data::{
+    DecisionItem, DecisionSource, KernelDecisions, LoadFailure,
+};
 use crate::pages::project::tree_source::forge_db_path;
 use crate::project_list::ProjectRow;
 use crate::shell_counts::ShellCounts;
@@ -84,7 +98,278 @@ pub(crate) fn report_degraded(
     ));
 }
 
-/// 壳级读前置三步：任一失败记一条降级诊断后返回 None。
+/// 内核服务句柄（studio-project-list-overview 1.2）：待裁决聚合与动作写径经
+/// 组合根构造一次，页面经 gpui Global 取用；页面不开连接、不拼 SQL
+/// （lint `forge-ui-no-shared-conn-read`）。开库失败按服务缺席收敛（typed 失败上抛）。
+/// 写径端以组合根闭包持有服务与连接：页面只见 `DecisionWrite` 缝，连接类型不出组合根。
+pub struct StudioDecisionFaces {
+    source: Option<KernelDecisions>,
+    /// 验收通过：awaiting_acceptance → completed（人专边，UI 面）。
+    accept: Option<SpecWrite>,
+    /// 打回：awaiting_acceptance → in_progress（须填说明边，UI 面）。
+    reject: Option<SpecNoteWrite>,
+    /// 批准派生修复卡：fix-chain blocked 修复卡派生。
+    derive_fix: Option<FixWrite>,
+    /// 转中断：任务人工面 → interrupted。
+    interrupt: Option<TaskWrite>,
+}
+
+type SpecWrite = Arc<dyn Fn(&str, &str) -> Result<(), WriteFailure> + Send + Sync>;
+type SpecNoteWrite = Arc<dyn Fn(&str, &str, &str) -> Result<(), WriteFailure> + Send + Sync>;
+type FixWrite = Arc<dyn Fn(&str, &str, &str) -> Result<String, WriteFailure> + Send + Sync>;
+type TaskWrite = Arc<dyn Fn(&str, &str) -> Result<(), WriteFailure> + Send + Sync>;
+
+impl std::fmt::Debug for StudioDecisionFaces {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StudioDecisionFaces")
+            .finish_non_exhaustive()
+    }
+}
+
+/// 组合根构造的待裁决读写缝（gpui Global，惰性登记一次）。
+pub struct StudioDecisionHandle(pub Arc<StudioDecisionFaces>);
+
+impl std::fmt::Debug for StudioDecisionHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StudioDecisionHandle")
+            .finish_non_exhaustive()
+    }
+}
+
+impl gpui_kit::Global for StudioDecisionHandle {}
+
+#[must_use]
+pub fn decision_doc_root() -> std::path::PathBuf {
+    crate::catalog::forge_home().join("project")
+}
+
+fn conn_poisoned() -> WriteFailure {
+    WriteFailure {
+        code: "ERR_CONN_POISONED".to_owned(),
+        detail: "共享连接锁中毒".to_owned(),
+    }
+}
+
+fn service_missing() -> WriteFailure {
+    WriteFailure {
+        code: "ERR_STUDIO_SERVICE_UNAVAILABLE".to_owned(),
+        detail: "内核服务句柄未就绪（FORGE_HOME 打开失败）".to_owned(),
+    }
+}
+
+/// 取（或构造）组合根待裁决读写缝；页面经此拿 `DecisionSource` / `DecisionWrite`。
+#[must_use]
+pub fn decision_faces(cx: &mut gpui_kit::App) -> Arc<StudioDecisionFaces> {
+    if cx.has_global::<StudioDecisionHandle>() {
+        return Arc::clone(&cx.global::<StudioDecisionHandle>().0);
+    }
+    let root = crate::catalog::forge_home();
+    let faces = match open_forge_db(&root, &SystemClock) {
+        Ok(conn) => {
+            let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+            let dispatch = DispatchService::new(Arc::clone(&conn), Arc::clone(&clock));
+            let source =
+                KernelDecisions::new(SpecService::from_shared(Arc::clone(&conn)), dispatch);
+            let accept = spec_accept_write(
+                SpecService::from_shared(Arc::clone(&conn)),
+                Arc::clone(&clock),
+            );
+            let reject = spec_reject_write(
+                SpecService::from_shared(Arc::clone(&conn)),
+                Arc::clone(&clock),
+            );
+            let derive_fix: FixWrite = {
+                let conn = Arc::clone(&conn);
+                let clock = Arc::clone(&clock);
+                Arc::new(move |project_key, task_id, title| {
+                    let guard = conn.lock().map_err(|_| conn_poisoned())?;
+                    let detail = task_detail(
+                        &guard,
+                        &TaskDetailInput {
+                            project_key,
+                            task_id,
+                        },
+                    )
+                    .map_err(|error| WriteFailure {
+                        code: error.code().to_owned(),
+                        detail: error.to_string(),
+                    })?;
+                    let fix = create_blocked_fix_card(
+                        &guard,
+                        clock.as_ref(),
+                        &BlockedFixCardInput {
+                            project_key,
+                            slug: &detail.card.slug,
+                            source_local_id: &detail.card.local_id,
+                            blocked_reason: &format!("待裁决批准派生修复卡：{title}"),
+                        },
+                    )
+                    .map_err(|error| WriteFailure {
+                        code: error.code().to_owned(),
+                        detail: error.to_string(),
+                    })?;
+                    Ok(fix.local_id)
+                })
+            };
+            let interrupt: TaskWrite = {
+                let conn = Arc::clone(&conn);
+                let clock = Arc::clone(&clock);
+                Arc::new(move |project_key, task_id| {
+                    let guard = conn.lock().map_err(|_| conn_poisoned())?;
+                    transition_human(
+                        &guard,
+                        clock.as_ref(),
+                        &TransitionInput {
+                            project_key,
+                            task_id,
+                            to_status: TaskStatus::Interrupted,
+                            reason: "待裁决：转中断",
+                        },
+                        AuditActor::Ui,
+                    )
+                    .map(|_| ())
+                    .map_err(|error| WriteFailure {
+                        code: error.code().to_owned(),
+                        detail: error.to_string(),
+                    })
+                })
+            };
+            StudioDecisionFaces {
+                source: Some(source),
+                accept: Some(accept),
+                reject: Some(reject),
+                derive_fix: Some(derive_fix),
+                interrupt: Some(interrupt),
+            }
+        }
+        Err(error) => degraded_faces(&error.to_string()),
+    };
+    cx.set_global(StudioDecisionHandle(Arc::new(faces)));
+    Arc::clone(&cx.global::<StudioDecisionHandle>().0)
+}
+
+fn degraded_faces(detail: &str) -> StudioDecisionFaces {
+    report_degraded(stderr_diag_sink(), "decision_faces", "-", "none", detail);
+    StudioDecisionFaces {
+        source: None,
+        accept: None,
+        reject: None,
+        derive_fix: None,
+        interrupt: None,
+    }
+}
+
+/// 验收通过写闭包：awaiting_acceptance → completed（人专边，UI 面）。
+fn spec_accept_write(specs: SpecService, clock: Arc<dyn Clock>) -> SpecWrite {
+    let writer = FsDocWriter {
+        project_root: decision_doc_root(),
+    };
+    Arc::new(move |project_key, slug| {
+        transition_spec_write(
+            &specs,
+            &writer,
+            clock.as_ref(),
+            project_key,
+            slug,
+            SpecStatus::Completed,
+            None,
+        )
+    })
+}
+
+/// 打回写闭包：awaiting_acceptance → in_progress（须填说明边，UI 面）。
+fn spec_reject_write(specs: SpecService, clock: Arc<dyn Clock>) -> SpecNoteWrite {
+    let writer = FsDocWriter {
+        project_root: decision_doc_root(),
+    };
+    Arc::new(move |project_key, slug, note| {
+        transition_spec_write(
+            &specs,
+            &writer,
+            clock.as_ref(),
+            project_key,
+            slug,
+            SpecStatus::InProgress,
+            Some(note),
+        )
+    })
+}
+
+impl DecisionSource for StudioDecisionFaces {
+    fn decisions(&self, project_key: &str) -> Result<Vec<DecisionItem>, LoadFailure> {
+        let Some(source) = self.source.as_ref() else {
+            return Err(LoadFailure {
+                code: "ERR_STUDIO_SERVICE_UNAVAILABLE",
+                detail: service_missing().detail,
+            });
+        };
+        source.decisions(project_key)
+    }
+}
+
+impl DecisionWrite for StudioDecisionFaces {
+    fn accept_spec(&self, project_key: &str, slug: &str) -> Result<(), WriteFailure> {
+        let Some(write) = self.accept.as_ref() else {
+            return Err(service_missing());
+        };
+        write(project_key, slug)
+    }
+
+    fn reject_spec(&self, project_key: &str, slug: &str, note: &str) -> Result<(), WriteFailure> {
+        let Some(write) = self.reject.as_ref() else {
+            return Err(service_missing());
+        };
+        write(project_key, slug, note)
+    }
+
+    fn derive_fix_card(
+        &self,
+        project_key: &str,
+        task_id: &str,
+        title: &str,
+    ) -> Result<String, WriteFailure> {
+        let Some(write) = self.derive_fix.as_ref() else {
+            return Err(service_missing());
+        };
+        write(project_key, task_id, title)
+    }
+
+    fn interrupt_task(&self, project_key: &str, task_id: &str) -> Result<(), WriteFailure> {
+        let Some(write) = self.interrupt.as_ref() else {
+            return Err(service_missing());
+        };
+        write(project_key, task_id)
+    }
+}
+
+/// 规格流转写径（验收通过 / 打回共用）：人专边按 UI 面校验，typed 错误码上抛。
+fn transition_spec_write(
+    specs: &SpecService,
+    writer: &FsDocWriter,
+    clock: &dyn Clock,
+    project_key: &str,
+    slug: &str,
+    to: SpecStatus,
+    note: Option<&str>,
+) -> Result<(), WriteFailure> {
+    specs
+        .transition_spec(
+            &TransitionSpecInput {
+                project_key: project_key.to_owned(),
+                slug: slug.to_owned(),
+                to,
+                note: note.map(str::to_owned),
+                actor: TransitionActor::Ui,
+            },
+            writer,
+            clock.now(),
+        )
+        .map(|_| ())
+        .map_err(|error| WriteFailure {
+            code: error.code.as_str().to_owned(),
+            detail: error.to_string(),
+        })
+}
 fn registered_projects(
     forge_root: &Path,
     face: &str,
