@@ -247,3 +247,111 @@ impl SpecService {
 fn core<'a>(conn: &'a rusqlite::Connection, doc_writer: &'a dyn DocWriter) -> CoreSpecService<'a> {
     CoreSpecService::new(conn, doc_writer)
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectTransitionRow {
+    pub id: String,
+    pub entity_kind: String,
+    pub entity_id: String,
+    pub title: String,
+    pub from_status: String,
+    pub to_status: String,
+    pub actor: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AwaitingItem {
+    pub kind: &'static str,
+    pub id: String,
+    pub title: String,
+    pub created_at: String,
+}
+
+const PROJECT_TRANSITIONS_SQL: &str = "
+SELECT t.id, t.entity_kind, t.entity_id, COALESCE(s.title, m.title, r.title) AS title,
+       t.from_status, t.to_status, t.actor, t.created_at
+FROM spec_transitions t
+LEFT JOIN spec_specs s ON t.entity_kind = 'spec' AND s.id = t.entity_id
+LEFT JOIN spec_milestones m ON t.entity_kind = 'milestone' AND m.id = t.entity_id
+LEFT JOIN spec_roadmaps rm ON rm.id = m.roadmap_id
+LEFT JOIN spec_roadmaps r ON t.entity_kind = 'roadmap' AND r.id = t.entity_id
+WHERE COALESCE(s.project_key, rm.project_key, r.project_key) = ?1
+ORDER BY t.created_at DESC, t.id DESC
+LIMIT ?2 OFFSET ?3";
+
+const AWAITING_ACCEPTANCE_SQL: &str = "
+SELECT 'spec' AS kind, s.id, s.title, s.created_at
+FROM spec_specs s
+WHERE s.project_key = ?1 AND s.spec_status = 'awaiting_acceptance'
+UNION ALL
+SELECT 'milestone', m.id, m.title, m.created_at
+FROM spec_milestones m
+JOIN spec_roadmaps rm ON rm.id = m.roadmap_id
+WHERE rm.project_key = ?1 AND m.milestone_status = 'awaiting_acceptance'
+UNION ALL
+SELECT 'roadmap', r.id, r.title, r.created_at
+FROM spec_roadmaps r
+WHERE r.project_key = ?1 AND r.roadmap_status = 'awaiting_acceptance'
+ORDER BY created_at DESC, id DESC";
+
+impl SpecService {
+    pub fn list_project_transitions(
+        &self,
+        project_key: &str,
+        offset: u64,
+        limit: u64,
+    ) -> Result<Vec<ProjectTransitionRow>, SpecError> {
+        let conn = &*self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(PROJECT_TRANSITIONS_SQL)
+            .map_err(|e| SpecError::new(SpecErrorCode::DbWrite, e.to_string()))?;
+        let rows = stmt
+            .query_map(
+                rusqlite::params![project_key, limit.cast_signed(), offset.cast_signed()],
+                |r| {
+                    Ok(ProjectTransitionRow {
+                        id: r.get(0)?,
+                        entity_kind: r.get(1)?,
+                        entity_id: r.get(2)?,
+                        title: r.get(3)?,
+                        from_status: r.get(4)?,
+                        to_status: r.get(5)?,
+                        actor: r.get(6)?,
+                        created_at: r.get(7)?,
+                    })
+                },
+            )
+            .map_err(|e| SpecError::new(SpecErrorCode::DbWrite, e.to_string()))?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|e| SpecError::new(SpecErrorCode::DbWrite, e.to_string()))?;
+        Ok(rows)
+    }
+
+    pub fn list_awaiting_acceptance(
+        &self,
+        project_key: &str,
+    ) -> Result<Vec<AwaitingItem>, SpecError> {
+        let conn = &*self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(AWAITING_ACCEPTANCE_SQL)
+            .map_err(|e| SpecError::new(SpecErrorCode::DbWrite, e.to_string()))?;
+        let rows = stmt
+            .query_map([project_key], |r| {
+                Ok(AwaitingItem {
+                    kind: match r.get::<_, String>(0)?.as_str() {
+                        "milestone" => "milestone",
+                        "roadmap" => "roadmap",
+                        _ => "spec",
+                    },
+                    id: r.get(1)?,
+                    title: r.get(2)?,
+                    created_at: r.get(3)?,
+                })
+            })
+            .map_err(|e| SpecError::new(SpecErrorCode::DbWrite, e.to_string()))?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|e| SpecError::new(SpecErrorCode::DbWrite, e.to_string()))?;
+        Ok(rows)
+    }
+}
