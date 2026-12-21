@@ -3,12 +3,12 @@
 
 use std::collections::HashMap;
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::studio_read::ac_projection;
 use crate::studio_read::types::{
-    AcEvidence, CheckpointMetrics, DocRef, GoalNode, Inspector, ReadError, SpecDetailCard,
-    SpecDetailHead, SpecKpi, TaskCard,
+    AcEvidence, CheckpointMetrics, CheckpointSnapshot, DocRef, GoalNode, Inspector, ReadError,
+    SpecDetailCard, SpecDetailHead, SpecKpi, TaskCard,
 };
 use crate::studio_read::{BUG_FIRST_PAGE, bug_cards, invalid_value, spec_history, task_rank};
 
@@ -266,9 +266,27 @@ fn load_checkpoints(
         params![project_key, slug],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
+    let snapshots = conn
+        .query_row(
+            "SELECT tasks_total, commits_total, fixes_total, evidence_debts_total
+             FROM task_checkpoints
+             WHERE project_key = ?1 AND slug = ?2
+             ORDER BY created_at DESC, id DESC LIMIT 1",
+            params![project_key, slug],
+            |row| {
+                Ok(CheckpointSnapshot {
+                    tasks_total: u64::try_from(row.get::<_, i64>(0)?).unwrap_or(u64::MAX),
+                    commits_total: u64::try_from(row.get::<_, i64>(1)?).unwrap_or(u64::MAX),
+                    fixes_total: u64::try_from(row.get::<_, i64>(2)?).unwrap_or(u64::MAX),
+                    evidence_debts_total: u64::try_from(row.get::<_, i64>(3)?).unwrap_or(u64::MAX),
+                })
+            },
+        )
+        .optional()?;
     Ok(CheckpointMetrics {
         total: u64::try_from(total).unwrap_or(u64::MAX),
         completed: u64::try_from(merged).unwrap_or(u64::MAX),
+        snapshots,
     })
 }
 

@@ -15,8 +15,8 @@ use forge_dispatch::events::{DispatchAppend, EventLog, EventType};
 use forge_dispatch::studio_read::{
     AttemptPageInput, BugCard, BugIdInput, BugSort, BugStatsInput, ListBugsInput, OverviewInput,
     ProjectInput, ProjectTreeInput, ReadError, RoadmapXrayInput, ShellStatusInput, SpecCardsInput,
-    SpecDetailInput, SqliteStudioReader, StudioReadInput, StudioReader, WorkerDetailInput,
-    awaiting_items,
+    SpecDetailInput, SqliteStudioReader, StudioReadInput, StudioReader, TaskDetailCardInput,
+    WorkerDetailInput, awaiting_items,
 };
 use forge_infra::ports::Clock;
 use forge_spec::doc_writer::FsDocWriter;
@@ -1009,6 +1009,243 @@ fn spec_detail_card_rejects_unknown_slug() {
     assert!(matches!(error, ReadError::InvalidField { .. }));
 }
 
+#[test]
+fn task_detail_card_carries_kernel_detail_and_latest_settlement() {
+    let fx = fixture();
+    let card = fx
+        .reader
+        .task_detail_card(&TaskDetailCardInput {
+            slug: "spec-linked-a".to_owned(),
+            local_id: "1.1".to_owned(),
+        })
+        .expect("task_detail_card");
+    assert_eq!(card.query.container_slug, "spec-linked-a");
+    assert_eq!(card.query.task.local_id, "1.1");
+    assert_eq!(card.query.task.brief.as_deref(), Some("夹具简报"));
+    assert_eq!(card.query.task.acceptance_criteria, ["判据甲一"]);
+    assert_eq!(card.query.task.expert, None);
+    assert_eq!(card.query.task.fix_of_task_id, None);
+    assert_eq!(
+        card.query.prerequisites.expect("include 四节全开"),
+        Vec::new()
+    );
+    assert_eq!(
+        card.query.waiting_on_me.expect("include 四节全开"),
+        Vec::new()
+    );
+    let records = card.query.records.expect("include 四节全开");
+    assert_eq!(
+        records.last().map(|record| record.verb.as_str()),
+        Some("submit")
+    );
+    let sessions = card.query.sessions.expect("include 四节全开");
+    assert!(
+        sessions.iter().any(|session| session.session_id == SESSION),
+        "挂接会话含结算会话"
+    );
+    assert_eq!(card.detail.brief.as_deref(), Some("夹具简报"));
+    assert_eq!(card.detail.records.len(), records.len());
+    assert!(
+        card.detail
+            .allowed_transitions
+            .contains(&forge_task::machines::TaskStatus::Interrupted),
+        "人工面可达态含 completed → interrupted"
+    );
+    let settlement = card.settlement.expect("已结算任务有最新结算");
+    assert_eq!(settlement.seq, 1);
+    assert_eq!(settlement.result, "success");
+    assert_eq!(settlement.commit_hash.as_deref(), Some(COMMIT));
+}
+
+#[test]
+fn task_detail_card_takes_latest_settlement_over_blocked_one() {
+    let fx = fixture();
+    add_task_at(
+        &fx.shared,
+        &clock_at("2026-06-01T08:30:00.000Z"),
+        "spec-linked-a",
+        "任务甲三",
+        None,
+    );
+    submit_success(
+        &fx.shared,
+        &clock_at("2026-06-01T09:00:00.000Z"),
+        "spec-linked-a",
+        "1.2",
+    );
+    claim(
+        &fx.shared,
+        &clock_at("2026-06-01T09:10:00.000Z"),
+        "spec-linked-a",
+    );
+    settle_blocked(
+        &fx.shared,
+        &clock_at("2026-06-01T09:20:00.000Z"),
+        "spec-linked-a",
+        "1.3",
+    );
+    let task_3 = task_id_of_local(&fx.shared, "spec-linked-a", "1.3");
+    {
+        let guard = lock(&fx.shared);
+        forge_task::transition::transition_human(
+            &guard,
+            &clock_at("2026-06-01T09:25:00.000Z"),
+            &forge_task::transition::TransitionInput {
+                project_key: KEY,
+                task_id: &task_3,
+                to_status: forge_task::machines::TaskStatus::Pending,
+                reason: "解除受阻重派",
+            },
+            forge_task::audit::AuditActor::PluginTool,
+        )
+        .expect("blocked to pending");
+    }
+    // 阻塞结算派生的修复卡成为重派前置；生产修复链路：先结算修复卡再重派本体，
+    // 由此得到同一任务的双结算序列（seq 1 blocked → seq 2 success）。
+    {
+        let mut guard = lock(&fx.shared);
+        forge_task::claim::claim(
+            &mut guard,
+            &clock_at("2026-06-01T09:30:00.000Z"),
+            &forge_task::claim::ClaimInput {
+                project_key: KEY,
+                slug: "spec-linked-a",
+                local_id: Some("fix-1"),
+                session_id: SESSION,
+                predicate: None,
+            },
+        )
+        .expect("claim fix-1");
+    }
+    submit_success(
+        &fx.shared,
+        &clock_at("2026-06-01T09:35:00.000Z"),
+        "spec-linked-a",
+        "fix-1",
+    );
+    {
+        let mut guard = lock(&fx.shared);
+        forge_task::claim::claim(
+            &mut guard,
+            &clock_at("2026-06-01T09:36:00.000Z"),
+            &forge_task::claim::ClaimInput {
+                project_key: KEY,
+                slug: "spec-linked-a",
+                local_id: Some("1.3"),
+                session_id: SESSION,
+                predicate: None,
+            },
+        )
+        .expect("re-claim 1.3");
+    }
+    submit_success(
+        &fx.shared,
+        &clock_at("2026-06-01T09:40:00.000Z"),
+        "spec-linked-a",
+        "1.3",
+    );
+
+    let card = fx
+        .reader
+        .task_detail_card(&TaskDetailCardInput {
+            slug: "spec-linked-a".to_owned(),
+            local_id: "1.3".to_owned(),
+        })
+        .expect("task_detail_card");
+    let settlement = card.settlement.expect("双结算取 seq 大者");
+    assert_eq!(settlement.seq, 2);
+    assert_eq!(settlement.result, "success");
+}
+
+#[test]
+fn task_detail_card_rejects_unknown_slug_and_task() {
+    let fx = fixture();
+    let unknown_spec = fx
+        .reader
+        .task_detail_card(&TaskDetailCardInput {
+            slug: "missing".to_owned(),
+            local_id: "1.1".to_owned(),
+        })
+        .expect_err("unknown spec slug");
+    assert!(matches!(unknown_spec, ReadError::InvalidField { .. }));
+    let unknown_task = fx
+        .reader
+        .task_detail_card(&TaskDetailCardInput {
+            slug: "spec-linked-a".to_owned(),
+            local_id: "9.9".to_owned(),
+        })
+        .expect_err("unknown local_id");
+    assert!(matches!(unknown_task, ReadError::InvalidField { .. }));
+}
+
+/// 检查点四快照投影：append_checkpoint 写径后读面取 created_at 最大行；
+/// 无检查点时 snapshots 为 None（右栏整盒空态由页面承担）。
+#[test]
+fn spec_detail_inspector_projects_latest_checkpoint_snapshots() {
+    use forge_task::checkpoints::{
+        AppendCheckpointInput, CheckpointMark, CheckpointSnapshots, append_checkpoint,
+    };
+
+    let fx = fixture();
+    let none = fx
+        .reader
+        .spec_detail_card(&SpecDetailInput {
+            slug: "spec-linked-a".to_owned(),
+        })
+        .expect("spec_detail_card");
+    assert_eq!(none.inspector.checkpoints.snapshots, None);
+
+    let checkpoint = |clock: &FixedClock, snapshots: CheckpointSnapshots, mark: CheckpointMark| {
+        let guard = lock(&fx.shared);
+        append_checkpoint(
+            &guard,
+            clock,
+            &AppendCheckpointInput {
+                project_key: KEY,
+                slug: "spec-linked-a",
+                mark,
+                wave_seq: None,
+                base_commit_hash: COMMIT,
+                snapshots,
+            },
+        )
+        .expect("append checkpoint");
+    };
+    checkpoint(
+        &clock_at("2026-06-01T12:30:00.000Z"),
+        CheckpointSnapshots {
+            tasks_total: 2,
+            commits_total: 1,
+            fixes_total: 0,
+            evidence_debts_total: 0,
+        },
+        CheckpointMark::Stabilized,
+    );
+    checkpoint(
+        &clock_at("2026-06-01T12:40:00.000Z"),
+        CheckpointSnapshots {
+            tasks_total: 3,
+            commits_total: 2,
+            fixes_total: 1,
+            evidence_debts_total: 1,
+        },
+        CheckpointMark::DerivedToChild,
+    );
+
+    let card = fx
+        .reader
+        .spec_detail_card(&SpecDetailInput {
+            slug: "spec-linked-a".to_owned(),
+        })
+        .expect("spec_detail_card");
+    let snapshots = card.inspector.checkpoints.snapshots.expect("四快照投影");
+    assert_eq!(snapshots.tasks_total, 3);
+    assert_eq!(snapshots.commits_total, 2);
+    assert_eq!(snapshots.fixes_total, 1);
+    assert_eq!(snapshots.evidence_debts_total, 1);
+    assert_eq!(card.inspector.checkpoints.total, 2);
+}
+
 /// 三情形生命周期：一 AC 多任务、AC 复核未达成的新结算覆盖任务旧 met 结算、
 /// 命中任务 blocked。达标判定与 `project_criterion` 逐项一致由 goal 联动旁证：
 /// 每次结算触发的 `advance_on_settlement` 以同一口径推进 / 回退 goal，
@@ -1284,6 +1521,19 @@ fn counting_reader_proves_one_call_per_block() {
     assert_eq!(calls.get("RoadmapXrayInput"), Some(&1));
     assert_eq!(calls.get("ProjectInput"), Some(&1));
     assert_eq!(calls.get("ShellStatusInput"), None);
+    assert_eq!(
+        calls.get("TaskDetailCardInput"),
+        None,
+        "装配期零 query_task：spec_detail_card 不触发任务详情读面"
+    );
+    reader
+        .task_detail_card(&TaskDetailCardInput {
+            slug: "spec-linked-a".to_owned(),
+            local_id: "1.1".to_owned(),
+        })
+        .expect("task_detail_card");
+    let calls = counting.snapshot();
+    assert_eq!(calls.get("TaskDetailCardInput"), Some(&1));
 }
 
 #[derive(Clone)]
@@ -1369,6 +1619,14 @@ impl StudioReader for CountingReader {
     ) -> Result<forge_dispatch::studio_read::SpecDetailCard, ReadError> {
         self.record(SpecDetailInput::NAME);
         self.inner.spec_detail_card(input)
+    }
+
+    fn task_detail_card(
+        &self,
+        input: &TaskDetailCardInput,
+    ) -> Result<forge_dispatch::studio_read::TaskDetailCard, ReadError> {
+        self.record(TaskDetailCardInput::NAME);
+        self.inner.task_detail_card(input)
     }
 
     fn active_workers(

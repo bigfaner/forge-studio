@@ -162,6 +162,14 @@ studio_input! {
 }
 
 studio_input! {
+    /// api-usage §5.2：任务详情卡（点开任务弹窗时调用）。
+    TaskDetailCardInput {
+        slug: String,
+        local_id: String,
+    }
+}
+
+studio_input! {
     /// api-usage §2.3：进行中工人分段（与概览共用的项目入参）。
     ProjectInput {
         project_key: String,
@@ -499,10 +507,20 @@ pub struct TaskCard {
     pub waiting_on_me: Vec<String>,
 }
 
+/// 检查点四快照（最新一条 `task_checkpoints` 行投影）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CheckpointSnapshot {
+    pub tasks_total: u64,
+    pub commits_total: u64,
+    pub fixes_total: u64,
+    pub evidence_debts_total: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckpointMetrics {
     pub total: u64,
     pub completed: u64,
+    pub snapshots: Option<CheckpointSnapshot>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -547,4 +565,21 @@ pub struct SpecDetailCard {
     pub bugs: Vec<BugCard>,
     pub history: Vec<HistoryRow>,
     pub inspector: Inspector,
+}
+
+/// 任务详情卡（G4）：内核 `query_task`（include 四节全开）与 `task_detail` 组合 + 最新一条结算。
+#[derive(Debug)]
+pub struct TaskDetailCard {
+    pub query: forge_task::query::QueryTaskResult,
+    pub detail: forge_task::query::TaskDetail,
+    pub settlement: Option<SettlementCard>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettlementCard {
+    pub seq: u64,
+    pub result: String,
+    pub commit_hash: Option<String>,
+    pub evidence_json: Option<String>,
+    pub ac_results: Vec<(String, bool)>,
 }

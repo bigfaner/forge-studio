@@ -13,7 +13,8 @@ use forge_dispatch::studio_read::{
     GetBugResponse, ListBugsInput, MilestoneView, MilestoneViewInput, OverviewInput,
     OverviewSummary, ProjectInput, ProjectTree, ProjectTreeInput, ReadError, RoadmapXray,
     RoadmapXrayInput, ShellStatus, ShellStatusInput, SpecCardPage, SpecCardsInput, SpecDetailCard,
-    SpecDetailInput, StudioReader, WorkerCard, WorkerDetail, WorkerDetailInput,
+    SpecDetailInput, StudioReader, TaskDetailCard, TaskDetailCardInput, WorkerCard, WorkerDetail,
+    WorkerDetailInput,
 };
 use forge_ui::SharedReader;
 
@@ -64,6 +65,7 @@ single_project_key_count!(
     RoadmapXrayInput,
     MilestoneViewInput,
     SpecDetailInput,
+    TaskDetailCardInput,
     ProjectInput,
     WorkerDetailInput,
     AttemptPageInput,
@@ -95,6 +97,7 @@ impl RecordingReader {
     pub const ROADMAP_XRAY: &'static str = "roadmap_xray";
     pub const MILESTONE_VIEW: &'static str = "milestone_view";
     pub const SPEC_DETAIL_CARD: &'static str = "spec_detail_card";
+    pub const TASK_DETAIL_CARD: &'static str = "task_detail_card";
     pub const ACTIVE_WORKERS: &'static str = "active_workers";
     pub const WORKER_DETAIL: &'static str = "worker_detail";
     pub const LIST_ATTEMPTS: &'static str = "list_attempts";
@@ -254,6 +257,13 @@ impl StudioReader for RecordingReader {
         SpecDetailInput,
         SpecDetailCard,
         |input| input.slug.clone()
+    );
+    delegate_recorded!(
+        task_detail_card,
+        Self::TASK_DETAIL_CARD,
+        TaskDetailCardInput,
+        TaskDetailCard,
+        |input| format!("{}|{}", input.slug, input.local_id)
     );
     delegate_recorded!(
         active_workers,

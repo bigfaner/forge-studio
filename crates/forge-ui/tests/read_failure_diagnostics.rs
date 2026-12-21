@@ -8,7 +8,8 @@ use forge_dispatch::studio_read::{
     GetBugResponse, ListBugsInput, MilestoneView, MilestoneViewInput, OverviewInput,
     OverviewSummary, ProjectInput, ProjectTree, ProjectTreeInput, ReadError, RoadmapXray,
     RoadmapXrayInput, ShellStatus, ShellStatusInput, SpecCardPage, SpecCardsInput, SpecDetailCard,
-    SpecDetailInput, StudioReader, WorkerCard, WorkerDetail, WorkerDetailInput,
+    SpecDetailInput, StudioReader, TaskDetailCard, TaskDetailCardInput, WorkerCard, WorkerDetail,
+    WorkerDetailInput,
 };
 use forge_ui::common::wire::TreeRailModel;
 use forge_ui::pages::project::tree_source::load_tree_rail;
@@ -47,6 +48,9 @@ impl StudioReader for FailReader {
     }
     fn spec_detail_card(&self, _: &SpecDetailInput) -> Result<SpecDetailCard, ReadError> {
         Err(injected_failure("SpecDetailInput"))
+    }
+    fn task_detail_card(&self, _: &TaskDetailCardInput) -> Result<TaskDetailCard, ReadError> {
+        Err(injected_failure("TaskDetailCardInput"))
     }
     fn active_workers(&self, _: &ProjectInput) -> Result<Vec<WorkerCard>, ReadError> {
         Err(injected_failure("ProjectInput"))

@@ -60,6 +60,13 @@ impl StudioReader for StubReader {
         })
     }
 
+    fn task_detail_card(&self, _input: &TaskDetailCardInput) -> Result<TaskDetailCard, ReadError> {
+        Err(ReadError::InvalidField {
+            on: TaskDetailCardInput::NAME,
+            detail: "stub".into(),
+        })
+    }
+
     fn active_workers(&self, _input: &ProjectInput) -> Result<Vec<WorkerCard>, ReadError> {
         Err(ReadError::InvalidField {
             on: ProjectInput::NAME,

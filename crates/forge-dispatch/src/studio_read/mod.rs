@@ -1,4 +1,4 @@
-//! UI 面读模型门面（spec G5）：trait 十三方法，每方法一次调用装配一个区块。
+//! UI 面读模型门面（spec G5）：trait 十四方法，每方法一次调用装配一个区块。
 //! `SqliteStudioReader` 为生产组合根：独立只读连接池（不与写事务共用 SharedConn），
 //! 页面经构造参数注入 `Arc<dyn StudioReader>`。
 
@@ -11,6 +11,7 @@ pub mod roadmap;
 pub mod shell;
 pub mod spec_cards;
 pub mod spec_detail;
+pub mod task_detail;
 pub mod tree;
 pub mod types;
 pub mod workers;
@@ -18,14 +19,14 @@ pub mod workers;
 pub use forge_project::{BugListPage, BugStats, GetBugResponse};
 pub use types::{
     AcEvidence, AcNode, AcTaskRef, AttemptPage, AttemptPageInput, AttemptRow, BugCard, BugIdInput,
-    BugSort, BugStatsInput, CheckpointMetrics, DocRef, GoalNode, HistoryRow, Inspector,
-    ListBugsInput, MilestoneHead, MilestoneModuleAc, MilestoneNode, MilestoneView,
+    BugSort, BugStatsInput, CheckpointMetrics, CheckpointSnapshot, DocRef, GoalNode, HistoryRow,
+    Inspector, ListBugsInput, MilestoneHead, MilestoneModuleAc, MilestoneNode, MilestoneView,
     MilestoneViewInput, MilestoneXray, ModuleAc, OverviewInput, OverviewSummary, ProjectInput,
     ProjectStatus, ProjectTree, ProjectTreeInput, ReadError, RoadmapHead, RoadmapNode, RoadmapXray,
-    RoadmapXrayInput, ShellStatus, ShellStatusInput, SpecCard, SpecCardPage, SpecCardsInput,
-    SpecDetailCard, SpecDetailHead, SpecDetailInput, SpecKpi, SpecNode, SpecProgress, SpecXray,
-    StudioReadInput, TaskCard, TaskXray, TraceEvent, WorkerCard, WorkerDetail, WorkerDetailInput,
-    XrayCounts, parse_input,
+    RoadmapXrayInput, SettlementCard, ShellStatus, ShellStatusInput, SpecCard, SpecCardPage,
+    SpecCardsInput, SpecDetailCard, SpecDetailHead, SpecDetailInput, SpecKpi, SpecNode,
+    SpecProgress, SpecXray, StudioReadInput, TaskCard, TaskDetailCard, TaskDetailCardInput,
+    TaskXray, TraceEvent, WorkerCard, WorkerDetail, WorkerDetailInput, XrayCounts, parse_input,
 };
 
 use std::collections::HashMap;
@@ -50,6 +51,7 @@ pub trait StudioReader {
     fn roadmap_xray(&self, input: &RoadmapXrayInput) -> Result<RoadmapXray, ReadError>;
     fn milestone_view(&self, input: &MilestoneViewInput) -> Result<MilestoneView, ReadError>;
     fn spec_detail_card(&self, input: &SpecDetailInput) -> Result<SpecDetailCard, ReadError>;
+    fn task_detail_card(&self, input: &TaskDetailCardInput) -> Result<TaskDetailCard, ReadError>;
     fn active_workers(&self, input: &ProjectInput) -> Result<Vec<WorkerCard>, ReadError>;
     fn worker_detail(&self, input: &WorkerDetailInput) -> Result<WorkerDetail, ReadError>;
     fn list_attempts(&self, input: &AttemptPageInput) -> Result<AttemptPage, ReadError>;
@@ -159,6 +161,10 @@ impl StudioReader for SqliteStudioReader {
 
     fn spec_detail_card(&self, input: &SpecDetailInput) -> Result<SpecDetailCard, ReadError> {
         self.with_conn(|conn| spec_detail::spec_detail_card(conn, &input.slug))
+    }
+
+    fn task_detail_card(&self, input: &TaskDetailCardInput) -> Result<TaskDetailCard, ReadError> {
+        self.with_conn(|conn| task_detail::task_detail_card(conn, input))
     }
 
     fn active_workers(&self, input: &ProjectInput) -> Result<Vec<WorkerCard>, ReadError> {

@@ -23,7 +23,8 @@ use forge_dispatch::studio_read::{
     GetBugResponse, ListBugsInput, MilestoneView, MilestoneViewInput, OverviewInput,
     OverviewSummary, ProjectInput, ProjectTree, ProjectTreeInput, ReadError, RoadmapXray,
     RoadmapXrayInput, ShellStatus, ShellStatusInput, SpecCardPage, SpecCardsInput, SpecDetailCard,
-    SpecDetailInput, StudioReader, WorkerCard, WorkerDetail, WorkerDetailInput,
+    SpecDetailInput, StudioReader, TaskDetailCard, TaskDetailCardInput, WorkerCard, WorkerDetail,
+    WorkerDetailInput,
 };
 use forge_ui::pages::project::ledger_data::{
     BugDetailCache, LedgerSnapshot, load_ledger_view, new_detail_cache, open_bug,
@@ -88,6 +89,10 @@ impl StudioReader for CaptureReader {
 
     fn spec_detail_card(&self, input: &SpecDetailInput) -> Result<SpecDetailCard, ReadError> {
         self.inner.spec_detail_card(input)
+    }
+
+    fn task_detail_card(&self, input: &TaskDetailCardInput) -> Result<TaskDetailCard, ReadError> {
+        self.inner.task_detail_card(input)
     }
 
     fn active_workers(&self, input: &ProjectInput) -> Result<Vec<WorkerCard>, ReadError> {
