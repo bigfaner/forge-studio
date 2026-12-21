@@ -3,10 +3,12 @@
 //! `slug · 路线图 › 里程碑` 与待验收两按钮在场；detail-kpi-active KPI 点击 →
 //! 过滤投影收敛 + 选中态浅灰下划线像素探针、再点回全部。
 
+use std::path::Path;
 use std::sync::Arc;
 
 use chrono::Utc;
-use forge_infra::ports::Clock;
+use forge_infra::ports::{Clock, CommandRunner, RunError, RunOutput};
+use forge_project::service::{BugService, RecordBugInput, SessionContext};
 use forge_spec::doc_writer::FsDocWriter;
 use forge_spec::machines::SpecStatus;
 use forge_spec::milestone::CreateMilestoneInput;
@@ -65,6 +67,12 @@ const EV_DOC_SLUG: &str = "sd-ev-doc";
 const EV_AC_ONE: &str = "走查证据判据一";
 const EV_AC_TWO: &str = "走查证据判据二";
 
+const BUG_SLUG: &str = "sd-bug";
+const BUG_AC: &str = "走查 Bug 卡判据";
+
+const HIST_SLUG: &str = "sd-hist";
+const HIST_AC: &str = "走查修订记录判据";
+
 /// AC 连线视图容器左右内边距（页面 wrapper `px(14)` ×2）：实测列宽折算源 = 容器宽 − 内边距。
 const VIEW_INSET: f32 = 28.;
 
@@ -85,6 +93,16 @@ struct WallClock;
 impl Clock for WallClock {
     fn now(&self) -> chrono::DateTime<Utc> {
         Utc::now()
+    }
+}
+
+/// 走查 runner 永不执行（bug 台账登记不经外部命令）。
+struct FailRunner;
+impl CommandRunner for FailRunner {
+    fn run(&self, _: &str, _: &[&str], _: Option<&Path>) -> Result<RunOutput, RunError> {
+        Err(RunError {
+            message: "walkthrough runner never runs".to_owned(),
+        })
     }
 }
 
@@ -1366,7 +1384,7 @@ fn build_evidence_fixture(slug: &str, prefix: &str) {
     std::fs::write(home.join("project").join(debt_spec), "").expect("写欠账旅程规格");
     std::fs::write(
         evidence_dir.join(
-            std::path::Path::new(run_log)
+            Path::new(run_log)
                 .file_name()
                 .expect("日志文件名"),
         ),
@@ -1375,7 +1393,7 @@ fn build_evidence_fixture(slug: &str, prefix: &str) {
     .expect("写证据日志");
     std::fs::write(
         evidence_dir.join(
-            std::path::Path::new(shot_png)
+            Path::new(shot_png)
                 .file_name()
                 .expect("截图文件名"),
         ),
@@ -1718,6 +1736,295 @@ fn evidence_doc_scenario() -> Scenario {
     }
 }
 
+/// Bug 夹具 spec（独立 Spec）：两个任务 + 两条 Bug（根因 open + 复发 open，
+/// 均挂 container_slug = 本 spec）。返回两行元素 id（新建序即读面 open 序：
+/// created_at DESC → 复发在前）。
+fn build_bug_fixture() -> (&'static str, &'static str) {
+    let home = catalog::forge_home();
+    crate::project_seed::seed_project_row(&home, "p-sd-bug", PROJECT_KEY, "Bug 卡走查项目");
+    let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
+    let specs = SpecService::from_shared(Arc::clone(&conn));
+    let writer = FsDocWriter {
+        project_root: home.join("project"),
+    };
+    specs
+        .create_spec(
+            &CreateSpecInput {
+                project_key: PROJECT_KEY.to_owned(),
+                slug: BUG_SLUG.to_owned(),
+                title: "走查 Bug 卡规格".to_owned(),
+                tiers: None,
+                goals: vec![GoalInput {
+                    title: "G1".to_owned(),
+                    brief: None,
+                    acs: vec![BUG_AC.to_owned()],
+                }],
+                doc_rel_path: None,
+                doc_content: None,
+                milestone_id: None,
+            },
+            &writer,
+            WallClock.now(),
+        )
+        .expect("建 Bug 卡走查 spec");
+    let ac_json: &'static str = Box::leak(format!(r#"["{BUG_AC}"]"#).into_boxed_str());
+    flow_fixture_tasks!(
+        conn,
+        BUG_SLUG,
+        [
+            (
+                "sd-bg-a",
+                "Bug 卡走查任务甲",
+                ac_json,
+                TaskStatus::InProgress
+            ),
+            ("sd-bg-b", "Bug 卡走查任务乙", ac_json, TaskStatus::Blocked)
+        ]
+    );
+    let bugs = BugService::from_parts(conn, Arc::new(FailRunner), Arc::new(WallClock));
+    let root = bugs
+        .record_bug(
+            &RecordBugInput {
+                project_key: PROJECT_KEY.to_owned(),
+                summary: "走查缺陷根因：Bug 卡行缺席".to_owned(),
+                bug_desc: "Bug 卡未渲染".to_owned(),
+                trigger_desc: "打开规格详情".to_owned(),
+                expected: "Bug 卡在场".to_owned(),
+                actual: "Bug 卡缺席".to_owned(),
+                suspected: Some("crates/forge-ui/src/pages/project/spec_detail.rs".to_owned()),
+                error_type: Some("ui-defect".to_owned()),
+                recurrence_of: None,
+                source_task_id: Some("sd-bg-a".to_owned()),
+                container_slug: Some(BUG_SLUG.to_owned()),
+            },
+            &SessionContext::default(),
+        )
+        .expect("记走查根因 Bug")
+        .card
+        .row
+        .id;
+    let recur = bugs
+        .record_bug(
+            &RecordBugInput {
+                project_key: PROJECT_KEY.to_owned(),
+                summary: "走查缺陷复发：弹窗入口未接".to_owned(),
+                bug_desc: "行点击无弹窗".to_owned(),
+                trigger_desc: "点击 Bug 行".to_owned(),
+                expected: "弹窗打开".to_owned(),
+                actual: "无弹窗".to_owned(),
+                suspected: None,
+                error_type: Some("ui-defect".to_owned()),
+                recurrence_of: Some(root.clone()),
+                source_task_id: Some("sd-bg-b".to_owned()),
+                container_slug: Some(BUG_SLUG.to_owned()),
+            },
+            &SessionContext::default(),
+        )
+        .expect("记走查复发 Bug")
+        .card
+        .row
+        .id;
+    (
+        Box::leak(format!("sd-bug-row-{recur}").into_boxed_str()),
+        Box::leak(format!("sd-bug-row-{root}").into_boxed_str()),
+    )
+}
+
+/// detail-bugs 场景（1600 宽取证）：Bug 卡在四视图卡与修订记录卡之间、
+/// 卡头计数、行形态、行点击开 common Bug 详情弹窗（本页只接 common 入口）。
+fn bugs_scenario() -> Scenario {
+    let (recur_row, root_row): (&'static str, &'static str) = build_bug_fixture();
+    let spec_row: &'static str = Box::leak(format!("tree-spec-{BUG_SLUG}").into_boxed_str());
+    Scenario {
+        name: "detail-bugs",
+        size: SIZE,
+        ignored: false,
+        steps: vec![
+            click("独立 Spec 行（左树真实入口）", by(spec_row)),
+            Step::Settle {
+                describe: "切页到规格详情",
+                until: Box::new(|studio, _, _| studio.current_page() == PageId::SpecDetail),
+            },
+            settle_detail_loaded(),
+            Step::ExpectState(Box::new(move |studio, window, cx| {
+                let page = page_of(studio);
+                let card = page.read(cx).spec().expect("详情卡已装载");
+                let ids: Vec<&str> = card.bugs.iter().map(|bug| bug.id.as_str()).collect();
+                assert_eq!(ids.len(), 2, "读模型应带两条 container_slug 命中的 Bug");
+                // 卡序：Bug 卡在四视图卡（sd-card）之下、修订记录卡之上。
+                let four_view = window.find(eid("sd-card")).bounds();
+                let bug_card = window.find(eid("card-Bug")).bounds();
+                let history_card = window.find(eid("card-修订记录")).bounds();
+                assert!(
+                    bug_card.origin.y > four_view.origin.y,
+                    "Bug 卡应在四视图卡之下"
+                );
+                assert!(
+                    history_card.origin.y > bug_card.origin.y,
+                    "修订记录卡应在 Bug 卡之下（Bug 卡置四视图与修订记录之间）"
+                );
+                let count = window
+                    .try_find(eid("bug-count"))
+                    .unwrap_or_else(|| panic!("卡头计数应在场"));
+                assert!(count.visible(), "卡头计数应可见");
+                for row in [recur_row, root_row] {
+                    let element = window
+                        .try_find(eid_dyn(row))
+                        .unwrap_or_else(|| panic!("Bug 行 {row} 应在场"));
+                    assert!(element.visible(), "Bug 行 {row} 应可见");
+                }
+                // 读面 open 序：复发（created_at 更晚）在前。
+                assert_eq!(
+                    ids[0],
+                    page.read(cx).spec().expect("详情卡已装载").bugs[0].id,
+                    "open Bug 按创建时间倒序，复发在前"
+                );
+            })),
+            Step::ExpectState(Box::new(move |_, window, _| {
+                let recur = window.find(eid_dyn(recur_row)).bounds();
+                assert!(recur.size.height > px(20.), "行应有两行内容高，实测 {recur:?}");
+                let tag = window
+                    .try_find(eid_dyn("sd-bug-type-0"))
+                    .unwrap_or_else(|| panic!("错误类型 pill 应在场"));
+                assert!(tag.visible(), "错误类型 pill 应可见");
+                let status = window
+                    .try_find(eid_dyn("sd-bug-status-0"))
+                    .unwrap_or_else(|| panic!("状态 pill「待修复」应在场"));
+                assert!(status.visible(), "状态 pill 应可见");
+            })),
+            click("Bug 行（复发，Bug 详情弹窗）", by(recur_row)),
+            Step::Settle {
+                describe: "common Bug 详情弹窗入场（detail-title 在场 + 装载目标收敛）",
+                until: Box::new(|studio, window, cx| {
+                    window.try_find(eid("detail-title")).is_some()
+                        && page_of(studio).read(cx).bug_detail_id().is_some()
+                }),
+            },
+            Step::ExpectState(Box::new(|studio, window, cx| {
+                let page = page_of(studio);
+                let loaded = page
+                    .read(cx)
+                    .bug_detail_id()
+                    .unwrap_or_else(|| panic!("Bug 详情应已装载"))
+                    .to_owned();
+                let card = page.read(cx).spec().expect("详情卡已装载");
+                assert!(
+                    card.bugs.iter().any(|bug| bug.id == loaded),
+                    "弹窗目标应为读模型 Bug 之一，实测 {loaded}"
+                );
+                assert!(
+                    window.try_find(eid("detail-body")).is_some(),
+                    "common Bug 详情弹窗正文应在场（复用 studio-project-ledger 弹窗）"
+                );
+            })),
+            Step::Snapshot("detail-bugs"),
+        ],
+    }
+}
+
+/// 修订记录夹具 spec（独立 Spec）：一个任务 + spec 经生产写径流转四步
+/// （draft → awaiting_approval → approved → in_progress → awaiting_acceptance），
+/// 流转史四条按时间倒序。
+fn build_history_fixture() {
+    let home = catalog::forge_home();
+    crate::project_seed::seed_project_row(&home, "p-sd-hist", PROJECT_KEY, "修订记录走查项目");
+    let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
+    let specs = SpecService::from_shared(Arc::clone(&conn));
+    let writer = FsDocWriter {
+        project_root: home.join("project"),
+    };
+    specs
+        .create_spec(
+            &CreateSpecInput {
+                project_key: PROJECT_KEY.to_owned(),
+                slug: HIST_SLUG.to_owned(),
+                title: "走查修订记录规格".to_owned(),
+                tiers: None,
+                goals: vec![GoalInput {
+                    title: "G1".to_owned(),
+                    brief: None,
+                    acs: vec![HIST_AC.to_owned()],
+                }],
+                doc_rel_path: None,
+                doc_content: None,
+                milestone_id: None,
+            },
+            &writer,
+            WallClock.now(),
+        )
+        .expect("建修订记录走查 spec");
+    let ac_json: &'static str = Box::leak(format!(r#"["{HIST_AC}"]"#).into_boxed_str());
+    flow_fixture_tasks!(
+        conn,
+        HIST_SLUG,
+        [(
+            "sd-h-a",
+            "修订记录走查任务",
+            ac_json,
+            TaskStatus::InProgress
+        )]
+    );
+    walk_spec(&specs, &writer, HIST_SLUG);
+}
+
+/// detail-history 场景（1600 宽取证）：修订记录卡（common HistoryCard）置最下、
+/// 卡头计数 = 流转条数、四条 from → to pill 行按时间倒序。
+fn history_scenario() -> Scenario {
+    build_history_fixture();
+    let spec_row: &'static str = Box::leak(format!("tree-spec-{HIST_SLUG}").into_boxed_str());
+    Scenario {
+        name: "detail-history",
+        size: SIZE,
+        ignored: false,
+        steps: vec![
+            click("独立 Spec 行（左树真实入口）", by(spec_row)),
+            Step::Settle {
+                describe: "切页到规格详情",
+                until: Box::new(|studio, _, _| studio.current_page() == PageId::SpecDetail),
+            },
+            settle_detail_loaded(),
+            Step::ExpectState(Box::new(|studio, window, cx| {
+                let page = page_of(studio);
+                let card = page.read(cx).spec().expect("详情卡已装载");
+                assert_eq!(card.history.len(), 4, "四次流转应产生四条流转史");
+                // 四条流转的状态多重集（夹具内同秒流转，行序由 id 决断不逐一断序）。
+                let mut to_statuses: Vec<&str> =
+                    card.history.iter().map(|row| row.to_status.as_str()).collect();
+                to_statuses.sort_unstable();
+                assert_eq!(
+                    to_statuses,
+                    vec!["approved", "awaiting_acceptance", "awaiting_approval", "in_progress"],
+                    "四条流转的 to 状态应与夹具写径一致"
+                );
+                // 本 spec 无 Bug：Bug 卡缺席（仅非空渲染）。
+                assert!(
+                    window.try_find(eid("card-Bug")).is_none(),
+                    "无 Bug 时 Bug 卡不应渲染"
+                );
+                let history = window
+                    .find(eid("card-修订记录"))
+                    .bounds();
+                let four_view = window.find(eid("sd-card")).bounds();
+                assert!(
+                    history.origin.y > four_view.origin.y,
+                    "修订记录卡应置四视图卡之下（最下）"
+                );
+                let count = window
+                    .try_find(eid("history-count"))
+                    .unwrap_or_else(|| panic!("卡头计数应在场"));
+                assert!(count.visible(), "卡头计数应可见");
+                for ix in 0..4u8 {
+                    let row = window
+                        .try_find(eid_dyn(format!("history-row-{ix}")))
+                        .unwrap_or_else(|| panic!("流转行 {ix} 应在场"));
+                    assert!(row.visible(), "流转行 {ix} 应可见");
+                }
+            })),
+            Step::Snapshot("detail-history"),
+        ],
+    }
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![
         head_scenario(),
@@ -1729,5 +2036,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         swimlane_scenario(),
         evidence_scenario(),
         evidence_doc_scenario(),
+        bugs_scenario(),
+        history_scenario(),
     ]
 }

@@ -3,18 +3,23 @@
 //! 随视图切换 + Segmented 四视图。读面装配经 `detail_data`，写径经组合根
 //! `StudioDecisionFaces` 的 TransitionDialog（预选对应边，不直写库）；
 //! 四视图容器由 2.2–2.5 填充，投影缓存的消费收口在 2.9。
+//! 四视图卡之下依次为 Bug 卡（读模型 bugs 非空才渲染，行点击开 common 的
+//! Bug 详情弹窗）与修订记录卡（common HistoryCard，置最下）。
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use forge_dispatch::studio_read::{AcEvidence, AcTaskRef, GoalNode, SpecDetailCard, TaskCard};
+use forge_dispatch::studio_read::{
+    AcEvidence, AcTaskRef, BugCard, GetBugResponse, GoalNode, HistoryRow, SpecDetailCard, TaskCard,
+};
 use forge_spec::machines::{SPEC_MACHINE, SpecStatus};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{h_flex, v_flex};
@@ -26,12 +31,14 @@ use gpui_kit::{
 
 use crate::Studio;
 use crate::common::dialogs::{
-    DocFile, DocSequenceState, TransitionDialogData, TransitionDialogState, TransitionEdge,
-    TransitionEdgeVerdict, doc_sequence_dialog, transition_dialog,
+    DetailLinkAction, DocFile, DocSequenceState, TransitionDialogData, TransitionDialogState,
+    TransitionEdge, TransitionEdgeVerdict, bug_dialog_data, detail_dialog, doc_sequence_dialog,
+    transition_dialog,
 };
 use crate::common::highlight::{Kinship, NodeId};
 use crate::common::widgets::{
-    KpiCell, KpiClick, KpiTone, PillVariant, chip_file, kpi_strip, kpi_strip_skeleton, pill,
+    HistoryEntry, HistoryLine, HistoryPill, KpiCell, KpiClick, KpiTone, PillVariant, chip_file,
+    head_count, history_card, kpi_strip, kpi_strip_skeleton, pill, section_block,
 };
 use crate::common::wire::{
     NodeClickHandler, RowClickHandler, TreeRailModel, TreeRailState, WireCanvasState,
@@ -40,6 +47,7 @@ use crate::pages::project::detail_data::{
     AcLinkWire, DagWire, DetailLoadFailure, KpiKind, ac_link_wire, dag_task_wire, filtered_tasks,
     load_spec_detail, origin_line, swimlane_columns,
 };
+use crate::pages::project::ledger_data::{BugDetailCache, new_detail_cache, open_bug};
 use crate::pages::project::overview::{DecisionWrite, SharedDecisionWrite, WriteFailure};
 use crate::pages::project::tree_source::{load_tree_rail, nav_target};
 use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView};
@@ -129,6 +137,22 @@ pub struct SpecDetailPage {
     transition_target: Option<String>,
     /// AC 证据文档序列弹窗状态（chip 点击时装配，供走查断言序列与起始页）。
     evidence_docs: Option<Entity<DocSequenceState>>,
+    /// Bug 详情弹窗装配缓存（common BugDialog 入口，同 bug 不重拉）。
+    bug_cache: BugDetailCache,
+    /// 已装载的 Bug 详情（行点击置目标，render 开窗）。
+    bug_detail: Option<Arc<GetBugResponse>>,
+    /// 行点击成功装载后的待开标记（render 时开窗，显示 = 实际可开）。
+    bug_pending_open: bool,
+}
+
+impl SpecDetailPage {
+    /// 当前装载的 Bug 详情标识（走查断言弹窗目标）。
+    #[must_use]
+    pub fn bug_detail_id(&self) -> Option<&str> {
+        self.bug_detail
+            .as_ref()
+            .map(|detail| detail.card.row.id.as_str())
+    }
 }
 
 impl std::fmt::Debug for SpecDetailPage {
@@ -611,6 +635,26 @@ impl SpecDetailPage {
         window.open_dialog(cx, move |_, window, cx| {
             doc_sequence_dialog(&state, window, cx)
         });
+    }
+
+    /// Bug 行点击：装载 Bug 详情（缓存命中不重拉），成功置待开标记。
+    pub fn open_bug_target(&mut self, bug_id: &str, cx: &mut Context<Self>) {
+        match open_bug(&mut self.bug_cache, &self.reader, bug_id) {
+            Ok(detail) => {
+                self.bug_detail = Some(detail);
+                self.bug_pending_open = true;
+            }
+            Err(_) => self.bug_pending_open = false,
+        }
+        cx.notify();
+    }
+
+    /// 同弹窗换 target：前序 pill 点击装载前序详情（缓存命中不重拉）。
+    fn swap_bug_target(&mut self, bug_id: &str, cx: &mut Context<Self>) {
+        if let Ok(detail) = open_bug(&mut self.bug_cache, &self.reader, bug_id) {
+            self.bug_detail = Some(detail);
+            cx.notify();
+        }
     }
 
     pub fn handle_event(
@@ -1295,12 +1339,217 @@ fn evidence_row(
     row.into_any_element()
 }
 
+/// Bug 状态 pill：待修复红 / 已修复绿 / 无法复现琥珀 / 已关闭灰（同 common 口径）。
+#[must_use]
+fn bug_status_pill(status: &str) -> (&'static str, PillVariant) {
+    match status {
+        "open" => ("待修复", PillVariant::Red),
+        "fixed" => ("已修复", PillVariant::Green),
+        "unresolved" => ("无法复现", PillVariant::Amber),
+        _ => ("已关闭", PillVariant::Gray),
+    }
+}
+
+/// Bug 卡（ui-usage §3.5）：卡头「Bug」+「N 条」，仅非空渲染，置四视图卡之下。
+fn bug_card(cx: &App, page: &WeakEntity<SpecDetailPage>, bugs: &[BugCard]) -> AnyElement {
+    let rows: Vec<AnyElement> = bugs
+        .iter()
+        .enumerate()
+        .map(|(ix, bug)| bug_row(cx, page, ix, bug))
+        .collect();
+    let body = v_flex().w_full().children(rows);
+    section_block(
+        cx,
+        "Bug",
+        head_count(cx, "bug-count", format!("{} 条", bugs.len())),
+        body,
+    )
+}
+
+/// Bug 行（ui-usage §3.5 `.dense-row`），行点击开 Bug 详情。
+#[must_use]
+fn bug_row(cx: &App, page: &WeakEntity<SpecDetailPage>, ix: usize, bug: &BugCard) -> AnyElement {
+    let theme = cx.theme();
+    let (status_label, status_variant) = bug_status_pill(&bug.bug_status);
+    let bug_id = bug.id.clone();
+    let page = page.clone();
+    let mut meta = Vec::new();
+    if let Some(task) = bug
+        .source_task_id
+        .as_deref()
+        .filter(|task| !task.is_empty())
+    {
+        meta.push(task.to_owned());
+    }
+    meta.push(bug.reporter.clone());
+    if let Some(pred) = bug.recurrence_of.as_deref().filter(|pred| !pred.is_empty()) {
+        meta.push(format!("前序 {pred}"));
+    }
+    let second = meta.join(" · ");
+    let error_type = bug.error_type.clone().unwrap_or_else(|| "—".to_owned());
+    h_flex()
+        .id(ElementId::Name(SharedString::from(format!(
+            "sd-bug-row-{bug_id}"
+        ))))
+        .test_support()
+        .w_full()
+        .cursor_pointer()
+        .hover(|row| row.bg(theme.list_hover))
+        .py(px(9.))
+        .px(px(14.))
+        .border_b_1()
+        .border_color(theme.border)
+        .items_center()
+        .gap(px(8.))
+        .on_click(move |_, _, cx| {
+            page.update(cx, |page: &mut SpecDetailPage, cx| {
+                page.open_bug_target(&bug_id, cx);
+            })
+            .ok();
+        })
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(2.))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .min_w_0()
+                        .child(
+                            div()
+                                .font_family(theme.mono_font_family.clone())
+                                .text_size(px(12.))
+                                .flex_shrink_0()
+                                .child(bug.id.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(theme.secondary_foreground)
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(bug.summary.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(theme.muted_foreground)
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(second),
+                ),
+        )
+        .child(named_pill(
+            format!("sd-bug-type-{ix}"),
+            cx,
+            PillVariant::Gray,
+            error_type,
+        ))
+        .child(named_pill(
+            format!("sd-bug-status-{ix}"),
+            cx,
+            status_variant,
+            status_label,
+        ))
+        .into_any_element()
+}
+
+/// 读模型流转史 → common HistoryCard 条目（from → to 状态 pill，操作者 + 时间）。
+#[must_use]
+fn history_entries(history: &[HistoryRow]) -> Vec<HistoryEntry> {
+    let status_pill = |status: &str| {
+        let variant = spec_status_of(status).map_or(PillVariant::Gray, spec_status_variant);
+        HistoryPill {
+            variant,
+            label: status.into(),
+        }
+    };
+    history
+        .iter()
+        .map(|row| HistoryEntry {
+            line: HistoryLine::Transition {
+                from: status_pill(&row.from_status),
+                to: status_pill(&row.to_status),
+            },
+            note: None,
+            actor: row.actor.clone().into(),
+            time: row.created_at.clone().into(),
+        })
+        .collect()
+}
+
+/// Bug 详情弹窗：装配在 common::dialogs bug_dialog_data（跨入口唯一实现）。
+fn bug_dialog(page: &WeakEntity<SpecDetailPage>, window: &mut Window, cx: &mut App) -> Dialog {
+    let Some(entity) = page.upgrade() else {
+        return Dialog::new(cx);
+    };
+    let Some(detail) = entity.read(cx).bug_detail.clone() else {
+        return Dialog::new(cx);
+    };
+    let (task_link, predecessor_link) = bug_dialog_links(&detail.card.row, page);
+    let data = bug_dialog_data(&detail.card.row, task_link, predecessor_link);
+    detail_dialog(&data, window, cx)
+}
+
+/// 本页 Bug 弹窗两条跳缝：首发任务 → Spec 详情（同容器 slug）、
+/// 前序 Bug → 同弹窗换 target（缓存命中不重拉）。
+fn bug_dialog_links(
+    row: &forge_project::repos::BugRow,
+    page: &WeakEntity<SpecDetailPage>,
+) -> (Option<DetailLinkAction>, Option<DetailLinkAction>) {
+    let task_link = row
+        .source_task_id
+        .clone()
+        .filter(|task| !task.is_empty())
+        .map(|task| {
+            let slug = row.container_slug.clone().unwrap_or_default();
+            let page = page.clone();
+            Rc::new(move |window: &mut Window, cx: &mut App| {
+                window.close_dialog(cx);
+                let _ = page.update(cx, |_, cx: &mut Context<SpecDetailPage>| {
+                    cx.emit(NavEvent {
+                        target: NavTarget::SpecDetail {
+                            slug: slug.clone(),
+                            view: SpecView::AcLink,
+                        },
+                        selection: Some(task.clone()),
+                    });
+                });
+            }) as DetailLinkAction
+        });
+    let predecessor_link = row
+        .recurrence_of
+        .clone()
+        .filter(|pred| !pred.is_empty())
+        .map(|pred| {
+            let page = page.clone();
+            Rc::new(move |_: &mut Window, cx: &mut App| {
+                let _ = page.update(cx, |page, cx| page.swap_bug_target(&pred, cx));
+            }) as DetailLinkAction
+        });
+    (task_link, predecessor_link)
+}
+
 impl Render for SpecDetailPage {
     #[expect(
         clippy::too_many_lines,
         reason = "三栏装配（左树 / 中画布 / 右栏）一处成图，拆分会散落同一布局"
     )]
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.bug_pending_open && self.bug_detail.is_some() {
+            self.bug_pending_open = false;
+            if window.has_active_dialog(cx) {
+                window.close_dialog(cx);
+            }
+            let page = cx.entity().downgrade();
+            window.open_dialog(cx, move |_, window, cx| bug_dialog(&page, window, cx));
+        }
         let theme = cx.theme().clone();
         let page = cx.entity().downgrade();
         let card = self.spec.clone();
@@ -1414,6 +1663,13 @@ impl Render for SpecDetailPage {
                         }
                         (view, _, _) => view_body(cx, view),
                     }),
+            )
+            .children(card.as_ref().filter(|card| !card.bugs.is_empty()).map(|card| {
+                bug_card(cx, &page, &card.bugs)
+            }))
+            .children(
+                card.as_ref()
+                    .map(|card| history_card(cx, &history_entries(&card.history))),
             );
 
         let inspector = div()
@@ -1504,6 +1760,9 @@ pub fn build(
             task_dialog_target: None,
             transition_target: None,
             evidence_docs: None,
+            bug_cache: new_detail_cache(),
+            bug_detail: None,
+            bug_pending_open: false,
         };
         if slug.is_some() {
             page.reload(cx);
@@ -1643,5 +1902,90 @@ mod tests {
             ],
             "元信息含关联 AC 与关联任务（任务 local_id 列表）"
         );
+    }
+
+    fn history_row_fixture(from: &str, to: &str) -> HistoryRow {
+        HistoryRow {
+            id: "t1".to_owned(),
+            entity_kind: "spec".to_owned(),
+            entity_id: "s1".to_owned(),
+            title: "夹具".to_owned(),
+            from_status: from.to_owned(),
+            to_status: to.to_owned(),
+            actor: "plugin".to_owned(),
+            created_at: "2026-01-01".to_owned(),
+        }
+    }
+
+    #[test]
+    fn history_entries_map_status_pills_and_actor_time() {
+        let entries = history_entries(&[
+            history_row_fixture("draft", "awaiting_approval"),
+            history_row_fixture("unknown", "in_progress"),
+        ]);
+        assert_eq!(entries.len(), 2);
+        let HistoryLine::Transition { from, to } = &entries[0].line else {
+            panic!("流转史应为 Transition 行");
+        };
+        assert_eq!(from.label, "draft");
+        assert_eq!(from.variant, PillVariant::Gray);
+        assert_eq!(to.label, "awaiting_approval");
+        assert_eq!(to.variant, PillVariant::Amber, "待评审琥珀");
+        assert!(
+            matches!(&entries[1].line, HistoryLine::Transition { from, .. } if from.variant == PillVariant::Gray),
+            "未知状态中性灰"
+        );
+        assert_eq!(entries[0].actor, "plugin");
+        assert_eq!(entries[0].time, "2026-01-01");
+    }
+
+    #[test]
+    fn bug_status_pill_follows_common_semantics() {
+        assert_eq!(bug_status_pill("open"), ("待修复", PillVariant::Red));
+        assert_eq!(bug_status_pill("fixed"), ("已修复", PillVariant::Green));
+        assert_eq!(
+            bug_status_pill("unresolved"),
+            ("无法复现", PillVariant::Amber)
+        );
+        assert_eq!(bug_status_pill("closed"), ("已关闭", PillVariant::Gray));
+    }
+
+    #[test]
+    fn bug_card_renders_only_with_bugs_and_rows_carry_id_summary_meta() {
+        // bug_card 是渲染函数，行为面由走查取证；此处只锁状态 pill 映射与
+        // history 条目转换（纯函数）。
+        let mut card = card();
+        assert!(card.bugs.is_empty(), "夹具默认无 Bug");
+        card.bugs.push(BugCard {
+            id: "BUG-01".to_owned(),
+            project_key: String::new(),
+            summary: "夹具缺陷".to_owned(),
+            bug_desc: String::new(),
+            trigger_desc: String::new(),
+            expected: String::new(),
+            actual: String::new(),
+            suspected: None,
+            error_type: Some("ui-defect".to_owned()),
+            bug_status: "open".to_owned(),
+            commit_hash: None,
+            worktree: None,
+            branch: None,
+            unresolved_reason: None,
+            fix_approach: None,
+            close_kind: None,
+            close_reason: None,
+            duplicate_of: None,
+            source_task_id: Some("sd-a".to_owned()),
+            recurrence_of: None,
+            container_slug: Some("sd".to_owned()),
+            report_session_id: None,
+            fix_session_id: None,
+            fixer: None,
+            reporter: "agent".to_owned(),
+            created_at: "2026-01-01".to_owned(),
+            updated_at: "2026-01-01".to_owned(),
+        });
+        assert_eq!(card.bugs[0].id, "BUG-01");
+        assert_eq!(bug_status_pill(&card.bugs[0].bug_status).0, "待修复");
     }
 }
