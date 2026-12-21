@@ -1176,3 +1176,719 @@ pub(crate) fn fx_bug_table(bugs: &BugService) -> BugTable {
     .expect("全表夹具 resolve_bug 失败");
     BugTable { total: 15 }
 }
+
+// ---- studio-spec-detail 1.3：多 Goal Spec / 结算 / DAG 夹具 ----
+
+use forge_task::checkpoints::{
+    AppendCheckpointInput, CheckpointMark, CheckpointSnapshots, append_checkpoint,
+};
+use forge_task::claim::{ClaimInput, claim as claim_task};
+use forge_task::submit::{
+    BlockedInfo, EvidenceDebt, RuntimeEvidence, SettlementGates, SubmitInput, SubmitResult, submit,
+};
+
+pub(crate) const FIX_MULTIGOAL_SLUG: &str = "fx-multigoal";
+pub(crate) const FIX_SETTLE_SLUG: &str = "fx-settlements";
+pub(crate) const FIX_DAG_SLUG: &str = "fx-dag";
+pub(crate) const MG_AC_DUAL: &str = "多目标夹具：双任务命中 AC";
+pub(crate) const MG_AC_ZERO: &str = "多目标夹具：零命中 AC";
+pub(crate) const MG_AC_SINGLE: &str = "多目标夹具：单任务命中 AC";
+pub(crate) const MG_AC_UNSETTLED: &str = "多目标夹具：无结算命中 AC";
+pub(crate) const ST_AC_NINE: &str = "结算夹具：九段任务 AC";
+pub(crate) const ST_AC_DEBT: &str = "结算夹具：欠账任务 AC";
+/// 结算真机证据产物：相对检出根的路径，submit 结算门按盘面存在性核验。
+pub(crate) const ST_PNG_REL: &str = "evidence/fx-settle-real.png";
+/// 欠账申报的旅程规格文件：结算门三按 `.spec.ts` 后缀与 slug 段核验。
+pub(crate) const ST_DEBT_SPEC: &str = "fx-settlements/journey.spec.ts";
+
+/// 批量建卡入参：空缺字段取夹具缺省（判据与档位必须非空，chore 档无结算门）。
+struct FixTask<'a> {
+    local_id: &'a str,
+    title: &'a str,
+    brief: Option<&'a str>,
+    ac_json: Option<&'a str>,
+    tiers_json: Option<&'a str>,
+    scope_json: Option<&'a str>,
+    context_json: Option<&'a str>,
+    depends_on: &'a [&'a str],
+}
+
+impl<'a> FixTask<'a> {
+    fn plain(local_id: &'a str, title: &'a str) -> Self {
+        Self {
+            local_id,
+            title,
+            brief: None,
+            ac_json: Some(FIX_TASK_AC_JSON),
+            tiers_json: Some(r#"["chore"]"#),
+            scope_json: None,
+            context_json: None,
+            depends_on: &[],
+        }
+    }
+}
+
+/// 经生产写径 `batch_add_tasks` 建卡，回执按 `(local_id, task_id)` 返回。
+fn batch_add_fixture(
+    env: &FixtureEnv,
+    project_key: &str,
+    slug: &str,
+    tasks: &[FixTask<'_>],
+) -> Vec<(String, String)> {
+    let shared = env.specs().shared_conn();
+    let conn = shared.lock().expect("夹具连接锁中毒");
+    let clock = FixClock;
+    let items: Vec<BatchAddTaskItem<'_>> = tasks
+        .iter()
+        .map(|task| BatchAddTaskItem {
+            local_id: task.local_id,
+            title: task.title,
+            brief: task.brief,
+            acceptance_criteria_json: task.ac_json,
+            priority: None,
+            tiers_json: task.tiers_json,
+            scope_json: task.scope_json,
+            context_json: task.context_json,
+            depends_on: task.depends_on,
+            before: &[],
+        })
+        .collect();
+    let added = batch_add_tasks(
+        &conn,
+        &clock,
+        &BatchAddTasksInput {
+            project_key,
+            slug,
+            spec_tiers: None,
+            tasks: &items,
+        },
+    )
+    .expect("夹具批量建卡失败");
+    added
+        .into_iter()
+        .map(|item| (item.local_id, item.task_id))
+        .collect()
+}
+
+fn task_id_of(added: &[(String, String)], local_id: &str) -> String {
+    added
+        .iter()
+        .find(|(added_local, _)| added_local == local_id)
+        .expect("夹具建卡回执缺任务")
+        .1
+        .clone()
+}
+
+/// 领取写径：pending → in_progress，落会话挂接（task_session_links）。
+fn claim_fixture(
+    env: &FixtureEnv,
+    project_key: &str,
+    slug: &str,
+    local_id: &str,
+    session_id: &str,
+) {
+    let shared = env.specs().shared_conn();
+    let mut conn = shared.lock().expect("夹具连接锁中毒");
+    let clock = FixClock;
+    claim_task(
+        &mut conn,
+        &clock,
+        &ClaimInput {
+            project_key,
+            slug,
+            local_id: Some(local_id),
+            session_id,
+            predicate: None,
+        },
+    )
+    .expect("夹具领取失败");
+}
+
+/// 人工流转写径（transition_human），用于无需会话挂接的状态铺设。
+fn flow_fixture(env: &FixtureEnv, project_key: &str, task_id: &str, to: TaskStatus, reason: &str) {
+    let shared = env.specs().shared_conn();
+    let conn = shared.lock().expect("夹具连接锁中毒");
+    let clock = FixClock;
+    transition_human(
+        &conn,
+        &clock,
+        &TransitionInput {
+            project_key,
+            task_id,
+            to_status: to,
+            reason,
+        },
+        AuditActor::Core,
+    )
+    .expect("夹具任务流转失败");
+}
+
+/// 结算写径入参：success 时统一 gates 全绿；blocked 时 payload 即受阻原因。
+struct SettleArgs<'a> {
+    project_key: &'a str,
+    slug: &'a str,
+    local_id: &'a str,
+    result: SubmitResult,
+    payload: &'a str,
+    ac_results_json: Option<&'a str>,
+    commit_hash: Option<&'a str>,
+    session_id: Option<&'a str>,
+    evidence: Option<RuntimeEvidence<'a>>,
+    debt: Option<EvidenceDebt<'a>>,
+    checkout_root: Option<&'a str>,
+}
+
+/// 经生产写径 `forge_task::submit` 结算（success 携 gates 全绿）。
+fn submit_settlement(env: &FixtureEnv, args: SettleArgs<'_>) {
+    let shared = env.specs().shared_conn();
+    let mut conn = shared.lock().expect("夹具连接锁中毒");
+    let clock = FixClock;
+    let (summary, blocked) = match args.result {
+        SubmitResult::Success => (Some(args.payload), None),
+        SubmitResult::Blocked => (
+            None,
+            Some(BlockedInfo {
+                reason: args.payload,
+                kind: None,
+                recurrence_of: None,
+            }),
+        ),
+    };
+    let gates = (args.result == SubmitResult::Success).then_some(SettlementGates {
+        compile: Some(true),
+        fmt: Some(true),
+        lint: Some(true),
+        test: Some(true),
+        coverage: None,
+    });
+    submit(
+        &mut conn,
+        &clock,
+        &SubmitInput {
+            project_key: args.project_key,
+            slug: args.slug,
+            local_id: args.local_id,
+            result: args.result,
+            summary,
+            blocked,
+            ac_results_json: args.ac_results_json,
+            commit_hash: args.commit_hash,
+            files: None,
+            file_groups: None,
+            gates,
+            evidence: args.evidence,
+            evidence_debt: args.debt,
+            checkout_root: args.checkout_root,
+            session_id: args.session_id,
+        },
+    )
+    .expect("夹具结算失败");
+}
+
+/// 检查点写径：append_checkpoint 落一行 first-pass-complete（右栏指标数据源）。
+fn append_first_pass_checkpoint(
+    env: &FixtureEnv,
+    project_key: &str,
+    slug: &str,
+    snapshots: CheckpointSnapshots,
+) {
+    let shared = env.specs().shared_conn();
+    let conn = shared.lock().expect("夹具连接锁中毒");
+    let clock = FixClock;
+    append_checkpoint(
+        &conn,
+        &clock,
+        &AppendCheckpointInput {
+            project_key,
+            slug,
+            mark: CheckpointMark::FirstPassComplete,
+            wave_seq: None,
+            base_commit_hash: "fx-base-commit",
+            snapshots,
+        },
+    )
+    .expect("夹具检查点写入失败");
+}
+
+fn create_multigoal_spec(env: &FixtureEnv) {
+    let slug = FIX_MULTIGOAL_SLUG;
+    env.specs()
+        .create_spec(
+            &CreateSpecInput {
+                project_key: FIX_PROJECT_KEY.to_owned(),
+                slug: slug.to_owned(),
+                title: "夹具多目标规格".to_owned(),
+                tiers: Some(vec!["ui".to_owned(), "internal-api".to_owned()]),
+                goals: vec![
+                    GoalInput {
+                        title: "多目标 Goal 零".to_owned(),
+                        brief: None,
+                        acs: vec![MG_AC_DUAL.to_owned(), MG_AC_ZERO.to_owned()],
+                    },
+                    GoalInput {
+                        title: "多目标 Goal 一".to_owned(),
+                        brief: None,
+                        acs: vec![MG_AC_SINGLE.to_owned(), MG_AC_UNSETTLED.to_owned()],
+                    },
+                ],
+                doc_rel_path: None,
+                doc_content: None,
+                milestone_id: None,
+            },
+            &env.writer(),
+            fx_now(),
+        )
+        .expect("夹具多目标 spec 建档失败");
+}
+
+/// 命中任务结算：claim → submit success（关联 AC met、gates 全绿、带提交哈希）。
+fn settle_multigoal_hit(env: &FixtureEnv, local_id: &str, criterion: &str, commit: &str) {
+    let session = "fx-mg-session";
+    let ac_results = format!(r#"[{{"criterion":"{criterion}","met":true}}]"#);
+    claim_fixture(env, FIX_PROJECT_KEY, FIX_MULTIGOAL_SLUG, local_id, session);
+    submit_settlement(
+        env,
+        SettleArgs {
+            project_key: FIX_PROJECT_KEY,
+            slug: FIX_MULTIGOAL_SLUG,
+            local_id,
+            result: SubmitResult::Success,
+            payload: "多目标夹具命中结算",
+            ac_results_json: Some(&ac_results),
+            commit_hash: Some(commit),
+            session_id: Some(session),
+            evidence: None,
+            debt: None,
+            checkout_root: None,
+        },
+    );
+}
+
+/// 登记带 container_slug 的 Bug 挂到夹具 Spec（Bug 卡有值）。
+fn record_multigoal_bug(env: &FixtureEnv) -> String {
+    env.bugs()
+        .record_bug(
+            &RecordBugInput {
+                project_key: FIX_PROJECT_KEY.to_owned(),
+                summary: "夹具缺陷：挂接多目标规格".to_owned(),
+                bug_desc: "夹具带 container_slug 的缺陷描述（经生产写径构造）".to_owned(),
+                trigger_desc: "夹具触发条件".to_owned(),
+                expected: "夹具预期行为".to_owned(),
+                actual: "夹具实际行为".to_owned(),
+                suspected: Some("crates/forge-ui/src/pages/project/spec_detail.rs".to_owned()),
+                error_type: Some("contract-drift".to_owned()),
+                recurrence_of: None,
+                source_task_id: None,
+                container_slug: Some(FIX_MULTIGOAL_SLUG.to_owned()),
+            },
+            &spec_session(),
+        )
+        .expect("夹具挂接 bug record 失败")
+        .card
+        .row
+        .id
+}
+
+/// 多 Goal 多 AC 夹具：AC↔多任务命中（含零命中 AC）、经 append_checkpoint 落一行
+/// 检查点，Spec 置 awaiting_acceptance（页头「打回 / 验收通过」）；另登记带
+/// container_slug 的 Bug 挂到本夹具 Spec。
+#[derive(Debug)]
+pub(crate) struct MultiGoal {
+    pub(crate) spec_slug: &'static str,
+    pub(crate) bug_id: String,
+}
+
+pub(crate) fn fx_spec_multigoal(env: &FixtureEnv) -> MultiGoal {
+    seed_project_row(env, FIX_PROJECT_KEY);
+    create_multigoal_spec(env);
+
+    let dual_json = format!(r#"["{MG_AC_DUAL}"]"#);
+    let single_json = format!(r#"["{MG_AC_SINGLE}"]"#);
+    let unsettled_json = format!(r#"["{MG_AC_UNSETTLED}"]"#);
+    let added = batch_add_fixture(
+        env,
+        FIX_PROJECT_KEY,
+        FIX_MULTIGOAL_SLUG,
+        &[
+            FixTask {
+                ac_json: Some(&dual_json),
+                ..FixTask::plain("mg-a", "多目标双命中甲")
+            },
+            FixTask {
+                ac_json: Some(&dual_json),
+                ..FixTask::plain("mg-b", "多目标双命中乙")
+            },
+            FixTask {
+                ac_json: Some(&single_json),
+                ..FixTask::plain("mg-c", "多目标单命中")
+            },
+            FixTask {
+                ac_json: Some(&unsettled_json),
+                ..FixTask::plain("mg-d", "多目标无结算")
+            },
+        ],
+    );
+
+    settle_multigoal_hit(env, "mg-a", MG_AC_DUAL, "fx-commit-dual-a");
+    settle_multigoal_hit(env, "mg-b", MG_AC_DUAL, "fx-commit-dual-b");
+    settle_multigoal_hit(env, "mg-c", MG_AC_SINGLE, "fx-commit-single");
+    flow_fixture(
+        env,
+        FIX_PROJECT_KEY,
+        &task_id_of(&added, "mg-d"),
+        TaskStatus::InProgress,
+        "夹具多目标无结算任务开工",
+    );
+
+    append_first_pass_checkpoint(
+        env,
+        FIX_PROJECT_KEY,
+        FIX_MULTIGOAL_SLUG,
+        CheckpointSnapshots {
+            tasks_total: 4,
+            commits_total: 3,
+            fixes_total: 0,
+            evidence_debts_total: 0,
+        },
+    );
+    walk_spec(
+        env.specs(),
+        &env.writer(),
+        FIX_PROJECT_KEY,
+        FIX_MULTIGOAL_SLUG,
+        SpecStatus::AwaitingAcceptance,
+    );
+
+    MultiGoal {
+        spec_slug: FIX_MULTIGOAL_SLUG,
+        bug_id: record_multigoal_bug(env),
+    }
+}
+
+fn create_settlement_files(env: &FixtureEnv) -> PathBuf {
+    let png_path = env.project_root.join(ST_PNG_REL);
+    std::fs::create_dir_all(png_path.parent().expect("证据目录父级")).expect("创建结算证据目录");
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([17, 24, 39, 255]))
+        .save(&png_path)
+        .expect("写结算真 PNG 失败");
+    let debt_spec_path = env.project_root.join(ST_DEBT_SPEC);
+    std::fs::create_dir_all(debt_spec_path.parent().expect("欠账规格父级"))
+        .expect("创建欠账规格目录");
+    std::fs::write(&debt_spec_path, "# 夹具欠账旅程规格\n").expect("写欠账规格文件失败");
+    png_path
+}
+
+fn create_settlement_spec(env: &FixtureEnv) {
+    let slug = FIX_SETTLE_SLUG;
+    env.specs()
+        .create_spec(
+            &CreateSpecInput {
+                project_key: FIX_PROJECT_KEY.to_owned(),
+                slug: slug.to_owned(),
+                title: "夹具结算规格".to_owned(),
+                tiers: Some(vec!["ui".to_owned()]),
+                goals: vec![GoalInput {
+                    title: "结算夹具 Goal".to_owned(),
+                    brief: None,
+                    acs: vec![ST_AC_NINE.to_owned(), ST_AC_DEBT.to_owned()],
+                }],
+                doc_rel_path: None,
+                doc_content: None,
+                milestone_id: None,
+            },
+            &env.writer(),
+            fx_now(),
+        )
+        .expect("夹具结算 spec 建档失败");
+}
+
+fn add_settlement_tasks(env: &FixtureEnv) -> Vec<(String, String)> {
+    let nine_ac_json = format!(r#"["{ST_AC_NINE}"]"#);
+    let debt_ac_json = format!(r#"["{ST_AC_DEBT}"]"#);
+    let nine_scope = r#"{"modified":["crates/forge-ui/tests/visual/fixtures.rs"]}"#;
+    let nine_context = r#"{"CONVENTIONS":"docs/conventions/coding.md#test-deps"}"#;
+    batch_add_fixture(
+        env,
+        FIX_PROJECT_KEY,
+        FIX_SETTLE_SLUG,
+        &[
+            FixTask::plain("st-pre", "九段前置"),
+            FixTask {
+                brief: Some("九段夹具简报"),
+                ac_json: Some(&nine_ac_json),
+                scope_json: Some(nine_scope),
+                context_json: Some(nine_context),
+                depends_on: &["st-pre"],
+                ..FixTask::plain("st-nine", "九段齐全任务")
+            },
+            FixTask {
+                depends_on: &["st-nine"],
+                ..FixTask::plain("st-post", "九段后继")
+            },
+            FixTask {
+                ac_json: Some(&debt_ac_json),
+                tiers_json: Some(r#"["ui"]"#),
+                ..FixTask::plain("st-debt", "欠账任务")
+            },
+            FixTask::plain("st-double", "双结算任务"),
+        ],
+    )
+}
+
+/// 欠账任务结算：ui 档 + evidenceDebt 申报（`.spec.ts` 旅程规格在检出根上在场）。
+fn settle_debt_task(env: &FixtureEnv, checkout_root: &str) {
+    let debt_specs = [ST_DEBT_SPEC];
+    let debt = EvidenceDebt {
+        suite: "e2e",
+        specs: &debt_specs,
+        note: None,
+    };
+    let ac_results = format!(r#"[{{"criterion":"{ST_AC_DEBT}","met":true}}]"#);
+    claim_fixture(
+        env,
+        FIX_PROJECT_KEY,
+        FIX_SETTLE_SLUG,
+        "st-debt",
+        "fx-settle-debt-session",
+    );
+    submit_settlement(
+        env,
+        SettleArgs {
+            project_key: FIX_PROJECT_KEY,
+            slug: FIX_SETTLE_SLUG,
+            local_id: "st-debt",
+            result: SubmitResult::Success,
+            payload: "欠账夹具结算摘要",
+            ac_results_json: Some(&ac_results),
+            commit_hash: Some("fx-commit-debt"),
+            session_id: Some("fx-settle-debt-session"),
+            evidence: None,
+            debt: Some(debt),
+            checkout_root: Some(checkout_root),
+        },
+    );
+}
+
+/// 双结算任务：旧 success（seq 1）→ 人工回退 → 新 blocked（seq 2，同事务生成修复卡）。
+fn settle_double_task(env: &FixtureEnv) {
+    claim_fixture(
+        env,
+        FIX_PROJECT_KEY,
+        FIX_SETTLE_SLUG,
+        "st-double",
+        "fx-settle-double-session",
+    );
+    submit_settlement(
+        env,
+        SettleArgs {
+            project_key: FIX_PROJECT_KEY,
+            slug: FIX_SETTLE_SLUG,
+            local_id: "st-double",
+            result: SubmitResult::Success,
+            payload: "双结算首轮成功",
+            ac_results_json: Some(r#"[{"criterion":"夹具任务验收判据","met":true}]"#),
+            commit_hash: Some("fx-commit-double-1"),
+            session_id: Some("fx-settle-double-session"),
+            evidence: None,
+            debt: None,
+            checkout_root: None,
+        },
+    );
+}
+
+/// 结算夹具：success（gates 全绿 + artifacts 真 PNG + 关联 AC met）与 blocked、
+/// 同任务双结算（旧 success 新 blocked，读面取 seq 最大）、evidenceDebt 欠账、
+/// 九段齐全任务与只含三段的任务。
+#[derive(Debug)]
+pub(crate) struct Settlements {
+    pub(crate) spec_slug: &'static str,
+    pub(crate) png_path: PathBuf,
+}
+
+pub(crate) fn fx_settlements(env: &FixtureEnv) -> Settlements {
+    let png_path = create_settlement_files(env);
+    create_settlement_spec(env);
+    let added = add_settlement_tasks(env);
+    let checkout_root = env.project_root.to_str().expect("检出根路径非法");
+
+    // 九段齐全：前置完成 → claim（会话挂接）→ success + 运行证据 + 会话/修订记录。
+    flow_fixture(
+        env,
+        FIX_PROJECT_KEY,
+        &task_id_of(&added, "st-pre"),
+        TaskStatus::Completed,
+        "夹具九段前置完成",
+    );
+    let artifacts = [ST_PNG_REL];
+    let nine_evidence = RuntimeEvidence {
+        face: "ui",
+        artifacts: &artifacts,
+        integration: &[],
+        unit: &[],
+        note: Some("夹具真机证据"),
+    };
+    let nine_ac_results = format!(r#"[{{"criterion":"{ST_AC_NINE}","met":true}}]"#);
+    claim_fixture(
+        env,
+        FIX_PROJECT_KEY,
+        FIX_SETTLE_SLUG,
+        "st-nine",
+        "fx-settle-nine-session",
+    );
+    submit_settlement(
+        env,
+        SettleArgs {
+            project_key: FIX_PROJECT_KEY,
+            slug: FIX_SETTLE_SLUG,
+            local_id: "st-nine",
+            result: SubmitResult::Success,
+            payload: "九段夹具结算摘要",
+            ac_results_json: Some(&nine_ac_results),
+            commit_hash: Some("fx-commit-nine"),
+            session_id: Some("fx-settle-nine-session"),
+            evidence: Some(nine_evidence),
+            debt: None,
+            checkout_root: Some(checkout_root),
+        },
+    );
+
+    settle_debt_task(env, checkout_root);
+    settle_double_task(env);
+
+    // 双结算新 blocked：人工回退重开后 submit blocked（同事务生成修复卡）。
+    flow_fixture(
+        env,
+        FIX_PROJECT_KEY,
+        &task_id_of(&added, "st-double"),
+        TaskStatus::Interrupted,
+        "夹具双结算回退复审",
+    );
+    flow_fixture(
+        env,
+        FIX_PROJECT_KEY,
+        &task_id_of(&added, "st-double"),
+        TaskStatus::InProgress,
+        "夹具双结算重开",
+    );
+    submit_settlement(
+        env,
+        SettleArgs {
+            project_key: FIX_PROJECT_KEY,
+            slug: FIX_SETTLE_SLUG,
+            local_id: "st-double",
+            result: SubmitResult::Blocked,
+            payload: "双结算受阻：复审不通过",
+            ac_results_json: None,
+            commit_hash: None,
+            session_id: Some("fx-settle-double-session"),
+            evidence: None,
+            debt: None,
+            checkout_root: None,
+        },
+    );
+
+    Settlements {
+        spec_slug: FIX_SETTLE_SLUG,
+        png_path,
+    }
+}
+
+/// DAG 夹具：菱形 + 双入双出节点（d-d 双入 d-b/d-c、双出 d-e/d-f），
+/// 前置状态覆盖 completed / blocked / 其它，容器任务 > 20 验「展开更多」，
+/// 泳道四态各有卡。
+#[derive(Debug)]
+pub(crate) struct DagFixture {
+    pub(crate) spec_slug: &'static str,
+    pub(crate) task_total: usize,
+}
+
+pub(crate) const DAG_FILLER_COUNT: usize = 21;
+
+fn create_dag_spec(env: &FixtureEnv) {
+    env.specs()
+        .create_spec(
+            &CreateSpecInput {
+                project_key: FIX_PROJECT_KEY.to_owned(),
+                slug: FIX_DAG_SLUG.to_owned(),
+                title: "夹具 DAG 规格".to_owned(),
+                tiers: Some(vec!["ui".to_owned()]),
+                goals: vec![GoalInput {
+                    title: "DAG 夹具 Goal".to_owned(),
+                    brief: None,
+                    acs: vec!["DAG 夹具 AC".to_owned()],
+                }],
+                doc_rel_path: None,
+                doc_content: None,
+                milestone_id: None,
+            },
+            &env.writer(),
+            fx_now(),
+        )
+        .expect("夹具 DAG spec 建档失败");
+}
+
+fn add_dag_tasks(env: &FixtureEnv) -> Vec<(String, String)> {
+    let fix_tasks = vec![
+        FixTask::plain("d-a", "菱形源节点"),
+        FixTask {
+            depends_on: &["d-a"],
+            ..FixTask::plain("d-b", "菱形左支")
+        },
+        FixTask {
+            depends_on: &["d-a"],
+            ..FixTask::plain("d-c", "菱形右支")
+        },
+        FixTask {
+            depends_on: &["d-b", "d-c"],
+            ..FixTask::plain("d-d", "双入双出节点")
+        },
+        FixTask {
+            depends_on: &["d-d"],
+            ..FixTask::plain("d-e", "菱形汇出左")
+        },
+        FixTask {
+            depends_on: &["d-d"],
+            ..FixTask::plain("d-f", "菱形汇出右")
+        },
+    ];
+    let filler_ids: Vec<String> = (0..DAG_FILLER_COUNT)
+        .map(|seq| format!("dg-{seq:02}"))
+        .collect();
+    let mut tasks = fix_tasks;
+    for id in &filler_ids {
+        tasks.push(FixTask::plain(id, "菱形填充卡"));
+    }
+    batch_add_fixture(env, FIX_PROJECT_KEY, FIX_DAG_SLUG, &tasks)
+}
+
+pub(crate) fn fx_dag(env: &FixtureEnv) -> DagFixture {
+    create_dag_spec(env);
+    let added = add_dag_tasks(env);
+
+    flow_fixture(
+        env,
+        FIX_PROJECT_KEY,
+        &task_id_of(&added, "d-a"),
+        TaskStatus::Completed,
+        "夹具菱形源完成",
+    );
+    flow_fixture(
+        env,
+        FIX_PROJECT_KEY,
+        &task_id_of(&added, "d-b"),
+        TaskStatus::InProgress,
+        "夹具菱形左支开工",
+    );
+    flow_fixture(
+        env,
+        FIX_PROJECT_KEY,
+        &task_id_of(&added, "d-c"),
+        TaskStatus::Blocked,
+        "夹具菱形右支受阻",
+    );
+
+    DagFixture {
+        spec_slug: FIX_DAG_SLUG,
+        task_total: 6 + DAG_FILLER_COUNT,
+    }
+}
