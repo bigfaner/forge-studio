@@ -5256,7 +5256,7 @@ fn mask_pipe_label_content(masked: &str) -> String {
                 in_pipe_label = !in_pipe_label;
                 result.push(ch);
             }
-            _ if in_pipe_label => result.push(' '),
+            _ if in_pipe_label => result.push_str(&" ".repeat(ch.len_utf8())),
             _ => result.push(ch),
         }
     }
@@ -6859,5 +6859,18 @@ A["foo & bar"] & B --> C"#;
             masked.len(),
             "masked string should have same byte length as original"
         );
+    }
+    #[test]
+    fn mask_pipe_label_content_preserves_byte_positions() {
+        let line = "G -->|阻断级| H[update_task 修订] --> G";
+        let masked = super::mask_pipe_label_content(line);
+        assert_eq!(line.len(), masked.len());
+    }
+
+    #[test]
+    fn chained_edge_with_cjk_pipe_label_does_not_panic() {
+        let chain = super::split_edge_chain("G -->|阻断级| H[update_task 修订] --> G")
+            .expect("链式边应被拆分");
+        assert_eq!(chain.len(), 2, "两个箭头拆出两条边：{chain:?}");
     }
 }
