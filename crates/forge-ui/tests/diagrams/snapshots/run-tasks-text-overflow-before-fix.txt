@@ -1,10 +1,10 @@
 # run-tasks 调度流程图：文本越出根 viewBox 基线快照（修复前留痕）
 
-基线：工作树 HEAD 3395a2c（1.1 fix-1 d4fe62c + 1.2 + 1.3 合入后）。
+基线：工作树 HEAD 7a2626e（1.1 fix-1 49506b0 + 1.2 + 1.3 合入后）。
 取证：cargo test -p forge-ui --test diagrams_fixtures -- --ignored
 （run_tasks_dispatch_flow_renders_full_label_set，#[ignore] 断言取红）。
-估宽函数与断言随本快照冻结：1.5 结算时以 3395a2c 为参照，
-git diff 3395a2c -- crates/forge-ui/tests/diagrams_fixtures.rs 须为空。
+估宽函数与断言随本快照冻结：1.5 结算时以 7a2626e 为参照，
+git diff 7a2626e -- crates/forge-ui/tests/diagrams_fixtures.rs 须为空。
 修复前基线 SVG 落 .forge/tmp/studio-markdown-diagram-sizing/svg-before-fix/（不入 git）。
 
 viewBox = "0 0 2303.6963 756.12085"

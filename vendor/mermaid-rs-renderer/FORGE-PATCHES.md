@@ -29,7 +29,7 @@ vendor 副本基于 crates.io `mermaid-rs-renderer 0.2.2`。每条补丁按「�
 
 `layout::tests::dense_flowchart_keeps_mid_span_edge_reasonably_direct` 在未打补丁的 0.2.2 源码上同样失败（B→E path=486.1 / manhattan=168.1），非本补丁引入。
 
-`tests/layout_suite.rs` `render_all_fixtures` 对 `flowchart/complex.mmd` 断言「B→D 路线与其自身标签框重叠」在 forge.3 前的基线（18d12d9）上同样失败，非本补丁引入。
+`tests/layout_suite.rs` `render_all_fixtures` 对 `flowchart/complex.mmd` 断言「B→D 路线与其自身标签框重叠」在 forge.3 前的基线（3a6298f）上同样失败，非本补丁引入。
 
 ### 主题侧
 
@@ -42,4 +42,4 @@ vendor 副本基于 crates.io `mermaid-rs-renderer 0.2.2`。每条补丁按「�
 | `src/layout/mod.rs` `expand_bounds_for_full_label_spans`（新增，`compute_layout_with_metrics` 在标签落位与序列图边界收口之后调用） | 按节点与边标签（中心/起止）锚点的「整串未折行单行占位」（锚点 + 全串宽/2，宽度按测量字体基线 max(font_size,16) 实测）向右扩宽画布；只扩右缘、不平移几何 | 多行标签渲染为同一 `<text>` 下共享锚点的多个 tspan，而画布边界只按节点盒（最长折行行宽 + 内边距）计；消费方把整串当单行、以共享锚点为中点估宽时，右端越出 viewBox（红断言定位：run-tasks「等待在途 worker…」节点，锚点 2142.19 + 估宽半 338 > 2303.7 + 容差 103.5）。扩边在标签落位之后进行，不改变落位决策 |
 | `src/layout/mod.rs` 测试 `canvas_covers_full_unwrapped_label_span_of_wrapped_node_labels`、`single_line_labels_do_not_expand_canvas_beyond_node_box` | 锁定扩边行为 | 单行标签画布已由节点盒覆盖，扩边不得画蛇添足 |
 | `src/layout/flowchart/post_route.rs` `settle_same_side_loops`（追加兜底分支 `clear_router_loop_channel`） | 未被同侧重建接管的成环回边（标签中心落在两端 cross 坐标之间、或路由器 stub 与主轴平行的竖排图回边），检测路由器自给出的沿主轴通道段是否纵穿非端点节点；是则在所有跨轴相邻节点的通道候选（节点近/远缘 ± 间距）里按位移从小到大取整条路径不穿任何非端点节点者平移通道，找不到则保持原路径；标签中心原贴通道时随通道平移 | 重建的门槛（标签在两端同侧、stub 垂直主轴）在竖排图上不成立，成环回边原样保留路由器通道，通道纵穿中间节点（run-tasks 调度图 edge-12 直穿「派回执指定的专家子代理」节点）。单测：`settle_same_side_loops_relocates_router_loop_channel_off_nodes`、`settle_same_side_loops_keeps_router_channel_when_no_clear_candidate` |
-| `src/parser.rs` `mask_pipe_label_content`（新增）、`split_edge_chain` 管道标签分支（d4fe62c，缺陷 fc7271ad，附单测） | `split_edge_chain` 不再把含管道标签的行当作 bail-out：先遮蔽括号内容，再新增 `mask_pipe_label_content` 把 `|...|` 管道标签体（保留定界符）也置空后才匹配箭头 token；拆出的每段语句仍走既有 `add_flowchart_edge` / `parse_edge_line` 单边路径 | 原 `PIPE_LABEL_RE` 分支把链式续边一并捕获为单个节点 token，链式边含管道标签时内联带标签节点标签丢失（`Fix -->|"是"| Reopen["…"] --> Receipt` 只得 `Reopen["调` 片段）；不遮蔽管道标签体则未加引号标签内的连字符（如 `|a-b|`）会被误认成箭头 |
+| `src/parser.rs` `mask_pipe_label_content`（新增）、`split_edge_chain` 管道标签分支（49506b0，缺陷 fc7271ad，附单测） | `split_edge_chain` 不再把含管道标签的行当作 bail-out：先遮蔽括号内容，再新增 `mask_pipe_label_content` 把 `|...|` 管道标签体（保留定界符）也置空后才匹配箭头 token；拆出的每段语句仍走既有 `add_flowchart_edge` / `parse_edge_line` 单边路径 | 原 `PIPE_LABEL_RE` 分支把链式续边一并捕获为单个节点 token，链式边含管道标签时内联带标签节点标签丢失（`Fix -->|"是"| Reopen["…"] --> Receipt` 只得 `Reopen["调` 片段）；不遮蔽管道标签体则未加引号标签内的连字符（如 `|a-b|`）会被误认成箭头 |
