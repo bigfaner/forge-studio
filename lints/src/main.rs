@@ -89,6 +89,32 @@ mod feature_change_tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod doc_example_tests {
+    use super::any_doc_examples;
+    use std::path::PathBuf;
+
+    fn temp_workspace(tag: &str, lib: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("forge-lints-doc-{tag}"));
+        let src = root.join("crates").join("a").join("src");
+        std::fs::create_dir_all(&src).expect("建临时目录");
+        std::fs::write(src.join("lib.rs"), lib).expect("写临时源文件");
+        root
+    }
+
+    #[test]
+    fn plain_doc_comments_are_not_examples() {
+        let root = temp_workspace("plain", "//! 模块说明\n/// 函数说明，无围栏\nfn f() {}\n");
+        assert!(!any_doc_examples(&root));
+    }
+
+    #[test]
+    fn fenced_block_in_doc_comment_is_an_example() {
+        let root = temp_workspace("fenced", "/// ```\n/// let x = 1;\n/// ```\nfn f() {}\n");
+        assert!(any_doc_examples(&root));
+    }
+}
 #[expect(clippy::print_stdout, reason = "-h/--help 把用法打印到标准输出")]
 fn print_help(text: &str) -> ExitCode {
     println!("{text}");
@@ -274,6 +300,40 @@ fn step_failed(step: &GateStep) -> bool {
 
 const SKIPPED_AFTER_FAILURE: &str = "前序失败即停，修复后整套复跑时再验";
 const SKIPPED_NOT_RELEVANT: &str = "本次改动不涉及依赖与 feature，整套复跑时再验";
+const SKIPPED_NO_DOC_EXAMPLES: &str = "工作区无文档示例，整套复跑时再验";
+
+/// 工作区任一 `.rs` 的 `///` / `//!` 文档里有代码围栏才算有文档示例；读盘失败按有处理。
+fn any_doc_examples(root: &Path) -> bool {
+    let mut stack: Vec<PathBuf> = ["crates", "lints"]
+        .iter()
+        .map(|top| root.join(top))
+        .collect();
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                match std::fs::read_to_string(&path) {
+                    Ok(source) if has_doc_fence(&source) => return true,
+                    Ok(_) => {}
+                    Err(_) => return true,
+                }
+            }
+        }
+    }
+    false
+}
+
+fn has_doc_fence(source: &str) -> bool {
+    source.lines().any(|line| {
+        let line = line.trim_start();
+        (line.starts_with("///") || line.starts_with("//!")) && line.contains("```")
+    })
+}
 
 /// 改动是否触及 feature 面：任何 `Cargo.toml`，或改动的 `.rs` 里出现 `cfg(feature`。
 fn feature_change_relevant(root: &Path, changed: &[PathBuf]) -> bool {
@@ -453,7 +513,13 @@ fn run_gate(root: &Path, args: impl Iterator<Item = String>) -> ExitCode {
     if steps.iter().any(step_failed) {
         steps.extend(skipped_steps(&heavy, SKIPPED_AFTER_FAILURE));
     } else {
-        steps.extend(run_cargo_steps(root, &heavy, &stamp, hack_off));
+        steps.extend(run_cargo_steps(
+            root,
+            &heavy,
+            &stamp,
+            hack_off,
+            !any_doc_examples(root),
+        ));
     }
 
     clean_test_pdbs(root);
@@ -841,21 +907,26 @@ fn skipped_steps(specs: &[StepSpec<'_>], reason: &'static str) -> Vec<GateStep> 
 }
 
 /// 重量项按序执行，首个失败之后的步骤不执行（记 Skipped）：前序已红时后序编译与测试只是浪费。
-/// `hack_off` 为真时 feature 组合检查不执行——改动没碰 feature 面，跑它没有信息量。
+/// `hack_off`：改动没碰 feature 面，组合检查没有信息量；`doctest_off`：工作区没有文档示例，文档测试只会编译出 0 个用例。
 fn run_cargo_steps(
     root: &Path,
     specs: &[StepSpec<'_>],
     stamp: &str,
     hack_off: bool,
+    doctest_off: bool,
 ) -> Vec<GateStep> {
     let mut steps = Vec::new();
     let mut failed_ix = None;
     for (ix, spec) in specs.iter().enumerate() {
-        if hack_off && spec.name.contains("cargo hack") {
-            steps.extend(skipped_steps(
-                std::slice::from_ref(spec),
-                SKIPPED_NOT_RELEVANT,
-            ));
+        let skip_reason = if hack_off && spec.name.contains("cargo hack") {
+            Some(SKIPPED_NOT_RELEVANT)
+        } else if doctest_off && spec.name.contains("文档测试") {
+            Some(SKIPPED_NO_DOC_EXAMPLES)
+        } else {
+            None
+        };
+        if let Some(reason) = skip_reason {
+            steps.extend(skipped_steps(std::slice::from_ref(spec), reason));
             continue;
         }
         let step = run_step(root, spec.program, spec, stamp);
