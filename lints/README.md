@@ -25,8 +25,22 @@ cargo install --locked ast-grep cargo-deny cargo-machete cargo-hack
 ### 结果读取协议
 
 - **结果只看末行标记**：`cargo gate` 的最后一行以 `GATE RESULT: PASSED` 或 `GATE RESULT: FAILED` 开头（stdout）。输出经管道截取时 `$LASTEXITCODE` 不可靠，脚本与 agent 一律 grep 该标记，不读退出码。
-- **红后只复跑失败项**：失败时末行形如 `GATE RESULT: FAILED | 只复跑：<命令> ;; <命令> | 未执行：<步骤> ;; <步骤>`（廉价项在前，`;;` 分隔），只 grep 末行也能拿到下一步；失败汇总另按成本分两组列出「先修并只复跑廉价项」（forge-lints / ast-grep / comment-density / fmt，秒级）与「再只复跑以下失败项」（编译测试类）。修一组跑一组，禁止不读输出整套重跑。
-- **前序失败即停**：步骤按成本分段——秒级静态项（1–5）→ clippy（6）→ 其余编译测试项（7–12）。前段任一项红，后段不再执行，汇总逐行打 `SKIP  <步骤>`，末行 `未执行：` 列出全部被跳过的步骤；跳过项不计入失败数，下次整套复跑时再验。
+- **红的回执是一段多行清单**，紧跟在逐项结果之后、末行之前，一行一条：
+
+  ```text
+  GATE FAILED: 1/12 项未通过
+  只复跑（廉价项在前，修一项跑一项）：
+      cargo run -p forge-lints -- comments
+  未执行（前序失败即停，修复后整套复跑时再验）：
+      6/11 cargo clippy（静态检查）
+      7/11 cargo doc（文档与断链检查）
+      …
+  修完各失败项后用同样的参数复跑 `cargo gate` 确认全绿
+  GATE RESULT: FAILED
+  ```
+
+  取回执时从 `GATE FAILED` 那行读到末行（写法见 `docs/conventions/windows.md`）。只复跑清单里的命令，不整套重跑。
+- **前序失败即停**：步骤按成本分段——秒级静态项（1–5）→ clippy（6）→ 其余编译测试项（7–12）。轻量项之间互不阻断、全部跑完；任一轻量项红则所有重量级项不执行；重量级内部首败即停。被跳过的步骤在逐项结果里打 `SKIP  <步骤>`，不计入失败数，下次整套复跑时再验。
 - 任务卡内只验改动范围：`cargo gate --changed`（反向依赖闭包，含消费本改动的下游 crate 的 golden 与快照）；手点 `-p` 只在确知无下游消费时用。
 
 ## 十一项质量门职责分工

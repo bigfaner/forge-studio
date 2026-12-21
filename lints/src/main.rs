@@ -420,55 +420,23 @@ fn print_summary(steps: &[GateStep]) -> bool {
     if passed {
         println!("ALL GATES PASSED ({}/{})", steps.len(), steps.len());
     } else {
-        eprintln!("\nGATE FAILED: {}/{} 项未通过", failed.len(), steps.len());
-        if !skipped.is_empty() {
-            eprintln!("  未执行（前序失败即停，修复后整套复跑时再验）：");
-            for name in &skipped {
-                eprintln!("    {name}");
-            }
-        }
-        print_failed_commands(&failed);
-        eprintln!("  修完各失败项后用同样的参数复跑 `cargo gate` 确认全绿");
-    }
-    let next = if passed {
-        String::new()
-    } else {
+        println!("GATE FAILED: {}/{} 项未通过", failed.len(), steps.len());
         let (cheap, expensive): (Vec<_>, Vec<_>) =
             failed.iter().partition(|(name, _)| is_cheap_step(name));
-        let commands: Vec<&str> = cheap
-            .iter()
-            .chain(expensive.iter())
-            .map(|(_, command)| command.as_str())
-            .collect();
-        format!(
-            " | 只复跑：{} | 未执行：{}",
-            commands.join(" ;; "),
-            skipped.join(" ;; ")
-        )
-    };
-    println!(
-        "GATE RESULT: {}{next}",
-        if passed { "PASSED" } else { "FAILED" }
-    );
+        println!("只复跑（廉价项在前，修一项跑一项）：");
+        for (_, command) in cheap.iter().chain(expensive.iter()) {
+            println!("    {command}");
+        }
+        if !skipped.is_empty() {
+            println!("未执行（前序失败即停，修复后整套复跑时再验）：");
+            for name in &skipped {
+                println!("    {name}");
+            }
+        }
+        println!("修完各失败项后用同样的参数复跑 `cargo gate` 确认全绿");
+    }
+    println!("GATE RESULT: {}", if passed { "PASSED" } else { "FAILED" });
     passed
-}
-
-#[expect(clippy::print_stderr, reason = "失败项复跑命令是回执的一部分")]
-fn print_failed_commands(failed: &[(&str, String)]) {
-    let (cheap, expensive): (Vec<_>, Vec<_>) =
-        failed.iter().partition(|(name, _)| is_cheap_step(name));
-    if !cheap.is_empty() {
-        eprintln!("  先修并只复跑廉价项（秒级，绿了再跑其余）：");
-        for (_, command) in &cheap {
-            eprintln!("    {command}");
-        }
-    }
-    if !expensive.is_empty() {
-        eprintln!("  再只复跑以下失败项（不要整套重跑）：");
-        for (_, command) in &expensive {
-            eprintln!("    {command}");
-        }
-    }
 }
 
 /// 廉价项 = 秒级、不触发编译的步骤；失败汇总把它们排在前面，避免红后整套重跑。

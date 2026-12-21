@@ -18,6 +18,9 @@
   $out = cargo gate <args> 2>&1 | Tee-Object -Variable all
   $out | Select-Object -Last 15
   ($all | Select-String 'GATE RESULT').Line      # 只认这行：PASSED / FAILED
+  # 红时回执在它上方：从「GATE FAILED」那行读到末行，即「只复跑」「未执行」两张清单
+  $ix = ($all | Select-String '^GATE FAILED' | Select-Object -Last 1).LineNumber
+  if ($ix) { $all[($ix - 1)..($all.Count - 1)] }
   ```
 
 - 隔离场景下起 `forge mcp`：先看标准错误首行 `forge mcp: FORGE_HOME 生效=…（来源=…）db=…`——`FORGE_HOME` 只在其下 `db/forge/forge.db` 已存在时才被采用，否则回退到 `DSH_HOME` / AppData（可能是宿主真实库）并打印警告；预建空库或删变量后再跑。取证链一律用 `real_stdio_evidence.rs` 的宿主，它替你做这一步核对（见 `quality-gate.md`）。
