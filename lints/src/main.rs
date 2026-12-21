@@ -45,6 +45,50 @@ mod unformatted_files_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod feature_change_tests {
+    use super::feature_change_relevant;
+    use std::path::PathBuf;
+
+    fn temp_root(tag: &str, source: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("forge-lints-feature-{tag}"));
+        std::fs::create_dir_all(&dir).expect("建临时目录");
+        std::fs::write(dir.join("lib.rs"), source).expect("写临时源文件");
+        dir
+    }
+
+    #[test]
+    fn plain_source_change_does_not_touch_feature_face() {
+        let root = temp_root("plain", "fn main() {}\n");
+        assert!(!feature_change_relevant(&root, &[PathBuf::from("lib.rs")]));
+    }
+
+    #[test]
+    fn cfg_feature_macro_and_manifest_touch_feature_face() {
+        let cfg = temp_root("cfg", "#[cfg(feature = \"x\")] fn a() {}\n");
+        let cfg_bang = temp_root("bang", "let _ = cfg!(feature = \"x\");\n");
+        let plain = temp_root("manifest", "fn main() {}\n");
+        assert!(feature_change_relevant(&cfg, &[PathBuf::from("lib.rs")]));
+        assert!(feature_change_relevant(
+            &cfg_bang,
+            &[PathBuf::from("lib.rs")]
+        ));
+        assert!(feature_change_relevant(
+            &plain,
+            &[PathBuf::from("crates/x/Cargo.toml")]
+        ));
+    }
+
+    #[test]
+    fn unreadable_source_counts_as_relevant() {
+        let root = temp_root("missing", "");
+        assert!(feature_change_relevant(
+            &root,
+            &[PathBuf::from("absent.rs")]
+        ));
+    }
+}
 #[expect(clippy::print_stdout, reason = "-h/--help 把用法打印到标准输出")]
 fn print_help(text: &str) -> ExitCode {
     println!("{text}");
@@ -219,11 +263,32 @@ enum StepOutcome {
         fix_hint: String,
         log: Option<PathBuf>,
     },
-    Skipped,
+    Skipped {
+        reason: &'static str,
+    },
 }
 
 fn step_failed(step: &GateStep) -> bool {
     matches!(step.outcome, StepOutcome::Failed { .. })
+}
+
+const SKIPPED_AFTER_FAILURE: &str = "前序失败即停，修复后整套复跑时再验";
+const SKIPPED_NOT_RELEVANT: &str = "本次改动不涉及依赖与 feature，整套复跑时再验";
+
+/// 改动是否触及 feature 面：任何 `Cargo.toml`，或改动的 `.rs` 里出现 `cfg(feature`。
+fn feature_change_relevant(root: &Path, changed: &[PathBuf]) -> bool {
+    let touches_feature_cfg = |path: &Path| -> bool {
+        if path.extension().is_none_or(|ext| ext != "rs") {
+            return false;
+        }
+        let Ok(source) = std::fs::read_to_string(root.join(path)) else {
+            return true;
+        };
+        source.contains("cfg(feature") || source.contains("cfg!(feature")
+    };
+    changed.iter().any(|path| {
+        path.file_name().is_some_and(|name| name == "Cargo.toml") || touches_feature_cfg(path)
+    })
 }
 
 enum ToolRequirement<'a> {
@@ -348,7 +413,17 @@ fn changed_paths(root: &Path, rev: &str) -> Result<Vec<PathBuf>, String> {
     reason = "统一质量门入口需要逐项打印步骤标题与最终汇总"
 )]
 fn run_gate(root: &Path, args: impl Iterator<Item = String>) -> ExitCode {
-    let scope = match ScopeArg::parse(args).and_then(|arg| resolve_gate_scope(root, arg)) {
+    let scope_arg = match ScopeArg::parse(args) {
+        Ok(arg) => arg,
+        Err(err) => {
+            eprintln!("error[gate-scope]: {err}");
+            eprintln!(
+                "   = help: 用法：`cargo gate [--changed[=<rev>] | -p <crate>...]`，详见 `cargo gate -h`"
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    let scope = match resolve_gate_scope(root, scope_arg.clone()) {
         Ok(scope) => scope,
         Err(err) => {
             eprintln!("error[gate-scope]: {err}");
@@ -357,6 +432,12 @@ fn run_gate(root: &Path, args: impl Iterator<Item = String>) -> ExitCode {
             );
             return ExitCode::FAILURE;
         }
+    };
+    let hack_off = match &scope_arg {
+        ScopeArg::Changed(rev) => {
+            !changed_paths(root, rev).is_ok_and(|paths| feature_change_relevant(root, &paths))
+        }
+        _ => false,
     };
     let cargo = cargo_bin();
     let sg = find_ast_grep();
@@ -370,9 +451,9 @@ fn run_gate(root: &Path, args: impl Iterator<Item = String>) -> ExitCode {
     steps.extend(run_light_steps(root, &light, &stamp));
     let heavy = heavy_step_specs(&cargo, &scope);
     if steps.iter().any(step_failed) {
-        steps.extend(skipped_steps(&heavy));
+        steps.extend(skipped_steps(&heavy, SKIPPED_AFTER_FAILURE));
     } else {
-        steps.extend(run_cargo_steps(root, &heavy, &stamp));
+        steps.extend(run_cargo_steps(root, &heavy, &stamp, hack_off));
     }
 
     clean_test_pdbs(root);
@@ -396,7 +477,7 @@ fn print_summary(steps: &[GateStep]) -> bool {
     for step in steps {
         match &step.outcome {
             StepOutcome::Passed => println!("  PASS  {}", step.name),
-            StepOutcome::Skipped => println!("  SKIP  {}", step.name),
+            StepOutcome::Skipped { .. } => println!("  SKIP  {}", step.name),
             StepOutcome::Failed {
                 command,
                 fix_hint,
@@ -414,11 +495,14 @@ fn print_summary(steps: &[GateStep]) -> bool {
     }
 
     let passed = failed.is_empty();
-    let skipped: Vec<&str> = steps
+    let mut skipped: Vec<(&'static str, &str)> = steps
         .iter()
-        .filter(|step| matches!(step.outcome, StepOutcome::Skipped))
-        .map(|step| step.name)
+        .filter_map(|step| match &step.outcome {
+            StepOutcome::Skipped { reason } => Some((*reason, step.name)),
+            _ => None,
+        })
         .collect();
+    skipped.sort_by_key(|(reason, _)| *reason);
     if passed {
         println!("ALL GATES PASSED ({}/{})", steps.len(), steps.len());
     } else {
@@ -429,13 +513,16 @@ fn print_summary(steps: &[GateStep]) -> bool {
         for (_, command) in cheap.iter().chain(expensive.iter()) {
             println!("    {command}");
         }
-        if !skipped.is_empty() {
-            println!("未执行（前序失败即停，修复后整套复跑时再验）：");
-            for name in &skipped {
-                println!("    {name}");
-            }
-        }
         println!("修完各失败项后用同样的参数复跑 `cargo gate` 确认全绿");
+    }
+    for (reason, group) in skipped
+        .chunk_by(|a, b| a.0 == b.0)
+        .map(|group| (group[0].0, group))
+    {
+        println!("未执行（{reason}）：");
+        for (_, name) in group {
+            println!("    {name}");
+        }
     }
     println!("GATE RESULT: {}", if passed { "PASSED" } else { "FAILED" });
     passed
@@ -743,32 +830,45 @@ fn run_light_steps(root: &Path, specs: &[StepSpec<'_>], stamp: &str) -> Vec<Gate
         .collect()
 }
 
-fn skipped_steps(specs: &[StepSpec<'_>]) -> Vec<GateStep> {
+fn skipped_steps(specs: &[StepSpec<'_>], reason: &'static str) -> Vec<GateStep> {
     specs
         .iter()
         .map(|spec| GateStep {
             name: spec.name,
-            outcome: StepOutcome::Skipped,
+            outcome: StepOutcome::Skipped { reason },
         })
         .collect()
 }
 
 /// 重量项按序执行，首个失败之后的步骤不执行（记 Skipped）：前序已红时后序编译与测试只是浪费。
-fn run_cargo_steps(root: &Path, specs: &[StepSpec<'_>], stamp: &str) -> Vec<GateStep> {
+/// `hack_off` 为真时 feature 组合检查不执行——改动没碰 feature 面，跑它没有信息量。
+fn run_cargo_steps(
+    root: &Path,
+    specs: &[StepSpec<'_>],
+    stamp: &str,
+    hack_off: bool,
+) -> Vec<GateStep> {
     let mut steps = Vec::new();
-    let mut failed_at = None;
-    for spec in specs {
+    let mut failed_ix = None;
+    for (ix, spec) in specs.iter().enumerate() {
+        if hack_off && spec.name.contains("cargo hack") {
+            steps.extend(skipped_steps(
+                std::slice::from_ref(spec),
+                SKIPPED_NOT_RELEVANT,
+            ));
+            continue;
+        }
         let step = run_step(root, spec.program, spec, stamp);
         if step_failed(&step) {
-            failed_at = Some(steps.len());
+            failed_ix = Some(ix);
         }
         steps.push(step);
-        if failed_at.is_some() {
+        if failed_ix.is_some() {
             break;
         }
     }
-    if let Some(at) = failed_at {
-        steps.extend(skipped_steps(&specs[at + 1..]));
+    if let Some(ix) = failed_ix {
+        steps.extend(skipped_steps(&specs[ix + 1..], SKIPPED_AFTER_FAILURE));
     }
     steps
 }

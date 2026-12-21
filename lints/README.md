@@ -41,6 +41,8 @@ cargo install --locked ast-grep cargo-deny cargo-machete cargo-hack
 
   取回执时从 `GATE FAILED` 那行读到末行（写法见 `docs/conventions/windows.md`）。只复跑清单里的命令，不整套重跑。
 - **前序失败即停**：步骤按成本分两组——轻量项（1–7：不编译改动闭包，秒级）与重量项（8–12：都要编译改动闭包）。轻量项之间互不阻断、全部跑完；任一轻量项红则所有重量项不执行；重量项内部首败即停。被跳过的步骤在逐项结果里打 `SKIP  <步骤>`，不计入失败数，下次整套复跑时再验。
+- **feature 组合检查按条件执行**：`cargo hack`（10）只在改动触及 feature 面时跑——任一 `Cargo.toml` 变动，或改动的 `.rs` 里出现 `cfg(feature` / `cfg!(feature`；否则标 `SKIP`，回执写「本次改动不涉及依赖与 feature，整套复跑时再验」。`--changed` 模式才做此判断，`-p` 与无参数全量模式照跑；无参数全量门（整批收口、合并点）一定会验到它。
+- **未执行有两种原因**，回执分组列出：`前序失败即停` 与 `本次改动不涉及依赖与 feature`；前者需要修，后者不需要。
 - 任务卡内只验改动范围：`cargo gate --changed`（反向依赖闭包，含消费本改动的下游 crate 的 golden 与快照）；手点 `-p` 只在确知无下游消费时用。
 
 ## 十一项质量门职责分工
@@ -56,7 +58,7 @@ cargo install --locked ast-grep cargo-deny cargo-machete cargo-hack
 | 7 | `cargo machete` | 各 crate `Cargo.toml` | 检测未使用的依赖（骨架预留依赖需在 `[package.metadata.cargo-machete]` 显式声明，接入后移除） |
 | 8 | `cargo clippy` | `Cargo.toml`、`clippy.toml` | 编译与 pedantic 检查、防上帝函数（行数 ≤ 100 / 认知复杂度 ≤ 20 / 嵌套 ≤ 5 / 参数 ≤ 7）、全套命名规范（`non_ascii_idents`/`nonstandard_style`/`upper_case_acronyms`/`wrong_self_convention`/`renamed_function_params`/`redundant_test_prefix`/`disallowed_names` 等）、正式路径与测试防假绿（`cfg_not_test`/`assertions_on_result_states`/`assertions_on_constants`）、API 规范（`missing_debug_implementations`/`unreachable_pub`）、禁 `unsafe`/`unwrap`/`expect`/`panic`/`todo`/`unimplemented`/`exit`、禁 `std::io::stdout` 与 `tokio::io::stdout`、强制 `#[expect(..., reason = "...")]` |
 | 9 | `cargo doc` | `Cargo.toml` `[workspace.lints.rustdoc]` | 禁止文档断链与裸 URL |
-| 10 | `cargo hack` | 各 crate `[features]` | 验证 `--feature-powerset` 下每个 feature 组合均可编译 |
+| 10 | `cargo hack` | 各 crate `[features]` | 验证 `--feature-powerset` 下每个 feature 组合均可编译；`--changed` 模式下改动不触及 feature 面时跳过（见「结果读取协议」） |
 | 11 | `cargo test` | 全工作区 | 按范围（默认全工作区）以 `--all-features` 分两次调用运行全部单测、集成测试（`--tests`）与文档测试（`--doc`）；不在同一次调用里混跑，因为同选多个包时 doctest 的依赖产物变体会解析错位（`-p forge-agents -p forge-lints` 即复现 E0463） |
 
 ## 源码规则登记：`forge-agent-single-source`
