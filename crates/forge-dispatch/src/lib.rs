@@ -16,6 +16,7 @@ pub mod schedule;
 pub mod session_identity;
 pub mod settle;
 pub mod stop;
+pub mod timeline;
 pub mod triage;
 
 use std::sync::Arc;
