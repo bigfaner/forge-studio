@@ -260,8 +260,55 @@ fn bug_dialog(page: &WeakEntity<LedgerPage>, window: &mut Window, cx: &mut App) 
     let Some(detail) = entity.read(cx).detail.clone() else {
         return Dialog::new(cx);
     };
-    let data = bug_dialog_data(&detail.card.row, page);
+    let (task_link, predecessor_link) = ledger_dialog_links(&detail.card.row, page);
+    let data = bug_dialog_data(&detail.card.row, task_link, predecessor_link);
     detail_dialog(&data, window, cx)
+}
+
+/// 台账页两条弹窗内跳缝：首发任务 → 任务详情（Spec 详情 AC 视图）、
+/// 前序 Bug → 同弹窗换 target（缓存命中不重拉）。
+fn ledger_dialog_links(
+    row: &BugRow,
+    page: &WeakEntity<LedgerPage>,
+) -> (Option<DetailLinkAction>, Option<DetailLinkAction>) {
+    let task_link = row
+        .source_task_id
+        .clone()
+        .filter(|task| !task.is_empty())
+        .map(|task| {
+            let slug = row.container_slug.clone().unwrap_or_default();
+            let page = page.clone();
+            Rc::new(move |window: &mut Window, cx: &mut App| {
+                window.close_dialog(cx);
+                let _ = page.update(cx, |page, cx| {
+                    page.dialog = None;
+                    cx.emit(NavEvent {
+                        target: NavTarget::SpecDetail {
+                            slug: slug.clone(),
+                            view: SpecView::AcLink,
+                        },
+                        selection: Some(task.clone()),
+                    });
+                });
+            }) as DetailLinkAction
+        });
+    let predecessor_link = row
+        .recurrence_of
+        .clone()
+        .filter(|pred| !pred.is_empty())
+        .map(|pred| {
+            let page = page.clone();
+            Rc::new(move |_: &mut Window, cx: &mut App| {
+                let _ = page.update(cx, |page, cx| {
+                    if let Ok(detail) = open_bug(&mut page.detail_cache, &page.reader, &pred) {
+                        page.dialog = Some(pred.clone());
+                        page.detail = Some(detail);
+                        cx.notify();
+                    }
+                });
+            }) as DetailLinkAction
+        });
+    (task_link, predecessor_link)
 }
 
 fn meta_text(value: Option<&str>) -> DetailValue {
@@ -272,58 +319,32 @@ fn meta_text(value: Option<&str>) -> DetailValue {
     )
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "弹窗视图模型装配：元信息十行与正文分段共用同一组缺省语义，单函数保持字段对照完整"
-)]
-fn bug_dialog_data(row: &BugRow, page: &WeakEntity<LedgerPage>) -> DetailDialogData {
+/// 弹窗视图模型装配（跨入口唯一实现）：跳缝动作由入口注入——台账页经
+/// `ledger_dialog_links`，概览页注入同弹窗换 target 的自有页缝。
+pub(crate) fn bug_dialog_data(
+    row: &BugRow,
+    task_link: Option<DetailLinkAction>,
+    predecessor_link: Option<DetailLinkAction>,
+) -> DetailDialogData {
     let (status_label, status_variant) = status_pill(row.bug_status);
     let task = row
         .source_task_id
         .clone()
         .filter(|task| !task.is_empty())
-        .map(|task| {
-            let slug = row.container_slug.clone().unwrap_or_default();
-            DetailValue::Link {
-                text: SharedString::from(task.clone()),
-                on_click: {
-                    let page = page.clone();
-                    let task_id = task.clone();
-                    Rc::new(move |window: &mut Window, cx: &mut App| {
-                        window.close_dialog(cx);
-                        let _ = page.update(cx, |page, cx| {
-                            page.dialog = None;
-                            cx.emit(NavEvent {
-                                target: NavTarget::SpecDetail {
-                                    slug: slug.clone(),
-                                    view: SpecView::AcLink,
-                                },
-                                selection: Some(task_id.clone()),
-                            });
-                        });
-                    }) as DetailLinkAction
-                },
-            }
+        .zip(task_link)
+        .map(|(task, on_click)| DetailValue::Link {
+            text: SharedString::from(task),
+            on_click,
         });
     let predecessor = row
         .recurrence_of
         .clone()
         .filter(|pred| !pred.is_empty())
-        .map(|pred| DetailValue::LinkPill {
+        .zip(predecessor_link)
+        .map(|(pred, on_click)| DetailValue::LinkPill {
             variant: PillVariant::Amber,
             text: SharedString::from(format!("↩ {pred}")),
-            on_click: {
-                let page = page.clone();
-                Rc::new(move |_: &mut Window, cx: &mut App| {
-                    let _ = page.update(cx, |page, cx| {
-                        if let Ok(detail) = open_bug(&mut page.detail_cache, &page.reader, &pred) {
-                            page.dialog = Some(pred.clone());
-                            page.detail = Some(detail);
-                            cx.notify();
-                        }
-                    });
-                }) as DetailLinkAction
-            },
+            on_click,
         });
     let rows = vec![
         DetailRow {

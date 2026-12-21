@@ -15,6 +15,7 @@ use gpui_kit::component::Size;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -34,8 +35,9 @@ use forge_dispatch::timeline::TimelineFilter;
 
 use crate::Studio;
 use crate::common::dialogs::{
-    DetailDialogData, DetailDialogKind, DetailRow, DocFile, DocSequenceState, TransitionCheck,
-    TransitionDialogData, TransitionDialogState, TransitionEdge, TransitionEdgeVerdict,
+    DetailDialogData, DetailDialogKind, DetailLinkAction, DetailRow, DocFile, DocSequenceState,
+    TransitionCheck, TransitionDialogData, TransitionDialogState, TransitionEdge,
+    TransitionEdgeVerdict, detail_dialog,
     doc_sequence_dialog, transition_dialog,
 };
 use crate::common::pager::window as pager_window;
@@ -47,6 +49,8 @@ use crate::common::wire::{
     RowClickHandler, TREE_RAIL_WIDTH, TreeRailModel, TreeRailState, TreeRowKey,
 };
 use crate::pages::project::config::{self, ProjectConfig};
+use crate::pages::project::ledger::bug_dialog_data;
+use crate::pages::project::ledger_data::{BugDetailCache, new_detail_cache, open_bug};
 use crate::pages::project::overview_data::{
     self, BugTopRow, DecisionItem, DecisionSource, KpiCounts, LoadFailure, TimelineRow,
     WorkerDetailView,
@@ -335,6 +339,10 @@ pub struct OverviewPage {
     /// 右栏默认态项目配置缓存。
     config: Option<ProjectConfig>,
     worker_detail: Option<WorkerDetailView>,
+    /// Bug 详情读面缓存（ledger_data open_bug，同 bug 不重拉）；回执 + 待开标记供 render 开窗。
+    bug_cache: BugDetailCache,
+    bug_detail: Option<Arc<forge_dispatch::studio_read::GetBugResponse>>,
+    bug_pending_open: bool,
     /// 画布滚动句柄：KPI 格 1 / 5 的程序化锚点滚动（scroll_to_item）。
     canvas_scroll: ScrollHandle,
     inspector_scroll: ScrollHandle,
@@ -412,6 +420,11 @@ impl OverviewPage {
     #[must_use]
     pub fn decisions(&self) -> &[DecisionItem] {
         &self.decisions
+    }
+
+    #[must_use]
+    pub fn bug_detail(&self) -> Option<&forge_dispatch::studio_read::GetBugResponse> {
+        self.bug_detail.as_deref()
     }
 
     /// 规格进度里程碑筛选游标读数（走查与规格进度卡共用）。
@@ -784,6 +797,64 @@ impl OverviewPage {
         self.decisions.iter().find(|row| row.key == key)
     }
 
+    /// OpenBug 落地：详情装载成功置待开标记，失败不开窗（显示与行为不分叉）。
+    fn open_bug_target(&mut self, bug_id: &str, cx: &mut Context<Self>) {
+        match open_bug(&mut self.bug_cache, &self.reader, bug_id) {
+            Ok(detail) => {
+                self.bug_detail = Some(detail);
+                self.bug_pending_open = true;
+            }
+            Err(_) => self.bug_pending_open = false,
+        }
+        cx.notify();
+    }
+
+    /// 同弹窗换 target：装载前序详情并通知弹窗重渲（缓存命中不重拉）。
+    fn swap_bug_target(&mut self, bug_id: &str, cx: &mut Context<Self>) {
+        if let Ok(detail) = open_bug(&mut self.bug_cache, &self.reader, bug_id) {
+            self.bug_detail = Some(detail);
+            cx.notify();
+        }
+    }
+
+    /// Bug 详情读缝：OpenBug 事件 → 本 spec G2 弹窗（跳缝口径与台账 ledger_dialog_links 一致）。
+    fn bug_dialog_links(
+        row: &forge_project::repos::BugRow,
+        page: &WeakEntity<OverviewPage>,
+    ) -> (Option<DetailLinkAction>, Option<DetailLinkAction>) {
+        let task_link = row
+            .source_task_id
+            .clone()
+            .filter(|task| !task.is_empty())
+            .map(|task| {
+                let slug = row.container_slug.clone().unwrap_or_default();
+                let page = page.clone();
+                Rc::new(move |window: &mut Window, cx: &mut App| {
+                    window.close_dialog(cx);
+                    let _ = page.update(cx, |_, cx: &mut Context<OverviewPage>| {
+                        cx.emit(NavEvent {
+                            target: NavTarget::SpecDetail {
+                                slug: slug.clone(),
+                                view: SpecView::AcLink,
+                            },
+                            selection: Some(task.clone()),
+                        });
+                    });
+                }) as DetailLinkAction
+            });
+        let predecessor_link = row
+            .recurrence_of
+            .clone()
+            .filter(|pred| !pred.is_empty())
+            .map(|pred| {
+                let page = page.clone();
+                Rc::new(move |_: &mut Window, cx: &mut App| {
+                    let _ = page.update(cx, |page, cx| page.swap_bug_target(&pred, cx));
+                }) as DetailLinkAction
+            });
+        (task_link, predecessor_link)
+    }
+
     /// 事件统一分派：跨页目标上抛 NavEvent，页内目标就地消化。
     #[expect(
         clippy::too_many_lines,
@@ -886,6 +957,7 @@ impl OverviewPage {
                 self.reload_worker_detail(cx);
                 cx.notify();
             }
+OverviewEvent::OpenBug { bug_id } => self.open_bug_target(bug_id, cx),
             OverviewEvent::CloseWorker => {
                 self.selected_worker = None;
                 self.worker_detail = None;
@@ -894,7 +966,6 @@ impl OverviewPage {
             OverviewEvent::OpenHostItem { item } => {
                 self.open_host_item_dialog(item, window, cx);
             }
-            OverviewEvent::OpenBug { .. }
             | OverviewEvent::TransitionRequested { .. }
             | OverviewEvent::OpenSpec { .. }
             | OverviewEvent::OpenRoadmap { .. }
@@ -2088,8 +2159,29 @@ fn union_width(children: &[Bounds<Pixels>]) -> f32 {
         .fold(0.0_f32, f32::max)
 }
 
+/// Bug 详情弹窗：装配在 ledger.rs bug_dialog_data（跨入口唯一实现）。
+fn bug_dialog(page: &WeakEntity<OverviewPage>, window: &mut Window, cx: &mut App) -> Dialog {
+    let Some(entity) = page.upgrade() else {
+        return Dialog::new(cx);
+    };
+    let Some(detail) = entity.read(cx).bug_detail.clone() else {
+        return Dialog::new(cx);
+    };
+    let (task_link, predecessor_link) = OverviewPage::bug_dialog_links(&detail.card.row, page);
+    let data = bug_dialog_data(&detail.card.row, task_link, predecessor_link);
+    detail_dialog(&data, window, cx)
+}
+
 impl Render for OverviewPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.bug_pending_open && self.bug_detail.is_some() {
+            self.bug_pending_open = false;
+            if window.has_active_dialog(cx) {
+                window.close_dialog(cx);
+            }
+            let page = cx.entity().downgrade();
+            window.open_dialog(cx, move |_, window, cx| bug_dialog(&page, window, cx));
+        }
         let theme = cx.theme().clone();
         let page = cx.entity().downgrade();
 
@@ -2299,6 +2391,9 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
             selected_worker: None,
             config: None,
             worker_detail: None,
+            bug_cache: new_detail_cache(),
+            bug_detail: None,
+            bug_pending_open: false,
             canvas_scroll: ScrollHandle::default(),
             inspector_scroll: ScrollHandle::default(),
             main_width: Rc::new(Cell::new(None)),

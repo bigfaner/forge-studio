@@ -12,7 +12,11 @@ use forge_dispatch::claim::{ClaimReceipt, ClaimStepInput, claim_step};
 use forge_dispatch::events::{DispatchAppend, EventLog, EventType};
 use forge_dispatch::studio_read::SpecCardPage;
 use forge_infra::ports::{Clock, CommandRunner, RunError, RunOutput};
-use forge_project::service::{BugService, RecordBugInput, SessionContext};
+use forge_project::filter::ListSort;
+use forge_project::repos::BugStatus;
+use forge_project::service::{
+    BugOutcome, BugService, ListBugsInput, RecordBugInput, ResolveBugInput, SessionContext,
+};
 use forge_spec::doc_writer::FsDocWriter;
 use forge_spec::machines::SpecStatus;
 use forge_spec::milestone::CreateMilestoneInput;
@@ -27,7 +31,7 @@ use forge_task::transition::{TransitionInput, transition_human};
 use forge_ui::catalog;
 use forge_ui::Studio;
 use forge_ui::pages::PageId;
-use forge_ui::pages::project::overview::{ActiveTab, OverviewPage};
+use forge_ui::pages::project::overview::{ActiveTab, OverviewEvent, OverviewPage};
 use forge_ui::pages::project::overview_data::{
     DecisionItem, KernelDecisions, ProjectBugs, load_bug_top, load_decisions, load_spec_page,
 };
@@ -1860,5 +1864,190 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         bugs_scenario(),
         inspector_scenario(),
         worker_inspector_scenario(),
+        bug_dialog_scenario(),
     ]
+
+/// Bug 详情弹窗走查（wire-1 AC）：概览 OpenBug 事件 → 本 spec G2 弹窗，
+/// 元信息十行在场、标题 = 摘要；前序 pill 同弹窗换 target 与台账跳转一致。
+///
+/// 「待修复 Bug」卡的行集由 studio-project-list-overview/1.4 交付（尚未落地），
+/// 行点击最终走的就是 `OverviewPage::handle_event(OpenBug)` 这一条分派缝，
+/// 场景经该真实分派缝驱动，不绕过页面状态。
+const BUG_ROOT_SUMMARY: &str = "概览弹窗链根缺陷";
+const BUG_CHILD_SUMMARY: &str = "概览弹窗复发一环";
+
+fn record_walk_bug(
+    bugs: &BugService,
+    summary: &str,
+    error_type: &str,
+    recurrence_of: Option<&str>,
+) -> String {
+    bugs.record_bug(
+        &RecordBugInput {
+            project_key: PROJECT_KEY.to_owned(),
+            summary: summary.to_owned(),
+            bug_desc: "描述".to_owned(),
+            trigger_desc: "触发".to_owned(),
+            expected: "预期".to_owned(),
+            actual: "实际".to_owned(),
+            suspected: None,
+            error_type: Some(error_type.to_owned()),
+            recurrence_of: recurrence_of.map(str::to_owned),
+            source_task_id: None,
+            container_slug: None,
+        },
+        &SessionContext::default(),
+    )
+    .expect("记概览弹窗 bug")
+    .card
+    .row
+    .id
+}
+
+/// 复发链夹具：链根 + 已修复复发一环（修复方案段在场，前序 pill 可点）。
+fn build_bug_dialog_fixture() {
+    let home = catalog::forge_home();
+    crate::project_seed::seed_project_row(&home, "p-ov-bug", "", "概览弹窗走查项目");
+    let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
+    let bugs = BugService::from_parts(conn, Arc::new(FailRunner), Arc::new(WallClock));
+    let root = record_walk_bug(&bugs, BUG_ROOT_SUMMARY, "race-condition", None);
+    let child = record_walk_bug(&bugs, BUG_CHILD_SUMMARY, "race-condition", Some(&root));
+    bugs.resolve_bug(
+        &ResolveBugInput {
+            project_key: PROJECT_KEY.to_owned(),
+            bug_id: child,
+            outcome: BugOutcome::Fixed,
+            commit_hash: Some("a".repeat(40)),
+            fix_approach: Some("夹具修复方案".to_owned()),
+            unresolved_reason: None,
+            close_kind: None,
+            close_reason: None,
+            duplicate_of: None,
+        },
+        &SessionContext::default(),
+    )
+    .expect("流转走查 bug");
+}
+
+/// 按唯一摘要经内核行集解析夹具 bug id（与页面同源，不假定顺序）。
+fn fixture_bug_id(summary: &str) -> String {
+    let home = catalog::forge_home();
+    let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
+    let bugs = BugService::from_parts(conn, Arc::new(FailRunner), Arc::new(WallClock));
+    bugs.list_bugs(&ListBugsInput {
+        project_key: PROJECT_KEY,
+        status: &[BugStatus::Open, BugStatus::Fixed],
+        search: Some(summary),
+        error_types: &[],
+        recurrence_only: None,
+        sort: ListSort::Active,
+        offset: 0,
+        limit: Some(100),
+    })
+    .expect("查走查 bug")
+    .cards
+    .into_iter()
+    .find(|card| card.row.summary == summary)
+    .expect("夹具 bug 应在内核行集")
+    .row
+    .id
+}
+
+/// OpenBug 事件注入 Bug 卡行点击将走的同一分派缝（行集落地前的事件级真实入口）。
+fn dispatch_open_bug(bug_id: String) -> Step {
+    Step::Act {
+        describe: "概览发 OpenBug 事件（Bug 卡行点击的同一分派缝）",
+        action: Box::new(move |studio, window, cx| {
+            let view = page_of(studio.read(cx), PageId::Overview);
+            let page = view
+                .downcast::<OverviewPage>()
+                .expect("概览页视图类型不符");
+            let event = OverviewEvent::OpenBug {
+                bug_id: bug_id.clone(),
+            };
+            page.update(cx, |page, cx| page.handle_event(&event, window, cx));
+        }),
+    }
+}
+
+fn settle_bug_target(bug_id: String) -> Step {
+    settle_when("概览弹窗 target 收敛到该 Bug", move |studio, _, cx| {
+        let view = page_of(studio, PageId::Overview);
+        let page = view
+            .downcast::<OverviewPage>()
+            .expect("概览页视图类型不符");
+        page.read(cx)
+            .bug_detail()
+            .is_some_and(|detail| detail.card.row.id == bug_id)
+    })
+}
+
+fn expect_dialog_matches_row() -> Expect {
+    Box::new(|studio, window, cx| {
+        let view = page_of(studio, PageId::Overview);
+        let page = view
+            .downcast::<OverviewPage>()
+            .expect("概览页视图类型不符");
+        let detail = page.read(cx).bug_detail().expect("详情已装载");
+        let row = &detail.card.row;
+        assert_eq!(
+            row.summary, BUG_CHILD_SUMMARY,
+            "弹窗装配行应为复发一环（标题 = 摘要的数据侧）"
+        );
+        let surface = window
+            .find_all(eid("surface"))
+            .into_iter()
+            .next_back()
+            .expect("弹窗 surface 应在场")
+            .bounds();
+        let width = surface.size.width.as_f32();
+        assert!(
+            (795.0..=805.0).contains(&width),
+            "详情弹窗应宽 800：实测 {width}"
+        );
+        assert!(
+            window.find(eid("detail-headline")).visible(),
+            "标题行（= 摘要）应在场"
+        );
+        for ix in 0..10 {
+            assert!(
+                window.find(named(format!("detail-key-{ix}"))).visible(),
+                "元信息第 {ix} 行键应在场"
+            );
+            assert!(
+                window.find(named(format!("detail-value-{ix}"))).visible(),
+                "元信息第 {ix} 行值应在场"
+            );
+        }
+        assert!(
+            window.find(eid("detail-link-3")).visible(),
+            "非链根前序 pill 应可点"
+        );
+        assert!(
+            window.find(eid("detail-section-4")).visible(),
+            "已修复应显示修复方案段"
+        );
+    })
+}
+
+fn bug_dialog_scenario() -> Scenario {
+    build_bug_dialog_fixture();
+    let child_id = fixture_bug_id(BUG_CHILD_SUMMARY);
+    let root_id = fixture_bug_id(BUG_ROOT_SUMMARY);
+    Scenario {
+        ignored: false,
+        name: "overview-bug-dialog",
+        size: OVERVIEW_SIZE,
+        steps: vec![
+            dispatch_open_bug(child_id),
+            settle_when("概览 Bug 详情弹窗入场", |_, window, _| {
+                window.try_find(eid("detail-body")).is_some()
+            }),
+            Step::ExpectState(expect_dialog_matches_row()),
+            Step::Snapshot("overview-bug-dialog"),
+            click("前序 Bug pill", by("detail-link-3")),
+            settle_bug_target(root_id),
+            Step::Snapshot("overview-bug-dialog-root"),
+        ],
+    }
 }
