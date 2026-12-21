@@ -24,7 +24,10 @@ pub use shell::CountsLoader;
 pub use shell::ProjectCountsLoader;
 pub use shell::Studio;
 pub use shell_counts::{ShellCounts, ShellStatus};
-pub use studio_read::{SharedReader, load_shell_counts, production_reader, shell_project_counts};
+pub use studio_read::{
+    ReadDiagSink, SharedReader, load_shell_counts, production_reader, shell_project_counts,
+    stderr_diag_sink,
+};
 pub use theme::{
     SoftPalette, apply_studio_theme, border_strong, dot_color, soft_accent, soft_amber, soft_green,
     soft_red, type_color,

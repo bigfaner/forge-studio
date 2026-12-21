@@ -7,7 +7,9 @@ use std::path::Path;
 use chrono::Utc;
 use forge_dispatch::studio_read::{ProjectTreeInput, ShellStatusInput};
 use forge_infra::ports::Clock;
-use forge_ui::studio_read::{list_projects, load_shell_counts, production_reader};
+use forge_ui::studio_read::{
+    list_projects, load_shell_counts, production_reader, stderr_diag_sink,
+};
 
 struct WallClock;
 
@@ -48,13 +50,13 @@ fn production_reads_work_while_write_connection_holds_a_transaction() {
         .expect("事务内写入");
 
     let reader = production_reader(root.path());
-    let counts = load_shell_counts(root.path(), &reader);
+    let counts = load_shell_counts(root.path(), &reader, stderr_diag_sink());
     assert_eq!(counts.counts.slots, 4, "读面在写事务持有期照常出数");
     assert!(
         counts.projects.iter().any(|(key, _)| key == "assembly-a"),
         "同一返回体携带按项目拆分的投影"
     );
-    let rows = list_projects(root.path(), &reader);
+    let rows = list_projects(root.path(), &reader, stderr_diag_sink());
     assert_eq!(rows.len(), 1, "读连接独立：只见已提交项目，不见事务内行");
     let tree = reader
         .project_tree(&ProjectTreeInput {

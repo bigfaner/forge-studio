@@ -1,0 +1,210 @@
+//! UI 读面失败诊断（bug c49c4466）：读模型失败降级为零 / 空清单时必须输出
+//! 结构化诊断（读面名、项目键、错误码），成功路径不输出；不再静默吞 `ReadError`。
+
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use chrono::Utc;
+use forge_dispatch::studio_read::{
+    AttemptPage, AttemptPageInput, MilestoneView, MilestoneViewInput, OverviewInput,
+    OverviewSummary, ProjectInput, ProjectTree, ProjectTreeInput, ReadError, RoadmapXray,
+    RoadmapXrayInput, ShellStatus, ShellStatusInput, SpecCardPage, SpecCardsInput, SpecDetailCard,
+    SpecDetailInput, StudioReader, WorkerCard, WorkerDetail, WorkerDetailInput,
+};
+use forge_infra::ports::Clock;
+use forge_ui::common::wire::TreeRailModel;
+use forge_ui::pages::project::tree_source::load_tree_rail;
+use forge_ui::studio_read::{
+    ReadDiagSink, ShellCountsLoad, list_projects, load_shell_counts, production_reader,
+};
+
+struct WallClock;
+
+impl Clock for WallClock {
+    fn now(&self) -> chrono::DateTime<Utc> {
+        Utc::now()
+    }
+}
+
+/// 注入失败读模型：所有读面一律返回 typed `ReadError`。
+struct FailReader;
+
+fn injected_failure(on: &'static str) -> ReadError {
+    ReadError::InvalidField {
+        on,
+        detail: "injected read failure".to_owned(),
+    }
+}
+
+impl StudioReader for FailReader {
+    fn shell_status(&self, _: &ShellStatusInput) -> Result<ShellStatus, ReadError> {
+        Err(injected_failure("ShellStatusInput"))
+    }
+    fn overview_summary(&self, _: &OverviewInput) -> Result<OverviewSummary, ReadError> {
+        Err(injected_failure("OverviewInput"))
+    }
+    fn spec_cards(&self, _: &SpecCardsInput) -> Result<SpecCardPage, ReadError> {
+        Err(injected_failure("SpecCardsInput"))
+    }
+    fn project_tree(&self, _: &ProjectTreeInput) -> Result<ProjectTree, ReadError> {
+        Err(injected_failure("ProjectTreeInput"))
+    }
+    fn roadmap_xray(&self, _: &RoadmapXrayInput) -> Result<RoadmapXray, ReadError> {
+        Err(injected_failure("RoadmapXrayInput"))
+    }
+    fn milestone_view(&self, _: &MilestoneViewInput) -> Result<MilestoneView, ReadError> {
+        Err(injected_failure("MilestoneViewInput"))
+    }
+    fn spec_detail_card(&self, _: &SpecDetailInput) -> Result<SpecDetailCard, ReadError> {
+        Err(injected_failure("SpecDetailInput"))
+    }
+    fn active_workers(&self, _: &ProjectInput) -> Result<Vec<WorkerCard>, ReadError> {
+        Err(injected_failure("ProjectInput"))
+    }
+    fn worker_detail(&self, _: &WorkerDetailInput) -> Result<WorkerDetail, ReadError> {
+        Err(injected_failure("WorkerDetailInput"))
+    }
+    fn list_attempts(&self, _: &AttemptPageInput) -> Result<AttemptPage, ReadError> {
+        Err(injected_failure("AttemptPageInput"))
+    }
+}
+
+fn fail_reader() -> forge_ui::studio_read::SharedReader {
+    Arc::new(FailReader)
+}
+
+#[cfg(test)]
+fn capturing_sink() -> (ReadDiagSink, Arc<Mutex<Vec<String>>>) {
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let sink: ReadDiagSink = {
+        let lines = Arc::clone(&lines);
+        Arc::new(move |line| lines.lock().expect("诊断缓冲").push(line.to_owned()))
+    };
+    (sink, lines)
+}
+
+#[cfg(test)]
+fn captured(lines: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
+    lines.lock().expect("诊断缓冲").clone()
+}
+
+#[cfg(test)]
+fn seed_project_row(root: &Path, key: &str) {
+    forge_compose::open_forge_db(root, &WallClock)
+        .expect("写径建库")
+        .lock()
+        .expect("连接锁")
+        .execute(
+            "INSERT OR IGNORE INTO project_projects (id, project_key, title, forge_dir, forge_dir_external, worktree_dir, archived, created_at, updated_at)
+             VALUES (?1, ?1, '诊断项目', '', 0, '', 0, '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
+            [key],
+        )
+        .expect("预置项目行");
+}
+
+#[test]
+fn shell_counts_degradation_records_structured_diagnostic() {
+    let root = tempfile::tempdir().expect("临时 FORGE_HOME");
+    seed_project_row(root.path(), "diag-a");
+    let (sink, lines) = capturing_sink();
+
+    let counts = load_shell_counts(root.path(), &fail_reader(), &sink);
+
+    assert_eq!(counts, ShellCountsLoad::default(), "降级仍返回零计数");
+    let diagnostics = captured(&lines);
+    assert_eq!(diagnostics.len(), 1, "恰一条诊断：{diagnostics:?}");
+    let line = &diagnostics[0];
+    assert!(line.contains("face=load_shell_counts"), "{line}");
+    assert!(line.contains("project=diag-a"), "{line}");
+    assert!(
+        line.contains("code=ERR_STUDIO_READ_INPUT_INVALID"),
+        "{line}"
+    );
+}
+
+#[test]
+fn project_list_degradation_records_structured_diagnostic() {
+    let root = tempfile::tempdir().expect("临时 FORGE_HOME");
+    seed_project_row(root.path(), "diag-b");
+    let (sink, lines) = capturing_sink();
+
+    let rows = list_projects(root.path(), &fail_reader(), &sink);
+
+    assert!(
+        rows.iter()
+            .all(|row| row.pending == 0 && row.bugs == 0 && row.running == 0),
+        "读模型失败时计数按零收敛：{rows:?}"
+    );
+    let diagnostics = captured(&lines);
+    assert_eq!(diagnostics.len(), 1, "恰一条诊断：{diagnostics:?}");
+    let line = &diagnostics[0];
+    assert!(line.contains("face=list_projects"), "{line}");
+    assert!(line.contains("project=diag-b"), "{line}");
+    assert!(
+        line.contains("code=ERR_STUDIO_READ_INPUT_INVALID"),
+        "{line}"
+    );
+}
+
+#[test]
+fn tree_rail_degradation_records_structured_diagnostic() {
+    let (sink, lines) = capturing_sink();
+
+    let model = load_tree_rail(&fail_reader(), "diag-c", &sink);
+
+    assert_eq!(model, TreeRailModel::default(), "降级仍返回默认模型");
+    let diagnostics = captured(&lines);
+    assert_eq!(diagnostics.len(), 1, "恰一条诊断：{diagnostics:?}");
+    let line = &diagnostics[0];
+    assert!(line.contains("face=load_tree_rail"), "{line}");
+    assert!(line.contains("project=diag-c"), "{line}");
+    assert!(
+        line.contains("code=ERR_STUDIO_READ_INPUT_INVALID"),
+        "{line}"
+    );
+}
+
+#[test]
+fn open_database_failure_is_diagnosed_not_silent() {
+    let root = tempfile::tempdir().expect("临时 FORGE_HOME");
+    // forge_root 指向一个文件：db 落点无法创建，开库必失败。
+    let bogus_root = root.path().join("not-a-dir");
+    std::fs::write(&bogus_root, b"").expect("造文件占位");
+    let (sink, lines) = capturing_sink();
+
+    let counts = load_shell_counts(&bogus_root, &production_reader(root.path()), &sink);
+
+    assert_eq!(counts, ShellCountsLoad::default());
+    let diagnostics = captured(&lines);
+    assert_eq!(
+        diagnostics.len(),
+        1,
+        "开库失败也是一条诊断：{diagnostics:?}"
+    );
+    assert!(
+        diagnostics[0].contains("face=load_shell_counts"),
+        "{:?}",
+        diagnostics[0]
+    );
+}
+
+#[test]
+fn success_path_records_no_diagnostic() {
+    let root = tempfile::tempdir().expect("临时 FORGE_HOME");
+    seed_project_row(root.path(), "diag-ok");
+    let (sink, lines) = capturing_sink();
+    let reader = production_reader(root.path());
+
+    let counts = load_shell_counts(root.path(), &reader, &sink);
+    let rows = list_projects(root.path(), &reader, &sink);
+    let model = load_tree_rail(&reader, "diag-ok", &sink);
+
+    assert!(counts.counts.slots > 0, "成功路径正常出数");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(model, TreeRailModel::default(), "空项目树合法");
+    assert!(
+        captured(&lines).is_empty(),
+        "成功路径不输出诊断：{:?}",
+        captured(&lines)
+    );
+}

@@ -12,7 +12,9 @@ use forge_spec::doc_writer::FsDocWriter;
 use forge_spec::machines::SpecStatus;
 use forge_spec::service::SpecService;
 use forge_spec::specs::{CreateSpecInput, GoalInput, TransitionActor, TransitionSpecInput};
-use forge_ui::{CountsLoader, ShellStatus, Studio, load_shell_counts, production_reader};
+use forge_ui::{
+    CountsLoader, ShellStatus, Studio, load_shell_counts, production_reader, stderr_diag_sink,
+};
 use gpui_kit::AppContext as _;
 
 struct WallClock;
@@ -27,7 +29,11 @@ fn counting_real_loader(calls: &Arc<AtomicU64>, root: Arc<tempfile::TempDir>) ->
     let calls = Arc::clone(calls);
     Arc::new(move |_, _| {
         calls.fetch_add(1, Ordering::SeqCst);
-        load_shell_counts(root.path(), &production_reader(root.path()))
+        load_shell_counts(
+            root.path(),
+            &production_reader(root.path()),
+            stderr_diag_sink(),
+        )
     })
 }
 

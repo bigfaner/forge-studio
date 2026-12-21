@@ -21,7 +21,10 @@ use forge_spec::machines::SpecStatus;
 use forge_spec::service::SpecService;
 use forge_spec::specs::{CreateSpecInput, GoalInput, TransitionActor, TransitionSpecInput};
 use forge_ui::read_cache::{Invalidation, Lookup, PageCache, ReadKind};
-use forge_ui::{ShellStatus, Studio, load_shell_counts, production_reader, shell_project_counts};
+use forge_ui::{
+    ShellStatus, Studio, load_shell_counts, production_reader, shell_project_counts,
+    stderr_diag_sink,
+};
 
 struct WallClock;
 
@@ -289,7 +292,11 @@ fn counting_counts_loader(
     let calls = Arc::clone(calls);
     Arc::new(move |_, _| {
         calls.fetch_add(1, Ordering::SeqCst);
-        load_shell_counts(home.path(), &production_reader(home.path()))
+        load_shell_counts(
+            home.path(),
+            &production_reader(home.path()),
+            stderr_diag_sink(),
+        )
     })
 }
 
@@ -324,7 +331,9 @@ fn shell_status_invalidates_by_project_key_and_merges_burst(cx: &mut gpui_kit::T
     let window = cx.add_window(|_, cx| {
         let studio = Studio::with_loaders(
             agg,
-            Arc::new(|root, reader| forge_ui::studio_read::list_projects(root, &reader)),
+            Arc::new(|root, reader| {
+                forge_ui::studio_read::list_projects(root, &reader, stderr_diag_sink())
+            }),
             project,
             cx,
         );

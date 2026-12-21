@@ -18,6 +18,7 @@ use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView};
 use crate::shell_counts::ShellStatus;
 use crate::studio_read::SharedReader;
 use crate::studio_read::StudioReaderHandle;
+use crate::studio_read::stderr_diag_sink;
 
 pub struct OverviewPage {
     rail: Entity<TreeRailState>,
@@ -59,7 +60,7 @@ impl OverviewPage {
         let reader = Arc::clone(&self.reader);
         let project_key = self.project_key.clone();
         cx.spawn(async move |_, cx| {
-            let model = load_tree_rail(&reader, &project_key);
+            let model = load_tree_rail(&reader, &project_key, stderr_diag_sink());
             rail.update(cx, |rail, cx| rail.set_model(model, cx)).ok();
         })
         .detach();
@@ -106,7 +107,7 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
         let load_key = project_key.clone();
         let load_reader = Arc::clone(&reader);
         cx.spawn(async move |_, cx| {
-            let model = load_tree_rail(&load_reader, &load_key);
+            let model = load_tree_rail(&load_reader, &load_key, stderr_diag_sink());
             rail_weak
                 .update(cx, |rail, cx| rail.set_model(model, cx))
                 .ok();

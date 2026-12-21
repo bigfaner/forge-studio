@@ -34,7 +34,9 @@ use forge_dispatch::studio_read::{
     RoadmapXrayInput, ShellStatus, ShellStatusInput, SpecCardPage, SpecCardsInput, SpecDetailCard,
     SpecDetailInput, StudioReader, WorkerCard, WorkerDetail, WorkerDetailInput,
 };
-use forge_ui::studio_read::{StudioReaderHandle, list_projects, load_shell_counts};
+use forge_ui::studio_read::{
+    StudioReaderHandle, list_projects, load_shell_counts, stderr_diag_sink,
+};
 use forge_ui::{SharedReader, production_reader};
 use gpui_kit::AppContext as _;
 use gpui_kit::test::TestWindowExt as _;
@@ -185,7 +187,7 @@ impl StudioReader for TimingReader {
 
 fn shell_loader(forge_root: PathBuf, timing: &TimingReader) -> forge_ui::CountsLoader {
     let reader = timing.shared();
-    Arc::new(move |_root, _reader| load_shell_counts(&forge_root, &reader))
+    Arc::new(move |_root, _reader| load_shell_counts(&forge_root, &reader, stderr_diag_sink()))
 }
 
 fn projects_loader(
@@ -193,7 +195,7 @@ fn projects_loader(
     timing: &TimingReader,
 ) -> forge_ui::project_list::ProjectListSource {
     let reader = timing.shared();
-    Arc::new(move |_root, _reader| list_projects(&forge_root, &reader))
+    Arc::new(move |_root, _reader| list_projects(&forge_root, &reader, stderr_diag_sink()))
 }
 
 #[gpui_kit::test]

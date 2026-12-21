@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use forge_dispatch::studio_read::{ProjectTree, ProjectTreeInput};
 
 use crate::common::wire::{MilestoneNode, RoadmapNode, SpecNode, TreeRailModel, TreeStatus};
-use crate::studio_read::SharedReader;
+use crate::studio_read::{ReadDiagSink, SharedReader, report_degraded};
 
 /// 共享库路径（与 forge-compose `open_forge_db` 同一落点）。
 #[must_use]
@@ -25,15 +25,30 @@ pub fn status_of(status: &str) -> TreeStatus {
     }
 }
 
-/// 读面单一入口：任一失败按默认值收敛（左树只装饰，不阻断首屏）。
+/// 读面单一入口：任一失败按默认值收敛（左树只装饰，不阻断首屏），
+/// 失败分支经 sink 记结构化诊断。
 #[must_use]
-pub fn load_tree_rail(reader: &SharedReader, project_key: &str) -> TreeRailModel {
+pub fn load_tree_rail(
+    reader: &SharedReader,
+    project_key: &str,
+    sink: &ReadDiagSink,
+) -> TreeRailModel {
     let input = ProjectTreeInput {
         project_key: project_key.to_owned(),
     };
-    reader
-        .project_tree(&input)
-        .map_or_else(|_| TreeRailModel::default(), |tree| model_of(&tree))
+    reader.project_tree(&input).map_or_else(
+        |error| {
+            report_degraded(
+                sink,
+                "load_tree_rail",
+                project_key,
+                error.code(),
+                &error.to_string(),
+            );
+            TreeRailModel::default()
+        },
+        |tree| model_of(&tree),
+    )
 }
 
 fn model_of(tree: &ProjectTree) -> TreeRailModel {
@@ -118,7 +133,7 @@ mod tests {
     use forge_spec::specs::{CreateSpecInput, GoalInput, TransitionActor, TransitionSpecInput};
 
     use super::*;
-    use crate::studio_read::production_reader;
+    use crate::studio_read::{production_reader, stderr_diag_sink};
 
     struct TestClock;
     impl Clock for TestClock {
@@ -236,7 +251,7 @@ mod tests {
         let root = tempfile::tempdir().expect("临时根");
         fixture(root.path());
 
-        let model = load_tree_rail(&reader_of(root.path()), "proj-a");
+        let model = load_tree_rail(&reader_of(root.path()), "proj-a", stderr_diag_sink());
         assert_eq!(model.roadmaps.len(), 2, "两条 roadmap 三级树");
         let roadmap_a = model
             .roadmaps
@@ -289,7 +304,7 @@ mod tests {
             )
             .expect("流转 spec");
 
-        let model = load_tree_rail(&reader_of(root.path()), "proj-a");
+        let model = load_tree_rail(&reader_of(root.path()), "proj-a", stderr_diag_sink());
         let ms = &model
             .roadmaps
             .iter()
@@ -343,7 +358,7 @@ mod tests {
         )
         .expect("记 bug");
 
-        let model = load_tree_rail(&reader_of(root.path()), "proj-a");
+        let model = load_tree_rail(&reader_of(root.path()), "proj-a", stderr_diag_sink());
         assert_eq!(model.ledger_open, 1);
         assert_eq!(model.ledger_total, 1);
     }
@@ -352,14 +367,18 @@ mod tests {
     fn empty_database_yields_default_model() {
         let root = tempfile::tempdir().expect("临时根");
         forge_compose::open_forge_db(root.path(), &TestClock).expect("建库");
-        let model = load_tree_rail(&reader_of(root.path()), "proj-a");
+        let model = load_tree_rail(&reader_of(root.path()), "proj-a", stderr_diag_sink());
         assert_eq!(model, TreeRailModel::default());
     }
 
     #[test]
     fn missing_database_yields_default_model() {
         let root = tempfile::tempdir().expect("临时根");
-        let model = load_tree_rail(&reader_of(&root.path().join("none")), "proj-a");
+        let model = load_tree_rail(
+            &reader_of(&root.path().join("none")),
+            "proj-a",
+            stderr_diag_sink(),
+        );
         assert_eq!(model, TreeRailModel::default());
     }
 }

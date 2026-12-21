@@ -16,7 +16,7 @@ use fixtures::{FIX_PROJECT_KEY, FixtureEnv};
 use forge_ui::pages::project::tree_source::load_tree_rail;
 use forge_ui::production_reader;
 use forge_ui::studio_read::{
-    StudioReaderHandle, list_projects, load_shell_counts, shell_project_counts,
+    StudioReaderHandle, list_projects, load_shell_counts, shell_project_counts, stderr_diag_sink,
 };
 use gpui_kit::AppContext as _;
 use gpui_kit::test::TestWindowExt as _;
@@ -33,9 +33,9 @@ fn counting_reader_of(env: &FixtureEnv) -> CountingReader {
 
 fn mount_shell_and_overview(forge_root: &Path, counting: &CountingReader) {
     let reader = counting.shared();
-    let _ = load_shell_counts(forge_root, &reader);
-    let _ = list_projects(forge_root, &reader);
-    let _ = load_tree_rail(&reader, FIX_PROJECT_KEY);
+    let _ = load_shell_counts(forge_root, &reader, stderr_diag_sink());
+    let _ = list_projects(forge_root, &reader, stderr_diag_sink());
+    let _ = load_tree_rail(&reader, FIX_PROJECT_KEY, stderr_diag_sink());
 }
 
 fn assert_mount_constants(counting: &CountingReader) {
@@ -85,7 +85,7 @@ fn small_fixture(env: &FixtureEnv) {
 fn shell_loader(forge_root: PathBuf, counting: CountingReader) -> forge_ui::CountsLoader {
     Arc::new(move |_root, _reader| {
         let reader = counting.shared();
-        load_shell_counts(&forge_root, &reader)
+        load_shell_counts(&forge_root, &reader, stderr_diag_sink())
     })
 }
 
@@ -95,7 +95,7 @@ fn projects_loader(
 ) -> forge_ui::project_list::ProjectListSource {
     Arc::new(move |_root, _reader| {
         let reader = counting.shared();
-        list_projects(&forge_root, &reader)
+        list_projects(&forge_root, &reader, stderr_diag_sink())
     })
 }
 

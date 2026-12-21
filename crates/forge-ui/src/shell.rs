@@ -35,7 +35,7 @@ use crate::read_cache::{Lookup, PageCache, ReadKind};
 use crate::shell_counts::{ShellCounts, ShellStatus};
 use crate::studio_read::{
     ProjectCounts, SharedReader, ShellCountsLoad, list_projects, load_shell_counts,
-    production_reader, shell_project_counts,
+    production_reader, shell_project_counts, stderr_diag_sink,
 };
 use crate::theme::{DOT_AMBER, DOT_GREEN, dot_color};
 use forge_infra::ports::SystemClock;
@@ -141,8 +141,8 @@ impl Studio {
     #[must_use]
     pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
         Self::with_loaders(
-            Arc::new(|root, reader| load_shell_counts(root, &reader)),
-            Arc::new(|root, reader| list_projects(root, &reader)),
+            Arc::new(|root, reader| load_shell_counts(root, &reader, stderr_diag_sink())),
+            Arc::new(|root, reader| list_projects(root, &reader, stderr_diag_sink())),
             Arc::new(shell_project_counts),
             cx,
         )
@@ -152,7 +152,7 @@ impl Studio {
     pub fn with_counts_loader(load_counts: CountsLoader, cx: &mut Context<Self>) -> Self {
         Self::with_loaders(
             load_counts,
-            Arc::new(|root, reader| list_projects(root, &reader)),
+            Arc::new(|root, reader| list_projects(root, &reader, stderr_diag_sink())),
             Arc::new(shell_project_counts),
             cx,
         )
@@ -1136,8 +1136,12 @@ mod tests {
             counts: ShellCounts::default(),
             status_cache: PageCache::new(ReadKind::ShellStatus, Arc::new(TestClock)),
             reader: production_reader(Path::new("test-unused")),
-            load_counts: Arc::new(|root, reader| load_shell_counts(root, &reader)),
-            load_projects: Arc::new(|root, reader| list_projects(root, &reader)),
+            load_counts: Arc::new(|root, reader| {
+                load_shell_counts(root, &reader, stderr_diag_sink())
+            }),
+            load_projects: Arc::new(|root, reader| {
+                list_projects(root, &reader, stderr_diag_sink())
+            }),
             load_project: Arc::new(shell_project_counts),
             reloads: 0,
             subscriptions: Vec::new(),
