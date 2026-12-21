@@ -267,18 +267,6 @@ pub(super) const WALKTHROUGH_SIZE: Size<Pixels> = Size {
     height: px(900.),
 };
 
-/// 导航到目标页：与图标栏点击同语义（open_page，不记导航栈）。
-/// 仅用于场景中途的跨页跳转；到达场景首屏页一律经侧栏入口点击。
-pub(super) fn goto_page(page: PageId) -> Step {
-    Step::Act {
-        describe: "导航到目标页",
-        action: Box::new(move |studio, window, cx| {
-            studio.update(cx, |studio, _| studio.open_page(page));
-            crate::harness::frame(window, cx);
-        }),
-    }
-}
-
 fn sidebar_order(page: PageId) -> u32 {
     forge_ui::pages::PAGES
         .iter()

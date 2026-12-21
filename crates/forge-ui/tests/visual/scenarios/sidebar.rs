@@ -21,6 +21,7 @@ fn rail_reach_scenario() -> Scenario {
     let mut steps: Vec<Step> = Vec::new();
     for (page, btn, snap) in [
         (PageId::Experts, "nav-btn-10", "rail-experts"),
+        (PageId::Skills, "nav-btn-20", "rail-skills"),
         (PageId::Hooks, "nav-btn-30", "rail-hooks"),
         (PageId::Mcp, "nav-btn-40", "rail-mcp"),
         (PageId::Integration, "nav-btn-50", "rail-integration"),

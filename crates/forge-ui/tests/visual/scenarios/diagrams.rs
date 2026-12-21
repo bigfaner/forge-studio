@@ -1,14 +1,14 @@
 //! Markdown 中 mermaid 图块渲染走查。
 
 use super::support::{
-    select_skill, 
-    skills_state, 
-    experts_state, 
-    expert_catalog_source, 
-    skill_catalog_source, 
-    expect_mermaid_block_rendered, 
-    scenario, 
-    goto_page,
+    select_skill,
+    skills_state,
+    experts_state,
+    expert_catalog_source,
+    skill_catalog_source,
+    expect_mermaid_block_rendered,
+    scenario,
+    scenarios_on,
     click,
 };
 
@@ -37,29 +37,28 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         assert_eq!(state.view, ExpertView::MarkdownPreview);
         assert_eq!(state.selected.as_deref(), Some("architect"));
     };
-    vec![
-        scenario(
-            "diagrams-skills-mermaid",
-            vec![
-                goto_page(PageId::Skills),
-                select_skill("to-design"),
-                click(
-                    "技能视图分段切换 → Markdown 预览",
-                    segment("skills-view-seg", 1),
-                ),
-                Step::ExpectState(Box::new(expect_skills_mermaid_state)),
-                expect_mermaid_block_rendered(skill_catalog_source("to-design")),
-                Step::Snapshot("mermaid-flowchart"),
-            ],
-        ),
-        scenario(
-            "diagrams-experts-mermaid",
-            vec![
-                goto_page(PageId::Experts),
-                Step::ExpectState(Box::new(expect_experts_mermaid_state)),
-                expect_mermaid_block_rendered(expert_catalog_source("architect")),
-                Step::Snapshot("mermaid-flowchart"),
-            ],
-        ),
-    ]
+    let skills = scenario(
+        "diagrams-skills-mermaid",
+        vec![
+            select_skill("to-design"),
+            click(
+                "技能视图分段切换 → Markdown 预览",
+                segment("skills-view-seg", 1),
+            ),
+            Step::ExpectState(Box::new(expect_skills_mermaid_state)),
+            expect_mermaid_block_rendered(skill_catalog_source("to-design")),
+            Step::Snapshot("mermaid-flowchart"),
+        ],
+    );
+    let experts = scenario(
+        "diagrams-experts-mermaid",
+        vec![
+            Step::ExpectState(Box::new(expect_experts_mermaid_state)),
+            expect_mermaid_block_rendered(expert_catalog_source("architect")),
+            Step::Snapshot("mermaid-flowchart"),
+        ],
+    );
+    let mut all = scenarios_on(PageId::Skills, vec![skills]);
+    all.extend(scenarios_on(PageId::Experts, vec![experts]));
+    all
 }

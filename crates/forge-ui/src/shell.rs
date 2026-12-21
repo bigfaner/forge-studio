@@ -681,7 +681,7 @@ impl Studio {
                     entry.meta.icon,
                     group.highlights(entry, current),
                     group_badge(group.group, badge),
-                    cx.listener(move |studio, _, _, _| studio.current = page),
+                    cx.listener(move |studio, _, _, _| studio.open_page(page)),
                     cx,
                 ));
             }
@@ -707,7 +707,7 @@ impl Studio {
                     .id(SharedString::from(format!("nav-{}", entry.meta.order)))
                     .icon(Icon::new(entry.meta.icon))
                     .active(group.highlights(entry, current))
-                    .on_click(cx.listener(move |studio, _, _, _| studio.current = page));
+                    .on_click(cx.listener(move |studio, _, _, _| studio.open_page(page)));
                 let entry_badge = group_badge(group.group, badge);
                 if entry_badge > 0 {
                     item = item.suffix(move |_, _| nav_badge(entry_badge));
