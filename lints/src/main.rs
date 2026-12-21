@@ -299,8 +299,8 @@ fn step_failed(step: &GateStep) -> bool {
 }
 
 const SKIPPED_AFTER_FAILURE: &str = "前序失败即停，修复后整套复跑时再验";
-const SKIPPED_NOT_RELEVANT: &str = "本次改动不涉及依赖与 feature，整套复跑时再验";
-const SKIPPED_NO_DOC_EXAMPLES: &str = "工作区无文档示例，整套复跑时再验";
+const SKIPPED_NOT_RELEVANT: &str = "本次改动不涉及依赖与 feature，下次条件满足时再验";
+const SKIPPED_NO_DOC_EXAMPLES: &str = "工作区无文档示例，出现示例时再验";
 
 /// 工作区任一 `.rs` 的 `///` / `//!` 文档里有代码围栏才算有文档示例；读盘失败按有处理。
 fn any_doc_examples(root: &Path) -> bool {
