@@ -1,10 +1,11 @@
 use crate::soft_accent;
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::h_flex;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::{
     AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, Styled as _, TestSupportExt as _, div,
+    SharedString, Styled as _, TestSupportExt as _, div, px,
 };
 
 fn tagged(id: SharedString, tag: Tag) -> AnyElement {
@@ -208,6 +209,35 @@ fn status_mini_state(status: EntryStatus) -> MiniBadgeState {
     }
 }
 
+/// 证据产物是否图片（chip 前缀 ▣）：png / jpg / jpeg / gif / svg / webp / bmp。
+#[must_use]
+pub fn is_image_artifact(name: &str) -> bool {
+    name.rsplit('.').next().is_some_and(|ext| {
+        matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "bmp"
+        )
+    })
+}
+
+/// 证据 chip（`.chip-file`）：outline 圆角 5 等宽 11px，前缀按扩展名
+/// （▣ 图片 / ⌁ 其余）。可点时由调用方用 `Button::ghost().child(chip)` 包裹。
+#[must_use]
+pub fn chip_file(cx: &App, name: impl Into<SharedString>) -> Tag {
+    let name = name.into();
+    let prefix = if is_image_artifact(&name) {
+        "▣ "
+    } else {
+        "⌁ "
+    };
+    Tag::secondary().outline().rounded(px(5.)).child(
+        div()
+            .font_family(cx.theme().mono_font_family.clone())
+            .text_size(px(11.))
+            .child(format!("{prefix}{name}")),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,5 +298,14 @@ mod tests {
             TagPreset::Success
         );
         assert_eq!(mini_badge_preset(MiniBadgeState::Warn), TagPreset::Warning);
+    }
+
+    #[test]
+    fn image_artifact_prefix_follows_extension() {
+        assert!(is_image_artifact("shot.png"));
+        assert!(is_image_artifact("trace.PNG"));
+        assert!(is_image_artifact("a/b.jpeg"));
+        assert!(!is_image_artifact("run.log"));
+        assert!(!is_image_artifact("no-ext"));
     }
 }

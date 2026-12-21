@@ -5,9 +5,11 @@
 //! 四视图容器由 2.2–2.5 填充，投影缓存的消费收口在 2.9。
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use forge_dispatch::studio_read::{AcEvidence, AcTaskRef, GoalNode, SpecDetailCard, TaskCard};
 use forge_spec::machines::{SPEC_MACHINE, SpecStatus};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
@@ -22,16 +24,14 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity, Window, div, px,
 };
 
-use forge_dispatch::studio_read::{SpecDetailCard, TaskCard};
-
 use crate::Studio;
 use crate::common::dialogs::{
-    TransitionDialogData, TransitionDialogState, TransitionEdge, TransitionEdgeVerdict,
-    transition_dialog,
+    DocFile, DocSequenceState, TransitionDialogData, TransitionDialogState, TransitionEdge,
+    TransitionEdgeVerdict, doc_sequence_dialog, transition_dialog,
 };
 use crate::common::highlight::{Kinship, NodeId};
 use crate::common::widgets::{
-    KpiCell, KpiClick, KpiTone, PillVariant, kpi_strip, kpi_strip_skeleton, pill,
+    KpiCell, KpiClick, KpiTone, PillVariant, chip_file, kpi_strip, kpi_strip_skeleton, pill,
 };
 use crate::common::wire::{
     NodeClickHandler, RowClickHandler, TreeRailModel, TreeRailState, WireCanvasState,
@@ -44,8 +44,10 @@ use crate::pages::project::overview::{DecisionWrite, SharedDecisionWrite, WriteF
 use crate::pages::project::tree_source::{load_tree_rail, nav_target};
 use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView};
 use crate::shell_counts::ShellStatus;
-use crate::studio_read::{SharedReader, StudioReaderHandle, decision_faces, stderr_diag_sink};
-use crate::theme::head_surface;
+use crate::studio_read::{
+    SharedReader, StudioReaderHandle, decision_doc_root, decision_faces, stderr_diag_sink,
+};
+use crate::theme::{DOT_AMBER, DOT_GREEN, DOT_NEUTRAL, dot_color, head_surface};
 
 /// 待验收态（页头两按钮只在待验收显示）。
 const AWAITING_ACCEPTANCE: &str = "awaiting_acceptance";
@@ -123,6 +125,10 @@ pub struct SpecDetailPage {
     swimlane: Option<[Vec<TaskCard>; 4]>,
     /// 任务详情弹窗目标（弹窗由 2.8 实现，本任务只写 state）。
     task_dialog_target: Option<String>,
+    /// 任务流转弹窗目标（pill 点击写 state；开窗与写缝随 2.8 任务详情接线）。
+    transition_target: Option<String>,
+    /// AC 证据文档序列弹窗状态（chip 点击时装配，供走查断言序列与起始页）。
+    evidence_docs: Option<Entity<DocSequenceState>>,
 }
 
 impl std::fmt::Debug for SpecDetailPage {
@@ -225,6 +231,151 @@ impl SpecView {
             _ => Self::AcLink,
         }
     }
+}
+
+/// AC 显示代号（ui-usage §3.2 `AC-x.y` 等宽）：x = Goal 序、y = AC 序（1 起）。
+/// 读面 `AcEvidence.id` 是内核随机 id，不用于显示。
+#[must_use]
+pub fn ac_label(goal_index: usize, ac_index: usize) -> String {
+    format!("AC-{}.{}", goal_index + 1, ac_index + 1)
+}
+
+/// AC 三态（内核单源 `AcAggregate` 的字符串口径，1.2 收口）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AcStatus {
+    Met,
+    Unmet,
+    NoTaskData,
+}
+
+impl AcStatus {
+    /// 读面状态字符串 → 三态（未知字符串落 `None`，调用方按中性灰兜底）。
+    #[must_use]
+    pub fn of(status: &str) -> Option<Self> {
+        match status {
+            "met" => Some(Self::Met),
+            "unmet" => Some(Self::Unmet),
+            "no-task-data" => Some(Self::NoTaskData),
+            _ => None,
+        }
+    }
+
+    /// 状态点色：met 绿 / 未达琥珀 / 零命中中性灰。
+    #[must_use]
+    pub const fn dot(self) -> u32 {
+        match self {
+            Self::Met => DOT_GREEN,
+            Self::Unmet => DOT_AMBER,
+            Self::NoTaskData => DOT_NEUTRAL,
+        }
+    }
+}
+
+/// gate 汇总（`compile:1 fmt:1 …`）→ pill 文案与变体：全绿 `gate: PASS` 绿，
+/// 含 0 `gate: FAIL` 红（红只给失败）。
+#[must_use]
+pub fn gate_pill(gate: Option<&str>) -> Option<(PillVariant, &'static str)> {
+    let gate = gate?;
+    if gate.is_empty() {
+        return None;
+    }
+    if gate.split(' ').any(|item| item.ends_with(":0")) {
+        Some((PillVariant::Red, "gate: FAIL"))
+    } else {
+        Some((PillVariant::Green, "gate: PASS"))
+    }
+}
+
+/// 该 AC 全部任务的产物并集（按任务序保序去重）与点中产物的起始序（未点中 = 0）。
+/// 序列只来自读模型 `goals[].acs[].tasks[].artifacts`，装配期不取结算。
+#[must_use]
+pub fn evidence_sequence(card: &SpecDetailCard, goal_index: usize, ac_index: usize) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    card.goals
+        .get(goal_index)
+        .and_then(|goal| goal.acs.get(ac_index))
+        .map_or_default(|ac| {
+            ac.tasks
+                .iter()
+                .flat_map(|reference| reference.artifacts.iter())
+                .filter(|artifact| seen.insert((*artifact).clone()))
+                .cloned()
+                .collect()
+        })
+}
+
+/// 产物 → 文档序列条目：根 = `decision_doc_root`（forge 根下 project/），
+/// 文件缺失走「文档未找到」占位；元信息经 related 带「关联 AC」「关联任务」。
+#[must_use]
+fn evidence_doc_file(root: &Path, artifact: &str, related: &[SharedString]) -> DocFile {
+    let path = root.join(artifact);
+    let markdown =
+        std::fs::read_to_string(&path).unwrap_or_else(|_| format!("（文档未找到：{artifact}）"));
+    let name = path.file_name().map_or_else(
+        || artifact.to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let size = std::fs::metadata(&path)
+        .map_or_else(|_| "—".to_owned(), |meta| format!("{} B", meta.len()));
+    DocFile {
+        name: SharedString::from(name),
+        path,
+        markdown: SharedString::from(markdown),
+        kind: SharedString::from(if crate::common::widgets::is_image_artifact(artifact) {
+            "图片"
+        } else {
+            "文档"
+        }),
+        updated: SharedString::from("—"),
+        size: SharedString::from(size),
+        related: related.to_vec(),
+    }
+}
+
+/// 证据 chip 点击 → 文档序列弹窗装配：related = 「关联 AC」「关联任务」。
+/// 元信息 related = 「关联 AC AC-x.y」「关联任务 {local_id 列表}」。
+#[must_use]
+pub fn evidence_doc_files(
+    card: &SpecDetailCard,
+    goal_index: usize,
+    ac_index: usize,
+) -> (Vec<DocFile>, Vec<SharedString>) {
+    let related = match card
+        .goals
+        .get(goal_index)
+        .and_then(|goal| goal.acs.get(ac_index))
+    {
+        Some(ac) => {
+            let task_ids: Vec<String> = ac
+                .tasks
+                .iter()
+                .filter_map(|reference| {
+                    card.tasks
+                        .iter()
+                        .find(|task| task.id == reference.task_id)
+                        .map(|task| task.local_id.clone())
+                })
+                .collect();
+            let mut related = vec![SharedString::from(format!(
+                "关联 AC {}",
+                ac_label(goal_index, ac_index)
+            ))];
+            if !task_ids.is_empty() {
+                related.push(SharedString::from(format!(
+                    "关联任务 {}",
+                    task_ids.join("、")
+                )));
+            }
+            related
+        }
+        None => Vec::new(),
+    };
+    let root = decision_doc_root();
+    let files = evidence_sequence(card, goal_index, ac_index)
+        .iter()
+        .map(|artifact| evidence_doc_file(&root, artifact, &related))
+        .collect();
+    (files, related)
 }
 
 impl SpecDetailPage {
@@ -409,6 +560,57 @@ impl SpecDetailPage {
     #[must_use]
     pub fn task_dialog_target(&self) -> Option<&str> {
         self.task_dialog_target.as_deref()
+    }
+
+    /// 任务流转弹窗目标（证据视图任务 pill 点击写 state）。
+    #[must_use]
+    pub fn transition_target(&self) -> Option<&str> {
+        self.transition_target.as_deref()
+    }
+
+    /// AC 证据文档序列：条数与当前页（0 起）。
+    #[must_use]
+    pub fn evidence_doc_view(&self, cx: &App) -> Option<(usize, usize)> {
+        self.evidence_docs
+            .as_ref()
+            .map(|docs| (docs.read(cx).len(), docs.read(cx).index()))
+    }
+
+    /// 证据视图任务 pill 点击：写流转弹窗目标 state（弹窗由 2.8 接线）。
+    pub fn request_task_transition(&mut self, task_id: String, cx: &mut Context<Self>) {
+        if self.transition_target.as_deref() != Some(task_id.as_str()) {
+            self.transition_target = Some(task_id);
+            cx.notify();
+        }
+    }
+
+    /// 证据 chip 点击 → 文档序列弹窗：序列 = 该 AC 全任务产物并集，从点中项开始。
+    pub fn open_evidence_docs(
+        &mut self,
+        goal_index: usize,
+        ac_index: usize,
+        artifact: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(card) = self.spec.as_ref() else {
+            return;
+        };
+        let mut files = evidence_doc_files(card, goal_index, ac_index).0;
+        if files.is_empty() {
+            return;
+        }
+        let clicked = decision_doc_root().join(artifact);
+        let start = files
+            .iter()
+            .position(|file| file.path == clicked)
+            .unwrap_or(0);
+        let state = DocSequenceState::new(std::mem::take(&mut files), |_, _, _| (), cx);
+        state.update(cx, |docs, cx| docs.go_to(start, cx));
+        self.evidence_docs = Some(state.clone());
+        window.open_dialog(cx, move |_, window, cx| {
+            doc_sequence_dialog(&state, window, cx)
+        });
     }
 
     pub fn handle_event(
@@ -811,6 +1013,288 @@ fn view_body(cx: &App, view: SpecView) -> AnyElement {
         .into_any_element()
 }
 
+/// 行内同文案 pill 会撞 `tag-{text}` id，包一层带行号的查询名。
+fn named_pill(
+    id: String,
+    cx: &App,
+    variant: PillVariant,
+    text: impl Into<SharedString>,
+) -> impl IntoElement {
+    div()
+        .id(ElementId::Name(SharedString::from(id)))
+        .test_support()
+        .flex_shrink_0()
+        .child(pill(cx, variant, text))
+}
+
+/// 任务状态 pill 变体：completed 绿、blocked 红、其余中性（同 detail_data 口径）。
+#[must_use]
+fn task_status_variant(status: &str) -> PillVariant {
+    match status {
+        "completed" => PillVariant::Green,
+        "blocked" => PillVariant::Red,
+        _ => PillVariant::Gray,
+    }
+}
+
+/// AC 证据视图（ui-usage §3.2）：按 Goal 分块，块头 `G{n} · 标题` + 绿 pill
+/// `n/m AC`；每条 AC 一行（状态点 + AC-x.y 等宽 + 文案），下方按任务分组多行
+/// `.ac-ev`（任务 pill 可点 → 流转弹窗 + 提交哈希 + gate + 证据 chip + 欠账）；
+/// 不渲染「检视」。
+fn evidence_body(
+    cx: &App,
+    page: &WeakEntity<SpecDetailPage>,
+    card: Option<&SpecDetailCard>,
+) -> AnyElement {
+    let Some(card) = card else {
+        return view_body(cx, SpecView::Evidence);
+    };
+    let blocks: Vec<AnyElement> = card
+        .goals
+        .iter()
+        .enumerate()
+        .map(|(goal_index, goal)| goal_block(cx, page, goal_index, goal, card))
+        .collect();
+    v_flex()
+        .id("sd-view-evidence")
+        .test_support()
+        .w_full()
+        .flex_col()
+        .gap(px(14.))
+        .py(px(4.))
+        .px(px(14.))
+        .children(blocks)
+        .into_any_element()
+}
+
+/// Goal 分块（ui-usage §3.2 `.goal-blk`）。
+fn goal_block(
+    cx: &App,
+    page: &WeakEntity<SpecDetailPage>,
+    goal_index: usize,
+    goal: &GoalNode,
+    card: &SpecDetailCard,
+) -> AnyElement {
+    let met = goal.acs.iter().filter(|ac| ac.status == "met").count();
+    let total = goal.acs.len();
+    v_flex()
+        .id(ElementId::Name(SharedString::from(format!(
+            "sd-ev-goal-{goal_index}"
+        ))))
+        .test_support()
+        .w_full()
+        .flex_col()
+        .gap(px(10.))
+        .child(
+            h_flex()
+                .id(ElementId::Name(SharedString::from(format!(
+                    "sd-ev-goal-head-{goal_index}"
+                ))))
+                .test_support()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!("G{} · {}", goal_index + 1, goal.title)),
+                )
+                .child(named_pill(
+                    format!("sd-ev-goal-ac-{goal_index}"),
+                    cx,
+                    PillVariant::Green,
+                    format!("{met}/{total} AC"),
+                )),
+        )
+        .children(
+            goal.acs
+                .iter()
+                .enumerate()
+                .map(|(ac_index, ac)| ac_block(cx, page, goal_index, ac_index, ac, card)),
+        )
+        .into_any_element()
+}
+
+/// AC 行 + 下方按任务分组的证据行（ui-usage §3.2 `.ac-row` 网格 16px 1fr）。
+fn ac_block(
+    cx: &App,
+    page: &WeakEntity<SpecDetailPage>,
+    goal_index: usize,
+    ac_index: usize,
+    ac: &AcEvidence,
+    card: &SpecDetailCard,
+) -> AnyElement {
+    let theme = cx.theme();
+    let dot = AcStatus::of(&ac.status).map_or(DOT_NEUTRAL, AcStatus::dot);
+    let rows: Vec<AnyElement> = ac
+        .tasks
+        .iter()
+        .enumerate()
+        .filter_map(|(task_index, reference)| {
+            card.tasks
+                .iter()
+                .find(|task| task.id == reference.task_id)
+                .map(|task| {
+                    evidence_row(cx, page, goal_index, ac_index, task_index, reference, task)
+                })
+        })
+        .collect();
+    v_flex()
+        .id(ElementId::Name(SharedString::from(format!(
+            "sd-ev-ac-{goal_index}-{ac_index}"
+        ))))
+        .test_support()
+        .w_full()
+        .flex_col()
+        .gap(px(4.))
+        .child(
+            h_flex()
+                .id(ElementId::Name(SharedString::from(format!(
+                    "sd-ev-acrow-{goal_index}-{ac_index}"
+                ))))
+                .test_support()
+                .w_full()
+                .items_start()
+                .child(
+                    div().w(px(16.)).flex_shrink_0().pt(px(3.)).child(
+                        div()
+                            .id(ElementId::Name(SharedString::from(format!(
+                                "sd-ev-dot-{goal_index}-{ac_index}"
+                            ))))
+                            .test_support()
+                            .size(px(7.))
+                            .rounded_full()
+                            .bg(dot_color(dot)),
+                    ),
+                )
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .font_family(theme.mono_font_family.clone())
+                                .text_size(px(12.))
+                                .child(ac_label(goal_index, ac_index)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(theme.secondary_foreground)
+                                .overflow_hidden()
+                                .child(ac.text.clone()),
+                        ),
+                ),
+        )
+        .children(rows)
+        .into_any_element()
+}
+
+/// 证据行（ui-usage §3.2 `.ac-ev`，间距 4）：任务 pill（可点 → 流转弹窗）+
+/// 提交哈希 pill（等宽）+ gate pill（全绿 PASS / 含失败 FAIL）+ 证据 chip
+/// （▣ 图片 / ⌁ 其余，点击 → 文档序列弹窗）+ 欠账 pill（琥珀）。
+fn evidence_row(
+    cx: &App,
+    page: &WeakEntity<SpecDetailPage>,
+    goal_index: usize,
+    ac_index: usize,
+    task_index: usize,
+    reference: &AcTaskRef,
+    task: &TaskCard,
+) -> AnyElement {
+    let row_key = format!("{goal_index}-{ac_index}-{task_index}");
+    let page_click = page.clone();
+    let task_id = task.id.clone();
+    let mut row = h_flex()
+        .id(ElementId::Name(SharedString::from(format!(
+            "sd-ev-row-{row_key}"
+        ))))
+        .test_support()
+        .pl(px(16.))
+        .gap(px(6.))
+        .flex_wrap()
+        .items_center()
+        .child(
+            Button::new(SharedString::from(format!("sd-ev-task-{row_key}")))
+                .xsmall()
+                .ghost()
+                .child(pill(
+                    cx,
+                    task_status_variant(&task.status),
+                    task.local_id.clone(),
+                ))
+                .on_click(move |_, _, cx| {
+                    page_click
+                        .update(cx, |page: &mut SpecDetailPage, cx| {
+                            page.request_task_transition(task_id.clone(), cx);
+                        })
+                        .ok();
+                }),
+        );
+    if let Some(commit) = reference
+        .commit
+        .as_deref()
+        .filter(|commit| !commit.is_empty())
+    {
+        let short = &commit[..commit.len().min(8)];
+        row = row.child(named_pill(
+            format!("sd-ev-commit-{row_key}"),
+            cx,
+            PillVariant::Gray,
+            short,
+        ));
+    }
+    if let Some((variant, text)) = gate_pill(reference.gate.as_deref()) {
+        row = row.child(named_pill(
+            format!("sd-ev-gate-{row_key}"),
+            cx,
+            variant,
+            text,
+        ));
+    }
+    for (artifact_index, artifact) in reference.artifacts.iter().enumerate() {
+        let page_click = page.clone();
+        let artifact_owned = artifact.clone();
+        let (goal_index, ac_index) = (goal_index, ac_index);
+        row = row.child(
+            Button::new(SharedString::from(format!(
+                "sd-ev-chip-{row_key}-{artifact_index}"
+            )))
+            .xsmall()
+            .ghost()
+            .child(chip_file(
+                cx,
+                Path::new(artifact)
+                    .file_name()
+                    .map_or_else(
+                        || artifact.to_owned(),
+                        |name| name.to_string_lossy().into_owned(),
+                    )
+                    .as_str(),
+            ))
+            .on_click(move |_, window, cx| {
+                page_click
+                    .update(cx, |page: &mut SpecDetailPage, cx| {
+                        page.open_evidence_docs(goal_index, ac_index, &artifact_owned, window, cx);
+                    })
+                    .ok();
+            }),
+        );
+    }
+    if let Some(debt) = reference.debt.as_deref().filter(|debt| !debt.is_empty()) {
+        row = row.child(named_pill(
+            format!("sd-ev-debt-{row_key}"),
+            cx,
+            PillVariant::Amber,
+            format!("欠账 {debt}"),
+        ));
+    }
+    row.into_any_element()
+}
+
 impl Render for SpecDetailPage {
     #[expect(
         clippy::too_many_lines,
@@ -922,6 +1406,9 @@ impl Render for SpecDetailPage {
                             .px(px(14.))
                             .child(dag.clone())
                             .into_any_element(),
+                        (SpecView::Evidence, _, _) => {
+                            evidence_body(cx, &page, card.as_ref())
+                        }
                         (SpecView::Swimlane, _, _) => {
                             swimlane_body(cx, &page, self.swimlane.as_ref())
                         }
@@ -1015,10 +1502,146 @@ pub fn build(
             dag_task_ids: HashMap::new(),
             swimlane: None,
             task_dialog_target: None,
+            transition_target: None,
+            evidence_docs: None,
         };
         if slug.is_some() {
             page.reload(cx);
         }
         page
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use forge_dispatch::studio_read::{
+        AcTaskRef, CheckpointMetrics, DocRef, Inspector, SpecDetailHead, SpecKpi,
+    };
+
+    use super::*;
+
+    fn reference(task_id: &str, artifacts: &[&str]) -> AcTaskRef {
+        AcTaskRef {
+            task_id: task_id.to_owned(),
+            commit: Some("fx-commit".to_owned()),
+            gate: Some("compile:1 fmt:1 lint:1 test:1".to_owned()),
+            artifacts: artifacts.iter().map(|a| (*a).to_owned()).collect(),
+            debt: None,
+            settlement_seq: 1,
+        }
+    }
+
+    fn task(id: &str, local_id: &str) -> TaskCard {
+        TaskCard {
+            id: id.to_owned(),
+            slug: "sd".to_owned(),
+            local_id: local_id.to_owned(),
+            title: format!("任务 {local_id}"),
+            status: "completed".to_owned(),
+            expert: None,
+            deps: Vec::new(),
+            waiting_on_me: Vec::new(),
+        }
+    }
+
+    fn card() -> SpecDetailCard {
+        SpecDetailCard {
+            head: SpecDetailHead {
+                slug: "sd".to_owned(),
+                title: "夹具".to_owned(),
+                roadmap_slug: None,
+                milestone_title: None,
+                status: "in_progress".to_owned(),
+                tiers: Vec::new(),
+            },
+            kpi: SpecKpi {
+                tasks_total: 2,
+                tasks_done: 2,
+                in_progress: 0,
+                blocked: 0,
+                ac_met: 1,
+                ac_total: 1,
+            },
+            goals: vec![GoalNode {
+                id: "g1".to_owned(),
+                title: "证据".to_owned(),
+                acs: vec![AcEvidence {
+                    id: "a1".to_owned(),
+                    text: "判据".to_owned(),
+                    status: "met".to_owned(),
+                    tasks: vec![
+                        reference("t1", &["evidence/run.log", "evidence/shot.png"]),
+                        reference("t2", &["evidence/run.log", "evidence/other.log"]),
+                    ],
+                }],
+            }],
+            tasks: vec![task("t1", "sd-a"), task("t2", "sd-b")],
+            bugs: Vec::new(),
+            history: Vec::new(),
+            inspector: Inspector {
+                checkpoints: CheckpointMetrics {
+                    total: 0,
+                    completed: 0,
+                    snapshots: None,
+                },
+                docs: Vec::<DocRef>::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn ac_status_maps_kernel_three_state_strings() {
+        assert_eq!(AcStatus::of("met"), Some(AcStatus::Met));
+        assert_eq!(AcStatus::of("unmet"), Some(AcStatus::Unmet));
+        assert_eq!(AcStatus::of("no-task-data"), Some(AcStatus::NoTaskData));
+        assert_eq!(AcStatus::of("other"), None);
+        assert_eq!(AcStatus::of("met").map(AcStatus::dot), Some(DOT_GREEN));
+        assert_eq!(AcStatus::of("unmet").map(AcStatus::dot), Some(DOT_AMBER));
+        assert_eq!(
+            AcStatus::of("no-task-data").map(AcStatus::dot),
+            Some(DOT_NEUTRAL)
+        );
+    }
+
+    #[test]
+    fn gate_pill_passes_only_when_all_recorded_gates_hold() {
+        assert_eq!(
+            gate_pill(Some("compile:1 fmt:1 lint:1 test:1")),
+            Some((PillVariant::Green, "gate: PASS"))
+        );
+        assert_eq!(
+            gate_pill(Some("compile:1 test:0")),
+            Some((PillVariant::Red, "gate: FAIL"))
+        );
+        assert_eq!(gate_pill(None), None);
+        assert_eq!(gate_pill(Some("")), None);
+    }
+
+    #[test]
+    fn evidence_sequence_unions_all_task_artifacts_in_order() {
+        let sequence = evidence_sequence(&card(), 0, 0);
+        assert_eq!(
+            sequence,
+            vec![
+                "evidence/run.log".to_owned(),
+                "evidence/shot.png".to_owned(),
+                "evidence/other.log".to_owned(),
+            ],
+            "多任务产物并集保序去重"
+        );
+        assert!(evidence_sequence(&card(), 1, 0).is_empty(), "越界为空");
+    }
+
+    #[test]
+    fn evidence_doc_files_carry_ac_and_task_related_meta() {
+        let (_, related) = evidence_doc_files(&card(), 0, 0);
+        assert_eq!(
+            related,
+            vec![
+                SharedString::from("关联 AC AC-1.1"),
+                SharedString::from("关联任务 sd-a、sd-b"),
+            ],
+            "元信息含关联 AC 与关联任务（任务 local_id 列表）"
+        );
+    }
 }

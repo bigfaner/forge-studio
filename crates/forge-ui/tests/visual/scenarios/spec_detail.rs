@@ -18,7 +18,7 @@ use forge_task::audit::AuditActor;
 use forge_task::claim::{ClaimInput, claim as claim_task};
 use forge_task::machines::TaskStatus;
 use forge_task::submit::{
-    SettlementGates, SubmitInput, SubmitResult, submit,
+    EvidenceDebt, RuntimeEvidence, SettlementGates, SubmitInput, SubmitResult, submit,
 };
 use forge_task::transition::{TransitionInput, transition_human};
 use forge_ui::Studio;
@@ -59,6 +59,11 @@ const DAG_SLUG: &str = "sd-dag";
 const DAG_HOVER_SLUG: &str = "sd-dag-h";
 
 const SWIM_SLUG: &str = "sd-swim";
+
+const EV_SLUG: &str = "sd-ev";
+const EV_DOC_SLUG: &str = "sd-ev-doc";
+const EV_AC_ONE: &str = "走查证据判据一";
+const EV_AC_TWO: &str = "走查证据判据二";
 
 /// AC 连线视图容器左右内边距（页面 wrapper `px(14)` ×2）：实测列宽折算源 = 容器宽 − 内边距。
 const VIEW_INSET: f32 = 28.;
@@ -1334,6 +1339,385 @@ fn swimlane_scenario() -> Scenario {
     }
 }
 
+/// AC 证据夹具 spec（独立 Spec）：判据一命中甲/乙两任务（甲双结算产物
+/// 日志 + PNG、乙带欠账），判据二命中丙（阻塞未结算 → 未达琥珀点）。
+/// 产物文件真实落盘到 forge 根下 project/evidence/，供文档序列弹窗读正文。
+#[expect(
+    clippy::too_many_lines,
+    reason = "建 spec / 三任务 / 两结算 / 产物落盘一条流水线，拆分会散落同一夹具语义"
+)]
+fn build_evidence_fixture(slug: &str, prefix: &str) {
+    let home = catalog::forge_home();
+    crate::project_seed::seed_project_row(&home, &format!("p-{slug}"), PROJECT_KEY, "AC 证据走查项目");
+    let evidence_dir = home.join("project").join("evidence");
+    std::fs::create_dir_all(&evidence_dir).expect("建证据目录");
+    let run_log: &'static str = Box::leak(format!("evidence/{prefix}-run.log").into_boxed_str());
+    let shot_png: &'static str = Box::leak(format!("evidence/{prefix}-shot.png").into_boxed_str());
+    // 欠账申报的旅程规格路径：须以 .spec.ts 结尾、含容器 slug 段、在检出根下存在。
+    let debt_spec: &'static str = Box::leak(
+        format!("tests/journey/{slug}/spec-detail.spec.ts").into_boxed_str(),
+    );
+    std::fs::create_dir_all(
+        home.join("project")
+            .join("tests/journey")
+            .join(slug),
+    )
+    .expect("建欠账旅程规格目录");
+    std::fs::write(home.join("project").join(debt_spec), "").expect("写欠账旅程规格");
+    std::fs::write(
+        evidence_dir.join(
+            std::path::Path::new(run_log)
+                .file_name()
+                .expect("日志文件名"),
+        ),
+        format!("{prefix} 结算走查日志：compile ok / test ok\n"),
+    )
+    .expect("写证据日志");
+    std::fs::write(
+        evidence_dir.join(
+            std::path::Path::new(shot_png)
+                .file_name()
+                .expect("截图文件名"),
+        ),
+        b"PNG-FIXTURE",
+    )
+    .expect("写证据截图");
+    let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
+    let specs = SpecService::from_shared(Arc::clone(&conn));
+    let writer = FsDocWriter {
+        project_root: home.join("project"),
+    };
+    specs
+        .create_spec(
+            &CreateSpecInput {
+                project_key: PROJECT_KEY.to_owned(),
+                slug: slug.to_owned(),
+                title: "走查 AC 证据规格".to_owned(),
+                tiers: Some(vec!["ui".to_owned()]),
+                goals: vec![GoalInput {
+                    title: "证据目标".to_owned(),
+                    brief: None,
+                    acs: vec![EV_AC_ONE.to_owned(), EV_AC_TWO.to_owned()],
+                }],
+                doc_rel_path: None,
+                doc_content: None,
+                milestone_id: None,
+            },
+            &writer,
+            WallClock.now(),
+        )
+        .expect("建 AC 证据走查 spec");
+    let ac_one_json: &'static str = Box::leak(format!(r#"["{EV_AC_ONE}"]"#).into_boxed_str());
+    let ac_two_json: &'static str = Box::leak(format!(r#"["{EV_AC_TWO}"]"#).into_boxed_str());
+    let a_id: &'static str = Box::leak(format!("{prefix}-a").into_boxed_str());
+    let b_id: &'static str = Box::leak(format!("{prefix}-b").into_boxed_str());
+    let c_id: &'static str = Box::leak(format!("{prefix}-c").into_boxed_str());
+    let a_title: &'static str = Box::leak("证据任务甲".to_owned().into_boxed_str());
+    let b_title: &'static str = Box::leak("证据任务乙".to_owned().into_boxed_str());
+    let c_title: &'static str = Box::leak("证据任务丙".to_owned().into_boxed_str());
+    {
+        let guard = conn.lock().expect("连接锁");
+        let items: Vec<BatchAddTaskItem> = [
+            (a_id, a_title, ac_one_json),
+            (b_id, b_title, ac_one_json),
+            (c_id, c_title, ac_two_json),
+        ]
+        .iter()
+        .map(|(local_id, title, ac_json)| BatchAddTaskItem {
+            local_id,
+            title,
+            brief: None,
+            acceptance_criteria_json: Some(ac_json),
+            priority: None,
+            tiers_json: Some(r#"["ui"]"#),
+            scope_json: None,
+            context_json: None,
+            depends_on: &[],
+            before: &[],
+        })
+        .collect();
+        batch_add_tasks(
+            &guard,
+            &WallClock,
+            &BatchAddTasksInput {
+                project_key: PROJECT_KEY,
+                slug,
+                spec_tiers: None,
+                tasks: &items,
+            },
+        )
+        .expect("建证据走查任务");
+    }
+    // 丙阻塞未结算 → 判据二未达（琥珀点）。
+    {
+        let guard = conn.lock().expect("连接锁");
+        let task_id = guard
+            .prepare("SELECT id FROM task_tasks WHERE project_key = ?1 AND slug = ?2 AND local_id = ?3")
+            .and_then(|mut statement| {
+                statement.query_row([PROJECT_KEY, slug, c_id], |row| {
+                    row.get::<_, String>(0)
+                })
+            })
+            .unwrap_or_else(|error| panic!("查证据任务丙失败：{error}"));
+        transition_human(
+            &guard,
+            &WallClock,
+            &TransitionInput {
+                project_key: PROJECT_KEY,
+                task_id: &task_id,
+                to_status: TaskStatus::Blocked,
+                reason: "证据走查任务阻塞",
+            },
+            AuditActor::Core,
+        )
+        .expect("流转证据任务丙失败");
+    }
+    // 甲：提交 success，产物日志 + PNG（多任务分组行齐 pill）；乙：提交 success
+    // 无产物、带 e2e 欠账（琥珀欠账 pill）。
+    {
+        let session: &'static str = Box::leak(format!("{prefix}-session").into_boxed_str());
+        let project_root: &'static str = Box::leak(
+            home.join("project")
+                .to_string_lossy()
+                .into_owned()
+                .into_boxed_str(),
+        );
+        let mut guard = conn.lock().expect("连接锁");
+        let gates = SettlementGates {
+            compile: Some(true),
+            fmt: Some(true),
+            lint: Some(true),
+            test: Some(true),
+            coverage: None,
+        };
+        claim_task(
+            &mut guard,
+            &WallClock,
+            &ClaimInput {
+                project_key: PROJECT_KEY,
+                slug,
+                local_id: Some(a_id),
+                session_id: session,
+                predicate: None,
+            },
+        )
+        .unwrap_or_else(|error| panic!("领取证据任务甲失败：{error}"));
+        let artifacts: &'static [&'static str] =
+            Box::leak(vec![run_log, shot_png].into_boxed_slice());
+        submit(
+            &mut guard,
+            &WallClock,
+            &SubmitInput {
+                project_key: PROJECT_KEY,
+                slug,
+                local_id: a_id,
+                result: SubmitResult::Success,
+                summary: Some("证据走查结算甲"),
+                blocked: None,
+                ac_results_json: Some(
+                    r#"[{"criterion":"走查证据判据一","met":true}]"#,
+                ),
+                commit_hash: Some("fx-ev-ca"),
+                files: None,
+                file_groups: None,
+                gates: Some(gates),
+                evidence: Some(RuntimeEvidence {
+                    face: "ui",
+                    artifacts,
+                    integration: &[],
+                    unit: &[],
+                    note: None,
+                }),
+                evidence_debt: None,
+                checkout_root: Some(project_root),
+                session_id: Some(session),
+            },
+        )
+        .unwrap_or_else(|error| panic!("结算证据任务甲失败：{error}"));
+        claim_task(
+            &mut guard,
+            &WallClock,
+            &ClaimInput {
+                project_key: PROJECT_KEY,
+                slug,
+                local_id: Some(b_id),
+                session_id: session,
+                predicate: None,
+            },
+        )
+        .unwrap_or_else(|error| panic!("领取证据任务乙失败：{error}"));
+        submit(
+            &mut guard,
+            &WallClock,
+            &SubmitInput {
+                project_key: PROJECT_KEY,
+                slug,
+                local_id: b_id,
+                result: SubmitResult::Success,
+                summary: Some("证据走查结算乙"),
+                blocked: None,
+                ac_results_json: Some(r#"[{"criterion":"走查证据判据一","met":true}]"#),
+                commit_hash: Some("fx-ev-cb"),
+                files: None,
+                file_groups: None,
+                gates: Some(SettlementGates {
+                    compile: Some(true),
+                    fmt: Some(true),
+                    lint: Some(true),
+                    test: Some(true),
+                    coverage: None,
+                }),
+                evidence: None,
+                evidence_debt: Some(EvidenceDebt {
+                    suite: "e2e",
+                    specs: Box::leak(vec![debt_spec].into_boxed_slice()),
+                    note: None,
+                }),
+                checkout_root: Some(project_root),
+                session_id: Some(session),
+            },
+        )
+        .unwrap_or_else(|error| panic!("结算证据任务乙失败：{error}"));
+    }
+}
+
+/// AC 状态点颜色（dot 常量）：达标绿 / 未达琥珀。
+const EV_DOT_GREEN: (u8, u8, u8) = (0x16, 0xa3, 0x4a);
+const EV_DOT_AMBER: (u8, u8, u8) = (0xd9, 0x77, 0x06);
+
+/// 进入 AC 证据视图（分段点击 + 视图态与 Goal 块收敛）。
+fn enter_evidence_view(slug: &str) -> Vec<Step> {
+    let spec_row: &'static str = Box::leak(format!("tree-spec-{slug}").into_boxed_str());
+    vec![
+        click("独立 Spec 行（左树真实入口）", by(spec_row)),
+        Step::Settle {
+            describe: "切页到规格详情",
+            until: Box::new(|studio, _, _| studio.current_page() == PageId::SpecDetail),
+        },
+        settle_detail_loaded(),
+        click("分段：AC 证据", segment("sd-view-seg", 1)),
+        Step::Settle {
+            describe: "证据视图收敛（视图态切换 + Goal 块在场）",
+            until: Box::new(|studio, window, cx| {
+                page_of(studio).read(cx).view() == forge_ui::pages::SpecView::Evidence
+                    && window.try_find(eid("sd-ev-goal-0")).is_some()
+            }),
+        },
+    ]
+}
+
+/// detail-evidence 场景（1600 宽取证）：Goal 分块、AC 行状态点（达标绿 /
+/// 未达琥珀像素探针）、按任务分组多行 pill 齐在场（任务 pill / 提交哈希 /
+/// gate / 证据 chip / 欠账），「检视」try_find None。
+fn evidence_scenario() -> Scenario {
+    build_evidence_fixture(EV_SLUG, "sd-e");
+    let mut steps = enter_evidence_view(EV_SLUG);
+    steps.extend([
+        Step::ExpectState(Box::new(|studio, window, cx| {
+            for id in ["sd-ev-goal-head-0", "sd-ev-goal-ac-0", "sd-ev-ac-0-0", "sd-ev-ac-0-1"] {
+                let element = window
+                    .try_find(eid(id))
+                    .unwrap_or_else(|| panic!("证据视图元素 {id} 应在场"));
+                assert!(element.visible(), "证据视图元素 {id} 应可见");
+            }
+            // 读模型侧：判据一 met（命中甲/乙）、判据二 unmet（丙阻塞未结算）。
+            let card = page_of(studio).read(cx).spec().expect("详情卡已装载");
+            let statuses: Vec<&str> = card.goals[0]
+                .acs
+                .iter()
+                .map(|ac| ac.status.as_str())
+                .collect();
+            assert_eq!(statuses, vec!["met", "unmet"], "AC 三态读面口径");
+        })),
+        Step::ExpectState(Box::new(|_, window, _| {
+            // 任务分组两行（甲 / 乙）：任务 pill、提交哈希、gate、证据 chip、欠账。
+            for id in [
+                "sd-ev-row-0-0-0",
+                "sd-ev-row-0-0-1",
+                "sd-ev-task-0-0-0",
+                "sd-ev-task-0-0-1",
+                "sd-ev-commit-0-0-0",
+                "sd-ev-commit-0-0-1",
+                "sd-ev-gate-0-0-0",
+                "sd-ev-gate-0-0-1",
+                "sd-ev-chip-0-0-0-0",
+                "sd-ev-chip-0-0-0-1",
+                "sd-ev-debt-0-0-1",
+            ] {
+                let element = window
+                    .try_find(eid(id))
+                    .unwrap_or_else(|| panic!("证据行元素 {id} 应在场"));
+                assert!(element.visible(), "证据行元素 {id} 应可见");
+            }
+            assert!(
+                window.try_find(eid("sd-ev-debt-0-0-0")).is_none(),
+                "甲行无欠账不应渲染欠账 pill"
+            );
+            assert!(
+                window.try_find(eid_dyn("检视")).is_none(),
+                "证据视图不显示「检视」"
+            );
+        })),
+        Step::Act {
+            describe: "像素探针：AC 状态点（判据一达标绿 / 判据二未达琥珀）",
+            action: Box::new(|_, window, cx| {
+                let green = window.find(eid("sd-ev-dot-0-0")).bounds().center();
+                expect_pixel(window, cx, green, EV_DOT_GREEN);
+                let amber = window.find(eid("sd-ev-dot-0-1")).bounds().center();
+                expect_pixel(window, cx, amber, EV_DOT_AMBER);
+            }),
+        },
+        Step::Snapshot("detail-evidence"),
+    ]);
+    Scenario {
+        name: "detail-evidence",
+        size: SIZE,
+        ignored: false,
+        steps,
+    }
+}
+
+/// detail-evidence-doc 场景（1600 宽取证）：证据 chip 点击 → 文档序列弹窗，
+/// 序列 = 判据一全部任务产物并集（2 条），从点中项开始；底部 chip 直达往返。
+fn evidence_doc_scenario() -> Scenario {
+    build_evidence_fixture(EV_DOC_SLUG, "sd-f");
+    let mut steps = enter_evidence_view(EV_SLUG);
+    steps.extend([
+        // 先点截图 chip：序列从点中项开始（起始页 = 1），验证起始序随点击项。
+        click("证据 chip：甲行截图", by("sd-ev-chip-0-0-0-1")),
+        Step::Settle {
+            describe: "文档序列弹窗入场（doc-body 在场 + 页面序列状态就绪）",
+            until: Box::new(|studio, window, cx| {
+                window.try_find(eid("doc-body")).is_some()
+                    && page_of(studio).read(cx).evidence_doc_view(cx).is_some()
+            }),
+        },
+        Step::ExpectState(Box::new(|studio, _, cx| {
+            let page = page_of(studio);
+            assert_eq!(
+                page.read(cx).evidence_doc_view(cx),
+                Some((2, 1)),
+                "序列 = 判据一全部任务产物并集（2 条），从点中项（截图）开始"
+            );
+        })),
+        Step::Snapshot("detail-evidence-doc"),
+        click("底部 chip 直达第 1 条", by("doc-chip-0")),
+        Step::Settle {
+            describe: "底部 chip 直达收敛回首页",
+            until: Box::new(|studio, _, cx| {
+                page_of(studio).read(cx).evidence_doc_view(cx) == Some((2, 0))
+            }),
+        },
+        Step::Snapshot("detail-evidence-doc-first"),
+    ]);
+    Scenario {
+        name: "detail-evidence-doc",
+        size: SIZE,
+        ignored: false,
+        steps,
+    }
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![
         head_scenario(),
@@ -1343,5 +1727,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         dag_scenario(),
         dag_hover_scenario(),
         swimlane_scenario(),
+        evidence_scenario(),
+        evidence_doc_scenario(),
     ]
 }
