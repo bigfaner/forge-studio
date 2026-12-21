@@ -72,9 +72,10 @@ fn migration_creates_single_table_with_indexes_and_triggers() {
             "idx_dispatch_events_entity",
             "idx_dispatch_events_scope",
             "idx_dispatch_events_session",
+            "idx_dispatch_events_timeline",
             "sqlite_autoindex_dispatch_events_1",
         ],
-        "3 个复合索引 + id UNIQUE 的隐式自动索引"
+        "4 个复合索引 + id UNIQUE 的隐式自动索引"
     );
 
     let triggers = string_rows(
@@ -89,12 +90,18 @@ fn migration_creates_single_table_with_indexes_and_triggers() {
         ]
     );
 
-    assert_eq!(STUDIO_VERSION_CEILING, 1);
+    assert_eq!(STUDIO_VERSION_CEILING, 2);
     let versions = i64_rows(
         &conn,
-        &format!("SELECT version FROM schema_meta WHERE domain = '{STUDIO_DOMAIN}'"),
+        &format!(
+            "SELECT version FROM schema_meta WHERE domain = '{STUDIO_DOMAIN}' ORDER BY version"
+        ),
     );
-    assert_eq!(versions, [i64::from(STUDIO_VERSION_CEILING)]);
+    assert_eq!(
+        versions,
+        [1, i64::from(STUDIO_VERSION_CEILING)],
+        "studio 域版本链 v1→v2"
+    );
 }
 
 #[test]
@@ -415,7 +422,7 @@ fn dsh_domain_version_rows_unchanged_and_no_non_kernel_verbs() {
         &conn,
         "SELECT COUNT(*) FROM migration_digests WHERE domain = 'forge-studio'",
     );
-    assert_eq!(digest_rows, 1, "forge-studio 域恰一行指纹");
+    assert_eq!(digest_rows, 2, "forge-studio 域 v1+v2 各一行指纹");
 
     let dispatch_migrations = forge_dispatch::migrations::dispatch_migrations();
     assert_eq!(

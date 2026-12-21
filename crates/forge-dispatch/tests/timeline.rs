@@ -10,16 +10,18 @@ use chrono::{DateTime, Utc};
 use forge_dispatch::events::{DispatchAppend, EventLog, EventType};
 use forge_dispatch::migrations::STUDIO_DOMAIN;
 use forge_dispatch::timeline::{
-    TimelineFilter, TimelinePage, TimelineRow, TimelineStream, list_audit, list_timeline,
+    SQL_DISPATCH_AND_TASK_RECORDS, TimelineFilter, TimelinePage, TimelineRow, TimelineStream,
+    list_audit, list_timeline,
 };
 use forge_spec::doc_writer::FsDocWriter;
 use forge_spec::service::SpecService;
 use forge_spec::specs::{CreateSpecInput, GoalInput, TransitionActor, TransitionSpecInput};
 use forge_task::add::{AddTaskInput, add_task};
+use rusqlite::params;
 
 mod support;
 
-use support::{FixedClock, KERNEL_TASK_VERBS, open_forge_db};
+use support::{FixedClock, KERNEL_TASK_VERBS, i64_rows, open_forge_db};
 
 const KEY: &str = "Z-project-timeline@deadbeef";
 const OTHER_KEY: &str = "Z-project-other@cafebabe";
@@ -464,15 +466,73 @@ fn total_usize(total: u64) -> usize {
 fn open_shared_wiring_keeps_studio_domain_anchor() {
     let h = Harness::new();
     let guard = h.shared.lock().expect("lock shared conn");
-    let version = guard
-        .query_row(
-            "SELECT version FROM schema_meta WHERE domain = ?1",
-            [STUDIO_DOMAIN],
-            |row| row.get::<_, i64>(0),
-        )
-        .expect("studio domain version");
+    let versions = i64_rows(
+        &guard,
+        &format!(
+            "SELECT version FROM schema_meta WHERE domain = '{STUDIO_DOMAIN}' ORDER BY version"
+        ),
+    );
     assert_eq!(
-        version, 1,
-        "本任务不加迁移：studio 域版本锚保持 1（索引迁移在 1.4）"
+        versions,
+        [1, 2],
+        "studio 域版本链 v1→v2（v2 = timeline 取证索引）"
+    );
+}
+
+/// 索引取证：两 SQL 源查询里 dispatch_events 分支必须命中 v2 timeline 索引、
+/// 禁全表扫描；task_records 分支允许顺序扫描（其域迁移指纹冻结不加索引）。
+#[test]
+fn dispatch_source_query_hits_timeline_index_and_merges_two_sources_sorted() {
+    let h = Harness::new();
+    h.seed_spec_transitions();
+    h.seed_task_record(KEY, "任务甲", 3);
+    h.seed_dispatch_events();
+
+    {
+        let guard = h.shared.lock().expect("lock shared conn");
+        let mut statement = guard
+            .prepare(&format!(
+                "EXPLAIN QUERY PLAN {SQL_DISPATCH_AND_TASK_RECORDS}"
+            ))
+            .expect("prepare explain");
+        let details: Vec<String> = statement
+            .query_map(params![KEY], |row| row.get::<_, String>(3))
+            .expect("run explain")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("explain rows");
+        let joined = details.join("\n");
+        assert!(
+            joined.contains("idx_dispatch_events_timeline"),
+            "dispatch_events 源必须命中 v2 timeline 索引，计划：{joined}"
+        );
+        assert!(
+            !joined.contains("SCAN dispatch_events"),
+            "dispatch_events 源禁止全表扫描，计划：{joined}"
+        );
+    }
+
+    let timeline_rows = h.all_rows(KEY);
+    assert!(
+        timeline_rows
+            .windows(2)
+            .all(|pair| newest_first(&pair[0], &pair[1]).is_le()),
+        "list_timeline 三源合并按 (created_at DESC, id DESC) 排序"
+    );
+
+    let guard = h.shared.lock().expect("lock shared conn");
+    let audit = list_audit(&guard, KEY, 0, u64::MAX).expect("audit page");
+    let audit_two_sources: std::collections::BTreeSet<_> =
+        audit.rows.iter().map(|r| r.source).collect();
+    assert_eq!(
+        audit_two_sources,
+        std::collections::BTreeSet::from([TimelineStream::Dispatch, TimelineStream::TaskRecord]),
+        "list_audit 两 SQL 源齐全"
+    );
+    assert!(
+        audit
+            .rows
+            .windows(2)
+            .all(|pair| newest_first(&pair[0], &pair[1]).is_le()),
+        "list_audit 两源合并按 (created_at DESC, id DESC) 排序"
     );
 }

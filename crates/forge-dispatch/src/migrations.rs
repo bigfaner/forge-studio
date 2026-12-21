@@ -1,11 +1,11 @@
-//! forge-studio 域迁移语句正本：v1 六条语句逐字照 task-dispatch 设计 2.1，文本漂移即指纹漂移；
+//! forge-studio 域迁移语句正本（v1 六条逐字照 task-dispatch 设计 2.1，v2 只追加 timeline 取证索引），文本漂移即指纹漂移；
 //! PRAGMA 与 `schema_meta`/`migration_digests` 机制表由 forge-db 开库机制承担，不入迁移语句。
 
 use forge_db::Migration;
 
 pub const STUDIO_DOMAIN: &str = "forge-studio";
 
-pub const STUDIO_VERSION_CEILING: u32 = 1;
+pub const STUDIO_VERSION_CEILING: u32 = 2;
 
 const V1_STATEMENTS: [&str; 6] = [
     "CREATE TABLE dispatch_events (
@@ -42,10 +42,20 @@ BEGIN SELECT RAISE(ABORT, 'dispatch_events: append-only violation (update)'); EN
 BEGIN SELECT RAISE(ABORT, 'dispatch_events: append-only violation (delete)'); END",
 ];
 
+const V2_STATEMENTS: [&str; 1] = ["CREATE INDEX idx_dispatch_events_timeline
+    ON dispatch_events(project_key, created_at, id)"];
+
 #[must_use]
 pub fn dispatch_migrations() -> Vec<Migration> {
-    vec![Migration {
-        version: 1,
-        statements: V1_STATEMENTS.iter().map(|s| (*s).to_owned()).collect(),
-    }]
+    let statements = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect();
+    vec![
+        Migration {
+            version: 1,
+            statements: statements(&V1_STATEMENTS),
+        },
+        Migration {
+            version: 2,
+            statements: statements(&V2_STATEMENTS),
+        },
+    ]
 }

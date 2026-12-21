@@ -1,7 +1,6 @@
 //! 过程事件流读面：`list_timeline` 三源（dispatch_events 六流 + task_records +
-//! 规格流转——第三源行集由 forge-spec 前置读面注入），`list_audit` 审计面只收
-//! task_records 与 dispatch 事件；过滤、`(created_at DESC, id DESC)` 归并排序
-//! 与 offset/limit 窗口由内核承担。
+//! 规格流转——第三源行集由 forge-spec 前置读面注入），`list_audit` 只收 task_records 与 dispatch 事件；
+//! 过滤、`(created_at DESC, id DESC)` 归并排序与 offset/limit 窗口由内核承担。
 
 use forge_spec::service::ProjectTransitionRow;
 use rusqlite::{Connection, params};
@@ -48,7 +47,8 @@ pub struct TimelinePage {
     pub total: u64,
 }
 
-const SQL_DISPATCH_AND_TASK_RECORDS: &str = "
+/// 两 SQL 源合并查询正本；导出供集成测跑 `EXPLAIN QUERY PLAN` 取证（索引命中）。
+pub const SQL_DISPATCH_AND_TASK_RECORDS: &str = "
 SELECT e.created_at, e.id, e.stream, e.event_type,
        COALESCE(e.slug, e.entity_id, e.id), '', '', NULL
 FROM dispatch_events e
