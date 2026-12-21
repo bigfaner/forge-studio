@@ -256,29 +256,51 @@ pub(crate) fn goals_with_acs(
     Ok(by_spec)
 }
 
-/// 判据命中判定：命中任务集全部最新结算 success 且对应项 met、且任务未受阻才达标；
-/// 零命中 = 未达标。
-pub(crate) fn criterion_met(tasks: &[ContainerTask], criterion: &str) -> bool {
-    let mut matched = 0usize;
+/// AC 状态三态聚合（纯函数单源）：命中任务全部最新结算 success 且对应项 met（含未受阻）
+/// 才达标；命中非空但任一未达为未达标；零命中为无任务数据。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcAggregate {
+    Met,
+    Unmet,
+    NoTaskData,
+}
+
+pub(crate) fn aggregate(tasks: &[ContainerTask], criterion: &str) -> AcAggregate {
+    let mut matched = false;
     for task in tasks {
-        let definition: Vec<&str> = task.criteria.iter().map(String::as_str).collect();
-        let allow_prefix = !has_proper_prefix_pair(&definition);
-        let Some(index) = align_settled_criterion(criterion, &definition, 0, allow_prefix) else {
+        if !task_aligns(task, criterion) {
             continue;
-        };
-        matched += 1;
-        let met = task.status != "blocked"
-            && task
-                .settlement
-                .as_ref()
-                .filter(|settlement| settlement.result == "success")
-                .and_then(|settlement| settlement.ac_results.get(index).map(|(_, met)| *met))
-                .unwrap_or(false);
-        if !met {
-            return false;
+        }
+        matched = true;
+        if !task_settled_met(task, criterion) {
+            return AcAggregate::Unmet;
         }
     }
-    matched > 0
+    if matched {
+        AcAggregate::Met
+    } else {
+        AcAggregate::NoTaskData
+    }
+}
+
+fn task_settled_met(task: &ContainerTask, criterion: &str) -> bool {
+    let definition: Vec<&str> = task.criteria.iter().map(String::as_str).collect();
+    let allow_prefix = !has_proper_prefix_pair(&definition);
+    let Some(index) = align_settled_criterion(criterion, &definition, 0, allow_prefix) else {
+        return false;
+    };
+    task.status != "blocked"
+        && task
+            .settlement
+            .as_ref()
+            .filter(|settlement| settlement.result == "success")
+            .and_then(|settlement| settlement.ac_results.get(index).map(|(_, met)| *met))
+            .unwrap_or(false)
+}
+
+/// 判据达标判定：`aggregate` 的布尔投影（三态单源，达标 = Met）。
+pub(crate) fn criterion_met(tasks: &[ContainerTask], criterion: &str) -> bool {
+    aggregate(tasks, criterion) == AcAggregate::Met
 }
 
 /// 单 spec 的 AC 现态（spec_cards / overview / spec_detail 共用的单源聚合）。
@@ -546,5 +568,58 @@ mod tests {
         assert!(criterion_met(std::slice::from_ref(&task), "判据"));
         task.settlement = Some(settlement(false));
         assert!(!criterion_met(std::slice::from_ref(&task), "判据"));
+    }
+
+    fn settlement_of(seq: u64, result: &str, met: bool) -> LatestSettlement {
+        LatestSettlement {
+            seq,
+            result: result.to_owned(),
+            commit_hash: None,
+            evidence_json: None,
+            ac_results: vec![("判据".to_owned(), met)],
+        }
+    }
+
+    #[test]
+    fn aggregate_all_success_and_met_is_met() {
+        let tasks = vec![
+            task_with(&["判据"], "completed", Some(settlement(true))),
+            task_with(&["判据"], "completed", Some(settlement(true))),
+        ];
+        assert_eq!(aggregate(&tasks, "判据"), AcAggregate::Met);
+    }
+
+    #[test]
+    fn aggregate_any_failed_or_unmet_settlement_is_unmet() {
+        let failed = task_with(
+            &["判据"],
+            "completed",
+            Some(settlement_of(2, "blocked", true)),
+        );
+        let unmet = task_with(&["判据"], "completed", Some(settlement(false)));
+        let no_settlement = task_with(&["判据"], "in_progress", None);
+        assert_eq!(aggregate(&[failed], "判据"), AcAggregate::Unmet);
+        assert_eq!(aggregate(&[unmet], "判据"), AcAggregate::Unmet);
+        assert_eq!(aggregate(&[no_settlement], "判据"), AcAggregate::Unmet);
+    }
+
+    #[test]
+    fn aggregate_zero_matched_tasks_is_no_task_data() {
+        let unrelated = task_with(&["别的判据"], "completed", Some(settlement(true)));
+        assert_eq!(aggregate(&[], "判据"), AcAggregate::NoTaskData);
+        assert_eq!(aggregate(&[unrelated], "判据"), AcAggregate::NoTaskData);
+    }
+
+    #[test]
+    fn aggregate_uses_latest_settlement_only() {
+        let task = task_with(
+            &["判据"],
+            "completed",
+            Some(settlement_of(2, "blocked", true)),
+        );
+        assert_eq!(
+            aggregate(std::slice::from_ref(&task), "判据"),
+            AcAggregate::Unmet
+        );
     }
 }

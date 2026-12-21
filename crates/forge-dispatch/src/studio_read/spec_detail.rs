@@ -1,8 +1,6 @@
 //! 规格详情卡（api-usage §5.1）：head / kpi / goals+AC 证据 / 任务 DAG / Bug 卡 /
 //! 流转史 / checkpoints + docs，常量条数查询；`query_task` 不在装配期调用。
 
-use std::collections::HashMap;
-
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::studio_read::ac_projection;
@@ -100,11 +98,6 @@ fn goal_nodes(
     goals: &[ac_projection::GoalAcs],
     state: &ac_projection::SpecAcState,
 ) -> Vec<GoalNode> {
-    let met_by_ac_id: HashMap<&str, bool> = state
-        .acs
-        .iter()
-        .map(|ac| (ac.id.as_str(), ac.met))
-        .collect();
     goals
         .iter()
         .map(|goal| GoalNode {
@@ -113,30 +106,22 @@ fn goal_nodes(
             acs: goal
                 .acs
                 .iter()
-                .map(|ac| {
-                    let met = met_by_ac_id.get(ac.id.as_str()).copied().unwrap_or(false);
-                    AcEvidence {
-                        id: ac.id.clone(),
-                        text: ac.criterion.clone(),
-                        status: evidence_status(met, &state.tasks, &ac.criterion),
-                        tasks: ac_projection::ac_refs(&state.tasks, &ac.criterion),
-                    }
+                .map(|ac| AcEvidence {
+                    id: ac.id.clone(),
+                    text: ac.criterion.clone(),
+                    status: evidence_status(&state.tasks, &ac.criterion),
+                    tasks: ac_projection::ac_refs(&state.tasks, &ac.criterion),
                 })
                 .collect(),
         })
         .collect()
 }
 
-fn evidence_status(met: bool, tasks: &[ac_projection::ContainerTask], criterion: &str) -> String {
-    let matched = tasks
-        .iter()
-        .any(|task| ac_projection::task_aligns(task, criterion));
-    if met {
-        "met".to_owned()
-    } else if matched {
-        "unmet".to_owned()
-    } else {
-        "no-task-data".to_owned()
+fn evidence_status(tasks: &[ac_projection::ContainerTask], criterion: &str) -> String {
+    match ac_projection::aggregate(tasks, criterion) {
+        ac_projection::AcAggregate::Met => "met".to_owned(),
+        ac_projection::AcAggregate::Unmet => "unmet".to_owned(),
+        ac_projection::AcAggregate::NoTaskData => "no-task-data".to_owned(),
     }
 }
 
