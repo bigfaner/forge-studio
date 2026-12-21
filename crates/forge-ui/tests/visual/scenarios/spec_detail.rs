@@ -35,7 +35,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, ElementId, Pixels, SharedString, Size, Window, px};
 
 use crate::harness::{Anchor, Expect, Scenario, Step, expect_pixel, segment, settle_when};
-use crate::scenarios::support::click;
+use crate::scenarios::support::{click, find_last};
 
 const SIZE: Size<Pixels> = Size {
     width: px(1600.),
@@ -2268,6 +2268,563 @@ fn inspector_scenario() -> Scenario {
     }
 }
 
+// ---------------------------------------------------------------------------
+// 任务详情弹窗（G4 / 手册 §4）：detail-task-dialog 九段齐全、
+// detail-task-dialog-partial 缺段不渲染 + 依赖 pill 同页换弹窗目标。
+// ---------------------------------------------------------------------------
+
+const DIALOG_SLUG: &str = "sd-dlg";
+const DIALOG_AC: &str = "走查任务弹窗判据";
+const PARTIAL_SLUG: &str = "sd-dlg-p";
+
+/// 九段齐全夹具：前置（完成）→ 九段任务（brief/AC/范围/上下文/依赖/结算/证据/
+/// 会话/修订记录全有，结算 gates 全绿 + 覆盖率 + 改动文件 + 产物 PNG）→ 后继。
+#[expect(
+    clippy::too_many_lines,
+    reason = "建 spec / 三任务 / 领取结算 / 产物落盘一条流水线，拆分会散落同一夹具语义"
+)]
+fn build_task_dialog_fixture(slug: &str, prefix: &str) {
+    let home = catalog::forge_home();
+    crate::project_seed::seed_project_row(&home, &format!("p-{slug}"), PROJECT_KEY, "任务弹窗走查项目");
+    let evidence_png: &'static str = Box::leak(format!("evidence/{prefix}-nine.png").into_boxed_str());
+    let png_dir = home.join("project").join("evidence");
+    std::fs::create_dir_all(&png_dir).expect("建弹窗证据目录");
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([17, 24, 39, 255]))
+        .save(png_dir.join(format!("{prefix}-nine.png")))
+        .expect("写弹窗证据 PNG 失败");
+    let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
+    let specs = SpecService::from_shared(Arc::clone(&conn));
+    let writer = FsDocWriter {
+        project_root: home.join("project"),
+    };
+    specs
+        .create_spec(
+            &CreateSpecInput {
+                project_key: PROJECT_KEY.to_owned(),
+                slug: slug.to_owned(),
+                title: "走查任务弹窗规格".to_owned(),
+                tiers: Some(vec!["ui".to_owned()]),
+                goals: vec![GoalInput {
+                    title: "G1".to_owned(),
+                    brief: None,
+                    acs: vec![DIALOG_AC.to_owned()],
+                }],
+                doc_rel_path: None,
+                doc_content: None,
+                milestone_id: None,
+            },
+            &writer,
+            WallClock.now(),
+        )
+        .expect("建任务弹窗走查 spec");
+    let ac_json: &'static str = Box::leak(format!(r#"["{DIALOG_AC}"]"#).into_boxed_str());
+    let pre_id: &'static str = Box::leak(format!("{prefix}-pre").into_boxed_str());
+    let nine_id: &'static str = Box::leak(format!("{prefix}-nine").into_boxed_str());
+    let post_id: &'static str = Box::leak(format!("{prefix}-post").into_boxed_str());
+    let pre_dep: &'static [&'static str] = Box::leak(Vec::new().into_boxed_slice());
+    let nine_dep: &'static [&'static str] = Box::leak(vec![pre_id].into_boxed_slice());
+    let post_dep: &'static [&'static str] = Box::leak(vec![nine_id].into_boxed_slice());
+    {
+        let guard = conn.lock().expect("连接锁");
+        let items: Vec<BatchAddTaskItem> = [
+            (pre_id, "弹窗前置", None, pre_dep),
+            (
+                nine_id,
+                "九段齐全任务",
+                Some("九段走查简报 **markdown** 正文"),
+                nine_dep,
+            ),
+            (post_id, "弹窗后继", None, post_dep),
+        ]
+        .iter()
+        .map(|(local_id, title, brief, depends_on)| BatchAddTaskItem {
+            local_id,
+            title,
+            brief: *brief,
+            acceptance_criteria_json: Some(ac_json),
+            priority: Some("P0"),
+            tiers_json: Some(r#"["ui"]"#),
+            scope_json: Some(
+                r#"{"created":["crates/a.rs"],"modified":["crates/b.rs"],"removed":["crates/c.rs"]}"#,
+            ),
+            context_json: Some(r#"{"CONVENTIONS":"docs/conventions/coding.md#comments"}"#),
+            depends_on,
+            before: &[],
+        })
+        .collect();
+        batch_add_tasks(
+            &guard,
+            &WallClock,
+            &BatchAddTasksInput {
+                project_key: PROJECT_KEY,
+                slug,
+                spec_tiers: None,
+                tasks: &items,
+            },
+        )
+        .expect("建任务弹窗走查任务");
+    }
+    {
+        let guard = conn.lock().expect("连接锁");
+        let task_id = guard
+            .prepare("SELECT id FROM task_tasks WHERE project_key = ?1 AND slug = ?2 AND local_id = ?3")
+            .and_then(|mut statement| {
+                statement.query_row([PROJECT_KEY, slug, pre_id], |row| row.get::<_, String>(0))
+            })
+            .unwrap_or_else(|error| panic!("查弹窗前置任务失败：{error}"));
+        transition_human(
+            &guard,
+            &WallClock,
+            &TransitionInput {
+                project_key: PROJECT_KEY,
+                task_id: &task_id,
+                to_status: TaskStatus::Completed,
+                reason: "弹窗走查前置完成",
+            },
+            AuditActor::Core,
+        )
+        .expect("流转弹窗前置失败");
+    }
+    // 九段任务：领取（会话挂接）→ success（gates 全绿 + 覆盖率 + 改动文件 +
+    // 运行证据真 PNG）→ 结算/证据/会话/修订记录段齐。
+    {
+        let session: &'static str = Box::leak(format!("{prefix}-session").into_boxed_str());
+        let checkout_root: &'static str = Box::leak(
+            home.join("project")
+                .to_string_lossy()
+                .into_owned()
+                .into_boxed_str(),
+        );
+        let artifacts: &'static [&'static str] =
+            Box::leak(vec![evidence_png].into_boxed_slice());
+        let changed: &'static [&'static str] = Box::leak(
+            vec!["crates/a.rs", "crates/b.rs", "crates/c.rs"].into_boxed_slice(),
+        );
+        let ac_results: &'static str = Box::leak(
+            format!(r#"[{{"criterion":"{DIALOG_AC}","met":true}}]"#).into_boxed_str(),
+        );
+        let mut guard = conn.lock().expect("连接锁");
+        claim_task(
+            &mut guard,
+            &WallClock,
+            &ClaimInput {
+                project_key: PROJECT_KEY,
+                slug,
+                local_id: Some(nine_id),
+                session_id: session,
+                predicate: None,
+            },
+        )
+        .unwrap_or_else(|error| panic!("领取九段任务失败：{error}"));
+        submit(
+            &mut guard,
+            &WallClock,
+            &SubmitInput {
+                project_key: PROJECT_KEY,
+                slug,
+                local_id: nine_id,
+                result: SubmitResult::Success,
+                summary: Some("九段走查结算摘要"),
+                blocked: None,
+                ac_results_json: Some(ac_results),
+                commit_hash: Some("fx-commit-nine"),
+                files: Some(changed),
+                file_groups: None,
+                gates: Some(SettlementGates {
+                    compile: Some(true),
+                    fmt: Some(true),
+                    lint: Some(true),
+                    test: Some(true),
+                    coverage: Some(0.85),
+                }),
+                evidence: Some(RuntimeEvidence {
+                    face: "ui",
+                    artifacts,
+                    integration: &[],
+                    unit: &[],
+                    note: Some("走查真机证据"),
+                }),
+                evidence_debt: None,
+                checkout_root: Some(checkout_root),
+                session_id: Some(session),
+            },
+        )
+        .unwrap_or_else(|error| panic!("结算九段任务失败：{error}"));
+    }
+}
+
+/// 三段夹具（detail-task-dialog-partial）：领卡任务只有 验收标准 / 依赖关系 /
+/// 挂接会话 / 修订记录 段，简报 / 范围 / 上下文 / 最近结算 / 运行证据缺段不渲染。
+#[expect(
+    clippy::too_many_lines,
+    reason = "建 spec / 双任务 / 前置流转 / 领取一条流水线，拆分会散落同一夹具语义"
+)]
+fn build_partial_fixture(slug: &str, prefix: &str) {
+    let home = catalog::forge_home();
+    crate::project_seed::seed_project_row(&home, &format!("p-{slug}"), PROJECT_KEY, "缺段弹窗走查项目");
+    let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
+    let specs = SpecService::from_shared(Arc::clone(&conn));
+    let writer = FsDocWriter {
+        project_root: home.join("project"),
+    };
+    specs
+        .create_spec(
+            &CreateSpecInput {
+                project_key: PROJECT_KEY.to_owned(),
+                slug: slug.to_owned(),
+                title: "走查缺段弹窗规格".to_owned(),
+                tiers: Some(vec!["chore".to_owned()]),
+                goals: vec![GoalInput {
+                    title: "G1".to_owned(),
+                    brief: None,
+                    acs: vec![DIALOG_AC.to_owned()],
+                }],
+                doc_rel_path: None,
+                doc_content: None,
+                milestone_id: None,
+            },
+            &writer,
+            WallClock.now(),
+        )
+        .expect("建缺段弹窗走查 spec");
+    let ac_json: &'static str = Box::leak(format!(r#"["{DIALOG_AC}"]"#).into_boxed_str());
+    let nine_id: &'static str = Box::leak(format!("{prefix}-nine").into_boxed_str());
+    let partial_id: &'static str = Box::leak(format!("{prefix}-partial").into_boxed_str());
+    let none_dep: &'static [&'static str] = Box::leak(Vec::new().into_boxed_slice());
+    let partial_dep: &'static [&'static str] = Box::leak(vec![nine_id].into_boxed_slice());
+    {
+        let guard = conn.lock().expect("连接锁");
+        let items: Vec<BatchAddTaskItem> = [
+            (nine_id, "缺段弹窗前置", none_dep),
+            (partial_id, "缺段弹窗任务", partial_dep),
+        ]
+        .iter()
+        .map(|(local_id, title, depends_on)| BatchAddTaskItem {
+            local_id,
+            title,
+            brief: None,
+            acceptance_criteria_json: Some(ac_json),
+            priority: None,
+            tiers_json: Some(r#"["chore"]"#),
+            scope_json: None,
+            context_json: None,
+            depends_on,
+            before: &[],
+        })
+        .collect();
+        batch_add_tasks(
+            &guard,
+            &WallClock,
+            &BatchAddTasksInput {
+                project_key: PROJECT_KEY,
+                slug,
+                spec_tiers: None,
+                tasks: &items,
+            },
+        )
+        .expect("建缺段弹窗走查任务");
+    }
+    {
+        let session: &'static str = Box::leak(format!("{prefix}-p-session").into_boxed_str());
+        // 前置先完成（claim 前置校验 dependencies unmet）。
+        {
+            let guard = conn.lock().expect("连接锁");
+            let task_id = guard
+                .prepare("SELECT id FROM task_tasks WHERE project_key = ?1 AND slug = ?2 AND local_id = ?3")
+                .and_then(|mut statement| {
+                    statement.query_row([PROJECT_KEY, slug, nine_id], |row| {
+                        row.get::<_, String>(0)
+                    })
+                })
+                .unwrap_or_else(|error| panic!("查缺段前置任务失败：{error}"));
+            transition_human(
+                &guard,
+                &WallClock,
+                &TransitionInput {
+                    project_key: PROJECT_KEY,
+                    task_id: &task_id,
+                    to_status: TaskStatus::Completed,
+                    reason: "缺段走查前置完成",
+                },
+                AuditActor::Core,
+            )
+            .expect("流转缺段前置失败");
+        }
+        let mut guard = conn.lock().expect("连接锁");
+        claim_task(
+            &mut guard,
+            &WallClock,
+            &ClaimInput {
+                project_key: PROJECT_KEY,
+                slug,
+                local_id: Some(partial_id),
+                session_id: session,
+                predicate: None,
+            },
+        )
+        .unwrap_or_else(|error| panic!("领取缺段任务失败：{error}"));
+    }
+}
+
+const TASK_DLG_SECTION_KEYS: [&str; 9] = [
+    "brief",
+    "ac",
+    "scope",
+    "context",
+    "deps",
+    "settle",
+    "evidence",
+    "sessions",
+    "history",
+];
+
+/// 经泳道真实入口点开任务详情弹窗并收敛。
+fn open_task_dialog_steps(spec_slug: &'static str, card_local_id: &'static str) -> Vec<Step> {
+    let spec_row: &'static str = Box::leak(format!("tree-spec-{spec_slug}").into_boxed_str());
+    let swim_card: &'static str = Box::leak(format!("sd-swim-card-{card_local_id}").into_boxed_str());
+    vec![
+        click("独立 Spec 行（左树真实入口）", by(spec_row)),
+        Step::Settle {
+            describe: "切页到规格详情",
+            until: Box::new(|studio, _, _| studio.current_page() == PageId::SpecDetail),
+        },
+        settle_detail_loaded(),
+        click("分段：泳道", segment("sd-view-seg", 3)),
+        Step::Settle {
+            describe: "泳道视图收敛",
+            until: Box::new(move |studio, window, cx| {
+                page_of(studio).read(cx).view() == forge_ui::pages::SpecView::Swimlane
+                    && window
+                        .try_find(eid_dyn(swim_card))
+                        .is_some_and(|element| element.visible())
+            }),
+        },
+        click("泳道卡（任务详情弹窗真实入口）", by(swim_card)),
+        Step::Settle {
+            describe: "任务详情弹窗入场（宽 800 九段正文）",
+            until: Box::new(|_, window, _| {
+                window.try_find(eid("task-dlg-body")).is_some()
+                    && window.try_find(eid("task-dlg-headline")).is_some()
+            }),
+        },
+        {
+            // 布局收敛后量几何（同 node_dialog 弹窗几何断言前置）。
+            let last = std::cell::RefCell::new(None);
+            Step::Settle {
+                describe: "弹窗布局收敛",
+                until: Box::new(move |_, window, _| {
+                    let bounds = window.try_find(eid("task-dlg-body")).map(|el| el.bounds());
+                    let stable = bounds.is_some() && *last.borrow() == bounds;
+                    *last.borrow_mut() = bounds;
+                    stable
+                }),
+            }
+        },
+    ]
+}
+
+/// detail-task-dialog 场景（1600 宽取证）：宽 800 头部（slug#local_id + 状态 pill +
+/// ×）+ 元信息两列十一行 + 九段齐全；状态 pill 点击 → 流转弹窗（本页写缝一条边）。
+#[expect(
+    clippy::too_many_lines,
+    reason = "夹具 / 宽度与头部 / 元信息两列 / 九段 / 流转弹窗五段断言一场景走完"
+)]
+fn task_dialog_scenario() -> Scenario {
+    build_task_dialog_fixture(DIALOG_SLUG, "sd-dl");
+    let mut steps = open_task_dialog_steps(DIALOG_SLUG, "sd-dl-nine");
+    steps.extend([
+        Step::ExpectState(Box::new(|_, window, _| {
+            let surface = find_last(window, "surface")
+                .expect("任务详情弹窗 surface 应在场");
+            assert!(
+                (795.0..=805.0).contains(&surface.size.width.as_f32()),
+                "任务详情弹窗宽 800，实测 {:?}",
+                surface.size.width
+            );
+            for id in ["task-dlg-title", "task-dlg-status", "task-dlg-headline"] {
+                let element = window
+                    .try_find(eid(id))
+                    .unwrap_or_else(|| panic!("弹窗头部 {id} 应在场"));
+                assert!(element.visible(), "弹窗头部 {id} 应可见");
+            }
+            // 元信息两列十一行：键 0 与键 1 同行（两列），键 2 换行。
+            for ix in 0..11u8 {
+                let key = window
+                    .try_find(eid_dyn(format!("task-dlg-key-{ix}")))
+                    .unwrap_or_else(|| panic!("元信息键 {ix} 应在场"));
+                assert!(key.visible(), "元信息键 {ix} 应可见");
+            }
+            let key0 = window.find(eid("task-dlg-key-0")).bounds();
+            let key1 = window.find(eid("task-dlg-key-1")).bounds();
+            let key2 = window.find(eid("task-dlg-key-2")).bounds();
+            let key3 = window.find(eid("task-dlg-key-3")).bounds();
+            let val0 = window.find(eid("task-dlg-value-0")).bounds();
+            let val1 = window.find(eid("task-dlg-value-1")).bounds();
+            println!(
+                "task-dlg 元信息几何：key0 {key0:?} key1 {key1:?} key2 {key2:?} key3 {key3:?} val0 {val0:?} val1 {val1:?}"
+            );
+            assert_eq!(key0.top(), key1.top(), "元信息应两列（键 0 与键 1 同行）");
+            assert!(key2.top() > key0.bottom(), "元信息两列键 2 应换行");
+        })),
+        Step::ExpectState(Box::new(|studio, window, cx| {
+            // 九段齐全：九个段头在场；关键行（质量门 / 第 N 次 / AC 标记 / 运行
+            // 证据 / 挂接会话 / 修订记录）在场。
+            for key in TASK_DLG_SECTION_KEYS {
+                // 段「有则显示」：九段全部在元素树在场；视口内可见性另查首段
+                // （弹窗长正文底部段在滚动折叠线以下，visible 只对视口内为真）。
+                window
+                    .try_find(eid_dyn(format!("task-dlg-sec-h-{key}")))
+                    .unwrap_or_else(|| panic!("弹窗段 {key} 应在场"));
+            }
+            let brief_head = window.find(eid("task-dlg-sec-h-brief")).bounds();
+            assert!(brief_head.size.height > px(0.), "首段（任务简报）应可见");
+            for id in [
+                "task-dlg-ac-0",
+                "task-dlg-settle-gates",
+                "task-dlg-settle-ac",
+                "task-dlg-settle-seq",
+                "task-dlg-ev-face",
+                "task-dlg-session-0",
+                "task-dlg-rec-0",
+            ] {
+                let element = window
+                    .try_find(eid(id))
+                    .unwrap_or_else(|| panic!("弹窗关键行 {id} 应在场"));
+                assert!(element.bounds().size.height > px(0.), "弹窗关键行 {id} 应在场");
+            }
+            // 数据侧：结算卡取最新一条（seq 1），gates 全绿 + 覆盖率 0.85。
+            let card = page_of(studio)
+                .read(cx)
+                .task_card()
+                .expect("任务详情卡已装载");
+            let settlement = card.settlement.as_ref().expect("九段任务有最新结算");
+            assert_eq!(settlement.result, "success");
+            assert_eq!(settlement.commit_hash.as_deref(), Some("fx-commit-nine"));
+            // 依赖 pill（前置 / 后继可点）：两枚 pill 在场且非空盒。
+            for id in [
+                "task-dlg-dep-pre-sd-dlg-sd-dl-pre",
+                "task-dlg-dep-post-sd-dlg-sd-dl-post",
+            ] {
+                let pill = window
+                    .try_find(eid(id))
+                    .unwrap_or_else(|| panic!("依赖 pill {id} 应在场"));
+                assert!(pill.bounds().size.height > px(0.), "依赖 pill {id} 应非空盒");
+            }
+        })),
+        Step::Snapshot("detail-task-dialog"),
+        click("头部状态 pill（→ 任务流转弹窗）", by("task-dlg-status")),
+        Step::Settle {
+            describe: "任务流转弹窗入场",
+            until: Box::new(|_, window, _| window.try_find(eid("tr-body")).is_some()),
+        },
+        Step::ExpectState(Box::new(|_, window, _| {
+            assert!(
+                window.try_find(eid("tr-edge-0")).is_some_and(|el| el.visible()),
+                "流转弹窗应显示本页写缝边（人工面转中断）"
+            );
+            assert!(
+                window.try_find(eid("tr-edge-1")).is_none(),
+                "本页写缝只有一条边，不应出现第二条"
+            );
+            let note_block = window
+                .try_find(eid("tr-note-block"))
+                .expect("流转说明块应在场");
+            assert!(note_block.bounds().size.height > px(0.), "流转说明块应非空盒");
+        })),
+        Step::Snapshot("detail-task-dialog-transition"),
+    ]);
+    Scenario {
+        name: "detail-task-dialog",
+        size: SIZE,
+        ignored: false,
+        steps,
+    }
+}
+
+/// detail-task-dialog-partial 场景（1600 宽取证）：三段任务 → 简报 / 范围 /
+/// 上下文 / 最近结算 / 运行证据缺段不渲染；依赖 pill 点击同页换弹窗目标
+/// （不发 NavTarget），换绑后前置任务段随之换绑。
+fn task_dialog_partial_scenario() -> Scenario {
+    build_partial_fixture(PARTIAL_SLUG, "sd-dp");
+    let mut steps = open_task_dialog_steps(PARTIAL_SLUG, "sd-dp-partial");
+    steps.extend([
+        Step::ExpectState(Box::new(|studio, window, cx| {
+            let card = page_of(studio)
+                .read(cx)
+                .task_card()
+                .expect("任务详情卡已装载");
+            assert_eq!(card.query.task.local_id, "sd-dp-partial", "弹窗目标为领卡任务");
+            // 三段在场：验收标准 / 依赖关系 / 挂接会话 + 修订记录（领卡落记录）。
+            for key in ["ac", "deps", "sessions", "history"] {
+                let head = window
+                    .try_find(eid_dyn(format!("task-dlg-sec-h-{key}")))
+                    .unwrap_or_else(|| panic!("三段任务的段 {key} 应在场"));
+                assert!(head.visible(), "三段任务的段 {key} 应可见");
+            }
+            // 缺段不渲染：简报 / 范围 / 上下文 / 最近结算 / 运行证据缺席。
+            for key in ["brief", "scope", "context", "settle", "evidence"] {
+                assert!(
+                    window.try_find(eid_dyn(format!("task-dlg-sec-{key}"))).is_none(),
+                    "缺段 {key} 不应渲染"
+                );
+            }
+            let dep_pill = window
+                .try_find(eid("task-dlg-dep-pre-sd-dlg-p-sd-dp-nine"))
+                .expect("前置任务 pill 应在场");
+            assert!(dep_pill.bounds().size.height > px(0.), "前置任务 pill 应非空盒");
+        })),
+        Step::Snapshot("detail-task-dialog-partial"),
+        click("前置任务 pill（同页换弹窗目标）", by("task-dlg-dep-pre-sd-dlg-p-sd-dp-nine")),
+        Step::Settle {
+            describe: "弹窗目标换绑到前置任务",
+            until: Box::new(|studio, _, cx| {
+                page_of(studio)
+                    .read(cx)
+                    .task_card()
+                    .is_some_and(|card| card.query.task.local_id == "sd-dp-nine")
+            }),
+        },
+        Step::ExpectState(Box::new(|studio, window, _cx| {
+            // 同页换弹窗目标：不发 NavTarget，导航栈仍停在规格详情。
+            assert!(
+                studio
+                    .nav_stack()
+                    .last()
+                    .is_some_and(|target| matches!(
+                        target,
+                        forge_ui::pages::NavTarget::SpecDetail { slug, .. } if slug == PARTIAL_SLUG
+                    )),
+                "依赖 pill 换弹窗目标不应发 NavTarget"
+            );
+            // 换绑后前置任务九段……缺段仍隐藏（前置任务无结算）——简报缺席、
+            // 依赖关系与修订记录在场。
+            for key in ["deps", "history", "ac"] {
+                assert!(
+                    window
+                        .try_find(eid_dyn(format!("task-dlg-sec-h-{key}")))
+                        .is_some_and(|el| el.visible()),
+                    "换绑后段 {key} 应在场"
+                );
+            }
+            assert!(
+                window.try_find(eid_dyn("task-dlg-sec-brief")).is_none(),
+                "前置任务无简报，缺段不渲染"
+            );
+            assert!(
+                window.try_find(eid_dyn("task-dlg-sec-settle")).is_none(),
+                "前置任务无结算，缺段不渲染"
+            );
+        })),
+        Step::Snapshot("detail-task-dialog-partial-swapped"),
+    ]);
+    Scenario {
+        name: "detail-task-dialog-partial",
+        size: SIZE,
+        ignored: false,
+        steps,
+    }
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![
         head_scenario(),
@@ -2282,5 +2839,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         bugs_scenario(),
         history_scenario(),
         inspector_scenario(),
+        task_dialog_scenario(),
+        task_dialog_partial_scenario(),
     ]
 }

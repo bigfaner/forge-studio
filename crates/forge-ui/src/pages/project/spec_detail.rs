@@ -52,6 +52,10 @@ use crate::pages::project::detail_data::{
 };
 use crate::pages::project::ledger_data::{BugDetailCache, new_detail_cache, open_bug};
 use crate::pages::project::overview::{DecisionWrite, SharedDecisionWrite, WriteFailure};
+use crate::pages::project::task_dialog::{
+    TaskDialogLinks, TaskDialogState, task_dialog_of_page, task_status_variant,
+    task_transition_edges,
+};
 use crate::pages::project::tree_source::{load_tree_rail, nav_target};
 use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView};
 use crate::shell_counts::ShellStatus;
@@ -134,10 +138,15 @@ pub struct SpecDetailPage {
     dag_task_ids: HashMap<NodeId, String>,
     /// 泳道四列投影：KPI 过滤后的任务集算一次并缓存（ui-usage §3.4）。
     swimlane: Option<[Vec<TaskCard>; 4]>,
-    /// 任务详情弹窗目标（弹窗由 2.8 实现，本任务只写 state）。
+    /// 任务详情弹窗目标（节点点击写 state，2.8 装载并开窗）。
     task_dialog_target: Option<String>,
-    /// 任务流转弹窗目标（pill 点击写 state；开窗与写缝随 2.8 任务详情接线）。
+    /// 任务详情弹窗 state（1.1 读面缓存，点开按需 1 次，同任务不重拉）。
+    pub(crate) task_dialog: TaskDialogState,
+    /// 已装载开窗的任务详情目标（同 target 不重复开窗）。
+    task_dialog_loaded: Option<String>,
+    /// 任务流转弹窗目标（pill 点击写 state）。
     transition_target: Option<String>,
+    transition_shown: Option<String>,
     /// AC 证据文档序列弹窗状态（chip 点击时装配，供走查断言序列与起始页）。
     evidence_docs: Option<Entity<DocSequenceState>>,
     /// 右栏盒③文档弹窗状态（单文件序列，点击行时装配，供走查断言）。
@@ -635,10 +644,16 @@ impl SpecDetailPage {
         self.swimlane.as_ref()
     }
 
-    /// 任务详情弹窗目标（弹窗由 2.8 实现，本任务只写 state）。
+    /// 任务详情弹窗目标（节点点击写 state，2.8 装载并开窗）。
     #[must_use]
     pub fn task_dialog_target(&self) -> Option<&str> {
         self.task_dialog_target.as_deref()
+    }
+
+    /// 当前任务详情弹窗装配的详情卡（走查断言数据侧）。
+    #[must_use]
+    pub fn task_card(&self) -> Option<&forge_dispatch::studio_read::TaskDetailCard> {
+        self.task_dialog.current()
     }
 
     /// 任务流转弹窗目标（证据视图任务 pill 点击写 state）。
@@ -688,12 +703,88 @@ impl SpecDetailPage {
         });
     }
 
-    /// 证据视图任务 pill 点击：写流转弹窗目标 state（弹窗由 2.8 接线）。
+    /// 证据视图任务 pill 点击：写流转弹窗目标 state（2.8 接线开窗与写缝）。
     pub fn request_task_transition(&mut self, task_id: String, cx: &mut Context<Self>) {
         if self.transition_target.as_deref() != Some(task_id.as_str()) {
             self.transition_target = Some(task_id);
             cx.notify();
         }
+    }
+
+    /// 装载任务详情卡（缓存命中不重拉）：内核任务 id 反查 slug/local_id。
+    fn ensure_task_card(&mut self, task_id: &str) -> bool {
+        let Some(card) = self.spec.as_ref() else {
+            return false;
+        };
+        let Some(task) = card.tasks.iter().find(|task| task.id == task_id) else {
+            return false;
+        };
+        let (slug, local_id) = (task.slug.clone(), task.local_id.clone());
+        self.task_dialog
+            .load(&self.reader, &slug, &local_id, stderr_diag_sink())
+            .is_some()
+    }
+
+    /// 任务流转弹窗（ui-usage §3.2）：边表 = 本页写缝（人工面转中断一条边），确认经组合根写缝落内核写径。
+    fn open_task_transition_dialog(
+        &self,
+        task_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(card) = self.task_dialog.current() else {
+            return;
+        };
+        if card.query.task.task_id != task_id {
+            return;
+        }
+        let status = card.query.task.task_status;
+        let task_id = task_id.to_owned();
+        let label = format!("{}#{}", card.query.container_slug, card.query.task.local_id);
+        let write = self.write.clone();
+        let project_key = self.project_key.clone();
+        let page = cx.entity().downgrade();
+        let data = TransitionDialogData {
+            title: format!("状态流转 · task {label}").into(),
+            status_variant: task_status_variant(status.as_str()),
+            status_label: SharedString::from(status.as_str()),
+            checks: Vec::new(),
+            docs: Vec::new(),
+            edges: task_transition_edges(status),
+            on_confirm: Some(Rc::new(move |_, note, window, cx| {
+                let _ = note;
+                let Some(write) = write.as_ref() else {
+                    return;
+                };
+                match write.interrupt_task(&project_key, &task_id) {
+                    Ok(()) => {
+                        window.push_notification(
+                            Notification::success(format!("已流转 {label} → interrupted")),
+                            cx,
+                        );
+                        page.update(cx, |page: &mut SpecDetailPage, cx| {
+                            cx.emit(ShellStatus::Pending);
+                            page.task_dialog.invalidate();
+                            page.task_dialog_loaded = None;
+                            page.transition_target = None;
+                            page.transition_shown = None;
+                            page.reload(cx);
+                        })
+                        .ok();
+                    }
+                    Err(failure) => window.push_notification(
+                        Notification::error(format!("状态流转失败：{failure}")),
+                        cx,
+                    ),
+                }
+                window.close_dialog(cx);
+            })),
+            on_docs: None,
+        };
+        let state = TransitionDialogState::new(data, window, cx);
+        window.open_dialog(cx, move |_, window, cx| {
+            transition_dialog(&state, window, cx)
+        });
     }
 
     /// 证据 chip 点击 → 文档序列弹窗：序列 = 该 AC 全任务产物并集，从点中项开始。
@@ -944,6 +1035,43 @@ impl SpecDetailPage {
     }
 }
 
+/// 任务详情弹窗跳缝装配：状态 pill → 流转弹窗；依赖 / 修复来源 pill → 同页换弹窗目标。
+pub(crate) fn task_dialog_links(entity: &Entity<SpecDetailPage>) -> TaskDialogLinks {
+    let status_page = entity.downgrade();
+    let dep_page = entity.downgrade();
+    TaskDialogLinks {
+        on_status_pill: Rc::new(move |window: &mut Window, cx: &mut App| {
+            let _ = status_page.update(cx, |page: &mut SpecDetailPage, cx| {
+                let task_id = page
+                    .task_dialog
+                    .current()
+                    .map(|card| card.query.task.task_id.clone());
+                if let Some(task_id) = task_id {
+                    page.open_task_transition_dialog(&task_id, window, cx);
+                }
+            });
+        }),
+        on_dep_pill: Rc::new(
+            move |slug: &str, local_id: &str, _: &mut Window, cx: &mut App| {
+                let _ = dep_page.update(cx, |page: &mut SpecDetailPage, cx| {
+                    let target = page.spec.as_ref().and_then(|card| {
+                        card.tasks
+                            .iter()
+                            .find(|task| task.slug == slug && task.local_id == local_id)
+                            .map(|task| task.id.clone())
+                    });
+                    if let Some(target) = target
+                        && page.task_dialog_target.as_deref() != Some(target.as_str())
+                    {
+                        page.task_dialog_target = Some(target);
+                        cx.notify();
+                    }
+                });
+            },
+        ),
+    }
+}
+
 /// 页头（ui-usage §3）：标题 + `slug · 路线图 › 里程碑` + 待验收两按钮。
 fn page_head(cx: &App, page: &WeakEntity<SpecDetailPage>, card: &SpecDetailCard) -> AnyElement {
     let theme = cx.theme();
@@ -1157,16 +1285,6 @@ fn named_pill(
         .test_support()
         .flex_shrink_0()
         .child(pill(cx, variant, text))
-}
-
-/// 任务状态 pill 变体：completed 绿、blocked 红、其余中性（同 detail_data 口径）。
-#[must_use]
-fn task_status_variant(status: &str) -> PillVariant {
-    match status {
-        "completed" => PillVariant::Green,
-        "blocked" => PillVariant::Red,
-        _ => PillVariant::Gray,
-    }
 }
 
 /// AC 证据视图（ui-usage §3.2）：按 Goal 分块，块头 `G{n} · 标题` + 绿 pill
@@ -1908,6 +2026,28 @@ impl Render for SpecDetailPage {
             let page = cx.entity().downgrade();
             window.open_dialog(cx, move |_, window, cx| bug_dialog(&page, window, cx));
         }
+        // 任务详情弹窗（G4）：target 装载（同任务缓存不重拉）→ 无在开弹窗时开窗；
+        // 依赖 / 修复来源 pill 换 target 时内容闭包随页面 state 重读换绑（不发 NavTarget）。
+        if let Some(target) = self.task_dialog_target.clone()
+            && self.task_dialog_loaded.as_deref() != Some(target.as_str())
+        {
+            self.task_dialog_loaded = Some(target.clone());
+            if self.ensure_task_card(&target) && !window.has_active_dialog(cx) {
+                let page = cx.entity().downgrade();
+                window.open_dialog(cx, move |_, _, cx| task_dialog_of_page(&page, cx));
+            }
+        }
+        if let Some(target) = self.transition_target.clone()
+            && self.transition_shown.as_deref() != Some(target.as_str())
+        {
+            self.transition_shown = Some(target.clone());
+            if self.ensure_task_card(&target) {
+                if window.has_active_dialog(cx) {
+                    window.close_dialog(cx);
+                }
+                self.open_task_transition_dialog(&target, window, cx);
+            }
+        }
         let theme = cx.theme().clone();
         let page = cx.entity().downgrade();
         let card = self.spec.clone();
@@ -2121,7 +2261,10 @@ pub fn build(
             dag_task_ids: HashMap::new(),
             swimlane: None,
             task_dialog_target: None,
+            task_dialog: TaskDialogState::default(),
+            task_dialog_loaded: None,
             transition_target: None,
+            transition_shown: None,
             evidence_docs: None,
             ins_doc: None,
             bug_cache: new_detail_cache(),

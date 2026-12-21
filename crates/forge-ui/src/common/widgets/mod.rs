@@ -34,7 +34,6 @@ pub use header::{
 pub use history::{HistoryEntry, HistoryLine, HistoryPill, HistoryVerdict, history_card};
 pub use kpi::{KpiCell, KpiClick, KpiTone, kpi_strip, kpi_strip_skeleton, kpi_tone_color};
 pub use multi_select::{MULTI_SELECT_LABEL_BUDGET, MultiSelectItem, multi_select, multi_select_label};
-pub use multi_select::{MULTI_SELECT_LABEL_BUDGET, MultiSelectItem, multi_select, multi_select_label};
 pub use note::{
     FloatingPanelCtl, FloatingPanelHandlers, FloatingPanelState, MouseHandler, NoteField,
     floating_note_panel,

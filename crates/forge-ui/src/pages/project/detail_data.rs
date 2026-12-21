@@ -4,7 +4,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use forge_dispatch::studio_read::{SpecDetailCard, SpecDetailInput, TaskCard};
+use forge_dispatch::studio_read::{
+    SpecDetailCard, SpecDetailInput, TaskCard, TaskDetailCard, TaskDetailCardInput,
+};
 
 use crate::common::highlight::{EdgeStatus, Kinship, NodeId};
 use crate::common::widgets::PillVariant;
@@ -55,6 +57,34 @@ pub fn load_spec_detail(
             report_degraded(
                 sink,
                 "load_spec_detail",
+                slug,
+                error.code(),
+                &error.to_string(),
+            );
+            DetailLoadFailure {
+                code: error.code(),
+                detail: error.to_string(),
+            }
+        })
+}
+
+/// 任务详情卡读面装配（G4）：内核 `query_task` 四节全开 + `task_detail` + 最新结算，
+/// 只在点开任务弹窗时调用（读面 1.1，本包装只上抛 typed 失败）。
+pub fn load_task_detail(
+    reader: &SharedReader,
+    slug: &str,
+    local_id: &str,
+    sink: &ReadDiagSink,
+) -> Result<TaskDetailCard, DetailLoadFailure> {
+    reader
+        .task_detail_card(&TaskDetailCardInput {
+            slug: slug.to_owned(),
+            local_id: local_id.to_owned(),
+        })
+        .map_err(|error| {
+            report_degraded(
+                sink,
+                "load_task_detail",
                 slug,
                 error.code(),
                 &error.to_string(),
