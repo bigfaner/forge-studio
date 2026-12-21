@@ -279,11 +279,14 @@ pub struct SpecCardPage {
 pub struct SpecNode {
     pub slug: String,
     pub status: String,
+    pub ac_done: u64,
+    pub ac_total: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MilestoneNode {
     pub id: String,
+    pub seq: i64,
     pub title: String,
     pub status: String,
     pub ac_done: u64,
@@ -303,6 +306,7 @@ pub struct RoadmapNode {
 pub struct ProjectTree {
     pub pending_count: u64,
     pub open_bug_count: u64,
+    pub bug_total: u64,
     pub spec_total: u64,
     pub roadmaps: Vec<RoadmapNode>,
     pub standalone_specs: Vec<SpecNode>,

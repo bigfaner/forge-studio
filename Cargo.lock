@@ -2179,6 +2179,7 @@ version = "0.5.0"
 dependencies = [
  "chrono",
  "forge-agents",
+ "forge-dispatch",
  "forge-infra",
  "forge-mcp",
  "forge-project",

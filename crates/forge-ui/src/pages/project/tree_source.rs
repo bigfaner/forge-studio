@@ -1,185 +1,107 @@
-//! 左树读面装配（studio-shell-common 5.1）：内核行 → `TreeRailModel`。
-//!
-//! 过渡口径：读模型 `project_tree` 未落地，本模块逐级调用内核服务面
-//! （`list_roadmaps` / `list_milestones` / `list_milestone_specs` / `list_specs`）
-//! 后整块替换；`list_specs` 无 AC 汇总字段，AC 计数经同连接的 goals/ACs
-//! 聚合查询补齐（done = 已完成 goal 名下的 AC 条数）。Bug 计数经 forge-project。
+//! 左树读面装配（studio-shell-common 5.1）：门面 `project_tree` 一次调用 → `TreeRailModel`。
+//! 过渡直查（逐级内核调用 + 同连接 AC 聚合）已删除；折叠与「每批 5 个」归 TreeRailState。
 
-use std::collections::HashMap;
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
 
-use forge_infra::ports::{SystemClock, SystemRunner};
-use forge_mcp::db::open_forge_db;
-use forge_project::repos::BugStatus;
-use forge_project::service::{BugService, BugStatsInput};
-use forge_spec::machines::{ObjectiveStatus, SpecStatus};
-use forge_spec::repos::SpecRow;
-use forge_spec::service::SpecService;
+use forge_dispatch::studio_read::{
+    ProjectTree, ProjectTreeInput, SqliteStudioReader, StudioReader,
+};
 
 use crate::common::wire::{MilestoneNode, RoadmapNode, SpecNode, TreeRailModel, TreeStatus};
 
-/// 内核状态 → 左树状态点与排序秩映射（秩映射本卡提供）。
+/// 共享库路径（与 forge-mcp `open_forge_db` 同一落点）。
 #[must_use]
-pub fn spec_status(status: SpecStatus) -> TreeStatus {
+pub fn forge_db_path(forge_root: &Path) -> PathBuf {
+    forge_root.join("db").join("forge").join("forge.db")
+}
+
+/// 内核状态原文 → 左树状态点。
+#[must_use]
+pub fn status_of(status: &str) -> TreeStatus {
     match status {
-        SpecStatus::AwaitingApproval | SpecStatus::AwaitingAcceptance => TreeStatus::Waiting,
-        SpecStatus::InProgress => TreeStatus::Running,
-        SpecStatus::Completed => TreeStatus::Completed,
-        // 已批准视同待开始，草稿 / 已废弃中性灰。
-        SpecStatus::Draft | SpecStatus::Approved | SpecStatus::Discarded => TreeStatus::Neutral,
+        "awaiting_approval" | "awaiting_acceptance" => TreeStatus::Waiting,
+        "in_progress" => TreeStatus::Running,
+        "completed" => TreeStatus::Completed,
+        _ => TreeStatus::Neutral,
     }
 }
 
+/// 读面单一入口：任一失败按默认值收敛（左树只装饰，不阻断首屏）。
 #[must_use]
-pub fn objective_status(status: ObjectiveStatus) -> TreeStatus {
-    match status {
-        ObjectiveStatus::AwaitingAcceptance => TreeStatus::Waiting,
-        ObjectiveStatus::InProgress => TreeStatus::Running,
-        ObjectiveStatus::Pending => TreeStatus::Neutral,
-        ObjectiveStatus::Completed => TreeStatus::Completed,
-    }
-}
-
-/// 读面单一入口：任一分项读失败按默认值收敛（左树只装饰，不阻断首屏）。
-#[must_use]
-pub fn load_tree_rail(forge_root: &Path, project_key: &str) -> TreeRailModel {
-    let mut model = TreeRailModel::default();
-    let Some(conn) = open_forge_db(forge_root, &SystemClock).ok() else {
-        return model;
+pub fn load_tree_rail(reader: &SqliteStudioReader, project_key: &str) -> TreeRailModel {
+    let input = ProjectTreeInput {
+        project_key: project_key.to_owned(),
     };
-    let specs = SpecService::from_shared(Arc::clone(&conn));
-    let ac_counts = spec_ac_counts(&specs, project_key);
-    fill_spec_zones(&specs, &mut model, project_key, &ac_counts);
-    fill_roadmap_zone(&specs, &mut model, project_key, &ac_counts);
-    let bugs = BugService::from_parts(
-        Arc::clone(&conn),
-        Arc::new(SystemRunner),
-        Arc::new(SystemClock),
-    );
-    if let Ok(stats) = bugs.bug_stats(&BugStatsInput {
-        project_key,
-        status: &[],
-        search: None,
-        error_types: &[],
-        recurrence_only: None,
-    }) {
-        model.ledger_total = stats.by_status.values().sum();
-        model.ledger_open = stats.by_status.get(&BugStatus::Open).copied().unwrap_or(0);
-    }
-    model
+    reader
+        .project_tree(&input)
+        .map_or_else(|_| TreeRailModel::default(), |tree| model_of(&tree))
 }
 
-/// 第一 / 三区：概览计数行与独立 Spec 清单。
-fn fill_spec_zones(
-    specs: &SpecService,
-    model: &mut TreeRailModel,
-    project_key: &str,
-    ac_counts: &HashMap<String, (u64, u64)>,
-) {
-    let Ok(rows) = specs.list_specs(project_key, None) else {
-        return;
-    };
-    model.overview_specs = rows.len() as u64;
-    model.overview_pending = rows
-        .iter()
-        .filter(|row| {
-            matches!(
-                row.status,
-                SpecStatus::AwaitingApproval | SpecStatus::AwaitingAcceptance
-            )
-        })
-        .count() as u64;
-    model.standalone = rows
-        .iter()
-        .filter(|row| row.milestone_id.is_none())
-        .map(|row| spec_node(row, ac_counts))
-        .collect();
-}
-
-/// 第二区：Roadmap → 里程碑 → Spec 三级树。
-fn fill_roadmap_zone(
-    specs: &SpecService,
-    model: &mut TreeRailModel,
-    project_key: &str,
-    ac_counts: &HashMap<String, (u64, u64)>,
-) {
-    if let Ok(roadmaps) = specs.list_roadmaps(project_key) {
-        model.roadmaps = roadmaps
+fn model_of(tree: &ProjectTree) -> TreeRailModel {
+    let mut overview_pending = 0u64;
+    let mut roadmaps = Vec::with_capacity(tree.roadmaps.len());
+    for roadmap in &tree.roadmaps {
+        let milestones = roadmap
+            .milestones
             .iter()
-            .filter_map(|roadmap| roadmap_node(specs, roadmap, ac_counts))
+            .map(|milestone| {
+                overview_pending += count_waiting(
+                    &milestone
+                        .specs
+                        .iter()
+                        .map(|spec| spec.status.as_str())
+                        .collect::<Vec<_>>(),
+                );
+                MilestoneNode {
+                    id: milestone.id.clone(),
+                    seq: milestone.seq,
+                    title: milestone.title.clone(),
+                    status: status_of(&milestone.status),
+                    specs: milestone.specs.iter().map(spec_node_of).collect(),
+                }
+            })
             .collect();
-    }
-}
-
-fn roadmap_node(
-    specs: &SpecService,
-    row: &forge_spec::repos::RoadmapRow,
-    ac_counts: &HashMap<String, (u64, u64)>,
-) -> Option<RoadmapNode> {
-    let milestones = specs.list_milestones(&row.id).ok()?;
-    let mut nodes = Vec::new();
-    for milestone in milestones {
-        let milestone_specs = specs.list_milestone_specs(&milestone.id).ok()?;
-        nodes.push(MilestoneNode {
-            id: milestone.id.clone(),
-            seq: milestone.seq,
-            title: milestone.title.clone(),
-            status: objective_status(milestone.status),
-            specs: milestone_specs
-                .iter()
-                .map(|spec| spec_node(spec, ac_counts))
-                .collect(),
+        roadmaps.push(RoadmapNode {
+            slug: roadmap.slug.clone(),
+            status: status_of(&roadmap.status),
+            milestones,
         });
     }
-    Some(RoadmapNode {
-        slug: row.slug.clone(),
-        status: objective_status(row.status),
-        milestones: nodes,
-    })
-}
-
-fn spec_node(row: &SpecRow, ac_counts: &HashMap<String, (u64, u64)>) -> SpecNode {
-    let (ac_done, ac_total) = ac_counts.get(&row.id).copied().unwrap_or((0, 0));
-    SpecNode {
-        slug: row.slug.clone(),
-        status: spec_status(row.status),
-        ac_done,
-        ac_total,
+    let standalone: Vec<SpecNode> = tree.standalone_specs.iter().map(spec_node_of).collect();
+    overview_pending += count_waiting(
+        &tree
+            .standalone_specs
+            .iter()
+            .map(|spec| spec.status.as_str())
+            .collect::<Vec<_>>(),
+    );
+    TreeRailModel {
+        overview_pending,
+        overview_specs: tree.spec_total,
+        ledger_open: tree.open_bug_count,
+        ledger_total: tree.bug_total,
+        roadmaps,
+        standalone,
     }
 }
 
-/// 同连接聚合查询：每 spec 的（AC 总数，已完成 goal 名下 AC 数）。
-/// `list_specs` 无 AC 汇总字段（设计 §7 数据缺口），落地后整块替换。
-fn spec_ac_counts(specs: &SpecService, project_key: &str) -> HashMap<String, (u64, u64)> {
-    let conn = specs.shared_conn();
-    let Ok(guard) = conn.lock() else {
-        return HashMap::new();
-    };
-    let Ok(mut statement) = guard.prepare(
-        "SELECT s.id,
-            (SELECT COUNT(*) FROM spec_goals g JOIN spec_acs a ON a.goal_id = g.id
-              WHERE g.spec_id = s.id) AS ac_total,
-            (SELECT COUNT(*) FROM spec_goals g JOIN spec_acs a ON a.goal_id = g.id
-              WHERE g.spec_id = s.id AND g.goal_status = 'completed') AS ac_done
-         FROM spec_specs s WHERE s.project_key = ?1",
-    ) else {
-        return HashMap::new();
-    };
-    statement
-        .query_map([project_key], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                (
-                    u64::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
-                    u64::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
-                ),
-            ))
-        })
-        .map_or_else(
-            |_| HashMap::new(),
-            |rows| rows.filter_map(Result::ok).collect(),
-        )
+fn spec_node_of(spec: &forge_dispatch::studio_read::SpecNode) -> SpecNode {
+    SpecNode {
+        slug: spec.slug.clone(),
+        status: status_of(&spec.status),
+        ac_done: spec.ac_done,
+        ac_total: spec.ac_total,
+    }
+}
+
+fn count_waiting(statuses: &[&str]) -> u64 {
+    u64::try_from(
+        statuses
+            .iter()
+            .filter(|status| **status == "awaiting_approval" || **status == "awaiting_acceptance")
+            .count(),
+    )
+    .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -188,7 +110,9 @@ mod tests {
 
     use chrono::Utc;
     use forge_infra::ports::{Clock, CommandRunner, RunError, RunOutput};
+    use forge_project::service::{BugService, RecordBugInput, SessionContext};
     use forge_spec::doc_writer::FsDocWriter;
+    use forge_spec::machines::SpecStatus;
     use forge_spec::milestone::CreateMilestoneInput;
     use forge_spec::roadmap::CreateRoadmapInput;
     use forge_spec::service::SpecService;
@@ -200,6 +124,15 @@ mod tests {
     impl Clock for TestClock {
         fn now(&self) -> chrono::DateTime<Utc> {
             Utc::now()
+        }
+    }
+
+    /// 步进时钟：每次取时 +1 分钟，保证夹具行 `(created_at, id)` 排序可判定。
+    struct SteppedClock(std::sync::atomic::AtomicI64);
+    impl Clock for SteppedClock {
+        fn now(&self) -> chrono::DateTime<Utc> {
+            let step = self.0.fetch_add(60, std::sync::atomic::Ordering::Relaxed);
+            Utc::now() + chrono::Duration::seconds(step)
         }
     }
 
@@ -231,7 +164,8 @@ mod tests {
 
     /// 临时库夹具：2 Roadmap / 里程碑 / Spec（含独立 Spec）经生产写径构造。
     fn fixture(root: &Path) {
-        let conn = open_forge_db(root, &TestClock).expect("建库");
+        let clock = SteppedClock(std::sync::atomic::AtomicI64::new(0));
+        let conn = forge_mcp::db::open_forge_db(root, &TestClock).expect("建库");
         let specs = SpecService::from_shared(Arc::clone(&conn));
         let writer = FsDocWriter {
             project_root: root.join("project"),
@@ -245,7 +179,7 @@ mod tests {
                     brief: None,
                     ac_entries: None,
                 },
-                TestClock.now(),
+                clock.now(),
             )
             .expect("建 roadmap-a");
         let rm_b = specs
@@ -257,7 +191,7 @@ mod tests {
                     brief: None,
                     ac_entries: None,
                 },
-                TestClock.now(),
+                clock.now(),
             )
             .expect("建 roadmap-b");
         let ms_a = specs
@@ -268,7 +202,7 @@ mod tests {
                     brief: None,
                     ac_entries: None,
                 },
-                TestClock.now(),
+                clock.now(),
             )
             .expect("建里程碑");
         specs
@@ -279,31 +213,22 @@ mod tests {
                     brief: None,
                     ac_entries: None,
                 },
-                TestClock.now(),
+                clock.now(),
             )
             .expect("建里程碑乙一");
+        for (slug, milestone) in [
+            ("spec-linked-a", Some(ms_a.id.as_str())),
+            ("spec-linked-b", Some(ms_a.id.as_str())),
+            ("spec-standalone", None),
+        ] {
+            specs
+                .create_spec(&spec_with_acs(slug, milestone), &writer, clock.now())
+                .expect("建 spec");
+        }
+    }
 
-        specs
-            .create_spec(
-                &spec_with_acs("spec-linked-a", Some(&ms_a.id)),
-                &writer,
-                TestClock.now(),
-            )
-            .expect("建挂链 spec");
-        specs
-            .create_spec(
-                &spec_with_acs("spec-linked-b", Some(&ms_a.id)),
-                &writer,
-                TestClock.now(),
-            )
-            .expect("建挂链 spec");
-        specs
-            .create_spec(
-                &spec_with_acs("spec-standalone", None),
-                &writer,
-                TestClock.now(),
-            )
-            .expect("建独立 spec");
+    fn reader_of(root: &Path) -> SqliteStudioReader {
+        SqliteStudioReader::new(forge_db_path(root))
     }
 
     #[test]
@@ -311,7 +236,7 @@ mod tests {
         let root = tempfile::tempdir().expect("临时根");
         fixture(root.path());
 
-        let model = load_tree_rail(root.path(), "proj-a");
+        let model = load_tree_rail(&reader_of(root.path()), "proj-a");
         assert_eq!(model.roadmaps.len(), 2, "两条 roadmap 三级树");
         let roadmap_a = model
             .roadmaps
@@ -330,8 +255,8 @@ mod tests {
                 .iter()
                 .map(|spec| spec.slug.as_str())
                 .collect::<Vec<_>>(),
-            vec!["spec-linked-a", "spec-linked-b"],
-            "里程碑下挂其归属 specs"
+            vec!["spec-linked-b", "spec-linked-a"],
+            "同秩按 created_at DESC 固定排序（b 后建在前）"
         );
         assert_eq!(roadmap_b.milestones.len(), 1);
         assert_eq!(model.standalone.len(), 1);
@@ -345,12 +270,11 @@ mod tests {
     fn ac_counts_and_status_mapping_flow_into_nodes() {
         let root = tempfile::tempdir().expect("临时根");
         fixture(root.path());
-        let conn = open_forge_db(root.path(), &TestClock).expect("开库");
+        let conn = forge_mcp::db::open_forge_db(root.path(), &TestClock).expect("开库");
         let specs = SpecService::from_shared(Arc::clone(&conn));
         let writer = FsDocWriter {
             project_root: root.path().join("project"),
         };
-        // spec-linked-a 流转到待评审（琥珀、秩 0），spec-linked-b 保持草稿。
         specs
             .transition_spec(
                 &TransitionSpecInput {
@@ -365,7 +289,7 @@ mod tests {
             )
             .expect("流转 spec");
 
-        let model = load_tree_rail(root.path(), "proj-a");
+        let model = load_tree_rail(&reader_of(root.path()), "proj-a");
         let ms = &model
             .roadmaps
             .iter()
@@ -373,7 +297,7 @@ mod tests {
             .expect("roadmap-a 节点")
             .milestones[0];
         assert_eq!(ms.ac_total(), 6, "两挂链 spec 各 3 条 AC");
-        assert_eq!(ms.ac_done(), 0, "无已完成 goal");
+        assert_eq!(ms.ac_done(), 0, "无达标 AC");
         assert_eq!(ms.specs[0].slug, "spec-linked-a", "待评审秩 0 排前");
         assert_eq!(ms.specs[0].status, TreeStatus::Waiting);
         assert_eq!(ms.specs[1].status, TreeStatus::Neutral);
@@ -381,7 +305,7 @@ mod tests {
     }
 
     fn seed_project_row(root: &Path, key: &str) {
-        open_forge_db(root, &TestClock)
+        forge_mcp::db::open_forge_db(root, &TestClock)
             .expect("开库")
             .lock()
             .expect("连接锁")
@@ -398,11 +322,11 @@ mod tests {
         let root = tempfile::tempdir().expect("临时根");
         fixture(root.path());
         seed_project_row(root.path(), "proj-a");
-        let conn = open_forge_db(root.path(), &TestClock).expect("开库");
+        let conn = forge_mcp::db::open_forge_db(root.path(), &TestClock).expect("开库");
         let bugs =
             BugService::from_parts(Arc::clone(&conn), Arc::new(FailRunner), Arc::new(TestClock));
         bugs.record_bug(
-            &forge_project::service::RecordBugInput {
+            &RecordBugInput {
                 project_key: "proj-a".to_owned(),
                 summary: "开放缺陷".to_owned(),
                 bug_desc: "描述".to_owned(),
@@ -415,11 +339,11 @@ mod tests {
                 source_task_id: None,
                 container_slug: None,
             },
-            &forge_project::service::SessionContext::default(),
+            &SessionContext::default(),
         )
         .expect("记 bug");
 
-        let model = load_tree_rail(root.path(), "proj-a");
+        let model = load_tree_rail(&reader_of(root.path()), "proj-a");
         assert_eq!(model.ledger_open, 1);
         assert_eq!(model.ledger_total, 1);
     }
@@ -427,15 +351,15 @@ mod tests {
     #[test]
     fn empty_database_yields_default_model() {
         let root = tempfile::tempdir().expect("临时根");
-        open_forge_db(root.path(), &TestClock).expect("建库");
-        let model = load_tree_rail(root.path(), "proj-a");
+        forge_mcp::db::open_forge_db(root.path(), &TestClock).expect("建库");
+        let model = load_tree_rail(&reader_of(root.path()), "proj-a");
         assert_eq!(model, TreeRailModel::default());
     }
 
     #[test]
     fn missing_database_yields_default_model() {
         let root = tempfile::tempdir().expect("临时根");
-        let model = load_tree_rail(&root.path().join("none"), "proj-a");
+        let model = load_tree_rail(&reader_of(&root.path().join("none")), "proj-a");
         assert_eq!(model, TreeRailModel::default());
     }
 }

@@ -197,6 +197,39 @@ fn forge_mcp_dependency_on_forbidden_internal_crate_is_rejected() {
 }
 
 #[test]
+fn forge_ui_forge_dispatch_edge_is_allowed() {
+    let f = Fixture::compliant();
+    let forge_ui = f
+        .packages
+        .iter()
+        .find(|pkg| pkg.name == "forge-ui")
+        .expect("forge-ui fixture");
+    assert!(
+        forge_ui
+            .dependencies
+            .iter()
+            .any(|dep| dep.name == "forge-dispatch"),
+        "登记清单应含 forge-ui → forge-dispatch 读面边"
+    );
+    assert_eq!(check_workspace(&f.metadata()), Vec::new());
+}
+
+#[test]
+fn forge_ui_dependency_outside_allowlist_is_rejected() {
+    let mut f = Fixture::compliant();
+    f.pkg_mut("forge-ui").dependencies.push(DepMeta {
+        name: "forge-cli".to_owned(),
+        kind: None,
+        features: Vec::new(),
+    });
+
+    let diags = check_workspace(&f.metadata());
+    assert!(diags.iter().any(|d| d.rule == BOUNDARIES
+        && d.location == "crates/forge-ui/Cargo.toml"
+        && d.message.contains("forge-cli")));
+}
+
+#[test]
 fn forbidden_internal_and_external_deps_cover_normal_dev_and_build() {
     let mut f = Fixture::compliant();
     f.pkg_mut("forge-db").dependencies.push(DepMeta {

@@ -1,0 +1,896 @@
+//! studio_read 十读模型集成测：真实临时库（四域）+ 小规模夹具，逐读模型断言
+//! 字段齐全、固定排序与分页 total；attempt 流经生产写径造数（claim_step →
+//! worker_started → submit），Bug 行因 forge-project 边不可达按 tree_source 先例直插。
+
+#![expect(clippy::expect_used, reason = "集成测试夹具：expect 失败即测试失败")]
+#![expect(clippy::panic, reason = "集成测试断言失败以 panic 表达")]
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use chrono::{DateTime, Utc};
+use forge_dispatch::claim::{ClaimReceipt, ClaimStepInput, claim_step};
+use forge_dispatch::events::{DispatchAppend, EventLog, EventType};
+use forge_dispatch::studio_read::{
+    AttemptPageInput, OverviewInput, ProjectInput, ProjectTreeInput, ReadError, RoadmapXrayInput,
+    ShellStatusInput, SpecCardsInput, SpecDetailInput, SqliteStudioReader, StudioReadInput,
+    StudioReader, WorkerDetailInput,
+};
+use forge_infra::ports::Clock;
+use forge_spec::doc_writer::FsDocWriter;
+use forge_spec::machines::{ObjectiveStatus, SpecStatus};
+use forge_spec::milestone::{AcEntryInput, CreateMilestoneInput, TransitionMilestoneInput};
+use forge_spec::roadmap::CreateRoadmapInput;
+use forge_spec::service::SpecService;
+use forge_spec::specs::{CreateSpecInput, GoalInput, TransitionActor, TransitionSpecInput};
+use forge_task::add::{AddTaskInput, add_task};
+
+mod support;
+
+use support::{FixedClock, open_forge_db};
+
+const KEY: &str = "proj-a";
+const OTHER_KEY: &str = "proj-b";
+const SESSION: &str = "claude-code:session-42";
+const COMMIT: &str = "abc1234567890";
+
+fn clock_at(rfc3339: &str) -> FixedClock {
+    FixedClock(
+        DateTime::parse_from_rfc3339(rfc3339)
+            .expect("fixed instant")
+            .with_timezone(&Utc),
+    )
+}
+
+struct Harness {
+    _dir: tempfile::TempDir,
+    shared: forge_db::SharedConn,
+    reader: SqliteStudioReader,
+    running_task_id: String,
+}
+
+fn lock(shared: &forge_db::SharedConn) -> std::sync::MutexGuard<'_, rusqlite::Connection> {
+    shared.lock().expect("conn lock")
+}
+
+/// project 域表在 forge-dispatch 无 service 面（无 forge-project 边），
+/// 夹具按共享库 v2 形制建表直插（tree_source seed_project_row 同先例）。
+fn seed_bug_table(conn: &rusqlite::Connection) {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS project_bugs (
+            id                 TEXT PRIMARY KEY,
+            project_key        TEXT NOT NULL,
+            summary            TEXT NOT NULL,
+            bug_desc           TEXT NOT NULL,
+            trigger_desc       TEXT NOT NULL,
+            expected           TEXT NOT NULL,
+            actual             TEXT NOT NULL,
+            suspected          TEXT,
+            error_type         TEXT,
+            bug_status         TEXT NOT NULL DEFAULT 'open',
+            commit_hash        TEXT,
+            worktree           TEXT,
+            branch             TEXT,
+            unresolved_reason  TEXT,
+            fix_approach       TEXT,
+            close_kind         TEXT,
+            close_reason       TEXT,
+            duplicate_of       TEXT,
+            source_task_id     TEXT,
+            recurrence_of      TEXT,
+            container_slug     TEXT,
+            report_session_id  TEXT,
+            fix_session_id     TEXT,
+            fixer              TEXT,
+            reporter           TEXT NOT NULL,
+            created_at         TEXT NOT NULL,
+            updated_at         TEXT NOT NULL
+        );",
+    )
+    .expect("seed project_bugs table");
+}
+
+fn seed_bug(
+    conn: &rusqlite::Connection,
+    project_key: &str,
+    bug_id: &str,
+    status: &str,
+    container_slug: &str,
+) {
+    conn.execute(
+        "INSERT INTO project_bugs (id, project_key, summary, bug_desc, trigger_desc, expected, actual, bug_status, container_slug, reporter, created_at, updated_at)
+         VALUES (?1, ?2, '摘要', '描述', '触发', '预期', '实际', ?3, ?4, 'tester', '2026-06-01T08:00:00.000Z', '2026-06-01T08:00:00.000Z')",
+        rusqlite::params![bug_id, project_key, status, container_slug],
+    )
+    .expect("seed bug row");
+}
+
+fn fixture() -> Harness {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("forge.db");
+    let shared = open_forge_db(&db_path);
+    {
+        let conn = lock(&shared);
+        seed_bug_table(&conn);
+        seed_bug(&conn, KEY, "bug-1", "open", "spec-linked-a");
+    }
+    let writer = FsDocWriter {
+        project_root: dir.path().to_path_buf(),
+    };
+    build_spec_chain(&shared, &writer);
+    let running_task_id = build_task_chain(&shared);
+    let reader = SqliteStudioReader::new(&db_path);
+    Harness {
+        _dir: dir,
+        shared,
+        reader,
+        running_task_id,
+    }
+}
+
+fn build_spec_chain(shared: &forge_db::SharedConn, writer: &FsDocWriter) {
+    let specs = SpecService::from_shared(Arc::clone(shared));
+    let at = |t: &str| clock_at(t).now();
+    let roadmap = specs
+        .create_roadmap(
+            &CreateRoadmapInput {
+                project_key: KEY.to_owned(),
+                slug: "roadmap-a".to_owned(),
+                title: "路线图甲".to_owned(),
+                brief: None,
+                ac_entries: Some(vec![roadmap_ac_entry("判据甲一")]),
+            },
+            at("2026-06-01T07:00:00.000Z"),
+        )
+        .expect("create roadmap");
+    let milestone = specs
+        .create_milestone(
+            &CreateMilestoneInput {
+                roadmap_id: roadmap.id.clone(),
+                title: "里程碑甲一".to_owned(),
+                brief: Some("里程碑简报".to_owned()),
+                ac_entries: Some(vec![milestone_ac_entry("判据甲一")]),
+            },
+            at("2026-06-01T07:10:00.000Z"),
+        )
+        .expect("create milestone");
+    for (slug, milestone_id) in [
+        ("spec-linked-a", Some(&milestone.id)),
+        ("spec-linked-b", Some(&milestone.id)),
+        ("spec-standalone", None),
+    ] {
+        specs
+            .create_spec(
+                &CreateSpecInput {
+                    project_key: KEY.to_owned(),
+                    slug: slug.to_owned(),
+                    title: format!("规格 {slug}"),
+                    tiers: None,
+                    goals: vec![GoalInput {
+                        title: "G1".to_owned(),
+                        brief: None,
+                        acs: vec![ac_criterion(slug)],
+                    }],
+                    doc_rel_path: None,
+                    doc_content: None,
+                    milestone_id: milestone_id.cloned(),
+                },
+                writer,
+                at("2026-06-01T07:20:00.000Z"),
+            )
+            .expect("create spec");
+    }
+    specs
+        .transition_spec(
+            &TransitionSpecInput {
+                project_key: KEY.to_owned(),
+                slug: "spec-linked-a".to_owned(),
+                to: SpecStatus::AwaitingApproval,
+                note: None,
+                actor: TransitionActor::PluginTool,
+            },
+            writer,
+            at("2026-06-01T07:30:00.000Z"),
+        )
+        .expect("transition spec");
+}
+
+fn roadmap_ac_entry(criterion: &str) -> forge_spec::roadmap::AcEntryInput {
+    forge_spec::roadmap::AcEntryInput {
+        id: None,
+        criterion: criterion.to_owned(),
+        address: None,
+    }
+}
+
+fn milestone_ac_entry(criterion: &str) -> AcEntryInput {
+    AcEntryInput {
+        id: None,
+        criterion: criterion.to_owned(),
+        address: None,
+    }
+}
+
+fn ac_criterion(slug: &str) -> String {
+    match slug {
+        "spec-linked-a" => "判据甲一".to_owned(),
+        "spec-linked-b" => "判据乙一".to_owned(),
+        _ => "判据独一".to_owned(),
+    }
+}
+
+fn add_task_at(
+    shared: &forge_db::SharedConn,
+    clock: &FixedClock,
+    slug: &str,
+    local_title: &str,
+    criterion: Option<&str>,
+) -> forge_task::add::AddTaskResult {
+    let guard = lock(shared);
+    let ac_json = criterion.map(|criterion| serde_json::json!([criterion]).to_string());
+    add_task(
+        &guard,
+        clock,
+        &AddTaskInput {
+            project_key: KEY,
+            slug,
+            title: local_title,
+            brief: Some("夹具简报"),
+            acceptance_criteria_json: ac_json.as_deref(),
+            priority: None,
+            tiers_json: None,
+            scope_json: None,
+            context_json: None,
+            depends_on: &[],
+            source_task: None,
+            block_source: false,
+        },
+    )
+    .expect("add fixture task")
+}
+
+fn claim(
+    shared: &forge_db::SharedConn,
+    clock: &FixedClock,
+    slug: &str,
+) -> forge_dispatch::claim::ClaimedReceipt {
+    let mut guard = lock(shared);
+    let receipt = claim_step(
+        &mut guard,
+        clock,
+        &ClaimStepInput {
+            project_key: KEY,
+            slug,
+            session_id: SESSION,
+        },
+    )
+    .expect("claim step");
+    match receipt {
+        ClaimReceipt::Claimed(claimed) => claimed,
+        other => panic!("expected Claimed, got {other:?}"),
+    }
+}
+
+fn settled_event(
+    shared: &forge_db::SharedConn,
+    clock: &FixedClock,
+    attempt_id: &str,
+    local_id: &str,
+) {
+    let guard = lock(shared);
+    EventLog::new(&guard, clock)
+        .append(&DispatchAppend {
+            project_key: KEY.to_owned(),
+            slug: Some("spec-linked-a".to_owned()),
+            event_type: EventType::AttemptSettled,
+            entity_id: Some(attempt_id.to_owned()),
+            session_id: Some(SESSION.to_owned()),
+            payload: serde_json::json!({
+                "task_id": attempt_id,
+                "local_id": local_id,
+                "terminal_status": "completed"
+            }),
+        })
+        .expect("append attempt.settled");
+}
+
+fn worker_started(
+    shared: &forge_db::SharedConn,
+    clock: &FixedClock,
+    attempt_id: &str,
+    worker: &str,
+) {
+    let guard = lock(shared);
+    EventLog::new(&guard, clock)
+        .append(&DispatchAppend {
+            project_key: KEY.to_owned(),
+            slug: Some("spec-linked-a".to_owned()),
+            event_type: EventType::AttemptWorkerStarted,
+            entity_id: Some(attempt_id.to_owned()),
+            session_id: Some(SESSION.to_owned()),
+            payload: serde_json::json!({ "worker_id": worker }),
+        })
+        .expect("append worker_started");
+}
+
+fn submit_success(shared: &forge_db::SharedConn, clock: &FixedClock, slug: &str, local_id: &str) {
+    let mut guard = lock(shared);
+    let ac_json: String = guard
+        .query_row(
+            "SELECT IFNULL(ac_json, '[]') FROM task_tasks WHERE project_key = ?1 AND slug = ?2 AND local_id = ?3",
+            rusqlite::params![KEY, slug, local_id],
+            |row| row.get(0),
+        )
+        .expect("task ac_json");
+    let criteria: Vec<String> = serde_json::from_str(&ac_json).expect("ac_json shape");
+    let ac_results = serde_json::json!(
+        criteria
+            .iter()
+            .map(|criterion| serde_json::json!({ "criterion": criterion, "met": true }))
+            .collect::<Vec<_>>()
+    )
+    .to_string();
+    forge_task::submit::submit(
+        &mut guard,
+        clock,
+        &forge_task::submit::SubmitInput {
+            project_key: KEY,
+            slug,
+            local_id,
+            result: forge_task::submit::SubmitResult::Success,
+            summary: Some("夹具结算"),
+            blocked: None,
+            ac_results_json: Some(&ac_results),
+            commit_hash: Some(COMMIT),
+            files: None,
+            file_groups: None,
+            gates: Some(forge_task::submit::SettlementGates {
+                compile: Some(true),
+                fmt: Some(true),
+                lint: Some(true),
+                test: Some(true),
+                coverage: None,
+            }),
+            evidence: None,
+            evidence_debt: None,
+            checkout_root: None,
+            session_id: Some(SESSION),
+        },
+    )
+    .expect("submit fixture task");
+}
+
+fn build_task_chain(shared: &forge_db::SharedConn) -> String {
+    let t1 = clock_at("2026-06-01T08:00:00.000Z");
+    let t2 = clock_at("2026-06-01T09:00:00.000Z");
+    let t3 = clock_at("2026-06-01T10:00:00.000Z");
+    let t4 = clock_at("2026-06-01T11:00:00.000Z");
+    let t5 = clock_at("2026-06-01T12:00:00.000Z");
+    let t6 = clock_at("2026-06-01T13:00:00.000Z");
+    add_task_at(shared, &t1, "spec-linked-a", "任务甲一", Some("判据甲一"));
+    add_task_at(shared, &t2, "spec-linked-a", "任务甲二", None);
+    add_task_at(shared, &t3, "spec-linked-b", "任务乙一", Some("判据乙一"));
+
+    let attempt_1 = claim(shared, &t4, "spec-linked-a");
+    worker_started(shared, &t4, attempt_1.attempt_id.as_str(), "w1");
+    submit_success(shared, &t5, "spec-linked-a", "1.1");
+    settled_event(shared, &t5, attempt_1.attempt_id.as_str(), "1.1");
+
+    let attempt_2 = claim(shared, &t6, "spec-linked-a");
+    worker_started(shared, &t6, attempt_2.attempt_id.as_str(), "w2");
+    attempt_2.task_id
+}
+
+#[test]
+fn shell_status_aggregates_counts_per_project() {
+    let fx = fixture();
+    let status = fx
+        .reader
+        .shell_status(&ShellStatusInput {
+            project_keys: vec![KEY.to_owned(), OTHER_KEY.to_owned()],
+        })
+        .expect("shell_status");
+    assert_eq!(status.projects.len(), 2);
+    assert_eq!(status.projects[0].project_key, KEY);
+    assert_eq!(status.projects[0].open_bugs, 1);
+    assert_eq!(status.projects[0].running_workers, 1);
+    assert_eq!(status.projects[0].pending, 0);
+    assert_eq!(status.projects[1].open_bugs, 0);
+    assert_eq!(status.pending_total, 0);
+    assert_eq!(status.workers_running, 1);
+    assert_eq!(status.max_slots, 4);
+}
+
+#[test]
+fn shell_pending_matches_spec_service_awaiting_items() {
+    let fx = fixture();
+    {
+        let specs = SpecService::from_shared(Arc::clone(&fx.shared));
+        let at = |t: &str| clock_at(t).now();
+        specs
+            .transition_milestone(
+                &TransitionMilestoneInput {
+                    milestone_id: milestone_id(&fx),
+                    to: ObjectiveStatus::AwaitingAcceptance,
+                    note: None,
+                    actor: TransitionActor::PluginTool,
+                },
+                at("2026-06-01T14:00:00.000Z"),
+            )
+            .expect("acceptance milestone");
+    }
+    let status = fx
+        .reader
+        .shell_status(&ShellStatusInput {
+            project_keys: vec![KEY.to_owned()],
+        })
+        .expect("shell_status");
+    let awaiting = SpecService::from_shared(Arc::clone(&fx.shared))
+        .list_awaiting_acceptance(KEY)
+        .expect("awaiting items");
+    assert_eq!(
+        u64::try_from(awaiting.len()).unwrap_or(u64::MAX),
+        status.pending_total
+    );
+    assert_eq!(awaiting.len(), 1);
+}
+
+fn milestone_id(fx: &Harness) -> String {
+    let guard = lock(&fx.shared);
+    guard
+        .query_row(
+            "SELECT id FROM spec_milestones WHERE title = '里程碑甲一'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .expect("milestone id")
+}
+
+#[test]
+fn overview_summary_assembles_five_kpis_in_one_call() {
+    let fx = fixture();
+    let summary = fx
+        .reader
+        .overview_summary(&OverviewInput {
+            project_key: KEY.to_owned(),
+        })
+        .expect("overview_summary");
+    assert_eq!(summary.pending_decisions, 0);
+    assert_eq!(summary.awaiting_acceptance_specs, 0);
+    assert_eq!(summary.ac_met, 1);
+    assert_eq!(summary.ac_total, 3);
+    assert_eq!(summary.open_bugs, 1);
+    assert_eq!(summary.running_workers, 1);
+    assert_eq!(summary.max_slots, 4);
+}
+
+#[test]
+fn spec_cards_page_sorts_unfinished_first_with_totals() {
+    let fx = fixture();
+    let page = fx
+        .reader
+        .spec_cards(&SpecCardsInput {
+            project_key: KEY.to_owned(),
+            milestone_id: None,
+            offset: 0,
+            limit: 10,
+        })
+        .expect("spec_cards");
+    assert_eq!(page.total, 3);
+    assert_eq!(page.rows[0].slug, "spec-linked-a");
+    assert_eq!(page.rows[0].status, "awaiting_approval");
+    assert_eq!(page.rows[0].roadmap_slug.as_deref(), Some("roadmap-a"));
+    assert_eq!(page.rows[0].milestone_title.as_deref(), Some("里程碑甲一"));
+    assert_eq!(page.rows[0].tasks_done, 1);
+    assert_eq!(page.rows[0].tasks_total, 2);
+    assert_eq!(page.rows[0].ac_met, 1);
+    assert_eq!(page.rows[0].ac_total, 1);
+    assert_eq!(page.rows[1].status, "draft");
+
+    let filtered = fx
+        .reader
+        .spec_cards(&SpecCardsInput {
+            project_key: KEY.to_owned(),
+            milestone_id: Some(milestone_id(&fx)),
+            offset: 0,
+            limit: 10,
+        })
+        .expect("spec_cards filtered");
+    assert_eq!(filtered.total, 2);
+
+    let window = fx
+        .reader
+        .spec_cards(&SpecCardsInput {
+            project_key: KEY.to_owned(),
+            milestone_id: None,
+            offset: 2,
+            limit: 10,
+        })
+        .expect("spec_cards window");
+    assert_eq!(window.total, 3);
+    assert_eq!(window.rows.len(), 1);
+}
+
+#[test]
+fn project_tree_returns_full_tree_with_counts() {
+    let fx = fixture();
+    let tree = fx
+        .reader
+        .project_tree(&ProjectTreeInput {
+            project_key: KEY.to_owned(),
+        })
+        .expect("project_tree");
+    assert_eq!(tree.pending_count, 0);
+    assert_eq!(tree.open_bug_count, 1);
+    assert_eq!(tree.bug_total, 1);
+    assert_eq!(tree.spec_total, 3);
+    assert_eq!(tree.roadmaps.len(), 1);
+    let roadmap = &tree.roadmaps[0];
+    assert_eq!(roadmap.slug, "roadmap-a");
+    assert_eq!(roadmap.milestones.len(), 1);
+    let milestone = &roadmap.milestones[0];
+    assert_eq!(milestone.ac_done, 1);
+    assert_eq!(milestone.ac_total, 2);
+    assert_eq!(
+        milestone
+            .specs
+            .iter()
+            .map(|spec| spec.slug.as_str())
+            .collect::<Vec<_>>(),
+        ["spec-linked-a", "spec-linked-b"]
+    );
+    assert_eq!(milestone.specs[0].ac_total, 1);
+    assert_eq!(milestone.specs[0].ac_done, 1);
+    assert_eq!(milestone.specs[1].ac_done, 0);
+    assert_eq!(tree.standalone_specs.len(), 1);
+    assert_eq!(tree.standalone_specs[0].slug, "spec-standalone");
+}
+
+#[test]
+fn roadmap_xray_assembles_acs_specs_tasks_and_history() {
+    let fx = fixture();
+    let xray = fx
+        .reader
+        .roadmap_xray(&RoadmapXrayInput {
+            roadmap_slug: "roadmap-a".to_owned(),
+        })
+        .expect("roadmap_xray");
+    assert_eq!(xray.roadmap.slug, "roadmap-a");
+    assert_eq!(xray.roadmap.product_acs.len(), 1);
+    assert!(xray.roadmap.product_acs[0].met);
+    assert_eq!(xray.milestones.len(), 1);
+    let module = &xray.milestones[0].module_acs[0];
+    assert!(module.met);
+    assert_eq!(module.spec_slugs, vec!["spec-linked-a".to_owned()]);
+    assert_eq!(xray.specs.len(), 2);
+    assert_eq!(xray.specs[0].slug, "spec-linked-a");
+    assert!(xray.specs[0].acs[0].met);
+    assert!(!xray.specs[1].acs[0].met);
+    assert_eq!(xray.tasks.len(), 3);
+    assert_eq!(xray.tasks[0].status, "in_progress");
+    assert_eq!(
+        xray.tasks
+            .iter()
+            .filter(|task| task.ac_ids.len() == 1)
+            .count(),
+        2
+    );
+    assert_eq!(xray.counts.product_acs, 1);
+    assert_eq!(xray.counts.milestones, 1);
+    assert_eq!(xray.counts.specs, 2);
+    assert_eq!(xray.counts.tasks, 3);
+    assert!(
+        xray.history
+            .iter()
+            .any(|row| row.entity_kind == "spec" && row.to_status == "awaiting_approval")
+    );
+}
+
+#[test]
+fn milestone_view_bundles_bugs_and_progress() {
+    let fx = fixture();
+    let view = fx
+        .reader
+        .milestone_view(&fx_reader_milestone_input(&fx))
+        .expect("milestone_view");
+    assert_eq!(view.milestone.title, "里程碑甲一");
+    assert_eq!(view.milestone.note.as_deref(), Some("里程碑简报"));
+    assert_eq!(view.milestone.roadmap_slug, "roadmap-a");
+    assert_eq!(view.milestone.ac_done, 1);
+    assert_eq!(view.milestone.ac_total, 1);
+    assert!(view.product_acs[0].met);
+    assert!(view.module_acs[0].met);
+    let progress = &view.module_acs[0].spec_progress[0];
+    assert_eq!(progress.slug, "spec-linked-a");
+    assert_eq!(progress.ac_met, 1);
+    assert_eq!(progress.tasks_done, 1);
+    assert_eq!(progress.tasks_total, 2);
+    assert_eq!(view.bugs.len(), 1);
+    assert_eq!(view.bugs[0].id, "bug-1");
+    assert_eq!(view.bugs[0].bug_status, "open");
+    assert_eq!(
+        view.bugs[0].container_slug.as_deref(),
+        Some("spec-linked-a")
+    );
+    assert_eq!(view.history.len(), 2, "spec 流转行 + 链式开工的里程碑行");
+    assert!(
+        view.history
+            .iter()
+            .any(|row| row.entity_kind == "milestone" && row.to_status == "in_progress")
+    );
+    assert!(
+        view.history
+            .iter()
+            .any(|row| row.entity_kind == "spec" && row.to_status == "awaiting_approval")
+    );
+}
+
+fn fx_reader_milestone_input(fx: &Harness) -> forge_dispatch::studio_read::MilestoneViewInput {
+    forge_dispatch::studio_read::MilestoneViewInput {
+        milestone_id: milestone_id(fx),
+    }
+}
+
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "规格详情断言是连续的字段核对序列，拆小反而丢上下文"
+)]
+#[test]
+fn spec_detail_card_carries_evidence_dag_and_inspector() {
+    let fx = fixture();
+    let card = fx
+        .reader
+        .spec_detail_card(&SpecDetailInput {
+            slug: "spec-linked-a".to_owned(),
+        })
+        .expect("spec_detail_card");
+    assert_eq!(card.head.slug, "spec-linked-a");
+    assert_eq!(card.head.roadmap_slug.as_deref(), Some("roadmap-a"));
+    assert_eq!(card.head.milestone_title.as_deref(), Some("里程碑甲一"));
+    assert_eq!(card.head.status, "awaiting_approval");
+    assert_eq!(card.kpi.tasks_total, 2);
+    assert_eq!(card.kpi.tasks_done, 1);
+    assert_eq!(card.kpi.in_progress, 1);
+    assert_eq!(card.kpi.blocked, 0);
+    assert_eq!(card.kpi.ac_met, 1);
+    assert_eq!(card.kpi.ac_total, 1);
+    assert_eq!(card.goals.len(), 1);
+    assert_eq!(card.goals[0].title, "G1");
+    let evidence = &card.goals[0].acs[0];
+    assert_eq!(evidence.status, "met");
+    assert_eq!(evidence.tasks.len(), 1);
+    let task_ref = &evidence.tasks[0];
+    assert_eq!(task_ref.commit.as_deref(), Some(COMMIT));
+    assert_eq!(task_ref.settlement_seq, 1);
+    assert_eq!(
+        task_ref.gate.as_deref(),
+        Some("compile:1 fmt:1 lint:1 test:1")
+    );
+    assert_eq!(card.tasks.len(), 2);
+    assert_eq!(card.tasks[0].status, "in_progress");
+    assert_eq!(card.tasks[0].deps, Vec::<String>::new());
+    assert_eq!(card.tasks[0].waiting_on_me, Vec::<String>::new());
+    assert_eq!(card.bugs.len(), 1);
+    assert_eq!(card.history.len(), 1);
+    assert_eq!(card.history[0].to_status, "awaiting_approval");
+    assert_eq!(card.inspector.checkpoints.total, 0);
+    assert_eq!(card.inspector.docs.len(), 1);
+    assert_eq!(card.inspector.docs[0].name, "spec.md");
+}
+
+#[test]
+fn spec_detail_card_rejects_unknown_slug() {
+    let fx = fixture();
+    let error = fx
+        .reader
+        .spec_detail_card(&SpecDetailInput {
+            slug: "missing".to_owned(),
+        })
+        .expect_err("unknown slug");
+    assert!(matches!(error, ReadError::InvalidField { .. }));
+}
+
+#[test]
+fn active_workers_worker_detail_and_attempts_project_attempt_stream() {
+    let fx = fixture();
+    let workers = fx
+        .reader
+        .active_workers(&ProjectInput {
+            project_key: KEY.to_owned(),
+        })
+        .expect("active_workers");
+    assert_eq!(workers.len(), 1);
+    assert_eq!(workers[0].session_id, SESSION);
+    assert_eq!(workers[0].status, "running");
+    assert_eq!(workers[0].task_title, "任务甲二");
+
+    let detail = fx
+        .reader
+        .worker_detail(&WorkerDetailInput {
+            session_id: SESSION.to_owned(),
+        })
+        .expect("worker_detail");
+    assert_eq!(detail.status, "running");
+    assert_eq!(detail.task_id, fx.running_task_id);
+    assert!(detail.events.len() >= 4);
+    assert!(
+        detail
+            .events
+            .iter()
+            .all(|event| event.tool.starts_with("attempt."))
+    );
+
+    let page = fx
+        .reader
+        .list_attempts(&AttemptPageInput {
+            project_key: KEY.to_owned(),
+            offset: 0,
+            limit: 10,
+        })
+        .expect("list_attempts");
+    assert_eq!(page.total, 2);
+    assert_eq!(page.rows[0].status, "running");
+    assert_eq!(page.rows[0].worker_id, "w2");
+    assert_eq!(page.rows[1].status, "settled");
+    assert_eq!(page.rows[1].result, "completed");
+    assert_eq!(page.rows[1].worker_id, "w1");
+    assert_eq!(page.rows[1].expert, "");
+
+    let window = fx
+        .reader
+        .list_attempts(&AttemptPageInput {
+            project_key: KEY.to_owned(),
+            offset: 1,
+            limit: 1,
+        })
+        .expect("list_attempts window");
+    assert_eq!(window.total, 2);
+    assert_eq!(window.rows.len(), 1);
+    let empty = fx
+        .reader
+        .list_attempts(&AttemptPageInput {
+            project_key: KEY.to_owned(),
+            offset: 9,
+            limit: 1,
+        })
+        .expect("list_attempts overflow");
+    assert_eq!(empty.total, 2);
+    assert_eq!(empty.rows.len(), 0);
+}
+
+#[test]
+fn counting_reader_proves_one_call_per_block() {
+    let fx = fixture();
+    let counting = CountingReader::new(Arc::new(fx.reader));
+    let reader: Arc<dyn StudioReader> = Arc::new(counting.clone());
+    reader
+        .spec_detail_card(&SpecDetailInput {
+            slug: "spec-linked-a".to_owned(),
+        })
+        .expect("spec_detail_card");
+    reader
+        .roadmap_xray(&RoadmapXrayInput {
+            roadmap_slug: "roadmap-a".to_owned(),
+        })
+        .expect("roadmap_xray");
+    reader
+        .active_workers(&ProjectInput {
+            project_key: KEY.to_owned(),
+        })
+        .expect("active_workers");
+    let calls = counting.snapshot();
+    assert_eq!(calls.get("SpecDetailInput"), Some(&1));
+    assert_eq!(calls.get("RoadmapXrayInput"), Some(&1));
+    assert_eq!(calls.get("ProjectInput"), Some(&1));
+    assert_eq!(calls.get("ShellStatusInput"), None);
+}
+
+#[derive(Clone)]
+struct CountingReader {
+    inner: Arc<SqliteStudioReader>,
+    calls: Arc<Mutex<HashMap<&'static str, u64>>>,
+}
+
+impl CountingReader {
+    fn new(inner: Arc<SqliteStudioReader>) -> Self {
+        Self {
+            inner,
+            calls: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    fn record(&self, name: &'static str) {
+        *self
+            .calls
+            .lock()
+            .expect("calls lock")
+            .entry(name)
+            .or_insert(0) += 1;
+    }
+
+    fn snapshot(&self) -> HashMap<&'static str, u64> {
+        self.calls.lock().expect("calls lock").clone()
+    }
+}
+
+impl StudioReader for CountingReader {
+    fn shell_status(
+        &self,
+        input: &ShellStatusInput,
+    ) -> Result<forge_dispatch::studio_read::ShellStatus, ReadError> {
+        self.record(ShellStatusInput::NAME);
+        self.inner.shell_status(input)
+    }
+
+    fn overview_summary(
+        &self,
+        input: &OverviewInput,
+    ) -> Result<forge_dispatch::studio_read::OverviewSummary, ReadError> {
+        self.record(OverviewInput::NAME);
+        self.inner.overview_summary(input)
+    }
+
+    fn spec_cards(
+        &self,
+        input: &SpecCardsInput,
+    ) -> Result<forge_dispatch::studio_read::SpecCardPage, ReadError> {
+        self.record(SpecCardsInput::NAME);
+        self.inner.spec_cards(input)
+    }
+
+    fn project_tree(
+        &self,
+        input: &ProjectTreeInput,
+    ) -> Result<forge_dispatch::studio_read::ProjectTree, ReadError> {
+        self.record(ProjectTreeInput::NAME);
+        self.inner.project_tree(input)
+    }
+
+    fn roadmap_xray(
+        &self,
+        input: &RoadmapXrayInput,
+    ) -> Result<forge_dispatch::studio_read::RoadmapXray, ReadError> {
+        self.record(RoadmapXrayInput::NAME);
+        self.inner.roadmap_xray(input)
+    }
+
+    fn milestone_view(
+        &self,
+        input: &forge_dispatch::studio_read::MilestoneViewInput,
+    ) -> Result<forge_dispatch::studio_read::MilestoneView, ReadError> {
+        self.record(forge_dispatch::studio_read::MilestoneViewInput::NAME);
+        self.inner.milestone_view(input)
+    }
+
+    fn spec_detail_card(
+        &self,
+        input: &SpecDetailInput,
+    ) -> Result<forge_dispatch::studio_read::SpecDetailCard, ReadError> {
+        self.record(SpecDetailInput::NAME);
+        self.inner.spec_detail_card(input)
+    }
+
+    fn active_workers(
+        &self,
+        input: &ProjectInput,
+    ) -> Result<Vec<forge_dispatch::studio_read::WorkerCard>, ReadError> {
+        self.record(ProjectInput::NAME);
+        self.inner.active_workers(input)
+    }
+
+    fn worker_detail(
+        &self,
+        input: &WorkerDetailInput,
+    ) -> Result<forge_dispatch::studio_read::WorkerDetail, ReadError> {
+        self.record(WorkerDetailInput::NAME);
+        self.inner.worker_detail(input)
+    }
+
+    fn list_attempts(
+        &self,
+        input: &AttemptPageInput,
+    ) -> Result<forge_dispatch::studio_read::AttemptPage, ReadError> {
+        self.record(AttemptPageInput::NAME);
+        self.inner.list_attempts(input)
+    }
+}

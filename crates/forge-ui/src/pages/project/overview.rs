@@ -2,6 +2,7 @@
 //! 页面正牌内容（决策卡 / 活动卡等）由后续卡实现；届时左树装配迁至壳级栏。
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::h_flex;
@@ -13,7 +14,7 @@ use gpui_kit::{
 use crate::Studio;
 use crate::catalog;
 use crate::common::wire::{RowClickHandler, TreeRailModel, TreeRailState, TreeRowKey};
-use crate::pages::project::tree_source::load_tree_rail;
+use crate::pages::project::tree_source::{forge_db_path, load_tree_rail};
 use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView};
 use crate::shell_counts::ShellStatus;
 
@@ -21,6 +22,9 @@ use crate::shell_counts::ShellStatus;
 pub struct OverviewPage {
     rail: Entity<TreeRailState>,
     project_key: String,
+    /// 临时硬编码（crates/forge-ui/src/pages/project/overview.rs，OverviewPage 字段）：
+    /// 读模型注入接线在 4.6 落构造参数，届时本字段由页面组合根传入。
+    reader: Arc<forge_dispatch::studio_read::SqliteStudioReader>,
 }
 
 /// 行键 → 导航目标：树内只上抛，不直接挂页。
@@ -42,13 +46,13 @@ pub fn nav_target(key: &TreeRowKey) -> Option<NavTarget> {
 }
 
 impl OverviewPage {
-    /// 左树读面装配：按需读一次内核（读模型 project_tree 落地前过渡口径）。
+    /// 左树读面装配：门面 `project_tree` 一次调用（4.6 换构造注入后此实现不变）。
     pub fn reload_tree(&mut self, cx: &mut Context<Self>) {
         let rail = self.rail.downgrade();
-        let home = catalog::forge_home();
+        let reader = Arc::clone(&self.reader);
         let project_key = self.project_key.clone();
         cx.spawn(async move |_, cx| {
-            let model = load_tree_rail(&home, &project_key);
+            let model = load_tree_rail(&reader, &project_key);
             rail.update(cx, |rail, cx| rail.set_model(model, cx)).ok();
         })
         .detach();
@@ -74,7 +78,9 @@ impl EventEmitter<ShellStatus> for OverviewPage {}
 
 pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entity<OverviewPage> {
     let project_key = seed.project_key.clone().unwrap_or_default();
-    let home = catalog::forge_home();
+    let reader = Arc::new(forge_dispatch::studio_read::SqliteStudioReader::new(
+        forge_db_path(&catalog::forge_home()),
+    ));
     cx.new(|cx| {
         let page_weak = cx.entity().downgrade();
         let on_row_click: RowClickHandler = Rc::new(move |key, _, cx| {
@@ -93,14 +99,19 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
         let rail = cx.new(|cx| TreeRailState::new(TreeRailModel::default(), on_row_click, cx));
         let rail_weak = rail.downgrade();
         let load_key = project_key.clone();
+        let load_reader = Arc::clone(&reader);
         cx.spawn(async move |_, cx| {
-            let model = load_tree_rail(&home, &load_key);
+            let model = load_tree_rail(&load_reader, &load_key);
             rail_weak
                 .update(cx, |rail, cx| rail.set_model(model, cx))
                 .ok();
         })
         .detach();
-        OverviewPage { rail, project_key }
+        OverviewPage {
+            rail,
+            project_key,
+            reader,
+        }
     })
 }
 

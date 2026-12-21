@@ -1,0 +1,500 @@
+//! AC 投影单源：spec 判据 → 命中任务 → 最新结算达标（口径同 linkage `project_criterion`：
+//! 全部命中任务最新结算 success 且对应项 met 才达标）。对齐语义复用 task 内核
+//! `align_settled_criterion`；批量装配、常量条数查询，命中判定在内存完成。
+
+use std::collections::HashMap;
+
+use forge_task::submit::{align_settled_criterion, has_proper_prefix_pair};
+use rusqlite::{Connection, params_from_iter};
+
+use crate::studio_read::types::{AcTaskRef, ReadError};
+use crate::studio_read::{invalid_value, sql_placeholders};
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SpecAcTotals {
+    pub met: u64,
+    pub total: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcState {
+    pub id: String,
+    pub criterion: String,
+    pub met: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoalAcs {
+    pub goal_id: String,
+    pub title: String,
+    pub acs: Vec<AcState>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SpecAcState {
+    pub totals: SpecAcTotals,
+    pub acs: Vec<AcState>,
+    pub tasks: Vec<ContainerTask>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ContainerTask {
+    pub id: String,
+    pub local_id: String,
+    pub title: String,
+    pub expert: String,
+    pub status: String,
+    pub criteria: Vec<String>,
+    pub settlement: Option<LatestSettlement>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LatestSettlement {
+    pub seq: u64,
+    pub result: String,
+    pub commit_hash: Option<String>,
+    pub evidence_json: Option<String>,
+    pub ac_results: Vec<(String, bool)>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct AcResultItem {
+    criterion: String,
+    met: bool,
+}
+
+/// 容器任务批量装载：`(project_key, slug IN (…))` 一条 SQL，按 slug 分组、组内 local_id 序。
+pub(crate) fn load_tasks_for_slugs(
+    conn: &Connection,
+    project_key: &str,
+    slugs: &[String],
+) -> Result<HashMap<String, Vec<ContainerTask>>, ReadError> {
+    let mut by_slug: HashMap<String, Vec<ContainerTask>> = HashMap::new();
+    if slugs.is_empty() {
+        return Ok(by_slug);
+    }
+    let sql = format!(
+        "SELECT slug, id, local_id, title, IFNULL(expert, ''), task_status, IFNULL(ac_json, '[]')
+         FROM task_tasks WHERE project_key = ?1 AND slug IN ({})
+         ORDER BY slug, local_id",
+        sql_placeholders(slugs.len()),
+    );
+    let mut statement = conn.prepare(&sql)?;
+    let mut bind: Vec<&dyn rusqlite::ToSql> = vec![&project_key];
+    bind.extend(slugs.iter().map(|slug| slug as &dyn rusqlite::ToSql));
+    let rows = statement
+        .query_map(bind.as_slice(), |row| {
+            let slug: String = row.get(0)?;
+            Ok((slug, raw_task(row)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut raw_by_slug: Vec<(String, RawTask)> = rows;
+    attach_settlements(conn, &mut raw_by_slug)?;
+    for (slug, raw) in raw_by_slug {
+        by_slug.entry(slug).or_default().push(raw.into_task());
+    }
+    Ok(by_slug)
+}
+
+struct RawTask {
+    id: String,
+    local_id: String,
+    title: String,
+    expert: String,
+    status: String,
+    criteria_json: String,
+    settlement: Option<LatestSettlement>,
+}
+
+fn raw_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawTask> {
+    Ok(RawTask {
+        id: row.get(1)?,
+        local_id: row.get(2)?,
+        title: row.get(3)?,
+        expert: row.get(4)?,
+        status: row.get(5)?,
+        criteria_json: row.get(6)?,
+        settlement: None,
+    })
+}
+
+impl RawTask {
+    fn into_task(self) -> ContainerTask {
+        let criteria: Vec<String> = serde_json::from_str(&self.criteria_json).unwrap_or_default();
+        ContainerTask {
+            id: self.id,
+            local_id: self.local_id,
+            title: self.title,
+            expert: self.expert,
+            status: self.status,
+            criteria,
+            settlement: self.settlement,
+        }
+    }
+}
+
+/// 每任务最新结算：`(task_id, MAX(seq))` 单条 SQL（MAX 走 `uq_task_settle_seq` 索引），
+/// 禁逐行相关子查询。结算行读坏即显式报错（与 linkage 同口径）。
+fn attach_settlements(conn: &Connection, tasks: &mut [(String, RawTask)]) -> Result<(), ReadError> {
+    let task_ids: Vec<String> = tasks.iter().map(|(_, task)| task.id.clone()).collect();
+    let mut settlements = latest_settlements(conn, &task_ids)?;
+    for (_, task) in tasks.iter_mut() {
+        task.settlement = settlements.remove(&task.id);
+    }
+    Ok(())
+}
+
+pub(crate) fn latest_settlements(
+    conn: &Connection,
+    task_ids: &[String],
+) -> Result<HashMap<String, LatestSettlement>, ReadError> {
+    if task_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let sql = format!(
+        "SELECT s.task_id, s.seq, s.result, s.commit_hash, s.evidence_json, s.ac_results_json
+         FROM task_settlements s
+         JOIN (SELECT task_id, MAX(seq) AS seq FROM task_settlements
+               WHERE task_id IN ({ids}) GROUP BY task_id) m
+           ON m.task_id = s.task_id AND m.seq = s.seq",
+        ids = sql_placeholders(task_ids.len()),
+    );
+    let mut statement = conn.prepare(&sql)?;
+    let rows = statement
+        .query_map(params_from_iter(task_ids), |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                (
+                    u64::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, String>(5)?,
+                ),
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter()
+        .map(
+            |(task_id, (seq, result, commit_hash, evidence_json, ac_results_json))| {
+                let ac_results = parse_ac_results(&ac_results_json)?;
+                Ok((
+                    task_id,
+                    LatestSettlement {
+                        seq,
+                        result,
+                        commit_hash,
+                        evidence_json,
+                        ac_results,
+                    },
+                ))
+            },
+        )
+        .collect()
+}
+
+fn parse_ac_results(json: &str) -> Result<Vec<(String, bool)>, ReadError> {
+    serde_json::from_str::<Vec<AcResultItem>>(json)
+        .map(|items| {
+            items
+                .into_iter()
+                .map(|item| (item.criterion, item.met))
+                .collect()
+        })
+        .map_err(|_| invalid_value("task_settlements.ac_results_json", json))
+}
+
+/// goal → AC 清单（批量）：`(spec_id, goal sort_key, ac sort_key)` 固定呈现序。
+pub(crate) fn goals_with_acs(
+    conn: &Connection,
+    spec_ids: &[String],
+) -> Result<HashMap<String, Vec<GoalAcs>>, ReadError> {
+    if spec_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let sql = format!(
+        "SELECT g.spec_id, g.id, g.title, a.id, a.criterion
+         FROM spec_goals g JOIN spec_acs a ON a.goal_id = g.id
+         WHERE g.spec_id IN ({})
+         ORDER BY g.spec_id, g.sort_key, a.sort_key",
+        sql_placeholders(spec_ids.len()),
+    );
+    let mut statement = conn.prepare(&sql)?;
+    let rows = statement
+        .query_map(params_from_iter(spec_ids), |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut by_spec: HashMap<String, Vec<GoalAcs>> = HashMap::new();
+    for (spec_id, goal_id, goal_title, ac_id, criterion) in rows {
+        let goals = by_spec.entry(spec_id).or_default();
+        match goals.last_mut() {
+            Some(goal) if goal.goal_id == goal_id => {
+                goal.acs.push(AcState {
+                    id: ac_id,
+                    criterion,
+                    met: false,
+                });
+            }
+            _ => goals.push(GoalAcs {
+                goal_id,
+                title: goal_title,
+                acs: vec![AcState {
+                    id: ac_id,
+                    criterion,
+                    met: false,
+                }],
+            }),
+        }
+    }
+    Ok(by_spec)
+}
+
+/// 判据命中判定：命中任务集全部最新结算 success 且对应项 met 才达标；零命中 = 未达标。
+pub(crate) fn criterion_met(tasks: &[ContainerTask], criterion: &str) -> bool {
+    let mut matched = 0usize;
+    for task in tasks {
+        let definition: Vec<&str> = task.criteria.iter().map(String::as_str).collect();
+        let allow_prefix = !has_proper_prefix_pair(&definition);
+        let Some(index) = align_settled_criterion(criterion, &definition, 0, allow_prefix) else {
+            continue;
+        };
+        matched += 1;
+        let met = task
+            .settlement
+            .as_ref()
+            .filter(|settlement| settlement.result == "success")
+            .and_then(|settlement| settlement.ac_results.get(index).map(|(_, met)| *met))
+            .unwrap_or(false);
+        if !met {
+            return false;
+        }
+    }
+    matched > 0
+}
+
+/// 单 spec 的 AC 现态（spec_cards / overview / spec_detail 共用的单源聚合）。
+pub(crate) fn spec_ac_state(
+    conn: &Connection,
+    project_key: &str,
+    spec_slug: &str,
+    goals: &[GoalAcs],
+) -> Result<SpecAcState, ReadError> {
+    let tasks = load_tasks_for_slugs(
+        conn,
+        project_key,
+        std::slice::from_ref(&spec_slug.to_owned()),
+    )?
+    .remove(spec_slug)
+    .unwrap_or_default();
+    let mut acs = Vec::new();
+    for goal in goals {
+        for ac in &goal.acs {
+            let mut state = ac.clone();
+            state.met = criterion_met(&tasks, &ac.criterion);
+            acs.push(state);
+        }
+    }
+    let totals = SpecAcTotals {
+        met: u64::try_from(acs.iter().filter(|ac| ac.met).count()).unwrap_or(0),
+        total: u64::try_from(acs.len()).unwrap_or(0),
+    };
+    Ok(SpecAcState { totals, acs, tasks })
+}
+
+/// AC 证据行：命中任务的最新 settlement 投影 commit / gate / artifacts / debt。
+pub(crate) fn ac_refs(tasks: &[ContainerTask], criterion: &str) -> Vec<AcTaskRef> {
+    tasks
+        .iter()
+        .filter(|task| task_aligns(task, criterion))
+        .filter_map(|task| {
+            task.settlement.as_ref().map(|settlement| AcTaskRef {
+                task_id: task.id.clone(),
+                commit: settlement.commit_hash.clone(),
+                gate: gate_summary(settlement.evidence_json.as_deref()),
+                artifacts: artifacts_of(settlement.evidence_json.as_deref()),
+                debt: debt_of(settlement.evidence_json.as_deref()),
+                settlement_seq: settlement.seq,
+            })
+        })
+        .collect()
+}
+
+/// 容器任务对某判据的对齐判定（roadmap / milestone 目标 AC 的 spec 集合判定用）。
+pub(crate) fn task_aligns(task: &ContainerTask, criterion: &str) -> bool {
+    let definition: Vec<&str> = task.criteria.iter().map(String::as_str).collect();
+    let allow_prefix = !has_proper_prefix_pair(&definition);
+    align_settled_criterion(criterion, &definition, 0, allow_prefix).is_some()
+}
+
+/// 目标 AC 与 spec 判据的对齐判定（双向各验一次，语义同结算门）。
+pub(crate) fn criterion_aligns(criterion: &str, target: &str) -> bool {
+    align_settled_criterion(criterion, &[target], 0, true).is_some()
+        || align_settled_criterion(target, &[criterion], 0, true).is_some()
+}
+
+/// 承载某目标 AC 的 spec 子集：spec 内存在对齐判据即入选。
+pub(crate) fn aligned_specs(
+    states: &HashMap<String, SpecAcState>,
+    spec_slugs: &[String],
+    criterion: &str,
+) -> Vec<String> {
+    spec_slugs
+        .iter()
+        .filter(|slug| {
+            states.get(*slug).is_some_and(|state| {
+                state
+                    .acs
+                    .iter()
+                    .any(|ac| criterion_aligns(&ac.criterion, criterion))
+            })
+        })
+        .cloned()
+        .collect()
+}
+
+/// 目标 AC 现态：对齐 spec 判据集全 met 且命中非空才达标。
+pub(crate) fn objective_met(
+    states: &HashMap<String, SpecAcState>,
+    spec_slugs: &[String],
+    criterion: &str,
+) -> bool {
+    let aligned = aligned_specs(states, spec_slugs, criterion);
+    !aligned.is_empty()
+        && aligned.iter().all(|slug| {
+            states.get(slug).is_some_and(|state| {
+                state
+                    .acs
+                    .iter()
+                    .filter(|ac| criterion_aligns(&ac.criterion, criterion))
+                    .all(|ac| ac.met)
+            })
+        })
+}
+
+/// 任务对齐的 spec AC id 集（TaskXray.ac_ids 投影）。
+pub(crate) fn task_aligned_ac_ids(spec_acs: &[AcState], task: &ContainerTask) -> Vec<String> {
+    spec_acs
+        .iter()
+        .filter(|ac| task_aligns(task, &ac.criterion))
+        .map(|ac| ac.id.clone())
+        .collect()
+}
+
+pub(crate) fn debt_of(evidence_json: Option<&str>) -> Option<String> {
+    let json = evidence_json?;
+    serde_json::from_str::<serde_json::Value>(json)
+        .ok()
+        .and_then(|value| {
+            value
+                .pointer("/fields/evidenceDebt/suite")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
+}
+
+fn gate_summary(evidence_json: Option<&str>) -> Option<String> {
+    let json = evidence_json?;
+    let gates = serde_json::from_str::<serde_json::Value>(json)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("gates")
+                .and_then(serde_json::Value::as_object)
+                .cloned()
+        })?;
+    let summary = ["compile", "fmt", "lint", "test"]
+        .into_iter()
+        .filter_map(|name| {
+            gates
+                .get(name)
+                .and_then(serde_json::Value::as_bool)
+                .map(|passed| format!("{name}:{}", i32::from(passed)))
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!summary.is_empty()).then_some(summary)
+}
+
+fn artifacts_of(evidence_json: Option<&str>) -> Vec<String> {
+    let Some(value) =
+        evidence_json.and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
+    else {
+        return Vec::new();
+    };
+    value
+        .pointer("/fields/runtimeEvidence/artifacts")
+        .and_then(serde_json::Value::as_array)
+        .map_or_else(Vec::new, |items| {
+            items
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn evidence(gates: Option<&str>, artifacts: &[&str], debt: Option<&str>) -> String {
+        let mut value = serde_json::Map::new();
+        if let Some(gates) = gates {
+            let mut map = serde_json::Map::new();
+            map.insert("compile".into(), serde_json::json!(true));
+            for name in gates.split(',') {
+                map.insert(name.to_owned(), serde_json::json!(true));
+            }
+            value.insert("gates".into(), serde_json::Value::Object(map));
+        }
+        if !artifacts.is_empty() || debt.is_some() {
+            let mut fields = serde_json::Map::new();
+            if !artifacts.is_empty() {
+                fields.insert(
+                    "runtimeEvidence".into(),
+                    serde_json::json!({ "artifacts": artifacts }),
+                );
+            }
+            if let Some(suite) = debt {
+                fields.insert("evidenceDebt".into(), serde_json::json!({ "suite": suite }));
+            }
+            value.insert("fields".into(), serde_json::Value::Object(fields));
+        }
+        serde_json::Value::Object(value).to_string()
+    }
+
+    #[test]
+    fn gate_summary_joins_known_gates_in_order() {
+        let json = evidence(Some("test"), &[], None);
+        assert_eq!(
+            gate_summary(Some(&json)).as_deref(),
+            Some("compile:1 test:1")
+        );
+        assert_eq!(gate_summary(Some("not-json")), None);
+        assert_eq!(gate_summary(None), None);
+    }
+
+    #[test]
+    fn artifacts_and_debt_read_from_fields_pointer() {
+        let json = evidence(None, &["a.png"], Some("e2e"));
+        assert_eq!(artifacts_of(Some(&json)), ["a.png"]);
+        assert_eq!(debt_of(Some(&json)).as_deref(), Some("e2e"));
+        assert_eq!(artifacts_of(Some("not-json")), Vec::<String>::new());
+        assert_eq!(debt_of(None), None);
+    }
+
+    #[test]
+    fn malformed_ac_results_fail_explicitly() {
+        let error = parse_ac_results("not-json").expect_err("malformed ac_results");
+        assert!(matches!(error, ReadError::InvalidField { .. }));
+        let items = parse_ac_results(r#"[{"criterion":"c","met":true}]"#).expect("valid");
+        assert_eq!(items, vec![("c".to_owned(), true)]);
+    }
+}
