@@ -49,7 +49,11 @@ fn production_reads_work_while_write_connection_holds_a_transaction() {
 
     let reader = production_reader(root.path());
     let counts = load_shell_counts(root.path(), &reader);
-    assert_eq!(counts.slots, 4, "读面在写事务持有期照常出数");
+    assert_eq!(counts.counts.slots, 4, "读面在写事务持有期照常出数");
+    assert!(
+        counts.projects.iter().any(|(key, _)| key == "assembly-a"),
+        "同一返回体携带按项目拆分的投影"
+    );
     let rows = list_projects(root.path(), &reader);
     assert_eq!(rows.len(), 1, "读连接独立：只见已提交项目，不见事务内行");
     let tree = reader

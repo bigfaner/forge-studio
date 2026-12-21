@@ -31,9 +31,14 @@ use crate::pages::{
     NavTarget, PAGES, PageGroup, PageGrouping, PageId, PageSeed, grouped_pages, page_of_nav,
 };
 use crate::project_list::{ProjectListSource, ProjectRow};
+use crate::read_cache::{Lookup, PageCache, ReadKind};
 use crate::shell_counts::{ShellCounts, ShellStatus};
-use crate::studio_read::{SharedReader, list_projects, load_shell_counts, production_reader};
+use crate::studio_read::{
+    ProjectCounts, SharedReader, ShellCountsLoad, list_projects, load_shell_counts,
+    production_reader, shell_project_counts,
+};
 use crate::theme::{DOT_AMBER, DOT_GREEN, dot_color};
+use forge_infra::ports::SystemClock;
 
 pub const SIDEBAR_DEFAULT_WIDTH: f32 = 168.;
 pub const SIDEBAR_MIN_WIDTH: f32 = 54.;
@@ -92,7 +97,11 @@ impl Render for SidebarResizeGhost {
 
 /// 壳计数读入口类型；测试组合根经构造注入计数替身，生产路径固定为
 /// `studio_read::load_shell_counts`。读面 reader 由 `SharedReader` 构造注入。
-pub type CountsLoader = Arc<dyn Fn(&Path, SharedReader) -> ShellCounts + Send + Sync>;
+pub type CountsLoader = Arc<dyn Fn(&Path, SharedReader) -> ShellCountsLoad + Send + Sync>;
+
+/// 单项目壳计数读入口类型（spec G5：ShellStatus 按项目粒度拆 key）；
+/// 测试组合根注入计数替身，生产路径固定为 `studio_read::shell_project_counts`。
+pub type ProjectCountsLoader = Arc<dyn Fn(&SharedReader, &str) -> ProjectCounts + Send + Sync>;
 
 pub struct Studio {
     current: PageId,
@@ -105,9 +114,11 @@ pub struct Studio {
     project_key: Option<String>,
     projects: Vec<ProjectRow>,
     counts: ShellCounts,
+    status_cache: PageCache<String, ProjectCounts>,
     reader: SharedReader,
     load_counts: CountsLoader,
     load_projects: ProjectListSource,
+    load_project: ProjectCountsLoader,
     reloads: u64,
     subscriptions: Vec<Subscription>,
 }
@@ -132,6 +143,7 @@ impl Studio {
         Self::with_loaders(
             Arc::new(|root, reader| load_shell_counts(root, &reader)),
             Arc::new(|root, reader| list_projects(root, &reader)),
+            Arc::new(shell_project_counts),
             cx,
         )
     }
@@ -141,14 +153,16 @@ impl Studio {
         Self::with_loaders(
             load_counts,
             Arc::new(|root, reader| list_projects(root, &reader)),
+            Arc::new(shell_project_counts),
             cx,
         )
     }
 
-    /// 测试组合根注入项目清单读入口的构造入口。
+    /// 测试组合根注入项目清单与单项目计数读入口的构造入口。
     pub fn with_loaders(
         load_counts: CountsLoader,
         load_projects: ProjectListSource,
+        load_project: ProjectCountsLoader,
         cx: &mut Context<Self>,
     ) -> Self {
         let reader = production_reader(&catalog::forge_home());
@@ -164,9 +178,11 @@ impl Studio {
             project_key: None,
             projects: Vec::new(),
             counts: ShellCounts::default(),
+            status_cache: PageCache::new(ReadKind::ShellStatus, Arc::new(SystemClock)),
             reader,
             load_counts,
             load_projects,
+            load_project,
             reloads: 0,
             subscriptions: Vec::new(),
         };
@@ -175,16 +191,20 @@ impl Studio {
         studio
     }
 
-    /// 壳级计数只在写径失效后重读一次（无定时器、无周期刷新）；首屏经此处按需读一次。
+    /// 壳级计数只在写径失效或项目切换后重读一次（无定时器、无周期刷新）；
+    /// 首屏经此处按需读一次，同一返回体按项目粒度拆 key 入缓存。
     pub fn reload_counts(&mut self, cx: &mut Context<Self>) {
         self.reloads += 1;
         let load = Arc::clone(&self.load_counts);
         let reader = Arc::clone(&self.reader);
         let home = catalog::forge_home();
         cx.spawn(async move |this, cx| {
-            let counts = load(&home, reader);
+            let load = load(&home, reader);
             this.update(cx, |studio, cx| {
-                studio.counts = counts;
+                studio.counts = load.counts;
+                for (project_key, counts) in load.projects {
+                    studio.status_cache.finish(&project_key, counts);
+                }
                 cx.notify();
             })
             .ok();
@@ -192,9 +212,58 @@ impl Studio {
         .detach();
     }
 
-    /// 写径回调：内核写径完成后由写侧上报失效令牌，壳据此重读一次。
+    /// 写径回调：内核写径完成后由写侧上报失效令牌。有当前项目时按
+    /// (ShellStatus, 项目 key) 精确失效并恰重读一次该项目；在途或 300 ms
+    /// 窗口内的失效合并进既已排定的那一次重读，不另起。
     pub fn invalidate(&mut self, _status: ShellStatus, cx: &mut Context<Self>) {
-        self.reload_counts(cx);
+        match self.project_key.clone() {
+            Some(key) => {
+                self.status_cache.invalidate(&key);
+                self.ensure_project_counts(&key, cx);
+            }
+            None => self.reload_counts(cx),
+        }
+    }
+
+    /// 事件驱动的单项目重读：命中或在途不重读（在途读即合并的那一次），
+    /// 未命中恰读一次，完成后按旧值增量校正聚合计数。
+    fn ensure_project_counts(&mut self, project_key: &str, cx: &mut Context<Self>) {
+        let key = project_key.to_owned();
+        match self.status_cache.lookup(&key) {
+            Lookup::Hit(_) | Lookup::InFlight => {}
+            Lookup::Miss => {
+                let previous = self
+                    .status_cache
+                    .begin(&key)
+                    .map_or(0, |counts| counts.pending);
+                self.reloads += 1;
+                let load = Arc::clone(&self.load_project);
+                let reader = Arc::clone(&self.reader);
+                cx.spawn(async move |this, cx| {
+                    let counts = load(&reader, &key);
+                    this.update(cx, |studio, cx| {
+                        studio.apply_project_counts(&key, previous, counts);
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        }
+    }
+
+    fn apply_project_counts(
+        &mut self,
+        project_key: &str,
+        previous_pending: u64,
+        counts: ProjectCounts,
+    ) {
+        self.status_cache.finish(&project_key.to_owned(), counts);
+        self.counts.pending = self
+            .counts
+            .pending
+            .saturating_sub(previous_pending)
+            .saturating_add(counts.pending);
     }
 
     /// 项目切换清单读入口：弹层打开时按需读一次，无定时器、无周期刷新。
@@ -1045,6 +1114,14 @@ mod tests {
     use super::*;
     use crate::pages::{SelectionKind, SpecView};
 
+    struct TestClock;
+
+    impl forge_infra::ports::Clock for TestClock {
+        fn now(&self) -> chrono::DateTime<chrono::Utc> {
+            chrono::Utc::now()
+        }
+    }
+
     fn studio() -> Studio {
         Studio {
             current: PAGES[0].meta.id,
@@ -1057,9 +1134,11 @@ mod tests {
             project_key: None,
             projects: Vec::new(),
             counts: ShellCounts::default(),
+            status_cache: PageCache::new(ReadKind::ShellStatus, Arc::new(TestClock)),
             reader: production_reader(Path::new("test-unused")),
             load_counts: Arc::new(|root, reader| load_shell_counts(root, &reader)),
             load_projects: Arc::new(|root, reader| list_projects(root, &reader)),
+            load_project: Arc::new(shell_project_counts),
             reloads: 0,
             subscriptions: Vec::new(),
         }
@@ -1230,9 +1309,12 @@ mod tests {
         let calls = Arc::clone(calls);
         Arc::new(move |_, _| {
             calls.fetch_add(1, Ordering::SeqCst);
-            ShellCounts {
-                pending: 7,
-                ..ShellCounts::default()
+            ShellCountsLoad {
+                counts: ShellCounts {
+                    pending: 7,
+                    ..ShellCounts::default()
+                },
+                projects: Vec::new(),
             }
         })
     }

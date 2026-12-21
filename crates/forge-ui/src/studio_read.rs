@@ -17,6 +17,22 @@ use crate::pages::project::tree_source::forge_db_path;
 use crate::project_list::ProjectRow;
 use crate::shell_counts::ShellCounts;
 
+/// 壳级计数按项目粒度拆分的投影（spec G5：ShellStatus 按项目拆 key 缓存）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProjectCounts {
+    pub pending: u64,
+    pub open_bugs: u64,
+    pub running_workers: u64,
+}
+
+/// 壳级计数一次读的完整结果：聚合计数 + 按项目拆分的同源投影（同一 `shell_status`
+/// 调用返回，装配请求数仍为 1），页面实体据此把各项目逐个入缓存。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShellCountsLoad {
+    pub counts: ShellCounts,
+    pub projects: Vec<(String, ProjectCounts)>,
+}
+
 /// 构造注入的读面句柄：页面与壳一律持有此 Arc，不自建连接。
 pub type SharedReader = Arc<dyn StudioReader + Send + Sync>;
 
@@ -39,10 +55,11 @@ pub fn production_reader(forge_root: &Path) -> SharedReader {
 }
 
 /// 壳级计数读入口：登记项目走内核读面，聚合计数走读模型 `shell_status` 一次调用
-/// （studio-shell-common 2.3）。失败按零收敛（壳级计数只装饰，不阻断首屏）。
+/// （studio-shell-common 2.3），同一次返回按项目粒度拆成投影供缓存种子。
+/// 失败按零收敛（壳级计数只装饰，不阻断首屏）。
 #[must_use]
-pub fn load_shell_counts(forge_root: &Path, reader: &SharedReader) -> ShellCounts {
-    let zero = ShellCounts::default();
+pub fn load_shell_counts(forge_root: &Path, reader: &SharedReader) -> ShellCountsLoad {
+    let zero = ShellCountsLoad::default();
     let Ok(conn) = open_forge_db(forge_root, &SystemClock) else {
         return zero;
     };
@@ -56,10 +73,48 @@ pub fn load_shell_counts(forge_root: &Path, reader: &SharedReader) -> ShellCount
     let project_keys = projects.into_iter().map(|p| p.project_key).collect();
     reader
         .shell_status(&ShellStatusInput { project_keys })
-        .map_or(zero, |status| ShellCounts {
-            pending: status.pending_total,
-            workers: status.workers_running,
-            slots: status.max_slots,
+        .map_or(zero, |status| ShellCountsLoad {
+            counts: ShellCounts {
+                pending: status.pending_total,
+                workers: status.workers_running,
+                slots: status.max_slots,
+            },
+            projects: status
+                .projects
+                .into_iter()
+                .map(|project| {
+                    (
+                        project.project_key.clone(),
+                        ProjectCounts {
+                            pending: project.pending,
+                            open_bugs: project.open_bugs,
+                            running_workers: project.running_workers,
+                        },
+                    )
+                })
+                .collect(),
+        })
+}
+
+/// 单项目壳计数读入口（spec G5：按 (kind=ShellStatus, key=project) 精确重读）。
+/// 失败按零收敛，与 `load_shell_counts` 同口径。
+#[must_use]
+pub fn shell_project_counts(reader: &SharedReader, project_key: &str) -> ProjectCounts {
+    reader
+        .shell_status(&ShellStatusInput {
+            project_keys: vec![project_key.to_owned()],
+        })
+        .ok()
+        .and_then(|status| {
+            status
+                .projects
+                .into_iter()
+                .find(|project| project.project_key == project_key)
+        })
+        .map_or(ProjectCounts::default(), |project| ProjectCounts {
+            pending: project.pending,
+            open_bugs: project.open_bugs,
+            running_workers: project.running_workers,
         })
 }
 
@@ -186,13 +241,14 @@ mod tests {
         open_forge_db(root.path(), &TestClock).expect("建库");
         let counts = load_shell_counts(root.path(), &reader_of(root.path()));
         assert_eq!(
-            counts,
+            counts.counts,
             ShellCounts {
                 pending: 0,
                 workers: 0,
                 slots: 4
             }
         );
+        assert!(counts.projects.is_empty(), "空登记清单无按项目拆分投影");
     }
 
     #[test]
@@ -247,11 +303,23 @@ mod tests {
 
         let counts = load_shell_counts(root.path(), &reader_of(root.path()));
         assert_eq!(
-            counts.pending, 1,
+            counts.counts.pending, 1,
             "待验收 spec 计入待裁决，开放 bug 不入徽标和"
         );
-        assert_eq!(counts.workers, 0);
-        assert_eq!(counts.slots, 4);
+        assert_eq!(counts.counts.workers, 0);
+        assert_eq!(counts.counts.slots, 4);
+        let b = counts
+            .projects
+            .iter()
+            .find(|(key, _)| key == "proj-b")
+            .expect("proj-b 投影");
+        assert_eq!(b.1.pending, 0, "开放 bug 不入 pending");
+        let a = counts
+            .projects
+            .iter()
+            .find(|(key, _)| key == "proj-a")
+            .expect("proj-a 投影");
+        assert_eq!(a.1.pending, 1, "按项目拆 key：proj-a 持有自身待裁决数");
     }
 
     fn seed_project_row(root: &Path, key: &str, title: &str) {

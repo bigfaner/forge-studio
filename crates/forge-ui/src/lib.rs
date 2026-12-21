@@ -8,6 +8,7 @@ pub mod integration_page;
 pub mod mcp_page;
 pub mod pages;
 pub mod project_list;
+pub mod read_cache;
 pub mod shell;
 pub mod shell_counts;
 pub mod skills_page;
@@ -20,9 +21,10 @@ use gpui_kit::{
 };
 
 pub use shell::CountsLoader;
+pub use shell::ProjectCountsLoader;
 pub use shell::Studio;
 pub use shell_counts::{ShellCounts, ShellStatus};
-pub use studio_read::{SharedReader, load_shell_counts, production_reader};
+pub use studio_read::{SharedReader, load_shell_counts, production_reader, shell_project_counts};
 pub use theme::{
     SoftPalette, apply_studio_theme, border_strong, dot_color, soft_accent, soft_amber, soft_green,
     soft_red, type_color,
