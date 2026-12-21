@@ -20,6 +20,7 @@ forge-agents.workspace = true
 forge-infra.workspace = true
 forge-mcp.workspace = true
 forge-project.workspace = true
+forge-spec.workspace = true
 gpui-kit.workspace = true
 mermaid-rs-renderer = { version = "0.2.2", default-features = false }
 
