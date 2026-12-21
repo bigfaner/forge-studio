@@ -159,7 +159,8 @@ pub fn open_service(deps: &ServerDeps) -> Result<SpecService, ForgeMcpError> {
     let home = forge_infra::forge_home::discover_forge_home(&ProbeRef(&deps.probe))
         .map_err(|e| ForgeMcpError::serve(format!("forge 根兜底目录创建失败：{e}")))?;
     report_forge_home(deps, &home);
-    let shared = crate::db::open_forge_db(&home.root, deps.clock.as_ref())?;
+    let shared = forge_compose::open_forge_db(&home.root, deps.clock.as_ref())
+        .map_err(|e| ForgeMcpError::from_open(&e))?;
     Ok(SpecService::from_shared(shared))
 }
 

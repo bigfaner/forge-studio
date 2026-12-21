@@ -10,7 +10,7 @@ use std::sync::Arc;
 use chrono::Utc;
 use forge_infra::ports::{Clock, CommandRunner, RunError, RunOutput};
 use forge_project::service::{BugService, RecordBugInput, SessionContext};
-use forge_mcp::db::open_forge_db;
+use forge_compose::open_forge_db;
 use forge_spec::doc_writer::FsDocWriter;
 use forge_spec::machines::SpecStatus;
 use forge_spec::service::SpecService;

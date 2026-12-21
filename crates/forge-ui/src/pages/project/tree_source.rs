@@ -8,7 +8,7 @@ use forge_dispatch::studio_read::{ProjectTree, ProjectTreeInput};
 use crate::common::wire::{MilestoneNode, RoadmapNode, SpecNode, TreeRailModel, TreeStatus};
 use crate::studio_read::SharedReader;
 
-/// 共享库路径（与 forge-mcp `open_forge_db` 同一落点）。
+/// 共享库路径（与 forge-compose `open_forge_db` 同一落点）。
 #[must_use]
 pub fn forge_db_path(forge_root: &Path) -> PathBuf {
     forge_root.join("db").join("forge").join("forge.db")
@@ -165,7 +165,7 @@ mod tests {
     /// 临时库夹具：2 Roadmap / 里程碑 / Spec（含独立 Spec）经生产写径构造。
     fn fixture(root: &Path) {
         let clock = SteppedClock(std::sync::atomic::AtomicI64::new(0));
-        let conn = forge_mcp::db::open_forge_db(root, &TestClock).expect("建库");
+        let conn = forge_compose::open_forge_db(root, &TestClock).expect("建库");
         let specs = SpecService::from_shared(Arc::clone(&conn));
         let writer = FsDocWriter {
             project_root: root.join("project"),
@@ -270,7 +270,7 @@ mod tests {
     fn ac_counts_and_status_mapping_flow_into_nodes() {
         let root = tempfile::tempdir().expect("临时根");
         fixture(root.path());
-        let conn = forge_mcp::db::open_forge_db(root.path(), &TestClock).expect("开库");
+        let conn = forge_compose::open_forge_db(root.path(), &TestClock).expect("开库");
         let specs = SpecService::from_shared(Arc::clone(&conn));
         let writer = FsDocWriter {
             project_root: root.path().join("project"),
@@ -305,7 +305,7 @@ mod tests {
     }
 
     fn seed_project_row(root: &Path, key: &str) {
-        forge_mcp::db::open_forge_db(root, &TestClock)
+        forge_compose::open_forge_db(root, &TestClock)
             .expect("开库")
             .lock()
             .expect("连接锁")
@@ -322,7 +322,7 @@ mod tests {
         let root = tempfile::tempdir().expect("临时根");
         fixture(root.path());
         seed_project_row(root.path(), "proj-a");
-        let conn = forge_mcp::db::open_forge_db(root.path(), &TestClock).expect("开库");
+        let conn = forge_compose::open_forge_db(root.path(), &TestClock).expect("开库");
         let bugs =
             BugService::from_parts(Arc::clone(&conn), Arc::new(FailRunner), Arc::new(TestClock));
         bugs.record_bug(
@@ -351,7 +351,7 @@ mod tests {
     #[test]
     fn empty_database_yields_default_model() {
         let root = tempfile::tempdir().expect("临时根");
-        forge_mcp::db::open_forge_db(root.path(), &TestClock).expect("建库");
+        forge_compose::open_forge_db(root.path(), &TestClock).expect("建库");
         let model = load_tree_rail(&reader_of(root.path()), "proj-a");
         assert_eq!(model, TreeRailModel::default());
     }

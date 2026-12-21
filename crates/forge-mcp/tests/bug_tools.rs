@@ -78,7 +78,7 @@ fn db_file(forge_home: &Path) -> PathBuf {
 /// 预置 project 行（project 行写径属 studio-read-faces，夹具按允许面预置）。
 fn seed_project(session: &TestSession) {
     let key = project_key_of(&session.project_root);
-    let conn = forge_mcp::db::open_forge_db(&session.forge_home, &TestClock).expect("夹具开库失败");
+    let conn = forge_compose::open_forge_db(&session.forge_home, &TestClock).expect("夹具开库失败");
     let guard = conn.lock().expect("夹具连接锁");
     guard
         .execute(

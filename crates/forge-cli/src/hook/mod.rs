@@ -85,7 +85,7 @@ fn assemble() -> Result<Kernel, String> {
     let forge_root =
         discover_forge_home(&probe).map_err(|error| format!("forge 根目录定位失败：{error}"))?;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-    let conn = forge_mcp::db::open_forge_db(&forge_root.root, clock.as_ref())
+    let conn = forge_compose::open_forge_db(&forge_root.root, clock.as_ref())
         .map_err(|error| format!("调度域开库失败：{error}"))?;
     let expert_probe: Arc<dyn ExpertProbe> = Arc::new(HostAgentDirProbe::from_env(&probe));
     Ok(Kernel {

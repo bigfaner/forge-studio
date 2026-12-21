@@ -51,7 +51,7 @@ impl TempForgeHome {
                 .as_millis()
         ));
         std::fs::create_dir_all(path.join("db").join("forge")).expect("创建临时库目录");
-        forge_mcp::db::open_forge_db(&path, &WallClock).expect("临时 FORGE_HOME 建库失败");
+        forge_compose::open_forge_db(&path, &WallClock).expect("临时 FORGE_HOME 建库失败");
         Self { path }
     }
 }

@@ -10,9 +10,9 @@ note: |
   修复：页面 / 壳不开库、不取 SharedConn——读数据改经构造注入的
   `Arc<dyn StudioReader>`（生产组合根 crates/forge-ui/src/studio_read.rs，
   其内 `SqliteStudioReader` 持 forge_db::open_readonly 独立只读连接池）。
-  本规则拦 forge_mcp::db::open_forge_db（use 引入与全/短路径调用）与
+  本规则拦 forge_compose::open_forge_db（use 引入与全/短路径调用）与
   `.shared_conn()` 取连接写法；内联 #[cfg(test)] mod tests 是合法夹具装配，不在禁止面。
-  已知漏报面：alias use（use forge_mcp::db as X）后的 X::open_forge_db，
+  已知漏报面：alias use（use forge_compose as X）后的 X::open_forge_db，
   AST 不解析 use 绑定，由 review 兜底。
 rule:
   any:

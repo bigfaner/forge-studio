@@ -78,6 +78,7 @@ pub fn internal_allowed() -> BTreeMap<&'static str, &'static [&'static str]> {
             "forge-cli",
             &[
                 "forge-agents",
+                "forge-compose",
                 "forge-mcp",
                 "forge-dispatch",
                 "forge-spec",
@@ -91,6 +92,18 @@ pub fn internal_allowed() -> BTreeMap<&'static str, &'static [&'static str]> {
         ),
         (
             "forge-mcp",
+            &[
+                "forge-compose",
+                "forge-dispatch",
+                "forge-spec",
+                "forge-task",
+                "forge-infra",
+                "forge-db",
+                "forge-project",
+            ][..],
+        ),
+        (
+            "forge-compose",
             &[
                 "forge-dispatch",
                 "forge-spec",
@@ -108,6 +121,7 @@ pub fn internal_allowed() -> BTreeMap<&'static str, &'static [&'static str]> {
             "forge-ui",
             &[
                 "forge-agents",
+                "forge-compose",
                 "forge-dispatch",
                 "forge-infra",
                 "forge-mcp",

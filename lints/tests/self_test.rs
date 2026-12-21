@@ -11,11 +11,12 @@ use forge_lints::{
 };
 use tempfile::TempDir;
 
-const REGISTERED: [(&str, &[&str]); 11] = [
+const REGISTERED: [(&str, &[&str]); 12] = [
     (
         "forge-cli",
         &[
             "forge-agents",
+            "forge-compose",
             "forge-mcp",
             "forge-dispatch",
             "forge-spec",
@@ -24,8 +25,20 @@ const REGISTERED: [(&str, &[&str]); 11] = [
         ],
     ),
     (
+        "forge-compose",
+        &[
+            "forge-dispatch",
+            "forge-spec",
+            "forge-task",
+            "forge-infra",
+            "forge-db",
+            "forge-project",
+        ],
+    ),
+    (
         "forge-mcp",
         &[
+            "forge-compose",
             "forge-dispatch",
             "forge-spec",
             "forge-task",
@@ -48,6 +61,7 @@ const REGISTERED: [(&str, &[&str]); 11] = [
         "forge-ui",
         &[
             "forge-agents",
+            "forge-compose",
             "forge-dispatch",
             "forge-infra",
             "forge-mcp",
@@ -163,6 +177,40 @@ fn compliant_workspace_has_no_diagnostic() {
     });
 
     assert_eq!(check_workspace(&f.metadata()), Vec::new());
+}
+
+#[test]
+fn forge_compose_consumer_edges_are_allowed() {
+    let f = Fixture::compliant();
+    for name in ["forge-cli", "forge-mcp", "forge-ui"] {
+        let pkg = f
+            .packages
+            .iter()
+            .find(|pkg| pkg.name == name)
+            .expect("package exists");
+        assert!(
+            pkg.dependencies
+                .iter()
+                .any(|dep| dep.name == "forge-compose"),
+            "登记清单应含 {name} → forge-compose 建库入口边"
+        );
+    }
+    assert_eq!(check_workspace(&f.metadata()), Vec::new());
+}
+
+#[test]
+fn forge_compose_dependency_outside_allowlist_is_rejected() {
+    let mut f = Fixture::compliant();
+    f.pkg_mut("forge-compose").dependencies.push(DepMeta {
+        name: "forge-agents".to_owned(),
+        kind: None,
+        features: Vec::new(),
+    });
+
+    let diags = check_workspace(&f.metadata());
+    assert!(diags.iter().any(|d| d.rule == BOUNDARIES
+        && d.location == "crates/forge-compose/Cargo.toml"
+        && d.message.contains("forge-agents")));
 }
 
 #[test]

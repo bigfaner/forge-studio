@@ -31,7 +31,7 @@ impl Clock for WallClock {
 
 fn fixture() -> (Arc<tempfile::TempDir>, SpecService) {
     let home = Arc::new(tempfile::tempdir().expect("临时 FORGE_HOME"));
-    let conn = forge_mcp::db::open_forge_db(home.path(), &WallClock).expect("建临时库");
+    let conn = forge_compose::open_forge_db(home.path(), &WallClock).expect("建临时库");
     let specs = SpecService::from_shared(conn);
     specs
         .shared_conn()

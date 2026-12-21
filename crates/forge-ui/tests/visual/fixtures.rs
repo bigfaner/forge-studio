@@ -121,7 +121,7 @@ impl FixtureEnv {
     pub(crate) fn create() -> Self {
         let root = tempfile::tempdir().expect("临时目录创建失败");
         // 全域迁移建库（规格 / 任务 / 调度 / 项目），四域写径共享同一临时库。
-        let conn = forge_mcp::db::open_forge_db(root.path(), &FixClock).expect("临时库建库失败");
+        let conn = forge_compose::open_forge_db(root.path(), &FixClock).expect("临时库建库失败");
         let specs = SpecService::from_shared(Arc::clone(&conn));
         let bugs = BugService::from_parts(conn, Arc::new(FailRunner), Arc::new(FixClock));
         let project_root = root.path().join("project");

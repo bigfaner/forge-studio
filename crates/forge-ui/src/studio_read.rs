@@ -8,9 +8,9 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
+use forge_compose::open_forge_db;
 use forge_dispatch::studio_read::{ShellStatusInput, SqliteStudioReader, StudioReader};
 use forge_infra::ports::SystemClock;
-use forge_mcp::db::open_forge_db;
 use forge_project::{ProjectCounters, list_projects as kernel_list_projects};
 
 use crate::pages::project::tree_source::forge_db_path;

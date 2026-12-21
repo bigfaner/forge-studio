@@ -33,7 +33,7 @@ impl Clock for WalkClock {
 /// 徽标求和夹具：两项目各一枚待验收 spec（批内幂等：spec 已存在则跳过）。
 fn seed_badge_fixture() {
     let home = forge_ui::catalog::forge_home();
-    let conn = forge_mcp::db::open_forge_db(&home, &WalkClock).expect("走查临时库打开失败");
+    let conn = forge_compose::open_forge_db(&home, &WalkClock).expect("走查临时库打开失败");
     {
         let guard = conn.lock().expect("走查连接锁");
         for key in ["walk-shell", "walk-shell-b"] {

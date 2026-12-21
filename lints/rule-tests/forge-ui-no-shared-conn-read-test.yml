@@ -9,16 +9,16 @@ valid:
     #[cfg(test)]
     mod tests {
         fn fixture(root: &Path) {
-            let conn = forge_mcp::db::open_forge_db(root, &clock).expect("建库");
+            let conn = forge_compose::open_forge_db(root, &clock).expect("建库");
             let _ = conn.lock().expect("锁");
         }
     }
 invalid:
   - |
-    use forge_mcp::db::open_forge_db;
+    use forge_compose::open_forge_db;
   - |
     fn bad(root: &Path) {
-        let conn = forge_mcp::db::open_forge_db(root, &clock);
+        let conn = forge_compose::open_forge_db(root, &clock);
         let _ = conn;
     }
   - |
@@ -34,7 +34,7 @@ invalid:
   - |
     mod regular_mod {
         fn bad(root: &Path) {
-            let conn = forge_mcp::db::open_forge_db(root, &clock);
+            let conn = forge_compose::open_forge_db(root, &clock);
             let _ = conn;
         }
     }

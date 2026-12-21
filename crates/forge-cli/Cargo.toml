@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 forge-agents.workspace = true
+forge-compose.workspace = true
 forge-infra.workspace = true
 forge-mcp.workspace = true
 forge-dispatch.workspace = true

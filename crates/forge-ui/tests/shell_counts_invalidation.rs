@@ -52,7 +52,7 @@ fn seed_pending_capable_project(specs: &SpecService) {
 fn shell_counts_reload_only_on_write_path_invalidation(cx: &mut gpui_kit::TestAppContext) {
     let home = tempfile::tempdir().expect("临时 FORGE_HOME");
     let home = Arc::new(home);
-    let conn = forge_mcp::db::open_forge_db(home.path(), &WallClock).expect("建临时库");
+    let conn = forge_compose::open_forge_db(home.path(), &WallClock).expect("建临时库");
     let specs = SpecService::from_shared(Arc::clone(&conn));
     seed_pending_capable_project(&specs);
     let writer = FsDocWriter {

@@ -321,7 +321,7 @@ impl StdioEvidenceHost {
             probe_text.contains("ERR_PROJECT_KEY_MISSING"),
             "负例探针应拒收：{probe_text}"
         );
-        let conn = forge_mcp::db::open_forge_db(&self.forge_home, &TestClock).expect("夹具开库");
+        let conn = forge_compose::open_forge_db(&self.forge_home, &TestClock).expect("夹具开库");
         conn.lock()
             .expect("夹具连接锁")
             .execute(

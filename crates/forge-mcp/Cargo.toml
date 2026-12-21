@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+forge-compose.workspace = true
 forge-db.workspace = true
 forge-dispatch.workspace = true
 forge-task.workspace = true

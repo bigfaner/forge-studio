@@ -193,7 +193,7 @@ fn create_specs(specs: &SpecService, writer: &FsDocWriter, ids: &ObjectiveIds) {
 
 fn build_fixture() {
     let home = catalog::forge_home();
-    let conn = forge_mcp::db::open_forge_db(&home, &WallClock).expect("临时库打开失败");
+    let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
     conn.lock()
         .expect("连接锁")
         .execute(

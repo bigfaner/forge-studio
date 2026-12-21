@@ -176,7 +176,7 @@ impl CodexHarness {
             .expect("固定时间")
             .with_timezone(&Utc);
         let clock = Arc::new(FixedClock(now));
-        let conn = forge_mcp::db::open_forge_db(&forge_home, clock.as_ref()).expect("开库");
+        let conn = forge_compose::open_forge_db(&forge_home, clock.as_ref()).expect("开库");
         let expert_probe: Arc<dyn ExpertProbe> = Arc::new(SetExpertProbe::with(experts));
         let clock_trait: Arc<dyn Clock> = Arc::<FixedClock>::clone(&clock);
         let kernel = Kernel {

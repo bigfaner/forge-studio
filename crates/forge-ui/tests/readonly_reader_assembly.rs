@@ -19,7 +19,7 @@ impl Clock for WallClock {
 
 #[cfg(test)]
 fn seed_project_row(root: &Path, key: &str) {
-    forge_mcp::db::open_forge_db(root, &WallClock)
+    forge_compose::open_forge_db(root, &WallClock)
         .expect("写径建库")
         .lock()
         .expect("连接锁")
@@ -36,7 +36,7 @@ fn production_reads_work_while_write_connection_holds_a_transaction() {
     let root = tempfile::tempdir().expect("临时 FORGE_HOME");
     seed_project_row(root.path(), "assembly-a");
 
-    let conn = forge_mcp::db::open_forge_db(root.path(), &WallClock).expect("写径开库");
+    let conn = forge_compose::open_forge_db(root.path(), &WallClock).expect("写径开库");
     let guard = conn.lock().expect("连接锁");
     guard.execute_batch("BEGIN IMMEDIATE").expect("开写事务");
     guard

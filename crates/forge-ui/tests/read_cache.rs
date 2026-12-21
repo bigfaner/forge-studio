@@ -13,9 +13,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 use chrono::{DateTime, TimeDelta, Utc};
+use forge_compose::open_forge_db;
 use forge_dispatch::studio_read::{SpecDetailCard, SpecDetailInput};
 use forge_infra::ports::Clock;
-use forge_mcp::db::open_forge_db;
 use forge_spec::doc_writer::FsDocWriter;
 use forge_spec::machines::SpecStatus;
 use forge_spec::service::SpecService;

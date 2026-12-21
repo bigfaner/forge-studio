@@ -1,0 +1,17 @@
+[package]
+name = "forge-compose"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+forge-db.workspace = true
+forge-dispatch.workspace = true
+forge-project.workspace = true
+forge-spec.workspace = true
+forge-task.workspace = true
+forge-infra.workspace = true
+
+[lints]
+workspace = true
