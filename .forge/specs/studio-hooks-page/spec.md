@@ -5,7 +5,7 @@ spec: studio-hooks-page
 created: 2026-12
 status: 已批准；读面已并入 capability-views（用户裁决），本 spec 只做页面
 前置: studio-shell-skills-experts（应用壳、页面注册表、组件与正本目录）；capability-views（hook_view 与说明面板）
-后续: studio-hooks-manage（启用、自定义 hook、按单项安装——本 spec 只做查看）
+后续: studio-hooks-manage（启用、自定义 hook、按单项安装——本 spec 只做查看）；studio-hooks-agent-layout（页面信息架构改为 Agent 清单 + hook select，取代本 spec 的页面 AC）
 参照: .forge/specs/forge-studio/design/prototype/studio-v2.html（renderHooksPage）、.forge/specs/capability-views/design/architecture.md（HookView 字段表）
 ```
 
