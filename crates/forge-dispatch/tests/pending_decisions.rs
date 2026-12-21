@@ -13,7 +13,9 @@ use forge_dispatch::escalations::{
     EscalationOpenInput, EscalationResolveInput, open_escalation, resolve_escalation,
 };
 use forge_dispatch::events::{DispatchAppend, EventLog, EventType};
-use forge_dispatch::pending::{PendingDecision, PendingKind, pending_decisions};
+use forge_dispatch::pending::{
+    PendingDecision, PendingKind, pending_decision_counts, pending_decisions,
+};
 use forge_dispatch::triage::{
     RawTriageDecision, SubmitTriageInput, TRIAGE_ATTEMPTS_LIMIT, TriageAction, submit_decision,
 };
@@ -387,6 +389,16 @@ impl Harness {
             .filter(|decision| decision.kind == kind)
             .collect()
     }
+
+    fn counts(&self, project_keys: &[&str]) -> Vec<(String, u64)> {
+        let awaiting_by_project: Vec<(String, Vec<AwaitingItem>)> = project_keys
+            .iter()
+            .map(|key| ((*key).to_owned(), self.awaiting(key)))
+            .collect();
+        let guard = lock(&self.shared);
+        pending_decision_counts(&guard, &awaiting_by_project, project_keys)
+            .expect("pending decision counts")
+    }
 }
 
 #[test]
@@ -528,6 +540,40 @@ fn advanced_attempts_and_resolved_escalations_do_not_appear() {
             .any(|d| d.key == resolved_ask.task_id),
         "任务现态受阻仍入受阻行（行判定互不顶替）"
     );
+}
+
+#[test]
+fn counts_match_pending_decisions_per_project_in_input_order() {
+    let h = Harness::new();
+
+    let other_task = h.add(OTHER_KEY, "他项目提问任务", None);
+    h.block_via_human(OTHER_KEY, &other_task.task_id);
+    h.open_ask_user(OTHER_KEY, &other_task.task_id, &other_task.local_id);
+
+    let asked = h.add(KEY, "本项目提问任务", Some(TASK_SCOPE));
+    h.block_via_human(KEY, &asked.task_id);
+    h.open_ask_user(KEY, &asked.task_id, &asked.local_id);
+    h.seed_awaiting_acceptance();
+
+    let counts = h.counts(&[KEY, OTHER_KEY]);
+    assert_eq!(
+        counts,
+        [
+            (KEY.to_owned(), h.decisions(KEY).len() as u64),
+            (OTHER_KEY.to_owned(), h.decisions(OTHER_KEY).len() as u64),
+        ],
+        "每项目计数等于其 pending_decisions 行数，返回顺序与输入对应"
+    );
+    assert!(counts[0].1 >= 4, "本项目计数覆盖四行（含等待验收三条）");
+    assert!(counts[1].1 >= 2, "他项目计数覆盖提问与受阻两行");
+}
+
+#[test]
+fn empty_input_yields_empty_counts_and_dataless_project_counts_zero() {
+    let h = Harness::new();
+
+    assert!(h.counts(&[]).is_empty(), "空输入返回空 vec");
+    assert_eq!(h.counts(&[KEY]), [(KEY.to_owned(), 0)], "无数据项目计 0");
 }
 
 #[test]

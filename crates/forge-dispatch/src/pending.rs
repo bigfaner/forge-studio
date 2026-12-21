@@ -2,8 +2,10 @@
 //! attempt / escalation 折叠口径单源复用 `attempts.rs` / `escalations.rs`，不另写折叠；
 //! 等待验收行集由调用方注入（forge-spec `list_awaiting_acceptance` 结果）。
 
+use std::collections::HashMap;
+
 use forge_spec::service::AwaitingItem;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, params, params_from_iter};
 
 use crate::attempts;
 use crate::errors::DispatchError;
@@ -55,6 +57,46 @@ pub fn pending_decisions(
     rows.extend(awaiting_acceptance(conn, awaiting, project_key)?);
     rows.extend(blocked_failed(&escalation_events, &status_of, &tasks));
     Ok(rows)
+}
+
+/// `pending_decisions` 的批量计数投影：一次 SQL 覆盖全部 project_key（每数据源一条查询），
+/// 四行判定复用同一套行函数保证计数与行集同源；等待验收行集是 1:1 投影（无过滤），
+/// 计数直接取注入条数。返回顺序与 `project_keys` 输入顺序一一对应。
+pub fn pending_decision_counts(
+    conn: &Connection,
+    awaiting_by_project: &[(String, Vec<AwaitingItem>)],
+    project_keys: &[&str],
+) -> Result<Vec<(String, u64)>, DispatchError> {
+    if project_keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let attempt_events = read_streams_for_keys(conn, project_keys, Stream::Attempt)?;
+    let escalation_events = read_streams_for_keys(conn, project_keys, Stream::Escalation)?;
+    let task_indexes = TaskIndex::load_for_keys(conn, project_keys)?;
+
+    let mut counts = Vec::with_capacity(project_keys.len());
+    for (index, project_key) in project_keys.iter().enumerate() {
+        let attempt_events = &attempt_events[index];
+        let escalation_events = &escalation_events[index];
+        let tasks = &task_indexes[index];
+        let status_of = |task_id: &str| tasks.status_of(task_id);
+        let count = input_undelivered(attempt_events, tasks).len()
+            + awaiting_answer(escalation_events, &status_of, tasks).len()
+            + awaiting_of(awaiting_by_project, project_key).len()
+            + blocked_failed(escalation_events, &status_of, tasks).len();
+        counts.push(((*project_key).to_owned(), count as u64));
+    }
+    Ok(counts)
+}
+
+fn awaiting_of<'a>(
+    awaiting_by_project: &'a [(String, Vec<AwaitingItem>)],
+    project_key: &str,
+) -> &'a [AwaitingItem] {
+    awaiting_by_project
+        .iter()
+        .find(|(key, _)| key == project_key)
+        .map_or(&[], |(_, items)| items.as_slice())
 }
 
 fn input_undelivered(events: &[DispatchEvent], tasks: &TaskIndex) -> Vec<PendingDecision> {
@@ -257,6 +299,37 @@ impl TaskIndex {
             .filter(|entry| entry.status.as_deref() == Some("blocked"))
     }
 
+    /// 批量装载：一条 SQL 覆盖全部 project_key，项目内排序（created_at / id）不变，
+    /// 返回与输入键序一一对应的索引（库中无任务的项目得到空索引）。
+    fn load_for_keys(conn: &Connection, project_keys: &[&str]) -> Result<Vec<Self>, DispatchError> {
+        let sql = format!(
+            "SELECT id, title, task_status, scope_json, project_key FROM task_tasks WHERE project_key IN ({}) ORDER BY project_key ASC, created_at DESC, id DESC",
+            sql_placeholders(project_keys.len()),
+        );
+        let mut statement = conn.prepare(&sql)?;
+        let rows = statement.query_map(params_from_iter(project_keys), |row| {
+            let scope_json: Option<String> = row.get(3)?;
+            Ok((
+                row.get::<_, String>(4)?,
+                TaskEntry {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    status: row.get(2)?,
+                    ref_paths: scope_json.as_deref().map_or_default(scope_ref_paths),
+                },
+            ))
+        })?;
+        let mut by_key: HashMap<String, Vec<TaskEntry>> = HashMap::new();
+        for row in rows {
+            let (project_key, entry) = row?;
+            by_key.entry(project_key).or_default().push(entry);
+        }
+        Ok(project_keys
+            .iter()
+            .map(|key| Self(by_key.remove(*key).unwrap_or_default()))
+            .collect())
+    }
+
     fn entry(&self, task_id: &str) -> Option<&TaskEntry> {
         self.0.iter().find(|entry| entry.id == task_id)
     }
@@ -286,25 +359,62 @@ fn read_stream(
     stream: Stream,
 ) -> Result<Vec<DispatchEvent>, DispatchError> {
     let mut statement = conn.prepare(SQL_PROJECT_STREAM)?;
-    let rows = statement.query_map(params![project_key, stream.as_str()], |row| {
-        let stream_text: String = row.get(4)?;
-        let event_type_text: String = row.get(5)?;
-        Ok(DispatchEvent {
-            seq: row.get(0)?,
-            id: row.get(1)?,
-            project_key: row.get(2)?,
-            slug: row.get(3)?,
-            stream: Stream::parse(&stream_text)
-                .ok_or_else(|| closed_vocabulary_violation(4, &stream_text))?,
-            event_type: EventType::parse(&event_type_text)
-                .ok_or_else(|| closed_vocabulary_violation(5, &event_type_text))?,
-            entity_id: row.get(6)?,
-            session_id: row.get(7)?,
-            payload_json: row.get(8)?,
-            created_at: row.get(9)?,
-        })
-    })?;
+    let rows = statement.query_map(params![project_key, stream.as_str()], map_event_row)?;
     rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+}
+
+/// 批量读流：一条 SQL 覆盖全部 project_key，返回与输入键序一一对应的行集
+/// （库中无数据的项目得到空行集）。
+fn read_streams_for_keys(
+    conn: &Connection,
+    project_keys: &[&str],
+    stream: Stream,
+) -> Result<Vec<Vec<DispatchEvent>>, DispatchError> {
+    let sql = format!(
+        "SELECT seq, id, project_key, slug, stream, event_type, entity_id, session_id, payload_json, created_at FROM dispatch_events WHERE project_key IN ({}) AND stream = ?{} ORDER BY project_key ASC, seq ASC",
+        sql_placeholders(project_keys.len()),
+        project_keys.len() + 1,
+    );
+    let mut bind: Vec<&str> = project_keys.to_vec();
+    bind.push(stream.as_str());
+
+    let mut statement = conn.prepare(&sql)?;
+    let rows = statement.query_map(params_from_iter(bind), map_event_row)?;
+    let mut by_key: HashMap<String, Vec<DispatchEvent>> = HashMap::new();
+    for row in rows {
+        let event = row?;
+        by_key
+            .entry(event.project_key.clone())
+            .or_default()
+            .push(event);
+    }
+    Ok(project_keys
+        .iter()
+        .map(|key| by_key.remove(*key).unwrap_or_default())
+        .collect())
+}
+
+fn map_event_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DispatchEvent> {
+    let stream_text: String = row.get(4)?;
+    let event_type_text: String = row.get(5)?;
+    Ok(DispatchEvent {
+        seq: row.get(0)?,
+        id: row.get(1)?,
+        project_key: row.get(2)?,
+        slug: row.get(3)?,
+        stream: Stream::parse(&stream_text)
+            .ok_or_else(|| closed_vocabulary_violation(4, &stream_text))?,
+        event_type: EventType::parse(&event_type_text)
+            .ok_or_else(|| closed_vocabulary_violation(5, &event_type_text))?,
+        entity_id: row.get(6)?,
+        session_id: row.get(7)?,
+        payload_json: row.get(8)?,
+        created_at: row.get(9)?,
+    })
+}
+
+fn sql_placeholders(count: usize) -> String {
+    vec!["?"; count].join(", ")
 }
 
 fn closed_vocabulary_violation(column: usize, value: &str) -> rusqlite::Error {
