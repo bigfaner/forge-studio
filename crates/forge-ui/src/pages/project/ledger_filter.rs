@@ -12,7 +12,7 @@ pub const PAGE_SIZE: u64 = 10;
 
 const STATUS_SEGMENT_KEYS: [&str; 4] = ["open", "fixed", "unresolved", "closed"];
 
-const STATUS_SEGMENT_LABELS: [&str; 4] = ["待修复", "已修复", "阻塞", "已关闭"];
+const STATUS_SEGMENT_LABELS: [&str; 4] = ["待修复", "已修复", "无法复现", "已关闭"];
 
 /// 四路筛选的投影：筛选语义身份，可哈希——页面据它判「是否真的变了」。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

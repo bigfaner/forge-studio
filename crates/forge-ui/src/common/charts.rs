@@ -1,4 +1,4 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::chart::{BarChart, PieChart};
@@ -28,8 +28,8 @@ pub const BAR_CHART_HEIGHT_PX: f32 = 90.0;
 
 /// 与 gpui-base plot 内部常量同值（VALUE_AXIS_GAP 下限 32、AXIS_GAP 18）：
 /// 值轴刻度是整数计数，宽度不超过 32px 时 gutter 恒取下限。
-const VALUE_AXIS_GUTTER: f32 = 32.0;
-const BAND_AXIS_GAP: f32 = 18.0;
+pub const VALUE_AXIS_GUTTER: f32 = 32.0;
+pub const BAND_AXIS_GAP: f32 = 18.0;
 
 #[derive(Clone, Debug)]
 pub struct DonutSlice {
@@ -324,6 +324,8 @@ pub struct TypeBarChart {
     id: SharedString,
     bars: Vec<TypeBar>,
     hidden: usize,
+    /// 选中的类型名集合：非空时未选中柱压暗（opacity 0.35，与 DonutChart 同口径）。
+    selected: Option<BTreeSet<SharedString>>,
     on_bar_click: Option<OnIndex>,
     chart_bounds: BoundsSlot,
 }
@@ -334,6 +336,7 @@ impl TypeBarChart {
             id: id.into(),
             bars,
             hidden: 0,
+            selected: None,
             on_bar_click: None,
             chart_bounds: bounds_slot(),
         }
@@ -343,6 +346,13 @@ impl TypeBarChart {
     #[must_use]
     pub fn overflow(mut self, hidden: usize) -> Self {
         self.hidden = hidden;
+        self
+    }
+
+    /// 选中的类型名集合：非空时未选中柱压暗。
+    #[must_use]
+    pub fn selected(mut self, selected: Option<BTreeSet<SharedString>>) -> Self {
+        self.selected = selected;
         self
     }
 
@@ -360,6 +370,7 @@ impl TypeBarChart {
             id: self.id.clone(),
             bars: self.bars.clone(),
             hidden: self.hidden,
+            selected: self.selected.clone(),
             on_bar_click: self.on_bar_click.clone(),
             chart_bounds: Rc::clone(&self.chart_bounds),
         }
@@ -372,13 +383,54 @@ impl TypeBarChart {
             on_bar_click(index, window, cx);
         }
     }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "刻度取整转 u32，UI 规模小整数精度足够"
+    )]
+    fn bar_chart(
+        id: &SharedString,
+        datums: Vec<BarDatum>,
+        selected: Option<BTreeSet<SharedString>>,
+        total: u32,
+        max: f64,
+    ) -> impl IntoElement + use<> {
+        BarChart::new(datums)
+            .id(ElementId::from(SharedString::from(format!("{id}-plot"))))
+            .band(|d| d.name.clone())
+            .value(|d| d.norm)
+            .fill(move |d, _, _, _| match &selected {
+                Some(names) if !names.is_empty() && !names.contains(&d.name) => {
+                    d.color.opacity(0.35)
+                }
+                _ => d.color,
+            })
+            .label(|d| SharedString::from(d.count.to_string()))
+            .label_axis(true)
+            .value_axis(true)
+            .value_tick_count(3)
+            .grid(true)
+            .max_band_width(px(28.))
+            .value_tick_format(move |value| {
+                SharedString::from(format!("{}", (value * max).round() as u32))
+            })
+            .tooltip_value(move |d, _| {
+                let share = if total == 0 {
+                    0.0
+                } else {
+                    f64::from(d.count) / f64::from(total)
+                };
+                SharedString::from(format!("{} 条 · {:.0}%", d.count, share * 100.0))
+            })
+            .appear(false)
+    }
 }
 
 impl Render for TypeBarChart {
     #[expect(
         clippy::cast_precision_loss,
         clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
         reason = "计数转 f32/f64 比例与刻度取整，UI 规模小整数精度足够"
     )]
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -407,25 +459,8 @@ impl Render for TypeBarChart {
                 color,
             })
             .collect();
-        let bar = BarChart::new(datums)
-            .id(ElementId::from(SharedString::from(format!(
-                "{}-plot",
-                self.id
-            ))))
-            .band(|d| d.name.clone())
-            .value(|d| d.norm)
-            .fill(|d, _, _, _| d.color)
-            .label(|d| SharedString::from(d.count.to_string()))
-            .label_axis(true)
-            .value_axis(true)
-            .value_tick_count(3)
-            .grid(true)
-            .max_band_width(px(28.))
-            .value_tick_format(move |value| {
-                SharedString::from(format!("{}", (value * max).round() as u32))
-            })
-            .tooltip_value(|d, _| SharedString::from(format!("{} 条", d.count)))
-            .appear(false);
+        let total: u32 = self.bars.iter().map(|bar| bar.count).sum();
+        let bar = Self::bar_chart(&self.id.clone(), datums, self.selected.clone(), total, max);
 
         let click_target = self.click_proxy();
         let chart_bounds = Rc::clone(&self.chart_bounds);

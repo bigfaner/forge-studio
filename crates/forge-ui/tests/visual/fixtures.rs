@@ -14,13 +14,17 @@
     reason = "夹具库为五份 Studio spec 走查页（6.1 / 9.1 等）预置的共用面，未被本任务消费的成员暂留"
 )]
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 
 use chrono::{DateTime, TimeZone, Utc};
 use forge_infra::ports::{Clock, CommandRunner, RunError, RunOutput};
 use forge_project::filter::ListSort as BugListSort;
-use forge_project::service::{BugService, ListBugsInput, RecordBugInput, SessionContext};
+use forge_project::repos::CloseKind;
+use forge_project::service::{
+    BugOutcome, BugService, ListBugsInput, RecordBugInput, ResolveBugInput, SessionContext,
+};
 use forge_spec::doc_writer::FsDocWriter;
 use forge_spec::machines::{ObjectiveStatus, SpecStatus};
 use forge_spec::milestone::CreateMilestoneInput;
@@ -981,4 +985,105 @@ pub(crate) fn bugs_of(env: &FixtureEnv, project_key: &str) -> forge_project::fil
             limit: None,
         })
         .expect("夹具 list_bugs 失败")
+}
+
+/// 筛选条夹具：四状态 × 多类型 × 复发链，全部经宿主 record_bug / resolve_bug 写径。
+/// 布局：clippy×3、io-error×2、race-condition 链（根 + 1 环）、test-red ×1 全 open（8 条）；
+/// ui-pixel-drift 已修复、timeout 无法复现、config-invalid 已关闭。共 11 条。
+#[derive(Debug)]
+pub(crate) struct BugFilters {
+    pub(crate) total: u64,
+    pub(crate) open_total: u64,
+    pub(crate) recurrence: u64,
+    pub(crate) by_type: BTreeMap<String, u64>,
+}
+
+pub(crate) fn fx_bug_filters(bugs: &BugService) -> BugFilters {
+    let session = spec_session();
+    let record = |bugs: &BugService, error_type: &str, recurrence_of: Option<&str>| {
+        bugs.record_bug(
+            &RecordBugInput {
+                project_key: String::new(),
+                summary: format!("筛选夹具缺陷：{error_type}"),
+                bug_desc: "筛选夹具缺陷描述（经生产写径构造）".to_owned(),
+                trigger_desc: "筛选夹具触发条件".to_owned(),
+                expected: "筛选夹具预期行为".to_owned(),
+                actual: "筛选夹具实际行为".to_owned(),
+                suspected: None,
+                error_type: Some(error_type.to_owned()),
+                recurrence_of: recurrence_of.map(str::to_owned),
+                source_task_id: None,
+                container_slug: None,
+            },
+            &session,
+        )
+        .expect("筛选夹具 record_bug 失败")
+        .card
+        .row
+        .id
+    };
+    let resolve = |bugs: &BugService, bug_id: &str, outcome: BugOutcome| {
+        let (commit_hash, fix_approach, unresolved_reason, close_kind, close_reason) = match outcome
+        {
+            BugOutcome::Fixed => (
+                Some("a".repeat(40)),
+                Some("筛选夹具修复方案".to_owned()),
+                None,
+                None,
+                None,
+            ),
+            BugOutcome::Unresolved => (None, None, Some("筛选夹具无法复现".to_owned()), None, None),
+            BugOutcome::Closed => (
+                None,
+                None,
+                None,
+                Some(CloseKind::NotABug),
+                Some("筛选夹具误报关闭".to_owned()),
+            ),
+        };
+        bugs.resolve_bug(
+            &ResolveBugInput {
+                project_key: String::new(),
+                bug_id: bug_id.to_owned(),
+                outcome,
+                commit_hash,
+                fix_approach,
+                unresolved_reason,
+                close_kind,
+                close_reason,
+                duplicate_of: None,
+            },
+            &session,
+        )
+        .expect("筛选夹具 resolve_bug 失败");
+    };
+    for _ in 0..3 {
+        record(bugs, "clippy", None);
+    }
+    for _ in 0..2 {
+        record(bugs, "io-error", None);
+    }
+    let fixed = record(bugs, "ui-pixel-drift", None);
+    resolve(bugs, &fixed, BugOutcome::Fixed);
+    let unresolved = record(bugs, "timeout", None);
+    resolve(bugs, &unresolved, BugOutcome::Unresolved);
+    let closed = record(bugs, "config-invalid", None);
+    resolve(bugs, &closed, BugOutcome::Closed);
+    let root = record(bugs, "race-condition", None);
+    record(bugs, "race-condition", Some(&root));
+    record(bugs, "test-red", None);
+    BugFilters {
+        total: 11,
+        open_total: 8,
+        recurrence: 1,
+        by_type: BTreeMap::from([
+            ("clippy".to_owned(), 3),
+            ("config-invalid".to_owned(), 1),
+            ("io-error".to_owned(), 2),
+            ("race-condition".to_owned(), 2),
+            ("test-red".to_owned(), 1),
+            ("timeout".to_owned(), 1),
+            ("ui-pixel-drift".to_owned(), 1),
+        ]),
+    }
 }

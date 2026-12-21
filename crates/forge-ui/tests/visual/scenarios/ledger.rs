@@ -1,22 +1,26 @@
-//! 台账分布图走查（ui-usage §1.1）：真实入口（侧栏项目组 → 左树台账行）→
-//! 两栏 224 / 1fr 骨架与三张分布图；溢出场景 22 类错误类型喂「另有 n 类未显示」。
+//! 台账分布图与筛选走查（ui-usage §1.1/§1.2）：真实入口（侧栏项目组 → 左树台账行）→
+//! 两栏 224 / 1fr 骨架与三张分布图；溢出场景 22 类错误类型喂「另有 n 类未显示」；
+//! 图表点击 / 筛选条 / 类型多选三面断言同一份筛选 state（再点取消、任何点击回第 1 页）。
 
 use std::path::Path;
 use std::sync::Arc;
 
 use chrono::Utc;
 use forge_infra::ports::{Clock, CommandRunner, RunError, RunOutput};
-use forge_project::repos::CloseKind;
-use forge_project::service::{
-    BugOutcome, BugService, RecordBugInput, ResolveBugInput, SessionContext,
-};
+use forge_project::repos::{BugStatus, CloseKind};
+use forge_project::service::{BugOutcome, BugService, RecordBugInput, ResolveBugInput, SessionContext};
 use forge_ui::catalog;
+use forge_ui::common::charts::{BAND_AXIS_GAP, VALUE_AXIS_GUTTER};
 use forge_ui::pages::PageId;
 use forge_ui::pages::project::ledger::LedgerPage;
+use forge_ui::pages::project::ledger_filter::LedgerFilter;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{ElementId, SharedString, px};
+use gpui_kit::{App, Bounds, ElementId, InputEvent as _, Modifiers, MouseMoveEvent, Pixels, Point, SharedString, point, px};
 
-use crate::harness::{Anchor, Scenario, Step, id, settle_stable, settle_when};
+use crate::scenarios::wire::fixtures;
+use crate::harness::{
+    Anchor, Scenario, Step, id, sample_when, segment, settle_stable, settle_when,
+};
 use crate::scenarios::support::{WALKTHROUGH_SIZE, click, page_of, scenario_at};
 
 struct WallClock;
@@ -128,7 +132,7 @@ fn build_charts_fixture() {
 /// 22 个互异错误类型全开放：柱图窗口截断后必有溢出文案。
 fn build_overflow_fixture() {
     let bugs = open_bug_service();
-    for error_type in crate::scenarios::wire::fixtures::FIX_ERROR_TYPES {
+    for error_type in fixtures::FIX_ERROR_TYPES {
         let _ = record(&bugs, error_type, None);
     }
 }
@@ -137,6 +141,159 @@ fn settle_visible(describe: &'static str, target: &'static str) -> Step {
     settle_when(describe, move |_, window, _| {
         window.try_find(eid(target)).is_some()
     })
+}
+
+fn ledger_view<'a>(studio: &'a forge_ui::Studio, cx: &'a App) -> &'a LedgerPage {
+    page_of(studio, PageId::Ledger)
+        .downcast::<LedgerPage>()
+        .expect("台账页视图类型不符")
+        .read(cx)
+}
+
+fn settle_filter(describe: &'static str, check: impl Fn(&LedgerFilter) -> bool + 'static) -> Step {
+    settle_when(describe, move |studio, _, cx| {
+        check(ledger_view(studio, cx).filter())
+    })
+}
+
+/// 图表命中坐标按产品侧同源公式换算：弧段/柱都不写像素常量，只偏移命中函数接受的相对量。
+fn click_chart_point(target: &'static str, dx: f32, dy: f32) -> Step {
+    Step::Act {
+        describe: "点击图表命中点",
+        action: Box::new(move |_, window, cx| {
+            let center = window.find(eid(target)).bounds().center();
+            let at = Anchor::At(point(center.x + px(dx), center.y + px(dy)));
+            crate::harness::click(window, &at, cx);
+        }),
+    }
+}
+
+/// 柱命中下标按产品侧同源口径复算：type_bar_chart 排序（计数降序、同名稳定）+ 窗口。
+fn bar_index_of(shown_count: usize, rows: &[(String, u64)], error_type: &str) -> usize {
+    rows.iter()
+        .take(shown_count)
+        .position(|(name, _)| name == error_type)
+        .unwrap_or_else(|| panic!("柱 {error_type} 应在窗口内：shown {shown_count}"))
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "命中坐标取整截断，UI 规模精度足够"
+)]
+fn bar_hit_point(
+    studio: &forge_ui::Studio,
+    cx: &App,
+    window: &gpui_kit::Window,
+    error_type: &str,
+) -> Point<Pixels> {
+    let page = ledger_view(studio, cx);
+    let mut rows: Vec<(String, u64)> = page.stats().map_or_else(Vec::new, |stats| {
+        stats
+            .by_error_type
+            .iter()
+            .map(|row| (row.error_type.clone(), row.total))
+            .collect()
+    });
+    rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let plot = window.find(eid("ledger-type-chart-plot-area")).bounds();
+    let (shown, _) = forge_ui::common::graph::bar_window(plot.size.width.as_f32(), rows.len());
+    let index = bar_index_of(shown, &rows, error_type);
+    let step = (plot.size.width.as_f32() - VALUE_AXIS_GUTTER) / shown as f32;
+    let x = plot.origin.x.as_f32() + VALUE_AXIS_GUTTER + step * (index as f32 + 0.5);
+    let y = plot.origin.y.as_f32() + (plot.size.height.as_f32() - BAND_AXIS_GAP) * 0.5;
+    point(px(x), px(y))
+}
+
+fn click_bar(error_type: &'static str) -> Step {
+    Step::Act {
+        describe: "点击错误类型柱",
+        action: Box::new(move |studio, window, cx| {
+            let at = Anchor::At(bar_hit_point(studio.read(cx), cx, window, error_type));
+            crate::harness::click(window, &at, cx);
+        }),
+    }
+}
+
+/// 悬停指定类型的柱（tooltip 取证：tooltip 文案带百分比，PNG 目检）。
+fn hover_bar(error_type: &'static str) -> Step {
+    Step::Act {
+        describe: "悬停错误类型柱",
+        action: Box::new(move |studio, window, cx| {
+            let position = bar_hit_point(studio.read(cx), cx, window, error_type);
+            window.dispatch_event(
+                MouseMoveEvent {
+                    position,
+                    modifiers: Modifiers::default(),
+                    pressed_button: None,
+                }
+                .to_platform_input(),
+                cx,
+            );
+        }),
+    }
+}
+
+/// 选中图例高亮（list_active 底）与未选图例（无底色）的背景差取证。
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "像素坐标换算取整截断，UI 规模精度足够"
+)]
+fn legend_highlight_evidence() -> Step {
+    sample_when("选中图例高亮且其余图例无高亮底", |window, _cx| {
+        let (Some(selected), Some(other)) = (
+            window.try_find(eid("ledger-donut-status-legend-0")),
+            window.try_find(eid("ledger-donut-status-legend-1")),
+        ) else {
+            return false;
+        };
+        if !selected.visible() || !other.visible() {
+            return false;
+        }
+        let image = window
+            .render_to_image()
+            .expect("图例高亮取证渲染失败");
+        let scale = image.width() as f32 / window.viewport_size().width.as_f32();
+        let sample = |bounds: Bounds<Pixels>| {
+            let x = ((bounds.left().as_f32() + 3.0) * scale) as u32;
+            let y = (bounds.center().y.as_f32() * scale) as u32;
+            let x = x.min(image.width() - 1);
+            let y = y.min(image.height() - 1);
+            image.get_pixel(x, y).0
+        };
+        let highlighted = sample(selected.bounds());
+        let plain = sample(other.bounds());
+        let channel_diff = |index: usize| {
+            i32::from(highlighted[index]).abs_diff(i32::from(plain[index]))
+        };
+        // list_active 底比白底浅（实测 #fbfbfc 级），通道差 ≥3 但远小于同点噪声累积：
+        // 用三通道差之和判定高亮底存在。
+        channel_diff(0) + channel_diff(1) + channel_diff(2) > 6
+    })
+}
+
+/// 筛选条夹具（fx_bug_filters）经生产写径构造。
+fn build_filters_fixture() -> Step {
+    Step::Act {
+        describe: "生产写径构造筛选条夹具（四状态 × 多类型 × 复发链）",
+        action: Box::new(|_, _, _| {
+            let bugs = open_bug_service();
+            fixtures::fx_bug_filters(&bugs);
+        }),
+    }
+}
+
+fn go_to_page(page: u64) -> Step {
+    Step::Act {
+        describe: "翻页注入（go_to_page）",
+        action: Box::new(move |studio, _, cx| {
+            let entity = page_of(studio.read(cx), PageId::Ledger)
+                .downcast::<LedgerPage>()
+                .expect("台账页视图类型不符");
+            entity.update(cx, |ledger, cx| ledger.go_to_page(page, cx));
+        }),
+    }
 }
 
 fn settle_ledger_loaded() -> Step {
@@ -262,5 +419,191 @@ fn overflow_scenario() -> Scenario {
 }
 
 pub(super) fn scenarios() -> Vec<Scenario> {
-    vec![charts_scenario(), overflow_scenario()]
+    vec![
+        charts_scenario(),
+        overflow_scenario(),
+        chart_filtered_scenario(),
+        filterbar_scenario(),
+        multiselect_scenario(),
+    ]
+}
+
+/// 图表点击筛选（ui-usage §1.1 点击语义）：弧段/图例/柱 → 同一份筛选 state，
+/// 再点取消、任何点击回第 1 页、选中项高亮其余压暗、tooltip 带百分比。
+fn chart_filtered_scenario() -> Scenario {
+    let mut steps = vec![build_filters_fixture()];
+    steps.extend(nav_to_ledger());
+    steps.extend([
+        settle_filter("台账筛选为默认全量", |filter| {
+            *filter == LedgerFilter::default()
+        }),
+        go_to_page(2),
+        settle_filter("全表翻到第 2 页", |filter| filter.page == 2),
+        click_chart_point("ledger-donut-status-pie", 10.0, -26.0),
+        settle_filter("点待修复弧段 → 状态筛选生效且回第 1 页", |filter| {
+            filter.status.as_deref() == Some("open") && filter.page == 1
+        }),
+        legend_highlight_evidence(),
+        click("待修复图例（再点取消）", id("ledger-donut-status-legend-0")),
+        settle_filter("再点图例取消状态筛选", |filter| filter.status.is_none()),
+        click("复发图例", id("ledger-donut-recurrence-legend-0")),
+        settle_filter("点复发图例 → 复发筛选生效且回第 1 页", |filter| {
+            filter.recurrence_only && filter.page == 1
+        }),
+        click("复发图例（再点取消）", id("ledger-donut-recurrence-legend-0")),
+        settle_filter("再点复发图例取消复发筛选", |filter| !filter.recurrence_only),
+        click_bar("clippy"),
+        settle_filter("点柱 → clippy 加入类型多选且回第 1 页", |filter| {
+            filter.error_types == std::collections::BTreeSet::from(["clippy".to_owned()])
+                && filter.page == 1
+        }),
+        Step::ExpectState(Box::new(|_, window, _| {
+            assert_eq!(
+                window.find(eid("ledger-type-msel-btn")).label(),
+                Some("clippy"),
+                "柱点击应与类型多选按钮文案双向同步"
+            );
+        })),
+        hover_bar("clippy"),
+        Step::Snapshot("ledger-chart-filtered"),
+        click_bar("clippy"),
+        settle_filter("再点柱 → clippy 移出类型多选", |filter| {
+            filter.error_types.is_empty()
+        }),
+    ]);
+    scenario_at(WALKTHROUGH_SIZE, "ledger-chart-filtered", steps)
+}
+
+/// 筛选条（ui-usage §1.2）：卡头计数、状态分段顺序、复发链按钮、搜索框 220px。
+fn filterbar_scenario() -> Scenario {
+    let mut steps = vec![build_filters_fixture()];
+    steps.extend(nav_to_ledger());
+    steps.extend([
+        settle_filter("台账筛选为默认全量", |filter| {
+            *filter == LedgerFilter::default()
+        }),
+        sample_when("状态分段顺序收敛（标签与排布）", |window, _cx| {
+            let expected = ["全部", "待修复", "已修复", "无法复现", "已关闭"];
+            let mut last_x = f32::MIN;
+            for (index, label) in expected.iter().enumerate() {
+                let tab = window
+                    .within(eid("ledger-status-seg"))
+                    .find(ElementId::Integer(index as u64));
+                if tab.label() != Some(*label) {
+                    return false;
+                }
+                let x = tab.bounds().left().as_f32();
+                if x <= last_x {
+                    return false;
+                }
+                last_x = x;
+            }
+            true
+        }),
+        Step::ExpectState(Box::new(|_, window, _| {
+            let title = window
+                .try_find(eid("ledger-card-title"))
+                .expect("卡头「Bug 列表」应在场");
+            assert!(title.visible(), "卡头标题应可见");
+            let count = window
+                .try_find(eid("ledger-total"))
+                .expect("卡头「共 N 条」应在场");
+            assert!(count.visible(), "卡头计数应可见");
+            let recurrence = window.find(eid("ledger-recurrence-btn"));
+            let label = recurrence.label().unwrap_or_default();
+            assert!(
+                label.starts_with("仅看复发链 (") && label.ends_with(')'),
+                "「仅看复发链 (n)」按钮文案不符：{label:?}"
+            );
+            assert_eq!(
+                window.find(eid("ledger-type-msel-btn")).label(),
+                Some("全部"),
+                "错误类型多选未选时按钮文案 = 全部"
+            );
+        })),
+        Step::ExpectWidth {
+            element: "ledger-search-wrap",
+            min: px(219.),
+            max: px(221.),
+        },
+        click("待修复分段", segment("ledger-status-seg", 1)),
+        settle_when(
+            "分段切待修复且回第 1 页、全表与统计按筛选收敛",
+            |studio, _, cx| {
+                let page = ledger_view(studio, cx);
+                if page.filter().status.as_deref() != Some("open") || page.filter().page != 1 {
+                    return false;
+                }
+                let (Some(stats), Some(total)) = (page.stats(), page.total()) else {
+                    return false;
+                };
+                let open = stats.by_status.get(&BugStatus::Open).copied().unwrap_or(0);
+                open > 0 && total == open
+            },
+        ),
+        Step::ExpectState(Box::new(|studio, _, cx| {
+            let page = ledger_view(studio, cx);
+            let open = page
+                .stats()
+                .and_then(|stats| stats.by_status.get(&BugStatus::Open).copied())
+                .unwrap_or(0);
+            let total = page.total().expect("台账已装载");
+            assert!(
+                open > 0 && total == open,
+                "卡头「共 N 条」按当前筛选：total {total} ≠ 待修复 {open}"
+            );
+        })),
+        Step::Snapshot("ledger-filterbar"),
+    ]);
+    scenario_at(WALKTHROUGH_SIZE, "ledger-filterbar", steps)
+}
+
+/// 错误类型多选（ui-usage §1.2 .msel）：面板等宽、首项「全部」、动态项带计数、勾选即生效。
+fn multiselect_scenario() -> Scenario {
+    let mut steps = vec![build_filters_fixture()];
+    steps.extend(nav_to_ledger());
+    steps.extend([
+        click("错误类型多选按钮", id("ledger-type-msel-btn")),
+        settle_visible("类型多选面板展开", "ledger-type-msel-panel"),
+        Step::ExpectState(Box::new(|_, window, _| {
+            let wrap = window.find(eid("ledger-type-msel-wrap")).bounds();
+            let panel = window.find(eid("ledger-type-msel-panel")).bounds();
+            let diff = (panel.size.width.as_f32() - (wrap.size.width.as_f32() - 24.0)).abs();
+            assert!(
+                diff < 1.0,
+                "多选面板应与按钮等宽（扣 popover 表面内边距 24）：panel {:.1} wrap {:.1}",
+                panel.size.width.as_f32(),
+                wrap.size.width.as_f32()
+            );
+            assert_eq!(
+                window.find(eid("ledger-type-msel-all")).label(),
+                Some("全部"),
+                "面板首项固定「全部」"
+            );
+            for error_type in ["clippy", "io-error", "race-condition", "timeout"] {
+                let row = window.find(eid(format!("ledger-type-msel-item-{error_type}")));
+                let label = row.label().unwrap_or_default();
+                let expected_prefix = format!("{error_type} (");
+                assert!(
+                    label.starts_with(&expected_prefix) && label.ends_with(')'),
+                    "动态项应带计数：{error_type} → {label:?}"
+                );
+            }
+        })),
+        click("clippy 复选项", id("ledger-type-msel-item-clippy")),
+        settle_filter("勾选 clippy 即生效且回第 1 页", |filter| {
+            filter.error_types == std::collections::BTreeSet::from(["clippy".to_owned()])
+                && filter.page == 1
+        }),
+        Step::ExpectState(Box::new(|_, window, _| {
+            assert!(
+                window
+                    .try_find(eid("ledger-type-msel-panel"))
+                    .is_some_and(|panel| panel.visible()),
+                "勾选即生效后面板保持展开"
+            );
+        })),
+        Step::Snapshot("ledger-multiselect"),
+    ]);
+    scenario_at(WALKTHROUGH_SIZE, "ledger-multiselect", steps)
 }

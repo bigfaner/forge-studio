@@ -177,7 +177,12 @@ fn open_ledger_assembles_stats_and_list_exactly_once() {
 
     assert_eq!(
         status_segments(&snapshot.stats),
-        vec![("待修复", 25), ("已修复", 0), ("阻塞", 0), ("已关闭", 0)],
+        vec![
+            ("待修复", 25),
+            ("已修复", 0),
+            ("无法复现", 0),
+            ("已关闭", 0)
+        ],
         "状态四段固定序，聚合与夹具一致"
     );
     assert_eq!(
