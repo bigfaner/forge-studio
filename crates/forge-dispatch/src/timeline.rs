@@ -1,6 +1,7 @@
-//! `list_timeline` 三源过程事件流：dispatch_events 六流 + task_records + 规格流转
-//! （进程内 UNION：第三源行集由 forge-spec 前置读面注入），过滤、
-//! `(created_at DESC, id DESC)` 归并排序与 offset/limit 窗口由内核承担。
+//! 过程事件流读面：`list_timeline` 三源（dispatch_events 六流 + task_records +
+//! 规格流转——第三源行集由 forge-spec 前置读面注入），`list_audit` 审计面只收
+//! task_records 与 dispatch 事件；过滤、`(created_at DESC, id DESC)` 归并排序
+//! 与 offset/limit 窗口由内核承担。
 
 use forge_spec::service::ProjectTransitionRow;
 use rusqlite::{Connection, params};
@@ -57,6 +58,19 @@ SELECT r.created_at, r.id, 'task-record', r.verb, t.title, r.from_status, r.to_s
 FROM task_records r
 JOIN task_tasks t ON t.id = r.task_id
 WHERE t.project_key = ?1";
+
+/// 审计流水面：范围限 task_records（actor 不筛，三值全收）与 dispatch 事件，
+/// 规格域流转不入。排序与分页同 `list_timeline`。
+pub fn list_audit(
+    conn: &Connection,
+    project_key: &str,
+    offset: u64,
+    limit: u64,
+) -> Result<TimelinePage, DispatchError> {
+    let mut rows = query_two_sql_sources(conn, project_key)?;
+    rows.sort_by(newest_first);
+    Ok(page(rows, offset, limit))
+}
 
 pub fn list_timeline(
     conn: &Connection,

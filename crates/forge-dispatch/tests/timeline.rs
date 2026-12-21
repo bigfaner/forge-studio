@@ -10,7 +10,7 @@ use chrono::{DateTime, Utc};
 use forge_dispatch::events::{DispatchAppend, EventLog, EventType};
 use forge_dispatch::migrations::STUDIO_DOMAIN;
 use forge_dispatch::timeline::{
-    TimelineFilter, TimelinePage, TimelineRow, TimelineStream, list_timeline,
+    TimelineFilter, TimelinePage, TimelineRow, TimelineStream, list_audit, list_timeline,
 };
 use forge_spec::doc_writer::FsDocWriter;
 use forge_spec::service::SpecService;
@@ -380,6 +380,74 @@ fn pagination_concatenates_without_overlap_or_gap() {
     let beyond = page(&h, KEY, 100, 10);
     assert_eq!(beyond.rows.len(), 0, "offset 超界 → 空页");
     assert_eq!(total_usize(beyond.total), full.len(), "超界空页仍带 total");
+}
+
+#[test]
+fn audit_face_excludes_spec_transitions_and_keeps_task_and_dispatch_rows() {
+    let h = Harness::new();
+    h.seed_spec_transitions();
+    h.seed_task_record(KEY, "审计任务", 3);
+    h.seed_dispatch_events();
+
+    let guard = h.shared.lock().expect("lock shared conn");
+    let audit = list_audit(&guard, KEY, 0, u64::MAX).expect("audit page");
+
+    let sources: std::collections::BTreeSet<_> = audit.rows.iter().map(|r| r.source).collect();
+    assert_eq!(
+        sources,
+        std::collections::BTreeSet::from([TimelineStream::Dispatch, TimelineStream::TaskRecord]),
+        "审计面只含 task-record 与 dispatch 两源"
+    );
+    assert_eq!(
+        total_usize(audit.total),
+        3,
+        "spec 流转三行不入审计面，total 只计任务与调度记录"
+    );
+    assert!(
+        audit.rows.iter().all(|r| r.created_at
+            != clock_at(2)
+                .0
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
+        "spec 流转时刻的行不入审计面"
+    );
+    assert!(
+        audit
+            .rows
+            .windows(2)
+            .all(|pair| newest_first(&pair[0], &pair[1]).is_le()),
+        "审计面同 (created_at DESC, id DESC) 排序"
+    );
+
+    let one_row = list_audit(&guard, KEY, 1, 1).expect("audit offset page");
+    assert_eq!(
+        one_row.rows[0], audit.rows[1],
+        "审计面分页窗口与全量行集一致"
+    );
+}
+
+#[test]
+fn audit_face_same_instant_cross_source_rows_tiebreak_by_id_desc() {
+    let h = Harness::new();
+    h.seed_task_record(KEY, "同秒审计任务", 6);
+    h.seed_dispatch_events();
+
+    let guard = h.shared.lock().expect("lock shared conn");
+    let audit = list_audit(&guard, KEY, 0, u64::MAX).expect("audit page");
+    let same_instant: Vec<&TimelineRow> = audit
+        .rows
+        .iter()
+        .filter(|r| {
+            r.created_at
+                == clock_at(6)
+                    .0
+                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        })
+        .collect();
+    assert_eq!(same_instant.len(), 2, "同秒任务与调度记录都入审计面");
+    assert!(
+        same_instant[0].id > same_instant[1].id,
+        "同刻跨源按 id 倒序稳定 tiebreak"
+    );
 }
 
 fn newest_first(a: &TimelineRow, b: &TimelineRow) -> std::cmp::Ordering {
