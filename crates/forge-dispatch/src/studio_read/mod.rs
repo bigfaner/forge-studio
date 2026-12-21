@@ -254,7 +254,7 @@ pub(crate) fn task_rank(status: &str) -> u8 {
 
 /// 等待验收行集（批量）：镜像 forge-spec `AWAITING_ACCEPTANCE_SQL` 的三实体谓词，
 /// 一条 SQL 覆盖全部 project_key；集成测断言与 `SpecService::list_awaiting_acceptance` 同值。
-pub(crate) fn awaiting_items(
+pub fn awaiting_items(
     conn: &Connection,
     project_keys: &[String],
 ) -> Result<HashMap<String, Vec<AwaitingItem>>, ReadError> {

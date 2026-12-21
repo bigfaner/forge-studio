@@ -12,15 +12,15 @@ use chrono::{DateTime, Utc};
 use forge_dispatch::claim::{ClaimReceipt, ClaimStepInput, claim_step};
 use forge_dispatch::events::{DispatchAppend, EventLog, EventType};
 use forge_dispatch::studio_read::{
-    AttemptPageInput, OverviewInput, ProjectInput, ProjectTreeInput, ReadError, RoadmapXrayInput,
-    ShellStatusInput, SpecCardsInput, SpecDetailInput, SqliteStudioReader, StudioReadInput,
-    StudioReader, WorkerDetailInput,
+    AttemptPageInput, BugCard, OverviewInput, ProjectInput, ProjectTreeInput, ReadError,
+    RoadmapXrayInput, ShellStatusInput, SpecCardsInput, SpecDetailInput, SqliteStudioReader,
+    StudioReadInput, StudioReader, WorkerDetailInput, awaiting_items,
 };
 use forge_infra::ports::Clock;
 use forge_spec::doc_writer::FsDocWriter;
 use forge_spec::machines::{ObjectiveStatus, SpecStatus};
 use forge_spec::milestone::{AcEntryInput, CreateMilestoneInput, TransitionMilestoneInput};
-use forge_spec::roadmap::CreateRoadmapInput;
+use forge_spec::roadmap::{CreateRoadmapInput, TransitionRoadmapInput};
 use forge_spec::service::SpecService;
 use forge_spec::specs::{CreateSpecInput, GoalInput, TransitionActor, TransitionSpecInput};
 use forge_task::add::{AddTaskInput, add_task};
@@ -54,41 +54,97 @@ fn lock(shared: &forge_db::SharedConn) -> std::sync::MutexGuard<'_, rusqlite::Co
     shared.lock().expect("conn lock")
 }
 
+/// project_bugs 列清单单一来源：建表 DDL、PRAGMA 守卫断言与全列回读夹具都从
+/// 这份清单生成，测试内不再有第二份 schema 手抄。列名与列序镜像 forge-project
+/// `project_bugs` 迁移的 v2 形制（布尔位 = NOT NULL）；依赖方向上 forge-dispatch
+/// 无 forge-project 边，schema 权威仍在 forge-project 迁移本身。
+const PROJECT_BUGS_COLUMNS: [(&str, bool); 27] = [
+    ("id", true),
+    ("project_key", true),
+    ("summary", true),
+    ("bug_desc", true),
+    ("trigger_desc", true),
+    ("expected", true),
+    ("actual", true),
+    ("suspected", false),
+    ("error_type", false),
+    ("bug_status", true),
+    ("commit_hash", false),
+    ("worktree", false),
+    ("branch", false),
+    ("unresolved_reason", false),
+    ("fix_approach", false),
+    ("close_reason", false),
+    ("close_kind", false),
+    ("duplicate_of", false),
+    ("source_task_id", false),
+    ("recurrence_of", false),
+    ("container_slug", false),
+    ("report_session_id", false),
+    ("fix_session_id", false),
+    ("fixer", false),
+    ("reporter", true),
+    ("created_at", true),
+    ("updated_at", true),
+];
+
 /// project 域表在 forge-dispatch 无 service 面（无 forge-project 边），
-/// 夹具按共享库 v2 形制建表直插（tree_source seed_project_row 同先例）。
+/// 建表 DDL 由 PROJECT_BUGS_COLUMNS 生成（tree_source seed_project_row 同先例）。
 fn seed_bug_table(conn: &rusqlite::Connection) {
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS project_bugs (
-            id                 TEXT PRIMARY KEY,
-            project_key        TEXT NOT NULL,
-            summary            TEXT NOT NULL,
-            bug_desc           TEXT NOT NULL,
-            trigger_desc       TEXT NOT NULL,
-            expected           TEXT NOT NULL,
-            actual             TEXT NOT NULL,
-            suspected          TEXT,
-            error_type         TEXT,
-            bug_status         TEXT NOT NULL DEFAULT 'open',
-            commit_hash        TEXT,
-            worktree           TEXT,
-            branch             TEXT,
-            unresolved_reason  TEXT,
-            fix_approach       TEXT,
-            close_kind         TEXT,
-            close_reason       TEXT,
-            duplicate_of       TEXT,
-            source_task_id     TEXT,
-            recurrence_of      TEXT,
-            container_slug     TEXT,
-            report_session_id  TEXT,
-            fix_session_id     TEXT,
-            fixer              TEXT,
-            reporter           TEXT NOT NULL,
-            created_at         TEXT NOT NULL,
-            updated_at         TEXT NOT NULL
-        );",
-    )
+    let columns = PROJECT_BUGS_COLUMNS
+        .iter()
+        .map(|(name, required)| {
+            if *required {
+                format!("{name} TEXT NOT NULL")
+            } else {
+                format!("{name} TEXT")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",\n            ");
+    conn.execute_batch(&format!(
+        "CREATE TABLE IF NOT EXISTS project_bugs (\n            {columns}\n        );"
+    ))
     .expect("seed project_bugs table");
+}
+
+fn fixture_bug_value(name: &str) -> String {
+    match name {
+        "id" => "bug-full".to_owned(),
+        "project_key" => KEY.to_owned(),
+        "bug_status" => "open".to_owned(),
+        "container_slug" => "spec-linked-a".to_owned(),
+        "reporter" => "tester".to_owned(),
+        "created_at" | "updated_at" => "2026-06-01T08:05:00.000Z".to_owned(),
+        other => format!("{other}-值"),
+    }
+}
+
+/// 全列回读夹具：按清单逐列喂哨兵值，任何一列在读模型链路上丢失都会红。
+fn seed_bug_full(conn: &rusqlite::Connection) -> HashMap<&'static str, String> {
+    let values: HashMap<&'static str, String> = PROJECT_BUGS_COLUMNS
+        .iter()
+        .map(|(name, _)| (*name, fixture_bug_value(name)))
+        .collect();
+    let columns = PROJECT_BUGS_COLUMNS
+        .iter()
+        .map(|(name, _)| *name)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let slots = (1..=PROJECT_BUGS_COLUMNS.len())
+        .map(|slot| format!("?{slot}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let bind: Vec<&str> = PROJECT_BUGS_COLUMNS
+        .iter()
+        .map(|(name, _)| values[name].as_str())
+        .collect();
+    conn.execute(
+        &format!("INSERT INTO project_bugs ({columns}) VALUES ({slots})"),
+        rusqlite::params_from_iter(bind),
+    )
+    .expect("seed full bug row");
+    values
 }
 
 fn seed_bug(
@@ -547,6 +603,153 @@ fn milestone_id(fx: &Harness) -> String {
             |row| row.get::<_, String>(0),
         )
         .expect("milestone id")
+}
+
+/// 列清单 parity：PRAGMA table_info 的列名、列序与 NOT NULL 形制必须与
+/// studio_read 镜像清单逐一相等；再经全列哨兵回读证明读模型链
+/// （BUG_COLUMNS → map_bug_row → BugCard）覆盖清单全部列。
+#[test]
+fn project_bugs_columns_parity_with_read_mirror() {
+    let fx = fixture();
+    let expected_card = expected_full_bug_card(&seed_bug_full(&lock(&fx.shared)));
+    let view = fx
+        .reader
+        .milestone_view(&fx_reader_milestone_input(&fx))
+        .expect("milestone_view");
+    let card = view
+        .bugs
+        .iter()
+        .find(|bug| bug.id == "bug-full")
+        .expect("full bug in milestone view");
+    assert_eq!(card, &expected_card);
+
+    let guard = lock(&fx.shared);
+    let mut statement = guard
+        .prepare("PRAGMA table_info(project_bugs)")
+        .expect("pragma table_info");
+    let columns = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(1)?, row.get::<_, i64>(3)?))
+        })
+        .expect("query pragma")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("pragma rows");
+    let expected = PROJECT_BUGS_COLUMNS
+        .iter()
+        .map(|(name, required)| ((*name).to_owned(), i64::from(*required)))
+        .collect::<Vec<_>>();
+    assert_eq!(columns, expected, "project_bugs 列清单与镜像守卫漂移");
+}
+
+fn expected_full_bug_card(values: &HashMap<&'static str, String>) -> BugCard {
+    let value = |name: &str| values[name].clone();
+    let optional = |name: &str| Some(values[name].clone());
+    BugCard {
+        id: value("id"),
+        project_key: value("project_key"),
+        summary: value("summary"),
+        bug_desc: value("bug_desc"),
+        trigger_desc: value("trigger_desc"),
+        expected: value("expected"),
+        actual: value("actual"),
+        suspected: optional("suspected"),
+        error_type: optional("error_type"),
+        bug_status: value("bug_status"),
+        commit_hash: optional("commit_hash"),
+        worktree: optional("worktree"),
+        branch: optional("branch"),
+        unresolved_reason: optional("unresolved_reason"),
+        fix_approach: optional("fix_approach"),
+        close_kind: optional("close_kind"),
+        close_reason: optional("close_reason"),
+        duplicate_of: optional("duplicate_of"),
+        source_task_id: optional("source_task_id"),
+        recurrence_of: optional("recurrence_of"),
+        container_slug: optional("container_slug"),
+        report_session_id: optional("report_session_id"),
+        fix_session_id: optional("fix_session_id"),
+        fixer: optional("fixer"),
+        reporter: value("reporter"),
+        created_at: value("created_at"),
+        updated_at: value("updated_at"),
+    }
+}
+
+/// awaiting 谓词 parity：镜像 `awaiting_items` 与 forge-spec 权威实现
+/// `list_awaiting_acceptance` 在同一夹具上逐项相等（含 kind/id/title/created_at
+/// 与排序），三实体 kind 全覆盖。
+#[test]
+fn awaiting_items_parity_with_spec_service_awaiting_acceptance() {
+    let fx = fixture();
+    let specs = SpecService::from_shared(Arc::clone(&fx.shared));
+    let writer = FsDocWriter {
+        project_root: fx.dir.path().to_path_buf(),
+    };
+    let at = |t: &str| clock_at(t).now();
+    for to in [
+        SpecStatus::Approved,
+        SpecStatus::InProgress,
+        SpecStatus::AwaitingAcceptance,
+    ] {
+        specs
+            .transition_spec(
+                &TransitionSpecInput {
+                    project_key: KEY.to_owned(),
+                    slug: "spec-linked-a".to_owned(),
+                    to,
+                    note: None,
+                    actor: TransitionActor::PluginTool,
+                },
+                &writer,
+                at("2026-06-01T07:40:00.000Z"),
+            )
+            .expect("spec to awaiting_acceptance");
+    }
+    specs
+        .transition_roadmap(
+            &TransitionRoadmapInput {
+                roadmap_id: roadmap_id(&fx),
+                to: ObjectiveStatus::AwaitingAcceptance,
+                note: None,
+                actor: TransitionActor::PluginTool,
+            },
+            at("2026-06-01T14:00:00.000Z"),
+        )
+        .expect("roadmap awaiting_acceptance");
+    specs
+        .transition_milestone(
+            &TransitionMilestoneInput {
+                milestone_id: milestone_id(&fx),
+                to: ObjectiveStatus::AwaitingAcceptance,
+                note: None,
+                actor: TransitionActor::PluginTool,
+            },
+            at("2026-06-01T14:10:00.000Z"),
+        )
+        .expect("milestone awaiting_acceptance");
+
+    let mirror = awaiting_items(&lock(&fx.shared), &[KEY.to_owned()]).expect("awaiting items");
+    let reference = specs
+        .list_awaiting_acceptance(KEY)
+        .expect("list_awaiting_acceptance");
+    assert_eq!(
+        mirror.get(KEY).cloned().unwrap_or_default(),
+        reference,
+        "awaiting 谓词镜像与 forge-spec 权威实现漂移"
+    );
+    let kinds: Vec<&str> = reference.iter().map(|item| item.kind).collect();
+    assert_eq!(kinds, ["spec", "milestone", "roadmap"]);
+}
+
+fn roadmap_id(fx: &Harness) -> String {
+    let guard = lock(&fx.shared);
+    guard
+        .query_row(
+            "SELECT id FROM spec_roadmaps WHERE slug = 'roadmap-a'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .expect("roadmap id")
 }
 
 #[test]
