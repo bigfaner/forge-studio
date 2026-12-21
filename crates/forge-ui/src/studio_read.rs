@@ -11,6 +11,7 @@ use std::sync::{Arc, OnceLock};
 use forge_compose::open_forge_db;
 use forge_dispatch::DispatchService;
 use forge_dispatch::studio_read::{ShellStatusInput, SqliteStudioReader, StudioReader};
+use forge_dispatch::timeline::{TimelineFilter, TimelinePage};
 use forge_infra::ports::{Clock, SystemClock};
 use forge_project::{ProjectCounters, ProjectSummary, list_projects as kernel_list_projects};
 use forge_spec::doc_writer::FsDocWriter;
@@ -25,7 +26,7 @@ use forge_task::transition::{TransitionInput, transition_human};
 
 use crate::pages::project::overview::{DecisionWrite, WriteFailure};
 use crate::pages::project::overview_data::{
-    DecisionItem, DecisionSource, KernelDecisions, LoadFailure,
+    DecisionItem, DecisionSource, KernelDecisions, KernelTimeline, LoadFailure, TimelineSource,
 };
 use crate::pages::project::tree_source::forge_db_path;
 use crate::project_list::ProjectRow;
@@ -104,6 +105,8 @@ pub(crate) fn report_degraded(
 /// 写径端以组合根闭包持有服务与连接：页面只见 `DecisionWrite` 缝，连接类型不出组合根。
 pub struct StudioDecisionFaces {
     source: Option<KernelDecisions>,
+    /// 进行中「时间线 / 审计」读缝（3.2 装配层 KernelTimeline，同连接组合）。
+    timeline: Option<KernelTimeline>,
     /// 验收通过：awaiting_acceptance → completed（人专边，UI 面）。
     accept: Option<SpecWrite>,
     /// 打回：awaiting_acceptance → in_progress（须填说明边，UI 面）。
@@ -168,8 +171,12 @@ pub fn decision_faces(cx: &mut gpui_kit::App) -> Arc<StudioDecisionFaces> {
         Ok(conn) => {
             let clock: Arc<dyn Clock> = Arc::new(SystemClock);
             let dispatch = DispatchService::new(Arc::clone(&conn), Arc::clone(&clock));
-            let source =
-                KernelDecisions::new(SpecService::from_shared(Arc::clone(&conn)), dispatch);
+            let source = KernelDecisions::new(
+                SpecService::from_shared(Arc::clone(&conn)),
+                dispatch.clone(),
+            );
+            let timeline =
+                KernelTimeline::new(SpecService::from_shared(Arc::clone(&conn)), dispatch);
             let accept = spec_accept_write(
                 SpecService::from_shared(Arc::clone(&conn)),
                 Arc::clone(&clock),
@@ -236,6 +243,7 @@ pub fn decision_faces(cx: &mut gpui_kit::App) -> Arc<StudioDecisionFaces> {
             };
             StudioDecisionFaces {
                 source: Some(source),
+                timeline: Some(timeline),
                 accept: Some(accept),
                 reject: Some(reject),
                 derive_fix: Some(derive_fix),
@@ -252,6 +260,7 @@ fn degraded_faces(detail: &str) -> StudioDecisionFaces {
     report_degraded(stderr_diag_sink(), "decision_faces", "-", "none", detail);
     StudioDecisionFaces {
         source: None,
+        timeline: None,
         accept: None,
         reject: None,
         derive_fix: None,
@@ -304,6 +313,39 @@ impl DecisionSource for StudioDecisionFaces {
             });
         };
         source.decisions(project_key)
+    }
+}
+
+impl TimelineSource for StudioDecisionFaces {
+    fn timeline(
+        &self,
+        project_key: &str,
+        filter: &TimelineFilter,
+        offset: u64,
+        limit: u64,
+    ) -> Result<TimelinePage, LoadFailure> {
+        let Some(source) = self.timeline.as_ref() else {
+            return Err(LoadFailure {
+                code: "ERR_STUDIO_SERVICE_UNAVAILABLE",
+                detail: service_missing().detail,
+            });
+        };
+        source.timeline(project_key, filter, offset, limit)
+    }
+
+    fn audit(
+        &self,
+        project_key: &str,
+        offset: u64,
+        limit: u64,
+    ) -> Result<TimelinePage, LoadFailure> {
+        let Some(source) = self.timeline.as_ref() else {
+            return Err(LoadFailure {
+                code: "ERR_STUDIO_SERVICE_UNAVAILABLE",
+                detail: service_missing().detail,
+            });
+        };
+        source.audit(project_key, offset, limit)
     }
 }
 

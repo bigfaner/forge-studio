@@ -24,12 +24,14 @@ use gpui_kit::AppContext as _;
 use gpui_kit::test::TestWindowExt as _;
 use support::RecordingReader;
 
-/// 挂载壳 + 概览的期望次数：壳走聚合计数与项目清单两个读入口（`shell_status`
-/// 各 1）；概览挂载走 `project_tree` 1（左树与首条 Roadmap 同源）+ KPI
-/// `overview_summary` 1（api-usage §8 挂载契约）；其余区块面仍为按需。
+/// 挂载壳 + 概览的期望次数：壳 shell_status 各 1（聚合计数 + 项目清单）；概览挂载
+/// project_tree 1 + overview_summary 1 + 进行中默认分段工人 / 尝试各 1
+/// （api-usage §8 挂载契约；1.3 进行中卡入页后工人 / 尝试升为挂载常量）；其余按需。
 const MOUNT_SHELL_STATUS_CALLS: usize = 2;
 const MOUNT_PROJECT_TREE_CALLS: usize = 1;
 const MOUNT_OVERVIEW_SUMMARY_CALLS: usize = 1;
+const MOUNT_ACTIVE_WORKERS_CALLS: usize = 1;
+const MOUNT_LIST_ATTEMPTS_CALLS: usize = 1;
 
 fn counting_reader_of(env: &FixtureEnv) -> RecordingReader {
     RecordingReader::new(production_reader(env.root.path()))
@@ -68,14 +70,22 @@ fn assert_mount_constants(counting: &RecordingReader) {
         MOUNT_OVERVIEW_SUMMARY_CALLS,
         "概览 KPI overview_summary 次数偏离常量"
     );
+    assert_eq!(
+        counting.count(RecordingReader::ACTIVE_WORKERS),
+        MOUNT_ACTIVE_WORKERS_CALLS,
+        "进行中工人分段 active_workers 次数偏离常量（挂载 1 次装配默认分段）"
+    );
+    assert_eq!(
+        counting.count(RecordingReader::LIST_ATTEMPTS),
+        MOUNT_LIST_ATTEMPTS_CALLS,
+        "进行中尝试分段 list_attempts 次数偏离常量（挂载 1 页）"
+    );
     for on_demand in [
         RecordingReader::SPEC_CARDS,
         RecordingReader::ROADMAP_XRAY,
         RecordingReader::MILESTONE_VIEW,
         RecordingReader::SPEC_DETAIL_CARD,
-        RecordingReader::ACTIVE_WORKERS,
         RecordingReader::WORKER_DETAIL,
-        RecordingReader::LIST_ATTEMPTS,
     ] {
         assert_eq!(
             counting.count(on_demand),

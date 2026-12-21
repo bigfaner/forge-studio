@@ -9,12 +9,14 @@ use std::sync::Arc;
 
 use forge_spec::machines::SpecStatus;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Selectable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -25,11 +27,16 @@ use gpui_kit::{
     WeakEntity, Window, div, px,
 };
 
+use forge_dispatch::studio_read::{AttemptRow, WORKER_SLOT_CAPACITY, WorkerCard};
+use forge_dispatch::timeline::TimelineFilter;
+
 use crate::Studio;
 use crate::common::dialogs::{
     DocFile, DocSequenceState, TransitionCheck, TransitionDialogData, TransitionDialogState,
     TransitionEdge, TransitionEdgeVerdict, doc_sequence_dialog, transition_dialog,
 };
+use crate::common::pager::window as pager_window;
+use crate::common::pager::{PagerState, list_cap, pager_bar};
 use crate::common::widgets::{
     KpiCell, KpiClick, KpiTone, PillVariant, kpi_strip, kpi_strip_skeleton, pill,
 };
@@ -37,7 +44,7 @@ use crate::common::wire::{
     RowClickHandler, TREE_RAIL_WIDTH, TreeRailModel, TreeRailState, TreeRowKey,
 };
 use crate::pages::project::overview_data::{
-    self, DecisionItem, DecisionSource, KpiCounts, LoadFailure,
+    self, DecisionItem, DecisionSource, KpiCounts, LoadFailure, TimelineRow,
 };
 use crate::pages::project::tree_source::{load_tree_rail, tree_rail_model_of};
 use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView};
@@ -49,6 +56,40 @@ use crate::theme::{DOT_AMBER, dot_color, head_surface, soft_amber};
 const NARROW_BREAKPOINT: f32 = 1120.;
 const RAIL_NARROW_WIDTH: f32 = 200.;
 const INSPECTOR_WIDTH: f32 = 310.;
+/// 进行中列表每页行数（AC：列表分页每页 10）。
+const ACTIVE_PAGE_SIZE: u64 = 10;
+
+/// 进行中四分段（ui-usage §1.2 ③）：工人 / 尝试 / 时间线 / 审计，默认工人。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ActiveTab {
+    #[default]
+    Workers,
+    Attempts,
+    Timeline,
+    Audit,
+}
+
+impl ActiveTab {
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Workers => 0,
+            Self::Attempts => 1,
+            Self::Timeline => 2,
+            Self::Audit => 3,
+        }
+    }
+
+    #[must_use]
+    pub const fn from_index(index: usize) -> Self {
+        match index {
+            1 => Self::Attempts,
+            2 => Self::Timeline,
+            3 => Self::Audit,
+            _ => Self::Workers,
+        }
+    }
+}
 
 /// 页内滚动锚点区块（KPI 格 1 / 5 点击定位，不换页）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -242,6 +283,27 @@ pub struct OverviewPage {
     first_roadmap: Option<String>,
     /// 规格进度里程碑筛选游标（KPI 格 2 的筛选态来源）。
     spec_milestone_filter: Option<String>,
+    /// 进行中四分段游标（默认工人）。
+    active_tab: ActiveTab,
+    /// 工人分段缓存（读面整集，分页在 UI 层切窗）。
+    workers: Vec<WorkerCard>,
+    worker_pager: PagerState,
+    /// 尝试分段缓存（内核 offset/limit 分页）。
+    attempts: Vec<AttemptRow>,
+    attempts_total: u64,
+    attempt_pager: PagerState,
+    /// 时间线分段缓存（三源归并，内核分页）。
+    timeline_rows: Vec<TimelineRow>,
+    timeline_total: u64,
+    timeline_pager: PagerState,
+    /// 审计分段缓存（两源，内核分页）。
+    audit_rows: Vec<TimelineRow>,
+    audit_total: u64,
+    audit_pager: PagerState,
+    /// 时间线 / 审计读缝（组合根注入；缺服务按空分段收敛）。
+    timeline_source: Option<Arc<dyn overview_data::TimelineSource>>,
+    /// 当前选中的工人会话（右栏工人态开关，3.1 承接渲染）。
+    selected_worker: Option<String>,
     /// 画布滚动句柄：KPI 格 1 / 5 的程序化锚点滚动（scroll_to_item）。
     canvas_scroll: ScrollHandle,
     /// 页根实际主区宽（prepaint 量得）：显示态绑定真实布局宽，跨断点一帧收敛。
@@ -331,6 +393,191 @@ impl OverviewPage {
         if self.spec_milestone_filter != filter {
             self.spec_milestone_filter = filter;
             cx.notify();
+        }
+    }
+
+    /// 进行中当前分段读数（走查与右栏共用）。
+    #[must_use]
+    pub fn active_tab(&self) -> ActiveTab {
+        self.active_tab
+    }
+
+    /// 当前选中工人会话读数（走查断言行点击事件）。
+    #[must_use]
+    pub fn selected_worker(&self) -> Option<&str> {
+        self.selected_worker.as_deref()
+    }
+
+    /// 尝试分段行集读数（走查断言行数与字段）。
+    #[must_use]
+    pub fn attempts_state(&self) -> &[AttemptRow] {
+        &self.attempts
+    }
+
+    /// 时间线分段行集读数（走查断言分页窗口）。
+    #[must_use]
+    pub fn timeline_state(&self) -> &[TimelineRow] {
+        &self.timeline_rows
+    }
+
+    /// 时间线分段总行数读数（走查断言分页）。
+    #[must_use]
+    pub fn timeline_total(&self) -> u64 {
+        self.timeline_total
+    }
+
+    /// 时间线分段当前页码读数（走查断言翻页）。
+    #[must_use]
+    pub fn timeline_page(&self) -> usize {
+        self.timeline_pager.page
+    }
+
+    /// 审计分段行集读数（走查断言行集）。
+    #[must_use]
+    pub fn audit_state(&self) -> &[TimelineRow] {
+        &self.audit_rows
+    }
+
+    /// 进行中分段装配：工人（整集）+ 尝试（当前页）+ 当前分段的时间线 / 审计页。
+    pub fn reload_active(&mut self, cx: &mut Context<Self>) {
+        self.reload_workers(cx);
+        self.reload_attempts(cx);
+        match self.active_tab {
+            ActiveTab::Timeline => self.reload_timeline(cx),
+            ActiveTab::Audit => self.reload_audit(cx),
+            ActiveTab::Workers | ActiveTab::Attempts => {}
+        }
+    }
+
+    /// 工人分段装配：`active_workers` 一次调用（api-usage §2.3），UI 层分页。
+    pub fn reload_workers(&mut self, cx: &mut Context<Self>) {
+        let page = cx.entity().downgrade();
+        let reader = Arc::clone(&self.reader);
+        let project_key = self.project_key.clone();
+        cx.spawn(async move |_, cx| {
+            let loaded = overview_data::load_workers(&reader, &project_key).ok();
+            page.update(cx, |page, cx| {
+                page.workers = loaded.unwrap_or_default();
+                page.worker_pager.total = u64::try_from(page.workers.len()).unwrap_or(u64::MAX);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 尝试分段装配：`list_attempts` 一次一页（api-usage §2.5）。
+    pub fn reload_attempts(&mut self, cx: &mut Context<Self>) {
+        let page = cx.entity().downgrade();
+        let reader = Arc::clone(&self.reader);
+        let project_key = self.project_key.clone();
+        let offset = pager_window(&self.attempt_pager).offset;
+        cx.spawn(async move |_, cx| {
+            let loaded = overview_data::load_attempt_page(&reader, &project_key, offset).ok();
+            page.update(cx, |page, cx| {
+                if let Some(loaded) = loaded {
+                    page.attempts = loaded.rows;
+                    page.attempts_total = loaded.total;
+                    page.attempt_pager.total = loaded.total;
+                } else {
+                    page.attempts.clear();
+                    page.attempts_total = 0;
+                    page.attempt_pager.total = 0;
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 时间线分段装配：三源归并一页（api-usage §2.6）。
+    pub fn reload_timeline(&mut self, cx: &mut Context<Self>) {
+        let page = cx.entity().downgrade();
+        let source = self.timeline_source.clone();
+        let project_key = self.project_key.clone();
+        let offset = pager_window(&self.timeline_pager).offset;
+        cx.spawn(async move |_, cx| {
+            let loaded = source.and_then(|source| {
+                overview_data::load_timeline(
+                    source.as_ref(),
+                    &project_key,
+                    &TimelineFilter::all(),
+                    offset,
+                    ACTIVE_PAGE_SIZE,
+                )
+                .ok()
+            });
+            page.update(cx, |page, cx| {
+                page.timeline_rows = loaded
+                    .as_ref()
+                    .map_or_else(Vec::new, |page| page.rows.clone());
+                page.timeline_total = loaded.as_ref().map_or(0, |loaded| loaded.total);
+                page.timeline_pager.total = page.timeline_total;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 审计分段装配：两源一页（api-usage §2.6）。
+    pub fn reload_audit(&mut self, cx: &mut Context<Self>) {
+        let page = cx.entity().downgrade();
+        let source = self.timeline_source.clone();
+        let project_key = self.project_key.clone();
+        let offset = pager_window(&self.audit_pager).offset;
+        cx.spawn(async move |_, cx| {
+            let loaded = source.and_then(|source| {
+                overview_data::load_audit(source.as_ref(), &project_key, offset, ACTIVE_PAGE_SIZE)
+                    .ok()
+            });
+            page.update(cx, |page, cx| {
+                page.audit_rows = loaded
+                    .as_ref()
+                    .map_or_else(Vec::new, |page| page.rows.clone());
+                page.audit_total = loaded.as_ref().map_or(0, |loaded| loaded.total);
+                page.audit_pager.total = page.audit_total;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 分段切换：换游标并按需装配该分段一页。
+    pub fn set_active_tab(&mut self, tab: ActiveTab, cx: &mut Context<Self>) {
+        if self.active_tab == tab {
+            return;
+        }
+        self.active_tab = tab;
+        match tab {
+            ActiveTab::Workers => self.reload_workers(cx),
+            ActiveTab::Attempts => self.reload_attempts(cx),
+            ActiveTab::Timeline => self.reload_timeline(cx),
+            ActiveTab::Audit => self.reload_audit(cx),
+        }
+    }
+
+    /// 分页翻页：写游标后重装配该分段当前页（工人分段为 UI 层切窗，只通知）。
+    fn set_active_page(&mut self, tab: ActiveTab, page_no: usize, cx: &mut Context<Self>) {
+        match tab {
+            ActiveTab::Workers => {
+                self.worker_pager = self.worker_pager.with_page(page_no);
+                cx.notify();
+            }
+            ActiveTab::Attempts => {
+                self.attempt_pager = self.attempt_pager.with_page(page_no);
+                self.reload_attempts(cx);
+            }
+            ActiveTab::Timeline => {
+                self.timeline_pager = self.timeline_pager.with_page(page_no);
+                self.reload_timeline(cx);
+            }
+            ActiveTab::Audit => {
+                self.audit_pager = self.audit_pager.with_page(page_no);
+                self.reload_audit(cx);
+            }
         }
     }
 
@@ -462,8 +709,11 @@ impl OverviewPage {
                 }
             }
             // 各区块卡落地前的预留宿主：事件词汇先行定全，宿主卡逐张接线。
+            OverviewEvent::SelectWorker { session_id } => {
+                self.selected_worker = Some(session_id.clone());
+                cx.notify();
+            }
             OverviewEvent::OpenBug { .. }
-            | OverviewEvent::SelectWorker { .. }
             | OverviewEvent::CloseWorker
             | OverviewEvent::TransitionRequested { .. }
             | OverviewEvent::OpenSpec { .. }
@@ -853,6 +1103,342 @@ fn decision_action_button(
         .into_any_element()
 }
 
+/// 进行中卡（ui-usage §1.2 ③）：卡头「进行中」+ 右侧四分段；正文 ListCap + Pager。
+/// 分段标签带动态计数（n / 槽位、尝试 n），故直接组 gpui-kit TabBar 而不走
+/// `widgets::segmented`（其入参只收静态文案）。
+fn active_card(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) -> AnyElement {
+    let head = h_flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(px(12.))
+        .child(card_title("进行中"))
+        .child(active_segmented(cx, page, state));
+    let body = match state.active_tab {
+        ActiveTab::Workers => worker_rows(cx, page, state),
+        ActiveTab::Attempts => attempts_rows(cx, page, state),
+        ActiveTab::Timeline => timeline_rows(cx, page, state),
+        ActiveTab::Audit => audit_rows(cx, page, state),
+    };
+    let pager_state = match state.active_tab {
+        ActiveTab::Workers => state.worker_pager,
+        ActiveTab::Attempts => state.attempt_pager,
+        ActiveTab::Timeline => state.timeline_pager,
+        ActiveTab::Audit => state.audit_pager,
+    };
+    card(
+        cx,
+        "ov-active-card",
+        head.into_any_element(),
+        false,
+        [list_cap("ov-active-list", body)]
+            .into_iter()
+            .chain(pager_bar(cx, "ov-active", &pager_state, {
+                let page = page.clone();
+                let tab = state.active_tab;
+                move |page_no: &usize, _, cx| {
+                    page.update(cx, |page, cx| page.set_active_page(tab, *page_no, cx))
+                        .ok();
+                }
+            })),
+    )
+}
+
+fn active_segmented(
+    _cx: &App,
+    page: &WeakEntity<OverviewPage>,
+    state: &OverviewPage,
+) -> AnyElement {
+    let slots = state
+        .kpi
+        .as_ref()
+        .map_or(WORKER_SLOT_CAPACITY, |kpi| kpi.max_slots);
+    let labels = [
+        format!("工人 ({}/{slots})", state.workers.len()),
+        format!("尝试 ({})", state.attempts_total),
+        "时间线".to_owned(),
+        "审计".to_owned(),
+    ];
+    let selected = state.active_tab.index();
+    let page = page.clone();
+    TabBar::new("ov-active-seg")
+        .segmented()
+        .small()
+        .children(labels.into_iter().enumerate().map(|(ix, label)| {
+            Tab::new()
+                .label(SharedString::from(label))
+                .selected(ix == selected)
+        }))
+        .on_click(move |index, _, cx| {
+            page.update(cx, |page, cx| {
+                page.set_active_tab(ActiveTab::from_index(*index), cx);
+            })
+            .ok();
+        })
+        .into_any_element()
+}
+
+/// 行右侧状态 pill 词色（运行绿、待派发琥珀、失败红、其余灰）。
+#[must_use]
+fn active_status_variant(status: &str) -> PillVariant {
+    match status {
+        "running" => PillVariant::Green,
+        "dispatching" => PillVariant::Amber,
+        "failed" => PillVariant::Red,
+        _ => PillVariant::Gray,
+    }
+}
+
+fn mono_text(cx: &App, text: impl Into<SharedString>) -> AnyElement {
+    div()
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_size(px(12.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(text.into())
+        .into_any_element()
+}
+
+/// 密行（原型 `.dense-row`）：网格 1fr auto auto，下边线，hover 浅底，可点发事件。
+#[expect(
+    clippy::too_many_arguments,
+    reason = "四类行共用的密行装配：键 / 主行 / 元行 / 右缀 / 点击语义一次给全"
+)]
+fn dense_row(
+    cx: &App,
+    id: String,
+    strong: impl IntoIterator<Item = AnyElement>,
+    meta: AnyElement,
+    trailing: AnyElement,
+    event: Option<OverviewEvent>,
+    page: &WeakEntity<OverviewPage>,
+    last: bool,
+) -> AnyElement {
+    let theme = cx.theme();
+    let mut row = h_flex()
+        .id(ElementId::Name(SharedString::from(id)))
+        .test_support()
+        .w_full()
+        .items_start()
+        .justify_between()
+        .gap(px(12.))
+        .py(px(9.))
+        .px(px(14.))
+        .hover(|style| style.bg(head_surface()))
+        .when(!last, |row| row.border_b_1().border_color(theme.border))
+        .child(
+            v_flex()
+                .min_w_0()
+                .flex_1()
+                .gap(px(3.))
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(6.))
+                        .children(strong),
+                )
+                .child(meta),
+        )
+        .child(h_flex().flex_shrink_0().items_center().child(trailing));
+    if let Some(event) = event {
+        let page = page.clone();
+        row = row.on_click(move |_, window, cx: &mut App| {
+            page.update(cx, |page, cx| page.handle_event(&event, window, cx))
+                .ok();
+        });
+    }
+    row.into_any_element()
+}
+
+fn strong_text(text: impl Into<SharedString>) -> AnyElement {
+    div()
+        .min_w_0()
+        .text_ellipsis()
+        .whitespace_nowrap()
+        .text_size(px(12.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(text.into())
+        .into_any_element()
+}
+
+fn meta_line(cx: &App, text: impl Into<SharedString>) -> AnyElement {
+    div()
+        .min_w_0()
+        .text_ellipsis()
+        .whitespace_nowrap()
+        .text_size(px(11.5))
+        .text_color(cx.theme().muted_foreground)
+        .child(text.into())
+        .into_any_element()
+}
+
+fn trailing_pill(cx: &App, status: &str) -> AnyElement {
+    pill(cx, active_status_variant(status), status.to_owned())
+}
+
+fn trailing_time(cx: &App, at: &str) -> AnyElement {
+    div()
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_size(px(11.5))
+        .text_color(cx.theme().muted_foreground)
+        .child(at.to_owned())
+        .into_any_element()
+}
+
+/// 工人行：任务标识(等宽) + 标题 / 专家 · 会话号 · 开始时间 / 状态 pill；点击发 SelectWorker。
+fn worker_rows(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) -> Vec<AnyElement> {
+    if state.workers.is_empty() {
+        return vec![empty_row(cx, "ov-active-idle", "空闲")];
+    }
+    let window = pager_window(&state.worker_pager);
+    let start = usize::try_from(window.offset).unwrap_or(usize::MAX);
+    let size = state.worker_pager.size;
+    state
+        .workers
+        .iter()
+        .skip(start)
+        .take(size)
+        .enumerate()
+        .map(|(ix, worker)| {
+            let event = OverviewEvent::SelectWorker {
+                session_id: worker.session_id.clone(),
+            };
+            dense_row(
+                cx,
+                format!("ov-worker-row-{}", worker.session_id),
+                [
+                    mono_text(cx, worker.task_id.clone()),
+                    strong_text(worker.task_title.clone()),
+                ],
+                meta_parts(
+                    cx,
+                    [
+                        worker.expert.clone(),
+                        worker.session_id.clone(),
+                        worker.started_at.clone(),
+                    ],
+                ),
+                trailing_pill(cx, &worker.status),
+                Some(event),
+                page,
+                start + ix + 1 == state.workers.len(),
+            )
+        })
+        .collect()
+}
+
+/// 尝试行：att-id(等宽) + 任务 / 专家 · 时间 · 结果 / 状态 pill；有工人（按任务号对上
+/// 工人分段会话）才可点发 SelectWorker——尝试读面不投影会话号，不猜。
+fn attempts_rows(
+    cx: &App,
+    page: &WeakEntity<OverviewPage>,
+    state: &OverviewPage,
+) -> Vec<AnyElement> {
+    state
+        .attempts
+        .iter()
+        .enumerate()
+        .map(|(ix, attempt)| {
+            let event = state
+                .workers
+                .iter()
+                .find(|worker| worker.task_id == attempt.task_id)
+                .map(|worker| OverviewEvent::SelectWorker {
+                    session_id: worker.session_id.clone(),
+                });
+            let task = mono_text(cx, attempt.task_id.clone());
+            dense_row(
+                cx,
+                format!("ov-attempt-row-{}", attempt.attempt_id),
+                [mono_text(cx, attempt.attempt_id.clone()), task],
+                meta_parts(
+                    cx,
+                    [
+                        attempt.expert.clone(),
+                        attempt.created_at.clone(),
+                        attempt.result.clone(),
+                    ],
+                ),
+                trailing_pill(cx, &attempt.status),
+                event,
+                page,
+                ix + 1 == state.attempts.len(),
+            )
+        })
+        .collect()
+}
+
+/// 时间线行：事件文案 / stream=…(等宽) / 右侧时间等宽。
+fn timeline_rows(
+    cx: &App,
+    page: &WeakEntity<OverviewPage>,
+    state: &OverviewPage,
+) -> Vec<AnyElement> {
+    state
+        .timeline_rows
+        .iter()
+        .enumerate()
+        .map(|(ix, row)| {
+            dense_row(
+                cx,
+                format!("ov-timeline-row-{}", row.id),
+                [strong_text(row.title.clone())],
+                mono_text(cx, format!("stream={}", row.stream_label)),
+                trailing_time(cx, &row.created_at),
+                None,
+                page,
+                ix + 1 == state.timeline_rows.len(),
+            )
+        })
+        .collect()
+}
+
+/// 审计行：动作(等宽) + 对象 / 来源流（读面无操作者字段，取来源流代位）/ 右侧时间。
+fn audit_rows(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) -> Vec<AnyElement> {
+    state
+        .audit_rows
+        .iter()
+        .enumerate()
+        .map(|(ix, row)| {
+            dense_row(
+                cx,
+                format!("ov-audit-row-{}", row.id),
+                [
+                    mono_text(cx, row.kind.clone()),
+                    strong_text(row.title.clone()),
+                ],
+                meta_parts(cx, [row.stream_label.clone()]),
+                trailing_time(cx, &row.created_at),
+                None,
+                page,
+                ix + 1 == state.audit_rows.len(),
+            )
+        })
+        .collect()
+}
+
+fn meta_parts(cx: &App, parts: impl IntoIterator<Item = String>) -> AnyElement {
+    let text = parts
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    meta_line(cx, text)
+}
+
+fn empty_row(cx: &App, id: &'static str, text: &str) -> AnyElement {
+    div()
+        .id(id)
+        .test_support()
+        .w_full()
+        .py(px(9.))
+        .px(px(14.))
+        .text_size(px(12.))
+        .text_color(cx.theme().muted_foreground)
+        .child(text.to_owned())
+        .into_any_element()
+}
+
 /// 参考文件 → 文档弹窗条目：路径相对项目根（forge 根下 project/），
 /// 元信息「裁决项 {key} · 标题」经 related 芯片随行。
 fn doc_file_of(root: &Path, rel: &str, related: &SharedString) -> DocFile {
@@ -965,7 +1551,7 @@ impl Render for OverviewPage {
             .when(!self.decisions.is_empty(), |canvas| {
                 canvas.child(decisions_card(cx, &page, &self.decisions))
             })
-            .child(card(cx, "ov-active-card", card_title("进行中"), false, []))
+            .child(active_card(cx, &page, self))
             .child(card(cx, "ov-spec-card", card_title("规格进度"), false, []))
             .child(card(cx, "ov-bug-card", card_title("待修复 Bug"), false, []));
 
@@ -1002,6 +1588,8 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
     let decisions_source: Arc<dyn DecisionSource> = Arc::clone(&faces) as Arc<dyn DecisionSource>;
     let decision_write: Option<SharedDecisionWrite> =
         Some(Arc::clone(&faces) as Arc<dyn DecisionWrite>);
+    let timeline_source: Arc<dyn overview_data::TimelineSource> =
+        Arc::clone(&faces) as Arc<dyn overview_data::TimelineSource>;
     cx.new(|cx| {
         let page_weak = cx.entity().downgrade();
         let on_row_click: RowClickHandler = Rc::new(move |key, _, cx| {
@@ -1054,6 +1642,7 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
                     page.kpi = kpi;
                     page.first_roadmap = first_roadmap;
                     page.reload_decisions(cx);
+                    page.reload_active(cx);
                     cx.notify();
                 })
                 .ok();
@@ -1070,6 +1659,20 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
             kpi: None,
             first_roadmap: None,
             spec_milestone_filter: None,
+            active_tab: ActiveTab::default(),
+            workers: Vec::new(),
+            worker_pager: PagerState::new(0),
+            attempts: Vec::new(),
+            attempts_total: 0,
+            attempt_pager: PagerState::new(0),
+            timeline_rows: Vec::new(),
+            timeline_total: 0,
+            timeline_pager: PagerState::new(0),
+            audit_rows: Vec::new(),
+            audit_total: 0,
+            audit_pager: PagerState::new(0),
+            timeline_source: Some(timeline_source),
+            selected_worker: None,
             canvas_scroll: ScrollHandle::default(),
             main_width: Rc::new(Cell::new(None)),
         }
@@ -1251,5 +1854,20 @@ mod tests {
         assert_eq!(block_index(true, OverviewBlock::Decisions), 1);
         assert_eq!(block_index(true, OverviewBlock::Active), 2);
         assert_eq!(block_index(false, OverviewBlock::Active), 1);
+    }
+
+    #[test]
+    fn active_tab_index_roundtrips() {
+        use super::ActiveTab;
+        for (index, tab) in [
+            (0, ActiveTab::Workers),
+            (1, ActiveTab::Attempts),
+            (2, ActiveTab::Timeline),
+            (3, ActiveTab::Audit),
+        ] {
+            assert_eq!(tab.index(), index);
+            assert_eq!(ActiveTab::from_index(index), tab);
+        }
+        assert_eq!(ActiveTab::from_index(9), ActiveTab::Workers);
     }
 }
