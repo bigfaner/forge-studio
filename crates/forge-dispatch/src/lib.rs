@@ -10,6 +10,7 @@ pub mod events;
 pub mod hooks;
 pub mod linkage;
 pub mod migrations;
+pub mod pending;
 pub mod progress;
 pub mod runs;
 pub mod schedule;
