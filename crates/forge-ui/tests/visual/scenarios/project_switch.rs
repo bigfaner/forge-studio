@@ -1,5 +1,6 @@
-//! 项目切换弹层与切换重置走查：弹层 324（ExpectWidth）、行徽标在场、
-//! 点击切换后面包屑回概览、已挂载视图清空（ui-usage §2）。
+//! 项目切换弹层与切换重置走查：弹层 324（ExpectWidth）、行三 pill 计数
+//! （list_projects 附带计数：琥珀待裁决 / 红 Bug / 灰运行中，仅非零渲染）、
+//! 点击切换后面包屑回概览、已挂载视图清空（ui-usage §2.2）。
 
 use std::cell::Cell;
 use std::path::Path;
@@ -14,14 +15,13 @@ use forge_spec::doc_writer::FsDocWriter;
 use forge_spec::machines::SpecStatus;
 use forge_spec::service::SpecService;
 use forge_spec::specs::{CreateSpecInput, GoalInput, TransitionActor, TransitionSpecInput};
-use gpui_kit::Size;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{ElementId, px};
 
 use forge_ui::pages::PageId;
 use forge_ui::catalog;
 
-use super::support::click;
+use super::support::{WALKTHROUGH_SIZE, click, reload_counts_capture, reload_studio};
 use crate::harness::{Scenario, Step, id, settle_when};
 
 struct WalkClock;
@@ -131,35 +131,17 @@ fn seed_projects() {
     .expect("记走查 bug 失败");
 }
 
-fn reload_studio() -> Step {
-    Step::Act {
-        describe: "壳计数与项目清单重读",
-        action: Box::new(|studio, _, cx| {
-            studio.update(cx, |studio, cx| {
-                studio.reload_counts(cx);
-                studio.reload_projects(cx);
-            });
-        }),
-    }
-}
-
-fn settle_projects_loaded() -> Step {
-    settle_when("项目清单收敛（非空）", |studio, _, _| !studio.projects().is_empty())
-}
-
-/// 壳计数基准：全量批跑共享同一临时根，先取种子前基准，
-/// 断言改判「基准 + 本场景增量」，不依赖批内执行顺序。
-fn reload_counts_capture(baseline: &Rc<Cell<u64>>) -> Step {
-    let baseline = Rc::clone(baseline);
-    Step::Act {
-        describe: "壳计数重读并记录种子前基准",
-        action: Box::new(move |studio, _, cx| {
-            studio.update(cx, |studio, cx| {
-                studio.reload_counts(cx);
-                baseline.set(studio.counts().pending);
-            });
-        }),
-    }
+/// 项目清单收敛：重读为异步装配，「非空」会被批内前序场景的旧清单满足——
+/// 按本场景夹具两行在场收敛（条件读真实读面状态）。
+fn settle_fixture_projects() -> Step {
+    settle_when("项目清单收敛（含 alpha 与 beta）", |studio, _, _| {
+        let keys: Vec<&str> = studio
+            .projects()
+            .iter()
+            .map(|row| row.key.as_str())
+            .collect();
+        keys.contains(&PROJ_ALPHA) && keys.contains(&PROJ_BETA)
+    })
 }
 
 pub(super) fn scenarios() -> Vec<Scenario> {
@@ -167,26 +149,46 @@ pub(super) fn scenarios() -> Vec<Scenario> {
     let pending_of = Rc::clone(&baseline);
     vec![Scenario {
         ignored: false,
-        name: "project-switcher",
-        size: Size {
-            width: px(1600.),
-            height: px(820.),
-        },
+        name: "shell-proj-pop",
+        size: WALKTHROUGH_SIZE,
         steps: vec![
-            reload_counts_capture(&pending_of),
+            reload_counts_capture(&baseline),
             Step::Act {
                 describe: "预置两枚项目夹具（经内核写径）",
                 action: Box::new(|_, _, _| seed_projects()),
             },
             reload_studio(),
-            settle_projects_loaded(),
+            settle_fixture_projects(),
             Step::ExpectState(Box::new(move |studio, _, _| {
                 let keys: Vec<&str> =
                     studio.projects().iter().map(|row| row.key.as_str()).collect();
+                assert!(
+                    keys.windows(2).all(|pair| pair[0] < pair[1]),
+                    "登记项目行按键升序给出：{keys:?}"
+                );
+                assert!(
+                    keys.contains(&PROJ_ALPHA) && keys.contains(&PROJ_BETA),
+                    "夹具两项目行在场（批内共享临时根时还含前序场景项目，不依赖批序）：{keys:?}"
+                );
+                let alpha = studio
+                    .projects()
+                    .iter()
+                    .find(|row| row.key == PROJ_ALPHA)
+                    .expect("alpha 行");
                 assert_eq!(
-                    keys,
-                    vec![PROJ_ALPHA, PROJ_BETA],
-                    "登记项目按行给出（键升序）"
+                    (alpha.pending, alpha.bugs, alpha.running),
+                    (1, 0, 0),
+                    "alpha 行三 pill：1 待裁决琥珀；Bug 与运行中 0 不渲染"
+                );
+                let beta = studio
+                    .projects()
+                    .iter()
+                    .find(|row| row.key == PROJ_BETA)
+                    .expect("beta 行");
+                assert_eq!(
+                    (beta.pending, beta.bugs, beta.running),
+                    (0, 1, 0),
+                    "beta 行三 pill：1 Bug 红 pill；待裁决与运行中 0 不渲染"
                 );
                 assert_eq!(
                     studio.counts().pending,

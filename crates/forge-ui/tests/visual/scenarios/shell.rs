@@ -1,6 +1,6 @@
 //! 应用壳三区走查：顶栏 42、图标栏折叠 48（nav-btn 36×36）、状态栏 24。
-//!
-//! 走查数据经内核写径在隔离临时库预置（待裁决 = 1），壳计数经 reload_counts 重读。
+//! 徽标 / 状态栏走查数据经内核写径在隔离临时库预置（两项目各一枚待验收 spec），
+//! 壳计数经读面 reload 重读并按「徽标 = 弹层行求和且非零」不变式断言。
 
 use std::sync::Arc;
 
@@ -17,7 +17,10 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{ElementId, Size, point, px};
 
 use crate::harness::{self, Anchor, Scenario, Step, id};
-use super::support::{click, expect_nav, settle_sidebar_width};
+use super::support::{
+    WALKTHROUGH_SIZE, click, expect_nav, reload_studio, settle_projects_loaded,
+    settle_sidebar_width,
+};
 
 struct WalkClock;
 
@@ -27,80 +30,85 @@ impl Clock for WalkClock {
     }
 }
 
-/// 经内核写径预置一枚待验收 spec（待裁决四行口径，隔离临时 FORGE_HOME，run 内单次）。
-fn seed_pending_spec() {
+/// 徽标求和夹具：两项目各一枚待验收 spec（批内幂等：spec 已存在则跳过）。
+fn seed_badge_fixture() {
     let home = forge_ui::catalog::forge_home();
     let conn = forge_mcp::db::open_forge_db(&home, &WalkClock).expect("走查临时库打开失败");
+    {
+        let guard = conn.lock().expect("走查连接锁");
+        for key in ["walk-shell", "walk-shell-b"] {
+            guard
+                .execute(
+                    "INSERT OR IGNORE INTO project_projects (id, project_key, title, forge_dir, forge_dir_external, worktree_dir, archived, created_at, updated_at)
+                     VALUES (?1, ?1, '壳走查项目', '', 0, '', 0, '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
+                    [key],
+                )
+                .expect("预置走查项目行");
+        }
+    }
     let specs = SpecService::from_shared(Arc::clone(&conn));
-    conn.lock()
-        .expect("走查连接锁")
-        .execute(
-            "INSERT OR IGNORE INTO project_projects (id, project_key, title, forge_dir, forge_dir_external, worktree_dir, archived, created_at, updated_at)
-             VALUES ('walk-shell', 'walk-shell', '壳走查项目', '', 0, '', 0, '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
-            [],
-        )
-        .expect("预置走查项目行");
-    specs
-        .create_spec(
-            &CreateSpecInput {
-                project_key: "walk-shell".to_owned(),
-                slug: "shell-pending".to_owned(),
-                title: "壳走查待评审规格".to_owned(),
-                tiers: None,
-                goals: vec![GoalInput {
-                    title: "G".to_owned(),
-                    brief: None,
-                    acs: vec!["壳走查 AC".to_owned()],
-                }],
-                doc_rel_path: None,
-                doc_content: None,
-                milestone_id: None,
-            },
-            &FsDocWriter {
-                project_root: home.join("walkthrough-project"),
-            },
-            WalkClock.now(),
-        )
-        .expect("预置走查 spec 失败");
-    for to in [
-        SpecStatus::AwaitingApproval,
-        SpecStatus::Approved,
-        SpecStatus::InProgress,
-        SpecStatus::AwaitingAcceptance,
-    ] {
+    let writer = FsDocWriter {
+        project_root: home.join("walkthrough-project"),
+    };
+    for (project_key, slug) in [("walk-shell", "shell-pending"), ("walk-shell-b", "shell-pending-b")] {
+        if specs
+            .find_spec(project_key, slug)
+            .expect("查走查 spec 失败")
+            .is_some()
+        {
+            continue;
+        }
         specs
-            .transition_spec(
-                &TransitionSpecInput {
-                    project_key: "walk-shell".to_owned(),
-                    slug: "shell-pending".to_owned(),
-                    to,
-                    note: None,
-                    actor: TransitionActor::PluginTool,
+            .create_spec(
+                &CreateSpecInput {
+                    project_key: project_key.to_owned(),
+                    slug: slug.to_owned(),
+                    title: "壳走查待评审规格".to_owned(),
+                    tiers: None,
+                    goals: vec![GoalInput {
+                        title: "G".to_owned(),
+                        brief: None,
+                        acs: vec!["壳走查 AC".to_owned()],
+                    }],
+                    doc_rel_path: None,
+                    doc_content: None,
+                    milestone_id: None,
                 },
-                &FsDocWriter {
-                    project_root: home.join("walkthrough-project"),
-                },
+                &writer,
                 WalkClock.now(),
             )
-            .expect("流转走查 spec 失败");
+            .expect("预置走查 spec 失败");
+        for to in [
+            SpecStatus::AwaitingApproval,
+            SpecStatus::Approved,
+            SpecStatus::InProgress,
+            SpecStatus::AwaitingAcceptance,
+        ] {
+            specs
+                .transition_spec(
+                    &TransitionSpecInput {
+                        project_key: project_key.to_owned(),
+                        slug: slug.to_owned(),
+                        to,
+                        note: None,
+                        actor: TransitionActor::PluginTool,
+                    },
+                    &writer,
+                    WalkClock.now(),
+                )
+                .expect("流转走查 spec 失败");
+        }
     }
 }
 
-fn reload_counts() -> Step {
-    Step::Act {
-        describe: "壳计数重读",
-        action: Box::new(|studio, _, cx| {
-            studio.update(cx, forge_ui::Studio::reload_counts);
-        }),
-    }
-}
-
-fn settle_counts() -> Step {
+/// 徽标聚合不变式收敛（条件读真实壳状态，不依赖批内执行顺序）。
+fn settle_badge_aggregate() -> Step {
     Step::Settle {
-        describe: "壳计数收敛（待裁决 1、槽位 4）",
+        describe: "壳计数收敛（徽标与弹层行待裁决同源同值且非零）",
         until: Box::new(|studio, _, _| {
             let counts = studio.counts();
-            counts.pending == 1 && counts.slots == 4
+            let row_sum: u64 = studio.projects().iter().map(|row| row.pending).sum();
+            counts.pending > 0 && counts.pending == row_sum
         }),
     }
 }
@@ -202,41 +210,43 @@ fn click_crumbs_at(offset: f32, describe: &'static str) -> Step {
 }
 
 pub(super) fn scenarios() -> Vec<Scenario> {
-    vec![chrome_scenario(), crumbs_scenario()]
+    vec![rail_scenario(), statusbar_scenario(), crumbs_scenario()]
 }
 
-fn chrome_scenario() -> Scenario {
+/// 图标栏行（区块清单行 1）：徽标计数 = 夹具两项目待裁决求和（聚合读面），
+/// 与项目切换弹层行同源同值；折叠态 48（nav-btn 36×36）。
+fn rail_scenario() -> Scenario {
     Scenario {
         ignored: false,
-        name: "shell-chrome",
-        size: Size {
-            width: px(1600.),
-            height: px(820.),
-        },
+        name: "shell-rail",
+        size: WALKTHROUGH_SIZE,
         steps: vec![
             Step::Act {
-                describe: "预置待裁决夹具（经内核写径）",
-                action: Box::new(|_studio, _window, _cx| {
-                    seed_pending_spec();
-                }),
+                describe: "预置两项目待裁决夹具（经内核写径）",
+                action: Box::new(|_, _, _| seed_badge_fixture()),
             },
-            reload_counts(),
-            settle_counts(),
-            expect_chrome_heights(),
+            reload_studio(),
+            settle_projects_loaded(),
+            settle_badge_aggregate(),
             Step::ExpectState(Box::new(|studio, _, _| {
                 let counts = studio.counts();
-                assert_eq!(counts.pending, 1, "待裁决聚合应为 1");
-                assert_eq!(counts.workers, 0, "运行态读面未落地，工人数为 0");
+                assert!(
+                    counts.pending > 0,
+                    "徽标应处非零待裁决态（琥珀），实际 {}",
+                    counts.pending
+                );
+                let row_sum: u64 = studio.projects().iter().map(|row| row.pending).sum();
+                assert_eq!(
+                    counts.pending, row_sum,
+                    "徽标计数 = 夹具两项目待裁决求和（聚合读面，§2.1 集合不变式）"
+                );
+                assert_eq!(counts.workers, 0, "夹具无派发，运行中为 0");
+                assert_eq!(counts.slots, 4);
             })),
+            expect_chrome_heights(),
             Step::Snapshot("shell-topbar"),
             Step::ExpectWidth {
                 element: "title-bar",
-                min: px(1590.),
-                max: px(1600.),
-            },
-            Step::Snapshot("shell-statusbar"),
-            Step::ExpectWidth {
-                element: "statusbar",
                 min: px(1590.),
                 max: px(1600.),
             },
@@ -254,6 +264,45 @@ fn chrome_scenario() -> Scenario {
             settle_sidebar_width("展开宽度收敛"),
             Step::ExpectState(expect_nav(false)),
             Step::Snapshot("shell-rail-expanded"),
+        ],
+    }
+}
+
+/// 状态栏行（区块清单行 2）：「待裁决 N」与徽标同一份求和，非零琥珀底在场。
+fn statusbar_scenario() -> Scenario {
+    Scenario {
+        ignored: false,
+        name: "shell-statusbar",
+        size: WALKTHROUGH_SIZE,
+        steps: vec![
+            Step::Act {
+                describe: "预置两项目待裁决夹具（经内核写径）",
+                action: Box::new(|_, _, _| seed_badge_fixture()),
+            },
+            reload_studio(),
+            settle_projects_loaded(),
+            settle_badge_aggregate(),
+            Step::ExpectState(Box::new(|studio, window, _| {
+                let counts = studio.counts();
+                assert!(
+                    counts.pending > 0,
+                    "状态栏应处非零待裁决态（琥珀底），实际 {}",
+                    counts.pending
+                );
+                let row_sum: u64 = studio.projects().iter().map(|row| row.pending).sum();
+                assert_eq!(
+                    counts.pending, row_sum,
+                    "状态栏「待裁决 N」与徽标同源同值（同一份求和）"
+                );
+                let status = window.find(ElementId::from("statusbar")).bounds();
+                assert_eq!(status.size.height, px(24.), "状态栏高应为 24，实际 {status:?}");
+            })),
+            Step::Snapshot("shell-statusbar"),
+            Step::ExpectWidth {
+                element: "statusbar",
+                min: px(1590.),
+                max: px(1600.),
+            },
         ],
     }
 }

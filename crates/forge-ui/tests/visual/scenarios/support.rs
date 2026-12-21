@@ -1,6 +1,8 @@
 //! 走查场景共享辅助：仅收被两个及以上场景模块引用的步骤、状态访问与常量。
 
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use forge_ui::Studio;
 use forge_ui::catalog;
@@ -146,6 +148,40 @@ pub(super) fn expect_dialog(open: bool) -> Expect {
     })
 }
 
+/// 壳计数基准捕获：全量批跑共享同一临时根，先取种子前基准，
+/// 断言改判「基准 + 本场景增量」，不依赖批内执行顺序。
+pub(super) fn reload_counts_capture(baseline: &Rc<Cell<u64>>) -> Step {
+    let baseline = Rc::clone(baseline);
+    Step::Act {
+        describe: "壳计数重读并记录种子前基准",
+        action: Box::new(move |studio, _, cx| {
+            studio.update(cx, |studio, cx| {
+                studio.reload_counts(cx);
+                baseline.set(studio.counts().pending);
+            });
+        }),
+    }
+}
+
+/// 壳计数与项目清单重读（读面 reload 入口，两者分别对应徽标与弹层行数据源）。
+pub(super) fn reload_studio() -> Step {
+    Step::Act {
+        describe: "壳计数与项目清单重读",
+        action: Box::new(|studio, _, cx| {
+            studio.update(cx, |studio, cx| {
+                studio.reload_counts(cx);
+                studio.reload_projects(cx);
+            });
+        }),
+    }
+}
+
+pub(super) fn settle_projects_loaded() -> Step {
+    settle_when("项目清单收敛（非空）", |studio, _, _| {
+        !studio.projects().is_empty()
+    })
+}
+
 pub(super) fn expect_nav(collapsed: bool) -> Expect {
     Box::new(move |studio: &Studio, _: &Window, _: &App| {
         assert_eq!(studio.nav_collapsed(), collapsed);
@@ -161,7 +197,7 @@ pub(super) fn expect_sidebar(width: f32, collapsed: bool) -> Expect {
 
 pub(super) fn settle_sidebar_width(describe: &'static str) -> Step {
     let last = std::cell::RefCell::new(None);
-    let stable_run = std::cell::Cell::new(0u32);
+    let stable_run = Cell::new(0u32);
     settle_when(describe, move |_, window, _| {
         let bounds = window
             .try_find(ElementId::from("toggle-nav"))
