@@ -664,14 +664,12 @@ pub(crate) fn fx_history(env: &FixtureEnv) -> HistoryFixture {
 /// 预置 project 行（project 行写径属 studio-read-faces，夹具沿 bug-tools 先例
 /// 按允许面预置；bug 写径的宿主校验要求 project 已登记）。
 pub(crate) fn seed_project_row(env: &FixtureEnv, project_key: &str) {
-    let shared = env.specs().shared_conn();
-    let conn = shared.lock().expect("夹具连接锁中毒");
-    conn.execute(
-        "INSERT OR IGNORE INTO project_projects (id, project_key, title, forge_dir, forge_dir_external, worktree_dir, archived, created_at, updated_at)
-         VALUES ('fx-project-' || ?1, ?1, '夹具项目', '', 0, '', 0, '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
-        [project_key],
-    )
-    .expect("预置 project 行失败");
+    crate::project_seed::seed_project_row(
+        env.root.path(),
+        &format!("fx-project-{project_key}"),
+        project_key,
+        "夹具项目",
+    );
 }
 
 /// 错误类型夹具：22 张 bug、≥20 个互异错误类型，全部经宿主 record_bug 写径。

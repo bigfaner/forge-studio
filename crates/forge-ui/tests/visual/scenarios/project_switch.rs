@@ -49,19 +49,10 @@ const PROJ_BETA: &str = "walk-proj-beta";
 /// beta 一枚开放 bug（红 pill，不入徽标和）。
 fn seed_projects() {
     let home = catalog::forge_home();
-    let conn = open_forge_db(&home, &WalkClock).expect("走查临时库打开失败");
-    {
-        let guard = conn.lock().expect("走查连接锁");
-        for (key, title) in [(PROJ_ALPHA, "壳走查项目甲"), (PROJ_BETA, "壳走查项目乙")] {
-            guard
-                .execute(
-                    "INSERT OR IGNORE INTO project_projects (id, project_key, title, forge_dir, forge_dir_external, worktree_dir, archived, created_at, updated_at)
-                     VALUES (?1, ?1, ?2, '', 0, '', 0, '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
-                    [key, title],
-                )
-                .expect("预置走查项目行");
-        }
+    for (key, title) in [(PROJ_ALPHA, "壳走查项目甲"), (PROJ_BETA, "壳走查项目乙")] {
+        crate::project_seed::seed_project_row(&home, key, key, title);
     }
+    let conn = open_forge_db(&home, &WalkClock).expect("走查临时库打开失败");
     let specs = SpecService::from_shared(Arc::clone(&conn));
     specs
         .create_spec(

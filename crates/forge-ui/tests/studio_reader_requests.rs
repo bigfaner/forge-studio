@@ -1,12 +1,14 @@
 //! 装配请求数断言（studio-read-faces G5，api-usage §8）：测试组合根以
-//! `CountingReader` 装饰器替换 `StudioReader`，断言挂载壳 + 概览的装配调用次数
+//! `RecordingReader` 装饰器替换 `StudioReader`，断言挂载壳 + 概览的装配调用次数
 //! 为常量、且与夹具规模无关——同一装配序列在基准规模与翻倍规模下次数相同。
 //! 规模档 `#[ignore]`（test-strategy §8.2：不进提交门禁常规跑，收口轮取证跑）。
 
 #[path = "visual/fixtures.rs"]
 mod fixtures;
+#[path = "support/project_seed.rs"]
+pub mod project_seed;
 #[path = "support/mod.rs"]
-mod support;
+pub mod support;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -20,54 +22,54 @@ use forge_ui::studio_read::{
 };
 use gpui_kit::AppContext as _;
 use gpui_kit::test::TestWindowExt as _;
-use support::CountingReader;
+use support::RecordingReader;
 
 /// 挂载壳 + 概览的期望次数（api-usage §8 常量）：壳走聚合计数与项目清单两个
 /// 读入口（`shell_status` 各 1），概览左树走 `project_tree` 1；按需读面为 0。
 const MOUNT_SHELL_STATUS_CALLS: usize = 2;
 const MOUNT_PROJECT_TREE_CALLS: usize = 1;
 
-fn counting_reader_of(env: &FixtureEnv) -> CountingReader {
-    CountingReader::new(production_reader(env.root.path()))
+fn counting_reader_of(env: &FixtureEnv) -> RecordingReader {
+    RecordingReader::new(production_reader(env.root.path()))
 }
 
-fn mount_shell_and_overview(forge_root: &Path, counting: &CountingReader) {
+fn mount_shell_and_overview(forge_root: &Path, counting: &RecordingReader) {
     let reader = counting.shared();
     let _ = load_shell_counts(forge_root, &reader, stderr_diag_sink());
     let _ = list_projects(forge_root, &reader, stderr_diag_sink());
     let _ = load_tree_rail(&reader, FIX_PROJECT_KEY, stderr_diag_sink());
 }
 
-fn assert_mount_constants(counting: &CountingReader) {
+fn assert_mount_constants(counting: &RecordingReader) {
     assert_eq!(
-        counting.count(CountingReader::SHELL_STATUS),
+        counting.count(RecordingReader::SHELL_STATUS),
         MOUNT_SHELL_STATUS_CALLS,
         "壳装配 shell_status 次数偏离常量（聚合计数 + 项目清单各 1）"
     );
     assert_eq!(
-        counting.distinct_keys(CountingReader::SHELL_STATUS),
+        counting.distinct_keys(RecordingReader::SHELL_STATUS),
         1,
         "shell_status 应以同一批项目键读取，不得逐项目换参调用"
     );
     assert_eq!(
-        counting.count(CountingReader::PROJECT_TREE),
+        counting.count(RecordingReader::PROJECT_TREE),
         MOUNT_PROJECT_TREE_CALLS,
         "概览左树 project_tree 次数偏离常量"
     );
     assert_eq!(
-        counting.distinct_keys(CountingReader::PROJECT_TREE),
+        counting.distinct_keys(RecordingReader::PROJECT_TREE),
         MOUNT_PROJECT_TREE_CALLS,
         "project_tree 逐行换参调用被去重计数识破"
     );
     for on_demand in [
-        CountingReader::OVERVIEW_SUMMARY,
-        CountingReader::SPEC_CARDS,
-        CountingReader::ROADMAP_XRAY,
-        CountingReader::MILESTONE_VIEW,
-        CountingReader::SPEC_DETAIL_CARD,
-        CountingReader::ACTIVE_WORKERS,
-        CountingReader::WORKER_DETAIL,
-        CountingReader::LIST_ATTEMPTS,
+        RecordingReader::OVERVIEW_SUMMARY,
+        RecordingReader::SPEC_CARDS,
+        RecordingReader::ROADMAP_XRAY,
+        RecordingReader::MILESTONE_VIEW,
+        RecordingReader::SPEC_DETAIL_CARD,
+        RecordingReader::ACTIVE_WORKERS,
+        RecordingReader::WORKER_DETAIL,
+        RecordingReader::LIST_ATTEMPTS,
     ] {
         assert_eq!(
             counting.count(on_demand),
@@ -82,7 +84,7 @@ fn small_fixture(env: &FixtureEnv) {
     fixtures::fx_two_projects(env);
 }
 
-fn shell_loader(forge_root: PathBuf, counting: CountingReader) -> forge_ui::CountsLoader {
+fn shell_loader(forge_root: PathBuf, counting: RecordingReader) -> forge_ui::CountsLoader {
     Arc::new(move |_root, _reader| {
         let reader = counting.shared();
         load_shell_counts(&forge_root, &reader, stderr_diag_sink())
@@ -91,7 +93,7 @@ fn shell_loader(forge_root: PathBuf, counting: CountingReader) -> forge_ui::Coun
 
 fn projects_loader(
     forge_root: PathBuf,
-    counting: CountingReader,
+    counting: RecordingReader,
 ) -> forge_ui::project_list::ProjectListSource {
     Arc::new(move |_root, _reader| {
         let reader = counting.shared();
@@ -158,7 +160,7 @@ fn mount_counts_are_scale_invariant_at_real_scale() {
     mount_shell_and_overview(doubled.root.path(), &doubled_counting);
     assert_mount_constants(&doubled_counting);
 
-    for method in [CountingReader::SHELL_STATUS, CountingReader::PROJECT_TREE] {
+    for method in [RecordingReader::SHELL_STATUS, RecordingReader::PROJECT_TREE] {
         assert_eq!(
             base_counting.count(method),
             doubled_counting.count(method),

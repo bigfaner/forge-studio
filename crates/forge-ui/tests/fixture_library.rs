@@ -4,6 +4,8 @@
 
 #[path = "visual/fixtures.rs"]
 mod fixtures;
+#[path = "support/project_seed.rs"]
+pub mod project_seed;
 
 use fixtures::{
     FIX_ERROR_TYPES, FIX_PROJECT_KEY, FIX_PROJECT_KEY_B, FIX_TASK_CHAIN_SLUG,

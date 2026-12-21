@@ -26,6 +26,11 @@ use forge_ui::{
     stderr_diag_sink,
 };
 
+#[path = "support/project_seed.rs"]
+mod project_seed;
+
+use project_seed::seed_project_row;
+
 struct WallClock;
 
 impl Clock for WallClock {
@@ -272,19 +277,6 @@ fn bug_card_capacity_is_sixty_four_with_lru_eviction() {
     }
 }
 
-fn seed_project_row(home: &Path, key: &str) {
-    open_forge_db(home, &WallClock)
-        .expect("开库")
-        .lock()
-        .expect("连接锁")
-        .execute(
-            "INSERT OR IGNORE INTO project_projects (id, project_key, title, forge_dir, forge_dir_external, worktree_dir, archived, created_at, updated_at)
-             VALUES (?1, ?1, '项目', '', 0, '', 0, '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
-            [key],
-        )
-        .expect("预置项目行");
-}
-
 fn counting_counts_loader(
     calls: &Arc<AtomicU64>,
     home: Arc<tempfile::TempDir>,
@@ -315,8 +307,8 @@ fn counting_project_loader(
 fn shell_status_invalidates_by_project_key_and_merges_burst(cx: &mut gpui_kit::TestAppContext) {
     let home = Arc::new(tempfile::tempdir().expect("临时 FORGE_HOME"));
     let fixture = spec_fixture(home.path());
-    seed_project_row(home.path(), "proj-a");
-    seed_project_row(home.path(), "proj-b");
+    seed_project_row(home.path(), "proj-a", "proj-a", "项目");
+    seed_project_row(home.path(), "proj-b", "proj-b", "项目");
     create_spec(&fixture, "proj-a", "shell-spec");
 
     let agg_calls = Arc::new(AtomicU64::new(0));

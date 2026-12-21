@@ -2,8 +2,6 @@
 //! 写事务持有期组合根读面照常出数（读不经 SharedConn）；库缺席时 fail-closed
 //! 且不落 forge.db（只读打开不建库，读写打开的 `Connection::open` 会建空库）。
 
-use std::path::Path;
-
 use chrono::Utc;
 use forge_dispatch::studio_read::{ProjectTreeInput, ShellStatusInput};
 use forge_infra::ports::Clock;
@@ -19,24 +17,15 @@ impl Clock for WallClock {
     }
 }
 
-#[cfg(test)]
-fn seed_project_row(root: &Path, key: &str) {
-    forge_compose::open_forge_db(root, &WallClock)
-        .expect("写径建库")
-        .lock()
-        .expect("连接锁")
-        .execute(
-            "INSERT OR IGNORE INTO project_projects (id, project_key, title, forge_dir, forge_dir_external, worktree_dir, archived, created_at, updated_at)
-             VALUES (?1, ?1, '装配项目', '', 0, '', 0, '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
-            [key],
-        )
-        .expect("预置项目行");
-}
+#[path = "support/project_seed.rs"]
+mod project_seed;
+
+use project_seed::seed_project_row;
 
 #[test]
 fn production_reads_work_while_write_connection_holds_a_transaction() {
     let root = tempfile::tempdir().expect("临时 FORGE_HOME");
-    seed_project_row(root.path(), "assembly-a");
+    seed_project_row(root.path(), "assembly-a", "assembly-a", "装配项目");
 
     let conn = forge_compose::open_forge_db(root.path(), &WallClock).expect("写径开库");
     let guard = conn.lock().expect("连接锁");

@@ -21,6 +21,11 @@ use forge_task::machines::TaskStatus;
 use forge_task::query::{TaskDetailInput, task_detail};
 use forge_task::transition::{TransitionInput, transition_via_tool};
 
+#[path = "support/project_seed.rs"]
+mod project_seed;
+
+use project_seed::seed_project_row;
+
 struct WallClock;
 
 impl Clock for WallClock {
@@ -31,18 +36,9 @@ impl Clock for WallClock {
 
 fn fixture() -> (Arc<tempfile::TempDir>, SpecService) {
     let home = Arc::new(tempfile::tempdir().expect("临时 FORGE_HOME"));
+    seed_project_row(home.path(), "guard", "guard", "守卫集成项目");
     let conn = forge_compose::open_forge_db(home.path(), &WallClock).expect("建临时库");
     let specs = SpecService::from_shared(conn);
-    specs
-        .shared_conn()
-        .lock()
-        .expect("连接锁")
-        .execute(
-            "INSERT OR IGNORE INTO project_projects (id, project_key, title, forge_dir, forge_dir_external, worktree_dir, archived, created_at, updated_at)
-             VALUES ('guard', 'guard', '守卫集成项目', '', 0, '', 0, '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
-            [],
-        )
-        .expect("预置项目行");
     (home, specs)
 }
 

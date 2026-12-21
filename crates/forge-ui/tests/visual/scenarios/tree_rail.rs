@@ -193,15 +193,8 @@ fn create_specs(specs: &SpecService, writer: &FsDocWriter, ids: &ObjectiveIds) {
 
 fn build_fixture() {
     let home = catalog::forge_home();
+    crate::project_seed::seed_project_row(&home, "p-walk-tree", "", "左树走查项目");
     let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
-    conn.lock()
-        .expect("连接锁")
-        .execute(
-            "INSERT OR IGNORE INTO project_projects (id, project_key, title, forge_dir, forge_dir_external, worktree_dir, archived, created_at, updated_at)
-             VALUES ('p-walk-tree', '', '左树走查项目', '', 0, '', 0, '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
-            [],
-        )
-        .expect("预置项目行");
     let specs = SpecService::from_shared(Arc::clone(&conn));
     let writer = FsDocWriter {
         project_root: home.join("project"),

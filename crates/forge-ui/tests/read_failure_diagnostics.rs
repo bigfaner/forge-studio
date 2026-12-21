@@ -1,30 +1,19 @@
 //! UI 读面失败诊断（bug c49c4466）：读模型失败降级为零 / 空清单时必须输出
 //! 结构化诊断（读面名、项目键、错误码），成功路径不输出；不再静默吞 `ReadError`。
 
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use chrono::Utc;
 use forge_dispatch::studio_read::{
     AttemptPage, AttemptPageInput, MilestoneView, MilestoneViewInput, OverviewInput,
     OverviewSummary, ProjectInput, ProjectTree, ProjectTreeInput, ReadError, RoadmapXray,
     RoadmapXrayInput, ShellStatus, ShellStatusInput, SpecCardPage, SpecCardsInput, SpecDetailCard,
     SpecDetailInput, StudioReader, WorkerCard, WorkerDetail, WorkerDetailInput,
 };
-use forge_infra::ports::Clock;
 use forge_ui::common::wire::TreeRailModel;
 use forge_ui::pages::project::tree_source::load_tree_rail;
 use forge_ui::studio_read::{
     ReadDiagSink, ShellCountsLoad, list_projects, load_shell_counts, production_reader,
 };
-
-struct WallClock;
-
-impl Clock for WallClock {
-    fn now(&self) -> chrono::DateTime<Utc> {
-        Utc::now()
-    }
-}
 
 /// 注入失败读模型：所有读面一律返回 typed `ReadError`。
 struct FailReader;
@@ -88,24 +77,15 @@ fn captured(lines: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
     lines.lock().expect("诊断缓冲").clone()
 }
 
-#[cfg(test)]
-fn seed_project_row(root: &Path, key: &str) {
-    forge_compose::open_forge_db(root, &WallClock)
-        .expect("写径建库")
-        .lock()
-        .expect("连接锁")
-        .execute(
-            "INSERT OR IGNORE INTO project_projects (id, project_key, title, forge_dir, forge_dir_external, worktree_dir, archived, created_at, updated_at)
-             VALUES (?1, ?1, '诊断项目', '', 0, '', 0, '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
-            [key],
-        )
-        .expect("预置项目行");
-}
+#[path = "support/project_seed.rs"]
+mod project_seed;
+
+use project_seed::seed_project_row;
 
 #[test]
 fn shell_counts_degradation_records_structured_diagnostic() {
     let root = tempfile::tempdir().expect("临时 FORGE_HOME");
-    seed_project_row(root.path(), "diag-a");
+    seed_project_row(root.path(), "diag-a", "diag-a", "诊断项目");
     let (sink, lines) = capturing_sink();
 
     let counts = load_shell_counts(root.path(), &fail_reader(), &sink);
@@ -125,7 +105,7 @@ fn shell_counts_degradation_records_structured_diagnostic() {
 #[test]
 fn project_list_degradation_records_structured_diagnostic() {
     let root = tempfile::tempdir().expect("临时 FORGE_HOME");
-    seed_project_row(root.path(), "diag-b");
+    seed_project_row(root.path(), "diag-b", "diag-b", "诊断项目");
     let (sink, lines) = capturing_sink();
 
     let rows = list_projects(root.path(), &fail_reader(), &sink);
@@ -191,7 +171,7 @@ fn open_database_failure_is_diagnosed_not_silent() {
 #[test]
 fn success_path_records_no_diagnostic() {
     let root = tempfile::tempdir().expect("临时 FORGE_HOME");
-    seed_project_row(root.path(), "diag-ok");
+    seed_project_row(root.path(), "diag-ok", "diag-ok", "诊断项目");
     let (sink, lines) = capturing_sink();
     let reader = production_reader(root.path());
 

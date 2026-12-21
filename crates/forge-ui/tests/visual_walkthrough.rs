@@ -2,6 +2,8 @@
 
 #[path = "visual/harness.rs"]
 mod harness;
+#[path = "support/project_seed.rs"]
+pub mod project_seed;
 #[path = "visual/scenarios/mod.rs"]
 mod scenarios;
 

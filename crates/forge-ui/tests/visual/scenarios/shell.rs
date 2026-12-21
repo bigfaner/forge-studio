@@ -33,19 +33,10 @@ impl Clock for WalkClock {
 /// 徽标求和夹具：两项目各一枚待验收 spec（批内幂等：spec 已存在则跳过）。
 fn seed_badge_fixture() {
     let home = forge_ui::catalog::forge_home();
-    let conn = forge_compose::open_forge_db(&home, &WalkClock).expect("走查临时库打开失败");
-    {
-        let guard = conn.lock().expect("走查连接锁");
-        for key in ["walk-shell", "walk-shell-b"] {
-            guard
-                .execute(
-                    "INSERT OR IGNORE INTO project_projects (id, project_key, title, forge_dir, forge_dir_external, worktree_dir, archived, created_at, updated_at)
-                     VALUES (?1, ?1, '壳走查项目', '', 0, '', 0, '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
-                    [key],
-                )
-                .expect("预置走查项目行");
-        }
+    for key in ["walk-shell", "walk-shell-b"] {
+        crate::project_seed::seed_project_row(&home, key, key, "壳走查项目");
     }
+    let conn = forge_compose::open_forge_db(&home, &WalkClock).expect("走查临时库打开失败");
     let specs = SpecService::from_shared(Arc::clone(&conn));
     let writer = FsDocWriter {
         project_root: home.join("walkthrough-project"),

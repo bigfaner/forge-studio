@@ -17,6 +17,11 @@ use forge_ui::{
 };
 use gpui_kit::AppContext as _;
 
+#[path = "support/project_seed.rs"]
+mod project_seed;
+
+use project_seed::seed_project_row;
+
 struct WallClock;
 
 impl Clock for WallClock {
@@ -37,30 +42,13 @@ fn counting_real_loader(calls: &Arc<AtomicU64>, root: Arc<tempfile::TempDir>) ->
     })
 }
 
-#[expect(
-    clippy::expect_used,
-    reason = "集成夹具装配失败应立即 panic 暴露，而非静默降级"
-)]
-fn seed_pending_capable_project(specs: &SpecService) {
-    specs
-        .shared_conn()
-        .lock()
-        .expect("连接锁")
-        .execute(
-            "INSERT OR IGNORE INTO project_projects (id, project_key, title, forge_dir, forge_dir_external, worktree_dir, archived, created_at, updated_at)
-             VALUES ('invalidation', 'invalidation', '失效集成项目', '', 0, '', 0, '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
-            [],
-        )
-        .expect("预置项目行");
-}
-
 #[gpui_kit::test]
 fn shell_counts_reload_only_on_write_path_invalidation(cx: &mut gpui_kit::TestAppContext) {
     let home = tempfile::tempdir().expect("临时 FORGE_HOME");
     let home = Arc::new(home);
     let conn = forge_compose::open_forge_db(home.path(), &WallClock).expect("建临时库");
     let specs = SpecService::from_shared(Arc::clone(&conn));
-    seed_pending_capable_project(&specs);
+    seed_project_row(home.path(), "invalidation", "invalidation", "失效集成项目");
     let writer = FsDocWriter {
         project_root: home.path().join("project"),
     };

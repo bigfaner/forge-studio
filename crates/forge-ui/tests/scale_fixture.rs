@@ -4,6 +4,8 @@
 
 #[path = "visual/fixtures.rs"]
 mod fixtures;
+#[path = "support/project_seed.rs"]
+pub mod project_seed;
 
 use fixtures::FIX_PROJECT_KEY;
 use fixtures::scale::SCALE_CHAINS;
