@@ -848,12 +848,80 @@ pub const WIRE_WIDTH_DIM: f32 = 1.0;
 pub const WIRE_WIDTH_IDLE: f32 = 1.3;
 pub const WIRE_WIDTH_LIT: f32 = 1.4;
 
+/// 节点卡两型（ui-usage §3.1）：DAG 单型沿用 label/sub；二分布局分 AC / 任务两型，
+/// id 形如 `node-ac-{id}` / `node-task-{id}`。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WireNodeKind {
+    #[default]
+    Dag,
+    Ac,
+    Task,
+}
+
 /// 连线画布节点（内核无关）：页面模块把内核任务 / spec 转换后喂入。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WireNode {
     pub id: NodeId,
+    /// DAG 主文案；二分节点 = 等宽代号（AC-x.y / 任务 id）。
     pub label: String,
+    /// DAG 副行；AC 节点 = 下方文案；任务节点 = `专家 · 提交` 元信息行。
     pub sub: Option<String>,
+    pub kind: WireNodeKind,
+    /// 二分节点状态 pill（变体, 文案）；DAG 节点不渲染。
+    pub pill: Option<(PillVariant, String)>,
+    /// 任务节点标题（500）；AC / DAG 节点无。
+    pub title: Option<String>,
+}
+
+impl WireNode {
+    #[must_use]
+    pub fn dag(id: NodeId, label: impl Into<String>, sub: Option<String>) -> Self {
+        Self {
+            id,
+            label: label.into(),
+            sub,
+            kind: WireNodeKind::Dag,
+            pill: None,
+            title: None,
+        }
+    }
+
+    /// AC 节点（ui-usage §3.1 左列）：等宽代号 + 状态 pill，下方文案。
+    #[must_use]
+    pub fn ac(
+        id: NodeId,
+        code: impl Into<String>,
+        pill: Option<(PillVariant, String)>,
+        text: impl Into<String>,
+    ) -> Self {
+        Self {
+            id,
+            label: code.into(),
+            sub: Some(text.into()),
+            kind: WireNodeKind::Ac,
+            pill,
+            title: None,
+        }
+    }
+
+    /// 任务节点（右列）：等宽 id + 状态 pill；标题；`专家 · 提交`。
+    #[must_use]
+    pub fn task(
+        id: NodeId,
+        code: impl Into<String>,
+        pill: Option<(PillVariant, String)>,
+        title: impl Into<String>,
+        meta: Option<String>,
+    ) -> Self {
+        Self {
+            id,
+            label: code.into(),
+            sub: meta,
+            kind: WireNodeKind::Task,
+            pill,
+            title: Some(title.into()),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -929,6 +997,71 @@ pub fn layout(model: &WireModel, visible: usize) -> Vec<NodeBox> {
                 size: size(px(CARD_WIDTH), px(CARD_HEIGHT)),
             });
         }
+    }
+    boxes
+}
+
+/// 二分节点卡固定高与两列间距（里程碑手册 §2.3 link-grid 列距 56；节点高按
+/// AC / 任务两型内容一致取 64）。
+pub const BIPARTITE_NODE_HEIGHT: f32 = 64.;
+pub const BIPARTITE_COLUMN_GAP: f32 = 56.;
+/// 两列 fr 比（ui-usage §3.1：左 AC 列 1.15fr / 右任务列 0.95fr）。
+pub const BIPARTITE_LEFT_FR: f32 = 1.15;
+pub const BIPARTITE_RIGHT_FR: f32 = 0.95;
+
+/// 二分布局几何：列宽按容器实测宽扣列距后按 fr 折算。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BipartiteGeom {
+    pub left_width: f32,
+    pub right_width: f32,
+}
+
+#[must_use]
+pub fn bipartite_geom(container_width: f32) -> BipartiteGeom {
+    let inner = (container_width - BIPARTITE_COLUMN_GAP).max(1.);
+    let total = BIPARTITE_LEFT_FR + BIPARTITE_RIGHT_FR;
+    BipartiteGeom {
+        left_width: inner * BIPARTITE_LEFT_FR / total,
+        right_width: inner * BIPARTITE_RIGHT_FR / total,
+    }
+}
+
+/// 二分布局：左列 AC 节点、右列任务节点，各列自上而下固定高等距纵排；
+/// 节点缺失或不属两型的跳过。不窗口化——AC 连线面节点规模由页面数据决定，
+/// 不走列窗口头（裁决 22 的「展开更多」只用于单列长列表）。
+#[must_use]
+#[expect(clippy::cast_precision_loss, reason = "UI 规模行列序号，f32 精度足够")]
+pub fn bipartite_layout(model: &WireModel, geom: &BipartiteGeom) -> Vec<NodeBox> {
+    let mut left_rows = 0usize;
+    let mut right_rows = 0usize;
+    let mut boxes = Vec::new();
+    for node in &model.nodes {
+        let (column, row) = match node.kind {
+            WireNodeKind::Ac => (0., {
+                let row = left_rows;
+                left_rows += 1;
+                row
+            }),
+            WireNodeKind::Task => (geom.left_width + BIPARTITE_COLUMN_GAP, {
+                let row = right_rows;
+                right_rows += 1;
+                row
+            }),
+            WireNodeKind::Dag => continue,
+        };
+        let width = if node.kind == WireNodeKind::Ac {
+            geom.left_width
+        } else {
+            geom.right_width
+        };
+        boxes.push(NodeBox {
+            id: node.id,
+            origin: point(
+                px(column),
+                px(row as f32 * (BIPARTITE_NODE_HEIGHT + ROW_GAP)),
+            ),
+            size: size(px(width), px(BIPARTITE_NODE_HEIGHT)),
+        });
     }
     boxes
 }
@@ -1155,6 +1288,9 @@ fn ensure_paths(cache: &mut PathCache, key: GeomKey, paints: &[EdgePaint]) {
         .collect();
 }
 
+/// 节点点击上抛（任务详情弹窗目标由页面侧写入 state，弹窗由后续任务实现）。
+pub type NodeClickHandler = Rc<dyn Fn(NodeId, &mut Window, &mut App)>;
+
 /// 连线画布 state：悬浮锚点与列窗口归属页面实体；highlight 结果按
 /// (锚点, 边集版本) memo，path 按 (画布尺寸, 边集版本, 布局版本) 缓存。
 pub struct WireCanvasState {
@@ -1164,6 +1300,12 @@ pub struct WireCanvasState {
     edge_rev: u64,
     layout_rev: u64,
     limit: usize,
+    /// 二分布局开关：Some = AC/任务两列模式（ui-usage §3.1），None = DAG 分层。
+    /// 列宽在绘制前按画布容器实测宽折算（窗口缩放跟随，首帧用兜底宽）。
+    bipartite: Option<BipartiteGeom>,
+    /// 二分容器实测宽（prepaint 期回填；宽度变化触发一次重排）。
+    measured_width: Rc<RefCell<Option<f32>>>,
+    on_node_click: Option<NodeClickHandler>,
     memo: HighlightMemo,
     paths: Rc<RefCell<PathCache>>,
 }
@@ -1188,6 +1330,9 @@ impl WireCanvasState {
             edge_rev: 0,
             layout_rev: 0,
             limit: NODE_BATCH,
+            bipartite: None,
+            measured_width: Rc::default(),
+            on_node_click: None,
             memo: HighlightMemo::default(),
             paths: Rc::default(),
         }
@@ -1202,6 +1347,21 @@ impl WireCanvasState {
         self.hover = None;
         self.limit = NODE_BATCH;
         cx.notify();
+    }
+
+    /// 二分布局开关：开启后列宽按画布容器实测宽折算（1.15fr / 0.95fr）。
+    pub fn set_bipartite(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let next = enabled.then(|| bipartite_geom(self.measured_width.borrow().unwrap_or(0.)));
+        if self.bipartite != next {
+            self.bipartite = next;
+            self.layout_rev += 1;
+            cx.notify();
+        }
+    }
+
+    /// 节点点击回调（页面侧把任务详情弹窗目标写入 state）。
+    pub fn set_on_node_click(&mut self, handler: Option<NodeClickHandler>) {
+        self.on_node_click = handler;
     }
 
     fn set_hover(&mut self, anchor: Option<NodeId>, cx: &mut Context<Self>) {
@@ -1226,14 +1386,21 @@ impl Render for WireCanvasState {
         let theme = cx.theme().clone();
         let this = cx.entity().downgrade();
         let highlight = self.highlight_out();
-        let visible = node_window(self.model.nodes.len(), self.limit).0;
-        let boxes = layout(&self.model, visible);
+        let (boxes, visible) = if self.bipartite.is_some() {
+            let geom = bipartite_geom(self.measured_width.borrow().as_ref().copied().unwrap_or(0.));
+            (bipartite_layout(&self.model, &geom), self.model.nodes.len())
+        } else {
+            let visible = node_window(self.model.nodes.len(), self.limit).0;
+            (layout(&self.model, visible), visible)
+        };
         let anchors = edge_anchors(&boxes, &self.model.edges);
         let paints = self.edge_paints(&highlight, &anchors);
         let area = self.canvas_area(&highlight, &paints, &boxes, visible, &theme, &this);
 
         let mut root = v_flex().w_full();
-        if let Some(hidden) = node_window(self.model.nodes.len(), self.limit).1 {
+        if self.bipartite.is_none()
+            && let Some(hidden) = node_window(self.model.nodes.len(), self.limit).1
+        {
             root = root.child(self.window_header(&theme, visible, hidden, this));
         }
         root.child(area)
@@ -1322,8 +1489,17 @@ impl WireCanvasState {
         let paint_cache = Rc::clone(&self.paths);
         let prepaint_paints = paints.to_vec();
         let paint_paints = paints.to_vec();
+        let bipartite = self.bipartite.is_some();
+        let measured = Rc::clone(&self.measured_width);
         let wires = canvas(
-            move |_, _, _| {
+            move |bounds, _, _| {
+                if bipartite {
+                    let width = bounds.size.width.as_f32();
+                    let mut slot = measured.borrow_mut();
+                    if *slot != Some(width) {
+                        *slot = Some(width);
+                    }
+                }
                 ensure_paths(&mut prepaint_cache.borrow_mut(), geom_key, &prepaint_paints);
             },
             move |_, (), window, _| {
@@ -1338,8 +1514,13 @@ impl WireCanvasState {
                     }
                 }
             },
-        )
-        .w(px(area_width.max(1.)))
+        );
+        // 二分模式画布层铺满容器宽（容器宽即列宽折算源）；DAG 保持内容宽。
+        let wires = if bipartite {
+            wires.w_full()
+        } else {
+            wires.w(px(area_width.max(1.)))
+        }
         .h(px(area_height.max(1.)));
 
         let mut area = div().relative().w_full().child(wires);
@@ -1352,7 +1533,14 @@ impl WireCanvasState {
                 .get(&node.id)
                 .copied()
                 .unwrap_or(NodeClass::Normal);
-            area = area.child(node_card(node, *node_box, class, theme, this.clone()));
+            area = area.child(node_card(
+                node,
+                *node_box,
+                class,
+                theme,
+                this.clone(),
+                self.on_node_click.as_ref(),
+            ));
         }
         area.into_any_element()
     }
@@ -1391,23 +1579,33 @@ impl WireCanvasState {
     }
 }
 
-/// 节点卡：圆角 8、边 --bd-2、四态高亮换边框与底色、dim 整卡 .22。
-/// 卡级 mouseenter 只在事件目标是卡片本身时生效：卡内可悬浮子行由页面侧
-/// `.occlude_mouse()` 遮蔽卡片 hitbox（GPUI hover 语义），不在卡上过滤坐标。
+/// 节点卡：圆角 8、边 --bd-2、四态高亮换边框与底色、dim 整卡 .22；二分模式
+/// 固定节点高、文案省略（ui-usage §3.1）。卡级 mouseenter 只在事件目标是卡片
+/// 本身时生效：卡内可悬浮子行由页面侧 `.occlude_mouse()` 遮蔽卡片 hitbox
+/// （GPUI hover 语义），不在卡上过滤坐标。节点点击经 `on_click` 上抛页面。
+#[expect(
+    clippy::too_many_lines,
+    reason = "三型卡（DAG / AC / 任务）一处成卡保持同构形态，拆分会散落同一装配"
+)]
 fn node_card(
     node: &WireNode,
     node_box: NodeBox,
     class: NodeClass,
     theme: &Theme,
     canvas: WeakEntity<WireCanvasState>,
+    on_click: Option<&NodeClickHandler>,
 ) -> AnyElement {
-    let element_id = ElementId::from(SharedString::from(format!("node-{}", node.id)));
+    let element_id = ElementId::from(SharedString::from(match node.kind {
+        WireNodeKind::Dag => format!("node-{}", node.id),
+        WireNodeKind::Ac => format!("node-ac-{}", node.id),
+        WireNodeKind::Task => format!("node-task-{}", node.id),
+    }));
     let (border, background) = node_card_colors(class)
         .map_or((border_strong(), theme.popover), |(border, background)| {
             (rgb(border).into(), rgb(background).into())
         });
     let anchor = node.id;
-    div()
+    let mut card = div()
         .id(element_id)
         .test_support()
         .absolute()
@@ -1429,29 +1627,118 @@ fn node_card(
                     state.set_hover(hovering.then_some(anchor), cx);
                 })
                 .ok();
-        })
-        .child(
-            div()
-                .text_size(px(12.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.foreground)
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(SharedString::from(node.label.clone())),
-        )
-        .children(node.sub.clone().map(|sub| {
-            div()
-                .mt(px(2.))
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(11.))
-                .text_color(theme.muted_foreground)
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(SharedString::from(sub))
-        }))
-        .into_any_element()
+        });
+    if node.kind == WireNodeKind::Task || node.kind == WireNodeKind::Ac {
+        card = card
+            .h(px(BIPARTITE_NODE_HEIGHT))
+            .overflow_hidden()
+            .cursor_pointer();
+        if let Some(on_click) = on_click.cloned() {
+            card = card.on_click(move |_, window, cx| on_click(anchor, window, cx));
+        }
+    }
+    match node.kind {
+        WireNodeKind::Dag => card
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.foreground)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(SharedString::from(node.label.clone())),
+            )
+            .children(node.sub.clone().map(|sub| {
+                div()
+                    .mt(px(2.))
+                    .font_family(theme.mono_font_family.clone())
+                    .text_size(px(11.))
+                    .text_color(theme.muted_foreground)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(SharedString::from(sub))
+            }))
+            .into_any_element(),
+        WireNodeKind::Ac => card
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.))
+                    .min_w_0()
+                    .child(
+                        div()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_size(px(11.5))
+                            .text_color(theme.secondary_foreground)
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(SharedString::from(node.label.clone())),
+                    )
+                    .children(node.pill.clone().map(|(variant, text)| {
+                        pill_preset(variant).tag().child(SharedString::from(text))
+                    })),
+            )
+            .child(
+                div()
+                    .mt(px(4.))
+                    .text_size(px(12.))
+                    .text_color(theme.secondary_foreground)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(SharedString::from(node.sub.clone().unwrap_or_default())),
+            )
+            .into_any_element(),
+        WireNodeKind::Task => card
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.))
+                    .min_w_0()
+                    .child(
+                        div()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_size(px(11.5))
+                            .text_color(theme.secondary_foreground)
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(SharedString::from(node.label.clone())),
+                    )
+                    .children(node.pill.clone().map(|(variant, text)| {
+                        pill_preset(variant).tag().child(SharedString::from(text))
+                    })),
+            )
+            .child(
+                div()
+                    .mt(px(3.))
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.foreground)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(SharedString::from(node.title.clone().unwrap_or_default())),
+            )
+            .children(node.sub.clone().map(|meta| {
+                div()
+                    .mt(px(2.))
+                    .text_size(px(11.))
+                    .text_color(theme.muted_foreground)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(SharedString::from(meta))
+            }))
+            .into_any_element(),
+    }
 }
 
 #[cfg(test)]
@@ -1581,11 +1868,7 @@ mod tests {
         use super::*;
 
         fn wire_node(id: NodeId) -> WireNode {
-            WireNode {
-                id,
-                label: format!("node-{id}"),
-                sub: None,
-            }
+            WireNode::dag(id, format!("node-{id}"), None)
         }
 
         fn wire_edge(from: NodeId, to: NodeId, from_status: EdgeStatus) -> WireEdge {
@@ -1725,6 +2008,65 @@ mod tests {
             assert_eq!(width_slot(WIRE_WIDTH_DIM), 0);
             assert_eq!(width_slot(WIRE_WIDTH_IDLE), 1);
             assert_eq!(width_slot(WIRE_WIDTH_LIT), 2);
+        }
+
+        #[test]
+        fn bipartite_layout_stacks_two_columns_with_fixed_height() {
+            let model = WireModel {
+                nodes: vec![
+                    WireNode::ac(1, "AC-1.1", None, "判据"),
+                    WireNode::task(2, "t-1", None, "任务一", None),
+                    WireNode::ac(3, "AC-1.2", None, "判据二"),
+                    WireNode::task(4, "t-2", None, "任务二", None),
+                ],
+                edges: vec![wire_edge(1, 2, EdgeStatus::Other)],
+            };
+            let geom = BipartiteGeom {
+                left_width: 540.,
+                right_width: 440.,
+            };
+            let boxes = bipartite_layout(&model, &geom);
+            assert_eq!(boxes.len(), 4, "DAG 类节点跳过，其余两列纵排");
+            let ac = |id| boxes.iter().find(|node| node.id == id).expect("节点盒");
+            let first = ac(1);
+            let second = ac(3);
+            assert_eq!(first.size.width.as_f32(), 540., "左列取 AC 列宽");
+            assert_eq!(
+                second.origin.y.as_f32(),
+                BIPARTITE_NODE_HEIGHT + ROW_GAP,
+                "同列纵向等距"
+            );
+            let task = ac(2);
+            assert_eq!(task.size.width.as_f32(), 440., "右列取任务列宽");
+            assert_eq!(
+                task.origin.x.as_f32(),
+                540. + BIPARTITE_COLUMN_GAP,
+                "右列起点 = 左列宽 + 列距"
+            );
+        }
+
+        #[test]
+        fn bipartite_edges_cross_from_right_edge_to_left_edge() {
+            let model = WireModel {
+                nodes: vec![
+                    WireNode::ac(1, "AC-1.1", None, "判据"),
+                    WireNode::task(2, "t-1", None, "任务", None),
+                ],
+                edges: vec![wire_edge(1, 2, EdgeStatus::Other)],
+            };
+            let geom = BipartiteGeom {
+                left_width: 100.,
+                right_width: 80.,
+            };
+            let boxes = bipartite_layout(&model, &geom);
+            let anchors = edge_anchors(&boxes, &model.edges);
+            assert_eq!(anchors.len(), 1);
+            assert_eq!(anchors[0].0.x.as_f32(), 100., "起点在 AC 卡右缘");
+            assert_eq!(
+                anchors[0].1.x.as_f32(),
+                100. + BIPARTITE_COLUMN_GAP,
+                "终点在任务卡左缘"
+            );
         }
     }
 }

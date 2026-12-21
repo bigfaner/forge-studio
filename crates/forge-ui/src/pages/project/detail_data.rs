@@ -2,10 +2,13 @@
 //! 读面类型的装配点——`spec_detail_card` 一次调用 → 页面视图模型；KPI 计数与
 //! 任务集共用同一份缓存，KPI 只是过滤投影，不重读库。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use forge_dispatch::studio_read::{SpecDetailCard, SpecDetailInput, TaskCard};
 
+use crate::common::highlight::{EdgeStatus, Kinship, NodeId};
+use crate::common::widgets::PillVariant;
+use crate::common::wire::{WireEdge, WireModel, WireNode};
 use crate::studio_read::{ReadDiagSink, SharedReader, report_degraded};
 
 /// 读面装配失败（typed 码 + 明细）：页面渲染「读取失败，请重试」兜底态，
@@ -106,6 +109,154 @@ pub fn filtered_tasks(filter: Option<KpiKind>, card: &SpecDetailCard) -> Vec<Tas
                 .cloned()
                 .collect()
         }
+    }
+}
+
+/// AC 连线读面模型（ui-usage §3.1）：左列 AC 节点、右列任务节点、边 AC → 任务
+/// 一条 AC 可引出多条；Kinship 父链按 AC 编号建（兄弟 = 同 AC 其它任务）。
+#[derive(Debug, Default)]
+pub struct AcLinkWire {
+    pub model: WireModel,
+    pub kin: Kinship,
+    /// 任务节点 NodeId → 任务标识：节点点击写任务详情弹窗目标。
+    pub task_ids: HashMap<NodeId, String>,
+}
+
+/// AC 显示代号（ui-usage §3.1 `AC-x.y` 等宽）：x = Goal 序、y = AC 序（1 起）。
+/// 读面 `AcEvidence.id` 是内核随机 id，不用于显示。
+#[must_use]
+fn ac_code(goal_index: usize, ac_index: usize) -> String {
+    format!("AC-{}.{}", goal_index + 1, ac_index + 1)
+}
+
+/// AC 状态 pill：达标绿、其余中性灰（染色规则：只染完成与「等你」，红只给失败）。
+#[must_use]
+fn ac_pill(status: &str) -> (PillVariant, String) {
+    let variant = if status == "met" {
+        PillVariant::Green
+    } else {
+        PillVariant::Gray
+    };
+    (variant, status.to_owned())
+}
+
+/// 任务状态 pill：completed 绿、blocked 红、其余中性。
+#[must_use]
+fn task_pill(status: &str) -> (PillVariant, String) {
+    let variant = match status {
+        "completed" => PillVariant::Green,
+        "blocked" => PillVariant::Red,
+        _ => PillVariant::Gray,
+    };
+    (variant, status.to_owned())
+}
+
+/// 边染色来源状态：AC 达标按已完成染上游，其余按等待染。
+#[must_use]
+fn ac_edge_status(status: &str) -> EdgeStatus {
+    if status == "met" {
+        EdgeStatus::Completed
+    } else {
+        EdgeStatus::Other
+    }
+}
+
+/// 任务节点元信息行 `专家 · 提交`：缺项略去，双缺不渲染。
+#[must_use]
+fn task_meta(expert: Option<&str>, commit: Option<&str>) -> Option<String> {
+    match (expert, commit) {
+        (Some(expert), Some(commit)) => Some(format!("{expert} · {commit}")),
+        (Some(expert), None) => Some(expert.to_owned()),
+        (None, Some(commit)) => Some(commit.to_owned()),
+        (None, None) => None,
+    }
+}
+
+/// AC 连线装配：AC 节点在前（goals → acs 序），任务节点在后（读面 rank 序）；
+/// 一条 AC 对每个命中任务一条边；任务的 Kinship 父 = 首个命中它的 AC。
+#[must_use]
+pub fn ac_link_wire(card: &SpecDetailCard) -> AcLinkWire {
+    let mut next_id: NodeId = 0;
+    let mut model = WireModel::default();
+    let mut kin_map = HashMap::new();
+    let mut task_ids = HashMap::new();
+    let mut commit_by_task: HashMap<&str, &str> = HashMap::new();
+    let mut ac_node_ids: Vec<NodeId> = Vec::new();
+
+    for (goal_index, goal) in card.goals.iter().enumerate() {
+        for (ac_index, ac) in goal.acs.iter().enumerate() {
+            next_id += 1;
+            ac_node_ids.push(next_id);
+            model.nodes.push(WireNode::ac(
+                next_id,
+                ac_code(goal_index, ac_index),
+                Some(ac_pill(&ac.status)),
+                ac.text.clone(),
+            ));
+            for reference in &ac.tasks {
+                commit_by_task
+                    .entry(reference.task_id.as_str())
+                    .or_insert(reference.commit.as_deref().unwrap_or(""));
+            }
+        }
+    }
+    let ac_count = next_id;
+
+    let node_id_of_task: HashMap<String, NodeId> = card
+        .tasks
+        .iter()
+        .enumerate()
+        .map(|(index, task)| (task.id.clone(), ac_count + index as u64 + 1))
+        .collect();
+    for task in &card.tasks {
+        let Some(&node) = node_id_of_task.get(&task.id) else {
+            continue;
+        };
+        let commit = commit_by_task
+            .get(task.id.as_str())
+            .copied()
+            .filter(|commit| !commit.is_empty());
+        let meta = task_meta(task.expert.as_deref(), commit);
+        model.nodes.push(WireNode::task(
+            node,
+            task.local_id.clone(),
+            Some(task_pill(&task.status)),
+            task.title.clone(),
+            meta,
+        ));
+        task_ids.insert(node, task.id.clone());
+    }
+
+    for (ac_index, ac) in card
+        .goals
+        .iter()
+        .flat_map(|goal| goal.acs.iter())
+        .enumerate()
+    {
+        let Some(&from) = ac_node_ids.get(ac_index) else {
+            continue;
+        };
+        let mut seen = HashSet::new();
+        for reference in &ac.tasks {
+            if !seen.insert(reference.task_id.clone()) {
+                continue;
+            }
+            let Some(&to) = node_id_of_task.get(&reference.task_id) else {
+                continue;
+            };
+            kin_map.entry(to).or_insert(from);
+            model.edges.push(WireEdge {
+                from,
+                to,
+                from_status: ac_edge_status(&ac.status),
+            });
+        }
+    }
+
+    AcLinkWire {
+        model,
+        kin: Kinship::new(kin_map.into_iter().collect()),
+        task_ids,
     }
 }
 
@@ -264,5 +415,177 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["a"]
         );
+    }
+
+    mod ac_link {
+        use forge_dispatch::studio_read::{AcTaskRef, GoalNode, SpecDetailCard, TaskCard};
+
+        use super::super::{AcLinkWire, ac_link_wire};
+        use super::{fixture, task};
+        use crate::common::highlight::{EdgeClass, EdgeKey, EdgeStatus, NodeClass, highlight};
+        use crate::common::widgets::PillVariant;
+        use crate::common::wire::WireNodeKind;
+
+        fn expert_task(id: &str, status: &str, expert: Option<&str>) -> TaskCard {
+            TaskCard {
+                expert: expert.map(str::to_owned),
+                ..task(id, status)
+            }
+        }
+
+        fn ref_of(task_id: &str, commit: Option<&str>) -> AcTaskRef {
+            AcTaskRef {
+                task_id: task_id.to_owned(),
+                commit: commit.map(str::to_owned),
+                gate: None,
+                artifacts: Vec::new(),
+                debt: None,
+                settlement_seq: 0,
+            }
+        }
+
+        fn aclink_card() -> SpecDetailCard {
+            let mut card = fixture(
+                &[
+                    expert_task("a", "completed", Some("ui-craftsman")),
+                    expert_task("b", "in_progress", Some("ui-craftsman")),
+                    expert_task("c", "blocked", None),
+                ],
+                &[],
+                None,
+                None,
+            );
+            card.goals = vec![
+                GoalNode {
+                    id: "g1".to_owned(),
+                    title: "G1".to_owned(),
+                    acs: vec![forge_dispatch::studio_read::AcEvidence {
+                        id: "AC-1.1".to_owned(),
+                        text: "判据 1.1".to_owned(),
+                        status: "met".to_owned(),
+                        tasks: vec![ref_of("a", Some("fx-commit-a")), ref_of("b", None)],
+                    }],
+                },
+                GoalNode {
+                    id: "g2".to_owned(),
+                    title: "G2".to_owned(),
+                    acs: vec![forge_dispatch::studio_read::AcEvidence {
+                        id: "AC-2.1".to_owned(),
+                        text: "判据 2.1".to_owned(),
+                        status: "unmet".to_owned(),
+                        tasks: vec![ref_of("c", Some("fx-commit-c"))],
+                    }],
+                },
+            ];
+            card
+        }
+
+        #[test]
+        fn ac_nodes_lead_and_task_nodes_follow_with_pills() {
+            let wire = ac_link_wire(&aclink_card());
+            let kinds: Vec<_> = wire
+                .model
+                .nodes
+                .iter()
+                .map(|node| (node.kind, node.label.clone()))
+                .collect();
+            assert_eq!(
+                kinds,
+                vec![
+                    (WireNodeKind::Ac, "AC-1.1".to_owned()),
+                    (WireNodeKind::Ac, "AC-2.1".to_owned()),
+                    (WireNodeKind::Task, "a".to_owned()),
+                    (WireNodeKind::Task, "b".to_owned()),
+                    (WireNodeKind::Task, "c".to_owned()),
+                ]
+            );
+            let ac = &wire.model.nodes[0];
+            assert_eq!(
+                ac.pill,
+                Some((PillVariant::Green, "met".to_owned())),
+                "达标 AC 状态 pill 绿"
+            );
+            let done = &wire.model.nodes[2];
+            assert_eq!(
+                done.pill,
+                Some((PillVariant::Green, "completed".to_owned())),
+                "completed 任务 pill 绿"
+            );
+            let blocked = &wire.model.nodes[4];
+            assert_eq!(
+                blocked.pill,
+                Some((PillVariant::Red, "blocked".to_owned())),
+                "blocked 任务 pill 红"
+            );
+        }
+
+        #[test]
+        fn one_ac_draws_multiple_edges_colored_by_ac_status() {
+            let wire = ac_link_wire(&aclink_card());
+            let edges: Vec<_> = wire
+                .model
+                .edges
+                .iter()
+                .map(|edge| (edge.from, edge.to, edge.from_status))
+                .collect();
+            assert_eq!(
+                edges,
+                vec![
+                    (1, 3, EdgeStatus::Completed),
+                    (1, 4, EdgeStatus::Completed),
+                    (2, 5, EdgeStatus::Other),
+                ],
+                "AC-1.1 一条引出多条线；边色按 AC 状态"
+            );
+        }
+
+        #[test]
+        fn hovering_task_lights_same_ac_sibling_only() {
+            let AcLinkWire { model, kin, .. } = ac_link_wire(&aclink_card());
+            let edges: Vec<crate::common::highlight::Edge> = model
+                .edges
+                .iter()
+                .map(|edge| crate::common::highlight::Edge {
+                    from: edge.from,
+                    to: edge.to,
+                    from_status: edge.from_status,
+                })
+                .collect();
+            let out = highlight(&edges, Some(4), &kin);
+            assert_eq!(out.node_state[&3], NodeClass::Hl, "同 AC 兄弟任务 a 同亮");
+            assert_eq!(
+                out.node_state[&1],
+                NodeClass::HlPass,
+                "父 AC 节点按来源状态染绿"
+            );
+            assert_eq!(out.node_state[&5], NodeClass::Dim, "异 AC 任务 dim");
+            assert_eq!(
+                out.edge_class[&EdgeKey { from: 1, to: 3 }],
+                EdgeClass::Sibling,
+                "兄弟边 Sibling 类"
+            );
+        }
+
+        #[test]
+        fn task_meta_joins_expert_and_commit_omitting_missing() {
+            let wire = ac_link_wire(&aclink_card());
+            let sub = |label: &str| {
+                wire.model
+                    .nodes
+                    .iter()
+                    .find(|node| node.label == label)
+                    .and_then(|node| node.sub.clone())
+            };
+            assert_eq!(sub("a").as_deref(), Some("ui-craftsman · fx-commit-a"));
+            assert_eq!(sub("b").as_deref(), Some("ui-craftsman"));
+            assert_eq!(sub("c").as_deref(), Some("fx-commit-c"), "无专家只留提交");
+        }
+
+        #[test]
+        fn task_ids_map_nodes_to_task_id_for_dialog_target() {
+            let wire = ac_link_wire(&aclink_card());
+            assert_eq!(wire.task_ids.get(&3).map(String::as_str), Some("a"));
+            assert_eq!(wire.task_ids.get(&1), None, "AC 节点不进任务映射");
+        }
     }
 }

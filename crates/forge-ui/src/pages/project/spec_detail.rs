@@ -4,6 +4,7 @@
 //! `StudioDecisionFaces` 的 TransitionDialog（预选对应边，不直写库）；
 //! 四视图容器由 2.2–2.5 填充，投影缓存的消费收口在 2.9。
 
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -32,9 +33,12 @@ use crate::common::highlight::NodeId;
 use crate::common::widgets::{
     KpiCell, KpiClick, KpiTone, PillVariant, kpi_strip, kpi_strip_skeleton, pill,
 };
-use crate::common::wire::{RowClickHandler, TreeRailModel, TreeRailState};
+use crate::common::wire::{
+    NodeClickHandler, RowClickHandler, TreeRailModel, TreeRailState, WireCanvasState,
+};
 use crate::pages::project::detail_data::{
-    DetailLoadFailure, KpiKind, filtered_tasks, load_spec_detail, origin_line,
+    AcLinkWire, DetailLoadFailure, KpiKind, ac_link_wire, filtered_tasks, load_spec_detail,
+    origin_line,
 };
 use crate::pages::project::overview::{DecisionWrite, SharedDecisionWrite, WriteFailure};
 use crate::pages::project::tree_source::{load_tree_rail, nav_target};
@@ -107,6 +111,12 @@ pub struct SpecDetailPage {
     projection: Option<(Option<KpiKind>, Vec<TaskCard>)>,
     /// 连线 / DAG 共用悬浮锚点（切视图时清空）。
     hover_anchor: Option<NodeId>,
+    /// AC 连线画布（ui-usage §3.1）：二分布局模式，详情卡装载后装配。
+    wire: Option<Entity<WireCanvasState>>,
+    /// 任务节点 NodeId → 任务标识（节点点击写弹窗目标）。
+    wire_task_ids: HashMap<NodeId, String>,
+    /// 任务详情弹窗目标（弹窗由 2.8 实现，本任务只写 state）。
+    task_dialog_target: Option<String>,
 }
 
 impl std::fmt::Debug for SpecDetailPage {
@@ -229,6 +239,7 @@ impl SpecDetailPage {
                 page.spec = spec;
                 page.load_failure = failure;
                 page.reproject();
+                page.sync_wire(cx);
                 cx.notify();
             })
             .ok();
@@ -294,6 +305,55 @@ impl SpecDetailPage {
             .spec
             .as_ref()
             .map(|card| (self.kpi_filter, filtered_tasks(self.kpi_filter, card)));
+    }
+
+    /// AC 连线画布装配：详情卡 → 二分模型 + Kinship 父链（兄弟 = 同 AC 其它任务）；
+    /// 节点点击把任务标识写进弹窗目标 state（弹窗由 2.8 实现）。
+    fn sync_wire(&mut self, cx: &mut Context<Self>) {
+        let Some(link) = self.spec.as_ref().map(ac_link_wire) else {
+            self.wire = None;
+            self.wire_task_ids.clear();
+            return;
+        };
+        let AcLinkWire {
+            model,
+            kin,
+            task_ids,
+        } = link;
+        self.wire_task_ids = task_ids;
+        let page = cx.entity().downgrade();
+        let on_click: NodeClickHandler = Rc::new(move |node, _, cx| {
+            page.update(cx, |page, cx| {
+                if let Some(task_id) = page.wire_task_ids.get(&node).cloned()
+                    && page.task_dialog_target.as_deref() != Some(task_id.as_str())
+                {
+                    page.task_dialog_target = Some(task_id);
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        if let Some(wire) = self.wire.as_ref() {
+            wire.update(cx, |canvas, _| canvas.set_on_node_click(Some(on_click)));
+            wire.update(cx, |canvas, cx| {
+                canvas.set_bipartite(true, cx);
+                canvas.set_model(model, kin, cx);
+            });
+        } else {
+            let wire = cx.new(|cx| {
+                let mut canvas = WireCanvasState::new(model, cx);
+                canvas.set_bipartite(true, cx);
+                canvas
+            });
+            wire.update(cx, |canvas, _| canvas.set_on_node_click(Some(on_click)));
+            self.wire = Some(wire);
+        }
+    }
+
+    /// 任务详情弹窗目标（弹窗由 2.8 实现，本任务只写 state）。
+    #[must_use]
+    pub fn task_dialog_target(&self) -> Option<&str> {
+        self.task_dialog_target.as_deref()
     }
 
     pub fn handle_event(
@@ -554,7 +614,7 @@ fn page_head(cx: &App, page: &WeakEntity<SpecDetailPage>, card: &SpecDetailCard)
     head.into_any_element()
 }
 
-/// 四视图容器（2.2–2.5 填充）：空态占位 + 视图专属查询 id。
+/// 四视图容器（2.3–2.5 填充）：空态占位 + 视图专属查询 id。
 fn view_body(cx: &App, view: SpecView) -> AnyElement {
     let id = SharedString::from(match view {
         SpecView::AcLink => "sd-view-aclink",
@@ -672,7 +732,17 @@ impl Render for SpecDetailPage {
                             .border_color(theme.border)
                             .child(card_head),
                     )
-                    .child(view_body(cx, view)),
+                    .child(match (view, self.wire.as_ref()) {
+                        (SpecView::AcLink, Some(wire)) => div()
+                            .id("sd-view-aclink")
+                            .test_support()
+                            .w_full()
+                            .py(px(4.))
+                            .px(px(14.))
+                            .child(wire.clone())
+                            .into_any_element(),
+                        (view, _) => view_body(cx, view),
+                    }),
             );
 
         let inspector = div()
@@ -755,6 +825,9 @@ pub fn build(
             kpi_filter: None,
             projection: None,
             hover_anchor: None,
+            wire: None,
+            wire_task_ids: HashMap::new(),
+            task_dialog_target: None,
         };
         if slug.is_some() {
             page.reload(cx);

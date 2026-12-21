@@ -52,11 +52,7 @@ impl Render for WireHost {
 }
 
 fn node(id: u64, label: &str, sub: Option<&str>) -> WireNode {
-    WireNode {
-        id,
-        label: label.to_owned(),
-        sub: sub.map(str::to_owned),
-    }
+    WireNode::dag(id, label, sub.map(str::to_owned))
 }
 
 fn edge(from: u64, to: u64, status: EdgeStatus) -> WireEdge {
@@ -390,11 +386,11 @@ pub(super) fn scale_wire_model(cards: &[TaskCard]) -> WireModel {
     for (index, card) in cards.iter().enumerate() {
         let id = (index + 1) as u64;
         key_to_id.insert((card.slug.as_str(), card.local_id.as_str()), id);
-        nodes.push(WireNode {
+        nodes.push(WireNode::dag(
             id,
-            label: format!("{}#{}", card.slug, card.local_id),
-            sub: Some(card.title.clone()),
-        });
+            format!("{}#{}", card.slug, card.local_id),
+            Some(card.title.clone()),
+        ));
     }
     let edge_status = |task_status: &str| match task_status {
         "completed" => EdgeStatus::Completed,
