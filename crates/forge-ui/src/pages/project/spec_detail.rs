@@ -29,7 +29,7 @@ use crate::common::dialogs::{
     TransitionDialogData, TransitionDialogState, TransitionEdge, TransitionEdgeVerdict,
     transition_dialog,
 };
-use crate::common::highlight::NodeId;
+use crate::common::highlight::{Kinship, NodeId};
 use crate::common::widgets::{
     KpiCell, KpiClick, KpiTone, PillVariant, kpi_strip, kpi_strip_skeleton, pill,
 };
@@ -37,8 +37,8 @@ use crate::common::wire::{
     NodeClickHandler, RowClickHandler, TreeRailModel, TreeRailState, WireCanvasState,
 };
 use crate::pages::project::detail_data::{
-    AcLinkWire, DetailLoadFailure, KpiKind, ac_link_wire, filtered_tasks, load_spec_detail,
-    origin_line,
+    AcLinkWire, DagWire, DetailLoadFailure, KpiKind, ac_link_wire, dag_task_wire, filtered_tasks,
+    load_spec_detail, origin_line,
 };
 use crate::pages::project::overview::{DecisionWrite, SharedDecisionWrite, WriteFailure};
 use crate::pages::project::tree_source::{load_tree_rail, nav_target};
@@ -115,6 +115,10 @@ pub struct SpecDetailPage {
     wire: Option<Entity<WireCanvasState>>,
     /// 任务节点 NodeId → 任务标识（节点点击写弹窗目标）。
     wire_task_ids: HashMap<NodeId, String>,
+    /// DAG 视图画布（ui-usage §3.3）：纵向布局模式，详情卡装载后装配。
+    dag_wire: Option<Entity<WireCanvasState>>,
+    /// DAG 任务节点 NodeId → 任务标识（节点点击写弹窗目标）。
+    dag_task_ids: HashMap<NodeId, String>,
     /// 任务详情弹窗目标（弹窗由 2.8 实现，本任务只写 state）。
     task_dialog_target: Option<String>,
 }
@@ -240,6 +244,7 @@ impl SpecDetailPage {
                 page.load_failure = failure;
                 page.reproject();
                 page.sync_wire(cx);
+                page.sync_dag(cx);
                 cx.notify();
             })
             .ok();
@@ -347,6 +352,44 @@ impl SpecDetailPage {
             });
             wire.update(cx, |canvas, _| canvas.set_on_node_click(Some(on_click)));
             self.wire = Some(wire);
+        }
+    }
+
+    /// DAG 视图画布装配（ui-usage §3.3）：节点点击同 AC 连线写任务详情弹窗目标。
+    fn sync_dag(&mut self, cx: &mut Context<Self>) {
+        let Some(card) = self.spec.as_ref() else {
+            self.dag_wire = None;
+            self.dag_task_ids.clear();
+            return;
+        };
+        let DagWire { model, task_ids } = dag_task_wire(card);
+        self.dag_task_ids = task_ids;
+        let page = cx.entity().downgrade();
+        let on_click: NodeClickHandler = Rc::new(move |node, _, cx| {
+            page.update(cx, |page, cx| {
+                if let Some(task_id) = page.dag_task_ids.get(&node).cloned()
+                    && page.task_dialog_target.as_deref() != Some(task_id.as_str())
+                {
+                    page.task_dialog_target = Some(task_id);
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        if let Some(dag) = self.dag_wire.as_ref() {
+            dag.update(cx, |canvas, _| canvas.set_on_node_click(Some(on_click)));
+            dag.update(cx, |canvas, cx| {
+                canvas.set_vertical_dag(true, cx);
+                canvas.set_model(model, Kinship::default(), cx);
+            });
+        } else {
+            let dag = cx.new(|cx| {
+                let mut canvas = WireCanvasState::new(model, cx);
+                canvas.set_vertical_dag(true, cx);
+                canvas
+            });
+            dag.update(cx, |canvas, _| canvas.set_on_node_click(Some(on_click)));
+            self.dag_wire = Some(dag);
         }
     }
 
@@ -732,8 +775,8 @@ impl Render for SpecDetailPage {
                             .border_color(theme.border)
                             .child(card_head),
                     )
-                    .child(match (view, self.wire.as_ref()) {
-                        (SpecView::AcLink, Some(wire)) => div()
+                    .child(match (view, self.wire.as_ref(), self.dag_wire.as_ref()) {
+                        (SpecView::AcLink, Some(wire), _) => div()
                             .id("sd-view-aclink")
                             .test_support()
                             .w_full()
@@ -741,7 +784,15 @@ impl Render for SpecDetailPage {
                             .px(px(14.))
                             .child(wire.clone())
                             .into_any_element(),
-                        (view, _) => view_body(cx, view),
+                        (SpecView::Dag, _, Some(dag)) => div()
+                            .id("sd-view-dag")
+                            .test_support()
+                            .w_full()
+                            .py(px(16.))
+                            .px(px(14.))
+                            .child(dag.clone())
+                            .into_any_element(),
+                        (view, _, _) => view_body(cx, view),
                     }),
             );
 
@@ -827,6 +878,8 @@ pub fn build(
             hover_anchor: None,
             wire: None,
             wire_task_ids: HashMap::new(),
+            dag_wire: None,
+            dag_task_ids: HashMap::new(),
             task_dialog_target: None,
         };
         if slug.is_some() {

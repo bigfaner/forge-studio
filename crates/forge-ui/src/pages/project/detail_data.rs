@@ -260,6 +260,96 @@ pub fn ac_link_wire(card: &SpecDetailCard) -> AcLinkWire {
     }
 }
 
+/// DAG 读面模型（ui-usage §3.3）：节点 = 任务卡（id + 状态 pill / 标题 /
+/// 专家 · 提交），边 = 前置（`TaskCard.deps`）→ 后继。
+#[derive(Debug, Default)]
+pub struct DagWire {
+    pub model: WireModel,
+    /// 任务节点 NodeId → 任务标识：节点点击写任务详情弹窗目标。
+    pub task_ids: HashMap<NodeId, String>,
+}
+
+/// 边染色来源状态：completed 绿 / blocked 红 / 其它灰。
+#[must_use]
+fn task_edge_status(status: &str) -> EdgeStatus {
+    match status {
+        "completed" => EdgeStatus::Completed,
+        "blocked" => EdgeStatus::Blocked,
+        _ => EdgeStatus::Other,
+    }
+}
+
+/// DAG 装配：任务节点按读面 rank 序编号；前置不在本 spec 任务集内的边跳过。
+#[must_use]
+pub fn dag_task_wire(card: &SpecDetailCard) -> DagWire {
+    let mut commit_by_task: HashMap<&str, &str> = HashMap::new();
+    for reference in card
+        .goals
+        .iter()
+        .flat_map(|goal| &goal.acs)
+        .flat_map(|ac| &ac.tasks)
+    {
+        commit_by_task
+            .entry(reference.task_id.as_str())
+            .or_insert(reference.commit.as_deref().unwrap_or(""));
+    }
+    let node_of_task: HashMap<&str, NodeId> = card
+        .tasks
+        .iter()
+        .enumerate()
+        .map(|(index, task)| (task.id.as_str(), index as NodeId + 1))
+        .collect();
+    let mut model = WireModel::default();
+    let mut task_ids = HashMap::new();
+    for task in &card.tasks {
+        let Some(&node) = node_of_task.get(task.id.as_str()) else {
+            continue;
+        };
+        let commit = commit_by_task
+            .get(task.id.as_str())
+            .copied()
+            .filter(|commit| !commit.is_empty());
+        let meta = task_meta(task.expert.as_deref(), commit);
+        model.nodes.push(WireNode::task(
+            node,
+            task.local_id.clone(),
+            Some(task_pill(&task.status)),
+            task.title.clone(),
+            meta,
+        ));
+        task_ids.insert(node, task.id.clone());
+    }
+    // 读模型 deps 可能同边重复（读面 edges 双源聚合）：同 (from, to) 只画一条。
+    let mut seen_edges = HashSet::new();
+    for task in &card.tasks {
+        let Some(&to) = node_of_task.get(task.id.as_str()) else {
+            continue;
+        };
+        for dep in &task.deps {
+            let Some(&from) = node_of_task.get(dep.as_str()) else {
+                continue;
+            };
+            if !seen_edges.insert((from, to)) {
+                continue;
+            }
+            let Some(&from) = node_of_task.get(dep.as_str()) else {
+                continue;
+            };
+            let from_status = card
+                .tasks
+                .iter()
+                .find(|pre| pre.id == *dep)
+                .map_or(EdgeStatus::Other, |pre| task_edge_status(&pre.status));
+            model.edges.push(WireEdge {
+                from,
+                to,
+                from_status,
+            });
+        }
+    }
+    DagWire { model, task_ids }
+}
+
 #[cfg(test)]
 mod tests {
     use forge_dispatch::studio_read::{
@@ -586,6 +676,74 @@ mod tests {
             let wire = ac_link_wire(&aclink_card());
             assert_eq!(wire.task_ids.get(&3).map(String::as_str), Some("a"));
             assert_eq!(wire.task_ids.get(&1), None, "AC 节点不进任务映射");
+        }
+    }
+
+    mod dag_wire {
+        use super::super::{DagWire, dag_task_wire};
+        use super::{fixture, task};
+        use crate::common::wire::WireNodeKind;
+        use forge_dispatch::studio_read::TaskCard;
+
+        fn dep_task(id: &str, status: &str, deps: &[&str]) -> TaskCard {
+            TaskCard {
+                deps: deps.iter().map(|dep| (*dep).to_owned()).collect(),
+                ..task(id, status)
+            }
+        }
+
+        fn diamond_card() -> Vec<TaskCard> {
+            vec![
+                dep_task("a", "completed", &[]),
+                dep_task("b", "completed", &["a"]),
+                dep_task("c", "blocked", &["a"]),
+                dep_task("d", "in_progress", &["a", "b"]),
+                dep_task("e", "blocked", &["c"]),
+            ]
+        }
+
+        #[test]
+        fn dag_nodes_are_task_cards_with_pills_and_dialog_ids() {
+            let DagWire { model, task_ids } =
+                dag_task_wire(&fixture(&diamond_card(), &[], None, None));
+            assert!(
+                model
+                    .nodes
+                    .iter()
+                    .all(|node| node.kind == WireNodeKind::Task),
+                "DAG 节点全部任务型"
+            );
+            assert_eq!(model.nodes[2].label, "c");
+            assert_eq!(task_ids.get(&1).map(String::as_str), Some("a"));
+            assert_eq!(task_ids.get(&4).map(String::as_str), Some("d"));
+        }
+
+        #[test]
+        fn dag_edges_follow_deps_colored_by_predecessor_status() {
+            let DagWire { model, .. } = dag_task_wire(&fixture(&diamond_card(), &[], None, None));
+            let edges: Vec<_> = model
+                .edges
+                .iter()
+                .map(|edge| (edge.from, edge.to, edge.from_status))
+                .collect();
+            assert_eq!(
+                edges,
+                vec![
+                    (1, 2, crate::common::highlight::EdgeStatus::Completed),
+                    (1, 3, crate::common::highlight::EdgeStatus::Completed),
+                    (1, 4, crate::common::highlight::EdgeStatus::Completed),
+                    (2, 4, crate::common::highlight::EdgeStatus::Completed),
+                    (3, 5, crate::common::highlight::EdgeStatus::Blocked),
+                ],
+                "d 双入（a、b），e 前置 c 阻塞染红，边色按前置状态"
+            );
+        }
+
+        #[test]
+        fn dag_edges_to_tasks_outside_spec_are_skipped() {
+            let cards = vec![dep_task("a", "in_progress", &["ghost"])];
+            let DagWire { model, .. } = dag_task_wire(&fixture(&cards, &[], None, None));
+            assert!(model.edges.is_empty(), "前置不在任务集内的边不画");
         }
     }
 }

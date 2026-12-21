@@ -25,7 +25,7 @@ use gpui_kit::{
     WeakEntity, Window, canvas, div, point, px, rgb, size,
 };
 
-use crate::common::graph::{DagTask, layer};
+use crate::common::graph::{DagTask, layer, lifted_endpoint, stagger};
 use crate::common::highlight::{
     Edge as HlEdge, EdgeClass, EdgeKey, EdgeStatus, HighlightMemo, HighlightOut, Kinship, MemoKey,
     NodeClass, NodeId,
@@ -843,10 +843,17 @@ pub const ROW_GAP: f32 = 16.;
 pub const ARROW_LENGTH: f32 = 7.;
 pub const ARROW_HALF_HEIGHT: f32 = 4.;
 
-/// 边宽三档：默认 1.3 / 高亮 1.4 / 压暗 1。
+/// 边宽四档：压暗 1 / DAG 默认 1.15 / 默认 1.3 / 高亮 1.4。
 pub const WIRE_WIDTH_DIM: f32 = 1.0;
+pub const DAG_WIRE_WIDTH: f32 = 1.15;
 pub const WIRE_WIDTH_IDLE: f32 = 1.3;
 pub const WIRE_WIDTH_LIT: f32 = 1.4;
+
+/// DAG 纵向布局几何（ui-usage §3.3）：节点 215 宽、行距 36、同行间距 16。
+pub const DAG_NODE_WIDTH: f32 = 215.;
+pub const DAG_NODE_HEIGHT: f32 = 70.;
+pub const DAG_ROW_GAP: f32 = 36.;
+pub const DAG_COL_GAP: f32 = 16.;
 
 /// 节点卡两型（ui-usage §3.1）：DAG 单型沿用 label/sub；二分布局分 AC / 任务两型，
 /// id 形如 `node-ac-{id}` / `node-task-{id}`。
@@ -1066,6 +1073,117 @@ pub fn bipartite_layout(model: &WireModel, geom: &BipartiteGeom) -> Vec<NodeBox>
     boxes
 }
 
+/// DAG 纵向布局（ui-usage §3.3）：分层行 = 依赖最长路径（`graph::layer`，同层
+/// 按前置在上一层的顺序），行距 36、同行间距 16，每行相对最宽行居中。
+#[must_use]
+#[expect(clippy::cast_precision_loss, reason = "UI 规模行列序号，f32 精度足够")]
+pub fn dag_layout(model: &WireModel) -> Vec<NodeBox> {
+    let tasks: Vec<DagTask> = model
+        .nodes
+        .iter()
+        .map(|node| DagTask {
+            id: node.id,
+            deps: model
+                .edges
+                .iter()
+                .filter(|edge| edge.to == node.id)
+                .map(|edge| edge.from)
+                .collect(),
+        })
+        .collect();
+    let layers = layer(&tasks);
+    let widest = layers
+        .iter()
+        .map(|row| dag_row_width(row.len()))
+        .fold(0.0_f32, f32::max);
+    let mut boxes = Vec::new();
+    for (row_index, ids) in layers.iter().enumerate() {
+        let offset_x = (widest - dag_row_width(ids.len())) / 2.;
+        for (column, id) in ids.iter().enumerate() {
+            boxes.push(NodeBox {
+                id: *id,
+                origin: point(
+                    px(offset_x + column as f32 * (DAG_NODE_WIDTH + DAG_COL_GAP)),
+                    px(row_index as f32 * (DAG_NODE_HEIGHT + DAG_ROW_GAP)),
+                ),
+                size: size(px(DAG_NODE_WIDTH), px(DAG_NODE_HEIGHT)),
+            });
+        }
+    }
+    boxes
+}
+
+#[must_use]
+#[expect(clippy::cast_precision_loss, reason = "UI 规模列序号，f32 精度足够")]
+fn dag_row_width(count: usize) -> f32 {
+    (count as f32 * DAG_NODE_WIDTH) + count.saturating_sub(1) as f32 * DAG_COL_GAP
+}
+
+/// DAG 边锚点（ui-usage §3.3）：前置底边中心 → 后继顶边中心 − 7（`graph::lifted_endpoint`）；
+/// 多出端点按出边序、多入端点按入边序横向错开（`graph::stagger`，26px）。
+#[must_use]
+pub fn dag_edge_anchors(
+    boxes: &[NodeBox],
+    edges: &[WireEdge],
+) -> Vec<(Point<Pixels>, Point<Pixels>)> {
+    let by_id: HashMap<NodeId, NodeBox> = boxes.iter().map(|node| (node.id, *node)).collect();
+    let mut out_total: HashMap<NodeId, usize> = HashMap::new();
+    let mut in_total: HashMap<NodeId, usize> = HashMap::new();
+    for edge in edges {
+        if by_id.contains_key(&edge.from) && by_id.contains_key(&edge.to) {
+            *out_total.entry(edge.from).or_default() += 1;
+            *in_total.entry(edge.to).or_default() += 1;
+        }
+    }
+    let mut out_seen: HashMap<NodeId, usize> = HashMap::new();
+    let mut in_seen: HashMap<NodeId, usize> = HashMap::new();
+    edges
+        .iter()
+        .filter_map(|edge| {
+            let (from, to) = (by_id.get(&edge.from)?, by_id.get(&edge.to)?);
+            let drawable = from.size.width > px(0.)
+                && from.size.height > px(0.)
+                && to.size.width > px(0.)
+                && to.size.height > px(0.);
+            if !drawable {
+                return None;
+            }
+            let out_index = out_seen.entry(edge.from).or_default();
+            let out_offset = stagger(*out_total.get(&edge.from).unwrap_or(&1))
+                .get(*out_index)
+                .copied()
+                .unwrap_or(0.);
+            *out_index += 1;
+            let in_index = in_seen.entry(edge.to).or_default();
+            let in_offset = stagger(*in_total.get(&edge.to).unwrap_or(&1))
+                .get(*in_index)
+                .copied()
+                .unwrap_or(0.);
+            *in_index += 1;
+            let start = point(
+                from.origin.x + from.size.width / 2. + px(out_offset),
+                from.origin.y + from.size.height,
+            );
+            let end = point(
+                to.origin.x + to.size.width / 2. + px(in_offset),
+                px(lifted_endpoint(to.origin.y.as_f32())),
+            );
+            Some((start, end))
+        })
+        .collect()
+}
+
+/// DAG 默认边样式（ui-usage §3.3）：按前置状态染色，宽 1.15。
+#[must_use]
+pub fn dag_idle_style(status: EdgeStatus) -> (u32, f32) {
+    let color = match status {
+        EdgeStatus::Completed => wire::UP_PASS,
+        EdgeStatus::Blocked => wire::UP_BLOCK,
+        EdgeStatus::Other => wire::DAG_IDLE,
+    };
+    (color, DAG_WIRE_WIDTH)
+}
+
 /// 边锚点几何：只跨卡片画线，端点缺失或尺寸为 0 的边不画。
 #[must_use]
 pub fn edge_anchors(boxes: &[NodeBox], edges: &[WireEdge]) -> Vec<(Point<Pixels>, Point<Pixels>)> {
@@ -1212,6 +1330,8 @@ struct EdgePaint {
 struct GeomKey {
     width: f32,
     height: f32,
+    origin_x: f32,
+    origin_y: f32,
     edge_rev: u64,
     layout_rev: u64,
 }
@@ -1220,7 +1340,7 @@ struct GeomKey {
 struct CachedEdge {
     start: Point<Pixels>,
     end: Point<Pixels>,
-    strokes: [Option<Path>; 3],
+    strokes: [Option<Path>; 4],
     arrow: Option<Path>,
 }
 
@@ -1230,16 +1350,23 @@ struct PathCache {
     edges: Vec<CachedEdge>,
 }
 
-const WIRE_WIDTH_SLOTS: [f32; 3] = [WIRE_WIDTH_DIM, WIRE_WIDTH_IDLE, WIRE_WIDTH_LIT];
+const WIRE_WIDTH_SLOTS: [f32; 4] = [
+    WIRE_WIDTH_DIM,
+    DAG_WIRE_WIDTH,
+    WIRE_WIDTH_IDLE,
+    WIRE_WIDTH_LIT,
+];
 
 #[must_use]
 fn width_slot(width: f32) -> usize {
     if width <= WIRE_WIDTH_DIM {
         0
-    } else if width <= WIRE_WIDTH_IDLE {
+    } else if width <= DAG_WIRE_WIDTH {
         1
-    } else {
+    } else if width <= WIRE_WIDTH_IDLE {
         2
+    } else {
+        3
     }
 }
 
@@ -1249,6 +1376,15 @@ fn stroke_path(start: Point<Pixels>, end: Point<Pixels>, width: f32) -> Option<P
     builder.move_to(start);
     let mid_x = px(f32::midpoint(start.x.as_f32(), end.x.as_f32()));
     builder.cubic_bezier_to(end, point(mid_x, start.y), point(mid_x, end.y));
+    builder.build().ok()
+}
+
+/// 纵向变体：控制点共享中点 y，各自 x（前置底边 → 后继顶边的竖向连线）。
+fn dag_stroke_path(start: Point<Pixels>, end: Point<Pixels>, width: f32) -> Option<Path> {
+    let mut builder = PathBuilder::stroke(px(width));
+    builder.move_to(start);
+    let mid_y = px(f32::midpoint(start.y.as_f32(), end.y.as_f32()));
+    builder.cubic_bezier_to(end, point(start.x, mid_y), point(end.x, mid_y));
     builder.build().ok()
 }
 
@@ -1265,7 +1401,27 @@ fn arrow_path(end: Point<Pixels>) -> Option<Path> {
     builder.build().ok()
 }
 
-fn ensure_paths(cache: &mut PathCache, key: GeomKey, paints: &[EdgePaint]) {
+/// 纵向线尾空心三角（描边三角，非填充；指向下方，尾点在 lifted_endpoint）。
+fn dag_arrow_path(end: Point<Pixels>, width: f32) -> Option<Path> {
+    let mut builder = PathBuilder::stroke(px(width));
+    builder.add_polygon(
+        &[
+            end,
+            point(end.x - px(ARROW_HALF_HEIGHT), end.y - px(ARROW_LENGTH)),
+            point(end.x + px(ARROW_HALF_HEIGHT), end.y - px(ARROW_LENGTH)),
+        ],
+        true,
+    );
+    builder.build().ok()
+}
+
+fn ensure_paths(
+    cache: &mut PathCache,
+    key: GeomKey,
+    vertical: bool,
+    origin: Point<Pixels>,
+    paints: &[EdgePaint],
+) {
     let unchanged = cache.key == Some(key)
         && cache.edges.len() == paints.len()
         && cache
@@ -1279,11 +1435,27 @@ fn ensure_paths(cache: &mut PathCache, key: GeomKey, paints: &[EdgePaint]) {
     cache.key = Some(key);
     cache.edges = paints
         .iter()
-        .map(|paint| CachedEdge {
-            start: paint.start,
-            end: paint.end,
-            strokes: WIRE_WIDTH_SLOTS.map(|width| stroke_path(paint.start, paint.end, width)),
-            arrow: arrow_path(paint.end),
+        .map(|paint| {
+            // paint_path 以窗口坐标绘制（content_mask 裁到画布 bounds）：
+            // path 按画布局部坐标 + 画布原点构建，与绝对定位的节点卡对齐。
+            let start = point(paint.start.x + origin.x, paint.start.y + origin.y);
+            let end = point(paint.end.x + origin.x, paint.end.y + origin.y);
+            CachedEdge {
+                start: paint.start,
+                end: paint.end,
+                strokes: WIRE_WIDTH_SLOTS.map(|width| {
+                    if vertical {
+                        dag_stroke_path(start, end, width)
+                    } else {
+                        stroke_path(start, end, width)
+                    }
+                }),
+                arrow: if vertical {
+                    dag_arrow_path(end, paint.width)
+                } else {
+                    arrow_path(end)
+                },
+            }
         })
         .collect();
 }
@@ -1303,6 +1475,8 @@ pub struct WireCanvasState {
     /// 二分布局开关：Some = AC/任务两列模式（ui-usage §3.1），None = DAG 分层。
     /// 列宽在绘制前按画布容器实测宽折算（窗口缩放跟随，首帧用兜底宽）。
     bipartite: Option<BipartiteGeom>,
+    /// 纵向 DAG 布局开关（ui-usage §3.3）：边竖向、端点错开、线尾空心三角。
+    vertical: bool,
     /// 二分容器实测宽（prepaint 期回填；宽度变化触发一次重排）。
     measured_width: Rc<RefCell<Option<f32>>>,
     on_node_click: Option<NodeClickHandler>,
@@ -1331,6 +1505,7 @@ impl WireCanvasState {
             layout_rev: 0,
             limit: NODE_BATCH,
             bipartite: None,
+            vertical: false,
             measured_width: Rc::default(),
             on_node_click: None,
             memo: HighlightMemo::default(),
@@ -1354,6 +1529,16 @@ impl WireCanvasState {
         let next = enabled.then(|| bipartite_geom(self.measured_width.borrow().unwrap_or(0.)));
         if self.bipartite != next {
             self.bipartite = next;
+            self.layout_rev += 1;
+            cx.notify();
+        }
+    }
+
+    /// 纵向 DAG 布局开关（ui-usage §3.3）：开启后节点行距 36、同行间距 16 居中，
+    /// 边从前置底边到后继顶边 − 7、端点错开 26、线尾空心三角箭头。
+    pub fn set_vertical_dag(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.vertical != enabled {
+            self.vertical = enabled;
             self.layout_rev += 1;
             cx.notify();
         }
@@ -1386,19 +1571,27 @@ impl Render for WireCanvasState {
         let theme = cx.theme().clone();
         let this = cx.entity().downgrade();
         let highlight = self.highlight_out();
-        let (boxes, visible) = if self.bipartite.is_some() {
+        let (boxes, visible, anchors) = if self.vertical {
+            let boxes = dag_layout(&self.model);
+            let anchors = dag_edge_anchors(&boxes, &self.model.edges);
+            (boxes, self.model.nodes.len(), anchors)
+        } else if self.bipartite.is_some() {
             let geom = bipartite_geom(self.measured_width.borrow().as_ref().copied().unwrap_or(0.));
-            (bipartite_layout(&self.model, &geom), self.model.nodes.len())
+            let boxes = bipartite_layout(&self.model, &geom);
+            let anchors = edge_anchors(&boxes, &self.model.edges);
+            (boxes, self.model.nodes.len(), anchors)
         } else {
             let visible = node_window(self.model.nodes.len(), self.limit).0;
-            (layout(&self.model, visible), visible)
+            let boxes = layout(&self.model, visible);
+            let anchors = edge_anchors(&boxes, &self.model.edges);
+            (boxes, visible, anchors)
         };
-        let anchors = edge_anchors(&boxes, &self.model.edges);
         let paints = self.edge_paints(&highlight, &anchors);
         let area = self.canvas_area(&highlight, &paints, &boxes, visible, &theme, &this);
 
         let mut root = v_flex().w_full();
-        if self.bipartite.is_none()
+        if !self.vertical
+            && self.bipartite.is_none()
             && let Some(hidden) = node_window(self.model.nodes.len(), self.limit).1
         {
             root = root.child(self.window_header(&theme, visible, hidden, this));
@@ -1449,7 +1642,10 @@ impl WireCanvasState {
                     })
                     .copied()
                     .unwrap_or(EdgeClass::Idle);
-                let (color, width) = edge_style(class);
+                let (color, width) = match class {
+                    EdgeClass::Idle if self.vertical => dag_idle_style(edge.from_status),
+                    _ => edge_style(class),
+                };
                 EdgePaint {
                     start: *start,
                     end: *end,
@@ -1478,18 +1674,14 @@ impl WireCanvasState {
             .iter()
             .map(|node| node.origin.y.as_f32() + node.size.height.as_f32())
             .fold(0.0_f32, f32::max);
-        let geom_key = GeomKey {
-            width: area_width,
-            height: area_height,
-            edge_rev: self.edge_rev,
-            layout_rev: self.layout_rev,
-        };
-
         let prepaint_cache = Rc::clone(&self.paths);
         let paint_cache = Rc::clone(&self.paths);
         let prepaint_paints = paints.to_vec();
         let paint_paints = paints.to_vec();
         let bipartite = self.bipartite.is_some();
+        let vertical = self.vertical;
+        let edge_rev = self.edge_rev;
+        let layout_rev = self.layout_rev;
         let measured = Rc::clone(&self.measured_width);
         let wires = canvas(
             move |bounds, _, _| {
@@ -1500,15 +1692,29 @@ impl WireCanvasState {
                         *slot = Some(width);
                     }
                 }
-                ensure_paths(&mut prepaint_cache.borrow_mut(), geom_key, &prepaint_paints);
+                // 几何 key 含画布原点：容器滚动 / 缩放改原点时重建窗口坐标 path。
+                let geom_key = GeomKey {
+                    width: bounds.size.width.as_f32(),
+                    height: bounds.size.height.as_f32(),
+                    origin_x: bounds.origin.x.as_f32(),
+                    origin_y: bounds.origin.y.as_f32(),
+                    edge_rev,
+                    layout_rev,
+                };
+                ensure_paths(
+                    &mut prepaint_cache.borrow_mut(),
+                    geom_key,
+                    vertical,
+                    bounds.origin,
+                    &prepaint_paints,
+                );
             },
             move |_, (), window, _| {
                 let cache = paint_cache.borrow();
                 for (cached, paint) in cache.edges.iter().zip(&paint_paints) {
-                    let Some(stroke) = cached.strokes[width_slot(paint.width)].clone() else {
-                        continue;
-                    };
-                    window.paint_path(stroke, paint.color);
+                    if let Some(stroke) = cached.strokes[width_slot(paint.width)].clone() {
+                        window.paint_path(stroke, paint.color);
+                    }
                     if let Some(arrow) = cached.arrow.clone() {
                         window.paint_path(arrow, paint.color);
                     }
@@ -1540,6 +1746,7 @@ impl WireCanvasState {
                 theme,
                 this.clone(),
                 self.on_node_click.as_ref(),
+                vertical,
             ));
         }
         area.into_any_element()
@@ -1594,6 +1801,7 @@ fn node_card(
     theme: &Theme,
     canvas: WeakEntity<WireCanvasState>,
     on_click: Option<&NodeClickHandler>,
+    vertical: bool,
 ) -> AnyElement {
     let element_id = ElementId::from(SharedString::from(match node.kind {
         WireNodeKind::Dag => format!("node-{}", node.id),
@@ -1616,8 +1824,8 @@ fn node_card(
         .border_1()
         .border_color(border)
         .bg(background)
-        .px(px(10.))
-        .py(px(8.))
+        .px(px(if vertical { 11. } else { 10. }))
+        .py(px(if vertical { 9. } else { 8. }))
         .when(class == NodeClass::Dim, |card| {
             card.opacity(DIM_NODE_OPACITY)
         })
@@ -1628,11 +1836,13 @@ fn node_card(
                 })
                 .ok();
         });
-    if node.kind == WireNodeKind::Task || node.kind == WireNodeKind::Ac {
-        card = card
-            .h(px(BIPARTITE_NODE_HEIGHT))
-            .overflow_hidden()
-            .cursor_pointer();
+    if node.kind == WireNodeKind::Task || node.kind == WireNodeKind::Ac || vertical {
+        let height = if vertical {
+            DAG_NODE_HEIGHT
+        } else {
+            BIPARTITE_NODE_HEIGHT
+        };
+        card = card.h(px(height)).overflow_hidden().cursor_pointer();
         if let Some(on_click) = on_click.cloned() {
             card = card.on_click(move |_, window, cx| on_click(anchor, window, cx));
         }
@@ -2004,10 +2214,125 @@ mod tests {
         }
 
         #[test]
-        fn width_slot_orders_dim_idle_lit() {
+        fn width_slot_orders_dim_dag_idle_lit() {
             assert_eq!(width_slot(WIRE_WIDTH_DIM), 0);
-            assert_eq!(width_slot(WIRE_WIDTH_IDLE), 1);
-            assert_eq!(width_slot(WIRE_WIDTH_LIT), 2);
+            assert_eq!(width_slot(DAG_WIRE_WIDTH), 1);
+            assert_eq!(width_slot(WIRE_WIDTH_IDLE), 2);
+            assert_eq!(width_slot(WIRE_WIDTH_LIT), 3);
+        }
+
+        fn diamond_model() -> WireModel {
+            WireModel {
+                nodes: (1..=5).map(wire_node).collect(),
+                edges: vec![
+                    wire_edge(1, 2, EdgeStatus::Completed),
+                    wire_edge(1, 3, EdgeStatus::Blocked),
+                    wire_edge(2, 4, EdgeStatus::Completed),
+                    wire_edge(3, 4, EdgeStatus::Blocked),
+                    wire_edge(4, 5, EdgeStatus::Other),
+                ],
+            }
+        }
+
+        #[test]
+        fn dag_layout_layers_rows_and_centers_each_row() {
+            let boxes = dag_layout(&diamond_model());
+            assert_eq!(boxes.len(), 5);
+            let of = |id| boxes.iter().find(|node| node.id == id).expect("节点盒");
+            assert_eq!(of(1).size.width.as_f32(), DAG_NODE_WIDTH, "节点 215 宽");
+            assert_eq!(of(1).size.height.as_f32(), DAG_NODE_HEIGHT);
+            assert_eq!(
+                of(2).origin.y.as_f32(),
+                DAG_NODE_HEIGHT + DAG_ROW_GAP,
+                "行距 36"
+            );
+            assert_eq!(
+                of(4).origin.y.as_f32(),
+                2. * (DAG_NODE_HEIGHT + DAG_ROW_GAP)
+            );
+            assert_eq!(
+                of(5).origin.y.as_f32(),
+                3. * (DAG_NODE_HEIGHT + DAG_ROW_GAP)
+            );
+            // 最宽行（两节点）= 215×2 + 16；单节点行相对其居中。
+            let widest = 2. * DAG_NODE_WIDTH + DAG_COL_GAP;
+            assert_eq!(of(2).origin.x.as_f32(), 0.);
+            assert_eq!(
+                of(3).origin.x.as_f32(),
+                DAG_NODE_WIDTH + DAG_COL_GAP,
+                "同行间距 16"
+            );
+            assert_eq!(
+                of(1).origin.x.as_f32(),
+                (widest - DAG_NODE_WIDTH) / 2.,
+                "单行居中"
+            );
+            assert_eq!(of(4).origin.x.as_f32(), (widest - DAG_NODE_WIDTH) / 2.);
+            assert_eq!(of(5).origin.x.as_f32(), (widest - DAG_NODE_WIDTH) / 2.);
+        }
+
+        #[test]
+        fn dag_edge_anchors_stagger_multi_endpoints_and_lift() {
+            let model = diamond_model();
+            let boxes = dag_layout(&model);
+            let anchors = dag_edge_anchors(&boxes, &model.edges);
+            assert_eq!(anchors.len(), 5);
+            let a_bottom = DAG_NODE_HEIGHT;
+            let b_top = DAG_NODE_HEIGHT + DAG_ROW_GAP;
+            let widest = 2. * DAG_NODE_WIDTH + DAG_COL_GAP;
+            let (s12, e12) = anchors[0];
+            assert_eq!(
+                s12.x.as_f32(),
+                widest / 2. - 13.,
+                "双出端点按出边序错开 -13"
+            );
+            assert_eq!(s12.y.as_f32(), a_bottom, "起点在前置底边");
+            assert_eq!(e12.x.as_f32(), 0.5 * DAG_NODE_WIDTH, "单入端点不偏移");
+            assert_eq!(e12.y.as_f32(), b_top - 7., "终点抬高 7");
+            let (s13, _) = anchors[1];
+            assert_eq!(
+                s13.x.as_f32(),
+                widest / 2. + 13.,
+                "双出端点按出边序错开 +13"
+            );
+            let d_top = 2. * (DAG_NODE_HEIGHT + DAG_ROW_GAP);
+            let (_, e24) = anchors[2];
+            assert_eq!(
+                e24.x.as_f32(),
+                widest / 2. - 13.,
+                "双入端点按入边序错开 -13"
+            );
+            assert_eq!(e24.y.as_f32(), d_top - 7.);
+            let (_, e34) = anchors[3];
+            assert_eq!(
+                e34.x.as_f32(),
+                widest / 2. + 13.,
+                "双入端点按入边序错开 +13"
+            );
+        }
+
+        #[test]
+        fn dag_edge_anchors_skip_missing_endpoints() {
+            let model = diamond_model();
+            let boxes = dag_layout(&model);
+            let edges = vec![wire_edge(1, 99, EdgeStatus::Other)];
+            assert_eq!(dag_edge_anchors(&boxes, &edges).len(), 0);
+        }
+
+        #[test]
+        fn dag_idle_style_colors_by_predecessor_status() {
+            assert_eq!(
+                dag_idle_style(EdgeStatus::Completed),
+                (wire::UP_PASS, DAG_WIRE_WIDTH)
+            );
+            assert_eq!(
+                dag_idle_style(EdgeStatus::Blocked),
+                (wire::UP_BLOCK, DAG_WIRE_WIDTH)
+            );
+            assert_eq!(
+                dag_idle_style(EdgeStatus::Other),
+                (wire::DAG_IDLE, DAG_WIRE_WIDTH)
+            );
         }
 
         #[test]

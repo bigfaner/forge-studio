@@ -127,6 +127,7 @@ pub mod wire {
     pub const UP_PASS: u32 = 0x4a_de_80;
     pub const UP_BLOCK: u32 = 0xf8_71_71;
     pub const UP_WAIT: u32 = 0xfb_bf_24;
+    pub const DAG_IDLE: u32 = 0x94_a3_b8; // ui-usage §3.3：前置非 completed / blocked 的其它灰
 }
 
 /// 压暗透明度：dim 节点 .22、AC 行 .3（ui-usage §5）。

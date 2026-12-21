@@ -24,12 +24,12 @@ use forge_task::transition::{TransitionInput, transition_human};
 use forge_ui::Studio;
 use forge_ui::catalog;
 use forge_ui::pages::PageId;
-use forge_ui::pages::project::detail_data::KpiKind;
+use forge_ui::pages::project::detail_data::{DagWire, KpiKind, dag_task_wire};
 use forge_ui::pages::project::spec_detail::SpecDetailPage;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{App, ElementId, Pixels, Size, Window, px};
+use gpui_kit::{App, ElementId, Pixels, SharedString, Size, Window, px};
 
-use crate::harness::{Anchor, Expect, Scenario, Step, expect_pixel, settle_when};
+use crate::harness::{Anchor, Expect, Scenario, Step, expect_pixel, segment, settle_when};
 use crate::scenarios::support::click;
 
 const SIZE: Size<Pixels> = Size {
@@ -55,12 +55,21 @@ const ACLINK_AC_TWO: &str = "走查连线判据二";
 
 const ACLINK_HOVER_SLUG: &str = "sd-aclink-h";
 
+const DAG_SLUG: &str = "sd-dag";
+const DAG_HOVER_SLUG: &str = "sd-dag-h";
+
 /// AC 连线视图容器左右内边距（页面 wrapper `px(14)` ×2）：实测列宽折算源 = 容器宽 − 内边距。
 const VIEW_INSET: f32 = 28.;
 
 /// 高亮卡背景（hl `#f8fbff`）与父 AC 达标态背景（hl-pass `#f6fef9`）。
 const HL_BG: (u8, u8, u8) = (0xf8, 0xfb, 0xff);
 const HL_PASS_BG: (u8, u8, u8) = (0xf6, 0xfe, 0xf9);
+/// 上游阻塞态背景（hl-block `#fff8f8`）。
+const HL_BLOCK_BG: (u8, u8, u8) = (0xff, 0xf8, 0xf8);
+
+/// DAG 默认边「其它」灰（`#94a3b8`）与悬浮下游链蓝（`#93c5fd`）。
+const DAG_EDGE_IDLE: (u8, u8, u8) = (0x94, 0xa3, 0xb8);
+const DAG_EDGE_DOWN: (u8, u8, u8) = (0x93, 0xc5, 0xfd);
 
 /// KPI 选中态下划线颜色（`--bd-2` 浅灰，不加黑边）。
 const UNDERLINE_RGB: (u8, u8, u8) = (0xd4, 0xd8, 0xdf);
@@ -791,11 +800,347 @@ fn aclink_hover_scenario() -> Scenario {
     }
 }
 
+/// DAG 夹具 spec（独立 Spec）：菱形依赖 + 双入双出——
+/// 甲(完成) → 乙(完成) / 丙(阻塞)，丁(执行中) 双入甲乙，戊(执行中) 单入丁。
+/// 边色：甲→乙/丙 绿、甲→丙？——色按前置：甲绿、丙红（丙→丁）、丁→戊灰。
+fn build_dag_fixture(slug: &str, prefix: &str) {
+    let home = catalog::forge_home();
+    crate::project_seed::seed_project_row(&home, &format!("p-{slug}"), PROJECT_KEY, "DAG 走查项目");
+    let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
+    let specs = SpecService::from_shared(Arc::clone(&conn));
+    let writer = FsDocWriter {
+        project_root: home.join("project"),
+    };
+    specs
+        .create_spec(
+            &CreateSpecInput {
+                project_key: PROJECT_KEY.to_owned(),
+                slug: slug.to_owned(),
+                title: "走查 DAG 规格".to_owned(),
+                tiers: Some(vec!["chore".to_owned()]),
+                goals: vec![GoalInput {
+                    title: "G1".to_owned(),
+                    brief: None,
+                    acs: vec![ACLINK_AC_ONE.to_owned()],
+                }],
+                doc_rel_path: None,
+                doc_content: None,
+                milestone_id: None,
+            },
+            &writer,
+            WallClock.now(),
+        )
+        .expect("建 DAG 走查 spec");
+    let ac_json: &'static str = Box::leak(format!("[\"{ACLINK_AC_ONE}\"]").into_boxed_str());
+    let a_id: &'static str = Box::leak(format!("{prefix}-a").into_boxed_str());
+    let b_id: &'static str = Box::leak(format!("{prefix}-b").into_boxed_str());
+    let c_id: &'static str = Box::leak(format!("{prefix}-c").into_boxed_str());
+    let d_id: &'static str = Box::leak(format!("{prefix}-d").into_boxed_str());
+    let e_id: &'static str = Box::leak(format!("{prefix}-e").into_boxed_str());
+    let dep_none: &'static [&'static str] = Box::leak(Vec::new().into_boxed_slice());
+    let dep_a: &'static [&'static str] = Box::leak(vec![a_id].into_boxed_slice());
+    let dep_bc: &'static [&'static str] = Box::leak(vec![b_id, c_id].into_boxed_slice());
+    let dep_d: &'static [&'static str] = Box::leak(vec![d_id].into_boxed_slice());
+    {
+        let guard = conn.lock().expect("连接锁");
+        let items: Vec<BatchAddTaskItem> = [
+            (a_id, "DAG 走查甲", dep_none),
+            (b_id, "DAG 走查乙", dep_a),
+            (c_id, "DAG 走查丙", dep_a),
+            (d_id, "DAG 走查丁", dep_bc),
+            (e_id, "DAG 走查戊", dep_d),
+        ]
+        .iter()
+        .map(|(local_id, title, depends_on)| BatchAddTaskItem {
+            local_id,
+            title,
+            brief: None,
+            acceptance_criteria_json: Some(ac_json),
+            priority: None,
+            tiers_json: Some(r#"["chore"]"#),
+            scope_json: None,
+            context_json: None,
+            depends_on,
+            before: &[],
+        })
+        .collect();
+        batch_add_tasks(
+            &guard,
+            &WallClock,
+            &BatchAddTasksInput {
+                project_key: PROJECT_KEY,
+                slug,
+                spec_tiers: None,
+                tasks: &items,
+            },
+        )
+        .expect("建 DAG 走查任务");
+    }
+    for (local_id, to_status) in [
+        (a_id, TaskStatus::Completed),
+        (b_id, TaskStatus::Completed),
+        (c_id, TaskStatus::Blocked),
+        (d_id, TaskStatus::InProgress),
+        (e_id, TaskStatus::InProgress),
+    ] {
+        let guard = conn.lock().expect("连接锁");
+        let task_id = guard
+            .prepare("SELECT id FROM task_tasks WHERE project_key = ?1 AND slug = ?2 AND local_id = ?3")
+            .and_then(|mut statement| {
+                statement.query_row([PROJECT_KEY, slug, local_id], |row| row.get::<_, String>(0))
+            })
+            .unwrap_or_else(|error| panic!("查 DAG 任务 {local_id} 失败：{error}"));
+        transition_human(
+            &guard,
+            &WallClock,
+            &TransitionInput {
+                project_key: PROJECT_KEY,
+                task_id: &task_id,
+                to_status,
+                reason: "DAG 走查任务流转",
+            },
+            AuditActor::Core,
+        )
+        .unwrap_or_else(|error| panic!("流转 DAG 任务 {local_id} 失败：{error}"));
+    }
+}
+
+/// DAG 视图任务节点元素 id：node-task-{n}，n = dag_task_wire 装配序（读面 rank 序）；
+/// 经读模型反查（label = local_id），不硬编码序号。ExpectState / Settle（&Studio）用。
+fn dag_node_eid(studio: &Studio, cx: &App, local_id: &str) -> ElementId {
+    dag_node_eid_of(studio, cx, local_id)
+}
+
+/// Act 步骤用：闭包拿到 &Entity<Studio>，经 read 取 &Studio。
+fn dag_node_eid_at(studio: &gpui_kit::Entity<Studio>, cx: &App, local_id: &str) -> ElementId {
+    dag_node_eid_of(studio.read(cx), cx, local_id)
+}
+
+fn dag_node_eid_of(studio: &Studio, cx: &App, local_id: &str) -> ElementId {
+    let page = page_of(studio);
+    let card = page.read(cx).spec().expect("详情卡已装载");
+    let DagWire { model, .. } = dag_task_wire(card);
+    let node = model
+        .nodes
+        .iter()
+        .find(|node| node.label == local_id)
+        .unwrap_or_else(|| panic!("DAG 节点 {local_id} 应在装配结果里"));
+    ElementId::from(SharedString::from(format!("node-task-{}", node.id)))
+}
+
+/// 两节点卡之间竖向边的中点取色：x 取前置卡中心，y 取前置底边与后继顶边 − 7 的中点。
+fn probe_dag_edge(
+    window: &mut Window,
+    cx: &mut App,
+    from: ElementId,
+    to: ElementId,
+    expected: (u8, u8, u8),
+) {
+    let source = window.find(from).bounds();
+    let target = window.find(to).bounds();
+    let x = source.center().x;
+    let y = px(
+        (source.origin.y.as_f32() + source.size.height.as_f32()
+            + (target.origin.y.as_f32() - 7.))
+            / 2.,
+    );
+    expect_pixel(window, cx, gpui_kit::point(x, y), expected);
+}
+
+/// detail-dag 场景（1600 宽取证）：DAG 分层行居中、节点 215 宽、单入单出竖边
+/// 默认灰 1.15px（像素探针）、节点点击写任务详情弹窗目标。
+#[expect(
+    clippy::too_many_lines,
+    reason = "到达 / 几何 / 边探针 / 点击写 state 四段断言一场景走完，拆分会散落同一步序"
+)]
+fn dag_scenario() -> Scenario {
+    build_dag_fixture(DAG_SLUG, "sd-dg");
+    let spec_row: &'static str = Box::leak(format!("tree-spec-{DAG_SLUG}").into_boxed_str());
+    Scenario {
+        name: "detail-dag",
+        size: SIZE,
+        ignored: false,
+        steps: vec![
+            click("独立 Spec 行（左树真实入口）", by(spec_row)),
+            Step::Settle {
+                describe: "切页到规格详情",
+                until: Box::new(|studio, _, _| studio.current_page() == PageId::SpecDetail),
+            },
+            settle_detail_loaded(),
+            click("分段：DAG", segment("sd-view-seg", 2)),
+            Step::Settle {
+                describe: "DAG 视图收敛（视图态切换 + 五节点在场）",
+                until: Box::new(|studio, window, cx| {
+                    page_of(studio).read(cx).view() == forge_ui::pages::SpecView::Dag
+                        && window
+                            .try_find(dag_node_eid(studio, cx, "sd-dg-a"))
+                            .is_some_and(|element| element.visible())
+                }),
+            },
+            Step::ExpectState(Box::new(|studio, window, cx| {
+                for local_id in ["sd-dg-a", "sd-dg-b", "sd-dg-c", "sd-dg-d", "sd-dg-e"] {
+                    let element = window
+                        .try_find(dag_node_eid(studio, cx, local_id))
+                        .unwrap_or_else(|| panic!("DAG 节点卡 {local_id} 应在场"));
+                    assert!(element.visible(), "DAG 节点卡 {local_id} 应可见");
+                }
+            })),
+            Step::ExpectState(Box::new(|studio, window, cx| {
+                let of = |local_id: &str| window.find(dag_node_eid(studio, cx, local_id)).bounds();
+                let a = of("sd-dg-a");
+                let b = of("sd-dg-b");
+                let c = of("sd-dg-c");
+                let d = of("sd-dg-d");
+                assert!(
+                    (a.size.width.as_f32() - 215.).abs() <= 4.,
+                    "节点 215 宽，实测 {:?}",
+                    a.size.width
+                );
+                assert!(
+                    (a.size.height.as_f32() - 70.).abs() <= 6.,
+                    "DAG 节点高 ≈ 70（9×11 内边距三行），实测 {:?}",
+                    a.size.height
+                );
+                let row_pitch = b.origin.y.as_f32() - a.origin.y.as_f32();
+                assert!(
+                    (row_pitch - (a.size.height.as_f32() + 36.)).abs() <= 6.,
+                    "行距 36（行高 + 36），实测 {row_pitch}"
+                );
+                // 同层内乙丙次序随读面 rank 序，取左右两端量间距。
+                let (left, right) = if b.origin.x.as_f32() <= c.origin.x.as_f32() {
+                    (b, c)
+                } else {
+                    (c, b)
+                };
+                let gap = right.origin.x.as_f32()
+                    - (left.origin.x.as_f32() + left.size.width.as_f32());
+                assert!((gap - 16.).abs() <= 4., "同行间距 16，实测 {gap}");
+                let row_center = f32::midpoint(b.center().x.as_f32(), c.center().x.as_f32());
+                assert!(
+                    (a.center().x.as_f32() - row_center).abs() <= 4.,
+                    "单节点行相对最宽行居中，实测偏移 {}",
+                    a.center().x.as_f32() - row_center
+                );
+                assert!(d.origin.y.as_f32() > c.origin.y.as_f32(), "丁在丙下一行");
+            })),
+            Step::Act {
+                describe: "像素探针：丁→戊单入单出竖边中点取色（其它灰 #94a3b8）",
+                action: Box::new(|studio, window, cx| {
+                    let d = dag_node_eid_at(studio, cx, "sd-dg-d");
+                    let e = dag_node_eid_at(studio, cx, "sd-dg-e");
+                    probe_dag_edge(window, cx, d, e, DAG_EDGE_IDLE);
+                }),
+            },
+            click("DAG 任务节点卡（任务详情弹窗目标）", {
+                // 点击锚需要静态 ElementId：丁节点在本夹具里读面 rank 序居首。
+                Anchor::By(eid("node-task-1"))
+            }),
+            Step::Settle {
+                describe: "弹窗目标 state 收敛",
+                until: Box::new(|studio, _, cx| {
+                    page_of(studio).read(cx).task_dialog_target().is_some()
+                }),
+            },
+            Step::ExpectState(Box::new(|studio, _, cx| {
+                let page = page_of(studio);
+                let target = page
+                    .read(cx)
+                    .task_dialog_target()
+                    .unwrap_or_else(|| panic!("点击 DAG 任务节点应写任务详情弹窗目标"))
+                    .to_owned();
+                let ids: Vec<String> = page
+                    .read(cx)
+                    .spec()
+                    .expect("详情卡已装载")
+                    .tasks
+                    .iter()
+                    .map(|task| task.id.clone())
+                    .collect();
+                assert!(
+                    ids.contains(&target),
+                    "弹窗目标应为详情卡任务标识之一，实测 {target}"
+                );
+            })),
+            Step::Snapshot("detail-dag"),
+        ],
+    }
+}
+
+/// detail-dag-hover 场景（1600 宽取证）：悬浮丁（读面 rank 序首位 = node-task-1）
+/// → 上游甲乙（完成 hl-pass）、丙（阻塞 hl-block）、下游戊亮；丁→戊下游边转蓝。
+fn dag_hover_scenario() -> Scenario {
+    build_dag_fixture(DAG_HOVER_SLUG, "sd-dh");
+    let spec_row: &'static str = Box::leak(format!("tree-spec-{DAG_HOVER_SLUG}").into_boxed_str());
+    Scenario {
+        name: "detail-dag-hover",
+        size: SIZE,
+        ignored: false,
+        steps: vec![
+            click("独立 Spec 行（左树真实入口）", by(spec_row)),
+            Step::Settle {
+                describe: "切页到规格详情",
+                until: Box::new(|studio, _, _| studio.current_page() == PageId::SpecDetail),
+            },
+            settle_detail_loaded(),
+            click("分段：DAG", segment("sd-view-seg", 2)),
+            Step::Settle {
+                describe: "DAG 视图收敛",
+                until: Box::new(|studio, window, cx| {
+                    page_of(studio).read(cx).view() == forge_ui::pages::SpecView::Dag
+                        && window
+                            .try_find(dag_node_eid(studio, cx, "sd-dh-a"))
+                            .is_some_and(|element| element.visible())
+                }),
+            },
+            Step::Hover {
+                control: "DAG 任务节点卡（丁：上游链 + 下游种子）",
+                at: Anchor::By(ElementId::from(SharedString::from("node-task-1"))),
+            },
+            Step::Act {
+                describe: "悬浮染色：丁/戊亮（hl #f8fbff）、甲乙（完成）hl-pass、丙（阻塞）hl-block、丁→戊下游边转蓝",
+                action: Box::new(|studio, window, cx| {
+                    let probes: &[(&str, (u8, u8, u8))] = &[
+                        ("sd-dh-d", HL_BG),
+                        ("sd-dh-e", HL_BG),
+                        ("sd-dh-a", HL_PASS_BG),
+                        ("sd-dh-b", HL_PASS_BG),
+                        ("sd-dh-c", HL_BLOCK_BG),
+                    ];
+                    let ids: Vec<(ElementId, (u8, u8, u8))> = probes
+                        .iter()
+                        .map(|(local_id, expected)| {
+                            (dag_node_eid_at(studio, cx, local_id), *expected)
+                        })
+                        .collect();
+                    let d = dag_node_eid_at(studio, cx, "sd-dh-d");
+                    let e = dag_node_eid_at(studio, cx, "sd-dh-e");
+                    for (id, expected) in ids {
+                        let bounds = window.find(id).bounds();
+                        expect_pixel(
+                            window,
+                            cx,
+                            gpui_kit::point(
+                                px(bounds.origin.x.as_f32() + 6.),
+                                px(bounds.origin.y.as_f32() + 6.),
+                            ),
+                            expected,
+                        );
+                    }
+                    probe_dag_edge(window, cx, d, e, DAG_EDGE_DOWN);
+                }),
+            },
+            Step::Snapshot("detail-dag-hover"),
+        ],
+    }
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![
         head_scenario(),
         kpi_scenario(),
         aclink_scenario(),
         aclink_hover_scenario(),
+        dag_scenario(),
+        dag_hover_scenario(),
     ]
 }
