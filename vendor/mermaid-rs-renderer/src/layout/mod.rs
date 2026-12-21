@@ -1225,8 +1225,15 @@ flowchart LR
         .expect("parse failed");
         let baseline = compute_layout(&parsed.graph, &Theme::modern(), &LayoutConfig::default());
         assert!(baseline.width > 0.0);
-        let (raw_w, raw_h) = bounds_with_edges(&baseline.nodes, &baseline.subgraphs, &baseline.edges);
-        assert!(baseline.width >= raw_w);
+        let (raw_w, raw_h) =
+            bounds_with_edges(&baseline.nodes, &baseline.subgraphs, &baseline.edges);
+        assert!(
+            (baseline.width - (raw_w + LAYOUT_BOUNDARY_PAD)).abs() < 1e-3,
+            "single-line labels fit their node boxes, so canvas width {} must stay at raw bounds {} + pad {}",
+            baseline.width,
+            raw_w,
+            LAYOUT_BOUNDARY_PAD
+        );
         assert!(baseline.height >= raw_h);
     }
 
