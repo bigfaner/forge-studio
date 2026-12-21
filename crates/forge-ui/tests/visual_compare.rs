@@ -222,7 +222,7 @@ fn node_fill_white_on_gray_canvas_counts_as_ink() {
     let ratio = non_canvas_ratio(&image, (0, 0, 200, 160), CANVAS);
     assert!(
         ratio >= MIN_NON_CANVAS_RATIO,
-        "节点填充 #ffffff 与画布 #f6f7f9 通道差 9 必须计入墨迹，否则只剩文字算墨迹、占比跌破门槛：ratio={ratio}"
+        "节点填充 #ffffff 与画布 #f7f8fa 通道差 5 必须计入墨迹，否则只剩文字算墨迹、占比跌破门槛：ratio={ratio}"
     );
 }
 

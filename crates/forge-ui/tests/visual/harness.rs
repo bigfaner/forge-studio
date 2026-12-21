@@ -203,7 +203,7 @@ pub(crate) const GRID_MIN_SAMPLES_PER_AXIS: usize = 5;
 const GRID_STRIDE_PX: u32 = 8;
 
 // 画布底色是 SVG rect 的精确 hex 光栅化（实测无通道漂移）；容差必须小于
-// 节点填充 #ffffff 与画布 #f6f7f9 的通道差 9，否则整幅图的节点留白被当成画布，只剩文字算墨迹。
+// 节点填充 #ffffff 与画布 #f7f8fa 的通道差 5，否则整幅图的节点留白被当成画布，只剩文字算墨迹。
 const INK_TOLERANCE: u32 = 4;
 
 pub(crate) const MIN_NON_CANVAS_RATIO: f32 = 0.02;
