@@ -24,6 +24,7 @@ use forge_spec::roadmap::CreateRoadmapInput;
 use forge_spec::service::SpecService;
 use forge_spec::specs::{CreateSpecInput, GoalInput, TransitionActor, TransitionSpecInput};
 use forge_task::add::{AddTaskInput, add_task};
+use forge_task::submit::RuntimeEvidence;
 
 mod support;
 
@@ -43,7 +44,7 @@ fn clock_at(rfc3339: &str) -> FixedClock {
 }
 
 struct Harness {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     shared: forge_db::SharedConn,
     reader: SqliteStudioReader,
     running_task_id: String,
@@ -121,7 +122,7 @@ fn fixture() -> Harness {
     let running_task_id = build_task_chain(&shared);
     let reader = SqliteStudioReader::new(&db_path);
     Harness {
-        _dir: dir,
+        dir,
         shared,
         reader,
         running_task_id,
@@ -314,6 +315,20 @@ fn worker_started(
 }
 
 fn submit_success(shared: &forge_db::SharedConn, clock: &FixedClock, slug: &str, local_id: &str) {
+    settle(shared, clock, slug, local_id, true, &[], None);
+}
+
+/// 结算夹具：met 可变；`artifacts` 非空时按 internal-api 档带真机证据
+/// （产物文件须先落在 `checkout_root` 下，过结算门的盘上存在性核验）。
+fn settle(
+    shared: &forge_db::SharedConn,
+    clock: &FixedClock,
+    slug: &str,
+    local_id: &str,
+    met: bool,
+    artifacts: &[&str],
+    checkout_root: Option<&std::path::Path>,
+) {
     let mut guard = lock(shared);
     let ac_json: String = guard
         .query_row(
@@ -326,10 +341,17 @@ fn submit_success(shared: &forge_db::SharedConn, clock: &FixedClock, slug: &str,
     let ac_results = serde_json::json!(
         criteria
             .iter()
-            .map(|criterion| serde_json::json!({ "criterion": criterion, "met": true }))
+            .map(|criterion| serde_json::json!({ "criterion": criterion, "met": met }))
             .collect::<Vec<_>>()
     )
     .to_string();
+    let evidence = (!artifacts.is_empty()).then_some(RuntimeEvidence {
+        face: "internal-api",
+        artifacts,
+        integration: artifacts,
+        unit: &[],
+        note: None,
+    });
     forge_task::submit::submit(
         &mut guard,
         clock,
@@ -351,13 +373,94 @@ fn submit_success(shared: &forge_db::SharedConn, clock: &FixedClock, slug: &str,
                 test: Some(true),
                 coverage: None,
             }),
+            evidence,
+            evidence_debt: None,
+            checkout_root: checkout_root.map(|root| root.to_str().expect("utf8 root")),
+            session_id: Some(SESSION),
+        },
+    )
+    .expect("submit fixture task");
+}
+
+fn settle_blocked(shared: &forge_db::SharedConn, clock: &FixedClock, slug: &str, local_id: &str) {
+    let mut guard = lock(shared);
+    forge_task::submit::submit(
+        &mut guard,
+        clock,
+        &forge_task::submit::SubmitInput {
+            project_key: KEY,
+            slug,
+            local_id,
+            result: forge_task::submit::SubmitResult::Blocked,
+            summary: None,
+            blocked: Some(forge_task::submit::BlockedInfo {
+                reason: "夹具受阻",
+                kind: None,
+                recurrence_of: None,
+            }),
+            ac_results_json: None,
+            commit_hash: None,
+            files: None,
+            file_groups: None,
+            gates: None,
             evidence: None,
             evidence_debt: None,
             checkout_root: None,
             session_id: Some(SESSION),
         },
     )
-    .expect("submit fixture task");
+    .expect("blocked submit fixture task");
+}
+
+/// 复用结算生命周期：completed → interrupted（人工面）→ pending（工具面）。
+fn reopen_completed_task(shared: &forge_db::SharedConn, clock: &FixedClock, task_id: &str) {
+    let guard = lock(shared);
+    for (to, reason) in [
+        (forge_task::machines::TaskStatus::Interrupted, "复核重开"),
+        (forge_task::machines::TaskStatus::Pending, "重排队列"),
+    ] {
+        forge_task::transition::transition_human(
+            &guard,
+            clock,
+            &forge_task::transition::TransitionInput {
+                project_key: KEY,
+                task_id,
+                to_status: to,
+                reason,
+            },
+            forge_task::audit::AuditActor::PluginTool,
+        )
+        .expect("reopen transition");
+    }
+}
+
+fn task_id_of_local(shared: &forge_db::SharedConn, slug: &str, local_id: &str) -> String {
+    lock(shared)
+        .query_row(
+            "SELECT id FROM task_tasks WHERE project_key = ?1 AND slug = ?2 AND local_id = ?3",
+            rusqlite::params![KEY, slug, local_id],
+            |row| row.get(0),
+        )
+        .expect("fixture task id")
+}
+
+fn goal_status_of(shared: &forge_db::SharedConn, slug: &str) -> String {
+    lock(shared)
+        .query_row(
+            "SELECT g.goal_status FROM spec_goals g JOIN spec_specs s ON s.id = g.spec_id
+             WHERE s.project_key = ?1 AND s.slug = ?2",
+            rusqlite::params![KEY, slug],
+            |row| row.get(0),
+        )
+        .expect("goal status")
+}
+
+/// 生产中由结算钩子（forge_dispatch::settle）触发；夹具直呼同一公开入口，
+/// 以 goal 推进 / 回退旁证 `project_criterion` 与读面 AC 投影同口径。
+fn run_settlement_linkage(shared: &forge_db::SharedConn, clock: &FixedClock, slug: &str) {
+    let guard = lock(shared);
+    forge_dispatch::linkage::advance_on_settlement(&guard, clock, KEY, slug)
+        .expect("advance on settlement");
 }
 
 fn build_task_chain(shared: &forge_db::SharedConn) -> String {
@@ -688,6 +791,188 @@ fn spec_detail_card_rejects_unknown_slug() {
         })
         .expect_err("unknown slug");
     assert!(matches!(error, ReadError::InvalidField { .. }));
+}
+
+/// 三情形生命周期：一 AC 多任务、AC 复核未达成的新结算覆盖任务旧 met 结算、
+/// 命中任务 blocked。达标判定与 `project_criterion` 逐项一致由 goal 联动旁证：
+/// 每次结算触发的 `advance_on_settlement` 以同一口径推进 / 回退 goal，
+/// 读面 ac_met 与 goal 现态同向。
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "三情形按时间线连续断言，拆函数反而割裂结算→联动→读面的对应"
+)]
+#[expect(clippy::too_many_lines, reason = "同上：生命周期断言序列整体可读")]
+#[test]
+fn spec_detail_ac_projection_tracks_latest_settlement_and_blocked() {
+    let fx = fixture();
+    let specs = SpecService::from_shared(Arc::clone(&fx.shared));
+    let writer = FsDocWriter {
+        project_root: fx.dir.path().to_path_buf(),
+    };
+    let at = |t: &str| clock_at(t).now();
+    for to in [SpecStatus::Approved, SpecStatus::InProgress] {
+        specs
+            .transition_spec(
+                &TransitionSpecInput {
+                    project_key: KEY.to_owned(),
+                    slug: "spec-linked-a".to_owned(),
+                    to,
+                    note: None,
+                    actor: TransitionActor::PluginTool,
+                },
+                &writer,
+                at("2026-06-01T07:40:00.000Z"),
+            )
+            .expect("spec to in_progress");
+    }
+    let artifact_root = fx.dir.path().to_path_buf();
+    std::fs::create_dir_all(artifact_root.join("evidence")).expect("evidence dir");
+    std::fs::write(artifact_root.join("evidence/shot.txt"), "proof").expect("artifact file");
+
+    add_task_at(
+        &fx.shared,
+        &clock_at("2026-06-01T08:30:00.000Z"),
+        "spec-linked-a",
+        "任务甲三",
+        Some("判据甲一"),
+    );
+
+    let card = |fx: &Harness| {
+        fx.reader
+            .spec_detail_card(&SpecDetailInput {
+                slug: "spec-linked-a".to_owned(),
+            })
+            .expect("spec_detail_card")
+    };
+    let evidence_ref = |fx: &Harness| {
+        card(fx)
+            .goals
+            .into_iter()
+            .next()
+            .expect("goal")
+            .acs
+            .into_iter()
+            .next()
+            .expect("ac")
+    };
+
+    // 情形一：判据甲一命中任务甲一(met)与任务甲三(未结算)，多任务任一未达 → unmet。
+    submit_success(
+        &fx.shared,
+        &clock_at("2026-06-01T09:00:00.000Z"),
+        "spec-linked-a",
+        "1.2",
+    );
+    run_settlement_linkage(
+        &fx.shared,
+        &clock_at("2026-06-01T09:01:00.000Z"),
+        "spec-linked-a",
+    );
+    assert_eq!(goal_status_of(&fx.shared, "spec-linked-a"), "in_progress");
+    assert_eq!(evidence_ref(&fx).status, "unmet");
+    assert_eq!(card(&fx).kpi.ac_met, 0);
+
+    // 任务甲三结算 met（带 commit / gate / artifacts）→ 命中任务全 met → 达标，
+    // project_criterion 同口径把 goal 推进到 auto_reviewing。
+    let claimed = claim(
+        &fx.shared,
+        &clock_at("2026-06-01T09:10:00.000Z"),
+        "spec-linked-a",
+    );
+    assert_eq!(claimed.local_id, "1.3");
+    settle(
+        &fx.shared,
+        &clock_at("2026-06-01T09:20:00.000Z"),
+        "spec-linked-a",
+        "1.3",
+        true,
+        &["evidence/shot.txt"],
+        Some(&artifact_root),
+    );
+    run_settlement_linkage(
+        &fx.shared,
+        &clock_at("2026-06-01T09:21:00.000Z"),
+        "spec-linked-a",
+    );
+    assert_eq!(
+        goal_status_of(&fx.shared, "spec-linked-a"),
+        "auto_reviewing"
+    );
+    let evidence = evidence_ref(&fx);
+    assert_eq!(evidence.status, "met");
+    assert_eq!(evidence.tasks.len(), 2);
+    assert_eq!(evidence.tasks[0].commit.as_deref(), Some(COMMIT));
+    assert_eq!(evidence.tasks[0].settlement_seq, 1);
+    let settled_ref = &evidence.tasks[1];
+    assert_eq!(settled_ref.commit.as_deref(), Some(COMMIT));
+    assert_eq!(settled_ref.settlement_seq, 1);
+    assert_eq!(
+        settled_ref.gate.as_deref(),
+        Some("compile:1 fmt:1 lint:1 test:1")
+    );
+    assert_eq!(settled_ref.artifacts, ["evidence/shot.txt".to_owned()]);
+    assert_eq!(card(&fx).kpi.ac_met, 1);
+    assert_eq!(card(&fx).kpi.ac_total, 1);
+
+    // 情形三：命中任务 blocked → 未达标且 kpi 计入 blocked，goal 同口径回退。
+    let task_3 = task_id_of_local(&fx.shared, "spec-linked-a", "1.3");
+    reopen_completed_task(&fx.shared, &clock_at("2026-06-01T09:30:00.000Z"), &task_3);
+    claim(
+        &fx.shared,
+        &clock_at("2026-06-01T09:40:00.000Z"),
+        "spec-linked-a",
+    );
+    settle_blocked(
+        &fx.shared,
+        &clock_at("2026-06-01T09:50:00.000Z"),
+        "spec-linked-a",
+        "1.3",
+    );
+    run_settlement_linkage(
+        &fx.shared,
+        &clock_at("2026-06-01T09:51:00.000Z"),
+        "spec-linked-a",
+    );
+    assert_eq!(goal_status_of(&fx.shared, "spec-linked-a"), "in_progress");
+    let blocked_card = card(&fx);
+    assert_eq!(blocked_card.kpi.blocked, 1);
+    assert_eq!(blocked_card.kpi.ac_met, 0);
+    assert_eq!(blocked_card.goals[0].acs[0].status, "unmet");
+    assert_eq!(blocked_card.goals[0].acs[0].tasks[1].commit, None);
+
+    // 情形二：AC 复核未达成 → 新结算（blocked 结果）覆盖任务甲一的旧 met 结算，
+    // 最新结算不再 success → 未达标。任务转 interrupted，另派生修复卡（不取池）。
+    let mut guard = lock(&fx.shared);
+    forge_task::review::review_task_ac(
+        &mut guard,
+        &clock_at("2026-06-01T10:00:00.000Z"),
+        &forge_task::review::ReviewInput {
+            project_key: KEY,
+            slug: "spec-linked-a",
+            local_id: "1.1",
+            results: &[forge_task::review::ReviewVerdictItem {
+                criterion: "判据甲一",
+                met: false,
+                evidence: "复核取证未达成",
+                sources: &["判据甲一"],
+            }],
+            note: None,
+            caller: forge_task::review::ReviewCaller::MainAgent,
+        },
+    )
+    .expect("review unmet");
+    drop(guard);
+    run_settlement_linkage(
+        &fx.shared,
+        &clock_at("2026-06-01T10:01:00.000Z"),
+        "spec-linked-a",
+    );
+    assert_eq!(goal_status_of(&fx.shared, "spec-linked-a"), "in_progress");
+    let evidence = evidence_ref(&fx);
+    assert_eq!(evidence.status, "unmet");
+    assert_eq!(evidence.tasks[0].settlement_seq, 2);
+    assert_eq!(evidence.tasks[0].commit, None);
+    assert_eq!(card(&fx).kpi.ac_met, 0);
 }
 
 #[test]

@@ -256,7 +256,8 @@ pub(crate) fn goals_with_acs(
     Ok(by_spec)
 }
 
-/// 判据命中判定：命中任务集全部最新结算 success 且对应项 met 才达标；零命中 = 未达标。
+/// 判据命中判定：命中任务集全部最新结算 success 且对应项 met、且任务未受阻才达标；
+/// 零命中 = 未达标。
 pub(crate) fn criterion_met(tasks: &[ContainerTask], criterion: &str) -> bool {
     let mut matched = 0usize;
     for task in tasks {
@@ -266,12 +267,13 @@ pub(crate) fn criterion_met(tasks: &[ContainerTask], criterion: &str) -> bool {
             continue;
         };
         matched += 1;
-        let met = task
-            .settlement
-            .as_ref()
-            .filter(|settlement| settlement.result == "success")
-            .and_then(|settlement| settlement.ac_results.get(index).map(|(_, met)| *met))
-            .unwrap_or(false);
+        let met = task.status != "blocked"
+            && task
+                .settlement
+                .as_ref()
+                .filter(|settlement| settlement.result == "success")
+                .and_then(|settlement| settlement.ac_results.get(index).map(|(_, met)| *met))
+                .unwrap_or(false);
         if !met {
             return false;
         }
@@ -496,5 +498,53 @@ mod tests {
         assert!(matches!(error, ReadError::InvalidField { .. }));
         let items = parse_ac_results(r#"[{"criterion":"c","met":true}]"#).expect("valid");
         assert_eq!(items, vec![("c".to_owned(), true)]);
+    }
+
+    fn task_with(
+        criteria: &[&str],
+        status: &str,
+        settlement: Option<LatestSettlement>,
+    ) -> ContainerTask {
+        ContainerTask {
+            id: "t".to_owned(),
+            local_id: "1.1".to_owned(),
+            title: "任务".to_owned(),
+            expert: String::new(),
+            status: status.to_owned(),
+            criteria: criteria.iter().map(|text| (*text).to_owned()).collect(),
+            settlement,
+        }
+    }
+
+    fn settlement(met: bool) -> LatestSettlement {
+        LatestSettlement {
+            seq: 1,
+            result: "success".to_owned(),
+            commit_hash: None,
+            evidence_json: None,
+            ac_results: vec![("判据".to_owned(), met)],
+        }
+    }
+
+    #[test]
+    fn criterion_needs_every_matched_task_met_and_unblocked() {
+        let met_task = task_with(&["判据"], "completed", Some(settlement(true)));
+        let unmet_task = task_with(&["判据"], "completed", Some(settlement(false)));
+        let pending_task = task_with(&["判据"], "in_progress", None);
+        let blocked_task = task_with(&["判据"], "blocked", Some(settlement(true)));
+
+        assert!(criterion_met(std::slice::from_ref(&met_task), "判据"));
+        assert!(!criterion_met(&[met_task, unmet_task], "判据"));
+        assert!(!criterion_met(&[pending_task], "判据"));
+        assert!(!criterion_met(&[blocked_task], "判据"));
+        assert!(!criterion_met(&[], "判据"));
+    }
+
+    #[test]
+    fn latest_settlement_wins_over_earlier_met() {
+        let mut task = task_with(&["判据"], "completed", Some(settlement(true)));
+        assert!(criterion_met(std::slice::from_ref(&task), "判据"));
+        task.settlement = Some(settlement(false));
+        assert!(!criterion_met(std::slice::from_ref(&task), "判据"));
     }
 }
