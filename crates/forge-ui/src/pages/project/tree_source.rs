@@ -5,7 +5,10 @@ use std::path::{Path, PathBuf};
 
 use forge_dispatch::studio_read::{ProjectTree, ProjectTreeInput};
 
-use crate::common::wire::{MilestoneNode, RoadmapNode, SpecNode, TreeRailModel, TreeStatus};
+use crate::common::wire::{
+    MilestoneNode, RoadmapNode, SpecNode, TreeRailModel, TreeRowKey, TreeStatus,
+};
+use crate::pages::{NavTarget, SpecView};
 use crate::studio_read::{ReadDiagSink, SharedReader, report_degraded};
 
 /// 共享库路径（与 forge-compose `open_forge_db` 同一落点）。
@@ -22,6 +25,24 @@ pub fn status_of(status: &str) -> TreeStatus {
         "in_progress" => TreeStatus::Running,
         "completed" => TreeStatus::Completed,
         _ => TreeStatus::Neutral,
+    }
+}
+
+/// 行键 → 导航目标：树内只上抛，不直接挂页。
+#[must_use]
+pub fn nav_target(key: &TreeRowKey) -> Option<NavTarget> {
+    match key {
+        TreeRowKey::Overview => Some(NavTarget::Overview),
+        TreeRowKey::Ledger => Some(NavTarget::Ledger),
+        TreeRowKey::Roadmap(slug) => Some(NavTarget::Roadmap { slug: slug.clone() }),
+        TreeRowKey::Milestone { roadmap, id } => Some(NavTarget::Milestone {
+            roadmap: roadmap.clone(),
+            id: id.clone(),
+        }),
+        TreeRowKey::Spec { slug, .. } => Some(NavTarget::SpecDetail {
+            slug: slug.clone(),
+            view: SpecView::AcLink,
+        }),
     }
 }
 

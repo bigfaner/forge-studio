@@ -37,7 +37,7 @@ use crate::Studio;
 use crate::common::dialogs::{
     DetailDialogData, DetailDialogKind, DetailLinkAction, DetailRow, DocFile, DocSequenceState,
     TransitionCheck, TransitionDialogData, TransitionDialogState, TransitionEdge,
-    TransitionEdgeVerdict, detail_dialog,
+    TransitionEdgeVerdict, bug_dialog_data, detail_dialog,
     doc_sequence_dialog, transition_dialog,
 };
 use crate::common::pager::window as pager_window;
@@ -49,14 +49,12 @@ use crate::common::wire::{
     RowClickHandler, TREE_RAIL_WIDTH, TreeRailModel, TreeRailState, TreeRowKey,
 };
 use crate::pages::project::config::{self, ProjectConfig};
-use crate::pages::project::ledger::bug_dialog_data;
 use crate::pages::project::ledger_data::{BugDetailCache, new_detail_cache, open_bug};
 use crate::pages::project::overview_data::{
     self, BugTopRow, DecisionItem, DecisionSource, KpiCounts, LoadFailure, TimelineRow,
     WorkerDetailView,
 };
-use crate::pages::project::tree_source::{load_tree_rail, tree_rail_model_of};
-use crate::pages::project::worker_inspector::{expert_label_of, worker_inspector};
+use crate::pages::project::tree_source::{load_tree_rail, nav_target, tree_rail_model_of};
 use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView};
 use crate::shell_counts::ShellStatus;
 use crate::studio_read::{SharedReader, StudioReaderHandle, stderr_diag_sink};
@@ -358,24 +356,6 @@ impl std::fmt::Debug for OverviewPage {
             .field("first_roadmap", &self.first_roadmap)
             .field("spec_milestone_filter", &self.spec_milestone_filter)
             .finish_non_exhaustive()
-    }
-}
-
-/// 行键 → 导航目标：树内只上抛，不直接挂页。
-#[must_use]
-pub fn nav_target(key: &TreeRowKey) -> Option<NavTarget> {
-    match key {
-        TreeRowKey::Overview => Some(NavTarget::Overview),
-        TreeRowKey::Ledger => Some(NavTarget::Ledger),
-        TreeRowKey::Roadmap(slug) => Some(NavTarget::Roadmap { slug: slug.clone() }),
-        TreeRowKey::Milestone { roadmap, id } => Some(NavTarget::Milestone {
-            roadmap: roadmap.clone(),
-            id: id.clone(),
-        }),
-        TreeRowKey::Spec { slug, .. } => Some(NavTarget::SpecDetail {
-            slug: slug.clone(),
-            view: SpecView::AcLink,
-        }),
     }
 }
 
@@ -2159,7 +2139,7 @@ fn union_width(children: &[Bounds<Pixels>]) -> f32 {
         .fold(0.0_f32, f32::max)
 }
 
-/// Bug 详情弹窗：装配在 ledger.rs bug_dialog_data（跨入口唯一实现）。
+/// Bug 详情弹窗：装配在 common::dialogs bug_dialog_data（跨入口唯一实现）。
 fn bug_dialog(page: &WeakEntity<OverviewPage>, window: &mut Window, cx: &mut App) -> Dialog {
     let Some(entity) = page.upgrade() else {
         return Dialog::new(cx);
@@ -2403,9 +2383,8 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        OverviewBlock, OverviewEvent, block_index, decisions_shown, event_nav_target, nav_target,
-    };
+    use super::{OverviewBlock, OverviewEvent, block_index, decisions_shown, event_nav_target};
+    use crate::pages::project::tree_source::nav_target;
     use crate::pages::{NavTarget, SpecView};
     use forge_dispatch::studio_read::OverviewSummary;
     use forge_spec::machines::SpecStatus;

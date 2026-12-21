@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use forge_dispatch::studio_read::{BugStats, GetBugResponse};
-use forge_project::repos::{BugRow, BugStatus};
+use forge_project::repos::BugRow;
 use gpui_kit::Div;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
@@ -30,9 +30,7 @@ use gpui_kit::{
 
 use crate::Studio;
 use crate::common::charts::{DonutChart, DonutSlice, TypeBar, TypeBarChart};
-use crate::common::dialogs::{
-    DetailDialogData, DetailDialogKind, DetailLinkAction, DetailRow, DetailValue, detail_dialog,
-};
+use crate::common::dialogs::{DetailLinkAction, bug_dialog_data, detail_dialog, status_pill};
 use crate::common::pager::{PagerState, pager_bar};
 use crate::common::widgets::{
     MultiSelectItem, PillVariant, empty_state, head_count, multi_select, pill, search_input,
@@ -46,7 +44,7 @@ use crate::pages::project::ledger_data::{
 use crate::pages::project::ledger_filter::{
     LedgerFilter, recurrence_segments, status_segments, type_bar_chart,
 };
-use crate::pages::project::overview::nav_target;
+use crate::pages::project::tree_source::nav_target;
 use crate::pages::{NavTarget, PageSeed, SpecView};
 use crate::shell_counts::ShellStatus;
 use crate::studio_read::SharedReader;
@@ -80,17 +78,6 @@ const TABLE_EMPTY_STATE_H: f32 = 240.;
 #[derive(Debug)]
 struct BugTableDelegate {
     rows: Vec<BugRow>,
-}
-
-/// 状态 pill 语义自持：待修复红 / 已修复绿 / 无法复现琥珀 / 已关闭灰（§1.2）。
-#[must_use]
-fn status_pill(status: BugStatus) -> (&'static str, PillVariant) {
-    match status {
-        BugStatus::Open => ("待修复", PillVariant::Red),
-        BugStatus::Fixed => ("已修复", PillVariant::Green),
-        BugStatus::Unresolved => ("无法复现", PillVariant::Amber),
-        BugStatus::Closed => ("已关闭", PillVariant::Gray),
-    }
 }
 
 #[expect(
@@ -252,7 +239,7 @@ fn commit_label(row: &BugRow) -> SharedString {
 }
 
 /// Bug 详情弹窗（ui-usage §1.3）：复用 detail_dialog Wide 800 无 footer，
-/// 数据经 1.2 的 get_bug 装配；前序 pill 点击同弹窗换 target（缓存命中不重拉）。
+/// 数据经 ledger_data 的 get_bug 装配；前序 pill 点击同弹窗换 target（缓存命中不重拉）。
 fn bug_dialog(page: &WeakEntity<LedgerPage>, window: &mut Window, cx: &mut App) -> Dialog {
     let Some(entity) = page.upgrade() else {
         return Dialog::new(cx);
@@ -309,122 +296,6 @@ fn ledger_dialog_links(
             }) as DetailLinkAction
         });
     (task_link, predecessor_link)
-}
-
-fn meta_text(value: Option<&str>) -> DetailValue {
-    DetailValue::Text(
-        value
-            .filter(|text| !text.is_empty())
-            .map_or_else(|| SharedString::from("—"), SharedString::from),
-    )
-}
-
-/// 弹窗视图模型装配（跨入口唯一实现）：跳缝动作由入口注入——台账页经
-/// `ledger_dialog_links`，概览页注入同弹窗换 target 的自有页缝。
-pub(crate) fn bug_dialog_data(
-    row: &BugRow,
-    task_link: Option<DetailLinkAction>,
-    predecessor_link: Option<DetailLinkAction>,
-) -> DetailDialogData {
-    let (status_label, status_variant) = status_pill(row.bug_status);
-    let task = row
-        .source_task_id
-        .clone()
-        .filter(|task| !task.is_empty())
-        .zip(task_link)
-        .map(|(task, on_click)| DetailValue::Link {
-            text: SharedString::from(task),
-            on_click,
-        });
-    let predecessor = row
-        .recurrence_of
-        .clone()
-        .filter(|pred| !pred.is_empty())
-        .zip(predecessor_link)
-        .map(|(pred, on_click)| DetailValue::LinkPill {
-            variant: PillVariant::Amber,
-            text: SharedString::from(format!("↩ {pred}")),
-            on_click,
-        });
-    let rows = vec![
-        DetailRow {
-            label: "错误类型".into(),
-            value: meta_text(row.error_type.as_deref()),
-        },
-        DetailRow {
-            label: "首发任务".into(),
-            value: task.unwrap_or_else(|| meta_text(None)),
-        },
-        DetailRow {
-            label: "疑似位置".into(),
-            value: meta_text(row.suspected.as_deref()),
-        },
-        DetailRow {
-            label: "前序 Bug".into(),
-            value: predecessor.unwrap_or_else(|| DetailValue::Text("无 · 链根".into())),
-        },
-        DetailRow {
-            label: "报告人".into(),
-            value: DetailValue::Text(row.reporter.clone().into()),
-        },
-        DetailRow {
-            label: "修复人".into(),
-            value: meta_text(row.fixer.as_deref()),
-        },
-        DetailRow {
-            label: "提交哈希".into(),
-            value: meta_text(row.commit_hash.as_deref()),
-        },
-        DetailRow {
-            label: "分支".into(),
-            value: meta_text(row.branch.as_deref()),
-        },
-        DetailRow {
-            label: "登记时间".into(),
-            value: DetailValue::Text(row.created_at.clone().into()),
-        },
-        DetailRow {
-            label: "更新时间".into(),
-            value: DetailValue::Text(row.updated_at.clone().into()),
-        },
-    ];
-    let mut sections: Vec<(SharedString, SharedString)> = [
-        ("Bug 描述", row.bug_desc.as_str()),
-        ("复现步骤", row.trigger_desc.as_str()),
-        ("预期行为", row.expected.as_str()),
-        ("实际行为", row.actual.as_str()),
-    ]
-    .into_iter()
-    .filter(|(_, source)| !source.is_empty())
-    .map(|(title, source)| {
-        (
-            SharedString::from(title),
-            SharedString::from(source.to_owned()),
-        )
-    })
-    .collect();
-    for (title, source) in [
-        ("修复方案", row.fix_approach.as_deref()),
-        ("未解决原因", row.unresolved_reason.as_deref()),
-    ] {
-        if let Some(source) = source.filter(|text| !text.is_empty()) {
-            sections.push((SharedString::from(title), SharedString::from(source)));
-        }
-    }
-    DetailDialogData {
-        title: SharedString::from(format!(
-            "{} · {}",
-            row.id,
-            row.error_type.as_deref().unwrap_or("—")
-        )),
-        desc: None,
-        kind: DetailDialogKind::Wide,
-        rows,
-        action: None,
-        status: Some((status_variant, SharedString::from(status_label))),
-        headline: Some(SharedString::from(row.summary.clone())),
-        sections,
-    }
 }
 
 /// 表体可视高：表头 + 行集，封顶 460（表头固定由 DataTable 内部滚动承担）；

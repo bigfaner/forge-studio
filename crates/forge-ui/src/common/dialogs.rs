@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::common::widgets::PillVariant;
+use forge_project::repos::{BugRow, BugStatus};
+
 use gpui_kit::base::text::{TextView, TextViewState};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -617,13 +620,13 @@ pub enum DetailDialogKind {
 /// 每次装配重新渲染成元素。
 pub enum DetailValue {
     Text(SharedString),
-    Pill(crate::common::widgets::PillVariant, SharedString),
+    Pill(PillVariant, SharedString),
     Link {
         text: SharedString,
         on_click: DetailLinkAction,
     },
     LinkPill {
-        variant: crate::common::widgets::PillVariant,
+        variant: PillVariant,
         text: SharedString,
         on_click: DetailLinkAction,
     },
@@ -694,7 +697,7 @@ impl DetailRow {
     #[must_use]
     pub fn pill(
         label: impl Into<SharedString>,
-        variant: crate::common::widgets::PillVariant,
+        variant: PillVariant,
         text: impl Into<SharedString>,
     ) -> Self {
         Self {
@@ -758,7 +761,7 @@ impl DetailValue {
 
 fn link_value(
     id: SharedString,
-    pill: Option<crate::common::widgets::PillVariant>,
+    pill: Option<PillVariant>,
     text: SharedString,
     cx: &App,
     on_click: &DetailLinkAction,
@@ -851,7 +854,7 @@ pub struct DetailDialogData {
     pub markdown: Option<Entity<TextViewState>>,
     pub action: Option<DetailAction>,
     /// 头部状态 pill（标题行右侧），只读弹窗展示当前态。
-    pub status: Option<(crate::common::widgets::PillVariant, SharedString)>,
+    pub status: Option<(PillVariant, SharedString)>,
     /// 标题行：元信息之上的摘要行。
     pub headline: Option<SharedString>,
     /// 分段正文（标题, markdown），有则按序显示在元信息之下。
@@ -1004,11 +1007,11 @@ impl TransitionEdgeVerdict {
     }
 
     #[must_use]
-    pub const fn variant(self) -> crate::common::widgets::PillVariant {
+    pub const fn variant(self) -> PillVariant {
         match self {
-            Self::Switchable => crate::common::widgets::PillVariant::Green,
-            Self::NoteRequired => crate::common::widgets::PillVariant::Amber,
-            Self::PreconditionsUnmet => crate::common::widgets::PillVariant::Red,
+            Self::Switchable => PillVariant::Green,
+            Self::NoteRequired => PillVariant::Amber,
+            Self::PreconditionsUnmet => PillVariant::Red,
         }
     }
 }
@@ -1025,9 +1028,9 @@ pub struct TransitionCheck {
 pub struct TransitionEdge {
     pub id: SharedString,
     pub from_label: SharedString,
-    pub from_variant: crate::common::widgets::PillVariant,
+    pub from_variant: PillVariant,
     pub to_label: SharedString,
-    pub to_variant: crate::common::widgets::PillVariant,
+    pub to_variant: PillVariant,
     pub verdict: TransitionEdgeVerdict,
     pub description: SharedString,
     pub blocked_reason: Option<SharedString>,
@@ -1046,7 +1049,7 @@ pub type TransitionDocsAction = Rc<dyn Fn(&mut Window, &mut App)>;
 /// 状态流转弹窗数据（页面模块转换后的视图模型）。
 pub struct TransitionDialogData {
     pub title: SharedString,
-    pub status_variant: crate::common::widgets::PillVariant,
+    pub status_variant: PillVariant,
     pub status_label: SharedString,
     pub checks: Vec<TransitionCheck>,
     pub docs: Vec<SharedString>,
@@ -1231,7 +1234,7 @@ impl TransitionDialogState {
     }
 }
 
-fn transition_pill(variant: crate::common::widgets::PillVariant, text: SharedString) -> AnyElement {
+fn transition_pill(variant: PillVariant, text: SharedString) -> AnyElement {
     div()
         .child(
             crate::common::widgets::pill_preset(variant)
@@ -1531,6 +1534,133 @@ pub fn transition_dialog(
                 ),
         )
         .child(body)
+}
+
+/// 状态 pill 语义自持：待修复红 / 已修复绿 / 无法复现琥珀 / 已关闭灰（§1.2）。
+#[must_use]
+pub(crate) fn status_pill(status: BugStatus) -> (&'static str, PillVariant) {
+    match status {
+        BugStatus::Open => ("待修复", PillVariant::Red),
+        BugStatus::Fixed => ("已修复", PillVariant::Green),
+        BugStatus::Unresolved => ("无法复现", PillVariant::Amber),
+        BugStatus::Closed => ("已关闭", PillVariant::Gray),
+    }
+}
+
+fn bug_meta_text(value: Option<&str>) -> DetailValue {
+    DetailValue::Text(
+        value
+            .filter(|text| !text.is_empty())
+            .map_or_else(|| SharedString::from("—"), SharedString::from),
+    )
+}
+
+/// Bug 详情弹窗视图模型装配（跨入口唯一实现）：跳缝动作由入口注入——台账页经
+/// `ledger_dialog_links`，概览页注入同弹窗换 target 的自有页缝。
+pub(crate) fn bug_dialog_data(
+    row: &BugRow,
+    task_link: Option<DetailLinkAction>,
+    predecessor_link: Option<DetailLinkAction>,
+) -> DetailDialogData {
+    let (status_label, status_variant) = status_pill(row.bug_status);
+    let task = row
+        .source_task_id
+        .clone()
+        .filter(|task| !task.is_empty())
+        .zip(task_link)
+        .map(|(task, on_click)| DetailValue::Link {
+            text: SharedString::from(task),
+            on_click,
+        });
+    let predecessor = row
+        .recurrence_of
+        .clone()
+        .filter(|pred| !pred.is_empty())
+        .zip(predecessor_link)
+        .map(|(pred, on_click)| DetailValue::LinkPill {
+            variant: PillVariant::Amber,
+            text: SharedString::from(format!("↩ {pred}")),
+            on_click,
+        });
+    let rows = vec![
+        DetailRow {
+            label: "错误类型".into(),
+            value: bug_meta_text(row.error_type.as_deref()),
+        },
+        DetailRow {
+            label: "首发任务".into(),
+            value: task.unwrap_or_else(|| bug_meta_text(None)),
+        },
+        DetailRow {
+            label: "疑似位置".into(),
+            value: bug_meta_text(row.suspected.as_deref()),
+        },
+        DetailRow {
+            label: "前序 Bug".into(),
+            value: predecessor.unwrap_or_else(|| DetailValue::Text("无 · 链根".into())),
+        },
+        DetailRow {
+            label: "报告人".into(),
+            value: DetailValue::Text(row.reporter.clone().into()),
+        },
+        DetailRow {
+            label: "修复人".into(),
+            value: bug_meta_text(row.fixer.as_deref()),
+        },
+        DetailRow {
+            label: "提交哈希".into(),
+            value: bug_meta_text(row.commit_hash.as_deref()),
+        },
+        DetailRow {
+            label: "分支".into(),
+            value: bug_meta_text(row.branch.as_deref()),
+        },
+        DetailRow {
+            label: "登记时间".into(),
+            value: DetailValue::Text(row.created_at.clone().into()),
+        },
+        DetailRow {
+            label: "更新时间".into(),
+            value: DetailValue::Text(row.updated_at.clone().into()),
+        },
+    ];
+    let mut sections: Vec<(SharedString, SharedString)> = [
+        ("Bug 描述", row.bug_desc.as_str()),
+        ("复现步骤", row.trigger_desc.as_str()),
+        ("预期行为", row.expected.as_str()),
+        ("实际行为", row.actual.as_str()),
+    ]
+    .into_iter()
+    .filter(|(_, source)| !source.is_empty())
+    .map(|(title, source)| {
+        (
+            SharedString::from(title),
+            SharedString::from(source.to_owned()),
+        )
+    })
+    .collect();
+    for (title, source) in [
+        ("修复方案", row.fix_approach.as_deref()),
+        ("未解决原因", row.unresolved_reason.as_deref()),
+    ] {
+        if let Some(source) = source.filter(|text| !text.is_empty()) {
+            sections.push((SharedString::from(title), SharedString::from(source)));
+        }
+    }
+    DetailDialogData {
+        title: SharedString::from(format!(
+            "{} · {}",
+            row.id,
+            row.error_type.as_deref().unwrap_or("—")
+        )),
+        desc: None,
+        kind: DetailDialogKind::Wide,
+        rows,
+        action: None,
+        status: Some((status_variant, SharedString::from(status_label))),
+        headline: Some(SharedString::from(row.summary.clone())),
+        sections,
+    }
 }
 
 #[cfg(test)]
