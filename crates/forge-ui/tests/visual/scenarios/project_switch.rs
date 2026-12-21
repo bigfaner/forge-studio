@@ -45,13 +45,10 @@ impl CommandRunner for FailRunner {
 const PROJ_ALPHA: &str = "walk-proj-alpha";
 const PROJ_BETA: &str = "walk-proj-beta";
 
-/// 经内核写径预置两枚项目：alpha 一枚待评审 spec（琥珀 pill），beta 一枚
-/// 开放 bug（红 pill）；运行时目录名即项目键（读模型落地前的过渡口径）。
+/// 经内核写径预置两枚项目：alpha 一枚待验收 spec（琥珀 pill，待裁决 +1），
+/// beta 一枚开放 bug（红 pill，不入徽标和）。
 fn seed_projects() {
     let home = catalog::forge_home();
-    for key in [PROJ_ALPHA, PROJ_BETA] {
-        std::fs::create_dir_all(home.join("projects").join(key)).expect("建项目运行时目录");
-    }
     let conn = open_forge_db(&home, &WalkClock).expect("走查临时库打开失败");
     {
         let guard = conn.lock().expect("走查连接锁");
@@ -88,21 +85,28 @@ fn seed_projects() {
             WalkClock.now(),
         )
         .expect("预置走查 spec 失败");
-    specs
-        .transition_spec(
-            &TransitionSpecInput {
-                project_key: PROJ_ALPHA.to_owned(),
-                slug: "pop-pending".to_owned(),
-                to: SpecStatus::AwaitingApproval,
-                note: None,
-                actor: TransitionActor::PluginTool,
-            },
-            &FsDocWriter {
-                project_root: home.join("walkthrough-project"),
-            },
-            WalkClock.now(),
-        )
-        .expect("流转走查 spec 失败");
+    for to in [
+        SpecStatus::AwaitingApproval,
+        SpecStatus::Approved,
+        SpecStatus::InProgress,
+        SpecStatus::AwaitingAcceptance,
+    ] {
+        specs
+            .transition_spec(
+                &TransitionSpecInput {
+                    project_key: PROJ_ALPHA.to_owned(),
+                    slug: "pop-pending".to_owned(),
+                    to,
+                    note: None,
+                    actor: TransitionActor::PluginTool,
+                },
+                &FsDocWriter {
+                    project_root: home.join("walkthrough-project"),
+                },
+                WalkClock.now(),
+            )
+            .expect("流转走查 spec 失败");
+    }
     let bugs = BugService::from_parts(
         Arc::clone(&conn),
         Arc::new(FailRunner),
@@ -182,12 +186,12 @@ pub(super) fn scenarios() -> Vec<Scenario> {
                 assert_eq!(
                     keys,
                     vec![PROJ_ALPHA, PROJ_BETA],
-                    "枚举应得到两枚项目行（按目录名排序）"
+                    "登记项目按行给出（键升序）"
                 );
                 assert_eq!(
                     studio.counts().pending,
-                    pending_of.get() + 2,
-                    "壳待裁决聚合 = 基准 + alpha 待评审 spec 1 + beta 开放 bug 1"
+                    pending_of.get() + 1,
+                    "壳待裁决聚合 = 基准 + alpha 待验收 spec 1（beta 开放 bug 只进行红 pill）"
                 );
                 assert!(
                     studio.page_view(PageId::Overview).is_some(),

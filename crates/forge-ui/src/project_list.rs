@@ -1,15 +1,18 @@
-//! 项目切换清单读入口（studio-shell-common 3.1）：读模型 `list_projects`
-//! 落地前过渡口径——枚举 forge 根下 projects/ 运行时目录（`project.runtime_dir`
-//! 经 forge_dirs 解析，目录名即项目键），每项目三类计数与壳计数同口径。
+//! 项目切换清单读入口（studio-shell-common 3.1）：登记项目走 forge-project
+//! `list_projects` 读面（键 / 名称 / 主工作区），三类计数走读模型 `shell_status`
+//! 同一投影，与壳徽标同值（studio-read-faces G4）。
+//! 失败按空清单收敛（弹层只装饰，不阻断首屏）。
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use forge_infra::forge_dirs::{DirParams, DirSources, registry};
+use forge_dispatch::studio_read::{ShellStatusInput, SqliteStudioReader, StudioReader};
 use forge_infra::ports::SystemClock;
 use forge_mcp::db::open_forge_db;
+use forge_project::{ProjectCounters, list_projects as kernel_list_projects};
 
-use crate::shell_counts::project_counts;
+use crate::pages::project::tree_source::forge_db_path;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProjectRow {
@@ -20,80 +23,49 @@ pub struct ProjectRow {
     pub running: u64,
 }
 
-/// 项目清单读入口单一类型：读模型 `list_projects` 落地后整块替换实现。
+/// 项目清单读入口单一类型：壳组合根经 `ProjectListSource` 注入。
 pub type ProjectListSource = Arc<dyn Fn(&Path) -> Vec<ProjectRow> + Send + Sync>;
 
 #[must_use]
 pub fn list_projects(forge_root: &Path) -> Vec<ProjectRow> {
-    let Some(keys) = runtime_project_keys(forge_root) else {
+    let Ok(conn) = open_forge_db(forge_root, &SystemClock) else {
         return Vec::new();
     };
-    let conn = open_forge_db(forge_root, &SystemClock).ok();
-    let specs = conn
-        .as_ref()
-        .map(|conn| forge_spec::service::SpecService::from_shared(Arc::clone(conn)));
-    keys.into_iter()
-        .map(|key| {
-            let mut row = ProjectRow {
-                key: key.clone(),
-                ..ProjectRow::default()
-            };
-            if let Some(specs) = &specs {
-                let counts = project_counts(specs, &key);
-                row.pending = counts.pending;
-                row.bugs = counts.bugs;
-                row.running = counts.running;
-                row.title = project_title(specs, &key);
+    let Ok(guard) = conn.lock() else {
+        return Vec::new();
+    };
+    let Ok(summaries) = kernel_list_projects(&guard, &ProjectCounters::default()) else {
+        return Vec::new();
+    };
+    drop(guard);
+    let project_keys = summaries.iter().map(|s| s.project_key.clone()).collect();
+    let reader = SqliteStudioReader::new(forge_db_path(forge_root));
+    let by_key: HashMap<String, forge_dispatch::studio_read::ProjectStatus> =
+        match reader.shell_status(&ShellStatusInput { project_keys }) {
+            Ok(status) => status
+                .projects
+                .into_iter()
+                .map(|project| (project.project_key.clone(), project))
+                .collect(),
+            Err(_) => HashMap::new(),
+        };
+    summaries
+        .into_iter()
+        .map(|summary| {
+            let status = by_key.get(&summary.project_key);
+            ProjectRow {
+                key: summary.project_key,
+                title: summary.title,
+                pending: status.map_or(0, |s| s.pending),
+                bugs: status.map_or(0, |s| s.open_bugs),
+                running: status.map_or(0, |s| s.running_workers),
             }
-            row
         })
         .collect()
 }
 
-fn runtime_project_keys(forge_root: &Path) -> Option<Vec<String>> {
-    let root = forge_root.to_path_buf();
-    let sources = DirSources {
-        forge_home: root.clone(),
-        workspace_root: root.clone(),
-        project_root: root,
-    };
-    let dirs =
-        forge_infra::forge_dirs::resolve(&registry(), &sources, &DirParams::default()).ok()?;
-    let runtime = dirs.get("project.runtime_dir")?.dir.as_ref()?;
-    let projects_root = runtime.parent()?;
-    let mut keys: Vec<String> = subdirectories(projects_root);
-    keys.sort();
-    Some(keys)
-}
-
-fn subdirectories(dir: &Path) -> Vec<String> {
-    std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| dir.join(name).is_dir())
-        .collect()
-}
-
-fn project_title(specs: &forge_spec::service::SpecService, project_key: &str) -> String {
-    let shared = specs.shared_conn();
-    let Ok(guard) = shared.lock() else {
-        return String::new();
-    };
-    let Ok(mut statement) =
-        guard.prepare("SELECT title FROM project_projects WHERE project_key = ?1")
-    else {
-        return String::new();
-    };
-    statement
-        .query_row([project_key], |row| row.get::<_, String>(0))
-        .unwrap_or_default()
-}
-
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
     use std::sync::Arc;
 
     use chrono::Utc;
@@ -124,13 +96,10 @@ mod tests {
         }
     }
 
-    fn runtime_dir(forge_root: &Path, key: &str) -> PathBuf {
-        forge_root.join("projects").join(key)
-    }
-
-    fn seed_project_row(forge_root: &Path, key: &str, title: &str) {
-        let conn = open_forge_db(forge_root, &TestClock).expect("建库");
-        conn.lock()
+    fn seed_project_row(root: &Path, key: &str, title: &str) {
+        open_forge_db(root, &TestClock)
+            .expect("建库")
+            .lock()
             .expect("连接锁")
             .execute(
                 "INSERT OR IGNORE INTO project_projects (id, project_key, title, forge_dir, forge_dir_external, worktree_dir, archived, created_at, updated_at)
@@ -141,28 +110,27 @@ mod tests {
     }
 
     #[test]
-    fn empty_runtime_root_yields_no_rows() {
+    fn empty_registry_yields_no_rows() {
         let root = tempfile::tempdir().expect("临时根");
         assert_eq!(list_projects(root.path()).len(), 0);
     }
 
     #[test]
-    fn rows_carry_title_and_counts_from_kernel_surfaces() {
+    fn rows_carry_title_and_counts_from_read_faces() {
         let root = tempfile::tempdir().expect("临时根");
-        std::fs::create_dir_all(runtime_dir(root.path(), "proj-a")).expect("建项目目录");
-        std::fs::create_dir_all(runtime_dir(root.path(), "proj-b")).expect("建项目目录");
-        std::fs::write(root.path().join("projects").join("loose-file"), "").expect("杂文件不入选");
         seed_project_row(root.path(), "proj-a", "项目甲");
         seed_project_row(root.path(), "proj-b", "项目乙");
-
         let conn = open_forge_db(root.path(), &TestClock).expect("开库");
         let specs = SpecService::from_shared(Arc::clone(&conn));
+        let writer = FsDocWriter {
+            project_root: root.path().join("project"),
+        };
         specs
             .create_spec(
                 &CreateSpecInput {
                     project_key: "proj-a".to_owned(),
-                    slug: "pending-spec".to_owned(),
-                    title: "待评审".to_owned(),
+                    slug: "awaiting-spec".to_owned(),
+                    title: "待验收".to_owned(),
                     tiers: None,
                     goals: vec![GoalInput {
                         title: "G".to_owned(),
@@ -173,27 +141,30 @@ mod tests {
                     doc_content: None,
                     milestone_id: None,
                 },
-                &FsDocWriter {
-                    project_root: root.path().join("project"),
-                },
+                &writer,
                 TestClock.now(),
             )
             .expect("建 spec");
-        specs
-            .transition_spec(
-                &TransitionSpecInput {
-                    project_key: "proj-a".to_owned(),
-                    slug: "pending-spec".to_owned(),
-                    to: SpecStatus::AwaitingApproval,
-                    note: None,
-                    actor: TransitionActor::PluginTool,
-                },
-                &FsDocWriter {
-                    project_root: root.path().join("project"),
-                },
-                TestClock.now(),
-            )
-            .expect("流转 spec");
+        for to in [
+            SpecStatus::AwaitingApproval,
+            SpecStatus::Approved,
+            SpecStatus::InProgress,
+            SpecStatus::AwaitingAcceptance,
+        ] {
+            specs
+                .transition_spec(
+                    &TransitionSpecInput {
+                        project_key: "proj-a".to_owned(),
+                        slug: "awaiting-spec".to_owned(),
+                        to,
+                        note: None,
+                        actor: TransitionActor::PluginTool,
+                    },
+                    &writer,
+                    TestClock.now(),
+                )
+                .expect("流转 spec");
+        }
         let bugs =
             BugService::from_parts(Arc::clone(&conn), Arc::new(FailRunner), Arc::new(TestClock));
         bugs.record_bug(
@@ -215,15 +186,15 @@ mod tests {
         .expect("记 bug");
 
         let rows = list_projects(root.path());
-        assert_eq!(rows.len(), 2, "目录枚举按行给出，杂文件不入选");
+        assert_eq!(rows.len(), 2, "登记项目按行给出");
         let a = rows
             .iter()
             .find(|row| row.key == "proj-a")
             .expect("proj-a 行");
         assert_eq!(a.title, "项目甲");
-        assert_eq!(a.pending, 1, "待评审 spec 计入待裁决");
+        assert_eq!(a.pending, 1, "待验收 spec 计入待裁决");
         assert_eq!(a.bugs, 0);
-        assert_eq!(a.running, 0, "运行态读面未落地前恒 0");
+        assert_eq!(a.running, 0, "夹具无派发事件，运行中恒 0");
         let b = rows
             .iter()
             .find(|row| row.key == "proj-b")
@@ -231,17 +202,5 @@ mod tests {
         assert_eq!(b.title, "项目乙");
         assert_eq!(b.pending, 0);
         assert_eq!(b.bugs, 1, "开放 bug 计入红 pill");
-    }
-
-    #[test]
-    fn rows_without_db_rows_keep_zero_counts_and_blank_title() {
-        let root = tempfile::tempdir().expect("临时根");
-        std::fs::create_dir_all(runtime_dir(root.path(), "orphan")).expect("建项目目录");
-        let rows = list_projects(root.path());
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].key, "orphan");
-        assert_eq!(rows[0].title, "");
-        assert_eq!(rows[0].pending, 0);
-        assert_eq!(rows[0].bugs, 0);
     }
 }

@@ -27,7 +27,7 @@ impl Clock for WalkClock {
     }
 }
 
-/// 经内核写径预置一枚待评审 spec（隔离临时 FORGE_HOME，run 内单次）。
+/// 经内核写径预置一枚待验收 spec（待裁决四行口径，隔离临时 FORGE_HOME，run 内单次）。
 fn seed_pending_spec() {
     let home = forge_ui::catalog::forge_home();
     let conn = forge_mcp::db::open_forge_db(&home, &WalkClock).expect("走查临时库打开失败");
@@ -62,21 +62,28 @@ fn seed_pending_spec() {
             WalkClock.now(),
         )
         .expect("预置走查 spec 失败");
-    specs
-        .transition_spec(
-            &TransitionSpecInput {
-                project_key: "walk-shell".to_owned(),
-                slug: "shell-pending".to_owned(),
-                to: SpecStatus::AwaitingApproval,
-                note: None,
-                actor: TransitionActor::PluginTool,
-            },
-            &FsDocWriter {
-                project_root: home.join("walkthrough-project"),
-            },
-            WalkClock.now(),
-        )
-        .expect("流转走查 spec 失败");
+    for to in [
+        SpecStatus::AwaitingApproval,
+        SpecStatus::Approved,
+        SpecStatus::InProgress,
+        SpecStatus::AwaitingAcceptance,
+    ] {
+        specs
+            .transition_spec(
+                &TransitionSpecInput {
+                    project_key: "walk-shell".to_owned(),
+                    slug: "shell-pending".to_owned(),
+                    to,
+                    note: None,
+                    actor: TransitionActor::PluginTool,
+                },
+                &FsDocWriter {
+                    project_root: home.join("walkthrough-project"),
+                },
+                WalkClock.now(),
+            )
+            .expect("流转走查 spec 失败");
+    }
 }
 
 fn reload_counts() -> Step {

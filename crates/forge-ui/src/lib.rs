@@ -20,9 +20,7 @@ use gpui_kit::{
 
 pub use shell::CountsLoader;
 pub use shell::Studio;
-pub use shell_counts::{
-    ProjectCounts, ShellCounts, ShellStatus, load_shell_counts, project_counts,
-};
+pub use shell_counts::{ShellCounts, ShellStatus, load_shell_counts};
 pub use theme::{
     SoftPalette, apply_studio_theme, border_strong, dot_color, soft_accent, soft_amber, soft_green,
     soft_red, type_color,

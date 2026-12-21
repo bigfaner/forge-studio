@@ -1,8 +1,7 @@
 //! 集成断言：真实临时库 + 进程内壳 —— 壳计数只在写径失效后重读一次，
-//! 挂壳静置 5 s 不重读；一次 spec 流转（draft → awaiting_approval）后重读恰 +1。
+//! 挂壳静置 5 s 不重读；spec 流转至待验收（待裁决四行口径）后重读恰 +1。
 //!
-//! 过渡口径：计数走 2.2 的 `ShellCounts` 单一入口（读模型 `shell_status`
-//! 属 studio-read-faces，落地后替换数据源，本卡断言不变）。
+//! 计数数据源：读模型 `shell_status`（studio-read-faces G4 接入切换）。
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -117,19 +116,26 @@ fn shell_counts_reload_only_on_write_path_invalidation(cx: &mut gpui_kit::TestAp
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     });
 
-    specs
-        .transition_spec(
-            &TransitionSpecInput {
-                project_key: "invalidation".to_owned(),
-                slug: "invalidation-spec".to_owned(),
-                to: SpecStatus::AwaitingApproval,
-                note: None,
-                actor: TransitionActor::PluginTool,
-            },
-            &writer,
-            WallClock.now(),
-        )
-        .expect("流转 spec：draft → awaiting_approval");
+    for to in [
+        SpecStatus::AwaitingApproval,
+        SpecStatus::Approved,
+        SpecStatus::InProgress,
+        SpecStatus::AwaitingAcceptance,
+    ] {
+        specs
+            .transition_spec(
+                &TransitionSpecInput {
+                    project_key: "invalidation".to_owned(),
+                    slug: "invalidation-spec".to_owned(),
+                    to,
+                    note: None,
+                    actor: TransitionActor::PluginTool,
+                },
+                &writer,
+                WallClock.now(),
+            )
+            .expect("流转 spec：draft → … → awaiting_acceptance");
+    }
 
     studio_assert(&studio, cx, |studio, cx| {
         studio.invalidate(ShellStatus::Pending, cx);
@@ -138,7 +144,7 @@ fn shell_counts_reload_only_on_write_path_invalidation(cx: &mut gpui_kit::TestAp
     studio_assert(&studio, cx, |studio, _| {
         assert_eq!(studio.reload_count(), 2, "一次写径失效恰触发一次重读");
         assert_eq!(calls.load(Ordering::SeqCst), 2, "load_shell_counts 恰 +1");
-        assert_eq!(studio.counts().pending, 1, "待评审 spec 计入待裁决");
+        assert_eq!(studio.counts().pending, 1, "待验收 spec 计入待裁决");
     });
 }
 
