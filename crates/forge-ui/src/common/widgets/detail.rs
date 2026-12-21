@@ -1,6 +1,5 @@
 use std::rc::Rc;
 
-use forge_agents::EntryStatus;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::checkbox::Checkbox;
@@ -14,7 +13,7 @@ use gpui_kit::{
 };
 
 use super::tag::{
-    InstallBadge, install_badges, pill, status_pill_variant, status_pills, status_word,
+    EntryStatus, InstallBadge, install_badges, pill, status_pill_variant, status_pills, status_word,
 };
 use super::text::{mono_text_block, mono_text_lines};
 use crate::catalog::{Entry, Origin};
@@ -35,10 +34,6 @@ pub fn detail_badges(
     }
 }
 
-fn pending_uninstall(entry: &Entry) -> bool {
-    entry.statuses.contains(&EntryStatus::PendingUninstall)
-}
-
 #[expect(
     clippy::too_many_arguments,
     reason = "详情头签名按 studio-ui-kit-reuse architecture §2 固定，参数均为渲染所需上下文"
@@ -48,6 +43,7 @@ pub fn detail_head(
     id_prefix: &'static str,
     entry: &Entry,
     busy: bool,
+    uninstalling: bool,
     badges: AnyElement,
     on_edit: Option<Rc<DetailAction>>,
     on_delete: Option<Rc<DetailAction>>,
@@ -59,7 +55,6 @@ pub fn detail_head(
     let popover = theme.popover;
     let border = theme.border;
     let builtin = entry.origin == Origin::Builtin;
-    let uninstalling = pending_uninstall(entry);
     let install_id = SharedString::from(format!("{id_prefix}-install-{}", entry.name));
     let delete_id = SharedString::from(format!("{id_prefix}-delete-{}", entry.name));
     let edit_id = SharedString::from(format!("{id_prefix}-edit-{}", entry.name));

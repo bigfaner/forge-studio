@@ -504,6 +504,20 @@ pub fn default_install_selection(entry: &Entry) -> BTreeSet<usize> {
         .collect()
 }
 
+// common/ 只依赖 gpui-kit，内核状态的映射收敛在页面侧共享辅助层（experts/hooks 复用此 impl）。
+impl From<EntryStatus> for widgets::EntryStatus {
+    fn from(status: EntryStatus) -> Self {
+        match status {
+            EntryStatus::Installed => Self::Installed,
+            EntryStatus::Missing => Self::Missing,
+            EntryStatus::Stale => Self::Stale,
+            EntryStatus::PendingUninstall => Self::PendingUninstall,
+            EntryStatus::Foreign => Self::Foreign,
+            EntryStatus::Unknown => Self::Unknown,
+        }
+    }
+}
+
 pub struct SkillsPage {
     state: SkillsState,
     search: Entity<InputState>,
@@ -1106,7 +1120,8 @@ impl SkillsPage {
         cx.notify();
         let page = cx.entity().downgrade();
         let agents = catalog::agent_display_names();
-        let statuses = entry.statuses.clone();
+        let statuses: Vec<widgets::EntryStatus> =
+            entry.statuses.iter().map(|&status| status.into()).collect();
         let enabled = entry.enabled || builtin || uninstalling;
         let border = cx.theme().border;
         window.open_dialog(cx, move |dialog, _, cx: &mut App| {
@@ -1463,7 +1478,9 @@ impl SkillsPage {
                 let badges = if builtin {
                     widgets::install_badges(cx, &skill_badges(root, &name)).into_any_element()
                 } else {
-                    widgets::status_badges(cx, &agents, &entry.statuses)
+                    let statuses: Vec<widgets::EntryStatus> =
+                        entry.statuses.iter().map(|&status| status.into()).collect();
+                    widgets::status_badges(cx, &agents, &statuses)
                 };
                 let page_toggle = cx.entity();
                 let enabled = entry.enabled;
@@ -1784,17 +1801,16 @@ impl SkillsPage {
                 });
             });
         let builtin = entry.origin == catalog::Origin::Builtin;
-        let badges = widgets::detail_badges(
-            cx,
-            builtin,
-            || skill_badges(root, &entry.name),
-            &entry.statuses,
-        );
+        let statuses: Vec<widgets::EntryStatus> =
+            entry.statuses.iter().map(|&status| status.into()).collect();
+        let badges =
+            widgets::detail_badges(cx, builtin, || skill_badges(root, &entry.name), &statuses);
         let head = widgets::detail_head(
             cx,
             "skill",
             &entry,
             busy,
+            !pending_uninstall_agents(&entry).is_empty(),
             badges,
             Some(open_edit),
             Some(open_delete),
@@ -2678,6 +2694,31 @@ mod tests {
     }
 
     #[test]
+    fn entry_status_mapping_covers_all_kernel_variants() {
+        let kernel = [
+            EntryStatus::Installed,
+            EntryStatus::Missing,
+            EntryStatus::Stale,
+            EntryStatus::PendingUninstall,
+            EntryStatus::Foreign,
+            EntryStatus::Unknown,
+        ];
+        let mapped: Vec<widgets::EntryStatus> =
+            kernel.iter().map(|&status| status.into()).collect();
+        assert_eq!(
+            mapped,
+            vec![
+                widgets::EntryStatus::Installed,
+                widgets::EntryStatus::Missing,
+                widgets::EntryStatus::Stale,
+                widgets::EntryStatus::PendingUninstall,
+                widgets::EntryStatus::Foreign,
+                widgets::EntryStatus::Unknown,
+            ]
+        );
+    }
+
+    #[test]
     fn pending_uninstall_agents_only_lists_disabled_installed() {
         let mut entry = custom_entry(2);
         entry.enabled = false;
@@ -2887,6 +2928,7 @@ mod tests {
                 cx,
                 "skill",
                 &self.entry,
+                false,
                 false,
                 badges,
                 Some(on_edit),

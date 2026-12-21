@@ -1,5 +1,4 @@
 use crate::soft_accent;
-use forge_agents::EntryStatus;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::h_flex;
 use gpui_kit::component::tag::Tag;
@@ -15,6 +14,18 @@ fn tagged(id: SharedString, tag: Tag) -> AnyElement {
         .flex_shrink_0()
         .child(tag)
         .into_any_element()
+}
+
+/// 条目在某个 Agent 上的安装状态；渲染语义自持，不依赖内核类型。
+/// 内核状态由页面侧经 `From` 一次映射进来（common/ 只依赖 gpui-kit）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryStatus {
+    Installed,
+    Missing,
+    Stale,
+    PendingUninstall,
+    Foreign,
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

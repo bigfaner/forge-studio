@@ -746,7 +746,8 @@ impl ExpertsPage {
         cx.notify();
         let page = cx.entity().downgrade();
         let agents = catalog::agent_display_names();
-        let statuses = entry.statuses.clone();
+        let statuses: Vec<widgets::EntryStatus> =
+            entry.statuses.iter().map(|&status| status.into()).collect();
         let enabled = entry.enabled || builtin || uninstalling;
         let border = cx.theme().border;
         window.open_dialog(cx, move |dialog, _, cx: &mut App| {
@@ -1011,7 +1012,9 @@ impl ExpertsPage {
                 let badges = if builtin {
                     widgets::install_badges(cx, &expert_badges(root, &name)).into_any_element()
                 } else {
-                    widgets::status_badges(cx, &agents, &entry.statuses)
+                    let statuses: Vec<widgets::EntryStatus> =
+                        entry.statuses.iter().map(|&status| status.into()).collect();
+                    widgets::status_badges(cx, &agents, &statuses)
                 };
                 let page_toggle = cx.entity();
                 let enabled = entry.enabled;
@@ -1272,17 +1275,16 @@ impl ExpertsPage {
                     });
                 });
             });
-        let badges = widgets::detail_badges(
-            cx,
-            builtin,
-            || expert_badges(root, &entry.name),
-            &entry.statuses,
-        );
+        let statuses: Vec<widgets::EntryStatus> =
+            entry.statuses.iter().map(|&status| status.into()).collect();
+        let badges =
+            widgets::detail_badges(cx, builtin, || expert_badges(root, &entry.name), &statuses);
         let head = widgets::detail_head(
             cx,
             "expert",
             &entry,
             busy,
+            !pending_uninstall_agents(&entry).is_empty(),
             badges,
             Some(open_edit),
             Some(open_delete),
@@ -2126,6 +2128,7 @@ mod tests {
                 cx,
                 "expert",
                 &self.entry,
+                false,
                 false,
                 badges,
                 Some(on_edit),

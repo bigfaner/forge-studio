@@ -1,0 +1,21 @@
+id: forge-ui-common-no-kernel
+valid:
+  - |
+    use gpui_kit::component::tag::Tag;
+    fn ok() { Tag::secondary(); }
+  - |
+    fn ok() { crate::common::widgets::pill_preset(variant); }
+invalid:
+  - |
+    use forge_agents::EntryStatus;
+  - |
+    fn bad() { forge_agents::EntryStatus::Installed; }
+  - |
+    use forge_agents::capabilities::EntryStatus;
+    fn bad() { EntryStatus::Missing; }
+  - |
+    use forge_agents::{SKILLS, capabilities::EntryStatus};
+  - |
+    use forge_agents::EntryStatus::*;
+  - |
+    use forge_agents::EntryStatus as Es;

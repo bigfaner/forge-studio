@@ -1,0 +1,16 @@
+id: forge-ui-common-no-kernel
+language: Rust
+severity: error
+files:
+  - "crates/forge-ui/src/common/**/*.rs"
+message: "common/ 禁止引用 forge_agents 内核类型（如 EntryStatus）；状态用 common 自身类型表达，页面侧做 From 映射"
+note: |
+  修复：在 common/widgets/tag.rs 定义自身类型（如 EntryStatus）承载渲染语义；
+  forge-ui 页面侧（skills/experts/hooks）经 From<forge_agents::T> 一次映射后传入。
+  use 路径、全路径调用、use 后短路径调用，以及花括号 use、glob use、use as 别名六种写法均拦截。
+rule:
+  all:
+    - any:
+        - kind: scoped_identifier
+        - kind: use_declaration
+    - regex: '(?:^|[\s{])forge_agents\s*::'

@@ -36,7 +36,7 @@ pub use note::{
 };
 pub use section::{command_row, head_count, kv_row, section_block, segmented};
 pub use tag::{
-    InstallBadge, MiniBadgeState, PillVariant, TagPreset, install_badges, mini_badge,
+    EntryStatus, InstallBadge, MiniBadgeState, PillVariant, TagPreset, install_badges, mini_badge,
     mini_badge_preset, pill, pill_preset, status_badges, status_pill_variant, status_pills,
     status_tag, status_tag_preset, status_word,
 };
