@@ -613,15 +613,27 @@ pub enum DetailDialogKind {
     Wide,
 }
 
-/// 行值：纯文本或状态 pill（variant + 词），每次装配重新渲染成元素。
-#[derive(Clone, Debug)]
+/// 行值：纯文本、状态 pill，或可点值（首发任务链接 / 前序 Bug pill），
+/// 每次装配重新渲染成元素。
 pub enum DetailValue {
     Text(SharedString),
     Pill(crate::common::widgets::PillVariant, SharedString),
+    Link {
+        text: SharedString,
+        on_click: DetailLinkAction,
+    },
+    LinkPill {
+        variant: crate::common::widgets::PillVariant,
+        text: SharedString,
+        on_click: DetailLinkAction,
+    },
     /// pill 列表单行（ui-usage §3.4：值不折行、pill 列表单行）；可点击项的
     /// 回调只发导航 / 换弹窗请求，不在弹窗内消化。
     Pills(Vec<DetailPill>),
 }
+
+/// 可点值的动作：不发事件不落库，由装配方（页面模块）决定跳转语义。
+pub type DetailLinkAction = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// 详情行里的单个 pill：可选「点击进入」回调（如挂接 Spec → Spec 摘要）。
 #[derive(Clone)]
@@ -644,6 +656,23 @@ impl std::fmt::Debug for DetailPill {
             .field("label", &self.label)
             .finish_non_exhaustive()
     }
+}
+
+impl std::fmt::Debug for DetailValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Text(text) => f.debug_tuple("Text").field(text).finish(),
+            Self::Pill(variant, text) => f.debug_tuple("Pill").field(variant).field(text).finish(),
+            Self::Link { text, .. } => f
+                .debug_struct("Link")
+                .field("text", text)
+                .finish_non_exhaustive(),
+            Self::LinkPill { variant, text, .. } => f
+                .debug_struct("LinkPill")
+                .field("variant", variant)
+                .field("text", text)
+                .finish_non_exhaustive(),
+            Self::Pills(pills) => f.debug_tuple("Pills").field(pills).finish(),    }
 }
 
 /// 一行键值：值已由调用方装配（纯文本或状态 pill）。
@@ -676,14 +705,15 @@ impl DetailRow {
 }
 
 impl DetailValue {
-    fn element(self) -> AnyElement {
+    fn element(&self, ix: usize, cx: &App) -> AnyElement {
+        let id = SharedString::from(format!("detail-link-{ix}"));
         match self {
-            Self::Text(text) => div().child(text).into_any_element(),
+            Self::Text(text) => div().child(text.clone()).into_any_element(),
             Self::Pill(variant, text) => div()
                 .child(
-                    crate::common::widgets::pill_preset(variant)
+                    crate::common::widgets::pill_preset(*variant)
                         .tag()
-                        .child(text),
+                        .child(text.clone()),
                 )
                 .into_any_element(),
             Self::Pills(pills) => div()
@@ -716,8 +746,76 @@ impl DetailValue {
                         .collect::<Vec<_>>(),
                 )
                 .into_any_element(),
+            Self::Link { text, on_click } => link_value(id, None, text.clone(), cx, on_click),
+            Self::LinkPill {
+                variant,
+                text,
+                on_click,
+            } => link_value(id, Some(*variant), text.clone(), cx, on_click),
         }
     }
+}
+
+fn link_value(
+    id: SharedString,
+    pill: Option<crate::common::widgets::PillVariant>,
+    text: SharedString,
+    cx: &App,
+    on_click: &DetailLinkAction,
+) -> AnyElement {
+    let content = match pill {
+        None => div()
+            .text_size(px(12.))
+            .text_color(cx.theme().link)
+            .child(text.clone())
+            .into_any_element(),
+        Some(variant) => crate::common::widgets::pill_preset(variant)
+            .tag()
+            .child(text)
+            .into_any_element(),
+    };
+    div()
+        .id(id)
+        .test_support()
+        .cursor_pointer()
+        .child(content)
+        .on_click({
+            let on_click = Rc::clone(on_click);
+            move |_, window, cx| on_click(window, cx)
+        })
+        .into_any_element()
+}
+
+/// 摘要/描述的加粗标题行。
+fn bold_line(id: &'static str, text: SharedString, cx: &App) -> AnyElement {
+    div()
+        .id(id)
+        .test_support()
+        .text_size(px(13.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(cx.theme().foreground)
+        .child(text)
+        .into_any_element()
+}
+
+/// 分段正区块（标题 + markdown），走查按 `detail-section-*` 锚定。
+fn section_block(ix: usize, title: &SharedString, markdown: &str, cx: &App) -> AnyElement {
+    v_flex()
+        .id(SharedString::from(format!("detail-section-{ix}")))
+        .test_support()
+        .w_full()
+        .gap(px(6.))
+        .child(
+            div()
+                .id(SharedString::from(format!("detail-section-title-{ix}")))
+                .test_support()
+                .text_size(px(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(cx.theme().secondary_foreground)
+                .child(title.clone()),
+        )
+        .child(crate::common::widgets::markdown_block(cx, markdown))
+        .into_any_element()
 }
 
 /// 节点详情弹窗的「进入…」动作：footer 只放这一个动作，不附带取消。
@@ -752,6 +850,12 @@ pub struct DetailDialogData {
     /// 正文 markdown（「说明」标签下的正文块；None 不渲染）。
     pub markdown: Option<Entity<TextViewState>>,
     pub action: Option<DetailAction>,
+    /// 头部状态 pill（标题行右侧），只读弹窗展示当前态。
+    pub status: Option<(crate::common::widgets::PillVariant, SharedString)>,
+    /// 标题行：元信息之上的摘要行。
+    pub headline: Option<SharedString>,
+    /// 分段正文（标题, markdown），有则按序显示在元信息之下。
+    pub sections: Vec<(SharedString, SharedString)>,
 }
 
 pub fn detail_dialog(data: &DetailDialogData, _window: &mut Window, cx: &mut App) -> Dialog {
@@ -759,16 +863,37 @@ pub fn detail_dialog(data: &DetailDialogData, _window: &mut Window, cx: &mut App
     let theme = cx.theme();
     let width = px(if stacked { 690. } else { 800. });
     let title = div()
+        .id("detail-title")
+        .test_support()
+        .min_w_0()
+        .flex_1()
+        .text_ellipsis()
+        .whitespace_nowrap()
         .text_size(px(13.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.foreground)
         .child(data.title.clone());
+    let header = h_flex()
+        .w_full()
+        .items_center()
+        .gap(px(10.))
+        .child(title)
+        .children(data.status.as_ref().map(|(variant, label)| {
+            crate::common::widgets::pill_preset(*variant)
+                .tag()
+                .child(label.clone())
+        }));
 
     let title_row = h_flex()
         .w_full()
         .items_center()
         .gap(px(8.))
         .child(title)
+        .children(data.status.as_ref().map(|(variant, label)| {
+            crate::common::widgets::pill_preset(*variant)
+                .tag()
+                .child(label.clone())
+        }))
         .children(data.badge.clone().map(|badge| {
             div().id("detail-badge").test_support().child(
                 crate::common::widgets::pill_preset(crate::common::widgets::PillVariant::Accent)
@@ -789,7 +914,7 @@ pub fn detail_dialog(data: &DetailDialogData, _window: &mut Window, cx: &mut App
             let value = div()
                 .id(SharedString::from(format!("detail-value-{ix}")))
                 .test_support()
-                .child(row.value.clone().element());
+                .child(row.value.element(ix, cx));
             let value = if stacked {
                 value.whitespace_nowrap()
             } else {
@@ -813,15 +938,14 @@ pub fn detail_dialog(data: &DetailDialogData, _window: &mut Window, cx: &mut App
         .px(px(24.))
         .py(px(16.))
         .gap(px(12.))
+        .children(
+            data.headline
+                .clone()
+                .map(|headline| bold_line("detail-headline", headline, cx)),
+        )
         .child(div().w_full().child(list));
     if let Some(desc) = &data.desc {
-        body = body.child(
-            div()
-                .text_size(px(13.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.foreground)
-                .child(desc.clone()),
-        );
+        body = body.child(bold_line("detail-desc", desc.clone(), cx));
     }
     if let Some(markdown) = &data.markdown {
         body = body.child(
@@ -833,7 +957,12 @@ pub fn detail_dialog(data: &DetailDialogData, _window: &mut Window, cx: &mut App
                 .child(TextView::new(markdown).w_full()),
         );
     }
-
+    body = body.children(
+        data.sections
+            .iter()
+            .enumerate()
+            .map(|(ix, (title, markdown))| section_block(ix, title, markdown, cx)),
+    );
     let mut dialog = Dialog::new(cx)
         .w(width)
         .title(title_row)

@@ -1,11 +1,11 @@
 //! 节点详情弹窗两型（ui-usage §3.4）与修订记录卡（§3.3）走查。
 
-use super::support::{click, scenario, scenario_at, WALKTHROUGH_SIZE};
+use super::support::{click, find_last, scenario, scenario_at, WALKTHROUGH_SIZE};
 
 use gpui_kit::AppContext as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    App, Context, ElementId, IntoElement, Pixels, Render, SharedString, Size, Window, px,
+    App, Context, ElementId, IntoElement, Render, Size, Window, px,
 };
 
 use forge_ui::common::dialogs::{
@@ -34,17 +34,6 @@ fn open_detail(describe: &'static str, data: DetailDialogData) -> Step {
             window.open_dialog(cx, move |_, window, cx| detail_dialog(&data, window, cx));
         }),
     }
-}
-
-/// 前一弹窗实例关闭动画期间仍在元素树里，同名 id 会双实例并存在：
-/// 不用 try_find（歧义即 panic），`find_all` 取最后一个可见匹配。
-fn find_last(window: &Window, name: &str) -> Option<gpui_kit::Bounds<Pixels>> {
-    window
-        .find_all(ElementId::Name(SharedString::from(name.to_string())))
-        .into_iter()
-        .filter(gpui_kit::test::ElementSnapshot::visible)
-        .map(|el| el.bounds())
-        .next_back()
 }
 
 fn settle_detail(describe: &'static str) -> Step {
@@ -153,6 +142,9 @@ fn detail_dialog_scenario() -> Scenario {
                         entered.set(true);
                     }),
                 }),
+                status: None,
+                headline: None,
+                sections: Vec::new(),
             },
         )
     };
@@ -171,6 +163,9 @@ fn detail_dialog_scenario() -> Scenario {
                     rows: stacked_rows,
                     markdown: None,
                     action: None,
+                    status: None,
+                    headline: None,
+                    sections: Vec::new(),
                 },
             ),
             settle_detail("stacked 弹窗入场就绪"),
@@ -187,6 +182,9 @@ fn detail_dialog_scenario() -> Scenario {
                     rows: wide_rows,
                     markdown: None,
                     action: None,
+                    status: None,
+                    headline: None,
+                    sections: Vec::new(),
                 },
             ),
             settle_detail("wide 弹窗入场就绪"),

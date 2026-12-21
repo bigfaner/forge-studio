@@ -387,6 +387,17 @@ pub(super) fn click(control: &'static str, at: Anchor) -> Step {
     Step::Click { control, at }
 }
 
+/// 前一弹窗实例关闭动画期间仍在元素树里，同名 id 会双实例并存在：
+/// 不用 try_find（歧义即 panic），`find_all` 取最后一个可见匹配。
+pub(super) fn find_last(window: &Window, name: &str) -> Option<gpui_kit::Bounds<Pixels>> {
+    window
+        .find_all(ElementId::Name(SharedString::from(name.to_string())))
+        .into_iter()
+        .filter(gpui_kit::test::ElementSnapshot::visible)
+        .map(|el| el.bounds())
+        .next_back()
+}
+
 pub(super) fn select_agent(id: &'static str, target_ix: usize) -> Vec<Step> {
     let mut steps = vec![
         click("目标 Agent 下拉", crate::harness::id(id)),

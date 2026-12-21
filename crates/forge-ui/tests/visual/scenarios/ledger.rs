@@ -24,7 +24,9 @@ use crate::scenarios::wire::fixtures;
 use crate::harness::{
     Anchor, Scenario, Step, id, sample_when, segment, settle_stable, settle_when,
 };
-use crate::scenarios::support::{WALKTHROUGH_SIZE, click, page_of, scenario_at};
+use crate::scenarios::support::{
+    WALKTHROUGH_SIZE, click, find_last, page_of, scenario_at,
+};
 
 const TABLE_HEADERS: [&str; 7] = [
     "编号",
@@ -64,19 +66,32 @@ fn open_bug_service() -> BugService {
 }
 
 fn record(bugs: &BugService, error_type: &str, recurrence_of: Option<&str>) -> String {
+    record_rich(bugs, &format!("台账走查缺陷：{error_type}"), error_type, None, None, recurrence_of)
+}
+
+fn record_rich(
+    bugs: &BugService,
+    summary: &str,
+    error_type: &str,
+    suspected: Option<&str>,
+    source_task_id: Option<&str>,
+    recurrence_of: Option<&str>,
+) -> String {
     bugs.record_bug(
         &RecordBugInput {
             project_key: String::new(),
-            summary: format!("台账走查缺陷：{error_type}"),
+            summary: summary.to_owned(),
             bug_desc: "描述".to_owned(),
             trigger_desc: "触发".to_owned(),
             expected: "预期".to_owned(),
             actual: "实际".to_owned(),
-            suspected: None,
+            suspected: suspected.map(str::to_owned),
             error_type: Some(error_type.to_owned()),
             recurrence_of: recurrence_of.map(str::to_owned),
-            source_task_id: None,
-            container_slug: None,
+            source_task_id: source_task_id.map(str::to_owned),
+            container_slug: source_task_id.map(|task| {
+                task.split('/').next().unwrap_or_default().to_owned()
+            }),
         },
         &SessionContext::default(),
     )
@@ -545,6 +560,9 @@ fn table_p1_scenario() -> Scenario {
             page.dialog()
                 .is_some_and(|bug_id| Some(bug_id) == expected_active_ids().first().map(String::as_str))
         }),
+        settle_dialog_open("行点击详情弹窗入场"),
+        Step::Keystrokes { text: "escape" },
+        settle_dialog_closed("Esc 收起详情弹窗再继续筛选"),
         Step::Snapshot("ledger-table-p1"),
         Step::Act {
             describe: "点击搜索框",
@@ -641,6 +659,272 @@ fn table_empty_scenario() -> Scenario {
     }
 }
 
+/// 弹窗夹具：链根（open，带疑似位置与首发任务）+ 复发一环（已修复，带提交哈希与
+/// 修复方案），经生产写径构造。
+fn build_dialog_fixture() -> Step {
+    Step::Act {
+        describe: "生产写径构造 Bug 详情弹窗夹具（链根 + 复发一环）",
+        action: Box::new(|_, _, _| {
+            let bugs = open_bug_service();
+            let root = record_rich(
+                &bugs,
+                "弹窗链根缺陷",
+                "race-condition",
+                Some("crates/forge-ui/src/pages/project/ledger.rs"),
+                Some("studio-project-ledger/2.5"),
+                None,
+            );
+            let child = record_rich(&bugs, "弹窗复发一环", "race-condition", None, None, Some(&root));
+            resolve(&bugs, &child, BugOutcome::Fixed);
+        }),
+    }
+}
+
+/// 夹具 bug id（按唯一摘要查内核 active 全量序）。
+fn fixture_bug_id(summary: &str) -> String {
+    let bugs = open_bug_service();
+    bugs.list_bugs(&ListBugsInput {
+        project_key: "",
+        status: &[],
+        search: None,
+        error_types: &[],
+        recurrence_only: None,
+        sort: BugListSort::Active,
+        offset: 0,
+        limit: None,
+    })
+    .expect("内核 active 全量清单")
+    .cards
+    .into_iter()
+    .find(|card| card.row.summary == summary)
+    .unwrap_or_else(|| panic!("夹具 {summary} 缺失"))
+    .row
+    .id
+}
+
+fn ledger_entity(studio: &forge_ui::Studio, _cx: &App) -> gpui_kit::Entity<LedgerPage> {
+    page_of(studio, PageId::Ledger)
+        .downcast::<LedgerPage>()
+        .expect("台账页视图类型不符")
+}
+
+/// 翻到目标 Bug 所在分页并等行出现在当前页窗口。
+fn row_steps(describe: &'static str, summary: &'static str) -> Vec<Step> {
+    vec![
+        Step::Act {
+            describe,
+            action: Box::new(move |studio, _, cx| {
+                let bug_id = fixture_bug_id(summary);
+                let entity = ledger_entity(studio.read(cx), cx);
+                entity.update(cx, |ledger, cx| {
+                    let ix = expected_active_ids()
+                        .iter()
+                        .position(|candidate| candidate == &bug_id)
+                        .unwrap_or_else(|| panic!("夹具 bug 应在 active 全量序：{bug_id}"));
+                    let page_no = u64::try_from(ix / 10).unwrap_or(0) + 1;
+                    if ledger.filter().page != page_no {
+                        ledger.go_to_page(page_no, cx);
+                    }
+                });
+            }),
+        },
+        settle_when("目标行出现在当前页窗口", move |studio, _, cx| {
+            let bug_id = fixture_bug_id(summary);
+            ledger_view(studio, cx)
+                .row_ids()
+                .iter()
+                .any(|candidate| candidate == &bug_id)
+        }),
+    ]
+}
+
+/// 点击当前页里目标 Bug 的行（行下标按页窗口实算）。
+fn click_bug_row(summary: &'static str) -> Step {
+    Step::Act {
+        describe: "点击目标 Bug 行",
+        action: Box::new(move |studio, window, cx| {
+            let bug_id = fixture_bug_id(summary);
+            let ix = ledger_view(studio.read(cx), cx)
+                .row_ids()
+                .iter()
+                .position(|candidate| candidate == &bug_id)
+                .unwrap_or_else(|| panic!("目标行应在当前页：{bug_id}"));
+            let row = window.find(eid(format!("ledger-bug-row-{ix}")));
+            let at = Anchor::At(row.bounds().center());
+            crate::harness::click(window, &at, cx);
+        }),
+    }
+}
+
+fn settle_dialog_open(describe: &'static str) -> Step {
+    settle_when(describe, |_, window, _| {
+        find_last(window, "detail-body").is_some()
+    })
+}
+
+/// 弹窗 surface bounds（入场过渡期快照 visible 可能为 false，几何在场即可判宽）。
+fn dialog_surface(window: &gpui_kit::Window) -> Option<Bounds<Pixels>> {
+    window
+        .find_all(eid("surface"))
+        .into_iter()
+        .next_back()
+        .map(|surface| surface.bounds())
+}
+
+fn settle_dialog_closed(describe: &'static str) -> Step {
+    settle_when(describe, |_, window, _| dialog_surface(window).is_none())
+}
+
+fn click_dialog_close() -> Step {
+    Step::Act {
+        describe: "点击弹窗 ×",
+        action: Box::new(|_, window, cx| {
+            assert!(
+                window
+                    .within(eid("surface"))
+                    .try_find(eid("close"))
+                    .is_some_and(|close| close.visible()),
+                "弹窗 × 按钮应在场"
+            );
+            let close = window.within(eid("surface")).find(eid("close"));
+            let at = Anchor::At(close.bounds().center());
+            crate::harness::click(window, &at, cx);
+        }),
+    }
+}
+
+/// 链根详情（ui-usage §1.3）：Wide 800 无 footer、元信息十行中文、链根「无 · 链根」
+/// 不可点、首发任务可点、正文四段有则显示；Esc 与 × 两条关闭路径仍有效。
+fn dialog_root_scenario() -> Scenario {
+    let mut steps = vec![build_dialog_fixture()];
+    steps.extend(nav_to_ledger());
+    steps.extend(row_steps("翻到链根所在分页", "弹窗链根缺陷"));
+    steps.extend([
+        click_bug_row("弹窗链根缺陷"),
+        settle_dialog_open("链根详情弹窗入场"),
+        Step::ExpectState(Box::new(|studio, window, cx| {
+            let page = ledger_view(studio, cx);
+            let detail = page.detail().expect("链根详情已装载");
+            let row = &detail.card.row;
+            let bug_id = row.id.clone();
+            assert_eq!(page.dialog(), Some(bug_id.as_str()), "弹窗 target = 链根");
+            assert!(row.recurrence_of.is_none(), "夹具链根应无前序");
+            let surface = dialog_surface(window).expect("弹窗 surface 应在场");
+            let width = surface.size.width.as_f32();
+            assert!(
+                (795.0..=805.0).contains(&width),
+                "详情弹窗应宽 800：实测 {width}"
+            );
+            for ix in 0..10 {
+                assert!(
+                    window.find(eid(format!("detail-key-{ix}"))).visible(),
+                    "元信息第 {ix} 行键应在场"
+                );
+                assert!(
+                    window.find(eid(format!("detail-value-{ix}"))).visible(),
+                    "元信息第 {ix} 行值应在场"
+                );
+            }
+            assert!(window.find(eid("detail-headline")).visible(), "摘要标题行应在场");
+            assert!(
+                window.find(eid("detail-link-1")).visible(),
+                "首发任务应为可点链接"
+            );
+            assert!(
+                window.try_find(eid("detail-link-3")).is_none(),
+                "链根前序「无 · 链根」不应可点"
+            );
+            for ix in 0..4 {
+                assert!(
+                    window.find(eid(format!("detail-section-{ix}"))).visible(),
+                    "链根正文第 {ix} 段应在场（描述/复现/预期/实际）"
+                );
+            }
+            assert!(
+                window.try_find(eid("detail-section-4")).is_none(),
+                "链根未修复不应显示修复方案段"
+            );
+            assert!(
+                window.try_find(eid("detail-action")).is_none(),
+                "详情弹窗不应有 footer 动作"
+            );
+        })),
+        Step::Snapshot("ledger-dialog-root"),
+        Step::Keystrokes { text: "escape" },
+        settle_dialog_closed("Esc 关闭弹窗（关闭路径仍有效）"),
+        click_bug_row("弹窗链根缺陷"),
+        settle_dialog_open("链根详情弹窗重开"),
+        click_dialog_close(),
+        settle_dialog_closed("× 关闭弹窗（关闭路径仍有效）"),
+    ]);
+    scenario_at(WALKTHROUGH_SIZE, "ledger-dialog-root", steps)
+}
+
+/// 复发环详情：前序 Bug pill 可点，点击后同弹窗换 target 到链根（缓存命中不重拉）。
+fn dialog_chain_scenario() -> Scenario {
+    let mut steps = vec![build_dialog_fixture()];
+    steps.extend(nav_to_ledger());
+    steps.extend(row_steps("翻到复发环所在分页", "弹窗复发一环"));
+    steps.extend([
+        click_bug_row("弹窗复发一环"),
+        settle_dialog_open("复发环详情弹窗入场"),
+        Step::ExpectState(Box::new(|studio, window, cx| {
+            let page = ledger_view(studio, cx);
+            let detail = page.detail().expect("复发环详情已装载");
+            assert!(
+                detail.card.row.recurrence_of.as_deref()
+                    == Some(fixture_bug_id("弹窗链根缺陷").as_str()),
+                "夹具前序应指向链根"
+            );
+            assert_eq!(
+                detail.card.row.fix_approach.as_deref(),
+                Some("夹具修复方案"),
+                "夹具已修复应带修复方案"
+            );
+            assert!(
+                window.find(eid("detail-link-3")).visible(),
+                "非链根前序 pill 应可点"
+            );
+            assert!(
+                window.find(eid("detail-section-4")).visible(),
+                "已修复应显示修复方案段"
+            );
+        })),
+        Step::Snapshot("ledger-dialog-chain"),
+        click("前序 Bug pill", id("detail-link-3")),
+        settle_when("同弹窗换 target 到链根", |studio, window, cx| {
+            let root_id = fixture_bug_id("弹窗链根缺陷");
+            let page = ledger_view(studio, cx);
+            page.dialog() == Some(root_id.as_str())
+                && page
+                    .detail()
+                    .is_some_and(|detail| detail.card.row.id == root_id)
+                && dialog_surface(window).is_some()
+        }),
+        Step::ExpectState(Box::new(|studio, window, cx| {
+            let page = ledger_view(studio, cx);
+            let detail = page.detail().expect("链根详情已装载");
+            let root_id = fixture_bug_id("弹窗链根缺陷");
+            assert_eq!(
+                detail.card.row.id, root_id,
+                "点击前序 pill 后详情应为链根"
+            );
+            assert!(
+                detail.card.row.recurrence_of.is_none(),
+                "换 target 后为链根（无前序）"
+            );
+            assert!(
+                window.try_find(eid("detail-link-3")).is_none(),
+                "换 target 后链根前序不可点"
+            );
+        })),
+        Step::Snapshot("ledger-dialog-chain-root"),
+        Step::Keystrokes { text: "escape" },
+        settle_dialog_closed("场景收尾关闭弹窗"),
+    ]);
+    scenario_at(WALKTHROUGH_SIZE, "ledger-dialog-chain", steps)
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![
         charts_scenario(),
@@ -650,6 +934,8 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         multiselect_scenario(),
         table_p1_scenario(),
         table_p2_scenario(),
+        dialog_root_scenario(),
+        dialog_chain_scenario(),
         table_empty_scenario(),
     ]
 }
