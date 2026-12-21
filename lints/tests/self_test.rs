@@ -537,3 +537,34 @@ fn comment_density_end_to_end_ignores_strings_and_catches_doc_comment_bloat() {
     assert_eq!(diags[0].rule, COMMENT_DENSITY);
     assert_eq!(diags[0].location, "crates/demo/src/bad.rs");
 }
+
+#[test]
+fn mojibake_replacement_char_is_rejected() {
+    let diag = forge_lints::comment_density::mojibake_diagnostic(
+        "crates/x/src/a.rs",
+        "fn f() {} // \u{FFFD}\u{FFFD}",
+    )
+    .expect("U+FFFD 应报乱码");
+    assert_eq!(diag.rule, forge_lints::comment_density::MOJIBAKE);
+}
+
+#[test]
+fn mojibake_gbk_misdecoded_marker_is_rejected() {
+    let diag = forge_lints::comment_density::mojibake_diagnostic(
+        "crates/x/tests/fixture.rs",
+        "// 鏍囬: 杈涘害銆傜姸鎬",
+    )
+    .expect("GBK 误解码特征串应报乱码");
+    assert!(diag.location.ends_with("fixture.rs"));
+}
+
+#[test]
+fn proper_chinese_text_passes_mojibake_check() {
+    assert!(
+        forge_lints::comment_density::mojibake_diagnostic(
+            "crates/x/src/lib.rs",
+            "//! 文档根：规格、探针、圆桌纪要。\nfn main() {}"
+        )
+        .is_none()
+    );
+}

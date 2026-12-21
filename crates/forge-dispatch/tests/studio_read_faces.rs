@@ -1,4 +1,4 @@
-//! studio_read 闂ㄩ潰闆嗘垚娴嬭瘯锛歵rait 娉ㄥ叆褰㈡€佷笌 typed 鍏ュ弬鎷掓敹璇箟锛堝叏璧?crate 鍏紑闈級銆?
+//! studio_read 门面集成测试：trait 注入形态、与 typed 入参拒收语义（全走 crate 公开面）。
 use forge_dispatch::studio_read::*;
 use serde::Deserialize;
 

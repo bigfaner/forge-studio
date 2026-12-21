@@ -8,6 +8,40 @@ use serde::Deserialize;
 use crate::Diagnostic;
 
 pub const COMMENT_DENSITY: &str = "comment-density";
+pub const MOJIBAKE: &str = "mojibake";
+
+/// UTF-8 被按 GBK 误解码后的典型特征串：正常中文里几乎不出现的连续组合。
+const MOJIBAKE_MARKERS: [&str; 8] = ["鈥", "锟", "鏍", "涓", "銆", "鐨", "鍦", "璇"];
+
+// 规则自身与它的用例必须写出特征串字面量，只能按路径豁免。
+const MARKER_DEFINITION_FILES: [&str; 2] =
+    ["lints/src/comment_density.rs", "lints/tests/self_test.rs"];
+
+fn is_marker_definition_file(rel: &str) -> bool {
+    MARKER_DEFINITION_FILES.contains(&rel)
+}
+
+/// 乱码检测：替换字符，或 GBK 误解码特征串。成因是文件被按错误编码读入又写回。
+#[must_use]
+pub fn mojibake_diagnostic(rel_path: &str, text: &str) -> Option<Diagnostic> {
+    let marker = text
+        .chars()
+        .any(|ch| ch == '\u{FFFD}')
+        .then_some("\u{FFFD}")
+        .or_else(|| {
+            MOJIBAKE_MARKERS
+                .iter()
+                .find(|m| text.contains(**m))
+                .copied()
+        })?;
+    Some(Diagnostic {
+        rule: MOJIBAKE,
+        location: rel_path.to_owned(),
+        message: format!("文件含乱码特征串 {marker:?}（UTF-8 被按 GBK 读写）"),
+        note: Some("统计口径：U+FFFD 替换字符，或 GBK 误解码特征串".to_owned()),
+        help: "用 edit / write 工具按 UTF-8 重写该文件；不要用 shell 命令整文件重写源码（见 docs/conventions/windows.md）".to_owned(),
+    })
+}
 
 const INLINE_COMMENT_RULE: &str = "id: comment\nlanguage: Rust\nrule:\n  any:\n    - kind: line_comment\n    - kind: block_comment\n";
 
@@ -102,6 +136,12 @@ pub fn check_comment_density(
         let spans = spans_by_file.get(&rel).map_or(&[][..], Vec::as_slice);
         let stats = count_comment_lines(&text, spans);
         if let Some(diag) = diagnostic_for_stats(&rel, stats) {
+            diagnostics.push(diag);
+        }
+        if is_marker_definition_file(&rel) {
+            continue;
+        }
+        if let Some(diag) = mojibake_diagnostic(&rel, &text) {
             diagnostics.push(diag);
         }
     }
