@@ -214,19 +214,8 @@ pub static PAGES: LazyLock<Vec<PageEntry>> = LazyLock::new(|| {
         },
         PageEntry {
             meta: PageMeta {
-                id: PageId::Skills,
-                order: 10,
-                label: "技能",
-                icon: NavIcon::Skills,
-                group: PageGroup::Main,
-                selection: Some(SelectionKind::Skill),
-            },
-            build: |window, cx, seed| mount(skills_page::build, window, cx, seed),
-        },
-        PageEntry {
-            meta: PageMeta {
                 id: PageId::Experts,
-                order: 20,
+                order: 10,
                 label: "专家团",
                 icon: NavIcon::Experts,
                 group: PageGroup::Main,
@@ -236,14 +225,25 @@ pub static PAGES: LazyLock<Vec<PageEntry>> = LazyLock::new(|| {
         },
         PageEntry {
             meta: PageMeta {
-                id: PageId::Integration,
+                id: PageId::Skills,
+                order: 20,
+                label: "技能",
+                icon: NavIcon::Skills,
+                group: PageGroup::Main,
+                selection: Some(SelectionKind::Skill),
+            },
+            build: |window, cx, seed| mount(skills_page::build, window, cx, seed),
+        },
+        PageEntry {
+            meta: PageMeta {
+                id: PageId::Hooks,
                 order: 30,
-                label: "Agent 集成",
-                icon: NavIcon::Integrations,
+                label: "Hooks",
+                icon: NavIcon::Hooks,
                 group: PageGroup::Main,
                 selection: None,
             },
-            build: |window, cx, seed| mount(integration_page::build, window, cx, seed),
+            build: |window, cx, seed| mount(hooks_page::build, window, cx, seed),
         },
         PageEntry {
             meta: PageMeta {
@@ -258,14 +258,14 @@ pub static PAGES: LazyLock<Vec<PageEntry>> = LazyLock::new(|| {
         },
         PageEntry {
             meta: PageMeta {
-                id: PageId::Hooks,
+                id: PageId::Integration,
                 order: 50,
-                label: "Hooks",
-                icon: NavIcon::Hooks,
+                label: "Agent 集成",
+                icon: NavIcon::Integrations,
                 group: PageGroup::Main,
                 selection: None,
             },
-            build: |window, cx, seed| mount(hooks_page::build, window, cx, seed),
+            build: |window, cx, seed| mount(integration_page::build, window, cx, seed),
         },
     ]
 });
@@ -274,6 +274,33 @@ pub static PAGES: LazyLock<Vec<PageEntry>> = LazyLock::new(|| {
 pub struct PageGrouping {
     pub group: PageGroup,
     pub pages: Vec<&'static PageEntry>,
+}
+
+impl PageGrouping {
+    /// 侧栏入口序列：项目组收敛为组首一枚入口，主导航组逐页独立。
+    #[must_use]
+    pub fn sidebar_entries(&self) -> &[&'static PageEntry] {
+        match self.group {
+            PageGroup::Project => &self.pages[..1],
+            PageGroup::Main => &self.pages,
+        }
+    }
+
+    #[must_use]
+    pub fn entry_label(&self, entry: &PageEntry) -> &'static str {
+        match self.group {
+            PageGroup::Project => self.group.label(),
+            PageGroup::Main => entry.meta.label,
+        }
+    }
+
+    #[must_use]
+    pub fn highlights(&self, entry: &PageEntry, current: PageId) -> bool {
+        match self.group {
+            PageGroup::Project => self.pages.iter().any(|page| page.meta.id == current),
+            PageGroup::Main => entry.meta.id == current,
+        }
+    }
 }
 
 #[must_use]
@@ -358,13 +385,64 @@ mod tests {
         assert_eq!(
             main,
             vec![
-                PageId::Skills,
                 PageId::Experts,
-                PageId::Integration,
+                PageId::Skills,
+                PageId::Hooks,
                 PageId::Mcp,
-                PageId::Hooks
+                PageId::Integration
             ]
         );
+    }
+
+    #[test]
+    fn main_group_sidebar_entries_match_ui_usage_order() {
+        let main = grouped_pages()
+            .into_iter()
+            .find(|group| group.group == PageGroup::Main)
+            .expect("主导航组注册");
+        let ids: Vec<PageId> = main
+            .sidebar_entries()
+            .iter()
+            .map(|entry| entry.meta.id)
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                PageId::Experts,
+                PageId::Skills,
+                PageId::Hooks,
+                PageId::Mcp,
+                PageId::Integration
+            ]
+        );
+    }
+
+    #[test]
+    fn project_group_sidebar_collapses_to_one_entry() {
+        let project = grouped_pages()
+            .into_iter()
+            .find(|group| group.group == PageGroup::Project)
+            .expect("项目组注册");
+        assert_eq!(project.sidebar_entries().len(), 1);
+        assert_eq!(project.sidebar_entries()[0].meta.id, PageId::Overview);
+        assert_eq!(
+            project.entry_label(project.sidebar_entries()[0]),
+            "项目管理"
+        );
+        assert!(project.highlights(project.sidebar_entries()[0], PageId::Ledger));
+        assert!(!project.highlights(project.sidebar_entries()[0], PageId::Experts));
+    }
+
+    #[test]
+    fn main_group_highlights_only_the_current_entry() {
+        let main = grouped_pages()
+            .into_iter()
+            .find(|group| group.group == PageGroup::Main)
+            .expect("主导航组注册");
+        let entries = main.sidebar_entries();
+        assert!(main.highlights(entries[0], PageId::Experts));
+        assert!(!main.highlights(entries[0], PageId::Skills));
+        assert_eq!(main.entry_label(entries[0]), "专家团");
     }
 
     #[test]
@@ -374,7 +452,7 @@ mod tests {
         assert_eq!(groups[0].group, PageGroup::Project);
         assert_eq!(groups[0].pages[0].meta.id, PageId::Overview);
         assert_eq!(groups[1].group, PageGroup::Main);
-        assert_eq!(groups[1].pages[0].meta.id, PageId::Skills);
+        assert_eq!(groups[1].pages[0].meta.id, PageId::Experts);
     }
 
     #[test]

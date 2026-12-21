@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
+use gpui_kit::component::Collapsible;
 use gpui_kit::component::TitleBar;
 use gpui_kit::component::badge::Badge;
 use gpui_kit::component::button::Button;
@@ -9,7 +10,9 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
-use gpui_kit::component::sidebar::{Sidebar, SidebarCollapsible, SidebarMenu, SidebarMenuItem};
+use gpui_kit::component::sidebar::{
+    Sidebar, SidebarCollapsible, SidebarItem, SidebarMenu, SidebarMenuItem,
+};
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -587,16 +590,17 @@ impl Studio {
                         .bg(theme.border),
                 );
             }
-            let entry = group.pages[0];
-            let page = entry.meta.id;
-            rail = rail.child(Self::render_rail_button(
-                rail_button_id(group.group, entry.meta.order),
-                entry.meta.icon,
-                group.pages.iter().any(|entry| entry.meta.id == current),
-                group_badge(group.group, badge),
-                cx.listener(move |studio, _, _, _| studio.current = page),
-                cx,
-            ));
+            for entry in group.sidebar_entries() {
+                let page = entry.meta.id;
+                rail = rail.child(Self::render_rail_button(
+                    rail_button_id(group.group, entry.meta.order),
+                    entry.meta.icon,
+                    group.highlights(entry, current),
+                    group_badge(group.group, badge),
+                    cx.listener(move |studio, _, _, _| studio.current = page),
+                    cx,
+                ));
+            }
         }
         rail.child(div().flex_1())
             .child(div().flex().items_center().justify_center().child(footer))
@@ -610,27 +614,35 @@ impl Studio {
         sidebar_width: f32,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let mut menu = SidebarMenu::new();
+        let mut project_menu = SidebarMenu::new();
+        let mut main_menu = SidebarMenu::new();
         for group in groups {
-            let entry = group.pages[0];
-            let page = entry.meta.id;
-            let mut item = SidebarMenuItem::new(entry.meta.label)
-                .id(SharedString::from(format!("nav-{}", entry.meta.order)))
-                .icon(Icon::new(entry.meta.icon))
-                .active(group.pages.iter().any(|entry| entry.meta.id == current))
-                .on_click(cx.listener(move |studio, _, _, _| studio.current = page));
-            let group_badge = group_badge(group.group, badge);
-            if group_badge > 0 {
-                item = item.suffix(move |_, _| nav_badge(group_badge));
+            for entry in group.sidebar_entries() {
+                let page = entry.meta.id;
+                let mut item = SidebarMenuItem::new(group.entry_label(entry))
+                    .id(SharedString::from(format!("nav-{}", entry.meta.order)))
+                    .icon(Icon::new(entry.meta.icon))
+                    .active(group.highlights(entry, current))
+                    .on_click(cx.listener(move |studio, _, _, _| studio.current = page));
+                let entry_badge = group_badge(group.group, badge);
+                if entry_badge > 0 {
+                    item = item.suffix(move |_, _| nav_badge(entry_badge));
+                }
+                if group.group == PageGroup::Project {
+                    project_menu = project_menu.child(item);
+                } else {
+                    main_menu = main_menu.child(item);
+                }
             }
-            menu = menu.child(item);
         }
         Sidebar::new("studio-sidebar")
             .collapsible(SidebarCollapsible::Icon)
             .collapsed(false)
             .w(px(sidebar_width))
             .footer(footer)
-            .child(menu)
+            .child(NavItem::Menu(Box::new(project_menu)))
+            .child(NavItem::Separator)
+            .child(NavItem::Menu(Box::new(main_menu)))
     }
 
     fn render_status_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -907,6 +919,51 @@ fn nav_badge(count: usize) -> Badge {
         .max(99)
         .color(dot_color(DOT_AMBER))
         .small()
+}
+
+/// `Sidebar` 内容只收 `SidebarItem`：菜单与组分隔线打包成单一项型注入。
+#[derive(Clone)]
+enum NavItem {
+    Menu(Box<SidebarMenu>),
+    Separator,
+}
+
+impl Collapsible for NavItem {
+    fn collapsed(self, collapsed: bool) -> Self {
+        match self {
+            Self::Menu(menu) => Self::Menu(Box::new(menu.collapsed(collapsed))),
+            Self::Separator => Self::Separator,
+        }
+    }
+
+    fn is_collapsed(&self) -> bool {
+        match self {
+            Self::Menu(menu) => menu.is_collapsed(),
+            Self::Separator => false,
+        }
+    }
+}
+
+impl SidebarItem for NavItem {
+    fn render(
+        self,
+        id: impl Into<ElementId>,
+        window: &mut Window,
+        cx: &mut gpui_kit::App,
+    ) -> impl IntoElement {
+        match self {
+            Self::Menu(menu) => menu.render(id, window, cx).into_any_element(),
+            Self::Separator => div()
+                .id(id.into())
+                .test_support()
+                .mx(px(10.))
+                .my(px(4.))
+                .h(px(1.))
+                .rounded_full()
+                .bg(cx.theme().border)
+                .into_any_element(),
+        }
+    }
 }
 
 impl Render for Studio {

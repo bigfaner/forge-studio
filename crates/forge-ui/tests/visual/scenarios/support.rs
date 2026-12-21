@@ -232,7 +232,7 @@ pub(super) const WALKTHROUGH_SIZE: Size<Pixels> = Size {
 };
 
 /// 导航到目标页：与图标栏点击同语义（open_page，不记导航栈）。
-/// 首屏落页是概览，访问其他页的走查场景须以此步开头。
+/// 仅用于场景中途的跨页跳转；到达场景首屏页一律经侧栏入口点击。
 pub(super) fn goto_page(page: PageId) -> Step {
     Step::Act {
         describe: "导航到目标页",
@@ -243,12 +243,43 @@ pub(super) fn goto_page(page: PageId) -> Step {
     }
 }
 
-/// 一组场景共用同一目标页：逐场景在首步前插入导航。
+fn sidebar_order(page: PageId) -> u32 {
+    forge_ui::pages::PAGES
+        .iter()
+        .find(|entry| entry.meta.id == page)
+        .unwrap_or_else(|| panic!("页面 {page:?} 未注册"))
+        .meta
+        .order
+}
+
+/// 展开侧栏入口锚：行 id = NamedChild(nav-<order>, 菜单序)，
+/// 菜单序 2 = Sidebar 内容第三项（项目组菜单 · 分隔 · 主导航菜单）。
+pub(super) fn nav_entry(order: u32) -> Anchor {
+    Anchor::By(ElementId::NamedChild(
+        std::sync::Arc::new(ElementId::from(SharedString::from(format!("nav-{order}")))),
+        "2".into(),
+    ))
+}
+
+/// 点击展开侧栏入口并等待切页收敛（真实点击，不经 open_page 直开）。
+pub(super) fn click_sidebar(page: PageId) -> Vec<Step> {
+    vec![
+        click("侧栏入口", nav_entry(sidebar_order(page))),
+        Step::Settle {
+            describe: "侧栏切页收敛",
+            until: Box::new(move |studio, _, _| studio.current_page() == page),
+        },
+    ]
+}
+
+/// 一组场景共用同一目标页：逐场景在首步前插入侧栏入口点击。
 pub(super) fn scenarios_on(page: PageId, scenarios: Vec<Scenario>) -> Vec<Scenario> {
     scenarios
         .into_iter()
         .map(|mut scenario| {
-            scenario.steps.insert(0, goto_page(page));
+            for (ix, step) in click_sidebar(page).into_iter().enumerate() {
+                scenario.steps.insert(ix, step);
+            }
             scenario
         })
         .collect()

@@ -131,14 +131,6 @@ pub(crate) fn id(name: &'static str) -> Anchor {
     Anchor::By(ElementId::from(name))
 }
 
-#[must_use]
-pub(crate) fn nav(name: &'static str) -> Anchor {
-    Anchor::By(ElementId::NamedChild(
-        std::sync::Arc::new(ElementId::from(name)),
-        "0".into(),
-    ))
-}
-
 pub(crate) fn segment(bar: &'static str, index: usize) -> Anchor {
     Anchor::Segment { bar, index }
 }
