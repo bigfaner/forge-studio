@@ -80,6 +80,27 @@ impl StudioReader for StubReader {
             detail: "stub".into(),
         })
     }
+
+    fn bug_stats(&self, _input: &BugStatsInput) -> Result<BugStats, ReadError> {
+        Err(ReadError::InvalidField {
+            on: BugStatsInput::NAME,
+            detail: "stub".into(),
+        })
+    }
+
+    fn bug_list(&self, _input: &ListBugsInput) -> Result<BugListPage, ReadError> {
+        Err(ReadError::InvalidField {
+            on: ListBugsInput::NAME,
+            detail: "stub".into(),
+        })
+    }
+
+    fn bug_detail(&self, _input: &BugIdInput) -> Result<GetBugResponse, ReadError> {
+        Err(ReadError::InvalidField {
+            on: BugIdInput::NAME,
+            detail: "stub".into(),
+        })
+    }
 }
 
 #[test]

@@ -1,9 +1,10 @@
-//! UI 面读模型门面（spec G5）：trait 十方法，每方法一次调用装配一个区块。
+//! UI 面读模型门面（spec G5）：trait 十三方法，每方法一次调用装配一个区块。
 //! `SqliteStudioReader` 为生产组合根：独立只读连接池（不与写事务共用 SharedConn），
 //! 页面经构造参数注入 `Arc<dyn StudioReader>`。
 
 pub mod ac_projection;
 pub mod attempts;
+pub mod bugs;
 pub mod milestone;
 pub mod overview;
 pub mod roadmap;
@@ -14,15 +15,17 @@ pub mod tree;
 pub mod types;
 pub mod workers;
 
+pub use forge_project::{BugListPage, BugStats, GetBugResponse};
 pub use types::{
-    AcEvidence, AcNode, AcTaskRef, AttemptPage, AttemptPageInput, AttemptRow, BugCard,
-    CheckpointMetrics, DocRef, GoalNode, HistoryRow, Inspector, MilestoneHead, MilestoneModuleAc,
-    MilestoneNode, MilestoneView, MilestoneViewInput, MilestoneXray, ModuleAc, OverviewInput,
-    OverviewSummary, ProjectInput, ProjectStatus, ProjectTree, ProjectTreeInput, ReadError,
-    RoadmapHead, RoadmapNode, RoadmapXray, RoadmapXrayInput, ShellStatus, ShellStatusInput,
-    SpecCard, SpecCardPage, SpecCardsInput, SpecDetailCard, SpecDetailHead, SpecDetailInput,
-    SpecKpi, SpecNode, SpecProgress, SpecXray, StudioReadInput, TaskCard, TaskXray, TraceEvent,
-    WorkerCard, WorkerDetail, WorkerDetailInput, XrayCounts, parse_input,
+    AcEvidence, AcNode, AcTaskRef, AttemptPage, AttemptPageInput, AttemptRow, BugCard, BugIdInput,
+    BugSort, BugStatsInput, CheckpointMetrics, DocRef, GoalNode, HistoryRow, Inspector,
+    ListBugsInput, MilestoneHead, MilestoneModuleAc, MilestoneNode, MilestoneView,
+    MilestoneViewInput, MilestoneXray, ModuleAc, OverviewInput, OverviewSummary, ProjectInput,
+    ProjectStatus, ProjectTree, ProjectTreeInput, ReadError, RoadmapHead, RoadmapNode, RoadmapXray,
+    RoadmapXrayInput, ShellStatus, ShellStatusInput, SpecCard, SpecCardPage, SpecCardsInput,
+    SpecDetailCard, SpecDetailHead, SpecDetailInput, SpecKpi, SpecNode, SpecProgress, SpecXray,
+    StudioReadInput, TaskCard, TaskXray, TraceEvent, WorkerCard, WorkerDetail, WorkerDetailInput,
+    XrayCounts, parse_input,
 };
 
 use std::collections::HashMap;
@@ -50,6 +53,9 @@ pub trait StudioReader {
     fn active_workers(&self, input: &ProjectInput) -> Result<Vec<WorkerCard>, ReadError>;
     fn worker_detail(&self, input: &WorkerDetailInput) -> Result<WorkerDetail, ReadError>;
     fn list_attempts(&self, input: &AttemptPageInput) -> Result<AttemptPage, ReadError>;
+    fn bug_stats(&self, input: &BugStatsInput) -> Result<BugStats, ReadError>;
+    fn bug_list(&self, input: &ListBugsInput) -> Result<BugListPage, ReadError>;
+    fn bug_detail(&self, input: &BugIdInput) -> Result<GetBugResponse, ReadError>;
 }
 
 pub struct SqliteStudioReader {
@@ -167,6 +173,18 @@ impl StudioReader for SqliteStudioReader {
         self.with_conn(|conn| {
             attempts::list_attempts(conn, &input.project_key, input.offset, input.limit)
         })
+    }
+
+    fn bug_stats(&self, input: &BugStatsInput) -> Result<BugStats, ReadError> {
+        self.with_conn(|conn| bugs::bug_stats(conn, input))
+    }
+
+    fn bug_list(&self, input: &ListBugsInput) -> Result<BugListPage, ReadError> {
+        self.with_conn(|conn| bugs::bug_list(conn, input))
+    }
+
+    fn bug_detail(&self, input: &BugIdInput) -> Result<GetBugResponse, ReadError> {
+        self.with_conn(|conn| bugs::bug_detail(conn, input))
     }
 }
 

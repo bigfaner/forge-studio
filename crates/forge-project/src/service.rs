@@ -404,40 +404,57 @@ impl BugService {
 
     pub fn list_bugs(&self, input: &ListBugsInput) -> Result<BugListPage, ProjectError> {
         let conn = self.lock_conn()?;
-        let rows = crate::repos::list_bugs_by_status(&conn, input.project_key, input.status)?;
-        Ok(list_page_from_rows(&rows, input))
+        list_bugs(&conn, input)
     }
 
     pub fn bug_stats(&self, input: &BugStatsInput) -> Result<BugStats, ProjectError> {
         let conn = self.lock_conn()?;
-        let rows = crate::repos::list_bugs_by_project(&conn, input.project_key)?;
-        Ok(bug_stats_from_rows(&rows, input))
+        bug_stats(&conn, input)
     }
 
     pub fn get_bug(&self, bug_id: &str) -> Result<GetBugResponse, ProjectError> {
         let conn = self.lock_conn()?;
-        let row = crate::repos::get_bug_by_id(&conn, bug_id)?.ok_or(ProjectError::BugNotFound {
-            bug_id: bug_id.to_owned(),
-        })?;
-        let rows = crate::repos::list_bugs_by_project(&conn, &row.project_key)?;
-        let chain = build_bug_chain_context(&rows, &row.id).map(|ctx| BugChainContext {
-            entries: ctx.entries.into_iter().map(|row| BugCard { row }).collect(),
-            current_index: ctx.current_index,
-            length: ctx.length,
-            root_bug_id: ctx.root_bug_id,
-        });
-        let revisions = crate::repos::list_revisions(&conn, &row.id)?
-            .into_iter()
-            .map(revision_from_row)
-            .collect::<Result<Vec<_>, ProjectError>>()?;
-        let duplicate_target_closed = duplicate_target_closed_state(&conn, &row)?;
-        Ok(GetBugResponse {
-            card: BugCard { row },
-            chain,
-            revisions,
-            duplicate_target_closed,
-        })
+        get_bug(&conn, bug_id)
     }
+}
+
+/// 只读读函数（接 `&Connection`）：`BugService` 三读方法与外部读模型门面的
+/// 单源实现，筛选 / 排序 / 复发链逻辑只在这里。
+pub fn list_bugs(
+    conn: &Connection,
+    input: &ListBugsInput<'_>,
+) -> Result<BugListPage, ProjectError> {
+    let rows = crate::repos::list_bugs_by_status(conn, input.project_key, input.status)?;
+    Ok(list_page_from_rows(&rows, input))
+}
+
+pub fn bug_stats(conn: &Connection, input: &BugStatsInput<'_>) -> Result<BugStats, ProjectError> {
+    let rows = crate::repos::list_bugs_by_project(conn, input.project_key)?;
+    Ok(bug_stats_from_rows(&rows, input))
+}
+
+pub fn get_bug(conn: &Connection, bug_id: &str) -> Result<GetBugResponse, ProjectError> {
+    let row = crate::repos::get_bug_by_id(conn, bug_id)?.ok_or(ProjectError::BugNotFound {
+        bug_id: bug_id.to_owned(),
+    })?;
+    let rows = crate::repos::list_bugs_by_project(conn, &row.project_key)?;
+    let chain = build_bug_chain_context(&rows, &row.id).map(|ctx| BugChainContext {
+        entries: ctx.entries.into_iter().map(|row| BugCard { row }).collect(),
+        current_index: ctx.current_index,
+        length: ctx.length,
+        root_bug_id: ctx.root_bug_id,
+    });
+    let revisions = crate::repos::list_revisions(conn, &row.id)?
+        .into_iter()
+        .map(revision_from_row)
+        .collect::<Result<Vec<_>, ProjectError>>()?;
+    let duplicate_target_closed = duplicate_target_closed_state(conn, &row)?;
+    Ok(GetBugResponse {
+        card: BugCard { row },
+        chain,
+        revisions,
+        duplicate_target_closed,
+    })
 }
 
 struct ReadFilter<'a> {

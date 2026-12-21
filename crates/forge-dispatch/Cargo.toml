@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 forge-db.workspace = true
 forge-infra.workspace = true
+forge-project.workspace = true
 forge-spec.workspace = true
 forge-task.workspace = true
 rusqlite.workspace = true

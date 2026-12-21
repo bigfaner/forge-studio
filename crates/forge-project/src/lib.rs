@@ -16,5 +16,5 @@ pub use repos::{BugRevisionRow, BugRow, BugStatus, CloseKind, ProjectRow};
 pub use service::{
     BugChainContext, BugErrorTypeAggregate, BugOutcome, BugRevision, BugService, BugStats,
     BugStatsInput, GetBugResponse, ListBugsInput, RecordBugInput, RecordBugResult, RecurrenceSplit,
-    ResolveBugInput, SessionContext, UpdateBugInput,
+    ResolveBugInput, SessionContext, UpdateBugInput, bug_stats, get_bug, list_bugs,
 };

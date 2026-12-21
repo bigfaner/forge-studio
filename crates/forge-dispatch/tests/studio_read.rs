@@ -1,6 +1,7 @@
-//! studio_read 十读模型集成测：真实临时库（四域）+ 小规模夹具，逐读模型断言
+//! studio_read 十三读模型集成测：真实临时库（五域）+ 小规模夹具，逐读模型断言
 //! 字段齐全、固定排序与分页 total；attempt 流经生产写径造数（claim_step →
-//! worker_started → submit），Bug 行因 forge-project 边不可达按 tree_source 先例直插。
+//! worker_started → submit），既有 Bug 行夹具沿用直插先例，bug 台账三面
+//! 经 BugService 写径（record_bug / resolve_bug）造数并与同库同参读面对齐。
 
 #![expect(clippy::expect_used, reason = "集成测试夹具：expect 失败即测试失败")]
 #![expect(clippy::panic, reason = "集成测试断言失败以 panic 表达")]
@@ -12,9 +13,10 @@ use chrono::{DateTime, Utc};
 use forge_dispatch::claim::{ClaimReceipt, ClaimStepInput, claim_step};
 use forge_dispatch::events::{DispatchAppend, EventLog, EventType};
 use forge_dispatch::studio_read::{
-    AttemptPageInput, BugCard, OverviewInput, ProjectInput, ProjectTreeInput, ReadError,
-    RoadmapXrayInput, ShellStatusInput, SpecCardsInput, SpecDetailInput, SqliteStudioReader,
-    StudioReadInput, StudioReader, WorkerDetailInput, awaiting_items,
+    AttemptPageInput, BugCard, BugIdInput, BugSort, BugStatsInput, ListBugsInput, OverviewInput,
+    ProjectInput, ProjectTreeInput, ReadError, RoadmapXrayInput, ShellStatusInput, SpecCardsInput,
+    SpecDetailInput, SqliteStudioReader, StudioReadInput, StudioReader, WorkerDetailInput,
+    awaiting_items,
 };
 use forge_infra::ports::Clock;
 use forge_spec::doc_writer::FsDocWriter;
@@ -56,8 +58,8 @@ fn lock(shared: &forge_db::SharedConn) -> std::sync::MutexGuard<'_, rusqlite::Co
 
 /// project_bugs 列清单单一来源：建表 DDL、PRAGMA 守卫断言与全列回读夹具都从
 /// 这份清单生成，测试内不再有第二份 schema 手抄。列名与列序镜像 forge-project
-/// `project_bugs` 迁移的 v2 形制（布尔位 = NOT NULL）；依赖方向上 forge-dispatch
-/// 无 forge-project 边，schema 权威仍在 forge-project 迁移本身。
+/// `project_bugs` 迁移的 v2 形制（布尔位 = NOT NULL）；schema 权威在
+/// forge-project 迁移本身，读模型镜像漂移由 parity 测试拦截。
 const PROJECT_BUGS_COLUMNS: [(&str, bool); 27] = [
     ("id", true),
     ("project_key", true),
@@ -88,7 +90,7 @@ const PROJECT_BUGS_COLUMNS: [(&str, bool); 27] = [
     ("updated_at", true),
 ];
 
-/// project 域表在 forge-dispatch 无 service 面（无 forge-project 边），
+/// project 域表在 forge-dispatch 无 service 面（bug 三面经 forge-project 读函数），
 /// 建表 DDL 由 PROJECT_BUGS_COLUMNS 生成（tree_source seed_project_row 同先例）。
 fn seed_bug_table(conn: &rusqlite::Connection) {
     let columns = PROJECT_BUGS_COLUMNS
@@ -1392,4 +1394,365 @@ impl StudioReader for CountingReader {
         self.record(AttemptPageInput::NAME);
         self.inner.list_attempts(input)
     }
+
+    fn bug_stats(
+        &self,
+        input: &BugStatsInput,
+    ) -> Result<forge_dispatch::studio_read::BugStats, ReadError> {
+        self.record(BugStatsInput::NAME);
+        self.inner.bug_stats(input)
+    }
+
+    fn bug_list(
+        &self,
+        input: &ListBugsInput,
+    ) -> Result<forge_dispatch::studio_read::BugListPage, ReadError> {
+        self.record(ListBugsInput::NAME);
+        self.inner.bug_list(input)
+    }
+
+    fn bug_detail(
+        &self,
+        input: &BugIdInput,
+    ) -> Result<forge_dispatch::studio_read::GetBugResponse, ReadError> {
+        self.record(BugIdInput::NAME);
+        self.inner.bug_detail(input)
+    }
+}
+
+struct GitlessRunner;
+
+impl forge_infra::ports::CommandRunner for GitlessRunner {
+    fn run(
+        &self,
+        _program: &str,
+        _args: &[&str],
+        _cwd: Option<&std::path::Path>,
+    ) -> Result<forge_infra::ports::RunOutput, forge_infra::ports::RunError> {
+        Err(forge_infra::ports::RunError {
+            message: "git unavailable in bug-face fixture".to_owned(),
+        })
+    }
+}
+
+/// 步进时钟：每次 `now()` 前进一分钟，让 record_bug / resolve_bug 落出可排序的
+/// 时间戳序列（不依赖真实时钟，也避免同刻并列）。
+struct StepClock {
+    step: Mutex<u32>,
+}
+
+impl StepClock {
+    fn new() -> Self {
+        Self {
+            step: Mutex::new(0),
+        }
+    }
+}
+
+impl Clock for StepClock {
+    fn now(&self) -> DateTime<Utc> {
+        let mut step = self.step.lock().expect("clock step lock");
+        *step += 1;
+        chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 6, 2, 0, 0, 0)
+            .single()
+            .expect("base instant")
+            + chrono::Duration::minutes(i64::from(*step))
+    }
+}
+
+fn open_bug_face_db(file: &std::path::Path) -> forge_db::SharedConn {
+    forge_db::open_shared(
+        file,
+        &[
+            (
+                forge_spec::migrations::SPEC_DOMAIN,
+                forge_spec::migrations::spec_migrations().as_slice(),
+            ),
+            (
+                forge_task::migrations::TASK_DOMAIN,
+                forge_task::migrations::task_migrations().as_slice(),
+            ),
+            (
+                forge_dispatch::migrations::STUDIO_DOMAIN,
+                forge_dispatch::migrations::dispatch_migrations().as_slice(),
+            ),
+            (
+                forge_project::migrations::PROJECT_DOMAIN,
+                forge_project::migrations::project_migrations().as_slice(),
+            ),
+        ],
+        "2026-01-01",
+    )
+    .expect("open forge db with project domain")
+}
+
+fn fx_session() -> forge_project::service::SessionContext {
+    forge_project::service::SessionContext {
+        reporter_override: Some("tester".to_owned()),
+        session_id: Some("bug-face-fixture".to_owned()),
+    }
+}
+
+fn fx_record_input(summary: &str, error_type: Option<&str>) -> forge_project::RecordBugInput {
+    forge_project::RecordBugInput {
+        project_key: KEY.to_owned(),
+        summary: summary.to_owned(),
+        bug_desc: format!("desc of {summary}"),
+        trigger_desc: format!("trigger of {summary}"),
+        expected: format!("expected of {summary}"),
+        actual: format!("actual of {summary}"),
+        suspected: None,
+        error_type: error_type.map(str::to_owned),
+        recurrence_of: None,
+        source_task_id: None,
+        container_slug: None,
+    }
+}
+
+fn record(service: &forge_project::BugService, input: &forge_project::RecordBugInput) -> String {
+    service
+        .record_bug(input, &fx_session())
+        .expect("fixture record_bug")
+        .card
+        .row
+        .id
+}
+
+/// 三终态各一条（fixed / unresolved / closed）。
+fn resolve_states(service: &forge_project::BugService) {
+    use forge_project::repos::CloseKind;
+    use forge_project::service::{BugOutcome, ResolveBugInput};
+
+    let base = ResolveBugInput {
+        project_key: KEY.to_owned(),
+        bug_id: String::new(),
+        outcome: BugOutcome::Fixed,
+        commit_hash: None,
+        fix_approach: None,
+        unresolved_reason: None,
+        close_kind: None,
+        close_reason: None,
+        duplicate_of: None,
+    };
+    let fixed = record(service, &fx_record_input("state fixed", Some("state")));
+    service
+        .resolve_bug(
+            &ResolveBugInput {
+                bug_id: fixed,
+                commit_hash: Some("0".repeat(40)),
+                fix_approach: Some("minimal patch".to_owned()),
+                ..base.clone()
+            },
+            &fx_session(),
+        )
+        .expect("resolve fixed");
+    let unresolved = record(service, &fx_record_input("state unresolved", Some("state")));
+    service
+        .resolve_bug(
+            &ResolveBugInput {
+                bug_id: unresolved,
+                outcome: BugOutcome::Unresolved,
+                unresolved_reason: Some("cannot reproduce".to_owned()),
+                ..base.clone()
+            },
+            &fx_session(),
+        )
+        .expect("resolve unresolved");
+    let closed = record(service, &fx_record_input("state closed", Some("state")));
+    service
+        .resolve_bug(
+            &ResolveBugInput {
+                bug_id: closed,
+                outcome: BugOutcome::Closed,
+                close_kind: Some(CloseKind::NotABug),
+                close_reason: Some("works as intended".to_owned()),
+                ..base
+            },
+            &fx_session(),
+        )
+        .expect("resolve closed");
+}
+
+fn assert_same<T: std::fmt::Debug>(service_face: &T, reader_face: &T, label: &str) {
+    assert_eq!(
+        format!("{service_face:?}"),
+        format!("{reader_face:?}"),
+        "{label} 与 BugService 同库同参返回漂移"
+    );
+}
+
+/// bug 三面夹具：同一临时库上 BugService（写径造数）与 SqliteStudioReader 并存；
+/// 含四状态、21 错误类型与两条复发链，返回链根与链孙 id 供断言。
+struct BugFaceFixture {
+    _dir: tempfile::TempDir,
+    service: forge_project::BugService,
+    reader: SqliteStudioReader,
+    root1: String,
+    grand1: String,
+}
+
+fn bug_face_fixture() -> BugFaceFixture {
+    use forge_project::RecordBugInput;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("forge.db");
+    let shared = open_bug_face_db(&db_path);
+    {
+        let guard = lock(&shared);
+        guard
+            .execute(
+                "INSERT INTO project_projects (id, project_key, title, forge_dir, forge_dir_external, worktree_dir, archived, created_at, updated_at)
+                 VALUES ('bug-face-id', ?1, 'Bug Face Fixture', '', 0, '', 0, '2026-06-02T00:00:00+00:00', '2026-06-02T00:00:00+00:00')",
+                rusqlite::params![KEY],
+            )
+            .expect("seed project row");
+    }
+    let service = forge_project::BugService::from_parts(
+        Arc::clone(&shared),
+        Arc::new(GitlessRunner),
+        Arc::new(StepClock::new()),
+    );
+
+    let mut typed_ids = Vec::new();
+    for index in 1..=21 {
+        let input = fx_record_input(
+            &format!("typed bug {index:02}"),
+            Some(&format!("type-{index:02}")),
+        );
+        typed_ids.push(record(&service, &input));
+    }
+    assert!(typed_ids.len() >= 20);
+    resolve_states(&service);
+    let root1 = record(&service, &fx_record_input("root one", Some("chain")));
+    let child1 = record(
+        &service,
+        &RecordBugInput {
+            recurrence_of: Some(root1.clone()),
+            ..fx_record_input("child one", Some("chain"))
+        },
+    );
+    let grand1 = record(
+        &service,
+        &RecordBugInput {
+            recurrence_of: Some(child1.clone()),
+            ..fx_record_input("grand child", Some("chain"))
+        },
+    );
+    let root2 = record(&service, &fx_record_input("root two", Some("chain")));
+    let _child2 = record(
+        &service,
+        &RecordBugInput {
+            recurrence_of: Some(root2.clone()),
+            ..fx_record_input("child two", Some("chain"))
+        },
+    );
+
+    let reader = SqliteStudioReader::new(&db_path);
+    BugFaceFixture {
+        _dir: dir,
+        service,
+        reader,
+        root1,
+        grand1,
+    }
+}
+
+/// bug 台账三面 parity：只读门面与 BugService 在同一临时库上同参调用返回一致；
+/// 夹具含四状态、≥20 错误类型与两条复发链，全部经 BugService 写径造数。
+#[test]
+fn bug_faces_parity_with_bug_service_read_functions() {
+    use forge_project::service::{
+        BugStatsInput as ServiceStatsInput, ListBugsInput as ServiceListInput,
+    };
+    use forge_project::{BugStatus, ListSort};
+
+    let fx = bug_face_fixture();
+
+    let service_stats = fx
+        .service
+        .bug_stats(&ServiceStatsInput {
+            project_key: KEY,
+            status: &[],
+            search: None,
+            error_types: &[],
+            recurrence_only: None,
+        })
+        .expect("service bug_stats");
+    let reader_stats = fx
+        .reader
+        .bug_stats(&BugStatsInput {
+            project_key: KEY.to_owned(),
+            status: vec![],
+            search: None,
+            error_types: vec![],
+            recurrence_only: None,
+        })
+        .expect("reader bug_stats");
+    assert_same(&service_stats, &reader_stats, "bug_stats");
+    assert!(reader_stats.by_error_type.len() >= 20, "≥20 错误类型聚合");
+    assert_eq!(reader_stats.by_status[&BugStatus::Open], 26);
+    assert_eq!(reader_stats.recurrence.recurrence, 3);
+
+    let service_page = fx
+        .service
+        .list_bugs(&ServiceListInput {
+            project_key: KEY,
+            status: &[],
+            search: None,
+            error_types: &[],
+            recurrence_only: None,
+            sort: ListSort::Active,
+            offset: 2,
+            limit: Some(3),
+        })
+        .expect("service list_bugs");
+    let reader_page = fx
+        .reader
+        .bug_list(&ListBugsInput {
+            project_key: KEY.to_owned(),
+            status: vec![],
+            search: None,
+            error_types: vec![],
+            recurrence_only: None,
+            sort: BugSort::Active,
+            offset: 2,
+            limit: Some(3),
+        })
+        .expect("reader bug_list");
+    assert_same(&service_page, &reader_page, "bug_list 窗口");
+    assert_eq!(reader_page.total, 29);
+    assert_eq!(reader_page.cards.len(), 3);
+    assert!(
+        reader_page
+            .cards
+            .iter()
+            .all(|card| card.row.bug_status == BugStatus::Open),
+        "未闭环在前排序：窗口内全为 open"
+    );
+
+    let service_detail = fx.service.get_bug(&fx.grand1).expect("service get_bug");
+    let reader_detail = fx
+        .reader
+        .bug_detail(&BugIdInput {
+            bug_id: fx.grand1.clone(),
+        })
+        .expect("reader bug_detail");
+    assert_same(&service_detail, &reader_detail, "bug_detail");
+    let chain = reader_detail.chain.expect("recurrence chain context");
+    assert_eq!(chain.length, 3);
+    assert_eq!(chain.root_bug_id, fx.root1);
+    assert_eq!(chain.entries.len(), 3);
+    assert_eq!(chain.current_index, 2);
+    assert_eq!(chain.entries[2].row.id, fx.grand1);
+
+    let missing = fx
+        .reader
+        .bug_detail(&BugIdInput {
+            bug_id: "missing-bug".to_owned(),
+        })
+        .expect_err("unknown bug_id");
+    assert!(
+        missing.to_string().contains("ERR_BUG_NOT_FOUND"),
+        "typed not-found 码透传：{missing}"
+    );
 }

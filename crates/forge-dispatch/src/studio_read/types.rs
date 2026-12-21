@@ -184,6 +184,46 @@ studio_input! {
     }
 }
 
+studio_input! {
+    /// api-usage §6：Bug 台账三图聚合（内核 `bug_stats` 投影）。
+    BugStatsInput {
+        project_key: String,
+        status: Vec<String>,
+        search: Option<String>,
+        error_types: Vec<String>,
+        recurrence_only: Option<bool>,
+    }
+}
+
+studio_input! {
+    /// api-usage §6：Bug 全表分页；`sort` 只收 `active` / `created`。
+    ListBugsInput {
+        project_key: String,
+        status: Vec<String>,
+        search: Option<String>,
+        error_types: Vec<String>,
+        recurrence_only: Option<bool>,
+        sort: BugSort,
+        offset: u64,
+        limit: Option<u64>,
+    }
+}
+
+studio_input! {
+    /// api-usage §6：Bug 详情（按需点开时调用）。
+    BugIdInput {
+        bug_id: String,
+    }
+}
+
+/// Bug 全表排序：未闭环在前（active）或新建在前（created）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BugSort {
+    Active,
+    Created,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellStatus {
     pub pending_total: u64,

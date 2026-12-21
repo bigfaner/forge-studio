@@ -4,7 +4,8 @@
 use std::sync::{Arc, Mutex};
 
 use forge_dispatch::studio_read::{
-    AttemptPage, AttemptPageInput, MilestoneView, MilestoneViewInput, OverviewInput,
+    AttemptPage, AttemptPageInput, BugIdInput, BugListPage, BugStats, BugStatsInput,
+    GetBugResponse, ListBugsInput, MilestoneView, MilestoneViewInput, OverviewInput,
     OverviewSummary, ProjectInput, ProjectTree, ProjectTreeInput, ReadError, RoadmapXray,
     RoadmapXrayInput, ShellStatus, ShellStatusInput, SpecCardPage, SpecCardsInput, SpecDetailCard,
     SpecDetailInput, StudioReader, WorkerCard, WorkerDetail, WorkerDetailInput,
@@ -55,6 +56,15 @@ impl StudioReader for FailReader {
     }
     fn list_attempts(&self, _: &AttemptPageInput) -> Result<AttemptPage, ReadError> {
         Err(injected_failure("AttemptPageInput"))
+    }
+    fn bug_stats(&self, _: &BugStatsInput) -> Result<BugStats, ReadError> {
+        Err(injected_failure("BugStatsInput"))
+    }
+    fn bug_list(&self, _: &ListBugsInput) -> Result<BugListPage, ReadError> {
+        Err(injected_failure("ListBugsInput"))
+    }
+    fn bug_detail(&self, _: &BugIdInput) -> Result<GetBugResponse, ReadError> {
+        Err(injected_failure("BugIdInput"))
     }
 }
 

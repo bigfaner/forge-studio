@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use forge_dispatch::studio_read::{
-    AttemptPage, AttemptPageInput, MilestoneView, MilestoneViewInput, OverviewInput,
+    AttemptPage, AttemptPageInput, BugIdInput, BugListPage, BugStats, BugStatsInput,
+    GetBugResponse, ListBugsInput, MilestoneView, MilestoneViewInput, OverviewInput,
     OverviewSummary, ProjectInput, ProjectTree, ProjectTreeInput, ReadError, RoadmapXray,
     RoadmapXrayInput, ShellStatus, ShellStatusInput, SpecCardPage, SpecCardsInput, SpecDetailCard,
     SpecDetailInput, StudioReader, WorkerCard, WorkerDetail, WorkerDetailInput,
@@ -66,6 +67,9 @@ single_project_key_count!(
     ProjectInput,
     WorkerDetailInput,
     AttemptPageInput,
+    BugStatsInput,
+    ListBugsInput,
+    BugIdInput,
 );
 
 #[derive(Clone)]
@@ -94,6 +98,9 @@ impl RecordingReader {
     pub const ACTIVE_WORKERS: &'static str = "active_workers";
     pub const WORKER_DETAIL: &'static str = "worker_detail";
     pub const LIST_ATTEMPTS: &'static str = "list_attempts";
+    pub const BUG_STATS: &'static str = "bug_stats";
+    pub const BUG_LIST: &'static str = "bug_list";
+    pub const BUG_DETAIL: &'static str = "bug_detail";
 
     /// 计数模式：记录调用次数与入参键。
     pub fn new(inner: SharedReader) -> Self {
@@ -268,5 +275,39 @@ impl StudioReader for RecordingReader {
         AttemptPageInput,
         AttemptPage,
         |input| format!("{}|{}/{}", input.project_key, input.offset, input.limit)
+    );
+    delegate_recorded!(
+        bug_stats,
+        Self::BUG_STATS,
+        BugStatsInput,
+        BugStats,
+        |input| format!(
+            "{:?}|{:?}|{:?}|{:?}|{:?}",
+            input.project_key, input.status, input.search, input.error_types, input.recurrence_only
+        )
+    );
+    delegate_recorded!(
+        bug_list,
+        Self::BUG_LIST,
+        ListBugsInput,
+        BugListPage,
+        |input| format!(
+            "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{}/{:?}",
+            input.project_key,
+            input.status,
+            input.search,
+            input.error_types,
+            input.recurrence_only,
+            input.sort,
+            input.offset,
+            input.limit
+        )
+    );
+    delegate_recorded!(
+        bug_detail,
+        Self::BUG_DETAIL,
+        BugIdInput,
+        GetBugResponse,
+        |input| input.bug_id.clone()
     );
 }
