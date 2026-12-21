@@ -4,6 +4,7 @@ use super::support::{
     page_of, 
     agent_card_ix, 
     scenario, 
+    scenarios_on,
     click,
 };
 
@@ -20,7 +21,7 @@ use gpui_kit::{
 
 use crate::harness::{
     Anchor, Rgb, Scenario, Step, expect_pixel,
-    id, nav,
+    id,
 };
 const COPY_ICON_IDLE: Rgb = (0xf6, 0xf7, 0xf9);
 const COPY_ICON_COPIED: Rgb = (0x1c, 0x23, 0x31);
@@ -117,7 +118,6 @@ pub(super) fn scenarios() -> Vec<Scenario> {
     let default = scenario(
         "mcp-default",
         vec![
-            click("侧栏导航 → MCP", nav("nav-40")),
             Step::ExpectState(Box::new(expect_mcp_default)),
             Step::Snapshot("mcp-default"),
             Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
@@ -144,7 +144,6 @@ pub(super) fn scenarios() -> Vec<Scenario> {
     let registry = scenario(
         "mcp-registry-agent",
         vec![
-            click("侧栏导航 → MCP", nav("nav-40")),
             click("MCP Agent 列表 → Claude Code", agent_card("Claude Code")),
             Step::ExpectState(Box::new(expect_mcp_registry_manual)),
             Step::Snapshot("registry-manual-commands"),
@@ -153,7 +152,6 @@ pub(super) fn scenarios() -> Vec<Scenario> {
     let file = scenario(
         "mcp-file-agent",
         vec![
-            click("侧栏导航 → MCP", nav("nav-40")),
             click("MCP Agent 列表 → Codex", agent_card("Codex")),
             Step::ExpectState(Box::new(expect_mcp_file_entry)),
             Step::Snapshot("file-entry-preview"),
@@ -162,7 +160,6 @@ pub(super) fn scenarios() -> Vec<Scenario> {
     let copy = scenario(
         "mcp-copy",
         vec![
-            click("侧栏导航 → MCP", nav("nav-40")),
             click("MCP Agent 列表 → Claude Code", agent_card("Claude Code")),
             Step::ExpectState(Box::new(expect_mcp_registry_manual)),
             copy_feedback_probe("复制前按钮图标为 Copy 形（未进入已复制态）", COPY_ICON_IDLE),
@@ -183,5 +180,5 @@ pub(super) fn scenarios() -> Vec<Scenario> {
             Step::Snapshot("after-copy"),
         ],
     );
-    vec![default, registry, file, copy]
+    scenarios_on(PageId::Mcp, vec![default, registry, file, copy])
 }

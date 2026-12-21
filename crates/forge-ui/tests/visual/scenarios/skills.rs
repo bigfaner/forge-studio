@@ -11,6 +11,7 @@ use super::support::{
     scroll_list, 
     expect_list_bounded, 
     scenario, 
+    scenarios_on,
     click, 
     select_agent,
 };
@@ -327,5 +328,5 @@ pub(super) fn scenarios() -> Vec<Scenario> {
     let mut scenarios = skills_view_scenarios();
     scenarios.extend(skills_panel_scenarios(codex_ix));
     scenarios.push(skills_tree_scenario());
-    scenarios
+    scenarios_on(PageId::Skills, scenarios)
 }

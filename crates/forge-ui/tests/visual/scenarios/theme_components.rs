@@ -1,6 +1,6 @@
 //! Studio 主题逐组件取色走查（按钮、输入、标签、分页、页签）。
 
-use super::support::scenario;
+use super::support::{scenario_at, WALKTHROUGH_SIZE};
 
 use gpui_kit::AppContext as _;
 use gpui_kit::component::input::InputState;
@@ -371,7 +371,7 @@ fn theme_components_scenario() -> Scenario {
         }
     };
     let wait_done = settle_when("全部组件取色断言收敛", move |_, _, _| done.get());
-    scenario("theme-components", vec![run_showcase, wait_done])
+    scenario_at(WALKTHROUGH_SIZE, "theme-components", vec![run_showcase, wait_done])
 }
 
 pub(super) fn scenarios() -> Vec<Scenario> {

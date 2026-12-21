@@ -13,7 +13,7 @@ use forge_ui::common::dialogs::{
 use forge_ui::common::widgets::PillVariant;
 use gpui_kit::component::WindowExt as _;
 
-use super::support::{click, scenario};
+use super::support::{click, scenario_at, WALKTHROUGH_SIZE};
 use crate::harness::{Anchor, Scenario, Step, settle_when};
 
 type StateCell = Rc<RefCell<Option<Entity<TransitionDialogState>>>>;
@@ -148,7 +148,8 @@ fn transition_dialog_scenario() -> Scenario {
     let confirmed: ConfirmedCell = Rc::default();
     let docs: DocsCell = Rc::default();
 
-    scenario(
+    scenario_at(
+        WALKTHROUGH_SIZE,
         "transition-dialog",
         vec![
             open_transition(

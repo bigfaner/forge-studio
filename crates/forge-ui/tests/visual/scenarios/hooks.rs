@@ -4,6 +4,7 @@ use super::support::{
     page_of, 
     expect_viewport, 
     scenario, 
+    scenarios_on,
     click,
 };
 
@@ -20,7 +21,7 @@ use gpui_kit::{
 
 use crate::harness::{
     Rgb, Scenario, Step,
-    id, nav,
+    id,
 };
 const TAG_WARNING_BACKGROUND: Rgb = (0xff, 0xfb, 0xeb);
 
@@ -123,11 +124,12 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         all.append(&mut steps);
         scenario(name, all)
     };
-    vec![
+    scenarios_on(
+        PageId::Hooks,
+        vec![
         at_1280(
             "hooks-default",
             vec![
-                click("侧栏导航 → Hooks", nav("nav-50")),
                 Step::ExpectState(Box::new(expect_hooks_default)),
                 Step::Snapshot("hooks-default"),
                 Step::ProbePixel {
@@ -139,7 +141,6 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         at_1280(
             "hooks-switch-entry",
             vec![
-                click("侧栏导航 → Hooks", nav("nav-50")),
                 click("Hooks 入口列表第 2 条", id("entry-card-1")),
                 Step::ExpectState(Box::new(expect_hooks_entry_switched)),
                 Step::Snapshot("hooks-switch-entry"),
@@ -148,7 +149,6 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         at_1280(
             "hooks-switch-agent",
             vec![
-                click("侧栏导航 → Hooks", nav("nav-50")),
                 click("目标 Agent 下拉", id("hooks-preview-agent")),
                 Step::Keystrokes { text: "down" },
                 Step::Keystrokes { text: "enter" },
@@ -159,7 +159,6 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         at_1280(
             "hooks-panel-collapse",
             vec![
-                click("侧栏导航 → Hooks", nav("nav-50")),
                 Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
                     assert!(
                         !hooks_state(studio, cx).panel.collapsed,
@@ -172,5 +171,6 @@ pub(super) fn scenarios() -> Vec<Scenario> {
                 Step::Snapshot("hooks-panel-reexpanded"),
             ],
         ),
-    ]
+        ],
+    )
 }

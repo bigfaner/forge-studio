@@ -1,6 +1,6 @@
 //! 节点详情弹窗两型（ui-usage §3.4）与修订记录卡（§3.3）走查。
 
-use super::support::{click, scenario};
+use super::support::{click, scenario, scenario_at, WALKTHROUGH_SIZE};
 
 use gpui_kit::AppContext as _;
 use gpui_kit::test::TestWindowExt as _;
@@ -155,7 +155,8 @@ fn detail_dialog_scenario() -> Scenario {
         )
     };
 
-    scenario(
+    scenario_at(
+        WALKTHROUGH_SIZE,
         "detail-dialog",
         vec![
             open_detail(

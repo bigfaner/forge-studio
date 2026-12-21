@@ -1,7 +1,9 @@
 //! 项目切换弹层与切换重置走查：弹层 324（ExpectWidth）、行徽标在场、
 //! 点击切换后面包屑回概览、已挂载视图清空（ui-usage §2）。
 
+use std::cell::Cell;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use chrono::Utc;
@@ -141,7 +143,24 @@ fn settle_projects_loaded() -> Step {
     settle_when("项目清单收敛（非空）", |studio, _, _| !studio.projects().is_empty())
 }
 
+/// 壳计数基准：全量批跑共享同一临时根，先取种子前基准，
+/// 断言改判「基准 + 本场景增量」，不依赖批内执行顺序。
+fn reload_counts_capture(baseline: &Rc<Cell<u64>>) -> Step {
+    let baseline = Rc::clone(baseline);
+    Step::Act {
+        describe: "壳计数重读并记录种子前基准",
+        action: Box::new(move |studio, _, cx| {
+            studio.update(cx, |studio, cx| {
+                studio.reload_counts(cx);
+                baseline.set(studio.counts().pending);
+            });
+        }),
+    }
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
+    let baseline = Rc::new(Cell::new(0u64));
+    let pending_of = Rc::clone(&baseline);
     vec![Scenario {
         ignored: false,
         name: "project-switcher",
@@ -150,13 +169,14 @@ pub(super) fn scenarios() -> Vec<Scenario> {
             height: px(820.),
         },
         steps: vec![
+            reload_counts_capture(&pending_of),
             Step::Act {
                 describe: "预置两枚项目夹具（经内核写径）",
                 action: Box::new(|_, _, _| seed_projects()),
             },
             reload_studio(),
             settle_projects_loaded(),
-            Step::ExpectState(Box::new(|studio, _, _| {
+            Step::ExpectState(Box::new(move |studio, _, _| {
                 let keys: Vec<&str> =
                     studio.projects().iter().map(|row| row.key.as_str()).collect();
                 assert_eq!(
@@ -165,8 +185,9 @@ pub(super) fn scenarios() -> Vec<Scenario> {
                     "枚举应得到两枚项目行（按目录名排序）"
                 );
                 assert_eq!(
-                    studio.counts().pending, 2,
-                    "壳待裁决聚合 = alpha 待评审 spec 1 + beta 开放 bug 1"
+                    studio.counts().pending,
+                    pending_of.get() + 2,
+                    "壳待裁决聚合 = 基准 + alpha 待评审 spec 1 + beta 开放 bug 1"
                 );
                 assert!(
                     studio.page_view(PageId::Overview).is_some(),

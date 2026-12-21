@@ -8,6 +8,7 @@ use super::support::{
     skill_catalog_source, 
     expect_mermaid_block_rendered, 
     scenario, 
+    goto_page,
     click,
 };
 
@@ -22,7 +23,7 @@ use gpui_kit::{
 };
 
 use crate::harness::{
-    Scenario, Step, nav, segment,
+    Scenario, Step, segment,
 };
 pub(super) fn scenarios() -> Vec<Scenario> {
     let expect_skills_mermaid_state = |studio: &Studio, _: &Window, cx: &App| {
@@ -40,6 +41,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         scenario(
             "diagrams-skills-mermaid",
             vec![
+                goto_page(PageId::Skills),
                 select_skill("to-design"),
                 click(
                     "技能视图分段切换 → Markdown 预览",
@@ -53,7 +55,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         scenario(
             "diagrams-experts-mermaid",
             vec![
-                click("侧栏导航 → 专家团", nav("nav-20")),
+                goto_page(PageId::Experts),
                 Step::ExpectState(Box::new(expect_experts_mermaid_state)),
                 expect_mermaid_block_rendered(expert_catalog_source("architect")),
                 Step::Snapshot("mermaid-flowchart"),

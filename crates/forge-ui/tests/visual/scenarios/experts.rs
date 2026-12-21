@@ -6,6 +6,7 @@ use super::support::{
     scroll_list, 
     expect_list_bounded, 
     scenario, 
+    scenarios_on,
     click, 
     select_agent,
 };
@@ -23,7 +24,7 @@ use gpui_kit::{
 
 use crate::harness::{
     Scenario, Step,
-    id, nav, segment, settle_when,
+    id, segment, settle_when,
 };
 fn expect_experts_markdown_preview(studio: &Studio, _window: &Window, cx: &App) {
     let state = experts_state(studio, cx);
@@ -88,7 +89,6 @@ fn experts_write_scenarios() -> Vec<Scenario> {
     let install_dialog = scenario(
         "experts-install-dialog-builtin",
         vec![
-            click("侧栏导航 → 专家团", nav("nav-20")),
             click("内置专家安装按钮", id(builtin_install_id)),
             Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
                 assert!(
@@ -109,7 +109,6 @@ fn experts_write_scenarios() -> Vec<Scenario> {
     let builtin_readonly = scenario(
         "experts-builtin-readonly",
         vec![
-            click("侧栏导航 → 专家团", nav("nav-20")),
             Step::ExpectState(Box::new(
                 move |_studio: &Studio, window: &Window, _cx: &App| {
                     let entry = &catalog::experts()[0];
@@ -144,7 +143,6 @@ fn experts_custom_lifecycle_scenario() -> Scenario {
     scenario(
         "experts-custom-lifecycle",
         vec![
-            click("侧栏导航 → 专家团", nav("nav-20")),
             click("新建专家按钮", id("expert-new")),
             click("新建专家名称输入框", id("expert-edit-name")),
             Step::Keystrokes { text: "e2eexpert" },
@@ -203,8 +201,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         scenario(
             "experts-markdown-preview",
             vec![
-                click("侧栏导航 → 专家团", nav("nav-20")),
-                Step::ExpectState(Box::new(expect_experts_markdown_preview)),
+                    Step::ExpectState(Box::new(expect_experts_markdown_preview)),
                 scroll_list("expert-list"),
                 scroll_list("expert-list"),
                 Step::Snapshot("markdown-preview-list-scrolled"),
@@ -215,8 +212,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         scenario(
             "experts-agent-output-panel",
             vec![
-                click("侧栏导航 → 专家团", nav("nav-20")),
-                click(
+                    click(
                     "专家视图分段切换 → Agent 产物",
                     segment("experts-view-seg", 1),
                 ),
@@ -226,8 +222,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         ),
         scenario("experts-agent-select-switch", {
             let mut steps = vec![
-                click("侧栏导航 → 专家团", nav("nav-20")),
-                click(
+                    click(
                     "专家视图分段切换 → Agent 产物",
                     segment("experts-view-seg", 1),
                 ),
@@ -241,5 +236,5 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         }),
     ];
     scenarios.extend(experts_write_scenarios());
-    scenarios
+    scenarios_on(PageId::Experts, scenarios)
 }

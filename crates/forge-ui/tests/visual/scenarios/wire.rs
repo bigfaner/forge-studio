@@ -2,7 +2,7 @@
 //! scale 首帧窗口取证。画布经 WireCanvasState 直挂走查窗口，不进 Studio 页面。
 
 #[path = "../fixtures.rs"]
-mod fixtures;
+pub(crate) mod fixtures;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -41,7 +41,7 @@ const HL_BLOCK_BG: Rgb = (0xff, 0xf8, 0xf8);
 const HL_BLOCK_BORDER: Rgb = (0xfc, 0xa5, 0xa5);
 const DIM_BLEND_BG: Rgb = (0xf8, 0xf9, 0xfa);
 
-struct WireHost {
+pub(super) struct WireHost {
     canvas: Entity<WireCanvasState>,
 }
 
@@ -121,11 +121,11 @@ fn card_id(id: u64) -> ElementId {
 
 type CanvasSlot = Rc<RefCell<Option<Entity<WireCanvasState>>>>;
 
-struct WireWindow {
+pub(super) struct WireWindow {
     handle: gpui_kit::AnyWindowHandle,
 }
 
-async fn open_wire_window(model: WireModel, cx: &mut AsyncApp) -> WireWindow {
+pub(super) async fn open_wire_window(model: WireModel, cx: &mut AsyncApp) -> WireWindow {
     let slot: CanvasSlot = Rc::new(RefCell::new(None));
     let captured = Rc::clone(&slot);
     let opening = cx.update(|cx| {
@@ -144,7 +144,26 @@ async fn open_wire_window(model: WireModel, cx: &mut AsyncApp) -> WireWindow {
 }
 
 impl WireWindow {
-    fn hover_card(&self, id: u64, cx: &mut AsyncApp) {
+    /// 指针停靠到窗口角：跨场景复用同一物理光标，上一场景遗留的悬浮位置
+    /// 会让新窗口的卡片直接进入高亮态，取证前先移出画布。
+    pub(super) fn park_pointer(&self, cx: &mut AsyncApp) {
+        self.handle
+            .update(cx, |_, window, cx| {
+                window.dispatch_event(
+                    MouseMoveEvent {
+                        position: point(px(2.), px(2.)),
+                        modifiers: gpui_kit::Modifiers::default(),
+                        pressed_button: None,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                frame(window, cx);
+            })
+            .expect("停靠指针失败");
+    }
+
+    pub(super) fn hover_card(&self, id: u64, cx: &mut AsyncApp) {
         self.handle
             .update(cx, |_, window, cx| {
                 let position = window.find(card_id(id)).bounds().center();
@@ -162,7 +181,7 @@ impl WireWindow {
             .expect("悬浮节点卡失败");
     }
 
-    fn render_count(&self, cx: &mut AsyncApp) -> usize {
+    pub(super) fn render_count(&self, cx: &mut AsyncApp) -> usize {
         self.handle
             .update(cx, |_, window, _| {
                 window
@@ -179,7 +198,7 @@ impl WireWindow {
             .expect("统计渲染节点数失败")
     }
 
-    fn probe(&self, cx: &mut AsyncApp, id: u64, dx: Pixels, dy: Pixels, expected: Rgb) {
+    pub(super) fn probe(&self, cx: &mut AsyncApp, id: u64, dx: Pixels, dy: Pixels, expected: Rgb) {
         self.handle
             .update(cx, |_, window, cx| {
                 let bounds = window
@@ -196,15 +215,15 @@ impl WireWindow {
             .expect("取色探针失败");
     }
 
-    fn snap(&self, cx: &mut AsyncApp, name: &'static str) {
+    pub(super) fn snap(&self, cx: &mut AsyncApp, scenario: &'static str, name: &'static str) {
         self.handle
             .update(cx, |_, window, cx| {
-                snapshot(window, cx, &output_dir(), "wire-canvas", name);
+                snapshot(window, cx, &output_dir(), scenario, name);
             })
             .expect("连线画布截图失败");
     }
 
-    fn click_more(&self, cx: &mut AsyncApp) {
+    pub(super) fn click_more(&self, cx: &mut AsyncApp) {
         self.handle
             .update(cx, |_, window, cx| {
                 let position = window
@@ -247,7 +266,17 @@ impl WireWindow {
             .expect("点击展开更多失败");
     }
 
-    fn close(self, cx: &mut AsyncApp) {
+    pub(super) fn render_elapsed(&self, cx: &mut AsyncApp) -> std::time::Duration {
+        self.handle
+            .update(cx, |_, window, _| {
+                let started = Instant::now();
+                let _ = window.render_to_image().expect("连线画布渲染帧失败");
+                started.elapsed()
+            })
+            .expect("测量连线画布帧耗时失败")
+    }
+
+    pub(super) fn close(self, cx: &mut AsyncApp) {
         self.handle
             .update(cx, |_, window, _| window.remove_window())
             .expect("关闭连线画布走查窗口失败");
@@ -264,9 +293,10 @@ fn wire_canvas_scenario() -> crate::harness::Scenario {
                 let done = Rc::clone(&done);
                 cx.spawn(async move |cx| {
                     let default_window = open_wire_window(showcase_model(), cx).await;
+                    default_window.park_pointer(cx);
                     default_window.probe(cx, 4, px(6.), px(6.), CARD_SURFACE);
                     default_window.probe(cx, 4, px(0.), px(29.), CARD_BORDER);
-                    default_window.snap(cx, "wire-canvas-default");
+                    default_window.snap(cx, "wire-canvas", "wire-canvas-default");
                     default_window.close(cx);
 
                     let hl_window = open_wire_window(anchor_model(None, true), cx).await;
@@ -274,7 +304,7 @@ fn wire_canvas_scenario() -> crate::harness::Scenario {
                     hl_window.probe(cx, 3, px(6.), px(6.), HL_BG);
                     hl_window.probe(cx, 3, px(0.), px(29.), HL_BORDER);
                     hl_window.probe(cx, 6, px(6.), px(6.), DIM_BLEND_BG);
-                    hl_window.snap(cx, "wire-canvas-hl");
+                    hl_window.snap(cx, "wire-canvas", "wire-canvas-hl");
                     hl_window.close(cx);
 
                     for (name, status, bg, border) in [
@@ -301,7 +331,7 @@ fn wire_canvas_scenario() -> crate::harness::Scenario {
                         window.hover_card(1, cx);
                         window.probe(cx, 2, px(6.), px(6.), bg);
                         window.probe(cx, 2, px(0.), px(29.), border);
-                        window.snap(cx, name);
+                        window.snap(cx, "wire-canvas", name);
                         window.close(cx);
                     }
 
@@ -312,7 +342,7 @@ fn wire_canvas_scenario() -> crate::harness::Scenario {
                     hover_window.probe(cx, 2, px(6.), px(6.), HL_WAIT_BG);
                     hover_window.probe(cx, 3, px(6.), px(6.), HL_BLOCK_BG);
                     hover_window.probe(cx, 6, px(6.), px(6.), DIM_BLEND_BG);
-                    hover_window.snap(cx, "wire-canvas-hover");
+                    hover_window.snap(cx, "wire-canvas", "wire-canvas-hover");
                     hover_window.close(cx);
 
                     let expand_window = open_wire_window(window_model(45), cx).await;
@@ -321,13 +351,13 @@ fn wire_canvas_scenario() -> crate::harness::Scenario {
                         first_frame, NODE_BATCH,
                         "首帧渲染节点数应为列窗口上限 20，实际 {first_frame}"
                     );
-                    expand_window.snap(cx, "wire-canvas-window");
+                    expand_window.snap(cx, "wire-canvas", "wire-canvas-window");
                     expand_window.click_more(cx);
                     assert_eq!(expand_window.render_count(cx), 40, "展开更多第一批放量 20");
                     expand_window.click_more(cx);
                     let expanded = expand_window.render_count(cx);
                     assert_eq!(expanded, 45, "第二批放量后渲染全量 45 个节点");
-                    expand_window.snap(cx, "wire-canvas-window-expanded");
+                    expand_window.snap(cx, "wire-canvas", "wire-canvas-window-expanded");
                     expand_window.close(cx);
 
                     *done.borrow_mut() = true;
@@ -345,7 +375,7 @@ fn wire_canvas_scenario() -> crate::harness::Scenario {
     }
 }
 
-fn scale_wire_model(cards: &[TaskCard]) -> WireModel {
+pub(super) fn scale_wire_model(cards: &[TaskCard]) -> WireModel {
     let status_of: HashMap<(&str, &str), &str> = cards
         .iter()
         .map(|card| {
@@ -424,7 +454,7 @@ fn wire_scale_scenario() -> crate::harness::Scenario {
                         first_frame <= NODE_BATCH,
                         "首帧渲染节点数应 ≤ 列窗口上限：{first_frame} > {NODE_BATCH}"
                     );
-                    window.snap(cx, "wire-scale-first-frame");
+                    window.snap(cx, "wire-scale", "wire-scale-first-frame");
                     let mut clicks = 0;
                     while window.render_count(cx) < cards.len() && clicks < 5 {
                         window.click_more(cx);

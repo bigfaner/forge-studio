@@ -651,6 +651,7 @@ async fn settle(
 }
 
 pub(crate) async fn run(scenario: &Scenario, out: &Path, cx: &mut AsyncApp) {
+    eprintln!("walkthrough scenario: {}", scenario.name);
     let (handle, studio) = open_studio(scenario.size, cx).await;
     handle
         .update(cx, |_, window, cx| frame(window, cx))

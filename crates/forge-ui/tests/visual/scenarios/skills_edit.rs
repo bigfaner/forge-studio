@@ -6,6 +6,7 @@ use super::support::{
     page_of, 
     skills_state, 
     scenario, 
+    scenarios_on,
     click, 
     WALK_SKILL, 
     capability_home, 
@@ -330,12 +331,15 @@ fn file_tree_nav_scenario() -> Scenario {
 }
 
 pub(super) fn scenarios() -> Vec<Scenario> {
-    vec![
-        edit_new_skill_scenario(),
-        edit_existing_skill_scenario(),
-        file_tree_nav_scenario(),
-        install_report_scenario(),
-        skills_save_toast_scenario(),
-        skills_toggle_toast_scenario(),
-    ]
+    scenarios_on(
+        PageId::Skills,
+        vec![
+            edit_new_skill_scenario(),
+            edit_existing_skill_scenario(),
+            file_tree_nav_scenario(),
+            install_report_scenario(),
+            skills_save_toast_scenario(),
+            skills_toggle_toast_scenario(),
+        ],
+    )
 }

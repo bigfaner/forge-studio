@@ -216,6 +216,44 @@ pub(super) fn scenario(name: &'static str, steps: Vec<Step>) -> Scenario {
     }
 }
 
+/// 指定窗口尺寸的场景构造：区块清单收口行按 1600 宽取证。
+pub(super) fn scenario_at(size: Size<Pixels>, name: &'static str, steps: Vec<Step>) -> Scenario {
+    Scenario {
+        name,
+        size,
+        steps,
+        ignored: false,
+    }
+}
+
+pub(super) const WALKTHROUGH_SIZE: Size<Pixels> = Size {
+    width: px(1600.),
+    height: px(900.),
+};
+
+/// 导航到目标页：与图标栏点击同语义（open_page，不记导航栈）。
+/// 首屏落页是概览，访问其他页的走查场景须以此步开头。
+pub(super) fn goto_page(page: PageId) -> Step {
+    Step::Act {
+        describe: "导航到目标页",
+        action: Box::new(move |studio, window, cx| {
+            studio.update(cx, |studio, _| studio.open_page(page));
+            crate::harness::frame(window, cx);
+        }),
+    }
+}
+
+/// 一组场景共用同一目标页：逐场景在首步前插入导航。
+pub(super) fn scenarios_on(page: PageId, scenarios: Vec<Scenario>) -> Vec<Scenario> {
+    scenarios
+        .into_iter()
+        .map(|mut scenario| {
+            scenario.steps.insert(0, goto_page(page));
+            scenario
+        })
+        .collect()
+}
+
 pub(super) fn click(control: &'static str, at: Anchor) -> Step {
     Step::Click { control, at }
 }

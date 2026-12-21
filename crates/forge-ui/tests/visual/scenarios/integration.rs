@@ -5,6 +5,7 @@ use super::support::{
     expect_viewport, 
     expect_dialog, 
     scenario, 
+    scenarios_on,
     click,
 };
 
@@ -19,7 +20,7 @@ use gpui_kit::{
 
 use crate::harness::{
     Scenario, Step,
-    id, nav, settle_stable, settle_when,
+    id, settle_stable, settle_when,
 };
 fn expect_integration_selected(studio: &Studio, _window: &Window, cx: &App) {
     let state = integration_state(studio, cx);
@@ -34,7 +35,6 @@ pub(super) fn scenarios() -> Vec<Scenario> {
     let table = scenario(
         "integration-table-narrow-wide",
         vec![
-            click("侧栏导航 → Agent 集成", nav("nav-30")),
             Step::ExpectState(Box::new(expect_integration_selected)),
             Step::Resize {
                 size: size(px(1492.), px(880.)),
@@ -51,7 +51,6 @@ pub(super) fn scenarios() -> Vec<Scenario> {
     let dialog = scenario(
         "integration-install-dialog-cancel",
         vec![
-            click("侧栏导航 → Agent 集成", nav("nav-30")),
             click("安装到此 Agent", id("install-to-agent")),
             Step::ExpectState(expect_dialog(true)),
             Step::Snapshot("install-dialog"),
@@ -63,5 +62,5 @@ pub(super) fn scenarios() -> Vec<Scenario> {
             Step::ExpectState(expect_dialog(false)),
         ],
     );
-    vec![table, dialog]
+    scenarios_on(PageId::Integration, vec![table, dialog])
 }

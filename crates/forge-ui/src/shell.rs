@@ -256,6 +256,11 @@ impl Studio {
         &self.nav_stack
     }
 
+    /// 图标栏点击的同义入口：切换当前页（不记导航栈）。
+    pub fn open_page(&mut self, page: PageId) {
+        self.current = page;
+    }
+
     pub fn navigate(&mut self, target: NavTarget, selection: Option<String>) {
         let page = page_of_nav(&target);
         self.nav_stack.push(target.clone());
