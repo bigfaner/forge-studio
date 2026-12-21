@@ -366,11 +366,13 @@ fn run_gate(root: &Path, args: impl Iterator<Item = String>) -> ExitCode {
 
     let mut steps = run_lint_steps(root, sg.as_deref(), &stamp);
     steps.push(run_fmt_step(root, &cargo));
-    let cargo_specs = cargo_step_specs(&cargo, &scope);
+    let light = light_step_specs();
+    steps.extend(run_light_steps(root, &light, &stamp));
+    let heavy = heavy_step_specs(&cargo, &scope);
     if steps.iter().any(step_failed) {
-        steps.extend(skipped_steps(&cargo_specs));
+        steps.extend(skipped_steps(&heavy));
     } else {
-        steps.extend(run_cargo_steps(root, &cargo_specs, &stamp));
+        steps.extend(run_cargo_steps(root, &heavy, &stamp));
     }
 
     clean_test_pdbs(root);
@@ -439,12 +441,14 @@ fn print_summary(steps: &[GateStep]) -> bool {
     passed
 }
 
-/// 廉价项 = 秒级、不触发编译的步骤；失败汇总把它们排在前面，避免红后整套重跑。
+/// 轻量项 = 秒级、不编译改动闭包的步骤。
 fn is_cheap_step(name: &str) -> bool {
     name.contains("forge-lints")
         || name.contains("ast-grep")
         || name.contains("comment-density")
         || name.contains("cargo fmt")
+        || name.contains("cargo deny")
+        || name.contains("cargo machete")
 }
 
 fn utc_stamp() -> String {
@@ -637,9 +641,8 @@ fn test_step_specs<'a>(
         test("--doc", "11/11 cargo test（文档测试）"),
     ]
 }
-fn cargo_step_specs<'a>(cargo: &'a Path, scope: &GateScope) -> Vec<StepSpec<'a>> {
-    static MACHETE: std::sync::LazyLock<PathBuf> =
-        std::sync::LazyLock::new(|| PathBuf::from("cargo-machete"));
+/// 重量 cargo 项：都要编译改动闭包。
+fn heavy_step_specs<'a>(cargo: &'a Path, scope: &GateScope) -> Vec<StepSpec<'a>> {
     let selector = scope.selector();
     let selector_display = selector.join(" ");
     let scoped = |args: &[&str], display: &str| {
@@ -660,11 +663,10 @@ fn cargo_step_specs<'a>(cargo: &'a Path, scope: &GateScope) -> Vec<StepSpec<'a>>
         scoped(&["--no-deps", "--all-features"], "--no-deps --all-features");
     let (hack_args, hack_display) = scoped(&["--feature-powerset"], "--feature-powerset");
     let (test_args, test_display) = scoped(&["--all-features"], "--all-features");
-    let own = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
 
-    let mut specs = vec![
+    let heavy = vec![
         StepSpec {
-            name: "6/11 cargo clippy（静态检查）",
+            name: "8/11 cargo clippy（静态检查）",
             program: cargo,
             args: [vec!["clippy".to_owned()], clippy_args].concat(),
             envs: &[],
@@ -673,7 +675,7 @@ fn cargo_step_specs<'a>(cargo: &'a Path, scope: &GateScope) -> Vec<StepSpec<'a>>
             fix_hint: "按 clippy 报错位置修复；确需豁免请使用 `#[expect(..., reason = \"...\")]`",
         },
         StepSpec {
-            name: "7/11 cargo doc（文档与断链检查）",
+            name: "9/11 cargo doc（文档与断链检查）",
             program: cargo,
             args: [vec!["doc".to_owned()], doc_args].concat(),
             envs: &[("RUSTDOCFLAGS", "-D warnings")],
@@ -682,7 +684,7 @@ fn cargo_step_specs<'a>(cargo: &'a Path, scope: &GateScope) -> Vec<StepSpec<'a>>
             fix_hint: "修复文档注释中的断链或裸 URL",
         },
         StepSpec {
-            name: "8/11 cargo hack（feature 组合编译）",
+            name: "10/11 cargo hack（feature 组合编译）",
             program: cargo,
             args: [vec!["hack".to_owned(), "check".to_owned()], hack_args].concat(),
             envs: &[],
@@ -693,10 +695,23 @@ fn cargo_step_specs<'a>(cargo: &'a Path, scope: &GateScope) -> Vec<StepSpec<'a>>
             display_cmd: format!("cargo hack check {hack_display}"),
             fix_hint: "修复特定 feature 组合下的条件编译错误（如缺少 #[cfg(feature = \"...\")] 门控）",
         },
+    ];
+    let mut specs = heavy;
+    specs.extend(test_step_specs(cargo, &test_args, &test_display));
+    specs
+}
+
+/// 轻量 cargo 项：不编译改动闭包、秒级完成，与编译结果无关，全部执行互不阻断。
+fn light_step_specs<'a>() -> Vec<StepSpec<'a>> {
+    static CARGO: std::sync::LazyLock<PathBuf> =
+        std::sync::LazyLock::new(|| PathBuf::from("cargo"));
+    static MACHETE: std::sync::LazyLock<PathBuf> =
+        std::sync::LazyLock::new(|| PathBuf::from("cargo-machete"));
+    vec![
         StepSpec {
-            name: "9/11 cargo deny（安全公告 / 许可证 / 依赖规范）",
-            program: cargo,
-            args: own(&["deny", "check"]),
+            name: "6/11 cargo deny（安全公告 / 许可证 / 依赖规范）",
+            program: &CARGO,
+            args: vec!["deny".to_owned(), "check".to_owned()],
             envs: &[],
             requirement: ToolRequirement::CargoSubcommand {
                 subcommand: "deny",
@@ -706,9 +721,9 @@ fn cargo_step_specs<'a>(cargo: &'a Path, scope: &GateScope) -> Vec<StepSpec<'a>>
             fix_hint: "按 cargo-deny 输出的依赖链修复许可证、安全公告或工作区依赖重复问题，或经评审更新 deny.toml",
         },
         StepSpec {
-            name: "10/11 cargo machete（未使用依赖检查）",
+            name: "7/11 cargo machete（未使用依赖检查）",
             program: &MACHETE,
-            args: own(&[]),
+            args: vec![],
             envs: &[],
             requirement: ToolRequirement::Binary {
                 bin: "cargo-machete",
@@ -717,9 +732,15 @@ fn cargo_step_specs<'a>(cargo: &'a Path, scope: &GateScope) -> Vec<StepSpec<'a>>
             display_cmd: "cargo machete".to_owned(),
             fix_hint: "移除 Cargo.toml 中未使用的依赖；骨架预留依赖需在 [package.metadata.cargo-machete] 显式登记",
         },
-    ];
-    specs.extend(test_step_specs(cargo, &test_args, &test_display));
+    ]
+}
+
+/// 全部执行，互不阻断（轻量项之间没有依赖关系，一项红不该掩盖另一项）。
+fn run_light_steps(root: &Path, specs: &[StepSpec<'_>], stamp: &str) -> Vec<GateStep> {
     specs
+        .iter()
+        .map(|spec| run_step(root, spec.program, spec, stamp))
+        .collect()
 }
 
 fn skipped_steps(specs: &[StepSpec<'_>]) -> Vec<GateStep> {
@@ -732,7 +753,7 @@ fn skipped_steps(specs: &[StepSpec<'_>]) -> Vec<GateStep> {
         .collect()
 }
 
-/// 按序执行，首个失败之后的步骤不执行（记 Skipped）：前序已红时后序编译与测试只是浪费。
+/// 重量项按序执行，首个失败之后的步骤不执行（记 Skipped）：前序已红时后序编译与测试只是浪费。
 fn run_cargo_steps(root: &Path, specs: &[StepSpec<'_>], stamp: &str) -> Vec<GateStep> {
     let mut steps = Vec::new();
     let mut failed_at = None;
