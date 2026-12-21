@@ -2093,6 +2093,7 @@ dependencies = [
  "chrono",
  "forge-db",
  "forge-infra",
+ "forge-project",
  "forge-spec",
  "forge-task",
  "rusqlite",

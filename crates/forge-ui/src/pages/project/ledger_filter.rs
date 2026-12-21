@@ -1,0 +1,242 @@
+//! 台账筛选状态机（architecture §1/§3）：四路筛选收敛为可哈希描述符，
+//! 任何筛选变化 → page=1；描述符转 ListBugsInput / BugStatsInput，
+//! sort=active 交内核（UI 不重排）；BugStats → 三图分段纯函数。
+
+use std::collections::BTreeSet;
+
+use forge_dispatch::studio_read::{BugSort, BugStats, BugStatsInput, ListBugsInput};
+
+use crate::common::graph::{bar_window, palette_indices};
+
+pub const PAGE_SIZE: u64 = 10;
+
+const STATUS_SEGMENT_KEYS: [&str; 4] = ["open", "fixed", "unresolved", "closed"];
+
+const STATUS_SEGMENT_LABELS: [&str; 4] = ["待修复", "已修复", "阻塞", "已关闭"];
+
+/// 四路筛选的投影：筛选语义身份，可哈希——页面据它判「是否真的变了」。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct FilterDescriptor {
+    pub status: Option<String>,
+    pub error_types: BTreeSet<String>,
+    pub recurrence_only: bool,
+    pub search: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LedgerFilter {
+    /// None = 全部状态；Some = 内核 status 词表（open|fixed|unresolved|closed）。
+    pub status: Option<String>,
+    pub error_types: BTreeSet<String>,
+    pub recurrence_only: bool,
+    pub search: String,
+    pub page: u64,
+}
+
+impl Default for LedgerFilter {
+    fn default() -> Self {
+        Self {
+            status: None,
+            error_types: BTreeSet::new(),
+            recurrence_only: false,
+            search: String::new(),
+            page: 1,
+        }
+    }
+}
+
+impl LedgerFilter {
+    #[must_use]
+    pub fn descriptor(&self) -> FilterDescriptor {
+        FilterDescriptor {
+            status: self.status.clone(),
+            error_types: self.error_types.clone(),
+            recurrence_only: self.recurrence_only,
+            search: self.search.clone(),
+        }
+    }
+
+    pub fn set_status(&mut self, status: Option<String>) {
+        self.status = status;
+        self.reset_page();
+    }
+
+    pub fn toggle_error_type(&mut self, error_type: &str) {
+        if !self.error_types.remove(error_type) {
+            self.error_types.insert(error_type.to_owned());
+        }
+        self.reset_page();
+    }
+
+    pub fn set_recurrence_only(&mut self, on: bool) {
+        self.recurrence_only = on;
+        self.reset_page();
+    }
+
+    pub fn set_search(&mut self, search: impl Into<String>) {
+        self.search = search.into();
+        self.reset_page();
+    }
+
+    pub fn go_to_page(&mut self, page: u64) {
+        self.page = page.max(1);
+    }
+
+    fn reset_page(&mut self) {
+        self.page = 1;
+    }
+
+    /// 全表分页入参：offset 随 page，limit=每页 10，sort=active 由内核承担。
+    #[must_use]
+    pub fn to_list_input(&self, project_key: &str) -> ListBugsInput {
+        ListBugsInput {
+            project_key: project_key.to_owned(),
+            status: self.status.iter().cloned().collect(),
+            search: trimmed(&self.search),
+            error_types: self.error_types.iter().cloned().collect(),
+            recurrence_only: self.recurrence_only.then_some(true),
+            sort: BugSort::Active,
+            offset: self.page.saturating_sub(1) * PAGE_SIZE,
+            limit: Some(PAGE_SIZE),
+        }
+    }
+
+    #[must_use]
+    pub fn to_stats_input(&self, project_key: &str) -> BugStatsInput {
+        BugStatsInput {
+            project_key: project_key.to_owned(),
+            status: self.status.iter().cloned().collect(),
+            search: trimmed(&self.search),
+            error_types: self.error_types.iter().cloned().collect(),
+            recurrence_only: self.recurrence_only.then_some(true),
+        }
+    }
+}
+
+fn trimmed(search: &str) -> Option<String> {
+    let trimmed = search.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+#[must_use]
+pub fn status_segments(stats: &BugStats) -> Vec<(&'static str, u64)> {
+    STATUS_SEGMENT_KEYS
+        .iter()
+        .zip(STATUS_SEGMENT_LABELS)
+        .map(|(key, label)| (label, status_count(stats, key)))
+        .collect()
+}
+
+fn status_count(stats: &BugStats, key: &str) -> u64 {
+    stats
+        .by_status
+        .iter()
+        .find(|(status, _)| status.as_str() == key)
+        .map_or(0, |(_, &count)| count)
+}
+
+/// 复发链环形图两段：复发（链上非首环）与首发。
+#[must_use]
+pub fn recurrence_segments(stats: &BugStats) -> Vec<(&'static str, u64)> {
+    vec![
+        ("复发链", stats.recurrence.recurrence),
+        ("首发", stats.recurrence.first_occurrence),
+    ]
+}
+
+/// 类型柱图数据：窗口截断 + 调色板序号（shell-common graph 正本承担窗口与配色）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeBarChart {
+    /// (类型, 计数)，计数降序、同数按类型名稳定序。
+    pub shown: Vec<(String, u64)>,
+    pub palette: Vec<usize>,
+    /// 窗口外「另有 n 类未显示」。
+    pub overflow: usize,
+}
+
+#[must_use]
+pub fn type_bar_chart(stats: &BugStats, container_width: f32) -> TypeBarChart {
+    let mut rows: Vec<(String, u64)> = stats
+        .by_error_type
+        .iter()
+        .map(|row| (row.error_type.clone(), row.total))
+        .collect();
+    rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let (shown_count, overflow) = bar_window(container_width, rows.len());
+    let shown: Vec<(String, u64)> = rows.into_iter().take(shown_count).collect();
+    let palette = palette_indices(shown.len());
+    TypeBarChart {
+        shown,
+        palette,
+        overflow,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filter_mutations_reset_page_and_page_turn_keeps_it() {
+        let mut filter = LedgerFilter {
+            page: 3,
+            ..LedgerFilter::default()
+        };
+        filter.set_status(Some("open".to_owned()));
+        assert_eq!(filter.page, 1);
+        filter.go_to_page(2);
+        assert_eq!(filter.page, 2);
+        filter.toggle_error_type("clippy");
+        assert_eq!(filter.page, 1);
+        filter.go_to_page(4);
+        filter.set_recurrence_only(true);
+        assert_eq!(filter.page, 1);
+        filter.go_to_page(5);
+        filter.set_search("  复发  ");
+        assert_eq!(filter.page, 1);
+        filter.go_to_page(0);
+        assert_eq!(filter.page, 1, "非法页码夹界到 1");
+    }
+
+    #[test]
+    fn descriptor_tracks_semantics_not_page() {
+        let mut filter = LedgerFilter::default();
+        filter.go_to_page(2);
+        let baseline = filter.descriptor();
+        filter.go_to_page(3);
+        assert_eq!(filter.descriptor(), baseline, "翻页不改筛选语义");
+        filter.set_status(Some("fixed".to_owned()));
+        assert_ne!(filter.descriptor(), baseline);
+    }
+
+    #[test]
+    fn list_input_carries_page_window_and_active_sort() {
+        let mut filter = LedgerFilter {
+            status: Some("open".to_owned()),
+            error_types: BTreeSet::from(["clippy".to_owned(), "panic".to_owned()]),
+            recurrence_only: true,
+            search: "  复发链  ".to_owned(),
+            page: 3,
+        };
+        let input = filter.to_list_input("proj");
+        assert_eq!(input.project_key, "proj");
+        assert_eq!(input.status, vec!["open".to_owned()]);
+        assert_eq!(
+            input.error_types,
+            vec!["clippy".to_owned(), "panic".to_owned()]
+        );
+        assert_eq!(input.search.as_deref(), Some("复发链"));
+        assert_eq!(input.recurrence_only, Some(true));
+        assert_eq!(input.sort, BugSort::Active, "排序交内核");
+        assert_eq!(input.offset, PAGE_SIZE * 2, "第 3 页 offset=20");
+        assert_eq!(input.limit, Some(PAGE_SIZE));
+
+        filter.set_search("");
+        assert_eq!(filter.to_list_input("proj").search, None, "空白搜索=全量");
+        assert_eq!(
+            filter.to_stats_input("proj").search,
+            None,
+            "聚合与全表同筛选语义"
+        );
+    }
+}
