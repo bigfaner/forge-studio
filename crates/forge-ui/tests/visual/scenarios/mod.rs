@@ -37,6 +37,7 @@ scenario_modules!(
     transition_dialog,
     tree_rail,
     overview,
+    ledger,
     wire,
     scale,
     xray,
