@@ -6,10 +6,19 @@
 
 1. `cargo check -p forge-ui --tests` 排编译错——不拿 gate 当编译器。
 2. 走查跑绿（单场景用 `FORGE_VISUAL_ONLY`）。
-3. 走查绿后才跑 `cargo gate --changed`，提交前一次；gate 红后只修并复跑汇总列出的失败项，不整套重跑。
-4. 提交。
+3. 整跑 gate 前先把秒级单项逐项跑绿：`cargo lint`、`ast-grep scan`、`cargo run -p forge-lints -- comments`、`cargo fmt --all`、定向 clippy——不要每修一个红项就整跑一次 gate 让它逐层揭下一个。
+4. `cargo gate --changed` 提交前一次；红后只复跑回执列出的命令。
+5. 提交。
 
-cargo 编译期间不编辑被编译的源文件：rustc 持有句柄，写入报 `ReplaceFileW EIO`，等编译结束再改。
+- 迭代期只用单场景过滤跑；全量走查只在出证据时跑一次。
+- 走查同一形态连红 3 次，不再改一处跑一次：切最小复现（单独一个场景、最少夹具），或先打印状态。
+- cargo 编译期间不编辑被编译的源文件：rustc 持有句柄，写入报 `ReplaceFileW EIO`，先改别的文件，等编译结束再回来。EIO 时不要改用 shell 命令整文件重写源码——编码会坏（见 `docs/conventions/windows.md`）。
+- 编译报 `E0786 found invalid metadata files` / `E0463 can't find crate`：构建产物损坏，`cargo clean -p <crate>` 一次后重跑，不原样重试。
+
+## 读与写的线程
+
+- 读：装配走后台 Task；读失败渲染「读取失败，请重试」兜底态，不要 `.ok()` 后落空态——空数据与读失败必须可区分。
+- 写：UI 线程不做落盘或数据库事务；写径进 `cx.spawn`，结果经 toast 回流，成功后只失效并重读受影响的 kind。
 
 ## 元素可查询
 
