@@ -57,7 +57,7 @@ impl Render for ThemeShowcase {
             "tag" => h_flex()
                 .p(px(24.))
                 .gap(px(12.))
-                .bg(gpui_kit::rgb(0xff_ff_ff))
+                .bg(rgb(0xff_ff_ff))
                 .child(tag_anchor(
                     "theme-tag-neutral",
                     Tag::secondary().outline().child("中性").into_any_element(),
@@ -157,13 +157,13 @@ fn theme_components_scenario() -> Scenario {
     const SEGMENTED_BG: Rgb = (0xf3, 0xf4, 0xf6);
     const SURFACE: Rgb = (0xff, 0xff, 0xff);
 
-    let done = std::rc::Rc::new(std::cell::Cell::new(false));
+    let done = Rc::new(Cell::new(false));
     let run_showcase = {
-        let done = std::rc::Rc::clone(&done);
+        let done = Rc::clone(&done);
         Step::Act {
             describe: "逐组件开窗：取色探针 + 单组件截图",
             action: Box::new(move |_, _, cx| {
-                let done = std::rc::Rc::clone(&done);
+                let done = Rc::clone(&done);
                 cx.spawn(async move |cx| {
                     for (kind, snapshot_name) in [
                         ("button", "theme-button"),
@@ -377,5 +377,417 @@ fn theme_components_scenario() -> Scenario {
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![
         theme_components_scenario(),
+        donut_scenario(),
+        type_bar_scenario(),
+        multi_select_scenario(),
     ]
 }
+
+// ---- 公共组件：DonutChart / TypeBarChart / MultiSelect 走查 ----
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
+use std::rc::Rc;
+
+use forge_ui::common::charts::{
+    DONUT_SIZE_PX, DonutChart, DonutSlice, TypeBar, TypeBarChart, type_bar_window,
+};
+use forge_ui::common::widgets::{MultiSelectItem, multi_select};
+use gpui_kit::SharedString;
+use gpui_kit::rgb;
+
+use crate::harness::{Anchor, click as raw_click};
+
+const SHOWCASE_SIZE: Size<Pixels> = Size {
+    width: px(640.),
+    height: px(400.),
+};
+
+const BAR_CONTAINER_WIDTH: f32 = 560.0;
+
+const DIM_AMBER_DOT: Rgb = (238, 194, 143);
+
+struct ChartsShowcase {
+    kind: &'static str,
+    selected: Rc<Cell<Option<usize>>>,
+    bar_click: Rc<Cell<Option<usize>>>,
+    multi_selected: Rc<RefCell<BTreeSet<SharedString>>>,
+    donut: Option<Entity<DonutChart>>,
+    bar: Option<Entity<TypeBarChart>>,
+}
+
+fn donut_slices() -> Vec<DonutSlice> {
+    use forge_ui::theme::{DOT_AMBER, DOT_GREEN, DOT_NEUTRAL, DOT_RED, dot_color};
+    vec![
+        DonutSlice {
+            label: "待修复".into(),
+            count: 4,
+            color: dot_color(DOT_RED),
+        },
+        DonutSlice {
+            label: "已修复".into(),
+            count: 2,
+            color: dot_color(DOT_GREEN),
+        },
+        DonutSlice {
+            label: "无法复现".into(),
+            count: 0,
+            color: dot_color(DOT_AMBER),
+        },
+        DonutSlice {
+            label: "已关闭".into(),
+            count: 3,
+            color: dot_color(DOT_NEUTRAL),
+        },
+    ]
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "合成计数是个位数小整数，usize→u32 无精度损失"
+)]
+fn type_bars(total: usize) -> Vec<TypeBar> {
+    (0..total)
+        .map(|index| TypeBar {
+            name: SharedString::from(format!("类型{index:02}")),
+            count: (index % 7 + 1) as u32,
+        })
+        .collect()
+}
+
+fn multi_select_items() -> Vec<MultiSelectItem> {
+    [
+        ("a", "类型A", 5),
+        ("b", "类型B", 3),
+        ("c", "类型C", 8),
+    ]
+    .into_iter()
+    .map(|(key, label, count)| MultiSelectItem {
+        key: key.into(),
+        label: label.into(),
+        count,
+    })
+    .collect()
+}
+
+impl ChartsShowcase {
+    fn new(kind: &'static str) -> Self {
+        Self {
+            kind,
+            selected: Rc::new(Cell::new(None)),
+            bar_click: Rc::new(Cell::new(None)),
+            multi_selected: Rc::new(RefCell::new(BTreeSet::new())),
+            donut: None,
+            bar: None,
+        }
+    }
+}
+
+impl Render for ChartsShowcase {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui_kit::InteractiveElement as _;
+        use gpui_kit::ParentElement as _;
+        use gpui_kit::Styled as _;
+        use gpui_kit::TestSupportExt as _;
+        use gpui_kit::div;
+
+        match self.kind {
+            "donut" => {
+                if self.donut.is_none() {
+                    let selected = Rc::clone(&self.selected);
+                    self.donut = Some(cx.new(|_| {
+                        DonutChart::new("donut-status", donut_slices()).on_select(
+                            move |index, _, _| selected.set(Some(index)),
+                        )
+                    }));
+                }
+                let donut = self.donut.clone().expect("环形图已建");
+                div()
+                    .id("donut-showcase")
+                    .test_support()
+                    .p(px(24.))
+                    .bg(rgb(0xff_ff_ff))
+                    .child(donut)
+                    .into_any_element()
+            }
+            "bar" => {
+                if self.bar.is_none() {
+                    let bar_click = Rc::clone(&self.bar_click);
+                    let (shown, hidden) =
+                        type_bar_window(BAR_CONTAINER_WIDTH, &type_bars(25));
+                    self.bar = Some(cx.new(|_| {
+                        TypeBarChart::new("type-bar", shown)
+                            .overflow(hidden)
+                            .on_bar_click(move |index, _, _| bar_click.set(Some(index)))
+                    }));
+                }
+                let bar = self.bar.clone().expect("柱图已建");
+                div()
+                    .id("bar-showcase")
+                    .test_support()
+                    .p(px(24.))
+                    .bg(rgb(0xff_ff_ff))
+                    .child(div().w(px(BAR_CONTAINER_WIDTH)).child(bar))
+                    .into_any_element()
+            }
+            _ => {
+                let multi_selected = Rc::clone(&self.multi_selected);
+                div()
+                    .id("multiselect-showcase")
+                    .test_support()
+                    .p(px(24.))
+                    .bg(rgb(0xff_ff_ff))
+                    .child(multi_select(
+                        "msel-bug-type",
+                        px(160.),
+                        &multi_select_items(),
+                        &multi_selected.borrow(),
+                        {
+                            let multi_selected = Rc::clone(&self.multi_selected);
+                            move |next, _, _| *multi_selected.borrow_mut() = next
+                        },
+                    ))
+                    .into_any_element()
+            }
+        }
+    }
+}
+
+async fn open_showcase(
+    cx: &mut gpui_kit::AsyncApp,
+    kind: &'static str,
+    configure: Box<dyn FnOnce(&mut ChartsShowcase)>,
+) -> gpui_kit::AnyWindowHandle {
+    let opening = cx.update(|cx| {
+        let mut view = ChartsShowcase::new(kind);
+        configure(&mut view);
+        gpui_kit::open_window(forge_ui::studio_window_options(SHOWCASE_SIZE), cx, |window, cx| {
+            let view = cx.new(|_| view);
+            cx.new(|cx| gpui_kit::component::Root::new(view, window, cx))
+        })
+    });
+    let (handle, _view) = opening.await.expect("组件走查窗口未打开");
+    handle
+        .update(cx, |_, window, cx| frame(window, cx))
+        .expect("组件走查窗口首帧失败");
+    handle
+}
+
+async fn wait_probe(
+    handle: gpui_kit::AnyWindowHandle,
+    describe: &'static str,
+    probe: impl Fn(&mut Window, &mut App) -> bool,
+    cx: &mut gpui_kit::AsyncApp,
+) {
+    for _ in 0..20 {
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(50))
+            .await;
+        if handle
+            .update(cx, |_, window, cx| probe(window, cx))
+            .expect("弹层探针窗口失效")
+        {
+            return;
+        }
+    }
+    panic!("等待 {describe} 超时");
+}
+
+fn charts_scenario(
+    name: &'static str,
+    describe: &'static str,
+    run: impl AsyncFnOnce(&mut gpui_kit::AsyncApp) + 'static,
+) -> Scenario {
+    let done = Rc::new(Cell::new(false));
+    let run_done = Rc::clone(&done);
+    let run_cell = Rc::new(RefCell::new(Some(run)));
+    let act = Step::Act {
+        describe,
+        action: Box::new(move |_, _, cx| {
+            let done = Rc::clone(&run_done);
+            let run = run_cell
+                .borrow_mut()
+                .take()
+                .expect("组件走查场景只执行一次");
+            cx.spawn(async move |cx| {
+                run(cx).await;
+                done.set(true);
+            })
+            .detach();
+        }),
+    };
+    scenario_at(
+        WALKTHROUGH_SIZE,
+        name,
+        vec![act, settle_when("组件断言收敛", move |_, _, _| done.get())],
+    )
+}
+
+fn donut_scenario() -> Scenario {
+    const DOT_RED_RGB: Rgb = (220, 38, 38);
+    charts_scenario("charts-donut", "开环形图走查窗：尺寸、零值淡显与命中回调", async |cx| {
+        let selected = Rc::new(Cell::new(None));
+        let handle = open_showcase(cx, "donut", {
+            let selected = Rc::clone(&selected);
+            Box::new(move |view| view.selected = selected)
+        })
+        .await;
+        handle
+            .update(cx, |_, window, cx| {
+                let pie = window.find("donut-status-pie").bounds();
+                assert!(
+                    (pie.size.width.as_f32() - DONUT_SIZE_PX).abs() < 0.5
+                        && (pie.size.height.as_f32() - DONUT_SIZE_PX).abs() < 0.5,
+                    "环形图应占 72px，实际 {pie:?}"
+                );
+                let zero_row = window.find("donut-status-legend-2").bounds();
+                expect_pixel(
+                    window,
+                    cx,
+                    point(zero_row.left() + px(10.), zero_row.center().y),
+                    DIM_AMBER_DOT,
+                );
+                let first_row = window.find("donut-status-legend-0").bounds();
+                expect_pixel(
+                    window,
+                    cx,
+                    point(first_row.left() + px(10.), first_row.center().y),
+                    DOT_RED_RGB,
+                );
+                raw_click(
+                    window,
+                    &Anchor::At(point(pie.center().x + px(10.), pie.center().y - px(26.))),
+                    cx,
+                );
+                assert_eq!(
+                    selected.get(),
+                    Some(0),
+                    "弧段点击应回调选中第一段（12 点钟顺时针）"
+                );
+                raw_click(window, &Anchor::At(first_row.center()), cx);
+                assert_eq!(selected.get(), Some(0), "图例行点击应回调下标 0");
+                let second_row = window.find("donut-status-legend-1").bounds();
+                raw_click(window, &Anchor::At(second_row.center()), cx);
+                assert_eq!(selected.get(), Some(1), "图例行点击应回调下标 1");
+                snapshot(window, cx, &output_dir(), "charts-donut", "donut-default");
+            })
+            .expect("环形图走查断言失败");
+        handle
+            .update(cx, |_, window, _| window.remove_window())
+            .expect("关闭环形图走查窗失败");
+    })
+}
+
+fn type_bar_scenario() -> Scenario {
+    charts_scenario("charts-bar", "开柱图走查窗：溢出文案与柱命中回调", async |cx| {
+        let bar_click = Rc::new(Cell::new(None));
+        let handle = open_showcase(cx, "bar", {
+            let bar_click = Rc::clone(&bar_click);
+            Box::new(move |view| view.bar_click = bar_click)
+        })
+        .await;
+        handle
+            .update(cx, |_, window, cx| {
+                let overflow = window
+                    .try_find("type-bar-overflow")
+                    .expect("25 类只显示 10 类时应出现溢出文案");
+                assert!(
+                    overflow.visible() && overflow.bounds().size.height > px(0.),
+                    "溢出文案应在场且可见"
+                );
+                let plot = window.find("type-bar-plot-area").bounds();
+                assert!(
+                    (plot.size.width.as_f32() - BAR_CONTAINER_WIDTH).abs() < 0.5,
+                    "柱图应吃满容器宽 {BAR_CONTAINER_WIDTH}，实际 {plot:?}"
+                );
+                let step = (BAR_CONTAINER_WIDTH - 32.0) / 10.0;
+                raw_click(
+                    window,
+                    &Anchor::At(point(
+                        plot.left() + px(32.0 + step * 2.5),
+                        plot.center().y,
+                    )),
+                    cx,
+                );
+                assert_eq!(
+                    bar_click.get(),
+                    Some(2),
+                    "柱点击应按带槽命中回调下标 2"
+                );
+                snapshot(window, cx, &output_dir(), "charts-bar", "bar-overflow");
+            })
+            .expect("柱图走查断言失败");
+        handle
+            .update(cx, |_, window, _| window.remove_window())
+            .expect("关闭柱图走查窗失败");
+    })
+}
+
+fn multi_select_scenario() -> Scenario {
+    charts_scenario(
+        "charts-multiselect",
+        "开多选走查窗：展开面板等宽、勾选即生效与点外关闭",
+        async |cx| {
+            let multi_selected = Rc::new(RefCell::new(BTreeSet::new()));
+            let handle = open_showcase(cx, "multiselect", {
+                let multi_selected = Rc::clone(&multi_selected);
+                Box::new(move |view| view.multi_selected = multi_selected)
+            })
+            .await;
+            handle
+                .update(cx, |_, window, cx| {
+                    raw_click(window, &Anchor::By("msel-bug-type-btn".into()), cx);
+                })
+                .expect("点击多选触发按钮失败");
+            wait_probe(
+                handle,
+                "多选面板展开",
+                |window, _| window.try_find("msel-bug-type-panel").is_some(),
+                cx,
+            )
+            .await;
+            handle
+                .update(cx, |_, window, cx| {
+                    // 弹层表面 = 内容 + 固定 p_3（双侧 12px）：内容宽 = 按钮宽 − 24 即面板与按钮等宽。
+                    let panel = window.find("msel-bug-type-panel").bounds();
+                    let wrap = window.find("msel-bug-type-wrap").bounds();
+                    assert!(
+                        (panel.size.width.as_f32() + 24.0 - wrap.size.width.as_f32()).abs() <= 1.0,
+                        "弹层面板应与触发按钮等宽：面板 {panel:?} 按钮 {wrap:?}"
+                    );
+                    raw_click(window, &Anchor::By("msel-bug-type-item-c".into()), cx);
+                })
+                .expect("勾选类型C失败");
+            handle
+                .update(cx, |_, window, cx| {
+                    frame(window, cx);
+                    let panel = window
+                        .try_find("msel-bug-type-panel")
+                        .expect("勾选后面板应保持展开（勾选即生效，不点外关闭）");
+                    assert!(
+                        panel.visible() && panel.bounds().size.width > px(0.),
+                        "勾选后面板应可见且非零宽"
+                    );
+                    assert!(
+                        multi_selected.borrow().contains("c"),
+                        "勾选应立即写回选择集"
+                    );
+                    snapshot(window, cx, &output_dir(), "charts-multiselect", "msel-open");
+                    raw_click(window, &Anchor::At(point(px(30.), px(30.))), cx);
+                })
+                .expect("点外关闭断言失败");
+            wait_probe(
+                handle,
+                "多选面板点外关闭",
+                |window, _| window.try_find("msel-bug-type-panel").is_none(),
+                cx,
+            )
+            .await;
+            handle
+                .update(cx, |_, window, _| window.remove_window())
+                .expect("关闭多选走查窗失败");
+        },
+    )
+}
+
+

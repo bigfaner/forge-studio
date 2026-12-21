@@ -1,1 +1,553 @@
-// 占位：后续卡实现 DonutChart 与 TypeBarChart。
+use std::{cell::RefCell, rc::Rc};
+
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::chart::{BarChart, PieChart};
+use gpui_kit::component::h_flex;
+use gpui_kit::component::v_flex;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    App, Bounds, Context, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Render, SharedString, Styled as _,
+    TestSupportExt as _, Window, canvas, div, px,
+};
+
+use crate::common::graph;
+use crate::theme::type_color;
+
+/// 环形图直径（components.md §4 DonutChart）。
+pub const DONUT_SIZE_PX: f32 = 72.0;
+/// 环外半径：72px 环铺满容器。
+pub const DONUT_OUTER_RADIUS: f32 = 36.0;
+/// 环内半径占外半径比例。
+pub const DONUT_INNER_RATIO: f32 = 0.6;
+/// 弧段间隔角（弧度）。
+pub const DONUT_PAD_ANGLE: f32 = 0.03;
+
+/// 柱图总高：柱区 60（柱高 = 数量 ÷ 最大 × 60）+ 横轴标签行 18 + 柱顶计数行 12。
+pub const BAR_CHART_HEIGHT_PX: f32 = 90.0;
+
+/// 与 gpui-base plot 内部常量同值（VALUE_AXIS_GAP 下限 32、AXIS_GAP 18）：
+/// 值轴刻度是整数计数，宽度不超过 32px 时 gutter 恒取下限。
+const VALUE_AXIS_GUTTER: f32 = 32.0;
+const BAND_AXIS_GAP: f32 = 18.0;
+
+#[derive(Clone, Debug)]
+pub struct DonutSlice {
+    pub label: SharedString,
+    pub count: u32,
+    pub color: Hsla,
+}
+
+#[derive(Clone, Debug)]
+pub struct TypeBar {
+    pub name: SharedString,
+    pub count: u32,
+}
+
+type OnIndex = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+type BoundsSlot = Rc<RefCell<Option<Bounds<Pixels>>>>;
+
+fn bounds_slot() -> BoundsSlot {
+    Rc::new(RefCell::new(None))
+}
+
+/// 记录所在容器 bounds 的透明画布：鼠标命中换算只认上一帧真实布局，不算几何。
+fn bounds_recorder(slot: &BoundsSlot) -> impl IntoElement + use<> {
+    let slot = Rc::clone(slot);
+    canvas(
+        move |_, _, _| {},
+        move |bounds, (), _, _| *slot.borrow_mut() = Some(bounds),
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// 弧段命中：与 gpui-base `Arc::contains` 同一口径——屏角 0 点在 12 点钟方向顺时针，
+/// 半径在 [内, 外] 区间。返回原始数据下标（0 值弧不画但下标保留）。
+#[must_use]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "计数转 f32 参与角度比例，UI 规模小整数精度足够"
+)]
+pub fn donut_slice_at(slices: &[DonutSlice], dx: f32, dy: f32) -> Option<usize> {
+    let radius = dx.hypot(dy);
+    if !(DONUT_OUTER_RADIUS * DONUT_INNER_RATIO..=DONUT_OUTER_RADIUS).contains(&radius) {
+        return None;
+    }
+    let angle = (dy.atan2(dx) + std::f32::consts::FRAC_PI_2).rem_euclid(std::f32::consts::TAU);
+    let total: f32 = slices.iter().map(|s| s.count as f32).sum();
+    let mut start = 0.0_f32;
+    for (index, slice) in slices.iter().enumerate() {
+        if slice.count == 0 {
+            continue;
+        }
+        let delta = slice.count as f32 / total * std::f32::consts::TAU;
+        if (start..start + delta).contains(&angle) {
+            return Some(index);
+        }
+        start += delta;
+    }
+    None
+}
+
+/// 柱命中：与 `BarChart` 纵向布局同口径——值轴 gutter 让位在左，带槽均分剩余宽度，
+/// 柱体落在自己的带槽内，按带槽下取整取带。dy 落在横轴标签行（含）不命中。
+#[must_use]
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "命中下标取整截断，UI 规模小整数精度足够"
+)]
+pub fn bar_index_at(width: f32, height: f32, count: usize, dx: f32, dy: f32) -> Option<usize> {
+    if count == 0 || dy < 0.0 || dy > height - BAND_AXIS_GAP || dx < VALUE_AXIS_GUTTER {
+        return None;
+    }
+    let step = (width - VALUE_AXIS_GUTTER) / count as f32;
+    if step <= 0.0 {
+        return None;
+    }
+    let index = ((dx - VALUE_AXIS_GUTTER) / step).floor() as usize;
+    Some(index.min(count - 1))
+}
+
+/// 柱图窗口拆分（components.md §4）：条数走 `graph::bar_window`，调用方把
+/// 显示部分喂给图表、溢出数喂给溢出文案。
+#[must_use]
+pub fn type_bar_window(width: f32, bars: &[TypeBar]) -> (Vec<TypeBar>, usize) {
+    let (shown, hidden) = graph::bar_window(width, bars.len());
+    (bars[..shown].to_vec(), hidden)
+}
+
+impl std::fmt::Debug for DonutChart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DonutChart")
+            .field("id", &self.id)
+            .field("slices", &self.slices)
+            .field("selected", &self.selected)
+            .finish_non_exhaustive()
+    }
+}
+
+pub struct DonutChart {
+    id: SharedString,
+    slices: Vec<DonutSlice>,
+    selected: Option<usize>,
+    on_select: Option<OnIndex>,
+    pie_bounds: BoundsSlot,
+}
+
+impl DonutChart {
+    pub fn new(id: impl Into<SharedString>, slices: Vec<DonutSlice>) -> Self {
+        Self {
+            id: id.into(),
+            slices,
+            selected: None,
+            on_select: None,
+            pie_bounds: bounds_slot(),
+        }
+    }
+
+    #[must_use]
+    pub fn selected(mut self, selected: Option<usize>) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    #[must_use]
+    pub fn on_select(mut self, on_select: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_select = Some(Rc::new(on_select));
+        self
+    }
+
+    fn emit(&self, index: usize, window: &mut Window, cx: &mut App) {
+        if let Some(on_select) = self.on_select.as_ref() {
+            on_select(index, window, cx);
+        }
+    }
+
+    fn legend_row(&self, index: usize, cx: &App) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let slice = &self.slices[index];
+        let id = ElementId::from(SharedString::from(format!("{}-legend-{index}", self.id)));
+        let selected = self.selected == Some(index);
+        let dim = slice.count == 0 || (self.selected.is_some() && !selected);
+        let mono = theme.mono_font_family.clone();
+        div()
+            .id(id)
+            .test_support()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(6.))
+            .py(px(2.))
+            .rounded(px(4.))
+            .when(selected, |row| row.bg(theme.list_active))
+            .when(dim, |row| row.opacity(0.45))
+            .on_mouse_down(MouseButton::Left, {
+                let proxy = self.click_proxy();
+                move |_, window, cx| proxy.emit(index, window, cx)
+            })
+            .child(div().size(px(7.)).rounded_full().bg(slice.color))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(theme.foreground)
+                    .child(slice.label.clone()),
+            )
+            .child(
+                div()
+                    .font_family(mono)
+                    .text_size(px(11.5))
+                    .text_color(theme.muted_foreground)
+                    .child(slice.count.to_string()),
+            )
+    }
+
+    /// 图例行与弧命中的点击代理：克隆回调与命中所需数据，不借用渲染中的 self。
+    fn click_proxy(&self) -> Self {
+        Self {
+            id: self.id.clone(),
+            slices: self.slices.clone(),
+            selected: self.selected,
+            on_select: self.on_select.clone(),
+            pie_bounds: Rc::clone(&self.pie_bounds),
+        }
+    }
+}
+
+impl Render for DonutChart {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "计数转 f32 弧值，UI 规模小整数精度足够"
+    )]
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let id = ElementId::from(SharedString::from(format!("{}-pie", self.id)));
+        let total: u32 = self.slices.iter().map(|s| s.count).sum();
+        let selected = self.selected;
+        let datums: Vec<(usize, DonutSlice)> = self.slices.iter().cloned().enumerate().collect();
+        let pie = PieChart::new(datums)
+            .id(ElementId::from(SharedString::from(format!(
+                "{}-plot",
+                self.id
+            ))))
+            .inner_radius_ratio(DONUT_INNER_RATIO)
+            .outer_radius(DONUT_OUTER_RADIUS)
+            .pad_angle(DONUT_PAD_ANGLE)
+            .appear(false)
+            .value(|d| d.1.count as f32)
+            .color(move |d| {
+                let (index, slice) = d;
+                if selected.is_some() && selected != Some(*index) {
+                    slice.color.opacity(0.35)
+                } else {
+                    slice.color
+                }
+            })
+            .tooltip_name(|d| d.1.label.clone());
+
+        let legend = v_flex()
+            .justify_center()
+            .gap(px(2.))
+            .children((0..self.slices.len()).map(|index| self.legend_row(index, cx)));
+
+        let click_target = self.click_proxy();
+        let pie_bounds = Rc::clone(&self.pie_bounds);
+        let slices = self.slices.clone();
+        let pie_area = div()
+            .id(id)
+            .test_support()
+            .relative()
+            .size(px(DONUT_SIZE_PX))
+            .flex_shrink_0()
+            .child(pie)
+            .child(bounds_recorder(&pie_bounds))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .font_family(theme.mono_font_family.clone())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(13.))
+                            .text_color(theme.foreground)
+                            .child(total.to_string()),
+                    ),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                move |event: &MouseDownEvent, window, cx| {
+                    let guard = pie_bounds.borrow();
+                    let Some(bounds) = guard.as_ref().copied() else {
+                        return;
+                    };
+                    drop(guard);
+                    let dx = (event.position.x - bounds.center().x).as_f32();
+                    let dy = (event.position.y - bounds.center().y).as_f32();
+                    if let Some(index) = donut_slice_at(&slices, dx, dy) {
+                        click_target.emit(index, window, cx);
+                    }
+                },
+            );
+
+        h_flex()
+            .items_center()
+            .gap(px(10.))
+            .child(pie_area)
+            .child(legend)
+    }
+}
+
+struct BarDatum {
+    name: SharedString,
+    count: u32,
+    norm: f32,
+    color: Hsla,
+}
+
+impl std::fmt::Debug for TypeBarChart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TypeBarChart")
+            .field("id", &self.id)
+            .field("bars", &self.bars)
+            .field("hidden", &self.hidden)
+            .finish_non_exhaustive()
+    }
+}
+pub struct TypeBarChart {
+    id: SharedString,
+    bars: Vec<TypeBar>,
+    hidden: usize,
+    on_bar_click: Option<OnIndex>,
+    chart_bounds: BoundsSlot,
+}
+
+impl TypeBarChart {
+    pub fn new(id: impl Into<SharedString>, bars: Vec<TypeBar>) -> Self {
+        Self {
+            id: id.into(),
+            bars,
+            hidden: 0,
+            on_bar_click: None,
+            chart_bounds: bounds_slot(),
+        }
+    }
+
+    /// 超出窗口未显示的条数：非零时图表下方给「另有 n 类未显示」文案。
+    #[must_use]
+    pub fn overflow(mut self, hidden: usize) -> Self {
+        self.hidden = hidden;
+        self
+    }
+
+    #[must_use]
+    pub fn on_bar_click(
+        mut self,
+        on_bar_click: impl Fn(usize, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_bar_click = Some(Rc::new(on_bar_click));
+        self
+    }
+
+    fn click_proxy(&self) -> Self {
+        Self {
+            id: self.id.clone(),
+            bars: self.bars.clone(),
+            hidden: self.hidden,
+            on_bar_click: self.on_bar_click.clone(),
+            chart_bounds: Rc::clone(&self.chart_bounds),
+        }
+    }
+}
+
+impl TypeBarChart {
+    fn emit(&self, index: usize, window: &mut Window, cx: &mut App) {
+        if let Some(on_bar_click) = self.on_bar_click.as_ref() {
+            on_bar_click(index, window, cx);
+        }
+    }
+}
+
+impl Render for TypeBarChart {
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "计数转 f32/f64 比例与刻度取整，UI 规模小整数精度足够"
+    )]
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let count = self.bars.len();
+        let max = f64::from(
+            self.bars
+                .iter()
+                .map(|bar| bar.count)
+                .max()
+                .unwrap_or(0)
+                .max(1),
+        );
+        let colors: Vec<Hsla> = graph::palette_indices(count)
+            .into_iter()
+            .map(type_color)
+            .collect();
+        let datums: Vec<BarDatum> = self
+            .bars
+            .iter()
+            .zip(colors)
+            .map(|(bar, color)| BarDatum {
+                name: bar.name.clone(),
+                count: bar.count,
+                norm: bar.count as f32 / max as f32,
+                color,
+            })
+            .collect();
+        let bar = BarChart::new(datums)
+            .id(ElementId::from(SharedString::from(format!(
+                "{}-plot",
+                self.id
+            ))))
+            .band(|d| d.name.clone())
+            .value(|d| d.norm)
+            .fill(|d, _, _, _| d.color)
+            .label(|d| SharedString::from(d.count.to_string()))
+            .label_axis(true)
+            .value_axis(true)
+            .value_tick_count(3)
+            .grid(true)
+            .max_band_width(px(28.))
+            .value_tick_format(move |value| {
+                SharedString::from(format!("{}", (value * max).round() as u32))
+            })
+            .tooltip_value(|d, _| SharedString::from(format!("{} 条", d.count)))
+            .appear(false);
+
+        let click_target = self.click_proxy();
+        let chart_bounds = Rc::clone(&self.chart_bounds);
+        let bar_count = count;
+        let plot = div()
+            .id(ElementId::from(SharedString::from(format!(
+                "{}-plot-area",
+                self.id
+            ))))
+            .test_support()
+            .relative()
+            .w_full()
+            .h(px(BAR_CHART_HEIGHT_PX))
+            .child(bar)
+            .child(bounds_recorder(&chart_bounds))
+            .on_mouse_down(
+                MouseButton::Left,
+                move |event: &MouseDownEvent, window, cx| {
+                    let guard = chart_bounds.borrow();
+                    let Some(bounds) = guard.as_ref().copied() else {
+                        return;
+                    };
+                    drop(guard);
+                    let dx = (event.position.x - bounds.origin.x).as_f32();
+                    let dy = (event.position.y - bounds.origin.y).as_f32();
+                    if let Some(index) = bar_index_at(
+                        bounds.size.width.as_f32(),
+                        bounds.size.height.as_f32(),
+                        bar_count,
+                        dx,
+                        dy,
+                    ) {
+                        click_target.emit(index, window, cx);
+                    }
+                },
+            );
+
+        let hidden = self.hidden;
+        v_flex()
+            .id(ElementId::from(self.id.clone()))
+            .test_support()
+            .w_full()
+            .gap(px(4.))
+            .child(plot)
+            .when(hidden > 0, |this| {
+                this.child(
+                    div()
+                        .id(ElementId::from(SharedString::from(format!(
+                            "{}-overflow",
+                            self.id
+                        ))))
+                        .test_support()
+                        .text_size(px(11.5))
+                        .text_color(theme.muted_foreground)
+                        .child(format!("另有 {hidden} 类未显示，可在下方筛选查看")),
+                )
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::rgb;
+
+    fn slice(label: &'static str, count: u32) -> DonutSlice {
+        DonutSlice {
+            label: label.into(),
+            count,
+            color: rgb(0x25_63_eb).into(),
+        }
+    }
+
+    #[test]
+    fn donut_hit_maps_angles_clockwise_from_twelve_oclock() {
+        let slices = vec![slice("a", 3), slice("b", 1)];
+        // 12 点钟方向贴右侧：第一段（0..270°）。
+        assert_eq!(donut_slice_at(&slices, 10.0, -26.0), Some(0));
+        // 顺时针 291°：第二段（270..360°）。
+        assert_eq!(donut_slice_at(&slices, -26.0, -10.0), Some(1));
+    }
+
+    #[test]
+    fn donut_hit_rejects_hole_and_outside_and_keeps_zero_index() {
+        let slices = vec![slice("a", 3), slice("zero", 0), slice("b", 1)];
+        assert_eq!(donut_slice_at(&slices, 3.0, 3.0), None);
+        assert_eq!(donut_slice_at(&slices, 0.0, 40.0), None);
+        // 0 值段不占角，紧随其后的是 b 段：角 111°（a 占 0..270°）→ b 占 270..360°。
+        assert_eq!(donut_slice_at(&slices, -26.0, -10.0), Some(2));
+    }
+
+    #[test]
+    fn bar_hit_maps_bands_after_value_axis_gutter() {
+        // gutter 32，10 带均分 (100-32)=68 → step 6.8；带中心在 gutter + (i+0.5)*step。
+        assert_eq!(
+            bar_index_at(100.0, 90.0, 10, 32.0 + 6.8 * 0.5, 40.0),
+            Some(0)
+        );
+        assert_eq!(
+            bar_index_at(100.0, 90.0, 10, 32.0 + 6.8 * 2.5, 40.0),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn bar_hit_rejects_gutter_axis_row_and_out_of_range() {
+        assert_eq!(bar_index_at(100.0, 90.0, 10, 20.0, 40.0), None);
+        assert_eq!(bar_index_at(100.0, 90.0, 10, 50.0, 80.0), None);
+        assert_eq!(bar_index_at(100.0, 90.0, 0, 50.0, 40.0), None);
+    }
+
+    #[test]
+    fn type_bar_window_splits_by_width() {
+        let bars: Vec<TypeBar> = (0..25)
+            .map(|i| TypeBar {
+                name: SharedString::from(format!("类型{i:02}")),
+                count: 1,
+            })
+            .collect();
+        let (shown, hidden) = type_bar_window(560.0, &bars);
+        assert_eq!(shown.len(), 10);
+        assert_eq!(hidden, 15);
+        assert_eq!(type_bar_window(3000.0, &bars).1, 5);
+    }
+}
