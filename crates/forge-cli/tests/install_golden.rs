@@ -2,9 +2,9 @@
 //! 基线由改动前实现的真实 forge install 产出（stub claude 吞 `claude mcp add`），来源见
 //! fixture/golden/ORIGIN.md；任何落点、渲染或 hooks 形状的内容漂移即红。
 //!
-//! exe 归一：金样内嵌采集时的 `target/release/forge.exe` 绝对路径（由 CARGO_MANIFEST_DIR
-//! 上溯两级推导，仓内相对、不做正则模糊匹配），实际产物内嵌测试进程 `current_exe` 绝对路径；
-//! 两侧各自的 JSON 转义形态（反斜杠翻倍）与原始形态都替换为 `<EXE>` 后比对。
+//! exe 归一：对两侧字节流扫描 `target\release\forge.exe` 与 `target\debug\forge.exe`
+//! 尾缀（含反斜杠翻倍的 JSON 转义形态），命中后回溯到路径起点整段替换为 `<EXE>`，与检出位置无关；
+//! 实际产物内嵌测试进程 `current_exe` 绝对路径，按运行时推导的完整路径针替换。
 //!
 //! JSON 产物按键序无关的值比较：workspace 统一构建启用 serde_json preserve_order，
 //! 单独构建则不带，产物键序随构建所选包集合变化，硬编码任一键序都会在另一种调用方式下复发；
@@ -190,12 +190,44 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     (0..=haystack.len() - needle.len()).find(|&i| &haystack[i..i + needle.len()] == needle)
 }
 
+/// exe 归一尾缀：不绑定采集时检出的绝对路径，对任意检出位置的
+/// `target\<profile>\forge.exe` 尾缀回溯归一（Root cause: 旧实现从 CARGO_MANIFEST_DIR
+/// 推导唯一绝对路径，金样内嵌主检出路径，worktree 检出下两侧路径永不相等）。
+const EXE_TAILS: [&str; 2] = ["target\\release\\forge.exe", "target\\debug\\forge.exe"];
+
 #[cfg(test)]
-fn replace_all(haystack: &[u8], needle: &[u8], replacement: &[u8]) -> Vec<u8> {
+fn exe_needles() -> Vec<String> {
+    let mut needles: Vec<String> = EXE_TAILS
+        .iter()
+        .flat_map(|tail| [tail.replace('\\', "\\\\"), (*tail).to_string()])
+        .collect();
+    let test_exe = std::env::current_exe()
+        .expect("当前测试二进制路径")
+        .to_string_lossy()
+        .into_owned();
+    needles.push(test_exe.replace('\\', "\\\\"));
+    needles.push(test_exe);
+    needles
+}
+
+#[cfg(test)]
+fn is_path_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'\\' | b'/' | b'.' | b'_' | b'-' | b':')
+}
+
+/// 命中尾缀后向前回溯到路径起点（前一个字节不再是路径字符，即引号/空白/串边界），
+/// 从起点到尾缀末尾整段替换——对盘符、UNC 与任意检出深度均成立。
+#[cfg(test)]
+fn replace_tail_from_path_start(haystack: &[u8], needle: &[u8], replacement: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(haystack.len());
     let mut rest = haystack;
     while let Some(index) = find_subslice(rest, needle) {
         out.extend_from_slice(&rest[..index]);
+        let mut start = out.len();
+        while start > 0 && is_path_byte(out[start - 1]) {
+            start -= 1;
+        }
+        out.truncate(start);
         out.extend_from_slice(replacement);
         rest = &rest[index + needle.len()..];
     }
@@ -204,35 +236,10 @@ fn replace_all(haystack: &[u8], needle: &[u8], replacement: &[u8]) -> Vec<u8> {
 }
 
 #[cfg(test)]
-fn exe_needles() -> Vec<String> {
-    let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(Path::parent)
-        .expect("manifest 上溯两级到工作区根")
-        .to_path_buf();
-    let captured_exe = workspace_root
-        .join("target")
-        .join("release")
-        .join("forge.exe")
-        .to_string_lossy()
-        .into_owned();
-    let test_exe = std::env::current_exe()
-        .expect("当前测试二进制路径")
-        .to_string_lossy()
-        .into_owned();
-    let mut needles = Vec::new();
-    for exe in [captured_exe, test_exe] {
-        needles.push(exe.replace('\\', "\\\\"));
-        needles.push(exe);
-    }
-    needles
-}
-
-#[cfg(test)]
 fn with_exe_placeholder(bytes: &[u8]) -> Vec<u8> {
     let mut out = bytes.to_vec();
     for needle in exe_needles() {
-        out = replace_all(&out, needle.as_bytes(), b"<EXE>");
+        out = replace_tail_from_path_start(&out, needle.as_bytes(), b"<EXE>");
     }
     out
 }
@@ -289,6 +296,27 @@ fn run_golden_cell(agent: Agent, scope: Scope) {
     ));
     let cell = format!("{}-{}", agent.definition().identity.cli_name, scope);
     compare_tree(&Path::new(GOLDEN_ROOT).join(&cell), home.path(), &cell);
+}
+
+/// 可红反例：归一不得绑定采集时主检出的绝对路径——任意检出位置内嵌的
+/// `target\<profile>\forge.exe` 尾缀路径（原始与 JSON 转义两种形态）都应整段替换为 `<EXE>`。
+#[test]
+fn exe_normalization_is_independent_of_checkout_location() {
+    let json_escaped =
+        br#"{"command": "Y:\\other-checkout\\target\\release\\forge.exe\" hook pre"}"#;
+    let raw = br#"{"command": "Y:\other-checkout\target\release\forge.exe hook pre"}"#;
+    for bytes in [json_escaped.as_slice(), raw.as_slice()] {
+        let normalized =
+            String::from_utf8(with_exe_placeholder(bytes)).expect("归一后的产物仍是 UTF-8 文本");
+        assert!(
+            !normalized.contains("other-checkout"),
+            "检出绝对路径未被归一：{normalized}"
+        );
+        assert!(
+            normalized.contains("<EXE>"),
+            "归一后缺少 <EXE> 占位：{normalized}"
+        );
+    }
 }
 
 #[test]
