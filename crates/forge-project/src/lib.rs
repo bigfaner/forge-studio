@@ -11,7 +11,7 @@ pub mod suggestions;
 
 pub use errors::ProjectError;
 pub use filter::{BugCard, BugListPage, ListSort};
-pub use projects::{ProjectSummary, list_projects};
+pub use projects::{CountsSource, ProjectCounters, ProjectSummary, list_projects};
 pub use repos::{BugRevisionRow, BugRow, BugStatus, CloseKind, ProjectRow};
 pub use service::{
     BugChainContext, BugErrorTypeAggregate, BugOutcome, BugRevision, BugService, BugStats,
