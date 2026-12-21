@@ -663,7 +663,7 @@ pub(crate) fn fx_history(env: &FixtureEnv) -> HistoryFixture {
 
 /// 预置 project 行（project 行写径属 studio-read-faces，夹具沿 bug-tools 先例
 /// 按允许面预置；bug 写径的宿主校验要求 project 已登记）。
-fn seed_project_row(env: &FixtureEnv, project_key: &str) {
+pub(crate) fn seed_project_row(env: &FixtureEnv, project_key: &str) {
     let shared = env.specs().shared_conn();
     let conn = shared.lock().expect("夹具连接锁中毒");
     conn.execute(

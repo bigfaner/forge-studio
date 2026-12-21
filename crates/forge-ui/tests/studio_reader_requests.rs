@@ -1,0 +1,172 @@
+//! 装配请求数断言（studio-read-faces G5，api-usage §8）：测试组合根以
+//! `CountingReader` 装饰器替换 `StudioReader`，断言挂载壳 + 概览的装配调用次数
+//! 为常量、且与夹具规模无关——同一装配序列在基准规模与翻倍规模下次数相同。
+//! 规模档 `#[ignore]`（test-strategy §8.2：不进提交门禁常规跑，收口轮取证跑）。
+
+#[path = "visual/fixtures.rs"]
+mod fixtures;
+#[path = "support/mod.rs"]
+mod support;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use fixtures::scale::{fx_scale, fx_scale_real};
+use fixtures::{FIX_PROJECT_KEY, FixtureEnv};
+use forge_ui::pages::project::tree_source::load_tree_rail;
+use forge_ui::production_reader;
+use forge_ui::studio_read::{
+    StudioReaderHandle, list_projects, load_shell_counts, shell_project_counts,
+};
+use gpui_kit::AppContext as _;
+use gpui_kit::test::TestWindowExt as _;
+use support::CountingReader;
+
+/// 挂载壳 + 概览的期望次数（api-usage §8 常量）：壳走聚合计数与项目清单两个
+/// 读入口（`shell_status` 各 1），概览左树走 `project_tree` 1；按需读面为 0。
+const MOUNT_SHELL_STATUS_CALLS: usize = 2;
+const MOUNT_PROJECT_TREE_CALLS: usize = 1;
+
+fn counting_reader_of(env: &FixtureEnv) -> CountingReader {
+    CountingReader::new(production_reader(env.root.path()))
+}
+
+fn mount_shell_and_overview(forge_root: &Path, counting: &CountingReader) {
+    let reader = counting.shared();
+    let _ = load_shell_counts(forge_root, &reader);
+    let _ = list_projects(forge_root, &reader);
+    let _ = load_tree_rail(&reader, FIX_PROJECT_KEY);
+}
+
+fn assert_mount_constants(counting: &CountingReader) {
+    assert_eq!(
+        counting.count(CountingReader::SHELL_STATUS),
+        MOUNT_SHELL_STATUS_CALLS,
+        "壳装配 shell_status 次数偏离常量（聚合计数 + 项目清单各 1）"
+    );
+    assert_eq!(
+        counting.distinct_keys(CountingReader::SHELL_STATUS),
+        1,
+        "shell_status 应以同一批项目键读取，不得逐项目换参调用"
+    );
+    assert_eq!(
+        counting.count(CountingReader::PROJECT_TREE),
+        MOUNT_PROJECT_TREE_CALLS,
+        "概览左树 project_tree 次数偏离常量"
+    );
+    assert_eq!(
+        counting.distinct_keys(CountingReader::PROJECT_TREE),
+        MOUNT_PROJECT_TREE_CALLS,
+        "project_tree 逐行换参调用被去重计数识破"
+    );
+    for on_demand in [
+        CountingReader::OVERVIEW_SUMMARY,
+        CountingReader::SPEC_CARDS,
+        CountingReader::ROADMAP_XRAY,
+        CountingReader::MILESTONE_VIEW,
+        CountingReader::SPEC_DETAIL_CARD,
+        CountingReader::ACTIVE_WORKERS,
+        CountingReader::WORKER_DETAIL,
+        CountingReader::LIST_ATTEMPTS,
+    ] {
+        assert_eq!(
+            counting.count(on_demand),
+            0,
+            "按需读面 {on_demand} 不得在装配期调用"
+        );
+    }
+}
+
+fn small_fixture(env: &FixtureEnv) {
+    fixtures::seed_project_row(env, FIX_PROJECT_KEY);
+    fixtures::fx_two_projects(env);
+}
+
+fn shell_loader(forge_root: PathBuf, counting: CountingReader) -> forge_ui::CountsLoader {
+    Arc::new(move |_root, _reader| {
+        let reader = counting.shared();
+        load_shell_counts(&forge_root, &reader)
+    })
+}
+
+fn projects_loader(
+    forge_root: PathBuf,
+    counting: CountingReader,
+) -> forge_ui::project_list::ProjectListSource {
+    Arc::new(move |_root, _reader| {
+        let reader = counting.shared();
+        list_projects(&forge_root, &reader)
+    })
+}
+
+#[gpui_kit::test]
+fn page_mount_counts_are_constant_at_small_scale(cx: &mut gpui_kit::TestAppContext) {
+    let env = FixtureEnv::create();
+    small_fixture(&env);
+    let counting = counting_reader_of(&env);
+    let root = env.root.path().to_path_buf();
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        forge_ui::apply_studio_theme(cx);
+    });
+    let mut entity = None;
+    let window = {
+        let counting = counting.clone();
+        let root = root.clone();
+        let projects = projects_loader(root.clone(), counting.clone());
+        cx.add_window(|_, cx| {
+            let studio = forge_ui::Studio::with_loaders(
+                shell_loader(root, counting.clone()),
+                projects,
+                Arc::new(shell_project_counts),
+                cx,
+            );
+            entity = Some(cx.entity());
+            studio
+        })
+    };
+    let studio = entity.expect("壳实体应在开窗时构造");
+    // 页面 build 经全局句柄取读面：壳构造后把句柄替换为计数装饰器（测试侧组合根）。
+    cx.update(|cx| {
+        let reader = counting.shared();
+        cx.set_global(StudioReaderHandle(reader));
+    });
+    studio.update(cx, |studio, _| {
+        studio.navigate(forge_ui::pages::NavTarget::Overview, None);
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+    })
+    .expect("渲染失败");
+    cx.run_until_parked();
+    assert_mount_constants(&counting);
+}
+
+#[test]
+#[ignore = "真实规模取证（test-strategy §8.2）：基准与翻倍两档夹具，仅收口跑"]
+fn mount_counts_are_scale_invariant_at_real_scale() {
+    let base = FixtureEnv::create();
+    let build = fx_scale_real(&base);
+    let base_counting = counting_reader_of(&base);
+    mount_shell_and_overview(base.root.path(), &base_counting);
+    assert_mount_constants(&base_counting);
+
+    let doubled = FixtureEnv::create();
+    fx_scale(&doubled, 2);
+    let doubled_counting = counting_reader_of(&doubled);
+    mount_shell_and_overview(doubled.root.path(), &doubled_counting);
+    assert_mount_constants(&doubled_counting);
+
+    for method in [CountingReader::SHELL_STATUS, CountingReader::PROJECT_TREE] {
+        assert_eq!(
+            base_counting.count(method),
+            doubled_counting.count(method),
+            "规模翻倍后 {method} 装配次数必须不变"
+        );
+    }
+    assert!(build.counts.tasks >= 1000);
+    assert!(build.counts.bugs >= 400);
+    assert!(build.counts.specs >= 50);
+    assert!(build.counts.roadmaps >= 7);
+}
