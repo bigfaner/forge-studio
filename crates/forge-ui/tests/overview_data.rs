@@ -1,7 +1,13 @@
-//! 概览读面装配集成测（studio-project-list-overview 2.1）：测试进程内组装真实
+//! 概览读面装配集成测（studio-project-list-overview 2.1 / 3.2）：测试进程内组装真实
 //! `SqliteStudioReader`（临时库 + 走查夹具库生产写径造数）与 `tests/support`
 //! 计数装饰器，断言每个区块装配请求数为常量、与夹具规模无关；返回结构字段
 //! 与 api-usage §2.1–§2.7 对齐。读模型自身正确性归 studio-read-faces，不重验。
+
+#![expect(
+    clippy::expect_used,
+    reason = "集成测试夹具与断言：expect 失败即测试失败"
+)]
+#![expect(clippy::panic, reason = "集成测试断言失败以 panic 表达")]
 
 #[path = "visual/fixtures.rs"]
 mod fixtures;
@@ -12,33 +18,53 @@ pub mod support;
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{DateTime, Utc};
 use fixtures::{
-    FIX_PROJECT_KEY, FixtureEnv, MultiRoadmap, fx_bug_types_20, fx_multi_roadmap, fx_task_chain,
-    seed_project_row,
+    FIX_PROJECT_KEY, FixtureEnv, MultiRoadmap, TaskChain, fx_bug_types_20, fx_multi_roadmap,
+    fx_task_chain, seed_project_row,
 };
 use forge_dispatch::DispatchService;
+use forge_dispatch::claim::{ClaimReceipt, ClaimStepInput, claim_step};
+use forge_dispatch::events::{DispatchAppend, EventLog, EventType};
+use forge_dispatch::timeline::{TimelineFilter, TimelinePage, TimelineStream};
 use forge_infra::ports::{Clock, CommandRunner, RunError, RunOutput};
 use forge_project::service::BugService;
+use forge_spec::machines::SpecStatus;
 use forge_spec::service::SpecService;
+use forge_spec::specs::{CreateSpecInput, GoalInput, TransitionActor, TransitionSpecInput};
+use forge_task::add::{AddTaskInput, add_task};
+use forge_task::audit::AuditActor;
+use forge_task::machines::TaskStatus;
+use forge_task::transition::{TransitionInput, transition_human};
 use forge_ui::pages::project::overview_data::{
-    BugTopPage, DecisionItem, DecisionSource, KernelDecisions, LoadFailure, OpenBugSource,
-    ProjectBugs,
+    BugTopPage, DecisionItem, DecisionSource, KernelDecisions, KernelTimeline, LoadFailure,
+    OpenBugSource, ProjectBugs, TimelineSource, WorkerDetailView,
 };
 use forge_ui::pages::project::overview_data::{
-    load_attempt_page, load_bug_top, load_decisions, load_kpi, load_spec_page, load_workers,
+    load_attempt_page, load_audit, load_bug_top, load_decisions, load_kpi, load_spec_page,
+    load_timeline, load_worker_detail, load_workers,
 };
 use forge_ui::production_reader;
 use support::RecordingReader;
 
-struct FixedClock;
+struct FixedClock(DateTime<Utc>);
 
 impl Clock for FixedClock {
     fn now(&self) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 1, 15, 8, 0, 0)
-            .earliest()
-            .unwrap_or_else(Utc::now)
+        self.0
     }
+}
+
+fn clock_at(rfc3339: &str) -> FixedClock {
+    FixedClock(
+        DateTime::parse_from_rfc3339(rfc3339)
+            .expect("固定时刻非法")
+            .with_timezone(&Utc),
+    )
+}
+
+fn fixture_now() -> FixedClock {
+    clock_at("2026-01-15T08:00:00.000Z")
 }
 
 struct FailRunner;
@@ -117,14 +143,75 @@ impl OpenBugSource for CountedBugs {
     }
 }
 
+/// 计数装饰器（时间线 / 审计缝）：记录 (项目键, offset, limit)，识破凑次调用。
+#[derive(Clone)]
+struct CountedTimeline {
+    inner: Arc<KernelTimeline>,
+    timeline_calls: Arc<Mutex<Vec<(String, u64, u64)>>>,
+    audit_calls: Arc<Mutex<Vec<(String, u64, u64)>>>,
+}
+
+impl CountedTimeline {
+    fn new(inner: KernelTimeline) -> Self {
+        Self {
+            inner: Arc::new(inner),
+            timeline_calls: Arc::new(Mutex::new(Vec::new())),
+            audit_calls: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn timeline_calls(&self) -> Vec<(String, u64, u64)> {
+        self.timeline_calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn audit_calls(&self) -> Vec<(String, u64, u64)> {
+        self.audit_calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl TimelineSource for CountedTimeline {
+    fn timeline(
+        &self,
+        project_key: &str,
+        filter: &TimelineFilter,
+        offset: u64,
+        limit: u64,
+    ) -> Result<TimelinePage, LoadFailure> {
+        self.timeline_calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((project_key.to_owned(), offset, limit));
+        self.inner.timeline(project_key, filter, offset, limit)
+    }
+
+    fn audit(
+        &self,
+        project_key: &str,
+        offset: u64,
+        limit: u64,
+    ) -> Result<TimelinePage, LoadFailure> {
+        self.audit_calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((project_key.to_owned(), offset, limit));
+        self.inner.audit(project_key, offset, limit)
+    }
+}
+
 /// 夹具：项目登记 + 规格/里程碑 + 任务链 + 20 张开放 Bug，全部经生产写径。
-fn fixture_env() -> (FixtureEnv, MultiRoadmap) {
+fn fixture_env() -> (FixtureEnv, MultiRoadmap, TaskChain) {
     let env = FixtureEnv::create();
     seed_project_row(&env, FIX_PROJECT_KEY);
     let multi = fx_multi_roadmap(&env);
-    fx_task_chain(&env);
+    let chain = fx_task_chain(&env);
     fx_bug_types_20(&env);
-    (env, multi)
+    (env, multi, chain)
 }
 
 fn bug_source_of(env: &FixtureEnv) -> ProjectBugs {
@@ -132,7 +219,7 @@ fn bug_source_of(env: &FixtureEnv) -> ProjectBugs {
     ProjectBugs::new(BugService::from_parts(
         conn,
         Arc::new(FailRunner),
-        Arc::new(FixedClock),
+        Arc::new(fixture_now()),
     ))
 }
 
@@ -140,13 +227,169 @@ fn decision_source_of(env: &FixtureEnv) -> KernelDecisions {
     let conn = env.specs().shared_conn();
     KernelDecisions::new(
         SpecService::from_shared(Arc::clone(&conn)),
-        DispatchService::new(conn, Arc::new(FixedClock)),
+        DispatchService::new(conn, Arc::new(fixture_now())),
     )
+}
+
+fn kernel_timeline_of(env: &FixtureEnv) -> KernelTimeline {
+    let conn = env.specs().shared_conn();
+    KernelTimeline::new(
+        SpecService::from_shared(Arc::clone(&conn)),
+        DispatchService::new(conn, Arc::new(fixture_now())),
+    )
+}
+
+const WORKER_SESSION: &str = "claude-code:overview-worker";
+
+/// 工人生产链夹具：独立容器建一张就绪卡，claim_step 领取 + worker_started 信号
+/// （fx-chain 已有进行中任务占满并发名额 1，故不在此链领取）。
+fn worker_chain(env: &FixtureEnv) -> forge_dispatch::claim::ClaimedReceipt {
+    let specs = env.specs();
+    let writer = env.writer();
+    specs
+        .create_spec(
+            &CreateSpecInput {
+                project_key: FIX_PROJECT_KEY.to_owned(),
+                slug: "fx-worker".to_owned(),
+                title: "工人态夹具".to_owned(),
+                tiers: None,
+                goals: vec![GoalInput {
+                    title: "G1".to_owned(),
+                    brief: None,
+                    acs: vec!["工人态夹具判据".to_owned()],
+                }],
+                doc_rel_path: None,
+                doc_content: None,
+                milestone_id: None,
+            },
+            &writer,
+            clock_at("2026-01-15T08:05:00.000Z").now(),
+        )
+        .expect("夹具建工人态 spec");
+    let shared = env.specs().shared_conn();
+    let mut guard = shared.lock().expect("夹具连接锁中毒");
+    let seed_clock = clock_at("2026-01-15T08:06:00.000Z");
+    add_task(
+        &guard,
+        &seed_clock,
+        &AddTaskInput {
+            project_key: FIX_PROJECT_KEY,
+            slug: "fx-worker",
+            title: "工人态夹具任务",
+            brief: None,
+            acceptance_criteria_json: Some(r#"["工人态夹具判据"]"#),
+            priority: None,
+            tiers_json: None,
+            scope_json: None,
+            context_json: None,
+            depends_on: &[],
+            source_task: None,
+            block_source: false,
+        },
+    )
+    .expect("夹具建就绪卡");
+    let claim_clock = clock_at("2026-01-15T08:10:00.000Z");
+    let claimed = match claim_step(
+        &mut guard,
+        &claim_clock,
+        &ClaimStepInput {
+            project_key: FIX_PROJECT_KEY,
+            slug: "fx-worker",
+            session_id: WORKER_SESSION,
+        },
+    )
+    .expect("夹具领取任务")
+    {
+        ClaimReceipt::Claimed(claimed) => claimed,
+        other => panic!("夹具应领到任务，实际 {other:?}"),
+    };
+    let start_clock = clock_at("2026-01-15T08:11:00.000Z");
+    EventLog::new(&guard, &start_clock)
+        .append(&DispatchAppend {
+            project_key: FIX_PROJECT_KEY.to_owned(),
+            slug: Some("fx-worker".to_owned()),
+            event_type: EventType::AttemptWorkerStarted,
+            entity_id: Some(claimed.attempt_id.clone()),
+            session_id: Some(WORKER_SESSION.to_owned()),
+            payload: serde_json::json!({ "worker_id": "w1" }),
+        })
+        .expect("夹具 worker_started");
+    claimed
+}
+
+/// 时间线三源夹具：规格流转 + dispatch 事件 + 任务流转，按时刻递增持序。
+fn timeline_sources(env: &FixtureEnv, chain: &TaskChain) {
+    let specs = env.specs();
+    let writer = env.writer();
+    specs
+        .create_spec(
+            &CreateSpecInput {
+                project_key: FIX_PROJECT_KEY.to_owned(),
+                slug: "fx-timeline".to_owned(),
+                title: "时间线夹具".to_owned(),
+                tiers: None,
+                goals: vec![GoalInput {
+                    title: "G1".to_owned(),
+                    brief: None,
+                    acs: vec!["时间线夹具判据".to_owned()],
+                }],
+                doc_rel_path: None,
+                doc_content: None,
+                milestone_id: None,
+            },
+            &writer,
+            clock_at("2026-01-15T08:20:00.000Z").now(),
+        )
+        .expect("夹具建时间线 spec");
+    specs
+        .transition_spec(
+            &TransitionSpecInput {
+                project_key: FIX_PROJECT_KEY.to_owned(),
+                slug: "fx-timeline".to_owned(),
+                to: SpecStatus::AwaitingApproval,
+                note: None,
+                actor: TransitionActor::PluginTool,
+            },
+            &writer,
+            clock_at("2026-01-15T08:21:00.000Z").now(),
+        )
+        .expect("夹具流转 spec");
+
+    let shared = env.specs().shared_conn();
+    let guard = shared.lock().expect("夹具连接锁中毒");
+    let event_clock = clock_at("2026-01-15T08:30:00.000Z");
+    EventLog::new(&guard, &event_clock)
+        .append(&DispatchAppend {
+            project_key: FIX_PROJECT_KEY.to_owned(),
+            slug: Some("fx-timeline".to_owned()),
+            event_type: EventType::RunOpened,
+            entity_id: Some("run-fixture".to_owned()),
+            session_id: Some(WORKER_SESSION.to_owned()),
+            payload: serde_json::json!({
+                "agent": "claude-code",
+                "reopen": false,
+                "base_wave_seq": 0
+            }),
+        })
+        .expect("夹具 run.opened");
+    let task_clock = clock_at("2026-01-15T08:40:00.000Z");
+    transition_human(
+        &guard,
+        &task_clock,
+        &TransitionInput {
+            project_key: FIX_PROJECT_KEY,
+            task_id: &chain.task_ids[3],
+            to_status: TaskStatus::InProgress,
+            reason: "时间线夹具流转",
+        },
+        AuditActor::Core,
+    )
+    .expect("夹具任务流转");
 }
 
 #[test]
 fn kpi_block_assembles_with_one_read_request() {
-    let (env, _multi) = fixture_env();
+    let (env, _multi, _chain) = fixture_env();
     let counting = RecordingReader::new(production_reader(env.root.path()));
     let reader = counting.shared();
 
@@ -172,7 +415,7 @@ fn kpi_block_assembles_with_one_read_request() {
 
 #[test]
 fn decisions_block_assembles_with_one_request_and_matches_kpi_count() {
-    let (env, _multi) = fixture_env();
+    let (env, _multi, _chain) = fixture_env();
     let counting = RecordingReader::new(production_reader(env.root.path()));
     let counted = CountedDecisions::new(decision_source_of(&env));
 
@@ -224,7 +467,7 @@ fn decisions_block_assembles_with_one_request_and_matches_kpi_count() {
 
 #[test]
 fn spec_progress_page_is_one_request_per_page() {
-    let (env, multi) = fixture_env();
+    let (env, multi, _chain) = fixture_env();
     let counting = RecordingReader::new(production_reader(env.root.path()));
     let reader = counting.shared();
 
@@ -266,7 +509,7 @@ fn spec_progress_page_is_one_request_per_page() {
 
 #[test]
 fn active_block_workers_and_attempts_are_one_request_per_page() {
-    let (env, _multi) = fixture_env();
+    let (env, _multi, _chain) = fixture_env();
     let counting = RecordingReader::new(production_reader(env.root.path()));
     let reader = counting.shared();
 
@@ -290,7 +533,7 @@ fn active_block_workers_and_attempts_are_one_request_per_page() {
 
 #[test]
 fn bug_top_block_pulls_first_three_open_bugs_in_one_request() {
-    let (env, _multi) = fixture_env();
+    let (env, _multi, _chain) = fixture_env();
     let counted = CountedBugs::new(bug_source_of(&env));
 
     let page = load_bug_top(&counted, FIX_PROJECT_KEY).expect("Bug 首页装配成功");
@@ -319,4 +562,199 @@ fn bug_top_block_pulls_first_three_open_bugs_in_one_request() {
         assert_eq!(row.error_type, card.row.error_type);
         assert_eq!(row.previous, card.row.recurrence_of, "前序字段取复发链前驱");
     }
+}
+
+#[test]
+fn worker_detail_assembles_from_one_read_request() {
+    let (env, _multi, _chain) = fixture_env();
+    let claimed = worker_chain(&env);
+    let counting = RecordingReader::new(production_reader(env.root.path()));
+    let reader = counting.shared();
+
+    let detail = load_worker_detail(&reader, WORKER_SESSION).expect("工人态装配成功");
+
+    assert_eq!(
+        counting.count(RecordingReader::WORKER_DETAIL),
+        1,
+        "工人态必须经 worker_detail 一次调用装配"
+    );
+    assert_eq!(detail.status, "running");
+    assert_eq!(detail.task_id, claimed.task_id);
+    assert_eq!(detail.session_id, WORKER_SESSION);
+    assert_eq!(detail.started_at, "2026-01-15T08:10:00.000Z");
+    assert!(detail.events.len() >= 2);
+    assert_eq!(
+        detail.events[0].tool, "attempt.claimed",
+        "事件流按 seq 升序"
+    );
+    let last = detail.events.last().expect("事件流非空");
+    assert_eq!(last.tool, "attempt.worker_started");
+    assert!(
+        detail
+            .events
+            .windows(2)
+            .all(|pair| pair[0].at <= pair[1].at)
+    );
+    assert!(
+        detail
+            .events
+            .iter()
+            .all(|event| event.stream == "attempt" && event.tool.starts_with("attempt."))
+    );
+    assert!(
+        !detail.events[0].detail.contains(' '),
+        "事件行详情块为原始 JSON"
+    );
+    let claimed_payload: serde_json::Value =
+        serde_json::from_str(&detail.events[0].detail).expect("详情块为合法 JSON");
+    assert_eq!(
+        claimed_payload
+            .get("task_id")
+            .and_then(|value| value.as_str()),
+        Some(claimed.task_id.as_str()),
+        "详情块携带领取任务的 task_id"
+    );
+    assert_eq!(
+        claimed_payload
+            .get("local_id")
+            .and_then(|value| value.as_str()),
+        Some(claimed.local_id.as_str())
+    );
+}
+
+#[test]
+fn worker_detail_unknown_session_returns_empty_view() {
+    let (env, _multi, _chain) = fixture_env();
+    let counting = RecordingReader::new(production_reader(env.root.path()));
+    let reader = counting.shared();
+
+    let detail = load_worker_detail(&reader, "claude-code:ghost").expect("未知会话收敛为空结构");
+
+    assert_eq!(detail, WorkerDetailView::default());
+    assert_eq!(counting.count(RecordingReader::WORKER_DETAIL), 1);
+}
+
+#[test]
+fn timeline_block_merges_three_sources_with_kernel_paging() {
+    let (env, _multi, chain) = fixture_env();
+    timeline_sources(&env, &chain);
+    let counted = CountedTimeline::new(kernel_timeline_of(&env));
+
+    let all = load_timeline(&counted, FIX_PROJECT_KEY, &TimelineFilter::all(), 0, 50)
+        .expect("时间线装配成功");
+
+    assert_eq!(
+        counted.timeline_calls(),
+        vec![(FIX_PROJECT_KEY.to_owned(), 0, 50)],
+        "时间线一次装配调用，分页参数透传内核"
+    );
+    assert_eq!(counted.audit_calls(), Vec::new());
+    assert!(
+        all.rows
+            .windows(2)
+            .all(|pair| pair[0].created_at >= pair[1].created_at)
+    );
+    for source in [
+        TimelineStream::Dispatch,
+        TimelineStream::TaskRecord,
+        TimelineStream::SpecTransition,
+    ] {
+        assert!(
+            all.rows.iter().any(|row| row.source == source),
+            "三源齐全：{source:?}"
+        );
+    }
+    assert_eq!(
+        all.rows[0].source,
+        TimelineStream::TaskRecord,
+        "最新行为 08:40 的任务流转"
+    );
+    assert!(
+        all.rows
+            .iter()
+            .any(|row| row.source == TimelineStream::SpecTransition
+                && row.title == "时间线夹具"
+                && row.kind.contains("awaiting_approval"))
+    );
+
+    let page = load_timeline(&counted, FIX_PROJECT_KEY, &TimelineFilter::all(), 1, 1)
+        .expect("时间线第二页装配成功");
+    assert_eq!(page.rows.len(), 1);
+    assert_eq!(page.total, all.total, "total 不随窗口变化");
+    assert_eq!(page.rows[0].id, all.rows[1].id, "offset 窗口取次新行");
+    assert_eq!(counted.timeline_calls().len(), 2, "每页 1 次装配调用");
+}
+
+#[test]
+fn timeline_filter_narrows_to_one_stream() {
+    let (env, _multi, chain) = fixture_env();
+    timeline_sources(&env, &chain);
+    let counted = CountedTimeline::new(kernel_timeline_of(&env));
+    let filter = TimelineFilter {
+        streams: vec![TimelineStream::SpecTransition],
+        kinds: Vec::new(),
+    };
+
+    let page =
+        load_timeline(&counted, FIX_PROJECT_KEY, &filter, 0, 50).expect("筛选时间线装配成功");
+    let all = load_timeline(&counted, FIX_PROJECT_KEY, &TimelineFilter::all(), 0, 50)
+        .expect("全量时间线装配成功");
+    let spec_rows = all
+        .rows
+        .iter()
+        .filter(|row| row.source == TimelineStream::SpecTransition)
+        .count();
+    assert!(spec_rows > 0, "夹具含规格流转源");
+    assert_eq!(
+        page.rows.len(),
+        spec_rows,
+        "筛选页恰收规格流转源，其余两源被过滤"
+    );
+    assert!(
+        page.rows
+            .iter()
+            .all(|row| row.source == TimelineStream::SpecTransition)
+    );
+}
+
+#[test]
+fn audit_block_excludes_spec_transitions_with_one_request_per_page() {
+    let (env, _multi, chain) = fixture_env();
+    timeline_sources(&env, &chain);
+    let counted = CountedTimeline::new(kernel_timeline_of(&env));
+
+    let page = load_audit(&counted, FIX_PROJECT_KEY, 0, 50).expect("审计装配成功");
+
+    assert_eq!(
+        counted.audit_calls(),
+        vec![(FIX_PROJECT_KEY.to_owned(), 0, 50)],
+        "审计一次装配调用"
+    );
+    assert!(
+        page.rows
+            .iter()
+            .all(|row| row.source != TimelineStream::SpecTransition)
+    );
+    assert!(
+        page.rows
+            .iter()
+            .any(|row| row.source == TimelineStream::TaskRecord)
+    );
+    assert!(
+        page.rows
+            .iter()
+            .any(|row| row.source == TimelineStream::Dispatch)
+    );
+    assert!(
+        page.rows
+            .windows(2)
+            .all(|pair| pair[0].created_at >= pair[1].created_at)
+    );
+
+    let timeline = load_timeline(&counted, FIX_PROJECT_KEY, &TimelineFilter::all(), 0, 50)
+        .expect("时间线装配成功");
+    assert!(
+        timeline.total > page.total,
+        "时间线行集 = 审计行集 + 规格流转差集"
+    );
 }

@@ -7,8 +7,12 @@ use forge_dispatch::DispatchService;
 use forge_dispatch::pending::{PendingDecision, pending_decisions};
 use forge_dispatch::studio_read::{
     AttemptPage, AttemptPageInput, OverviewInput, OverviewSummary, ProjectInput, ProjectTree,
-    ReadError, SpecCardPage, SpecCardsInput, WorkerCard,
+    ReadError, SpecCardPage, SpecCardsInput, TraceEvent, WorkerCard, WorkerDetail,
+    WorkerDetailInput,
 };
+use forge_dispatch::timeline::{TimelineFilter, TimelinePage, list_audit, list_timeline};
+
+pub use forge_dispatch::timeline::{TimelineRow, TimelineStream};
 use forge_project::ListSort;
 use forge_project::repos::BugRow;
 use forge_project::repos::BugStatus;
@@ -268,6 +272,150 @@ pub fn load_bug_top(
     project_key: &str,
 ) -> Result<BugTopPage, LoadFailure> {
     source.open_bugs_top(project_key, BUG_TOP_LIMIT)
+}
+
+/// 右栏工人态事件流行（ui-usage 右栏：工具名 + 时间 / stream=… / 详情块）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerEventLine {
+    pub tool: String,
+    pub at: String,
+    pub stream: String,
+    pub detail: String,
+}
+
+/// 右栏工人态：键值（状态 / 任务 / 会话号 / 开始时间）+ 事件流。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkerDetailView {
+    pub status: String,
+    pub task_id: String,
+    pub session_id: String,
+    pub started_at: String,
+    pub events: Vec<WorkerEventLine>,
+}
+
+/// 不存在的会话按空结构收敛（右栏工人态只装饰，不阻断）；其余错误 typed 上抛。
+pub fn load_worker_detail(
+    reader: &SharedReader,
+    session_id: &str,
+) -> Result<WorkerDetailView, LoadFailure> {
+    match reader.worker_detail(&WorkerDetailInput {
+        session_id: session_id.to_owned(),
+    }) {
+        Ok(detail) => Ok(worker_view_from(&detail)),
+        Err(ReadError::InvalidField {
+            on: "session_id", ..
+        }) => Ok(WorkerDetailView::default()),
+        Err(error) => Err(LoadFailure::from_read(&error)),
+    }
+}
+
+fn worker_view_from(detail: &WorkerDetail) -> WorkerDetailView {
+    WorkerDetailView {
+        status: detail.status.clone(),
+        task_id: detail.task_id.clone(),
+        session_id: detail.session_id.clone(),
+        started_at: detail.started_at.clone(),
+        events: detail.events.iter().map(worker_event_from).collect(),
+    }
+}
+
+fn worker_event_from(event: &TraceEvent) -> WorkerEventLine {
+    WorkerEventLine {
+        tool: event.tool.clone(),
+        at: event.at.clone(),
+        // worker_detail 读面为 attempt 流折叠投影，事件行 stream 恒为 attempt。
+        stream: "attempt".to_owned(),
+        detail: event.out.clone(),
+    }
+}
+
+/// 进行中「时间线 / 审计」装配缝：时间线收 dispatch 事件 + 任务流转 + 规格流转
+/// 三源，审计收前两源（规格域流转不入）；归并排序与分页窗口在内核读面。
+pub trait TimelineSource: Send + Sync {
+    fn timeline(
+        &self,
+        project_key: &str,
+        filter: &TimelineFilter,
+        offset: u64,
+        limit: u64,
+    ) -> Result<TimelinePage, LoadFailure>;
+
+    fn audit(
+        &self,
+        project_key: &str,
+        offset: u64,
+        limit: u64,
+    ) -> Result<TimelinePage, LoadFailure>;
+}
+
+/// 内核时间线读面生产实现：规格流转行集经 forge-spec 前置读面注入，
+/// dispatch 域合并查询一次执行。
+pub struct KernelTimeline {
+    specs: SpecService,
+    dispatch: DispatchService,
+}
+
+impl std::fmt::Debug for KernelTimeline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KernelTimeline").finish_non_exhaustive()
+    }
+}
+
+impl KernelTimeline {
+    #[must_use]
+    pub fn new(specs: SpecService, dispatch: DispatchService) -> Self {
+        Self { specs, dispatch }
+    }
+}
+
+impl TimelineSource for KernelTimeline {
+    fn timeline(
+        &self,
+        project_key: &str,
+        filter: &TimelineFilter,
+        offset: u64,
+        limit: u64,
+    ) -> Result<TimelinePage, LoadFailure> {
+        let transitions = self
+            .specs
+            .list_project_transitions(project_key, 0, u64::MAX)
+            .map_err(|error| LoadFailure::kernel(error.code.as_str(), &error))?;
+        self.dispatch
+            .with_event_log(|conn, _| {
+                list_timeline(conn, &transitions, project_key, filter, offset, limit)
+            })
+            .map_err(|error| LoadFailure::kernel("ERR_DISPATCH_READ", &error))
+    }
+
+    fn audit(
+        &self,
+        project_key: &str,
+        offset: u64,
+        limit: u64,
+    ) -> Result<TimelinePage, LoadFailure> {
+        self.dispatch
+            .with_event_log(|conn, _| list_audit(conn, project_key, offset, limit))
+            .map_err(|error| LoadFailure::kernel("ERR_DISPATCH_READ", &error))
+    }
+}
+
+pub fn load_timeline(
+    source: &dyn TimelineSource,
+    project_key: &str,
+    filter: &TimelineFilter,
+    offset: u64,
+    limit: u64,
+) -> Result<TimelinePage, LoadFailure> {
+    source.timeline(project_key, filter, offset, limit)
+}
+
+pub fn load_audit(
+    source: &dyn TimelineSource,
+    project_key: &str,
+    offset: u64,
+    limit: u64,
+) -> Result<TimelinePage, LoadFailure> {
+    source.audit(project_key, offset, limit)
 }
 
 #[cfg(test)]
