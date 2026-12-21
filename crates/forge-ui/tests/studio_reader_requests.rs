@@ -24,10 +24,12 @@ use gpui_kit::AppContext as _;
 use gpui_kit::test::TestWindowExt as _;
 use support::RecordingReader;
 
-/// 挂载壳 + 概览的期望次数（api-usage §8 常量）：壳走聚合计数与项目清单两个
-/// 读入口（`shell_status` 各 1），概览左树走 `project_tree` 1；按需读面为 0。
+/// 挂载壳 + 概览的期望次数：壳走聚合计数与项目清单两个读入口（`shell_status`
+/// 各 1）；概览挂载走 `project_tree` 1（左树与首条 Roadmap 同源）+ KPI
+/// `overview_summary` 1（api-usage §8 挂载契约）；其余区块面仍为按需。
 const MOUNT_SHELL_STATUS_CALLS: usize = 2;
 const MOUNT_PROJECT_TREE_CALLS: usize = 1;
+const MOUNT_OVERVIEW_SUMMARY_CALLS: usize = 1;
 
 fn counting_reader_of(env: &FixtureEnv) -> RecordingReader {
     RecordingReader::new(production_reader(env.root.path()))
@@ -61,8 +63,12 @@ fn assert_mount_constants(counting: &RecordingReader) {
         MOUNT_PROJECT_TREE_CALLS,
         "project_tree 逐行换参调用被去重计数识破"
     );
+    assert_eq!(
+        counting.count(RecordingReader::OVERVIEW_SUMMARY),
+        MOUNT_OVERVIEW_SUMMARY_CALLS,
+        "概览 KPI overview_summary 次数偏离常量"
+    );
     for on_demand in [
-        RecordingReader::OVERVIEW_SUMMARY,
         RecordingReader::SPEC_CARDS,
         RecordingReader::ROADMAP_XRAY,
         RecordingReader::MILESTONE_VIEW,

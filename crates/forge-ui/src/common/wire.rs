@@ -321,6 +321,7 @@ pub struct TreeRailState {
     on_row_click: RowClickHandler,
     tree: Entity<TreeState>,
     items: Vec<TreeItem>,
+    rail_width: f32,
 }
 
 impl std::fmt::Debug for TreeRailState {
@@ -349,6 +350,7 @@ impl TreeRailState {
             on_row_click,
             tree,
             items: Vec::new(),
+            rail_width: TREE_RAIL_WIDTH,
         };
         state.rebuild(cx);
         state
@@ -363,6 +365,14 @@ impl TreeRailState {
     #[must_use]
     pub fn selected(&self) -> Option<&TreeRowKey> {
         self.selected.as_ref()
+    }
+
+    /// 响应式收窄（概览页主区 <1120 左树收至 200）：宽度不变时不触发重绘。
+    pub fn set_rail_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        if (self.rail_width - width).abs() > f32::EPSILON {
+            self.rail_width = width;
+            cx.notify();
+        }
     }
 
     fn rebuild(&mut self, cx: &mut Context<Self>) {
@@ -516,7 +526,7 @@ impl Render for TreeRailState {
         v_flex()
             .id("tree-rail")
             .test_support()
-            .w(px(TREE_RAIL_WIDTH))
+            .w(px(self.rail_width))
             .h_full()
             .flex_shrink_0()
             .p(px(12.))

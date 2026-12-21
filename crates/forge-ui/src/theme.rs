@@ -183,9 +183,17 @@ pub fn soft_accent() -> SoftPalette {
 /// 卡头与分页条浅底（原型 `#fafbfc`：CardHead / ListCap 分页条 / 过滤栏共用）。
 pub const HEAD_SURFACE: u32 = 0xfa_fb_fc;
 
+/// KPI 格悬停底（原型 `.kpi:hover` `#fcfcfd`）。
+pub const KPI_HOVER_SURFACE: u32 = 0xfc_fc_fd;
+
 #[must_use]
 pub fn head_surface() -> Hsla {
     rgb(HEAD_SURFACE).into()
+}
+
+#[must_use]
+pub fn kpi_hover_surface() -> Hsla {
+    rgb(KPI_HOVER_SURFACE).into()
 }
 
 #[must_use]

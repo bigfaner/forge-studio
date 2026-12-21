@@ -6,8 +6,8 @@ use std::sync::Arc;
 use forge_dispatch::DispatchService;
 use forge_dispatch::pending::{PendingDecision, pending_decisions};
 use forge_dispatch::studio_read::{
-    AttemptPage, AttemptPageInput, OverviewInput, OverviewSummary, ProjectInput, ReadError,
-    SpecCardPage, SpecCardsInput, WorkerCard,
+    AttemptPage, AttemptPageInput, OverviewInput, OverviewSummary, ProjectInput, ProjectTree,
+    ReadError, SpecCardPage, SpecCardsInput, WorkerCard,
 };
 use forge_project::ListSort;
 use forge_project::repos::BugRow;
@@ -205,6 +205,13 @@ pub fn load_kpi(reader: &SharedReader, project_key: &str) -> Result<KpiCounts, L
             project_key: project_key.to_owned(),
         })
         .map_err(|error| LoadFailure::from_read(&error))
+}
+
+/// KPI 格 3 的跳转目标：首条 Roadmap——从挂载期同一份 `project_tree` 结果派生，
+/// 不新增装配调用（api-usage §8 挂载契约）。
+#[must_use]
+pub fn first_roadmap_of(tree: &ProjectTree) -> Option<String> {
+    tree.roadmaps.first().map(|roadmap| roadmap.slug.clone())
 }
 
 pub fn load_decisions(

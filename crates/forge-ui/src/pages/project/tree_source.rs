@@ -47,8 +47,14 @@ pub fn load_tree_rail(
             );
             TreeRailModel::default()
         },
-        |tree| model_of(&tree),
+        |tree| tree_rail_model_of(&tree),
     )
+}
+
+/// `ProjectTree` → 左树模型：挂载期与概览 KPI 共用同一份 `project_tree` 结果。
+#[must_use]
+pub fn tree_rail_model_of(tree: &ProjectTree) -> TreeRailModel {
+    model_of(tree)
 }
 
 fn model_of(tree: &ProjectTree) -> TreeRailModel {
