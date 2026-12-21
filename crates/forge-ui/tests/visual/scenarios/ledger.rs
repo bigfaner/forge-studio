@@ -7,8 +7,11 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use forge_infra::ports::{Clock, CommandRunner, RunError, RunOutput};
+use forge_project::filter::ListSort as BugListSort;
 use forge_project::repos::{BugStatus, CloseKind};
-use forge_project::service::{BugOutcome, BugService, RecordBugInput, ResolveBugInput, SessionContext};
+use forge_project::service::{
+    BugOutcome, BugService, ListBugsInput, RecordBugInput, ResolveBugInput, SessionContext,
+};
 use forge_ui::catalog;
 use forge_ui::common::charts::{BAND_AXIS_GAP, VALUE_AXIS_GUTTER};
 use forge_ui::pages::PageId;
@@ -22,6 +25,16 @@ use crate::harness::{
     Anchor, Scenario, Step, id, sample_when, segment, settle_stable, settle_when,
 };
 use crate::scenarios::support::{WALKTHROUGH_SIZE, click, page_of, scenario_at};
+
+const TABLE_HEADERS: [&str; 7] = [
+    "编号",
+    "摘要 · 首发任务 · 疑似位置",
+    "错误类型",
+    "状态",
+    "前序 Bug",
+    "报告人",
+    "提交哈希",
+];
 
 struct WallClock;
 impl Clock for WallClock {
@@ -418,6 +431,216 @@ fn overflow_scenario() -> Scenario {
     scenario_at(WALKTHROUGH_SIZE, "ledger-chart-overflow", steps)
 }
 
+/// 全表分页夹具（fx_bug_table）：15 条经生产写径——12 open + 复发链一根一环 + 1 已修复。
+fn build_table_fixture() -> Step {
+    Step::Act {
+        describe: "生产写径构造全表分页夹具（15 条）",
+        action: Box::new(|_, _, _| {
+            let bugs = open_bug_service();
+            fixtures::fx_bug_table(&bugs);
+        }),
+    }
+}
+
+/// 内核 active 序全量 id：分页窗口断言与产品侧同源（sort=active 交内核，场景不重排）。
+fn expected_active_ids() -> Vec<String> {
+    let bugs = open_bug_service();
+    let page = bugs
+        .list_bugs(&ListBugsInput {
+            project_key: "",
+            status: &[],
+            search: None,
+            error_types: &[],
+            recurrence_only: None,
+            sort: BugListSort::Active,
+            offset: 0,
+            limit: None,
+        })
+        .expect("内核 active 全量清单");
+    page.cards.iter().map(|card| card.row.id.clone()).collect()
+}
+
+/// 全量批次里更早场景会向库中累计写入 bug：第 k 页窗口取 [k*10, (k+1)*10)。
+fn expected_page(expected: &[String], page: usize) -> &[String] {
+    let start = (page - 1) * 10;
+    let end = (start + 10).min(expected.len());
+    &expected[start.min(expected.len())..end]
+}
+
+fn settle_table_loaded() -> Step {
+    settle_visible("全表表体出现", "ledger-table-wrap")
+}
+
+fn settle_pager_visible() -> Step {
+    settle_when("分页条出现（total > 每页 10）", |_, window, _| {
+        window
+            .try_find(eid("ledger-table-pager-bar"))
+            .is_some_and(|bar| bar.visible())
+    })
+}
+
+/// 点击真实分页控件「下一页」（Pagination compact 导航按钮，分页语义不经 go_to_page 直注入）。
+fn click_pager_next() -> Step {
+    Step::Act {
+        describe: "点击分页「下一页」",
+        action: Box::new(|_, window, cx| {
+            let next = window.within(eid("ledger-table-pager")).find(eid("next"));
+            assert!(
+                next.visible(),
+                "分页「下一页」按钮应在场"
+            );
+            let at = Anchor::At(next.bounds().center());
+            crate::harness::click(window, &at, cx);
+        }),
+    }
+}
+
+fn click_row(row_ix: usize) -> Step {
+    Step::Act {
+        describe: "点击全表行",
+        action: Box::new(move |_, window, cx| {
+            let row = window.find(eid(format!("ledger-bug-row-{row_ix}")));
+            let at = Anchor::At(row.bounds().center());
+            crate::harness::click(window, &at, cx);
+        }),
+    }
+}
+
+/// 全表第 1 页（ui-usage §1.2）：表头中文、最大高 460、每页 10、未闭环在前、
+/// 行点击置 dialog target、筛选无命中「无匹配 Bug」。
+fn table_p1_scenario() -> Scenario {
+    let mut steps = vec![build_table_fixture()];
+    steps.extend(nav_to_ledger());
+    steps.extend([
+        settle_table_loaded(),
+        settle_pager_visible(),
+        Step::ExpectState(Box::new(|studio, _, cx| {
+            let page = ledger_view(studio, cx);
+            let expected = expected_active_ids();
+            assert!(
+                expected.len() >= 12,
+                "夹具应 ≥12 条保证分页：{}",
+                expected.len()
+            );
+            let ids = page.row_ids();
+            assert_eq!(ids.len(), 10, "每页拉取 10 行");
+            assert_eq!(ids, expected_page(&expected, 1), "第 1 页 = 内核 active 窗口（未闭环在前）");
+            assert_eq!(page.table_headers(cx), TABLE_HEADERS, "表头中文列序");
+        })),
+        Step::ExpectState(Box::new(|_, window, _| {
+            let height = window
+                .find(eid("ledger-table-wrap"))
+                .bounds()
+                .size
+                .height
+                .as_f32();
+            assert!(
+                height > 329.0 && height <= 461.0,
+                "表体高 = 表头 + 行集，封顶 460：实测 {height}"
+            );
+        })),
+        click_row(0),
+        settle_when("行点击 → 弹窗 target 置为该行 Bug id", |studio, _, cx| {
+            let page = ledger_view(studio, cx);
+            page.dialog()
+                .is_some_and(|bug_id| Some(bug_id) == expected_active_ids().first().map(String::as_str))
+        }),
+        Step::Snapshot("ledger-table-p1"),
+        Step::Act {
+            describe: "点击搜索框",
+            action: Box::new(|_, window, cx| {
+                let at = Anchor::At(window.find(eid("ledger-search-wrap")).bounds().center());
+                crate::harness::click(window, &at, cx);
+            }),
+        },
+        Step::Keystrokes { text: "zzznomatch" },
+        settle_when("筛选无命中（total = 0）", |studio, _, cx| {
+            ledger_view(studio, cx).total() == Some(0)
+        }),
+        Step::ExpectState(Box::new(|_, window, _| {
+            assert!(
+                window
+                    .try_find(eid("ledger-table-no-match"))
+                    .is_some_and(|empty| empty.visible()),
+                "筛选无命中应显示「无匹配 Bug」"
+            );
+        })),
+        Step::Snapshot("ledger-table-p1-nomatch"),
+    ]);
+    scenario_at(WALKTHROUGH_SIZE, "ledger-table-p1", steps)
+}
+
+/// 全表第 2 页（ui-usage §1.2 分页窗口）：真实分页控件翻页，两页行集不交且不重排。
+fn table_p2_scenario() -> Scenario {
+    let mut steps = vec![build_table_fixture()];
+    steps.extend(nav_to_ledger());
+    steps.extend([
+        settle_table_loaded(),
+        settle_pager_visible(),
+        click_pager_next(),
+        settle_when("翻到第 2 页且行集 = 内核窗口", |studio, _, cx| {
+            let page = ledger_view(studio, cx);
+            if page.filter().page != 2 {
+                return false;
+            }
+            let expected = expected_active_ids();
+            page.row_ids() == expected_page(&expected, 2)
+        }),
+        Step::ExpectState(Box::new(|studio, _, cx| {
+            let page = ledger_view(studio, cx);
+            let expected = expected_active_ids();
+            let page1: std::collections::BTreeSet<String> =
+                expected_page(&expected, 1).iter().cloned().collect();
+            let ids = page.row_ids();
+            assert!(
+                ids.iter().all(|bug_id| !page1.contains(bug_id)),
+                "两页行集不交"
+            );
+            assert_eq!(
+                ids,
+                expected_page(&expected, 2),
+                "第 2 页 = 内核 active 窗口，页内不重排"
+            );
+        })),
+        Step::Snapshot("ledger-table-p2"),
+    ]);
+    scenario_at(WALKTHROUGH_SIZE, "ledger-table-p2", steps)
+}
+
+/// 整页空态（ui-usage §1.2）：空库走查（不种夹具），「没有登记过缺陷——登记第一笔」，
+/// 无分页条、无表体。依赖全新临时 FORGE_HOME，故标 ignored——仅 FORGE_VISUAL_ONLY 点名执行。
+fn table_empty_scenario() -> Scenario {
+    let mut steps = nav_to_ledger();
+    steps.extend([
+        settle_when("整页空态收敛（total = 0）", |studio, _, cx| {
+            ledger_view(studio, cx).total() == Some(0)
+        }),
+        Step::ExpectState(Box::new(|_, window, _| {
+            assert!(
+                window
+                    .try_find(eid("ledger-table-empty"))
+                    .is_some_and(|empty| empty.visible()),
+                "整页空态应在场"
+            );
+            assert!(
+                window.try_find(eid("ledger-table-wrap")).is_none(),
+                "空库不应渲染表体"
+            );
+            assert!(
+                window.try_find(eid("ledger-table-pager-bar")).is_none(),
+                "空库不应渲染分页条"
+            );
+        })),
+        Step::Snapshot("ledger-table-empty"),
+    ]);
+    Scenario {
+        name: "ledger-table-empty",
+        size: WALKTHROUGH_SIZE,
+        steps,
+        ignored: true,
+    }
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![
         charts_scenario(),
@@ -425,6 +648,9 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         chart_filtered_scenario(),
         filterbar_scenario(),
         multiselect_scenario(),
+        table_p1_scenario(),
+        table_p2_scenario(),
+        table_empty_scenario(),
     ]
 }
 

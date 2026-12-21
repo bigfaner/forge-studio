@@ -1087,3 +1087,92 @@ pub(crate) fn fx_bug_filters(bugs: &BugService) -> BugFilters {
         ]),
     }
 }
+
+/// 全表分页夹具（ui-usage §1.2 表体）：≥12 条保证 ≥2 页——12 条 open（部分带首发任务
+/// / 疑似位置）+ 复发链一根一环 + 1 条已修复带提交哈希（闭环沉底）。共 15 条。
+#[derive(Debug)]
+pub(crate) struct BugTable {
+    pub(crate) total: u64,
+}
+
+pub(crate) fn fx_bug_table(bugs: &BugService) -> BugTable {
+    let session = spec_session();
+    let record = |bugs: &BugService,
+                  summary: String,
+                  error_type: &str,
+                  suspected: Option<String>,
+                  source_task_id: Option<String>,
+                  recurrence_of: Option<String>| {
+        bugs.record_bug(
+            &RecordBugInput {
+                project_key: String::new(),
+                summary,
+                bug_desc: "全表夹具缺陷描述（经生产写径构造）".to_owned(),
+                trigger_desc: "全表夹具触发条件".to_owned(),
+                expected: "全表夹具预期行为".to_owned(),
+                actual: "全表夹具实际行为".to_owned(),
+                suspected,
+                error_type: Some(error_type.to_owned()),
+                recurrence_of,
+                source_task_id,
+                container_slug: None,
+            },
+            &session,
+        )
+        .expect("全表夹具 record_bug 失败")
+        .card
+        .row
+        .id
+    };
+    for seq in 0..12 {
+        let first = seq == 0;
+        record(
+            bugs,
+            format!("全表夹具缺陷 {seq:02}"),
+            "clippy",
+            Some("crates/forge-ui/src/pages/project/ledger.rs".to_owned()),
+            first.then(|| "studio-project-ledger/2.4".to_owned()),
+            None,
+        );
+    }
+    let root = record(
+        bugs,
+        "全表夹具链根".to_owned(),
+        "race-condition",
+        None,
+        None,
+        None,
+    );
+    record(
+        bugs,
+        "全表夹具复发一环".to_owned(),
+        "race-condition",
+        None,
+        None,
+        Some(root),
+    );
+    let fixed = record(
+        bugs,
+        "全表夹具已修复".to_owned(),
+        "ui-pixel-drift",
+        None,
+        None,
+        None,
+    );
+    bugs.resolve_bug(
+        &ResolveBugInput {
+            project_key: String::new(),
+            bug_id: fixed,
+            outcome: BugOutcome::Fixed,
+            commit_hash: Some("9f2c1ab77c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f".to_owned()),
+            fix_approach: Some("全表夹具修复方案".to_owned()),
+            unresolved_reason: None,
+            close_kind: None,
+            close_reason: None,
+            duplicate_of: None,
+        },
+        &session,
+    )
+    .expect("全表夹具 resolve_bug 失败");
+    BugTable { total: 15 }
+}

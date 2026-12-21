@@ -1,6 +1,7 @@
-//! Bug 台账页（ui-usage §1）：两栏 224 / 1fr 骨架 + 三张分布图行 + 全表卡头与筛选条。
-//! 左栏挂壳级 TreeRail（wire.rs 正本）；图表点击接同一份筛选 state（ledger_filter 描述符），
-//! 任何筛选变化回第 1 页；表体与详情由后续卡承接。
+//! Bug 台账页（ui-usage §1）：两栏 224 / 1fr 骨架 + 三张分布图行 + 全表卡头、筛选条与
+//! DataTable 表体。左栏挂壳级 TreeRail（wire.rs 正本）；图表点击接同一份筛选 state
+//! （ledger_filter 描述符），任何筛选变化回第 1 页；行点击置 dialog target（详情弹窗
+//! 由后续卡承接）。
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -8,22 +9,29 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use forge_dispatch::studio_read::BugStats;
+use forge_project::repos::{BugRow, BugStatus};
+use gpui_kit::Div;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
 use gpui_kit::component::h_flex;
 use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableEvent, TableState};
 use gpui_kit::component::v_flex;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Subscription, TestSupportExt as _, Window, canvas, div, px, rgb,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
+    Stateful, Styled as _, Subscription, TestSupportExt as _, Window, canvas, div, px, rgb,
 };
 
 use crate::Studio;
 use crate::common::charts::{DonutChart, DonutSlice, TypeBar, TypeBarChart};
-use crate::common::widgets::{MultiSelectItem, head_count, multi_select, search_input, segmented};
+use crate::common::pager::{PagerState, pager_bar};
+use crate::common::widgets::{
+    MultiSelectItem, PillVariant, empty_state, head_count, multi_select, pill, search_input,
+    segmented,
+};
 use crate::common::wire::{RowClickHandler, TreeRailModel, TreeRailState};
 use crate::pages::NavEvent;
 use crate::pages::PageSeed;
@@ -35,7 +43,7 @@ use crate::pages::project::overview::nav_target;
 use crate::shell_counts::ShellStatus;
 use crate::studio_read::SharedReader;
 use crate::studio_read::StudioReaderHandle;
-use crate::theme::{DOT_AMBER, DOT_GREEN, DOT_NEUTRAL, DOT_RED, dot_color};
+use crate::theme::{DOT_AMBER, DOT_GREEN, DOT_NEUTRAL, DOT_RED, dot_color, soft_amber};
 
 /// 状态环形图四段：固定顺序 待修复 / 已修复 / 无法复现 / 已关闭（ui-usage §1.1）。
 const STATUS_LABELS: [&str; 4] = ["待修复", "已修复", "无法复现", "已关闭"];
@@ -53,6 +61,200 @@ const FILTER_BAR_BACKGROUND: u32 = 0xfa_fb_fc;
 const TYPE_MULTI_SELECT_WIDTH: f32 = 180.;
 const SEARCH_INPUT_WIDTH: f32 = 220.;
 
+/// 全表（ui-usage §1.2）：DataTable.small() 行高 30（gpui-kit sizing 正本），
+/// 最大高 460 表头固定；空态占位高给「无匹配 Bug」一个可视面。
+const TABLE_ROW_HEIGHT: f32 = 30.;
+const TABLE_EMPTY_MIN_H: f32 = 160.;
+const TABLE_MAX_H: f32 = 460.;
+const TABLE_EMPTY_STATE_H: f32 = 240.;
+
+/// 表体数据：行集 = 当前筛选 + 页窗口的内核回执，页内不重排（排序交内核 sort=active）。
+#[derive(Debug)]
+struct BugTableDelegate {
+    rows: Vec<BugRow>,
+}
+
+/// 状态 pill 语义自持：待修复红 / 已修复绿 / 无法复现琥珀 / 已关闭灰（§1.2）。
+#[must_use]
+fn status_pill(status: BugStatus) -> (&'static str, PillVariant) {
+    match status {
+        BugStatus::Open => ("待修复", PillVariant::Red),
+        BugStatus::Fixed => ("已修复", PillVariant::Green),
+        BugStatus::Unresolved => ("无法复现", PillVariant::Amber),
+        BugStatus::Closed => ("已关闭", PillVariant::Gray),
+    }
+}
+
+#[expect(
+    clippy::indexing_slicing,
+    reason = "row_ix / col_ix 由 TableState 以 rows_count / columns_count 约束"
+)]
+impl TableDelegate for BugTableDelegate {
+    fn columns_count(&self, _: &App) -> usize {
+        7
+    }
+
+    fn rows_count(&self, _: &App) -> usize {
+        self.rows.len()
+    }
+
+    fn column(&self, col_ix: usize, _: &App) -> Column {
+        match col_ix {
+            0 => Column::new("bug-id", "编号").width(px(104.)),
+            1 => Column::new("summary", "摘要 · 首发任务 · 疑似位置")
+                .width(px(300.))
+                .resizable(true)
+                .min_width(px(220.)),
+            2 => Column::new("error-type", "错误类型").width(px(132.)),
+            3 => Column::new("status", "状态").width(px(84.)),
+            4 => Column::new("recurrence", "前序 Bug").width(px(124.)),
+            5 => Column::new("reporter", "报告人").width(px(160.)),
+            _ => Column::new("commit", "提交哈希").width(px(110.)),
+        }
+    }
+
+    fn render_tr(
+        &mut self,
+        row_ix: usize,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) -> Stateful<Div> {
+        div()
+            .id(SharedString::from(format!("ledger-bug-row-{row_ix}")))
+            .cursor_pointer()
+    }
+
+    fn render_empty(
+        &mut self,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        h_flex()
+            .id("ledger-table-no-match")
+            .test_support()
+            .size_full()
+            .justify_center()
+            .py(px(22.))
+            .text_size(px(12.))
+            .text_color(cx.theme().muted_foreground)
+            .child("无匹配 Bug")
+    }
+
+    fn render_td(
+        &mut self,
+        row_ix: usize,
+        col_ix: usize,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let row = self.rows[row_ix].clone();
+        let metadata = metadata_text(&row, theme.muted_foreground);
+        match col_ix {
+            0 => div()
+                .font_family(theme.mono_font_family.clone())
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(12.))
+                .text_ellipsis()
+                .child(row.id),
+            1 => h_flex()
+                .min_w_0()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .max_w(px(170.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(12.))
+                        .text_ellipsis()
+                        .child(row.summary),
+                )
+                .child(metadata),
+            2 => h_flex().min_w_0().child(match row.error_type {
+                Some(error_type) => pill(cx, PillVariant::Default, error_type),
+                None => muted_dash(theme.muted_foreground),
+            }),
+            3 => {
+                let (label, variant) = status_pill(row.bug_status);
+                h_flex().min_w_0().child(pill(cx, variant, label))
+            }
+            4 => h_flex().min_w_0().child(match row.recurrence_of {
+                Some(predecessor) => div()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_size(px(11.))
+                    .text_color(soft_amber().text)
+                    .text_ellipsis()
+                    .child(SharedString::from(format!("↩ {predecessor}")))
+                    .into_any_element(),
+                None => muted_dash(theme.muted_foreground),
+            }),
+            5 => div()
+                .text_size(px(12.))
+                .text_color(theme.muted_foreground)
+                .text_ellipsis()
+                .child(row.reporter),
+            _ => div()
+                .font_family(theme.mono_font_family.clone())
+                .text_size(px(11.5))
+                .text_ellipsis()
+                .child(commit_label(&row)),
+        }
+    }
+}
+
+/// 第二列小字：首发任务与疑似位置并入（缺省段不出现）。
+fn metadata_text(row: &BugRow, color: gpui_kit::Hsla) -> AnyElement {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(task) = row
+        .source_task_id
+        .as_deref()
+        .filter(|task| !task.is_empty())
+    {
+        parts.push(format!("任务 {task}"));
+    }
+    if let Some(suspected) = row.suspected.as_deref().filter(|text| !text.is_empty()) {
+        parts.push(suspected.to_owned());
+    }
+    if parts.is_empty() {
+        return div().into_any_element();
+    }
+    div()
+        .min_w_0()
+        .text_size(px(11.))
+        .text_color(color)
+        .text_ellipsis()
+        .child(SharedString::from(parts.join(" · ")))
+        .into_any_element()
+}
+
+fn muted_dash(color: gpui_kit::Hsla) -> AnyElement {
+    div()
+        .text_size(px(12.))
+        .text_color(color)
+        .child("—")
+        .into_any_element()
+}
+
+fn commit_label(row: &BugRow) -> SharedString {
+    match row.commit_hash.as_deref() {
+        Some(hash) => SharedString::from(hash.chars().take(7).collect::<String>()),
+        None => SharedString::from("—"),
+    }
+}
+
+/// 表体可视高：表头 + 行集，封顶 460（表头固定由 DataTable 内部滚动承担）；
+/// 空页给「无匹配 Bug」最小可视面。
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "行数是 UI 规模小整数，usize→f32 无精度损失"
+)]
+#[must_use]
+fn table_wrap_height(row_count: usize) -> Pixels {
+    let content = px(TABLE_ROW_HEIGHT * (row_count as f32 + 1.));
+    px(TABLE_EMPTY_MIN_H).max(content).min(px(TABLE_MAX_H))
+}
+
 pub struct LedgerPage {
     project_key: String,
     rail: Entity<TreeRailState>,
@@ -62,6 +264,11 @@ pub struct LedgerPage {
     filter: LedgerFilter,
     search: Entity<InputState>,
     _search_events: Subscription,
+    /// 全表表体（DataTable + 委托行集）；行点击置 dialog target。
+    table: Entity<TableState<BugTableDelegate>>,
+    _table_events: Subscription,
+    /// 行点击的弹窗 target（Bug 详情弹窗由后续卡承接）；None = 无选中弹窗。
+    dialog: Option<String>,
     /// 类型柱图容器实测宽：条数窗口只认上一帧真实布局，不算几何。
     bar_slot_width: Rc<Cell<f32>>,
 }
@@ -86,8 +293,11 @@ impl LedgerPage {
         let list_input = filter.to_list_input(&project_key);
         cx.spawn(async move |this, cx| {
             let snapshot = load_ledger_view(&reader, &stats_input, &list_input);
-            this.update(cx, |page, _| page.snapshot = snapshot.ok())
-                .ok();
+            this.update(cx, |page, cx| {
+                page.snapshot = snapshot.ok();
+                page.sync_table_rows(cx);
+            })
+            .ok();
         })
         .detach();
     }
@@ -113,6 +323,56 @@ impl LedgerPage {
     #[must_use]
     pub fn filter(&self) -> &LedgerFilter {
         &self.filter
+    }
+
+    /// 行点击的弹窗 target：走查按它断言行点击先于弹窗承接。
+    #[must_use]
+    pub fn dialog(&self) -> Option<&str> {
+        self.dialog.as_deref()
+    }
+
+    /// 当前页行集（内核回执顺序，页内不重排）：走查按它断言分页窗口与不重排。
+    #[must_use]
+    pub fn row_ids(&self) -> Vec<String> {
+        self.snapshot.as_ref().map_or_else(Vec::new, |snapshot| {
+            snapshot
+                .rows
+                .cards
+                .iter()
+                .map(|card| card.row.id.clone())
+                .collect()
+        })
+    }
+
+    /// 表头中文列名（DataTable 委托正本）：走查按它断言列语义。
+    #[must_use]
+    pub fn table_headers(&self, cx: &App) -> Vec<String> {
+        self.table.read(cx).headers(cx)
+    }
+
+    /// 行集同步进委托：ids 变了才 refresh，避免每帧重建表体。
+    fn sync_table_rows(&mut self, cx: &mut Context<Self>) {
+        let rows: Vec<BugRow> = self.snapshot.as_ref().map_or_else(Vec::new, |snapshot| {
+            snapshot
+                .rows
+                .cards
+                .iter()
+                .map(|card| card.row.clone())
+                .collect()
+        });
+        self.table.update(cx, |table, cx| {
+            let delegate = table.delegate();
+            let changed = delegate.rows.len() != rows.len()
+                || delegate
+                    .rows
+                    .iter()
+                    .zip(&rows)
+                    .any(|(old, new)| old.id != new.id);
+            if changed {
+                table.delegate_mut().rows = rows;
+                table.refresh(cx);
+            }
+        });
     }
 
     /// 翻页入口：分页器（后续卡）与走查共用；筛选语义不变、不重置页码。
@@ -407,11 +667,56 @@ impl LedgerPage {
             )
             .child(head_count(cx, "ledger-total", format!("共 {total} 条")));
         let filter_bar = self.filter_bar(snapshot, cx);
+        let body = self.bug_table_body(snapshot, cx);
         GroupBox::new()
             .outline()
             .title(head)
             .child(filter_bar)
+            .child(body)
             .into_any_element()
+    }
+
+    /// 表体区：整页空态（无任何筛选且没有登记过缺陷）或 DataTable（最大高 460 表头固定）
+    /// + 分页条；筛选无命中（total=0 但筛选非默认）仍走表体，由 DataTable 空态显示「无匹配 Bug」。
+    fn bug_table_body(&self, snapshot: &LedgerSnapshot, cx: &mut Context<Self>) -> AnyElement {
+        let unfiltered = self.filter.descriptor()
+            == crate::pages::project::ledger_filter::FilterDescriptor {
+                status: None,
+                error_types: BTreeSet::new(),
+                recurrence_only: false,
+                search: String::new(),
+            };
+        if snapshot.rows.total == 0 && unfiltered {
+            return div()
+                .id("ledger-table-empty")
+                .test_support()
+                .flex()
+                .h(px(TABLE_EMPTY_STATE_H))
+                .items_center()
+                .justify_center()
+                .child(empty_state(
+                    "没有登记过缺陷——登记第一笔",
+                    None::<&str>,
+                    None,
+                ))
+                .into_any_element();
+        }
+        let page = usize::try_from(self.filter.page).unwrap_or(usize::MAX);
+        let pager_state = PagerState::new(snapshot.rows.total).with_page(page);
+        let on_page = cx.listener(|this, page: &usize, _, cx| {
+            this.go_to_page(u64::try_from(*page).unwrap_or(u64::MAX), cx);
+        });
+        let table = div()
+            .id("ledger-table-wrap")
+            .test_support()
+            .w_full()
+            .h(table_wrap_height(snapshot.rows.cards.len()))
+            .child(DataTable::new(&self.table).small());
+        let mut body = v_flex().w_full().min_h_0().child(table);
+        if let Some(pager) = pager_bar(cx, "ledger-table-pager", &pager_state, on_page) {
+            body = body.child(pager);
+        }
+        body.into_any_element()
     }
 
     fn filter_bar(&self, snapshot: &LedgerSnapshot, cx: &mut Context<Self>) -> AnyElement {
@@ -556,6 +861,27 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> 
                 .ok();
         });
         let rail = cx.new(|cx| TreeRailState::new(TreeRailModel::default(), on_row_click, cx));
+        let table = cx.new(|cx| TableState::new(BugTableDelegate { rows: Vec::new() }, window, cx));
+        let table_events = cx.subscribe(
+            &table,
+            |page, _, event: &TableEvent, cx: &mut Context<LedgerPage>| {
+                let TableEvent::SelectRow(row_ix) = event else {
+                    return;
+                };
+                let Some(bug_id) = page
+                    .table
+                    .read(cx)
+                    .delegate()
+                    .rows
+                    .get(*row_ix)
+                    .map(|row| row.id.clone())
+                else {
+                    return;
+                };
+                page.dialog = Some(bug_id);
+                cx.notify();
+            },
+        );
         let search_events = cx.subscribe(
             &search,
             |page, _, event: &InputEvent, cx: &mut Context<LedgerPage>| {
@@ -573,6 +899,9 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> 
             filter: LedgerFilter::default(),
             search,
             _search_events: search_events,
+            table,
+            _table_events: table_events,
+            dialog: None,
             bar_slot_width: Rc::new(Cell::new(0.0)),
         };
         page.reload(cx);
