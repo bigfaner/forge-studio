@@ -12,7 +12,8 @@ use forge_compose::open_forge_db;
 use forge_dispatch::DispatchService;
 use forge_dispatch::studio_read::{ShellStatusInput, SqliteStudioReader, StudioReader};
 use forge_dispatch::timeline::{TimelineFilter, TimelinePage};
-use forge_infra::ports::{Clock, SystemClock};
+use forge_infra::ports::{Clock, SystemClock, SystemRunner};
+use forge_project::service::BugService;
 use forge_project::{ProjectCounters, ProjectSummary, list_projects as kernel_list_projects};
 use forge_spec::doc_writer::FsDocWriter;
 use forge_spec::machines::SpecStatus;
@@ -26,7 +27,8 @@ use forge_task::transition::{TransitionInput, transition_human};
 
 use crate::pages::project::overview::{DecisionWrite, WriteFailure};
 use crate::pages::project::overview_data::{
-    DecisionItem, DecisionSource, KernelDecisions, KernelTimeline, LoadFailure, TimelineSource,
+    BugTopPage, DecisionItem, DecisionSource, KernelDecisions, KernelTimeline, LoadFailure,
+    OpenBugSource, ProjectBugs, TimelineSource,
 };
 use crate::pages::project::tree_source::forge_db_path;
 use crate::project_list::ProjectRow;
@@ -115,12 +117,18 @@ pub struct StudioDecisionFaces {
     derive_fix: Option<FixWrite>,
     /// 转中断：任务人工面 → interrupted。
     interrupt: Option<TaskWrite>,
+    /// 待修复 Bug 首页读缝（概览 Bug 卡 1.4）。
+    bugs: Option<ProjectBugs>,
+    /// 规格流转写缝（任意状态机边，UI 面）：状态 pill 弹窗确认落点。
+    transition: Option<SpecStatusWrite>,
 }
 
 type SpecWrite = Arc<dyn Fn(&str, &str) -> Result<(), WriteFailure> + Send + Sync>;
 type SpecNoteWrite = Arc<dyn Fn(&str, &str, &str) -> Result<(), WriteFailure> + Send + Sync>;
 type FixWrite = Arc<dyn Fn(&str, &str, &str) -> Result<String, WriteFailure> + Send + Sync>;
 type TaskWrite = Arc<dyn Fn(&str, &str) -> Result<(), WriteFailure> + Send + Sync>;
+type SpecStatusWrite =
+    Arc<dyn Fn(&str, &str, SpecStatus, &str) -> Result<(), WriteFailure> + Send + Sync>;
 
 impl std::fmt::Debug for StudioDecisionFaces {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -162,6 +170,10 @@ fn service_missing() -> WriteFailure {
 
 /// 取（或构造）组合根待裁决读写缝；页面经此拿 `DecisionSource` / `DecisionWrite`。
 #[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "组合根一次装配全部读写缝（读源 / 写径 / Bug / 流转），拆分会割裂同一连接的组合"
+)]
 pub fn decision_faces(cx: &mut gpui_kit::App) -> Arc<StudioDecisionFaces> {
     if cx.has_global::<StudioDecisionHandle>() {
         return Arc::clone(&cx.global::<StudioDecisionHandle>().0);
@@ -241,6 +253,28 @@ pub fn decision_faces(cx: &mut gpui_kit::App) -> Arc<StudioDecisionFaces> {
                     })
                 })
             };
+            let transition: SpecStatusWrite = {
+                let specs = SpecService::from_shared(Arc::clone(&conn));
+                let clock = Arc::clone(&clock);
+                Arc::new(move |project_key, slug, to, note| {
+                    transition_spec_write(
+                        &specs,
+                        &FsDocWriter {
+                            project_root: decision_doc_root(),
+                        },
+                        clock.as_ref(),
+                        project_key,
+                        slug,
+                        to,
+                        if note.is_empty() { None } else { Some(note) },
+                    )
+                })
+            };
+            let bugs = ProjectBugs::new(BugService::from_parts(
+                Arc::clone(&conn),
+                Arc::new(SystemRunner),
+                clock,
+            ));
             StudioDecisionFaces {
                 source: Some(source),
                 timeline: Some(timeline),
@@ -248,6 +282,8 @@ pub fn decision_faces(cx: &mut gpui_kit::App) -> Arc<StudioDecisionFaces> {
                 reject: Some(reject),
                 derive_fix: Some(derive_fix),
                 interrupt: Some(interrupt),
+                bugs: Some(bugs),
+                transition: Some(transition),
             }
         }
         Err(error) => degraded_faces(&error.to_string()),
@@ -265,6 +301,8 @@ fn degraded_faces(detail: &str) -> StudioDecisionFaces {
         reject: None,
         derive_fix: None,
         interrupt: None,
+        bugs: None,
+        transition: None,
     }
 }
 
@@ -302,6 +340,34 @@ fn spec_reject_write(specs: SpecService, clock: Arc<dyn Clock>) -> SpecNoteWrite
             Some(note),
         )
     })
+}
+
+impl OpenBugSource for StudioDecisionFaces {
+    fn open_bugs_top(&self, project_key: &str, limit: u64) -> Result<BugTopPage, LoadFailure> {
+        let Some(source) = self.bugs.as_ref() else {
+            return Err(LoadFailure {
+                code: "ERR_STUDIO_SERVICE_UNAVAILABLE",
+                detail: service_missing().detail,
+            });
+        };
+        source.open_bugs_top(project_key, limit)
+    }
+}
+
+impl StudioDecisionFaces {
+    /// 规格状态流转写缝（状态 pill 弹窗确认落点）：`note` 空串按无说明边收敛。
+    pub fn transition_spec_status(
+        &self,
+        project_key: &str,
+        slug: &str,
+        to: SpecStatus,
+        note: &str,
+    ) -> Result<(), WriteFailure> {
+        let Some(write) = self.transition.as_ref() else {
+            return Err(service_missing());
+        };
+        write(project_key, slug, to, note)
+    }
 }
 
 impl DecisionSource for StudioDecisionFaces {
@@ -381,6 +447,16 @@ impl DecisionWrite for StudioDecisionFaces {
             return Err(service_missing());
         };
         write(project_key, task_id)
+    }
+
+    fn transition_spec(
+        &self,
+        project_key: &str,
+        slug: &str,
+        to: SpecStatus,
+        note: &str,
+    ) -> Result<(), WriteFailure> {
+        self.transition_spec_status(project_key, slug, to, note)
     }
 }
 

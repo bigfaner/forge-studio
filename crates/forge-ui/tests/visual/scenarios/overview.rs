@@ -10,6 +10,7 @@ use chrono::Utc;
 use forge_dispatch::DispatchService;
 use forge_dispatch::claim::{ClaimReceipt, ClaimStepInput, claim_step};
 use forge_dispatch::events::{DispatchAppend, EventLog, EventType};
+use forge_dispatch::studio_read::SpecCardPage;
 use forge_infra::ports::{Clock, CommandRunner, RunError, RunOutput};
 use forge_project::service::{BugService, RecordBugInput, SessionContext};
 use forge_spec::doc_writer::FsDocWriter;
@@ -27,10 +28,13 @@ use forge_ui::catalog;
 use forge_ui::Studio;
 use forge_ui::pages::PageId;
 use forge_ui::pages::project::overview::{ActiveTab, OverviewPage};
-use forge_ui::pages::project::overview_data::{DecisionItem, KernelDecisions, load_decisions};
+use forge_ui::pages::project::overview_data::{
+    DecisionItem, KernelDecisions, ProjectBugs, load_bug_top, load_decisions, load_spec_page,
+};
+use forge_ui::studio_read::production_reader;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{App, ElementId, Pixels, Size, Window, px};
+use gpui_kit::{App, ElementId, Pixels, Size, Window, point, px};
 
 use crate::harness::{Anchor, Expect, Scenario, Step, segment, settle_when};
 use crate::scenarios::support::{click, page_of};
@@ -671,6 +675,14 @@ fn kpi_scenario() -> Scenario {
             },
             settle_underline(true),
             Step::Snapshot("overview-kpi-filter"),
+            Step::Scroll {
+                control: "概览画布滚回顶部（规格 / Bug 卡有内容后画布更高，须滚回才能点 KPI 格）",
+                at: by("overview-canvas"),
+                delta: point(px(0.), px(1000.)),
+            },
+            settle_when("画布滚回顶部（KPI 条重新可见）", |_, window, _| {
+                window.find(eid("kpi-specs")).bounds().origin.y > px(0.)
+            }),
             click("KPI 格 2 待验收规格", by("kpi-specs")),
             settle_underline(false),
             click("KPI 格 4 未闭环 Bug", by("kpi-bugs")),
@@ -752,6 +764,10 @@ fn decisions_scenario() -> Scenario {
                 describe: "关闭文档弹窗",
                 action: Box::new(|_, window, cx| window.close_dialog(cx)),
             },
+            // 弹窗关闭有退场动画：等覆盖层真正注销再点下一个控件，避免点击被残影吞掉。
+            settle_when("文档弹窗退场完成", |_, window, _| {
+                window.try_find(eid("dialog")).is_none()
+            }),
             {
                 let key = key_of(&dec_key);
                 click("打开打回流转弹窗", anchor(format!("dec-reject-{key}")))
@@ -772,6 +788,9 @@ fn decisions_scenario() -> Scenario {
                 describe: "关闭流转弹窗（不确认打回）",
                 action: Box::new(|_, window, cx| window.close_dialog(cx)),
             },
+            settle_when("流转弹窗退场完成", |_, window, _| {
+                window.try_find(eid("dialog")).is_none()
+            }),
             {
                 let key = key_of(&dec_key);
                 click("核对 AC 进 AC 证据视图", anchor(format!("dec-check-ac-{key}")))
@@ -982,7 +1001,18 @@ fn active_scenario() -> Scenario {
                 assert_pager_page(window, &active_page(studio, cx), 1, "时间线第一页", cx);
             })),
             Step::Snapshot("overview-active-timeline"),
-            click("分页下一页", by("next")),
+            // 规格进度卡分页器入场后「next」全局重名：在 ov-active 分页器作用域内定位。
+            Step::Act {
+                describe: "时间线分页下一页（ov-active 分页器作用域内定位 next）",
+                action: Box::new(|_, window, cx| {
+                    let next = window
+                        .within(eid("ov-active-bar"))
+                        .find(eid("next"))
+                        .bounds()
+                        .center();
+                    crate::harness::click(window, &Anchor::At(next), cx);
+                }),
+            },
             settle_timeline_page2(),
             Step::ExpectState(Box::new(|studio, window, cx| {
                 let state = active_page(studio, cx).read(cx);
@@ -1013,6 +1043,512 @@ fn active_scenario() -> Scenario {
     }
 }
 
+/// 规格进度夹具规模：12 份未完成 + 1 份已完成 = 13 份，>10 行触发分页且
+/// 已完成排末页（读模型未完成在前）。
+const SPEC_PROGRESS_UNFINISHED: usize = 12;
+const SPEC_RM: &str = "ov-sp-rm";
+const SPEC_MILE_SLUG: &str = "ov-sp-mile";
+const SPEC_DONE_SLUG: &str = "ov-sp-done";
+const SPEC_DONE_TITLE: &str = "规格进度已完成规格";
+
+/// 规格进度夹具：路线图 + 里程碑 + 里程碑内规格 1 份 + 独立规格 11 份（草稿）
+/// + 已完成规格 1 份，全部经生产写径。返回里程碑 id（筛选锚）。
+fn build_spec_progress_fixture() -> String {
+    let home = catalog::forge_home();
+    let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
+    let specs = SpecService::from_shared(Arc::clone(&conn));
+    let writer = FsDocWriter {
+        project_root: home.join("project"),
+    };
+    let roadmap = specs
+        .create_roadmap(
+            &CreateRoadmapInput {
+                project_key: PROJECT_KEY.to_owned(),
+                slug: SPEC_RM.to_owned(),
+                title: "规格进度走查路线图".to_owned(),
+                brief: None,
+                ac_entries: None,
+            },
+            WallClock.now(),
+        )
+        .expect("建规格进度路线图");
+    let milestone = specs
+        .create_milestone(
+            &CreateMilestoneInput {
+                roadmap_id: roadmap.id.clone(),
+                title: "规格进度里程碑".to_owned(),
+                brief: None,
+                ac_entries: None,
+            },
+            WallClock.now(),
+        )
+        .expect("建规格进度里程碑");
+    let create = |slug: String, title: String, milestone_id: Option<String>| {
+        let slug_static: &'static str = Box::leak(slug.into_boxed_str());
+        let title_static: &'static str = Box::leak(title.into_boxed_str());
+        specs
+            .create_spec(
+                &CreateSpecInput {
+                    project_key: PROJECT_KEY.to_owned(),
+                    slug: slug_static.to_owned(),
+                    title: title_static.to_owned(),
+                    tiers: None,
+                    goals: vec![GoalInput {
+                        title: "G".to_owned(),
+                        brief: None,
+                        acs: vec!["规格进度走查 AC 一".to_owned()],
+                    }],
+                    doc_rel_path: None,
+                    doc_content: None,
+                    milestone_id,
+                },
+                &writer,
+                WallClock.now(),
+            )
+            .expect("建规格进度夹具 spec");
+    };
+    create(
+        SPEC_MILE_SLUG.to_owned(),
+        "规格进度里程碑规格".to_owned(),
+        Some(milestone.id.clone()),
+    );
+    for ix in 0..SPEC_PROGRESS_UNFINISHED - 1 {
+        create(
+            format!("ov-sp-{ix:02}"),
+            format!("规格进度独立规格 {ix:02}"),
+            None,
+        );
+    }
+    create(
+        SPEC_DONE_SLUG.to_owned(),
+        SPEC_DONE_TITLE.to_owned(),
+        None,
+    );
+    for to in [
+        SpecStatus::AwaitingApproval,
+        SpecStatus::Approved,
+        SpecStatus::InProgress,
+        SpecStatus::AwaitingAcceptance,
+        SpecStatus::Completed,
+    ] {
+        specs
+            .transition_spec(
+                &TransitionSpecInput {
+                    project_key: PROJECT_KEY.to_owned(),
+                    slug: SPEC_DONE_SLUG.to_owned(),
+                    to,
+                    note: None,
+                    actor: TransitionActor::PluginTool,
+                },
+                &writer,
+                WallClock.now(),
+            )
+            .expect("流转已完成规格");
+    }
+    milestone.id
+}
+
+/// 与页面同源的内核规格进度页（production_reader 只读面 + load_spec_page）。
+fn kernel_spec_page(milestone_id: Option<&str>, offset: u64) -> SpecCardPage {
+    let home = catalog::forge_home();
+    let reader = production_reader(&home);
+    load_spec_page(&reader, PROJECT_KEY, milestone_id, offset).expect("内核规格进度装配")
+}
+
+fn reload_specs() -> Step {
+    Step::Act {
+        describe: "概览页规格进度卡按需重读内核",
+        action: Box::new(|studio, _, cx| {
+            let view = page_of(studio.read(cx), PageId::Overview);
+            let page = view
+                .downcast::<OverviewPage>()
+                .expect("概览页视图类型不符");
+            page.update(cx, OverviewPage::reload_specs);
+        }),
+    }
+}
+
+fn reload_bugs() -> Step {
+    Step::Act {
+        describe: "概览页待修复 Bug 卡按需重读内核",
+        action: Box::new(|studio, _, cx| {
+            let view = page_of(studio.read(cx), PageId::Overview);
+            let page = view
+                .downcast::<OverviewPage>()
+                .expect("概览页视图类型不符");
+            page.update(cx, OverviewPage::reload_bugs);
+        }),
+    }
+}
+
+fn bugs_page_of(studio: &Studio, _cx: &App) -> gpui_kit::Entity<OverviewPage> {
+    let view = page_of(studio, PageId::Overview);
+    view.downcast::<OverviewPage>()
+        .unwrap_or_else(|_| panic!("概览页视图类型不符"))
+}
+
+/// 规格进度卡走查（spec G1 AC）：分页（13 份 → 每页 10，已完成排末页）、
+/// 里程碑筛选（卡头里程碑名 + 「1 份」）、状态 pill 开流转弹窗（不确认）、
+/// 行点击进 Spec 详情（AcLink）。
+#[expect(
+    clippy::too_many_lines,
+    reason = "规格进度卡走查编排：夹具 → 分页 → 筛选 → 流转弹窗 → 行导航，顺序语义"
+)]
+fn spec_progress_scenario() -> Scenario {
+    let milestone_id = build_spec_progress_fixture();
+    Scenario {
+        ignored: false,
+        name: "overview-spec-progress",
+        size: OVERVIEW_SIZE,
+        steps: vec![
+            reload_specs(),
+            settle_when(
+                "规格进度第一页装配收敛（每页 10 行，夹具 13 份 + 前序场景规格）",
+                |studio, _, cx| {
+                    let page = bugs_page_of(studio, cx);
+                    let state = page.read(cx);
+                    state.spec_cards().len() == 10
+                        && state.spec_total() >= 13
+                        && state
+                            .spec_cards()
+                            .iter()
+                            .all(|card| card.slug != SPEC_DONE_SLUG)
+                },
+            ),
+            Step::ExpectState(Box::new(|_studio, window, _cx| {
+                let page1 = kernel_spec_page(None, 0);
+                assert!(
+                    page1.rows.iter().all(|card| card.slug != SPEC_DONE_SLUG),
+                    "未完成在前：第一页不应含已完成规格"
+                );
+                for card in &page1.rows {
+                    let row = window
+                        .try_find(named(format!("ov-spec-row-{}", card.slug)))
+                        .unwrap_or_else(|| panic!("规格行 {} 应在场", card.slug));
+                    assert!(
+                        row.bounds().size.width > px(0.) && row.bounds().size.height > px(0.),
+                        "规格行 {} 应有布局尺寸，实测 {:?}",
+                        card.slug,
+                        row.bounds()
+                    );
+                    let bar = window
+                        .try_find(named(format!("ov-spec-bar-{}", card.slug)))
+                        .expect("迷你进度条应在场");
+                    assert!(
+                        bar.bounds().size.width > px(0.),
+                        "迷你进度条应有布局尺寸"
+                    );
+                }
+                let label = window
+                    .try_find(eid("ov-spec-label"))
+                    .expect("多页数据应渲染规格进度分页条");
+                assert!(label.bounds().size.width > px(0.), "分页条应可见");
+                let count = window.try_find(eid("ov-spec-count")).expect("卡头计数应在场");
+                assert!(count.bounds().size.width > px(0.), "卡头「N 份」应可见");
+            })),
+            Step::Snapshot("overview-spec-progress"),
+            click("规格进度分页下一页", by("next")),
+            settle_when("规格进度第二页装配收敛（余行入页且含已完成）", |studio, _, cx| {
+                let page = bugs_page_of(studio, cx);
+                let state = page.read(cx);
+                let remaining = usize::try_from(state.spec_total().saturating_sub(10)).unwrap_or(0);
+                state.spec_cards().len() == remaining.min(10)
+                    && state
+                        .spec_cards()
+                        .iter()
+                        .any(|card| card.slug == SPEC_DONE_SLUG)
+            }),
+            Step::ExpectState(Box::new(|studio, window, cx| {
+                let page = bugs_page_of(studio, cx);
+                let state = page.read(cx);
+                let done = state
+                    .spec_cards()
+                    .iter()
+                    .find(|card| card.slug == SPEC_DONE_SLUG)
+                    .expect("已完成规格应在第二页");
+                assert_eq!(done.status, "completed", "已完成规格状态为 completed");
+                assert_eq!(
+                    state.spec_cards().last().map(|card| card.slug.as_str()),
+                    Some(SPEC_DONE_SLUG),
+                    "已完成规格排页尾（未完成在前）"
+                );
+                let row = window
+                    .try_find(named(format!("ov-spec-row-{SPEC_DONE_SLUG}")))
+                    .expect("已完成规格行应在场");
+                assert!(row.bounds().size.width > px(0.));
+            })),
+            Step::Snapshot("overview-spec-progress-page2"),
+            Step::Act {
+                describe: "状态注入：设置规格进度里程碑筛选",
+                action: Box::new({
+                    let milestone_id = milestone_id.clone();
+                    move |studio, _, cx| {
+                        let view = page_of(studio.read(cx), PageId::Overview);
+                        let page = view
+                            .downcast::<OverviewPage>()
+                            .expect("概览页视图类型不符");
+                        let milestone_id = milestone_id.clone();
+                        page.update(cx, |page, cx| {
+                            page.set_milestone_filter(Some(milestone_id), cx);
+                        });
+                    }
+                }),
+            },
+            settle_when("里程碑筛选装配收敛（1 份）", |studio, _, cx| {
+                let page = bugs_page_of(studio, cx);
+                let state = page.read(cx);
+                state.spec_total() == 1
+                    && state
+                        .spec_cards()
+                        .first()
+                        .is_some_and(|card| card.slug == SPEC_MILE_SLUG)
+            }),
+            Step::ExpectState(Box::new({
+                let milestone_id = milestone_id.clone();
+                move |_studio, window, _cx| {
+                    assert_eq!(
+                        kernel_spec_page(Some(&milestone_id), 0).rows.len(),
+                        1,
+                        "内核同源：按里程碑过滤后仅 1 份"
+                    );
+                    let name = window
+                        .try_find(eid("ov-spec-filter-name"))
+                        .expect("卡头里程碑名应在场");
+                    assert!(name.bounds().size.width > px(0.), "卡头里程碑名应可见");
+                }
+            })),
+            Step::Snapshot("overview-spec-progress-filtered"),
+            click(
+                "里程碑规格状态 pill",
+                anchor(format!("ov-spec-pill-{SPEC_MILE_SLUG}")),
+            ),
+            settle_when("流转弹窗入场", |_, window, _| {
+                window.try_find(eid("tr-body")).is_some()
+            }),
+            Step::ExpectState(Box::new(|_, window, _| {
+                assert!(
+                    window.try_find(eid("tr-edge-0")).is_some(),
+                    "实现中规格的流转边（推进待验收）应在场"
+                );
+                assert!(
+                    window.try_find(eid("tr-confirm")).is_some(),
+                    "流转弹窗确认按钮应在场"
+                );
+            })),
+            Step::Snapshot("overview-spec-progress-transition"),
+            Step::Act {
+                describe: "关闭流转弹窗（不确认）",
+                action: Box::new(|_, window, cx| window.close_dialog(cx)),
+            },
+            // 弹窗退场动画期间覆盖层仍在场，等注销后再点行。
+            settle_when("流转弹窗退场完成", |_, window, _| {
+                window.try_find(eid("dialog")).is_none()
+            }),
+            click(
+                "规格行点击进 Spec 详情",
+                anchor(format!("ov-spec-row-{SPEC_MILE_SLUG}")),
+            ),
+            Step::ExpectState(Box::new(|studio, _, _| {
+                assert_eq!(
+                    studio.current_page(),
+                    PageId::SpecDetail,
+                    "规格行点击应进 Spec 详情"
+                );
+                assert_eq!(
+                    studio.nav_stack().last(),
+                    Some(&forge_ui::pages::NavTarget::SpecDetail {
+                        slug: SPEC_MILE_SLUG.to_owned(),
+                        view: forge_ui::pages::SpecView::AcLink,
+                    }),
+                    "规格行点击应携带 AcLink 视图"
+                );
+            })),
+            Step::Act {
+                describe: "经壳回跳清栈回概览",
+                action: Box::new(|studio, _, cx| {
+                    studio.update(cx, |studio, cx| studio.jump_back(0, cx));
+                }),
+            },
+        ],
+    }
+}
+
+/// Bug 卡夹具：4 份开放 bug（1 份带错误类型，1 份带前序构成复发链），
+/// 全部经生产写径。返回内核同源前 3 条 id（点击锚）。
+fn build_bug_fixture() -> Vec<String> {
+    let home = catalog::forge_home();
+    // 场景构造期先于 kpi 夹具的 Act 步骤，project 行须在此就地预置（同 id 幂等）。
+    crate::project_seed::seed_project_row(&home, "p-ov-kpi", "", "概览走查项目");
+    let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
+    let bugs = BugService::from_parts(Arc::clone(&conn), Arc::new(FailRunner), Arc::new(WallClock));
+    let record = |summary: &str, error_type: Option<&str>, recurrence_of: Option<&str>| {
+        bugs.record_bug(
+            &RecordBugInput {
+                project_key: PROJECT_KEY.to_owned(),
+                summary: summary.to_owned(),
+                bug_desc: "描述".to_owned(),
+                trigger_desc: "触发".to_owned(),
+                expected: "预期".to_owned(),
+                actual: "实际".to_owned(),
+                suspected: None,
+                error_type: error_type.map(str::to_owned),
+                recurrence_of: recurrence_of.map(str::to_owned),
+                source_task_id: None,
+                container_slug: None,
+            },
+            &SessionContext::default(),
+        )
+        .expect("记 Bug 卡夹具")
+        .card
+        .row
+        .id
+    };
+    let first = record("概览Bug卡走查缺陷甲", None, None);
+    record("概览Bug卡走查复发缺陷", None, Some(&first));
+    record("概览Bug卡走查缺陷丙", None, None);
+    // 带错误类型的 bug 最后记（open 首页按 Active 排序取最新，保证入前 3 条）。
+    record("概览Bug卡走查缺陷丁", Some("walk-red"), None);
+    // 空项目行在窗口挂载前预置：项目弹层清单随壳启动装配，挂载后补种不进清单。
+    crate::project_seed::seed_project_row(
+        &home,
+        "walk-proj-ovb",
+        "walk-proj-ovb",
+        "Bug 卡走查空项目",
+    );
+    let source = ProjectBugs::new(BugService::from_parts(
+        Arc::clone(&conn),
+        Arc::new(FailRunner),
+        Arc::new(WallClock),
+    ));
+    let top = load_bug_top(&source, PROJECT_KEY).expect("内核 Bug 首页装配");
+    assert_eq!(top.total, 4, "夹具应产出 4 份开放 bug");
+    top.rows.iter().map(|row| row.id.clone()).collect()
+}
+
+/// 待修复 Bug 卡走查（spec G1 AC）：open 前 3 条 + 「全部 (N) ›」→ Bug 台账；
+/// 行点击发 OpenBug（弹窗宿主在 ledger，落地前不导航）；切空项目验「无待修复 Bug」。
+#[expect(
+    clippy::too_many_lines,
+    reason = "Bug 卡走查编排：夹具 → 前 3 条 → 全部跳台账 → 空项目无数据态，顺序语义"
+)]
+fn bugs_scenario() -> Scenario {
+    let top_ids = build_bug_fixture();
+    let empty_project = "walk-proj-ovb";
+    Scenario {
+        ignored: false,
+        name: "overview-bugs",
+        size: OVERVIEW_SIZE,
+        steps: vec![
+            reload_bugs(),
+            settle_when(
+                "Bug 卡装配收敛（前 3 条，全量含夹具 4 份与前序场景 bug）",
+                |studio, _, cx| {
+                    let page = bugs_page_of(studio, cx);
+                    let state = page.read(cx);
+                    state.bug_rows().len() == 3 && state.bug_total() >= 4
+                },
+            ),
+            Step::ExpectState(Box::new({
+                let top_ids = top_ids.clone();
+                move |studio, window, cx| {
+                    let page = bugs_page_of(studio, cx);
+                    for id in &top_ids {
+                    let row = window
+                        .try_find(named(format!("ov-bug-row-{id}")))
+                        .unwrap_or_else(|| panic!("Bug 行 {id} 应在场"));
+                    assert!(
+                        row.bounds().size.width > px(0.) && row.bounds().size.height > px(0.),
+                        "Bug 行 {id} 应有布局尺寸，实测 {:?}",
+                        row.bounds()
+                    );
+                }
+                assert!(
+                    window.try_find(eid("ov-bug-empty")).is_none(),
+                    "有数据态不应渲染「无待修复 Bug」"
+                );
+                let all = window
+                    .try_find(eid("ov-bug-all"))
+                    .expect("「全部 (N) ›」入口应在场");
+                assert!(all.bounds().size.width > px(0.), "全部入口应可见");
+                let error_pill = window
+                    .try_find(eid("ov-bug-error-type"))
+                    .expect("错误类型 pill（walk-red）应在场");
+                assert!(error_pill.bounds().size.width > px(0.));
+                assert_eq!(
+                    page.read(cx).bug_rows().len(),
+                    3,
+                    "Bug 卡应只渲染前 3 条"
+                );
+                }
+            })),
+            Step::Snapshot("overview-bugs"),
+            click(
+                "Bug 行点击（发 OpenBug，弹窗宿主未接线不导航）",
+                anchor(format!("ov-bug-row-{}", top_ids[0])),
+            ),
+            Step::ExpectState(Box::new(|studio, _, _| {
+                assert_eq!(
+                    studio.current_page(),
+                    PageId::Overview,
+                    "行点击发 OpenBug 后应留在概览（弹窗待 ledger 落地接线）"
+                );
+                assert!(
+                    studio.nav_stack().is_empty(),
+                    "OpenBug 无跨页目标，不应入导航栈"
+                );
+            })),
+            click("全部 (4) › 跳 Bug 台账", by("ov-bug-all")),
+            Step::ExpectState(Box::new(|studio, _, _| {
+                assert_eq!(
+                    studio.current_page(),
+                    PageId::Ledger,
+                    "「全部 (N) ›」应跳 Bug 台账"
+                );
+            })),
+            Step::Act {
+                describe: "经壳回跳清栈回概览",
+                action: Box::new(|studio, _, cx| {
+                    studio.update(cx, |studio, cx| studio.jump_back(0, cx));
+                }),
+            },
+            click("项目切换入口", by("proj-switch")),
+            settle_when("项目弹层打开", |_, window, _| {
+                window
+                    .try_find(ElementId::from("proj-pop-content"))
+                    .is_some_and(|snapshot| snapshot.visible())
+            }),
+            click("切换到 Bug 卡走查空项目", by("proj-row-walk-proj-ovb")),
+            settle_when("项目已切换且概览重建", |studio, _, _| {
+                studio.project_key() == Some(empty_project)
+            }),
+            settle_when("无数据态收敛（无待修复 Bug + 暂无规格）", |_, window, _| {
+                window.try_find(eid("ov-bug-empty")).is_some()
+            }),
+            Step::ExpectState(Box::new(|studio, window, cx| {
+                let page = bugs_page_of(studio, cx);
+                let state = page.read(cx);
+                assert!(
+                    state.bug_rows().is_empty() && state.bug_total() == 0,
+                    "空项目 Bug 行集应为空，实际 {} 行 / 总数 {}",
+                    state.bug_rows().len(),
+                    state.bug_total()
+                );
+                assert!(
+                    window.try_find(eid("ov-spec-empty")).is_some(),
+                    "空项目规格进度应渲染空态"
+                );
+            })),
+            Step::Snapshot("overview-bugs-empty"),
+        ],
+    }
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
-    vec![kpi_scenario(), decisions_scenario(), active_scenario()]
+    vec![
+        kpi_scenario(),
+        decisions_scenario(),
+        active_scenario(),
+        spec_progress_scenario(),
+        bugs_scenario(),
+    ]
 }
