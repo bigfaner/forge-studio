@@ -1543,6 +1543,291 @@ fn bugs_scenario() -> Scenario {
     }
 }
 
+/// 右栏默认态（项目配置五卡）装配：挂载期已自动装配，走查按需重读并收敛。
+fn reload_config() -> Step {
+    Step::Act {
+        describe: "概览页右栏项目配置按需重读",
+        action: Box::new(|studio, _, cx| {
+            let view = page_of(studio.read(cx), PageId::Overview);
+            let page = view
+                .downcast::<OverviewPage>()
+                .expect("概览页视图类型不符");
+            page.update(cx, OverviewPage::reload_config);
+        }),
+    }
+}
+
+fn config_page_of(studio: &Studio, _cx: &App) -> gpui_kit::Entity<OverviewPage> {
+    let view = page_of(studio, PageId::Overview);
+    view.downcast::<OverviewPage>()
+        .unwrap_or_else(|_| panic!("概览页视图类型不符"))
+}
+
+/// 宿主产物夹具：项目根下预置 `.claude` 专家 / 技能 / MCP / Hook 四类条目，
+/// 全部落真实文件（走查共享同一次运行的临时 FORGE_HOME）。
+fn build_host_fixture() {
+    let root = forge_ui::pages::project::config::project_root();
+    let agents = root.join(".claude").join("agents");
+    let skills = root.join(".claude").join("skills").join("walk-skill");
+    std::fs::create_dir_all(&agents).expect("mkdir .claude/agents");
+    std::fs::create_dir_all(&skills).expect("mkdir .claude/skills");
+    std::fs::write(
+        agents.join("walk-expert.md"),
+        "---\nname: walk-expert\ndescription: 走查专家档案\n---\n\n# 走查专家\n\n说明正文。\n",
+    )
+    .expect("write expert fixture");
+    std::fs::write(
+        skills.join("SKILL.md"),
+        "---\nname: walk-skill\ndescription: 走查技能正本\n---\n\n# 走查技能\n",
+    )
+    .expect("write skill fixture");
+    std::fs::write(
+        root.join(".mcp.json"),
+        r#"{"mcpServers":{"forge":{"command":"forge","args":["mcp","serve"]}}}"#,
+    )
+    .expect("write .mcp.json");
+    // Hook 夹具只预置专家 / 技能 / MCP：Hook 卡验证「未托管 Hook」空列表态。
+}
+
+/// 右栏默认态走查（spec G2 AC）：五卡在场（产物目录 / 专家 / 技能 / MCP / Hook）、
+/// 条目行 名称 + 描述、来源目录右缀、条目行点击 → wide 详情弹窗（pill / 两列元信息 /
+/// 说明正文）、Hook 空列表态；无宿主空态由 config.rs 单测覆盖（共享项目根无法二次模拟）。
+fn inspector_scenario() -> Scenario {
+    build_host_fixture();
+    Scenario {
+        ignored: false,
+        name: "overview-inspector",
+        size: OVERVIEW_SIZE,
+        steps: vec![
+            reload_config(),
+            settle_when("项目配置装配收敛（五卡 + 目录行 + 专家条目在场）", |studio, window, cx| {
+                let page = config_page_of(studio, cx);
+                let Some(config) = page.read(cx).config() else {
+                    return false;
+                };
+                config.dirs.len() == 10
+                    && window.try_find(eid("ov-cfg-dirs")).is_some()
+                    && window.try_find(eid("ov-cfg-experts")).is_some()
+                    && window.try_find(eid("ov-cfg-skills")).is_some()
+                    && window.try_find(eid("ov-cfg-mcp")).is_some()
+                    && window.try_find(eid("ov-cfg-hooks")).is_some()
+                    && window
+                        .try_find(eid("ov-cfg-row-expert:claude:walk-expert"))
+                        .is_some()
+            }),
+            Step::ExpectState(Box::new(|studio, window, cx| {
+                let page = config_page_of(studio, cx);
+                let config = page.read(cx).config().expect("配置应已装配").clone();
+                assert!(
+                    window.try_find(eid("ov-cfg-dir-forge.home")).is_some(),
+                    "产物目录行（forge 根）应在场"
+                );
+                assert!(
+                    window.try_find(eid("ov-cfg-src-experts")).is_some(),
+                    "专家卡头来源目录应在场"
+                );
+                let experts = &config.cards[0];
+                assert_eq!(experts.items.len(), 1, "应识别 .claude 专家条目");
+                assert_eq!(experts.items[0].name, "walk-expert");
+                assert_eq!(experts.items[0].desc, "走查专家档案");
+                assert_eq!(experts.items[0].host, "Claude Code");
+                assert_eq!(config.cards[1].items.len(), 1, "应识别 .claude 技能条目");
+                assert_eq!(config.cards[2].items.len(), 1, "应识别 .mcp.json 服务条目");
+                assert!(
+                    config.cards[2].items[0].name == "forge",
+                    "MCP 条目应取 mcpServers 键名"
+                );
+                let hook_empty = window
+                    .try_find(eid("ov-cfg-hooks-empty"))
+                    .expect("Hook 空列表文案应在场");
+                assert!(
+                    hook_empty.bounds().size.width > px(0.),
+                    "Hook 空列表文案应可见"
+                );
+            })),
+            Step::Snapshot("overview-inspector"),
+            click(
+                "项目专家条目行 → 宿主条目详情弹窗",
+                by("ov-cfg-row-expert:claude:walk-expert"),
+            ),
+            settle_when("条目详情弹窗入场", |_, window, _| {
+                window.try_find(eid("detail-body")).is_some()
+            }),
+            Step::ExpectState(Box::new(|_, window, _| {
+                let badge = window.try_find(eid("detail-badge")).expect("pill「宿主 · 类别」应在场");
+                assert!(badge.bounds().size.width > px(0.), "头部 pill 应可见");
+                for id in ["detail-value-0", "detail-value-1", "detail-value-2"] {
+                    let value = window
+                        .try_find(eid(id))
+                        .unwrap_or_else(|| panic!("弹窗元信息值 {id} 应在场"));
+                    assert!(value.bounds().size.width > px(0.), "元信息值 {id} 应可见");
+                }
+                let md = window.try_find(eid("detail-md")).expect("说明正文应在场");
+                assert!(md.bounds().size.height > px(0.), "说明正文应可见");
+            })),
+            Step::Snapshot("overview-inspector-dialog"),
+            Step::Act {
+                describe: "关闭条目详情弹窗",
+                action: Box::new(|_, window, cx| window.close_dialog(cx)),
+            },
+            settle_when("条目详情弹窗退场完成", |_, window, _| {
+                window.try_find(eid("dialog")).is_none()
+            }),
+        ],
+    }
+}
+
+const INSP_SESSION: &str = "claude-code:ov-insp-worker";
+const INSP_SLUG: &str = "ov-insp-worker-spec";
+const INSP_TASK_TITLE: &str = "右栏工人态走查任务";
+
+/// 工人态夹具：spec + 任务 + 领取 + worker_started（attempt 流事件 ≥1，事件流有行）。
+fn build_worker_inspector_fixture() {
+    let home = catalog::forge_home();
+    let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
+    let specs = SpecService::from_shared(Arc::clone(&conn));
+    let writer = FsDocWriter {
+        project_root: home.join("project"),
+    };
+    specs
+        .create_spec(
+            &CreateSpecInput {
+                project_key: PROJECT_KEY.to_owned(),
+                slug: INSP_SLUG.to_owned(),
+                title: "右栏工人态走查规格".to_owned(),
+                tiers: None,
+                goals: vec![GoalInput {
+                    title: "G".to_owned(),
+                    brief: None,
+                    acs: vec!["右栏工人态走查判据".to_owned()],
+                }],
+                doc_rel_path: None,
+                doc_content: None,
+                milestone_id: None,
+            },
+            &writer,
+            WallClock.now(),
+        )
+        .expect("建工人态走查 spec");
+    let shared = Arc::clone(&conn);
+    let mut guard = shared.lock().expect("夹具连接锁中毒");
+    let title: &'static str = Box::leak(INSP_TASK_TITLE.to_owned().into_boxed_str());
+    let added = add_task(
+        &guard,
+        &WallClock,
+        &AddTaskInput {
+            project_key: PROJECT_KEY,
+            slug: INSP_SLUG,
+            title,
+            brief: None,
+            acceptance_criteria_json: Some(r#"["右栏工人态走查判据"]"#),
+            priority: None,
+            tiers_json: None,
+            scope_json: None,
+            context_json: None,
+            depends_on: &[],
+            source_task: None,
+            block_source: false,
+        },
+    )
+    .expect("建工人态走查任务");
+    let claimed = match claim_step(
+        &mut guard,
+        &WallClock,
+        &ClaimStepInput {
+            project_key: PROJECT_KEY,
+            slug: INSP_SLUG,
+            session_id: INSP_SESSION,
+        },
+    )
+    .expect("夹具领取任务")
+    {
+        ClaimReceipt::Claimed(claimed) => claimed,
+        other => panic!("夹具应领到任务，实际 {other:?}"),
+    };
+    EventLog::new(&guard, &WallClock)
+        .append(&DispatchAppend {
+            project_key: PROJECT_KEY.to_owned(),
+            slug: Some(INSP_SLUG.to_owned()),
+            event_type: EventType::AttemptWorkerStarted,
+            entity_id: Some(claimed.attempt_id.clone()),
+            session_id: Some(INSP_SESSION.to_owned()),
+            payload: serde_json::json!({ "worker_id": "w-insp" }),
+        })
+        .expect("夹具 worker_started");
+    let _ = added;
+}
+
+/// 右栏工人态走查（spec G2 AC，验收锚 overview-worker-inspector）：工人行点击 →
+/// 右栏切工人态（dispatch_events · 专家 + × 关闭）、键值四项、事件流列表、
+/// × 关闭回默认态。工人详情数据正确性已由 3.2（internal-api）验证。
+fn worker_inspector_scenario() -> Scenario {
+    Scenario {
+        ignored: false,
+        name: "overview-worker-inspector",
+        size: OVERVIEW_SIZE,
+        steps: vec![
+            Step::Act {
+                describe: "生产写径构造工人态夹具（spec + 任务 + 领取 + worker_started）",
+                action: Box::new(|_, _, _| build_worker_inspector_fixture()),
+            },
+            Step::Act {
+                describe: "概览页进行中工人分段按需重读",
+                action: Box::new(|studio, _, cx| {
+                    let view = page_of(studio.read(cx), PageId::Overview);
+                    let page = view
+                        .downcast::<OverviewPage>()
+                        .expect("概览页视图类型不符");
+                    page.update(cx, OverviewPage::reload_workers);
+                }),
+            },
+            settle_when("工人行装配收敛（夹具工人行在场）", |_, window, _| {
+                window
+                    .try_find(named(format!("ov-worker-row-{INSP_SESSION}")))
+                    .is_some()
+            }),
+            click(
+                "工人行点击 → 右栏切工人态",
+                anchor(format!("ov-worker-row-{INSP_SESSION}")),
+            ),
+            settle_when("工人态装配收敛（inspector 头 + 键值盒 + 事件流盒在场）", |_, window, _| {
+                window.try_find(eid("ov-wi")).is_some()
+                    && window.try_find(eid("ov-wi-kv")).is_some()
+                    && window.try_find(eid("ov-wi-events")).is_some()
+            }),
+            Step::ExpectState(Box::new(|studio, window, cx| {
+                let page = config_page_of(studio, cx);
+                let detail = page
+                    .read(cx)
+                    .worker_detail_state()
+                    .expect("worker_detail 应已装配");
+                assert_eq!(detail.session_id, INSP_SESSION, "会话号键值取选中工人");
+                assert_eq!(detail.status, "running", "夹具工人应处运行态");
+                assert!(
+                    !detail.events.is_empty(),
+                    "worker_started 事件应入事件流"
+                );
+                let close = window
+                    .try_find(eid("ov-wi-close"))
+                    .expect("× 关闭按钮应在场");
+                assert!(close.bounds().size.width > px(0.), "× 关闭按钮应可见");
+                let trace = window
+                    .try_find(eid("ov-wi-trace-0"))
+                    .expect("事件流行应在场");
+                assert!(trace.bounds().size.width > px(0.), "事件流行应可见");
+            })),
+            Step::Snapshot("overview-worker-inspector"),
+            click("× 关闭 → 右栏回默认态", by("ov-wi-close")),
+            settle_when("右栏回默认态（项目配置面板在场）", |studio, window, cx| {
+                let page = config_page_of(studio, cx);
+                page.read(cx).selected_worker().is_none()
+                    && window.try_find(eid("ov-cfg-dirs")).is_some()
+            }),
+            Step::Snapshot("overview-worker-inspector-closed"),
+        ],
+    }
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![
         kpi_scenario(),
@@ -1550,5 +1835,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         active_scenario(),
         spec_progress_scenario(),
         bugs_scenario(),
+        inspector_scenario(),
+        worker_inspector_scenario(),
     ]
 }

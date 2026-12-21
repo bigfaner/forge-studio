@@ -688,9 +688,13 @@ impl std::fmt::Debug for DetailAction {
 #[derive(Debug)]
 pub struct DetailDialogData {
     pub title: SharedString,
+    /// 头部标题旁的状态 pill（如「宿主 · 类别」）。
+    pub badge: Option<SharedString>,
     pub desc: Option<SharedString>,
     pub kind: DetailDialogKind,
     pub rows: Vec<DetailRow>,
+    /// 正文 markdown（「说明」标签下的正文块；None 不渲染）。
+    pub markdown: Option<Entity<TextViewState>>,
     pub action: Option<DetailAction>,
 }
 
@@ -703,6 +707,19 @@ pub fn detail_dialog(data: &DetailDialogData, _window: &mut Window, cx: &mut App
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.foreground)
         .child(data.title.clone());
+
+    let title_row = h_flex()
+        .w_full()
+        .items_center()
+        .gap(px(8.))
+        .child(title)
+        .children(data.badge.clone().map(|badge| {
+            div().id("detail-badge").test_support().child(
+                crate::common::widgets::pill_preset(crate::common::widgets::PillVariant::Accent)
+                    .tag()
+                    .child(badge),
+            )
+        }));
 
     let rows = data
         .rows
@@ -750,10 +767,20 @@ pub fn detail_dialog(data: &DetailDialogData, _window: &mut Window, cx: &mut App
                 .child(desc.clone()),
         );
     }
+    if let Some(markdown) = &data.markdown {
+        body = body.child(
+            div()
+                .id("detail-md")
+                .test_support()
+                .w_full()
+                .max_h(px(420.))
+                .child(TextView::new(markdown).w_full()),
+        );
+    }
 
     let mut dialog = Dialog::new(cx)
         .w(width)
-        .title(title)
+        .title(title_row)
         .close_button(true)
         .overlay_closable(true)
         .child(body);

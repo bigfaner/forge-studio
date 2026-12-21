@@ -98,6 +98,8 @@ pub struct PageMeta {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PageSeed {
     pub project_key: Option<String>,
+    /// 项目显示名（壳项目清单投影；右栏项目配置头部用）。
+    pub project_name: Option<String>,
     pub nav: Option<NavTarget>,
     pub selection: Option<String>,
 }

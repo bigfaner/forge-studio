@@ -348,6 +348,15 @@ impl Studio {
         self.current = page;
     }
 
+    /// 当前项目的显示名（项目清单投影；种子注入右栏项目配置头部）。
+    fn project_name_of(&self) -> Option<String> {
+        let key = self.project_key.as_deref()?;
+        self.projects
+            .iter()
+            .find(|row| row.key == key)
+            .map(|row| row.title.clone())
+    }
+
     pub fn navigate(&mut self, target: NavTarget, selection: Option<String>) {
         let page = page_of_nav(&target);
         self.nav_stack.push(target.clone());
@@ -356,6 +365,7 @@ impl Studio {
             page,
             PageSeed {
                 project_key: self.project_key.clone(),
+                project_name: self.project_name_of(),
                 nav: Some(target),
                 selection,
             },
@@ -552,6 +562,7 @@ impl Studio {
             self.current,
             PageSeed {
                 project_key: self.project_key.clone(),
+                project_name: self.project_name_of(),
                 nav: Some(target),
                 selection: None,
             },

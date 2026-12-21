@@ -25,9 +25,9 @@ use gpui_kit::test::TestWindowExt as _;
 use support::RecordingReader;
 
 /// 挂载壳 + 概览的期望次数：壳 shell_status 各 1（聚合计数 + 项目清单）；概览挂载
-/// project_tree 1 + overview_summary 1 + 进行中默认分段工人 / 尝试各 1 + 规格进度
-/// 首页 spec_cards 1（api-usage §8 挂载契约；1.3 进行中卡入页后工人 / 尝试、1.4
-/// 规格进度卡入页后 spec_cards 升为挂载常量）；其余按需。
+/// project_tree 1 + overview_summary 1 + 工人 / 尝试各 1 + spec_cards 1（api-usage §8
+/// 挂载契约，随卡入页升为挂载常量）；其余按需——右栏项目配置的项目名经种子注入，
+/// 不新增读面调用。
 const MOUNT_SHELL_STATUS_CALLS: usize = 2;
 const MOUNT_PROJECT_TREE_CALLS: usize = 1;
 const MOUNT_OVERVIEW_SUMMARY_CALLS: usize = 1;

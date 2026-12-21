@@ -141,9 +141,11 @@ fn detail_dialog_scenario() -> Scenario {
             "关闭前序弹窗并打开带「进入…」动作的节点详情弹窗",
             DetailDialogData {
                 title: "Spec 节点 · studio-shell-common/4.3".into(),
+                badge: None,
                 desc: Some("stacked 型详情 + 进入动作".into()),
                 kind: DetailDialogKind::Stacked,
                 rows: vec![pill("待评审", PillVariant::Amber), DetailRow::text("类型", "Spec")],
+                markdown: None,
                 action: Some(DetailAction {
                     id: "detail-action",
                     label: "进入 Spec 详情".into(),
@@ -163,9 +165,11 @@ fn detail_dialog_scenario() -> Scenario {
                 "打开 stacked 型节点详情弹窗（宽 690 单列键列 68）",
                 DetailDialogData {
                     title: "Spec 节点 · studio-shell-common".into(),
+                    badge: None,
                     desc: Some("节点摘要描述：修订 Spec 详情弹窗与修订记录卡。".into()),
                     kind: DetailDialogKind::Stacked,
                     rows: stacked_rows,
+                    markdown: None,
                     action: None,
                 },
             ),
@@ -177,9 +181,11 @@ fn detail_dialog_scenario() -> Scenario {
                 "关闭并打开 wide 型节点详情弹窗（宽 800 两列）",
                 DetailDialogData {
                     title: "任务详情 · 4.3".into(),
+                    badge: None,
                     desc: None,
                     kind: DetailDialogKind::Wide,
                     rows: wide_rows,
+                    markdown: None,
                     action: None,
                 },
             ),

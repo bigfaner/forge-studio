@@ -34,8 +34,9 @@ use forge_dispatch::timeline::TimelineFilter;
 
 use crate::Studio;
 use crate::common::dialogs::{
-    DocFile, DocSequenceState, TransitionCheck, TransitionDialogData, TransitionDialogState,
-    TransitionEdge, TransitionEdgeVerdict, doc_sequence_dialog, transition_dialog,
+    DetailDialogData, DetailDialogKind, DetailRow, DocFile, DocSequenceState, TransitionCheck,
+    TransitionDialogData, TransitionDialogState, TransitionEdge, TransitionEdgeVerdict,
+    doc_sequence_dialog, transition_dialog,
 };
 use crate::common::pager::window as pager_window;
 use crate::common::pager::{PagerState, list_cap, pager_bar};
@@ -45,14 +46,18 @@ use crate::common::widgets::{
 use crate::common::wire::{
     RowClickHandler, TREE_RAIL_WIDTH, TreeRailModel, TreeRailState, TreeRowKey,
 };
+use crate::pages::project::config::{self, ProjectConfig};
 use crate::pages::project::overview_data::{
     self, BugTopRow, DecisionItem, DecisionSource, KpiCounts, LoadFailure, TimelineRow,
+    WorkerDetailView,
 };
 use crate::pages::project::tree_source::{load_tree_rail, tree_rail_model_of};
+use crate::pages::project::worker_inspector::{expert_label_of, worker_inspector};
 use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView};
 use crate::shell_counts::ShellStatus;
 use crate::studio_read::{SharedReader, StudioReaderHandle, stderr_diag_sink};
 use crate::theme::{DOT_AMBER, dot_color, head_surface, soft_amber};
+use gpui_kit::base::text::TextViewState;
 
 /// 窄屏断点（ui-usage §2）：主区宽低于该值收右栏、左树与 KPI 布局。
 const NARROW_BREAKPOINT: f32 = 1120.;
@@ -118,6 +123,9 @@ pub enum OverviewEvent {
         session_id: String,
     },
     CloseWorker,
+    OpenHostItem {
+        item: String,
+    },
     ScrollTo(OverviewBlock),
     OpenTransitionDialog {
         slug: String,
@@ -198,6 +206,7 @@ fn event_nav_target(event: &OverviewEvent) -> Option<NavTarget> {
         | OverviewEvent::OpenBug { .. }
         | OverviewEvent::SelectWorker { .. }
         | OverviewEvent::CloseWorker
+        | OverviewEvent::OpenHostItem { .. }
         | OverviewEvent::OpenTransitionDialog { .. }
         | OverviewEvent::OpenDocSequence { .. }
         | OverviewEvent::TransitionRequested { .. }
@@ -279,6 +288,7 @@ fn block_index(decisions: bool, block: OverviewBlock) -> usize {
 pub struct OverviewPage {
     rail: Entity<TreeRailState>,
     project_key: String,
+    project_name: Option<String>,
     /// 读模型经构造注入（studio-read-faces 4.6）：由壳组合根传入 SharedReader。
     reader: SharedReader,
     /// 待裁决读缝（组合根构造，全局句柄一次登记）。
@@ -320,10 +330,14 @@ pub struct OverviewPage {
     audit_pager: PagerState,
     /// 时间线 / 审计读缝（组合根注入；缺服务按空分段收敛）。
     timeline_source: Option<Arc<dyn overview_data::TimelineSource>>,
-    /// 当前选中的工人会话（右栏工人态开关，3.1 承接渲染）。
+    /// 当前选中的工人会话（右栏工人态开关）。
     selected_worker: Option<String>,
+    /// 右栏默认态项目配置缓存。
+    config: Option<ProjectConfig>,
+    worker_detail: Option<WorkerDetailView>,
     /// 画布滚动句柄：KPI 格 1 / 5 的程序化锚点滚动（scroll_to_item）。
     canvas_scroll: ScrollHandle,
+    inspector_scroll: ScrollHandle,
     /// 页根实际主区宽（prepaint 量得）：显示态绑定真实布局宽，跨断点一帧收敛。
     main_width: Rc<Cell<Option<f32>>>,
 }
@@ -637,6 +651,61 @@ impl OverviewPage {
         .detach();
     }
 
+    /// 右栏默认态项目配置装配：宿主产物目录 + 注册表解析（视图函数零 Result）。
+    /// 项目名经种子注入（壳项目清单投影），本装配不再新增读面调用。
+    pub fn reload_config(&mut self, cx: &mut Context<Self>) {
+        let page = cx.entity().downgrade();
+        let project_key = self.project_key.clone();
+        let project_name = self.project_name.clone().unwrap_or_default();
+        cx.spawn(async move |_, cx| {
+            let forge_home = config::project_root().parent().map(Path::to_path_buf);
+            let Some(forge_home) = forge_home else {
+                return;
+            };
+            let loaded = config::load_project_config(
+                &forge_home,
+                &config::project_root(),
+                &project_key,
+                &project_name,
+            );
+            page.update(cx, |page, cx| {
+                page.config = Some(loaded);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 右栏工人态装配：`worker_detail` 读面一次（不存在会话按空结构收敛）。
+    pub fn reload_worker_detail(&mut self, cx: &mut Context<Self>) {
+        let Some(session_id) = self.selected_worker.clone() else {
+            return;
+        };
+        let page = cx.entity().downgrade();
+        let reader = Arc::clone(&self.reader);
+        cx.spawn(async move |_, cx| {
+            let loaded = overview_data::load_worker_detail(&reader, &session_id).ok();
+            page.update(cx, |page, cx| {
+                page.worker_detail = loaded;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 右栏默认态项目配置读数（走查断言装配收敛）。
+    #[must_use]
+    pub fn config(&self) -> Option<&ProjectConfig> {
+        self.config.as_ref()
+    }
+
+    #[must_use]
+    pub fn worker_detail_state(&self) -> Option<&WorkerDetailView> {
+        self.worker_detail.as_ref()
+    }
+
     /// 规格进度分页翻页：换游标后重装配一页。
     fn set_spec_page(&mut self, page_no: usize, cx: &mut Context<Self>) {
         self.spec_pager = self.spec_pager.with_page(page_no);
@@ -716,6 +785,10 @@ impl OverviewPage {
     }
 
     /// 事件统一分派：跨页目标上抛 NavEvent，页内目标就地消化。
+    #[expect(
+        clippy::too_many_lines,
+        reason = "事件统一分派：跨页与页内臂同处一函数，拆分会散落分派语义"
+    )]
     pub fn handle_event(
         &mut self,
         event: &OverviewEvent,
@@ -809,10 +882,19 @@ impl OverviewPage {
             // 各区块卡落地前的预留宿主：事件词汇先行定全，宿主卡逐张接线。
             OverviewEvent::SelectWorker { session_id } => {
                 self.selected_worker = Some(session_id.clone());
+                self.worker_detail = None;
+                self.reload_worker_detail(cx);
                 cx.notify();
             }
+            OverviewEvent::CloseWorker => {
+                self.selected_worker = None;
+                self.worker_detail = None;
+                cx.notify();
+            }
+            OverviewEvent::OpenHostItem { item } => {
+                self.open_host_item_dialog(item, window, cx);
+            }
             OverviewEvent::OpenBug { .. }
-            | OverviewEvent::CloseWorker
             | OverviewEvent::TransitionRequested { .. }
             | OverviewEvent::OpenSpec { .. }
             | OverviewEvent::OpenRoadmap { .. }
@@ -841,6 +923,38 @@ impl OverviewPage {
         let state = DocSequenceState::new(files, |_, _, _| (), cx);
         window.open_dialog(cx, move |_, window, cx| {
             doc_sequence_dialog(&state, window, cx)
+        });
+    }
+
+    /// 宿主条目 → 详情弹窗（ui-usage §1.3：wide 800 两列元信息 + pill「宿主 · 类别」
+    /// +「说明」markdown 正文，无 footer）。
+    fn open_host_item_dialog(&self, item_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(config) = self.config.as_ref() else {
+            return;
+        };
+        let Some(item) = config.find_item(item_id) else {
+            return;
+        };
+        let markdown = if item.detail.is_empty() {
+            "暂无说明"
+        } else {
+            &item.detail
+        };
+        let data = DetailDialogData {
+            title: item.dialog_title().into(),
+            badge: Some(format!("{} · {}", item.host, item.kind.category()).into()),
+            desc: Some("说明".into()),
+            kind: DetailDialogKind::Wide,
+            rows: vec![
+                DetailRow::text("名称", item.name.clone()),
+                DetailRow::text("类型", item.kind.category()),
+                DetailRow::text("文件", item.file.clone()),
+            ],
+            markdown: Some(cx.new(|cx| TextViewState::markdown(markdown, cx))),
+            action: None,
+        };
+        window.open_dialog(cx, move |_, window, cx| {
+            crate::common::dialogs::detail_dialog(&data, window, cx)
         });
     }
 
@@ -1359,7 +1473,7 @@ fn active_segmented(
 
 /// 行右侧状态 pill 词色（运行绿、待派发琥珀、失败红、其余灰）。
 #[must_use]
-fn active_status_variant(status: &str) -> PillVariant {
+pub(crate) fn active_status_variant(status: &str) -> PillVariant {
     match status {
         "running" => PillVariant::Green,
         "dispatching" => PillVariant::Amber,
@@ -2029,15 +2143,35 @@ impl Render for OverviewPage {
             .child(spec_card(cx, &page, self))
             .child(bug_card(cx, &page, self));
 
+        let inspector_content = match self.selected_worker.as_deref() {
+            Some(session_id) => worker_inspector(
+                cx,
+                &page,
+                &expert_label_of(&self.workers, session_id),
+                self.worker_detail.as_ref(),
+            ),
+            None => config::project_config_panel(
+                cx,
+                &page,
+                self.project_name.as_deref().unwrap_or(&self.project_key),
+                self.config.as_ref(),
+            ),
+        };
         let inspector = div()
             .id("ov-inspector")
             .test_support()
             .w(px(INSPECTOR_WIDTH))
             .flex_shrink_0()
             .h_full()
+            .flex_col()
+            .overflow_y_scroll() // ast-grep-ignore: forge-ui-no-overflow-scroll-y
+            .track_scroll(&self.inspector_scroll)
+            .vertical_scrollbar(&self.inspector_scroll)
             .bg(theme.popover)
             .border_l_1()
-            .border_color(border);
+            .border_color(border)
+            .p(px(12.))
+            .child(inspector_content);
 
         h_flex()
             .flex_1()
@@ -2125,6 +2259,7 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
                     page.reload_active(cx);
                     page.reload_specs(cx);
                     page.reload_bugs(cx);
+                    page.reload_config(cx);
                     cx.notify();
                 })
                 .ok();
@@ -2133,6 +2268,7 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
         OverviewPage {
             rail,
             project_key,
+            project_name: seed.project_name.clone(),
             reader,
             decisions_source,
             decision_write,
@@ -2161,7 +2297,10 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
             audit_pager: PagerState::new(0),
             timeline_source: Some(timeline_source),
             selected_worker: None,
+            config: None,
+            worker_detail: None,
             canvas_scroll: ScrollHandle::default(),
+            inspector_scroll: ScrollHandle::default(),
             main_width: Rc::new(Cell::new(None)),
         }
     })
@@ -2248,6 +2387,7 @@ mod tests {
                 session_id: "s".into(),
             },
             OverviewEvent::CloseWorker,
+            OverviewEvent::OpenHostItem { item: "i".into() },
             OverviewEvent::ScrollTo(OverviewBlock::Decisions),
             OverviewEvent::ScrollTo(OverviewBlock::Active),
             OverviewEvent::OpenTransitionDialog { slug: "s".into() },
