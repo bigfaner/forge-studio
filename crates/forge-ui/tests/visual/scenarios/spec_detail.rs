@@ -58,6 +58,8 @@ const ACLINK_HOVER_SLUG: &str = "sd-aclink-h";
 const DAG_SLUG: &str = "sd-dag";
 const DAG_HOVER_SLUG: &str = "sd-dag-h";
 
+const SWIM_SLUG: &str = "sd-swim";
+
 /// AC 连线视图容器左右内边距（页面 wrapper `px(14)` ×2）：实测列宽折算源 = 容器宽 − 内边距。
 const VIEW_INSET: f32 = 28.;
 
@@ -277,6 +279,11 @@ fn walk_spec(specs: &SpecService, writer: &FsDocWriter, slug: &str) {
 
 fn eid(name: &'static str) -> ElementId {
     ElementId::from(name)
+}
+
+/// 动态元素 id（泳道列 / 卡 / 状态 pill 按序号与文本拼装）。
+fn eid_dyn(text: impl Into<SharedString>) -> ElementId {
+    ElementId::from(text.into())
 }
 
 fn by(name: &'static str) -> Anchor {
@@ -1134,6 +1141,199 @@ fn dag_hover_scenario() -> Scenario {
     }
 }
 
+/// 泳道夹具 spec（独立 Spec）：待开始（pending）+ skipped（其余状态归待开始）/
+/// 执行中 / 阻塞 / 已完成各一，spec 停草稿。
+fn build_swim_fixture() {
+    let home = catalog::forge_home();
+    crate::project_seed::seed_project_row(&home, "p-sd-swim", PROJECT_KEY, "泳道走查项目");
+    let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
+    let specs = SpecService::from_shared(Arc::clone(&conn));
+    let writer = FsDocWriter {
+        project_root: home.join("project"),
+    };
+    specs
+        .create_spec(
+            &CreateSpecInput {
+                project_key: PROJECT_KEY.to_owned(),
+                slug: SWIM_SLUG.to_owned(),
+                title: "走查泳道规格".to_owned(),
+                tiers: None,
+                goals: vec![GoalInput {
+                    title: "G1".to_owned(),
+                    brief: None,
+                    acs: vec![KPI_AC.to_owned()],
+                }],
+                doc_rel_path: None,
+                doc_content: None,
+                milestone_id: None,
+            },
+            &writer,
+            WallClock.now(),
+        )
+        .expect("建泳道走查 spec");
+    let ac_json: &'static str = Box::leak(format!(r#"["{KPI_AC}"]"#).into_boxed_str());
+    flow_fixture_tasks!(
+        conn,
+        SWIM_SLUG,
+        [
+            (
+                "sd-s-b",
+                "泳道执行任务",
+                ac_json,
+                TaskStatus::InProgress
+            ),
+            ("sd-s-c", "泳道阻塞任务", ac_json, TaskStatus::Blocked),
+            ("sd-s-d", "泳道完成任务", ac_json, TaskStatus::Completed),
+            ("sd-s-e", "泳道跳过任务", ac_json, TaskStatus::Skipped)
+        ]
+    );
+    // 待开始任务不流转：新建即 pending。
+    {
+        let guard = conn.lock().expect("连接锁");
+        batch_add_tasks(
+            &guard,
+            &WallClock,
+            &BatchAddTasksInput {
+                project_key: PROJECT_KEY,
+                slug: SWIM_SLUG,
+                spec_tiers: None,
+                tasks: std::slice::from_ref(&BatchAddTaskItem {
+                    local_id: "sd-s-a",
+                    title: "泳道待开始任务",
+                    brief: None,
+                    acceptance_criteria_json: Some(ac_json),
+                    priority: None,
+                    tiers_json: Some(r#"["internal-api"]"#),
+                    scope_json: None,
+                    context_json: None,
+                    depends_on: &[],
+                    before: &[],
+                }),
+            },
+        )
+        .expect("建泳道待开始任务");
+    }
+}
+
+/// detail-swimlane 场景（1600 宽取证）：泳道四列在场（列头名称 + 计数）、
+/// 卡片为简版 NodeCard（try_find 状态 pill 为 None）、点击写任务详情弹窗目标。
+#[expect(
+    clippy::too_many_lines,
+    reason = "到达 / 四列在场与计数 / 简版卡形态 / 点击写 state 四段断言一场景走完，拆分会散落同一步序"
+)]
+fn swimlane_scenario() -> Scenario {
+    build_swim_fixture();
+    let spec_row: &'static str = Box::leak(format!("tree-spec-{SWIM_SLUG}").into_boxed_str());
+    Scenario {
+        name: "detail-swimlane",
+        size: SIZE,
+        ignored: false,
+        steps: vec![
+            click("独立 Spec 行（左树真实入口）", by(spec_row)),
+            Step::Settle {
+                describe: "切页到规格详情",
+                until: Box::new(|studio, _, _| studio.current_page() == PageId::SpecDetail),
+            },
+            settle_detail_loaded(),
+            click("分段：泳道", segment("sd-view-seg", 3)),
+            Step::Settle {
+                describe: "泳道视图收敛（视图态切换 + 四列在场）",
+                until: Box::new(|studio, window, cx| {
+                    page_of(studio).read(cx).view() == forge_ui::pages::SpecView::Swimlane
+                        && window
+                            .try_find(eid("sd-swim-col-3"))
+                            .is_some_and(|element| element.visible())
+                }),
+            },
+            Step::ExpectState(Box::new(|studio, window, cx| {
+                for index in 0..4u8 {
+                    let column = window
+                        .try_find(eid_dyn(format!("sd-swim-col-{index}")))
+                        .unwrap_or_else(|| panic!("泳道列 {index} 应在场"));
+                    assert!(column.visible(), "泳道列 {index} 应可见");
+                    let header = window
+                        .try_find(eid_dyn(format!("sd-swim-col-h-{index}")))
+                        .unwrap_or_else(|| panic!("泳道列头 {index} 应在场"));
+                    assert!(header.visible(), "泳道列头 {index} 应可见");
+                }
+                // 投影侧：待开始收 pending + skipped 各一，其余列各一。
+                let lanes = page_of(studio).read(cx).swimlane().expect("泳道投影已缓存");
+                let counts: [usize; 4] = lanes
+                    .iter()
+                    .map(Vec::len)
+                    .collect::<Vec<_>>()
+                    .try_into()
+                    .expect("四列计数");
+                assert_eq!(counts, [2, 1, 1, 1], "pending 与 skipped 归待开始，其余各列一");
+            })),
+            Step::ExpectState(Box::new(|_, window, _| {
+                // 简版卡：五张卡片在场；卡内无状态 pill（tag-{status} 不注册）。
+                for local_id in ["sd-s-a", "sd-s-b", "sd-s-c", "sd-s-d", "sd-s-e"] {
+                    let card = window
+                        .try_find(eid_dyn(format!("sd-swim-card-{local_id}")))
+                        .unwrap_or_else(|| panic!("泳道卡 {local_id} 应在场"));
+                    assert!(card.visible(), "泳道卡 {local_id} 应可见");
+                }
+                for status in ["pending", "in_progress", "blocked", "completed", "skipped"] {
+                    assert!(
+                        window
+                            .try_find(eid_dyn(format!("tag-{status}")))
+                            .is_none(),
+                        "泳道卡不应渲染状态 pill（tag-{status} 应缺席）"
+                    );
+                }
+            })),
+            Step::ExpectState(Box::new(|_, window, _| {
+                // 四列等宽（flex_1）：容器内宽 − 间距 8×3 平分。
+                let view = window.find(eid("sd-view-swimlane")).bounds();
+                let widths: Vec<f32> = (0..4)
+                    .map(|index| {
+                        window
+                            .find(eid_dyn(format!("sd-swim-col-{index}")))
+                            .bounds()
+                            .size
+                            .width
+                            .as_f32()
+                    })
+                    .collect();
+                println!("swimlane 几何：view {:?} widths {widths:?}", view.size);
+                let expected = (view.size.width.as_f32() - 24.) / 4.;
+                for (index, width) in widths.iter().enumerate() {
+                    assert!(
+                        (width - expected).abs() <= 8.,
+                        "列 {index} 宽 ≈ {expected}，实测 {width}"
+                    );
+                }
+            })),
+            click("泳道卡：已完成（任务详情弹窗目标）", by("sd-swim-card-sd-s-d")),
+            Step::Settle {
+                describe: "弹窗目标 state 收敛",
+                until: Box::new(|studio, _, cx| {
+                    page_of(studio).read(cx).task_dialog_target().is_some()
+                }),
+            },
+            Step::ExpectState(Box::new(|studio, _, cx| {
+                let page = page_of(studio);
+                let target = page
+                    .read(cx)
+                    .task_dialog_target()
+                    .unwrap_or_else(|| panic!("点击泳道卡应写任务详情弹窗目标（弹窗由 2.8 实现）"))
+                    .to_owned();
+                let done = page
+                    .read(cx)
+                    .spec()
+                    .expect("详情卡已装载")
+                    .tasks
+                    .iter()
+                    .find(|task| task.local_id == "sd-s-d")
+                    .expect("完成任务应在读模型里");
+                assert_eq!(target, done.id, "弹窗目标应为该卡对应的内核任务标识");
+            })),
+            Step::Snapshot("detail-swimlane"),
+        ],
+    }
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![
         head_scenario(),
@@ -1142,5 +1342,6 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         aclink_hover_scenario(),
         dag_scenario(),
         dag_hover_scenario(),
+        swimlane_scenario(),
     ]
 }

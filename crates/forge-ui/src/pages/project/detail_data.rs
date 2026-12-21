@@ -112,6 +112,23 @@ pub fn filtered_tasks(filter: Option<KpiKind>, card: &SpecDetailCard) -> Vec<Tas
     }
 }
 
+/// 泳道四列投影（ui-usage §3.4）：列序 0 待开始 / 1 进行中 / 2 阻塞 / 3 已完成；
+/// pending 归待开始，其余状态（suspended / skipped 等）也归待开始。
+#[must_use]
+pub fn swimlane_columns(tasks: &[TaskCard]) -> [Vec<TaskCard>; 4] {
+    let mut lanes: [Vec<TaskCard>; 4] = Default::default();
+    for task in tasks {
+        let lane = match task.status.as_str() {
+            "in_progress" => 1,
+            "blocked" => 2,
+            "completed" => 3,
+            _ => 0,
+        };
+        lanes[lane].push(task.clone());
+    }
+    lanes
+}
+
 /// AC 连线读面模型（ui-usage §3.1）：左列 AC 节点、右列任务节点、边 AC → 任务
 /// 一条 AC 可引出多条；Kinship 父链按 AC 编号建（兄弟 = 同 AC 其它任务）。
 #[derive(Debug, Default)]
@@ -504,6 +521,29 @@ mod tests {
                 .map(|t| t.id.as_str())
                 .collect::<Vec<_>>(),
             vec!["a"]
+        );
+    }
+
+    #[test]
+    fn swimlane_columns_bucket_by_status_with_rest_in_todo() {
+        let cards = vec![
+            task("a", "pending"),
+            task("b", "in_progress"),
+            task("c", "blocked"),
+            task("d", "completed"),
+            task("e", "skipped"),
+        ];
+        let lanes = swimlane_columns(&cards);
+        let labels: [Vec<&str>; 4] = lanes
+            .iter()
+            .map(|lane| lane.iter().map(|t| t.id.as_str()).collect())
+            .collect::<Vec<_>>()
+            .try_into()
+            .expect("四列");
+        assert_eq!(
+            labels,
+            [vec!["a", "e"], vec!["b"], vec!["c"], vec!["d"]],
+            "pending 与其余状态归待开始，四列各按状态聚合"
         );
     }
 

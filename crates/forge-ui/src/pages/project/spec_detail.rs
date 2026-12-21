@@ -17,8 +17,8 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter,
+    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity, Window, div, px,
 };
 
@@ -38,7 +38,7 @@ use crate::common::wire::{
 };
 use crate::pages::project::detail_data::{
     AcLinkWire, DagWire, DetailLoadFailure, KpiKind, ac_link_wire, dag_task_wire, filtered_tasks,
-    load_spec_detail, origin_line,
+    load_spec_detail, origin_line, swimlane_columns,
 };
 use crate::pages::project::overview::{DecisionWrite, SharedDecisionWrite, WriteFailure};
 use crate::pages::project::tree_source::{load_tree_rail, nav_target};
@@ -119,6 +119,8 @@ pub struct SpecDetailPage {
     dag_wire: Option<Entity<WireCanvasState>>,
     /// DAG 任务节点 NodeId → 任务标识（节点点击写弹窗目标）。
     dag_task_ids: HashMap<NodeId, String>,
+    /// 泳道四列投影：KPI 过滤后的任务集算一次并缓存（ui-usage §3.4）。
+    swimlane: Option<[Vec<TaskCard>; 4]>,
     /// 任务详情弹窗目标（弹窗由 2.8 实现，本任务只写 state）。
     task_dialog_target: Option<String>,
 }
@@ -310,6 +312,10 @@ impl SpecDetailPage {
             .spec
             .as_ref()
             .map(|card| (self.kpi_filter, filtered_tasks(self.kpi_filter, card)));
+        self.swimlane = self
+            .projection
+            .as_ref()
+            .map(|(_, tasks)| swimlane_columns(tasks));
     }
 
     /// AC 连线画布装配：详情卡 → 二分模型 + Kinship 父链（兄弟 = 同 AC 其它任务）；
@@ -391,6 +397,12 @@ impl SpecDetailPage {
             dag.update(cx, |canvas, _| canvas.set_on_node_click(Some(on_click)));
             self.dag_wire = Some(dag);
         }
+    }
+
+    /// 泳道四列投影（随 KPI 过滤投影同缓存）。
+    #[must_use]
+    pub fn swimlane(&self) -> Option<&[Vec<TaskCard>; 4]> {
+        self.swimlane.as_ref()
     }
 
     /// 任务详情弹窗目标（弹窗由 2.8 实现，本任务只写 state）。
@@ -657,6 +669,124 @@ fn page_head(cx: &App, page: &WeakEntity<SpecDetailPage>, card: &SpecDetailCard)
     head.into_any_element()
 }
 
+const SWIM_LANE_TITLES: [&str; 4] = ["待开始", "进行中", "阻塞", "已完成"];
+
+/// 泳道视图（ui-usage §3.4）：容器间距 8、padding 12×14，列容器灰底圆角 7
+/// 内边距 8、列头名称 + 计数；卡片 = 简版 NodeCard（9×11、圆角 8：id 等宽 +
+/// 标题，无状态 pill、无专家 / 提交行），点击写任务详情弹窗目标（2.8 实现）。
+fn swimlane_body(
+    cx: &App,
+    page: &WeakEntity<SpecDetailPage>,
+    lanes: Option<&[Vec<TaskCard>; 4]>,
+) -> AnyElement {
+    let theme = cx.theme();
+    let Some(lanes) = lanes else {
+        return view_body(cx, SpecView::Swimlane);
+    };
+    let columns = lanes.iter().enumerate().map(|(lane_index, lane)| {
+        let page = page.clone();
+        v_flex()
+            .id(ElementId::from(SharedString::from(format!(
+                "sd-swim-col-{lane_index}"
+            ))))
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .bg(theme.muted)
+            .rounded(px(7.))
+            .p(px(8.))
+            .gap(px(8.))
+            .child(
+                h_flex()
+                    .id(ElementId::from(SharedString::from(format!(
+                        "sd-swim-col-h-{lane_index}"
+                    ))))
+                    .test_support()
+                    .items_center()
+                    .justify_between()
+                    .px(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(SWIM_LANE_TITLES[lane_index]),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(theme.muted_foreground)
+                            .child(lane.len().to_string()),
+                    ),
+            )
+            .children(lane.iter().map(|task| swim_card(task, &page, theme)))
+    });
+    h_flex()
+        .id("sd-view-swimlane")
+        .test_support()
+        .w_full()
+        .items_start()
+        .gap(px(8.))
+        .py(px(12.))
+        .px(px(14.))
+        .children(columns)
+        .into_any_element()
+}
+
+/// 简版 NodeCard：id 等宽 + 标题，无状态 pill、无专家 / 提交行（ui-usage §3.4）。
+fn swim_card(
+    task: &TaskCard,
+    page: &WeakEntity<SpecDetailPage>,
+    theme: &gpui_kit::component::theme::Theme,
+) -> impl IntoElement {
+    let element_id = ElementId::from(SharedString::from(format!(
+        "sd-swim-card-{}",
+        task.local_id
+    )));
+    let task_id = task.id.clone();
+    let page = page.clone();
+    div()
+        .id(element_id)
+        .test_support()
+        .w_full()
+        .cursor_pointer()
+        .overflow_hidden()
+        .rounded(px(8.))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.popover)
+        .px(px(11.))
+        .py(px(9.))
+        .on_click(move |_, _, cx| {
+            page.update(cx, |page: &mut SpecDetailPage, cx| {
+                if page.task_dialog_target.as_deref() != Some(task_id.as_str()) {
+                    page.task_dialog_target = Some(task_id.clone());
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .child(
+            div()
+                .font_family(theme.mono_font_family.clone())
+                .text_size(px(11.))
+                .text_color(theme.muted_foreground)
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(task.local_id.clone()),
+        )
+        .child(
+            div()
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.foreground)
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(task.title.clone()),
+        )
+}
+
 /// 四视图容器（2.3–2.5 填充）：空态占位 + 视图专属查询 id。
 fn view_body(cx: &App, view: SpecView) -> AnyElement {
     let id = SharedString::from(match view {
@@ -792,6 +922,9 @@ impl Render for SpecDetailPage {
                             .px(px(14.))
                             .child(dag.clone())
                             .into_any_element(),
+                        (SpecView::Swimlane, _, _) => {
+                            swimlane_body(cx, &page, self.swimlane.as_ref())
+                        }
                         (view, _, _) => view_body(cx, view),
                     }),
             );
@@ -880,6 +1013,7 @@ pub fn build(
             wire_task_ids: HashMap::new(),
             dag_wire: None,
             dag_task_ids: HashMap::new(),
+            swimlane: None,
             task_dialog_target: None,
         };
         if slug.is_some() {
