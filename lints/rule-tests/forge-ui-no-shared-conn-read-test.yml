@@ -1,0 +1,40 @@
+id: forge-ui-no-shared-conn-read
+valid:
+  - |
+    // 读面经构造注入的 StudioReader
+    fn ok(reader: &dyn StudioReader) {
+        let _ = reader.shell_status(&input);
+    }
+  - |
+    #[cfg(test)]
+    mod tests {
+        fn fixture(root: &Path) {
+            let conn = forge_mcp::db::open_forge_db(root, &clock).expect("建库");
+            let _ = conn.lock().expect("锁");
+        }
+    }
+invalid:
+  - |
+    use forge_mcp::db::open_forge_db;
+  - |
+    fn bad(root: &Path) {
+        let conn = forge_mcp::db::open_forge_db(root, &clock);
+        let _ = conn;
+    }
+  - |
+    fn bad(root: &Path) {
+        let conn = open_forge_db(root, &clock);
+        let _ = conn;
+    }
+  - |
+    fn bad(specs: &SpecService) {
+        let conn = specs.shared_conn();
+        let _ = conn;
+    }
+  - |
+    mod regular_mod {
+        fn bad(root: &Path) {
+            let conn = forge_mcp::db::open_forge_db(root, &clock);
+            let _ = conn;
+        }
+    }

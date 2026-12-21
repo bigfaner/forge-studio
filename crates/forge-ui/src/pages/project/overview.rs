@@ -12,19 +12,26 @@ use gpui_kit::{
 };
 
 use crate::Studio;
-use crate::catalog;
 use crate::common::wire::{RowClickHandler, TreeRailModel, TreeRailState, TreeRowKey};
-use crate::pages::project::tree_source::{forge_db_path, load_tree_rail};
+use crate::pages::project::tree_source::load_tree_rail;
 use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView};
 use crate::shell_counts::ShellStatus;
+use crate::studio_read::SharedReader;
+use crate::studio_read::StudioReaderHandle;
 
-#[derive(Debug)]
 pub struct OverviewPage {
     rail: Entity<TreeRailState>,
     project_key: String,
-    /// 临时硬编码（crates/forge-ui/src/pages/project/overview.rs，OverviewPage 字段）：
-    /// 读模型注入接线在 4.6 落构造参数，届时本字段由页面组合根传入。
-    reader: Arc<forge_dispatch::studio_read::SqliteStudioReader>,
+    /// 读模型经构造注入（studio-read-faces 4.6）：由壳组合根传入 SharedReader。
+    reader: SharedReader,
+}
+
+impl std::fmt::Debug for OverviewPage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OverviewPage")
+            .field("project_key", &self.project_key)
+            .finish_non_exhaustive()
+    }
 }
 
 /// 行键 → 导航目标：树内只上抛，不直接挂页。
@@ -46,7 +53,7 @@ pub fn nav_target(key: &TreeRowKey) -> Option<NavTarget> {
 }
 
 impl OverviewPage {
-    /// 左树读面装配：门面 `project_tree` 一次调用（4.6 换构造注入后此实现不变）。
+    /// 左树读面装配：门面 `project_tree` 一次调用。
     pub fn reload_tree(&mut self, cx: &mut Context<Self>) {
         let rail = self.rail.downgrade();
         let reader = Arc::clone(&self.reader);
@@ -78,9 +85,7 @@ impl EventEmitter<ShellStatus> for OverviewPage {}
 
 pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entity<OverviewPage> {
     let project_key = seed.project_key.clone().unwrap_or_default();
-    let reader = Arc::new(forge_dispatch::studio_read::SqliteStudioReader::new(
-        forge_db_path(&catalog::forge_home()),
-    ));
+    let reader = Arc::clone(&cx.global::<StudioReaderHandle>().0);
     cx.new(|cx| {
         let page_weak = cx.entity().downgrade();
         let on_row_click: RowClickHandler = Rc::new(move |key, _, cx| {

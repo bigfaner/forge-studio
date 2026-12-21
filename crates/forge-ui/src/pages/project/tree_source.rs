@@ -3,11 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
-use forge_dispatch::studio_read::{
-    ProjectTree, ProjectTreeInput, SqliteStudioReader, StudioReader,
-};
+use forge_dispatch::studio_read::{ProjectTree, ProjectTreeInput};
 
 use crate::common::wire::{MilestoneNode, RoadmapNode, SpecNode, TreeRailModel, TreeStatus};
+use crate::studio_read::SharedReader;
 
 /// 共享库路径（与 forge-mcp `open_forge_db` 同一落点）。
 #[must_use]
@@ -28,7 +27,7 @@ pub fn status_of(status: &str) -> TreeStatus {
 
 /// 读面单一入口：任一失败按默认值收敛（左树只装饰，不阻断首屏）。
 #[must_use]
-pub fn load_tree_rail(reader: &SqliteStudioReader, project_key: &str) -> TreeRailModel {
+pub fn load_tree_rail(reader: &SharedReader, project_key: &str) -> TreeRailModel {
     let input = ProjectTreeInput {
         project_key: project_key.to_owned(),
     };
@@ -119,6 +118,7 @@ mod tests {
     use forge_spec::specs::{CreateSpecInput, GoalInput, TransitionActor, TransitionSpecInput};
 
     use super::*;
+    use crate::studio_read::production_reader;
 
     struct TestClock;
     impl Clock for TestClock {
@@ -227,8 +227,8 @@ mod tests {
         }
     }
 
-    fn reader_of(root: &Path) -> SqliteStudioReader {
-        SqliteStudioReader::new(forge_db_path(root))
+    fn reader_of(root: &Path) -> SharedReader {
+        production_reader(root)
     }
 
     #[test]

@@ -1,0 +1,40 @@
+id: forge-ui-no-shared-conn-read
+language: Rust
+severity: error
+files:
+  - "crates/forge-ui/src/**/*.rs"
+ignores:
+  - "crates/forge-ui/src/studio_read.rs"
+message: "forge-ui 禁止直取共享库连接：open_forge_db / shared_conn() 只允许出现在 studio_read 组合根（studio_read.rs）；页面与壳的读面一律经构造注入的 StudioReader"
+note: |
+  修复：页面 / 壳不开库、不取 SharedConn——读数据改经构造注入的
+  `Arc<dyn StudioReader>`（生产组合根 crates/forge-ui/src/studio_read.rs，
+  其内 `SqliteStudioReader` 持 forge_db::open_readonly 独立只读连接池）。
+  本规则拦 forge_mcp::db::open_forge_db（use 引入与全/短路径调用）与
+  `.shared_conn()` 取连接写法；内联 #[cfg(test)] mod tests 是合法夹具装配，不在禁止面。
+  已知漏报面：alias use（use forge_mcp::db as X）后的 X::open_forge_db，
+  AST 不解析 use 绑定，由 review 兜底。
+rule:
+  any:
+    - kind: scoped_identifier
+      regex: '(?:^|::)open_forge_db$'
+    - kind: call_expression
+      has:
+        field: function
+        any:
+          - kind: identifier
+            regex: '^open_forge_db$'
+          - kind: scoped_identifier
+            regex: '(?:^|::)open_forge_db$'
+          - kind: field_expression
+            has:
+              field: field
+              kind: field_identifier
+              regex: '^shared_conn$'
+  not:
+    inside:
+      stopBy: end
+      kind: mod_item
+      follows:
+        stopBy: neighbor
+        regex: '^\s*#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*$'

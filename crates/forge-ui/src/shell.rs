@@ -30,8 +30,9 @@ use crate::icons::NavIcon;
 use crate::pages::{
     NavTarget, PAGES, PageGroup, PageGrouping, PageId, PageSeed, grouped_pages, page_of_nav,
 };
-use crate::project_list::{ProjectListSource, ProjectRow, list_projects};
-use crate::shell_counts::{ShellCounts, ShellStatus, load_shell_counts};
+use crate::project_list::{ProjectListSource, ProjectRow};
+use crate::shell_counts::{ShellCounts, ShellStatus};
+use crate::studio_read::{SharedReader, list_projects, load_shell_counts, production_reader};
 use crate::theme::{DOT_AMBER, DOT_GREEN, dot_color};
 
 pub const SIDEBAR_DEFAULT_WIDTH: f32 = 168.;
@@ -90,8 +91,8 @@ impl Render for SidebarResizeGhost {
 }
 
 /// 壳计数读入口类型；测试组合根经构造注入计数替身，生产路径固定为
-/// `load_shell_counts`。
-pub type CountsLoader = Arc<dyn Fn(&Path) -> ShellCounts + Send + Sync>;
+/// `studio_read::load_shell_counts`。读面 reader 由 `SharedReader` 构造注入。
+pub type CountsLoader = Arc<dyn Fn(&Path, SharedReader) -> ShellCounts + Send + Sync>;
 
 pub struct Studio {
     current: PageId,
@@ -104,6 +105,7 @@ pub struct Studio {
     project_key: Option<String>,
     projects: Vec<ProjectRow>,
     counts: ShellCounts,
+    reader: SharedReader,
     load_counts: CountsLoader,
     load_projects: ProjectListSource,
     reloads: u64,
@@ -127,12 +129,20 @@ impl std::fmt::Debug for Studio {
 impl Studio {
     #[must_use]
     pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::with_counts_loader(Arc::new(load_shell_counts), cx)
+        Self::with_loaders(
+            Arc::new(|root, reader| load_shell_counts(root, &reader)),
+            Arc::new(|root, reader| list_projects(root, &reader)),
+            cx,
+        )
     }
 
-    /// 组合根注入计数与项目清单读入口的构造入口；生产装配固定走 `new`。
+    /// 组合根注入计数读入口的构造入口；生产装配固定走 `new`。
     pub fn with_counts_loader(load_counts: CountsLoader, cx: &mut Context<Self>) -> Self {
-        Self::with_loaders(load_counts, Arc::new(list_projects), cx)
+        Self::with_loaders(
+            load_counts,
+            Arc::new(|root, reader| list_projects(root, &reader)),
+            cx,
+        )
     }
 
     /// 测试组合根注入项目清单读入口的构造入口。
@@ -141,6 +151,8 @@ impl Studio {
         load_projects: ProjectListSource,
         cx: &mut Context<Self>,
     ) -> Self {
+        let reader = production_reader(&catalog::forge_home());
+        cx.set_global(crate::studio_read::StudioReaderHandle(Arc::clone(&reader)));
         let mut studio = Self {
             current: PAGES[0].meta.id,
             nav_stack: Vec::new(),
@@ -152,6 +164,7 @@ impl Studio {
             project_key: None,
             projects: Vec::new(),
             counts: ShellCounts::default(),
+            reader,
             load_counts,
             load_projects,
             reloads: 0,
@@ -166,9 +179,10 @@ impl Studio {
     pub fn reload_counts(&mut self, cx: &mut Context<Self>) {
         self.reloads += 1;
         let load = Arc::clone(&self.load_counts);
+        let reader = Arc::clone(&self.reader);
         let home = catalog::forge_home();
         cx.spawn(async move |this, cx| {
-            let counts = load(&home);
+            let counts = load(&home, reader);
             this.update(cx, |studio, cx| {
                 studio.counts = counts;
                 cx.notify();
@@ -186,9 +200,10 @@ impl Studio {
     /// 项目切换清单读入口：弹层打开时按需读一次，无定时器、无周期刷新。
     pub fn reload_projects(&mut self, cx: &mut Context<Self>) {
         let load = Arc::clone(&self.load_projects);
+        let reader = Arc::clone(&self.reader);
         let home = catalog::forge_home();
         cx.spawn(async move |this, cx| {
-            let projects = load(&home);
+            let projects = load(&home, reader);
             this.update(cx, |studio, cx| {
                 studio.projects = projects;
                 cx.notify();
@@ -1042,8 +1057,9 @@ mod tests {
             project_key: None,
             projects: Vec::new(),
             counts: ShellCounts::default(),
-            load_counts: Arc::new(load_shell_counts),
-            load_projects: Arc::new(list_projects),
+            reader: production_reader(Path::new("test-unused")),
+            load_counts: Arc::new(|root, reader| load_shell_counts(root, &reader)),
+            load_projects: Arc::new(|root, reader| list_projects(root, &reader)),
             reloads: 0,
             subscriptions: Vec::new(),
         }
@@ -1212,7 +1228,7 @@ mod tests {
 
     fn counting_loader(calls: &Arc<AtomicU64>) -> CountsLoader {
         let calls = Arc::clone(calls);
-        Arc::new(move |_| {
+        Arc::new(move |_, _| {
             calls.fetch_add(1, Ordering::SeqCst);
             ShellCounts {
                 pending: 7,
