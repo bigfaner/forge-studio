@@ -1,18 +1,22 @@
 use forge_agents::ViewStatus;
-use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme as _, IndexPath, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement as _, Render, Styled as _, TestSupportExt as _, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
+    IntoElement, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _,
+    Window, div, px,
 };
 
 use crate::Studio;
 use crate::catalog;
 use crate::common::widgets::{self, PillVariant};
 use crate::pages::PageSeed;
+
+type HookSelectState = SelectState<Vec<String>>;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AgentHooksCard {
@@ -186,9 +190,75 @@ pub fn hook_note_fields(entry: &forge_agents::HookEntryView) -> Vec<widgets::Not
 
 pub struct HooksPage {
     state: HooksState,
+    hook_select: Entity<HookSelectState>,
     panel_ctl: widgets::FloatingPanelCtl,
     panel_drag: Option<(f32, f32)>,
     panel_moved: f32,
+    _select_events: Subscription,
+}
+
+#[must_use]
+fn hook_option_labels(state: &HooksState) -> Vec<String> {
+    hook_options(state).iter().map(hook_option_label).collect()
+}
+
+#[must_use]
+fn resolved_option_index(state: &HooksState) -> Option<IndexPath> {
+    let resolved = resolve_hook(state)?;
+    let ix = hook_options(state)
+        .iter()
+        .position(|entry| entry.entry == resolved.entry)?;
+    Some(IndexPath::new(ix))
+}
+
+impl HooksPage {
+    fn sync_hook_select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let labels = hook_option_labels(&self.state);
+        let selected = resolved_option_index(&self.state);
+        self.hook_select.update(cx, |select, cx| {
+            select.set_items(labels, window, cx);
+            select.set_selected_index(selected, window, cx);
+        });
+    }
+
+    pub fn select_agent(
+        &mut self,
+        name: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state = self.state.clone().apply(HooksEvent::SelectAgent(name));
+        self.sync_hook_select(window, cx);
+        cx.notify();
+    }
+
+    fn on_hook_confirmed(
+        &mut self,
+        _: &Entity<HookSelectState>,
+        event: &SelectEvent<Vec<String>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let SelectEvent::Confirm(label) = event;
+        let Some(label) = label else {
+            return;
+        };
+        if let Some(entry) = hook_options(&self.state)
+            .iter()
+            .find(|entry| &hook_option_label(entry) == label)
+        {
+            self.state = self
+                .state
+                .clone()
+                .apply(HooksEvent::SelectHook(entry.entry));
+            cx.notify();
+        }
+    }
+
+    #[must_use]
+    pub fn hook_select_value(&self, cx: &App) -> Option<String> {
+        self.hook_select.read(cx).selected_value().cloned()
+    }
 }
 
 impl std::fmt::Debug for HooksPage {
@@ -203,20 +273,30 @@ impl EventEmitter<crate::pages::NavEvent> for HooksPage {}
 
 impl EventEmitter<crate::shell_counts::ShellStatus> for HooksPage {}
 
-pub fn build(
-    _window: &mut Window,
-    cx: &mut Context<Studio>,
-    _seed: &PageSeed,
-) -> Entity<HooksPage> {
+pub fn build(window: &mut Window, cx: &mut Context<Studio>, _seed: &PageSeed) -> Entity<HooksPage> {
     let root = catalog::user_root();
     let views: Vec<forge_agents::HookView> = (0..catalog::agent_display_names().len())
         .map(|agent_ix| catalog::hook_view(agent_ix, &root))
         .collect();
-    cx.new(|_| HooksPage {
-        state: HooksState::initial(hooks_agents(&views)),
-        panel_ctl: widgets::FloatingPanelCtl::default(),
-        panel_drag: None,
-        panel_moved: 0.0,
+    let state = HooksState::initial(hooks_agents(&views));
+    cx.new(|cx| {
+        let hook_select = cx.new(|cx| {
+            SelectState::new(
+                hook_option_labels(&state),
+                resolved_option_index(&state),
+                window,
+                cx,
+            )
+        });
+        let select_events = cx.subscribe_in(&hook_select, window, HooksPage::on_hook_confirmed);
+        HooksPage {
+            state,
+            hook_select,
+            panel_ctl: widgets::FloatingPanelCtl::default(),
+            panel_drag: None,
+            panel_moved: 0.0,
+            _select_events: select_events,
+        }
     })
 }
 
@@ -300,7 +380,6 @@ fn kv_value(cx: &App, text: &str, amber: bool) -> AnyElement {
 
 impl HooksPage {
     fn render_agent_list(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme().clone();
         let selected = self.state.selected_agent;
         v_flex()
             .id("hooks-agent-list")
@@ -311,96 +390,180 @@ impl HooksPage {
                     .overflow_y_scrollbar()
                     .py(px(6.))
                     .px(px(6.))
-                    .border_r_1()
-                    .border_color(theme.border)
                     .children(self.state.agents.iter().enumerate().map(|(ix, card)| {
-                        let (variant, text, _) = agent_badge(card);
+                        let (variant, text, reason) = agent_badge(card);
                         let name = card.display_name;
                         let subtitle = format!("{} 个 hook 入口", card.entries.len());
-                        let on_select = cx.listener(move |page, _, _, cx| {
-                            page.state = page
-                                .state
-                                .clone()
-                                .apply(HooksEvent::SelectAgent(Some(name.to_string())));
-                            cx.notify();
+                        let tooltip = reason.clone();
+                        let badge = div()
+                            .id(SharedString::from(format!("hooks-agent-badge-{ix}")))
+                            .test_support()
+                            .when_some(tooltip, |badge, reason| {
+                                badge.tooltip(move |window, cx| {
+                                    Tooltip::new(SharedString::from(reason.clone()))
+                                        .build(window, cx)
+                                })
+                            })
+                            .child(widgets::pill(cx, variant, text))
+                            .into_any_element();
+                        let on_select = cx.listener(move |page, _, window, cx| {
+                            page.select_agent(Some(name.to_string()), window, cx);
                         });
-                        widgets::entry_card(
-                            cx,
-                            widgets::EntryCard {
-                                index: ix,
-                                active: selected == Some(name),
-                                name,
-                                description: &subtitle,
-                                builtin: false,
-                                badges: h_flex()
-                                    .child(widgets::pill(cx, variant, text))
-                                    .into_any_element(),
-                                toggle: None,
-                            },
-                            on_select,
-                        )
+                        div()
+                            .id(SharedString::from(format!("hooks-agent-row-{ix}")))
+                            .test_support()
+                            .child(widgets::entry_card(
+                                cx,
+                                widgets::EntryCard {
+                                    index: ix,
+                                    active: selected == Some(name),
+                                    name,
+                                    description: &subtitle,
+                                    builtin: false,
+                                    badges: badge,
+                                    toggle: None,
+                                },
+                                on_select,
+                            ))
                     })),
             )
     }
 
-    fn render_detail(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_head(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let border = cx.theme().border;
+        let entry_empty = selected_card(&self.state).is_none_or(|card| card.entries.is_empty());
+        let unavailable =
+            selected_card(&self.state).is_some_and(|card| card.unavailable_reason.is_some());
+        let status = resolve_hook(&self.state).map(|entry| {
+            let (variant, text) = hook_status_pill(&entry.installed, unavailable);
+            h_flex()
+                .child(widgets::pill(cx, variant, text))
+                .into_any_element()
+        });
+        let select = div().w(px(300.)).child(
+            Select::new(&self.hook_select)
+                .id("hooks-hook-select")
+                .small()
+                .w_full()
+                .menu_width(px(320.))
+                .when(entry_empty, |select| {
+                    select.disabled(true).placeholder("—（无 hook 入口）")
+                }),
+        );
+        h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap_2()
+            .px(px(16.))
+            .py(px(10.))
+            .border_b_1()
+            .border_color(border)
+            .child(select)
+            .children(status)
+            .into_any_element()
+    }
+
+    fn render_right(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let muted = theme.muted_foreground;
-        let Some((card, entry)) = selected_card(&self.state).zip(resolve_hook(&self.state)) else {
-            let message = if self.state.selected_agent.is_some() {
-                "该 Agent 未定义 hook 入口"
-            } else {
-                "未选择 Agent"
-            };
-            return div()
-                .id("hooks-detail")
-                .test_support()
+        let border = theme.border;
+        let empty_center = |message: &'static str| {
+            div()
                 .flex_1()
+                .min_h_0()
                 .items_center()
                 .justify_center()
                 .text_size(px(12.5))
                 .text_color(muted)
                 .child(message)
-                .into_any_element();
+                .into_any_element()
         };
-        div()
-            .id("hooks-detail")
-            .test_support()
+        let Some(card) = selected_card(&self.state) else {
+            return empty_center("未选择 Agent");
+        };
+        if card.entries.is_empty() {
+            let head = self.render_head(cx);
+            return v_flex()
+                .flex_1()
+                .self_stretch()
+                .min_w_0()
+                .border_l_1()
+                .border_color(border)
+                .child(head)
+                .child(
+                    div()
+                        .id("hooks-detail")
+                        .test_support()
+                        .flex_1()
+                        .min_h_0()
+                        .child(empty_center("该 Agent 未定义 hook 入口")),
+                )
+                .into_any_element();
+        }
+        let Some(entry) = resolve_hook(&self.state) else {
+            return empty_center("该 Agent 未定义 hook 入口");
+        };
+        let detail = detail_column(cx, card, entry);
+        let preview = preview_column(cx, entry);
+        let head = self.render_head(cx);
+        v_flex()
             .flex_1()
-            .min_h_0()
+            .self_stretch()
             .min_w_0()
-            .overflow_y_scrollbar()
-            .p(px(16.))
-            .child(detail_column(cx, card, entry))
+            .min_h_0()
+            .border_l_1()
+            .border_color(border)
+            .child(head)
+            .child(
+                div()
+                    .id("hooks-detail")
+                    .test_support()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scrollbar()
+                            .id("hooks-detail-scroll")
+                            .p(px(16.))
+                            .child(
+                                v_flex()
+                                    .max_w(px(660.))
+                                    .gap_3()
+                                    .child(detail)
+                                    .child(preview),
+                            ),
+                    ),
+            )
             .into_any_element()
     }
 }
 
-fn preview_column(
-    cx: &App,
-    card: &AgentHooksCard,
-    entry: &forge_agents::HookEntryView,
-) -> AnyElement {
+fn mono_value(cx: &App, text: &str) -> AnyElement {
+    let theme = cx.theme();
+    div()
+        .font_family(theme.mono_font_family.clone())
+        .text_size(px(11.5))
+        .child(text.to_string())
+        .into_any_element()
+}
+
+fn preview_column(cx: &App, entry: &forge_agents::HookEntryView) -> AnyElement {
     let theme = cx.theme();
     let muted = theme.muted_foreground;
     let exe_located = catalog::forge_exe_located();
     let tools = h_flex()
         .items_center()
         .gap_2()
-        .child(
-            div()
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(11.5))
-                .text_color(muted)
-                .child(card.hooks_file.clone()),
-        )
         .when(!exe_located, |row| {
             row.child(h_flex().child(widgets::pill(cx, PillVariant::Amber, "exe 未定位")))
         })
         .children(
             (!entry.preview.is_empty())
                 .then(|| widgets::copy_button("hooks-copy-preview", entry.preview.clone())),
-        );
+        )
+        .into_any_element();
     let body = v_flex()
         .when(!exe_located, |col| {
             col.child(
@@ -413,11 +576,24 @@ fn preview_column(
                     .child("未在本机定位到 forge 可执行文件，片段以占位路径展示"),
             )
         })
+        .when(entry.preview.is_empty(), |col| {
+            col.child(
+                div()
+                    .px(px(14.))
+                    .py(px(8.))
+                    .text_size(px(12.))
+                    .text_color(muted)
+                    .child("该入口无片段预览"),
+            )
+        })
         .children(
             (!entry.preview.is_empty())
                 .then(|| widgets::mono_text_lines(cx, &entry.preview).into_any_element()),
         );
-    widgets::section_block(cx, "JSON 配置片段预览", tools.into_any_element(), body)
+    div()
+        .id("hooks-preview")
+        .test_support()
+        .child(widgets::section_block(cx, "JSON 配置片段预览", tools, body))
         .into_any_element()
 }
 
@@ -426,9 +602,6 @@ fn detail_column(
     card: &AgentHooksCard,
     entry: &forge_agents::HookEntryView,
 ) -> AnyElement {
-    let theme = cx.theme();
-    let muted = theme.muted_foreground;
-    let border = theme.border;
     let unavailable = card.unavailable_reason.is_some();
     let (variant, pill_text) = hook_status_pill(&entry.installed, unavailable);
     let amber = unavailable || entry.installed.is_err();
@@ -436,71 +609,48 @@ fn detail_column(
         .unavailable_reason
         .clone()
         .or_else(|| entry.installed.as_ref().err().cloned());
-    let event_value = entry.event_name.to_string();
-    let matcher_value = matcher_text(entry.matcher);
-    let head = h_flex()
-        .items_center()
-        .justify_between()
-        .px(px(16.))
-        .py(px(10.))
-        .border_b_1()
-        .border_color(border)
-        .child(
-            h_flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .text_size(px(15.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(card.display_name),
-                )
-                .child(h_flex().child(widgets::pill(cx, variant, pill_text))),
-        );
-    let reason_line = reason.map(|reason| {
-        div()
-            .px(px(16.))
-            .py(px(6.))
-            .text_size(px(11.5))
-            .text_color(muted)
-            .child(reason)
-    });
+    let tools = h_flex()
+        .child(widgets::pill(cx, variant, pill_text))
+        .into_any_element();
     let body = v_flex()
-        .child(
-            div()
-                .id("hooks-file")
-                .px(px(16.))
-                .py(px(8.))
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(11.5))
-                .text_color(muted)
-                .child(card.hooks_file.clone()),
-        )
-        .children(reason_line)
         .child(widgets::kv_row(
             cx,
             "事件",
-            kv_value(cx, &event_value, amber),
+            kv_value(cx, entry.event_name, amber),
         ))
         .child(widgets::kv_row(
             cx,
             "匹配器",
-            kv_value(cx, &matcher_value, amber),
+            kv_value(cx, &matcher_text(entry.matcher), amber),
         ))
         .children((!entry.command.is_empty()).then(|| {
             widgets::command_row(cx, "执行命令", "hooks-copy-command", &entry.command, amber)
-        }));
-    v_flex()
-        .flex_shrink_0()
-        .gap_3()
-        .border_1()
-        .border_color(border)
-        .rounded(theme.radius)
-        .overflow_hidden()
-        .child(head)
-        .child(body)
-        .child(preview_column(cx, card, entry))
-        .into_any_element()
+        }))
+        .child(widgets::kv_row(
+            cx,
+            "落点",
+            mono_value(cx, &card.hooks_file),
+        ))
+        .child(widgets::kv_row(
+            cx,
+            "状态",
+            h_flex()
+                .items_center()
+                .gap_2()
+                .flex_wrap()
+                .child(widgets::pill(cx, variant, pill_text))
+                .when_some(reason, |row, reason| {
+                    row.child(
+                        div()
+                            .min_w_0()
+                            .text_size(px(11.5))
+                            .text_color(cx.theme().muted_foreground)
+                            .child(reason),
+                    )
+                })
+                .into_any_element(),
+        ));
+    widgets::section_block(cx, "hook 详情", tools, body).into_any_element()
 }
 
 impl Render for HooksPage {
@@ -508,7 +658,7 @@ impl Render for HooksPage {
         let theme = cx.theme().clone();
         let count = format!("{} 个 Agent", self.state.agents.len());
         let list = self.render_agent_list(cx);
-        let detail = self.render_detail(cx);
+        let right = self.render_right(cx);
         let panel = (!self.note_fields().is_empty()).then(|| self.panel_down_listener(window, cx));
         let header = widgets::page_header(cx, "Hooks", &count, div().into_any_element());
         v_flex()
@@ -519,21 +669,11 @@ impl Render for HooksPage {
             .child(header)
             .child(
                 div().relative().flex_1().min_h_0().child(
-                    h_resizable("hooks-split")
-                        .child(
-                            resizable_panel()
-                                .size(px(240.))
-                                .flex_none()
-                                .self_stretch()
-                                .child(list),
-                        )
-                        .child(
-                            resizable_panel()
-                                .size(px(860.))
-                                .size_range(px(500.)..px(f32::MAX))
-                                .self_stretch()
-                                .child(detail),
-                        ),
+                    h_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .child(div().w(px(285.)).flex_shrink_0().min_h_0().child(list))
+                        .child(right),
                 ),
             )
             .children(panel)
