@@ -12,6 +12,8 @@ pub const PAGE_SIZE: u64 = 10;
 
 const STATUS_SEGMENT_KEYS: [&str; 4] = ["open", "fixed", "unresolved", "closed"];
 
+const STATUS_OPEN: &str = "open";
+
 const STATUS_SEGMENT_LABELS: [&str; 4] = ["待修复", "已修复", "无法复现", "已关闭"];
 
 /// 四路筛选的投影：筛选语义身份，可哈希——页面据它判「是否真的变了」。
@@ -25,7 +27,6 @@ pub struct FilterDescriptor {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LedgerFilter {
-    /// None = 全部状态；Some = 内核 status 词表（open|fixed|unresolved|closed）。
     pub status: Option<String>,
     pub error_types: BTreeSet<String>,
     pub recurrence_only: bool,
@@ -34,9 +35,10 @@ pub struct LedgerFilter {
 }
 
 impl Default for LedgerFilter {
+    /// 进页默认「待修复」：未闭环优先，已闭环经分段 / 环形图回看。
     fn default() -> Self {
         Self {
-            status: None,
+            status: Some(STATUS_OPEN.to_owned()),
             error_types: BTreeSet::new(),
             recurrence_only: false,
             search: String::new(),
@@ -86,7 +88,6 @@ impl LedgerFilter {
         self.page = 1;
     }
 
-    /// 全表分页入参：offset 随 page，limit=每页 10，sort=active 由内核承担。
     #[must_use]
     pub fn to_list_input(&self, project_key: &str) -> ListBugsInput {
         ListBugsInput {
@@ -101,13 +102,15 @@ impl LedgerFilter {
         }
     }
 
+    /// 聚合入参只带搜索与复发：状态 / 类型两个 facet 是筛选的「选项面」，若随自身
+    /// 筛选收敛，选中一项后其余选项计数归零、类型多选只剩已选项，无法再选别的。
     #[must_use]
     pub fn to_stats_input(&self, project_key: &str) -> BugStatsInput {
         BugStatsInput {
             project_key: project_key.to_owned(),
-            status: self.status.iter().cloned().collect(),
+            status: Vec::new(),
             search: trimmed(&self.search),
-            error_types: self.error_types.iter().cloned().collect(),
+            error_types: Vec::new(),
             recurrence_only: self.recurrence_only.then_some(true),
         }
     }
@@ -147,7 +150,6 @@ pub fn recurrence_segments(stats: &BugStats) -> Vec<(&'static str, u64)> {
 /// 类型柱图数据：窗口截断 + 调色板序号（shell-common graph 正本承担窗口与配色）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeBarChart {
-    /// (类型, 计数)，计数降序、同数按类型名稳定序。
     pub shown: Vec<(String, u64)>,
     pub palette: Vec<usize>,
     /// 窗口外「另有 n 类未显示」。
@@ -236,7 +238,30 @@ mod tests {
         assert_eq!(
             filter.to_stats_input("proj").search,
             None,
-            "聚合与全表同筛选语义"
+            "聚合与全表共享搜索语义"
         );
+    }
+
+    #[test]
+    fn default_filter_shows_open_bugs_first() {
+        let filter = LedgerFilter::default();
+        assert_eq!(filter.status.as_deref(), Some("open"));
+        assert_eq!(filter.to_list_input("proj").status, vec!["open".to_owned()]);
+    }
+
+    #[test]
+    fn stats_input_keeps_facets_unfiltered_by_themselves() {
+        let filter = LedgerFilter {
+            status: Some("open".to_owned()),
+            error_types: BTreeSet::from(["clippy".to_owned()]),
+            recurrence_only: true,
+            search: "panic".to_owned(),
+            page: 1,
+        };
+        let stats = filter.to_stats_input("proj");
+        assert!(stats.status.is_empty(), "状态 facet 不随状态筛选收敛");
+        assert!(stats.error_types.is_empty(), "类型 facet 不随类型筛选收敛");
+        assert_eq!(stats.search.as_deref(), Some("panic"));
+        assert_eq!(stats.recurrence_only, Some(true));
     }
 }

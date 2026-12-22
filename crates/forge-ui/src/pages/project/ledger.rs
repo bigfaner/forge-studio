@@ -15,10 +15,12 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button;
+use gpui_kit::component::combobox::{Combobox, ComboboxEvent, ComboboxState};
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
 use gpui_kit::component::h_flex;
 use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableEvent, TableState};
 use gpui_kit::component::v_flex;
 use gpui_kit::{
@@ -33,10 +35,7 @@ use crate::common::bug_read::{BugDetailCache, new_detail_cache, open_bug};
 use crate::common::charts::{DonutChart, DonutSlice, TypeBar, TypeBarChart};
 use crate::common::dialogs::{DetailLinkAction, bug_dialog_data, detail_dialog, status_pill};
 use crate::common::pager::{PagerState, pager_bar};
-use crate::common::widgets::{
-    MultiSelectItem, PillVariant, empty_state, head_count, multi_select, pill, search_input,
-    segmented,
-};
+use crate::common::widgets::{PillVariant, empty_state, head_count, pill, search_input, segmented};
 use crate::common::wire::{RowClickHandler, TreeRailModel, TreeRailState};
 use crate::pages::NavEvent;
 use crate::pages::project::ledger_data::LedgerSnapshot;
@@ -63,8 +62,40 @@ const STATUS_SEG_LABELS: [&str; 5] = ["全部", "待修复", "已修复", "无�
 const STATUS_KEYS: [&str; 4] = ["open", "fixed", "unresolved", "closed"];
 
 const FILTER_BAR_BACKGROUND: u32 = 0xfa_fb_fc;
-const TYPE_MULTI_SELECT_WIDTH: f32 = 180.;
+const TYPE_COMBOBOX_WIDTH: f32 = 180.;
 const SEARCH_INPUT_WIDTH: f32 = 220.;
+
+/// 错误类型多选项：值 = 类型名，行与触发器文案带计数 `name (n)`。
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ErrorTypeItem {
+    name: String,
+    count: u64,
+}
+
+impl SearchableListItem for ErrorTypeItem {
+    type Value = String;
+
+    fn title(&self) -> SharedString {
+        SharedString::from(format!("{} ({})", self.name, self.count))
+    }
+
+    fn value(&self) -> &String {
+        &self.name
+    }
+}
+
+type ErrorTypeCombobox = ComboboxState<SearchableVec<ErrorTypeItem>>;
+
+fn error_type_items(stats: &BugStats) -> Vec<ErrorTypeItem> {
+    stats
+        .by_error_type
+        .iter()
+        .map(|row| ErrorTypeItem {
+            name: row.error_type.clone(),
+            count: row.total,
+        })
+        .collect()
+}
 
 /// 全表（ui-usage §1.2）：DataTable.small() 行高 30（gpui-kit sizing 正本），
 /// 最大高 460 表头固定；空态占位高给「无匹配 Bug」一个可视面。
@@ -404,6 +435,11 @@ pub struct LedgerPage {
     pending_open: bool,
     /// 类型柱图容器实测宽：条数窗口只认上一帧真实布局，不算几何。
     bar_slot_width: Rc<Cell<f32>>,
+    /// 错误类型多选（gpui-kit Combobox multiple）：选项随 stats 重装，选择与 filter 双向同步。
+    type_combobox: Entity<ErrorTypeCombobox>,
+    _type_combobox_events: Subscription,
+    /// 已装进 combobox 的选项签名：变了才重装。
+    type_items: Vec<ErrorTypeItem>,
 }
 
 impl std::fmt::Debug for LedgerPage {
@@ -460,6 +496,12 @@ impl LedgerPage {
         &self.filter
     }
 
+    /// 类型多选当前选中值（走查断言柱图点击 → combobox 反向同步）。
+    #[must_use]
+    pub fn selected_error_types(&self, cx: &App) -> Vec<String> {
+        self.type_combobox.read(cx).selected_values()
+    }
+
     /// 行点击的弹窗 target：走查按它断言行点击先于弹窗承接。
     #[must_use]
     pub fn dialog(&self) -> Option<&str> {
@@ -514,6 +556,44 @@ impl LedgerPage {
                 table.refresh(cx);
             }
         });
+    }
+
+    /// combobox 与 filter 双向同步：选项随 stats 重装；选择以 filter 为准（柱图点击、
+    /// 清空按钮都经 filter）。只在 render 调用——set_items / set_selected_values 需 Window。
+    fn sync_type_combobox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let items = self
+            .snapshot
+            .as_ref()
+            .map_or_else(Vec::new, |snapshot| error_type_items(&snapshot.stats));
+        if items != self.type_items {
+            self.type_items.clone_from(&items);
+            self.type_combobox.update(cx, |state, cx| {
+                state.set_items(SearchableVec::new(items), window, cx);
+            });
+        }
+        let names: BTreeSet<&str> = self
+            .type_items
+            .iter()
+            .map(|item| item.name.as_str())
+            .collect();
+        let expected: BTreeSet<String> = self
+            .filter
+            .error_types
+            .iter()
+            .filter(|name| names.contains(name.as_str()))
+            .cloned()
+            .collect();
+        let current: BTreeSet<String> = self
+            .type_combobox
+            .read(cx)
+            .selected_values()
+            .into_iter()
+            .collect();
+        if current != expected {
+            self.type_combobox.update(cx, |state, cx| {
+                state.set_selected_values(&expected.into_iter().collect::<Vec<_>>(), window, cx);
+            });
+        }
     }
 
     /// 翻页入口：分页器（后续卡）与走查共用；筛选语义不变、不重置页码。
@@ -807,7 +887,7 @@ impl LedgerPage {
                     .child("Bug 列表"),
             )
             .child(head_count(cx, "ledger-total", format!("共 {total} 条")));
-        let filter_bar = self.filter_bar(snapshot, cx);
+        let filter_bar = self.filter_bar(cx);
         let body = self.bug_table_body(snapshot, cx);
         GroupBox::new()
             .outline()
@@ -817,17 +897,11 @@ impl LedgerPage {
             .into_any_element()
     }
 
-    /// 表体区：整页空态（无任何筛选且没有登记过缺陷）或 DataTable（最大高 460 表头固定）
+    /// 表体区：整页空态（进页默认筛选且没有登记过缺陷）或 DataTable（最大高 460 表头固定）
     /// + 分页条；筛选无命中（total=0 但筛选非默认）仍走表体，由 DataTable 空态显示「无匹配 Bug」。
     fn bug_table_body(&self, snapshot: &LedgerSnapshot, cx: &mut Context<Self>) -> AnyElement {
-        let unfiltered = self.filter.descriptor()
-            == crate::pages::project::ledger_filter::FilterDescriptor {
-                status: None,
-                error_types: BTreeSet::new(),
-                recurrence_only: false,
-                search: String::new(),
-            };
-        if snapshot.rows.total == 0 && unfiltered {
+        let at_entry_default = self.filter.descriptor() == LedgerFilter::default().descriptor();
+        if snapshot.rows.total == 0 && at_entry_default {
             return div()
                 .id("ledger-table-empty")
                 .test_support()
@@ -860,25 +934,11 @@ impl LedgerPage {
         body.into_any_element()
     }
 
-    fn filter_bar(&self, snapshot: &LedgerSnapshot, cx: &mut Context<Self>) -> AnyElement {
-        let items: Vec<MultiSelectItem> = snapshot
-            .stats
-            .by_error_type
-            .iter()
-            .map(|row| MultiSelectItem {
-                key: SharedString::from(row.error_type.clone()),
-                label: SharedString::from(row.error_type.clone()),
-                count: row.total as usize,
-            })
-            .collect();
-        let selected: BTreeSet<SharedString> = self
-            .filter
-            .error_types
-            .iter()
-            .cloned()
-            .map(SharedString::from)
-            .collect();
-        let recurrence_count = snapshot.stats.recurrence.recurrence;
+    fn filter_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let recurrence_count = self
+            .snapshot
+            .as_ref()
+            .map_or(0, |snapshot| snapshot.stats.recurrence.recurrence);
         let on_segment = cx.listener(|this, index: &usize, _, cx| {
             let status = if *index == 0 {
                 None
@@ -886,10 +946,6 @@ impl LedgerPage {
                 STATUS_KEYS.get(index - 1).map(|key| (*key).to_owned())
             };
             this.apply_filter(cx, |filter| filter.status = status);
-        });
-        let on_types_change = cx.listener(|this, next: &BTreeSet<SharedString>, _, cx| {
-            let types: BTreeSet<String> = next.iter().map(ToString::to_string).collect();
-            this.apply_filter(cx, |filter| filter.error_types = types);
         });
         let on_recurrence_toggle = cx.listener(|this, _, _, cx| {
             this.apply_filter(cx, |filter| {
@@ -910,15 +966,19 @@ impl LedgerPage {
                 self.status_segment_index(),
                 on_segment,
             ))
-            .child(multi_select(
-                "ledger-type-msel",
-                px(TYPE_MULTI_SELECT_WIDTH),
-                &items,
-                &selected,
-                move |next: BTreeSet<SharedString>, window: &mut Window, cx: &mut App| {
-                    on_types_change(&next, window, cx);
-                },
-            ))
+            .child(
+                div()
+                    .id("ledger-type-combobox")
+                    .test_support()
+                    .w(px(TYPE_COMBOBOX_WIDTH))
+                    .child(
+                        Combobox::new(&self.type_combobox)
+                            .small()
+                            .placeholder("全部")
+                            .search_placeholder("搜索错误类型…")
+                            .cleanable(true),
+                    ),
+            )
             .child(
                 Button::new("ledger-recurrence-btn")
                     .outline()
@@ -949,6 +1009,7 @@ impl Render for LedgerPage {
             let page = cx.entity().downgrade();
             window.open_dialog(cx, move |_, window, cx| bug_dialog(&page, window, cx));
         }
+        self.sync_type_combobox(window, cx);
         let theme = cx.theme().clone();
         let stage = match self.snapshot.as_ref() {
             Some(snapshot) => {
@@ -988,6 +1049,28 @@ impl Render for LedgerPage {
 impl EventEmitter<NavEvent> for LedgerPage {}
 
 impl EventEmitter<ShellStatus> for LedgerPage {}
+
+/// 类型多选 state：勾选即生效（Change → filter），选项集随后续 sync_type_combobox 装入。
+fn new_type_combobox(
+    window: &mut Window,
+    cx: &mut Context<LedgerPage>,
+) -> (Entity<ErrorTypeCombobox>, Subscription) {
+    let combobox = cx.new(|cx| {
+        ComboboxState::new(SearchableVec::new(Vec::new()), vec![], window, cx)
+            .multiple(true)
+            .searchable(true)
+    });
+    let events = cx.subscribe(
+        &combobox,
+        |page, _, event: &ComboboxEvent<SearchableVec<ErrorTypeItem>>, cx| {
+            if let ComboboxEvent::Change(values) = event {
+                let types = values.iter().cloned().collect();
+                page.apply_filter(cx, |filter| filter.error_types = types);
+            }
+        },
+    );
+    (combobox, events)
+}
 
 pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entity<LedgerPage> {
     let project_key = seed.project_key.clone().unwrap_or_default();
@@ -1053,6 +1136,7 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> 
                 }
             },
         );
+        let (type_combobox, type_combobox_events) = new_type_combobox(window, cx);
         let mut page = LedgerPage {
             project_key,
             rail,
@@ -1069,6 +1153,9 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> 
             detail: None,
             pending_open: false,
             bar_slot_width: Rc::new(Cell::new(0.0)),
+            type_combobox,
+            _type_combobox_events: type_combobox_events,
+            type_items: Vec::new(),
         };
         page.reload(cx);
         page
@@ -1141,6 +1228,16 @@ mod tests {
                 "total {total} 相邻柱同色"
             );
         }
+    }
+
+    #[test]
+    fn error_type_item_title_carries_count_and_value_is_name() {
+        let item = ErrorTypeItem {
+            name: "clippy".to_owned(),
+            count: 3,
+        };
+        assert_eq!(item.title(), "clippy (3)");
+        assert_eq!(item.value(), "clippy");
     }
 
     #[test]

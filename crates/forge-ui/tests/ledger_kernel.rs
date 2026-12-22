@@ -230,6 +230,8 @@ fn bug_list_window_matches_kernel_full_order_slice() {
     let env = FixtureEnv::create();
     bug_fixture(&env);
     let mut filter = LedgerFilter::default();
+    assert_eq!(filter.status.as_deref(), Some("open"), "进页默认 = 待修复");
+    filter.set_status(None);
     filter.go_to_page(3);
 
     let capture = CaptureReader::new(production_reader(env.root.path()));

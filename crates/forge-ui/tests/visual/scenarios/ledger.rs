@@ -184,6 +184,31 @@ fn settle_filter(describe: &'static str, check: impl Fn(&LedgerFilter) -> bool +
     })
 }
 
+/// 类型多选项序 = 产品侧同源（计数降序、同名稳定）：combobox 行未注册 test 路径，
+/// 走查经键盘游标选项时按此序断言。
+fn sorted_error_types(stats: Option<&forge_dispatch::studio_read::BugStats>) -> Vec<String> {
+    let mut rows: Vec<(String, u64)> = stats.map_or_else(Vec::new, |stats| {
+        stats
+            .by_error_type
+            .iter()
+            .map(|row| (row.error_type.clone(), row.total))
+            .collect()
+    });
+    rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    rows.into_iter().map(|(name, _)| name).collect()
+}
+
+/// 点击类型多选触发器（gpui-kit Combobox 内部 id 未注册，按容器几何点中心）。
+fn click_type_trigger() -> Step {
+    Step::Act {
+        describe: "点击错误类型多选触发器",
+        action: Box::new(|_, window, cx| {
+            let at = Anchor::At(window.find(eid("ledger-type-combobox")).bounds().center());
+            crate::harness::click(window, &at, cx);
+        }),
+    }
+}
+
 /// 图表命中坐标按产品侧同源公式换算：弧段/柱都不写像素常量，只偏移命中函数接受的相对量。
 fn click_chart_point(target: &'static str, dx: f32, dy: f32) -> Step {
     Step::Act {
@@ -360,6 +385,33 @@ fn nav_to_ledger() -> Vec<Step> {
     steps
 }
 
+/// 进页默认「待修复」；需要全量行集的场景先点「全部」分段并等读面按全量收敛。
+fn show_all_status(rows_settled: impl Fn(&LedgerPage) -> bool + 'static) -> Vec<Step> {
+    vec![
+        settle_filter("进页默认筛选 = 待修复", |filter| {
+            filter.status.as_deref() == Some("open")
+        }),
+        click("全部状态分段", segment("ledger-status-seg", 0)),
+        settle_when("全量读面收敛", move |studio, _, cx| {
+            let page = ledger_view(studio, cx);
+            page.filter().status.is_none() && rows_settled(page)
+        }),
+    ]
+}
+
+fn all_rows_settled(page: &LedgerPage) -> bool {
+    let Some(expected) = page
+        .filter()
+        .status
+        .is_none()
+        .then(expected_active_ids)
+    else {
+        return false;
+    };
+    let want = expected_page(&expected, usize::try_from(page.filter().page).unwrap_or(1));
+    page.row_ids() == want
+}
+
 fn expect_legends(window: &gpui_kit::Window, prefix: &str, count: usize) {
     for index in 0..count {
         let legend = eid(SharedString::from(format!("{prefix}-legend-{index}")));
@@ -526,6 +578,7 @@ fn click_row(row_ix: usize) -> Step {
 fn table_p1_scenario() -> Scenario {
     let mut steps = vec![build_table_fixture()];
     steps.extend(nav_to_ledger());
+    steps.extend(show_all_status(all_rows_settled));
     steps.extend([
         settle_table_loaded(),
         settle_pager_visible(),
@@ -592,6 +645,7 @@ fn table_p1_scenario() -> Scenario {
 fn table_p2_scenario() -> Scenario {
     let mut steps = vec![build_table_fixture()];
     steps.extend(nav_to_ledger());
+    steps.extend(show_all_status(all_rows_settled));
     steps.extend([
         settle_table_loaded(),
         settle_pager_visible(),
@@ -818,6 +872,7 @@ fn click_dialog_close() -> Step {
 fn dialog_root_scenario() -> Scenario {
     let mut steps = vec![build_dialog_fixture()];
     steps.extend(nav_to_ledger());
+    steps.extend(show_all_status(all_rows_settled));
     steps.extend(row_steps("翻到链根所在分页", "弹窗链根缺陷"));
     steps.extend([
         click_bug_row("弹窗链根缺陷"),
@@ -884,6 +939,7 @@ fn dialog_root_scenario() -> Scenario {
 fn dialog_chain_scenario() -> Scenario {
     let mut steps = vec![build_dialog_fixture()];
     steps.extend(nav_to_ledger());
+    steps.extend(show_all_status(all_rows_settled));
     steps.extend(row_steps("翻到复发环所在分页", "弹窗复发一环"));
     steps.extend([
         click_bug_row("弹窗复发一环"),
@@ -968,10 +1024,8 @@ pub(super) fn scenarios() -> Vec<Scenario> {
 fn chart_filtered_scenario() -> Scenario {
     let mut steps = vec![build_filters_fixture()];
     steps.extend(nav_to_ledger());
+    steps.extend(show_all_status(all_rows_settled));
     steps.extend([
-        settle_filter("台账筛选为默认全量", |filter| {
-            *filter == LedgerFilter::default()
-        }),
         go_to_page(2),
         settle_filter("全表翻到第 2 页", |filter| filter.page == 2),
         click_chart_point("ledger-donut-status-pie", 10.0, -26.0),
@@ -992,11 +1046,11 @@ fn chart_filtered_scenario() -> Scenario {
             filter.error_types == std::collections::BTreeSet::from(["clippy".to_owned()])
                 && filter.page == 1
         }),
-        Step::ExpectState(Box::new(|_, window, _| {
+        Step::ExpectState(Box::new(|studio, _, cx| {
             assert_eq!(
-                window.find(eid("ledger-type-msel-btn")).label(),
-                Some("clippy"),
-                "柱点击应与类型多选按钮文案双向同步"
+                ledger_view(studio, cx).selected_error_types(cx),
+                vec!["clippy".to_owned()],
+                "柱点击应与类型多选选中值双向同步"
             );
         })),
         hover_bar("clippy"),
@@ -1014,7 +1068,7 @@ fn filterbar_scenario() -> Scenario {
     let mut steps = vec![build_filters_fixture()];
     steps.extend(nav_to_ledger());
     steps.extend([
-        settle_filter("台账筛选为默认全量", |filter| {
+        settle_filter("台账进页默认筛选 = 待修复", |filter| {
             *filter == LedgerFilter::default()
         }),
         sample_when("状态分段顺序收敛（标签与排布）", |window, _cx| {
@@ -1050,10 +1104,9 @@ fn filterbar_scenario() -> Scenario {
                 label.starts_with("仅看复发链 (") && label.ends_with(')'),
                 "「仅看复发链 (n)」按钮文案不符：{label:?}"
             );
-            assert_eq!(
-                window.find(eid("ledger-type-msel-btn")).label(),
-                Some("全部"),
-                "错误类型多选未选时按钮文案 = 全部"
+            assert!(
+                window.find(eid("ledger-type-combobox")).visible(),
+                "错误类型多选应在场"
             );
         })),
         Step::ExpectWidth {
@@ -1061,6 +1114,8 @@ fn filterbar_scenario() -> Scenario {
             min: px(219.),
             max: px(221.),
         },
+        click("全部分段", segment("ledger-status-seg", 0)),
+        settle_filter("分段切全部", |filter| filter.status.is_none()),
         click("待修复分段", segment("ledger-status-seg", 1)),
         settle_when(
             "分段切待修复且回第 1 页、全表与统计按筛选收敛",
@@ -1093,51 +1148,37 @@ fn filterbar_scenario() -> Scenario {
     scenario_at(WALKTHROUGH_SIZE, "ledger-filterbar", steps)
 }
 
-/// 错误类型多选（ui-usage §1.2 .msel）：面板等宽、首项「全部」、动态项带计数、勾选即生效。
+/// 错误类型多选（gpui-kit Combobox multiple）：combobox 内部行未注册 test 路径，走查按
+/// 容器几何开面板、键盘游标选项；断言勾选即生效回第 1 页、已选后仍可加选第二项
+/// （选项面不随类型筛选收敛），PNG 截图目检 `name (n)` 行与触发器文案。
 fn multiselect_scenario() -> Scenario {
     let mut steps = vec![build_filters_fixture()];
     steps.extend(nav_to_ledger());
     steps.extend([
-        click("错误类型多选按钮", id("ledger-type-msel-btn")),
-        settle_visible("类型多选面板展开", "ledger-type-msel-panel"),
-        Step::ExpectState(Box::new(|_, window, _| {
-            let wrap = window.find(eid("ledger-type-msel-wrap")).bounds();
-            let panel = window.find(eid("ledger-type-msel-panel")).bounds();
-            let diff = (panel.size.width.as_f32() - (wrap.size.width.as_f32() - 24.0)).abs();
-            assert!(
-                diff < 1.0,
-                "多选面板应与按钮等宽（扣 popover 表面内边距 24）：panel {:.1} wrap {:.1}",
-                panel.size.width.as_f32(),
-                wrap.size.width.as_f32()
-            );
-            assert_eq!(
-                window.find(eid("ledger-type-msel-all")).label(),
-                Some("全部"),
-                "面板首项固定「全部」"
-            );
-            for error_type in ["clippy", "io-error", "race-condition", "timeout"] {
-                let row = window.find(eid(format!("ledger-type-msel-item-{error_type}")));
-                let label = row.label().unwrap_or_default();
-                let expected_prefix = format!("{error_type} (");
-                assert!(
-                    label.starts_with(&expected_prefix) && label.ends_with(')'),
-                    "动态项应带计数：{error_type} → {label:?}"
-                );
-            }
-        })),
-        click("clippy 复选项", id("ledger-type-msel-item-clippy")),
-        settle_filter("勾选 clippy 即生效且回第 1 页", |filter| {
-            filter.error_types == std::collections::BTreeSet::from(["clippy".to_owned()])
-                && filter.page == 1
+        click_type_trigger(),
+        Step::Keystrokes { text: "down" },
+        Step::Keystrokes { text: "enter" },
+        settle_when("键盘选中首项即生效且回第 1 页", |studio, _, cx| {
+            let page = ledger_view(studio, cx);
+            let first = sorted_error_types(page.stats()).first().cloned();
+            page.filter().error_types.len() == 1
+                && page.filter().error_types.first() == first.as_ref()
+                && page.filter().page == 1
         }),
-        Step::ExpectState(Box::new(|_, window, _| {
-            assert!(
-                window
-                    .try_find(eid("ledger-type-msel-panel"))
-                    .is_some_and(|panel| panel.visible()),
-                "勾选即生效后面板保持展开"
-            );
-        })),
+        Step::Snapshot("ledger-multiselect-open"),
+        Step::Keystrokes { text: "escape" },
+        click_type_trigger(),
+        Step::Keystrokes { text: "down" },
+        Step::Keystrokes { text: "enter" },
+        settle_when("已选后仍可加选第二项", |studio, _, cx| {
+            let page = ledger_view(studio, cx);
+            let expected: Vec<String> = sorted_error_types(page.stats())
+                .into_iter()
+                .take(2)
+                .collect();
+            page.filter().error_types.len() == 2
+                && page.filter().error_types.iter().eq(expected.iter())
+        }),
         Step::Snapshot("ledger-multiselect"),
     ]);
     scenario_at(WALKTHROUGH_SIZE, "ledger-multiselect", steps)
