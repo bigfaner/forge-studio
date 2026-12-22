@@ -10,7 +10,13 @@ use chrono::Utc;
 use forge_dispatch::DispatchService;
 use forge_dispatch::claim::{ClaimReceipt, ClaimStepInput, claim_step};
 use forge_dispatch::events::{DispatchAppend, EventLog, EventType};
-use forge_dispatch::studio_read::SpecCardPage;
+use forge_dispatch::studio_read::{
+    AttemptPage, AttemptPageInput, BugIdInput, BugListPage, BugStats, BugStatsInput,
+    GetBugResponse, MilestoneView, MilestoneViewInput, OverviewInput,
+    OverviewSummary, ProjectInput, ProjectTree, ProjectTreeInput, ReadError, RoadmapXray,
+    RoadmapXrayInput, ShellStatus, ShellStatusInput, SpecCardPage, SpecCardsInput, SpecDetailCard, SpecDetailInput, StudioReader,
+    TaskDetailCard, TaskDetailCardInput, WorkerCard, WorkerDetail, WorkerDetailInput,
+};
 use forge_infra::ports::{Clock, CommandRunner, RunError, RunOutput};
 use forge_project::filter::ListSort;
 use forge_project::BugStatus;
@@ -35,8 +41,9 @@ use forge_ui::pages::project::overview::{ActiveTab, OverviewEvent, OverviewPage}
 use forge_ui::pages::project::overview_data::{
     DecisionItem, KernelDecisions, ProjectBugs, load_bug_top, load_decisions, load_spec_page,
 };
-use forge_ui::studio_read::production_reader;
+use forge_ui::studio_read::{SharedReader, StudioReaderHandle, production_reader};
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::test::TestQueryExt as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, ElementId, Pixels, Size, Window, point, px};
 
@@ -1949,6 +1956,8 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         inspector_scenario(),
         worker_inspector_scenario(),
         bug_dialog_scenario(),
+        read_failure_scenario(),
+        decision_write_scenario(),
     ]
 }
 
@@ -2129,6 +2138,354 @@ fn bug_dialog_scenario() -> Scenario {
                     .is_some_and(|detail| detail.card.row.id == root)
             }),
             Step::Snapshot("overview-bug-dialog-root"),
+        ],
+    }
+}
+
+/// G3-AC1 注入缝（走查进程测试侧组合根）：仅对目标 project_key 的 KPI 与规格进度
+/// 读面报错，其余读面代理真实读模型——同进程其他场景与导航读面保持可用。
+struct KeyedOverviewFailReader {
+    inner: SharedReader,
+    fail_key: &'static str,
+}
+
+fn injected_overview_failure(on: &'static str) -> ReadError {
+    ReadError::InvalidField {
+        on,
+        detail: "走查注入概览读装配失败".to_owned(),
+    }
+}
+
+impl StudioReader for KeyedOverviewFailReader {
+    fn shell_status(&self, input: &ShellStatusInput) -> Result<ShellStatus, ReadError> {
+        self.inner.shell_status(input)
+    }
+    fn overview_summary(&self, input: &OverviewInput) -> Result<OverviewSummary, ReadError> {
+        if input.project_key == self.fail_key {
+            return Err(injected_overview_failure("OverviewInput"));
+        }
+        self.inner.overview_summary(input)
+    }
+    fn spec_cards(&self, input: &SpecCardsInput) -> Result<SpecCardPage, ReadError> {
+        if input.project_key == self.fail_key {
+            return Err(injected_overview_failure("SpecCardsInput"));
+        }
+        self.inner.spec_cards(input)
+    }
+    fn project_tree(&self, input: &ProjectTreeInput) -> Result<ProjectTree, ReadError> {
+        self.inner.project_tree(input)
+    }
+    fn roadmap_xray(&self, input: &RoadmapXrayInput) -> Result<RoadmapXray, ReadError> {
+        self.inner.roadmap_xray(input)
+    }
+    fn milestone_view(&self, input: &MilestoneViewInput) -> Result<MilestoneView, ReadError> {
+        self.inner.milestone_view(input)
+    }
+    fn spec_detail_card(&self, input: &SpecDetailInput) -> Result<SpecDetailCard, ReadError> {
+        self.inner.spec_detail_card(input)
+    }
+    fn active_workers(&self, input: &ProjectInput) -> Result<Vec<WorkerCard>, ReadError> {
+        self.inner.active_workers(input)
+    }
+    fn worker_detail(&self, input: &WorkerDetailInput) -> Result<WorkerDetail, ReadError> {
+        self.inner.worker_detail(input)
+    }
+    fn list_attempts(&self, input: &AttemptPageInput) -> Result<AttemptPage, ReadError> {
+        self.inner.list_attempts(input)
+    }
+    fn task_detail_card(&self, input: &TaskDetailCardInput) -> Result<TaskDetailCard, ReadError> {
+        self.inner.task_detail_card(input)
+    }
+    fn bug_stats(&self, input: &BugStatsInput) -> Result<BugStats, ReadError> {
+        self.inner.bug_stats(input)
+    }
+    fn bug_list(
+        &self,
+        input: &forge_dispatch::studio_read::ListBugsInput,
+    ) -> Result<BugListPage, ReadError> {
+        self.inner.bug_list(input)
+    }
+    fn bug_detail(&self, input: &BugIdInput) -> Result<GetBugResponse, ReadError> {
+        self.inner.bug_detail(input)
+    }
+}
+
+/// 重建概览页（真实入口）：`navigate` 落 pending_seed，下次渲染按当时
+/// StudioReaderHandle 组合根重建页面读源——注入 / 恢复替身后必须走这一步。
+fn rebuild_overview() -> Step {
+    Step::Act {
+        describe: "壳导航到概览页（页面按当时组合根重建读源）",
+        action: Box::new(|studio, _, cx| {
+            studio.update(cx, |studio, cx| {
+                studio.navigate(forge_ui::pages::NavTarget::Overview, None);
+                cx.notify();
+            });
+        }),
+    }
+}
+
+fn settle_failure_faces(shown: bool) -> Step {
+    settle_when(
+        if shown {
+            "KPI 与规格进度兜底态收敛（ov-failure 行在场）"
+        } else {
+            "兜底态退场（恢复读源后重建为数据态）"
+        },
+        move |_, window, _| {
+            let kpi = window.try_find(eid("ov-failure-kpi")).is_some();
+            let specs = window.try_find(eid("ov-failure-specs")).is_some();
+            (kpi && specs) == shown
+        },
+    )
+}
+
+/// G3-AC1 走查：KPI / 规格进度读装配失败渲染「读取失败，请重试」兜底态，
+/// 与空态可区分（ov-spec-empty 不在）；重试按钮在场，读模型仍失败时兜底态保持；
+/// 恢复读源经真实入口重建后回数据态。可红方式：恢复 `.ok()` 落空态即红。
+fn read_failure_scenario() -> Scenario {
+    Scenario {
+        ignored: false,
+        name: "overview-read-failure",
+        size: OVERVIEW_SIZE,
+        steps: vec![
+            Step::Act {
+                describe: "注入键控失败读源（仅本 project_key 的 KPI / 规格进度报错）",
+                action: Box::new(|_, _, cx| {
+                    let inner = Arc::clone(&cx.global::<StudioReaderHandle>().0);
+                    cx.set_global(StudioReaderHandle(Arc::new(KeyedOverviewFailReader {
+                        inner,
+                        fail_key: PROJECT_KEY,
+                    })));
+                }),
+            },
+            rebuild_overview(),
+            settle_failure_faces(true),
+            Step::ExpectState(Box::new(|_, window, _| {
+                for key in ["kpi", "specs"] {
+                    let row = window
+                        .find(named(format!("ov-failure-{key}")))
+                        .bounds();
+                    assert!(
+                        row.size.width > px(0.) && row.size.height > px(0.),
+                        "读失败兜底行 ov-failure-{key} 应在场且有尺寸，实测 {row:?}"
+                    );
+                    let retry = window
+                        .try_find(named(format!("ov-retry-{key}")))
+                        .unwrap_or_else(|| panic!("兜底行 ov-retry-{key} 应带重试按钮"));
+                    assert!(retry.bounds().size.width > px(0.), "重试按钮应可见");
+                }
+                assert!(
+                    window.try_find(eid("ov-spec-empty")).is_none(),
+                    "读失败不应落「暂无规格」空态：空数据与读失败必须可区分"
+                );
+                assert!(
+                    window.try_find(eid("kpi-bugs")).is_none(),
+                    "KPI 读失败不应渲染数据格"
+                );
+            })),
+            Step::Snapshot("overview-read-failure"),
+            click("兜底行「重试」按钮", by("ov-retry-kpi")),
+            settle_failure_faces(true),
+            Step::ExpectState(Box::new(|_, window, _| {
+                assert!(
+                    window.try_find(eid("ov-failure-kpi")).is_some(),
+                    "读模型仍失败时重试应回到兜底态，而非静默落空态"
+                );
+            })),
+            Step::Act {
+                describe: "恢复生产读源（测试侧组合根还原）",
+                action: Box::new(|_, _, cx| {
+                    cx.set_global(StudioReaderHandle(production_reader(&catalog::forge_home())));
+                }),
+            },
+            rebuild_overview(),
+            settle_failure_faces(false),
+            settle_when("KPI 数据格回到场（恢复读源后重装配）", |_, window, _| {
+                window.try_find(eid("kpi-bugs")).is_some()
+            }),
+            Step::ExpectState(Box::new(|_, window, _| {
+                for id in [
+                    "kpi-decisions",
+                    "kpi-specs",
+                    "kpi-acs",
+                    "kpi-bugs",
+                    "kpi-active",
+                ] {
+                    let bounds = window.find(eid(id)).bounds();
+                    assert!(
+                        bounds.size.width > px(0.),
+                        "恢复后 KPI 格 {id} 应在场且有尺寸，实测 {bounds:?}"
+                    );
+                }
+                assert!(
+                    window.try_find(eid("ov-spec-empty")).is_some()
+                        || window.elements().into_iter().any(|element| {
+                            element
+                                .path()
+                                .last()
+                                .is_some_and(|id| id.to_string().starts_with("ov-spec-row-"))
+                        }),
+                    "恢复后规格进度应为数据态或空态，而非兜底态"
+                );
+                assert!(
+                    window.try_find(eid("ov-failure-specs")).is_none(),
+                    "恢复后不应残留兜底行"
+                );
+            })),
+            Step::Snapshot("overview-read-failure-recovered"),
+        ],
+    }
+}
+
+const WRITE_SPEC_SLUG: &str = "ov-write-spec";
+const WRITE_SPEC_TITLE: &str = "写径走查规格";
+
+/// G3-AC2 夹具：一份待验收 spec（真机写径验收通过用），与既有夹具 slug 隔离。
+fn build_write_fixture() -> String {
+    let home = catalog::forge_home();
+    let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
+    let specs = SpecService::from_shared(Arc::clone(&conn));
+    let writer = FsDocWriter {
+        project_root: home.join("project"),
+    };
+    specs
+        .create_spec(
+            &CreateSpecInput {
+                project_key: PROJECT_KEY.to_owned(),
+                slug: WRITE_SPEC_SLUG.to_owned(),
+                title: WRITE_SPEC_TITLE.to_owned(),
+                tiers: None,
+                goals: vec![GoalInput {
+                    title: "G".to_owned(),
+                    brief: None,
+                    acs: vec!["写径走查判据".to_owned()],
+                }],
+                doc_rel_path: None,
+                doc_content: None,
+                milestone_id: None,
+            },
+            &writer,
+            WallClock.now(),
+        )
+        .expect("建写径走查 spec");
+    for to in [
+        SpecStatus::AwaitingApproval,
+        SpecStatus::Approved,
+        SpecStatus::InProgress,
+        SpecStatus::AwaitingAcceptance,
+    ] {
+        specs
+            .transition_spec(
+                &TransitionSpecInput {
+                    project_key: PROJECT_KEY.to_owned(),
+                    slug: WRITE_SPEC_SLUG.to_owned(),
+                    to,
+                    note: None,
+                    actor: TransitionActor::PluginTool,
+                },
+                &writer,
+                WallClock.now(),
+            )
+            .expect("流转写径走查 spec 至待验收");
+    }
+    decision_row_key(WRITE_SPEC_TITLE)
+}
+
+/// G3-AC2 走查：真实点击验收通过——① pending 先置（动作按钮禁用 + 转圈标签）
+/// 后清；② 结果经 toast 回流（恰一条）；③ 不落报告行（结果走 toast，页面无
+/// report 行）。可红方式：写径回 UI 线程或 toast 丢失即红；toast 文本契约由
+/// 写径单元断言覆盖（Notification.message 无走查层观察缝）。
+fn decision_write_scenario() -> Scenario {
+    let key_slot: KeyCell = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let key_seed = std::rc::Rc::clone(&key_slot);
+    let key_click = std::rc::Rc::clone(&key_slot);
+    Scenario {
+        ignored: false,
+        name: "overview-decision-write",
+        size: OVERVIEW_SIZE,
+        steps: vec![
+            Step::Act {
+                describe: "生产写径构造写径走查夹具（待验收 spec）",
+                action: Box::new(move |_, _, _| {
+                    key_seed.borrow_mut().replace(build_write_fixture());
+                }),
+            },
+            reload_decisions(),
+            settle_decisions_loaded(),
+            runtime_click("确认验收通过", {
+                let key_click = std::rc::Rc::clone(&key_click);
+                move || anchor(format!("dec-accept-{}", key_of(&key_click)))
+            }),
+            Step::ExpectState(Box::new({
+                let key_expect = std::rc::Rc::clone(&key_slot);
+                move |_, window, _| {
+                    let key = key_of(&key_expect);
+                    let button = window
+                        .try_find(named(format!("dec-accept-{key}")))
+                        .expect("验收按钮应在场");
+                    assert_eq!(
+                        button.disabled(),
+                        Some(true),
+                        "pending 应在写径入后台前先置：动作按钮转禁用（先置后清之先置）"
+                    );
+                    assert!(
+                        button
+                            .label()
+                            .is_some_and(|label| label.contains('⟳')),
+                        "进行中动作应带转圈标签（⟳ 前缀），实测 {:?}",
+                        button.label()
+                    );
+                }
+            })),
+            settle_when(
+                "写径回 UI 线程后 pending 清 + toast 回流（后清）",
+                {
+                    let key_clear = std::rc::Rc::clone(&key_slot);
+                    move |_, window, _| {
+                        if window.try_find(eid("notification")).is_none() {
+                            return false;
+                        }
+                        match window.try_find(named(format!("dec-accept-{}", key_of(&key_clear)))) {
+                            Some(button) => button.disabled() != Some(true),
+                            // 行集收敛后整行退场，按钮随行消失：pending 已清。
+                            None => true,
+                        }
+                    }
+                },
+            ),
+            Step::ExpectState(Box::new(move |studio, window, cx| {
+                let key = key_of(&key_slot);
+                // toast 回流且是本动作的唯一结果面：恰一条 toast。文本断言在走查层
+                // 缺观察缝（gpui-kit Notification.message 私有且消息为非观察文本，
+                // texts() 只收 .test_text() 注册的观察文本），文本契约由写径单元
+                // 断言（decision_job_outcome_carries_toast_not_report_lines）覆盖。
+                assert_eq!(
+                    window.find_all(eid("notification")).len(),
+                    1,
+                    "验收通过应回流恰一条 toast"
+                );
+                let view = page_of(studio, PageId::Overview);
+                let page = view
+                    .downcast::<OverviewPage>()
+                    .expect("概览页视图类型不符");
+                assert!(
+                    !page.read(cx).decisions().iter().any(|row| row.key == key),
+                    "验收通过后该裁决行应退场"
+                );
+                let report_rows = window
+                    .elements()
+                    .into_iter()
+                    .filter(|element| {
+                        element.visible()
+                            && element
+                                .path()
+                                .last()
+                                .is_some_and(|id| id.to_string().contains("report"))
+                    })
+                    .count();
+                assert_eq!(report_rows, 0, "结果应走 toast，不落报告行");
+            })),
+            Step::Snapshot("overview-decision-write"),
         ],
     }
 }
