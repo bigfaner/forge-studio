@@ -1,11 +1,17 @@
 //! Hooks 页走查：Agent 清单默认态、切换 Agent 选项重建、select 与详情联动、
 //! 半装 Agent 琥珀徽标、分栏尺寸与 MCP 页一致、面板折叠。
 
+use std::cell::Cell;
 use std::path::Path;
+use std::rc::Rc;
 
-use super::support::{click, click_sidebar, expect_viewport, page_of, scenario, scenarios_on};
+use super::support::{
+    click, click_sidebar, expect_viewport, page_of, scenario, scenario_at, scenarios_on,
+};
+use super::wire::fixtures::FIX_HOOKS_LONG_COMMAND;
 use forge_agents::Agent;
 use forge_ui::catalog;
+use forge_ui::common::pager::LEFT_RAIL_WIDTH;
 use forge_ui::common::widgets::PillVariant;
 use forge_ui::hooks_page::{self, HooksPage, HooksState};
 use forge_ui::pages::PageId;
@@ -13,7 +19,7 @@ use forge_ui::Studio;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, ElementId, Pixels, SharedString, Size, Window, point, px, size};
 
-use crate::harness::{Rgb, Scenario, Step, expect_pixel, id};
+use crate::harness::{Anchor, Rgb, Scenario, Step, expect_pixel, id, settle_stable};
 
 fn hooks_view<'a>(studio: &'a Studio, cx: &'a App) -> &'a HooksPage {
     page_of(studio, PageId::Hooks)
@@ -248,8 +254,91 @@ fn probe_codex_badge_amber() -> Step {
     }
 }
 
+/// 预置长 command 夹具：全量安装 Codex hooks 后把所有 command 值替换为
+/// FIX_HOOKS_LONG_COMMAND（超过旧 660px 详情容器宽）。
+fn preset_long_command_hooks() -> Step {
+    Step::Act {
+        describe: "预置 Codex 长 command hooks 文件（临时 FORGE_HOME）",
+        action: Box::new(|_, _, _| {
+            let definition = Agent::Codex.definition();
+            let hooks_file = definition
+                .install
+                .user
+                .hooks_file
+                .resolve(&catalog::forge_home());
+            forge_agents::install(definition, &hooks_file, Path::new("forge"))
+                .expect("经域安装全量写入 Codex hooks");
+            let mut root: serde_json::Value = serde_json::from_str(
+                &std::fs::read_to_string(&hooks_file).expect("读回 Codex hooks 文件"),
+            )
+            .expect("Codex hooks 文件应为合法 JSON");
+            let replaced = replace_commands(&mut root, 0);
+            assert!(replaced > 0, "预置应替换至少一条 command，实际 {replaced}");
+            std::fs::write(
+                &hooks_file,
+                serde_json::to_string_pretty(&root).expect("序列化长 command hooks"),
+            )
+            .expect("回写长 command Codex hooks 文件");
+        }),
+    }
+}
+
+fn replace_commands(value: &mut serde_json::Value, count: usize) -> usize {
+    let mut count = count;
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, item) in map.iter_mut() {
+                if key == "command" && item.is_string() {
+                    *item = serde_json::Value::String(FIX_HOOKS_LONG_COMMAND.to_owned());
+                    count += 1;
+                } else {
+                    count = replace_commands(item, count);
+                }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items.iter_mut() {
+                count = replace_commands(item, count);
+            }
+        }
+        _ => {}
+    }
+    count
+}
+
+fn expect_command_layout(studio: &Studio, window: &Window, _: &App) {
+    assert_eq!(studio.current_page(), PageId::Hooks);
+    assert!(
+        FIX_HOOKS_LONG_COMMAND.chars().count() > 200,
+        "夹具守卫：长 command 应超过旧 660px 容器一行的容量"
+    );
+    let command = window
+        .find(ElementId::from("hooks-copy-command-value"))
+        .bounds();
+    let target = window.find(ElementId::from("hooks-kv-target")).bounds();
+    assert!(
+        (command.origin.x - target.origin.x).abs() <= px(1.),
+        "执行命令值左 x 应与同卡 kv 值左 x 相等（±1px），command {:?} / kv {:?}",
+        command.origin.x,
+        target.origin.x
+    );
+    assert!(
+        command.size.height <= px(24.),
+        "长 command 应单行不折行（文本高 {:?}）",
+        command.size.height
+    );
+    for card_id in ["card-hook 详情", "card-JSON 配置片段预览"] {
+        let width = window.find(ElementId::from(card_id)).bounds().size.width;
+        assert!(
+            width >= px(1000.),
+            "{card_id} 容器宽应 ≥ 1000px，实际 {width:?}"
+        );
+    }
+}
+
 fn expect_detail_column_width(studio: &Studio, window: &Window, _: &App) {
-    let expected = window.viewport_size().width - px(studio.sidebar_width()) - px(285.);
+    let expected =
+        window.viewport_size().width - px(studio.sidebar_width()) - LEFT_RAIL_WIDTH;
     let width = window
         .find(ElementId::from("hooks-detail"))
         .bounds()
@@ -257,7 +346,7 @@ fn expect_detail_column_width(studio: &Studio, window: &Window, _: &App) {
         .width;
     assert!(
         (width - expected).abs() <= px(1.),
-        "hooks 右栏宽应 = 视口 − 侧栏 {} − 左栏 285，期望 {expected:?} 实际 {width:?}",
+        "hooks 右栏宽应 = 视口 − 侧栏 {} − 左栏 {LEFT_RAIL_WIDTH:?}，期望 {expected:?} 实际 {width:?}",
         studio.sidebar_width()
     );
 }
@@ -282,6 +371,61 @@ fn hooks_header_click(collapse_to: bool) -> Step {
     }
 }
 
+/// 首项 top y 采集与比对（±1px）：先在 Hooks 页记录列表首项 top y，
+/// 切到 MCP 页后断言其列表首项 top y 相等（ui-usage §4 cff54976）。
+fn top_y_steps() -> (Rc<Cell<f32>>, Step, Step) {
+    let list_top = Rc::new(Cell::new(0.0_f32));
+    let capture = {
+        let list_top = Rc::clone(&list_top);
+        Step::ExpectState(Box::new(move |_, window: &Window, _: &App| {
+            let top = window
+                .find(ElementId::from("hooks-agent-row-0"))
+                .bounds()
+                .origin
+                .y;
+            list_top.set(top.as_f32());
+        }))
+    };
+    let expect_aligned = {
+        let list_top = Rc::clone(&list_top);
+        Step::ExpectState(Box::new(move |_, window: &Window, _: &App| {
+            let hooks_top = px(list_top.get());
+            let mcp_top = window
+                .find(ElementId::from("entry-card-0"))
+                .bounds()
+                .origin
+                .y;
+            assert!(
+                (mcp_top - hooks_top).abs() <= px(1.),
+                "MCP 页列表首项 top y 应与 Hooks 页相等（±1px），hooks {hooks_top:?} / mcp {mcp_top:?}"
+            );
+        }))
+    };
+    (list_top, capture, expect_aligned)
+}
+
+fn command_alignment_scenario() -> Scenario {
+    let codex_row = codex_row_ix();
+    let mut steps = vec![preset_long_command_hooks()];
+    steps.extend(click_sidebar(PageId::Hooks));
+    steps.extend([
+        click(
+            "左栏 Codex Agent 行",
+            Anchor::By(ElementId::from(SharedString::from(format!(
+                "entry-card-{codex_row}"
+            )))),
+        ),
+        settle_stable("hook 详情卡尺寸收敛", "card-hook 详情"),
+        Step::ExpectState(Box::new(expect_command_layout)),
+        Step::Snapshot("hooks-command-alignment"),
+    ]);
+    scenario_at(
+        size(px(1600.), px(820.)),
+        "hooks-command-alignment",
+        steps,
+    )
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     let at_1280 = |name: &'static str, steps: Vec<Step>| {
         let mut all = vec![
@@ -304,15 +448,17 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         ]);
         at_1280("hooks-amber-partial-agent", steps)
     };
+    let (_list_top, capture_hooks_top, expect_mcp_top_aligned) = top_y_steps();
     let split_width = at_1280(
         "hooks-split-width",
         vec![
             Step::ExpectWidth {
                 element: "hooks-agent-list",
-                min: px(284.),
-                max: px(286.),
+                min: LEFT_RAIL_WIDTH - px(1.),
+                max: LEFT_RAIL_WIDTH + px(1.),
             },
             Step::ExpectState(Box::new(expect_detail_column_width)),
+            capture_hooks_top,
             Step::Snapshot("hooks-split-width-hooks"),
         ]
         .into_iter()
@@ -320,17 +466,20 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         .chain([
             Step::ExpectWidth {
                 element: "mcp-agent-list",
-                min: px(284.),
-                max: px(286.),
+                min: LEFT_RAIL_WIDTH - px(1.),
+                max: LEFT_RAIL_WIDTH + px(1.),
             },
+            expect_mcp_top_aligned,
             Step::Snapshot("hooks-split-width-mcp"),
         ])
         .collect(),
     );
+    let command_alignment = command_alignment_scenario();
     let mut all = scenarios_on(
         PageId::Hooks,
         vec![
             split_width,
+            command_alignment,
             at_1280(
                 "hooks-agent-default",
                 vec![

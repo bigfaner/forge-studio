@@ -13,6 +13,7 @@ use gpui_kit::{
 
 use crate::Studio;
 use crate::catalog;
+use crate::common::pager::LEFT_RAIL_WIDTH;
 use crate::common::widgets::{self, PillVariant};
 use crate::pages::{NavEvent, PageSeed};
 
@@ -196,6 +197,8 @@ pub fn build(_window: &mut Window, cx: &mut Context<Studio>, _seed: &PageSeed) -
 fn mono_value(cx: &App, text: &str) -> impl IntoElement {
     let theme = cx.theme();
     div()
+        .id("mcp-kv-target")
+        .test_support()
         .font_family(theme.mono_font_family.clone())
         .text_size(px(11.5))
         .child(text.to_string())
@@ -224,7 +227,7 @@ impl McpPage {
             .self_stretch()
             .child(
                 v_flex()
-                    .w(px(285.))
+                    .w(LEFT_RAIL_WIDTH)
                     .overflow_y_scrollbar()
                     .id("mcp-agent-scroll")
                     .py(px(6.))

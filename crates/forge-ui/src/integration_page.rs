@@ -943,7 +943,7 @@ impl IntegrationPage {
             .self_stretch()
             .child(
                 v_flex()
-                    .w(px(285.))
+                    .w(crate::common::pager::LEFT_RAIL_WIDTH)
                     .overflow_y_scrollbar()
                     .id("agent-list-scroll")
                     .py(px(6.))

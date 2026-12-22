@@ -13,6 +13,7 @@ use gpui_kit::{
 
 use crate::Studio;
 use crate::catalog;
+use crate::common::pager::LEFT_RAIL_WIDTH;
 use crate::common::widgets::{self, PillVariant};
 use crate::pages::PageSeed;
 
@@ -369,6 +370,8 @@ fn kv_value(cx: &App, text: &str, amber: bool) -> AnyElement {
     let theme = cx.theme();
     let amber_text = crate::soft_amber().text;
     div()
+        .id(SharedString::from(format!("kv-value-{text}")))
+        .test_support()
         .flex_1()
         .min_w_0()
         .font_family(theme.mono_font_family.clone())
@@ -527,13 +530,7 @@ impl HooksPage {
                             .overflow_y_scrollbar()
                             .id("hooks-detail-scroll")
                             .p(px(16.))
-                            .child(
-                                v_flex()
-                                    .max_w(px(660.))
-                                    .gap_3()
-                                    .child(detail)
-                                    .child(preview),
-                            ),
+                            .child(v_flex().gap_3().child(detail).child(preview)),
                     ),
             )
             .into_any_element()
@@ -543,6 +540,8 @@ impl HooksPage {
 fn mono_value(cx: &App, text: &str) -> AnyElement {
     let theme = cx.theme();
     div()
+        .id("hooks-kv-target")
+        .test_support()
         .font_family(theme.mono_font_family.clone())
         .text_size(px(11.5))
         .child(text.to_string())
@@ -672,7 +671,14 @@ impl Render for HooksPage {
                     h_flex()
                         .flex_1()
                         .min_h_0()
-                        .child(div().w(px(285.)).flex_shrink_0().min_h_0().child(list))
+                        .child(
+                            div()
+                                .w(LEFT_RAIL_WIDTH)
+                                .self_stretch()
+                                .flex_shrink_0()
+                                .min_h_0()
+                                .child(list),
+                        )
                         .child(right),
                 ),
             )

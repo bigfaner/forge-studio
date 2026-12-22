@@ -183,7 +183,11 @@ fn output_dir_resolves_under_workspace_root_forge_tmp() {
 #[expect(clippy::cast_precision_loss, reason = "像素坐标转整型截断即可")]
 #[expect(clippy::cast_possible_truncation, reason = "像素坐标转整型截断即可")]
 #[expect(clippy::cast_sign_loss, reason = "像素坐标恒为正")]
-fn probe_point(image: &image::RgbaImage, viewport: Size<Pixels>, at: Point<Pixels>) -> (u32, u32) {
+pub(crate) fn probe_point(
+    image: &image::RgbaImage,
+    viewport: Size<Pixels>,
+    at: Point<Pixels>,
+) -> (u32, u32) {
     let scale = image.width() as f32 / viewport.width.as_f32();
     let x = at.x.as_f32() * scale;
     let y = at.y.as_f32() * scale;

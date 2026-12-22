@@ -20,8 +20,7 @@ use gpui_kit::{
 };
 
 use crate::harness::{
-    Anchor, Rgb, Scenario, Step, expect_pixel,
-    id,
+    Anchor, Rgb, Scenario, Step, id, settle_stable,
 };
 const COPY_ICON_IDLE: Rgb = (0xf6, 0xf7, 0xf9);
 const COPY_ICON_COPIED: Rgb = (0x1c, 0x23, 0x31);
@@ -101,17 +100,54 @@ fn expect_mcp_clipboard_register(_studio: &Studio, _window: &Window, cx: &App) {
     assert_eq!(text, expected, "剪贴板内容应等于登记命令预期文本");
 }
 
+/// 复制按钮取色探针。command_row 改走 kv_row_w 后复制按钮 id 唯一归属 Clipboard，
+/// 探针点落在真实按钮上：空闲态断按钮外围（center − 6,−6）仍为卡片底色
+/// #f6f7f9（未进入点击反馈态）；复制后断按钮中心为已复制态 Check 图标墨色
+/// #1c2331（像素经亚像素抗锯齿，取实测定值精确比对，不用容差近似）。
 fn copy_feedback_probe(describe: &'static str, expected: Rgb) -> Step {
     Step::Act {
         describe,
         action: Box::new(move |_, window, cx| {
-            let center = window
-                .find(ElementId::from("mcp-copy-register"))
-                .bounds()
-                .center();
-            expect_pixel(window, cx, point(center.x, center.y + px(1.)), expected);
+            let bounds = window.find(ElementId::from("mcp-copy-register")).bounds();
+            crate::harness::frame(window, cx);
+            let image = window
+                .render_to_image()
+                .expect("复制反馈探针 render_to_image 失败");
+            let center = bounds.center();
+            let at = if expected == COPY_ICON_IDLE {
+                point(center.x - px(6.), center.y - px(6.))
+            } else {
+                point(center.x, center.y)
+            };
+            let (ix, iy) = crate::harness::probe_point(&image, window.viewport_size(), at);
+            let pixel = image.get_pixel(ix, iy).0;
+            assert_eq!(
+                [pixel[0], pixel[1], pixel[2]],
+                [expected.0, expected.1, expected.2],
+                "{describe}: {at:?} 期望 {expected:?} 实测 {pixel:?}"
+            );
         }),
     }
+}
+
+fn expect_command_alignment(_: &Studio, window: &Window, _: &App) {
+    let register = window
+        .find(ElementId::from("mcp-copy-register-value"))
+        .bounds();
+    let remove = window.find(ElementId::from("mcp-copy-remove-value")).bounds();
+    let target = window.find(ElementId::from("mcp-kv-target")).bounds();
+    assert!(
+        (register.origin.x - target.origin.x).abs() <= px(1.),
+        "登记命令值左 x 应与登记描述卡 kv 值左 x 相等（±1px），register {:?} / kv {:?}",
+        register.origin.x,
+        target.origin.x
+    );
+    assert!(
+        (register.origin.x - remove.origin.x).abs() <= px(1.),
+        "登记 / 移除两行命令值左 x 应相等（±1px），register {:?} / remove {:?}",
+        register.origin.x,
+        remove.origin.x
+    );
 }
 
 pub(super) fn scenarios() -> Vec<Scenario> {
@@ -180,5 +216,17 @@ pub(super) fn scenarios() -> Vec<Scenario> {
             Step::Snapshot("after-copy"),
         ],
     );
-    scenarios_on(PageId::Mcp, vec![default, registry, file, copy])
+    let command_align = scenario(
+        "mcp-command-alignment",
+        vec![
+            click("MCP Agent 列表 → Claude Code", agent_card("Claude Code")),
+            settle_stable("登记描述卡尺寸收敛", "card-登记描述"),
+            Step::ExpectState(Box::new(expect_command_alignment)),
+            Step::Snapshot("mcp-command-alignment"),
+        ],
+    );
+    scenarios_on(
+        PageId::Mcp,
+        vec![default, registry, file, copy, command_align],
+    )
 }

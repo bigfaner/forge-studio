@@ -63,6 +63,9 @@ pub const LIST_CAP_MAX_H: Pixels = px(392.);
 /// `DataTable` 例外上限（表头固定由 DataTable 自带）。
 pub const TABLE_CAP_MAX_H: Pixels = px(460.);
 
+/// 左栏 Agent 列表宽度（hooks / mcp / integration 同一左栏口径）。
+pub const LEFT_RAIL_WIDTH: Pixels = px(285.);
+
 /// ListCap / ListCap 容器：外层持 `max_h`（布局高被截断，走查按 bounds 断言），
 /// 内层 `Scrollable` 以 `size_full` 填满并在超出时滚动；显式 `id` 隔离各卡滚动位置。
 #[must_use]

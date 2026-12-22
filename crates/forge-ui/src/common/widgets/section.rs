@@ -14,41 +14,35 @@ use gpui_kit::{
 use super::clipboard::copy_button;
 use crate::soft_amber;
 
+/// command_row：kv_row_w 定宽键列（与同卡 kv 行同宽 84），值列左缘对齐；
+/// 长 command 不折行（whitespace_nowrap，超宽由容器裁切）。
 #[must_use]
 pub fn command_row(
     cx: &App,
     label: &str,
-    id: impl Into<ElementId>,
+    id: &'static str,
     command: &str,
     amber: bool,
 ) -> AnyElement {
-    let id = id.into();
     let theme = cx.theme();
     let amber_text = soft_amber().text;
-    h_flex()
+    let value = h_flex()
+        .min_w_0()
         .items_center()
         .gap_2()
-        .px(px(14.))
-        .py(px(8.))
         .child(
             div()
-                .flex_shrink_0()
-                .text_size(px(11.5))
-                .text_color(theme.muted_foreground)
-                .child(label.to_string()),
-        )
-        .child(
-            div()
-                .id(id.clone())
-                .flex_1()
+                .id(ElementId::from(SharedString::from(format!("{id}-value"))))
+                .test_support()
                 .min_w_0()
                 .font_family(theme.mono_font_family.clone())
                 .text_size(px(12.))
-                .when(amber, |row| row.text_color(amber_text))
+                .whitespace_nowrap()
+                .when(amber, |text| text.text_color(amber_text))
                 .child(command.to_string()),
         )
-        .child(copy_button(id, command.to_string()))
-        .into_any_element()
+        .child(copy_button(id, command.to_string()));
+    kv_row_w(cx, 84., label, value)
 }
 
 #[must_use]
