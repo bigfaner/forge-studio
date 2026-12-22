@@ -1,11 +1,14 @@
 //! 右栏默认态：项目配置五卡 L4（ui-usage §1.3）。产物目录经 `forge_dirs` 注册表解析；
-//! 专家 / 技能 / MCP / Hook 的落点表以 host-descriptions（agent 应用定义）为单源，
+//! MCP / Hook 条目经 `forge_agents::views` 单源取得（注册态与安装态由 views 判定），
+//! 专家 / 技能条目为宿主目录枚举 + `catalog::description` frontmatter 读面。
 //! 宿主按项目目录下宿主根目录存在性识别，只支持三宿主。只读装配，视图函数零 `Result`。
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use forge_agents::{AGENTS, Agent, AgentDefinition, HooksShape, McpFormat};
+use forge_agents::{
+    AGENTS, Agent, AgentDefinition, HookEntryView, McpRegistered, McpTarget, McpView, Scope, views,
+};
 use forge_infra::forge_dirs::{DirParams, DirSources, registry, resolve};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::tooltip::Tooltip;
@@ -38,6 +41,9 @@ const CFG_PATH_MAX_WIDTH: f32 = 170.;
 
 /// 无宿主产物空态（AC：项目无三宿主产物时四卡统一文案）。
 const NO_HOST_TEXT: &str = "未识别到支持的宿主应用";
+
+/// forge MCP 服务键名：与 forge-agents mcpjson::SERVICE 同源，该常量 pub(crate) 未导出，在此钉住。
+const MCP_SERVICE: &str = "forge";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HostKind {
@@ -290,31 +296,33 @@ fn skill_items(root: &Path) -> Vec<HostItem> {
 }
 
 fn mcp_items(root: &Path) -> Vec<HostItem> {
-    per_host(root, |agent, definition, host_root| {
-        let layout = definition.install.project;
-        let Some(rel) = layout.mcp_file else {
-            return Vec::new();
-        };
-        let file = rel.resolve(host_root);
-        let text = read_text(&file);
-        if text.is_empty() {
-            return Vec::new();
-        }
-        match layout.mcp.format {
-            McpFormat::Toml => toml_mcp_items(agent, &file, &text),
-            _ => json_mcp_items(agent, &file, &text),
-        }
+    let exe = running_exe();
+    per_host(root, |agent, _, host_root| {
+        let view = views::mcp_view(
+            agent,
+            Scope::Project,
+            host_root,
+            root,
+            &exe,
+            &forge_mcp::tools::TOOL_NAMES,
+        );
+        mcp_item(agent, &view)
     })
 }
 
 fn hook_items(root: &Path) -> Vec<HostItem> {
+    let exe = running_exe();
     per_host(root, |agent, definition, host_root| {
-        let hooks_file = definition.install.project.hooks_file.resolve(host_root);
-        let text = read_text(&hooks_file);
-        if text.is_empty() {
-            return Vec::new();
-        }
-        hook_json_items(agent, definition, &hooks_file, &text)
+        let hooks_file = definition
+            .install
+            .layout(Scope::Project)
+            .hooks_file
+            .resolve(host_root);
+        let view = views::hook_view(definition, &hooks_file, &exe);
+        view.entries
+            .iter()
+            .filter_map(|entry| hook_item(agent, entry, &view.hooks_file))
+            .collect()
     })
 }
 
@@ -350,133 +358,50 @@ fn host_item(
     }
 }
 
-fn json_mcp_items(agent: Agent, file: &Path, text: &str) -> Vec<HostItem> {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+fn mcp_item(agent: Agent, view: &McpView) -> Vec<HostItem> {
+    if !matches!(&view.registered, Ok(McpRegistered::Registered)) {
         return Vec::new();
-    };
-    let Some(servers) = value.get("mcpServers").and_then(|v| v.as_object()) else {
-        return Vec::new();
-    };
-    let cli = agent.definition().identity.cli_name;
-    servers
-        .iter()
-        .map(|(name, entry)| HostItem {
-            id: format!("mcp:{cli}:{name}"),
-            kind: HostKind::Mcp,
-            host: agent.definition().identity.display_name,
-            row_label: name.clone(),
-            name: name.clone(),
-            desc: entry
-                .get("command")
-                .and_then(|v| v.as_str())
-                .map_or_else(String::new, str::to_owned),
-            file: file.to_string_lossy().into_owned(),
-            detail: entry.to_string(),
-        })
-        .collect()
-}
-
-fn toml_mcp_items(agent: Agent, file: &Path, text: &str) -> Vec<HostItem> {
-    let cli = agent.definition().identity.cli_name;
-    let mut items = Vec::new();
-    let mut current: Option<(String, Vec<String>)> = None;
-    for line in text.lines().map(str::to_owned).chain([String::new()]) {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("[mcp_servers.") && trimmed.ends_with(']') {
-            if let Some((name, section)) = current.take() {
-                items.push(toml_mcp_item(agent, cli, &name, &section, file));
-            }
-            let inner = trimmed
-                .trim_start_matches('[')
-                .trim_end_matches(']')
-                .trim_start_matches("mcp_servers.");
-            current = Some((inner.to_owned(), Vec::new()));
-        } else if let Some((_, section)) = current.as_mut() {
-            section.push(line);
-        }
     }
-    items
-}
-
-fn toml_mcp_item(agent: Agent, cli: &str, name: &str, section: &[String], file: &Path) -> HostItem {
-    let desc = section
-        .iter()
-        .find(|line| line.trim_start().starts_with("command"))
-        .map_or_else(String::new, |line| {
-            line.split('=')
-                .nth(1)
-                .unwrap_or_default()
-                .trim()
-                .trim_matches('"')
-                .to_owned()
-        });
-    HostItem {
-        id: format!("mcp:{cli}:{name}"),
+    let cli = agent.definition().identity.cli_name;
+    vec![HostItem {
+        id: format!("mcp:{cli}:{MCP_SERVICE}"),
         kind: HostKind::Mcp,
         host: agent.definition().identity.display_name,
-        row_label: name.to_owned(),
-        name: name.to_owned(),
-        desc,
-        file: file.to_string_lossy().into_owned(),
-        detail: section.join("\n"),
+        row_label: MCP_SERVICE.to_owned(),
+        name: MCP_SERVICE.to_owned(),
+        desc: "已登记".to_owned(),
+        file: file_path_of(&view.registration.target),
+        detail: view.registration.entry_text.clone().unwrap_or_default(),
+    }]
+}
+
+fn file_path_of(target: &McpTarget) -> String {
+    match target {
+        McpTarget::File(path) => path.to_string_lossy().into_owned(),
+        McpTarget::Registry(text) => text.clone(),
     }
 }
 
-fn hook_json_items(
-    agent: Agent,
-    definition: &AgentDefinition,
-    hooks_file: &Path,
-    text: &str,
-) -> Vec<HostItem> {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
-        return Vec::new();
-    };
-    let root_key = match definition.hook.install.shape {
-        HooksShape::HooksKey => "hooks",
-        HooksShape::TopLevelKey(key) => key,
-    };
-    let Some(events) = value.get(root_key).and_then(|v| v.as_object()) else {
-        return Vec::new();
-    };
-    events
-        .iter()
-        .flat_map(|(event, list)| {
-            list.as_array()
-                .into_iter()
-                .flatten()
-                .map(move |entry| hook_item(agent, event, entry, hooks_file))
-        })
-        .collect()
-}
-
-fn hook_item(agent: Agent, event: &str, entry: &serde_json::Value, hooks_file: &Path) -> HostItem {
-    let command = entry
-        .get("command")
-        .and_then(|v| v.as_str())
-        .or_else(|| {
-            entry
-                .get("hooks")
-                .and_then(|hooks| hooks.get(0))
-                .and_then(|hook| hook.get("command"))
-                .and_then(|v| v.as_str())
-        })
-        .unwrap_or_default();
-    let name = entry
-        .get("matcher")
-        .and_then(|v| v.as_str())
-        .filter(|matcher| !matcher.is_empty())
-        .unwrap_or("forge");
+fn hook_item(agent: Agent, entry: &HookEntryView, hooks_file: &Path) -> Option<HostItem> {
+    if !matches!(entry.installed, Ok(true)) {
+        return None;
+    }
     let cli = agent.definition().identity.cli_name;
-    HostItem {
-        id: format!("hook:{cli}:{event}:{name}"),
+    let name = entry.matcher.unwrap_or("forge");
+    Some(HostItem {
+        id: format!("hook:{cli}:{}:{name}", entry.event_name),
         kind: HostKind::Hook,
         host: agent.definition().identity.display_name,
-        row_label: event.to_owned(),
+        row_label: entry.event_name.to_owned(),
         name: name.to_owned(),
         desc: name.to_owned(),
         file: hooks_file.to_string_lossy().into_owned(),
-        detail: command.to_owned(),
-    }
+        detail: entry.command.clone(),
+    })
+}
+
+fn running_exe() -> PathBuf {
+    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("forge"))
 }
 
 #[must_use]
@@ -884,5 +809,54 @@ mod tests {
         let config = load_project_config(&home, &root, "slug-a", "");
         assert_eq!(config.dirs.len(), DIR_KEYS.len(), "注册表十条目逐项");
         assert!(config.dirs.iter().all(|row| !row.path.is_empty()));
+    }
+
+    #[test]
+    fn mcp_and_hook_cards_match_views() {
+        let home = temp_forge_home();
+        let root = home.join("project");
+        fs::create_dir_all(root.join(".claude").join("agents")).expect("mkdir .claude");
+        fs::write(
+            root.join(".mcp.json"),
+            r#"{"mcpServers":{"forge":{"command":"forge"}}}"#,
+        )
+        .expect("write .mcp.json");
+        let config = load_project_config(&home, &root, "p", "项目名");
+        let agent = AGENTS
+            .iter()
+            .copied()
+            .find(|agent| agent.definition().identity.cli_name == "claude")
+            .expect("claude agent");
+        let exe = running_exe();
+        let view = views::mcp_view(agent, Scope::Project, &root, &root, &exe, &[]);
+        assert!(
+            matches!(view.registered, Ok(McpRegistered::Registered)),
+            "夹具 forge 服务应被 views 判为已登记"
+        );
+        let mcp = &config.cards[2];
+        assert_eq!(mcp.items.len(), 1, "views 已登记 → 右栏恰一条 forge 条目");
+        assert_eq!(mcp.items[0].id, format!("mcp:claude:{MCP_SERVICE}"));
+        assert_eq!(mcp.items[0].name, MCP_SERVICE);
+        assert_eq!(
+            mcp.items[0].file,
+            file_path_of(&view.registration.target),
+            "右栏 file 应与 views 落点一致"
+        );
+        let hooks_file = agent
+            .definition()
+            .install
+            .layout(Scope::Project)
+            .hooks_file
+            .resolve(&root);
+        let hook_view = views::hook_view(agent.definition(), &hooks_file, &exe);
+        let any_installed = hook_view
+            .entries
+            .iter()
+            .any(|entry| matches!(entry.installed, Ok(true)));
+        assert_eq!(
+            config.cards[3].items.is_empty(),
+            !any_installed,
+            "Hook 卡空态应与 views 安装态一致"
+        );
     }
 }
