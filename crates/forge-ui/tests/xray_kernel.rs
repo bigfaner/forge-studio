@@ -24,7 +24,7 @@ use forge_dispatch::studio_read::SqliteStudioReader;
 use forge_infra::ports::Clock;
 use forge_spec::machines::SpecStatus;
 use forge_spec::milestone::{AcEntryInput, CreateMilestoneInput};
-use forge_spec::repos::{MilestoneRow, RoadmapRow};
+use forge_spec::{MilestoneRow, RoadmapRow};
 use forge_spec::roadmap::{AcEntryInput as ProductAcEntry, CreateRoadmapInput};
 use forge_spec::service::SpecService;
 use forge_spec::specs::{CreateSpecInput, GoalInput, TransitionActor, TransitionSpecInput};
