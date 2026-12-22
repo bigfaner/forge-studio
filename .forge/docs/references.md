@@ -27,6 +27,7 @@
 ### gpui-kit：界面 API 的正本
 
 - 组件在 `crates/component/src/`，行为层在 `crates/base/src/`，样例在 `examples/`。
+- 官方组件指南：<https://gpui-kit.com/zh-CN/component>（按组件查用法、属性与示例；写 forge-ui 界面前先查此处，与源码冲突时以源码为准）。
 - 可行性结论见 `.forge/spikes/gpui-windows/README.md`：中文渲染、十万行表格、停靠布局三项可行；字体族名用本地化名；性能只认 release 构建。
 - 版本：钉 `gpui-kit = "=1.0.0"`（官方 GPUI 0.3.0 后端）；本地参照仓库 origin 为上游镜像。
 - `h_flex()` 自带 `items_center()`（`crates/base/src/styled.rs`）：行容器里放列必须显式 `self_stretch`，否则列高收缩为内容高并被垂直居中。
