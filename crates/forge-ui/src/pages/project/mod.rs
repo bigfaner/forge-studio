@@ -7,3 +7,4 @@ pub mod roadmap_xray;
 pub mod spec_detail;
 pub mod tree_source;
 pub mod worker_inspector;
+pub mod xray_data;

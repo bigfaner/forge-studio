@@ -1,0 +1,366 @@
+//! 透视读面装配集成测（studio-roadmap-xray 1.1）：真实临时库 + 生产写径造数
+//! （create_roadmap / create_milestone（ac_json 含 address）/ create_spec /
+//! transition_*）+ `SqliteStudioReader` 直调装配，断言计数、模块 AC 字段往返、
+//! 降级 / 增强两种边集与 Spec AC → 任务卡连线。全真实模块，无替身。
+
+#![expect(
+    clippy::expect_used,
+    reason = "集成测试夹具与断言：expect 失败即测试失败"
+)]
+
+#[path = "visual/fixtures.rs"]
+mod fixtures;
+#[path = "support/project_seed.rs"]
+pub mod project_seed;
+#[path = "support/mod.rs"]
+pub mod support;
+
+use std::sync::Arc;
+
+use chrono::{DateTime, TimeZone, Utc};
+use fixtures::{FIX_PROJECT_KEY, FixtureEnv};
+use forge_dispatch::studio_read::SqliteStudioReader;
+use forge_infra::ports::Clock;
+use forge_spec::machines::SpecStatus;
+use forge_spec::milestone::{AcEntryInput, CreateMilestoneInput};
+use forge_spec::repos::{MilestoneRow, RoadmapRow};
+use forge_spec::roadmap::{AcEntryInput as ProductAcEntry, CreateRoadmapInput};
+use forge_spec::service::SpecService;
+use forge_spec::specs::{CreateSpecInput, GoalInput, TransitionActor, TransitionSpecInput};
+use forge_task::add::{AddTaskInput, add_task};
+use forge_ui::SharedReader;
+use forge_ui::common::highlight::{NodeClass, highlight};
+use forge_ui::pages::project::xray_data::{
+    XrayGraph, load_xray_graph, milestone_card, module_ac_row, product_ac_row, roadmap_card,
+    spec_ac_row, spec_card, task_card,
+};
+use support::RecordingReader;
+
+const ROADMAP_SLUG: &str = "fx-xray-roadmap";
+const SPEC_ENHANCED: &str = "fx-xray-a";
+const SPEC_DEGRADED: &str = "fx-xray-b";
+
+struct FixedClock(DateTime<Utc>);
+
+impl Clock for FixedClock {
+    fn now(&self) -> DateTime<Utc> {
+        self.0
+    }
+}
+
+fn fx_now() -> FixedClock {
+    FixedClock(
+        Utc.with_ymd_and_hms(2026, 1, 15, 8, 0, 0)
+            .single()
+            .expect("固定时刻非法"),
+    )
+}
+
+struct Built {
+    env: FixtureEnv,
+    _enhanced_milestone_id: String,
+    _degraded_milestone_id: String,
+}
+
+/// 夹具：1 路线图（2 产品 AC）+ 增强里程碑（模块 AC 承接 R-AC1）+ 降级里程碑
+/// （ac_json 空）+ 两份挂接 Spec + 一张对齐 Spec AC 判据的任务卡。
+fn fixture() -> Built {
+    let env = FixtureEnv::create();
+    let specs = env.specs();
+    let now = fx_now();
+
+    let roadmap = create_roadmap(specs, now.now());
+    let enhanced = create_milestone(
+        specs,
+        &roadmap.id,
+        "增强里程碑",
+        "M-AC1",
+        "模块判据一",
+        Some("R-AC1"),
+    );
+    let degraded = create_milestone(specs, &roadmap.id, "降级里程碑", "", "", None);
+    create_spec(&env, SPEC_ENHANCED, &enhanced.id, "模块判据一", now.now());
+    create_spec(&env, SPEC_DEGRADED, &degraded.id, "降级判据", now.now());
+    transition_spec(&env, SPEC_ENHANCED, now.now());
+    add_aligned_task(&env, &now);
+
+    Built {
+        env,
+        _enhanced_milestone_id: enhanced.id,
+        _degraded_milestone_id: degraded.id,
+    }
+}
+
+fn create_roadmap(specs: &SpecService, now: DateTime<Utc>) -> RoadmapRow {
+    specs
+        .create_roadmap(
+            &CreateRoadmapInput {
+                project_key: FIX_PROJECT_KEY.to_owned(),
+                slug: ROADMAP_SLUG.to_owned(),
+                title: "透视夹具路线图".to_owned(),
+                brief: None,
+                ac_entries: Some(vec![
+                    ProductAcEntry {
+                        id: Some("R-AC1".to_owned()),
+                        criterion: "产品判据一".to_owned(),
+                        address: None,
+                    },
+                    ProductAcEntry {
+                        id: Some("R-AC2".to_owned()),
+                        criterion: "产品判据二".to_owned(),
+                        address: None,
+                    },
+                ]),
+            },
+            now,
+        )
+        .expect("夹具建路线图失败")
+}
+
+fn create_milestone(
+    specs: &SpecService,
+    roadmap_id: &str,
+    title: &str,
+    ac_id: &str,
+    criterion: &str,
+    address: Option<&str>,
+) -> MilestoneRow {
+    let ac_entries = if ac_id.is_empty() {
+        Some(Vec::new())
+    } else {
+        Some(vec![AcEntryInput {
+            id: Some(ac_id.to_owned()),
+            criterion: criterion.to_owned(),
+            address: address.map(str::to_owned),
+        }])
+    };
+    specs
+        .create_milestone(
+            &CreateMilestoneInput {
+                roadmap_id: roadmap_id.to_owned(),
+                title: title.to_owned(),
+                brief: None,
+                ac_entries,
+            },
+            fx_now().now(),
+        )
+        .expect("夹具建里程碑失败")
+}
+
+fn create_spec(
+    env: &FixtureEnv,
+    slug: &str,
+    milestone_id: &str,
+    criterion: &str,
+    now: DateTime<Utc>,
+) {
+    env.specs()
+        .create_spec(
+            &CreateSpecInput {
+                project_key: FIX_PROJECT_KEY.to_owned(),
+                slug: slug.to_owned(),
+                title: format!("透视规格 {slug}"),
+                tiers: None,
+                goals: vec![GoalInput {
+                    title: "G1".to_owned(),
+                    brief: None,
+                    acs: vec![criterion.to_owned()],
+                }],
+                doc_rel_path: None,
+                doc_content: None,
+                milestone_id: Some(milestone_id.to_owned()),
+            },
+            &env.writer(),
+            now,
+        )
+        .expect("夹具建 spec 失败");
+}
+
+fn transition_spec(env: &FixtureEnv, slug: &str, now: DateTime<Utc>) {
+    env.specs()
+        .transition_spec(
+            &TransitionSpecInput {
+                project_key: FIX_PROJECT_KEY.to_owned(),
+                slug: slug.to_owned(),
+                to: SpecStatus::AwaitingApproval,
+                note: None,
+                actor: TransitionActor::PluginTool,
+            },
+            &env.writer(),
+            now,
+        )
+        .expect("夹具流转 spec 失败");
+}
+
+fn add_aligned_task(env: &FixtureEnv, clock: &dyn Clock) {
+    let shared = env.specs().shared_conn();
+    let guard = shared.lock().expect("夹具连接锁中毒");
+    add_task(
+        &guard,
+        clock,
+        &AddTaskInput {
+            project_key: FIX_PROJECT_KEY,
+            slug: SPEC_ENHANCED,
+            title: "透视夹具任务",
+            brief: None,
+            acceptance_criteria_json: Some(r#"["模块判据一"]"#),
+            priority: None,
+            tiers_json: None,
+            scope_json: None,
+            context_json: None,
+            depends_on: &[],
+            source_task: None,
+            block_source: false,
+        },
+    )
+    .expect("夹具建任务卡失败");
+}
+
+fn reader_of(built: &Built) -> SharedReader {
+    Arc::new(SqliteStudioReader::new(
+        built
+            .env
+            .root
+            .path()
+            .join("db")
+            .join("forge")
+            .join("forge.db"),
+    ))
+}
+
+fn load(built: &Built) -> XrayGraph {
+    load_xray_graph(&reader_of(built), ROADMAP_SLUG).expect("透视装配成功")
+}
+
+/// `Edge` 无 `PartialEq`，按端点断言在边集；来源状态由装配口径单测覆盖。
+fn has_edge(graph: &XrayGraph, from: u64, to: u64) -> bool {
+    graph
+        .edges
+        .iter()
+        .any(|edge| edge.from == from && edge.to == to)
+}
+
+#[test]
+fn counts_match_vec_lengths_with_one_read_call() {
+    let built = fixture();
+    let counting = RecordingReader::new(reader_of(&built));
+    let graph = load_xray_graph(&counting.shared(), ROADMAP_SLUG).expect("透视装配成功");
+
+    assert_eq!(
+        counting.count(RecordingReader::ROADMAP_XRAY),
+        1,
+        "透视装配必须经 roadmap_xray 一次调用"
+    );
+    assert_eq!(counting.distinct_keys(RecordingReader::ROADMAP_XRAY), 1);
+    let data = &graph.data;
+    assert_eq!(data.counts.product_acs, 2);
+    assert_eq!(
+        u64::try_from(data.roadmap.product_acs.len()).expect("计数合法"),
+        data.counts.product_acs
+    );
+    assert_eq!(data.counts.milestones, 2);
+    assert_eq!(
+        u64::try_from(data.milestones.len()).expect("计数合法"),
+        data.counts.milestones
+    );
+    assert_eq!(data.counts.specs, 2);
+    assert_eq!(
+        u64::try_from(data.specs.len()).expect("计数合法"),
+        data.counts.specs
+    );
+    assert_eq!(data.counts.tasks, 1);
+    assert_eq!(
+        u64::try_from(data.tasks.len()).expect("计数合法"),
+        data.counts.tasks
+    );
+}
+
+#[test]
+fn module_ac_fields_roundtrip_with_spec_slugs() {
+    let built = fixture();
+    let graph = load(&built);
+
+    let enhanced = &graph.data.milestones[0];
+    assert_eq!(enhanced.module_acs.len(), 1);
+    let module = &enhanced.module_acs[0];
+    assert_eq!(module.id, "M-AC1");
+    assert_eq!(module.text, "模块判据一");
+    assert_eq!(module.address, "R-AC1");
+    assert!(!module.met, "夹具无结算，模块 AC 未达标");
+    assert_eq!(module.spec_slugs, vec![SPEC_ENHANCED.to_owned()]);
+
+    let degraded = &graph.data.milestones[1];
+    assert!(
+        degraded.module_acs.is_empty(),
+        "ac_json 为空的里程碑 module_acs 为空"
+    );
+}
+
+#[test]
+fn empty_module_acs_yield_degraded_edges_instead_of_enhanced() {
+    let built = fixture();
+    let graph = load(&built);
+
+    // 降级路径：全部产品 AC 行 → 降级里程碑卡（列内第 2 张卡）。
+    let degraded_card = milestone_card(1);
+    for index in 0..2 {
+        assert!(
+            has_edge(&graph, product_ac_row(index), degraded_card),
+            "产品 AC 行 {index} 应有降级边到降级里程碑卡"
+        );
+    }
+
+    // 增强路径在位：R-AC1 → 模块 AC 行 → 挂接 Spec 卡。
+    assert!(has_edge(&graph, product_ac_row(0), module_ac_row(0, 0)));
+    assert!(has_edge(&graph, module_ac_row(0, 0), spec_card(0)));
+
+    // 降级里程碑不产增强边：不存在指向其模块 AC 行位的边。
+    assert!(
+        graph
+            .edges
+            .iter()
+            .all(|edge| edge.to != module_ac_row(1, 0)),
+        "降级里程碑不得产出增强边"
+    );
+}
+
+#[test]
+fn spec_ac_rows_link_to_aligned_task_cards() {
+    let built = fixture();
+    let graph = load(&built);
+
+    let task = &graph.data.tasks[0];
+    assert_eq!(task.slug, SPEC_ENHANCED);
+    assert_eq!(task.ac_ids.len(), 1, "任务判据对齐到 Spec AC");
+
+    assert!(
+        has_edge(&graph, spec_ac_row(0, 0), task_card(0)),
+        "Spec AC 行 → 任务卡连线在边集中"
+    );
+    assert!(graph.edges.iter().all(|edge| edge.to != task_card(0) || {
+        // 任务卡唯一入边来自其命中 Spec 的 AC 行
+        edge.from == spec_ac_row(0, 0)
+    }));
+}
+
+#[test]
+fn kinship_derives_row_to_card_parent_chain() {
+    let built = fixture();
+    let graph = load(&built);
+
+    // 悬浮里程碑卡：卡内模块 AC 行同亮（行 → 卡父链的子向）。
+    let out = highlight(&graph.edges, Some(milestone_card(0)), &graph.kinship);
+    assert_eq!(out.node_state[&module_ac_row(0, 0)], NodeClass::Hl);
+
+    // 悬浮模块 AC 行：所属里程碑卡亮（亲缘只向上）。
+    let out = highlight(&graph.edges, Some(module_ac_row(0, 0)), &graph.kinship);
+    assert_eq!(out.node_state[&milestone_card(0)], NodeClass::Hl);
+
+    // 悬浮 Spec 卡：卡内 Spec AC 行同亮。
+    let out = highlight(&graph.edges, Some(spec_card(0)), &graph.kinship);
+    assert_eq!(out.node_state[&spec_ac_row(0, 0)], NodeClass::Hl);
+
+    // 悬浮产品 AC 行：路线图卡亮。
+    let out = highlight(&graph.edges, Some(product_ac_row(0)), &graph.kinship);
+    assert_eq!(out.node_state[&roadmap_card()], NodeClass::Hl);
+}
