@@ -16,6 +16,7 @@ use forge_infra::ports::{Clock, SystemClock, SystemRunner};
 use forge_project::service::BugService;
 use forge_project::{ProjectCounters, ProjectSummary, list_projects as kernel_list_projects};
 use forge_spec::doc_writer::FsDocWriter;
+use forge_spec::errors::SpecErrorCode;
 use forge_spec::machines::{ObjectiveStatus, SpecStatus};
 use forge_spec::milestone::TransitionMilestoneInput;
 use forge_spec::roadmap::TransitionRoadmapInput;
@@ -532,7 +533,7 @@ fn roadmap_transition_write(
             detail: error.to_string(),
         })?
         .ok_or_else(|| WriteFailure {
-            code: "ERR_ROADMAP_UNKNOWN".to_owned(),
+            code: SpecErrorCode::RoadmapUnknown.as_str().to_owned(),
             detail: format!("roadmap 缺席：{slug}"),
         })?;
     specs
@@ -842,6 +843,38 @@ mod tests {
                 )
                 .expect("流转 spec");
         }
+    }
+
+    #[test]
+    fn roadmap_absent_transition_reports_kernel_typed_code() {
+        let root = tempfile::tempdir().expect("临时根");
+        let conn = open_forge_db(root.path(), &TestClock).expect("建库");
+        let specs = SpecService::from_shared(Arc::clone(&conn));
+        seed_projects(&specs, &["proj-a"]);
+        let clock: Arc<dyn Clock> = Arc::new(TestClock);
+        let write_specs = SpecService::from_shared(Arc::clone(&conn));
+        let faces = StudioDecisionFaces {
+            source: None,
+            timeline: None,
+            accept: None,
+            reject: None,
+            derive_fix: None,
+            interrupt: None,
+            bugs: None,
+            transition: None,
+            roadmap_transition: Some(Arc::new(move |project_key, slug, to, note| {
+                roadmap_transition_write(&write_specs, clock.as_ref(), project_key, slug, to, note)
+            })),
+            milestone_transition: None,
+        };
+        let error = faces
+            .transition_roadmap_status("proj-a", "no-roadmap", ObjectiveStatus::Completed, "")
+            .expect_err("roadmap 缺席应失败");
+        assert_eq!(
+            error.code,
+            SpecErrorCode::RoadmapUnknown.as_str(),
+            "roadmap 缺席的写失败码必须取内核 typed 码"
+        );
     }
 
     #[test]
