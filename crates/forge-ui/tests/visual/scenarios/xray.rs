@@ -38,7 +38,9 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::InputEvent as _;
 use gpui_kit::{ElementId, Pixels, Size, Window, point, px};
 
-use crate::harness::{Anchor, Expect, Rgb, Scenario, Step, expect_pixel, settle_when};
+use crate::harness::{
+    Anchor, Expect, Rgb, Scenario, Step, expect_pixel, settle_stable, settle_when,
+};
 use crate::scenarios::support::click;
 
 pub(super) const XRAY_SIZE: Size<Pixels> = Size {
@@ -1069,11 +1071,14 @@ fn xray_dialog_milestone_scenario() -> Scenario {
             assert!(pill.size.width > px(0.), "挂接 Spec pill 应可见");
         })),
         Step::Snapshot("xray-dialog-milestone"),
+        settle_stable("弹窗入场动画收敛（挂接 Spec pill 位置稳定）", "xr-dlg-spec-xr-spec-00"),
         click(
             "挂接 Spec pill（→ Spec 摘要弹窗）",
             anchor("xr-dlg-spec-xr-spec-00"),
         ),
-        settle_dialog("挂接 Spec pill 切到 Spec 摘要弹窗"),
+        settle_when("挂接 Spec pill 切到 Spec 摘要弹窗", |_, window, _| {
+            find_last(window, "detail-action-spec").is_some()
+        }),
         Step::ExpectState(Box::new(|_, window, _| {
             assert!(
                 find_last(window, "detail-action-spec").is_some(),
@@ -1155,7 +1160,9 @@ fn xray_dialog_spec_ac_scenario() -> Scenario {
             );
         })),
         Step::Snapshot("xray-dialog-spec-ac"),
+        settle_stable("弹窗入场动画收敛（覆盖任务 pill 位置稳定）", "detail-body"),
         click_first_by_prefix("覆盖任务 pill（→ 任务详情入口）", "xr-dlg-task-"),
+        settle_dialog_closed("覆盖任务 pill 关闭弹窗"),
         settle_dialog_closed("覆盖任务 pill 关闭弹窗"),
         settle_page(PageId::SpecDetail, "覆盖任务 pill 导航切到 Spec 详情"),
         Step::ExpectState(expect_nav_spec(

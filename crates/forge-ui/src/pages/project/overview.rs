@@ -659,7 +659,7 @@ impl OverviewPage {
     }
 
     /// 规格进度分页翻页：换游标后重装配一页。
-    fn set_spec_page(&mut self, page_no: usize, cx: &mut Context<Self>) {
+    pub fn set_spec_page(&mut self, page_no: usize, cx: &mut Context<Self>) {
         self.spec_pager = self.spec_pager.with_page(page_no);
         self.reload_specs(cx);
     }
