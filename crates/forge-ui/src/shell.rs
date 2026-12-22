@@ -1335,7 +1335,11 @@ mod tests {
         studio.navigate(NavTarget::Ledger, None);
         assert_eq!(studio.nav_stack().len(), 1, "回到栈内已有层级而非追加");
         assert_eq!(studio.current, PageId::Ledger);
-        assert!(studio.pending_seed.is_some(), "仍注入 seed 以重放目标页");
+        assert_eq!(
+            studio.pending_seed.as_ref().map(|(page, _)| *page),
+            Some(PageId::Ledger),
+            "仍注入 seed 以重放目标页"
+        );
     }
 
     #[test]
