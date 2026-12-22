@@ -53,4 +53,11 @@ vendor 副本基于 crates.io `mermaid-rs-renderer 0.2.2`。每条补丁按「�
 | 测试 `dense_flowchart_keeps_mid_span_edge_reasonably_direct`（`src/layout/mod.rs`，既有） | 无断言改动——修复后由红转绿 | 阈值 2.5 不放宽；B→E 不与 D→H 相交的避让断言保持绿 |
 | diff 正本 | `.forge/spikes/mermaid-rendering/mermaid-rs-renderer/forge.4-dense-directness.diff`（Spike 产物，不入 git） | 对照上游新版本逐条重放 |
 
-注：设计输入曾指向 `clear_router_loop_channel`（post_route.rs）触发谓词推广——实测 B→E 的绕行诞生于路由器候选选择（越顶通道），D→H 布线本就未与 B→E 相交，post_route 通道平移机械无需扩展，`post_route.rs` 本补丁未改动。
+| `src/layout/flowchart/post_route.rs` `settle_flowchart_label_anchor`（新增，`build_edge_layouts` 落位前调用） | 布线/清理完成后，对标签盒与自身折线距离超过贴附阈值（12px）的边，把盒沿最近段法线拉回贴附位置（间距收至 6px，盒仍不与自身路径相交）；盒本就贴附或以底色遮线的不动 | 预留间隙的标签中心按布线前几何计算，路径经 detour/清理后中心漂离最终折线（to-tasks 图 F→G 盒-线距 75px、J→M 84px，「取舍」等标签压节点角或悬空）；不做标签避让重排（那是 plan 路径职责），只回收漂移。单测（`tests/flowchart_geometry.rs`）：`labeled_flowchart_edges_get_anchors_that_follow_the_routed_path` |
+| `src/layout/flowchart/post_route.rs` `clear_router_loop_channel`（谓词推广）、`clear_paths_through_nodes`（新增独立 pass，`edge_pipeline.rs` 在 `apply_edge_path_cleanup` 之后挂接） | 通道平移避节点的触发谓词从「成环回边」推广为「任意路径主体段穿非端点节点 rect」（入口以 `path_enters_node` 判定），迭代上限放宽到路径点数；新 pass 对全部 flowchart 边执行 | 非成环路径穿节点仅由 path_cleanup 的 tiny-cycle 用例把关，常规布线候选允许穿节点；平移机械复用 forge.3 既有实现，不新建平行机制。单测：`clear_paths_through_nodes_moves_forward_path_off_nodes` |
+| `src/layout_dump.rs` `NodeDump.rank`、`EdgeDump.label_anchor`（新增字段）；`flowchart_node_ranks`（新增） | NodeDump 补布线 rank（flowchart 图按去回边 DAG 最长路径重算）、EdgeDump 补 `label_anchor` | 几何断言的分组与锚点消费需要导出既有中间量；rank 与 `compute_ranks_subset` 在 DAG/简单环图上同构，层次/subgraph 移位场景可能偏移 |
+| `tests/flowchart_geometry.rs`（新增集成测试，夹具为 bug 5b1ebe07 的 to-tasks 流程图） | 四条几何断言：①带中心标签的边锚点在场且标签盒贴附自身折线（盒-线距 ≤16px）；②标签盒与自身折线相交段必须轴向（遮线例外）；③同 rank 节点 rank 轴基线差 ≤2px；④边折线主体段不得穿非端点节点 rect | 以几何断言守卫标签漂移与穿节点，禁 SVG 字符串子串断言；同 rank 基线与穿节点断言在当前布线下为守卫（绿），防回归 |
+| diff 正本 | `.forge/spikes/mermaid-rendering/mermaid-rs-renderer/forge.4-label-anchor-node-clearance.diff`（Spike 产物，不入 git） | 对照上游新版本逐条重放 |
+
+注 1：设计输入曾指向 `clear_router_loop_channel`（post_route.rs）触发谓词推广——实测 B→E 的绕行诞生于路由器候选选择（越顶通道），D→H 布线本就未与 B→E 相交，dense 直度面无需扩展 post_route 通道平移机械；该机械的推广最终服务于 5b1ebe07 的回边/路径穿节点面（本表第 2 行）。
+注 2：设计输入的「label_anchor 为 None 兜底补填」实测不可达——`resolve_all_label_positions` 的 movable 路径已为全部带中心标签的边落锚点，且直接吸附到路径中点会违反 layout_suite「自身路径不压自身标签盒」不变式（flowchart/basic.mmd 红）；改为对漂移盒做贴附回拉（本表第 1 行）。

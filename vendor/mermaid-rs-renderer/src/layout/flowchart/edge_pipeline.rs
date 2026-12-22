@@ -816,6 +816,13 @@ pub(in crate::layout) fn build_routed_edges(ctx: RoutedEdgeBuildContext<'_>) -> 
     }
 
     post_route::apply_edge_path_cleanup(graph, nodes, &mut routed_points, config);
+    post_route::clear_paths_through_nodes(
+        graph,
+        nodes,
+        &mut routed_points,
+        &mut route_label_plans,
+        config,
+    );
     post_route::settle_same_side_loops(
         graph,
         nodes,

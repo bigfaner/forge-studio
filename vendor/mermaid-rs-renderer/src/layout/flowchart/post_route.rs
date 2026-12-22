@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use crate::config::LayoutConfig;
 use crate::ir::{DiagramKind, Graph};
 
+use super::super::label_placement::edge_label_padding;
 use super::super::routing::is_horizontal;
 use super::super::{EdgeLayout, NodeLayout, TextBlock, resolve_edge_style};
 use super::path_cleanup::{
@@ -182,9 +183,8 @@ fn rebuild_same_side_loop(
     true
 }
 
-/// 成环回边未被同侧重建接管时（如标签中心落在两端 cross 坐标之间、或路由器
-/// stub 与主轴平行），路由器自身给出的环通道可能纵穿节点：在不破坏两端 stub
-/// 的前提下把沿主轴的通道段平移到不穿节点的候选位置，找不到则保持原路径。
+/// 路由器给出的沿主轴通道段纵穿非端点节点时（成环回边或任意前向路径），
+/// 在不破坏两端 stub 的前提下把通道段平移到不穿节点的候选位置，找不到则保持原路径。
 fn clear_router_loop_channel(
     graph: &Graph,
     nodes: &BTreeMap<String, NodeLayout>,
@@ -198,8 +198,7 @@ fn clear_router_loop_channel(
     if points.len() < 4 {
         return;
     }
-    let (start, end) = (points[0], points[points.len() - 1]);
-    if main_coord(horizontal, end) >= main_coord(horizontal, start) - 1.0 {
+    if !path_enters_node(points, nodes, horizontal, &own_node_predicate(graph, idx)) {
         return;
     }
     let own_from = &graph.edges[idx].from;
@@ -216,7 +215,7 @@ fn clear_router_loop_channel(
         })
         .map(|(_, pair)| cross_coord(horizontal, pair[0]));
     let mut relocated_to: Option<f32> = None;
-    for _ in 0..4 {
+    for _ in 0..points.len() {
         let Some((seg_idx, new_cross)) =
             find_channel_relocation(&points, nodes, horizontal, margin, &is_own)
         else {
@@ -249,6 +248,126 @@ fn clear_router_loop_channel(
 }
 
 type IsOwnNode<'a> = &'a dyn Fn(&NodeLayout) -> bool;
+
+const LABEL_BOX_PATH_HUG_CLEARANCE: f32 = 12.0;
+const LABEL_BOX_HUG_TARGET_GAP: f32 = 6.0;
+
+/// 预留间隙的中心若在布线/清理后远离最终折线（盒与路径距离超过贴附阈值），
+/// 把盒沿最近段法线拉回贴附位置（保持盒与自身路径不相交）；盒本就贴附或
+/// 以底色遮线的保持原样。
+fn settle_flowchart_label_anchor(
+    anchor: Option<(f32, f32)>,
+    label: &TextBlock,
+    points: &[(f32, f32)],
+    pad_x: f32,
+    pad_y: f32,
+) -> Option<(f32, f32)> {
+    let center = anchor?;
+    let rect = (
+        center.0 - label.width / 2.0 - pad_x,
+        center.1 - label.height / 2.0 - pad_y,
+        label.width + 2.0 * pad_x,
+        label.height + 2.0 * pad_y,
+    );
+    let (mut nearest_gap, mut nearest_segment) = (f32::MAX, None);
+    for segment in points.windows(2) {
+        let gap = segment_rect_distance(segment[0], segment[1], rect);
+        if gap < nearest_gap {
+            nearest_gap = gap;
+            nearest_segment = Some((segment[0], segment[1]));
+        }
+    }
+    if nearest_gap <= LABEL_BOX_PATH_HUG_CLEARANCE {
+        return Some(center);
+    }
+    let Some((a, b)) = nearest_segment else {
+        return Some(center);
+    };
+    let horizontal_segment = (b.1 - a.1).abs() <= (b.0 - a.0).abs();
+    let nearest = nearest_point_on_segment(center, a, b);
+    let mut moved = center;
+    if horizontal_segment {
+        let sign = (center.1 - nearest.1).signum().max(1.0);
+        moved.1 = nearest.1 + sign * (label.height / 2.0 + pad_y + LABEL_BOX_HUG_TARGET_GAP);
+    } else {
+        let sign = (center.0 - nearest.0).signum().max(1.0);
+        moved.0 = nearest.0 + sign * (label.width / 2.0 + pad_x + LABEL_BOX_HUG_TARGET_GAP);
+    }
+    Some(moved)
+}
+
+fn segment_rect_distance(a: (f32, f32), b: (f32, f32), rect: (f32, f32, f32, f32)) -> f32 {
+    if segment_intersects_rect(a, b, rect) {
+        return 0.0;
+    }
+    let corner_dist = [
+        (rect.0, rect.1),
+        (rect.0 + rect.2, rect.1),
+        (rect.0, rect.1 + rect.3),
+        (rect.0 + rect.2, rect.1 + rect.3),
+    ]
+    .into_iter()
+    .map(|corner| point_segment_distance(corner, a, b))
+    .fold(f32::MAX, f32::min);
+    let endpoint_dist = [a, b]
+        .into_iter()
+        .map(|p| point_rect_distance(p, rect))
+        .fold(f32::MAX, f32::min);
+    corner_dist.min(endpoint_dist)
+}
+
+fn nearest_point_on_segment(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> (f32, f32) {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 <= 1e-6 {
+        0.0
+    } else {
+        (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0)
+    };
+    (a.0 + dx * t, a.1 + dy * t)
+}
+
+fn point_segment_distance(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
+    let nearest = nearest_point_on_segment(p, a, b);
+    ((p.0 - nearest.0).powi(2) + (p.1 - nearest.1).powi(2)).sqrt()
+}
+
+fn point_rect_distance(p: (f32, f32), rect: (f32, f32, f32, f32)) -> f32 {
+    let clamp_x = p.0.clamp(rect.0, rect.0 + rect.2);
+    let clamp_y = p.1.clamp(rect.1, rect.1 + rect.3);
+    ((p.0 - clamp_x).powi(2) + (p.1 - clamp_y).powi(2)).sqrt()
+}
+
+fn own_node_predicate(graph: &Graph, idx: usize) -> impl Fn(&NodeLayout) -> bool + '_ {
+    let own_from = &graph.edges[idx].from;
+    let own_to = &graph.edges[idx].to;
+    move |node: &NodeLayout| node.id == *own_from || node.id == *own_to
+}
+
+pub(super) fn clear_paths_through_nodes(
+    graph: &Graph,
+    nodes: &BTreeMap<String, NodeLayout>,
+    routed_points: &mut [Vec<(f32, f32)>],
+    route_label_plans: &mut [Option<RouteLabelPlan>],
+    config: &LayoutConfig,
+) {
+    if graph.kind != DiagramKind::Flowchart {
+        return;
+    }
+    let horizontal = is_horizontal(graph.direction);
+    let margin = (config.node_spacing * 0.35).max(14.0);
+    for idx in 0..graph.edges.len() {
+        clear_router_loop_channel(
+            graph,
+            nodes,
+            routed_points,
+            route_label_plans,
+            idx,
+            horizontal,
+            margin,
+        );
+    }
+}
 
 fn find_channel_relocation(
     points: &[(f32, f32)],
@@ -405,6 +524,21 @@ pub(in crate::layout) fn build_edge_layouts(
                 override_style.label_color = Some(config.requirement.edge_label_color.clone());
             }
         }
+        let mut anchor = label_anchors[idx];
+        if graph.kind == DiagramKind::Flowchart
+            && label
+                .as_ref()
+                .is_some_and(|label| label.width > 0.0 && label.height > 0.0)
+        {
+            let (pad_x, pad_y) = edge_label_padding(graph.kind, config);
+            anchor = settle_flowchart_label_anchor(
+                anchor,
+                label.as_ref().unwrap(),
+                &routed_points[idx],
+                pad_x,
+                pad_y,
+            );
+        }
         edges.push(EdgeLayout {
             from: edge.from.clone(),
             to: edge.to.clone(),
@@ -421,7 +555,7 @@ pub(in crate::layout) fn build_edge_layouts(
             end_decoration: edge.end_decoration,
             style: edge.style,
             override_style,
-            label_anchor: label_anchors[idx],
+            label_anchor: anchor,
             start_label_anchor: None,
             end_label_anchor: None,
         });
@@ -433,7 +567,7 @@ pub(in crate::layout) fn build_edge_layouts(
 mod tests {
     use std::collections::BTreeMap;
 
-    use super::{RouteLabelPlan, settle_same_side_loops};
+    use super::{RouteLabelPlan, clear_paths_through_nodes, settle_same_side_loops};
     use crate::config::LayoutConfig;
     use crate::ir::{DiagramKind, Direction, EdgeStyle, Graph, NodeShape};
     use crate::layout::flowchart::post_route::build_edge_layouts;
@@ -648,6 +782,40 @@ mod tests {
         let (inner, outer) = (points[0][1].1, points[1][1].1);
         assert_eq!(inner, 50.0);
         assert!(outer >= inner + 14.0);
+    }
+
+    #[test]
+    fn clear_paths_through_nodes_moves_forward_path_off_nodes() {
+        let mut nodes = BTreeMap::new();
+        nodes.insert("A".to_string(), node("A", 0.0, 0.0, 40.0, 30.0));
+        nodes.insert("B".to_string(), node("B", 0.0, 200.0, 40.0, 30.0));
+        nodes.insert("M".to_string(), node("M", 10.0, 90.0, 20.0, 30.0));
+        let original = vec![
+            (20.0, 30.0),
+            (20.0, 60.0),
+            (20.0, 160.0),
+            (60.0, 160.0),
+            (60.0, 200.0),
+        ];
+        let mut points = vec![original.clone()];
+        let mut plans = vec![None];
+        let mut graph = loop_graph(Direction::TopDown);
+        graph.edges[0].from = "A".to_string();
+        graph.edges[0].to = "B".to_string();
+        clear_paths_through_nodes(
+            &graph,
+            &nodes,
+            &mut points,
+            &mut plans,
+            &LayoutConfig::default(),
+        );
+        let channel = points[0][2].0;
+        assert!(
+            channel <= 9.0 || channel >= 31.0,
+            "前向路径主体段应平移避开 M 节点：{channel}"
+        );
+        assert_eq!(points[0][0], original[0], "起点 stub 不应变");
+        assert_eq!(points[0][4], original[4], "终点 stub 不应变");
     }
 
     #[test]
