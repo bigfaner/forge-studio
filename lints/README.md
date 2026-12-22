@@ -88,6 +88,15 @@ cargo install --locked ast-grep cargo-deny cargo-machete cargo-hack
 - **守卫面**：`crates/forge-ui/src/**` 与 `crates/forge-ui/tests/**`；文件级判定——同文件出现 `TreeRailState::new(TreeRailModel::default(` 字面构造，则同文件必须出现 `.set_model(` 换入真实模型（占位装配后必须 set_model，否则左树停在空默认模型上）。
 - **已知漏报面（review 兜底）**：非 default 的字面构造（`TreeRailModel { .., ..Default::default() }` 内联传入）不命中；同文件出现任意接收者的 `.set_model(` 即视为满足，receiver 不是 `TreeRailState` 时守卫不区分。
 
+## 源码规则登记：`forge-ui-no-hardcoded-path-separator`
+
+规则文件 `lints/rules/forge-ui-no-hardcoded-path-separator.yml`，正反用例在 `lints/rule-tests/forge-ui-no-hardcoded-path-separator-test.yml`。
+
+- **守卫面**：`crates/forge-ui/src/**` 与 `crates/forge-ui/tests/visual/**`；三类形态——`.join("…/…")` / `.join("…\…")`（join 参数含分隔符字面量，多段应逐段 join）、`.replace('\\', …)` / `.replace('/', …)`（分隔符改写，显示侧统一 `Path::display`）、`.split('/')` / `.split("\\")`（按分隔符切路径，改用 Path 结构化 API）。
+- **文字约定（规则不覆盖）**：路径语境的 `contains` 无法静态判型，不入规则——路径拼接一律 `PathBuf::join` 逐段、显示一律 `Path::display`，`contains` 判断用 `Path::starts_with` / `ends_with` 等结构化 API。
+- **已知误报面（已接受取舍）**：非路径串（SQL、URL 等以 `/` 为业务分隔符）的 `.split('/')` 同样会被报——路径性无法静态判型，此类代码经变量传入分隔符（如 `split_once`）或改用结构化 API 绕开字面量形态；边界例固化在 rule-test 中。字符串字面量内的 `\n` 等转义序列不作分隔符计（规则按成对 `\\` 判定反斜杠）。
+- **已登记豁免**：`crates/forge-ui/src/skills_page.rs` 两处 `// ast-grep-ignore`（文件树 `FileNode.rel` 与 `sync_file_tree` 的 active 归一）——元素 id / 树选中 id 归一为斜杠形以保跨平台稳定并供走查断言命中，非显示面与拼接面；豁免带理由、可随代码演进收口。
+
 ## 检查项登记：`commit-msg`（提交信息归属键）
 
 forge-lints 的 `commit-msg <msgfile>` 子命令对提交信息首行做归属键校验：`<type>(<owner>)!: <subject>` 或任务卡简写 `<slug>/<local_id>: <subject>`；type 固定枚举，owner 六类（文档域保留字、工程事务保留字、crate、spec、任务卡、Spike）按固定判定顺序逐段校验，`Revert "`、`Merge `、`fixup! `、`squash! `、`amend! `前缀放行，其余拒绝（fail-closed）。正反用例在 `lints/tests/`，随 `cargo gate` 跑（不依赖 sh）。钩子薄壳在 `githooks/commit-msg`，配置与规范全文见 `githooks/README.md`；`githooks/` 与本子命令列入根 `AGENTS.md` 受保护清单。

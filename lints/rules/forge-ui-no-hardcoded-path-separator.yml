@@ -1,0 +1,54 @@
+id: forge-ui-no-hardcoded-path-separator
+language: Rust
+severity: error
+files:
+  - "crates/forge-ui/src/**/*.rs"
+  - "crates/forge-ui/tests/visual/**/*.rs"
+message: "forge-ui 禁止硬编码路径分隔符（join 参数含 / 或 \\、replace/split 以分隔符改写或切分）"
+note: |
+  修复：路径拼接一律 PathBuf::join 逐段传入独立组件，不写含分隔符的字符串字面量；
+  切分路径用 Path::file_name / parent / components 等结构化 API；
+  显示侧统一经 Path::display 取 OS 原生分隔符，不做 .replace('\\', "/") 类改写。
+  路径语境无法静态判型：非路径串（SQL、URL 等以 / 为业务分隔符）的 split('/') 会被误报，
+  属已登记取舍——此类代码改用 Path 结构化 API 或经变量传入分隔符绕开字面量形态。
+rule:
+  any:
+    # ① .join("a/b") / .join("a\\b")：join 参数含分隔符字面量，应逐段 join；
+    #    反斜杠仅认成对出现的转义反斜杠（"a\\b"），不把 "\n" 等转义序列当分隔符
+    - pattern: $OBJ.join($ARG)
+      has:
+        field: arguments
+        kind: arguments
+        has:
+          kind: string_literal
+          regex: '^"[^"]*[/][^"]*"$|^"[^"]*\\\\[^"]*"$'
+    # ② .replace('\\', ..) / .replace('/', ..)：分隔符改写
+    - pattern: $OBJ.replace($SEP, $NEW)
+      has:
+        field: arguments
+        kind: arguments
+        has:
+          kind: char_literal
+          regex: "^'/'$|^'\\\\\\\\'$"
+    - pattern: $OBJ.replace($SEP, $NEW)
+      has:
+        field: arguments
+        kind: arguments
+        has:
+          kind: string_literal
+          regex: '^"\\\\\\""$|^"/"$'
+    # ③ .split('/') / .split("\\")：按分隔符切路径
+    - pattern: $OBJ.split($SEP)
+      has:
+        field: arguments
+        kind: arguments
+        has:
+          kind: char_literal
+          regex: "^'/'$|^'\\\\\\\\'$"
+    - pattern: $OBJ.split($SEP)
+      has:
+        field: arguments
+        kind: arguments
+        has:
+          kind: string_literal
+          regex: '^["][\\\\/]+["]$|^["][/]+["]$'

@@ -1,0 +1,56 @@
+id: forge-ui-no-hardcoded-path-separator
+valid:
+  # 逐段 join 是正确写法，不报
+  - |
+    fn ok(forge_dir: &Path, slug: &str) -> PathBuf {
+        forge_dir.join(".forge").join("specs").join(slug).join("spec.md")
+    }
+  # Path::display 取 OS 原生分隔符，是显示侧唯一口径，不报
+  - |
+    fn ok(rel: &Path) -> String { rel.display().to_string() }
+  # join 单段组件（不含分隔符）不报
+  - |
+    fn ok(root: &Path) -> PathBuf { root.join("specs") }
+  # replace 非分隔符字面量不报
+  - |
+    fn ok(s: &str) -> String { s.replace('_', "-") }
+  # split 非分隔符字面量不报
+  - |
+    fn ok(csv: &str) -> Vec<&str> { csv.split(',').collect() }
+invalid:
+  # ① join 参数含 '/' 字面量（应逐段 join）
+  - |
+    fn bad(forge_dir: &Path) -> PathBuf {
+        forge_dir.join(".forge/specs")
+    }
+  # ① join 参数含 '\\' 字面量
+  - |
+    fn bad(home: &Path) -> PathBuf { home.join("data\\forge") }
+  # ① join 参数含 '/' 且多段（更应逐段 join）
+  - |
+    fn bad(root: &Path, slug: &str) -> PathBuf { root.join(".forge/specs/").join(slug) }
+  # ② replace('\\', '/') 分隔符改写
+  - |
+    fn bad(rel: &str) -> String { rel.replace('\\', "/") }
+  # ② replace('/', '\\') 反向改写
+  - |
+    fn bad(rel: &str) -> String { rel.replace('/', "\\") }
+  # ② replace 字符串形式分隔符
+  - |
+    fn bad(rel: &str) -> String { rel.replace("/", "\\") }
+  # ③ split('/') 切路径
+  - |
+    fn bad(p: &str) -> Vec<&str> { p.split('/').collect() }
+  # ③ split("\\") 切 Windows 路径
+  - |
+    fn bad(p: &str) -> Vec<&str> { p.split("\\").collect() }
+  # ③ split char 字面量反斜杠
+  - |
+    fn bad(p: &str) -> Vec<&str> { p.split('\\').collect() }
+  # 边界取舍：SQL 语境按 '/' 切分是业务分隔符、非路径，规则无法静态判型仍会报——
+  # 登记为已接受误报面，此类代码经变量传分隔符或改用结构化 API 绕开字面量形态
+  - |
+    fn bad(sql: &str) -> Vec<&str> { sql.split('/').collect() }
+  # 边界取舍：URL 语境按 '/' 切分同理
+  - |
+    fn bad(url: &str) -> Vec<&str> { url.split('/').collect() }
