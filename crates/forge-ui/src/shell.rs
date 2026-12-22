@@ -606,8 +606,9 @@ impl Studio {
                     .test_support(),
             )
             .when(badge > 0, |this| {
+                let right = badge_label_end_inset(badge);
                 this.child(
-                    div().absolute().top(px(0.)).right(px(-2.)).child(
+                    div().absolute().top(px(0.)).right(right).child(
                         Badge::new()
                             .count(badge)
                             .max(99)
@@ -721,7 +722,7 @@ impl Studio {
                     .on_click(cx.listener(move |studio, _, _, _| studio.open_page(page)));
                 let entry_badge = group_badge(group.group, badge);
                 if entry_badge > 0 {
-                    item = item.suffix(move |_, _| nav_badge(entry_badge));
+                    item = item.suffix(move |_, _| nav_badge_suffix(entry_badge));
                 }
                 if group.group == PageGroup::Project {
                     project_menu = project_menu.child(item);
@@ -1026,6 +1027,48 @@ fn nav_badge(count: usize) -> Badge {
         .max(99)
         .color(dot_color(DOT_AMBER))
         .small()
+}
+
+/// Badge 计数徽标的字符位数（>99 显示 `99+`，3 位）。
+fn badge_label_len(count: usize) -> usize {
+    if count > 99 {
+        3
+    } else {
+        count.to_string().len()
+    }
+}
+
+/// 计数徽标自锚点右缘向右溢出 4px/位（Badge `inset_e` 负值）。徽标锚点按
+/// 位数左移该量：折叠栏里右缘恒在钮缘外 2px、不出 48px 栏；展开侧栏菜单行
+/// `p_2` + `overflow_x_hidden` 下，右缘距行边界恒 6px（8px 行内边距 − 2px）。
+fn badge_label_end_inset(count: usize) -> Pixels {
+    #[expect(clippy::cast_precision_loss, reason = "徽标位数 ≤3，f32 精度足够")]
+    let digits = badge_label_len(count) as f32;
+    px(4. * digits - 2.)
+}
+
+/// 展开侧栏菜单行的待裁决徽标 suffix：容器留位、可被走查 `find` 命中。
+fn nav_badge_suffix(count: usize) -> AnyElement {
+    div()
+        .id("nav-badge")
+        .test_support()
+        .pr(badge_label_end_inset(count))
+        .child(nav_badge(count))
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod nav_badge_tests {
+    use gpui_kit::px;
+
+    use super::badge_label_end_inset;
+
+    #[test]
+    fn badge_end_inset_compensates_digits() {
+        assert_eq!(badge_label_end_inset(9), px(2.));
+        assert_eq!(badge_label_end_inset(12), px(6.));
+        assert_eq!(badge_label_end_inset(100), px(10.));
+    }
 }
 
 /// `Sidebar` 内容只收 `SidebarItem`：菜单与组分隔线打包成单一项型注入。
