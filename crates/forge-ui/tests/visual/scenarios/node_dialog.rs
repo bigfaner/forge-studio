@@ -1,7 +1,14 @@
-//! 节点详情弹窗两型（ui-usage §3.4）与修订记录卡（§3.3）走查。
+//! 节点详情弹窗两型（ui-usage §3.4）与修订记录卡（§3.3）走查；
+//! 里程碑摘要弹窗（ui-usage §5，标识 M{seq} / brief / 模块 AC / 承接产品 AC /
+//! 挂接 Spec 直挂并集与空态入口）经透视页真实夹具驱动。
 
-use super::support::{click, find_last, scenario, scenario_at, WALKTHROUGH_SIZE};
+use super::support::{assert_no_uuid, click, find_last, scenario, scenario_at, WALKTHROUGH_SIZE};
 
+use super::xray::{
+    RM_B_SLUG, XRAY_SIZE, anchor, click_card_head, full_text, named, open_xray, seg_index_of,
+    settle_dialog, settle_dialog_closed,
+};
+use forge_ui::pages::NavTarget;
 use gpui_kit::AppContext as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
@@ -369,6 +376,141 @@ fn history_card_scenario() -> Scenario {
     )
 }
 
+/// 分段正区块观察文本（`detail-section-{ix}` 上的 test_text 观察缝）。
+fn section_text(window: &Window, ix: usize) -> String {
+    gpui_kit::base::test_support::texts(window)
+        .into_iter()
+        .filter(gpui_kit::base::test_support::TextSnapshot::visible)
+        .filter(|text| {
+            text.path()
+                .iter()
+                .any(|id| id.to_string() == format!("detail-section-{ix}"))
+        })
+        .map(|text| text.text().to_owned())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// 里程碑摘要弹窗（ui-usage §5，AC 866fede5）：标识 M{seq}（与树序同源）、
+/// brief 段、模块 AC 列表段（序号 + 文本 + 达标点）、承接产品 AC 段（序号 +
+/// 文本）、挂接 Spec pill；切路线图乙后空挂接显示「尚未挂接」+「进入里程碑」
+/// 操作入口并真实导航。
+#[expect(clippy::too_many_lines, reason = "有挂接 / 空挂接两态编排与导航断言同场景")]
+fn milestone_dialog_identity_scenario() -> Scenario {
+    let mut steps = open_xray("生产写径构造透视夹具（幂等）");
+    steps.extend(vec![
+        click_card_head("里程碑甲卡头（→ 里程碑摘要弹窗）", "xr-node-1000000"),
+        settle_dialog("里程碑摘要弹窗入场"),
+        Step::ExpectState(Box::new(|_, window, _| {
+            let text = full_text(window);
+            assert!(
+                text.contains("M1"),
+                "标识行应显示树序同源的 M{{seq}}（M1），快照文本：{text}"
+            );
+            assert!(
+                text.contains("透视走查里程碑甲简报"),
+                "brief 段应显示里程碑简报，快照文本：{text}"
+            );
+            assert!(
+                text.contains("1. 透视模块判据 · 待达标"),
+                "模块 AC 列表段应含序号 + 文本 + 达标点，快照文本：{text}"
+            );
+            assert!(
+                section_text(window, 1).contains("1. 透视模块判据"),
+                "承接产品 AC 段应为 address 解析出的产品 AC（序号 + 文本），实测 {:?}",
+                section_text(window, 1)
+            );
+            assert!(
+                find_last(window, "xr-dlg-spec-xr-spec-00").is_some(),
+                "挂接 Spec pill（模块 AC 推导）应在场"
+            );
+            assert!(
+                !text.contains("尚未挂接"),
+                "有挂接时不应出现空态文案，快照文本：{text}"
+            );
+            assert_no_uuid(&text);
+        })),
+        Step::Snapshot("milestone-dialog-identity"),
+        Step::Act {
+            describe: "关闭里程碑摘要弹窗",
+            action: Box::new(|_, window, cx| window.close_all_dialogs(cx)),
+        },
+        settle_dialog_closed("里程碑摘要弹窗关闭收敛"),
+        Step::Act {
+            describe: "点击 Segmented 切到路线图乙（空挂接里程碑所在）",
+            action: Box::new(|studio, window, cx| {
+                let ix = seg_index_of(studio, cx, RM_B_SLUG);
+                let tab = window
+                    .within(named("xr-roadmap-seg"))
+                    .find(ElementId::Integer(ix as u64))
+                    .bounds();
+                crate::harness::click(window, &crate::harness::Anchor::At(tab.center()), cx);
+            }),
+        },
+        settle_when("切换后路线图乙读面收敛（active + 图均已换）", |studio, _, cx| {
+            let view = super::support::page_of(studio, forge_ui::pages::PageId::RoadmapXray);
+            view.downcast::<forge_ui::pages::project::roadmap_xray::RoadmapXrayPage>()
+                .is_ok_and(|page| {
+                    let state = page.read(cx);
+                    state.xray().active_roadmap == RM_B_SLUG
+                        && state
+                            .xray()
+                            .graph
+                            .as_ref()
+                            .is_some_and(|graph| graph.data.milestones.len() == 1)
+                })
+        }),
+        click_card_head("路线图乙里程碑卡头（→ 摘要弹窗）", "xr-node-1000000"),
+        settle_dialog("路线图乙里程碑摘要弹窗入场"),
+        Step::ExpectState(Box::new(|_, window, _| {
+            let text = full_text(window);
+            assert!(
+                text.contains("M1"),
+                "路线图乙首里程碑标识应为 M1，快照文本：{text}"
+            );
+            assert!(
+                text.contains("尚未挂接"),
+                "空挂接应显示「尚未挂接」，快照文本：{text}"
+            );
+            assert!(
+                section_text(window, 0).contains("本里程碑暂无模块 AC"),
+                "空模块 AC 列表段应显示中性空态文案，实测 {:?}",
+                section_text(window, 0)
+            );
+            let entry = find_last(window, "xr-dlg-hook-enter")
+                .expect("空挂接应给「进入里程碑」操作入口");
+            assert!(entry.size.width > px(0.), "操作入口应可见");
+            assert!(
+                find_last(window, "xr-dlg-spec-xr-spec-00").is_none(),
+                "空挂接不应渲染任何 Spec pill"
+            );
+            assert_no_uuid(&text);
+        })),
+        Step::Snapshot("milestone-dialog-empty-hook"),
+        click("空挂接操作入口「进入里程碑」", anchor("xr-dlg-hook-enter")),
+        Step::Settle {
+            describe: "操作入口导航切到里程碑视图",
+            until: Box::new(|studio, _, _| {
+                studio.nav_stack().last().is_some_and(|top| {
+                    matches!(top, NavTarget::Milestone { roadmap, .. } if roadmap == RM_B_SLUG)
+                })
+            }),
+        },
+        Step::ExpectState(Box::new(|studio, _, _| {
+            let top = studio.nav_stack().last().expect("导航栈应非空");
+            assert!(
+                matches!(top, NavTarget::Milestone { roadmap, .. } if roadmap == RM_B_SLUG),
+                "空挂接入口应发 NavTarget::Milestone{{roadmap: {RM_B_SLUG}}}，栈顶 {top:?}"
+            );
+        })),
+    ]);
+    scenario_at(XRAY_SIZE, "milestone-dialog-identity", steps)
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
-    vec![detail_dialog_scenario(), history_card_scenario()]
+    vec![
+        detail_dialog_scenario(),
+        milestone_dialog_identity_scenario(),
+        history_card_scenario(),
+    ]
 }

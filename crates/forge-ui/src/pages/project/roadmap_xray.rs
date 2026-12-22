@@ -501,26 +501,105 @@ fn node_dialog(
                 .filter(|module| module.met)
                 .count();
             let holders = unique_of(milestone.module_acs.iter().map(|module| &module.address));
-            let spec_pills = unique_of(
+            // 挂接 Spec = 里程碑直接挂接（spec.milestone_id）∪ 模块 AC 推导。
+            let hooked = unique_of(
+                data.specs
+                    .iter()
+                    .filter(|spec| spec.milestone_id.as_deref() == Some(milestone.id.as_str()))
+                    .map(|spec| &spec.slug)
+                    .chain(
+                        milestone
+                            .module_acs
+                            .iter()
+                            .flat_map(|module| &module.spec_slugs),
+                    ),
+            );
+            let spec_pills: Vec<DetailPill> = if hooked.is_empty() {
+                vec![
+                    DetailPill {
+                        id: "xr-dlg-hook-empty".into(),
+                        variant: PillVariant::Gray,
+                        label: "尚未挂接".into(),
+                        on_click: None,
+                    },
+                    enter_pill(
+                        "xr-dlg-hook-enter".to_owned(),
+                        "进入里程碑".to_owned(),
+                        page,
+                        {
+                            let roadmap = data.roadmap.slug.clone();
+                            let milestone_id = milestone.id.clone();
+                            move |_, window, cx| {
+                                window.close_dialog(cx);
+                                cx.emit(NavEvent {
+                                    target: NavTarget::Milestone {
+                                        roadmap: roadmap.clone(),
+                                        id: milestone_id.clone(),
+                                    },
+                                    selection: None,
+                                });
+                            }
+                        },
+                    ),
+                ]
+            } else {
+                hooked
+                    .iter()
+                    .map(|slug| {
+                        enter_pill(format!("xr-dlg-spec-{slug}"), slug.clone(), page, {
+                            let slug = slug.clone();
+                            move |page, window, cx| page.open_spec_by_slug(&slug, window, cx)
+                        })
+                    })
+                    .collect()
+            };
+            // 模块 AC 列表段：序号 + 文本 + 达标点；承接产品 AC 段：address 解析
+            // 到产品 AC 的序号 + 文本，悬空引用整行不渲染。
+            let module_md = if milestone.module_acs.is_empty() {
+                "本里程碑暂无模块 AC".to_owned()
+            } else {
                 milestone
                     .module_acs
                     .iter()
-                    .flat_map(|module| &module.spec_slugs),
-            )
-            .into_iter()
-            .map(|slug| {
-                enter_pill(format!("xr-dlg-spec-{slug}"), slug.clone(), page, {
-                    move |page, window, cx| page.open_spec_by_slug(&slug, window, cx)
+                    .enumerate()
+                    .map(|(index, module)| {
+                        format!("{}. {} · {}", index + 1, module.text, met_word(module.met))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+            };
+            let addressed: Vec<String> = milestone
+                .module_acs
+                .iter()
+                .filter_map(|module| {
+                    data.roadmap
+                        .product_acs
+                        .iter()
+                        .position(|ac| ac.id == module.address)
+                        .map(|position| {
+                            format!(
+                                "{}. {}",
+                                position + 1,
+                                data.roadmap.product_acs[position].text
+                            )
+                        })
                 })
-            })
-            .collect();
+                .collect();
+            let addressed_md = if addressed.is_empty() {
+                "—".to_owned()
+            } else {
+                addressed.join("\n\n")
+            };
             DetailDialogData {
                 headline: None,
                 status: None,
-                sections: Vec::new(),
                 title: milestone.title.clone().into(),
                 badge: Some(objective_word(&milestone.status)),
-                desc: None,
+                desc: milestone
+                    .brief
+                    .as_deref()
+                    .filter(|brief| !brief.trim().is_empty())
+                    .map(SharedString::from),
                 kind: stacked,
                 rows: vec![
                     DetailRow::text("标识", format!("M{}", ix + 1)),
@@ -530,6 +609,10 @@ fn node_dialog(
                         label: "挂接 Spec".into(),
                         value: crate::common::dialogs::DetailValue::Pills(spec_pills),
                     },
+                ],
+                sections: vec![
+                    ("模块 AC".into(), module_md.into()),
+                    ("承接产品 AC".into(), addressed_md.into()),
                 ],
                 markdown: None,
                 action: Some(nav_action(

@@ -9,6 +9,7 @@ use std::sync::Arc;
 use crate::common::widgets::PillVariant;
 use forge_project::{BugRow, BugStatus};
 
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::base::text::{TextView, TextViewState};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -796,6 +797,7 @@ fn bold_line(id: &'static str, text: SharedString, cx: &App) -> AnyElement {
     div()
         .id(id)
         .test_support()
+        .test_text(text.clone())
         .text_size(px(13.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(cx.theme().foreground)
@@ -803,11 +805,13 @@ fn bold_line(id: &'static str, text: SharedString, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// 分段正区块（标题 + markdown），走查按 `detail-section-*` 锚定。
+/// 分段正区块（标题 + markdown），走查按 `detail-section-*` 锚定；
+/// markdown 源文本经 `test_text` 注册为观察缝（渲染文本断言统一取材）。
 fn section_block(ix: usize, title: &SharedString, markdown: &str, cx: &App) -> AnyElement {
     v_flex()
         .id(SharedString::from(format!("detail-section-{ix}")))
         .test_support()
+        .test_text(markdown.to_owned())
         .w_full()
         .gap(px(6.))
         .child(
@@ -913,6 +917,16 @@ pub fn detail_dialog(data: &DetailDialogData, _window: &mut Window, cx: &mut App
                 .id(SharedString::from(format!("detail-value-{ix}")))
                 .test_support()
                 .child(row.value.element(ix, cx));
+            // 观察缝：Text 值与 pill 标签注册观察文本（Link 等回调值由元素 id 断言）。
+            let value = value.test_text(match &row.value {
+                DetailValue::Text(text) => text.to_string(),
+                DetailValue::Pills(pills) => pills
+                    .iter()
+                    .map(|pill| pill.label.to_string())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                _ => String::new(),
+            });
             let value = if stacked {
                 value.whitespace_nowrap()
             } else {

@@ -116,6 +116,7 @@ struct RoadmapRow {
 struct MilestoneRow {
     id: String,
     title: String,
+    brief: Option<String>,
     status: String,
     ac_entries: Vec<AcEntry>,
 }
@@ -176,7 +177,7 @@ fn load_roadmap(conn: &Connection, roadmap_slug: &str) -> Result<RoadmapRow, Rea
 
 fn load_milestones(conn: &Connection, roadmap_id: &str) -> Result<Vec<MilestoneRow>, ReadError> {
     let mut statement = conn.prepare(
-        "SELECT id, title, milestone_status, ac_json FROM spec_milestones
+        "SELECT id, title, brief, milestone_status, ac_json FROM spec_milestones
          WHERE roadmap_id = ?1 ORDER BY seq ASC",
     )?;
     let rows = statement
@@ -184,17 +185,19 @@ fn load_milestones(conn: &Connection, roadmap_id: &str) -> Result<Vec<MilestoneR
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(2)?,
                 row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
     rows.into_iter()
-        .map(|(id, title, status, ac_json)| {
+        .map(|(id, title, brief, status, ac_json)| {
             Ok(MilestoneRow {
                 ac_entries: parse_ac_entries(&ac_json, "spec_milestones.ac_json")?,
                 id,
                 title,
+                brief,
                 status,
             })
         })
@@ -276,6 +279,7 @@ fn milestone_xray(
         id: milestone.id.clone(),
         title: milestone.title.clone(),
         status: milestone.status.clone(),
+        brief: milestone.brief.clone(),
         module_acs,
     }
 }

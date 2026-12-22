@@ -50,7 +50,7 @@ pub(super) const XRAY_SIZE: Size<Pixels> = Size {
 
 pub(super) const PROJECT_KEY: &str = "";
 pub(super) const RM_SLUG: &str = "xr-rm";
-const RM_B_SLUG: &str = "xr-rm-b";
+pub(super) const RM_B_SLUG: &str = "xr-rm-b";
 const MODULE_CRITERION: &str = "透视模块判据";
 /// Spec 列夹具规模：> NODE_BATCH(20) 触发列窗口与「展开更多」。
 const SPEC_COUNT: usize = 25;
@@ -106,7 +106,7 @@ fn build_fixture() {
             &CreateMilestoneInput {
                 roadmap_id: roadmap.id.clone(),
                 title: "透视走查里程碑甲".to_owned(),
-                brief: None,
+                brief: Some("透视走查里程碑甲简报：承接透视产品判据一。".to_owned()),
                 ac_entries: Some(vec![forge_spec::milestone::AcEntryInput {
                     id: Some("M1-AC1".to_owned()),
                     criterion: MODULE_CRITERION.to_owned(),
@@ -315,7 +315,11 @@ fn spec_card_count(window: &Window) -> usize {
 }
 
 /// Segmented 中 slug 的 tab 序（页头候选 = 左树序，未完成在前，不假设固定下标）。
-fn seg_index_of(studio: &gpui_kit::Entity<forge_ui::Studio>, cx: &gpui_kit::App, slug: &str) -> usize {
+pub(super) fn seg_index_of(
+    studio: &gpui_kit::Entity<forge_ui::Studio>,
+    cx: &gpui_kit::App,
+    slug: &str,
+) -> usize {
     let view = crate::scenarios::support::page_of(studio.read(cx), PageId::RoadmapXray);
     let page = view
         .downcast::<forge_ui::pages::project::roadmap_xray::RoadmapXrayPage>()
@@ -543,7 +547,7 @@ pub(super) fn park_pointer() -> Step {
     }
 }
 
-fn open_xray(describe: &'static str) -> Vec<Step> {
+pub(super) fn open_xray(describe: &'static str) -> Vec<Step> {
     vec![
         Step::Act {
             describe,
@@ -890,19 +894,19 @@ fn count_by_prefix(window: &Window, prefix: &str) -> usize {
         .count()
 }
 
-fn settle_dialog(describe: &'static str) -> Step {
+pub(super) fn settle_dialog(describe: &'static str) -> Step {
     settle_when(describe, |_, window, _| {
         find_last(window, "detail-body").is_some()
     })
 }
 
-fn settle_dialog_closed(describe: &'static str) -> Step {
+pub(super) fn settle_dialog_closed(describe: &'static str) -> Step {
     settle_when(describe, |_, window, _| {
         find_last(window, "detail-body").is_none()
     })
 }
 
-fn click_card_head(describe: &'static str, id: &'static str) -> Step {
+pub(super) fn click_card_head(describe: &'static str, id: &'static str) -> Step {
     Step::Act {
         describe,
         action: Box::new(move |_, window, cx| {
@@ -1441,7 +1445,7 @@ fn ensure_dangling_task() {
 
 /// 页面快照全文本：可见文本快照 + 全部可见元素 label（page_text 在画布页稀疏，
 /// 以元素 label 补全——tree_rail 同款口径），供 assert_no_uuid 使用。
-fn full_text(window: &Window) -> String {
+pub(super) fn full_text(window: &Window) -> String {
     let mut text = page_text(window);
     for element in window.elements() {
         if !gpui_kit::test::ElementSnapshot::visible(&element) {

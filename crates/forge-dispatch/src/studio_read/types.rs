@@ -389,6 +389,7 @@ pub struct MilestoneXray {
     pub id: String,
     pub title: String,
     pub status: String,
+    pub brief: Option<String>,
     pub module_acs: Vec<ModuleAc>,
 }
 
