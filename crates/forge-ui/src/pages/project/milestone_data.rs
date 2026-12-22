@@ -10,7 +10,7 @@ use forge_dispatch::studio_read::{
 pub use crate::common::highlight::EdgeStatus;
 use crate::common::highlight::{Edge, Kinship, NodeId};
 use crate::pages::project::overview_data::LoadFailure;
-use crate::pages::project::xray_data::COLUMN_STRIDE;
+use crate::pages::project::xray_data::{COLUMN_STRIDE, edge_status};
 use crate::studio_read::SharedReader;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -139,13 +139,5 @@ pub fn assemble(data: &MilestoneView) -> MilestoneBundle {
         history: data.history.clone(),
         edges,
         kinship: Kinship::new(parent_of),
-    }
-}
-
-const fn edge_status(met: bool) -> EdgeStatus {
-    if met {
-        EdgeStatus::Completed
-    } else {
-        EdgeStatus::Other
     }
 }

@@ -5,7 +5,7 @@
 //! shell-common）；节点点击 → 摘要弹窗（§3）与「进入…」NavTarget 在本文件装配。
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -14,17 +14,15 @@ use crate::common::dialogs::{
     DetailAction, DetailDialogData, DetailDialogKind, DetailPill, DetailRow, TransitionDialogData,
     TransitionDialogState, TransitionEdge, TransitionEdgeVerdict, detail_dialog, transition_dialog,
 };
-use crate::common::highlight::{
-    Edge, EdgeClass, EdgeKey, HighlightOut, NodeClass, NodeId, highlight,
-};
+use crate::common::highlight::{HighlightOut, NodeClass, NodeId, highlight};
 use crate::common::status::{
     history_entries, objective_key, objective_status_of, objective_variant, spec_status_of,
     spec_variant,
 };
 use crate::common::widgets::{PillVariant, history_card, pill};
 use crate::common::wire::{
-    NODE_BATCH, RowClickHandler, TreeRailModel, TreeRailState, TreeRowKey, edge_style,
-    expanded_limit, node_card_colors, node_window,
+    AnchorMap, NODE_BATCH, RowClickHandler, TreeRailModel, TreeRailState, edge_classes,
+    expanded_limit, node_card_colors, node_window, wire_layer,
 };
 use crate::pages::project::overview_data::LoadFailure;
 use crate::pages::project::tree_source::load_tree_rail;
@@ -32,7 +30,7 @@ use crate::pages::project::xray_data::{
     self, XrayColumn, XrayGraph, milestone_card, module_ac_row, product_ac_row, roadmap_card,
     spec_ac_row, spec_card, task_card,
 };
-use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView};
+use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView, nav_target};
 use crate::shell_counts::ShellStatus;
 use crate::studio_read::{
     SharedReader, StudioDecisionFaces, StudioReaderHandle, decision_faces, stderr_diag_sink,
@@ -55,9 +53,9 @@ use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, Context, ElementId, Entity, EventEmitter, FontWeight,
-    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Path, PathBuilder, Pixels,
-    Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, WeakEntity, Window, canvas, div, point, px, rgb,
+    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity,
+    Window, div, px, rgb,
 };
 
 /// 列头名（ui-usage §1 `.xr-col-h`）。
@@ -121,50 +119,10 @@ impl From<CardDialog> for NodeDialog {
     }
 }
 
-/// 连线锚点实测几何（prepaint 回填、paint 期消费），窗口坐标。
-type AnchorMap = HashMap<NodeId, Bounds<Pixels>>;
-
 /// 每帧高亮上下文：`common::highlight` 输出 + 锚点实测几何。
 struct HlFrame {
     out: HighlightOut,
     anchors: Rc<RefCell<AnchorMap>>,
-}
-
-/// 边分类（highlight 输出缺项按 Idle 兜底）。
-fn edge_classes(edges: &[Edge], out: &HighlightOut) -> Vec<EdgeClass> {
-    edges
-        .iter()
-        .map(|edge| {
-            out.edge_class
-                .get(&EdgeKey {
-                    from: edge.from,
-                    to: edge.to,
-                })
-                .copied()
-                .unwrap_or(EdgeClass::Idle)
-        })
-        .collect()
-}
-
-/// 连线几何（ui-usage §1 `M x1 y1 C cx y1, cx y2, x2 y2`，cx = 中点）。
-fn wire_path(start: Point<Pixels>, end: Point<Pixels>, width: f32) -> Option<Path> {
-    let mut builder = PathBuilder::stroke(px(width));
-    builder.move_to(start);
-    let mid_x = px(f32::midpoint(start.x.as_f32(), end.x.as_f32()));
-    builder.cubic_bezier_to(end, point(mid_x, start.y), point(mid_x, end.y));
-    builder.build().ok()
-}
-
-/// 边端点：出边右缘中点 → 入边左缘中点（ui-usage §1 只跨卡）。
-#[must_use]
-fn edge_endpoints(from: &Bounds<Pixels>, to: &Bounds<Pixels>) -> (Point<Pixels>, Point<Pixels>) {
-    (
-        point(
-            from.origin.x + from.size.width,
-            from.origin.y + from.size.height * 0.5,
-        ),
-        point(to.origin.x, to.origin.y + to.size.height * 0.5),
-    )
 }
 
 /// 列容器子项实测回填：child[0] 为列头，其后按装配序为节点卡。
@@ -201,42 +159,6 @@ fn pointer_in_card(window: &Window, anchors: &RefCell<AnchorMap>, card: NodeId) 
         .borrow()
         .get(&card)
         .is_some_and(|bounds| bounds.contains(&window.mouse_position()))
-}
-
-/// 连线层（ui-usage §1 `drawBipartiteWires`）：画在网格下层，两端锚缺失或零尺寸
-/// 的边不画；取色 / 宽度出自 shell-common `edge_style`（四态色值只在 theme.rs）。
-fn wire_layer(edges: &[Edge], classes: &[EdgeClass], frame: &HlFrame) -> AnyElement {
-    let anchors = Rc::clone(&frame.anchors);
-    let edges = edges.to_vec();
-    let classes = classes.to_vec();
-    canvas(
-        move |_, _, _| {},
-        move |_, (), window, _| {
-            // Path 坐标即窗口坐标（paint_path 不做元素偏移变换），锚点实测
-            // bounds 已是窗口坐标，直接落笔。
-            let map = anchors.borrow();
-            for (edge, class) in edges.iter().zip(&classes) {
-                let Some((from, to)) = map.get(&edge.from).zip(map.get(&edge.to)) else {
-                    continue;
-                };
-                let drawable = [from, to]
-                    .iter()
-                    .all(|b| b.size.width > px(0.) && b.size.height > px(0.));
-                if !drawable {
-                    continue;
-                }
-                let (start, end) = edge_endpoints(from, to);
-                let (color, width) = edge_style(*class);
-                let paint: Hsla = rgb(color).into();
-                if let Some(path) = wire_path(start, end, width) {
-                    window.paint_path(path, paint);
-                }
-            }
-        },
-    )
-    .absolute()
-    .inset_0()
-    .into_any_element()
 }
 
 /// Segmented tab 点击 → 按序号切换激活路线图（候选与左树同序）。
@@ -1486,7 +1408,7 @@ impl RoadmapXrayPage {
             .id(named("xr-board".to_owned()))
             .relative()
             .w_full()
-            .child(wire_layer(&graph.edges, &classes, frame))
+            .child(wire_layer(&graph.edges, &classes, &frame.anchors))
             .child(
                 h_flex()
                     .items_start()
@@ -1609,24 +1531,6 @@ impl Render for RoadmapXrayPage {
             .bg(theme.background)
             .child(self.rail.clone())
             .child(canvas)
-    }
-}
-
-/// 树行键 → 跨页导航目标；Roadmap 行落在本页由壳重建注入 seed。
-#[must_use]
-fn nav_target(key: &TreeRowKey) -> NavTarget {
-    match key {
-        TreeRowKey::Overview => NavTarget::Overview,
-        TreeRowKey::Ledger => NavTarget::Ledger,
-        TreeRowKey::Roadmap(slug) => NavTarget::Roadmap { slug: slug.clone() },
-        TreeRowKey::Milestone { roadmap, id } => NavTarget::Milestone {
-            roadmap: roadmap.clone(),
-            id: id.clone(),
-        },
-        TreeRowKey::Spec { slug, .. } => NavTarget::SpecDetail {
-            slug: slug.clone(),
-            view: SpecView::AcLink,
-        },
     }
 }
 

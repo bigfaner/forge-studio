@@ -212,7 +212,8 @@ pub fn assemble(data: &RoadmapXray) -> XrayGraph {
     }
 }
 
-const fn edge_status(met: bool) -> EdgeStatus {
+#[must_use]
+pub const fn edge_status(met: bool) -> EdgeStatus {
     if met {
         EdgeStatus::Completed
     } else {

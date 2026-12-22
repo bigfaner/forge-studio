@@ -4,6 +4,7 @@ use gpui_kit::{AnyView, Context, EventEmitter, Subscription, Window};
 
 pub mod project;
 
+use crate::common::wire::TreeRowKey;
 use crate::icons::NavIcon;
 use crate::shell_counts::ShellStatus;
 use crate::{Studio, experts_page, hooks_page, integration_page, mcp_page, skills_page};
@@ -82,6 +83,24 @@ pub enum NavTarget {
 pub struct NavEvent {
     pub target: NavTarget,
     pub selection: Option<String>,
+}
+
+/// 左树行键 → 跨页导航目标（透视页与里程碑页同形单源）。
+#[must_use]
+pub fn nav_target(key: &TreeRowKey) -> NavTarget {
+    match key {
+        TreeRowKey::Overview => NavTarget::Overview,
+        TreeRowKey::Ledger => NavTarget::Ledger,
+        TreeRowKey::Roadmap(slug) => NavTarget::Roadmap { slug: slug.clone() },
+        TreeRowKey::Milestone { roadmap, id } => NavTarget::Milestone {
+            roadmap: roadmap.clone(),
+            id: id.clone(),
+        },
+        TreeRowKey::Spec { slug, .. } => NavTarget::SpecDetail {
+            slug: slug.clone(),
+            view: SpecView::AcLink,
+        },
+    }
 }
 
 #[derive(Debug)]

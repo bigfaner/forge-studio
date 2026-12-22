@@ -19,7 +19,7 @@ use gpui_kit::component::tree::{TreeEntry, TreeItem, TreeState, tree};
 use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, ElementId, Entity, FontWeight, Hsla,
+    AnyElement, App, AppContext as _, Bounds, Context, ElementId, Entity, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Path, PathBuilder, Pixels, Point,
     Render, SharedString, Size, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
     WeakEntity, Window, canvas, div, point, px, rgb, size,
@@ -985,6 +985,85 @@ pub fn node_card_colors(class: NodeClass) -> Option<(u32, u32)> {
         NodeClass::HlBlock => Some(hl::HL_BLOCK),
         NodeClass::Dim | NodeClass::Normal => None,
     }
+}
+
+/// 连线锚点实测几何（prepaint 回填、paint 期消费），窗口坐标。
+pub type AnchorMap = HashMap<NodeId, Bounds<Pixels>>;
+
+/// 边分类（highlight 输出缺项按 Idle 兜底）。
+#[must_use]
+pub fn edge_classes(edges: &[HlEdge], out: &HighlightOut) -> Vec<EdgeClass> {
+    edges
+        .iter()
+        .map(|edge| {
+            out.edge_class
+                .get(&EdgeKey {
+                    from: edge.from,
+                    to: edge.to,
+                })
+                .copied()
+                .unwrap_or(EdgeClass::Idle)
+        })
+        .collect()
+}
+
+/// 连线几何（ui-usage §1 `M x1 y1 C cx y1, cx y2, x2 y2`，cx = 中点）。
+#[must_use]
+pub fn wire_path(start: Point<Pixels>, end: Point<Pixels>, width: f32) -> Option<Path> {
+    stroke_path(start, end, width)
+}
+
+/// 边端点：出边右缘中点 → 入边左缘中点（ui-usage §1 只跨卡）。
+#[must_use]
+pub fn edge_endpoints(
+    from: &Bounds<Pixels>,
+    to: &Bounds<Pixels>,
+) -> (Point<Pixels>, Point<Pixels>) {
+    (
+        point(
+            from.origin.x + from.size.width,
+            from.origin.y + from.size.height * 0.5,
+        ),
+        point(to.origin.x, to.origin.y + to.size.height * 0.5),
+    )
+}
+
+/// 连线层（ui-usage §1 `drawBipartiteWires`）：画在网格下层，两端锚缺失或零尺寸
+/// 的边不画；取色 / 宽度出自 `edge_style`。
+pub fn wire_layer(
+    edges: &[HlEdge],
+    classes: &[EdgeClass],
+    anchors: &Rc<RefCell<AnchorMap>>,
+) -> AnyElement {
+    let anchors = Rc::clone(anchors);
+    let edges = edges.to_vec();
+    let classes = classes.to_vec();
+    canvas(
+        move |_, _, _| {},
+        move |_, (), window, _| {
+            let map = anchors.borrow();
+            for (edge, class) in edges.iter().zip(&classes) {
+                let Some((from, to)) = map.get(&edge.from).zip(map.get(&edge.to)) else {
+                    continue;
+                };
+                let drawable = [from, to]
+                    .iter()
+                    .all(|b| b.size.width > px(0.) && b.size.height > px(0.));
+                if !drawable {
+                    continue;
+                }
+                let (start, end) = edge_endpoints(from, to);
+                let (color, width) = edge_style(*class);
+                let paint: Hsla = rgb(color).into();
+                if let Some(path) = wire_path(start, end, width) {
+                    window.paint_path(path, paint);
+                }
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
 }
 
 /// 一条边的绘制快照：渲染期派生，画线期只读。

@@ -5,7 +5,6 @@
 //! `milestone_data`，本文件不直接调内核读函数。
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -14,20 +13,19 @@ use crate::common::dialogs::{
     DetailDialogData, DetailDialogKind, DetailRow, TransitionDialogData, TransitionDialogState,
     TransitionEdge, TransitionEdgeVerdict, detail_dialog, transition_dialog,
 };
-use crate::common::highlight::{
-    Edge, EdgeClass, EdgeKey, HighlightOut, NodeClass, NodeId, highlight,
-};
+use crate::common::highlight::{HighlightOut, NodeClass, NodeId, highlight};
 use crate::common::status::{
     history_entries, objective_key, objective_status_of, objective_variant, spec_variant,
 };
 use crate::common::widgets::{PillVariant, history_card, pill};
 use crate::common::wire::{
-    RowClickHandler, TreeRailModel, TreeRailState, TreeRowKey, edge_style, node_card_colors,
+    AnchorMap, RowClickHandler, TreeRailModel, TreeRailState, edge_classes, node_card_colors,
+    wire_layer,
 };
 use crate::pages::project::milestone_data::{MilestoneBundle, module_ac_node, spec_node};
 use crate::pages::project::overview_data::LoadFailure;
 use crate::pages::project::tree_source::load_tree_rail;
-use crate::pages::{NavEvent, NavTarget, PageSeed};
+use crate::pages::{NavEvent, NavTarget, PageSeed, nav_target};
 use crate::shell_counts::ShellStatus;
 use crate::studio_read::{
     SharedReader, StudioDecisionFaces, StudioReaderHandle, decision_faces, stderr_diag_sink,
@@ -48,13 +46,10 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, Context, ElementId, Entity, EventEmitter, FontWeight,
-    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Path, PathBuilder, Pixels,
-    Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, WeakEntity, Window, canvas, div, point, px, rgb,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity,
+    Window, div, px, rgb,
 };
-
-/// 连线锚点实测几何（prepaint 回填、paint 期消费），窗口坐标。
-type AnchorMap = HashMap<NodeId, Bounds<Pixels>>;
 
 /// 每帧高亮上下文：`common::highlight` 输出 + 锚点实测几何。
 struct HlFrame {
@@ -91,27 +86,6 @@ impl std::fmt::Debug for MilestonePage {
     }
 }
 
-/// 连线几何（透视页同形：`M x1 y1 C cx y1, cx y2, x2 y2`，cx = 中点）。
-fn wire_path(start: Point<Pixels>, end: Point<Pixels>, width: f32) -> Option<Path> {
-    let mut builder = PathBuilder::stroke(px(width));
-    builder.move_to(start);
-    let mid_x = px(f32::midpoint(start.x.as_f32(), end.x.as_f32()));
-    builder.cubic_bezier_to(end, point(mid_x, start.y), point(mid_x, end.y));
-    builder.build().ok()
-}
-
-/// 边端点：出边右缘中点 → 入边左缘中点。
-#[must_use]
-fn edge_endpoints(from: &Bounds<Pixels>, to: &Bounds<Pixels>) -> (Point<Pixels>, Point<Pixels>) {
-    (
-        point(
-            from.origin.x + from.size.width,
-            from.origin.y + from.size.height * 0.5,
-        ),
-        point(to.origin.x, to.origin.y + to.size.height * 0.5),
-    )
-}
-
 /// 列容器子项实测回填：child[0] 为列头，其后按装配序为 link-node。
 fn capture_nodes(
     node_anchors: Vec<NodeId>,
@@ -124,55 +98,6 @@ fn capture_nodes(
             map.insert(*anchor, *bounds);
         }
     }
-}
-
-/// 边分类（highlight 输出缺项按 Idle 兜底）。
-fn edge_classes(edges: &[Edge], out: &HighlightOut) -> Vec<EdgeClass> {
-    edges
-        .iter()
-        .map(|edge| {
-            out.edge_class
-                .get(&EdgeKey {
-                    from: edge.from,
-                    to: edge.to,
-                })
-                .copied()
-                .unwrap_or(EdgeClass::Idle)
-        })
-        .collect()
-}
-
-/// 连线层：画在网格下层，两端锚缺失或零尺寸的边不画（透视页同形）。
-fn wire_layer(edges: &[Edge], classes: &[EdgeClass], frame: &HlFrame) -> AnyElement {
-    let anchors = Rc::clone(&frame.anchors);
-    let edges = edges.to_vec();
-    let classes = classes.to_vec();
-    canvas(
-        move |_, _, _| {},
-        move |_, (), window, _| {
-            let map = anchors.borrow();
-            for (edge, class) in edges.iter().zip(&classes) {
-                let Some((from, to)) = map.get(&edge.from).zip(map.get(&edge.to)) else {
-                    continue;
-                };
-                let drawable = [from, to]
-                    .iter()
-                    .all(|b| b.size.width > px(0.) && b.size.height > px(0.));
-                if !drawable {
-                    continue;
-                }
-                let (start, end) = edge_endpoints(from, to);
-                let (color, width) = edge_style(*class);
-                let paint: Hsla = rgb(color).into();
-                if let Some(path) = wire_path(start, end, width) {
-                    window.paint_path(path, paint);
-                }
-            }
-        },
-    )
-    .absolute()
-    .inset_0()
-    .into_any_element()
 }
 
 /// Bug 状态 pill 词色：同概览页待修复 Bug 卡口径。
@@ -592,7 +517,7 @@ impl MilestonePage {
             .child(wire_layer(
                 &bundle.edges,
                 &edge_classes(&bundle.edges, &frame.out),
-                frame,
+                &frame.anchors,
             ))
             .child(
                 h_flex()
@@ -1038,24 +963,6 @@ fn bug_row(cx: &App, bug: &BugCard, last: bool) -> AnyElement {
                 )),
         )
         .into_any_element()
-}
-
-/// 树行键 → 跨页导航目标；里程碑行在本页内切换。
-#[must_use]
-fn nav_target(key: &TreeRowKey) -> NavTarget {
-    match key {
-        TreeRowKey::Overview => NavTarget::Overview,
-        TreeRowKey::Ledger => NavTarget::Ledger,
-        TreeRowKey::Roadmap(slug) => NavTarget::Roadmap { slug: slug.clone() },
-        TreeRowKey::Milestone { roadmap, id } => NavTarget::Milestone {
-            roadmap: roadmap.clone(),
-            id: id.clone(),
-        },
-        TreeRowKey::Spec { slug, .. } => NavTarget::SpecDetail {
-            slug: slug.clone(),
-            view: crate::pages::SpecView::AcLink,
-        },
-    }
 }
 
 /// 树模型中里程碑的 seq（页头 `M{seq}` 标识取树序，读面单次调用同源）。
