@@ -199,10 +199,15 @@ fn expect_roadmap_ac_rows() -> Expect {
     Box::new(|_, window, _| {
         let sub = window.find(named("ms-rm-count")).bounds();
         assert!(sub.size.width > px(0.), "卡头 sub（slug · 条数）应在场");
-        let row = window.find(named("ms-rm-row-R-AC1")).bounds();
+        // 行标识 = 序号（1 起，ui-usage §3.1）：行 id 由序号派生，不再含 AC id。
+        let row = window.find(named("ms-rm-row-1")).bounds();
         assert!(
             row.size.width > px(0.) && row.size.height > px(0.),
-            "承接的 Roadmap AC 行 R-AC1 应在场"
+            "承接的 Roadmap AC 序号行 1 应在场"
+        );
+        assert!(
+            window.try_find(named("ms-rm-row-R-AC1")).is_none(),
+            "AC 行标识退役 AC id（R-AC1），只保留序号"
         );
     })
 }
@@ -313,7 +318,33 @@ fn milestone_roadmap_ac_scenario() -> Scenario {
         size: XRAY_SIZE,
         steps: {
             let mut steps = open_milestone();
+            // 面包屑 M{seq} · 标题：页面回填标签入壳后，壳面包屑序列 =
+            steps.push(settle_when(
+                "里程碑页回填面包屑标签收敛（M{seq} · 标题 已入壳）",
+                |studio, _, _| {
+                    studio
+                        .milestone_crumb_labels()
+                        .values()
+                        .any(|label| label == "M1 · 透视走查里程碑甲")
+                },
+            ));
+            steps.push(Step::ExpectState(Box::new(|studio, _, _| {
+                let items = forge_ui::common::crumbs::crumbs(&forge_ui::shell::crumb_nodes(
+                    studio.nav_stack(),
+                    studio.current_page(),
+                    |id: &str| studio.milestone_crumb_labels().get(id).cloned(),
+                ));
+                let labels: Vec<String> =
+                    items.iter().map(|crumb| crumb.label.clone()).collect();
+                assert_eq!(
+                    labels,
+                    vec!["概览".to_owned(), "M1 · 透视走查里程碑甲".to_owned()],
+                    "里程碑面包屑应显示 M{{seq}} · 标题（树序同源），末级不可点"
+                );
+                assert!(!items[1].clickable, "面包屑末级不可点");
+            })));
             steps.push(Step::ExpectState(expect_roadmap_ac_rows()));
+            steps.push(Step::ExpectState(crate::scenarios::support::expect_snapshot_no_uuid()));
             steps.push(Step::Snapshot("milestone-roadmap-ac"));
             steps
         },

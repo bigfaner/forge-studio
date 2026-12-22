@@ -107,6 +107,8 @@ pub type ProjectCountsLoader = Arc<dyn Fn(&SharedReader, &str) -> ProjectCounts 
 pub struct Studio {
     current: PageId,
     nav_stack: Vec<NavTarget>,
+    /// 里程碑页回填的面包屑标签（里程碑 id → `M{seq} · 标题`）。
+    milestone_crumb_labels: HashMap<String, String>,
     views: HashMap<PageId, AnyView>,
     nav_collapsed: bool,
     sidebar_width: f32,
@@ -171,6 +173,7 @@ impl Studio {
         let mut studio = Self {
             current: PAGES[0].meta.id,
             nav_stack: Vec::new(),
+            milestone_crumb_labels: HashMap::new(),
             views: HashMap::new(),
             nav_collapsed: false,
             sidebar_width: SIDEBAR_DEFAULT_WIDTH,
@@ -216,7 +219,13 @@ impl Studio {
     /// 写径回调：内核写径完成后由写侧上报失效令牌。有当前项目时按
     /// (ShellStatus, 项目 key) 精确失效并恰重读一次该项目；在途或 300 ms
     /// 窗口内的失效合并进既已排定的那一次重读，不另起。
-    pub fn invalidate(&mut self, _status: ShellStatus, cx: &mut Context<Self>) {
+    /// 面包屑回填（里程碑页 `M{seq} · 标题`）只登记标签，不触发重读。
+    pub fn invalidate(&mut self, status: ShellStatus, cx: &mut Context<Self>) {
+        if let ShellStatus::Crumb { id, label } = status {
+            self.milestone_crumb_labels.insert(id, label);
+            cx.notify();
+            return;
+        }
         match self.project_key.clone() {
             Some(key) => {
                 self.status_cache.invalidate(&key);
@@ -344,9 +353,17 @@ impl Studio {
         &self.nav_stack
     }
 
+    /// 里程碑页回填的面包屑标签（里程碑 id → `M{seq} · 标题`）。
+    #[must_use]
+    pub fn milestone_crumb_labels(&self) -> &HashMap<String, String> {
+        &self.milestone_crumb_labels
+    }
+
     /// 图标栏点击的同义入口：切换当前页（不记导航栈）。
+    /// 顶级导航跳转清栈：面包屑只反映当前页，不残留上一页路径。
     pub fn open_page(&mut self, page: PageId) {
         self.current = page;
+        self.nav_stack.clear();
     }
 
     /// 当前项目的显示名（项目清单投影；种子注入右栏项目配置头部）。
@@ -534,7 +551,10 @@ impl Studio {
     /// 面包屑（§2.3）：导航栈 → 序列，首项恒「概览」；项目切换清栈后回「概览」。
     /// 点击回跳经 `CrumbsBar`（common/widgets）包装的 gpui-kit `Breadcrumb`。
     fn render_crumbs(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let nodes = crumb_nodes(&self.nav_stack);
+        let labels = self.milestone_crumb_labels.clone();
+        let nodes = crumb_nodes(&self.nav_stack, self.current, move |id| {
+            labels.get(id).cloned()
+        });
         let items = crumbs::crumbs(&nodes);
         let studio = cx.entity().downgrade();
         div()
@@ -968,16 +988,39 @@ fn project_row(
         .into_any_element()
 }
 
-/// 导航栈 → 面包屑节点序列：首项恒「概览」；Overview / Selection 不入序列。
+/// 顶级导航页（主导航组）的页名：面包屑只显页名，不残留上一页路径。
+fn top_nav_label(current: PageId) -> Option<&'static str> {
+    PAGES
+        .iter()
+        .find(|entry| entry.meta.id == current)
+        .filter(|entry| entry.meta.group == PageGroup::Main)
+        .map(|entry| entry.meta.label)
+}
+
+/// 导航栈 → 面包屑节点序列：首项恒「概览」；Overview / Selection 不入序列；
+/// 当前页为主导航页时只显页名；里程碑级标签取页面回填（缺省回落 id）。
 #[must_use]
-pub fn crumb_nodes(stack: &[NavTarget]) -> Vec<CrumbNode> {
+pub fn crumb_nodes(
+    stack: &[NavTarget],
+    current: PageId,
+    milestone_label: impl Fn(&str) -> Option<String>,
+) -> Vec<CrumbNode> {
+    if let Some(label) = top_nav_label(current) {
+        return vec![
+            CrumbNode::Overview,
+            CrumbNode::TopNav {
+                label: label.to_owned(),
+            },
+        ];
+    }
     let mut nodes = vec![CrumbNode::Overview];
     for target in stack {
         match target {
             NavTarget::Overview | NavTarget::Selection(_) => {}
             NavTarget::Roadmap { slug } => nodes.push(CrumbNode::Roadmap { slug: slug.clone() }),
             NavTarget::Milestone { id, .. } => {
-                nodes.push(CrumbNode::Milestone { label: id.clone() });
+                let label = milestone_label(id).unwrap_or_else(|| id.clone());
+                nodes.push(CrumbNode::Milestone { label });
             }
             NavTarget::SpecDetail { slug, .. } => nodes.push(CrumbNode::Spec {
                 slug: slug.clone(),
@@ -993,11 +1036,30 @@ pub fn crumb_nodes(stack: &[NavTarget]) -> Vec<CrumbNode> {
 mod shell_crumbs_tests {
     use super::crumb_nodes;
     use crate::common::crumbs::crumbs;
-    use crate::pages::{NavTarget, SelectionKind, SpecView};
+    use crate::pages::{NavTarget, PageId, SelectionKind, SpecView};
+
+    fn labels_of(stack: &[NavTarget]) -> Vec<String> {
+        labels_with(stack, PageId::Overview, no_labels)
+    }
+
+    fn labels_with(
+        stack: &[NavTarget],
+        current: PageId,
+        milestone_label: impl Fn(&str) -> Option<String>,
+    ) -> Vec<String> {
+        crumbs(&crumb_nodes(stack, current, milestone_label))
+            .into_iter()
+            .map(|c| c.label)
+            .collect()
+    }
+
+    fn no_labels(_: &str) -> Option<String> {
+        None
+    }
 
     #[test]
     fn empty_stack_leads_with_overview() {
-        let items = crumbs(&crumb_nodes(&[]));
+        let items = crumbs(&crumb_nodes(&[], PageId::Overview, no_labels));
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].label, "概览");
         assert!(!items[0].clickable);
@@ -1012,7 +1074,7 @@ mod shell_crumbs_tests {
                 view: SpecView::AcLink,
             },
         ];
-        let items = crumbs(&crumb_nodes(&stack));
+        let items = crumbs(&crumb_nodes(&stack, PageId::Overview, no_labels));
         let labels: Vec<&str> = items.iter().map(|c| c.label.as_str()).collect();
         assert_eq!(labels, vec!["概览", "Bug 台账", "spec-a"]);
         assert!(items[0].clickable && items[1].clickable && !items[2].clickable);
@@ -1025,11 +1087,35 @@ mod shell_crumbs_tests {
             NavTarget::Selection(SelectionKind::Skill),
             NavTarget::Ledger,
         ];
-        let labels: Vec<String> = crumbs(&crumb_nodes(&stack))
-            .into_iter()
-            .map(|c| c.label)
-            .collect();
-        assert_eq!(labels, vec!["概览", "Bug 台账"]);
+        assert_eq!(labels_of(&stack), vec!["概览", "Bug 台账"]);
+    }
+
+    #[test]
+    fn main_group_current_shows_page_name_only() {
+        let stack = vec![NavTarget::Ledger];
+        assert_eq!(
+            labels_with(&stack, PageId::Hooks, no_labels),
+            vec!["概览".to_owned(), "Hooks".to_owned()],
+            "顶级导航页只显页名，不残留上一页路径"
+        );
+    }
+
+    #[test]
+    fn milestone_crumb_prefers_reported_label_over_id() {
+        let stack = vec![NavTarget::Milestone {
+            roadmap: "r1".into(),
+            id: "ms-uuid".into(),
+        }];
+        let reported = |id: &str| (id == "ms-uuid").then(|| "M2 · 支付通道重构".to_owned());
+        assert_eq!(
+            labels_with(&stack, PageId::RoadmapXray, reported),
+            vec!["概览".to_owned(), "M2 · 支付通道重构".to_owned()]
+        );
+        assert_eq!(
+            labels_with(&stack, PageId::RoadmapXray, no_labels),
+            vec!["概览".to_owned(), "ms-uuid".to_owned()],
+            "无回填时回落 id"
+        );
     }
 }
 
@@ -1212,6 +1298,7 @@ mod tests {
         Studio {
             current: PAGES[0].meta.id,
             nav_stack: Vec::new(),
+            milestone_crumb_labels: HashMap::new(),
             views: HashMap::new(),
             nav_collapsed: false,
             sidebar_width: SIDEBAR_DEFAULT_WIDTH,
@@ -1319,10 +1406,14 @@ mod tests {
         studio.navigate(NavTarget::Ledger, None);
         studio.navigate(NavTarget::Ledger, None);
         studio.navigate(NavTarget::Ledger, None);
-        let labels: Vec<String> = crumbs::crumbs(&crumb_nodes(studio.nav_stack()))
-            .into_iter()
-            .map(|c| c.label)
-            .collect();
+        let labels: Vec<String> = crumbs::crumbs(&crumb_nodes(
+            studio.nav_stack(),
+            studio.current_page(),
+            |id: &str| studio.milestone_crumb_labels().get(id).cloned(),
+        ))
+        .into_iter()
+        .map(|c| c.label)
+        .collect();
         assert_eq!(labels, vec!["概览", "Bug 台账"]);
 
         studio.navigate(
@@ -1561,10 +1652,14 @@ mod tests {
             );
             assert!(studio.nav_stack().is_empty(), "切换后导航栈清空");
             assert_eq!(studio.current_page(), PageId::Overview, "重建即回概览");
-            let labels: Vec<String> = crumbs::crumbs(&crumb_nodes(studio.nav_stack()))
-                .into_iter()
-                .map(|crumb| crumb.label)
-                .collect();
+            let labels: Vec<String> = crumbs::crumbs(&crumb_nodes(
+                studio.nav_stack(),
+                studio.current_page(),
+                |id: &str| studio.milestone_crumb_labels().get(id).cloned(),
+            ))
+            .into_iter()
+            .map(|crumb| crumb.label)
+            .collect();
             assert_eq!(labels, vec!["概览"], "面包屑回「概览」");
         });
     }

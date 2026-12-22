@@ -156,7 +156,7 @@ fn mount<E: EventEmitter<NavEvent> + EventEmitter<ShellStatus> + gpui_kit::Rende
         studio.navigate(event.target.clone(), event.selection.clone());
     });
     let shell_status = cx.subscribe(&page, |studio: &mut Studio, _, status: &ShellStatus, cx| {
-        studio.invalidate(*status, cx);
+        studio.invalidate(status.clone(), cx);
     });
     PageMount {
         view: page.into(),

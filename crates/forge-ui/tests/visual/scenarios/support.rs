@@ -565,7 +565,6 @@ pub(super) fn assert_no_uuid(text: &str) {
     panic!("快照文本含 uuid {hit}：…{}…", &text[from..to]);
 }
 
-#[expect(dead_code, reason = "本批后续涉 uuid 场景接入（ui-usage §0.3）")]
 pub(super) fn expect_snapshot_no_uuid() -> Expect {
     Box::new(|_, window, _| assert_no_uuid(&page_text(window)))
 }

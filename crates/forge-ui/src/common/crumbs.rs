@@ -9,11 +9,24 @@ pub struct Crumb {
 #[derive(Debug)]
 pub enum CrumbNode {
     Overview,
-    Roadmap { slug: String },
-    Milestone { label: String },
+    Roadmap {
+        slug: String,
+    },
+    Milestone {
+        label: String,
+    },
     Ledger,
-    Spec { slug: String, standalone: bool },
-    Doc { file_name: String },
+    Spec {
+        slug: String,
+        standalone: bool,
+    },
+    Doc {
+        file_name: String,
+    },
+    /// 顶级导航页（Hooks / MCP / 知识库等）：面包屑只显页名，不残留上层路径。
+    TopNav {
+        label: String,
+    },
 }
 
 #[must_use]
@@ -33,7 +46,6 @@ fn label_of(node: &CrumbNode) -> String {
     match node {
         CrumbNode::Overview => "概览".to_string(),
         CrumbNode::Roadmap { slug } => slug.clone(),
-        CrumbNode::Milestone { label } => label.clone(),
         CrumbNode::Ledger => "Bug 台账".to_string(),
         CrumbNode::Spec { slug, standalone } => {
             if *standalone {
@@ -43,6 +55,7 @@ fn label_of(node: &CrumbNode) -> String {
             }
         }
         CrumbNode::Doc { file_name } => file_name.clone(),
+        CrumbNode::Milestone { label } | CrumbNode::TopNav { label } => label.clone(),
     }
 }
 
@@ -50,7 +63,10 @@ fn mono_of(node: &CrumbNode) -> bool {
     match node {
         CrumbNode::Roadmap { .. } | CrumbNode::Doc { .. } => true,
         CrumbNode::Spec { standalone, .. } => !*standalone,
-        CrumbNode::Overview | CrumbNode::Milestone { .. } | CrumbNode::Ledger => false,
+        CrumbNode::Overview
+        | CrumbNode::Milestone { .. }
+        | CrumbNode::Ledger
+        | CrumbNode::TopNav { .. } => false,
     }
 }
 
@@ -162,6 +178,25 @@ mod tests {
             standalone: true,
         }]);
         assert!(!standalone[0].mono);
+    }
+
+    #[test]
+    fn top_nav_shows_page_name_only() {
+        let items = crumbs(&[
+            CrumbNode::Overview,
+            CrumbNode::TopNav {
+                label: "Hooks".into(),
+            },
+        ]);
+        assert_eq!(
+            items.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(),
+            vec!["概览", "Hooks"]
+        );
+        assert_eq!(
+            items.iter().map(|c| c.mono).collect::<Vec<_>>(),
+            vec![false, false],
+            "顶级页名非等宽级"
+        );
     }
 
     #[test]

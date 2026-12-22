@@ -18,7 +18,7 @@ use gpui_kit::{ElementId, Pixels, Size, Window, point, px};
 
 use crate::harness::{self, Anchor, Scenario, Step, id};
 use super::support::{
-    WALKTHROUGH_SIZE, click, expect_nav, reload_studio, settle_projects_loaded,
+    WALKTHROUGH_SIZE, click, click_sidebar, expect_nav, reload_studio, settle_projects_loaded,
     settle_sidebar_width,
 };
 
@@ -175,6 +175,8 @@ fn expect_crumbs(labels: &[&str], clickables: &[bool]) -> Step {
     Step::ExpectState(Box::new(move |studio, _, _| {
         let items = forge_ui::common::crumbs::crumbs(&forge_ui::shell::crumb_nodes(
             studio.nav_stack(),
+            studio.current_page(),
+            |id: &str| studio.milestone_crumb_labels().get(id).cloned(),
         ));
         let actual_labels: Vec<String> =
             items.iter().map(|crumb| crumb.label.clone()).collect();
@@ -182,6 +184,22 @@ fn expect_crumbs(labels: &[&str], clickables: &[bool]) -> Step {
             items.iter().map(|crumb| crumb.clickable).collect();
         assert_eq!(actual_labels, labels, "面包屑各级应在场");
         assert_eq!(actual_clickables, clickables, "末级不可点，非末级可点");
+    }))
+}
+
+/// 页面可见文本不含上一页 Spec 路径（期望片段经 Path::join 构造，禁分隔符字面量）。
+fn expect_no_prev_spec_path() -> Step {
+    let spec_dir = std::path::Path::new(".forge").join("specs").display().to_string();
+    Step::ExpectState(Box::new(move |_, window, _| {
+        let text = super::support::page_text(window);
+        assert!(
+            !text.contains(&spec_dir),
+            "顶级导航页面包屑/页面文本不应残留上一页 Spec 路径片段 {spec_dir:?}"
+        );
+        assert!(
+            !text.contains(CRUMB_SPEC_SLUG),
+            "顶级导航页不应残留上一页 Spec slug {CRUMB_SPEC_SLUG:?}"
+        );
     }))
 }
 
@@ -205,6 +223,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         rail_scenario(),
         statusbar_scenario(),
         crumbs_scenario(),
+        crumbs_topnav_scenario(),
         badge_scenario(),
     ]
 }
@@ -547,5 +566,35 @@ fn crumbs_scenario() -> Scenario {
             expect_crumbs(&["概览", CRUMB_ROADMAP_SLUG], &[true, false]),
             Step::Snapshot("shell-crumbs-jumped-back"),
         ],
+    }
+}
+
+/// 顶级导航切页面包屑：先经导航栈进入 Spec 详情制造上一页
+/// Spec 路径，再点真实侧栏入口切 Hooks / MCP——面包屑只显页名，页面文本
+/// 不残留上一页 Spec 路径（期望片段经 Path::join 构造）。
+fn crumbs_topnav_scenario() -> Scenario {
+    let mut steps = Vec::new();
+    steps.push(navigate_shell(
+        NavTarget::SpecDetail {
+            slug: CRUMB_SPEC_SLUG.to_owned(),
+            view: SpecView::AcLink,
+        },
+        "先进入 Spec 详情（制造上一页 Spec 路径）",
+    ));
+    steps.push(settle_page(PageId::SpecDetail));
+    steps.push(expect_crumbs(&["概览", CRUMB_SPEC_SLUG], &[true, false]));
+    steps.extend(click_sidebar(PageId::Hooks));
+    steps.push(expect_crumbs(&["概览", "Hooks"], &[true, false]));
+    steps.push(expect_no_prev_spec_path());
+    steps.push(Step::Snapshot("shell-crumbs-topnav-hooks"));
+    steps.extend(click_sidebar(PageId::Mcp));
+    steps.push(expect_crumbs(&["概览", "MCP"], &[true, false]));
+    steps.push(expect_no_prev_spec_path());
+    steps.push(Step::Snapshot("shell-crumbs-topnav-mcp"));
+    Scenario {
+        ignored: false,
+        name: "shell-crumbs-topnav",
+        size: WALKTHROUGH_SIZE,
+        steps,
     }
 }

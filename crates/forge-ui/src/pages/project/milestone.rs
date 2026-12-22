@@ -275,6 +275,14 @@ impl MilestonePage {
                 page.failure = failure;
                 page.state.seq = seq;
                 page.state.data = loaded;
+                // 面包屑回填：seq 与页头 M{seq} 同源（左树树序）；读失败时不
+                // 回填，壳侧按 id 回落显示既有标签。
+                if let (Some(seq), Some(bundle)) = (seq, page.state.data.as_ref()) {
+                    cx.emit(ShellStatus::Crumb {
+                        id: milestone_id.clone(),
+                        label: format!("M{seq} · {}", bundle.head.title),
+                    });
+                }
                 page.rail.update(cx, |rail, cx| {
                     rail.set_model(model, cx);
                     rail.set_selected(row_key, cx);
@@ -488,6 +496,7 @@ impl MilestonePage {
                 roadmap_ac_row(
                     cx,
                     ac,
+                    ix + 1,
                     &head.roadmap_slug,
                     &head.title,
                     ix + 1 == bundle.product_acs.len(),
@@ -839,9 +848,12 @@ impl MilestonePage {
 
 /// 「承接的 Roadmap AC」行：标识等宽 + 文案，右侧达标 pill；行点击 → 产品 AC
 /// 摘要弹窗（ui-usage §3，数据取本页已加载 MilestoneView 缓存）。
+/// 「承接的 Roadmap AC」行：行标识 = 序号（1 起，ui-usage §3.1 去 uuid），
+/// 行点击 → 产品 AC 摘要弹窗。
 fn roadmap_ac_row(
     cx: &App,
     ac: &AcNode,
+    index: usize,
     roadmap_slug: &str,
     milestone_title: &str,
     last: bool,
@@ -868,7 +880,7 @@ fn roadmap_ac_row(
         action: None,
     });
     h_flex()
-        .id(named(format!("ms-rm-row-{}", ac.id)))
+        .id(named(format!("ms-rm-row-{index}")))
         .test_support()
         .w_full()
         .items_center()
@@ -896,7 +908,7 @@ fn roadmap_ac_row(
                         .text_size(px(12.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.foreground)
-                        .child(ac.id.clone()),
+                        .child(index.to_string()),
                 )
                 .child(
                     div()
