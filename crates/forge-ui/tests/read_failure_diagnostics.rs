@@ -11,7 +11,10 @@ use forge_dispatch::studio_read::{
     SpecDetailInput, StudioReader, TaskDetailCard, TaskDetailCardInput, WorkerCard, WorkerDetail,
     WorkerDetailInput,
 };
+use forge_ui::common::bug_read::new_detail_cache;
 use forge_ui::common::wire::TreeRailModel;
+use forge_ui::pages::project::ledger::{load_ledger_snapshot, open_bug_diagnosed};
+use forge_ui::pages::project::ledger_filter::LedgerFilter;
 use forge_ui::pages::project::tree_source::load_tree_rail;
 use forge_ui::studio_read::{
     ReadDiagSink, ShellCountsLoad, list_projects, load_shell_counts, production_reader,
@@ -177,6 +180,101 @@ fn open_database_failure_is_diagnosed_not_silent() {
     );
     assert!(
         diagnostics[0].contains("face=load_shell_counts"),
+        "{:?}",
+        diagnostics[0]
+    );
+}
+
+#[test]
+fn ledger_view_degradation_records_face_diagnostics() {
+    let (sink, lines) = capturing_sink();
+    let filter = LedgerFilter::default();
+    let stats_input = filter.to_stats_input("diag-e");
+    let list_input = filter.to_list_input("diag-e");
+
+    let snapshot = load_ledger_snapshot(&fail_reader(), &stats_input, &list_input, "diag-e", &sink);
+
+    assert!(snapshot.is_none(), "读模型失败页面按空态收敛");
+    let diagnostics = captured(&lines);
+    assert_eq!(
+        diagnostics.len(),
+        2,
+        "stats 与 list 各一条诊断：{diagnostics:?}"
+    );
+    let faces: Vec<&str> = diagnostics
+        .iter()
+        .map(|line| {
+            line.split("face=")
+                .nth(1)
+                .and_then(|rest| rest.split(' ').next())
+                .unwrap_or("")
+        })
+        .collect();
+    assert_eq!(faces, vec!["bug_stats", "bug_list"], "{diagnostics:?}");
+    assert!(
+        diagnostics
+            .iter()
+            .all(|line| line.contains("code=ERR_STUDIO_READ_INPUT_INVALID")),
+        "诊断行带 typed 错误码：{diagnostics:?}"
+    );
+}
+
+#[test]
+fn ledger_bug_detail_degradation_records_diagnostic() {
+    let (sink, lines) = capturing_sink();
+    let mut cache = new_detail_cache();
+
+    let detail = open_bug_diagnosed(&mut cache, &fail_reader(), "bug-1", "diag-f", &sink);
+
+    assert!(detail.is_none(), "详情读失败弹窗不开");
+    let diagnostics = captured(&lines);
+    assert_eq!(diagnostics.len(), 1, "恰一条诊断：{diagnostics:?}");
+    assert!(
+        diagnostics[0].contains("face=bug_detail"),
+        "{:?}",
+        diagnostics[0]
+    );
+    assert!(
+        diagnostics[0].contains("code=ERR_STUDIO_READ_INPUT_INVALID"),
+        "{:?}",
+        diagnostics[0]
+    );
+}
+
+#[test]
+fn ledger_success_path_records_no_diagnostic() {
+    let root = tempfile::tempdir().expect("临时 FORGE_HOME");
+    seed_project_row(root.path(), "diag-g", "diag-g", "诊断项目");
+    let (sink, lines) = capturing_sink();
+    let mut cache = new_detail_cache();
+    let reader = production_reader(root.path());
+    let filter = LedgerFilter::default();
+    let stats_input = filter.to_stats_input("diag-g");
+    let list_input = filter.to_list_input("diag-g");
+
+    let snapshot = load_ledger_snapshot(&reader, &stats_input, &list_input, "diag-g", &sink);
+    let detail = open_bug_diagnosed(&mut cache, &reader, "bug-missing", "diag-g", &sink);
+
+    assert_eq!(snapshot.map(|s| s.rows.total), Some(0), "成功路径正常装配");
+    assert!(detail.is_none(), "无此 bug 不开弹窗");
+    let diagnostics = captured(&lines);
+    assert_eq!(
+        diagnostics.len(),
+        1,
+        "详情读 Err 输出一条诊断：{diagnostics:?}"
+    );
+    assert!(
+        diagnostics[0].contains("face=bug_detail"),
+        "{:?}",
+        diagnostics[0]
+    );
+    assert!(
+        diagnostics[0].contains("detail=input `BugIdInput`"),
+        "{:?}",
+        diagnostics[0]
+    );
+    assert!(
+        diagnostics[0].contains("ERR_BUG_NOT_FOUND"),
         "{:?}",
         diagnostics[0]
     );

@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use forge_dispatch::studio_read::{BugStats, GetBugResponse};
+use forge_dispatch::studio_read::{BugStats, BugStatsInput, GetBugResponse, ListBugsInput};
 use forge_project::BugRow;
 use gpui_kit::Div;
 use gpui_kit::component::ActiveTheme as _;
@@ -39,15 +39,15 @@ use crate::common::widgets::{
 };
 use crate::common::wire::{RowClickHandler, TreeRailModel, TreeRailState};
 use crate::pages::NavEvent;
-use crate::pages::project::ledger_data::{LedgerSnapshot, load_ledger_view};
+use crate::pages::project::ledger_data::LedgerSnapshot;
 use crate::pages::project::ledger_filter::{
     LedgerFilter, recurrence_segments, status_segments, type_bar_chart,
 };
 use crate::pages::project::tree_source::nav_target;
 use crate::pages::{NavTarget, PageSeed, SpecView};
 use crate::shell_counts::ShellStatus;
-use crate::studio_read::SharedReader;
-use crate::studio_read::StudioReaderHandle;
+use crate::studio_read::stderr_diag_sink;
+use crate::studio_read::{ReadDiagSink, SharedReader, StudioReaderHandle, report_degraded};
 use crate::theme::{DOT_AMBER, DOT_GREEN, DOT_NEUTRAL, DOT_RED, dot_color, soft_amber};
 
 /// 状态环形图四段：固定顺序 待修复 / 已修复 / 无法复现 / 已关闭（ui-usage §1.1）。
@@ -237,6 +237,71 @@ fn commit_label(row: &BugRow) -> SharedString {
     }
 }
 
+/// 台账读面装配 + 失败降级诊断（bug dc3b1091）：stats / list 逐面 `report_degraded`
+/// （face=bug_stats / bug_list，typed 码），失败面按空态收敛、Err 不再静默吞。
+pub fn load_ledger_snapshot(
+    reader: &SharedReader,
+    stats_input: &BugStatsInput,
+    list_input: &ListBugsInput,
+    project_key: &str,
+    sink: &ReadDiagSink,
+) -> Option<LedgerSnapshot> {
+    let stats = match reader.bug_stats(stats_input) {
+        Ok(stats) => Some(stats),
+        Err(error) => {
+            report_degraded(
+                sink,
+                "bug_stats",
+                project_key,
+                error.code(),
+                &error.to_string(),
+            );
+            None
+        }
+    };
+    let rows = match reader.bug_list(list_input) {
+        Ok(rows) => Some(rows),
+        Err(error) => {
+            report_degraded(
+                sink,
+                "bug_list",
+                project_key,
+                error.code(),
+                &error.to_string(),
+            );
+            None
+        }
+    };
+    match (stats, rows) {
+        (Some(stats), Some(rows)) => Some(LedgerSnapshot { stats, rows }),
+        _ => None,
+    }
+}
+
+/// Bug 详情读缝（bug_read 缓存）+ 失败降级诊断：详情弹窗与前序 pill 共用，
+/// 失败输出 face=bug_detail 诊断并返回 None，调用方按不开弹窗收敛。
+pub fn open_bug_diagnosed(
+    cache: &mut BugDetailCache,
+    reader: &SharedReader,
+    bug_id: &str,
+    project_key: &str,
+    sink: &ReadDiagSink,
+) -> Option<Arc<GetBugResponse>> {
+    match open_bug(cache, reader, bug_id) {
+        Ok(detail) => Some(detail),
+        Err(error) => {
+            report_degraded(
+                sink,
+                "bug_detail",
+                project_key,
+                error.code(),
+                &error.to_string(),
+            );
+            None
+        }
+    }
+}
+
 /// Bug 详情弹窗（ui-usage §1.3）：复用 detail_dialog Wide 800 无 footer，
 /// 数据经 ledger_data 的 get_bug 装配；前序 pill 点击同弹窗换 target（缓存命中不重拉）。
 fn bug_dialog(page: &WeakEntity<LedgerPage>, window: &mut Window, cx: &mut App) -> Dialog {
@@ -286,7 +351,13 @@ fn ledger_dialog_links(
             let page = page.clone();
             Rc::new(move |_: &mut Window, cx: &mut App| {
                 let _ = page.update(cx, |page, cx| {
-                    if let Ok(detail) = open_bug(&mut page.detail_cache, &page.reader, &pred) {
+                    if let Some(detail) = open_bug_diagnosed(
+                        &mut page.detail_cache,
+                        &page.reader,
+                        &pred,
+                        &page.project_key,
+                        &page.diag,
+                    ) {
                         page.dialog = Some(pred.clone());
                         page.detail = Some(detail);
                         cx.notify();
@@ -314,6 +385,8 @@ pub struct LedgerPage {
     rail: Entity<TreeRailState>,
     /// 读模型经构造注入（studio-read-faces 4.6）：由壳组合根传入 SharedReader。
     reader: SharedReader,
+    /// 读失败降级诊断出口（report_degraded 同形），测试注入捕获 sink。
+    diag: ReadDiagSink,
     snapshot: Option<LedgerSnapshot>,
     filter: LedgerFilter,
     search: Entity<InputState>,
@@ -344,17 +417,19 @@ impl std::fmt::Debug for LedgerPage {
 }
 
 impl LedgerPage {
-    /// 读面装配（architecture §2）：门面 `load_ledger_view` 一次（stats + list 同筛）。
+    /// 读面装配（architecture §2）：stats + list 同筛逐面装载，失败面出降级诊断。
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let project_key = self.project_key.clone();
         let filter = self.filter.clone();
         let reader = Arc::clone(&self.reader);
+        let sink = Arc::clone(&self.diag);
         let stats_input = filter.to_stats_input(&project_key);
         let list_input = filter.to_list_input(&project_key);
         cx.spawn(async move |this, cx| {
-            let snapshot = load_ledger_view(&reader, &stats_input, &list_input);
+            let snapshot =
+                load_ledger_snapshot(&reader, &stats_input, &list_input, &project_key, &sink);
             this.update(cx, |page, cx| {
-                page.snapshot = snapshot.ok();
+                page.snapshot = snapshot;
                 page.sync_table_rows(cx);
             })
             .ok();
@@ -953,12 +1028,18 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> 
                     return;
                 };
                 page.dialog = Some(bug_id.clone());
-                match open_bug(&mut page.detail_cache, &page.reader, &bug_id) {
-                    Ok(detail) => {
+                match open_bug_diagnosed(
+                    &mut page.detail_cache,
+                    &page.reader,
+                    &bug_id,
+                    &page.project_key,
+                    &page.diag,
+                ) {
+                    Some(detail) => {
                         page.detail = Some(detail);
                         page.pending_open = true;
                     }
-                    Err(_) => page.dialog = None,
+                    None => page.dialog = None,
                 }
                 cx.notify();
             },
@@ -976,6 +1057,7 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> 
             project_key,
             rail,
             reader,
+            diag: Arc::clone(stderr_diag_sink()),
             snapshot: None,
             filter: LedgerFilter::default(),
             search,
