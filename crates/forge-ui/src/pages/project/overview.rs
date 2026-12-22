@@ -326,6 +326,39 @@ fn decision_write_stem(action: &DecisionAction) -> &'static str {
     }
 }
 
+/// 写径 inflight 多槽计数：每槽 acquire/release 配对，重复 release 幂等，
+/// 全部释放清零（乱序回执不悬挂其余槽）。
+#[derive(Default)]
+struct DecisionInflight {
+    slots: Vec<DecisionActionKey>,
+}
+
+impl DecisionInflight {
+    fn acquire(&mut self, key: DecisionActionKey) {
+        self.slots.push(key);
+    }
+
+    fn release(&mut self, key: &DecisionActionKey) {
+        if let Some(pos) = self.slots.iter().position(|slot| slot == key) {
+            self.slots.remove(pos);
+        }
+    }
+
+    #[cfg(test)]
+    fn contains(&self, key: &DecisionActionKey) -> bool {
+        self.slots.iter().any(|slot| slot == key)
+    }
+
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+
+    fn slots(&self) -> &[DecisionActionKey] {
+        &self.slots
+    }
+}
+
 impl DecisionWriteJob {
     fn inflight_key(&self) -> DecisionActionKey {
         match self {
@@ -413,8 +446,8 @@ pub struct OverviewPage {
     decisions_source: Arc<dyn DecisionSource>,
     /// 待裁决写缝（组合根构造）：动作按钮的内核写径出口。
     decision_write: Option<SharedDecisionWrite>,
-    /// 进行中裁决动作（G3-AC2）：Some 时该行动作组全禁用、主动作加转圈。
-    decision_inflight: Option<DecisionActionKey>,
+    /// 进行中裁决动作槽集（G3-AC2 + 多槽并发）：非空时对应行动作禁用、主动作加转圈。
+    decision_inflight: DecisionInflight,
     /// KPI 读面缓存；None 渲染 Skeleton。
     kpi: Option<KpiCounts>,
     /// 各读面区块失败槽：Some 渲染「读取失败，请重试」兜底态，与空态互斥。
@@ -920,7 +953,7 @@ impl OverviewPage {
             return;
         };
         let key = job.inflight_key();
-        self.decision_inflight = Some(key.clone());
+        self.decision_inflight.acquire(key.clone());
         cx.notify();
         let project_key = self.project_key.clone();
         cx.spawn(async move |page, cx| {
@@ -942,9 +975,7 @@ impl OverviewPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.decision_inflight.as_ref() == Some(key) {
-            self.decision_inflight = None;
-        }
+        self.decision_inflight.release(key);
         match outcome {
             DecisionWriteOutcome::Done {
                 toast,
@@ -1584,7 +1615,7 @@ fn decisions_card(
     page: &WeakEntity<OverviewPage>,
     items: &[DecisionItem],
     failure: Option<&LoadFailure>,
-    inflight: Option<&DecisionActionKey>,
+    inflight: &[DecisionActionKey],
 ) -> AnyElement {
     let count = u64::try_from(items.len()).unwrap_or(u64::MAX);
     let rows: Vec<AnyElement> = match failure {
@@ -1603,7 +1634,7 @@ fn decision_row(
     page: &WeakEntity<OverviewPage>,
     item: &DecisionItem,
     last: bool,
-    inflight: Option<&DecisionActionKey>,
+    inflight: &[DecisionActionKey],
 ) -> AnyElement {
     let theme = cx.theme();
     let weak = page.clone();
@@ -1614,11 +1645,10 @@ fn decision_row(
     let title_text = item.title.clone();
     let plan = action_plan(item);
     // 进行中行：动作组全禁用防重复提交，主动作另加转圈（G3-AC2）。
-    let row_inflight = inflight.is_some_and(|inflight| {
-        plan.iter()
-            .filter_map(|action| action_inflight_key(action, item))
-            .any(|candidate| candidate == *inflight)
-    });
+    let row_inflight = plan
+        .iter()
+        .filter_map(|action| action_inflight_key(action, item))
+        .any(|candidate| inflight.contains(&candidate));
     h_flex()
         .id(ElementId::Name(row_id))
         .test_support()
@@ -1703,7 +1733,7 @@ fn decision_action_button(
     page: &WeakEntity<OverviewPage>,
     item: &DecisionItem,
     action: &DecisionAction,
-    inflight: Option<&DecisionActionKey>,
+    inflight: &[DecisionActionKey],
     row_inflight: bool,
 ) -> AnyElement {
     let (stem, label) = match action {
@@ -1734,8 +1764,7 @@ fn decision_action_button(
     };
     let button_id = SharedString::from(format!("{stem}-{}", item.key));
     let page = page.clone();
-    let busy = action_inflight_key(action, item)
-        .is_some_and(|key| inflight.is_some_and(|inflight| inflight == &key));
+    let busy = action_inflight_key(action, item).is_some_and(|key| inflight.contains(&key));
     let label: SharedString = if busy {
         format!("⟳ {label}").into()
     } else {
@@ -2568,7 +2597,7 @@ impl Render for OverviewPage {
                         &page,
                         &self.decisions,
                         self.decisions_failure.as_ref(),
-                        self.decision_inflight.as_ref(),
+                        self.decision_inflight.slots(),
                     ))
                 },
             )
@@ -2711,7 +2740,7 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
             read_source,
             decisions_source,
             decision_write,
-            decision_inflight: None,
+            decision_inflight: DecisionInflight::default(),
             decisions: Vec::new(),
             decisions_failure: None,
             kpi: None,
@@ -2764,10 +2793,11 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::{
-        ActiveTab, DecisionActionKey, DecisionWriteJob, DecisionWriteOutcome, LoadFailure,
-        OverviewBlock, OverviewEvent, OverviewPage, PagerState, ScrollHandle, SharedDecisionWrite,
-        SharedReader, TreeRailModel, TreeRailState, WriteFailure, action_inflight_key, action_plan,
-        block_index, decisions_shown, event_nav_target, failure_toast, new_detail_cache,
+        ActiveTab, DecisionActionKey, DecisionInflight, DecisionWriteJob, DecisionWriteOutcome,
+        LoadFailure, OverviewBlock, OverviewEvent, OverviewPage, PagerState, ScrollHandle,
+        SharedDecisionWrite, SharedReader, TreeRailModel, TreeRailState, WriteFailure,
+        action_inflight_key, action_plan, block_index, decisions_shown, event_nav_target,
+        failure_toast, new_detail_cache,
     };
     use crate::common::wire::{RowClickHandler, TreeRowKey};
     use crate::pages::project::overview_data::{DecisionItem, KernelOverview};
@@ -3032,7 +3062,7 @@ mod tests {
             read_source: Arc::new(KernelOverview::new(Arc::clone(&reader))),
             decisions_source: Arc::new(EmptyDecisions),
             decision_write: Some(write),
-            decision_inflight: None,
+            decision_inflight: DecisionInflight::default(),
             kpi: None,
             kpi_failure: None,
             decisions: Vec::new(),
@@ -3137,6 +3167,28 @@ mod tests {
     }
 
     #[test]
+    fn decision_inflight_multi_slot_release_clears_only_on_last_slot() {
+        let mut inflight = DecisionInflight::default();
+        let a = DecisionActionKey::new("dec-accept", "spec-a");
+        let b = DecisionActionKey::new("dec-fix", "task-b");
+        inflight.acquire(a.clone());
+        inflight.acquire(b.clone());
+        assert!(
+            inflight.contains(&a) && inflight.contains(&b),
+            "两槽并发均应在场"
+        );
+        inflight.release(&a);
+        assert!(
+            !inflight.contains(&a) && inflight.contains(&b),
+            "乱序释放只清自己的槽，另一槽不悬挂"
+        );
+        inflight.release(&b);
+        assert!(inflight.is_empty(), "最后一槽释放清零，spinner 停");
+        inflight.release(&b);
+        assert!(inflight.is_empty(), "对已清空槽重复 release 不回流");
+    }
+
+    #[test]
     fn decision_inflight_key_matches_row_action() {
         let item = decision_item_for("dec-9", "blocked");
         let job = DecisionWriteJob::Interrupt {
@@ -3178,8 +3230,8 @@ mod tests {
                     cx,
                 );
                 assert_eq!(
-                    page.decision_inflight,
-                    Some(DecisionActionKey::new("dec-accept", "spec-a")),
+                    page.decision_inflight.slots(),
+                    &[DecisionActionKey::new("dec-accept", "spec-a")],
                     "pending 应在写径入后台前先置"
                 );
             });
@@ -3187,8 +3239,8 @@ mod tests {
         .expect("窗口更新失败");
         cx.run_until_parked();
         page.update(cx, |page, _| {
-            assert_eq!(
-                page.decision_inflight, None,
+            assert!(
+                page.decision_inflight.is_empty(),
                 "写径回 UI 线程后 pending 应清"
             );
         });
