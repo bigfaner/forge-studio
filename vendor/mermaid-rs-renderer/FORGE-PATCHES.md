@@ -2,6 +2,8 @@
 
 vendor 副本基于 crates.io `mermaid-rs-renderer 0.2.2`。每条补丁按「位置 → 改动 → 为什么」记录，便于对照上游新版本逐条重放或撤销；补丁编号与 `DIAGRAMS_LIB_VERSION` 的 `+forge.N` 后缀对应。退出条件见 `crates/forge-ui/src/diagrams/README.md`。
 
+本文件内 `DIAGRAMS_LIB_VERSION` 当前为 `0.2.2+forge.4`（见 `crates/forge-ui/src/diagrams/` 的版本引用）。
+
 ## forge.1 — CJK 文本测量
 
 - `src/layout/text.rs`、`src/text_metrics.rs`：CJK 字宽从固定回退系数 0.568em 改为经 fontdb 真实测量，消除中文长标签溢出。
@@ -27,8 +29,6 @@ vendor 副本基于 crates.io `mermaid-rs-renderer 0.2.2`。每条补丁按「�
 
 ### 上游已知失败（与补丁无关）
 
-`layout::tests::dense_flowchart_keeps_mid_span_edge_reasonably_direct` 在未打补丁的 0.2.2 源码上同样失败（B→E path=486.1 / manhattan=168.1），非本补丁引入。
-
 `tests/layout_suite.rs` `render_all_fixtures` 对 `flowchart/complex.mmd` 断言「B→D 路线与其自身标签框重叠」在 forge.3 前的基线（3a6298f）上同样失败，非本补丁引入。
 
 ### 主题侧
@@ -43,3 +43,14 @@ vendor 副本基于 crates.io `mermaid-rs-renderer 0.2.2`。每条补丁按「�
 | `src/layout/mod.rs` 测试 `canvas_covers_full_unwrapped_label_span_of_wrapped_node_labels`、`single_line_labels_do_not_expand_canvas_beyond_node_box` | 锁定扩边行为 | 单行标签画布已由节点盒覆盖，扩边不得画蛇添足 |
 | `src/layout/flowchart/post_route.rs` `settle_same_side_loops`（追加兜底分支 `clear_router_loop_channel`） | 未被同侧重建接管的成环回边（标签中心落在两端 cross 坐标之间、或路由器 stub 与主轴平行的竖排图回边），检测路由器自给出的沿主轴通道段是否纵穿非端点节点；是则在所有跨轴相邻节点的通道候选（节点近/远缘 ± 间距）里按位移从小到大取整条路径不穿任何非端点节点者平移通道，找不到则保持原路径；标签中心原贴通道时随通道平移 | 重建的门槛（标签在两端同侧、stub 垂直主轴）在竖排图上不成立，成环回边原样保留路由器通道，通道纵穿中间节点（run-tasks 调度图 edge-12 直穿「派回执指定的专家子代理」节点）。单测：`settle_same_side_loops_relocates_router_loop_channel_off_nodes`、`settle_same_side_loops_keeps_router_channel_when_no_clear_candidate` |
 | `src/parser.rs` `mask_pipe_label_content`（新增）、`split_edge_chain` 管道标签分支（49506b0，缺陷 fc7271ad，附单测） | `split_edge_chain` 不再把含管道标签的行当作 bail-out：先遮蔽括号内容，再新增 `mask_pipe_label_content` 把 `|...|` 管道标签体（保留定界符）也置空后才匹配箭头 token；拆出的每段语句仍走既有 `add_flowchart_edge` / `parse_edge_line` 单边路径 | 原 `PIPE_LABEL_RE` 分支把链式续边一并捕获为单个节点 token，链式边含管道标签时内联带标签节点标签丢失（`Fix -->|"是"| Reopen["…"] --> Receipt` 只得 `Reopen["调` 片段）；不遮蔽管道标签体则未加引号标签内的连字符（如 `|a-b|`）会被误认成箭头 |
+
+## forge.4 — 密集布线直度：相邻 rank 短边收紧、长边承担避让
+
+| 位置 | 改动 | 为什么 |
+|:--|:--|:--|
+| `src/layout/routing.rs` `route_edge_with_avoidance`（候选选择前，新增过滤） | 相邻 rank 的边（两端节点盒沿主轴分离 ≤ `rank_spacing * 1.2`）把候选按长度过滤：manhattan × 1.6 以内存在候选时丢弃超限候选；无候选可保时不过滤（兜底不空选） | 相邻 rank 短边本无需绕行，但占用网格评分只看命中与占用、长度仅在平票时参与，短边被挤出数倍长度换零交集（dense 图 B→E path/manhattan 2.9）；把避让代价交还给本就需通道的跨层长边 |
+| `src/layout/flowchart/path_cleanup.rs` `reduce_crossing_sweep`（既有 `MAX_LEN_RATIO_HARD` 处） | 经 `compute_ranks_subset` 判定 rank 差 = 1 的边，候选长度硬上限从 2.8 收紧为 1.6 | 事后清理 sweep 同样不得把相邻 rank 短边弯到远超 manhattan；与路由器过滤同一口径，双测（避让 + 直度）同绿 |
+| 测试 `dense_flowchart_keeps_mid_span_edge_reasonably_direct`（`src/layout/mod.rs`，既有） | 无断言改动——修复后由红转绿 | 阈值 2.5 不放宽；B→E 不与 D→H 相交的避让断言保持绿 |
+| diff 正本 | `.forge/spikes/mermaid-rendering/mermaid-rs-renderer/forge.4-dense-directness.diff`（Spike 产物，不入 git） | 对照上游新版本逐条重放 |
+
+注：设计输入曾指向 `clear_router_loop_channel`（post_route.rs）触发谓词推广——实测 B→E 的绕行诞生于路由器候选选择（越顶通道），D→H 布线本就未与 B→E 相交，post_route 通道平移机械无需扩展，`post_route.rs` 本补丁未改动。

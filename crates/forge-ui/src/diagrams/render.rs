@@ -3,7 +3,7 @@ use mermaid_rs_renderer::{LayoutConfig, RenderOptions};
 use crate::diagrams::fallback::Fallback;
 use crate::diagrams::theme::DiagramTheme;
 
-pub const DIAGRAMS_LIB_VERSION: &str = "0.2.2+forge.3";
+pub const DIAGRAMS_LIB_VERSION: &str = "0.2.2+forge.4";
 pub const MAX_SOURCE_LEN: usize = 32 * 1024;
 pub const WARMUP_SOURCE: &str = "flowchart LR\n  A[开始] --> B[结束]\n";
 

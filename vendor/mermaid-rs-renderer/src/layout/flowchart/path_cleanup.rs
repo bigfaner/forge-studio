@@ -92,11 +92,28 @@ fn reduce_crossing_sweep(
     let mut changed = false;
     let mut existing_segments: Vec<Segment> = Vec::new();
     const MAX_LEN_RATIO_HARD: f32 = 2.8;
+    // 相邻 rank 的短边本无需绕行：收紧候选长度上限，迫使跨层避让由长边承担。
+    const MAX_LEN_RATIO_HARD_ADJACENT_RANK: f32 = 1.6;
+    let node_ids: Vec<String> = nodes.keys().cloned().collect();
+    let ranks =
+        super::super::ranking::compute_ranks_subset(&node_ids, &graph.edges, &graph.node_order);
+    let adjacent_rank = |idx: usize| match (
+        ranks.get(&graph.edges[idx].from),
+        ranks.get(&graph.edges[idx].to),
+    ) {
+        (Some(a), Some(b)) => (*a as i32 - *b as i32).abs() == 1,
+        _ => false,
+    };
     const MAX_LEN_RATIO_NO_GAIN: f32 = 1.12;
     const MAX_LEN_RATIO_ONE_GAIN: f32 = 1.8;
     const MAX_LEN_RATIO_MULTI_GAIN: f32 = 2.6;
 
     for &idx in order {
+        let hard_ratio = if adjacent_rank(idx) {
+            MAX_LEN_RATIO_HARD_ADJACENT_RANK
+        } else {
+            MAX_LEN_RATIO_HARD
+        };
         if routed_points[idx].len() < 2 {
             append_path_segments(&routed_points[idx], &mut existing_segments);
             continue;
@@ -128,7 +145,7 @@ fn reduce_crossing_sweep(
                 let (crossings, overlap) =
                     edge_crossings_with_existing(&candidate, &existing_segments);
                 let len = path_length(&candidate);
-                if len > baseline_len * MAX_LEN_RATIO_HARD {
+                if len > baseline_len * hard_ratio {
                     continue;
                 }
                 if crossings < best_cross
@@ -164,7 +181,7 @@ fn reduce_crossing_sweep(
                 let (crossings, overlap) =
                     edge_crossings_with_existing(&candidate, &existing_segments);
                 let len = path_length(&candidate);
-                if len > baseline_len * MAX_LEN_RATIO_HARD {
+                if len > baseline_len * hard_ratio {
                     continue;
                 }
                 let crossing_gain = baseline_cross.saturating_sub(crossings);

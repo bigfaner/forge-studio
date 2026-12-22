@@ -2117,6 +2117,40 @@ pub(super) fn route_edge_with_avoidance(
         }
     }
 
+    // 相邻 rank 的短边收紧候选长度上限：与已布边的避让应由本就需通道的跨层
+    // 长边承担，短边不应以数倍长度换取零交集。存在上限内候选时丢弃超限候选。
+    const MAX_ADJACENT_LEN_RATIO: f32 = 1.6;
+    let (from_main_lo, from_main_hi, to_main_lo, to_main_hi) = if is_horizontal(ctx.direction) {
+        (
+            ctx.from.x,
+            ctx.from.x + ctx.from.width,
+            ctx.to.x,
+            ctx.to.x + ctx.to.width,
+        )
+    } else {
+        (
+            ctx.from.y,
+            ctx.from.y + ctx.from.height,
+            ctx.to.y,
+            ctx.to.y + ctx.to.height,
+        )
+    };
+    let rank_separation = if from_main_hi < to_main_lo {
+        to_main_lo - from_main_hi
+    } else if to_main_hi < from_main_lo {
+        from_main_lo - to_main_hi
+    } else {
+        f32::INFINITY
+    };
+    let adjacent_rank = rank_separation <= ctx.config.rank_spacing * 1.2;
+    if adjacent_rank && candidates.len() > 1 {
+        let manhattan = (route_end.0 - route_start.0).abs() + (route_end.1 - route_start.1).abs();
+        let max_len = manhattan * MAX_ADJACENT_LEN_RATIO;
+        if candidates.iter().any(|candidate| candidate.len <= max_len) {
+            candidates.retain(|candidate| candidate.len <= max_len);
+        }
+    }
+
     if let Some(grid) = occupancy {
         let mut best_idx = None;
         let mut best_key = None;
