@@ -1,14 +1,19 @@
-//! Hooks 页走查：Agent 清单默认态、切换 Agent 选项重建、select 与详情联动、面板折叠。
+//! Hooks 页走查：Agent 清单默认态、切换 Agent 选项重建、select 与详情联动、
+//! 半装 Agent 琥珀徽标、分栏尺寸与 MCP 页一致、面板折叠。
 
-use super::support::{click, expect_viewport, page_of, scenario, scenarios_on};
+use std::path::Path;
+
+use super::support::{click, click_sidebar, expect_viewport, page_of, scenario, scenarios_on};
+use forge_agents::Agent;
 use forge_ui::catalog;
+use forge_ui::common::widgets::PillVariant;
 use forge_ui::hooks_page::{self, HooksPage, HooksState};
 use forge_ui::pages::PageId;
 use forge_ui::Studio;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{App, ElementId, Pixels, Size, Window, point, px, size};
+use gpui_kit::{App, ElementId, Pixels, SharedString, Size, Window, point, px, size};
 
-use crate::harness::{Scenario, Step, id};
+use crate::harness::{Rgb, Scenario, Step, expect_pixel, id};
 
 fn hooks_view<'a>(studio: &'a Studio, cx: &'a App) -> &'a HooksPage {
     page_of(studio, PageId::Hooks)
@@ -106,6 +111,14 @@ fn expect_agent_switched(studio: &Studio, window: &Window, cx: &App) {
     expect_select_value(studio, window, cx, "切换 Agent");
 }
 
+fn expect_sync_panels(window: &Window, describe: &'static str) {
+    for id in ["hooks-detail", "hooks-preview", "hooks-note-header"] {
+        window
+            .try_find(ElementId::from(id))
+            .unwrap_or_else(|| panic!("{describe}: {id} 应随 (Agent, hook) 刷新在场"));
+    }
+}
+
 fn expect_hook_picked(studio: &Studio, window: &Window, cx: &App) {
     let state = hooks_state(studio, cx);
     let options = hooks_page::hook_options(state);
@@ -116,6 +129,7 @@ fn expect_hook_picked(studio: &Studio, window: &Window, cx: &App) {
         "select 下选第 2 项应驱动 SelectHook 并刷新详情解析"
     );
     expect_select_value(studio, window, cx, "切换 hook 入口");
+    expect_sync_panels(window, "切换 hook 入口后");
 }
 
 fn expect_sync_after_agent_switch(studio: &Studio, window: &Window, cx: &App) {
@@ -144,6 +158,108 @@ fn expect_sync_after_agent_switch(studio: &Studio, window: &Window, cx: &App) {
         "select 显示值 {select_value:?} 应落在新 Agent 的选项集 {labels:?} 内"
     );
     expect_select_value(studio, window, cx, "切换 Agent 后同步");
+    expect_sync_panels(window, "切换 Agent 后");
+}
+
+const AMBER_PILL_BG: Rgb = (0xff, 0xfb, 0xeb);
+
+fn preset_partial_codex_hooks() -> Step {
+    Step::Act {
+        describe: "预置 Codex 半装 hooks 文件（临时 FORGE_HOME）",
+        action: Box::new(|_, _, _| {
+            let definition = Agent::Codex.definition();
+            let hooks_file = definition
+                .install
+                .user
+                .hooks_file
+                .resolve(&catalog::forge_home());
+            forge_agents::install(definition, &hooks_file, Path::new("forge"))
+                .expect("经域安装全量写入 Codex hooks");
+            let mut root: serde_json::Value = serde_json::from_str(
+                &std::fs::read_to_string(&hooks_file).expect("读回 Codex hooks 文件"),
+            )
+            .expect("Codex hooks 文件应为合法 JSON");
+            let removed = root
+                .get_mut("hooks")
+                .and_then(|hooks| hooks.as_object_mut())
+                .and_then(|hooks| hooks.remove("Stop"))
+                .is_some();
+            assert!(removed, "预置应摘除 Stop 事件组造成半装");
+            std::fs::write(
+                &hooks_file,
+                serde_json::to_string_pretty(&root).expect("序列化半装 hooks"),
+            )
+            .expect("回写半装 Codex hooks 文件");
+            let installed =
+                forge_agents::installed_entries(definition, &hooks_file).expect("读回安装事实");
+            assert_eq!(
+                installed.len() + 1,
+                definition.hook.install.entries.len(),
+                "预置后 Codex 应为半装（恰缺一项），实际 {installed:?}"
+            );
+        }),
+    }
+}
+
+fn codex_row_ix() -> usize {
+    catalog::agent_display_names()
+        .iter()
+        .position(|name| *name == "Codex")
+        .expect("Agent 清单应含 Codex")
+}
+
+fn expect_codex_badge_amber(studio: &Studio, _: &Window, cx: &App) {
+    let state = hooks_state(studio, cx);
+    let codex = state
+        .agents
+        .get(codex_row_ix())
+        .unwrap_or_else(|| panic!("第 {} 行应为 Codex", codex_row_ix()));
+    assert_eq!(
+        hooks_page::agent_badge(codex),
+        (PillVariant::Amber, "部分", None),
+        "半装 Codex 的行徽标应为琥珀「部分」"
+    );
+    let claude_ix = catalog::agent_display_names()
+        .iter()
+        .position(|name| *name == "Claude Code")
+        .expect("Agent 清单应含 Claude Code");
+    let claude = &state.agents[claude_ix];
+    assert_eq!(
+        hooks_page::agent_badge(claude).1,
+        "未安装",
+        "未预置的 Claude Code 行应保持未安装，证明琥珀来自半装预置"
+    );
+}
+
+fn probe_codex_badge_amber() -> Step {
+    Step::Act {
+        describe: "Codex 行徽标取色断琥珀",
+        action: Box::new(|_, window, cx| {
+            let bounds = window
+                .find(ElementId::from(SharedString::from(format!(
+                    "hooks-agent-badge-{}",
+                    codex_row_ix()
+                ))))
+                .bounds();
+            let y = bounds.center().y;
+            expect_pixel(window, cx, point(bounds.left() + px(3.), y), AMBER_PILL_BG);
+            expect_pixel(window, cx, point(bounds.right() - px(3.), y), AMBER_PILL_BG);
+        }),
+    }
+}
+
+fn expect_detail_column_width(studio: &Studio, window: &Window, _: &App) {
+    let expected = window.viewport_size().width - px(studio.sidebar_width()) - px(285.);
+    let width = window
+        .find(ElementId::from("hooks-detail"))
+        .bounds()
+        .size
+        .width;
+    assert!(
+        (width - expected).abs() <= px(1.),
+        "hooks 右栏宽应 = 视口 − 侧栏 {} − 左栏 285，期望 {expected:?} 实际 {width:?}",
+        studio.sidebar_width()
+    );
 }
 
 const HOOKS_VIEWPORT: Size<Pixels> = Size {
@@ -178,9 +294,43 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         all.append(&mut steps);
         scenario(name, all)
     };
-    scenarios_on(
+    let amber_partial = {
+        let mut steps = vec![preset_partial_codex_hooks()];
+        steps.extend(click_sidebar(PageId::Hooks));
+        steps.extend([
+            Step::ExpectState(Box::new(expect_codex_badge_amber)),
+            probe_codex_badge_amber(),
+            Step::Snapshot("hooks-amber-partial-agent"),
+        ]);
+        at_1280("hooks-amber-partial-agent", steps)
+    };
+    let split_width = at_1280(
+        "hooks-split-width",
+        vec![
+            Step::ExpectWidth {
+                element: "hooks-agent-list",
+                min: px(284.),
+                max: px(286.),
+            },
+            Step::ExpectState(Box::new(expect_detail_column_width)),
+            Step::Snapshot("hooks-split-width-hooks"),
+        ]
+        .into_iter()
+        .chain(click_sidebar(PageId::Mcp))
+        .chain([
+            Step::ExpectWidth {
+                element: "mcp-agent-list",
+                min: px(284.),
+                max: px(286.),
+            },
+            Step::Snapshot("hooks-split-width-mcp"),
+        ])
+        .collect(),
+    );
+    let mut all = scenarios_on(
         PageId::Hooks,
         vec![
+            split_width,
             at_1280(
                 "hooks-agent-default",
                 vec![
@@ -224,5 +374,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
                 ],
             ),
         ],
-    )
+    );
+    all.insert(3, amber_partial);
+    all
 }
