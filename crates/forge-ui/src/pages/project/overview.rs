@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use forge_spec::machines::{SPEC_MACHINE, SpecStatus};
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Selectable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::Size;
@@ -56,7 +57,8 @@ use crate::pages::project::worker_inspector::{expert_label_of, worker_inspector}
 use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView};
 use crate::shell_counts::ShellStatus;
 use crate::studio_read::{
-    DecisionWrite, SharedDecisionWrite, SharedReader, StudioReaderHandle, stderr_diag_sink,
+    DecisionWrite, SharedDecisionWrite, SharedReader, StudioReaderHandle, WriteFailure,
+    stderr_diag_sink,
 };
 use crate::theme::{DOT_AMBER, DOT_RED, dot_color, head_surface, soft_amber};
 use gpui_kit::base::text::TextViewState;
@@ -246,6 +248,158 @@ fn block_index(decisions: bool, block: OverviewBlock) -> usize {
     }
 }
 
+/// 进行中裁决动作键（动作 stem + 目标 slug / item key）：禁用与转圈只作用于该行。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecisionActionKey(SharedString);
+
+impl DecisionActionKey {
+    fn new(stem: &str, target: &str) -> Self {
+        Self(SharedString::from(format!("{stem}|{target}")))
+    }
+}
+
+/// 待裁决写动作任务：键与成功文案随动作定死，写径落点为注入的 `DecisionWrite`。
+enum DecisionWriteJob {
+    Accept {
+        slug: String,
+        title: String,
+    },
+    Reject {
+        slug: String,
+        note: String,
+    },
+    DeriveFix {
+        task_id: String,
+        title: String,
+    },
+    Interrupt {
+        task_id: String,
+        title: String,
+    },
+    TransitionSpec {
+        slug: String,
+        to: SpecStatus,
+        note: String,
+    },
+}
+
+/// 写径结算：成功只带 toast 文案（结果走 toast，不落报告行），失败带动作名与 typed 失败。
+enum DecisionWriteOutcome {
+    Done {
+        toast: String,
+        reload_specs: bool,
+    },
+    Failed {
+        action: &'static str,
+        failure: WriteFailure,
+    },
+}
+
+/// 失败 toast 文案：`{动作名}失败：[code] detail`（studio_read 写径契约）。
+#[must_use]
+fn failure_toast(action: &str, failure: &WriteFailure) -> String {
+    format!("{action}失败：{failure}")
+}
+
+/// 行动作对应的写径键（核对 AC 是读动作，不进写径）。
+#[must_use]
+fn action_inflight_key(action: &DecisionAction, item: &DecisionItem) -> Option<DecisionActionKey> {
+    match action {
+        DecisionAction::CheckAc { .. } => None,
+        DecisionAction::Accept { slug } => Some(DecisionActionKey::new("dec-accept", slug)),
+        DecisionAction::Reject { slug } => Some(DecisionActionKey::new("dec-reject", slug)),
+        DecisionAction::DeriveFix | DecisionAction::Interrupt => Some(DecisionActionKey::new(
+            decision_write_stem(action),
+            &item.key,
+        )),
+    }
+}
+
+#[must_use]
+fn decision_write_stem(action: &DecisionAction) -> &'static str {
+    match action {
+        DecisionAction::DeriveFix => "dec-fix",
+        DecisionAction::Interrupt => "dec-interrupt",
+        DecisionAction::Accept { .. } => "dec-accept",
+        DecisionAction::Reject { .. } => "dec-reject",
+        DecisionAction::CheckAc { .. } => "dec-check-ac",
+    }
+}
+
+impl DecisionWriteJob {
+    fn inflight_key(&self) -> DecisionActionKey {
+        match self {
+            Self::Accept { slug, .. } => DecisionActionKey::new("dec-accept", slug),
+            Self::Reject { slug, .. } => DecisionActionKey::new("dec-reject", slug),
+            Self::DeriveFix { task_id, .. } => DecisionActionKey::new("dec-fix", task_id),
+            Self::Interrupt { task_id, .. } => DecisionActionKey::new("dec-interrupt", task_id),
+            Self::TransitionSpec { slug, .. } => DecisionActionKey::new("spec-transition", slug),
+        }
+    }
+
+    /// 后台写径落点：只经 `DecisionWrite` 缝触碰内核，结果折成结算值。
+    fn run(self, write: &dyn DecisionWrite, project_key: &str) -> DecisionWriteOutcome {
+        match self {
+            Self::Accept { slug, title } => match write.accept_spec(project_key, &slug) {
+                Ok(()) => DecisionWriteOutcome::Done {
+                    toast: format!("已验收通过 {title}"),
+                    reload_specs: false,
+                },
+                Err(failure) => DecisionWriteOutcome::Failed {
+                    action: "验收通过",
+                    failure,
+                },
+            },
+            Self::Reject { slug, note } => match write.reject_spec(project_key, &slug, &note) {
+                Ok(()) => DecisionWriteOutcome::Done {
+                    toast: format!("已打回 {slug}"),
+                    reload_specs: false,
+                },
+                Err(failure) => DecisionWriteOutcome::Failed {
+                    action: "打回",
+                    failure,
+                },
+            },
+            Self::DeriveFix { task_id, title } => {
+                match write.derive_fix_card(project_key, &task_id, &title) {
+                    Ok(local_id) => DecisionWriteOutcome::Done {
+                        toast: format!("已派生修复卡 {local_id}"),
+                        reload_specs: false,
+                    },
+                    Err(failure) => DecisionWriteOutcome::Failed {
+                        action: "派生修复卡",
+                        failure,
+                    },
+                }
+            }
+            Self::Interrupt { task_id, title } => {
+                match write.interrupt_task(project_key, &task_id) {
+                    Ok(()) => DecisionWriteOutcome::Done {
+                        toast: format!("已转中断 {title}"),
+                        reload_specs: false,
+                    },
+                    Err(failure) => DecisionWriteOutcome::Failed {
+                        action: "转中断",
+                        failure,
+                    },
+                }
+            }
+            Self::TransitionSpec { slug, to, note } => {
+                match write.transition_spec(project_key, &slug, to, &note) {
+                    Ok(()) => DecisionWriteOutcome::Done {
+                        toast: format!("已流转 {slug} → {}", to.label()),
+                        reload_specs: true,
+                    },
+                    Err(failure) => DecisionWriteOutcome::Failed {
+                        action: "状态流转",
+                        failure,
+                    },
+                }
+            }
+        }
+    }
+}
+
 pub struct OverviewPage {
     rail: Entity<TreeRailState>,
     project_key: String,
@@ -259,6 +413,8 @@ pub struct OverviewPage {
     decisions_source: Arc<dyn DecisionSource>,
     /// 待裁决写缝（组合根构造）：动作按钮的内核写径出口。
     decision_write: Option<SharedDecisionWrite>,
+    /// 进行中裁决动作（G3-AC2）：Some 时该行动作组全禁用、主动作加转圈。
+    decision_inflight: Option<DecisionActionKey>,
     /// KPI 读面缓存；None 渲染 Skeleton。
     kpi: Option<KpiCounts>,
     /// 各读面区块失败槽：Some 渲染「读取失败，请重试」兜底态，与空态互斥。
@@ -754,6 +910,55 @@ impl OverviewPage {
         self.reload_overview(cx);
     }
 
+    /// 待裁决写径后台化（G3-AC2）：pending 先置、写径进后台 Task（UI 线程零落盘、
+    /// 零事务），回 UI 线程清 pending 并经 toast 回流，成功后走失效链。
+    fn run_decision_write(&mut self, job: DecisionWriteJob, cx: &mut Context<Self>) {
+        let Some(write) = self.decision_write.clone() else {
+            return;
+        };
+        let key = job.inflight_key();
+        self.decision_inflight = Some(key.clone());
+        cx.notify();
+        let project_key = self.project_key.clone();
+        cx.spawn(async move |page, cx| {
+            let outcome = cx
+                .background_spawn(async move { job.run(write.as_ref(), &project_key) })
+                .await;
+            let _ = page.update_in(cx, |page, window, cx| {
+                page.settle_decision_write(outcome, &key, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// 写径回执：pending 清（仅本动作键）、toast 回流，成功后走失效链与规格重读。
+    fn settle_decision_write(
+        &mut self,
+        outcome: DecisionWriteOutcome,
+        key: &DecisionActionKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.decision_inflight.as_ref() == Some(key) {
+            self.decision_inflight = None;
+        }
+        match outcome {
+            DecisionWriteOutcome::Done {
+                toast,
+                reload_specs,
+            } => {
+                window.push_notification(Notification::success(toast), cx);
+                self.after_decision_write(cx);
+                if reload_specs {
+                    self.reload_specs(cx);
+                }
+            }
+            DecisionWriteOutcome::Failed { action, failure } => {
+                window.push_notification(Notification::error(failure_toast(action, &failure)), cx);
+            }
+        }
+    }
+
     fn decision_row(&self, key: &str) -> Option<&DecisionItem> {
         self.decisions.iter().find(|row| row.key == key)
     }
@@ -817,10 +1022,6 @@ impl OverviewPage {
     }
 
     /// 事件统一分派：跨页目标上抛 NavEvent，页内目标就地消化。
-    #[expect(
-        clippy::too_many_lines,
-        reason = "事件统一分派：跨页与页内臂同处一函数，拆分会散落分派语义"
-    )]
     pub fn handle_event(
         &mut self,
         event: &OverviewEvent,
@@ -847,69 +1048,30 @@ impl OverviewPage {
                 self.open_reject_dialog(slug, window, cx);
             }
             OverviewEvent::AcceptDecision { key, slug } => {
-                let Some(write) = self.decision_write.clone() else {
-                    return;
-                };
                 let title = self
                     .decision_row(key)
                     .map_or_else(|| slug.clone(), |row| row.title.clone());
-                match write.accept_spec(&self.project_key, slug) {
-                    Ok(()) => {
-                        window.push_notification(
-                            Notification::success(format!("已验收通过 {title}")),
-                            cx,
-                        );
-                        self.after_decision_write(cx);
-                    }
-                    Err(failure) => window.push_notification(
-                        Notification::error(format!("验收通过失败：{failure}")),
-                        cx,
-                    ),
-                }
+                self.run_decision_write(
+                    DecisionWriteJob::Accept {
+                        slug: slug.clone(),
+                        title,
+                    },
+                    cx,
+                );
             }
             OverviewEvent::DeriveFix { key } => {
-                let Some(write) = self.decision_write.clone() else {
-                    return;
-                };
                 let Some(row) = self.decision_row(key) else {
                     return;
                 };
                 let (title, task_id) = (row.title.clone(), row.key.clone());
-                match write.derive_fix_card(&self.project_key, &task_id, &title) {
-                    Ok(local_id) => {
-                        window.push_notification(
-                            Notification::success(format!("已派生修复卡 {local_id}")),
-                            cx,
-                        );
-                        self.after_decision_write(cx);
-                    }
-                    Err(failure) => window.push_notification(
-                        Notification::error(format!("派生修复卡失败：{failure}")),
-                        cx,
-                    ),
-                }
+                self.run_decision_write(DecisionWriteJob::DeriveFix { task_id, title }, cx);
             }
             OverviewEvent::InterruptDecision { key } => {
-                let Some(write) = self.decision_write.clone() else {
-                    return;
-                };
                 let Some(row) = self.decision_row(key) else {
                     return;
                 };
                 let (title, task_id) = (row.title.clone(), row.key.clone());
-                match write.interrupt_task(&self.project_key, &task_id) {
-                    Ok(()) => {
-                        window.push_notification(
-                            Notification::success(format!("已转中断 {title}")),
-                            cx,
-                        );
-                        self.after_decision_write(cx);
-                    }
-                    Err(failure) => window.push_notification(
-                        Notification::error(format!("转中断失败：{failure}")),
-                        cx,
-                    ),
-                }
+                self.run_decision_write(DecisionWriteJob::Interrupt { task_id, title }, cx);
             }
             // 各区块卡落地前的预留宿主：事件词汇先行定全，宿主卡逐张接线。
             OverviewEvent::SelectWorker { session_id } => {
@@ -992,12 +1154,11 @@ impl OverviewPage {
     }
 
     /// 打回 → 状态流转弹窗（awaiting_acceptance → in_progress，须填说明边）；
-    /// 确认回调直落内核写径（transition_write_guard 同口径）。
+    /// 确认即关窗，写径进后台 Task（G3-AC2，transition_write_guard 同口径）。
     fn open_reject_dialog(&self, slug: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(write) = self.decision_write.clone() else {
+        if self.decision_write.is_none() {
             return;
-        };
-        let project_key = self.project_key.clone();
+        }
         let slug = slug.to_owned();
         let page = cx.entity().downgrade();
         let data = TransitionDialogData {
@@ -1020,16 +1181,14 @@ impl OverviewPage {
                 blocked_reason: None,
             }],
             on_confirm: Some(Rc::new(move |_, note, window, cx| {
-                match write.reject_spec(&project_key, &slug, note) {
-                    Ok(()) => {
-                        window
-                            .push_notification(Notification::success(format!("已打回 {slug}")), cx);
-                        page.update(cx, OverviewPage::after_decision_write).ok();
-                    }
-                    Err(failure) => window
-                        .push_notification(Notification::error(format!("打回失败：{failure}")), cx),
-                }
                 window.close_dialog(cx);
+                let job = DecisionWriteJob::Reject {
+                    slug: slug.clone(),
+                    note: note.to_owned(),
+                };
+                let _ = page.update_in(cx, |page, _, cx| {
+                    page.run_decision_write(job, cx);
+                });
             })),
             on_docs: None,
         };
@@ -1040,7 +1199,7 @@ impl OverviewPage {
     }
 
     /// 规格状态 pill → 流转弹窗：边表取内核 `SPEC_MACHINE`（显示 = 实际可切换边），
-    /// 确认直落内核流转写径；成功后刷新规格进度与 KPI。
+    /// 确认即关窗，写径进后台 Task；成功后 toast 回流并重读规格进度与 KPI。
     fn open_spec_transition_dialog(
         &self,
         slug: &str,
@@ -1048,10 +1207,9 @@ impl OverviewPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(write) = self.decision_write.clone() else {
+        if self.decision_write.is_none() {
             return;
-        };
-        let project_key = self.project_key.clone();
+        }
         let slug = slug.to_owned();
         let page = cx.entity().downgrade();
         let edges: Vec<TransitionEdge> = SPEC_MACHINE
@@ -1093,24 +1251,15 @@ impl OverviewPage {
                 else {
                     return;
                 };
-                match write.transition_spec(&project_key, &slug, to, note) {
-                    Ok(()) => {
-                        window.push_notification(
-                            Notification::success(format!("已流转 {slug} → {}", to.label())),
-                            cx,
-                        );
-                        page.update(cx, |page, cx| {
-                            page.after_decision_write(cx);
-                            page.reload_specs(cx);
-                        })
-                        .ok();
-                    }
-                    Err(failure) => window.push_notification(
-                        Notification::error(format!("状态流转失败：{failure}")),
-                        cx,
-                    ),
-                }
                 window.close_dialog(cx);
+                let job = DecisionWriteJob::TransitionSpec {
+                    slug: slug.clone(),
+                    to,
+                    note: note.to_owned(),
+                };
+                let _ = page.update_in(cx, |page, _, cx| {
+                    page.run_decision_write(job, cx);
+                });
             })),
             on_docs: None,
         };
@@ -1432,6 +1581,7 @@ fn decisions_card(
     page: &WeakEntity<OverviewPage>,
     items: &[DecisionItem],
     failure: Option<&LoadFailure>,
+    inflight: Option<&DecisionActionKey>,
 ) -> AnyElement {
     let count = u64::try_from(items.len()).unwrap_or(u64::MAX);
     let rows: Vec<AnyElement> = match failure {
@@ -1439,7 +1589,7 @@ fn decisions_card(
         None => items
             .iter()
             .enumerate()
-            .map(|(ix, item)| decision_row(cx, page, item, ix + 1 == items.len()))
+            .map(|(ix, item)| decision_row(cx, page, item, ix + 1 == items.len(), inflight))
             .collect(),
     };
     card(cx, "ov-dec-card", amber_dot_head(count), true, rows)
@@ -1450,6 +1600,7 @@ fn decision_row(
     page: &WeakEntity<OverviewPage>,
     item: &DecisionItem,
     last: bool,
+    inflight: Option<&DecisionActionKey>,
 ) -> AnyElement {
     let theme = cx.theme();
     let weak = page.clone();
@@ -1459,6 +1610,12 @@ fn decision_row(
     let refs = item.refs.clone();
     let title_text = item.title.clone();
     let plan = action_plan(item);
+    // 进行中行：动作组全禁用防重复提交，主动作另加转圈（G3-AC2）。
+    let row_inflight = inflight.is_some_and(|inflight| {
+        plan.iter()
+            .filter_map(|action| action_inflight_key(action, item))
+            .any(|candidate| candidate == *inflight)
+    });
     h_flex()
         .id(ElementId::Name(row_id))
         .test_support()
@@ -1532,10 +1689,9 @@ fn decision_row(
                 .flex_shrink_0()
                 .items_center()
                 .gap(px(6.))
-                .children(
-                    plan.iter()
-                        .map(|action| decision_action_button(page, item, action)),
-                ),
+                .children(plan.iter().map(|action| {
+                    decision_action_button(page, item, action, inflight, row_inflight)
+                })),
         )
         .into_any_element()
 }
@@ -1544,6 +1700,8 @@ fn decision_action_button(
     page: &WeakEntity<OverviewPage>,
     item: &DecisionItem,
     action: &DecisionAction,
+    inflight: Option<&DecisionActionKey>,
+    row_inflight: bool,
 ) -> AnyElement {
     let (stem, label) = match action {
         DecisionAction::CheckAc { .. } => ("dec-check-ac", "核对 AC"),
@@ -1573,6 +1731,13 @@ fn decision_action_button(
     };
     let button_id = SharedString::from(format!("{stem}-{}", item.key));
     let page = page.clone();
+    let busy = action_inflight_key(action, item)
+        .is_some_and(|key| inflight.is_some_and(|inflight| inflight == &key));
+    let label: SharedString = if busy {
+        format!("⟳ {label}").into()
+    } else {
+        label.into()
+    };
     let mut button = Button::new(button_id).compact();
     match action {
         DecisionAction::Accept { .. } => button = button.success(),
@@ -1582,6 +1747,7 @@ fn decision_action_button(
     }
     button
         .label(label)
+        .disabled(row_inflight)
         .on_click(move |_, window, cx: &mut App| {
             page.update(cx, |page, cx| page.handle_event(&event, window, cx))
                 .ok();
@@ -2380,6 +2546,7 @@ impl Render for OverviewPage {
                         &page,
                         &self.decisions,
                         self.decisions_failure.as_ref(),
+                        self.decision_inflight.as_ref(),
                     ))
                 },
             )
@@ -2522,6 +2689,7 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
             read_source,
             decisions_source,
             decision_write,
+            decision_inflight: None,
             decisions: Vec::new(),
             decisions_failure: None,
             kpi: None,
@@ -2569,11 +2737,23 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
 
 #[cfg(test)]
 mod tests {
-    use super::{OverviewBlock, OverviewEvent, block_index, decisions_shown, event_nav_target};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::sync::{Arc, Mutex};
+
+    use super::{
+        ActiveTab, DecisionActionKey, DecisionWriteJob, DecisionWriteOutcome, LoadFailure,
+        OverviewBlock, OverviewEvent, OverviewPage, PagerState, ScrollHandle, SharedDecisionWrite,
+        SharedReader, TreeRailModel, TreeRailState, WriteFailure, action_inflight_key, action_plan,
+        block_index, decisions_shown, event_nav_target, failure_toast, new_detail_cache,
+    };
+    use crate::common::wire::{RowClickHandler, TreeRowKey};
+    use crate::pages::project::overview_data::{DecisionItem, KernelOverview};
     use crate::pages::project::tree_source::nav_target;
     use crate::pages::{NavTarget, SpecView};
     use forge_dispatch::studio_read::OverviewSummary;
     use forge_spec::machines::SpecStatus;
+    use gpui_kit::{App, AppContext as _, Window};
 
     fn kpi(pending: u64) -> OverviewSummary {
         OverviewSummary {
@@ -2757,5 +2937,245 @@ mod tests {
             assert_eq!(ActiveTab::from_index(index), tab);
         }
         assert_eq!(ActiveTab::from_index(9), ActiveTab::Workers);
+    }
+
+    // ===================== G3-AC2 写径后台化（DecisionWrite 替身） =====================
+
+    struct FakeDecisionWrite {
+        fail_accept: bool,
+        calls: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl crate::studio_read::DecisionWrite for FakeDecisionWrite {
+        fn accept_spec(&self, project_key: &str, slug: &str) -> Result<(), WriteFailure> {
+            self.calls
+                .lock()
+                .expect("calls 锁")
+                .push(format!("accept {project_key}:{slug}"));
+            if self.fail_accept {
+                Err(WriteFailure {
+                    code: "ERR_HUMAN_ONLY".to_owned(),
+                    detail: "人专边拒绝".to_owned(),
+                })
+            } else {
+                Ok(())
+            }
+        }
+
+        fn reject_spec(&self, _: &str, _: &str, _: &str) -> Result<(), WriteFailure> {
+            Ok(())
+        }
+
+        fn derive_fix_card(&self, _: &str, _: &str, _: &str) -> Result<String, WriteFailure> {
+            Ok("3.7".to_owned())
+        }
+
+        fn interrupt_task(&self, _: &str, _: &str) -> Result<(), WriteFailure> {
+            Ok(())
+        }
+
+        fn transition_spec(
+            &self,
+            _: &str,
+            _: &str,
+            _: SpecStatus,
+            _: &str,
+        ) -> Result<(), WriteFailure> {
+            Ok(())
+        }
+    }
+
+    struct EmptyDecisions;
+
+    impl crate::pages::project::overview_data::DecisionSource for EmptyDecisions {
+        fn decisions(&self, _: &str) -> Result<Vec<DecisionItem>, LoadFailure> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn test_overview_page(
+        write: SharedDecisionWrite,
+        cx: &mut gpui_kit::Context<OverviewPage>,
+    ) -> OverviewPage {
+        let reader: SharedReader = Arc::new(forge_dispatch::studio_read::SqliteStudioReader::new(
+            "test-unused.db",
+        ));
+        let noop: RowClickHandler = Rc::new(|_: &TreeRowKey, _: &mut Window, _: &mut App| {});
+        let rail = cx.new(|cx| TreeRailState::new(TreeRailModel::default(), noop, cx));
+        OverviewPage {
+            rail,
+            project_key: "proj".to_owned(),
+            project_name: None,
+            reader: Arc::clone(&reader),
+            read_source: Arc::new(KernelOverview::new(Arc::clone(&reader))),
+            decisions_source: Arc::new(EmptyDecisions),
+            decision_write: Some(write),
+            decision_inflight: None,
+            kpi: None,
+            kpi_failure: None,
+            decisions: Vec::new(),
+            decisions_failure: None,
+            first_roadmap: None,
+            spec_milestone_filter: None,
+            spec_cards: Vec::new(),
+            spec_total: 0,
+            spec_pager: PagerState::new(0),
+            specs_failure: None,
+            bug_rows: Vec::new(),
+            bug_total: 0,
+            bug_source: None,
+            bugs_failure: None,
+            active_tab: ActiveTab::default(),
+            workers: Vec::new(),
+            worker_pager: PagerState::new(0),
+            workers_failure: None,
+            attempts: Vec::new(),
+            attempts_total: 0,
+            attempt_pager: PagerState::new(0),
+            attempts_failure: None,
+            timeline_rows: Vec::new(),
+            timeline_total: 0,
+            timeline_pager: PagerState::new(0),
+            timeline_failure: None,
+            audit_rows: Vec::new(),
+            audit_total: 0,
+            audit_pager: PagerState::new(0),
+            audit_failure: None,
+            timeline_source: None,
+            selected_worker: None,
+            config: None,
+            worker_detail: None,
+            worker_detail_failure: None,
+            bug_cache: new_detail_cache(),
+            bug_detail: None,
+            bug_pending_open: false,
+            canvas_scroll: ScrollHandle::default(),
+            inspector_scroll: ScrollHandle::default(),
+            main_width: Rc::new(Cell::new(None)),
+        }
+    }
+
+    fn decision_item_for(key: &str, phase: &str) -> DecisionItem {
+        DecisionItem {
+            key: key.to_owned(),
+            phase: phase.to_owned(),
+            title: "裁决标题".to_owned(),
+            refs: Vec::new(),
+            actions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn decision_write_failure_toast_follows_code_detail_contract() {
+        let failure = WriteFailure {
+            code: "ERR_HUMAN_ONLY".to_owned(),
+            detail: "人专边拒绝".to_owned(),
+        };
+        assert_eq!(
+            failure_toast("验收通过", &failure),
+            "验收通过失败：[ERR_HUMAN_ONLY] 人专边拒绝"
+        );
+    }
+
+    #[test]
+    fn decision_job_outcome_carries_toast_not_report_lines() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let ok = FakeDecisionWrite {
+            fail_accept: false,
+            calls: Arc::clone(&calls),
+        };
+        let outcome = DecisionWriteJob::Accept {
+            slug: "spec-a".to_owned(),
+            title: "标题".to_owned(),
+        }
+        .run(&ok, "proj");
+        assert!(
+            matches!(outcome, DecisionWriteOutcome::Done { toast, reload_specs: false } if toast == "已验收通过 标题"),
+            "成功只走 toast 文案，不产生报告行"
+        );
+        let failing = FakeDecisionWrite {
+            fail_accept: true,
+            calls,
+        };
+        let outcome = DecisionWriteJob::Accept {
+            slug: "spec-a".to_owned(),
+            title: "标题".to_owned(),
+        }
+        .run(&failing, "proj");
+        assert!(
+            matches!(
+                outcome,
+                DecisionWriteOutcome::Failed {
+                    action: "验收通过",
+                    ..
+                }
+            ),
+            "失败带动作名与 typed 失败"
+        );
+    }
+
+    #[test]
+    fn decision_inflight_key_matches_row_action() {
+        let item = decision_item_for("dec-9", "blocked");
+        let job = DecisionWriteJob::Interrupt {
+            task_id: "dec-9".to_owned(),
+            title: "裁决标题".to_owned(),
+        };
+        let matched = action_plan(&item)
+            .iter()
+            .filter_map(|action| action_inflight_key(action, &item))
+            .any(|candidate| candidate == job.inflight_key());
+        assert!(matched, "进行中键应命中该行动作，驱动禁用与转圈");
+    }
+
+    #[gpui_kit::test]
+    fn decision_write_pending_sets_then_clears_on_injected_fake(cx: &mut gpui_kit::TestAppContext) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let write: SharedDecisionWrite = Arc::new(FakeDecisionWrite {
+            fail_accept: true,
+            calls: Arc::clone(&calls),
+        });
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::apply_studio_theme(cx);
+        });
+        let mut entity = None;
+        let window = cx.add_window(|window, cx| {
+            let page = cx.new(|cx| test_overview_page(write, cx));
+            entity = Some(page.clone());
+            gpui_kit::component::Root::new(page, window, cx)
+        });
+        let page = entity.expect("页面实体应在开窗时构造");
+        cx.update_window(window.into(), |_, _window, cx| {
+            page.update(cx, |page, cx| {
+                page.run_decision_write(
+                    DecisionWriteJob::Accept {
+                        slug: "spec-a".to_owned(),
+                        title: "标题".to_owned(),
+                    },
+                    cx,
+                );
+                assert_eq!(
+                    page.decision_inflight,
+                    Some(DecisionActionKey::new("dec-accept", "spec-a")),
+                    "pending 应在写径入后台前先置"
+                );
+            });
+        })
+        .expect("窗口更新失败");
+        cx.run_until_parked();
+        page.update(cx, |page, _| {
+            assert_eq!(
+                page.decision_inflight, None,
+                "写径回 UI 线程后 pending 应清"
+            );
+        });
+        let recorded = calls.lock().expect("calls 锁").clone();
+        assert_eq!(
+            recorded,
+            vec!["accept proj:spec-a"],
+            "写径恰经注入替身执行一次"
+        );
+        let _ = window;
     }
 }
