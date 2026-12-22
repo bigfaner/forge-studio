@@ -115,9 +115,9 @@ pub fn load_xray_graph(
 
 /// 边集装配（ui-usage §1 连线规则），按里程碑逐个判定：增强（module_acs 非空）=
 /// 产品 AC 行 →（address 指向）模块 AC 行 →（spec_slugs）Spec 卡，加 Spec AC 行 →
-///（任务 ac_ids 对齐）任务卡；降级（module_acs 为空）= 产品 AC 行 → 里程碑卡。
-/// 注：降级路径的里程碑卡 → Spec 卡所需归属在 RoadmapXray 返回体中不可得，
-/// 待读模型补里程碑-Spec 归属字段后接线。`from_status` 取来源 AC 达标态。
+///（任务 ac_ids 对齐）任务卡；降级（module_acs 为空）= 产品 AC 行 → 里程碑卡 →
+///（spec 的里程碑归属）该里程碑下属 Spec 卡。`from_status` 取来源 AC 达标态，
+/// 来源为里程碑卡时取其 completed 态。
 #[must_use]
 pub fn assemble(data: &RoadmapXray) -> XrayGraph {
     let mut edges = Vec::new();
@@ -153,6 +153,15 @@ pub fn assemble(data: &RoadmapXray) -> XrayGraph {
                     to: milestone_card(milestone_index),
                     from_status: edge_status(ac.met),
                 });
+            }
+            for (spec_index, spec) in data.specs.iter().enumerate() {
+                if spec.milestone_id.as_deref() == Some(milestone.id.as_str()) {
+                    edges.push(Edge {
+                        from: milestone_card(milestone_index),
+                        to: spec_card(spec_index),
+                        from_status: edge_status(milestone.status == "completed"),
+                    });
+                }
             }
             continue;
         }

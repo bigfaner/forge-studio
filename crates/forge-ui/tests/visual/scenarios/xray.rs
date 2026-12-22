@@ -26,6 +26,7 @@ use forge_task::machines::TaskStatus;
 use forge_task::submit::{SubmitInput, SubmitResult, submit};
 use forge_task::transition::{TransitionInput, transition_human};
 use forge_ui::catalog;
+use forge_ui::pages::project::xray_data::{milestone_card, spec_card};
 use forge_ui::pages::{NavTarget, PageId, SpecView};
 use forge_ui::studio_read::{SharedReader, StudioReaderHandle, production_reader};
 use gpui_kit::test::TestQueryExt as _;
@@ -110,7 +111,7 @@ fn build_fixture() {
             WallClock.now(),
         )
         .expect("建模块 AC 里程碑");
-    specs
+    let degraded_milestone = specs
         .create_milestone(
             &CreateMilestoneInput {
                 roadmap_id: roadmap.id.clone(),
@@ -125,6 +126,12 @@ fn build_fixture() {
         let slug = format!("xr-spec-{seq:02}");
         let title: &'static str = Box::leak(format!("透视夹具规格 {seq:02}").into_boxed_str());
         let slug_static: &'static str = Box::leak(slug.into_boxed_str());
+        // 最后一份 Spec 挂降级里程碑：降级第二段边（里程碑卡 → Spec 卡）的走查夹具。
+        let milestone_id = if seq == SPEC_COUNT - 1 {
+            degraded_milestone.id.clone()
+        } else {
+            module_milestone.id.clone()
+        };
         specs
             .create_spec(
                 &CreateSpecInput {
@@ -139,7 +146,7 @@ fn build_fixture() {
                     }],
                     doc_rel_path: None,
                     doc_content: None,
-                    milestone_id: Some(module_milestone.id.clone()),
+                    milestone_id: Some(milestone_id),
                 },
                 &writer,
                 WallClock.now(),
@@ -165,6 +172,28 @@ fn build_fixture() {
                 WallClock.now(),
             )
             .expect("流转透视夹具 spec");
+    }
+    // 流转到与 spec00 同秩（awaiting_acceptance）：降级 Spec 卡进入首帧列窗口，
+    // 与里程碑卡（乙）同屏，第二段降级连线可直接取色探针。
+    for to in [
+        SpecStatus::AwaitingApproval,
+        SpecStatus::Approved,
+        SpecStatus::InProgress,
+        SpecStatus::AwaitingAcceptance,
+    ] {
+        specs
+            .transition_spec(
+                &forge_spec::specs::TransitionSpecInput {
+                    project_key: PROJECT_KEY.to_owned(),
+                    slug: "xr-spec-24".to_owned(),
+                    to,
+                    note: None,
+                    actor: forge_spec::specs::TransitionActor::PluginTool,
+                },
+                &writer,
+                WallClock.now(),
+            )
+            .expect("流转降级夹具 spec");
     }
     {
         let mut guard = conn.lock().expect("夹具连接锁中毒");
@@ -650,8 +679,31 @@ fn xray_hover_task_scenario() -> Scenario {
     }
 }
 
-/// 降级路径（里程碑无模块 AC）：产品 AC 行 → 里程碑卡的入边在默认灰下在场。
+/// 降级路径（里程碑无模块 AC）：产品 AC 行 → 里程碑卡 → 其下属 Spec 卡两段
+/// 降级边在默认灰下在场。
 fn xray_degraded_scenario() -> Scenario {
+    const DEGRADED_SPEC_SLUG: &str = "xr-spec-24";
+
+    fn degraded_spec_node(studio: &forge_ui::Studio, cx: &gpui_kit::App) -> u64 {
+        let view = crate::scenarios::support::page_of(studio, PageId::RoadmapXray);
+        let page = view
+            .downcast::<forge_ui::pages::project::roadmap_xray::RoadmapXrayPage>()
+            .expect("透视页视图类型不符");
+        let graph = page
+            .read(cx)
+            .xray()
+            .graph
+            .as_ref()
+            .expect("透视读面图已装配");
+        let spec_index = graph
+            .data
+            .specs
+            .iter()
+            .position(|spec| spec.slug == DEGRADED_SPEC_SLUG)
+            .expect("降级 Spec 在读模型返回体中");
+        spec_card(spec_index)
+    }
+
     let mut steps = open_xray("生产写径构造透视夹具（幂等）");
     steps.extend(vec![
         Step::ExpectState(Box::new(|_, window, _| {
@@ -666,6 +718,40 @@ fn xray_degraded_scenario() -> Scenario {
             "降级连线取色：产品 AC 行 → 里程碑卡（乙）入边默认灰在场",
             WIRE_IDLE,
         ),
+        Step::ExpectState(Box::new(|studio, _, cx| {
+            let view = crate::scenarios::support::page_of(studio, PageId::RoadmapXray);
+            let page = view
+                .downcast::<forge_ui::pages::project::roadmap_xray::RoadmapXrayPage>()
+                .expect("透视页视图类型不符");
+            let graph = page
+                .read(cx)
+                .xray()
+                .graph
+                .as_ref()
+                .expect("透视读面图已装配");
+            let to = degraded_spec_node(studio, cx);
+            assert!(
+                graph
+                    .edges
+                    .iter()
+                    .any(|edge| edge.from == milestone_card(1) && edge.to == to),
+                "降级里程碑卡（乙）应有降级边到其下属 Spec 卡（{DEGRADED_SPEC_SLUG}）"
+            );
+        })),
+        Step::Act {
+            describe: "降级连线取色：里程碑卡（乙）→ Spec 卡入边默认灰在场",
+            action: Box::new(|studio, window, cx| {
+                let node = degraded_spec_node(studio.read(cx), cx);
+                let element = format!("xr-node-{node}");
+                let bounds = window.find(named(&element)).bounds();
+                expect_pixel(
+                    window,
+                    cx,
+                    point(bounds.left() - px(1.), bounds.center().y),
+                    WIRE_IDLE,
+                );
+            }),
+        },
         Step::Snapshot("xray-degraded"),
     ]);
     Scenario {

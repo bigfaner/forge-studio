@@ -41,6 +41,7 @@ pub fn roadmap_xray(conn: &Connection, roadmap_slug: &str) -> Result<RoadmapXray
                 slug: meta.slug.clone(),
                 title: meta.title.clone(),
                 status: meta.status.clone(),
+                milestone_id: meta.milestone_id.clone(),
                 acs: state
                     .acs
                     .iter()

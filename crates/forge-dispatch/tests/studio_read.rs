@@ -852,6 +852,16 @@ fn project_tree_returns_full_tree_with_counts() {
     assert_eq!(tree.standalone_specs[0].slug, "spec-standalone");
 }
 
+fn assert_specs_carry_milestone_id(xray: &forge_dispatch::studio_read::RoadmapXray) {
+    for spec in &xray.specs {
+        assert_eq!(
+            spec.milestone_id.as_deref(),
+            Some(xray.milestones[0].id.as_str()),
+            "Spec 行应携带里程碑归属往返"
+        );
+    }
+}
+
 #[test]
 fn roadmap_xray_assembles_acs_specs_tasks_and_history() {
     let fx = fixture();
@@ -872,6 +882,7 @@ fn roadmap_xray_assembles_acs_specs_tasks_and_history() {
     assert_eq!(xray.specs[0].slug, "spec-linked-a");
     assert!(xray.specs[0].acs[0].met);
     assert!(!xray.specs[1].acs[0].met);
+    assert_specs_carry_milestone_id(&xray);
     assert_eq!(xray.tasks.len(), 3);
     assert_eq!(xray.tasks[0].status, "in_progress");
     assert_eq!(

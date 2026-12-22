@@ -349,6 +349,7 @@ pub struct SpecXray {
     pub slug: String,
     pub title: String,
     pub status: String,
+    pub milestone_id: Option<String>,
     pub acs: Vec<AcNode>,
 }
 

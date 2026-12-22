@@ -61,7 +61,7 @@ fn fx_now() -> FixedClock {
 struct Built {
     env: FixtureEnv,
     enhanced_milestone_id: String,
-    _degraded_milestone_id: String,
+    degraded_milestone_id: String,
 }
 
 /// 夹具：1 路线图（2 产品 AC）+ 增强里程碑（模块 AC 承接 R-AC1）+ 降级里程碑
@@ -89,7 +89,7 @@ fn fixture() -> Built {
     Built {
         env,
         enhanced_milestone_id: enhanced.id,
-        _degraded_milestone_id: degraded.id,
+        degraded_milestone_id: degraded.id,
     }
 }
 
@@ -323,6 +323,25 @@ fn empty_module_acs_yield_degraded_edges_instead_of_enhanced() {
             .iter()
             .all(|edge| edge.to != module_ac_row(1, 0)),
         "降级里程碑不得产出增强边"
+    );
+
+    // 降级第二段边：降级里程碑卡 → 其下属 Spec 卡。
+    let degraded_spec_index = graph
+        .data
+        .specs
+        .iter()
+        .position(|spec| spec.slug == SPEC_DEGRADED)
+        .expect("降级 Spec 在读模型返回体中");
+    assert_eq!(
+        graph.data.specs[degraded_spec_index]
+            .milestone_id
+            .as_deref(),
+        Some(built.degraded_milestone_id.as_str()),
+        "Spec 行里程碑归属往返"
+    );
+    assert!(
+        has_edge(&graph, degraded_card, spec_card(degraded_spec_index)),
+        "降级里程碑卡应有降级边到其下属 Spec 卡"
     );
 }
 
