@@ -276,6 +276,14 @@ impl XrayState {
     }
 }
 
+/// 读面失败来源：同一失败槽由左树与图两个装配任务写，清失败只由来源方收口，
+/// 避免并发装配相互覆盖（图成功不清左树失败，反之亦然）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FailureFace {
+    Tree,
+    Graph,
+}
+
 pub struct RoadmapXrayPage {
     rail: Entity<TreeRailState>,
     reader: SharedReader,
@@ -285,6 +293,7 @@ pub struct RoadmapXrayPage {
     roadmaps: Vec<String>,
     state: XrayState,
     failure: Option<LoadFailure>,
+    failure_face: Option<FailureFace>,
     canvas_scroll: ScrollHandle,
 }
 
@@ -663,6 +672,23 @@ impl RoadmapXrayPage {
         self.failure.as_ref().map(|failure| failure.code)
     }
 
+    /// 失败槽按来源写入 / 清除：同一槽由左树与图两个装配任务并发写，
+    /// 清失败只由来源方收口，避免另一面成功读覆盖本面失败态。
+    fn set_load_failure(&mut self, face: FailureFace, failure: Option<LoadFailure>) {
+        match failure {
+            Some(load_failure) => {
+                self.failure = Some(load_failure);
+                self.failure_face = Some(face);
+            }
+            None => {
+                if self.failure_face == Some(face) {
+                    self.failure = None;
+                    self.failure_face = None;
+                }
+            }
+        }
+    }
+
     /// 左树读面装配：门面 `project_tree` 一次调用；未带 seed slug 时落到首条 Roadmap。
     pub fn reload_tree(&mut self, cx: &mut Context<Self>) {
         let page = cx.entity().downgrade();
@@ -672,19 +698,31 @@ impl RoadmapXrayPage {
         cx.spawn(async move |_, cx| {
             let model = load_tree_rail(&reader, &project_key, stderr_diag_sink());
             rail.update(cx, |rail, cx| rail.set_model(model, cx)).ok();
-            let tree = reader
-                .project_tree(&forge_dispatch::studio_read::ProjectTreeInput {
-                    project_key: project_key.clone(),
-                })
-                .ok();
-            let roadmaps: Vec<String> = tree.map_or_else(Vec::new, |tree| {
-                tree.roadmaps
-                    .iter()
-                    .map(|roadmap| roadmap.slug.clone())
-                    .collect()
-            });
+            let tree = match reader.project_tree(&forge_dispatch::studio_read::ProjectTreeInput {
+                project_key: project_key.clone(),
+            }) {
+                Ok(tree) => tree,
+                Err(error) => {
+                    let failure = LoadFailure {
+                        code: error.code(),
+                        detail: error.to_string(),
+                    };
+                    page.update(cx, |page, cx| {
+                        page.set_load_failure(FailureFace::Tree, Some(failure));
+                        cx.notify();
+                    })
+                    .ok();
+                    return;
+                }
+            };
+            let roadmaps: Vec<String> = tree
+                .roadmaps
+                .iter()
+                .map(|roadmap| roadmap.slug.clone())
+                .collect();
             page.update(cx, |page, cx| {
                 page.roadmaps = roadmaps;
+                page.set_load_failure(FailureFace::Tree, None);
                 let fallback = page
                     .state
                     .active_roadmap
@@ -716,7 +754,7 @@ impl RoadmapXrayPage {
                 }
             }
             page.update(cx, |page, cx| {
-                page.failure = failure;
+                page.set_load_failure(FailureFace::Graph, failure);
                 page.state.graph = loaded;
                 cx.notify();
             })
@@ -1418,6 +1456,49 @@ impl RoadmapXrayPage {
             .into_any_element()
     }
 
+    /// 兜底文案容器（读失败 / 装配中），走查断言锚 `xr-load-state`。
+    fn load_state(theme: &Theme, text: &'static str) -> AnyElement {
+        h_flex()
+            .child(
+                div()
+                    .id(named("xr-load-state".to_owned()))
+                    .test_support()
+                    .py(px(14.))
+                    .text_size(px(12.))
+                    .text_color(theme.muted_foreground)
+                    .child(text),
+            )
+            .into_any_element()
+    }
+
+    /// 画布区（ui-usage §1 `.xr-canvas`）：连线层（绝对定位、画在网格下层）+
+    /// 四列网格；离开画布区清悬浮种子由卡 / 行离场各自收口。
+    fn graph_board(
+        &self,
+        app: &App,
+        theme: &Theme,
+        page: &WeakEntity<Self>,
+        graph: &XrayGraph,
+        frame: &HlFrame,
+    ) -> AnyElement {
+        let classes = edge_classes(&graph.edges, &frame.out);
+        div()
+            .id(named("xr-board".to_owned()))
+            .relative()
+            .w_full()
+            .child(wire_layer(&graph.edges, &classes, frame))
+            .child(
+                h_flex()
+                    .items_start()
+                    .gap(px(28.))
+                    .child(self.column(app, theme, page, XrayColumn::Roadmap, frame))
+                    .child(self.column(app, theme, page, XrayColumn::Milestone, frame))
+                    .child(self.column(app, theme, page, XrayColumn::Spec, frame))
+                    .child(self.column(app, theme, page, XrayColumn::Task, frame)),
+            )
+            .into_any_element()
+    }
+
     fn canvas(
         &self,
         page: &WeakEntity<Self>,
@@ -1427,40 +1508,15 @@ impl RoadmapXrayPage {
     ) -> AnyElement {
         let app: &App = cx;
         let header = self.header(page, theme, cx);
-        let grid = match self.state.graph.as_ref() {
-            Some(graph) => {
-                let classes = edge_classes(&graph.edges, &frame.out);
-                // 画布区（ui-usage §1 `.xr-canvas`）：连线层（绝对定位、画在网格
-                // 下层）+ 四列网格；离开画布区清悬浮种子由卡 / 行离场各自收口。
-                div()
-                    .id(named("xr-board".to_owned()))
-                    .relative()
-                    .w_full()
-                    .child(wire_layer(&graph.edges, &classes, frame))
-                    .child(
-                        h_flex()
-                            .items_start()
-                            .gap(px(28.))
-                            .child(self.column(app, theme, page, XrayColumn::Roadmap, frame))
-                            .child(self.column(app, theme, page, XrayColumn::Milestone, frame))
-                            .child(self.column(app, theme, page, XrayColumn::Spec, frame))
-                            .child(self.column(app, theme, page, XrayColumn::Task, frame)),
-                    )
-                    .into_any_element()
+        // 三态互斥（里程碑页同款）：读失败 ≠ 装配中 ≠ 已加载；读失败优先于图，
+        // 即使图面代理读成功，画布也不呈现半装载数据。
+        let grid = if self.failure.is_some() {
+            Self::load_state(theme, "读取失败，请重试")
+        } else {
+            match self.state.graph.as_ref() {
+                Some(graph) => self.graph_board(app, theme, page, graph, frame),
+                None => Self::load_state(theme, "装配中…"),
             }
-            None => h_flex()
-                .child(
-                    div()
-                        .py(px(14.))
-                        .text_size(px(12.))
-                        .text_color(theme.muted_foreground)
-                        .child(if self.failure.is_some() {
-                            "读取失败，请重试"
-                        } else {
-                            "装配中…"
-                        }),
-                )
-                .into_any_element(),
         };
         let page_retry = page.clone();
         let retry = self.failure.is_some().then(|| {
@@ -1471,8 +1527,14 @@ impl RoadmapXrayPage {
                 .on_click(move |_, _, cx| {
                     page_retry
                         .update(cx, |page: &mut RoadmapXrayPage, cx| {
+                            // 只重拉失败来源的读面：另一面数据未失败，不重装也不清。
+                            let face = page.failure_face;
                             page.failure = None;
-                            page.reload_graph(cx);
+                            page.failure_face = None;
+                            match face {
+                                Some(FailureFace::Tree) => page.reload_tree(cx),
+                                _ => page.reload_graph(cx),
+                            }
                         })
                         .ok();
                 })
@@ -1614,6 +1676,7 @@ pub fn build(
                 ..XrayState::default()
             },
             failure: None,
+            failure_face: None,
             canvas_scroll: ScrollHandle::default(),
         };
         page.reload_tree(cx);

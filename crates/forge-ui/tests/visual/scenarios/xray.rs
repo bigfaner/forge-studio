@@ -7,6 +7,12 @@
 use std::sync::Arc;
 
 use chrono::Utc;
+use forge_dispatch::studio_read::{
+    AttemptPage, AttemptPageInput, MilestoneView, MilestoneViewInput, OverviewInput,
+    OverviewSummary, ProjectInput, ProjectTree, ProjectTreeInput, ReadError, RoadmapXray,
+    RoadmapXrayInput, ShellStatus, ShellStatusInput, SpecCardPage, SpecCardsInput, SpecDetailCard,
+    SpecDetailInput, StudioReader, WorkerCard, WorkerDetail, WorkerDetailInput,
+};
 use forge_infra::ports::Clock;
 use forge_spec::doc_writer::FsDocWriter;
 use forge_spec::machines::SpecStatus;
@@ -21,6 +27,7 @@ use forge_task::submit::{SubmitInput, SubmitResult, submit};
 use forge_task::transition::{TransitionInput, transition_human};
 use forge_ui::catalog;
 use forge_ui::pages::{NavTarget, PageId, SpecView};
+use forge_ui::studio_read::{SharedReader, StudioReaderHandle, production_reader};
 use gpui_kit::test::TestQueryExt as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::component::WindowExt as _;
@@ -1087,6 +1094,199 @@ fn xray_dialog_spec_ac_scenario() -> Scenario {
     }
 }
 
+// ===================== 左树读失败走查 =====================
+
+/// 注入缝读数：`project_tree` 调用次数（重试点击后应递增 = 重新拉数据）。
+static PROJECT_TREE_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn injected_tree_failure() -> ReadError {
+    ReadError::InvalidField {
+        on: "ProjectTreeInput",
+        detail: "走查注入左树读失败".to_owned(),
+    }
+}
+
+/// 注入缝：仅 `project_tree` 失败，其余读面代理真实读模型——页面其余读面
+/// 保持可用，左树读失败态与重试恢复可在真实入口下走查。
+struct TreeFailReader {
+    inner: SharedReader,
+}
+
+impl StudioReader for TreeFailReader {
+    fn shell_status(&self, input: &ShellStatusInput) -> Result<ShellStatus, ReadError> {
+        self.inner.shell_status(input)
+    }
+    fn overview_summary(&self, input: &OverviewInput) -> Result<OverviewSummary, ReadError> {
+        self.inner.overview_summary(input)
+    }
+    fn spec_cards(&self, input: &SpecCardsInput) -> Result<SpecCardPage, ReadError> {
+        self.inner.spec_cards(input)
+    }
+    fn project_tree(&self, _: &ProjectTreeInput) -> Result<ProjectTree, ReadError> {
+        PROJECT_TREE_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Err(injected_tree_failure())
+    }
+    fn roadmap_xray(&self, input: &RoadmapXrayInput) -> Result<RoadmapXray, ReadError> {
+        self.inner.roadmap_xray(input)
+    }
+    fn milestone_view(&self, input: &MilestoneViewInput) -> Result<MilestoneView, ReadError> {
+        self.inner.milestone_view(input)
+    }
+    fn spec_detail_card(&self, input: &SpecDetailInput) -> Result<SpecDetailCard, ReadError> {
+        self.inner.spec_detail_card(input)
+    }
+    fn active_workers(&self, input: &ProjectInput) -> Result<Vec<WorkerCard>, ReadError> {
+        self.inner.active_workers(input)
+    }
+    fn worker_detail(&self, input: &WorkerDetailInput) -> Result<WorkerDetail, ReadError> {
+        self.inner.worker_detail(input)
+    }
+    fn list_attempts(&self, input: &AttemptPageInput) -> Result<AttemptPage, ReadError> {
+        self.inner.list_attempts(input)
+    }
+}
+
+fn xray_page(
+    studio: &forge_ui::Studio,
+) -> Option<gpui_kit::Entity<forge_ui::pages::project::roadmap_xray::RoadmapXrayPage>> {
+    studio
+        .page_view(PageId::RoadmapXray)
+        .and_then(|view| view.downcast::<forge_ui::pages::project::roadmap_xray::RoadmapXrayPage>().ok())
+}
+
+fn expect_tree_failure_state() -> Expect {
+    Box::new(|studio, window, cx| {
+        let page = xray_page(studio).expect("透视页视图缺失");
+        let state = page.read(cx);
+        assert_eq!(
+            state.failure_code(),
+            Some("ERR_STUDIO_READ_INPUT_INVALID"),
+            "左树读失败应进失败态（注入码），而非吞错落空态"
+        );
+        let load_state = window.find(named("xr-load-state")).bounds();
+        assert!(
+            load_state.size.width > px(0.),
+            "读失败文案「读取失败，请重试」容器应在场，实测 {load_state:?}"
+        );
+        let retry = window.find(named("xr-retry")).bounds();
+        assert!(
+            retry.size.width > px(0.) && retry.size.height > px(0.),
+            "读失败态应渲染「重试」按钮（xr-retry 在场且有尺寸），实测 {retry:?}"
+        );
+    })
+}
+
+fn expect_still_failed_after_tree_retry() -> Expect {
+    Box::new(|studio, window, cx| {
+        let page = xray_page(studio).expect("透视页视图缺失");
+        let state = page.read(cx);
+        assert_eq!(
+            state.failure_code(),
+            Some("ERR_STUDIO_READ_INPUT_INVALID"),
+            "读模型仍失败时重试应回到读失败态（注入码）"
+        );
+        assert!(
+            window.try_find(named("xr-board")).is_none(),
+            "读失败时画布应呈失败兜底而非已加载网格（三态互斥）"
+        );
+    })
+}
+
+fn expect_tree_recovered() -> Expect {
+    Box::new(|studio, window, cx| {
+        let page = xray_page(studio).expect("透视页视图缺失");
+        let state = page.read(cx);
+        assert!(
+            state.failure_code().is_none(),
+            "恢复后不应残留读失败态"
+        );
+        assert!(
+            window.try_find(named("xr-retry")).is_none(),
+            "已加载态不应再渲染「重试」按钮"
+        );
+        assert!(
+            window.try_find(named("xr-load-state")).is_none(),
+            "已加载态不应再渲染兜底文案容器"
+        );
+        let col_head = window.find(named("xr-col-head-2")).bounds();
+        assert!(
+            col_head.size.width > px(0.),
+            "恢复后画布四列列头应重新入场，实测 {col_head:?}"
+        );
+    })
+}
+
+/// 左树读失败场景：正常装配 → 注入缝换入失败读模型 → 真实入口重进页 →
+/// failure 态（失败文案 + 重试按钮）而非「装配中…」空态；点击重试重新拉
+/// 数据仍失败回失败态；恢复读模型后经真实入口重进页装载。
+fn xray_tree_read_failure_scenario() -> Scenario {
+    let mut steps = open_xray("生产写径构造透视夹具（幂等）");
+    steps.extend(vec![
+        Step::Act {
+            describe: "注入缝读数清零",
+            action: Box::new(|_, _, _| {
+                PROJECT_TREE_CALLS.store(0, std::sync::atomic::Ordering::Relaxed);
+            }),
+        },
+        Step::Act {
+            describe: "注入左树读失败读模型并经真实入口重进页",
+            action: Box::new(|studio, _, cx| {
+                let inner = Arc::clone(&cx.global::<StudioReaderHandle>().0);
+                cx.set_global(StudioReaderHandle(Arc::new(TreeFailReader { inner })));
+                studio.update(cx, |studio, cx| {
+                    studio.navigate(
+                        NavTarget::Roadmap {
+                            slug: RM_SLUG.to_owned(),
+                        },
+                        None,
+                    );
+                    cx.notify();
+                });
+            }),
+        },
+        settle_when("透视页进入左树读失败态", |studio, _, cx| {
+            xray_page(studio).is_some_and(|page| page.read(cx).failure_code().is_some())
+        }),
+        Step::ExpectState(expect_tree_failure_state()),
+        Step::Snapshot("xray-tree-read-failure"),
+        click("读失败态「重试」按钮", anchor("xr-retry")),
+        settle_when(
+            "重试触发重读并回到读失败态（project_tree 调用数递增 + 注入码回归）",
+            |studio, _, cx| {
+                PROJECT_TREE_CALLS.load(std::sync::atomic::Ordering::Relaxed) >= 2
+                    && xray_page(studio).is_some_and(|page| {
+                        page.read(cx).failure_code().is_some()
+                    })
+            },
+        ),
+        Step::ExpectState(expect_still_failed_after_tree_retry()),
+        Step::Act {
+            describe: "换回真实读模型",
+            action: Box::new(|_, _, cx| {
+                cx.set_global(StudioReaderHandle(production_reader(&catalog::forge_home())));
+            }),
+        },
+        navigate_overview(),
+        settle_when("左树 Roadmap 行收敛（真实读模型恢复）", |_, window, _| {
+            window.try_find(named("tree-rm-xr-rm")).is_some()
+        }),
+        click("左树 Roadmap 行（真实入口，不 goto_page）", anchor("tree-rm-xr-rm")),
+        Step::Settle {
+            describe: "切页到 Roadmap 透视",
+            until: Box::new(|studio, _, _| studio.current_page() == PageId::RoadmapXray),
+        },
+        settle_canvas_loaded(),
+        Step::ExpectState(expect_tree_recovered()),
+        Step::Snapshot("xray-tree-read-failure-recovered"),
+    ]);
+    Scenario {
+        ignored: false,
+        name: "xray-tree-read-failure",
+        size: XRAY_SIZE,
+        steps,
+    }
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![
         xray_grid_scenario(),
@@ -1094,6 +1294,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         xray_hover_module_ac_scenario(),
         xray_hover_task_scenario(),
         xray_degraded_scenario(),
+        xray_tree_read_failure_scenario(),
         xray_history_scenario(),
         xray_dialog_product_ac_scenario(),
         xray_dialog_module_ac_scenario(),
