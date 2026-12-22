@@ -1,0 +1,29 @@
+id: forge-ui-page-no-cross-import
+valid:
+  - |
+    use crate::pages::{NavEvent, NavTarget, PageSeed, nav_target};
+  - |
+    use crate::pages::project::milestone_data::{MilestoneBundle, spec_node};
+  - |
+    use crate::pages::project::tree_source::load_tree_rail;
+  - |
+    use crate::common::widgets::tag::Tag;
+  - |
+    use super::page_helper;
+  - |
+    use self::inner::Thing;
+  - |
+    use gpui_kit::component::Tag;
+invalid:
+  - |
+    use crate::pages::project::overview::OverviewPage;
+  - |
+    use crate::pages::project::spec_detail::SpecDetailPage;
+  - |
+    pub(crate) use crate::pages::project::ledger::LedgerPage;
+  - |
+    use crate::pages::project::overview::OverviewPage as Ov;
+  - |
+    use crate::pages::project::overview::*;
+  - |
+    use crate::pages::project::{overview::OverviewPage, milestone_data::MilestoneBundle};

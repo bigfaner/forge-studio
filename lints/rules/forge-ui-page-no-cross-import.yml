@@ -1,0 +1,29 @@
+id: forge-ui-page-no-cross-import
+language: Rust
+severity: error
+files:
+  - "crates/forge-ui/src/pages/**/*.rs"
+ignores:
+  - "**/mod.rs"
+  - "**/pages.rs"
+  - "**/*_data.rs"
+  - "**/tree_source.rs"
+  - "crates/forge-ui/src/pages/project/config.rs"
+  - "crates/forge-ui/src/pages/project/worker_inspector.rs"
+  - "crates/forge-ui/src/pages/project/overview.rs"
+message: "页面文件禁止 use 其它页面模块（crate::pages::<页面>::…）；页面间零依赖"
+note: |
+  修复：把共享逻辑下沉到 *_data.rs / tree_source.rs 等数据模块，或经 pages 根的共享类型
+  （crate::pages::{NavEvent, NavTarget, PageSeed, …}）交互；页面之间不互相 import。
+  *_data.rs、tree_source.rs、mod.rs、pages.rs 是数据/注册模块，不属页面，放行。
+  存量待收口（本规则前的既有耦合，按路径豁免，后续单独收口）：
+  pages/project/config.rs:18、pages/project/worker_inspector.rs:17 → overview，
+  以及 pages/project/overview.rs ← config/worker_inspector 组件回引。
+  花括号多 Item 的 use 按整体判定：含非页面 Item 的混合花括号 use 会整条报（宁误报不漏报），
+  拆成独立 use 即可精确定位。
+rule:
+  all:
+    - kind: use_declaration
+    - regex: 'crate\s*::\s*pages\s*::\s*\w+\s*::'
+    - not:
+        regex: 'crate\s*::\s*pages\s*::[\w:]*\w*_data\b|crate\s*::\s*pages\s*::[\w:]*tree_source\b|crate\s*::\s*pages\s*::[\w:]*\bmod\b'
