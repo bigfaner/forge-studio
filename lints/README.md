@@ -81,6 +81,13 @@ cargo install --locked ast-grep cargo-deny cargo-machete cargo-hack
 - **函数级豁免与同名误放行面**：`fn definition`（forge-agents definition.rs 的 `Agent::definition`）是约束圈定的唯一合法变体名查表点，按函数名豁免；代价是该函数名下若新增非查表的 `Agent::$V` 匹配/比较，守卫同样不报——豁免不得复用扩散到其他文件或同名函数，此面靠 review 收口。`From<AgentArg> for Agent` 一处豁免同理。
 - **已知残余（守卫不覆盖，靠 review 约定收口）**：`matches!(agent, Agent::Codex)` 宏调用、`use …::Agent::*` 后的裸变体臂、`crate::Agent::` / `foo::Agent::` 限定路径三类写法，d/e 均不命中；残余样本固化在 rule-test 的 valid 用例中。若真实代码出现并造成实质漏报风险，再评估 regex 兜底并在本节登记其误报面。
 
+## 源码规则登记：`forge-ui-tree-rail-set-model`
+
+规则文件 `lints/rules/forge-ui-tree-rail-set-model.yml`，正反用例在 `lints/rule-tests/forge-ui-tree-rail-set-model-test.yml`。
+
+- **守卫面**：`crates/forge-ui/src/**` 与 `crates/forge-ui/tests/**`；文件级判定——同文件出现 `TreeRailState::new(TreeRailModel::default(` 字面构造，则同文件必须出现 `.set_model(` 换入真实模型（占位装配后必须 set_model，否则左树停在空默认模型上）。
+- **已知漏报面（review 兜底）**：非 default 的字面构造（`TreeRailModel { .., ..Default::default() }` 内联传入）不命中；同文件出现任意接收者的 `.set_model(` 即视为满足，receiver 不是 `TreeRailState` 时守卫不区分。
+
 ## 检查项登记：`commit-msg`（提交信息归属键）
 
 forge-lints 的 `commit-msg <msgfile>` 子命令对提交信息首行做归属键校验：`<type>(<owner>)!: <subject>` 或任务卡简写 `<slug>/<local_id>: <subject>`；type 固定枚举，owner 六类（文档域保留字、工程事务保留字、crate、spec、任务卡、Spike）按固定判定顺序逐段校验，`Revert "`、`Merge `、`fixup! `、`squash! `、`amend! `前缀放行，其余拒绝（fail-closed）。正反用例在 `lints/tests/`，随 `cargo gate` 跑（不依赖 sh）。钩子薄壳在 `githooks/commit-msg`，配置与规范全文见 `githooks/README.md`；`githooks/` 与本子命令列入根 `AGENTS.md` 受保护清单。

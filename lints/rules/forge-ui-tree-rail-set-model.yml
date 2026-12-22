@@ -1,0 +1,33 @@
+id: forge-ui-tree-rail-set-model
+language: Rust
+severity: error
+files:
+  - "crates/forge-ui/src/**/*.rs"
+  - "crates/forge-ui/tests/**/*.rs"
+message: "TreeRailState 以 TreeRailModel::default() 字面构造后，同文件必须出现 .set_model( 换入真实模型"
+note: |
+  修复：TreeRailState::new(TreeRailModel::default(), ..) 只是占位装配，随后必须在
+  同文件经 rail.update(cx, |rail, cx| rail.set_model(model, cx)) 换入真实模型
+  （先例 crates/forge-ui/src/pages/project/ledger.rs），否则左树停在空默认模型上。
+  已知漏报面（review 兜底）：
+  - 非 default 的字面构造（TreeRailModel { .., ..Default::default() } 内联传入）不命中本规则；
+  - 同文件出现任意接收者的 .set_model( 即视为满足，receiver 不是 TreeRailState 时守卫不区分。
+rule:
+  all:
+    - kind: source_file
+      has:
+        stopBy: end
+        any:
+          - pattern: TreeRailState::new(TreeRailModel::default())
+          - pattern: TreeRailState::new(TreeRailModel::default(), $$$ARGS)
+    - not:
+        has:
+          stopBy: end
+          kind: call_expression
+          has:
+            field: function
+            kind: field_expression
+            has:
+              field: field
+              kind: field_identifier
+              regex: '^set_model$'

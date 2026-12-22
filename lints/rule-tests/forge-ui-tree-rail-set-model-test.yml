@@ -1,0 +1,71 @@
+id: forge-ui-tree-rail-set-model
+valid:
+  # 正例：同文件 new(default) 后接 set_model
+  - |
+    fn build(cx: &mut Context<App>) -> Entity<TreeRailState> {
+        let rail = cx.new(|cx| TreeRailState::new(TreeRailModel::default(), on_row_click, cx));
+        let model = load_model(cx);
+        rail.update(cx, |rail, cx| rail.set_model(model, cx)).ok();
+        rail
+    }
+  # 换行/链式变体 + set_model 在后，均不报
+  - |
+    fn build(on_row_click: RowClickHandler, cx: &mut Context<App>) -> Entity<TreeRailState> {
+        let rail = cx.new(|cx| {
+            TreeRailState::new(
+                TreeRailModel::default(),
+                on_row_click,
+                cx,
+            )
+        });
+        let model = load_model(cx);
+        rail.update(cx, |rail, cx| rail.set_model(model, cx)).ok();
+        rail
+    }
+  # 非 default 构造：规则只盯 TreeRailModel::default( 字面构造
+  - |
+    fn build(cx: &mut Context<App>) -> Entity<TreeRailState> {
+        cx.new(|cx| TreeRailState::new(load_model(cx), on_row_click, cx))
+    }
+  # 边界：字符串字面量与注释中的形似文本不构成调用节点，不报
+  - |
+    const DOC: &str = "TreeRailState::new(TreeRailModel::default(";
+    // 注释里提及 TreeRailState::new(TreeRailModel::default( 也不报
+  # 边界：同行链式（同文件已有 set_model）
+  - |
+    fn build(on_row_click: RowClickHandler, cx: &mut Context<App>) -> Entity<TreeRailState> {
+        let rail = cx.new(|cx| {
+            TreeRailState::new(TreeRailModel::default(), on_row_click, cx).on_retry(on_retry)
+        });
+        let model = load_model(cx);
+        rail.update(cx, |rail, cx| rail.set_model(model, cx)).ok();
+        rail
+    }
+  # 边界：形近类型（OtherRail / OtherModel）不在模式面
+  - |
+    fn build(cx: &mut Context<App>) -> Entity<OtherRail> {
+        cx.new(|cx| OtherRail::new(OtherModel::default(), on_row_click, cx))
+    }
+invalid:
+  # 基线反例：default 构造且全文件无 set_model
+  - |
+    fn build(on_row_click: RowClickHandler, cx: &mut Context<App>) -> Entity<TreeRailState> {
+        cx.new(|cx| TreeRailState::new(TreeRailModel::default(), on_row_click, cx))
+    }
+  # 换行变体：AST 匹配不依赖换行
+  - |
+    fn build(on_row_click: RowClickHandler, cx: &mut Context<App>) -> Entity<TreeRailState> {
+        cx.new(|cx| {
+            TreeRailState::new(
+                TreeRailModel::default(),
+                on_row_click,
+                cx,
+            )
+        })
+    }
+  # 跨文件：set_model 调用写在别的文件，本文件只有 new(default)——同文件判定边界
+  - |
+    // set_model 换模型发生在 other.rs（跨文件不计数）
+    fn build(on_row_click: RowClickHandler, cx: &mut Context<App>) -> Entity<TreeRailState> {
+        cx.new(|cx| TreeRailState::new(TreeRailModel::default(), on_row_click, cx))
+    }
