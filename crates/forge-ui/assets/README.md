@@ -12,4 +12,14 @@
 - 颜色取自 SVG：单色 `#111827`（stroke），透明背景。
 - 绘制完成后 `img.save("studio-icon.ico", sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])`。
 
+`studio-icon.png`（512）、`studio-icon.icns`（16–512 含 @2x）— 由 `studio-icon.svg` 经 resvg 渲染到 1024 后缩放生成，供 cargo-bundle 在 macOS / Linux 打包时取用：
+
+```python
+import io, resvg_py  # pip install resvg-py
+from PIL import Image
+base = Image.open(io.BytesIO(resvg_py.svg_to_bytes(svg_path="studio-icon.svg", width=1024, height=1024))).convert("RGBA")
+base.resize((512, 512), Image.LANCZOS).save("studio-icon.png", optimize=True)
+base.save("studio-icon.icns")
+```
+
 `build.rs` 只消费 `.ico`，不调用任何生成工具；本目录资产均入库为正本。
