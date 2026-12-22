@@ -372,6 +372,148 @@ fn walk_spec(
     }
 }
 
+/// 模块 AC 夹具：路线图带显式产品 AC（R-AC1 / R-AC2），里程碑 ac_json 携带模块
+/// AC（address 指向产品 AC、判据与子 spec AC 判据对齐），子 spec 一份流转到
+/// 已完成（模块 AC met=true）其余草稿（met=false）。
+#[derive(Debug)]
+pub(crate) struct ModuleAcs {
+    pub(crate) roadmap_slug: &'static str,
+    pub(crate) milestone_id: String,
+    pub(crate) spec_slugs: Vec<String>,
+}
+
+pub(crate) const FIX_MODULE_AC_CRITERION: &str = "模块夹具对齐判据";
+
+pub(crate) fn fx_module_acs(env: &FixtureEnv) -> ModuleAcs {
+    use forge_spec::roadmap::AcEntryInput as RoadmapAcEntry;
+
+    let specs = env.specs();
+    let writer = env.writer();
+    let roadmap = specs
+        .create_roadmap(
+            &CreateRoadmapInput {
+                project_key: FIX_PROJECT_KEY.to_owned(),
+                slug: "fx-module-rm".to_owned(),
+                title: "模块 AC 夹具路线图".to_owned(),
+                brief: None,
+                ac_entries: Some(vec![
+                    RoadmapAcEntry {
+                        id: Some("R-AC1".to_owned()),
+                        criterion: FIX_MODULE_AC_CRITERION.to_owned(),
+                        address: None,
+                    },
+                    RoadmapAcEntry {
+                        id: Some("R-AC2".to_owned()),
+                        criterion: "模块夹具未对齐判据".to_owned(),
+                        address: None,
+                    },
+                ]),
+            },
+            fx_now(),
+        )
+        .expect("夹具建模块 AC 路线图失败");
+    let milestone = specs
+        .create_milestone(
+            &CreateMilestoneInput {
+                roadmap_id: roadmap.id.clone(),
+                title: "模块 AC 夹具里程碑".to_owned(),
+                brief: None,
+                ac_entries: Some(vec![forge_spec::milestone::AcEntryInput {
+                    id: Some("M1-AC1".to_owned()),
+                    criterion: FIX_MODULE_AC_CRITERION.to_owned(),
+                    address: Some("R-AC1".to_owned()),
+                }]),
+            },
+            fx_now(),
+        )
+        .expect("夹具建模块 AC 里程碑失败");
+    let mut spec_slugs = Vec::new();
+    for seq in 0..3 {
+        let slug = format!("fx-module-{seq}");
+        specs
+            .create_spec(
+                &CreateSpecInput {
+                    project_key: FIX_PROJECT_KEY.to_owned(),
+                    slug: slug.clone(),
+                    title: format!("模块 AC 夹具规格 {seq}"),
+                    tiers: None,
+                    goals: vec![GoalInput {
+                        title: "G".to_owned(),
+                        brief: None,
+                        acs: vec![FIX_MODULE_AC_CRITERION.to_owned()],
+                    }],
+                    doc_rel_path: None,
+                    doc_content: None,
+                    milestone_id: Some(milestone.id.clone()),
+                },
+                &writer,
+                fx_now(),
+            )
+            .expect("夹具建模块 AC 子 spec 失败");
+        spec_slugs.push(slug);
+    }
+    walk_spec(
+        specs,
+        &writer,
+        FIX_PROJECT_KEY,
+        &spec_slugs[0],
+        SpecStatus::Completed,
+    );
+    ModuleAcs {
+        roadmap_slug: "fx-module-rm",
+        milestone_id: milestone.id,
+        spec_slugs,
+    }
+}
+
+/// 降级路径夹具：里程碑 ac_json 为空（无模块 AC），透视读面走
+/// 「产品 AC 行 → 里程碑卡」降级连线（test-strategy §5）。
+#[derive(Debug)]
+pub(crate) struct DegradedMilestone {
+    pub(crate) roadmap_slug: &'static str,
+    pub(crate) milestone_id: String,
+    pub(crate) spec_slug: &'static str,
+}
+
+pub(crate) fn fx_degraded_milestone(env: &FixtureEnv) -> DegradedMilestone {
+    let specs = env.specs();
+    let writer = env.writer();
+    let roadmap = specs
+        .create_roadmap(
+            &CreateRoadmapInput {
+                project_key: FIX_PROJECT_KEY.to_owned(),
+                slug: "fx-degraded-rm".to_owned(),
+                title: "降级路径夹具路线图".to_owned(),
+                brief: None,
+                ac_entries: Some(vec![forge_spec::roadmap::AcEntryInput {
+                    id: Some("R-AC1".to_owned()),
+                    criterion: "降级夹具产品判据".to_owned(),
+                    address: None,
+                }]),
+            },
+            fx_now(),
+        )
+        .expect("夹具建降级路线图失败");
+    let milestone = specs
+        .create_milestone(
+            &CreateMilestoneInput {
+                roadmap_id: roadmap.id.clone(),
+                title: "降级路径夹具里程碑".to_owned(),
+                brief: None,
+                ac_entries: None,
+            },
+            fx_now(),
+        )
+        .expect("夹具建降级里程碑失败");
+    let slug = "fx-degraded-spec";
+    create_spec_with_goals(specs, &writer, FIX_PROJECT_KEY, slug, &milestone.id);
+    DegradedMilestone {
+        roadmap_slug: "fx-degraded-rm",
+        milestone_id: milestone.id,
+        spec_slug: slug,
+    }
+}
+
 /// 项目切换夹具：两项目各一份 spec（含待裁决聚合所需的流转差异）。
 pub(crate) fn fx_two_projects(env: &FixtureEnv) {
     let specs = env.specs();

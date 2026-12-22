@@ -16,7 +16,8 @@ use forge_infra::ports::{Clock, SystemClock, SystemRunner};
 use forge_project::service::BugService;
 use forge_project::{ProjectCounters, ProjectSummary, list_projects as kernel_list_projects};
 use forge_spec::doc_writer::FsDocWriter;
-use forge_spec::machines::SpecStatus;
+use forge_spec::machines::{ObjectiveStatus, SpecStatus};
+use forge_spec::roadmap::TransitionRoadmapInput;
 use forge_spec::service::SpecService;
 use forge_spec::specs::{TransitionActor, TransitionSpecInput};
 use forge_task::audit::AuditActor;
@@ -121,6 +122,8 @@ pub struct StudioDecisionFaces {
     bugs: Option<ProjectBugs>,
     /// 规格流转写缝（任意状态机边，UI 面）：状态 pill 弹窗确认落点。
     transition: Option<SpecStatusWrite>,
+    /// Roadmap 流转写缝（任意边，UI 面）：透视页状态 pill 弹窗确认落点。
+    roadmap_transition: Option<RoadmapStatusWrite>,
 }
 
 type SpecWrite = Arc<dyn Fn(&str, &str) -> Result<(), WriteFailure> + Send + Sync>;
@@ -129,6 +132,8 @@ type FixWrite = Arc<dyn Fn(&str, &str, &str) -> Result<String, WriteFailure> + S
 type TaskWrite = Arc<dyn Fn(&str, &str) -> Result<(), WriteFailure> + Send + Sync>;
 type SpecStatusWrite =
     Arc<dyn Fn(&str, &str, SpecStatus, &str) -> Result<(), WriteFailure> + Send + Sync>;
+type RoadmapStatusWrite =
+    Arc<dyn Fn(&str, &str, ObjectiveStatus, &str) -> Result<(), WriteFailure> + Send + Sync>;
 
 impl std::fmt::Debug for StudioDecisionFaces {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -270,6 +275,13 @@ pub fn decision_faces(cx: &mut gpui_kit::App) -> Arc<StudioDecisionFaces> {
                     )
                 })
             };
+            let roadmap_transition: RoadmapStatusWrite = {
+                let specs = SpecService::from_shared(Arc::clone(&conn));
+                let clock = Arc::clone(&clock);
+                Arc::new(move |project_key, slug, to, note| {
+                    roadmap_transition_write(&specs, clock.as_ref(), project_key, slug, to, note)
+                })
+            };
             let bugs = ProjectBugs::new(BugService::from_parts(
                 Arc::clone(&conn),
                 Arc::new(SystemRunner),
@@ -284,6 +296,7 @@ pub fn decision_faces(cx: &mut gpui_kit::App) -> Arc<StudioDecisionFaces> {
                 interrupt: Some(interrupt),
                 bugs: Some(bugs),
                 transition: Some(transition),
+                roadmap_transition: Some(roadmap_transition),
             }
         }
         Err(error) => degraded_faces(&error.to_string()),
@@ -303,6 +316,7 @@ fn degraded_faces(detail: &str) -> StudioDecisionFaces {
         interrupt: None,
         bugs: None,
         transition: None,
+        roadmap_transition: None,
     }
 }
 
@@ -364,6 +378,20 @@ impl StudioDecisionFaces {
         note: &str,
     ) -> Result<(), WriteFailure> {
         let Some(write) = self.transition.as_ref() else {
+            return Err(service_missing());
+        };
+        write(project_key, slug, to, note)
+    }
+
+    /// Roadmap 流转写缝（透视页状态 pill 弹窗确认落点）：`note` 空串按无说明边收敛。
+    pub fn transition_roadmap_status(
+        &self,
+        project_key: &str,
+        slug: &str,
+        to: ObjectiveStatus,
+        note: &str,
+    ) -> Result<(), WriteFailure> {
+        let Some(write) = self.roadmap_transition.as_ref() else {
             return Err(service_missing());
         };
         write(project_key, slug, to, note)
@@ -458,6 +486,47 @@ impl DecisionWrite for StudioDecisionFaces {
     ) -> Result<(), WriteFailure> {
         self.transition_spec_status(project_key, slug, to, note)
     }
+}
+
+/// Roadmap 流转写径（透视页状态 pill 弹窗确认落点）：slug 解析为 id 后走内核
+/// 边表校验写径；`note` 空串按无说明边收敛。
+fn roadmap_transition_write(
+    specs: &SpecService,
+    clock: &dyn Clock,
+    project_key: &str,
+    slug: &str,
+    to: ObjectiveStatus,
+    note: &str,
+) -> Result<(), WriteFailure> {
+    let roadmap = specs
+        .get_roadmap(project_key, slug)
+        .map_err(|error| WriteFailure {
+            code: error.code.as_str().to_owned(),
+            detail: error.to_string(),
+        })?
+        .ok_or_else(|| WriteFailure {
+            code: "ERR_ROADMAP_UNKNOWN".to_owned(),
+            detail: format!("roadmap 缺席：{slug}"),
+        })?;
+    specs
+        .transition_roadmap(
+            &TransitionRoadmapInput {
+                roadmap_id: roadmap.id,
+                to,
+                note: if note.is_empty() {
+                    None
+                } else {
+                    Some(note.to_owned())
+                },
+                actor: TransitionActor::Ui,
+            },
+            clock.now(),
+        )
+        .map(|_| ())
+        .map_err(|error| WriteFailure {
+            code: error.code.as_str().to_owned(),
+            detail: error.to_string(),
+        })
 }
 
 /// 规格流转写径（验收通过 / 打回共用）：人专边按 UI 面校验，typed 错误码上抛。

@@ -39,4 +39,5 @@ scenario_modules!(
     overview,
     wire,
     scale,
+    xray,
 );
