@@ -90,7 +90,9 @@ fn record_rich(
             recurrence_of: recurrence_of.map(str::to_owned),
             source_task_id: source_task_id.map(str::to_owned),
             container_slug: source_task_id.map(|task| {
-                task.split('/').next().unwrap_or_default().to_owned()
+                task.split_once('/')
+                    .map_or(task, |(slug, _)| slug)
+                    .to_owned()
             }),
         },
         &SessionContext::default(),

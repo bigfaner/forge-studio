@@ -176,14 +176,13 @@ pub fn validate_rel_path(input: &str) -> Result<PathBuf, RelPathError> {
     if trimmed.is_empty() {
         return Err(RelPathError::Empty);
     }
-    let normalized = trimmed.replace('\\', "/");
-    if normalized.starts_with('/') {
-        return Err(RelPathError::Absolute);
-    }
-    if normalized.contains(':') {
+    let path = PathBuf::from(trimmed);
+    if trimmed.contains(':') {
         return Err(RelPathError::DriveLetter);
     }
-    let path = PathBuf::from(&normalized);
+    if path.has_root() {
+        return Err(RelPathError::Absolute);
+    }
     if path
         .components()
         .any(|component| component == std::path::Component::ParentDir)
@@ -457,7 +456,8 @@ pub fn tree_nodes<V>(files: &BTreeMap<PathBuf, V>) -> Vec<widgets::FileNode> {
         .into_iter()
         .map(|path| widgets::FileNode {
             depth: path.components().count().saturating_sub(1),
-            rel: path.display().to_string().replace('\\', "/"),
+            // 元素 id / 树选中 id 归一为斜杠形（跨平台稳定，走查断言按此 id 命中），非显示面与拼接面
+            rel: path.display().to_string().replace('\\', "/"), // ast-grep-ignore: forge-ui-no-hardcoded-path-separator
             name: path.file_name().map_or_else(
                 || path.display().to_string(),
                 |name| name.to_string_lossy().into_owned(),
@@ -755,7 +755,8 @@ fn sync_file_tree(
     cx: &mut Context<SkillsPage>,
 ) {
     let signature: Vec<String> = nodes.iter().map(|node| node.rel.clone()).collect();
-    let active = active.replace('\\', "/");
+    // 与 FileNode.rel 同一 id 归一口径（见 file_tree_nodes 处豁免说明）
+    let active = active.replace('\\', "/"); // ast-grep-ignore: forge-ui-no-hardcoded-path-separator
     let (known_files, known_active) = sync.clone().unwrap_or_else(|| (Vec::new(), String::new()));
     if known_files == signature && known_active == active {
         return;

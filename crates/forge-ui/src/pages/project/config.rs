@@ -295,7 +295,11 @@ fn host_present(definition: &AgentDefinition, root: &Path) -> bool {
 /// 不在 UI 侧硬编码路径。
 #[must_use]
 fn host_marker(definition: &AgentDefinition) -> Option<&str> {
-    definition.install.project.agents_dir.0.split('/').next()
+    let agents_dir = Path::new(definition.install.project.agents_dir.0);
+    agents_dir
+        .components()
+        .next()
+        .and_then(|component| component.as_os_str().to_str())
 }
 
 fn expert_items(root: &Path) -> Vec<HostItem> {

@@ -324,14 +324,13 @@ pub fn agent_definition(display_name: &str) -> Option<&'static AgentDefinition> 
 
 #[must_use]
 pub fn user_base_dir(definition: &AgentDefinition, root: &Path) -> PathBuf {
-    let top_dir = definition
-        .install
-        .user
-        .skill_dir
-        .0
-        .split('/')
+    let skill_dir = Path::new(definition.install.user.skill_dir.0);
+    let top_dir = skill_dir
+        .components()
         .next()
-        .unwrap_or_default();
+        .map_or_else(PathBuf::new, |component| {
+            PathBuf::from(component.as_os_str())
+        });
     root.join(top_dir)
 }
 

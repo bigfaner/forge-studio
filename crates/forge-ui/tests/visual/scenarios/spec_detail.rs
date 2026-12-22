@@ -1448,7 +1448,8 @@ fn build_evidence_fixture(slug: &str, prefix: &str) {
     );
     std::fs::create_dir_all(
         home.join("project")
-            .join("tests/journey")
+            .join("tests")
+            .join("journey")
             .join(slug),
     )
     .expect("建欠账旅程规格目录");
