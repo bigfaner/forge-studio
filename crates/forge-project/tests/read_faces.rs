@@ -386,10 +386,15 @@ fn read_face_sql_pushes_filter_sort_and_aggregation_down() {
         10 + 1 + 1 + 1,
         "search 列 ×10 + status + 类型 + 复发"
     );
+    assert!(
+        list_sql.contains("lower_unicode"),
+        "大小写折叠双侧下推 SQL：{list_sql}"
+    );
+    assert!(list_sql.contains("ESCAPE"), "通配符字面转义：{list_sql}");
     assert_eq!(
         list_binds.last().map(String::as_str),
-        Some("%needle x%"),
-        "search 归一为小写包裹"
+        Some("%Needle X%"),
+        "bind 保持原 needle（折叠由 lower_unicode 在 SQL 侧完成）"
     );
 
     let plan_of = |sql: &str, binds: &[String]| {

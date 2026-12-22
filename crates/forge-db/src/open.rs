@@ -5,6 +5,7 @@ use std::sync::{
 };
 use std::time::Duration;
 
+use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OpenFlags, params};
 
 use crate::digest::digest_of;
@@ -50,6 +51,7 @@ fn open_connection(
         std::fs::create_dir_all(parent)?;
     }
     let conn = Connection::open(file)?;
+    register_unicode_lower(&conn)?;
     match open_steps(&conn, domains, file, backup_date, file_existed) {
         Ok(()) => Ok(conn),
         Err(e) => {
@@ -60,10 +62,24 @@ fn open_connection(
 }
 
 pub fn open_readonly(file: &Path) -> Result<Connection, OpenError> {
-    Ok(Connection::open_with_flags(
-        file,
-        OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?)
+    let conn = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    register_unicode_lower(&conn)?;
+    Ok(conn)
+}
+
+// SQLite 内置 lower 只折 ASCII；读面（读模型门面与域 service）的 Unicode 大小
+// 写折叠统一走本函数，与 Rust 侧 `to_lowercase` 语义一致。
+fn register_unicode_lower(conn: &Connection) -> Result<(), OpenError> {
+    conn.create_scalar_function(
+        "lower_unicode",
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            let text: Option<String> = ctx.get(0)?;
+            Ok(text.map(|value| value.to_lowercase()))
+        },
+    )?;
+    Ok(())
 }
 
 fn open_steps(

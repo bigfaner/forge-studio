@@ -1967,6 +1967,7 @@ struct BugFaceFixture {
     reader: SqliteStudioReader,
     root1: String,
     grand1: String,
+    wildcard1: String,
 }
 
 fn bug_face_fixture() -> BugFaceFixture {
@@ -2025,6 +2026,11 @@ fn bug_face_fixture() -> BugFaceFixture {
         },
     );
 
+    let wildcard1 = record(
+        &service,
+        &fx_record_input("résumé wildcard_100% case", None),
+    );
+
     let reader = SqliteStudioReader::new(&db_path);
     BugFaceFixture {
         _dir: dir,
@@ -2032,6 +2038,7 @@ fn bug_face_fixture() -> BugFaceFixture {
         reader,
         root1,
         grand1,
+        wildcard1,
     }
 }
 
@@ -2072,7 +2079,7 @@ fn bug_faces_parity_with_bug_service_read_functions() {
         .expect("reader bug_stats");
     assert_same(&service_stats, &reader_stats, "bug_stats");
     assert!(reader_stats.by_error_type.len() >= 20, "≥20 错误类型聚合");
-    assert_eq!(reader_stats.by_status[&BugStatus::Open], 26);
+    assert_eq!(reader_stats.by_status[&BugStatus::Open], 27);
     assert_eq!(reader_stats.recurrence.recurrence, 3);
 
     let service_page = fx
@@ -2102,7 +2109,7 @@ fn bug_faces_parity_with_bug_service_read_functions() {
         })
         .expect("reader bug_list");
     assert_same(&service_page, &reader_page, "bug_list 窗口");
-    assert_eq!(reader_page.total, 29);
+    assert_eq!(reader_page.total, 30);
     assert_eq!(reader_page.cards.len(), 3);
     assert!(
         reader_page
@@ -2215,4 +2222,82 @@ fn bug_faces_parity_with_bug_service_read_functions() {
         missing.to_string().contains("ERR_BUG_NOT_FOUND"),
         "typed not-found 码透传：{missing}"
     );
+}
+
+/// search 与原内核 `matches_search` 的语义 parity：`%` / `_` / 转义符按字面
+/// 匹配（LIKE … ESCAPE），Unicode 大小写双侧折叠（内置 lower 只折 ASCII）。
+#[test]
+fn bug_search_parity_with_kernel_matches_search() {
+    use forge_project::filter::{bug_search_keys, matches_search};
+
+    let fx = bug_face_fixture();
+    let all = fx
+        .reader
+        .bug_list(&ListBugsInput {
+            project_key: KEY.to_owned(),
+            status: vec![],
+            search: None,
+            error_types: vec![],
+            recurrence_only: None,
+            sort: BugSort::Created,
+            offset: 0,
+            limit: Some(100),
+        })
+        .expect("reader bug_list 全量基线");
+
+    for needle in ["one%", "_", "RÉSUMÉ"] {
+        let expected_ids: Vec<&str> = all
+            .cards
+            .iter()
+            .filter(|card| matches_search(Some(needle), &bug_search_keys(card)))
+            .map(|card| card.row.id.as_str())
+            .collect();
+        let page = fx
+            .reader
+            .bug_list(&ListBugsInput {
+                project_key: KEY.to_owned(),
+                status: vec![],
+                search: Some(needle.to_owned()),
+                error_types: vec![],
+                recurrence_only: None,
+                sort: BugSort::Created,
+                offset: 0,
+                limit: Some(100),
+            })
+            .expect("reader bug_list search");
+        let actual_ids: Vec<&str> = page.cards.iter().map(|card| card.row.id.as_str()).collect();
+        assert_eq!(actual_ids, expected_ids, "search {needle:?} 与原内核漂移");
+    }
+
+    let underscore = fx
+        .reader
+        .bug_list(&ListBugsInput {
+            project_key: KEY.to_owned(),
+            status: vec![],
+            search: Some("_".to_owned()),
+            error_types: vec![],
+            recurrence_only: None,
+            sort: BugSort::Created,
+            offset: 0,
+            limit: Some(100),
+        })
+        .expect("reader bug_list 下划线检索");
+    assert_eq!(underscore.total, 1, "下划线按字面匹配，不当通配符命中全表");
+    assert_eq!(underscore.cards[0].row.id, fx.wildcard1);
+
+    let non_ascii = fx
+        .reader
+        .bug_list(&ListBugsInput {
+            project_key: KEY.to_owned(),
+            status: vec![],
+            search: Some("RÉSUMÉ".to_owned()),
+            error_types: vec![],
+            recurrence_only: None,
+            sort: BugSort::Created,
+            offset: 0,
+            limit: Some(100),
+        })
+        .expect("reader bug_list 非 ASCII 大写检索");
+    assert_eq!(non_ascii.total, 1, "非 ASCII 大写检索词命中小写列值");
+    assert_eq!(non_ascii.cards[0].row.id, fx.wildcard1);
 }

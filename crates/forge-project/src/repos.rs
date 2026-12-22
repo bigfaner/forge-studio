@@ -268,9 +268,9 @@ impl BugReadFilter<'_> {
         }
 
         if let Some(needle) = self.search.map(str::trim).filter(|term| !term.is_empty()) {
-            let columns = BUG_SEARCH_COLUMNS.join(" LIKE ? OR ");
-            clauses.push(format!("({columns} LIKE ?)"));
-            let wrapped = format!("%{}%", needle.to_lowercase());
+            let columns = BUG_SEARCH_COLUMNS.join(" LIKE lower_unicode(?) ESCAPE '\\' OR ");
+            clauses.push(format!("({columns} LIKE lower_unicode(?))"));
+            let wrapped = format!("%{}%", like_literal(needle));
             binds.extend(std::iter::repeat_n(wrapped, BUG_SEARCH_COLUMNS.len()));
         }
 
@@ -282,6 +282,17 @@ fn in_placeholders(count: usize) -> String {
     std::iter::repeat_n("?", count)
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+const LIKE_ESCAPE: char = '\\';
+
+// Root cause: SQLite LIKE 把 % / _ 当通配符，字面检索须 ESCAPE 转义；
+// 大小写折叠走 open.rs 注册的 lower_unicode（内置 lower 只折 ASCII）。
+fn like_literal(needle: &str) -> String {
+    needle
+        .replace(LIKE_ESCAPE, "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
 }
 
 fn order_clause(sort: ListSort) -> &'static str {
