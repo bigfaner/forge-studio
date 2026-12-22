@@ -1,0 +1,46 @@
+use super::super::*;
+
+impl SpecDetailPage {
+    /// AC 连线画布装配：详情卡 → 二分模型 + Kinship 父链（兄弟 = 同 AC 其它任务）；
+    /// 节点点击把任务标识写进弹窗目标 state（弹窗由 2.8 实现）。
+    pub(in super::super) fn sync_wire(&mut self, cx: &mut Context<Self>) {
+        let Some(link) = self.spec.as_ref().map(ac_link_wire) else {
+            self.wire = None;
+            self.wire_task_ids.clear();
+            return;
+        };
+        let AcLinkWire {
+            model,
+            kin,
+            task_ids,
+        } = link;
+        self.wire_task_ids = task_ids;
+        let page = cx.entity().downgrade();
+        let on_click: NodeClickHandler = Rc::new(move |node, _, cx| {
+            page.update(cx, |page, cx| {
+                if let Some(task_id) = page.wire_task_ids.get(&node).cloned()
+                    && page.task_dialog_target.as_deref() != Some(task_id.as_str())
+                {
+                    page.task_dialog_target = Some(task_id);
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        if let Some(wire) = self.wire.as_ref() {
+            wire.update(cx, |canvas, _| canvas.set_on_node_click(Some(on_click)));
+            wire.update(cx, |canvas, cx| {
+                canvas.set_bipartite(true, cx);
+                canvas.set_model(model, kin, cx);
+            });
+        } else {
+            let wire = cx.new(|cx| {
+                let mut canvas = WireCanvasState::new(model, cx);
+                canvas.set_bipartite(true, cx);
+                canvas
+            });
+            wire.update(cx, |canvas, _| canvas.set_on_node_click(Some(on_click)));
+            self.wire = Some(wire);
+        }
+    }
+}

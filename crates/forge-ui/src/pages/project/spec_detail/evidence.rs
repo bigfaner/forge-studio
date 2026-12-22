@@ -1,0 +1,304 @@
+use std::path::Path;
+
+use super::*;
+
+use super::docs::evidence_doc_files;
+use super::helpers::named_pill;
+use super::views::view_body;
+
+impl SpecDetailPage {
+    /// 证据视图任务 pill 点击：写流转弹窗目标 state（2.8 接线开窗与写缝）。
+    pub fn request_task_transition(&mut self, task_id: String, cx: &mut Context<Self>) {
+        if self.transition_target.as_deref() != Some(task_id.as_str()) {
+            self.transition_target = Some(task_id);
+            cx.notify();
+        }
+    }
+
+    /// 证据 chip 点击 → 文档序列弹窗：序列 = 该 AC 全任务产物并集，从点中项开始。
+    pub fn open_evidence_docs(
+        &mut self,
+        goal_index: usize,
+        ac_index: usize,
+        artifact: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(card) = self.spec.as_ref() else {
+            return;
+        };
+        let mut files = evidence_doc_files(card, goal_index, ac_index).0;
+        if files.is_empty() {
+            return;
+        }
+        let clicked = decision_doc_root().join(artifact);
+        let start = files
+            .iter()
+            .position(|file| file.path == clicked)
+            .unwrap_or(0);
+        let state = DocSequenceState::new(std::mem::take(&mut files), |_, _, _| (), cx);
+        state.update(cx, |docs, cx| docs.go_to(start, cx));
+        self.evidence_docs = Some(state.clone());
+        window.open_dialog(cx, move |_, window, cx| {
+            doc_sequence_dialog(&state, window, cx)
+        });
+    }
+}
+
+/// AC 证据视图（ui-usage §3.2）：按 Goal 分块，块头 `G{n} · 标题` + 绿 pill
+/// `n/m AC`；每条 AC 一行（状态点 + AC-x.y 等宽 + 文案），下方按任务分组多行
+/// `.ac-ev`（任务 pill 可点 → 流转弹窗 + 提交哈希 + gate + 证据 chip + 欠账）；
+/// 不渲染「检视」。
+pub(super) fn evidence_body(
+    cx: &App,
+    page: &WeakEntity<SpecDetailPage>,
+    card: Option<&SpecDetailCard>,
+) -> AnyElement {
+    let Some(card) = card else {
+        return view_body(cx, SpecView::Evidence);
+    };
+    let blocks: Vec<AnyElement> = card
+        .goals
+        .iter()
+        .enumerate()
+        .map(|(goal_index, goal)| goal_block(cx, page, goal_index, goal, card))
+        .collect();
+    v_flex()
+        .id("sd-view-evidence")
+        .test_support()
+        .w_full()
+        .flex_col()
+        .gap(px(14.))
+        .py(px(4.))
+        .px(px(14.))
+        .children(blocks)
+        .into_any_element()
+}
+
+/// Goal 分块（ui-usage §3.2 `.goal-blk`）。
+fn goal_block(
+    cx: &App,
+    page: &WeakEntity<SpecDetailPage>,
+    goal_index: usize,
+    goal: &GoalNode,
+    card: &SpecDetailCard,
+) -> AnyElement {
+    let met = goal.acs.iter().filter(|ac| ac.status == "met").count();
+    let total = goal.acs.len();
+    v_flex()
+        .id(ElementId::Name(SharedString::from(format!(
+            "sd-ev-goal-{goal_index}"
+        ))))
+        .test_support()
+        .w_full()
+        .flex_col()
+        .gap(px(10.))
+        .child(
+            h_flex()
+                .id(ElementId::Name(SharedString::from(format!(
+                    "sd-ev-goal-head-{goal_index}"
+                ))))
+                .test_support()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!("G{} · {}", goal_index + 1, goal.title)),
+                )
+                .child(named_pill(
+                    format!("sd-ev-goal-ac-{goal_index}"),
+                    cx,
+                    PillVariant::Green,
+                    format!("{met}/{total} AC"),
+                )),
+        )
+        .children(
+            goal.acs
+                .iter()
+                .enumerate()
+                .map(|(ac_index, ac)| ac_block(cx, page, goal_index, ac_index, ac, card)),
+        )
+        .into_any_element()
+}
+
+/// AC 行 + 下方按任务分组的证据行（ui-usage §3.2 `.ac-row` 网格 16px 1fr）。
+fn ac_block(
+    cx: &App,
+    page: &WeakEntity<SpecDetailPage>,
+    goal_index: usize,
+    ac_index: usize,
+    ac: &AcEvidence,
+    card: &SpecDetailCard,
+) -> AnyElement {
+    let theme = cx.theme();
+    let dot = AcStatus::of(&ac.status).map_or(DOT_NEUTRAL, AcStatus::dot);
+    let rows: Vec<AnyElement> = ac
+        .tasks
+        .iter()
+        .enumerate()
+        .filter_map(|(task_index, reference)| {
+            card.tasks
+                .iter()
+                .find(|task| task.id == reference.task_id)
+                .map(|task| {
+                    evidence_row(cx, page, goal_index, ac_index, task_index, reference, task)
+                })
+        })
+        .collect();
+    v_flex()
+        .id(ElementId::Name(SharedString::from(format!(
+            "sd-ev-ac-{goal_index}-{ac_index}"
+        ))))
+        .test_support()
+        .w_full()
+        .flex_col()
+        .gap(px(4.))
+        .child(
+            h_flex()
+                .id(ElementId::Name(SharedString::from(format!(
+                    "sd-ev-acrow-{goal_index}-{ac_index}"
+                ))))
+                .test_support()
+                .w_full()
+                .items_start()
+                .child(
+                    div().w(px(16.)).flex_shrink_0().pt(px(3.)).child(
+                        div()
+                            .id(ElementId::Name(SharedString::from(format!(
+                                "sd-ev-dot-{goal_index}-{ac_index}"
+                            ))))
+                            .test_support()
+                            .size(px(7.))
+                            .rounded_full()
+                            .bg(dot_color(dot)),
+                    ),
+                )
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .font_family(theme.mono_font_family.clone())
+                                .text_size(px(12.))
+                                .child(ac_label(goal_index, ac_index)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(theme.secondary_foreground)
+                                .overflow_hidden()
+                                .child(ac.text.clone()),
+                        ),
+                ),
+        )
+        .children(rows)
+        .into_any_element()
+}
+
+/// 证据行（ui-usage §3.2 `.ac-ev`，间距 4）：任务 pill（可点 → 流转弹窗）+
+/// 提交哈希 pill（等宽）+ gate pill（全绿 PASS / 含失败 FAIL）+ 证据 chip
+/// （▣ 图片 / ⌁ 其余，点击 → 文档序列弹窗）+ 欠账 pill（琥珀）。
+fn evidence_row(
+    cx: &App,
+    page: &WeakEntity<SpecDetailPage>,
+    goal_index: usize,
+    ac_index: usize,
+    task_index: usize,
+    reference: &AcTaskRef,
+    task: &TaskCard,
+) -> AnyElement {
+    let row_key = format!("{goal_index}-{ac_index}-{task_index}");
+    let page_click = page.clone();
+    let task_id = task.id.clone();
+    let mut row = h_flex()
+        .id(ElementId::Name(SharedString::from(format!(
+            "sd-ev-row-{row_key}"
+        ))))
+        .test_support()
+        .pl(px(16.))
+        .gap(px(6.))
+        .flex_wrap()
+        .items_center()
+        .child(
+            Button::new(SharedString::from(format!("sd-ev-task-{row_key}")))
+                .xsmall()
+                .ghost()
+                .child(pill(
+                    cx,
+                    task_status_variant(&task.status),
+                    task.local_id.clone(),
+                ))
+                .on_click(move |_, _, cx| {
+                    page_click
+                        .update(cx, |page: &mut SpecDetailPage, cx| {
+                            page.request_task_transition(task_id.clone(), cx);
+                        })
+                        .ok();
+                }),
+        );
+    if let Some(commit) = reference
+        .commit
+        .as_deref()
+        .filter(|commit| !commit.is_empty())
+    {
+        let short = &commit[..commit.len().min(8)];
+        row = row.child(named_pill(
+            format!("sd-ev-commit-{row_key}"),
+            cx,
+            PillVariant::Gray,
+            short,
+        ));
+    }
+    if let Some((variant, text)) = gate_pill(reference.gate.as_deref()) {
+        row = row.child(named_pill(
+            format!("sd-ev-gate-{row_key}"),
+            cx,
+            variant,
+            text,
+        ));
+    }
+    for (artifact_index, artifact) in reference.artifacts.iter().enumerate() {
+        let page_click = page.clone();
+        let artifact_owned = artifact.clone();
+        let (goal_index, ac_index) = (goal_index, ac_index);
+        row = row.child(
+            Button::new(SharedString::from(format!(
+                "sd-ev-chip-{row_key}-{artifact_index}"
+            )))
+            .xsmall()
+            .ghost()
+            .child(chip_file(
+                cx,
+                Path::new(artifact)
+                    .file_name()
+                    .map_or_else(
+                        || artifact.to_owned(),
+                        |name| name.to_string_lossy().into_owned(),
+                    )
+                    .as_str(),
+            ))
+            .on_click(move |_, window, cx| {
+                page_click
+                    .update(cx, |page: &mut SpecDetailPage, cx| {
+                        page.open_evidence_docs(goal_index, ac_index, &artifact_owned, window, cx);
+                    })
+                    .ok();
+            }),
+        );
+    }
+    if let Some(debt) = reference.debt.as_deref().filter(|debt| !debt.is_empty()) {
+        row = row.child(named_pill(
+            format!("sd-ev-debt-{row_key}"),
+            cx,
+            PillVariant::Amber,
+            format!("欠账 {debt}"),
+        ));
+    }
+    row.into_any_element()
+}
