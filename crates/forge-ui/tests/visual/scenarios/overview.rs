@@ -36,7 +36,7 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, ElementId, Pixels, Size, Window, point, px};
 
-use crate::harness::{Anchor, Expect, Scenario, Step, segment, settle_when};
+use crate::harness::{Anchor, Expect, Scenario, Step, click as harness_click, segment, settle_when};
 use crate::scenarios::support::{click, page_of};
 
 const OVERVIEW_SIZE: Size<Pixels> = Size {
@@ -923,12 +923,23 @@ fn assert_pager_page(window: &Window, page: &gpui_kit::Entity<OverviewPage>, exp
     reason = "进行中卡走查编排：夹具 → 四分段逐张断言 → 分页翻页，顺序语义"
 )]
 fn active_scenario() -> Scenario {
-    let (attempt_id, task_id) = build_active_fixture();
+    // 夹具必须在 Act 期写库：装配期（scenarios::all() 构造）写库会污染批内共享
+    // 临时根——shell 等其他场景的壳计数会把这里预置的运行工人折进 counts.workers。
+    let fixture_ids: std::rc::Rc<std::cell::RefCell<Option<(String, String)>>> =
+        std::rc::Rc::new(std::cell::RefCell::new(None));
+    let ids_seed = std::rc::Rc::clone(&fixture_ids);
+    let ids_assert = std::rc::Rc::clone(&fixture_ids);
     Scenario {
         ignored: false,
         name: "overview-active",
         size: OVERVIEW_SIZE,
         steps: vec![
+            Step::Act {
+                describe: "预置进行中夹具（claim + worker_started + 时间线分页任务，经生产写径）",
+                action: Box::new(move |_, _, _| {
+                    *ids_seed.borrow_mut() = Some(build_active_fixture());
+                }),
+            },
             reload_active(),
             settle_worker_row(),
             Step::ExpectState(Box::new(|studio, window, cx| {
@@ -972,11 +983,23 @@ fn active_scenario() -> Scenario {
                 assert!(row_el.bounds().size.width > px(0.), "尝试行应有布局尺寸");
             })),
             Step::Snapshot("overview-active-attempts"),
-            click(
-                "尝试行（有工人，点击同工人行）",
-                anchor(format!("ov-attempt-row-{attempt_id}")),
-            ),
+            Step::Act {
+                describe: "点击尝试行（有工人，点击同工人行）",
+                action: Box::new(|studio, window, cx| {
+                    let rows = active_page(studio.read(cx), cx).read(cx).attempts_state();
+                    let attempt_id = rows[0].attempt_id.clone();
+                    harness_click(
+                        window,
+                        &anchor(format!("ov-attempt-row-{attempt_id}")),
+                        cx,
+                    );
+                }),
+            },
             Step::ExpectState(Box::new(move |studio, _, cx| {
+                let task_id = ids_assert
+                    .borrow()
+                    .as_ref()
+                    .map_or_default(|(_, task_id)| task_id.clone());
                 assert_eq!(
                     active_page(studio, cx).read(cx).selected_worker(),
                     Some(ACTIVE_SESSION),
