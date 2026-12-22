@@ -37,7 +37,7 @@ use gpui_kit::{App, ElementId, Pixels, SharedString, Size, Window, px};
 use crate::harness::{
     Anchor, Expect, Scenario, Step, click as click_at, expect_pixel, segment, settle_when,
 };
-use crate::scenarios::support::{click, find_last, fixture_act};
+use crate::scenarios::support::{click, expect_vcenter_aligned, find_last, fixture_act};
 
 const SIZE: Size<Pixels> = Size {
     width: px(1600.),
@@ -74,7 +74,8 @@ const MEMO_SLUG: &str = "sd-memo";
 
 const EV_SLUG: &str = "sd-ev";
 const EV_DOC_SLUG: &str = "sd-ev-doc";
-const EV_AC_ONE: &str = "走查证据判据一";
+/// 判据一用长文本：在证据视图容器内折成多行，供编号居中（±2px）bounds 断言。
+const EV_AC_ONE: &str = "走查证据判据一是证据行编号居中走查用的长判据文本：判据正文折成多行时编号 chip 应与正文块竖直中点对齐、容差两像素，本句重复以凑足折行长度——甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌亥再来一遍甲乙丙丁戊己庚辛壬癸。";
 const EV_AC_TWO: &str = "走查证据判据二";
 
 const BUG_SLUG: &str = "sd-bug";
@@ -1571,6 +1572,8 @@ fn build_evidence_fixture(slug: &str, prefix: &str) {
                 .into_boxed_str(),
         );
         let mut guard = conn.lock().expect("连接锁");
+        let ac_results_one_json: String =
+            format!(r#"[{{"criterion":"{EV_AC_ONE}","met":true}}]"#);
         let gates = SettlementGates {
             compile: Some(true),
             fmt: Some(true),
@@ -1602,9 +1605,7 @@ fn build_evidence_fixture(slug: &str, prefix: &str) {
                 result: SubmitResult::Success,
                 summary: Some("证据走查结算甲"),
                 blocked: None,
-                ac_results_json: Some(
-                    r#"[{"criterion":"走查证据判据一","met":true}]"#,
-                ),
+                ac_results_json: Some(&ac_results_one_json),
                 commit_hash: Some("fx-ev-ca"),
                 files: None,
                 file_groups: None,
@@ -1646,7 +1647,7 @@ fn build_evidence_fixture(slug: &str, prefix: &str) {
                 result: SubmitResult::Success,
                 summary: Some("证据走查结算乙"),
                 blocked: None,
-                ac_results_json: Some(r#"[{"criterion":"走查证据判据一","met":true}]"#),
+                ac_results_json: Some(&ac_results_one_json),
                 commit_hash: Some("fx-ev-cb"),
                 files: None,
                 file_groups: None,
@@ -1726,6 +1727,18 @@ fn evidence_scenario() -> Scenario {
             assert_eq!(statuses, vec!["met", "unmet"], "AC 三态读面口径");
         })),
         Step::ExpectState(Box::new(|_, window, _| {
+            // 判据一正文确实折成多行（编号居中断言的成立前提）。
+            let text = window.find(eid("sd-ev-text-0-0")).bounds();
+            println!("证据行正文块：{text:?}");
+            assert!(
+                text.size.height >= px(30.),
+                "判据一正文应折成多行，实测高度 {:?}",
+                text.size.height
+            );
+        })),
+        // ui-usage §4.1：多行正文时编号 chip 与正文块竖直中点对齐（±2px）。
+        Step::ExpectState(expect_vcenter_aligned("sd-ev-num-0-0", "sd-ev-text-0-0", 2.)),
+        Step::ExpectState(Box::new(|_, window, _| {
             // 任务分组两行（甲 / 乙）：任务 pill、提交哈希、gate、证据 chip、欠账。
             for id in [
                 "sd-ev-row-0-0-0",
@@ -1745,6 +1758,26 @@ fn evidence_scenario() -> Scenario {
                     .unwrap_or_else(|| panic!("证据行元素 {id} 应在场"));
                 assert!(element.visible(), "证据行元素 {id} 应可见");
             }
+            // ui-usage §8：四类元素标签——甲行（含产物）四类齐备，乙行（无产物）
+            // 无「证据」标签；标签文本经快照 aria label 断言。
+            let label_of = |id: &str| -> String {
+                let id = eid_dyn(id.to_owned());
+                window
+                    .try_find(id)
+                    .and_then(|snapshot| snapshot.label().map(str::to_owned))
+                    .unwrap_or_else(|| panic!("证据行标签应在场"))
+            };
+            assert_eq!(label_of("sd-ev-lbl-task-0-0-0"), "任务");
+            assert_eq!(label_of("sd-ev-lbl-commit-0-0-0"), "提交");
+            assert_eq!(label_of("sd-ev-lbl-gate-0-0-0"), "门禁");
+            assert_eq!(label_of("sd-ev-lbl-ev-0-0-0"), "证据");
+            assert_eq!(label_of("sd-ev-lbl-task-0-0-1"), "任务");
+            assert_eq!(label_of("sd-ev-lbl-commit-0-0-1"), "提交");
+            assert_eq!(label_of("sd-ev-lbl-gate-0-0-1"), "门禁");
+            assert!(
+                window.try_find(eid("sd-ev-lbl-ev-0-0-1")).is_none(),
+                "乙行无产物不应渲染「证据」标签"
+            );
             assert!(
                 window.try_find(eid("sd-ev-debt-0-0-0")).is_none(),
                 "甲行无欠账不应渲染欠账 pill"

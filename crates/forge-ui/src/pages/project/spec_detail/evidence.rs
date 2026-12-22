@@ -181,16 +181,26 @@ fn ac_block(
                     h_flex()
                         .flex_1()
                         .min_w_0()
+                        // 多行正文时编号相对正文块竖直居中（ui-usage §4.1）。
                         .items_center()
                         .gap(px(8.))
                         .child(
                             div()
+                                .id(ElementId::Name(SharedString::from(format!(
+                                    "sd-ev-num-{goal_index}-{ac_index}"
+                                ))))
+                                .test_support()
+                                .flex_shrink_0()
                                 .font_family(theme.mono_font_family.clone())
                                 .text_size(px(12.))
                                 .child(ac_label(goal_index, ac_index)),
                         )
                         .child(
                             div()
+                                .id(ElementId::Name(SharedString::from(format!(
+                                    "sd-ev-text-{goal_index}-{ac_index}"
+                                ))))
+                                .test_support()
                                 .text_size(px(12.))
                                 .text_color(theme.secondary_foreground)
                                 .overflow_hidden()
@@ -205,6 +215,7 @@ fn ac_block(
 /// 证据行（ui-usage §3.2 `.ac-ev`，间距 4）：任务 pill（可点 → 流转弹窗）+
 /// 提交哈希 pill（等宽）+ gate pill（全绿 PASS / 含失败 FAIL）+ 证据 chip
 /// （▣ 图片 / ⌁ 其余，点击 → 文档序列弹窗）+ 欠账 pill（琥珀）。
+/// 四类元素各带「任务 / 提交 / 门禁 / 证据」标签（ui-usage §8）。
 fn evidence_row(
     cx: &App,
     page: &WeakEntity<SpecDetailPage>,
@@ -226,6 +237,7 @@ fn evidence_row(
         .gap(px(6.))
         .flex_wrap()
         .items_center()
+        .child(row_label(cx, format!("sd-ev-lbl-task-{row_key}"), "任务"))
         .child(
             Button::new(SharedString::from(format!("sd-ev-task-{row_key}")))
                 .xsmall()
@@ -249,20 +261,27 @@ fn evidence_row(
         .filter(|commit| !commit.is_empty())
     {
         let short = &commit[..commit.len().min(8)];
-        row = row.child(named_pill(
-            format!("sd-ev-commit-{row_key}"),
-            cx,
-            PillVariant::Gray,
-            short,
-        ));
+        row = row
+            .child(row_label(cx, format!("sd-ev-lbl-commit-{row_key}"), "提交"))
+            .child(named_pill(
+                format!("sd-ev-commit-{row_key}"),
+                cx,
+                PillVariant::Gray,
+                short,
+            ));
     }
     if let Some((variant, text)) = gate_pill(reference.gate.as_deref()) {
-        row = row.child(named_pill(
-            format!("sd-ev-gate-{row_key}"),
-            cx,
-            variant,
-            text,
-        ));
+        row = row
+            .child(row_label(cx, format!("sd-ev-lbl-gate-{row_key}"), "门禁"))
+            .child(named_pill(
+                format!("sd-ev-gate-{row_key}"),
+                cx,
+                variant,
+                text,
+            ));
+    }
+    if !reference.artifacts.is_empty() {
+        row = row.child(row_label(cx, format!("sd-ev-lbl-ev-{row_key}"), "证据"));
     }
     for (artifact_index, artifact) in reference.artifacts.iter().enumerate() {
         let page_click = page.clone();
@@ -302,4 +321,16 @@ fn evidence_row(
         ));
     }
     row.into_any_element()
+}
+
+/// 证据行元素身份标签（ui-usage §8.2 定稿文案）：中性小字，置于元素左侧。
+fn row_label(cx: &App, id: String, text: &'static str) -> impl IntoElement {
+    div()
+        .id(ElementId::Name(SharedString::from(id)))
+        .test_support()
+        .aria_label(SharedString::from(text))
+        .flex_shrink_0()
+        .text_size(px(12.))
+        .text_color(cx.theme().secondary_foreground)
+        .child(text)
 }
