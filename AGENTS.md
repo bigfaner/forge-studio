@@ -41,6 +41,7 @@ context: ["CONVENTIONS=docs/conventions/quality-gate.md#walkthrough,docs/convent
 | 写 forge-ui 页面或跨页共用 item | `lints/README.md`（`forge-ui-pages-no-sibling-import`：页面互不 import，共用下沉 common/） | scope 含 `crates/forge-ui/src/pages/` |
 | forge-ui 消费内核读面类型 | `lints/README.md`（`forge-ui-no-kernel-internal-path`：只走 crate 根 re-export） | scope 含 `crates/forge-ui/src/` |
 | 写内核读面 SQL 的 ORDER BY | `lints/README.md`（`read-sql-no-uuid-id-tiebreak`：UUID id 列禁 tiebreak，改 rowid/seq/业务键） | scope 含内核 `src/` 且涉及 repos / 读面 SQL |
+| 写读面（筛选 / 分页 / 聚合） | `docs/conventions/coding.md#memory-filter`（非必要不内存筛选：SQL 侧完成，禁全表取回再 filter） | scope 含内核 `src/` 且涉及 repos / 读面 SQL |
 | 编写或修改 UI 走查场景 | `crates/forge-ui/tests/AGENTS.md` | scope 含 `crates/forge-ui/tests/` |
 | 质量门十一项明细 | `lints/README.md` | — |
 | 架构原则与 crate 边界 | `.forge/docs/architecture.md` | scope 跨 crate |
