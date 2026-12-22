@@ -1246,6 +1246,60 @@ fn spec_detail_inspector_projects_latest_checkpoint_snapshots() {
     assert_eq!(card.inspector.checkpoints.total, 2);
 }
 
+/// 同毫秒并列负向用例：两行 created_at 相同、UUID 字典序与写入序相反，
+/// 读面必须取写入序较大（后落库）的一行，不得靠 UUID tiebreak。
+#[test]
+fn spec_detail_inspector_same_millisecond_takes_later_row_not_uuid_order() {
+    let fx = fixture();
+    let created_at = "2026-06-01T12:30:00.000Z";
+    let seed = |id: &str, snapshots: (i64, i64, i64, i64), mark: &str| {
+        let conn = lock(&fx.shared);
+        conn.execute(
+            "INSERT INTO task_checkpoints (id, project_key, slug, mark, wave_seq, created_at, \
+             base_commit_hash, tasks_total, commits_total, fixes_total, evidence_debts_total)
+             VALUES (?1, ?2, 'spec-linked-a', ?3, NULL, ?4, ?5, ?6, ?7, ?8, ?9)",
+            rusqlite::params![
+                id,
+                KEY,
+                mark,
+                created_at,
+                COMMIT,
+                snapshots.0,
+                snapshots.1,
+                snapshots.2,
+                snapshots.3,
+            ],
+        )
+        .expect("seed checkpoint row");
+    };
+    seed(
+        "fffff000-0000-0000-0000-000000000000",
+        (2, 1, 0, 0),
+        "stabilized",
+    );
+    seed(
+        "00000fff-ffff-ffff-ffff-ffffffffffff",
+        (3, 2, 1, 1),
+        "merged",
+    );
+
+    let card = fx
+        .reader
+        .spec_detail_card(&SpecDetailInput {
+            slug: "spec-linked-a".to_owned(),
+        })
+        .expect("spec_detail_card");
+    let snapshots = card
+        .inspector
+        .checkpoints
+        .snapshots
+        .expect("同毫秒并列取后落库行");
+    assert_eq!(snapshots.tasks_total, 3);
+    assert_eq!(snapshots.commits_total, 2);
+    assert_eq!(snapshots.fixes_total, 1);
+    assert_eq!(snapshots.evidence_debts_total, 1);
+}
+
 /// 三情形生命周期：一 AC 多任务、AC 复核未达成的新结算覆盖任务旧 met 结算、
 /// 命中任务 blocked。达标判定与 `project_criterion` 逐项一致由 goal 联动旁证：
 /// 每次结算触发的 `advance_on_settlement` 以同一口径推进 / 回退 goal，

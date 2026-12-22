@@ -251,12 +251,13 @@ fn load_checkpoints(
         params![project_key, slug],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
+    // 表无 seq 列；只追加（触发器禁改禁删）保证 rowid 单调即写入序，UUID id 不可作序键。
     let snapshots = conn
         .query_row(
             "SELECT tasks_total, commits_total, fixes_total, evidence_debts_total
              FROM task_checkpoints
              WHERE project_key = ?1 AND slug = ?2
-             ORDER BY created_at DESC, id DESC LIMIT 1",
+             ORDER BY created_at DESC, rowid DESC LIMIT 1",
             params![project_key, slug],
             |row| {
                 Ok(CheckpointSnapshot {
