@@ -360,7 +360,10 @@ impl Studio {
 
     pub fn navigate(&mut self, target: NavTarget, selection: Option<String>) {
         let page = page_of_nav(&target);
-        self.nav_stack.push(target.clone());
+        match self.nav_stack.iter().position(|t| *t == target) {
+            Some(pos) => self.nav_stack.truncate(pos + 1),
+            None => self.nav_stack.push(target.clone()),
+        }
         self.current = page;
         self.pending_seed = Some((
             page,
@@ -1308,6 +1311,31 @@ mod tests {
         studio.navigate(NavTarget::Ledger, None);
         assert_eq!(studio.nav_stack().len(), 2);
         assert_eq!(studio.current, PageId::Ledger);
+    }
+
+    #[test]
+    fn bug_renavigating_to_a_stacked_target_does_not_duplicate_crumbs() {
+        let mut studio = studio();
+        studio.navigate(NavTarget::Ledger, None);
+        studio.navigate(NavTarget::Ledger, None);
+        studio.navigate(NavTarget::Ledger, None);
+        let labels: Vec<String> = crumbs::crumbs(&crumb_nodes(studio.nav_stack()))
+            .into_iter()
+            .map(|c| c.label)
+            .collect();
+        assert_eq!(labels, vec!["概览", "Bug 台账"]);
+
+        studio.navigate(
+            NavTarget::SpecDetail {
+                slug: "spec-a".into(),
+                view: SpecView::AcLink,
+            },
+            None,
+        );
+        studio.navigate(NavTarget::Ledger, None);
+        assert_eq!(studio.nav_stack().len(), 1, "回到栈内已有层级而非追加");
+        assert_eq!(studio.current, PageId::Ledger);
+        assert!(studio.pending_seed.is_some(), "仍注入 seed 以重放目标页");
     }
 
     #[test]
