@@ -795,13 +795,10 @@ impl OverviewPage {
         let project_key = self.project_key.clone();
         let project_name = self.project_name.clone().unwrap_or_default();
         cx.spawn(async move |_, cx| {
-            let forge_home = config::project_root().parent().map(Path::to_path_buf);
-            let Some(forge_home) = forge_home else {
-                return;
-            };
+            let forge_home = crate::catalog::forge_home();
             let loaded = config::load_project_config(
                 &forge_home,
-                &config::project_root(),
+                &crate::studio_read::decision_doc_root(&project_key),
                 &project_key,
                 &project_name,
             );
@@ -1108,7 +1105,7 @@ impl OverviewPage {
         if paths.is_empty() {
             return;
         }
-        let root = crate::studio_read::decision_doc_root();
+        let root = crate::studio_read::decision_doc_root(key);
         let related = SharedString::from(format!("裁决项 {key} · {title}"));
         let files: Vec<DocFile> = paths
             .iter()

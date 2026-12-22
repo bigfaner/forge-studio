@@ -88,6 +88,7 @@ fn ins_doc_file(root: &Path, rel_path: &str, kind: &str) -> DocFile {
 /// 证据 chip 点击 → 文档序列弹窗装配：related = 「关联 AC」「关联任务」。
 #[must_use]
 pub fn evidence_doc_files(
+    root: &Path,
     card: &SpecDetailCard,
     goal_index: usize,
     ac_index: usize,
@@ -122,10 +123,9 @@ pub fn evidence_doc_files(
         }
         None => Vec::new(),
     };
-    let root = decision_doc_root();
     let files = evidence_sequence(card, goal_index, ac_index)
         .iter()
-        .map(|artifact| evidence_doc_file(&root, artifact, &related))
+        .map(|artifact| evidence_doc_file(root, artifact, &related))
         .collect();
     (files, related)
 }
@@ -142,7 +142,7 @@ impl SpecDetailPage {
         else {
             return;
         };
-        let file = ins_doc_file(&decision_doc_root(), &rel_path, &kind);
+        let file = ins_doc_file(&decision_doc_root(&self.project_key), &rel_path, &kind);
         let state = DocSequenceState::new(vec![file], |_, _, _| (), cx);
         self.ins_doc = Some(state.clone());
         window.open_dialog(cx, move |_, window, cx| {

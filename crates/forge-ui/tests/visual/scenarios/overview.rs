@@ -1720,7 +1720,9 @@ fn config_page_of(studio: &Studio, _cx: &App) -> gpui_kit::Entity<OverviewPage> 
 /// 宿主产物夹具：项目根下预置 `.claude` 专家 / 技能 / MCP / Hook 四类条目，
 /// 全部落真实文件（走查共享同一次运行的临时 FORGE_HOME）。
 fn build_host_fixture() {
-    let root = forge_ui::pages::project::config::project_root();
+    let home = catalog::forge_home();
+    crate::project_seed::seed_project_row(&home, "p-ov-host", "", "概览走查项目");
+    let root = forge_ui::studio_read::decision_doc_root("");
     let agents = root.join(".claude").join("agents");
     let skills = root.join(".claude").join("skills").join("walk-skill");
     std::fs::create_dir_all(&agents).expect("mkdir .claude/agents");

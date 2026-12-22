@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use forge_dispatch::studio_read::{
     AcTaskRef, CheckpointMetrics, DocRef, Inspector, SpecDetailHead, SpecKpi,
 };
@@ -150,7 +152,7 @@ fn evidence_sequence_unions_all_task_artifacts_in_order() {
 
 #[test]
 fn evidence_doc_files_carry_ac_and_task_related_meta() {
-    let (_, related) = evidence_doc_files(&card(), 0, 0);
+    let (_, related) = evidence_doc_files(Path::new("."), &card(), 0, 0);
     assert_eq!(
         related,
         vec![

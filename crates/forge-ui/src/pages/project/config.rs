@@ -151,12 +151,6 @@ impl ProjectConfig {
     }
 }
 
-/// 项目根（与决策文档根同一落点）：宿主产物与 forge_dirs project 侧均锚在此。
-#[must_use]
-pub fn project_root() -> PathBuf {
-    crate::catalog::forge_home().join("project")
-}
-
 #[must_use]
 pub fn load_project_config(
     forge_home: &Path,

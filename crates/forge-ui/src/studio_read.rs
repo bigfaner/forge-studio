@@ -195,9 +195,50 @@ impl std::fmt::Debug for StudioDecisionHandle {
 
 impl gpui_kit::Global for StudioDecisionHandle {}
 
+/// 工作区根的纯拼装：项目行 forge_dir（= `<工作区>/.forge`）定位出文档根
+/// （spec/design/证据产物的工作区根）。空 forge_dir 解析为空 PathBuf——空就是空，
+/// 不回退全局目录，避免再次制造「读错项目」的静默错误。
 #[must_use]
-pub fn decision_doc_root() -> std::path::PathBuf {
-    crate::catalog::forge_home().join("project")
+pub fn doc_root_of(forge_dir: &Path) -> std::path::PathBuf {
+    forge_dir
+        .parent()
+        .map_or_else(std::path::PathBuf::new, Path::to_path_buf)
+}
+
+/// 按项目解析决策文档根：读项目行 forge_dir 后交纯拼装。读失败/项目缺席
+/// 同样收敛为空 PathBuf（不回退、不猜测），失败经诊断缝输出结构化明细。
+#[must_use]
+pub fn decision_doc_root(project_key: &str) -> std::path::PathBuf {
+    decision_doc_root_in(&crate::catalog::forge_home(), project_key)
+}
+
+fn decision_doc_root_in(forge_root: &Path, project_key: &str) -> std::path::PathBuf {
+    let fail = |detail: String| {
+        report_degraded(
+            stderr_diag_sink(),
+            "decision_doc_root",
+            project_key,
+            "none",
+            &detail,
+        );
+        std::path::PathBuf::new()
+    };
+    let conn = match open_forge_db(forge_root, &SystemClock) {
+        Ok(conn) => conn,
+        Err(error) => return fail(error.to_string()),
+    };
+    let guard = match conn.lock() {
+        Ok(guard) => guard,
+        Err(error) => return fail(error.to_string()),
+    };
+    let forge_dir: String = guard
+        .query_row(
+            "SELECT forge_dir FROM project_projects WHERE project_key = ?1",
+            [project_key],
+            |row| row.get(0),
+        )
+        .unwrap_or_default();
+    doc_root_of(Path::new(&forge_dir))
 }
 
 fn conn_poisoned() -> WriteFailure {
@@ -303,11 +344,12 @@ pub fn decision_faces(cx: &mut gpui_kit::App) -> Arc<StudioDecisionFaces> {
                 let specs = SpecService::from_shared(Arc::clone(&conn));
                 let clock = Arc::clone(&clock);
                 Arc::new(move |project_key, slug, to, note| {
+                    let writer = FsDocWriter {
+                        project_root: decision_doc_root(project_key),
+                    };
                     transition_spec_write(
                         &specs,
-                        &FsDocWriter {
-                            project_root: decision_doc_root(),
-                        },
+                        &writer,
                         clock.as_ref(),
                         project_key,
                         slug,
@@ -372,10 +414,10 @@ fn degraded_faces(detail: &str) -> StudioDecisionFaces {
 
 /// 验收通过写闭包：awaiting_acceptance → completed（人专边，UI 面）。
 fn spec_accept_write(specs: SpecService, clock: Arc<dyn Clock>) -> SpecWrite {
-    let writer = FsDocWriter {
-        project_root: decision_doc_root(),
-    };
     Arc::new(move |project_key, slug| {
+        let writer = FsDocWriter {
+            project_root: decision_doc_root(project_key),
+        };
         transition_spec_write(
             &specs,
             &writer,
@@ -390,10 +432,10 @@ fn spec_accept_write(specs: SpecService, clock: Arc<dyn Clock>) -> SpecWrite {
 
 /// 打回写闭包：awaiting_acceptance → in_progress（须填说明边，UI 面）。
 fn spec_reject_write(specs: SpecService, clock: Arc<dyn Clock>) -> SpecNoteWrite {
-    let writer = FsDocWriter {
-        project_root: decision_doc_root(),
-    };
     Arc::new(move |project_key, slug, note| {
+        let writer = FsDocWriter {
+            project_root: decision_doc_root(project_key),
+        };
         transition_spec_write(
             &specs,
             &writer,
@@ -1109,5 +1151,58 @@ mod tests {
         assert_eq!(b.title, "项目乙");
         assert_eq!(b.pending, 0);
         assert_eq!(b.bugs, 1, "开放 bug 计入红 pill");
+    }
+
+    #[test]
+    fn doc_root_of_returns_workspace_root_of_forge_dir() {
+        let workspace = Path::new("base").join("ws");
+        let forge_dir = workspace.join(".forge");
+        assert_eq!(doc_root_of(&forge_dir), workspace);
+    }
+
+    #[test]
+    fn doc_root_of_empty_forge_dir_is_empty_without_fallback() {
+        assert_eq!(doc_root_of(Path::new("")), std::path::PathBuf::new());
+    }
+
+    #[test]
+    fn doc_root_of_windows_root_uses_platform_separator_only() {
+        let forge_dir = Path::new("Z:").join("proj").join(".forge");
+        let root = doc_root_of(&forge_dir);
+        assert_eq!(root, Path::new("Z:").join("proj"));
+        #[cfg(windows)]
+        assert!(
+            !root.to_string_lossy().contains('/'),
+            "Windows 文档根不得含改写分隔符"
+        );
+    }
+
+    #[test]
+    fn decision_doc_root_reads_forge_dir_from_project_row() {
+        let root = tempfile::tempdir().expect("临时根");
+        let workspace = root.path().join("ws");
+        let forge_dir = workspace.join(".forge");
+        open_forge_db(root.path(), &TestClock)
+            .expect("建库")
+            .lock()
+            .expect("连接锁")
+            .execute(
+                "INSERT OR IGNORE INTO project_projects (id, project_key, title, forge_dir, forge_dir_external, worktree_dir, archived, created_at, updated_at)
+                 VALUES (?1, ?1, '项目', ?2, 0, '', 0, '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
+                ["proj-a", forge_dir.to_string_lossy().as_ref()],
+            )
+            .expect("预置项目行");
+        assert_eq!(decision_doc_root_in(root.path(), "proj-a"), workspace);
+    }
+
+    #[test]
+    fn decision_doc_root_unknown_project_yields_empty_without_fallback() {
+        let root = tempfile::tempdir().expect("临时根");
+        open_forge_db(root.path(), &TestClock).expect("建库");
+        assert_eq!(
+            decision_doc_root_in(root.path(), "absent"),
+            std::path::PathBuf::new(),
+            "项目缺席收敛空根，不回退全局目录"
+        );
     }
 }

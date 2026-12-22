@@ -19,14 +19,15 @@ impl Clock for SeedClock {
     reason = "测试种子装配失败应立即 panic 暴露，而非静默降级"
 )]
 pub(crate) fn seed_project_row(forge_root: &Path, id: &str, project_key: &str, title: &str) {
+    let forge_dir = forge_root.join("project").join(".forge");
     open_forge_db(forge_root, &SeedClock)
         .expect("种子开库")
         .lock()
         .expect("连接锁")
         .execute(
             "INSERT OR IGNORE INTO project_projects (id, project_key, title, forge_dir, forge_dir_external, worktree_dir, archived, created_at, updated_at)
-             VALUES (?1, ?2, ?3, '', 0, '', 0, '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
-            [id, project_key, title],
+             VALUES (?1, ?2, ?3, ?4, 0, '', 0, '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
+            [id, project_key, title, forge_dir.to_string_lossy().as_ref()],
         )
         .expect("预置项目行");
 }

@@ -27,11 +27,12 @@ impl SpecDetailPage {
         let Some(card) = self.spec.as_ref() else {
             return;
         };
-        let mut files = evidence_doc_files(card, goal_index, ac_index).0;
+        let root = decision_doc_root(&self.project_key);
+        let mut files = evidence_doc_files(&root, card, goal_index, ac_index).0;
         if files.is_empty() {
             return;
         }
-        let clicked = decision_doc_root().join(artifact);
+        let clicked = root.join(artifact);
         let start = files
             .iter()
             .position(|file| file.path == clicked)
