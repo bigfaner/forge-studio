@@ -54,7 +54,7 @@ flowchart LR
 |---|---|---|---|
 | macOS | `cd crates/forge-ui && cargo bundle --release` | `bundle/osx/Forge Studio.app`、同名 `.dmg` | `cargo install cargo-bundle` |
 | Linux | `cd crates/forge-ui && cargo bundle --release --format deb` | `bundle/deb/forge-studio_<v>_amd64.deb` | `cargo install cargo-bundle` |
-| Windows | `scripts/bundle-windows.ps1` | `bundle/win/forge-studio-<v>-windows-x86_64.zip` | 无 |
+| Windows | `scripts/bundle-windows.ps1` / `.sh` | `bundle/win/forge-studio-<v>-windows-x86_64.zip` | 无 |
 
 - macOS 的 `.app` 为 ad-hoc 签名，换机器会触发 Gatekeeper；正式分发需 Developer ID 签名与公证后再打 dmg。
 - Windows 为单文件 exe（静态链接，无 DLL），不装快捷方式与卸载项；未签名会有 SmartScreen 提示。
