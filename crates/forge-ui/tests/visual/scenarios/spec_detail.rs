@@ -111,6 +111,20 @@ impl Clock for WallClock {
     }
 }
 
+/// 步进时钟：每次取值在前值基础上 +1s——同一毫秒内多次写径的 created_at
+/// 确定错开（检查点读面同刻并列时按 UUID id tiebreak，「最新行」不可预期）。
+struct StepClock(std::sync::atomic::AtomicI64);
+impl Clock for StepClock {
+    fn now(&self) -> chrono::DateTime<Utc> {
+        let shifted = Utc::now()
+            + chrono::Duration::milliseconds(
+                self.0.load(std::sync::atomic::Ordering::Relaxed),
+            );
+        self.0.fetch_add(1000, std::sync::atomic::Ordering::Relaxed);
+        shifted
+    }
+}
+
 /// 走查 runner 永不执行（bug 台账登记不经外部命令）。
 struct FailRunner;
 impl CommandRunner for FailRunner {
@@ -2086,6 +2100,10 @@ fn history_scenario() -> Scenario {
 /// 右栏夹具 spec：挂里程碑（树三级入口 + 里程碑出处）、双档位、检查点两条
 /// （first-pass-complete 未合并 + merged，四快照取最新行）、design.md 落规格
 /// 同目录（盒③设计文档数据源）。
+#[expect(
+    clippy::too_many_lines,
+    reason = "建 spec / 任务 / 检查点一条流水线，拆分会散落同一夹具语义"
+)]
 fn build_inspector_fixture() {
     let home = catalog::forge_home();
     crate::project_seed::seed_project_row(&home, "p-sd-ins", PROJECT_KEY, "右栏走查项目");
@@ -2153,11 +2171,12 @@ fn build_inspector_fixture() {
         INS_SLUG,
         [("sd-ins-a", "右栏走查任务甲", ac_json, TaskStatus::Completed)]
     );
+    let step_clock = StepClock(std::sync::atomic::AtomicI64::new(0));
     let checkpoint = |snapshots: CheckpointSnapshots, mark: CheckpointMark| {
         let guard = conn.lock().expect("连接锁");
         append_checkpoint(
             &guard,
-            &WallClock,
+            &step_clock,
             &AppendCheckpointInput {
                 project_key: PROJECT_KEY,
                 slug: INS_SLUG,
