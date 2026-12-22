@@ -15,6 +15,7 @@ pub mod project_seed;
 #[path = "support/mod.rs"]
 pub mod support;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use chrono::{DateTime, TimeZone, Utc};
@@ -30,6 +31,7 @@ use forge_spec::specs::{CreateSpecInput, GoalInput, TransitionActor, TransitionS
 use forge_task::add::{AddTaskInput, add_task};
 use forge_ui::SharedReader;
 use forge_ui::common::highlight::{NodeClass, highlight};
+use forge_ui::pages::project::milestone_data::{load_milestone_view, module_ac_node, spec_node};
 use forge_ui::pages::project::xray_data::{
     XrayGraph, load_xray_graph, milestone_card, module_ac_row, product_ac_row, roadmap_card,
     spec_ac_row, spec_card, task_card,
@@ -58,7 +60,7 @@ fn fx_now() -> FixedClock {
 
 struct Built {
     env: FixtureEnv,
-    _enhanced_milestone_id: String,
+    enhanced_milestone_id: String,
     _degraded_milestone_id: String,
 }
 
@@ -86,7 +88,7 @@ fn fixture() -> Built {
 
     Built {
         env,
-        _enhanced_milestone_id: enhanced.id,
+        enhanced_milestone_id: enhanced.id,
         _degraded_milestone_id: degraded.id,
     }
 }
@@ -363,4 +365,99 @@ fn kinship_derives_row_to_card_parent_chain() {
     // 悬浮产品 AC 行：路线图卡亮。
     let out = highlight(&graph.edges, Some(product_ac_row(0)), &graph.kinship);
     assert_eq!(out.node_state[&roadmap_card()], NodeClass::Hl);
+}
+
+fn load_milestone(built: &Built) -> forge_ui::pages::project::milestone_data::MilestoneBundle {
+    load_milestone_view(&reader_of(built), &built.enhanced_milestone_id)
+        .expect("里程碑视图装配成功")
+}
+
+#[test]
+fn milestone_head_counts_match_module_acs_with_one_read_call() {
+    let built = fixture();
+    let counting = RecordingReader::new(reader_of(&built));
+    let bundle =
+        load_milestone_view(&counting.shared(), &built.enhanced_milestone_id).expect("装配成功");
+
+    assert_eq!(
+        counting.count(RecordingReader::MILESTONE_VIEW),
+        1,
+        "里程碑视图装配必须经 milestone_view 一次调用"
+    );
+    assert_eq!(counting.distinct_keys(RecordingReader::MILESTONE_VIEW), 1);
+
+    let met = u64::try_from(bundle.module_acs.iter().filter(|module| module.met).count())
+        .expect("计数合法");
+    assert_eq!(bundle.head.ac_done, met);
+    assert_eq!(
+        bundle.head.ac_total,
+        u64::try_from(bundle.module_acs.len()).expect("计数合法")
+    );
+    assert_eq!(bundle.head.title, "增强里程碑");
+    assert_eq!(bundle.head.roadmap_slug, ROADMAP_SLUG);
+}
+
+#[test]
+fn milestone_product_acs_come_from_roadmap_ac_json() {
+    let built = fixture();
+    let bundle = load_milestone(&built);
+
+    let ids: Vec<_> = bundle.product_acs.iter().map(|ac| ac.id.as_str()).collect();
+    assert_eq!(ids, vec!["R-AC1", "R-AC2"]);
+    let texts: Vec<_> = bundle
+        .product_acs
+        .iter()
+        .map(|ac| ac.text.as_str())
+        .collect();
+    assert_eq!(texts, vec!["产品判据一", "产品判据二"]);
+}
+
+#[test]
+fn milestone_bugs_empty_when_specs_have_no_bug_records() {
+    let built = fixture();
+    let bundle = load_milestone(&built);
+
+    assert!(bundle.bugs.is_empty(), "下属 Spec 无 Bug 时 bugs 为空");
+    assert!(!bundle.renders_bugs(), "bugs 为空则相关 Bug 卡标记不渲染");
+}
+
+#[test]
+fn milestone_edges_are_module_acs_cross_spec_slugs() {
+    let built = fixture();
+    let bundle = load_milestone(&built);
+
+    let spec_index_of: HashMap<_, _> = bundle
+        .module_acs
+        .iter()
+        .flat_map(|module| module.spec_progress.iter().map(|spec| &spec.slug))
+        .enumerate()
+        .map(|(index, slug)| (slug.as_str(), index))
+        .collect();
+    let expected: Vec<_> = bundle
+        .module_acs
+        .iter()
+        .enumerate()
+        .flat_map(|(ac_index, module)| {
+            module
+                .spec_slugs
+                .iter()
+                .filter_map(|slug| {
+                    spec_index_of
+                        .get(slug.as_str())
+                        .map(|&spec_index| (module_ac_node(ac_index), spec_node(spec_index)))
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(expected.len(), 1, "夹具增强里程碑应有模块 AC × Spec 边");
+
+    let mut actual: Vec<_> = bundle
+        .edges
+        .iter()
+        .map(|edge| (edge.from, edge.to))
+        .collect();
+    actual.sort_unstable();
+    let mut expected = expected;
+    expected.sort_unstable();
+    assert_eq!(actual, expected, "边集端点恰为 module_acs × spec_slugs");
 }
