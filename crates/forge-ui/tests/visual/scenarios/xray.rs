@@ -260,6 +260,8 @@ fn build_fixture() {
                     evidence_debt: None,
                     checkout_root: None,
                     session_id: None,
+                key_decisions: &[],
+                 notes: None,
                 },
             )
             .expect("结算透视夹具任务失败");

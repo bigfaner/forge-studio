@@ -536,6 +536,8 @@ fn settlements_face_lists_rows_per_task() {
             evidence_debt: None,
             checkout_root: None,
             session_id: None,
+            key_decisions: &[],
+            notes: None,
         },
     )
     .expect("submit success with commit");

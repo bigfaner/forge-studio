@@ -423,6 +423,8 @@ pub struct ContainerSettlementRow {
     pub fix_derived: bool,
     pub commit_hashes: Vec<String>,
     pub evidence_debt_count: u64,
+    pub key_decisions: Vec<String>,
+    pub notes: Option<String>,
 }
 
 /// evidence_json → 欠账计数位（顶层 evidenceDebt 或 fields.evidenceDebt 在场即计 1；
@@ -441,6 +443,33 @@ fn evidence_debt_count(raw: Option<&str>) -> u64 {
             });
             u64::from(debt.is_some())
         })
+}
+
+/// evidence_json fields → 结算关键决策与补充说明（keyDecisions/notes；畸形负载按空值
+/// 收敛——降级不炸读面）。key_decisions 跨结算行按提交序拼接，notes 取最后非空一行。
+fn decision_notes_of(raw: Option<&str>) -> (Vec<String>, Option<String>) {
+    let Some(raw) = raw else {
+        return (Vec::new(), None);
+    };
+    let Ok(value) = serde_json::from_str::<Value>(raw) else {
+        return (Vec::new(), None);
+    };
+    let fields = value.get("fields");
+    let decisions = fields
+        .and_then(|fields| fields.get("keyDecisions"))
+        .and_then(Value::as_array)
+        .map_or(Vec::new(), |items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        });
+    let notes = fields
+        .and_then(|fields| fields.get("notes"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    (decisions, notes)
 }
 
 /// 结算记录读面：容器 completed 任务按 task_settlements 各行列出（success 结算 commit 去重；
@@ -485,6 +514,8 @@ pub fn task_settlements(
                 fix_derived: fix_of.is_some(),
                 commit_hashes: Vec::new(),
                 evidence_debt_count: 0,
+                key_decisions: Vec::new(),
+                notes: None,
                 local_id,
             }
         });
@@ -495,9 +526,38 @@ pub fn task_settlements(
             entry.commit_hashes.push(commit_hash);
         }
         entry.evidence_debt_count += evidence_debt_count(evidence_json.as_deref());
+        let (row_decisions, row_notes) = decision_notes_of(evidence_json.as_deref());
+        entry.key_decisions.extend(row_decisions);
+        if row_notes.is_some() {
+            entry.notes = row_notes;
+        }
     }
     Ok(order
         .into_iter()
         .filter_map(|local_id| by_local_id.remove(&local_id))
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decision_notes_of;
+
+    #[test]
+    fn decision_notes_reads_fields_payload() {
+        let raw = r#"{"summary":"done","fields":{"keyDecisions":["决策一","决策二"],"notes":"补充说明"}}"#;
+        let (decisions, notes) = decision_notes_of(Some(raw));
+        assert_eq!(decisions, vec!["决策一".to_owned(), "决策二".to_owned()]);
+        assert_eq!(notes.as_deref(), Some("补充说明"));
+    }
+
+    #[test]
+    fn decision_notes_converges_missing_and_malformed_payloads_to_empty() {
+        assert_eq!(decision_notes_of(None), (Vec::new(), None));
+        assert_eq!(decision_notes_of(Some("")), (Vec::new(), None));
+        assert_eq!(decision_notes_of(Some("不是 JSON")), (Vec::new(), None));
+        assert_eq!(
+            decision_notes_of(Some(r#"{"summary":"旧格式无 fields"}"#)),
+            (Vec::new(), None)
+        );
+    }
 }

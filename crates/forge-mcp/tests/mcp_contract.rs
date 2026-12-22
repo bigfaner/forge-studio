@@ -1561,6 +1561,73 @@ async fn update_spec_recomputes_goal_advance_for_settlements_missed_by_linkage()
     );
 }
 
+#[tokio::test]
+async fn submit_task_persists_key_decisions_and_notes_to_settlement_read_face() {
+    let session = session();
+    let project_path = session.project_root.to_string_lossy().to_string();
+    let extra_of = |slug: &str| match slug {
+        "settle-kd" => json!({ "key_decisions": ["决策一", "决策二"], "notes": "补充说明" }),
+        _ => json!({}),
+    };
+    for slug in ["settle-kd", "settle-plain"] {
+        let task = json!({
+            "local_id": "1",
+            "title": format!("任务 {slug}"),
+            "expert": "rust-dev",
+            "tiers": ["chore"],
+            "acceptance_criteria": ["判据甲达成"],
+        });
+        call_tool(
+            &session,
+            "add_tasks",
+            json!({ "slug": slug, "tasks": [task], "project_path": project_path }),
+        )
+        .await
+        .expect("建卡应成功");
+        call_tool(
+            &session,
+            "claim_task",
+            json!({ "slug": slug, "project_path": project_path, "session_id": "claude-code:mcp-contract" }),
+        )
+        .await
+        .expect("领取应成功");
+        let mut settle_args = json!({
+            "slug": slug,
+            "local_id": "1",
+            "result": "success",
+            "summary": "已完成",
+            "ac_results": [{ "met": true, "evidence": "ok" }],
+            "project_path": project_path,
+            "session_id": "claude-code:mcp-contract",
+        });
+        for (key, value) in extra_of(slug).as_object().expect("extra 对象") {
+            settle_args[key.as_str()] = value.clone();
+        }
+        call_tool(&session, "submit_task", settle_args)
+            .await
+            .expect("结算应成功");
+    }
+    let key = project_key_of(&session.project_root);
+    let conn = forge_task::migrations::open_task_db(
+        &session.forge_home.join("db").join("forge").join("forge.db"),
+        &support::test_now().format("%Y-%m-%d").to_string(),
+    )
+    .expect("任务库打开失败");
+    let with_fields =
+        forge_task::list::task_settlements(&conn, &key, "settle-kd").expect("结算读面");
+    assert_eq!(with_fields.len(), 1, "带字段容器应有一行结算读面");
+    assert_eq!(
+        with_fields[0].key_decisions,
+        vec!["决策一".to_owned(), "决策二".to_owned()]
+    );
+    assert_eq!(with_fields[0].notes.as_deref(), Some("补充说明"));
+    let without_fields =
+        forge_task::list::task_settlements(&conn, &key, "settle-plain").expect("结算读面");
+    assert_eq!(without_fields.len(), 1, "不带字段容器应有一行结算读面");
+    assert_eq!(without_fields[0].key_decisions, Vec::<String>::new());
+    assert_eq!(without_fields[0].notes, None);
+}
+
 async fn settle_single_task_goal(session: &support::TestSession, project_path: &str) -> String {
     for to in ["awaiting_approval", "approved", "in_progress"] {
         call_tool(

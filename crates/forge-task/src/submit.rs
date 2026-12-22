@@ -276,6 +276,10 @@ pub struct SubmitInput<'a> {
     pub evidence_debt: Option<EvidenceDebt<'a>>,
     pub checkout_root: Option<&'a str>,
     pub session_id: Option<&'a str>,
+    /// 结算关键决策与补充说明：原样透传进 evidence_json.fields（keyDecisions/notes），
+    /// 不参与任何结算门——入参声明面即真契约，缺消费即缺陷（判例 02c26452）。
+    pub key_decisions: &'a [&'a str],
+    pub notes: Option<&'a str>,
 }
 
 /// 结算门一·判据逐项闭环（照 dsh submit.ts ②c–②e，success 结算专属，裁决 9 收紧）：
@@ -434,6 +438,20 @@ fn normalized_gates(gates: &SettlementGates) -> Result<Option<GateValues>, TaskE
     }))
 }
 
+/// 结算关键决策与补充说明的聚合入参：合并承载以控制 evidence_json 的参数个数。
+#[derive(Clone, Copy)]
+struct DecisionNotes<'a> {
+    key_decisions: &'a [&'a str],
+    notes: Option<&'a str>,
+}
+
+fn decision_notes_of_input<'a>(input: &SubmitInput<'a>) -> DecisionNotes<'a> {
+    DecisionNotes {
+        key_decisions: input.key_decisions,
+        notes: input.notes,
+    }
+}
+
 /// evidence_json 两形聚合（照 dsh `buildEvidence` 本卡子集）：fields 承载真机证据与欠账申报全文。
 fn evidence_json(
     result: SubmitResult,
@@ -442,6 +460,7 @@ fn evidence_json(
     files: Option<&[&str]>,
     evidence: Option<&RuntimeEvidence<'_>>,
     debt: Option<&EvidenceDebt<'_>>,
+    decisions: DecisionNotes<'_>,
 ) -> String {
     let mut object = Map::new();
     object.insert(
@@ -466,8 +485,18 @@ fn evidence_json(
     if let Some(files) = files {
         object.insert("files".to_owned(), json!(files));
     }
-    if evidence.is_some() || debt.is_some() {
+    if evidence.is_some()
+        || debt.is_some()
+        || !decisions.key_decisions.is_empty()
+        || decisions.notes.is_some()
+    {
         let mut fields = Map::new();
+        if !decisions.key_decisions.is_empty() {
+            fields.insert("keyDecisions".to_owned(), json!(decisions.key_decisions));
+        }
+        if let Some(notes) = decisions.notes {
+            fields.insert("notes".to_owned(), json!(notes));
+        }
         if let Some(evidence) = evidence {
             fields.insert(
                 "runtimeEvidence".to_owned(),
@@ -772,6 +801,7 @@ pub fn submit_with_hook(
         input.files,
         input.evidence.as_ref(),
         input.evidence_debt.as_ref(),
+        decision_notes_of_input(input),
     );
     let settlements = SettlementRepo::new(&tx);
     let row = settlements.append(&SettlementInsert {
@@ -919,6 +949,43 @@ mod tests {
     };
     // min_evidence_json 键序随 preserve_order 特性漂移属合法，按 Value 相等（键序无关）断言
     use serde_json::json;
+
+    #[test]
+    fn evidence_json_writes_key_decisions_and_notes_into_fields() {
+        let raw = super::evidence_json(
+            super::SubmitResult::Success,
+            "done",
+            None,
+            None,
+            None,
+            None,
+            super::DecisionNotes {
+                key_decisions: &["决策一", "决策二"],
+                notes: Some("补充说明"),
+            },
+        );
+        let value: serde_json::Value = serde_json::from_str(&raw).expect("evidence JSON");
+        assert_eq!(value["fields"]["keyDecisions"], json!(["决策一", "决策二"]));
+        assert_eq!(value["fields"]["notes"], json!("补充说明"));
+    }
+
+    #[test]
+    fn evidence_json_omits_fields_without_key_decisions_and_notes() {
+        let raw = super::evidence_json(
+            super::SubmitResult::Success,
+            "done",
+            None,
+            None,
+            None,
+            None,
+            super::DecisionNotes {
+                key_decisions: &[],
+                notes: None,
+            },
+        );
+        let value: serde_json::Value = serde_json::from_str(&raw).expect("evidence JSON");
+        assert!(value.get("fields").is_none(), "无值时不应出现 fields");
+    }
 
     #[test]
     fn normalize_trims_and_folds_fullwidth() {

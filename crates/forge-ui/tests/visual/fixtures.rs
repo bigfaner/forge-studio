@@ -1380,6 +1380,8 @@ fn submit_settlement(env: &FixtureEnv, args: SettleArgs<'_>) {
             evidence_debt: args.debt,
             checkout_root: args.checkout_root,
             session_id: args.session_id,
+        key_decisions: &[],
+         notes: None,
         },
     )
     .expect("夹具结算失败");

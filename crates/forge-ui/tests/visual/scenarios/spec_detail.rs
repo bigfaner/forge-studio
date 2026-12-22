@@ -671,6 +671,8 @@ fn build_aclink_fixture(slug: &str, ac_one: &str, ac_two: &str, prefix: &str) {
                     evidence_debt: None,
                     checkout_root: None,
                     session_id: Some(session),
+                key_decisions: &[],
+                 notes: None,
                 },
             )
             .unwrap_or_else(|error| panic!("结算连线任务 {local_id} 失败：{error}"));
@@ -1617,6 +1619,8 @@ fn build_evidence_fixture(slug: &str, prefix: &str) {
                 evidence_debt: None,
                 checkout_root: Some(project_root),
                 session_id: Some(session),
+            key_decisions: &[],
+             notes: None,
             },
         )
         .unwrap_or_else(|error| panic!("结算证据任务甲失败：{error}"));
@@ -1661,6 +1665,8 @@ fn build_evidence_fixture(slug: &str, prefix: &str) {
                 }),
                 checkout_root: Some(project_root),
                 session_id: Some(session),
+            key_decisions: &[],
+             notes: None,
             },
         )
         .unwrap_or_else(|error| panic!("结算证据任务乙失败：{error}"));
@@ -2548,6 +2554,8 @@ fn build_task_dialog_fixture(slug: &str, prefix: &str) {
                 evidence_debt: None,
                 checkout_root: Some(checkout_root),
                 session_id: Some(session),
+            key_decisions: &[],
+             notes: None,
             },
         )
         .unwrap_or_else(|error| panic!("结算九段任务失败：{error}"));

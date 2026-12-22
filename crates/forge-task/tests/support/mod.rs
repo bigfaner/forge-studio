@@ -525,6 +525,8 @@ pub(crate) fn submit_fixture_success(
             evidence_debt: None,
             checkout_root: None,
             session_id: None,
+            key_decisions: &[],
+            notes: None,
         },
     )
     .expect("submit fixture success");
@@ -562,6 +564,8 @@ pub(crate) fn submit_fixture_blocked(
             evidence_debt: None,
             checkout_root: None,
             session_id: None,
+            key_decisions: &[],
+            notes: None,
         },
     )
     .expect("submit fixture blocked");

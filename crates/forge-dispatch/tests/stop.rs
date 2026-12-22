@@ -190,6 +190,8 @@ fn settle(fx: &Fixture, clock: &FixedClock, session: &str, local_id: &str) {
             evidence_debt: None,
             checkout_root: Some(project_root.to_string_lossy().as_ref()),
             session_id: Some(session),
+        key_decisions: &[],
+         notes: None,
         },
         Some(&hook),
     )

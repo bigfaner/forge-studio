@@ -85,6 +85,8 @@ fn blocked_submit(conn: &mut rusqlite::Connection, local_id: &str, reason: &str)
             evidence_debt: None,
             checkout_root: None,
             session_id: None,
+            key_decisions: &[],
+            notes: None,
         },
     )
     .expect("blocked settlement");
@@ -111,6 +113,8 @@ fn success_submit(conn: &mut rusqlite::Connection, local_id: &str) {
             evidence_debt: None,
             checkout_root: None,
             session_id: None,
+            key_decisions: &[],
+            notes: None,
         },
     )
     .expect("success settlement");
@@ -574,6 +578,8 @@ fn fix_chain_depth_exceeded_rejects_the_whole_blocked_settlement() {
             evidence_debt: None,
             checkout_root: None,
             session_id: None,
+            key_decisions: &[],
+            notes: None,
         },
     )
     .expect_err("depth 7 fix card must be rejected");

@@ -464,6 +464,8 @@ fn settle(
             evidence_debt: None,
             checkout_root: checkout_root.map(|root| root.to_str().expect("utf8 root")),
             session_id: Some(SESSION),
+        key_decisions: &[],
+         notes: None,
         },
     )
     .expect("submit fixture task");
@@ -494,6 +496,8 @@ fn settle_blocked(shared: &forge_db::SharedConn, clock: &FixedClock, slug: &str,
             evidence_debt: None,
             checkout_root: None,
             session_id: Some(SESSION),
+        key_decisions: &[],
+         notes: None,
         },
     )
     .expect("blocked submit fixture task");

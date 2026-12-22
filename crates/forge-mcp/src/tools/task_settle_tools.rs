@@ -390,6 +390,8 @@ async fn handle_submit_task(
     let receipt_has_debt = debt_owned.is_some();
     let summary = non_empty(args.summary.clone());
     let commit_hash = non_empty(args.commit_hash.clone());
+    let key_decisions_owned = args.key_decisions.clone().unwrap_or_default();
+    let notes_owned = args.notes.clone();
     let clock = Arc::clone(&ctx.clock);
     let project_key = address.project_key.clone();
     let slug = args.slug.clone();
@@ -492,6 +494,7 @@ async fn handle_submit_task(
         let files_top = file_groups_owned
             .as_ref()
             .map(|(_, _, _, top)| str_refs(top));
+        let key_decision_refs = str_refs(&key_decisions_owned);
         let definition = forge_task::query::query_task(
             &conn,
             &forge_task::query::QueryTaskInput {
@@ -571,6 +574,8 @@ async fn handle_submit_task(
             gates,
             evidence,
             evidence_debt,
+            key_decisions: key_decision_refs.as_slice(),
+            notes: notes_owned.as_deref(),
             checkout_root: Some(&checkout_root),
             session_id: Some(&session_id),
         };

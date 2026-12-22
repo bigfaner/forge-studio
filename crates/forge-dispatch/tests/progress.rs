@@ -97,6 +97,8 @@ fn claim_and_settle(conn: &mut rusqlite::Connection, clock: &support::FixedClock
             evidence_debt: None,
             checkout_root: None,
             session_id: Some(SESSION),
+        key_decisions: &[],
+         notes: None,
         },
     )
     .expect("kernel settle");

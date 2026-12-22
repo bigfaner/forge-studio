@@ -112,6 +112,8 @@ fn success_input<'a>(local_id: &'a str, summary: &'a str) -> SubmitInput<'a> {
         evidence_debt: None,
         checkout_root: None,
         session_id: None,
+        key_decisions: &[],
+        notes: None,
     }
 }
 
@@ -137,6 +139,8 @@ fn blocked_input<'a>(local_id: &'a str, reason: &'a str) -> SubmitInput<'a> {
         evidence_debt: None,
         checkout_root: None,
         session_id: None,
+        key_decisions: &[],
+        notes: None,
     }
 }
 
