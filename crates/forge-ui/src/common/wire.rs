@@ -1485,10 +1485,21 @@ fn width_slot(width: f32) -> usize {
     }
 }
 
+/// 横向线终点收至三角底边中点（三角几何见 `arrow_path`）。
+fn stroke_end(end: Point<Pixels>, arrow_length: f32) -> Point<Pixels> {
+    point(end.x - px(arrow_length), end.y)
+}
+
+/// 纵向线终点收至三角底边中点（三角几何见 `dag_arrow_path`）。
+fn dag_stroke_end(end: Point<Pixels>, arrow_length: f32) -> Point<Pixels> {
+    point(end.x, end.y - px(arrow_length))
+}
+
 /// 三次贝塞尔：控制点取中点垂直切线（两端控制点共享中点 x，各自 y）。
 fn stroke_path(start: Point<Pixels>, end: Point<Pixels>, width: f32) -> Option<Path> {
     let mut builder = PathBuilder::stroke(px(width));
     builder.move_to(start);
+    let end = stroke_end(end, ARROW_LENGTH);
     let mid_x = px(f32::midpoint(start.x.as_f32(), end.x.as_f32()));
     builder.cubic_bezier_to(end, point(mid_x, start.y), point(mid_x, end.y));
     builder.build().ok()
@@ -1498,6 +1509,7 @@ fn stroke_path(start: Point<Pixels>, end: Point<Pixels>, width: f32) -> Option<P
 fn dag_stroke_path(start: Point<Pixels>, end: Point<Pixels>, width: f32) -> Option<Path> {
     let mut builder = PathBuilder::stroke(px(width));
     builder.move_to(start);
+    let end = dag_stroke_end(end, ARROW_LENGTH);
     let mid_y = px(f32::midpoint(start.y.as_f32(), end.y.as_f32()));
     builder.cubic_bezier_to(end, point(start.x, mid_y), point(end.x, mid_y));
     builder.build().ok()
@@ -2078,6 +2090,20 @@ mod tests {
             ac_done: 0,
             ac_total: 0,
         }
+    }
+
+    #[test]
+    fn stroke_end_pulls_to_arrow_base_midpoint() {
+        let end = point(px(100.), px(50.));
+        assert_eq!(stroke_end(end, ARROW_LENGTH), point(px(93.), px(50.)));
+        assert_eq!(dag_stroke_end(end, ARROW_LENGTH), point(px(100.), px(43.)));
+    }
+
+    #[test]
+    fn stroke_end_with_zero_arrow_length_keeps_endpoint() {
+        let end = point(px(100.), px(50.));
+        assert_eq!(stroke_end(end, 0.), end);
+        assert_eq!(dag_stroke_end(end, 0.), end);
     }
 
     #[test]
