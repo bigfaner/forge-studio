@@ -12,6 +12,7 @@ use std::time::Instant;
 use fixtures::tasks_of;
 use forge_task::list::TaskCard;
 use forge_ui::common::highlight::EdgeStatus;
+use forge_ui::common::widgets::PillVariant;
 use forge_ui::common::wire::{NODE_BATCH, WireCanvasState, WireEdge, WireModel, WireNode};
 use gpui_kit::component::Root;
 use gpui_kit::test::TestQueryExt as _;
@@ -22,6 +23,7 @@ use gpui_kit::{
     SharedString, Size, Styled as _, Window, div, point, px, rgb,
 };
 
+use super::support::{assert_right_of, assert_same_row};
 use crate::harness::{Rgb, Step, expect_pixel, frame, output_dir, settle_when, snapshot};
 
 const WIRE_SIZE: Size<Pixels> = Size {
@@ -52,7 +54,7 @@ impl Render for WireHost {
 }
 
 fn node(id: u64, label: &str, sub: Option<&str>) -> WireNode {
-    WireNode::dag(id, label, sub.map(str::to_owned))
+    WireNode::dag(id, label, label, sub.map(str::to_owned))
 }
 
 fn edge(from: u64, to: u64, status: EdgeStatus) -> WireEdge {
@@ -388,8 +390,9 @@ pub(super) fn scale_wire_model(cards: &[TaskCard]) -> WireModel {
         key_to_id.insert((card.slug.as_str(), card.local_id.as_str()), id);
         nodes.push(WireNode::dag(
             id,
-            format!("{}#{}", card.slug, card.local_id),
-            Some(card.title.clone()),
+            card.local_id.clone(),
+            card.title.clone(),
+            None,
         ));
     }
     let edge_status = |task_status: &str| match task_status {
@@ -489,6 +492,97 @@ fn wire_scale_scenario() -> crate::harness::Scenario {
     }
 }
 
+/// 任务卡 / DAG 卡 / AC 卡两行版式演示图：各 kind 一张卡，AC 各带「无证据 / 有证据」。
+fn card_layout_model() -> WireModel {
+    WireModel {
+        nodes: vec![
+            WireNode::task(
+                1,
+                "4.1",
+                Some((PillVariant::Green, "已完成".to_owned())),
+                "AC 连线任务卡标题",
+                Some("专家 · 档位".to_owned()),
+            ),
+            WireNode::dag(2, "7.2", "DAG 任务卡标题", Some("专家 · 档位".to_owned())),
+            WireNode::ac(3, "AC-1.1", None, "AC 卡正文判据文本"),
+            WireNode::ac(4, "AC-1.2", None, "AC 卡正文判据文本")
+                .evidence("提交 ab12 · 1 项证据"),
+        ],
+        edges: vec![edge(1, 3, EdgeStatus::Other)],
+    }
+}
+
+fn wire_card_layout_scenario() -> crate::harness::Scenario {
+    let done = Rc::new(RefCell::new(false));
+    let run_layout = {
+        let done = Rc::clone(&done);
+        Step::Act {
+            describe: "节点卡两行版式：首行 local_id+标题 / 编号+正文，次行摘要与证据",
+            action: Box::new(move |_, _, cx| {
+                let done = Rc::clone(&done);
+                cx.spawn(async move |cx| {
+                    let window = open_wire_window(card_layout_model(), cx).await;
+                    window.park_pointer(cx);
+                    let eid = |key: &str| ElementId::from(SharedString::from(key.to_owned()));
+                    window
+                        .handle
+                        .update(cx, |_, window, _| {
+                            // 64d4ec63：AC 连线任务卡首行 local_id + 标题。
+                            let lid = window.find(eid("node-task-1-lid")).bounds();
+                            let title = window.find(eid("node-task-1-title")).bounds();
+                            assert_right_of(title, lid, "任务卡标题应在 local_id 右方");
+                            assert_same_row(lid, title, "任务卡 local_id 与标题");
+                            // 7b3ec64b：DAG 任务卡同版式。
+                            let lid = window.find(eid("node-2-lid")).bounds();
+                            let title = window.find(eid("node-2-title")).bounds();
+                            assert_right_of(title, lid, "DAG 卡标题应在 local_id 右方");
+                            assert_same_row(lid, title, "DAG 卡 local_id 与标题");
+                            // afecff36：AC 卡首行编号 + 正文同行，次行证据摘要。
+                            let code = window.find(eid("node-ac-3-code")).bounds();
+                            let text = window.find(eid("node-ac-3-text")).bounds();
+                            assert_right_of(text, code, "AC 卡正文应在编号右方");
+                            assert_same_row(code, text, "AC 卡编号与正文");
+                            // 证据摘要行取材 bounds：无证据卡次行落「暂无证据」、
+                            // 有证据卡落摘要（文本目视核对截图；走查窗口文本经
+                            // kit 组件录制，node_card 纯 div 文本不进 page_text）。
+                            let ev_empty = window.find(eid("node-ac-3-ev")).bounds();
+                            let ev_full = window.find(eid("node-ac-4-ev")).bounds();
+                            assert!(
+                                ev_empty.size.width > px(0.) && ev_empty.size.height > px(0.),
+                                "无证据 AC 卡次行「暂无证据」应为非空盒"
+                            );
+                            assert!(
+                                ev_full.size.width > px(0.) && ev_full.size.height > px(0.),
+                                "有证据 AC 卡摘要行应为非空盒"
+                            );
+                            assert!(
+                                ev_empty.origin.y >= text.origin.y + text.size.height,
+                                "证据摘要行应在编号 + 正文首行之下"
+                            );
+                        })
+                        .expect("节点卡版式断言失败");
+                    window
+                        .snap(cx, "wire-card-layout", "wire-card-layout-two-row");
+                    window.close(cx);
+                    *done.borrow_mut() = true;
+                })
+                .detach();
+            }),
+        }
+    };
+    let wait_done = settle_when("节点卡版式取证收敛", move |_, _, _| *done.borrow());
+    crate::harness::Scenario {
+        name: "wire-card-layout",
+        size: WIRE_SIZE,
+        steps: vec![run_layout, wait_done],
+        ignored: false,
+    }
+}
+
 pub(super) fn scenarios() -> Vec<crate::harness::Scenario> {
-    vec![wire_canvas_scenario(), wire_scale_scenario()]
+    vec![
+        wire_canvas_scenario(),
+        wire_card_layout_scenario(),
+        wire_scale_scenario(),
+    ]
 }

@@ -573,35 +573,50 @@ fn bounds_of(window: &Window, id: &'static str) -> gpui_kit::Bounds<Pixels> {
     window.find(ElementId::from(id)).bounds()
 }
 
-/// 同行：两元素竖直区间重叠 ≥ 较矮者半高。
+/// 同行（bounds 级）：两元素竖直区间重叠 ≥ 较矮者半高。
+pub(super) fn assert_same_row(
+    a: gpui_kit::Bounds<Pixels>,
+    b: gpui_kit::Bounds<Pixels>,
+    what: &str,
+) {
+    let overlap =
+        (a.origin.y + a.size.height).min(b.origin.y + b.size.height) - a.origin.y.max(b.origin.y);
+    let half = a.size.height.min(b.size.height) / 2.;
+    assert!(
+        overlap >= half,
+        "{what} 应同行（竖直重叠 {overlap:?} ≥ 半高 {half:?}）"
+    );
+}
+
+/// 右方（bounds 级）：a 左缘 ≥ b 右缘（容差 ±1px）。
+pub(super) fn assert_right_of(
+    a: gpui_kit::Bounds<Pixels>,
+    b: gpui_kit::Bounds<Pixels>,
+    what: &str,
+) {
+    assert!(
+        a.origin.x >= b.origin.x + b.size.width - px(1.),
+        "{what}：前者应在后者右方（左缘 {:?} < 右缘 {:?}）",
+        a.origin.x,
+        b.origin.x + b.size.width
+    );
+}
+
 pub(super) fn expect_same_row(a: &'static str, b: &'static str) -> Expect {
     Box::new(move |_, window, _| {
         let (a, b) = (bounds_of(window, a), bounds_of(window, b));
-        let overlap = (a.origin.y + a.size.height).min(b.origin.y + b.size.height)
-            - a.origin.y.max(b.origin.y);
-        let half = a.size.height.min(b.size.height) / 2.;
-        assert!(
-            overlap >= half,
-            "{a} 与 {b} 应同行（竖直重叠 {overlap:?} ≥ 半高 {half:?}）"
-        );
+        assert_same_row(a, b, &format!("{a} 与 {b}"));
     })
 }
 
-/// 右方：a 左缘 ≥ b 右缘（容差 ±1px）。
 #[expect(dead_code, reason = "本批后续 bounds 场景接入（ui-usage §0.2 词汇）")]
 pub(super) fn expect_right_of(a: &'static str, b: &'static str) -> Expect {
     Box::new(move |_, window, _| {
         let (a, b) = (bounds_of(window, a), bounds_of(window, b));
-        assert!(
-            a.origin.x >= b.origin.x + b.size.width - px(1.),
-            "{a} 应在 {b} 右方（a 左缘 {:?} < b 右缘 {:?}）",
-            a.origin.x,
-            b.origin.x + b.size.width
-        );
+        assert_right_of(a, b, &format!("{a} 与 {b}"));
     })
 }
 
-/// 竖直中点对齐：中点 y 差 ≤ tolerance。
 pub(super) fn expect_vcenter_aligned(a: &'static str, b: &'static str, tolerance: f32) -> Expect {
     Box::new(move |_, window, _| {
         let (a, b) = (bounds_of(window, a), bounds_of(window, b));
@@ -614,7 +629,6 @@ pub(super) fn expect_vcenter_aligned(a: &'static str, b: &'static str, tolerance
     })
 }
 
-/// 水平间距下限：a 在 b 左侧时 a 右缘到 b 左缘的间隙 ≥ min_gap。
 #[expect(dead_code, reason = "本批后续 bounds 场景接入（ui-usage §0.2 词汇）")]
 pub(super) fn expect_hgap_at_least(a: &'static str, b: &'static str, min_gap: f32) -> Expect {
     Box::new(move |_, window, _| {

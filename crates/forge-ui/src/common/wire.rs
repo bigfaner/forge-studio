@@ -976,31 +976,39 @@ pub enum WireNodeKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WireNode {
     pub id: NodeId,
-    /// DAG 主文案；二分节点 = 等宽代号（AC-x.y / 任务 id）。
+    /// 等宽代号：AC = AC-x.y，任务 = local_id。
     pub label: String,
-    /// DAG 副行；AC 节点 = 下方文案；任务节点 = `专家 · 提交` 元信息行。
+    /// 次行摘要：任务 = `专家 · 档位` 元信息行，AC = 证据摘要。
     pub sub: Option<String>,
     pub kind: WireNodeKind,
-    /// 二分节点状态 pill（变体, 文案）；DAG 节点不渲染。
+    /// 状态 pill（变体, 文案）。
     pub pill: Option<(PillVariant, String)>,
-    /// 任务节点标题（500）；AC / DAG 节点无。
+    /// 任务标题（500）；AC / DAG 节点无。
     pub title: Option<String>,
+    /// AC 节点证据摘要；无则卡片次行落「暂无证据」。
+    pub evidence: Option<String>,
 }
 
 impl WireNode {
     #[must_use]
-    pub fn dag(id: NodeId, label: impl Into<String>, sub: Option<String>) -> Self {
+    pub fn dag(
+        id: NodeId,
+        local_id: impl Into<String>,
+        title: impl Into<String>,
+        meta: Option<String>,
+    ) -> Self {
         Self {
             id,
-            label: label.into(),
-            sub,
+            label: local_id.into(),
+            sub: meta,
             kind: WireNodeKind::Dag,
             pill: None,
-            title: None,
+            title: Some(title.into()),
+            evidence: None,
         }
     }
 
-    /// AC 节点（ui-usage §3.1 左列）：等宽代号 + 状态 pill，下方文案。
+    /// AC 节点：首行编号 + 正文同行，次行证据摘要（无则「暂无证据」）。
     #[must_use]
     pub fn ac(
         id: NodeId,
@@ -1015,10 +1023,18 @@ impl WireNode {
             kind: WireNodeKind::Ac,
             pill,
             title: None,
+            evidence: None,
         }
     }
 
-    /// 任务节点（右列）：等宽 id + 状态 pill；标题；`专家 · 提交`。
+    /// AC 节点证据摘要：装配侧有证据时接上，无则卡片次行落「暂无证据」。
+    #[must_use]
+    pub fn evidence(mut self, summary: impl Into<String>) -> Self {
+        self.evidence = Some(summary.into());
+        self
+    }
+
+    /// 任务节点：首行 local_id + 标题，次行 `专家 · 档位` + 状态 pill。
     #[must_use]
     pub fn task(
         id: NodeId,
@@ -1034,6 +1050,7 @@ impl WireNode {
             kind: WireNodeKind::Task,
             pill,
             title: Some(title.into()),
+            evidence: None,
         }
     }
 }
@@ -1931,11 +1948,12 @@ fn node_card(
     on_click: Option<&NodeClickHandler>,
     vertical: bool,
 ) -> AnyElement {
-    let element_id = ElementId::from(SharedString::from(match node.kind {
+    let id_prefix = match node.kind {
         WireNodeKind::Dag => format!("node-{}", node.id),
         WireNodeKind::Ac => format!("node-ac-{}", node.id),
         WireNodeKind::Task => format!("node-task-{}", node.id),
-    }));
+    };
+    let element_id = ElementId::from(SharedString::from(id_prefix.clone()));
     let (border, background) = node_card_colors(class)
         .map_or((border_strong(), theme.popover), |(border, background)| {
             (rgb(border).into(), rgb(background).into())
@@ -1975,47 +1993,101 @@ fn node_card(
             card = card.on_click(move |_, window, cx| on_click(anchor, window, cx));
         }
     }
+    // 任务 / DAG 卡同构两行：首行 local_id（等宽 secondary）+ 标题（前景、省略），
+    // 次行 `专家 · 档位` 摘要 + 状态 pill；元素 id 后缀 -lid / -title / -meta 供 bounds 走查。
+    let lid_key = ElementId::from(SharedString::from(format!("{id_prefix}-lid")));
+    let title_key = ElementId::from(SharedString::from(format!("{id_prefix}-title")));
+    let meta_key = ElementId::from(SharedString::from(format!("{id_prefix}-meta")));
     match node.kind {
-        WireNodeKind::Dag => card
+        WireNodeKind::Dag | WireNodeKind::Task => card
             .child(
-                div()
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.foreground)
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(SharedString::from(node.label.clone())),
+                h_flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .min_w_0()
+                    .child(
+                        div()
+                            .id(lid_key)
+                            .test_support()
+                            .flex_shrink_0()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_size(px(11.5))
+                            .text_color(theme.secondary_foreground)
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(SharedString::from(node.label.clone())),
+                    )
+                    .child(
+                        div()
+                            .id(title_key)
+                            .test_support()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(SharedString::from(node.title.clone().unwrap_or_default())),
+                    ),
             )
-            .children(node.sub.clone().map(|sub| {
-                div()
-                    .mt(px(2.))
-                    .font_family(theme.mono_font_family.clone())
-                    .text_size(px(11.))
-                    .text_color(theme.muted_foreground)
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(SharedString::from(sub))
-            }))
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .min_w_0()
+                    .mt(px(3.))
+                    .children(node.sub.clone().map(|meta| {
+                        div()
+                            .id(meta_key)
+                            .test_support()
+                            .min_w_0()
+                            .text_size(px(11.))
+                            .text_color(theme.muted_foreground)
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(SharedString::from(meta))
+                    }))
+                    .children(node.pill.clone().map(|(variant, text)| {
+                        pill_preset(variant).tag().child(SharedString::from(text))
+                    })),
+            )
             .into_any_element(),
         WireNodeKind::Ac => card
             .child(
                 h_flex()
                     .items_center()
-                    .justify_between()
                     .gap(px(6.))
                     .min_w_0()
                     .child(
                         div()
+                            .id(ElementId::from(SharedString::from(format!(
+                                "{id_prefix}-code"
+                            ))))
+                            .test_support()
+                            .flex_shrink_0()
                             .font_family(theme.mono_font_family.clone())
                             .text_size(px(11.5))
                             .text_color(theme.secondary_foreground)
+                            .child(SharedString::from(node.label.clone())),
+                    )
+                    .child(
+                        div()
+                            .id(ElementId::from(SharedString::from(format!(
+                                "{id_prefix}-text"
+                            ))))
+                            .test_support()
+                            .flex_1()
                             .min_w_0()
+                            .text_size(px(12.))
+                            .text_color(theme.secondary_foreground)
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .child(SharedString::from(node.label.clone())),
+                            .child(SharedString::from(node.sub.clone().unwrap_or_default())),
                     )
                     .children(node.pill.clone().map(|(variant, text)| {
                         pill_preset(variant).tag().child(SharedString::from(text))
@@ -2023,58 +2095,22 @@ fn node_card(
             )
             .child(
                 div()
+                    .id(ElementId::from(SharedString::from(format!(
+                        "{id_prefix}-ev"
+                    ))))
+                    .test_support()
                     .mt(px(4.))
-                    .text_size(px(12.))
-                    .text_color(theme.secondary_foreground)
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(SharedString::from(node.sub.clone().unwrap_or_default())),
-            )
-            .into_any_element(),
-        WireNodeKind::Task => card
-            .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(6.))
-                    .min_w_0()
-                    .child(
-                        div()
-                            .font_family(theme.mono_font_family.clone())
-                            .text_size(px(11.5))
-                            .text_color(theme.secondary_foreground)
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(SharedString::from(node.label.clone())),
-                    )
-                    .children(node.pill.clone().map(|(variant, text)| {
-                        pill_preset(variant).tag().child(SharedString::from(text))
-                    })),
-            )
-            .child(
-                div()
-                    .mt(px(3.))
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.foreground)
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(SharedString::from(node.title.clone().unwrap_or_default())),
-            )
-            .children(node.sub.clone().map(|meta| {
-                div()
-                    .mt(px(2.))
                     .text_size(px(11.))
                     .text_color(theme.muted_foreground)
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .child(SharedString::from(meta))
-            }))
+                    .child(SharedString::from(
+                        node.evidence
+                            .clone()
+                            .unwrap_or_else(|| "暂无证据".to_owned()),
+                    )),
+            )
             .into_any_element(),
     }
 }
@@ -2220,7 +2256,7 @@ mod tests {
         use super::*;
 
         fn wire_node(id: NodeId) -> WireNode {
-            WireNode::dag(id, format!("node-{id}"), None)
+            WireNode::dag(id, format!("node-{id}"), format!("节点 {id}"), None)
         }
 
         fn wire_edge(from: NodeId, to: NodeId, from_status: EdgeStatus) -> WireEdge {
