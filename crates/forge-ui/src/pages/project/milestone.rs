@@ -17,9 +17,10 @@ use crate::common::dialogs::{
 use crate::common::highlight::{
     Edge, EdgeClass, EdgeKey, HighlightOut, NodeClass, NodeId, highlight,
 };
-use crate::common::widgets::{
-    HistoryEntry, HistoryLine, HistoryPill, PillVariant, history_card, pill,
+use crate::common::status::{
+    history_entries, objective_key, objective_status_of, objective_variant, spec_variant,
 };
+use crate::common::widgets::{PillVariant, history_card, pill};
 use crate::common::wire::{
     RowClickHandler, TreeRailModel, TreeRailState, TreeRowKey, edge_style, node_card_colors,
 };
@@ -32,8 +33,8 @@ use crate::studio_read::{
     SharedReader, StudioDecisionFaces, StudioReaderHandle, decision_faces, stderr_diag_sink,
 };
 use crate::theme::{DIM_NODE_OPACITY, border_strong};
-use forge_dispatch::studio_read::{AcNode, BugCard, HistoryRow, MilestoneModuleAc, SpecProgress};
-use forge_spec::machines::{MILESTONE_MACHINE, ObjectiveStatus, SpecStatus};
+use forge_dispatch::studio_read::{AcNode, BugCard, MilestoneModuleAc, SpecProgress};
+use forge_spec::machines::MILESTONE_MACHINE;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::Size;
@@ -174,28 +175,6 @@ fn wire_layer(edges: &[Edge], classes: &[EdgeClass], frame: &HlFrame) -> AnyElem
     .into_any_element()
 }
 
-/// 目标态（里程碑）pill 词色：同透视页 Roadmap / Milestone 口径。
-#[must_use]
-fn objective_variant(status: &str) -> PillVariant {
-    match status {
-        "in_progress" => PillVariant::Accent,
-        "awaiting_acceptance" => PillVariant::Amber,
-        "completed" => PillVariant::Green,
-        _ => PillVariant::Gray,
-    }
-}
-
-/// Spec pill 词色：同透视页 Spec 列口径。
-#[must_use]
-fn spec_variant(status: &str) -> PillVariant {
-    match status {
-        "awaiting_approval" | "awaiting_acceptance" => PillVariant::Amber,
-        "approved" | "in_progress" => PillVariant::Accent,
-        "completed" => PillVariant::Green,
-        _ => PillVariant::Gray,
-    }
-}
-
 /// Bug 状态 pill 词色：同概览页待修复 Bug 卡口径。
 #[must_use]
 fn bug_variant(status: &str) -> PillVariant {
@@ -205,78 +184,6 @@ fn bug_variant(status: &str) -> PillVariant {
         "fixed" => PillVariant::Green,
         _ => PillVariant::Gray,
     }
-}
-
-#[must_use]
-fn objective_status_of(status: &str) -> Option<ObjectiveStatus> {
-    match status {
-        "pending" => Some(ObjectiveStatus::Pending),
-        "in_progress" => Some(ObjectiveStatus::InProgress),
-        "awaiting_acceptance" => Some(ObjectiveStatus::AwaitingAcceptance),
-        "completed" => Some(ObjectiveStatus::Completed),
-        _ => None,
-    }
-}
-
-#[must_use]
-fn objective_key(status: ObjectiveStatus) -> &'static str {
-    match status {
-        ObjectiveStatus::Pending => "pending",
-        ObjectiveStatus::InProgress => "in_progress",
-        ObjectiveStatus::AwaitingAcceptance => "awaiting_acceptance",
-        ObjectiveStatus::Completed => "completed",
-    }
-}
-
-#[must_use]
-pub(crate) fn spec_status_of(status: &str) -> Option<SpecStatus> {
-    match status {
-        "draft" => Some(SpecStatus::Draft),
-        "awaiting_approval" => Some(SpecStatus::AwaitingApproval),
-        "approved" => Some(SpecStatus::Approved),
-        "in_progress" => Some(SpecStatus::InProgress),
-        "awaiting_acceptance" => Some(SpecStatus::AwaitingAcceptance),
-        "completed" => Some(SpecStatus::Completed),
-        "discarded" => Some(SpecStatus::Discarded),
-        _ => None,
-    }
-}
-
-/// 流转史行状态 → （词, 色）：目标态 / Spec 态分别走各自词表，未知态原文灰显。
-#[must_use]
-fn history_status_pill(status: &str) -> HistoryPill {
-    if let Some(objective) = objective_status_of(status) {
-        return HistoryPill {
-            variant: objective_variant(status),
-            label: objective.label().into(),
-        };
-    }
-    if let Some(spec) = spec_status_of(status) {
-        return HistoryPill {
-            variant: spec_variant(status),
-            label: spec.label().into(),
-        };
-    }
-    HistoryPill {
-        variant: PillVariant::Gray,
-        label: status.to_owned().into(),
-    }
-}
-
-/// 流转史行 → 修订记录卡条目（shell-common §3.3：from pill → to pill）。
-#[must_use]
-pub(crate) fn history_entries(rows: &[HistoryRow]) -> Vec<HistoryEntry> {
-    rows.iter()
-        .map(|row| HistoryEntry {
-            line: HistoryLine::Transition {
-                from: history_status_pill(&row.from_status),
-                to: history_status_pill(&row.to_status),
-            },
-            note: None,
-            actor: row.actor.clone().into(),
-            time: row.created_at.clone().into(),
-        })
-        .collect()
 }
 
 fn named(id: String) -> ElementId {

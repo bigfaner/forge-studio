@@ -5,5 +5,6 @@ pub mod graph;
 pub mod highlight;
 pub mod pager;
 pub mod sort;
+pub mod status;
 pub mod widgets;
 pub mod wire;

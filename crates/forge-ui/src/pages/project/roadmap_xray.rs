@@ -17,12 +17,15 @@ use crate::common::dialogs::{
 use crate::common::highlight::{
     Edge, EdgeClass, EdgeKey, HighlightOut, NodeClass, NodeId, highlight,
 };
+use crate::common::status::{
+    history_entries, objective_key, objective_status_of, objective_variant, spec_status_of,
+    spec_variant,
+};
 use crate::common::widgets::{PillVariant, history_card, pill};
 use crate::common::wire::{
     NODE_BATCH, RowClickHandler, TreeRailModel, TreeRailState, TreeRowKey, edge_style,
     expanded_limit, node_card_colors, node_window,
 };
-use crate::pages::project::milestone::{history_entries, spec_status_of};
 use crate::pages::project::overview_data::LoadFailure;
 use crate::pages::project::tree_source::load_tree_rail;
 use crate::pages::project::xray_data::{
@@ -38,7 +41,7 @@ use crate::theme::{
     DIM_NODE_OPACITY, DIM_ROW_OPACITY, DOT_AMBER, DOT_GREEN, border_strong, dot_color, hl,
 };
 use forge_dispatch::studio_read::RoadmapXray;
-use forge_spec::machines::{ObjectiveStatus, ROADMAP_MACHINE};
+use forge_spec::machines::ROADMAP_MACHINE;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Selectable as _;
 use gpui_kit::component::Sizable as _;
@@ -303,49 +306,6 @@ fn column_total(graph: &XrayGraph, column: XrayColumn) -> usize {
         XrayColumn::Milestone => graph.data.milestones.len(),
         XrayColumn::Spec => graph.data.specs.len(),
         XrayColumn::Task => graph.data.tasks.len(),
-    }
-}
-
-#[must_use]
-fn objective_status_of(status: &str) -> Option<ObjectiveStatus> {
-    match status {
-        "pending" => Some(ObjectiveStatus::Pending),
-        "in_progress" => Some(ObjectiveStatus::InProgress),
-        "awaiting_acceptance" => Some(ObjectiveStatus::AwaitingAcceptance),
-        "completed" => Some(ObjectiveStatus::Completed),
-        _ => None,
-    }
-}
-
-#[must_use]
-fn objective_key(status: ObjectiveStatus) -> &'static str {
-    match status {
-        ObjectiveStatus::Pending => "pending",
-        ObjectiveStatus::InProgress => "in_progress",
-        ObjectiveStatus::AwaitingAcceptance => "awaiting_acceptance",
-        ObjectiveStatus::Completed => "completed",
-    }
-}
-
-/// 目标态（Roadmap / Milestone）pill 词色：待开始灰、进行中主色、待验收琥珀、完成绿。
-#[must_use]
-fn objective_variant(status: &str) -> PillVariant {
-    match status {
-        "in_progress" => PillVariant::Accent,
-        "awaiting_acceptance" => PillVariant::Amber,
-        "completed" => PillVariant::Green,
-        _ => PillVariant::Gray,
-    }
-}
-
-/// Spec pill 词色：待评审 / 待验收琥珀、已批准 / 实现中主色、完成绿、其余灰。
-#[must_use]
-fn spec_variant(status: &str) -> PillVariant {
-    match status {
-        "awaiting_approval" | "awaiting_acceptance" => PillVariant::Amber,
-        "approved" | "in_progress" => PillVariant::Accent,
-        "completed" => PillVariant::Green,
-        _ => PillVariant::Gray,
     }
 }
 
