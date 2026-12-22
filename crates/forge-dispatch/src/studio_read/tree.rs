@@ -148,7 +148,7 @@ struct SpecMeta {
 fn load_roadmaps(conn: &Connection, project_key: &str) -> Result<Vec<RoadmapMeta>, ReadError> {
     let mut statement = conn.prepare(
         "SELECT id, slug, title, roadmap_status FROM spec_roadmaps
-         WHERE project_key = ?1 ORDER BY created_at ASC, id ASC",
+         WHERE project_key = ?1 ORDER BY created_at ASC, rowid ASC",
     )?;
     let rows = statement
         .query_map(params![project_key], |row| {

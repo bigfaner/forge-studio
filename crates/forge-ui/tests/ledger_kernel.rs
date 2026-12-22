@@ -26,9 +26,8 @@ use forge_dispatch::studio_read::{
     SpecDetailInput, StudioReader, TaskDetailCard, TaskDetailCardInput, WorkerCard, WorkerDetail,
     WorkerDetailInput,
 };
-use forge_ui::pages::project::ledger_data::{
-    BugDetailCache, LedgerSnapshot, load_ledger_view, new_detail_cache, open_bug,
-};
+use forge_ui::common::bug_read::{BugDetailCache, new_detail_cache, open_bug};
+use forge_ui::pages::project::ledger_data::{LedgerSnapshot, load_ledger_view};
 use forge_ui::pages::project::ledger_filter::{
     LedgerFilter, PAGE_SIZE, recurrence_segments, status_segments, type_bar_chart,
 };

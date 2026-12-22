@@ -1,0 +1,28 @@
+id: forge-ui-pages-no-sibling-import
+valid:
+  - |
+    // 公共数据模块与 pages 根词汇放行
+    use crate::pages::project::ledger_data::{BugDetailCache, open_bug};
+    use crate::pages::project::tree_source::nav_target;
+    use crate::pages::{NavTarget, PageSeed, SpecView};
+    use crate::common::decision::SharedDecisionWrite;
+  - |
+    // 壳注册（src/pages.rs）不在 pages/ 目录内，引用页面模块合法
+    use crate::pages::project;
+invalid:
+  - |
+    use crate::pages::project::overview::DecisionWrite;
+  - |
+    use crate::pages::project::spec_detail::{SpecDetailPage, task_dialog_links};
+  - |
+    use crate::pages::project::overview as ov;
+  - |
+    use crate::pages::project::ledger::*;
+  - |
+    fn bad(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) {
+        crate::pages::project::ledger::build(window, cx, seed);
+    }
+  - |
+    fn bad(page: &WeakEntity<crate::pages::project::spec_detail::SpecDetailPage>) {
+        let _ = page;
+    }

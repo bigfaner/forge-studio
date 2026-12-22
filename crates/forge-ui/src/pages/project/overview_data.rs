@@ -14,9 +14,8 @@ use forge_dispatch::timeline::{TimelineFilter, TimelinePage, list_audit, list_ti
 
 pub use forge_dispatch::timeline::{TimelineRow, TimelineStream};
 use forge_project::ListSort;
-use forge_project::repos::BugRow;
-use forge_project::repos::BugStatus;
 use forge_project::service::{BugService, ListBugsInput};
+use forge_project::{BugRow, BugStatus};
 use forge_spec::service::SpecService;
 
 use crate::studio_read::SharedReader;

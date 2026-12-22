@@ -28,7 +28,6 @@ use forge_task::machines::TaskStatus;
 use forge_task::query::{TaskDetailInput, task_detail};
 use forge_task::transition::{TransitionInput, transition_human};
 
-use crate::pages::project::overview::{DecisionWrite, WriteFailure};
 use crate::pages::project::overview_data::{
     BugTopPage, DecisionItem, DecisionSource, KernelDecisions, KernelTimeline, LoadFailure,
     OpenBugSource, ProjectBugs, TimelineSource,
@@ -102,6 +101,34 @@ pub(crate) fn report_degraded(
     sink(&format!(
         "studio-read degraded: face={face} project={project_key} code={code} detail={detail}\n"
     ));
+}
+
+pub trait DecisionWrite: Send + Sync {
+    /// 验收通过：awaiting_acceptance → completed（人专边）。
+    fn accept_spec(&self, project_key: &str, slug: &str) -> Result<(), WriteFailure>;
+    fn reject_spec(&self, project_key: &str, slug: &str, note: &str) -> Result<(), WriteFailure>;
+    fn derive_fix_card(
+        &self,
+        project_key: &str,
+        task_id: &str,
+        title: &str,
+    ) -> Result<String, WriteFailure>;
+    fn interrupt_task(&self, project_key: &str, task_id: &str) -> Result<(), WriteFailure>;
+}
+
+pub type SharedDecisionWrite = Arc<dyn DecisionWrite>;
+
+/// 写径失败：`code` 为内核 typed 错误码，页面按 `[code] detail` 进错误 toast。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WriteFailure {
+    pub code: String,
+    pub detail: String,
+}
+
+impl std::fmt::Display for WriteFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "[{}] {}", self.code, self.detail)
+    }
 }
 
 /// 内核服务句柄（studio-project-list-overview 1.2）：待裁决聚合与动作写径经

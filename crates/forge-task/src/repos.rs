@@ -381,7 +381,7 @@ impl<'c> TaskRepo<'c> {
                 "SELECT id FROM task_tasks \
                  WHERE project_key = ?1 AND slug = ?2 \
                    AND task_status IN ('completed', 'skipped') \
-                 ORDER BY updated_at DESC, id DESC LIMIT 1",
+                 ORDER BY updated_at DESC, rowid DESC LIMIT 1",
                 params![project_key, slug],
                 |row| row.get(0),
             )

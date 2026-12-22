@@ -238,7 +238,7 @@ pub fn last_blocked_entry_sql() -> String {
     "SELECT r.created_at FROM task_records r \
      JOIN task_tasks t ON t.id = r.task_id \
      WHERE t.project_key = ?1 AND r.task_id = ?2 AND r.to_status = 'blocked' \
-     ORDER BY r.created_at DESC, r.id DESC LIMIT 1"
+     ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1"
         .to_owned()
 }
 

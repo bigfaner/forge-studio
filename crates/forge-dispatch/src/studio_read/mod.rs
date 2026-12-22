@@ -286,19 +286,19 @@ pub fn awaiting_items(
         return Ok(HashMap::new());
     }
     let sql = format!(
-        "SELECT s.project_key, 'spec', s.id, s.title, s.created_at
+        "SELECT s.project_key, 'spec', s.id, s.title, s.created_at, s.rowid AS ord
          FROM spec_specs s
          WHERE s.project_key IN ({keys}) AND s.spec_status = 'awaiting_acceptance'
          UNION ALL
-         SELECT rm.project_key, 'milestone', m.id, m.title, m.created_at
+         SELECT rm.project_key, 'milestone', m.id, m.title, m.created_at, m.rowid
          FROM spec_milestones m
          JOIN spec_roadmaps rm ON rm.id = m.roadmap_id
          WHERE rm.project_key IN ({keys}) AND m.milestone_status = 'awaiting_acceptance'
          UNION ALL
-         SELECT r.project_key, 'roadmap', r.id, r.title, r.created_at
+         SELECT r.project_key, 'roadmap', r.id, r.title, r.created_at, r.rowid
          FROM spec_roadmaps r
          WHERE r.project_key IN ({keys}) AND r.roadmap_status = 'awaiting_acceptance'
-         ORDER BY created_at DESC, id DESC",
+         ORDER BY created_at DESC, ord DESC",
         keys = sql_placeholders(project_keys.len()),
     );
     let mut statement = conn.prepare(&sql)?;
@@ -366,7 +366,7 @@ pub(crate) fn open_bug_counts(
     Ok(rows)
 }
 
-/// 容器 slug 维度的 Bug 卡首页（open 优先，`(created_at DESC, id DESC)` 固定排序）。
+/// 容器 slug 维度的 Bug 卡首页（open 优先，`(created_at DESC, rowid DESC)` 固定排序）。
 pub(crate) fn bug_cards(
     conn: &Connection,
     project_key: &str,
@@ -379,7 +379,7 @@ pub(crate) fn bug_cards(
     let sql = format!(
         "SELECT {BUG_COLUMNS} FROM project_bugs
          WHERE project_key = ?1 AND container_slug IN ({slugs})
-         ORDER BY (bug_status = 'open') DESC, created_at DESC, id DESC LIMIT ?{limit_slot}",
+         ORDER BY (bug_status = 'open') DESC, created_at DESC, rowid DESC LIMIT ?{limit_slot}",
         slugs = sql_placeholders(container_slugs.len()),
         limit_slot = container_slugs.len() + 2,
     );
@@ -459,7 +459,7 @@ pub(crate) fn roadmap_history(
          LEFT JOIN spec_milestones sm ON s.milestone_id = sm.id
          LEFT JOIN spec_roadmaps r ON t.entity_kind = 'roadmap' AND r.id = t.entity_id
          WHERE COALESCE(r.id, m.roadmap_id, sm.roadmap_id) = ?1
-         ORDER BY t.created_at DESC, t.id DESC",
+         ORDER BY t.created_at DESC, t.rowid DESC",
         params![roadmap_id],
     )
 }
@@ -478,7 +478,7 @@ pub(crate) fn milestone_history(
          LEFT JOIN spec_roadmaps r ON t.entity_kind = 'roadmap' AND r.id = t.entity_id
          WHERE (t.entity_kind = 'milestone' AND t.entity_id = ?1)
             OR (t.entity_kind = 'spec' AND s.milestone_id = ?1)
-         ORDER BY t.created_at DESC, t.id DESC",
+         ORDER BY t.created_at DESC, t.rowid DESC",
         params![milestone_id],
     )
 }
@@ -493,7 +493,7 @@ pub(crate) fn spec_history(conn: &Connection, spec_id: &str) -> Result<Vec<Histo
          LEFT JOIN spec_milestones m ON t.entity_kind = 'milestone' AND m.id = t.entity_id
          LEFT JOIN spec_roadmaps r ON t.entity_kind = 'roadmap' AND r.id = t.entity_id
          WHERE t.entity_kind = 'spec' AND t.entity_id = ?1
-         ORDER BY t.created_at DESC, t.id DESC",
+         ORDER BY t.created_at DESC, t.rowid DESC",
         params![spec_id],
     )
 }

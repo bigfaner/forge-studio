@@ -277,23 +277,23 @@ LEFT JOIN spec_milestones m ON t.entity_kind = 'milestone' AND m.id = t.entity_i
 LEFT JOIN spec_roadmaps rm ON rm.id = m.roadmap_id
 LEFT JOIN spec_roadmaps r ON t.entity_kind = 'roadmap' AND r.id = t.entity_id
 WHERE COALESCE(s.project_key, rm.project_key, r.project_key) = ?1
-ORDER BY t.created_at DESC, t.id DESC
+ORDER BY t.created_at DESC, t.rowid DESC
 LIMIT ?2 OFFSET ?3";
 
 const AWAITING_ACCEPTANCE_SQL: &str = "
-SELECT 'spec' AS kind, s.id, s.title, s.created_at
+SELECT 'spec' AS kind, s.id, s.title, s.created_at, s.rowid AS ord
 FROM spec_specs s
 WHERE s.project_key = ?1 AND s.spec_status = 'awaiting_acceptance'
 UNION ALL
-SELECT 'milestone', m.id, m.title, m.created_at
+SELECT 'milestone', m.id, m.title, m.created_at, m.rowid
 FROM spec_milestones m
 JOIN spec_roadmaps rm ON rm.id = m.roadmap_id
 WHERE rm.project_key = ?1 AND m.milestone_status = 'awaiting_acceptance'
 UNION ALL
-SELECT 'roadmap', r.id, r.title, r.created_at
+SELECT 'roadmap', r.id, r.title, r.created_at, r.rowid
 FROM spec_roadmaps r
 WHERE r.project_key = ?1 AND r.roadmap_status = 'awaiting_acceptance'
-ORDER BY created_at DESC, id DESC";
+ORDER BY created_at DESC, ord DESC";
 
 impl SpecService {
     pub fn list_project_transitions(

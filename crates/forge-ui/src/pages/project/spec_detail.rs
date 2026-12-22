@@ -32,6 +32,7 @@ use gpui_kit::{
 };
 
 use crate::Studio;
+use crate::common::bug_read::{BugDetailCache, new_detail_cache, open_bug};
 use crate::common::dialogs::{
     DetailLinkAction, DocFile, DocSequenceState, TransitionDialogData, TransitionDialogState,
     TransitionEdge, TransitionEdgeVerdict, bug_dialog_data, detail_dialog, doc_sequence_dialog,
@@ -51,17 +52,15 @@ use crate::pages::project::detail_data::{
     AcLinkWire, DagWire, DetailLoadFailure, KpiKind, ProjectionCache, ViewProjection, ac_link_wire,
     dag_task_wire, load_spec_detail, origin_line,
 };
-use crate::pages::project::ledger_data::{BugDetailCache, new_detail_cache, open_bug};
-use crate::pages::project::overview::{DecisionWrite, SharedDecisionWrite, WriteFailure};
 use crate::pages::project::task_dialog::{
-    TaskDialogLinks, TaskDialogState, task_dialog_of_page, task_status_variant,
-    task_transition_edges,
+    TaskDialogLinks, TaskDialogState, task_dialog, task_status_variant, task_transition_edges,
 };
 use crate::pages::project::tree_source::{load_tree_rail, nav_target};
 use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView};
 use crate::shell_counts::ShellStatus;
 use crate::studio_read::{
-    SharedReader, StudioReaderHandle, decision_doc_root, decision_faces, stderr_diag_sink,
+    DecisionWrite, SharedDecisionWrite, SharedReader, StudioReaderHandle, WriteFailure,
+    decision_doc_root, decision_faces, stderr_diag_sink,
 };
 use crate::theme::{DOT_AMBER, DOT_GREEN, DOT_NEUTRAL, dot_color, head_surface};
 
@@ -1060,6 +1059,18 @@ impl SpecDetailPage {
     }
 }
 
+pub(crate) fn task_dialog_of_page(page: &WeakEntity<SpecDetailPage>, cx: &mut App) -> Dialog {
+    let Some(entity) = page.upgrade() else {
+        return Dialog::new(cx);
+    };
+    let card = entity.read(cx).task_dialog.current_shared();
+    let Some(card) = card else {
+        return Dialog::new(cx);
+    };
+    let links = task_dialog_links(&entity);
+    task_dialog(&card, &links, cx)
+}
+
 /// 任务详情弹窗跳缝装配：状态 pill → 流转弹窗；依赖 / 修复来源 pill → 同页换弹窗目标。
 pub(crate) fn task_dialog_links(entity: &Entity<SpecDetailPage>) -> TaskDialogLinks {
     let status_page = entity.downgrade();
@@ -1772,7 +1783,7 @@ fn bug_dialog(page: &WeakEntity<SpecDetailPage>, window: &mut Window, cx: &mut A
 /// 本页 Bug 弹窗两条跳缝：首发任务 → Spec 详情（同容器 slug）、
 /// 前序 Bug → 同弹窗换 target（缓存命中不重拉）。
 fn bug_dialog_links(
-    row: &forge_project::repos::BugRow,
+    row: &forge_project::BugRow,
     page: &WeakEntity<SpecDetailPage>,
 ) -> (Option<DetailLinkAction>, Option<DetailLinkAction>) {
     let task_link = row

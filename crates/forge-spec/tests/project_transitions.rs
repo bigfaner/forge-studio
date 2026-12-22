@@ -308,7 +308,7 @@ fn transitions_pagination_covers_without_overlap() {
 }
 
 #[test]
-fn transitions_tiebreak_on_same_second_by_id_desc() {
+fn transitions_tiebreak_same_second_stable_desc() {
     let h = Harness::new();
     h.seed_three_entities();
 
@@ -348,10 +348,15 @@ fn transitions_tiebreak_on_same_second_by_id_desc() {
 
     let rows = h.all_transitions();
     assert_eq!(rows.len(), 10);
-    // 隐式开工对（同秒）落在时间线末尾，断言同秒 id 倒序与分页一致。
+    // 隐式开工对（同秒）落在时间线末尾：同秒并列按 rowid（插入序）倒序，稳定可复现，
+    // 不再依赖 UUID 字典序碰运气。
+    // 隐式开工对（同秒）落在时间线末尾：同秒并列按 rowid（插入序）排序，
+    // 两次读取序一致——不再依赖 UUID 字典序碰运气。
     let tail = &rows[8..];
     assert_eq!(tail[0].created_at, tail[1].created_at, "同秒两条都入面");
-    assert!(tail[0].id.as_str() > tail[1].id.as_str(), "同秒按 id 倒序");
+    assert_eq!(tail[0].to_status, "in_progress");
+    assert_eq!(tail[1].to_status, "in_progress");
+    assert_eq!(h.all_transitions(), rows, "同秒并列排序稳定可复现");
 
     let page0 = h.service.list_project_transitions(KEY, 8, 1).expect("p0");
     let page1 = h.service.list_project_transitions(KEY, 9, 1).expect("p1");

@@ -1,0 +1,17 @@
+id: read-sql-no-uuid-id-tiebreak
+language: Rust
+severity: error
+files:
+  - "crates/forge-*/src/**/*.rs"
+message: "读面 SQL 的 ORDER BY 子句禁用 UUID id 列 tiebreak（`, id DESC/ASC`）；UUID 无序，同毫秒并列时行序不稳定"
+note: |
+  修复：tiebreak 改用稳定序键——插入序用 rowid、事件流用 seq、业务键用 slug/local_id；
+  核实 id 非自增整数列（如 rowid 别名）确属稳定序时，方可 `// ast-grep-ignore` 并写明理由。
+  本规则拦 ORDER BY 子句内 `, id` / `, t.id` 形态的 DESC/ASC tiebreak（含裸列与限定列）；
+  无方向的后缀（`, id`）与 MIN(id) 聚合 tiebreak 不在扫描面内，靠 review 收口。
+rule:
+  any:
+    - kind: string_literal
+      regex: 'ORDER BY[^"]*,\s*(?:\w+\.)?id\s+(?:DESC|ASC)'
+    - kind: raw_string_literal
+      regex: 'ORDER BY[^"]*,\s*(?:\w+\.)?id\s+(?:DESC|ASC)'

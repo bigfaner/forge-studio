@@ -1,3 +1,4 @@
+pub mod bug_read;
 pub mod charts;
 pub mod crumbs;
 pub mod dialogs;

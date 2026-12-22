@@ -34,6 +34,7 @@ use forge_dispatch::studio_read::{AttemptRow, SpecCard, WORKER_SLOT_CAPACITY, Wo
 use forge_dispatch::timeline::TimelineFilter;
 
 use crate::Studio;
+use crate::common::bug_read::{BugDetailCache, new_detail_cache, open_bug};
 use crate::common::dialogs::{
     DetailDialogData, DetailDialogKind, DetailLinkAction, DetailRow, DocFile, DocSequenceState,
     TransitionCheck, TransitionDialogData, TransitionDialogState, TransitionEdge,
@@ -45,11 +46,11 @@ use crate::common::pager::{PagerState, list_cap, pager_bar};
 use crate::common::widgets::{
     KpiCell, KpiClick, KpiTone, PillVariant, kpi_strip, kpi_strip_skeleton, pill,
 };
+use crate::common::bug_read::{BugDetailCache, new_detail_cache, open_bug};
 use crate::common::wire::{
     RowClickHandler, TREE_RAIL_WIDTH, TreeRailModel, TreeRailState, TreeRowKey,
 };
 use crate::pages::project::config::{self, ProjectConfig};
-use crate::pages::project::ledger_data::{BugDetailCache, new_detail_cache, open_bug};
 use crate::pages::project::overview_data::{
     self, BugTopRow, DecisionItem, DecisionSource, KpiCounts, LoadFailure, TimelineRow,
     WorkerDetailView,
@@ -57,7 +58,9 @@ use crate::pages::project::overview_data::{
 use crate::pages::project::tree_source::{load_tree_rail, nav_target, tree_rail_model_of};
 use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView};
 use crate::shell_counts::ShellStatus;
-use crate::studio_read::{SharedReader, StudioReaderHandle, stderr_diag_sink};
+use crate::studio_read::{
+    DecisionWrite, SharedDecisionWrite, SharedReader, StudioReaderHandle, stderr_diag_sink,
+};
 use crate::theme::{DOT_AMBER, dot_color, head_surface, soft_amber};
 use gpui_kit::base::text::TextViewState;
 
@@ -151,47 +154,6 @@ pub enum OverviewEvent {
     InterruptDecision {
         key: String,
     },
-}
-
-/// 待裁决动作写缝（动作 → 内核写径；UI 不拼 SQL）。
-/// 生产实现：studio_read 组合根；测试注入替身。
-pub trait DecisionWrite: Send + Sync {
-    /// 验收通过：awaiting_acceptance → completed（人专边）。
-    fn accept_spec(&self, project_key: &str, slug: &str) -> Result<(), WriteFailure>;
-    /// 打回：awaiting_acceptance → in_progress（须填说明，经流转弹窗确认）。
-    fn reject_spec(&self, project_key: &str, slug: &str, note: &str) -> Result<(), WriteFailure>;
-    /// 批准派生修复卡：为受阻任务派生 fix-chain 修复卡，返回新卡 local_id。
-    fn derive_fix_card(
-        &self,
-        project_key: &str,
-        task_id: &str,
-        title: &str,
-    ) -> Result<String, WriteFailure>;
-    /// 转中断：任务人工面 → interrupted。
-    fn interrupt_task(&self, project_key: &str, task_id: &str) -> Result<(), WriteFailure>;
-    /// 规格状态流转（任意状态机边）：状态 pill 弹窗确认落点；`note` 空串按无说明边。
-    fn transition_spec(
-        &self,
-        project_key: &str,
-        slug: &str,
-        to: SpecStatus,
-        note: &str,
-    ) -> Result<(), WriteFailure>;
-}
-
-pub type SharedDecisionWrite = Arc<dyn DecisionWrite>;
-
-/// 写径失败：`code` 为内核 typed 错误码，页面按 `[code] detail` 进错误 toast。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WriteFailure {
-    pub code: String,
-    pub detail: String,
-}
-
-impl std::fmt::Display for WriteFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "[{}] {}", self.code, self.detail)
-    }
 }
 
 /// 事件 → 跨页导航目标（`None` = 页内消化）。
@@ -799,7 +761,7 @@ impl OverviewPage {
 
     /// Bug 详情读缝：OpenBug 事件 → 本 spec G2 弹窗（跳缝口径与台账 ledger_dialog_links 一致）。
     fn bug_dialog_links(
-        row: &forge_project::repos::BugRow,
+        row: &forge_project::BugRow,
         page: &WeakEntity<OverviewPage>,
     ) -> (Option<DetailLinkAction>, Option<DetailLinkAction>) {
         let task_link = row

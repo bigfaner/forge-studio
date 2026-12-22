@@ -19,8 +19,7 @@ use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, Styled as _, TestSupportExt as _, WeakEntity, Window, div,
-    px,
+    ParentElement as _, SharedString, Styled as _, TestSupportExt as _, Window, div, px,
 };
 use serde_json::Value;
 
@@ -1051,22 +1050,6 @@ pub fn task_transition_edges(status: TaskStatus) -> Vec<crate::common::dialogs::
             blocked_reason: None,
         })
         .collect()
-}
-
-/// 弹窗实体转发：规格详情页以本函数开任务详情弹窗，内容随页面 state 换绑重读。
-pub fn task_dialog_of_page(
-    page: &WeakEntity<crate::pages::project::spec_detail::SpecDetailPage>,
-    cx: &mut App,
-) -> Dialog {
-    let Some(entity) = page.upgrade() else {
-        return Dialog::new(cx);
-    };
-    let card = entity.read(cx).task_dialog.current_shared();
-    let Some(card) = card else {
-        return Dialog::new(cx);
-    };
-    let links = crate::pages::project::spec_detail::task_dialog_links(&entity);
-    task_dialog(&card, &links, cx)
 }
 
 #[cfg(test)]

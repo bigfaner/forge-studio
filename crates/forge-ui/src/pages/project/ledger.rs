@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use forge_dispatch::studio_read::{BugStats, GetBugResponse};
-use forge_project::repos::BugRow;
+use forge_project::BugRow;
 use gpui_kit::Div;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
@@ -29,6 +29,7 @@ use gpui_kit::{
 };
 
 use crate::Studio;
+use crate::common::bug_read::{BugDetailCache, new_detail_cache, open_bug};
 use crate::common::charts::{DonutChart, DonutSlice, TypeBar, TypeBarChart};
 use crate::common::dialogs::{DetailLinkAction, bug_dialog_data, detail_dialog, status_pill};
 use crate::common::pager::{PagerState, pager_bar};
@@ -38,9 +39,7 @@ use crate::common::widgets::{
 };
 use crate::common::wire::{RowClickHandler, TreeRailModel, TreeRailState};
 use crate::pages::NavEvent;
-use crate::pages::project::ledger_data::{
-    BugDetailCache, LedgerSnapshot, load_ledger_view, new_detail_cache, open_bug,
-};
+use crate::pages::project::ledger_data::{LedgerSnapshot, load_ledger_view};
 use crate::pages::project::ledger_filter::{
     LedgerFilter, recurrence_segments, status_segments, type_bar_chart,
 };
@@ -999,7 +998,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use forge_dispatch::studio_read::BugStats;
-    use forge_project::repos::BugStatus;
+    use forge_project::BugStatus;
     use forge_project::service::RecurrenceSplit;
 
     use super::*;

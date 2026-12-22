@@ -1,0 +1,28 @@
+id: forge-ui-no-kernel-internal-path
+valid:
+  - |
+    // crate 根 re-export 与内核公开 API 面放行
+    use forge_project::{BugRow, BugStatus, CloseKind};
+    use forge_spec::machines::{SPEC_MACHINE, SpecStatus};
+    use forge_spec::service::SpecService;
+    fn ok(row: &forge_project::BugRow) -> forge_spec::machines::SpecStatus {
+        forge_spec::machines::SpecStatus::Approved
+    }
+invalid:
+  - |
+    use forge_project::repos::BugRow;
+  - |
+    use forge_project::repos::{BugRow, BugStatus};
+  - |
+    use forge_spec::repos::Repos;
+  - |
+    use forge_project::repos as kp;
+  - |
+    use forge_spec::repos::*;
+  - |
+    fn bad(row: &forge_project::repos::BugRow) -> &'static str {
+        match row.bug_status {
+            forge_project::repos::BugStatus::Open => "open",
+            _ => "other",
+        }
+    }

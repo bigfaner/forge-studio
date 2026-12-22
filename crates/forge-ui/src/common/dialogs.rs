@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::common::widgets::PillVariant;
-use forge_project::repos::{BugRow, BugStatus};
+use forge_project::{BugRow, BugStatus};
 
 use gpui_kit::base::text::{TextView, TextViewState};
 use gpui_kit::component::WindowExt as _;

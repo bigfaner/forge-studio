@@ -1,0 +1,20 @@
+id: read-sql-no-uuid-id-tiebreak
+valid:
+  - |
+    // tiebreak 已改稳定序键，或 id 不带方向、非 tiebreak 位
+    const OK_ROWID: &str = "SELECT id, title FROM task_tasks ORDER BY created_at DESC, rowid DESC";
+    const OK_SEQ: &str = "SELECT seq FROM dispatch_events ORDER BY seq ASC";
+    const OK_NO_DIR: &str = "SELECT * FROM task_records ORDER BY created_at, id";
+    const OK_NOT_TIEBREAK: &str = "SELECT a, id FROM t ORDER BY created_at DESC";
+    const OK_BUSINESS_KEY: &str = "SELECT id FROM task_tasks ORDER BY slug, local_id";
+invalid:
+  - |
+    const SQL: &str = "SELECT * FROM task_tasks ORDER BY created_at DESC, id DESC LIMIT 1";
+  - |
+    const SQL: &str = "SELECT * FROM project_bugs ORDER BY updated_at DESC, id ASC";
+  - |
+    const SQL: &str = "SELECT t.id FROM task_tasks t ORDER BY t.created_at DESC, t.id DESC";
+  - |
+    fn sql() -> String {
+        r#"SELECT * FROM spec_roadmaps ORDER BY created_at ASC, id ASC"#.to_owned()
+    }

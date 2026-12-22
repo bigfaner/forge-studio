@@ -37,7 +37,7 @@ const OVER_LIMIT_KIND: &str = "triage_over_limit";
 
 const SQL_PROJECT_STREAM: &str = "SELECT seq, id, project_key, slug, stream, event_type, entity_id, session_id, payload_json, created_at FROM dispatch_events WHERE project_key = ?1 AND stream = ?2 ORDER BY seq ASC";
 
-const SQL_PROJECT_TASKS: &str = "SELECT id, title, task_status, scope_json FROM task_tasks WHERE project_key = ?1 ORDER BY created_at DESC, id DESC";
+const SQL_PROJECT_TASKS: &str = "SELECT id, title, task_status, scope_json FROM task_tasks WHERE project_key = ?1 ORDER BY created_at DESC, rowid DESC";
 
 const SQL_SPEC_SLUG_BY_ID: &str = "SELECT slug FROM spec_specs WHERE project_key = ?1 AND id = ?2";
 
@@ -303,7 +303,7 @@ impl TaskIndex {
     /// 返回与输入键序一一对应的索引（库中无任务的项目得到空索引）。
     fn load_for_keys(conn: &Connection, project_keys: &[&str]) -> Result<Vec<Self>, DispatchError> {
         let sql = format!(
-            "SELECT id, title, task_status, scope_json, project_key FROM task_tasks WHERE project_key IN ({}) ORDER BY project_key ASC, created_at DESC, id DESC",
+            "SELECT id, title, task_status, scope_json, project_key FROM task_tasks WHERE project_key IN ({}) ORDER BY project_key ASC, created_at DESC, rowid DESC",
             sql_placeholders(project_keys.len()),
         );
         let mut statement = conn.prepare(&sql)?;
