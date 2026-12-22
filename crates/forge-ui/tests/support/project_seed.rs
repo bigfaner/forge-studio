@@ -14,12 +14,22 @@ impl Clock for SeedClock {
     }
 }
 
+pub(crate) fn seed_project_row(forge_root: &Path, id: &str, project_key: &str, title: &str) {
+    let forge_dir = forge_root.join("project").join(".forge");
+    seed_project_row_at(forge_root, id, project_key, title, &forge_dir);
+}
+
 #[expect(
     clippy::expect_used,
     reason = "测试种子装配失败应立即 panic 暴露，而非静默降级"
 )]
-pub(crate) fn seed_project_row(forge_root: &Path, id: &str, project_key: &str, title: &str) {
-    let forge_dir = forge_root.join("project").join(".forge");
+pub(crate) fn seed_project_row_at(
+    forge_root: &Path,
+    id: &str,
+    project_key: &str,
+    title: &str,
+    forge_dir: &Path,
+) {
     open_forge_db(forge_root, &SeedClock)
         .expect("种子开库")
         .lock()

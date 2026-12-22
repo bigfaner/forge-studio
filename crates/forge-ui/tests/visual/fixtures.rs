@@ -15,7 +15,7 @@
 )]
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 use chrono::{DateTime, TimeZone, Utc};
@@ -103,7 +103,7 @@ impl CommandRunner for FailRunner {
         &self,
         _program: &str,
         _args: &[&str],
-        _cwd: Option<&std::path::Path>,
+        _cwd: Option<&Path>,
     ) -> Result<RunOutput, RunError> {
         Err(RunError {
             message: "fixture runner never runs commands".to_owned(),
@@ -1380,8 +1380,8 @@ fn submit_settlement(env: &FixtureEnv, args: SettleArgs<'_>) {
             evidence_debt: args.debt,
             checkout_root: args.checkout_root,
             session_id: args.session_id,
-        key_decisions: &[],
-         notes: None,
+            key_decisions: &[],
+            notes: None,
         },
     )
     .expect("夹具结算失败");
@@ -1892,5 +1892,207 @@ pub(crate) fn fx_dag(env: &FixtureEnv) -> DagFixture {
     DagFixture {
         spec_slug: FIX_DAG_SLUG,
         task_total: 6 + DAG_FILLER_COUNT,
+    }
+}
+
+// ---- bug-paydown-3 1.3：非根工作区夹具（ui-usage §1.1 A / §1.3）----
+
+/// 非根工作区夹具 spec slug（挂共享 '' 树键，两场景同用）。
+pub(crate) const FIX_NONROOT_SPEC_SLUG: &str = "fx-nonroot-spec";
+pub(crate) const FIX_NONROOT_SPEC_MARK: &str = "非根规格正文 NR-SPEC-BODY-MARK";
+pub(crate) const FIX_NONROOT_DESIGN_MARK: &str = "非根设计正文 NR-DESIGN-BODY-MARK";
+const FIX_NONROOT_AC: &str = "非根夹具验收判据";
+
+/// 非根工作区夹具的落盘路径（工作区根逐段 join，三类文档各一）。
+#[derive(Debug)]
+pub(crate) struct NonrootWorkspace {
+    pub(crate) workspace_root: PathBuf,
+    pub(crate) spec_md_path: PathBuf,
+    pub(crate) design_md_path: PathBuf,
+    pub(crate) evidence_png_path: PathBuf,
+}
+
+/// 共享 '' 项目行 forge_dir 锚到指定目录（行缺席先预置）。
+fn anchor_project_forge_dir(forge_root: &Path, forge_dir: &Path) {
+    crate::project_seed::seed_project_row(forge_root, "p-shared-root", "", "共享走查项目");
+    let conn = match forge_compose::open_forge_db(forge_root, &FixClock) {
+        Ok(conn) => conn,
+        Err(error) => panic!("锚定开库失败：{error}"),
+    };
+    let outcome = match conn.lock() {
+        Ok(guard) => guard.execute(
+            "UPDATE project_projects SET forge_dir = ?1 WHERE project_key = ''",
+            [forge_dir.to_string_lossy().as_ref()],
+        ),
+        Err(error) => panic!("锚定连接锁中毒：{error}"),
+    };
+    if let Err(error) = outcome {
+        panic!("锚定项目行 forge_dir 失败：{error}");
+    }
+}
+
+/// 还原共享 '' 项目行 forge_dir 到默认锚（非根夹具场景结束时调用，
+/// 避免污染同进程批内后续场景的文档根读面）。
+pub(crate) fn restore_default_forge_dir(forge_root: &Path) {
+    anchor_project_forge_dir(forge_root, &forge_root.join("project").join(".forge"));
+}
+
+/// 非根工作区夹具：工作区根落在 forge 根下的深层路径（逐段 join）；共享 ''
+/// 项目行的 forge_dir 锚到 `<工作区根>/.forge`（任意工作区位置锚定），spec.md 经 FsDocWriter 生产写径，design.md 与证据
+/// PNG 落盘，任务经生产写径结算带 evidence 产物——三类文档均可读出。
+/// 幂等：spec 行已在即只重算路径返回（两场景共用）；消费方负责在场景结束
+/// 时经 [`restore_default_forge_dir`] 还原项目行。
+#[expect(
+    clippy::too_many_lines,
+    reason = "锚定项目行 / 建 spec / 设计与证据落盘 / 结算一条流水线，拆分会散落同一夹具语义"
+)]
+pub(crate) fn fx_nonroot_workspace(forge_root: &Path) -> NonrootWorkspace {
+    let workspace_root = forge_root
+        .join("nonroot")
+        .join("workspace")
+        .join("deep")
+        .join("ws");
+    std::fs::create_dir_all(&workspace_root).expect("创建非根工作区根");
+    anchor_project_forge_dir(forge_root, &workspace_root.join(".forge"));
+    let spec_dir = workspace_root
+        .join(".forge")
+        .join("specs")
+        .join(FIX_NONROOT_SPEC_SLUG);
+    let spec_md_path = spec_dir.join("spec.md");
+    let design_md_path = spec_dir.join("design.md");
+    let evidence_png_path = workspace_root.join("evidence").join("fx-nonroot.png");
+
+    let conn = forge_compose::open_forge_db(forge_root, &FixClock).expect("非根夹具开库失败");
+    let specs = SpecService::from_shared(Arc::clone(&conn));
+    if specs
+        .find_spec("", FIX_NONROOT_SPEC_SLUG)
+        .expect("查非根夹具 spec 失败")
+        .is_some()
+    {
+        return NonrootWorkspace {
+            workspace_root,
+            spec_md_path,
+            design_md_path,
+            evidence_png_path,
+        };
+    }
+
+    specs
+        .create_spec(
+            &CreateSpecInput {
+                project_key: String::new(),
+                slug: FIX_NONROOT_SPEC_SLUG.to_owned(),
+                title: "非根工作区夹具规格".to_owned(),
+                tiers: Some(vec!["ui".to_owned()]),
+                goals: vec![GoalInput {
+                    title: "非根夹具 Goal".to_owned(),
+                    brief: None,
+                    acs: vec![FIX_NONROOT_AC.to_owned()],
+                }],
+                doc_rel_path: None,
+                doc_content: Some(format!("# 非根夹具规格\n\n{FIX_NONROOT_SPEC_MARK}\n")),
+                milestone_id: None,
+            },
+            &FsDocWriter {
+                project_root: workspace_root.clone(),
+            },
+            fx_now(),
+        )
+        .expect("非根夹具建 spec 失败");
+    std::fs::create_dir_all(&spec_dir).expect("创建非根 spec 目录");
+    std::fs::write(
+        &design_md_path,
+        format!("# 非根夹具设计\n\n{FIX_NONROOT_DESIGN_MARK}\n"),
+    )
+    .expect("写非根 design.md");
+    std::fs::create_dir_all(evidence_png_path.parent().expect("证据目录父级"))
+        .expect("创建非根证据目录");
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([17, 24, 39, 255]))
+        .save(&evidence_png_path)
+        .expect("写非根证据 PNG");
+
+    let shared = specs.shared_conn();
+    let mut guard = shared.lock().expect("非根夹具连接锁中毒");
+    let ac_json = format!(r#"["{FIX_NONROOT_AC}"]"#);
+    let tiers_json = r#"["ui"]"#;
+    batch_add_tasks(
+        &guard,
+        &FixClock,
+        &BatchAddTasksInput {
+            project_key: "",
+            slug: FIX_NONROOT_SPEC_SLUG,
+            spec_tiers: None,
+            tasks: &[BatchAddTaskItem {
+                local_id: "fx-nr-a",
+                title: "非根夹具证据任务",
+                brief: None,
+                acceptance_criteria_json: Some(ac_json.as_str()),
+                priority: None,
+                tiers_json: Some(tiers_json),
+                scope_json: None,
+                context_json: None,
+                depends_on: &[],
+                before: &[],
+            }],
+        },
+    )
+    .expect("非根夹具建卡失败");
+    claim_task(
+        &mut guard,
+        &FixClock,
+        &ClaimInput {
+            project_key: "",
+            slug: FIX_NONROOT_SPEC_SLUG,
+            local_id: Some("fx-nr-a"),
+            session_id: "fx-nr-session",
+            predicate: None,
+        },
+    )
+    .expect("非根夹具领取失败");
+    let checkout_root = workspace_root.to_str().expect("非根工作区路径非法");
+    let artifacts = ["evidence/fx-nonroot.png"];
+    let ac_results = format!(r#"[{{"criterion":"{FIX_NONROOT_AC}","met":true}}]"#);
+    submit(
+        &mut guard,
+        &FixClock,
+        &SubmitInput {
+            project_key: "",
+            slug: FIX_NONROOT_SPEC_SLUG,
+            local_id: "fx-nr-a",
+            result: SubmitResult::Success,
+            summary: Some("非根夹具证据结算"),
+            blocked: None,
+            ac_results_json: Some(ac_results.as_str()),
+            commit_hash: Some("fx-commit-nonroot"),
+            files: None,
+            file_groups: None,
+            gates: Some(SettlementGates {
+                compile: Some(true),
+                fmt: Some(true),
+                lint: Some(true),
+                test: Some(true),
+                coverage: None,
+            }),
+            evidence: Some(RuntimeEvidence {
+                face: "ui",
+                artifacts: &artifacts,
+                integration: &[],
+                unit: &[],
+                note: Some("非根夹具真机证据"),
+            }),
+            evidence_debt: None,
+            checkout_root: Some(checkout_root),
+            session_id: Some("fx-nr-session"),
+            key_decisions: &[],
+            notes: None,
+        },
+    )
+    .expect("非根夹具结算失败");
+
+    NonrootWorkspace {
+        workspace_root,
+        spec_md_path,
+        design_md_path,
+        evidence_png_path,
     }
 }

@@ -1761,7 +1761,7 @@ fn inspector_scenario() -> Scenario {
                 let Some(config) = page.read(cx).config() else {
                     return false;
                 };
-                config.dirs.len() == 10
+                config.dirs.len() == 2
                     && window.try_find(eid("ov-cfg-dirs")).is_some()
                     && window.try_find(eid("ov-cfg-experts")).is_some()
                     && window.try_find(eid("ov-cfg-skills")).is_some()
@@ -1775,8 +1775,12 @@ fn inspector_scenario() -> Scenario {
                 let page = config_page_of(studio, cx);
                 let config = page.read(cx).config().expect("配置应已装配").clone();
                 assert!(
-                    window.try_find(eid("ov-cfg-dir-forge.home")).is_some(),
-                    "产物目录行（forge 根）应在场"
+                    window.try_find(eid("cfg-dir-forge.home")).is_some(),
+                    "产物目录树一表头行（forge 根）应在场"
+                );
+                assert!(
+                    window.try_find(eid("cfg-dir-workspace.forge")).is_some(),
+                    "产物目录树二表头行（工作区 .forge）应在场"
                 );
                 assert!(
                     window.try_find(eid("ov-cfg-src-experts")).is_some(),

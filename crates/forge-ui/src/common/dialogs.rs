@@ -376,6 +376,7 @@ pub fn doc_sequence_dialog(
                         .text_size(px(12.))
                         .font_family(mono.clone())
                         .text_color(link_color)
+                        .aria_label(file.path.display().to_string())
                         .child(file.path.display().to_string())
                         .on_click({
                             let weak = weak.clone();

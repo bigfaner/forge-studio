@@ -222,8 +222,8 @@ fn build_tasks(env: &FixtureEnv, factor: usize) -> Duration {
                 evidence_debt: None,
                 checkout_root: None,
                 session_id: None,
-            key_decisions: &[],
-             notes: None,
+                key_decisions: &[],
+                notes: None,
             },
         )
         .expect("scale 任务结算失败");

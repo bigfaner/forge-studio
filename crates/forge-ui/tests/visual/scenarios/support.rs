@@ -554,6 +554,17 @@ fn find_uuid(text: &str) -> Option<&str> {
     None
 }
 
+/// 路径片段断言（ui-usage §0.5）：期望值经 `Path` 拼装后以 OS 实际分隔符
+/// `display()` 比对，不在断言里手写分隔符。
+pub(super) fn assert_path_contains(text: &str, expected: &Path) {
+    let needle = expected.display().to_string();
+    assert!(
+        text.contains(&needle),
+        "文本应含路径 {needle}，实际片段：…{}…",
+        &text[..text.len().min(needle.len() * 3)]
+    );
+}
+
 /// 快照全文本 uuid 断言：命中即 panic 并打印 40 字符上下文。
 pub(super) fn assert_no_uuid(text: &str) {
     let Some(hit) = find_uuid(text) else {

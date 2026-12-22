@@ -5,12 +5,15 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use forge_agents::{
     AGENTS, Agent, AgentDefinition, HookEntryView, McpRegistered, McpTarget, McpView, Scope, views,
 };
 use forge_infra::forge_dirs::{DirParams, DirSources, registry, resolve};
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::IconName;
+use gpui_kit::component::button::Button;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement as _, IntoElement,
@@ -18,23 +21,28 @@ use gpui_kit::{
     TestSupportExt as _, WeakEntity, div, px,
 };
 
+use crate::common::opener::FolderOpenerHandle;
 use crate::pages::project::overview::{OverviewEvent, OverviewPage};
 use crate::theme::{KPI_HOVER_SURFACE, head_surface};
 
-/// 产物目录展示的注册表键与短标签（architecture §2：注册表键逐项取 ResolvedDir）；
-/// 带 localId 参数的键无法在无任务上下文解析，不入列。
-const DIR_KEYS: &[(&str, &str)] = &[
-    ("forge.home", "forge 根"),
-    ("capabilities.home", "能力正本"),
-    ("project.runtime_dir", "运行时数据"),
-    ("project.docs_dir", "文档根"),
-    ("project.probes_dir", "探针"),
-    ("project.spikes_dir", "Spike"),
+/// 树一表头键（forge 根 = forge_home 绝对路径）与树二表头键（工作区 .forge），
+/// 元素 id 范式 `cfg-dir-open-{key}`。
+const FORGE_TREE_KEY: &str = "forge.home";
+const WORKSPACE_TREE_KEY: &str = "workspace.forge";
+
+/// 树二子行的注册表键与自解释名称（ui-usage §1.2 文案定稿）；相对段经注册表
+/// 解析后按前缀剥离取得，不手写分隔符。
+const WORKSPACE_TREE_KEYS: &[(&str, &str)] = &[
+    ("project.docs_dir", "文档"),
+    ("project.probes_dir", "验证脚本"),
+    ("project.spikes_dir", "方案验证"),
     ("project.tmp_dir", "临时区"),
     ("project.worktrees_dir", "Worktree"),
     ("spec.dir", "规格"),
-    ("task_loop.runtime_dir", "任务循环"),
 ];
+
+/// 目录不在场时的行内占位文案（显示 = 实际生效状态）。
+const DIR_NOT_GENERATED: &str = "目录尚未生成";
 
 /// 路径列最宽 170px，超出省略（原型 `.cfg-path`）。
 const CFG_PATH_MAX_WIDTH: f32 = 170.;
@@ -119,11 +127,22 @@ impl HostItem {
     }
 }
 
+/// 目录树行：表头或子行共用——key 供 opener 按钮 id，label 为行首显示文本，
+/// dir 为 opener 请求与存在性判定的解析结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirRow {
     pub key: &'static str,
+    pub label: String,
+    pub dir: PathBuf,
+}
+
+/// 产物目录树：表头行 + 固定相对段子行（ui-usage §1.1 两棵树形态）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirTree {
+    pub key: &'static str,
     pub label: &'static str,
-    pub path: String,
+    pub dir: PathBuf,
+    pub children: Vec<DirRow>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,7 +155,7 @@ pub struct ConfigCard {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProjectConfig {
     pub project_name: String,
-    pub dirs: Vec<DirRow>,
+    pub dirs: Vec<DirTree>,
     pub hosts_present: bool,
     pub cards: Vec<ConfigCard>,
 }
@@ -209,7 +228,7 @@ fn card_source(kind: HostKind, root: &Path) -> String {
     }
 }
 
-fn load_dirs(forge_home: &Path, root: &Path, project_key: &str) -> Vec<DirRow> {
+fn load_dirs(forge_home: &Path, root: &Path, project_key: &str) -> Vec<DirTree> {
     let sources = DirSources {
         forge_home: forge_home.to_path_buf(),
         workspace_root: root.to_path_buf(),
@@ -220,29 +239,51 @@ fn load_dirs(forge_home: &Path, root: &Path, project_key: &str) -> Vec<DirRow> {
     let Ok(resolved) = resolve(&registry(), &sources, &params) else {
         return Vec::new();
     };
-    DIR_KEYS
+    let dir_of = |key| resolved.get(key).and_then(|entry| entry.dir.clone());
+
+    let tree_one = DirTree {
+        key: FORGE_TREE_KEY,
+        label: "forge 根",
+        dir: forge_home.to_path_buf(),
+        children: dir_of("project.runtime_dir").map_or(Vec::new(), |dir| {
+            vec![DirRow {
+                key: "project.runtime_dir",
+                label: format!("运行数据 {}", rel_display(&dir, forge_home)),
+                dir,
+            }]
+        }),
+    };
+
+    let forge_dir = root.join(".forge");
+    let children = WORKSPACE_TREE_KEYS
         .iter()
-        .filter_map(|(key, label)| {
-            let dir = resolved.get(key)?.dir.as_ref()?;
+        .filter_map(|(key, name)| {
+            let dir = dir_of(key)?;
             Some(DirRow {
                 key,
-                label,
-                path: display_path(dir, root, forge_home),
+                label: format!("{name} {}", rel_display(&dir, &forge_dir)),
+                dir,
             })
         })
-        .collect()
+        .collect();
+    vec![
+        tree_one,
+        DirTree {
+            key: WORKSPACE_TREE_KEY,
+            label: "工作区 .forge",
+            dir: forge_dir,
+            children,
+        },
+    ]
 }
 
+/// 相对段显示文本：按前缀剥离后 `display()` 取得，分隔符随 OS（§0.5 横切约束）。
 #[must_use]
-fn display_path(dir: &Path, root: &Path, forge_home: &Path) -> String {
-    match dir
-        .strip_prefix(root)
-        .or_else(|_| dir.strip_prefix(forge_home))
-    {
-        Ok(rel) if !rel.as_os_str().is_empty() => rel.to_string_lossy().replace('\\', "/"),
-        Ok(_) => ".".to_owned(),
-        Err(_) => dir.to_string_lossy().into_owned(),
-    }
+fn rel_display(dir: &Path, base: &Path) -> String {
+    dir.strip_prefix(base).map_or_else(
+        |_| dir.display().to_string(),
+        |rel| rel.display().to_string(),
+    )
 }
 
 #[must_use]
@@ -445,6 +486,105 @@ fn read_dir_names(dir: &Path) -> Vec<String> {
     names
 }
 
+/// 目录树行（表头与子行同构，子行缩进）：行首名称 + 相对段，行尾路径/占位 +
+/// 「打开文件夹」图标按钮。目录不在场显示「目录尚未生成」。
+fn dir_row_element(cx: &App, row: &DirRow, child: bool) -> AnyElement {
+    let theme = cx.theme();
+    let path_text: SharedString = if row.dir.is_dir() {
+        row.dir.display().to_string().into()
+    } else {
+        SharedString::from(DIR_NOT_GENERATED)
+    };
+    let tooltip = row.dir.display().to_string();
+    div()
+        .id(ElementId::Name(SharedString::from(format!(
+            "cfg-dir-{}",
+            row.key
+        ))))
+        .test_support()
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .py(px(3.))
+        .pl(px(if child { 16. } else { 0. }))
+        .border_b_1()
+        .border_color(theme.border)
+        .text_size(px(12.))
+        .aria_label(SharedString::from(format!("{}｜{}", row.label, path_text)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .child(row.label.clone()),
+        )
+        .child(
+            div()
+                .id(ElementId::Name(SharedString::from(format!(
+                    "cfg-dir-path-{}",
+                    row.key
+                ))))
+                .test_support()
+                .min_w_0()
+                .max_w(px(CFG_PATH_MAX_WIDTH))
+                .font_family(theme.mono_font_family.clone())
+                .text_size(px(11.5))
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .text_color(theme.muted_foreground)
+                .child(path_text)
+                .tooltip(move |window, cx| {
+                    Tooltip::new(SharedString::from(tooltip.clone())).build(window, cx)
+                }),
+        )
+        .child(dir_open_button(row.key, &row.dir))
+        .into_any_element()
+}
+
+/// 「打开文件夹」图标按钮：经组合根注入的 [`FolderOpenerHandle`] 发请求，UI 线程不执行打开命令。
+fn dir_open_button(key: &str, dir: &Path) -> AnyElement {
+    let id = SharedString::from(format!("cfg-dir-open-{key}"));
+    let dir = dir.to_path_buf();
+    Button::new(id)
+        .compact()
+        .icon(IconName::FolderOpen)
+        .tooltip("打开文件夹")
+        .accessibility_label("打开文件夹")
+        .on_click(move |_, window, cx: &mut App| {
+            let opener = cx
+                .try_global::<FolderOpenerHandle>()
+                .map(|handle| Arc::clone(&handle.0));
+            if let Some(opener) = opener {
+                opener(&dir, window, cx);
+            }
+        })
+        .into_any_element()
+}
+
+/// 两棵树平铺为行序列：树一（表头 + 运行数据）、树二（表头 + 六子行）。
+fn dir_tree_elements(cx: &App, trees: &[DirTree]) -> Vec<AnyElement> {
+    let mut elements = Vec::new();
+    for tree in trees {
+        elements.push(dir_row_element(
+            cx,
+            &DirRow {
+                key: tree.key,
+                label: tree.label.to_owned(),
+                dir: tree.dir.clone(),
+            },
+            false,
+        ));
+        elements.extend(
+            tree.children
+                .iter()
+                .map(|child| dir_row_element(cx, child, true)),
+        );
+    }
+    elements
+}
+
 /// 右栏头（工人态与默认态共用，原型 `.ins-head`）。
 pub(crate) fn ins_head(cx: &App, title: impl Into<SharedString>) -> AnyElement {
     div()
@@ -503,41 +643,6 @@ pub(crate) fn ins_box(
                 .children(head_right),
         )
         .children(body)
-        .into_any_element()
-}
-
-fn kv_row(cx: &App, id: String, key: &str, value: impl Into<SharedString>) -> AnyElement {
-    let theme = cx.theme();
-    let text: SharedString = value.into();
-    let tooltip = text.clone();
-    div()
-        .id(ElementId::Name(id.into()))
-        .test_support()
-        .w_full()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(10.))
-        .py(px(4.))
-        .border_b_1()
-        .border_color(theme.border)
-        .text_size(px(12.))
-        .child(
-            div()
-                .text_color(theme.muted_foreground)
-                .child(key.to_owned()),
-        )
-        .child(
-            div()
-                .min_w_0()
-                .max_w(px(CFG_PATH_MAX_WIDTH))
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(11.5))
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .child(text),
-        )
-        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
         .into_any_element()
 }
 
@@ -658,19 +763,13 @@ pub fn project_config_panel(
             .child(ins_head(cx, head_title))
             .into_any_element();
     };
-    let dirs_rows: Vec<AnyElement> = config
-        .dirs
-        .iter()
-        .map(|dir| {
-            kv_row(
-                cx,
-                format!("ov-cfg-dir-{}", dir.key),
-                dir.label,
-                dir.path.clone(),
-            )
-        })
-        .collect();
-    let dir_head = ins_box(cx, "ov-cfg-dirs", "产物目录", None, dirs_rows);
+    let dir_head = ins_box(
+        cx,
+        "ov-cfg-dirs",
+        "产物目录",
+        None,
+        dir_tree_elements(cx, &config.dirs),
+    );
     let cards: Vec<AnyElement> = config
         .cards
         .iter()
@@ -796,13 +895,59 @@ mod tests {
     }
 
     #[test]
-    fn dirs_come_from_forge_dirs_registry() {
+    fn dirs_render_two_trees_with_fixed_children() {
         let home = temp_forge_home();
         let root = home.join("project");
         fs::create_dir_all(&root).expect("mkdir project root");
         let config = load_project_config(&home, &root, "slug-a", "");
-        assert_eq!(config.dirs.len(), DIR_KEYS.len(), "注册表十条目逐项");
-        assert!(config.dirs.iter().all(|row| !row.path.is_empty()));
+        assert_eq!(config.dirs.len(), 2, "产物目录两棵树");
+
+        let forge_tree = &config.dirs[0];
+        assert_eq!(forge_tree.key, FORGE_TREE_KEY);
+        assert_eq!(forge_tree.label, "forge 根");
+        assert_eq!(forge_tree.dir, home, "树一表头 = forge_home 绝对路径");
+        assert_eq!(forge_tree.children.len(), 1, "树一恰一子行：运行数据");
+        let runtime = &forge_tree.children[0];
+        assert_eq!(runtime.key, "project.runtime_dir");
+        assert!(
+            runtime.label.starts_with("运行数据 "),
+            "子行 = 自解释名称 + 相对段，实际 {}",
+            runtime.label
+        );
+        assert!(
+            runtime.dir.starts_with(home.join("projects")),
+            "运行数据目录应在 forge 根 projects 下，实际 {}",
+            runtime.dir.display()
+        );
+
+        let ws_tree = &config.dirs[1];
+        assert_eq!(ws_tree.key, WORKSPACE_TREE_KEY);
+        assert_eq!(ws_tree.label, "工作区 .forge");
+        assert_eq!(ws_tree.dir, root.join(".forge"), "树二表头绝对路径");
+        assert_eq!(ws_tree.children.len(), 6, "树二六固定子行");
+        let expected_names = ["文档", "验证脚本", "方案验证", "临时区", "Worktree", "规格"];
+        for (child, name) in ws_tree.children.iter().zip(expected_names) {
+            assert!(
+                child.label.starts_with(&format!("{name} ")),
+                "子行 = 自解释名称 + 相对段，实际 {}",
+                child.label
+            );
+            assert!(
+                child.dir.starts_with(root.join(".forge")),
+                "子行目录应在工作区 .forge 下，实际 {}",
+                child.dir.display()
+            );
+        }
+        let joined: String = ws_tree
+            .children
+            .iter()
+            .map(|child| child.label.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            !joined.contains("任务循环") && !joined.contains("能力正本"),
+            "子行不含退役注册表键字样：{joined}"
+        );
     }
 
     #[test]

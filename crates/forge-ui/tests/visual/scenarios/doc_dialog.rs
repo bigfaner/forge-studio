@@ -1,12 +1,18 @@
-//! 文档序列弹窗走查（ui-usage §3.1）。
+//! 文档序列弹窗走查（ui-usage §3.1）＋ 产物目录两棵树 / 非根工作区文档弹窗
+//! （ui-usage §1.1 A、§1.3：product-tree / doc-dialog-nonroot）。
 
-use super::support::{
-    scenario, 
-    click,
-};
+use super::wire::fixtures;
 
-use std::path::PathBuf;
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
+use fixtures::{FIX_NONROOT_DESIGN_MARK, FIX_NONROOT_SPEC_MARK, FIX_NONROOT_SPEC_SLUG};
+use forge_infra::project_key::derive_dir_name;
+use forge_ui::catalog;
+use forge_ui::common::opener::FolderOpenerHandle;
+use forge_ui::pages::PageId;
 use forge_ui::Studio;
 use gpui_kit::test::TestWindowExt as _;
 
@@ -17,7 +23,11 @@ use gpui_kit::{
 
 use crate::harness::{
     Scenario, Step,
-    id, settle_stable, settle_when,
+    id, segment, settle_stable, settle_when,
+};
+use super::support::{
+    assert_path_contains, page_of, scenario,
+    click, page_text,
 };
 const DOC_DIALOG_SIZE: Size<Pixels> = Size {
     width: px(1600.),
@@ -25,10 +35,10 @@ const DOC_DIALOG_SIZE: Size<Pixels> = Size {
 };
 
 type DocStateCell =
-    std::rc::Rc<std::cell::RefCell<Option<Entity<forge_ui::common::dialogs::DocSequenceState>>>>;
-type RequestCell = std::rc::Rc<std::cell::RefCell<Option<PathBuf>>>;
+    Rc<RefCell<Option<Entity<forge_ui::common::dialogs::DocSequenceState>>>>;
+type RequestCell = Rc<RefCell<Option<PathBuf>>>;
 
-fn write_fixture_png(dir: &std::path::Path, name: &str, width: u32, height: u32, color: [u8; 3]) {
+fn write_fixture_png(dir: &Path, name: &str, width: u32, height: u32, color: [u8; 3]) {
     image::RgbaImage::from_pixel(
         width,
         height,
@@ -52,7 +62,7 @@ fn doc_fixture_dir() -> PathBuf {
 }
 
 fn doc_fixture_file(
-    dir: &std::path::Path,
+    dir: &Path,
     stem: &str,
     markdown: &str,
 ) -> forge_ui::common::dialogs::DocFile {
@@ -93,20 +103,20 @@ fn settle_image_ready(element: &'static str) -> Step {
 fn doc_dialog_scenario() -> Scenario {
     use forge_ui::common::dialogs::{DocSequenceState, doc_sequence_dialog};
 
-    let state_cell: DocStateCell = std::rc::Rc::default();
-    let requested: RequestCell = std::rc::Rc::default();
-    let fixture_dir: RequestCell = std::rc::Rc::default();
-    let text_id = std::rc::Rc::new(std::cell::RefCell::new(None::<gpui_kit::EntityId>));
-    let body_width = std::rc::Rc::new(std::cell::Cell::new(None::<f32>));
+    let state_cell: DocStateCell = Rc::default();
+    let requested: RequestCell = Rc::default();
+    let fixture_dir: RequestCell = Rc::default();
+    let text_id = Rc::new(RefCell::new(None::<gpui_kit::EntityId>));
+    let body_width = Rc::new(Cell::new(None::<f32>));
 
     let expect_page = |describe: &'static str,
                        index: usize,
                        decode_count: usize,
                        shot: Option<&'static str>|
      -> Vec<Step> {
-        let text_id = std::rc::Rc::clone(&text_id);
-        let body_width = std::rc::Rc::clone(&body_width);
-        let state_cell = std::rc::Rc::clone(&state_cell);
+        let text_id = Rc::clone(&text_id);
+        let body_width = Rc::clone(&body_width);
+        let state_cell = Rc::clone(&state_cell);
         let mut steps = vec![Step::ExpectState(Box::new(
             move |_: &Studio, window: &Window, cx: &App| {
                 let state = doc_entity(&state_cell).read(cx);
@@ -150,9 +160,9 @@ fn doc_dialog_scenario() -> Scenario {
     let preset_and_open = Step::Act {
         describe: "预置文档夹具（三份 markdown + 两张 PNG，一张缺图）并打开弹窗",
         action: {
-            let state_cell = std::rc::Rc::clone(&state_cell);
-            let requested = std::rc::Rc::clone(&requested);
-            let fixture_dir = std::rc::Rc::clone(&fixture_dir);
+            let state_cell = Rc::clone(&state_cell);
+            let requested = Rc::clone(&requested);
+            let fixture_dir = Rc::clone(&fixture_dir);
             Box::new(move |_, window, cx| {
                 use gpui_kit::component::WindowExt as _;
 
@@ -175,10 +185,10 @@ fn doc_dialog_scenario() -> Scenario {
                         "# 汇总\n\n汇总正文。\n\n![缺图](missing.png)\n",
                     ),
                 ];
-                let requested_cell = std::rc::Rc::clone(&requested);
+                let requested_cell = Rc::clone(&requested);
                 let state = DocSequenceState::new(
                     files,
-                    move |dir: &std::path::Path, _, _| {
+                    move |dir: &Path, _, _| {
                         *requested_cell.borrow_mut() = Some(dir.to_path_buf());
                     },
                     cx,
@@ -213,7 +223,7 @@ fn doc_dialog_scenario() -> Scenario {
     steps.extend([
         click("大图进入 1:1", id("doc-image-0")),
         Step::ExpectState(Box::new({
-            let state_cell = std::rc::Rc::clone(&state_cell);
+            let state_cell = Rc::clone(&state_cell);
             move |_: &Studio, _: &Window, cx: &App| {
                 assert_eq!(
                     doc_entity(&state_cell).read(cx).zoomed(),
@@ -225,7 +235,7 @@ fn doc_dialog_scenario() -> Scenario {
         Step::Snapshot("doc-image-1to1"),
         click("退出 1:1", id("doc-image-0")),
         Step::ExpectState(Box::new({
-            let state_cell = std::rc::Rc::clone(&state_cell);
+            let state_cell = Rc::clone(&state_cell);
             move |_: &Studio, _: &Window, cx: &App| {
                 assert_eq!(doc_entity(&state_cell).read(cx).zoomed(), None);
             }
@@ -250,7 +260,7 @@ fn doc_dialog_scenario() -> Scenario {
     steps.extend([
         Step::Keystrokes { text: "right" },
         Step::ExpectState(Box::new({
-            let state_cell = std::rc::Rc::clone(&state_cell);
+            let state_cell = Rc::clone(&state_cell);
             move |_: &Studio, _: &Window, cx: &App| {
                 assert_eq!(
                     doc_entity(&state_cell).read(cx).index(),
@@ -261,7 +271,7 @@ fn doc_dialog_scenario() -> Scenario {
         })),
         Step::Keystrokes { text: "left" },
         Step::ExpectState(Box::new({
-            let state_cell = std::rc::Rc::clone(&state_cell);
+            let state_cell = Rc::clone(&state_cell);
             move |_: &Studio, _: &Window, cx: &App| {
                 assert_eq!(doc_entity(&state_cell).read(cx).index(), 0, "← 应翻回首页");
             }
@@ -292,11 +302,11 @@ fn doc_dialog_scenario() -> Scenario {
 fn doc_dialog_single_scenario() -> Scenario {
     use forge_ui::common::dialogs::{DocSequenceState, doc_sequence_dialog};
 
-    let state_cell: DocStateCell = std::rc::Rc::default();
+    let state_cell: DocStateCell = Rc::default();
     let preset_and_open = Step::Act {
         describe: "预置单文件夹具并打开弹窗",
         action: {
-            let state_cell = std::rc::Rc::clone(&state_cell);
+            let state_cell = Rc::clone(&state_cell);
             Box::new(move |_, window, cx| {
                 use gpui_kit::component::WindowExt as _;
 
@@ -337,9 +347,488 @@ fn doc_dialog_single_scenario() -> Scenario {
     )
 }
 
+// ---- 产物目录两棵树与非根工作区文档（ui-usage §1.1 A / §1.3）----
+
+type PathCell = Rc<RefCell<Option<PathBuf>>>;
+
+/// opener 请求记录：FolderOpener 要求 Arc 捕获（Send/Sync 语境），锁内单槽。
+type RequestedCell = Arc<Mutex<Option<PathBuf>>>;
+
+fn requested_of(cell: &RequestedCell) -> PathBuf {
+    cell.lock()
+        .expect("请求记录锁可用")
+        .clone()
+        .expect("opener 请求应已记录")
+}
+
+/// 产物目录行 aria label（`名称｜路径/占位`）的两段。
+struct DirRowLabel {
+    name: String,
+    path: String,
+}
+
+fn forge_dir_label_parts(label: &str) -> DirRowLabel {
+    let (name, path) = label.split_once('｜').expect("行 aria label 应为 名称｜路径");
+    DirRowLabel {
+        name: name.to_owned(),
+        path: path.to_owned(),
+    }
+}
+
+/// config.rs 两棵树的表头键（与 FORGE_TREE_KEY / WORKSPACE_TREE_KEY 同源钉住）。
+const FORGE_TREE_KEY: &str = "forge.home";
+const WORKSPACE_TREE_KEY: &str = "workspace.forge";
+
+fn path_of(cell: &PathCell) -> PathBuf {
+    cell.borrow()
+        .clone()
+        .expect("夹具路径未记录")
+}
+
+/// doc-path 行的路径文本（弹窗元信息块路径行，等于真实文件绝对路径）。
+/// 经 aria label 取：缓存视图下文本绘制不重采（gpui-base test_support 注记），
+/// 元素语义标签是稳定读面。
+fn dialog_path_text(window: &Window) -> String {
+    window
+        .try_find(ElementId::from("doc-path"))
+        .and_then(|element| element.label().map(str::to_owned))
+        .expect("doc-path 行应在场并带路径文本")
+}
+
+fn settle_dialog_body(open: bool) -> Step {
+    settle_when(
+        if open { "文档弹窗入场" } else { "文档弹窗关闭" },
+        move |_, window: &Window, _| {
+            window
+                .try_find(ElementId::from("doc-body"))
+                .is_some_and(|element| element.visible())
+                == open
+        },
+    )
+}
+
+/// 概览页右栏项目配置按需重读（非根夹具锚定项目行后触发）。
+fn reload_overview_config() -> Step {
+    Step::Act {
+        describe: "概览页右栏项目配置按需重读（非根锚定后）",
+        action: Box::new(|studio, _, cx| {
+            let view = page_of(studio.read(cx), PageId::Overview);
+            let page = view
+                .downcast::<forge_ui::pages::project::overview::OverviewPage>()
+                .expect("概览页视图类型不符");
+            page.update(
+                cx,
+                forge_ui::pages::project::overview::OverviewPage::reload_config,
+            );
+        }),
+    }
+}
+
+/// 非根工作区夹具 Act：锚定项目行 → 夹具落盘 → 还原键入闭包。
+fn nonroot_fixture_act(describe: &'static str, build: impl Fn(&Path) + 'static) -> Step {
+    Step::Act {
+        describe,
+        action: Box::new(move |_, _, _| {
+            let home = catalog::forge_home();
+            build(&home);
+        }),
+    }
+}
+
+/// 点击「打开文件夹」并断言收到的请求目录 == 预期路径（不真开目录）。
+/// 预期在断言时取（夹具 Act 播种后路径才落 cell），不在场景构造期求值。
+fn click_open_and_expect(
+    control: &'static str,
+    button_id: &'static str,
+    requested_cell: RequestedCell,
+    expected: impl Fn() -> PathBuf + 'static,
+) -> Vec<Step> {
+    vec![
+        click(control, id(button_id)),
+        Step::ExpectState(Box::new(move |_: &Studio, _: &Window, _: &App| {
+            assert_eq!(
+                requested_of(&requested_cell),
+                expected(),
+                "{control} 应经可注入 opener 发出打开该目录的请求"
+            );
+        })),
+    ]
+}
+
+/// product-tree 走查：两棵树表头与子行文案齐备、
+/// 快照不含退役键与 "." 路径；行尾「打开文件夹」经记录型 opener 断言请求路径；
+/// 目录不在场行显示「目录尚未生成」。
+#[expect(
+    clippy::too_many_lines,
+    reason = "两棵树文案/退役键/开目录请求四组断言一场景走完，拆分会散落同一形态口径"
+)]
+fn product_tree_scenario() -> Scenario {
+    let home_cell: PathCell = Rc::default();
+    let ws_cell: PathCell = Rc::default();
+    let requested: RequestedCell = Arc::default();
+
+    let fixture_cell = Rc::clone(&home_cell);
+    let ws_for_fixture = Rc::clone(&ws_cell);
+    let mut steps = vec![nonroot_fixture_act(
+        "预置非根工作区夹具并记录 forge 根与工作区根",
+        move |home| {
+            let fx = fixtures::fx_nonroot_workspace(home);
+            *fixture_cell.borrow_mut() = Some(home.to_path_buf());
+            *ws_for_fixture.borrow_mut() = Some(fx.workspace_root);
+        },
+    )];
+    steps.push(reload_overview_config());
+    let ws_for_settle = Rc::clone(&ws_cell);
+    steps.extend(vec![
+        settle_when(
+            "产物目录行元素收敛（非根锚定重读后按新工作区根给出）",
+            move |_, window: &Window, _| {
+                let Some(ws) = ws_for_settle.borrow().clone() else {
+                    return false;
+                };
+                let runtime_rel = derive_dir_name(&ws.to_string_lossy());
+                window
+                    .try_find(ElementId::from("cfg-dir-project.runtime_dir"))
+                    .and_then(|row| row.label().map(str::to_owned))
+                    .is_some_and(|label| label.contains(&runtime_rel))
+            },
+        ),
+        Step::ExpectState(Box::new({
+            let home_cell = Rc::clone(&home_cell);
+            let ws_cell = Rc::clone(&ws_cell);
+            move |_: &Studio, window: &Window, _: &App| {
+                // 行元素标签 = 行首名称 + 相对段 + 路径/「目录尚未生成」：
+                // 文本绘制在缓存视图下不重画（gpui-base test_support 注记），
+                // 产物目录卡的整卡渲染面按九个行元素逐行取 aria label 断言。
+                let label_of = |key: &'static str| -> String {
+                    window
+                        .try_find(ElementId::from(format!("cfg-dir-{key}")))
+                        .and_then(|row| row.label().map(str::to_owned))
+                        .unwrap_or_else(|| panic!("产物目录行 {key} 应在场"))
+                };
+                let home = path_of(&home_cell);
+                let ws = path_of(&ws_cell);
+                let forge_dir = ws.join(".forge");
+
+                let forge_label = label_of(FORGE_TREE_KEY);
+                assert!(
+                    forge_label.contains("forge 根"),
+                    "树一表头 = forge 根，实际 {forge_label}"
+                );
+                assert_path_contains(&forge_label, &home);
+                let runtime = forge_dir_label_parts(&label_of("project.runtime_dir"));
+                let runtime_dir = home
+                    .join("projects")
+                    .join(derive_dir_name(&ws.to_string_lossy()));
+                let runtime_rel = runtime_dir
+                    .strip_prefix(&home)
+                    .expect("运行数据目录应在 forge 根下")
+                    .display()
+                    .to_string();
+                assert!(
+                    runtime.name.contains(&format!("运行数据 {runtime_rel}")),
+                    "树一子行 = 运行数据 + 相对段，实际 {}",
+                    runtime.name
+                );
+                assert!(
+                    runtime.path.contains("目录尚未生成"),
+                    "不在场的运行数据目录行应显示「目录尚未生成」"
+                );
+
+                let ws_label = label_of(WORKSPACE_TREE_KEY);
+                assert!(
+                    ws_label.contains("工作区 .forge"),
+                    "树二表头 = 工作区 .forge，实际 {ws_label}"
+                );
+                assert_path_contains(&ws_label, &forge_dir);
+                let child_expectations = [
+                    ("project.docs_dir", "文档", forge_dir.join("docs"), false),
+                    ("project.probes_dir", "验证脚本", forge_dir.join("probes"), false),
+                    ("project.spikes_dir", "方案验证", forge_dir.join("spikes"), false),
+                    ("project.tmp_dir", "临时区", forge_dir.join("tmp"), false),
+                    ("project.worktrees_dir", "Worktree", forge_dir.join("worktrees"), false),
+                    // spec.dir 以项目键为 slug 参数；概览右栏无任务上下文，
+                    // 项目键为空 → 目录 = <工作区>/.forge/specs。
+                    (
+                        "spec.dir",
+                        "规格",
+                        forge_dir.join("specs"),
+                        true,
+                    ),
+                ];
+                for (key, name, dir, exists) in child_expectations {
+                    let row = forge_dir_label_parts(&label_of(key));
+                    let rel = dir
+                        .strip_prefix(&forge_dir)
+                        .expect("子行目录应在工作区 .forge 下")
+                        .display()
+                        .to_string();
+                    assert!(
+                        row.name.contains(&format!("{name} {rel}")),
+                        "树二子行 {name} = 自解释名称 + 相对段，实际 {}",
+                        row.name
+                    );
+                    if exists {
+                        assert_path_contains(&row.path, &dir);
+                    } else {
+                        assert!(
+                            row.path.contains("目录尚未生成"),
+                            "不在场目录行 {name} 应显示「目录尚未生成」，实际 {}",
+                            row.path
+                        );
+                    }
+                }
+
+                // 两棵树逐行拼成的整卡渲染面不含退役键字样与 "." 路径；
+                // 快照文本作兜底负断言（缓存视图下可能欠采，欠采不减证据）。
+                let mut text = page_text(window);
+                for key in [
+                    FORGE_TREE_KEY,
+                    WORKSPACE_TREE_KEY,
+                    "project.runtime_dir",
+                    "project.docs_dir",
+                    "project.probes_dir",
+                    "project.spikes_dir",
+                    "project.tmp_dir",
+                    "project.worktrees_dir",
+                    "spec.dir",
+                ] {
+                    text.push('\n');
+                    text.push_str(&label_of(key));
+                }
+                assert!(
+                    !text.contains("任务循环") && !text.contains("能力正本"),
+                    "产物目录快照不含退役注册表键字样"
+                );
+                for line in text.lines() {
+                    let trimmed = line.trim();
+                    assert!(
+                        trimmed != "."
+                            && !trimmed.starts_with("./")
+                            && !trimmed.starts_with(".\\"),
+                        "产物目录快照不含 \".\" 路径：{trimmed}"
+                    );
+                }
+            }
+        })),
+        Step::Act {
+            describe: "注入记录型 FolderOpener（不真开目录）",
+            action: {
+                let requested = Arc::clone(&requested);
+                Box::new(move |_, _, cx: &mut App| {
+                    let cell = Arc::clone(&requested);
+                    cx.set_global(FolderOpenerHandle(Arc::new(
+                        move |dir: &Path, _: &mut Window, _: &mut App| {
+                            if let Ok(mut slot) = cell.lock() {
+                                *slot = Some(dir.to_path_buf());
+                            }
+                        },
+                    )));
+                })
+            },
+        },
+    ]);
+    let home_for_expect = Rc::clone(&home_cell);
+    steps.extend(click_open_and_expect(
+        "打开 forge 根",
+        "cfg-dir-open-forge.home",
+        Arc::clone(&requested),
+        move || path_of(&home_for_expect),
+    ));
+    let ws_for_ws_open = Rc::clone(&ws_cell);
+    steps.extend(click_open_and_expect(
+        "打开工作区 .forge",
+        "cfg-dir-open-workspace.forge",
+        Arc::clone(&requested),
+        move || path_of(&ws_for_ws_open).join(".forge"),
+    ));
+    let ws_for_specs_open = Rc::clone(&ws_cell);
+    steps.extend(click_open_and_expect(
+        "打开规格行",
+        "cfg-dir-open-spec.dir",
+        Arc::clone(&requested),
+        move || path_of(&ws_for_specs_open).join(".forge").join("specs"),
+    ));
+    let home_for_runtime = Rc::clone(&home_cell);
+    let ws_for_runtime = Rc::clone(&ws_cell);
+    steps.extend(click_open_and_expect(
+        "打开运行数据行",
+        "cfg-dir-open-project.runtime_dir",
+        Arc::clone(&requested),
+        move || {
+            let home = path_of(&home_for_runtime);
+            let ws = path_of(&ws_for_runtime);
+            home.join("projects")
+                .join(derive_dir_name(&ws.to_string_lossy()))
+        },
+    ));
+    steps.push(Step::Snapshot("product-tree"));
+    steps.push(Step::Act {
+        describe: "还原共享项目行 forge_dir 默认锚",
+        action: Box::new(|_, _, _| {
+            fixtures::restore_default_forge_dir(&catalog::forge_home());
+        }),
+    });
+    Scenario {
+        ignored: false,
+        name: "product-tree",
+        size: Size {
+            width: px(1600.),
+            height: px(900.),
+        },
+        steps,
+    }
+}
+
+/// doc-dialog-nonroot 走查：非根工作区项目的 spec.md / design.md /
+/// 证据产物三类文档弹窗，路径行文本 == 真实文件绝对路径、正文含夹具内容片段。
+#[expect(
+    clippy::too_many_lines,
+    reason = "三类文档各一弹窗往返，路径与内容断言顺序语义保持单函数"
+)]
+fn doc_dialog_nonroot_scenario() -> Scenario {
+    let spec_path: PathCell = Rc::default();
+    let design_path: PathCell = Rc::default();
+    let evidence_path: PathCell = Rc::default();
+
+    let spec_for_fixture = Rc::clone(&spec_path);
+    let design_for_fixture = Rc::clone(&design_path);
+    let evidence_for_fixture = Rc::clone(&evidence_path);
+    let mut steps = vec![nonroot_fixture_act(
+        "预置非根工作区夹具（spec.md / design.md / 证据 PNG）",
+        move |home| {
+            let fx = fixtures::fx_nonroot_workspace(home);
+            *spec_for_fixture.borrow_mut() = Some(fx.spec_md_path);
+            *design_for_fixture.borrow_mut() = Some(fx.design_md_path);
+            *evidence_for_fixture.borrow_mut() = Some(fx.evidence_png_path);
+        },
+    )];
+    let spec_row: &'static str =
+        Box::leak(format!("tree-spec-{FIX_NONROOT_SPEC_SLUG}").into_boxed_str());
+    steps.extend(vec![
+        Step::Act {
+            describe: "概览页左树按需重读内核（夹具懒播种后重读）",
+            action: Box::new(|studio, _, cx| {
+                let view = page_of(studio.read(cx), PageId::Overview);
+                let page = view
+                    .downcast::<forge_ui::pages::project::overview::OverviewPage>()
+                    .expect("概览页视图类型不符");
+                page.update(
+                    cx,
+                    forge_ui::pages::project::overview::OverviewPage::reload_tree,
+                );
+            }),
+        },
+        settle_when("左树重读收敛（夹具锚行在场）", {
+            move |_, window: &Window, _| {
+                window.try_find(ElementId::from(spec_row)).is_some()
+            }
+        }),
+        Step::Act {
+            describe: "独立 Spec 列表展开更多（夹具超出默认窗口时）",
+            action: Box::new(move |_, window, cx| {
+                if window
+                    .try_find(ElementId::from("tree-more-standalone"))
+                    .is_some()
+                {
+                    crate::harness::click(window, &id("tree-more-standalone"), cx);
+                }
+            }),
+        },
+        settle_when("展开后目标独立 Spec 行可见", {
+            move |_, window: &Window, _| {
+                window
+                    .try_find(ElementId::from(spec_row))
+                    .is_some_and(|element| element.visible())
+            }
+        }),
+        click("独立 Spec 行（左树真实入口）", id(spec_row)),
+        settle_when("切页到规格详情", |studio: &Studio, _, _| {
+            studio.current_page() == PageId::SpecDetail
+        }),
+        settle_when("规格详情右栏装配收敛", |_, window: &Window, _| {
+            window
+                .try_find(ElementId::from("sd-ins-doc-0"))
+                .is_some_and(|element| element.visible())
+        }),
+        click("文档行：规格", id("sd-ins-doc-0")),
+        settle_dialog_body(true),
+        Step::ExpectState(Box::new({
+            let spec_path = Rc::clone(&spec_path);
+            move |_: &Studio, window: &Window, _: &App| {
+                assert_eq!(
+                    dialog_path_text(window),
+                    path_of(&spec_path).display().to_string(),
+                    "spec.md 弹窗路径行应指向真实文件绝对路径"
+                );
+                assert!(
+                    page_text(window).contains(FIX_NONROOT_SPEC_MARK),
+                    "spec.md 弹窗正文应含夹具内容片段"
+                );
+            }
+        })),
+        Step::Snapshot("doc-dialog-nonroot-spec"),
+        Step::Keystrokes { text: "escape" },
+        settle_dialog_body(false),
+        click("文档行：设计", id("sd-ins-doc-1")),
+        settle_dialog_body(true),
+        Step::ExpectState(Box::new({
+            let design_path = Rc::clone(&design_path);
+            move |_: &Studio, window: &Window, _: &App| {
+                assert_eq!(
+                    dialog_path_text(window),
+                    path_of(&design_path).display().to_string(),
+                    "design.md 弹窗路径行应指向真实文件绝对路径"
+                );
+                assert!(
+                    page_text(window).contains(FIX_NONROOT_DESIGN_MARK),
+                    "design.md 弹窗正文应含夹具内容片段"
+                );
+            }
+        })),
+        Step::Snapshot("doc-dialog-nonroot-design"),
+        Step::Keystrokes { text: "escape" },
+        settle_dialog_body(false),
+        click("分段：AC 证据", segment("sd-view-seg", 1)),
+        settle_when("证据视图收敛", |_, window: &Window, _| {
+            window.try_find(ElementId::from("sd-ev-goal-0")).is_some()
+        }),
+        click("证据 chip：任务产物截图", id("sd-ev-chip-0-0-0-0")),
+        settle_dialog_body(true),
+        Step::ExpectState(Box::new({
+            let evidence_path = Rc::clone(&evidence_path);
+            move |_: &Studio, window: &Window, _: &App| {
+                assert_eq!(
+                    dialog_path_text(window),
+                    path_of(&evidence_path).display().to_string(),
+                    "证据产物弹窗路径行应指向真实文件绝对路径"
+                );
+            }
+        })),
+        Step::Snapshot("doc-dialog-nonroot-evidence"),
+        Step::Act {
+            describe: "还原共享项目行 forge_dir 默认锚",
+            action: Box::new(|_, _, _| {
+                fixtures::restore_default_forge_dir(&catalog::forge_home());
+            }),
+        },
+    ]);
+    Scenario {
+        ignored: false,
+        name: "doc-dialog-nonroot",
+        size: Size {
+            width: px(1600.),
+            height: px(900.),
+        },
+        steps,
+    }
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![
         doc_dialog_scenario(),
         doc_dialog_single_scenario(),
+        product_tree_scenario(),
+        doc_dialog_nonroot_scenario(),
     ]
 }
