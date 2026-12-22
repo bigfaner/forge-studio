@@ -113,9 +113,11 @@ pub struct RoadmapNode {
     pub milestones: Vec<MilestoneNode>,
 }
 
-/// 左树读面模型（内核无关）：三区数据。
+/// 左树读面模型（内核无关）：三区数据 + 读失败标记（页面层折叠内核读 `Result` 得出；
+/// 失败态与空数据互斥可辨）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TreeRailModel {
+    pub read_failed: bool,
     pub overview_pending: u64,
     pub overview_specs: u64,
     pub ledger_open: u64,

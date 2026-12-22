@@ -493,7 +493,13 @@ impl OverviewPage {
         let reader = Arc::clone(&self.reader);
         let project_key = self.project_key.clone();
         cx.spawn(async move |_, cx| {
-            let model = load_tree_rail(&reader, &project_key, stderr_diag_sink());
+            let model =
+                load_tree_rail(&reader, &project_key, stderr_diag_sink()).unwrap_or_else(|_| {
+                    TreeRailModel {
+                        read_failed: true,
+                        ..TreeRailModel::default()
+                    }
+                });
             rail.update(cx, |rail, cx| rail.set_model(model, cx)).ok();
         })
         .detach();

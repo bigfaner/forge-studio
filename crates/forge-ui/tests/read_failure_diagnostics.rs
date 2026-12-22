@@ -147,9 +147,20 @@ fn project_list_degradation_records_structured_diagnostic() {
 fn tree_rail_degradation_records_structured_diagnostic() {
     let (sink, lines) = capturing_sink();
 
-    let model = load_tree_rail(&fail_reader(), "diag-c", &sink);
-
-    assert_eq!(model, TreeRailModel::default(), "降级仍返回默认模型");
+    let model = load_tree_rail(&fail_reader(), "diag-c", &sink).expect_err("失败不再吞错");
+    assert_ne!(
+        TreeRailModel {
+            read_failed: true,
+            ..TreeRailModel::default()
+        },
+        TreeRailModel::default(),
+        "读失败折叠态与默认空树可分"
+    );
+    assert_eq!(
+        model.code(),
+        "ERR_STUDIO_READ_INPUT_INVALID",
+        "Err 仍携带 typed 错误码"
+    );
     let diagnostics = captured(&lines);
     assert_eq!(diagnostics.len(), 1, "恰一条诊断：{diagnostics:?}");
     let line = &diagnostics[0];
@@ -289,11 +300,16 @@ fn success_path_records_no_diagnostic() {
 
     let counts = load_shell_counts(root.path(), &reader, &sink);
     let rows = list_projects(root.path(), &reader, &sink);
-    let model = load_tree_rail(&reader, "diag-ok", &sink);
+    let model = load_tree_rail(&reader, "diag-ok", &sink).expect("空项目树合法");
 
     assert!(counts.counts.slots > 0, "成功路径正常出数");
     assert_eq!(rows.len(), 1);
-    assert_eq!(model, TreeRailModel::default(), "空项目树合法");
+    assert!(!model.read_failed, "成功路径不带失败标记");
+    assert_eq!(
+        model,
+        TreeRailModel::default(),
+        "空项目树合法且等于默认模型"
+    );
     assert!(
         captured(&lines).is_empty(),
         "成功路径不输出诊断：{:?}",

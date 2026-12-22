@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use forge_dispatch::studio_read::{ProjectTree, ProjectTreeInput};
+use forge_dispatch::studio_read::{ProjectTree, ProjectTreeInput, ReadError};
 
 use crate::common::wire::{
     MilestoneNode, RoadmapNode, SpecNode, TreeRailModel, TreeRowKey, TreeStatus,
@@ -46,14 +46,13 @@ pub fn nav_target(key: &TreeRowKey) -> Option<NavTarget> {
     }
 }
 
-/// 读面单一入口：任一失败按默认值收敛（左树只装饰，不阻断首屏），
-/// 失败分支经 sink 记结构化诊断。
-#[must_use]
+/// 读面单一入口：失败不再吞错，返回 `Result` 由页面层折叠成 `read_failed` 标记
+/// （空数据与读失败在模型上可分），失败分支经 sink 记结构化诊断。
 pub fn load_tree_rail(
     reader: &SharedReader,
     project_key: &str,
     sink: &ReadDiagSink,
-) -> TreeRailModel {
+) -> Result<TreeRailModel, ReadError> {
     let input = ProjectTreeInput {
         project_key: project_key.to_owned(),
     };
@@ -66,9 +65,9 @@ pub fn load_tree_rail(
                 error.code(),
                 &error.to_string(),
             );
-            TreeRailModel::default()
+            Err(error)
         },
-        |tree| tree_rail_model_of(&tree),
+        |tree| Ok(tree_rail_model_of(&tree)),
     )
 }
 
@@ -117,6 +116,7 @@ fn model_of(tree: &ProjectTree) -> TreeRailModel {
             .collect::<Vec<_>>(),
     );
     TreeRailModel {
+        read_failed: false,
         overview_pending,
         overview_specs: tree.spec_total,
         ledger_open: tree.open_bug_count,
@@ -278,7 +278,8 @@ mod tests {
         let root = tempfile::tempdir().expect("临时根");
         fixture(root.path());
 
-        let model = load_tree_rail(&reader_of(root.path()), "proj-a", stderr_diag_sink());
+        let model = load_tree_rail(&reader_of(root.path()), "proj-a", stderr_diag_sink())
+            .expect("读树成功");
         assert_eq!(model.roadmaps.len(), 2, "两条 roadmap 三级树");
         let roadmap_a = model
             .roadmaps
@@ -331,7 +332,8 @@ mod tests {
             )
             .expect("流转 spec");
 
-        let model = load_tree_rail(&reader_of(root.path()), "proj-a", stderr_diag_sink());
+        let model = load_tree_rail(&reader_of(root.path()), "proj-a", stderr_diag_sink())
+            .expect("读树成功");
         let ms = &model
             .roadmaps
             .iter()
@@ -385,7 +387,8 @@ mod tests {
         )
         .expect("记 bug");
 
-        let model = load_tree_rail(&reader_of(root.path()), "proj-a", stderr_diag_sink());
+        let model = load_tree_rail(&reader_of(root.path()), "proj-a", stderr_diag_sink())
+            .expect("读树成功");
         assert_eq!(model.ledger_open, 1);
         assert_eq!(model.ledger_total, 1);
     }
@@ -394,18 +397,19 @@ mod tests {
     fn empty_database_yields_default_model() {
         let root = tempfile::tempdir().expect("临时根");
         forge_compose::open_forge_db(root.path(), &TestClock).expect("建库");
-        let model = load_tree_rail(&reader_of(root.path()), "proj-a", stderr_diag_sink());
+        let model = load_tree_rail(&reader_of(root.path()), "proj-a", stderr_diag_sink())
+            .expect("空库是合法读面");
         assert_eq!(model, TreeRailModel::default());
     }
 
     #[test]
-    fn missing_database_yields_default_model() {
+    fn missing_database_yields_read_failure() {
         let root = tempfile::tempdir().expect("临时根");
         let model = load_tree_rail(
             &reader_of(&root.path().join("none")),
             "proj-a",
             stderr_diag_sink(),
         );
-        assert_eq!(model, TreeRailModel::default());
+        assert!(model.is_err(), "库缺失不再吞错为默认模型");
     }
 }

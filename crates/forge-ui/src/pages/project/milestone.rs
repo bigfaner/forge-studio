@@ -233,7 +233,13 @@ impl MilestonePage {
         let project_key = self.project_key.clone();
         let milestone_id = self.state.milestone_id.clone();
         cx.spawn(async move |_, cx| {
-            let model = load_tree_rail(&reader, &project_key, stderr_diag_sink());
+            let model =
+                load_tree_rail(&reader, &project_key, stderr_diag_sink()).unwrap_or_else(|_| {
+                    TreeRailModel {
+                        read_failed: true,
+                        ..TreeRailModel::default()
+                    }
+                });
             let seq = milestone_seq(&model, &milestone_id);
             let mut loaded = None;
             let mut failure = None;

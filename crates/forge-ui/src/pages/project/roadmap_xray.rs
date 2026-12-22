@@ -633,7 +633,13 @@ impl RoadmapXrayPage {
         let reader = Arc::clone(&self.reader);
         let project_key = self.project_key.clone();
         cx.spawn(async move |_, cx| {
-            let model = load_tree_rail(&reader, &project_key, stderr_diag_sink());
+            let model =
+                load_tree_rail(&reader, &project_key, stderr_diag_sink()).unwrap_or_else(|_| {
+                    TreeRailModel {
+                        read_failed: true,
+                        ..TreeRailModel::default()
+                    }
+                });
             rail.update(cx, |rail, cx| rail.set_model(model, cx)).ok();
             let tree = match reader.project_tree(&forge_dispatch::studio_read::ProjectTreeInput {
                 project_key: project_key.clone(),

@@ -600,7 +600,13 @@ pub fn build(
         let load_key = project_key.clone();
         let load_reader = Arc::clone(&reader);
         cx.spawn(async move |_, cx| {
-            let model = load_tree_rail(&load_reader, &load_key, stderr_diag_sink());
+            let model =
+                load_tree_rail(&load_reader, &load_key, stderr_diag_sink()).unwrap_or_else(|_| {
+                    TreeRailModel {
+                        read_failed: true,
+                        ..TreeRailModel::default()
+                    }
+                });
             rail_weak
                 .update(cx, |rail, cx| rail.set_model(model, cx))
                 .ok();
