@@ -18,12 +18,9 @@ pub(crate) struct BackupBatch {
 }
 
 impl BackupBatch {
-    pub(crate) fn new(project_root: &Path, agent: Agent, now_utc: DateTime<Utc>) -> Self {
+    pub(crate) fn new(backup_base: &Path, agent: Agent, now_utc: DateTime<Utc>) -> Self {
         Self {
-            backup_root: project_root
-                .join(".forge")
-                .join("backup")
-                .join(agent.definition().identity.cli_name),
+            backup_root: backup_base.join(agent.definition().identity.cli_name),
             timestamp: now_utc.format("%Y-%m-%dT%H-%M-%SZ").to_string(),
             batch_dir: None,
         }
@@ -518,7 +515,11 @@ mod tests {
                 .ok_or("invalid time"),
         );
 
-        let mut b1 = BackupBatch::new(project.path(), Agent::Codex, now);
+        let mut b1 = BackupBatch::new(
+            &project.path().join(".forge").join("backup"),
+            Agent::Codex,
+            now,
+        );
         assert!(b1.created_dir().is_none());
         let d1 = must(b1.ensure_dir()).to_path_buf();
         assert_eq!(
@@ -533,7 +534,11 @@ mod tests {
         let dir_name = must(d1.file_name().ok_or("missing file_name")).to_string_lossy();
         assert!(!dir_name.contains(':'));
 
-        let mut b2 = BackupBatch::new(project.path(), Agent::Codex, now);
+        let mut b2 = BackupBatch::new(
+            &project.path().join(".forge").join("backup"),
+            Agent::Codex,
+            now,
+        );
         let d2 = must(b2.ensure_dir()).to_path_buf();
         assert_eq!(
             d2,
@@ -545,7 +550,11 @@ mod tests {
                 .join("2026-12-15T10-30-45Z-1")
         );
 
-        let mut b3 = BackupBatch::new(project.path(), Agent::Codex, now);
+        let mut b3 = BackupBatch::new(
+            &project.path().join(".forge").join("backup"),
+            Agent::Codex,
+            now,
+        );
         let d3 = must(b3.ensure_dir()).to_path_buf();
         assert_eq!(
             d3,
@@ -574,7 +583,11 @@ mod tests {
                 .single()
                 .ok_or("invalid time"),
         );
-        let mut batch = BackupBatch::new(root.path(), Agent::Antigravity, now);
+        let mut batch = BackupBatch::new(
+            &root.path().join(".forge").join("backup"),
+            Agent::Antigravity,
+            now,
+        );
         must(install_dir(
             &skill_dir,
             "grilling",

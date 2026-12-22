@@ -220,16 +220,20 @@ pub fn install_skill(
         SkillRef::Custom { name, files } => (*name, Cow::Borrowed(*files)),
     };
     let digest = tree_digest(&files);
-    let mut backup = (env.scope == Scope::Project)
-        .then(|| skill::BackupBatch::new(env.project_root, agent, env.now_utc));
+    let backup_base = if env.scope == Scope::Project {
+        env.project_root.join(".forge").join("backup")
+    } else {
+        env.home_root.join("backup")
+    };
+    let mut backup = skill::BackupBatch::new(&backup_base, agent, env.now_utc);
     let recover: BackupRecover<'_> = match skill {
         SkillRef::Builtin { .. } => Box::new(|swap_backup| {
             restore_unmanaged_from_backup(swap_backup, &skill_dir.join(name), &files)
         }),
         SkillRef::Custom { .. } => Box::new(|_| Ok(())),
     };
-    skill::install_tree_dir(&skill_dir, name, &files, backup.as_mut(), recover)?;
-    report_backup(backup.as_ref(), emit);
+    skill::install_tree_dir(&skill_dir, name, &files, Some(&mut backup), recover)?;
+    report_backup(Some(&backup), emit);
     emit(true, &format!("已安装技能：{name}"));
     Ok(InstalledDigest {
         rendered_sha256: digest,
@@ -604,18 +608,22 @@ fn install_assets(
         let tenets = render::render_method_text(definition, TENETS)?;
         block::install(agents_md, &tenets)?;
     }
-    let mut backup_batch = (env.scope == Scope::Project)
-        .then(|| skill::BackupBatch::new(env.project_root, agent, env.now_utc));
+    let backup_base = if env.scope == Scope::Project {
+        env.project_root.join(".forge").join("backup")
+    } else {
+        env.home_root.join("backup")
+    };
+    let mut backup_batch = skill::BackupBatch::new(&backup_base, agent, env.now_utc);
     for (name, content) in SKILLS {
         let files = render::render_skill_files(definition, content)?;
-        skill::install_dir(&paths.skill_dir, name, &files, backup_batch.as_mut())?;
+        skill::install_dir(&paths.skill_dir, name, &files, Some(&mut backup_batch))?;
     }
     for entry in custom.skills {
         skill::install_tree_dir(
             &paths.skill_dir,
             entry.name,
             entry.files,
-            backup_batch.as_mut(),
+            Some(&mut backup_batch),
             |_| Ok(()),
         )
         .map_err(|e| custom_asset_error("技能", entry.name, &e))?;
@@ -629,10 +637,7 @@ fn install_assets(
     }
     let hooks_outcome = hooks::install(agent, &paths.hooks_file, exe)?;
     report_hooks(&hooks_outcome, emit);
-    if let Some(backup_dir) = backup_batch
-        .as_ref()
-        .and_then(skill::BackupBatch::created_dir)
-    {
+    if let Some(backup_dir) = backup_batch.created_dir() {
         emit(true, &format!("已备份冲突技能到：{}", backup_dir.display()));
     }
     emit_install_hints(definition, env.scope, emit);
