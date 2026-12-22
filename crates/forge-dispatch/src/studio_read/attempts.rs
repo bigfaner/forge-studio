@@ -148,22 +148,22 @@ pub(crate) fn attempt_row(
     }
 }
 
-/// 尝试行集（未分页）：`attempt_id` = 事件 `entity_id`，`(created_at DESC, id DESC)` 固定排序。
+/// 尝试行集（未分页）：`attempt_id` = 事件 `entity_id`，`(created_at DESC, claimed_seq DESC)` 固定排序。
 pub(crate) fn attempt_rows(
     conn: &Connection,
     project_key: &str,
 ) -> Result<Vec<AttemptRow>, ReadError> {
     let events = attempt_events(conn, project_key)?;
-    let mut rows: Vec<AttemptRow> = crate::attempts::fold(&events)
+    let mut rows: Vec<(i64, AttemptRow)> = crate::attempts::fold(&events)
         .iter()
-        .map(|record| attempt_row(&events, record))
+        .map(|record| (record.claimed_seq, attempt_row(&events, record)))
         .collect();
     rows.sort_by(|a, b| {
-        b.created_at
-            .cmp(&a.created_at)
-            .then_with(|| b.attempt_id.cmp(&a.attempt_id))
+        b.1.created_at
+            .cmp(&a.1.created_at)
+            .then_with(|| b.0.cmp(&a.0))
     });
-    Ok(rows)
+    Ok(rows.into_iter().map(|(_, row)| row).collect())
 }
 
 pub fn list_attempts(

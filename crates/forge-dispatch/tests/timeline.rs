@@ -1,6 +1,6 @@
 //! `list_timeline` 三源合并集成测：真实临时库（spec + task-loop + forge-studio 三域同链），
 //! 经生产写径（SpecService 流转 / add_task 审计行 / EventLog 只追加）造三源数据，
-//! 断言归并排序稳定、同秒跨源 id 倒序、过滤生效、分页不重不漏、跨项目隔离。
+//! 断言归并排序稳定、同刻并列按插入序（ord）决胜而非 uuid 词序、过滤生效、分页不重不漏、跨项目隔离。
 
 #![expect(clippy::expect_used, reason = "集成测试夹具：expect 失败即测试失败")]
 
@@ -205,7 +205,7 @@ fn merges_three_sources_in_desc_order_with_total() {
     assert!(
         rows.windows(2)
             .all(|pair| newest_first(&pair[0], &pair[1]).is_le()),
-        "全行集按 (created_at DESC, id DESC) 稳定排序"
+        "全行集按 (created_at DESC, ord DESC) 稳定排序"
     );
 
     let labels: Vec<(&str, &str)> = rows
@@ -249,7 +249,7 @@ fn merges_three_sources_in_desc_order_with_total() {
 }
 
 #[test]
-fn same_instant_cross_source_rows_tiebreak_by_id_desc() {
+fn same_instant_cross_source_rows_tiebreak_by_insertion_order() {
     let h = Harness::new();
     h.seed_task_record(KEY, "同秒任务", 6);
     h.seed_dispatch_events();
@@ -277,9 +277,19 @@ fn same_instant_cross_source_rows_tiebreak_by_id_desc() {
         "同秒行跨 dispatch / task-record / spec 三源"
     );
     assert!(
-        same_instant[0].id > same_instant[1].id && same_instant[1].id > same_instant[2].id,
-        "同秒按 id 倒序：跨源 id 词表不同仅作 tiebreaker"
+        same_instant
+            .windows(2)
+            .all(|pair| pair[0].ord >= pair[1].ord),
+        "同刻并列按插入序 ord 倒序决胜，uuid 词序不参与"
     );
+    let reread = h.all_rows(KEY);
+    let same_ids: Vec<&str> = same_instant.iter().map(|r| r.id.as_str()).collect();
+    let reread_ids: Vec<&str> = reread
+        .iter()
+        .filter(|r| same_ids.contains(&r.id.as_str()))
+        .map(|r| r.id.as_str())
+        .collect();
+    assert_eq!(same_ids, reread_ids, "同刻并列序跨读取稳定");
 }
 
 #[test]
@@ -417,7 +427,7 @@ fn audit_face_excludes_spec_transitions_and_keeps_task_and_dispatch_rows() {
             .rows
             .windows(2)
             .all(|pair| newest_first(&pair[0], &pair[1]).is_le()),
-        "审计面同 (created_at DESC, id DESC) 排序"
+        "审计面同 (created_at DESC, ord DESC) 排序"
     );
 
     let one_row = list_audit(&guard, KEY, 1, 1).expect("audit offset page");
@@ -428,7 +438,7 @@ fn audit_face_excludes_spec_transitions_and_keeps_task_and_dispatch_rows() {
 }
 
 #[test]
-fn audit_face_same_instant_cross_source_rows_tiebreak_by_id_desc() {
+fn audit_face_same_instant_rows_tiebreak_by_insertion_order() {
     let h = Harness::new();
     h.seed_task_record(KEY, "同秒审计任务", 6);
     h.seed_dispatch_events();
@@ -447,8 +457,8 @@ fn audit_face_same_instant_cross_source_rows_tiebreak_by_id_desc() {
         .collect();
     assert_eq!(same_instant.len(), 2, "同秒任务与调度记录都入审计面");
     assert!(
-        same_instant[0].id > same_instant[1].id,
-        "同刻跨源按 id 倒序稳定 tiebreak"
+        same_instant[0].ord > same_instant[1].ord,
+        "同刻跨源按插入序 ord 倒序稳定 tiebreak，uuid 词序不参与"
     );
 }
 
@@ -500,7 +510,7 @@ fn timeline_rows_carry_written_actor_for_task_records_and_none_elsewhere() {
 fn newest_first(a: &TimelineRow, b: &TimelineRow) -> std::cmp::Ordering {
     b.created_at
         .cmp(&a.created_at)
-        .then_with(|| b.id.cmp(&a.id))
+        .then_with(|| b.ord.cmp(&a.ord))
 }
 
 fn total_usize(total: u64) -> usize {
@@ -561,7 +571,7 @@ fn dispatch_source_query_hits_timeline_index_and_merges_two_sources_sorted() {
         timeline_rows
             .windows(2)
             .all(|pair| newest_first(&pair[0], &pair[1]).is_le()),
-        "list_timeline 三源合并按 (created_at DESC, id DESC) 排序"
+        "list_timeline 三源合并按 (created_at DESC, ord DESC) 排序"
     );
 
     let guard = h.shared.lock().expect("lock shared conn");
@@ -578,6 +588,6 @@ fn dispatch_source_query_hits_timeline_index_and_merges_two_sources_sorted() {
             .rows
             .windows(2)
             .all(|pair| newest_first(&pair[0], &pair[1]).is_le()),
-        "list_audit 两源合并按 (created_at DESC, id DESC) 排序"
+        "list_audit 两源合并按 (created_at DESC, ord DESC) 排序"
     );
 }

@@ -464,8 +464,8 @@ fn settle(
             evidence_debt: None,
             checkout_root: checkout_root.map(|root| root.to_str().expect("utf8 root")),
             session_id: Some(SESSION),
-        key_decisions: &[],
-         notes: None,
+            key_decisions: &[],
+            notes: None,
         },
     )
     .expect("submit fixture task");
@@ -496,8 +496,8 @@ fn settle_blocked(shared: &forge_db::SharedConn, clock: &FixedClock, slug: &str,
             evidence_debt: None,
             checkout_root: None,
             session_id: Some(SESSION),
-        key_decisions: &[],
-         notes: None,
+            key_decisions: &[],
+            notes: None,
         },
     )
     .expect("blocked submit fixture task");
@@ -2382,4 +2382,196 @@ fn bug_search_parity_with_kernel_matches_search() {
         .expect("reader bug_list 非 ASCII 大写检索");
     assert_eq!(non_ascii.total, 1, "非 ASCII 大写检索词命中小写列值");
     assert_eq!(non_ascii.cards[0].row.id, fx.wildcard1);
+}
+
+/// 同刻并列负向用例（spec 组）：两 spec created_at 相同、UUID 字典序与写入序刻意相反，
+/// spec_cards 与 project_tree 的并列序按 rowid（写入序）决胜；交换 uuid 后结果序不变。
+/// uuid 由直插控制（写径不露 id），沿本文件既有直插先例。
+fn seed_tie_spec(conn: &rusqlite::Connection, slug: &str, id: &str, created_at: &str) {
+    conn.execute(
+        "INSERT INTO spec_specs (id, slug, title, spec_status, tiers_json, project_key, created_at, updated_at)
+         VALUES (?1, ?2, ?2, 'draft', '[]', ?3, ?4, ?4)",
+        rusqlite::params![id, slug, KEY, created_at],
+    )
+    .expect("seed tie spec row");
+}
+
+#[test]
+fn spec_cards_and_tree_same_instant_order_survives_uuid_swap() {
+    let created_at = "2026-06-01T12:00:00.000Z";
+    let tie_early = "tie-spec-early";
+    let tie_late = "tie-spec-late";
+    // 两轮 uuid 互换：先插大词序 uuid、后插小词序 uuid 与其镜像——
+    // rowid 决胜两轮同序（后插在前），uuid 词序决胜则两轮结果相反。
+    let uuid_pairs = [
+        (
+            "ffffffff-0000-0000-0000-000000000001",
+            "00000000-ffff-ffff-ffff-ffffffffffff",
+        ),
+        (
+            "00000000-ffff-ffff-ffff-ffffffffffff",
+            "ffffffff-0000-0000-0000-000000000001",
+        ),
+    ];
+    for (early_id, late_id) in uuid_pairs {
+        let fx = fixture();
+        {
+            let conn = lock(&fx.shared);
+            seed_tie_spec(&conn, tie_early, early_id, created_at);
+            seed_tie_spec(&conn, tie_late, late_id, created_at);
+        }
+
+        let page = fx
+            .reader
+            .spec_cards(&SpecCardsInput {
+                project_key: KEY.to_owned(),
+                milestone_id: None,
+                offset: 0,
+                limit: u64::MAX,
+            })
+            .expect("spec_cards");
+        let positions = |needle: &str| {
+            page.rows
+                .iter()
+                .position(|card| card.slug == needle)
+                .expect("tie spec in page")
+        };
+        assert!(
+            positions(tie_late) < positions(tie_early),
+            "spec_cards 同刻并列按写入序（后插在前）：{early_id} / {late_id}"
+        );
+
+        let tree = fx
+            .reader
+            .project_tree(&ProjectTreeInput {
+                project_key: KEY.to_owned(),
+            })
+            .expect("project_tree");
+        let tree_positions = |needle: &str| {
+            tree.standalone_specs
+                .iter()
+                .position(|spec| spec.slug == needle)
+                .expect("tie spec in tree")
+        };
+        assert!(
+            tree_positions(tie_late) < tree_positions(tie_early),
+            "左树 spec 同刻并列按写入序（后插在前）：{early_id} / {late_id}"
+        );
+    }
+}
+
+/// 同刻并列负向用例（attempt 组）：两 attempt.claimed 同刻、entity_id（uuid）与
+/// 写入序刻意相反，尝试行并列序按 claim 事件 seq 决胜；交换 uuid 后结果序不变。
+#[test]
+fn attempts_same_instant_order_survives_uuid_swap() {
+    let created_at = "2026-06-01T13:00:00.000Z";
+    let payload = |task_id: &str| {
+        format!(
+            r#"{{"run_id":null,"task_id":"{task_id}","local_id":"01","attempt_seq":1,"expert":null}}"#
+        )
+    };
+    let uuid_pairs = [
+        (
+            "ffffffff-0000-0000-0000-000000000002",
+            "00000000-ffff-ffff-ffff-fffffffffffe",
+        ),
+        (
+            "00000000-ffff-ffff-ffff-fffffffffffe",
+            "ffffffff-0000-0000-0000-000000000002",
+        ),
+    ];
+    for (early_id, late_id) in uuid_pairs {
+        let fx = fixture();
+        {
+            let conn = lock(&fx.shared);
+            for (entity_id, task_id) in [(early_id, "task-tie-early"), (late_id, "task-tie-late")] {
+                conn.execute(
+                    "INSERT INTO dispatch_events (id, project_key, slug, stream, event_type, entity_id, session_id, payload_json, created_at)
+                     VALUES (?1, ?2, 'tie-attempt', 'attempt', 'attempt.claimed', ?3, NULL, ?4, ?5)",
+                    rusqlite::params![
+                        format!("id-{entity_id}"),
+                        KEY,
+                        entity_id,
+                        payload(task_id),
+                        created_at,
+                    ],
+                )
+                .expect("seed tie attempt event");
+            }
+        }
+
+        let page = fx
+            .reader
+            .list_attempts(&AttemptPageInput {
+                project_key: KEY.to_owned(),
+                offset: 0,
+                limit: u64::MAX,
+            })
+            .expect("list_attempts");
+        let positions = |needle: &str| {
+            page.rows
+                .iter()
+                .position(|row| row.task_id == needle)
+                .expect("tie attempt row in page")
+        };
+        assert!(
+            positions("task-tie-late") < positions("task-tie-early"),
+            "尝试行同刻并列按 claim seq（后插在前）：{early_id} / {late_id}"
+        );
+    }
+}
+
+/// 同刻并列负向用例（bug 组）：两 bug created_at 相同、UUID 字典序与写入序刻意相反，
+/// bug 全表并列序按 rowid（写入序）决胜；交换 uuid 后结果序不变。
+#[test]
+fn bug_list_same_instant_order_survives_uuid_swap() {
+    let created_at = "2026-06-01T14:00:00.000Z";
+    let uuid_pairs = [
+        (
+            "ffffffff-0000-0000-0000-000000000003",
+            "00000000-ffff-ffff-ffff-fffffffffffffd",
+        ),
+        (
+            "00000000-ffff-ffff-ffff-fffffffffffffd",
+            "ffffffff-0000-0000-0000-000000000003",
+        ),
+    ];
+    for (early_id, late_id) in uuid_pairs {
+        let fx = fixture();
+        {
+            let conn = lock(&fx.shared);
+            for (bug_id, summary) in [(early_id, "同刻早录"), (late_id, "同刻晚录")] {
+                conn.execute(
+                    "INSERT INTO project_bugs (id, project_key, summary, bug_desc, trigger_desc, expected, actual, bug_status, container_slug, reporter, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, '同刻决胜夹具描述', '同刻决胜夹具触发', '同刻决胜夹具预期', '同刻决胜夹具实际', 'open', 'tie-bug', 'tester', ?4, ?4)",
+                    rusqlite::params![bug_id, KEY, summary, created_at],
+                )
+                .expect("seed tie bug row");
+            }
+        }
+
+        let page = fx
+            .reader
+            .bug_list(&ListBugsInput {
+                project_key: KEY.to_owned(),
+                status: vec![],
+                search: None,
+                error_types: vec![],
+                recurrence_only: None,
+                sort: BugSort::Active,
+                offset: 0,
+                limit: Some(100),
+            })
+            .expect("bug_list");
+        let positions = |needle: &str| {
+            page.cards
+                .iter()
+                .position(|card| card.row.id == needle)
+                .expect("tie bug in page")
+        };
+        assert!(
+            positions(late_id) < positions(early_id),
+            "bug 全表同刻并列按写入序（后插在前）：{early_id} / {late_id}"
+        );
+    }
 }

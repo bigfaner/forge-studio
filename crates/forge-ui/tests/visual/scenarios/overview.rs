@@ -406,8 +406,8 @@ fn build_active_fixture() -> (String, String) {
         .expect("流转进行中走查任务");
     }
     // 审计第二列「-」形态锚：末尾追加一条 dispatch 事件（无 actor），并留出
-    // 毫秒级时间间隔——created_at 精度为毫秒，与上一条流转同毫秒会落到 id 决序，
-    // 审计读面按 (created_at DESC, id DESC) 取行，事件必须严格最新。
+    // 毫秒级时间间隔——created_at 精度为毫秒，同毫秒并列会落到插入序决序，
+    // 审计读面按 (created_at DESC, ord DESC) 取行，事件必须严格最新。
     std::thread::sleep(std::time::Duration::from_millis(5));
     EventLog::new(&guard, &WallClock)
         .append(&DispatchAppend {

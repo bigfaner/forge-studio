@@ -21,7 +21,7 @@ pub fn project_tree(conn: &Connection, project_key: &str) -> Result<ProjectTree,
         spec_rank(&a.status)
             .cmp(&spec_rank(&b.status))
             .then_with(|| b.created_at.cmp(&a.created_at))
-            .then_with(|| b.id.cmp(&a.id))
+            .then_with(|| b.ord.cmp(&a.ord))
     });
     let ac_totals = spec_ac_totals(conn, project_key, &specs)?;
 
@@ -143,6 +143,8 @@ struct SpecMeta {
     status: String,
     milestone_id: Option<String>,
     created_at: String,
+    /// 插入序决胜键（rowid）：同刻并列时按写入序稳定，UUID id 无序禁作决胜。
+    ord: i64,
 }
 
 fn load_roadmaps(conn: &Connection, project_key: &str) -> Result<Vec<RoadmapMeta>, ReadError> {
@@ -185,7 +187,7 @@ fn load_milestones(conn: &Connection, project_key: &str) -> Result<Vec<Milestone
 
 fn load_specs(conn: &Connection, project_key: &str) -> Result<Vec<SpecMeta>, ReadError> {
     let mut statement = conn.prepare(
-        "SELECT id, slug, spec_status, milestone_id, created_at FROM spec_specs
+        "SELECT id, slug, spec_status, milestone_id, created_at, rowid FROM spec_specs
          WHERE project_key = ?1",
     )?;
     let rows = statement
@@ -196,6 +198,7 @@ fn load_specs(conn: &Connection, project_key: &str) -> Result<Vec<SpecMeta>, Rea
                 status: row.get(2)?,
                 milestone_id: row.get(3)?,
                 created_at: row.get(4)?,
+                ord: row.get(5)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;

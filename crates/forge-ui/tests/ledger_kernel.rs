@@ -381,3 +381,25 @@ fn bug_detail_opens_once_and_caches_per_bug() {
     );
     assert_eq!(page_root.length, kernel_root.length);
 }
+
+/// 同刻并列回归锚（bug 组）：夹具 22 张 bug 全部同刻（FixClock）经宿主 record_bug
+/// 写径落库，uuid 词序与插入序无关联；全表并列序必须按写入序（后录在前，rowid 决胜），
+/// uuid 词序参与决胜即在本夹具上翻车。同刻受控 uuid 交换的确定性负向用例在
+/// forge-dispatch tests/studio_read.rs（写径不露 id，直插先例在该文件）。
+#[test]
+fn bug_list_same_instant_keeps_insertion_order_not_uuid_lex() {
+    let env = FixtureEnv::create();
+    let recorded = fx_bug_types_20(&env);
+
+    let listed: Vec<String> = bugs_of(&env, FIX_PROJECT_KEY)
+        .cards
+        .iter()
+        .map(|card| card.row.id.clone())
+        .collect();
+    let mut expected = recorded.clone();
+    expected.reverse();
+    assert_eq!(
+        listed, expected,
+        "同刻并列按写入序（后录在前），uuid 词序不参与决胜"
+    );
+}

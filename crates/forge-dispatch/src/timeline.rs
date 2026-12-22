@@ -1,6 +1,6 @@
 //! 过程事件流读面：`list_timeline` 三源（dispatch_events 六流 + task_records +
 //! 规格流转——第三源行集由 forge-spec 前置读面注入），`list_audit` 只收 task_records 与 dispatch 事件；
-//! 过滤、`(created_at DESC, id DESC)` 归并排序与 offset/limit 窗口由内核承担。
+//! 过滤、`(created_at DESC, ord DESC)` 归并排序与 offset/limit 窗口由内核承担。
 
 use forge_spec::service::ProjectTransitionRow;
 use rusqlite::{Connection, params};
@@ -34,6 +34,8 @@ impl TimelineFilter {
 pub struct TimelineRow {
     pub created_at: String,
     pub id: String,
+    /// 插入序决胜键：dispatch 取 `seq`、task_record 取 `rowid`、spec 流转取注入清单位序。
+    pub ord: u64,
     pub source: TimelineStream,
     pub stream_label: String,
     pub kind: String,
@@ -51,11 +53,11 @@ pub struct TimelinePage {
 /// 两 SQL 源合并查询正本；导出供集成测跑 `EXPLAIN QUERY PLAN` 取证（索引命中）。
 pub const SQL_DISPATCH_AND_TASK_RECORDS: &str = "
 SELECT e.created_at, e.id, e.stream, e.event_type,
-       COALESCE(e.slug, e.entity_id, e.id), '', '', NULL, NULL
+       COALESCE(e.slug, e.entity_id, e.id), '', '', NULL, NULL, e.seq
 FROM dispatch_events e
 WHERE e.project_key = ?1
 UNION ALL
-SELECT r.created_at, r.id, 'task-record', r.verb, t.title, r.from_status, r.to_status, NULL, r.actor
+SELECT r.created_at, r.id, 'task-record', r.verb, t.title, r.from_status, r.to_status, NULL, r.actor, r.rowid
 FROM task_records r
 JOIN task_tasks t ON t.id = r.task_id
 WHERE t.project_key = ?1";
@@ -117,6 +119,9 @@ fn query_two_sql_sources(
             Ok(TimelineRow {
                 created_at: row.get(0)?,
                 id: row.get(1)?,
+                ord: row
+                    .get::<_, i64>(9)
+                    .map_or(0, |raw| u64::try_from(raw).unwrap_or(0)),
                 source,
                 stream_label,
                 kind,
@@ -132,16 +137,20 @@ fn query_two_sql_sources(
 fn spec_source_rows(
     transitions: &[ProjectTransitionRow],
 ) -> impl Iterator<Item = TimelineRow> + '_ {
-    transitions.iter().map(|t| TimelineRow {
-        created_at: t.created_at.clone(),
-        id: t.id.clone(),
-        source: TimelineStream::SpecTransition,
-        stream_label: "spec".to_owned(),
-        kind: format!("{}→{}", dash_if_blank(&t.from_status), t.to_status),
-        title: t.title.clone(),
-        ref_path: None,
-        actor: None,
-    })
+    transitions
+        .iter()
+        .enumerate()
+        .map(|(index, t)| TimelineRow {
+            created_at: t.created_at.clone(),
+            id: t.id.clone(),
+            ord: u64::try_from(transitions.len() - 1 - index).unwrap_or(0),
+            source: TimelineStream::SpecTransition,
+            stream_label: "spec".to_owned(),
+            kind: format!("{}→{}", dash_if_blank(&t.from_status), t.to_status),
+            title: t.title.clone(),
+            ref_path: None,
+            actor: None,
+        })
 }
 
 fn kind_from_statuses(kind_base: &str, from_status: &str, to_status: &str) -> String {
@@ -159,7 +168,7 @@ fn dash_if_blank(status: &str) -> &str {
 fn newest_first(a: &TimelineRow, b: &TimelineRow) -> std::cmp::Ordering {
     b.created_at
         .cmp(&a.created_at)
-        .then_with(|| b.id.cmp(&a.id))
+        .then_with(|| b.ord.cmp(&a.ord))
 }
 
 /// 分页窗口与 bug-ledger `page_window` 同口径：offset 夹到 [0, total]，limit 截到余量，超界 = 空页。

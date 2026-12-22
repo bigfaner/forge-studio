@@ -19,7 +19,7 @@ pub fn spec_cards(
         spec_rank(&a.status)
             .cmp(&spec_rank(&b.status))
             .then_with(|| b.created_at.cmp(&a.created_at))
-            .then_with(|| b.id.cmp(&a.id))
+            .then_with(|| b.ord.cmp(&a.ord))
     });
     let total = rows.len();
     let (start, count) = page_window(total, offset, limit);
@@ -37,6 +37,8 @@ struct SpecRow {
     title: String,
     status: String,
     created_at: String,
+    /// 插入序决胜键（rowid）：同刻并列时按写入序稳定，UUID id 无序禁作决胜。
+    ord: i64,
     roadmap_slug: Option<String>,
     milestone_title: Option<String>,
 }
@@ -48,14 +50,14 @@ fn load_spec_rows(
 ) -> Result<Vec<SpecRow>, ReadError> {
     let sql = match milestone_id {
         Some(_) => {
-            "SELECT s.id, s.slug, s.title, s.spec_status, s.created_at, m.title, r.slug
+            "SELECT s.id, s.slug, s.title, s.spec_status, s.created_at, m.title, r.slug, s.rowid
              FROM spec_specs s
              LEFT JOIN spec_milestones m ON m.id = s.milestone_id
              LEFT JOIN spec_roadmaps r ON r.id = m.roadmap_id
              WHERE s.project_key = ?1 AND s.milestone_id = ?2"
         }
         None => {
-            "SELECT s.id, s.slug, s.title, s.spec_status, s.created_at, m.title, r.slug
+            "SELECT s.id, s.slug, s.title, s.spec_status, s.created_at, m.title, r.slug, s.rowid
              FROM spec_specs s
              LEFT JOIN spec_milestones m ON m.id = s.milestone_id
              LEFT JOIN spec_roadmaps r ON r.id = m.roadmap_id
@@ -72,6 +74,7 @@ fn load_spec_rows(
             created_at: row.get(4)?,
             milestone_title: row.get(5)?,
             roadmap_slug: row.get(6)?,
+            ord: row.get(7)?,
         })
     };
     let rows = match milestone_id {
