@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use forge_dispatch::studio_read::{RoadmapXray, RoadmapXrayInput};
+use forge_dispatch::studio_read::{
+    AcNode, MilestoneXray, RoadmapHead, RoadmapXray, RoadmapXrayInput, SpecXray, TaskXray,
+};
 
 pub use crate::common::highlight::EdgeStatus;
 use crate::common::highlight::{Edge, Kinship, NodeId};
@@ -192,12 +194,7 @@ pub fn assemble(data: &RoadmapXray) -> XrayGraph {
     }
 
     for (spec_index, spec) in data.specs.iter().enumerate() {
-        let ac_index_of: HashMap<&str, usize> = spec
-            .acs
-            .iter()
-            .enumerate()
-            .map(|(index, ac)| (ac.id.as_str(), index))
-            .collect();
+        let ac_index_of = ac_index_of(&spec.acs);
         for (task_index, task) in data.tasks.iter().enumerate() {
             if task.slug != spec.slug {
                 continue;
@@ -219,6 +216,73 @@ pub fn assemble(data: &RoadmapXray) -> XrayGraph {
         edges,
         kinship: Kinship::new(parent_of),
     }
+}
+
+/// 节点卡 AC 行读面：行标识为卡内 1 起序号，不携带 uuid。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AcRowFace {
+    pub ordinal: usize,
+    pub text: String,
+}
+
+/// Task 卡对齐 AC 行读面：`ac_ids` 经 `ac_index_of` 解析为对齐 AC 的序号与
+/// 文本；悬空引用两字段均为 `None` 而非 uuid。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AlignedAcFace {
+    pub ordinal: Option<usize>,
+    pub text: Option<String>,
+}
+
+#[must_use]
+pub fn ac_index_of(acs: &[AcNode]) -> HashMap<&str, usize> {
+    acs.iter()
+        .enumerate()
+        .map(|(index, ac)| (ac.id.as_str(), index))
+        .collect()
+}
+
+fn ac_rows<'a>(texts: impl IntoIterator<Item = &'a str>) -> Vec<AcRowFace> {
+    texts
+        .into_iter()
+        .enumerate()
+        .map(|(index, text)| AcRowFace {
+            ordinal: index + 1,
+            text: text.to_owned(),
+        })
+        .collect()
+}
+
+#[must_use]
+pub fn product_ac_rows(head: &RoadmapHead) -> Vec<AcRowFace> {
+    ac_rows(head.product_acs.iter().map(|ac| ac.text.as_str()))
+}
+
+#[must_use]
+pub fn milestone_ac_rows(milestone: &MilestoneXray) -> Vec<AcRowFace> {
+    ac_rows(milestone.module_acs.iter().map(|ac| ac.text.as_str()))
+}
+
+#[must_use]
+pub fn spec_ac_rows(spec: &SpecXray) -> Vec<AcRowFace> {
+    ac_rows(spec.acs.iter().map(|ac| ac.text.as_str()))
+}
+
+#[must_use]
+pub fn task_ac_rows(spec: &SpecXray, task: &TaskXray) -> Vec<AlignedAcFace> {
+    let index_of = ac_index_of(&spec.acs);
+    task.ac_ids
+        .iter()
+        .map(|ac_id| match index_of.get(ac_id.as_str()) {
+            Some(&index) => AlignedAcFace {
+                ordinal: Some(index + 1),
+                text: Some(spec.acs[index].text.clone()),
+            },
+            None => AlignedAcFace {
+                ordinal: None,
+                text: None,
+            },
+        })
+        .collect()
 }
 
 #[must_use]

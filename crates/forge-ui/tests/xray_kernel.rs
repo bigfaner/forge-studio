@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, TimeZone, Utc};
 use fixtures::{FIX_PROJECT_KEY, FixtureEnv};
-use forge_dispatch::studio_read::SqliteStudioReader;
+use forge_dispatch::studio_read::{SpecXray, SqliteStudioReader, TaskXray};
 use forge_infra::ports::Clock;
 use forge_spec::machines::SpecStatus;
 use forge_spec::milestone::{AcEntryInput, CreateMilestoneInput};
@@ -33,8 +33,9 @@ use forge_ui::SharedReader;
 use forge_ui::common::highlight::{NodeClass, highlight};
 use forge_ui::pages::project::milestone_data::{load_milestone_view, module_ac_node, spec_node};
 use forge_ui::pages::project::xray_data::{
-    XrayGraph, load_xray_graph, milestone_card, module_ac_row, product_ac_row, roadmap_card,
-    spec_ac_row, spec_card, task_card,
+    AlignedAcFace, XrayGraph, load_xray_graph, milestone_ac_rows, milestone_card, module_ac_row,
+    product_ac_row, product_ac_rows, roadmap_card, spec_ac_row, spec_ac_rows, spec_card,
+    task_ac_rows, task_card,
 };
 use support::RecordingReader;
 
@@ -479,4 +480,95 @@ fn milestone_edges_are_module_acs_cross_spec_slugs() {
     let mut expected = expected;
     expected.sort_unstable();
     assert_eq!(actual, expected, "边集端点恰为 module_acs × spec_slugs");
+}
+
+/// 任意 36 字符窗口呈 8-4-4-4-12 十六进制段即视为 uuid。
+fn contains_uuid(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    (0..chars.len().saturating_sub(35)).any(|start| {
+        let window: String = chars[start..start + 36].iter().collect();
+        let segments: Vec<&str> = window.split('-').collect();
+        segments.len() == 5
+            && segments
+                .iter()
+                .zip([8usize, 4, 4, 4, 12])
+                .all(|(segment, len)| {
+                    segment.len() == len && segment.chars().all(|c| c.is_ascii_hexdigit())
+                })
+    })
+}
+
+fn enhanced_spec(graph: &XrayGraph) -> &SpecXray {
+    graph
+        .data
+        .specs
+        .iter()
+        .find(|spec| spec.slug == SPEC_ENHANCED)
+        .expect("增强 Spec 在读模型返回体中")
+}
+
+#[test]
+fn ac_row_faces_show_ordinal_and_text_without_uuid() {
+    let built = fixture();
+    let graph = load(&built);
+    let data = &graph.data;
+
+    let product = product_ac_rows(&data.roadmap);
+    assert_eq!(
+        product.iter().map(|row| row.ordinal).collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+    assert_eq!(
+        product
+            .iter()
+            .map(|row| row.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["产品判据一", "产品判据二"]
+    );
+
+    let module = milestone_ac_rows(&data.milestones[0]);
+    assert_eq!(module.len(), 1);
+    assert_eq!(module[0].ordinal, 1);
+    assert_eq!(module[0].text, "模块判据一");
+
+    let spec = spec_ac_rows(enhanced_spec(&graph));
+    assert_eq!(spec.len(), 1);
+    assert_eq!(spec[0].ordinal, 1);
+
+    let dump = format!("{product:?}{module:?}{spec:?}");
+    assert!(!contains_uuid(&dump), "读面 AC 行不得携带 uuid");
+}
+
+#[test]
+fn task_ac_rows_resolve_aligned_text_and_dangling_yields_none() {
+    let built = fixture();
+    let graph = load(&built);
+    let spec = enhanced_spec(&graph);
+    let task = &graph.data.tasks[0];
+    assert_eq!(task.ac_ids.len(), 1, "夹具任务对齐到一条 Spec AC");
+
+    let rows = task_ac_rows(spec, task);
+    assert_eq!(
+        rows,
+        vec![AlignedAcFace {
+            ordinal: Some(1),
+            text: Some("模块判据一".to_owned())
+        }]
+    );
+
+    let dangling = TaskXray {
+        ac_ids: vec!["d1e2f3a4-1111-2222-3333-444455556666".to_owned()],
+        ..task.clone()
+    };
+    let rows = task_ac_rows(spec, &dangling);
+    assert_eq!(
+        rows,
+        vec![AlignedAcFace {
+            ordinal: None,
+            text: None
+        }],
+        "悬空引用解析为 None 而非 uuid"
+    );
+    let dump = format!("{rows:?}");
+    assert!(!contains_uuid(&dump), "悬空引用不得以 uuid 落读面");
 }
