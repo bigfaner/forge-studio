@@ -1,55 +1,73 @@
-use std::path::Path;
-
-use forge_agents::{AGENTS, ViewStatus};
+use forge_agents::ViewStatus;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-use gpui_kit::component::{ActiveTheme as _, IndexPath, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
     InteractiveElement as _, IntoElement, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement as _, Render, SharedString, Styled as _, TestSupportExt as _, Window, div, px,
+    ParentElement as _, Render, Styled as _, TestSupportExt as _, Window, div, px,
 };
 
 use crate::Studio;
 use crate::catalog;
-use crate::common::widgets::{self, MiniBadgeState, PillVariant};
+use crate::common::widgets::{self, PillVariant};
 use crate::pages::PageSeed;
 
-type AgentSelectState = SelectState<Vec<&'static str>>;
-
 #[derive(Clone, Debug, PartialEq)]
-pub struct HookEntryCard {
-    pub event_name: &'static str,
-    pub matcher: Option<&'static str>,
-    pub installed: Vec<Result<bool, String>>,
+pub struct AgentHooksCard {
+    pub display_name: &'static str,
+    pub hooks_file: String,
+    pub unavailable_reason: Option<String>,
+    pub entries: Vec<forge_agents::HookEntryView>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct HooksState {
-    pub selected_entry: Option<usize>,
-    pub preview_agent_ix: usize,
-    pub entries: Vec<HookEntryCard>,
+    pub agents: Vec<AgentHooksCard>,
+    pub selected_agent: Option<&'static str>,
+    pub selected_hook: Option<forge_agents::HookEntry>,
     pub panel: widgets::FloatingPanelState,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum HooksEvent {
-    SelectEntry(usize),
-    SetPreviewAgent(usize),
+    SelectAgent(Option<String>),
+    SelectHook(forge_agents::HookEntry),
     TogglePanel,
     CollapsePanel,
     MovePanel { dx: f32, dy: f32 },
 }
 
+#[must_use]
+pub fn hooks_agents(views: &[forge_agents::HookView]) -> Vec<AgentHooksCard> {
+    catalog::agent_display_names()
+        .iter()
+        .zip(views)
+        .map(|(name, view)| AgentHooksCard {
+            display_name: name,
+            hooks_file: view.hooks_file.display().to_string(),
+            unavailable_reason: match &view.status {
+                ViewStatus::Unavailable(reason) => Some(reason.clone()),
+                ViewStatus::Ready => None,
+            },
+            entries: view.entries.clone(),
+        })
+        .collect()
+}
+
 impl HooksState {
     #[must_use]
-    pub fn initial(entries: Vec<HookEntryCard>) -> Self {
+    pub fn initial(agents: Vec<AgentHooksCard>) -> Self {
+        let selected_agent = agents.first().map(|card| card.display_name);
+        let selected_hook = agents
+            .first()
+            .and_then(|card| card.entries.first())
+            .map(|entry| entry.entry);
         Self {
-            selected_entry: None,
-            preview_agent_ix: 0,
-            entries,
+            agents,
+            selected_agent,
+            selected_hook,
             panel: widgets::FloatingPanelState::docked(),
         }
     }
@@ -58,10 +76,16 @@ impl HooksState {
     pub fn apply(self, event: HooksEvent) -> Self {
         let mut state = self;
         match event {
-            HooksEvent::SelectEntry(index) => state.selected_entry = Some(index),
-            HooksEvent::SetPreviewAgent(index) => {
-                state.preview_agent_ix = if index < AGENTS.len() { index } else { 0 };
+            HooksEvent::SelectAgent(selection) => {
+                state.selected_agent = selection.and_then(|name| {
+                    state
+                        .agents
+                        .iter()
+                        .find(|card| card.display_name == name)
+                        .map(|card| card.display_name)
+                });
             }
+            HooksEvent::SelectHook(entry) => state.selected_hook = Some(entry),
             HooksEvent::TogglePanel => state.panel.collapsed = !state.panel.collapsed,
             HooksEvent::CollapsePanel => state.panel.collapsed = true,
             HooksEvent::MovePanel { dx, dy } => {
@@ -71,55 +95,55 @@ impl HooksState {
         }
         state
     }
+}
 
-    #[must_use]
-    pub fn active_entry(&self) -> usize {
-        self.selected_entry.unwrap_or(0)
+fn selected_card(state: &HooksState) -> Option<&AgentHooksCard> {
+    state
+        .agents
+        .iter()
+        .find(|card| Some(card.display_name) == state.selected_agent)
+}
+
+#[must_use]
+pub fn hook_options(state: &HooksState) -> &[forge_agents::HookEntryView] {
+    selected_card(state).map_or(&[], |card| &card.entries)
+}
+
+#[must_use]
+pub fn resolve_hook(state: &HooksState) -> Option<&forge_agents::HookEntryView> {
+    let card = selected_card(state)?;
+    card.entries
+        .iter()
+        .find(|entry| Some(entry.entry) == state.selected_hook)
+        .or_else(|| card.entries.first())
+}
+
+#[must_use]
+pub fn hook_option_label(entry: &forge_agents::HookEntryView) -> String {
+    match entry.matcher {
+        Some(matcher) => format!("{} · {matcher}", entry.event_name),
+        None => entry.event_name.to_string(),
     }
 }
 
 #[must_use]
-pub fn entry_cards(root: &Path) -> Vec<HookEntryCard> {
-    let views: Vec<forge_agents::HookView> = (0..AGENTS.len())
-        .map(|agent_ix| catalog::hook_view(agent_ix, root))
-        .collect();
-    entry_cards_from(&views)
-}
-
-#[must_use]
-fn entry_cards_from(views: &[forge_agents::HookView]) -> Vec<HookEntryCard> {
-    let entry_count = views
+pub fn agent_badge(card: &AgentHooksCard) -> (PillVariant, &'static str, Option<String>) {
+    if let Some(reason) = &card.unavailable_reason {
+        return (PillVariant::Amber, "不可用", Some(reason.clone()));
+    }
+    if let Some(reason) = card.entries.iter().find_map(|e| e.installed.as_ref().err()) {
+        return (PillVariant::Amber, "不可用", Some(reason.clone()));
+    }
+    let installed = card
+        .entries
         .iter()
-        .map(|view| view.entries.len())
-        .max()
-        .unwrap_or(0);
-    (0..entry_count)
-        .map(|entry_ix| {
-            let event_name = views
-                .iter()
-                .find_map(|view| {
-                    view.entries
-                        .get(entry_ix)
-                        .map(|entry| entry.event_name)
-                        .filter(|name| !name.is_empty())
-                })
-                .unwrap_or("—");
-            let base = views.iter().find_map(|view| view.entries.get(entry_ix));
-            HookEntryCard {
-                event_name,
-                matcher: base.and_then(|entry| entry.matcher),
-                installed: views
-                    .iter()
-                    .map(|view| {
-                        view.entries.get(entry_ix).map_or_else(
-                            || Err("该 Agent 未定义此入口".to_string()),
-                            |e| e.installed.clone(),
-                        )
-                    })
-                    .collect(),
-            }
-        })
-        .collect()
+        .filter(|entry| entry.installed == Ok(true))
+        .count();
+    match installed {
+        0 => (PillVariant::Default, "未安装", None),
+        n if n == card.entries.len() => (PillVariant::Green, "已安装", None),
+        _ => (PillVariant::Amber, "部分", None),
+    }
 }
 
 #[must_use]
@@ -135,59 +159,8 @@ pub fn hook_status_pill(
 }
 
 #[must_use]
-pub fn mini_badge_state(installed: &Result<bool, String>) -> MiniBadgeState {
-    match installed {
-        Ok(true) => MiniBadgeState::Synced,
-        Ok(false) => MiniBadgeState::Default,
-        Err(_) => MiniBadgeState::Warn,
-    }
-}
-
-#[must_use]
 pub fn matcher_text(matcher: Option<&str>) -> String {
     matcher.unwrap_or("—").to_string()
-}
-
-struct AgentHookBlock {
-    display_name: &'static str,
-    hooks_file: String,
-    installed: Result<bool, String>,
-    unavailable_reason: Option<String>,
-    event_name: Option<&'static str>,
-    matcher: Option<&'static str>,
-    command: Option<String>,
-    preview: Option<String>,
-}
-
-impl AgentHookBlock {
-    fn unavailable(&self) -> bool {
-        self.unavailable_reason.is_some()
-    }
-}
-
-#[must_use]
-fn agent_hook_block(agent_ix: usize, entry_ix: usize, root: &Path) -> AgentHookBlock {
-    let view = catalog::hook_view(agent_ix, root);
-    let entry = view.entries.get(entry_ix);
-    AgentHookBlock {
-        display_name: catalog::agent_display_names()
-            .get(agent_ix)
-            .copied()
-            .unwrap_or(""),
-        hooks_file: view.hooks_file.display().to_string(),
-        installed: entry.map_or_else(
-            || Err("该 Agent 未定义此入口".to_string()),
-            |e| e.installed.clone(),
-        ),
-        unavailable_reason: match view.status {
-            ViewStatus::Unavailable(reason) => Some(reason),
-            ViewStatus::Ready => None,
-        },
-        event_name: entry.map(|e| e.event_name),
-        matcher: entry.and_then(|e| e.matcher),
-        command: entry.map(|e| e.command.clone()),
-        preview: entry.map(|e| e.preview.clone()),
-    }
 }
 
 #[must_use]
@@ -213,7 +186,6 @@ pub fn hook_note_fields(entry: &forge_agents::HookEntryView) -> Vec<widgets::Not
 
 pub struct HooksPage {
     state: HooksState,
-    agent_select: Entity<AgentSelectState>,
     panel_ctl: widgets::FloatingPanelCtl,
     panel_drag: Option<(f32, f32)>,
     panel_moved: f32,
@@ -231,21 +203,20 @@ impl EventEmitter<crate::pages::NavEvent> for HooksPage {}
 
 impl EventEmitter<crate::shell_counts::ShellStatus> for HooksPage {}
 
-pub fn build(window: &mut Window, cx: &mut Context<Studio>, _seed: &PageSeed) -> Entity<HooksPage> {
-    let entries = entry_cards(&catalog::user_root());
-    cx.new(|cx| {
-        let agent_names = catalog::agent_display_names();
-        let agent_select =
-            cx.new(|cx| SelectState::new(agent_names.clone(), Some(IndexPath::new(0)), window, cx));
-        cx.subscribe_in(&agent_select, window, HooksPage::on_agent_confirmed)
-            .detach();
-        HooksPage {
-            state: HooksState::initial(entries),
-            agent_select,
-            panel_ctl: widgets::FloatingPanelCtl::default(),
-            panel_drag: None,
-            panel_moved: 0.0,
-        }
+pub fn build(
+    _window: &mut Window,
+    cx: &mut Context<Studio>,
+    _seed: &PageSeed,
+) -> Entity<HooksPage> {
+    let root = catalog::user_root();
+    let views: Vec<forge_agents::HookView> = (0..catalog::agent_display_names().len())
+        .map(|agent_ix| catalog::hook_view(agent_ix, &root))
+        .collect();
+    cx.new(|_| HooksPage {
+        state: HooksState::initial(hooks_agents(&views)),
+        panel_ctl: widgets::FloatingPanelCtl::default(),
+        panel_drag: None,
+        panel_moved: 0.0,
     })
 }
 
@@ -255,11 +226,8 @@ impl HooksPage {
         &self.state
     }
 
-    fn hook_note_fields(&self, root: &Path) -> Vec<widgets::NoteField> {
-        let view = catalog::hook_view(self.state.preview_agent_ix, root);
-        view.entries
-            .get(self.state.active_entry())
-            .map_or_else(Vec::new, hook_note_fields)
+    fn note_fields(&self) -> Vec<widgets::NoteField> {
+        resolve_hook(&self.state).map_or_else(Vec::new, hook_note_fields)
     }
 
     fn panel_down_listener(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -279,12 +247,9 @@ impl HooksPage {
             cx.notify();
         });
         let on_up = Self::panel_up_listener(cx);
-        let agent_name = catalog::agent_display_names()
-            .get(self.state.preview_agent_ix)
-            .copied()
-            .unwrap_or("");
+        let agent_name = selected_card(&self.state).map_or("", |card| card.display_name);
         let title = format!("说明 · {agent_name}");
-        let fields = self.hook_note_fields(&catalog::user_root());
+        let fields = self.note_fields();
         div()
             .id("hooks-note-panel")
             .test_support()
@@ -318,26 +283,6 @@ impl HooksPage {
             cx.notify();
         })
     }
-
-    fn on_agent_confirmed(
-        &mut self,
-        _: &Entity<AgentSelectState>,
-        event: &SelectEvent<Vec<&'static str>>,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let SelectEvent::Confirm(value) = event;
-        let Some(name) = value.as_deref() else {
-            return;
-        };
-        if let Some(ix) = catalog::agent_display_names()
-            .iter()
-            .position(|agent| *agent == name)
-        {
-            self.state = self.state.clone().apply(HooksEvent::SetPreviewAgent(ix));
-            cx.notify();
-        }
-    }
 }
 
 fn kv_value(cx: &App, text: &str, amber: bool) -> AnyElement {
@@ -354,12 +299,11 @@ fn kv_value(cx: &App, text: &str, amber: bool) -> AnyElement {
 }
 
 impl HooksPage {
-    fn render_entry_list(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_agent_list(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
-        let active = self.state.active_entry();
-        let agent_names = catalog::agent_display_names();
+        let selected = self.state.selected_agent;
         v_flex()
-            .id("hooks-entry-list")
+            .id("hooks-agent-list")
             .test_support()
             .size_full()
             .child(
@@ -369,35 +313,27 @@ impl HooksPage {
                     .px(px(6.))
                     .border_r_1()
                     .border_color(theme.border)
-                    .children(self.state.entries.iter().enumerate().map(|(ix, card)| {
-                        let badges: Vec<_> = card
-                            .installed
-                            .iter()
-                            .enumerate()
-                            .map(|(agent_ix, installed)| {
-                                widgets::mini_badge(
-                                    cx,
-                                    mini_badge_state(installed),
-                                    agent_names.get(agent_ix).copied().unwrap_or(""),
-                                )
-                            })
-                            .collect();
+                    .children(self.state.agents.iter().enumerate().map(|(ix, card)| {
+                        let (variant, text, _) = agent_badge(card);
+                        let name = card.display_name;
+                        let subtitle = format!("{} 个 hook 入口", card.entries.len());
                         let on_select = cx.listener(move |page, _, _, cx| {
-                            page.state = page.state.clone().apply(HooksEvent::SelectEntry(ix));
+                            page.state = page
+                                .state
+                                .clone()
+                                .apply(HooksEvent::SelectAgent(Some(name.to_string())));
                             cx.notify();
                         });
                         widgets::entry_card(
                             cx,
                             widgets::EntryCard {
                                 index: ix,
-                                active: ix == active,
-                                name: card.event_name,
-                                description: card.matcher.unwrap_or(""),
+                                active: selected == Some(name),
+                                name,
+                                description: &subtitle,
                                 builtin: false,
                                 badges: h_flex()
-                                    .flex_wrap()
-                                    .gap_1()
-                                    .children(badges)
+                                    .child(widgets::pill(cx, variant, text))
                                     .into_any_element(),
                                 toggle: None,
                             },
@@ -407,176 +343,173 @@ impl HooksPage {
             )
     }
 
-    fn render_agent_blocks(
-        entry_ix: usize,
-        root: &Path,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    fn render_detail(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let muted = theme.muted_foreground;
-        let border = theme.border;
-        (0..AGENTS.len())
-            .map(|agent_ix| {
-                let block = agent_hook_block(agent_ix, entry_ix, root);
-                let (variant, pill_text) = hook_status_pill(&block.installed, block.unavailable());
-                let amber = block.unavailable() || block.installed.is_err();
-                let reason = block
-                    .unavailable_reason
-                    .clone()
-                    .or_else(|| block.installed.as_ref().err().cloned());
-                let command_id = SharedString::from(format!("hooks-copy-command-{agent_ix}"));
-                let event_value = block
-                    .event_name
-                    .map_or_else(|| "—".to_string(), ToString::to_string);
-                let matcher_value = matcher_text(block.matcher);
-                let head = h_flex()
-                    .items_center()
-                    .justify_between()
-                    .px(px(16.))
-                    .py(px(10.))
-                    .border_b_1()
-                    .border_color(border)
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_size(px(15.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(block.display_name),
-                            )
-                            .child(h_flex().child(widgets::pill(cx, variant, pill_text))),
-                    );
-                let reason_line = reason.map(|reason| {
-                    div()
-                        .px(px(16.))
-                        .py(px(6.))
-                        .text_size(px(11.5))
-                        .text_color(muted)
-                        .child(reason)
-                });
-                let file_row = div()
-                    .id(SharedString::from(format!("hooks-file-{agent_ix}")))
-                    .px(px(16.))
-                    .py(px(8.))
-                    .font_family(theme.mono_font_family.clone())
-                    .text_size(px(11.5))
-                    .text_color(muted)
-                    .child(block.hooks_file.clone());
-                let body = v_flex()
-                    .child(file_row)
-                    .children(reason_line)
-                    .child(widgets::kv_row(
-                        cx,
-                        "事件",
-                        kv_value(cx, &event_value, amber),
-                    ))
-                    .child(widgets::kv_row(
-                        cx,
-                        "匹配器",
-                        kv_value(cx, &matcher_value, amber),
-                    ))
-                    .children(block.command.clone().map(|command| {
-                        widgets::command_row(cx, "执行命令", command_id, &command, amber)
-                    }));
-                div()
-                    .id(SharedString::from(format!("hooks-agent-block-{agent_ix}")))
-                    .test_support()
-                    .child(
-                        v_flex()
-                            .flex_shrink_0()
-                            .border_1()
-                            .border_color(border)
-                            .rounded(theme.radius)
-                            .overflow_hidden()
-                            .child(head)
-                            .child(body),
-                    )
-                    .into_any_element()
-            })
-            .collect()
-    }
-
-    fn render_preview(
-        &mut self,
-        entry_ix: usize,
-        root: &Path,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme().clone();
-        let muted = theme.muted_foreground;
-        let exe_located = catalog::forge_exe_located();
-        let block = agent_hook_block(self.state.preview_agent_ix, entry_ix, root);
-        let tools = h_flex()
-            .items_center()
-            .gap_2()
-            .child(
-                Select::new(&self.agent_select)
-                    .id("hooks-preview-agent")
-                    .small(),
-            )
-            .child(
-                div()
-                    .font_family(theme.mono_font_family.clone())
-                    .text_size(px(11.5))
-                    .text_color(muted)
-                    .child(block.hooks_file.clone()),
-            )
-            .when(!exe_located, |row| {
-                row.child(h_flex().child(widgets::pill(cx, PillVariant::Amber, "exe 未定位")))
-            })
-            .children(
-                block
-                    .preview
-                    .clone()
-                    .map(|preview| widgets::copy_button("hooks-copy-preview", preview)),
-            );
-        let body = v_flex()
-            .when(!exe_located, |col| {
-                col.child(
-                    div()
-                        .id("hooks-exe-note")
-                        .px(px(14.))
-                        .py(px(8.))
-                        .text_size(px(12.))
-                        .text_color(muted)
-                        .child("未在本机定位到 forge 可执行文件，片段以占位路径展示"),
-                )
-            })
-            .children(
-                block
-                    .preview
-                    .clone()
-                    .map(|preview| widgets::mono_text_lines(cx, &preview).into_any_element()),
-            );
-        widgets::section_block(cx, "JSON 配置片段预览", tools.into_any_element(), body)
-    }
-
-    fn render_detail(&mut self, root: &Path, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let entry_ix = self.state.active_entry();
-        let blocks = Self::render_agent_blocks(entry_ix, root, cx);
-        let preview = self.render_preview(entry_ix, root, cx);
+        let Some((card, entry)) = selected_card(&self.state).zip(resolve_hook(&self.state)) else {
+            let message = if self.state.selected_agent.is_some() {
+                "该 Agent 未定义 hook 入口"
+            } else {
+                "未选择 Agent"
+            };
+            return div()
+                .id("hooks-detail")
+                .test_support()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .text_size(px(12.5))
+                .text_color(muted)
+                .child(message)
+                .into_any_element();
+        };
         div()
+            .id("hooks-detail")
+            .test_support()
             .flex_1()
             .min_h_0()
             .min_w_0()
             .overflow_y_scrollbar()
-            .id("hooks-detail")
             .p(px(16.))
-            .child(v_flex().gap_3().children(blocks).child(preview))
+            .child(detail_column(cx, card, entry))
+            .into_any_element()
     }
+}
+
+fn preview_column(
+    cx: &App,
+    card: &AgentHooksCard,
+    entry: &forge_agents::HookEntryView,
+) -> AnyElement {
+    let theme = cx.theme();
+    let muted = theme.muted_foreground;
+    let exe_located = catalog::forge_exe_located();
+    let tools = h_flex()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .font_family(theme.mono_font_family.clone())
+                .text_size(px(11.5))
+                .text_color(muted)
+                .child(card.hooks_file.clone()),
+        )
+        .when(!exe_located, |row| {
+            row.child(h_flex().child(widgets::pill(cx, PillVariant::Amber, "exe 未定位")))
+        })
+        .children(
+            (!entry.preview.is_empty())
+                .then(|| widgets::copy_button("hooks-copy-preview", entry.preview.clone())),
+        );
+    let body = v_flex()
+        .when(!exe_located, |col| {
+            col.child(
+                div()
+                    .id("hooks-exe-note")
+                    .px(px(14.))
+                    .py(px(8.))
+                    .text_size(px(12.))
+                    .text_color(muted)
+                    .child("未在本机定位到 forge 可执行文件，片段以占位路径展示"),
+            )
+        })
+        .children(
+            (!entry.preview.is_empty())
+                .then(|| widgets::mono_text_lines(cx, &entry.preview).into_any_element()),
+        );
+    widgets::section_block(cx, "JSON 配置片段预览", tools.into_any_element(), body)
+        .into_any_element()
+}
+
+fn detail_column(
+    cx: &App,
+    card: &AgentHooksCard,
+    entry: &forge_agents::HookEntryView,
+) -> AnyElement {
+    let theme = cx.theme();
+    let muted = theme.muted_foreground;
+    let border = theme.border;
+    let unavailable = card.unavailable_reason.is_some();
+    let (variant, pill_text) = hook_status_pill(&entry.installed, unavailable);
+    let amber = unavailable || entry.installed.is_err();
+    let reason = card
+        .unavailable_reason
+        .clone()
+        .or_else(|| entry.installed.as_ref().err().cloned());
+    let event_value = entry.event_name.to_string();
+    let matcher_value = matcher_text(entry.matcher);
+    let head = h_flex()
+        .items_center()
+        .justify_between()
+        .px(px(16.))
+        .py(px(10.))
+        .border_b_1()
+        .border_color(border)
+        .child(
+            h_flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(px(15.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(card.display_name),
+                )
+                .child(h_flex().child(widgets::pill(cx, variant, pill_text))),
+        );
+    let reason_line = reason.map(|reason| {
+        div()
+            .px(px(16.))
+            .py(px(6.))
+            .text_size(px(11.5))
+            .text_color(muted)
+            .child(reason)
+    });
+    let body = v_flex()
+        .child(
+            div()
+                .id("hooks-file")
+                .px(px(16.))
+                .py(px(8.))
+                .font_family(theme.mono_font_family.clone())
+                .text_size(px(11.5))
+                .text_color(muted)
+                .child(card.hooks_file.clone()),
+        )
+        .children(reason_line)
+        .child(widgets::kv_row(
+            cx,
+            "事件",
+            kv_value(cx, &event_value, amber),
+        ))
+        .child(widgets::kv_row(
+            cx,
+            "匹配器",
+            kv_value(cx, &matcher_value, amber),
+        ))
+        .children((!entry.command.is_empty()).then(|| {
+            widgets::command_row(cx, "执行命令", "hooks-copy-command", &entry.command, amber)
+        }));
+    v_flex()
+        .flex_shrink_0()
+        .gap_3()
+        .border_1()
+        .border_color(border)
+        .rounded(theme.radius)
+        .overflow_hidden()
+        .child(head)
+        .child(body)
+        .child(preview_column(cx, card, entry))
+        .into_any_element()
 }
 
 impl Render for HooksPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let root = catalog::user_root();
-        let count = format!("{} 项入口", self.state.entries.len());
-        let list = self.render_entry_list(cx);
-        let detail = self.render_detail(&root, cx);
-        let panel = (!self.hook_note_fields(&root).is_empty())
-            .then(|| self.panel_down_listener(window, cx));
+        let count = format!("{} 个 Agent", self.state.agents.len());
+        let list = self.render_agent_list(cx);
+        let detail = self.render_detail(cx);
+        let panel = (!self.note_fields().is_empty()).then(|| self.panel_down_listener(window, cx));
         let header = widgets::page_header(cx, "Hooks", &count, div().into_any_element());
         v_flex()
             .flex_1()
@@ -613,50 +546,304 @@ mod tests {
 
     use super::*;
 
-    fn card(event_name: &'static str) -> HookEntryCard {
-        HookEntryCard {
+    use forge_agents::HookEntry;
+
+    fn entry_view(
+        entry: HookEntry,
+        event_name: &'static str,
+        matcher: Option<&'static str>,
+        installed: Result<bool, String>,
+    ) -> forge_agents::HookEntryView {
+        forge_agents::HookEntryView {
+            entry,
             event_name,
-            matcher: None,
-            installed: vec![Ok(false)],
+            matcher,
+            command: String::new(),
+            preview: String::new(),
+            installed,
+            purpose: "",
+            fields: Vec::new(),
         }
     }
 
+    fn card(
+        display_name: &'static str,
+        entries: Vec<forge_agents::HookEntryView>,
+    ) -> AgentHooksCard {
+        AgentHooksCard {
+            display_name,
+            hooks_file: "hooks.json".to_string(),
+            unavailable_reason: None,
+            entries,
+        }
+    }
+
+    fn codex_entries(
+        installed: impl Fn(usize) -> Result<bool, String>,
+    ) -> Vec<forge_agents::HookEntryView> {
+        vec![
+            entry_view(HookEntry::PreToolUse, "PreToolUse", None, installed(0)),
+            entry_view(HookEntry::WorkerStart, "SubagentStart", None, installed(1)),
+            entry_view(HookEntry::WorkerStop, "SubagentStop", None, installed(2)),
+            entry_view(HookEntry::Stop, "Stop", None, installed(3)),
+        ]
+    }
+
+    fn claude_entries(order: [HookEntry; 4]) -> Vec<forge_agents::HookEntryView> {
+        let named = |entry| match entry {
+            HookEntry::PreToolUse => ("PreToolUse", None),
+            HookEntry::WorkerStart => ("SubagentStart", None),
+            HookEntry::WorkerStop => ("SubagentStop", None),
+            HookEntry::Stop => ("Stop", None),
+        };
+        order
+            .into_iter()
+            .map(|entry| {
+                let (event_name, matcher) = named(entry);
+                entry_view(entry, event_name, matcher, Ok(false))
+            })
+            .collect()
+    }
+
+    fn antigravity_entries() -> Vec<forge_agents::HookEntryView> {
+        vec![
+            entry_view(HookEntry::PreToolUse, "PreToolUse", None, Ok(false)),
+            entry_view(HookEntry::WorkerStart, "SessionStart", None, Ok(false)),
+            entry_view(HookEntry::Stop, "Stop", None, Ok(false)),
+        ]
+    }
+
+    fn three_agents() -> HooksState {
+        HooksState::initial(vec![
+            card("Codex", codex_entries(|_| Ok(false))),
+            card(
+                "Claude Code",
+                claude_entries([
+                    HookEntry::PreToolUse,
+                    HookEntry::WorkerStart,
+                    HookEntry::WorkerStop,
+                    HookEntry::Stop,
+                ]),
+            ),
+            card("Antigravity", antigravity_entries()),
+        ])
+    }
+
     #[test]
-    fn initial_has_no_selected_entry_and_docked_panel() {
-        let state = HooksState::initial(vec![card("PreToolUse")]);
-        assert_eq!(state.selected_entry, None);
-        assert_eq!(state.preview_agent_ix, 0);
-        assert_eq!(state.entries.len(), 1);
+    fn initial_selects_first_agent_and_first_entry() {
+        let state = three_agents();
+        assert_eq!(state.selected_agent, Some("Codex"));
+        assert_eq!(state.selected_hook, Some(HookEntry::PreToolUse));
         assert_eq!(state.panel, widgets::FloatingPanelState::docked());
     }
 
     #[test]
-    fn select_entry_records_index() {
-        let state = HooksState::initial(vec![card("a"), card("b")]);
-        let state = state.apply(HooksEvent::SelectEntry(1));
-        assert_eq!(state.selected_entry, Some(1));
-        let state = state.apply(HooksEvent::SelectEntry(0));
-        assert_eq!(state.selected_entry, Some(0));
+    fn initial_without_agents_has_no_selection() {
+        let state = HooksState::initial(vec![]);
+        assert_eq!(state.selected_agent, None);
+        assert_eq!(state.selected_hook, None);
     }
 
     #[test]
-    fn active_entry_falls_back_to_first_entry() {
-        let state = HooksState::initial(vec![card("a"), card("b")]);
-        assert_eq!(state.active_entry(), 0);
-        let state = state.apply(HooksEvent::SelectEntry(1));
-        assert_eq!(state.active_entry(), 1);
+    fn select_agent_records_known_name() {
+        let state = three_agents().apply(HooksEvent::SelectAgent(Some("Antigravity".to_string())));
+        assert_eq!(state.selected_agent, Some("Antigravity"));
     }
 
     #[test]
-    fn set_preview_agent_records_index() {
-        let state = HooksState::initial(vec![]).apply(HooksEvent::SetPreviewAgent(2));
-        assert_eq!(state.preview_agent_ix, 2);
+    fn select_agent_rejects_unknown_and_empty_names() {
+        let state = three_agents()
+            .apply(HooksEvent::SelectAgent(Some("不存在".to_string())))
+            .apply(HooksEvent::SelectAgent(None));
+        assert_eq!(state.selected_agent, None);
     }
 
     #[test]
-    fn set_preview_agent_beyond_agents_falls_back_to_zero() {
-        let state = HooksState::initial(vec![]).apply(HooksEvent::SetPreviewAgent(AGENTS.len()));
-        assert_eq!(state.preview_agent_ix, 0);
+    fn select_agent_keeps_selected_hook_wish() {
+        let state = three_agents();
+        let state = state.apply(HooksEvent::SelectAgent(Some("Antigravity".to_string())));
+        assert_eq!(state.selected_hook, Some(HookEntry::PreToolUse));
+    }
+
+    #[test]
+    fn hooks_agents_zips_names_and_carries_unavailable_reason() {
+        let views = vec![
+            forge_agents::HookView {
+                hooks_file: PathBuf::from("codex.json"),
+                entries: codex_entries(|_| Ok(false)),
+                status: ViewStatus::Ready,
+            },
+            forge_agents::HookView {
+                hooks_file: PathBuf::from("claude.json"),
+                entries: vec![],
+                status: ViewStatus::Unavailable("读盘失败".to_string()),
+            },
+        ];
+        let cards = hooks_agents(&views);
+        assert_eq!(cards[0].display_name, "Claude Code");
+        assert_eq!(cards[1].display_name, "Antigravity");
+        assert_eq!(cards[0].hooks_file, "codex.json");
+        assert_eq!(cards[0].unavailable_reason, None);
+        assert_eq!(cards[0].entries.len(), 4);
+        assert_eq!(
+            cards[1].unavailable_reason.as_deref(),
+            Some("读盘失败"),
+            "entries 完整保留，读失败是数据内标记"
+        );
+        assert_eq!(cards[1].entries.len(), 0);
+    }
+
+    #[test]
+    fn badge_all_installed_is_green() {
+        let agent = card("Codex", codex_entries(|_| Ok(true)));
+        assert_eq!(agent_badge(&agent), (PillVariant::Green, "已安装", None));
+    }
+
+    #[test]
+    fn badge_partially_installed_is_amber() {
+        let agent = card("Codex", codex_entries(|ix| Ok(ix != 2)));
+        assert_eq!(agent_badge(&agent), (PillVariant::Amber, "部分", None));
+    }
+
+    #[test]
+    fn badge_none_installed_is_gray() {
+        let agent = card("Codex", codex_entries(|_| Ok(false)));
+        assert_eq!(agent_badge(&agent), (PillVariant::Default, "未安装", None));
+    }
+
+    #[test]
+    fn badge_unavailable_is_amber_with_reason() {
+        let mut agent = card("Codex", codex_entries(|_| Ok(false)));
+        agent.unavailable_reason = Some("读盘失败".to_string());
+        assert_eq!(
+            agent_badge(&agent),
+            (PillVariant::Amber, "不可用", Some("读盘失败".to_string()))
+        );
+    }
+
+    #[test]
+    fn badge_unavailable_outweighs_install_facts() {
+        let mut agent = card("Codex", codex_entries(|_| Ok(true)));
+        agent.unavailable_reason = Some("读盘失败".to_string());
+        assert_eq!(
+            agent_badge(&agent).1,
+            "不可用",
+            "读失败覆盖全部已安装的三态判定"
+        );
+    }
+
+    #[test]
+    fn hook_options_follow_selected_agent() {
+        let state = three_agents();
+        assert_eq!(hook_options(&state).len(), 4);
+        let state = state.apply(HooksEvent::SelectAgent(Some("Antigravity".to_string())));
+        let options = hook_options(&state);
+        assert_eq!(options.len(), 3);
+        assert_eq!(options[1].event_name, "SessionStart");
+        assert!(
+            options
+                .iter()
+                .all(|entry| entry.event_name != "SubagentStart"),
+            "Antigravity 没有 SubagentStart 入口"
+        );
+    }
+
+    #[test]
+    fn hook_options_empty_without_agent_or_entries() {
+        let state = HooksState::initial(vec![]);
+        assert_eq!(hook_options(&state), []);
+        let state = HooksState::initial(vec![card("Codex", vec![])]);
+        assert_eq!(hook_options(&state), []);
+    }
+
+    #[test]
+    fn hook_option_label_includes_matcher() {
+        let entry = entry_view(HookEntry::Stop, "Stop", Some("Bash"), Ok(false));
+        assert_eq!(hook_option_label(&entry), "Stop · Bash");
+    }
+
+    #[test]
+    fn hook_option_label_without_matcher_is_event_name_only() {
+        let entry = entry_view(HookEntry::Stop, "Stop", None, Ok(false));
+        assert_eq!(hook_option_label(&entry), "Stop");
+    }
+
+    #[test]
+    fn hook_option_labels_distinguish_same_event_name() {
+        let entries = vec![
+            entry_view(HookEntry::Stop, "Stop", Some("Bash"), Ok(false)),
+            entry_view(HookEntry::Stop, "Stop", None, Ok(false)),
+        ];
+        let state = HooksState::initial(vec![card("Codex", entries)]);
+        let labels: Vec<_> = hook_options(&state).iter().map(hook_option_label).collect();
+        assert_eq!(labels.len(), 2);
+        assert_ne!(labels[0], labels[1]);
+    }
+
+    #[test]
+    fn resolve_hook_falls_back_to_first_entry_when_wish_absent() {
+        let state = three_agents().apply(HooksEvent::SelectHook(HookEntry::WorkerStop));
+        let state = state.apply(HooksEvent::SelectAgent(Some("Antigravity".to_string())));
+        let resolved = resolve_hook(&state).expect("Antigravity 有入口");
+        assert_eq!(resolved.entry, HookEntry::PreToolUse, "回落第一项");
+    }
+
+    #[test]
+    fn resolve_hook_keeps_same_logical_entry_across_agents() {
+        let state = three_agents().apply(HooksEvent::SelectHook(HookEntry::Stop));
+        let state = state.apply(HooksEvent::SelectAgent(Some("Claude Code".to_string())));
+        assert_eq!(
+            resolve_hook(&state).expect("Claude Code 有 Stop").entry,
+            HookEntry::Stop
+        );
+    }
+
+    #[test]
+    fn resolve_hook_matches_entry_identity_not_index() {
+        let state = HooksState::initial(vec![
+            card(
+                "Codex",
+                claude_entries([
+                    HookEntry::WorkerStop,
+                    HookEntry::PreToolUse,
+                    HookEntry::WorkerStart,
+                    HookEntry::Stop,
+                ]),
+            ),
+            card(
+                "Claude Code",
+                claude_entries([
+                    HookEntry::PreToolUse,
+                    HookEntry::WorkerStart,
+                    HookEntry::WorkerStop,
+                    HookEntry::Stop,
+                ]),
+            ),
+        ]);
+        let state = state.apply(HooksEvent::SelectHook(HookEntry::WorkerStart));
+        let state = state.apply(HooksEvent::SelectAgent(Some("Claude Code".to_string())));
+        assert_eq!(
+            resolve_hook(&state).expect("WorkerStart 两家都有").entry,
+            HookEntry::WorkerStart,
+            "保持按入口身份，WorkerStart 在两家索引不同也保持"
+        );
+    }
+
+    #[test]
+    fn resolve_hook_is_none_without_entries() {
+        let state = HooksState::initial(vec![card("Codex", vec![])]);
+        assert_eq!(resolve_hook(&state), None);
+        let state = HooksState::initial(vec![]);
+        assert_eq!(resolve_hook(&state), None);
+    }
+
+    #[test]
+    fn select_hook_records_entry() {
+        let state = three_agents().apply(HooksEvent::SelectHook(HookEntry::Stop));
+        assert_eq!(
+            resolve_hook(&state).expect("Codex 有 Stop").entry,
+            HookEntry::Stop
+        );
     }
 
     #[test]
@@ -717,76 +904,17 @@ mod tests {
     }
 
     #[test]
-    fn mini_badge_maps_three_install_states() {
-        assert_eq!(mini_badge_state(&Ok(true)), MiniBadgeState::Synced);
-        assert_eq!(mini_badge_state(&Ok(false)), MiniBadgeState::Default);
-        assert_eq!(
-            mini_badge_state(&Err("读盘失败".to_string())),
-            MiniBadgeState::Warn
-        );
-    }
-
-    #[test]
     fn matcher_text_placeholders_missing_matcher() {
         assert_eq!(matcher_text(Some("Bash")), "Bash");
         assert_eq!(matcher_text(None), "—");
     }
 
-    fn hook_view(entries: Vec<forge_agents::HookEntryView>) -> forge_agents::HookView {
-        forge_agents::HookView {
-            hooks_file: PathBuf::from("hooks.json"),
-            entries,
-            status: ViewStatus::Ready,
-        }
-    }
-
-    fn hook_entry(event_name: &'static str) -> forge_agents::HookEntryView {
-        forge_agents::HookEntryView {
-            entry: forge_agents::HookEntry::PreToolUse,
-            event_name,
-            matcher: None,
-            command: String::new(),
-            preview: String::new(),
-            installed: Ok(false),
-            purpose: "",
-            fields: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn entry_cards_fallback_takes_first_non_empty_event_name() {
-        let views = vec![
-            hook_view(vec![hook_entry("")]),
-            hook_view(vec![hook_entry("SessionStart")]),
-        ];
-        let cards = entry_cards_from(&views);
-        assert_eq!(cards.len(), 1);
-        assert_eq!(cards[0].event_name, "SessionStart");
-        assert_eq!(
-            cards[0].installed,
-            vec![Ok(false), Ok(false)],
-            "每个 Agent 各一条安装状态"
-        );
-    }
-
-    #[test]
-    fn entry_cards_fall_back_to_placeholder_when_every_event_name_is_empty() {
-        let views = vec![hook_view(vec![hook_entry("")]), hook_view(vec![])];
-        let cards = entry_cards_from(&views);
-        assert_eq!(cards.len(), 1);
-        assert_eq!(cards[0].event_name, "—");
-        assert_eq!(
-            cards[0].installed[1],
-            Err("该 Agent 未定义此入口".to_string())
-        );
-    }
-
-    fn entry_view(
+    fn doc_entry(
         purpose: &'static str,
         fields: Vec<forge_agents::HookFieldDoc>,
     ) -> forge_agents::HookEntryView {
         forge_agents::HookEntryView {
-            entry: forge_agents::HookEntry::PreToolUse,
+            entry: HookEntry::PreToolUse,
             event_name: "PreToolUse",
             matcher: None,
             command: String::new(),
@@ -799,7 +927,7 @@ mod tests {
 
     #[test]
     fn note_fields_lead_with_purpose_then_field_rows() {
-        let entry = entry_view(
+        let entry = doc_entry(
             "拦截工具调用",
             vec![
                 forge_agents::HookFieldDoc {
@@ -827,8 +955,8 @@ mod tests {
 
     #[test]
     fn empty_purpose_and_fields_hide_panel() {
-        assert_eq!(hook_note_fields(&entry_view("", vec![])).len(), 0);
-        let with_field = entry_view(
+        assert_eq!(hook_note_fields(&doc_entry("", vec![])).len(), 0);
+        let with_field = doc_entry(
             "",
             vec![forge_agents::HookFieldDoc {
                 name: "n",
@@ -840,7 +968,7 @@ mod tests {
         let fields = hook_note_fields(&with_field);
         assert_eq!(fields.len(), 1);
         assert_eq!(fields[0].text, "n · Text");
-        let purpose_only = hook_note_fields(&entry_view("有作用", vec![]));
+        let purpose_only = hook_note_fields(&doc_entry("有作用", vec![]));
         assert_eq!(purpose_only.len(), 1);
         assert_eq!(purpose_only[0].name, "作用");
     }
