@@ -863,10 +863,7 @@ pub struct DetailDialogData {
     pub sections: Vec<(SharedString, SharedString)>,
 }
 
-pub fn detail_dialog(data: &DetailDialogData, _window: &mut Window, cx: &mut App) -> Dialog {
-    let stacked = data.kind == DetailDialogKind::Stacked;
-    let theme = cx.theme();
-    let width = px(if stacked { 690. } else { 800. });
+fn detail_title_row(data: &DetailDialogData, cx: &App) -> AnyElement {
     let title = div()
         .id("detail-title")
         .test_support()
@@ -876,9 +873,9 @@ pub fn detail_dialog(data: &DetailDialogData, _window: &mut Window, cx: &mut App
         .whitespace_nowrap()
         .text_size(px(13.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme.foreground)
+        .text_color(cx.theme().foreground)
         .child(data.title.clone());
-    let title_row = h_flex()
+    h_flex()
         .w_full()
         .items_center()
         .gap(px(8.))
@@ -894,7 +891,14 @@ pub fn detail_dialog(data: &DetailDialogData, _window: &mut Window, cx: &mut App
                     .tag()
                     .child(badge),
             )
-        }));
+        }))
+        .into_any_element()
+}
+
+pub fn detail_dialog(data: &DetailDialogData, _window: &mut Window, cx: &mut App) -> Dialog {
+    let stacked = data.kind == DetailDialogKind::Stacked;
+    let width = px(if stacked { 690. } else { 800. });
+    let title_row = detail_title_row(data, cx);
 
     let rows = data
         .rows
@@ -1573,14 +1577,39 @@ pub(crate) fn bug_dialog_data(
             text: SharedString::from(format!("↩ {pred}")),
             on_click,
         });
-    let rows = vec![
+    let rows = bug_meta_rows(
+        row,
+        task.unwrap_or_else(|| bug_meta_text(None)),
+        predecessor.unwrap_or_else(|| DetailValue::Text("无 · 链根".into())),
+    );
+    let sections = bug_sections(row);
+    DetailDialogData {
+        badge: None,
+        markdown: None,
+        title: SharedString::from(format!(
+            "{} · {}",
+            row.id,
+            row.error_type.as_deref().unwrap_or("—")
+        )),
+        desc: None,
+        kind: DetailDialogKind::Wide,
+        rows,
+        action: None,
+        status: Some((status_variant, SharedString::from(status_label))),
+        headline: Some(SharedString::from(row.summary.clone())),
+        sections,
+    }
+}
+
+fn bug_meta_rows(row: &BugRow, task: DetailValue, predecessor: DetailValue) -> Vec<DetailRow> {
+    vec![
         DetailRow {
             label: "错误类型".into(),
             value: bug_meta_text(row.error_type.as_deref()),
         },
         DetailRow {
             label: "首发任务".into(),
-            value: task.unwrap_or_else(|| bug_meta_text(None)),
+            value: task,
         },
         DetailRow {
             label: "疑似位置".into(),
@@ -1588,7 +1617,7 @@ pub(crate) fn bug_dialog_data(
         },
         DetailRow {
             label: "前序 Bug".into(),
-            value: predecessor.unwrap_or_else(|| DetailValue::Text("无 · 链根".into())),
+            value: predecessor,
         },
         DetailRow {
             label: "报告人".into(),
@@ -1614,8 +1643,11 @@ pub(crate) fn bug_dialog_data(
             label: "更新时间".into(),
             value: DetailValue::Text(row.updated_at.clone().into()),
         },
-    ];
-    let mut sections: Vec<(SharedString, SharedString)> = [
+    ]
+}
+
+fn bug_sections(row: &BugRow) -> Vec<(SharedString, SharedString)> {
+    let present = [
         ("Bug 描述", row.bug_desc.as_str()),
         ("复现步骤", row.trigger_desc.as_str()),
         ("预期行为", row.expected.as_str()),
@@ -1623,37 +1655,19 @@ pub(crate) fn bug_dialog_data(
     ]
     .into_iter()
     .filter(|(_, source)| !source.is_empty())
-    .map(|(title, source)| {
-        (
-            SharedString::from(title),
-            SharedString::from(source.to_owned()),
-        )
-    })
-    .collect();
-    for (title, source) in [
+    .map(|(title, source)| (title, Some(source)));
+    let optional = [
         ("修复方案", row.fix_approach.as_deref()),
         ("未解决原因", row.unresolved_reason.as_deref()),
-    ] {
-        if let Some(source) = source.filter(|text| !text.is_empty()) {
-            sections.push((SharedString::from(title), SharedString::from(source)));
-        }
-    }
-    DetailDialogData {
-        badge: None,
-        markdown: None,
-        title: SharedString::from(format!(
-            "{} · {}",
-            row.id,
-            row.error_type.as_deref().unwrap_or("—")
-        )),
-        desc: None,
-        kind: DetailDialogKind::Wide,
-        rows,
-        action: None,
-        status: Some((status_variant, SharedString::from(status_label))),
-        headline: Some(SharedString::from(row.summary.clone())),
-        sections,
-    }
+    ]
+    .into_iter()
+    .map(|(title, source)| (title, source.filter(|text| !text.is_empty())));
+    present
+        .chain(optional)
+        .filter_map(|(title, source)| {
+            source.map(|source| (SharedString::from(title), SharedString::from(source)))
+        })
+        .collect()
 }
 
 #[cfg(test)]

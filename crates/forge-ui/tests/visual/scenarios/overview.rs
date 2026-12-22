@@ -297,10 +297,6 @@ const ACTIVE_SLUG: &str = "ov-active";
 /// 时间线 / 审计分页夹具规模：>10 行保证「每页 10」分页条在场。
 const ACTIVE_TIMELINE_TASKS: usize = 12;
 
-/// 夹具回执（attempt_id / task_id）经 Act 步预置后由本槽共享给点击锚——
-/// 夹具写库只能在 Act 步发生，场景装配期（all() 组装）零落库副作用，
-/// 否则先于本场景执行的 shell-rail 会读到运行工人（走查 4612c813 同因）。
-
 /// 进行中夹具：1 个运行工人（claim + worker_started）+ 12 条任务流转
 /// （时间线 / 审计 >10 行触发分页），全部经生产写径。返回领取回执
 /// （attempt_id / task_id 进点击锚）。
