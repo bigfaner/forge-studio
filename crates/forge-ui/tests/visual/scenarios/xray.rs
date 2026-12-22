@@ -41,7 +41,7 @@ use gpui_kit::{ElementId, Pixels, Size, Window, point, px};
 use crate::harness::{
     Anchor, Expect, Rgb, Scenario, Step, expect_pixel, settle_stable, settle_when,
 };
-use crate::scenarios::support::click;
+use crate::scenarios::support::{assert_no_uuid, click, page_text};
 
 pub(super) const XRAY_SIZE: Size<Pixels> = Size {
     width: px(1600.),
@@ -389,7 +389,7 @@ fn expect_expanded_window() -> Expect {
 
 fn expect_caret_folded(folded: bool) -> Expect {
     Box::new(move |_, window, _| {
-        let row = window.try_find(named("xr-ac-0-R-AC1"));
+        let row = window.try_find(named("xr-ac-0-1"));
         assert_eq!(
             row.is_some(),
             !folded,
@@ -446,7 +446,7 @@ fn xray_grid_scenario() -> Scenario {
             Step::Snapshot("xray-grid-collapsed"),
             click("Roadmap 卡 caret（重新展开产品 AC 区）", anchor("xr-caret-0")),
             settle_when("产品 AC 行重新入场", |_, window, _| {
-                window.try_find(named("xr-ac-0-R-AC1")).is_some()
+                window.try_find(named("xr-ac-0-1")).is_some()
             }),
             Step::ExpectState(expect_caret_folded(false)),
             Step::Act {
@@ -614,8 +614,8 @@ fn xray_hover_product_ac_scenario() -> Scenario {
     let mut steps = open_xray("生产写径构造透视夹具（幂等）");
     steps.extend(vec![
         Step::Hover {
-            control: "产品 AC 行 R-AC1",
-            at: anchor("xr-ac-0-R-AC1"),
+            control: "产品 AC 行 1",
+            at: anchor("xr-ac-0-1"),
         },
         settle_hovered(1, "悬浮种子写入产品 AC 行锚（node 1）"),
         probe_left_of(
@@ -638,12 +638,12 @@ fn xray_hover_module_ac_scenario() -> Scenario {
     let mut steps = open_xray("生产写径构造透视夹具（幂等）");
     steps.extend(vec![
         Step::Hover {
-            control: "模块 AC 行 M1-AC1",
-            at: anchor("xr-ac-1000000-M1-AC1"),
+            control: "模块 AC 行 1",
+            at: anchor("xr-ac-1000000-1"),
         },
         settle_hovered(1_000_001, "悬浮种子写入模块 AC 行锚（node 1000001）"),
         probe_right_of(
-            "xr-ac-0-R-AC1",
+            "xr-ac-0-1",
             "上游连线取色：产品 AC 行 → 模块 AC 行按来源未达标染琥珀",
             WIRE_UP_WAIT,
         ),
@@ -1016,7 +1016,7 @@ fn navigate_back_to_xray() -> Step {
 fn xray_dialog_product_ac_scenario() -> Scenario {
     let mut steps = open_xray("生产写径构造透视夹具（幂等）");
     steps.extend(vec![
-        click("产品 AC 行 R-AC1（→ 摘要弹窗）", anchor("xr-ac-0-R-AC1")),
+        click("产品 AC 行 1（→ 摘要弹窗）", anchor("xr-ac-0-1")),
         settle_dialog("产品 AC 摘要弹窗入场"),
         expect_width_690(),
         Step::ExpectState(expect_keys(2)),
@@ -1042,8 +1042,8 @@ fn xray_dialog_module_ac_scenario() -> Scenario {
     let mut steps = open_xray("生产写径构造透视夹具（幂等）");
     steps.extend(vec![
         click(
-            "模块 AC 行 M1-AC1（→ 摘要弹窗）",
-            anchor("xr-ac-1000000-M1-AC1"),
+            "模块 AC 行 1（→ 摘要弹窗）",
+            anchor("xr-ac-1000000-1"),
         ),
         settle_dialog("模块 AC 摘要弹窗入场"),
         expect_width_690(),
@@ -1397,6 +1397,217 @@ fn xray_tree_read_failure_scenario() -> Scenario {
     }
 }
 
+// ===================== 卡去 uuid 与 Roadmap / Task 摘要弹窗（spec 3.x，ui-usage §3 / §5） =====================
+
+/// 悬空 AC 引用夹具幂等键：任务标题（同一次运行临时库内已建即跳过）。
+const DANGLING_TASK_TITLE: &str = "透视悬空引用任务";
+const DANGLING_CRITERION: &str = "悬空判据——透视走查专用";
+
+/// 幂等追加悬空引用任务：验收判据不在任何 Spec AC 文本中，读面 ac_ids
+/// 解析失败（AlignedAcFace 两字段均 None）。
+fn ensure_dangling_task() {
+    let home = catalog::forge_home();
+    let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
+    let guard = conn.lock().expect("夹具连接锁中毒");
+    let exists = guard
+        .query_row(
+            "SELECT COUNT(*) FROM task_tasks WHERE title = ?1",
+            [DANGLING_TASK_TITLE],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap_or(0);
+    if exists == 0 {
+        add_task(
+            &guard,
+            &WallClock,
+            &AddTaskInput {
+                project_key: PROJECT_KEY,
+                slug: TASK_SPEC_SLUG,
+                title: DANGLING_TASK_TITLE,
+                brief: None,
+                acceptance_criteria_json: Some(&format!(r#"["{DANGLING_CRITERION}"]"#)),
+                priority: None,
+                tiers_json: None,
+                scope_json: None,
+                context_json: None,
+                depends_on: &[],
+                source_task: None,
+                block_source: false,
+            },
+        )
+        .expect("建悬空引用夹具任务");
+    }
+}
+
+/// 页面快照全文本：可见文本快照 + 全部可见元素 label（page_text 在画布页稀疏，
+/// 以元素 label 补全——tree_rail 同款口径），供 assert_no_uuid 使用。
+fn full_text(window: &Window) -> String {
+    let mut text = page_text(window);
+    for element in window.elements() {
+        if !gpui_kit::test::ElementSnapshot::visible(&element) {
+            continue;
+        }
+        if let Some(label) = element.label() {
+            text.push('\n');
+            text.push_str(label);
+        }
+    }
+    text
+}
+
+fn expect_no_uuid() -> Step {
+    Step::ExpectState(Box::new(|_, window, _| {
+        assert_no_uuid(&full_text(window));
+    }))
+}
+
+/// 行内观察文本（`.test_text` 注册，路径含行 id）：该行是否展示含 `expect` 的文本。
+fn row_has_text(window: &Window, row_id: &str, expect: &str) -> bool {
+    gpui_kit::base::test_support::texts(window)
+        .into_iter()
+        .filter(gpui_kit::base::test_support::TextSnapshot::visible)
+        .filter(|text| text.path().iter().any(|id| id.to_string().contains(row_id)))
+        .any(|text| text.text().contains(expect))
+}
+
+/// 卡行标识序号 + AC 文本（AC 4b1ced58 / e6cefb2c 主体）：Roadmap / Milestone /
+/// Spec / Task 四类卡行标识为序号、行文本为 AC 文本；页面快照过 assert_no_uuid。
+fn xray_cards_ordinal_scenario() -> Scenario {
+    let mut steps = open_xray("生产写径构造透视夹具（幂等）");
+    steps.extend(vec![
+        Step::ExpectState(Box::new(|_, window, _| {
+            let row_labels = [
+                ("xr-ac-0-1", MODULE_CRITERION),
+                ("xr-ac-0-2", "透视产品判据二"),
+                ("xr-ac-1000000-1", MODULE_CRITERION),
+                ("xr-ac-2000000-1", MODULE_CRITERION),
+                ("xr-ac-3000000-1", MODULE_CRITERION),
+            ];
+            for (id, expect) in row_labels {
+                let bounds = window.find(named(id)).bounds();
+                assert!(
+                    bounds.size.width > px(0.) && bounds.size.height > px(0.),
+                    "序号标识 AC 行 {id} 应在场且有尺寸，实测 {bounds:?}"
+                );
+                let shown = row_has_text(window, id, expect);
+                assert!(
+                    shown,
+                    "AC 行 {id} 文本应含「{expect}」（行标识为序号，不落 uuid）"
+                );
+            }
+        })),
+        Step::Snapshot("xray-cards-ordinal"),
+        expect_no_uuid(),
+    ]);
+    Scenario {
+        ignored: false,
+        name: "xray-cards-ordinal",
+        size: XRAY_SIZE,
+        steps,
+    }
+}
+
+/// Task 卡悬空 AC 引用（AC e6cefb2c 悬空部分）：悬空判据不渲染（无 uuid 兜底），
+/// 任务卡本体在场；快照过 assert_no_uuid。
+fn xray_task_dangling_scenario() -> Scenario {
+    // 悬空引用任务在进页前构造：透视读面只在装配时读一次，进页后补数据不刷新。
+    let mut steps = vec![Step::Act {
+        describe: "幂等追加悬空 AC 引用任务（进页前落库）",
+        action: Box::new(|_, _, _| ensure_dangling_task()),
+    }];
+    steps.extend(open_xray("生产写径构造透视夹具（幂等）"));
+    steps.extend(vec![
+        settle_when("悬空引用任务卡入场（Task 列第 4 张卡）", |_, window, _| {
+            window.try_find(named("xr-node-3000003")).is_some()
+        }),
+        Step::ExpectState(Box::new(|_, window, _| {
+            let text = full_text(window);
+            assert!(
+                !text.contains(DANGLING_CRITERION),
+                "悬空 AC 引用整行不应渲染（快照不得出现悬空判据文本）"
+            );
+            let bounds = window.find(named("xr-node-3000003")).bounds();
+            assert!(
+                bounds.size.width > px(0.),
+                "悬空引用任务卡本体应在 Task 列在场，实测 {bounds:?}"
+            );
+        })),
+        Step::Snapshot("xray-task-dangling"),
+        expect_no_uuid(),
+    ]);
+    Scenario {
+        ignored: false,
+        name: "xray-task-dangling",
+        size: XRAY_SIZE,
+        steps,
+    }
+}
+
+/// 摘要弹窗元信息值行在场（值文本非观察缝，在场性 + 键行承载字段简要断言）。
+fn expect_values(count: usize) -> Expect {
+    Box::new(move |_, window, _| {
+        for ix in 0..count {
+            let value = find_last(window, &format!("detail-value-{ix}"))
+                .expect("元信息值列应在场");
+            assert!(
+                value.size.width > px(0.) && value.size.height > px(0.),
+                "元信息值 {ix} 应在场且有尺寸，实测 {value:?}"
+            );
+        }
+    })
+}
+
+/// Roadmap 卡 / Task 卡摘要弹窗（AC 0e7b99e1）：点击卡头弹摘要 dialog，字段
+/// 简要，带「进入详情 / 进入任务」主按钮；弹窗快照过 assert_no_uuid。
+fn xray_dialog_card_summary_scenario() -> Scenario {
+    let mut steps = open_xray("生产写径构造透视夹具（幂等）");
+    steps.extend(vec![
+        click_card_head("Roadmap 卡头（→ Roadmap 摘要弹窗）", "xr-node-0"),
+        settle_dialog("Roadmap 摘要弹窗入场"),
+        Step::ExpectState(expect_keys(2)),
+        Step::ExpectState(expect_values(2)),
+        Step::ExpectState(Box::new(|_, window, _| {
+            assert!(
+                window.try_find(ElementId::from("detail-action-roadmap")).is_some(),
+                "Roadmap 摘要应带「进入详情」主按钮"
+            );
+        })),
+        Step::Snapshot("xray-dialog-roadmap"),
+        expect_no_uuid(),
+        Step::Act {
+            describe: "关闭 Roadmap 摘要弹窗",
+            action: Box::new(|_, window, cx| window.close_all_dialogs(cx)),
+        },
+        settle_dialog_closed("Roadmap 摘要弹窗关闭收敛"),
+        click_card_head("Task 卡头（→ Task 摘要弹窗）", "xr-node-3000000"),
+        settle_dialog("Task 摘要弹窗入场"),
+        Step::ExpectState(expect_keys(3)),
+        Step::ExpectState(expect_values(3)),
+        Step::ExpectState(Box::new(|_, window, _| {
+            assert!(
+                window.try_find(ElementId::from("detail-action-task")).is_some(),
+                "Task 摘要应带「进入任务」主按钮"
+            );
+        })),
+        Step::Snapshot("xray-dialog-task"),
+        expect_no_uuid(),
+        settle_stable("弹窗入场动画收敛（主按钮位置稳定）", "detail-body"),
+        click("「进入任务」主按钮", anchor("detail-action-task")),
+        settle_page(PageId::SpecDetail, "导航切到 Spec 详情（证据视图）"),
+        Step::ExpectState(expect_nav_spec(
+            TASK_SPEC_SLUG,
+            SpecView::Evidence,
+            "Task 摘要「进入任务」应发 NavTarget::SpecDetail（证据视图，选中任务）",
+        )),
+    ]);
+    Scenario {
+        ignored: false,
+        name: "xray-dialog-card-summary",
+        size: XRAY_SIZE,
+        steps,
+    }
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![
         xray_grid_scenario(),
@@ -1411,5 +1622,8 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         xray_dialog_milestone_scenario(),
         xray_dialog_spec_scenario(),
         xray_dialog_spec_ac_scenario(),
+        xray_cards_ordinal_scenario(),
+        xray_task_dangling_scenario(),
+        xray_dialog_card_summary_scenario(),
     ]
 }

@@ -27,8 +27,8 @@ use crate::common::wire::{
 use crate::pages::project::overview_data::LoadFailure;
 use crate::pages::project::tree_source::load_tree_rail;
 use crate::pages::project::xray_data::{
-    self, XrayColumn, XrayGraph, milestone_card, module_ac_row, product_ac_row, roadmap_card,
-    spec_ac_row, spec_card, task_card,
+    self, XrayColumn, XrayGraph, milestone_ac_rows, milestone_card, module_ac_row, product_ac_row,
+    product_ac_rows, roadmap_card, spec_ac_row, spec_ac_rows, spec_card, task_ac_rows, task_card,
 };
 use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView, nav_target};
 use crate::shell_counts::ShellStatus;
@@ -40,6 +40,7 @@ use crate::theme::{
 };
 use forge_dispatch::studio_read::RoadmapXray;
 use forge_spec::machines::ROADMAP_MACHINE;
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Selectable as _;
 use gpui_kit::component::Sizable as _;
@@ -83,21 +84,25 @@ enum RowDialog {
     Spec(usize, usize),
 }
 
-/// 卡点击可开的摘要弹窗（里程碑卡 / Spec 卡）。
+/// 卡点击可开的摘要弹窗（Roadmap / 里程碑 / Spec / Task 卡）。
 #[derive(Clone, Copy)]
 enum CardDialog {
+    Roadmap,
     Milestone(usize),
     Spec(usize),
+    Task(usize),
 }
 
 /// 节点弹窗请求：行 / 卡点击统一入口的载荷。
 #[derive(Clone, Copy)]
 enum NodeDialog {
+    Roadmap,
     ProductAc(usize),
     ModuleAc(usize, usize),
     Milestone(usize),
     Spec(usize),
     SpecAc(usize, usize),
+    Task(usize),
 }
 
 impl From<RowDialog> for NodeDialog {
@@ -113,8 +118,10 @@ impl From<RowDialog> for NodeDialog {
 impl From<CardDialog> for NodeDialog {
     fn from(card: CardDialog) -> Self {
         match card {
+            CardDialog::Roadmap => Self::Roadmap,
             CardDialog::Milestone(ix) => Self::Milestone(ix),
             CardDialog::Spec(ix) => Self::Spec(ix),
+            CardDialog::Task(ix) => Self::Task(ix),
         }
     }
 }
@@ -312,6 +319,7 @@ fn nav_action(
     id: &'static str,
     label: &'static str,
     target: NavTarget,
+    selection: Option<String>,
 ) -> DetailAction {
     let page = page.clone();
     DetailAction {
@@ -322,7 +330,7 @@ fn nav_action(
             page.update(cx, |_: &mut RoadmapXrayPage, cx| {
                 cx.emit(NavEvent {
                     target: target.clone(),
-                    selection: None,
+                    selection: selection.clone(),
                 });
             })
             .ok();
@@ -361,6 +369,78 @@ fn node_dialog(
 ) -> Option<DetailDialogData> {
     let stacked = DetailDialogKind::Stacked;
     match kind {
+        NodeDialog::Roadmap => {
+            let head = &data.roadmap;
+            let counts = &data.counts;
+            Some(DetailDialogData {
+                headline: None,
+                status: None,
+                sections: Vec::new(),
+                title: head.title.clone().into(),
+                badge: Some(objective_word(&head.status)),
+                desc: None,
+                kind: stacked,
+                rows: vec![
+                    DetailRow::text("标识", head.slug.clone()),
+                    DetailRow::text(
+                        "规模",
+                        format!(
+                            "{} 产品 AC · {} 里程碑 · {} Spec · {} 任务",
+                            counts.product_acs, counts.milestones, counts.specs, counts.tasks
+                        ),
+                    ),
+                ],
+                markdown: None,
+                action: Some(nav_action(
+                    page,
+                    "detail-action-roadmap",
+                    "进入详情",
+                    NavTarget::Roadmap {
+                        slug: head.slug.clone(),
+                    },
+                    None,
+                )),
+            })
+        }
+        NodeDialog::Task(ix) => data.tasks.get(ix).map(|task| {
+            let aligned: Vec<String> = data
+                .specs
+                .iter()
+                .find(|spec| spec.slug == task.slug)
+                .map_or_default(|spec| {
+                    task_ac_rows(spec, task)
+                        .into_iter()
+                        .filter_map(|face| face.text)
+                        .collect()
+                });
+            let slug = task.slug.clone();
+            let local_id = task.local_id.clone();
+            DetailDialogData {
+                headline: None,
+                status: None,
+                sections: Vec::new(),
+                title: task.title.clone().into(),
+                badge: Some(task.status.clone().into()),
+                desc: None,
+                kind: stacked,
+                rows: vec![
+                    DetailRow::text("所属 Spec", slug.clone()),
+                    DetailRow::text("编号", local_id.clone()),
+                    DetailRow::text("对齐 AC", joined_or_none(&aligned)),
+                ],
+                markdown: None,
+                action: Some(nav_action(
+                    page,
+                    "detail-action-task",
+                    "进入任务",
+                    NavTarget::SpecDetail {
+                        slug,
+                        view: SpecView::Evidence,
+                    },
+                    Some(local_id),
+                )),
+            }
+        }),
         NodeDialog::ProductAc(ix) => data.roadmap.product_acs.get(ix).map(|ac| {
             let holders: Vec<String> = data
                 .milestones
@@ -443,7 +523,7 @@ fn node_dialog(
                 desc: None,
                 kind: stacked,
                 rows: vec![
-                    DetailRow::text("标识", milestone.id.clone()),
+                    DetailRow::text("标识", format!("M{}", ix + 1)),
                     DetailRow::text("模块 AC", format!("{}/{}", met, milestone.module_acs.len())),
                     DetailRow::text("承接产品 AC", joined_or_none(&holders)),
                     DetailRow {
@@ -460,6 +540,7 @@ fn node_dialog(
                         roadmap: data.roadmap.slug.clone(),
                         id: milestone.id.clone(),
                     },
+                    None,
                 )),
             }
         }),
@@ -524,6 +605,7 @@ fn node_dialog(
                         slug: spec.slug.clone(),
                         view: SpecView::AcLink,
                     },
+                    None,
                 )),
             }
         }),
@@ -583,6 +665,7 @@ fn node_dialog(
                             slug: spec.slug.clone(),
                             view: SpecView::AcLink,
                         },
+                        None,
                     )),
                 }
             })
@@ -992,6 +1075,7 @@ impl RoadmapXrayPage {
         el.child(
             div()
                 .font_family(theme.mono_font_family.clone())
+                .test_text(row.id.clone())
                 .text_size(px(10.5))
                 .text_color(theme.muted_foreground)
                 .flex_shrink_0()
@@ -1001,6 +1085,7 @@ impl RoadmapXrayPage {
             el.child(
                 div()
                     .min_w_0()
+                    .test_text(row.text.clone())
                     .text_size(px(11.5))
                     .text_color(theme.secondary_foreground)
                     .overflow_hidden()
@@ -1191,18 +1276,22 @@ impl RoadmapXrayPage {
         let mut card_anchors: Vec<NodeId> = Vec::new();
         let cards: Vec<AnyElement> = match column {
             XrayColumn::Roadmap => {
+                let faces = product_ac_rows(&graph.data.roadmap);
                 let rows: Vec<AcRow> = graph
                     .data
                     .roadmap
                     .product_acs
                     .iter()
                     .enumerate()
-                    .map(|(ix, ac)| AcRow {
-                        id: ac.id.clone(),
-                        text: ac.text.clone(),
-                        met: Some(ac.met),
-                        node: Some(product_ac_row(ix)),
-                        open: Some(RowDialog::Product(ix)),
+                    .map(|(ix, ac)| {
+                        let face = &faces[ix];
+                        AcRow {
+                            id: face.ordinal.to_string(),
+                            text: face.text.clone(),
+                            met: Some(ac.met),
+                            node: Some(product_ac_row(ix)),
+                            open: Some(RowDialog::Product(ix)),
+                        }
                     })
                     .collect();
                 card_anchors.push(roadmap_card());
@@ -1218,21 +1307,22 @@ impl RoadmapXrayPage {
                     true,
                     collapsed(roadmap_card()),
                     &rows,
-                    None,
+                    Some(CardDialog::Roadmap),
                 )]
             }
             XrayColumn::Milestone => graph.data.milestones[..visible]
                 .iter()
                 .enumerate()
                 .map(|(ix, milestone)| {
+                    let faces = milestone_ac_rows(milestone);
                     let rows: Vec<AcRow> = milestone
                         .module_acs
                         .iter()
+                        .zip(&faces)
                         .enumerate()
-                        .map(|(ac_ix, ac)| AcRow {
-                            // 模块 AC 行文案按原型 M{n}-AC{m} 渲染（ui-usage §1）。
-                            id: format!("M{}-AC{}", ix + 1, ac_ix + 1),
-                            text: ac.text.clone(),
+                        .map(|(ac_ix, (ac, face))| AcRow {
+                            id: face.ordinal.to_string(),
+                            text: face.text.clone(),
                             met: Some(ac.met),
                             node: Some(module_ac_row(ix, ac_ix)),
                             open: Some(RowDialog::Module(ix, ac_ix)),
@@ -1263,13 +1353,15 @@ impl RoadmapXrayPage {
                 .map(|(ix, spec)| {
                     let anchor = spec_card(ix);
                     card_anchors.push(anchor);
+                    let faces = spec_ac_rows(spec);
                     let rows: Vec<AcRow> = spec
                         .acs
                         .iter()
+                        .zip(&faces)
                         .enumerate()
-                        .map(|(ac_ix, ac)| AcRow {
-                            id: ac.id.clone(),
-                            text: ac.text.clone(),
+                        .map(|(ac_ix, (ac, face))| AcRow {
+                            id: face.ordinal.to_string(),
+                            text: face.text.clone(),
                             met: Some(ac.met),
                             node: Some(spec_ac_row(ix, ac_ix)),
                             open: Some(RowDialog::Spec(ix, ac_ix)),
@@ -1297,15 +1389,23 @@ impl RoadmapXrayPage {
                 .map(|(ix, task)| {
                     let anchor = task_card(ix);
                     card_anchors.push(anchor);
-                    let rows: Vec<AcRow> = task
-                        .ac_ids
+                    // 对齐 AC 行（§3）：ac_ids 经 ac_index_of 解析为序号 + 文本；
+                    // 悬空引用（解析失败）整行不渲染，不落 uuid 兜底。
+                    let rows: Vec<AcRow> = graph
+                        .data
+                        .specs
                         .iter()
-                        .map(|ac_id| AcRow {
-                            id: ac_id.clone(),
-                            text: String::new(),
-                            met: None,
-                            node: None,
-                            open: None,
+                        .find(|spec| spec.slug == task.slug)
+                        .map_or_else(Vec::new, |spec| task_ac_rows(spec, task))
+                        .into_iter()
+                        .filter_map(|face| {
+                            face.ordinal.zip(face.text).map(|(ordinal, text)| AcRow {
+                                id: ordinal.to_string(),
+                                text,
+                                met: None,
+                                node: None,
+                                open: None,
+                            })
                         })
                         .collect();
                     Self::node_card(
@@ -1320,7 +1420,7 @@ impl RoadmapXrayPage {
                         false,
                         false,
                         &rows,
-                        None,
+                        Some(CardDialog::Task(ix)),
                     )
                 })
                 .collect(),
