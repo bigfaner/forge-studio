@@ -14,13 +14,18 @@ use forge_spec::roadmap::{AcEntryInput, CreateRoadmapInput};
 use forge_spec::service::SpecService;
 use forge_spec::specs::{CreateSpecInput, GoalInput};
 use forge_task::add::{AddTaskInput, add_task};
+use forge_task::audit::AuditActor;
+use forge_task::machines::TaskStatus;
+use forge_task::submit::{SubmitInput, SubmitResult, submit};
+use forge_task::transition::{TransitionInput, transition_human};
 use forge_ui::catalog;
 use forge_ui::pages::PageId;
 use gpui_kit::test::TestQueryExt as _;
 use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::InputEvent as _;
 use gpui_kit::{ElementId, Pixels, Size, Window, px};
 
-use crate::harness::{Anchor, Expect, Scenario, Step, settle_when};
+use crate::harness::{Anchor, Expect, Rgb, Scenario, Step, expect_pixel, settle_when};
 use crate::scenarios::support::click;
 
 const XRAY_SIZE: Size<Pixels> = Size {
@@ -153,10 +158,11 @@ fn build_fixture() {
             .expect("流转透视夹具 spec");
     }
     {
-        let guard = conn.lock().expect("夹具连接锁中毒");
+        let mut guard = conn.lock().expect("夹具连接锁中毒");
+        let mut built: Vec<(&str, String, String)> = Vec::new();
         for seq in 0..TASK_COUNT {
             let title: &'static str = Box::leak(format!("透视夹具任务 {seq}").into_boxed_str());
-            add_task(
+            let result = add_task(
                 &guard,
                 &WallClock,
                 &AddTaskInput {
@@ -175,6 +181,45 @@ fn build_fixture() {
                 },
             )
             .expect("建透视夹具任务");
+            built.push((TASK_SPEC_SLUG, result.task_id, result.local_id));
+        }
+        // 领取 + 全部结算 success met：spec00 AC 达标 → Spec AC 行 → 任务卡
+        // 上游边呈完成绿（xray-hover-task 取色依据）。
+        for (slug, task_id, local_id) in &built {
+            transition_human(
+                &guard,
+                &WallClock,
+                &TransitionInput {
+                    project_key: PROJECT_KEY,
+                    task_id,
+                    to_status: TaskStatus::InProgress,
+                    reason: "透视夹具任务领取",
+                },
+                AuditActor::Core,
+            )
+            .expect("领取透视夹具任务失败");
+            submit(
+                &mut guard,
+                &WallClock,
+                &SubmitInput {
+                    project_key: PROJECT_KEY,
+                    slug,
+                    local_id,
+                    result: SubmitResult::Success,
+                    summary: Some("透视夹具任务结算"),
+                    blocked: None,
+                    ac_results_json: Some(r#"[{"criterion":"透视模块判据","met":true}]"#),
+                    commit_hash: None,
+                    files: None,
+                    file_groups: None,
+                    gates: None,
+                    evidence: None,
+                    evidence_debt: None,
+                    checkout_root: None,
+                    session_id: None,
+                },
+            )
+            .expect("结算透视夹具任务失败");
         }
     }
     let roadmap_b = specs
@@ -408,6 +453,226 @@ fn xray_grid_scenario() -> Scenario {
     }
 }
 
+// ===================== 连线与悬浮走查（spec 2.2 AC，ui-usage §1） =====================
+
+/// 连线取色（theme.rs wire 色值同源）：下游蓝 / 上游完成绿 / 上游未达标琥珀 / 默认灰。
+const WIRE_DOWN_BLUE: Rgb = (0x93, 0xc5, 0xfd);
+const WIRE_UP_PASS: Rgb = (0x4a, 0xde, 0x80);
+const WIRE_UP_WAIT: Rgb = (0xfb, 0xbf, 0x24);
+const WIRE_IDLE: Rgb = (0xcb, 0xd5, 0xe1);
+
+/// 夹具幂等：路线图已存在即跳过整批装配（多个场景共享同一次运行的临时库）。
+fn ensure_fixture() {
+    let home = catalog::forge_home();
+    let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
+    let exists = {
+        let guard = conn.lock().expect("夹具连接锁中毒");
+        guard
+            .query_row(
+                "SELECT COUNT(*) FROM spec_roadmaps WHERE slug = ?1",
+                [RM_SLUG],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+    };
+    if exists == 0 {
+        build_fixture();
+    }
+}
+
+/// 指针停靠到窗口角：上一场景遗留的悬浮位置会让本场景一进页就带种子。
+fn park_pointer() -> Step {
+    Step::Act {
+        describe: "指针停靠窗口角（清遗留悬浮）",
+        action: Box::new(|_, window, cx| {
+            window.dispatch_event(
+                gpui_kit::MouseMoveEvent {
+                    position: gpui_kit::point(px(2.), px(2.)),
+                    modifiers: gpui_kit::Modifiers::default(),
+                    pressed_button: None,
+                }
+                .to_platform_input(),
+                cx,
+            );
+        }),
+    }
+}
+
+fn open_xray(describe: &'static str) -> Vec<Step> {
+    vec![
+        Step::Act {
+            describe,
+            action: Box::new(|_, _, _| ensure_fixture()),
+        },
+        park_pointer(),
+        navigate_overview(),
+        settle_when("左树 Roadmap 行收敛（夹具数据已读入左树）", |_, window, _| {
+            window.try_find(named("tree-rm-xr-rm")).is_some()
+        }),
+        click("左树 Roadmap 行（真实入口，不 goto_page）", anchor("tree-rm-xr-rm")),
+        Step::Settle {
+            describe: "切页到 Roadmap 透视",
+            until: Box::new(|studio, _, _| studio.current_page() == PageId::RoadmapXray),
+        },
+        settle_canvas_loaded(),
+    ]
+}
+
+fn hovered_anchor(studio: &forge_ui::Studio, cx: &gpui_kit::App) -> Option<u64> {
+    let view = crate::scenarios::support::page_of(studio, PageId::RoadmapXray);
+    let page = view
+        .downcast::<forge_ui::pages::project::roadmap_xray::RoadmapXrayPage>()
+        .expect("透视页视图类型不符");
+    page.read(cx).xray().hover_anchor
+}
+
+fn settle_hovered(expected: u64, describe: &'static str) -> Step {
+    settle_when(describe, move |studio, _, cx| {
+        hovered_anchor(studio, cx) == Some(expected)
+    })
+}
+
+/// 取色探针：入边终点的左邻（连线以水平切线进入目标锚，取色稳定）。
+fn probe_left_of(element: &'static str, describe: &'static str, expected: Rgb) -> Step {
+    Step::Act {
+        describe,
+        action: Box::new(move |_, window, cx| {
+            let bounds = window.find(named(element)).bounds();
+            expect_pixel(
+                window,
+                cx,
+                gpui_kit::point(bounds.left() - px(2.), bounds.center().y),
+                expected,
+            );
+        }),
+    }
+}
+
+/// 取色探针：出边起点的右邻（越过卡片内边距，连线仍近水平）。
+fn probe_right_of(element: &'static str, describe: &'static str, expected: Rgb) -> Step {
+    Step::Act {
+        describe,
+        action: Box::new(move |_, window, cx| {
+            let bounds = window.find(named(element)).bounds();
+            expect_pixel(
+                window,
+                cx,
+                gpui_kit::point(bounds.right() + px(12.), bounds.center().y),
+                expected,
+            );
+        }),
+    }
+}
+
+/// 悬浮产品 AC 行：下游闭包（模块 AC 行 → Spec 卡）呈蓝。
+fn xray_hover_product_ac_scenario() -> Scenario {
+    let mut steps = open_xray("生产写径构造透视夹具（幂等）");
+    steps.extend(vec![
+        Step::Hover {
+            control: "产品 AC 行 R-AC1",
+            at: anchor("xr-ac-0-R-AC1"),
+        },
+        settle_hovered(1, "悬浮种子写入产品 AC 行锚（node 1）"),
+        probe_left_of(
+            "xr-node-2000000",
+            "下游连线取色：产品 AC 行 → 模块 AC 行 → Spec 卡呈蓝",
+            WIRE_DOWN_BLUE,
+        ),
+        Step::Snapshot("xray-hover-product-ac"),
+    ]);
+    Scenario {
+        ignored: false,
+        name: "xray-hover-product-ac",
+        size: XRAY_SIZE,
+        steps,
+    }
+}
+
+/// 悬浮模块 AC 行：上游（产品 AC 行，未达标）呈琥珀、下游（Spec 卡）呈蓝。
+fn xray_hover_module_ac_scenario() -> Scenario {
+    let mut steps = open_xray("生产写径构造透视夹具（幂等）");
+    steps.extend(vec![
+        Step::Hover {
+            control: "模块 AC 行 M1-AC1",
+            at: anchor("xr-ac-1000000-M1-AC1"),
+        },
+        settle_hovered(1_000_001, "悬浮种子写入模块 AC 行锚（node 1000001）"),
+        probe_right_of(
+            "xr-ac-0-R-AC1",
+            "上游连线取色：产品 AC 行 → 模块 AC 行按来源未达标染琥珀",
+            WIRE_UP_WAIT,
+        ),
+        probe_left_of(
+            "xr-node-2000000",
+            "下游连线取色：模块 AC 行 → Spec 卡呈蓝",
+            WIRE_DOWN_BLUE,
+        ),
+        Step::Snapshot("xray-hover-module-ac"),
+    ]);
+    Scenario {
+        ignored: false,
+        name: "xray-hover-module-ac",
+        size: XRAY_SIZE,
+        steps,
+    }
+}
+
+/// 悬浮任务卡：上游闭包（已结算达标的 Spec AC 行）呈绿。
+fn xray_hover_task_scenario() -> Scenario {
+    let mut steps = open_xray("生产写径构造透视夹具（幂等）");
+    steps.extend(vec![
+        Step::Hover {
+            control: "任务卡 0",
+            at: anchor("xr-node-3000000"),
+        },
+        settle_hovered(3_000_000, "悬浮种子写入任务卡锚（node 3000000）"),
+        probe_left_of(
+            "xr-node-3000000",
+            "上游连线取色：Spec AC 行 → 任务卡按来源达标染绿",
+            WIRE_UP_PASS,
+        ),
+        Step::Snapshot("xray-hover-task"),
+    ]);
+    Scenario {
+        ignored: false,
+        name: "xray-hover-task",
+        size: XRAY_SIZE,
+        steps,
+    }
+}
+
+/// 降级路径（里程碑无模块 AC）：产品 AC 行 → 里程碑卡的入边在默认灰下在场。
+fn xray_degraded_scenario() -> Scenario {
+    let mut steps = open_xray("生产写径构造透视夹具（幂等）");
+    steps.extend(vec![
+        Step::ExpectState(Box::new(|_, window, _| {
+            let bounds = window.find(named("xr-node-1001000")).bounds();
+            assert!(
+                bounds.size.width > px(0.),
+                "降级里程碑卡（乙）应在 Milestone 列在场"
+            );
+        })),
+        probe_left_of(
+            "xr-node-1001000",
+            "降级连线取色：产品 AC 行 → 里程碑卡（乙）入边默认灰在场",
+            WIRE_IDLE,
+        ),
+        Step::Snapshot("xray-degraded"),
+    ]);
+    Scenario {
+        ignored: false,
+        name: "xray-degraded",
+        size: XRAY_SIZE,
+        steps,
+    }
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
-    vec![xray_grid_scenario()]
+    vec![
+        xray_grid_scenario(),
+        xray_hover_product_ac_scenario(),
+        xray_hover_module_ac_scenario(),
+        xray_hover_task_scenario(),
+        xray_degraded_scenario(),
+    ]
 }
