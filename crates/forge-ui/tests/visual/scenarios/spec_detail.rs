@@ -32,7 +32,7 @@ use forge_ui::pages::PageId;
 use forge_ui::pages::project::detail_data::{DagWire, KpiKind, dag_task_wire};
 use forge_ui::pages::project::spec_detail::SpecDetailPage;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{App, ElementId, Pixels, SharedString, Size, Window, px};
+use gpui_kit::{App, ElementId, Pixels, SharedString, Size, Window, point, px};
 
 use crate::harness::{
     Anchor, Expect, Scenario, Step, click as click_at, expect_pixel, segment, settle_when,
@@ -695,7 +695,7 @@ fn probe_at(
     expect_pixel(
         window,
         cx,
-        gpui_kit::point(px(bounds.origin.x.as_f32() + dx), px(bounds.origin.y.as_f32() + dy)),
+        point(px(bounds.origin.x.as_f32() + dx), px(bounds.origin.y.as_f32() + dy)),
         expected,
     );
 }
@@ -1017,7 +1017,7 @@ fn probe_dag_edge(
             + (target.origin.y.as_f32() - 7.))
             / 2.,
     );
-    expect_pixel(window, cx, gpui_kit::point(x, y), expected);
+    expect_pixel(window, cx, point(x, y), expected);
 }
 
 /// detail-dag 场景（1600 宽取证）：DAG 分层行居中、节点 215 宽、单入单出竖边
@@ -1202,7 +1202,7 @@ fn dag_hover_scenario() -> Scenario {
                         expect_pixel(
                             window,
                             cx,
-                            gpui_kit::point(
+                            point(
                                 px(bounds.origin.x.as_f32() + 6.),
                                 px(bounds.origin.y.as_f32() + 6.),
                             ),
@@ -2277,7 +2277,7 @@ fn build_inspector_fixture() {
 
 /// detail-inspector 场景（1600 宽取证）：右栏三盒——slug + 状态 pill、盒①
 /// 标题 / 里程碑 / 档位 TierChip / AC 达标比、盒②检查点指标中文五项、盒③
-/// 文档两项点击开单文件文档序列弹窗；「一键验收」try_find None。
+/// 文档目录树行点击开单文件文档序列弹窗；「一键验收」try_find None。
 #[expect(
     clippy::too_many_lines,
     reason = "夹具构造 + 三盒逐项在场断言按时间线连续展开，拆分会割裂数据侧与显示侧对应"
@@ -2380,8 +2380,8 @@ fn inspector_scenario() -> Scenario {
                 );
             })),
             Step::ExpectState(Box::new(|_studio, window, _cx| {
-                // 显示侧：盒③文档两项在场且可达；不设「一键验收」。
-                for id in ["sd-ins-box-docs", "sd-ins-doc-0", "sd-ins-doc-1"] {
+                // 显示侧：盒③目录树两文件行在场且可达（spec.md / design.md，目录树形态）。
+                for id in ["sd-ins-box-docs", "sd-doc-file-spec.md", "sd-doc-file-design.md"] {
                     let element = window
                         .try_find(eid(id))
                         .unwrap_or_else(|| panic!("文档元素 {id} 应在场"));
@@ -2393,7 +2393,7 @@ fn inspector_scenario() -> Scenario {
                 );
             })),
             Step::Snapshot("detail-inspector"),
-            click("文档行：规格", by("sd-ins-doc-0")),
+            click("文档树行：spec.md", by("sd-doc-file-spec.md")),
             Step::Settle {
                 describe: "文档序列弹窗入场（单文件）",
                 until: Box::new(|studio, window, cx| {
@@ -2402,6 +2402,243 @@ fn inspector_scenario() -> Scenario {
                 }),
             },
             Step::Snapshot("detail-inspector-doc"),
+            ]);
+            steps
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 右栏盒③目录树（bug cc9297af / ui-usage §1.1B）：spec-docs-tree 场景——
+// 递归全部文件（含非 md）、层级缩进、可折叠、点击开文档弹窗。
+// ---------------------------------------------------------------------------
+
+const DOCS_SLUG: &str = "sd-docs-tree";
+
+/// 目录树夹具：规格目录含 md 与非 md、含子目录（design / evidence）。
+fn build_docs_fixture() {
+    let home = catalog::forge_home();
+    crate::project_seed::seed_project_row(&home, "p-sd-docs", PROJECT_KEY, "文档目录树走查项目");
+    let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
+    let specs = SpecService::from_shared(Arc::clone(&conn));
+    let writer = FsDocWriter {
+        project_root: home.join("project"),
+    };
+    specs
+        .create_spec(
+            &CreateSpecInput {
+                project_key: PROJECT_KEY.to_owned(),
+                slug: DOCS_SLUG.to_owned(),
+                title: "走查文档目录树规格".to_owned(),
+                tiers: None,
+                goals: vec![GoalInput {
+                    title: "G1".to_owned(),
+                    brief: None,
+                    acs: vec!["文档目录树判据".to_owned()],
+                }],
+                doc_rel_path: None,
+                doc_content: None,
+                milestone_id: None,
+            },
+            &writer,
+            WallClock.now(),
+        )
+        .expect("建文档目录树走查 spec");
+    let spec_dir = home
+        .join("project")
+        .join(".forge")
+        .join("specs")
+        .join(DOCS_SLUG);
+    std::fs::create_dir_all(spec_dir.join("design")).expect("建 design 子目录");
+    std::fs::create_dir_all(spec_dir.join("evidence")).expect("建 evidence 子目录");
+    std::fs::write(
+        spec_dir.join("design").join("ui-usage.md"),
+        "# 目录树设计\n\n目录树走查设计片段。\n",
+    )
+    .expect("写 design/ui-usage.md");
+    std::fs::write(
+        spec_dir.join("evidence").join("notes.txt"),
+        "非 md 走查文件\n",
+    )
+    .expect("写 evidence/notes.txt");
+}
+
+/// spec-docs-tree 场景（1600 宽取证）：目录树清单与层级（缩进左 x）、折叠往返、
+/// 文件行点击开单文件文档弹窗。
+#[expect(
+    clippy::too_many_lines,
+    reason = "清单 / 层级 / 折叠 / 点击开弹窗四段断言一场景走完，拆分会散落同一棵树"
+)]
+fn docs_tree_scenario() -> Scenario {
+    let spec_row: &'static str = Box::leak(format!("tree-spec-{DOCS_SLUG}").into_boxed_str());
+    let design_file: &'static str = Box::leak(
+        format!(
+            "sd-doc-file-{}",
+            Path::new("design").join("ui-usage.md").display()
+        )
+        .into_boxed_str(),
+    );
+    let notes_file: &'static str = Box::leak(
+        format!(
+            "sd-doc-file-{}",
+            Path::new("evidence").join("notes.txt").display()
+        )
+        .into_boxed_str(),
+    );
+    Scenario {
+        name: "spec-docs-tree",
+        size: SIZE,
+        ignored: false,
+        steps: {
+            let mut steps = vec![fixture_act("生产写径构造文档目录树夹具", &[], build_docs_fixture)];
+            steps.extend(expand_standalone_specs(spec_row));
+            steps.extend(vec![
+            click("独立 Spec 行（左树真实入口）", by(spec_row)),
+            Step::Settle {
+                describe: "切页到规格详情并携带 slug 导航目标",
+                until: Box::new(|studio, _, _| {
+                    studio.current_page() == PageId::SpecDetail
+                        && studio.nav_stack().last().is_some_and(|target| {
+                            matches!(
+                                target,
+                                forge_ui::pages::NavTarget::SpecDetail { slug, .. }
+                                    if slug == DOCS_SLUG
+                            )
+                        })
+                }),
+            },
+            settle_detail_loaded(),
+            settle_when("右栏目录树装配收敛（根文件行在场）", |_, window, _| {
+                window
+                    .try_find(eid("sd-doc-file-spec.md"))
+                    .is_some_and(|element| element.visible())
+            }),
+            Step::Scroll {
+                control: "规格详情右栏（文档盒滚入视口）",
+                at: by("sd-inspector"),
+                delta: point(px(0.), px(-600.)),
+            },
+            settle_when("文档树行滚入视口", move |_, window, _| {
+                window
+                    .try_find(eid(design_file))
+                    .is_some_and(|element| element.visible())
+            }),
+            Step::Snapshot("spec-docs-tree"),
+            Step::ExpectState(Box::new(|studio, _, cx| {
+                // 数据侧：树行 = 递归全部文件（含非 md），目录在前、同级按名称序。
+                let rows: Vec<(bool, String)> = page_of(studio)
+                    .read(cx)
+                    .doc_tree()
+                    .iter()
+                    .map(|row| (row.is_dir, row.name.to_string()))
+                    .collect();
+                assert_eq!(
+                    rows,
+                    vec![
+                        (true, "design".to_owned()),
+                        (false, "ui-usage.md".to_owned()),
+                        (true, "evidence".to_owned()),
+                        (false, "notes.txt".to_owned()),
+                        (false, "spec.md".to_owned()),
+                    ],
+                    "目录树递归全部文件（含非 md），目录在前"
+                );
+            })),
+            Step::ExpectState(Box::new(move |_, window, _| {
+                // 显示侧：文件清单逐行在场（快照 PNG 落清单证据）；
+                // 树序 = 纵向自上而下：design → ui-usage.md → evidence → notes.txt → spec.md。
+                for id in [
+                    "sd-doc-dir-design",
+                    design_file,
+                    "sd-doc-dir-evidence",
+                    notes_file,
+                    "sd-doc-file-spec.md",
+                ] {
+                    let element = window
+                        .try_find(eid(id))
+                        .unwrap_or_else(|| panic!("目录树行 {id} 应在场"));
+                    assert!(element.visible(), "目录树行 {id} 应可见");
+                }
+                let ys: Vec<f32> = [
+                    "sd-doc-dir-design",
+                    design_file,
+                    "sd-doc-dir-evidence",
+                    notes_file,
+                    "sd-doc-file-spec.md",
+                ]
+                .iter()
+                .map(|id| window.find(eid(id)).bounds().origin.y.as_f32())
+                .collect();
+                assert!(
+                    ys.windows(2).all(|pair| pair[0] < pair[1]),
+                    "目录树行应按树序自上而下排列，实测 y 序 {ys:?}"
+                );
+                // 缩进取行内名称元素 bounds（行容器 pl 不改自身 bounds 原点）。
+                let name_x = |id: &str| {
+                    window
+                        .find(ElementId::Name(SharedString::from(format!(
+                            "sd-doc-name-{id}"
+                        ))))
+                        .bounds()
+                        .origin
+                        .x
+                        .as_f32()
+                };
+                let spec_md: &'static str = Box::leak("spec.md".to_owned().into_boxed_str());
+                let ui_usage: &'static str =
+                    Box::leak(Path::new("design").join("ui-usage.md").display().to_string().into_boxed_str());
+                let notes_rel: &'static str = Box::leak(
+                    Path::new("evidence").join("notes.txt").display().to_string().into_boxed_str(),
+                );
+                let design_name: &'static str = Box::leak("design".to_owned().into_boxed_str());
+                let evidence_name: &'static str =
+                    Box::leak("evidence".to_owned().into_boxed_str());
+                let root_x = name_x(spec_md);
+                let design_dir_x = name_x(design_name);
+                let evidence_dir_x = name_x(evidence_name);
+                let design_file_x = name_x(ui_usage);
+                let notes_x = name_x(notes_rel);
+                // 层级 = rel 组件数 − 1：根层（design / evidence / spec.md）同缩进；
+                // 目录内文件（ui-usage.md / notes.txt）深一层，同层左 x 相等。
+                for (a, b, what) in [
+                    (root_x, design_dir_x, "spec.md 与 design 目录"),
+                    (root_x, evidence_dir_x, "spec.md 与 evidence 目录"),
+                    (design_file_x, notes_x, "design/ui-usage.md 与 evidence/notes.txt"),
+                ] {
+                    assert!(
+                        (a - b).abs() <= 1.,
+                        "{what} 同层左 x 应相等，实测 {a} / {b}"
+                    );
+                }
+                assert!(
+                    design_file_x > design_dir_x + 1. && notes_x > evidence_dir_x + 1.,
+                    "目录内文件行缩进应深于其目录行"
+                );
+            })),
+            click("目录行：design（折叠）", by("sd-doc-dir-design")),
+            Step::Settle {
+                describe: "折叠后代文件行消失",
+                until: Box::new(move |_, window, _| window.try_find(eid(design_file)).is_none()),
+            },
+            click("目录行：design（展开）", by("sd-doc-dir-design")),
+            Step::Settle {
+                describe: "展开后代文件行回到场",
+                until: Box::new(move |_, window, _| {
+                    window
+                        .try_find(eid(design_file))
+                        .is_some_and(|element| element.visible())
+                }),
+            },
+            Step::Snapshot("spec-docs-tree-expanded"),
+            click("文件行：design/ui-usage.md（开文档弹窗）", by(design_file)),
+            Step::Settle {
+                describe: "文档序列弹窗入场（单文件）",
+                until: Box::new(|studio, window, cx| {
+                    window.try_find(eid("doc-body")).is_some()
+                        && page_of(studio).read(cx).ins_doc_view(cx) == Some((1, 0))
+                }),
+            },
+            Step::Snapshot("spec-docs-tree-doc"),
             ]);
             steps
         },
@@ -3198,7 +3435,7 @@ fn expand_more_scenario() -> Scenario {
             Step::Scroll {
                 control: "画布滚到泳道尾部",
                 at: Anchor::By(eid("sd-canvas")),
-                delta: gpui_kit::point(px(0.), px(-2000.)),
+                delta: point(px(0.), px(-2000.)),
             },
             Step::Settle {
                 describe: "泳道窗口头「展开更多」滚入视口",
@@ -3361,6 +3598,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         bugs_scenario(),
         history_scenario(),
         inspector_scenario(),
+        docs_tree_scenario(),
         task_dialog_scenario(),
         task_dialog_partial_scenario(),
     ]

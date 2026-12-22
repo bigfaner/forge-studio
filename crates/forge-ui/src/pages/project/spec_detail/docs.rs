@@ -62,21 +62,74 @@ fn evidence_doc_file(root: &Path, artifact: &str, related: &[SharedString]) -> D
     }
 }
 
-/// 设计取规格同目录 design.md（约定落在规格旁）；无规格行时整盒为空。
+/// 目录树行：rel 为规格目录下的相对路径，层级由 `Path::components` 数决定。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocTreeRow {
+    pub rel: PathBuf,
+    pub name: SharedString,
+    pub is_dir: bool,
+}
+
+impl DocTreeRow {
+    /// 缩进层级 = 相对路径组件数 − 1（自身文件/目录名不计）。
+    #[must_use]
+    pub fn depth(&self) -> usize {
+        self.rel.components().count().saturating_sub(1)
+    }
+}
+
+/// 递归展开规格目录下全部文件（含非 md）：目录在前、同名按名称序、深度优先平铺。
 #[must_use]
-pub fn inspector_doc_entries(docs: &[DocRef]) -> Vec<(SharedString, String)> {
-    let Some(spec) = docs.iter().find(|doc| doc.name == "spec.md") else {
-        return Vec::new();
+pub fn doc_tree_rows(spec_dir: &Path) -> Vec<DocTreeRow> {
+    let mut rows = Vec::new();
+    collect_doc_tree(spec_dir, Path::new(""), &mut rows);
+    rows
+}
+
+fn collect_doc_tree(dir: &Path, rel: &Path, rows: &mut Vec<DocTreeRow>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
     };
-    let design_path = if spec.dir.is_empty() {
-        "design.md".to_owned()
-    } else {
-        format!("{}/design.md", spec.dir)
-    };
-    vec![
-        ("规格".into(), spec.path.clone()),
-        ("设计".into(), design_path),
-    ]
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+    for entry in entries.flatten() {
+        let child_rel = rel.join(entry.file_name());
+        if entry.path().is_dir() {
+            dirs.push(child_rel);
+        } else {
+            files.push(child_rel);
+        }
+    }
+    let by_name = |a: &PathBuf, b: &PathBuf| a.file_name().cmp(&b.file_name());
+    dirs.sort_by(by_name);
+    files.sort_by(by_name);
+    for child_rel in dirs {
+        rows.push(DocTreeRow {
+            name: file_label(&child_rel),
+            rel: child_rel.clone(),
+            is_dir: true,
+        });
+        // 物理目录按末段下钻（child_rel 是全量相对路径，直接 join 会重复拼接祖先段）。
+        collect_doc_tree(
+            &dir.join(child_rel.file_name().unwrap_or(child_rel.as_os_str())),
+            &child_rel,
+            rows,
+        );
+    }
+    for child_rel in files {
+        rows.push(DocTreeRow {
+            name: file_label(&child_rel),
+            rel: child_rel.clone(),
+            is_dir: false,
+        });
+    }
+}
+
+fn file_label(rel: &Path) -> SharedString {
+    SharedString::from(rel.file_name().map_or_else(
+        || rel.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    ))
 }
 
 /// 右栏盒③文档条目 → 文档序列单文件（kind = 规格 / 设计，读盘缺失走占位）。
@@ -140,18 +193,22 @@ pub fn evidence_doc_files(
 }
 
 impl SpecDetailPage {
-    /// 盒③文档行点击 → 文档序列弹窗（单文件，ui-usage §3.7）。
-    pub fn open_ins_doc(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(card) = self.spec.as_ref() else {
+    /// 目录树文件行点击 → 文档序列弹窗（单文件；rel 为规格目录下相对路径）。
+    pub fn open_doc_tree_file(&mut self, rel: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(slug) = self.slug.clone() else {
             return;
         };
-        let Some((kind, rel_path)) = inspector_doc_entries(&card.inspector.docs)
-            .into_iter()
-            .nth(index)
-        else {
-            return;
+        let root_rel = Path::new(".forge").join("specs").join(slug).join(rel);
+        let kind = if crate::common::widgets::is_image_artifact(&root_rel.to_string_lossy()) {
+            "图片"
+        } else {
+            "文档"
         };
-        let file = ins_doc_file(&decision_doc_root(&self.project_key), &rel_path, &kind);
+        let file = ins_doc_file(
+            &decision_doc_root(&self.project_key),
+            &root_rel.to_string_lossy(),
+            kind,
+        );
         let state = DocSequenceState::new(vec![file], |_, _, _| (), cx);
         self.ins_doc = Some(state.clone());
         window.open_dialog(cx, move |_, window, cx| {

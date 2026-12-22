@@ -748,10 +748,10 @@ fn doc_dialog_nonroot_scenario() -> Scenario {
         }),
         settle_when("规格详情右栏装配收敛", |_, window: &Window, _| {
             window
-                .try_find(ElementId::from("sd-ins-doc-0"))
+                .try_find(ElementId::from("sd-doc-file-spec.md"))
                 .is_some_and(|element| element.visible())
         }),
-        click("文档行：规格", id("sd-ins-doc-0")),
+        click("文档行：规格", id("sd-doc-file-spec.md")),
         settle_dialog_body(true),
         Step::ExpectState(Box::new({
             let spec_path = Rc::clone(&spec_path);
@@ -770,7 +770,7 @@ fn doc_dialog_nonroot_scenario() -> Scenario {
         Step::Snapshot("doc-dialog-nonroot-spec"),
         Step::Keystrokes { text: "escape" },
         settle_dialog_body(false),
-        click("文档行：设计", id("sd-ins-doc-1")),
+        click("文档行：设计", id("sd-doc-file-design.md")),
         settle_dialog_body(true),
         Step::ExpectState(Box::new({
             let design_path = Rc::clone(&design_path);

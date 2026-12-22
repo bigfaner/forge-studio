@@ -198,6 +198,65 @@ fn expect_pop_row_two_lines() -> Step {
     }))
 }
 
+/// 空 workdir 夹具项目键（bug a1ff1742）：只登记项目行、不绑主工作区。
+const PROJ_EMPTY_WS: &str = "walk-proj-empty-ws";
+
+/// 空 workdir 夹具：弹层行路径读面为空串——验证弹层不崩且路径行渲染占位。
+fn seed_empty_workdir_project() {
+    let home = catalog::forge_home();
+    crate::project_seed::seed_project_row(&home, "p-empty-ws", PROJ_EMPTY_WS, "空工作目录项目");
+}
+
+/// shell-proj-pop-empty-workdir 场景：workdir 为空的夹具下弹层打开不崩、
+/// 空路径行渲染占位「—」，点击行照常切换（显示 = 行为一致）。
+fn empty_workdir_scenario() -> Scenario {
+    let row_id: &'static str = Box::leak(format!("proj-row-{PROJ_EMPTY_WS}").into_boxed_str());
+    Scenario {
+        ignored: false,
+        name: "shell-proj-pop-empty-workdir",
+        size: WALKTHROUGH_SIZE,
+        steps: vec![
+            reload_counts_capture(&Rc::new(Cell::new(0u64))),
+            Step::Act {
+                describe: "预置无主工作区项目夹具",
+                action: Box::new(|_, _, _| seed_empty_workdir_project()),
+            },
+            reload_studio(),
+            settle_when("项目清单收敛（含空 workdir 项目）", |studio, _, _| {
+                studio
+                    .projects()
+                    .iter()
+                    .any(|row| row.key == PROJ_EMPTY_WS)
+            }),
+            click("项目切换入口", id("proj-switch")),
+            settle_when("项目弹层打开", |_, window, _| {
+                window
+                    .try_find(ElementId::from("proj-pop-content"))
+                    .is_some_and(|snapshot| snapshot.visible())
+            }),
+            Step::ExpectState(Box::new(|studio, window, _| {
+                assert!(
+                    studio
+                        .projects()
+                        .iter()
+                        .any(|row| row.key == PROJ_EMPTY_WS && row.path.is_empty()),
+                    "空 workdir 项目行读面路径应为空串"
+                );
+                assert!(
+                    painted_text(window, &format!("proj-path-{PROJ_EMPTY_WS}"), "—").is_some(),
+                    "空 workdir 路径行应渲染占位「—」而非崩溃"
+                );
+            })),
+            Step::Snapshot("shell-proj-pop-empty-workdir"),
+            click("切换到空 workdir 项目", id(row_id)),
+            settle_when("弹层关闭且项目已切换（不崩）", |studio, _, _| {
+                studio.project_key() == Some(PROJ_EMPTY_WS)
+            }),
+            Step::Snapshot("shell-proj-empty-workdir-switched"),
+        ],
+    }
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     let baseline = Rc::new(Cell::new(0u64));
     let pending_of = Rc::clone(&baseline);
@@ -290,5 +349,5 @@ pub(super) fn scenarios() -> Vec<Scenario> {
             })),
             Step::Snapshot("shell-proj-switched"),
         ],
-    }]
+    }, empty_workdir_scenario()]
 }

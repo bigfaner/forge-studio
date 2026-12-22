@@ -84,27 +84,41 @@ fn ac_ratio_text_shows_met_total_with_pct() {
 }
 
 #[test]
-fn inspector_doc_entries_list_spec_and_design_only() {
-    let docs = vec![DocRef {
-        name: "spec.md".to_owned(),
-        dir: ".forge/specs/sd".to_owned(),
-        path: ".forge/specs/sd/spec.md".to_owned(),
-    }];
+fn doc_tree_rows_walk_all_files_dirs_first_sorted() {
+    let root = tempfile::tempdir().expect("临时规格目录");
+    let dir = root.path();
+    std::fs::create_dir_all(dir.join("design").join("nested")).expect("建子目录");
+    std::fs::write(dir.join("spec.md"), "# spec").expect("写 spec.md");
+    std::fs::write(dir.join("design").join("design.md"), "# design").expect("写 design.md");
+    std::fs::write(dir.join("design").join("nested").join("a.txt"), "x").expect("写 a.txt");
+    std::fs::write(dir.join("notes.txt"), "n").expect("写 notes.txt");
+    let rows = doc_tree_rows(dir);
+    let labels: Vec<(bool, String, usize)> = rows
+        .iter()
+        .map(|row| (row.is_dir, row.name.to_string(), row.depth()))
+        .collect();
     assert_eq!(
-        inspector_doc_entries(&docs),
+        labels,
         vec![
-            (
-                SharedString::from("规格"),
-                ".forge/specs/sd/spec.md".to_owned(),
-            ),
-            (
-                SharedString::from("设计"),
-                ".forge/specs/sd/design.md".to_owned(),
-            ),
+            (true, "design".to_owned(), 0),
+            (true, "nested".to_owned(), 1),
+            (false, "a.txt".to_owned(), 2),
+            (false, "design.md".to_owned(), 1),
+            (false, "notes.txt".to_owned(), 0),
+            (false, "spec.md".to_owned(), 0),
         ],
-        "盒③只列规格与设计：设计取规格同目录 design.md 约定"
+        "深度优先平铺：目录在前、同级按名称序、层级 = components 数 − 1"
     );
-    assert!(inspector_doc_entries(&[]).is_empty(), "无规格行整盒为空");
+}
+
+#[test]
+fn doc_tree_rows_missing_or_empty_dir_yield_empty() {
+    assert!(
+        doc_tree_rows(Path::new("absent-spec-dir")).is_empty(),
+        "规格目录缺失整盒为空"
+    );
+    let empty = tempfile::tempdir().expect("临时空目录");
+    assert!(doc_tree_rows(empty.path()).is_empty(), "空目录整盒为空");
 }
 
 #[test]

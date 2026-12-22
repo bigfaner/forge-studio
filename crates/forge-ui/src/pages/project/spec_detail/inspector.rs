@@ -198,65 +198,129 @@ fn ins_checkpoints_box(cx: &App, metrics: &CheckpointMetrics) -> AnyElement {
     .into_any_element()
 }
 
-/// 盒③ 文档（ui-usage §3.7）：只列规格与设计，点击开文档序列弹窗（单文件）。
-fn ins_docs_box(cx: &App, page: &WeakEntity<SpecDetailPage>, docs: &[DocRef]) -> AnyElement {
+/// 盒③ 文档（ui-usage §3.7 / §1.1B）：规格目录左对齐目录树——目录行可折叠、
+/// 文件行点击开文档序列弹窗；深度缩进按 `Path::components` 数；空目录「暂无文档」。
+fn ins_docs_box(
+    cx: &App,
+    page: &WeakEntity<SpecDetailPage>,
+    doc_rows: &[DocTreeRow],
+    collapsed: &std::collections::HashSet<PathBuf>,
+) -> AnyElement {
     let theme = cx.theme();
-    let doc_rows = inspector_doc_entries(docs)
-        .into_iter()
-        .enumerate()
-        .map(|(index, (kind, rel_path))| {
-            let name = Path::new(&rel_path).file_name().map_or_else(
-                || rel_path.clone(),
-                |name| name.to_string_lossy().into_owned(),
-            );
-            Button::new(SharedString::from(format!("sd-ins-doc-{index}")))
-                .xsmall()
-                .ghost()
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(
-                            div()
-                                .font_family(theme.mono_font_family.clone())
-                                .text_size(px(11.))
-                                .child(format!("⌁ {name}")),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(theme.muted_foreground)
-                                .child(kind.clone()),
-                        ),
-                )
-                .on_click({
-                    let page = page.clone();
-                    move |_, window, cx| {
-                        page.update(cx, |page: &mut SpecDetailPage, cx| {
-                            page.open_ins_doc(index, window, cx);
+    let mono = theme.mono_font_family.clone();
+    let mut hide_below: Option<usize> = None;
+    let rows = doc_rows
+        .iter()
+        .filter_map(|row| {
+            let depth = row.depth();
+            if let Some(hidden) = hide_below {
+                if depth > hidden {
+                    return None;
+                }
+                hide_below = None;
+            }
+            if row.is_dir && collapsed.contains(&row.rel) {
+                hide_below = Some(depth);
+            }
+            Some((row, depth))
+        })
+        .map(|(row, depth)| {
+            let row_id = SharedString::from(format!(
+                "sd-doc-{}-{}",
+                if row.is_dir { "dir" } else { "file" },
+                row.rel.display()
+            ));
+            let page = page.clone();
+            let rel = row.rel.clone();
+            let indent = px(2. + f32::from(u16::try_from(depth).unwrap_or(u16::MAX)) * 14.);
+            h_flex()
+                .id(ElementId::Name(row_id))
+                .test_support()
+                .items_center()
+                .gap(px(4.))
+                .w_full()
+                .pl(indent)
+                .py(px(2.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .hover(move |this| this.bg(theme.list_hover))
+                .on_click(move |_, window, cx| {
+                    page.update(cx, |page: &mut SpecDetailPage, cx| {
+                        if rel_is_dir(&rel, &page.doc_rows) {
+                            page.toggle_doc_dir(&rel, cx);
+                        } else {
+                            page.open_doc_tree_file(&rel, window, cx);
+                        }
+                    })
+                    .ok();
+                })
+                .child(if row.is_dir {
+                    div()
+                        .text_size(px(10.))
+                        .text_color(theme.muted_foreground)
+                        .child(if collapsed.contains(&row.rel) {
+                            "▸"
+                        } else {
+                            "▾"
                         })
-                        .ok();
-                    }
+                        .into_any_element()
+                } else {
+                    div()
+                        .font_family(mono.clone())
+                        .text_size(px(11.))
+                        .text_color(theme.muted_foreground)
+                        .child("⌁")
+                        .into_any_element()
+                })
+                .child({
+                    let name_id = SharedString::from(format!("sd-doc-name-{}", row.rel.display()));
+                    div()
+                        .id(ElementId::Name(name_id))
+                        .test_support()
+                        .min_w_0()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .text_size(px(12.))
+                        .child(row.name.clone())
                 })
                 .into_any_element()
         })
-        .collect();
+        .collect::<Vec<_>>();
+    let body = if rows.is_empty() {
+        v_flex().child(
+            div()
+                .id("sd-docs-empty")
+                .test_support()
+                .text_size(px(12.))
+                .text_color(theme.muted_foreground)
+                .child("暂无文档"),
+        )
+    } else {
+        v_flex().gap(px(1.)).children(rows)
+    };
     ins_box(
         "sd-ins-box-docs",
         Some(("sd-ins-docs-title", "文档")),
         cx,
-        doc_rows,
+        vec![body.into_any_element()],
     )
     .into_any_element()
 }
 
+/// 行点击分发依据（显示 = 行为一致）：rel 是否目录行，以装配期树行为准。
+fn rel_is_dir(rel: &Path, doc_rows: &[DocTreeRow]) -> bool {
+    doc_rows.iter().any(|row| row.rel == rel && row.is_dir)
+}
+
 /// 右栏 SpecInspector（ui-usage §3.7）：ins-head slug 600 + 状态 pill；盒① 标题 /
 /// 里程碑 / 档位（tier-chip 多枚）/ AC 达标比；盒②检查点指标五项（无检查点空态）；
-/// 盒③文档只列规格与设计（点击开单文件弹窗）；不设「一键验收」。
+/// 盒③文档规格目录左对齐目录树（可折叠、点击开单文件弹窗、空态「暂无文档」）；不设「一键验收」。
 pub(super) fn inspector_body(
     cx: &App,
     page: &WeakEntity<SpecDetailPage>,
     card: &SpecDetailCard,
+    doc_rows: &[DocTreeRow],
+    collapsed: &std::collections::HashSet<PathBuf>,
 ) -> AnyElement {
     v_flex()
         .id("sd-ins-body")
@@ -268,6 +332,6 @@ pub(super) fn inspector_body(
         .child(ins_head(cx, card))
         .child(ins_overview_box(cx, card))
         .child(ins_checkpoints_box(cx, &card.inspector.checkpoints))
-        .child(ins_docs_box(cx, page, &card.inspector.docs))
+        .child(ins_docs_box(cx, page, doc_rows, collapsed))
         .into_any_element()
 }

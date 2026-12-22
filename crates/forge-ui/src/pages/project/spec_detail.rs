@@ -3,12 +3,13 @@
 //! Render 三栏装配与 build 入口。
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use forge_dispatch::studio_read::{
-    AcEvidence, AcTaskRef, BugCard, CheckpointMetrics, DocRef, GetBugResponse, GoalNode,
-    HistoryRow, Inspector, SpecDetailCard, TaskCard,
+    AcEvidence, AcTaskRef, BugCard, CheckpointMetrics, GetBugResponse, GoalNode, HistoryRow,
+    Inspector, SpecDetailCard, TaskCard,
 };
 use forge_spec::machines::{SPEC_MACHINE, SpecStatus};
 use gpui_kit::component::ActiveTheme as _;
@@ -70,7 +71,7 @@ mod tests;
 mod views;
 
 use bugs::{bug_card, bug_dialog, history_entries};
-pub use docs::{evidence_doc_files, evidence_sequence, inspector_doc_entries};
+pub use docs::{DocTreeRow, doc_tree_rows, evidence_doc_files, evidence_sequence};
 use evidence::evidence_body;
 pub use helpers::{
     AcStatus, ac_label, ac_ratio_text, gate_pill, spec_status_of, spec_status_variant, view_title,
@@ -121,6 +122,8 @@ pub struct SpecDetailPage {
     evidence_docs: Option<Entity<DocSequenceState>>,
     /// 右栏盒③文档弹窗状态（单文件序列，点击行时装配，供走查断言）。
     ins_doc: Option<Entity<DocSequenceState>>,
+    doc_rows: Vec<DocTreeRow>,
+    doc_collapsed: std::collections::HashSet<PathBuf>,
     /// Bug 详情弹窗装配缓存（common BugDialog 入口，同 bug 不重拉）。
     bug_cache: BugDetailCache,
     /// 已装载的 Bug 详情（行点击置目标，render 开窗）。
@@ -162,8 +165,15 @@ impl SpecDetailPage {
         };
         let page = cx.entity().downgrade();
         let reader = Arc::clone(&self.reader);
+        let project_key = self.project_key.clone();
         cx.spawn(async move |_, cx| {
             let loaded = load_spec_detail(&reader, &slug, stderr_diag_sink());
+            // 盒③目录树随详情卡同轮装配：规格目录全量递归在后台线程读盘。
+            let spec_dir = decision_doc_root(&project_key)
+                .join(".forge")
+                .join("specs")
+                .join(&slug);
+            let doc_rows = doc_tree_rows(&spec_dir);
             page.update(cx, |page, cx| {
                 let (spec, failure) = match loaded {
                     Ok(card) => (Some(card), None),
@@ -171,6 +181,8 @@ impl SpecDetailPage {
                 };
                 page.spec = spec;
                 page.load_failure = failure;
+                page.doc_rows = doc_rows;
+                page.doc_collapsed.clear();
                 page.projection_cache.clear();
                 page.sync_projection();
                 page.sync_wire(cx);
@@ -214,7 +226,7 @@ impl SpecDetailPage {
         self.projection_cache.computes()
     }
 
-    /// 视图切换：清悬浮锚点（连线 / DAG 共用）+ 同步当前键投影。
+    /// 视图切换：清悬浮锚点（连线 / DAG 共用）。
     pub fn set_view(&mut self, view: SpecView, cx: &mut Context<Self>) {
         if self.view == view {
             return;
@@ -288,6 +300,18 @@ impl SpecDetailPage {
         self.ins_doc
             .as_ref()
             .map(|docs| (docs.read(cx).len(), docs.read(cx).index()))
+    }
+
+    #[must_use]
+    pub fn doc_tree(&self) -> &[DocTreeRow] {
+        &self.doc_rows
+    }
+
+    pub fn toggle_doc_dir(&mut self, rel: &Path, cx: &mut Context<Self>) {
+        if !self.doc_collapsed.remove(rel) {
+            self.doc_collapsed.insert(rel.to_path_buf());
+        }
+        cx.notify();
     }
 
     #[must_use]
@@ -413,6 +437,8 @@ impl Render for SpecDetailPage {
         let theme = cx.theme().clone();
         let page = cx.entity().downgrade();
         let card = self.spec.clone();
+        let doc_rows = self.doc_rows.clone();
+        let doc_collapsed = self.doc_collapsed.clone();
 
         let strip = match card.as_ref() {
             Some(card) => kpi_strip(cx, &self.kpi_cells(&page, card), 5),
@@ -544,7 +570,7 @@ impl Render for SpecDetailPage {
             .border_color(theme.border)
             .children(
                 card.as_ref()
-                    .map(|card| inspector_body(cx, &page, card)),
+                    .map(|card| inspector_body(cx, &page, card, &doc_rows, &doc_collapsed)),
             );
 
         h_flex()
@@ -637,6 +663,8 @@ pub fn build(
             transition_shown: None,
             evidence_docs: None,
             ins_doc: None,
+            doc_rows: Vec::new(),
+            doc_collapsed: std::collections::HashSet::new(),
             bug_cache: new_detail_cache(),
             bug_detail: None,
             bug_pending_open: false,
