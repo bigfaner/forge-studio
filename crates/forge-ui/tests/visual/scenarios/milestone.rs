@@ -8,17 +8,26 @@ use std::path::Path;
 use std::sync::Arc;
 
 use chrono::Utc;
+use forge_dispatch::studio_read::{
+    AttemptPage, AttemptPageInput, MilestoneView, MilestoneViewInput, OverviewInput,
+    OverviewSummary, ProjectInput, ProjectTree, ProjectTreeInput, ReadError, RoadmapXray,
+    RoadmapXrayInput, ShellStatus, ShellStatusInput, SpecCardPage, SpecCardsInput, SpecDetailCard,
+    SpecDetailInput, StudioReader, WorkerCard, WorkerDetail, WorkerDetailInput,
+};
 use forge_infra::ports::{Clock, CommandRunner, RunError, RunOutput};
 use forge_project::service::{BugService, RecordBugInput, SessionContext};
+use forge_ui::catalog;
+use forge_ui::pages::NavTarget;
 use forge_ui::pages::PageId;
 use forge_ui::pages::project::milestone::{MilestonePage, MilestoneState};
+use forge_ui::studio_read::{SharedReader, StudioReaderHandle, production_reader};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, px};
 
 use crate::harness::{Expect, Scenario, Step, expect_pixel, settle_when};
 use crate::scenarios::support::click;
 use crate::scenarios::xray::{
-    XRAY_SIZE, anchor, ensure_fixture, named, navigate_overview, park_pointer,
+    RM_SLUG, XRAY_SIZE, anchor, ensure_fixture, named, navigate_overview, park_pointer,
 };
 
 const BUG_SUMMARY: &str = "里程碑走查缺陷";
@@ -37,6 +46,56 @@ impl CommandRunner for FailRunner {
         Err(RunError {
             message: "走查夹具 runner 不会执行外部命令".to_owned(),
         })
+    }
+}
+
+fn injected_read_failure(on: &'static str) -> ReadError {
+    ReadError::InvalidField {
+        on,
+        detail: "走查注入里程碑读失败".to_owned(),
+    }
+}
+
+/// 注入缝读数：`milestone_view` 调用次数（重试点击后应递增 = 重新拉数据）。
+static MILESTONE_VIEW_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// 注入缝：仅 `milestone_view` 失败，其余读面代理真实读模型——左树等导航读面
+/// 保持可用，页面读失败态与重试恢复可在真实入口下走查。
+struct MilestoneFailReader {
+    inner: SharedReader,
+}
+
+impl StudioReader for MilestoneFailReader {
+    fn shell_status(&self, input: &ShellStatusInput) -> Result<ShellStatus, ReadError> {
+        self.inner.shell_status(input)
+    }
+    fn overview_summary(&self, input: &OverviewInput) -> Result<OverviewSummary, ReadError> {
+        self.inner.overview_summary(input)
+    }
+    fn spec_cards(&self, input: &SpecCardsInput) -> Result<SpecCardPage, ReadError> {
+        self.inner.spec_cards(input)
+    }
+    fn project_tree(&self, input: &ProjectTreeInput) -> Result<ProjectTree, ReadError> {
+        self.inner.project_tree(input)
+    }
+    fn roadmap_xray(&self, input: &RoadmapXrayInput) -> Result<RoadmapXray, ReadError> {
+        self.inner.roadmap_xray(input)
+    }
+    fn milestone_view(&self, _: &MilestoneViewInput) -> Result<MilestoneView, ReadError> {
+        MILESTONE_VIEW_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Err(injected_read_failure("MilestoneViewInput"))
+    }
+    fn spec_detail_card(&self, input: &SpecDetailInput) -> Result<SpecDetailCard, ReadError> {
+        self.inner.spec_detail_card(input)
+    }
+    fn active_workers(&self, input: &ProjectInput) -> Result<Vec<WorkerCard>, ReadError> {
+        self.inner.active_workers(input)
+    }
+    fn worker_detail(&self, input: &WorkerDetailInput) -> Result<WorkerDetail, ReadError> {
+        self.inner.worker_detail(input)
+    }
+    fn list_attempts(&self, input: &AttemptPageInput) -> Result<AttemptPage, ReadError> {
+        self.inner.list_attempts(input)
     }
 }
 
@@ -168,7 +227,7 @@ fn expect_bug_card() -> Expect {
 
 /// 相关 Bug 夹具（幂等）：经生产写径记一条 open Bug（挂在挂链 spec 所在项目）。
 fn ensure_bug_fixture() {
-    let home = forge_ui::catalog::forge_home();
+    let home = catalog::forge_home();
     let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
     let exists = {
         let guard = conn.lock().expect("夹具连接锁中毒");
@@ -279,11 +338,165 @@ fn milestone_bugs_scenario() -> Scenario {
     }
 }
 
+fn expect_failure_state() -> Expect {
+    Box::new(|_, window, _| {
+        let retry = window.find(named("ms-retry")).bounds();
+        assert!(
+            retry.size.width > px(0.) && retry.size.height > px(0.),
+            "读失败态应渲染「重试」按钮（ms-retry 在场且有尺寸），实测 {retry:?}"
+        );
+        let failure = window.find(named("ms-failure")).bounds();
+        assert!(
+            failure.size.width > px(0.) && failure.size.height > px(0.),
+            "读失败态文案容器（ms-failure）应在场，实测 {failure:?}"
+        );
+        assert!(
+            window.try_find(named("ms-head-card")).is_none(),
+            "读失败态不应渲染已加载页头卡（三态互斥）"
+        );
+    })
+}
+
+fn expect_recovered_state() -> Expect {
+    Box::new(|studio, window, cx| {
+        let data = milestone_state(studio, cx)
+            .data
+            .as_ref()
+            .expect("重试后读面束应重新装载");
+        assert_eq!(
+            data.head.title, "透视走查里程碑甲",
+            "重试后装载的应为夹具里程碑读面"
+        );
+        assert!(
+            window.try_find(named("ms-retry")).is_none(),
+            "已加载态不应再渲染「重试」按钮"
+        );
+        assert!(
+            window.find(named("ms-head-card")).bounds().size.width > px(0.),
+            "重试成功后页头卡应重新入场"
+        );
+    })
+}
+
+fn expect_still_failed_after_retry() -> Expect {
+    Box::new(|studio, _, cx| {
+        let page = milestone_view_page(studio).expect("里程碑页视图缺失");
+        let state = page.read(cx);
+        assert_eq!(
+            state.failure_code(),
+            Some("ERR_STUDIO_READ_INPUT_INVALID"),
+            "读模型仍失败时重试应回到读失败态（注入码）"
+        );
+        assert!(
+            state.milestone().data.is_none(),
+            "读失败时不应呈现已加载内容（三态互斥）"
+        );
+    })
+}
+
+/// 换回真实读模型后经左树真实入口重进里程碑页（页面 reader 装配自全局句柄）。
+fn reenter_milestone() -> Vec<Step> {
+    vec![
+        navigate_overview(),
+        settle_when("左树 Roadmap 行收敛（真实读模型恢复）", |_, window, _| {
+            window.try_find(named("tree-rm-xr-rm")).is_some()
+        }),
+        click("Roadmap 卡 caret（展开里程碑子树）", anchor("tree-caret-rm-xr-rm")),
+        settle_when("左树里程碑行入场", |_, window, _| {
+            window.try_find(named("tree-ms-xr-rm-1")).is_some()
+        }),
+        click("左树里程碑行（真实入口）", anchor("tree-ms-xr-rm-1")),
+    ]
+}
+
+/// 读失败场景：注入缝换入失败读模型 → 真实入口重进页 →
+/// failure 态「重试」按钮在场；点击后 `milestone_view` 调用数递增（重新拉数据），
+/// 读模型仍失败则回到 failure 态；恢复读模型后经真实入口重进页 → 读面束装载。
+fn milestone_read_failure_scenario() -> Scenario {
+    Scenario {
+        ignored: false,
+        name: "milestone-read-failure",
+        size: XRAY_SIZE,
+        steps: {
+            let mut steps = vec![Step::Act {
+                describe: "注入缝读数清零",
+                action: Box::new(|_, _, _| {
+                    MILESTONE_VIEW_CALLS.store(0, std::sync::atomic::Ordering::Relaxed);
+                }),
+            }];
+            steps.extend(open_milestone());
+            steps.push(Step::Act {
+                describe: "注入里程碑读失败读模型并经真实入口重进页",
+                action: Box::new(|studio, _, cx| {
+                    let view = studio
+                        .read(cx)
+                        .page_view(PageId::RoadmapXray)
+                        .expect("里程碑页视图缺失");
+                    let page = view
+                        .downcast::<MilestonePage>()
+                        .expect("里程碑页视图类型不符");
+                    let milestone_id = page.read(cx).milestone().milestone_id.clone();
+                    let inner = Arc::clone(&cx.global::<StudioReaderHandle>().0);
+                    cx.set_global(StudioReaderHandle(Arc::new(MilestoneFailReader { inner })));
+                    studio.update(cx, |studio, cx| {
+                        studio.navigate(
+                            NavTarget::Milestone {
+                                roadmap: RM_SLUG.to_owned(),
+                                id: milestone_id,
+                            },
+                            None,
+                        );
+                        cx.notify();
+                    });
+                }),
+            });
+            steps.push(settle_when("里程碑页进入读失败态", |studio, _, cx| {
+                milestone_view_page(studio).is_some_and(|page| {
+                    page.read(cx).failure_code().is_some()
+                })
+            }));
+            steps.push(Step::ExpectState(expect_failure_state()));
+            steps.push(Step::Snapshot("milestone-read-failure"));
+            steps.push(click("读失败态「重试」按钮", anchor("ms-retry")));
+            steps.push(settle_when(
+                "重试触发重读（milestone_view 调用数递增 = 重新拉数据）",
+                |_, _, _| MILESTONE_VIEW_CALLS.load(std::sync::atomic::Ordering::Relaxed) >= 2,
+            ));
+            steps.push(Step::ExpectState(expect_still_failed_after_retry()));
+            steps.push(Step::Act {
+                describe: "换回真实读模型",
+                action: Box::new(|_, _, cx| {
+                    cx.set_global(StudioReaderHandle(production_reader(&catalog::forge_home())));
+                }),
+            });
+            steps.extend(reenter_milestone());
+            steps.push(settle_when("重进页后读面束重新装载", |studio, _, cx| {
+                milestone_view_page(studio).is_some_and(|page| {
+                    page.read(cx).milestone().data.is_some()
+                })
+            }));
+            steps.push(Step::ExpectState(expect_recovered_state()));
+            steps.push(Step::Snapshot("milestone-read-failure-recovered"));
+            steps
+        },
+    }
+}
+
+/// 里程碑页视图（重进页 / 切页中间态可能尚未装配，返回 None 让 settle 继续等）。
+fn milestone_view_page(
+    studio: &forge_ui::Studio,
+) -> Option<gpui_kit::Entity<MilestonePage>> {
+    studio
+        .page_view(PageId::RoadmapXray)
+        .and_then(|view| view.downcast::<MilestonePage>().ok())
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![
         milestone_header_scenario(),
         milestone_roadmap_ac_scenario(),
         milestone_ac_spec_scenario(),
         milestone_bugs_scenario(),
+        milestone_read_failure_scenario(),
     ]
 }

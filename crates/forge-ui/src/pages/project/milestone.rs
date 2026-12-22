@@ -1100,25 +1100,31 @@ impl Render for MilestonePage {
                         .ok();
                 })
         });
-        let cards = v_flex()
-            .flex_shrink_0()
-            .m(px(16.))
-            .gap(px(10.))
-            .when(loading, |column| {
-                column.child(
-                    div()
-                        .py(px(14.))
-                        .text_size(px(12.))
-                        .text_color(theme.muted_foreground)
-                        .child(if self.failure.is_some() {
-                            "读取失败，请重试"
-                        } else {
-                            "装配中…"
-                        }),
-                )
-            })
-            .when(!loading, |column| {
-                column
+        let cards = v_flex().flex_shrink_0().m(px(16.)).gap(px(10.)).child(
+            match (loading, self.failure.is_some()) {
+                // 三态互斥：读失败 ≠ 装配中 ≠ 已加载；重试按钮只挂 failure 分支。
+                (_, true) => h_flex()
+                    .id(named("ms-failure".to_owned()))
+                    .test_support()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .py(px(14.))
+                            .text_size(px(12.))
+                            .text_color(theme.muted_foreground)
+                            .child("读取失败，请重试"),
+                    )
+                    .children(retry)
+                    .into_any_element(),
+                (true, false) => div()
+                    .py(px(14.))
+                    .text_size(px(12.))
+                    .text_color(theme.muted_foreground)
+                    .child("装配中…")
+                    .into_any_element(),
+                (false, false) => v_flex()
+                    .gap(px(10.))
                     .child(
                         div()
                             .id(named("ms-head-card".to_owned()))
@@ -1135,8 +1141,9 @@ impl Render for MilestonePage {
                     .child(link_card)
                     .children(bug_card)
                     .child(history_card)
-                    .children(retry)
-            });
+                    .into_any_element(),
+            },
+        );
         h_flex()
             .id(named("milestone-root".to_owned()))
             .test_support()
