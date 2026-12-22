@@ -4,6 +4,7 @@ pub mod crumbs;
 pub mod dialogs;
 pub mod graph;
 pub mod highlight;
+pub mod opener;
 pub mod pager;
 pub mod sort;
 pub mod status;

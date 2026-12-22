@@ -26,6 +26,7 @@ use gpui_kit::{
 
 use crate::catalog;
 use crate::common::crumbs::{self, CrumbNode};
+use crate::common::opener::{FolderOpenerHandle, system_folder_opener};
 use crate::common::widgets::{PillVariant, crumbs_bar, pill_preset};
 use crate::icons::NavIcon;
 use crate::pages::{
@@ -170,6 +171,9 @@ impl Studio {
     ) -> Self {
         let reader = production_reader(&catalog::forge_home());
         cx.set_global(crate::studio_read::StudioReaderHandle(Arc::clone(&reader)));
+        cx.set_global(FolderOpenerHandle(system_folder_opener(Arc::new(
+            forge_infra::ports::SystemRunner,
+        ))));
         let mut studio = Self {
             current: PAGES[0].meta.id,
             nav_stack: Vec::new(),
