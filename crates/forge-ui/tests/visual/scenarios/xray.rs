@@ -8,10 +8,13 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use forge_dispatch::studio_read::{
-    AttemptPage, AttemptPageInput, MilestoneView, MilestoneViewInput, OverviewInput,
+    AttemptPage, AttemptPageInput, BugIdInput, BugListPage, BugStats, BugStatsInput,
+    GetBugResponse, ListBugsInput,
+    MilestoneView, MilestoneViewInput, OverviewInput,
     OverviewSummary, ProjectInput, ProjectTree, ProjectTreeInput, ReadError, RoadmapXray,
     RoadmapXrayInput, ShellStatus, ShellStatusInput, SpecCardPage, SpecCardsInput, SpecDetailCard,
-    SpecDetailInput, StudioReader, WorkerCard, WorkerDetail, WorkerDetailInput,
+    SpecDetailInput, StudioReader, TaskDetailCard, TaskDetailCardInput, WorkerCard, WorkerDetail,
+    WorkerDetailInput,
 };
 use forge_infra::ports::Clock;
 use forge_spec::doc_writer::FsDocWriter;
@@ -1229,6 +1232,18 @@ impl StudioReader for TreeFailReader {
     }
     fn list_attempts(&self, input: &AttemptPageInput) -> Result<AttemptPage, ReadError> {
         self.inner.list_attempts(input)
+    }
+    fn task_detail_card(&self, input: &TaskDetailCardInput) -> Result<TaskDetailCard, ReadError> {
+        self.inner.task_detail_card(input)
+    }
+    fn bug_stats(&self, input: &BugStatsInput) -> Result<BugStats, ReadError> {
+        self.inner.bug_stats(input)
+    }
+    fn bug_list(&self, input: &ListBugsInput) -> Result<BugListPage, ReadError> {
+        self.inner.bug_list(input)
+    }
+    fn bug_detail(&self, input: &BugIdInput) -> Result<GetBugResponse, ReadError> {
+        self.inner.bug_detail(input)
     }
 }
 

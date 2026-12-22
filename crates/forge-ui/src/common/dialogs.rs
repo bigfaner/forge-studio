@@ -642,7 +642,7 @@ pub type DetailLinkAction = Rc<dyn Fn(&mut Window, &mut App)>;
 #[derive(Clone)]
 pub struct DetailPill {
     pub id: SharedString,
-    pub variant: crate::common::widgets::PillVariant,
+    pub variant: PillVariant,
     pub label: SharedString,
     #[expect(
         clippy::type_complexity,
@@ -675,7 +675,9 @@ impl std::fmt::Debug for DetailValue {
                 .field("variant", variant)
                 .field("text", text)
                 .finish_non_exhaustive(),
-            Self::Pills(pills) => f.debug_tuple("Pills").field(pills).finish(),    }
+            Self::Pills(pills) => f.debug_tuple("Pills").field(pills).finish(),
+        }
+    }
 }
 
 /// 一行键值：值已由调用方装配（纯文本或状态 pill）。
@@ -876,17 +878,6 @@ pub fn detail_dialog(data: &DetailDialogData, _window: &mut Window, cx: &mut App
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.foreground)
         .child(data.title.clone());
-    let header = h_flex()
-        .w_full()
-        .items_center()
-        .gap(px(10.))
-        .child(title)
-        .children(data.status.as_ref().map(|(variant, label)| {
-            crate::common::widgets::pill_preset(*variant)
-                .tag()
-                .child(label.clone())
-        }));
-
     let title_row = h_flex()
         .w_full()
         .items_center()
@@ -899,7 +890,7 @@ pub fn detail_dialog(data: &DetailDialogData, _window: &mut Window, cx: &mut App
         }))
         .children(data.badge.clone().map(|badge| {
             div().id("detail-badge").test_support().child(
-                crate::common::widgets::pill_preset(crate::common::widgets::PillVariant::Accent)
+                crate::common::widgets::pill_preset(PillVariant::Accent)
                     .tag()
                     .child(badge),
             )
@@ -1648,6 +1639,8 @@ pub(crate) fn bug_dialog_data(
         }
     }
     DetailDialogData {
+        badge: None,
+        markdown: None,
         title: SharedString::from(format!(
             "{} · {}",
             row.id,

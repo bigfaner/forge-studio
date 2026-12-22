@@ -33,14 +33,17 @@ pub use header::{
 };
 pub use history::{HistoryEntry, HistoryLine, HistoryPill, HistoryVerdict, history_card};
 pub use kpi::{KpiCell, KpiClick, KpiTone, kpi_strip, kpi_strip_skeleton, kpi_tone_color};
-pub use multi_select::{MULTI_SELECT_LABEL_BUDGET, MultiSelectItem, multi_select, multi_select_label};
+pub use multi_select::{
+    MULTI_SELECT_LABEL_BUDGET, MultiSelectItem, multi_select, multi_select_label,
+};
 pub use note::{
     FloatingPanelCtl, FloatingPanelHandlers, FloatingPanelState, MouseHandler, NoteField,
     floating_note_panel,
 };
 pub use section::{command_row, head_count, kv_row, kv_row_w, section_block, segmented};
 pub use tag::{
-    EntryStatus, InstallBadge, MiniBadgeState, PillVariant, TagPreset, chip_file, install_badges, is_image_artifact, mini_badge, mini_badge_preset, pill, pill_preset, status_badges, status_pill_variant, status_pills,
-    status_tag, status_tag_preset, status_word, tier_chip,
+    EntryStatus, InstallBadge, MiniBadgeState, PillVariant, TagPreset, chip_file, install_badges,
+    is_image_artifact, mini_badge, mini_badge_preset, pill, pill_preset, status_badges,
+    status_pill_variant, status_pills, status_tag, status_tag_preset, status_word, tier_chip,
 };
 pub use text::{mono_text_block, mono_text_lines};

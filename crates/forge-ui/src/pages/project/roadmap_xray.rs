@@ -374,6 +374,9 @@ fn node_dialog(
                 .map(|milestone| milestone.title.clone())
                 .collect();
             DetailDialogData {
+                headline: None,
+                status: None,
+                sections: Vec::new(),
                 title: ac.id.clone().into(),
                 badge: Some(met_word(ac.met).into()),
                 desc: Some(ac.text.clone().into()),
@@ -388,6 +391,9 @@ fn node_dialog(
         }),
         NodeDialog::ModuleAc(mi, ai) => data.milestones.get(mi).and_then(|milestone| {
             milestone.module_acs.get(ai).map(|module| DetailDialogData {
+                headline: None,
+                status: None,
+                sections: Vec::new(),
                 title: module.id.clone().into(),
                 badge: Some(met_word(module.met).into()),
                 desc: Some(module.text.clone().into()),
@@ -429,6 +435,9 @@ fn node_dialog(
             })
             .collect();
             DetailDialogData {
+                headline: None,
+                status: None,
+                sections: Vec::new(),
                 title: milestone.title.clone().into(),
                 badge: Some(objective_word(&milestone.status)),
                 desc: None,
@@ -477,6 +486,9 @@ fn node_dialog(
                 .filter(|task| task.status == "completed")
                 .count();
             DetailDialogData {
+                headline: None,
+                status: None,
+                sections: Vec::new(),
                 title: spec.slug.clone().into(),
                 badge: Some(spec_word(&spec.status)),
                 desc: Some(spec.title.clone().into()),
@@ -546,6 +558,9 @@ fn node_dialog(
                     })
                     .collect();
                 DetailDialogData {
+                    headline: None,
+                    status: None,
+                    sections: Vec::new(),
                     title: format!("{} · {}", ac.id, spec.title).into(),
                     badge: Some(met_word(ac.met).into()),
                     desc: Some(ac.text.clone().into()),

@@ -38,24 +38,21 @@ use crate::common::bug_read::{BugDetailCache, new_detail_cache, open_bug};
 use crate::common::dialogs::{
     DetailDialogData, DetailDialogKind, DetailLinkAction, DetailRow, DocFile, DocSequenceState,
     TransitionCheck, TransitionDialogData, TransitionDialogState, TransitionEdge,
-    TransitionEdgeVerdict, bug_dialog_data, detail_dialog,
-    doc_sequence_dialog, transition_dialog,
+    TransitionEdgeVerdict, bug_dialog_data, detail_dialog, doc_sequence_dialog, transition_dialog,
 };
 use crate::common::pager::window as pager_window;
 use crate::common::pager::{PagerState, list_cap, pager_bar};
 use crate::common::widgets::{
     KpiCell, KpiClick, KpiTone, PillVariant, kpi_strip, kpi_strip_skeleton, pill,
 };
-use crate::common::bug_read::{BugDetailCache, new_detail_cache, open_bug};
-use crate::common::wire::{
-    RowClickHandler, TREE_RAIL_WIDTH, TreeRailModel, TreeRailState, TreeRowKey,
-};
+use crate::common::wire::{RowClickHandler, TREE_RAIL_WIDTH, TreeRailModel, TreeRailState};
 use crate::pages::project::config::{self, ProjectConfig};
 use crate::pages::project::overview_data::{
     self, BugTopRow, DecisionItem, DecisionSource, KpiCounts, LoadFailure, TimelineRow,
     WorkerDetailView,
 };
 use crate::pages::project::tree_source::{load_tree_rail, nav_target, tree_rail_model_of};
+use crate::pages::project::worker_inspector::{expert_label_of, worker_inspector};
 use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView};
 use crate::shell_counts::ShellStatus;
 use crate::studio_read::{
@@ -899,7 +896,7 @@ impl OverviewPage {
                 self.reload_worker_detail(cx);
                 cx.notify();
             }
-OverviewEvent::OpenBug { bug_id } => self.open_bug_target(bug_id, cx),
+            OverviewEvent::OpenBug { bug_id } => self.open_bug_target(bug_id, cx),
             OverviewEvent::CloseWorker => {
                 self.selected_worker = None;
                 self.worker_detail = None;
@@ -908,7 +905,7 @@ OverviewEvent::OpenBug { bug_id } => self.open_bug_target(bug_id, cx),
             OverviewEvent::OpenHostItem { item } => {
                 self.open_host_item_dialog(item, window, cx);
             }
-            | OverviewEvent::TransitionRequested { .. }
+            OverviewEvent::TransitionRequested { .. }
             | OverviewEvent::OpenSpec { .. }
             | OverviewEvent::OpenRoadmap { .. }
             | OverviewEvent::OpenLedger => {}
@@ -954,6 +951,9 @@ OverviewEvent::OpenBug { bug_id } => self.open_bug_target(bug_id, cx),
             &item.detail
         };
         let data = DetailDialogData {
+            headline: None,
+            status: None,
+            sections: Vec::new(),
             title: item.dialog_title().into(),
             badge: Some(format!("{} · {}", item.host, item.kind.category()).into()),
             desc: Some("说明".into()),
@@ -966,9 +966,7 @@ OverviewEvent::OpenBug { bug_id } => self.open_bug_target(bug_id, cx),
             markdown: Some(cx.new(|cx| TextViewState::markdown(markdown, cx))),
             action: None,
         };
-        window.open_dialog(cx, move |_, window, cx| {
-            crate::common::dialogs::detail_dialog(&data, window, cx)
-        });
+        window.open_dialog(cx, move |_, window, cx| detail_dialog(&data, window, cx));
     }
 
     /// 打回 → 状态流转弹窗（awaiting_acceptance → in_progress，须填说明边）；

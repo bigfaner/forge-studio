@@ -25,7 +25,6 @@ forge-spec.workspace = true
 forge-task.workspace = true
 gpui-kit.workspace = true
 mermaid-rs-renderer = { version = "0.2.2", default-features = false }
-serde_json.workspace = true
 
 [dev-dependencies]
 forge-infra.workspace = true

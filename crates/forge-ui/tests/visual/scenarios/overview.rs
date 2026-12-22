@@ -1035,7 +1035,8 @@ fn active_scenario() -> Scenario {
                 assert_eq!(
                     active_page(studio, cx).read(cx).selected_worker(),
                     Some(ACTIVE_SESSION),
-                    "尝试行点击应按任务号对上工人会话并发 SelectWorker（task {task_id}）"`n                );
+                    "尝试行点击应按任务号对上工人会话并发 SelectWorker（task {task_id}）"
+                );
             })),
             click("分段：时间线", segment("ov-active-seg", 2)),
             settle_timeline_page1(),
@@ -1893,6 +1894,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         worker_inspector_scenario(),
         bug_dialog_scenario(),
     ]
+}
 
 /// Bug 详情弹窗走查（wire-1 AC）：概览 OpenBug 事件 → 本 spec G2 弹窗，
 /// 元信息十行在场、标题 = 摘要；前序 pill 同弹窗换 target 与台账跳转一致。

@@ -114,6 +114,14 @@ pub trait DecisionWrite: Send + Sync {
         title: &str,
     ) -> Result<String, WriteFailure>;
     fn interrupt_task(&self, project_key: &str, task_id: &str) -> Result<(), WriteFailure>;
+    /// 规格状态流转（任意状态机边）：状态 pill 弹窗确认落点；`note` 空串按无说明边。
+    fn transition_spec(
+        &self,
+        project_key: &str,
+        slug: &str,
+        to: SpecStatus,
+        note: &str,
+    ) -> Result<(), WriteFailure>;
 }
 
 pub type SharedDecisionWrite = Arc<dyn DecisionWrite>;

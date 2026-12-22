@@ -824,6 +824,9 @@ fn roadmap_ac_row(
         ("待达标", PillVariant::Gray)
     };
     let dialog = Rc::new(DetailDialogData {
+        headline: None,
+        status: None,
+        sections: Vec::new(),
         title: ac.id.clone().into(),
         badge: Some(if ac.met { "已达标" } else { "待达标" }.into()),
         desc: Some(ac.text.clone().into()),
