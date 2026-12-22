@@ -123,6 +123,7 @@ fn custom_entries(
                         scope_root,
                         entry.enabled,
                     )
+                    .status
                 })
                 .collect(),
             name: entry.name,

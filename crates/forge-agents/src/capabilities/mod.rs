@@ -581,6 +581,12 @@ pub enum EntryStatus {
     Unknown,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryStatusReport {
+    pub status: EntryStatus,
+    pub note: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StatusFacts {
     pub installed: bool,
@@ -678,21 +684,32 @@ pub fn status(
     scope: Scope,
     scope_root: &Path,
     enabled: bool,
-) -> EntryStatus {
+) -> EntryStatusReport {
+    // Root cause: 正本损坏时 rendered/on_disk 读失败，旧实现 .ok().flatten() 吞错后
+    // rendered=None 与 recorded 不等被 status_of 误判为 Stale——读失败必须归 Unknown 并留因。
+    let unknown_with = |note: String| EntryStatusReport {
+        status: EntryStatus::Unknown,
+        note: Some(note),
+    };
     let recorded = recorded_digest(forge_home, kind, name, agent);
-    let rendered = rendered_digest(forge_home, kind, name, agent)
-        .ok()
-        .flatten();
-    let on_disk = on_disk_digest(kind, agent, scope, scope_root, name)
-        .ok()
-        .flatten();
-    status_of(&StatusFacts {
-        installed: on_disk.is_some(),
-        enabled,
-        recorded,
-        rendered,
-        on_disk,
-    })
+    let rendered = match rendered_digest(forge_home, kind, name, agent) {
+        Ok(rendered) => rendered,
+        Err(e) => return unknown_with(e.to_string()),
+    };
+    let on_disk = match on_disk_digest(kind, agent, scope, scope_root, name) {
+        Ok(on_disk) => on_disk,
+        Err(e) => return unknown_with(e.to_string()),
+    };
+    EntryStatusReport {
+        status: status_of(&StatusFacts {
+            installed: on_disk.is_some(),
+            enabled,
+            recorded,
+            rendered,
+            on_disk,
+        }),
+        note: None,
+    }
 }
 
 #[cfg(test)]
@@ -844,6 +861,44 @@ mod tests {
         )
         .expect("摘要应成功");
         assert_eq!(project, None, "用户级落点不应命中项目级布局");
+    }
+
+    #[test]
+    fn status_reports_unknown_with_note_when_render_fails() {
+        let home = tempdir().expect("临时目录应可创建");
+        save_expert(
+            home.path(),
+            "my-expert",
+            "---\nname: my-expert\ndescription: 描述\n---\n正文\n",
+        )
+        .expect("保存专家应成功");
+        record_rendered(
+            home.path(),
+            CapabilityKind::Expert,
+            "my-expert",
+            Agent::Codex,
+        )
+        .expect("记录摘要应成功");
+
+        let scope_root = tempdir().expect("临时目录应可创建");
+        let source = experts_file(
+            &capabilities_root(home.path()).expect("解析应成功"),
+            "my-expert",
+        );
+        fs::write(&source, "::::broken-frontmatter\n").expect("损坏正本应成功");
+
+        let report = status(
+            home.path(),
+            CapabilityKind::Expert,
+            "my-expert",
+            Agent::Codex,
+            Scope::Project,
+            scope_root.path(),
+            true,
+        );
+        assert_eq!(report.status, EntryStatus::Unknown);
+        let note = report.note.expect("应保留失败原因");
+        assert!(note.contains("渲染失败"), "note 应含渲染失败原因：{note}");
     }
 
     #[test]
