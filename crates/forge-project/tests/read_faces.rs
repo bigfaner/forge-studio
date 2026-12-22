@@ -342,6 +342,95 @@ fn bug_stats_aggregates_three_groups() {
 
 type FilterCombo<'a> = (&'a [BugStatus], Option<&'a str>, &'a [String], Option<bool>);
 
+fn read_filter<'a>(
+    statuses: &'a [BugStatus],
+    search: Option<&'a str>,
+    error_types: &'a [String],
+    recurrence_only: Option<bool>,
+) -> forge_project::repos::BugReadFilter<'a> {
+    forge_project::repos::BugReadFilter {
+        project_key: FX_PROJECT,
+        statuses,
+        search,
+        error_types,
+        recurrence_only,
+    }
+}
+
+/// 读面 SQL 下推守卫：筛选 / 排序 / 分页 / 聚合全部在 SQL 侧完成，
+/// 计划禁全表扫描、排序 tiebreak 用 rowid 而非 UUID id。
+#[test]
+fn read_face_sql_pushes_filter_sort_and_aggregation_down() {
+    use forge_project::filter::ListSort;
+    use forge_project::repos::{BugStatus, bug_stats_read_sql, list_bugs_read_sql};
+    use rusqlite::params_from_iter;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let service = open_service(dir.path());
+    let conn = service.shared_conn();
+    let guard = conn.lock().expect("fixture conn lock");
+
+    let timeout: Vec<String> = vec!["timeout".to_owned()];
+    let statuses = [BugStatus::Open];
+    let filter = read_filter(&statuses, Some("  Needle X  "), &timeout, Some(true));
+    let (list_sql, list_binds) = list_bugs_read_sql(&filter, ListSort::Active);
+    assert!(list_sql.contains("ORDER BY"), "排序下推 SQL：{list_sql}");
+    assert!(list_sql.contains("rowid"), "tiebreak 用 rowid：{list_sql}");
+    assert!(
+        !list_sql.contains(" id DESC"),
+        "禁 UUID id tiebreak：{list_sql}"
+    );
+    assert!(list_sql.contains("LIMIT"), "分页窗口下推 SQL：{list_sql}");
+    assert_eq!(
+        list_binds.len(),
+        10 + 1 + 1 + 1,
+        "search 列 ×10 + status + 类型 + 复发"
+    );
+    assert_eq!(
+        list_binds.last().map(String::as_str),
+        Some("%needle x%"),
+        "search 归一为小写包裹"
+    );
+
+    let plan_of = |sql: &str, binds: &[String]| {
+        let mut statement = guard
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .expect("prepare explain");
+        let details: Vec<String> = statement
+            .query_map(params_from_iter(binds.iter()), |row| row.get(3))
+            .expect("run explain")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("explain rows");
+        details.join("\n")
+    };
+    let mut list_plan_binds = list_binds.clone();
+    list_plan_binds.push("0".to_owned());
+    list_plan_binds.push("0".to_owned());
+    let plan = plan_of(&list_sql, &list_plan_binds);
+    assert!(
+        plan.contains("idx_project_bugs_status"),
+        "读面热路径命中状态索引，计划：{plan}"
+    );
+    assert!(
+        !plan.contains("SCAN project_bugs"),
+        "禁全表扫描，计划：{plan}"
+    );
+
+    let (stats_sqls, stats_binds) = bug_stats_read_sql(&filter);
+    assert_eq!(stats_sqls.len(), 3, "状态聚合 + 类型聚合 + 复发计数");
+    for (sql, binds) in stats_sqls.iter().zip(stats_binds.iter()) {
+        assert!(
+            sql.contains("GROUP BY") || sql.contains("COUNT"),
+            "聚合下推：{sql}"
+        );
+        let plan = plan_of(sql, binds);
+        assert!(
+            !plan.contains("SCAN project_bugs"),
+            "聚合禁全表扫描，计划：{plan}"
+        );
+    }
+}
+
 #[test]
 fn bug_stats_matches_list_bugs_total_across_filter_combinations() {
     let dir = tempfile::tempdir().expect("tempdir");

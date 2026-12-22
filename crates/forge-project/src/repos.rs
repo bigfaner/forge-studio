@@ -1,5 +1,7 @@
-use rusqlite::types::Type;
+use rusqlite::types::{Type, Value};
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
+
+use crate::filter::ListSort;
 
 macro_rules! bug_columns {
     () => {
@@ -212,23 +214,216 @@ pub(crate) fn list_bugs_by_project(
     rows.collect()
 }
 
-pub(crate) fn list_bugs_by_status(
-    conn: &Connection,
-    project_key: &str,
-    statuses: &[BugStatus],
-) -> rusqlite::Result<Vec<BugRow>> {
-    let selected: &[BugStatus] = if statuses.is_empty() {
-        &ALL_BUG_STATUSES
-    } else {
-        statuses
-    };
-    let sql = list_bugs_sql(selected);
-    let binds = params_from_iter(
-        std::iter::once(project_key).chain(selected.iter().map(|status| status.as_str())),
+/// bug 读面筛选谓词的单一来源：筛选、排序、分页与聚合全部下推 SQL。
+#[derive(Debug)]
+pub struct BugReadFilter<'a> {
+    pub project_key: &'a str,
+    pub statuses: &'a [BugStatus],
+    pub search: Option<&'a str>,
+    pub error_types: &'a [String],
+    pub recurrence_only: Option<bool>,
+}
+
+const BUG_SEARCH_COLUMNS: [&str; 10] = [
+    "summary",
+    "bug_desc",
+    "trigger_desc",
+    "expected",
+    "actual",
+    "bug_status",
+    "suspected",
+    "error_type",
+    "close_reason",
+    "duplicate_of",
+];
+
+impl BugReadFilter<'_> {
+    fn where_clause(&self) -> (String, Vec<String>) {
+        let mut clauses = vec![String::from("project_key = ?")];
+        let mut binds = vec![self.project_key.to_owned()];
+
+        let selected: &[BugStatus] = if self.statuses.is_empty() {
+            &ALL_BUG_STATUSES
+        } else {
+            self.statuses
+        };
+        clauses.push(format!(
+            "bug_status IN ({})",
+            in_placeholders(selected.len())
+        ));
+        binds.extend(selected.iter().map(|status| status.as_str().to_owned()));
+
+        if !self.error_types.is_empty() {
+            clauses.push(format!(
+                "error_type IN ({})",
+                in_placeholders(self.error_types.len())
+            ));
+            binds.extend(self.error_types.iter().cloned());
+        }
+
+        match self.recurrence_only {
+            Some(true) => clauses.push(String::from("recurrence_of IS NOT NULL")),
+            Some(false) => clauses.push(String::from("recurrence_of IS NULL")),
+            None => {}
+        }
+
+        if let Some(needle) = self.search.map(str::trim).filter(|term| !term.is_empty()) {
+            let columns = BUG_SEARCH_COLUMNS.join(" LIKE ? OR ");
+            clauses.push(format!("({columns} LIKE ?)"));
+            let wrapped = format!("%{}%", needle.to_lowercase());
+            binds.extend(std::iter::repeat_n(wrapped, BUG_SEARCH_COLUMNS.len()));
+        }
+
+        (format!("WHERE {}", clauses.join(" AND ")), binds)
+    }
+}
+
+fn in_placeholders(count: usize) -> String {
+    std::iter::repeat_n("?", count)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn order_clause(sort: ListSort) -> &'static str {
+    match sort {
+        ListSort::Active => {
+            "ORDER BY CASE WHEN bug_status <> 'open' THEN 1 ELSE 0 END, \
+             created_at DESC, rowid DESC"
+        }
+        ListSort::Created => "ORDER BY created_at DESC, rowid DESC",
+    }
+}
+
+#[must_use]
+pub fn list_bugs_read_sql(filter: &BugReadFilter<'_>, sort: ListSort) -> (String, Vec<String>) {
+    let (where_sql, binds) = filter.where_clause();
+    let sql = format!(
+        "SELECT {BUG_COLUMNS} FROM project_bugs {where_sql} {} LIMIT ? OFFSET ?",
+        order_clause(sort)
     );
+    (sql, binds)
+}
+
+#[must_use]
+pub fn bug_stats_read_sql(filter: &BugReadFilter<'_>) -> (Vec<String>, Vec<Vec<String>>) {
+    let (where_sql, binds) = filter.where_clause();
+    let status_sql =
+        format!("SELECT bug_status, COUNT(*) FROM project_bugs {where_sql} GROUP BY bug_status");
+    let type_sql = format!(
+        "SELECT error_type, COUNT(*), \
+         SUM(CASE WHEN bug_status = 'open' THEN 1 ELSE 0 END), \
+         SUM(CASE WHEN bug_status = 'fixed' THEN 1 ELSE 0 END), \
+         MAX(updated_at) \
+         FROM project_bugs {where_sql} AND error_type IS NOT NULL \
+         GROUP BY error_type ORDER BY COUNT(*) DESC, error_type ASC"
+    );
+    let recurrence_sql =
+        format!("SELECT COUNT(*) FROM project_bugs {where_sql} AND recurrence_of IS NOT NULL");
+    (
+        vec![status_sql, type_sql, recurrence_sql],
+        vec![binds.clone(), binds.clone(), binds],
+    )
+}
+
+fn bound_values(binds: &[String], extra: &[i64]) -> Vec<Value> {
+    binds
+        .iter()
+        .map(|bind| Value::Text(bind.clone()))
+        .chain(extra.iter().copied().map(Value::Integer))
+        .collect()
+}
+
+pub(crate) fn count_bugs(conn: &Connection, filter: &BugReadFilter<'_>) -> rusqlite::Result<u64> {
+    let (where_sql, binds) = filter.where_clause();
+    let sql = format!("SELECT COUNT(*) FROM project_bugs {where_sql}");
+    conn.query_row(&sql, params_from_iter(bound_values(&binds, &[])), |row| {
+        row.get::<_, i64>(0)
+    })
+    .map(|count| count.max(0).cast_unsigned())
+}
+
+pub(crate) fn list_bugs_page(
+    conn: &Connection,
+    filter: &BugReadFilter<'_>,
+    sort: ListSort,
+    offset: u64,
+    limit: Option<u64>,
+) -> rusqlite::Result<Vec<BugRow>> {
+    let (sql, binds) = list_bugs_read_sql(filter, sort);
+    let window = [
+        limit.map_or(-1, |value| i64::try_from(value).unwrap_or(i64::MAX)),
+        i64::try_from(offset).unwrap_or(i64::MAX),
+    ];
     let mut statement = conn.prepare(&sql)?;
-    let rows = statement.query_map(binds, bug_row_from)?;
+    let rows = statement.query_map(
+        params_from_iter(bound_values(&binds, &window)),
+        bug_row_from,
+    )?;
     rows.collect()
+}
+
+pub(crate) struct BugStatusCount {
+    pub status: BugStatus,
+    pub count: u64,
+}
+
+pub(crate) struct BugTypeCount {
+    pub error_type: String,
+    pub total: u64,
+    pub open: u64,
+    pub fixed: u64,
+    pub last_seen_at: String,
+}
+
+pub(crate) struct BugStatsGrouped {
+    pub by_status: Vec<BugStatusCount>,
+    pub by_error_type: Vec<BugTypeCount>,
+    pub recurrence: u64,
+}
+
+pub(crate) fn bug_stats_grouped(
+    conn: &Connection,
+    filter: &BugReadFilter<'_>,
+) -> rusqlite::Result<BugStatsGrouped> {
+    let (sqls, binds_per_sql) = bug_stats_read_sql(filter);
+    let values_of = |index: usize| bound_values(&binds_per_sql[index], &[]);
+
+    let mut by_status = Vec::new();
+    let mut statement = conn.prepare(&sqls[0])?;
+    let status_rows = statement.query_map(params_from_iter(values_of(0)), |row| {
+        let status: String = row.get(0)?;
+        let count: i64 = row.get(1)?;
+        Ok(BugStatusCount {
+            status: status_of(&status)?,
+            count: count.max(0).cast_unsigned(),
+        })
+    })?;
+    by_status.extend(status_rows.collect::<Result<Vec<_>, _>>()?);
+
+    let mut by_error_type = Vec::new();
+    let mut statement = conn.prepare(&sqls[1])?;
+    let type_rows = statement.query_map(params_from_iter(values_of(1)), |row| {
+        let total: i64 = row.get(1)?;
+        let open: Option<i64> = row.get(2)?;
+        let fixed: Option<i64> = row.get(3)?;
+        Ok(BugTypeCount {
+            error_type: row.get(0)?,
+            total: total.max(0).cast_unsigned(),
+            open: open.unwrap_or(0).max(0).cast_unsigned(),
+            fixed: fixed.unwrap_or(0).max(0).cast_unsigned(),
+            last_seen_at: row.get(4)?,
+        })
+    })?;
+    by_error_type.extend(type_rows.collect::<Result<Vec<_>, _>>()?);
+
+    let recurrence: i64 =
+        conn.query_row(&sqls[2], params_from_iter(values_of(2)), |row| row.get(0))?;
+
+    Ok(BugStatsGrouped {
+        by_status,
+        by_error_type,
+        recurrence: recurrence.max(0).cast_unsigned(),
+    })
 }
 
 pub(crate) fn list_revisions(

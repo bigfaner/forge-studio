@@ -1971,6 +1971,10 @@ fn bug_face_fixture() -> BugFaceFixture {
 
 /// bug 台账三面 parity：只读门面与 BugService 在同一临时库上同参调用返回一致；
 /// 夹具含四状态、≥20 错误类型与两条复发链，全部经 BugService 写径造数。
+#[expect(
+    clippy::too_many_lines,
+    reason = "组合过滤 parity 循环与三面断言连续展开，拆小反而丢同参对应"
+)]
 #[test]
 fn bug_faces_parity_with_bug_service_read_functions() {
     use forge_project::service::{
@@ -2041,6 +2045,84 @@ fn bug_faces_parity_with_bug_service_read_functions() {
             .all(|card| card.row.bug_status == BugStatus::Open),
         "未闭环在前排序：窗口内全为 open"
     );
+
+    for (status, search, error_types, recurrence_only) in [
+        (vec!["open".to_owned()], None, vec![], None),
+        (vec![], Some("bug 1".to_owned()), vec![], None),
+        (
+            vec![],
+            None,
+            vec!["type-03".to_owned(), "chain".to_owned()],
+            None,
+        ),
+        (vec![], None, vec![], Some(true)),
+        (
+            vec!["open".to_owned()],
+            Some("typed bug 0".to_owned()),
+            vec![],
+            Some(false),
+        ),
+    ] {
+        let statuses: Vec<BugStatus> = status
+            .iter()
+            .map(|raw| match raw.as_str() {
+                "open" => BugStatus::Open,
+                "fixed" => BugStatus::Fixed,
+                "unresolved" => BugStatus::Unresolved,
+                "closed" => BugStatus::Closed,
+                other => panic!("fixture status {other}"),
+            })
+            .collect();
+        let service_page = fx
+            .service
+            .list_bugs(&ServiceListInput {
+                project_key: KEY,
+                status: &statuses,
+                search: search.as_deref(),
+                error_types: &error_types,
+                recurrence_only,
+                sort: ListSort::Active,
+                offset: 0,
+                limit: Some(5),
+            })
+            .expect("service list_bugs combo");
+        let reader_page = fx
+            .reader
+            .bug_list(&ListBugsInput {
+                project_key: KEY.to_owned(),
+                status: status.clone(),
+                search: search.clone(),
+                error_types: error_types.clone(),
+                recurrence_only,
+                sort: BugSort::Active,
+                offset: 0,
+                limit: Some(5),
+            })
+            .expect("reader bug_list combo");
+        assert_same(&service_page, &reader_page, "bug_list 组合过滤");
+
+        let service_stats = fx
+            .service
+            .bug_stats(&ServiceStatsInput {
+                project_key: KEY,
+                status: &statuses,
+                search: search.as_deref(),
+                error_types: &error_types,
+                recurrence_only,
+            })
+            .expect("service bug_stats combo");
+        let reader_stats = fx
+            .reader
+            .bug_stats(&BugStatsInput {
+                project_key: KEY.to_owned(),
+                status,
+                search,
+                error_types,
+                recurrence_only,
+            })
+            .expect("reader bug_stats combo");
+        assert_same(&service_stats, &reader_stats, "bug_stats 组合过滤");
+    }
 
     let service_detail = fx.service.get_bug(&fx.grand1).expect("service get_bug");
     let reader_detail = fx
