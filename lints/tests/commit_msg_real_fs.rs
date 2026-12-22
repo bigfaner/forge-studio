@@ -74,6 +74,29 @@ fn real_layout_rejects_missing_crate_spec_and_spike() {
 }
 
 #[test]
+fn real_layout_accepts_forge_lints_root_layout() {
+    let probe = real_probe();
+    let errors = check_commit_msg("lint(forge-lints): real layout probe", &probe);
+    assert!(
+        errors.is_empty(),
+        "expected `lint(forge-lints)` to pass, got {errors:?}"
+    );
+}
+
+#[test]
+fn real_layout_rejects_unknown_lint_owner() {
+    let probe = real_probe();
+    let errors = check_commit_msg("lint(forge-nope): real layout probe", &probe);
+    assert_eq!(errors.len(), 1, "expected lint(forge-nope) to fail");
+    assert!(
+        errors[0]
+            .message
+            .contains("owner `forge-nope` 不在允许集合"),
+        "{errors:?}"
+    );
+}
+
+#[test]
 fn real_layout_rejects_wrong_case_crate_even_on_case_insensitive_fs() {
     let probe = real_probe();
     let errors = check_commit_msg("feat(Forge-Db): real layout probe", &probe);

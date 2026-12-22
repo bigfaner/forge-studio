@@ -28,6 +28,11 @@ const INFRA_RESERVED_OWNERS: &[&str] = &[
 ];
 const PASS_THROUGH_PREFIXES: &[&str] = &["Revert \"", "Merge ", "fixup! ", "squash! ", "amend! "];
 const CRATES_DIR: &str = "crates";
+const LINTS_DIR: &str = "lints";
+// forge-lints crate 位于仓库根 lints/（单 crate 目录，包名与目录不同名），
+// 故探针 `lints/forge-lints/Cargo.toml` 不存在，须以根清单 `lints/Cargo.toml` 特判；
+// lints/ 若拆子 crate 再改为清单驱动。
+const ROOT_LINT_CRATE_OWNER: &str = "forge-lints";
 const SPECS_DIR: &str = ".forge/specs";
 const SPIKES_DIR: &str = ".forge/spikes";
 
@@ -156,13 +161,7 @@ fn classify_owner(owner: &str, probe: &impl PathProbe) -> Result<(), String> {
     if DOC_RESERVED_OWNERS.contains(&owner) || INFRA_RESERVED_OWNERS.contains(&owner) {
         return Ok(());
     }
-    let crate_manifest = format!("{CRATES_DIR}/{owner}/Cargo.toml");
-    if probe
-        .entry_names(CRATES_DIR)
-        .iter()
-        .any(|name| name == owner)
-        && probe.exists(&crate_manifest)
-    {
+    if is_crate_owner(owner, probe) {
         return Ok(());
     }
     if probe.exists(&format!("{SPECS_DIR}/{owner}/spec.md")) {
@@ -186,6 +185,18 @@ fn classify_owner(owner: &str, probe: &impl PathProbe) -> Result<(), String> {
         return Err(format!("Spike 目录 `{SPIKES_DIR}/{name}/` 不存在"));
     }
     Err(format!("owner `{owner}` 不在允许集合"))
+}
+
+fn is_crate_owner(owner: &str, probe: &impl PathProbe) -> bool {
+    // entry_names 精确匹配钉住大小写，防大小写不敏感文件系统放过错误大小写。
+    for dir in [CRATES_DIR, LINTS_DIR] {
+        if probe.entry_names(dir).iter().any(|name| name == owner)
+            && probe.exists(&format!("{dir}/{owner}/Cargo.toml"))
+        {
+            return true;
+        }
+    }
+    owner == ROOT_LINT_CRATE_OWNER && probe.exists(&format!("{LINTS_DIR}/Cargo.toml"))
 }
 
 fn is_task_id(id: &str) -> bool {

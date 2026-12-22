@@ -35,16 +35,15 @@ impl PathProbe for FakeProbe {
 
 fn fixture() -> FakeProbe {
     FakeProbe::default()
-        .with_dir(
-            "crates",
-            &["forge-db", "forge-cli", "forge-lints", "forge-infra"],
-        )
+        .with_dir("crates", &["forge-db", "forge-cli", "forge-infra"])
+        .with_dir("lints", &["forge-lint-extra"])
         .with_paths(&[
             "crates/forge-db/Cargo.toml",
             "crates/forge-cli/Cargo.toml",
-            "crates/forge-lints/Cargo.toml",
             "crates/forge-infra/Cargo.toml",
             "crates/FORGE-DB/Cargo.toml",
+            "lints/Cargo.toml",
+            "lints/forge-lint-extra/Cargo.toml",
             ".forge/specs/commit-owner-key-hook/spec.md",
             ".forge/specs/forge-studio/spec.md",
             ".forge/spikes/gpui-windows",
@@ -91,6 +90,32 @@ fn typed_form_with_each_owner_class_passes() {
     assert_pass("test(forge-infra): cover migration rollback");
     assert_pass("build(workspace): pin toolchain");
     assert_pass("lint(forge-lints): tighten rule");
+}
+
+#[test]
+fn accepts_crate_under_lints_dir() {
+    assert_pass("lint(forge-lint-extra): tighten rule");
+}
+
+#[test]
+fn rejects_unknown_lint_owner() {
+    let err = assert_fail("lint(forge-nope): tighten rule");
+    assert!(
+        err.message.contains("owner `forge-nope` 不在允许集合"),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
+fn rejects_lints_crate_owner_with_wrong_case() {
+    let err = assert_fail("lint(Forge-Lint-Extra): tighten rule");
+    assert!(
+        err.message
+            .contains("owner `Forge-Lint-Extra` 不在允许集合"),
+        "{}",
+        err.message
+    );
 }
 
 #[test]
