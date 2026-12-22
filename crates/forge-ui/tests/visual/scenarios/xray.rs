@@ -1,6 +1,7 @@
 //! Roadmap 透视页走查（ui-usage §1 / spec 2.1 AC）：左树 Roadmap 行进入（真实
 //! 入口）、两栏 224 / 1fr、页头 Segmented + 标题 + 状态 pill + 四项计数、四列
-//! 网格列头计数、Spec 列列窗口（首帧 20 + 展开更多逐批放量）、caret 折叠下属区。
+//! 网格列头计数、Spec 列列窗口（首帧 20 + 展开更多逐批放量）、caret 折叠下属区、
+//! 连线悬浮四态取色、节点摘要弹窗五类（§3）与「进入…」NavTarget 发射。
 //! 夹具经生产写径构造于隔离子进程临时库（FORGE_HOME）。
 
 use std::sync::Arc;
@@ -19,11 +20,12 @@ use forge_task::machines::TaskStatus;
 use forge_task::submit::{SubmitInput, SubmitResult, submit};
 use forge_task::transition::{TransitionInput, transition_human};
 use forge_ui::catalog;
-use forge_ui::pages::PageId;
+use forge_ui::pages::{NavTarget, PageId, SpecView};
 use gpui_kit::test::TestQueryExt as _;
 use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::InputEvent as _;
-use gpui_kit::{ElementId, Pixels, Size, Window, px};
+use gpui_kit::{ElementId, Pixels, Size, Window, point, px};
 
 use crate::harness::{Anchor, Expect, Rgb, Scenario, Step, expect_pixel, settle_when};
 use crate::scenarios::support::click;
@@ -360,7 +362,7 @@ pub(super) fn navigate_overview() -> Step {
         describe: "壳导航到概览页（左树入口所在页）",
         action: Box::new(|studio, _, cx| {
             studio.update(cx, |studio, cx| {
-                studio.navigate(forge_ui::pages::NavTarget::Overview, None);
+                studio.navigate(NavTarget::Overview, None);
                 cx.notify();
             });
         }),
@@ -487,7 +489,7 @@ pub(super) fn park_pointer() -> Step {
         action: Box::new(|_, window, cx| {
             window.dispatch_event(
                 gpui_kit::MouseMoveEvent {
-                    position: gpui_kit::point(px(2.), px(2.)),
+                    position: point(px(2.), px(2.)),
                     modifiers: gpui_kit::Modifiers::default(),
                     pressed_button: None,
                 }
@@ -541,7 +543,7 @@ fn probe_left_of(element: &'static str, describe: &'static str, expected: Rgb) -
             expect_pixel(
                 window,
                 cx,
-                gpui_kit::point(bounds.left() - px(2.), bounds.center().y),
+                point(bounds.left() - px(2.), bounds.center().y),
                 expected,
             );
         }),
@@ -557,7 +559,7 @@ fn probe_right_of(element: &'static str, describe: &'static str, expected: Rgb) 
             expect_pixel(
                 window,
                 cx,
-                gpui_kit::point(bounds.right() + px(12.), bounds.center().y),
+                point(bounds.right() + px(12.), bounds.center().y),
                 expected,
             );
         }),
@@ -755,6 +757,336 @@ fn xray_history_scenario() -> Scenario {
     }
 }
 
+// ===================== 节点摘要弹窗（spec 3.x，ui-usage §3） =====================
+
+/// 前一弹窗关闭动画期间同名 id 会双实例并存：find_all 取最后一个可见匹配
+/// （node_dialog 同口径）。
+fn find_last(window: &Window, name: &str) -> Option<gpui_kit::Bounds<Pixels>> {
+    window
+        .elements()
+        .into_iter()
+        .filter(|element| {
+            element
+                .path()
+                .last()
+                .is_some_and(|id| id.to_string() == name)
+        })
+        .filter(gpui_kit::test::ElementSnapshot::visible)
+        .map(|element| element.bounds())
+        .next_back()
+}
+
+fn count_by_prefix(window: &Window, prefix: &str) -> usize {
+    window
+        .elements()
+        .into_iter()
+        .filter(|element| {
+            element
+                .path()
+                .last()
+                .is_some_and(|id| id.to_string().starts_with(prefix))
+        })
+        .filter(gpui_kit::test::ElementSnapshot::visible)
+        .count()
+}
+
+fn settle_dialog(describe: &'static str) -> Step {
+    settle_when(describe, |_, window, _| {
+        find_last(window, "detail-body").is_some()
+    })
+}
+
+fn settle_dialog_closed(describe: &'static str) -> Step {
+    settle_when(describe, |_, window, _| {
+        find_last(window, "detail-body").is_none()
+    })
+}
+
+fn click_card_head(describe: &'static str, id: &'static str) -> Step {
+    Step::Act {
+        describe,
+        action: Box::new(move |_, window, cx| {
+            let bounds = window.find(named(id)).bounds();
+            crate::harness::click(
+                window,
+                &Anchor::At(point(bounds.left() + px(40.), bounds.top() + px(12.))),
+                cx,
+            );
+        }),
+    }
+}
+
+fn click_first_by_prefix(describe: &'static str, prefix: &'static str) -> Step {
+    Step::Act {
+        describe,
+        action: Box::new(move |_, window, cx| {
+            let name = window
+                .elements()
+                .into_iter()
+                .filter(|element| {
+                    element
+                        .path()
+                        .last()
+                        .is_some_and(|id| id.to_string().starts_with(prefix))
+                })
+                .filter(gpui_kit::test::ElementSnapshot::visible)
+                .filter_map(|element| element.path().last().map(ToString::to_string))
+                .next_back()
+                .expect("目标元素应在场");
+            crate::harness::click(
+                window,
+                &Anchor::By(ElementId::Name(name.into())),
+                cx,
+            );
+        }),
+    }
+}
+
+/// stacked 摘要弹窗宽 690（ExpectWidth 以弹窗 surface 实测）。
+fn expect_width_690() -> Step {
+    Step::ExpectWidth {
+        element: "surface",
+        min: px(685.),
+        max: px(695.),
+    }
+}
+
+fn expect_keys(count: usize) -> Expect {
+    Box::new(move |_, window, _| {
+        for ix in 0..count {
+            let key = find_last(window, &format!("detail-key-{ix}"))
+                .expect("元信息键列应在场");
+            assert!(
+                key.size.width > px(0.) && key.size.height > px(0.),
+                "元信息键 {ix} 应在场且有尺寸，实测 {key:?}"
+            );
+        }
+    })
+}
+
+fn expect_nav_milestone() -> Expect {
+    Box::new(|studio, _, _| {
+        let top = studio.nav_stack().last().expect("导航栈应非空");
+        assert!(
+            matches!(top, NavTarget::Milestone { roadmap, .. } if roadmap == RM_SLUG),
+            "「进入里程碑」应发 NavTarget::Milestone{{roadmap: {RM_SLUG}}}，栈顶 {top:?}"
+        );
+    })
+}
+
+fn expect_nav_spec(slug: &'static str, view: SpecView, describe: &'static str) -> Expect {
+    Box::new(move |studio, _, _| {
+        let top = studio.nav_stack().last().expect("导航栈应非空");
+        assert_eq!(
+            top,
+            &NavTarget::SpecDetail {
+                slug: slug.to_owned(),
+                view,
+            },
+            "{describe}，栈顶 {top:?}"
+        );
+    })
+}
+
+fn settle_page(page: PageId, describe: &'static str) -> Step {
+    Step::Settle {
+        describe,
+        until: Box::new(move |studio, _, _| studio.current_page() == page),
+    }
+}
+
+fn navigate_back_to_xray() -> Step {
+    Step::Act {
+        describe: "导航回透视页（复用壳导航入口）",
+        action: Box::new(|studio, _, cx| {
+            studio.update(cx, |studio, cx| {
+                studio.navigate(
+                    NavTarget::Roadmap {
+                        slug: RM_SLUG.to_owned(),
+                    },
+                    None,
+                );
+                cx.notify();
+            });
+        }),
+    }
+}
+
+/// 产品 AC 摘要（§3）：所属路线图 / 承接里程碑，无「进入…」动作。
+fn xray_dialog_product_ac_scenario() -> Scenario {
+    let mut steps = open_xray("生产写径构造透视夹具（幂等）");
+    steps.extend(vec![
+        click("产品 AC 行 R-AC1（→ 摘要弹窗）", anchor("xr-ac-0-R-AC1")),
+        settle_dialog("产品 AC 摘要弹窗入场"),
+        expect_width_690(),
+        Step::ExpectState(expect_keys(2)),
+        Step::ExpectState(Box::new(|_, window, _| {
+            assert!(
+                window.try_find(ElementId::from("detail-action-spec")).is_none()
+                    && window.try_find(ElementId::from("detail-action-milestone")).is_none(),
+                "产品 AC 摘要无「进入…」动作，footer 应为空"
+            );
+        })),
+        Step::Snapshot("xray-dialog-product-ac"),
+    ]);
+    Scenario {
+        ignored: false,
+        name: "xray-dialog-product-ac",
+        size: XRAY_SIZE,
+        steps,
+    }
+}
+
+/// 模块 AC 摘要（§3）：所属里程碑 / 承接产品 AC / 挂接 Spec，无动作。
+fn xray_dialog_module_ac_scenario() -> Scenario {
+    let mut steps = open_xray("生产写径构造透视夹具（幂等）");
+    steps.extend(vec![
+        click(
+            "模块 AC 行 M1-AC1（→ 摘要弹窗）",
+            anchor("xr-ac-1000000-M1-AC1"),
+        ),
+        settle_dialog("模块 AC 摘要弹窗入场"),
+        expect_width_690(),
+        Step::ExpectState(expect_keys(3)),
+        Step::Snapshot("xray-dialog-module-ac"),
+    ]);
+    Scenario {
+        ignored: false,
+        name: "xray-dialog-module-ac",
+        size: XRAY_SIZE,
+        steps,
+    }
+}
+
+/// 里程碑摘要（§3）：标识 / 模块 AC n/m / 承接产品 AC / 挂接 Spec pill →
+/// Spec 摘要；动作「进入里程碑」发 NavTarget::Milestone。
+fn xray_dialog_milestone_scenario() -> Scenario {
+    let mut steps = open_xray("生产写径构造透视夹具（幂等）");
+    steps.extend(vec![
+        click_card_head("里程碑卡头（→ 里程碑摘要弹窗）", "xr-node-1000000"),
+        settle_dialog("里程碑摘要弹窗入场"),
+        expect_width_690(),
+        Step::ExpectState(expect_keys(4)),
+        Step::ExpectState(Box::new(|_, window, _| {
+            let pill = find_last(window, "xr-dlg-spec-xr-spec-00")
+                .expect("挂接 Spec pill 应在场（xr-spec-00 承接对齐）");
+            assert!(pill.size.width > px(0.), "挂接 Spec pill 应可见");
+        })),
+        Step::Snapshot("xray-dialog-milestone"),
+        click(
+            "挂接 Spec pill（→ Spec 摘要弹窗）",
+            anchor("xr-dlg-spec-xr-spec-00"),
+        ),
+        settle_dialog("挂接 Spec pill 切到 Spec 摘要弹窗"),
+        Step::ExpectState(Box::new(|_, window, _| {
+            assert!(
+                find_last(window, "detail-action-spec").is_some(),
+                "切换后的 Spec 摘要应带「进入 Spec」动作"
+            );
+        })),
+        Step::Act {
+            describe: "关闭弹窗栈（pill 打开的 Spec 摘要叠在里程碑摘要之上）",
+            action: Box::new(|_, window, cx| window.close_all_dialogs(cx)),
+        },
+        settle_dialog_closed("弹窗全部关闭收敛"),
+        click_card_head("里程碑卡头（重开里程碑摘要弹窗）", "xr-node-1000000"),
+        settle_dialog("里程碑摘要弹窗再次入场"),
+        click("「进入里程碑」动作", anchor("detail-action-milestone")),
+        Step::Settle {
+            describe: "导航切到里程碑视图（同页分流）",
+            until: Box::new(|studio, _, cx| {
+                let view = crate::scenarios::support::page_of(studio, PageId::RoadmapXray);
+                view.downcast::<forge_ui::pages::project::milestone::MilestonePage>()
+                    .is_ok_and(|page| page.read(cx).milestone().data.is_some())
+            }),
+        },
+        Step::ExpectState(expect_nav_milestone()),
+    ]);
+    Scenario {
+        ignored: false,
+        name: "xray-dialog-milestone",
+        size: XRAY_SIZE,
+        steps,
+    }
+}
+
+/// Spec 摘要（§3）：标题 / 里程碑 / 档位 / AC 达标 / 任务进度；动作「进入 Spec」
+/// 发 NavTarget::SpecDetail（AC 链接视图）。
+fn xray_dialog_spec_scenario() -> Scenario {
+    let mut steps = open_xray("生产写径构造透视夹具（幂等）");
+    steps.extend(vec![
+        click_card_head("Spec 卡头（→ Spec 摘要弹窗）", "xr-node-2000000"),
+        settle_dialog("Spec 摘要弹窗入场"),
+        expect_width_690(),
+        Step::ExpectState(expect_keys(5)),
+        Step::ExpectState(Box::new(|_, window, _| {
+            assert!(
+                find_last(window, "detail-action-spec").is_some(),
+                "Spec 摘要应带「进入 Spec」动作"
+            );
+        })),
+        Step::Snapshot("xray-dialog-spec"),
+        click("「进入 Spec」动作", anchor("detail-action-spec")),
+        settle_page(PageId::SpecDetail, "导航切到 Spec 详情"),
+        Step::ExpectState(expect_nav_spec(
+            "xr-spec-00",
+            SpecView::AcLink,
+            "「进入 Spec」应发 NavTarget::SpecDetail",
+        )),
+    ]);
+    Scenario {
+        ignored: false,
+        name: "xray-dialog-spec",
+        size: XRAY_SIZE,
+        steps,
+    }
+}
+
+/// Spec AC 摘要（§3）：所属 Spec / 覆盖任务 pill（→ 任务详情入口，只发
+/// SpecDetail 证据视图）/ 提交哈希 / 质量门；动作「进入 Spec」。
+fn xray_dialog_spec_ac_scenario() -> Scenario {
+    let mut steps = open_xray("生产写径构造透视夹具（幂等）");
+    steps.extend(vec![
+        click_first_by_prefix("Spec AC 行（→ 摘要弹窗）", "xr-ac-2000000-"),
+        settle_dialog("Spec AC 摘要弹窗入场"),
+        expect_width_690(),
+        Step::ExpectState(expect_keys(4)),
+        Step::ExpectState(Box::new(|_, window, _| {
+            assert_eq!(
+                count_by_prefix(window, "xr-dlg-task-"),
+                3,
+                "覆盖任务 pill 应为夹具的 3 个任务"
+            );
+        })),
+        Step::Snapshot("xray-dialog-spec-ac"),
+        click_first_by_prefix("覆盖任务 pill（→ 任务详情入口）", "xr-dlg-task-"),
+        settle_dialog_closed("覆盖任务 pill 关闭弹窗"),
+        settle_page(PageId::SpecDetail, "覆盖任务 pill 导航切到 Spec 详情"),
+        Step::ExpectState(expect_nav_spec(
+            "xr-spec-00",
+            SpecView::Evidence,
+            "覆盖任务 pill 应发 NavTarget::SpecDetail（证据视图承载任务详情）",
+        )),
+        navigate_back_to_xray(),
+        settle_canvas_loaded(),
+        click_first_by_prefix("Spec AC 行（重开摘要弹窗）", "xr-ac-2000000-"),
+        settle_dialog("Spec AC 摘要弹窗再次入场"),
+        click("「进入 Spec」动作", anchor("detail-action-spec")),
+        settle_page(PageId::SpecDetail, "导航切到 Spec 详情"),
+        Step::ExpectState(expect_nav_spec(
+            "xr-spec-00",
+            SpecView::AcLink,
+            "Spec AC 摘要「进入 Spec」应发 NavTarget::SpecDetail",
+        )),
+    ]);
+    Scenario {
+        ignored: false,
+        name: "xray-dialog-spec-ac",
+        size: XRAY_SIZE,
+        steps,
+    }
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![
         xray_grid_scenario(),
@@ -763,5 +1095,10 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         xray_hover_task_scenario(),
         xray_degraded_scenario(),
         xray_history_scenario(),
+        xray_dialog_product_ac_scenario(),
+        xray_dialog_module_ac_scenario(),
+        xray_dialog_milestone_scenario(),
+        xray_dialog_spec_scenario(),
+        xray_dialog_spec_ac_scenario(),
     ]
 }

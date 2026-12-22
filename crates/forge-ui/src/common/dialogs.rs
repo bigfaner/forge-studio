@@ -19,10 +19,10 @@ use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EntityId, FocusHandle,
-    FontWeight, Image, ImageFormat, InteractiveElement as _, IntoElement as _, KeyDownEvent,
-    ObjectFit, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, TestSupportExt as _, WeakEntity, Window, div, img, px,
+    AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, EntityId,
+    FocusHandle, FontWeight, Image, ImageFormat, InteractiveElement as _, IntoElement as _,
+    KeyDownEvent, ObjectFit, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    Styled as _, StyledImage as _, TestSupportExt as _, WeakEntity, Window, div, img, px,
 };
 
 /// 可注入的「打开所属文件夹」opener（裁决 23：UI 档只发请求，不真开）。
@@ -618,6 +618,32 @@ pub enum DetailDialogKind {
 pub enum DetailValue {
     Text(SharedString),
     Pill(crate::common::widgets::PillVariant, SharedString),
+    /// pill 列表单行（ui-usage §3.4：值不折行、pill 列表单行）；可点击项的
+    /// 回调只发导航 / 换弹窗请求，不在弹窗内消化。
+    Pills(Vec<DetailPill>),
+}
+
+/// 详情行里的单个 pill：可选「点击进入」回调（如挂接 Spec → Spec 摘要）。
+#[derive(Clone)]
+pub struct DetailPill {
+    pub id: SharedString,
+    pub variant: crate::common::widgets::PillVariant,
+    pub label: SharedString,
+    #[expect(
+        clippy::type_complexity,
+        reason = "回调签名随 gpui 事件管线而定，包装类型反而加间接层"
+    )]
+    pub on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
+}
+
+impl std::fmt::Debug for DetailPill {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DetailPill")
+            .field("id", &self.id)
+            .field("variant", &self.variant)
+            .field("label", &self.label)
+            .finish_non_exhaustive()
+    }
 }
 
 /// 一行键值：值已由调用方装配（纯文本或状态 pill）。
@@ -658,6 +684,36 @@ impl DetailValue {
                     crate::common::widgets::pill_preset(variant)
                         .tag()
                         .child(text),
+                )
+                .into_any_element(),
+            Self::Pills(pills) => div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .children(
+                    pills
+                        .iter()
+                        .map(|item| {
+                            let pill_el = crate::common::widgets::pill_preset(item.variant)
+                                .tag()
+                                .child(item.label.clone());
+                            match &item.on_click {
+                                None => div().child(pill_el).into_any_element(),
+                                Some(on_click) => {
+                                    let on_click = Rc::clone(on_click);
+                                    div()
+                                        .id(ElementId::Name(item.id.clone()))
+                                        .test_support()
+                                        .cursor_pointer()
+                                        .child(pill_el)
+                                        .on_click(move |event, window, cx| {
+                                            on_click(event, window, cx);
+                                        })
+                                        .into_any_element()
+                                }
+                            }
+                        })
+                        .collect::<Vec<_>>(),
                 )
                 .into_any_element(),
         }

@@ -2,7 +2,7 @@
 //! 标题 + 状态 pill（流转弹窗）+ 四项计数、画布四列节点卡（caret 折叠下属区）
 //! 与逐列列窗口（NODE_BATCH / 展开更多）。读面装配经 `xray_data`，本文件不直接
 //! 调内核读函数；连线层与悬浮高亮在本文件接线（取色 / 宽度 / highlight 复用
-//! shell-common），节点摘要弹窗由后续任务接线。
+//! shell-common）；节点点击 → 摘要弹窗（§3）与「进入…」NavTarget 在本文件装配。
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use crate::Studio;
 use crate::common::dialogs::{
-    TransitionDialogData, TransitionDialogState, TransitionEdge, TransitionEdgeVerdict,
-    transition_dialog,
+    DetailAction, DetailDialogData, DetailDialogKind, DetailPill, DetailRow, TransitionDialogData,
+    TransitionDialogState, TransitionEdge, TransitionEdgeVerdict, detail_dialog, transition_dialog,
 };
 use crate::common::highlight::{
     Edge, EdgeClass, EdgeKey, HighlightOut, NodeClass, NodeId, highlight,
@@ -22,14 +22,14 @@ use crate::common::wire::{
     NODE_BATCH, RowClickHandler, TreeRailModel, TreeRailState, TreeRowKey, edge_style,
     expanded_limit, node_card_colors, node_window,
 };
-use crate::pages::project::milestone::history_entries;
+use crate::pages::project::milestone::{history_entries, spec_status_of};
 use crate::pages::project::overview_data::LoadFailure;
 use crate::pages::project::tree_source::load_tree_rail;
 use crate::pages::project::xray_data::{
     self, XrayColumn, XrayGraph, milestone_card, module_ac_row, product_ac_row, roadmap_card,
     spec_ac_row, spec_card, task_card,
 };
-use crate::pages::{NavEvent, NavTarget, PageSeed};
+use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView};
 use crate::shell_counts::ShellStatus;
 use crate::studio_read::{
     SharedReader, StudioDecisionFaces, StudioReaderHandle, decision_faces, stderr_diag_sink,
@@ -37,6 +37,7 @@ use crate::studio_read::{
 use crate::theme::{
     DIM_NODE_OPACITY, DIM_ROW_OPACITY, DOT_AMBER, DOT_GREEN, border_strong, dot_color, hl,
 };
+use forge_dispatch::studio_read::RoadmapXray;
 use forge_spec::machines::{ObjectiveStatus, ROADMAP_MACHINE};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Selectable as _;
@@ -64,12 +65,57 @@ type StatusSpec<'a> = Option<(&'a str, fn(&str) -> PillVariant)>;
 
 /// AC 行：标识 / 文案 / 达标态（任务引用行文案为空、达标态 None、无状态点）。
 /// `node` 为 Some 时该行是连线节点（悬浮种子 = 行锚）；None 为任务引用行，
-/// 悬浮落到所属任务卡。
+/// 悬浮落到所属任务卡。`open` 为 Some 时行点击开对应摘要弹窗。
 struct AcRow {
     id: String,
     text: String,
     met: Option<bool>,
     node: Option<NodeId>,
+    open: Option<RowDialog>,
+}
+
+/// 行点击可开的摘要弹窗（ui-usage §3 五类中的三类行）。
+#[derive(Clone, Copy)]
+enum RowDialog {
+    Product(usize),
+    Module(usize, usize),
+    Spec(usize, usize),
+}
+
+/// 卡点击可开的摘要弹窗（里程碑卡 / Spec 卡）。
+#[derive(Clone, Copy)]
+enum CardDialog {
+    Milestone(usize),
+    Spec(usize),
+}
+
+/// 节点弹窗请求：行 / 卡点击统一入口的载荷。
+#[derive(Clone, Copy)]
+enum NodeDialog {
+    ProductAc(usize),
+    ModuleAc(usize, usize),
+    Milestone(usize),
+    Spec(usize),
+    SpecAc(usize, usize),
+}
+
+impl From<RowDialog> for NodeDialog {
+    fn from(row: RowDialog) -> Self {
+        match row {
+            RowDialog::Product(ix) => Self::ProductAc(ix),
+            RowDialog::Module(a, b) => Self::ModuleAc(a, b),
+            RowDialog::Spec(a, b) => Self::SpecAc(a, b),
+        }
+    }
+}
+
+impl From<CardDialog> for NodeDialog {
+    fn from(card: CardDialog) -> Self {
+        match card {
+            CardDialog::Milestone(ix) => Self::Milestone(ix),
+            CardDialog::Spec(ix) => Self::Spec(ix),
+        }
+    }
 }
 
 /// 连线锚点实测几何（prepaint 回填、paint 期消费），窗口坐标。
@@ -318,6 +364,326 @@ fn named(id: String) -> ElementId {
     ElementId::Name(id.into())
 }
 
+fn met_word(met: bool) -> &'static str {
+    if met { "已达标" } else { "待达标" }
+}
+
+fn objective_word(status: &str) -> SharedString {
+    objective_status_of(status)
+        .map_or_else(|| status.to_owned(), |status| status.label().to_owned())
+        .into()
+}
+
+fn spec_word(status: &str) -> SharedString {
+    spec_status_of(status)
+        .map_or_else(|| status.to_owned(), |status| status.label().to_owned())
+        .into()
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "AC 达标率展示用百分比，计数在此量级无精度风险"
+)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "round 后取值范围 0..=100，截断不发生"
+)]
+#[expect(clippy::cast_sign_loss, reason = "达标率恒为非负百分比")]
+fn ac_pct(met: usize, total: usize) -> u64 {
+    if total == 0 {
+        0
+    } else {
+        (met as f32 / total as f32 * 100.).round() as u64
+    }
+}
+
+fn joined_or_none(parts: &[String]) -> SharedString {
+    if parts.is_empty() {
+        "无".into()
+    } else {
+        parts.join("、").into()
+    }
+}
+
+fn unique_of<'a>(items: impl Iterator<Item = &'a String>) -> Vec<String> {
+    let mut seen: Vec<String> = Vec::new();
+    for item in items {
+        if !item.is_empty() && !seen.contains(item) {
+            seen.push(item.clone());
+        }
+    }
+    seen
+}
+
+/// 「进入…」动作：关弹窗后经 NavEvent 上抛（页间零 import，壳记栈注入 seed）。
+fn nav_action(
+    page: &WeakEntity<RoadmapXrayPage>,
+    id: &'static str,
+    label: &'static str,
+    target: NavTarget,
+) -> DetailAction {
+    let page = page.clone();
+    DetailAction {
+        id,
+        label: label.into(),
+        on_click: Rc::new(move |_, window, cx| {
+            window.close_dialog(cx);
+            page.update(cx, |_: &mut RoadmapXrayPage, cx| {
+                cx.emit(NavEvent {
+                    target: target.clone(),
+                    selection: None,
+                });
+            })
+            .ok();
+        }),
+    }
+}
+
+/// 可点击 pill（挂接 Spec → Spec 摘要 / 覆盖任务 → 任务详情入口）。
+fn enter_pill(
+    id: String,
+    label: String,
+    page: &WeakEntity<RoadmapXrayPage>,
+    open: impl Fn(&mut RoadmapXrayPage, &mut Window, &mut Context<RoadmapXrayPage>) + 'static,
+) -> DetailPill {
+    let page = page.clone();
+    DetailPill {
+        id: id.into(),
+        variant: PillVariant::Gray,
+        label: label.into(),
+        on_click: Some(Rc::new(move |_, window: &mut Window, cx: &mut App| {
+            page.update(cx, |page, cx| open(page, window, cx)).ok();
+        })),
+    }
+}
+
+/// 五类摘要弹窗装配（ui-usage §3，字段全部来自已加载 RoadmapXray 缓存）：
+/// 产品 AC / 模块 AC 无动作；里程碑 / Spec / Spec AC 带「进入…」主按钮。
+#[expect(
+    clippy::too_many_lines,
+    reason = "五类弹窗同处一装配函数：字段清单与 §3 手册逐行对应，拆分会散落语义"
+)]
+fn node_dialog(
+    kind: NodeDialog,
+    data: &RoadmapXray,
+    page: &WeakEntity<RoadmapXrayPage>,
+) -> Option<DetailDialogData> {
+    let stacked = DetailDialogKind::Stacked;
+    match kind {
+        NodeDialog::ProductAc(ix) => data.roadmap.product_acs.get(ix).map(|ac| {
+            let holders: Vec<String> = data
+                .milestones
+                .iter()
+                .filter(|milestone| {
+                    milestone
+                        .module_acs
+                        .iter()
+                        .any(|module| module.address == ac.id)
+                })
+                .map(|milestone| milestone.title.clone())
+                .collect();
+            DetailDialogData {
+                title: ac.id.clone().into(),
+                badge: Some(met_word(ac.met).into()),
+                desc: Some(ac.text.clone().into()),
+                kind: stacked,
+                rows: vec![
+                    DetailRow::text("所属路线图", data.roadmap.slug.clone()),
+                    DetailRow::text("承接里程碑", joined_or_none(&holders)),
+                ],
+                markdown: None,
+                action: None,
+            }
+        }),
+        NodeDialog::ModuleAc(mi, ai) => data.milestones.get(mi).and_then(|milestone| {
+            milestone.module_acs.get(ai).map(|module| DetailDialogData {
+                title: module.id.clone().into(),
+                badge: Some(met_word(module.met).into()),
+                desc: Some(module.text.clone().into()),
+                kind: stacked,
+                rows: vec![
+                    DetailRow::text("所属里程碑", milestone.title.clone()),
+                    {
+                        let address: SharedString = if module.address.is_empty() {
+                            "—".into()
+                        } else {
+                            module.address.clone().into()
+                        };
+                        DetailRow::text("承接产品 AC", address)
+                    },
+                    DetailRow::text("挂接 Spec", joined_or_none(&module.spec_slugs)),
+                ],
+                markdown: None,
+                action: None,
+            })
+        }),
+        NodeDialog::Milestone(ix) => data.milestones.get(ix).map(|milestone| {
+            let met = milestone
+                .module_acs
+                .iter()
+                .filter(|module| module.met)
+                .count();
+            let holders = unique_of(milestone.module_acs.iter().map(|module| &module.address));
+            let spec_pills = unique_of(
+                milestone
+                    .module_acs
+                    .iter()
+                    .flat_map(|module| &module.spec_slugs),
+            )
+            .into_iter()
+            .map(|slug| {
+                enter_pill(format!("xr-dlg-spec-{slug}"), slug.clone(), page, {
+                    move |page, window, cx| page.open_spec_by_slug(&slug, window, cx)
+                })
+            })
+            .collect();
+            DetailDialogData {
+                title: milestone.title.clone().into(),
+                badge: Some(objective_word(&milestone.status)),
+                desc: None,
+                kind: stacked,
+                rows: vec![
+                    DetailRow::text("标识", milestone.id.clone()),
+                    DetailRow::text("模块 AC", format!("{}/{}", met, milestone.module_acs.len())),
+                    DetailRow::text("承接产品 AC", joined_or_none(&holders)),
+                    DetailRow {
+                        label: "挂接 Spec".into(),
+                        value: crate::common::dialogs::DetailValue::Pills(spec_pills),
+                    },
+                ],
+                markdown: None,
+                action: Some(nav_action(
+                    page,
+                    "detail-action-milestone",
+                    "进入里程碑",
+                    NavTarget::Milestone {
+                        roadmap: data.roadmap.slug.clone(),
+                        id: milestone.id.clone(),
+                    },
+                )),
+            }
+        }),
+        NodeDialog::Spec(ix) => data.specs.get(ix).map(|spec| {
+            let holders: Vec<String> = data
+                .milestones
+                .iter()
+                .filter(|milestone| {
+                    milestone
+                        .module_acs
+                        .iter()
+                        .any(|module| module.spec_slugs.iter().any(|known| known == &spec.slug))
+                })
+                .map(|milestone| milestone.title.clone())
+                .collect();
+            let met = spec.acs.iter().filter(|ac| ac.met).count();
+            let tasks: Vec<&_> = data
+                .tasks
+                .iter()
+                .filter(|task| task.slug == spec.slug)
+                .collect();
+            let done = tasks
+                .iter()
+                .filter(|task| task.status == "completed")
+                .count();
+            DetailDialogData {
+                title: spec.slug.clone().into(),
+                badge: Some(spec_word(&spec.status)),
+                desc: Some(spec.title.clone().into()),
+                kind: stacked,
+                rows: vec![
+                    DetailRow::text("标题", spec.title.clone()),
+                    {
+                        let holder: SharedString = if holders.is_empty() {
+                            "独立 Spec".into()
+                        } else {
+                            holders.join("、").into()
+                        };
+                        DetailRow::text("里程碑", holder)
+                    },
+                    DetailRow::text("档位", "—"),
+                    DetailRow::text(
+                        "AC 达标",
+                        format!(
+                            "{}/{} ({}%)",
+                            met,
+                            spec.acs.len(),
+                            ac_pct(met, spec.acs.len())
+                        ),
+                    ),
+                    DetailRow::text("任务进度", format!("{}/{}", done, tasks.len())),
+                ],
+                markdown: None,
+                action: Some(nav_action(
+                    page,
+                    "detail-action-spec",
+                    "进入 Spec",
+                    NavTarget::SpecDetail {
+                        slug: spec.slug.clone(),
+                        view: SpecView::AcLink,
+                    },
+                )),
+            }
+        }),
+        NodeDialog::SpecAc(si, ai) => data.specs.get(si).and_then(|spec| {
+            spec.acs.get(ai).map(|ac| {
+                let task_pills = data
+                    .tasks
+                    .iter()
+                    .filter(|task| {
+                        task.slug == spec.slug && task.ac_ids.iter().any(|known| known == &ac.id)
+                    })
+                    .map(|task| {
+                        let local_id = task.local_id.clone();
+                        let slug = spec.slug.clone();
+                        enter_pill(
+                            format!("xr-dlg-task-{local_id}"),
+                            format!("任务 {local_id}"),
+                            page,
+                            move |_, window, cx| {
+                                window.close_dialog(cx);
+                                // 任务详情弹窗属 studio-spec-detail：这里只把
+                                // 入口上抛到 Spec 详情（证据视图承载任务详情）。
+                                cx.emit(NavEvent {
+                                    target: NavTarget::SpecDetail {
+                                        slug: slug.clone(),
+                                        view: SpecView::Evidence,
+                                    },
+                                    selection: Some(local_id.clone()),
+                                });
+                            },
+                        )
+                    })
+                    .collect();
+                DetailDialogData {
+                    title: format!("{} · {}", ac.id, spec.title).into(),
+                    badge: Some(met_word(ac.met).into()),
+                    desc: Some(ac.text.clone().into()),
+                    kind: stacked,
+                    rows: vec![
+                        DetailRow::text("所属 Spec", spec.slug.clone()),
+                        DetailRow {
+                            label: "覆盖任务".into(),
+                            value: crate::common::dialogs::DetailValue::Pills(task_pills),
+                        },
+                        DetailRow::text("提交哈希", "—"),
+                        DetailRow::text("质量门", "—"),
+                    ],
+                    markdown: None,
+                    action: Some(nav_action(
+                        page,
+                        "detail-action-spec",
+                        "进入 Spec",
+                        NavTarget::SpecDetail {
+                            slug: spec.slug.clone(),
+                            view: SpecView::AcLink,
+                        },
+                    )),
+                }
+            })
+        }),
+    }
+}
+
 impl RoadmapXrayPage {
     /// 透视状态读数（走查断言用）。
     #[must_use]
@@ -521,6 +887,29 @@ impl RoadmapXrayPage {
         });
     }
 
+    /// 节点点击 → 摘要弹窗（ui-usage §3）：装配只读已加载缓存，不二次读盘。
+    fn open_node(&self, kind: NodeDialog, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(graph) = self.state.graph.as_ref() else {
+            return;
+        };
+        let page = cx.entity().downgrade();
+        let Some(data) = node_dialog(kind, &graph.data, &page) else {
+            return;
+        };
+        window.open_dialog(cx, move |_, window, cx| detail_dialog(&data, window, cx));
+    }
+
+    /// 里程碑弹窗「挂接 Spec」pill → Spec 摘要（按 slug 反查列内序号）。
+    fn open_spec_by_slug(&self, slug: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(graph) = self.state.graph.as_ref() else {
+            return;
+        };
+        let Some(ix) = graph.data.specs.iter().position(|spec| spec.slug == slug) else {
+            return;
+        };
+        self.open_node(NodeDialog::Spec(ix), window, cx);
+    }
+
     fn header(&self, page: &WeakEntity<Self>, theme: &Theme, cx: &App) -> AnyElement {
         let slug = self.state.active_roadmap.clone();
         let graph = self.state.graph.as_ref();
@@ -639,6 +1028,17 @@ impl RoadmapXrayPage {
                     })
                     .ok();
             });
+        if let Some(kind) = row.open {
+            let page_click = page.clone();
+            el = el.on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                page_click
+                    .update(cx, |page: &mut RoadmapXrayPage, cx| {
+                        page.open_node(kind.into(), window, cx);
+                    })
+                    .ok();
+            });
+        }
         if let Some(met) = row.met {
             el = el.child(
                 div()
@@ -674,7 +1074,7 @@ impl RoadmapXrayPage {
     /// 节点卡（ui-usage §1 `.xr-node`）：圆角 8、边 `--bd-2`、头 = caret + 标题 +
     /// slug 等宽 + 状态 pill，下属区 = AC 行（caret 折叠）。悬浮四态边框 /
     /// dim 透明度由 highlight 输出驱动（本页只接 state 与重绘）；卡 bounds 由
-    /// 子项实测回填（连线几何源）。摘要弹窗后置接线。
+    /// 子项实测回填（连线几何源）。`on_open` 为 Some 时卡点击开摘要弹窗。
     #[expect(
         clippy::too_many_arguments,
         reason = "四类卡共用的装配：锚点 / 头字段 / AC 行 / 状态 / 折叠一次给全"
@@ -691,6 +1091,7 @@ impl RoadmapXrayPage {
         with_caret: bool,
         collapsed: bool,
         rows: &[AcRow],
+        on_open: Option<CardDialog>,
     ) -> AnyElement {
         let class = frame
             .out
@@ -734,6 +1135,16 @@ impl RoadmapXrayPage {
             .child(Self::card_head(
                 cx, theme, page, anchor, title, sub, status, with_caret, collapsed,
             ));
+        if let Some(kind) = on_open {
+            let page_click = page.clone();
+            card = card.on_click(move |_, window, cx| {
+                page_click
+                    .update(cx, |page: &mut RoadmapXrayPage, cx| {
+                        page.open_node(kind.into(), window, cx);
+                    })
+                    .ok();
+            });
+        }
         if !collapsed {
             card = card.children(
                 rows.iter()
@@ -850,6 +1261,7 @@ impl RoadmapXrayPage {
                         text: ac.text.clone(),
                         met: Some(ac.met),
                         node: Some(product_ac_row(ix)),
+                        open: Some(RowDialog::Product(ix)),
                     })
                     .collect();
                 card_anchors.push(roadmap_card());
@@ -865,6 +1277,7 @@ impl RoadmapXrayPage {
                     true,
                     collapsed(roadmap_card()),
                     &rows,
+                    None,
                 )]
             }
             XrayColumn::Milestone => graph.data.milestones[..visible]
@@ -881,6 +1294,7 @@ impl RoadmapXrayPage {
                             text: ac.text.clone(),
                             met: Some(ac.met),
                             node: Some(module_ac_row(ix, ac_ix)),
+                            open: Some(RowDialog::Module(ix, ac_ix)),
                         })
                         .collect();
                     let sub = format!("M{}", ix + 1);
@@ -898,6 +1312,7 @@ impl RoadmapXrayPage {
                         true,
                         collapsed(anchor),
                         &rows,
+                        Some(CardDialog::Milestone(ix)),
                     )
                 })
                 .collect(),
@@ -916,6 +1331,7 @@ impl RoadmapXrayPage {
                             text: ac.text.clone(),
                             met: Some(ac.met),
                             node: Some(spec_ac_row(ix, ac_ix)),
+                            open: Some(RowDialog::Spec(ix, ac_ix)),
                         })
                         .collect();
                     Self::node_card(
@@ -930,6 +1346,7 @@ impl RoadmapXrayPage {
                         true,
                         collapsed(anchor),
                         &rows,
+                        Some(CardDialog::Spec(ix)),
                     )
                 })
                 .collect(),
@@ -947,6 +1364,7 @@ impl RoadmapXrayPage {
                             text: String::new(),
                             met: None,
                             node: None,
+                            open: None,
                         })
                         .collect();
                     Self::node_card(
@@ -961,6 +1379,7 @@ impl RoadmapXrayPage {
                         false,
                         false,
                         &rows,
+                        None,
                     )
                 })
                 .collect(),
@@ -1184,7 +1603,7 @@ fn nav_target(key: &TreeRowKey) -> NavTarget {
         },
         TreeRowKey::Spec { slug, .. } => NavTarget::SpecDetail {
             slug: slug.clone(),
-            view: crate::pages::SpecView::AcLink,
+            view: SpecView::AcLink,
         },
     }
 }

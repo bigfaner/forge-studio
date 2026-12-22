@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use crate::Studio;
 use crate::common::dialogs::{
-    TransitionDialogData, TransitionDialogState, TransitionEdge, TransitionEdgeVerdict,
-    transition_dialog,
+    DetailDialogData, DetailDialogKind, DetailRow, TransitionDialogData, TransitionDialogState,
+    TransitionEdge, TransitionEdgeVerdict, detail_dialog, transition_dialog,
 };
 use crate::common::highlight::{
     Edge, EdgeClass, EdgeKey, HighlightOut, NodeClass, NodeId, highlight,
@@ -229,7 +229,7 @@ fn objective_key(status: ObjectiveStatus) -> &'static str {
 }
 
 #[must_use]
-fn spec_status_of(status: &str) -> Option<SpecStatus> {
+pub(crate) fn spec_status_of(status: &str) -> Option<SpecStatus> {
     match status {
         "draft" => Some(SpecStatus::Draft),
         "awaiting_approval" => Some(SpecStatus::AwaitingApproval),
@@ -608,7 +608,7 @@ impl MilestonePage {
     }
 
     /// 「承接的 Roadmap AC」卡（ui-usage §2.2）：行 = 产品 AC 标识 + 文案 /
-    /// 已达标·待达标 pill；行点击弹窗回调由摘要弹窗任务接线。
+    /// 已达标·待达标 pill；行点击 → 产品 AC 摘要弹窗。
     fn roadmap_ac_card(&self, cx: &App) -> AnyElement {
         let Some(bundle) = self.state.data.as_ref() else {
             return div().into_any_element();
@@ -623,7 +623,15 @@ impl MilestonePage {
             .product_acs
             .iter()
             .enumerate()
-            .map(|(ix, ac)| roadmap_ac_row(cx, ac, ix + 1 == bundle.product_acs.len()))
+            .map(|(ix, ac)| {
+                roadmap_ac_row(
+                    cx,
+                    ac,
+                    &head.roadmap_slug,
+                    &head.title,
+                    ix + 1 == bundle.product_acs.len(),
+                )
+            })
             .collect::<Vec<_>>();
         card(
             cx,
@@ -968,15 +976,33 @@ impl MilestonePage {
     }
 }
 
-/// 「承接的 Roadmap AC」行：标识等宽 + 文案，右侧达标 pill；行点击弹窗回调由
-/// 摘要弹窗任务接线（本页先落行形态）。
-fn roadmap_ac_row(cx: &App, ac: &AcNode, last: bool) -> AnyElement {
+/// 「承接的 Roadmap AC」行：标识等宽 + 文案，右侧达标 pill；行点击 → 产品 AC
+/// 摘要弹窗（ui-usage §3，数据取本页已加载 MilestoneView 缓存）。
+fn roadmap_ac_row(
+    cx: &App,
+    ac: &AcNode,
+    roadmap_slug: &str,
+    milestone_title: &str,
+    last: bool,
+) -> AnyElement {
     let theme = cx.theme();
     let (word, variant) = if ac.met {
         ("已达标", PillVariant::Green)
     } else {
         ("待达标", PillVariant::Gray)
     };
+    let dialog = Rc::new(DetailDialogData {
+        title: ac.id.clone().into(),
+        badge: Some(if ac.met { "已达标" } else { "待达标" }.into()),
+        desc: Some(ac.text.clone().into()),
+        kind: DetailDialogKind::Stacked,
+        rows: vec![
+            DetailRow::text("所属路线图", roadmap_slug.to_owned()),
+            DetailRow::text("承接里程碑", milestone_title.to_owned()),
+        ],
+        markdown: None,
+        action: None,
+    });
     h_flex()
         .id(named(format!("ms-rm-row-{}", ac.id)))
         .test_support()
@@ -986,8 +1012,13 @@ fn roadmap_ac_row(cx: &App, ac: &AcNode, last: bool) -> AnyElement {
         .gap(px(12.))
         .py(px(9.))
         .px(px(14.))
+        .cursor_pointer()
         .hover(|style| style.bg(crate::theme::head_surface()))
         .when(!last, |row| row.border_b_1().border_color(theme.border))
+        .on_click(move |_, window, cx| {
+            let dialog = Rc::clone(&dialog);
+            window.open_dialog(cx, move |_, window, cx| detail_dialog(&dialog, window, cx));
+        })
         .child(
             h_flex()
                 .min_w_0()
