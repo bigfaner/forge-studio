@@ -308,6 +308,35 @@ fn add_task_at(
     .expect("add fixture task")
 }
 
+fn add_task_with_deps(
+    shared: &forge_db::SharedConn,
+    clock: &FixedClock,
+    slug: &str,
+    local_title: &str,
+    depends_on: &[&str],
+) -> forge_task::add::AddTaskResult {
+    let guard = lock(shared);
+    add_task(
+        &guard,
+        clock,
+        &AddTaskInput {
+            project_key: KEY,
+            slug,
+            title: local_title,
+            brief: Some("夹具简报"),
+            acceptance_criteria_json: None,
+            priority: None,
+            tiers_json: None,
+            scope_json: None,
+            context_json: None,
+            depends_on,
+            source_task: None,
+            block_source: false,
+        },
+    )
+    .expect("add fixture task with deps")
+}
+
 fn claim(
     shared: &forge_db::SharedConn,
     clock: &FixedClock,
@@ -490,6 +519,16 @@ fn reopen_completed_task(shared: &forge_db::SharedConn, clock: &FixedClock, task
         )
         .expect("reopen transition");
     }
+}
+
+fn local_id_of(shared: &forge_db::SharedConn, title: &str) -> String {
+    lock(shared)
+        .query_row(
+            "SELECT local_id FROM task_tasks WHERE project_key = ?1 AND title = ?2",
+            rusqlite::params![KEY, title],
+            |row| row.get(0),
+        )
+        .expect("fixture local id")
 }
 
 fn task_id_of_local(shared: &forge_db::SharedConn, slug: &str, local_id: &str) -> String {
@@ -1061,6 +1100,45 @@ fn spec_detail_card_carries_evidence_dag_and_inspector() {
     assert_eq!(card.inspector.checkpoints.total, 0);
     assert_eq!(card.inspector.docs.len(), 1);
     assert_eq!(card.inspector.docs[0].name, "spec.md");
+}
+
+/// 容器内依赖边双向两条 SQL 拼接后必须去重：每条边恰一条（≥2 条边时行序交错，
+/// 仅删相邻重复会留下成对副本）。
+#[test]
+fn spec_detail_edges_dedup_across_bidirectional_reads() {
+    let fx = fixture();
+    let at = clock_at("2026-06-01T07:40:00.000Z");
+    let first = local_id_of(&fx.shared, "任务乙一");
+    let second =
+        add_task_with_deps(&fx.shared, &at, "spec-linked-b", "任务乙二", &[&first]).local_id;
+    let third =
+        add_task_with_deps(&fx.shared, &at, "spec-linked-b", "任务乙三", &[&second]).local_id;
+    let card = fx
+        .reader
+        .spec_detail_card(&SpecDetailInput {
+            slug: "spec-linked-b".to_owned(),
+        })
+        .expect("spec_detail_card");
+    let deps_of = |local_id: &str| {
+        card.tasks
+            .iter()
+            .find(|task| task.local_id == local_id)
+            .expect("container task")
+            .deps
+            .clone()
+    };
+    let waiting_on_me_of = |local_id: &str| {
+        card.tasks
+            .iter()
+            .find(|task| task.local_id == local_id)
+            .expect("container task")
+            .waiting_on_me
+            .clone()
+    };
+    assert_eq!(deps_of(&second).len(), 1);
+    assert_eq!(deps_of(&third).len(), 1);
+    assert_eq!(waiting_on_me_of(&first).len(), 1);
+    assert_eq!(waiting_on_me_of(&second).len(), 1);
 }
 
 #[test]

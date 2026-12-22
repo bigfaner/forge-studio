@@ -194,18 +194,11 @@ fn load_head(conn: &Connection, slug: &str) -> Result<Head, ReadError> {
     }
 }
 
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct Edge {
     task_id: String,
     prerequisite_id: String,
 }
-
-impl PartialEq for Edge {
-    fn eq(&self, other: &Self) -> bool {
-        self.task_id == other.task_id && self.prerequisite_id == other.prerequisite_id
-    }
-}
-
-impl Eq for Edge {}
 
 /// 容器任务依赖边（deps 与 waiting_on_me 同一批读，双向两次各一条 SQL）。
 fn load_edges(conn: &Connection, project_key: &str, slug: &str) -> Result<Vec<Edge>, ReadError> {
@@ -221,6 +214,7 @@ fn load_edges(conn: &Connection, project_key: &str, slug: &str) -> Result<Vec<Ed
          WHERE t.project_key = ?1 AND t.slug = ?2",
     )?;
     edges.extend(query_edges(statement, params![project_key, slug])?);
+    edges.sort();
     edges.dedup();
     Ok(edges)
 }
