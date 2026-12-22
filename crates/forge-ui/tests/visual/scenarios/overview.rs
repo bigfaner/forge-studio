@@ -307,6 +307,10 @@ const ACTIVE_TIMELINE_TASKS: usize = 12;
 /// 进行中夹具：1 个运行工人（claim + worker_started）+ 12 条任务流转
 /// （时间线 / 审计 >10 行触发分页），全部经生产写径。返回领取回执
 /// （attempt_id / task_id 进点击锚）。
+#[expect(
+    clippy::too_many_lines,
+    reason = "夹具按生产写径逐条预置：建规格 → 建卡 → 领取 → 事件 → 流转 → 形态锚事件"
+)]
 fn build_active_fixture() -> (String, String) {
     let home = catalog::forge_home();
     let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
@@ -401,6 +405,20 @@ fn build_active_fixture() -> (String, String) {
         )
         .expect("流转进行中走查任务");
     }
+    // 审计第二列「-」形态锚：末尾追加一条 dispatch 事件（无 actor），并留出
+    // 毫秒级时间间隔——created_at 精度为毫秒，与上一条流转同毫秒会落到 id 决序，
+    // 审计读面按 (created_at DESC, id DESC) 取行，事件必须严格最新。
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    EventLog::new(&guard, &WallClock)
+        .append(&DispatchAppend {
+            project_key: PROJECT_KEY.to_owned(),
+            slug: Some(ACTIVE_SLUG.to_owned()),
+            event_type: EventType::AttemptSubmitReminded,
+            entity_id: Some(claimed.attempt_id.clone()),
+            session_id: Some(ACTIVE_SESSION.to_owned()),
+            payload: serde_json::json!({ "nudge": "walkthrough" }),
+        })
+        .expect("夹具 submit_reminded 事件");
     (claimed.attempt_id, claimed.task_id)
 }
 
@@ -1095,6 +1113,24 @@ fn active_scenario() -> Scenario {
                     .try_find(named(format!("ov-audit-row-{}", rows[0].id)))
                     .expect("审计行元素应在场");
                 assert!(row_el.bounds().size.width > px(0.), "审计行应有布局尺寸");
+                // G2-AC2：审计第二列 = 操作者。夹具末尾的 dispatch 事件无
+                // actor → 第二列 `-`；任务流转行经 transition_human 写
+                // actor=core。元素 id 编码显示文本，显示与读面分叉即红。
+                assert!(
+                    rows[0].actor.is_none(),
+                    "夹具最新行应为 dispatch 事件（无 actor），实际 {:?}",
+                    rows[0].actor
+                );
+                assert!(
+                    rows.iter().any(|row| row.actor.as_deref() == Some("core")),
+                    "审计行集应含任务流转行（actor=core）"
+                );
+                for row in rows {
+                    let text = row.actor.as_deref().unwrap_or("-");
+                    window
+                        .try_find(named(format!("ov-audit-actor-{}-{text}", row.id)))
+                        .unwrap_or_else(|| panic!("审计行 {} 第二列应显示操作者 {text}", row.id));
+                }
             })),
             Step::Snapshot("overview-active-audit"),
         ],

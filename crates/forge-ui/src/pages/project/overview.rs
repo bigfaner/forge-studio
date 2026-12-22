@@ -2124,7 +2124,8 @@ fn timeline_rows(
         .collect()
 }
 
-/// 审计行：动作(等宽) + 对象 / 来源流（读面无操作者字段，取来源流代位）/ 右侧时间。
+/// 审计行：动作(等宽) + 操作者（dispatch 事件行无 actor，显示 `-`）/ 对象 · 来源流 / 右侧时间。
+/// 操作者元素的 id 编码显示文本（`ov-audit-actor-{行键}-{文本}`），走查按此断言第二列。
 fn audit_rows(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) -> Vec<AnyElement> {
     if state.audit_failure.is_some() {
         return vec![failure_row(cx, FailureFace::Audit, page)];
@@ -2139,9 +2140,9 @@ fn audit_rows(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) -
                 format!("ov-audit-row-{}", row.id),
                 [
                     mono_text(cx, row.kind.clone()),
-                    strong_text(row.title.clone()),
+                    audit_actor(cx, &row.id, row.actor.as_deref()),
                 ],
-                meta_parts(cx, [row.stream_label.clone()]),
+                meta_parts(cx, [row.title.clone(), row.stream_label.clone()]),
                 trailing_time(cx, &row.created_at),
                 None,
                 false,
@@ -2150,6 +2151,24 @@ fn audit_rows(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) -
             )
         })
         .collect()
+}
+
+/// 审计第二列：操作者等宽字；无操作者（dispatch 事件行）显示 `-`。
+fn audit_actor(cx: &App, row_id: &str, actor: Option<&str>) -> AnyElement {
+    let text = actor.unwrap_or("-");
+    div()
+        .id(ElementId::Name(SharedString::from(format!(
+            "ov-audit-actor-{row_id}-{text}"
+        ))))
+        .test_support()
+        .min_w_0()
+        .text_ellipsis()
+        .whitespace_nowrap()
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_size(px(12.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(text.to_owned())
+        .into_any_element()
 }
 
 /// 规格进度卡（ui-usage §1.2 ④）：卡头「规格进度」(筛选时 · 里程碑名) + 「N 份」；
