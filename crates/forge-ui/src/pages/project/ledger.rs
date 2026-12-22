@@ -36,13 +36,13 @@ use crate::common::charts::{DonutChart, DonutSlice, TypeBar, TypeBarChart};
 use crate::common::dialogs::{DetailLinkAction, bug_dialog_data, detail_dialog, status_pill};
 use crate::common::pager::{PagerState, pager_bar};
 use crate::common::widgets::{PillVariant, empty_state, head_count, pill, search_input, segmented};
-use crate::common::wire::{RowClickHandler, TreeRailModel, TreeRailState};
+use crate::common::wire::{RailRetryHandler, RowClickHandler, TreeRailModel, TreeRailState};
 use crate::pages::NavEvent;
 use crate::pages::project::ledger_data::LedgerSnapshot;
 use crate::pages::project::ledger_filter::{
     LedgerFilter, recurrence_segments, status_segments, type_bar_chart,
 };
-use crate::pages::project::tree_source::nav_target;
+use crate::pages::project::tree_source::{load_tree_rail, nav_target};
 use crate::pages::{NavTarget, PageSeed, SpecView};
 use crate::shell_counts::ShellStatus;
 use crate::studio_read::stderr_diag_sink;
@@ -469,6 +469,24 @@ impl LedgerPage {
                 page.sync_table_rows(cx);
             })
             .ok();
+        })
+        .detach();
+    }
+
+    /// 左树读面装配：与概览页同源 `load_tree_rail`，失败折叠为 `read_failed` 标记。
+    pub fn reload_tree(&mut self, cx: &mut Context<Self>) {
+        let rail = self.rail.downgrade();
+        let reader = Arc::clone(&self.reader);
+        let project_key = self.project_key.clone();
+        cx.spawn(async move |_, cx| {
+            let model =
+                load_tree_rail(&reader, &project_key, stderr_diag_sink()).unwrap_or_else(|_| {
+                    TreeRailModel {
+                        read_failed: true,
+                        ..TreeRailModel::default()
+                    }
+                });
+            rail.update(cx, |rail, cx| rail.set_model(model, cx)).ok();
         })
         .detach();
     }
@@ -1079,6 +1097,7 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> 
         cx.new(|cx| InputState::new(window, cx).placeholder("搜索摘要 / 描述 / 错误类型…"));
     cx.new(|cx| {
         let page_weak = cx.entity().downgrade();
+        let rail_page = page_weak.clone();
         let on_row_click: RowClickHandler = Rc::new(move |key, _, cx| {
             let Some(target) = nav_target(key) else {
                 return;
@@ -1092,7 +1111,14 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> 
                 })
                 .ok();
         });
-        let rail = cx.new(|cx| TreeRailState::new(TreeRailModel::default(), on_row_click, cx));
+        let on_retry: RailRetryHandler = Rc::new(move |_, cx| {
+            rail_page
+                .update(cx, |page: &mut LedgerPage, cx| page.reload_tree(cx))
+                .ok();
+        });
+        let rail = cx.new(|cx| {
+            TreeRailState::new(TreeRailModel::default(), on_row_click, cx).on_retry(on_retry)
+        });
         let table = cx.new(|cx| TableState::new(BugTableDelegate { rows: Vec::new() }, window, cx));
         let table_events = cx.subscribe(
             &table,
@@ -1158,6 +1184,7 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> 
             type_items: Vec::new(),
         };
         page.reload(cx);
+        page.reload_tree(cx);
         page
     })
 }

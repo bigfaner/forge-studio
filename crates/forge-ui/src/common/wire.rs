@@ -33,8 +33,8 @@ use crate::common::highlight::{
 use crate::common::sort::sort_by_rank;
 use crate::common::widgets::{PillVariant, pill_preset};
 use crate::theme::{
-    DIM_NODE_OPACITY, DOT_AMBER, DOT_GREEN, DOT_NEUTRAL, TX_PLACEHOLDER, border_strong, dot_color,
-    hl, wire,
+    DIM_NODE_OPACITY, DOT_AMBER, DOT_GREEN, DOT_NEUTRAL, DOT_RED, TX_PLACEHOLDER, border_strong,
+    dot_color, hl, wire,
 };
 
 /// 每层子节点先露个数，超出显示「展开更多（还有 n 项）」（裁决 22）。
@@ -137,6 +137,9 @@ pub enum TreeRowKey {
 }
 
 pub type RowClickHandler = Rc<dyn Fn(&TreeRowKey, &mut Window, &mut App)>;
+
+/// 左树读失败重试回调（页面层注入：重新装配读面）。
+pub type RailRetryHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// 窗口化纯函数：返回（可见数，隐藏数）；点「展开更多」一次全展开。
 #[must_use]
@@ -321,6 +324,7 @@ pub struct TreeRailState {
     expanded_more: HashSet<String>,
     selected: Option<TreeRowKey>,
     on_row_click: RowClickHandler,
+    on_retry: Option<RailRetryHandler>,
     tree: Entity<TreeState>,
     items: Vec<TreeItem>,
     rail_width: f32,
@@ -350,6 +354,7 @@ impl TreeRailState {
             expanded_more: HashSet::new(),
             selected: None,
             on_row_click,
+            on_retry: None,
             tree,
             items: Vec::new(),
             rail_width: TREE_RAIL_WIDTH,
@@ -364,9 +369,24 @@ impl TreeRailState {
         self.rebuild(cx);
     }
 
+    /// 读失败重试回调注入（页面层装配后链式挂接）。
+    #[must_use]
+    pub fn on_retry(mut self, handler: RailRetryHandler) -> Self {
+        self.on_retry = Some(handler);
+        self
+    }
+
     #[must_use]
     pub fn selected(&self) -> Option<&TreeRowKey> {
         self.selected.as_ref()
+    }
+
+    /// 程序化选中回填（页面按当前对象高亮，非点击路径）。
+    pub fn set_selected(&mut self, key: Option<TreeRowKey>, cx: &mut Context<Self>) {
+        if self.selected != key {
+            self.selected = key;
+            cx.notify();
+        }
     }
 
     /// 响应式收窄（概览页主区 <1120 左树收至 200）：宽度不变时不触发重绘。
@@ -457,7 +477,12 @@ impl TreeRailState {
         let rows = Rc::clone(&self.rows);
         let on_row_click = Rc::clone(&self.on_row_click);
         let selected = self.selected.clone();
-        let title = rail_title(theme, "Roadmap", self.model.roadmaps.len());
+        let title = rail_title(
+            theme,
+            "tree-title-roadmap",
+            "Roadmap",
+            self.model.roadmaps.len(),
+        );
         let theme = theme.clone();
         let rail = rail.clone();
         let tree = tree(&self.tree, move |_, entry: &TreeEntry, _, _window, _cx| {
@@ -484,10 +509,18 @@ impl TreeRailState {
             self.expanded_more.contains(STANDALONE_KEY),
         );
         let specs = &self.model.standalone[..visible];
-        let mut zone = v_flex().child(rail_title(theme, "独立 Spec", self.model.standalone.len()));
+        let mut zone = v_flex().child(rail_title(
+            theme,
+            "tree-title-standalone",
+            "独立 Spec",
+            self.model.standalone.len(),
+        ));
         if specs.is_empty() {
             zone = zone.child(
                 div()
+                    .id("tree-standalone-empty")
+                    .test_support()
+                    .aria_label("暂无独立 Spec")
                     .pl(px(6.))
                     .py(px(6.))
                     .text_size(px(12.))
@@ -521,6 +554,22 @@ impl Render for TreeRailState {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let rail = cx.entity().downgrade();
+        // 读失败三态互斥：失败时整树区替换为失败行（红点 + 文案 + 重试），
+        // 空数据仍走下方树区空态文案。
+        if self.model.read_failed {
+            return v_flex()
+                .id("tree-rail")
+                .test_support()
+                .w(px(self.rail_width))
+                .h_full()
+                .flex_shrink_0()
+                .p(px(12.))
+                .bg(theme.popover)
+                .border_r_1()
+                .border_color(theme.border)
+                .child(rail_failure_row(&theme, self.on_retry.clone()))
+                .child(section_divider(&theme));
+        }
         let overview = self.zone_overview_row(&theme, &rail);
         let ledger = self.zone_ledger_row(&theme, &rail);
         let roadmap = self.zone_roadmap(&theme, &rail);
@@ -544,6 +593,43 @@ impl Render for TreeRailState {
     }
 }
 
+/// 读失败行（overview failure_row 同范式）：红点 + 「读取失败，请重试」+ 重试按钮。
+fn rail_failure_row(theme: &Theme, on_retry: Option<RailRetryHandler>) -> AnyElement {
+    h_flex()
+        .id("rail-failure")
+        .test_support()
+        .aria_label("读取失败，请重试")
+        .items_center()
+        .gap(px(10.))
+        .px(px(6.))
+        .py(px(9.))
+        .child(
+            div()
+                .w(px(7.))
+                .h(px(7.))
+                .rounded_full()
+                .bg(dot_color(DOT_RED)),
+        )
+        .child(
+            div()
+                .text_size(px(12.))
+                .text_color(theme.muted_foreground)
+                .child("读取失败，请重试"),
+        )
+        .child(
+            Button::new("rail-retry")
+                .xsmall()
+                .outline()
+                .label("重试")
+                .on_click(move |_, window, cx| {
+                    if let Some(handler) = on_retry.as_ref() {
+                        handler(window, cx);
+                    }
+                }),
+        )
+        .into_any_element()
+}
+
 fn section_divider(theme: &Theme) -> impl IntoElement + use<> {
     div()
         .mt(px(14.))
@@ -553,15 +639,24 @@ fn section_divider(theme: &Theme) -> impl IntoElement + use<> {
         .bg(theme.border)
 }
 
-fn rail_title(theme: &Theme, label: &str, count: usize) -> impl IntoElement + use<> {
+fn rail_title(
+    theme: &Theme,
+    id: &'static str,
+    label: &str,
+    count: usize,
+) -> impl IntoElement + use<> {
+    let title = format!("{label} · {count}");
     div()
+        .id(id)
+        .test_support()
+        .aria_label(SharedString::from(title.clone()))
         .pl(px(6.))
         .pt(px(2.))
         .pb(px(6.))
         .text_size(px(11.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.muted_foreground)
-        .child(format!("{label} · {count}"))
+        .child(title)
 }
 
 /// 区行（第一区）：padding 6×8、圆角 5、12.5px `--tx-2`；右侧 meta 或 pill。
@@ -575,7 +670,12 @@ fn zone_row(
     pill: Option<ZoneBadge>,
 ) -> ListItem {
     let key = key.clone();
+    let count_text = meta
+        .clone()
+        .or_else(|| pill.as_ref().map(|(_, text)| text.clone()))
+        .unwrap_or_default();
     ListItem::new(row_id)
+        .accessibility_label(SharedString::from(format!("{label} {count_text}")))
         .py(px(6.))
         .px(px(8.))
         .rounded(px(5.))
@@ -631,6 +731,7 @@ fn standalone_rows(
         let slug = spec.slug.clone();
         rows.push(
             ListItem::new(spec_row_id(&spec.slug))
+                .accessibility_label(SharedString::from(slug.clone()))
                 .selected(is_selected)
                 .py(px(6.))
                 .px(px(8.))
@@ -690,6 +791,10 @@ fn tree_row(
     };
 
     let mut row = ListItem::new(view.row_id.clone())
+        .accessibility_label(SharedString::from(match &view.meta {
+            Some(meta) => format!("{} {meta}", view.label),
+            None => view.label.to_string(),
+        }))
         .py(px(6.))
         .px(px(8.))
         .rounded(px(5.))

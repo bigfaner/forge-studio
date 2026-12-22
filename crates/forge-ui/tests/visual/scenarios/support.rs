@@ -515,3 +515,115 @@ pub(super) fn assert_preset_label(window: &Window, id: &'static str, expected: &
         "预设 {id} 的可访问标签应为 {expected:?}"
     );
 }
+
+/// 窗口全量可见文本（按绘制帧收集）：快照文本断言与 uuid 断言的统一取材口。
+pub(super) fn page_text(window: &Window) -> String {
+    gpui_kit::base::test_support::texts(window)
+        .into_iter()
+        .filter(gpui_kit::base::test_support::TextSnapshot::visible)
+        .map(|text| text.text().to_owned())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+const UUID_SEGMENTS: [usize; 9] = [8, 1, 4, 1, 4, 1, 4, 1, 12];
+const UUID_LEN: usize = 36;
+
+/// uuid 正则等价匹配（不区分大小写），命中返回原文片段。
+fn find_uuid(text: &str) -> Option<&str> {
+    let bytes = text.as_bytes();
+    if bytes.len() < UUID_LEN {
+        return None;
+    }
+    'scan: for start in 0..=bytes.len() - UUID_LEN {
+        let mut pos = start;
+        for (group, &len) in UUID_SEGMENTS.iter().enumerate() {
+            if group % 2 == 0 {
+                if !bytes[pos..pos + len].iter().all(u8::is_ascii_hexdigit) {
+                    continue 'scan;
+                }
+                pos += len;
+            } else if bytes[pos] != b'-' {
+                continue 'scan;
+            } else {
+                pos += 1;
+            }
+        }
+        return Some(&text[start..start + UUID_LEN]);
+    }
+    None
+}
+
+/// 快照全文本 uuid 断言：命中即 panic 并打印 40 字符上下文。
+pub(super) fn assert_no_uuid(text: &str) {
+    let Some(hit) = find_uuid(text) else {
+        return;
+    };
+    let at = text.find(hit).expect("命中片段应能定位");
+    let from = at.saturating_sub(20);
+    let to = (at + UUID_LEN + 20).min(text.len());
+    panic!("快照文本含 uuid {hit}：…{}…", &text[from..to]);
+}
+
+#[expect(dead_code, reason = "本批后续涉 uuid 场景接入（ui-usage §0.3）")]
+pub(super) fn expect_snapshot_no_uuid() -> Expect {
+    Box::new(|_, window, _| assert_no_uuid(&page_text(window)))
+}
+
+fn bounds_of(window: &Window, id: &'static str) -> gpui_kit::Bounds<Pixels> {
+    window.find(ElementId::from(id)).bounds()
+}
+
+/// 同行：两元素竖直区间重叠 ≥ 较矮者半高。
+pub(super) fn expect_same_row(a: &'static str, b: &'static str) -> Expect {
+    Box::new(move |_, window, _| {
+        let (a, b) = (bounds_of(window, a), bounds_of(window, b));
+        let overlap = (a.origin.y + a.size.height).min(b.origin.y + b.size.height)
+            - a.origin.y.max(b.origin.y);
+        let half = a.size.height.min(b.size.height) / 2.;
+        assert!(
+            overlap >= half,
+            "{a} 与 {b} 应同行（竖直重叠 {overlap:?} ≥ 半高 {half:?}）"
+        );
+    })
+}
+
+/// 右方：a 左缘 ≥ b 右缘（容差 ±1px）。
+#[expect(dead_code, reason = "本批后续 bounds 场景接入（ui-usage §0.2 词汇）")]
+pub(super) fn expect_right_of(a: &'static str, b: &'static str) -> Expect {
+    Box::new(move |_, window, _| {
+        let (a, b) = (bounds_of(window, a), bounds_of(window, b));
+        assert!(
+            a.origin.x >= b.origin.x + b.size.width - px(1.),
+            "{a} 应在 {b} 右方（a 左缘 {:?} < b 右缘 {:?}）",
+            a.origin.x,
+            b.origin.x + b.size.width
+        );
+    })
+}
+
+/// 竖直中点对齐：中点 y 差 ≤ tolerance。
+pub(super) fn expect_vcenter_aligned(a: &'static str, b: &'static str, tolerance: f32) -> Expect {
+    Box::new(move |_, window, _| {
+        let (a, b) = (bounds_of(window, a), bounds_of(window, b));
+        let a_mid = a.origin.y + a.size.height / 2.;
+        let b_mid = b.origin.y + b.size.height / 2.;
+        assert!(
+            (a_mid - b_mid).as_f32().abs() <= tolerance,
+            "{a} 与 {b} 竖直中点应差 ≤ {tolerance}px，实测 {a_mid:?} / {b_mid:?}"
+        );
+    })
+}
+
+/// 水平间距下限：a 在 b 左侧时 a 右缘到 b 左缘的间隙 ≥ min_gap。
+#[expect(dead_code, reason = "本批后续 bounds 场景接入（ui-usage §0.2 词汇）")]
+pub(super) fn expect_hgap_at_least(a: &'static str, b: &'static str, min_gap: f32) -> Expect {
+    Box::new(move |_, window, _| {
+        let (a, b) = (bounds_of(window, a), bounds_of(window, b));
+        let gap = b.origin.x - (a.origin.x + a.size.width);
+        assert!(
+            gap >= px(min_gap),
+            "{a} 与 {b} 水平间隙应 ≥ {min_gap}px，实测 {gap:?}"
+        );
+    })
+}

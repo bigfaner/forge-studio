@@ -410,6 +410,11 @@ mod tests {
             "proj-a",
             stderr_diag_sink(),
         );
-        assert!(model.is_err(), "库缺失不再吞错为默认模型");
+        let error = model.expect_err("库缺失不再吞错为默认模型");
+        assert_eq!(
+            error.code(),
+            "ERR_STUDIO_READ_INPUT_INVALID",
+            "库缺失应折叠为 typed 读失败错误码（fail-closed）"
+        );
     }
 }
