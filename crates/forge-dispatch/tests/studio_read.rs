@@ -562,6 +562,72 @@ fn shell_status_aggregates_counts_per_project() {
     assert_eq!(status.max_slots, 4);
 }
 
+/// 负向用例（走查 4612c813 家族守卫）：有待验收 spec 与已结算任务、无运行工人
+/// 会话时，workers 计数必须为 0——运行工人只认「open attempt + worker 启动信号
+/// + 任务 in_progress」三者齐备。
+#[test]
+fn shell_workers_zero_with_awaiting_spec_and_no_running_session() {
+    let fx = fixture();
+    let at = clock_at("2026-06-01T14:00:00.000Z");
+    let writer = FsDocWriter {
+        project_root: fx.dir.path().to_path_buf(),
+    };
+    let (attempt_id, running_local_id): (String, String) = {
+        let guard = lock(&fx.shared);
+        let attempt = guard
+            .query_row(
+                "SELECT entity_id FROM dispatch_events
+                 WHERE stream = 'attempt' AND event_type = 'attempt.claimed'
+                   AND json_extract(payload_json, '$.task_id') = ?1
+                 ORDER BY seq DESC LIMIT 1",
+                rusqlite::params![fx.running_task_id],
+                |row| row.get(0),
+            )
+            .expect("运行尝试 id");
+        let local = guard
+            .query_row(
+                "SELECT local_id FROM task_tasks WHERE id = ?1",
+                rusqlite::params![fx.running_task_id],
+                |row| row.get(0),
+            )
+            .expect("运行任务 local_id");
+        (attempt, local)
+    };
+    submit_success(&fx.shared, &at, "spec-linked-a", &running_local_id);
+    settled_event(&fx.shared, &at, &attempt_id, &running_local_id);
+    let specs = SpecService::from_shared(Arc::clone(&fx.shared));
+    for to in [
+        SpecStatus::AwaitingApproval,
+        SpecStatus::Approved,
+        SpecStatus::InProgress,
+        SpecStatus::AwaitingAcceptance,
+    ] {
+        specs
+            .transition_spec(
+                &TransitionSpecInput {
+                    project_key: KEY.to_owned(),
+                    slug: "spec-standalone".to_owned(),
+                    to,
+                    note: None,
+                    actor: TransitionActor::PluginTool,
+                },
+                &writer,
+                at.now(),
+            )
+            .expect("流转待验收 spec");
+    }
+
+    let status = fx
+        .reader
+        .shell_status(&ShellStatusInput {
+            project_keys: vec![KEY.to_owned()],
+        })
+        .expect("shell_status");
+    assert_eq!(status.pending_total, 1, "待验收 spec 计入待裁决");
+    assert_eq!(status.workers_running, 0, "无运行工人会话，workers 为 0");
+    assert_eq!(status.projects[0].running_workers, 0);
+}
+
 #[test]
 fn shell_pending_matches_spec_service_awaiting_items() {
     let fx = fixture();

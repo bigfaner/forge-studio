@@ -4,7 +4,7 @@
 //! 打回流转弹窗（不确认）、核对 AC 进 AC 证据视图、验收通过 toast 与行集收敛。
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use chrono::Utc;
 use forge_dispatch::DispatchService;
@@ -293,6 +293,11 @@ const ACTIVE_SESSION: &str = "claude-code:ov-active-worker";
 const ACTIVE_SLUG: &str = "ov-active";
 /// 时间线 / 审计分页夹具规模：>10 行保证「每页 10」分页条在场。
 const ACTIVE_TIMELINE_TASKS: usize = 12;
+
+/// 夹具回执（attempt_id / task_id）经 Act 步预置后由本槽共享给点击锚——
+/// 夹具写库只能在 Act 步发生，场景装配期（all() 组装）零落库副作用，
+/// 否则先于本场景执行的 shell-rail 会读到运行工人（走查 4612c813 同因）。
+static ACTIVE_FIXTURE: OnceLock<(String, String)> = OnceLock::new();
 
 /// 进行中夹具：1 个运行工人（claim + worker_started）+ 12 条任务流转
 /// （时间线 / 审计 >10 行触发分页），全部经生产写径。返回领取回执
@@ -1007,7 +1012,8 @@ fn active_scenario() -> Scenario {
                 assert_eq!(
                     active_page(studio, cx).read(cx).selected_worker(),
                     Some(ACTIVE_SESSION),
-                    "尝试行点击应按任务号对上工人会话并发 SelectWorker（task {task_id}）"
+                    "尝试行点击应按任务号对上工人会话并发 SelectWorker（task {}）",
+                    ACTIVE_FIXTURE.get().expect("进行中夹具已预置").1
                 );
             })),
             click("分段：时间线", segment("ov-active-seg", 2)),

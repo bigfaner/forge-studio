@@ -129,6 +129,7 @@ fn main() {
     assert_forge_home_is_temp_root();
     let only = std::env::var("FORGE_VISUAL_ONLY").ok();
     let mut scenarios = scenarios::all();
+    assert_assembly_is_side_effect_free(&scenarios);
     if let Some(only) = only {
         scenarios.retain(|scenario| scenario.name == only);
     } else {
@@ -151,4 +152,26 @@ fn main() {
             })
             .detach();
         });
+}
+
+/// 装配零派发守卫：`scenarios::all()` 在 FORGE_VISUAL_ONLY 过滤之前执行，
+/// 装配期任何 attempt 流写入（claim / worker_started）都会把非本场景的
+/// 运行工人计入先执行场景的壳徽标读面（走查 4612c813 同因）——
+/// 派发夹具一律进 Step::Act，违者在每次走查启动时即红。
+#[expect(
+    clippy::expect_used,
+    reason = "装配守卫失败即走查装配错误，立即 panic 暴露而非静默放行"
+)]
+fn assert_assembly_is_side_effect_free(built: &[harness::Scenario]) {
+    assert!(
+        built.iter().any(|scenario| scenario.name == "shell-rail"),
+        "场景清单应含 shell-rail：装配真实发生才有守卫意义"
+    );
+    let home = forge_ui::catalog::forge_home();
+    let conn = forge_compose::open_forge_db(&home, &WallClock).expect("装配守卫开库失败");
+    let guard = conn.lock().expect("连接锁");
+    let rows: i64 = guard
+        .query_row("SELECT COUNT(*) FROM dispatch_events", [], |row| row.get(0))
+        .expect("装配守卫计数查询失败");
+    assert_eq!(rows, 0, "场景装配不得写 attempt 流：dispatch_events 应为空");
 }
