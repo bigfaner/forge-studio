@@ -4,7 +4,7 @@
 //! 打回流转弹窗（不确认）、核对 AC 进 AC 证据视图、验收通过 toast 与行集收敛。
 
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use chrono::Utc;
 use forge_dispatch::DispatchService;
@@ -40,7 +40,10 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, ElementId, Pixels, Size, Window, point, px};
 
-use crate::harness::{Anchor, Expect, Scenario, Step, click as harness_click, segment, settle_when};
+use crate::harness::{
+    Anchor, Expect, Scenario, Step, click as harness_click, click as raw_click, segment, settle_stable,
+    settle_when,
+};
 use crate::scenarios::support::{click, page_of};
 
 const OVERVIEW_SIZE: Size<Pixels> = Size {
@@ -297,7 +300,6 @@ const ACTIVE_TIMELINE_TASKS: usize = 12;
 /// 夹具回执（attempt_id / task_id）经 Act 步预置后由本槽共享给点击锚——
 /// 夹具写库只能在 Act 步发生，场景装配期（all() 组装）零落库副作用，
 /// 否则先于本场景执行的 shell-rail 会读到运行工人（走查 4612c813 同因）。
-static ACTIVE_FIXTURE: OnceLock<(String, String)> = OnceLock::new();
 
 /// 进行中夹具：1 个运行工人（claim + worker_started）+ 12 条任务流转
 /// （时间线 / 审计 >10 行触发分页），全部经生产写径。返回领取回执
@@ -413,6 +415,15 @@ fn by(name: &'static str) -> Anchor {
 
 fn anchor(name: String) -> Anchor {
     Anchor::By(named(name))
+}
+
+/// 步执行期解析锚的点击：夹具懒播种后行键才存在（KeyCell 在 Act 内填充），
+/// 构造期无法确定锚 id 的点击一律走此缝。
+fn runtime_click(control: &'static str, at: impl Fn() -> Anchor + 'static) -> Step {
+    Step::Act {
+        describe: control,
+        action: Box::new(move |_, window, cx| raw_click(window, &at(), cx)),
+    }
 }
 
 fn reload_overview() -> Step {
@@ -734,29 +745,41 @@ fn kpi_scenario() -> Scenario {
     clippy::too_many_lines,
     reason = "待裁决卡走查编排：夹具 → 行集同源 → 弹窗 → 导航 → 写径，顺序语义"
 )]
-/// 走查子进程内构造：all() 装配场景时 FORGE_HOME 已是隔离子进程的临时根，
-/// 夹具与行键解析在场景构造期完成（行键进入点击锚，Step::Click 需构造期确定）。
+/// 走查子进程内构造：FORGE_HOME 已是隔离子进程的临时根。夹具经首个 Act
+/// 懒播种（装配守卫禁构造期播种），裁决行键随之在 Act 内解析进 KeyCell，
+/// 点击锚经 runtime_click 在步执行期取键。
 fn decisions_scenario() -> Scenario {
-    build_decision_fixture();
-    let dec_key: KeyCell = std::rc::Rc::new(std::cell::RefCell::new(Some(decision_row_key(
-        DEC_SPEC_TITLE,
-    ))));
-    let blocked_key: KeyCell = std::rc::Rc::new(std::cell::RefCell::new(Some(
-        decision_row_key(DEC_BLOCKED_TITLE),
-    )));
+    let dec_key: KeyCell = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let blocked_key: KeyCell = std::rc::Rc::new(std::cell::RefCell::new(None));
     Scenario {
         ignored: false,
         name: "overview-decisions",
         size: OVERVIEW_SIZE,
         steps: vec![
+            Step::Act {
+                describe: "生产写径构造待裁决夹具",
+                action: Box::new({
+                    let dec_key = std::rc::Rc::clone(&dec_key);
+                    let blocked_key = std::rc::Rc::clone(&blocked_key);
+                    move |_, _, _| {
+                        build_decision_fixture();
+                        dec_key
+                            .borrow_mut()
+                            .replace(decision_row_key(DEC_SPEC_TITLE));
+                        blocked_key
+                            .borrow_mut()
+                            .replace(decision_row_key(DEC_BLOCKED_TITLE));
+                    }
+                }),
+            },
             reload_decisions(),
             settle_decisions_loaded(),
             Step::ExpectState(expect_rows_match_kernel()),
             Step::Snapshot("overview-decisions"),
-            {
-                let key = key_of(&dec_key);
-                click("打开裁决参考文档弹窗", anchor(format!("dec-ref-{key}-0")))
-            },
+            runtime_click("打开裁决参考文档弹窗", {
+                let dec_key = std::rc::Rc::clone(&dec_key);
+                move || anchor(format!("dec-ref-{}-0", key_of(&dec_key)))
+            }),
             settle_dialog_ready("doc-body"),
             Step::ExpectState(Box::new(|_, window, _| {
                 assert!(
@@ -777,10 +800,10 @@ fn decisions_scenario() -> Scenario {
             settle_when("文档弹窗退场完成", |_, window, _| {
                 window.try_find(eid("dialog")).is_none()
             }),
-            {
-                let key = key_of(&dec_key);
-                click("打开打回流转弹窗", anchor(format!("dec-reject-{key}")))
-            },
+            runtime_click("打开打回流转弹窗", {
+                let dec_key = std::rc::Rc::clone(&dec_key);
+                move || anchor(format!("dec-reject-{}", key_of(&dec_key)))
+            }),
             settle_dialog_ready("tr-body"),
             Step::ExpectState(Box::new(|_, window, _| {
                 assert!(
@@ -800,10 +823,10 @@ fn decisions_scenario() -> Scenario {
             settle_when("流转弹窗退场完成", |_, window, _| {
                 window.try_find(eid("dialog")).is_none()
             }),
-            {
-                let key = key_of(&dec_key);
-                click("核对 AC 进 AC 证据视图", anchor(format!("dec-check-ac-{key}")))
-            },
+            runtime_click("核对 AC 进 AC 证据视图", {
+                let dec_key = std::rc::Rc::clone(&dec_key);
+                move || anchor(format!("dec-check-ac-{}", key_of(&dec_key)))
+            }),
             Step::ExpectState(Box::new(|studio, _, _| {
                 assert_eq!(
                     studio.current_page(),
@@ -828,10 +851,10 @@ fn decisions_scenario() -> Scenario {
             reload_overview(),
             reload_decisions(),
             settle_decisions_loaded(),
-            {
-                let key = key_of(&dec_key);
-                click("确认验收通过", anchor(format!("dec-accept-{key}")))
-            },
+            runtime_click("确认验收通过", {
+                let dec_key = std::rc::Rc::clone(&dec_key);
+                move || anchor(format!("dec-accept-{}", key_of(&dec_key)))
+            }),
             settle_when("验收 toast 出现", |_, window, _| {
                 window.try_find(eid("notification")).is_some()
             }),
@@ -1012,9 +1035,7 @@ fn active_scenario() -> Scenario {
                 assert_eq!(
                     active_page(studio, cx).read(cx).selected_worker(),
                     Some(ACTIVE_SESSION),
-                    "尝试行点击应按任务号对上工人会话并发 SelectWorker（task {}）",
-                    ACTIVE_FIXTURE.get().expect("进行中夹具已预置").1
-                );
+                    "尝试行点击应按任务号对上工人会话并发 SelectWorker（task {task_id}）"`n                );
             })),
             click("分段：时间线", segment("ov-active-seg", 2)),
             settle_timeline_page1(),
@@ -1959,35 +1980,6 @@ fn fixture_bug_id(summary: &str) -> String {
     .id
 }
 
-/// OpenBug 事件注入 Bug 卡行点击将走的同一分派缝（行集落地前的事件级真实入口）。
-fn dispatch_open_bug(bug_id: String) -> Step {
-    Step::Act {
-        describe: "概览发 OpenBug 事件（Bug 卡行点击的同一分派缝）",
-        action: Box::new(move |studio, window, cx| {
-            let view = page_of(studio.read(cx), PageId::Overview);
-            let page = view
-                .downcast::<OverviewPage>()
-                .expect("概览页视图类型不符");
-            let event = OverviewEvent::OpenBug {
-                bug_id: bug_id.clone(),
-            };
-            page.update(cx, |page, cx| page.handle_event(&event, window, cx));
-        }),
-    }
-}
-
-fn settle_bug_target(bug_id: String) -> Step {
-    settle_when("概览弹窗 target 收敛到该 Bug", move |studio, _, cx| {
-        let view = page_of(studio, PageId::Overview);
-        let page = view
-            .downcast::<OverviewPage>()
-            .expect("概览页视图类型不符");
-        page.read(cx)
-            .bug_detail()
-            .is_some_and(|detail| detail.card.row.id == bug_id)
-    })
-}
-
 fn expect_dialog_matches_row() -> Expect {
     Box::new(|studio, window, cx| {
         let view = page_of(studio, PageId::Overview);
@@ -2037,22 +2029,47 @@ fn expect_dialog_matches_row() -> Expect {
 }
 
 fn bug_dialog_scenario() -> Scenario {
-    build_bug_dialog_fixture();
-    let child_id = fixture_bug_id(BUG_CHILD_SUMMARY);
-    let root_id = fixture_bug_id(BUG_ROOT_SUMMARY);
+    // Bug id 由 record_bug 生成（UUID），在 Act 内解析后经泄漏槽传给后续步骤。
+    let ids: &'static std::cell::RefCell<(String, String)> =
+        Box::leak(Box::new(std::cell::RefCell::new((String::new(), String::new()))));
     Scenario {
         ignored: false,
         name: "overview-bug-dialog",
         size: OVERVIEW_SIZE,
         steps: vec![
-            dispatch_open_bug(child_id),
+            Step::Act {
+                describe: "生产写径构造 Bug 弹窗夹具并注入 OpenBug 事件",
+                action: Box::new(move |studio, window, cx| {
+                    build_bug_dialog_fixture();
+                    let child = fixture_bug_id(BUG_CHILD_SUMMARY);
+                    let root = fixture_bug_id(BUG_ROOT_SUMMARY);
+                    *ids.borrow_mut() = (child.clone(), root);
+                    let view = page_of(studio.read(cx), PageId::Overview);
+                    let page = view
+                        .downcast::<OverviewPage>()
+                        .expect("概览页视图类型不符");
+                    let event = OverviewEvent::OpenBug { bug_id: child };
+                    page.update(cx, |page, cx| page.handle_event(&event, window, cx));
+                }),
+            },
             settle_when("概览 Bug 详情弹窗入场", |_, window, _| {
                 window.try_find(eid("detail-body")).is_some()
             }),
             Step::ExpectState(expect_dialog_matches_row()),
             Step::Snapshot("overview-bug-dialog"),
+            // 弹窗入场动画期间 pill 仍在位移，先等位置稳定再点（同 ledger 判例）。
+            settle_stable("弹窗入场动画收敛（前序 pill 位置稳定）", "detail-link-3"),
             click("前序 Bug pill", by("detail-link-3")),
-            settle_bug_target(root_id),
+            settle_when("概览弹窗 target 收敛到链根", move |studio, _, cx| {
+                let root = ids.borrow().1.clone();
+                let view = page_of(studio, PageId::Overview);
+                let page = view
+                    .downcast::<OverviewPage>()
+                    .expect("概览页视图类型不符");
+                page.read(cx)
+                    .bug_detail()
+                    .is_some_and(|detail| detail.card.row.id == root)
+            }),
             Step::Snapshot("overview-bug-dialog-root"),
         ],
     }

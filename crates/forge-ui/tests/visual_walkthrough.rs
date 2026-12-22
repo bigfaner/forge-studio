@@ -158,6 +158,9 @@ fn main() {
 /// 装配期任何 attempt 流写入（claim / worker_started）都会把非本场景的
 /// 运行工人计入先执行场景的壳徽标读面（走查 4612c813 同因）——
 /// 派发夹具一律进 Step::Act，违者在每次走查启动时即红。
+/// 装配期同样不得播种业务行（spec_roadmaps / spec_specs / project_projects）：
+/// 全场景共享 project_key，装配期播种会串进先执行场景的左树读面
+/// （bug cbfc59c2：sd/ov 夹具挤占 tree-rail 树区高度致 settle 不收敛）。
 #[expect(
     clippy::expect_used,
     reason = "装配守卫失败即走查装配错误，立即 panic 暴露而非静默放行"
@@ -174,4 +177,15 @@ fn assert_assembly_is_side_effect_free(built: &[harness::Scenario]) {
         .query_row("SELECT COUNT(*) FROM dispatch_events", [], |row| row.get(0))
         .expect("装配守卫计数查询失败");
     assert_eq!(rows, 0, "场景装配不得写 attempt 流：dispatch_events 应为空");
+    for table in ["project_projects", "spec_roadmaps", "spec_specs"] {
+        let rows: i64 = guard
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .expect("装配守卫计数查询失败");
+        assert_eq!(
+            rows, 0,
+            "场景装配不得播种业务行：{table} 应为空，夹具一律进 Step::Act"
+        );
+    }
 }

@@ -666,6 +666,26 @@ fn build_dialog_fixture() -> Step {
         describe: "生产写径构造 Bug 详情弹窗夹具（链根 + 复发一环）",
         action: Box::new(|_, _, _| {
             let bugs = open_bug_service();
+            // 幂等：dialog-root 与 dialog-chain 两场景共用本夹具，全量跑时先建者赢，
+            // 重复建会使「按摘要解析夹具 id」命中两份行集（走查 014 全量红）。
+            if bugs
+                .list_bugs(&ListBugsInput {
+                    project_key: "",
+                    status: &[],
+                    search: Some("弹窗链根缺陷"),
+                    error_types: &[],
+                    recurrence_only: None,
+                    sort: BugListSort::Active,
+                    offset: 0,
+                    limit: None,
+                })
+                .expect("内核 Bug 清单")
+                .cards
+                .iter()
+                .any(|card| card.row.summary == "弹窗链根缺陷")
+            {
+                return;
+            }
             let root = record_rich(
                 &bugs,
                 "弹窗链根缺陷",
@@ -891,6 +911,9 @@ fn dialog_chain_scenario() -> Scenario {
             );
         })),
         Step::Snapshot("ledger-dialog-chain"),
+        // 弹窗入场动画期间 pill 仍在位移：直接点会落在动画途中坐标上
+        // （全量跑实测 settle 不收敛）。先等 pill 位置两帧稳定再点。
+        settle_stable("弹窗入场动画收敛（前序 pill 位置稳定）", "detail-link-3"),
         click("前序 Bug pill", id("detail-link-3")),
         settle_when("同弹窗换 target 到链根", |studio, window, cx| {
             let root_id = fixture_bug_id("弹窗链根缺陷");

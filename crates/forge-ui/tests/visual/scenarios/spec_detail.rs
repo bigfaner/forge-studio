@@ -37,7 +37,7 @@ use gpui_kit::{App, ElementId, Pixels, SharedString, Size, Window, px};
 use crate::harness::{
     Anchor, Expect, Scenario, Step, click as click_at, expect_pixel, segment, settle_when,
 };
-use crate::scenarios::support::{click, find_last};
+use crate::scenarios::support::{click, find_last, fixture_act};
 
 const SIZE: Size<Pixels> = Size {
     width: px(1600.),
@@ -378,7 +378,6 @@ fn expect_three_columns() -> Expect {
 
 /// detail-head 场景（1600 宽取证）：夹具构造期落库，到达页面走左树真实入口。
 fn head_scenario() -> Scenario {
-    build_head_fixture();
     let caret_roadmap: &'static str =
         Box::leak(format!("tree-caret-rm-{HEAD_ROADMAP}").into_boxed_str());
     let caret_milestone: &'static str =
@@ -389,7 +388,8 @@ fn head_scenario() -> Scenario {
         size: SIZE,
         ignored: false,
         steps: {
-            let mut steps = expand_standalone_zone();
+            let mut steps = vec![fixture_act("生产写径构造详情页头夹具", &[], build_head_fixture)];
+            steps.extend(expand_standalone_zone(caret_roadmap));
             steps.extend(vec![
             click("路线图展开箭头", by(caret_roadmap)),
             settle_when("里程碑行出现", move |_, window, _| {
@@ -461,14 +461,14 @@ fn head_scenario() -> Scenario {
 
 /// detail-kpi-active 场景（1600 宽取证）：KPI 点击 → 过滤投影 + 选中态像素探针。
 fn kpi_scenario() -> Scenario {
-    build_kpi_fixture();
     let spec_row: &'static str = Box::leak(format!("tree-spec-{KPI_SLUG}").into_boxed_str());
     Scenario {
         name: "detail-kpi-active",
         size: SIZE,
         ignored: false,
         steps: {
-            let mut steps = expand_standalone_specs(spec_row);
+            let mut steps = vec![fixture_act("生产写径构造 KPI 夹具", &[], build_kpi_fixture)];
+            steps.extend(expand_standalone_specs(spec_row));
             steps.extend(vec![
             click("独立 Spec 行（左树真实入口）", by(spec_row)),
             Step::Settle {
@@ -704,14 +704,16 @@ fn probe_at(
     reason = "到达 / 在场 / 几何 / 点击写 state 四段断言一场景走完，拆分会散落同一步序"
 )]
 fn aclink_scenario() -> Scenario {
-    build_aclink_fixture(ACLINK_SLUG, ACLINK_AC_ONE, ACLINK_AC_TWO, "sd-w");
     let spec_row: &'static str = Box::leak(format!("tree-spec-{ACLINK_SLUG}").into_boxed_str());
     Scenario {
         name: "detail-aclink",
         size: SIZE,
         ignored: false,
         steps: {
-            let mut steps = expand_standalone_specs(spec_row);
+            let mut steps = vec![fixture_act("生产写径构造 AC 连线夹具", &[], || {
+                build_aclink_fixture(ACLINK_SLUG, ACLINK_AC_ONE, ACLINK_AC_TWO, "sd-w");
+            })];
+            steps.extend(expand_standalone_specs(spec_row));
             steps.extend(vec![
             click("独立 Spec 行（左树真实入口）", by(spec_row)),
             Step::Settle {
@@ -820,12 +822,6 @@ fn aclink_scenario() -> Scenario {
 /// detail-aclink-hover 场景（1600 宽取证）：悬浮任务卡 → 同 AC 兄弟同亮
 /// （hl 背景 #f8fbff），父 AC 按来源状态亮（达标 hl-pass #f6fef9）。
 fn aclink_hover_scenario() -> Scenario {
-    build_aclink_fixture(
-        ACLINK_HOVER_SLUG,
-        ACLINK_AC_ONE,
-        ACLINK_AC_TWO,
-        "sd-w2",
-    );
     let spec_row: &'static str =
         Box::leak(format!("tree-spec-{ACLINK_HOVER_SLUG}").into_boxed_str());
     Scenario {
@@ -833,7 +829,15 @@ fn aclink_hover_scenario() -> Scenario {
         size: SIZE,
         ignored: false,
         steps: {
-            let mut steps = expand_standalone_specs(spec_row);
+            let mut steps = vec![fixture_act("生产写径构造 AC 悬浮夹具", &[], || {
+                build_aclink_fixture(
+                    ACLINK_HOVER_SLUG,
+                    ACLINK_AC_ONE,
+                    ACLINK_AC_TWO,
+                    "sd-w2",
+                );
+            })];
+            steps.extend(expand_standalone_specs(spec_row));
             steps.extend(vec![
             click("独立 Spec 行（左树真实入口）", by(spec_row)),
             Step::Settle {
@@ -1020,14 +1024,16 @@ fn probe_dag_edge(
     reason = "到达 / 几何 / 边探针 / 点击写 state 四段断言一场景走完，拆分会散落同一步序"
 )]
 fn dag_scenario() -> Scenario {
-    build_dag_fixture(DAG_SLUG, "sd-dg");
     let spec_row: &'static str = Box::leak(format!("tree-spec-{DAG_SLUG}").into_boxed_str());
     Scenario {
         name: "detail-dag",
         size: SIZE,
         ignored: false,
         steps: {
-            let mut steps = expand_standalone_specs(spec_row);
+            let mut steps = vec![fixture_act("生产写径构造 DAG 夹具", &[], || {
+                build_dag_fixture(DAG_SLUG, "sd-dg");
+            })];
+            steps.extend(expand_standalone_specs(spec_row));
             steps.extend(vec![
             click("独立 Spec 行（左树真实入口）", by(spec_row)),
             Step::Settle {
@@ -1139,14 +1145,16 @@ fn dag_scenario() -> Scenario {
 /// detail-dag-hover 场景（1600 宽取证）：悬浮丁（读面 rank 序首位 = node-task-1）
 /// → 上游甲乙（完成 hl-pass）、丙（阻塞 hl-block）、下游戊亮；丁→戊下游边转蓝。
 fn dag_hover_scenario() -> Scenario {
-    build_dag_fixture(DAG_HOVER_SLUG, "sd-dh");
     let spec_row: &'static str = Box::leak(format!("tree-spec-{DAG_HOVER_SLUG}").into_boxed_str());
     Scenario {
         name: "detail-dag-hover",
         size: SIZE,
         ignored: false,
         steps: {
-            let mut steps = expand_standalone_specs(spec_row);
+            let mut steps = vec![fixture_act("生产写径构造 DAG 悬浮夹具", &[], || {
+                build_dag_fixture(DAG_HOVER_SLUG, "sd-dh");
+            })];
+            steps.extend(expand_standalone_specs(spec_row));
             steps.extend(vec![
             click("独立 Spec 行（左树真实入口）", by(spec_row)),
             Step::Settle {
@@ -1289,14 +1297,14 @@ fn build_swim_fixture() {
     reason = "到达 / 四列在场与计数 / 简版卡形态 / 点击写 state 四段断言一场景走完，拆分会散落同一步序"
 )]
 fn swimlane_scenario() -> Scenario {
-    build_swim_fixture();
     let spec_row: &'static str = Box::leak(format!("tree-spec-{SWIM_SLUG}").into_boxed_str());
     Scenario {
         name: "detail-swimlane",
         size: SIZE,
         ignored: false,
         steps: {
-            let mut steps = expand_standalone_specs(spec_row);
+            let mut steps = vec![fixture_act("生产写径构造泳道夹具", &[], build_swim_fixture)];
+            steps.extend(expand_standalone_specs(spec_row));
             steps.extend(vec![
             click("独立 Spec 行（左树真实入口）", by(spec_row)),
             Step::Settle {
@@ -1414,6 +1422,18 @@ fn swimlane_scenario() -> Scenario {
 )]
 fn build_evidence_fixture(slug: &str, prefix: &str) {
     let home = catalog::forge_home();
+    // 幂等：detail-evidence 与 detail-evidence-doc 两场景都依赖 EV_SLUG 夹具，
+    // 各自 Act 内懒播种时先建者赢，重复建 spec 会 expect 失败（shell 夹具同法）。
+    {
+        let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
+        if SpecService::from_shared(Arc::clone(&conn))
+            .find_spec(PROJECT_KEY, slug)
+            .expect("查证据走查 spec 失败")
+            .is_some()
+        {
+            return;
+        }
+    }
     crate::project_seed::seed_project_row(&home, &format!("p-{slug}"), PROJECT_KEY, "AC 证据走查项目");
     let evidence_dir = home.join("project").join("evidence");
     std::fs::create_dir_all(&evidence_dir).expect("建证据目录");
@@ -1678,8 +1698,10 @@ fn enter_evidence_view(slug: &str) -> Vec<Step> {
 /// 未达琥珀像素探针）、按任务分组多行 pill 齐在场（任务 pill / 提交哈希 /
 /// gate / 证据 chip / 欠账），「检视」try_find None。
 fn evidence_scenario() -> Scenario {
-    build_evidence_fixture(EV_SLUG, "sd-e");
-    let mut steps = enter_evidence_view(EV_SLUG);
+    let mut steps = vec![fixture_act("生产写径构造 AC 证据夹具", &[], || {
+        build_evidence_fixture(EV_SLUG, "sd-e");
+    })];
+    steps.extend(enter_evidence_view(EV_SLUG));
     steps.extend([
         Step::ExpectState(Box::new(|studio, window, cx| {
             for id in ["sd-ev-goal-head-0", "sd-ev-goal-ac-0", "sd-ev-ac-0-0", "sd-ev-ac-0-1"] {
@@ -1748,8 +1770,10 @@ fn evidence_scenario() -> Scenario {
 /// detail-evidence-doc 场景（1600 宽取证）：证据 chip 点击 → 文档序列弹窗，
 /// 序列 = 判据一全部任务产物并集（2 条），从点中项开始；底部 chip 直达往返。
 fn evidence_doc_scenario() -> Scenario {
-    build_evidence_fixture(EV_DOC_SLUG, "sd-f");
-    let mut steps = enter_evidence_view(EV_SLUG);
+    let mut steps = vec![fixture_act("生产写径构造证据文档夹具", &[EV_SLUG], || {
+        build_evidence_fixture(EV_DOC_SLUG, "sd-f");
+    })];
+    steps.extend(enter_evidence_view(EV_SLUG));
     steps.extend([
         // 先点截图 chip：序列从点中项开始（起始页 = 1），验证起始序随点击项。
         click("证据 chip：甲行截图", by("sd-ev-chip-0-0-0-1")),
@@ -1882,15 +1906,31 @@ fn build_bug_fixture() -> (&'static str, &'static str) {
 
 /// detail-bugs 场景（1600 宽取证）：Bug 卡在四视图卡与修订记录卡之间、
 /// 卡头计数、行形态、行点击开 common Bug 详情弹窗（本页只接 common 入口）。
+#[expect(
+    clippy::too_many_lines,
+    reason = "夹具懒播种槽 + 到达 / 行形态 / 弹窗三段断言一场景走完，拆分会散落同一步序"
+)]
 fn bugs_scenario() -> Scenario {
-    let (recur_row, root_row): (&'static str, &'static str) = build_bug_fixture();
     let spec_row: &'static str = Box::leak(format!("tree-spec-{BUG_SLUG}").into_boxed_str());
+    // Bug 行 id 由 record_bug 生成（UUID），只能在 Act 内解析后经泄漏槽传给后续步骤。
+    let rows: &'static std::cell::RefCell<(&'static str, &'static str)> =
+        Box::leak(Box::new(std::cell::RefCell::new(("sd-bug-row-", "sd-bug-row-"))));
     Scenario {
         name: "detail-bugs",
         size: SIZE,
         ignored: false,
         steps: {
-            let mut steps = expand_standalone_specs(spec_row);
+            let mut steps = vec![Step::Act {
+                describe: "生产写径构造 Bug 卡夹具",
+                action: Box::new(move |_, _, _| {
+                    crate::scenarios::support::archive_shared_spec_tree(
+                        &catalog::forge_home(),
+                        &[],
+                    );
+                    *rows.borrow_mut() = build_bug_fixture();
+                }),
+            }];
+            steps.extend(expand_standalone_specs(spec_row));
             steps.extend(vec![
             click("独立 Spec 行（左树真实入口）", by(spec_row)),
             Step::Settle {
@@ -1919,7 +1959,7 @@ fn bugs_scenario() -> Scenario {
                     .try_find(eid("bug-count"))
                     .unwrap_or_else(|| panic!("卡头计数应在场"));
                 assert!(count.visible(), "卡头计数应可见");
-                for row in [recur_row, root_row] {
+                for row in [rows.borrow().0, rows.borrow().1] {
                     let element = window
                         .try_find(eid_dyn(row))
                         .unwrap_or_else(|| panic!("Bug 行 {row} 应在场"));
@@ -1933,6 +1973,7 @@ fn bugs_scenario() -> Scenario {
                 );
             })),
             Step::ExpectState(Box::new(move |_, window, _| {
+                let recur_row = rows.borrow().0;
                 let recur = window.find(eid_dyn(recur_row)).bounds();
                 assert!(recur.size.height > px(20.), "行应有两行内容高，实测 {recur:?}");
                 let tag = window
@@ -1944,7 +1985,13 @@ fn bugs_scenario() -> Scenario {
                     .unwrap_or_else(|| panic!("状态 pill「待修复」应在场"));
                 assert!(status.visible(), "状态 pill 应可见");
             })),
-            click("Bug 行（复发，Bug 详情弹窗）", by(recur_row)),
+            Step::Act {
+                describe: "Bug 行（复发，Bug 详情弹窗）",
+                action: Box::new(move |_, window, cx| {
+                    let recur_row = rows.borrow().0;
+                    click_at(window, &by(recur_row), cx);
+                }),
+            },
             Step::Settle {
                 describe: "common Bug 详情弹窗入场（detail-title 在场 + 装载目标收敛）",
                 until: Box::new(|studio, window, cx| {
@@ -2024,14 +2071,14 @@ fn build_history_fixture() {
 /// detail-history 场景（1600 宽取证）：修订记录卡（common HistoryCard）置最下、
 /// 卡头计数 = 流转条数、四条 from → to pill 行按时间倒序。
 fn history_scenario() -> Scenario {
-    build_history_fixture();
     let spec_row: &'static str = Box::leak(format!("tree-spec-{HIST_SLUG}").into_boxed_str());
     Scenario {
         name: "detail-history",
         size: SIZE,
         ignored: false,
         steps: {
-            let mut steps = expand_standalone_specs(spec_row);
+            let mut steps = vec![fixture_act("生产写径构造修订记录夹具", &[], build_history_fixture)];
+            steps.extend(expand_standalone_specs(spec_row));
             steps.extend(vec![
             click("独立 Spec 行（左树真实入口）", by(spec_row)),
             Step::Settle {
@@ -2197,7 +2244,6 @@ fn build_inspector_fixture() {
     reason = "夹具构造 + 三盒逐项在场断言按时间线连续展开，拆分会割裂数据侧与显示侧对应"
 )]
 fn inspector_scenario() -> Scenario {
-    build_inspector_fixture();
     let caret_roadmap: &'static str =
         Box::leak(format!("tree-caret-rm-{INS_ROADMAP}").into_boxed_str());
     let caret_milestone: &'static str =
@@ -2208,7 +2254,8 @@ fn inspector_scenario() -> Scenario {
         size: SIZE,
         ignored: false,
         steps: {
-            let mut steps = expand_standalone_zone();
+            let mut steps = vec![fixture_act("生产写径构造右栏夹具", &[], build_inspector_fixture)];
+            steps.extend(expand_standalone_zone(caret_roadmap));
             steps.extend(vec![
             click("路线图展开箭头", by(caret_roadmap)),
             settle_when("里程碑行出现", move |_, window, _| {
@@ -2686,8 +2733,10 @@ fn open_task_dialog_steps(spec_slug: &'static str, card_local_id: &'static str) 
     reason = "夹具 / 宽度与头部 / 元信息两列 / 九段 / 流转弹窗五段断言一场景走完"
 )]
 fn task_dialog_scenario() -> Scenario {
-    build_task_dialog_fixture(DIALOG_SLUG, "sd-dl");
-    let mut steps = open_task_dialog_steps(DIALOG_SLUG, "sd-dl-nine");
+    let mut steps = vec![fixture_act("生产写径构造任务弹窗夹具", &[], || {
+        build_task_dialog_fixture(DIALOG_SLUG, "sd-dl");
+    })];
+    steps.extend(open_task_dialog_steps(DIALOG_SLUG, "sd-dl-nine"));
     steps.extend([
         Step::ExpectState(Box::new(|_, window, _| {
             let surface = find_last(window, "surface")
@@ -2801,8 +2850,10 @@ fn task_dialog_scenario() -> Scenario {
 /// 上下文 / 最近结算 / 运行证据缺段不渲染；依赖 pill 点击同页换弹窗目标
 /// （不发 NavTarget），换绑后前置任务段随之换绑。
 fn task_dialog_partial_scenario() -> Scenario {
-    build_partial_fixture(PARTIAL_SLUG, "sd-dp");
-    let mut steps = open_task_dialog_steps(PARTIAL_SLUG, "sd-dp-partial");
+    let mut steps = vec![fixture_act("生产写径构造缺段弹窗夹具", &[], || {
+        build_partial_fixture(PARTIAL_SLUG, "sd-dp");
+    })];
+    steps.extend(open_task_dialog_steps(PARTIAL_SLUG, "sd-dp-partial"));
     steps.extend([
         Step::ExpectState(Box::new(|studio, window, cx| {
             let card = page_of(studio)
@@ -2974,10 +3025,22 @@ fn build_expand_fixture() {
 
 /// 独立 Spec 列表默认只列前 5 行（wire::child_window）：夹具名靠后的场景先等
 /// 左树装载收敛、再点「展开更多」全展开（按钮缺席 = 未超出窗口，跳过）。
-fn expand_standalone_zone() -> Vec<Step> {
+/// 夹具经首个 Act 懒播种，页面挂载时的首次树读面看不到它——先按需重读，
+/// `converge` 锚行（本场景夹具行）在场才算装载收敛，再展开窗口。
+fn expand_standalone_zone(converge: &'static str) -> Vec<Step> {
     vec![
-        settle_when("左树装载收敛（概览行在场）", |_, window, _| {
-            window.try_find(eid("tree-overview")).is_some()
+        Step::Act {
+            describe: "概览页左树按需重读内核（夹具懒播种后重读）",
+            action: Box::new(|studio, _, cx| {
+                let view = crate::scenarios::support::page_of(studio.read(cx), PageId::Overview);
+                let page = view
+                    .downcast::<forge_ui::pages::project::overview::OverviewPage>()
+                    .expect("概览页视图类型不符");
+                page.update(cx, forge_ui::pages::project::overview::OverviewPage::reload_tree);
+            }),
+        },
+        settle_when("左树重读收敛（夹具锚行在场）", move |_, window, _| {
+            window.try_find(eid(converge)).is_some()
         }),
         Step::Act {
             describe: "独立 Spec 列表展开更多（夹具超出默认窗口时）",
@@ -2992,7 +3055,7 @@ fn expand_standalone_zone() -> Vec<Step> {
 
 /// 简单入口场景的前置：展开独立 Spec 区 + 目标行收敛。
 fn expand_standalone_specs(spec_row: &'static str) -> Vec<Step> {
-    let mut steps = expand_standalone_zone();
+    let mut steps = expand_standalone_zone(spec_row);
     steps.push(settle_when("展开后目标独立 Spec 行在场", move |_, window, _| {
         window
             .try_find(eid(spec_row))
@@ -3015,7 +3078,6 @@ fn with_standalone_expand(spec_row: &'static str, tail: Vec<Step>) -> Vec<Step> 
     reason = "DAG 与泳道两相窗口断言一场景走完，拆分会散落同一批放量口径"
 )]
 fn expand_more_scenario() -> Scenario {
-    build_expand_fixture();
     let spec_row: &'static str = Box::leak(format!("tree-spec-{EXPAND_SLUG}").into_boxed_str());
     let dag_ids: Vec<String> = (1..=EXPAND_TASKS)
         .map(|index| format!("sd-w-{index:02}"))
@@ -3024,9 +3086,11 @@ fn expand_more_scenario() -> Scenario {
         name: "detail-expand-more",
         size: SIZE,
         ignored: false,
-        steps: with_standalone_expand(
-            spec_row,
-            vec![
+        steps: {
+            let mut steps = vec![fixture_act("生产写径构造列窗口夹具", &[], build_expand_fixture)];
+            steps.extend(with_standalone_expand(
+                spec_row,
+                vec![
             click("独立 Spec 行（左树真实入口）", by(spec_row)),
             Step::Settle {
                 describe: "切页到规格详情",
@@ -3138,14 +3202,15 @@ fn expand_more_scenario() -> Scenario {
                 );
             })),
             Step::Snapshot("detail-expand-more"),
-            ]),
+            ]));
+            steps
+        },
     }
 }
 
 /// detail-view-memo 场景（1600 宽取证）：切 KPI → 切视图 → 切回，已算
 /// (view, kpi_filter) 组合命中投影缓存不重算（计数不变），投影未变。
 fn view_memo_scenario() -> Scenario {
-    build_dag_fixture(MEMO_SLUG, "sd-mm");
     let spec_row: &'static str = Box::leak(format!("tree-spec-{MEMO_SLUG}").into_boxed_str());
     let baseline: &'static std::cell::Cell<usize> =
         Box::leak(Box::new(std::cell::Cell::new(0)));
@@ -3153,9 +3218,13 @@ fn view_memo_scenario() -> Scenario {
         name: "detail-view-memo",
         size: SIZE,
         ignored: false,
-        steps: with_standalone_expand(
-            spec_row,
-            vec![
+        steps: {
+            let mut steps = vec![fixture_act("生产写径构造视图备忘夹具", &[], || {
+                build_dag_fixture(MEMO_SLUG, "sd-mm");
+            })];
+            steps.extend(with_standalone_expand(
+                spec_row,
+                vec![
             click("独立 Spec 行（左树真实入口）", by(spec_row)),
             Step::Settle {
                 describe: "切页到规格详情",
@@ -3229,7 +3298,9 @@ fn view_memo_scenario() -> Scenario {
                 );
             })),
             Step::Snapshot("detail-view-memo"),
-            ]),
+            ]));
+            steps
+        },
     }
 }
 

@@ -1,9 +1,13 @@
 //! 走查场景共享辅助：仅收被两个及以上场景模块引用的步骤、状态访问与常量。
 
 use std::cell::Cell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
+use chrono::Utc;
+use forge_compose::open_forge_db;
+use forge_infra::ports::Clock;
 use forge_ui::Studio;
 use forge_ui::catalog;
 use forge_ui::diagrams::theme::DiagramTheme;
@@ -12,6 +16,14 @@ use forge_ui::integration_page::{IntegrationPage, RunAction};
 use forge_ui::pages::PageId;
 use forge_ui::skills_page::SkillsPage;
 use gpui_kit::test::TestWindowExt as _;
+
+struct ArchiveClock;
+
+impl Clock for ArchiveClock {
+    fn now(&self) -> chrono::DateTime<Utc> {
+        Utc::now()
+    }
+}
 
 use gpui_kit::{
     App, ElementId, InputEvent as _, Modifiers, MouseMoveEvent, Pixels, ScrollDelta, ScrollEvent,
@@ -385,6 +397,65 @@ pub(super) fn scenarios_on(page: PageId, scenarios: Vec<Scenario>) -> Vec<Scenar
 
 pub(super) fn click(control: &'static str, at: Anchor) -> Step {
     Step::Click { control, at }
+}
+
+/// 共享键（project_key = ""）是全场景共用树读面：先执行场景的树夹具累积、独立 Spec 区
+/// 全展开后挤占 roadmap 树区（bug cbfc59c2）——播种前把非 keep 树行挪入一次性归档键。
+/// 不走 DELETE：goals / docs / transitions 外键引用 spec 行且 transitions 禁删。
+pub(super) fn archive_shared_spec_tree(forge_root: &Path, keep: &[&str]) {
+    static ARCHIVE_SEQ: AtomicU64 = AtomicU64::new(0);
+    let conn = open_forge_db(forge_root, &ArchiveClock).expect("清场开库");
+    let guard = conn.lock().expect("连接锁");
+    let archive_key = format!(
+        "walk-done-{}-{}",
+        Utc::now().format("%Y%m%d%H%M%S%3f"),
+        ARCHIVE_SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+    let keep_clause = if keep.is_empty() {
+        String::new()
+    } else {
+        let quoted = keep
+            .iter()
+            .map(|slug| format!("'{slug}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(" AND slug NOT IN ({quoted})")
+    };
+    guard
+        .execute(
+            &format!(
+                "UPDATE spec_specs SET project_key = ?1
+                 WHERE project_key = ''{keep_clause}"
+            ),
+            [&archive_key],
+        )
+        .expect("归档共享 spec 行");
+    guard
+        .execute(
+            "UPDATE spec_roadmaps SET project_key = ?1 WHERE project_key = ''",
+            [&archive_key],
+        )
+        .expect("归档共享 roadmap 行");
+}
+
+/// 场景夹具统一懒播种：夹具一律进场景首个 Act——`scenarios::all()` 在
+/// FORGE_VISUAL_ONLY 过滤前装配全部场景，构造期播种会把所有场景的数据串进同一
+/// 临时库（bug cbfc59c2：sd/ov 夹具挤占 tree-rail 树区高度）。
+/// `keep` 是本场景依赖他场景夹具、不参与归档的 spec slug（如 detail-evidence-doc
+/// 复用 detail-evidence 的 EV 夹具）。
+pub(super) fn fixture_act(
+    describe: &'static str,
+    keep: &'static [&'static str],
+    build: impl Fn() + 'static,
+) -> Step {
+    Step::Act {
+        describe,
+        action: Box::new(move |_, _, _| {
+            let home = catalog::forge_home();
+            archive_shared_spec_tree(&home, keep);
+            build();
+        }),
+    }
 }
 
 /// 前一弹窗实例关闭动画期间仍在元素树里，同名 id 会双实例并存在：
