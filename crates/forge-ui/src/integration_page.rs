@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 use forge_agents::install::{InstallError, InstallRequest};
 use forge_agents::{AGENTS, AgentDefinition, EXPERTS, SKILLS, Scope, agents_dir, expert_file};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
@@ -736,16 +735,21 @@ impl IntegrationPage {
                         .child(div().text_size(px(12.)).child(busy_note))
                         .child(confirm_entry_list(cx, &entries)),
                 )
-                .footer(
-                    DialogFooter::new()
-                        .gap_2()
-                        .child(DialogClose::new().child(
-                            Button::new("dialog-cancel").small().label("取消"),
-                        ))
-                        .child(DialogAction::new().child(
-                            Button::new(ok_id).primary().small().label(ok_label),
-                        )),
-                )
+                .footer(widgets::dialog_footer_buttons(
+                    "dialog-cancel",
+                    ok_id,
+                    ok_label,
+                    Button::primary,
+                    {
+                        let page = page.clone();
+                        let agent_ix = agent_ix;
+                        let uninstall = uninstall;
+                        move |_, _, cx| {
+                            let _ =
+                                page.update(cx, |page, cx| page.begin_run(agent_ix, uninstall, cx));
+                        }
+                    },
+                ))
                 .on_ok({
                     let page = page.clone();
                     move |_, _, cx| {
