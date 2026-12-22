@@ -44,11 +44,12 @@ use crate::common::widgets::{
     tier_chip,
 };
 use crate::common::wire::{
-    NodeClickHandler, RowClickHandler, TreeRailModel, TreeRailState, WireCanvasState,
+    NODE_BATCH, NodeClickHandler, RowClickHandler, TreeRailModel, TreeRailState, WireCanvasState,
+    expanded_limit,
 };
 use crate::pages::project::detail_data::{
-    AcLinkWire, DagWire, DetailLoadFailure, KpiKind, ac_link_wire, dag_task_wire, filtered_tasks,
-    load_spec_detail, origin_line, swimlane_columns,
+    AcLinkWire, DagWire, DetailLoadFailure, KpiKind, ProjectionCache, ViewProjection, ac_link_wire,
+    dag_task_wire, load_spec_detail, origin_line,
 };
 use crate::pages::project::ledger_data::{BugDetailCache, new_detail_cache, open_bug};
 use crate::pages::project::overview::{DecisionWrite, SharedDecisionWrite, WriteFailure};
@@ -124,8 +125,10 @@ pub struct SpecDetailPage {
     load_failure: Option<DetailLoadFailure>,
     view: SpecView,
     kpi_filter: Option<KpiKind>,
-    /// 按 (view, kpi_filter) 记忆的过滤投影（architecture §3；2.9 收口消费）。
-    projection: Option<(Option<KpiKind>, Vec<TaskCard>)>,
+    /// 按 (view, kpi_filter) 记忆的投影缓存：同键二次取用不重算（architecture §3）。
+    projection_cache: ProjectionCache,
+    projection: Option<ViewProjection>,
+    swim_limit: usize,
     /// 连线 / DAG 共用悬浮锚点（切视图时清空）。
     hover_anchor: Option<NodeId>,
     /// AC 连线画布（ui-usage §3.1）：二分布局模式，详情卡装载后装配。
@@ -136,8 +139,6 @@ pub struct SpecDetailPage {
     dag_wire: Option<Entity<WireCanvasState>>,
     /// DAG 任务节点 NodeId → 任务标识（节点点击写弹窗目标）。
     dag_task_ids: HashMap<NodeId, String>,
-    /// 泳道四列投影：KPI 过滤后的任务集算一次并缓存（ui-usage §3.4）。
-    swimlane: Option<[Vec<TaskCard>; 4]>,
     /// 任务详情弹窗目标（节点点击写 state，2.8 装载并开窗）。
     task_dialog_target: Option<String>,
     /// 任务详情弹窗 state（1.1 读面缓存，点开按需 1 次，同任务不重拉）。
@@ -483,7 +484,8 @@ impl SpecDetailPage {
                 };
                 page.spec = spec;
                 page.load_failure = failure;
-                page.reproject();
+                page.projection_cache.clear();
+                page.sync_projection();
                 page.sync_wire(cx);
                 page.sync_dag(cx);
                 cx.notify();
@@ -518,16 +520,23 @@ impl SpecDetailPage {
     pub fn filtered(&self) -> &[TaskCard] {
         self.projection
             .as_ref()
-            .map_or(&[], |(_, tasks)| tasks.as_slice())
+            .map_or(&[], |projection| projection.tasks.as_slice())
     }
 
-    /// 视图切换：清悬浮锚点（连线 / DAG 共用）。
+    /// 投影缓存累计计算次数（同键二次取用计算次数 0 的走查读数）。
+    #[must_use]
+    pub fn projection_computes(&self) -> usize {
+        self.projection_cache.computes()
+    }
+
+    /// 视图切换：清悬浮锚点（连线 / DAG 共用）+ 同步当前键投影。
     pub fn set_view(&mut self, view: SpecView, cx: &mut Context<Self>) {
         if self.view == view {
             return;
         }
         self.view = view;
         self.hover_anchor = None;
+        self.sync_projection();
         cx.notify();
     }
 
@@ -541,20 +550,17 @@ impl SpecDetailPage {
             return;
         }
         self.kpi_filter = next;
-        self.reproject();
+        self.sync_projection();
         cx.notify();
     }
 
-    /// 过滤投影重算：只在游标变化时重算（同值短路，不重读库）。
-    fn reproject(&mut self) {
-        self.projection = self
-            .spec
-            .as_ref()
-            .map(|card| (self.kpi_filter, filtered_tasks(self.kpi_filter, card)));
-        self.swimlane = self
-            .projection
-            .as_ref()
-            .map(|(_, tasks)| swimlane_columns(tasks));
+    /// 当前键投影同步：命中缓存不重算（未算键才算一次并计数）。
+    fn sync_projection(&mut self) {
+        self.projection = self.spec.as_ref().map(|card| {
+            self.projection_cache
+                .get(self.view, self.kpi_filter, card)
+                .clone()
+        });
     }
 
     /// AC 连线画布装配：详情卡 → 二分模型 + Kinship 父链（兄弟 = 同 AC 其它任务）；
@@ -638,10 +644,29 @@ impl SpecDetailPage {
         }
     }
 
-    /// 泳道四列投影（随 KPI 过滤投影同缓存）。
+    /// 泳道四列投影（随 (view, kpi_filter) 投影缓存）。
     #[must_use]
     pub fn swimlane(&self) -> Option<&[Vec<TaskCard>; 4]> {
-        self.swimlane.as_ref()
+        self.projection
+            .as_ref()
+            .map(|projection| &projection.swimlane)
+    }
+
+    #[must_use]
+    pub fn swim_limit(&self) -> usize {
+        self.swim_limit
+    }
+
+    /// 泳道「展开更多」：点一次逐批放量一批（上限 = 最长列）。
+    pub fn expand_swimlane(&mut self, cx: &mut Context<Self>) {
+        let longest = self.projection.as_ref().map_or(0, |projection| {
+            projection.swimlane.iter().map(Vec::len).max().unwrap_or(0)
+        });
+        let next = expanded_limit(self.swim_limit, longest);
+        if next != self.swim_limit {
+            self.swim_limit = next;
+            cx.notify();
+        }
     }
 
     /// 任务详情弹窗目标（节点点击写 state，2.8 装载并开窗）。
@@ -1136,10 +1161,13 @@ const SWIM_LANE_TITLES: [&str; 4] = ["待开始", "进行中", "阻塞", "已完
 /// 泳道视图（ui-usage §3.4）：容器间距 8、padding 12×14，列容器灰底圆角 7
 /// 内边距 8、列头名称 + 计数；卡片 = 简版 NodeCard（9×11、圆角 8：id 等宽 +
 /// 标题，无状态 pill、无专家 / 提交行），点击写任务详情弹窗目标（2.8 实现）。
+/// 列窗口：各列默认渲染前 `limit` 张卡，超出时窗口头「展开更多」逐批放量
+/// （wire::NODE_BATCH / expanded_limit，同 DAG 列窗口口径）。
 fn swimlane_body(
     cx: &App,
     page: &WeakEntity<SpecDetailPage>,
     lanes: Option<&[Vec<TaskCard>; 4]>,
+    limit: usize,
 ) -> AnyElement {
     let theme = cx.theme();
     let Some(lanes) = lanes else {
@@ -1180,18 +1208,56 @@ fn swimlane_body(
                             .child(lane.len().to_string()),
                     ),
             )
-            .children(lane.iter().map(|task| swim_card(task, &page, theme)))
+            .children(
+                lane.iter()
+                    .take(limit)
+                    .map(|task| swim_card(task, &page, theme)),
+            )
     });
-    h_flex()
+    let total: usize = lanes.iter().map(Vec::len).sum();
+    let shown: usize = lanes.iter().map(|lane| lane.len().min(limit)).sum();
+    let mut body = h_flex()
         .id("sd-view-swimlane")
         .test_support()
         .w_full()
-        .items_start()
+        .flex_col()
         .gap(px(8.))
         .py(px(12.))
         .px(px(14.))
-        .children(columns)
-        .into_any_element()
+        .child(
+            h_flex()
+                .w_full()
+                .items_start()
+                .gap(px(8.))
+                .children(columns),
+        );
+    if total > shown {
+        body = body.child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(theme.muted_foreground)
+                        .child(format!("共 {total} 张卡，已显示 {shown}")),
+                )
+                .child(
+                    Button::new("sd-swim-more")
+                        .ghost()
+                        .xsmall()
+                        .label(format!("展开更多（还有 {} 个）", total - shown))
+                        .on_click({
+                            let page = page.clone();
+                            move |_, _, cx| {
+                                page.update(cx, SpecDetailPage::expand_swimlane).ok();
+                            }
+                        }),
+                ),
+        );
+    }
+    body.into_any_element()
 }
 
 /// 简版 NodeCard：id 等宽 + 标题，无状态 pill、无专家 / 提交行（ui-usage §3.4）。
@@ -2157,7 +2223,7 @@ impl Render for SpecDetailPage {
                             evidence_body(cx, &page, card.as_ref())
                         }
                         (SpecView::Swimlane, _, _) => {
-                            swimlane_body(cx, &page, self.swimlane.as_ref())
+                            swimlane_body(cx, &page, self.swimlane(), self.swim_limit)
                         }
                         (view, _, _) => view_body(cx, view),
                     }),
@@ -2189,6 +2255,8 @@ impl Render for SpecDetailPage {
             .flex_1()
             .min_w_0()
             .min_h_0()
+            // 三栏交叉轴显式拉伸：画布列高度随视口约束，内容超高走内滚而不被居中推出视口。
+            .items_stretch()
             .bg(theme.background)
             .child(self.rail.clone())
             .child(canvas)
@@ -2253,13 +2321,14 @@ pub fn build(
             load_failure: None,
             view,
             kpi_filter: None,
+            projection_cache: ProjectionCache::default(),
             projection: None,
+            swim_limit: NODE_BATCH,
             hover_anchor: None,
             wire: None,
             wire_task_ids: HashMap::new(),
             dag_wire: None,
             dag_task_ids: HashMap::new(),
-            swimlane: None,
             task_dialog_target: None,
             task_dialog: TaskDialogState::default(),
             task_dialog_loaded: None,

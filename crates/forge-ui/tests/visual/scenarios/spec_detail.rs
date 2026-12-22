@@ -34,7 +34,9 @@ use forge_ui::pages::project::spec_detail::SpecDetailPage;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, ElementId, Pixels, SharedString, Size, Window, px};
 
-use crate::harness::{Anchor, Expect, Scenario, Step, expect_pixel, segment, settle_when};
+use crate::harness::{
+    Anchor, Expect, Scenario, Step, click as click_at, expect_pixel, segment, settle_when,
+};
 use crate::scenarios::support::{click, find_last};
 
 const SIZE: Size<Pixels> = Size {
@@ -64,6 +66,11 @@ const DAG_SLUG: &str = "sd-dag";
 const DAG_HOVER_SLUG: &str = "sd-dag-h";
 
 const SWIM_SLUG: &str = "sd-swim";
+
+const EXPAND_SLUG: &str = "sd-expand";
+const EXPAND_TASKS: usize = 25;
+
+const MEMO_SLUG: &str = "sd-memo";
 
 const EV_SLUG: &str = "sd-ev";
 const EV_DOC_SLUG: &str = "sd-ev-doc";
@@ -317,6 +324,11 @@ fn eid_dyn(text: impl Into<SharedString>) -> ElementId {
     ElementId::from(text.into())
 }
 
+/// 泳道卡元素 id：`sd-swim-card-{local_id}`。
+fn swim_card(local_id: &str) -> ElementId {
+    eid_dyn(SharedString::from(format!("sd-swim-card-{local_id}")))
+}
+
 fn by(name: &'static str) -> Anchor {
     Anchor::By(eid(name))
 }
@@ -376,7 +388,9 @@ fn head_scenario() -> Scenario {
         name: "detail-head",
         size: SIZE,
         ignored: false,
-        steps: vec![
+        steps: {
+            let mut steps = expand_standalone_zone();
+            steps.extend(vec![
             click("路线图展开箭头", by(caret_roadmap)),
             settle_when("里程碑行出现", move |_, window, _| {
                 window.try_find(eid(caret_milestone)).is_some()
@@ -439,7 +453,9 @@ fn head_scenario() -> Scenario {
                 );
             })),
             Step::Snapshot("detail-head"),
-        ],
+            ]);
+            steps
+        },
     }
 }
 
@@ -451,7 +467,9 @@ fn kpi_scenario() -> Scenario {
         name: "detail-kpi-active",
         size: SIZE,
         ignored: false,
-        steps: vec![
+        steps: {
+            let mut steps = expand_standalone_specs(spec_row);
+            steps.extend(vec![
             click("独立 Spec 行（左树真实入口）", by(spec_row)),
             Step::Settle {
                 describe: "切页到规格详情",
@@ -506,7 +524,9 @@ fn kpi_scenario() -> Scenario {
                 assert!(!underline_visible(window), "清筛选后下划线应消失");
             })),
             Step::Snapshot("detail-kpi-active-cleared"),
-        ],
+            ]);
+            steps
+        },
     }
 }
 
@@ -690,7 +710,9 @@ fn aclink_scenario() -> Scenario {
         name: "detail-aclink",
         size: SIZE,
         ignored: false,
-        steps: vec![
+        steps: {
+            let mut steps = expand_standalone_specs(spec_row);
+            steps.extend(vec![
             click("独立 Spec 行（左树真实入口）", by(spec_row)),
             Step::Settle {
                 describe: "切页到规格详情",
@@ -789,7 +811,9 @@ fn aclink_scenario() -> Scenario {
                 );
             })),
             Step::Snapshot("detail-aclink"),
-        ],
+            ]);
+            steps
+        },
     }
 }
 
@@ -808,7 +832,9 @@ fn aclink_hover_scenario() -> Scenario {
         name: "detail-aclink-hover",
         size: SIZE,
         ignored: false,
-        steps: vec![
+        steps: {
+            let mut steps = expand_standalone_specs(spec_row);
+            steps.extend(vec![
             click("独立 Spec 行（左树真实入口）", by(spec_row)),
             Step::Settle {
                 describe: "切页到规格详情",
@@ -834,7 +860,9 @@ fn aclink_hover_scenario() -> Scenario {
                 }),
             },
             Step::Snapshot("detail-aclink-hover"),
-        ],
+            ]);
+            steps
+        },
     }
 }
 
@@ -998,7 +1026,9 @@ fn dag_scenario() -> Scenario {
         name: "detail-dag",
         size: SIZE,
         ignored: false,
-        steps: vec![
+        steps: {
+            let mut steps = expand_standalone_specs(spec_row);
+            steps.extend(vec![
             click("独立 Spec 行（左树真实入口）", by(spec_row)),
             Step::Settle {
                 describe: "切页到规格详情",
@@ -1100,7 +1130,9 @@ fn dag_scenario() -> Scenario {
                 );
             })),
             Step::Snapshot("detail-dag"),
-        ],
+            ]);
+            steps
+        },
     }
 }
 
@@ -1113,7 +1145,9 @@ fn dag_hover_scenario() -> Scenario {
         name: "detail-dag-hover",
         size: SIZE,
         ignored: false,
-        steps: vec![
+        steps: {
+            let mut steps = expand_standalone_specs(spec_row);
+            steps.extend(vec![
             click("独立 Spec 行（左树真实入口）", by(spec_row)),
             Step::Settle {
                 describe: "切页到规格详情",
@@ -1168,7 +1202,9 @@ fn dag_hover_scenario() -> Scenario {
                 }),
             },
             Step::Snapshot("detail-dag-hover"),
-        ],
+            ]);
+            steps
+        },
     }
 }
 
@@ -1259,7 +1295,9 @@ fn swimlane_scenario() -> Scenario {
         name: "detail-swimlane",
         size: SIZE,
         ignored: false,
-        steps: vec![
+        steps: {
+            let mut steps = expand_standalone_specs(spec_row);
+            steps.extend(vec![
             click("独立 Spec 行（左树真实入口）", by(spec_row)),
             Step::Settle {
                 describe: "切页到规格详情",
@@ -1361,7 +1399,9 @@ fn swimlane_scenario() -> Scenario {
                 assert_eq!(target, done.id, "弹窗目标应为该卡对应的内核任务标识");
             })),
             Step::Snapshot("detail-swimlane"),
-        ],
+            ]);
+            steps
+        },
     }
 }
 
@@ -1614,7 +1654,8 @@ const EV_DOT_AMBER: (u8, u8, u8) = (0xd9, 0x77, 0x06);
 /// 进入 AC 证据视图（分段点击 + 视图态与 Goal 块收敛）。
 fn enter_evidence_view(slug: &str) -> Vec<Step> {
     let spec_row: &'static str = Box::leak(format!("tree-spec-{slug}").into_boxed_str());
-    vec![
+    let mut steps = expand_standalone_specs(spec_row);
+    steps.extend(vec![
         click("独立 Spec 行（左树真实入口）", by(spec_row)),
         Step::Settle {
             describe: "切页到规格详情",
@@ -1629,7 +1670,8 @@ fn enter_evidence_view(slug: &str) -> Vec<Step> {
                     && window.try_find(eid("sd-ev-goal-0")).is_some()
             }),
         },
-    ]
+    ]);
+    steps
 }
 
 /// detail-evidence 场景（1600 宽取证）：Goal 分块、AC 行状态点（达标绿 /
@@ -1847,7 +1889,9 @@ fn bugs_scenario() -> Scenario {
         name: "detail-bugs",
         size: SIZE,
         ignored: false,
-        steps: vec![
+        steps: {
+            let mut steps = expand_standalone_specs(spec_row);
+            steps.extend(vec![
             click("独立 Spec 行（左树真实入口）", by(spec_row)),
             Step::Settle {
                 describe: "切页到规格详情",
@@ -1926,7 +1970,9 @@ fn bugs_scenario() -> Scenario {
                 );
             })),
             Step::Snapshot("detail-bugs"),
-        ],
+            ]);
+            steps
+        },
     }
 }
 
@@ -1984,7 +2030,9 @@ fn history_scenario() -> Scenario {
         name: "detail-history",
         size: SIZE,
         ignored: false,
-        steps: vec![
+        steps: {
+            let mut steps = expand_standalone_specs(spec_row);
+            steps.extend(vec![
             click("独立 Spec 行（左树真实入口）", by(spec_row)),
             Step::Settle {
                 describe: "切页到规格详情",
@@ -2029,7 +2077,9 @@ fn history_scenario() -> Scenario {
                 }
             })),
             Step::Snapshot("detail-history"),
-        ],
+            ]);
+            steps
+        },
     }
 }
 
@@ -2157,7 +2207,9 @@ fn inspector_scenario() -> Scenario {
         name: "detail-inspector",
         size: SIZE,
         ignored: false,
-        steps: vec![
+        steps: {
+            let mut steps = expand_standalone_zone();
+            steps.extend(vec![
             click("路线图展开箭头", by(caret_roadmap)),
             settle_when("里程碑行出现", move |_, window, _| {
                 window.try_find(eid(caret_milestone)).is_some()
@@ -2264,7 +2316,9 @@ fn inspector_scenario() -> Scenario {
                 }),
             },
             Step::Snapshot("detail-inspector-doc"),
-        ],
+            ]);
+            steps
+        },
     }
 }
 
@@ -2582,7 +2636,8 @@ const TASK_DLG_SECTION_KEYS: [&str; 9] = [
 fn open_task_dialog_steps(spec_slug: &'static str, card_local_id: &'static str) -> Vec<Step> {
     let spec_row: &'static str = Box::leak(format!("tree-spec-{spec_slug}").into_boxed_str());
     let swim_card: &'static str = Box::leak(format!("sd-swim-card-{card_local_id}").into_boxed_str());
-    vec![
+    let mut steps = expand_standalone_specs(spec_row);
+    steps.extend(vec![
         click("独立 Spec 行（左树真实入口）", by(spec_row)),
         Step::Settle {
             describe: "切页到规格详情",
@@ -2620,7 +2675,8 @@ fn open_task_dialog_steps(spec_slug: &'static str, card_local_id: &'static str) 
                 }),
             }
         },
-    ]
+    ]);
+    steps
 }
 
 /// detail-task-dialog 场景（1600 宽取证）：宽 800 头部（slug#local_id + 状态 pill +
@@ -2825,6 +2881,358 @@ fn task_dialog_partial_scenario() -> Scenario {
     }
 }
 
+/// 列窗口夹具 spec：{EXPAND_TASKS} 个链式任务全部 completed（> wire::NODE_BATCH），
+/// DAG 与泳道「已完成」列都超出默认 20 个的窗口。
+fn build_expand_fixture() {
+    let home = catalog::forge_home();
+    crate::project_seed::seed_project_row(&home, "p-sd-expand", PROJECT_KEY, "列窗口走查项目");
+    let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
+    let specs = SpecService::from_shared(Arc::clone(&conn));
+    let writer = FsDocWriter {
+        project_root: home.join("project"),
+    };
+    specs
+        .create_spec(
+            &CreateSpecInput {
+                project_key: PROJECT_KEY.to_owned(),
+                slug: EXPAND_SLUG.to_owned(),
+                title: "走查列窗口规格".to_owned(),
+                tiers: Some(vec!["chore".to_owned()]),
+                goals: vec![GoalInput {
+                    title: "G1".to_owned(),
+                    brief: None,
+                    acs: vec![ACLINK_AC_ONE.to_owned()],
+                }],
+                doc_rel_path: None,
+                doc_content: None,
+                milestone_id: None,
+            },
+            &writer,
+            WallClock.now(),
+        )
+        .expect("建列窗口走查 spec");
+    let ac_json: &'static str = Box::leak(format!("[\"{ACLINK_AC_ONE}\"]").into_boxed_str());
+    let local_ids: Vec<&'static str> = (1..=EXPAND_TASKS)
+        .map(|index| -> &'static str { &*Box::leak(format!("sd-w-{index:02}").into_boxed_str()) })
+        .collect();
+    let items: Vec<BatchAddTaskItem> = (0..EXPAND_TASKS)
+        .map(|index| BatchAddTaskItem {
+            local_id: local_ids[index],
+            title: Box::leak(format!("列窗口任务 {}", index + 1).into_boxed_str()),
+            brief: None,
+            acceptance_criteria_json: Some(ac_json),
+            priority: None,
+            tiers_json: Some(r#"["chore"]"#),
+            scope_json: None,
+            context_json: None,
+            depends_on: if index == 0 {
+                &[]
+            } else {
+                Box::leak(vec![local_ids[index - 1]].into_boxed_slice())
+            },
+            before: &[],
+        })
+        .collect();
+    {
+        let guard = conn.lock().expect("连接锁");
+        batch_add_tasks(
+            &guard,
+            &WallClock,
+            &BatchAddTasksInput {
+                project_key: PROJECT_KEY,
+                slug: EXPAND_SLUG,
+                spec_tiers: None,
+                tasks: &items,
+            },
+        )
+        .expect("建列窗口走查任务");
+    }
+    for local_id in &local_ids {
+        let guard = conn.lock().expect("连接锁");
+        let task_id = guard
+            .prepare("SELECT id FROM task_tasks WHERE project_key = ?1 AND slug = ?2 AND local_id = ?3")
+            .and_then(|mut statement| {
+                statement.query_row([PROJECT_KEY, EXPAND_SLUG, local_id], |row| {
+                    row.get::<_, String>(0)
+                })
+            })
+            .unwrap_or_else(|error| panic!("查列窗口任务 {local_id} 失败：{error}"));
+        transition_human(
+            &guard,
+            &WallClock,
+            &TransitionInput {
+                project_key: PROJECT_KEY,
+                task_id: &task_id,
+                to_status: TaskStatus::Completed,
+                reason: "列窗口走查任务流转",
+            },
+            AuditActor::Core,
+        )
+        .unwrap_or_else(|error| panic!("流转列窗口任务 {local_id} 失败：{error}"));
+    }
+}
+
+/// 独立 Spec 列表默认只列前 5 行（wire::child_window）：夹具名靠后的场景先等
+/// 左树装载收敛、再点「展开更多」全展开（按钮缺席 = 未超出窗口，跳过）。
+fn expand_standalone_zone() -> Vec<Step> {
+    vec![
+        settle_when("左树装载收敛（概览行在场）", |_, window, _| {
+            window.try_find(eid("tree-overview")).is_some()
+        }),
+        Step::Act {
+            describe: "独立 Spec 列表展开更多（夹具超出默认窗口时）",
+            action: Box::new(|_, window, cx| {
+                if window.try_find(eid("tree-more-standalone")).is_some() {
+                    click_at(window, &by("tree-more-standalone"), cx);
+                }
+            }),
+        },
+    ]
+}
+
+/// 简单入口场景的前置：展开独立 Spec 区 + 目标行收敛。
+fn expand_standalone_specs(spec_row: &'static str) -> Vec<Step> {
+    let mut steps = expand_standalone_zone();
+    steps.push(settle_when("展开后目标独立 Spec 行在场", move |_, window, _| {
+        window
+            .try_find(eid(spec_row))
+            .is_some_and(|element| element.visible())
+    }));
+    steps
+}
+
+/// 场景步序前置：左树独立 Spec 区展开 + 目标行收敛，再接场景本体。
+fn with_standalone_expand(spec_row: &'static str, tail: Vec<Step>) -> Vec<Step> {
+    let mut steps = expand_standalone_specs(spec_row);
+    steps.extend(tail);
+    steps
+}
+
+/// detail-expand-more 场景（1600 宽取证）：DAG 与泳道默认渲染前 20 个节点 +
+/// 「展开更多」按钮，点击后逐批放量一批。
+#[expect(
+    clippy::too_many_lines,
+    reason = "DAG 与泳道两相窗口断言一场景走完，拆分会散落同一批放量口径"
+)]
+fn expand_more_scenario() -> Scenario {
+    build_expand_fixture();
+    let spec_row: &'static str = Box::leak(format!("tree-spec-{EXPAND_SLUG}").into_boxed_str());
+    let dag_ids: Vec<String> = (1..=EXPAND_TASKS)
+        .map(|index| format!("sd-w-{index:02}"))
+        .collect();
+    Scenario {
+        name: "detail-expand-more",
+        size: SIZE,
+        ignored: false,
+        steps: with_standalone_expand(
+            spec_row,
+            vec![
+            click("独立 Spec 行（左树真实入口）", by(spec_row)),
+            Step::Settle {
+                describe: "切页到规格详情",
+                until: Box::new(|studio, _, _| studio.current_page() == PageId::SpecDetail),
+            },
+            settle_detail_loaded(),
+            click("分段：DAG", segment("sd-view-seg", 2)),
+            Step::Settle {
+                describe: "DAG 视图收敛且窗口头「展开更多」在场（25 超出 20）",
+                until: Box::new(|studio, window, cx| {
+                    page_of(studio).read(cx).view() == forge_ui::pages::SpecView::Dag
+                        && window
+                            .try_find(eid("wire-more"))
+                            .is_some_and(|element| element.visible())
+                }),
+            },
+            Step::ExpectState(Box::new(move |studio, window, cx| {
+                // 默认窗口：装配序前 20 个节点装配（画布内滚动不要求入视口），后 5 个不渲染。
+                for (index, local_id) in dag_ids.iter().enumerate() {
+                    let element = window.try_find(dag_node_eid_of(studio, cx, local_id));
+                    if index < 20 {
+                        assert!(
+                            element.is_some(),
+                            "窗口内 DAG 节点 {local_id} 应在场"
+                        );
+                    } else {
+                        assert!(
+                            element.is_none(),
+                            "窗口外 DAG 节点 {local_id} 不应渲染"
+                        );
+                    }
+                }
+            })),
+            click("展开更多（DAG 列窗口放量一批）", by("wire-more")),
+            Step::Settle {
+                describe: "放量一批后末位节点收敛",
+                until: Box::new(|studio, window, cx| {
+                    window
+                        .try_find(dag_node_eid_of(studio, cx, "sd-w-25"))
+                        .is_some()
+                }),
+            },
+            Step::ExpectState(Box::new(|studio, window, cx| {
+                assert!(
+                    window.try_find(eid("wire-more")).is_none(),
+                    "全量 25 个已显示，「展开更多」不应再渲染"
+                );
+                for index in 21..=EXPAND_TASKS {
+                    let local_id = format!("sd-w-{index:02}");
+                    assert!(
+                        window.try_find(dag_node_eid_of(studio, cx, &local_id)).is_some(),
+                        "放量后节点 {local_id} 应在场"
+                    );
+                }
+            })),
+            click("分段：泳道", segment("sd-view-seg", 3)),
+            Step::Settle {
+                describe: "泳道视图收敛（已完成列 25 张卡超出窗口）",
+                until: Box::new(|studio, _, cx| {
+                    page_of(studio).read(cx).view() == forge_ui::pages::SpecView::Swimlane
+                }),
+            },
+            // 「展开更多」在泳道列尾部（折叠线以下收不到点击）：先滚到底再点。
+            Step::Scroll {
+                control: "画布滚到泳道尾部",
+                at: Anchor::By(eid("sd-canvas")),
+                delta: gpui_kit::point(px(0.), px(-2000.)),
+            },
+            Step::Settle {
+                describe: "泳道窗口头「展开更多」滚入视口",
+                until: Box::new(|_, window, _| {
+                    window
+                        .try_find(eid("sd-swim-more"))
+                        .is_some_and(|element| element.visible())
+                }),
+            },
+            Step::ExpectState(Box::new(|studio, window, cx| {
+                assert_eq!(
+                    page_of(studio).read(cx).swim_limit(),
+                    20,
+                    "泳道列窗口默认上限 = wire::NODE_BATCH"
+                );
+                for index in 1..=EXPAND_TASKS {
+                    let local_id = format!("sd-w-{index:02}");
+                    let element = window.try_find(swim_card(&local_id));
+                    if index <= 20 {
+                        assert!(element.is_some(), "窗口内泳道卡 {local_id} 应在场");
+                    } else {
+                        assert!(element.is_none(), "窗口外泳道卡 {local_id} 不应渲染");
+                    }
+                }
+            })),
+            click("展开更多（泳道列窗口放量一批）", by("sd-swim-more")),
+            Step::Settle {
+                describe: "泳道放量一批后末位卡收敛",
+                until: Box::new(|_studio, window, _cx| {
+                    window.try_find(eid_dyn("sd-swim-card-sd-w-25")).is_some()
+                }),
+            },
+            Step::ExpectState(Box::new(|studio, window, cx| {
+                assert_eq!(
+                    page_of(studio).read(cx).swim_limit(),
+                    25,
+                    "点一次放量一批且不超过列内总量（expanded_limit）"
+                );
+                assert!(
+                    window.try_find(eid("sd-swim-more")).is_none(),
+                    "全量已显示，泳道「展开更多」不应再渲染"
+                );
+            })),
+            Step::Snapshot("detail-expand-more"),
+            ]),
+    }
+}
+
+/// detail-view-memo 场景（1600 宽取证）：切 KPI → 切视图 → 切回，已算
+/// (view, kpi_filter) 组合命中投影缓存不重算（计数不变），投影未变。
+fn view_memo_scenario() -> Scenario {
+    build_dag_fixture(MEMO_SLUG, "sd-mm");
+    let spec_row: &'static str = Box::leak(format!("tree-spec-{MEMO_SLUG}").into_boxed_str());
+    let baseline: &'static std::cell::Cell<usize> =
+        Box::leak(Box::new(std::cell::Cell::new(0)));
+    Scenario {
+        name: "detail-view-memo",
+        size: SIZE,
+        ignored: false,
+        steps: with_standalone_expand(
+            spec_row,
+            vec![
+            click("独立 Spec 行（左树真实入口）", by(spec_row)),
+            Step::Settle {
+                describe: "切页到规格详情",
+                until: Box::new(|studio, _, _| studio.current_page() == PageId::SpecDetail),
+            },
+            settle_detail_loaded(),
+            Step::ExpectState(Box::new(|studio, _, cx| {
+                let computes = page_of(studio).read(cx).projection_computes();
+                assert!(computes >= 1, "装载后首算一次");
+                baseline.set(computes);
+            })),
+            click("KPI 格：已完成", by("sd-kpi-done")),
+            settle_when("筛选收敛到已完成投影", |studio, _, cx| {
+                page_of(studio).read(cx).kpi_filter() == Some(KpiKind::Done)
+            }),
+            Step::ExpectState(Box::new(|studio, _, cx| {
+                let page = page_of(studio);
+                let page = page.read(cx);
+                assert_eq!(
+                    page.projection_computes(),
+                    baseline.get() + 1,
+                    "新组合 (AC 连线, 已完成) 只算一次"
+                );
+                let filtered: Vec<&str> = page
+                    .filtered()
+                    .iter()
+                    .map(|task| task.local_id.as_str())
+                    .collect();
+                assert_eq!(filtered, vec!["sd-mm-a", "sd-mm-b"], "已完成投影口径");
+            })),
+            click("分段：DAG", segment("sd-view-seg", 2)),
+            Step::Settle {
+                describe: "切到 DAG 视图",
+                until: Box::new(|studio, _, cx| {
+                    page_of(studio).read(cx).view() == forge_ui::pages::SpecView::Dag
+                }),
+            },
+            Step::ExpectState(Box::new(|studio, _, cx| {
+                assert_eq!(
+                    page_of(studio).read(cx).projection_computes(),
+                    baseline.get() + 2,
+                    "新组合 (DAG, 已完成) 只算一次"
+                );
+            })),
+            click("分段：AC 连线", segment("sd-view-seg", 0)),
+            Step::Settle {
+                describe: "切回 AC 连线（筛选保持已完成）",
+                until: Box::new(|studio, _, cx| {
+                    let page = page_of(studio).read(cx);
+                    page.view() == forge_ui::pages::SpecView::AcLink
+                        && page.kpi_filter() == Some(KpiKind::Done)
+                }),
+            },
+            Step::ExpectState(Box::new(|studio, _, cx| {
+                let page = page_of(studio);
+                let page = page.read(cx);
+                assert_eq!(
+                    page.projection_computes(),
+                    baseline.get() + 2,
+                    "切回已算组合 (AC 连线, 已完成) 计算次数 0"
+                );
+                let filtered: Vec<&str> = page
+                    .filtered()
+                    .iter()
+                    .map(|task| task.local_id.as_str())
+                    .collect();
+                assert_eq!(
+                    filtered,
+                    vec!["sd-mm-a", "sd-mm-b"],
+                    "切回后投影未变"
+                );
+            })),
+            Step::Snapshot("detail-view-memo"),
+            ]),
+    }
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![
         head_scenario(),
@@ -2834,6 +3242,8 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         dag_scenario(),
         dag_hover_scenario(),
         swimlane_scenario(),
+        expand_more_scenario(),
+        view_memo_scenario(),
         evidence_scenario(),
         evidence_doc_scenario(),
         bugs_scenario(),

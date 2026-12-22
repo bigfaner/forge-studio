@@ -11,6 +11,7 @@ use forge_dispatch::studio_read::{
 use crate::common::highlight::{EdgeStatus, Kinship, NodeId};
 use crate::common::widgets::PillVariant;
 use crate::common::wire::{WireEdge, WireModel, WireNode};
+use crate::pages::SpecView;
 use crate::studio_read::{ReadDiagSink, SharedReader, report_degraded};
 
 /// 读面装配失败（typed 码 + 明细）：页面渲染「读取失败，请重试」兜底态，
@@ -22,7 +23,7 @@ pub struct DetailLoadFailure {
 }
 
 /// KPI 筛选格：任务总数 = `None`（全部任务投影），四格各对应一种过滤。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum KpiKind {
     Done,
     Running,
@@ -309,7 +310,7 @@ pub fn ac_link_wire(card: &SpecDetailCard) -> AcLinkWire {
 
 /// DAG 读面模型（ui-usage §3.3）：节点 = 任务卡（id + 状态 pill / 标题 /
 /// 专家 · 提交），边 = 前置（`TaskCard.deps`）→ 后继。
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct DagWire {
     pub model: WireModel,
     /// 任务节点 NodeId → 任务标识：节点点击写任务详情弹窗目标。
@@ -395,6 +396,60 @@ pub fn dag_task_wire(card: &SpecDetailCard) -> DagWire {
         }
     }
     DagWire { model, task_ids }
+}
+
+/// (view, kpi_filter) 键下的视图投影：过滤任务集、泳道四列与 DAG 读面模型。
+#[derive(Clone, Debug)]
+pub struct ViewProjection {
+    pub tasks: Vec<TaskCard>,
+    pub swimlane: [Vec<TaskCard>; 4],
+    pub dag: DagWire,
+}
+
+/// 投影记忆（architecture §3）：按 (view, kpi_filter) 记忆已算结果——切视图 /
+/// 切 KPI 回到已算组合不重算过滤投影、泳道四列与 DAG 装配；页面实例独占，
+/// 无淘汰（重读详情卡时 `clear`）。
+#[derive(Debug, Default)]
+pub struct ProjectionCache {
+    entries: HashMap<(SpecView, Option<KpiKind>), ViewProjection>,
+    computes: usize,
+}
+
+impl ProjectionCache {
+    /// 累计计算次数（走查断言「同键二次取用计算次数 0」的读数）。
+    #[must_use]
+    pub fn computes(&self) -> usize {
+        self.computes
+    }
+
+    /// 取键下的投影：未算过才算一次并计数，算过直接返回缓存。
+    pub fn get(
+        &mut self,
+        view: SpecView,
+        kpi: Option<KpiKind>,
+        card: &SpecDetailCard,
+    ) -> &ViewProjection {
+        let key = (view, kpi);
+        match self.entries.entry(key) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                let tasks = filtered_tasks(kpi, card);
+                let swimlane = swimlane_columns(&tasks);
+                let dag = dag_task_wire(card);
+                self.computes += 1;
+                slot.insert(ViewProjection {
+                    tasks,
+                    swimlane,
+                    dag,
+                })
+            }
+        }
+    }
+
+    /// 详情卡重读后整表失效（写径回流走 reload）。
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
 }
 
 #[cfg(test)]
@@ -575,6 +630,81 @@ mod tests {
             [vec!["a", "e"], vec!["b"], vec!["c"], vec!["d"]],
             "pending 与其余状态归待开始，四列各按状态聚合"
         );
+    }
+
+    mod projection_cache {
+        use super::super::{ProjectionCache, SpecView};
+        use super::{KpiKind, fixture, task};
+
+        fn card_with_mixed_statuses() -> forge_dispatch::studio_read::SpecDetailCard {
+            fixture(
+                &[
+                    task("a", "completed"),
+                    task("b", "in_progress"),
+                    task("c", "blocked"),
+                ],
+                &[],
+                None,
+                None,
+            )
+        }
+
+        fn ids(projection: &super::super::ViewProjection) -> Vec<&str> {
+            projection
+                .tasks
+                .iter()
+                .map(|task| task.id.as_str())
+                .collect()
+        }
+
+        #[test]
+        fn same_key_second_get_recomputes_nothing() {
+            let card = card_with_mixed_statuses();
+            let mut cache = ProjectionCache::default();
+            let first = cache.get(SpecView::Dag, None, &card).clone();
+            assert_eq!(cache.computes(), 1, "首算计一次");
+            let second = cache.get(SpecView::Dag, None, &card).clone();
+            assert_eq!(cache.computes(), 1, "同键二次取用计算次数 0");
+            assert_eq!(ids(&first), ids(&second), "投影未变");
+        }
+
+        #[test]
+        fn view_round_trip_hits_cache_for_computed_key() {
+            let card = card_with_mixed_statuses();
+            let mut cache = ProjectionCache::default();
+            cache.get(SpecView::AcLink, None, &card);
+            cache.get(SpecView::AcLink, Some(KpiKind::Done), &card);
+            cache.get(SpecView::Dag, Some(KpiKind::Done), &card);
+            assert_eq!(cache.computes(), 3, "三个组合各算一次");
+            let done = cache
+                .get(SpecView::AcLink, Some(KpiKind::Done), &card)
+                .clone();
+            assert_eq!(cache.computes(), 3, "切回已算组合不重算");
+            assert_eq!(ids(&done), vec!["a"], "过滤投影保持 Done 口径");
+        }
+
+        #[test]
+        fn cache_carry_projection_parts_per_key() {
+            let card = card_with_mixed_statuses();
+            let mut cache = ProjectionCache::default();
+            let projection = cache.get(SpecView::Swimlane, None, &card);
+            assert_eq!(
+                projection.swimlane.iter().map(Vec::len).collect::<Vec<_>>(),
+                vec![0, 1, 1, 1],
+                "泳道列随投影缓存（执行中 / 阻塞 / 已完成各一）"
+            );
+            assert_eq!(projection.dag.model.nodes.len(), 3, "DAG 装配随投影缓存");
+        }
+
+        #[test]
+        fn clear_forces_recompute() {
+            let card = card_with_mixed_statuses();
+            let mut cache = ProjectionCache::default();
+            cache.get(SpecView::AcLink, None, &card);
+            cache.clear();
+            cache.get(SpecView::AcLink, None, &card);
+            assert_eq!(cache.computes(), 2, "重读详情卡后整表失效重算");
+        }
     }
 
     mod ac_link {

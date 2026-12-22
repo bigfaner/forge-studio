@@ -1073,20 +1073,28 @@ pub fn bipartite_layout(model: &WireModel, geom: &BipartiteGeom) -> Vec<NodeBox>
     boxes
 }
 
-/// DAG 纵向布局（ui-usage §3.3）：分层行 = 依赖最长路径（`graph::layer`，同层
-/// 按前置在上一层的顺序），行距 36、同行间距 16，每行相对最宽行居中。
+/// DAG 分层布局（ui-usage §3.3）：分层行 = 依赖最长路径（`graph::layer`，同层
+/// 按前置在上一层的顺序），行距 36、同行间距 16，每行相对最宽行居中；只分层
+/// 前 `visible` 个节点（列窗口），引用窗口外前置的边不参与分层。
 #[must_use]
 #[expect(clippy::cast_precision_loss, reason = "UI 规模行列序号，f32 精度足够")]
-pub fn dag_layout(model: &WireModel) -> Vec<NodeBox> {
+pub fn dag_layout(model: &WireModel, visible: usize) -> Vec<NodeBox> {
+    let shown: HashSet<NodeId> = model
+        .nodes
+        .iter()
+        .take(visible)
+        .map(|node| node.id)
+        .collect();
     let tasks: Vec<DagTask> = model
         .nodes
         .iter()
+        .take(visible)
         .map(|node| DagTask {
             id: node.id,
             deps: model
                 .edges
                 .iter()
-                .filter(|edge| edge.to == node.id)
+                .filter(|edge| edge.to == node.id && shown.contains(&edge.from))
                 .map(|edge| edge.from)
                 .collect(),
         })
@@ -1572,9 +1580,10 @@ impl Render for WireCanvasState {
         let this = cx.entity().downgrade();
         let highlight = self.highlight_out();
         let (boxes, visible, anchors) = if self.vertical {
-            let boxes = dag_layout(&self.model);
+            let visible = node_window(self.model.nodes.len(), self.limit).0;
+            let boxes = dag_layout(&self.model, visible);
             let anchors = dag_edge_anchors(&boxes, &self.model.edges);
-            (boxes, self.model.nodes.len(), anchors)
+            (boxes, visible, anchors)
         } else if self.bipartite.is_some() {
             let geom = bipartite_geom(self.measured_width.borrow().as_ref().copied().unwrap_or(0.));
             let boxes = bipartite_layout(&self.model, &geom);
@@ -1590,8 +1599,8 @@ impl Render for WireCanvasState {
         let area = self.canvas_area(&highlight, &paints, &boxes, visible, &theme, &this);
 
         let mut root = v_flex().w_full();
-        if !self.vertical
-            && self.bipartite.is_none()
+        // 列窗口头：默认纵向链与 DAG 纵向布局都接窗口（二分布局不分窗）。
+        if self.bipartite.is_none()
             && let Some(hidden) = node_window(self.model.nodes.len(), self.limit).1
         {
             root = root.child(self.window_header(&theme, visible, hidden, this));
@@ -2236,7 +2245,7 @@ mod tests {
 
         #[test]
         fn dag_layout_layers_rows_and_centers_each_row() {
-            let boxes = dag_layout(&diamond_model());
+            let boxes = dag_layout(&diamond_model(), NODE_BATCH);
             assert_eq!(boxes.len(), 5);
             let of = |id| boxes.iter().find(|node| node.id == id).expect("节点盒");
             assert_eq!(of(1).size.width.as_f32(), DAG_NODE_WIDTH, "节点 215 宽");
@@ -2272,9 +2281,18 @@ mod tests {
         }
 
         #[test]
+        fn dag_layout_shows_only_windowed_nodes() {
+            let model = chain_model(63);
+            let boxes = dag_layout(&model, NODE_BATCH);
+            assert_eq!(boxes.len(), NODE_BATCH, "DAG 纵向首帧只渲染窗口内节点");
+            let shown: HashSet<NodeId> = boxes.iter().map(|node| node.id).collect();
+            assert!(!shown.contains(&63), "窗口外节点不进分层");
+        }
+
+        #[test]
         fn dag_edge_anchors_stagger_multi_endpoints_and_lift() {
             let model = diamond_model();
-            let boxes = dag_layout(&model);
+            let boxes = dag_layout(&model, model.nodes.len());
             let anchors = dag_edge_anchors(&boxes, &model.edges);
             assert_eq!(anchors.len(), 5);
             let a_bottom = DAG_NODE_HEIGHT;
@@ -2314,7 +2332,7 @@ mod tests {
         #[test]
         fn dag_edge_anchors_skip_missing_endpoints() {
             let model = diamond_model();
-            let boxes = dag_layout(&model);
+            let boxes = dag_layout(&model, model.nodes.len());
             let edges = vec![wire_edge(1, 99, EdgeStatus::Other)];
             assert_eq!(dag_edge_anchors(&boxes, &edges).len(), 0);
         }
