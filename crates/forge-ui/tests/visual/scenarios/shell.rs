@@ -14,7 +14,7 @@ use forge_spec::specs::{
 use forge_spec::machines::SpecStatus;
 use forge_ui::pages::{NavTarget, PageId, SpecView};
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{ElementId, Size, point, px};
+use gpui_kit::{ElementId, Pixels, Size, Window, point, px};
 
 use crate::harness::{self, Anchor, Scenario, Step, id};
 use super::support::{
@@ -201,7 +201,181 @@ fn click_crumbs_at(offset: f32, describe: &'static str) -> Step {
 }
 
 pub(super) fn scenarios() -> Vec<Scenario> {
-    vec![rail_scenario(), statusbar_scenario(), crumbs_scenario()]
+    vec![
+        rail_scenario(),
+        statusbar_scenario(),
+        crumbs_scenario(),
+        badge_scenario(),
+    ]
+}
+
+/// 两位数徽标夹具：单一项目预置 10 枚待验收 spec（批内幂等：已存在则跳过）。
+fn seed_two_digit_badge_fixture() {
+    let home = forge_ui::catalog::forge_home();
+    crate::project_seed::seed_project_row(&home, "walk-badge", "walk-badge", "两位数徽标走查项目");
+    let conn = forge_compose::open_forge_db(&home, &WalkClock).expect("走查临时库打开失败");
+    let specs = SpecService::from_shared(Arc::clone(&conn));
+    let writer = FsDocWriter {
+        project_root: home.join("walkthrough-project"),
+    };
+    for ix in 0..10u32 {
+        let slug = format!("badge-pending-{ix}");
+        if specs
+            .find_spec("walk-badge", &slug)
+            .expect("查走查 spec 失败")
+            .is_some()
+        {
+            continue;
+        }
+        specs
+            .create_spec(
+                &CreateSpecInput {
+                    project_key: "walk-badge".to_owned(),
+                    slug: slug.clone(),
+                    title: "两位数徽标走查规格".to_owned(),
+                    tiers: None,
+                    goals: vec![GoalInput {
+                        title: "G".to_owned(),
+                        brief: None,
+                        acs: vec!["两位数徽标走查 AC".to_owned()],
+                    }],
+                    doc_rel_path: None,
+                    doc_content: None,
+                    milestone_id: None,
+                },
+                &writer,
+                WalkClock.now(),
+            )
+            .expect("预置走查 spec 失败");
+        for to in [
+            SpecStatus::AwaitingApproval,
+            SpecStatus::Approved,
+            SpecStatus::InProgress,
+            SpecStatus::AwaitingAcceptance,
+        ] {
+            specs
+                .transition_spec(
+                    &TransitionSpecInput {
+                        project_key: "walk-badge".to_owned(),
+                        slug: slug.clone(),
+                        to,
+                        note: None,
+                        actor: TransitionActor::PluginTool,
+                    },
+                    &writer,
+                    WalkClock.now(),
+                )
+                .expect("流转走查 spec 失败");
+        }
+    }
+}
+
+/// 徽标锚点绘制圆的右缘：徽标容器是零宽锚点，绘制圆自锚点右缘溢出 4px/位。
+fn badge_painted_right(anchor_left: Pixels, digits: f32) -> Pixels {
+    anchor_left + px(4. * digits)
+}
+
+fn badge_digits(pending: u64) -> f32 {
+    #[expect(clippy::cast_precision_loss, reason = "位数 ≤3，f32 精度足够")]
+    let digits = if pending > 99 {
+        3
+    } else {
+        pending.to_string().len()
+    } as f32;
+    digits
+}
+
+/// 概览菜单行内的徽标快照：`nav-badge` 在 4 个入口同名，按路径含 nav-5 筛选。
+fn badge_in_overview_row(window: &Window) -> Option<gpui_kit::base::test_support::ElementSnapshot> {
+    window
+        .find_all(ElementId::from("nav-badge"))
+        .into_iter()
+        .find(|badge| badge.path().iter().any(|id| id.to_string().contains("nav-5")))
+}
+
+/// 两位数待裁决徽标（G4-AC3）：展开态 suffix 容器含于菜单行右缘、宽度含两位数
+/// 补位 padding；折叠态绘制圆超出钮缘 2px 且仍在 48px 图标栏内、不被裁切。
+fn badge_scenario() -> Scenario {
+    Scenario {
+        ignored: false,
+        name: "shell-badge-two-digits",
+        size: WALKTHROUGH_SIZE,
+        steps: vec![
+            Step::Act {
+                describe: "预置 10 条待裁决夹具（经内核写径，批内幂等）",
+                action: Box::new(|_, _, _| seed_two_digit_badge_fixture()),
+            },
+            reload_studio(),
+            settle_projects_loaded(),
+            settle_badge_aggregate(),
+            Step::ExpectState(Box::new(|studio, window, _| {
+                let pending = studio.counts().pending;
+                assert!(
+                    pending >= 10,
+                    "两位数形态需 ≥10 条待裁决，实际 {pending}"
+                );
+                // 行 id 是 NamedChild(nav-5, "0") 形态（gpui-kit SidebarMenuItem 注册）。
+                let row = window
+                    .find(ElementId::from((ElementId::from("nav-5"), "0")))
+                    .bounds();
+                let badge = badge_in_overview_row(window)
+                    .expect("概览行内应有徽标")
+                    .bounds();
+                let painted_right = badge_painted_right(badge.left(), badge_digits(pending));
+                assert!(
+                    painted_right <= row.right() + px(0.5),
+                    "展开态徽标绘制右缘应含于菜单行右缘（不被裁切）：painted {painted_right:?} row {:?}",
+                    row.right()
+                );
+                assert!(
+                    badge.left() >= row.left() - px(0.5),
+                    "展开态徽标应起于菜单行内：badge {badge:?} row {row:?}"
+                );
+            })),
+            Step::Snapshot("shell-badge-expanded"),
+            Step::ExpectState(Box::new(|_, window, _| {
+                // 宽度 = 两位数补位右内边距 6px；裁切布局无补位即回落 0 而红。
+                let width = badge_in_overview_row(window)
+                    .expect("概览行内应有徽标")
+                    .bounds()
+                    .size
+                    .width;
+                assert!(
+                    width >= px(5.) && width <= px(7.),
+                    "展开态徽标容器宽应为两位数补位 6px（4px/位 × 2 − 2px），实际 {width:?}"
+                );
+            })),
+            click("侧栏收起", id("toggle-nav")),
+            settle_sidebar_width("折叠宽度收敛"),
+            Step::ExpectState(Box::new(|studio, window, _| {
+                let pending = studio.counts().pending;
+                let digits = badge_digits(pending);
+                let btn = window.find(ElementId::from("nav-btn-project")).bounds();
+                let anchors = window.find_all(ElementId::from("nav-badge-rail"));
+                let anchor = anchors
+                    .into_iter()
+                    // 锚点是零尺寸元素，center.y = origin.y：与钮行顶对齐比较。
+                    .find(|badge| (badge.bounds().origin.y - btn.origin.y).abs() <= px(2.))
+                    .expect("项目钮同行应有一枚折叠徽标锚点")
+                    .bounds();
+                let painted_right = badge_painted_right(anchor.left(), digits);
+                assert!(
+                    (painted_right - (btn.right() + px(2.))).abs() <= px(1.),
+                    "折叠态徽标绘制右缘应超出 36px 钮缘 2px：painted {painted_right:?} btn right {:?}",
+                    btn.right()
+                );
+                assert!(
+                    painted_right <= px(forge_ui::shell::SIDEBAR_COLLAPSED_WIDTH),
+                    "折叠态徽标绘制右缘不得超出 48px 图标栏（不被裁切）：{painted_right:?}"
+                );
+                assert!(
+                    painted_right - px(20.) >= px(0.),
+                    "折叠态徽标绘制左缘（两位数圆宽 ≤20px）不得出窗：{painted_right:?}"
+                );
+            })),
+            Step::Snapshot("shell-badge-collapsed"),
+        ],
+    }
 }
 
 /// 图标栏行（区块清单行 1）：徽标计数 = 夹具两项目待裁决求和（聚合读面），

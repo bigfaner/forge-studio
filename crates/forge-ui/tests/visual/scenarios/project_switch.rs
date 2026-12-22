@@ -15,7 +15,7 @@ use forge_spec::doc_writer::FsDocWriter;
 use forge_spec::machines::SpecStatus;
 use forge_spec::service::SpecService;
 use forge_spec::specs::{CreateSpecInput, GoalInput, TransitionActor, TransitionSpecInput};
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::base::test_support::TextSnapshot;use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{ElementId, px};
 
 use forge_ui::pages::PageId;
@@ -42,8 +42,34 @@ impl CommandRunner for FailRunner {
     }
 }
 
+/// 预置项目主工作区行：workdir 读面（project_workspaces.member_role='main'）据此给出。
+/// 项目登记无测试侧 service 写径，与 tests/support/project_seed.rs 同走 open_forge_db 直插。
+fn seed_project_workspace(forge_root: &Path, project_id: &str, ws_path: &str) {
+    struct SeedClock;
+
+    impl Clock for SeedClock {
+        fn now(&self) -> chrono::DateTime<Utc> {
+            Utc::now()
+        }
+    }
+
+    let workspace_id = format!("{project_id}-ws-main");
+    open_forge_db(forge_root, &SeedClock)
+        .expect("种子开库")
+        .lock()
+        .expect("连接锁")
+        .execute(
+            "INSERT OR IGNORE INTO project_workspaces (project_id, workspace_id, ws_path, member_role, bound_at, created_at)
+             VALUES (?1, ?2, ?3, 'main', '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
+            [project_id, workspace_id.as_str(), ws_path],
+        )
+        .expect("预置项目工作区行");
+}
+
 const PROJ_ALPHA: &str = "walk-proj-alpha";
 const PROJ_BETA: &str = "walk-proj-beta";
+/// alpha 的主工作区路径（弹层次行断言锚）。
+const ALPHA_WORKDIR: &str = "\\\\wsl\\walkthrough\\proj-alpha";
 
 /// 经内核写径预置两枚项目：alpha 一枚待验收 spec（琥珀 pill，待裁决 +1），
 /// beta 一枚开放 bug（红 pill，不入徽标和）。
@@ -52,6 +78,7 @@ fn seed_projects() {
     for (key, title) in [(PROJ_ALPHA, "壳走查项目甲"), (PROJ_BETA, "壳走查项目乙")] {
         crate::project_seed::seed_project_row(&home, key, key, title);
     }
+    seed_project_workspace(&home, PROJ_ALPHA, ALPHA_WORKDIR);
     let conn = open_forge_db(&home, &WalkClock).expect("走查临时库打开失败");
     let specs = SpecService::from_shared(Arc::clone(&conn));
     specs
@@ -135,6 +162,42 @@ fn settle_fixture_projects() -> Step {
     })
 }
 
+/// 在窗口真实绘制文本中找 `row_id` 行内的 `expected` 文本快照。
+fn painted_text(window: &gpui_kit::Window, row_id: &str, expected: &str) -> Option<TextSnapshot> {
+    gpui_kit::base::test_support::texts(window).into_iter().find(|text| {
+        text.visible()
+            && text.text() == expected
+            && text
+                .path()
+                .iter()
+                .any(|id| id.to_string().contains(row_id))
+    })
+}
+
+/// 弹层行两行显示：首行 = 项目名称、次行 = 工作目录路径（读窗口真实绘制文本）。
+fn expect_pop_row_two_lines() -> Step {
+    Step::ExpectState(Box::new(|studio, window, _| {
+        let alpha = studio
+            .projects()
+            .iter()
+            .find(|row| row.key == PROJ_ALPHA)
+            .expect("alpha 行");
+        let name = if alpha.title.is_empty() {
+            alpha.key.clone()
+        } else {
+            alpha.title.clone()
+        };
+        let name_text = painted_text(window, &format!("proj-row-{PROJ_ALPHA}"), &name)
+            .expect("弹层首行应绘制项目名称");
+        let path_text = painted_text(window, &format!("proj-path-{PROJ_ALPHA}"), ALPHA_WORKDIR)
+            .expect("弹层次行应绘制工作目录路径");
+        assert!(
+            path_text.bounds().top() > name_text.bounds().top(),
+            "工作目录路径应显示在项目名称下方（首行名称、次行路径）"
+        );
+    }))
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     let baseline = Rc::new(Cell::new(0u64));
     let pending_of = Rc::clone(&baseline);
@@ -202,6 +265,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
                 min: px(320.),
                 max: px(328.),
             },
+            expect_pop_row_two_lines(),
             Step::Snapshot("shell-proj-pop"),
             click("切换到项目乙", id("proj-row-walk-proj-beta")),
             settle_when("弹层关闭且项目已切换", |studio, _, _| {

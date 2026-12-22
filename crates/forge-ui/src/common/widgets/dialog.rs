@@ -15,10 +15,13 @@ pub fn dialog_footer_buttons(
     DialogFooter::new()
         .gap_2()
         .child(
+            // 走 Cancel 动作链触发 on_cancel 后关框；直接 close_dialog 会绕过页面待定态清除。
             Button::new(cancel_id)
                 .small()
                 .label("取消")
-                .on_click(|_, window, cx| window.close_dialog(cx)),
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(gpui_kit::base::actions::Cancel), cx);
+                }),
         )
         .child(
             primary(Button::new(primary_id).small().label(primary_label)).on_click(

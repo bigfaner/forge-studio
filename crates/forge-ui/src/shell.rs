@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::Collapsible;
 use gpui_kit::component::TitleBar;
 use gpui_kit::component::badge::Badge;
@@ -608,13 +609,19 @@ impl Studio {
             .when(badge > 0, |this| {
                 let right = badge_label_end_inset(badge);
                 this.child(
-                    div().absolute().top(px(0.)).right(right).child(
-                        Badge::new()
-                            .count(badge)
-                            .max(99)
-                            .color(dot_color(DOT_AMBER))
-                            .small(),
-                    ),
+                    div()
+                        .id("nav-badge-rail")
+                        .test_support()
+                        .absolute()
+                        .top(px(0.))
+                        .right(right)
+                        .child(
+                            Badge::new()
+                                .count(badge)
+                                .max(99)
+                                .color(dot_color(DOT_AMBER))
+                                .small(),
+                        ),
                 )
             })
             .into_any_element()
@@ -919,6 +926,11 @@ fn project_row(
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_ellipsis()
                         .whitespace_nowrap()
+                        .test_text(if row.title.is_empty() {
+                            row.key.clone()
+                        } else {
+                            row.title.clone()
+                        })
                         .child(if row.title.is_empty() {
                             row.key.clone()
                         } else {
@@ -937,6 +949,11 @@ fn project_row(
                         .text_color(muted)
                         .text_ellipsis()
                         .whitespace_nowrap()
+                        .test_text(if row.path.is_empty() {
+                            "—".to_owned()
+                        } else {
+                            row.path.clone()
+                        })
                         .child(if row.path.is_empty() {
                             "—".to_owned()
                         } else {
