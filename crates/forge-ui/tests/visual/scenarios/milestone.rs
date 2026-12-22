@@ -1,0 +1,289 @@
+//! 里程碑视图走查（ui-usage §2 / spec G2 AC）：左树里程碑行进入（真实入口）、
+//! 页头卡（标题、备注、MiniBar、n/m AC、状态 pill）、「承接的 Roadmap AC」行
+//! 列表、「AC ↔ Spec」两列连线（1.15fr / 0.95fr，列距 56）、「相关 Bug」无
+//! Bug 不渲染 / 有则成卡。夹具复用 xray 夹具（模块 AC 里程碑 + 挂链 spec +
+//! 已结算任务），Bug 经生产写径补记。
+
+use std::path::Path;
+use std::sync::Arc;
+
+use chrono::Utc;
+use forge_infra::ports::{Clock, CommandRunner, RunError, RunOutput};
+use forge_project::service::{BugService, RecordBugInput, SessionContext};
+use forge_ui::pages::PageId;
+use forge_ui::pages::project::milestone::{MilestonePage, MilestoneState};
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{App, px};
+
+use crate::harness::{Expect, Scenario, Step, expect_pixel, settle_when};
+use crate::scenarios::support::click;
+use crate::scenarios::xray::{
+    XRAY_SIZE, anchor, ensure_fixture, named, navigate_overview, park_pointer,
+};
+
+const BUG_SUMMARY: &str = "里程碑走查缺陷";
+const WIRE_IDLE: crate::harness::Rgb = (0xcb, 0xd5, 0xe1);
+
+struct WallClock;
+impl Clock for WallClock {
+    fn now(&self) -> chrono::DateTime<Utc> {
+        Utc::now()
+    }
+}
+
+struct FailRunner;
+impl CommandRunner for FailRunner {
+    fn run(&self, _: &str, _: &[&str], _: Option<&Path>) -> Result<RunOutput, RunError> {
+        Err(RunError {
+            message: "走查夹具 runner 不会执行外部命令".to_owned(),
+        })
+    }
+}
+
+/// 里程碑页状态读数（页面视图按 seed 分流到 MilestonePage）。
+fn milestone_state<'a>(studio: &'a forge_ui::Studio, cx: &'a App) -> &'a MilestoneState {
+    let view = crate::scenarios::support::page_of(studio, PageId::RoadmapXray);
+    let page = view
+        .downcast::<MilestonePage>()
+        .expect("里程碑页视图类型不符");
+    page.read(cx).milestone()
+}
+
+/// 里程碑树行进入页面（左树真实入口：caret 展开 → 里程碑行点击）。
+fn open_milestone() -> Vec<Step> {
+    vec![
+        Step::Act {
+            describe: "生产写径构造透视夹具（幂等）",
+            action: Box::new(|_, _, _| ensure_fixture()),
+        },
+        park_pointer(),
+        navigate_overview(),
+        settle_when("左树 Roadmap 行收敛（夹具数据已读入左树）", |_, window, _| {
+            window.try_find(named("tree-rm-xr-rm")).is_some()
+        }),
+        click("Roadmap 卡 caret（展开里程碑子树）", anchor("tree-caret-rm-xr-rm")),
+        settle_when("左树里程碑行入场", |_, window, _| {
+            window.try_find(named("tree-ms-xr-rm-1")).is_some()
+        }),
+        click(
+            "左树里程碑行（真实入口，不 goto_page）",
+            anchor("tree-ms-xr-rm-1"),
+        ),
+        settle_when("里程碑视图装配收敛（读面束已装载）", |studio, _, cx| {
+            milestone_state(studio, cx).data.is_some()
+        }),
+    ]
+}
+
+/// 页头四件套在场且有尺寸，树宽 224；「相关 Bug」无 Bug 时不渲染；
+/// 备注显示与读面 note 数据一致（显示 = 生效态）。
+fn expect_header_no_bugs() -> Expect {
+    Box::new(|studio, window, cx| {
+        for id in [
+            "ms-title",
+            "ms-bar",
+            "ms-ac-count",
+            "ms-status-pill",
+            "ms-rm-card",
+            "ms-link-card",
+            "card-修订记录",
+        ] {
+            let bounds = window.find(named(id)).bounds();
+            assert!(
+                bounds.size.width > px(0.) && bounds.size.height > px(0.),
+                "页头卡元素 {id} 应在场且有尺寸，实测 {bounds:?}"
+            );
+        }
+        let note = milestone_state(studio, cx)
+            .data
+            .as_ref()
+            .and_then(|bundle| bundle.head.note.clone());
+        assert_eq!(
+            window.try_find(named("ms-note")).is_some(),
+            note.is_some(),
+            "备注行显示应与读面 note 一致（fixture 无备注则不渲染）"
+        );
+        let rail = window.find(named("tree-rail")).bounds();
+        assert!(
+            rail.size.width >= px(220.) && rail.size.width <= px(228.),
+            "左树宽应 224（224/1fr 两栏），实测 {}",
+            rail.size.width
+        );
+        let bar = window.find(named("ms-bar")).bounds();
+        assert!(
+            (bar.size.width - px(58.)).abs() < px(1.) && (bar.size.height - px(5.)).abs() < px(1.),
+            "MiniBar 应为原型 58×5（含亚像素取整），实测 {bar:?}"
+        );
+        assert!(
+            window.try_find(named("ms-bug-card")).is_none(),
+            "下属 Spec 无 Bug 时「相关 Bug」卡不应渲染"
+        );
+    })
+}
+
+fn expect_roadmap_ac_rows() -> Expect {
+    Box::new(|_, window, _| {
+        let sub = window.find(named("ms-rm-count")).bounds();
+        assert!(sub.size.width > px(0.), "卡头 sub（slug · 条数）应在场");
+        let row = window.find(named("ms-rm-row-R-AC1")).bounds();
+        assert!(
+            row.size.width > px(0.) && row.size.height > px(0.),
+            "承接的 Roadmap AC 行 R-AC1 应在场"
+        );
+    })
+}
+
+/// 「AC ↔ Spec」两列比例 1.15fr / 0.95fr（合计扣列距后按 fr 分配）与列距 56。
+fn expect_link_grid() -> Expect {
+    Box::new(|_, window, _| {
+        let left = window.find(named("ms-node-1000000")).bounds();
+        let right = window.find(named("ms-node-2000000")).bounds();
+        let gap = right.origin.x - (left.origin.x + left.size.width);
+        assert!(
+            (gap - px(56.)).abs() < px(2.),
+            "两列列距应 56，实测 {gap:?}"
+        );
+        let ratio = left.size.width / right.size.width;
+        let expected = 1.15 / 0.95;
+        assert!(
+            (ratio - expected).abs() < expected * 0.05,
+            "两列宽比应 1.15/0.95 ≈ {expected:.4}，实测 {ratio:.4}（左 {left:?} 右 {right:?}）"
+        );
+        let module = window.find(named("ms-module-id-0")).bounds();
+        let spec_slug = window.find(named("ms-spec-slug-0")).bounds();
+        assert!(module.size.width > px(0.), "模块 AC 标识应在场");
+        assert!(spec_slug.size.width > px(0.), "Spec slug 应在场");
+    })
+}
+
+fn expect_bug_card() -> Expect {
+    Box::new(|_, window, _| {
+        let card = window.find(named("ms-bug-card")).bounds();
+        assert!(
+            card.size.width > px(0.) && card.size.height > px(0.),
+            "下属 Spec 有 Bug 时「相关 Bug」卡应渲染"
+        );
+    })
+}
+
+/// 相关 Bug 夹具（幂等）：经生产写径记一条 open Bug（挂在挂链 spec 所在项目）。
+fn ensure_bug_fixture() {
+    let home = forge_ui::catalog::forge_home();
+    let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
+    let exists = {
+        let guard = conn.lock().expect("夹具连接锁中毒");
+        guard
+            .query_row(
+                "SELECT COUNT(*) FROM project_bugs WHERE summary = ?1",
+                [BUG_SUMMARY],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+    };
+    if exists > 0 {
+        return;
+    }
+    let bugs = BugService::from_parts(conn, Arc::new(FailRunner), Arc::new(WallClock));
+    bugs.record_bug(
+        &RecordBugInput {
+            project_key: crate::scenarios::xray::PROJECT_KEY.to_owned(),
+            summary: BUG_SUMMARY.to_owned(),
+            bug_desc: "走查取证用缺陷描述".to_owned(),
+            trigger_desc: "走查夹具触发".to_owned(),
+            expected: "不出现".to_owned(),
+            actual: "出现".to_owned(),
+            suspected: None,
+            error_type: Some("走查".to_owned()),
+            recurrence_of: None,
+            source_task_id: None,
+            container_slug: Some(crate::scenarios::xray::TASK_SPEC_SLUG.to_owned()),
+        },
+        &SessionContext::default(),
+    )
+    .expect("记走查夹具 bug");
+}
+
+fn expect_idle_wire() -> Step {
+    Step::Act {
+        describe: "连线取色：模块 AC 行 → Spec 卡默认灰在场",
+        action: Box::new(|_, window, cx| {
+            let bounds = window.find(named("ms-node-2000000")).bounds();
+            expect_pixel(
+                window,
+                cx,
+                gpui_kit::point(bounds.left() - px(2.), bounds.center().y),
+                WIRE_IDLE,
+            );
+        }),
+    }
+}
+
+fn milestone_header_scenario() -> Scenario {
+    Scenario {
+        ignored: false,
+        name: "milestone-header",
+        size: XRAY_SIZE,
+        steps: {
+            let mut steps = open_milestone();
+            steps.push(Step::ExpectState(expect_header_no_bugs()));
+            steps.push(Step::Snapshot("milestone-header"));
+            steps
+        },
+    }
+}
+
+fn milestone_roadmap_ac_scenario() -> Scenario {
+    Scenario {
+        ignored: false,
+        name: "milestone-roadmap-ac",
+        size: XRAY_SIZE,
+        steps: {
+            let mut steps = open_milestone();
+            steps.push(Step::ExpectState(expect_roadmap_ac_rows()));
+            steps.push(Step::Snapshot("milestone-roadmap-ac"));
+            steps
+        },
+    }
+}
+
+fn milestone_ac_spec_scenario() -> Scenario {
+    Scenario {
+        ignored: false,
+        name: "milestone-ac-spec",
+        size: XRAY_SIZE,
+        steps: {
+            let mut steps = open_milestone();
+            steps.push(Step::ExpectState(expect_link_grid()));
+            steps.push(expect_idle_wire());
+            steps.push(Step::Snapshot("milestone-ac-spec"));
+            steps
+        },
+    }
+}
+
+fn milestone_bugs_scenario() -> Scenario {
+    Scenario {
+        ignored: false,
+        name: "milestone-bugs",
+        size: XRAY_SIZE,
+        steps: {
+            let mut steps = vec![Step::Act {
+                describe: "生产写径补记相关 Bug 夹具（幂等）",
+                action: Box::new(|_, _, _| ensure_bug_fixture()),
+            }];
+            steps.extend(open_milestone());
+            steps.push(Step::ExpectState(expect_bug_card()));
+            steps.push(Step::Snapshot("milestone-bugs"));
+            steps
+        },
+    }
+}
+
+pub(super) fn scenarios() -> Vec<Scenario> {
+    vec![
+        milestone_header_scenario(),
+        milestone_roadmap_ac_scenario(),
+        milestone_ac_spec_scenario(),
+        milestone_bugs_scenario(),
+    ]
+}

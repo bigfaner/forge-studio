@@ -17,11 +17,12 @@ use crate::common::dialogs::{
 use crate::common::highlight::{
     Edge, EdgeClass, EdgeKey, HighlightOut, NodeClass, NodeId, highlight,
 };
-use crate::common::widgets::{PillVariant, pill};
+use crate::common::widgets::{PillVariant, history_card, pill};
 use crate::common::wire::{
     NODE_BATCH, RowClickHandler, TreeRailModel, TreeRailState, TreeRowKey, edge_style,
     expanded_limit, node_card_colors, node_window,
 };
+use crate::pages::project::milestone::history_entries;
 use crate::pages::project::overview_data::LoadFailure;
 use crate::pages::project::tree_source::load_tree_rail;
 use crate::pages::project::xray_data::{
@@ -1122,6 +1123,17 @@ impl RoadmapXrayPage {
                     .gap(px(10.))
                     .child(grid)
                     .children(retry),
+            )
+            // 画布下方「修订记录」卡（ui-usage §1，与里程碑页共用 shell-common 卡）。
+            .child(
+                history_card(
+                    app,
+                    &self
+                        .state
+                        .graph
+                        .as_ref()
+                        .map_or_else(Vec::new, |graph| history_entries(&graph.data.history)),
+                ),
             )
             .into_any_element()
     }

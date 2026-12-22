@@ -28,22 +28,22 @@ use gpui_kit::{ElementId, Pixels, Size, Window, px};
 use crate::harness::{Anchor, Expect, Rgb, Scenario, Step, expect_pixel, settle_when};
 use crate::scenarios::support::click;
 
-const XRAY_SIZE: Size<Pixels> = Size {
+pub(super) const XRAY_SIZE: Size<Pixels> = Size {
     width: px(1600.),
     height: px(1000.),
 };
 
-const PROJECT_KEY: &str = "";
-const RM_SLUG: &str = "xr-rm";
+pub(super) const PROJECT_KEY: &str = "";
+pub(super) const RM_SLUG: &str = "xr-rm";
 const RM_B_SLUG: &str = "xr-rm-b";
 const MODULE_CRITERION: &str = "透视模块判据";
 /// Spec 列夹具规模：> NODE_BATCH(20) 触发列窗口与「展开更多」。
 const SPEC_COUNT: usize = 25;
 /// 任务夹具容器 = Spec 列首份规格的 slug（Task 列连线以 spec slug 对齐）。
-const TASK_SPEC_SLUG: &str = "xr-spec-00";
+pub(super) const TASK_SPEC_SLUG: &str = "xr-spec-00";
 const TASK_COUNT: usize = 3;
 
-struct WallClock;
+pub(super) struct WallClock;
 impl Clock for WallClock {
     fn now(&self) -> chrono::DateTime<Utc> {
         Utc::now()
@@ -247,11 +247,11 @@ fn build_fixture() {
         .expect("建次路线图里程碑");
 }
 
-fn named(id: &str) -> ElementId {
+pub(super) fn named(id: &str) -> ElementId {
     ElementId::Name(id.into())
 }
 
-fn anchor(id: &str) -> Anchor {
+pub(super) fn anchor(id: &str) -> Anchor {
     Anchor::By(named(id))
 }
 
@@ -355,7 +355,7 @@ fn expect_caret_folded(folded: bool) -> Expect {
     })
 }
 
-fn navigate_overview() -> Step {
+pub(super) fn navigate_overview() -> Step {
     Step::Act {
         describe: "壳导航到概览页（左树入口所在页）",
         action: Box::new(|studio, _, cx| {
@@ -462,7 +462,7 @@ const WIRE_UP_WAIT: Rgb = (0xfb, 0xbf, 0x24);
 const WIRE_IDLE: Rgb = (0xcb, 0xd5, 0xe1);
 
 /// 夹具幂等：路线图已存在即跳过整批装配（多个场景共享同一次运行的临时库）。
-fn ensure_fixture() {
+pub(super) fn ensure_fixture() {
     let home = catalog::forge_home();
     let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
     let exists = {
@@ -481,7 +481,7 @@ fn ensure_fixture() {
 }
 
 /// 指针停靠到窗口角：上一场景遗留的悬浮位置会让本场景一进页就带种子。
-fn park_pointer() -> Step {
+pub(super) fn park_pointer() -> Step {
     Step::Act {
         describe: "指针停靠窗口角（清遗留悬浮）",
         action: Box::new(|_, window, cx| {
@@ -667,6 +667,94 @@ fn xray_degraded_scenario() -> Scenario {
     }
 }
 
+/// 修订记录卡行数（行 id `history-row-{ix}`）。
+fn history_row_count(window: &Window) -> usize {
+    window
+        .elements()
+        .into_iter()
+        .filter(|element| {
+            element
+                .path()
+                .last()
+                .is_some_and(|id| id.to_string().starts_with("history-row-"))
+        })
+        .count()
+}
+
+/// 修订记录卡位于页头之下且行数与读面 history 条数一致。
+fn expect_history_card(
+    head_id: &'static str,
+    rows_of: impl Fn(&forge_ui::Studio, &gpui_kit::App) -> usize + 'static,
+) -> Expect {
+    Box::new(move |studio, window, cx| {
+        let rows = rows_of(studio, cx);
+        assert!(rows > 0, "夹具应带流转史（spec00 四次流转）");
+        let head = window.find(named(head_id)).bounds();
+        let card = window.find(named("card-修订记录")).bounds();
+        assert!(
+            card.origin.y > head.origin.y,
+            "修订记录卡应在页头之下（页面最下），实测卡 {card:?} 页头 {head:?}"
+        );
+        assert_eq!(
+            history_row_count(window),
+            rows,
+            "修订记录卡行数应与读面 history 条数一致"
+        );
+    })
+}
+
+/// 修订记录卡走查（区块清单「修订记录」行）：透视页与里程碑页各一张 Snapshot，
+/// 夹具 fx_history = xray 夹具既有的流转史（spec00 四次流转）。
+fn xray_history_scenario() -> Scenario {
+    let mut steps = open_xray("生产写径构造透视夹具（幂等）");
+    steps.extend(vec![
+        Step::ExpectState(expect_history_card("xr-title", |studio, cx| {
+            let view = crate::scenarios::support::page_of(studio, PageId::RoadmapXray);
+            view.downcast::<forge_ui::pages::project::roadmap_xray::RoadmapXrayPage>()
+                .expect("透视页视图类型不符")
+                .read(cx)
+                .xray()
+                .graph
+                .as_ref()
+                .map_or(0, |graph| graph.data.history.len())
+        })),
+        Step::Snapshot("xray-history"),
+        click("Roadmap 卡 caret（展开里程碑子树）", anchor("tree-caret-rm-xr-rm")),
+        settle_when("左树里程碑行入场", |_, window, _| {
+            window.try_find(named("tree-ms-xr-rm-1")).is_some()
+        }),
+        click(
+            "左树里程碑行（真实入口进入里程碑视图）",
+            anchor("tree-ms-xr-rm-1"),
+        ),
+        Step::Settle {
+            describe: "切页到里程碑视图（同一 PageId，视图按 seed 分流）",
+            until: Box::new(|studio, _, cx| {
+                let view = crate::scenarios::support::page_of(studio, PageId::RoadmapXray);
+                view.downcast::<forge_ui::pages::project::milestone::MilestonePage>()
+                    .is_ok_and(|page| page.read(cx).milestone().data.is_some())
+            }),
+        },
+        Step::ExpectState(expect_history_card("ms-title", |studio, cx| {
+            let view = crate::scenarios::support::page_of(studio, PageId::RoadmapXray);
+            view.downcast::<forge_ui::pages::project::milestone::MilestonePage>()
+                .expect("里程碑页视图类型不符")
+                .read(cx)
+                .milestone()
+                .data
+                .as_ref()
+                .map_or(0, |bundle| bundle.history.len())
+        })),
+        Step::Snapshot("milestone-history"),
+    ]);
+    Scenario {
+        ignored: false,
+        name: "xray-history",
+        size: XRAY_SIZE,
+        steps,
+    }
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![
         xray_grid_scenario(),
@@ -674,5 +762,6 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         xray_hover_module_ac_scenario(),
         xray_hover_task_scenario(),
         xray_degraded_scenario(),
+        xray_history_scenario(),
     ]
 }

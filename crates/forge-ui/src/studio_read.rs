@@ -17,6 +17,7 @@ use forge_project::service::BugService;
 use forge_project::{ProjectCounters, ProjectSummary, list_projects as kernel_list_projects};
 use forge_spec::doc_writer::FsDocWriter;
 use forge_spec::machines::{ObjectiveStatus, SpecStatus};
+use forge_spec::milestone::TransitionMilestoneInput;
 use forge_spec::roadmap::TransitionRoadmapInput;
 use forge_spec::service::SpecService;
 use forge_spec::specs::{TransitionActor, TransitionSpecInput};
@@ -124,6 +125,8 @@ pub struct StudioDecisionFaces {
     transition: Option<SpecStatusWrite>,
     /// Roadmap 流转写缝（任意边，UI 面）：透视页状态 pill 弹窗确认落点。
     roadmap_transition: Option<RoadmapStatusWrite>,
+    /// 里程碑流转写缝（任意边，UI 面）：里程碑页状态 pill 弹窗确认落点。
+    milestone_transition: Option<MilestoneStatusWrite>,
 }
 
 type SpecWrite = Arc<dyn Fn(&str, &str) -> Result<(), WriteFailure> + Send + Sync>;
@@ -134,6 +137,8 @@ type SpecStatusWrite =
     Arc<dyn Fn(&str, &str, SpecStatus, &str) -> Result<(), WriteFailure> + Send + Sync>;
 type RoadmapStatusWrite =
     Arc<dyn Fn(&str, &str, ObjectiveStatus, &str) -> Result<(), WriteFailure> + Send + Sync>;
+type MilestoneStatusWrite =
+    Arc<dyn Fn(&str, ObjectiveStatus, &str) -> Result<(), WriteFailure> + Send + Sync>;
 
 impl std::fmt::Debug for StudioDecisionFaces {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -282,6 +287,13 @@ pub fn decision_faces(cx: &mut gpui_kit::App) -> Arc<StudioDecisionFaces> {
                     roadmap_transition_write(&specs, clock.as_ref(), project_key, slug, to, note)
                 })
             };
+            let milestone_transition: MilestoneStatusWrite = {
+                let specs = SpecService::from_shared(Arc::clone(&conn));
+                let clock = Arc::clone(&clock);
+                Arc::new(move |milestone_id, to, note| {
+                    milestone_transition_write(&specs, clock.as_ref(), milestone_id, to, note)
+                })
+            };
             let bugs = ProjectBugs::new(BugService::from_parts(
                 Arc::clone(&conn),
                 Arc::new(SystemRunner),
@@ -297,6 +309,7 @@ pub fn decision_faces(cx: &mut gpui_kit::App) -> Arc<StudioDecisionFaces> {
                 bugs: Some(bugs),
                 transition: Some(transition),
                 roadmap_transition: Some(roadmap_transition),
+                milestone_transition: Some(milestone_transition),
             }
         }
         Err(error) => degraded_faces(&error.to_string()),
@@ -317,6 +330,7 @@ fn degraded_faces(detail: &str) -> StudioDecisionFaces {
         bugs: None,
         transition: None,
         roadmap_transition: None,
+        milestone_transition: None,
     }
 }
 
@@ -395,6 +409,19 @@ impl StudioDecisionFaces {
             return Err(service_missing());
         };
         write(project_key, slug, to, note)
+    }
+
+    /// 里程碑流转写缝（里程碑页状态 pill 弹窗确认落点）：`note` 空串按无说明边收敛。
+    pub fn transition_milestone_status(
+        &self,
+        milestone_id: &str,
+        to: ObjectiveStatus,
+        note: &str,
+    ) -> Result<(), WriteFailure> {
+        let Some(write) = self.milestone_transition.as_ref() else {
+            return Err(service_missing());
+        };
+        write(milestone_id, to, note)
     }
 }
 
@@ -512,6 +539,36 @@ fn roadmap_transition_write(
         .transition_roadmap(
             &TransitionRoadmapInput {
                 roadmap_id: roadmap.id,
+                to,
+                note: if note.is_empty() {
+                    None
+                } else {
+                    Some(note.to_owned())
+                },
+                actor: TransitionActor::Ui,
+            },
+            clock.now(),
+        )
+        .map(|_| ())
+        .map_err(|error| WriteFailure {
+            code: error.code.as_str().to_owned(),
+            detail: error.to_string(),
+        })
+}
+
+/// 里程碑流转写径（里程碑页状态 pill 弹窗确认落点）：milestone_id 直走内核
+/// 边表校验写径；`note` 空串按无说明边收敛。
+fn milestone_transition_write(
+    specs: &SpecService,
+    clock: &dyn Clock,
+    milestone_id: &str,
+    to: ObjectiveStatus,
+    note: &str,
+) -> Result<(), WriteFailure> {
+    specs
+        .transition_milestone(
+            &TransitionMilestoneInput {
+                milestone_id: milestone_id.to_owned(),
                 to,
                 note: if note.is_empty() {
                     None

@@ -40,4 +40,5 @@ scenario_modules!(
     wire,
     scale,
     xray,
+    milestone,
 );

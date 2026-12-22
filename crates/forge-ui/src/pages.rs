@@ -190,7 +190,13 @@ pub static PAGES: LazyLock<Vec<PageEntry>> = LazyLock::new(|| {
                 group: PageGroup::Project,
                 selection: None,
             },
-            build: |window, cx, seed| mount(project::roadmap_xray::build, window, cx, seed),
+            build: |window, cx, seed| {
+                if matches!(seed.nav.as_ref(), Some(NavTarget::Milestone { .. })) {
+                    mount(project::milestone::build, window, cx, seed)
+                } else {
+                    mount(project::roadmap_xray::build, window, cx, seed)
+                }
+            },
         },
         PageEntry {
             meta: PageMeta {
