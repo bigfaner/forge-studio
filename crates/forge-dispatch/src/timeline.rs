@@ -39,6 +39,7 @@ pub struct TimelineRow {
     pub kind: String,
     pub title: String,
     pub ref_path: Option<String>,
+    pub actor: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,11 +51,11 @@ pub struct TimelinePage {
 /// 两 SQL 源合并查询正本；导出供集成测跑 `EXPLAIN QUERY PLAN` 取证（索引命中）。
 pub const SQL_DISPATCH_AND_TASK_RECORDS: &str = "
 SELECT e.created_at, e.id, e.stream, e.event_type,
-       COALESCE(e.slug, e.entity_id, e.id), '', '', NULL
+       COALESCE(e.slug, e.entity_id, e.id), '', '', NULL, NULL
 FROM dispatch_events e
 WHERE e.project_key = ?1
 UNION ALL
-SELECT r.created_at, r.id, 'task-record', r.verb, t.title, r.from_status, r.to_status, NULL
+SELECT r.created_at, r.id, 'task-record', r.verb, t.title, r.from_status, r.to_status, NULL, r.actor
 FROM task_records r
 JOIN task_tasks t ON t.id = r.task_id
 WHERE t.project_key = ?1";
@@ -121,6 +122,7 @@ fn query_two_sql_sources(
                 kind,
                 title: row.get(4)?,
                 ref_path: row.get(7)?,
+                actor: row.get(8)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -138,6 +140,7 @@ fn spec_source_rows(
         kind: format!("{}→{}", dash_if_blank(&t.from_status), t.to_status),
         title: t.title.clone(),
         ref_path: None,
+        actor: None,
     })
 }
 

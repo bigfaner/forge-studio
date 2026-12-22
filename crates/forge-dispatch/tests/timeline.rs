@@ -452,6 +452,51 @@ fn audit_face_same_instant_cross_source_rows_tiebreak_by_id_desc() {
     );
 }
 
+#[test]
+fn timeline_rows_carry_written_actor_for_task_records_and_none_elsewhere() {
+    let h = Harness::new();
+    h.seed_spec_transitions();
+    h.seed_task_record(KEY, "审计任务", 3);
+    h.seed_dispatch_events();
+
+    let transitions = h.spec_transition_rows(KEY);
+    let guard = h.shared.lock().expect("lock shared conn");
+    let audit = list_audit(&guard, KEY, 0, u64::MAX).expect("audit page");
+
+    let record = audit
+        .rows
+        .iter()
+        .find(|r| r.source == TimelineStream::TaskRecord)
+        .expect("task-record row");
+    assert_eq!(
+        record.actor.as_deref(),
+        Some("plugin-tool"),
+        "list_audit 行 actor 与写入的 AuditAppend.actor 一致"
+    );
+    let dispatch = audit
+        .rows
+        .iter()
+        .find(|r| r.source == TimelineStream::Dispatch)
+        .expect("dispatch row");
+    assert_eq!(dispatch.actor, None, "dispatch 事件行 actor 为 None");
+
+    let timeline = list_timeline(
+        &guard,
+        &transitions,
+        KEY,
+        &TimelineFilter::all(),
+        0,
+        u64::MAX,
+    )
+    .expect("timeline page");
+    let spec = timeline
+        .rows
+        .iter()
+        .find(|r| r.source == TimelineStream::SpecTransition)
+        .expect("spec transition row");
+    assert_eq!(spec.actor, None, "spec 流转行 actor 为 None");
+}
+
 fn newest_first(a: &TimelineRow, b: &TimelineRow) -> std::cmp::Ordering {
     b.created_at
         .cmp(&a.created_at)
