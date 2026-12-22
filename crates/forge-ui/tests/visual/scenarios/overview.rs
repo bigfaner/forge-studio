@@ -13,7 +13,7 @@ use forge_dispatch::events::{DispatchAppend, EventLog, EventType};
 use forge_dispatch::studio_read::SpecCardPage;
 use forge_infra::ports::{Clock, CommandRunner, RunError, RunOutput};
 use forge_project::filter::ListSort;
-use forge_project::repos::BugStatus;
+use forge_project::BugStatus;
 use forge_project::service::{
     BugOutcome, BugService, ListBugsInput, RecordBugInput, ResolveBugInput, SessionContext,
 };

@@ -20,8 +20,8 @@ use std::sync::{Arc, LazyLock};
 
 use chrono::{DateTime, TimeZone, Utc};
 use forge_infra::ports::{Clock, CommandRunner, RunError, RunOutput};
+use forge_project::CloseKind;
 use forge_project::filter::ListSort as BugListSort;
-use forge_project::repos::CloseKind;
 use forge_project::service::{
     BugOutcome, BugService, ListBugsInput, RecordBugInput, ResolveBugInput, SessionContext,
 };

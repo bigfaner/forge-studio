@@ -348,10 +348,7 @@ fn transitions_tiebreak_same_second_stable_desc() {
 
     let rows = h.all_transitions();
     assert_eq!(rows.len(), 10);
-    // 隐式开工对（同秒）落在时间线末尾：同秒并列按 rowid（插入序）倒序，稳定可复现，
-    // 不再依赖 UUID 字典序碰运气。
-    // 隐式开工对（同秒）落在时间线末尾：同秒并列按 rowid（插入序）排序，
-    // 两次读取序一致——不再依赖 UUID 字典序碰运气。
+    // 隐式开工对（同秒）落在时间线末尾：同秒并列按 rowid（插入序）倒序，稳定可复现，不再依赖 UUID 字典序碰运气。
     let tail = &rows[8..];
     assert_eq!(tail[0].created_at, tail[1].created_at, "同秒两条都入面");
     assert_eq!(tail[0].to_status, "in_progress");

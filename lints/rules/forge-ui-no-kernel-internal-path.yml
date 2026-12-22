@@ -3,13 +3,14 @@ language: Rust
 severity: error
 files:
   - "crates/forge-ui/src/**/*.rs"
+  - "crates/forge-ui/tests/**/*.rs"
 message: "forge-ui 禁直引内核持久层内部模块 forge_project::repos / forge_spec::repos；消费面一律走 crate 根 re-export"
 note: |
   修复：改用 crate 根 re-export（forge_project::{BugRow, BugStatus, CloseKind, …}）；
   内核需要新增消费面时先在内核 lib.rs 根再导出，不开 repos 直引口。
   本规则拦完整限定路径（表达式/类型位）与 use 声明（plain/花括号/glob/别名）；
   嵌套花括号 `use forge_project::{repos::{X}}` 与别名引入后的短名使用
-  为已知漏报面，靠 review 收口。测试文件同受约束（forge_project 根已再导出所需类型）。
+  为已知漏报面，靠 review 收口。测试文件同受约束（crates/forge-ui/tests/** 同在扫描面内，消费面同样走根再导出）。
 rule:
   any:
     - kind: scoped_identifier

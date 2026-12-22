@@ -8,7 +8,7 @@ use std::sync::Arc;
 use chrono::Utc;
 use forge_infra::ports::{Clock, CommandRunner, RunError, RunOutput};
 use forge_project::filter::ListSort as BugListSort;
-use forge_project::repos::{BugStatus, CloseKind};
+use forge_project::{BugStatus, CloseKind};
 use forge_project::service::{
     BugOutcome, BugService, ListBugsInput, RecordBugInput, ResolveBugInput, SessionContext,
 };

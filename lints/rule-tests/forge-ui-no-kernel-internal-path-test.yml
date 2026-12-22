@@ -20,6 +20,12 @@ invalid:
   - |
     use forge_spec::repos::*;
   - |
+    use forge_spec::repos::spec_status_to_str;
+  - |
+    fn bad(status: forge_spec::machines::SpecStatus) -> &'static str {
+        forge_spec::repos::spec_status_to_str(status)
+    }
+  - |
     fn bad(row: &forge_project::repos::BugRow) -> &'static str {
         match row.bug_status {
             forge_project::repos::BugStatus::Open => "open",

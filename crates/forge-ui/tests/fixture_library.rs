@@ -291,7 +291,7 @@ fn multigoal_fixture_read_back_with_ac_hit_relations() {
             .expect("读回多目标 spec 详情失败");
     assert_eq!(
         card.head.status,
-        forge_spec::repos::spec_status_to_str(SpecStatus::AwaitingAcceptance),
+        forge_spec::spec_status_to_str(SpecStatus::AwaitingAcceptance),
         "页头「打回 / 验收通过」按钮的前置状态"
     );
 

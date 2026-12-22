@@ -11,6 +11,7 @@ pub mod service;
 pub mod specs;
 
 pub use forge_infra::ports::Clock;
+pub use repos::spec_status_to_str;
 
 #[must_use]
 pub fn new_id() -> String {

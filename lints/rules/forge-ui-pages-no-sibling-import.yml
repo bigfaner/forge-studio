@@ -5,7 +5,8 @@ files:
   - "crates/forge-ui/src/pages/**/*.rs"
 message: "pages 内禁 import 兄弟页面模块（overview / roadmap_xray / spec_detail / ledger）；跨页共用下沉到 common/ 或 pages/project/ 公共数据模块"
 note: |
-  修复：把被跨页引用的 item 下沉到 crate::common/（写缝、缓存等）或 pages/project/
+  修复：把被跨页引用的 item 下沉到 crate::common/（缓存等）、crate::studio_read
+  （DecisionWrite 写缝，落 crates/forge-ui/src/studio_read.rs）或 pages/project/
   公共数据模块（*_data / task_dialog / tree_source），页面之间互不引用页面模块。
   本规则拦完整限定路径（表达式/类型位）与 use 声明（plain/花括号/glob/别名）；
   嵌套花括号 `use crate::pages::project::{overview::{X}}` 与别名引入后的短名使用
