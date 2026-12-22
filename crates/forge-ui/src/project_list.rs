@@ -9,6 +9,7 @@ use crate::studio_read::SharedReader;
 pub struct ProjectRow {
     pub key: String,
     pub title: String,
+    pub path: String,
     pub pending: u64,
     pub bugs: u64,
     pub running: u64,

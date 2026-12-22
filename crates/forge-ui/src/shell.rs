@@ -846,8 +846,8 @@ fn group_badge(group: PageGroup, pending: usize) -> usize {
     }
 }
 
-/// 弹层行（§2.1）：左名称（等宽 600 12.5）+ 描述（11px --tx-3），右三枚 pill；
-/// 当前项目 `--bg-active` 高亮，点击切换并关闭弹层。
+/// 弹层行（§2.1）：首行名称（等宽 600 12.5，title 空回退 key）+ 次行工作目录路径
+/// （11px --tx-3，空时「—」），右三枚 pill；当前项目 `--bg-active` 高亮，点击切换并关闭弹层。
 fn project_row(
     row: &ProjectRow,
     current_key: Option<&str>,
@@ -913,23 +913,35 @@ fn project_row(
                 .flex_1()
                 .child(
                     div()
-                        .font_family(mono)
+                        .font_family(mono.clone())
                         .text_size(px(12.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_ellipsis()
                         .whitespace_nowrap()
-                        .child(row.key.clone()),
+                        .child(if row.title.is_empty() {
+                            row.key.clone()
+                        } else {
+                            row.title.clone()
+                        }),
                 )
-                .when(!row.title.is_empty(), |this| {
-                    this.child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(muted)
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .child(row.title.clone()),
-                    )
-                }),
+                .child(
+                    div()
+                        .id(ElementId::Name(SharedString::from(format!(
+                            "proj-path-{}",
+                            row.key
+                        ))))
+                        .test_support()
+                        .font_family(mono)
+                        .text_size(px(11.))
+                        .text_color(muted)
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(if row.path.is_empty() {
+                            "—".to_owned()
+                        } else {
+                            row.path.clone()
+                        }),
+                ),
         )
         .child(pills)
         .into_any_element()

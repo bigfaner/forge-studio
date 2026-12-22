@@ -795,6 +795,7 @@ pub fn list_projects(
             ProjectRow {
                 key: summary.project_key,
                 title: summary.title,
+                path: summary.workdir.unwrap_or_default(),
                 pending: status.map_or(0, |s| s.pending),
                 bugs: status.map_or(0, |s| s.open_bugs),
                 running: status.map_or(0, |s| s.running_workers),
