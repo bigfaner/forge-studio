@@ -398,6 +398,85 @@ impl TimelineSource for KernelTimeline {
     }
 }
 
+/// 概览页直取读面的统一装配缝：KPI / 工人 / 尝试 / 规格进度 / 右栏工人态经此
+/// trait 取数，页面实体只持有 Arc；走查与单元测试在组装根注入失败替身构造读失败，
+/// 正式装配传 `KernelOverview`，生产路径零测试开关。
+pub trait OverviewReadSource: Send + Sync {
+    fn kpi(&self, project_key: &str) -> Result<KpiCounts, LoadFailure>;
+    fn workers(&self, project_key: &str) -> Result<Vec<WorkerCard>, LoadFailure>;
+    fn attempt_page(&self, project_key: &str, offset: u64) -> Result<AttemptPage, LoadFailure>;
+    fn spec_page(
+        &self,
+        project_key: &str,
+        milestone_id: Option<&str>,
+        offset: u64,
+    ) -> Result<SpecCardPage, LoadFailure>;
+    fn worker_detail(&self, session_id: &str) -> Result<WorkerDetailView, LoadFailure>;
+}
+
+/// 生产实现：委托内核读面装配函数（SharedReader 独立只读连接池）。
+pub struct KernelOverview {
+    reader: SharedReader,
+}
+
+impl std::fmt::Debug for KernelOverview {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KernelOverview").finish_non_exhaustive()
+    }
+}
+
+impl KernelOverview {
+    #[must_use]
+    pub const fn new(reader: SharedReader) -> Self {
+        Self { reader }
+    }
+}
+
+impl OverviewReadSource for KernelOverview {
+    fn kpi(&self, project_key: &str) -> Result<KpiCounts, LoadFailure> {
+        load_kpi(&self.reader, project_key)
+    }
+
+    fn workers(&self, project_key: &str) -> Result<Vec<WorkerCard>, LoadFailure> {
+        load_workers(&self.reader, project_key)
+    }
+
+    fn attempt_page(&self, project_key: &str, offset: u64) -> Result<AttemptPage, LoadFailure> {
+        load_attempt_page(&self.reader, project_key, offset)
+    }
+
+    fn spec_page(
+        &self,
+        project_key: &str,
+        milestone_id: Option<&str>,
+        offset: u64,
+    ) -> Result<SpecCardPage, LoadFailure> {
+        load_spec_page(&self.reader, project_key, milestone_id, offset)
+    }
+
+    fn worker_detail(&self, session_id: &str) -> Result<WorkerDetailView, LoadFailure> {
+        load_worker_detail(&self.reader, session_id)
+    }
+}
+
+/// 读装配收敛：Err 存失败槽并弃数据，Ok 写数据并清失败——空态与读失败可区分的
+/// 单一实现，页面 reload 各面共用。
+pub fn settle_result<T>(
+    failure: &mut Option<LoadFailure>,
+    result: Result<T, LoadFailure>,
+) -> Option<T> {
+    match result {
+        Ok(value) => {
+            *failure = None;
+            Some(value)
+        }
+        Err(loaded_failure) => {
+            *failure = Some(loaded_failure);
+            None
+        }
+    }
+}
+
 pub fn load_timeline(
     source: &dyn TimelineSource,
     project_key: &str,
@@ -491,6 +570,82 @@ mod tests {
         assert_eq!(item.status, "open");
         row.bug_status = BugStatus::Fixed;
         assert_eq!(BugTopRow::from(&row).status, "fixed");
+    }
+
+    struct FailingRead;
+
+    fn test_failure() -> LoadFailure {
+        LoadFailure {
+            code: "ERR_TEST_READ",
+            detail: "读失败".to_owned(),
+        }
+    }
+
+    impl OverviewReadSource for FailingRead {
+        fn kpi(&self, _: &str) -> Result<KpiCounts, LoadFailure> {
+            Err(test_failure())
+        }
+
+        fn workers(&self, _: &str) -> Result<Vec<WorkerCard>, LoadFailure> {
+            Err(test_failure())
+        }
+
+        fn attempt_page(&self, _: &str, _: u64) -> Result<AttemptPage, LoadFailure> {
+            Err(test_failure())
+        }
+
+        fn spec_page(&self, _: &str, _: Option<&str>, _: u64) -> Result<SpecCardPage, LoadFailure> {
+            Err(test_failure())
+        }
+
+        fn worker_detail(&self, _: &str) -> Result<WorkerDetailView, LoadFailure> {
+            Err(test_failure())
+        }
+    }
+
+    #[test]
+    fn failing_read_source_lands_in_failure_slot_not_empty_data() {
+        let source = FailingRead;
+        for (name, loaded) in [
+            ("kpi", source.kpi("proj").map(|kpi| format!("{kpi:?}"))),
+            (
+                "workers",
+                source.workers("proj").map(|rows| rows.len().to_string()),
+            ),
+            (
+                "attempt_page",
+                source
+                    .attempt_page("proj", 0)
+                    .map(|page| page.rows.len().to_string()),
+            ),
+            (
+                "spec_page",
+                source
+                    .spec_page("proj", None, 0)
+                    .map(|page| page.rows.len().to_string()),
+            ),
+            (
+                "worker_detail",
+                source
+                    .worker_detail("s")
+                    .map(|detail| detail.status.clone()),
+            ),
+        ] {
+            let mut failure = None;
+            let data = settle_result(&mut failure, loaded);
+            assert!(data.is_none(), "{name} 读失败不得落空数据");
+            let failure = failure.unwrap_or_else(|| panic!("{name} 读失败应落入失败槽"));
+            assert_eq!(failure.code, "ERR_TEST_READ");
+            assert_eq!(failure.detail, "读失败");
+        }
+    }
+
+    #[test]
+    fn ok_read_clears_failure_slot() {
+        let mut failure: Option<LoadFailure> = Some(test_failure());
+        let data = settle_result(&mut failure, Ok::<u64, LoadFailure>(7));
+        assert_eq!(data, Some(7));
+        assert!(failure.is_none(), "读成功应清空失败槽");
     }
 
     #[test]

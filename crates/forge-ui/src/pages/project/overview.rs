@@ -48,8 +48,8 @@ use crate::common::widgets::{
 use crate::common::wire::{RowClickHandler, TREE_RAIL_WIDTH, TreeRailModel, TreeRailState};
 use crate::pages::project::config::{self, ProjectConfig};
 use crate::pages::project::overview_data::{
-    self, BugTopRow, DecisionItem, DecisionSource, KpiCounts, LoadFailure, TimelineRow,
-    WorkerDetailView,
+    self, BugTopRow, DecisionItem, DecisionSource, KernelOverview, KpiCounts, LoadFailure,
+    OverviewReadSource, TimelineRow, WorkerDetailView,
 };
 use crate::pages::project::tree_source::{load_tree_rail, nav_target, tree_rail_model_of};
 use crate::pages::project::worker_inspector::{expert_label_of, worker_inspector};
@@ -58,7 +58,7 @@ use crate::shell_counts::ShellStatus;
 use crate::studio_read::{
     DecisionWrite, SharedDecisionWrite, SharedReader, StudioReaderHandle, stderr_diag_sink,
 };
-use crate::theme::{DOT_AMBER, dot_color, head_surface, soft_amber};
+use crate::theme::{DOT_AMBER, DOT_RED, dot_color, head_surface, soft_amber};
 use gpui_kit::base::text::TextViewState;
 
 /// 窄屏断点（ui-usage §2）：主区宽低于该值收右栏、左树与 KPI 布局。
@@ -252,12 +252,17 @@ pub struct OverviewPage {
     project_name: Option<String>,
     /// 读模型经构造注入（studio-read-faces 4.6）：由壳组合根传入 SharedReader。
     reader: SharedReader,
+    /// 直取读面统一装配缝（G3-AC1）：KPI / 工人 / 尝试 / 规格进度 / 工人详情取数，
+    /// 组装根注入可替换替身构造读失败，正式装配传 KernelOverview。
+    read_source: Arc<dyn OverviewReadSource>,
     /// 待裁决读缝（组合根构造，全局句柄一次登记）。
     decisions_source: Arc<dyn DecisionSource>,
     /// 待裁决写缝（组合根构造）：动作按钮的内核写径出口。
     decision_write: Option<SharedDecisionWrite>,
     /// KPI 读面缓存；None 渲染 Skeleton。
     kpi: Option<KpiCounts>,
+    /// 各读面区块失败槽：Some 渲染「读取失败，请重试」兜底态，与空态互斥。
+    kpi_failure: Option<LoadFailure>,
     /// 待裁决行缓存（api-usage §2.2 一次聚合）。
     decisions: Vec<DecisionItem>,
     decisions_failure: Option<LoadFailure>,
@@ -268,27 +273,33 @@ pub struct OverviewPage {
     spec_cards: Vec<SpecCard>,
     spec_total: u64,
     spec_pager: PagerState,
+    specs_failure: Option<LoadFailure>,
     /// 待修复 Bug 卡缓存（open 前 3 + 全量计数，经 OpenBugSource 装配缝）。
     bug_rows: Vec<BugTopRow>,
     bug_total: u64,
     bug_source: Option<Arc<dyn overview_data::OpenBugSource>>,
+    bugs_failure: Option<LoadFailure>,
     /// 进行中四分段游标（默认工人）。
     active_tab: ActiveTab,
     /// 工人分段缓存（读面整集，分页在 UI 层切窗）。
     workers: Vec<WorkerCard>,
     worker_pager: PagerState,
+    workers_failure: Option<LoadFailure>,
     /// 尝试分段缓存（内核 offset/limit 分页）。
     attempts: Vec<AttemptRow>,
     attempts_total: u64,
     attempt_pager: PagerState,
+    attempts_failure: Option<LoadFailure>,
     /// 时间线分段缓存（三源归并，内核分页）。
     timeline_rows: Vec<TimelineRow>,
     timeline_total: u64,
     timeline_pager: PagerState,
+    timeline_failure: Option<LoadFailure>,
     /// 审计分段缓存（两源，内核分页）。
     audit_rows: Vec<TimelineRow>,
     audit_total: u64,
     audit_pager: PagerState,
+    audit_failure: Option<LoadFailure>,
     /// 时间线 / 审计读缝（组合根注入；缺服务按空分段收敛）。
     timeline_source: Option<Arc<dyn overview_data::TimelineSource>>,
     /// 当前选中的工人会话（右栏工人态开关）。
@@ -296,6 +307,7 @@ pub struct OverviewPage {
     /// 右栏默认态项目配置缓存。
     config: Option<ProjectConfig>,
     worker_detail: Option<WorkerDetailView>,
+    worker_detail_failure: Option<LoadFailure>,
     /// Bug 详情读面缓存（ledger_data open_bug，同 bug 不重拉）；回执 + 待开标记供 render 开窗。
     bug_cache: BugDetailCache,
     bug_detail: Option<Arc<forge_dispatch::studio_read::GetBugResponse>>,
@@ -335,10 +347,11 @@ impl OverviewPage {
     /// Roadmap（api-usage §8：project_tree 每次挂载恰 1 次，不重复调用）。
     pub fn reload_overview(&mut self, cx: &mut Context<Self>) {
         let page = cx.entity().downgrade();
+        let source = Arc::clone(&self.read_source);
         let reader = Arc::clone(&self.reader);
         let project_key = self.project_key.clone();
         cx.spawn(async move |_, cx| {
-            let kpi = overview_data::load_kpi(&reader, &project_key).ok();
+            let loaded = source.kpi(&project_key);
             let tree = reader
                 .project_tree(&forge_dispatch::studio_read::ProjectTreeInput {
                     project_key: project_key.clone(),
@@ -346,7 +359,16 @@ impl OverviewPage {
                 .ok();
             let first_roadmap = tree.as_ref().and_then(overview_data::first_roadmap_of);
             page.update(cx, |page, cx| {
-                page.kpi = kpi;
+                match loaded {
+                    Ok(kpi) => {
+                        page.kpi = Some(kpi);
+                        page.kpi_failure = None;
+                    }
+                    Err(failure) => {
+                        page.kpi_failure = Some(failure);
+                        page.kpi = None;
+                    }
+                }
                 page.first_roadmap = first_roadmap;
                 cx.notify();
             })
@@ -462,13 +484,20 @@ impl OverviewPage {
     /// 工人分段装配：`active_workers` 一次调用（api-usage §2.3），UI 层分页。
     pub fn reload_workers(&mut self, cx: &mut Context<Self>) {
         let page = cx.entity().downgrade();
-        let reader = Arc::clone(&self.reader);
+        let source = Arc::clone(&self.read_source);
         let project_key = self.project_key.clone();
         cx.spawn(async move |_, cx| {
-            let loaded = overview_data::load_workers(&reader, &project_key).ok();
+            let loaded = source.workers(&project_key);
             page.update(cx, |page, cx| {
-                page.workers = loaded.unwrap_or_default();
-                page.worker_pager.total = u64::try_from(page.workers.len()).unwrap_or(u64::MAX);
+                if let Some(workers) =
+                    overview_data::settle_result(&mut page.workers_failure, loaded)
+                {
+                    page.worker_pager.total = u64::try_from(workers.len()).unwrap_or(u64::MAX);
+                    page.workers = workers;
+                } else {
+                    page.workers.clear();
+                    page.worker_pager.total = 0;
+                }
                 cx.notify();
             })
             .ok();
@@ -479,13 +508,15 @@ impl OverviewPage {
     /// 尝试分段装配：`list_attempts` 一次一页（api-usage §2.5）。
     pub fn reload_attempts(&mut self, cx: &mut Context<Self>) {
         let page = cx.entity().downgrade();
-        let reader = Arc::clone(&self.reader);
+        let source = Arc::clone(&self.read_source);
         let project_key = self.project_key.clone();
         let offset = pager_window(&self.attempt_pager).offset;
         cx.spawn(async move |_, cx| {
-            let loaded = overview_data::load_attempt_page(&reader, &project_key, offset).ok();
+            let loaded = source.attempt_page(&project_key, offset);
             page.update(cx, |page, cx| {
-                if let Some(loaded) = loaded {
+                if let Some(loaded) =
+                    overview_data::settle_result(&mut page.attempts_failure, loaded)
+                {
                     page.attempts = loaded.rows;
                     page.attempts_total = loaded.total;
                     page.attempt_pager.total = loaded.total;
@@ -508,21 +539,17 @@ impl OverviewPage {
         let project_key = self.project_key.clone();
         let offset = pager_window(&self.timeline_pager).offset;
         cx.spawn(async move |_, cx| {
-            let loaded = source.and_then(|source| {
-                overview_data::load_timeline(
-                    source.as_ref(),
-                    &project_key,
-                    &TimelineFilter::all(),
-                    offset,
-                    ACTIVE_PAGE_SIZE,
-                )
-                .ok()
-            });
+            let loaded = timeline_source_loaded(source, &project_key, offset);
             page.update(cx, |page, cx| {
-                page.timeline_rows = loaded
-                    .as_ref()
-                    .map_or_else(Vec::new, |page| page.rows.clone());
-                page.timeline_total = loaded.as_ref().map_or(0, |loaded| loaded.total);
+                if let Some(loaded) =
+                    overview_data::settle_result(&mut page.timeline_failure, loaded)
+                {
+                    page.timeline_rows = loaded.rows;
+                    page.timeline_total = loaded.total;
+                } else {
+                    page.timeline_rows.clear();
+                    page.timeline_total = 0;
+                }
                 page.timeline_pager.total = page.timeline_total;
                 cx.notify();
             })
@@ -538,15 +565,16 @@ impl OverviewPage {
         let project_key = self.project_key.clone();
         let offset = pager_window(&self.audit_pager).offset;
         cx.spawn(async move |_, cx| {
-            let loaded = source.and_then(|source| {
-                overview_data::load_audit(source.as_ref(), &project_key, offset, ACTIVE_PAGE_SIZE)
-                    .ok()
-            });
+            let loaded = audit_source_loaded(source, &project_key, offset);
             page.update(cx, |page, cx| {
-                page.audit_rows = loaded
-                    .as_ref()
-                    .map_or_else(Vec::new, |page| page.rows.clone());
-                page.audit_total = loaded.as_ref().map_or(0, |loaded| loaded.total);
+                if let Some(loaded) = overview_data::settle_result(&mut page.audit_failure, loaded)
+                {
+                    page.audit_rows = loaded.rows;
+                    page.audit_total = loaded.total;
+                } else {
+                    page.audit_rows.clear();
+                    page.audit_total = 0;
+                }
                 page.audit_pager.total = page.audit_total;
                 cx.notify();
             })
@@ -558,16 +586,15 @@ impl OverviewPage {
     /// 规格进度卡装配：`spec_cards` 一次一页（api-usage §2.4，读模型排序与分页）。
     pub fn reload_specs(&mut self, cx: &mut Context<Self>) {
         let page = cx.entity().downgrade();
-        let reader = Arc::clone(&self.reader);
+        let source = Arc::clone(&self.read_source);
         let project_key = self.project_key.clone();
         let milestone = self.spec_milestone_filter.clone();
         let offset = pager_window(&self.spec_pager).offset;
         cx.spawn(async move |_, cx| {
-            let loaded =
-                overview_data::load_spec_page(&reader, &project_key, milestone.as_deref(), offset)
-                    .ok();
+            let loaded = source.spec_page(&project_key, milestone.as_deref(), offset);
             page.update(cx, |page, cx| {
-                if let Some(loaded) = loaded {
+                if let Some(loaded) = overview_data::settle_result(&mut page.specs_failure, loaded)
+                {
                     page.spec_cards = loaded.rows;
                     page.spec_total = loaded.total;
                     page.spec_pager.total = loaded.total;
@@ -589,13 +616,15 @@ impl OverviewPage {
         let source = self.bug_source.clone();
         let project_key = self.project_key.clone();
         cx.spawn(async move |_, cx| {
-            let loaded = source
-                .and_then(|source| overview_data::load_bug_top(source.as_ref(), &project_key).ok());
+            let loaded = bug_source_loaded(source, &project_key);
             page.update(cx, |page, cx| {
-                page.bug_rows = loaded
-                    .as_ref()
-                    .map_or_else(Vec::new, |page| page.rows.clone());
-                page.bug_total = loaded.as_ref().map_or(0, |page| page.total);
+                if let Some(loaded) = overview_data::settle_result(&mut page.bugs_failure, loaded) {
+                    page.bug_rows = loaded.rows;
+                    page.bug_total = loaded.total;
+                } else {
+                    page.bug_rows.clear();
+                    page.bug_total = 0;
+                }
                 cx.notify();
             })
             .ok();
@@ -635,11 +664,12 @@ impl OverviewPage {
             return;
         };
         let page = cx.entity().downgrade();
-        let reader = Arc::clone(&self.reader);
+        let source = Arc::clone(&self.read_source);
         cx.spawn(async move |_, cx| {
-            let loaded = overview_data::load_worker_detail(&reader, &session_id).ok();
+            let loaded = source.worker_detail(&session_id);
             page.update(cx, |page, cx| {
-                page.worker_detail = loaded;
+                page.worker_detail =
+                    overview_data::settle_result(&mut page.worker_detail_failure, loaded);
                 cx.notify();
             })
             .ok();
@@ -708,16 +738,8 @@ impl OverviewPage {
         cx.spawn(async move |_, cx| {
             let loaded = overview_data::load_decisions(source.as_ref(), &project_key);
             page.update(cx, |page, cx| {
-                match loaded {
-                    Ok(rows) => {
-                        page.decisions = rows;
-                        page.decisions_failure = None;
-                    }
-                    Err(failure) => {
-                        page.decisions_failure = Some(failure);
-                        page.decisions.clear();
-                    }
-                }
+                page.decisions = overview_data::settle_result(&mut page.decisions_failure, loaded)
+                    .unwrap_or_default();
                 cx.notify();
             })
             .ok();
@@ -1182,6 +1204,158 @@ impl OverviewPage {
     }
 }
 
+/// 读缝缺席的失败收敛（与 studio_read.rs 组装根 service-missing 同码）：读面
+/// 装配缝缺席按读失败上抛，不折成空数据。
+fn service_missing_failure() -> LoadFailure {
+    LoadFailure {
+        code: "ERR_STUDIO_SERVICE_UNAVAILABLE",
+        detail: "内核服务句柄未就绪（FORGE_HOME 打开失败）".to_owned(),
+    }
+}
+
+fn timeline_source_loaded(
+    source: Option<Arc<dyn overview_data::TimelineSource>>,
+    project_key: &str,
+    offset: u64,
+) -> Result<forge_dispatch::timeline::TimelinePage, LoadFailure> {
+    let Some(source) = source else {
+        return Err(service_missing_failure());
+    };
+    overview_data::load_timeline(
+        source.as_ref(),
+        project_key,
+        &TimelineFilter::all(),
+        offset,
+        ACTIVE_PAGE_SIZE,
+    )
+}
+
+fn audit_source_loaded(
+    source: Option<Arc<dyn overview_data::TimelineSource>>,
+    project_key: &str,
+    offset: u64,
+) -> Result<forge_dispatch::timeline::TimelinePage, LoadFailure> {
+    let Some(source) = source else {
+        return Err(service_missing_failure());
+    };
+    overview_data::load_audit(source.as_ref(), project_key, offset, ACTIVE_PAGE_SIZE)
+}
+
+fn bug_source_loaded(
+    source: Option<Arc<dyn overview_data::OpenBugSource>>,
+    project_key: &str,
+) -> Result<overview_data::BugTopPage, LoadFailure> {
+    let Some(source) = source else {
+        return Err(service_missing_failure());
+    };
+    overview_data::load_bug_top(source.as_ref(), project_key)
+}
+
+/// 读面失败态的区块词表：兜底行 id 与重试出口按 face 键派生（ui-designer G3-AC1）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FailureFace {
+    Kpi,
+    Decisions,
+    Workers,
+    Attempts,
+    Timeline,
+    Audit,
+    Specs,
+    Bugs,
+    WorkerDetail,
+}
+
+impl FailureFace {
+    const fn key(self) -> &'static str {
+        match self {
+            Self::Kpi => "kpi",
+            Self::Decisions => "decisions",
+            Self::Workers => "workers",
+            Self::Attempts => "attempts",
+            Self::Timeline => "timeline",
+            Self::Audit => "audit",
+            Self::Specs => "specs",
+            Self::Bugs => "bugs",
+            Self::WorkerDetail => "worker-detail",
+        }
+    }
+
+    fn clear(self, page: &mut OverviewPage) {
+        let slot = match self {
+            Self::Kpi => &mut page.kpi_failure,
+            Self::Decisions => &mut page.decisions_failure,
+            Self::Workers => &mut page.workers_failure,
+            Self::Attempts => &mut page.attempts_failure,
+            Self::Timeline => &mut page.timeline_failure,
+            Self::Audit => &mut page.audit_failure,
+            Self::Specs => &mut page.specs_failure,
+            Self::Bugs => &mut page.bugs_failure,
+            Self::WorkerDetail => &mut page.worker_detail_failure,
+        };
+        *slot = None;
+    }
+
+    fn reload(self, page: &mut OverviewPage, cx: &mut Context<OverviewPage>) {
+        match self {
+            Self::Kpi => page.reload_overview(cx),
+            Self::Decisions => page.reload_decisions(cx),
+            Self::Workers => page.reload_workers(cx),
+            Self::Attempts => page.reload_attempts(cx),
+            Self::Timeline => page.reload_timeline(cx),
+            Self::Audit => page.reload_audit(cx),
+            Self::Specs => page.reload_specs(cx),
+            Self::Bugs => page.reload_bugs(cx),
+            Self::WorkerDetail => page.reload_worker_detail(cx),
+        }
+    }
+}
+
+/// 读失败兜底行（milestone.rs 三态互斥范式）：红点 + 「读取失败，请重试」+ 重试
+/// 按钮，与空态（无红点无动作）区分；id 前缀 ov-failure-{face} / ov-retry-{face}。
+fn failure_row(cx: &App, face: FailureFace, page: &WeakEntity<OverviewPage>) -> AnyElement {
+    let theme = cx.theme();
+    let retry_page = page.clone();
+    let face_key = face.key();
+    h_flex()
+        .id(ElementId::Name(SharedString::from(format!(
+            "ov-failure-{face_key}"
+        ))))
+        .test_support()
+        .w_full()
+        .items_center()
+        .gap(px(10.))
+        .px(px(14.))
+        .py(px(9.))
+        .child(
+            div()
+                .w(px(7.))
+                .h(px(7.))
+                .rounded_full()
+                .bg(dot_color(DOT_RED)),
+        )
+        .child(
+            div()
+                .text_size(px(12.))
+                .text_color(theme.muted_foreground)
+                .child("读取失败，请重试"),
+        )
+        .child(
+            Button::new(SharedString::from(format!("ov-retry-{face_key}")))
+                .xsmall()
+                .outline()
+                .label("重试")
+                .on_click(move |_, _, cx| {
+                    retry_page
+                        .update(cx, |page, cx| {
+                            face.clear(page);
+                            face.reload(page, cx);
+                        })
+                        .ok();
+                }),
+        )
+        .into_any_element()
+}
+
 /// 卡容器（原型 `.card`）：白底、边线、radius-lg。核销结论：gpui-kit GroupBox 的
 /// 标题在框外，原型卡头在卡内带底色与下边线——无同语义组件，自研（L4 区块卡共用）。
 fn card(
@@ -1253,13 +1427,21 @@ fn amber_dot_head(count: u64) -> AnyElement {
 
 /// 待裁决卡体（ui-usage §1.2 ②）：行 = 阶段 pill + 标题 + 参考文件 chip + 动作组。
 /// 内核读面无描述字段（studio-read-faces api-usage §2.2 六字段），描述行待读面补字段后接。
-fn decisions_card(cx: &App, page: &WeakEntity<OverviewPage>, items: &[DecisionItem]) -> AnyElement {
+fn decisions_card(
+    cx: &App,
+    page: &WeakEntity<OverviewPage>,
+    items: &[DecisionItem],
+    failure: Option<&LoadFailure>,
+) -> AnyElement {
     let count = u64::try_from(items.len()).unwrap_or(u64::MAX);
-    let rows: Vec<AnyElement> = items
-        .iter()
-        .enumerate()
-        .map(|(ix, item)| decision_row(cx, page, item, ix + 1 == items.len()))
-        .collect();
+    let rows: Vec<AnyElement> = match failure {
+        Some(_) => vec![failure_row(cx, FailureFace::Decisions, page)],
+        None => items
+            .iter()
+            .enumerate()
+            .map(|(ix, item)| decision_row(cx, page, item, ix + 1 == items.len()))
+            .collect(),
+    };
     card(cx, "ov-dec-card", amber_dot_head(count), true, rows)
 }
 
@@ -1658,6 +1840,9 @@ fn trailing_time(cx: &App, at: &str) -> AnyElement {
 
 /// 工人行：任务标识(等宽) + 标题 / 专家 · 会话号 · 开始时间 / 状态 pill；点击发 SelectWorker。
 fn worker_rows(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) -> Vec<AnyElement> {
+    if state.workers_failure.is_some() {
+        return vec![failure_row(cx, FailureFace::Workers, page)];
+    }
     if state.workers.is_empty() {
         return vec![empty_row(cx, "ov-active-idle", "空闲")];
     }
@@ -1706,6 +1891,9 @@ fn attempts_rows(
     page: &WeakEntity<OverviewPage>,
     state: &OverviewPage,
 ) -> Vec<AnyElement> {
+    if state.attempts_failure.is_some() {
+        return vec![failure_row(cx, FailureFace::Attempts, page)];
+    }
     state
         .attempts
         .iter()
@@ -1747,6 +1935,9 @@ fn timeline_rows(
     page: &WeakEntity<OverviewPage>,
     state: &OverviewPage,
 ) -> Vec<AnyElement> {
+    if state.timeline_failure.is_some() {
+        return vec![failure_row(cx, FailureFace::Timeline, page)];
+    }
     state
         .timeline_rows
         .iter()
@@ -1769,6 +1960,9 @@ fn timeline_rows(
 
 /// 审计行：动作(等宽) + 对象 / 来源流（读面无操作者字段，取来源流代位）/ 右侧时间。
 fn audit_rows(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) -> Vec<AnyElement> {
+    if state.audit_failure.is_some() {
+        return vec![failure_row(cx, FailureFace::Audit, page)];
+    }
     state
         .audit_rows
         .iter()
@@ -1823,7 +2017,9 @@ fn spec_card(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) ->
             .text_color(cx.theme().muted_foreground)
             .child(format!("{} 份", state.spec_total)),
     );
-    let rows: Vec<AnyElement> = if state.spec_cards.is_empty() {
+    let rows: Vec<AnyElement> = if state.specs_failure.is_some() {
+        vec![failure_row(cx, FailureFace::Specs, page)]
+    } else if state.spec_cards.is_empty() {
         vec![empty_row(cx, "ov-spec-empty", "暂无规格")]
     } else {
         state
@@ -1958,7 +2154,9 @@ fn bug_card(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) -> 
                     }
                 }),
         );
-    let rows: Vec<AnyElement> = if state.bug_rows.is_empty() {
+    let rows: Vec<AnyElement> = if state.bugs_failure.is_some() {
+        vec![failure_row(cx, FailureFace::Bugs, page)]
+    } else if state.bug_rows.is_empty() {
         vec![empty_row(cx, "ov-bug-empty", "无待修复 Bug")]
     } else {
         state
@@ -2113,6 +2311,10 @@ fn bug_dialog(page: &WeakEntity<OverviewPage>, window: &mut Window, cx: &mut App
 }
 
 impl Render for OverviewPage {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "三栏装配与各区块三态互斥分支同处一函数，拆分会割裂画布装配次序"
+    )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.bug_pending_open && self.bug_detail.is_some() {
             self.bug_pending_open = false;
@@ -2140,7 +2342,9 @@ impl Render for OverviewPage {
             );
         });
 
-        let strip = if self.kpi.is_some() {
+        let strip = if self.kpi_failure.is_some() {
+            failure_row(cx, FailureFace::Kpi, &page)
+        } else if self.kpi.is_some() {
             let cells = self.kpi_cells(&page);
             kpi_strip(cx, &cells, if narrow { 3 } else { 5 })
         } else {
@@ -2168,14 +2372,25 @@ impl Render for OverviewPage {
             .px(px(16.))
             .bg(theme.background)
             .child(strip)
-            .when(!self.decisions.is_empty(), |canvas| {
-                canvas.child(decisions_card(cx, &page, &self.decisions))
-            })
+            .when(
+                !self.decisions.is_empty() || self.decisions_failure.is_some(),
+                |canvas| {
+                    canvas.child(decisions_card(
+                        cx,
+                        &page,
+                        &self.decisions,
+                        self.decisions_failure.as_ref(),
+                    ))
+                },
+            )
             .child(active_card(cx, &page, self))
             .child(spec_card(cx, &page, self))
             .child(bug_card(cx, &page, self));
 
         let inspector_content = match self.selected_worker.as_deref() {
+            Some(_session_id) if self.worker_detail_failure.is_some() => {
+                failure_row(cx, FailureFace::WorkerDetail, &page)
+            }
             Some(session_id) => worker_inspector(
                 cx,
                 &page,
@@ -2236,6 +2451,8 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
         Arc::clone(&faces) as Arc<dyn overview_data::TimelineSource>;
     let bug_source: Arc<dyn overview_data::OpenBugSource> =
         Arc::clone(&faces) as Arc<dyn overview_data::OpenBugSource>;
+    let read_source: Arc<dyn OverviewReadSource> =
+        Arc::new(KernelOverview::new(Arc::clone(&reader)));
     cx.new(|cx| {
         let page_weak = cx.entity().downgrade();
         let on_row_click: RowClickHandler = Rc::new(move |key, _, cx| {
@@ -2259,7 +2476,7 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
         let overview_weak = cx.entity().downgrade();
         let load_key = project_key.clone();
         let load_reader = Arc::clone(&reader);
-        // 挂载装配一次：project_tree ×1（左树 + 首条 Roadmap 同源）+ overview_summary ×1。
+        // 挂载装配一次：project_tree ×1（左树 + 首条 Roadmap 同源）+ KPI/各区块重装配链。
         cx.spawn(async move |_, cx| {
             let tree = load_reader
                 .project_tree(&forge_dispatch::studio_read::ProjectTreeInput {
@@ -2281,11 +2498,11 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
             rail_weak
                 .update(cx, |rail, cx| rail.set_model(model, cx))
                 .ok();
-            let kpi = overview_data::load_kpi(&load_reader, &load_key).ok();
+            let kpi_loaded = overview_data::load_kpi(&load_reader, &load_key);
             let first_roadmap = tree.as_ref().and_then(overview_data::first_roadmap_of);
             overview_weak
                 .update(cx, |page, cx| {
-                    page.kpi = kpi;
+                    page.kpi = overview_data::settle_result(&mut page.kpi_failure, kpi_loaded);
                     page.first_roadmap = first_roadmap;
                     page.reload_decisions(cx);
                     page.reload_active(cx);
@@ -2302,35 +2519,44 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
             project_key,
             project_name: seed.project_name.clone(),
             reader,
+            read_source,
             decisions_source,
             decision_write,
             decisions: Vec::new(),
             decisions_failure: None,
             kpi: None,
+            kpi_failure: None,
             first_roadmap: None,
             spec_milestone_filter: None,
             spec_cards: Vec::new(),
             spec_total: 0,
             spec_pager: PagerState::new(0),
+            specs_failure: None,
             bug_rows: Vec::new(),
             bug_total: 0,
             bug_source: Some(bug_source),
+            bugs_failure: None,
             active_tab: ActiveTab::default(),
             workers: Vec::new(),
             worker_pager: PagerState::new(0),
+            workers_failure: None,
             attempts: Vec::new(),
             attempts_total: 0,
             attempt_pager: PagerState::new(0),
+            attempts_failure: None,
             timeline_rows: Vec::new(),
             timeline_total: 0,
             timeline_pager: PagerState::new(0),
+            timeline_failure: None,
             audit_rows: Vec::new(),
             audit_total: 0,
             audit_pager: PagerState::new(0),
+            audit_failure: None,
             timeline_source: Some(timeline_source),
             selected_worker: None,
             config: None,
             worker_detail: None,
+            worker_detail_failure: None,
             bug_cache: new_detail_cache(),
             bug_detail: None,
             bug_pending_open: false,
