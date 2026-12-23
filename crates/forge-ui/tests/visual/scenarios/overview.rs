@@ -2281,7 +2281,7 @@ fn expect_dialog_matches_row() -> Expect {
             window.find(eid("detail-headline")).visible(),
             "标题行（= 摘要）应在场"
         );
-        for ix in 0..10 {
+        for ix in 0..9 {
             assert!(
                 window.find(named(format!("detail-key-{ix}"))).visible(),
                 "元信息第 {ix} 行键应在场"
@@ -2292,7 +2292,7 @@ fn expect_dialog_matches_row() -> Expect {
             );
         }
         assert!(
-            window.find(eid("detail-link-3")).visible(),
+            window.find(eid("detail-link-2")).visible(),
             "非链根前序 pill 应可点"
         );
         assert!(
@@ -2332,8 +2332,8 @@ fn bug_dialog_scenario() -> Scenario {
             Step::ExpectState(expect_dialog_matches_row()),
             Step::Snapshot("overview-bug-dialog"),
             // 弹窗入场动画期间 pill 仍在位移，先等位置稳定再点（同 ledger 判例）。
-            settle_stable("弹窗入场动画收敛（前序 pill 位置稳定）", "detail-link-3"),
-            click("前序 Bug pill", by("detail-link-3")),
+            settle_stable("弹窗入场动画收敛（前序 pill 位置稳定）", "detail-link-2"),
+            click("前序 Bug pill", by("detail-link-2")),
             settle_when("概览弹窗 target 收敛到链根", move |studio, _, cx| {
                 let root = ids.borrow().1.clone();
                 let view = page_of(studio, PageId::Overview);

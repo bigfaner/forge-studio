@@ -368,6 +368,7 @@ fn node_dialog(
             Some(DetailDialogData {
                 headline: None,
                 status: None,
+                copy_value: None,
                 sections: Vec::new(),
                 title: head.title.clone().into(),
                 badge: Some(objective_word(&head.status)),
@@ -411,6 +412,7 @@ fn node_dialog(
             DetailDialogData {
                 headline: None,
                 status: None,
+                copy_value: None,
                 sections: Vec::new(),
                 title: task.title.clone().into(),
                 badge: Some(task.status.clone().into()),
@@ -449,6 +451,7 @@ fn node_dialog(
             DetailDialogData {
                 headline: None,
                 status: None,
+                copy_value: None,
                 sections: Vec::new(),
                 title: ac.id.clone().into(),
                 badge: Some(met_word(ac.met).into()),
@@ -466,6 +469,7 @@ fn node_dialog(
             milestone.module_acs.get(ai).map(|module| DetailDialogData {
                 headline: None,
                 status: None,
+                copy_value: None,
                 sections: Vec::new(),
                 title: module.id.clone().into(),
                 badge: Some(met_word(module.met).into()),
@@ -586,6 +590,7 @@ fn node_dialog(
             DetailDialogData {
                 headline: None,
                 status: None,
+                copy_value: None,
                 title: milestone.title.clone().into(),
                 badge: Some(objective_word(&milestone.status)),
                 desc: milestone
@@ -645,6 +650,7 @@ fn node_dialog(
             DetailDialogData {
                 headline: None,
                 status: None,
+                copy_value: None,
                 sections: Vec::new(),
                 title: spec.slug.clone().into(),
                 badge: Some(spec_word(&spec.status)),
@@ -718,6 +724,7 @@ fn node_dialog(
                 DetailDialogData {
                     headline: None,
                     status: None,
+                    copy_value: None,
                     sections: Vec::new(),
                     title: format!("{} · {}", ac.id, spec.title).into(),
                     badge: Some(met_word(ac.met).into()),

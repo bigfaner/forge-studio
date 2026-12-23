@@ -905,6 +905,7 @@ fn roadmap_ac_row(
     let dialog = Rc::new(DetailDialogData {
         headline: None,
         status: None,
+        copy_value: None,
         sections: Vec::new(),
         title: ac.id.clone().into(),
         badge: Some(if ac.met { "已达标" } else { "待达标" }.into()),

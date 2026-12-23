@@ -908,8 +908,92 @@ fn expect_bug_dialog_header() -> Step {
     }))
 }
 
-/// 链根详情（ui-usage §1.3）：Wide 800 无 footer、元信息十行中文、链根「无 · 链根」
-/// 不可点、首发任务可点、正文四段有则显示；Esc 与 × 两条关闭路径仍有效。
+/// 弹窗内观察文本（`detail-*` 元素上的 test_text 观察缝，按路径 id 过滤）。
+fn text_under(window: &gpui_kit::Window, path_id: &str) -> String {
+    gpui_kit::base::test_support::texts(window)
+        .into_iter()
+        .filter(gpui_kit::base::test_support::TextSnapshot::visible)
+        .filter(|text| {
+            text.path()
+                .iter()
+                .any(|id| id.to_string() == path_id)
+        })
+        .map(|text| text.text().to_owned())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn dialog_bug_id(studio: &forge_ui::Studio, cx: &App) -> String {
+    ledger_view(studio, cx)
+        .detail()
+        .expect("详情已装载")
+        .card
+        .row
+        .id
+        .clone()
+}
+
+/// AC 596ab330：标题只放 id（与错误类型分两处展示），id 复制按钮在场。
+fn expect_id_and_error_type_split() -> Step {
+    Step::ExpectState(Box::new(|studio, window, cx| {
+        let bug_id = dialog_bug_id(studio, cx);
+        assert_eq!(
+            text_under(window, "detail-title"),
+            bug_id,
+            "标题应只放 Bug id（错误类型另在元信息表）"
+        );
+        assert_eq!(
+            text_under(window, "detail-value-0"),
+            "race-condition",
+            "错误类型应留在元信息表第 0 行"
+        );
+        assert!(
+            window
+                .try_find(eid("detail-copy"))
+                .is_some_and(|copy| copy.visible()),
+            "id 复制按钮应在场"
+        );
+    }))
+}
+
+/// AC 596ab330：点击复制后剪贴板内容 == Bug id；剪贴板不可读走显式降级（notes 注明）。
+fn expect_bug_id_copied() -> Step {
+    Step::ExpectState(Box::new(|studio, _, cx| {
+        let bug_id = dialog_bug_id(studio, cx);
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            let degrade_requested = std::env::var_os("FORGE_VISUAL_CLIPBOARD_DEGRADE").is_some();
+            assert!(
+                degrade_requested,
+                "ledger-dialog-root: 剪贴板不可读，剪贴板断言未执行；确认环境后设 FORGE_VISUAL_CLIPBOARD_DEGRADE=1 显式降级"
+            );
+            eprintln!(
+                "ledger-dialog-root: 剪贴板不可读，FORGE_VISUAL_CLIPBOARD_DEGRADE 生效，回退为复制按钮在场断言"
+            );
+            return;
+        };
+        assert_eq!(text, bug_id, "剪贴板内容应等于 Bug id");
+    }))
+}
+
+/// AC bd6bed12：疑似位置入正文段（段序在四个必填段之后）。
+fn expect_suspected_in_body() -> Step {
+    Step::ExpectState(Box::new(|_, window, _| {
+        for ix in 0..5 {
+            assert!(
+                window.find(eid(format!("detail-section-{ix}"))).visible(),
+                "正文第 {ix} 段应在场（描述/触发/预期/实际/疑似位置）"
+            );
+        }
+        assert!(
+            text_under(window, "detail-section-4").contains("ledger.rs"),
+            "疑似位置段应显示夹具路径，实测 {:?}",
+            text_under(window, "detail-section-4")
+        );
+    }))
+}
+
+/// 链根详情（ui-usage §1.3）：Wide 800 无 footer、元信息九行中文、链根「无 · 链根」
+/// 不可点、首发任务可点、正文段有则显示；id 与错误类型分两处且 id 可复制。
 fn dialog_root_scenario() -> Scenario {
     let mut steps = vec![build_dialog_fixture()];
     steps.extend(nav_to_ledger());
@@ -919,6 +1003,7 @@ fn dialog_root_scenario() -> Scenario {
         click_bug_row("弹窗链根缺陷"),
         settle_dialog_open("链根详情弹窗入场"),
         expect_bug_dialog_header(),
+        expect_id_and_error_type_split(),
         Step::ExpectState(Box::new(|studio, window, cx| {
             let page = ledger_view(studio, cx);
             let detail = page.detail().expect("链根详情已装载");
@@ -932,7 +1017,7 @@ fn dialog_root_scenario() -> Scenario {
                 (795.0..=805.0).contains(&width),
                 "详情弹窗应宽 800：实测 {width}"
             );
-            for ix in 0..10 {
+            for ix in 0..9 {
                 assert!(
                     window.find(eid(format!("detail-key-{ix}"))).visible(),
                     "元信息第 {ix} 行键应在场"
@@ -942,23 +1027,22 @@ fn dialog_root_scenario() -> Scenario {
                     "元信息第 {ix} 行值应在场"
                 );
             }
+            assert!(
+                window.try_find(eid("detail-key-9")).is_none(),
+                "疑似位置出元信息表后元信息恰九行"
+            );
             assert!(window.find(eid("detail-headline")).visible(), "摘要标题行应在场");
             assert!(
                 window.find(eid("detail-link-1")).visible(),
                 "首发任务应为可点链接"
             );
             assert!(
-                window.try_find(eid("detail-link-3")).is_none(),
+                window.try_find(eid("detail-link-2")).is_none(),
                 "链根前序「无 · 链根」不应可点"
             );
-            for ix in 0..4 {
-                assert!(
-                    window.find(eid(format!("detail-section-{ix}"))).visible(),
-                    "链根正文第 {ix} 段应在场（描述/复现/预期/实际）"
-                );
-            }
+            expect_suspected_in_body();
             assert!(
-                window.try_find(eid("detail-section-4")).is_none(),
+                window.try_find(eid("detail-section-5")).is_none(),
                 "链根未修复不应显示修复方案段"
             );
             assert!(
@@ -967,6 +1051,8 @@ fn dialog_root_scenario() -> Scenario {
             );
         })),
         Step::Snapshot("ledger-dialog-root"),
+        click("复制 Bug id", id("detail-copy")),
+        expect_bug_id_copied(),
         Step::Keystrokes { text: "escape" },
         settle_dialog_closed("Esc 关闭弹窗（关闭路径仍有效）"),
         click_bug_row("弹窗链根缺陷"),
@@ -1000,7 +1086,7 @@ fn dialog_chain_scenario() -> Scenario {
                 "夹具已修复应带修复方案"
             );
             assert!(
-                window.find(eid("detail-link-3")).visible(),
+                window.find(eid("detail-link-2")).visible(),
                 "非链根前序 pill 应可点"
             );
             assert!(
@@ -1011,8 +1097,8 @@ fn dialog_chain_scenario() -> Scenario {
         Step::Snapshot("ledger-dialog-chain"),
         // 弹窗入场动画期间 pill 仍在位移：直接点会落在动画途中坐标上
         // （全量跑实测 settle 不收敛）。先等 pill 位置两帧稳定再点。
-        settle_stable("弹窗入场动画收敛（前序 pill 位置稳定）", "detail-link-3"),
-        click("前序 Bug pill", id("detail-link-3")),
+        settle_stable("弹窗入场动画收敛（前序 pill 位置稳定）", "detail-link-2"),
+        click("前序 Bug pill", id("detail-link-2")),
         settle_when("同弹窗换 target 到链根", |studio, window, cx| {
             let root_id = fixture_bug_id("弹窗链根缺陷");
             let page = ledger_view(studio, cx);
@@ -1035,7 +1121,7 @@ fn dialog_chain_scenario() -> Scenario {
                 "换 target 后为链根（无前序）"
             );
             assert!(
-                window.try_find(eid("detail-link-3")).is_none(),
+                window.try_find(eid("detail-link-2")).is_none(),
                 "换 target 后链根前序不可点"
             );
         })),

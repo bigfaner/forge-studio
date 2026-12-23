@@ -154,6 +154,7 @@ fn detail_dialog_scenario() -> Scenario {
                 }),
                 status: None,
                 headline: None,
+                copy_value: None,
                 sections: Vec::new(),
             },
         )
@@ -175,6 +176,7 @@ fn detail_dialog_scenario() -> Scenario {
                     action: None,
                     status: Some((PillVariant::Green, "进行中".into())),
                     headline: None,
+                    copy_value: None,
                     sections: Vec::new(),
                 },
             ),
@@ -208,6 +210,7 @@ fn detail_dialog_scenario() -> Scenario {
                     action: None,
                     status: None,
                     headline: None,
+                    copy_value: None,
                     sections: Vec::new(),
                 },
             ),

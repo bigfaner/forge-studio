@@ -851,6 +851,8 @@ pub struct DetailDialogData {
     pub action: Option<DetailAction>,
     /// 头部状态 pill（标题行右侧），只读弹窗展示当前态。
     pub status: Option<(PillVariant, SharedString)>,
+    /// 标题旁的复制值（如 Bug id）：标题值本身可单独复制时给出。
+    pub copy_value: Option<SharedString>,
     /// 标题行：元信息之上的摘要行。
     pub headline: Option<SharedString>,
     /// 分段正文（标题, markdown），有则按序显示在元信息之下。
@@ -861,6 +863,7 @@ fn detail_title_row(data: &DetailDialogData, cx: &App) -> AnyElement {
     let title = div()
         .id("detail-title")
         .test_support()
+        .test_text(data.title.clone())
         .min_w_0()
         .flex_1()
         .text_ellipsis()
@@ -875,6 +878,12 @@ fn detail_title_row(data: &DetailDialogData, cx: &App) -> AnyElement {
         .gap(px(8.))
         .pr(px(HEAD_CLOSE_RESERVE))
         .child(title)
+        .children(data.copy_value.clone().map(|text| {
+            div().child(crate::common::widgets::copy_button(
+                "detail-copy",
+                text.to_string(),
+            ))
+        }))
         .children(data.status.as_ref().map(|(variant, label)| {
             div().id("detail-status").test_support().child(
                 crate::common::widgets::pill_preset(*variant)
@@ -1593,11 +1602,9 @@ pub(crate) fn bug_dialog_data(
     DetailDialogData {
         badge: None,
         markdown: None,
-        title: SharedString::from(format!(
-            "{} · {}",
-            row.id,
-            row.error_type.as_deref().unwrap_or("—")
-        )),
+        // id 与错误类型分两处展示：标题只放 id（值可单独复制），错误类型留在元信息表。
+        title: SharedString::from(row.id.clone()),
+        copy_value: Some(SharedString::from(row.id.clone())),
         desc: None,
         kind: DetailDialogKind::Wide,
         rows,
@@ -1617,10 +1624,6 @@ fn bug_meta_rows(row: &BugRow, task: DetailValue, predecessor: DetailValue) -> V
         DetailRow {
             label: "首发任务".into(),
             value: task,
-        },
-        DetailRow {
-            label: "疑似位置".into(),
-            value: bug_meta_text(row.suspected.as_deref()),
         },
         DetailRow {
             label: "前序 Bug".into(),
@@ -1663,6 +1666,10 @@ fn bug_sections(row: &BugRow) -> Vec<(SharedString, SharedString)> {
     .into_iter()
     .filter(|(_, source)| !source.is_empty())
     .map(|(title, source)| (title, Some(source)));
+    // 疑似位置属正文段（ui-usage §5.2 段序：描述/触发/期望/实际之后），非元信息表。
+    let suspected = [("疑似位置", row.suspected.as_deref())]
+        .into_iter()
+        .map(|(title, source)| (title, source.filter(|text| !text.is_empty())));
     let optional = [
         ("修复方案", row.fix_approach.as_deref()),
         ("未解决原因", row.unresolved_reason.as_deref()),
@@ -1670,6 +1677,7 @@ fn bug_sections(row: &BugRow) -> Vec<(SharedString, SharedString)> {
     .into_iter()
     .map(|(title, source)| (title, source.filter(|text| !text.is_empty())));
     present
+        .chain(suspected)
         .chain(optional)
         .filter_map(|(title, source)| {
             source.map(|source| (SharedString::from(title), SharedString::from(source)))

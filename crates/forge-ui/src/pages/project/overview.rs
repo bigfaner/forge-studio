@@ -1172,6 +1172,7 @@ impl OverviewPage {
         let data = DetailDialogData {
             headline: None,
             status: None,
+            copy_value: None,
             sections: Vec::new(),
             title: item.dialog_title().into(),
             badge: Some(format!("{} · {}", item.host, item.kind.category()).into()),
