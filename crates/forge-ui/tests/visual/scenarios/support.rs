@@ -31,7 +31,7 @@ use gpui_kit::{
 };
 
 use crate::harness::{
-    Anchor, Expect, MIN_NON_CANVAS_RATIO, Scenario, Step, element_pixel_rect, hex_rgb,
+    Anchor, Expect, MIN_NON_CANVAS_RATIO, Scenario, Step, element_pixel_rect, hex_rgb, id,
     non_canvas_ratio, sample_when, settle_when,
 };
 pub(super) fn select_skill(name: &'static str) -> Step {
@@ -479,6 +479,54 @@ pub(super) fn select_agent(id: &'static str, target_ix: usize) -> Vec<Step> {
     }
     steps.push(Step::Keystrokes { text: "enter" });
     steps
+}
+
+/// gpui-kit Select 三步驱动助手（弹出 / 键入 / 选中）。观测面用弹层行元素
+/// （`list-item-{IndexPath}`）：分组标题是 gpui-kit 渲染的无 id 纯文本，不在元素树；
+/// 文本快照只录重绘帧，静态页与缓存弹层读不到——行元素与标题匹配行为才是可靠观测面。
+pub(super) fn select_row(section: usize, row: usize) -> ElementId {
+    ElementId::from(SharedString::from(format!(
+        "list-item-IndexPath(section: {section}, row: {row}, column: 0)"
+    )))
+}
+
+pub(super) fn select_row_visible(window: &Window, section: usize, row: usize) -> bool {
+    window
+        .try_find(select_row(section, row))
+        .is_some_and(|el| el.visible())
+}
+
+pub(super) fn select_open(
+    trigger: &'static str,
+    describe: &'static str,
+    settled: impl Fn(&Window) -> bool + 'static,
+) -> Vec<Step> {
+    vec![
+        click("Select 触发器", id(trigger)),
+        settle_when(describe, move |_, window, _| settled(window)),
+    ]
+}
+
+pub(super) fn select_type(
+    query: &'static str,
+    describe: &'static str,
+    settled: impl Fn(&Window) -> bool + 'static,
+) -> Vec<Step> {
+    vec![
+        Step::Keystrokes { text: query },
+        settle_when(describe, move |_, window, _| settled(window)),
+    ]
+}
+
+pub(super) fn select_pick(
+    describe: &'static str,
+    settled: impl Fn(&Studio, &App) -> bool + 'static,
+) -> Vec<Step> {
+    vec![
+        Step::Keystrokes { text: "down" },
+        Step::Keystrokes { text: "enter" },
+        settle_when(describe, move |studio, _, cx| settled(studio, cx)),
+    ]
 }
 
 pub(super) const WALK_SKILL: &str = "walk-skill";

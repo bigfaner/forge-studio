@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use super::support::{
     click, click_sidebar, expect_viewport, page_of, scenario, scenario_at, scenarios_on,
+    select_open, select_pick, select_row, select_row_visible, select_type,
 };
 use super::wire::fixtures::FIX_HOOKS_LONG_COMMAND;
 use forge_agents::Agent;
@@ -136,6 +137,85 @@ fn expect_hook_picked(studio: &Studio, window: &Window, cx: &App) {
     );
     expect_select_value(studio, window, cx, "切换 hook 入口");
     expect_sync_panels(window, "切换 hook 入口后");
+}
+
+/// 弹层行可访问标签（= 选项 title，即 matcher 入口文本）。
+fn row_label(window: &Window, section: usize) -> Option<String> {
+    window
+        .try_find(select_row(section, 0))
+        .map(|el| el.label().unwrap_or_default().to_owned())
+}
+
+/// 分组选择器展开态：四个分组（组名 = 事件类型）各一行，行文本 = 该事件组
+/// matcher 入口；分组次序 = 事件类型次序。
+fn expect_select_groups(studio: &Studio, window: &Window, cx: &App) {
+    assert_eq!(studio.current_page(), PageId::Hooks);
+    let options = hooks_page::hook_options(hooks_state(studio, cx));
+    assert_eq!(options.len(), 4, "前提：默认 Agent 有 4 个 hook 入口");
+    for (section, entry) in options.iter().enumerate() {
+        let expected = hooks_page::matcher_text(entry.matcher);
+        assert_eq!(
+            row_label(window, section),
+            Some(expected.clone()),
+            "弹层 section {section} 行文本应为该事件组 matcher 入口 {expected}"
+        );
+    }
+}
+
+/// matcher 片段过滤（「键入 matcher 片段」口径）：仅 PreToolUse 组（section 0）
+/// 保留，其余分组被过滤。
+fn expect_matcher_filtered(_: &Studio, window: &Window, _: &App) {
+    assert!(
+        select_row_visible(window, 0, 0),
+        "过滤后应保留 matcher 匹配项所在分组"
+    );
+    for section in 1..4 {
+        assert!(
+            window.try_find(select_row(section, 0)).is_none(),
+            "不匹配 matcher 的分组 section {section} 应被过滤掉"
+        );
+    }
+}
+
+/// 组名文本行为断言（分组标题是 gpui-kit 无 id 纯文本，直接文本断言不可查）：
+/// 键入组名片段「subagent」时 SubagentStart / SubagentStop 两组被标题匹配保留
+/// （各带全部行，重排为 section 0/1），PreToolUse / Stop 两组被过滤——证明组名
+/// 即事件类型文本且分组标题随其组保留。
+fn expect_title_filtered(_: &Studio, window: &Window, _: &App) {
+    for section in [0, 1] {
+        assert_eq!(
+            row_label(window, section),
+            Some("—".to_string()),
+            "标题匹配保留的分组 section {section} 行应带全部行（matcher 无值行「—」）"
+        );
+    }
+    for section in [2, 3] {
+        assert!(
+            window.try_find(select_row(section, 0)).is_none(),
+            "标题不匹配的分组 section {section} 应被过滤掉"
+        );
+    }
+}
+
+/// 键盘选中（down + enter）确认第二项：SelectHook 生效且 select 显示值同步。
+fn expect_picked_second_option(studio: &Studio, cx: &App) -> bool {
+    let state = hooks_state(studio, cx);
+    let options = hooks_page::hook_options(state);
+    assert!(options.len() >= 2, "前提：当前 Agent 至少有 2 个 hook 入口");
+    assert_eq!(
+        hooks_page::resolve_hook(state).map(|entry| entry.entry),
+        Some(options[1].entry),
+        "键盘选中应确认第二项并驱动 SelectHook"
+    );
+    let view = hooks_view(studio, cx);
+    let picked = view.hook_select_value(cx).as_deref()
+        == Some(hooks_page::hook_option_label(&options[1]).as_str());
+    assert!(
+        picked,
+        "select 显示值应与确认入口的全标签一致，实际 {:?}",
+        view.hook_select_value(cx)
+    );
+    picked
 }
 
 fn expect_sync_after_agent_switch(studio: &Studio, window: &Window, cx: &App) {
@@ -426,6 +506,52 @@ fn command_alignment_scenario() -> Scenario {
     )
 }
 
+/// 分组搜索选择器场景（ui-usage §7）：弹出断言组行与选项文本，选中驱动
+/// SelectHook，matcher 片段与组名片段两轮过滤后断言分组结构。
+fn select_groups_scenario() -> Scenario {
+    let opens_popup = |window: &Window| {
+        (0..4).all(|section| select_row_visible(window, section, 0))
+    };
+    let mut all = vec![
+        Step::Resize {
+            size: size(px(1280.), px(820.)),
+        },
+        Step::ExpectState(expect_viewport(size(px(1280.), px(820.)))),
+    ];
+    let steps: Vec<Step> = select_open("hooks-hook-select", "Select 弹层展开（四组各一行）", opens_popup)
+            .into_iter()
+            .chain([
+                Step::ExpectState(Box::new(expect_select_groups)),
+                Step::Snapshot("hooks-select-groups-open"),
+            ])
+            .chain(select_pick(
+                "键盘选中第二项驱动 SelectHook",
+                expect_picked_second_option,
+            ))
+            .chain([Step::Snapshot("hooks-select-groups-picked")])
+            .chain(select_open("hooks-hook-select", "Select 弹层重开展开", opens_popup))
+            .chain(select_type("mcp__forge__", "matcher 片段过滤收敛", |window| {
+                select_row_visible(window, 0, 0)
+                    && (1..4).all(|section| !select_row_visible(window, section, 0))
+            }))
+            .chain([Step::ExpectState(Box::new(expect_matcher_filtered))])
+            .chain(select_type(
+                "ctrl-a",
+                "全选既有查询（为换组名片段做准备）",
+                |window| select_row_visible(window, 0, 0),
+            ))
+            .chain(select_type("subagent", "组名片段过滤收敛", |window| {
+                select_row_visible(window, 0, 0) && select_row_visible(window, 1, 0)
+            }))
+            .chain([
+                Step::ExpectState(Box::new(expect_title_filtered)),
+                Step::Snapshot("hooks-select-groups-filtered"),
+            ])
+            .collect();
+    all.extend(steps);
+    scenario("hooks-select-groups", all)
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     let at_1280 = |name: &'static str, steps: Vec<Step>| {
         let mut all = vec![
@@ -507,6 +633,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
                     Step::Snapshot("hooks-switch-select-sync"),
                 ],
             ),
+            select_groups_scenario(),
             at_1280(
                 "hooks-panel-collapse",
                 vec![

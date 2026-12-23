@@ -1,6 +1,7 @@
 use forge_agents::ViewStatus;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
+use gpui_kit::component::select::{Select, SelectEvent, SelectGroup, SelectState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, IndexPath, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -17,7 +18,36 @@ use crate::common::pager::LEFT_RAIL_WIDTH;
 use crate::common::widgets::{self, PillVariant};
 use crate::pages::PageSeed;
 
-type HookSelectState = SelectState<Vec<String>>;
+type HookSelectState = SelectState<SearchableVec<SelectGroup<HookOption>>>;
+
+/// Select 选项：下拉行显示与搜索过滤都按 matcher 文本（组名 = 事件类型），
+/// 值用「事件 · matcher」全标签保证跨组唯一，确认事件据此解析回 hook 入口。
+#[derive(Clone, Debug, PartialEq)]
+struct HookOption {
+    title: String,
+    label: String,
+}
+
+impl HookOption {
+    fn new(entry: &forge_agents::HookEntryView) -> Self {
+        Self {
+            title: matcher_text(entry.matcher),
+            label: hook_option_label(entry),
+        }
+    }
+}
+
+impl SearchableListItem for HookOption {
+    type Value = String;
+
+    fn title(&self) -> SharedString {
+        SharedString::from(self.title.clone())
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.label
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AgentHooksCard {
@@ -199,25 +229,51 @@ pub struct HooksPage {
 }
 
 #[must_use]
-fn hook_option_labels(state: &HooksState) -> Vec<String> {
-    hook_options(state).iter().map(hook_option_label).collect()
+fn hook_option_groups(state: &HooksState) -> Vec<(&'static str, Vec<HookOption>)> {
+    let mut groups: Vec<(&'static str, Vec<HookOption>)> = Vec::new();
+    for entry in hook_options(state) {
+        match groups
+            .iter_mut()
+            .find(|(name, _)| *name == entry.event_name)
+        {
+            Some((_, items)) => items.push(HookOption::new(entry)),
+            None => groups.push((entry.event_name, vec![HookOption::new(entry)])),
+        }
+    }
+    groups
+}
+
+#[must_use]
+fn hook_select_items(state: &HooksState) -> SearchableVec<SelectGroup<HookOption>> {
+    SearchableVec::new(
+        hook_option_groups(state)
+            .into_iter()
+            .map(|(name, items)| SelectGroup::new(name).items(items))
+            .collect::<Vec<_>>(),
+    )
 }
 
 #[must_use]
 fn resolved_option_index(state: &HooksState) -> Option<IndexPath> {
     let resolved = resolve_hook(state)?;
-    let ix = hook_options(state)
+    let label = hook_option_label(resolved);
+    hook_option_groups(state)
         .iter()
-        .position(|entry| entry.entry == resolved.entry)?;
-    Some(IndexPath::new(ix))
+        .enumerate()
+        .find_map(|(section, (_, items))| {
+            items
+                .iter()
+                .position(|option| option.label == label)
+                .map(|row| IndexPath::default().section(section).row(row))
+        })
 }
 
 impl HooksPage {
     fn sync_hook_select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let labels = hook_option_labels(&self.state);
+        let items = hook_select_items(&self.state);
         let selected = resolved_option_index(&self.state);
         self.hook_select.update(cx, |select, cx| {
-            select.set_items(labels, window, cx);
+            select.set_items(items, window, cx);
             select.set_selected_index(selected, window, cx);
         });
     }
@@ -236,7 +292,7 @@ impl HooksPage {
     fn on_hook_confirmed(
         &mut self,
         _: &Entity<HookSelectState>,
-        event: &SelectEvent<Vec<String>>,
+        event: &SelectEvent<SearchableVec<SelectGroup<HookOption>>>,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -246,7 +302,7 @@ impl HooksPage {
         };
         if let Some(entry) = hook_options(&self.state)
             .iter()
-            .find(|entry| &hook_option_label(entry) == label)
+            .find(|entry| hook_option_label(entry) == *label)
         {
             self.state = self
                 .state
@@ -283,11 +339,12 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, _seed: &PageSeed) ->
     cx.new(|cx| {
         let hook_select = cx.new(|cx| {
             SelectState::new(
-                hook_option_labels(&state),
+                hook_select_items(&state),
                 resolved_option_index(&state),
                 window,
                 cx,
             )
+            .searchable(true)
         });
         let select_events = cx.subscribe_in(&hook_select, window, HooksPage::on_hook_confirmed);
         HooksPage {
@@ -915,15 +972,34 @@ mod tests {
     }
 
     #[test]
-    fn hook_option_labels_distinguish_same_event_name() {
+    fn hook_option_groups_merge_same_event_and_keep_labels_unique() {
         let entries = vec![
             entry_view(HookEntry::Stop, "Stop", Some("Bash"), Ok(false)),
             entry_view(HookEntry::Stop, "Stop", None, Ok(false)),
         ];
         let state = HooksState::initial(vec![card("Codex", entries)]);
-        let labels: Vec<_> = hook_options(&state).iter().map(hook_option_label).collect();
+        let groups = hook_option_groups(&state);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].0, "Stop");
+        let labels: Vec<_> = groups[0].1.iter().map(|o| o.label.clone()).collect();
         assert_eq!(labels.len(), 2);
         assert_ne!(labels[0], labels[1]);
+        assert_eq!(groups[0].1[0].title, "Bash");
+        assert_eq!(groups[0].1[1].title, "—");
+    }
+
+    #[test]
+    fn hook_option_groups_follow_event_order() {
+        let state = three_agents();
+        let (names, lens): (Vec<_>, Vec<_>) = hook_option_groups(&state)
+            .into_iter()
+            .map(|(name, items)| (name, items.len()))
+            .unzip();
+        assert_eq!(
+            names,
+            vec!["PreToolUse", "SubagentStart", "SubagentStop", "Stop"]
+        );
+        assert_eq!(lens, vec![1, 1, 1, 1]);
     }
 
     #[test]
