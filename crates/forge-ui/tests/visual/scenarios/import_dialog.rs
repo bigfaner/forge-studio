@@ -11,6 +11,7 @@ use super::support::{
     select_skill,
 };
 use forge_ui::common::widgets::ImportSpec;
+use forge_ui::experts_page::ExpertsPage;
 use forge_ui::pages::PageId;
 use forge_ui::skills_page::SkillsPage;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -678,10 +679,171 @@ fn import_lifecycle_scenario() -> Scenario {
     scenario("import-dialog-import-lifecycle", steps)
 }
 
+const LOCAL_SKILL: &str = "local-walk-skill";
+const LOCAL_EXPERT: &str = "local-walk-expert";
+
+fn local_import_fixtures() -> Step {
+    Step::Act {
+        describe: "预置本地来源夹具：技能文件夹与专家 .md（隔离数据目录内）",
+        action: Box::new(|_, _, _| {
+            let fixtures = capability_home().join("import-walk-fixtures");
+            let skill_dir = fixtures.join(LOCAL_SKILL);
+            std::fs::create_dir_all(&skill_dir).expect("创建技能夹具目录");
+            std::fs::write(
+                skill_dir.join("SKILL.md"),
+                format!(
+                    "---\nname: {LOCAL_SKILL}\ndescription: 本地来源直调走查技能\n---\n\n# 本地来源走查\n"
+                ),
+            )
+            .expect("写入技能夹具 SKILL.md");
+            std::fs::write(
+                fixtures.join(format!("{LOCAL_EXPERT}.md")),
+                format!(
+                    "---\nname: {LOCAL_EXPERT}\ndescription: 本地来源直调走查专家\n---\n\n# 本地来源走查\n"
+                ),
+            )
+            .expect("写入专家夹具 .md");
+        }),
+    }
+}
+
+fn direct_import(
+    describe: &'static str,
+    page: PageId,
+    spec: impl Fn() -> ImportSpec + 'static,
+) -> Step {
+    Step::Act {
+        describe,
+        action: Box::new(move |studio, _, cx| {
+            let view = page_of(studio.read(cx), page);
+            match page {
+                PageId::Skills => view
+                    .downcast::<SkillsPage>()
+                    .expect("技能页视图类型不符")
+                    .update(cx, |page, cx| page.run_import(spec(), cx)),
+                PageId::Experts => view
+                    .downcast::<ExpertsPage>()
+                    .expect("专家页视图类型不符")
+                    .update(cx, |page, cx| page.run_import(spec(), cx)),
+                _ => panic!("直调导入不支持页面 {page:?}"),
+            }
+        }),
+    }
+}
+
+fn expect_entry_and_tree(
+    kind: forge_agents::capabilities::CapabilityKind,
+    anchor: fn(&str) -> String,
+    name: &'static str,
+    tree: &std::path::Path,
+) -> Step {
+    let tree = tree.to_path_buf();
+    Step::ExpectState(Box::new(move |_: &forge_ui::Studio, window: &Window, _: &App| {
+        let entry = window
+            .try_find(ElementId::from(anchor(name)))
+            .expect("列表应出现新条目");
+        assert!(
+            entry.bounds().size.height > px(0.),
+            "新条目 {name} 行应已渲染"
+        );
+        let imported = match kind {
+            forge_agents::capabilities::CapabilityKind::Skill => forge_ui::catalog::skills(),
+            forge_agents::capabilities::CapabilityKind::Expert => forge_ui::catalog::experts(),
+        };
+        assert!(
+            imported.iter().any(|entry| entry.name == name),
+            "能力读面应含新条目 {name}"
+        );
+        assert!(tree.exists(), "落盘树应存在：{}", tree.display());
+    }))
+}
+
+/// 本地来源直调走查（G3-03）：不经系统对话框——ImportSpec 由夹具路径直接构造，
+/// 页面 run_import 处理函数真实执行落盘（真实窗口 + 真实文件系统）。
+fn import_local_direct_scenario() -> Scenario {
+    let skill_tree = capability_home()
+        .join("capabilities")
+        .join("skills")
+        .join(LOCAL_SKILL);
+    let expert_tree = capability_home()
+        .join("capabilities")
+        .join("experts")
+        .join(format!("{LOCAL_EXPERT}.md"));
+    let mut steps = vec![
+        local_import_fixtures(),
+        Step::ExpectState(Box::new(|_: &forge_ui::Studio, window: &Window, _: &App| {
+            assert!(
+                window
+                    .try_find(ElementId::from(format!("skill-toggle-{LOCAL_SKILL}")))
+                    .is_none(),
+                "导入前列表不应含新条目"
+            );
+            assert!(
+                window
+                    .try_find(ElementId::from("skill-import-cancel"))
+                    .is_none(),
+                "直调不经系统对话框：导入对话框不应在场"
+            );
+        })),
+    ];
+    steps.extend(click_sidebar(PageId::Skills));
+    steps.extend(vec![
+        direct_import(
+            "直调 run_import：本地技能文件夹路径",
+            PageId::Skills,
+            || {
+                ImportSpec::Dir(
+                    capability_home()
+                        .join("import-walk-fixtures")
+                        .join(LOCAL_SKILL),
+                )
+            },
+        ),
+        settle_when("技能导入完成：busy 清、列表含新条目", |_, window, _| {
+            !visible(window, "skill-import-busy") && entry_in_list(window, LOCAL_SKILL)
+        }),
+        expect_entry_and_tree(
+            forge_agents::capabilities::CapabilityKind::Skill,
+            |name| format!("skill-toggle-{name}"),
+            LOCAL_SKILL,
+            &skill_tree,
+        ),
+        Step::Snapshot("import-local-dir-success"),
+    ]);
+    steps.extend(click_sidebar(PageId::Experts));
+    steps.extend(vec![
+        direct_import(
+            "直调 run_import：本地专家 .md 路径",
+            PageId::Experts,
+            || {
+                ImportSpec::File(
+                    capability_home()
+                        .join("import-walk-fixtures")
+                        .join(format!("{LOCAL_EXPERT}.md")),
+                )
+            },
+        ),
+        settle_when("专家导入完成：列表含新条目", |_, window, _| {
+            window
+                .try_find(ElementId::from(format!("expert-toggle-{LOCAL_EXPERT}")))
+                .is_some()
+        }),
+        expect_entry_and_tree(
+            forge_agents::capabilities::CapabilityKind::Expert,
+            |name| format!("expert-toggle-{name}"),
+            LOCAL_EXPERT,
+            &expert_tree,
+        ),
+        Step::Snapshot("import-local-expert-success"),
+    ]);
+    scenario("import-dialog-local-direct", steps)
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![
         import_scenario(),
         import_preview_scenario(),
         import_lifecycle_scenario(),
+        import_local_direct_scenario(),
     ]
 }
