@@ -1,3 +1,7 @@
+[build]
+# 每个 rustc 峰值约 4 GB；并行 worker 各起一次 cargo 时，jobs 不封顶会把提交内存顶到 Windows 上限，连带压死宿主 DSH Desktop。
+jobs = 2
+
 [alias]
 gate = "run --package forge-lints -- gate"
 lint = "run --package forge-lints --"
