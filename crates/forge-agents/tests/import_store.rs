@@ -2,13 +2,16 @@
 #![expect(clippy::panic, reason = "集成测试夹具：panic 即测试失败")]
 
 use std::fs;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::thread;
 
 use forge_agents::{
-    CapabilitiesRoot, CapabilityKind, CommandRunner, ImportError, ImportRequest, ImportSource,
-    LocalFileFetcher, TempRoot, import,
+    ByteSource, CapabilitiesRoot, CapabilityKind, CommandRunner, ImportError, ImportRequest,
+    ImportSource, LocalFileFetcher, TempRoot, import,
 };
 use forge_infra::ports::{RunError, RunOutput};
+use serde_json::Value;
 use tempfile::tempdir;
 
 struct RefuseRunner;
@@ -18,6 +21,14 @@ impl CommandRunner for RefuseRunner {
         Err(RunError {
             message: "落盘集成测试不应发起外部命令".to_owned(),
         })
+    }
+}
+
+struct FakeBytes(Vec<u8>);
+
+impl ByteSource for FakeBytes {
+    fn fetch(&self, _: &str) -> Result<Box<dyn Read>, ImportError> {
+        Ok(Box::new(io::Cursor::new(self.0.clone())))
     }
 }
 
@@ -301,4 +312,214 @@ fn missing_or_malformed_frontmatter_passes_consistency_check() {
             .is_file(),
         "frontmatter 畸形的技能应照常落正本"
     );
+}
+
+// ── G1-23 / G1-24 / G1-26：sources 记录、失败零落盘、同锁串行 ──
+
+fn manifest_sources(store: &Store) -> Value {
+    let text =
+        fs::read_to_string(store.cap_root.join("manifest.json")).expect("manifest.json 应可读");
+    let manifest: Value = serde_json::from_str(&text).expect("manifest.json 应为合法 JSON");
+    manifest
+        .get("sources")
+        .expect("manifest 应含 sources 字段")
+        .clone()
+}
+
+fn root_entries(root: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    collect_rel_entries(root, root, &mut out);
+    out.sort();
+    out
+}
+
+fn collect_rel_entries(root: &Path, dir: &Path, out: &mut Vec<String>) {
+    let Ok(read) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in read {
+        let entry = entry.expect("目录项应可读");
+        let rel = entry
+            .path()
+            .strip_prefix(root)
+            .expect("条目应在根内")
+            .to_string_lossy()
+            .replace('\\', "/");
+        out.push(rel);
+        if entry.file_type().expect("类型应可读").is_dir() {
+            collect_rel_entries(root, &entry.path(), out);
+        }
+    }
+}
+
+fn assert_no_token_leftovers(store: &Store) {
+    assert_no_staging_leftovers(&store.cap_root.join("skills"));
+    assert_no_staging_leftovers(&store.cap_root.join("experts"));
+    let tokens: Vec<String> = fs::read_dir(store.temp.path())
+        .expect("受控临时根应可读")
+        .map(|entry| {
+            entry
+                .expect("目录项应可读")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|name| name.starts_with("forge-import-") || name.starts_with(".import-tmp"))
+        .collect();
+    assert!(
+        tokens.is_empty(),
+        "受控临时根不应残留导入 token 目录：{tokens:?}"
+    );
+}
+
+#[test]
+fn manifest_sources_records_url_and_local_shapes_without_absolute_paths() {
+    let store = Store::new();
+    let fake = FakeBytes("# 正文".as_bytes().to_vec());
+    let req = ImportRequest {
+        kind: CapabilityKind::Expert,
+        source: ImportSource::Url("https://example.com/docs/delta.md".to_owned()),
+        runner: &RefuseRunner,
+        bytes: &fake,
+        temp_root: &store.temp_root,
+        root: &store.cap,
+    };
+    import(&req).expect("URL markdown 导入应成功");
+    assert_eq!(
+        manifest_sources(&store),
+        serde_json::json!({ "delta": "https://example.com/docs/delta.md" }),
+        "URL 来源应记地址原文"
+    );
+
+    let outcome = import(&request(
+        &store,
+        CapabilityKind::Skill,
+        skill_source(&store, "alpha", "alpha"),
+    ))
+    .expect("本地文件夹导入应成功");
+    assert_eq!(outcome.name, "alpha");
+    let sources = manifest_sources(&store);
+    let local = sources
+        .get("alpha")
+        .and_then(|v| v.as_str())
+        .expect("本地来源应记入 sources");
+    assert_eq!(local, "local:alpha", "本地来源应记 local:<名>");
+    assert!(
+        !local.contains(store.temp.path().to_string_lossy().as_ref()),
+        "sources 值不应含本机临时根绝对路径：{local}"
+    );
+}
+
+#[test]
+fn failure_paths_leave_root_entries_manifest_bytes_and_temp_root_untouched() {
+    let store = Store::new();
+    fs::create_dir_all(store.cap_root.join("skills")).expect("skills 目录应可建");
+    fs::create_dir_all(store.cap_root.join("experts")).expect("experts 目录应可建");
+    fs::write(
+        store.cap_root.join("manifest.json"),
+        "{\n  \"disabled_skills\": [\"x\"],\n  \"disabled_experts\": [],\n  \"sources\": {\"x\": \"local:x\"}\n}\n",
+    )
+    .expect("预置 manifest 应可写");
+    fs::write(store.cap_root.join("experts").join("dup.md"), b"old-expert")
+        .expect("预置重名专家应可写");
+    let dup_skill = store.cap_root.join("skills").join("dup");
+    fs::create_dir_all(&dup_skill).expect("预置重名技能应可建");
+    fs::write(dup_skill.join("SKILL.md"), b"old-bytes").expect("预置重名 SKILL.md 应可写");
+
+    let entries_before = root_entries(&store.cap_root);
+    let manifest_before = read_bytes(&store.cap_root.join("manifest.json"));
+
+    let bad_shape_dir = store.source_dir("empty");
+    fs::create_dir_all(&bad_shape_dir).expect("空来源目录应可建");
+    let failures = [
+        (
+            "frontmatter 不一致",
+            CapabilityKind::Skill,
+            skill_source(&store, "alpha", "beta"),
+            "ERR_CAPABILITY_NAME_MISMATCH",
+        ),
+        (
+            "既有条目重名",
+            CapabilityKind::Skill,
+            skill_source(&store, "dup", "dup"),
+            "ERR_CAPABILITY_NAME_DUPLICATE",
+        ),
+        (
+            "内置清单重名",
+            CapabilityKind::Skill,
+            skill_source(&store, "grilling", "grilling"),
+            "ERR_CAPABILITY_NAME_DUPLICATE",
+        ),
+        (
+            "空目录形态",
+            CapabilityKind::Skill,
+            ImportSource::LocalDir(bad_shape_dir),
+            "ERR_IMPORT_SHAPE_INVALID",
+        ),
+        (
+            "重名专家",
+            CapabilityKind::Expert,
+            expert_source(&store, "dup.md", Some("dup")),
+            "ERR_CAPABILITY_NAME_DUPLICATE",
+        ),
+    ];
+    for (label, kind, source, expected_code) in failures {
+        let err = import(&request(&store, kind, source))
+            .map(|o| format!("应失败，却得到 {o:?}"))
+            .expect_err(label);
+        assert_eq!(err.code(), expected_code, "{label} 错误码");
+        assert_eq!(
+            root_entries(&store.cap_root),
+            entries_before,
+            "{label} 后 capabilities 根条目集合应不变"
+        );
+        assert_eq!(
+            read_bytes(&store.cap_root.join("manifest.json")),
+            manifest_before,
+            "{label} 后 manifest.json 字节应不变"
+        );
+        assert_no_token_leftovers(&store);
+    }
+}
+
+#[test]
+fn concurrent_imports_serialize_and_manifest_implies_both_landings() {
+    let store = Store::new();
+    fs::create_dir_all(store.cap_root.join("skills")).expect("skills 目录应可建");
+    fs::create_dir_all(store.cap_root.join("experts")).expect("experts 目录应可建");
+
+    let sources = [
+        skill_source(&store, "par-a", "par-a"),
+        skill_source(&store, "par-b", "par-b"),
+    ];
+    thread::scope(|scope| {
+        let handles: Vec<_> = sources
+            .iter()
+            .map(|source| {
+                scope.spawn(|| import(&request(&store, CapabilityKind::Skill, source.clone())))
+            })
+            .collect();
+        for handle in handles {
+            handle
+                .join()
+                .expect("导入线程不应 panic")
+                .expect("并发导入应成功");
+        }
+    });
+
+    let sources_json = manifest_sources(&store);
+    for name in ["par-a", "par-b"] {
+        assert!(
+            sources_json.get(name).is_some(),
+            "两导入的 sources 均应写入 manifest：{sources_json}"
+        );
+        let landed = store.cap_root.join("skills").join(name).join("SKILL.md");
+        assert!(landed.is_file(), "manifest 记入 {name} 时其正本必须已在位");
+        assert_eq!(
+            read_bytes(&landed),
+            format!("---\nname: {name}\ndescription: 描述\n---\n\n正文\n").into_bytes(),
+            "{name} 正本字节应完整"
+        );
+    }
+    assert_no_token_leftovers(&store);
 }

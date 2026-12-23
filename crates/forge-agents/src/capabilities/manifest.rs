@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -13,6 +14,8 @@ pub struct ManifestFile {
     pub disabled_skills: Vec<String>,
     #[serde(default)]
     pub disabled_experts: Vec<String>,
+    #[serde(default)]
+    pub sources: BTreeMap<String, String>,
 }
 
 pub(crate) fn load(cap_root: &Path) -> (ManifestFile, Vec<String>) {

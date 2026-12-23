@@ -11,7 +11,7 @@ use thiserror::Error;
 use super::naming::{self, validate_rel_path};
 use super::{
     CapabilityError, CapabilityKind, capabilities_root, check_frontmatter_name, experts_file,
-    forge_home, skills_dir,
+    forge_home, record_imported, skills_dir,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1026,6 +1026,7 @@ fn commit(
         CapabilityKind::Expert => experts_file(cap_root, &name),
     };
     rename_exclusive(&staged_entry, &target)?;
+    record_imported(cap_root, kind, &name, origin)?;
     Ok(ImportOutcome {
         name,
         origin: origin.to_owned(),

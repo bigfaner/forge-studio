@@ -377,6 +377,34 @@ fn record_canonical(
     digests::store(cap_root, &file)
 }
 
+pub(crate) fn record_imported(
+    cap_root: &Path,
+    kind: CapabilityKind,
+    name: &str,
+    origin: &str,
+) -> Result<(), CapabilityError> {
+    let canonical = canonical_digest(cap_root, kind, name)?;
+    record_canonical(cap_root, kind, name, &canonical)?;
+    let (mut manifest, _) = manifest::load(cap_root);
+    manifest.sources.insert(name.to_owned(), origin.to_owned());
+    manifest::store(cap_root, &manifest)
+}
+
+fn canonical_digest(
+    cap_root: &Path,
+    kind: CapabilityKind,
+    name: &str,
+) -> Result<String, CapabilityError> {
+    match kind {
+        CapabilityKind::Skill => {
+            let mut files = BTreeMap::new();
+            collect_tree(&skills_dir(cap_root, name), Path::new(""), &mut files)?;
+            Ok(tree_digest(&files))
+        }
+        CapabilityKind::Expert => Ok(file_digest(&fs::read(experts_file(cap_root, name))?)),
+    }
+}
+
 pub fn delete(forge_home: &Path, kind: CapabilityKind, name: &str) -> Result<(), CapabilityError> {
     let cap_root = capabilities_root(forge_home)?;
     naming::check_component(name)?;
