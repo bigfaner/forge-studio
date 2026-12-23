@@ -1114,7 +1114,7 @@ fn active_scenario() -> Scenario {
                     .try_find(named(format!("ov-audit-row-{}", rows[0].id)))
                     .expect("审计行元素应在场");
                 assert!(row_el.bounds().size.width > px(0.), "审计行应有布局尺寸");
-                // G2-AC2：审计第二列 = 操作者。夹具末尾的 dispatch 事件无
+                // 审计第二列 = 操作者。夹具末尾的 dispatch 事件无
                 // actor → 第二列 `-`；任务流转行经 transition_human 写
                 // actor=core。元素 id 编码显示文本，显示与读面分叉即红。
                 assert!(
@@ -2349,7 +2349,7 @@ fn bug_dialog_scenario() -> Scenario {
     }
 }
 
-/// G3-AC1 注入缝（走查进程测试侧组合根）：仅对目标 project_key 的 KPI 与规格进度
+/// 注入缝（走查进程测试侧组合根）：仅对目标 project_key 的 KPI 与规格进度
 /// 读面报错，其余读面代理真实读模型——同进程其他场景与导航读面保持可用。
 struct KeyedOverviewFailReader {
     inner: SharedReader,
@@ -2446,7 +2446,7 @@ fn settle_failure_faces(shown: bool) -> Step {
     )
 }
 
-/// G3-AC1 走查：KPI / 规格进度读装配失败渲染「读取失败，请重试」兜底态，
+/// 走查：KPI / 规格进度读装配失败渲染「读取失败，请重试」兜底态，
 /// 与空态可区分（ov-spec-empty 不在）；重试按钮在场，读模型仍失败时兜底态保持；
 /// 恢复读源经真实入口重建后回数据态。可红方式：恢复 `.ok()` 落空态即红。
 fn read_failure_scenario() -> Scenario {
@@ -2547,7 +2547,7 @@ fn read_failure_scenario() -> Scenario {
 const WRITE_SPEC_SLUG: &str = "ov-write-spec";
 const WRITE_SPEC_TITLE: &str = "写径走查规格";
 
-/// G3-AC2 夹具：一份待验收 spec（真机写径验收通过用），与既有夹具 slug 隔离。
+/// 夹具：一份待验收 spec（真机写径验收通过用），与既有夹具 slug 隔离。
 fn build_write_fixture() -> String {
     let home = catalog::forge_home();
     let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
@@ -2598,7 +2598,7 @@ fn build_write_fixture() -> String {
     decision_row_key(WRITE_SPEC_TITLE)
 }
 
-/// G3-AC2 走查：真实点击验收通过——① pending 先置（动作按钮禁用 + 转圈标签）
+/// 走查：真实点击验收通过——① pending 先置（动作按钮禁用 + 转圈标签）
 /// 后清；② 结果经 toast 回流（恰一条）；③ 不落报告行（结果走 toast，页面无
 /// report 行）。可红方式：写径回 UI 线程或 toast 丢失即红；toast 文本契约由
 /// 写径单元断言覆盖（Notification.message 无走查层观察缝）。

@@ -312,7 +312,7 @@ fn badge_in_overview_row(window: &Window) -> Option<gpui_kit::base::test_support
         .find(|badge| badge.path().iter().any(|id| id.to_string().contains("nav-5")))
 }
 
-/// 两位数待裁决徽标（G4-AC3）：展开态 suffix 容器含于菜单行右缘、宽度含两位数
+/// 两位数待裁决徽标：展开态 suffix 容器含于菜单行右缘、宽度含两位数
 /// 补位 padding；折叠态绘制圆超出钮缘 2px 且仍在 48px 图标栏内、不被裁切。
 fn badge_scenario() -> Scenario {
     Scenario {

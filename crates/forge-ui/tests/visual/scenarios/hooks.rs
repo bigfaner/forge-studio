@@ -89,6 +89,16 @@ fn expect_default(studio: &Studio, window: &Window, cx: &App) {
     );
 }
 
+fn hook_event_name(event: forge_agents::HookEvent) -> &'static str {
+    match event {
+        forge_agents::HookEvent::PreToolUse => "PreToolUse",
+        forge_agents::HookEvent::SubagentStart => "SubagentStart",
+        forge_agents::HookEvent::SubagentStop => "SubagentStop",
+        forge_agents::HookEvent::SessionStart => "SessionStart",
+        forge_agents::HookEvent::Stop => "Stop",
+    }
+}
+
 fn expect_agent_switched(studio: &Studio, window: &Window, cx: &App) {
     let names = catalog::agent_display_names();
     let state = hooks_state(studio, cx);
@@ -98,14 +108,24 @@ fn expect_agent_switched(studio: &Studio, window: &Window, cx: &App) {
         "点击左栏第 2 行后应选中第 2 个 Agent"
     );
     let options = hooks_page::hook_options(state);
+    let expected_labels: Vec<String> = forge_agents::AGENTS
+        .iter()
+        .find(|agent| agent.definition().identity.display_name == names[1])
+        .expect("Agent 清单应含第 2 个 Agent")
+        .definition()
+        .hook
+        .install
+        .entries
+        .iter()
+        .map(|(event, matcher, _)| match matcher {
+            Some(matcher) => format!("{} · {matcher}", hook_event_name(*event)),
+            None => hook_event_name(*event).to_string(),
+        })
+        .collect();
+    let labels: Vec<_> = options.iter().map(hooks_page::hook_option_label).collect();
     assert_eq!(
-        options.len(),
-        hooks_state(studio, cx)
-            .agents
-            .iter()
-            .find(|card| Some(card.display_name) == state.selected_agent)
-            .map_or(0, |card| card.entries.len()),
-        "切换后 select 选项应来自新 Agent 的 hook 入口"
+        labels, expected_labels,
+        "切换后 select 选项应与新 Agent 定义的事件·matcher 集一致"
     );
     let first = options
         .first()
@@ -115,7 +135,6 @@ fn expect_agent_switched(studio: &Studio, window: &Window, cx: &App) {
         Some(hooks_page::hook_key(first)),
         "切换 Agent 后详情解析应与新 Agent 选项组首项一致（选中愿望保留，复合键不在新组内时回落首项）"
     );
-    let labels: Vec<_> = options.iter().map(hooks_page::hook_option_label).collect();
     let select_value = hooks_view(studio, cx)
         .hook_select_value(cx)
         .expect("切换 Agent 后 select 应有显示值");

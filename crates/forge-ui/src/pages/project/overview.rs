@@ -440,14 +440,14 @@ pub struct OverviewPage {
     project_name: Option<String>,
     /// 读模型经构造注入（studio-read-faces 4.6）：由壳组合根传入 SharedReader。
     reader: SharedReader,
-    /// 直取读面统一装配缝（G3-AC1）：KPI / 工人 / 尝试 / 规格进度 / 工人详情取数，
+    /// 直取读面统一装配缝：KPI / 工人 / 尝试 / 规格进度 / 工人详情取数，
     /// 组装根注入可替换替身构造读失败，正式装配传 KernelOverview。
     read_source: Arc<dyn OverviewReadSource>,
     /// 待裁决读缝（组合根构造，全局句柄一次登记）。
     decisions_source: Arc<dyn DecisionSource>,
     /// 待裁决写缝（组合根构造）：动作按钮的内核写径出口。
     decision_write: Option<SharedDecisionWrite>,
-    /// 进行中裁决动作槽集（G3-AC2 + 多槽并发）：非空时对应行动作禁用、主动作加转圈。
+    /// 进行中裁决动作槽集（多槽并发）：非空时对应行动作禁用、主动作加转圈。
     decision_inflight: DecisionInflight,
     /// KPI 读面缓存；None 渲染 Skeleton。
     kpi: Option<KpiCounts>,
@@ -947,7 +947,7 @@ impl OverviewPage {
         self.reload_overview(cx);
     }
 
-    /// 待裁决写径后台化（G3-AC2）：pending 先置、写径进后台 Task（UI 线程零落盘、
+    /// 待裁决写径后台化：pending 先置、写径进后台 Task（UI 线程零落盘、
     /// 零事务），回 UI 线程清 pending 并经 toast 回流，成功后走失效链。
     fn run_decision_write(&mut self, job: DecisionWriteJob, cx: &mut Context<Self>) {
         let Some(write) = self.decision_write.clone() else {
@@ -1190,7 +1190,7 @@ impl OverviewPage {
     }
 
     /// 打回 → 状态流转弹窗（awaiting_acceptance → in_progress，须填说明边）；
-    /// 确认即关窗，写径进后台 Task（G3-AC2，transition_write_guard 同口径）。
+    /// 确认即关窗，写径进后台 Task（transition_write_guard 同口径）。
     fn open_reject_dialog(&self, slug: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.decision_write.is_none() {
             return;
@@ -1436,7 +1436,7 @@ fn bug_source_loaded(
     overview_data::load_bug_top(source.as_ref(), project_key)
 }
 
-/// 读面失败态的区块词表：兜底行 id 与重试出口按 face 键派生（ui-designer G3-AC1）。
+/// 读面失败态的区块词表：兜底行 id 与重试出口按 face 键派生。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FailureFace {
     Kpi,
@@ -1646,7 +1646,7 @@ fn decision_row(
     let refs = item.refs.clone();
     let title_text = item.title.clone();
     let plan = action_plan(item);
-    // 进行中行：动作组全禁用防重复提交，主动作另加转圈（G3-AC2）。
+    // 进行中行：动作组全禁用防重复提交，主动作另加转圈。
     let row_inflight = plan
         .iter()
         .filter_map(|action| action_inflight_key(action, item))
@@ -2987,7 +2987,7 @@ mod tests {
         assert_eq!(ActiveTab::from_index(9), ActiveTab::Workers);
     }
 
-    // ===================== G3-AC2 写径后台化（DecisionWrite 替身） =====================
+    // ===================== 写径后台化（DecisionWrite 替身） =====================
 
     struct FakeDecisionWrite {
         fail_accept: bool,
