@@ -522,8 +522,8 @@ fn dep_pills(
                     .gap(px(4.))
                     .child(pill(
                         cx,
-                        task_status_variant(&dep.task_status),
-                        dep.task_status.clone(),
+                        crate::common::labels::task_status_label(&dep.task_status).variant,
+                        crate::common::labels::task_status_label(&dep.task_status).label,
                     ))
                     .child(
                         div()
@@ -607,30 +607,44 @@ pub fn task_dialog(card: &TaskDetailCard, links: &TaskDialogLinks, cx: &mut App)
                 .id("task-dlg-title")
                 .test_support()
                 .min_w_0()
-                .flex_1()
                 .text_ellipsis()
                 .whitespace_nowrap()
-                .font_family(theme.mono_font_family.clone())
                 .text_size(px(13.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(SharedString::from(format!("{slug}#{}", task.local_id))),
+                .test_text(task.title.clone())
+                .child(task.title.clone()),
         )
-        .child(
+        .child({
+            let status_label = crate::common::labels::task_status_label(task.task_status.as_str());
             Button::new("task-dlg-status")
                 .xsmall()
                 .ghost()
-                .child(pill(
-                    cx,
-                    task_status_variant(task.task_status.as_str()),
-                    SharedString::from(task.task_status.as_str()),
-                ))
+                .flex_shrink_0()
+                .child(
+                    div()
+                        .id("task-dlg-status-pill")
+                        .test_support()
+                        .test_text(SharedString::from(status_label.label))
+                        .child(pill(cx, status_label.variant, status_label.label)),
+                )
                 .on_click({
                     let on_status_pill = Rc::clone(&links.on_status_pill);
                     move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                         on_status_pill(window, cx);
                     }
-                }),
-        );
+                })
+        })
+        .child(
+            div()
+                .id("task-dlg-id")
+                .test_support()
+                .flex_shrink_0()
+                .font_family(theme.mono_font_family.clone())
+                .text_size(px(11.5))
+                .text_color(theme.muted_foreground)
+                .child(SharedString::from(format!("{slug}#{}", task.local_id))),
+        )
+        .child(div().flex_1());
 
     let meta = DescriptionList::horizontal()
         .bordered(true)
@@ -677,9 +691,10 @@ pub fn task_dialog(card: &TaskDetailCard, links: &TaskDialogLinks, cx: &mut App)
             div()
                 .id("task-dlg-headline")
                 .test_support()
-                .text_size(px(13.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(task.title.clone()),
+                .font_family(theme.mono_font_family.clone())
+                .text_size(px(11.5))
+                .text_color(theme.muted_foreground)
+                .child(SharedString::from(format!("{slug}#{}", task.local_id))),
         )
         .child(div().w_full().child(meta));
 
@@ -785,8 +800,8 @@ pub fn task_dialog(card: &TaskDetailCard, links: &TaskDialogLinks, cx: &mut App)
                 )
                 .child(pill(
                     cx,
-                    task_status_variant(&settlement.result),
-                    settlement.result.clone(),
+                    crate::common::labels::settle_result_label(&settlement.result).variant,
+                    crate::common::labels::settle_result_label(&settlement.result).label,
                 ))
                 .into_any_element(),
         ];
@@ -944,7 +959,8 @@ pub fn task_dialog(card: &TaskDetailCard, links: &TaskDialogLinks, cx: &mut App)
                     if record.from_status.is_some() || record.to_status.is_some() {
                         let from = record.from_status.clone().unwrap_or_default();
                         let to = record.to_status.clone().unwrap_or_default();
-                        second.push(pill(cx, task_status_variant(&from), from));
+                        let from_label = crate::common::labels::task_status_label(&from);
+                        second.push(pill(cx, from_label.variant, from_label.label));
                         second.push(
                             div()
                                 .text_size(px(11.))
@@ -952,7 +968,8 @@ pub fn task_dialog(card: &TaskDetailCard, links: &TaskDialogLinks, cx: &mut App)
                                 .child("→")
                                 .into_any_element(),
                         );
-                        second.push(pill(cx, task_status_variant(&to), to));
+                        let to_label = crate::common::labels::task_status_label(&to);
+                        second.push(pill(cx, to_label.variant, to_label.label));
                     }
                     if record.loop_sourced {
                         second.push(pill(cx, PillVariant::Gray, "loop"));
@@ -961,7 +978,7 @@ pub fn task_dialog(card: &TaskDetailCard, links: &TaskDialogLinks, cx: &mut App)
                         div()
                             .text_size(px(11.5))
                             .text_color(theme.muted_foreground)
-                            .child(record.actor.clone())
+                            .child(crate::common::labels::actor_label(Some(&record.actor)))
                             .into_any_element(),
                     );
                     if let Some(session) = record.session_id.as_deref() {
@@ -988,14 +1005,16 @@ pub fn task_dialog(card: &TaskDetailCard, links: &TaskDialogLinks, cx: &mut App)
                                         .font_family(theme.mono_font_family.clone())
                                         .text_size(px(11.5))
                                         .font_weight(FontWeight::MEDIUM)
-                                        .child(record.verb.clone()),
+                                        .child(crate::common::labels::event_label(&record.verb)),
                                 )
                                 .child(
                                     div()
                                         .font_family(theme.mono_font_family.clone())
                                         .text_size(px(11.))
                                         .text_color(theme.muted_foreground)
-                                        .child(record.created_at.clone()),
+                                        .child(crate::common::labels::time_label(
+                                            &record.created_at,
+                                        )),
                                 ),
                         )
                         .child(
@@ -1045,9 +1064,13 @@ pub fn task_transition_edges(status: TaskStatus) -> Vec<crate::common::dialogs::
         .filter(|(to, _)| *to == TaskStatus::Interrupted)
         .map(|(to, _meta)| TransitionEdge {
             id: SharedString::from(format!("task-transition-{}", to.as_str())),
-            from_label: status.as_str().into(),
+            from_label: crate::common::labels::task_status_label(status.as_str())
+                .label
+                .into(),
             from_variant: task_status_variant(status.as_str()),
-            to_label: to.as_str().into(),
+            to_label: crate::common::labels::task_status_label(to.as_str())
+                .label
+                .into(),
             to_variant: task_status_variant(to.as_str()),
             verdict: TransitionEdgeVerdict::Switchable,
             description: "可切换。".into(),
@@ -1161,7 +1184,7 @@ mod tests {
     fn task_transition_edges_keep_only_write_supported_interrupt() {
         let edges = task_transition_edges(TaskStatus::InProgress);
         assert_eq!(edges.len(), 1, "本页写缝只有人工面转中断一条边");
-        assert_eq!(edges[0].to_label, "interrupted");
+        assert_eq!(edges[0].to_label, "已中断", "流转边 pill 走词表中文");
         assert_eq!(edges[0].verdict.variant(), PillVariant::Green);
     }
 

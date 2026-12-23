@@ -27,6 +27,7 @@ use crate::harness::{
 };
 use crate::scenarios::support::{
     WALKTHROUGH_SIZE, assert_right_of, assert_same_row, click, find_last, page_of, scenario_at,
+    text_under,
 };
 
 const TABLE_HEADERS: [&str; 5] = ["摘要", "状态", "错误类型", "复发", "登记时间"];
@@ -654,6 +655,27 @@ fn table_p1_scenario() -> Scenario {
                 "表体高 = 表头 + 行集，封顶 460（每页 30 触顶）：实测 {height}"
             );
         })),
+        Step::ExpectState(Box::new(|studio, window, cx| {
+            // 显示词表抽查（台账面）：登记时间列为本地短格式，不含 ISO 原始串标记；
+            // 摘要列行首为摘要文本，不含整串 uuid。
+            let first_id = ledger_view(studio, cx)
+                .row_ids()
+                .first()
+                .cloned()
+                .expect("第 1 页应有行集");
+            let time_text = text_under(window, "ledger-bug-cell-0-4");
+            assert_eq!(
+                time_text.len(),
+                16,
+                "登记时间应为本地短格式 YYYY-MM-DD HH:MM：{time_text}"
+            );
+            assert!(
+                !time_text.contains('T') && !time_text.contains('Z'),
+                "登记时间应为本地短格式，不含 ISO 标记：{time_text}"
+            );
+            let summary_text = text_under(window, "ledger-bug-cell-0-0");
+            assert!(!summary_text.contains(&first_id), "行首应为摘要，不含整串 uuid：{summary_text}");
+        })),
         Step::Act {
             describe: "悬停首行摘要单元格（tooltip 全文取证）",
             action: Box::new(|_, window, cx| {
@@ -1052,21 +1074,6 @@ fn expect_bug_dialog_header() -> Step {
     }))
 }
 
-/// 弹窗内观察文本（`detail-*` 元素上的 test_text 观察缝，按路径 id 过滤）。
-fn text_under(window: &gpui_kit::Window, path_id: &str) -> String {
-    gpui_kit::base::test_support::texts(window)
-        .into_iter()
-        .filter(gpui_kit::base::test_support::TextSnapshot::visible)
-        .filter(|text| {
-            text.path()
-                .iter()
-                .any(|id| id.to_string() == path_id)
-        })
-        .map(|text| text.text().to_owned())
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 fn dialog_bug_id(studio: &forge_ui::Studio, cx: &App) -> String {
     ledger_view(studio, cx)
         .detail()
@@ -1077,14 +1084,24 @@ fn dialog_bug_id(studio: &forge_ui::Studio, cx: &App) -> String {
         .clone()
 }
 
-/// 标题只放 id（与错误类型分两处展示），id 复制按钮在场。
+/// 标题领头（uuid 降为次行次要信息），id 复制按钮在场、错误类型留在元信息表。
 fn expect_id_and_error_type_split() -> Step {
     Step::ExpectState(Box::new(|studio, window, cx| {
-        let bug_id = dialog_bug_id(studio, cx);
+        let bug = ledger_view(studio, cx)
+            .detail()
+            .expect("详情已装载")
+            .card
+            .row
+            .clone();
         assert_eq!(
             text_under(window, "detail-title"),
-            bug_id,
-            "标题应只放 Bug id（错误类型另在元信息表）"
+            bug.summary,
+            "标题应以摘要领头（uuid 不作标题）"
+        );
+        assert_eq!(
+            text_under(window, "detail-headline"),
+            format!("Bug {}", forge_ui::common::labels::short_id(&bug.id)),
+            "uuid 应降为首行次要信息（短标识）"
         );
         assert_eq!(
             text_under(window, "detail-value-0"),

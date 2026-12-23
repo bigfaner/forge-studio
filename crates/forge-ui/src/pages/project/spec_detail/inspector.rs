@@ -2,6 +2,8 @@ use std::path::Path;
 
 use super::*;
 
+use gpui_kit::base::TestTextExt as _;
+
 const INS_KEY_WIDTH: f32 = 68.;
 
 /// 盒内键值行的值（带查询 id；单行省略）。
@@ -50,8 +52,9 @@ fn ins_box(
 
 /// 右栏头（`.ins-head`）：slug 600 + 状态 pill。
 fn ins_head(cx: &App, card: &SpecDetailCard) -> AnyElement {
-    let status_variant =
-        spec_status_of(&card.head.status).map_or(PillVariant::Gray, spec_status_variant);
+    let status = spec_status_of(&card.head.status);
+    let status_variant = status.map_or(PillVariant::Gray, spec_status_variant);
+    let status_label = status.map_or(UNKNOWN_STATUS, |known| StatusLabel::from(known).label);
     h_flex()
         .id("sd-ins-head")
         .test_support()
@@ -75,7 +78,8 @@ fn ins_head(cx: &App, card: &SpecDetailCard) -> AnyElement {
                 .id("sd-ins-status")
                 .test_support()
                 .flex_shrink_0()
-                .child(pill(cx, status_variant, card.head.status.clone())),
+                .test_text(SharedString::from(status_label))
+                .child(pill(cx, status_variant, status_label)),
         )
         .into_any_element()
 }

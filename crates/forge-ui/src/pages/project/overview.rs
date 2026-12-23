@@ -54,6 +54,7 @@ use crate::pages::project::overview_data::{
 };
 use crate::pages::project::spec_detail::docs;
 use crate::pages::project::tree_source::{load_tree_rail, nav_target, tree_rail_model_of};
+
 use crate::pages::project::worker_inspector::{expert_label_of, worker_inspector};
 use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView};
 use crate::shell_counts::ShellStatus;
@@ -62,6 +63,7 @@ use crate::studio_read::{
     stderr_diag_sink,
 };
 use crate::theme::{DOT_AMBER, DOT_RED, dot_color, head_surface, soft_amber};
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::base::text::TextViewState;
 
 /// 窄屏断点（ui-usage §2）：主区宽低于该值收右栏、左树与 KPI 布局。
@@ -1840,7 +1842,7 @@ fn active_segmented(
         .as_ref()
         .map_or(WORKER_SLOT_CAPACITY, |kpi| kpi.max_slots);
     let labels = [
-        format!("工人 ({}/{slots})", state.workers.len()),
+        format!("任务 ({}/{slots})", state.workers.len()),
         format!("尝试 ({})", state.attempts_total),
         "时间线".to_owned(),
         "审计".to_owned(),
@@ -2015,18 +2017,21 @@ fn strong_text(text: impl Into<SharedString>) -> AnyElement {
 }
 
 fn meta_line(cx: &App, text: impl Into<SharedString>) -> AnyElement {
+    let text = text.into();
     div()
         .min_w_0()
         .text_ellipsis()
         .whitespace_nowrap()
         .text_size(px(11.5))
         .text_color(cx.theme().muted_foreground)
-        .child(text.into())
+        .test_text(text.clone())
+        .child(text)
         .into_any_element()
 }
 
 fn trailing_pill(cx: &App, status: &str) -> AnyElement {
-    pill(cx, active_status_variant(status), status.to_owned())
+    let label = crate::common::labels::run_status_label(status);
+    pill(cx, label.variant, label.label)
 }
 
 fn trailing_time(cx: &App, at: &str) -> AnyElement {
@@ -2034,7 +2039,7 @@ fn trailing_time(cx: &App, at: &str) -> AnyElement {
         .font_family(cx.theme().mono_font_family.clone())
         .text_size(px(11.5))
         .text_color(cx.theme().muted_foreground)
-        .child(at.to_owned())
+        .child(crate::common::labels::time_label(at))
         .into_any_element()
 }
 
@@ -2071,7 +2076,7 @@ fn worker_rows(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) 
                     [
                         worker.expert.clone(),
                         worker.session_id.clone(),
-                        worker.started_at.clone(),
+                        crate::common::labels::time_label(&worker.started_at),
                     ],
                 ),
                 trailing_pill(cx, &worker.status),
@@ -2115,7 +2120,7 @@ fn attempts_rows(
                     cx,
                     [
                         attempt.expert.clone(),
-                        attempt.created_at.clone(),
+                        crate::common::labels::time_label(&attempt.created_at),
                         attempt.result.clone(),
                     ],
                 ),
@@ -2146,7 +2151,7 @@ fn timeline_rows(
             dense_row(
                 cx,
                 format!("ov-timeline-row-{}", row.id),
-                [strong_text(row.title.clone())],
+                [strong_text(crate::common::labels::event_label(&row.title))],
                 mono_text(cx, format!("stream={}", row.stream_label)),
                 trailing_time(cx, &row.created_at),
                 None,
@@ -2173,7 +2178,7 @@ fn audit_rows(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) -
                 cx,
                 format!("ov-audit-row-{}", row.id),
                 [
-                    mono_text(cx, row.kind.clone()),
+                    mono_text(cx, crate::common::labels::event_label(&row.kind)),
                     audit_actor(cx, &row.id, row.actor.as_deref()),
                 ],
                 meta_parts(cx, [row.title.clone(), row.stream_label.clone()]),
@@ -2187,9 +2192,9 @@ fn audit_rows(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) -
         .collect()
 }
 
-/// 审计第二列：操作者等宽字；无操作者（dispatch 事件行）显示 `-`。
+/// 审计第二列：操作者显示词（词表映射，无操作者显示「未知」）。
 fn audit_actor(cx: &App, row_id: &str, actor: Option<&str>) -> AnyElement {
-    let text = actor.unwrap_or("-");
+    let text = crate::common::labels::actor_label(actor);
     div()
         .id(ElementId::Name(SharedString::from(format!(
             "ov-audit-actor-{row_id}-{text}"
@@ -2201,7 +2206,7 @@ fn audit_actor(cx: &App, row_id: &str, actor: Option<&str>) -> AnyElement {
         .font_family(cx.theme().mono_font_family.clone())
         .text_size(px(12.))
         .font_weight(FontWeight::SEMIBOLD)
-        .child(text.to_owned())
+        .child(text)
         .into_any_element()
 }
 
@@ -2397,29 +2402,30 @@ fn bug_row(cx: &App, page: &WeakEntity<OverviewPage>, bug: &BugTopRow, last: boo
             error_type,
         )));
     }
-    trailing = trailing.child(pill(
-        cx,
-        bug_status_variant(&bug.status),
-        bug.status.clone(),
-    ));
+    let bug_status = crate::common::labels::bug_status_label(&bug.status);
+    trailing = trailing.child(
+        div()
+            .id(SharedString::from(format!("ov-bug-status-{}", bug.id)))
+            .test_support()
+            .test_text(SharedString::from(bug_status))
+            .child(pill(cx, bug_status_variant(&bug.status), bug_status)),
+    );
     let event = OverviewEvent::OpenBug {
         bug_id: bug.id.clone(),
     };
     dense_row(
         cx,
         format!("ov-bug-row-{}", bug.id),
-        [
-            mono_text(cx, bug.id.clone()),
-            strong_text(bug.summary.clone()),
-        ],
+        [strong_text(bug.summary.clone())],
         meta_parts(
             cx,
             [
+                format!("Bug {}", crate::common::labels::short_id(&bug.id)),
                 bug.source_task_id.clone().unwrap_or_default(),
-                bug.reporter.clone(),
-                bug.previous
-                    .clone()
-                    .map_or_else(String::new, |previous| format!("前序 {previous}")),
+                crate::common::labels::actor_label(Some(&bug.reporter)),
+                bug.previous.clone().map_or_else(String::new, |previous| {
+                    format!("前序 {}", crate::common::labels::short_id(&previous))
+                }),
             ],
         ),
         trailing.into_any_element(),

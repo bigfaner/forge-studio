@@ -815,7 +815,7 @@ impl Studio {
         let has_pending = counts.pending > 0;
         let warn_fill = theme.warning;
         let warn_text = theme.warning_foreground;
-        let workers_label = format!("{} 个工人运行中 · {} 槽位", counts.workers, counts.slots);
+        let workers_label = format!("{} 个任务执行中 · {} 槽位", counts.workers, counts.slots);
         div().id("statusbar").test_support().child(
             StatusBar::new()
                 .h(px(STATUS_BAR_HEIGHT))
@@ -878,7 +878,11 @@ impl Studio {
                                     .child(
                                         div().size(px(7.)).rounded_full().bg(dot_color(DOT_GREEN)),
                                     )
-                                    .child(workers_label),
+                                    .child(
+                                        div()
+                                            .test_text(SharedString::from(workers_label.clone()))
+                                            .child(workers_label),
+                                    ),
                             ),
                         ),
                 )

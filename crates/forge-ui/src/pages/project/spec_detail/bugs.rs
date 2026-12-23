@@ -1,5 +1,7 @@
 use super::*;
 
+use gpui_kit::base::TestTextExt as _;
+
 use super::helpers::named_pill;
 
 impl SpecDetailPage {
@@ -63,6 +65,7 @@ fn bug_row(cx: &App, page: &WeakEntity<SpecDetailPage>, ix: usize, bug: &BugCard
     let bug_id = bug.id.clone();
     let page = page.clone();
     let mut meta = Vec::new();
+    meta.push(format!("Bug {}", crate::common::labels::short_id(&bug.id)));
     if let Some(task) = bug
         .source_task_id
         .as_deref()
@@ -70,9 +73,9 @@ fn bug_row(cx: &App, page: &WeakEntity<SpecDetailPage>, ix: usize, bug: &BugCard
     {
         meta.push(task.to_owned());
     }
-    meta.push(bug.reporter.clone());
+    meta.push(crate::common::labels::actor_label(Some(&bug.reporter)));
     if let Some(pred) = bug.recurrence_of.as_deref().filter(|pred| !pred.is_empty()) {
-        meta.push(format!("前序 {pred}"));
+        meta.push(format!("前序 {}", crate::common::labels::short_id(pred)));
     }
     let second = meta.join(" · ");
     let error_type = bug.error_type.clone().unwrap_or_else(|| "—".to_owned());
@@ -102,27 +105,17 @@ fn bug_row(cx: &App, page: &WeakEntity<SpecDetailPage>, ix: usize, bug: &BugCard
                 .min_w_0()
                 .gap(px(2.))
                 .child(
-                    h_flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .min_w_0()
-                        .child(
-                            div()
-                                .font_family(theme.mono_font_family.clone())
-                                .text_size(px(12.))
-                                .flex_shrink_0()
-                                .child(bug.id.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(theme.secondary_foreground)
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child(bug.summary.clone()),
-                        ),
+                    h_flex().items_center().gap(px(6.)).min_w_0().child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.secondary_foreground)
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(bug.summary.clone()),
+                    ),
                 )
                 .child(
                     div()
@@ -131,6 +124,7 @@ fn bug_row(cx: &App, page: &WeakEntity<SpecDetailPage>, ix: usize, bug: &BugCard
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
+                        .test_text(SharedString::from(second.clone()))
                         .child(second),
                 ),
         )
@@ -153,10 +147,12 @@ fn bug_row(cx: &App, page: &WeakEntity<SpecDetailPage>, ix: usize, bug: &BugCard
 #[must_use]
 pub(super) fn history_entries(history: &[HistoryRow]) -> Vec<HistoryEntry> {
     let status_pill = |status: &str| {
-        let variant = spec_status_of(status).map_or(PillVariant::Gray, spec_status_variant);
+        let status_enum = spec_status_of(status);
         HistoryPill {
-            variant,
-            label: status.into(),
+            variant: status_enum.map_or(PillVariant::Gray, spec_status_variant),
+            label: status_enum
+                .map_or(UNKNOWN_STATUS, |known| StatusLabel::from(known).label)
+                .into(),
         }
     };
     history
@@ -167,8 +163,8 @@ pub(super) fn history_entries(history: &[HistoryRow]) -> Vec<HistoryEntry> {
                 to: status_pill(&row.to_status),
             },
             note: (!row.note.is_empty()).then(|| row.note.clone().into()),
-            actor: row.actor.clone().into(),
-            time: row.created_at.clone().into(),
+            actor: crate::common::labels::actor_label(Some(&row.actor)).into(),
+            time: crate::common::labels::time_label(&row.created_at).into(),
         })
         .collect()
 }

@@ -574,6 +574,17 @@ pub(super) fn page_text(window: &Window) -> String {
         .join("\n")
 }
 
+/// 元素子树观察文本（`test_text` 注册缝，按路径 id 过滤后逐行拼接）。
+pub(super) fn text_under(window: &Window, path_id: &str) -> String {
+    gpui_kit::base::test_support::texts(window)
+        .into_iter()
+        .filter(gpui_kit::base::test_support::TextSnapshot::visible)
+        .filter(|text| text.path().iter().any(|id| id.to_string() == path_id))
+        .map(|text| text.text().to_owned())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 const UUID_SEGMENTS: [usize; 9] = [8, 1, 4, 1, 4, 1, 4, 1, 12];
 const UUID_LEN: usize = 36;
 

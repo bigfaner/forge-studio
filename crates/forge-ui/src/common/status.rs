@@ -64,6 +64,7 @@ pub fn spec_status_of(status: &str) -> Option<SpecStatus> {
 
 #[must_use]
 fn history_status_pill(status: &str) -> HistoryPill {
+    use crate::common::labels::UNKNOWN_STATUS;
     if let Some(objective) = objective_status_of(status) {
         return HistoryPill {
             variant: objective_variant(status),
@@ -78,7 +79,7 @@ fn history_status_pill(status: &str) -> HistoryPill {
     }
     HistoryPill {
         variant: PillVariant::Gray,
-        label: status.to_owned().into(),
+        label: UNKNOWN_STATUS.into(),
     }
 }
 
@@ -92,8 +93,8 @@ pub fn history_entries(rows: &[HistoryRow]) -> Vec<HistoryEntry> {
                 to: history_status_pill(&row.to_status),
             },
             note: (!row.note.is_empty()).then(|| row.note.clone().into()),
-            actor: row.actor.clone().into(),
-            time: row.created_at.clone().into(),
+            actor: crate::common::labels::actor_label(Some(&row.actor)).into(),
+            time: crate::common::labels::time_label(&row.created_at).into(),
         })
         .collect()
 }

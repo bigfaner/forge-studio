@@ -1590,7 +1590,7 @@ pub(crate) fn bug_dialog_data(
         .zip(predecessor_link)
         .map(|(pred, on_click)| DetailValue::LinkPill {
             variant: PillVariant::Amber,
-            text: SharedString::from(format!("↩ {pred}")),
+            text: SharedString::from(format!("↩ {}", crate::common::labels::short_id(&pred))),
             on_click,
         });
     let rows = bug_meta_rows(
@@ -1602,15 +1602,18 @@ pub(crate) fn bug_dialog_data(
     DetailDialogData {
         badge: None,
         markdown: None,
-        // id 与错误类型分两处展示：标题只放 id（值可单独复制），错误类型留在元信息表。
-        title: SharedString::from(row.id.clone()),
+        // 标题领头（uuid 降为次行次要信息，id 经复制按钮可取全文）。
+        title: SharedString::from(row.summary.clone()),
         copy_value: Some(SharedString::from(row.id.clone())),
         desc: None,
         kind: DetailDialogKind::Wide,
         rows,
         action: None,
         status: Some((status_variant, SharedString::from(status_label))),
-        headline: Some(SharedString::from(row.summary.clone())),
+        headline: Some(SharedString::from(format!(
+            "Bug {}",
+            crate::common::labels::short_id(&row.id)
+        ))),
         sections,
     }
 }
@@ -1631,7 +1634,9 @@ fn bug_meta_rows(row: &BugRow, task: DetailValue, predecessor: DetailValue) -> V
         },
         DetailRow {
             label: "报告人".into(),
-            value: DetailValue::Text(row.reporter.clone().into()),
+            value: DetailValue::Text(
+                crate::common::labels::actor_label(Some(&row.reporter)).into(),
+            ),
         },
         DetailRow {
             label: "修复人".into(),
@@ -1647,11 +1652,11 @@ fn bug_meta_rows(row: &BugRow, task: DetailValue, predecessor: DetailValue) -> V
         },
         DetailRow {
             label: "登记时间".into(),
-            value: DetailValue::Text(row.created_at.clone().into()),
+            value: DetailValue::Text(crate::common::labels::time_label(&row.created_at).into()),
         },
         DetailRow {
             label: "更新时间".into(),
-            value: DetailValue::Text(row.updated_at.clone().into()),
+            value: DetailValue::Text(crate::common::labels::time_label(&row.updated_at).into()),
         },
     ]
 }

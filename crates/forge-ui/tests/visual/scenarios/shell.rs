@@ -480,6 +480,17 @@ fn statusbar_scenario() -> Scenario {
                 );
                 let status = window.find(ElementId::from("statusbar")).bounds();
                 assert_eq!(status.size.height, px(24.), "状态栏高应为 24，实际 {status:?}");
+                // 状态栏把执行中的对象称「任务」，不出现「工人」。
+                let workers_text =
+                    crate::scenarios::support::text_under(window, "statusbar-workers");
+                assert!(
+                    workers_text.contains("任务执行中"),
+                    "状态栏应显示「N 个任务执行中 · N 槽位」，实际「{workers_text}」"
+                );
+                assert!(
+                    !workers_text.contains("工人"),
+                    "状态栏不应出现「工人」，实际「{workers_text}」"
+                );
             })),
             Step::Snapshot("shell-statusbar"),
             Step::ExpectWidth {

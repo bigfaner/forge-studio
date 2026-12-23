@@ -34,6 +34,7 @@ use crate::common::dialogs::{
     transition_dialog,
 };
 use crate::common::highlight::{Kinship, NodeId};
+use crate::common::labels::{StatusLabel, UNKNOWN_STATUS};
 use crate::common::widgets::{
     HistoryEntry, HistoryLine, HistoryPill, KpiCell, KpiClick, KpiTone, PillVariant, chip_file,
     head_count, history_card, kpi_strip, kpi_strip_skeleton, kv_row_w, pill, section_block,

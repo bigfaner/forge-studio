@@ -35,6 +35,8 @@ use crate::Studio;
 use crate::common::bug_read::{BugDetailCache, new_detail_cache, open_bug};
 use crate::common::charts::{DonutChart, DonutSlice, TypeBar, TypeBarChart};
 use crate::common::dialogs::{DetailLinkAction, bug_dialog_data, detail_dialog, status_pill};
+use crate::common::labels::{short_id, time_label};
+
 use crate::common::pager::{DEFAULT_PAGE_SIZE, PagerState, pager_bar_with};
 use crate::common::widgets::{PillVariant, empty_state, head_count, pill, search_input, segmented};
 use crate::common::wire::{RailRetryHandler, RowClickHandler, TreeRailModel, TreeRailState};
@@ -49,6 +51,7 @@ use crate::shell_counts::ShellStatus;
 use crate::studio_read::stderr_diag_sink;
 use crate::studio_read::{ReadDiagSink, SharedReader, StudioReaderHandle, report_degraded};
 use crate::theme::{DOT_AMBER, DOT_GREEN, DOT_NEUTRAL, DOT_RED, dot_color, soft_amber};
+use gpui_kit::base::TestTextExt as _;
 
 /// 状态环形图四段：固定顺序 待修复 / 已修复 / 无法复现 / 已关闭（ui-usage §1.1）。
 const STATUS_LABELS: [&str; 4] = ["待修复", "已修复", "无法复现", "已关闭"];
@@ -189,6 +192,7 @@ impl TableDelegate for BugTableDelegate {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(12.))
                     .text_ellipsis()
+                    .test_text(SharedString::from(tooltip.clone()))
                     .tooltip(move |window, cx| {
                         Tooltip::new(SharedString::from(tooltip.clone())).build(window, cx)
                     })
@@ -234,7 +238,7 @@ impl TableDelegate for BugTableDelegate {
                             .tooltip(move |window, cx| {
                                 Tooltip::new(SharedString::from(tooltip.clone())).build(window, cx)
                             })
-                            .child(SharedString::from(format!("↩ {predecessor}")))
+                            .child(SharedString::from(format!("↩ {}", short_id(&predecessor))))
                             .into_any_element()
                     }
                     None => muted_dash(theme.muted_foreground),
@@ -242,16 +246,18 @@ impl TableDelegate for BugTableDelegate {
                 .into_any_element(),
             _ => {
                 let tooltip = row.created_at.clone();
+                let displayed = time_label(&row.created_at);
                 div()
                     .id(SharedString::from(format!("ledger-bug-cell-{row_ix}-4")))
                     .font_family(theme.mono_font_family.clone())
                     .text_size(px(11.5))
                     .text_color(theme.muted_foreground)
                     .text_ellipsis()
+                    .test_text(SharedString::from(displayed.clone()))
                     .tooltip(move |window, cx| {
                         Tooltip::new(SharedString::from(tooltip.clone())).build(window, cx)
                     })
-                    .child(row.created_at)
+                    .child(displayed)
                     .into_any_element()
             }
         }

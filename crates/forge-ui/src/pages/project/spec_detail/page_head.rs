@@ -1,5 +1,7 @@
 use super::*;
 
+use gpui_kit::base::TestTextExt as _;
+
 /// 待验收态（页头两按钮只在待验收显示）。
 const AWAITING_ACCEPTANCE: &str = "awaiting_acceptance";
 
@@ -126,6 +128,8 @@ pub(super) fn page_head(
     card: &SpecDetailCard,
 ) -> AnyElement {
     let theme = cx.theme();
+    let status_text = spec_status_of(&card.head.status)
+        .map_or(UNKNOWN_STATUS, |status| StatusLabel::from(status).label);
     let mut head = h_flex()
         .w_full()
         .items_center()
@@ -153,11 +157,12 @@ pub(super) fn page_head(
                 .id("sd-status")
                 .test_support()
                 .flex_shrink_0()
+                .test_text(SharedString::from(status_text))
                 .child(pill(
                     cx,
                     spec_status_of(&card.head.status)
                         .map_or(PillVariant::Gray, spec_status_variant),
-                    card.head.status.clone(),
+                    status_text,
                 )),
         );
     if card.head.status == AWAITING_ACCEPTANCE {

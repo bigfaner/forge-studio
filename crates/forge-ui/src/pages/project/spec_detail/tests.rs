@@ -201,16 +201,16 @@ fn history_entries_map_status_pills_and_actor_time() {
     let HistoryLine::Transition { from, to } = &entries[0].line else {
         panic!("流转史应为 Transition 行");
     };
-    assert_eq!(from.label, "draft");
+    assert_eq!(from.label, "草稿", "状态 pill 走词表中文");
     assert_eq!(from.variant, PillVariant::Gray);
-    assert_eq!(to.label, "awaiting_approval");
+    assert_eq!(to.label, "待评审", "状态 pill 走词表中文");
     assert_eq!(to.variant, PillVariant::Amber, "待评审琥珀");
     assert!(
-        matches!(&entries[1].line, HistoryLine::Transition { from, .. } if from.variant == PillVariant::Gray),
-        "未知状态中性灰"
+        matches!(&entries[1].line, HistoryLine::Transition { from, .. } if from.variant == PillVariant::Gray && from.label == "未知状态"),
+        "未知状态中性灰且不回显原值"
     );
-    assert_eq!(entries[0].actor, "plugin");
-    assert_eq!(entries[0].time, "2026-01-01");
+    assert_eq!(entries[0].actor, "插件", "操作者走词表中文");
+    assert_eq!(entries[0].time, "2026-01-01", "不可解析时间原文透传");
 }
 
 #[test]

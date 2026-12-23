@@ -37,7 +37,9 @@ use gpui_kit::{App, ElementId, Pixels, SharedString, Size, Window, point, px};
 use crate::harness::{
     Anchor, Expect, Scenario, Step, click as click_at, expect_pixel, segment, settle_when,
 };
-use crate::scenarios::support::{click, expect_vcenter_aligned, find_last, fixture_act};
+use crate::scenarios::support::{
+    assert_same_row, click, expect_vcenter_aligned, find_last, fixture_act, text_under,
+};
 
 const SIZE: Size<Pixels> = Size {
     width: px(1600.),
@@ -460,6 +462,14 @@ fn head_scenario() -> Scenario {
                         .try_find(eid(button))
                         .unwrap_or_else(|| panic!("待验收按钮 {button} 应在场"));
                     assert!(element.visible(), "待验收按钮 {button} 应可见");
+                }
+                // 页首与右栏状态胶囊显示词表中文（夹具态 = awaiting_acceptance）。
+                for id in ["sd-status", "sd-ins-status"] {
+                    let pill_text = text_under(window, id);
+                    assert_eq!(
+                        pill_text, "待验收",
+                        "状态胶囊 {id} 应显示词表值「待验收」，实际「{pill_text}」"
+                    );
                 }
             })),
             Step::ExpectState(Box::new(|studio, window, cx| {
@@ -2035,6 +2045,20 @@ fn bugs_scenario() -> Scenario {
                     page.read(cx).spec().expect("详情卡已装载").bugs[0].id,
                     "open Bug 按创建时间倒序，复发在前"
                 );
+                // 显示词表抽查（规格详情面）：Bug 行首为摘要，uuid 只以短标识降级进次行。
+                let first_id = ids[0].to_owned();
+                let row_text = text_under(window, &format!("sd-bug-row-{first_id}"));
+                assert!(
+                    !row_text.contains(&first_id),
+                    "Bug 行不应整串 uuid 上屏：{row_text}"
+                );
+                assert!(
+                    row_text.contains(&format!(
+                        "Bug {}",
+                        forge_ui::common::labels::short_id(&first_id)
+                    )),
+                    "Bug 行次行应以「Bug 短标识」承载 uuid 次要信息：{row_text}"
+                );
             })),
             Step::ExpectState(Box::new(move |_, window, _| {
                 let recur_row = rows.borrow().0;
@@ -3109,6 +3133,41 @@ fn task_dialog_scenario() -> Scenario {
                     .unwrap_or_else(|| panic!("弹窗头部 {id} 应在场"));
                 assert!(element.visible(), "弹窗头部 {id} 应可见");
             }
+            // 标题行 = 标题 · 状态胶囊（紧随标题），关闭图标最右——
+            // 胶囊右缘 < × 左缘，且胶囊与标题同行。
+            let title = window.find(eid("task-dlg-title")).bounds();
+            let pill = window.find(eid("task-dlg-status")).bounds();
+            let close = window
+                .find_all(eid("close"))
+                .into_iter()
+                .rfind(gpui_kit::test::ElementSnapshot::visible)
+                .map(|close| close.bounds())
+                .expect("任务详情弹窗关闭 × 应在场");
+            assert_same_row(pill, title, "状态胶囊与标题");
+            assert!(
+                pill.origin.x + pill.size.width < close.origin.x,
+                "状态胶囊应紧随标题、远离关闭图标（胶囊右缘 {:?} ≥ × 左缘 {:?}）",
+                pill.origin.x + pill.size.width,
+                close.origin.x
+            );
+            // 状态胶囊走词表中文（任务八态词表），标题以任务标题领头非 slug#id。
+            let pill_text = text_under(window, "task-dlg-status-pill");
+            let task_words = [
+                "待执行",
+                "执行中",
+                "已完成",
+                "阻塞",
+                "已挂起",
+                "已中断",
+                "已跳过",
+                "已拒绝",
+            ];
+            assert!(
+                task_words.contains(&pill_text.as_str()),
+                "任务状态胶囊应为词表中文，实际「{pill_text}」"
+            );
+            let title_text = text_under(window, "task-dlg-title");
+            assert_eq!(title_text, "九段齐全任务", "标题行应以任务标题领头");
             // 元信息两列十一行：键 0 与键 1 同行（两列），键 2 换行。
             for ix in 0..11u8 {
                 let key = window

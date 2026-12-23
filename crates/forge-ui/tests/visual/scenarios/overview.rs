@@ -52,7 +52,7 @@ use crate::harness::{
     Anchor, Expect, Scenario, Step, click as harness_click, click as raw_click, segment, settle_stable,
     settle_when,
 };
-use crate::scenarios::support::{click, page_of};
+use crate::scenarios::support::{click, page_of, text_under};
 
 const OVERVIEW_SIZE: Size<Pixels> = Size {
     width: px(1600.),
@@ -1115,8 +1115,8 @@ fn active_scenario() -> Scenario {
                     .expect("审计行元素应在场");
                 assert!(row_el.bounds().size.width > px(0.), "审计行应有布局尺寸");
                 // 审计第二列 = 操作者。夹具末尾的 dispatch 事件无
-                // actor → 第二列 `-`；任务流转行经 transition_human 写
-                // actor=core。元素 id 编码显示文本，显示与读面分叉即红。
+                // actor → 第二列「未知」；任务流转行经 transition_human 写
+                // actor=core → 词表「内核」。元素 id 编码显示文本，显示与读面分叉即红。
                 assert!(
                     rows[0].actor.is_none(),
                     "夹具最新行应为 dispatch 事件（无 actor），实际 {:?}",
@@ -1127,7 +1127,7 @@ fn active_scenario() -> Scenario {
                     "审计行集应含任务流转行（actor=core）"
                 );
                 for row in rows {
-                    let text = row.actor.as_deref().unwrap_or("-");
+                    let text = forge_ui::common::labels::actor_label(row.actor.as_deref());
                     window
                         .try_find(named(format!("ov-audit-actor-{}-{text}", row.id)))
                         .unwrap_or_else(|| panic!("审计行 {} 第二列应显示操作者 {text}", row.id));
@@ -1614,6 +1614,25 @@ fn bugs_scenario() -> Scenario {
                     .try_find(eid("ov-bug-error-type"))
                     .expect("错误类型 pill（walk-red）应在场");
                 assert!(error_pill.bounds().size.width > px(0.));
+                // 显示词表抽查（概览面）：Bug 行首为摘要，uuid 只以短标识降级进次行。
+                let first_id = page.read(cx).bug_rows()[0].id.clone();
+                let row_text =
+                    text_under(window, &format!("ov-bug-row-{first_id}"));
+                assert!(
+                    !row_text.contains(&first_id),
+                    "Bug 行不应整串 uuid 上屏：{row_text}"
+                );
+                assert!(
+                    row_text.contains(&format!(
+                        "Bug {}",
+                        forge_ui::common::labels::short_id(&first_id)
+                    )),
+                    "Bug 行次行应以「Bug 短标识」承载 uuid 次要信息：{row_text}"
+                );
+                assert!(
+                    row_text.contains("待修复"),
+                    "Bug 行状态 pill 应走词表中文：{row_text}"
+                );
                 assert_eq!(
                     page.read(cx).bug_rows().len(),
                     3,
