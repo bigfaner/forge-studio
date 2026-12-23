@@ -16,7 +16,7 @@ use forge_ui::catalog;
 use forge_ui::common::charts::{BAND_AXIS_GAP, VALUE_AXIS_GUTTER};
 use forge_ui::common::dialogs::DIALOG_HEAD_GAP;
 use forge_ui::pages::PageId;
-use forge_ui::pages::project::ledger::{CARD_GAP, LedgerPage};
+use forge_ui::pages::project::ledger::{CARD_GAP, LedgerPage, TABLE_ROW_HEIGHT};
 use forge_ui::pages::project::ledger_filter::LedgerFilter;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, Bounds, ElementId, InputEvent as _, Modifiers, MouseMoveEvent, Pixels, Point, SharedString, point, px};
@@ -29,15 +29,7 @@ use crate::scenarios::support::{
     WALKTHROUGH_SIZE, assert_right_of, assert_same_row, click, find_last, page_of, scenario_at,
 };
 
-const TABLE_HEADERS: [&str; 7] = [
-    "编号",
-    "摘要 · 首发任务 · 疑似位置",
-    "错误类型",
-    "状态",
-    "前序 Bug",
-    "报告人",
-    "提交哈希",
-];
+const TABLE_HEADERS: [&str; 5] = ["摘要", "状态", "错误类型", "复发", "登记时间"];
 
 struct WallClock;
 impl Clock for WallClock {
@@ -389,20 +381,34 @@ fn nav_to_ledger() -> Vec<Step> {
 }
 
 /// 进页默认「待修复」；需要全量行集的场景先点「全部」分段并等读面按全量收敛。
+/// 收敛轮询里未达标时触发重读（go_to_page(1)）：末笔夹具提交与读面快照存在短暂滞后。
 fn show_all_status(rows_settled: impl Fn(&LedgerPage) -> bool + 'static) -> Vec<Step> {
     vec![
         settle_filter("进页默认筛选 = 待修复", |filter| {
             filter.status.as_deref() == Some("open")
         }),
         click("全部状态分段", segment("ledger-status-seg", 0)),
+        reload_page(),
         settle_when("全量读面收敛", move |studio, _, cx| {
-            let page = ledger_view(studio, cx);
-            page.filter().status.is_none() && rows_settled(page)
+            rows_settled(ledger_view(studio, cx))
         }),
     ]
 }
 
+/// 全表分页场景的收敛下限：fx_bug_table 夹具 31 条（末笔提交与读面快照有短暂滞后，
+/// 收敛判据要求读到全部 31 条再判，避免拿滞后快照当基线）。
+const FIXTURE_TABLE_TOTAL: usize = 31;
+
 fn all_rows_settled(page: &LedgerPage) -> bool {
+    rows_settled(page, 0)
+}
+
+/// 全表分页场景用：读面 total 与内核全量逐条一致且夹具足量后，页窗口才算收敛。
+fn table_rows_settled(page: &LedgerPage) -> bool {
+    rows_settled(page, FIXTURE_TABLE_TOTAL)
+}
+
+fn rows_settled(page: &LedgerPage, min_total: usize) -> bool {
     let Some(expected) = page
         .filter()
         .status
@@ -411,7 +417,14 @@ fn all_rows_settled(page: &LedgerPage) -> bool {
     else {
         return false;
     };
-    let want = expected_page(&expected, usize::try_from(page.filter().page).unwrap_or(1));
+    if expected.len() < min_total || page.total() != Some(expected.len() as u64) {
+        return false;
+    }
+    let want = expected_page(
+        &expected,
+        usize::try_from(page.filter().page).unwrap_or(1),
+        page.page_size(),
+    );
     page.row_ids() == want
 }
 
@@ -511,10 +524,10 @@ fn overflow_scenario() -> Scenario {
     scenario_at(WALKTHROUGH_SIZE, "ledger-chart-overflow", steps)
 }
 
-/// 全表分页夹具（fx_bug_table）：15 条经生产写径——12 open + 复发链一根一环 + 1 已修复。
+/// 全表分页夹具（fx_bug_table）：31 条经生产写径——28 open + 复发链一根一环 + 1 已修复。
 fn build_table_fixture() -> Step {
     Step::Act {
-        describe: "生产写径构造全表分页夹具（15 条）",
+        describe: "生产写径构造全表分页夹具（31 条）",
         action: Box::new(|_, _, _| {
             let bugs = open_bug_service();
             fixtures::fx_bug_table(&bugs);
@@ -522,28 +535,49 @@ fn build_table_fixture() -> Step {
     }
 }
 
-/// 内核 active 序全量 id：分页窗口断言与产品侧同源（sort=active 交内核，场景不重排）。
+/// 内核 active 全量 id：内核对 limit=None 有 30 条默认页帽（service.rs DEFAULT_BUG_PAGE_LIMIT），
+/// 全量清单按 100/页翻尽——分页窗口断言与产品侧同源（sort=active 交内核，场景不重排）。
 fn expected_active_ids() -> Vec<String> {
-    let bugs = open_bug_service();
-    let page = bugs
-        .list_bugs(&ListBugsInput {
-            project_key: "",
-            status: &[],
-            search: None,
-            error_types: &[],
-            recurrence_only: None,
-            sort: BugListSort::Active,
-            offset: 0,
-            limit: None,
-        })
-        .expect("内核 active 全量清单");
-    page.cards.iter().map(|card| card.row.id.clone()).collect()
+    expected_active_rows()
+        .into_iter()
+        .map(|row| row.id)
+        .collect()
 }
 
-/// 全量批次里更早场景会向库中累计写入 bug：第 k 页窗口取 [k*10, (k+1)*10)。
-fn expected_page(expected: &[String], page: usize) -> &[String] {
-    let start = (page - 1) * 10;
-    let end = (start + 10).min(expected.len());
+/// 内核 active 全量行（翻页取尽，供分页窗口与按摘要定位共用）。
+fn expected_active_rows() -> Vec<forge_project::BugRow> {
+    let bugs = open_bug_service();
+    let mut rows = Vec::new();
+    let mut offset = 0u64;
+    loop {
+        let page = bugs
+            .list_bugs(&ListBugsInput {
+                project_key: "",
+                status: &[],
+                search: None,
+                error_types: &[],
+                recurrence_only: None,
+                sort: BugListSort::Active,
+                offset,
+                limit: Some(100),
+            })
+            .expect("内核 active 全量清单");
+        let got = page.cards.len() as u64;
+        rows.extend(page.cards.into_iter().map(|card| card.row));
+        if got < 100 {
+            break;
+        }
+        offset += got;
+    }
+    rows
+}
+
+/// 全量批次里更早场景会向库中累计写入 bug：第 k 页窗口取 [k*size, (k+1)*size)，
+/// size 用产品侧页大小正本（默认 30）。
+fn expected_page(expected: &[String], page: usize, size: u64) -> &[String] {
+    let size = usize::try_from(size).unwrap_or(usize::MAX).max(1);
+    let start = (page - 1) * size;
+    let end = (start + size).min(expected.len());
     &expected[start.min(expected.len())..end]
 }
 
@@ -552,7 +586,7 @@ fn settle_table_loaded() -> Step {
 }
 
 fn settle_pager_visible() -> Step {
-    settle_when("分页条出现（total > 每页 10）", |_, window, _| {
+    settle_when("分页条出现（total > 每页 30）", |_, window, _| {
         window
             .try_find(eid("ledger-table-pager-bar"))
             .is_some_and(|bar| bar.visible())
@@ -586,12 +620,12 @@ fn click_row(row_ix: usize) -> Step {
     }
 }
 
-/// 全表第 1 页（ui-usage §1.2）：表头中文、最大高 460、每页 10、未闭环在前、
-/// 行点击置 dialog target、筛选无命中「无匹配 Bug」。
+/// 全表第 1 页（ui-usage §9）：表头列集合恰五列（无编号列）、每页默认 30、未闭环在前、
+/// 行点击置 dialog target、筛选无命中「无匹配 Bug」；悬停摘要单元格对 tooltip 全文取证。
 fn table_p1_scenario() -> Scenario {
     let mut steps = vec![build_table_fixture()];
     steps.extend(nav_to_ledger());
-    steps.extend(show_all_status(all_rows_settled));
+    steps.extend(show_all_status(table_rows_settled));
     steps.extend([
         settle_table_loaded(),
         settle_pager_visible(),
@@ -599,14 +633,14 @@ fn table_p1_scenario() -> Scenario {
             let page = ledger_view(studio, cx);
             let expected = expected_active_ids();
             assert!(
-                expected.len() >= 12,
-                "夹具应 ≥12 条保证分页：{}",
+                expected.len() >= 31,
+                "夹具应 ≥31 条保证每页 30 仍分页：{}",
                 expected.len()
             );
             let ids = page.row_ids();
-            assert_eq!(ids.len(), 10, "每页拉取 10 行");
-            assert_eq!(ids, expected_page(&expected, 1), "第 1 页 = 内核 active 窗口（未闭环在前）");
-            assert_eq!(page.table_headers(cx), TABLE_HEADERS, "表头中文列序");
+            assert_eq!(ids.len(), 30, "每页默认拉取 30 行");
+            assert_eq!(ids, expected_page(&expected, 1, 30), "第 1 页 = 内核 active 窗口（未闭环在前）");
+            assert_eq!(page.table_headers(cx), TABLE_HEADERS, "表头列集合恰五列（无编号列）");
         })),
         Step::ExpectState(Box::new(|_, window, _| {
             let height = window
@@ -617,16 +651,33 @@ fn table_p1_scenario() -> Scenario {
                 .as_f32();
             assert!(
                 height > 329.0 && height <= 461.0,
-                "表体高 = 表头 + 行集，封顶 460：实测 {height}"
+                "表体高 = 表头 + 行集，封顶 460（每页 30 触顶）：实测 {height}"
             );
         })),
+        Step::Act {
+            describe: "悬停首行摘要单元格（tooltip 全文取证）",
+            action: Box::new(|_, window, cx| {
+                let row = window.find(eid("ledger-bug-row-0"));
+                let bounds = row.bounds();
+                let position = point(bounds.origin.x + px(60.0), bounds.center().y);
+                window.dispatch_event(
+                    MouseMoveEvent {
+                        position,
+                        modifiers: Modifiers::default(),
+                        pressed_button: None,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+            }),
+        },
+        Step::Snapshot("ledger-table-tooltip"),
         click_row(0),
         settle_when("行点击 → 弹窗 target 置为该行 Bug id", |studio, _, cx| {
             let page = ledger_view(studio, cx);
             page.dialog()
                 .is_some_and(|bug_id| Some(bug_id) == expected_active_ids().first().map(String::as_str))
-        }),
-        settle_dialog_open("行点击详情弹窗入场"),
+        }),        settle_dialog_open("行点击详情弹窗入场"),
         Step::Keystrokes { text: "escape" },
         settle_dialog_closed("Esc 收起详情弹窗再继续筛选"),
         Step::Snapshot("ledger-table-p1"),
@@ -654,28 +705,27 @@ fn table_p1_scenario() -> Scenario {
     scenario_at(WALKTHROUGH_SIZE, "ledger-table-p1", steps)
 }
 
-/// 全表第 2 页（ui-usage §1.2 分页窗口）：真实分页控件翻页，两页行集不交且不重排。
+/// 全表第 2 页（ui-usage §9 分页窗口）：真实分页控件翻页，两页行集不交且不重排。
 fn table_p2_scenario() -> Scenario {
     let mut steps = vec![build_table_fixture()];
     steps.extend(nav_to_ledger());
-    steps.extend(show_all_status(all_rows_settled));
+    steps.extend(show_all_status(table_rows_settled));
     steps.extend([
         settle_table_loaded(),
         settle_pager_visible(),
         click_pager_next(),
-        settle_when("翻到第 2 页且行集 = 内核窗口", |studio, _, cx| {
-            let page = ledger_view(studio, cx);
-            if page.filter().page != 2 {
-                return false;
-            }
-            let expected = expected_active_ids();
-            page.row_ids() == expected_page(&expected, 2)
+        reload_page(),
+        page_window_settled("翻到第 2 页且行集 = 内核窗口", |page, expected| {
+            page.filter().page == 2 && page.row_ids() == expected_page(expected, 2, page.page_size())
         }),
         Step::ExpectState(Box::new(|studio, _, cx| {
             let page = ledger_view(studio, cx);
             let expected = expected_active_ids();
             let page1: std::collections::BTreeSet<String> =
-                expected_page(&expected, 1).iter().cloned().collect();
+                expected_page(&expected, 1, page.page_size())
+                    .iter()
+                    .cloned()
+                    .collect();
             let ids = page.row_ids();
             assert!(
                 ids.iter().all(|bug_id| !page1.contains(bug_id)),
@@ -683,13 +733,91 @@ fn table_p2_scenario() -> Scenario {
             );
             assert_eq!(
                 ids,
-                expected_page(&expected, 2),
+                expected_page(&expected, 2, page.page_size()),
                 "第 2 页 = 内核 active 窗口，页内不重排"
             );
         })),
         Step::Snapshot("ledger-table-p2"),
     ]);
     scenario_at(WALKTHROUGH_SIZE, "ledger-table-p2", steps)
+}
+
+/// 页大小（ui-usage §9）：默认每页 30；切换页大小行数随之且回第 1 页；末页表体
+/// 高度随行数收敛，不留大面积空白。
+fn table_pagesize_scenario() -> Scenario {
+    let mut steps = vec![build_table_fixture()];
+    steps.extend(nav_to_ledger());
+    steps.extend(show_all_status(table_rows_settled));
+    steps.extend([
+        settle_table_loaded(),
+        settle_pager_visible(),
+        Step::ExpectState(Box::new(|studio, _, cx| {
+            let page = ledger_view(studio, cx);
+            let total = page.total().expect("台账已装载");
+            assert!(total >= 31, "页大小夹具应 ≥31 条：{total}");
+            assert_eq!(page.page_size(), 30, "页大小默认 30");
+            assert_eq!(page.row_ids().len(), 30, "首屏行数 == 30");
+        })),
+        click("切页大小为每页 10", segment("ledger-page-size-seg", 0)),
+        reload_page(),
+        page_window_settled("页大小切到 10：行数随之且回第 1 页", |page, expected| {
+            page.page_size() == 10
+                && page.filter().page == 1
+                && page.row_ids() == expected_page(expected, 1, 10)
+        }),
+        Step::Act {
+            describe: "翻到末页",
+            action: Box::new(|studio, _, cx| {
+                let entity = ledger_entity(studio.read(cx), cx);
+                entity.update(cx, |ledger, cx| {
+                    let total = ledger.total().expect("台账已装载");
+                    let pages = total.div_ceil(10);
+                    ledger.go_to_page(pages, cx);
+                });
+            }),
+        },
+        reload_page(),
+        page_window_settled("末页行集收敛", |page, expected| {
+            if page.page_size() != 10 {
+                return false;
+            }
+            let pages = expected.len().div_ceil(10);
+            page.filter().page == u64::try_from(pages).unwrap_or(u64::MAX)
+                && page.row_ids().len() == expected.len() - (pages - 1) * 10
+        }),
+        Step::ExpectState(Box::new(|studio, window, cx| {
+            let page = ledger_view(studio, cx);
+            let rows = page.row_ids().len();
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "行数是 UI 规模小整数，usize→f32 无精度损失"
+            )]
+            let rows_f = rows as f32;
+            let height = window
+                .find(eid("ledger-table-wrap"))
+                .bounds()
+                .size
+                .height
+                .as_f32();
+            assert!(
+                height >= TABLE_ROW_HEIGHT * rows_f,
+                "末页表体高应随行数收敛：rows {rows} height {height}"
+            );
+            assert!(
+                height <= TABLE_ROW_HEIGHT * (rows_f + 2.0),
+                "末页表体不应留大面积空白：rows {rows} height {height}"
+            );
+        })),
+        click("切页大小为每页 50", segment("ledger-page-size-seg", 2)),
+        reload_page(),
+        page_window_settled("页大小切到 50：行数随之且回第 1 页", |page, expected| {
+            page.page_size() == 50
+                && page.filter().page == 1
+                && page.row_ids().len() == expected.len().min(50)
+        }),
+        Step::Snapshot("ledger-table-pagesize"),
+    ]);
+    scenario_at(WALKTHROUGH_SIZE, "ledger-table-pagesize", steps)
 }
 
 /// 整页空态（ui-usage §1.2）：空库走查（不种夹具），「没有登记过缺陷——登记第一笔」，
@@ -767,26 +895,13 @@ fn build_dialog_fixture() -> Step {
     }
 }
 
-/// 夹具 bug id（按唯一摘要查内核 active 全量序）。
+/// 夹具 bug id（按唯一摘要查内核 active 全量行）。
 fn fixture_bug_id(summary: &str) -> String {
-    let bugs = open_bug_service();
-    bugs.list_bugs(&ListBugsInput {
-        project_key: "",
-        status: &[],
-        search: None,
-        error_types: &[],
-        recurrence_only: None,
-        sort: BugListSort::Active,
-        offset: 0,
-        limit: None,
-    })
-    .expect("内核 active 全量清单")
-    .cards
-    .into_iter()
-    .find(|card| card.row.summary == summary)
-    .unwrap_or_else(|| panic!("夹具 {summary} 缺失"))
-    .row
-    .id
+    expected_active_rows()
+        .into_iter()
+        .find(|row| row.summary == summary)
+        .unwrap_or_else(|| panic!("夹具 {summary} 缺失"))
+        .id
 }
 
 fn ledger_entity(studio: &forge_ui::Studio, _cx: &App) -> gpui_kit::Entity<LedgerPage> {
@@ -795,32 +910,61 @@ fn ledger_entity(studio: &forge_ui::Studio, _cx: &App) -> gpui_kit::Entity<Ledge
         .expect("台账页视图类型不符")
 }
 
-/// 翻到目标 Bug 所在分页并等行出现在当前页窗口。
+/// 触发当前页重读：末笔夹具提交与读面快照存在短暂滞后（实测同一 load 内
+/// stats 已见全量而 list total 落后一笔），用重读追平后再断言。
+fn reload_page() -> Step {
+    Step::Act {
+        describe: "触发台账重读（追平读面快照）",
+        action: Box::new(|studio, _, cx| {
+            let entity = ledger_entity(studio.read(cx), cx);
+            entity.update(cx, |ledger, cx| {
+                let page = ledger.filter().page;
+                ledger.go_to_page(page, cx);
+            });
+        }),
+    }
+}
+
+/// 页窗口断言前提：读面 total 与内核全量一致（防拿滞后快照当基线）。
+fn page_window_settled(
+    describe: &'static str,
+    want: impl Fn(&LedgerPage, &[String]) -> bool + Copy + 'static,
+) -> Step {
+    settle_when(describe, move |studio, _, cx| {
+        let expected = expected_active_ids();
+        let page = ledger_view(studio, cx);
+        page.total() == Some(expected.len() as u64) && want(page, &expected)
+    })
+}
+
+/// 翻到目标 Bug 所在分页并等行出现在当前页窗口（含读面收敛与页码重算）。
 fn row_steps(describe: &'static str, summary: &'static str) -> Vec<Step> {
     vec![
         Step::Act {
             describe,
             action: Box::new(move |studio, _, cx| {
                 let bug_id = fixture_bug_id(summary);
+                let expected = expected_active_ids();
+                let ix = expected
+                    .iter()
+                    .position(|candidate| candidate == &bug_id)
+                    .unwrap_or_else(|| panic!("夹具 bug 应在 active 全量序：{bug_id}"));
                 let entity = ledger_entity(studio.read(cx), cx);
                 entity.update(cx, |ledger, cx| {
-                    let ix = expected_active_ids()
-                        .iter()
-                        .position(|candidate| candidate == &bug_id)
-                        .unwrap_or_else(|| panic!("夹具 bug 应在 active 全量序：{bug_id}"));
-                    let page_no = u64::try_from(ix / 10).unwrap_or(0) + 1;
+                    let page_no = u64::try_from(ix).unwrap_or(0) / ledger.page_size().max(1) + 1;
                     if ledger.filter().page != page_no {
                         ledger.go_to_page(page_no, cx);
                     }
                 });
             }),
         },
+        reload_page(),
         settle_when("目标行出现在当前页窗口", move |studio, _, cx| {
             let bug_id = fixture_bug_id(summary);
-            ledger_view(studio, cx)
-                .row_ids()
-                .iter()
-                .any(|candidate| candidate == &bug_id)
+            let expected = expected_active_ids();
+            let page = ledger_view(studio, cx);
+            page.total() == Some(expected.len() as u64)
+                && page.row_ids().iter().any(|candidate| candidate == &bug_id)
         }),
     ]
 }
@@ -1141,6 +1285,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         multiselect_scenario(),
         table_p1_scenario(),
         table_p2_scenario(),
+        table_pagesize_scenario(),
         dialog_root_scenario(),
         dialog_chain_scenario(),
         table_empty_scenario(),

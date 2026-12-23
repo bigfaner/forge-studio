@@ -33,6 +33,12 @@ impl PagerState {
         self.page = page;
         self
     }
+
+    #[must_use]
+    pub fn with_size(mut self, size: usize) -> Self {
+        self.size = size.max(1);
+        self
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,25 +113,28 @@ pub fn pager_bar(
     state: &PagerState,
     on_page: impl Fn(&usize, &mut Window, &mut App) + 'static,
 ) -> Option<AnyElement> {
+    pager_bar_with(cx, id, state, None, on_page)
+}
+
+/// Pager 分页条（可选左翼控件，如页大小选择）：多页时「左翼 · 第 i / n 页 · Pagination」，
+/// 单页时仅左翼在场（页大小调节不依赖多页）；两者皆无不渲染。
+#[must_use]
+pub fn pager_bar_with(
+    cx: &App,
+    id: &'static str,
+    state: &PagerState,
+    leading: Option<AnyElement>,
+    on_page: impl Fn(&usize, &mut Window, &mut App) + 'static,
+) -> Option<AnyElement> {
     let total_pages = window(state).total_pages;
-    if total_pages <= 1 {
+    if total_pages <= 1 && leading.is_none() {
         return None;
     }
     let theme = cx.theme();
-    Some(
+    let pager_body = (total_pages > 1).then(|| {
         h_flex()
-            .id(SharedString::from(format!("{id}-bar")))
-            .test_support()
             .items_center()
-            .justify_end()
             .gap(px(8.))
-            .px(px(14.))
-            .py(px(8.))
-            .border_t_1()
-            .border_color(theme.border)
-            .bg(head_surface())
-            .text_size(px(11.5))
-            .text_color(theme.muted_foreground)
             .child(
                 div()
                     .id(SharedString::from(format!("{id}-label")))
@@ -142,6 +151,28 @@ pub fn pager_bar(
                     .compact()
                     .on_click(on_page),
             )
+            .into_any_element()
+    });
+    let row = h_flex()
+        .id(SharedString::from(format!("{id}-bar")))
+        .test_support()
+        .items_center()
+        .gap(px(8.))
+        .px(px(14.))
+        .py(px(8.))
+        .border_t_1()
+        .border_color(theme.border)
+        .bg(head_surface())
+        .text_size(px(11.5))
+        .text_color(theme.muted_foreground);
+    let row = if leading.is_some() {
+        row.justify_between()
+    } else {
+        row.justify_end()
+    };
+    Some(
+        row.children(leading)
+            .children(pager_body)
             .into_any_element(),
     )
 }

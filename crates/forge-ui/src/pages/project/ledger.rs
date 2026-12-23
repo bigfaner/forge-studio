@@ -22,19 +22,20 @@ use gpui_kit::component::h_flex;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableEvent, TableState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::v_flex;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
-    Stateful, Styled as _, Subscription, TestSupportExt as _, WeakEntity, Window, canvas, div, px,
-    rgb,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _,
+    WeakEntity, Window, canvas, div, px, rgb,
 };
 
 use crate::Studio;
 use crate::common::bug_read::{BugDetailCache, new_detail_cache, open_bug};
 use crate::common::charts::{DonutChart, DonutSlice, TypeBar, TypeBarChart};
 use crate::common::dialogs::{DetailLinkAction, bug_dialog_data, detail_dialog, status_pill};
-use crate::common::pager::{PagerState, pager_bar};
+use crate::common::pager::{DEFAULT_PAGE_SIZE, PagerState, pager_bar_with};
 use crate::common::widgets::{PillVariant, empty_state, head_count, pill, search_input, segmented};
 use crate::common::wire::{RailRetryHandler, RowClickHandler, TreeRailModel, TreeRailState};
 use crate::pages::NavEvent;
@@ -66,6 +67,11 @@ const FILTER_BAR_BACKGROUND: u32 = 0xfa_fb_fc;
 pub const CARD_GAP: f32 = 24.;
 const TYPE_COMBOBOX_WIDTH: f32 = 180.;
 const SEARCH_INPUT_WIDTH: f32 = 220.;
+
+/// 页大小选项与默认（ui-usage §9.1）：Bug 列表每页默认 30，分页条上可调。
+const PAGE_SIZE_DEFAULT: u64 = 30;
+const PAGE_SIZE_OPTIONS: [u64; 3] = [10, 30, 50];
+const PAGE_SIZE_LABELS: [&str; 3] = ["每页 10", "每页 30", "每页 50"];
 
 /// 错误类型多选项：值 = 类型名，行与触发器文案带计数 `name (n)`。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,7 +107,7 @@ fn error_type_items(stats: &BugStats) -> Vec<ErrorTypeItem> {
 
 /// 全表（ui-usage §1.2）：DataTable.small() 行高 30（gpui-kit sizing 正本），
 /// 最大高 460 表头固定；空态占位高给「无匹配 Bug」一个可视面。
-const TABLE_ROW_HEIGHT: f32 = 30.;
+pub const TABLE_ROW_HEIGHT: f32 = 30.;
 const TABLE_EMPTY_MIN_H: f32 = 160.;
 const TABLE_MAX_H: f32 = 460.;
 const TABLE_EMPTY_STATE_H: f32 = 240.;
@@ -118,7 +124,7 @@ struct BugTableDelegate {
 )]
 impl TableDelegate for BugTableDelegate {
     fn columns_count(&self, _: &App) -> usize {
-        7
+        5
     }
 
     fn rows_count(&self, _: &App) -> usize {
@@ -127,16 +133,14 @@ impl TableDelegate for BugTableDelegate {
 
     fn column(&self, col_ix: usize, _: &App) -> Column {
         match col_ix {
-            0 => Column::new("bug-id", "编号").width(px(104.)),
-            1 => Column::new("summary", "摘要 · 首发任务 · 疑似位置")
+            0 => Column::new("summary", "摘要")
                 .width(px(300.))
                 .resizable(true)
                 .min_width(px(220.)),
+            1 => Column::new("status", "状态").width(px(84.)),
             2 => Column::new("error-type", "错误类型").width(px(132.)),
-            3 => Column::new("status", "状态").width(px(84.)),
-            4 => Column::new("recurrence", "前序 Bug").width(px(124.)),
-            5 => Column::new("reporter", "报告人").width(px(160.)),
-            _ => Column::new("commit", "提交哈希").width(px(110.)),
+            3 => Column::new("recurrence", "复发").width(px(124.)),
+            _ => Column::new("created-at", "登记时间").width(px(180.)),
         }
     }
 
@@ -176,83 +180,82 @@ impl TableDelegate for BugTableDelegate {
     ) -> impl IntoElement {
         let theme = cx.theme().clone();
         let row = self.rows[row_ix].clone();
-        let metadata = metadata_text(&row, theme.muted_foreground);
         match col_ix {
-            0 => div()
-                .font_family(theme.mono_font_family.clone())
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(12.))
-                .text_ellipsis()
-                .child(row.id),
-            1 => h_flex()
-                .min_w_0()
-                .items_center()
-                .gap(px(6.))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .max_w(px(170.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(12.))
-                        .text_ellipsis()
-                        .child(row.summary),
-                )
-                .child(metadata),
-            2 => h_flex().min_w_0().child(match row.error_type {
-                Some(error_type) => pill(cx, PillVariant::Default, error_type),
-                None => muted_dash(theme.muted_foreground),
-            }),
-            3 => {
-                let (label, variant) = status_pill(row.bug_status);
-                h_flex().min_w_0().child(pill(cx, variant, label))
-            }
-            4 => h_flex().min_w_0().child(match row.recurrence_of {
-                Some(predecessor) => div()
-                    .font_family(theme.mono_font_family.clone())
-                    .text_size(px(11.))
-                    .text_color(soft_amber().text)
+            0 => {
+                let tooltip = row.summary.clone();
+                div()
+                    .id(SharedString::from(format!("ledger-bug-cell-{row_ix}-0")))
+                    .min_w_0()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(12.))
                     .text_ellipsis()
-                    .child(SharedString::from(format!("↩ {predecessor}")))
-                    .into_any_element(),
-                None => muted_dash(theme.muted_foreground),
-            }),
-            5 => div()
-                .text_size(px(12.))
-                .text_color(theme.muted_foreground)
-                .text_ellipsis()
-                .child(row.reporter),
-            _ => div()
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(11.5))
-                .text_ellipsis()
-                .child(commit_label(&row)),
+                    .tooltip(move |window, cx| {
+                        Tooltip::new(SharedString::from(tooltip.clone())).build(window, cx)
+                    })
+                    .child(row.summary)
+                    .into_any_element()
+            }
+            1 => {
+                let (label, variant) = status_pill(row.bug_status);
+                h_flex()
+                    .min_w_0()
+                    .child(pill(cx, variant, label))
+                    .into_any_element()
+            }
+            2 => h_flex()
+                .min_w_0()
+                .child(match row.error_type {
+                    Some(error_type) => {
+                        let tooltip = error_type.clone();
+                        div()
+                            .id(SharedString::from(format!("ledger-bug-cell-{row_ix}-2")))
+                            .min_w_0()
+                            .text_ellipsis()
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(SharedString::from(tooltip.clone())).build(window, cx)
+                            })
+                            .child(pill(cx, PillVariant::Default, error_type))
+                            .into_any_element()
+                    }
+                    None => muted_dash(theme.muted_foreground),
+                })
+                .into_any_element(),
+            3 => h_flex()
+                .min_w_0()
+                .child(match row.recurrence_of {
+                    Some(predecessor) => {
+                        let tooltip = predecessor.clone();
+                        div()
+                            .id(SharedString::from(format!("ledger-bug-cell-{row_ix}-3")))
+                            .font_family(theme.mono_font_family.clone())
+                            .text_size(px(11.))
+                            .text_color(soft_amber().text)
+                            .text_ellipsis()
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(SharedString::from(tooltip.clone())).build(window, cx)
+                            })
+                            .child(SharedString::from(format!("↩ {predecessor}")))
+                            .into_any_element()
+                    }
+                    None => muted_dash(theme.muted_foreground),
+                })
+                .into_any_element(),
+            _ => {
+                let tooltip = row.created_at.clone();
+                div()
+                    .id(SharedString::from(format!("ledger-bug-cell-{row_ix}-4")))
+                    .font_family(theme.mono_font_family.clone())
+                    .text_size(px(11.5))
+                    .text_color(theme.muted_foreground)
+                    .text_ellipsis()
+                    .tooltip(move |window, cx| {
+                        Tooltip::new(SharedString::from(tooltip.clone())).build(window, cx)
+                    })
+                    .child(row.created_at)
+                    .into_any_element()
+            }
         }
     }
-}
-
-/// 第二列小字：首发任务与疑似位置并入（缺省段不出现）。
-fn metadata_text(row: &BugRow, color: gpui_kit::Hsla) -> AnyElement {
-    let mut parts: Vec<String> = Vec::new();
-    if let Some(task) = row
-        .source_task_id
-        .as_deref()
-        .filter(|task| !task.is_empty())
-    {
-        parts.push(format!("任务 {task}"));
-    }
-    if let Some(suspected) = row.suspected.as_deref().filter(|text| !text.is_empty()) {
-        parts.push(suspected.to_owned());
-    }
-    if parts.is_empty() {
-        return div().into_any_element();
-    }
-    div()
-        .min_w_0()
-        .text_size(px(11.))
-        .text_color(color)
-        .text_ellipsis()
-        .child(SharedString::from(parts.join(" · ")))
-        .into_any_element()
 }
 
 fn muted_dash(color: gpui_kit::Hsla) -> AnyElement {
@@ -261,13 +264,6 @@ fn muted_dash(color: gpui_kit::Hsla) -> AnyElement {
         .text_color(color)
         .child("—")
         .into_any_element()
-}
-
-fn commit_label(row: &BugRow) -> SharedString {
-    match row.commit_hash.as_deref() {
-        Some(hash) => SharedString::from(hash.chars().take(7).collect::<String>()),
-        None => SharedString::from("—"),
-    }
 }
 
 /// 台账读面装配 + 失败降级诊断（bug dc3b1091）：stats / list 逐面 `report_degraded`
@@ -402,15 +398,18 @@ fn ledger_dialog_links(
 }
 
 /// 表体可视高：表头 + 行集，封顶 460（表头固定由 DataTable 内部滚动承担）；
-/// 空页给「无匹配 Bug」最小可视面。
+/// 仅空页（筛选无命中）给「无匹配 Bug」最小可视面，非空页高度随行数收敛不留空白。
 #[expect(
     clippy::cast_precision_loss,
     reason = "行数是 UI 规模小整数，usize→f32 无精度损失"
 )]
 #[must_use]
 fn table_wrap_height(row_count: usize) -> Pixels {
+    if row_count == 0 {
+        return px(TABLE_EMPTY_MIN_H);
+    }
     let content = px(TABLE_ROW_HEIGHT * (row_count as f32 + 1.));
-    px(TABLE_EMPTY_MIN_H).max(content).min(px(TABLE_MAX_H))
+    content.min(px(TABLE_MAX_H))
 }
 
 pub struct LedgerPage {
@@ -422,6 +421,8 @@ pub struct LedgerPage {
     diag: ReadDiagSink,
     snapshot: Option<LedgerSnapshot>,
     filter: LedgerFilter,
+    /// 页大小（ui-usage §9.1）：每页默认 30，分页条上可调；不在 filter 语义描述符内。
+    page_size: u64,
     search: Entity<InputState>,
     _search_events: Subscription,
     /// 全表表体（DataTable + 委托行集）；行点击置 dialog target。
@@ -462,7 +463,9 @@ impl LedgerPage {
         let reader = Arc::clone(&self.reader);
         let sink = Arc::clone(&self.diag);
         let stats_input = filter.to_stats_input(&project_key);
-        let list_input = filter.to_list_input(&project_key);
+        let mut list_input = filter.to_list_input(&project_key);
+        list_input.offset = filter.page.saturating_sub(1) * self.page_size;
+        list_input.limit = Some(self.page_size);
         cx.spawn(async move |this, cx| {
             let snapshot =
                 load_ledger_snapshot(&reader, &stats_input, &list_input, &project_key, &sink);
@@ -619,6 +622,23 @@ impl LedgerPage {
     /// 翻页入口：分页器（后续卡）与走查共用；筛选语义不变、不重置页码。
     pub fn go_to_page(&mut self, page: u64, cx: &mut Context<Self>) {
         self.filter.go_to_page(page);
+        self.reload(cx);
+    }
+
+    /// 当前页大小：走查按它断言分页窗口宽度。
+    #[must_use]
+    pub fn page_size(&self) -> u64 {
+        self.page_size
+    }
+
+    /// 页大小调整（ui-usage §9.1）：只接受选项表内的值；变化回第 1 页并重读。
+    pub fn set_page_size(&mut self, size: u64, cx: &mut Context<Self>) {
+        if !PAGE_SIZE_OPTIONS.contains(&size) || self.page_size == size {
+            return;
+        }
+        self.page_size = size;
+        self.filter.page = 1;
+        cx.notify();
         self.reload(cx);
     }
 
@@ -937,7 +957,10 @@ impl LedgerPage {
                 .into_any_element();
         }
         let page = usize::try_from(self.filter.page).unwrap_or(usize::MAX);
-        let pager_state = PagerState::new(snapshot.rows.total).with_page(page);
+        let size = usize::try_from(self.page_size).unwrap_or(DEFAULT_PAGE_SIZE);
+        let pager_state = PagerState::new(snapshot.rows.total)
+            .with_page(page)
+            .with_size(size);
         let on_page = cx.listener(|this, page: &usize, _, cx| {
             this.go_to_page(u64::try_from(*page).unwrap_or(u64::MAX), cx);
         });
@@ -948,10 +971,39 @@ impl LedgerPage {
             .h(table_wrap_height(snapshot.rows.cards.len()))
             .child(DataTable::new(&self.table).small());
         let mut body = v_flex().w_full().min_h_0().child(table);
-        if let Some(pager) = pager_bar(cx, "ledger-table-pager", &pager_state, on_page) {
-            body = body.child(pager);
+        // 页大小控件挂在分页条左翼：多页与单页都在场（可调不依赖多页）。
+        let size_segment = self.page_size_segment(cx);
+        if let Some(footer) = pager_bar_with(
+            cx,
+            "ledger-table-pager",
+            &pager_state,
+            Some(size_segment),
+            on_page,
+        ) {
+            body = body.child(footer);
         }
         body.into_any_element()
+    }
+
+    /// 页大小分段控件（ui-usage §9.2）：选项含默认 30；切换回第 1 页。
+    fn page_size_segment(&self, cx: &mut Context<Self>) -> AnyElement {
+        let selected = PAGE_SIZE_OPTIONS
+            .iter()
+            .position(|&size| size == self.page_size)
+            .unwrap_or(1);
+        let on_select = cx.listener(|this, index: &usize, _, cx| {
+            let Some(&size) = PAGE_SIZE_OPTIONS.get(*index) else {
+                return;
+            };
+            this.set_page_size(size, cx);
+        });
+        segmented(
+            "ledger-page-size-seg",
+            &PAGE_SIZE_LABELS,
+            selected,
+            on_select,
+        )
+        .into_any_element()
     }
 
     fn filter_bar(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1172,6 +1224,7 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> 
             diag: Arc::clone(stderr_diag_sink()),
             snapshot: None,
             filter: LedgerFilter::default(),
+            page_size: PAGE_SIZE_DEFAULT,
             search,
             _search_events: search_events,
             table,

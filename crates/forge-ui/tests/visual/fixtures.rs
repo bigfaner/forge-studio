@@ -1092,8 +1092,9 @@ pub(crate) fn fx_bug_filters(bugs: &BugService) -> BugFilters {
     }
 }
 
-/// 全表分页夹具（ui-usage §1.2 表体）：≥12 条保证 ≥2 页——12 条 open（部分带首发任务
-/// / 疑似位置）+ 复发链一根一环 + 1 条已修复带提交哈希（闭环沉底）。共 15 条。
+/// 全表分页夹具（ui-usage §1.2 表体）：≥31 条保证默认每页 30 仍 ≥2 页——28 条 open
+/// （部分带首发任务 / 疑似位置）+ 复发链一根一环 + 1 条已修复带提交哈希（闭环沉底）。
+/// 共 31 条。
 #[derive(Debug)]
 pub(crate) struct BugTable {
     pub(crate) total: u64,
@@ -1128,7 +1129,7 @@ pub(crate) fn fx_bug_table(bugs: &BugService) -> BugTable {
         .row
         .id
     };
-    for seq in 0..12 {
+    for seq in 0..28 {
         let first = seq == 0;
         record(
             bugs,
@@ -1178,7 +1179,7 @@ pub(crate) fn fx_bug_table(bugs: &BugService) -> BugTable {
         &session,
     )
     .expect("全表夹具 resolve_bug 失败");
-    BugTable { total: 15 }
+    BugTable { total: 31 }
 }
 
 // ---- studio-spec-detail 1.3：多 Goal Spec / 结算 / DAG 夹具 ----
