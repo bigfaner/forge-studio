@@ -7,9 +7,12 @@ use std::net::TcpListener;
 use std::rc::Rc;
 
 use super::support::{
-    capability_home, click, click_sidebar, page_text, preset_walk_skill, scenario, select_skill,
+    capability_home, click, click_sidebar, page_of, page_text, preset_walk_skill, scenario,
+    select_skill,
 };
+use forge_ui::common::widgets::ImportSpec;
 use forge_ui::pages::PageId;
+use forge_ui::skills_page::SkillsPage;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{App, ElementId, Keystroke, Modifiers, Window, px};
 
@@ -565,6 +568,41 @@ fn import_lifecycle_scenario() -> Scenario {
             visible(window, "skill-import-error")
         }),
         Step::Snapshot("import-unsafe-address-retained"),
+        // 本地路径不存在（G2-09 文件臂）：来源选择器无替身，经 2.5 公开的
+        // run_import 直调注入不存在的隔离目录内路径，断言错误文案与对话框保留。
+        Step::Act {
+            describe: "直调 run_import：传入不存在的本地压缩包路径",
+            action: Box::new(|studio, _, cx| {
+                let missing = capability_home()
+                    .join("import-walk-fixtures")
+                    .join("missing-pack.zip");
+                let page = page_of(studio.read(cx), PageId::Skills)
+                    .downcast::<SkillsPage>()
+                    .expect("技能页视图类型不符");
+                page.update(cx, |page, cx| {
+                    page.run_import(ImportSpec::File(missing), cx);
+                });
+            }),
+        },
+        settle_when("本地路径不存在错误锚点出现", |_, window, _| {
+            visible(window, "skill-import-error")
+        }),
+        Step::ExpectState(Box::new(|_: &forge_ui::Studio, window: &Window, _: &App| {
+            let label = window
+                .find(ElementId::from("skill-import-error"))
+                .label()
+                .unwrap_or_default()
+                .to_owned();
+            assert!(
+                label.contains("本地路径不存在"),
+                "错误文案应含本地路径不存在语义：{label}"
+            );
+            assert!(
+                visible(window, "skill-import-url"),
+                "失败后对话框不应关闭"
+            );
+        })),
+        Step::Snapshot("import-missing-path-error"),
         click("导入对话框取消", id("skill-import-cancel")),
         settle_when("对话框关闭收敛", |_, window, _| {
             window
