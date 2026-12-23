@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use forge_infra::ports::RunOutput;
 use thiserror::Error;
 
+use super::naming::validate_rel_path;
 use super::{CapabilityError, CapabilityKind};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -452,6 +453,256 @@ fn fetch_bytes<'a>(
     url: &str,
 ) -> Result<Box<dyn Read + 'a>, ImportError> {
     req.bytes.fetch(url).map_err(|_| unreachable_host(url))
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ArchiveLimits {
+    pub max_source_bytes: u64,
+    pub max_extracted_bytes: u64,
+    pub max_files: u64,
+}
+
+impl Default for ArchiveLimits {
+    fn default() -> Self {
+        const MIB: u64 = 10 * 1024 * 1024;
+        Self {
+            max_source_bytes: MIB,
+            max_extracted_bytes: MIB,
+            max_files: 512,
+        }
+    }
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "解压落盘面由 materialize 接入管道后启用，当前仅解压单元测试消费"
+    )
+)]
+mod archive_extract {
+    use std::io::Write;
+
+    use flate2::read::GzDecoder;
+    use tar::EntryType;
+
+    use super::{ArchiveFormat, ArchiveLimits};
+    use super::{ImportError, Path, PathBuf, Read, fs, io, validate_rel_path};
+
+    const ZIP_FILE_TYPE_BITS: u32 = 0o170_000;
+    const ZIP_REGULAR: u32 = 0o100_000;
+    const ZIP_DIRECTORY: u32 = 0o040_000;
+
+    #[derive(Debug)]
+    struct SourceBudgetExceeded;
+
+    impl std::fmt::Display for SourceBudgetExceeded {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("压缩来源超过体积上限")
+        }
+    }
+
+    impl std::error::Error for SourceBudgetExceeded {}
+
+    struct LimitedSource<R> {
+        inner: R,
+        read: u64,
+        max: u64,
+    }
+
+    impl<R> LimitedSource<R> {
+        fn new(inner: R, max: u64) -> Self {
+            Self {
+                inner,
+                read: 0,
+                max,
+            }
+        }
+    }
+
+    impl<R: Read> Read for LimitedSource<R> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.read += n as u64;
+            if self.read > self.max {
+                return Err(io::Error::other(SourceBudgetExceeded));
+            }
+            Ok(n)
+        }
+    }
+
+    struct ArchiveBudget {
+        max_extracted_bytes: u64,
+        max_files: u64,
+        extracted_bytes: u64,
+        files: u64,
+    }
+
+    impl ArchiveBudget {
+        fn new(limits: &ArchiveLimits) -> Self {
+            Self {
+                max_extracted_bytes: limits.max_extracted_bytes,
+                max_files: limits.max_files,
+                extracted_bytes: 0,
+                files: 0,
+            }
+        }
+
+        fn charge_bytes(&mut self, bytes: u64) -> Result<(), ImportError> {
+            self.extracted_bytes += bytes;
+            if self.extracted_bytes > self.max_extracted_bytes {
+                Err(ImportError::LimitExceeded)
+            } else {
+                Ok(())
+            }
+        }
+
+        fn charge_file(&mut self) -> Result<(), ImportError> {
+            self.files += 1;
+            if self.files > self.max_files {
+                Err(ImportError::LimitExceeded)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    pub(super) fn extract_archive(
+        format: ArchiveFormat,
+        input: impl Read,
+        staging: &Path,
+        limits: &ArchiveLimits,
+    ) -> Result<(), ImportError> {
+        let source = LimitedSource::new(input, limits.max_source_bytes);
+        match format {
+            ArchiveFormat::Zip => extract_zip(source, staging, limits),
+            ArchiveFormat::Tar => extract_tar(source, staging, limits),
+            ArchiveFormat::TarGz => extract_tar(GzDecoder::new(source), staging, limits),
+        }
+    }
+
+    fn extract_zip(
+        input: impl Read,
+        staging: &Path,
+        limits: &ArchiveLimits,
+    ) -> Result<(), ImportError> {
+        let source = capped_source(input, limits.max_source_bytes)?;
+        let mut archive = zip::ZipArchive::new(source).map_err(map_zip_error)?;
+        let mut budget = ArchiveBudget::new(limits);
+        for index in 0..archive.len() {
+            let mut entry = archive.by_index(index).map_err(map_zip_error)?;
+            let name = entry
+                .name()
+                .map_err(map_zip_error)?
+                .trim_end_matches('/')
+                .to_owned();
+            if entry.is_dir() {
+                let rel = PathBuf::from(&name);
+                validate_rel_path(&rel)?;
+                fs::create_dir_all(staging.join(rel))?;
+                continue;
+            }
+            reject_non_regular_zip_mode(entry.unix_mode())?;
+            let rel = PathBuf::from(&name);
+            validate_rel_path(&rel)?;
+            let dest = place_entry(staging, &rel)?;
+            write_entry_streaming(&mut entry, &dest, &mut budget).map_err(map_source_error)?;
+        }
+        Ok(())
+    }
+
+    fn extract_tar(
+        input: impl Read,
+        staging: &Path,
+        limits: &ArchiveLimits,
+    ) -> Result<(), ImportError> {
+        let mut archive = tar::Archive::new(input);
+        let entries = archive.entries().map_err(map_source_error)?;
+        let mut budget = ArchiveBudget::new(limits);
+        for entry in entries {
+            let mut entry = entry.map_err(map_source_error)?;
+            match entry.header().entry_type() {
+                EntryType::Regular => {}
+                EntryType::Directory => {
+                    let rel = entry.path().map_err(map_source_error)?.to_path_buf();
+                    validate_rel_path(&rel)?;
+                    fs::create_dir_all(staging.join(rel))?;
+                    continue;
+                }
+                _ => return Err(ImportError::UnsafeArchive),
+            }
+            let rel = entry.path().map_err(map_source_error)?.to_path_buf();
+            validate_rel_path(&rel)?;
+            let dest = place_entry(staging, &rel)?;
+            write_entry_streaming(&mut entry, &dest, &mut budget).map_err(map_source_error)?;
+        }
+        Ok(())
+    }
+
+    fn reject_non_regular_zip_mode(mode: Option<u32>) -> Result<(), ImportError> {
+        match mode {
+            Some(bits)
+                if bits & ZIP_FILE_TYPE_BITS != ZIP_REGULAR
+                    && bits & ZIP_FILE_TYPE_BITS != ZIP_DIRECTORY =>
+            {
+                Err(ImportError::UnsafeArchive)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn capped_source(input: impl Read, max_bytes: u64) -> Result<io::Cursor<Vec<u8>>, ImportError> {
+        let mut buf = Vec::new();
+        LimitedSource::new(input, max_bytes)
+            .read_to_end(&mut buf)
+            .map_err(map_source_error)?;
+        Ok(io::Cursor::new(buf))
+    }
+
+    fn place_entry(staging: &Path, rel: &Path) -> io::Result<PathBuf> {
+        let dest = staging.join(rel);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        Ok(dest)
+    }
+
+    fn write_entry_streaming(
+        entry: &mut impl Read,
+        dest: &Path,
+        budget: &mut ArchiveBudget,
+    ) -> io::Result<()> {
+        let mut file = fs::File::create(dest)?;
+        let mut chunk = [0u8; 8 * 1024];
+        loop {
+            let n = entry.read(&mut chunk)?;
+            if n == 0 {
+                break;
+            }
+            budget
+                .charge_bytes(n as u64)
+                .map_err(|_| io::Error::other(SourceBudgetExceeded))?;
+            file.write_all(&chunk[..n])?;
+        }
+        budget
+            .charge_file()
+            .map_err(|_| io::Error::other(SourceBudgetExceeded))
+    }
+
+    fn map_zip_error(err: zip::result::ZipError) -> ImportError {
+        ImportError::Io(err.into())
+    }
+
+    fn map_source_error(err: io::Error) -> ImportError {
+        if err
+            .get_ref()
+            .is_some_and(<dyn std::error::Error + Send + Sync>::is::<SourceBudgetExceeded>)
+        {
+            ImportError::LimitExceeded
+        } else {
+            ImportError::Io(err)
+        }
+    }
 }
 
 struct TempImportDir {
@@ -960,5 +1211,286 @@ mod tests {
             .map(|_| "应失败".to_owned())
             .expect_err("缺失子目录应报错");
         assert_eq!(err.code(), "ERR_IMPORT_SUBDIR_MISSING");
+    }
+
+    // ── 压缩包解压夹具与用例 ──────────────────────────────────
+
+    use std::io::Write as IoWrite;
+
+    fn zip_bytes(entries: &[(&str, u32, &[u8])]) -> Vec<u8> {
+        let mut writer = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+        for (name, mode, data) in entries {
+            let options = zip::write::SimpleFileOptions::default().unix_permissions(*mode);
+            writer
+                .start_file(*name, options)
+                .unwrap_or_else(|e| panic!("zip 条目 {name} 应可写：{e}"));
+            writer
+                .write_all(data)
+                .unwrap_or_else(|e| panic!("zip 条目 {name} 内容应可写：{e}"));
+        }
+        writer
+            .finish()
+            .unwrap_or_else(|e| panic!("zip 字节应收尾：{e}"))
+            .into_inner()
+    }
+
+    fn tar_bytes(entries: &[(&str, u32, &[u8])]) -> Vec<u8> {
+        let mut builder = tar::Builder::new(Vec::new());
+        for (name, mode, data) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_mode(*mode);
+            header.set_size(data.len() as u64);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, name, *data)
+                .unwrap_or_else(|e| panic!("tar 条目 {name} 应可写：{e}"));
+        }
+        builder
+            .into_inner()
+            .unwrap_or_else(|e| panic!("tar 字节应收尾：{e}"))
+    }
+
+    fn tar_gz_bytes(entries: &[(&str, u32, &[u8])]) -> Vec<u8> {
+        let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(1));
+        let mut builder = tar::Builder::new(encoder);
+        for (name, mode, data) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_mode(*mode);
+            header.set_size(data.len() as u64);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, name, *data)
+                .unwrap_or_else(|e| panic!("tar.gz 条目 {name} 应可写：{e}"));
+        }
+        builder
+            .into_inner()
+            .unwrap_or_else(|e| panic!("tar.gz 字节应收尾：{e}"))
+            .finish()
+            .unwrap_or_else(|e| panic!("gzip 流应收尾：{e}"))
+    }
+
+    fn limits(source: u64, extracted: u64, files: u64) -> ArchiveLimits {
+        ArchiveLimits {
+            max_source_bytes: source,
+            max_extracted_bytes: extracted,
+            max_files: files,
+        }
+    }
+
+    fn extract_all(
+        format: ArchiveFormat,
+        bytes: &[u8],
+        limits: &ArchiveLimits,
+    ) -> (tempfile::TempDir, Result<(), ImportError>) {
+        let root = tempdir().unwrap_or_else(|e| panic!("临时目录应可建：{e}"));
+        let staging = root.path().join("staging");
+        fs::create_dir_all(&staging).unwrap_or_else(|e| panic!("staging 应可建：{e}"));
+        let result = archive_extract::extract_archive(format, bytes, &staging, limits);
+        (root, result)
+    }
+
+    fn staged_files(root: &Path) -> Vec<(String, Vec<u8>)> {
+        fn walk(dir: &Path, prefix: &str, out: &mut Vec<(String, Vec<u8>)>) {
+            let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+                .unwrap_or_else(|e| panic!("{} 应可读：{e}", dir.display()))
+                .map(|e| e.unwrap_or_else(|err| panic!("目录项应可读：{err}")).path())
+                .collect();
+            entries.sort();
+            for path in entries {
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_owned();
+                if path.is_dir() {
+                    walk(&path, &format!("{prefix}{name}/"), out);
+                } else {
+                    let data = fs::read(&path)
+                        .unwrap_or_else(|e| panic!("{} 应可读：{e}", path.display()));
+                    out.push((format!("{prefix}{name}"), data));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(root, "", &mut out);
+        out
+    }
+
+    #[test]
+    fn default_limits_are_ten_mib_and_512_files() {
+        let default = ArchiveLimits::default();
+        assert_eq!(default.max_source_bytes, 10 * 1024 * 1024);
+        assert_eq!(default.max_extracted_bytes, 10 * 1024 * 1024);
+        assert_eq!(default.max_files, 512);
+    }
+
+    #[test]
+    fn zip_tar_and_tar_gz_extract_entries_into_staging() {
+        let entries: [(&str, u32, &[u8]); 3] = [
+            ("SKILL.md", 0o644, b"# hello"),
+            ("sub/inner.md", 0o644, b"nested"),
+            ("nested-archive.zip", 0o644, b"PK\x03\x04raw-bytes"),
+        ];
+        for (format, bytes) in [
+            (ArchiveFormat::Zip, zip_bytes(&entries)),
+            (ArchiveFormat::Tar, tar_bytes(&entries)),
+            (ArchiveFormat::TarGz, tar_gz_bytes(&entries)),
+        ] {
+            let (root, result) = extract_all(format, &bytes, &limits(u64::MAX, u64::MAX, u64::MAX));
+            result.unwrap_or_else(|err| panic!("{format:?} 应解压成功：{err:?}"));
+            let files = staged_files(&root.path().join("staging"));
+            assert_eq!(files.len(), 3, "{format:?} 应落盘三个普通文件");
+            assert_eq!(files[0], ("SKILL.md".to_owned(), b"# hello".to_vec()));
+            assert_eq!(
+                files[1],
+                (
+                    "nested-archive.zip".to_owned(),
+                    b"PK\x03\x04raw-bytes".to_vec()
+                )
+            );
+            assert_eq!(files[2], ("sub/inner.md".to_owned(), b"nested".to_vec()));
+        }
+    }
+
+    #[test]
+    fn source_over_limit_aborts_zip_tar_and_tar_gz() {
+        let entries = [("one.md", 0o644, &b"0123456789abcdef"[..])];
+        for (format, bytes) in [
+            (ArchiveFormat::Zip, zip_bytes(&entries)),
+            (ArchiveFormat::Tar, tar_bytes(&entries)),
+            (ArchiveFormat::TarGz, tar_gz_bytes(&entries)),
+        ] {
+            let (_, result) = extract_all(format, &bytes, &limits(8, u64::MAX, u64::MAX));
+            let err = result.expect_err("{format:?} 压缩体积超限应中止");
+            assert_eq!(err.code(), "ERR_IMPORT_LIMIT_EXCEEDED", "{format:?}");
+        }
+    }
+
+    #[test]
+    fn extracted_bytes_over_limit_aborts() {
+        let entries = [
+            ("a.md", 0o644, &b"012345"[..]),
+            ("b.md", 0o644, &b"012345"[..]),
+        ];
+        for (format, bytes) in [
+            (ArchiveFormat::Zip, zip_bytes(&entries)),
+            (ArchiveFormat::Tar, tar_bytes(&entries)),
+            (ArchiveFormat::TarGz, tar_gz_bytes(&entries)),
+        ] {
+            let (_, result) = extract_all(format, &bytes, &limits(u64::MAX, 10, u64::MAX));
+            let err = result.expect_err("{format:?} 解压体积超限应中止");
+            assert_eq!(err.code(), "ERR_IMPORT_LIMIT_EXCEEDED", "{format:?}");
+        }
+    }
+
+    #[test]
+    fn file_count_over_limit_aborts() {
+        let entries = [
+            ("a.md", 0o644, &b"x"[..]),
+            ("b.md", 0o644, &b"x"[..]),
+            ("c.md", 0o644, &b"x"[..]),
+        ];
+        for (format, bytes) in [
+            (ArchiveFormat::Zip, zip_bytes(&entries)),
+            (ArchiveFormat::Tar, tar_bytes(&entries)),
+            (ArchiveFormat::TarGz, tar_gz_bytes(&entries)),
+        ] {
+            let (_, result) = extract_all(format, &bytes, &limits(u64::MAX, u64::MAX, 2));
+            let err = result.expect_err("{format:?} 文件数超限应中止");
+            assert_eq!(err.code(), "ERR_IMPORT_LIMIT_EXCEEDED", "{format:?}");
+        }
+    }
+
+    #[test]
+    fn limits_at_boundary_pass() {
+        let entries = [
+            ("a.md", 0o644, &b"012345"[..]),
+            ("sub/b.md", 0o644, &b"012345"[..]),
+        ];
+        for (format, bytes) in [
+            (ArchiveFormat::Zip, zip_bytes(&entries)),
+            (ArchiveFormat::Tar, tar_bytes(&entries)),
+            (ArchiveFormat::TarGz, tar_gz_bytes(&entries)),
+        ] {
+            let (root, result) = extract_all(format, &bytes, &limits(bytes.len() as u64, 12, 2));
+            result.unwrap_or_else(|err| panic!("{format:?} 贴界值应放行：{err:?}"));
+            assert_eq!(staged_files(&root.path().join("staging")).len(), 2);
+        }
+    }
+
+    #[test]
+    fn nested_archive_is_written_as_plain_file_without_recursion() {
+        let inner_zip = zip_bytes(&[("leak.md", 0o644, b"should-not-extract")]);
+        let outer_entries: [(&str, u32, &[u8]); 2] = [
+            ("SKILL.md", 0o644, b"# ok"),
+            ("inner.zip", 0o644, &inner_zip),
+        ];
+        for (format, bytes) in [
+            (ArchiveFormat::Zip, zip_bytes(&outer_entries)),
+            (ArchiveFormat::Tar, tar_bytes(&outer_entries)),
+        ] {
+            let (root, result) = extract_all(format, &bytes, &limits(u64::MAX, u64::MAX, u64::MAX));
+            result.unwrap_or_else(|err| panic!("{format:?} 应解压成功：{err:?}"));
+            let staging = root.path().join("staging");
+            let files = staged_files(&staging);
+            assert_eq!(files.len(), 2, "{format:?} 嵌套包不递归");
+            assert_eq!(files[1].0, "inner.zip");
+            assert_eq!(files[1].1, inner_zip, "嵌套包字节应原样落盘");
+        }
+    }
+
+    #[test]
+    fn staged_files_keep_no_permission_bits() {
+        let entries = [("run.sh", 0o755, &b"#!/bin/sh\n"[..])];
+        for (format, bytes) in [
+            (ArchiveFormat::Zip, zip_bytes(&entries)),
+            (ArchiveFormat::Tar, tar_bytes(&entries)),
+            (ArchiveFormat::TarGz, tar_gz_bytes(&entries)),
+        ] {
+            let (root, result) = extract_all(format, &bytes, &limits(u64::MAX, u64::MAX, u64::MAX));
+            result.unwrap_or_else(|err| panic!("{format:?} 应解压成功：{err:?}"));
+            let staged = root.path().join("staging").join("run.sh");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = fs::metadata(&staged)
+                    .unwrap_or_else(|e| panic!("落盘文件应可读：{e}"))
+                    .permissions()
+                    .mode();
+                assert_eq!(
+                    mode & 0o111,
+                    0,
+                    "{format:?} 落盘不得带可执行位，实际 {mode:o}"
+                );
+            }
+            #[cfg(not(unix))]
+            {
+                assert!(staged.is_file(), "{format:?} 条目应落盘");
+            }
+        }
+    }
+
+    #[test]
+    fn limit_abort_leaves_no_staging_leftovers() {
+        let dir = tempdir().unwrap_or_else(|e| panic!("临时目录应可建：{e}"));
+        let guard =
+            TempImportDir::new(dir.path()).unwrap_or_else(|e| panic!("staging 应可建：{e}"));
+        let entries = [("a.md", 0o644, &b"012345"[..])];
+        let bytes = zip_bytes(&entries);
+        let result = archive_extract::extract_archive(
+            ArchiveFormat::Zip,
+            bytes.as_slice(),
+            &guard.path,
+            &limits(u64::MAX, 3, u64::MAX),
+        );
+        let err = result.expect_err("解压体积超限应中止");
+        assert_eq!(err.code(), "ERR_IMPORT_LIMIT_EXCEEDED");
+        drop(guard);
+        let leftovers = fs::read_dir(dir.path())
+            .unwrap_or_else(|e| panic!("临时根应可读：{e}"))
+            .count();
+        assert_eq!(leftovers, 0, "超限中止后临时目录应清空");
     }
 }
