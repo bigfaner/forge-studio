@@ -907,7 +907,7 @@ impl ExpertsPage {
         widgets::open_import_dialog(&options, state, on_confirm, window, cx);
     }
 
-    fn run_import(&mut self, spec: widgets::ImportSpec, cx: &mut Context<Self>) {
+    pub fn run_import(&mut self, spec: widgets::ImportSpec, cx: &mut Context<Self>) {
         if self.state.busy {
             return;
         }
