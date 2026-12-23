@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui_kit::base::TestTextExt as _;
@@ -119,6 +119,8 @@ pub struct Studio {
     projects: Vec<ProjectRow>,
     counts: ShellCounts,
     status_cache: PageCache<String, ProjectCounts>,
+    /// 构造点固定的 forge 根：清单与聚合计数读同一根，不随环境变量漂移。
+    forge_root: PathBuf,
     reader: SharedReader,
     load_counts: CountsLoader,
     load_projects: ProjectListSource,
@@ -169,7 +171,26 @@ impl Studio {
         load_project: ProjectCountsLoader,
         cx: &mut Context<Self>,
     ) -> Self {
-        let reader = production_reader(&catalog::forge_home());
+        Self::with_loaders_at(
+            &catalog::forge_home(),
+            load_counts,
+            load_projects,
+            load_project,
+            cx,
+        )
+    }
+
+    /// 同 `with_loaders`，但显式指定 forge 根：集成测试隔离环境用，
+    /// 避免依赖进程环境变量。
+    pub fn with_loaders_at(
+        forge_root: &Path,
+        load_counts: CountsLoader,
+        load_projects: ProjectListSource,
+        load_project: ProjectCountsLoader,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let reader = production_reader(forge_root);
+        let forge_root = forge_root.to_path_buf();
         cx.set_global(crate::studio_read::StudioReaderHandle(Arc::clone(&reader)));
         cx.set_global(FolderOpenerHandle(system_folder_opener(Arc::new(
             forge_infra::ports::SystemRunner,
@@ -187,6 +208,7 @@ impl Studio {
             projects: Vec::new(),
             counts: ShellCounts::default(),
             status_cache: PageCache::new(ReadKind::ShellStatus, Arc::new(SystemClock)),
+            forge_root,
             reader,
             load_counts,
             load_projects,
@@ -204,7 +226,7 @@ impl Studio {
         self.reloads += 1;
         let load = Arc::clone(&self.load_counts);
         let reader = Arc::clone(&self.reader);
-        let home = catalog::forge_home();
+        let home = self.forge_root.clone();
         cx.spawn(async move |this, cx| {
             let load = load(&home, reader);
             this.update(cx, |studio, cx| {
@@ -283,7 +305,7 @@ impl Studio {
     pub fn reload_projects(&mut self, cx: &mut Context<Self>) {
         let load = Arc::clone(&self.load_projects);
         let reader = Arc::clone(&self.reader);
-        let home = catalog::forge_home();
+        let home = self.forge_root.clone();
         cx.spawn(async move |this, cx| {
             let projects = load(&home, reader);
             this.update(cx, |studio, cx| {
@@ -1347,6 +1369,7 @@ mod tests {
             projects: Vec::new(),
             counts: ShellCounts::default(),
             status_cache: PageCache::new(ReadKind::ShellStatus, Arc::new(TestClock)),
+            forge_root: Path::new("test-unused").to_path_buf(),
             reader: production_reader(Path::new("test-unused")),
             load_counts: Arc::new(|root, reader| {
                 load_shell_counts(root, &reader, stderr_diag_sink())
