@@ -1,7 +1,8 @@
 //! 概览走查（spec G1 AC1–AC3 / ui-usage §1.2）：KPI 有数据态、页内滚动锚点、
 //! KPI 点击跳 Bug 台账（真实入口）、里程碑筛选态下划线、窄屏三列收右栏；
 //! 待裁决卡有数据态（阶段 pill / 标题 / 参考文件 chip / 动作组）、文档序列弹窗、
-//! 打回流转弹窗（不确认）、核对 AC 进 AC 证据视图、验收通过 toast 与行集收敛。
+//! 打回流转弹窗（不确认）、核对 AC 进 AC 证据视图、验收通过 toast 与行集收敛；
+//! 启动首屏默认选中第一个项目（ui-usage §7.3）。
 
 use std::path::Path;
 use std::sync::Arc;
@@ -2000,7 +2001,171 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         bug_dialog_scenario(),
         read_failure_scenario(),
         decision_write_scenario(),
+        first_paint_scenario(),
     ]
+}
+
+const FPD_BETA: &str = "fpd-beta";
+
+/// 首屏夹具：≥2 个项目。全局 "" 桶项目行由 bugs_scenario 构造期预置
+/// （scenarios::all() 全量构造后按 FORGE_VISUAL_ONLY 过滤，构造器必执行），
+/// 键序最小、必为清单第一；本夹具再补一枚非空键项目凑 ≥2。首个项目的
+/// KPI 数据（1 份待验收 spec + 1 份开放 bug）落在同一 "" 桶（与模块内
+/// 其余场景的 PROJECT_KEY 同源），Act 期经生产写径预置。
+fn build_first_paint_fixture() {
+    let home = catalog::forge_home();
+    crate::project_seed::seed_project_row(&home, "p-fpd-b", FPD_BETA, "首屏走查项目乙");
+}
+
+fn build_first_paint_data() {
+    let home = catalog::forge_home();
+    let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
+    let specs = SpecService::from_shared(Arc::clone(&conn));
+    let writer = FsDocWriter {
+        project_root: home.join("project"),
+    };
+    specs
+        .create_spec(
+            &CreateSpecInput {
+                project_key: PROJECT_KEY.to_owned(),
+                slug: "fpd-spec".to_owned(),
+                title: "首屏走查规格".to_owned(),
+                tiers: None,
+                goals: vec![GoalInput {
+                    title: "G".to_owned(),
+                    brief: None,
+                    acs: vec!["首屏走查判据".to_owned()],
+                }],
+                doc_rel_path: None,
+                doc_content: None,
+                milestone_id: None,
+            },
+            &writer,
+            WallClock.now(),
+        )
+        .expect("建首屏走查 spec");
+    specs
+        .transition_spec(
+            &TransitionSpecInput {
+                project_key: PROJECT_KEY.to_owned(),
+                slug: "fpd-spec".to_owned(),
+                to: SpecStatus::AwaitingApproval,
+                note: None,
+                actor: TransitionActor::PluginTool,
+            },
+            &writer,
+            WallClock.now(),
+        )
+        .expect("流转首屏走查 spec");
+    let bugs = BugService::from_parts(conn, Arc::new(FailRunner), Arc::new(WallClock));
+    bugs.record_bug(
+        &RecordBugInput {
+            project_key: PROJECT_KEY.to_owned(),
+            summary: "首屏走查开放缺陷".to_owned(),
+            bug_desc: "描述".to_owned(),
+            trigger_desc: "触发".to_owned(),
+            expected: "预期".to_owned(),
+            actual: "实际".to_owned(),
+            suspected: None,
+            error_type: None,
+            recurrence_of: None,
+            source_task_id: None,
+            container_slug: None,
+        },
+        &SessionContext::default(),
+    )
+    .expect("记首屏走查 bug");
+}
+
+/// 在窗口真实绘制文本中找 `stem` 元素路径下的 `expected` 文本快照
+/// （同 project_switch.rs 判例：从绘制文本断言项目名在场）。
+fn painted_text(
+    window: &Window,
+    stem: &str,
+    expected: &str,
+) -> Option<gpui_kit::base::test_support::TextSnapshot> {
+    gpui_kit::base::test_support::texts(window).into_iter().find(|text| {
+        text.visible()
+            && text.text() == expected
+            && text.path().iter().any(|id| id.to_string().contains(stem))
+    })
+}
+
+/// 启动首屏走查（ui-usage §7.3）：无任何点击导航，启动后
+/// 默认选中项目清单第一个项目并加载概览——首屏即含项目名与非空 KPI。
+/// 全量批内首个项目 = 键序最小行（含全局 "" 桶），断言一律取
+/// `projects().first()` 动态对齐，不写死夹具键。
+fn first_paint_scenario() -> Scenario {
+    build_first_paint_fixture();
+    Scenario {
+        ignored: false,
+        name: "overview-first-paint",
+        size: OVERVIEW_SIZE,
+        steps: vec![
+            Step::Act {
+                describe: "生产写径预置首个项目 KPI 数据（spec + bug，Act 期播种）",
+                action: Box::new(|_, _, _| build_first_paint_data()),
+            },
+            reload_overview(),
+            settle_when(
+                "启动默认选中收敛（选中清单第一个项目且 KPI 数据装配完成）",
+                |studio, _, cx| {
+                    let Some(first) = studio.projects().first() else {
+                        return false;
+                    };
+                    studio.project_key() == Some(first.key.as_str())
+                        && bugs_page_of(studio, cx).read(cx).bug_total() >= 1
+                },
+            ),
+            Step::ExpectState(Box::new(|studio, window, cx| {
+                let first = studio.projects().first().expect("项目清单应非空");
+                assert!(
+                    studio.projects().len() >= 2,
+                    "夹具应预置 ≥2 个项目，实际 {}",
+                    studio.projects().len()
+                );
+                assert_eq!(
+                    studio.project_key(),
+                    Some(first.key.as_str()),
+                    "启动应默认选中清单第一个项目 {}",
+                    first.key
+                );
+                assert_eq!(
+                    studio.current_page(),
+                    PageId::Overview,
+                    "默认选中后应停在概览页"
+                );
+                let title = if first.title.is_empty() {
+                    first.key.clone()
+                } else {
+                    first.title.clone()
+                };
+                assert!(
+                    painted_text(window, "proj-switch-label", &title).is_some(),
+                    "首屏项目切换入口应绘制第一个项目名「{title}」"
+                );
+                let page = bugs_page_of(studio, cx);
+                let state = page.read(cx);
+                assert!(
+                    state.bug_total() >= 1,
+                    "首个项目 KPI 应非空（Bug 卡总数 ≥ 夹具 1），实际 {}",
+                    state.bug_total()
+                );
+                assert!(
+                    !state.decisions().is_empty() || state.spec_total() >= 1,
+                    "首个项目概览数据应非空（待裁决或规格进度）"
+                );
+                for id in ["kpi-decisions", "kpi-specs", "kpi-bugs"] {
+                    let bounds = window.find(eid(id)).bounds();
+                    assert!(
+                        bounds.size.width > px(0.) && bounds.size.height > px(0.),
+                        "KPI 格 {id} 首屏应在场且有尺寸，实测 {bounds:?}"
+                    );
+                }
+            })),
+            Step::Snapshot("overview-first-paint"),
+        ],
+    }
 }
 
 /// Bug 详情弹窗走查（wire-1 AC）：概览 OpenBug 事件 → 本 spec G2 弹窗，

@@ -289,6 +289,7 @@ impl Studio {
             let projects = load(&home, reader);
             this.update(cx, |studio, cx| {
                 studio.projects = projects;
+                studio.select_first_project_if_unset(cx);
                 cx.notify();
             })
             .ok();
@@ -296,14 +297,33 @@ impl Studio {
         .detach();
     }
 
-    /// 项目切换 = 重建即重置：清空已挂载视图、重置各页 state、面包屑回「概览」。
-    pub fn switch_project(&mut self, project_key: &str, cx: &mut Context<Self>) {
+    /// 启动无选中项目时默认选中清单第一个并触发概览加载（复用
+    /// switch_project 的重置路径，但项目清单刚装载，不再重读清单）。
+    fn select_first_project_if_unset(&mut self, cx: &mut Context<Self>) {
+        if self.project_key.is_some() {
+            return;
+        }
+        let Some(first) = self.projects.first() else {
+            return;
+        };
+        let key = first.key.clone();
+        self.select_project_default(&key, cx);
+    }
+
+    /// 首个项目的默认选中：与 `switch_project` 同一重置语义（清视图、回概览、
+    /// 重读壳计数），但不重读项目清单。
+    fn select_project_default(&mut self, project_key: &str, cx: &mut Context<Self>) {
         self.project_key = Some(project_key.to_owned());
         self.views.clear();
         self.nav_stack.clear();
         self.pending_seed = None;
         self.current = PAGES[0].meta.id;
         self.reload_counts(cx);
+    }
+
+    /// 项目切换 = 重建即重置：清空已挂载视图、重置各页 state、面包屑回「概览」。
+    pub fn switch_project(&mut self, project_key: &str, cx: &mut Context<Self>) {
+        self.select_project_default(project_key, cx);
         self.reload_projects(cx);
         cx.notify();
     }
@@ -512,8 +532,11 @@ impl Studio {
                     .child(div().size(px(7.)).rounded_full().bg(dot))
                     .child(
                         div()
+                            .id("proj-switch-label")
+                            .test_support()
                             .font_family(mono.clone())
                             .text_size(px(12.))
+                            .test_text(label.clone())
                             .child(label),
                     )
                     .child(Icon::new(IconName::ChevronDown).size_3()),
@@ -1537,18 +1560,9 @@ mod tests {
         cx: &mut gpui_kit::TestAppContext,
         loader: CountsLoader,
     ) -> (gpui_kit::WindowHandle<Studio>, gpui_kit::Entity<Studio>) {
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            crate::apply_studio_theme(cx);
-        });
-        let mut entity = None;
-        let window = cx.add_window(|_, cx| {
-            let studio = Studio::with_counts_loader(loader, cx);
-            entity = Some(cx.entity());
-            studio
-        });
-        let entity = entity.expect("壳实体应在开窗时构造");
-        (window, entity)
+        // 项目清单替身固定为空：计数重读断言不随环境 forge 根里的项目数漂移
+        //（真实清单走载入默认选中，会额外触发一次重读）。
+        open_studio_with_projects(cx, loader, Arc::new(|_, _| Vec::new()))
     }
 
     #[gpui_kit::test]
@@ -1666,5 +1680,71 @@ mod tests {
             .collect();
             assert_eq!(labels, vec!["概览"], "面包屑回「概览」");
         });
+    }
+
+    #[gpui_kit::test]
+    fn startup_defaults_to_first_project_and_loads_overview(cx: &mut gpui_kit::TestAppContext) {
+        let calls = Arc::new(AtomicU64::new(0));
+        let projects = vec![
+            ProjectRow {
+                key: "proj-a".to_owned(),
+                title: "项目甲".to_owned(),
+                path: String::new(),
+                pending: 1,
+                bugs: 0,
+                running: 0,
+            },
+            ProjectRow {
+                key: "proj-b".to_owned(),
+                title: "项目乙".to_owned(),
+                path: String::new(),
+                pending: 0,
+                bugs: 0,
+                running: 0,
+            },
+        ];
+        let projects = Arc::new(projects);
+        let (window, studio) = open_studio_with_projects(cx, counting_loader(&calls), {
+            let projects = Arc::clone(&projects);
+            Arc::new(move |_, _| projects.as_ref().clone())
+        });
+        cx.run_until_parked();
+        studio.update(cx, |studio, _| {
+            assert_eq!(
+                studio.project_key(),
+                Some("proj-a"),
+                "启动无选中项目时默认选中清单第一个"
+            );
+            assert_eq!(studio.current_page(), PageId::Overview, "默认加载概览页");
+            assert!(
+                studio.reload_count() >= 2,
+                "默认选中应触发概览装配的壳计数重读"
+            );
+        });
+        let _ = window;
+    }
+
+    fn open_studio_with_projects(
+        cx: &mut gpui_kit::TestAppContext,
+        loader: CountsLoader,
+        load_projects: ProjectListSource,
+    ) -> (gpui_kit::WindowHandle<Studio>, gpui_kit::Entity<Studio>) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::apply_studio_theme(cx);
+        });
+        let mut entity = None;
+        let window = cx.add_window(|_, cx| {
+            let studio = Studio::with_loaders(
+                loader,
+                load_projects,
+                Arc::new(|_, _| ProjectCounts::default()),
+                cx,
+            );
+            entity = Some(cx.entity());
+            studio
+        });
+        let entity = entity.expect("壳实体应在开窗时构造");
+        (window, entity)
     }
 }
