@@ -48,17 +48,17 @@ flowchart LR
 
 ## 打包
 
-在哪个平台构建就出哪个平台的包，版本取根 `Cargo.toml`。macOS / Linux 的命令须在 `crates/forge-ui` 下执行（cargo-bundle 按当前目录解析图标路径，在仓库根执行会得到无图标产物）：
+三平台同一条命令、同一棵产物树，版本取根 `Cargo.toml`。前置 `cargo install cargo-bundle`；命令须在 `crates/forge-ui` 下执行（cargo-bundle 按当前目录解析图标路径，在仓库根执行会得到无图标产物）：
 
-| 平台 | 命令 | 产物（`target/release/` 下） | 前置 |
-|---|---|---|---|
-| macOS | `cd crates/forge-ui && cargo bundle --release` | `bundle/osx/Forge Studio.app`、同名 `.dmg` | `cargo install cargo-bundle` |
-| Linux | `cd crates/forge-ui && cargo bundle --release --format deb` | `bundle/deb/forge-studio_<v>_amd64.deb` | `cargo install cargo-bundle` |
-| Windows | `scripts/bundle-windows.ps1` / `.sh` | `bundle/win/forge-studio-<v>-windows-x86_64.zip` | 无 |
+| 平台 | 命令 | 产物（`target/release/` 下） |
+|---|---|---|
+| macOS | `cd crates/forge-ui && cargo bundle --release --format osx` | `bundle/osx/Forge Studio.app` |
+| Linux | `cd crates/forge-ui && cargo bundle --release --format deb` | `bundle/deb/forge-studio_<v>_amd64.deb` |
+| Windows | `cd crates/forge-ui && cargo bundle --release --format exe` | `bundle/exe/forge-studio.exe` |
 
-- macOS 的 `.app` 为 ad-hoc 签名，换机器会触发 Gatekeeper；正式分发需 Developer ID 签名与公证后再打 dmg。
+- macOS 的 `.app` 为 ad-hoc 签名，换机器会触发 Gatekeeper；正式分发需 Developer ID 签名与公证。
 - Windows 为单文件 exe（静态链接，无 DLL），不装快捷方式与卸载项；未签名会有 SmartScreen 提示。
-- 不随包发布 `forge` CLI，CLI 安装走 `scripts/install-forge.*`。
+- 不打 dmg / msi / AppImage，需要时再立。
 
 ---
 
