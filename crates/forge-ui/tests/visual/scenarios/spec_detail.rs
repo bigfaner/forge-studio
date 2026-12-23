@@ -1808,7 +1808,7 @@ fn evidence_scenario() -> Scenario {
 }
 
 /// detail-evidence-doc 场景（1600 宽取证）：证据 chip 点击 → 文档序列弹窗，
-/// 序列 = 判据一全部任务产物并集（2 条），从点中项开始；底部 chip 直达往返。
+/// 序列 = 判据一全部任务产物并集（2 条），从点中项开始；左箭头翻回首页。
 fn evidence_doc_scenario() -> Scenario {
     let mut steps = vec![fixture_act("生产写径构造证据文档夹具", &[EV_SLUG], || {
         build_evidence_fixture(EV_DOC_SLUG, "sd-f");
@@ -1833,7 +1833,7 @@ fn evidence_doc_scenario() -> Scenario {
             );
         })),
         Step::Snapshot("detail-evidence-doc"),
-        click("底部 chip 直达第 1 条", by("doc-chip-0")),
+        click("左箭头回到第 1 条", by("doc-arrow-prev")),
         Step::Settle {
             describe: "底部 chip 直达收敛回首页",
             until: Box::new(|studio, _, cx| {

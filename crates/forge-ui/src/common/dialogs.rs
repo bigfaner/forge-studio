@@ -1,6 +1,7 @@
-//! 文档序列弹窗（ui-usage §3.1）：Dialog 1200 / 94vw / 80vh，头部文档名 + N/M +
-//! 上一/下一 + ×，←/→ 键盘翻页，元信息块（可注入 opener 发「打开所属文件夹」请求），
-//! 正文 TextViewState 同一实体翻页 set_text，图片按路径 LRU ≤ 32，底部 chip 列表。
+//! 文档序列弹窗（ui-usage §5）：Dialog 1200 / 94vw / 80vh，头部文档名 + N/M +
+//! ×，正文两侧箭头图标翻页（多文件，单文件不显示），←/→ 键盘翻页，元信息块
+//! （可注入 opener 发「打开所属文件夹」请求），正文 TextViewState 同一实体翻页
+//! set_text，图片按路径 LRU ≤ 32，无底部 chip 列表。
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -23,7 +24,7 @@ use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, EntityId,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Div, ElementId, Entity, EntityId,
     FocusHandle, FontWeight, Image, ImageFormat, InteractiveElement as _, IntoElement as _,
     KeyDownEvent, ObjectFit, ParentElement as _, SharedString, StatefulInteractiveElement as _,
     Styled as _, StyledImage as _, TestSupportExt as _, WeakEntity, Window, div, img, px,
@@ -46,6 +47,16 @@ pub struct DocFile {
 }
 
 const IMAGE_CACHE_CAP: usize = 32;
+
+/// 详情弹窗头部：状态 chip 与右上角关闭 × 的最小水平间距（走查断言下限）。
+pub const DIALOG_HEAD_GAP: f32 = 12.;
+/// 弹窗标题行右侧为关闭 × 预留的水平空间（× 按钮宽 + 弹窗右内边距 + 最小间距）。
+const HEAD_CLOSE_RESERVE: f32 = 40.;
+
+/// 头部行通用样式：右侧预留关闭 × 的空间，行内元素不与 × 贴合。
+fn dialog_header_row() -> Div {
+    h_flex().w_full().items_center().pr(px(HEAD_CLOSE_RESERVE))
+}
 
 #[derive(Debug)]
 struct ImageLru {
@@ -210,6 +221,14 @@ impl DocSequenceState {
         cx.notify();
     }
 
+    /// 从指定页起始（证据 chip 打开序列从点中项开始）；越界回落首页。
+    pub fn start_at(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.index = index.min(self.files.len().saturating_sub(1));
+        self.zoomed = None;
+        self.set_page_text(cx);
+        cx.notify();
+    }
+
     fn set_page_text(&mut self, cx: &mut Context<Self>) {
         let markdown = self
             .files
@@ -226,17 +245,6 @@ impl DocSequenceState {
             return;
         }
         self.index = usize::try_from(next).unwrap_or(self.index);
-        self.zoomed = None;
-        self.set_page_text(cx);
-        cx.notify();
-    }
-
-    /// chip 直达（越界为空转）。
-    pub fn go_to(&mut self, index: usize, cx: &mut Context<Self>) {
-        if index >= self.files.len() || index == self.index {
-            return;
-        }
-        self.index = index;
         self.zoomed = None;
         self.set_page_text(cx);
         cx.notify();
@@ -315,7 +323,7 @@ impl DocSequenceState {
 /// 装配文档序列弹窗（宽 1200，上限 94vw；正文滚动容器上限 80vh）。
 #[expect(
     clippy::too_many_lines,
-    reason = "弹窗装配：元信息/正文/图片/chip 各段共用同一组主题与视口常量，单函数保持上下文连贯"
+    reason = "弹窗装配：元信息/正文/图片/箭头各段共用同一组主题与视口常量，单函数保持上下文连贯"
 )]
 pub fn doc_sequence_dialog(
     state: &Entity<DocSequenceState>,
@@ -340,7 +348,6 @@ pub fn doc_sequence_dialog(
     let muted = theme.muted_foreground;
     let tx2 = theme.secondary_foreground;
     let border = theme.border;
-    let ink = theme.primary;
     let link_color = theme.link;
     let multi = dialog_state.files.len() > 1;
     let index = dialog_state.index;
@@ -427,39 +434,23 @@ pub fn doc_sequence_dialog(
         })
         .collect();
 
-    let chips = h_flex()
-        .w_full()
-        .flex_wrap()
-        .items_center()
-        .gap(px(6.))
-        .pt(px(10.))
-        .border_t_1()
-        .border_color(border)
-        .children(dialog_state.files.iter().enumerate().map(|(ix, doc)| {
-            let chip = if ix == index {
-                Tag::custom(theme.popover, tx2, ink)
-                    .rounded(px(5.))
-                    .child(doc.name.clone())
-            } else {
-                Tag::secondary()
-                    .outline()
-                    .rounded(px(5.))
-                    .child(doc.name.clone())
-            };
-            Button::new(SharedString::from(format!("doc-chip-{ix}")))
-                .xsmall()
-                .ghost()
-                .child(chip)
-                .on_click({
-                    let weak = weak.clone();
-                    move |_, _, cx| {
-                        let _ = weak.update(cx, |dialog, cx| dialog.go_to(ix, cx));
-                    }
-                })
-        }));
-
     let weak_arrows = weak.clone();
-    let body = v_flex()
+    let page_arrow = |id: &'static str,
+                      icon: gpui_kit::component::IconName,
+                      delta: isize,
+                      disabled: bool,
+                      weak: WeakEntity<DocSequenceState>| {
+        Button::new(id)
+            .xsmall()
+            .ghost()
+            .icon(icon)
+            .disabled(disabled)
+            .on_click(move |_, _, cx| {
+                let _ = weak.update(cx, |dialog, cx| dialog.go(delta, cx));
+            })
+    };
+
+    let body = h_flex()
         .id("doc-body")
         .test_support()
         .track_focus(&dialog_state.focus)
@@ -472,20 +463,41 @@ pub fn doc_sequence_dialog(
         .w_full()
         .px(px(24.))
         .py(px(16.))
-        .gap(px(12.))
-        .child(meta_block)
+        .gap(px(8.))
+        .when(multi, |row| {
+            row.child(page_arrow(
+                "doc-arrow-prev",
+                gpui_kit::component::IconName::ArrowLeft,
+                -1,
+                index == 0,
+                weak.clone(),
+            ))
+        })
         .child(
             v_flex()
-                .w_full()
-                .items_center()
-                .child(TextView::new(&dialog_state.text).max_w(px(860.)).w_full()),
+                .min_w_0()
+                .flex_1()
+                .gap(px(12.))
+                .child(meta_block)
+                .child(
+                    v_flex()
+                        .w_full()
+                        .items_center()
+                        .child(TextView::new(&dialog_state.text).max_w(px(860.)).w_full()),
+                )
+                .children(image_blocks),
         )
-        .children(image_blocks)
-        .child(chips);
+        .when(multi, |row| {
+            row.child(page_arrow(
+                "doc-arrow-next",
+                gpui_kit::component::IconName::ArrowRight,
+                1,
+                index + 1 == total,
+                weak.clone(),
+            ))
+        });
 
-    let header = h_flex()
-        .w_full()
-        .items_center()
+    let header = dialog_header_row()
         .gap(px(10.))
         .child(
             div()
@@ -504,29 +516,6 @@ pub fn doc_sequence_dialog(
                     .text_size(px(12.))
                     .text_color(muted)
                     .child(SharedString::from(format!("{} / {}", index + 1, total))),
-            )
-            .child(
-                Button::new("doc-prev")
-                    .xsmall()
-                    .ghost()
-                    .label("← 上一个")
-                    .disabled(index == 0)
-                    .on_click({
-                        let weak = weak.clone();
-                        move |_, _, cx| {
-                            let _ = weak.update(cx, |dialog, cx| dialog.go(-1, cx));
-                        }
-                    }),
-            )
-            .child(
-                Button::new("doc-next")
-                    .xsmall()
-                    .ghost()
-                    .label("下一个 →")
-                    .disabled(index + 1 == total)
-                    .on_click(move |_, _, cx| {
-                        let _ = weak.update(cx, |dialog, cx| dialog.go(1, cx));
-                    }),
             )
         });
 
@@ -884,11 +873,14 @@ fn detail_title_row(data: &DetailDialogData, cx: &App) -> AnyElement {
         .w_full()
         .items_center()
         .gap(px(8.))
+        .pr(px(HEAD_CLOSE_RESERVE))
         .child(title)
         .children(data.status.as_ref().map(|(variant, label)| {
-            crate::common::widgets::pill_preset(*variant)
-                .tag()
-                .child(label.clone())
+            div().id("detail-status").test_support().child(
+                crate::common::widgets::pill_preset(*variant)
+                    .tag()
+                    .child(label.clone()),
+            )
         }))
         .children(data.badge.clone().map(|badge| {
             div().id("detail-badge").test_support().child(

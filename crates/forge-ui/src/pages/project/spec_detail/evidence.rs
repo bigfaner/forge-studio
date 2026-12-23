@@ -38,7 +38,7 @@ impl SpecDetailPage {
             .position(|file| file.path == clicked)
             .unwrap_or(0);
         let state = DocSequenceState::new(std::mem::take(&mut files), |_, _, _| (), cx);
-        state.update(cx, |docs, cx| docs.go_to(start, cx));
+        state.update(cx, |docs, cx| docs.start_at(start, cx));
         self.evidence_docs = Some(state.clone());
         window.open_dialog(cx, move |_, window, cx| {
             doc_sequence_dialog(&state, window, cx)

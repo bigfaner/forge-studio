@@ -14,6 +14,7 @@ use forge_project::service::{
 };
 use forge_ui::catalog;
 use forge_ui::common::charts::{BAND_AXIS_GAP, VALUE_AXIS_GUTTER};
+use forge_ui::common::dialogs::DIALOG_HEAD_GAP;
 use forge_ui::pages::PageId;
 use forge_ui::pages::project::ledger::LedgerPage;
 use forge_ui::pages::project::ledger_filter::LedgerFilter;
@@ -25,7 +26,7 @@ use crate::harness::{
     Anchor, Scenario, Step, id, sample_when, segment, settle_stable, settle_when,
 };
 use crate::scenarios::support::{
-    WALKTHROUGH_SIZE, click, find_last, page_of, scenario_at,
+    WALKTHROUGH_SIZE, assert_right_of, assert_same_row, click, find_last, page_of, scenario_at,
 };
 
 const TABLE_HEADERS: [&str; 7] = [
@@ -869,6 +870,34 @@ fn click_dialog_close() -> Step {
     }
 }
 
+/// Bug 详情弹窗头部判定（ui-usage §5）：头部元素集合恰为 {标题, 状态 chip,
+/// 关闭 ×}——chip 与标题同行且在其右方，chip 与 × 的水平间距 ≥ DIALOG_HEAD_GAP。
+fn expect_bug_dialog_header() -> Step {
+    Step::ExpectState(Box::new(|_: &forge_ui::Studio, window, _: &App| {
+        let title = window.find(eid("detail-title"));
+        let chip = window.find(eid("detail-status"));
+        let close = window
+            .find_all(eid("close"))
+            .into_iter()
+            .rfind(gpui_kit::test::ElementSnapshot::visible)
+            .expect("关闭 × 应在场");
+        assert!(title.visible(), "头部标题应在场");
+        assert!(chip.visible(), "头部状态 chip 应在场");
+        assert!(close.visible(), "头部关闭 × 应在场");
+        assert!(
+            window.try_find(eid("detail-badge")).is_none(),
+            "头部不应再有 badge：元素集合恰为 {{标题, 状态 chip, 关闭 ×}}"
+        );
+        assert_same_row(chip.bounds(), title.bounds(), "状态 chip 与标题");
+        assert_right_of(chip.bounds(), title.bounds(), "状态 chip 与标题");
+        let gap = close.bounds().origin.x - (chip.bounds().origin.x + chip.bounds().size.width);
+        assert!(
+            gap >= px(DIALOG_HEAD_GAP),
+            "状态 chip 与关闭 × 间距应 ≥ {DIALOG_HEAD_GAP}px，实测 {gap:?}"
+        );
+    }))
+}
+
 /// 链根详情（ui-usage §1.3）：Wide 800 无 footer、元信息十行中文、链根「无 · 链根」
 /// 不可点、首发任务可点、正文四段有则显示；Esc 与 × 两条关闭路径仍有效。
 fn dialog_root_scenario() -> Scenario {
@@ -879,6 +908,7 @@ fn dialog_root_scenario() -> Scenario {
     steps.extend([
         click_bug_row("弹窗链根缺陷"),
         settle_dialog_open("链根详情弹窗入场"),
+        expect_bug_dialog_header(),
         Step::ExpectState(Box::new(|studio, window, cx| {
             let page = ledger_view(studio, cx);
             let detail = page.detail().expect("链根详情已装载");

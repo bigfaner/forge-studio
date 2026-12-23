@@ -216,8 +216,24 @@ fn doc_dialog_scenario() -> Scenario {
         },
     ];
     steps.extend(expect_page("首页", 0, 1, Some("doc-first")));
+    steps.push(Step::ExpectState(Box::new(|_: &Studio, window: &Window, _| {
+        for arrow in ["doc-arrow-prev", "doc-arrow-next"] {
+            let el = window
+                .try_find(ElementId::from(arrow))
+                .unwrap_or_else(|| panic!("多文件弹窗应显示两侧箭头 {arrow}"));
+            assert!(
+                el.visible() && el.bounds().size.width > px(0.),
+                "两侧箭头 {arrow} 应可见且有尺寸：bounds={:?}",
+                el.bounds()
+            );
+        }
+        assert!(
+            window.try_find(ElementId::from("doc-chip-0")).is_none(),
+            "文档弹窗不应再有底部 chip 行（doc-chip-* 退役）"
+        );
+    })));
     steps.extend([settle_image_ready("doc-image-0")]);
-    steps.extend([click("chip 直达 details.md", id("doc-chip-1"))]);
+    steps.extend([click("右箭头到中页", id("doc-arrow-next"))]);
     steps.extend(expect_page("中页（大图）", 1, 2, Some("doc-mid")));
     steps.extend([settle_image_ready("doc-image-0")]);
     steps.extend([
@@ -240,7 +256,7 @@ fn doc_dialog_scenario() -> Scenario {
                 assert_eq!(doc_entity(&state_cell).read(cx).zoomed(), None);
             }
         })),
-        click("下一个 →", id("doc-next")),
+        click("右箭头到末页", id("doc-arrow-next")),
     ]);
     steps.extend(expect_page("末页（缺图占位）", 2, 2, Some("doc-last")));
     steps.extend([
@@ -254,7 +270,8 @@ fn doc_dialog_scenario() -> Scenario {
                 placeholder.bounds()
             );
         })),
-        click("chip 直达 overview.md", id("doc-chip-0")),
+        click("左箭头回中页", id("doc-arrow-prev")),
+        click("左箭头回首页", id("doc-arrow-prev")),
     ]);
     steps.extend(expect_page("回首页（LRU 命中，解码计数不增）", 0, 2, None));
     steps.extend([
@@ -335,10 +352,10 @@ fn doc_dialog_single_scenario() -> Scenario {
             settle_ready,
             settle_stable("单文件弹窗入场收敛", "doc-body"),
             Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
-                for hidden in ["doc-prev", "doc-next"] {
+                for hidden in ["doc-arrow-prev", "doc-arrow-next", "doc-chip-0"] {
                     assert!(
                         window.try_find(ElementId::from(hidden)).is_none(),
-                        "单文件不显示翻页控件 {hidden}"
+                        "单文件不显示翻页控件与底部 chip 行 {hidden}"
                     );
                 }
             })),

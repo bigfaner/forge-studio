@@ -2,7 +2,10 @@
 //! 里程碑摘要弹窗（ui-usage §5，标识 M{seq} / brief / 模块 AC / 承接产品 AC /
 //! 挂接 Spec 直挂并集与空态入口）经透视页真实夹具驱动。
 
-use super::support::{assert_no_uuid, click, find_last, scenario, scenario_at, WALKTHROUGH_SIZE};
+use super::support::{
+    assert_no_uuid, assert_right_of, assert_same_row, click, find_last, scenario, scenario_at,
+    WALKTHROUGH_SIZE,
+};
 
 use super::xray::{
     RM_B_SLUG, XRAY_SIZE, anchor, click_card_head, full_text, open_xray,
@@ -16,7 +19,7 @@ use gpui_kit::{
 };
 
 use forge_ui::common::dialogs::{
-    DetailAction, DetailDialogData, DetailDialogKind, DetailRow, detail_dialog,
+    DIALOG_HEAD_GAP, DetailAction, DetailDialogData, DetailDialogKind, DetailRow, detail_dialog,
 };
 use forge_ui::common::widgets::{
     HistoryEntry, HistoryLine, HistoryPill, HistoryVerdict, PillVariant, history_card,
@@ -170,7 +173,7 @@ fn detail_dialog_scenario() -> Scenario {
                     rows: stacked_rows,
                     markdown: None,
                     action: None,
-                    status: None,
+                    status: Some((PillVariant::Green, "进行中".into())),
                     headline: None,
                     sections: Vec::new(),
                 },
@@ -178,6 +181,20 @@ fn detail_dialog_scenario() -> Scenario {
             settle_detail("stacked 弹窗入场就绪"),
             settle_body_stable("stacked 弹窗入场收敛"),
             expect_layout("stacked", true, (685., 695.)),
+            Step::ExpectState(Box::new(|_: &forge_ui::Studio, window, _: &App| {
+                // ui-usage §5：状态 chip 与标题同行且在其右方，
+                // 与右上角关闭 × 间距 ≥ DIALOG_HEAD_GAP。
+                let title = find_last(window, "detail-title").expect("标题元素应在场");
+                let chip = find_last(window, "detail-status").expect("状态 chip 应在场");
+                let close = find_last(window, "close").expect("关闭 × 应在场");
+                assert_same_row(chip, title, "状态 chip 与标题");
+                assert_right_of(chip, title, "状态 chip 与标题");
+                let gap = close.origin.x - (chip.origin.x + chip.size.width);
+                assert!(
+                    gap >= px(DIALOG_HEAD_GAP),
+                    "状态 chip 与关闭 × 间距应 ≥ {DIALOG_HEAD_GAP}px，实测 {gap:?}"
+                );
+            })),
             Step::Snapshot("node-stacked"),
             open_detail(
                 "关闭并打开 wide 型节点详情弹窗（宽 800 两列）",
