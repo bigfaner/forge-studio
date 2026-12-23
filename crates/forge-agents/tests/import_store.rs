@@ -509,9 +509,11 @@ fn concurrent_imports_serialize_and_manifest_implies_both_landings() {
 
     let sources_json = manifest_sources(&store);
     for name in ["par-a", "par-b"] {
-        assert!(
-            sources_json.get(name).is_some(),
-            "两导入的 sources 均应写入 manifest：{sources_json}"
+        let expected_origin = format!("local:{name}");
+        assert_eq!(
+            sources_json.get(name).and_then(Value::as_str),
+            Some(expected_origin.as_str()),
+            "两导入的 sources 均应按 local:<末段名> 记入 manifest：{sources_json}"
         );
         let landed = store.cap_root.join("skills").join(name).join("SKILL.md");
         assert!(landed.is_file(), "manifest 记入 {name} 时其正本必须已在位");
