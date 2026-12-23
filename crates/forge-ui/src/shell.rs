@@ -194,7 +194,6 @@ impl Studio {
             reloads: 0,
             subscriptions: Vec::new(),
         };
-        studio.reload_counts(cx);
         studio.reload_projects(cx);
         studio
     }
@@ -290,6 +289,11 @@ impl Studio {
             this.update(cx, |studio, cx| {
                 studio.projects = projects;
                 studio.select_first_project_if_unset(cx);
+                // 清单空时无人承担首读，在此读一次；非空则由
+                // select_project_default 的重读承担，聚合计数启动恰读一次。
+                if studio.project_key.is_none() {
+                    studio.reload_counts(cx);
+                }
                 cx.notify();
             })
             .ok();
@@ -1564,8 +1568,9 @@ mod tests {
         cx: &mut gpui_kit::TestAppContext,
         loader: CountsLoader,
     ) -> (gpui_kit::WindowHandle<Studio>, gpui_kit::Entity<Studio>) {
-        // 项目清单替身固定为空：计数重读断言不随环境 forge 根里的项目数漂移
-        //（真实清单走载入默认选中，会额外触发一次重读）。
+        // 项目清单替身固定为空：计数重读断言不随环境 forge 根里的项目数漂移。
+        // 空清单走 reload_projects 兜底首读；非空清单由默认选中承担首读，
+        // 两者启动都恰读一次。
         open_studio_with_projects(cx, loader, Arc::new(|_, _| Vec::new()))
     }
 
@@ -1720,9 +1725,10 @@ mod tests {
                 "启动无选中项目时默认选中清单第一个"
             );
             assert_eq!(studio.current_page(), PageId::Overview, "默认加载概览页");
-            assert!(
-                studio.reload_count() >= 2,
-                "默认选中应触发概览装配的壳计数重读"
+            assert_eq!(
+                studio.reload_count(),
+                1,
+                "默认选中承担首读，启动后聚合计数恰读一次"
             );
         });
         let _ = window;
