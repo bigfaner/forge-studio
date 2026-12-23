@@ -15,6 +15,30 @@ pub(crate) fn validate_name(name: &str) -> Result<(), CapabilityError> {
     }
 }
 
+pub(crate) fn check_component(name: &str) -> Result<(), CapabilityError> {
+    let rejected = name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains(['/', '\\', ':', '\0'])
+        || is_windows_reserved(name)
+        || name.ends_with(['.', ' ']);
+    if rejected {
+        Err(CapabilityError::InvalidName)
+    } else {
+        Ok(())
+    }
+}
+
+fn is_windows_reserved(name: &str) -> bool {
+    const RESERVED: [&str; 22] = [
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ];
+    let stem = name.split_once('.').map_or(name, |(stem, _)| stem);
+    let upper = stem.to_ascii_uppercase();
+    RESERVED.contains(&upper.as_str())
+}
+
 pub(crate) fn check_duplicates(name: &str) -> Result<(), CapabilityError> {
     let builtin = SKILLS
         .iter()
@@ -36,9 +60,7 @@ pub(crate) fn validate_rel_path(rel: &Path) -> Result<(), CapabilityError> {
         match component {
             Component::Normal(segment) => {
                 let segment = segment.to_str().ok_or(CapabilityError::InvalidRelPath)?;
-                if segment.is_empty() || segment.contains(':') {
-                    return Err(CapabilityError::InvalidRelPath);
-                }
+                check_component(segment).map_err(|_| CapabilityError::InvalidRelPath)?;
             }
             _ => return Err(CapabilityError::InvalidRelPath),
         }
@@ -69,6 +91,34 @@ mod tests {
         for name in ["..", "My-Skill", "my_skill", "", "技能", "C:skills", "/abs"] {
             let err = validate_name(name).expect_err(name);
             assert_eq!(err.code(), NAME_INVALID, "{name} 应以名称错误拒绝");
+        }
+    }
+
+    #[test]
+    fn check_component_rejects_path_unsafe_names() {
+        for name in [
+            "", ".", "..", "a/b", "a\\b", "a:b", "a ", "a.", "CON", "con.txt", "LPT9", "NUL.md",
+            "COM1",
+        ] {
+            let err = check_component(name).expect_err(name);
+            assert_eq!(err.code(), NAME_INVALID, "{name} 应以名称错误拒绝");
+        }
+    }
+
+    #[test]
+    fn check_component_allows_single_segment_names_of_any_case_or_charset() {
+        for name in [
+            "my-skill",
+            "My-Skill",
+            "技能",
+            "my_skill",
+            "a b",
+            "..a",
+            "a..b",
+            "control",
+            "auxiliary",
+        ] {
+            check_component(name).unwrap_or_else(|_| panic!("{name} 应通过"));
         }
     }
 

@@ -262,7 +262,7 @@ pub fn read_skill(
     name: &str,
 ) -> Result<BTreeMap<PathBuf, Vec<u8>>, CapabilityError> {
     let cap_root = capabilities_root(forge_home)?;
-    naming::validate_name(name)?;
+    naming::check_component(name)?;
     let dir = skills_dir(&cap_root, name);
     open_entry_dir(&dir)?;
     let mut files = BTreeMap::new();
@@ -272,7 +272,7 @@ pub fn read_skill(
 
 pub fn read_expert(forge_home: &Path, name: &str) -> Result<String, CapabilityError> {
     let cap_root = capabilities_root(forge_home)?;
-    naming::validate_name(name)?;
+    naming::check_component(name)?;
     match fs::read_to_string(experts_file(&cap_root, name)) {
         Ok(text) => Ok(text),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Err(CapabilityError::EntryMissing),
@@ -322,7 +322,7 @@ pub fn save_skill(
     files: &BTreeMap<PathBuf, Vec<u8>>,
 ) -> Result<(), CapabilityError> {
     let cap_root = capabilities_root(forge_home)?;
-    naming::validate_name(name)?;
+    naming::check_component(name)?;
     for rel in files.keys() {
         naming::validate_rel_path(rel)?;
     }
@@ -331,19 +331,23 @@ pub fn save_skill(
         .ok_or(CapabilityError::MissingSkillMd)?;
     let text = std::str::from_utf8(skill_md)
         .map_err(|_| CapabilityError::Render(RenderError::MalformedFrontmatter))?;
-    let file_name = frontmatter_field(text, "name").ok_or(CapabilityError::NameMismatch)?;
-    if file_name != name {
-        return Err(CapabilityError::NameMismatch);
-    }
+    check_frontmatter_name(text, name)?;
     let target = skills_dir(&cap_root, name);
     write_tree_atomically(&target, files)?;
     record_canonical(&cap_root, CapabilityKind::Skill, name, &tree_digest(files))?;
     Ok(())
 }
 
+pub(crate) fn check_frontmatter_name(text: &str, expected: &str) -> Result<(), CapabilityError> {
+    match frontmatter_field(text, "name") {
+        Some(file_name) if file_name != expected => Err(CapabilityError::NameMismatch),
+        _ => Ok(()),
+    }
+}
+
 pub fn save_expert(forge_home: &Path, name: &str, source: &str) -> Result<(), CapabilityError> {
     let cap_root = capabilities_root(forge_home)?;
-    naming::validate_name(name)?;
+    naming::check_component(name)?;
     for agent in &AGENTS {
         render_expert(agent.definition(), source)?;
     }
@@ -375,7 +379,7 @@ fn record_canonical(
 
 pub fn delete(forge_home: &Path, kind: CapabilityKind, name: &str) -> Result<(), CapabilityError> {
     let cap_root = capabilities_root(forge_home)?;
-    naming::validate_name(name)?;
+    naming::check_component(name)?;
     match kind {
         CapabilityKind::Skill => {
             let dir = skills_dir(&cap_root, name);
@@ -407,7 +411,7 @@ pub fn set_enabled(
     enabled: bool,
 ) -> Result<(), CapabilityError> {
     let cap_root = capabilities_root(forge_home)?;
-    naming::validate_name(name)?;
+    naming::check_component(name)?;
     let (mut manifest, _) = manifest::load(&cap_root);
     let disabled = match kind {
         CapabilityKind::Skill => &mut manifest.disabled_skills,
@@ -428,6 +432,7 @@ pub fn install_custom_skill(
     name: &str,
     emit: &mut dyn FnMut(bool, &str),
 ) -> Result<(), CapabilityError> {
+    naming::validate_name(name)?;
     let files = read_skill(forge_home, name)?;
     let digest = install_skill(
         agent,
@@ -465,6 +470,7 @@ pub fn install_custom_expert(
     name: &str,
     emit: &mut dyn FnMut(bool, &str),
 ) -> Result<(), CapabilityError> {
+    naming::validate_name(name)?;
     let source = read_expert(forge_home, name)?;
     let digest = install_expert(
         agent,
@@ -900,6 +906,139 @@ mod tests {
         assert_eq!(report.status, EntryStatus::Unknown);
         let note = report.note.expect("应保留失败原因");
         assert!(note.contains("渲染失败"), "note 应含渲染失败原因：{note}");
+    }
+
+    #[test]
+    fn check_component_allows_windows_reserved_with_unrelated_stem() {
+        for rel in ["docs/control/a.md", "auxiliary.txt"] {
+            naming::validate_rel_path(Path::new(rel)).unwrap_or_else(|_| panic!("{rel} 应通过"));
+        }
+        for rel in ["docs/CON", "CON.txt"] {
+            let err = naming::validate_rel_path(Path::new(rel)).expect_err(rel);
+            assert_eq!(err.code(), "ERR_CAPABILITY_REL_PATH_INVALID");
+        }
+    }
+
+    #[test]
+    fn legacy_entries_with_charset_invalid_names_are_readable_and_writable() {
+        let home = tempdir().expect("临时目录应可创建");
+        let cap_root = capabilities_root(home.path()).expect("解析应成功");
+        let skill_name = "My_Skill";
+        fs::create_dir_all(cap_root.join("skills").join(skill_name))
+            .expect("种入非法名字符集条目应成功");
+        let expert_name = "技能专家";
+        fs::create_dir_all(cap_root.join("experts")).expect("创建 experts 目录应成功");
+        fs::write(
+            experts_file(&cap_root, expert_name),
+            "---\nname: 技能专家\ndescription: 描述\n---\n正文\n",
+        )
+        .expect("种入非法名字符集专家应成功");
+
+        read_skill(home.path(), skill_name).expect("charset 非法名技能应可读");
+        read_expert(home.path(), expert_name).expect("charset 非法名专家应可读");
+        save_skill(
+            home.path(),
+            skill_name,
+            &BTreeMap::from([(
+                PathBuf::from("SKILL.md"),
+                b"---\nname: My_Skill\ndescription: \n---\n\n".to_vec(),
+            )]),
+        )
+        .expect("charset 非法名技能应可保存");
+        save_expert(
+            home.path(),
+            expert_name,
+            "---\nname: 技能专家\ndescription: 描述\n---\n正文\n",
+        )
+        .expect("charset 非法名专家应可保存");
+        set_enabled(home.path(), CapabilityKind::Skill, skill_name, false)
+            .expect("charset 非法名条目应可停用");
+        delete(home.path(), CapabilityKind::Expert, expert_name)
+            .expect("charset 非法名专家应可删除");
+    }
+
+    #[test]
+    fn legacy_entries_with_non_ascii_stem_pass_entry_operations() {
+        let home = tempdir().expect("临时目录应可创建");
+        let cap_root = capabilities_root(home.path()).expect("解析应成功");
+        let name = "技能";
+        fs::create_dir_all(cap_root.join("skills").join(name)).expect("种入条目应成功");
+        read_skill(home.path(), name).expect("非 ASCII 名条目应可读");
+    }
+
+    #[test]
+    fn entry_operations_still_reject_path_unsafe_names_with_exact_code() {
+        let home = tempdir().expect("临时目录应可创建");
+        let malicious = ["..", ".", "a/b", "a\\b", "C:x", "a ", "a.", "CON"];
+        for name in malicious {
+            let err = read_skill(home.path(), name).expect_err(name);
+            assert_eq!(err.code(), "ERR_CAPABILITY_NAME_INVALID", "{name}");
+            let err = read_expert(home.path(), name).expect_err(name);
+            assert_eq!(err.code(), "ERR_CAPABILITY_NAME_INVALID", "{name}");
+            let err = save_skill(home.path(), name, &BTreeMap::new()).expect_err(name);
+            assert_eq!(err.code(), "ERR_CAPABILITY_NAME_INVALID", "{name}");
+            let err = save_expert(home.path(), name, "正文").expect_err(name);
+            assert_eq!(err.code(), "ERR_CAPABILITY_NAME_INVALID", "{name}");
+            let err = delete(home.path(), CapabilityKind::Skill, name).expect_err(name);
+            assert_eq!(err.code(), "ERR_CAPABILITY_NAME_INVALID", "{name}");
+            let err = set_enabled(home.path(), CapabilityKind::Skill, name, false).expect_err(name);
+            assert_eq!(err.code(), "ERR_CAPABILITY_NAME_INVALID", "{name}");
+        }
+        assert!(
+            !capabilities_root(home.path())
+                .expect("解析应成功")
+                .join("skills")
+                .join("..")
+                .exists(),
+            "恶意名操作不应落盘"
+        );
+    }
+
+    #[test]
+    fn install_custom_rejects_path_unsafe_names_with_zero_agent_files() {
+        let home = tempdir().expect("临时目录应可创建");
+        let cap_root = capabilities_root(home.path()).expect("解析应成功");
+        let name = "a/b";
+        let skill_dir = cap_root.join("skills").join("a").join("b");
+        fs::create_dir_all(&skill_dir).expect("种入越界名条目应成功");
+        fs::write(skill_dir.join("SKILL.md"), "---\nname: b\n---\n").expect("种入 SKILL.md");
+
+        let scope_root = tempdir().expect("临时项目应可创建");
+        let env = AssetEnv {
+            scope: Scope::User,
+            home_root: home.path(),
+            project_root: scope_root.path(),
+            now_utc: chrono::Utc::now(),
+        };
+        let mut emit = |_: bool, _: &str| {};
+        let err = install_custom_skill(home.path(), Agent::Codex, &env, name, &mut emit)
+            .expect_err("越界名技能安装应拒绝");
+        assert_eq!(err.code(), "ERR_CAPABILITY_NAME_INVALID");
+        let err = install_custom_expert(home.path(), Agent::Codex, &env, name, &mut emit)
+            .expect_err("越界名专家安装应拒绝");
+        assert_eq!(err.code(), "ERR_CAPABILITY_NAME_INVALID");
+
+        let layout = Agent::Codex.definition().install.user;
+        assert!(
+            !layout.skill_dir.resolve(home.path()).exists(),
+            "安装拒绝后 agent 技能布局应零落盘"
+        );
+        assert!(
+            !layout.agents_dir.resolve(home.path()).exists(),
+            "安装拒绝后 agent 专家布局应零落盘"
+        );
+    }
+
+    #[test]
+    fn check_frontmatter_name_rejects_mismatch_and_passes_missing_or_malformed() {
+        let ok = "---\nname: my-skill\ndescription: 描述\n---\n正文\n";
+        check_frontmatter_name(ok, "my-skill").unwrap();
+        assert!(matches!(
+            check_frontmatter_name(ok, "other"),
+            Err(CapabilityError::NameMismatch)
+        ));
+        check_frontmatter_name("没有 frontmatter", "my-skill").unwrap();
+        check_frontmatter_name("---\ndescription: 无名\n---\n", "my-skill").unwrap();
     }
 
     #[test]
