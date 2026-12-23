@@ -52,13 +52,13 @@ flowchart LR
 
 | 平台 | 命令 | 产物（`target/release/` 下） |
 |---|---|---|
-| macOS | `cd crates/forge-ui && cargo bundle --release --format osx` | `bundle/osx/Forge Studio.app` |
+| macOS | `cd crates/forge-ui && cargo bundle --release` | `bundle/osx/Forge Studio.app`、`bundle/osx/Forge Studio.dmg` |
 | Linux | `cd crates/forge-ui && cargo bundle --release --format deb` | `bundle/deb/forge-studio_<v>_amd64.deb` |
 | Windows | `cd crates/forge-ui && cargo bundle --release --format exe` | `bundle/exe/forge-studio.exe` |
 
 - macOS 的 `.app` 为 ad-hoc 签名，换机器会触发 Gatekeeper；正式分发需 Developer ID 签名与公证。
 - Windows 为单文件 exe（静态链接，无 DLL），不装快捷方式与卸载项；未签名会有 SmartScreen 提示。
-- 不打 dmg / msi / AppImage，需要时再立。
+- 不打 msi / AppImage，需要时再立。
 
 ---
 
