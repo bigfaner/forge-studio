@@ -292,8 +292,8 @@ fn submit(
             evidence_debt: None,
             checkout_root: Some(fx.project_root.to_string_lossy().as_ref()),
             session_id: Some(SESSION),
-        key_decisions: &[],
-         notes: None,
+            key_decisions: &[],
+            notes: None,
         },
         Some(&hook),
     )
@@ -1258,8 +1258,8 @@ fn production_constructor_assembles_the_settle_context_in_process() {
             evidence_debt: None,
             checkout_root: Some(fx.project_root.to_string_lossy().as_ref()),
             session_id: Some(SESSION),
-        key_decisions: &[],
-         notes: None,
+            key_decisions: &[],
+            notes: None,
         },
         Some(&hook),
     )
