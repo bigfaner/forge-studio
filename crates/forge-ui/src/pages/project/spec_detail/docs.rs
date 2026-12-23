@@ -28,25 +28,107 @@ fn doc_path_of(root: &Path, rel_path: &str) -> PathBuf {
         })
 } // 组件重建使分隔符随 OS（spec_docs 落库的 rel_path 以 '/' 记载）
 
+/// 读失败分类：不存在 / 编码不支持 / 读取被拒。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DocReadFailure {
+    NotFound,
+    UnsupportedEncoding,
+    ReadDenied,
+}
+
+fn classify_io_error(error: &std::io::Error) -> DocReadFailure {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => DocReadFailure::NotFound,
+        _ => DocReadFailure::ReadDenied,
+    }
+}
+
+fn decode_utf16(bytes: &[u8], little_endian: bool) -> Result<String, DocReadFailure> {
+    let (pairs, rest) = bytes.as_chunks::<2>();
+    if !rest.is_empty() {
+        return Err(DocReadFailure::UnsupportedEncoding);
+    }
+    let units: Vec<u16> = pairs
+        .iter()
+        .map(|pair| {
+            if little_endian {
+                u16::from_le_bytes(*pair)
+            } else {
+                u16::from_be_bytes(*pair)
+            }
+        })
+        .collect();
+    String::from_utf16(&units).map_err(|_| DocReadFailure::UnsupportedEncoding)
+}
+
+fn decode_doc_text(bytes: &[u8]) -> Result<String, DocReadFailure> {
+    match bytes {
+        [0xFF, 0xFE, rest @ ..] => decode_utf16(rest, true),
+        [0xFE, 0xFF, rest @ ..] => decode_utf16(rest, false),
+        _ => String::from_utf8(bytes.to_vec()).map_err(|_| DocReadFailure::UnsupportedEncoding),
+    }
+}
+
+#[must_use]
+pub fn doc_rel_display(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .display()
+        .to_string()
+}
+
+#[must_use]
+fn doc_failure_text(root: &Path, rel_path: &str, failure: DocReadFailure) -> String {
+    let rel = doc_rel_display(root, &doc_path_of(root, rel_path));
+    match failure {
+        DocReadFailure::NotFound => format!("文档未找到：{rel}"),
+        DocReadFailure::UnsupportedEncoding => format!("文档编码不支持，无法预览：{rel}"),
+        DocReadFailure::ReadDenied => format!("文档读取被拒：{rel}"),
+    }
+}
+
 /// 缺失走「文档未找到」占位——空数据与读失败可区分。
 #[must_use]
-fn read_doc_file(root: &Path, rel_path: &str) -> (String, PathBuf, String, String) {
+fn doc_failure_parts(
+    root: &Path,
+    rel_path: &str,
+    failure: DocReadFailure,
+) -> (String, PathBuf, String, String) {
     let path = doc_path_of(root, rel_path);
-    let markdown =
-        std::fs::read_to_string(&path).unwrap_or_else(|_| format!("（文档未找到：{rel_path}）"));
+    let name = path.file_name().map_or_else(
+        || rel_path.to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    (
+        name,
+        path,
+        doc_failure_text(root, rel_path, failure),
+        "—".to_owned(),
+    )
+}
+
+/// 读失败按 `DocReadFailure` 分类上抛，不吞错；正文支持 BOM UTF-16 LE/BE 解码。
+pub fn read_doc_file(
+    root: &Path,
+    rel_path: &str,
+) -> Result<(String, PathBuf, String, String), DocReadFailure> {
+    let path = doc_path_of(root, rel_path);
+    let bytes = std::fs::read(&path).map_err(|error| classify_io_error(&error))?;
+    let markdown = decode_doc_text(&bytes)?;
     let name = path.file_name().map_or_else(
         || rel_path.to_owned(),
         |name| name.to_string_lossy().into_owned(),
     );
     let size = std::fs::metadata(&path)
         .map_or_else(|_| "—".to_owned(), |meta| format!("{} B", meta.len()));
-    (name, path, markdown, size)
+    Ok((name, path, markdown, size))
 }
 
-/// 产物 → 文档序列条目：文件缺失走「文档未找到」占位；元信息经 related 带「关联 AC」「关联任务」。
+/// 产物 → 文档序列条目：读失败按分类落占位文案；元信息经 related 带「关联 AC」「关联任务」。
 #[must_use]
 fn evidence_doc_file(root: &Path, artifact: &str, related: &[SharedString]) -> DocFile {
-    let (name, path, markdown, size) = read_doc_file(root, artifact);
+    let (name, path, markdown, size) = read_doc_file(root, artifact)
+        .unwrap_or_else(|failure| doc_failure_parts(root, artifact, failure));
     DocFile {
         name: SharedString::from(name),
         path,
@@ -132,10 +214,11 @@ fn file_label(rel: &Path) -> SharedString {
     ))
 }
 
-/// 右栏盒③文档条目 → 文档序列单文件（kind = 规格 / 设计，读盘缺失走占位）。
+/// 右栏盒③文档条目 → 文档序列单文件（kind = 规格 / 设计，读失败按分类落占位文案）。
 #[must_use]
 fn ins_doc_file(root: &Path, rel_path: &str, kind: &str) -> DocFile {
-    let (name, path, markdown, size) = read_doc_file(root, rel_path);
+    let (name, path, markdown, size) = read_doc_file(root, rel_path)
+        .unwrap_or_else(|failure| doc_failure_parts(root, rel_path, failure));
     DocFile {
         name: SharedString::from(name),
         path,

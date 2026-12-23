@@ -61,7 +61,7 @@ use crate::theme::{DOT_AMBER, DOT_GREEN, DOT_NEUTRAL, dot_color, head_surface};
 
 mod bugs;
 mod dialogs;
-mod docs;
+pub mod docs;
 mod evidence;
 mod helpers;
 mod inspector;
