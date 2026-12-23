@@ -478,8 +478,21 @@ impl TempImportDir {
 
 impl Drop for TempImportDir {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
+        if let Err(err) = fs::remove_dir_all(&self.path) {
+            warn_temp_cleanup(&self.path, &err);
+        }
     }
+}
+
+#[expect(
+    clippy::print_stderr,
+    reason = "临时目录清理失败须留痕，不静默吞错（同 warn_backup_cleanup 口径）"
+)]
+fn warn_temp_cleanup(path: &Path, cause: &io::Error) {
+    eprintln!(
+        "[forge-studio] 临时导入目录清理失败，已保留：{}（{cause}）",
+        path.display()
+    );
 }
 
 pub(crate) struct TempGitCheckout {
@@ -887,6 +900,46 @@ mod tests {
             .unwrap_or_else(|e| panic!("临时根应可读：{e}"))
             .count();
         assert_eq!(leftovers, 0, "失败后临时克隆目录应被清理");
+    }
+
+    #[test]
+    fn temp_import_dirs_from_concurrent_threads_coexist_and_clean_up() {
+        let dir = tempdir().unwrap_or_else(|e| panic!("临时目录应可建：{e}"));
+        let guards: Vec<TempImportDir> = std::thread::scope(|scope| {
+            let handles = [
+                scope.spawn(|| TempImportDir::new(dir.path())),
+                scope.spawn(|| TempImportDir::new(dir.path())),
+            ];
+            handles
+                .into_iter()
+                .map(|handle| {
+                    handle
+                        .join()
+                        .expect("线程不应 panic")
+                        .unwrap_or_else(|e| panic!("临时目录应可建：{e}"))
+                })
+                .collect()
+        });
+        let paths: Vec<PathBuf> = guards.iter().map(|guard| guard.path.clone()).collect();
+        assert_ne!(paths[0], paths[1], "并发两次导入 token 应互不相同");
+        let pid_prefix = format!("forge-import-{}-", std::process::id());
+        for path in &paths {
+            assert!(path.is_dir(), "两目录应并存：{}", path.display());
+            assert!(
+                path.starts_with(dir.path()),
+                "目录应建在注入的临时根下：{}",
+                path.display()
+            );
+            let token = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            assert!(
+                token.starts_with(&pid_prefix),
+                "token 应为 forge-import-<pid>-<n> 形状：{token}"
+            );
+        }
+        drop(guards);
+        for path in &paths {
+            assert!(!path.exists(), "drop 后目录应被清理：{}", path.display());
+        }
     }
 
     #[test]
