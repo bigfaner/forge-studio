@@ -491,8 +491,8 @@ mod archive_extract {
     use tar::EntryType;
 
     use super::{
-        ArchiveFormat, ArchiveLimits, ImportError, Path, PathBuf, Read, fs, has_hidden_segment, io,
-        validate_rel_path,
+        ArchiveFormat, ArchiveLimits, CapabilityError, ImportError, Path, PathBuf, Read, fs,
+        has_hidden_segment, io, validate_rel_path,
     };
 
     const ZIP_FILE_TYPE_BITS: u32 = 0o170_000;
@@ -587,6 +587,14 @@ mod archive_extract {
         }
     }
 
+    fn ensure_entry_rel_path(raw: &str) -> Result<(), ImportError> {
+        if raw.contains('\\') {
+            return Err(CapabilityError::InvalidRelPath.into());
+        }
+        validate_rel_path(Path::new(raw))?;
+        Ok(())
+    }
+
     fn extract_zip(
         input: impl Read,
         staging: &Path,
@@ -602,17 +610,16 @@ mod archive_extract {
                 .map_err(map_zip_error)?
                 .trim_end_matches('/')
                 .to_owned();
+            ensure_entry_rel_path(&name)?;
             let rel = PathBuf::from(&name);
             if has_hidden_segment(&rel) {
                 continue;
             }
             if entry.is_dir() {
-                validate_rel_path(&rel)?;
                 fs::create_dir_all(staging.join(rel))?;
                 continue;
             }
             reject_non_regular_zip_mode(entry.unix_mode())?;
-            validate_rel_path(&rel)?;
             let dest = place_entry(staging, &rel)?;
             write_entry_streaming(&mut entry, &dest, &mut budget).map_err(map_source_error)?;
         }
@@ -629,24 +636,24 @@ mod archive_extract {
         let mut budget = ArchiveBudget::new(limits);
         for entry in entries {
             let mut entry = entry.map_err(map_source_error)?;
+            let name = entry
+                .path()
+                .map_err(map_source_error)?
+                .to_string_lossy()
+                .into_owned();
+            ensure_entry_rel_path(&name)?;
+            let rel = PathBuf::from(&name);
+            if has_hidden_segment(&rel) {
+                continue;
+            }
             match entry.header().entry_type() {
                 EntryType::Regular => {}
                 EntryType::Directory => {
-                    let rel = entry.path().map_err(map_source_error)?.to_path_buf();
-                    if has_hidden_segment(&rel) {
-                        continue;
-                    }
-                    validate_rel_path(&rel)?;
                     fs::create_dir_all(staging.join(rel))?;
                     continue;
                 }
                 _ => return Err(ImportError::UnsafeArchive),
             }
-            let rel = entry.path().map_err(map_source_error)?.to_path_buf();
-            if has_hidden_segment(&rel) {
-                continue;
-            }
-            validate_rel_path(&rel)?;
             let dest = place_entry(staging, &rel)?;
             write_entry_streaming(&mut entry, &dest, &mut budget).map_err(map_source_error)?;
         }
@@ -1487,6 +1494,56 @@ mod tests {
             .unwrap_or_else(|e| panic!("gzip 流应收尾：{e}"))
     }
 
+    fn raw_tar_bytes(entries: &[(&str, tar::EntryType, u32, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (name, ty, mode, data) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(*ty);
+            header.set_mode(*mode);
+            header.set_size(data.len() as u64);
+            header.set_mtime(0);
+            let raw = header.as_mut_bytes();
+            assert!(name.len() <= 100, "夹具条目名应落在 ustar 短名区：{name}");
+            raw[..name.len()].copy_from_slice(name.as_bytes());
+            header.set_cksum();
+            out.extend_from_slice(header.as_bytes());
+            out.extend_from_slice(data);
+            let pad = (512 - data.len() % 512) % 512;
+            out.extend(std::iter::repeat_n(0u8, pad));
+        }
+        out.extend_from_slice(&[0u8; 1024]);
+        out
+    }
+
+    fn raw_tar_gz_bytes(entries: &[(&str, tar::EntryType, u32, &[u8])]) -> Vec<u8> {
+        let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(1));
+        let mut encoder = encoder;
+        std::io::copy(&mut raw_tar_bytes(entries).as_slice(), &mut encoder)
+            .unwrap_or_else(|e| panic!("gzip 流应可写：{e}"));
+        encoder
+            .finish()
+            .unwrap_or_else(|e| panic!("gzip 流应收尾：{e}"))
+    }
+
+    fn zip_bytes_with_external_attributes(entries: &[(&str, u32, &[u8])]) -> Vec<u8> {
+        let mut writer = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+        for (name, external_mode, data) in entries {
+            let options = zip::write::SimpleFileOptions::default()
+                .system(zip::System::Unix)
+                .external_attributes(*external_mode << 16);
+            writer
+                .start_file(*name, options)
+                .unwrap_or_else(|e| panic!("zip 条目 {name} 应可写：{e}"));
+            writer
+                .write_all(data)
+                .unwrap_or_else(|e| panic!("zip 条目 {name} 内容应可写：{e}"));
+        }
+        writer
+            .finish()
+            .unwrap_or_else(|e| panic!("zip 字节应收尾：{e}"))
+            .into_inner()
+    }
+
     fn limits(source: u64, extracted: u64, files: u64) -> ArchiveLimits {
         ArchiveLimits {
             max_source_bytes: source,
@@ -1999,6 +2056,123 @@ mod tests {
             vec![("visible.md".to_owned(), b"# ok".to_vec())],
             "FILE_ATTRIBUTE_HIDDEN 的文件与目录应整体跳过"
         );
+    }
+
+    // ── 恶意条目路径与非常规类型（G1-06/07/08）────────────────
+
+    const REL_PATH_INVALID: &str = "ERR_CAPABILITY_REL_PATH_INVALID";
+
+    fn extract_must_reject_with(
+        format: ArchiveFormat,
+        bytes: &[u8],
+        expected_code: &str,
+        context: &str,
+    ) {
+        let (_, result) = extract_all(format, bytes, &limits(u64::MAX, u64::MAX, u64::MAX));
+        let err = result.expect_err(&format!("{context} 应解压即拒"));
+        assert_eq!(err.code(), expected_code, "{context} 错误码");
+    }
+
+    fn escaping_entry_names() -> [&'static str; 7] {
+        [
+            "../evil.md",
+            "a/../b.md",
+            "C:/abs/x.md",
+            "C:relative.md",
+            "//server/share/x.md",
+            "skill.md:hidden",
+            "sub\\evil.md",
+        ]
+    }
+
+    #[test]
+    fn archive_entries_with_escaping_names_reject_with_exact_code() {
+        for name in escaping_entry_names() {
+            let entries: [(&str, tar::EntryType, u32, &[u8]); 2] = [
+                ("ok.md", tar::EntryType::Regular, 0o644, b"ok"),
+                (name, tar::EntryType::Regular, 0o644, b"no"),
+            ];
+            let zip_entries = [("ok.md", 0o644, &b"ok"[..]), (name, 0o644, &b"no"[..])];
+            for (format, bytes) in [
+                (ArchiveFormat::Zip, zip_bytes(&zip_entries)),
+                (ArchiveFormat::Tar, raw_tar_bytes(&entries)),
+                (ArchiveFormat::TarGz, raw_tar_gz_bytes(&entries)),
+            ] {
+                extract_must_reject_with(
+                    format,
+                    &bytes,
+                    REL_PATH_INVALID,
+                    &format!("{format:?} 条目 {name:?}"),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn archive_entries_with_reserved_or_trailing_names_reject_with_exact_code() {
+        let names = [
+            "CON",
+            "CON.txt",
+            "con.md",
+            "NUL",
+            "aux.md",
+            "LPT1",
+            "com9.md",
+            "trailing.",
+            "trailing ",
+        ];
+        for name in names {
+            let entries: [(&str, tar::EntryType, u32, &[u8]); 2] = [
+                ("ok.md", tar::EntryType::Regular, 0o644, b"ok"),
+                (name, tar::EntryType::Regular, 0o644, b"no"),
+            ];
+            let zip_entries = [("ok.md", 0o644, &b"ok"[..]), (name, 0o644, &b"no"[..])];
+            for (format, bytes) in [
+                (ArchiveFormat::Zip, zip_bytes(&zip_entries)),
+                (ArchiveFormat::Tar, raw_tar_bytes(&entries)),
+            ] {
+                extract_must_reject_with(
+                    format,
+                    &bytes,
+                    REL_PATH_INVALID,
+                    &format!("{format:?} 条目 {name:?}"),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tar_symlink_hardlink_and_special_entries_reject_with_unsafe_archive() {
+        let extra = [
+            ("link.md", tar::EntryType::Symlink, 0o644, &b""[..]),
+            ("hard.md", tar::EntryType::Link, 0o644, &b""[..]),
+            ("pipe", tar::EntryType::Fifo, 0o644, &b""[..]),
+        ];
+        for (name, ty, mode, data) in extra {
+            let entries = [
+                ("ok.md", tar::EntryType::Regular, 0o644, &b"ok"[..]),
+                (name, ty, mode, data),
+            ];
+            extract_must_reject_with(
+                ArchiveFormat::Tar,
+                &raw_tar_bytes(&entries),
+                "ERR_IMPORT_ARCHIVE_UNSAFE",
+                &format!("tar 非常规类型条目 {name}（{ty:?}）"),
+            );
+        }
+    }
+
+    #[test]
+    fn zip_symlink_and_special_mode_entries_reject_with_unsafe_archive() {
+        for mode in [0o120_777, 0o010_644] {
+            let entries = [("weird", mode, &b""[..])];
+            extract_must_reject_with(
+                ArchiveFormat::Zip,
+                &zip_bytes_with_external_attributes(&entries),
+                "ERR_IMPORT_ARCHIVE_UNSAFE",
+                &format!("zip 外部属性 {mode:o}"),
+            );
+        }
     }
 
     // ── staged 结构校验与派生名（G1-16）────────────────────────
