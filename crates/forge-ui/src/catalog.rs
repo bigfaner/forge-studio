@@ -407,6 +407,256 @@ fn expert_names() -> Vec<&'static str> {
     EXPERTS.iter().map(|(name, _)| *name).collect()
 }
 
+/// 导入内核胶水（页面侧共享层）：common 对话框保持内核无关，此处做
+/// `ImportSpec` ↔ forge-agents 导入公开面的映射、预览适配、错误文案与
+/// 生产装配的阻塞导入。两页（skills/experts）共用，不落 common。
+pub mod import {
+    use std::sync::Arc;
+
+    use forge_agents::capabilities::import::SourceShape;
+    use forge_agents::{
+        ByteSource, CapabilityError, CapabilityKind, ForgeDirsRoot, HttpFetcher, ImportError,
+        ImportOutcome, ImportRequest, ImportSource, LocalFileFetcher, SystemTempRoot, import,
+        preview_source,
+    };
+
+    use crate::common::widgets::{ImportPreviewView, ImportSpec, PreviewAdapter};
+
+    #[must_use]
+    pub fn source_of(spec: &ImportSpec) -> ImportSource {
+        match spec {
+            ImportSpec::Url(url) => ImportSource::Url(url.clone()),
+            ImportSpec::File(path) => ImportSource::LocalFile(path.clone()),
+            ImportSpec::Dir(path) => ImportSource::LocalDir(path.clone()),
+        }
+    }
+
+    #[must_use]
+    pub fn shape_label(shape: SourceShape) -> &'static str {
+        match shape {
+            SourceShape::GitRepo => "Git 仓库",
+            SourceShape::GitSubdir => "Git 仓库 · 子目录",
+            SourceShape::ArchiveLink => "压缩包链接",
+            SourceShape::LocalArchive => "本地压缩包",
+            SourceShape::LocalMarkdown => "本地 Markdown",
+            SourceShape::LocalDir => "本地文件夹",
+        }
+    }
+
+    /// 预览适配器：经 forge-agents 纯同步 `preview_source`（URL 只解析字符串
+    /// 形态不联网），错误就地转文案供对话框错误行。
+    #[must_use]
+    pub fn preview_adapter() -> PreviewAdapter {
+        Arc::new(|spec: &ImportSpec| {
+            preview_source(&source_of(spec))
+                .map(|preview| ImportPreviewView {
+                    name: preview.name,
+                    shape_label: shape_label(preview.shape),
+                })
+                .map_err(|error| error_message(&error, None))
+        })
+    }
+
+    /// 错误码 → 可读文案（ui-usage §6 表 + design.md §4 frontmatter 行），
+    /// 逐类完备：`ImportError` 每个变体在此有唯一出口。
+    #[must_use]
+    pub fn error_message(error: &ImportError, attempted_name: Option<&str>) -> String {
+        let name = attempted_name.unwrap_or("来源派生名");
+        match error {
+            ImportError::BadAddress => {
+                "地址不合法：请输入 Git 仓库地址或 zip / tar / tar.gz / tgz 下载链接".into()
+            }
+            ImportError::Unreachable { host } => {
+                format!("来源不可达：无法连接 {host}，请检查网络或地址")
+            }
+            ImportError::NotGitRepo => "该地址不是 Git 仓库，或不是有效的压缩包链接".into(),
+            ImportError::SubdirMissing { path } => format!("仓库内不存在子目录 {path}"),
+            ImportError::SubdirMdAmbiguous { path } => format!(
+                "子目录 {path} 内有多个 .md，无法确定专家档案；请指定只含一个 .md \
+                 的子目录，或直指该 .md 的地址"
+            ),
+            ImportError::LocalUnreadable { display } => {
+                format!("本地路径不存在或不可读取：{display}")
+            }
+            ImportError::BadShape { kind } => match *kind {
+                "技能" => "来源不是有效的技能结构（缺 SKILL.md）".into(),
+                "专家" => "来源不是有效的专家档案（未找到 .md）".into(),
+                other => format!("来源不是有效的{other}结构"),
+            },
+            ImportError::MultipleEntries => "来源包含多个条目，一次只能导入一个".into(),
+            ImportError::DuplicateName => {
+                format!("已存在同名条目「{name}」（内置或自定义），请更换来源或先删除旧条目")
+            }
+            ImportError::LimitExceeded => "来源超出大小或文件数上限，已中止导入".into(),
+            ImportError::UnsafeArchive => "压缩包包含不安全的路径或链接，已拒绝导入".into(),
+            ImportError::Name(CapabilityError::InvalidName) => {
+                format!("名称不合法：{name}；合法字符为小写字母、数字、连字符")
+            }
+            ImportError::Name(CapabilityError::NameMismatch) => {
+                format!("来源内 .md 声明的名称与导入名称「{name}」不一致，请修正后重试")
+            }
+            ImportError::Name(other) => other.to_string(),
+            ImportError::Io(io) => format!("导入失败：{io}"),
+        }
+    }
+
+    /// 生产装配的阻塞导入：URL 走 HttpFetcher、本地来源走 LocalFileFetcher，
+    /// 其余缝取系统装配。在后台线程调用，不触 UI。
+    pub fn run_blocking(
+        kind: CapabilityKind,
+        spec: &ImportSpec,
+    ) -> Result<ImportOutcome, ImportError> {
+        dispatch(kind, source_of(spec))
+    }
+
+    fn dispatch(kind: CapabilityKind, source: ImportSource) -> Result<ImportOutcome, ImportError> {
+        match &source {
+            ImportSource::Url(_) => with_bytes(kind, source, &HttpFetcher),
+            ImportSource::LocalFile(_) | ImportSource::LocalDir(_) => {
+                with_bytes(kind, source, &LocalFileFetcher)
+            }
+        }
+    }
+
+    fn with_bytes(
+        kind: CapabilityKind,
+        source: ImportSource,
+        bytes: &dyn ByteSource,
+    ) -> Result<ImportOutcome, ImportError> {
+        let runner = forge_infra::ports::SystemRunner;
+        let temp_root = SystemTempRoot;
+        let root = ForgeDirsRoot;
+        let request = ImportRequest {
+            kind,
+            source,
+            runner: &runner,
+            bytes,
+            temp_root: &temp_root,
+            root: &root,
+        };
+        import(&request)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn every_import_error_class_has_a_readable_message() {
+            fn keyword(error: &ImportError) -> &'static str {
+                match error {
+                    ImportError::BadAddress => "地址不合法",
+                    ImportError::Unreachable { .. } => "来源不可达",
+                    ImportError::NotGitRepo => "不是 Git 仓库",
+                    ImportError::SubdirMissing { .. } => "仓库内不存在子目录",
+                    ImportError::SubdirMdAmbiguous { .. } => "多个 .md",
+                    ImportError::LocalUnreadable { .. } => "本地路径不存在",
+                    ImportError::BadShape { kind } if *kind == "技能" => "缺 SKILL.md",
+                    ImportError::BadShape { .. } => "未找到 .md",
+                    ImportError::MultipleEntries => "多个条目",
+                    ImportError::DuplicateName => "同名条目",
+                    ImportError::LimitExceeded => "上限",
+                    ImportError::UnsafeArchive => "不安全",
+                    ImportError::Name(CapabilityError::InvalidName) => "名称不合法",
+                    ImportError::Name(CapabilityError::NameMismatch) => "不一致",
+                    ImportError::Name(_) => "条目不存在",
+                    ImportError::Io(_) => "导入失败",
+                }
+            }
+            let samples: Vec<ImportError> = vec![
+                ImportError::BadAddress,
+                ImportError::Unreachable {
+                    host: "example.com".into(),
+                },
+                ImportError::NotGitRepo,
+                ImportError::SubdirMissing {
+                    path: "skills/x".into(),
+                },
+                ImportError::SubdirMdAmbiguous {
+                    path: "skills/x".into(),
+                },
+                ImportError::LocalUnreadable {
+                    display: "C:\\tmp\\a.tar.gz".into(),
+                },
+                ImportError::BadShape { kind: "技能" },
+                ImportError::BadShape { kind: "专家" },
+                ImportError::MultipleEntries,
+                ImportError::DuplicateName,
+                ImportError::LimitExceeded,
+                ImportError::UnsafeArchive,
+                ImportError::Name(CapabilityError::InvalidName),
+                ImportError::Name(CapabilityError::NameMismatch),
+                ImportError::Name(CapabilityError::EntryMissing),
+                ImportError::Io(std::io::Error::other("boom")),
+            ];
+            let mut messages = std::collections::BTreeSet::new();
+            for error in &samples {
+                let message = error_message(error, Some("my-skill"));
+                assert!(
+                    message.contains(keyword(error)),
+                    "{} message misses keyword `{}`: {message}",
+                    error.code(),
+                    keyword(error)
+                );
+                assert!(
+                    messages.insert(message.clone()),
+                    "duplicate message: {message}"
+                );
+            }
+            assert_eq!(messages.len(), samples.len());
+        }
+
+        #[test]
+        fn invalid_name_and_mismatch_copies_carry_charset_and_expected_name() {
+            let invalid = error_message(
+                &ImportError::Name(CapabilityError::InvalidName),
+                Some("My_Skill"),
+            );
+            assert!(invalid.contains("My_Skill"));
+            assert!(invalid.contains("小写字母、数字、连字符"));
+
+            let mismatch = error_message(
+                &ImportError::Name(CapabilityError::NameMismatch),
+                Some("my-skill"),
+            );
+            assert!(mismatch.contains("my-skill"));
+            assert!(mismatch.contains("不一致"));
+
+            let duplicate = error_message(&ImportError::DuplicateName, Some("my-skill"));
+            assert!(duplicate.contains("my-skill"));
+        }
+
+        #[test]
+        fn preview_adapter_maps_spec_to_view_and_readable_error() {
+            let adapter = preview_adapter();
+            let temp = tempfile::tempdir().unwrap_or_else(|error| panic!("tempdir: {error}"));
+            let archive = temp.path().join("my-skill.tar.gz");
+            std::fs::write(&archive, b"pk").unwrap_or_else(|error| panic!("write: {error}"));
+            let preview = adapter(&ImportSpec::File(archive))
+                .unwrap_or_else(|error| panic!("archive file should preview: {error}"));
+            assert_eq!(preview.name, "my-skill");
+            assert_eq!(preview.shape_label, "本地压缩包");
+
+            let failure = adapter(&ImportSpec::Url("::not a url".into()))
+                .err()
+                .unwrap_or_else(|| panic!("malformed url should fail"));
+            assert!(failure.contains("地址不合法"));
+        }
+
+        #[test]
+        fn local_markdown_shape_labels_as_local_markdown() {
+            let adapter = preview_adapter();
+            let temp = tempfile::tempdir().unwrap_or_else(|error| panic!("tempdir: {error}"));
+            let markdown = temp.path().join("expert.md");
+            std::fs::write(&markdown, b"# expert").unwrap_or_else(|error| panic!("write: {error}"));
+            let view = adapter(&ImportSpec::File(markdown))
+                .unwrap_or_else(|error| panic!("markdown should preview: {error}"));
+            assert_eq!(view.name, "expert");
+            assert_eq!(view.shape_label, "本地 Markdown");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;

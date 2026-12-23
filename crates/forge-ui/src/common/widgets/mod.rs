@@ -9,6 +9,7 @@ mod entry;
 mod file;
 mod header;
 mod history;
+mod import_dialog;
 mod kpi;
 mod note;
 mod section;
@@ -31,6 +32,11 @@ pub use header::{
     view_toolbar,
 };
 pub use history::{HistoryEntry, HistoryLine, HistoryPill, HistoryVerdict, history_card};
+pub use import_dialog::{
+    ImportConfirm, ImportDialogOptions, ImportDialogState, ImportPage, ImportPreviewView,
+    ImportSpec, PreviewAdapter, name_is_legal, name_warning_text, open_import_dialog,
+    path_prompt_options,
+};
 pub use kpi::{KpiCell, KpiClick, KpiTone, kpi_strip, kpi_strip_skeleton, kpi_tone_color};
 pub use note::{
     FloatingPanelCtl, FloatingPanelHandlers, FloatingPanelState, MouseHandler, NoteField,

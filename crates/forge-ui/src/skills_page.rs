@@ -532,6 +532,7 @@ pub struct SkillsPage {
     view_tree: Entity<TreeState>,
     edit_tree_sync: Option<(Vec<String>, String)>,
     view_tree_sync: Option<(Vec<String>, String)>,
+    import_dialog: Option<Entity<widgets::ImportDialogState>>,
     _search_events: Subscription,
     _name_events: Subscription,
     _tree_events: Subscription,
@@ -552,6 +553,10 @@ impl EventEmitter<NavEvent> for SkillsPage {}
 
 impl EventEmitter<crate::shell_counts::ShellStatus> for SkillsPage {}
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "页面装配：输入实体、订阅与初始状态的声明逐一展开，拆分反而散落上下文"
+)]
 pub fn build<W: 'static>(
     window: &mut Window,
     cx: &mut Context<W>,
@@ -649,6 +654,7 @@ pub fn build<W: 'static>(
             view_tree,
             edit_tree_sync: None,
             view_tree_sync: None,
+            import_dialog: None,
             _search_events: search_events,
             _name_events: name_events,
             _tree_events: tree_events,
@@ -1257,6 +1263,78 @@ impl SkillsPage {
 
     fn confirm_delete(&mut self, name: String, agents: Vec<usize>, cx: &mut Context<Self>) {
         self.run_write(WriteJob::Delete { name, agents }, cx);
+    }
+
+    fn open_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.busy {
+            return;
+        }
+        let options = widgets::ImportDialogOptions {
+            page: widgets::ImportPage::Skills,
+            id_prefix: "skill-import",
+            title: "导入技能",
+            hint: "技能取子目录名 / 压缩包顶层目录名",
+            preview: catalog::import::preview_adapter(),
+        };
+        let state = widgets::ImportDialogState::new(options.clone(), window, cx);
+        self.import_dialog = Some(state.clone());
+        cx.notify();
+        let page = cx.entity().downgrade();
+        let on_confirm: widgets::ImportConfirm = std::sync::Arc::new(move |spec, _, cx| {
+            page.update(cx, |page, cx| page.run_import(spec, cx)).ok();
+        });
+        widgets::open_import_dialog(&options, state, on_confirm, window, cx);
+    }
+
+    fn run_import(&mut self, spec: widgets::ImportSpec, cx: &mut Context<Self>) {
+        if self.state.busy {
+            return;
+        }
+        self.state = self
+            .state
+            .clone()
+            .apply(SkillsEvent::SetBusy(true), &catalog::skills());
+        if let Some(dialog) = &self.import_dialog {
+            dialog.update(cx, |dialog, cx| dialog.set_busy(true, cx));
+        }
+        cx.notify();
+        let dialog = self.import_dialog.clone();
+        cx.spawn(async move |page, cx| {
+            let outcome = cx
+                .background_spawn(async move {
+                    catalog::import::run_blocking(CapabilityKind::Skill, &spec)
+                })
+                .await;
+            let _ = page.update_in(cx, |page, window, cx| {
+                page.state = page
+                    .state
+                    .clone()
+                    .apply(SkillsEvent::SetBusy(false), &catalog::skills());
+                let Some(dialog) = dialog else {
+                    return;
+                };
+                let attempted = dialog.read(cx).preview_name();
+                match outcome {
+                    Ok(imported) => {
+                        window.close_dialog(cx);
+                        page.import_dialog = None;
+                        window.push_notification(
+                            Notification::success(format!("已导入技能 {}", imported.name)),
+                            cx,
+                        );
+                    }
+                    Err(error) => dialog.update(cx, |dialog, cx| {
+                        dialog.set_busy(false, cx);
+                        dialog.set_error(
+                            Some(catalog::import::error_message(&error, attempted.as_deref())),
+                            cx,
+                        );
+                    }),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn run_write(&mut self, job: WriteJob, cx: &mut Context<Self>) {
@@ -2064,6 +2142,15 @@ impl Render for SkillsPage {
             h_flex()
                 .gap_2()
                 .child(search.into_any_element())
+                .child(
+                    Button::new("skill-import")
+                        .small()
+                        .label("导入")
+                        .disabled(busy || editing)
+                        .on_click(cx.listener(|page, _, window, cx| {
+                            page.open_import(window, cx);
+                        })),
+                )
                 .child(
                     Button::new("skill-new")
                         .small()

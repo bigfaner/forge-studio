@@ -303,6 +303,7 @@ pub struct ExpertsPage {
     panel_ctl: widgets::FloatingPanelCtl,
     panel_drag: Option<(f32, f32)>,
     panel_moved: f32,
+    import_dialog: Option<Entity<widgets::ImportDialogState>>,
     _search_events: Subscription,
     _name_events: Subscription,
     _source_events: Subscription,
@@ -393,6 +394,7 @@ pub fn build<W: 'static>(
             panel_ctl: widgets::FloatingPanelCtl::default(),
             panel_drag: None,
             panel_moved: 0.0,
+            import_dialog: None,
             _search_events: search_events,
             _name_events: name_events,
             _source_events: source_events,
@@ -882,6 +884,78 @@ impl ExpertsPage {
 
     fn confirm_delete(&mut self, name: String, agents: Vec<usize>, cx: &mut Context<Self>) {
         self.run_write(WriteJob::Delete { name, agents }, cx);
+    }
+
+    fn open_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.busy {
+            return;
+        }
+        let options = widgets::ImportDialogOptions {
+            page: widgets::ImportPage::Experts,
+            id_prefix: "expert-import",
+            title: "导入专家",
+            hint: "专家取其中唯一的 .md 文件名",
+            preview: catalog::import::preview_adapter(),
+        };
+        let state = widgets::ImportDialogState::new(options.clone(), window, cx);
+        self.import_dialog = Some(state.clone());
+        cx.notify();
+        let page = cx.entity().downgrade();
+        let on_confirm: widgets::ImportConfirm = std::sync::Arc::new(move |spec, _, cx| {
+            page.update(cx, |page, cx| page.run_import(spec, cx)).ok();
+        });
+        widgets::open_import_dialog(&options, state, on_confirm, window, cx);
+    }
+
+    fn run_import(&mut self, spec: widgets::ImportSpec, cx: &mut Context<Self>) {
+        if self.state.busy {
+            return;
+        }
+        self.state = self
+            .state
+            .clone()
+            .apply(ExpertsEvent::SetBusy(true), &catalog::experts());
+        if let Some(dialog) = &self.import_dialog {
+            dialog.update(cx, |dialog, cx| dialog.set_busy(true, cx));
+        }
+        cx.notify();
+        let dialog = self.import_dialog.clone();
+        cx.spawn(async move |page, cx| {
+            let outcome = cx
+                .background_spawn(async move {
+                    catalog::import::run_blocking(CapabilityKind::Expert, &spec)
+                })
+                .await;
+            let _ = page.update_in(cx, |page, window, cx| {
+                page.state = page
+                    .state
+                    .clone()
+                    .apply(ExpertsEvent::SetBusy(false), &catalog::experts());
+                let Some(dialog) = dialog else {
+                    return;
+                };
+                let attempted = dialog.read(cx).preview_name();
+                match outcome {
+                    Ok(imported) => {
+                        window.close_dialog(cx);
+                        page.import_dialog = None;
+                        window.push_notification(
+                            Notification::success(format!("已导入专家 {}", imported.name)),
+                            cx,
+                        );
+                    }
+                    Err(error) => dialog.update(cx, |dialog, cx| {
+                        dialog.set_busy(false, cx);
+                        dialog.set_error(
+                            Some(catalog::import::error_message(&error, attempted.as_deref())),
+                            cx,
+                        );
+                    }),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn run_write(&mut self, job: WriteJob, cx: &mut Context<Self>) {
@@ -1516,6 +1590,15 @@ impl Render for ExpertsPage {
             h_flex()
                 .gap_2()
                 .child(search.into_any_element())
+                .child(
+                    Button::new("expert-import")
+                        .small()
+                        .label("导入")
+                        .disabled(busy || editing)
+                        .on_click(cx.listener(|page, _, window, cx| {
+                            page.open_import(window, cx);
+                        })),
+                )
                 .child(
                     Button::new("expert-new")
                         .small()
