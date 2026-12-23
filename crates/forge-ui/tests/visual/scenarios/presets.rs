@@ -123,7 +123,12 @@ fn presets_fixture_scenario() -> Scenario {
     };
     scenario(
         "presets-alert-empty-fixtures",
-        vec![open_and_assert, wait_assertion, close],
+        vec![
+            open_and_assert,
+            wait_assertion,
+            Step::Snapshot("presets-fixtures"),
+            close,
+        ],
     )
 }
 

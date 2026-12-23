@@ -148,14 +148,23 @@ fn main() {
     assert_forge_home_is_temp_root();
     let only = std::env::var("FORGE_VISUAL_ONLY").ok();
     let guard_before = AssemblyCounts::capture();
-    let mut scenarios = scenarios::all();
     assert_assembly_is_side_effect_free(&guard_before);
-    if let Some(only) = only {
-        scenarios.retain(|scenario| scenario.name == only);
-    } else {
-        scenarios.retain(|scenario| !scenario.ignored);
-    }
+    let all = scenarios::all();
+    let startup_violations = harness::health_check(&harness::output_dir(), &all, &[], &[], None);
+    assert!(
+        startup_violations.is_empty(),
+        "走查健康度核对未通过：{}",
+        startup_violations.join("；")
+    );
+    let (scenarios, _) = all
+        .into_iter()
+        .partition::<Vec<_>, _>(|scenario| match &only {
+            Some(name) => scenario.name == name,
+            None => !scenario.ignored,
+        });
+    let executed: Vec<&'static str> = scenarios.iter().map(|scenario| scenario.name).collect();
     let out = harness::output_dir();
+    let run_started = std::time::SystemTime::now();
     harness::write_index(&out, &scenarios);
 
     gpui_kit::application()
@@ -170,6 +179,13 @@ fn main() {
                     if let Err(message) = harness::run(&scenario, &out, cx).await {
                         failures.push((scenario.name.to_owned(), message));
                     }
+                }
+                let all = scenarios::all();
+                let failed: Vec<String> = failures.iter().map(|(name, _)| name.clone()).collect();
+                for message in
+                    harness::health_check(&out, &all, &executed, &failed, Some(run_started))
+                {
+                    failures.push(("harness-health".to_owned(), message));
                 }
                 harness::write_failures(&out, &failures);
                 cx.update(|cx| cx.quit());

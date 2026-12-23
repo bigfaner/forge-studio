@@ -575,7 +575,6 @@ fn crumbs_scenario() -> Scenario {
                 slug: CRUMB_ROADMAP_SLUG.to_owned(),
             }]),
             expect_crumbs(&["概览", CRUMB_ROADMAP_SLUG], &[true, false]),
-            Step::Snapshot("shell-crumbs-jumped-back"),
         ],
     }
 }

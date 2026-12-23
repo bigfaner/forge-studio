@@ -206,7 +206,6 @@ pub(super) fn scenarios() -> Vec<Scenario> {
                 scroll_list("expert-list"),
                 Step::Snapshot("markdown-preview-list-scrolled"),
                 expect_list_bounded("expert-list", STUDIO_SIZE.height),
-                Step::Snapshot("markdown-preview-frontmatter-table"),
             ],
         ),
         scenario(

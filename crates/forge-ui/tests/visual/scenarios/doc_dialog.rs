@@ -306,7 +306,6 @@ fn doc_dialog_scenario() -> Scenario {
                 "点击路径应经可注入 opener 发出打开所属文件夹请求"
             );
         })),
-        Step::Snapshot("doc-path-request"),
     ]);
     Scenario {
         ignored: false,

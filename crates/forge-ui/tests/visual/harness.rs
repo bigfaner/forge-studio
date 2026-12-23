@@ -8,6 +8,7 @@ use gpui_kit::{
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta,
     ScrollEvent, Size, Window, point, px,
 };
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use forge_ui::{Studio, studio_window_options};
@@ -567,6 +568,9 @@ pub(crate) fn snapshot(
     let image = window
         .render_to_image()
         .expect("真实窗口 render_to_image 失败");
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    image.as_raw().hash(&mut hasher);
+    record_snapshot_hash(scenario, name, hasher.finish());
     let dir = out.join(scenario);
     std::fs::create_dir_all(&dir).expect("创建截图目录");
     let path = dir.join(format!("{name}.png"));
@@ -818,6 +822,7 @@ async fn sample(
 pub(crate) async fn run(scenario: &Scenario, out: &Path, cx: &mut AsyncApp) -> StepResult<()> {
     eprintln!("walkthrough scenario: {}", scenario.name);
     take_recorded_failures();
+    reset_snapshot_hashes();
     let (handle, studio) = open_studio(scenario.size, cx).await;
     handle
         .update(cx, |_, window, cx| frame(window, cx))
@@ -877,6 +882,132 @@ pub(crate) fn write_failures(out: &Path, failures: &[(String, String)]) {
     std::fs::write(out.join("failures.md"), body).expect("写入走查失败清单失败");
 }
 
+fn scenario_source_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("visual")
+        .join("scenarios")
+}
+
+fn scenario_list_source() -> PathBuf {
+    scenario_source_dir().join("mod.rs")
+}
+
+/// 场景清单宏里登记的模块名（scenario_modules!(…) 的实参列表）。
+pub(crate) fn scenario_modules_from_list(source: &str) -> Vec<&str> {
+    let Some(start) = source.find("scenario_modules!(") else {
+        return Vec::new();
+    };
+    let rest = &source[start..];
+    let Some(end) = rest.find(");") else {
+        return Vec::new();
+    };
+    rest[..end]
+        .split([',', '\n', '\r'])
+        .map(str::trim)
+        .filter(|token| !token.is_empty() && !token.contains("scenario_modules!"))
+        .collect()
+}
+
+fn count_scenario_source_files(dir: &Path) -> usize {
+    std::fs::read_dir(dir).map_or(0, |entries| {
+        entries
+            .flatten()
+            .filter(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                name.ends_with(".rs") && name != "mod.rs" && name != "support.rs"
+            })
+            .count()
+    })
+}
+
+/// 断言不可静态探测（probe! 闭包藏在 Act / Settle 里），机械兜底只抓最坏形态：
+/// 整个场景只有截图步骤——截图是证据不是断言。
+fn has_snapshot_only_steps(steps: &[Step]) -> bool {
+    !steps.is_empty() && steps.iter().all(|step| matches!(step, Step::Snapshot(_)))
+}
+
+pub(crate) fn list_count_violation(modules: usize, files: usize) -> Option<String> {
+    (modules != files).then(|| {
+        format!(
+            "场景清单不符：scenario_modules! 登记 {modules} 个模块，scenarios 目录有 {files} 个场景源文件——新走查面没进清单或有文件未登记"
+        )
+    })
+}
+
+fn stale_png_violations(
+    out: &Path,
+    scenario_names: &[&str],
+    run_started: std::time::SystemTime,
+) -> Vec<String> {
+    // NTFS 的 mtime 更新有 ~10ms 粗粒度，可能落后捕获时钟几毫秒，留 5s 容差。
+    let slack = std::time::Duration::from_secs(5);
+    scenario_names
+        .iter()
+        .filter_map(|name| {
+            let fresh = std::fs::read_dir(out.join(*name)).is_ok_and(|entries| {
+                entries.flatten().any(|entry| {
+                    let is_png = entry
+                        .path()
+                        .extension()
+                        .is_some_and(|extension| extension == "png");
+                    is_png
+                        && entry
+                            .metadata()
+                            .and_then(|metadata| metadata.modified())
+                            .is_ok_and(|modified| modified + slack >= run_started)
+                })
+            });
+            (!fresh).then(|| format!("场景 {name} 输出目录没有本轮新时间戳 PNG"))
+        })
+        .collect()
+}
+
+/// 走查健康度核对：清单模块数 = 场景源文件数、运行时场景名唯一且非空、
+/// 无纯截图场景、执行成功场景目录有本轮新 PNG。违反项即返回，调用方并入失败清单判红。
+/// `failed` 里的场景中止在本轮中途（本就没有完整截图），PNG 核对跳过它们。
+/// `run_started` 为 None 时（启动期 fail-fast）跳过 PNG 核对。
+pub(crate) fn health_check(
+    out: &Path,
+    all: &[Scenario],
+    executed: &[&str],
+    failed: &[String],
+    run_started: Option<std::time::SystemTime>,
+) -> Vec<String> {
+    let mut violations = Vec::new();
+    let list_source = std::fs::read_to_string(scenario_list_source()).unwrap_or_default();
+    let modules = scenario_modules_from_list(&list_source);
+    let files = count_scenario_source_files(&scenario_source_dir());
+    if let Some(violation) = list_count_violation(modules.len(), files) {
+        violations.push(violation);
+    }
+    let mut seen = std::collections::HashSet::new();
+    for scenario in all {
+        if scenario.name.is_empty() {
+            violations.push("存在空名场景".to_owned());
+        }
+        if !seen.insert(scenario.name) {
+            violations.push(format!("场景名重复：{}", scenario.name));
+        }
+        if has_snapshot_only_steps(&scenario.steps) {
+            violations.push(format!("场景 {} 只有截图步骤，没有任何断言", scenario.name));
+        }
+    }
+    if let Some(run_started) = run_started {
+        let succeeded: Vec<&str> = all
+            .iter()
+            .map(|scenario| scenario.name)
+            .filter(|name| executed.contains(name) && !failed.iter().any(|f| f == *name))
+            .collect();
+        violations.extend(stale_png_violations(out, &succeeded, run_started));
+    }
+    for line in &violations {
+        eprintln!("walkthrough health FAIL {line}");
+    }
+    violations
+}
+
 thread_local! {
     /// 本场景的探针失败槽。探针可能跑在场景自起的后台任务里，panic 会穿过窗口过程
     /// （不可展开栈）让整套 abort，所以只记失败，由 `run` 在场景末尾取出判红。
@@ -890,6 +1021,42 @@ pub(crate) fn record_failure(message: String) {
 
 fn take_recorded_failures() -> Vec<String> {
     RECORDED_FAILURES.with(|slot| std::mem::take(&mut *slot.borrow_mut()))
+}
+
+/// 同场景字节相同截图的检出台账：两次落图画面零变化即说明截图落在动画中间帧或
+/// 画面根本没动，这样的截图不能作证据。按场景分槽，`run` 开头清空。
+#[derive(Default)]
+struct SnapshotHashLedger {
+    seen: std::collections::HashMap<String, std::collections::HashMap<u64, String>>,
+}
+
+impl SnapshotHashLedger {
+    fn record(&mut self, scenario: &str, name: &str, hash: u64) -> Option<String> {
+        let slot = self.seen.entry(scenario.to_owned()).or_default();
+        if let Some(first) = slot.get(&hash) {
+            return Some(format!(
+                "截图 {name} 与 {first} 字节相同：两次落图画面无变化，疑似动画中间帧或陈旧帧"
+            ));
+        }
+        slot.insert(hash, name.to_owned());
+        None
+    }
+}
+
+thread_local! {
+    static SNAPSHOT_HASHES: std::cell::RefCell<SnapshotHashLedger> =
+        std::cell::RefCell::new(SnapshotHashLedger::default());
+}
+
+fn record_snapshot_hash(scenario: &str, name: &str, hash: u64) {
+    let duplicate = SNAPSHOT_HASHES.with(|ledger| ledger.borrow_mut().record(scenario, name, hash));
+    if let Some(message) = duplicate {
+        record_failure(message);
+    }
+}
+
+fn reset_snapshot_hashes() {
+    SNAPSHOT_HASHES.with(|ledger| *ledger.borrow_mut() = SnapshotHashLedger::default());
 }
 
 /// 场景自起的后台任务里用的断言：不 panic，记入本场景失败槽后继续。
@@ -938,3 +1105,37 @@ pub(crate) fn expect_pixel(window: &mut Window, cx: &mut App, at: Point<Pixels>,
 pub(crate) const VIEW_HEADER_PROBE: Point<Pixels> = point(px(700.), px(59.));
 
 pub(crate) const HEADER_BACKGROUND: Rgb = (0xff, 0xff, 0xff);
+
+#[test]
+fn snapshot_hash_ledger_flags_identical_bytes_within_scenario() {
+    let mut ledger = SnapshotHashLedger::default();
+    assert!(ledger.record("s", "first", 7).is_none());
+    let message = ledger
+        .record("s", "second", 7)
+        .expect("同场景同 hash 第二次落图应报警");
+    assert!(
+        message.contains("first") && message.contains("second"),
+        "报警应指出两张同字节截图的名字：{message}"
+    );
+    assert!(ledger.record("s", "third", 8).is_none());
+}
+
+#[test]
+fn snapshot_hash_ledger_isolates_scenarios() {
+    let mut ledger = SnapshotHashLedger::default();
+    assert!(ledger.record("a", "shot", 7).is_none());
+    assert!(ledger.record("b", "shot", 7).is_none());
+}
+
+#[test]
+fn scenario_modules_from_list_parses_macro_arguments() {
+    let source = "scenario_modules!(\n    titlebar,\n    shell,\n);";
+    assert_eq!(
+        scenario_modules_from_list(source),
+        vec!["titlebar", "shell"]
+    );
+    assert_eq!(
+        scenario_modules_from_list("fn all() {}"),
+        Vec::<&str>::new()
+    );
+}

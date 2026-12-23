@@ -293,3 +293,102 @@ fn rect_partially_offscreen_is_clamped_to_image() {
 fn hex_rgb_parses_svg_canvas_color() {
     assert_eq!(harness::hex_rgb("#f7f8fa"), (0xf7, 0xf8, 0xfa));
 }
+
+// ---- harness::health_check 健康度核对自测（harness 同时被 visual_walkthrough
+// 复用，libtest 单测只能挂在本目标）----
+
+#[expect(
+    clippy::expect_used,
+    reason = "单测夹具装配失败应立即 panic 暴露，而非静默降级"
+)]
+fn health_fixture_dir(tag: &str) -> std::path::PathBuf {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("系统时钟早于 UNIX_EPOCH")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("forge-harness-health-{tag}-{stamp}"));
+    std::fs::create_dir_all(&dir).expect("创建健康度核对夹具目录");
+    dir
+}
+
+fn snapshot_only_scenario(name: &'static str) -> harness::Scenario {
+    harness::Scenario {
+        name,
+        size: Size {
+            width: px(100.),
+            height: px(100.),
+        },
+        steps: vec![harness::Step::Snapshot("shot")],
+        ignored: false,
+    }
+}
+
+#[test]
+fn health_check_reds_on_snapshot_only_scenario() {
+    let out = health_fixture_dir("bare");
+    let violations = harness::health_check(&out, &[snapshot_only_scenario("bare")], &[], &[], None);
+    assert!(
+        violations
+            .iter()
+            .any(|line| line.contains("只有截图步骤，没有任何断言")),
+        "纯截图场景应记违规：{violations:?}"
+    );
+    assert!(
+        harness::list_count_violation(26, 0)
+            .is_some_and(|violation| violation.contains("场景清单不符"))
+    );
+    assert!(harness::list_count_violation(26, 26).is_none());
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
+fn health_check_reds_on_duplicate_or_empty_scenario_name() {
+    let out = health_fixture_dir("names");
+    let scenarios = [
+        snapshot_only_scenario("dup"),
+        snapshot_only_scenario("dup"),
+        snapshot_only_scenario(""),
+    ];
+    let violations = harness::health_check(&out, &scenarios, &[], &[], None);
+    assert!(
+        violations.iter().any(|line| line.contains("场景名重复")),
+        "重名场景应记违规：{violations:?}"
+    );
+    assert!(
+        violations.iter().any(|line| line.contains("空名场景")),
+        "空名场景应记违规：{violations:?}"
+    );
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
+fn health_check_reds_on_stale_png_and_passes_on_fresh() {
+    let out = health_fixture_dir("png");
+    let run_started = std::time::SystemTime::now();
+    let violations = harness::health_check(
+        &out,
+        &[snapshot_only_scenario("png-check")],
+        &["png-check"],
+        &[],
+        Some(run_started),
+    );
+    assert!(
+        violations.iter().any(|line| line.contains("PNG")),
+        "无输出目录应记 PNG 违规：{violations:?}"
+    );
+    let dir = out.join("png-check");
+    std::fs::create_dir_all(&dir).expect("创建场景输出目录");
+    std::fs::write(dir.join("shot.png"), b"png").expect("写本轮 PNG");
+    let violations = harness::health_check(
+        &out,
+        &[snapshot_only_scenario("png-check")],
+        &["png-check"],
+        &[],
+        Some(run_started),
+    );
+    assert!(
+        violations.iter().all(|line| !line.contains("PNG")),
+        "本轮新 PNG 不应记违规：{violations:?}"
+    );
+    let _ = std::fs::remove_dir_all(&out);
+}

@@ -161,7 +161,8 @@ fn assert_pager_page(
     cx: &mut App,
     page: usize,
     offset: u64,
-    shot: &'static str,
+    // 翻回已截过图的页面时画面与既有截图字节相同，传 None 只留状态断言。
+    shot: Option<&'static str>,
 ) {
     frame(window, cx);
     assert_eq!(view.read(cx).pager.page, page, "应在第 {page} 页");
@@ -170,7 +171,9 @@ fn assert_pager_page(
         offset,
         "第 {page} 页 offset 应为 {offset}"
     );
-    snapshot(window, cx, &output_dir(), "list-cap", shot);
+    if let Some(shot) = shot {
+        snapshot(window, cx, &output_dir(), "list-cap", shot);
+    }
 }
 
 async fn open_list_cap_window(
@@ -214,7 +217,7 @@ async fn run_list_cap(cx: &mut AsyncApp) {
         .expect("点击下一页失败");
     handle
         .update(cx, |_, window, cx| {
-            assert_pager_page(window, &view, cx, 2, 10, "list-cap-page2");
+            assert_pager_page(window, &view, cx, 2, 10, Some("list-cap-page2"));
         })
         .expect("下一页状态断言失败");
 
@@ -232,7 +235,7 @@ async fn run_list_cap(cx: &mut AsyncApp) {
         .expect("末页禁用断言失败");
     handle
         .update(cx, |_, window, cx| {
-            assert_pager_page(window, &view, cx, 1, 0, "list-cap-back");
+            assert_pager_page(window, &view, cx, 1, 0, None);
         })
         .expect("上一页状态断言失败");
 
