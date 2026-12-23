@@ -5,6 +5,8 @@
 mod compare;
 #[expect(
     dead_code,
+    unused_macros,
+    unused_imports,
     reason = "harness 同时被 visual_walkthrough 目标完整复用，本目标只需采样函数"
 )]
 #[path = "visual/harness.rs"]

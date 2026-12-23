@@ -323,7 +323,7 @@ fn theme_components_scenario() -> Scenario {
                                                 }
                                             }
                                         }
-                                        assert!(
+                                        crate::harness::probe!(
                                             ink_max_y > ink_min_y,
                                             "悬浮提示墨底未渲染"
                                         );
@@ -333,7 +333,7 @@ fn theme_components_scenario() -> Scenario {
                                         )]
                                         let height_px =
                                             (ink_max_y - ink_min_y + 1) as f32 / scale;
-                                        assert!(
+                                        crate::harness::probe!(
                                             (12. ..=26.).contains(&height_px),
                                             "墨底白字 12px 提示高度应紧凑，实际 {height_px}"
                                         );
@@ -348,7 +348,7 @@ fn theme_components_scenario() -> Scenario {
                                                 }
                                             }
                                         }
-                                        assert!(
+                                        crate::harness::probe!(
                                             white_text,
                                             "悬浮提示应为白字（墨底 {ink_min_x}..{ink_max_x},{ink_min_y}..{ink_max_y}）"
                                         );

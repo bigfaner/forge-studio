@@ -333,33 +333,33 @@ fn history_card_scenario() -> Scenario {
                                 find_last(window, &id).is_some()
                             };
                             for ix in 0..4 {
-                                assert!(
+                                crate::harness::probe!(
                                     present(format!("history-row-{ix}")),
                                     "修订行 {ix} 应在场"
                                 );
-                                assert!(
+                                crate::harness::probe!(
                                     present(format!("history-time-{ix}")),
                                     "时间 {ix} 应在场"
                                 );
-                                assert!(
+                                crate::harness::probe!(
                                     present(format!("history-actor-{ix}")),
                                     "操作者 {ix} 应在场"
                                 );
                             }
-                            assert!(present("history-count".into()), "条数计数应在场");
-                            assert!(present("history-from-0".into()), "from pill 应在场");
-                            assert!(present("history-to-0".into()), "to pill 应在场");
-                            assert!(
+                            crate::harness::probe!(present("history-count".into()), "条数计数应在场");
+                            crate::harness::probe!(present("history-from-0".into()), "from pill 应在场");
+                            crate::harness::probe!(present("history-to-0".into()), "to pill 应在场");
+                            crate::harness::probe!(
                                 present("history-verdict-1".into()),
                                 "复核 passed pill 应在场"
                             );
-                            assert!(
+                            crate::harness::probe!(
                                 present("history-verdict-2".into()),
                                 "复核 failed pill 应在场"
                             );
-                            assert!(present("history-note-0".into()), "备注行应在场");
-                            assert!(present("history-note-2".into()), "复核退回备注应在场");
-                            assert!(
+                            crate::harness::probe!(present("history-note-0".into()), "备注行应在场");
+                            crate::harness::probe!(present("history-note-2".into()), "复核退回备注应在场");
+                            crate::harness::probe!(
                                 window
                                     .try_find(ElementId::from("history-note-1"))
                                     .is_none(),

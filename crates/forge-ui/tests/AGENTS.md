@@ -17,7 +17,9 @@
 
 - 单场景：`FORGE_VISUAL_ONLY=<场景名>`，开发迭代只用它。
 - 全量：不带 `FORGE_VISUAL_ONLY`，按清单顺序执行。
-- 结果在 `FORGE_VISUAL_OUT` 目录：每个场景一个子目录（PNG + `*.bounds.json`），根下 `index.md` 列出全部场景。
+- 结果在 `FORGE_VISUAL_OUT` 目录：每个场景一个子目录（PNG + `*.bounds.json`），根下 `index.md` 列出全部场景；有场景失败时根下另有 `failures.md`（场景 → 失败步骤与原因），退出码为 1。
+- 单场景失败不中断全量：断言 panic 在步骤内就地接住记为该场景 FAIL；`expect_pixel` 与后台任务里的断言只记失败不 panic。
+- 跑在预置库上（如真实库的只读拷贝）：`FORGE_VISUAL_PRESEEDED_HOME=<绝对路径>` 指向一个已含 `db/forge/forge.db` 的 FORGE_HOME，用后保留；断言按夹具库写的场景在预置库上会红，目的是出图与看图，不是求绿。
 
 ## 如何编写
 
@@ -25,6 +27,7 @@
 - 入口统一为 `pub(super) fn scenarios() -> Vec<Scenario>`，场景用 `scenario(name, size, steps)` 构造。
 - 步骤顺序：`Act` → `Settle` → `ExpectState` / `ProbePixel` / `ExpectWidth` → `Snapshot`。
 - 点击锚定元素：`click(control, id("…"))` / `nav` / `segment`，不写像素坐标；`ProbePixel` 只用于取色断言。
+- 场景自起的后台任务（`cx.spawn`）里不写 `assert!` / `assert_eq!`，用 `harness::probe!` / `harness::probe_eq!`：后台任务里的 panic 会穿过窗口过程让整套走查 abort。
 - 等待收敛：`settle_stable(element)` 或 `settle_when(describe, 条件)`，条件必须读真实状态；超时 2 秒即失败。
 - 页面状态经 `support` 的 `skills_state` / `experts_state` / `integration_state` 等读取，断言写成模块内的 `expect_*` 函数。
 - 共享辅助：被两个及以上模块引用才移入 `support.rs`，否则留在模块内。

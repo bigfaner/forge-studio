@@ -45,7 +45,7 @@ fn dag_scale_scenario() -> crate::harness::Scenario {
                         .into_iter()
                         .flatten()
                         .collect();
-                    assert!(
+                    crate::harness::probe!(
                         cards.len() > NODE_BATCH,
                         "DAG scale 节点数应超出列窗口上限：{} ≤ {NODE_BATCH}",
                         cards.len()
@@ -56,7 +56,7 @@ fn dag_scale_scenario() -> crate::harness::Scenario {
                     let window = open_wire_window(model, cx).await;
                     let first_frame = window.render_count(cx);
                     let first_frame_elapsed = frame_started.elapsed();
-                    assert!(
+                    crate::harness::probe!(
                         first_frame <= NODE_BATCH,
                         "首帧渲染节点数应 ≤ 列窗口上限：{first_frame} > {NODE_BATCH}"
                     );
@@ -179,7 +179,7 @@ fn ledger_scale_scenario() -> crate::harness::Scenario {
                     let env = fixtures::FixtureEnv::create();
                     fixtures::scale::fx_scale_real(&env);
                     let bugs = fixtures::bugs_of(&env, FIX_PROJECT_KEY);
-                    assert!(
+                    crate::harness::probe!(
                         bugs.total >= 400,
                         "台账 scale 行数应达规模阈值：{} < 400",
                         bugs.total

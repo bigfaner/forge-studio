@@ -85,18 +85,24 @@ fn assert_forge_home_is_temp_root() {
     reason = "父进程以子进程退出码结束走查，测试入口无其他返回路径"
 )]
 fn run_isolated() -> ! {
-    let temp_home = TempForgeHome::create();
+    // FORGE_VISUAL_PRESEEDED_HOME：调用方预置好的 FORGE_HOME（如真实库的只读拷贝），用后保留。
+    let preset = std::env::var_os("FORGE_VISUAL_PRESEEDED_HOME").map(PathBuf::from);
+    let temp_home = preset
+        .clone()
+        .unwrap_or_else(|| TempForgeHome::create().path);
     let exe = std::env::current_exe().expect("定位测试可执行文件");
     let status = std::process::Command::new(exe)
         .arg("--run")
         .env(ISOLATION_MARKER, "1")
-        .env(WALKTHROUGH_HOME_MARKER, &temp_home.path)
-        .env("FORGE_HOME", &temp_home.path)
-        .env("USERPROFILE", &temp_home.path)
-        .env("HOME", &temp_home.path)
+        .env(WALKTHROUGH_HOME_MARKER, &temp_home)
+        .env("FORGE_HOME", &temp_home)
+        .env("USERPROFILE", &temp_home)
+        .env("HOME", &temp_home)
         .status()
         .expect("启动隔离走查子进程");
-    let _ = std::fs::remove_dir_all(&temp_home.path);
+    if preset.is_none() {
+        let _ = std::fs::remove_dir_all(&temp_home);
+    }
     std::process::exit(status.code().unwrap_or(1));
 }
 
@@ -113,6 +119,19 @@ fn reject_debug_walkthrough() {
 
 #[cfg(not(debug_assertions))]
 fn reject_debug_walkthrough() {}
+
+#[expect(
+    clippy::exit,
+    clippy::print_stderr,
+    reason = "走查循环结束后进程无其它返回路径，失败须体现在退出码与 stderr"
+)]
+fn exit_with_failures(count: usize) {
+    if count > 0 {
+        eprintln!("walkthrough: {count} 个场景失败，见 failures.md");
+        std::process::exit(1);
+    }
+}
+
 fn main() {
     let run_requested = std::env::args().any(|arg| arg == "--run");
     if !run_requested {
@@ -128,8 +147,9 @@ fn main() {
     }
     assert_forge_home_is_temp_root();
     let only = std::env::var("FORGE_VISUAL_ONLY").ok();
+    let guard_before = AssemblyCounts::capture();
     let mut scenarios = scenarios::all();
-    assert_assembly_is_side_effect_free(&scenarios);
+    assert_assembly_is_side_effect_free(&guard_before);
     if let Some(only) = only {
         scenarios.retain(|scenario| scenario.name == only);
     } else {
@@ -145,13 +165,53 @@ fn main() {
             gpui_kit::init(cx);
             forge_ui::apply_studio_theme(cx);
             cx.spawn(async move |cx| {
+                let mut failures = Vec::new();
                 for scenario in scenarios {
-                    harness::run(&scenario, &out, cx).await;
+                    if let Err(message) = harness::run(&scenario, &out, cx).await {
+                        failures.push((scenario.name.to_owned(), message));
+                    }
                 }
+                harness::write_failures(&out, &failures);
                 cx.update(|cx| cx.quit());
+                exit_with_failures(failures.len());
             })
             .detach();
         });
+}
+
+struct AssemblyCounts {
+    dispatch_events: i64,
+    roadmaps: Vec<String>,
+    specs: Vec<String>,
+}
+
+impl AssemblyCounts {
+    #[expect(
+        clippy::expect_used,
+        reason = "装配守卫开库失败即走查装配错误，立即 panic 暴露而非静默放行"
+    )]
+    fn capture() -> Self {
+        let home = forge_ui::catalog::forge_home();
+        let conn = forge_compose::open_forge_db(&home, &WallClock).expect("装配守卫开库失败");
+        let guard = conn.lock().expect("连接锁");
+        let dispatch_events: i64 = guard
+            .query_row("SELECT COUNT(*) FROM dispatch_events", [], |row| row.get(0))
+            .expect("装配守卫计数查询失败");
+        let slugs = |table: &str| -> Vec<String> {
+            guard
+                .prepare(&format!("SELECT slug FROM {table} ORDER BY slug"))
+                .expect("装配守卫查询准备失败")
+                .query_map([], |row| row.get(0))
+                .expect("装配守卫行查询失败")
+                .collect::<Result<_, _>>()
+                .expect("装配守卫行读取失败")
+        };
+        Self {
+            dispatch_events,
+            roadmaps: slugs("spec_roadmaps"),
+            specs: slugs("spec_specs"),
+        }
+    }
 }
 
 /// 装配零派发守卫：`scenarios::all()` 在 FORGE_VISUAL_ONLY 过滤之前执行，
@@ -162,33 +222,26 @@ fn main() {
 /// 装配期播种会串进先执行场景的左树读面（sd/ov 夹具挤占 tree-rail
 /// 树区高度致 settle 不收敛）。project_projects 不在守卫面：项目弹层清单随壳启动
 /// 装配，挂载后补种不进清单，走查项目行必须在装配期预置。
-#[expect(
-    clippy::expect_used,
-    reason = "装配守卫失败即走查装配错误，立即 panic 暴露而非静默放行"
-)]
-fn assert_assembly_is_side_effect_free(built: &[harness::Scenario]) {
+fn assert_assembly_is_side_effect_free(before: &AssemblyCounts) {
     assert!(
-        built.iter().any(|scenario| scenario.name == "shell-rail"),
+        scenarios::all()
+            .iter()
+            .any(|scenario| scenario.name == "shell-rail"),
         "场景清单应含 shell-rail：装配真实发生才有守卫意义"
     );
-    let home = forge_ui::catalog::forge_home();
-    let conn = forge_compose::open_forge_db(&home, &WallClock).expect("装配守卫开库失败");
-    let guard = conn.lock().expect("连接锁");
-    let rows: i64 = guard
-        .query_row("SELECT COUNT(*) FROM dispatch_events", [], |row| row.get(0))
-        .expect("装配守卫计数查询失败");
-    assert_eq!(rows, 0, "场景装配不得写 attempt 流：dispatch_events 应为空");
-    for table in ["spec_roadmaps", "spec_specs"] {
-        let seeded: Vec<String> = guard
-            .prepare(&format!("SELECT slug FROM {table}"))
-            .expect("装配守卫查询准备失败")
-            .query_map([], |row| row.get(0))
-            .expect("装配守卫行查询失败")
-            .collect::<Result<_, _>>()
-            .expect("装配守卫行读取失败");
+    let after = AssemblyCounts::capture();
+    assert_eq!(
+        after.dispatch_events, before.dispatch_events,
+        "场景装配不得写 attempt 流：dispatch_events 前后应相等"
+    );
+    for (table, before, after) in [
+        ("spec_roadmaps", &before.roadmaps, &after.roadmaps),
+        ("spec_specs", &before.specs, &after.specs),
+    ] {
+        let seeded: Vec<&String> = after.iter().filter(|slug| !before.contains(slug)).collect();
         assert!(
             seeded.is_empty(),
-            "场景装配不得播种业务行：{table} 已有 {seeded:?}，夹具一律进 Step::Act"
+            "场景装配不得播种业务行：{table} 新增 {seeded:?}，夹具一律进 Step::Act"
         );
     }
 }

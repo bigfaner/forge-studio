@@ -698,10 +698,37 @@ async fn open_studio(
     (handle, studio)
 }
 
-async fn apply_resize(handle: gpui_kit::AnyWindowHandle, size: Size<Pixels>, cx: &mut AsyncApp) {
+/// 单步失败：断言 panic 被就地接住后的文案，带步骤上下文。
+pub(crate) type StepResult<T> = Result<T, String>;
+
+/// 断言 panic 不得穿出 GPUI 帧（不可展开栈，穿出即整套 abort）：在闭包内接住转成 Err。
+fn caught<T>(step: &str, f: impl FnOnce() -> T) -> StepResult<T> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(value) => Ok(value),
+        Err(payload) => {
+            let detail = payload
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+                .unwrap_or_else(|| "非字符串 panic".to_owned());
+            Err(format!("{step}：{detail}"))
+        }
+    }
+}
+
+fn window_lost(step: &str, error: impl std::fmt::Display) -> String {
+    format!("{step}：窗口失效（{error}）")
+}
+
+async fn apply_resize(
+    handle: gpui_kit::AnyWindowHandle,
+    size: Size<Pixels>,
+    cx: &mut AsyncApp,
+) -> StepResult<()> {
+    const STEP: &str = "窗口 resize";
     handle
         .update(cx, |_, window, _| window.resize(size))
-        .expect("窗口 resize 失败");
+        .map_err(|e| window_lost(STEP, e))?;
     for _ in 0..50 {
         cx.background_executor()
             .timer(std::time::Duration::from_millis(20))
@@ -711,20 +738,20 @@ async fn apply_resize(handle: gpui_kit::AnyWindowHandle, size: Size<Pixels>, cx:
                 window.bounds_changed(cx);
                 window.viewport_size() == size
             })
-            .expect("等待窗口 resize 失败");
+            .map_err(|e| window_lost(STEP, e))?;
         if settled {
             handle
-                .update(cx, |_, window, cx| frame(window, cx))
-                .expect("resize 后重绘失败");
-            return;
+                .update(cx, |_, window, cx| caught(STEP, || frame(window, cx)))
+                .map_err(|e| window_lost(STEP, e))??;
+            return Ok(());
         }
     }
-    panic!(
-        "窗口 resize 未在期限内生效：请求 {size:?}，实际 viewport {:?}",
+    Err(format!(
+        "{STEP}：未在期限内生效，请求 {size:?}，实际 viewport {:?}",
         handle
             .update(cx, |_, window, _| window.viewport_size())
             .unwrap_or_default()
-    );
+    ))
 }
 
 const SETTLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
@@ -736,22 +763,25 @@ async fn settle(
     describe: &str,
     until: &Wait,
     cx: &mut AsyncApp,
-) {
+) -> StepResult<()> {
     let deadline = std::time::Instant::now() + SETTLE_TIMEOUT;
     loop {
         let settled = handle
             .update(cx, |_, window, cx| {
-                frame(window, cx);
-                until(studio.read(cx), window, cx)
+                caught(&format!("等待「{describe}」"), || {
+                    frame(window, cx);
+                    until(studio.read(cx), window, cx)
+                })
             })
-            .expect("等待状态收敛期间窗口失效");
+            .map_err(|e| window_lost(&format!("等待「{describe}」"), e))??;
         if settled {
-            return;
+            return Ok(());
         }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "等待 {describe} 超过 {SETTLE_TIMEOUT:?} 仍未收敛"
-        );
+        if std::time::Instant::now() >= deadline {
+            return Err(format!(
+                "等待「{describe}」超过 {SETTLE_TIMEOUT:?} 仍未收敛"
+            ));
+        }
         cx.background_executor().timer(SETTLE_POLL).await;
     }
 }
@@ -761,69 +791,148 @@ async fn sample(
     describe: &str,
     until: &Sample,
     cx: &mut AsyncApp,
-) {
+) -> StepResult<()> {
     let deadline = std::time::Instant::now() + SETTLE_TIMEOUT;
     loop {
         let settled = handle
             .update(cx, |_, window, cx| {
-                frame(window, cx);
-                until(window, cx)
+                caught(&format!("采样「{describe}」"), || {
+                    frame(window, cx);
+                    until(window, cx)
+                })
             })
-            .expect("像素采样期间窗口失效");
+            .map_err(|e| window_lost(&format!("采样「{describe}」"), e))??;
         if settled {
-            return;
+            return Ok(());
         }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "等待 {describe} 超过 {SETTLE_TIMEOUT:?} 仍未收敛"
-        );
+        if std::time::Instant::now() >= deadline {
+            return Err(format!(
+                "采样「{describe}」超过 {SETTLE_TIMEOUT:?} 仍未收敛"
+            ));
+        }
         cx.background_executor().timer(SETTLE_POLL).await;
     }
 }
 
-pub(crate) async fn run(scenario: &Scenario, out: &Path, cx: &mut AsyncApp) {
+/// 一个场景从头跑到尾；任一步失败即关窗返回 Err，不影响后续场景。
+pub(crate) async fn run(scenario: &Scenario, out: &Path, cx: &mut AsyncApp) -> StepResult<()> {
     eprintln!("walkthrough scenario: {}", scenario.name);
+    take_recorded_failures();
     let (handle, studio) = open_studio(scenario.size, cx).await;
     handle
         .update(cx, |_, window, cx| frame(window, cx))
-        .expect("首帧绘制失败");
-    for step in &scenario.steps {
-        match step {
-            Step::Resize { size } => apply_resize(handle, *size, cx).await,
-            Step::Settle { describe, until } => {
-                settle(handle, &studio, describe, until, cx).await;
-            }
-            Step::SampleUntil { describe, until } => {
-                sample(handle, describe, until, cx).await;
-            }
-            _ => {
-                handle
-                    .update(cx, |_, window, cx| {
-                        apply_step(step, &studio, out, scenario.name, window, cx);
+        .map_err(|e| window_lost("首帧绘制", e))?;
+    let outcome = run_steps(scenario, &handle, &studio, out, cx).await;
+    let _ = handle.update(cx, |_, window, _| window.remove_window());
+    let mut failures = take_recorded_failures();
+    if let Err(message) = outcome {
+        failures.insert(0, message);
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("；"))
+    }
+}
+
+async fn run_steps(
+    scenario: &Scenario,
+    handle: &gpui_kit::AnyWindowHandle,
+    studio: &gpui_kit::Entity<Studio>,
+    out: &Path,
+    cx: &mut AsyncApp,
+) -> StepResult<()> {
+    for (index, step) in scenario.steps.iter().enumerate() {
+        let what = format!("{} 第 {} 步", scenario.name, index + 1);
+        let outcome = match step {
+            Step::Resize { size } => apply_resize(*handle, *size, cx).await,
+            Step::Settle { describe, until } => settle(*handle, studio, describe, until, cx).await,
+            Step::SampleUntil { describe, until } => sample(*handle, describe, until, cx).await,
+            _ => handle
+                .update(cx, |_, window, cx| {
+                    caught(&what, || {
+                        apply_step(step, studio, out, scenario.name, window, cx);
                     })
-                    .expect("执行走查步骤失败");
-            }
+                })
+                .map_err(|e| window_lost(&what, e))
+                .and_then(|inner| inner),
+        };
+        outcome.map_err(|message| format!("{what}：{message}"))?;
+    }
+    Ok(())
+}
+
+/// 失败清单落盘，全量走查结束后据此判红；没有失败时不写文件。
+pub(crate) fn write_failures(out: &Path, failures: &[(String, String)]) {
+    if failures.is_empty() {
+        return;
+    }
+    let mut body = String::from("# 失败场景\n\n");
+    {
+        use std::fmt::Write as _;
+        for (scenario, message) in failures {
+            writeln!(body, "- {scenario}：{message}").expect("String 写入不会失败");
         }
     }
-    handle
-        .update(cx, |_, window, _| window.remove_window())
-        .expect("关闭走查窗口失败");
+    std::fs::write(out.join("failures.md"), body).expect("写入走查失败清单失败");
 }
+
+thread_local! {
+    /// 本场景的探针失败槽。探针可能跑在场景自起的后台任务里，panic 会穿过窗口过程
+    /// （不可展开栈）让整套 abort，所以只记失败，由 `run` 在场景末尾取出判红。
+    static RECORDED_FAILURES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn record_failure(message: String) {
+    eprintln!("walkthrough probe FAIL {message}");
+    RECORDED_FAILURES.with(|slot| slot.borrow_mut().push(message));
+}
+
+fn take_recorded_failures() -> Vec<String> {
+    RECORDED_FAILURES.with(|slot| std::mem::take(&mut *slot.borrow_mut()))
+}
+
+/// 场景自起的后台任务里用的断言：不 panic，记入本场景失败槽后继续。
+/// 后台任务里的 panic 会穿过窗口过程（不可展开栈）让整套走查 abort。
+macro_rules! probe {
+    ($cond:expr $(, $arg:expr)* $(,)?) => {
+        if !($cond) {
+            $crate::harness::record_failure(format!($($arg),*));
+        }
+    };
+}
+
+/// 同 `probe!`，保留 `assert_eq!` 的左右值与文案。
+macro_rules! probe_eq {
+    ($left:expr, $right:expr $(, $arg:expr)* $(,)?) => {
+        match (&$left, &$right) {
+            (left, right) if left == right => {}
+            (left, right) => $crate::harness::record_failure(format!(
+                "assertion `left == right` failed: {} (left: {left:?}, right: {right:?})",
+                format!($($arg),*)
+            )),
+        }
+    };
+}
+
+pub(crate) use {probe, probe_eq};
 
 pub(crate) fn expect_pixel(window: &mut Window, cx: &mut App, at: Point<Pixels>, expected: Rgb) {
     frame(window, cx);
-    let image = window
-        .render_to_image()
-        .expect("像素探针 render_to_image 失败");
-    let pixel = image.get_pixel(
-        probe_point(&image, window.viewport_size(), at).0,
-        probe_point(&image, window.viewport_size(), at).1,
-    );
-    assert!(
-        color_near(*pixel, expected),
-        "像素探针 {at:?} 期望 {expected:?} 实测 {:?}",
-        pixel.0
-    );
+    let image = match window.render_to_image() {
+        Ok(image) => image,
+        Err(error) => {
+            return record_failure(format!("像素探针 {at:?} render_to_image 失败：{error}"));
+        }
+    };
+    let (x, y) = probe_point(&image, window.viewport_size(), at);
+    let pixel = image.get_pixel(x, y);
+    if !color_near(*pixel, expected) {
+        record_failure(format!(
+            "像素探针 {at:?} 期望 {expected:?} 实测 {:?}",
+            pixel.0
+        ));
+    }
 }
 
 pub(crate) const VIEW_HEADER_PROBE: Point<Pixels> = point(px(700.), px(59.));

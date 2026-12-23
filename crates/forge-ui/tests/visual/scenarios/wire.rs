@@ -345,16 +345,16 @@ fn wire_canvas_scenario() -> crate::harness::Scenario {
 
                     let expand_window = open_wire_window(window_model(45), cx).await;
                     let first_frame = expand_window.render_count(cx);
-                    assert_eq!(
+                    crate::harness::probe_eq!(
                         first_frame, NODE_BATCH,
                         "首帧渲染节点数应为列窗口上限 20，实际 {first_frame}"
                     );
                     expand_window.snap(cx, "wire-canvas", "wire-canvas-window");
                     expand_window.click_more(cx);
-                    assert_eq!(expand_window.render_count(cx), 40, "展开更多第一批放量 20");
+                    crate::harness::probe_eq!(expand_window.render_count(cx), 40, "展开更多第一批放量 20");
                     expand_window.click_more(cx);
                     let expanded = expand_window.render_count(cx);
-                    assert_eq!(expanded, 45, "第二批放量后渲染全量 45 个节点");
+                    crate::harness::probe_eq!(expanded, 45, "第二批放量后渲染全量 45 个节点");
                     expand_window.snap(cx, "wire-canvas", "wire-canvas-window-expanded");
                     expand_window.close(cx);
 
@@ -437,7 +437,7 @@ fn wire_scale_scenario() -> crate::harness::Scenario {
                     let env = fixtures::FixtureEnv::create();
                     let build = fixtures::scale::fx_scale_real(&env);
                     let cards = tasks_of(&env, "scale-tasks-0");
-                    assert!(
+                    crate::harness::probe!(
                         cards.len() > NODE_BATCH,
                         "scale 容器任务数应超出列窗口上限：{} ≤ {NODE_BATCH}",
                         cards.len()
@@ -449,7 +449,7 @@ fn wire_scale_scenario() -> crate::harness::Scenario {
                     let window = open_wire_window(model, cx).await;
                     let first_frame = window.render_count(cx);
                     let first_frame_elapsed = frame_started.elapsed();
-                    assert!(
+                    crate::harness::probe!(
                         first_frame <= NODE_BATCH,
                         "首帧渲染节点数应 ≤ 列窗口上限：{first_frame} > {NODE_BATCH}"
                     );
@@ -460,7 +460,7 @@ fn wire_scale_scenario() -> crate::harness::Scenario {
                         clicks += 1;
                     }
                     let total = window.render_count(cx);
-                    assert_eq!(
+                    crate::harness::probe_eq!(
                         total,
                         cards.len(),
                         "逐批展开后渲染节点数 = 容器任务数：{total}（{clicks} 次展开）"
@@ -547,15 +547,15 @@ fn wire_card_layout_scenario() -> crate::harness::Scenario {
                             // kit 组件录制，node_card 纯 div 文本不进 page_text）。
                             let ev_empty = window.find(eid("node-ac-3-ev")).bounds();
                             let ev_full = window.find(eid("node-ac-4-ev")).bounds();
-                            assert!(
+                            crate::harness::probe!(
                                 ev_empty.size.width > px(0.) && ev_empty.size.height > px(0.),
                                 "无证据 AC 卡次行「暂无证据」应为非空盒"
                             );
-                            assert!(
+                            crate::harness::probe!(
                                 ev_full.size.width > px(0.) && ev_full.size.height > px(0.),
                                 "有证据 AC 卡摘要行应为非空盒"
                             );
-                            assert!(
+                            crate::harness::probe!(
                                 ev_empty.origin.y >= text.origin.y + text.size.height,
                                 "证据摘要行应在编号 + 正文首行之下"
                             );
