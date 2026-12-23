@@ -9,7 +9,7 @@ use forge_project::service::{
     BugOutcome, BugService, BugStatsInput, ListBugsInput, ResolveBugInput,
 };
 use support::write_fixtures::{
-    FX_PROJECT, fx_bug_revisions, fx_bug_states, fx_bug_types_20, fx_record_input,
+    FX_PROJECT, fx_bug_revisions, fx_bug_states, fx_bug_types_20, fx_bugs_n, fx_record_input,
     fx_recurrence_chain, fx_session, open_service,
 };
 
@@ -271,6 +271,65 @@ fn list_bugs_recurrence_only_splits_chains_by_full_edge_count() {
         .filter(|c| c.row.recurrence_of.is_none())
         .count();
     assert_eq!(without_parent, 26);
+}
+
+#[test]
+fn list_bugs_limit_defaults_to_30_adjustable_and_converges_to_bounds() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let service = open_service(dir.path());
+    fx_bugs_n(&service, 105);
+
+    let default_page = service.list_bugs(&list_input(&[])).expect("list");
+    assert_eq!(default_page.total, 105);
+    assert_eq!(
+        default_page.cards.len(),
+        30,
+        "no limit = default page of 30"
+    );
+
+    let small = ListBugsInput {
+        limit: Some(5),
+        ..list_input(&[])
+    };
+    assert_eq!(service.list_bugs(&small).expect("list").cards.len(), 5);
+
+    let large = ListBugsInput {
+        limit: Some(40),
+        ..list_input(&[])
+    };
+    assert_eq!(service.list_bugs(&large).expect("list").cards.len(), 40);
+
+    let zero = ListBugsInput {
+        limit: Some(0),
+        ..list_input(&[])
+    };
+    assert_eq!(
+        service.list_bugs(&zero).expect("list").cards.len(),
+        1,
+        "limit 0 converges to lower bound"
+    );
+
+    let oversized = ListBugsInput {
+        limit: Some(500),
+        ..list_input(&[])
+    };
+    assert_eq!(
+        service.list_bugs(&oversized).expect("list").cards.len(),
+        100,
+        "limit 500 converges to upper bound"
+    );
+
+    let last_page = ListBugsInput {
+        offset: 100,
+        limit: Some(500),
+        ..list_input(&[])
+    };
+    let page = service.list_bugs(&last_page).expect("list");
+    assert_eq!(
+        page.cards.len(),
+        5,
+        "clamped limit still paginates with offset"
+    );
 }
 
 #[test]

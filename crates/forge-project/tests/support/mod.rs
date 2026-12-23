@@ -324,6 +324,16 @@ pub(crate) mod write_fixtures {
             .collect()
     }
 
+    /// 分页验证夹具：登记 count 条同构 bug（summary 序号递增）。
+    pub(crate) fn fx_bugs_n(service: &BugService, count: usize) {
+        for index in 0..count {
+            let input = fx_record_input(&format!("paged bug {index:03}"), None);
+            service
+                .record_bug(&input, &fx_session("fx-reporter", "fx-session"))
+                .expect("fixture record");
+        }
+    }
+
     /// 两条复发链：root1 → child1 → grand1 与 root2 → child2，返回全部 id（根在前）。
     pub(crate) fn fx_recurrence_chain(service: &BugService) -> Vec<String> {
         let root1 = service

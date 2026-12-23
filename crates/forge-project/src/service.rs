@@ -90,6 +90,9 @@ pub struct ResolveBugInput {
     pub duplicate_of: Option<String>,
 }
 
+pub const DEFAULT_BUG_PAGE_LIMIT: u64 = 30;
+pub const MAX_BUG_PAGE_LIMIT: u64 = 100;
+
 #[derive(Debug)]
 pub struct ListBugsInput<'a> {
     pub project_key: &'a str,
@@ -419,6 +422,10 @@ pub fn list_bugs(
     conn: &Connection,
     input: &ListBugsInput<'_>,
 ) -> Result<BugListPage, ProjectError> {
+    let limit = input
+        .limit
+        .unwrap_or(DEFAULT_BUG_PAGE_LIMIT)
+        .clamp(1, MAX_BUG_PAGE_LIMIT);
     let filter = crate::repos::BugReadFilter {
         project_key: input.project_key,
         statuses: input.status,
@@ -427,7 +434,7 @@ pub fn list_bugs(
         recurrence_only: input.recurrence_only,
     };
     let total = crate::repos::count_bugs(conn, &filter)?;
-    let rows = crate::repos::list_bugs_page(conn, &filter, input.sort, input.offset, input.limit)?;
+    let rows = crate::repos::list_bugs_page(conn, &filter, input.sort, input.offset, Some(limit))?;
     Ok(BugListPage {
         cards: rows.into_iter().map(|row| BugCard { row }).collect(),
         total,
