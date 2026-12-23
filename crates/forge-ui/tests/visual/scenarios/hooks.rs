@@ -63,9 +63,11 @@ fn expect_default(studio: &Studio, window: &Window, cx: &App) {
         "进入页面应默认选中第一个 Agent"
     );
     assert_eq!(
-        hooks_page::hook_options(state).first().map(|entry| entry.entry),
+        hooks_page::hook_options(state)
+            .first()
+            .map(hooks_page::hook_key),
         state.selected_hook,
-        "默认选中该 Agent 的第一个 hook 入口"
+        "默认选中该 Agent 的第一个 hook 入口（完整复合键）"
     );
     for id in ["hooks-agent-list", "hooks-detail", "hooks-preview"] {
         window
@@ -79,6 +81,12 @@ fn expect_default(studio: &Studio, window: &Window, cx: &App) {
         .try_find(ElementId::from("hooks-note-header"))
         .expect("说明面板应随有效 (Agent, hook) 渲染");
     expect_select_value(studio, window, cx, "默认态");
+    let view = hooks_view(studio, cx);
+    assert_eq!(
+        window.try_find(ElementId::from("hooks-exe-note")).is_some(),
+        !view.exe_located(),
+        "exe 未定位提示节点在场性应与装配期缓存的定位结果一致"
+    );
 }
 
 fn expect_agent_switched(studio: &Studio, window: &Window, cx: &App) {
@@ -103,9 +111,9 @@ fn expect_agent_switched(studio: &Studio, window: &Window, cx: &App) {
         .first()
         .unwrap_or_else(|| panic!("切换后的 Agent 应有 hook 入口"));
     assert_eq!(
-        state.selected_hook,
-        Some(first.entry),
-        "切换 Agent 后选中入口应与新 Agent 选项组对齐"
+        hooks_page::resolve_hook(state).map(hooks_page::hook_key),
+        Some(hooks_page::hook_key(first)),
+        "切换 Agent 后详情解析应与新 Agent 选项组首项一致（选中愿望保留，复合键不在新组内时回落首项）"
     );
     let labels: Vec<_> = options.iter().map(hooks_page::hook_option_label).collect();
     let select_value = hooks_view(studio, cx)
@@ -119,7 +127,7 @@ fn expect_agent_switched(studio: &Studio, window: &Window, cx: &App) {
 }
 
 fn expect_sync_panels(window: &Window, describe: &'static str) {
-    for id in ["hooks-detail", "hooks-preview", "hooks-note-header"] {
+    for id in ["hooks-detail", "hooks-detail-scroll", "hooks-preview", "hooks-note-header"] {
         window
             .try_find(ElementId::from(id))
             .unwrap_or_else(|| panic!("{describe}: {id} 应随 (Agent, hook) 刷新在场"));
@@ -131,9 +139,9 @@ fn expect_hook_picked(studio: &Studio, window: &Window, cx: &App) {
     let options = hooks_page::hook_options(state);
     assert!(options.len() >= 2, "前提：当前 Agent 至少有 2 个 hook 入口");
     assert_eq!(
-        hooks_page::resolve_hook(state).map(|entry| entry.entry),
-        Some(options[1].entry),
-        "select 下选第 2 项应驱动 SelectHook 并刷新详情解析"
+        hooks_page::resolve_hook(state).map(hooks_page::hook_key),
+        Some(hooks_page::hook_key(&options[1])),
+        "select 下选第 2 项应驱动 SelectHook 并刷新详情解析（完整复合键）"
     );
     expect_select_value(studio, window, cx, "切换 hook 入口");
     expect_sync_panels(window, "切换 hook 入口后");
@@ -203,9 +211,9 @@ fn expect_picked_second_option(studio: &Studio, cx: &App) -> bool {
     let options = hooks_page::hook_options(state);
     assert!(options.len() >= 2, "前提：当前 Agent 至少有 2 个 hook 入口");
     assert_eq!(
-        hooks_page::resolve_hook(state).map(|entry| entry.entry),
-        Some(options[1].entry),
-        "键盘选中应确认第二项并驱动 SelectHook"
+        hooks_page::resolve_hook(state).map(hooks_page::hook_key),
+        Some(hooks_page::hook_key(&options[1])),
+        "键盘选中应确认第二项并驱动 SelectHook（完整复合键）"
     );
     let view = hooks_view(studio, cx);
     let picked = view.hook_select_value(cx).as_deref()

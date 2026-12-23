@@ -61,14 +61,30 @@ pub struct AgentHooksCard {
 pub struct HooksState {
     pub agents: Vec<AgentHooksCard>,
     pub selected_agent: Option<&'static str>,
-    pub selected_hook: Option<forge_agents::HookEntry>,
+    pub selected_hook: Option<HookKey>,
     pub panel: widgets::FloatingPanelState,
+}
+
+/// 选中 hook 的身份键：(事件 + matcher) 复合键。同事件可挂多条异 matcher
+/// 入口，仅按事件匹配会命中错误行。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HookKey {
+    pub event_name: &'static str,
+    pub matcher: Option<&'static str>,
+}
+
+#[must_use]
+pub fn hook_key(entry: &forge_agents::HookEntryView) -> HookKey {
+    HookKey {
+        event_name: entry.event_name,
+        matcher: entry.matcher,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum HooksEvent {
     SelectAgent(Option<String>),
-    SelectHook(forge_agents::HookEntry),
+    SelectHook(HookKey),
     TogglePanel,
     CollapsePanel,
     MovePanel { dx: f32, dy: f32 },
@@ -98,7 +114,7 @@ impl HooksState {
         let selected_hook = agents
             .first()
             .and_then(|card| card.entries.first())
-            .map(|entry| entry.entry);
+            .map(hook_key);
         Self {
             agents,
             selected_agent,
@@ -149,7 +165,7 @@ pub fn resolve_hook(state: &HooksState) -> Option<&forge_agents::HookEntryView> 
     let card = selected_card(state)?;
     card.entries
         .iter()
-        .find(|entry| Some(entry.entry) == state.selected_hook)
+        .find(|entry| Some(hook_key(entry)) == state.selected_hook)
         .or_else(|| card.entries.first())
 }
 
@@ -221,6 +237,7 @@ pub fn hook_note_fields(entry: &forge_agents::HookEntryView) -> Vec<widgets::Not
 
 pub struct HooksPage {
     state: HooksState,
+    exe_located: ExeLocatedCache,
     hook_select: Entity<HookSelectState>,
     panel_ctl: widgets::FloatingPanelCtl,
     panel_drag: Option<(f32, f32)>,
@@ -268,6 +285,23 @@ fn resolved_option_index(state: &HooksState) -> Option<IndexPath> {
         })
 }
 
+/// forge 可执行文件定位结果缓存：装配期一次重读，渲染路径只读缓存零 IO。
+#[derive(Default)]
+struct ExeLocatedCache {
+    located: bool,
+}
+
+impl ExeLocatedCache {
+    fn refresh(&mut self, locate: impl FnOnce() -> bool) -> bool {
+        self.located = locate();
+        self.located
+    }
+
+    fn located(&self) -> bool {
+        self.located
+    }
+}
+
 impl HooksPage {
     fn sync_hook_select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let items = hook_select_items(&self.state);
@@ -307,7 +341,7 @@ impl HooksPage {
             self.state = self
                 .state
                 .clone()
-                .apply(HooksEvent::SelectHook(entry.entry));
+                .apply(HooksEvent::SelectHook(hook_key(entry)));
             cx.notify();
         }
     }
@@ -336,6 +370,8 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, _seed: &PageSeed) ->
         .map(|agent_ix| catalog::hook_view(agent_ix, &root))
         .collect();
     let state = HooksState::initial(hooks_agents(&views));
+    let mut exe_located = ExeLocatedCache::default();
+    exe_located.refresh(catalog::forge_exe_located);
     cx.new(|cx| {
         let hook_select = cx.new(|cx| {
             SelectState::new(
@@ -349,6 +385,7 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, _seed: &PageSeed) ->
         let select_events = cx.subscribe_in(&hook_select, window, HooksPage::on_hook_confirmed);
         HooksPage {
             state,
+            exe_located,
             hook_select,
             panel_ctl: widgets::FloatingPanelCtl::default(),
             panel_drag: None,
@@ -362,6 +399,11 @@ impl HooksPage {
     #[must_use]
     pub fn state(&self) -> &HooksState {
         &self.state
+    }
+
+    #[must_use]
+    pub fn exe_located(&self) -> bool {
+        self.exe_located.located()
     }
 
     fn note_fields(&self) -> Vec<widgets::NoteField> {
@@ -564,7 +606,7 @@ impl HooksPage {
             return empty_center("该 Agent 未定义 hook 入口");
         };
         let detail = detail_column(cx, card, entry);
-        let preview = preview_column(cx, entry);
+        let preview = preview_column(cx, entry, self.exe_located.located());
         let head = self.render_head(cx);
         v_flex()
             .flex_1()
@@ -582,12 +624,18 @@ impl HooksPage {
                     .min_h_0()
                     .child(
                         div()
+                            .id("hooks-detail-scroll")
+                            .test_support()
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scrollbar()
-                            .id("hooks-detail-scroll")
-                            .p(px(16.))
-                            .child(v_flex().gap_3().child(detail).child(preview)),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scrollbar()
+                                    .p(px(16.))
+                                    .child(v_flex().gap_3().child(detail).child(preview)),
+                            ),
                     ),
             )
             .into_any_element()
@@ -605,10 +653,9 @@ fn mono_value(cx: &App, text: &str) -> AnyElement {
         .into_any_element()
 }
 
-fn preview_column(cx: &App, entry: &forge_agents::HookEntryView) -> AnyElement {
+fn preview_column(cx: &App, entry: &forge_agents::HookEntryView, exe_located: bool) -> AnyElement {
     let theme = cx.theme();
     let muted = theme.muted_foreground;
-    let exe_located = catalog::forge_exe_located();
     let tools = h_flex()
         .items_center()
         .gap_2()
@@ -625,6 +672,7 @@ fn preview_column(cx: &App, entry: &forge_agents::HookEntryView) -> AnyElement {
             col.child(
                 div()
                     .id("hooks-exe-note")
+                    .test_support()
                     .px(px(14.))
                     .py(px(8.))
                     .text_size(px(12.))
@@ -665,9 +713,6 @@ fn detail_column(
         .unavailable_reason
         .clone()
         .or_else(|| entry.installed.as_ref().err().cloned());
-    let tools = h_flex()
-        .child(widgets::pill(cx, variant, pill_text))
-        .into_any_element();
     let body = v_flex()
         .child(widgets::kv_row(
             cx,
@@ -706,7 +751,7 @@ fn detail_column(
                 })
                 .into_any_element(),
         ));
-    widgets::section_block(cx, "hook 详情", tools, body).into_any_element()
+    widgets::section_block(cx, "hook 详情", div().into_any_element(), body).into_any_element()
 }
 
 impl Render for HooksPage {
@@ -832,11 +877,29 @@ mod tests {
         ])
     }
 
+    fn pick(entry: HookEntry) -> HooksEvent {
+        HooksEvent::SelectHook(HookKey {
+            event_name: match entry {
+                HookEntry::PreToolUse => "PreToolUse",
+                HookEntry::WorkerStart => "SubagentStart",
+                HookEntry::WorkerStop => "SubagentStop",
+                HookEntry::Stop => "Stop",
+            },
+            matcher: None,
+        })
+    }
+
     #[test]
     fn initial_selects_first_agent_and_first_entry() {
         let state = three_agents();
         assert_eq!(state.selected_agent, Some("Codex"));
-        assert_eq!(state.selected_hook, Some(HookEntry::PreToolUse));
+        assert_eq!(
+            state.selected_hook,
+            Some(HookKey {
+                event_name: "PreToolUse",
+                matcher: None
+            })
+        );
         assert_eq!(state.panel, widgets::FloatingPanelState::docked());
     }
 
@@ -865,7 +928,13 @@ mod tests {
     fn select_agent_keeps_selected_hook_wish() {
         let state = three_agents();
         let state = state.apply(HooksEvent::SelectAgent(Some("Antigravity".to_string())));
-        assert_eq!(state.selected_hook, Some(HookEntry::PreToolUse));
+        assert_eq!(
+            state.selected_hook,
+            Some(HookKey {
+                event_name: "PreToolUse",
+                matcher: None
+            })
+        );
     }
 
     #[test]
@@ -1004,7 +1073,7 @@ mod tests {
 
     #[test]
     fn resolve_hook_falls_back_to_first_entry_when_wish_absent() {
-        let state = three_agents().apply(HooksEvent::SelectHook(HookEntry::WorkerStop));
+        let state = three_agents().apply(pick(HookEntry::WorkerStop));
         let state = state.apply(HooksEvent::SelectAgent(Some("Antigravity".to_string())));
         let resolved = resolve_hook(&state).expect("Antigravity 有入口");
         assert_eq!(resolved.entry, HookEntry::PreToolUse, "回落第一项");
@@ -1012,7 +1081,7 @@ mod tests {
 
     #[test]
     fn resolve_hook_keeps_same_logical_entry_across_agents() {
-        let state = three_agents().apply(HooksEvent::SelectHook(HookEntry::Stop));
+        let state = three_agents().apply(pick(HookEntry::Stop));
         let state = state.apply(HooksEvent::SelectAgent(Some("Claude Code".to_string())));
         assert_eq!(
             resolve_hook(&state).expect("Claude Code 有 Stop").entry,
@@ -1042,7 +1111,7 @@ mod tests {
                 ]),
             ),
         ]);
-        let state = state.apply(HooksEvent::SelectHook(HookEntry::WorkerStart));
+        let state = state.apply(pick(HookEntry::WorkerStart));
         let state = state.apply(HooksEvent::SelectAgent(Some("Claude Code".to_string())));
         assert_eq!(
             resolve_hook(&state).expect("WorkerStart 两家都有").entry,
@@ -1061,11 +1130,92 @@ mod tests {
 
     #[test]
     fn select_hook_records_entry() {
-        let state = three_agents().apply(HooksEvent::SelectHook(HookEntry::Stop));
+        let state = three_agents().apply(pick(HookEntry::Stop));
         assert_eq!(
             resolve_hook(&state).expect("Codex 有 Stop").entry,
             HookEntry::Stop
         );
+    }
+
+    #[test]
+    fn resolve_hook_matches_full_composite_key() {
+        let entries = vec![
+            entry_view(HookEntry::Stop, "Stop", Some("A"), Ok(false)),
+            entry_view(HookEntry::Stop, "Stop", None, Ok(false)),
+        ];
+        let state = HooksState::initial(vec![card("Codex", entries)]);
+        let state = state.apply(HooksEvent::SelectHook(HookKey {
+            event_name: "Stop",
+            matcher: None,
+        }));
+        let resolved = resolve_hook(&state).expect("完整复合键应命中精确行");
+        assert_eq!(
+            resolved.matcher, None,
+            "同事件异 matcher 两行：完整键应命中 matcher 为空的那一行"
+        );
+        assert_eq!(hook_option_label(resolved), "Stop");
+    }
+
+    #[test]
+    fn resolve_hook_event_only_key_does_not_hit_other_matcher_row() {
+        let entries = vec![
+            entry_view(HookEntry::Stop, "Stop", Some("A"), Ok(false)),
+            entry_view(HookEntry::Stop, "Stop", None, Ok(false)),
+        ];
+        let state = HooksState::initial(vec![card("Codex", entries)]);
+        let state = state.apply(HooksEvent::SelectHook(HookKey {
+            event_name: "Stop",
+            matcher: Some("B"),
+        }));
+        let resolved = resolve_hook(&state).expect("无精确命中应回落第一项");
+        assert_eq!(
+            resolved.matcher,
+            Some("A"),
+            "仅事件相同而 matcher 不符不应命中任一行"
+        );
+    }
+
+    #[test]
+    fn initial_and_first_entry_share_composite_key() {
+        let entries = vec![
+            entry_view(HookEntry::Stop, "Stop", Some("A"), Ok(false)),
+            entry_view(HookEntry::Stop, "Stop", None, Ok(false)),
+        ];
+        let state = HooksState::initial(vec![card("Codex", entries)]);
+        assert_eq!(
+            state.selected_hook,
+            Some(HookKey {
+                event_name: "Stop",
+                matcher: Some("A")
+            }),
+            "初始选中应携带第一条入口的完整复合键"
+        );
+        assert_eq!(
+            resolve_hook(&state).and_then(|entry| entry.matcher),
+            Some("A")
+        );
+    }
+
+    #[test]
+    fn exe_located_probe_called_once_on_refresh_and_never_on_read() {
+        let mut cache = ExeLocatedCache::default();
+        let mut calls = 0usize;
+        let mut locate = || {
+            calls += 1;
+            true
+        };
+        assert!(cache.refresh(&mut locate), "显式重读入口应返回探测结果");
+        assert_eq!(calls, 1, "显式重读应恰好探测一次");
+        assert!(cache.located());
+        assert!(cache.located());
+        assert_eq!(calls, 1, "缓存读取（渲染路径）不应触发重扫");
+        let mut locate_again = || {
+            calls += 1;
+            false
+        };
+        assert!(!cache.refresh(&mut locate_again), "重读应覆盖缓存值");
+        assert_eq!(calls, 2, "第二次显式重读恰好再探测一次");
+        assert!(!cache.located());
     }
 
     #[test]
