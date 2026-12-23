@@ -62,7 +62,7 @@ flowchart LR
 
 **多余的决定（§3）**
 
-- Hooks 页左栏已按 Agent 列出入口，右上一个 matcher 下拉又充当「hook 切换器」：两个导航叠在一起，用户要选两次。建议去掉下拉，左栏直接列到 hook。
+- Hooks 页「Agent 列表 → 按事件类型分组的 Select」是设计意图（一个 Agent 多种事件、同一事件可多条），保留；缺的是用户级 / 项目级作用域呈现（b2c78ca0，归 studio-hooks-manage / studio-mcp-manage）。
 - 路线图页筛选框右侧重复显示下方卡片已有的标题与状态：一次信息两处说，且占满整行。
 - 规格详情 slug 在五处重复，右栏没有页头之外的信息。
 
