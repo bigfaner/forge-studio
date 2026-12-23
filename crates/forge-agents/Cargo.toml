@@ -7,6 +7,10 @@ publish.workspace = true
 
 [dependencies]
 chrono.workspace = true
+flate2.workspace = true
+tar.workspace = true
+ureq.workspace = true
+zip.workspace = true
 forge-infra.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -18,6 +22,9 @@ toml_edit.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
+
+[package.metadata.cargo-machete]
+ignored = ["flate2", "tar", "ureq", "zip"]
 
 [lints]
 workspace = true
