@@ -14,11 +14,11 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
     }
 }
 
-$Metadata = (& cargo metadata --format-version 1 --no-deps --manifest-path (Join-Path $RepoRoot "Cargo.toml")) -join "" | ConvertFrom-Json
+$PkgId = (& cargo pkgid --manifest-path (Join-Path $RepoRoot "Cargo.toml") -p forge-ui).Trim()
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
-$Version = ($Metadata.packages | Where-Object name -eq "forge-ui").version
+$Version = $PkgId.Substring($PkgId.LastIndexOf("#") + 1)
 
 & cargo build --release --locked --package forge-ui @args
 if ($LASTEXITCODE -ne 0) {
