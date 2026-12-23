@@ -531,7 +531,7 @@ mod archive_extract {
         }
     }
 
-    struct ArchiveBudget {
+    pub(super) struct ArchiveBudget {
         max_extracted_bytes: u64,
         max_files: u64,
         extracted_bytes: u64,
@@ -539,7 +539,7 @@ mod archive_extract {
     }
 
     impl ArchiveBudget {
-        fn new(limits: &ArchiveLimits) -> Self {
+        pub(super) fn new(limits: &ArchiveLimits) -> Self {
             Self {
                 max_extracted_bytes: limits.max_extracted_bytes,
                 max_files: limits.max_files,
@@ -548,7 +548,7 @@ mod archive_extract {
             }
         }
 
-        fn charge_bytes(&mut self, bytes: u64) -> Result<(), ImportError> {
+        pub(super) fn charge_bytes(&mut self, bytes: u64) -> Result<(), ImportError> {
             self.extracted_bytes += bytes;
             if self.extracted_bytes > self.max_extracted_bytes {
                 Err(ImportError::LimitExceeded)
@@ -557,7 +557,7 @@ mod archive_extract {
             }
         }
 
-        fn charge_file(&mut self) -> Result<(), ImportError> {
+        pub(super) fn charge_file(&mut self) -> Result<(), ImportError> {
             self.files += 1;
             if self.files > self.max_files {
                 Err(ImportError::LimitExceeded)
@@ -667,7 +667,7 @@ mod archive_extract {
         Ok(dest)
     }
 
-    fn write_entry_streaming(
+    pub(super) fn write_entry_streaming(
         entry: &mut impl Read,
         dest: &Path,
         budget: &mut ArchiveBudget,
@@ -693,7 +693,7 @@ mod archive_extract {
         ImportError::Io(err.into())
     }
 
-    fn map_source_error(err: io::Error) -> ImportError {
+    pub(super) fn map_source_error(err: io::Error) -> ImportError {
         if err
             .get_ref()
             .is_some_and(<dyn std::error::Error + Send + Sync>::is::<SourceBudgetExceeded>)
@@ -702,6 +702,80 @@ mod archive_extract {
         } else {
             ImportError::Io(err)
         }
+    }
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "目录复制面由 materialize 接入管道后启用，当前仅复制单元测试消费"
+    )
+)]
+fn copy_dir_filtered(
+    src: &Path,
+    staging: &Path,
+    limits: &ArchiveLimits,
+) -> Result<(), ImportError> {
+    let mut budget = archive_extract::ArchiveBudget::new(limits);
+    copy_entry_tree(src, staging, &mut budget)
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "同 copy_dir_filtered，仅复制单元测试消费")
+)]
+fn copy_entry_tree(
+    src: &Path,
+    dest: &Path,
+    budget: &mut archive_extract::ArchiveBudget,
+) -> Result<(), ImportError> {
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let source_path = entry.path();
+        let meta = fs::symlink_metadata(&source_path)?;
+        let target = dest.join(entry.file_name());
+        let file_type = meta.file_type();
+        if file_type.is_dir() {
+            fs::create_dir_all(&target)?;
+            copy_entry_tree(&source_path, &target, budget)?;
+        } else {
+            reject_unsafe_entry(&meta)?;
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let mut input = fs::File::open(&source_path)?;
+            archive_extract::write_entry_streaming(&mut input, &target, budget)
+                .map_err(archive_extract::map_source_error)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "同 copy_dir_filtered，仅复制单元测试消费")
+)]
+fn reject_unsafe_entry(meta: &fs::Metadata) -> Result<(), ImportError> {
+    let file_type = meta.file_type();
+    if file_type.is_symlink() || windows_reject::is_reparse_point(meta) || !file_type.is_file() {
+        Err(ImportError::UnsafeArchive)
+    } else {
+        Ok(())
+    }
+}
+
+mod windows_reject {
+    #[cfg(windows)]
+    pub(super) fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
+        use std::os::windows::fs::MetadataExt;
+
+        meta.file_attributes() & 0x400 != 0
+    }
+
+    #[cfg(not(windows))]
+    pub(super) fn is_reparse_point(_: &std::fs::Metadata) -> bool {
+        false
     }
 }
 
@@ -1492,5 +1566,192 @@ mod tests {
             .unwrap_or_else(|e| panic!("临时根应可读：{e}"))
             .count();
         assert_eq!(leftovers, 0, "超限中止后临时目录应清空");
+    }
+
+    // ── 本地文件夹逐条目复制夹具与用例 ─────────────────────────
+
+    use std::time::SystemTime;
+
+    fn write_source_file(path: &Path, data: &[u8]) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap_or_else(|e| panic!("夹具父目录应可建：{e}"));
+        }
+        fs::write(path, data).unwrap_or_else(|e| panic!("夹具文件应可写：{e}"));
+    }
+
+    type EntrySnapshot = (String, Vec<u8>, SystemTime, String);
+
+    fn source_snapshot(root: &Path) -> Vec<EntrySnapshot> {
+        fn walk(dir: &Path, prefix: &str, out: &mut Vec<EntrySnapshot>) {
+            let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+                .unwrap_or_else(|e| panic!("{} 应可读：{e}", dir.display()))
+                .map(|e| e.unwrap_or_else(|err| panic!("目录项应可读：{err}")).path())
+                .collect();
+            entries.sort();
+            for path in entries {
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_owned();
+                let meta = fs::symlink_metadata(&path)
+                    .unwrap_or_else(|e| panic!("{} 应可取属性：{e}", path.display()));
+                let kind = format!("{:?}", meta.file_type());
+                let rel = format!("{prefix}{name}");
+                if meta.is_dir() {
+                    walk(&path, &format!("{rel}/"), out);
+                } else {
+                    let data = fs::read(&path)
+                        .unwrap_or_else(|e| panic!("{} 应可读：{e}", path.display()));
+                    out.push((rel, data, meta.modified().unwrap(), kind));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(root, "", &mut out);
+        out
+    }
+
+    fn copy_all(
+        src: &Path,
+        limits: &ArchiveLimits,
+    ) -> (tempfile::TempDir, Result<(), ImportError>) {
+        let root = tempdir().unwrap_or_else(|e| panic!("临时目录应可建：{e}"));
+        let staging = root.path().join("staging");
+        fs::create_dir_all(&staging).unwrap_or_else(|e| panic!("staging 应可建：{e}"));
+        let result = copy_dir_filtered(src, &staging, limits);
+        (root, result)
+    }
+
+    fn populated_source() -> tempfile::TempDir {
+        let dir = tempdir().unwrap_or_else(|e| panic!("临时目录应可建：{e}"));
+        write_source_file(&dir.path().join("SKILL.md"), b"# skill");
+        write_source_file(&dir.path().join("sub/inner.md"), b"nested");
+        write_source_file(&dir.path().join("nested.bin"), b"\x00\x01raw");
+        dir
+    }
+
+    #[test]
+    fn copy_dir_copies_tree_and_leaves_source_untouched() {
+        let src = populated_source();
+        let before = source_snapshot(src.path());
+        let (root, result) = copy_all(src.path(), &limits(u64::MAX, u64::MAX, u64::MAX));
+        result.unwrap_or_else(|err| panic!("文件夹应复制成功：{err:?}"));
+        let staged = staged_files(&root.path().join("staging"));
+        assert_eq!(staged.len(), 3, "三个普通文件应逐条目落盘");
+        assert_eq!(staged[0], ("SKILL.md".to_owned(), b"# skill".to_vec()));
+        assert_eq!(staged[2], ("sub/inner.md".to_owned(), b"nested".to_vec()));
+        assert_eq!(
+            source_snapshot(src.path()),
+            before,
+            "复制后源目录快照（路径+内容+mtime+属性）应逐项不变"
+        );
+    }
+
+    #[test]
+    fn copy_dir_rejects_symlink_entries() {
+        let src = populated_source();
+        let link = src.path().join("link");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(src.path().join("SKILL.md"), &link)
+                .unwrap_or_else(|e| panic!("symlink 夹具应可建：{e}"));
+        }
+        #[cfg(windows)]
+        {
+            junction::create(src.path().join("sub"), &link)
+                .unwrap_or_else(|e| panic!("junction 夹具应可建：{e}"));
+        }
+        let (_, result) = copy_all(src.path(), &limits(u64::MAX, u64::MAX, u64::MAX));
+        let err = result.expect_err("符号链接 / 重解析点条目应拒绝");
+        assert_eq!(err.code(), "ERR_IMPORT_ARCHIVE_UNSAFE", "{err} 错误码");
+    }
+
+    #[test]
+    fn copy_dir_size_limit_aborts_with_boundary_passing() {
+        let src = tempdir().unwrap_or_else(|e| panic!("临时目录应可建：{e}"));
+        write_source_file(&src.path().join("a.md"), b"012345");
+        write_source_file(&src.path().join("b.md"), b"012345");
+        let (_, result) = copy_all(src.path(), &limits(u64::MAX, 10, u64::MAX));
+        let err = result.expect_err("复制体积超限应中止");
+        assert_eq!(err.code(), "ERR_IMPORT_LIMIT_EXCEEDED", "{err} 错误码");
+
+        let (root, result) = copy_all(src.path(), &limits(u64::MAX, 12, u64::MAX));
+        result.unwrap_or_else(|err| panic!("贴界值应放行：{err:?}"));
+        assert_eq!(staged_files(&root.path().join("staging")).len(), 2);
+    }
+
+    #[test]
+    fn copy_dir_file_count_limit_aborts_with_boundary_passing() {
+        let src = tempdir().unwrap_or_else(|e| panic!("临时目录应可建：{e}"));
+        for name in ["a.md", "b.md", "c.md"] {
+            write_source_file(&src.path().join(name), b"x");
+        }
+        let (_, result) = copy_all(src.path(), &limits(u64::MAX, u64::MAX, 2));
+        let err = result.expect_err("复制文件数超限应中止");
+        assert_eq!(err.code(), "ERR_IMPORT_LIMIT_EXCEEDED", "{err} 错误码");
+
+        let (root, result) = copy_all(src.path(), &limits(u64::MAX, u64::MAX, 3));
+        result.unwrap_or_else(|err| panic!("贴界值应放行：{err:?}"));
+        assert_eq!(staged_files(&root.path().join("staging")).len(), 3);
+    }
+
+    #[test]
+    fn copied_files_keep_no_permission_bits() {
+        let src = populated_source();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let exec = src.path().join("SKILL.md");
+            fs::set_permissions(&exec, fs::Permissions::from_mode(0o755))
+                .unwrap_or_else(|e| panic!("夹具权限应可设：{e}"));
+        }
+        let (root, result) = copy_all(src.path(), &limits(u64::MAX, u64::MAX, u64::MAX));
+        result.unwrap_or_else(|err| panic!("文件夹应复制成功：{err:?}"));
+        let staged = root.path().join("staging").join("SKILL.md");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&staged)
+                .unwrap_or_else(|e| panic!("落盘文件应可读：{e}"))
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o111, 0, "复制落盘不得带可执行位，实际 {mode:o}");
+        }
+        #[cfg(not(unix))]
+        {
+            assert!(staged.is_file(), "复制条目应落盘");
+        }
+    }
+
+    #[test]
+    fn copy_dir_reject_leaves_no_staging_leftovers() {
+        let dir = tempdir().unwrap_or_else(|e| panic!("临时目录应可建：{e}"));
+        let guard =
+            TempImportDir::new(dir.path()).unwrap_or_else(|e| panic!("staging 应可建：{e}"));
+        let src = guard.path.join("src");
+        write_source_file(&src.join("a.md"), b"ok");
+        let link = src.join("link");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&src.join("a.md"), &link)
+                .unwrap_or_else(|e| panic!("symlink 夹具应可建：{e}"));
+        }
+        #[cfg(windows)]
+        {
+            junction::create(&src, &link).unwrap_or_else(|e| panic!("junction 夹具应可建：{e}"));
+        }
+        let result = copy_dir_filtered(
+            &src,
+            &guard.path.join("staging"),
+            &limits(u64::MAX, u64::MAX, u64::MAX),
+        );
+        let err = result.expect_err("含重解析点的来源应拒绝");
+        assert_eq!(err.code(), "ERR_IMPORT_ARCHIVE_UNSAFE");
+        drop(guard);
+        let leftovers = fs::read_dir(dir.path())
+            .unwrap_or_else(|e| panic!("临时根应可读：{e}"))
+            .count();
+        assert_eq!(leftovers, 0, "拒绝中止后临时目录应清空");
     }
 }
