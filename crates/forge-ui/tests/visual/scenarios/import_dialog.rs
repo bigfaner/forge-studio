@@ -1,9 +1,17 @@
-//! 导入对话框入口与结构走查（spec G2-01/02/03/14）。
+//! 导入对话框走查：入口与结构（spec G2-01/02/03/14）与预览 / 名称警告 /
+//! 成功 / 失败态（G2-05/06/07/09/10）。
 
-use super::support::{click, click_sidebar, scenario};
+use std::cell::Cell;
+use std::io::Write as _;
+use std::net::TcpListener;
+use std::rc::Rc;
+
+use super::support::{
+    capability_home, click, click_sidebar, page_text, preset_walk_skill, scenario, select_skill,
+};
 use forge_ui::pages::PageId;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{App, ElementId, Window, px};
+use gpui_kit::{App, ElementId, Keystroke, Modifiers, Window, px};
 
 use crate::harness::{Scenario, Step, id, segment, settle_stable, settle_when};
 
@@ -143,6 +151,499 @@ fn import_scenario() -> Scenario {
     scenario("import-dialog", steps)
 }
 
+fn text_has(window: &Window, needle: &str) -> bool {
+    page_text(window).contains(needle)
+}
+
+fn assert_clickable(window: &Window, control_id: &str) {
+    let button = window.find(ElementId::from(control_id.to_owned()));
+    // 组件只在禁用时登记 disabled，未登记即未禁用（可点击）。
+    assert_ne!(
+        button.disabled(),
+        Some(true),
+        "{control_id} 不应处于禁用态"
+    );
+}
+
+fn entry_in_list(window: &Window, name: &str) -> bool {
+    window
+        .try_find(ElementId::from(format!("skill-toggle-{name}")))
+        .is_some()
+}
+
+/// URL 文本逐字符构造 Keystroke 派发：解析式按键会把 `imported-skill` 里的
+/// `-` 当修饰键拆分，地址文本不能走 parse。
+fn type_url(describe: &'static str, text: impl Fn() -> String + 'static) -> Step {
+    Step::Act {
+        describe,
+        action: Box::new(move |_, window, cx| {
+            for ch in text().chars() {
+                let key = Keystroke {
+                    modifiers: Modifiers::default(),
+                    key: ch.to_string(),
+                    key_char: Some(ch.to_string()),
+                };
+                window.dispatch_keystroke(key, cx);
+                window.refresh();
+                window.draw(cx).clear(cx);
+            }
+        }),
+    }
+}
+
+fn expect_preview(name: &'static str, shape: &'static str) -> Step {
+    Step::ExpectState(Box::new(move |_: &forge_ui::Studio, window: &Window, _: &App| {
+        assert!(visible(window, "import-preview-name"), "预览名称锚点应在场");
+        assert!(
+            visible(window, "import-preview-shape"),
+            "预览来源形态锚点应在场"
+        );
+        assert!(text_has(window, name), "预览应含派生名 {name}");
+        assert!(text_has(window, shape), "预览应含来源形态文案 {shape}");
+    }))
+}
+
+fn import_preview_scenario() -> Scenario {
+    let mut steps = click_sidebar(PageId::Skills);
+    steps.extend(vec![
+        click("技能页头「导入」按钮", id("skill-import")),
+        settle_stable("导入对话框入场收敛", "skill-import-url"),
+        Step::ExpectState(Box::new(|_: &forge_ui::Studio, window: &Window, _: &App| {
+            assert!(
+                window
+                    .try_find(ElementId::from("import-preview-name"))
+                    .is_none(),
+                "未输入地址时不应显示预览"
+            );
+        })),
+        type_url("键入 Git 仓库地址", || {
+            "https://walkthrough.test/imported-skill".to_owned()
+        }),
+        settle_when("预览锚点出现", |_, window, _| {
+            visible(window, "import-preview-name")
+        }),
+        expect_preview("imported-skill", "Git 仓库"),
+        Step::ExpectState(Box::new(|_: &forge_ui::Studio, window: &Window, _: &App| {
+            assert_clickable(window, "skill-import-confirm");
+        })),
+        Step::Snapshot("import-preview-git-url"),
+        click("分段：文件", segment("import-source", 1)),
+        settle_when("文件段切换收敛", |_, window, _| {
+            visible(window, "skill-import-pick-button")
+        }),
+        Step::ExpectState(Box::new(|_: &forge_ui::Studio, window: &Window, _: &App| {
+            assert!(
+                window
+                    .try_find(ElementId::from("import-preview-name"))
+                    .is_none(),
+                "切段后无来源时预览应消失"
+            );
+        })),
+        click("分段：URL", segment("import-source", 0)),
+        settle_when("切回 URL 段预览恢复", |_, window, _| {
+            visible(window, "import-preview-name")
+        }),
+        expect_preview("imported-skill", "Git 仓库"),
+        Step::Snapshot("import-preview-restored"),
+        click("URL 输入框", id("skill-import-url")),
+        Step::Keystrokes { text: "ctrl-a" },
+        Step::Keystrokes { text: "backspace" },
+        type_url("键入非法名地址", || {
+            "https://walkthrough.test/Bad_Name".to_owned()
+        }),
+        settle_when("名称警告锚点出现", |_, window, _| {
+            visible(window, "skill-import-name-warning")
+        }),
+        Step::ExpectState(Box::new(|_: &forge_ui::Studio, window: &Window, _: &App| {
+            // 警告正文单行截断，全文经 aria_label 可读。
+            let label = window
+                .find(ElementId::from("skill-import-name-warning"))
+                .label()
+                .unwrap_or_default()
+                .to_owned();
+            assert!(label.contains("Bad_Name"), "警告应含派生名：{label}");
+            assert!(label.contains("仍可导入"), "警告应说明仍可导入：{label}");
+            assert_clickable(window, "skill-import-confirm");
+        })),
+        Step::Snapshot("import-preview-name-warning"),
+        click("URL 输入框", id("skill-import-url")),
+        Step::Keystrokes { text: "ctrl-a" },
+        Step::Keystrokes { text: "backspace" },
+        type_url("键入不合法地址", || "::bad address".to_owned()),
+        settle_when("地址不合法错误锚点出现", |_, window, _| {
+            visible(window, "skill-import-preview-error")
+        }),
+        Step::ExpectState(Box::new(|_: &forge_ui::Studio, window: &Window, _: &App| {
+            let label = window
+                .find(ElementId::from("skill-import-preview-error"))
+                .label()
+                .unwrap_or_default()
+                .to_owned();
+            assert!(
+                label.contains("地址不合法"),
+                "错误文案应含地址不合法：{label}"
+            );
+        })),
+        Step::Snapshot("import-preview-bad-address"),
+        // 失败后保留地址（G2-10 URL 臂）：切段清错后再切回，
+        // 预览错误由保留的地址文本重新推导复现。
+        click("分段：文件", segment("import-source", 1)),
+        settle_when("文件段切换收敛", |_, window, _| {
+            visible(window, "skill-import-pick-button")
+        }),
+        click("分段：URL", segment("import-source", 0)),
+        settle_when("地址保留：切回后预览错误复现", |_, window, _| {
+            visible(window, "skill-import-preview-error")
+        }),
+        Step::Snapshot("import-bad-address-retained"),
+        click("导入对话框取消", id("skill-import-cancel")),
+        settle_when("导入对话框关闭收敛", |_, window, _| {
+            window
+                .try_find(ElementId::from("skill-import-cancel"))
+                .is_none()
+        }),
+    ]);
+    scenario("import-dialog-preview", steps)
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "表下标 0..256 截断无损；zip 夹具字节构造按位掩码后必落 u8"
+)]
+fn crc32(data: &[u8]) -> u32 {
+    let mut table = [0u32; 256];
+    for (index, slot) in table.iter_mut().enumerate() {
+        let mut value = index as u32;
+        for _ in 0..8 {
+            value = if value & 1 != 0 {
+                0xEDB8_8320 ^ (value >> 1)
+            } else {
+                value >> 1
+            };
+        }
+        *slot = value;
+    }
+    let mut crc = 0xFFFF_FFFF;
+    for &byte in data {
+        crc = table[((crc ^ u32::from(byte)) & 0xff) as usize] ^ (crc >> 8);
+    }
+    !crc
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "按位掩码 0xff 后必落 u8；zip 夹具字节构造逐字段小端写入"
+)]
+fn push_le(bytes: &mut Vec<u8>, value: usize, width: usize) {
+    for shift in 0..width {
+        bytes.push(((value >> (shift * 8)) & 0xff) as u8);
+    }
+}
+
+/// 最小 stored（无压缩）zip 字节：夹具不引入 zip 依赖。
+/// `mode` 落 central directory 外属性（system=Unix），用于构造型非常规文件。
+fn stored_zip_bytes(entries: &[(&str, u32, &[u8])]) -> Vec<u8> {
+    struct Central {
+        name: String,
+        crc: u32,
+        size: usize,
+        offset: usize,
+        mode: u32,
+    }
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for (name, mode, data) in entries {
+        let name_bytes = name.as_bytes();
+        let checksum = crc32(data);
+        let offset = out.len();
+        out.extend_from_slice(&[0x50, 0x4B, 0x03, 0x04]);
+        push_le(&mut out, 20, 2);
+        push_le(&mut out, 0, 2);
+        push_le(&mut out, 0, 2);
+        push_le(&mut out, 0, 4);
+        push_le(&mut out, checksum as usize, 4);
+        push_le(&mut out, data.len(), 4);
+        push_le(&mut out, data.len(), 4);
+        push_le(&mut out, name_bytes.len(), 2);
+        push_le(&mut out, 0, 2);
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(data);
+        central.push(Central {
+            name: (*name).to_owned(),
+            crc: checksum,
+            size: data.len(),
+            offset,
+            mode: *mode,
+        });
+    }
+    let central_offset = out.len();
+    for entry in &central {
+        let name_bytes = entry.name.as_bytes();
+        out.extend_from_slice(&[0x50, 0x4B, 0x01, 0x02]);
+        push_le(&mut out, 0x0314, 2);
+        push_le(&mut out, 20, 2);
+        push_le(&mut out, 0, 2);
+        push_le(&mut out, 0, 2);
+        push_le(&mut out, 0, 4);
+        push_le(&mut out, entry.crc as usize, 4);
+        push_le(&mut out, entry.size, 4);
+        push_le(&mut out, entry.size, 4);
+        push_le(&mut out, name_bytes.len(), 2);
+        push_le(&mut out, 0, 2);
+        push_le(&mut out, 0, 2);
+        push_le(&mut out, 0, 2);
+        push_le(&mut out, 0, 2);
+        push_le(&mut out, (entry.mode as usize) << 16, 4);
+        push_le(&mut out, entry.offset, 4);
+        out.extend_from_slice(name_bytes);
+    }
+    let central_size = out.len() - central_offset;
+    out.extend_from_slice(&[0x50, 0x4B, 0x05, 0x06]);
+    push_le(&mut out, 0, 2);
+    push_le(&mut out, 0, 2);
+    push_le(&mut out, 1, 2);
+    push_le(&mut out, 1, 2);
+    push_le(&mut out, central_size, 4);
+    push_le(&mut out, central_offset, 4);
+    push_le(&mut out, 0, 2);
+    out
+}
+
+fn run_git(repo: &std::path::Path, args: &[&str]) {
+    let output = std::process::Command::new("git")
+        .args(args)
+        .current_dir(repo)
+        .output()
+        .unwrap_or_else(|error| panic!("应能启动 git：{error}"));
+    assert!(
+        output.status.success(),
+        "git {args:?} 失败：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// 本机回环 HTTP 字节源：HttpFetcher 经真实 GET 取隔离目录里的压缩包字节，
+/// 走查不触公网。
+fn serve_zip(listener: TcpListener, path: std::path::PathBuf) {
+    std::thread::spawn(move || {
+        let bytes = std::fs::read(&path).expect("读取压缩包夹具字节");
+        for mut stream in listener.incoming().flatten() {
+            // 先读掉请求再回写：请求未读即关流会发 RST，客户端只见连接中止。
+            let mut request = [0u8; 4096];
+            let _ = std::io::Read::read(&mut stream, &mut request);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                bytes.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(&bytes);
+            let _ = stream.flush();
+        }
+    });
+}
+
+fn expect_detail_anchors(name: &'static str) -> Vec<Step> {
+    let settle = settle_when("详情头操作锚点出现", move |_, window, _| {
+        visible(window, &format!("skill-edit-{name}"))
+    });
+    let expect = Step::ExpectState(Box::new(move |_: &forge_ui::Studio, window: &Window, _: &App| {
+        for prefix in ["skill-edit", "skill-delete"] {
+            assert!(
+                visible(window, &format!("{prefix}-{name}")),
+                "条目 {name} 的 {prefix} 操作锚点应在场"
+            );
+        }
+        assert!(
+            entry_in_list(window, name),
+            "条目 {name} 的启停锚点应在场"
+        );
+    }));
+    vec![settle, expect]
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "失败态与成功态两段走查共用同一场景时序，拆场景会丢「失败后修正再成功」的连续性"
+)]
+fn import_lifecycle_scenario() -> Scenario {
+    let port: Rc<Cell<Option<u16>>> = Rc::new(Cell::new(None));
+    let port_for_fixture = Rc::clone(&port);
+    let port_for_url = Rc::clone(&port);
+    let mut steps = vec![
+        preset_walk_skill(),
+        Step::Act {
+            describe: "预置导入夹具：Git 仓库、不安全压缩包与回环字节源",
+            action: Box::new(move |_, _, _| {
+                let fixtures = capability_home().join("import-walk-fixtures");
+                let repo = fixtures.join("imported-skill");
+                std::fs::create_dir_all(&repo).expect("创建夹具仓库目录");
+                std::fs::write(
+                    repo.join("SKILL.md"),
+                    "---\nname: imported-skill\ndescription: 导入走查技能\n---\n\n# 导入走查\n",
+                )
+                .expect("写入夹具 SKILL.md");
+                for index in 0..40 {
+                    std::fs::write(
+                        repo.join(format!("asset-{index:03}.txt")),
+                        format!("fixture {index}"),
+                    )
+                    .expect("写入夹具填充文件");
+                }
+                run_git(&repo, &["init"]);
+                run_git(&repo, &["add", "-A"]);
+                run_git(
+                    &repo,
+                    &["-c", "user.name=walk", "-c", "user.email=walk@example.com", "commit", "-m", "fixture"],
+                );
+                // git clone 走 https 形态地址、由隔离 HOME 内的 .gitconfig
+                // insteadOf 重写到本地仓库：URL 导入全程零公网且经真实 git。
+                // 重写是前缀拼接：base 以 / 收尾才能保住地址末段。
+                let base = fixtures.display().to_string().replace('\\', "/") + "/";
+                std::fs::write(
+                    capability_home().join(".gitconfig"),
+                    format!("[url \"{base}\"]\n\tinsteadOf = https://walkthrough.test/\n"),
+                )
+                .expect("写入隔离 git 配置");
+                let zip_path = fixtures.join("unsafe-pack.zip");
+                // 符号链接型条目（非常规 mode）→ 内核拒绝码 UnsafeArchive。
+                std::fs::write(
+                    &zip_path,
+                    stored_zip_bytes(&[("link.txt", 0o120_777, b"evil bytes")]),
+                )
+                .expect("写入不安全压缩包夹具");
+                let listener = TcpListener::bind("127.0.0.1:0").expect("绑定回环端口");
+                port_for_fixture.set(Some(listener.local_addr().expect("取端口").port()));
+                serve_zip(listener, zip_path);
+            }),
+        },
+    ];
+    steps.extend(click_sidebar(PageId::Skills));
+    steps.extend(vec![
+        click("技能页头「导入」按钮", id("skill-import")),
+        settle_stable("导入对话框入场收敛", "skill-import-url"),
+        type_url("键入回环压缩包链接", move || {
+            format!(
+                "http://127.0.0.1:{}/unsafe-pack.zip",
+                port_for_url.get().unwrap_or_default()
+            )
+        }),
+        settle_when("压缩包预览锚点出现", |_, window, _| {
+            visible(window, "import-preview-name")
+        }),
+        expect_preview("unsafe-pack", "压缩包链接"),
+        Step::Snapshot("import-unsafe-preview"),
+        click("确认导入不安全压缩包", id("skill-import-confirm")),
+        settle_when("导入失败错误锚点出现", |_, window, _| {
+            visible(window, "skill-import-error")
+        }),
+        Step::ExpectState(Box::new(|_: &forge_ui::Studio, window: &Window, _: &App| {
+            let label = window
+                .find(ElementId::from("skill-import-error"))
+                .label()
+                .unwrap_or_default()
+                .to_owned();
+            assert!(
+                label.contains("不安全的路径或链接"),
+                "错误文案应含压缩包不安全语义：{label}"
+            );
+            assert!(
+                visible(window, "skill-import-url"),
+                "失败后对话框不应关闭"
+            );
+        })),
+        Step::Snapshot("import-unsafe-error"),
+        click("分段：文件", segment("import-source", 1)),
+        settle_when("文件段切换收敛", |_, window, _| {
+            visible(window, "skill-import-pick-button")
+        }),
+        click("分段：URL", segment("import-source", 0)),
+        settle_when("地址保留：预览由保留地址复现", |_, window, _| {
+            visible(window, "import-preview-name")
+        }),
+        click("以保留地址重试导入", id("skill-import-confirm")),
+        settle_when("同一失败由保留地址复现", |_, window, _| {
+            visible(window, "skill-import-error")
+        }),
+        Step::Snapshot("import-unsafe-address-retained"),
+        click("导入对话框取消", id("skill-import-cancel")),
+        settle_when("对话框关闭收敛", |_, window, _| {
+            window
+                .try_find(ElementId::from("skill-import-cancel"))
+                .is_none()
+        }),
+        click("技能页头「导入」按钮", id("skill-import")),
+        settle_stable("导入对话框重开收敛", "skill-import-url"),
+        Step::Keystrokes { text: "ctrl-a" },
+        Step::Keystrokes { text: "backspace" },
+        type_url("键入 Git 仓库地址", || {
+            "https://walkthrough.test/imported-skill".to_owned()
+        }),
+        settle_when("成功预览锚点出现", |_, window, _| {
+            visible(window, "import-preview-name")
+        }),
+        expect_preview("imported-skill", "Git 仓库"),
+        Step::ExpectState(Box::new(|_: &forge_ui::Studio, window: &Window, _: &App| {
+            assert!(
+                !entry_in_list(window, "imported-skill"),
+                "确认前列表不应含新条目"
+            );
+        })),
+        Step::Snapshot("import-success-preview"),
+        click("确认导入", id("skill-import-confirm")),
+        Step::ExpectState(Box::new(|_: &forge_ui::Studio, window: &Window, _: &App| {
+            assert!(visible(window, "skill-import-busy"), "busy 行应在场");
+            // busy 文案「正在导入…」是普通绘制文本，测试面只登记 observed 文本，
+            // 机器不可断言；文案由同帧截图 import-busy-esc-blocked 目视取证。
+            assert!(
+                visible(window, "skill-import-cancel"),
+                "busy 态对话框应保持打开"
+            );
+            assert!(
+                !entry_in_list(window, "imported-skill"),
+                "导入完成前列表不应含新条目（后台执行）"
+            );
+        })),
+        Step::Keystrokes { text: "escape" },
+        Step::ExpectState(Box::new(|_: &forge_ui::Studio, window: &Window, _: &App| {
+            assert!(visible(window, "skill-import-busy"), "busy 中 Esc 不应关框");
+            assert!(
+                visible(window, "skill-import-cancel"),
+                "busy 中 Esc 后对话框应仍在场"
+            );
+        })),
+        Step::Snapshot("import-busy-esc-blocked"),
+        settle_when("导入完成：busy 清、列表含新条目、toast 出现", |studio, window, _| {
+            !visible(window, "skill-import-busy")
+                && entry_in_list(window, "imported-skill")
+                && window
+                    .try_find(ElementId::from("skill-import-cancel"))
+                    .is_none()
+                && window.try_find(ElementId::from("notification")).is_some()
+                && studio.current_page() == PageId::Skills
+        }),
+        Step::ExpectState(Box::new(|_: &forge_ui::Studio, window: &Window, _: &App| {
+            assert!(
+                window.try_find(ElementId::from("notification")).is_some(),
+                "toast 锚点应在场"
+            );
+            // toast 文案是普通绘制文本，测试面不可断言；
+            // 「含条目名」由同帧截图 import-success-toast 目视取证。
+        })),
+        Step::Snapshot("import-success-toast"),
+    ]);
+    steps.push(select_skill("imported-skill"));
+    steps.extend(expect_detail_anchors("imported-skill"));
+    steps.push(Step::Snapshot("import-entry-detail"));
+    steps.push(select_skill("walk-skill"));
+    steps.extend(expect_detail_anchors("walk-skill"));
+    steps.push(Step::Snapshot("import-entry-consistency"));
+    scenario("import-dialog-import-lifecycle", steps)
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
-    vec![import_scenario()]
+    vec![
+        import_scenario(),
+        import_preview_scenario(),
+        import_lifecycle_scenario(),
+    ]
 }
