@@ -44,4 +44,5 @@ scenario_modules!(
     xray,
     milestone,
     import_dialog,
+    import_hidden_windows,
 );
