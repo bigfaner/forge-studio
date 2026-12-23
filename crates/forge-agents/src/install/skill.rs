@@ -51,24 +51,40 @@ pub(crate) fn install_dir(
     let target_dir = skill_dir.join(skill_name);
     match fs::symlink_metadata(&target_dir) {
         Ok(meta) => {
-            if let Some(batch) = backup {
-                if !trees_match(&target_dir, files) {
-                    let batch_dir = batch.ensure_dir()?;
-                    let backup_skill_dir = batch_dir.join("skills").join(skill_name);
-                    copy_tree(&target_dir, &backup_skill_dir)?;
-                    remove_target(&target_dir, meta.file_type().is_dir())?;
+            // Root cause: 冲突清场的判据是「目录含本应用托管路径残留」（上次安装/跨宿主指纹）。
+            // 无托管残留的目录是用户领地——只增量写入托管文件，不整树备份清场，
+            // 否则用户自建文件会被随目录搬进备份。
+            if managed_residue_present(&target_dir) {
+                if let Some(batch) = backup {
+                    if !trees_match(&target_dir, files) {
+                        let batch_dir = batch.ensure_dir()?;
+                        let backup_skill_dir = batch_dir.join("skills").join(skill_name);
+                        copy_tree(&target_dir, &backup_skill_dir)?;
+                        remove_target(&target_dir, meta.file_type().is_dir())?;
+                    }
+                } else {
+                    clean_stale_managed_files(&target_dir, files)?;
                 }
-            } else {
-                clean_stale_managed_files(&target_dir, files)?;
             }
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
+    write_managed_files(&target_dir, files)?;
+    Ok(())
+}
+
+fn write_managed_files(target_dir: &Path, files: &BTreeMap<PathBuf, String>) -> io::Result<()> {
     for (rel, content) in files {
         super::write_atomic(&target_dir.join(rel), content)?;
     }
     Ok(())
+}
+
+fn managed_residue_present(target_dir: &Path) -> bool {
+    MANAGED_REL_PATHS
+        .iter()
+        .any(|rel| fs::symlink_metadata(target_dir.join(rel)).is_ok())
 }
 
 fn allocate_batch_dir(backup_root: &Path, timestamp: &str) -> io::Result<PathBuf> {
