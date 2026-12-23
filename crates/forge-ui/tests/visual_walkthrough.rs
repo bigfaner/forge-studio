@@ -147,6 +147,10 @@ fn main() {
     }
     assert_forge_home_is_temp_root();
     let only = std::env::var("FORGE_VISUAL_ONLY").ok();
+    // 支持逗号分隔点名：单跑绿、全量红的批序依赖需按子批复跑定位。
+    let only_names: Option<Vec<&str>> = only
+        .as_deref()
+        .map(|names| names.split(',').map(str::trim).collect());
     let guard_before = AssemblyCounts::capture();
     assert_assembly_is_side_effect_free(&guard_before);
     let all = scenarios::all();
@@ -158,8 +162,8 @@ fn main() {
     );
     let (scenarios, _) = all
         .into_iter()
-        .partition::<Vec<_>, _>(|scenario| match &only {
-            Some(name) => scenario.name == name,
+        .partition::<Vec<_>, _>(|scenario| match &only_names {
+            Some(names) => names.contains(&scenario.name),
             None => !scenario.ignored,
         });
     let executed: Vec<&'static str> = scenarios.iter().map(|scenario| scenario.name).collect();

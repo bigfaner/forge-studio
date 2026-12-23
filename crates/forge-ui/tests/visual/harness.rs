@@ -195,7 +195,7 @@ pub(crate) fn probe_point(
     (x as u32, y as u32)
 }
 
-fn color_near(actual: image::Rgba<u8>, expected: Rgb) -> bool {
+pub(crate) fn color_near(actual: image::Rgba<u8>, expected: Rgb) -> bool {
     let [r, g, b, _] = actual.0;
     [r, g, b]
         .iter()
@@ -1098,6 +1098,36 @@ pub(crate) fn expect_pixel(window: &mut Window, cx: &mut App, at: Point<Pixels>,
         record_failure(format!(
             "像素探针 {at:?} 期望 {expected:?} 实测 {:?}",
             pixel.0
+        ));
+    }
+}
+
+/// 邻域像素探针：候选点任一命中即通过。连线描边存在亚像素混合
+///（1.3/2.0 逻辑宽 × 缩放），单点采样可能落在 AA 混合像素上；
+/// 候选点取同一 x 上下各一逻辑像素，命中容差仍走 color_near。
+pub(crate) fn expect_pixel_any(
+    window: &mut Window,
+    cx: &mut App,
+    candidates: &[Point<Pixels>],
+    expected: Rgb,
+) {
+    frame(window, cx);
+    let image = match window.render_to_image() {
+        Ok(image) => image,
+        Err(error) => {
+            return record_failure(format!("像素探针 render_to_image 失败：{error}"));
+        }
+    };
+    let hit = candidates.iter().any(|at| {
+        let (x, y) = probe_point(&image, window.viewport_size(), *at);
+        color_near(*image.get_pixel(x, y), expected)
+    });
+    if !hit {
+        let (x, y) = probe_point(&image, window.viewport_size(), candidates[0]);
+        record_failure(format!(
+            "像素探针（邻域 {} 点均未命中）期望 {expected:?} 基准点实测 {:?}",
+            candidates.len(),
+            image.get_pixel(x, y).0
         ));
     }
 }

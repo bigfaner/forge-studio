@@ -21,7 +21,9 @@ use gpui_kit::{ElementId, px};
 use forge_ui::pages::PageId;
 use forge_ui::catalog;
 
-use super::support::{WALKTHROUGH_SIZE, click, reload_counts_capture, reload_studio};
+use super::support::{
+    WALKTHROUGH_SIZE, click, reload_counts_capture, reload_studio, settle_counts_baseline,
+};
 use crate::harness::{Scenario, Step, id, settle_when};
 
 struct WalkClock;
@@ -266,6 +268,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         size: WALKTHROUGH_SIZE,
         steps: vec![
             reload_counts_capture(&baseline),
+            settle_counts_baseline(&baseline),
             Step::Act {
                 describe: "预置两枚项目夹具（经内核写径）",
                 action: Box::new(|_, _, _| seed_projects()),

@@ -175,11 +175,23 @@ fn skills_view_scenarios() -> Vec<Scenario> {
             scroll_list("skill-list"),
             Step::Snapshot("list-scrolled"),
             expect_list_bounded("skill-list", STUDIO_SIZE.height),
-            click(
-                "技能搜索框",
-                Anchor::At(point(STUDIO_SIZE.width - px(101.), px(59.))),
-            ),
-            Step::Keystrokes { text: "渲染" },
+            // 搜索框点击锚 input-state 注册缝元素中心：原像素坐标点不触发聚焦；
+            // tests/AGENTS.md 亦要求锚元素、不写像素坐标。
+            Step::Act {
+                describe: "点击技能搜索框（input-state 元素锚）",
+                action: Box::new(|_, window, cx| {
+                    let at = Anchor::At(
+                        window
+                            .find(ElementId::from("input-state"))
+                            .bounds()
+                            .center(),
+                    );
+                    crate::harness::click(window, &at, cx);
+                }),
+            },
+            // 键入按 harness 语义逐字符派发：多字词整体不是合法 keystroke，
+            // 输入框只收单字符 key_char，写成 "渲 染" 两拍。
+            Step::Keystrokes { text: "渲 染" },
             Step::ExpectState(Box::new(expect_skills_search_filtered)),
             Step::Keystrokes { text: "ctrl-a" },
             Step::Keystrokes { text: "backspace" },

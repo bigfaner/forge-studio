@@ -185,11 +185,15 @@ impl WireWindow {
                 window
                     .elements()
                     .into_iter()
+                    // 只数节点卡本身：卡内 -lid / -title / -meta 子行共享 node- 前缀，
+                    // 前缀过滤会把窗口内 20 张卡数成 60（测试口径缺陷，非窗口失效）。
                     .filter(|element| {
-                        element
-                            .path()
-                            .last()
-                            .is_some_and(|id| id.to_string().starts_with("node-"))
+                        let Some(id) = element.path().last() else {
+                            return false;
+                        };
+                        let name = id.to_string();
+                        name.strip_prefix("node-")
+                            .is_some_and(|rest| !rest.is_empty() && rest.parse::<u64>().is_ok())
                     })
                     .count()
             })

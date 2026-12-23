@@ -249,6 +249,32 @@ pub(super) fn reload_counts_capture(baseline: &Rc<Cell<u64>>) -> Step {
     }
 }
 
+/// 壳计数基准收敛捕获：reload_counts 是后台读，同步取基准拿到陈旧值，须等聚合值稳定。
+pub(super) fn settle_counts_baseline(baseline: &Rc<Cell<u64>>) -> Step {
+    let baseline = Rc::clone(baseline);
+    let last = std::cell::RefCell::new(None::<u64>);
+    let stable = Cell::new(0u32);
+    settle_when(
+        "壳计数基准收敛（聚合值稳定后记录种子前基准）",
+        move |studio, _, _| {
+            let pending = studio.counts().pending;
+            let mut seen = last.borrow_mut();
+            if *seen == Some(pending) {
+                stable.set(stable.get() + 1);
+            } else {
+                stable.set(0);
+                *seen = Some(pending);
+            }
+            if stable.get() >= 3 {
+                baseline.set(pending);
+                true
+            } else {
+                false
+            }
+        },
+    )
+}
+
 /// 壳计数与项目清单重读（读面 reload 入口，两者分别对应徽标与弹层行数据源）。
 pub(super) fn reload_studio() -> Step {
     Step::Act {

@@ -880,7 +880,17 @@ fn failure_cases_fixture_act() -> Step {
                 bytes.extend_from_slice(&unit.to_le_bytes());
             }
             std::fs::write(dir.join("utf16.md"), bytes).expect("写 UTF-16 夹具");
-            std::fs::write(dir.join("denied.md"), b"denied body").expect("写拒读夹具");
+            // 预置库（FORGE_VISUAL_PRESEEDED_HOME）复用时会残留上轮 ACL 拒读的
+            // denied.md，覆盖写会 PermissionDenied：先 /reset 撤 ACE 再删旧重写。
+            let denied = dir.join("denied.md");
+            if denied.exists() {
+                let _ = std::process::Command::new("icacls")
+                    .arg(&denied)
+                    .arg("/reset")
+                    .status();
+                let _ = std::fs::remove_file(&denied);
+            }
+            std::fs::write(&denied, b"denied body").expect("写拒读夹具");
             let status = std::process::Command::new("icacls")
                 .arg(dir.join("denied.md"))
                 .args(["/deny", "*S-1-1-0:(R)"])

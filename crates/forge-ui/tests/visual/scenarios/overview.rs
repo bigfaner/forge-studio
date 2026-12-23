@@ -2679,6 +2679,7 @@ fn decision_write_scenario() -> Scenario {
                     }
                 },
             ),
+            settle_row_gone(std::rc::Rc::clone(&key_slot)),
             Step::ExpectState(Box::new(move |studio, window, cx| {
                 let key = key_of(&key_slot);
                 // toast 回流且是本动作的唯一结果面：恰一条 toast。文本断言在走查层

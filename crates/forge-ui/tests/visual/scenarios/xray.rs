@@ -39,7 +39,8 @@ use gpui_kit::InputEvent as _;
 use gpui_kit::{ElementId, Keystroke, Pixels, Size, Window, point, px};
 
 use crate::harness::{
-    Anchor, Expect, Rgb, Scenario, Step, expect_pixel, settle_stable, settle_when,
+    Anchor, Expect, Rgb, Scenario, Step, expect_pixel_any, settle_stable,
+    settle_when,
 };
 use crate::scenarios::support::{
     assert_no_uuid, click, page_text, select_open, select_row_visible,
@@ -446,10 +447,11 @@ pub(super) fn navigate_overview() -> Step {
 fn xray_grid_scenario() -> Scenario {
     let mut steps: Vec<Step> = vec![
         Step::Act {
-            describe: "生产写径构造透视夹具（路线图 / 模块 AC 里程碑 / 25 spec / 任务）",
-            action: Box::new(|_, _, _| build_fixture()),
+            describe: "生产写径构造透视夹具（幂等；全量批内 node_dialog 已先建，直建会双行走查读面按 slug 判歧义）",
+            action: Box::new(|_, _, _| ensure_fixture()),
         },
         navigate_overview(),
+        reload_overview_tree(),
     ];
     steps.extend(vec![
             settle_when("左树 Roadmap 行收敛（夹具数据已读入左树）", |_, window, _| {
@@ -538,16 +540,31 @@ const WIRE_IDLE: Rgb = (0xcb, 0xd5, 0xe1);
 pub(super) fn ensure_fixture() {
     let home = catalog::forge_home();
     let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
-    let exists = {
-        let guard = conn.lock().expect("夹具连接锁中毒");
-        guard
-            .query_row(
-                "SELECT COUNT(*) FROM spec_roadmaps WHERE slug = ?1",
-                [RM_SLUG],
-                |row| row.get::<_, i64>(0),
-            )
-            .unwrap_or(0)
-    };
+    let guard = conn.lock().expect("夹具连接锁中毒");
+    // tree-rail-read-failure 清场把 project '' 的夹具行改写成归档键：同 slug 残留
+    // 既让本场景树读不到 xr-rm，也会让按 slug 全局取行的透视读面判歧义。先回收。
+    guard
+        .execute(
+            "UPDATE spec_specs SET project_key = ''
+             WHERE slug LIKE 'xr-spec-%' AND project_key != ''",
+            [],
+        )
+        .expect("回收 xr spec 行");
+    guard
+        .execute(
+            "UPDATE spec_roadmaps SET project_key = ''
+             WHERE slug IN ('xr-rm', 'xr-rm-b') AND project_key != ''",
+            [],
+        )
+        .expect("回收 xr roadmap 行");
+    let exists = guard
+        .query_row(
+            "SELECT COUNT(*) FROM spec_roadmaps WHERE slug = ?1 AND project_key = ''",
+            [RM_SLUG],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap_or(0);
+    drop(guard);
     if exists == 0 {
         build_fixture();
     }
@@ -571,6 +588,21 @@ pub(super) fn park_pointer() -> Step {
     }
 }
 
+/// 概览页左树重读：概览随壳启动挂载，挂载期树读与夹具种子存在竞态
+///（全量批下读先落，xr-rm 不入场，树收敛等待必超时）；种子后显式重读一次。
+pub(super) fn reload_overview_tree() -> Step {
+    Step::Act {
+        describe: "概览页左树重读（种子后重读，避开挂载期读竞态）",
+        action: Box::new(|studio, _, cx| {
+            let view = crate::scenarios::support::page_of(studio.read(cx), PageId::Overview);
+            let page = view
+                .downcast::<forge_ui::pages::project::overview::OverviewPage>()
+                .expect("概览页视图类型不符");
+            page.update(cx, forge_ui::pages::project::overview::OverviewPage::reload_tree);
+        }),
+    }
+}
+
 pub(super) fn open_xray(describe: &'static str) -> Vec<Step> {
     vec![
         Step::Act {
@@ -579,6 +611,7 @@ pub(super) fn open_xray(describe: &'static str) -> Vec<Step> {
         },
         park_pointer(),
         navigate_overview(),
+        reload_overview_tree(),
         settle_when("左树 Roadmap 行收敛（夹具数据已读入左树）", |_, window, _| {
             window.try_find(named("tree-rm-xr-rm")).is_some()
         }),
@@ -605,32 +638,47 @@ fn settle_hovered(expected: u64, describe: &'static str) -> Step {
     })
 }
 
-/// 取色探针：入边终点的左邻（连线以水平切线进入目标锚，取色稳定）。
+/// 入边左邻邻域取色：越箭头留白取描边，三档 x 相位 × 上下各一像素命中。
+fn wire_left_pixel(
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+    element: impl Into<gpui_kit::SharedString>,
+    expected: Rgb,
+) {
+    let bounds = window.find(ElementId::Name(element.into())).bounds();
+    let y = bounds.center().y;
+    let candidates: Vec<_> = [3.0f32, 4.0, 5.0]
+        .iter()
+        .flat_map(|extra| {
+            let x = bounds.left() - px(forge_ui::common::wire::ARROW_LENGTH) - px(*extra);
+            [point(x, y), point(x, y - px(1.)), point(x, y + px(1.))]
+        })
+        .collect();
+    expect_pixel_any(window, cx, &candidates, expected);
+}
+
+/// 取色探针：入边终点的左邻（连线以水平切线进入目标锚）。
 fn probe_left_of(element: &'static str, describe: &'static str, expected: Rgb) -> Step {
     Step::Act {
         describe,
         action: Box::new(move |_, window, cx| {
-            let bounds = window.find(named(element)).bounds();
-            expect_pixel(
-                window,
-                cx,
-                point(bounds.left() - px(2.), bounds.center().y),
-                expected,
-            );
+            wire_left_pixel(window, cx, element, expected);
         }),
     }
 }
 
-/// 取色探针：出边起点的右邻（越过卡片内边距，连线仍近水平）。
+/// 取色探针：出边起点的右邻（越过卡片内边距，连线仍近水平），邻域命中同上。
 fn probe_right_of(element: &'static str, describe: &'static str, expected: Rgb) -> Step {
     Step::Act {
         describe,
         action: Box::new(move |_, window, cx| {
             let bounds = window.find(named(element)).bounds();
-            expect_pixel(
+            let x = bounds.right() + px(12.);
+            let y = bounds.center().y;
+            expect_pixel_any(
                 window,
                 cx,
-                point(bounds.right() + px(12.), bounds.center().y),
+                &[point(x, y), point(x, y - px(1.)), point(x, y + px(1.))],
                 expected,
             );
         }),
@@ -777,14 +825,7 @@ fn xray_degraded_scenario() -> Scenario {
             describe: "降级连线取色：里程碑卡（乙）→ Spec 卡入边默认灰在场",
             action: Box::new(|studio, window, cx| {
                 let node = degraded_spec_node(studio.read(cx), cx);
-                let element = format!("xr-node-{node}");
-                let bounds = window.find(named(&element)).bounds();
-                expect_pixel(
-                    window,
-                    cx,
-                    point(bounds.left() - px(1.), bounds.center().y),
-                    WIRE_IDLE,
-                );
+                wire_left_pixel(window, cx, format!("xr-node-{node}"), WIRE_IDLE);
             }),
         },
         Step::Snapshot("xray-degraded"),

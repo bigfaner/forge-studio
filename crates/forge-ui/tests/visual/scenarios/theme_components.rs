@@ -154,7 +154,8 @@ fn theme_components_scenario() -> Scenario {
     const TAG_SUCCESS_BG: Rgb = (0xf0, 0xfd, 0xf4);
     const TAG_DANGER_BG: Rgb = (0xfe, 0xf2, 0xf2);
     const INPUT_BORDER: Rgb = (0xd4, 0xd8, 0xdf);
-    const SEGMENTED_BG: Rgb = (0xf3, 0xf4, 0xf6);
+    // 主题 token `tab_bar.segmented.background` = #e5e7eb，实测与 token 一致。
+    const SEGMENTED_BG: Rgb = (0xe5, 0xe7, 0xeb);
     const SURFACE: Rgb = (0xff, 0xff, 0xff);
 
     let done = Rc::new(Cell::new(false));

@@ -31,6 +31,7 @@ use crate::harness::{Expect, Scenario, Step, expect_pixel, settle_when};
 use crate::scenarios::support::click;
 use crate::scenarios::xray::{
     RM_SLUG, XRAY_SIZE, anchor, ensure_fixture, named, navigate_overview, park_pointer,
+    reload_overview_tree,
 };
 
 const BUG_SUMMARY: &str = "里程碑走查缺陷";
@@ -132,6 +133,7 @@ fn open_milestone() -> Vec<Step> {
         },
         park_pointer(),
         navigate_overview(),
+        reload_overview_tree(),
         settle_when("左树 Roadmap 行收敛（夹具数据已读入左树）", |_, window, _| {
             window.try_find(named("tree-rm-xr-rm")).is_some()
         }),
@@ -290,7 +292,11 @@ fn expect_idle_wire() -> Step {
             expect_pixel(
                 window,
                 cx,
-                gpui_kit::point(bounds.left() - px(2.), bounds.center().y),
+                gpui_kit::point(
+                    // 越过箭头留白（ARROW_LENGTH = 7）取描边端点，−2 落在留白取白。
+                    bounds.left() - px(forge_ui::common::wire::ARROW_LENGTH + 1.),
+                    bounds.center().y,
+                ),
                 WIRE_IDLE,
             );
         }),
