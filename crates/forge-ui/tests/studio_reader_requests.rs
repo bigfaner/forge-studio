@@ -26,8 +26,7 @@ use support::RecordingReader;
 
 /// 挂载壳 + 概览的期望次数：壳 shell_status 各 1（聚合计数 + 项目清单）；概览挂载
 /// project_tree 1 + overview_summary 1 + 工人 / 尝试各 1 + spec_cards 1（api-usage §8
-/// 挂载契约，随卡入页升为挂载常量）；其余按需——右栏项目配置的项目名经种子注入，
-/// 不新增读面调用。
+/// 挂载契约）；其余按需——右栏项目配置的项目名经种子注入，不新增读面调用。
 const MOUNT_SHELL_STATUS_CALLS: usize = 2;
 const MOUNT_PROJECT_TREE_CALLS: usize = 1;
 const MOUNT_OVERVIEW_SUMMARY_CALLS: usize = 1;
@@ -156,7 +155,9 @@ fn page_mount_counts_are_constant_at_small_scale(cx: &mut gpui_kit::TestAppConte
         })
     };
     let studio = entity.expect("壳实体应在开窗时构造");
-    // 页面 build 经全局句柄取读面：壳构造后把句柄替换为计数装饰器（测试侧组合根）。
+    // 启动默认选中会清视图重建默认页：先 park 让启动链收敛，再换计数装饰器，
+    // 使挂载常量只对本次测试导航计数（启动装配读生产读面，不经全局句柄）。
+    cx.run_until_parked();
     cx.update(|cx| {
         let reader = counting.shared();
         cx.set_global(StudioReaderHandle(reader));

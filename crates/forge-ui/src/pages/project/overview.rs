@@ -457,6 +457,8 @@ pub struct OverviewPage {
     decisions: Vec<DecisionItem>,
     decisions_failure: Option<LoadFailure>,
     first_roadmap: Option<String>,
+    /// 挂载期 `project_tree` 结果缓存：首条 Roadmap 派生复用同源，不重复调用读面。
+    tree: Option<Arc<forge_dispatch::studio_read::ProjectTree>>,
     /// 规格进度里程碑筛选游标（KPI 格 2 的筛选态来源）。
     spec_milestone_filter: Option<String>,
     /// 规格进度卡缓存（内核分页一页，读模型排序：未完成在前）。
@@ -539,21 +541,17 @@ impl OverviewPage {
         .detach();
     }
 
-    /// KPI 读面装配：`overview_summary` 一次调用 + 复用挂载期树结果派生首条
-    /// Roadmap（api-usage §8：project_tree 每次挂载恰 1 次，不重复调用）。
+    /// KPI 读面装配：`overview_summary` 一次调用；首条 Roadmap 复用挂载期缓存
+    /// 的同一份 `project_tree` 结果派生（api-usage §8：project_tree 每次挂载恰
+    /// 1 次，不重复调用）。
     pub fn reload_overview(&mut self, cx: &mut Context<Self>) {
         let page = cx.entity().downgrade();
         let source = Arc::clone(&self.read_source);
-        let reader = Arc::clone(&self.reader);
+        let tree = self.tree.clone();
         let project_key = self.project_key.clone();
         cx.spawn(async move |_, cx| {
             let loaded = source.kpi(&project_key);
-            let tree = reader
-                .project_tree(&forge_dispatch::studio_read::ProjectTreeInput {
-                    project_key: project_key.clone(),
-                })
-                .ok();
-            let first_roadmap = tree.as_ref().and_then(overview_data::first_roadmap_of);
+            let first_roadmap = tree.as_deref().and_then(overview_data::first_roadmap_of);
             page.update(cx, |page, cx| {
                 match loaded {
                     Ok(kpi) => {
@@ -2714,10 +2712,12 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
                 .ok();
             let kpi_loaded = overview_data::load_kpi(&load_reader, &load_key);
             let first_roadmap = tree.as_ref().and_then(overview_data::first_roadmap_of);
+            let tree_cache = tree.map(Arc::new);
             overview_weak
                 .update(cx, |page, cx| {
                     page.kpi = overview_data::settle_result(&mut page.kpi_failure, kpi_loaded);
                     page.first_roadmap = first_roadmap;
+                    page.tree = tree_cache;
                     page.reload_decisions(cx);
                     page.reload_active(cx);
                     page.reload_specs(cx);
@@ -2742,6 +2742,7 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
             kpi: None,
             kpi_failure: None,
             first_roadmap: None,
+            tree: None,
             spec_milestone_filter: None,
             spec_cards: Vec::new(),
             spec_total: 0,
@@ -3064,6 +3065,7 @@ mod tests {
             decisions: Vec::new(),
             decisions_failure: None,
             first_roadmap: None,
+            tree: None,
             spec_milestone_filter: None,
             spec_cards: Vec::new(),
             spec_total: 0,

@@ -7,13 +7,13 @@ use std::path::{Path, PathBuf};
 use forge_agents::{
     CapabilitiesRoot, CapabilityKind, CommandRunner, ImportRequest, ImportSource, TempRoot, import,
 };
-use forge_infra::ports::{RunError, RunOutput, SystemRunner};
+use forge_infra::ports::{RunError, RunOutput};
 use tempfile::tempdir;
 
 const FIXTURE_ORIGIN: &str = "https://fixture.local";
 
-/// 测试侧组合根：把夹具 origin 地址映射为本地路径后委托真实 SystemRunner，
-/// git 二进制经真实 spawn 完成本地路径 clone，全程零网络。
+/// 测试侧组合根：把夹具 origin 地址映射为本地路径后用 std::process 直接 spawn git，
+/// 只操作临时目录内的本地仓库，全程零网络、不触生产缝。
 struct LocalGitRunner {
     repos_root: PathBuf,
 }
@@ -28,8 +28,32 @@ impl CommandRunner for LocalGitRunner {
             })
             .collect();
         let refs: Vec<&str> = mapped.iter().map(String::as_str).collect();
-        SystemRunner.run(program, &refs, cwd)
+        run_git(program, &refs, cwd)
     }
+}
+
+fn run_git(program: &str, args: &[&str], cwd: Option<&Path>) -> Result<RunOutput, RunError> {
+    let mut command = std::process::Command::new(program);
+    command.args(args);
+    if let Some(dir) = cwd {
+        command.current_dir(dir);
+    }
+    let output = command.output().map_err(|e| RunError {
+        message: format!("{program} 启动失败：{e}"),
+    })?;
+    if !output.status.success() {
+        return Err(RunError {
+            message: format!(
+                "{program} {args:?} 退出码非零：{}",
+                String::from_utf8_lossy(&output.stderr)
+            ),
+        });
+    }
+    Ok(RunOutput {
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        code: output.status.code().unwrap_or(-1),
+    })
 }
 
 impl LocalGitRunner {
@@ -121,8 +145,7 @@ impl Fixture {
 }
 
 fn git(dir: &Path, args: &[&str]) {
-    SystemRunner
-        .run("git", args, Some(dir))
+    run_git("git", args, Some(dir))
         .unwrap_or_else(|e| panic!("git {args:?} 应可执行：{}", e.message));
 }
 
