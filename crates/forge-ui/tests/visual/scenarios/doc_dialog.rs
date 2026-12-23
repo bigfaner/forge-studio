@@ -841,11 +841,154 @@ fn doc_dialog_nonroot_scenario() -> Scenario {
     }
 }
 
+// ---- 文档弹窗读失败三分类（ui-usage §6.2，AC 92d06cac）----
+
+/// 失败分类夹具子目录（相对项目文档根）。
+const FAIL_CASE_DIR: &str = "failure-cases";
+/// UTF-16 夹具正文标记（解码成功的正路径断言）。
+const UTF16_MARK: &str = "DOC-UTF16-MARK-正文片段";
+
+/// 生产读径装配的单文件弹窗条目：读成功显示正文，读失败按分类落占位文案
+/// （与 ins_doc_file / evidence_doc_file 同一入口 `read_doc_file`）。
+fn production_doc_file(root: &Path, rel: &Path) -> forge_ui::common::dialogs::DocFile {
+    let rel_str = rel.to_string_lossy().into_owned();
+    let (name, path, markdown, size) =
+        forge_ui::pages::project::spec_detail::docs::read_doc_file(root, &rel_str).unwrap_or_else(
+            |failure| {
+                forge_ui::pages::project::spec_detail::docs::doc_failure_parts(root, &rel_str, failure)
+            },
+        );
+    forge_ui::common::dialogs::DocFile {
+        name: SharedString::from(name),
+        path,
+        markdown: SharedString::from(markdown),
+        kind: SharedString::from("文档"),
+        updated: SharedString::from("—"),
+        size: SharedString::from(size),
+        related: Vec::new(),
+    }
+}
+
+/// 预置三夹具：不存在（故意不写）/ UTF-16 LE BOM 正文 / ACL 拒读。
+fn failure_cases_fixture_act() -> Step {
+    Step::Act {
+        describe: "预置读失败三夹具：不存在 / UTF-16 LE 正文 / ACL 拒读",
+        action: Box::new(|_, _, _| {
+            let dir = forge_ui::studio_read::decision_doc_root("").join(FAIL_CASE_DIR);
+            std::fs::create_dir_all(&dir).expect("创建失败分类夹具目录");
+            let mut bytes = vec![0xFFu8, 0xFEu8];
+            for unit in format!("UTF-16 夹具正文：{UTF16_MARK}。\n").encode_utf16() {
+                bytes.extend_from_slice(&unit.to_le_bytes());
+            }
+            std::fs::write(dir.join("utf16.md"), bytes).expect("写 UTF-16 夹具");
+            std::fs::write(dir.join("denied.md"), b"denied body").expect("写拒读夹具");
+            let status = std::process::Command::new("icacls")
+                .arg(dir.join("denied.md"))
+                .args(["/deny", "*S-1-1-0:(R)"])
+                .status()
+                .expect("icacls 可用（Windows 自带）");
+            assert!(status.success(), "ACL 拒读设置失败（icacls /deny）");
+        }),
+    }
+}
+
+/// 单夹具开窗 → 断言 → 截图 → 关窗四段。
+fn failure_case_steps(
+    stem: &'static str,
+    describe: &'static str,
+    shot: &'static str,
+    expect: impl Fn(&Window, &str) + 'static,
+) -> Vec<Step> {
+    let rel = Path::new(FAIL_CASE_DIR).join(format!("{stem}.md"));
+    let rel_for_open = rel.clone();
+    vec![
+        Step::Act {
+            describe,
+            action: Box::new(move |_, window, cx| {
+                use gpui_kit::component::WindowExt as _;
+
+                let root = forge_ui::studio_read::decision_doc_root("");
+                let state = forge_ui::common::dialogs::DocSequenceState::new(
+                    vec![production_doc_file(&root, &rel_for_open)],
+                    |_, _, _| (),
+                    cx,
+                );
+                let open_state = state.clone();
+                window.open_dialog(cx, move |_, window, cx| {
+                    forge_ui::common::dialogs::doc_sequence_dialog(&open_state, window, cx)
+                });
+            }),
+        },
+        settle_dialog_body(true),
+        settle_stable("弹窗正文收敛", "doc-body"),
+        Step::ExpectState(Box::new(move |_: &Studio, window: &Window, _: &App| {
+            expect(window, &rel.display().to_string());
+        })),
+        Step::Snapshot(shot),
+        Step::Keystrokes { text: "escape" },
+        settle_dialog_body(false),
+    ]
+}
+
+/// doc-dialog-failure-cases 走查：不存在 / UTF-16 / 拒读三夹具各开一窗，
+/// 快照分别断言三条分类文案；UTF-16 夹具断言显示正文而非失败文案。
+fn doc_dialog_failure_cases_scenario() -> Scenario {
+    let mut steps = vec![failure_cases_fixture_act()];
+    steps.extend(failure_case_steps(
+        "missing",
+        "打开不存在文档的弹窗",
+        "doc-fail-missing",
+        |window, rel| {
+            let text = page_text(window);
+            let expected = format!("文档未找到：{rel}");
+            assert!(
+                text.contains(&expected),
+                "不存在文档应显示「{expected}」，实际快照：{text}"
+            );
+            assert!(
+                !text.contains("（文档未找到"),
+                "全角括号旧文案应退役"
+            );
+        },
+    ));
+    steps.extend(failure_case_steps(
+        "utf16",
+        "打开 UTF-16 文档的弹窗",
+        "doc-fail-utf16",
+        |window, _| {
+            let text = page_text(window);
+            assert!(
+                text.contains(UTF16_MARK),
+                "UTF-16 夹具应解码显示正文（含标记 {UTF16_MARK}）"
+            );
+            assert!(
+                !text.contains("文档编码不支持") && !text.contains("文档未找到") && !text.contains("文档读取被拒"),
+                "解码成功不落失败态"
+            );
+        },
+    ));
+    steps.extend(failure_case_steps(
+        "denied",
+        "打开 ACL 拒读文档的弹窗",
+        "doc-fail-denied",
+        |window, rel| {
+            let text = page_text(window);
+            let expected = format!("文档读取被拒：{rel}");
+            assert!(
+                text.contains(&expected),
+                "拒读文档应显示「{expected}」，实际快照：{text}"
+            );
+        },
+    ));
+    scenario("doc-dialog-failure-cases", steps)
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![
         doc_dialog_scenario(),
         doc_dialog_single_scenario(),
         product_tree_scenario(),
         doc_dialog_nonroot_scenario(),
+        doc_dialog_failure_cases_scenario(),
     ]
 }

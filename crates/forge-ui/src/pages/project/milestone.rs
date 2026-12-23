@@ -195,6 +195,22 @@ fn sub_count(cx: &App, id: &'static str, text: String) -> AnyElement {
         .into_any_element()
 }
 
+/// 卡体空态行（ui-usage §0.4 空态：中性灰、无动作按钮）。
+/// aria_label 承载文案读数（缓存视图下文本绘制不重采，走查经 label 断言）。
+fn empty_card_line(cx: &App, id: &'static str, text: &str) -> AnyElement {
+    div()
+        .id(named(id.to_owned()))
+        .test_support()
+        .aria_label(text.to_owned())
+        .w_full()
+        .py(px(9.))
+        .px(px(14.))
+        .text_size(px(12.))
+        .text_color(cx.theme().muted_foreground)
+        .child(text.to_owned())
+        .into_any_element()
+}
+
 /// 卡头：标题 + 右侧 sub。
 fn card_head(cx: &App, title: &str, sub: AnyElement) -> AnyElement {
     h_flex()
@@ -503,11 +519,16 @@ impl MilestonePage {
                 )
             })
             .collect::<Vec<_>>();
+        let body = if bundle.product_acs.is_empty() {
+            vec![empty_card_line(cx, "ms-rm-empty", "本里程碑未承接产品 AC")]
+        } else {
+            rows
+        };
         card(
             cx,
             "ms-rm-card",
             card_head(cx, "承接的 Roadmap AC", sub),
-            rows,
+            body,
         )
     }
 
@@ -544,6 +565,15 @@ impl MilestonePage {
             .enumerate()
             .map(|(ix, module)| Self::module_ac_node_el(cx, page, theme, frame, seq, ix, module))
             .collect();
+        let left_children = if bundle.module_acs.is_empty() {
+            vec![empty_card_line(
+                cx,
+                "ms-module-ac-empty",
+                "本里程碑暂无模块 AC",
+            )]
+        } else {
+            left_nodes
+        };
         let right_nodes: Vec<AnyElement> = specs
             .iter()
             .enumerate()
@@ -574,7 +604,7 @@ impl MilestonePage {
                                 bundle.module_acs.len(),
                                 "ms-col-head-1",
                             ))
-                            .children(left_nodes),
+                            .children(left_children),
                     )
                     .child(
                         v_flex()
@@ -592,12 +622,20 @@ impl MilestonePage {
                             .children(right_nodes),
                     ),
             );
-        card(
-            cx,
-            "ms-link-card",
-            card_head(cx, "AC ↔ Spec", sub),
-            [grid.into_any_element()],
-        )
+        // 对齐记录 = 模块 AC → Spec 连线（spec_slugs 对齐）：无边即尚无对齐记录。
+        let body = if bundle.edges.is_empty() {
+            vec![
+                grid.into_any_element(),
+                empty_card_line(
+                    cx,
+                    "ms-link-empty",
+                    "Goal AC 判据需与模块 AC 判据文本逐字对齐——尚无对齐记录",
+                ),
+            ]
+        } else {
+            vec![grid.into_any_element()]
+        };
+        card(cx, "ms-link-card", card_head(cx, "AC ↔ Spec", sub), body)
     }
 
     /// 列头（原型 `.link-col-h`）：等宽列名 + 计数。

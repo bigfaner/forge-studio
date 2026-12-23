@@ -1,4 +1,4 @@
-//! read_doc_file 解码与读失败分类（bug 92d06cac）：BOM UTF-16 LE/BE 解码为文本；
+//! read_doc_file 解码与读失败分类：BOM UTF-16 LE/BE 解码为文本；
 //! 读失败按 不存在 / 编码不支持 / 读取被拒 归类，不吞错。
 
 use std::path::{Path, PathBuf};

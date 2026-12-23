@@ -52,6 +52,7 @@ use crate::pages::project::overview_data::{
     self, BugTopRow, DecisionItem, DecisionSource, KernelOverview, KpiCounts, LoadFailure,
     OverviewReadSource, TimelineRow, WorkerDetailView,
 };
+use crate::pages::project::spec_detail::docs;
 use crate::pages::project::tree_source::{load_tree_rail, nav_target, tree_rail_model_of};
 use crate::pages::project::worker_inspector::{expert_label_of, worker_inspector};
 use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView};
@@ -2451,17 +2452,11 @@ fn empty_row(cx: &App, id: &'static str, text: &str) -> AnyElement {
 }
 
 /// 参考文件 → 文档弹窗条目：路径相对项目根（forge 根下 project/），
-/// 元信息「裁决项 {key} · 标题」经 related 芯片随行。
+/// 元信息「裁决项 {key} · 标题」经 related 芯片随行；
+/// 读失败按 `DocReadFailure` 分类落占位文案（文档未找到 / 编码不支持 / 读取被拒）。
 fn doc_file_of(root: &Path, rel: &str, related: &SharedString) -> DocFile {
-    let path = root.join(rel);
-    let markdown =
-        std::fs::read_to_string(&path).unwrap_or_else(|_| format!("（文档未找到：{rel}）"));
-    let name = path.file_name().map_or_else(
-        || rel.to_owned(),
-        |name| name.to_string_lossy().into_owned(),
-    );
-    let size = std::fs::metadata(&path)
-        .map_or_else(|_| "—".to_owned(), |meta| format!("{} B", meta.len()));
+    let (name, path, markdown, size) = docs::read_doc_file(root, rel)
+        .unwrap_or_else(|failure| docs::doc_failure_parts(root, rel, failure));
     DocFile {
         name: SharedString::from(name),
         path,

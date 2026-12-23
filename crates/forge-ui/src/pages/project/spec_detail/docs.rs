@@ -87,9 +87,9 @@ fn doc_failure_text(root: &Path, rel_path: &str, failure: DocReadFailure) -> Str
     }
 }
 
-/// 缺失走「文档未找到」占位——空数据与读失败可区分。
+/// 缺失走「文档未找到」占位——空数据与读失败可区分（走查复用同一装配入口）。
 #[must_use]
-fn doc_failure_parts(
+pub fn doc_failure_parts(
     root: &Path,
     rel_path: &str,
     failure: DocReadFailure,

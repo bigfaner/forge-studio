@@ -537,11 +537,86 @@ fn milestone_view_page(
         .and_then(|view| view.downcast::<MilestonePage>().ok())
 }
 
+/// 空数据里程碑（夹具路线图乙：无产品 AC、无模块 AC、无挂接 Spec）经左树真实入口进入。
+fn open_empty_milestone() -> Vec<Step> {
+    vec![
+        Step::Act {
+            describe: "生产写径构造透视夹具（幂等）",
+            action: Box::new(|_, _, _| ensure_fixture()),
+        },
+        park_pointer(),
+        navigate_overview(),
+        settle_when("左树 Roadmap 乙行收敛", |_, window, _| {
+            window.try_find(named("tree-rm-xr-rm-b")).is_some()
+        }),
+        click("Roadmap 乙 caret（展开里程碑子树）", anchor("tree-caret-rm-xr-rm-b")),
+        settle_when("左树乙里程碑行入场", |_, window, _| {
+            window.try_find(named("tree-ms-xr-rm-b-1")).is_some()
+        }),
+        click("左树乙里程碑行（真实入口，不 goto_page）", anchor("tree-ms-xr-rm-b-1")),
+        settle_when("里程碑视图装配收敛（读面束已装载）", |studio, _, cx| {
+            milestone_state(studio, cx).data.is_some()
+        }),
+    ]
+}
+
+/// 空数据三卡空态（AC c6dfdf2d）：三张卡各显示对应空态文案，
+/// AC ↔ Spec 空态含说明句全文；不渲染 AC 行与连线节点。
+/// 文案经 aria label 断言（缓存视图下文本绘制不重采，product-tree 同范式）。
+fn expect_empty_cards() -> Expect {
+    Box::new(|_, window, _| {
+        let label_of = |id: &'static str| -> String {
+            window
+                .try_find(named(id))
+                .and_then(|element| element.label().map(str::to_owned))
+                .unwrap_or_else(|| panic!("空态行 {id} 应在场"))
+        };
+        assert_eq!(
+            label_of("ms-rm-empty"),
+            "本里程碑未承接产品 AC",
+            "承接的 Roadmap AC 卡空态文案"
+        );
+        assert_eq!(
+            label_of("ms-link-empty"),
+            "Goal AC 判据需与模块 AC 判据文本逐字对齐——尚无对齐记录",
+            "AC ↔ Spec 卡空态应含说明句全文"
+        );
+        assert_eq!(
+            label_of("ms-module-ac-empty"),
+            "本里程碑暂无模块 AC",
+            "模块 AC 列空态文案"
+        );
+        assert!(
+            window.try_find(named("ms-rm-row-1")).is_none(),
+            "空态不渲染承接 AC 序号行"
+        );
+        assert!(
+            window.try_find(named("ms-node-1000000")).is_none(),
+            "空态不渲染模块 AC 连线节点"
+        );
+    })
+}
+
+fn milestone_empty_cards_scenario() -> Scenario {
+    Scenario {
+        ignored: false,
+        name: "milestone-empty-cards",
+        size: XRAY_SIZE,
+        steps: {
+            let mut steps = open_empty_milestone();
+            steps.push(Step::ExpectState(expect_empty_cards()));
+            steps.push(Step::Snapshot("milestone-empty-cards"));
+            steps
+        },
+    }
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![
         milestone_header_scenario(),
         milestone_roadmap_ac_scenario(),
         milestone_ac_spec_scenario(),
+        milestone_empty_cards_scenario(),
         milestone_bugs_scenario(),
         milestone_read_failure_scenario(),
     ]
