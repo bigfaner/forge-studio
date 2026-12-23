@@ -161,8 +161,11 @@ fn page_mount_counts_are_constant_at_small_scale(cx: &mut gpui_kit::TestAppConte
         let reader = counting.shared();
         cx.set_global(StudioReaderHandle(reader));
     });
+    cx.run_until_parked(); // 先等启动默认选中（select_project_default）完成，概览已挂载一次
     studio.update(cx, |studio, _| {
-        studio.navigate(forge_ui::pages::NavTarget::Overview, None);
+        if studio.current_page() != forge_ui::pages::PageId::Overview {
+            studio.navigate(forge_ui::pages::NavTarget::Overview, None);
+        }
     });
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
