@@ -166,7 +166,7 @@ pub(super) fn history_entries(history: &[HistoryRow]) -> Vec<HistoryEntry> {
                 from: status_pill(&row.from_status),
                 to: status_pill(&row.to_status),
             },
-            note: None,
+            note: (!row.note.is_empty()).then(|| row.note.clone().into()),
             actor: row.actor.clone().into(),
             time: row.created_at.clone().into(),
         })

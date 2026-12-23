@@ -214,6 +214,15 @@ fn history_entries_map_status_pills_and_actor_time() {
 }
 
 #[test]
+fn history_entries_empty_note_collapses_to_none() {
+    let mut noted = history_row_fixture("approved", "in_progress");
+    noted.note = "复核说明".to_owned();
+    let entries = history_entries(&[noted, history_row_fixture("draft", "awaiting_approval")]);
+    assert_eq!(entries[0].note.as_deref(), Some("复核说明"));
+    assert_eq!(entries[1].note, None, "空 note 不占位");
+}
+
+#[test]
 fn bug_status_pill_follows_common_semantics() {
     assert_eq!(bug_status_pill("open"), ("待修复", PillVariant::Red));
     assert_eq!(bug_status_pill("fixed"), ("已修复", PillVariant::Green));

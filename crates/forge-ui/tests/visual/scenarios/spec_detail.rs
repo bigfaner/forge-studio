@@ -316,6 +316,30 @@ fn walk_spec(specs: &SpecService, writer: &FsDocWriter, slug: &str) {
     }
 }
 
+/// spec 经生产写径流转至待验收，逐条携带说明（空串 = 无说明边）。
+fn walk_spec_noted(specs: &SpecService, writer: &FsDocWriter, slug: &str, notes: [&str; 4]) {
+    for (to, note) in [
+        (SpecStatus::AwaitingApproval, notes[0]),
+        (SpecStatus::Approved, notes[1]),
+        (SpecStatus::InProgress, notes[2]),
+        (SpecStatus::AwaitingAcceptance, notes[3]),
+    ] {
+        specs
+            .transition_spec(
+                &TransitionSpecInput {
+                    project_key: PROJECT_KEY.to_owned(),
+                    slug: slug.to_owned(),
+                    to,
+                    note: (!note.is_empty()).then(|| note.to_owned()),
+                    actor: TransitionActor::PluginTool,
+                },
+                writer,
+                WallClock.now(),
+            )
+            .expect("流转夹具 spec 至待验收");
+    }
+}
+
 fn eid(name: &'static str) -> ElementId {
     ElementId::from(name)
 }
@@ -2105,7 +2129,14 @@ fn build_history_fixture() {
             TaskStatus::InProgress
         )]
     );
-    walk_spec(&specs, &writer, HIST_SLUG);
+    // 四次流转：待评审无说明、已批准带说明、实现中说明为空串、待验收带说明
+    // ——两条带 note、两条空，时间倒序后行 0/2 带 note、行 1/3 空。
+    walk_spec_noted(
+        &specs,
+        &writer,
+        HIST_SLUG,
+        ["", "走查流转说明·已批准", "", "走查流转说明·待验收"],
+    );
 }
 
 /// detail-history 场景（1600 宽取证）：修订记录卡（common HistoryCard）置最下、
@@ -2161,6 +2192,30 @@ fn history_scenario() -> Scenario {
                         .try_find(eid_dyn(format!("history-row-{ix}")))
                         .unwrap_or_else(|| panic!("流转行 {ix} 应在场"));
                     assert!(row.visible(), "流转行 {ix} 应可见");
+                }
+                // note 展示：数据侧 note 与夹具写径一致（时间倒序），带说明行
+                // 渲染 note 行在场可见，空说明行不占位（note 行缺席）。
+                let notes: Vec<&str> =
+                    card.history.iter().map(|row| row.note.as_str()).collect();
+                assert_eq!(
+                    notes,
+                    vec!["走查流转说明·待验收", "", "走查流转说明·已批准", ""],
+                    "流转史 note 数据侧应与夹具写径一致（时间倒序）"
+                );
+                for ix in [0usize, 2] {
+                    let note = window
+                        .try_find(eid_dyn(format!("history-note-{ix}")))
+                        .unwrap_or_else(|| panic!("带说明行 {ix} 的 note 行应在场"));
+                    assert!(
+                        note.visible() && note.bounds().size.height > px(0.),
+                        "note 行 {ix} 应可见且非空盒"
+                    );
+                }
+                for ix in [1usize, 3] {
+                    assert!(
+                        window.try_find(eid_dyn(format!("history-note-{ix}"))).is_none(),
+                        "空说明行 {ix} 不应渲染 note 行"
+                    );
                 }
             })),
             Step::Snapshot("detail-history"),
@@ -2763,6 +2818,29 @@ fn build_task_dialog_fixture(slug: &str, prefix: &str) {
         )
         .expect("流转弹窗前置失败");
     }
+    // 九段任务先流转阻塞（带说明）：修订记录段给出带 note 的行
+    // （随后的 claim / submit 记录均无 note），claim 从阻塞恢复进行中。
+    {
+        let guard = conn.lock().expect("连接锁");
+        let task_id = guard
+            .prepare("SELECT id FROM task_tasks WHERE project_key = ?1 AND slug = ?2 AND local_id = ?3")
+            .and_then(|mut statement| {
+                statement.query_row([PROJECT_KEY, slug, nine_id], |row| row.get::<_, String>(0))
+            })
+            .unwrap_or_else(|error| panic!("查九段任务失败：{error}"));
+        transition_human(
+            &guard,
+            &WallClock,
+            &TransitionInput {
+                project_key: PROJECT_KEY,
+                task_id: &task_id,
+                to_status: TaskStatus::Blocked,
+                reason: "九段走查流转说明",
+            },
+            AuditActor::Core,
+        )
+        .expect("流转九段任务失败");
+    }
     // 九段任务：领取（会话挂接）→ success（gates 全绿 + 覆盖率 + 改动文件 +
     // 运行证据真 PNG）→ 结算/证据/会话/修订记录段齐。
     {
@@ -3084,6 +3162,53 @@ fn task_dialog_scenario() -> Scenario {
             let settlement = card.settlement.as_ref().expect("九段任务有最新结算");
             assert_eq!(settlement.result, "success");
             assert_eq!(settlement.commit_hash.as_deref(), Some("fx-commit-nine"));
+            // 修订记录 note：阻塞流转记录带说明（同毫秒记录按 id tiebreak，序不定，
+            // 以数据侧定位行号），note 行在场且文本经 test_text 观察缝在场；
+            // 无说明记录（add / claim / submit）不渲染 note 行。
+            let records = card
+                .query
+                .records
+                .as_deref()
+                .expect("九段任务有修订记录");
+            let noted: Vec<usize> = records
+                .iter()
+                .enumerate()
+                .filter(|(_, record)| {
+                    record.note.as_deref().is_some_and(|note| !note.is_empty())
+                })
+                .map(|(ix, _)| ix)
+                .collect();
+            assert_eq!(noted.len(), 1, "仅阻塞流转记录带说明，实测 {noted:?}");
+            let note_ix = noted[0];
+            assert_eq!(
+                records[note_ix].note.as_deref(),
+                Some("九段走查流转说明")
+            );
+            let note_element = window
+                .try_find(eid_dyn(format!("task-dlg-rec-note-{note_ix}")))
+                .unwrap_or_else(|| panic!("带说明记录 {note_ix} 的 note 行应在场"));
+            assert!(
+                note_element.bounds().size.height > px(0.),
+                "修订记录 note 行应在场且非空盒"
+            );
+            let note_text = gpui_kit::base::test_support::texts(window)
+                .into_iter()
+                .find(|text| text.text() == "九段走查流转说明")
+                .unwrap_or_else(|| panic!("修订记录 note 文本应在场"));
+            assert!(
+                note_text.bounds().size.height > px(0.),
+                "修订记录 note 文本应在场（弹窗底部段在滚动折叠线以下，不查视口内可见性）"
+            );
+            for ix in 0..records.len() {
+                if ix != note_ix {
+                    assert!(
+                        window
+                            .try_find(eid_dyn(format!("task-dlg-rec-note-{ix}")))
+                            .is_none(),
+                        "无说明记录 {ix} 不应渲染 note 行"
+                    );
+                }
+            }
             // 依赖 pill（前置 / 后继可点）：两枚 pill 在场且非空盒。
             for id in [
                 "task-dlg-dep-pre-sd-dlg-sd-dl-pre",

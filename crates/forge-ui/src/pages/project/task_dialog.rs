@@ -11,6 +11,7 @@ use std::sync::Arc;
 use forge_dispatch::studio_read::{SettlementCard, TaskDetailCard};
 use forge_task::machines::{TaskStatus, machines};
 use forge_task::query::{PrerequisiteSummary, SessionLinkSource};
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -1007,8 +1008,11 @@ pub fn task_dialog(card: &TaskDetailCard, links: &TaskDialogLinks, cx: &mut App)
                     if let Some(note) = record.note.as_deref().filter(|note| !note.is_empty()) {
                         row = row.child(
                             div()
+                                .id(SharedString::from(format!("task-dlg-rec-note-{ix}")))
+                                .test_support()
                                 .text_size(px(11.5))
                                 .text_color(theme.secondary_foreground)
+                                .test_text(note.to_owned())
                                 .child(note.to_owned()),
                         );
                     }

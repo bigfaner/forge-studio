@@ -91,9 +91,35 @@ pub fn history_entries(rows: &[HistoryRow]) -> Vec<HistoryEntry> {
                 from: history_status_pill(&row.from_status),
                 to: history_status_pill(&row.to_status),
             },
-            note: None,
+            note: (!row.note.is_empty()).then(|| row.note.clone().into()),
             actor: row.actor.clone().into(),
             time: row.created_at.clone().into(),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(note: &str) -> HistoryRow {
+        HistoryRow {
+            id: "t1".to_owned(),
+            entity_kind: "spec".to_owned(),
+            entity_id: "s1".to_owned(),
+            title: "夹具".to_owned(),
+            from_status: "draft".to_owned(),
+            to_status: "approved".to_owned(),
+            note: note.to_owned(),
+            actor: "plugin".to_owned(),
+            created_at: "2026-01-01".to_owned(),
+        }
+    }
+
+    #[test]
+    fn history_entries_empty_note_collapses_to_none() {
+        let entries = history_entries(&[row("复核说明"), row("")]);
+        assert_eq!(entries[0].note.as_deref(), Some("复核说明"));
+        assert_eq!(entries[1].note, None);
+    }
 }
