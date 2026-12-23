@@ -203,6 +203,146 @@ fn expect_pop_row_two_lines() -> Step {
 /// 空 workdir 夹具项目键：只登记项目行、不绑主工作区。
 const PROJ_EMPTY_WS: &str = "walk-proj-empty-ws";
 
+/// 壳装载场景夹具：alpha 独立 spec（流转到待验收 → 概览待裁决卡入场），
+/// beta 独立 draft spec（切项目后新数据入场锚）。
+const STARTUP_ALPHA_SPEC: &str = "startup-alpha-spec";
+const STARTUP_BETA_SPEC: &str = "startup-beta-spec";
+const STARTUP_ALPHA_TITLE: &str = "壳装载规格甲";
+
+/// 壳装载夹具：两项目各一枚独立 spec，alpha 流转到待验收。
+fn seed_startup_fixtures() {
+    let home = catalog::forge_home();
+    crate::project_seed::seed_project_row(&home, "p-startup-a", PROJ_ALPHA, "壳装载项目甲");
+    crate::project_seed::seed_project_row(&home, "p-startup-b", PROJ_BETA, "壳装载项目乙");
+    let conn = open_forge_db(&home, &WalkClock).expect("走查临时库打开失败");
+    let specs = SpecService::from_shared(Arc::clone(&conn));
+    let writer = FsDocWriter {
+        project_root: home.join("walkthrough-project"),
+    };
+    let create = |project_key: &str, slug: &str, title: &str| {
+        specs
+            .create_spec(
+                &CreateSpecInput {
+                    project_key: project_key.to_owned(),
+                    slug: slug.to_owned(),
+                    title: title.to_owned(),
+                    tiers: None,
+                    goals: vec![GoalInput {
+                        title: "G".to_owned(),
+                        brief: None,
+                        acs: vec!["壳装载走查 AC".to_owned()],
+                    }],
+                    doc_rel_path: None,
+                    doc_content: None,
+                    milestone_id: None,
+                },
+                &writer,
+                WalkClock.now(),
+            )
+            .expect("预置壳装载 spec 失败");
+    };
+    create(PROJ_ALPHA, STARTUP_ALPHA_SPEC, STARTUP_ALPHA_TITLE);
+    create(PROJ_BETA, STARTUP_BETA_SPEC, "壳装载草稿规格乙");
+    for to in [
+        SpecStatus::AwaitingApproval,
+        SpecStatus::Approved,
+        SpecStatus::InProgress,
+        SpecStatus::AwaitingAcceptance,
+    ] {
+        specs
+            .transition_spec(
+                &TransitionSpecInput {
+                    project_key: PROJ_ALPHA.to_owned(),
+                    slug: STARTUP_ALPHA_SPEC.to_owned(),
+                    to,
+                    note: None,
+                    actor: TransitionActor::PluginTool,
+                },
+                &writer,
+                WalkClock.now(),
+            )
+            .expect("流转壳装载 spec 失败");
+    }
+}
+
+/// shell-startup-load 场景：项目选中即装载当前页——真实点击切到甲后，
+/// 概览待裁决卡（非空态）与左树甲 spec 行随即入场；再切到乙后乙数据入场、
+/// 甲待裁决行退场（读失败/空态与装载完成可分）。
+fn startup_load_scenario() -> Scenario {
+    Scenario {
+        ignored: false,
+        name: "shell-startup-load",
+        size: WALKTHROUGH_SIZE,
+        steps: vec![
+            Step::Act {
+                describe: "预置壳装载夹具（甲待验收 spec / 乙 draft spec）",
+                action: Box::new(|_, _, _| seed_startup_fixtures()),
+            },
+            reload_studio(),
+            settle_fixture_projects(),
+            click("项目切换入口", id("proj-switch")),
+            settle_when("项目弹层打开", |_, window, _| {
+                window
+                    .try_find(ElementId::from("proj-pop-content"))
+                    .is_some_and(|snapshot| snapshot.visible())
+            }),
+            click("切换到项目甲", id("proj-row-walk-proj-alpha")),
+            settle_when("已切到项目甲", |studio, _, _| {
+                studio.project_key() == Some(PROJ_ALPHA)
+            }),
+            settle_when(
+                "选中即装载：左树甲独立 Spec 行入场",
+                move |_, window, _| {
+                    window
+                        .try_find(ElementId::from(format!("tree-spec-{STARTUP_ALPHA_SPEC}")))
+                        .is_some_and(|snapshot| snapshot.visible())
+                },
+            ),
+            settle_when(
+                "概览重建装载（KPI 格入场）",
+                move |_, window, _| window.try_find(ElementId::from("kpi-bugs")).is_some(),
+            ),
+            settle_when(
+                "概览待裁决卡入场（行集或失败兜底二选一）",
+                move |_, window, _| {
+                    window
+                        .try_find(ElementId::from("ov-dec-card"))
+                        .is_some_and(|snapshot| snapshot.visible())
+                },
+            ),
+            Step::ExpectState(Box::new(|_, window, _| {
+                assert!(
+                    window.try_find(ElementId::from("ov-failure-decisions")).is_none(),
+                    "待裁决读不应落失败兜底"
+                );
+            })),
+            Step::Snapshot("shell-startup-load-alpha"),
+            click("项目切换入口", id("proj-switch")),
+            settle_when("项目弹层再次打开", |_, window, _| {
+                window
+                    .try_find(ElementId::from("proj-pop-content"))
+                    .is_some_and(|snapshot| snapshot.visible())
+            }),
+            click("切换到项目乙", id("proj-row-walk-proj-beta")),
+            settle_when("已切到项目乙", |studio, _, _| {
+                studio.project_key() == Some(PROJ_BETA)
+            }),
+            settle_when(
+                "切项目即装载：左树乙独立 Spec 行入场",
+                move |_, window, _| {
+                    window
+                        .try_find(ElementId::from(format!("tree-spec-{STARTUP_BETA_SPEC}")))
+                        .is_some_and(|snapshot| snapshot.visible())
+                },
+            ),
+            settle_when("甲待裁决卡退场（页面数据随切换重装）", |_, window, _| {
+                window.try_find(ElementId::from("ov-dec-card")).is_none()
+            }),
+            Step::Snapshot("shell-startup-load-beta"),
+        ],
+    }
+}
+
 /// 空 workdir 夹具：弹层行路径读面为空串——验证弹层不崩且路径行渲染占位。
 fn seed_empty_workdir_project() {
     let home = catalog::forge_home();
@@ -352,5 +492,5 @@ pub(super) fn scenarios() -> Vec<Scenario> {
             })),
             Step::Snapshot("shell-proj-switched"),
         ],
-    }, empty_workdir_scenario()]
+    }, startup_load_scenario(), empty_workdir_scenario()]
 }

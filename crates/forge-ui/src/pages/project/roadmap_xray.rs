@@ -21,20 +21,17 @@ use crate::common::status::{
 };
 use crate::common::widgets::{PillVariant, history_card, pill};
 use crate::common::wire::{
-    AnchorMap, NODE_BATCH, RowClickHandler, TreeRailModel, TreeRailState, edge_classes,
-    expanded_limit, node_card_colors, node_window, wire_layer,
+    AnchorMap, NODE_BATCH, TreeRailState, edge_classes, expanded_limit, node_card_colors,
+    node_window, wire_layer,
 };
 use crate::pages::project::overview_data::LoadFailure;
-use crate::pages::project::tree_source::load_tree_rail;
 use crate::pages::project::xray_data::{
     self, XrayColumn, XrayGraph, milestone_ac_rows, milestone_card, module_ac_row, product_ac_row,
     product_ac_rows, roadmap_card, spec_ac_row, spec_ac_rows, spec_card, task_ac_rows, task_card,
 };
-use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView, nav_target};
+use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView};
 use crate::shell_counts::ShellStatus;
-use crate::studio_read::{
-    SharedReader, StudioDecisionFaces, StudioReaderHandle, decision_faces, stderr_diag_sink,
-};
+use crate::studio_read::{SharedReader, StudioDecisionFaces, StudioReaderHandle, decision_faces};
 use crate::theme::{
     DIM_NODE_OPACITY, DIM_ROW_OPACITY, DOT_AMBER, DOT_GREEN, border_strong, dot_color, hl,
 };
@@ -203,7 +200,8 @@ enum FailureFace {
 }
 
 pub struct RoadmapXrayPage {
-    rail: Entity<TreeRailState>,
+    /// 壳层左树实体（seed 接线）：只渲染，不自建不装配模型。
+    rail: Option<WeakEntity<TreeRailState>>,
     reader: SharedReader,
     faces: Arc<StudioDecisionFaces>,
     project_key: String,
@@ -762,7 +760,6 @@ impl RoadmapXrayPage {
     pub fn xray(&self) -> &XrayState {
         &self.state
     }
-
     /// Segmented 候选读数（走查断言与点击锚用）。
     #[must_use]
     pub fn roadmaps(&self) -> &[String] {
@@ -792,21 +789,13 @@ impl RoadmapXrayPage {
         }
     }
 
-    /// 左树读面装配：门面 `project_tree` 一次调用；未带 seed slug 时落到首条 Roadmap。
+    /// 路线图清单装配：`project_tree` 一次调用（左树模型归壳层）；未带 seed
+    /// slug 时落到首条 Roadmap。
     pub fn reload_tree(&mut self, cx: &mut Context<Self>) {
         let page = cx.entity().downgrade();
-        let rail = self.rail.downgrade();
         let reader = Arc::clone(&self.reader);
         let project_key = self.project_key.clone();
         cx.spawn(async move |_, cx| {
-            let model =
-                load_tree_rail(&reader, &project_key, stderr_diag_sink()).unwrap_or_else(|_| {
-                    TreeRailModel {
-                        read_failed: true,
-                        ..TreeRailModel::default()
-                    }
-                });
-            rail.update(cx, |rail, cx| rail.set_model(model, cx)).ok();
             let tree = match reader.project_tree(&forge_dispatch::studio_read::ProjectTreeInput {
                 project_key: project_key.clone(),
             }) {
@@ -1749,6 +1738,7 @@ impl Render for RoadmapXrayPage {
         let page = cx.entity().downgrade();
         let frame = self.hl_frame();
         let canvas = self.canvas(&page, &theme, &frame, cx);
+        let rail_element = self.rail.clone().and_then(|rail| rail.upgrade());
         h_flex()
             .id("xray-root")
             .test_support()
@@ -1756,7 +1746,7 @@ impl Render for RoadmapXrayPage {
             .min_w_0()
             .min_h_0()
             .bg(theme.background)
-            .child(self.rail.clone())
+            .when_some(rail_element, gpui_kit::ParentElement::child)
             .child(canvas)
     }
 }
@@ -1779,22 +1769,7 @@ pub fn build(
         _ => String::new(),
     };
     cx.new(|cx| {
-        let page_weak = cx.entity().downgrade();
-        let on_row_click: RowClickHandler = Rc::new(move |key, _, cx| {
-            let target = nav_target(key);
-            page_weak
-                .update(
-                    cx,
-                    |_: &mut RoadmapXrayPage, cx: &mut Context<RoadmapXrayPage>| {
-                        cx.emit(NavEvent {
-                            target,
-                            selection: None,
-                        });
-                    },
-                )
-                .ok();
-        });
-        let rail = cx.new(|cx| TreeRailState::new(TreeRailModel::default(), on_row_click, cx));
+        let rail = seed.rail.clone();
         let roadmap_select = cx.new(|cx| SelectState::new(Vec::<String>::new(), None, window, cx));
         cx.subscribe_in(
             &roadmap_select,

@@ -723,16 +723,9 @@ fn doc_dialog_nonroot_scenario() -> Scenario {
         Box::leak(format!("tree-spec-{FIX_NONROOT_SPEC_SLUG}").into_boxed_str());
     steps.extend(vec![
         Step::Act {
-            describe: "概览页左树按需重读内核（夹具懒播种后重读）",
+            describe: "壳层左树重读内核（夹具懒播种后重读）",
             action: Box::new(|studio, _, cx| {
-                let view = page_of(studio.read(cx), PageId::Overview);
-                let page = view
-                    .downcast::<forge_ui::pages::project::overview::OverviewPage>()
-                    .expect("概览页视图类型不符");
-                page.update(
-                    cx,
-                    forge_ui::pages::project::overview::OverviewPage::reload_tree,
-                );
+                studio.update(cx, Studio::reload_tree);
             }),
         },
         settle_when("左树重读收敛（夹具锚行在场）", {

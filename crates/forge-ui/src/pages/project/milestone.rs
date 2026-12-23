@@ -19,17 +19,14 @@ use crate::common::status::{
 };
 use crate::common::widgets::{PillVariant, history_card, pill};
 use crate::common::wire::{
-    AnchorMap, MilestoneNode, RailRetryHandler, RowClickHandler, TreeRailModel, TreeRailState,
-    TreeRowKey, edge_classes, node_card_colors, wire_layer,
+    AnchorMap, MilestoneNode, TreeRailModel, TreeRailState, TreeRowKey, edge_classes,
+    node_card_colors, wire_layer,
 };
 use crate::pages::project::milestone_data::{MilestoneBundle, module_ac_node, spec_node};
 use crate::pages::project::overview_data::LoadFailure;
-use crate::pages::project::tree_source::load_tree_rail;
-use crate::pages::{NavEvent, NavTarget, PageSeed, nav_target};
+use crate::pages::{NavEvent, NavTarget, PageSeed};
 use crate::shell_counts::ShellStatus;
-use crate::studio_read::{
-    SharedReader, StudioDecisionFaces, StudioReaderHandle, decision_faces, stderr_diag_sink,
-};
+use crate::studio_read::{SharedReader, StudioDecisionFaces, StudioReaderHandle, decision_faces};
 use crate::theme::{DIM_NODE_OPACITY, border_strong};
 use forge_dispatch::studio_read::{AcNode, BugCard, MilestoneModuleAc, SpecProgress};
 use forge_spec::machines::MILESTONE_MACHINE;
@@ -67,7 +64,7 @@ pub struct MilestoneState {
 }
 
 pub struct MilestonePage {
-    rail: Entity<TreeRailState>,
+    rail: Option<WeakEntity<TreeRailState>>,
     reader: SharedReader,
     faces: Arc<StudioDecisionFaces>,
     project_key: String,
@@ -245,37 +242,40 @@ impl MilestonePage {
     /// 左树当前选中键（走查断言当前里程碑行高亮回填）。
     #[must_use]
     pub fn rail_selected(&self, cx: &App) -> Option<TreeRowKey> {
-        self.rail.read(cx).selected().cloned()
+        self.rail
+            .clone()
+            .and_then(|rail| rail.upgrade())
+            .and_then(|rail| rail.read(cx).selected().cloned())
     }
 
-    /// 读面装配：左树模型（回填 + 取 seq，同一份不重复读）+ `milestone_view`
+    /// 壳层左树模型中定位当前里程碑：(seq, 行键) 同源。
+    fn rail_anchor(&self, cx: &App, milestone_id: &str) -> (Option<i64>, Option<TreeRowKey>) {
+        let Some(rail) = self.rail.clone().and_then(|rail| rail.upgrade()) else {
+            return (None, None);
+        };
+        milestone_row(rail.read(cx).model(), milestone_id).map_or(
+            (None, None),
+            |(roadmap, milestone)| {
+                (
+                    Some(milestone.seq),
+                    Some(TreeRowKey::Milestone {
+                        roadmap: roadmap.to_owned(),
+                        id: milestone.id.clone(),
+                    }),
+                )
+            },
+        )
+    }
+
+    /// 读面装配：左树模型归壳层（选中回填从壳层实体读），`milestone_view`
     /// 一次调用，后台 Task 装载。
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let page = cx.entity().downgrade();
         let reader = Arc::clone(&self.reader);
-        let project_key = self.project_key.clone();
         let milestone_id = self.state.milestone_id.clone();
+        let rail_entity = self.rail.clone().and_then(|rail| rail.upgrade());
+        let (seq, row_key) = self.rail_anchor(cx, &milestone_id);
         cx.spawn(async move |_, cx| {
-            let model =
-                load_tree_rail(&reader, &project_key, stderr_diag_sink()).unwrap_or_else(|_| {
-                    TreeRailModel {
-                        read_failed: true,
-                        ..TreeRailModel::default()
-                    }
-                });
-            let (seq, row_key) = milestone_row(&model, &milestone_id).map_or(
-                (None, None),
-                |(roadmap, milestone)| {
-                    let seq = milestone.seq;
-                    (
-                        Some(seq),
-                        Some(TreeRowKey::Milestone {
-                            roadmap: roadmap.to_owned(),
-                            id: milestone.id.clone(),
-                        }),
-                    )
-                },
-            );
             let mut loaded = None;
             let mut failure = None;
             if !milestone_id.is_empty() {
@@ -299,10 +299,9 @@ impl MilestonePage {
                         label: format!("M{seq} · {}", bundle.head.title),
                     });
                 }
-                page.rail.update(cx, |rail, cx| {
-                    rail.set_model(model, cx);
-                    rail.set_selected(row_key, cx);
-                });
+                if let Some(rail) = &rail_entity {
+                    rail.update(cx, |rail, cx| rail.set_selected(row_key.clone(), cx));
+                }
                 cx.notify();
             })
             .ok();
@@ -310,23 +309,8 @@ impl MilestonePage {
         .detach();
     }
 
-    /// 左树里程碑行点击：同页切换目标里程碑后重装配。
-    fn navigate(&mut self, target: NavTarget, cx: &mut Context<Self>) {
-        if let NavTarget::Milestone { id, .. } = &target {
-            if *id != self.state.milestone_id {
-                self.state.milestone_id.clone_from(id);
-                self.state.hover_anchor = None;
-                self.reload(cx);
-                cx.notify();
-            }
-        } else {
-            cx.emit(NavEvent {
-                target,
-                selection: None,
-            });
-        }
-    }
-
+    /// 左树里程碑行点击：壳层经 seed 重建本页完成同页切换，页面内不保留
+    /// 行点击导航入口。
     fn set_hover(&mut self, anchor: Option<NodeId>, cx: &mut Context<Self>) {
         if self.state.hover_anchor != anchor {
             self.state.hover_anchor = anchor;
@@ -1139,6 +1123,7 @@ impl Render for MilestonePage {
                     .into_any_element(),
             },
         );
+        let rail_element = self.rail.clone().and_then(|rail| rail.upgrade());
         h_flex()
             .id(named("milestone-root".to_owned()))
             .test_support()
@@ -1146,7 +1131,7 @@ impl Render for MilestonePage {
             .min_w_0()
             .min_h_0()
             .bg(theme.background)
-            .child(self.rail.clone())
+            .when_some(rail_element, gpui_kit::ParentElement::child)
             .child(
                 v_flex()
                     .id(named("milestone-canvas".to_owned()))
@@ -1181,27 +1166,7 @@ pub fn build(
         _ => String::new(),
     };
     cx.new(|cx| {
-        let page_weak = cx.entity().downgrade();
-        let rail_page = page_weak.clone();
-        let on_row_click: RowClickHandler = Rc::new(move |key, _, cx| {
-            let target = nav_target(key);
-            page_weak
-                .update(
-                    cx,
-                    |page: &mut MilestonePage, cx: &mut Context<MilestonePage>| {
-                        page.navigate(target, cx);
-                    },
-                )
-                .ok();
-        });
-        let on_retry: RailRetryHandler = Rc::new(move |_, cx| {
-            rail_page
-                .update(cx, |page: &mut MilestonePage, cx| page.reload(cx))
-                .ok();
-        });
-        let rail = cx.new(|cx| {
-            TreeRailState::new(TreeRailModel::default(), on_row_click, cx).on_retry(on_retry)
-        });
+        let rail = seed.rail.clone();
         let mut page = MilestonePage {
             rail,
             reader,

@@ -588,17 +588,13 @@ pub(super) fn park_pointer() -> Step {
     }
 }
 
-/// 概览页左树重读：概览随壳启动挂载，挂载期树读与夹具种子存在竞态
+/// 壳层左树重读：概览随壳启动挂载，项目选中的装载与夹具种子存在竞态
 ///（全量批下读先落，xr-rm 不入场，树收敛等待必超时）；种子后显式重读一次。
 pub(super) fn reload_overview_tree() -> Step {
     Step::Act {
-        describe: "概览页左树重读（种子后重读，避开挂载期读竞态）",
+        describe: "壳层左树重读（种子后重读，避开挂载期读竞态）",
         action: Box::new(|studio, _, cx| {
-            let view = crate::scenarios::support::page_of(studio.read(cx), PageId::Overview);
-            let page = view
-                .downcast::<forge_ui::pages::project::overview::OverviewPage>()
-                .expect("概览页视图类型不符");
-            page.update(cx, forge_ui::pages::project::overview::OverviewPage::reload_tree);
+            studio.update(cx, forge_ui::Studio::reload_tree);
         }),
     }
 }

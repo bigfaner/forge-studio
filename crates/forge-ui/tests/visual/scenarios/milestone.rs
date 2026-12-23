@@ -453,10 +453,12 @@ fn reenter_milestone() -> Vec<Step> {
         settle_when("左树 Roadmap 行收敛（真实读模型恢复）", |_, window, _| {
             window.try_find(named("tree-rm-xr-rm")).is_some()
         }),
-        click("Roadmap 卡 caret（展开里程碑子树）", anchor("tree-caret-rm-xr-rm")),
-        settle_when("左树里程碑行入场", |_, window, _| {
-            window.try_find(named("tree-ms-xr-rm-1")).is_some()
-        }),
+        settle_when(
+            "左树里程碑行入场（折叠集合跨页保持）",
+            |_, window, _| {
+                window.try_find(named("tree-ms-xr-rm-1")).is_some()
+            },
+        ),
         click("左树里程碑行（真实入口）", anchor("tree-ms-xr-rm-1")),
     ]
 }

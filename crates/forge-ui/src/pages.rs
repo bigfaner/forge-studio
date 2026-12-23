@@ -1,10 +1,10 @@
 use std::sync::LazyLock;
 
-use gpui_kit::{AnyView, Context, EventEmitter, Subscription, Window};
+use gpui_kit::{AnyView, Context, EventEmitter, Subscription, WeakEntity, Window};
 
 pub mod project;
 
-use crate::common::wire::TreeRowKey;
+use crate::common::wire::{TreeRailState, TreeRowKey};
 use crate::icons::NavIcon;
 use crate::shell_counts::ShellStatus;
 use crate::{Studio, experts_page, hooks_page, integration_page, mcp_page, skills_page};
@@ -114,13 +114,15 @@ pub struct PageMeta {
 }
 
 /// 注入种子：跨页跳转时由应用壳在目标页创建/激活时传入。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct PageSeed {
     pub project_key: Option<String>,
     /// 项目显示名（壳项目清单投影；右栏项目配置头部用）。
     pub project_name: Option<String>,
     pub nav: Option<NavTarget>,
     pub selection: Option<String>,
+    /// 壳层持有的左树实体（页面挂载只接线渲染，不自建）。
+    pub rail: Option<WeakEntity<TreeRailState>>,
 }
 
 pub struct PageMount {
@@ -569,5 +571,6 @@ mod tests {
         assert_eq!(seed.project_key, None);
         assert_eq!(seed.nav, None);
         assert_eq!(seed.selection, None);
+        assert!(seed.rail.is_none());
     }
 }

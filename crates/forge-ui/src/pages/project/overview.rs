@@ -46,14 +46,13 @@ use crate::common::pager::{PagerState, list_cap, pager_bar};
 use crate::common::widgets::{
     KpiCell, KpiClick, KpiTone, PillVariant, kpi_strip, kpi_strip_skeleton, pill,
 };
-use crate::common::wire::{RowClickHandler, TREE_RAIL_WIDTH, TreeRailModel, TreeRailState};
+use crate::common::wire::{TREE_RAIL_WIDTH, TreeRailState};
 use crate::pages::project::config::{self, ProjectConfig};
 use crate::pages::project::overview_data::{
     self, BugTopRow, DecisionItem, DecisionSource, KernelOverview, KpiCounts, LoadFailure,
     OverviewReadSource, TimelineRow, WorkerDetailView,
 };
 use crate::pages::project::spec_detail::docs;
-use crate::pages::project::tree_source::{load_tree_rail, nav_target, tree_rail_model_of};
 
 use crate::pages::project::worker_inspector::{expert_label_of, worker_inspector};
 use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView};
@@ -437,7 +436,8 @@ impl DecisionWriteJob {
 }
 
 pub struct OverviewPage {
-    rail: Entity<TreeRailState>,
+    /// 壳层左树实体（seed 接线）：只渲染与收窄，不自建不装配模型。
+    rail: Option<WeakEntity<TreeRailState>>,
     project_key: String,
     project_name: Option<String>,
     /// 读模型经构造注入（studio-read-faces 4.6）：由壳组合根传入 SharedReader。
@@ -523,24 +523,6 @@ impl std::fmt::Debug for OverviewPage {
 }
 
 impl OverviewPage {
-    /// 左树读面装配：门面 `project_tree` 一次调用。
-    pub fn reload_tree(&mut self, cx: &mut Context<Self>) {
-        let rail = self.rail.downgrade();
-        let reader = Arc::clone(&self.reader);
-        let project_key = self.project_key.clone();
-        cx.spawn(async move |_, cx| {
-            let model =
-                load_tree_rail(&reader, &project_key, stderr_diag_sink()).unwrap_or_else(|_| {
-                    TreeRailModel {
-                        read_failed: true,
-                        ..TreeRailModel::default()
-                    }
-                });
-            rail.update(cx, |rail, cx| rail.set_model(model, cx)).ok();
-        })
-        .detach();
-    }
-
     /// KPI 读面装配：`overview_summary` 一次调用 + 复用挂载期树结果派生首条
     /// Roadmap（api-usage §8：project_tree 每次挂载恰 1 次，不重复调用）。
     pub fn reload_overview(&mut self, cx: &mut Context<Self>) {
@@ -2550,16 +2532,19 @@ impl Render for OverviewPage {
             .main_width
             .get()
             .is_some_and(|width| width < NARROW_BREAKPOINT);
-        self.rail.update(cx, |rail, cx| {
-            rail.set_rail_width(
-                if narrow {
-                    RAIL_NARROW_WIDTH
-                } else {
-                    TREE_RAIL_WIDTH
-                },
-                cx,
-            );
-        });
+        if let Some(rail) = self.rail.clone().and_then(|rail| rail.upgrade()) {
+            rail.update(cx, |rail, cx| {
+                rail.set_rail_width(
+                    if narrow {
+                        RAIL_NARROW_WIDTH
+                    } else {
+                        TREE_RAIL_WIDTH
+                    },
+                    cx,
+                );
+            });
+        }
+        let rail_element = self.rail.clone().and_then(|rail| rail.upgrade());
 
         let strip = if self.kpi_failure.is_some() {
             failure_row(cx, FailureFace::Kpi, &page)
@@ -2646,7 +2631,7 @@ impl Render for OverviewPage {
             .min_h_0()
             .bg(theme.background)
             .on_children_prepainted(measure_main_width(&page, &self.main_width))
-            .child(self.rail.clone())
+            .when_some(rail_element, gpui_kit::ParentElement::child)
             .child(canvas)
             .when(!narrow, |row| row.child(inspector))
     }
@@ -2656,10 +2641,6 @@ impl EventEmitter<NavEvent> for OverviewPage {}
 
 impl EventEmitter<ShellStatus> for OverviewPage {}
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "组合根装配：读写缝构造与挂载期装配链同处一函数，拆分会割裂装配次序"
-)]
 pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entity<OverviewPage> {
     let project_key = seed.project_key.clone().unwrap_or_default();
     let reader = Arc::clone(&cx.global::<StudioReaderHandle>().0);
@@ -2673,30 +2654,13 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
         Arc::clone(&faces) as Arc<dyn overview_data::OpenBugSource>;
     let read_source: Arc<dyn OverviewReadSource> =
         Arc::new(KernelOverview::new(Arc::clone(&reader)));
+    let rail = seed.rail.clone();
     cx.new(|cx| {
-        let page_weak = cx.entity().downgrade();
-        let on_row_click: RowClickHandler = Rc::new(move |key, _, cx| {
-            let Some(target) = nav_target(key) else {
-                return;
-            };
-            page_weak
-                .update(
-                    cx,
-                    |_: &mut OverviewPage, cx: &mut Context<OverviewPage>| {
-                        cx.emit(NavEvent {
-                            target,
-                            selection: None,
-                        });
-                    },
-                )
-                .ok();
-        });
-        let rail = cx.new(|cx| TreeRailState::new(TreeRailModel::default(), on_row_click, cx));
-        let rail_weak = rail.downgrade();
-        let overview_weak = cx.entity().downgrade();
+        let overview_weak: WeakEntity<OverviewPage> = cx.entity().downgrade();
         let load_key = project_key.clone();
         let load_reader = Arc::clone(&reader);
-        // 挂载装配一次：project_tree ×1（左树 + 首条 Roadmap 同源）+ KPI/各区块重装配链。
+        // 挂载装配一次：project_tree ×1（首条 Roadmap 与左树模型同源；模型
+        // 装配归壳层，本页只消费 first_roadmap）+ KPI/各区块重装配链。
         cx.spawn(async move |_, cx| {
             let tree = load_reader
                 .project_tree(&forge_dispatch::studio_read::ProjectTreeInput {
@@ -2712,14 +2676,8 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
                     );
                 })
                 .ok();
-            let model = tree
-                .as_ref()
-                .map_or_else(TreeRailModel::default, tree_rail_model_of);
-            rail_weak
-                .update(cx, |rail, cx| rail.set_model(model, cx))
-                .ok();
-            let kpi_loaded = overview_data::load_kpi(&load_reader, &load_key);
             let first_roadmap = tree.as_ref().and_then(overview_data::first_roadmap_of);
+            let kpi_loaded = overview_data::load_kpi(&load_reader, &load_key);
             overview_weak
                 .update(cx, |page, cx| {
                     page.kpi = overview_data::settle_result(&mut page.kpi_failure, kpi_loaded);
@@ -2797,17 +2755,15 @@ mod tests {
     use super::{
         ActiveTab, DecisionActionKey, DecisionInflight, DecisionWriteJob, DecisionWriteOutcome,
         LoadFailure, OverviewBlock, OverviewEvent, OverviewPage, PagerState, ScrollHandle,
-        SharedDecisionWrite, SharedReader, TreeRailModel, TreeRailState, WriteFailure,
-        action_inflight_key, action_plan, block_index, decisions_shown, event_nav_target,
-        failure_toast, new_detail_cache,
+        SharedDecisionWrite, SharedReader, WriteFailure, action_inflight_key, action_plan,
+        block_index, decisions_shown, event_nav_target, failure_toast, new_detail_cache,
     };
-    use crate::common::wire::{RowClickHandler, TreeRowKey};
     use crate::pages::project::overview_data::{DecisionItem, KernelOverview};
     use crate::pages::project::tree_source::nav_target;
     use crate::pages::{NavTarget, SpecView};
     use forge_dispatch::studio_read::OverviewSummary;
     use forge_spec::machines::SpecStatus;
-    use gpui_kit::{App, AppContext as _, Window};
+    use gpui_kit::AppContext as _;
 
     fn kpi(pending: u64) -> OverviewSummary {
         OverviewSummary {
@@ -3049,15 +3005,13 @@ mod tests {
 
     fn test_overview_page(
         write: SharedDecisionWrite,
-        cx: &mut gpui_kit::Context<OverviewPage>,
+        _cx: &mut gpui_kit::Context<OverviewPage>,
     ) -> OverviewPage {
         let reader: SharedReader = Arc::new(forge_dispatch::studio_read::SqliteStudioReader::new(
             "test-unused.db",
         ));
-        let noop: RowClickHandler = Rc::new(|_: &TreeRowKey, _: &mut Window, _: &mut App| {});
-        let rail = cx.new(|cx| TreeRailState::new(TreeRailModel::default(), noop, cx));
         OverviewPage {
-            rail,
+            rail: None,
             project_key: "proj".to_owned(),
             project_name: None,
             reader: Arc::clone(&reader),

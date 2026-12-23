@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::base::TestTextExt as _;
@@ -18,7 +19,7 @@ use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, AnyElement, AnyView, AppContext as _, Axis, Context, DragMoveEvent, ElementId,
+    Anchor, AnyElement, AnyView, AppContext as _, Axis, Context, DragMoveEvent, ElementId, Entity,
     FontWeight, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseUpEvent,
     ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, TestSupportExt as _, WeakEntity, Window, div, px,
@@ -28,9 +29,12 @@ use crate::catalog;
 use crate::common::crumbs::{self, CrumbNode};
 use crate::common::opener::{FolderOpenerHandle, system_folder_opener};
 use crate::common::widgets::{PillVariant, crumbs_bar, pill_preset};
+use crate::common::wire::{RailRetryHandler, RowClickHandler, TreeRailModel, TreeRailState};
 use crate::icons::NavIcon;
+use crate::pages::project::tree_source::load_tree_rail;
 use crate::pages::{
-    NavTarget, PAGES, PageGroup, PageGrouping, PageId, PageSeed, grouped_pages, page_of_nav,
+    NavTarget, PAGES, PageGroup, PageGrouping, PageId, PageSeed, grouped_pages, nav_target,
+    page_of_nav,
 };
 use crate::project_list::{ProjectListSource, ProjectRow};
 use crate::read_cache::{Lookup, PageCache, ReadKind};
@@ -40,6 +44,7 @@ use crate::studio_read::{
     production_reader, shell_project_counts, stderr_diag_sink,
 };
 use crate::theme::{DOT_AMBER, DOT_GREEN, dot_color};
+use forge_dispatch::studio_read::ReadError;
 use forge_infra::ports::SystemClock;
 
 pub const SIDEBAR_DEFAULT_WIDTH: f32 = 168.;
@@ -105,6 +110,11 @@ pub type CountsLoader = Arc<dyn Fn(&Path, SharedReader) -> ShellCountsLoad + Sen
 /// 测试组合根注入计数替身，生产路径固定为 `studio_read::shell_project_counts`。
 pub type ProjectCountsLoader = Arc<dyn Fn(&SharedReader, &str) -> ProjectCounts + Send + Sync>;
 
+/// 左树读入口类型：壳层唯一装配点；测试组合根注入计数替身，
+/// 生产路径固定为 `tree_source::load_tree_rail`。
+pub type TreeRailLoader =
+    Arc<dyn Fn(&SharedReader, &str) -> Result<TreeRailModel, ReadError> + Send + Sync>;
+
 pub struct Studio {
     current: PageId,
     nav_stack: Vec<NavTarget>,
@@ -119,12 +129,15 @@ pub struct Studio {
     projects: Vec<ProjectRow>,
     counts: ShellCounts,
     status_cache: PageCache<String, ProjectCounts>,
+    /// 壳层持有的左树实体：跨页共享，页面只接线渲染，不重建。
+    rail: Option<Entity<TreeRailState>>,
     /// 构造点固定的 forge 根：清单与聚合计数读同一根，不随环境变量漂移。
     forge_root: PathBuf,
     reader: SharedReader,
     load_counts: CountsLoader,
     load_projects: ProjectListSource,
     load_project: ProjectCountsLoader,
+    load_tree: TreeRailLoader,
     reloads: u64,
     subscriptions: Vec<Subscription>,
 }
@@ -176,6 +189,7 @@ impl Studio {
             load_counts,
             load_projects,
             load_project,
+            Arc::new(|reader, key| load_tree_rail(reader, key, stderr_diag_sink())),
             cx,
         )
     }
@@ -187,6 +201,7 @@ impl Studio {
         load_counts: CountsLoader,
         load_projects: ProjectListSource,
         load_project: ProjectCountsLoader,
+        load_tree: TreeRailLoader,
         cx: &mut Context<Self>,
     ) -> Self {
         let reader = production_reader(forge_root);
@@ -208,11 +223,13 @@ impl Studio {
             projects: Vec::new(),
             counts: ShellCounts::default(),
             status_cache: PageCache::new(ReadKind::ShellStatus, Arc::new(SystemClock)),
+            rail: None,
             forge_root,
             reader,
             load_counts,
             load_projects,
             load_project,
+            load_tree,
             reloads: 0,
             subscriptions: Vec::new(),
         };
@@ -336,6 +353,62 @@ impl Studio {
         self.select_project_default(&key, cx);
     }
 
+    /// 壳层持有的左树实体（跨页共享；集成测试按实体身份断言不重建）。
+    #[must_use]
+    pub fn rail(&self) -> Option<Entity<TreeRailState>> {
+        self.rail.clone()
+    }
+
+    /// 惰性创建左树实体：行点击与读失败重试回调在此装配一次，
+    /// 项目切换只换模型不重建实体（折叠 / 展开集合跨页、跨项目保持）。
+    fn ensure_rail(&mut self, cx: &mut Context<Self>) -> Entity<TreeRailState> {
+        if let Some(rail) = &self.rail {
+            return rail.clone();
+        }
+        let studio = cx.entity().downgrade();
+        let click_studio = studio.clone();
+        let on_row_click: RowClickHandler = Rc::new(move |key, _, cx| {
+            let target = nav_target(key);
+            click_studio
+                .update(cx, |studio, cx| {
+                    studio.navigate(target, None);
+                    cx.notify();
+                })
+                .ok();
+        });
+        let on_retry: RailRetryHandler = Rc::new(move |_, cx| {
+            studio.update(cx, Studio::reload_tree).ok();
+        });
+        let rail = cx.new(|cx| {
+            TreeRailState::new(TreeRailModel::default(), on_row_click, cx).on_retry(on_retry)
+        });
+        self.rail = Some(rail.clone());
+        rail
+    }
+
+    /// 左树读面装载（壳层唯一装配点）：后台读当前项目，失败折叠 `read_failed`
+    /// 标记（读失败与空数据可辨），完成后 set_model。项目选中自动触发；
+    /// 重试与走查场景的夹具后重读复用同一入口。
+    pub fn reload_tree(&mut self, cx: &mut Context<Self>) {
+        let Some(rail) = self.rail.clone() else {
+            return;
+        };
+        let Some(project_key) = self.project_key.clone() else {
+            return;
+        };
+        let load = Arc::clone(&self.load_tree);
+        let reader = Arc::clone(&cx.global::<crate::studio_read::StudioReaderHandle>().0);
+        let rail = rail.downgrade();
+        cx.spawn(async move |_, cx| {
+            let model = load(&reader, &project_key).unwrap_or_else(|_| TreeRailModel {
+                read_failed: true,
+                ..TreeRailModel::default()
+            });
+            rail.update(cx, |rail, cx| rail.set_model(model, cx)).ok();
+        })
+        .detach();
+    }
+
     /// 首个项目的默认选中：与 `switch_project` 同一重置语义（清视图、回概览、
     /// 重读壳计数），但不重读项目清单。
     fn select_project_default(&mut self, project_key: &str, cx: &mut Context<Self>) {
@@ -344,6 +417,9 @@ impl Studio {
         self.nav_stack.clear();
         self.pending_seed = None;
         self.current = PAGES[0].meta.id;
+        let rail = self.ensure_rail(cx);
+        rail.update(cx, |rail, cx| rail.set_selected(None, cx));
+        self.reload_tree(cx);
         self.reload_counts(cx);
     }
 
@@ -439,6 +515,7 @@ impl Studio {
                 project_name: self.project_name_of(),
                 nav: Some(target),
                 selection,
+                rail: None,
             },
         ));
     }
@@ -457,7 +534,13 @@ impl Studio {
         let Some(entry) = PAGES.iter().find(|entry| entry.meta.id == page) else {
             unreachable!("page is registered")
         };
-        let mount = (entry.build)(window, cx, &seed.unwrap_or_default());
+        // 无 pending seed 的重建（项目切换清视图、首帧挂载）按当前选中装配种子：
+        // 页面挂载读径读「当前 project_key」，选中即装载，不需再点页面行。
+        let mut seed = seed.unwrap_or_default();
+        seed.project_key.clone_from(&self.project_key);
+        seed.project_name = self.project_name_of();
+        seed.rail = self.rail.as_ref().map(Entity::downgrade);
+        let mount = (entry.build)(window, cx, &seed);
         self.subscriptions.push(mount.nav_events);
         self.subscriptions.push(mount.shell_status);
         self.views.insert(page, mount.view.clone());
@@ -642,6 +725,7 @@ impl Studio {
                 project_name: self.project_name_of(),
                 nav: Some(target),
                 selection: None,
+                rail: None,
             },
         ));
         cx.notify();
@@ -940,7 +1024,7 @@ fn project_row(
     row: &ProjectRow,
     current_key: Option<&str>,
     theme: &gpui_kit::component::theme::Theme,
-    popover: &gpui_kit::Entity<PopoverState>,
+    popover: &Entity<PopoverState>,
     studio: &WeakEntity<Studio>,
 ) -> AnyElement {
     let active = current_key == Some(row.key.as_str());
@@ -1378,6 +1462,8 @@ mod tests {
                 list_projects(root, &reader, stderr_diag_sink())
             }),
             load_project: Arc::new(shell_project_counts),
+            load_tree: Arc::new(|reader, key| load_tree_rail(reader, key, stderr_diag_sink())),
+            rail: None,
             reloads: 0,
             subscriptions: Vec::new(),
         }
@@ -1415,7 +1501,7 @@ mod tests {
         studio.navigate(nav(SelectionKind::Skill, "to-spec"), Some("to-spec".into()));
         let seed = studio.pending_seed.take().expect("seed parked").1;
         assert_eq!(seed.selection.as_deref(), Some("to-spec"));
-        assert_eq!(studio.pending_seed, None);
+        assert!(studio.pending_seed.is_none());
     }
 
     #[test]
@@ -1594,7 +1680,7 @@ mod tests {
     fn open_studio(
         cx: &mut gpui_kit::TestAppContext,
         loader: CountsLoader,
-    ) -> (gpui_kit::WindowHandle<Studio>, gpui_kit::Entity<Studio>) {
+    ) -> (gpui_kit::WindowHandle<Studio>, Entity<Studio>) {
         // 项目清单替身固定为空：计数重读断言不随环境 forge 根里的项目数漂移。
         // 空清单走 reload_projects 兜底首读；非空清单由默认选中承担首读，
         // 两者启动都恰读一次。
@@ -1765,7 +1851,7 @@ mod tests {
         cx: &mut gpui_kit::TestAppContext,
         loader: CountsLoader,
         load_projects: ProjectListSource,
-    ) -> (gpui_kit::WindowHandle<Studio>, gpui_kit::Entity<Studio>) {
+    ) -> (gpui_kit::WindowHandle<Studio>, Entity<Studio>) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::apply_studio_theme(cx);

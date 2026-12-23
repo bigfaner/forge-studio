@@ -24,12 +24,11 @@ use gpui_kit::AppContext as _;
 use gpui_kit::test::TestWindowExt as _;
 use support::RecordingReader;
 
-/// 挂载壳 + 概览的期望次数：壳 shell_status 各 1（聚合计数 + 项目清单）；概览挂载
-/// project_tree 1 + overview_summary 1 + 工人 / 尝试各 1 + spec_cards 1（api-usage §8
-/// 挂载契约，随卡入页升为挂载常量）；其余按需——右栏项目配置的项目名经种子注入，
-/// 不新增读面调用。
+/// 挂载壳 + 概览的期望次数：壳 shell_status 各 1（聚合计数 + 项目清单）；左树
+/// 归壳层装载 1 + 概览首条 Roadmap 派生 1（project_tree 共 2）+ overview_summary
+/// 1 + 工人 / 尝试 / spec_cards 各 1；其余按需，项目名经种子注入不加调用。
 const MOUNT_SHELL_STATUS_CALLS: usize = 2;
-const MOUNT_PROJECT_TREE_CALLS: usize = 1;
+const MOUNT_PROJECT_TREE_CALLS: usize = 2;
 const MOUNT_OVERVIEW_SUMMARY_CALLS: usize = 1;
 const MOUNT_ACTIVE_WORKERS_CALLS: usize = 1;
 const MOUNT_LIST_ATTEMPTS_CALLS: usize = 1;
@@ -43,7 +42,10 @@ fn mount_shell_and_overview(forge_root: &Path, counting: &RecordingReader) {
     let reader = counting.shared();
     let _ = load_shell_counts(forge_root, &reader, stderr_diag_sink());
     let _ = list_projects(forge_root, &reader, stderr_diag_sink());
-    let _ = load_tree_rail(&reader, FIX_PROJECT_KEY, stderr_diag_sink());
+    let _ = load_tree_rail(&reader, FIX_PROJECT_KEY, stderr_diag_sink()); // 壳层装载
+    let _ = reader.project_tree(&forge_dispatch::studio_read::ProjectTreeInput {
+        project_key: FIX_PROJECT_KEY.to_owned(),
+    }); // 概览派生
 }
 
 fn assert_mount_constants(counting: &RecordingReader) {
@@ -64,8 +66,8 @@ fn assert_mount_constants(counting: &RecordingReader) {
     );
     assert_eq!(
         counting.distinct_keys(RecordingReader::PROJECT_TREE),
-        MOUNT_PROJECT_TREE_CALLS,
-        "project_tree 逐行换参调用被去重计数识破"
+        1,
+        "project_tree 应以同一项目键读（壳层装载 + 概览派生），不得逐行换参调用"
     );
     assert_eq!(
         counting.count(RecordingReader::OVERVIEW_SUMMARY),

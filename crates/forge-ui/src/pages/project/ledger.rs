@@ -24,6 +24,7 @@ use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableEvent, TableState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::v_flex;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
@@ -39,13 +40,12 @@ use crate::common::labels::{short_id, time_label};
 
 use crate::common::pager::{DEFAULT_PAGE_SIZE, PagerState, pager_bar_with};
 use crate::common::widgets::{PillVariant, empty_state, head_count, pill, search_input, segmented};
-use crate::common::wire::{RailRetryHandler, RowClickHandler, TreeRailModel, TreeRailState};
+use crate::common::wire::TreeRailState;
 use crate::pages::NavEvent;
 use crate::pages::project::ledger_data::LedgerSnapshot;
 use crate::pages::project::ledger_filter::{
     LedgerFilter, recurrence_segments, status_segments, type_bar_chart,
 };
-use crate::pages::project::tree_source::{load_tree_rail, nav_target};
 use crate::pages::{NavTarget, PageSeed, SpecView};
 use crate::shell_counts::ShellStatus;
 use crate::studio_read::stderr_diag_sink;
@@ -420,7 +420,8 @@ fn table_wrap_height(row_count: usize) -> Pixels {
 
 pub struct LedgerPage {
     project_key: String,
-    rail: Entity<TreeRailState>,
+    /// 壳层左树实体（seed 接线）：只渲染，不自建不装配模型。
+    rail: Option<WeakEntity<TreeRailState>>,
     /// 读模型经构造注入（studio-read-faces 4.6）：由壳组合根传入 SharedReader。
     reader: SharedReader,
     /// 读失败降级诊断出口（report_degraded 同形），测试注入捕获 sink。
@@ -480,24 +481,6 @@ impl LedgerPage {
                 page.sync_table_rows(cx);
             })
             .ok();
-        })
-        .detach();
-    }
-
-    /// 左树读面装配：与概览页同源 `load_tree_rail`，失败折叠为 `read_failed` 标记。
-    pub fn reload_tree(&mut self, cx: &mut Context<Self>) {
-        let rail = self.rail.downgrade();
-        let reader = Arc::clone(&self.reader);
-        let project_key = self.project_key.clone();
-        cx.spawn(async move |_, cx| {
-            let model =
-                load_tree_rail(&reader, &project_key, stderr_diag_sink()).unwrap_or_else(|_| {
-                    TreeRailModel {
-                        read_failed: true,
-                        ..TreeRailModel::default()
-                    }
-                });
-            rail.update(cx, |rail, cx| rail.set_model(model, cx)).ok();
         })
         .detach();
     }
@@ -1112,6 +1095,7 @@ impl Render for LedgerPage {
                 .min_w_0()
                 .into_any_element(),
         };
+        let rail_element = self.rail.clone().and_then(|rail| rail.upgrade());
         h_flex()
             .id("ledger-page")
             .test_support()
@@ -1119,7 +1103,7 @@ impl Render for LedgerPage {
             .min_w_0()
             .min_h_0()
             .bg(theme.background)
-            .child(self.rail.clone())
+            .when_some(rail_element, gpui_kit::ParentElement::child)
             .child(stage)
     }
 }
@@ -1156,29 +1140,7 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> 
     let search =
         cx.new(|cx| InputState::new(window, cx).placeholder("搜索摘要 / 描述 / 错误类型…"));
     cx.new(|cx| {
-        let page_weak = cx.entity().downgrade();
-        let rail_page = page_weak.clone();
-        let on_row_click: RowClickHandler = Rc::new(move |key, _, cx| {
-            let Some(target) = nav_target(key) else {
-                return;
-            };
-            page_weak
-                .update(cx, |_, cx| {
-                    cx.emit(NavEvent {
-                        target,
-                        selection: None,
-                    });
-                })
-                .ok();
-        });
-        let on_retry: RailRetryHandler = Rc::new(move |_, cx| {
-            rail_page
-                .update(cx, |page: &mut LedgerPage, cx| page.reload_tree(cx))
-                .ok();
-        });
-        let rail = cx.new(|cx| {
-            TreeRailState::new(TreeRailModel::default(), on_row_click, cx).on_retry(on_retry)
-        });
+        let rail = seed.rail.clone();
         let table = cx.new(|cx| TableState::new(BugTableDelegate { rows: Vec::new() }, window, cx));
         let table_events = cx.subscribe(
             &table,
@@ -1245,7 +1207,6 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> 
             type_items: Vec::new(),
         };
         page.reload(cx);
-        page.reload_tree(cx);
         page
     })
 }

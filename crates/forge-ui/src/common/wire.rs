@@ -363,6 +363,12 @@ impl TreeRailState {
         state
     }
 
+    /// 当前读面模型（壳层持有实体后，页面侧只读不装配）。
+    #[must_use]
+    pub fn model(&self) -> &TreeRailModel {
+        &self.model
+    }
+
     /// 读面装配入口：模型替换后重建树项（折叠 / 展开集合保持）。
     pub fn set_model(&mut self, model: TreeRailModel, cx: &mut Context<Self>) {
         self.model = Rc::new(model);

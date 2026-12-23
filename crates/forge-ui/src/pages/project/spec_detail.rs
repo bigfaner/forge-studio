@@ -41,8 +41,7 @@ use crate::common::widgets::{
     tier_chip,
 };
 use crate::common::wire::{
-    NODE_BATCH, NodeClickHandler, RowClickHandler, TreeRailModel, TreeRailState, WireCanvasState,
-    expanded_limit,
+    NODE_BATCH, NodeClickHandler, TreeRailState, WireCanvasState, expanded_limit,
 };
 use crate::pages::project::detail_data::{
     AcLinkWire, DagWire, DetailLoadFailure, KpiKind, ProjectionCache, ViewProjection, ac_link_wire,
@@ -51,7 +50,6 @@ use crate::pages::project::detail_data::{
 use crate::pages::project::task_dialog::{
     TaskDialogLinks, TaskDialogState, task_dialog, task_status_variant, task_transition_edges,
 };
-use crate::pages::project::tree_source::{load_tree_rail, nav_target};
 use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView};
 use crate::shell_counts::ShellStatus;
 use crate::studio_read::{
@@ -59,6 +57,7 @@ use crate::studio_read::{
     decision_doc_root, decision_faces, stderr_diag_sink,
 };
 use crate::theme::{DOT_AMBER, DOT_GREEN, DOT_NEUTRAL, dot_color, head_surface};
+use gpui_kit::prelude::FluentBuilder as _;
 
 mod bugs;
 mod dialogs;
@@ -87,9 +86,8 @@ use views::view_body;
 const INSPECTOR_WIDTH: f32 = 310.;
 
 pub struct SpecDetailPage {
-    rail: Entity<TreeRailState>,
+    rail: Option<WeakEntity<TreeRailState>>,
     project_key: String,
-    /// 读模型经构造注入（studio-read-faces 4.6）：由壳组合根传入 SharedReader。
     reader: SharedReader,
     /// 规格写缝（组合根）：页头两按钮的 TransitionDialog 确认落点。
     write: Option<SharedDecisionWrite>,
@@ -574,6 +572,7 @@ impl Render for SpecDetailPage {
                     .map(|card| inspector_body(cx, &page, card, &doc_rows, &doc_collapsed)),
             );
 
+        let rail_element = self.rail.clone().and_then(|rail| rail.upgrade());
         h_flex()
             .flex_1()
             .min_w_0()
@@ -581,7 +580,7 @@ impl Render for SpecDetailPage {
             // 三栏交叉轴显式拉伸：画布列高度随视口约束，内容超高走内滚而不被居中推出视口。
             .items_stretch()
             .bg(theme.background)
-            .child(self.rail.clone())
+            .when_some(rail_element, gpui_kit::ParentElement::child)
             .child(canvas)
             .child(inspector)
     }
@@ -605,40 +604,7 @@ pub fn build(
         _ => (None, SpecView::AcLink),
     };
     cx.new(|cx| {
-        let page_weak = cx.entity().downgrade();
-        let on_row_click: RowClickHandler = Rc::new(move |key, _, cx| {
-            let Some(target) = nav_target(key) else {
-                return;
-            };
-            page_weak
-                .update(
-                    cx,
-                    |_: &mut SpecDetailPage, cx: &mut Context<SpecDetailPage>| {
-                        cx.emit(NavEvent {
-                            target,
-                            selection: None,
-                        });
-                    },
-                )
-                .ok();
-        });
-        let rail = cx.new(|cx| TreeRailState::new(TreeRailModel::default(), on_row_click, cx));
-        let rail_weak = rail.downgrade();
-        let load_key = project_key.clone();
-        let load_reader = Arc::clone(&reader);
-        cx.spawn(async move |_, cx| {
-            let model =
-                load_tree_rail(&load_reader, &load_key, stderr_diag_sink()).unwrap_or_else(|_| {
-                    TreeRailModel {
-                        read_failed: true,
-                        ..TreeRailModel::default()
-                    }
-                });
-            rail_weak
-                .update(cx, |rail, cx| rail.set_model(model, cx))
-                .ok();
-        })
-        .detach();
+        let rail = seed.rail.clone();
         let mut page = SpecDetailPage {
             rail,
             project_key,

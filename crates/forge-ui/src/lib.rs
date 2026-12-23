@@ -20,9 +20,7 @@ use gpui_kit::{
     AppContext as _, Bounds, Pixels, Point, Size, TaskExt as _, WindowBounds, WindowOptions, px,
 };
 
-pub use shell::CountsLoader;
-pub use shell::ProjectCountsLoader;
-pub use shell::Studio;
+pub use shell::{CountsLoader, ProjectCountsLoader, Studio, TreeRailLoader};
 pub use shell_counts::{ShellCounts, ShellStatus};
 pub use studio_read::{
     ReadDiagSink, SharedReader, load_shell_counts, production_reader, shell_project_counts,

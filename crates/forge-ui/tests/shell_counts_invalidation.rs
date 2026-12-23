@@ -15,6 +15,7 @@ use forge_spec::doc_writer::FsDocWriter;
 use forge_spec::machines::SpecStatus;
 use forge_spec::service::SpecService;
 use forge_spec::specs::{CreateSpecInput, GoalInput, TransitionActor, TransitionSpecInput};
+use forge_ui::pages::project::tree_source::load_tree_rail;
 use forge_ui::studio_read::list_projects;
 use forge_ui::{
     CountsLoader, ProjectCountsLoader, ShellStatus, Studio, load_shell_counts, production_reader,
@@ -109,6 +110,7 @@ fn shell_counts_reload_only_on_write_path_invalidation(cx: &mut gpui_kit::TestAp
             loader,
             Arc::new(|root, reader| list_projects(root, &reader, stderr_diag_sink())),
             project_loader,
+            Arc::new(|r, k| load_tree_rail(r, k, stderr_diag_sink())),
             cx,
         );
         entity = Some(cx.entity());

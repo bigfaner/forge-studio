@@ -28,7 +28,6 @@ use forge_ui::catalog;
 use forge_ui::common::wire::TreeRowKey;
 use forge_ui::pages::PageId;
 use forge_ui::pages::project::milestone::MilestonePage;
-use forge_ui::pages::project::overview::OverviewPage;
 use forge_ui::pages::{NavTarget, SpecView};
 use forge_ui::studio_read::{SharedReader, StudioReaderHandle, production_reader};
 use gpui_kit::test::TestWindowExt as _;
@@ -36,7 +35,7 @@ use gpui_kit::{ElementId, Pixels, Size, px};
 
 use crate::harness::{Anchor, Expect, Scenario, Step, settle_when};
 use crate::scenarios::support::{
-    assert_no_uuid, expect_same_row, expect_vcenter_aligned, fixture_act, page_of, page_text,
+    assert_no_uuid, expect_same_row, expect_vcenter_aligned, fixture_act, page_text,
 };
 
 const TREE_RAIL_SIZE: Size<Pixels> = Size {
@@ -247,13 +246,9 @@ fn by(name: &'static str) -> Anchor {
 
 fn reload_tree() -> Step {
     Step::Act {
-        describe: "概览页左树按需重读内核",
+        describe: "壳层左树重读内核",
         action: Box::new(|studio, _, cx| {
-            let view = page_of(studio.read(cx), PageId::Overview);
-            let page = view
-                .downcast::<OverviewPage>()
-                .expect("概览页视图类型不符");
-            page.update(cx, OverviewPage::reload_tree);
+            studio.update(cx, forge_ui::Studio::reload_tree);
         }),
     }
 }
@@ -362,7 +357,59 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         tree_rail_ledger_scenario(),
         tree_rail_milestone_scenario(),
         tree_rail_read_failure_scenario(),
+        shell_tree_stability_scenario(),
     ]
+}
+
+/// 跨页树根稳定走查：点左树行换页前后 tree-rail 根元素 bounds 一致
+///（左树实体由壳层持有，页面重建不重建树）。
+type RailBoundsCell = Rc<RefCell<Option<(f32, f32, f32, f32)>>>;
+
+fn shell_tree_stability_scenario() -> Scenario {
+    let rail_bounds: RailBoundsCell = Rc::new(RefCell::new(None));
+    let capture = Rc::clone(&rail_bounds);
+    let verify = Rc::clone(&rail_bounds);
+    Scenario {
+        ignored: false,
+        name: "shell-tree-stability",
+        size: TREE_RAIL_SIZE,
+        steps: vec![
+            build_tr_fixture(Rc::new(RefCell::new(None))),
+            reload_tree(),
+            settle_visible("左树独立 Spec 行出现", "tree-spec-tr-spec-free"),
+            Step::ExpectState(Box::new(move |_, window, _| {
+                let b = window.find(eid("tree-rail")).bounds();
+                *capture.borrow_mut() = Some((
+                    b.origin.x.as_f32(),
+                    b.origin.y.as_f32(),
+                    b.size.width.as_f32(),
+                    b.size.height.as_f32(),
+                ));
+            })),
+            Step::Snapshot("shell-tree-stability-before"),
+            click_caret("独立 Spec 行（换页入口）", "tree-spec-tr-spec-free"),
+            Step::Settle {
+                describe: "切页到规格详情",
+                until: Box::new(|studio, _, _| studio.current_page() == PageId::SpecDetail),
+            },
+            settle_visible("换页后左树仍在场", "tree-rail"),
+            Step::ExpectState(Box::new(move |_, window, _| {
+                let before = verify.borrow().expect("换页前 bounds 已采集");
+                let b = window.find(eid("tree-rail")).bounds();
+                let after = (
+                    b.origin.x.as_f32(),
+                    b.origin.y.as_f32(),
+                    b.size.width.as_f32(),
+                    b.size.height.as_f32(),
+                );
+                assert_eq!(
+                    before, after,
+                    "树根元素 bounds 跨页应一致（左树不随页面重建）"
+                );
+            })),
+            Step::Snapshot("shell-tree-stability-after"),
+        ],
+    }
 }
 
 // ===================== 台账 / 里程碑左树回填与读失败三态走查 =====================
@@ -497,8 +544,10 @@ fn tree_rail_milestone_scenario() -> Scenario {
                     page.read(cx).milestone().data.is_some()
                 })
             }),
-            click_caret("里程碑页左树 roadmap 展开箭头", "tree-caret-rm-tr-rm"),
-            settle_visible("里程碑页左树里程碑行出现", "tree-ms-tr-rm-1"),
+            settle_visible(
+                "里程碑页左树里程碑行出现（折叠集合跨页保持）",
+                "tree-ms-tr-rm-1",
+            ),
             Step::ExpectState(Box::new(|studio, _, cx| {
                 let page = milestone_page(studio).expect("里程碑页视图缺失");
                 let page = page.read(cx);
@@ -652,11 +701,12 @@ fn expect_rail_empty_state() -> Expect {
     })
 }
 
-/// 左树读失败三态走查：注入失败读模型经真实入口进台账页后左树呈
-/// 失败态（红点 + 「读取失败，请重试」+ rail-retry）且无任何树行；重试仍失败回
-/// 失败态；恢复读模型后重试装载树；清空数据后为空态文案，两快照可分辨。
+/// 左树读失败三态走查：注入失败读模型后触发壳层重读 → 左树呈失败态
+/// （红点 + 「读取失败，请重试」+ rail-retry）且无任何树行；重试仍失败回
+/// 失败态（注入缝读数递增）；恢复读模型后壳层重读装载树；清空数据后为
+/// 空态文案，两快照可分辨。左树由壳层持有，读失败态在概览页可见。
 fn tree_rail_read_failure_scenario() -> Scenario {
-    let mut steps = vec![
+    let steps = vec![
             build_tr_fixture(Rc::new(RefCell::new(None))),
             reload_tree(),
             settle_visible("左树走查 Roadmap 行出现", "tree-rm-tr-rm"),
@@ -668,12 +718,11 @@ fn tree_rail_read_failure_scenario() -> Scenario {
                     cx.set_global(StudioReaderHandle(Arc::new(TrTreeFailReader { inner })));
                 }),
             },
-            click_caret("Bug 台账行（真实入口）", "tree-ledger"),
-            Step::Settle {
-                describe: "切页到 Bug 台账",
-                until: Box::new(|studio, _, _| studio.current_page() == PageId::Ledger),
+            Step::Act {
+                describe: "壳层左树重读（注入失败）",
+                action: Box::new(|studio, _, cx| studio.update(cx, forge_ui::Studio::reload_tree)),
             },
-            settle_when("台账页左树进入读失败态", |_, window, _| {
+            settle_when("左树进入读失败态", |_, window, _| {
                 window.try_find(eid("rail-failure")).is_some()
             }),
             Step::ExpectState(expect_rail_read_failed()),
@@ -696,24 +745,9 @@ fn tree_rail_read_failure_scenario() -> Scenario {
                     );
                 }),
             },
-            // 页面 reader 在构造时捕获：重进页才会拿到恢复后的读模型；
-            // 左树失败态无行可点，经壳回跳清栈回概览。
-        ];
-        steps.push(Step::Act {
-            describe: "经壳回跳清栈回概览",
-            action: Box::new(|studio, _, cx| {
-                studio.update(cx, |studio, cx| studio.jump_back(0, cx));
-            }),
-        });
-        steps.push(Step::Settle {
-            describe: "切页回概览",
-            until: Box::new(|studio, _, _| studio.current_page() == PageId::Overview),
-        });
-        steps.extend(vec![
-            click_caret("Bug 台账行（真实入口重进页）", "tree-ledger"),
-            Step::Settle {
-                describe: "重进 Bug 台账",
-                until: Box::new(|studio, _, _| studio.current_page() == PageId::Ledger),
+            Step::Act {
+                describe: "壳层左树重读（恢复后装载）",
+                action: Box::new(|studio, _, cx| studio.update(cx, forge_ui::Studio::reload_tree)),
             },
             settle_when("左树收敛为空态（失败文案退场）", |_, window, _| {
                 window.try_find(eid("tree-standalone-empty")).is_some()
@@ -721,7 +755,7 @@ fn tree_rail_read_failure_scenario() -> Scenario {
             }),
             Step::ExpectState(expect_rail_empty_state()),
             Step::Snapshot("tree-rail-empty"),
-        ]);
+        ];
         Scenario {
             ignored: false,
             name: "tree-rail-read-failure",
