@@ -17,6 +17,10 @@ mod render;
 pub mod views;
 
 pub use assets::{EXPERTS, SKILLS, TENETS};
+pub use capabilities::import::{
+    ByteSource, HttpFetcher, ImportError, ImportPreview, ImportRequest, ImportSource,
+    LocalFileFetcher, SystemTempRoot, TempRoot, preview_source,
+};
 pub use capabilities::{
     CapabilityError, CapabilityKind, CustomEntry, EntryStatus, StatusFacts, status_of,
 };
@@ -125,6 +129,7 @@ mod tests {
             "format.rs",
             "hooks.rs",
             "hooks_config.rs",
+            "import.rs",
             "mod.rs",
             "layout.rs",
             "mcp_read.rs",

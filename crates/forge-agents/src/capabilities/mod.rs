@@ -1,4 +1,5 @@
 pub mod digests;
+pub mod import;
 pub mod manifest;
 mod naming;
 
