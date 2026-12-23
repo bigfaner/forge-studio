@@ -1,13 +1,18 @@
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use forge_infra::ports::RunOutput;
 use thiserror::Error;
 
-use super::naming::validate_rel_path;
-use super::{CapabilityError, CapabilityKind};
+use super::naming::{self, validate_rel_path};
+use super::{
+    CapabilityError, CapabilityKind, capabilities_root, check_frontmatter_name, experts_file,
+    forge_home, skills_dir,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImportSource {
@@ -50,6 +55,7 @@ pub struct ImportRequest<'a> {
     pub runner: &'a dyn forge_infra::ports::CommandRunner,
     pub bytes: &'a dyn ByteSource,
     pub temp_root: &'a dyn TempRoot,
+    pub root: &'a dyn CapabilitiesRoot,
 }
 
 impl std::fmt::Debug for ImportRequest<'_> {
@@ -58,6 +64,55 @@ impl std::fmt::Debug for ImportRequest<'_> {
             .field("kind", &self.kind)
             .field("source", &self.source)
             .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportOutcome {
+    pub name: String,
+    pub origin: String,
+}
+
+pub trait CapabilitiesRoot: Send + Sync {
+    fn capabilities_root(&self) -> Result<PathBuf, ImportError>;
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ForgeDirsRoot;
+
+impl CapabilitiesRoot for ForgeDirsRoot {
+    fn capabilities_root(&self) -> Result<PathBuf, ImportError> {
+        let home = forge_home()?;
+        capabilities_root(&home).map_err(ImportError::Name)
+    }
+}
+
+static IMPORT_LOCK: Mutex<()> = Mutex::new(());
+
+pub fn import(req: &ImportRequest<'_>) -> Result<ImportOutcome, ImportError> {
+    let _guard = IMPORT_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let plan = resolve(req)?;
+    let cap_root = req.root.capabilities_root()?;
+    let staging = TempImportDir::exclusive_under(&kind_parent(&cap_root, req.kind))?;
+    materialize(plan, &staging.path, req)?;
+    validate_staged(req.kind, &staging.path)?;
+    let origin = origin_label(&req.source);
+    commit(req.kind, &staging.path, &cap_root, &origin)
+}
+
+fn kind_parent(cap_root: &Path, kind: CapabilityKind) -> PathBuf {
+    match kind {
+        CapabilityKind::Skill => cap_root.join("skills"),
+        CapabilityKind::Expert => cap_root.join("experts"),
+    }
+}
+
+fn origin_label(source: &ImportSource) -> String {
+    match source {
+        ImportSource::Url(url) => url.clone(),
+        ImportSource::LocalFile(path) | ImportSource::LocalDir(path) => {
+            format!("local:{}", url_segment(&path.to_string_lossy()))
+        }
     }
 }
 
@@ -345,10 +400,6 @@ fn unreachable_host(url: &str) -> ImportError {
     }
 }
 
-#[expect(
-    dead_code,
-    reason = "Archive / Markdown / CopyDir 分支由解压落盘任务消费，Git 分支已由 checkout_git 消费"
-)]
 enum Plan<'a> {
     Git {
         repo: String,
@@ -358,17 +409,13 @@ enum Plan<'a> {
         format: ArchiveFormat,
         input: Box<dyn Read + 'a>,
     },
-    Markdown(Vec<u8>),
+    Markdown {
+        name: String,
+        bytes: Vec<u8>,
+    },
     CopyDir(PathBuf),
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "管道入口由解压落盘任务接入，当前仅 resolve 链路测试消费"
-    )
-)]
 fn resolve<'a>(req: &'a ImportRequest<'_>) -> Result<Plan<'a>, ImportError> {
     match &req.source {
         ImportSource::Url(url) => resolve_url(req, url),
@@ -380,13 +427,6 @@ fn resolve<'a>(req: &'a ImportRequest<'_>) -> Result<Plan<'a>, ImportError> {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "管道入口由解压落盘任务接入，当前仅 resolve 链路测试消费"
-    )
-)]
 fn resolve_url<'a>(req: &'a ImportRequest<'_>, url: &str) -> Result<Plan<'a>, ImportError> {
     match parse_url(url)? {
         UrlTarget::GitRepo { repo } => Ok(Plan::Git { repo, subdir: None }),
@@ -401,18 +441,14 @@ fn resolve_url<'a>(req: &'a ImportRequest<'_>, url: &str) -> Result<Plan<'a>, Im
         UrlTarget::Markdown { url } => {
             let mut bytes = Vec::new();
             fetch_bytes(req, &url)?.read_to_end(&mut bytes)?;
-            Ok(Plan::Markdown(bytes))
+            Ok(Plan::Markdown {
+                name: strip_md_suffix(url_segment(&url)),
+                bytes,
+            })
         }
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "管道入口由解压落盘任务接入，当前仅 resolve 链路测试消费"
-    )
-)]
 fn resolve_local_file<'a>(
     req: &'a ImportRequest<'_>,
     path: &Path,
@@ -439,19 +475,15 @@ fn resolve_local_file<'a>(
             req.bytes
                 .fetch(&path.to_string_lossy())?
                 .read_to_end(&mut bytes)?;
-            Ok(Plan::Markdown(bytes))
+            Ok(Plan::Markdown {
+                name: strip_md_suffix(file_name),
+                bytes,
+            })
         }
         None => Err(ImportError::BadAddress),
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "管道入口由解压落盘任务接入，当前仅 resolve 链路测试消费"
-    )
-)]
 fn fetch_bytes<'a>(
     req: &'a ImportRequest<'_>,
     url: &str,
@@ -477,13 +509,6 @@ impl Default for ArchiveLimits {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "解压落盘面由 materialize 接入管道后启用，当前仅解压单元测试消费"
-    )
-)]
 mod archive_extract {
     use std::io::Write;
 
@@ -726,13 +751,6 @@ mod archive_extract {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "目录复制面由 materialize 接入管道后启用，当前仅复制单元测试消费"
-    )
-)]
 fn copy_dir_filtered(
     src: &Path,
     staging: &Path,
@@ -742,10 +760,6 @@ fn copy_dir_filtered(
     copy_entry_tree(src, staging, &mut budget)
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "同 copy_dir_filtered，仅复制单元测试消费")
-)]
 fn copy_entry_tree(
     src: &Path,
     dest: &Path,
@@ -776,10 +790,6 @@ fn copy_entry_tree(
     Ok(())
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "同 copy_dir_filtered，仅复制单元测试消费")
-)]
 fn reject_unsafe_entry(meta: &fs::Metadata) -> Result<(), ImportError> {
     let file_type = meta.file_type();
     if file_type.is_symlink() || windows_reject::is_reparse_point(meta) || !file_type.is_file() {
@@ -829,27 +839,36 @@ struct TempImportDir {
     path: PathBuf,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Drop guard 由解压落盘任务接入管道后启用")
-)]
 impl TempImportDir {
     fn new(root: &Path) -> io::Result<Self> {
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let token = format!(
-            "forge-import-{}-{}",
-            std::process::id(),
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        );
-        let path = root.join(token);
+        Self::create(root.join(next_token("forge-import")))
+    }
+
+    fn exclusive_under(parent: &Path) -> io::Result<Self> {
+        Self::create(parent.join(next_token(".import-tmp")))
+    }
+
+    fn create(path: PathBuf) -> io::Result<Self> {
         fs::create_dir_all(&path)?;
         Ok(Self { path })
     }
 }
 
+fn next_token(prefix: &str) -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    format!(
+        "{prefix}-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
 impl Drop for TempImportDir {
     fn drop(&mut self) {
-        if let Err(err) = fs::remove_dir_all(&self.path) {
+        // rename 成功后 staging 已不存在，NotFound 属正常收尾。
+        if let Err(err) = fs::remove_dir_all(&self.path)
+            && err.kind() != io::ErrorKind::NotFound
+        {
             warn_temp_cleanup(&self.path, &err);
         }
     }
@@ -871,10 +890,6 @@ pub(crate) struct TempGitCheckout {
     root: PathBuf,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "克隆结果由解压落盘任务接入管道后消费")
-)]
 impl TempGitCheckout {
     #[must_use]
     pub(crate) fn root(&self) -> &Path {
@@ -882,13 +897,6 @@ impl TempGitCheckout {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "克隆由落盘任务接入管道后调用，当前仅 argv 测试消费"
-    )
-)]
 fn checkout_git(req: &ImportRequest<'_>) -> Result<TempGitCheckout, ImportError> {
     let ImportSource::Url(url) = &req.source else {
         return Err(ImportError::BadAddress);
@@ -942,13 +950,6 @@ fn ensure_clone_succeeded(output: &RunOutput) -> Result<(), ImportError> {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "staged 结构校验由落盘任务接入管道后启用，当前仅结构校验测试消费"
-    )
-)]
 fn validate_staged(kind: CapabilityKind, staging: &Path) -> Result<(), ImportError> {
     match kind {
         CapabilityKind::Skill => {
@@ -965,13 +966,6 @@ fn validate_staged(kind: CapabilityKind, staging: &Path) -> Result<(), ImportErr
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "派生名由落盘任务接入管道后启用，当前仅结构校验测试消费"
-    )
-)]
 fn derive_name(kind: CapabilityKind, staging: &Path) -> Result<String, ImportError> {
     let anchor = match kind {
         CapabilityKind::Skill => single_top_level_dir(staging)?,
@@ -986,6 +980,87 @@ fn derive_name(kind: CapabilityKind, staging: &Path) -> Result<String, ImportErr
         CapabilityKind::Skill => Ok(name),
         CapabilityKind::Expert => Ok(strip_md_suffix(&name)),
     }
+}
+
+fn materialize(plan: Plan<'_>, staging: &Path, req: &ImportRequest<'_>) -> Result<(), ImportError> {
+    let limits = ArchiveLimits::default();
+    match plan {
+        Plan::Git { repo, subdir } => {
+            let checkout = checkout_git(req)?;
+            let dir_name = match subdir.as_deref() {
+                Some(sub) => sub.rsplit('/').next().unwrap_or(sub).to_owned(),
+                None => repo_segment(&repo),
+            };
+            copy_dir_filtered(checkout.root(), &staging.join(dir_name), &limits)
+        }
+        Plan::Archive { format, input } => {
+            archive_extract::extract_archive(format, input, staging, &limits)
+        }
+        Plan::Markdown { name, bytes } => {
+            fs::write(staging.join(format!("{name}.md")), bytes)?;
+            Ok(())
+        }
+        Plan::CopyDir(src) => {
+            let lossy = src.to_string_lossy().into_owned();
+            let dir_name = url_segment(&lossy).to_owned();
+            copy_dir_filtered(&src, &staging.join(dir_name), &limits)
+        }
+    }
+}
+
+fn commit(
+    kind: CapabilityKind,
+    staging: &Path,
+    cap_root: &Path,
+    origin: &str,
+) -> Result<ImportOutcome, ImportError> {
+    let name = derive_name(kind, staging)?;
+    naming::check_duplicates(&name)?;
+    check_staged_frontmatter(kind, staging, &name)?;
+    let staged_entry = match kind {
+        CapabilityKind::Skill => single_top_level_dir(staging)?,
+        CapabilityKind::Expert => single_markdown(staging)?,
+    };
+    let target = match kind {
+        CapabilityKind::Skill => skills_dir(cap_root, &name),
+        CapabilityKind::Expert => experts_file(cap_root, &name),
+    };
+    rename_exclusive(&staged_entry, &target)?;
+    Ok(ImportOutcome {
+        name,
+        origin: origin.to_owned(),
+    })
+}
+
+fn rename_exclusive(staging: &Path, target: &Path) -> Result<(), ImportError> {
+    if fs::symlink_metadata(target).is_ok() {
+        return Err(ImportError::DuplicateName);
+    }
+    fs::rename(staging, target).map_err(|e| match e.kind() {
+        io::ErrorKind::AlreadyExists | io::ErrorKind::DirectoryNotEmpty => {
+            ImportError::DuplicateName
+        }
+        _ => e.into(),
+    })
+}
+
+fn check_staged_frontmatter(
+    kind: CapabilityKind,
+    staging: &Path,
+    name: &str,
+) -> Result<(), ImportError> {
+    let anchor = match kind {
+        CapabilityKind::Skill => single_top_level_dir(staging)?.join("SKILL.md"),
+        CapabilityKind::Expert => single_markdown(staging)?,
+    };
+    let Ok(bytes) = fs::read(&anchor) else {
+        return Ok(());
+    };
+    // frontmatter 缺失或字节非 UTF-8 视为无不一致；安装/保存路径再拒。
+    if let Ok(text) = String::from_utf8(bytes) {
+        check_frontmatter_name(&text, name)?;
+    }
+    Ok(())
 }
 
 fn kind_label(kind: CapabilityKind) -> &'static str {
@@ -1136,6 +1211,16 @@ mod tests {
         }
     }
 
+    struct UnreachableRoot;
+
+    impl CapabilitiesRoot for UnreachableRoot {
+        fn capabilities_root(&self) -> Result<PathBuf, ImportError> {
+            Err(ImportError::BadAddress)
+        }
+    }
+
+    static UNREACHABLE_ROOT: UnreachableRoot = UnreachableRoot;
+
     fn request<'a>(
         source: ImportSource,
         runner: &'a dyn CommandRunner,
@@ -1148,6 +1233,7 @@ mod tests {
             runner,
             bytes,
             temp_root,
+            root: &UNREACHABLE_ROOT,
         }
     }
 
@@ -1274,7 +1360,7 @@ mod tests {
             &root,
         );
         match resolve(&req) {
-            Ok(Plan::Markdown(text)) => assert_eq!(text, b"# t"),
+            Ok(Plan::Markdown { bytes, .. }) => assert_eq!(bytes, b"# t"),
             _other => panic!("本地 .md 应得 Markdown，实际得到其它计划"),
         }
         assert_eq!(bytes.call_count(), 1, "本地 .md 只应经本地字节读取一次");
@@ -1304,7 +1390,7 @@ mod tests {
             &root,
         );
         match resolve(&req) {
-            Ok(Plan::Markdown(text)) => assert_eq!(text, b"PK"),
+            Ok(Plan::Markdown { bytes, .. }) => assert_eq!(bytes, b"PK"),
             _other => panic!(".md 链接应得 Markdown，实际得到其它计划"),
         }
         assert_eq!(bytes.call_count(), 2);

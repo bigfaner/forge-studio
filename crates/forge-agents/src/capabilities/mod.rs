@@ -115,7 +115,7 @@ pub struct Listing {
     pub reports: Vec<String>,
 }
 
-fn capabilities_root(forge_home: &Path) -> Result<PathBuf, CapabilityError> {
+pub(crate) fn capabilities_root(forge_home: &Path) -> Result<PathBuf, CapabilityError> {
     let sources = DirSources {
         forge_home: forge_home.to_path_buf(),
         workspace_root: PathBuf::new(),
@@ -133,11 +133,11 @@ fn capabilities_root(forge_home: &Path) -> Result<PathBuf, CapabilityError> {
         })
 }
 
-fn skills_dir(cap_root: &Path, name: &str) -> PathBuf {
+pub(crate) fn skills_dir(cap_root: &Path, name: &str) -> PathBuf {
     cap_root.join("skills").join(name)
 }
 
-fn experts_file(cap_root: &Path, name: &str) -> PathBuf {
+pub(crate) fn experts_file(cap_root: &Path, name: &str) -> PathBuf {
     cap_root.join("experts").join(format!("{name}.md"))
 }
 
