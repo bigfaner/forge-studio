@@ -444,21 +444,18 @@ fn map_bug_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<BugCard> {
     })
 }
 
-/// 规格域流转史（roadmap 全实体集）：连线归属经实体表 JOIN 传导，单条 SQL。
+/// 规格域流转史（仅 roadmap 本级）：连线归属经实体表 JOIN 传导，单条 SQL。
 pub(crate) fn roadmap_history(
     conn: &Connection,
     roadmap_id: &str,
 ) -> Result<Vec<HistoryRow>, ReadError> {
     history_rows(
         conn,
-        "SELECT t.id, t.entity_kind, t.entity_id, COALESCE(s.title, m.title, r.title) AS title, \
-         t.from_status, t.to_status, t.actor, t.created_at
+        "SELECT t.id, t.entity_kind, t.entity_id, COALESCE(r.title, '') AS title, \
+         t.from_status, t.to_status, t.actor, t.created_at, COALESCE(t.note, '') AS note
          FROM spec_transitions t
-         LEFT JOIN spec_specs s ON t.entity_kind = 'spec' AND s.id = t.entity_id
-         LEFT JOIN spec_milestones m ON t.entity_kind = 'milestone' AND m.id = t.entity_id
-         LEFT JOIN spec_milestones sm ON s.milestone_id = sm.id
          LEFT JOIN spec_roadmaps r ON t.entity_kind = 'roadmap' AND r.id = t.entity_id
-         WHERE COALESCE(r.id, m.roadmap_id, sm.roadmap_id) = ?1
+         WHERE t.entity_kind = 'roadmap' AND t.entity_id = ?1
          ORDER BY t.created_at DESC, t.rowid DESC",
         params![roadmap_id],
     )
@@ -470,14 +467,11 @@ pub(crate) fn milestone_history(
 ) -> Result<Vec<HistoryRow>, ReadError> {
     history_rows(
         conn,
-        "SELECT t.id, t.entity_kind, t.entity_id, COALESCE(s.title, m.title, r.title) AS title, \
-         t.from_status, t.to_status, t.actor, t.created_at
+        "SELECT t.id, t.entity_kind, t.entity_id, COALESCE(m.title, '') AS title, \
+         t.from_status, t.to_status, t.actor, t.created_at, COALESCE(t.note, '') AS note
          FROM spec_transitions t
-         LEFT JOIN spec_specs s ON t.entity_kind = 'spec' AND s.id = t.entity_id
          LEFT JOIN spec_milestones m ON t.entity_kind = 'milestone' AND m.id = t.entity_id
-         LEFT JOIN spec_roadmaps r ON t.entity_kind = 'roadmap' AND r.id = t.entity_id
-         WHERE (t.entity_kind = 'milestone' AND t.entity_id = ?1)
-            OR (t.entity_kind = 'spec' AND s.milestone_id = ?1)
+         WHERE t.entity_kind = 'milestone' AND t.entity_id = ?1
          ORDER BY t.created_at DESC, t.rowid DESC",
         params![milestone_id],
     )
@@ -487,7 +481,7 @@ pub(crate) fn spec_history(conn: &Connection, spec_id: &str) -> Result<Vec<Histo
     history_rows(
         conn,
         "SELECT t.id, t.entity_kind, t.entity_id, COALESCE(s.title, m.title, r.title) AS title, \
-         t.from_status, t.to_status, t.actor, t.created_at
+         t.from_status, t.to_status, t.actor, t.created_at, COALESCE(t.note, '') AS note
          FROM spec_transitions t
          LEFT JOIN spec_specs s ON t.entity_kind = 'spec' AND s.id = t.entity_id
          LEFT JOIN spec_milestones m ON t.entity_kind = 'milestone' AND m.id = t.entity_id
@@ -513,6 +507,7 @@ fn history_rows(
                 title: row.get(3)?,
                 from_status: row.get(4)?,
                 to_status: row.get(5)?,
+                note: row.get(8)?,
                 actor: row.get(6)?,
                 created_at: row.get(7)?,
             })

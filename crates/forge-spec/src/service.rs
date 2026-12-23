@@ -256,6 +256,7 @@ pub struct ProjectTransitionRow {
     pub title: String,
     pub from_status: String,
     pub to_status: String,
+    pub note: String,
     pub actor: String,
     pub created_at: String,
 }
@@ -270,7 +271,7 @@ pub struct AwaitingItem {
 
 const PROJECT_TRANSITIONS_SQL: &str = "
 SELECT t.id, t.entity_kind, t.entity_id, COALESCE(s.title, m.title, r.title) AS title,
-       t.from_status, t.to_status, t.actor, t.created_at
+       t.from_status, t.to_status, t.actor, t.created_at, COALESCE(t.note, '') AS note
 FROM spec_transitions t
 LEFT JOIN spec_specs s ON t.entity_kind = 'spec' AND s.id = t.entity_id
 LEFT JOIN spec_milestones m ON t.entity_kind = 'milestone' AND m.id = t.entity_id
@@ -317,6 +318,7 @@ impl SpecService {
                         title: r.get(3)?,
                         from_status: r.get(4)?,
                         to_status: r.get(5)?,
+                        note: r.get(8)?,
                         actor: r.get(6)?,
                         created_at: r.get(7)?,
                     })

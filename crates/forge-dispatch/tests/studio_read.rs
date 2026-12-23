@@ -254,6 +254,70 @@ fn build_spec_chain(shared: &forge_db::SharedConn, writer: &FsDocWriter) {
         .expect("transition spec");
 }
 
+/// 同级夹具：同路线图下追加兄弟里程碑甲二及其下属 spec 并带 note 流转，
+/// 用于修订记录读面的本级收窄与 note 列断言，不影响共享 fixture 的其他计数。
+fn build_sibling_history(fx: &Harness) {
+    let specs = SpecService::from_shared(Arc::clone(&fx.shared));
+    let writer = FsDocWriter {
+        project_root: fx.dir.path().to_path_buf(),
+    };
+    let at = |t: &str| clock_at(t).now();
+    specs
+        .create_milestone(
+            &CreateMilestoneInput {
+                roadmap_id: roadmap_id(fx),
+                title: "里程碑甲二".to_owned(),
+                brief: None,
+                ac_entries: None,
+            },
+            at("2026-06-01T08:00:00.000Z"),
+        )
+        .expect("create sibling milestone");
+    let sibling_milestone_id: String = {
+        let guard = lock(&fx.shared);
+        guard
+            .query_row(
+                "SELECT id FROM spec_milestones WHERE title = '里程碑甲二'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("sibling milestone id")
+    };
+    specs
+        .create_spec(
+            &CreateSpecInput {
+                project_key: KEY.to_owned(),
+                slug: "spec-sibling".to_owned(),
+                title: "规格 spec-sibling".to_owned(),
+                tiers: None,
+                goals: vec![GoalInput {
+                    title: "G1".to_owned(),
+                    brief: None,
+                    acs: vec!["判据兄一".to_owned()],
+                }],
+                doc_rel_path: None,
+                doc_content: None,
+                milestone_id: Some(sibling_milestone_id),
+            },
+            &writer,
+            at("2026-06-01T08:10:00.000Z"),
+        )
+        .expect("create sibling spec");
+    specs
+        .transition_spec(
+            &TransitionSpecInput {
+                project_key: KEY.to_owned(),
+                slug: "spec-sibling".to_owned(),
+                to: SpecStatus::AwaitingApproval,
+                note: Some("审核备注".to_owned()),
+                actor: TransitionActor::PluginTool,
+            },
+            &writer,
+            at("2026-06-01T08:20:00.000Z"),
+        )
+        .expect("transition sibling spec with note");
+}
+
 fn roadmap_ac_entry(criterion: &str) -> forge_spec::roadmap::AcEntryInput {
     forge_spec::roadmap::AcEntryInput {
         id: None,
@@ -1008,9 +1072,69 @@ fn roadmap_xray_assembles_acs_specs_tasks_and_history() {
     assert_eq!(xray.counts.specs, 2);
     assert_eq!(xray.counts.tasks, 3);
     assert!(
-        xray.history
+        xray.history.iter().all(|row| row.entity_kind == "roadmap"),
+        "Roadmap 页修订记录只含本级实体流转"
+    );
+}
+
+#[test]
+fn history_reads_are_scoped_to_own_level_and_carry_note() {
+    let fx = fixture();
+    build_sibling_history(&fx);
+    let xray = fx
+        .reader
+        .roadmap_xray(&RoadmapXrayInput {
+            roadmap_slug: "roadmap-a".to_owned(),
+        })
+        .expect("roadmap_xray");
+    assert!(
+        xray.history.iter().all(|row| row.entity_kind == "roadmap"),
+        "Roadmap 页修订记录不含下属里程碑/规格流转"
+    );
+
+    let view = fx
+        .reader
+        .milestone_view(&fx_reader_milestone_input(&fx))
+        .expect("milestone_view");
+    assert!(
+        view.history
             .iter()
-            .any(|row| row.entity_kind == "spec" && row.to_status == "awaiting_approval")
+            .all(|row| row.entity_kind == "milestone"),
+        "Milestone 页修订记录只含本级，不含下属 spec 与兄弟里程碑流转"
+    );
+
+    let card = fx
+        .reader
+        .spec_detail_card(&SpecDetailInput {
+            slug: "spec-sibling".to_owned(),
+        })
+        .expect("spec_detail_card");
+    assert!(
+        card.history.iter().all(|row| row.entity_kind == "spec"),
+        "Spec 页修订记录只含本级实体流转"
+    );
+    let noted = card
+        .history
+        .iter()
+        .find(|row| row.to_status == "awaiting_approval");
+    assert_eq!(
+        noted.map(|row| row.note.as_str()),
+        Some("审核备注"),
+        "note 列随读面往返"
+    );
+
+    let empty_note_card = fx
+        .reader
+        .spec_detail_card(&SpecDetailInput {
+            slug: "spec-linked-a".to_owned(),
+        })
+        .expect("spec_detail_card");
+    assert!(
+        empty_note_card
+            .history
+            .iter()
+            .all(|row| row.note.is_empty()),
+        "空 note 读面为空串且不抛错"
     );
 }
 
@@ -1040,16 +1164,11 @@ fn milestone_view_bundles_bugs_and_progress() {
         view.bugs[0].container_slug.as_deref(),
         Some("spec-linked-a")
     );
-    assert_eq!(view.history.len(), 2, "spec 流转行 + 链式开工的里程碑行");
+    assert_eq!(view.history.len(), 1, "本级收窄后只剩链式开工的里程碑行");
     assert!(
         view.history
             .iter()
-            .any(|row| row.entity_kind == "milestone" && row.to_status == "in_progress")
-    );
-    assert!(
-        view.history
-            .iter()
-            .any(|row| row.entity_kind == "spec" && row.to_status == "awaiting_approval")
+            .all(|row| row.entity_kind == "milestone" && row.to_status == "in_progress")
     );
 }
 
@@ -1101,6 +1220,7 @@ fn spec_detail_card_carries_evidence_dag_and_inspector() {
     assert_eq!(card.bugs.len(), 1);
     assert_eq!(card.history.len(), 1);
     assert_eq!(card.history[0].to_status, "awaiting_approval");
+    assert_eq!(card.history[0].note, "", "空 note 读面为空串");
     assert_eq!(card.inspector.checkpoints.total, 0);
     assert_eq!(card.inspector.docs.len(), 1);
     assert_eq!(card.inspector.docs[0].name, "spec.md");

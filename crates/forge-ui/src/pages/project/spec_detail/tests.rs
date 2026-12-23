@@ -185,6 +185,7 @@ fn history_row_fixture(from: &str, to: &str) -> HistoryRow {
         title: "夹具".to_owned(),
         from_status: from.to_owned(),
         to_status: to.to_owned(),
+        note: String::new(),
         actor: "plugin".to_owned(),
         created_at: "2026-01-01".to_owned(),
     }
