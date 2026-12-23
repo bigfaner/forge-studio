@@ -43,4 +43,5 @@ scenario_modules!(
     scale,
     xray,
     milestone,
+    import_dialog,
 );
