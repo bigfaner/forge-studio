@@ -311,7 +311,11 @@ fn strip_archive_suffix(name: &str, format: ArchiveFormat) -> String {
 }
 
 fn strip_md_suffix(name: &str) -> String {
-    name.strip_suffix(".md").unwrap_or(name).to_owned()
+    if name.len() >= 3 && name[name.len() - 3..].eq_ignore_ascii_case(".md") {
+        name[..name.len() - 3].to_owned()
+    } else {
+        name.to_owned()
+    }
 }
 
 fn url_segment(path: &str) -> &str {
@@ -929,6 +933,109 @@ fn ensure_clone_succeeded(output: &RunOutput) -> Result<(), ImportError> {
     } else {
         Err(ImportError::NotGitRepo)
     }
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "staged 结构校验由落盘任务接入管道后启用，当前仅结构校验测试消费"
+    )
+)]
+fn validate_staged(kind: CapabilityKind, staging: &Path) -> Result<(), ImportError> {
+    match kind {
+        CapabilityKind::Skill => {
+            let dir = single_top_level_dir(staging)?;
+            if dir.join("SKILL.md").is_file() {
+                Ok(())
+            } else {
+                Err(ImportError::BadShape {
+                    kind: kind_label(kind),
+                })
+            }
+        }
+        CapabilityKind::Expert => single_markdown(staging).map(|_| ()),
+    }
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "派生名由落盘任务接入管道后启用，当前仅结构校验测试消费"
+    )
+)]
+fn derive_name(kind: CapabilityKind, staging: &Path) -> Result<String, ImportError> {
+    let anchor = match kind {
+        CapabilityKind::Skill => single_top_level_dir(staging)?,
+        CapabilityKind::Expert => single_markdown(staging)?,
+    };
+    let name = anchor
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+        .to_owned();
+    match kind {
+        CapabilityKind::Skill => Ok(name),
+        CapabilityKind::Expert => Ok(strip_md_suffix(&name)),
+    }
+}
+
+fn kind_label(kind: CapabilityKind) -> &'static str {
+    match kind {
+        CapabilityKind::Skill => "技能",
+        CapabilityKind::Expert => "专家",
+    }
+}
+
+fn single_top_level_dir(staging: &Path) -> Result<PathBuf, ImportError> {
+    let mut entries: Vec<PathBuf> = fs::read_dir(staging)?
+        .map(|entry| entry.map(|e| e.path()))
+        .collect::<io::Result<_>>()?;
+    match entries.len() {
+        0 => Err(ImportError::BadShape {
+            kind: kind_label(CapabilityKind::Skill),
+        }),
+        1 => match entries.pop() {
+            Some(only) if only.is_dir() => Ok(only),
+            _ => Err(ImportError::BadShape {
+                kind: kind_label(CapabilityKind::Skill),
+            }),
+        },
+        _ => Err(ImportError::MultipleEntries),
+    }
+}
+
+fn single_markdown(staging: &Path) -> Result<PathBuf, ImportError> {
+    let mut found = Vec::new();
+    collect_markdowns(staging, &mut found)?;
+    match found.len() {
+        1 => Ok(found.remove(0)),
+        0 => Err(ImportError::BadShape {
+            kind: kind_label(CapabilityKind::Expert),
+        }),
+        _ => Err(ImportError::SubdirMdAmbiguous {
+            path: staging.display().to_string(),
+        }),
+    }
+}
+
+fn collect_markdowns(dir: &Path, found: &mut Vec<PathBuf>) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            collect_markdowns(&path, found)?;
+        } else if is_markdown_name(&path) {
+            found.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn is_markdown_name(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
 }
 
 #[cfg(test)]
@@ -1891,6 +1998,125 @@ mod tests {
             staged,
             vec![("visible.md".to_owned(), b"# ok".to_vec())],
             "FILE_ATTRIBUTE_HIDDEN 的文件与目录应整体跳过"
+        );
+    }
+
+    // ── staged 结构校验与派生名（G1-16）────────────────────────
+
+    fn staged_tree(files: &[(&str, &[u8])]) -> (tempfile::TempDir, PathBuf) {
+        let root = tempdir().unwrap_or_else(|e| panic!("临时目录应可建：{e}"));
+        let staging = root.path().join("staging");
+        fs::create_dir_all(&staging).unwrap_or_else(|e| panic!("staging 应可建：{e}"));
+        for (rel, data) in files {
+            let dest = staging.join(rel);
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent).unwrap_or_else(|e| panic!("夹具父目录应可建：{e}"));
+            }
+            fs::write(&dest, data).unwrap_or_else(|e| panic!("夹具 {rel} 应可写：{e}"));
+        }
+        (root, staging)
+    }
+
+    #[test]
+    fn skill_with_one_dir_and_skill_md_passes_and_derives_dir_name() {
+        let (_root, staging) = staged_tree(&[("alpha/SKILL.md", b"# s"), ("alpha/sub/a.md", b"x")]);
+        validate_staged(CapabilityKind::Skill, &staging)
+            .unwrap_or_else(|err| panic!("恰一个含 SKILL.md 的顶层目录应通过：{err:?}"));
+        assert_eq!(
+            derive_name(CapabilityKind::Skill, &staging)
+                .unwrap_or_else(|err| panic!("派生名应取目录名：{err:?}")),
+            "alpha"
+        );
+    }
+
+    #[test]
+    fn skill_rejects_zero_and_multiple_top_level_entries() {
+        let (_root, empty) = staged_tree(&[]);
+        let err = validate_staged(CapabilityKind::Skill, &empty)
+            .map(|()| "应拒绝".to_owned())
+            .expect_err("零顶层条目应拒绝");
+        assert_eq!(err.code(), "ERR_IMPORT_SHAPE_INVALID", "{err} 错误码");
+
+        let (_root, two_dirs) = staged_tree(&[("a/SKILL.md", b"x"), ("b/SKILL.md", b"x")]);
+        let err = validate_staged(CapabilityKind::Skill, &two_dirs)
+            .map(|()| "应拒绝".to_owned())
+            .expect_err("两个顶层条目应拒绝");
+        assert_eq!(err.code(), "ERR_IMPORT_MULTI_ENTRY", "{err} 错误码");
+
+        let (_root, dir_plus_file) = staged_tree(&[("alpha/SKILL.md", b"x"), ("loose.md", b"y")]);
+        let err = validate_staged(CapabilityKind::Skill, &dir_plus_file)
+            .map(|()| "应拒绝".to_owned())
+            .expect_err("目录加散文件应拒绝");
+        assert_eq!(err.code(), "ERR_IMPORT_MULTI_ENTRY", "{err} 错误码");
+    }
+
+    #[test]
+    fn skill_requires_skill_md_inside_the_single_top_dir() {
+        let (_root, no_skill_md) = staged_tree(&[("alpha/readme.md", b"x")]);
+        let err = validate_staged(CapabilityKind::Skill, &no_skill_md)
+            .map(|()| "应拒绝".to_owned())
+            .expect_err("顶层目录无 SKILL.md 应拒绝");
+        assert_eq!(err.code(), "ERR_IMPORT_SHAPE_INVALID", "{err} 错误码");
+
+        let (_root, bare_md) = staged_tree(&[("loose.md", b"# s")]);
+        let err = validate_staged(CapabilityKind::Skill, &bare_md)
+            .map(|()| "应拒绝".to_owned())
+            .expect_err("顶层为散 .md 非目录应拒绝");
+        assert_eq!(err.code(), "ERR_IMPORT_SHAPE_INVALID", "{err} 错误码");
+    }
+
+    #[test]
+    fn expert_without_any_markdown_rejected_with_bad_shape() {
+        let (_root, empty) = staged_tree(&[]);
+        let err = validate_staged(CapabilityKind::Expert, &empty)
+            .map(|()| "应拒绝".to_owned())
+            .expect_err("专家零 .md 应拒绝");
+        assert_eq!(err.code(), "ERR_IMPORT_SHAPE_INVALID", "{err} 错误码");
+
+        let (_root, mdless_dir) = staged_tree(&[("notes.txt", b"x")]);
+        let err = validate_staged(CapabilityKind::Expert, &mdless_dir)
+            .map(|()| "应拒绝".to_owned())
+            .expect_err("专家来源无 .md 应拒绝");
+        assert_eq!(err.code(), "ERR_IMPORT_SHAPE_INVALID", "{err} 错误码");
+    }
+
+    #[test]
+    fn expert_with_multiple_markdowns_rejected_with_ambiguous_code() {
+        let (_root, archive_shaped) = staged_tree(&[("a.md", b"x"), ("nested/deep/b.md", b"y")]);
+        let err = validate_staged(CapabilityKind::Expert, &archive_shaped)
+            .map(|()| "应拒绝".to_owned())
+            .expect_err("压缩包来源任意位置多 .md 应拒绝");
+        assert_eq!(err.code(), "ERR_IMPORT_SUBDIR_MD_AMBIGUOUS", "{err} 错误码");
+
+        let (_root, git_subdir_shaped) = staged_tree(&[("guide.md", b"x"), ("docs/more.md", b"y")]);
+        let err = validate_staged(CapabilityKind::Expert, &git_subdir_shaped)
+            .map(|()| "应拒绝".to_owned())
+            .expect_err("Git 子目录多 .md 应拒绝");
+        assert_eq!(err.code(), "ERR_IMPORT_SUBDIR_MD_AMBIGUOUS", "{err} 错误码");
+    }
+
+    #[test]
+    fn expert_derives_name_from_the_single_markdown_verbatim() {
+        let (_root, staged) = staged_tree(&[("docs/we ird!.md", b"# e")]);
+        validate_staged(CapabilityKind::Expert, &staged)
+            .unwrap_or_else(|err| panic!("恰一个 .md 位置不限应通过：{err:?}"));
+        assert_eq!(
+            derive_name(CapabilityKind::Expert, &staged)
+                .unwrap_or_else(|err| panic!("派生名应取 .md 去扩展名：{err:?}")),
+            "we ird!",
+            "派生名不校验合法字符集"
+        );
+    }
+
+    #[test]
+    fn markdown_match_is_case_insensitive_on_extension() {
+        let (_root, staged) = staged_tree(&[("UPPER.MD", b"# e")]);
+        validate_staged(CapabilityKind::Expert, &staged)
+            .unwrap_or_else(|err| panic!(".MD 大写扩展名应按 .md 识别：{err:?}"));
+        assert_eq!(
+            derive_name(CapabilityKind::Expert, &staged)
+                .unwrap_or_else(|err| panic!("派生名应取 .md 去扩展名：{err:?}")),
+            "UPPER"
         );
     }
 }
