@@ -34,6 +34,7 @@ pub(crate) use block::write_atomic;
 pub use mcp_read::{
     McpManualCommands, McpRegistered, McpRegistration, McpTarget, mcp_registered, mcp_registration,
 };
+pub use mcpjson::SERVICE;
 pub(crate) use skill::write_tree_atomically;
 
 #[derive(Debug)]

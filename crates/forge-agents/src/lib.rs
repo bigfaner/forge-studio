@@ -33,6 +33,7 @@ pub use format::{
     DecisionTemplate, EnvelopeFill, ExpertFormat, HookEnvelope, MarkdownRules, McpFormat, TomlRules,
 };
 pub use hooks_config::{Outcome, entry_preview, install, installed_entries, uninstall, validate};
+pub use install::SERVICE;
 pub use layout::{DuplicatePolicy, Layout, McpConfig, RelPath, Scope};
 pub use normalize::{
     EntryKind, NormalizeError, NormalizedInput, SessionCtx, StopInput, ToolCall, normalize,

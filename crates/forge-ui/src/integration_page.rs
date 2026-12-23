@@ -172,7 +172,7 @@ pub fn perform(
         exe,
         claude_command,
         chrono::Utc::now(),
-        &forge_mcp::tools::TOOL_NAMES,
+        &forge_mcp::TOOL_NAMES,
     );
     request.uninstall = uninstall;
     let result = {

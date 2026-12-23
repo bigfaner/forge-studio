@@ -12,7 +12,8 @@ use crate::DuplicatePolicy;
 
 use super::write_atomic;
 
-pub(crate) const SERVICE: &str = "forge";
+/// 本服务在 MCP 配置中的键名，对外经 crate 根 re-export 单源提供。
+pub const SERVICE: &str = "forge";
 const SERVERS_KEY: &str = "mcpServers";
 const MCP_ARG: &str = "mcp";
 

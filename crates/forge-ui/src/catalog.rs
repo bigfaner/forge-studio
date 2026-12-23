@@ -166,7 +166,7 @@ pub fn mcp_view(agent_ix: usize, root: &Path) -> forge_agents::McpView {
         root,
         root,
         &forge_exe(),
-        &forge_mcp::tools::TOOL_NAMES,
+        &forge_mcp::TOOL_NAMES,
     )
 }
 

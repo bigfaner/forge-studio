@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use forge_agents::{
-    AGENTS, Agent, AgentDefinition, HookEntryView, McpRegistered, McpTarget, McpView, Scope, views,
+    AGENTS, Agent, AgentDefinition, HookEntryView, McpRegistered, McpTarget, McpView, SERVICE,
+    Scope, views,
 };
 use forge_infra::forge_dirs::{DirParams, DirSources, registry, resolve};
 use gpui_kit::component::ActiveTheme as _;
@@ -49,9 +50,6 @@ const CFG_PATH_MAX_WIDTH: f32 = 170.;
 
 /// 无宿主产物空态（AC：项目无三宿主产物时四卡统一文案）。
 const NO_HOST_TEXT: &str = "未识别到支持的宿主应用";
-
-/// forge MCP 服务键名：与 forge-agents mcpjson::SERVICE 同源，该常量 pub(crate) 未导出，在此钉住。
-const MCP_SERVICE: &str = "forge";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HostKind {
@@ -343,7 +341,7 @@ fn mcp_items(root: &Path) -> Vec<HostItem> {
             host_root,
             root,
             &exe,
-            &forge_mcp::tools::TOOL_NAMES,
+            &forge_mcp::TOOL_NAMES,
         );
         mcp_item(agent, &view)
     })
@@ -403,11 +401,11 @@ fn mcp_item(agent: Agent, view: &McpView) -> Vec<HostItem> {
     }
     let cli = agent.definition().identity.cli_name;
     vec![HostItem {
-        id: format!("mcp:{cli}:{MCP_SERVICE}"),
+        id: format!("mcp:{cli}:{SERVICE}"),
         kind: HostKind::Mcp,
         host: agent.definition().identity.display_name,
-        row_label: MCP_SERVICE.to_owned(),
-        name: MCP_SERVICE.to_owned(),
+        row_label: SERVICE.to_owned(),
+        name: SERVICE.to_owned(),
         desc: "已登记".to_owned(),
         file: file_path_of(&view.registration.target),
         detail: view.registration.entry_text.clone().unwrap_or_default(),
@@ -978,8 +976,8 @@ mod tests {
         );
         let mcp = &config.cards[2];
         assert_eq!(mcp.items.len(), 1, "views 已登记 → 右栏恰一条 forge 条目");
-        assert_eq!(mcp.items[0].id, format!("mcp:claude:{MCP_SERVICE}"));
-        assert_eq!(mcp.items[0].name, MCP_SERVICE);
+        assert_eq!(mcp.items[0].id, format!("mcp:claude:{SERVICE}"));
+        assert_eq!(mcp.items[0].name, SERVICE);
         assert_eq!(
             mcp.items[0].file,
             file_path_of(&view.registration.target),

@@ -10,3 +10,4 @@ pub mod tools;
 pub use db::BlockingDb;
 pub use errors::ForgeMcpError;
 pub use server::{ForgeServer, ServerCtx, ServerDeps, serve_stdio};
+pub use tools::{TASK_TOOL_NAMES, TOOL_NAMES};

@@ -1,6 +1,6 @@
 //! Agent 集成页安装/卸载动作的进程内集成测试：临时目录作用户目录，
 //! 组装真实 forge-agents 入口 `install::run`，eager_tool_names 与 forge-cli
-//! 同源取 `forge_mcp::tools::TOOL_NAMES`，命令执行器经 `InstallRequest.runner`
+//! 同源取 `forge_mcp::TOOL_NAMES`，命令执行器经 `InstallRequest.runner`
 //! 注入测试自写替身（forge-infra 仅 dev-dependency），生产代码零测试开关。
 
 #![expect(clippy::expect_used, reason = "集成测试夹具：expect 失败即测试失败")]
@@ -20,7 +20,7 @@ const SERVICE: &str = "forge";
 
 /// 与 forge-cli 生产装配（crates/forge-cli/src/install）同一来源的 eager 工具清单。
 fn eager_tools() -> &'static [&'static str] {
-    &forge_mcp::tools::TOOL_NAMES
+    &forge_mcp::TOOL_NAMES
 }
 
 #[derive(Default)]
@@ -187,8 +187,8 @@ fn eager_tool_names_are_sourced_from_forge_mcp_tool_names() {
     );
     assert_eq!(
         names,
-        forge_mcp::tools::TOOL_NAMES.as_slice(),
-        "注入值必须逐字等于 forge_mcp::tools::TOOL_NAMES"
+        forge_mcp::TOOL_NAMES.as_slice(),
+        "注入值必须逐字等于 forge_mcp::TOOL_NAMES"
     );
     let mut sorted = names.to_vec();
     sorted.sort_unstable();
