@@ -1,0 +1,104 @@
+id: forge-ui-no-raw-status-display
+valid:
+  # 正确写法：显示词经词表映射（labels），不回显原值
+  - |
+    fn ok(cx: &mut gpui::Context<Page>, status: &str) -> gpui::AnyElement {
+        pill(
+            cx,
+            common::labels::task_status_label(status).variant,
+            common::labels::task_status_label(status).label,
+        )
+    }
+  # 原值字面量作词表查表 key / 等值比较，不是显示位，不报
+  - |
+    fn ok(status: &str) -> bool { status == "blocked" }
+  - |
+    fn ok(status: &str) -> common::labels::StatusLabel {
+        common::labels::spec_status_label(status)
+    }
+  # match 臂上的原值字面量是键位不是文案位，不报
+  - |
+    fn ok(status: TaskStatus) -> &'static str {
+        match status {
+            TaskStatus::Pending => "待执行",
+            TaskStatus::Blocked => "阻塞",
+            _ => "未知状态",
+        }
+    }
+  # 裸 *status* 命名变量进 .child 与 pill/widget 变量 AST 无法判型，不在规则面：
+  # 存量 header.rs / shell.rs 即此形态（status 持 pill 元素），登记为漏报面
+  - |
+    fn ok(cx: &mut gpui::Context<Page>, status: SharedString) -> gpui::AnyElement {
+        div().child(status).child(status_pill).child(status_bar)
+    }
+  # .clone() / .to_string() 包装的裸变量、自定义 Display 为登记漏报面，不报
+  - |
+    fn ok(status: String) -> gpui::AnyElement {
+        div().child(status.clone()).child(status.to_string())
+    }
+  # 带 label/text 等显示件后缀的字段是已映射的显示值，不报
+  - |
+    fn ok(row: &Row) -> gpui::AnyElement {
+        div().child(row.status_label.clone()).child(self.status_text.clone())
+    }
+  # 非状态字段与 Debug 直渲非状态类型，不报
+  - |
+    fn ok(row: &Row) -> gpui::AnyElement {
+        div().child(row.title.clone()).child(format!("{row:?}"))
+    }
+  # format! 文案串无状态内插，不报
+  - |
+    fn ok(label: &str) -> SharedString {
+        format!("{label} · 已映射").into()
+    }
+invalid:
+  # ① 状态枚举原值字面量直接进 .child 文案位
+  - |
+    fn bad() -> gpui::AnyElement {
+        div().child("draft")
+    }
+  # ① 原值字面量经 SharedString::from 进文案位
+  - |
+    fn bad() -> SharedString {
+        SharedString::from("in_progress")
+    }
+  # ① 嵌套组件实参里的原值字面量（pill 文本位）同样报
+  - |
+    fn bad(cx: &mut gpui::Context<Page>) -> gpui::AnyElement {
+        div().child(pill(cx, PillVariant::Gray, "pending"))
+    }
+  # ② *status* 命名字段直接进 .child
+  - |
+    fn bad(row: &Row) -> gpui::AnyElement {
+        div().child(row.status.clone())
+    }
+  # ② *state* 命名字段直接进 .child
+  - |
+    fn bad(inner: &Inner) -> gpui::AnyElement {
+        div().child(inner.state)
+    }
+  # ② 字段经 SharedString::from 进文案位
+  - |
+    fn bad(row: &Row) -> SharedString {
+        SharedString::from(row.status)
+    }
+  # ② 字段作 format! 实参拼入文案
+  - |
+    fn bad(row: &Row) -> SharedString {
+        format!("状态：{}", row.state).into()
+    }
+  # ② format! 具名实参 {status} 直渲
+  - |
+    fn bad(status: &str, extra: &str) -> SharedString {
+        format!("{status}-{extra}").into()
+    }
+  # ③ format! 文案串内 {status:?} Debug 直渲
+  - |
+    fn bad(status: &TaskStatus) -> SharedString {
+        format!("状态：{status:?}").into()
+    }
+  # ③ format! 文案串内 {status} Display 直渲
+  - |
+    fn bad(status: &SpecStatus) -> SharedString {
+        format!("状态：{status}").into()
+    }

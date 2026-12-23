@@ -97,6 +97,15 @@ cargo install --locked ast-grep cargo-deny cargo-machete cargo-hack
 - **已知误报面（已接受取舍）**：非路径串（SQL、URL 等以 `/` 为业务分隔符）的 `.split('/')` 同样会被报——路径性无法静态判型，此类代码经变量传入分隔符（如 `split_once`）或改用结构化 API 绕开字面量形态；边界例固化在 rule-test 中。字符串字面量内的 `\n` 等转义序列不作分隔符计（规则按成对 `\\` 判定反斜杠）。
 - **已登记豁免**：`crates/forge-ui/src/skills_page.rs` 两处 `// ast-grep-ignore`（文件树 `FileNode.rel` 与 `sync_file_tree` 的 active 归一）——元素 id / 树选中 id 归一为斜杠形以保跨平台稳定并供走查断言命中，非显示面与拼接面；豁免带理由、可随代码演进收口。
 
+## 源码规则登记：`forge-ui-no-raw-status-display`
+
+规则文件 `lints/rules/forge-ui-no-raw-status-display.yml`，正反用例在 `lints/rule-tests/forge-ui-no-raw-status-display-test.yml`。
+
+- **守卫面**：`crates/forge-ui/src/**` 非测试源码（内联 `#[cfg(test)] mod tests` 豁免）。守三类形态：① 状态枚举原值字符串字面量（spec 七态 / task 八态 / objective 四态的封闭词表，见规则内 `raw-status-key-literal`）进入 `.child` / `SharedString::from` 显示文案位（含嵌套组件实参，如 pill 文本位字面量）；② 名字匹配 `*status*` / `*state*` 的字段（末段名或带 `*_` 前缀；排除 `label` / `text` / `pill` 等显示件后缀——那是已映射的显示值）直接出现在 `.child` / `SharedString::from` 实参位（含 `x.status.clone()` 包装）或作 `format!` 实参（宏 `token_tree` 关系规则不可下钻，以「模式整体匹配 + 节点文本正则」承载）；③ `format!` 文案串内 `{status}` / `{status:?}` Display/Debug 内插直渲。正确写法一律经 `crate::common::labels` 词表映射（`StatusLabel` 的 `From`、`spec_status_label` / `task_status_label` / `objective_status_label` 反查）。
+- **实现约束**：实参位不深搜——`*_variant(&x.status)` 变体查键与闭包内 `page.state` 与文案位同为 `*status*/*state*` 字段形态，深搜无法静态区分文案位与查键位，会连带误报存量（38 处）；`format!` 的宏 `token_tree` 内层表达式节点关系规则不可下钻，字段实参形态以「模式整体匹配 + 节点文本正则」承载（正则锚定 `,` 与 `)`，只认末段名为 status/state 的字段）。
+- **已知漏报面（review 兜底）**：改名后的变量携带原值（如 `let s = status; child(s)`）、自定义 `Display` / `to_string` 包装、裸 `status` / `state` 变量进 `.child` / `format!`（AST 无法与 pill / widget 变量判型，存量 `header.rs` / `shell.rs` 即持 pill 元素的合法命名）、组件构造函数中间实参位的原值字段（如 `pill(cx, objective_variant(&head.status), head.status.clone())` 文本位——深搜会连带命中查键位，不进规则面，靠 review 收口）、`format!` 多实参形态、`to_string` / `to_owned` 等非 `.clone()` 包装、带显示件后缀的字段恰持原值。
+
+
 ## 检查项登记：`commit-msg`（提交信息归属键）
 
 forge-lints 的 `commit-msg <msgfile>` 子命令对提交信息首行做归属键校验：`<type>(<owner>)!: <subject>` 或任务卡简写 `<slug>/<local_id>: <subject>`；type 固定枚举，owner 六类（文档域保留字、工程事务保留字、crate、spec、任务卡、Spike）按固定判定顺序逐段校验，`Revert "`、`Merge `、`fixup! `、`squash! `、`amend! `前缀放行，其余拒绝（fail-closed）。正反用例在 `lints/tests/`，随 `cargo gate` 跑（不依赖 sh）。钩子薄壳在 `githooks/commit-msg`，配置与规范全文见 `githooks/README.md`；`githooks/` 与本子命令列入根 `AGENTS.md` 受保护清单。

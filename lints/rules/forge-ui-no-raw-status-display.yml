@@ -1,0 +1,105 @@
+id: forge-ui-no-raw-status-display
+language: Rust
+severity: error
+files:
+  - "crates/forge-ui/src/**/*.rs"
+message: "forge-ui 禁止状态原值直渲：状态枚举字符串字面量 / *status*/*state* 字段 / Debug-Display 直渲不得进入显示文案位（.child / SharedString::from / format!）"
+note: |
+  修复：状态显示一律经 crate::common::labels 词表取中文显示词——枚举值走
+  StatusLabel 的 From 映射，字符串原文走 spec_status_label / task_status_label /
+  objective_status_label 反查（查不到落「未知状态」，不回显原值）；标识/时间/事件名
+  同走 labels（short_id / time_label / event_label）。
+  已知漏报面（review 兜底，详见 lints/README「forge-ui-no-raw-status-display」节）：
+  改名变量携带原值、自定义 Display / to_string 包装、组件构造函数中间实参位
+  （pill(cx, 变体查键, 原值字段.clone()) 无法与词表查键位静态区分）、format! 裸变量
+  与多实参形态、裸 *status*/*state* 变量进 .child（与 pill/widget 变量无法判型）。
+utils:
+  # 内核状态枚举的原值字符串字面量（spec 七态 + task 八态 + objective 四态）
+  raw-status-key-literal:
+    kind: string_literal
+    regex: '^"(draft|awaiting_approval|approved|in_progress|awaiting_acceptance|completed|discarded|pending|blocked|suspended|interrupted|skipped|rejected)"$'
+  # *status* / *state* 命名的字段表达式（self.status / row.state …）；
+  # 带 label/text/pill 等显示件后缀的字段多为已映射的显示值，不在禁止面
+  status-named-field:
+    all:
+      - kind: field_expression
+      - has:
+          field: field
+          kind: field_identifier
+          regex: "(?i)(status|state)"
+      - not:
+          has:
+            field: field
+            kind: field_identifier
+            regex: "(?i)(label|text|word|pill|view|widget|item|row|bar|card|node|icon|badge|tag|button)"
+  # format! 文案串内的状态名内插：{status} / {status:?}（末段名为 status/state）
+  status-fmt-string:
+    kind: string_literal
+    regex: '\{([A-Za-z_]+_)?(status|state)(:\?)?\}'
+rule:
+  any:
+    # ① 状态原值字面量进入显示文案位（深搜以覆盖嵌套组件实参，如 pill 文本位字面量）
+    - all:
+        - pattern: $WIDGET.child($ARG)
+        - has:
+            field: arguments
+            kind: arguments
+            has:
+              stopBy: end
+              matches: raw-status-key-literal
+    - all:
+        - pattern: SharedString::from($ARG)
+        - has:
+            field: arguments
+            kind: arguments
+            has:
+              stopBy: end
+              matches: raw-status-key-literal
+    # ② *status*/*state* 命名字段直接作为文案实参——只认实参位直接子节点：
+    #    实参位深搜会连带命中 pill 变体查键（*_variant(&x.status)）与闭包内 page.state，
+    #    无法静态区分文案位与查键位，故不深搜（登记漏报面）
+    - all:
+        - pattern: $WIDGET.child($ARG)
+        - has:
+            field: arguments
+            kind: arguments
+            stopBy: neighbor
+            has:
+              matches: status-named-field
+    - all:
+        - pattern: SharedString::from($ARG)
+        - has:
+            field: arguments
+            kind: arguments
+            stopBy: neighbor
+            has:
+              matches: status-named-field
+    # ② .clone() 包装形态：文本位直递的 x.status.clone()（receiver 直接子节点可静态判型）
+    - all:
+        - pattern: $WIDGET.child($RCV.clone())
+        - has:
+            field: arguments
+            kind: arguments
+            stopBy: neighbor
+            has:
+              kind: call_expression
+              regex: '^\s*[A-Za-z_]+\.([A-Za-z_]+_)?(status|state)\.clone\(\)$'
+    # ② format! 字段实参：宏 token_tree 关系规则不可下钻，
+    #    改为模式整体匹配 + 匹配节点文本正则（末段名为 status/state 的字段实参）
+    - all:
+        - pattern: format!($_, $OBJ.$FIELD)
+        - regex: '[,]\s*[A-Za-z_.]+\.([a-z0-9_]+_)?(status|state)\s*[,)]'
+    # ③ format! 文案串内 {status} / {status:?} 直渲
+    - all:
+        - pattern: format!($$$ARGS)
+        - has:
+            stopBy: end
+            matches: status-fmt-string
+  not:
+    # 内联 #[cfg(test)] mod tests 是合法测试面，不在守卫面
+    inside:
+      stopBy: end
+      kind: mod_item
+      follows:
+        stopBy: neighbor
+        regex: '^\s*#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*$'
