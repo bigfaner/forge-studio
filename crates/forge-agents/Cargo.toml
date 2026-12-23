@@ -20,6 +20,10 @@ toml_edit.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
 junction = "1"
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+] }
 
 [dev-dependencies]
 serde_json.workspace = true

@@ -486,8 +486,10 @@ mod archive_extract {
     use flate2::read::GzDecoder;
     use tar::EntryType;
 
-    use super::{ArchiveFormat, ArchiveLimits};
-    use super::{ImportError, Path, PathBuf, Read, fs, io, validate_rel_path};
+    use super::{
+        ArchiveFormat, ArchiveLimits, ImportError, Path, PathBuf, Read, fs, has_hidden_segment, io,
+        validate_rel_path,
+    };
 
     const ZIP_FILE_TYPE_BITS: u32 = 0o170_000;
     const ZIP_REGULAR: u32 = 0o100_000;
@@ -596,14 +598,16 @@ mod archive_extract {
                 .map_err(map_zip_error)?
                 .trim_end_matches('/')
                 .to_owned();
+            let rel = PathBuf::from(&name);
+            if has_hidden_segment(&rel) {
+                continue;
+            }
             if entry.is_dir() {
-                let rel = PathBuf::from(&name);
                 validate_rel_path(&rel)?;
                 fs::create_dir_all(staging.join(rel))?;
                 continue;
             }
             reject_non_regular_zip_mode(entry.unix_mode())?;
-            let rel = PathBuf::from(&name);
             validate_rel_path(&rel)?;
             let dest = place_entry(staging, &rel)?;
             write_entry_streaming(&mut entry, &dest, &mut budget).map_err(map_source_error)?;
@@ -625,6 +629,9 @@ mod archive_extract {
                 EntryType::Regular => {}
                 EntryType::Directory => {
                     let rel = entry.path().map_err(map_source_error)?.to_path_buf();
+                    if has_hidden_segment(&rel) {
+                        continue;
+                    }
                     validate_rel_path(&rel)?;
                     fs::create_dir_all(staging.join(rel))?;
                     continue;
@@ -632,6 +639,9 @@ mod archive_extract {
                 _ => return Err(ImportError::UnsafeArchive),
             }
             let rel = entry.path().map_err(map_source_error)?.to_path_buf();
+            if has_hidden_segment(&rel) {
+                continue;
+            }
             validate_rel_path(&rel)?;
             let dest = place_entry(staging, &rel)?;
             write_entry_streaming(&mut entry, &dest, &mut budget).map_err(map_source_error)?;
@@ -734,6 +744,9 @@ fn copy_entry_tree(
         let entry = entry?;
         let source_path = entry.path();
         let meta = fs::symlink_metadata(&source_path)?;
+        if is_hidden(&entry.file_name().to_string_lossy()) || is_windows_hidden(&meta) {
+            continue;
+        }
         let target = dest.join(entry.file_name());
         let file_type = meta.file_type();
         if file_type.is_dir() {
@@ -763,6 +776,28 @@ fn reject_unsafe_entry(meta: &fs::Metadata) -> Result<(), ImportError> {
     } else {
         Ok(())
     }
+}
+
+fn is_hidden(name: &str) -> bool {
+    name.starts_with('.')
+}
+
+fn has_hidden_segment(rel: &Path) -> bool {
+    rel.components()
+        .filter_map(|component| component.as_os_str().to_str())
+        .any(is_hidden)
+}
+
+#[cfg(windows)]
+fn is_windows_hidden(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+
+    meta.file_attributes() & 0x2 != 0
+}
+
+#[cfg(not(windows))]
+fn is_windows_hidden(_: &fs::Metadata) -> bool {
+    false
 }
 
 mod windows_reject {
@@ -1753,5 +1788,109 @@ mod tests {
             .unwrap_or_else(|e| panic!("临时根应可读：{e}"))
             .count();
         assert_eq!(leftovers, 0, "拒绝中止后临时目录应清空");
+    }
+
+    // ── 隐藏条目过滤 ──────────────────────────────────────────
+
+    #[test]
+    fn is_hidden_matches_leading_dot_only() {
+        assert!(is_hidden(".hidden"));
+        assert!(is_hidden(".config"));
+        assert!(!is_hidden("visible"));
+        assert!(!is_hidden("a.b"));
+    }
+
+    fn hidden_archive_entries() -> [(&'static str, u32, &'static [u8]); 4] {
+        [
+            ("SKILL.md", 0o644, b"# ok"),
+            (".hidden.md", 0o644, b"no"),
+            (".hidden-dir/inner.md", 0o644, b"no"),
+            ("sub/.dotfile", 0o644, b"no"),
+        ]
+    }
+
+    #[test]
+    fn archive_extraction_skips_dot_prefixed_files_and_dirs() {
+        let entries = hidden_archive_entries();
+        for (format, bytes) in [
+            (ArchiveFormat::Zip, zip_bytes(&entries)),
+            (ArchiveFormat::Tar, tar_bytes(&entries)),
+            (ArchiveFormat::TarGz, tar_gz_bytes(&entries)),
+        ] {
+            let (root, result) = extract_all(format, &bytes, &limits(u64::MAX, u64::MAX, u64::MAX));
+            result.unwrap_or_else(|err| panic!("{format:?} 应解压成功：{err:?}"));
+            let staged = staged_files(&root.path().join("staging"));
+            assert_eq!(
+                staged,
+                vec![("SKILL.md".to_owned(), b"# ok".to_vec())],
+                "{format:?} 点前缀文件与目录应整体跳过"
+            );
+        }
+    }
+
+    #[test]
+    fn copy_dir_skips_dot_prefixed_files_and_dirs() {
+        let src = tempdir().unwrap_or_else(|e| panic!("临时目录应可建：{e}"));
+        write_source_file(&src.path().join("SKILL.md"), b"# ok");
+        write_source_file(&src.path().join(".hidden.md"), b"no");
+        write_source_file(&src.path().join(".hidden-dir/inner.md"), b"no");
+        write_source_file(&src.path().join("sub/.dotfile"), b"no");
+        let (root, result) = copy_all(src.path(), &limits(u64::MAX, u64::MAX, u64::MAX));
+        result.unwrap_or_else(|err| panic!("文件夹应复制成功：{err:?}"));
+        let staged = staged_files(&root.path().join("staging"));
+        assert_eq!(
+            staged,
+            vec![("SKILL.md".to_owned(), b"# ok".to_vec())],
+            "点前缀文件与目录应整体跳过"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn copy_dir_skips_file_attribute_hidden_entries() {
+        use std::os::windows::fs::MetadataExt;
+        use std::process::Command;
+
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
+
+        fn set_hidden(path: &Path) {
+            let literal = path.display().to_string().replace('\'', "''");
+            let script =
+                format!("(Get-Item -Force -LiteralPath '{literal}').Attributes = 'Hidden'");
+            let output = Command::new("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+                .output()
+                .unwrap_or_else(|e| panic!("应能启动 powershell 置隐藏属性：{e}"));
+            assert!(
+                output.status.success(),
+                "隐藏属性应可设置：{}（{:?}）",
+                path.display(),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let attrs = fs::symlink_metadata(path)
+                .unwrap_or_else(|e| panic!("{} 应可取属性：{e}", path.display()))
+                .file_attributes();
+            assert_eq!(
+                attrs & FILE_ATTRIBUTE_HIDDEN,
+                FILE_ATTRIBUTE_HIDDEN,
+                "夹具应带 FILE_ATTRIBUTE_HIDDEN：{}",
+                path.display()
+            );
+        }
+
+        let src = tempdir().unwrap_or_else(|e| panic!("临时目录应可建：{e}"));
+        write_source_file(&src.path().join("visible.md"), b"# ok");
+        write_source_file(&src.path().join("hidden.md"), b"no");
+        write_source_file(&src.path().join("hidden_dir/inner.md"), b"no");
+        set_hidden(&src.path().join("hidden.md"));
+        set_hidden(&src.path().join("hidden_dir"));
+        let (root, result) = copy_all(src.path(), &limits(u64::MAX, u64::MAX, u64::MAX));
+        result.unwrap_or_else(|err| panic!("文件夹应复制成功：{err:?}"));
+        let staged = staged_files(&root.path().join("staging"));
+        assert_eq!(
+            staged,
+            vec![("visible.md".to_owned(), b"# ok".to_vec())],
+            "FILE_ATTRIBUTE_HIDDEN 的文件与目录应整体跳过"
+        );
     }
 }
