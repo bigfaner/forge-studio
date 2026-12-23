@@ -16,7 +16,7 @@ use forge_ui::catalog;
 use forge_ui::common::charts::{BAND_AXIS_GAP, VALUE_AXIS_GUTTER};
 use forge_ui::common::dialogs::DIALOG_HEAD_GAP;
 use forge_ui::pages::PageId;
-use forge_ui::pages::project::ledger::LedgerPage;
+use forge_ui::pages::project::ledger::{CARD_GAP, LedgerPage};
 use forge_ui::pages::project::ledger_filter::LedgerFilter;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, Bounds, ElementId, InputEvent as _, Modifiers, MouseMoveEvent, Pixels, Point, SharedString, point, px};
@@ -460,6 +460,16 @@ fn charts_scenario() -> Scenario {
         Step::ExpectState(Box::new(|_, window, _| {
             expect_legends(window, "ledger-donut-status", 4);
             expect_legends(window, "ledger-donut-recurrence", 2);
+        })),
+        Step::ExpectState(Box::new(|_, window, _| {
+            let stage = window.find(eid("ledger-main")).bounds();
+            let card = window.find(eid("chart-status-card")).bounds();
+            let expected_top = stage.origin.y + px(CARD_GAP);
+            assert!(
+                (card.origin.y - expected_top).abs() <= px(1.),
+                "图表卡 top 应 == 内容区 top + CARD_GAP({CARD_GAP})：card {:?} expected {expected_top:?}",
+                card.origin.y
+            );
         })),
         Step::Snapshot("ledger-charts"),
     ]);

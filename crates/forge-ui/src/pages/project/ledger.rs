@@ -62,6 +62,8 @@ const STATUS_SEG_LABELS: [&str; 5] = ["全部", "待修复", "已修复", "无�
 const STATUS_KEYS: [&str; 4] = ["open", "fixed", "unresolved", "closed"];
 
 const FILTER_BAR_BACKGROUND: u32 = 0xfa_fb_fc;
+/// 图表卡距台账内容区顶缘的间距：内容区顶部不留大片空白（ui-usage §4.3 00e2de82）。
+pub const CARD_GAP: f32 = 24.;
 const TYPE_COMBOBOX_WIDTH: f32 = 180.;
 const SEARCH_INPUT_WIDTH: f32 = 220.;
 
@@ -1039,7 +1041,7 @@ impl Render for LedgerPage {
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
-                    .p(px(24.))
+                    .p(px(CARD_GAP))
                     .gap(px(12.))
                     .child(charts)
                     .child(card)

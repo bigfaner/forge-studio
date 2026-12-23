@@ -1171,9 +1171,13 @@ fn badge_label_len(count: usize) -> usize {
     }
 }
 
+/// 展开侧栏菜单行徽标绘制右缘距行右缘的内边距：行内边距 p_2(8) − 补位回落 2px，
+/// 与位数无关（ui-usage §4.3 78c26f78）。
+pub const NAV_BADGE_ROW_INSET: f32 = 6.;
+
 /// 计数徽标自锚点右缘向右溢出 4px/位（Badge `inset_e` 负值）。徽标锚点按
 /// 位数左移该量：折叠栏里右缘恒在钮缘外 2px、不出 48px 栏；展开侧栏菜单行
-/// `p_2` + `overflow_x_hidden` 下，右缘距行边界恒 6px（8px 行内边距 − 2px）。
+/// `p_2` + `overflow_x_hidden` 下，右缘距行边界恒 [NAV_BADGE_ROW_INSET]。
 fn badge_label_end_inset(count: usize) -> Pixels {
     #[expect(clippy::cast_precision_loss, reason = "徽标位数 ≤3，f32 精度足够")]
     let digits = badge_label_len(count) as f32;
