@@ -755,6 +755,15 @@ async fn apply_resize(
 }
 
 const SETTLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// 场景级放宽收敛等待：原生系统对话框取证（ignored 场景）由外部驱动器注入路径，
+/// 端到端时延超默认 2s；FORGE_VISUAL_SETTLE_SECS 点名放宽，仅取证轮设置。
+fn settle_timeout() -> std::time::Duration {
+    std::env::var("FORGE_VISUAL_SETTLE_SECS")
+        .ok()
+        .and_then(|secs| secs.parse().ok())
+        .map_or(SETTLE_TIMEOUT, std::time::Duration::from_secs)
+}
 const SETTLE_POLL: std::time::Duration = std::time::Duration::from_millis(20);
 
 async fn settle(
@@ -764,7 +773,7 @@ async fn settle(
     until: &Wait,
     cx: &mut AsyncApp,
 ) -> StepResult<()> {
-    let deadline = std::time::Instant::now() + SETTLE_TIMEOUT;
+    let deadline = std::time::Instant::now() + settle_timeout();
     loop {
         let settled = handle
             .update(cx, |_, window, cx| {
@@ -778,9 +787,8 @@ async fn settle(
             return Ok(());
         }
         if std::time::Instant::now() >= deadline {
-            return Err(format!(
-                "等待「{describe}」超过 {SETTLE_TIMEOUT:?} 仍未收敛"
-            ));
+            let timeout = settle_timeout();
+            return Err(format!("等待「{describe}」超过 {timeout:?} 仍未收敛"));
         }
         cx.background_executor().timer(SETTLE_POLL).await;
     }
@@ -792,7 +800,7 @@ async fn sample(
     until: &Sample,
     cx: &mut AsyncApp,
 ) -> StepResult<()> {
-    let deadline = std::time::Instant::now() + SETTLE_TIMEOUT;
+    let deadline = std::time::Instant::now() + settle_timeout();
     loop {
         let settled = handle
             .update(cx, |_, window, cx| {
@@ -806,9 +814,8 @@ async fn sample(
             return Ok(());
         }
         if std::time::Instant::now() >= deadline {
-            return Err(format!(
-                "采样「{describe}」超过 {SETTLE_TIMEOUT:?} 仍未收敛"
-            ));
+            let timeout = settle_timeout();
+            return Err(format!("采样「{describe}」超过 {timeout:?} 仍未收敛"));
         }
         cx.background_executor().timer(SETTLE_POLL).await;
     }

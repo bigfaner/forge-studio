@@ -839,11 +839,92 @@ fn import_local_direct_scenario() -> Scenario {
     scenario("import-dialog-local-direct", steps)
 }
 
+const NATIVE_PICK_SKILL: &str = "native-pick-skill";
+
+/// 原生选取走查（G3-04 真机取证）：真实系统文件对话框（prompt_for_paths）完成
+/// 路径选取并导入成功。`ignored: true`——仅 FORGE_VISUAL_ONLY 点名时执行；
+/// 原生对话框由外部驱动器（进程外）注入夹具路径并确认，场景内只断言
+/// 选取后的预览与导入结果。
+fn native_pick_scenario() -> Scenario {
+    let zip = capability_home()
+        .join("import-walk-fixtures")
+        .join(format!("{NATIVE_PICK_SKILL}.zip"));
+    let tree = capability_home()
+        .join("capabilities")
+        .join("skills")
+        .join(NATIVE_PICK_SKILL);
+    let marker = std::env::temp_dir().join("forge-native-pick-fixture.txt");
+    let mut steps = vec![Step::Act {
+        describe: "预置系统对话框选取夹具：合法压缩包与路径标记文件",
+        action: Box::new(move |_, _, _| {
+            std::fs::create_dir_all(zip.parent().expect("夹具应有父目录"))
+                .expect("创建夹具目录");
+            std::fs::write(
+                &zip,
+                stored_zip_bytes(&[(
+                    "SKILL.md",
+                    0o100_644,
+                    format!(
+                        "---\nname: {NATIVE_PICK_SKILL}\ndescription: 原生选取走查技能\n---\n\n# 原生选取走查\n"
+                    )
+                    .as_bytes(),
+                )]),
+            )
+            .expect("写入合法压缩包夹具");
+            std::fs::write(&marker, zip.display().to_string()).expect("写路径标记文件");
+            // 系统对话框初始目录解析到隔离根下的 Desktop（prompt_for_paths 的
+            // 初始目录取 HOME 面），隔离走查根不存在该目录会让对话框落在
+            // 「位置不可用」上：预置空 Desktop 保证对话框初始位置有效。
+            std::fs::create_dir_all(capability_home().join("Desktop")).expect("创建隔离 Desktop 目录");
+        }),
+    }];
+    steps.extend(click_sidebar(PageId::Skills));
+    steps.extend(vec![
+        click("技能页头「导入」按钮", id("skill-import")),
+        settle_stable("导入对话框入场收敛", "skill-import-url"),
+        click("分段：文件", segment("import-source", 1)),
+        settle_when("文件段切换收敛", |_, window, _| {
+            visible(window, "skill-import-pick-button")
+        }),
+        Step::ExpectState(Box::new(|_: &forge_ui::Studio, window: &Window, _: &App| {
+            assert!(
+                !entry_in_list(window, NATIVE_PICK_SKILL),
+                "导入前列表不应含新条目"
+            );
+        })),
+        Step::Snapshot("native-pick-file-seg"),
+        click(
+            "选择文件按钮：弹系统对话框，由外部驱动器注入夹具路径并确认",
+            id("skill-import-pick-button"),
+        ),
+        settle_when("系统对话框选取完成：预览出现", |_, window, _| {
+            visible(window, "import-preview-name")
+        }),
+        expect_preview(NATIVE_PICK_SKILL, "本地压缩包"),
+        Step::Snapshot("native-pick-preview"),
+        click("确认导入", id("skill-import-confirm")),
+        settle_when("导入完成：busy 清、列表含新条目", |_, window, _| {
+            !visible(window, "skill-import-busy") && entry_in_list(window, NATIVE_PICK_SKILL)
+        }),
+        expect_entry_and_tree(
+            forge_agents::capabilities::CapabilityKind::Skill,
+            |name| format!("skill-toggle-{name}"),
+            NATIVE_PICK_SKILL,
+            &tree,
+        ),
+        Step::Snapshot("native-pick-imported-list"),
+    ]);
+    let mut picked = scenario("import-dialog-native-pick", steps);
+    picked.ignored = true;
+    picked
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![
         import_scenario(),
         import_preview_scenario(),
         import_lifecycle_scenario(),
         import_local_direct_scenario(),
+        native_pick_scenario(),
     ]
 }
