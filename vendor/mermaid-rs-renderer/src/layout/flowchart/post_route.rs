@@ -253,8 +253,9 @@ const LABEL_BOX_PATH_HUG_CLEARANCE: f32 = 12.0;
 const LABEL_BOX_HUG_TARGET_GAP: f32 = 6.0;
 
 /// 预留间隙的中心若在布线/清理后远离最终折线（盒与路径距离超过贴附阈值），
-/// 把盒沿最近段法线拉回贴附位置（保持盒与自身路径不相交）；盒本就贴附或
-/// 以底色遮线的保持原样。
+/// 把盒沿最近段法线拉回贴附位置（保持盒与自身路径不相交）；盒本就贴附的
+/// 保持原样。折线仍与盒相交（gap=0）的残差同样沿最近段法线推出，直到盒
+/// 完全脱离自身折线（步进 8px，最多 5 次，两个法向都试）。
 fn settle_flowchart_label_anchor(
     anchor: Option<(f32, f32)>,
     label: &TextBlock,
@@ -277,27 +278,71 @@ fn settle_flowchart_label_anchor(
             nearest_segment = Some((segment[0], segment[1]));
         }
     }
-    if nearest_gap <= LABEL_BOX_PATH_HUG_CLEARANCE {
-        return Some(center);
+    if nearest_gap > 0.0 && nearest_gap <= LABEL_BOX_PATH_HUG_CLEARANCE {
+        // 贴附分支按含 pad 盒判定间隙，但渲染与走查断言以无 pad 盒为准；
+        // 无 pad 盒仍被折线 clip 时不得放行，转入推出分支。
+        let unpadded_corners = (
+            center.0 - label.width / 2.0,
+            center.1 - label.height / 2.0,
+            center.0 + label.width / 2.0,
+            center.1 + label.height / 2.0,
+        );
+        if !points
+            .windows(2)
+            .any(|segment| segment_intersects_rect(segment[0], segment[1], unpadded_corners))
+        {
+            return Some(center);
+        }
     }
     let Some((a, b)) = nearest_segment else {
         return Some(center);
     };
     let horizontal_segment = (b.1 - a.1).abs() <= (b.0 - a.0).abs();
     let nearest = nearest_point_on_segment(center, a, b);
-    let mut moved = center;
-    if horizontal_segment {
-        let sign = (center.1 - nearest.1).signum().max(1.0);
-        moved.1 = nearest.1 + sign * (label.height / 2.0 + pad_y + LABEL_BOX_HUG_TARGET_GAP);
+    let half_cross = if horizontal_segment {
+        label.height / 2.0 + pad_y
     } else {
-        let sign = (center.0 - nearest.0).signum().max(1.0);
-        moved.0 = nearest.0 + sign * (label.width / 2.0 + pad_x + LABEL_BOX_HUG_TARGET_GAP);
+        label.width / 2.0 + pad_x
+    };
+    let raw_sign = if horizontal_segment {
+        (center.1 - nearest.1).signum()
+    } else {
+        (center.0 - nearest.0).signum()
+    };
+    let signs: [f32; 2] = if raw_sign == 0.0 {
+        [1.0, -1.0]
+    } else {
+        [raw_sign, -raw_sign]
+    };
+    for sign in signs {
+        for attempt in 0..=4u32 {
+            let offset = sign * (half_cross + LABEL_BOX_HUG_TARGET_GAP + attempt as f32 * 8.0);
+            let moved = if horizontal_segment {
+                (center.0, nearest.1 + offset)
+            } else {
+                (nearest.0 + offset, center.1)
+            };
+            let moved_corners = (
+                moved.0 - label.width / 2.0 - pad_x,
+                moved.1 - label.height / 2.0 - pad_y,
+                moved.0 + label.width / 2.0 + pad_x,
+                moved.1 + label.height / 2.0 + pad_y,
+            );
+            if !points
+                .windows(2)
+                .any(|segment| segment_intersects_rect(segment[0], segment[1], moved_corners))
+            {
+                return Some(moved);
+            }
+        }
     }
-    Some(moved)
+    Some(center)
 }
 
 fn segment_rect_distance(a: (f32, f32), b: (f32, f32), rect: (f32, f32, f32, f32)) -> f32 {
-    if segment_intersects_rect(a, b, rect) {
+    // rect 为 (x, y, w, h)；segment_intersects_rect 以角点 (x0, y0, x1, y1) 为约定。
+    let corners = (rect.0, rect.1, rect.0 + rect.2, rect.1 + rect.3);
+    if segment_intersects_rect(a, b, corners) {
         return 0.0;
     }
     let corner_dist = [

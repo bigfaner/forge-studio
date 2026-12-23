@@ -1784,13 +1784,20 @@ pub(super) fn route_edge_with_avoidance(
 
     // Check if a direct line is possible (no obstacles in the way)
     let direct_path = vec![route_start, route_end];
-    push_route_candidate(
-        direct_path,
-        ctx,
-        existing_segments,
-        use_existing,
-        &mut candidates,
-    );
+    // 斜向直连无法承载居中边标签（遮线设计只认轴向直线穿过），与自身标签
+    // 障碍相交时直接不提供该候选，避免斜段压线且把轴向候选挤下位。
+    let direct_crosses_own_label = ctx.preferred_label_obstacle.is_some_and(|obstacle| {
+        path_label_intersections(&direct_path, std::slice::from_ref(obstacle), None) > 0
+    });
+    if !direct_crosses_own_label {
+        push_route_candidate(
+            direct_path,
+            ctx,
+            existing_segments,
+            use_existing,
+            &mut candidates,
+        );
+    }
 
     push_preferred_label_detour_candidates(
         ctx,

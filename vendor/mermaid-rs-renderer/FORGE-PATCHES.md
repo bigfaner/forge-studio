@@ -2,7 +2,7 @@
 
 vendor 副本基于 crates.io `mermaid-rs-renderer 0.2.2`。每条补丁按「位置 → 改动 → 为什么」记录，便于对照上游新版本逐条重放或撤销；补丁编号与 `DIAGRAMS_LIB_VERSION` 的 `+forge.N` 后缀对应。退出条件见 `crates/forge-ui/src/diagrams/README.md`。
 
-本文件内 `DIAGRAMS_LIB_VERSION` 当前为 `0.2.2+forge.4`（见 `crates/forge-ui/src/diagrams/` 的版本引用）。
+本文件内 `DIAGRAMS_LIB_VERSION` 当前为 `0.2.2+forge.5`（见 `crates/forge-ui/src/diagrams/` 的版本引用）。
 
 ## forge.1 — CJK 文本测量
 
@@ -29,7 +29,15 @@ vendor 副本基于 crates.io `mermaid-rs-renderer 0.2.2`。每条补丁按「�
 
 ### 上游已知失败（与补丁无关）
 
-`tests/layout_suite.rs` `render_all_fixtures` 对 `flowchart/complex.mmd` 断言「B→D 路线与其自身标签框重叠」在 forge.3 前的基线（3a6298f）上同样失败，非本补丁引入。
+（无——原 complex.mmd B→D 标签压线基线失败已由 forge.5 修复，见下。）
+
+## forge.5 — 带标签短边压线：斜向直连候选禁入与 settle 盒-线相交判定修正
+
+| 位置 | 改动 | 为什么 |
+|:--|:--|:--|
+| `src/layout/routing.rs` `route_edge_with_avoidance`（直连候选推送处） | 边带预留标签中心且两端端口直连为斜向时，若直连段与自身标签障碍相交则不提供该候选 | 斜向直连无法承载居中边标签（遮线设计只认轴向直线穿过），却以 0 折角 + via 距离 0 在候选排序中胜出，把标签盒压在斜段与竖段之下（complex.mmd B→D）；剔除后由既有的绕行/轴向候选承载标签 |
+| `src/layout/flowchart/post_route.rs` `segment_rect_distance`、`settle_flowchart_label_anchor` | ① `segment_rect_distance` 把 (x,y,w,h) 盒转为角点再交 `segment_intersects_rect`（后者是角点约定，此前直喂 (x,y,w,h) 时 `x0>=x1` 恒 false，交叠永远检不出）；② 贴附分支（0 < gap ≤ 12px）放行前补验无 pad 盒不与折线相交，否则转入推出分支；③ 盒与折线相交（gap=0）的残差沿最近段法线推出（步进 8px、最多 5 次、两个法向都试），保证盒完全脱离自身折线 | settle 的盒-线相交判定失明导致压线残差以「贴附」名义放行（B→D 终局路径在 D 入口柱上 clip 标签盒缘 ~0.7px）；无 pad 盒补验对齐渲染与 layout_suite 断言口径 |
+| 豁免摘除 | `tests/layout_suite.rs` `render_all_fixtures` 对 `flowchart/complex.mmd` 的基线豁免（原记于本文件 forge.2 节下）删除，用例回归守卫面 | 修复后 render_all_fixtures 全绿 |
 
 ### 主题侧
 
