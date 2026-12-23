@@ -669,7 +669,7 @@ fn shell_status_aggregates_counts_per_project() {
     assert_eq!(status.max_slots, 4);
 }
 
-/// 负向用例（走查 4612c813 家族守卫）：有待验收 spec 与已结算任务、无运行工人
+/// 负向用例（家族守卫）：有待验收 spec 与已结算任务、无运行工人
 /// 会话时，workers 计数必须为 0——运行工人只认「open attempt + worker 启动信号
 /// + 任务 in_progress」三者齐备。
 #[test]

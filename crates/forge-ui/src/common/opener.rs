@@ -42,7 +42,6 @@ pub(crate) struct FolderCommand {
     pub(crate) dir: PathBuf,
 }
 
-/// 打开请求解析结果：可执行命令，或目录尚未生成的信号。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum FolderOpenPlan {
     Run(FolderCommand),

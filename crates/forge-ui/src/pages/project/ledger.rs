@@ -63,7 +63,7 @@ const STATUS_SEG_LABELS: [&str; 5] = ["全部", "待修复", "已修复", "无�
 const STATUS_KEYS: [&str; 4] = ["open", "fixed", "unresolved", "closed"];
 
 const FILTER_BAR_BACKGROUND: u32 = 0xfa_fb_fc;
-/// 图表卡距台账内容区顶缘的间距：内容区顶部不留大片空白（ui-usage §4.3 00e2de82）。
+/// 图表卡距台账内容区顶缘的间距：内容区顶部不留大片空白（ui-usage §4.3）。
 pub const CARD_GAP: f32 = 24.;
 const TYPE_COMBOBOX_WIDTH: f32 = 180.;
 const SEARCH_INPUT_WIDTH: f32 = 220.;
@@ -266,7 +266,7 @@ fn muted_dash(color: gpui_kit::Hsla) -> AnyElement {
         .into_any_element()
 }
 
-/// 台账读面装配 + 失败降级诊断（bug dc3b1091）：stats / list 逐面 `report_degraded`
+/// 台账读面装配 + 失败降级诊断：stats / list 逐面 `report_degraded`
 /// （face=bug_stats / bug_list，typed 码），失败面按空态收敛、Err 不再静默吞。
 pub fn load_ledger_snapshot(
     reader: &SharedReader,

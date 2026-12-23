@@ -527,17 +527,17 @@ fn wire_card_layout_scenario() -> crate::harness::Scenario {
                     window
                         .handle
                         .update(cx, |_, window, _| {
-                            // 64d4ec63：AC 连线任务卡首行 local_id + 标题。
+                            // AC 连线任务卡首行 local_id + 标题。
                             let lid = window.find(eid("node-task-1-lid")).bounds();
                             let title = window.find(eid("node-task-1-title")).bounds();
                             assert_right_of(title, lid, "任务卡标题应在 local_id 右方");
                             assert_same_row(lid, title, "任务卡 local_id 与标题");
-                            // 7b3ec64b：DAG 任务卡同版式。
+                            // DAG 任务卡同版式。
                             let lid = window.find(eid("node-2-lid")).bounds();
                             let title = window.find(eid("node-2-title")).bounds();
                             assert_right_of(title, lid, "DAG 卡标题应在 local_id 右方");
                             assert_same_row(lid, title, "DAG 卡 local_id 与标题");
-                            // afecff36：AC 卡首行编号 + 正文同行，次行证据摘要。
+                            // AC 卡首行编号 + 正文同行，次行证据摘要。
                             let code = window.find(eid("node-ac-3-code")).bounds();
                             let text = window.find(eid("node-ac-3-text")).bounds();
                             assert_right_of(text, code, "AC 卡正文应在编号右方");

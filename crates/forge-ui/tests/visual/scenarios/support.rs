@@ -400,7 +400,7 @@ pub(super) fn click(control: &'static str, at: Anchor) -> Step {
 }
 
 /// 共享键（project_key = ""）是全场景共用树读面：先执行场景的树夹具累积、独立 Spec 区
-/// 全展开后挤占 roadmap 树区（bug cbfc59c2）——播种前把非 keep 树行挪入一次性归档键。
+/// 全展开后挤占 roadmap 树区——播种前把非 keep 树行挪入一次性归档键。
 /// 不走 DELETE：goals / docs / transitions 外键引用 spec 行且 transitions 禁删。
 pub(super) fn archive_shared_spec_tree(forge_root: &Path, keep: &[&str]) {
     static ARCHIVE_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -440,7 +440,7 @@ pub(super) fn archive_shared_spec_tree(forge_root: &Path, keep: &[&str]) {
 
 /// 场景夹具统一懒播种：夹具一律进场景首个 Act——`scenarios::all()` 在
 /// FORGE_VISUAL_ONLY 过滤前装配全部场景，构造期播种会把所有场景的数据串进同一
-/// 临时库（bug cbfc59c2：sd/ov 夹具挤占 tree-rail 树区高度）。
+/// 临时库（sd/ov 夹具挤占 tree-rail 树区高度）。
 /// `keep` 是本场景依赖他场景夹具、不参与归档的 spec slug（如 detail-evidence-doc
 /// 复用 detail-evidence 的 EV 夹具）。
 pub(super) fn fixture_act(

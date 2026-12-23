@@ -411,7 +411,7 @@ fn section_text(window: &Window, ix: usize) -> String {
         .join("\n")
 }
 
-/// 里程碑摘要弹窗（ui-usage §5，AC 866fede5）：标识 M{seq}（与树序同源）、
+/// 里程碑摘要弹窗（ui-usage §5）：标识 M{seq}（与树序同源）、
 /// brief 段、模块 AC 列表段（序号 + 文本 + 达标点）、承接产品 AC 段（序号 +
 /// 文本）、挂接 Spec pill；切路线图乙后空挂接显示「尚未挂接」+「进入里程碑」
 /// 操作入口并真实导航。

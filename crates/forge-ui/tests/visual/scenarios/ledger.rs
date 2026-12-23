@@ -1077,7 +1077,7 @@ fn dialog_bug_id(studio: &forge_ui::Studio, cx: &App) -> String {
         .clone()
 }
 
-/// AC 596ab330：标题只放 id（与错误类型分两处展示），id 复制按钮在场。
+/// 标题只放 id（与错误类型分两处展示），id 复制按钮在场。
 fn expect_id_and_error_type_split() -> Step {
     Step::ExpectState(Box::new(|studio, window, cx| {
         let bug_id = dialog_bug_id(studio, cx);
@@ -1100,7 +1100,7 @@ fn expect_id_and_error_type_split() -> Step {
     }))
 }
 
-/// AC 596ab330：点击复制后剪贴板内容 == Bug id；剪贴板不可读走显式降级（notes 注明）。
+/// 点击复制后剪贴板内容 == Bug id；剪贴板不可读走显式降级（notes 注明）。
 fn expect_bug_id_copied() -> Step {
     Step::ExpectState(Box::new(|studio, _, cx| {
         let bug_id = dialog_bug_id(studio, cx);
@@ -1119,7 +1119,7 @@ fn expect_bug_id_copied() -> Step {
     }))
 }
 
-/// AC bd6bed12：疑似位置入正文段（段序在四个必填段之后）。
+/// 疑似位置入正文段（段序在四个必填段之后）。
 fn expect_suspected_in_body() -> Step {
     Step::ExpectState(Box::new(|_, window, _| {
         for ix in 0..5 {

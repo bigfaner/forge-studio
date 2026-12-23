@@ -1,4 +1,4 @@
-//! 结算判据同序对齐：语义对齐 dsh-forge `plugins/task-loop/host/domain/tasks/ac-match.ts`（钉在提交 `91a4736d`）。
+//! 结算判据同序对齐：语义对齐 dsh-forge `plugins/task-loop/host/domain/tasks/ac-match.ts`（钉在 dsh-forge@91a4736d）。
 //! 归一化两步（trim + 全半角折叠，折叠后再 trim）后相等即对齐；否则互为前缀且短边 ≥ 长边归一化后长度的六成（含等于）。
 //! 结算门按裁决收紧为「同条数同序」逐条对齐、条数不符与对齐不符即拒；定义侧判据集含真前缀对时整体只走相等对齐（任务级，照 dsh `hasProperPrefixPair`）。
 //!
@@ -277,7 +277,7 @@ pub struct SubmitInput<'a> {
     pub checkout_root: Option<&'a str>,
     pub session_id: Option<&'a str>,
     /// 结算关键决策与补充说明：原样透传进 evidence_json.fields（keyDecisions/notes），
-    /// 不参与任何结算门——入参声明面即真契约，缺消费即缺陷（判例 02c26452）。
+    /// 不参与任何结算门——入参声明面即真契约，缺消费即缺陷。
     pub key_decisions: &'a [&'a str],
     pub notes: Option<&'a str>,
 }

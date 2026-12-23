@@ -435,7 +435,7 @@ mod tests {
         ));
     }
 
-    // dsh agent 面边表正本：state-machine.ts 的 AGENT_STATES，钉住提交 91a4736d，
+    // dsh agent 面边表正本：state-machine.ts 的 AGENT_STATES，钉住 dsh@91a4736d，
     // 对照 dsh ADR 2026-12-06-task-status-edge-metadata-agent-matrix 的逐边表转写。
     const PROGRAM_EDGES: &[(TaskStatus, TaskStatus)] = &[
         (Pending, InProgress),
@@ -458,7 +458,7 @@ mod tests {
         (Rejected, Interrupted),
     ];
 
-    // dsh tool 面边表正本：同文件 TOOL_STATES，钉住提交 91a4736d。
+    // dsh tool 面边表正本：同文件 TOOL_STATES，钉住 dsh@91a4736d。
     const TOOL_EDGES: &[(TaskStatus, TaskStatus)] = &[
         (Pending, Suspended),
         (Pending, Blocked),

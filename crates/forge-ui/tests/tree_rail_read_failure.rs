@@ -1,4 +1,4 @@
-//! 左树读失败态（bug b802698c）：库损坏时 `load_tree_rail` 返回 typed `Err` + 折叠标记，仍出诊断。
+//! 左树读失败态：库损坏时 `load_tree_rail` 返回 typed `Err` + 折叠标记，仍出诊断。
 
 #![expect(
     clippy::expect_used,

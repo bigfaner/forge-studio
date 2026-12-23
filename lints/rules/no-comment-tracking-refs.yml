@@ -4,12 +4,14 @@ severity: error
 files:
   - "crates/**/*.rs"
   - "lints/**/*.rs"
-message: "注释中禁止出现任务号、bug 编号或文件行号引用"
+message: "注释中禁止出现任务号、bug 编号/短 id、AC uuid 或文件行号引用"
 note: |
-  修复：删去注释中的任务号、bug/issue/PR 编号或文件行号引用（如 `任务 42`、`bug #7`、`fix-1`、`foo.rs:12`），
+  修复：删去注释中的任务号、bug/issue/PR 编号、bug 短 id 或 AC uuid（8 位十六进制）、
+  任务卡号（如 `bug-paydown-3/4.4`）或文件行号引用（如 `任务 42`、`bug #7`、`fix-1`、`foo.rs:12`），
   仅保留代码无法自说明的「为什么」；若代码本身已自说明，直接删去该注释。
+  参照仓库行为契约的提交锚不受限，但一律写成 `dsh-forge@<hash>` / `dsh@<hash>` 形态（`@` 前缀豁免）。
 rule:
   any:
     - kind: line_comment
     - kind: block_comment
-  regex: '(?i)(?:任务\s*\d+|\b(?:bug|task|issue|pr)\b\s*#?\s*\d+|\b(?:fix|disc)-\d+\b|\.(?:rs|ts|md|toml|sql|json):\d+)'
+  regex: '(?i)(?:任务\s*\d+|\b(?:bug|task|issue|pr)\b\s*#?\s*\d+|\b(?:fix|disc)-\d+\b|\.(?:rs|ts|md|toml|sql|json):\d+|\bbug-paydown-\d+|[^\w@`][0-9a-f]{8}\b)'

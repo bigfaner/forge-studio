@@ -4,7 +4,7 @@
 //!
 //! 夹具经 add_tasks / claim / submit_task 公开写径到达目标状态；落库事实
 //! 另一连接直查核对。复核语义对齐 dsh-forge task-loop 域的 `reviewTaskAc`
-//! （钉在提交 `91a4736d`）。
+//! （钉在 dsh-forge@91a4736d）。
 
 mod support;
 

@@ -841,7 +841,7 @@ fn doc_dialog_nonroot_scenario() -> Scenario {
     }
 }
 
-// ---- 文档弹窗读失败三分类（ui-usage §6.2，AC 92d06cac）----
+// ---- 文档弹窗读失败三分类（ui-usage §6.2）----
 
 /// 失败分类夹具子目录（相对项目文档根）。
 const FAIL_CASE_DIR: &str = "failure-cases";

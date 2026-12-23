@@ -1498,7 +1498,7 @@ fn row_has_text(window: &Window, row_id: &str, expect: &str) -> bool {
         .any(|text| text.text().contains(expect))
 }
 
-/// 卡行标识序号 + AC 文本（AC 4b1ced58 / e6cefb2c 主体）：Roadmap / Milestone /
+/// 卡行标识序号 + AC 文本：Roadmap / Milestone /
 /// Spec / Task 四类卡行标识为序号、行文本为 AC 文本；页面快照过 assert_no_uuid。
 fn xray_cards_ordinal_scenario() -> Scenario {
     let mut steps = open_xray("生产写径构造透视夹具（幂等）");
@@ -1535,7 +1535,7 @@ fn xray_cards_ordinal_scenario() -> Scenario {
     }
 }
 
-/// Task 卡悬空 AC 引用（AC e6cefb2c 悬空部分）：悬空判据不渲染（无 uuid 兜底），
+/// Task 卡悬空 AC 引用：悬空判据不渲染（无 uuid 兜底），
 /// 任务卡本体在场；快照过 assert_no_uuid。
 fn xray_task_dangling_scenario() -> Scenario {
     // 悬空引用任务在进页前构造：透视读面只在装配时读一次，进页后补数据不刷新。
@@ -1585,7 +1585,7 @@ fn expect_values(count: usize) -> Expect {
     })
 }
 
-/// Roadmap 卡 / Task 卡摘要弹窗（AC 0e7b99e1）：点击卡头弹摘要 dialog，字段
+/// Roadmap 卡 / Task 卡摘要弹窗：点击卡头弹摘要 dialog，字段
 /// 简要，带「进入详情 / 进入任务」主按钮；弹窗快照过 assert_no_uuid。
 fn xray_dialog_card_summary_scenario() -> Scenario {
     let mut steps = open_xray("生产写径构造透视夹具（幂等）");
@@ -1636,7 +1636,7 @@ fn xray_dialog_card_summary_scenario() -> Scenario {
     }
 }
 
-// ===================== 页顶 roadmap Select（AC 31cc9a44，ui-usage §7） =====================
+// ===================== 页顶 roadmap Select（ui-usage §7） =====================
 
 /// 列头计数文本观察（xr-col-count-{code} 行内文本，row_has_text 同口径）。
 fn col_count_is(window: &Window, code: usize, text: &str) -> bool {
@@ -1669,7 +1669,7 @@ fn active_roadmap_of(studio: &forge_ui::Studio, cx: &gpui_kit::App) -> String {
         .clone()
 }
 
-/// 页顶 roadmap Select（AC 31cc9a44）：默认选中第一个并装配读面；Select 切换后
+/// 页顶 roadmap Select：默认选中第一个并装配读面；Select 切换后
 /// 四列列头计数变化（1/2/25/3 → 1/1/0/0）；页顶快照不含平铺 chip 行 id。
 fn xray_roadmap_select_scenario() -> Scenario {
     let mut steps = open_xray("生产写径构造透视夹具（幂等）");

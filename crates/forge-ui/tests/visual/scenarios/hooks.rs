@@ -479,7 +479,7 @@ fn hooks_header_click(collapse_to: bool) -> Step {
 }
 
 /// 首项 top y 采集与比对（±1px）：先在 Hooks 页记录列表首项 top y，
-/// 切到 MCP 页后断言其列表首项 top y 相等（ui-usage §4 cff54976）。
+/// 切到 MCP 页后断言其列表首项 top y 相等（ui-usage §4）。
 fn top_y_steps() -> (Rc<Cell<f32>>, Step, Step) {
     let list_top = Rc::new(Cell::new(0.0_f32));
     let capture = {

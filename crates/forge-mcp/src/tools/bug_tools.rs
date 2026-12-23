@@ -1,4 +1,4 @@
-//! bug 台账五工具（正本 dsh 91a4736d `plugins/project/host/tools/bug-tools.ts`，
+//! bug 台账五工具（正本 dsh@91a4736d `plugins/project/host/tools/bug-tools.ts`，
 //! 结构快照见 `tests/snapshots/<工具名>.json`）：record_bug / resolve_bug / update_bug
 //! 三写径 + get_bug / list_bugs 两读径。参数口径按 dsh 投影——不进工具面的内核面
 //! （`error_types` / `recurrence_only` / `bug_stats`）在此边界剪裁。

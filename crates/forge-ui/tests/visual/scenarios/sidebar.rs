@@ -1,5 +1,5 @@
 //! 侧栏走查：折叠、展开与宽度收拢；侧栏入口逐页落位与折叠图标栏可达；
-//! 展开菜单行计数徽标内边距（ui-usage §4.3 78c26f78）。
+//! 展开菜单行计数徽标内边距（ui-usage §4.3）。
 
 use std::sync::Arc;
 
@@ -149,7 +149,7 @@ fn badge_in_overview_row(window: &Window) -> Option<gpui_kit::base::test_support
         .find(|badge| badge.path().iter().any(|id| id.to_string().contains("nav-5")))
 }
 
-/// 徽标内边距（78c26f78）：展开菜单行内徽标 bounds 完整落在行 bounds 内，
+/// 徽标内边距：展开菜单行内徽标 bounds 完整落在行 bounds 内，
 /// 且绘制右缘距行右缘 ≥ NAV_BADGE_ROW_INSET（行内边距 p_2 − 补位回落 2px）。
 fn badge_inset_scenario() -> Scenario {
     scenario(

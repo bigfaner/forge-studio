@@ -560,7 +560,7 @@ fn open_empty_milestone() -> Vec<Step> {
     ]
 }
 
-/// 空数据三卡空态（AC c6dfdf2d）：三张卡各显示对应空态文案，
+/// 空数据三卡空态：三张卡各显示对应空态文案，
 /// AC ↔ Spec 空态含说明句全文；不渲染 AC 行与连线节点。
 /// 文案经 aria label 断言（缓存视图下文本绘制不重采，product-tree 同范式）。
 fn expect_empty_cards() -> Expect {

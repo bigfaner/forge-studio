@@ -156,10 +156,10 @@ fn main() {
 
 /// 装配零派发守卫：`scenarios::all()` 在 FORGE_VISUAL_ONLY 过滤之前执行，
 /// 装配期任何 attempt 流写入（claim / worker_started）都会把非本场景的
-/// 运行工人计入先执行场景的壳徽标读面（走查 4612c813 同因）——
+/// 运行工人计入先执行场景的壳徽标读面——
 /// 派发夹具一律进 Step::Act，违者在每次走查启动时即红。
 /// 装配期同样不得播种规格行（spec_roadmaps / spec_specs）：全场景共享 project_key，
-/// 装配期播种会串进先执行场景的左树读面（bug cbfc59c2：sd/ov 夹具挤占 tree-rail
+/// 装配期播种会串进先执行场景的左树读面（sd/ov 夹具挤占 tree-rail
 /// 树区高度致 settle 不收敛）。project_projects 不在守卫面：项目弹层清单随壳启动
 /// 装配，挂载后补种不进清单，走查项目行必须在装配期预置。
 #[expect(

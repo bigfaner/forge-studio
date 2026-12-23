@@ -11,6 +11,15 @@ valid:
   - |
     //! 参照 dsh-forge@91a4736d 的行为契约
     fn ok_ref() {}
+  - |
+    //! 口径沿 dsh@91a4736d `claim.ts` 的 READY_PREDICATE
+    fn ok_ref_short() {}
+  - |
+    // AC-1.1 是规格验收条件代号，一条 AC 多条线是领域语义，非跟踪编号
+    fn ok_ac_label() {}
+  - |
+    // 颜色字面量与跟踪无关的 0x1a2b3c4d 十六进制数不命中
+    fn ok_hex_number() {}
 invalid:
   - |
     // 任务 42 修过这里
@@ -36,3 +45,27 @@ invalid:
   - |
     // disc-3 遗留
     fn h() {}
+  - |
+    // bug-paydown-3/4.4 交付的长命令夹具
+    fn i() {}
+  - |
+    // bug b802698c 修复左树读失败
+    fn j() {}
+  - |
+    // AC 4b1ced58 场景锚点：Roadmap 卡主体
+    fn k() {}
+  - |
+    // AC-1a2b3c4d 悬空引用不渲染
+    fn l() {}
+  - |
+    // 走查 4612c813 同因遗留
+    fn m() {}
+  - |
+    // 缺消费即缺陷（判例 02c26452）
+    fn n() {}
+  - |
+    // 钉住提交 91a4736d
+    fn o() {}
+  - |
+    // 78c26f78 引入的徽标内边距
+    fn p() {}

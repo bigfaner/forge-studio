@@ -1172,7 +1172,7 @@ fn badge_label_len(count: usize) -> usize {
 }
 
 /// 展开侧栏菜单行徽标绘制右缘距行右缘的内边距：行内边距 p_2(8) − 补位回落 2px，
-/// 与位数无关（ui-usage §4.3 78c26f78）。
+/// 与位数无关（ui-usage §4.3）。
 pub const NAV_BADGE_ROW_INSET: f32 = 6.;
 
 /// 计数徽标自锚点右缘向右溢出 4px/位（Badge `inset_e` 负值）。徽标锚点按

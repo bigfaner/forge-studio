@@ -77,7 +77,7 @@ pub(crate) const FIX_ERROR_TYPES: [&str; 22] = [
 const FIX_TASK_AC_JSON: &str = r#"["夹具任务验收判据"]"#;
 const FIX_TASK_TIERS_JSON: &str = r#"["internal-api"]"#;
 
-/// 长 command 夹具（bug-paydown-3/4.4）：超过旧 660px 详情容器宽的执行命令，
+/// 长 command 夹具：超过旧 660px 详情容器宽的执行命令，
 /// 供 hooks 走查断言单行不折行。
 pub(crate) const FIX_HOOKS_LONG_COMMAND: &str = "forge mcp serve --home forge-walkthrough-home --listen 127.0.0.1:8249 --transport streamable-http --header Authorization:Bearer fx-walkthrough-token-000000000000 --log-level debug --log-file forge-mcp-walkthrough.log --allow-agent claude-code --allow-agent codex --allow-agent gemini --workspace-tag bug-paydown-3-4-4";
 
@@ -1900,7 +1900,7 @@ pub(crate) fn fx_dag(env: &FixtureEnv) -> DagFixture {
     }
 }
 
-// ---- bug-paydown-3 1.3：非根工作区夹具（ui-usage §1.1 A / §1.3）----
+// ---- 非根工作区夹具（ui-usage §1.1 A / §1.3）----
 
 /// 非根工作区夹具 spec slug（挂共享 '' 树键，两场景同用）。
 pub(crate) const FIX_NONROOT_SPEC_SLUG: &str = "fx-nonroot-spec";

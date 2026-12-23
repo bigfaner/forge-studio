@@ -198,7 +198,7 @@ fn expect_pop_row_two_lines() -> Step {
     }))
 }
 
-/// 空 workdir 夹具项目键（bug a1ff1742）：只登记项目行、不绑主工作区。
+/// 空 workdir 夹具项目键：只登记项目行、不绑主工作区。
 const PROJ_EMPTY_WS: &str = "walk-proj-empty-ws";
 
 /// 空 workdir 夹具：弹层行路径读面为空串——验证弹层不崩且路径行渲染占位。
