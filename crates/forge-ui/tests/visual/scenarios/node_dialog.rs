@@ -5,8 +5,8 @@
 use super::support::{assert_no_uuid, click, find_last, scenario, scenario_at, WALKTHROUGH_SIZE};
 
 use super::xray::{
-    RM_B_SLUG, XRAY_SIZE, anchor, click_card_head, full_text, named, open_xray, seg_index_of,
-    settle_dialog, settle_dialog_closed,
+    RM_B_SLUG, XRAY_SIZE, anchor, click_card_head, full_text, open_xray,
+    select_roadmap_steps, settle_dialog, settle_dialog_closed,
 };
 use forge_ui::pages::NavTarget;
 use gpui_kit::AppContext as _;
@@ -436,17 +436,21 @@ fn milestone_dialog_identity_scenario() -> Scenario {
             action: Box::new(|_, window, cx| window.close_all_dialogs(cx)),
         },
         settle_dialog_closed("里程碑摘要弹窗关闭收敛"),
-        Step::Act {
-            describe: "点击 Segmented 切到路线图乙（空挂接里程碑所在）",
-            action: Box::new(|studio, window, cx| {
-                let ix = seg_index_of(studio, cx, RM_B_SLUG);
-                let tab = window
-                    .within(named("xr-roadmap-seg"))
-                    .find(ElementId::Integer(ix as u64))
-                    .bounds();
-                crate::harness::click(window, &crate::harness::Anchor::At(tab.center()), cx);
-            }),
+    ]);
+    steps.extend(select_roadmap_steps(
+        RM_B_SLUG,
+        "页顶 Select 切到路线图乙（空挂接里程碑所在）",
+        |studio, _, cx| {
+            let view = super::support::page_of(studio, forge_ui::pages::PageId::RoadmapXray);
+            view.downcast::<forge_ui::pages::project::roadmap_xray::RoadmapXrayPage>()
+                .expect("透视页视图类型不符")
+                .read(cx)
+                .xray()
+                .active_roadmap
+                == RM_B_SLUG
         },
+    ));
+    steps.extend(vec![
         settle_when("切换后路线图乙读面收敛（active + 图均已换）", |studio, _, cx| {
             let view = super::support::page_of(studio, forge_ui::pages::PageId::RoadmapXray);
             view.downcast::<forge_ui::pages::project::roadmap_xray::RoadmapXrayPage>()

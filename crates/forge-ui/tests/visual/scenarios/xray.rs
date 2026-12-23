@@ -1,5 +1,5 @@
 //! Roadmap 透视页走查（ui-usage §1 / spec 2.1 AC）：左树 Roadmap 行进入（真实
-//! 入口）、两栏 224 / 1fr、页头 Segmented + 标题 + 状态 pill + 四项计数、四列
+//! 入口）、两栏 224 / 1fr、页头 roadmap Select + 标题 + 状态 pill + 四项计数、四列
 //! 网格列头计数、Spec 列列窗口（首帧 20 + 展开更多逐批放量）、caret 折叠下属区、
 //! 连线悬浮四态取色、节点摘要弹窗五类（§3）与「进入…」NavTarget 发射。
 //! 夹具经生产写径构造于隔离子进程临时库（FORGE_HOME）。
@@ -36,12 +36,14 @@ use gpui_kit::test::TestQueryExt as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::InputEvent as _;
-use gpui_kit::{ElementId, Pixels, Size, Window, point, px};
+use gpui_kit::{ElementId, Keystroke, Pixels, Size, Window, point, px};
 
 use crate::harness::{
     Anchor, Expect, Rgb, Scenario, Step, expect_pixel, settle_stable, settle_when,
 };
-use crate::scenarios::support::{assert_no_uuid, click, page_text};
+use crate::scenarios::support::{
+    assert_no_uuid, click, page_text, select_open, select_row_visible,
+};
 
 pub(super) const XRAY_SIZE: Size<Pixels> = Size {
     width: px(1600.),
@@ -314,21 +316,46 @@ fn spec_card_count(window: &Window) -> usize {
         .count()
 }
 
-/// Segmented 中 slug 的 tab 序（页头候选 = 左树序，未完成在前，不假设固定下标）。
-pub(super) fn seg_index_of(
-    studio: &gpui_kit::Entity<forge_ui::Studio>,
-    cx: &gpui_kit::App,
-    slug: &str,
-) -> usize {
-    let view = crate::scenarios::support::page_of(studio.read(cx), PageId::RoadmapXray);
-    let page = view
-        .downcast::<forge_ui::pages::project::roadmap_xray::RoadmapXrayPage>()
-        .expect("透视页视图类型不符");
-    page.read(cx)
-        .roadmaps()
-        .iter()
-        .position(|candidate| candidate == slug)
-        .unwrap_or_else(|| panic!("Segmented 候选缺 {slug}"))
+/// roadmap Select 驱动（support 弹出 / 键盘 / 收敛三段）：展开后按候选序做
+/// 相对位移 `down` 定位目标项（不假设候选顺序，不在搜索框键入——走查按键
+/// 只接受单键 keystroke），enter 确认，判定收敛由调用方 settle 条件承担。
+pub(super) fn select_roadmap_steps(
+    slug: &'static str,
+    picked_describe: &'static str,
+    picked: impl Fn(&forge_ui::Studio, &Window, &gpui_kit::App) -> bool + 'static,
+) -> Vec<Step> {
+    let mut steps = select_open(
+        "xr-roadmap-select",
+        "roadmap Select 弹层展开（左树同源候选）",
+        |window| select_row_visible(window, 0, 0),
+    );
+    steps.push(Step::Act {
+        describe: "按候选序相对位移 down 定位目标项",
+        action: Box::new(move |studio, window, cx| {
+            let view = crate::scenarios::support::page_of(studio.read(cx), PageId::RoadmapXray);
+            let page = view
+                .downcast::<forge_ui::pages::project::roadmap_xray::RoadmapXrayPage>()
+                .expect("透视页视图类型不符");
+            let page = page.read(cx);
+            let roadmaps = page.roadmaps();
+            let current = roadmaps
+                .iter()
+                .position(|candidate| candidate == &page.xray().active_roadmap)
+                .expect("当前激活候选在 Select 选项序中");
+            let target = roadmaps
+                .iter()
+                .position(|candidate| candidate == slug)
+                .unwrap_or_else(|| panic!("Select 候选缺 {slug}"));
+            let len = roadmaps.len();
+            let delta = (target + len - current) % len;
+            for _ in 0..delta {
+                window.dispatch_keystroke(Keystroke::parse("down").expect("合法 keystroke"), cx);
+            }
+        }),
+    });
+    steps.push(Step::Keystrokes { text: "enter" });
+    steps.push(settle_when(picked_describe, picked));
+    steps
 }
 
 fn settle_canvas_loaded() -> Step {
@@ -453,45 +480,42 @@ fn xray_grid_scenario() -> Scenario {
                 window.try_find(named("xr-ac-0-1")).is_some()
             }),
             Step::ExpectState(expect_caret_folded(false)),
-            Step::Act {
-                describe: "点击 Segmented 切到次路线图（按 slug 解析 tab 序）",
-                action: Box::new(|studio, window, cx| {
-                    let ix = seg_index_of(studio, cx, RM_B_SLUG);
-                    let tab = window
-                        .within(named("xr-roadmap-seg"))
-                        .find(ElementId::Integer(ix as u64))
-                        .bounds();
-                    crate::harness::click(window, &Anchor::At(tab.center()), cx);
-                }),
-            },
-            settle_when("切换后 Spec 列收敛为空态", |studio, window, cx| {
-                let view = crate::scenarios::support::page_of(studio, PageId::RoadmapXray);
-                let page = view
-                    .downcast::<forge_ui::pages::project::roadmap_xray::RoadmapXrayPage>()
-                    .expect("透视页视图类型不符");
-                let active = page.read(cx).xray().active_roadmap.clone();
-                let empty = window.try_find(named("xr-empty-2")).is_some();
-                active == "xr-rm-b" && empty
+    ]);
+    steps.extend(select_roadmap_steps(
+        RM_B_SLUG,
+        "键盘选中切换到次路线图",
+        |studio, _, cx| {
+            let view = crate::scenarios::support::page_of(studio, PageId::RoadmapXray);
+            view.downcast::<forge_ui::pages::project::roadmap_xray::RoadmapXrayPage>()
+                .expect("透视页视图类型不符")
+                .read(cx)
+                .xray()
+                .active_roadmap
+                == RM_B_SLUG
+        },
+    ));
+    steps.extend(vec![
+            settle_when("切换后 Spec 列收敛为空态", |_, window, _| {
+                window.try_find(named("xr-empty-2")).is_some()
             }),
             Step::Snapshot("xray-grid-second-roadmap"),
-            Step::Act {
-                describe: "点击 Segmented 切回主路线图（按 slug 解析 tab 序）",
-                action: Box::new(|studio, window, cx| {
-                    let ix = seg_index_of(studio, cx, RM_SLUG);
-                    let tab = window
-                        .within(named("xr-roadmap-seg"))
-                        .find(ElementId::Integer(ix as u64))
-                        .bounds();
-                    crate::harness::click(window, &Anchor::At(tab.center()), cx);
-                }),
-            },
-            settle_when("切回后 Spec 列重新装配（列窗口复位到 20）", |studio, window, cx| {
-                let view = crate::scenarios::support::page_of(studio, PageId::RoadmapXray);
-                let page = view
-                    .downcast::<forge_ui::pages::project::roadmap_xray::RoadmapXrayPage>()
-                    .expect("透视页视图类型不符");
-                let active = page.read(cx).xray().active_roadmap.clone();
-                active == "xr-rm" && spec_card_count(window) == 20
+    ]);
+    steps.extend(select_roadmap_steps(
+        RM_SLUG,
+        "键盘选中切回主路线图",
+        |studio, _, cx| {
+            let view = crate::scenarios::support::page_of(studio, PageId::RoadmapXray);
+            view.downcast::<forge_ui::pages::project::roadmap_xray::RoadmapXrayPage>()
+                .expect("透视页视图类型不符")
+                .read(cx)
+                .xray()
+                .active_roadmap
+                == RM_SLUG
+        },
+    ));
+    steps.extend(vec![
+            settle_when("切回后 Spec 列重新装配（列窗口复位到 20）", |_, window, _| {
+                spec_card_count(window) == 20
             }),
     ]);
     Scenario {
@@ -1612,9 +1636,107 @@ fn xray_dialog_card_summary_scenario() -> Scenario {
     }
 }
 
+// ===================== 页顶 roadmap Select（AC 31cc9a44，ui-usage §7） =====================
+
+/// 列头计数文本观察（xr-col-count-{code} 行内文本，row_has_text 同口径）。
+fn col_count_is(window: &Window, code: usize, text: &str) -> bool {
+    row_has_text(window, &format!("xr-col-count-{code}"), text)
+}
+
+/// 平铺 chip 行退役断言：元素树任何路径不得再出现 xr-roadmap-seg。
+fn expect_no_segmented_chips() -> Expect {
+    Box::new(|_, window, _| {
+        assert!(
+            !window
+                .elements()
+                .into_iter()
+                .any(|element| element
+                    .path()
+                    .iter()
+                    .any(|id| id.to_string().contains("xr-roadmap-seg"))),
+            "页顶不应再渲染平铺 chip 行（xr-roadmap-seg 已退役）"
+        );
+    })
+}
+
+fn active_roadmap_of(studio: &forge_ui::Studio, cx: &gpui_kit::App) -> String {
+    let view = crate::scenarios::support::page_of(studio, PageId::RoadmapXray);
+    view.downcast::<forge_ui::pages::project::roadmap_xray::RoadmapXrayPage>()
+        .expect("透视页视图类型不符")
+        .read(cx)
+        .xray()
+        .active_roadmap
+        .clone()
+}
+
+/// 页顶 roadmap Select（AC 31cc9a44）：默认选中第一个并装配读面；Select 切换后
+/// 四列列头计数变化（1/2/25/3 → 1/1/0/0）；页顶快照不含平铺 chip 行 id。
+fn xray_roadmap_select_scenario() -> Scenario {
+    let mut steps = open_xray("生产写径构造透视夹具（幂等）");
+    steps.extend(vec![
+        Step::ExpectState(Box::new(|studio, _, cx| {
+            assert_eq!(
+                active_roadmap_of(studio, cx),
+                RM_SLUG,
+                "Select 默认应选中第一个 roadmap"
+            );
+            let view = crate::scenarios::support::page_of(studio, PageId::RoadmapXray);
+            let loaded = view
+                .downcast::<forge_ui::pages::project::roadmap_xray::RoadmapXrayPage>()
+                .expect("透视页视图类型不符")
+                .read(cx)
+                .xray()
+                .graph
+                .as_ref()
+                .is_some_and(|graph| !graph.data.specs.is_empty());
+            assert!(loaded, "默认选中项的读面图应已装配");
+        })),
+        Step::ExpectState(Box::new(|_, window, _| {
+            for (code, text) in [(0usize, "1"), (1, "2"), (2, "25"), (3, "3")] {
+                assert!(
+                    col_count_is(window, code, text),
+                    "默认列头计数 {code} 应为 {text}"
+                );
+            }
+        })),
+        Step::Snapshot("xray-roadmap-select-default"),
+    ]);
+    steps.extend(select_roadmap_steps(
+        RM_B_SLUG,
+        "键盘选中切换到次路线图",
+        |studio, _, cx| active_roadmap_of(studio, cx) == RM_B_SLUG,
+    ));
+    steps.extend(vec![
+        settle_when("切换后 Spec 列收敛为空态", |_, window, _| {
+            window.try_find(named("xr-empty-2")).is_some()
+        }),
+        Step::ExpectState(Box::new(|_, window, _| {
+            for (code, text) in [(1usize, "1"), (2, "0"), (3, "0")] {
+                assert!(
+                    col_count_is(window, code, text),
+                    "切换后列头计数 {code} 应为 {text}"
+                );
+            }
+            assert!(
+                !col_count_is(window, 2, "25") && spec_card_count(window) == 0,
+                "切换后 Spec 列头计数应离开 25 且卡清空"
+            );
+        })),
+        Step::ExpectState(expect_no_segmented_chips()),
+        Step::Snapshot("xray-roadmap-select-switched"),
+    ]);
+    Scenario {
+        ignored: false,
+        name: "xray-roadmap-select",
+        size: XRAY_SIZE,
+        steps,
+    }
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![
         xray_grid_scenario(),
+        xray_roadmap_select_scenario(),
         xray_hover_product_ac_scenario(),
         xray_hover_module_ac_scenario(),
         xray_hover_task_scenario(),

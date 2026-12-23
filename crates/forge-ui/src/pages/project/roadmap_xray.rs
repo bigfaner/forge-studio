@@ -42,13 +42,12 @@ use forge_dispatch::studio_read::RoadmapXray;
 use forge_spec::machines::ROADMAP_MACHINE;
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::Selectable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::theme::Theme;
 use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -168,16 +167,6 @@ fn pointer_in_card(window: &Window, anchors: &RefCell<AnchorMap>, card: NodeId) 
         .is_some_and(|bounds| bounds.contains(&window.mouse_position()))
 }
 
-/// Segmented tab 点击 → 按序号切换激活路线图（候选与左树同序）。
-fn select_roadmap_at(page: &WeakEntity<RoadmapXrayPage>, ix: usize, cx: &mut App) {
-    page.update(cx, |page, cx| {
-        if let Some(slug) = page.roadmaps.get(ix).cloned() {
-            page.set_active_roadmap(slug, cx);
-        }
-    })
-    .ok();
-}
-
 /// caret 点击 → 折叠 / 展开该卡下属区。
 fn toggle_caret_at(page: &WeakEntity<RoadmapXrayPage>, anchor: NodeId, cx: &mut App) {
     page.update(cx, |page, cx| page.toggle_caret(anchor, cx))
@@ -218,8 +207,12 @@ pub struct RoadmapXrayPage {
     reader: SharedReader,
     faces: Arc<StudioDecisionFaces>,
     project_key: String,
-    /// Segmented 候选（项目树 Roadmap slug 序）。
+    /// roadmap 候选（项目树 Roadmap slug 序，Select 选项同源）。
     roadmaps: Vec<String>,
+    /// 页顶 roadmap 切换 Select（选项随左树装配同步）。
+    roadmap_select: Entity<SelectState<Vec<String>>>,
+    /// 已同步进 Select 的候选镜像（防每次渲染 set_items 抖动）。
+    synced_roadmaps: Vec<String>,
     state: XrayState,
     failure: Option<LoadFailure>,
     failure_face: Option<FailureFace>,
@@ -872,7 +865,38 @@ impl RoadmapXrayPage {
         .detach();
     }
 
-    /// Segmented / 左树切换激活路线图：窗口与折叠复位后重装配。
+    /// Select Confirm → 按选中 slug 切换激活路线图（与左树切换同径）。
+    fn on_roadmap_confirmed(
+        &mut self,
+        _: &Entity<SelectState<Vec<String>>>,
+        event: &SelectEvent<Vec<String>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let SelectEvent::Confirm(Some(slug)) = event {
+            self.set_active_roadmap(slug.clone(), cx);
+        }
+    }
+
+    /// 页头 Select 与读面状态同步（渲染期收口）：候选变化才 set_items、
+    /// 选中漂移才 set_selected_value——稳定帧零通知，避免渲染自激。
+    fn sync_roadmap_select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.synced_roadmaps != self.roadmaps {
+            let items = self.roadmaps.clone();
+            self.synced_roadmaps.clone_from(&items);
+            self.roadmap_select.update(cx, |select, cx| {
+                select.set_items(items, window, cx);
+            });
+        }
+        let active = self.state.active_roadmap.clone();
+        self.roadmap_select.update(cx, |select, cx| {
+            if select.selected_value().map(String::as_str) != Some(active.as_str()) {
+                select.set_selected_value(&active, window, cx);
+            }
+        });
+    }
+
+    /// 左树 / Select 切换激活路线图：窗口与折叠复位后重装配。
     pub fn set_active_roadmap(&mut self, slug: String, cx: &mut Context<Self>) {
         if self.state.active_roadmap == slug {
             return;
@@ -1028,21 +1052,6 @@ impl RoadmapXrayPage {
                 c.product_acs, c.milestones, c.specs, c.tasks
             )
         });
-        let selected = self
-            .roadmaps
-            .iter()
-            .position(|candidate| *candidate == slug)
-            .unwrap_or(0);
-        let page_seg = page.clone();
-        let seg = TabBar::new("xr-roadmap-seg").segmented().small().children(
-            self.roadmaps.iter().enumerate().map(|(ix, candidate)| {
-                let page_tab = page_seg.clone();
-                Tab::new()
-                    .label(SharedString::from(candidate.clone()))
-                    .selected(ix == selected)
-                    .on_click(move |_, _, cx| select_roadmap_at(&page_tab, ix, cx))
-            }),
-        );
         let page_pill = page.clone();
         h_flex()
             .items_center()
@@ -1052,7 +1061,12 @@ impl RoadmapXrayPage {
             .bg(theme.popover)
             .border_b_1()
             .border_color(theme.border)
-            .child(seg)
+            .child(
+                Select::new(&self.roadmap_select)
+                    .id("xr-roadmap-select")
+                    .small()
+                    .menu_width(px(320.)),
+            )
             .child(
                 div()
                     .id("xr-title")
@@ -1562,6 +1576,7 @@ impl RoadmapXrayPage {
                                 .font_family(theme.mono_font_family.clone())
                                 .text_size(px(11.))
                                 .text_color(theme.muted_foreground)
+                                .test_text(format!("{total}"))
                                 .child(format!("{total}")),
                         ),
                     ),
@@ -1721,7 +1736,8 @@ impl RoadmapXrayPage {
 }
 
 impl Render for RoadmapXrayPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_roadmap_select(window, cx);
         let theme = cx.theme().clone();
         let page = cx.entity().downgrade();
         let frame = self.hl_frame();
@@ -1743,7 +1759,7 @@ impl EventEmitter<NavEvent> for RoadmapXrayPage {}
 impl EventEmitter<ShellStatus> for RoadmapXrayPage {}
 
 pub fn build(
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<Studio>,
     seed: &PageSeed,
 ) -> Entity<RoadmapXrayPage> {
@@ -1772,12 +1788,21 @@ pub fn build(
                 .ok();
         });
         let rail = cx.new(|cx| TreeRailState::new(TreeRailModel::default(), on_row_click, cx));
+        let roadmap_select = cx.new(|cx| SelectState::new(Vec::<String>::new(), None, window, cx));
+        cx.subscribe_in(
+            &roadmap_select,
+            window,
+            RoadmapXrayPage::on_roadmap_confirmed,
+        )
+        .detach();
         let mut page = RoadmapXrayPage {
             rail,
             reader,
             faces,
             project_key,
             roadmaps: Vec::new(),
+            roadmap_select,
+            synced_roadmaps: Vec::new(),
             state: XrayState {
                 active_roadmap: initial_slug,
                 limits: [NODE_BATCH; 4],
