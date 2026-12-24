@@ -236,19 +236,31 @@ pub(super) fn scenarios() -> Vec<Scenario> {
                 true,
             )),
             Step::Snapshot("sidebar-drag-collapsed"),
+            // 收起态拖右缘：起点实际宽 48，48 + (260 − 50) = 258 越过阈值展开。
             Step::DragMid {
                 control: "侧栏分隔条",
                 from: point(px(50.), px(400.)),
                 to: point(px(260.), px(400.)),
                 name: "sidebar-collapsed-dragging",
             },
+            Step::ExpectState(expect_sidebar(258., false)),
+            settle_sidebar_width("收起态拖宽展开收敛"),
+            Step::ExpectState(expect_nav(false)),
+            Step::Snapshot("sidebar-collapsed-drag-expanded"),
+            Step::DragMid {
+                control: "侧栏分隔条",
+                from: point(px(259.), px(400.)),
+                to: point(px(40.), px(400.)),
+                name: "sidebar-drag-back-collapsing",
+            },
             Step::ExpectState(expect_sidebar(
                 forge_ui::shell::SIDEBAR_COLLAPSED_WIDTH,
                 true,
             )),
+            Step::Snapshot("sidebar-drag-back-collapsed"),
             click("侧栏展开", id("toggle-nav")),
             settle_sidebar_width("展开宽度动画收敛"),
-            Step::ExpectState(expect_sidebar(256., false)),
+            Step::ExpectState(expect_sidebar(forge_ui::shell::SIDEBAR_DEFAULT_WIDTH, false)),
             Step::Snapshot("sidebar-reexpanded"),
         ],
     );

@@ -26,8 +26,7 @@ use crate::harness::{
     id, segment, settle_stable, settle_when,
 };
 use super::support::{
-    assert_path_contains, page_of, scenario,
-    click, page_text,
+    assert_path_contains, page_of, scenario, scenario_at, click, page_text,
 };
 const DOC_DIALOG_SIZE: Size<Pixels> = Size {
     width: px(1600.),
@@ -1198,8 +1197,132 @@ pub(super) fn scenarios() -> Vec<Scenario> {
     vec![
         doc_dialog_scenario(),
         doc_dialog_single_scenario(),
+        dialog_drag_resize_scenario(),
         product_tree_scenario(),
         doc_dialog_nonroot_scenario(),
         doc_dialog_failure_cases_scenario(),
     ]
+}
+
+/// 对话框壳拖动/改宽走查（裁决 20）：标题栏拖动移位、
+/// 右缘拖宽、左缘拖宽（对边固定）、最小宽 480 钳制。
+#[expect(
+    clippy::too_many_lines,
+    reason = "拖动/改宽四段各带开窗与断言，步骤顺序语义保持单函数"
+)]
+fn dialog_drag_resize_scenario() -> Scenario {
+    use forge_ui::common::dialogs::{DocSequenceState, doc_sequence_dialog};
+
+    let state_cell: DocStateCell = Rc::default();
+    let preset_and_open = Step::Act {
+        describe: "预置单文件夹具并打开弹窗",
+        action: {
+            let state_cell = Rc::clone(&state_cell);
+            Box::new(move |_, window, cx| {
+                use gpui_kit::component::WindowExt as _;
+
+                let dir = doc_fixture_dir();
+                let files = vec![doc_fixture_file(
+                    &dir,
+                    "overview",
+                    "# 拖动走查文档\n\n正文。\n",
+                )];
+                let state = DocSequenceState::new(files, |_, _, _| (), cx);
+                let open_state = state.clone();
+                window.open_dialog(cx, move |_, window, cx| {
+                    doc_sequence_dialog(&open_state, window, cx)
+                });
+                *state_cell.borrow_mut() = Some(state);
+            })
+        },
+    };
+    let settle_ready = settle_when("弹窗入场就绪", |_, window, _| {
+        window.try_find(ElementId::from("doc-body")).is_some()
+    });
+    let surface_bounds = |window: &Window| window.find(ElementId::from("surface")).bounds();
+    let initial: Rc<RefCell<Option<(f32, f32)>>> = Rc::default();
+    let capture_initial = Rc::clone(&initial);
+    scenario_at(
+        DOC_DIALOG_SIZE,
+        "dialog-drag-resize",
+        vec![
+            preset_and_open,
+            settle_ready,
+            settle_stable("弹窗入场收敛", "doc-body"),
+            Step::ExpectState(Box::new(move |_: &Studio, window: &Window, _: &App| {
+                let bounds = surface_bounds(window);
+                *capture_initial.borrow_mut() =
+                    Some((bounds.left().as_f32(), bounds.top().as_f32()));
+            })),
+            Step::Snapshot("dlg-initial"),
+            // 标题栏拖动：对话框整体移位（+60, +40）。
+            Step::DragBy {
+                control: "对话框标题栏",
+                at: id("dialog-title-drag"),
+                dx: px(60.),
+                dy: px(40.),
+            },
+            Step::ExpectState(Box::new(move |_: &Studio, window: &Window, _: &App| {
+                let bounds = surface_bounds(window);
+                let (x0, y0) = initial.borrow().expect("初始 bounds 已采集");
+                assert!(
+                    (bounds.left().as_f32() - x0 - 60.).abs() < 3.
+                        && (bounds.top().as_f32() - y0 - 40.).abs() < 3.,
+                    "标题栏拖 60/40 后表面应整体移位 (60, 40)，初始 ({x0}, {y0}) 实测 {bounds:?}"
+                );
+            })),
+            Step::Snapshot("dlg-dragged"),
+            // 右缘拖宽 +80：1200 → 1280。
+            Step::DragBy {
+                control: "对话框右缘",
+                at: id("dialog-edge-trailing"),
+                dx: px(80.),
+                dy: px(0.),
+            },
+            Step::ExpectState(Box::new(move |_: &Studio, window: &Window, _: &App| {
+                let width = surface_bounds(window).size.width;
+                assert!(
+                    width >= px(1274.) && width <= px(1286.),
+                    "右缘拖 80 后表面宽应 ≈1280，实测 {width:?}"
+                );
+            })),
+            Step::Snapshot("dlg-wider"),
+            // 左缘拖宽（对边固定）：再 +60 → 1340。
+            Step::DragBy {
+                control: "对话框左缘",
+                at: id("dialog-edge-leading"),
+                dx: px(-60.),
+                dy: px(0.),
+            },
+            Step::ExpectState(Box::new(move |_: &Studio, window: &Window, _: &App| {
+                let bounds = surface_bounds(window);
+                let width = bounds.size.width;
+                assert!(
+                    width >= px(1334.) && width <= px(1346.),
+                    "左缘拖 -60 后表面宽应 ≈1340，实测 {width:?}"
+                );
+            })),
+            Step::Snapshot("dlg-wider-leading"),
+            // 右缘拖到最小宽：480（DIALOG_MIN_WIDTH）钳制（左缘向左是加宽）。
+            Step::DragBy {
+                control: "对话框右缘（拖到最小宽）",
+                at: id("dialog-edge-trailing"),
+                dx: px(-2000.),
+                dy: px(0.),
+            },
+            Step::ExpectState(Box::new(move |_: &Studio, window: &Window, _: &App| {
+                let width = surface_bounds(window).size.width;
+                assert!(
+                    width >= px(478.) && width <= px(482.),
+                    "右缘拖过最小宽后应钳制在 480，实测 {width:?}"
+                );
+            })),
+            Step::Snapshot("dlg-min-clamped"),
+            // 收尾关窗：遗留对话框会遮挡后续场景的输入。
+            Step::Keystrokes { text: "escape" },
+            settle_when("弹窗已关闭", |_, window, _| {
+                window.try_find(ElementId::from("surface")).is_none()
+            }),
+        ],
+    )
 }

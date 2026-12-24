@@ -358,7 +358,101 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         tree_rail_milestone_scenario(),
         tree_rail_read_failure_scenario(),
         shell_tree_stability_scenario(),
+        rail_inspector_resize_scenario(),
     ]
+}
+
+/// 分栏可拖动走查（裁决 20）：项目树右缘拖宽（最小 200）→
+/// 换页宽度保持；规格详情右栏左缘拖宽（最小 260）。
+fn rail_inspector_resize_scenario() -> Scenario {
+    Scenario {
+        ignored: false,
+        name: "rail-inspector-resize",
+        size: TREE_RAIL_SIZE,
+        steps: vec![
+            build_tr_fixture(Rc::new(RefCell::new(None))),
+            reload_tree(),
+            settle_visible("左树独立 Spec 行出现", "tree-spec-tr-spec-free"),
+            Step::Snapshot("rail-inspector-initial"),
+            Step::DragBy {
+                control: "项目树右缘分隔线",
+                at: by("rail-resize-handle"),
+                dx: px(100.),
+                dy: px(0.),
+            },
+            Step::ExpectState(Box::new(|_, window, _| {
+                let width = window.find(eid("tree-rail")).bounds().size.width;
+                assert!(
+                    width >= px(318.) && width <= px(330.),
+                    "右缘拖 100 后左树宽应 ≈324，实测 {width:?}"
+                );
+            })),
+            Step::Snapshot("rail-dragged"),
+            click_caret("Bug 台账行（换页）", "tree-ledger"),
+            Step::Settle {
+                describe: "切页到 Bug 台账",
+                until: Box::new(|studio, _, _| studio.current_page() == PageId::Ledger),
+            },
+            settle_visible("台账页左树仍在场", "tree-rm-tr-rm"),
+            Step::ExpectState(Box::new(|_, window, _| {
+                let width = window.find(eid("tree-rail")).bounds().size.width;
+                assert!(
+                    width >= px(318.) && width <= px(330.),
+                    "跨页后左树拖定宽度应保持，实测 {width:?}"
+                );
+            })),
+            Step::Snapshot("rail-cross-page"),
+            Step::DragBy {
+                control: "项目树右缘分隔线（拖回最小宽）",
+                at: by("rail-resize-handle"),
+                dx: px(-2000.),
+                dy: px(0.),
+            },
+            Step::ExpectState(Box::new(|_, window, _| {
+                let width = window.find(eid("tree-rail")).bounds().size.width;
+                assert!(
+                    width >= px(198.) && width <= px(204.),
+                    "拖到最小宽 RAIL_MIN_WIDTH=200 应被钳制，实测 {width:?}"
+                );
+            })),
+            Step::Snapshot("rail-min-clamped"),
+            click_caret("独立 Spec 行（换页到规格详情）", "tree-spec-tr-spec-free"),
+            Step::Settle {
+                describe: "切页到规格详情",
+                until: Box::new(|studio, _, _| studio.current_page() == PageId::SpecDetail),
+            },
+            settle_when("规格详情右栏装配收敛", |_, window, _| {
+                window.try_find(eid("sd-inspector")).is_some()
+            }),
+            Step::DragBy {
+                control: "右栏左缘分隔线",
+                at: by("sd-inspector-resize"),
+                dx: px(-80.),
+                dy: px(0.),
+            },
+            Step::ExpectState(Box::new(|_, window, _| {
+                let width = window.find(eid("sd-inspector")).bounds().size.width;
+                assert!(
+                    width >= px(384.) && width <= px(396.),
+                    "左缘向左拖 80 后右栏宽应 ≈390，实测 {width:?}"
+                );
+            })),
+            Step::DragBy {
+                control: "右栏左缘分隔线（拖回最小宽）",
+                at: by("sd-inspector-resize"),
+                dx: px(2000.),
+                dy: px(0.),
+            },
+            Step::ExpectState(Box::new(|_, window, _| {
+                let width = window.find(eid("sd-inspector")).bounds().size.width;
+                assert!(
+                    width >= px(258.) && width <= px(262.),
+                    "拖到最小宽 INSPECTOR_MIN_WIDTH=260 应被钳制，实测 {width:?}"
+                );
+            })),
+            Step::Snapshot("inspector-min-clamped"),
+        ],
+    }
 }
 
 /// 跨页树根稳定走查：点左树行换页前后 tree-rail 根元素 bounds 一致
