@@ -99,6 +99,33 @@ fn build_fixture() {
                         criterion: "透视产品判据二".to_owned(),
                         address: None,
                     },
+                    // 7 条产品 AC：Roadmap 卡默认只露前 5 条（AC 折叠口径），
+                    // 余 2 条由「查看更多」放量。
+                    AcEntryInput {
+                        id: Some("R-AC3".to_owned()),
+                        criterion: "透视产品判据三".to_owned(),
+                        address: None,
+                    },
+                    AcEntryInput {
+                        id: Some("R-AC4".to_owned()),
+                        criterion: "透视产品判据四".to_owned(),
+                        address: None,
+                    },
+                    AcEntryInput {
+                        id: Some("R-AC5".to_owned()),
+                        criterion: "透视产品判据五".to_owned(),
+                        address: None,
+                    },
+                    AcEntryInput {
+                        id: Some("R-AC6".to_owned()),
+                        criterion: "透视产品判据六".to_owned(),
+                        address: None,
+                    },
+                    AcEntryInput {
+                        id: Some("R-AC7".to_owned()),
+                        criterion: "透视产品判据七".to_owned(),
+                        address: None,
+                    },
                 ]),
             },
             WallClock.now(),
@@ -341,11 +368,11 @@ pub(super) fn select_roadmap_steps(
             let roadmaps = page.roadmaps();
             let current = roadmaps
                 .iter()
-                .position(|candidate| candidate == &page.xray().active_roadmap)
+                .position(|candidate| candidate.as_str() == page.xray().active_roadmap)
                 .expect("当前激活候选在 Select 选项序中");
             let target = roadmaps
                 .iter()
-                .position(|candidate| candidate == slug)
+                .position(|candidate| candidate.as_str() == slug)
                 .unwrap_or_else(|| panic!("Select 候选缺 {slug}"));
             let len = roadmaps.len();
             let delta = (target + len - current) % len;
@@ -378,8 +405,8 @@ fn expect_header_and_columns() -> Expect {
         // Segmented（TabBar）自身 id 只注册为路径前缀，不可 try_find；
         // 其在场性由后续 segment 点击锚验证（与概览页进行中卡同口径）。
         for id in [
-            "xr-title",
-            "xr-status-pill",
+            "xr-filter-row",
+            "xr-roadmap-select",
             "xr-counts",
             "xr-col-head-0",
             "xr-col-head-1",
@@ -875,7 +902,7 @@ fn expect_history_card(
 fn xray_history_scenario() -> Scenario {
     let mut steps = open_xray("生产写径构造透视夹具（幂等）");
     steps.extend(vec![
-        Step::ExpectState(expect_history_card("xr-title", |studio, cx| {
+        Step::ExpectState(expect_history_card("xr-counts", |studio, cx| {
             let view = crate::scenarios::support::page_of(studio, PageId::RoadmapXray);
             view.downcast::<forge_ui::pages::project::roadmap_xray::RoadmapXrayPage>()
                 .expect("透视页视图类型不符")
@@ -1822,10 +1849,129 @@ fn xray_roadmap_select_scenario() -> Scenario {
     }
 }
 
+// ===================== 筛选行收缩与卡内 AC 折叠 =====================
+
+/// 可见产品 AC 行数（行 id 前缀 `xr-ac-0-`，Roadmap 卡 code=0）。
+fn product_ac_row_count(window: &Window) -> usize {
+    count_by_prefix(window, "xr-ac-0-")
+}
+
+/// roadmap Select 收缩到内容宽度（4 × Select 宽 < 筛选行宽，选项
+/// 为中文标题非 slug）；筛选行右侧不再重复 Roadmap 卡已有的标题与状态胶囊。
+fn xray_filter_select_scenario() -> Scenario {
+    let mut steps = open_xray("生产写径构造透视夹具（幂等）");
+    steps.extend(vec![
+        Step::ExpectState(Box::new(|_, window, _| {
+            let row = window.find(named("xr-filter-row")).bounds();
+            let select = window.find(named("xr-roadmap-select")).bounds();
+            assert!(
+                select.size.width * 4.0 < row.size.width,
+                "Select 应收缩到内容宽度（4 × 宽 < 筛选行宽），select={select:?} row={row:?}"
+            );
+            assert!(
+                window.try_find(named("xr-title")).is_none(),
+                "筛选行右侧不应重复 Roadmap 卡标题（xr-title 已退役）"
+            );
+            assert!(
+                window.try_find(named("xr-status-pill")).is_none(),
+                "筛选行右侧不应重复状态胶囊（xr-status-pill 已退役）"
+            );
+        })),
+        Step::Snapshot("xray-filter-select-closed"),
+    ]);
+    steps.extend(select_open(
+        "xr-roadmap-select",
+        "roadmap Select 弹层展开",
+        |window| select_row_visible(window, 0, 0),
+    ));
+    steps.push(Step::ExpectState(Box::new(|_, window, _| {
+        let labels: Vec<String> = window
+            .elements()
+            .into_iter()
+            .filter(|element| {
+                element
+                    .path()
+                    .last()
+                    .is_some_and(|id| id.to_string().starts_with("list-item-"))
+            })
+            .filter(gpui_kit::test::ElementSnapshot::visible)
+            .filter_map(|element| element.label().map(str::to_owned))
+            .collect();
+        assert_eq!(
+            labels.len(),
+            2,
+            "Select 下拉应列出两条 roadmap 候选，实测 {labels:?}"
+        );
+        for label in &labels {
+            assert!(
+                !label.contains("xr-rm"),
+                "Select 选项不得显示 slug，实测 {labels:?}"
+            );
+        }
+        assert!(
+            labels
+                .iter()
+                .any(|label| label.contains("透视走查路线图")),
+            "Select 选项应显示中文标题，实测 {labels:?}"
+        );
+    })));
+    steps.push(Step::Snapshot("xray-filter-select-open"));
+    Scenario {
+        ignored: false,
+        name: "xray-filter-select",
+        size: XRAY_SIZE,
+        steps,
+    }
+}
+
+/// Roadmap 卡默认可见 AC 行 = 前 5 条，「查看更多」展开后 > 5
+/// 条，收起回到 5 条；开关与 Task 列折叠同一共用组件（结构守卫在 ac_cards 单测）。
+fn xray_card_ac_collapse_scenario() -> Scenario {
+    let mut steps = open_xray("生产写径构造透视夹具（幂等）");
+    steps.extend(vec![
+        Step::ExpectState(Box::new(|_, window, _| {
+            assert_eq!(
+                product_ac_row_count(window),
+                5,
+                "Roadmap 卡默认应只渲染前 5 条产品 AC 行"
+            );
+            assert!(
+                window.try_find(named("xr-ac-more-0")).is_some(),
+                "「查看更多」开关应在场（夹具 7 条 AC，余 2 条）"
+            );
+        })),
+        Step::Snapshot("xray-card-ac-collapsed"),
+        click("Roadmap 卡「查看更多」（展开余下 AC）", anchor("xr-ac-more-0")),
+        settle_when("产品 AC 行全量入场（7 条）", |_, window, _| {
+            product_ac_row_count(window) == 7
+        }),
+        Step::ExpectState(Box::new(|_, window, _| {
+            assert!(
+                product_ac_row_count(window) > 5,
+                "「查看更多」后可见 AC 行应 > 5，实测 {}",
+                product_ac_row_count(window)
+            );
+        })),
+        Step::Snapshot("xray-card-ac-expanded"),
+        click("Roadmap 卡「收起」（回到前 5 条）", anchor("xr-ac-more-0")),
+        settle_when("产品 AC 行收回到前 5 条", |_, window, _| {
+            product_ac_row_count(window) == 5
+        }),
+    ]);
+    Scenario {
+        ignored: false,
+        name: "xray-card-ac-collapse",
+        size: XRAY_SIZE,
+        steps,
+    }
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![
         xray_grid_scenario(),
         xray_roadmap_select_scenario(),
+        xray_filter_select_scenario(),
+        xray_card_ac_collapse_scenario(),
         xray_hover_product_ac_scenario(),
         xray_hover_module_ac_scenario(),
         xray_hover_task_scenario(),

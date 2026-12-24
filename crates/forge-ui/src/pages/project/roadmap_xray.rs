@@ -1,6 +1,7 @@
 //! Roadmap 透视页 L5（ui-usage §1）：两栏 224 / 1fr、页头 Segmented 切换 +
-//! 标题 + 状态 pill（流转弹窗）+ 四项计数、画布四列节点卡（caret 折叠下属区）
-//! 与逐列列窗口（NODE_BATCH / 展开更多）。读面装配经 `xray_data`，本文件不直接
+//! roadmap Select（收缩到内容宽度、选项中文标题）+ 四项计数、画布四列节点卡
+//! （caret 折叠下属区、卡内 AC 前 5 条共用折叠件）与逐列列窗口
+//! （NODE_BATCH / 同一折叠开关）。读面装配经 `xray_data`，本文件不直接
 //! 调内核读函数；连线层与悬浮高亮在本文件接线（取色 / 宽度 / highlight 复用
 //! shell-common）；节点点击 → 摘要弹窗（§3）与「进入…」NavTarget 在本文件装配。
 
@@ -20,8 +21,8 @@ use crate::common::status::{
     spec_variant,
 };
 use crate::common::widgets::{
-    PillVariant, TaskDialogLinks, TaskDialogState, history_card, pill, task_dialog,
-    task_transition_edges,
+    AC_PREVIEW_LIMIT, ExpandToggleFace, PillVariant, TaskDialogLinks, TaskDialogState,
+    ac_card_list, expand_toggle, history_card, pill, task_dialog, task_transition_edges,
 };
 use crate::common::wire::{
     AnchorMap, NODE_BATCH, TreeRailState, edge_classes, expanded_limit, node_card_colors,
@@ -47,11 +48,13 @@ use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::select::{
+    SearchableVec, Select, SelectEvent, SelectItem as SearchableListItem, SelectState,
+};
 use gpui_kit::component::theme::Theme;
 use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -67,6 +70,9 @@ const COLUMN_LABELS: [&str; 4] = ["Roadmap", "Milestone", "Spec", "Task"];
 
 /// 卡头状态显示规格：状态串 + 词色映射函数。
 type StatusSpec<'a> = Option<(&'a str, fn(&str) -> PillVariant)>;
+
+/// 可点状态胶囊的回调（Roadmap 卡 → 流转弹窗）。
+type StatusClick = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// AC 行：标识 / 文案 / 达标态（任务引用行文案为空、达标态 None、无状态点）。
 /// `node` 为 Some 时该行是连线节点（悬浮种子 = 行锚）；None 为任务引用行，
@@ -177,13 +183,16 @@ fn toggle_caret_at(page: &WeakEntity<RoadmapXrayPage>, anchor: NodeId, cx: &mut 
         .ok();
 }
 
-/// 透视页状态：激活路线图、读面图、悬浮锚点、caret 折叠集合与逐列窗口上限。
+/// 透视页状态：激活路线图、读面图、悬浮锚点、caret 折叠集合、AC 展开集合
+/// 与逐列窗口上限。
 #[derive(Debug, Default)]
 pub struct XrayState {
     pub active_roadmap: String,
     pub graph: Option<XrayGraph>,
     pub hover_anchor: Option<NodeId>,
     pub collapsed: HashSet<NodeId>,
+    /// 卡内 AC 区已展开锚（共用折叠件状态，读面换图时整体复位）。
+    pub expanded: HashSet<NodeId>,
     /// 逐列窗口上限（XrayColumn::code 序），读面换图时整体复位。
     pub limits: [usize; 4],
 }
@@ -195,6 +204,26 @@ impl XrayState {
 
     fn set_limit(&mut self, column: XrayColumn, limit: usize) {
         self.limits[usize::try_from(column.code()).unwrap_or(0)] = limit;
+    }
+}
+
+/// Select 选项：值 = slug（切换写径用），标题 = 中文路线图名——
+/// 触发器与下拉行显示标题，不显示 slug。
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RoadmapOption {
+    slug: String,
+    title: String,
+}
+
+impl SearchableListItem for RoadmapOption {
+    type Value = String;
+
+    fn title(&self) -> SharedString {
+        self.title.clone().into()
+    }
+
+    fn value(&self) -> &String {
+        &self.slug
     }
 }
 
@@ -212,12 +241,12 @@ pub struct RoadmapXrayPage {
     reader: SharedReader,
     faces: Arc<StudioDecisionFaces>,
     project_key: String,
-    /// roadmap 候选（项目树 Roadmap slug 序，Select 选项同源）。
-    roadmaps: Vec<String>,
+    /// roadmap 候选（项目树 Roadmap slug 序，Select 选项同源；标题 = 中文名）。
+    roadmaps: Vec<RoadmapOption>,
     /// 页顶 roadmap 切换 Select（选项随左树装配同步）。
-    roadmap_select: Entity<SelectState<Vec<String>>>,
+    roadmap_select: Entity<SelectState<SearchableVec<RoadmapOption>>>,
     /// 已同步进 Select 的候选镜像（防每次渲染 set_items 抖动）。
-    synced_roadmaps: Vec<String>,
+    synced_roadmaps: Vec<RoadmapOption>,
     state: XrayState,
     failure: Option<LoadFailure>,
     failure_face: Option<FailureFace>,
@@ -902,10 +931,10 @@ impl RoadmapXrayPage {
     pub fn xray(&self) -> &XrayState {
         &self.state
     }
-    /// Segmented 候选读数（走查断言与点击锚用）。
+    /// Segmented 候选读数（走查断言与点击锚用），slug 序。
     #[must_use]
-    pub fn roadmaps(&self) -> &[String] {
-        &self.roadmaps
+    pub fn roadmaps(&self) -> Vec<String> {
+        self.roadmaps.iter().map(|o| o.slug.clone()).collect()
     }
 
     /// 读面失败码读数（走查诊断用）。
@@ -955,10 +984,13 @@ impl RoadmapXrayPage {
                     return;
                 }
             };
-            let roadmaps: Vec<String> = tree
+            let roadmaps: Vec<RoadmapOption> = tree
                 .roadmaps
                 .iter()
-                .map(|roadmap| roadmap.slug.clone())
+                .map(|roadmap| RoadmapOption {
+                    slug: roadmap.slug.clone(),
+                    title: roadmap.title.clone(),
+                })
                 .collect();
             page.update(cx, |page, cx| {
                 page.roadmaps = roadmaps;
@@ -967,7 +999,7 @@ impl RoadmapXrayPage {
                     .state
                     .active_roadmap
                     .is_empty()
-                    .then(|| page.roadmaps.first().cloned())
+                    .then(|| page.roadmaps.first().map(|o| o.slug.clone()))
                     .flatten();
                 if let Some(slug) = fallback {
                     page.set_active_roadmap(slug, cx);
@@ -1006,8 +1038,8 @@ impl RoadmapXrayPage {
     /// Select Confirm → 按选中 slug 切换激活路线图（与左树切换同径）。
     fn on_roadmap_confirmed(
         &mut self,
-        _: &Entity<SelectState<Vec<String>>>,
-        event: &SelectEvent<Vec<String>>,
+        _: &Entity<SelectState<SearchableVec<RoadmapOption>>>,
+        event: &SelectEvent<SearchableVec<RoadmapOption>>,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1020,8 +1052,8 @@ impl RoadmapXrayPage {
     /// 选中漂移才 set_selected_value——稳定帧零通知，避免渲染自激。
     fn sync_roadmap_select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.synced_roadmaps != self.roadmaps {
-            let items = self.roadmaps.clone();
-            self.synced_roadmaps.clone_from(&items);
+            let items = SearchableVec::new(self.roadmaps.clone());
+            self.synced_roadmaps.clone_from(&self.roadmaps);
             self.roadmap_select.update(cx, |select, cx| {
                 select.set_items(items, window, cx);
             });
@@ -1041,6 +1073,7 @@ impl RoadmapXrayPage {
         }
         self.state.active_roadmap = slug;
         self.state.collapsed.clear();
+        self.state.expanded.clear();
         self.state.limits = [NODE_BATCH; 4];
         self.state.hover_anchor = None;
         self.reload_graph(cx);
@@ -1050,6 +1083,14 @@ impl RoadmapXrayPage {
     fn toggle_caret(&mut self, anchor: NodeId, cx: &mut Context<Self>) {
         if !self.state.collapsed.remove(&anchor) {
             self.state.collapsed.insert(anchor);
+        }
+        cx.notify();
+    }
+
+    /// 卡内 AC 区折叠开关（共用折叠件状态：收起态尾部开关放量 / 展开态收起）。
+    fn toggle_ac_expand(&mut self, anchor: NodeId, cx: &mut Context<Self>) {
+        if !self.state.expanded.remove(&anchor) {
+            self.state.expanded.insert(anchor);
         }
         cx.notify();
     }
@@ -1265,19 +1306,19 @@ impl RoadmapXrayPage {
         self.open_node(NodeDialog::Spec(ix), window, cx);
     }
 
-    fn header(&self, page: &WeakEntity<Self>, theme: &Theme, cx: &App) -> AnyElement {
-        let slug = self.state.active_roadmap.clone();
-        let graph = self.state.graph.as_ref();
-        let status = graph.map(|graph| graph.data.roadmap.status.clone());
-        let counts = graph.map(|graph| {
+    /// 页头筛选行：roadmap Select 收缩到内容宽度（选项 = 中文标题），右侧不再
+    /// 重复下方 Roadmap 卡已有的标题与状态胶囊，行尾只留读面计数。
+    fn header(&self, theme: &Theme, _cx: &App) -> AnyElement {
+        let counts = self.state.graph.as_ref().map(|graph| {
             let c = &graph.data.counts;
             format!(
                 "{} 产品 AC · {} 里程碑 · {} Spec · {} 任务",
                 c.product_acs, c.milestones, c.specs, c.tasks
             )
         });
-        let page_pill = page.clone();
         h_flex()
+            .id("xr-filter-row")
+            .test_support()
             .items_center()
             .gap(px(12.))
             .px(px(16.))
@@ -1285,37 +1326,13 @@ impl RoadmapXrayPage {
             .bg(theme.popover)
             .border_b_1()
             .border_color(theme.border)
-            .child(
+            // 中间层收口 Select 的 w_full：内容定宽，不再占满整行。
+            .child(div().flex_shrink_0().child(
                 Select::new(&self.roadmap_select)
                     .id("xr-roadmap-select")
                     .small()
                     .menu_width(px(320.)),
-            )
-            .child(
-                div()
-                    .id("xr-title")
-                    .test_support()
-                    .min_w_0()
-                    .text_size(px(14.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(graph.map_or(slug.clone(), |graph| graph.data.roadmap.title.clone())),
-            )
-            .children(status.clone().map(|status| {
-                Button::new("xr-status-pill")
-                    .ghost()
-                    .xsmall()
-                    .child(pill(cx, objective_variant(&status), status.clone()))
-                    .on_click(move |_, window, cx| {
-                        page_pill
-                            .update(cx, |page: &mut RoadmapXrayPage, cx| {
-                                page.open_transition_dialog(window, cx);
-                            })
-                            .ok();
-                    })
-            }))
+            ))
             .child(div().flex_1())
             .children(counts.map(|counts| {
                 div()
@@ -1419,9 +1436,8 @@ impl RoadmapXrayPage {
     }
 
     /// 节点卡（ui-usage §1 `.xr-node`）：圆角 8、边 `--bd-2`、头 = caret + 标题 +
-    /// slug 等宽 + 状态 pill，下属区 = AC 行（caret 折叠）。悬浮四态边框 /
-    /// dim 透明度由 highlight 输出驱动（本页只接 state 与重绘）；卡 bounds 由
-    /// 子项实测回填（连线几何源）。`on_open` 为 Some 时卡点击开摘要弹窗。
+    /// slug 等宽 + 状态 pill，下属区 = AC 行（caret 折叠；默认前 5 条共用折叠件）。
+    /// 悬浮四态边框 / dim 透明度由 highlight 输出驱动（本页只接
     #[expect(
         clippy::too_many_arguments,
         reason = "四类卡共用的装配：锚点 / 头字段 / AC 行 / 状态 / 折叠一次给全"
@@ -1437,8 +1453,10 @@ impl RoadmapXrayPage {
         status: StatusSpec<'_>,
         with_caret: bool,
         collapsed: bool,
+        ac_expanded: bool,
         rows: &[AcRow],
         on_open: Option<CardDialog>,
+        status_click: Option<&StatusClick>,
     ) -> AnyElement {
         let class = frame
             .out
@@ -1451,7 +1469,14 @@ impl RoadmapXrayPage {
                 (rgb(border).into(), rgb(background).into())
             });
         let page_hover = page.clone();
-        let row_anchors: Vec<NodeId> = rows.iter().filter_map(|row| row.node).collect();
+        let visible_rows = if collapsed {
+            &[][..]
+        } else if ac_expanded {
+            rows
+        } else {
+            &rows[..rows.len().min(AC_PREVIEW_LIMIT)]
+        };
+        let row_anchors: Vec<NodeId> = visible_rows.iter().filter_map(|row| row.node).collect();
         let capture = capture_rows(row_anchors, &frame.anchors);
         let mut card = v_flex()
             .on_children_prepainted(capture)
@@ -1480,7 +1505,16 @@ impl RoadmapXrayPage {
                     .ok();
             })
             .child(Self::card_head(
-                cx, theme, page, anchor, title, sub, status, with_caret, collapsed,
+                cx,
+                theme,
+                page,
+                anchor,
+                title,
+                sub,
+                status,
+                with_caret,
+                collapsed,
+                status_click,
             ));
         if let Some(kind) = on_open {
             let page_click = page.clone();
@@ -1493,15 +1527,28 @@ impl RoadmapXrayPage {
             });
         }
         if !collapsed {
-            card = card.children(
+            let page_toggle = page.clone();
+            let toggle_anchor = anchor;
+            card = card.children(ac_card_list(
                 rows.iter()
-                    .map(|row| Self::ac_row(theme, frame, page, anchor, class, row)),
-            );
+                    .map(|row| Self::ac_row(theme, frame, page, anchor, class, row))
+                    .collect(),
+                ac_expanded,
+                &format!("xr-ac-more-{toggle_anchor}"),
+                move |_, cx| {
+                    page_toggle
+                        .update(cx, |page: &mut RoadmapXrayPage, cx| {
+                            page.toggle_ac_expand(toggle_anchor, cx);
+                        })
+                        .ok();
+                },
+            ));
         }
         card.into_any_element()
     }
 
-    /// 卡头（ui-usage §1 `.xr-node-h`）：caret + 标题 + slug 等宽 + 状态 pill。
+    /// 卡头（ui-usage §1 `.xr-node-h`）：caret + 标题 + slug 等宽 + 状态 pill；
+    /// `status_click` 为 Some 时胶囊可点（阻断卡点击，Roadmap 卡流转入口）。
     #[expect(
         clippy::too_many_arguments,
         reason = "卡头字段一次给全，与 node_card 同口径"
@@ -1516,6 +1563,7 @@ impl RoadmapXrayPage {
         status: StatusSpec<'_>,
         with_caret: bool,
         collapsed: bool,
+        status_click: Option<&StatusClick>,
     ) -> AnyElement {
         let page_caret = page.clone();
         let mut head = h_flex().items_center().gap(px(6.)).min_w_0();
@@ -1569,12 +1617,28 @@ impl RoadmapXrayPage {
             );
         }
         if let Some((status, variant_of)) = status {
-            head = head.child(pill(cx, variant_of(status), status.to_owned()));
+            let pill = pill(cx, variant_of(status), status.to_owned());
+            head = head.child(match status_click {
+                Some(click) => {
+                    let click = Rc::clone(click);
+                    div()
+                        .id(named(format!("xr-status-click-{anchor}")))
+                        .test_support()
+                        .flex_shrink_0()
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            click(window, cx);
+                        })
+                        .child(pill)
+                        .into_any_element()
+                }
+                None => pill.into_any_element(),
+            });
         }
         head.into_any_element()
     }
 
-    /// 单列装配：列头（名称 + 计数）+ 可见卡 + 「展开更多」；Spec / Task 列空态。
+    /// 单列装配：列头（名称 + 计数）+ 可见卡 + 列窗口折叠开关；Spec / Task 列空态。
     #[expect(
         clippy::too_many_lines,
         reason = "四列各自装配与空态 / 列窗口头同处一函数，拆分会散落列语义"
@@ -1594,6 +1658,21 @@ impl RoadmapXrayPage {
         let total = column_total(graph, column);
         let (visible, hidden) = node_window(total, self.state.limit_of(column));
         let collapsed = |anchor: NodeId| self.state.collapsed.contains(&anchor);
+        let ac_expanded = |anchor: NodeId| self.state.expanded.contains(&anchor);
+        // Roadmap 卡状态胶囊 → 流转弹窗（筛选行不再重复状态胶囊，入口收进卡内）。
+        let status_click: Option<StatusClick> = match column {
+            XrayColumn::Roadmap => {
+                let page_status = page.clone();
+                Some(Rc::new(move |window: &mut Window, cx: &mut App| {
+                    page_status
+                        .update(cx, |page: &mut RoadmapXrayPage, cx| {
+                            page.open_transition_dialog(window, cx);
+                        })
+                        .ok();
+                }))
+            }
+            _ => None,
+        };
         let mut card_anchors: Vec<NodeId> = Vec::new();
         let cards: Vec<AnyElement> = match column {
             XrayColumn::Roadmap => {
@@ -1627,8 +1706,10 @@ impl RoadmapXrayPage {
                     Some((&graph.data.roadmap.status, objective_variant)),
                     true,
                     collapsed(roadmap_card()),
+                    ac_expanded(roadmap_card()),
                     &rows,
                     Some(CardDialog::Roadmap),
+                    status_click.as_ref(),
                 )]
             }
             XrayColumn::Milestone => graph.data.milestones[..visible]
@@ -1663,8 +1744,10 @@ impl RoadmapXrayPage {
                         Some((&milestone.status, objective_variant)),
                         true,
                         collapsed(anchor),
+                        ac_expanded(anchor),
                         &rows,
                         Some(CardDialog::Milestone(ix)),
+                        None,
                     )
                 })
                 .collect(),
@@ -1699,8 +1782,10 @@ impl RoadmapXrayPage {
                         Some((&spec.status, spec_variant)),
                         true,
                         collapsed(anchor),
+                        ac_expanded(anchor),
                         &rows,
                         Some(CardDialog::Spec(ix)),
+                        None,
                     )
                 })
                 .collect(),
@@ -1740,8 +1825,10 @@ impl RoadmapXrayPage {
                         Some((&task.status, task_variant)),
                         false,
                         false,
+                        ac_expanded(anchor),
                         &rows,
                         Some(CardDialog::Task(ix)),
+                        None,
                     )
                 })
                 .collect(),
@@ -1755,21 +1842,25 @@ impl RoadmapXrayPage {
             XrayColumn::Task if total == 0 => vec![Self::column_empty(theme, code, "暂无任务")],
             _ => cards,
         };
-        // 列窗口头（WireCanvas 同款先例）：计数与「展开更多」置于列头，避免
-        // 超视口列把按钮推出可点区。
+        // 列窗口折叠（WireCanvas 同款先例）：计数与折叠开关置于列头避免被推出可点区。
         let more = hidden.map(|count| {
             let page_more = page.clone();
-            Button::new(named(format!("xr-more-{code}")))
-                .ghost()
-                .xsmall()
-                .label(format!("展开更多（还有 {count} 个）"))
-                .on_click(move |_, _, cx| {
+            let toggle_id = format!("xr-more-{code}");
+            expand_toggle(
+                &ExpandToggleFace {
+                    id: &toggle_id,
+                    hidden: count,
+                    unit: "个",
+                },
+                false,
+                move |_, cx| {
                     page_more
                         .update(cx, |page: &mut RoadmapXrayPage, cx| {
                             page.expand_column(column, cx);
                         })
                         .ok();
-                })
+                },
+            )
         });
 
         v_flex()
@@ -1872,7 +1963,7 @@ impl RoadmapXrayPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let app: &App = cx;
-        let header = self.header(page, theme, cx);
+        let header = self.header(theme, cx);
         // 三态互斥（里程碑页同款）：读失败 ≠ 装配中 ≠ 已加载；读失败优先于图，
         // 即使图面代理读成功，画布也不呈现半装载数据。
         let grid = if self.failure.is_some() {
@@ -2050,7 +2141,14 @@ pub fn build(
     };
     cx.new(|cx| {
         let rail = seed.rail.clone();
-        let roadmap_select = cx.new(|cx| SelectState::new(Vec::<String>::new(), None, window, cx));
+        let roadmap_select = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::<RoadmapOption>::new(Vec::new()),
+                None,
+                window,
+                cx,
+            )
+        });
         cx.subscribe_in(
             &roadmap_select,
             window,
