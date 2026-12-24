@@ -57,6 +57,7 @@ const STUDIO_THEME: &str = r##"{
         "list.hover.background": "#eef0f4",
         "tab_bar.background": "#ffffff",
         "tab_bar.segmented.background": "#e5e7eb",
+        "switch.background": "#d4d8df",
         "tab.foreground": "#6b7280",
         "tab.active.background": "#ffffff",
         "tab.active.foreground": "#111827",

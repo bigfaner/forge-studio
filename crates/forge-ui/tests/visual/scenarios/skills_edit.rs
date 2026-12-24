@@ -22,13 +22,16 @@ use gpui_kit::component::tree::TreeEntry;
 use gpui_kit::test::TestWindowExt as _;
 
 use gpui_kit::{
-    App, ElementId, Entity, Window,
+    App, ElementId, Entity, Window, point, px,
 };
 
 use crate::harness::{
-    Scenario, Step,
-    id, segment, settle_stable, settle_when,
+    Rgb, Scenario, Step,
+    expect_pixel, id, segment, settle_stable, settle_when,
 };
+
+/// 主题 switch.background = #d4d8df：关闭态轨道应为可辨灰底。
+const TRACK_GRAY: Rgb = (0xd4, 0xd8, 0xdf);
 fn edit_new_skill_scenario() -> Scenario {
     scenario(
         "edit-new-skill",
@@ -138,6 +141,19 @@ fn install_report_scenario() -> Scenario {
                     !state.busy && Some(state.reports.len()) == *expected_reports.borrow()
                 }
             }),
+            Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
+                let agents = catalog::agent_display_names();
+                let reports = &skills_state(studio, cx).reports;
+                assert!(!reports.is_empty(), "安装后应有报告行");
+                for line in reports {
+                    assert!(
+                        agents.iter().any(|a| line.text.starts_with(*a)),
+                        "报告行应以 Agent 名开头，实际：{}",
+                        line.text
+                    );
+                    assert!(line.ok, "安装应成功：{}", line.text);
+                }
+            })),
             Step::Snapshot("install-report"),
         ],
     )
@@ -155,10 +171,14 @@ fn skills_save_toast_scenario() -> Scenario {
             settle_when("保存 toast 出现", |_, window, _| {
                 window.try_find(ElementId::from("notification")).is_some()
             }),
-            Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
+            Step::ExpectState(Box::new(|studio: &Studio, window: &Window, cx: &App| {
                 assert!(
                     skills_state(studio, cx).reports.is_empty(),
                     "保存结果应走 toast，不落报告行"
+                );
+                assert!(
+                    !window.find_all(ElementId::from("notification")).is_empty(),
+                    "保存动作应有 toast 在场（文案由 saved_message 单测钉住）"
                 );
             })),
             Step::Snapshot("save-toast"),
@@ -166,25 +186,121 @@ fn skills_save_toast_scenario() -> Scenario {
     )
 }
 
-fn skills_toggle_toast_scenario() -> Scenario {
+fn catalog_entry(name: &str) -> catalog::Entry {
+    catalog::skills()
+        .into_iter()
+        .find(|entry| entry.name == name)
+        .unwrap_or_else(|| panic!("技能 {name} 应出现在列表"))
+}
+
+/// 与 harness::frame 同一重绘口径：TEXTS 只保留最后一帧的绘制文本，
+/// 断言前必须先重绘，toast/状态胶囊文本才进 test_support 文本面。
+fn repaint() -> Step {
+    Step::Act {
+        describe: "重绘当前帧",
+        action: Box::new(|_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        }),
+    }
+}
+
+/// ①⑤ 切换开关后三处（列表落盘状态 / 详情头状态胶囊 / toast）同词表值；
+/// ③ 关闭态开关轨道元素在场。
+fn skills_toggle_consistency_scenario() -> Scenario {
     scenario(
-        "skills-toggle-toast",
+        "skills-toggle-consistency",
         vec![
             preset_walk_skill(),
             select_skill(WALK_SKILL),
             click("自定义技能启用开关", id("skill-toggle-walk-skill")),
-            settle_when("启用 toast 出现", |_, window, _| {
-                window.try_find(ElementId::from("notification")).is_some()
+            settle_when("落盘状态收敛为禁用", |_, _, _| {
+                !catalog_entry(WALK_SKILL).enabled
             }),
-            Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
+            repaint(),
+            Step::ExpectState(Box::new(|studio: &Studio, window: &Window, cx: &App| {
                 assert!(
                     skills_state(studio, cx).reports.is_empty(),
                     "启用结果应走 toast，不落报告行"
                 );
+                assert!(
+                    !window.find_all(ElementId::from("notification")).is_empty(),
+                    "禁用动作应有 toast 在场（文案由 enabled_message 单测钉住）"
+                );
+                assert_preset_label(window, "skill-status-walk-skill", "已禁用");
+                // 关闭态轨道几何：small Switch 无标签时元素即轨道本体（28x16）。
+                // debug_selector 仅在 gpui-kit 自测启用，这里按元素几何 + 像素探针取证。
+                let toggle = window
+                    .find(ElementId::from("skill-toggle-walk-skill"))
+                    .bounds();
+                assert!(
+                    (px(26.)..=px(30.)).contains(&toggle.size.width)
+                        && (px(14.)..=px(18.)).contains(&toggle.size.height),
+                    "关闭态开关应为实底轨道而非悬空滑块，实测 {toggle:?}"
+                );
             })),
-            Step::Snapshot("toggle-toast"),
+            Step::Act {
+                describe: "关闭态轨道像素探针（右侧内缘取灰底）",
+                action: Box::new(|_, window, cx| {
+                    let toggle = window
+                        .find(ElementId::from("skill-toggle-walk-skill"))
+                        .bounds();
+                    let probe = point(
+                        toggle.right() - px(4.),
+                        toggle.origin.y + toggle.size.height / 2.,
+                    );
+                    expect_pixel(window, cx, probe, TRACK_GRAY);
+                }),
+            },
+            Step::Snapshot("toggle-disabled"),
+            click("自定义技能启用开关", id("skill-toggle-walk-skill")),
+            settle_when("落盘状态收敛为启用", |_, _, _| {
+                catalog_entry(WALK_SKILL).enabled
+            }),
+            repaint(),
+            Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
+                assert!(
+                    !window.find_all(ElementId::from("notification")).is_empty(),
+                    "启用动作应有 toast 在场"
+                );
+                assert_preset_label(window, "skill-status-walk-skill", "已启用");
+            })),
+            Step::Snapshot("toggle-enabled"),
         ],
     )
+}
+
+/// ② 详情头状态文案与行尾动作按钮分置：bounds 不相交。
+fn skill_head_status_bounds_scenario() -> Scenario {
+    scenario(
+        "skill-head-status-bounds",
+        vec![
+            preset_walk_skill(),
+            select_skill(WALK_SKILL),
+            repaint(),
+            Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
+                let status = window
+                    .find(ElementId::from("skill-status-walk-skill"))
+                    .bounds();
+                let install = window
+                    .find(ElementId::from("skill-install-walk-skill"))
+                    .bounds();
+                let disjoint_x = status.right() <= install.left() + px(1.)
+                    || install.right() <= status.left() + px(1.);
+                let disjoint_y = status.bottom() <= install.top() + px(1.)
+                    || install.bottom() <= status.top() + px(1.);
+                assert!(
+                    disjoint_x || disjoint_y,
+                    "详情头状态文案与按钮 bounds 不应相交：status {status:?} install {install:?}"
+                );
+            })),
+            Step::Snapshot("head-status-bounds"),
+        ],
+    )
+}
+
+fn skills_toggle_toast_scenario() -> Scenario {
+    skills_toggle_consistency_scenario()
 }
 
 fn skills_page(studio: &Studio) -> Entity<SkillsPage> {
@@ -338,6 +454,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
             edit_existing_skill_scenario(),
             file_tree_nav_scenario(),
             install_report_scenario(),
+            skill_head_status_bounds_scenario(),
             skills_save_toast_scenario(),
             skills_toggle_toast_scenario(),
         ],

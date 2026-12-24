@@ -13,7 +13,8 @@ use gpui_kit::{
 };
 
 use super::tag::{
-    EntryStatus, InstallBadge, install_badges, pill, status_pill_variant, status_pills, status_word,
+    EntryStatus, InstallBadge, PillVariant, install_badges, pill, status_pill_variant,
+    status_pills, status_word,
 };
 use super::text::{mono_text_block, mono_text_lines};
 use crate::catalog::{Entry, Origin};
@@ -37,6 +38,10 @@ pub fn detail_badges(
 #[expect(
     clippy::too_many_arguments,
     reason = "详情头签名按 studio-ui-kit-reuse architecture §2 固定，参数均为渲染所需上下文"
+)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "详情头两行结构（标题行 + 次行状态）一体成形，拆分会割裂布局上下文"
 )]
 pub fn detail_head(
     cx: &App,
@@ -63,7 +68,7 @@ pub fn detail_head(
     let entry_for_delete = entry.clone();
     let entry_for_edit = entry.clone();
     let digest_row = h_flex()
-        .gap_1()
+        .gap_2()
         .when_some(entry.canonical.as_deref(), |row, digest| {
             let prefix: String = digest.chars().take(8).collect();
             row.child(
@@ -74,17 +79,35 @@ pub fn detail_head(
                     .child(format!("sha {prefix}")),
             )
         })
-        .when(!builtin && !entry.enabled, |row| {
+        // 状态文案用启用词表值（与列表开关、toast 同源同词）；
+        // 独占次行且不与行尾动作按钮同排（bounds 不相交）。
+        .when(!builtin, |row| {
+            let (variant, word) = if entry.enabled {
+                (PillVariant::Green, "已启用")
+            } else {
+                (PillVariant::Default, "已禁用")
+            };
             row.child(
                 div()
-                    .text_size(px(10.5))
-                    .text_color(muted)
-                    .child("已禁用，启用后可安装"),
+                    .id(SharedString::from(format!("{id_prefix}-status-{}", entry.name)))
+                    .test_support()
+                    .aria_label(word)
+                    .gap_2()
+                    .child(pill(cx, variant, word))
+                    .when(!entry.enabled, |cell| {
+                        cell.child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(muted)
+                                .child("已禁用，启用后可安装"),
+                        )
+                    }),
             )
         });
-    h_flex()
+    // 头部两行：首行 = 标题 + 徽标 + 行尾动作按钮，次行 = sha/状态文案，
+    // 状态文案与按钮不同排，bounds 恒不相交。
+    v_flex()
         .flex_shrink_0()
-        .flex_wrap()
         .px(px(16.))
         .py(px(12.))
         .gap_2()
@@ -92,61 +115,69 @@ pub fn detail_head(
         .border_b_1()
         .border_color(border)
         .child(
-            div()
-                .id(SharedString::from(format!("{id_prefix}-title")))
-                .test_support()
-                .font_family(mono)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(15.))
-                .child(entry.name.clone()),
-        )
-        .child(badges)
-        .child(digest_row)
-        .child(
             h_flex()
-                .ml_auto()
+                .flex_wrap()
                 .items_center()
                 .gap_2()
-                .when(!builtin, |row| match on_edit {
-                    Some(on_edit) => row.child(
-                        Button::new(edit_id)
-                            .small()
-                            .ghost()
-                            .label("编辑")
-                            .disabled(busy)
-                            .on_click(move |_, window, cx| on_edit(&entry_for_edit, window, cx)),
-                    ),
-                    None => row,
-                })
                 .child(
-                    Button::new(install_id)
-                        .small()
-                        .primary()
-                        .label(if uninstalling {
-                            "从 Agent 卸载"
-                        } else {
-                            "安装到 Agent"
-                        })
-                        .disabled(install_disabled)
-                        .on_click({
-                            let entry = entry.clone();
-                            move |_, window, cx| on_install(&entry, window, cx)
-                        }),
+                    div()
+                        .id(SharedString::from(format!("{id_prefix}-title")))
+                        .test_support()
+                        .font_family(mono)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(15.))
+                        .child(entry.name.clone()),
                 )
-                .when(!builtin, |row| match on_delete {
-                    Some(on_delete) => row.child(
-                        Button::new(delete_id)
-                            .small()
-                            .danger()
-                            .label("删除")
-                            .disabled(busy)
-                            .on_click(move |_, window, cx| {
-                                on_delete(&entry_for_delete, window, cx);
-                            }),
-                    ),
-                    None => row,
-                }),
+                .child(badges)
+                .child(
+                    h_flex()
+                        .ml_auto()
+                        .items_center()
+                        .gap_2()
+                        .when(!builtin, |row| match on_edit {
+                            Some(on_edit) => row.child(
+                                Button::new(edit_id)
+                                    .small()
+                                    .ghost()
+                                    .label("编辑")
+                                    .disabled(busy)
+                                    .on_click(move |_, window, cx| {
+                                        on_edit(&entry_for_edit, window, cx);
+                                    }),
+                            ),
+                            None => row,
+                        })
+                        .child(
+                            Button::new(install_id)
+                                .small()
+                                .primary()
+                                .label(if uninstalling {
+                                    "从 Agent 卸载"
+                                } else {
+                                    "安装到 Agent"
+                                })
+                                .disabled(install_disabled)
+                                .on_click({
+                                    let entry = entry.clone();
+                                    move |_, window, cx| on_install(&entry, window, cx)
+                                }),
+                        )
+                        .when(!builtin, |row| match on_delete {
+                            Some(on_delete) => row.child(
+                                Button::new(delete_id)
+                                    .small()
+                                    .danger()
+                                    .label("删除")
+                                    .disabled(busy)
+                                    .on_click(move |_, window, cx| {
+                                        on_delete(&entry_for_delete, window, cx);
+                                    }),
+                            ),
+                            None => row,
+                        }),
+                ),
         )
+        .child(digest_row)
         .into_any_element()
 }
 

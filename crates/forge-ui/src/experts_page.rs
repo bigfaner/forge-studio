@@ -454,12 +454,13 @@ fn expert_agent_render_parts(
     (None, vec![(path, artifact)])
 }
 #[must_use]
-pub fn enabled_message(name: &str, enabled: bool) -> String {
-    if enabled {
-        format!("已启用专家 {name}")
-    } else {
-        format!("已禁用专家 {name}")
-    }
+pub fn enabled_message(enabled: bool) -> &'static str {
+    if enabled { "已启用" } else { "已禁用" }
+}
+
+#[must_use]
+pub fn saved_message() -> &'static str {
+    "已保存"
 }
 
 fn toggle_enabled_action(
@@ -983,16 +984,16 @@ impl ExpertsPage {
                         events.push(ExpertsEvent::SetBusy(false));
                         events.push(ExpertsEvent::AppendReports(reports));
                     }
-                    WriteOutcome::Saved { name } => {
+                    WriteOutcome::Saved { .. } => {
                         events.push(ExpertsEvent::Save);
-                        toast = Some(Notification::success(format!("已保存专家 {name}")));
+                        toast = Some(Notification::success(saved_message()));
                     }
                     WriteOutcome::SaveFailed { reason, .. } => {
                         events.push(ExpertsEvent::SaveFailed(reason.clone()));
                         toast = Some(Notification::error(format!("保存专家失败：{reason}")));
                     }
                     WriteOutcome::Toggled { name, enabled } => {
-                        toast = Some(Notification::success(enabled_message(&name, enabled)));
+                        toast = Some(Notification::success(enabled_message(enabled)));
                         events.push(ExpertsEvent::ToggleEnabled { name, enabled });
                     }
                     WriteOutcome::ToggleFailed { reason } => {
@@ -1464,10 +1465,13 @@ fn perform_write(job: &WriteJob, home: &Path, scope: &Path) -> WriteOutcome {
         now_utc: Utc::now(),
     };
     let mut lines: Vec<ReportLine> = Vec::new();
-    let mut emit = |ok: bool, text: &str| {
+    // 报告按 Agent 逐行收口：一个勾选 Agent 恰一行 `{Agent 名} {结果}`，
+    // 安装例程内部的备份等细节行不进报告（报告行数 = 勾选 Agent 数）。
+    let mut emit = |_: bool, _: &str| {};
+    let record = |lines: &mut Vec<ReportLine>, display: &str, ok: bool, detail: String| {
         lines.push(ReportLine {
             ok,
-            text: text.to_string(),
+            text: format!("{display} {detail}"),
         });
     };
     let agents_of = |indices: &[usize]| -> Vec<forge_agents::Agent> {
@@ -1479,39 +1483,46 @@ fn perform_write(job: &WriteJob, home: &Path, scope: &Path) -> WriteOutcome {
     match job {
         WriteJob::InstallBuiltin { name, agents } => {
             for agent in agents_of(agents) {
+                let display = agent.definition().identity.display_name;
                 if let Err(error) =
                     install_expert(agent, &env, &ExpertRef::Builtin { name }, &mut emit)
                 {
-                    emit(false, &error.to_string());
+                    record(&mut lines, display, false, error.to_string());
+                } else {
+                    record(&mut lines, display, true, format!("已安装专家 {name}"));
                 }
             }
         }
         WriteJob::InstallCustom { name, agents } => {
             for agent in agents_of(agents) {
-                if let Err(error) =
-                    capabilities::install_custom_expert(home, agent, &env, name, &mut emit)
-                {
-                    emit(false, &error.to_string());
+                let display = agent.definition().identity.display_name;
+                match capabilities::install_custom_expert(home, agent, &env, name, &mut emit) {
+                    Ok(()) => {
+                        record(&mut lines, display, true, format!("已安装专家 {name}"));
+                    }
+                    Err(error) => record(&mut lines, display, false, error.to_string()),
                 }
             }
         }
         WriteJob::Uninstall { name, agents } => {
             for agent in agents_of(agents) {
-                if let Err(error) =
-                    capabilities::uninstall_custom_expert(home, agent, &env, name, &mut emit)
-                {
-                    emit(false, &error.to_string());
+                let display = agent.definition().identity.display_name;
+                match capabilities::uninstall_custom_expert(home, agent, &env, name, &mut emit) {
+                    Ok(()) => record(&mut lines, display, true, format!("已卸载专家 {name}")),
+                    Err(error) => record(&mut lines, display, false, error.to_string()),
                 }
             }
         }
         WriteJob::Delete { name, agents } => {
             let mut failed = false;
             for agent in agents_of(agents) {
-                if let Err(error) =
-                    capabilities::uninstall_custom_expert(home, agent, &env, name, &mut emit)
-                {
-                    failed = true;
-                    emit(false, &error.to_string());
+                let display = agent.definition().identity.display_name;
+                match capabilities::uninstall_custom_expert(home, agent, &env, name, &mut emit) {
+                    Ok(()) => record(&mut lines, display, true, format!("已卸载专家 {name}")),
+                    Err(error) => {
+                        failed = true;
+                        record(&mut lines, display, false, error.to_string());
+                    }
                 }
             }
             if failed {
@@ -1927,8 +1938,8 @@ mod tests {
             &[],
         );
         assert_eq!(state.reports.len(), 0, "结果应走 toast，不落报告行");
-        assert_eq!(enabled_message("my-expert", false), "已禁用专家 my-expert");
-        assert_eq!(enabled_message("my-expert", true), "已启用专家 my-expert");
+        assert_eq!(enabled_message(false), "已禁用");
+        assert_eq!(enabled_message(true), "已启用");
     }
 
     fn custom_entry(installed: usize) -> Entry {

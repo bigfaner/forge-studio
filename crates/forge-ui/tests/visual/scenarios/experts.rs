@@ -2,6 +2,7 @@
 
 use super::support::{
     STUDIO_SIZE, 
+    assert_preset_label,
     experts_state, 
     scroll_list, 
     expect_list_bounded, 
@@ -19,11 +20,11 @@ use forge_ui::Studio;
 use gpui_kit::test::TestWindowExt as _;
 
 use gpui_kit::{
-    App, ElementId, Window,
+    App, ElementId, Window, point, px,
 };
 
 use crate::harness::{
-    Scenario, Step,
+    Anchor, Scenario, Step,
     id, segment, settle_when,
 };
 fn expect_experts_markdown_preview(studio: &Studio, _window: &Window, cx: &App) {
@@ -58,6 +59,13 @@ fn expect_experts_agent_switched(studio: &Studio, _window: &Window, cx: &App) {
         Some(catalog::experts()[0].name.as_str()),
         "Agent 切换不应改变当前专家"
     );
+}
+
+fn catalog_expert(name: &str) -> catalog::Entry {
+    catalog::experts()
+        .into_iter()
+        .find(|entry| entry.name == name)
+        .unwrap_or_else(|| panic!("专家 {name} 应出现在列表"))
 }
 
 fn select_expert(name: &'static str) -> Step {
@@ -139,7 +147,9 @@ fn experts_write_scenarios() -> Vec<Scenario> {
     vec![install_dialog, builtin_readonly, lifecycle]
 }
 
+#[expect(clippy::too_many_lines, reason = "自定义专家创建-安装-开关-编辑生命周期一体成形，拆分会散落顺序依赖")]
 fn experts_custom_lifecycle_scenario() -> Scenario {
+    let expected_reports = std::rc::Rc::new(std::cell::RefCell::new(None));
     scenario(
         "experts-custom-lifecycle",
         vec![
@@ -148,25 +158,104 @@ fn experts_custom_lifecycle_scenario() -> Scenario {
             Step::Keystrokes { text: "e2eexpert" },
             click("保存按钮", id("expert-save")),
             settle_when("保存 toast 出现", |_, window, _| {
-                window.try_find(ElementId::from("notification")).is_some()
+                !window.find_all(ElementId::from("notification")).is_empty()
             }),
-            Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
+            Step::ExpectState(Box::new(|studio: &Studio, window: &Window, cx: &App| {
                 assert!(
                     experts_state(studio, cx).reports.is_empty(),
                     "保存结果应走 toast，不落报告行"
                 );
+                assert!(
+                    !window.find_all(ElementId::from("notification")).is_empty(),
+                    "保存动作应有 toast 在场（文案由 saved_message 单测钉住）"
+                );
             })),
             Step::Snapshot("custom-created-toast"),
+            // 关掉堆叠 toast（点各自右上角关闭钮），避免遮住编辑工具条按钮。
+            Step::Act {
+                describe: "逐个关闭在场 toast",
+                action: Box::new(|_, window, cx| {
+                    for toast in window.find_all(ElementId::from("notification")) {
+                        let bounds = toast.bounds();
+                        let at = point(bounds.right() - px(14.), bounds.origin.y + px(10.));
+                        crate::harness::click(window, &Anchor::At(at), cx);
+                    }
+                }),
+            },
             select_expert("e2eexpert"),
-            click("自定义专家启用开关", id("expert-toggle-e2eexpert")),
-            settle_when("启用 toast 出现", |_, window, _| {
-                window.try_find(ElementId::from("notification")).is_some()
+            click("自定义专家安装按钮", id("expert-install-e2eexpert")),
+            Step::Snapshot("custom-install-dialog"),
+            click("勾选首个 Agent", id("expert-install-opt-0")),
+            Step::ExpectState(Box::new({
+                let expected_reports = std::rc::Rc::clone(&expected_reports);
+                move |studio: &Studio, _: &Window, cx: &App| {
+                    let picked = experts_state(studio, cx)
+                        .install_pick
+                        .as_ref()
+                        .expect("确认前应保持多选态")
+                        .selected
+                        .len();
+                    expected_reports.borrow_mut().replace(picked);
+                }
+            })),
+            click("确认安装", id("expert-install-confirm")),
+            settle_when("安装完成（busy 收敛）", |studio, _, cx| {
+                !experts_state(studio, cx).busy
             }),
-            Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
-                assert!(
-                    experts_state(studio, cx).reports.is_empty(),
-                    "启用结果应走 toast，不落报告行"
+            settle_when("安装报告行数收敛为勾选 Agent 数", {
+                let expected_reports = std::rc::Rc::clone(&expected_reports);
+                move |studio, _, cx| {
+                    let state = experts_state(studio, cx);
+                    !state.reports.is_empty()
+                        && state.reports.len() == expected_reports.borrow().unwrap_or(0)
+                }
+            }),
+            Step::ExpectState(Box::new({
+                let expected_reports = std::rc::Rc::clone(&expected_reports);
+                move |studio: &Studio, _: &Window, cx: &App| {
+                    let agents = catalog::agent_display_names();
+                    let reports = &experts_state(studio, cx).reports;
+                    assert_eq!(
+                        reports.len(),
+                        expected_reports.borrow().expect("已记录勾选 Agent 数"),
+                        "报告行数应等于勾选 Agent 数"
+                    );
+                    for line in reports {
+                        assert!(
+                            agents.iter().any(|a| line.text.starts_with(*a)),
+                            "报告行应以 Agent 名开头，实际：{}",
+                            line.text
+                        );
+                        assert!(line.ok, "安装应成功：{}", line.text);
+                    }
+                }
+            })),
+            Step::Snapshot("custom-install-report"),
+            // 新建专家排在列表尾部，先滚动入视口再点开关（滚动容器外点击无效）。
+            Step::Scroll {
+                control: "专家条目列表",
+                at: Anchor::By(ElementId::from("expert-list")),
+                delta: point(px(0.), px(-2200.)),
+            },
+            click("自定义专家启用开关", id("expert-toggle-e2eexpert")),
+            settle_when("落盘状态收敛为禁用", |_, _, _| {
+                !catalog_expert("e2eexpert").enabled
+            }),
+            Step::ExpectState(Box::new({
+                let expected_reports = std::rc::Rc::clone(&expected_reports);
+                move |studio: &Studio, window: &Window, cx: &App| {
+                let expected = expected_reports.borrow().expect("已记录安装报告行数");
+                assert_eq!(
+                    experts_state(studio, cx).reports.len(),
+                    expected,
+                    "切换开关不应追加报告行"
                 );
+                assert!(
+                    !window.find_all(ElementId::from("notification")).is_empty(),
+                    "禁用动作应有 toast 在场（文案由 enabled_message 单测钉住）"
+                );
+                assert_preset_label(window, "expert-status-e2eexpert", "已禁用");
+                }
             })),
             Step::Snapshot("custom-toggle-toast"),
             select_expert("e2eexpert"),
@@ -182,16 +271,6 @@ fn experts_custom_lifecycle_scenario() -> Scenario {
                 );
             })),
             Step::Snapshot("custom-edit"),
-            click("取消编辑", id("expert-cancel")),
-            click("自定义专家安装按钮", id("expert-install-e2eexpert")),
-            Step::Snapshot("custom-install-dialog"),
-            click("勾选首个 Agent", id("expert-install-opt-0")),
-            click("确认安装", id("expert-install-confirm")),
-            settle_when("安装报告行出现", |studio, _, cx| {
-                let state = experts_state(studio, cx);
-                !state.busy && !state.reports.is_empty() && state.reports[0].ok
-            }),
-            Step::Snapshot("custom-install-report"),
         ],
     )
 }
