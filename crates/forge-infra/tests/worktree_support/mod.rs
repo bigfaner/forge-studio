@@ -164,7 +164,10 @@ impl CommandRunner for TestGitRunner {
         });
         if let Some(failure) = self.matching_injection(spec.args) {
             return match failure {
-                FailureInjection::Spawn { message, .. } => Err(RunError { message }),
+                FailureInjection::Spawn { message, .. } => Err(RunError {
+                    message,
+                    timed_out: false,
+                }),
                 FailureInjection::Exit { code, stderr, .. } => Ok(RunOutput {
                     stdout: String::new(),
                     stderr,
@@ -172,6 +175,7 @@ impl CommandRunner for TestGitRunner {
                 }),
                 FailureInjection::Timeout { .. } => Err(RunError {
                     message: "注入超时".to_owned(),
+                    timed_out: true,
                 }),
             };
         }

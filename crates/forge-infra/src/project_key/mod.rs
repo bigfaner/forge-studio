@@ -322,6 +322,7 @@ pub fn resolve_project_key(
                     output.code,
                     output.stderr.trim()
                 ),
+                timed_out: false,
             })),
         ),
         Err(err) => (Vec::new(), Some(fallback_from_run_error(&err))),
