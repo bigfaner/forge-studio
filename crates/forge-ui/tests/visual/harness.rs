@@ -820,7 +820,11 @@ async fn sample(
 
 /// 一个场景从头跑到尾；任一步失败即关窗返回 Err，不影响后续场景。
 pub(crate) async fn run(scenario: &Scenario, out: &Path, cx: &mut AsyncApp) -> StepResult<()> {
-    eprintln!("walkthrough scenario: {}", scenario.name);
+    let run_no = next_run_count(out, scenario.name);
+    eprintln!(
+        "walkthrough scenario: {}（本目录第 {run_no} 次运行）",
+        scenario.name
+    );
     take_recorded_failures();
     reset_snapshot_hashes();
     let (handle, studio) = open_studio(scenario.size, cx).await;
@@ -836,7 +840,7 @@ pub(crate) async fn run(scenario: &Scenario, out: &Path, cx: &mut AsyncApp) -> S
     if failures.is_empty() {
         Ok(())
     } else {
-        Err(failures.join("；"))
+        Err(failure_message(&failures.join("；"), run_no))
     }
 }
 
@@ -868,6 +872,41 @@ async fn run_steps(
 }
 
 /// 失败清单落盘，全量走查结束后据此判红；没有失败时不写文件。
+const RERUN_HINT: &str = "连续 3 次同场景失败，停止改一处跑一次——切最小复现（单独场景、最少夹具）或先打印状态 / bounds.json。";
+
+fn run_count_file(out: &Path, scenario: &str) -> PathBuf {
+    out.join("run-counts").join(format!("{scenario}.count"))
+}
+
+/// 落盘计数即运行台账：读旧值加一写回，目录重建即归零。
+/// 写盘失败只告警不中断（计数是诊断辅助，不是走查断言）。
+fn next_run_count(out: &Path, scenario: &str) -> u32 {
+    let path = run_count_file(out, scenario);
+    let previous = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| text.trim().parse().ok())
+        .unwrap_or(0);
+    let next = previous + 1;
+    match std::fs::create_dir_all(path.parent().expect("计数文件必有父目录"))
+        .and_then(|()| std::fs::write(&path, next.to_string()))
+    {
+        Ok(()) => next,
+        Err(error) => {
+            eprintln!("walkthrough run-count WARN {scenario}: {error}");
+            next
+        }
+    }
+}
+
+fn failure_message(message: &str, run_no: u32) -> String {
+    let mut rendered = format!("{message}；本场景在本目录第 {run_no} 次运行");
+    if run_no >= 3 {
+        rendered.push_str("\n  提示：");
+        rendered.push_str(RERUN_HINT);
+    }
+    rendered
+}
+
 pub(crate) fn write_failures(out: &Path, failures: &[(String, String)]) {
     if failures.is_empty() {
         return;
@@ -1167,5 +1206,48 @@ fn scenario_modules_from_list_parses_macro_arguments() {
     assert_eq!(
         scenario_modules_from_list("fn all() {}"),
         Vec::<&str>::new()
+    );
+}
+
+#[test]
+fn run_count_increments_within_same_output_dir() {
+    let out = std::env::temp_dir().join(format!(
+        "forge-walkthrough-run-count-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&out);
+    assert_eq!(next_run_count(&out, "shell"), 1);
+    assert_eq!(next_run_count(&out, "shell"), 2);
+    assert_eq!(next_run_count(&out, "other"), 1);
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
+fn run_count_resets_when_output_dir_is_recreated() {
+    let out = std::env::temp_dir().join(format!(
+        "forge-walkthrough-run-count-reset-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&out);
+    assert_eq!(next_run_count(&out, "doc-dialog"), 1);
+    assert_eq!(next_run_count(&out, "doc-dialog"), 2);
+    std::fs::remove_dir_all(&out).expect("重建输出目录");
+    assert_eq!(next_run_count(&out, "doc-dialog"), 1);
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
+fn failure_message_hints_rerun_only_from_third_failure() {
+    let second = failure_message("步骤 2：断言失败", 2);
+    assert!(second.contains("第 2 次运行"));
+    assert!(
+        !second.contains(RERUN_HINT),
+        "第 2 次失败不应提示换手段：{second}"
+    );
+    let third = failure_message("步骤 2：断言失败", 3);
+    assert!(third.contains("第 3 次运行"));
+    assert!(
+        third.contains(RERUN_HINT),
+        "第 3 次失败应提示换诊断手段：{third}"
     );
 }
