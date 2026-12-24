@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use forge_agents::ViewStatus;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
@@ -21,7 +23,7 @@ use crate::pages::PageSeed;
 type HookSelectState = SelectState<SearchableVec<SelectGroup<HookOption>>>;
 
 /// Select 选项：下拉行显示与搜索过滤都按 matcher 文本（组名 = 事件类型），
-/// 值用「事件 · matcher」全标签保证跨组唯一，确认事件据此解析回 hook 入口。
+/// 值用「事件 · matcher · 命令摘要」全标签保证跨组唯一，确认事件据此解析回 hook 入口。
 #[derive(Clone, Debug, PartialEq)]
 struct HookOption {
     title: String,
@@ -169,12 +171,27 @@ pub fn resolve_hook(state: &HooksState) -> Option<&forge_agents::HookEntryView> 
         .or_else(|| card.entries.first())
 }
 
+/// 命令摘要：压平空白并截断，供下拉选项与搜索在单行内呈现长命令。
+#[must_use]
+pub fn command_summary(command: &str) -> String {
+    const MAX_CHARS: usize = 48;
+    let flattened = command.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flattened.chars().count() <= MAX_CHARS {
+        flattened
+    } else {
+        flattened.chars().take(MAX_CHARS).collect::<String>() + "…"
+    }
+}
+
+/// 选项全标签：事件 · matcher（无值显示「任意」）· 命令摘要（空命令省略段）。
 #[must_use]
 pub fn hook_option_label(entry: &forge_agents::HookEntryView) -> String {
-    match entry.matcher {
-        Some(matcher) => format!("{} · {matcher}", entry.event_name),
-        None => entry.event_name.to_string(),
+    let mut label = format!("{} · {}", entry.event_name, matcher_text(entry.matcher));
+    let summary = command_summary(&entry.command);
+    if !summary.is_empty() {
+        let _ = write!(label, " · {summary}");
     }
+    label
 }
 
 #[must_use]
@@ -211,7 +228,7 @@ pub fn hook_status_pill(
 
 #[must_use]
 pub fn matcher_text(matcher: Option<&str>) -> String {
-    matcher.unwrap_or("—").to_string()
+    matcher.unwrap_or("任意").to_string()
 }
 
 #[must_use]
@@ -1029,15 +1046,30 @@ mod tests {
     }
 
     #[test]
-    fn hook_option_label_includes_matcher() {
-        let entry = entry_view(HookEntry::Stop, "Stop", Some("Bash"), Ok(false));
-        assert_eq!(hook_option_label(&entry), "Stop · Bash");
+    fn hook_option_label_covers_three_matcher_shapes() {
+        let mut entry = entry_view(HookEntry::Stop, "Stop", Some("Bash"), Ok(false));
+        entry.command = "forge hook run stop".to_string();
+        assert_eq!(
+            hook_option_label(&entry),
+            "Stop · Bash · forge hook run stop"
+        );
+        entry.matcher = None;
+        assert_eq!(
+            hook_option_label(&entry),
+            "Stop · 任意 · forge hook run stop"
+        );
+        entry.command = String::new();
+        assert_eq!(hook_option_label(&entry), "Stop · 任意", "空命令省略命令段");
     }
 
     #[test]
-    fn hook_option_label_without_matcher_is_event_name_only() {
-        let entry = entry_view(HookEntry::Stop, "Stop", None, Ok(false));
-        assert_eq!(hook_option_label(&entry), "Stop");
+    fn command_summary_flattens_whitespace_and_truncates() {
+        assert_eq!(command_summary("forge hook run"), "forge hook run");
+        assert_eq!(command_summary("a  \n b"), "a b");
+        let long = "x".repeat(80);
+        let summary = command_summary(&long);
+        assert_eq!(summary.chars().count(), 49, "48 字符 + 省略号");
+        assert!(summary.ends_with('…'));
     }
 
     #[test]
@@ -1054,7 +1086,7 @@ mod tests {
         assert_eq!(labels.len(), 2);
         assert_ne!(labels[0], labels[1]);
         assert_eq!(groups[0].1[0].title, "Bash");
-        assert_eq!(groups[0].1[1].title, "—");
+        assert_eq!(groups[0].1[1].title, "任意");
     }
 
     #[test]
@@ -1153,7 +1185,7 @@ mod tests {
             resolved.matcher, None,
             "同事件异 matcher 两行：完整键应命中 matcher 为空的那一行"
         );
-        assert_eq!(hook_option_label(resolved), "Stop");
+        assert_eq!(hook_option_label(resolved), "Stop · 任意");
     }
 
     #[test]
@@ -1278,7 +1310,7 @@ mod tests {
     #[test]
     fn matcher_text_placeholders_missing_matcher() {
         assert_eq!(matcher_text(Some("Bash")), "Bash");
-        assert_eq!(matcher_text(None), "—");
+        assert_eq!(matcher_text(None), "任意");
     }
 
     fn doc_entry(

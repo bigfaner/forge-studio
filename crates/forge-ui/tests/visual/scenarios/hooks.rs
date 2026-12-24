@@ -2,6 +2,7 @@
 //! 半装 Agent 琥珀徽标、分栏尺寸与 MCP 页一致、面板折叠。
 
 use std::cell::Cell;
+use std::fmt::Write as _;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -117,15 +118,27 @@ fn expect_agent_switched(studio: &Studio, window: &Window, cx: &App) {
         .install
         .entries
         .iter()
-        .map(|(event, matcher, _)| match matcher {
-            Some(matcher) => format!("{} · {matcher}", hook_event_name(*event)),
-            None => hook_event_name(*event).to_string(),
+        .zip(options.iter())
+        .map(|((event, matcher, _), view)| {
+            let mut expected =
+                format!("{} · {}", hook_event_name(*event), hooks_page::matcher_text(*matcher));
+            let summary = hooks_page::command_summary(&view.command);
+            if !summary.is_empty() {
+                let _ = write!(expected, " · {summary}");
+            }
+            expected
         })
         .collect();
     let labels: Vec<_> = options.iter().map(hooks_page::hook_option_label).collect();
+    for label in &labels {
+        assert!(
+            !label.contains('—'),
+            "选项 {label:?} 不应出现「—」占位：无 matcher 显示「任意」"
+        );
+    }
     assert_eq!(
         labels, expected_labels,
-        "切换后 select 选项应与新 Agent 定义的事件·matcher 集一致"
+        "切换后 select 选项应为「事件 · matcher · 命令摘要」三元组"
     );
     let first = options
         .first()
@@ -174,13 +187,14 @@ fn row_label(window: &Window, section: usize) -> Option<String> {
 }
 
 /// 分组选择器展开态：四个分组（组名 = 事件类型）各一行，行文本 = 该事件组
-/// matcher 入口；分组次序 = 事件类型次序。
+/// matcher 入口（无 matcher 显示「任意」，无「—」）；分组次序 = 事件类型次序。
 fn expect_select_groups(studio: &Studio, window: &Window, cx: &App) {
     assert_eq!(studio.current_page(), PageId::Hooks);
     let options = hooks_page::hook_options(hooks_state(studio, cx));
     assert_eq!(options.len(), 4, "前提：默认 Agent 有 4 个 hook 入口");
     for (section, entry) in options.iter().enumerate() {
         let expected = hooks_page::matcher_text(entry.matcher);
+        assert!(!expected.contains('—'), "matcher 文本不应出现「—」占位");
         assert_eq!(
             row_label(window, section),
             Some(expected.clone()),
@@ -212,8 +226,8 @@ fn expect_title_filtered(_: &Studio, window: &Window, _: &App) {
     for section in [0, 1] {
         assert_eq!(
             row_label(window, section),
-            Some("—".to_string()),
-            "标题匹配保留的分组 section {section} 行应带全部行（matcher 无值行「—」）"
+            Some("任意".to_string()),
+            "标题匹配保留的分组 section {section} 行应带全部行（无 matcher 行「任意」）"
         );
     }
     for section in [2, 3] {
