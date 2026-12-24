@@ -123,6 +123,30 @@ fn expect_chrome_heights() -> Step {
     }
 }
 
+/// 标题栏无命令面板入口：按钮不在场、⌘K 提示不在标题栏绘制文本内。
+fn expect_no_palette_in_top_bar() -> Step {
+    Step::ExpectState(Box::new(|_, window, _| {
+        assert!(
+            window
+                .try_find(ElementId::from("open-command-palette"))
+                .is_none(),
+            "标题栏不应再有「命令面板」按钮"
+        );
+        let in_top_bar = |expected: &str| {
+            gpui_kit::base::test_support::texts(window).into_iter().any(|text| {
+                text.visible()
+                    && text.text() == expected
+                    && text
+                        .path()
+                        .iter()
+                        .any(|id| id.to_string().contains("title-bar"))
+            })
+        };
+        assert!(!in_top_bar("⌘K"), "标题栏不应再有 ⌘K 提示");
+        assert!(!in_top_bar("命令面板"), "标题栏不应再有「命令面板」文本");
+    }))
+}
+
 fn expect_nav_btn_size() -> Step {
     Step::Act {
         describe: "折叠图标钮 36×36",
@@ -225,22 +249,23 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         crumbs_scenario(),
         crumbs_topnav_scenario(),
         badge_scenario(),
+        badge_three_digit_scenario(),
     ]
 }
 
-/// 两位数徽标夹具：单一项目预置 10 枚待验收 spec（批内幂等：已存在则跳过）。
-fn seed_two_digit_badge_fixture() {
+/// 待裁决徽标夹具：单一项目预置 `count` 枚待验收 spec（批内幂等：已存在则跳过）。
+fn seed_pending_specs(project_key: &str, title: &str, count: u32) {
     let home = forge_ui::catalog::forge_home();
-    crate::project_seed::seed_project_row(&home, "walk-badge", "walk-badge", "两位数徽标走查项目");
+    crate::project_seed::seed_project_row(&home, project_key, project_key, title);
     let conn = forge_compose::open_forge_db(&home, &WalkClock).expect("走查临时库打开失败");
     let specs = SpecService::from_shared(Arc::clone(&conn));
     let writer = FsDocWriter {
         project_root: home.join("walkthrough-project"),
     };
-    for ix in 0..10u32 {
+    for ix in 0..count {
         let slug = format!("badge-pending-{ix}");
         if specs
-            .find_spec("walk-badge", &slug)
+            .find_spec(project_key, &slug)
             .expect("查走查 spec 失败")
             .is_some()
         {
@@ -249,14 +274,14 @@ fn seed_two_digit_badge_fixture() {
         specs
             .create_spec(
                 &CreateSpecInput {
-                    project_key: "walk-badge".to_owned(),
+                    project_key: project_key.to_owned(),
                     slug: slug.clone(),
-                    title: "两位数徽标走查规格".to_owned(),
+                    title: title.to_owned(),
                     tiers: None,
                     goals: vec![GoalInput {
                         title: "G".to_owned(),
                         brief: None,
-                        acs: vec!["两位数徽标走查 AC".to_owned()],
+                        acs: vec![format!("{title} AC")],
                     }],
                     doc_rel_path: None,
                     doc_content: None,
@@ -275,7 +300,7 @@ fn seed_two_digit_badge_fixture() {
             specs
                 .transition_spec(
                     &TransitionSpecInput {
-                        project_key: "walk-badge".to_owned(),
+                        project_key: project_key.to_owned(),
                         slug: slug.clone(),
                         to,
                         note: None,
@@ -287,6 +312,14 @@ fn seed_two_digit_badge_fixture() {
                 .expect("流转走查 spec 失败");
         }
     }
+}
+
+fn seed_two_digit_badge_fixture() {
+    seed_pending_specs("walk-badge", "两位数徽标走查规格", 10);
+}
+
+fn seed_three_digit_badge_fixture() {
+    seed_pending_specs("walk-badge-3d", "三位数徽标走查规格", 100);
 }
 
 /// 徽标锚点绘制圆的右缘：徽标容器是零宽锚点，绘制圆自锚点右缘溢出 4px/位。
@@ -312,26 +345,34 @@ fn badge_in_overview_row(window: &Window) -> Option<gpui_kit::base::test_support
         .find(|badge| badge.path().iter().any(|id| id.to_string().contains("nav-5")))
 }
 
-/// 两位数待裁决徽标：展开态 suffix 容器含于菜单行右缘、宽度含两位数
-/// 补位 padding；折叠态绘制圆超出钮缘 2px 且仍在 48px 图标栏内、不被裁切。
-fn badge_scenario() -> Scenario {
+/// 两位/三位数待裁决徽标：展开态 suffix 容器含于菜单行右缘、宽度含位数补位
+/// padding；折叠态绘制圆超出钮缘 2px 且仍在 48px 图标栏内、不被裁切。
+/// `digits` 为预期绘制位数（三位数经 Badge `max(99)` 绘制 `99+`）。
+fn badge_scenario_with(
+    name: &'static str,
+    seed_describe: &'static str,
+    seed: fn(),
+    min_pending: u64,
+    digits: f32,
+) -> Scenario {
+    let slot_width = px(4. * digits - 2.);
     Scenario {
         ignored: false,
-        name: "shell-badge-two-digits",
+        name,
         size: WALKTHROUGH_SIZE,
         steps: vec![
             Step::Act {
-                describe: "预置 10 条待裁决夹具（经内核写径，批内幂等）",
-                action: Box::new(|_, _, _| seed_two_digit_badge_fixture()),
+                describe: seed_describe,
+                action: Box::new(move |_, _, _| seed()),
             },
             reload_studio(),
             settle_projects_loaded(),
             settle_badge_aggregate(),
-            Step::ExpectState(Box::new(|studio, window, _| {
+            Step::ExpectState(Box::new(move |studio, window, _| {
                 let pending = studio.counts().pending;
                 assert!(
-                    pending >= 10,
-                    "两位数形态需 ≥10 条待裁决，实际 {pending}"
+                    pending >= min_pending,
+                    "该位数形态需 ≥{min_pending} 条待裁决，实际 {pending}"
                 );
                 // 行 id 是 NamedChild(nav-5, "0") 形态（gpui-kit SidebarMenuItem 注册）。
                 let row = window
@@ -351,17 +392,17 @@ fn badge_scenario() -> Scenario {
                     "展开态徽标应起于菜单行内：badge {badge:?} row {row:?}"
                 );
             })),
-            Step::Snapshot("shell-badge-expanded"),
-            Step::ExpectState(Box::new(|_, window, _| {
-                // 宽度 = 两位数补位右内边距 6px；裁切布局无补位即回落 0 而红。
+            Step::Snapshot(name),
+            Step::ExpectState(Box::new(move |_, window, _| {
+                // 宽度 = 位数补位右内边距；裁切布局无补位即回落 0 而红。
                 let width = badge_in_overview_row(window)
                     .expect("概览行内应有徽标")
                     .bounds()
                     .size
                     .width;
                 assert!(
-                    width >= px(5.) && width <= px(7.),
-                    "展开态徽标容器宽应为两位数补位 6px（4px/位 × 2 − 2px），实际 {width:?}"
+                    width >= slot_width - px(1.) && width <= slot_width + px(1.),
+                    "展开态徽标容器宽应为 {digits} 位数补位 {slot_width:?}（4px/位 × {digits} − 2px），实际 {width:?}"
                 );
             })),
             click("侧栏收起", id("toggle-nav")),
@@ -389,12 +430,33 @@ fn badge_scenario() -> Scenario {
                 );
                 assert!(
                     painted_right - px(20.) >= px(0.),
-                    "折叠态徽标绘制左缘（两位数圆宽 ≤20px）不得出窗：{painted_right:?}"
+                    "折叠态徽标绘制左缘（三位圆宽 ≤20px）不得出窗：{painted_right:?}"
                 );
             })),
-            Step::Snapshot("shell-badge-collapsed"),
+            Step::Snapshot(Box::leak(format!("{name}-collapsed").into_boxed_str())),
         ],
     }
+}
+
+fn badge_scenario() -> Scenario {
+    badge_scenario_with(
+        "shell-badge-two-digits",
+        "预置 10 条待裁决夹具（经内核写径，批内幂等）",
+        seed_two_digit_badge_fixture,
+        10,
+        2.,
+    )
+}
+
+/// 三位数徽标场景：≥100 枚待裁决经 Badge `max(99)` 绘制 `99+`，完整露出不被裁切。
+fn badge_three_digit_scenario() -> Scenario {
+    badge_scenario_with(
+        "shell-badge-three-digits",
+        "预置 100 条待裁决夹具（经内核写径，批内幂等）",
+        seed_three_digit_badge_fixture,
+        100,
+        3.,
+    )
 }
 
 /// 图标栏行（区块清单行 1）：徽标计数 = 夹具两项目待裁决求和（聚合读面），
@@ -428,6 +490,7 @@ fn rail_scenario() -> Scenario {
                 assert_eq!(counts.slots, 4);
             })),
             expect_chrome_heights(),
+            expect_no_palette_in_top_bar(),
             Step::Snapshot("shell-topbar"),
             Step::ExpectWidth {
                 element: "title-bar",

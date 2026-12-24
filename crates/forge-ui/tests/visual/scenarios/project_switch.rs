@@ -388,6 +388,20 @@ fn empty_workdir_scenario() -> Scenario {
                     painted_text(window, &format!("proj-path-{PROJ_EMPTY_WS}"), "—").is_some(),
                     "空 workdir 路径行应渲染占位「—」而非崩溃"
                 );
+                let zero = studio
+                    .projects()
+                    .iter()
+                    .find(|row| row.key == PROJ_EMPTY_WS)
+                    .expect("空 workdir 项目行");
+                assert_eq!(
+                    (zero.pending, zero.bugs),
+                    (0, 0),
+                    "夹具项目应为零待裁决、零 Bug（8932865f 前置）"
+                );
+                assert!(
+                    painted_text(window, "proj-pop-content", "清空").is_none(),
+                    "零待裁决、零 Bug 的弹层行不应显示任何摘要（8932865f）"
+                );
             })),
             Step::Snapshot("shell-proj-pop-empty-workdir"),
             click("切换到空 workdir 项目", id(row_id)),

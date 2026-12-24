@@ -556,7 +556,9 @@ impl Studio {
         self.nav_collapsed = layout.collapsed;
     }
 
-    /// 顶栏 42：品牌 · 分隔 · 项目切换入口（弹层）· 面包屑；右「命令面板」+ Kbd。
+    /// 顶栏 42：品牌 · 分隔 · 项目切换入口（弹层）· 面包屑。命令面板入口未成形，
+    /// 按用户裁决隐藏按钮与 ⌘K 提示；⌘K 触发实现不删，去留由 spec
+    /// command-palette 裁决。
     fn render_top_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let mono = theme.mono_font_family.clone();
@@ -602,19 +604,6 @@ impl Studio {
                     .child(div().w(px(1.)).h(px(16.)).flex_shrink_0().bg(theme.border))
                     .child(self.render_project_switch(cx))
                     .child(self.render_crumbs(cx)),
-            )
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        Button::new("open-command-palette")
-                            .outline()
-                            .h(px(26.))
-                            .rounded_full()
-                            .label("命令面板"),
-                    )
-                    .child(Kbd::label("⌘K")),
             )
     }
 
@@ -1019,7 +1008,8 @@ fn group_badge(group: PageGroup, pending: usize) -> usize {
 }
 
 /// 弹层行（§2.1）：首行名称（等宽 600 12.5，title 空回退 key）+ 次行工作目录路径
-/// （11px --tx-3，空时「—」），右三枚 pill；当前项目 `--bg-active` 高亮，点击切换并关闭弹层。
+/// （11px --tx-3，空时「—」），右 pill 仅在计数非零时渲染（零行无摘要）；
+/// 当前项目 `--bg-active` 高亮，点击切换并关闭弹层。
 fn project_row(
     row: &ProjectRow,
     current_key: Option<&str>,
@@ -1040,8 +1030,6 @@ fn project_row(
                 .tag()
                 .child(format!("{} 待裁决", row.pending)),
         );
-    } else {
-        pills = pills.child(pill_preset(PillVariant::Green).tag().child("清空"));
     }
     if row.bugs > 0 {
         pills = pills.child(
