@@ -17,6 +17,7 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::description_list::{DescriptionItem, DescriptionList, DescriptionText};
 use gpui_kit::component::dialog::{Dialog, DialogFooter};
+use gpui_kit::component::diff::{Diff, DiffFile, DiffMode, DiffParseOptions, DiffState};
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::radio::Radio;
@@ -1772,6 +1773,7 @@ pub struct CommitDetailDialogState {
     phase: CommitPhase,
     deps: CommitReadDeps,
     read_requests: usize,
+    diff: Option<Entity<DiffState>>,
 }
 
 impl std::fmt::Debug for CommitDetailDialogState {
@@ -1800,6 +1802,7 @@ impl CommitDetailDialogState {
                     ledger_worktree: deps.ledger_worktree,
                 },
                 read_requests: 0,
+                diff: None,
             };
             state.spawn_read(cx);
             state
@@ -1821,6 +1824,12 @@ impl CommitDetailDialogState {
         self.read_requests
     }
 
+    /// Loaded 态装配的 gpui-kit Diff 宿主（Split 模式，默认全收起）。
+    #[must_use]
+    pub fn diff(&self) -> Option<&Entity<DiffState>> {
+        self.diff.as_ref()
+    }
+
     #[must_use]
     pub const fn phase(&self) -> &CommitPhase {
         &self.phase
@@ -1836,6 +1845,7 @@ impl CommitDetailDialogState {
         self.generation += 1;
         self.current_hash = hash;
         self.phase = CommitPhase::Loading;
+        self.diff = None;
         cx.notify();
         self.spawn_read(cx);
     }
@@ -1874,7 +1884,21 @@ impl CommitDetailDialogState {
             Err(CommitReadError::HashNotFound { .. }) => CommitPhase::NotFound,
             Err(_) => CommitPhase::ReadFailed,
         };
+        self.diff = match &self.phase {
+            CommitPhase::Loaded(detail) => Some(Self::build_diff(detail.patch.as_str(), cx)),
+            _ => None,
+        };
         cx.notify();
+    }
+
+    /// 装配 Split 模式 Diff 宿主：patch 经 truncated_hunks 解析（读面超限
+    /// 截断不破坏解析），Loaded 后一次全收起（零覆写组件呈现开关）。
+    fn build_diff(patch: &str, cx: &mut Context<Self>) -> Entity<DiffState> {
+        let files = DiffFile::parse_with(patch, DiffParseOptions::new().truncated_hunks(true))
+            .unwrap_or_default();
+        let diff = cx.new(|cx| DiffState::new(files, cx).with_mode(DiffMode::Split));
+        diff.update(cx, |diff, cx| diff.set_all_files_collapsed(true, cx));
+        diff
     }
 }
 
@@ -1935,7 +1959,7 @@ pub fn commit_detail_dialog(
     window: &mut Window,
     cx: &mut App,
 ) -> Dialog {
-    let (phase, hash, title, loaded) = {
+    let (phase, hash, title, loaded, diff) = {
         let snapshot = state.read(cx);
         let (title, loaded) = match &snapshot.phase {
             CommitPhase::Loaded(detail) => (detail.title.clone(), Some(detail.as_ref().clone())),
@@ -1946,6 +1970,7 @@ pub fn commit_detail_dialog(
             snapshot.current_hash.clone(),
             title,
             loaded,
+            snapshot.diff().cloned(),
         )
     };
     let theme = cx.theme();
@@ -2027,7 +2052,14 @@ pub fn commit_detail_dialog(
                     .aria_label("该提交没有变更文件")
                     .child("该提交没有变更文件"),
             ),
-        "loaded" => v_flex().id("cd-diff").test_support().w_full().h(cap),
+        "loaded" => v_flex()
+            .id("cd-diff")
+            .test_support()
+            .w_full()
+            .h(cap)
+            .when_some(diff, |block, diff| {
+                block.child(Diff::new(&diff).h_full().w_full())
+            }),
         _ => v_flex()
             .id("cd-state-body")
             .test_support()

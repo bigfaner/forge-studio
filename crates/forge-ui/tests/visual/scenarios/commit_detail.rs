@@ -24,8 +24,8 @@ use forge_ui::pages::PageId;
 use forge_ui::pages::project::spec_detail::SpecDetailPage;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    Bounds, ElementId, InputEvent as _, Modifiers, MouseMoveEvent, Pixels, SharedString, Size,
-    Window, point, px,
+    App, Bounds, ElementId, Entity, InputEvent as _, Modifiers, MouseMoveEvent, Pixels,
+    SharedString, Size, Window, point, px,
 };
 
 use crate::harness::{Anchor, Scenario, Step, click as click_at, id, segment, settle_when};
@@ -79,7 +79,7 @@ fn by(name: &'static str) -> Anchor {
     Anchor::By(eid(name))
 }
 
-fn page_of(studio: &Studio) -> gpui_kit::Entity<SpecDetailPage> {
+fn page_of(studio: &Studio) -> Entity<SpecDetailPage> {
     let view = studio
         .page_view(PageId::SpecDetail)
         .unwrap_or_else(|| panic!("规格详情页尚未创建"));
@@ -1081,13 +1081,481 @@ fn dialog_loading_dedupe_scenario() -> Scenario {
     }
 }
 
+// ===== 提交详情弹窗：Diff Split 视图走查（Goal3 AC2/AC3/AC5/AC6/AC7）=====
+// 断言锚只取 gpui-kit Diff 组件的注册可查表面：collapse-file 按钮（label 携带
+// 文件路径与展开态）、增删统计（test_text）、source 行（value 携带行文本）、
+// ("line", ix) 行号；文件头路径/状态字的绘制文本未注册，形态以截图取证。
+
+/// Diff 行级元素 id（组件原生 ("line", 行号) 命名空间）。
+fn cell_id(name: &'static str, ix: usize) -> ElementId {
+    ElementId::NamedInteger(name.into(), ix as u64)
+}
+
+/// 全窗 source 行文本（value 携带行文本；空 = 收起/无 diff 行）。
+fn source_rows(window: &Window) -> Vec<String> {
+    gpui_kit::base::test_support::try_find_all(window, &[], &ElementId::from("source"))
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|entry| entry.value().map(str::to_owned))
+        .collect()
+}
+
+/// 按 y 排序的 collapse-file 按钮 label（含「Collapse/Expand + 文件路径」）。
+fn collapse_button_paths(window: &Window) -> Vec<String> {
+    let mut buttons = gpui_kit::base::test_support::try_find_all(
+        window,
+        &[],
+        &ElementId::from("collapse-file"),
+    )
+    .unwrap_or_default();
+    buttons.sort_by_key(|entry| (entry.bounds().origin.y, entry.bounds().origin.x));
+    buttons
+        .iter()
+        .filter_map(|entry| entry.label().map(str::to_owned))
+        .collect()
+}
+
+/// 第 ix 个文件头行内的绘制文本（组件注册面：增删统计）。
+fn row_text(window: &Window, ix: usize) -> String {
+    let row = ElementId::NamedInteger("diff-file".into(), ix as u64);
+    gpui_kit::base::test_support::texts(window)
+        .into_iter()
+        .filter(|entry| entry.path().iter().any(|id| *id == row))
+        .map(|entry| entry.text().to_owned())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// 弹窗 Loaded 且 cd-diff 在场（骨架消失、四态收敛）。
+fn settle_commit_loaded() -> Step {
+    settle_when(
+        "弹窗收敛到 Loaded（cd-dialog 在场、骨架消失）",
+        |studio, window, cx| {
+            window.try_find(eid("cd-dialog")).is_some()
+                && window.try_find(eid("cd-skeleton")).is_none()
+                && page_of(studio)
+                    .read(cx)
+                    .commit_dialog_entity()
+                    .is_some_and(|state| state.read(cx).phase().tag() == "loaded")
+        },
+    )
+}
+
+/// 场景 4 夹具仓：一次提交同时含新增/修改/删除/重命名 + 大小写字节序样本。
+fn temp_repo_multi_state() -> (PathBuf, String) {
+    let (root, _) = temp_commit_repo(
+        &[
+            ("keep.txt", "原始内容\n"),
+            ("old.txt", "旧名文件\n"),
+            ("del.txt", "待删除\n"),
+            ("a.txt", "第一版\n"),
+        ],
+        "多状态基线",
+        false,
+    );
+    std::fs::write(root.join("B.txt"), "新增文件\n").expect("写 B.txt");
+    std::fs::write(root.join("a.txt"), "第一版\n第二版\n").expect("改 a.txt");
+    std::fs::write(root.join("keep.txt"), "原始内容\n改后内容\n").expect("改 keep.txt");
+    std::fs::remove_file(root.join("del.txt")).expect("删 del.txt");
+    run_git_in(&root, &["mv", "old.txt", "new.txt"]);
+    run_git_in(&root, &["add", "-A", "."]);
+    run_git_in(&root, &["commit", "-m", "多状态提交"]);
+    let hash = rev_parse_head(&root);
+    (root, hash)
+}
+
+/// 场景 5 夹具仓：单提交 40 文件（虚拟化滚动取材）。
+fn temp_repo_many_files(count: usize) -> (PathBuf, String) {
+    let files: Vec<(String, String)> = (0..count)
+        .map(|ix| (format!("row{ix:02}.txt"), format!("内容 {ix}\n")))
+        .collect();
+    let refs: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, content)| (path.as_str(), content.as_str()))
+        .collect();
+    temp_commit_repo(&refs, "大清单提交", false)
+}
+
+/// 场景 8 夹具仓：文本 + 二进制字节文件单提交。
+fn temp_repo_with_binary() -> (PathBuf, String) {
+    let dir: &'static tempfile::TempDir =
+        Box::leak(Box::new(tempfile::tempdir().expect("临时仓目录")));
+    let root = dir.path().to_path_buf();
+    run_git_in(&root, &["init", "-b", "main"]);
+    run_git_in(&root, &["config", "user.email", "walkthrough@example.com"]);
+    run_git_in(&root, &["config", "user.name", "走查提交者"]);
+    std::fs::write(root.join("text.txt"), "文本内容\n").expect("写 text.txt");
+    std::fs::write(root.join("blob.bin"), [0x00u8, 0xFF, 0x7F, 0x80]).expect("写 blob.bin");
+    run_git_in(&root, &["add", "."]);
+    run_git_in(&root, &["commit", "-m", "二进制走查提交"]);
+    let hash = rev_parse_head(&root);
+    (root, hash)
+}
+
+/// 场景 9 夹具仓：单文件 2.5 万行变更，patch 超 1 MiB 触发读面截断。
+fn temp_repo_oversized_patch() -> (PathBuf, String) {
+    let content: String = (0..25_000)
+        .map(|ix| format!("line {ix:05} abcdefghijklmnopqrstuvwxyz abcdefghijklmnopqrstuvwxyz\n"))
+        .collect();
+    temp_commit_repo(&[("big.txt", &content)], "超限 patch 提交", false)
+}
+
+/// 点击 collapse-file 按钮注册表中第 index 个（按 y 排序）真实点击。
+fn click_collapse_button(index: usize, describe: &'static str) -> Step {
+    Step::Act {
+        describe,
+        action: Box::new(
+            move |_studio: &Entity<Studio>, window: &mut Window, cx: &mut App| {
+                let mut buttons = gpui_kit::base::test_support::try_find_all(
+                    window,
+                    &[],
+                    &ElementId::from("collapse-file"),
+                )
+                .unwrap_or_default();
+                buttons.sort_by_key(|entry| (entry.bounds().origin.y, entry.bounds().origin.x));
+                let center = buttons
+                    .get(index)
+                    .unwrap_or_else(|| panic!("第 {index} 个 collapse-file 按钮应在场"))
+                    .bounds()
+                    .center();
+                click_at(window, &Anchor::At(center), cx);
+            },
+        ),
+    }
+}
+
+/// 场景 4：多状态提交 → 组件默认文件头在场、路径字节序、增删统计（截图取证
+/// 状态字与修改不显——组件文件头文本未注册，无可查询锚）。
+fn dialog_split_file_headers_scenario() -> Scenario {
+    if !require_git() {
+        return Scenario {
+            name: "commit-dialog-split-headers",
+            size: SIZE,
+            ignored: true,
+            steps: Vec::new(),
+        };
+    }
+    let (repo, commit) = temp_repo_multi_state();
+    let commit: &'static str = Box::leak(commit.into_boxed_str());
+    let forge_dir: &'static Path = Box::leak(repo.join(".forge").into_boxed_path());
+    let worktree: &'static Path = Box::leak(repo.into_boxed_path());
+    let slug = "sd-cd-split";
+    Scenario {
+        name: "commit-dialog-split-headers",
+        size: SIZE,
+        ignored: false,
+        steps: {
+            let mut steps = vec![fixture_act("生产写径构造多状态 Diff 夹具", &[], || {
+                build_dialog_fixture(slug, "cd-s-a", commit, forge_dir, worktree);
+            })];
+            steps.extend(enter_evidence_view(slug));
+            steps.extend(vec![
+                click("证据行提交 pill", id("sd-ev-commit-0-0-0")),
+                settle_commit_loaded(),
+                Step::ExpectState(Box::new(|_, window, _| {
+                    let labels = collapse_button_paths(window);
+                    assert_eq!(
+                        labels.len(),
+                        5,
+                        "五个文件头应各有一个 collapse-file 按钮（实际 {labels:?}）"
+                    );
+                    let pos = |needle: &str| {
+                        labels
+                            .iter()
+                            .position(|label| label.contains(needle))
+                            .unwrap_or_else(|| panic!("{needle} 文件头应在场：{labels:?}"))
+                    };
+                    // 字节序：B.txt(0x42) < a.txt(0x61) < del.txt < keep.txt < new.txt。
+                    let (added, modified, deleted, kept, renamed) = (
+                        pos("B.txt"),
+                        pos("a.txt"),
+                        pos("del.txt"),
+                        pos("keep.txt"),
+                        pos("new.txt"),
+                    );
+                    assert!(
+                        added < modified
+                            && modified < deleted
+                            && deleted < kept
+                            && kept < renamed,
+                        "文件头顺序应为路径字节序（实际 {labels:?}）"
+                    );
+                    assert!(
+                        row_text(window, added).contains('+'),
+                        "新增文件头应含增计统计（组件默认渲染）"
+                    );
+                    assert!(
+                        row_text(window, deleted).contains('−'),
+                        "删除文件头应含删计统计（U+2212）"
+                    );
+                })),
+                Step::Snapshot("commit-dialog-split-headers"),
+            ]);
+            steps
+        },
+    }
+}
+
+/// 场景 5：40 文件清单虚拟化滚动，滚到底后末尾文件头可见且可展开。
+fn dialog_virtualized_scroll_scenario() -> Scenario {
+    if !require_git() {
+        return Scenario {
+            name: "commit-dialog-scroll-bottom",
+            size: SIZE,
+            ignored: true,
+            steps: Vec::new(),
+        };
+    }
+    let (repo, commit) = temp_repo_many_files(40);
+    let commit: &'static str = Box::leak(commit.into_boxed_str());
+    let forge_dir: &'static Path = Box::leak(repo.join(".forge").into_boxed_path());
+    let worktree: &'static Path = Box::leak(repo.into_boxed_path());
+    let slug = "sd-cd-scroll";
+    Scenario {
+        name: "commit-dialog-scroll-bottom",
+        size: SIZE,
+        ignored: false,
+        steps: {
+            let mut steps = vec![fixture_act("生产写径构造大清单 Diff 夹具", &[], || {
+                build_dialog_fixture(slug, "cd-x-a", commit, forge_dir, worktree);
+            })];
+            steps.extend(enter_evidence_view(slug));
+            steps.extend(vec![
+                click("证据行提交 pill", id("sd-ev-commit-0-0-0")),
+                settle_commit_loaded(),
+                Step::Scroll {
+                    control: "提交详情 Diff 视图",
+                    at: Anchor::By(eid("cd-diff")),
+                    delta: point(px(0.), px(1200.)),
+                },
+                Step::Scroll {
+                    control: "提交详情 Diff 视图",
+                    at: Anchor::By(eid("cd-diff")),
+                    delta: point(px(0.), px(1200.)),
+                },
+                Step::Settle {
+                    describe: "虚拟化列表滚到底（末尾文件头 row39 已绘制）",
+                    until: Box::new(|_, window, _| {
+                        collapse_button_paths(window)
+                            .iter()
+                            .any(|label| label.contains("row39.txt"))
+                    }),
+                },
+                click_collapse_button(
+                    39,
+                    "点击末尾文件头 collapse-file（证明末尾行在场可点）",
+                ),
+                Step::Settle {
+                    describe: "末尾文件展开收敛（source 行带 row39 内容）",
+                    until: Box::new(|_, window, _| {
+                        source_rows(window)
+                            .iter()
+                            .any(|text| text.contains("内容 39"))
+                    }),
+                },
+                Step::ExpectState(Box::new(|_, window, _| {
+                    assert!(
+                        source_rows(window)
+                            .iter()
+                            .any(|text| text.contains("内容 39")),
+                        "滚动到底后末尾文件头应可见且可展开"
+                    );
+                })),
+                Step::Snapshot("commit-dialog-scroll-bottom"),
+            ]);
+            steps
+        },
+    }
+}
+
+/// 场景 7：默认收起 → collapse-file 展开双栏（行号在场）→ 再点收起（否定+肯定成对）。
+fn dialog_fold_scenario() -> Scenario {
+    if !require_git() {
+        return Scenario {
+            name: "commit-dialog-fold",
+            size: SIZE,
+            ignored: true,
+            steps: Vec::new(),
+        };
+    }
+    let (repo, commit) = temp_commit_repo(
+        &[("sample.txt", "第一行\n第二行\n第三行\n")],
+        "折叠走查提交",
+        false,
+    );
+    let commit: &'static str = Box::leak(commit.into_boxed_str());
+    let forge_dir: &'static Path = Box::leak(repo.join(".forge").into_boxed_path());
+    let worktree: &'static Path = Box::leak(repo.into_boxed_path());
+    let slug = "sd-cd-fold";
+    Scenario {
+        name: "commit-dialog-fold",
+        size: SIZE,
+        ignored: false,
+        steps: {
+            let mut steps = vec![fixture_act("生产写径构造折叠夹具", &[], || {
+                build_dialog_fixture(slug, "cd-f-a", commit, forge_dir, worktree);
+            })];
+            steps.extend(enter_evidence_view(slug));
+            steps.extend(vec![
+                click("证据行提交 pill", id("sd-ev-commit-0-0-0")),
+                settle_commit_loaded(),
+                Step::ExpectState(Box::new(|_, window, _| {
+                    assert!(
+                        source_rows(window).is_empty(),
+                        "默认应全部收起（无 source 行）"
+                    );
+                })),
+                Step::Snapshot("commit-dialog-fold-collapsed"),
+                click_collapse_button(0, "点击组件原生 collapse-file 展开"),
+                Step::Settle {
+                    describe: "展开收敛（source 行在场）",
+                    until: Box::new(|_, window, _| !source_rows(window).is_empty()),
+                },
+                Step::ExpectState(Box::new(|_, window, _| {
+                    assert!(
+                        window.try_find(cell_id("line", 0)).is_some(),
+                        "展开后应有行号列"
+                    );
+                    assert_eq!(
+                        source_rows(window).len(),
+                        3,
+                        "展开后新侧应有 3 个 source 行"
+                    );
+                })),
+                Step::Snapshot("commit-dialog-fold-open"),
+                click_collapse_button(0, "再点 collapse-file 收起"),
+                Step::Settle {
+                    describe: "收起收敛（source 行复归无命中）",
+                    until: Box::new(|_, window, _| source_rows(window).is_empty()),
+                },
+                Step::Snapshot("commit-dialog-fold-closed"),
+            ]);
+            steps
+        },
+    }
+}
+
+/// 场景 8：二进制文件展开后组件默认提示在场、无 diff 行。
+fn dialog_binary_scenario() -> Scenario {
+    if !require_git() {
+        return Scenario {
+            name: "commit-dialog-binary",
+            size: SIZE,
+            ignored: true,
+            steps: Vec::new(),
+        };
+    }
+    let (repo, commit) = temp_repo_with_binary();
+    let commit: &'static str = Box::leak(commit.into_boxed_str());
+    let forge_dir: &'static Path = Box::leak(repo.join(".forge").into_boxed_path());
+    let worktree: &'static Path = Box::leak(repo.into_boxed_path());
+    let slug = "sd-cd-bin";
+    Scenario {
+        name: "commit-dialog-binary",
+        size: SIZE,
+        ignored: false,
+        steps: {
+            let mut steps = vec![fixture_act("生产写径构造二进制 Diff 夹具", &[], || {
+                build_dialog_fixture(slug, "cd-b2-a", commit, forge_dir, worktree);
+            })];
+            steps.extend(enter_evidence_view(slug));
+            steps.extend(vec![
+                click("证据行提交 pill", id("sd-ev-commit-0-0-0")),
+                settle_commit_loaded(),
+                Step::ExpectState(Box::new(|_, window, _| {
+                    let labels = collapse_button_paths(window);
+                    assert!(
+                        labels.first().is_some_and(|label| label.contains("blob.bin")),
+                        "blob.bin（字节序在前）文件头应在场（实际 {labels:?}）"
+                    );
+                })),
+                click_collapse_button(0, "展开二进制文件头"),
+                Step::Settle {
+                    describe: "二进制文件展开收敛（按钮 label 翻转为 Collapse）",
+                    until: Box::new(|_, window, _| {
+                        collapse_button_paths(window)
+                            .first()
+                            .is_some_and(|label| label.contains("Collapse blob.bin"))
+                    }),
+                },
+                Step::ExpectState(Box::new(|_, window, _| {
+                    assert!(
+                        source_rows(window).is_empty(),
+                        "二进制文件展开后不得出现 diff 行"
+                    );
+                    // 组件默认二进制提示（Diff.BinaryChanges）文本未注册：截图取证。
+                })),
+                Step::Snapshot("commit-dialog-binary"),
+            ]);
+            steps
+        },
+    }
+}
+
+/// 场景 9：超限 patch → 读面截断标记行按组件默认呈现，与空态文案可区分。
+fn dialog_truncation_scenario() -> Scenario {
+    if !require_git() {
+        return Scenario {
+            name: "commit-dialog-truncation",
+            size: SIZE,
+            ignored: true,
+            steps: Vec::new(),
+        };
+    }
+    let (repo, commit) = temp_repo_oversized_patch();
+    let commit: &'static str = Box::leak(commit.into_boxed_str());
+    let forge_dir: &'static Path = Box::leak(repo.join(".forge").into_boxed_path());
+    let worktree: &'static Path = Box::leak(repo.into_boxed_path());
+    let slug = "sd-cd-trunc";
+    Scenario {
+        name: "commit-dialog-truncation",
+        size: SIZE,
+        ignored: false,
+        steps: {
+            let mut steps = vec![fixture_act("生产写径构造超限 patch 夹具", &[], || {
+                build_dialog_fixture(slug, "cd-t-a", commit, forge_dir, worktree);
+            })];
+            steps.extend(enter_evidence_view(slug));
+            steps.extend(vec![
+                click("证据行提交 pill", id("sd-ev-commit-0-0-0")),
+                settle_commit_loaded(),
+                click_collapse_button(0, "展开截断文件（标记行在展开内容内）"),
+                Step::Settle {
+                    describe: "展开收敛（source 行在场）",
+                    until: Box::new(|_, window, _| !source_rows(window).is_empty()),
+                },
+                Step::ExpectState(Box::new(|_, window, _| {
+                    let rows = source_rows(window);
+                    assert!(
+                        rows.iter().any(|text| text.contains("…（patch 已截断）")),
+                        "截断标记行应按组件默认呈现在场（source 行 {} 条）",
+                        rows.len()
+                    );
+                    assert!(
+                        window.try_find(eid("cd-empty")).is_none()
+                            && window.try_find(eid("cd-retry")).is_none(),
+                        "截断呈现不得冒充空态/失败态"
+                    );
+                })),
+                Step::Snapshot("commit-dialog-truncation"),
+            ]);
+            steps
+        },
+    }
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![
         evidence_pill_scenario(),
         bug_card_pill_scenario(),
         no_hash_scenario(),
         dialog_header_scenario(),
+        dialog_split_file_headers_scenario(),
+        dialog_virtualized_scroll_scenario(),
         dialog_empty_scenario(),
+        dialog_fold_scenario(),
+        dialog_binary_scenario(),
+        dialog_truncation_scenario(),
         dialog_not_found_scenario(),
         dialog_read_failed_scenario(),
         dialog_loading_dedupe_scenario(),
