@@ -1,5 +1,6 @@
 //! MCP 页走查：Agent 卡片切换、注册表来源、文件条目与复制反馈。
 
+use super::skills::{badge_fixture_steps, expect_badge_tags, switch_to_project_scope};
 use super::support::{
     page_of, 
     agent_card_ix, 
@@ -20,7 +21,7 @@ use gpui_kit::{
 };
 
 use crate::harness::{
-    Anchor, Rgb, Scenario, Step, id, settle_stable,
+    Anchor, Rgb, Scenario, Step, id, settle_stable, settle_when,
 };
 const COPY_ICON_IDLE: Rgb = (0xf6, 0xf7, 0xf9);
 const COPY_ICON_COPIED: Rgb = (0x1c, 0x23, 0x31);
@@ -155,6 +156,42 @@ fn expect_command_alignment(_: &Studio, window: &Window, _: &App) {
     );
 }
 
+/// MCP 页两级徽标场景（test-strategy §2 Goal 3）：生效视图下项目级已登记的
+/// Claude Code（`.mcp.json` 文件条目）徽标显示项目级那份的状态；项目级视图下
+/// 项目级未登记而用户级已登记的 Antigravity 徽标显示「用户级」。状态层经
+/// `mcp_state_debug` 探针双保险。
+fn badge_scope_scenario() -> Scenario {
+    let mut steps = badge_fixture_steps(PageId::Mcp);
+    steps.extend([
+        settle_when(
+            "MCP 页按生效口径挂载收敛（已登记徽标在场）",
+            |_, window, _| super::skills::badge_tag_visible(window, "已登记"),
+        ),
+        Step::ExpectState(Box::new(|studio: &Studio, window: &Window, cx: &App| {
+            let debug = mcp_state_debug(studio, cx);
+            assert!(
+                debug.contains("status: Ready"),
+                "MCP 页生效视图应含项目级已登记的 Agent（status: Ready），实际 {debug}"
+            );
+            expect_badge_tags(window, &["已登记"], "MCP 页生效视图");
+        })),
+        Step::Snapshot("mcp-badge-effective"),
+    ]);
+    steps.extend(switch_to_project_scope());
+    steps.extend([
+        Step::ExpectState(Box::new(|studio: &Studio, window: &Window, cx: &App| {
+            let debug = mcp_state_debug(studio, cx);
+            assert!(
+                debug.contains("user_only: true"),
+                "MCP 页项目级视图应把「项目级未登记而用户级已登记」记为用户级徽标，实际 {debug}"
+            );
+            expect_badge_tags(window, &["user-scope"], "MCP 页项目级视图");
+        })),
+        Step::Snapshot("mcp-badge-project"),
+    ]);
+    scenario("mcp-badge-two-level-scope", steps)
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     let default = scenario(
         "mcp-default",
@@ -230,8 +267,10 @@ pub(super) fn scenarios() -> Vec<Scenario> {
             Step::Snapshot("mcp-command-alignment"),
         ],
     );
-    scenarios_on(
+    let mut all = scenarios_on(
         PageId::Mcp,
         vec![default, registry, file, copy, command_align],
-    )
+    );
+    all.push(badge_scope_scenario());
+    all
 }

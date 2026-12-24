@@ -14,22 +14,32 @@ use super::support::{
     scenarios_on,
     click, 
     select_agent,
+    click_scope_segment,
+    reload_studio,
+    select_project_steps,
 };
 
 
+use std::path::Path;
+
+use chrono::{DateTime, Utc};
+use forge_agents::install::{InstallRequest, run as install_run};
+use forge_agents::{Agent, Scope};
+use forge_compose::open_forge_db;
+use forge_infra::ports::{Clock, CommandRunner, RunError, RunOutput};
 use forge_ui::catalog;
-use forge_ui::pages::PageId;
+use forge_ui::pages::{PageId, ViewScope};
 use forge_ui::skills_page::{SkillView, SkillsPage};
 use forge_ui::{Studio, common::widgets};
 use gpui_kit::test::TestWindowExt as _;
 
 use gpui_kit::{
-    App, ElementId, Pixels, Point, Size, Window, point, px,
+    App, ElementId, Pixels, Point, SharedString, Size, Window, point, px,
 };
 
 use crate::harness::{
     Anchor, HEADER_BACKGROUND, Rgb, Scenario, Step, VIEW_HEADER_PROBE, expect_pixel,
-    id, segment,
+    id, segment, settle_when,
 };
 const STATUS_TAG_CORNER_BACKGROUND: Rgb = (0xf6, 0xf7, 0xf9);
 
@@ -320,6 +330,175 @@ fn skills_tree_scenario() -> Scenario {
     )
 }
 
+// ===== 两级并存徽标共享夹具（skills / experts / mcp / hooks 四个徽标场景共用）=====
+
+/// 徽标夹具项目键；弹层行 id = `proj-row-{key}`。
+pub(super) const BADGE_PROJ_KEY: &str = "walk-badge-scope";
+
+/// 只装项目级的 Agent：生效视图徽标取项目级那份（已装）；未接合并的页面读
+/// 用户级那一份会显示未装——两级状态不同的防假绿锚。选 Claude Code 因其
+/// 技能/专家/hooks 两级落点同径（其余 Agent 项目级落点在 `.agents/` 下，
+/// 目录见 catalog::builtin_entries 的扫描口径），且项目级 MCP 是 `.mcp.json`
+/// 文件条目、无需 claude 在场。
+pub(super) const BADGE_AGENT_PROJECT: Agent = Agent::ClaudeCode;
+
+/// 只装用户级的 Agent：项目级视图徽标显示「用户级」。
+pub(super) const BADGE_AGENT_USER: Agent = Agent::Antigravity;
+
+struct BadgeSeedClock;
+
+impl Clock for BadgeSeedClock {
+    fn now(&self) -> DateTime<Utc> {
+        Utc::now()
+    }
+}
+
+struct BadgeNoopRunner;
+
+impl CommandRunner for BadgeNoopRunner {
+    fn run(&self, _: &str, _: &[&str], _: Option<&Path>) -> Result<RunOutput, RunError> {
+        Err(RunError {
+            message: "徽标夹具装配不应发起外部命令".to_owned(),
+            timed_out: false,
+        })
+    }
+}
+
+/// 经生产写径 `install::run` 把一个 Agent 装到指定层级：一次写入技能、专家、
+/// MCP 登记与 hooks 落点，四页徽标共用。
+fn badge_agent_install(agent: Agent, scope: Scope) {
+    let home = catalog::forge_home();
+    let exe = std::env::current_exe().expect("当前测试进程可执行路径");
+    let request = InstallRequest {
+        scope,
+        uninstall: false,
+        home_root: &home,
+        project_root: &home.join("project"),
+        exe: &exe,
+        runner: &BadgeNoopRunner,
+        claude_command: None,
+        now_utc: Utc::now(),
+        eager_tool_names: &forge_mcp::TOOL_NAMES,
+        custom_skills: &[],
+        custom_experts: &[],
+    };
+    install_run(agent, &request, &mut |_, _| {}).expect("经生产写径安装徽标夹具 Agent");
+}
+
+/// 伪造项目行 + 主工作区行（workdir 读面据此给出项目根 = 临时根下 project/），
+/// 均经生产建库入口 `open_forge_db` 直插（项目登记无测试侧 service 写径）。
+fn seed_badge_project() {
+    let home = catalog::forge_home();
+    crate::project_seed::seed_project_row(
+        &home,
+        "badge-scope-proj",
+        BADGE_PROJ_KEY,
+        "徽标口径走查项目",
+    );
+    open_forge_db(&home, &BadgeSeedClock)
+        .expect("种子开库")
+        .lock()
+        .expect("连接锁")
+        .execute(
+            "INSERT OR IGNORE INTO project_workspaces (project_id, workspace_id, ws_path, member_role, bound_at, created_at)
+             VALUES (?1, ?2, ?3, 'main', '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
+            [
+                "badge-scope-proj",
+                "badge-scope-proj-ws-main",
+                home.join("project").to_string_lossy().as_ref(),
+            ],
+        )
+        .expect("预置徽标夹具项目主工作区行");
+}
+
+/// 四页徽标场景共享前置（对齐 test-strategy §3.1）：夹具进首个 Act——先用户级
+/// 再项目级、全部经生产写径；伪造项目只落临时根；预置后重读壳清单并真实点击
+/// 切入目标页（页面按带项目根的种子装配）。
+pub(super) fn badge_fixture_steps(page: PageId) -> Vec<Step> {
+    let mut steps = vec![
+        Step::Act {
+            describe: "预置两级并存徽标夹具（先用户级后项目级，全部经生产写径）",
+            action: Box::new(|_, _, _| {
+                seed_badge_project();
+                badge_agent_install(BADGE_AGENT_USER, Scope::User);
+                badge_agent_install(BADGE_AGENT_PROJECT, Scope::Project);
+            }),
+        },
+        reload_studio(),
+        settle_when("项目清单收敛（含徽标夹具项目）", |studio, _, _| {
+            studio
+                .projects()
+                .iter()
+                .any(|row| row.key == BADGE_PROJ_KEY)
+        }),
+    ];
+    steps.extend(select_project_steps("proj-row-walk-badge-scope", BADGE_PROJ_KEY));
+    steps.extend(super::support::click_sidebar(page));
+    steps
+}
+
+/// 徽标 tag 元素在场且可见：mini_badge / pill 以「tag-{文本}」注册、「用户级」
+/// 徽标为「tag-user-scope」——元素 id 即徽标文本，是可靠的文本锚；tag 文本
+/// 命中 GPUI 绘制缓存时不进快照文本记录（scope_bar 同坑），不做 texts 断言。
+pub(super) fn badge_tag_visible(window: &Window, tag: &str) -> bool {
+    window
+        .find_all(ElementId::Name(SharedString::from(format!("tag-{tag}"))))
+        .into_iter()
+        .any(|el| el.visible())
+}
+
+pub(super) fn expect_badge_tags(window: &Window, tags: &[&str], describe: &'static str) {
+    for tag in tags {
+        assert!(
+            badge_tag_visible(window, tag),
+            "{describe}: 徽标 tag-{tag} 应在场且可见"
+        );
+    }
+}
+
+/// 切到项目级口径并等整页重挂收敛（以项目级视图独有的「用户级」徽标为收敛锚）。
+pub(super) fn switch_to_project_scope() -> Vec<Step> {
+    vec![
+        click_scope_segment("口径切到项目级", 2),
+        settle_when("壳口径切到项目级", |studio, _, _| {
+            studio.view_scope() == ViewScope::Project
+        }),
+        settle_when("项目级视图重挂收敛（「用户级」徽标在场）", |_, window, _| {
+            badge_tag_visible(window, "user-scope")
+        }),
+    ]
+}
+
+fn badge_scope_scenario() -> Scenario {
+    let mut steps = badge_fixture_steps(PageId::Skills);
+    steps.extend([
+        settle_when(
+            "技能页按生效口径挂载收敛（Claude Code 徽标在场）",
+            |_, window, _| badge_tag_visible(window, "Claude Code 已装"),
+        ),
+        Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
+            expect_badge_tags(
+                window,
+                &["Claude Code 已装", "Antigravity 已装"],
+                "技能页生效视图",
+            );
+        })),
+        Step::Snapshot("skills-badge-effective"),
+    ]);
+    steps.extend(switch_to_project_scope());
+    steps.extend([
+        Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
+            expect_badge_tags(
+                window,
+                &["Claude Code 已装", "user-scope"],
+                "技能页项目级视图",
+            );
+        })),
+        Step::Snapshot("skills-badge-project"),
+    ]);
+    scenario("skills-badge-two-level-scope", steps)
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     let codex_ix = catalog::agent_display_names()
         .iter()
@@ -328,5 +507,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
     let mut scenarios = skills_view_scenarios();
     scenarios.extend(skills_panel_scenarios(codex_ix));
     scenarios.push(skills_tree_scenario());
-    scenarios_on(PageId::Skills, scenarios)
+    let mut all = scenarios_on(PageId::Skills, scenarios);
+    all.push(badge_scope_scenario());
+    all
 }

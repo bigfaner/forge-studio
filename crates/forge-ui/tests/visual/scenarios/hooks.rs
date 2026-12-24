@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::path::Path;
 use std::rc::Rc;
 
+use super::skills::{badge_fixture_steps, expect_badge_tags, switch_to_project_scope};
 use super::support::{
     click, click_sidebar, expect_viewport, page_of, scenario, scenario_at, scenarios_on,
     select_open, select_pick, select_row, select_row_visible, select_type,
@@ -20,7 +21,7 @@ use forge_ui::Studio;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, ElementId, Pixels, SharedString, Size, Window, point, px, size};
 
-use crate::harness::{Anchor, Rgb, Scenario, Step, expect_pixel, id, settle_stable};
+use crate::harness::{Anchor, Rgb, Scenario, Step, expect_pixel, id, settle_stable, settle_when};
 
 fn hooks_view<'a>(studio: &'a Studio, cx: &'a App) -> &'a HooksPage {
     page_of(studio, PageId::Hooks)
@@ -579,30 +580,106 @@ fn select_groups_scenario() -> Scenario {
     scenario("hooks-select-groups", all)
 }
 
-pub(super) fn scenarios() -> Vec<Scenario> {
-    let at_1280 = |name: &'static str, steps: Vec<Step>| {
-        let mut all = vec![
-            Step::Resize {
-                size: size(px(1280.), px(820.)),
-            },
-            Step::ExpectState(expect_viewport(size(px(1280.), px(820.)))),
-        ];
-        let mut steps = steps;
-        all.append(&mut steps);
-        scenario(name, all)
-    };
-    let amber_partial = {
-        let mut steps = vec![preset_partial_codex_hooks()];
-        steps.extend(click_sidebar(PageId::Hooks));
-        steps.extend([
-            Step::ExpectState(Box::new(expect_codex_badge_amber)),
-            probe_codex_badge_amber(),
-            Step::Snapshot("hooks-amber-partial-agent"),
-        ]);
-        at_1280("hooks-amber-partial-agent", steps)
-    };
+fn badge_agent_row_ix(display_name: &str) -> usize {
+    catalog::agent_display_names()
+        .iter()
+        .position(|name| *name == display_name)
+        .unwrap_or_else(|| panic!("Agent 清单应含 {display_name}"))
+}
+
+fn expect_hooks_badge_effective(studio: &Studio, window: &Window, cx: &App) {
+    let state = hooks_state(studio, cx);
+    let claude_ix = badge_agent_row_ix("Claude Code");
+    let antigravity_ix = badge_agent_row_ix("Antigravity");
+    assert_eq!(
+        hooks_page::agent_badge(&state.agents[claude_ix]),
+        (PillVariant::Green, "已安装", None),
+        "生效视图下项目级已装的 Claude Code 行徽标应显示项目级那份的状态"
+    );
+    assert_eq!(
+        hooks_page::agent_badge(&state.agents[antigravity_ix]).1,
+        "已安装",
+        "生效视图下用户级已装、项目级未装的 Antigravity 应回落用户级那份"
+    );
+    expect_badge_tags(window, &["已安装"], "Hook 页生效视图");
+}
+
+fn expect_hooks_badge_project(studio: &Studio, window: &Window, cx: &App) {
+    let state = hooks_state(studio, cx);
+    let claude_ix = badge_agent_row_ix("Claude Code");
+    let antigravity_ix = badge_agent_row_ix("Antigravity");
+    let claude = &state.agents[claude_ix];
+    let antigravity = &state.agents[antigravity_ix];
+    assert_eq!(
+        hooks_page::agent_badge(claude),
+        (PillVariant::Green, "已安装", None),
+        "项目级视图下项目级已装的 Claude Code 行徽标应显示项目级那份的状态"
+    );
+    assert!(
+        claude.user_only_keys.is_empty(),
+        "项目级已装的 Claude Code 不应记「用户级」徽标键"
+    );
+    assert_eq!(
+        antigravity.user_only_keys.len(),
+        antigravity.entries.len(),
+        "项目级未装而用户级已装的 Antigravity 全部入口应记入「用户级」徽标键"
+    );
+    assert_eq!(
+        antigravity.entries.len(),
+        Agent::Antigravity.definition().hook.install.entries.len(),
+        "夹具守卫：Antigravity 用户级 hooks 应全量安装"
+    );
+    expect_badge_tags(window, &["user-scope"], "Hook 页项目级视图");
+}
+
+/// Hook 页两级徽标场景（test-strategy §2 Goal 3）：生效视图下项目级已装的
+/// Claude Code 行徽标显示项目级那份的状态；项目级视图下项目级未装而用户级
+/// 已装的 Antigravity 行徽标显示「用户级」。状态层经 `agent_badge` /
+/// user_only_keys 探针，渲染层经徽标 tag 元素与快照文本双保险。
+fn badge_scope_scenario() -> Scenario {
+    let mut steps = badge_fixture_steps(PageId::Hooks);
+    steps.extend([
+        settle_when(
+            "Hook 页按生效口径挂载收敛（已安装徽标在场）",
+            |_, window, _| super::skills::badge_tag_visible(window, "已安装"),
+        ),
+        Step::ExpectState(Box::new(expect_hooks_badge_effective)),
+        Step::Snapshot("hooks-badge-effective"),
+    ]);
+    steps.extend(switch_to_project_scope());
+    steps.extend([
+        Step::ExpectState(Box::new(expect_hooks_badge_project)),
+        Step::Snapshot("hooks-badge-project"),
+    ]);
+    scenario("hooks-badge-two-level-scope", steps)
+}
+
+fn at_1280_scenario(name: &'static str, steps: Vec<Step>) -> Scenario {
+    let mut all = vec![
+        Step::Resize {
+            size: size(px(1280.), px(820.)),
+        },
+        Step::ExpectState(expect_viewport(size(px(1280.), px(820.)))),
+    ];
+    let mut steps = steps;
+    all.append(&mut steps);
+    scenario(name, all)
+}
+
+fn amber_partial_scenario() -> Scenario {
+    let mut steps = vec![preset_partial_codex_hooks()];
+    steps.extend(click_sidebar(PageId::Hooks));
+    steps.extend([
+        Step::ExpectState(Box::new(expect_codex_badge_amber)),
+        probe_codex_badge_amber(),
+        Step::Snapshot("hooks-amber-partial-agent"),
+    ]);
+    at_1280_scenario("hooks-amber-partial-agent", steps)
+}
+
+fn split_width_scenario() -> Scenario {
     let (_list_top, capture_hooks_top, expect_mcp_top_aligned) = top_y_steps();
-    let split_width = at_1280(
+    at_1280_scenario(
         "hooks-split-width",
         vec![
             Step::ExpectWidth {
@@ -626,7 +703,13 @@ pub(super) fn scenarios() -> Vec<Scenario> {
             Step::Snapshot("hooks-split-width-mcp"),
         ])
         .collect(),
-    );
+    )
+}
+
+pub(super) fn scenarios() -> Vec<Scenario> {
+    let at_1280 = at_1280_scenario;
+    let amber_partial = amber_partial_scenario();
+    let split_width = split_width_scenario();
     let command_alignment = command_alignment_scenario();
     let mut all = scenarios_on(
         PageId::Hooks,
@@ -679,5 +762,6 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         ],
     );
     all.insert(3, amber_partial);
+    all.push(badge_scope_scenario());
     all
 }
