@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use forge_agents::{
@@ -869,6 +870,145 @@ fn uninstall_target(
         }
     };
     result.map_err(|error| error.to_string())
+}
+
+/// 内核条目状态 → 徽标状态薄映射（技能 / 专家两页共用，页面不各自转换）。
+#[must_use]
+pub fn entry_status(status: EntryStatus) -> widgets::EntryStatus {
+    match status {
+        EntryStatus::Installed => widgets::EntryStatus::Installed,
+        EntryStatus::Missing => widgets::EntryStatus::Missing,
+        EntryStatus::Stale => widgets::EntryStatus::Stale,
+        EntryStatus::PendingUninstall => widgets::EntryStatus::PendingUninstall,
+        EntryStatus::Foreign => widgets::EntryStatus::Foreign,
+        EntryStatus::Unknown => widgets::EntryStatus::Unknown,
+    }
+}
+
+/// 单条目已装 Agent 下标（非 Missing 即视为已装，与 `level_installed` 同口径）。
+#[must_use]
+pub fn installed_agents(entry: &Entry) -> Vec<usize> {
+    entry
+        .statuses
+        .iter()
+        .enumerate()
+        .filter(|(_, status)| **status != EntryStatus::Missing)
+        .map(|(ix, _)| ix)
+        .collect()
+}
+
+/// 待卸载 Agent 下标（禁用后仍已装的落点）。
+#[must_use]
+pub fn pending_uninstall_agents(entry: &Entry) -> Vec<usize> {
+    entry
+        .statuses
+        .iter()
+        .enumerate()
+        .filter(|(_, status)| **status == EntryStatus::PendingUninstall)
+        .map(|(ix, _)| ix)
+        .collect()
+}
+
+/// 安装对话框默认勾选：缺失 / 待更新 / 状态不明默认勾上，已装与被手改不勾。
+#[must_use]
+pub fn default_install_selection(entry: &Entry) -> BTreeSet<usize> {
+    entry
+        .statuses
+        .iter()
+        .enumerate()
+        .filter(|(_, status)| {
+            matches!(
+                **status,
+                EntryStatus::Missing | EntryStatus::Stale | EntryStatus::Unknown
+            )
+        })
+        .map(|(ix, _)| ix)
+        .collect()
+}
+
+/// 新建能力正本的 frontmatter 模板。
+#[must_use]
+pub fn draft_template(name: &str) -> String {
+    format!("---\nname: {name}\ndescription: \n---\n\n")
+}
+
+/// 重写 frontmatter 的 name 行；无合法 frontmatter 时原文返回。
+#[must_use]
+pub fn with_frontmatter_name(source: &str, name: &str) -> String {
+    let Some(rest) = source.strip_prefix("---\n") else {
+        return source.to_string();
+    };
+    let Some(closing) = rest.find("\n---") else {
+        return source.to_string();
+    };
+    let front = &rest[..closing];
+    let rewritten: String = front
+        .lines()
+        .map(|line| {
+            if line.trim_start().starts_with("name:") {
+                format!("name: {name}")
+            } else {
+                line.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("---\n{rewritten}{}", &rest[closing..])
+}
+
+/// 能力标识 slug 规则：小写字母、数字与连字符，非空。
+#[must_use]
+pub fn valid_draft_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// 单条目逐 Agent 的合并状态（UserBadge 保留原样供徽标渲染）。
+#[must_use]
+pub fn merged_statuses(
+    entry: &Entry,
+    project: Option<&Entry>,
+    input: MergeInput,
+) -> Vec<MergedStatus> {
+    entry
+        .statuses
+        .iter()
+        .enumerate()
+        .map(|(ix, &user_status)| {
+            merge_status(
+                input,
+                user_status,
+                project
+                    .and_then(|project| project.statuses.get(ix))
+                    .copied(),
+            )
+        })
+        .collect()
+}
+
+/// 两级扫描按条目名对齐合并为当前口径条目；「用户级」徽标位按已装计数。
+#[must_use]
+pub fn merged_entries(input: MergeInput, user: &[Entry], project: Option<&[Entry]>) -> Vec<Entry> {
+    user.iter()
+        .map(|entry| {
+            let project_entry = project.and_then(|entries| {
+                entries
+                    .iter()
+                    .find(|candidate| candidate.name == entry.name)
+            });
+            let mut merged = entry.clone();
+            merged.statuses = merged_statuses(entry, project_entry, input)
+                .into_iter()
+                .map(|status| match status {
+                    MergedStatus::Level(status) => status,
+                    MergedStatus::UserBadge => EntryStatus::Installed,
+                })
+                .collect();
+            merged
+        })
+        .collect()
 }
 
 /// 导入内核胶水（页面侧共享层）：common 对话框保持内核无关，此处做

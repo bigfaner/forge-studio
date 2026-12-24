@@ -150,24 +150,12 @@ fn experts_custom_lifecycle_scenario() -> Scenario {
             settle_when("保存 toast 出现", |_, window, _| {
                 window.try_find(ElementId::from("notification")).is_some()
             }),
-            Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
-                assert!(
-                    experts_state(studio, cx).reports.is_empty(),
-                    "保存结果应走 toast，不落报告行"
-                );
-            })),
             Step::Snapshot("custom-created-toast"),
             select_expert("e2eexpert"),
             click("自定义专家启用开关", id("expert-toggle-e2eexpert")),
             settle_when("启用 toast 出现", |_, window, _| {
                 window.try_find(ElementId::from("notification")).is_some()
             }),
-            Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
-                assert!(
-                    experts_state(studio, cx).reports.is_empty(),
-                    "启用结果应走 toast，不落报告行"
-                );
-            })),
             Step::Snapshot("custom-toggle-toast"),
             select_expert("e2eexpert"),
             click("自定义专家编辑按钮", id("expert-edit-e2eexpert")),
@@ -187,11 +175,17 @@ fn experts_custom_lifecycle_scenario() -> Scenario {
             Step::Snapshot("custom-install-dialog"),
             click("勾选首个 Agent", id("expert-install-opt-0")),
             click("确认安装", id("expert-install-confirm")),
-            settle_when("安装报告行出现", |studio, _, cx| {
-                let state = experts_state(studio, cx);
-                !state.busy && !state.reports.is_empty() && state.reports[0].ok
+            settle_when("安装结果 toast", |_, window, _| {
+                window.try_find(ElementId::from("notification")).is_some()
             }),
-            Step::Snapshot("custom-install-report"),
+            Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
+                let state = experts_state(studio, cx);
+                assert!(
+                    !state.busy && state.install_pick.is_none(),
+                    "确认安装后对话框关闭且写径收敛"
+                );
+            })),
+            Step::Snapshot("custom-install-toast"),
         ],
     )
 }
