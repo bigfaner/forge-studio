@@ -19,6 +19,7 @@ context: ["CONVENTIONS=docs/conventions/quality-gate.md#walkthrough,docs/convent
 - 只写引用，不复制正文（分册是唯一正本，副本会陈旧）；worker 开工按 `CONVENTIONS` 读取。
 - 触发条件按任务 `tiers` 与 `scope` 判，一条任务可命中多条；无命中不写该键。
 - 新增约定小节时同步补一行触发条件，否则拆解不会带到。
+- 验收判据写了「修复 <bug id 前缀>」的卡，简报末尾必写一句「修好提交后 resolve_bug(fixed, commit_hash) 逐条回填」；卡完成而其引用的 bug 仍 open 属台账漂移，收口前逐卡对账。
 
 ## 场景索引
 
