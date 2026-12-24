@@ -43,6 +43,20 @@ pub const CHILD_BATCH: usize = 5;
 /// 左树行宽（ui-usage §4）。
 pub const TREE_RAIL_WIDTH: f32 = 224.;
 
+/// 左树拖动宽度域（ui-shape §0.4：项目树 ≥200）。
+pub const RAIL_MIN_WIDTH: f32 = 200.;
+pub const RAIL_MAX_WIDTH: f32 = 420.;
+#[derive(Clone, Copy)]
+struct RailResize;
+
+struct RailResizeGhost;
+
+impl Render for RailResizeGhost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
 /// 独立 Spec 分区在展开集合里的合成键。
 const STANDALONE_KEY: &str = "standalone";
 /// Roadmap 根列表在展开集合里的合成键。
@@ -328,6 +342,7 @@ pub struct TreeRailState {
     tree: Entity<TreeState>,
     items: Vec<TreeItem>,
     rail_width: f32,
+    manual_width: bool,
 }
 
 impl std::fmt::Debug for TreeRailState {
@@ -358,6 +373,7 @@ impl TreeRailState {
             tree,
             items: Vec::new(),
             rail_width: TREE_RAIL_WIDTH,
+            manual_width: false,
         };
         state.rebuild(cx);
         state
@@ -401,6 +417,21 @@ impl TreeRailState {
             self.rail_width = width;
             cx.notify();
         }
+    }
+
+    pub fn drag_rail_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        self.manual_width = true;
+        self.set_rail_width(width.clamp(RAIL_MIN_WIDTH, RAIL_MAX_WIDTH), cx);
+    }
+
+    #[must_use]
+    pub fn manual_width(&self) -> bool {
+        self.manual_width
+    }
+
+    #[must_use]
+    pub fn width(&self) -> f32 {
+        self.rail_width
     }
 
     fn rebuild(&mut self, cx: &mut Context<Self>) {
@@ -560,42 +591,50 @@ impl Render for TreeRailState {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let rail = cx.entity().downgrade();
-        // 读失败三态互斥：失败时整树区替换为失败行（红点 + 文案 + 重试），
-        // 空数据仍走下方树区空态文案。
-        if self.model.read_failed {
-            return v_flex()
-                .id("tree-rail")
-                .test_support()
-                .w(px(self.rail_width))
-                .h_full()
-                .flex_shrink_0()
-                .p(px(12.))
-                .bg(theme.popover)
-                .border_r_1()
-                .border_color(theme.border)
-                .child(rail_failure_row(&theme, self.on_retry.clone()))
-                .child(section_divider(&theme));
-        }
-        let overview = self.zone_overview_row(&theme, &rail);
-        let ledger = self.zone_ledger_row(&theme, &rail);
-        let roadmap = self.zone_roadmap(&theme, &rail);
-        let standalone = self.zone_standalone(&theme, &rail);
-        v_flex()
+        let mut root = v_flex()
             .id("tree-rail")
             .test_support()
+            .relative()
             .w(px(self.rail_width))
             .h_full()
             .flex_shrink_0()
             .p(px(12.))
             .bg(theme.popover)
             .border_r_1()
-            .border_color(theme.border)
-            .child(overview)
-            .child(ledger)
-            .child(section_divider(&theme))
-            .child(roadmap)
-            .child(section_divider(&theme))
-            .child(standalone)
+            .border_color(theme.border);
+        // 读失败三态互斥：失败时整树区替换为失败行（红点 + 文案 + 重试），
+        // 空数据仍走下方树区空态文案。
+        if self.model.read_failed {
+            root = root
+                .child(rail_failure_row(&theme, self.on_retry.clone()))
+                .child(section_divider(&theme));
+        } else {
+            let overview = self.zone_overview_row(&theme, &rail);
+            let ledger = self.zone_ledger_row(&theme, &rail);
+            let roadmap = self.zone_roadmap(&theme, &rail);
+            let standalone = self.zone_standalone(&theme, &rail);
+            root = root
+                .child(overview)
+                .child(ledger)
+                .child(section_divider(&theme))
+                .child(roadmap)
+                .child(section_divider(&theme))
+                .child(standalone);
+        }
+        root.child(
+            gpui_kit::component::resizable::resize_handle::<RailResize, RailResizeGhost>(
+                "rail-resize-handle",
+                gpui_kit::Axis::Horizontal,
+            )
+            .inside(gpui_kit::component::resizable::HandleEdge::Trailing)
+            .on_drag(RailResize, |_, _, _, cx| cx.new(|_| RailResizeGhost)),
+        )
+        .on_drag_move(move |event: &gpui_kit::DragMoveEvent<RailResize>, _, cx| {
+            rail.update(cx, |state, cx| {
+                state.drag_rail_width((event.event.position.x - event.bounds.left()).as_f32(), cx);
+            })
+            .ok();
+        })
     }
 }
 

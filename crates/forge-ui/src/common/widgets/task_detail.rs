@@ -1045,12 +1045,15 @@ pub fn task_dialog(card: &TaskDetailCard, links: &TaskDialogLinks, cx: &mut App)
     }
     body = body.children(sections);
 
-    Dialog::new(cx)
-        .w(px(800.))
-        .title(head)
-        .close_button(true)
-        .overlay_closable(true)
-        .child(body)
+    super::dialog::shell_dialog(
+        Dialog::new(cx)
+            .w(px(800.))
+            .title(head)
+            .close_button(true)
+            .overlay_closable(true)
+            .child(body),
+        cx,
+    )
 }
 
 /// 任务流转弹窗边装配（ui-usage §3.2 视图模型）：边表取内核 human 面

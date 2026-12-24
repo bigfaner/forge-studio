@@ -1,8 +1,25 @@
+//! 对话框壳（ui-shape §0.3，最小宽 480）：拖动与改宽机制下沉在 gpui-kit Dialog 补丁（vendor/gpui-component），本模块只负责开启一次。
+
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::{App, ClickEvent, ElementId, ParentElement as _, SharedString, Styled as _, Window};
+use gpui_kit::component::dialog::{Dialog, DialogFooter, enable_dialog_surfaces};
+use gpui_kit::{
+    App, ClickEvent, ElementId, ParentElement as _, SharedString, Styled as _, Window, px,
+};
+
+/// 对话框最小宽度（ui-shape §0.3）。
+pub const DIALOG_MIN_WIDTH: f32 = 480.;
+
+pub fn enable_shell_dialogs(cx: &mut App) {
+    enable_dialog_surfaces(cx, px(DIALOG_MIN_WIDTH));
+}
+
+#[must_use]
+pub fn shell_dialog(dialog: Dialog, cx: &mut App) -> Dialog {
+    enable_shell_dialogs(cx);
+    dialog
+}
 
 #[must_use]
 pub fn dialog_footer_buttons(
@@ -15,7 +32,6 @@ pub fn dialog_footer_buttons(
     DialogFooter::new()
         .gap_2()
         .child(
-            // 走 Cancel 动作链触发 on_cancel 后关框；直接 close_dialog 会绕过页面待定态清除。
             Button::new(cancel_id)
                 .small()
                 .label("取消")

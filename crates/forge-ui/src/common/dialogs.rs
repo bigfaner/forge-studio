@@ -728,13 +728,16 @@ pub fn doc_sequence_dialog(
             )
         });
 
-    Dialog::new(cx)
-        .w(px(1200.))
-        .max_w(px(viewport.width.as_f32() * 0.94))
-        .title(header)
-        .close_button(true)
-        .overlay_closable(true)
-        .child(body)
+    crate::common::widgets::dialog::shell_dialog(
+        Dialog::new(cx)
+            .w(px(1200.))
+            .max_w(px(viewport.width.as_f32() * 0.94))
+            .title(header)
+            .close_button(true)
+            .overlay_closable(true)
+            .child(body),
+        cx,
+    )
 }
 
 /// 单张图片块：宽度自适应、高 ≤ 80vh−190px，点击进 1:1 内滚动；解码失败落占位。
@@ -1213,12 +1216,15 @@ pub fn detail_dialog(data: &DetailDialogData, _window: &mut Window, cx: &mut App
             .enumerate()
             .map(|(ix, (title, markdown))| section_block(ix, title, markdown, cx)),
     );
-    let mut dialog = Dialog::new(cx)
-        .w(width)
-        .title(title_row)
-        .close_button(true)
-        .overlay_closable(true)
-        .child(body);
+    let mut dialog = crate::common::widgets::dialog::shell_dialog(
+        Dialog::new(cx)
+            .w(width)
+            .title(title_row)
+            .close_button(true)
+            .overlay_closable(true)
+            .child(body),
+        cx,
+    );
     if let Some(action) = &data.action {
         let on_click = Rc::clone(&action.on_click);
         // Button::on_click 只收闭包，Rc<dyn Fn> 必须经闭包转发。
@@ -1754,33 +1760,36 @@ pub fn transition_dialog(
 
     let weak_confirm = weak.clone();
     let confirm_disabled = !state.read(cx).can_confirm(cx);
-    Dialog::new(cx)
-        .w(px(460.))
-        .title(header)
-        .close_button(true)
-        .overlay_closable(true)
-        .footer(
-            DialogFooter::new()
-                .gap_2()
-                .child(
-                    Button::new("tr-cancel")
-                        .small()
-                        .label("取消")
-                        .on_click(|_, window, cx| window.close_dialog(cx)),
-                )
-                .child(
-                    Button::new("tr-confirm")
-                        .small()
-                        .primary()
-                        .label("确认切换")
-                        .disabled(confirm_disabled)
-                        .on_click(move |_, window, cx| {
-                            let _ =
-                                weak_confirm.update(cx, |dialog, cx| dialog.confirm(window, cx));
-                        }),
-                ),
-        )
-        .child(body)
+    crate::common::widgets::dialog::shell_dialog(
+        Dialog::new(cx)
+            .w(px(460.))
+            .title(header)
+            .close_button(true)
+            .overlay_closable(true)
+            .footer(
+                DialogFooter::new()
+                    .gap_2()
+                    .child(
+                        Button::new("tr-cancel")
+                            .small()
+                            .label("取消")
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("tr-confirm")
+                            .small()
+                            .primary()
+                            .label("确认切换")
+                            .disabled(confirm_disabled)
+                            .on_click(move |_, window, cx| {
+                                let _ = weak_confirm
+                                    .update(cx, |dialog, cx| dialog.confirm(window, cx));
+                            }),
+                    ),
+            )
+            .child(body),
+        cx,
+    )
 }
 
 /// 状态 pill 语义自持：待修复红 / 已修复绿 / 无法复现琥珀 / 已关闭灰（§1.2）。

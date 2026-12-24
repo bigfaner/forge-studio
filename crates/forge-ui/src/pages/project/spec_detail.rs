@@ -19,11 +19,13 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter,
-    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity, Window, div, px,
+    AnyElement, App, AppContext as _, Axis, ClickEvent, Context, DragMoveEvent, ElementId, Entity,
+    EventEmitter, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity,
+    Window, div, px,
 };
 
 use crate::Studio;
@@ -85,8 +87,22 @@ use views::view_body;
 /// 右栏宽（ui-usage §3 三栏 224 / 1fr / 310）。
 const INSPECTOR_WIDTH: f32 = 310.;
 
+/// 右栏左缘拖动载荷（宽度归属 Studio）。
+#[derive(Clone, Copy)]
+struct InspectorResize;
+
+struct InspectorResizeGhost;
+
+impl Render for InspectorResizeGhost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
 pub struct SpecDetailPage {
     rail: Option<WeakEntity<TreeRailState>>,
+    /// 壳层实体：右栏宽度读面（Studio 持有，跨页保持）。
+    studio: WeakEntity<Studio>,
     project_key: String,
     reader: SharedReader,
     /// 规格写缝（组合根）：页头两按钮的 TransitionDialog 确认落点。
@@ -593,19 +609,48 @@ impl Render for SpecDetailPage {
                     })),
             );
 
-        let inspector = div()
-            .id("sd-inspector")
+        let inspector_width = self
+            .studio
+            .upgrade()
+            .map_or(INSPECTOR_WIDTH, |studio| studio.read(cx).inspector_width());
+        let inspector_studio = self.studio.clone();
+        let inspector_scroll = div()
+            .id("sd-inspector-scroll")
             .test_support()
-            .w(px(INSPECTOR_WIDTH))
-            .flex_shrink_0()
             .h_full()
             .overflow_y_scroll() // ast-grep-ignore: forge-ui-no-overflow-scroll-y
-            .bg(theme.popover)
-            .border_l_1()
-            .border_color(theme.border)
             .children(
                 card.as_ref()
                     .map(|card| inspector_body(cx, &page, card, &doc_rows, &doc_collapsed)),
+            );
+        let inspector = div()
+            .id("sd-inspector")
+            .test_support()
+            .relative()
+            .w(px(inspector_width))
+            .flex_shrink_0()
+            .h_full()
+            .bg(theme.popover)
+            .border_l_1()
+            .border_color(theme.border)
+            .child(inspector_scroll)
+            .child(
+                resize_handle::<InspectorResize, InspectorResizeGhost>(
+                    "sd-inspector-resize",
+                    Axis::Horizontal,
+                )
+                .inside(HandleEdge::Leading)
+                .on_drag(InspectorResize, |_, _, _, cx| {
+                    cx.new(|_| InspectorResizeGhost)
+                }),
+            )
+            .on_drag_move(
+                move |event: &DragMoveEvent<InspectorResize>, _, cx: &mut App| {
+                    let width = (event.bounds.right() - event.event.position.x).as_f32();
+                    inspector_studio
+                        .update(cx, |studio, cx| studio.drag_inspector_width(width, cx))
+                        .ok();
+                },
             );
 
         let rail_element = self.rail.clone().and_then(|rail| rail.upgrade());
@@ -639,10 +684,12 @@ pub fn build(
         Some(NavTarget::SpecDetail { slug, view }) => (Some(slug.clone()), *view),
         _ => (None, SpecView::AcLink),
     };
+    let studio = cx.entity().downgrade();
     cx.new(|cx| {
         let rail = seed.rail.clone();
         let mut page = SpecDetailPage {
             rail,
+            studio,
             project_key,
             reader,
             write,

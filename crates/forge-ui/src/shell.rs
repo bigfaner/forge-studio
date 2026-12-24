@@ -51,6 +51,12 @@ pub const SIDEBAR_DEFAULT_WIDTH: f32 = 168.;
 pub const SIDEBAR_MIN_WIDTH: f32 = 54.;
 pub const SIDEBAR_MAX_WIDTH: f32 = 320.;
 pub const SIDEBAR_COLLAPSED_WIDTH: f32 = 48.;
+/// 右栏默认宽（ui-shape §0.4 核对：既有固定宽 310，Goal 10 起可拖）。
+pub const INSPECTOR_DEFAULT_WIDTH: f32 = 310.;
+/// 右栏拖动最小宽（ui-shape §0.4：≥260）。
+pub const INSPECTOR_MIN_WIDTH: f32 = 260.;
+/// 右栏拖动上限：主区至少留出画布宽度。
+pub const INSPECTOR_MAX_WIDTH: f32 = 520.;
 pub const TOP_BAR_HEIGHT: f32 = 42.;
 pub const STATUS_BAR_HEIGHT: f32 = 24.;
 /// 折叠图标钮边长（ui-usage §1：.nav-btn 36×36）。
@@ -124,6 +130,8 @@ pub struct Studio {
     nav_collapsed: bool,
     sidebar_width: f32,
     resizing: Option<(Pixels, Pixels)>,
+    /// 右栏信息栏宽：Studio 持有，跨页保持。
+    inspector_width: f32,
     pending_seed: Option<(PageId, PageSeed)>,
     project_key: Option<String>,
     projects: Vec<ProjectRow>,
@@ -148,6 +156,7 @@ impl std::fmt::Debug for Studio {
             .field("current", &self.current)
             .field("nav_collapsed", &self.nav_collapsed)
             .field("sidebar_width", &self.sidebar_width)
+            .field("inspector_width", &self.inspector_width)
             .field("resizing", &self.resizing)
             .field("nav_stack", &self.nav_stack)
             .field("pending_seed", &self.pending_seed)
@@ -210,6 +219,8 @@ impl Studio {
         cx.set_global(FolderOpenerHandle(system_folder_opener(Arc::new(
             forge_infra::ports::SystemRunner,
         ))));
+        // 应用装配点开启对话框拖动/改宽（所有对话框自动继承，common/widgets/dialog.rs）。
+        crate::common::widgets::dialog::enable_shell_dialogs(cx);
         let mut studio = Self {
             current: PAGES[0].meta.id,
             nav_stack: Vec::new(),
@@ -218,6 +229,7 @@ impl Studio {
             nav_collapsed: false,
             sidebar_width: SIDEBAR_DEFAULT_WIDTH,
             resizing: None,
+            inspector_width: INSPECTOR_DEFAULT_WIDTH,
             pending_seed: None,
             project_key: None,
             projects: Vec::new(),
@@ -469,6 +481,21 @@ impl Studio {
         }
     }
 
+    /// 右栏信息栏当前宽（Studio 持有，跨页保持）。
+    #[must_use]
+    pub fn inspector_width(&self) -> f32 {
+        self.inspector_width
+    }
+
+    /// 右栏左缘拖宽：钳 [INSPECTOR_MIN_WIDTH, INSPECTOR_MAX_WIDTH]。
+    pub fn drag_inspector_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        let clamped = width.clamp(INSPECTOR_MIN_WIDTH, INSPECTOR_MAX_WIDTH);
+        if (self.inspector_width - clamped).abs() > f32::EPSILON {
+            self.inspector_width = clamped;
+            cx.notify();
+        }
+    }
+
     #[must_use]
     pub fn page_view(&self, page: PageId) -> Option<AnyView> {
         self.views.get(&page).cloned()
@@ -547,10 +574,10 @@ impl Studio {
         mount.view
     }
 
+    /// 拖右缘改宽：收起态（48px）越过展开阈值（SIDEBAR_MIN_WIDTH）即拉宽
+    /// 展开并显示菜单文字，拖回阈值之下回收起（裁决 20）。
+    /// 收起时起点是 48 宽（getter），展开后沿用 apply_sidebar_width 既有钳制。
     fn drag_sidebar_width(&mut self, dragged: f32) {
-        if self.nav_collapsed {
-            return;
-        }
         let layout = apply_sidebar_width(dragged);
         self.sidebar_width = layout.width;
         self.nav_collapsed = layout.collapsed;
@@ -1369,7 +1396,8 @@ impl Render for Studio {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|studio, event: &MouseDownEvent, _, _| {
-                    studio.resizing = Some((event.position.x, px(studio.sidebar_width)));
+                    // 收起态起点取实际宽 48，拖动越过展开阈值即拉宽展开。
+                    studio.resizing = Some((event.position.x, px(studio.sidebar_width())));
                 }),
             )
             .on_mouse_up(
@@ -1436,6 +1464,7 @@ mod tests {
             nav_collapsed: false,
             sidebar_width: SIDEBAR_DEFAULT_WIDTH,
             resizing: None,
+            inspector_width: INSPECTOR_DEFAULT_WIDTH,
             pending_seed: None,
             project_key: None,
             projects: Vec::new(),
@@ -1640,13 +1669,18 @@ mod tests {
     }
 
     #[test]
-    fn dragging_below_threshold_collapses_without_dragging_wider_afterwards() {
+    fn dragging_below_threshold_collapses_and_past_threshold_expands() {
         let mut studio = studio();
         studio.sidebar_width = 240.;
         studio.drag_sidebar_width(SIDEBAR_MIN_WIDTH - 0.1);
         assert!(studio.nav_collapsed);
         assert_eq!(studio.sidebar_width, SIDEBAR_COLLAPSED_WIDTH);
+        // 收起态拖右缘越过展开阈值：拉宽展开。
         studio.drag_sidebar_width(200.);
+        assert!(!studio.nav_collapsed);
+        assert_eq!(studio.sidebar_width, 200.);
+        // 阈值之下拖回：回收起。
+        studio.drag_sidebar_width(SIDEBAR_COLLAPSED_WIDTH + 2.);
         assert!(studio.nav_collapsed);
         assert_eq!(studio.sidebar_width, SIDEBAR_COLLAPSED_WIDTH);
     }

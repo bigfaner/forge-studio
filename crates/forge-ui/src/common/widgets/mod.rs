@@ -3,7 +3,7 @@ mod clipboard;
 mod crumbs_bar;
 mod description;
 mod detail;
-mod dialog;
+pub mod dialog;
 mod empty;
 mod entry;
 mod file;

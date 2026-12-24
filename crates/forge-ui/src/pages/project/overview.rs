@@ -19,16 +19,17 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::progress::Progress;
+use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, ElementId, Entity, EventEmitter,
-    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    WeakEntity, Window, div, px,
+    AnyElement, App, AppContext as _, Axis, Bounds, ClickEvent, Context, DragMoveEvent, ElementId,
+    Entity, EventEmitter, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, WeakEntity, Window, div, px,
 };
 
 use forge_dispatch::studio_read::{AttemptRow, SpecCard, WORKER_SLOT_CAPACITY, WorkerCard};
@@ -69,6 +70,18 @@ use gpui_kit::base::text::TextViewState;
 const NARROW_BREAKPOINT: f32 = 1120.;
 const RAIL_NARROW_WIDTH: f32 = 200.;
 const INSPECTOR_WIDTH: f32 = 310.;
+
+/// 右栏左缘拖动载荷（宽度归属 Studio）。
+#[derive(Clone, Copy)]
+struct InspectorResize;
+
+struct InspectorResizeGhost;
+
+impl Render for InspectorResizeGhost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
 /// 进行中列表每页行数（AC：列表分页每页 10）。
 const ACTIVE_PAGE_SIZE: u64 = 10;
 
@@ -438,6 +451,8 @@ impl DecisionWriteJob {
 pub struct OverviewPage {
     /// 壳层左树实体（seed 接线）：只渲染与收窄，不自建不装配模型。
     rail: Option<WeakEntity<TreeRailState>>,
+    /// 壳层实体：右栏宽度读面（Studio 持有，跨页保持）；测试装配可缺省。
+    studio: Option<WeakEntity<Studio>>,
     project_key: String,
     project_name: Option<String>,
     /// 读模型经构造注入（studio-read-faces 4.6）：由壳组合根传入 SharedReader。
@@ -2560,15 +2575,17 @@ impl Render for OverviewPage {
             .get()
             .is_some_and(|width| width < NARROW_BREAKPOINT);
         if let Some(rail) = self.rail.clone().and_then(|rail| rail.upgrade()) {
+            // 用户拖定宽度后响应式收窄让位（宽度随 Studio 实体跨页保持）。
+            let manual = rail.read(cx).manual_width();
             rail.update(cx, |rail, cx| {
-                rail.set_rail_width(
-                    if narrow {
-                        RAIL_NARROW_WIDTH
-                    } else {
-                        TREE_RAIL_WIDTH
-                    },
-                    cx,
-                );
+                let width = if manual {
+                    rail.width()
+                } else if narrow {
+                    RAIL_NARROW_WIDTH
+                } else {
+                    TREE_RAIL_WIDTH
+                };
+                rail.set_rail_width(width, cx);
             });
         }
         let rail_element = self.rail.clone().and_then(|rail| rail.upgrade());
@@ -2636,21 +2653,57 @@ impl Render for OverviewPage {
                 self.config.as_ref(),
             ),
         };
-        let inspector = div()
-            .id("ov-inspector")
-            .test_support()
-            .w(px(INSPECTOR_WIDTH))
-            .flex_shrink_0()
+        let inspector_width = self
+            .studio
+            .clone()
+            .and_then(|studio| studio.upgrade())
+            .map_or(INSPECTOR_WIDTH, |studio| studio.read(cx).inspector_width());
+        let inspector_studio = self.studio.clone();
+        // 右栏外层不滚动（拖宽手柄贴左缘，不随内容滚动），
+        // 内层滚动容器承接既有滚动语义。
+        let inspector_scroll = div()
+            .id("ov-inspector-scroll")
             .h_full()
             .flex_col()
             .overflow_y_scroll() // ast-grep-ignore: forge-ui-no-overflow-scroll-y
             .track_scroll(&self.inspector_scroll)
             .vertical_scrollbar(&self.inspector_scroll)
+            .child(inspector_content);
+        let inspector = div()
+            .id("ov-inspector")
+            .test_support()
+            .relative()
+            .w(px(inspector_width))
+            .flex_shrink_0()
+            .h_full()
             .bg(theme.popover)
             .border_l_1()
             .border_color(border)
             .p(px(12.))
-            .child(inspector_content);
+            .child(inspector_scroll)
+            .child(
+                // 右栏左缘分隔线拖宽：Studio 持有宽度，跨页保持。
+                resize_handle::<InspectorResize, InspectorResizeGhost>(
+                    "ov-inspector-resize",
+                    Axis::Horizontal,
+                )
+                .inside(HandleEdge::Leading)
+                .on_drag(InspectorResize, |_, _, _, cx| {
+                    cx.new(|_| InspectorResizeGhost)
+                }),
+            )
+            .on_drag_move(
+                move |event: &DragMoveEvent<InspectorResize>, _, cx: &mut App| {
+                    // 指针贴左缘：宽度 = 右缘固定 − 指针 x（向左拖加宽）。
+                    let Some(studio) = inspector_studio.clone() else {
+                        return;
+                    };
+                    let width = (event.bounds.right() - event.event.position.x).as_f32();
+                    studio
+                        .update(cx, |studio, cx| studio.drag_inspector_width(width, cx))
+                        .ok();
+                },
+            );
 
         h_flex()
             .flex_1()
@@ -2668,6 +2721,10 @@ impl EventEmitter<NavEvent> for OverviewPage {}
 
 impl EventEmitter<ShellStatus> for OverviewPage {}
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "挂载装配：读缝注入与一次性重装配链同处一函数，拆分会割裂装配次序"
+)]
 pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entity<OverviewPage> {
     let project_key = seed.project_key.clone().unwrap_or_default();
     let reader = Arc::clone(&cx.global::<StudioReaderHandle>().0);
@@ -2682,6 +2739,7 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
     let read_source: Arc<dyn OverviewReadSource> =
         Arc::new(KernelOverview::new(Arc::clone(&reader)));
     let rail = seed.rail.clone();
+    let studio = Some(cx.entity().downgrade());
     cx.new(|cx| {
         let overview_weak: WeakEntity<OverviewPage> = cx.entity().downgrade();
         let load_key = project_key.clone();
@@ -2721,6 +2779,7 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
         .detach();
         OverviewPage {
             rail,
+            studio,
             project_key,
             project_name: seed.project_name.clone(),
             reader,
@@ -3039,6 +3098,7 @@ mod tests {
         ));
         OverviewPage {
             rail: None,
+            studio: None,
             project_key: "proj".to_owned(),
             project_name: None,
             reader: Arc::clone(&reader),
