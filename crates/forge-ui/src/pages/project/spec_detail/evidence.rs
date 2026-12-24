@@ -49,10 +49,11 @@ impl SpecDetailPage {
 /// AC 证据视图（ui-usage §3.2）：按 Goal 分块，块头 `G{n} · 标题` + 绿 pill
 /// `n/m AC`；每条 AC 一行（状态点 + AC-x.y 等宽 + 文案），下方按任务分组多行
 /// `.ac-ev`（任务 pill 可点 → 流转弹窗 + 提交哈希 + gate + 证据 chip + 欠账）；
-/// 不渲染「检视」。
+/// 不渲染「检视」。`expanded_sources` = 已展开源码组的行键（渲染期读旁路实体）。
 pub(super) fn evidence_body(
     cx: &App,
     page: &WeakEntity<SpecDetailPage>,
+    expanded_sources: &Entity<std::collections::HashSet<String>>,
     card: Option<&SpecDetailCard>,
 ) -> AnyElement {
     let Some(card) = card else {
@@ -62,7 +63,7 @@ pub(super) fn evidence_body(
         .goals
         .iter()
         .enumerate()
-        .map(|(goal_index, goal)| goal_block(cx, page, goal_index, goal, card))
+        .map(|(goal_index, goal)| goal_block(cx, page, expanded_sources, goal_index, goal, card))
         .collect();
     v_flex()
         .id("sd-view-evidence")
@@ -80,6 +81,7 @@ pub(super) fn evidence_body(
 fn goal_block(
     cx: &App,
     page: &WeakEntity<SpecDetailPage>,
+    expanded_sources: &Entity<std::collections::HashSet<String>>,
     goal_index: usize,
     goal: &GoalNode,
     card: &SpecDetailCard,
@@ -116,12 +118,9 @@ fn goal_block(
                     format!("{met}/{total} AC"),
                 )),
         )
-        .children(
-            goal.acs
-                .iter()
-                .enumerate()
-                .map(|(ac_index, ac)| ac_block(cx, page, goal_index, ac_index, ac, card)),
-        )
+        .children(goal.acs.iter().enumerate().map(|(ac_index, ac)| {
+            ac_block(cx, page, expanded_sources, goal_index, ac_index, ac, card)
+        }))
         .into_any_element()
 }
 
@@ -129,6 +128,7 @@ fn goal_block(
 fn ac_block(
     cx: &App,
     page: &WeakEntity<SpecDetailPage>,
+    expanded_sources: &Entity<std::collections::HashSet<String>>,
     goal_index: usize,
     ac_index: usize,
     ac: &AcEvidence,
@@ -145,7 +145,15 @@ fn ac_block(
                 .iter()
                 .find(|task| task.id == reference.task_id)
                 .map(|task| {
-                    evidence_row(cx, page, goal_index, ac_index, task_index, reference, task)
+                    evidence_row(
+                        cx,
+                        page,
+                        expanded_sources,
+                        (goal_index, ac_index),
+                        task_index,
+                        reference,
+                        task,
+                    )
                 })
         })
         .collect();
@@ -219,12 +227,13 @@ fn ac_block(
 fn evidence_row(
     cx: &App,
     page: &WeakEntity<SpecDetailPage>,
-    goal_index: usize,
-    ac_index: usize,
+    expanded_sources: &Entity<std::collections::HashSet<String>>,
+    ac_pos: (usize, usize),
     task_index: usize,
     reference: &AcTaskRef,
     task: &TaskCard,
 ) -> AnyElement {
+    let (goal_index, ac_index) = ac_pos;
     let row_key = format!("{goal_index}-{ac_index}-{task_index}");
     let page_click = page.clone();
     let task_id = task.id.clone();
@@ -280,37 +289,36 @@ fn evidence_row(
                 text,
             ));
     }
-    if !reference.artifacts.is_empty() {
+    let ordered = ordered_artifacts(&reference.artifacts);
+    let split = split_at_source(&ordered);
+    if !ordered.is_empty() {
         row = row.child(row_label(cx, format!("sd-ev-lbl-ev-{row_key}"), "证据"));
     }
-    for (artifact_index, artifact) in reference.artifacts.iter().enumerate() {
-        let page_click = page.clone();
-        let artifact_owned = artifact.clone();
-        let (goal_index, ac_index) = (goal_index, ac_index);
-        row = row.child(
-            Button::new(SharedString::from(format!(
-                "sd-ev-chip-{row_key}-{artifact_index}"
-            )))
-            .xsmall()
-            .ghost()
-            .child(chip_file(
-                cx,
-                Path::new(artifact)
-                    .file_name()
-                    .map_or_else(
-                        || artifact.to_owned(),
-                        |name| name.to_string_lossy().into_owned(),
-                    )
-                    .as_str(),
-            ))
-            .on_click(move |_, window, cx| {
-                page_click
-                    .update(cx, |page: &mut SpecDetailPage, cx| {
-                        page.open_evidence_docs(goal_index, ac_index, &artifact_owned, window, cx);
-                    })
-                    .ok();
-            }),
-        );
+    for (artifact_index, artifact) in ordered[..split].iter().copied().enumerate() {
+        row = row.child(artifact_chip_button(
+            cx,
+            page,
+            ac_pos,
+            &row_key,
+            artifact_index,
+            artifact,
+        ));
+    }
+    let source_count = ordered.len() - split;
+    if source_count > 0 {
+        row = row.child(source_toggle_button(cx, page, &row_key, source_count));
+        if expanded_sources.read(cx).contains(&row_key) {
+            for (source_index, artifact) in ordered[split..].iter().copied().enumerate() {
+                row = row.child(artifact_chip_button(
+                    cx,
+                    page,
+                    ac_pos,
+                    &row_key,
+                    split + source_index,
+                    artifact,
+                ));
+            }
+        }
     }
     if let Some(debt) = reference.debt.as_deref().filter(|debt| !debt.is_empty()) {
         row = row.child(named_pill(
@@ -323,6 +331,56 @@ fn evidence_row(
     row.into_any_element()
 }
 
+/// 证据 chip 按钮：点击 → 文档序列弹窗，序列从点中项开始。
+fn artifact_chip_button(
+    cx: &App,
+    page: &WeakEntity<SpecDetailPage>,
+    ac_pos: (usize, usize),
+    row_key: &str,
+    chip_index: usize,
+    artifact: &str,
+) -> AnyElement {
+    let page_click = page.clone();
+    let artifact_owned = artifact.to_owned();
+    Button::new(SharedString::from(format!(
+        "sd-ev-chip-{row_key}-{chip_index}"
+    )))
+    .xsmall()
+    .ghost()
+    .child(chip_file(cx, file_label_of(artifact)))
+    .on_click(move |_, window, cx| {
+        page_click
+            .update(cx, |page: &mut SpecDetailPage, cx| {
+                page.open_evidence_docs(ac_pos.0, ac_pos.1, &artifact_owned, window, cx);
+            })
+            .ok();
+    })
+    .into_any_element()
+}
+
+/// 源码组折叠开关：标题计数，点击展开/收起（源码组默认折叠）。
+fn source_toggle_button(
+    cx: &App,
+    page: &WeakEntity<SpecDetailPage>,
+    row_key: &str,
+    source_count: usize,
+) -> AnyElement {
+    let row_key_owned = row_key.to_owned();
+    let page_toggle = page.clone();
+    Button::new(SharedString::from(format!("sd-ev-src-toggle-{row_key}")))
+        .xsmall()
+        .ghost()
+        .child(chip_file(cx, format!("源码 {source_count}")))
+        .on_click(move |_, _, cx| {
+            page_toggle
+                .update(cx, |page: &mut SpecDetailPage, cx| {
+                    page.toggle_source(&row_key_owned.clone(), cx);
+                })
+                .ok();
+        })
+        .into_any_element()
+}
+
 /// 证据行元素身份标签（ui-usage §8.2 定稿文案）：中性小字，置于元素左侧。
 fn row_label(cx: &App, id: String, text: &'static str) -> impl IntoElement {
     div()
@@ -333,4 +391,58 @@ fn row_label(cx: &App, id: String, text: &'static str) -> impl IntoElement {
         .text_size(px(12.))
         .text_color(cx.theme().secondary_foreground)
         .child(text)
+}
+
+/// 产物路径 → chip 文本（取文件名，取不到回退原路径）。
+#[must_use]
+fn file_label_of(artifact: &str) -> String {
+    Path::new(artifact).file_name().map_or_else(
+        || artifact.to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+/// 证据产物分组（chip 排序口径）：图片 → 日志/文档 → 源码。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ArtifactGroup {
+    Image,
+    LogDoc,
+    Source,
+}
+
+/// 按扩展名分组：图片扩展名走 `chip_file` 同一判定；`.log` / `.md` 为日志/文档，其余算源码。
+#[must_use]
+fn artifact_group(artifact: &str) -> ArtifactGroup {
+    if crate::common::widgets::is_image_artifact(artifact) {
+        return ArtifactGroup::Image;
+    }
+    let source_or_doc = Path::new(artifact)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("log") || ext.eq_ignore_ascii_case("md"));
+    if source_or_doc {
+        ArtifactGroup::LogDoc
+    } else {
+        ArtifactGroup::Source
+    }
+}
+
+/// 源码组起点：首个源码产物的下标（无源码组时 = 全长）。
+#[must_use]
+fn split_at_source(ordered: &[&str]) -> usize {
+    ordered
+        .iter()
+        .position(|artifact| artifact_group(artifact) == ArtifactGroup::Source)
+        .unwrap_or(ordered.len())
+}
+
+/// 证据 chip 展示序：图片 → 日志/文档 → 源码（同组内保持读面原序，稳定排序）。
+#[must_use]
+pub(super) fn ordered_artifacts(artifacts: &[String]) -> Vec<&str> {
+    let mut ordered: Vec<(&str, ArtifactGroup)> = artifacts
+        .iter()
+        .map(|artifact| (artifact.as_str(), artifact_group(artifact)))
+        .collect();
+    ordered.sort_by_key(|(_, group)| *group);
+    ordered.into_iter().map(|(artifact, _)| artifact).collect()
 }

@@ -2444,18 +2444,37 @@ fn empty_row(cx: &App, id: &'static str, text: &str) -> AnyElement {
 /// 元信息「裁决项 {key} · 标题」经 related 芯片随行；
 /// 读失败按 `DocReadFailure` 分类落占位文案（文档未找到 / 编码不支持 / 读取被拒）。
 fn doc_file_of(root: &Path, rel: &str, related: &SharedString) -> DocFile {
-    let (name, path, markdown, size) = docs::read_doc_file(root, rel)
+    if is_image_path(rel) {
+        // 图片产物不走文本解码：绝对路径图片引用内嵌显示，元数据取文件信息。
+        let path = docs::doc_path_of(root, rel);
+        let name = path
+            .file_name()
+            .map_or_else(
+                || rel.to_owned(),
+                |name| name.to_string_lossy().into_owned(),
+            )
+            .clone();
+        let markdown = format!("![{name}]({})", path.display());
+        let updated = docs::doc_updated_label(&path).unwrap_or_else(|| "—".to_owned());
+        let size = docs::doc_size_label(&path);
+        return DocFile {
+            name: SharedString::from(name),
+            path,
+            markdown: SharedString::from(markdown),
+            kind: SharedString::from("图片"),
+            updated: SharedString::from(updated),
+            size: SharedString::from(size),
+            related: vec![related.clone()],
+        };
+    }
+    let (name, path, markdown, size, updated) = docs::read_doc_file(root, rel)
         .unwrap_or_else(|failure| docs::doc_failure_parts(root, rel, failure));
     DocFile {
         name: SharedString::from(name),
         path,
         markdown: SharedString::from(markdown),
-        kind: SharedString::from(if is_image_path(rel) {
-            "图片"
-        } else {
-            "文档"
-        }),
-        updated: SharedString::from("—"),
+        kind: SharedString::from("文档"),
+        updated: SharedString::from(updated.unwrap_or_else(|| "—".to_owned())),
         size: SharedString::from(size),
         related: vec![related.clone()],
     }

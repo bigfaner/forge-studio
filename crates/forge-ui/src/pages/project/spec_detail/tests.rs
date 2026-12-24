@@ -165,6 +165,29 @@ fn evidence_sequence_unions_all_task_artifacts_in_order() {
 }
 
 #[test]
+fn evidence_chips_order_images_then_logs_then_source() {
+    let mixed = [
+        "src/main.rs".to_owned(),
+        "evidence/run.log".to_owned(),
+        "evidence/shot.png".to_owned(),
+        "design.md".to_owned(),
+        "evidence/other.png".to_owned(),
+    ];
+    let ordered = evidence::ordered_artifacts(&mixed);
+    assert_eq!(
+        ordered,
+        vec![
+            "evidence/shot.png",
+            "evidence/other.png",
+            "evidence/run.log",
+            "design.md",
+            "src/main.rs",
+        ],
+        "chip 展示序 = 图片 → 日志/文档 → 源码，同组内保持读面原序（d87e4af5）"
+    );
+}
+
+#[test]
 fn evidence_doc_files_carry_ac_and_task_related_meta() {
     let (_, related) = evidence_doc_files(Path::new("."), &card(), 0, 0);
     assert_eq!(

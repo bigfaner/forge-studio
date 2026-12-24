@@ -1479,6 +1479,8 @@ fn build_evidence_fixture(slug: &str, prefix: &str) {
     std::fs::create_dir_all(&evidence_dir).expect("建证据目录");
     let run_log: &'static str = Box::leak(format!("evidence/{prefix}-run.log").into_boxed_str());
     let shot_png: &'static str = Box::leak(format!("evidence/{prefix}-shot.png").into_boxed_str());
+    // 源码组夹具（折叠断言）：只挂 EV_SLUG 甲任务产物，不影响 doc 场景序列。
+    let src_rs: &'static str = Box::leak(format!("src/{prefix}-lib.rs").into_boxed_str());
     // 欠账申报的旅程规格路径：须以 .spec.ts 结尾、含容器 slug 段、在检出根下存在。
     let debt_spec: &'static str = Box::leak(
         format!("tests/journey/{slug}/spec-detail.spec.ts").into_boxed_str(),
@@ -1509,6 +1511,13 @@ fn build_evidence_fixture(slug: &str, prefix: &str) {
         b"PNG-FIXTURE",
     )
     .expect("写证据截图");
+    // 源码组夹具落盘（submit 门校验 evidence artifacts 在盘）。
+    std::fs::create_dir_all(home.join("project").join("src")).expect("建 src 目录");
+    std::fs::write(
+        home.join("project").join(src_rs),
+        format!("// {prefix} 源码组夹具\n"),
+    )
+    .expect("写证据源码");
     let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
     let specs = SpecService::from_shared(Arc::clone(&conn));
     let writer = FsDocWriter {
@@ -1631,8 +1640,11 @@ fn build_evidence_fixture(slug: &str, prefix: &str) {
             },
         )
         .unwrap_or_else(|error| panic!("领取证据任务甲失败：{error}"));
-        let artifacts: &'static [&'static str] =
-            Box::leak(vec![run_log, shot_png].into_boxed_slice());
+        let artifacts: &'static [&'static str] = if prefix == "sd-e" {
+            Box::leak(vec![run_log, shot_png, src_rs].into_boxed_slice())
+        } else {
+            Box::leak(vec![run_log, shot_png].into_boxed_slice())
+        };
         submit(
             &mut guard,
             &WallClock,
@@ -1742,6 +1754,10 @@ fn enter_evidence_view(slug: &str) -> Vec<Step> {
 /// detail-evidence 场景（1600 宽取证）：Goal 分块、AC 行状态点（达标绿 /
 /// 未达琥珀像素探针）、按任务分组多行 pill 齐在场（任务 pill / 提交哈希 /
 /// gate / 证据 chip / 欠账），「检视」try_find None。
+#[expect(
+    clippy::too_many_lines,
+    reason = "分块断言 / 状态点像素探针 / 分组行齐备 / 源码组折叠往返一场景走完，拆分会散落同一证据面口径"
+)]
 fn evidence_scenario() -> Scenario {
     let mut steps = vec![fixture_act("生产写径构造 AC 证据夹具", &[], || {
         build_evidence_fixture(EV_SLUG, "sd-e");
@@ -1778,6 +1794,8 @@ fn evidence_scenario() -> Scenario {
         Step::ExpectState(expect_vcenter_aligned("sd-ev-num-0-0", "sd-ev-text-0-0", 2.)),
         Step::ExpectState(Box::new(|_, window, _| {
             // 任务分组两行（甲 / 乙）：任务 pill、提交哈希、gate、证据 chip、欠账。
+            // chip 排序后甲行 chip-0 = 截图（图片组在前）、chip-1 = 日志；
+            // 源码组默认折叠 → 只有「源码 1」开关，源码 chip 不在场。
             for id in [
                 "sd-ev-row-0-0-0",
                 "sd-ev-row-0-0-1",
@@ -1796,6 +1814,19 @@ fn evidence_scenario() -> Scenario {
                     .unwrap_or_else(|| panic!("证据行元素 {id} 应在场"));
                 assert!(element.visible(), "证据行元素 {id} 应可见");
             }
+            let toggle = window
+                .try_find(eid("sd-ev-src-toggle-0-0-0"))
+                .unwrap_or_else(|| {
+                    let chip2 = window.try_find(eid("sd-ev-chip-0-0-0-2")).map(|e| e.bounds());
+                    let chip1 = window.try_find(eid("sd-ev-chip-0-0-0-1")).map(|e| e.bounds());
+                    println!("[ev-debug] chip1={chip1:?} chip2={chip2:?} toggle 缺席");
+                    panic!("源码组折叠开关应在场")
+                });
+            assert!(toggle.visible(), "源码组折叠开关应可见");
+            assert!(
+                window.try_find(eid("sd-ev-chip-0-0-0-2")).is_none(),
+                "源码组默认折叠：源码 chip 不应直接在场"
+            );
             // ui-usage §8：四类元素标签——甲行（含产物）四类齐备，乙行（无产物）
             // 无「证据」标签；标签文本经快照 aria label 断言。
             let label_of = |id: &str| -> String {
@@ -1825,6 +1856,20 @@ fn evidence_scenario() -> Scenario {
                 "证据视图不显示「检视」"
             );
         })),
+        click("展开源码组", by("sd-ev-src-toggle-0-0-0")),
+        Step::ExpectState(Box::new(|_, window, _| {
+            let source_chip = window
+                .try_find(eid("sd-ev-chip-0-0-0-2"))
+                .expect("展开后源码 chip 应在场");
+            assert!(source_chip.visible(), "展开后源码 chip 应可见");
+        })),
+        click("收起源码组（恢复折叠默认态）", by("sd-ev-src-toggle-0-0-0")),
+        Step::ExpectState(Box::new(|_, window, _| {
+            assert!(
+                window.try_find(eid("sd-ev-chip-0-0-0-2")).is_none(),
+                "收起后源码 chip 退场"
+            );
+        })),
         Step::Act {
             describe: "像素探针：AC 状态点（判据一达标绿 / 判据二未达琥珀）",
             action: Box::new(|_, window, cx| {
@@ -1847,13 +1892,17 @@ fn evidence_scenario() -> Scenario {
 /// detail-evidence-doc 场景（1600 宽取证）：证据 chip 点击 → 文档序列弹窗，
 /// 序列 = 判据一全部任务产物并集（2 条），从点中项开始；左箭头翻回首页。
 fn evidence_doc_scenario() -> Scenario {
-    let mut steps = vec![fixture_act("生产写径构造证据文档夹具", &[EV_SLUG], || {
+    let mut steps = vec![fixture_act("生产写径构造证据文档夹具", &[EV_SLUG, EV_DOC_SLUG], || {
+        // EV_SLUG 先行懒播种（幂等）：enter_evidence_view 需要其左树行；
+        // 单跑本场景时不依赖 detail-evidence 先行的磁盘状态。
+        build_evidence_fixture(EV_SLUG, "sd-e");
         build_evidence_fixture(EV_DOC_SLUG, "sd-f");
     })];
     steps.extend(enter_evidence_view(EV_SLUG));
     steps.extend([
-        // 先点截图 chip：序列从点中项开始（起始页 = 1），验证起始序随点击项。
-        click("证据 chip：甲行截图", by("sd-ev-chip-0-0-0-1")),
+        // 先点截图 chip：序列从点中项开始（起始页 = 1），验证起始序随点击项；
+        // 排序后 chip-0 = 截图（图片组在前）。
+        click("证据 chip：甲行截图", by("sd-ev-chip-0-0-0-0")),
         Step::Settle {
             describe: "文档序列弹窗入场（doc-body 在场 + 页面序列状态就绪）",
             until: Box::new(|studio, window, cx| {
@@ -1865,16 +1914,16 @@ fn evidence_doc_scenario() -> Scenario {
             let page = page_of(studio);
             assert_eq!(
                 page.read(cx).evidence_doc_view(cx),
-                Some((2, 1)),
-                "序列 = 判据一全部任务产物并集（2 条），从点中项（截图）开始"
+                Some((3, 1)),
+                "序列 = 判据一全部任务产物并集（3 条：日志+截图+源码），从点中项（截图）开始"
             );
         })),
         Step::Snapshot("detail-evidence-doc"),
         click("左箭头回到第 1 条", by("doc-arrow-prev")),
         Step::Settle {
-            describe: "底部 chip 直达收敛回首页",
+            describe: "左箭头翻页收敛回首页",
             until: Box::new(|studio, _, cx| {
-                page_of(studio).read(cx).evidence_doc_view(cx) == Some((2, 0))
+                page_of(studio).read(cx).evidence_doc_view(cx) == Some((3, 0))
             }),
         },
         Step::Snapshot("detail-evidence-doc-first"),

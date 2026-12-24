@@ -17,7 +17,7 @@ use forge_ui::Studio;
 use gpui_kit::test::TestWindowExt as _;
 
 use gpui_kit::{
-    App, ElementId, Entity, Pixels,
+    App, ElementId, Entity, InputEvent as _, Modifiers, MouseMoveEvent, Pixels,
     SharedString, Size, Window, point, px,
 };
 
@@ -294,19 +294,41 @@ fn doc_dialog_scenario() -> Scenario {
         action: Box::new(|_, window, cx| probe_mermaid_not_background(window, cx)),
     });
     steps.push(Step::ExpectState(Box::new(|_: &Studio, window: &Window, _| {
+        let body = window.find(ElementId::from("doc-body")).bounds();
         for arrow in ["doc-arrow-prev", "doc-arrow-next"] {
             let el = window
                 .try_find(ElementId::from(arrow))
                 .unwrap_or_else(|| panic!("多文件弹窗应显示两侧箭头 {arrow}"));
+            let bounds = el.bounds();
             assert!(
-                el.visible() && el.bounds().size.width > px(0.),
-                "两侧箭头 {arrow} 应可见且有尺寸：bounds={:?}",
-                el.bounds()
+                el.visible() && bounds.size.width > px(0.),
+                "两侧箭头 {arrow} 应可见且有尺寸：bounds={bounds:?}"
+            );
+            // 箭头加大档位（large 档图标钮实测 25.6px，xsmall 档约 16px）
+            // 并贴弹窗左右内缘。
+            assert!(
+                bounds.size.width >= px(24.) && bounds.size.height >= px(24.),
+                "翻页箭头应为加大档位（≥24px），实际 {arrow} {bounds:?}"
             );
         }
+        let prev = window.find(ElementId::from("doc-arrow-prev")).bounds();
+        let next = window.find(ElementId::from("doc-arrow-next")).bounds();
+        assert!(
+            prev.left() - body.left() < px(8.),
+            "左箭头应贴弹窗左内缘：prev.left={:?} body.left={:?}", prev.left(), body.left()
+        );
+        assert!(
+            body.right() - next.right() < px(8.),
+            "右箭头应贴弹窗右内缘：body.right={:?} next.right={:?}", body.right(), next.right()
+        );
         assert!(
             window.try_find(ElementId::from("doc-chip-0")).is_none(),
             "文档弹窗不应再有底部 chip 行（doc-chip-* 退役）"
+        );
+        let text = page_text(window);
+        assert!(
+            text.contains("2026-12-20 21:00") && text.contains("1.2 KB"),
+            "元信息「更新」「大小」应有值，实际快照：{text}"
         );
     })));
     steps.extend([settle_image_ready("doc-image-0")]);
@@ -579,11 +601,13 @@ fn product_tree_scenario() -> Scenario {
                 let Some(ws) = ws_for_settle.borrow().clone() else {
                     return false;
                 };
-                let runtime_rel = derive_dir_name(&ws.to_string_lossy());
+                // 运行数据目录不在场（占位），用规格行（夹具已建 specs 目录）判断
+                // 重读收敛：aria 路径段应指向非根工作区的 .forge\specs。
+                let ws_text = ws.to_string_lossy().into_owned();
                 window
-                    .try_find(ElementId::from("cfg-dir-project.runtime_dir"))
+                    .try_find(ElementId::from("cfg-dir-spec.dir"))
                     .and_then(|row| row.label().map(str::to_owned))
-                    .is_some_and(|label| label.contains(&runtime_rel))
+                    .is_some_and(|label| label.contains(&ws_text))
             },
         ),
         Step::ExpectState(Box::new({
@@ -610,22 +634,14 @@ fn product_tree_scenario() -> Scenario {
                 );
                 assert_path_contains(&forge_label, &home);
                 let runtime = forge_dir_label_parts(&label_of("project.runtime_dir"));
-                let runtime_dir = home
-                    .join("projects")
-                    .join(derive_dir_name(&ws.to_string_lossy()));
-                let runtime_rel = runtime_dir
-                    .strip_prefix(&home)
-                    .expect("运行数据目录应在 forge 根下")
-                    .display()
-                    .to_string();
-                assert!(
-                    runtime.name.contains(&format!("运行数据 {runtime_rel}")),
-                    "树一子行 = 运行数据 + 相对段，实际 {}",
-                    runtime.name
+                assert_eq!(
+                    runtime.name, "运行数据",
+                    "子行标签 = 目录标签（相对段退役，路径进 tooltip，1ab4d3f1）"
                 );
                 assert!(
                     runtime.path.contains("目录尚未生成"),
-                    "不在场的运行数据目录行应显示「目录尚未生成」"
+                    "不在场的运行数据目录行应显示「目录尚未生成」（完整路径走 tooltip），实际 {}",
+                    runtime.path
                 );
 
                 let ws_label = label_of(WORKSPACE_TREE_KEY);
@@ -651,15 +667,9 @@ fn product_tree_scenario() -> Scenario {
                 ];
                 for (key, name, dir, exists) in child_expectations {
                     let row = forge_dir_label_parts(&label_of(key));
-                    let rel = dir
-                        .strip_prefix(&forge_dir)
-                        .expect("子行目录应在工作区 .forge 下")
-                        .display()
-                        .to_string();
-                    assert!(
-                        row.name.contains(&format!("{name} {rel}")),
-                        "树二子行 {name} = 自解释名称 + 相对段，实际 {}",
-                        row.name
+                    assert_eq!(
+                        row.name, name,
+                        "树二子行 {name} = 目录标签（路径进 tooltip，1ab4d3f1）"
                     );
                     if exists {
                         assert_path_contains(&row.path, &dir);
@@ -670,6 +680,44 @@ fn product_tree_scenario() -> Scenario {
                             row.path
                         );
                     }
+                }
+
+                // 机械判据：各行标签同一起始位置（bounds.left 相等）、
+                // 路径列退役、行 tooltip 注册（悬停全文）。
+                let keys = [
+                    FORGE_TREE_KEY,
+                    "project.runtime_dir",
+                    WORKSPACE_TREE_KEY,
+                    "project.docs_dir",
+                    "project.probes_dir",
+                    "project.spikes_dir",
+                    "project.tmp_dir",
+                    "project.worktrees_dir",
+                    "spec.dir",
+                ];
+                let mut label_left = None;
+                for key in keys {
+                    let row = window
+                        .try_find(ElementId::from(format!("cfg-dir-{key}")))
+                        .unwrap_or_else(|| panic!("产物目录行 {key} 应在场"));
+                    assert!(
+                        row.visible(),
+                        "产物目录行 {key} 应可见（无路径列遮挡）"
+                    );
+                    let left = row.bounds().left();
+                    match label_left {
+                        None => label_left = Some(left),
+                        Some(seen) => assert_eq!(
+                            left, seen,
+                            "产物目录行 {key} 标签起始位置应与其余行一致（1ab4d3f1）"
+                        ),
+                    }
+                    assert!(
+                        window
+                            .try_find(ElementId::from(format!("cfg-dir-path-{key}")))
+                            .is_none(),
+                        "路径列 {key} 应退役（路径进 tooltip）"
+                    );
                 }
 
                 // 两棵树逐行拼成的整卡渲染面不含退役键字样与 "." 路径；
@@ -756,6 +804,26 @@ fn product_tree_scenario() -> Scenario {
         },
     ));
     steps.push(Step::Snapshot("product-tree"));
+    steps.push(Step::Act {
+        describe: "悬停规格目录行（tooltip 完整路径取证）",
+        action: Box::new(|_, window, cx| {
+            let position = window
+                .try_find(ElementId::from("cfg-dir-spec.dir"))
+                .expect("规格目录行应在场")
+                .bounds()
+                .center();
+            window.dispatch_event(
+                MouseMoveEvent {
+                    position,
+                    modifiers: Modifiers::default(),
+                    pressed_button: None,
+                }
+                .to_platform_input(),
+                cx,
+            );
+        }),
+    });
+    steps.push(Step::Snapshot("product-tree-tooltip"));
     steps.push(Step::Act {
         describe: "还原共享项目行 forge_dir 默认锚",
         action: Box::new(|_, _, _| {
@@ -881,6 +949,7 @@ fn doc_dialog_nonroot_scenario() -> Scenario {
         }),
         click("证据 chip：任务产物截图", id("sd-ev-chip-0-0-0-0")),
         settle_dialog_body(true),
+        settle_image_ready("doc-image-0"),
         Step::ExpectState(Box::new({
             let evidence_path = Rc::clone(&evidence_path);
             move |_: &Studio, window: &Window, _: &App| {
@@ -888,6 +957,33 @@ fn doc_dialog_nonroot_scenario() -> Scenario {
                     dialog_path_text(window),
                     path_of(&evidence_path).display().to_string(),
                     "证据产物弹窗路径行应指向真实文件绝对路径"
+                );
+                // .png 证据弹窗内嵌显示图片（图片元素在场且已解码），
+                // 元数据更新时间与大小有值。
+                let image = window
+                    .try_find(ElementId::from("doc-image-0"))
+                    .expect("证据弹窗应内嵌显示图片（doc-image-0 在场）");
+                assert!(
+                    image.visible() && image.bounds().size.height > px(0.),
+                    "内嵌图片应有布局尺寸：bounds={:?}",
+                    image.bounds()
+                );
+                let text = page_text(window);
+                assert!(
+                    !text.contains("更新 —") && !text.contains("大小 —"),
+                    "证据弹窗元数据更新/大小不落「—」占位：{text}"
+                );
+                for meta in ["doc-meta-updated", "doc-meta-size"] {
+                    let el = window
+                        .try_find(ElementId::from(meta))
+                        .unwrap_or_else(|| panic!("元信息 {meta} 应在场"));
+                    assert!(el.visible(), "元信息 {meta} 应可见");
+                }
+                // 真实文件：更新时间与大小均从文件元数据装配（非「—」占位）。
+                let text = page_text(window);
+                assert!(
+                    !text.contains("更新 —") && !text.contains("大小 —"),
+                    "证据弹窗元数据更新/大小不落「—」占位：{text}"
                 );
             }
         })),
@@ -921,7 +1017,7 @@ const UTF16_MARK: &str = "DOC-UTF16-MARK-正文片段";
 /// （与 ins_doc_file / evidence_doc_file 同一入口 `read_doc_file`）。
 fn production_doc_file(root: &Path, rel: &Path) -> forge_ui::common::dialogs::DocFile {
     let rel_str = rel.to_string_lossy().into_owned();
-    let (name, path, markdown, size) =
+    let (name, path, markdown, size, updated) =
         forge_ui::pages::project::spec_detail::docs::read_doc_file(root, &rel_str).unwrap_or_else(
             |failure| {
                 forge_ui::pages::project::spec_detail::docs::doc_failure_parts(root, &rel_str, failure)
@@ -932,7 +1028,7 @@ fn production_doc_file(root: &Path, rel: &Path) -> forge_ui::common::dialogs::Do
         path,
         markdown: SharedString::from(markdown),
         kind: SharedString::from("文档"),
-        updated: SharedString::from("—"),
+        updated: SharedString::from(updated.unwrap_or_else(|| "—".to_owned())),
         size: SharedString::from(size),
         related: Vec::new(),
     }

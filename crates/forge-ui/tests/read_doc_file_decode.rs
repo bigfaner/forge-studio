@@ -20,11 +20,14 @@ fn utf8_text_is_returned_verbatim() {
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, "# 标题\n正文").unwrap();
 
-    let (name, path, markdown, _size) = read_doc_file(root.path(), "docs/note.md").expect("decode");
+    let (name, path, markdown, _size, updated) =
+        read_doc_file(root.path(), "docs/note.md").expect("decode");
 
     assert_eq!(name, "note.md");
     assert_eq!(path, file);
     assert_eq!(markdown, "# 标题\n正文");
+    let updated = updated.expect("读成功应带文件更新时间");
+    assert_eq!(updated.len(), 16, "更新时间 = 本地短格式 YYYY-MM-DD HH:MM");
 }
 
 #[test]
@@ -38,7 +41,8 @@ fn utf16_le_bom_is_decoded_to_text() {
     }
     std::fs::write(&file, &bytes).unwrap();
 
-    let (_name, _path, markdown, _size) = read_doc_file(root.path(), "docs/le.md").expect("decode");
+    let (_name, _path, markdown, _size, _updated) =
+        read_doc_file(root.path(), "docs/le.md").expect("decode");
 
     assert_eq!(markdown, "中文文档内容");
 }
@@ -54,7 +58,8 @@ fn utf16_be_bom_is_decoded_to_text() {
     }
     std::fs::write(&file, &bytes).unwrap();
 
-    let (_name, _path, markdown, _size) = read_doc_file(root.path(), "docs/be.md").expect("decode");
+    let (_name, _path, markdown, _size, _updated) =
+        read_doc_file(root.path(), "docs/be.md").expect("decode");
 
     assert_eq!(markdown, "中文文档内容");
 }

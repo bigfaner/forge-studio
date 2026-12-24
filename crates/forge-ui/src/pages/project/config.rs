@@ -31,8 +31,8 @@ use crate::theme::{KPI_HOVER_SURFACE, head_surface};
 const FORGE_TREE_KEY: &str = "forge.home";
 const WORKSPACE_TREE_KEY: &str = "workspace.forge";
 
-/// 树二子行的注册表键与自解释名称（ui-usage §1.2 文案定稿）；相对段经注册表
-/// 解析后按前缀剥离取得，不手写分隔符。
+/// 树二子行的注册表键与自解释名称（ui-usage §1.2 文案定稿）；行标签只取
+/// 自解释名称，完整路径进 tooltip（行内不显示路径列）。
 const WORKSPACE_TREE_KEYS: &[(&str, &str)] = &[
     ("project.docs_dir", "文档"),
     ("project.probes_dir", "验证脚本"),
@@ -246,7 +246,7 @@ fn load_dirs(forge_home: &Path, root: &Path, project_key: &str) -> Vec<DirTree> 
         children: dir_of("project.runtime_dir").map_or(Vec::new(), |dir| {
             vec![DirRow {
                 key: "project.runtime_dir",
-                label: format!("运行数据 {}", rel_display(&dir, forge_home)),
+                label: "运行数据".to_owned(),
                 dir,
             }]
         }),
@@ -259,7 +259,7 @@ fn load_dirs(forge_home: &Path, root: &Path, project_key: &str) -> Vec<DirTree> 
             let dir = dir_of(key)?;
             Some(DirRow {
                 key,
-                label: format!("{name} {}", rel_display(&dir, &forge_dir)),
+                label: (*name).to_owned(),
                 dir,
             })
         })
@@ -273,15 +273,6 @@ fn load_dirs(forge_home: &Path, root: &Path, project_key: &str) -> Vec<DirTree> 
             children,
         },
     ]
-}
-
-/// 相对段显示文本：按前缀剥离后 `display()` 取得，分隔符随 OS（§0.5 横切约束）。
-#[must_use]
-fn rel_display(dir: &Path, base: &Path) -> String {
-    dir.strip_prefix(base).map_or_else(
-        |_| dir.display().to_string(),
-        |rel| rel.display().to_string(),
-    )
 }
 
 #[must_use]
@@ -488,9 +479,10 @@ fn read_dir_names(dir: &Path) -> Vec<String> {
     names
 }
 
-/// 目录树行（表头与子行同构，子行缩进）：行首名称 + 相对段，行尾路径/占位 +
-/// 「打开文件夹」图标按钮。目录不在场显示「目录尚未生成」。
-fn dir_row_element(cx: &App, row: &DirRow, child: bool) -> AnyElement {
+/// 目录树行（表头与子行同构）：行首目录标签（左对齐、同一起始位置，过窄截断）
+/// 与行尾「打开文件夹」图标按钮；完整路径进行 tooltip，不显示路径列。
+/// 目录不在场时 aria label 落「目录尚未生成」占位。
+fn dir_row_element(cx: &App, row: &DirRow) -> AnyElement {
     let theme = cx.theme();
     let path_text: SharedString = if row.dir.is_dir() {
         row.dir.display().to_string().into()
@@ -509,7 +501,6 @@ fn dir_row_element(cx: &App, row: &DirRow, child: bool) -> AnyElement {
         .items_center()
         .gap(px(8.))
         .py(px(3.))
-        .pl(px(if child { 16. } else { 0. }))
         .border_b_1()
         .border_color(theme.border)
         .text_size(px(12.))
@@ -522,26 +513,10 @@ fn dir_row_element(cx: &App, row: &DirRow, child: bool) -> AnyElement {
                 .whitespace_nowrap()
                 .child(row.label.clone()),
         )
-        .child(
-            div()
-                .id(ElementId::Name(SharedString::from(format!(
-                    "cfg-dir-path-{}",
-                    row.key
-                ))))
-                .test_support()
-                .min_w_0()
-                .max_w(px(CFG_PATH_MAX_WIDTH))
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(11.5))
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .text_color(theme.muted_foreground)
-                .child(path_text)
-                .tooltip(move |window, cx| {
-                    Tooltip::new(SharedString::from(tooltip.clone())).build(window, cx)
-                }),
-        )
         .child(dir_open_button(row.key, &row.dir))
+        .tooltip(move |window, cx| {
+            Tooltip::new(SharedString::from(tooltip.clone())).build(window, cx)
+        })
         .into_any_element()
 }
 
@@ -576,13 +551,8 @@ fn dir_tree_elements(cx: &App, trees: &[DirTree]) -> Vec<AnyElement> {
                 label: tree.label.to_owned(),
                 dir: tree.dir.clone(),
             },
-            false,
         ));
-        elements.extend(
-            tree.children
-                .iter()
-                .map(|child| dir_row_element(cx, child, true)),
-        );
+        elements.extend(tree.children.iter().map(|child| dir_row_element(cx, child)));
     }
     elements
 }
@@ -911,10 +881,9 @@ mod tests {
         assert_eq!(forge_tree.children.len(), 1, "树一恰一子行：运行数据");
         let runtime = &forge_tree.children[0];
         assert_eq!(runtime.key, "project.runtime_dir");
-        assert!(
-            runtime.label.starts_with("运行数据 "),
-            "子行 = 自解释名称 + 相对段，实际 {}",
-            runtime.label
+        assert_eq!(
+            runtime.label, "运行数据",
+            "子行 = 目录标签（路径进 tooltip，1ab4d3f1）"
         );
         assert!(
             runtime.dir.starts_with(home.join("projects")),
@@ -929,10 +898,9 @@ mod tests {
         assert_eq!(ws_tree.children.len(), 6, "树二六固定子行");
         let expected_names = ["文档", "验证脚本", "方案验证", "临时区", "Worktree", "规格"];
         for (child, name) in ws_tree.children.iter().zip(expected_names) {
-            assert!(
-                child.label.starts_with(&format!("{name} ")),
-                "子行 = 自解释名称 + 相对段，实际 {}",
-                child.label
+            assert_eq!(
+                child.label, name,
+                "子行 = 目录标签（路径进 tooltip，1ab4d3f1）"
             );
             assert!(
                 child.dir.starts_with(root.join(".forge")),

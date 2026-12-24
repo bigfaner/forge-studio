@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 use super::*;
 
 pub use crate::common::dialogs::{
-    DocReadFailure, doc_failure_parts, doc_rel_display, read_doc_file,
+    DocReadFailure, doc_failure_parts, doc_path_of, doc_rel_display, doc_size_label,
+    doc_updated_label, read_doc_file,
 };
 
 /// 序列只来自读模型 `goals[].acs[].tasks[].artifacts`，装配期不取结算。
@@ -23,21 +24,40 @@ pub fn evidence_sequence(card: &SpecDetailCard, goal_index: usize, ac_index: usi
         })
 }
 
-/// 产物 → 文档序列条目：读失败按分类落占位文案；元信息经 related 带「关联 AC」「关联任务」。
+/// 产物 → 文档序列条目：图片产物按绝对路径图片引用直接装配（二进制不走文本
+/// 解码），更新时间与大小取文件元数据；文本产物读失败按分类落占位文案。
 #[must_use]
 fn evidence_doc_file(root: &Path, artifact: &str, related: &[SharedString]) -> DocFile {
-    let (name, path, markdown, size) = read_doc_file(root, artifact)
+    if crate::common::widgets::is_image_artifact(artifact) {
+        let path = doc_path_of(root, artifact);
+        let name = path
+            .file_name()
+            .map_or_else(
+                || artifact.to_owned(),
+                |name| name.to_string_lossy().into_owned(),
+            )
+            .clone();
+        let markdown = format!("![{name}]({})", path.display());
+        let updated = doc_updated_label(&path).unwrap_or_else(|| "—".to_owned());
+        let size = doc_size_label(&path);
+        return DocFile {
+            name: SharedString::from(name),
+            path,
+            markdown: SharedString::from(markdown),
+            kind: SharedString::from("图片"),
+            updated: SharedString::from(updated),
+            size: SharedString::from(size),
+            related: related.to_vec(),
+        };
+    }
+    let (name, path, markdown, size, updated) = read_doc_file(root, artifact)
         .unwrap_or_else(|failure| doc_failure_parts(root, artifact, failure));
     DocFile {
         name: SharedString::from(name),
         path,
         markdown: SharedString::from(markdown),
-        kind: SharedString::from(if crate::common::widgets::is_image_artifact(artifact) {
-            "图片"
-        } else {
-            "文档"
-        }),
-        updated: SharedString::from("—"),
+        kind: SharedString::from("文档"),
+        updated: SharedString::from(updated.unwrap_or_else(|| "—".to_owned())),
         size: SharedString::from(size),
         related: related.to_vec(),
     }
@@ -116,14 +136,14 @@ fn file_label(rel: &Path) -> SharedString {
 /// 右栏盒③文档条目 → 文档序列单文件（kind = 规格 / 设计，读失败按分类落占位文案）。
 #[must_use]
 fn ins_doc_file(root: &Path, rel_path: &str, kind: &str) -> DocFile {
-    let (name, path, markdown, size) = read_doc_file(root, rel_path)
+    let (name, path, markdown, size, updated) = read_doc_file(root, rel_path)
         .unwrap_or_else(|failure| doc_failure_parts(root, rel_path, failure));
     DocFile {
         name: SharedString::from(name),
         path,
         markdown: SharedString::from(markdown),
         kind: SharedString::from(kind.to_owned()),
-        updated: SharedString::from("—"),
+        updated: SharedString::from(updated.unwrap_or_else(|| "—".to_owned())),
         size: SharedString::from(size),
         related: Vec::new(),
     }
@@ -181,16 +201,22 @@ impl SpecDetailPage {
             return;
         };
         let root_rel = Path::new(".forge").join("specs").join(slug).join(rel);
-        let kind = if crate::common::widgets::is_image_artifact(&root_rel.to_string_lossy()) {
-            "图片"
-        } else {
-            "文档"
-        };
+        let is_image = crate::common::widgets::is_image_artifact(&root_rel.to_string_lossy());
+        let kind = if is_image { "图片" } else { "文档" };
         let file = ins_doc_file(
             &decision_doc_root(&self.project_key),
             &root_rel.to_string_lossy(),
             kind,
         );
+        let file = if is_image {
+            let reference = format!("![{}]({})", file.name, file.path.display());
+            DocFile {
+                markdown: SharedString::from(reference),
+                ..file
+            }
+        } else {
+            file
+        };
         let state = DocSequenceState::new(vec![file], |_, _, _| (), cx);
         self.ins_doc = Some(state.clone());
         window.open_dialog(cx, move |_, window, cx| {

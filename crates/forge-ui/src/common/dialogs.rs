@@ -194,12 +194,19 @@ fn decode_doc_text(bytes: &[u8]) -> Result<String, DocReadFailure> {
 }
 
 /// spec_docs 落库的 rel_path 以 '/' 记载，组件重建使分隔符随 OS。
-fn doc_path_of(root: &Path, rel_path: &str) -> PathBuf {
+#[must_use]
+pub fn doc_path_of(root: &Path, rel_path: &str) -> PathBuf {
     Path::new(rel_path)
         .components()
         .fold(root.to_path_buf(), |path, component| {
             path.join(component.as_os_str())
         })
+}
+
+/// 大小显示：文件字节数；元数据不可得落「—」占位（无值才占位）。
+#[must_use]
+pub fn doc_size_label(path: &Path) -> String {
+    std::fs::metadata(path).map_or_else(|_| "—".to_owned(), |meta| format!("{} B", meta.len()))
 }
 
 #[must_use]
@@ -219,13 +226,24 @@ fn doc_failure_text(root: &Path, rel_path: &str, failure: DocReadFailure) -> Str
     }
 }
 
+/// 更新时间显示：文件 mtime → 本地短格式（同 `labels::time_label` 口径）；
+/// 元数据不可得返回 None（弹窗元信息行按无值处理）。
+#[must_use]
+pub fn doc_updated_label(path: &Path) -> Option<String> {
+    std::fs::metadata(path).ok()?.modified().ok().map(|time| {
+        chrono::DateTime::<chrono::Local>::from(time)
+            .format("%Y-%m-%d %H:%M")
+            .to_string()
+    })
+}
+
 /// 缺失走「文档未找到」占位——空数据与读失败可区分（走查复用同一装配入口）。
 #[must_use]
 pub fn doc_failure_parts(
     root: &Path,
     rel_path: &str,
     failure: DocReadFailure,
-) -> (String, PathBuf, String, String) {
+) -> (String, PathBuf, String, String, Option<String>) {
     let path = doc_path_of(root, rel_path);
     let name = path.file_name().map_or_else(
         || rel_path.to_owned(),
@@ -236,6 +254,7 @@ pub fn doc_failure_parts(
         path,
         doc_failure_text(root, rel_path, failure),
         "—".to_owned(),
+        None,
     )
 }
 
@@ -243,7 +262,7 @@ pub fn doc_failure_parts(
 pub fn read_doc_file(
     root: &Path,
     rel_path: &str,
-) -> Result<(String, PathBuf, String, String), DocReadFailure> {
+) -> Result<(String, PathBuf, String, String, Option<String>), DocReadFailure> {
     let path = doc_path_of(root, rel_path);
     let bytes = std::fs::read(&path).map_err(|error| classify_io_error(&error))?;
     let markdown = decode_doc_text(&bytes)?;
@@ -253,7 +272,8 @@ pub fn read_doc_file(
     );
     let size = std::fs::metadata(&path)
         .map_or_else(|_| "—".to_owned(), |meta| format!("{} B", meta.len()));
-    Ok((name, path, markdown, size))
+    let updated = doc_updated_label(&path);
+    Ok((name, path, markdown, size, updated))
 }
 
 fn doc_dir_files(dir: &Path, rel: &Path, files: &mut Vec<PathBuf>) {
@@ -299,14 +319,14 @@ pub fn spec_dir_doc_files(root: &Path, slug: &str) -> Vec<DocFile> {
     rels.iter()
         .map(|rel| {
             let rel_str = rel.to_string_lossy().into_owned();
-            let (name, path, markdown, size) = read_doc_file(&spec_dir, &rel_str)
+            let (name, path, markdown, size, updated) = read_doc_file(&spec_dir, &rel_str)
                 .unwrap_or_else(|failure| doc_failure_parts(&spec_dir, &rel_str, failure));
             DocFile {
                 name: SharedString::from(name),
                 path,
                 markdown: SharedString::from(markdown),
                 kind: SharedString::from("文档"),
-                updated: SharedString::from("—"),
+                updated: SharedString::from(updated.unwrap_or_else(|| "—".to_owned())),
                 size: SharedString::from(size),
                 related: Vec::new(),
             }
@@ -515,13 +535,22 @@ pub fn doc_sequence_dialog(
     let zoomed = dialog_state.zoomed;
     let weak = state.downgrade();
 
-    let meta_kv = |label: &'static str, value: SharedString| {
+    let meta_kv = |label: &'static str, value_id: &'static str, value: SharedString| {
         h_flex()
             .items_center()
             .gap(px(8.))
             .flex_shrink_0()
             .child(div().text_size(px(12.)).text_color(muted).child(label))
-            .child(div().text_size(px(12.)).text_color(tx2).child(value))
+            .child(
+                div()
+                    .id(value_id)
+                    .test_support()
+                    // 观察缝：走查经 page_text 断言元信息有值（文本绘制缓存视图不重采）。
+                    .test_text(value.clone())
+                    .text_size(px(12.))
+                    .text_color(tx2)
+                    .child(value),
+            )
     };
 
     let meta_block = v_flex()
@@ -559,9 +588,9 @@ pub fn doc_sequence_dialog(
             h_flex()
                 .items_center()
                 .gap(px(16.))
-                .child(meta_kv("类型", file.kind.clone()))
-                .child(meta_kv("更新", file.updated.clone()))
-                .child(meta_kv("大小", file.size.clone())),
+                .child(meta_kv("类型", "doc-meta-kind", file.kind.clone()))
+                .child(meta_kv("更新", "doc-meta-updated", file.updated.clone()))
+                .child(meta_kv("大小", "doc-meta-size", file.size.clone())),
         )
         .when(!file.related.is_empty(), |block| {
             block.child(
@@ -595,13 +624,15 @@ pub fn doc_sequence_dialog(
         .collect();
 
     let weak_arrows = weak.clone();
+    // 翻页箭头贴弹窗左右内缘：加大档位 + 内容区只留窄内边距，
+    // 箭头是 body 行的首/末子元素，直接顶到弹窗左右内缘。
     let page_arrow = |id: &'static str,
                       icon: gpui_kit::component::IconName,
                       delta: isize,
                       disabled: bool,
                       weak: WeakEntity<DocSequenceState>| {
         Button::new(id)
-            .xsmall()
+            .large()
             .ghost()
             .icon(icon)
             .disabled(disabled)
@@ -621,9 +652,9 @@ pub fn doc_sequence_dialog(
             }
         })
         .w_full()
-        .px(px(24.))
+        .px(px(4.))
         .py(px(16.))
-        .gap(px(8.))
+        .gap(px(4.))
         .when(multi, |row| {
             row.child(page_arrow(
                 "doc-arrow-prev",
@@ -637,6 +668,7 @@ pub fn doc_sequence_dialog(
             v_flex()
                 .min_w_0()
                 .flex_1()
+                .px(px(16.))
                 .gap(px(12.))
                 .child(meta_block)
                 .child(
