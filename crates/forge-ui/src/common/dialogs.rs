@@ -617,6 +617,8 @@ pub enum DetailValue {
         on_click: DetailLinkAction,
     },
     LinkPill {
+        /// 稳定查询名（走查锚，如 `bug-commit-pill`）；缺省回退 `detail-link-{ix}`。
+        id: Option<SharedString>,
         variant: PillVariant,
         text: SharedString,
         on_click: DetailLinkAction,
@@ -661,8 +663,11 @@ impl std::fmt::Debug for DetailValue {
                 .debug_struct("Link")
                 .field("text", text)
                 .finish_non_exhaustive(),
-            Self::LinkPill { variant, text, .. } => f
+            Self::LinkPill {
+                id, variant, text, ..
+            } => f
                 .debug_struct("LinkPill")
+                .field("id", id)
                 .field("variant", variant)
                 .field("text", text)
                 .finish_non_exhaustive(),
@@ -742,12 +747,20 @@ impl DetailValue {
                         .collect::<Vec<_>>(),
                 )
                 .into_any_element(),
-            Self::Link { text, on_click } => link_value(id, None, text.clone(), cx, on_click),
+            Self::Link { text, on_click } => link_value(id, None, &text.clone(), cx, on_click),
             Self::LinkPill {
+                id,
                 variant,
                 text,
                 on_click,
-            } => link_value(id, Some(*variant), text.clone(), cx, on_click),
+            } => link_value(
+                id.clone()
+                    .unwrap_or_else(|| SharedString::from(format!("detail-link-{ix}"))),
+                Some(*variant),
+                &text.clone(),
+                cx,
+                on_click,
+            ),
         }
     }
 }
@@ -755,7 +768,7 @@ impl DetailValue {
 fn link_value(
     id: SharedString,
     pill: Option<PillVariant>,
-    text: SharedString,
+    text: &SharedString,
     cx: &App,
     on_click: &DetailLinkAction,
 ) -> AnyElement {
@@ -767,12 +780,13 @@ fn link_value(
             .into_any_element(),
         Some(variant) => crate::common::widgets::pill_preset(variant)
             .tag()
-            .child(text)
+            .child(text.clone())
             .into_any_element(),
     };
     div()
         .id(id)
         .test_support()
+        .test_text(text.clone())
         .cursor_pointer()
         .child(content)
         .on_click({
@@ -1572,6 +1586,7 @@ pub(crate) fn bug_dialog_data(
     row: &BugRow,
     task_link: Option<DetailLinkAction>,
     predecessor_link: Option<DetailLinkAction>,
+    commit_link: Option<DetailLinkAction>,
 ) -> DetailDialogData {
     let (status_label, status_variant) = status_pill(row.bug_status);
     let task = row
@@ -1589,14 +1604,29 @@ pub(crate) fn bug_dialog_data(
         .filter(|pred| !pred.is_empty())
         .zip(predecessor_link)
         .map(|(pred, on_click)| DetailValue::LinkPill {
+            id: None,
             variant: PillVariant::Amber,
             text: SharedString::from(format!("↩ {pred}")),
+            on_click,
+        });
+    // 提交哈希：同一 commit_pill 语义（Gray 短哈希，点击上抛打开提交详情请求）；
+    // 无 commit_hash 的结算保留纯文本不渲染 pill。
+    let commit = row
+        .commit_hash
+        .clone()
+        .filter(|hash| !hash.is_empty())
+        .zip(commit_link)
+        .map(|(hash, on_click)| DetailValue::LinkPill {
+            id: Some(SharedString::from("bug-commit-pill")),
+            variant: PillVariant::Gray,
+            text: SharedString::from(hash[..hash.len().min(8)].to_owned()),
             on_click,
         });
     let rows = bug_meta_rows(
         row,
         task.unwrap_or_else(|| bug_meta_text(None)),
         predecessor.unwrap_or_else(|| DetailValue::Text("无 · 链根".into())),
+        commit,
     );
     let sections = bug_sections(row);
     DetailDialogData {
@@ -1615,7 +1645,12 @@ pub(crate) fn bug_dialog_data(
     }
 }
 
-fn bug_meta_rows(row: &BugRow, task: DetailValue, predecessor: DetailValue) -> Vec<DetailRow> {
+fn bug_meta_rows(
+    row: &BugRow,
+    task: DetailValue,
+    predecessor: DetailValue,
+    commit: Option<DetailValue>,
+) -> Vec<DetailRow> {
     vec![
         DetailRow {
             label: "错误类型".into(),
@@ -1639,7 +1674,7 @@ fn bug_meta_rows(row: &BugRow, task: DetailValue, predecessor: DetailValue) -> V
         },
         DetailRow {
             label: "提交哈希".into(),
-            value: bug_meta_text(row.commit_hash.as_deref()),
+            value: commit.unwrap_or_else(|| bug_meta_text(row.commit_hash.as_deref())),
         },
         DetailRow {
             label: "分支".into(),

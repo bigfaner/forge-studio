@@ -872,6 +872,7 @@ mod tests {
         fn run(&self, _: &str, _: &[&str], _: Option<&Path>) -> Result<RunOutput, RunError> {
             Err(RunError {
                 message: "test runner never runs".to_owned(),
+                timed_out: false,
             })
         }
     }

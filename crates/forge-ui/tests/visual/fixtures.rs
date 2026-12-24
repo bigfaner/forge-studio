@@ -111,6 +111,7 @@ impl CommandRunner for FailRunner {
     ) -> Result<RunOutput, RunError> {
         Err(RunError {
             message: "fixture runner never runs commands".to_owned(),
+            timed_out: false,
         })
     }
 }

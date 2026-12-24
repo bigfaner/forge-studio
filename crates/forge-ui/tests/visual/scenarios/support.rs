@@ -14,6 +14,7 @@ use forge_ui::diagrams::theme::DiagramTheme;
 use forge_ui::experts_page::ExpertsPage;
 use forge_ui::integration_page::{IntegrationPage, RunAction};
 use forge_ui::pages::PageId;
+use forge_ui::pages::project::overview::OverviewPage;
 use forge_ui::skills_page::SkillsPage;
 use gpui_kit::test::TestWindowExt as _;
 
@@ -31,8 +32,8 @@ use gpui_kit::{
 };
 
 use crate::harness::{
-    Anchor, Expect, MIN_NON_CANVAS_RATIO, Scenario, Step, element_pixel_rect, hex_rgb, id,
-    non_canvas_ratio, sample_when, settle_when,
+    Anchor, Expect, MIN_NON_CANVAS_RATIO, Scenario, Step, click as click_at, element_pixel_rect,
+    hex_rgb, id, non_canvas_ratio, sample_when, settle_when,
 };
 pub(super) fn select_skill(name: &'static str) -> Step {
     Step::Act {
@@ -698,4 +699,51 @@ pub(super) fn expect_hgap_at_least(a: &'static str, b: &'static str, min_gap: f3
             "{a} 与 {b} 水平间隙应 ≥ {min_gap}px，实测 {gap:?}"
         );
     })
+}
+
+/// 独立 Spec 列表展开：懒播种夹具先按需重读左树，锚行在场再点「展开更多」。
+pub(super) fn expand_standalone_zone(converge: &'static str) -> Vec<Step> {
+    vec![
+        Step::Act {
+            describe: "概览页左树按需重读内核（夹具懒播种后重读）",
+            action: Box::new(|studio, _, cx| {
+                let view = page_of(studio.read(cx), PageId::Overview);
+                let page = view.downcast::<OverviewPage>().expect("概览页视图类型不符");
+                page.update(cx, OverviewPage::reload_tree);
+            }),
+        },
+        settle_when(
+            "左树重读收敛（夹具锚行在场）",
+            move |_, window, _| window.try_find(ElementId::from(converge)).is_some(),
+        ),
+        Step::Act {
+            describe: "独立 Spec 列表展开更多（夹具超出默认窗口时）",
+            action: Box::new(|_, window, cx| {
+                if window
+                    .try_find(ElementId::from("tree-more-standalone"))
+                    .is_some()
+                {
+                    click_at(
+                        window,
+                        &Anchor::By(ElementId::from("tree-more-standalone")),
+                        cx,
+                    );
+                }
+            }),
+        },
+    ]
+}
+
+/// 简单入口场景的前置：展开独立 Spec 区 + 目标行收敛。
+pub(super) fn expand_standalone_specs(spec_row: &'static str) -> Vec<Step> {
+    let mut steps = expand_standalone_zone(spec_row);
+    steps.push(settle_when(
+        "展开后目标独立 Spec 行在场",
+        move |_, window, _| {
+            window
+                .try_find(ElementId::from(spec_row))
+                .is_some_and(|element| element.visible())
+        },
+    ));
+    steps
 }

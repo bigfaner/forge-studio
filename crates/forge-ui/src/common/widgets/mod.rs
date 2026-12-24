@@ -44,8 +44,9 @@ pub use note::{
 };
 pub use section::{command_row, head_count, kv_row, kv_row_w, section_block, segmented};
 pub use tag::{
-    EntryStatus, InstallBadge, MiniBadgeState, PillVariant, TagPreset, chip_file, install_badges,
-    is_image_artifact, mini_badge, mini_badge_preset, pill, pill_preset, status_badges,
-    status_pill_variant, status_pills, status_tag, status_tag_preset, status_word, tier_chip,
+    EntryStatus, InstallBadge, MiniBadgeState, PillVariant, TagPreset, chip_file, commit_pill,
+    install_badges, is_image_artifact, mini_badge, mini_badge_preset, pill, pill_preset,
+    status_badges, status_pill_variant, status_pills, status_tag, status_tag_preset, status_word,
+    tier_chip,
 };
 pub use text::{mono_text_block, mono_text_lines};

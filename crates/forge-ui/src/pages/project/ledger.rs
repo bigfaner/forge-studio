@@ -341,8 +341,29 @@ fn bug_dialog(page: &WeakEntity<LedgerPage>, window: &mut Window, cx: &mut App) 
         return Dialog::new(cx);
     };
     let (task_link, predecessor_link) = ledger_dialog_links(&detail.card.row, page);
-    let data = bug_dialog_data(&detail.card.row, task_link, predecessor_link);
+    let data = bug_dialog_data(
+        &detail.card.row,
+        task_link,
+        predecessor_link,
+        Some(commit_open_link(page)),
+    );
     detail_dialog(&data, window, cx)
+}
+
+/// 「提交哈希」pill 跳缝：上抛打开提交详情请求到页面实体状态。
+fn commit_open_link(page: &WeakEntity<LedgerPage>) -> DetailLinkAction {
+    let page = page.clone();
+    Rc::new(move |_: &mut Window, cx: &mut App| {
+        let _ = page.update(cx, |page, cx| {
+            let hash = page
+                .detail
+                .as_ref()
+                .and_then(|detail| detail.card.row.commit_hash.clone());
+            if let Some(hash) = hash {
+                page.request_commit_detail(hash, cx);
+            }
+        });
+    }) as DetailLinkAction
 }
 
 /// 台账页两条弹窗内跳缝：首发任务 → 任务详情（Spec 详情 AC 视图）、
@@ -430,6 +451,8 @@ pub struct LedgerPage {
     _table_events: Subscription,
     /// 行点击的弹窗 target（Bug 详情弹窗由后续卡承接）；None = 无选中弹窗。
     dialog: Option<String>,
+    /// 提交 pill 上抛的「打开提交详情」请求（弹窗本体由提交详情弹窗卡承接）。
+    commit_open_request: Option<String>,
     /// 详情读面缓存（ledger_data open_bug，同 bug 不重拉）。
     detail_cache: BugDetailCache,
     /// 当前 target 的详情回执（弹窗装配数据源）。
@@ -529,6 +552,20 @@ impl LedgerPage {
     #[must_use]
     pub fn dialog(&self) -> Option<&str> {
         self.dialog.as_deref()
+    }
+
+    /// 待打开的提交详情哈希（pill 点击上抛；走查以请求已上抛为断点）。
+    #[must_use]
+    pub fn commit_open_request(&self) -> Option<&str> {
+        self.commit_open_request.as_deref()
+    }
+
+    /// 提交 pill 点击：上抛「打开提交详情」请求。
+    pub fn request_commit_detail(&mut self, commit_hash: String, cx: &mut Context<Self>) {
+        if self.commit_open_request.as_deref() != Some(commit_hash.as_str()) {
+            self.commit_open_request = Some(commit_hash);
+            cx.notify();
+        }
     }
 
     /// 当前 target 的详情回执：走查按它断言弹窗「显示 = 数据」。
@@ -1230,6 +1267,7 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> 
             table,
             _table_events: table_events,
             dialog: None,
+            commit_open_request: None,
             detail_cache: new_detail_cache(),
             detail: None,
             pending_open: false,

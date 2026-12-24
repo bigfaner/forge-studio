@@ -46,4 +46,5 @@ scenario_modules!(
     import_dialog,
     import_hidden_windows,
     import_public,
+    commit_detail,
 );

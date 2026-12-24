@@ -504,6 +504,8 @@ pub struct OverviewPage {
     bug_cache: BugDetailCache,
     bug_detail: Option<Arc<forge_dispatch::studio_read::GetBugResponse>>,
     bug_pending_open: bool,
+    /// 提交 pill 上抛的「打开提交详情」请求（弹窗本体由提交详情弹窗卡承接）。
+    commit_open_request: Option<String>,
     /// 画布滚动句柄：KPI 格 1 / 5 的程序化锚点滚动（scroll_to_item）。
     canvas_scroll: ScrollHandle,
     inspector_scroll: ScrollHandle,
@@ -580,6 +582,20 @@ impl OverviewPage {
     #[must_use]
     pub fn bug_detail(&self) -> Option<&forge_dispatch::studio_read::GetBugResponse> {
         self.bug_detail.as_deref()
+    }
+
+    /// 待打开的提交详情哈希（pill 点击上抛；走查以请求已上抛为断点）。
+    #[must_use]
+    pub fn commit_open_request(&self) -> Option<&str> {
+        self.commit_open_request.as_deref()
+    }
+
+    /// 提交 pill 点击：上抛「打开提交详情」请求。
+    pub fn request_commit_detail(&mut self, commit_hash: String, cx: &mut Context<Self>) {
+        if self.commit_open_request.as_deref() != Some(commit_hash.as_str()) {
+            self.commit_open_request = Some(commit_hash);
+            cx.notify();
+        }
     }
 
     /// 规格进度里程碑筛选游标读数（走查与规格进度卡共用）。
@@ -2517,8 +2533,29 @@ fn bug_dialog(page: &WeakEntity<OverviewPage>, window: &mut Window, cx: &mut App
         return Dialog::new(cx);
     };
     let (task_link, predecessor_link) = OverviewPage::bug_dialog_links(&detail.card.row, page);
-    let data = bug_dialog_data(&detail.card.row, task_link, predecessor_link);
+    let data = bug_dialog_data(
+        &detail.card.row,
+        task_link,
+        predecessor_link,
+        Some(commit_open_link(page)),
+    );
     detail_dialog(&data, window, cx)
+}
+
+/// 「提交哈希」pill 跳缝：上抛打开提交详情请求到页面实体状态。
+fn commit_open_link(page: &WeakEntity<OverviewPage>) -> DetailLinkAction {
+    let page = page.clone();
+    Rc::new(move |_: &mut Window, cx: &mut App| {
+        let _ = page.update(cx, |page, cx| {
+            let hash = page
+                .bug_detail
+                .as_ref()
+                .and_then(|detail| detail.card.row.commit_hash.clone());
+            if let Some(hash) = hash {
+                page.request_commit_detail(hash, cx);
+            }
+        });
+    }) as DetailLinkAction
 }
 
 impl Render for OverviewPage {
@@ -2776,6 +2813,7 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
             bug_cache: new_detail_cache(),
             bug_detail: None,
             bug_pending_open: false,
+            commit_open_request: None,
             canvas_scroll: ScrollHandle::default(),
             inspector_scroll: ScrollHandle::default(),
             main_width: Rc::new(Cell::new(None)),
@@ -3099,6 +3137,7 @@ mod tests {
             bug_cache: new_detail_cache(),
             bug_detail: None,
             bug_pending_open: false,
+            commit_open_request: None,
             canvas_scroll: ScrollHandle::default(),
             inspector_scroll: ScrollHandle::default(),
             main_width: Rc::new(Cell::new(None)),

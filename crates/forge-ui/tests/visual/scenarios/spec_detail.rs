@@ -37,7 +37,10 @@ use gpui_kit::{App, ElementId, Pixels, SharedString, Size, Window, point, px};
 use crate::harness::{
     Anchor, Expect, Scenario, Step, click as click_at, expect_pixel, segment, settle_when,
 };
-use crate::scenarios::support::{click, expect_vcenter_aligned, find_last, fixture_act};
+use crate::scenarios::support::{
+    click, expand_standalone_specs, expand_standalone_zone, expect_vcenter_aligned, find_last,
+    fixture_act,
+};
 
 const SIZE: Size<Pixels> = Size {
     width: px(1600.),
@@ -118,6 +121,7 @@ impl CommandRunner for FailRunner {
     fn run(&self, _: &str, _: &[&str], _: Option<&Path>) -> Result<RunOutput, RunError> {
         Err(RunError {
             message: "walkthrough runner never runs".to_owned(),
+            timed_out: false,
         })
     }
 }
@@ -3425,47 +3429,6 @@ fn build_expand_fixture() {
         )
         .unwrap_or_else(|error| panic!("流转列窗口任务 {local_id} 失败：{error}"));
     }
-}
-
-/// 独立 Spec 列表默认只列前 5 行（wire::child_window）：夹具名靠后的场景先等
-/// 左树装载收敛、再点「展开更多」全展开（按钮缺席 = 未超出窗口，跳过）。
-/// 夹具经首个 Act 懒播种，页面挂载时的首次树读面看不到它——先按需重读，
-/// `converge` 锚行（本场景夹具行）在场才算装载收敛，再展开窗口。
-fn expand_standalone_zone(converge: &'static str) -> Vec<Step> {
-    vec![
-        Step::Act {
-            describe: "概览页左树按需重读内核（夹具懒播种后重读）",
-            action: Box::new(|studio, _, cx| {
-                let view = crate::scenarios::support::page_of(studio.read(cx), PageId::Overview);
-                let page = view
-                    .downcast::<forge_ui::pages::project::overview::OverviewPage>()
-                    .expect("概览页视图类型不符");
-                page.update(cx, forge_ui::pages::project::overview::OverviewPage::reload_tree);
-            }),
-        },
-        settle_when("左树重读收敛（夹具锚行在场）", move |_, window, _| {
-            window.try_find(eid(converge)).is_some()
-        }),
-        Step::Act {
-            describe: "独立 Spec 列表展开更多（夹具超出默认窗口时）",
-            action: Box::new(|_, window, cx| {
-                if window.try_find(eid("tree-more-standalone")).is_some() {
-                    click_at(window, &by("tree-more-standalone"), cx);
-                }
-            }),
-        },
-    ]
-}
-
-/// 简单入口场景的前置：展开独立 Spec 区 + 目标行收敛。
-fn expand_standalone_specs(spec_row: &'static str) -> Vec<Step> {
-    let mut steps = expand_standalone_zone(spec_row);
-    steps.push(settle_when("展开后目标独立 Spec 行在场", move |_, window, _| {
-        window
-            .try_find(eid(spec_row))
-            .is_some_and(|element| element.visible())
-    }));
-    steps
 }
 
 /// 场景步序前置：左树独立 Spec 区展开 + 目标行收敛，再接场景本体。

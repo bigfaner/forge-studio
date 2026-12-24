@@ -15,6 +15,14 @@ impl SpecDetailPage {
         }
     }
 
+    /// 提交 pill 点击：上抛「打开提交详情」请求（弹窗本体由提交详情弹窗卡承接）。
+    pub fn request_commit_detail(&mut self, commit_hash: String, cx: &mut Context<Self>) {
+        if self.commit_open_request.as_deref() != Some(commit_hash.as_str()) {
+            self.commit_open_request = Some(commit_hash);
+            cx.notify();
+        }
+    }
+
     /// 证据 chip 点击 → 文档序列弹窗：序列 = 该 AC 全任务产物并集，从点中项开始。
     pub fn open_evidence_docs(
         &mut self,
@@ -216,6 +224,10 @@ fn ac_block(
 /// 提交哈希 pill（等宽）+ gate pill（全绿 PASS / 含失败 FAIL）+ 证据 chip
 /// （▣ 图片 / ⌁ 其余，点击 → 文档序列弹窗）+ 欠账 pill（琥珀）。
 /// 四类元素各带「任务 / 提交 / 门禁 / 证据」标签（ui-usage §8）。
+#[expect(
+    clippy::too_many_lines,
+    reason = "五类元素的齐备/缺席分支同处一行装配，拆分会散落同一行语义"
+)]
 fn evidence_row(
     cx: &App,
     page: &WeakEntity<SpecDetailPage>,
@@ -260,14 +272,21 @@ fn evidence_row(
         .as_deref()
         .filter(|commit| !commit.is_empty())
     {
-        let short = &commit[..commit.len().min(8)];
+        let commit = commit.to_owned();
+        let page_commit = page.clone();
         row = row
             .child(row_label(cx, format!("sd-ev-lbl-commit-{row_key}"), "提交"))
-            .child(named_pill(
+            .child(commit_pill(
                 format!("sd-ev-commit-{row_key}"),
                 cx,
-                PillVariant::Gray,
-                short,
+                commit.clone(),
+                move |_, cx| {
+                    page_commit
+                        .update(cx, |page: &mut SpecDetailPage, cx| {
+                            page.request_commit_detail(commit.clone(), cx);
+                        })
+                        .ok();
+                },
             ));
     }
     if let Some((variant, text)) = gate_pill(reference.gate.as_deref()) {

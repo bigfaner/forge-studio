@@ -36,8 +36,8 @@ use crate::common::dialogs::{
 use crate::common::highlight::{Kinship, NodeId};
 use crate::common::widgets::{
     HistoryEntry, HistoryLine, HistoryPill, KpiCell, KpiClick, KpiTone, PillVariant, chip_file,
-    head_count, history_card, kpi_strip, kpi_strip_skeleton, kv_row_w, pill, section_block,
-    tier_chip,
+    commit_pill, head_count, history_card, kpi_strip, kpi_strip_skeleton, kv_row_w, pill,
+    section_block, tier_chip,
 };
 use crate::common::wire::{
     NODE_BATCH, NodeClickHandler, RowClickHandler, TreeRailModel, TreeRailState, WireCanvasState,
@@ -112,6 +112,7 @@ pub struct SpecDetailPage {
     dag_wire: Option<Entity<WireCanvasState>>,
     dag_task_ids: HashMap<NodeId, String>,
     task_dialog_target: Option<String>,
+    commit_open_request: Option<String>,
     /// 任务详情弹窗 state（1.1 读面缓存，点开按需 1 次，同任务不重拉）。
     pub(crate) task_dialog: TaskDialogState,
     /// 已装载开窗的任务详情目标（同 target 不重复开窗）。
@@ -275,6 +276,12 @@ impl SpecDetailPage {
     #[must_use]
     pub fn task_dialog_target(&self) -> Option<&str> {
         self.task_dialog_target.as_deref()
+    }
+
+    /// 待打开的提交详情哈希（pill 点击上抛）。
+    #[must_use]
+    pub fn commit_open_request(&self) -> Option<&str> {
+        self.commit_open_request.as_deref()
     }
 
     /// 当前任务详情弹窗装配的详情卡（走查断言数据侧）。
@@ -657,6 +664,7 @@ pub fn build(
             dag_wire: None,
             dag_task_ids: HashMap::new(),
             task_dialog_target: None,
+            commit_open_request: None,
             task_dialog: TaskDialogState::default(),
             task_dialog_loaded: None,
             transition_target: None,

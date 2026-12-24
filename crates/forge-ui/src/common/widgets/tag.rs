@@ -1,11 +1,13 @@
 use crate::soft_accent;
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::h_flex;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::{
     AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, Styled as _, TestSupportExt as _, div, px,
+    SharedString, Styled as _, TestSupportExt as _, Window, div, px,
 };
 
 fn tagged(id: SharedString, tag: Tag) -> AnyElement {
@@ -111,6 +113,40 @@ pub fn pill(_cx: &App, variant: PillVariant, text: impl Into<SharedString>) -> A
         SharedString::from(format!("tag-{text}")),
         pill_preset(variant).tag().child(text),
     )
+}
+
+/// 提交 pill（studio-commit-detail ui-usage §1）：named_pill(Gray) 等宽形态
+/// 外包 `Button::xsmall().ghost()`，文本取完整哈希前 8 位，悬停 tooltip 显示
+/// 完整哈希；点击经回调上抛「打开提交详情」请求——回调经参数注入，
+/// common/ 不接页面类型（forge-ui-page-no-cross-import）。
+#[must_use]
+pub fn commit_pill(
+    id: impl Into<SharedString>,
+    cx: &App,
+    full_hash: impl Into<SharedString>,
+    on_open: impl Fn(&mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let full_hash = full_hash.into();
+    let id = id.into();
+    let text_id = SharedString::from(format!("{id}-text"));
+    let short = full_hash[..full_hash.len().min(8)].to_owned();
+    Button::new(id)
+        .xsmall()
+        .ghost()
+        .child(
+            pill_preset(PillVariant::Gray).tag().child(
+                div()
+                    .id(text_id)
+                    .test_support()
+                    .test_text(short.clone())
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .text_size(px(11.))
+                    .child(short),
+            ),
+        )
+        .tooltip(full_hash)
+        .on_click(move |_, window, cx| on_open(window, cx))
+        .into_any_element()
 }
 
 #[derive(Clone, Copy, Debug)]
