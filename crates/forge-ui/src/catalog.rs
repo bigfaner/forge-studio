@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use forge_agents::{
-    AGENTS, AgentDefinition, CapabilityKind, EXPERTS, EntryStatus, McpRegistered, SKILLS, Scope,
-    ViewStatus, agents_dir, capabilities, is_expert_file_installed,
+    AGENTS, AgentDefinition, CapabilityKind, EXPERTS, EntryStatus, HintScope, McpRegistered,
+    SKILLS, Scope, ViewStatus, agents_dir, capabilities, is_expert_file_installed,
 };
 
 use crate::common::widgets;
@@ -189,6 +189,102 @@ pub fn install_target_rows(
             (name.to_string(), path)
         })
         .collect()
+}
+
+/// emit 流备份行前缀（与内核 install 模块逐字一致，细节派生只认此锚）。
+pub const EMIT_BACKUP_PREFIX: &str = "已备份冲突技能到：";
+
+/// emit 流 MCP 跳过行前缀（与内核 install 模块逐字一致）。
+pub const EMIT_MCP_SKIP_PREFIX: &str = "MCP 登记跳过：";
+
+/// 该 Agent 的 emit 流是否出现指定前缀行（备份 / MCP 跳过共用）。
+#[must_use]
+pub fn emit_has_prefix(lines: &[(bool, String)], prefix: &str) -> bool {
+    lines.iter().any(|(_, text)| text.starts_with(prefix))
+}
+
+/// 宿主 hints 命中：emit 流出现该 Agent 在此层级生效的 hint 原文行
+/// （`HintScope::ProjectOnly` 的行仅项目级安装生效，与内核过滤同规则）。
+#[must_use]
+pub fn emit_host_hint(
+    lines: &[(bool, String)],
+    hints: &[(HintScope, &'static str)],
+    scope: Scope,
+) -> bool {
+    hints
+        .iter()
+        .filter(|(hint_scope, _)| *hint_scope == HintScope::Always || scope == Scope::Project)
+        .any(|(_, hint)| lines.iter().any(|(_, line)| line == *hint))
+}
+
+/// toast 文案输入（ui-usage §5 文案表的全部取数面）。
+#[derive(Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "文案表每个开关一一对应一个追加说明位，字段即契约"
+)]
+pub struct ToastCopy<'a> {
+    pub capability: &'a str,
+    pub agent: &'a str,
+    pub scope: Scope,
+    /// 项目级落点时的项目显示名
+    pub project_name: Option<&'a str>,
+    /// false = 安装，true = 卸载
+    pub uninstall: bool,
+    /// `Some` = 失败原因
+    pub failure: Option<&'a str>,
+    pub backed_up: bool,
+    pub host_hint: bool,
+    pub mcp_skipped: bool,
+    /// 落点为项目级且非当前项目：末尾追加「，点击切换到该项目」
+    pub switch_hint: bool,
+}
+
+/// toast 文案拼装纯函数（ui-usage §5 文案表逐字；技能 / 专家 / 集成页共用）。
+#[must_use]
+pub fn toast_copy(copy: &ToastCopy) -> String {
+    let project = copy.project_name.unwrap_or_default();
+    let mut text = match (copy.uninstall, copy.failure, copy.scope) {
+        (true, Some(reason), Scope::Project) => {
+            format!("{} 从项目 {project} 卸载失败：{}", copy.capability, reason)
+        }
+        (true, Some(reason), Scope::User) => {
+            format!("{} 从用户目录卸载失败：{}", copy.capability, reason)
+        }
+        (true, None, Scope::Project) => format!("{} 已从项目 {project} 移除", copy.capability),
+        (true, None, Scope::User) => format!("{} 已从用户目录移除", copy.capability),
+        (false, Some(reason), Scope::Project) => {
+            format!("{} 安装到项目 {project} 失败：{}", copy.capability, reason)
+        }
+        (false, Some(reason), Scope::User) => {
+            format!("{} 安装到用户目录失败：{}", copy.capability, reason)
+        }
+        (false, None, Scope::Project) => {
+            format!(
+                "{} 已装到项目 {project}，供 {} 使用",
+                copy.capability, copy.agent
+            )
+        }
+        (false, None, Scope::User) => {
+            format!(
+                "{} 已装到用户目录，供 {} 在所有项目使用",
+                copy.capability, copy.agent
+            )
+        }
+    };
+    if copy.backed_up {
+        text.push_str("，旧版本已备份到 .forge/backup");
+    }
+    if copy.host_hint {
+        text.push_str("，需在该项目中放行 MCP");
+    }
+    if copy.mcp_skipped {
+        text.push_str("，MCP 需手工登记");
+    }
+    if copy.switch_hint {
+        text.push_str("，点击切换到该项目");
+    }
+    text
 }
 
 fn merge(
@@ -1651,7 +1747,9 @@ mod merge_tests {
     use forge_agents::EntryStatus::{Installed, Missing, Stale, Unknown};
 
     use super::{
-        MergeInput, MergedStatus, hook_entry_status, mcp_entry_status, merge_input, merge_status,
+        EMIT_BACKUP_PREFIX, EMIT_MCP_SKIP_PREFIX, HintScope, MergeInput, MergedStatus, Scope,
+        ToastCopy, emit_has_prefix, emit_host_hint, hook_entry_status, mcp_entry_status,
+        merge_input, merge_status, toast_copy,
     };
 
     #[test]
@@ -1660,6 +1758,155 @@ mod merge_tests {
         assert_eq!(merge_input(ViewScope::Effective), MergeInput::Effective);
         assert_eq!(merge_input(ViewScope::User), MergeInput::UserLevel);
         assert_eq!(merge_input(ViewScope::Project), MergeInput::ProjectLevel);
+    }
+
+    fn toast_copy_sample() -> ToastCopy<'static> {
+        ToastCopy {
+            capability: "my-skill",
+            agent: "Claude Code",
+            scope: Scope::User,
+            project_name: None,
+            uninstall: false,
+            failure: None,
+            backed_up: false,
+            host_hint: false,
+            mcp_skipped: false,
+            switch_hint: false,
+        }
+    }
+
+    #[test]
+    fn toast_copy_follows_usage_wording_table_verbatim() {
+        let base = toast_copy_sample();
+        assert_eq!(
+            toast_copy(&base),
+            "my-skill 已装到用户目录，供 Claude Code 在所有项目使用"
+        );
+        assert_eq!(
+            toast_copy(&ToastCopy {
+                scope: Scope::Project,
+                project_name: Some("演示"),
+                ..base
+            }),
+            "my-skill 已装到项目 演示，供 Claude Code 使用"
+        );
+        assert_eq!(
+            toast_copy(&ToastCopy {
+                failure: Some("磁盘已满"),
+                ..toast_copy_sample()
+            }),
+            "my-skill 安装到用户目录失败：磁盘已满"
+        );
+        assert_eq!(
+            toast_copy(&ToastCopy {
+                scope: Scope::Project,
+                project_name: Some("演示"),
+                failure: Some("只读"),
+                ..toast_copy_sample()
+            }),
+            "my-skill 安装到项目 演示 失败：只读"
+        );
+        assert_eq!(
+            toast_copy(&ToastCopy {
+                uninstall: true,
+                ..toast_copy_sample()
+            }),
+            "my-skill 已从用户目录移除"
+        );
+        assert_eq!(
+            toast_copy(&ToastCopy {
+                uninstall: true,
+                scope: Scope::Project,
+                project_name: Some("演示"),
+                ..toast_copy_sample()
+            }),
+            "my-skill 已从项目 演示 移除"
+        );
+        assert_eq!(
+            toast_copy(&ToastCopy {
+                uninstall: true,
+                failure: Some("占用中"),
+                ..toast_copy_sample()
+            }),
+            "my-skill 从用户目录卸载失败：占用中"
+        );
+        assert_eq!(
+            toast_copy(&ToastCopy {
+                uninstall: true,
+                scope: Scope::Project,
+                project_name: Some("演示"),
+                failure: Some("占用中"),
+                ..toast_copy_sample()
+            }),
+            "my-skill 从项目 演示 卸载失败：占用中"
+        );
+    }
+
+    #[test]
+    fn toast_copy_appends_details_then_switch_hint() {
+        let base = toast_copy_sample();
+        assert_eq!(
+            toast_copy(&ToastCopy {
+                backed_up: true,
+                host_hint: true,
+                mcp_skipped: true,
+                ..toast_copy_sample()
+            }),
+            format!(
+                "{}，旧版本已备份到 .forge/backup，需在该项目中放行 MCP，MCP 需手工登记",
+                toast_copy(&base)
+            )
+        );
+        let project_toast = toast_copy(&ToastCopy {
+            scope: Scope::Project,
+            project_name: Some("其他项目"),
+            ..toast_copy_sample()
+        });
+        assert_eq!(
+            toast_copy(&ToastCopy {
+                scope: Scope::Project,
+                project_name: Some("其他项目"),
+                switch_hint: true,
+                ..toast_copy_sample()
+            }),
+            format!("{project_toast}，点击切换到该项目")
+        );
+    }
+
+    #[test]
+    fn emit_prefix_and_host_hint_derive_from_emit_stream() {
+        let lines = vec![
+            (true, format!("{EMIT_BACKUP_PREFIX}C:/backup")),
+            (true, "需在该项目中放行 MCP".to_string()),
+            (false, "MCP 登记跳过：无写权限".to_string()),
+        ];
+        assert!(emit_has_prefix(&lines, EMIT_BACKUP_PREFIX));
+        assert!(emit_has_prefix(&lines, EMIT_MCP_SKIP_PREFIX));
+        assert!(!emit_has_prefix(&[], EMIT_BACKUP_PREFIX));
+        let hints = [
+            (HintScope::Always, "提示甲"),
+            (HintScope::ProjectOnly, "提示乙"),
+        ];
+        assert!(emit_host_hint(
+            &[(true, "提示甲".to_string())],
+            &hints,
+            Scope::User
+        ));
+        assert!(!emit_host_hint(
+            &[(true, "提示乙".to_string())],
+            &hints,
+            Scope::User
+        ));
+        assert!(emit_host_hint(
+            &[(true, "提示乙".to_string())],
+            &hints,
+            Scope::Project
+        ));
+        assert!(!emit_host_hint(
+            &[(true, "写入完成".to_string())],
+            &hints,
+            Scope::Project
+        ));
     }
 
     #[test]

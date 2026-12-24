@@ -100,8 +100,8 @@ fn edit_existing_skill_scenario() -> Scenario {
     )
 }
 
-fn install_report_scenario() -> Scenario {
-    let expected_reports = std::rc::Rc::new(std::cell::RefCell::new(None));
+fn install_toast_scenario() -> Scenario {
+    let expected_agents = std::rc::Rc::new(std::cell::RefCell::new(None));
     scenario(
         "install-report",
         vec![
@@ -119,7 +119,7 @@ fn install_report_scenario() -> Scenario {
             click("勾选首个 Agent", id("skill-install-opt-0")),
             click("勾选第二个 Agent", id("skill-install-opt-1")),
             Step::ExpectState(Box::new({
-                let expected_reports = std::rc::Rc::clone(&expected_reports);
+                let expected_agents = std::rc::Rc::clone(&expected_agents);
                 move |studio: &Studio, _: &Window, cx: &App| {
                     let selected = skills_state(studio, cx)
                         .install_pick
@@ -127,17 +127,20 @@ fn install_report_scenario() -> Scenario {
                         .expect("确认安装前应保持多选态")
                         .selected
                         .len();
-                    *expected_reports.borrow_mut() = Some(selected);
+                    *expected_agents.borrow_mut() = Some(selected);
                 }
             })),
             click("确认安装", id("skill-install-confirm")),
-            settle_when("安装报告", {
-                let expected_reports = std::rc::Rc::clone(&expected_reports);
-                move |studio, _, cx| {
-                    let state = skills_state(studio, cx);
-                    !state.busy && Some(state.reports.len()) == *expected_reports.borrow()
-                }
+            settle_when("安装结果 toast", |_, window, _| {
+                window.try_find(ElementId::from("notification")).is_some()
             }),
+            Step::ExpectState(Box::new(move |studio: &Studio, _: &Window, cx: &App| {
+                let state = skills_state(studio, cx);
+                assert!(
+                    !state.busy && state.install_pick.is_none(),
+                    "确认安装后对话框关闭且写径收敛"
+                );
+            })),
             Step::Snapshot("install-report"),
         ],
     )
@@ -156,9 +159,10 @@ fn skills_save_toast_scenario() -> Scenario {
                 window.try_find(ElementId::from("notification")).is_some()
             }),
             Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
+                let state = skills_state(studio, cx);
                 assert!(
-                    skills_state(studio, cx).reports.is_empty(),
-                    "保存结果应走 toast，不落报告行"
+                    !state.busy && state.edit.is_none(),
+                    "保存结果应走 toast，编辑态收敛"
                 );
             })),
             Step::Snapshot("save-toast"),
@@ -178,8 +182,8 @@ fn skills_toggle_toast_scenario() -> Scenario {
             }),
             Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
                 assert!(
-                    skills_state(studio, cx).reports.is_empty(),
-                    "启用结果应走 toast，不落报告行"
+                    !skills_state(studio, cx).busy,
+                    "启用结果应走 toast，写径收敛"
                 );
             })),
             Step::Snapshot("toggle-toast"),
@@ -337,7 +341,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
             edit_new_skill_scenario(),
             edit_existing_skill_scenario(),
             file_tree_nav_scenario(),
-            install_report_scenario(),
+            install_toast_scenario(),
             skills_save_toast_scenario(),
             skills_toggle_toast_scenario(),
         ],
