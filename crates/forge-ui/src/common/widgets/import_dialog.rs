@@ -56,6 +56,7 @@ pub enum ImportSpec {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImportPreviewView {
     pub name: String,
+    pub exists: bool,
     pub shape_label: &'static str,
 }
 
@@ -116,6 +117,13 @@ pub fn name_warning_text(name: &str) -> String {
     format!(
         "名称 `{name}` 不在合法字符集内（小写字母、数字、连字符）；仍可导入，但安装到 Agent \
          时会被拒绝。建议现在更换来源或指定名称合法的子目录；或导入后删除重建。"
+    )
+}
+
+#[must_use]
+pub(super) fn overwrite_warning_text(name: &str) -> String {
+    format!(
+        "已存在同名条目「{name}」，继续导入将覆盖它，现有编辑内容会丢失；如需保留请先取消并另存。"
     )
 }
 
@@ -238,6 +246,14 @@ impl ImportDialogState {
     }
 
     #[must_use]
+    pub fn preview_exists(&self) -> bool {
+        self.preview
+            .as_ref()
+            .and_then(|preview| preview.as_ref().ok())
+            .is_some_and(|view| view.exists)
+    }
+
+    #[must_use]
     pub fn preview_name(&self) -> Option<String> {
         self.preview
             .as_ref()
@@ -294,7 +310,7 @@ impl ImportDialogState {
     }
 }
 
-pub type ImportConfirm = Arc<dyn Fn(ImportSpec, &mut Window, &mut App) + 'static>;
+pub type ImportConfirm = Arc<dyn Fn(ImportSpec, bool, &mut Window, &mut App) + 'static>;
 
 /// 打开共享导入对话框（ui-usage §2）：确认只把 [`ImportSpec`] 交还页面
 /// 处理函数（run_import），本对话框不落盘、不触内核；成功关框由页面在
@@ -376,6 +392,7 @@ pub fn open_import_dialog(
         };
 
         let mut body = v_flex().p_4().gap_2().child(tabs).child(source_block);
+        let overwrite = matches!(&preview, Some(Ok(item)) if item.exists);
 
         match preview {
             Some(Ok(item)) => {
@@ -385,6 +402,12 @@ pub fn open_import_dialog(
                         block.child(warning_alert(
                             SharedString::from(format!("{id}-name-warning")),
                             name_warning_text(&item.name),
+                        ))
+                    })
+                    .when(item.exists, |block| {
+                        block.child(warning_alert(
+                            SharedString::from(format!("{id}-overwrite-warning")),
+                            overwrite_warning_text(&item.name),
                         ))
                     });
             }
@@ -430,7 +453,7 @@ pub fn open_import_dialog(
                 Button::new(SharedString::from(format!("{id}-confirm")))
                     .small()
                     .primary()
-                    .label("导入")
+                    .label(if overwrite { "覆盖导入" } else { "导入" })
                     .disabled(busy || source.is_none())
                     .on_click(move |_, window, cx| {
                         let Some(spec) = confirm_state.read(cx).current_spec(cx) else {
@@ -439,7 +462,8 @@ pub fn open_import_dialog(
                         if confirm_state.read(cx).busy {
                             return;
                         }
-                        on_confirm(spec, window, cx);
+                        let overwrite = confirm_state.read(cx).preview_exists();
+                        on_confirm(spec, overwrite, window, cx);
                     }),
             );
 
@@ -622,6 +646,11 @@ mod tests {
         assert!(warning.contains("My_Skill"));
         assert!(warning.contains("仍可导入"));
         assert!(warning.contains("小写字母、数字、连字符"));
+
+        let overwrite = overwrite_warning_text("dup");
+        assert!(overwrite.contains("dup"));
+        assert!(overwrite.contains("覆盖"));
+        assert!(overwrite.contains("编辑内容会丢失"));
     }
 
     #[test]

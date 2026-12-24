@@ -1274,19 +1274,26 @@ impl SkillsPage {
             id_prefix: "skill-import",
             title: "导入技能",
             hint: "技能取子目录名 / 压缩包顶层目录名",
-            preview: catalog::import::preview_adapter(),
+            preview: catalog::import::preview_adapter(CapabilityKind::Skill),
         };
         let state = widgets::ImportDialogState::new(options.clone(), window, cx);
         self.import_dialog = Some(state.clone());
         cx.notify();
         let page = cx.entity().downgrade();
-        let on_confirm: widgets::ImportConfirm = std::sync::Arc::new(move |spec, _, cx| {
-            page.update(cx, |page, cx| page.run_import(spec, cx)).ok();
-        });
+        let on_confirm: widgets::ImportConfirm =
+            std::sync::Arc::new(move |spec, overwrite, _, cx| {
+                page.update(cx, |page, cx| page.run_import(spec, overwrite, cx))
+                    .ok();
+            });
         widgets::open_import_dialog(&options, state, on_confirm, window, cx);
     }
 
-    pub fn run_import(&mut self, spec: widgets::ImportSpec, cx: &mut Context<Self>) {
+    pub fn run_import(
+        &mut self,
+        spec: widgets::ImportSpec,
+        overwrite: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.state.busy {
             return;
         }
@@ -1302,7 +1309,7 @@ impl SkillsPage {
         cx.spawn(async move |page, cx| {
             let outcome = cx
                 .background_spawn(async move {
-                    catalog::import::run_blocking(CapabilityKind::Skill, &spec)
+                    catalog::import::run_blocking(CapabilityKind::Skill, &spec, overwrite)
                 })
                 .await;
             let _ = page.update_in(cx, |page, window, cx| {

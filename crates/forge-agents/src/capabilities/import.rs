@@ -52,10 +52,21 @@ pub fn preview_source(source: &ImportSource) -> Result<ImportPreview, ImportErro
 pub struct ImportRequest<'a> {
     pub kind: CapabilityKind,
     pub source: ImportSource,
+    pub overwrite: bool,
     pub runner: &'a dyn forge_infra::ports::CommandRunner,
     pub bytes: &'a dyn ByteSource,
     pub temp_root: &'a dyn TempRoot,
     pub root: &'a dyn CapabilitiesRoot,
+}
+
+/// 磁盘上是否已有同名的自定义条目（内置清单不算，内置名导入时仍被拒绝）。
+pub fn entry_exists(kind: CapabilityKind, name: &str) -> Result<bool, ImportError> {
+    let cap_root = ForgeDirsRoot.capabilities_root()?;
+    let target = match kind {
+        CapabilityKind::Skill => skills_dir(&cap_root, name),
+        CapabilityKind::Expert => experts_file(&cap_root, name),
+    };
+    Ok(fs::symlink_metadata(target).is_ok())
 }
 
 impl std::fmt::Debug for ImportRequest<'_> {
@@ -97,7 +108,7 @@ pub fn import(req: &ImportRequest<'_>) -> Result<ImportOutcome, ImportError> {
     materialize(plan, &staging.path, req)?;
     validate_staged(req.kind, &staging.path)?;
     let origin = origin_label(&req.source);
-    commit(req.kind, &staging.path, &cap_root, &origin)
+    commit(req.kind, req.overwrite, &staging.path, &cap_root, &origin)
 }
 
 fn kind_parent(cap_root: &Path, kind: CapabilityKind) -> PathBuf {
@@ -1010,6 +1021,7 @@ fn materialize(plan: Plan<'_>, staging: &Path, req: &ImportRequest<'_>) -> Resul
 
 fn commit(
     kind: CapabilityKind,
+    overwrite: bool,
     staging: &Path,
     cap_root: &Path,
     origin: &str,
@@ -1025,12 +1037,48 @@ fn commit(
         CapabilityKind::Skill => skills_dir(cap_root, &name),
         CapabilityKind::Expert => experts_file(cap_root, &name),
     };
-    rename_exclusive(&staged_entry, &target)?;
+    land(&staged_entry, &target, overwrite)?;
     record_imported(cap_root, kind, &name, origin)?;
     Ok(ImportOutcome {
         name,
         origin: origin.to_owned(),
     })
+}
+
+/// 落盘：默认创建独占；`overwrite` 时既有条目先挪到同级备份，新条目就位后
+/// 删备份，中途失败把备份挪回，旧条目不丢。
+fn land(staging: &Path, target: &Path, overwrite: bool) -> Result<(), ImportError> {
+    if !overwrite {
+        return rename_exclusive(staging, target);
+    }
+    let existing = fs::symlink_metadata(target).is_ok();
+    let backup = target.with_extension(format!(
+        "import-backup-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos())
+    ));
+    if existing {
+        fs::rename(target, &backup)?;
+    }
+    if let Err(error) = fs::rename(staging, target) {
+        if existing {
+            fs::rename(&backup, target)?;
+        }
+        return Err(error.into());
+    }
+    if existing {
+        remove_any(&backup)?;
+    }
+    Ok(())
+}
+
+fn remove_any(path: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(path)?.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
 }
 
 fn rename_exclusive(staging: &Path, target: &Path) -> Result<(), ImportError> {
@@ -1233,6 +1281,7 @@ mod tests {
         ImportRequest {
             kind: CapabilityKind::Skill,
             source,
+            overwrite: false,
             runner,
             bytes,
             temp_root,

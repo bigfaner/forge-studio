@@ -19,8 +19,8 @@ pub mod views;
 pub use assets::{EXPERTS, SKILLS, TENETS};
 pub use capabilities::import::{
     ByteSource, CapabilitiesRoot, ForgeDirsRoot, HttpFetcher, ImportError, ImportOutcome,
-    ImportPreview, ImportRequest, ImportSource, LocalFileFetcher, SystemTempRoot, TempRoot, import,
-    preview_source,
+    ImportPreview, ImportRequest, ImportSource, LocalFileFetcher, SystemTempRoot, TempRoot,
+    entry_exists, import, preview_source,
 };
 pub use capabilities::{
     CapabilityError, CapabilityKind, CustomEntry, EntryStatus, StatusFacts, status_of,

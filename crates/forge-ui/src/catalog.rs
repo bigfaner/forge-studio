@@ -416,8 +416,8 @@ pub mod import {
     use forge_agents::capabilities::import::SourceShape;
     use forge_agents::{
         ByteSource, CapabilityError, CapabilityKind, ForgeDirsRoot, HttpFetcher, ImportError,
-        ImportOutcome, ImportRequest, ImportSource, LocalFileFetcher, SystemTempRoot, import,
-        preview_source,
+        ImportOutcome, ImportRequest, ImportSource, LocalFileFetcher, SystemTempRoot, entry_exists,
+        import, preview_source,
     };
 
     use crate::common::widgets::{ImportPreviewView, ImportSpec, PreviewAdapter};
@@ -446,14 +446,18 @@ pub mod import {
     /// 预览适配器：经 forge-agents 纯同步 `preview_source`（URL 只解析字符串
     /// 形态不联网），错误就地转文案供对话框错误行。
     #[must_use]
-    pub fn preview_adapter() -> PreviewAdapter {
-        Arc::new(|spec: &ImportSpec| {
-            preview_source(&source_of(spec))
-                .map(|preview| ImportPreviewView {
+    pub fn preview_adapter(kind: CapabilityKind) -> PreviewAdapter {
+        Arc::new(move |spec: &ImportSpec| {
+            let view = || -> Result<ImportPreviewView, ImportError> {
+                let preview = preview_source(&source_of(spec))?;
+                let exists = entry_exists(kind, &preview.name)?;
+                Ok(ImportPreviewView {
+                    exists,
                     name: preview.name,
                     shape_label: shape_label(preview.shape),
                 })
-                .map_err(|error| error_message(&error, None))
+            };
+            view().map_err(|error| error_message(&error, None))
         })
     }
 
@@ -505,15 +509,20 @@ pub mod import {
     pub fn run_blocking(
         kind: CapabilityKind,
         spec: &ImportSpec,
+        overwrite: bool,
     ) -> Result<ImportOutcome, ImportError> {
-        dispatch(kind, source_of(spec))
+        dispatch(kind, source_of(spec), overwrite)
     }
 
-    fn dispatch(kind: CapabilityKind, source: ImportSource) -> Result<ImportOutcome, ImportError> {
+    fn dispatch(
+        kind: CapabilityKind,
+        source: ImportSource,
+        overwrite: bool,
+    ) -> Result<ImportOutcome, ImportError> {
         match &source {
-            ImportSource::Url(_) => with_bytes(kind, source, &HttpFetcher),
+            ImportSource::Url(_) => with_bytes(kind, source, &HttpFetcher, overwrite),
             ImportSource::LocalFile(_) | ImportSource::LocalDir(_) => {
-                with_bytes(kind, source, &LocalFileFetcher)
+                with_bytes(kind, source, &LocalFileFetcher, overwrite)
             }
         }
     }
@@ -522,6 +531,7 @@ pub mod import {
         kind: CapabilityKind,
         source: ImportSource,
         bytes: &dyn ByteSource,
+        overwrite: bool,
     ) -> Result<ImportOutcome, ImportError> {
         let runner = forge_infra::ports::SystemRunner;
         let temp_root = SystemTempRoot;
@@ -529,6 +539,7 @@ pub mod import {
         let request = ImportRequest {
             kind,
             source,
+            overwrite,
             runner: &runner,
             bytes,
             temp_root: &temp_root,
@@ -628,7 +639,7 @@ pub mod import {
 
         #[test]
         fn preview_adapter_maps_spec_to_view_and_readable_error() {
-            let adapter = preview_adapter();
+            let adapter = preview_adapter(CapabilityKind::Skill);
             let temp = tempfile::tempdir().unwrap_or_else(|error| panic!("tempdir: {error}"));
             let archive = temp.path().join("my-skill.tar.gz");
             std::fs::write(&archive, b"pk").unwrap_or_else(|error| panic!("write: {error}"));
@@ -645,7 +656,7 @@ pub mod import {
 
         #[test]
         fn local_markdown_shape_labels_as_local_markdown() {
-            let adapter = preview_adapter();
+            let adapter = preview_adapter(CapabilityKind::Skill);
             let temp = tempfile::tempdir().unwrap_or_else(|error| panic!("tempdir: {error}"));
             let markdown = temp.path().join("expert.md");
             std::fs::write(&markdown, b"# expert").unwrap_or_else(|error| panic!("write: {error}"));

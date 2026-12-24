@@ -185,6 +185,7 @@ fn hidden_steps() -> Vec<Step> {
                     .update(cx, |page, cx| {
                         page.run_import(
                             forge_ui::common::widgets::ImportSpec::Dir(fixture),
+                            false,
                             cx,
                         );
                     });

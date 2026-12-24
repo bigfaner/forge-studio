@@ -895,19 +895,26 @@ impl ExpertsPage {
             id_prefix: "expert-import",
             title: "导入专家",
             hint: "专家取其中唯一的 .md 文件名",
-            preview: catalog::import::preview_adapter(),
+            preview: catalog::import::preview_adapter(CapabilityKind::Expert),
         };
         let state = widgets::ImportDialogState::new(options.clone(), window, cx);
         self.import_dialog = Some(state.clone());
         cx.notify();
         let page = cx.entity().downgrade();
-        let on_confirm: widgets::ImportConfirm = std::sync::Arc::new(move |spec, _, cx| {
-            page.update(cx, |page, cx| page.run_import(spec, cx)).ok();
-        });
+        let on_confirm: widgets::ImportConfirm =
+            std::sync::Arc::new(move |spec, overwrite, _, cx| {
+                page.update(cx, |page, cx| page.run_import(spec, overwrite, cx))
+                    .ok();
+            });
         widgets::open_import_dialog(&options, state, on_confirm, window, cx);
     }
 
-    pub fn run_import(&mut self, spec: widgets::ImportSpec, cx: &mut Context<Self>) {
+    pub fn run_import(
+        &mut self,
+        spec: widgets::ImportSpec,
+        overwrite: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.state.busy {
             return;
         }
@@ -923,7 +930,7 @@ impl ExpertsPage {
         cx.spawn(async move |page, cx| {
             let outcome = cx
                 .background_spawn(async move {
-                    catalog::import::run_blocking(CapabilityKind::Expert, &spec)
+                    catalog::import::run_blocking(CapabilityKind::Expert, &spec, overwrite)
                 })
                 .await;
             let _ = page.update_in(cx, |page, window, cx| {

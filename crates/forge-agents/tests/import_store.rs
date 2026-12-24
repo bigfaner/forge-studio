@@ -81,6 +81,7 @@ fn request(store: &Store, kind: CapabilityKind, source: ImportSource) -> ImportR
     ImportRequest {
         kind,
         source,
+        overwrite: false,
         runner: &RefuseRunner,
         bytes: &LocalFileFetcher,
         temp_root: &store.temp_root,
@@ -229,6 +230,92 @@ fn existing_expert_entry_is_never_replaced_by_import() {
     assert_no_staging_leftovers(&existing);
 }
 
+fn overwrite_request(
+    store: &Store,
+    kind: CapabilityKind,
+    source: ImportSource,
+) -> ImportRequest<'_> {
+    ImportRequest {
+        overwrite: true,
+        ..request(store, kind, source)
+    }
+}
+
+fn assert_no_backup_leftovers(kind_dir: &Path) {
+    let leftovers: Vec<String> = fs::read_dir(kind_dir)
+        .expect("kind 目录应可读")
+        .map(|entry| {
+            entry
+                .expect("目录项应可读")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|name| name.contains(".import-backup-"))
+        .collect();
+    assert!(leftovers.is_empty(), "覆盖后不应残留备份：{leftovers:?}");
+}
+
+#[test]
+fn overwrite_replaces_existing_skill_and_expert_without_backup_leftovers() {
+    let store = Store::new();
+    let skills = store.cap_root.join("skills");
+    fs::create_dir_all(skills.join("dup")).expect("预置条目应可建");
+    fs::write(skills.join("dup").join("SKILL.md"), b"old-bytes").expect("预置 SKILL.md 应可写");
+    fs::create_dir_all(skills.join("bystander")).expect("旁路条目应可建");
+    fs::write(skills.join("bystander").join("SKILL.md"), b"keep").expect("旁路应可写");
+    let experts = store.cap_root.join("experts");
+    fs::create_dir_all(&experts).expect("experts 目录应可建");
+    fs::write(experts.join("dup.md"), b"old-expert").expect("预置专家应可写");
+
+    import(&overwrite_request(
+        &store,
+        CapabilityKind::Skill,
+        skill_source(&store, "dup", "dup"),
+    ))
+    .expect("覆盖导入技能应成功");
+    import(&overwrite_request(
+        &store,
+        CapabilityKind::Expert,
+        expert_source(&store, "dup.md", Some("dup")),
+    ))
+    .expect("覆盖导入专家应成功");
+
+    let skill_body = read_bytes(&skills.join("dup").join("SKILL.md"));
+    assert_ne!(skill_body, b"old-bytes", "技能正本应被新内容替换");
+    assert!(
+        String::from_utf8_lossy(&skill_body).contains("正文"),
+        "新内容应就位"
+    );
+    let expert_body = read_bytes(&experts.join("dup.md"));
+    assert!(
+        String::from_utf8_lossy(&expert_body).contains("正文"),
+        "专家新内容应就位"
+    );
+    assert_eq!(
+        read_bytes(&skills.join("bystander").join("SKILL.md")),
+        b"keep",
+        "旁路条目不受影响"
+    );
+    assert_no_backup_leftovers(&skills);
+    assert_no_backup_leftovers(&experts);
+}
+
+#[test]
+fn overwrite_still_rejects_builtin_names() {
+    let store = Store::new();
+    let err = import(&overwrite_request(
+        &store,
+        CapabilityKind::Skill,
+        skill_source(&store, "grilling", "grilling"),
+    ))
+    .expect_err("内置名即使覆盖也应拒绝");
+    assert_eq!(err.code(), "ERR_CAPABILITY_NAME_DUPLICATE", "{err} 错误码");
+    assert!(
+        !store.cap_root.join("skills").join("grilling").exists(),
+        "内置名不应落盘"
+    );
+}
 #[test]
 fn builtin_names_reject_as_duplicate_before_any_disk_write() {
     let store = Store::new();
@@ -380,6 +467,7 @@ fn manifest_sources_records_url_and_local_shapes_without_absolute_paths() {
     let req = ImportRequest {
         kind: CapabilityKind::Expert,
         source: ImportSource::Url("https://example.com/docs/delta.md".to_owned()),
+        overwrite: false,
         runner: &RefuseRunner,
         bytes: &fake,
         temp_root: &store.temp_root,

@@ -137,6 +137,7 @@ impl Fixture {
         let req = ImportRequest {
             kind,
             source: ImportSource::Url(url.to_owned()),
+            overwrite: false,
             runner: &self.runner,
             bytes: &forge_agents::LocalFileFetcher,
             temp_root: &FixedRoot(self.temp.path().to_path_buf()),
