@@ -1047,6 +1047,7 @@ fn section_block(ix: usize, title: &SharedString, markdown: &str, cx: &App) -> A
             div()
                 .id(SharedString::from(format!("detail-section-title-{ix}")))
                 .test_support()
+                .test_text(title.clone())
                 .text_size(px(12.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(cx.theme().secondary_foreground)

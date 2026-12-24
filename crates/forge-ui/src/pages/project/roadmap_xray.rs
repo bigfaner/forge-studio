@@ -375,13 +375,52 @@ fn node_dialog(
         NodeDialog::Roadmap => {
             let head = &data.roadmap;
             let counts = &data.counts;
+            let met = head.product_acs.iter().filter(|ac| ac.met).count();
+            let total = head.product_acs.len();
+            // 产品 AC 段同卡片 AC 行口径（序号 + 文本 + 达标词）。
+            let product_md = if head.product_acs.is_empty() {
+                "—".to_owned()
+            } else {
+                head.product_acs
+                    .iter()
+                    .enumerate()
+                    .map(|(index, ac)| format!("{}. {} · {}", index + 1, ac.text, met_word(ac.met)))
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+            };
+            // 里程碑序列段：M{i} 标识 + 标题 + 状态词表值。
+            let milestone_md = if data.milestones.is_empty() {
+                "—".to_owned()
+            } else {
+                data.milestones
+                    .iter()
+                    .enumerate()
+                    .map(|(index, milestone)| {
+                        format!(
+                            "{}. M{} {} · {}",
+                            index + 1,
+                            index + 1,
+                            milestone.title,
+                            objective_word(&milestone.status)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+            };
             Some(DetailDialogData {
                 headline: None,
-                status: None,
+                // 状态胶囊紧随标题（0.1）：词表中文 + 词色，badge 不再另置。
+                status: Some((
+                    objective_variant(&head.status),
+                    objective_word(&head.status),
+                )),
                 copy_value: None,
-                sections: Vec::new(),
+                sections: vec![
+                    ("产品 AC".into(), product_md.into()),
+                    ("里程碑序列".into(), milestone_md.into()),
+                ],
                 title: head.title.clone().into(),
-                badge: Some(objective_word(&head.status)),
+                badge: None,
                 desc: None,
                 kind: stacked,
                 rows: vec![
@@ -393,6 +432,7 @@ fn node_dialog(
                             counts.product_acs, counts.milestones, counts.specs, counts.tasks
                         ),
                     ),
+                    DetailRow::text("进度", format!("{met}/{total} 产品 AC")),
                 ],
                 markdown: None,
                 action: Some(nav_action(
@@ -599,10 +639,14 @@ fn node_dialog(
             };
             DetailDialogData {
                 headline: None,
-                status: None,
+                // 状态胶囊紧随标题（0.1）：词表中文 + 词色。
+                status: Some((
+                    objective_variant(&milestone.status),
+                    objective_word(&milestone.status),
+                )),
                 copy_value: None,
                 title: milestone.title.clone().into(),
-                badge: Some(objective_word(&milestone.status)),
+                badge: None,
                 desc: milestone
                     .brief
                     .as_deref()

@@ -964,15 +964,13 @@ pub struct WireNode {
     pub id: NodeId,
     /// 等宽代号：AC = AC-x.y，任务 = local_id。
     pub label: String,
-    /// 次行摘要：任务 = `专家 · 档位` 元信息行，AC = 证据摘要。
+    /// 次行摘要：任务 = `专家 · 提交短码` 元信息行；AC = 判据正文（两行省略）。
     pub sub: Option<String>,
     pub kind: WireNodeKind,
     /// 状态 pill（变体, 文案）。
     pub pill: Option<(PillVariant, String)>,
     /// 任务标题（500）；AC / DAG 节点无。
     pub title: Option<String>,
-    /// AC 节点证据摘要；无则卡片次行落「暂无证据」。
-    pub evidence: Option<String>,
 }
 
 impl WireNode {
@@ -990,11 +988,10 @@ impl WireNode {
             kind: WireNodeKind::Dag,
             pill: None,
             title: Some(title.into()),
-            evidence: None,
         }
     }
 
-    /// AC 节点：首行编号 + 正文同行，次行证据摘要（无则「暂无证据」）。
+    /// AC 节点：编号 + 判据正文（两行省略，悬停 tooltip 全文），无证据行。
     #[must_use]
     pub fn ac(
         id: NodeId,
@@ -1009,18 +1006,10 @@ impl WireNode {
             kind: WireNodeKind::Ac,
             pill,
             title: None,
-            evidence: None,
         }
     }
 
-    /// AC 节点证据摘要：装配侧有证据时接上，无则卡片次行落「暂无证据」。
-    #[must_use]
-    pub fn evidence(mut self, summary: impl Into<String>) -> Self {
-        self.evidence = Some(summary.into());
-        self
-    }
-
-    /// 任务节点：首行 local_id + 标题，次行 `专家 · 档位` + 状态 pill。
+    /// 任务节点：首行 标题 … 状态胶囊，次行 local_id + 可读元信息。
     #[must_use]
     pub fn task(
         id: NodeId,
@@ -1036,7 +1025,6 @@ impl WireNode {
             kind: WireNodeKind::Task,
             pill,
             title: Some(title.into()),
-            evidence: None,
         }
     }
 }
@@ -2029,7 +2017,9 @@ fn node_card(
                             .text_color(theme.secondary_foreground)
                             .child(SharedString::from(node.label.clone())),
                     )
-                    .child(
+                    .child({
+                        let text = node.sub.clone().unwrap_or_default();
+                        let tooltip_text = text.clone();
                         div()
                             .id(ElementId::from(SharedString::from(format!(
                                 "{id_prefix}-text"
@@ -2039,32 +2029,17 @@ fn node_card(
                             .min_w_0()
                             .text_size(px(12.))
                             .text_color(theme.secondary_foreground)
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(SharedString::from(node.sub.clone().unwrap_or_default())),
-                    )
+                            // 正文两行省略，悬停 tooltip 全文（ui-shape §0.2）。
+                            .line_clamp(2)
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(tooltip_text.clone())
+                                    .build(window, cx)
+                            })
+                            .child(SharedString::from(text))
+                    })
                     .children(node.pill.clone().map(|(variant, text)| {
                         pill_preset(variant).tag().child(SharedString::from(text))
                     })),
-            )
-            .child(
-                div()
-                    .id(ElementId::from(SharedString::from(format!(
-                        "{id_prefix}-ev"
-                    ))))
-                    .test_support()
-                    .mt(px(4.))
-                    .text_size(px(11.))
-                    .text_color(theme.muted_foreground)
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(SharedString::from(
-                        node.evidence
-                            .clone()
-                            .unwrap_or_else(|| "暂无证据".to_owned()),
-                    )),
             )
             .into_any_element(),
     }

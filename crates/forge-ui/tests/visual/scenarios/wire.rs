@@ -23,7 +23,7 @@ use gpui_kit::{
     SharedString, Size, Styled as _, Window, div, point, px, rgb,
 };
 
-use super::support::{assert_right_of, assert_same_row};
+use super::support::assert_same_row;
 use crate::harness::{Rgb, Step, expect_pixel, frame, output_dir, settle_when, snapshot};
 
 const WIRE_SIZE: Size<Pixels> = Size {
@@ -496,7 +496,8 @@ fn wire_scale_scenario() -> crate::harness::Scenario {
     }
 }
 
-/// 任务卡 / DAG 卡 / AC 卡两行版式演示图：各 kind 一张卡，AC 各带「无证据 / 有证据」。
+/// 任务卡 / DAG 卡 / AC 卡版式演示图：各 kind 一张卡；任务卡带状态胶囊与
+/// 元信息；AC 卡带超长判据文本（两行省略验证）。
 fn card_layout_model() -> WireModel {
     WireModel {
         nodes: vec![
@@ -505,12 +506,18 @@ fn card_layout_model() -> WireModel {
                 "4.1",
                 Some((PillVariant::Green, "已完成".to_owned())),
                 "AC 连线任务卡标题",
-                Some("专家 · 档位".to_owned()),
+                Some("专家 · ab12cd34".to_owned()),
             ),
             WireNode::dag(2, "7.2", "DAG 任务卡标题", Some("专家 · 档位".to_owned())),
-            WireNode::ac(3, "AC-1.1", None, "AC 卡正文判据文本"),
-            WireNode::ac(4, "AC-1.2", None, "AC 卡正文判据文本")
-                .evidence("提交 ab12 · 1 项证据"),
+            WireNode::ac(
+                3,
+                "AC-1.1",
+                None,
+                "AC 卡正文判据文本超长溢出验证——判据文本重复以测两行省略行为 \
+                 判据文本重复以测两行省略行为判据文本重复以测两行省略行为 \
+                 判据文本重复以测两行省略行为判据文本重复以测两行省略行为 \
+                 判据文本重复以测两行省略行为判据文本重复以测两行省略行为",
+            ),
         ],
         edges: vec![edge(1, 3, EdgeStatus::Other)],
     }
@@ -521,7 +528,7 @@ fn wire_card_layout_scenario() -> crate::harness::Scenario {
     let run_layout = {
         let done = Rc::clone(&done);
         Step::Act {
-            describe: "节点卡两行版式：首行 local_id+标题 / 编号+正文，次行摘要与证据",
+            describe: "节点卡版式：任务卡首行标题…胶囊、次行可读信息；AC 卡两行省略无证据行",
             action: Box::new(move |_, _, cx| {
                 let done = Rc::clone(&done);
                 cx.spawn(async move |cx| {
@@ -531,37 +538,42 @@ fn wire_card_layout_scenario() -> crate::harness::Scenario {
                     window
                         .handle
                         .update(cx, |_, window, _| {
-                            // AC 连线任务卡首行 local_id + 标题。
-                            let lid = window.find(eid("node-task-1-lid")).bounds();
+                            // 任务卡首行 标题 … 状态胶囊（胶囊右贴行尾）。
                             let title = window.find(eid("node-task-1-title")).bounds();
-                            assert_right_of(title, lid, "任务卡标题应在 local_id 右方");
-                            assert_same_row(lid, title, "任务卡 local_id 与标题");
-                            // DAG 任务卡同版式。
-                            let lid = window.find(eid("node-2-lid")).bounds();
-                            let title = window.find(eid("node-2-title")).bounds();
-                            assert_right_of(title, lid, "DAG 卡标题应在 local_id 右方");
-                            assert_same_row(lid, title, "DAG 卡 local_id 与标题");
-                            // AC 卡首行编号 + 正文同行，次行证据摘要。
-                            let code = window.find(eid("node-ac-3-code")).bounds();
+                            let pill = window
+                                .try_find(eid("tag-已完成"))
+                                .map(|element| element.bounds())
+                                .expect("任务卡状态胶囊应在场");
+                            assert_same_row(title, pill, "任务卡标题与状态胶囊");
+                            assert!(
+                                pill.origin.x >= title.origin.x,
+                                "状态胶囊应在标题右方"
+                            );
+                            // 次行 local_id + 可读元信息，在标题行之下。
+                            let lid = window.find(eid("node-task-1-lid")).bounds();
+                            let meta = window.find(eid("node-task-1-meta")).bounds();
+                            assert_same_row(lid, meta, "任务卡 local_id 与元信息");
+                            assert!(
+                                lid.origin.y >= title.origin.y + title.size.height,
+                                "次行应在标题行之下"
+                            );
+                            // DAG 卡同版式：标题行 + 次行。
+                            let dag_title = window.find(eid("node-2-title")).bounds();
+                            let dag_lid = window.find(eid("node-2-lid")).bounds();
+                            assert!(
+                                dag_lid.origin.y >= dag_title.origin.y + dag_title.size.height,
+                                "DAG 卡次行应在标题行之下"
+                            );
+                            // AC 卡：无证据行元素；正文两行省略（高度 ≤ 两行）。
+                            assert!(
+                                window.try_find(eid("node-ac-3-ev")).is_none(),
+                                "AC 卡不应再渲染证据行（无「暂无证据」）"
+                            );
                             let text = window.find(eid("node-ac-3-text")).bounds();
-                            assert_right_of(text, code, "AC 卡正文应在编号右方");
-                            assert_same_row(code, text, "AC 卡编号与正文");
-                            // 证据摘要行取材 bounds：无证据卡次行落「暂无证据」、
-                            // 有证据卡落摘要（文本目视核对截图；走查窗口文本经
-                            // kit 组件录制，node_card 纯 div 文本不进 page_text）。
-                            let ev_empty = window.find(eid("node-ac-3-ev")).bounds();
-                            let ev_full = window.find(eid("node-ac-4-ev")).bounds();
                             crate::harness::probe!(
-                                ev_empty.size.width > px(0.) && ev_empty.size.height > px(0.),
-                                "无证据 AC 卡次行「暂无证据」应为非空盒"
-                            );
-                            crate::harness::probe!(
-                                ev_full.size.width > px(0.) && ev_full.size.height > px(0.),
-                                "有证据 AC 卡摘要行应为非空盒"
-                            );
-                            crate::harness::probe!(
-                                ev_empty.origin.y >= text.origin.y + text.size.height,
-                                "证据摘要行应在编号 + 正文首行之下"
+                                text.size.height <= px(40.),
+                                "AC 卡正文应两行省略（高度 ≤ 两行），实测 {:?}",
+                                text.size
                             );
                         })
                         .expect("节点卡版式断言失败");

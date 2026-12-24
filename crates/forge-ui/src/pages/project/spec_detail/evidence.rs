@@ -198,7 +198,7 @@ fn ac_block(
                 .w_full()
                 .items_start()
                 .child(
-                    div().w(px(16.)).flex_shrink_0().pt(px(3.)).child(
+                    div().w(px(16.)).flex_shrink_0().child(
                         div()
                             .id(ElementId::Name(SharedString::from(format!(
                                 "sd-ev-dot-{goal_index}-{ac_index}"
@@ -213,8 +213,8 @@ fn ac_block(
                     h_flex()
                         .flex_1()
                         .min_w_0()
-                        // 多行正文时编号相对正文块竖直居中（ui-usage §4.1）。
-                        .items_center()
+                        // 编号与状态点与正文首行顶对齐（top 差 < 1）。
+                        .items_start()
                         .gap(px(8.))
                         .child(
                             div()

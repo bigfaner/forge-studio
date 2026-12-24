@@ -18,11 +18,9 @@ impl SpecDetailPage {
     }
 }
 
-/// 泳道视图（ui-usage §3.4）：容器间距 8、padding 12×14，列容器灰底圆角 7
-/// 内边距 8、列头名称 + 计数；卡片 = 连线任务卡同源组件（wire_card：首行
-/// local_id + 标题、次行专家 + 状态 pill），点击写任务详情弹窗目标。
-/// 列窗口：各列默认渲染前 `limit` 张卡，超出时窗口头「展开更多」逐批放量
-/// （wire::NODE_BATCH / expanded_limit，同 DAG 列窗口口径）。
+/// 泳道视图（ui-usage §3.4）：四列灰底卡容器，卡片 = 连线任务卡同源组件
+/// （wire_card），列窗口同 DAG 口径（NODE_BATCH / expanded_limit）。
+/// 空泳道只渲染列头一行，宽度让给其它泳道。
 pub(in super::super) fn swimlane_body(
     cx: &App,
     page: &WeakEntity<SpecDetailPage>,
@@ -35,6 +33,36 @@ pub(in super::super) fn swimlane_body(
     };
     let columns = lanes.iter().enumerate().map(|(lane_index, lane)| {
         let page = page.clone();
+        let header = h_flex()
+            .id(ElementId::from(SharedString::from(format!(
+                "sd-swim-col-h-{lane_index}"
+            ))))
+            .test_support()
+            .items_center()
+            .justify_between()
+            .px(px(2.))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(SWIM_LANE_TITLES[lane_index]),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(theme.muted_foreground)
+                    .child(lane.len().to_string()),
+            );
+        // 空泳道收为一行头部：只渲染列头行，宽度让给其它泳道。
+        if lane.is_empty() {
+            return v_flex()
+                .id(ElementId::from(SharedString::from(format!(
+                    "sd-swim-col-{lane_index}"
+                ))))
+                .test_support()
+                .flex_shrink_0()
+                .child(header);
+        }
         v_flex()
             .id(ElementId::from(SharedString::from(format!(
                 "sd-swim-col-{lane_index}"
@@ -46,28 +74,7 @@ pub(in super::super) fn swimlane_body(
             .rounded(px(7.))
             .p(px(8.))
             .gap(px(8.))
-            .child(
-                h_flex()
-                    .id(ElementId::from(SharedString::from(format!(
-                        "sd-swim-col-h-{lane_index}"
-                    ))))
-                    .test_support()
-                    .items_center()
-                    .justify_between()
-                    .px(px(2.))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(SWIM_LANE_TITLES[lane_index]),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(theme.muted_foreground)
-                            .child(lane.len().to_string()),
-                    ),
-            )
+            .child(header)
             .children(
                 lane.iter()
                     .take(limit)

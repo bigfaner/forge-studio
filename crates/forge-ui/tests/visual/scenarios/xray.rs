@@ -1133,6 +1133,20 @@ fn xray_dialog_milestone_scenario() -> Scenario {
         expect_width_690(),
         Step::ExpectState(expect_keys(4)),
         Step::ExpectState(Box::new(|_, window, _| {
+            // 标题行 = 里程碑名 + 状态胶囊紧随标题（ui-shape §0.1）。
+            let title = find_last(window, "detail-title").expect("弹窗标题应在场");
+            let status = find_last(window, "detail-status").expect("状态胶囊应在场");
+            assert!(
+                (status.origin.y - title.origin.y).abs() < px(4.),
+                "状态胶囊应与标题同一行：title={title:?} status={status:?}"
+            );
+            // 正文三区块：模块 AC 列表 / 承接产品 AC / 挂接 Spec 列表。
+            let text = full_text(window);
+            for block in ["模块 AC", "承接产品 AC"] {
+                assert!(text.contains(block), "里程碑摘要应含「{block}」区块");
+            }
+        })),
+        Step::ExpectState(Box::new(|_, window, _| {
             let pill = find_last(window, "xr-dlg-spec-xr-spec-00")
                 .expect("挂接 Spec pill 应在场（xr-spec-00 承接对齐）");
             assert!(pill.size.width > px(0.), "挂接 Spec pill 应可见");
@@ -1630,8 +1644,46 @@ fn xray_dialog_card_summary_scenario() -> Scenario {
     steps.extend(vec![
         click_card_head("Roadmap 卡头（→ Roadmap 摘要弹窗）", "xr-node-0"),
         settle_dialog("Roadmap 摘要弹窗入场"),
-        Step::ExpectState(expect_keys(2)),
-        Step::ExpectState(expect_values(2)),
+        Step::ExpectState(expect_keys(3)),
+        Step::ExpectState(expect_values(3)),
+        Step::ExpectState(Box::new(|studio, window, cx| {
+            // 标题行 = roadmap 中文名 + 状态胶囊紧随标题（ui-shape §0.1）。
+            let title = find_last(window, "detail-title").expect("弹窗标题应在场");
+            let status = find_last(window, "detail-status").expect("状态胶囊应在场");
+            assert!(
+                (status.origin.y - title.origin.y).abs() < px(4.),
+                "状态胶囊应与标题同一行：title={title:?} status={status:?}"
+            );
+            let roadmap_title = crate::scenarios::support::page_of(studio, PageId::RoadmapXray)
+                .downcast::<forge_ui::pages::project::roadmap_xray::RoadmapXrayPage>()
+                .expect("透视页视图类型不符")
+                .read(cx)
+                .xray()
+                .graph
+                .as_ref()
+                .expect("透视读面已装配")
+                .data
+                .roadmap
+                .title
+                .clone();
+            let text = full_text(window);
+            assert!(
+                text.contains(roadmap_title.as_str()),
+                "弹窗标题应含 roadmap 中文名（{roadmap_title}）"
+            );
+            // 字段集合 ≥ 路线图卡片：进度行 + 产品 AC、里程碑序列区块在场。
+            assert!(
+                find_last(window, "detail-key-2").is_some()
+                    && row_has_text(window, "detail-value-2", "产品 AC"),
+                "Roadmap 摘要应带进度行（met/total 产品 AC）"
+            );
+            for block in ["产品 AC", "里程碑序列"] {
+                assert!(
+                    text.contains(block),
+                    "Roadmap 摘要应含「{block}」区块（字段不比卡片少）"
+                );
+            }
+        })),
         Step::ExpectState(Box::new(|_, window, _| {
             assert!(
                 window.try_find(ElementId::from("detail-action-roadmap")).is_some(),

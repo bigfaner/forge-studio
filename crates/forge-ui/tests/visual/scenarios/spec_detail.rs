@@ -38,7 +38,7 @@ use crate::harness::{
     Anchor, Expect, Scenario, Step, click as click_at, expect_pixel, segment, settle_when,
 };
 use crate::scenarios::support::{
-    assert_same_row, click, expect_vcenter_aligned, find_last, fixture_act, text_under,
+    assert_same_row, click, find_last, fixture_act, text_under,
 };
 
 const SIZE: Size<Pixels> = Size {
@@ -68,6 +68,7 @@ const DAG_SLUG: &str = "sd-dag";
 const DAG_HOVER_SLUG: &str = "sd-dag-h";
 
 const SWIM_SLUG: &str = "sd-swim";
+const SWIM_EMPTY_SLUG: &str = "sd-swim-empty";
 
 const EXPAND_SLUG: &str = "sd-expand";
 const EXPAND_TASKS: usize = 25;
@@ -1313,8 +1314,7 @@ fn dag_hover_scenario() -> Scenario {
 
 /// 泳道夹具 spec（独立 Spec）：待开始（pending）+ skipped（其余状态归待开始）/
 /// 执行中 / 阻塞 / 已完成各一，spec 停草稿。
-fn build_swim_fixture() {
-    let home = catalog::forge_home();
+fn build_swim_fixture() {    let home = catalog::forge_home();
     crate::project_seed::seed_project_row(&home, "p-sd-swim", PROJECT_KEY, "泳道走查项目");
     let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
     let specs = SpecService::from_shared(Arc::clone(&conn));
@@ -1382,6 +1382,136 @@ fn build_swim_fixture() {
             },
         )
         .expect("建泳道待开始任务");
+    }
+}
+
+/// 空泳道夹具 spec（独立 Spec）：待开始 / 执行中 / 已完成各一，阻塞列空。
+fn build_swim_empty_fixture() {
+    let home = catalog::forge_home();
+    crate::project_seed::seed_project_row(&home, "p-sd-swim2", PROJECT_KEY, "空泳道走查项目");
+    let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
+    let specs = SpecService::from_shared(Arc::clone(&conn));
+    let writer = FsDocWriter {
+        project_root: home.join("project"),
+    };
+    specs
+        .create_spec(
+            &CreateSpecInput {
+                project_key: PROJECT_KEY.to_owned(),
+                slug: SWIM_EMPTY_SLUG.to_owned(),
+                title: "走查空泳道规格".to_owned(),
+                tiers: None,
+                goals: vec![GoalInput {
+                    title: "G1".to_owned(),
+                    brief: None,
+                    acs: vec![KPI_AC.to_owned()],
+                }],
+                doc_rel_path: None,
+                doc_content: None,
+                milestone_id: None,
+            },
+            &writer,
+            WallClock.now(),
+        )
+        .expect("建空泳道走查 spec");
+    let ac_json: &'static str = Box::leak(format!(r#"["{KPI_AC}"]"#).into_boxed_str());
+    flow_fixture_tasks!(
+        conn,
+        SWIM_EMPTY_SLUG,
+        [
+            (
+                "sd2-s-b",
+                "空泳道执行任务",
+                ac_json,
+                TaskStatus::InProgress
+            ),
+            ("sd2-s-d", "空泳道完成任务", ac_json, TaskStatus::Completed)
+        ]
+    );
+    {
+        let guard = conn.lock().expect("连接锁");
+        batch_add_tasks(
+            &guard,
+            &WallClock,
+            &BatchAddTasksInput {
+                project_key: PROJECT_KEY,
+                slug: SWIM_EMPTY_SLUG,
+                spec_tiers: None,
+                tasks: std::slice::from_ref(&BatchAddTaskItem {
+                    local_id: "sd2-s-a",
+                    title: "空泳道待开始任务",
+                    brief: None,
+                    acceptance_criteria_json: Some(ac_json),
+                    priority: None,
+                    tiers_json: Some(r#"["internal-api"]"#),
+                    scope_json: None,
+                    context_json: None,
+                    depends_on: &[],
+                    before: &[],
+                }),
+            },
+        )
+        .expect("建空泳道待开始任务");
+    }
+}
+
+/// detail-swimlane-empty 场景：无任务的泳道收为一行头部——
+/// 空列只渲染列头、高度一行、宽度让位给其它泳道。
+fn swimlane_empty_scenario() -> Scenario {
+    let spec_row: &'static str =
+        Box::leak(format!("tree-spec-{SWIM_EMPTY_SLUG}").into_boxed_str());
+    Scenario {
+        name: "detail-swimlane-empty",
+        size: SIZE,
+        ignored: false,
+        steps: {
+            let mut steps = vec![fixture_act("生产写径构造空泳道夹具", &[], build_swim_empty_fixture)];
+            steps.extend(expand_standalone_specs(spec_row));
+            steps.extend(vec![
+                click("独立 Spec 行（左树真实入口）", by(spec_row)),
+                Step::Settle {
+                    describe: "切页到规格详情",
+                    until: Box::new(|studio, _, _| studio.current_page() == PageId::SpecDetail),
+                },
+                settle_detail_loaded(),
+                click("分段：泳道", segment("sd-view-seg", 3)),
+                settle_when("泳道视图收敛", |studio, window, cx| {
+                    page_of(studio).read(cx).view() == forge_ui::pages::SpecView::Swimlane
+                        && window
+                            .try_find(eid("sd-swim-col-2"))
+                            .is_some_and(|element| element.visible())
+                }),
+                Step::ExpectState(Box::new(|studio, _, cx| {
+                    let lanes = page_of(studio).read(cx).swimlane().expect("泳道投影已缓存");
+                    let counts: [usize; 4] = lanes
+                        .iter()
+                        .map(Vec::len)
+                        .collect::<Vec<_>>()
+                        .try_into()
+                        .expect("四列计数");
+                    assert_eq!(counts, [1, 1, 0, 1], "阻塞列应为空泳道夹具");
+                })),
+                Step::ExpectState(Box::new(|_, window, _| {
+                    let full = window.find(eid("sd-swim-col-0")).bounds();
+                    let empty = window.find(eid("sd-swim-col-2")).bounds();
+                    let header = window.find(eid("sd-swim-col-h-2")).bounds();
+                    assert!(
+                        empty.size.height <= header.size.height + px(2.),
+                        "空泳道高度应 = 头部一行：列 {empty:?} 头 {header:?}"
+                    );
+                    assert!(
+                        empty.size.height < full.size.height,
+                        "空泳道应矮于有卡泳道：{empty:?} vs {full:?}"
+                    );
+                    assert!(
+                        empty.size.width < full.size.width,
+                        "空泳道宽度应让位给有卡泳道：{empty:?} vs {full:?}"
+                    );
+                })),
+                Step::Snapshot("detail-swimlane-empty"),
+            ]);
+            steps
+        },
     }
 }
 
@@ -1848,8 +1978,18 @@ fn evidence_scenario() -> Scenario {
                 text.size.height
             );
         })),
-        // ui-usage §4.1：多行正文时编号 chip 与正文块竖直中点对齐（±2px）。
-        Step::ExpectState(expect_vcenter_aligned("sd-ev-num-0-0", "sd-ev-text-0-0", 2.)),
+        // 编号与状态点与正文首行顶对齐（top 差 < 1 逻辑像素）。
+        Step::ExpectState(Box::new(|_, window, _| {
+            let dot = window.find(eid("sd-ev-dot-0-0")).bounds();
+            let num = window.find(eid("sd-ev-num-0-0")).bounds();
+            let text = window.find(eid("sd-ev-text-0-0")).bounds();
+            for (name, bounds) in [("编号", num), ("状态点", dot)] {
+                assert!(
+                    (bounds.origin.y - text.origin.y).abs() < px(1.),
+                    "{name}应与正文首行顶对齐（top 差 < 1）：{bounds:?} vs {text:?}"
+                );
+            }
+        })),
         Step::ExpectState(Box::new(|_, window, _| {
             // 任务分组两行（甲 / 乙）：任务 pill、提交哈希、gate、证据 chip、欠账。
             // chip 排序后甲行 chip-0 = 截图（图片组在前）、chip-1 = 日志；
@@ -4192,6 +4332,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         dag_scenario(),
         dag_hover_scenario(),
         swimlane_scenario(),
+        swimlane_empty_scenario(),
         expand_more_scenario(),
         view_memo_scenario(),
         evidence_scenario(),

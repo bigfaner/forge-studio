@@ -179,13 +179,17 @@ fn ac_edge_status(status: &str) -> EdgeStatus {
     }
 }
 
-/// 任务节点元信息行 `专家 · 提交`：缺项略去，双缺不渲染。
+/// 任务节点元信息行 `专家 · 提交`：缺项略去，双缺不渲染；提交哈希取前
+/// 8 位短码，卡片次行不落全文哈希（长 hex 降为次要信息，ui-shape §0.2）。
 #[must_use]
 fn task_meta(expert: Option<&str>, commit: Option<&str>) -> Option<String> {
+    let commit = commit
+        .filter(|commit| !commit.is_empty())
+        .map(|commit| commit.chars().take(8).collect::<String>());
     match (expert, commit) {
         (Some(expert), Some(commit)) => Some(format!("{expert} · {commit}")),
         (Some(expert), None) => Some(expert.to_owned()),
-        (None, Some(commit)) => Some(commit.to_owned()),
+        (None, Some(commit)) => Some(commit),
         (None, None) => None,
     }
 }
@@ -843,9 +847,28 @@ mod tests {
                     .find(|node| node.label == label)
                     .and_then(|node| node.sub.clone())
             };
-            assert_eq!(sub("a").as_deref(), Some("ui-craftsman · fx-commit-a"));
+            assert_eq!(sub("a").as_deref(), Some("ui-craftsman · fx-commi"));
             assert_eq!(sub("b").as_deref(), Some("ui-craftsman"));
-            assert_eq!(sub("c").as_deref(), Some("fx-commit-c"), "无专家只留提交");
+            assert_eq!(sub("c").as_deref(), Some("fx-commi"), "无专家只留提交短码");
+        }
+
+        #[test]
+        fn task_meta_never_carries_full_commit_hash() {
+            let hex = "0123456789abcdef0123456789abcdef01234567";
+            assert_eq!(
+                super::task_meta(Some("ui-craftsman"), Some(hex)).as_deref(),
+                Some("ui-craftsman · 01234567"),
+                "卡片次行不落 40 位十六进制全文"
+            );
+            assert_eq!(
+                super::task_meta(None, Some(hex)).as_deref(),
+                Some("01234567")
+            );
+            assert_eq!(
+                super::task_meta(Some("ui-craftsman"), Some("")).as_deref(),
+                Some("ui-craftsman")
+            );
+            assert_eq!(super::task_meta(None, None), None);
         }
 
         #[test]
