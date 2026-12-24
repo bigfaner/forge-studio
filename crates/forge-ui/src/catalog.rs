@@ -552,6 +552,229 @@ fn expert_names() -> Vec<&'static str> {
     EXPERTS.iter().map(|(name, _)| *name).collect()
 }
 
+/// 删除级联的一个已登记落点（一行可卸载目标）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeleteTarget {
+    pub agent_ix: usize,
+    pub scope: Scope,
+    pub project: Option<ProjectRef>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectRef {
+    pub key: String,
+    pub name: String,
+    pub root: PathBuf,
+}
+
+/// 扫描结果：按「用户级 / 项目名」分组 + 各组计数 + 单项失败。
+/// 首组恒为用户级，其后每个登记项目一组（含无落点的空组，计数为 0）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeleteScan {
+    pub groups: Vec<DeleteScanGroup>,
+    pub failures: Vec<DeleteScanFailure>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeleteScanGroup {
+    pub label: String,
+    pub targets: Vec<DeleteTarget>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeleteScanFailure {
+    /// `None` = 用户根扫描失败
+    pub project: Option<String>,
+    pub reason: String,
+}
+
+/// 级联卸载的单项失败；失败非空时正本保留未删。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UninstallFailure {
+    pub target: DeleteTarget,
+    pub reason: String,
+}
+
+#[derive(Debug)]
+pub struct DeleteCascadeOutcome {
+    pub failures: Vec<UninstallFailure>,
+    pub canonical_delete_error: Option<String>,
+}
+
+impl DeleteCascadeOutcome {
+    #[must_use]
+    pub fn canonical_deleted(&self) -> bool {
+        self.failures.is_empty() && self.canonical_delete_error.is_none()
+    }
+}
+
+/// 删除级联扫描：用户根一次，其后每个项目一次（项目级 layout 逐 Agent
+/// 探测已装）。落点读失败记 `DeleteScanFailure`，不阻塞其余项目。
+#[must_use]
+pub fn scan_delete_targets(
+    kind: CapabilityKind,
+    name: &str,
+    forge_home: &Path,
+    user_root: &Path,
+    projects: &[crate::project_list::ProjectRow],
+) -> DeleteScan {
+    let enabled = capabilities::list(forge_home)
+        .ok()
+        .and_then(|listing| {
+            listing
+                .entries
+                .into_iter()
+                .find(|entry| entry.kind == kind && entry.name == name)
+        })
+        .is_none_or(|entry| entry.enabled);
+
+    let mut scan = DeleteScan::default();
+    match scan_scope(
+        kind,
+        name,
+        forge_home,
+        enabled,
+        Scope::User,
+        user_root,
+        None,
+    ) {
+        Ok(targets) => scan.groups.push(DeleteScanGroup {
+            label: "用户级".to_string(),
+            targets,
+        }),
+        Err(reason) => scan.failures.push(DeleteScanFailure {
+            project: None,
+            reason,
+        }),
+    }
+    for project in projects {
+        let project_ref = ProjectRef {
+            key: project.key.clone(),
+            name: project.title.clone(),
+            root: PathBuf::from(&project.path),
+        };
+        let scope_root = project_ref.root.clone();
+        match scan_scope(
+            kind,
+            name,
+            forge_home,
+            enabled,
+            Scope::Project,
+            &scope_root,
+            Some(&project_ref),
+        ) {
+            Ok(targets) => scan.groups.push(DeleteScanGroup {
+                label: project.title.clone(),
+                targets,
+            }),
+            Err(reason) => scan.failures.push(DeleteScanFailure {
+                project: Some(project.title.clone()),
+                reason,
+            }),
+        }
+    }
+    scan
+}
+
+/// 单层级逐 Agent 探测；任一 Agent 落点读失败整组报失败。
+/// 读失败与摘要缺记的区分以 `note` 为锚：有 note 才是真读失败。
+fn scan_scope(
+    kind: CapabilityKind,
+    name: &str,
+    forge_home: &Path,
+    enabled: bool,
+    scope: Scope,
+    scope_root: &Path,
+    project: Option<&ProjectRef>,
+) -> Result<Vec<DeleteTarget>, String> {
+    let mut targets = Vec::new();
+    for (agent_ix, agent) in AGENTS.iter().enumerate() {
+        let report =
+            capabilities::status(forge_home, kind, name, *agent, scope, scope_root, enabled);
+        if report.status == EntryStatus::Unknown
+            && let Some(reason) = report.note
+        {
+            return Err(reason);
+        }
+        if report.status != EntryStatus::Missing {
+            targets.push(DeleteTarget {
+                agent_ix,
+                scope,
+                project: project.cloned(),
+            });
+        }
+    }
+    Ok(targets)
+}
+
+/// 级联卸载编排（页面写径与集成测试共用，页面不得另写一份循环）：
+/// 按 `DeleteTarget` 逐项卸载，任一项失败收进失败列表并继续其余；
+/// 失败非空不调 `capabilities::delete`，正本保留；全部成功才删正本。
+#[must_use]
+pub fn delete_cascade(
+    forge_home: &Path,
+    kind: CapabilityKind,
+    name: &str,
+    user_root: &Path,
+    scan: &DeleteScan,
+) -> DeleteCascadeOutcome {
+    let mut failures = Vec::new();
+    let mut emit = |_: bool, _: &str| {};
+    for group in &scan.groups {
+        for target in &group.targets {
+            if let Err(reason) =
+                uninstall_target(forge_home, kind, name, user_root, target, &mut emit)
+            {
+                failures.push(UninstallFailure {
+                    target: target.clone(),
+                    reason,
+                });
+            }
+        }
+    }
+    let canonical_delete_error = if failures.is_empty() {
+        capabilities::delete(forge_home, kind, name)
+            .err()
+            .map(|error| error.to_string())
+    } else {
+        None
+    };
+    DeleteCascadeOutcome {
+        failures,
+        canonical_delete_error,
+    }
+}
+
+fn uninstall_target(
+    forge_home: &Path,
+    kind: CapabilityKind,
+    name: &str,
+    user_root: &Path,
+    target: &DeleteTarget,
+    emit: &mut dyn FnMut(bool, &str),
+) -> Result<(), String> {
+    let agent = AGENTS.get(target.agent_ix).copied().unwrap_or(AGENTS[0]);
+    let project_root = target
+        .project
+        .as_ref()
+        .map_or(user_root, |project| project.root.as_path());
+    let env = forge_agents::install::AssetEnv {
+        scope: target.scope,
+        home_root: user_root,
+        project_root,
+        now_utc: chrono::Utc::now(),
+    };
+    let result = match kind {
+        CapabilityKind::Skill => {
+            capabilities::uninstall_custom_skill(forge_home, agent, &env, name, emit)
+        }
+        CapabilityKind::Expert => {
+            capabilities::uninstall_custom_expert(forge_home, agent, &env, name, emit)
+        }
+    };
+    result.map_err(|error| error.to_string())
+}
+
 /// 导入内核胶水（页面侧共享层）：common 对话框保持内核无关，此处做
 /// `ImportSpec` ↔ forge-agents 导入公开面的映射、预览适配、错误文案与
 /// 生产装配的阻塞导入。两页（skills/experts）共用，不落 common。
