@@ -5,6 +5,7 @@ use super::*;
 use super::docs::evidence_doc_files;
 use super::helpers::named_pill;
 use super::views::view_body;
+use crate::studio_read::commit_read_deps;
 
 impl SpecDetailPage {
     /// 证据视图任务 pill 点击：写流转弹窗目标 state（2.8 接线开窗与写缝）。
@@ -15,12 +16,17 @@ impl SpecDetailPage {
         }
     }
 
-    /// 提交 pill 点击：上抛「打开提交详情」请求（弹窗本体由提交详情弹窗卡承接）。
-    pub fn request_commit_detail(&mut self, commit_hash: String, cx: &mut Context<Self>) {
-        if self.commit_open_request.as_deref() != Some(commit_hash.as_str()) {
-            self.commit_open_request = Some(commit_hash);
-            cx.notify();
-        }
+    /// 提交 pill 点击：上抛「打开提交详情」请求并开提交详情弹窗（§8 状态机在弹窗实体）。
+    pub fn request_commit_detail(
+        &mut self,
+        commit_hash: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.commit_open_request = Some(commit_hash.to_owned());
+        let deps = commit_read_deps(&self.project_key);
+        self.commit_host.consume(commit_hash, deps, window, cx);
+        cx.notify();
     }
 
     /// 证据 chip 点击 → 文档序列弹窗：序列 = 该 AC 全任务产物并集，从点中项开始。
@@ -280,10 +286,10 @@ fn evidence_row(
                 format!("sd-ev-commit-{row_key}"),
                 cx,
                 commit.clone(),
-                move |_, cx| {
+                move |window, cx| {
                     page_commit
                         .update(cx, |page: &mut SpecDetailPage, cx| {
-                            page.request_commit_detail(commit.clone(), cx);
+                            page.request_commit_detail(&commit, window, cx);
                         })
                         .ok();
                 },

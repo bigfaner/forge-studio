@@ -29,9 +29,9 @@ use gpui_kit::{
 use crate::Studio;
 use crate::common::bug_read::{BugDetailCache, new_detail_cache, open_bug};
 use crate::common::dialogs::{
-    DetailLinkAction, DocFile, DocSequenceState, TransitionDialogData, TransitionDialogState,
-    TransitionEdge, TransitionEdgeVerdict, bug_dialog_data, detail_dialog, doc_sequence_dialog,
-    transition_dialog,
+    CommitDetailDialogState, CommitDialogHost, DetailLinkAction, DocFile, DocSequenceState,
+    TransitionDialogData, TransitionDialogState, TransitionEdge, TransitionEdgeVerdict,
+    bug_dialog_data, detail_dialog, doc_sequence_dialog, transition_dialog,
 };
 use crate::common::highlight::{Kinship, NodeId};
 use crate::common::widgets::{
@@ -113,6 +113,7 @@ pub struct SpecDetailPage {
     dag_task_ids: HashMap<NodeId, String>,
     task_dialog_target: Option<String>,
     commit_open_request: Option<String>,
+    commit_host: CommitDialogHost,
     /// 任务详情弹窗 state（1.1 读面缓存，点开按需 1 次，同任务不重拉）。
     pub(crate) task_dialog: TaskDialogState,
     /// 已装载开窗的任务详情目标（同 target 不重复开窗）。
@@ -282,6 +283,11 @@ impl SpecDetailPage {
     #[must_use]
     pub fn commit_open_request(&self) -> Option<&str> {
         self.commit_open_request.as_deref()
+    }
+
+    #[must_use]
+    pub fn commit_dialog_entity(&self) -> Option<Entity<CommitDetailDialogState>> {
+        self.commit_host.state()
     }
 
     /// 当前任务详情弹窗装配的详情卡（走查断言数据侧）。
@@ -665,6 +671,7 @@ pub fn build(
             dag_task_ids: HashMap::new(),
             task_dialog_target: None,
             commit_open_request: None,
+            commit_host: CommitDialogHost::default(),
             task_dialog: TaskDialogState::default(),
             task_dialog_loaded: None,
             transition_target: None,

@@ -4,7 +4,7 @@
 //! 同一 pill 同一行为；无 commit_hash 结算不渲染 pill 且相邻证据元素在场。
 
 use std::cell::RefCell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::Utc;
@@ -30,6 +30,7 @@ use gpui_kit::{
 
 use crate::harness::{Anchor, Scenario, Step, click as click_at, id, segment, settle_when};
 use crate::scenarios::support::{click, expand_standalone_specs, fixture_act, page_text};
+use crate::scenarios::support::seed_commit_dialog_project;
 
 const SIZE: Size<Pixels> = Size {
     width: px(1600.),
@@ -195,10 +196,11 @@ fn settle_task_with_commit(slug: &str, local_id: &str, commit: Option<&str>) {
         },
     )
     .unwrap_or_else(|error| panic!("领取提交 pill 走查任务失败：{error}"));
-    let ac = if slug == PILL_SLUG {
-        PILL_AC
-    } else {
-        BUG_AC
+    let ac = match slug {
+        PILL_SLUG => PILL_AC,
+        NONE_SLUG => NONE_AC,
+        BUG_SLUG => BUG_AC,
+        _ => DIALOG_AC,
     };
     let ac_results_json = format!(r#"[{{"criterion":"{ac}","met":true}}]"#);
     submit(
@@ -556,10 +558,538 @@ fn no_hash_scenario() -> Scenario {
     }
 }
 
+// ===== 提交详情弹窗走查（Goal3）：四态 + 状态机 =====
+
+const DIALOG_AC: &str = "提交详情弹窗走查判据";
+
+/// 走查 git 可用性探针；缺席时输出可识别 SKIP-MARKER（记入 index.md 取证）。
+fn git_available() -> bool {
+    std::process::Command::new("git")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+fn require_git() -> bool {
+    if git_available() {
+        return true;
+    }
+    println!("SKIP-MARKER: git-not-found — commit-detail dialog scenario skipped, not exercised");
+    false
+}
+
+/// 走查临时仓留到进程结束（Box::leak 不 Drop），由系统临时目录清理兜底。
+fn run_git_in(dir: &Path, args: &[&str]) {
+    let status = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .status()
+        .unwrap_or_else(|error| panic!("git {args:?} 运行失败：{error}"));
+    assert!(status.success(), "git {args:?} 非零退出：{status}");
+}
+
+/// 建临时仓并做一次提交，返回（仓库根，40 位提交哈希）。
+fn temp_commit_repo(files: &[(&str, &str)], message: &str, allow_empty: bool) -> (PathBuf, String) {
+    let dir: &'static tempfile::TempDir =
+        Box::leak(Box::new(tempfile::tempdir().expect("临时仓目录")));
+    let root = dir.path().to_path_buf();
+    run_git_in(&root, &["init", "-b", "main"]);
+    run_git_in(&root, &["config", "user.email", "walkthrough@example.com"]);
+    run_git_in(&root, &["config", "user.name", "走查提交者"]);
+    for (name, content) in files {
+        std::fs::write(root.join(name), content).expect("写走查文件");
+    }
+    run_git_in(&root, &["add", "."]);
+    if allow_empty {
+        run_git_in(&root, &["commit", "--allow-empty", "-m", message]);
+    } else {
+        run_git_in(&root, &["commit", "-m", message]);
+    }
+    let hash = rev_parse_head(&root);
+    (root, hash)
+}
+
+fn rev_parse_head(root: &Path) -> String {
+    let output = std::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(root)
+        .output()
+        .expect("rev-parse HEAD");
+    assert!(output.status.success(), "rev-parse HEAD 非零退出");
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+/// 两提交仓 + 删除第一提交的松散对象：目标哈希与仓库探测均健康，
+/// 但 rev-list 回溯父提交失败 → 读面 typed 非零退出错误（读取失败文案）。
+fn temp_repo_with_missing_parent_object() -> (PathBuf, String) {
+    let (root, _) = temp_commit_repo(&[("base.txt", "第一笔\n")], "第一笔提交", false);
+    run_git_in(&root, &["commit", "--allow-empty", "-m", "第二笔提交"]);
+    let hash = rev_parse_head(&root);
+    let parent = {
+        let output = std::process::Command::new("git")
+            .args(["rev-parse", "HEAD~1"])
+            .current_dir(&root)
+            .output()
+            .expect("rev-parse HEAD~1");
+        assert!(output.status.success(), "rev-parse HEAD~1 非零退出");
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    };
+    let object = root
+        .join(".git")
+        .join("objects")
+        .join(&parent[..2])
+        .join(&parent[2..]);
+    std::fs::remove_file(&object).expect("删除父提交松散对象");
+    (root, hash)
+}
+
+/// 本仓库检出根（walkthrough 进程 cwd = crates/forge-ui，上跳两级）。
+fn checkout_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .expect("检出根解析")
+}
+
+/// 弹窗场景夹具：建独立 spec/任务 + 结算带真实哈希 + 项目行指向场景临时仓。
+fn build_dialog_fixture(
+    slug: &'static str,
+    task: &'static str,
+    commit: &str,
+    forge_dir: &Path,
+    worktree_dir: &Path,
+) {
+    build_spec_with_task(slug, DIALOG_AC, task, "提交详情弹窗走查任务");
+    seed_commit_dialog_project(&catalog::forge_home(), forge_dir, worktree_dir);
+    settle_task_with_commit(slug, task, Some(commit));
+}
+
+/// 泄漏槽：跨步骤记录骨架屏是否被观测到（Settle 轮询期间采样）。
+fn skeleton_seen_slot() -> &'static RefCell<bool> {
+    Box::leak(Box::new(RefCell::new(false)))
+}
+
+/// 场景 1（弹窗部分）：点击 pill 弹出弹窗，标题区四项（完整哈希 / 标题 / 作者 / 时间）。
+fn dialog_header_scenario() -> Scenario {
+    if !require_git() {
+        return Scenario {
+            name: "commit-dialog-header",
+            size: SIZE,
+            ignored: true,
+            steps: Vec::new(),
+        };
+    }
+    let (repo, commit) = temp_commit_repo(
+        &[("a.txt", "第一行\n第二行\n")],
+        "提交详情走查提交",
+        false,
+    );
+    let commit: &'static str = Box::leak(commit.into_boxed_str());
+    let forge_dir: &'static Path = Box::leak(repo.join(".forge").into_boxed_path());
+    let worktree: &'static Path = Box::leak(repo.into_boxed_path());
+    let slug = "sd-cd-dlg";
+    Scenario {
+        name: "commit-dialog-header",
+        size: SIZE,
+        ignored: false,
+        steps: {
+            let mut steps = vec![fixture_act("生产写径构造弹窗标题区夹具", &[], || {
+                build_dialog_fixture(slug, "cd-d-a", commit, forge_dir, worktree);
+            })];
+            steps.extend(enter_evidence_view(slug));
+            steps.extend(vec![
+                click("证据行提交 pill", id("sd-ev-commit-0-0-0")),
+                Step::Settle {
+                    describe: "弹窗开且读面收敛到 Loaded（骨架消失）",
+                    until: Box::new(|studio, window, cx| {
+                        let dialog = window.try_find(eid("cd-dialog")).is_some();
+                        let skeleton = window.try_find(eid("cd-skeleton")).is_some();
+                        let loaded = page_of(studio)
+                            .read(cx)
+                            .commit_dialog_entity()
+                            .is_some_and(|state| state.read(cx).phase().tag() == "loaded");
+                        dialog && !skeleton && loaded
+                    }),
+                },
+                Step::ExpectState(Box::new(move |_, window, _| {
+                    let title = window
+                        .try_find(eid("cd-title"))
+                        .unwrap_or_else(|| panic!("cd-title 应在场"));
+                    assert!(
+                        title
+                            .label()
+                            .is_some_and(|label| label.contains("提交详情走查提交")),
+                        "cd-title 应显示提交标题（accessibility label）"
+                    );
+                    let hash_anchor = window
+                        .try_find(eid("cd-hash"))
+                        .unwrap_or_else(|| panic!("cd-hash 应在场"));
+                    assert_eq!(
+                        hash_anchor.label(),
+                        Some(commit),
+                        "cd-hash 应显示完整哈希"
+                    );
+                    assert!(
+                        window.try_find(eid("cd-author")).is_some(),
+                        "cd-author 应在场"
+                    );
+                    assert!(
+                        window.try_find(eid("cd-time")).is_some(),
+                        "cd-time 应在场"
+                    );
+                    assert!(
+                        window.try_find(eid("cd-hash-copy")).is_some(),
+                        "复制按钮应在场"
+                    );
+                })),
+                Step::Snapshot("commit-dialog-header"),
+                Step::Keystrokes { text: "escape" },
+                Step::Settle {
+                    describe: "Esc 关闭弹窗（cd-dialog 无命中）",
+                    until: Box::new(|_, window, _| window.try_find(eid("cd-dialog")).is_none()),
+                },
+            ]);
+            steps
+        },
+    }
+}
+
+/// 场景 6：空提交 → 空态文案。
+fn dialog_empty_scenario() -> Scenario {
+    if !require_git() {
+        return Scenario {
+            name: "commit-dialog-empty",
+            size: SIZE,
+            ignored: true,
+            steps: Vec::new(),
+        };
+    }
+    let (repo, commit) = temp_commit_repo(&[], "空态走查提交", true);
+    let commit: &'static str = Box::leak(commit.into_boxed_str());
+    let forge_dir: &'static Path = Box::leak(repo.join(".forge").into_boxed_path());
+    let worktree: &'static Path = Box::leak(repo.into_boxed_path());
+    let slug = "sd-cd-empty";
+    Scenario {
+        name: "commit-dialog-empty",
+        size: SIZE,
+        ignored: false,
+        steps: {
+            let mut steps = vec![fixture_act("生产写径构造空态夹具", &[], || {
+                build_dialog_fixture(slug, "cd-e-a", commit, forge_dir, worktree);
+            })];
+            steps.extend(enter_evidence_view(slug));
+            steps.extend(vec![
+                click("证据行提交 pill", id("sd-ev-commit-0-0-0")),
+                Step::Settle {
+                    describe: "空态收敛（cd-empty 在场）",
+                    until: Box::new(|_, window, _| {
+                        window.try_find(eid("cd-empty")).is_some()
+                    }),
+                },
+                Step::ExpectState(Box::new(move |_, window, _| {
+                    let anchor = window
+                        .try_find(eid("cd-empty"))
+                        .unwrap_or_else(|| panic!("cd-empty 应在场"));
+                    assert_eq!(
+                        anchor.label(),
+                        Some("该提交没有变更文件"),
+                        "空态文案应在场（accessibility label）"
+                    );
+                    assert!(
+                        window.try_find(eid("cd-retry")).is_none()
+                            && window.try_find(eid("cd-not-found")).is_none(),
+                        "空态不得与失败态并存"
+                    );
+                })),
+                Step::Snapshot("commit-dialog-empty"),
+            ]);
+            steps
+        },
+    }
+}
+
+/// 场景 10：工作区外真实哈希 → 找不到文案（短哈希 = 前 8 位）。
+fn dialog_not_found_scenario() -> Scenario {
+    if !require_git() {
+        return Scenario {
+            name: "commit-dialog-not-found",
+            size: SIZE,
+            ignored: true,
+            steps: Vec::new(),
+        };
+    }
+    // 临时仓在系统临时目录（工作区外），其哈希在检出根不可达。
+    let (repo, commit) = temp_commit_repo(&[("x.txt", "工作区外\n")], "工作区外走查提交", false);
+    let commit: &'static str = Box::leak(commit.into_boxed_str());
+    let root = checkout_root();
+    let forge_dir: &'static Path = Box::leak(root.join(".forge").into_boxed_path());
+    let empty: &'static Path = Box::leak(PathBuf::new().into_boxed_path());
+    let _keep_repo: &'static Path = Box::leak(repo.into_boxed_path());
+    let slug = "sd-cd-nf";
+    Scenario {
+        name: "commit-dialog-not-found",
+        size: SIZE,
+        ignored: false,
+        steps: {
+            let short = Box::leak(commit[..8].to_owned().into_boxed_str());
+            let mut steps = vec![fixture_act("生产写径构造找不到夹具", &[], || {
+                build_dialog_fixture(slug, "cd-nf-a", commit, forge_dir, empty);
+            })];
+            steps.extend(enter_evidence_view(slug));
+            steps.extend(vec![
+                click("证据行提交 pill", id("sd-ev-commit-0-0-0")),
+                Step::Settle {
+                    describe: "找不到终态收敛（cd-not-found 在场）",
+                    until: Box::new(|_, window, _| {
+                        window.try_find(eid("cd-not-found")).is_some()
+                    }),
+                },
+                Step::ExpectState(Box::new(move |_, window, _| {
+                    let expected = format!("当前工作区找不到该提交 {short}");
+                    let anchor = window
+                        .try_find(eid("cd-not-found"))
+                        .unwrap_or_else(|| panic!("cd-not-found 应在场"));
+                    assert_eq!(
+                        anchor.label(),
+                        Some(expected.as_str()),
+                        "找不到文案应含前 8 位短哈希"
+                    );
+                    assert!(
+                        window.try_find(eid("cd-empty")).is_none()
+                            && window.try_find(eid("cd-retry")).is_none(),
+                        "找不到态不得与空态/失败态并存"
+                    );
+                })),
+                Step::Snapshot("commit-dialog-not-found"),
+            ]);
+            steps
+        },
+    }
+}
+
+/// 场景 11：父提交对象缺失 → 读取失败文案，重试可再发同一哈希。
+fn dialog_read_failed_scenario() -> Scenario {
+    if !require_git() {
+        return Scenario {
+            name: "commit-dialog-read-failed",
+            size: SIZE,
+            ignored: true,
+            steps: Vec::new(),
+        };
+    }
+    let (repo, commit) = temp_repo_with_missing_parent_object();
+    let forge_dir: &'static Path = Box::leak(repo.join(".forge").into_boxed_path());
+    let worktree: &'static Path = Box::leak(repo.into_boxed_path());
+    let slug = "sd-cd-fail";
+    Scenario {
+        name: "commit-dialog-read-failed",
+        size: SIZE,
+        ignored: false,
+        steps: {
+            let mut steps = vec![fixture_act("生产写径构造读取失败夹具", &[], move || {
+                build_dialog_fixture(slug, "cd-f-a", &commit, forge_dir, worktree);
+            })];
+            steps.extend(enter_evidence_view(slug));
+            steps.extend(vec![
+                click("证据行提交 pill", id("sd-ev-commit-0-0-0")),
+                Step::Settle {
+                    describe: "读取失败终态收敛（cd-retry 在场）",
+                    until: Box::new(|_, window, _| {
+                        window.try_find(eid("cd-retry")).is_some()
+                    }),
+                },
+                Step::ExpectState(Box::new(move |_, window, _| {
+                    let anchor = window
+                        .try_find(eid("cd-retry"))
+                        .unwrap_or_else(|| panic!("cd-retry 应在场"));
+                    assert_eq!(
+                        anchor.label(),
+                        Some("读取失败，请重试"),
+                        "读取失败文案应在场"
+                    );
+                    assert!(
+                        window.try_find(eid("cd-empty")).is_none()
+                            && window.try_find(eid("cd-not-found")).is_none(),
+                        "失败文案与空态/找不到互相可区分"
+                    );
+                })),
+                click("请重试按钮", id("cd-retry-btn")),
+                Step::Settle {
+                    describe: "重试后仍落读取失败（重发同一哈希）",
+                    until: Box::new(|_, window, _| window.try_find(eid("cd-retry")).is_some()),
+                },
+                Step::Snapshot("commit-dialog-read-failed"),
+            ]);
+            steps
+        },
+    }
+}
+
+/// 场景 12：骨架屏观测 + 同哈希在途复用 + 切哈希旧结果不回填（§8 状态机）。
+#[expect(
+    clippy::too_many_lines,
+    reason = "骨架/复用/切哈希三段共用同一夹具与断言锚，单函数保持状态机叙事连贯"
+)]
+fn dialog_loading_dedupe_scenario() -> Scenario {
+    if !require_git() {
+        return Scenario {
+            name: "commit-dialog-loading-dedupe",
+            size: SIZE,
+            ignored: true,
+            steps: Vec::new(),
+        };
+    }
+    let (repo, commit) = temp_commit_repo(
+        &[("f.txt", "在途复用走查\n")],
+        "在途复用走查提交",
+        false,
+    );
+    let (_, outside_commit) =
+        temp_commit_repo(&[("g.txt", "切哈希走查\n")], "切哈希走查提交", false);
+    let commit: &'static str = Box::leak(commit.into_boxed_str());
+    let forge_dir: &'static Path = Box::leak(repo.join(".forge").into_boxed_path());
+    let worktree: &'static Path = Box::leak(repo.into_boxed_path());
+    let slug = "sd-cd-load";
+    let seen = skeleton_seen_slot();
+    let outside_short: &'static str = Box::leak(outside_commit[..8].to_owned().into_boxed_str());
+    let outside: &'static str = Box::leak(outside_commit.into_boxed_str());
+    Scenario {
+        name: "commit-dialog-loading-dedupe",
+        size: SIZE,
+        ignored: false,
+        steps: {
+            let mut steps = vec![fixture_act("生产写径构造在途复用夹具", &[], || {
+                build_dialog_fixture(slug, "cd-l-a", commit, forge_dir, worktree);
+            })];
+            steps.extend(enter_evidence_view(slug));
+            steps.extend(vec![
+                click("证据行提交 pill", id("sd-ev-commit-0-0-0")),
+                Step::Settle {
+                    describe: "骨架屏采样并收敛到 Loaded（真实读面返回）",
+                    until: Box::new(move |studio, window, cx| {
+                        if window.try_find(eid("cd-skeleton")).is_some() {
+                            *seen.borrow_mut() = true;
+                        }
+                        window.try_find(eid("cd-skeleton")).is_none()
+                            && window.try_find(eid("cd-title")).is_some()
+                            && page_of(studio)
+                                .read(cx)
+                                .commit_dialog_entity()
+                                .is_some_and(|state| state.read(cx).phase().tag() == "loaded")
+                    }),
+                },
+                Step::ExpectState(Box::new(move |_, window, _| {
+                    assert!(*seen.borrow(), "等待期应观测到 cd-skeleton 骨架屏");
+                    let hash_anchor = window
+                        .try_find(eid("cd-hash"))
+                        .unwrap_or_else(|| panic!("cd-hash 应在场"));
+                    assert_eq!(
+                        hash_anchor.label(),
+                        Some(commit),
+                        "Loaded 态应显示完整哈希"
+                    );
+                })),
+                Step::Keystrokes { text: "escape" },
+                Step::Settle {
+                    describe: "弹窗关闭",
+                    until: Box::new(|_, window, _| window.try_find(eid("cd-dialog")).is_none()),
+                },
+                // 同哈希重开：复用已装载实体，不发新请求（generation / 读数不变）。
+                click("证据行提交 pill", id("sd-ev-commit-0-0-0")),
+                Step::Settle {
+                    describe: "同哈希重开弹窗（复用已装载结果）",
+                    until: Box::new(|_, window, _| {
+                        window.try_find(eid("cd-dialog")).is_some()
+                            && window.try_find(eid("cd-skeleton")).is_none()
+                    }),
+                },
+                Step::ExpectState(Box::new(move |studio, _, cx| {
+                    let state = page_of(studio)
+                        .read(cx)
+                        .commit_dialog_entity()
+                        .unwrap_or_else(|| panic!("弹窗实体应在场"));
+                    let snapshot = state.read(cx);
+                    assert_eq!(
+                        (snapshot.generation(), snapshot.read_requests()),
+                        (0, 1),
+                        "同哈希重开应复用实体：generation=0、后台读恰 1 次"
+                    );
+                })),
+                // 状态机在途复用：Loading 中同哈希二次 request 被忽略。
+                Step::Act {
+                    describe: "Loading 中同哈希连发两次 request（第二次应被忽略）",
+                    action: Box::new(move |studio, _, cx| {
+                        let state = page_of(studio.read(cx))
+                            .read(cx)
+                            .commit_dialog_entity()
+                            .expect("弹窗实体应在场");
+                        state.update(cx, |state, cx| state.request(commit, cx));
+                        let (generation, requests) = {
+                            let snapshot = state.read(cx);
+                            (snapshot.generation(), snapshot.read_requests())
+                        };
+                        state.update(cx, |state, cx| state.request(commit, cx));
+                        let snapshot = state.read(cx);
+                        assert_eq!(
+                            (snapshot.generation(), snapshot.read_requests()),
+                            (generation, requests),
+                            "同哈希且 Loading 中 request 必须被忽略（在途复用）"
+                        );
+                        assert_eq!(generation, 1, "首次切请求应 generation+1");
+                    }),
+                },
+                // 切哈希：generation+1，旧哈希结果不回填。
+                Step::Act {
+                    describe: "切到工作区外哈希（generation+1）",
+                    action: Box::new(move |studio, _, cx| {
+                        let state = page_of(studio.read(cx))
+                            .read(cx)
+                            .commit_dialog_entity()
+                            .expect("弹窗实体应在场");
+                        state.update(cx, |state, cx| state.request(outside, cx));
+                    }),
+                },
+                Step::Settle {
+                    describe: "切哈希后落找不到终态（旧结果已丢弃）",
+                    until: Box::new(move |_, window, _| {
+                        window
+                            .try_find(eid("cd-not-found"))
+                            .is_some_and(|anchor| anchor.visible())
+                    }),
+                },
+                Step::ExpectState(Box::new(move |_, window, _| {
+                    let title = window
+                        .try_find(eid("cd-title"))
+                        .unwrap_or_else(|| panic!("cd-title 应在场"));
+                    assert_eq!(
+                        title.label(),
+                        Some(outside_short),
+                        "切哈希后标题应回落为新哈希短哈希"
+                    );
+                    assert!(
+                        !title
+                            .label()
+                            .is_some_and(|label| label.contains("在途复用走查提交")),
+                        "旧哈希结果不得回填（标题不残留）"
+                    );
+                })),
+                Step::Snapshot("commit-dialog-loading-dedupe"),
+            ]);
+            steps
+        },
+    }
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![
         evidence_pill_scenario(),
         bug_card_pill_scenario(),
         no_hash_scenario(),
+        dialog_header_scenario(),
+        dialog_empty_scenario(),
+        dialog_not_found_scenario(),
+        dialog_read_failed_scenario(),
+        dialog_loading_dedupe_scenario(),
     ]
 }

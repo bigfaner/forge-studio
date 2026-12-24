@@ -195,18 +195,17 @@ pub(super) fn bug_dialog(
     detail_dialog(&data, window, cx)
 }
 
-/// 「提交哈希」pill 跳缝：上抛打开提交详情请求到页面实体状态
-/// （弹窗本体由提交详情弹窗卡承接）。
+/// 「提交哈希」pill 跳缝：上抛打开提交详情请求并开提交详情弹窗。
 fn commit_open_link(page: &WeakEntity<SpecDetailPage>) -> DetailLinkAction {
     let page = page.clone();
-    Rc::new(move |_: &mut Window, cx: &mut App| {
+    Rc::new(move |window: &mut Window, cx: &mut App| {
         let _ = page.update(cx, |page, cx| {
             let hash = page
                 .bug_detail
                 .as_ref()
                 .and_then(|detail| detail.card.row.commit_hash.clone());
             if let Some(hash) = hash {
-                page.request_commit_detail(hash, cx);
+                page.request_commit_detail(&hash, window, cx);
             }
         });
     }) as DetailLinkAction

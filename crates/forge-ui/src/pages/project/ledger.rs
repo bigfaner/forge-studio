@@ -34,7 +34,10 @@ use gpui_kit::{
 use crate::Studio;
 use crate::common::bug_read::{BugDetailCache, new_detail_cache, open_bug};
 use crate::common::charts::{DonutChart, DonutSlice, TypeBar, TypeBarChart};
-use crate::common::dialogs::{DetailLinkAction, bug_dialog_data, detail_dialog, status_pill};
+use crate::common::dialogs::{
+    CommitDetailDialogState, CommitDialogHost, DetailLinkAction, bug_dialog_data, detail_dialog,
+    status_pill,
+};
 use crate::common::pager::{DEFAULT_PAGE_SIZE, PagerState, pager_bar_with};
 use crate::common::widgets::{PillVariant, empty_state, head_count, pill, search_input, segmented};
 use crate::common::wire::{RailRetryHandler, RowClickHandler, TreeRailModel, TreeRailState};
@@ -350,17 +353,17 @@ fn bug_dialog(page: &WeakEntity<LedgerPage>, window: &mut Window, cx: &mut App) 
     detail_dialog(&data, window, cx)
 }
 
-/// 「提交哈希」pill 跳缝：上抛打开提交详情请求到页面实体状态。
+/// 「提交哈希」pill 跳缝：上抛打开提交详情请求并开提交详情弹窗。
 fn commit_open_link(page: &WeakEntity<LedgerPage>) -> DetailLinkAction {
     let page = page.clone();
-    Rc::new(move |_: &mut Window, cx: &mut App| {
+    Rc::new(move |window: &mut Window, cx: &mut App| {
         let _ = page.update(cx, |page, cx| {
             let hash = page
                 .detail
                 .as_ref()
                 .and_then(|detail| detail.card.row.commit_hash.clone());
             if let Some(hash) = hash {
-                page.request_commit_detail(hash, cx);
+                page.request_commit_detail(&hash, window, cx);
             }
         });
     }) as DetailLinkAction
@@ -453,6 +456,8 @@ pub struct LedgerPage {
     dialog: Option<String>,
     /// 提交 pill 上抛的「打开提交详情」请求（弹窗本体由提交详情弹窗卡承接）。
     commit_open_request: Option<String>,
+    /// 提交详情弹窗装配缓存（§8 状态机实体，pill 点击时消费请求开窗）。
+    commit_host: CommitDialogHost,
     /// 详情读面缓存（ledger_data open_bug，同 bug 不重拉）。
     detail_cache: BugDetailCache,
     /// 当前 target 的详情回执（弹窗装配数据源）。
@@ -560,12 +565,23 @@ impl LedgerPage {
         self.commit_open_request.as_deref()
     }
 
-    /// 提交 pill 点击：上抛「打开提交详情」请求。
-    pub fn request_commit_detail(&mut self, commit_hash: String, cx: &mut Context<Self>) {
-        if self.commit_open_request.as_deref() != Some(commit_hash.as_str()) {
-            self.commit_open_request = Some(commit_hash);
-            cx.notify();
-        }
+    /// 提交 pill 点击：上抛「打开提交详情」请求并开提交详情弹窗。
+    pub fn request_commit_detail(
+        &mut self,
+        commit_hash: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.commit_open_request = Some(commit_hash.to_owned());
+        let deps = crate::studio_read::commit_read_deps(&self.project_key);
+        self.commit_host.consume(commit_hash, deps, window, cx);
+        cx.notify();
+    }
+
+    /// 提交详情弹窗实体（走查断言 §8 状态机）。
+    #[must_use]
+    pub fn commit_dialog_entity(&self) -> Option<Entity<CommitDetailDialogState>> {
+        self.commit_host.state()
     }
 
     /// 当前 target 的详情回执：走查按它断言弹窗「显示 = 数据」。
@@ -1268,6 +1284,7 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> 
             _table_events: table_events,
             dialog: None,
             commit_open_request: None,
+            commit_host: CommitDialogHost::default(),
             detail_cache: new_detail_cache(),
             detail: None,
             pending_open: false,

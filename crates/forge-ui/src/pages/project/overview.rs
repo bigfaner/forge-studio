@@ -37,9 +37,10 @@ use forge_dispatch::timeline::TimelineFilter;
 use crate::Studio;
 use crate::common::bug_read::{BugDetailCache, new_detail_cache, open_bug};
 use crate::common::dialogs::{
-    DetailDialogData, DetailDialogKind, DetailLinkAction, DetailRow, DocFile, DocSequenceState,
-    TransitionCheck, TransitionDialogData, TransitionDialogState, TransitionEdge,
-    TransitionEdgeVerdict, bug_dialog_data, detail_dialog, doc_sequence_dialog, transition_dialog,
+    CommitDetailDialogState, CommitDialogHost, DetailDialogData, DetailDialogKind,
+    DetailLinkAction, DetailRow, DocFile, DocSequenceState, TransitionCheck, TransitionDialogData,
+    TransitionDialogState, TransitionEdge, TransitionEdgeVerdict, bug_dialog_data, detail_dialog,
+    doc_sequence_dialog, transition_dialog,
 };
 use crate::common::pager::window as pager_window;
 use crate::common::pager::{PagerState, list_cap, pager_bar};
@@ -506,6 +507,8 @@ pub struct OverviewPage {
     bug_pending_open: bool,
     /// 提交 pill 上抛的「打开提交详情」请求（弹窗本体由提交详情弹窗卡承接）。
     commit_open_request: Option<String>,
+    /// 提交详情弹窗装配缓存（§8 状态机实体，pill 点击时消费请求开窗）。
+    commit_host: CommitDialogHost,
     /// 画布滚动句柄：KPI 格 1 / 5 的程序化锚点滚动（scroll_to_item）。
     canvas_scroll: ScrollHandle,
     inspector_scroll: ScrollHandle,
@@ -590,12 +593,23 @@ impl OverviewPage {
         self.commit_open_request.as_deref()
     }
 
-    /// 提交 pill 点击：上抛「打开提交详情」请求。
-    pub fn request_commit_detail(&mut self, commit_hash: String, cx: &mut Context<Self>) {
-        if self.commit_open_request.as_deref() != Some(commit_hash.as_str()) {
-            self.commit_open_request = Some(commit_hash);
-            cx.notify();
-        }
+    /// 提交 pill 点击：上抛「打开提交详情」请求并开提交详情弹窗。
+    pub fn request_commit_detail(
+        &mut self,
+        commit_hash: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.commit_open_request = Some(commit_hash.to_owned());
+        let deps = crate::studio_read::commit_read_deps(&self.project_key);
+        self.commit_host.consume(commit_hash, deps, window, cx);
+        cx.notify();
+    }
+
+    /// 提交详情弹窗实体（走查断言 §8 状态机）。
+    #[must_use]
+    pub fn commit_dialog_entity(&self) -> Option<Entity<CommitDetailDialogState>> {
+        self.commit_host.state()
     }
 
     /// 规格进度里程碑筛选游标读数（走查与规格进度卡共用）。
@@ -2542,17 +2556,17 @@ fn bug_dialog(page: &WeakEntity<OverviewPage>, window: &mut Window, cx: &mut App
     detail_dialog(&data, window, cx)
 }
 
-/// 「提交哈希」pill 跳缝：上抛打开提交详情请求到页面实体状态。
+/// 「提交哈希」pill 跳缝：上抛打开提交详情请求并开提交详情弹窗。
 fn commit_open_link(page: &WeakEntity<OverviewPage>) -> DetailLinkAction {
     let page = page.clone();
-    Rc::new(move |_: &mut Window, cx: &mut App| {
+    Rc::new(move |window: &mut Window, cx: &mut App| {
         let _ = page.update(cx, |page, cx| {
             let hash = page
                 .bug_detail
                 .as_ref()
                 .and_then(|detail| detail.card.row.commit_hash.clone());
             if let Some(hash) = hash {
-                page.request_commit_detail(hash, cx);
+                page.request_commit_detail(&hash, window, cx);
             }
         });
     }) as DetailLinkAction
@@ -2814,6 +2828,7 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
             bug_detail: None,
             bug_pending_open: false,
             commit_open_request: None,
+            commit_host: CommitDialogHost::default(),
             canvas_scroll: ScrollHandle::default(),
             inspector_scroll: ScrollHandle::default(),
             main_width: Rc::new(Cell::new(None)),
@@ -2828,11 +2843,11 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::{
-        ActiveTab, DecisionActionKey, DecisionInflight, DecisionWriteJob, DecisionWriteOutcome,
-        LoadFailure, OverviewBlock, OverviewEvent, OverviewPage, PagerState, ScrollHandle,
-        SharedDecisionWrite, SharedReader, TreeRailModel, TreeRailState, WriteFailure,
-        action_inflight_key, action_plan, block_index, decisions_shown, event_nav_target,
-        failure_toast, new_detail_cache,
+        ActiveTab, CommitDialogHost, DecisionActionKey, DecisionInflight, DecisionWriteJob,
+        DecisionWriteOutcome, LoadFailure, OverviewBlock, OverviewEvent, OverviewPage, PagerState,
+        ScrollHandle, SharedDecisionWrite, SharedReader, TreeRailModel, TreeRailState,
+        WriteFailure, action_inflight_key, action_plan, block_index, decisions_shown,
+        event_nav_target, failure_toast, new_detail_cache,
     };
     use crate::common::wire::{RowClickHandler, TreeRowKey};
     use crate::pages::project::overview_data::{DecisionItem, KernelOverview};
@@ -3138,6 +3153,7 @@ mod tests {
             bug_detail: None,
             bug_pending_open: false,
             commit_open_request: None,
+            commit_host: CommitDialogHost::default(),
             canvas_scroll: ScrollHandle::default(),
             inspector_scroll: ScrollHandle::default(),
             main_width: Rc::new(Cell::new(None)),

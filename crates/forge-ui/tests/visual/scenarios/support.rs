@@ -54,6 +54,25 @@ pub(super) const STUDIO_SIZE: Size<Pixels> = Size {
     height: px(820.),
 };
 
+/// 提交详情弹窗走查项目行：单一 project_key 行（清空后重插），forge_dir 与
+/// worktree_dir 指向场景临时仓——提交读取按行解析工作区根与台账 worktree 列。
+pub(super) fn seed_commit_dialog_project(forge_root: &Path, forge_dir: &Path, worktree_dir: &Path) {
+    let conn = open_forge_db(forge_root, &ArchiveClock).expect("种子开库");
+    let guard = conn.lock().expect("连接锁");
+    guard
+        .execute("DELETE FROM project_projects WHERE project_key = ''", [])
+        .expect("清空走查项目行");
+    let forge_dir_text = forge_dir.to_string_lossy().into_owned();
+    let worktree_text = worktree_dir.to_string_lossy().into_owned();
+    guard
+        .execute(
+            "INSERT INTO project_projects (id, project_key, title, forge_dir, forge_dir_external, worktree_dir, archived, created_at, updated_at)
+             VALUES ('p-commit-dialog', '', '提交详情弹窗走查项目', ?1, 0, ?2, 0, '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
+            [forge_dir_text.as_str(), worktree_text.as_str()],
+        )
+        .expect("预置提交详情弹窗走查项目行");
+}
+
 pub(super) fn page_of(studio: &Studio, page: PageId) -> gpui_kit::AnyView {
     studio
         .page_view(page)
