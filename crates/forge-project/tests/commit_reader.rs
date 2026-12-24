@@ -615,6 +615,12 @@ fn patch_truncates_with_marker_parseable() {
     let parsed = DiffFile::parse_with(&detail.patch, DiffParseOptions::new().truncated_hunks(true))
         .expect("截断 patch 在 truncated_hunks(true) 下可解析");
     assert!(parsed.iter().any(DiffFile::is_truncated));
+    assert!(
+        parsed.iter().any(|file| file
+            .source_lines()
+            .any(|(_, text)| text.contains("…（patch 已截断）"))),
+        "截断标记文本必须出现在解析输出的行里"
+    );
     let strict_failed = DiffFile::parse(&detail.patch).is_err();
     assert!(strict_failed, "严格 parse 对截断 patch 必须失败");
 }

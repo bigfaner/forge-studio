@@ -109,13 +109,21 @@ pub fn patch_args(hash: &str) -> Vec<String> {
     ]
 }
 
+// Root cause: 截断标记曾作为裸文本行落在末 hunk 之外，Diff 解析器在 hunk
+// 声明行数耗尽或遇到非 diff 行即停止，标记永远进不了正文。现改为在末 hunk
+// 声明行数之内追加一行合法 diff 行承载标记，并保证末 hunk 保持「未满」，
+// 以维持 truncated_hunks(true) 截断语义与严格 parse 必败的双向契约。
+//
+// 契约注记：截断后 patch 末尾多一行「+/-…（patch 已截断）」标记行，不再
+// 与 git 原始截断输出逐字节一致；1 MiB 上限与行/hunk 边界截断行为不变。
 #[must_use]
 pub fn truncate_patch(patch: String) -> String {
     if patch.len() <= PATCH_MAX_BYTES {
         return patch;
     }
     let bytes = patch.as_bytes();
-    let body_budget = PATCH_MAX_BYTES.saturating_sub(TRUNCATION_MARKER.len() + 1);
+    let marker_line_budget = TRUNCATION_MARKER.len() + 2;
+    let body_budget = PATCH_MAX_BYTES - marker_line_budget;
     let mut end = bytes[..body_budget]
         .iter()
         .rposition(|&b| b == b'\n')
@@ -125,7 +133,100 @@ pub fn truncate_patch(patch: String) -> String {
     {
         end = start;
     }
-    format!("{}{TRUNCATION_MARKER}\n", &patch[..end])
+    let body = &patch[..end];
+    let Some((header_start, header_end)) = last_hunk_header_span(body) else {
+        return truncate_without_hunk(body);
+    };
+    let (old_declared, new_declared) = hunk_declared_counts(&body[header_start..header_end]);
+    let body_text = &body[header_end..];
+    let (mut old_used, mut new_used, mut len) = hunk_body_usage(body_text, body_text.len());
+    let (tag, len) = loop {
+        if new_used < new_declared && (old_used < old_declared || new_used + 1 < new_declared) {
+            break ('+', len);
+        }
+        if new_used == new_declared && old_used + 1 < old_declared {
+            break ('-', len);
+        }
+        if len == 0 {
+            break ('+', len);
+        }
+        len = prev_line_start(body_text, len);
+        (old_used, new_used, _) = hunk_body_usage(body_text, len);
+    };
+    format!("{}{tag}{TRUNCATION_MARKER}\n", &patch[..header_end + len])
+}
+
+// 超限落在首个文件头内、无任何 hunk 幸存的极端形态：收掉半截头部，
+// 以合成 hunk 承载标记，保证标记仍在 hunk 内且解析输出可见。
+fn truncate_without_hunk(body: &str) -> String {
+    let kept = body.split_inclusive('\n').fold(0usize, |end, line| {
+        if line.starts_with("+++ ") {
+            end + line.len()
+        } else {
+            end
+        }
+    });
+    if kept == 0 {
+        return format!(
+            "diff --git a/patch-truncated b/patch-truncated\n\
+             --- a/patch-truncated\n\
+             +++ b/patch-truncated\n\
+             @@ -1,1 +1,2 @@\n+{TRUNCATION_MARKER}\n"
+        );
+    }
+    format!("{}@@ -1,1 +1,2 @@\n+{TRUNCATION_MARKER}\n", &body[..kept])
+}
+
+fn last_hunk_header_span(text: &str) -> Option<(usize, usize)> {
+    let mut found = None;
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        if line.starts_with("@@ ") && line.contains(" @@") {
+            found = Some((offset, offset + line.len()));
+        }
+        offset += line.len();
+    }
+    found
+}
+
+fn hunk_declared_counts(header: &str) -> (usize, usize) {
+    let ranges = header
+        .strip_prefix("@@ ")
+        .and_then(|rest| rest.split_once(" @@"))
+        .map_or("", |(ranges, _)| ranges);
+    let mut fields = ranges.split_whitespace();
+    let count = |field: &str| {
+        field
+            .split_once(',')
+            .map_or(field, |(_, count)| count)
+            .parse()
+            .unwrap_or(0)
+    };
+    let old = fields.next().unwrap_or("");
+    let new = fields.next().unwrap_or("");
+    (count(old), count(new))
+}
+
+fn hunk_body_usage(body: &str, upto: usize) -> (usize, usize, usize) {
+    let (mut old_used, mut new_used) = (0usize, 0usize);
+    let mut len = 0usize;
+    for line in body[..upto].split_inclusive('\n') {
+        match line.as_bytes().first().copied() {
+            Some(b'\\') => {}
+            Some(b' ' | b'\n') | None => (old_used, new_used) = (old_used + 1, new_used + 1),
+            Some(b'-') => old_used += 1,
+            Some(b'+') => new_used += 1,
+            _ => break,
+        }
+        len += line.len();
+    }
+    (old_used, new_used, len)
+}
+
+fn prev_line_start(text: &str, len: usize) -> usize {
+    text[..len.saturating_sub(1)]
+        .rfind('\n')
+        .map_or(0, |i| i + 1)
 }
 
 fn last_line_start(text: &str) -> Option<usize> {
@@ -536,11 +637,81 @@ mod tests {
         let truncated = truncate_patch(patch);
         assert!(truncated.len() <= PATCH_MAX_BYTES);
         assert!(truncated.ends_with(&format!("{TRUNCATION_MARKER}\n")));
-        let body = truncated
-            .strip_suffix(&format!("{TRUNCATION_MARKER}\n"))
-            .expect("marker present");
+        let body = &truncated[..truncated.len() - (TRUNCATION_MARKER.len() + 2)];
         assert!(body.ends_with('\n'), "不切半行");
         assert!(!last_line(body).starts_with("--- "));
+    }
+
+    fn build_oversized_patch(tail: &str) -> String {
+        use std::fmt::Write as _;
+        let mut patch =
+            String::from("diff --git a/big.txt b/big.txt\n--- a/big.txt\n+++ b/big.txt\n");
+        let mut old_start = 1usize;
+        let mut new_start = 1usize;
+        while patch.len() + tail.len() <= PATCH_MAX_BYTES {
+            let _ = write!(
+                patch,
+                "@@ -{old_start},2 +{new_start},3 @@\n ctx\n-del\n+add\n+add2\n"
+            );
+            old_start += 2;
+            new_start += 3;
+        }
+        patch.push_str(tail);
+        patch
+    }
+
+    fn assert_truncation_marker_lands_inside_last_hunk(truncated: &str) {
+        use gpui_kit::component::diff::{DiffFile, DiffParseOptions};
+
+        assert!(truncated.len() <= PATCH_MAX_BYTES);
+        assert!(
+            truncated.ends_with(&format!("{TRUNCATION_MARKER}\n")),
+            "patch 应以截断标记行收尾"
+        );
+        let last_hunk = truncated.rfind("@@ ").expect("末 hunk 存活");
+        for line in truncated[last_hunk..].lines().skip(1) {
+            assert!(
+                line.starts_with(' ')
+                    || line.starts_with('+')
+                    || line.starts_with('-')
+                    || line.starts_with('\\'),
+                "hunk 外出现孤立行: {line:?}"
+            );
+        }
+
+        let parsed = DiffFile::parse_with(truncated, DiffParseOptions::new().truncated_hunks(true))
+            .expect("截断 patch 在 truncated_hunks(true) 下可解析");
+        assert!(parsed.iter().any(DiffFile::is_truncated));
+        assert!(
+            parsed.iter().any(|file| file
+                .source_lines()
+                .any(|(_, text)| text.contains(TRUNCATION_MARKER))),
+            "截断标记文本必须出现在解析输出的行里"
+        );
+        let Err(strict_error) = DiffFile::parse(truncated) else {
+            panic!("严格 parse 必须失败");
+        };
+        assert_eq!(
+            strict_error.message().to_string(),
+            "hunk ended before its declared line counts",
+            "严格 parse 败因必须是末 hunk 未满其声明行数"
+        );
+    }
+
+    #[test]
+    fn truncate_patch_marker_inside_last_hunk_parses() {
+        let truncated = truncate_patch(build_oversized_patch(""));
+        assert_truncation_marker_lands_inside_last_hunk(&truncated);
+    }
+
+    #[test]
+    fn truncate_patch_marker_when_cut_falls_past_last_hunk() {
+        let long_path = "n".repeat(400);
+        let tail = format!(
+            "diff --git a/{long_path} b/{long_path}\n--- a/{long_path}\n+++ b/{long_path}\n\n\n\n"
+        );
+        let truncated = truncate_patch(build_oversized_patch(&tail));
+        assert_truncation_marker_lands_inside_last_hunk(&truncated);
     }
 
     fn last_line(text: &str) -> &str {
