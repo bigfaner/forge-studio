@@ -17,6 +17,9 @@ use super::support::{
     click_scope_segment,
     reload_studio,
     select_project_steps,
+    select_open,
+    select_pick,
+    select_row_visible,
 };
 
 
@@ -39,7 +42,7 @@ use gpui_kit::{
 
 use crate::harness::{
     Anchor, HEADER_BACKGROUND, Rgb, Scenario, Step, VIEW_HEADER_PROBE, expect_pixel,
-    id, segment, settle_when,
+    id, segment, settle_stable, settle_when,
 };
 const STATUS_TAG_CORNER_BACKGROUND: Rgb = (0xf6, 0xf7, 0xf9);
 
@@ -499,6 +502,376 @@ fn badge_scope_scenario() -> Scenario {
     scenario("skills-badge-two-level-scope", steps)
 }
 
+// ===== 安装对话框落点选择走查（ui-usage §3，test-strategy §2 Goal 4）=====
+
+/// 落点换选项目键：与徽标夹具项目并存，供「换选项目后路径文本更新」场景过滤选中。
+const TARGET_PROJ_B_KEY: &str = "walk-target-proj-b";
+
+struct ClearClock;
+
+impl Clock for ClearClock {
+    fn now(&self) -> DateTime<Utc> {
+        Utc::now()
+    }
+}
+
+/// 清空项目行制造「无项目」前置（清单空态只能删除、无法预置）。
+fn clear_project_rows() {
+    let home = catalog::forge_home();
+    open_forge_db(&home, &ClearClock)
+        .expect("清空项目行开库")
+        .lock()
+        .expect("连接锁")
+        .execute("DELETE FROM project_projects", [])
+        .expect("清空项目行");
+}
+
+/// 第二个项目行（含主工作区行）：随徽标夹具的 reload_projects 进壳清单。
+fn seed_target_project_b() {
+    let home = catalog::forge_home();
+    crate::project_seed::seed_project_row(
+        &home,
+        "target-proj-b",
+        TARGET_PROJ_B_KEY,
+        "落点换选项目乙",
+    );
+    open_forge_db(&home, &BadgeSeedClock)
+        .expect("种子开库")
+        .lock()
+        .expect("连接锁")
+        .execute(
+            "INSERT OR IGNORE INTO project_workspaces (project_id, workspace_id, ws_path, member_role, bound_at, created_at)
+             VALUES (?1, ?2, ?3, 'main', '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
+            [
+                "target-proj-b",
+                "target-proj-b-ws-main",
+                home.join("project-b").to_string_lossy().as_ref(),
+            ],
+        )
+        .expect("预置换选项目主工作区行");
+}
+
+/// 安装对话框场景共享前置：换选项目行 + 徽标夹具（选中徽标夹具项目）。
+fn install_fixture_steps() -> Vec<Step> {
+    let mut steps = vec![Step::Act {
+        describe: "预置落点换选项目乙夹具",
+        action: Box::new(|_, _, _| seed_target_project_b()),
+    }];
+    steps.extend(badge_fixture_steps(PageId::Skills));
+    steps
+}
+
+fn leak_button_id(prefix: &str, name: &str) -> &'static str {
+    Box::leak(format!("{prefix}{name}").into_boxed_str())
+}
+
+fn expect_pick_target(
+    describe: &'static str,
+    scope: Scope,
+    project_key: Option<&'static str>,
+) -> Step {
+    Step::ExpectState(Box::new(move |studio: &Studio, _: &Window, cx: &App| {
+        let pick = skills_state(studio, cx)
+            .install_pick
+            .clone()
+            .unwrap_or_else(|| panic!("{describe}: 安装对话框应已打开"));
+        assert_eq!(pick.target.scope, scope, "{describe}: 落点应为 {scope:?}");
+        assert_eq!(
+            pick.target.project_key.as_deref(),
+            project_key,
+            "{describe}: 对话框项目应为 {project_key:?}"
+        );
+    }))
+}
+
+/// 只断言落点层级（无项目时 project_key 是壳的陈旧值，不构成「有项目」口径）。
+fn expect_pick_scope(describe: &'static str, scope: Scope) -> Step {
+    Step::ExpectState(Box::new(move |studio: &Studio, _: &Window, cx: &App| {
+        let pick = skills_state(studio, cx)
+            .install_pick
+            .clone()
+            .unwrap_or_else(|| panic!("{describe}: 安装对话框应已打开"));
+        assert_eq!(pick.target.scope, scope, "{describe}: 落点应为 {scope:?}");
+    }))
+}
+
+fn expect_project_select_present(describe: &'static str, present: bool) -> Step {
+    Step::ExpectState(Box::new(move |_, window: &Window, _: &App| {
+        assert_eq!(
+            window
+                .try_find(ElementId::from("skill-project-select"))
+                .is_some_and(|el| el.visible()),
+            present,
+            "{describe}"
+        );
+    }))
+}
+
+/// 标题/路径行文本通道缺失的兜底观测：路径行逐行在场（行数 = 勾选 Agent 数）。
+/// 弹层文本不进 texts() 录制面、标题无 a11y label——三通道实测见结算 notes。
+fn expect_target_rows(describe: &'static str) -> Step {
+    Step::ExpectState(Box::new(move |studio: &Studio, window: &Window, cx: &App| {
+        let pick = skills_state(studio, cx)
+            .install_pick
+            .clone()
+            .unwrap_or_else(|| panic!("{describe}: 安装对话框应已打开"));
+        let expected = pick.selected.len();
+        let mut count = 0;
+        for index in 0..catalog::agent_display_names().len() {
+            let row_id = ElementId::Name(SharedString::from(format!(
+                "skill-install-targets-row-{index}"
+            )));
+            if window.try_find(row_id).is_some_and(|el| el.visible()) {
+                count += 1;
+            }
+        }
+        assert_eq!(
+            count, expected,
+            "{describe}: 落点路径行数应等于勾选 Agent 数（{expected}）"
+        );
+    }))
+}
+
+/// 从详情头「安装到 Agent」按钮真实点击打开对话框；文本断言需紧随其后直读。
+fn open_install_dialog(button_id: &'static str) -> Vec<Step> {
+    vec![
+        click("详情头「安装到 Agent」按钮", id(button_id)),
+        settle_when("安装对话框打开", |studio, _, cx| {
+            skills_state(studio, cx).install_pick.is_some()
+        }),
+    ]
+}
+
+fn close_install_dialog() -> Vec<Step> {
+    vec![
+        click("安装对话框取消", id("skill-install-cancel")),
+        settle_when("安装对话框关闭", |_, window, _| window
+            .try_find(ElementId::from("skill-install-cancel"))
+            .is_none()),
+    ]
+}
+
+/// 生效视图 + 徽标取自项目级：默认落点项目级、下拉默认当前项目、换选项目跟新。
+fn install_project_scope_scenario(first_install_id: &'static str) -> Scenario {
+    let mut steps = install_fixture_steps();
+    steps.extend([
+        settle_when(
+            "技能页生效视图收敛（Claude Code 徽标在场）",
+            |_, window, _| badge_tag_visible(window, "Claude Code 已装"),
+        ),
+        select_first_skill("选择首个技能"),
+        expect_first_skill_selected(),
+    ]);
+    steps.extend(open_install_dialog(first_install_id));
+    steps.push(settle_stable("对话框入场收敛", "skill-install-cancel"));
+    steps.extend([
+        expect_pick_target(
+            "生效视图徽标取自项目级，默认落点项目级",
+            Scope::Project,
+            Some(BADGE_PROJ_KEY),
+        ),
+        expect_project_select_present("项目级落点出现项目下拉", true),
+        expect_target_rows("落点路径行按勾选 Agent 逐行在场"),
+        Step::Snapshot("install-project-default"),
+    ]);
+    steps.extend(select_open(
+        "skill-project-select",
+        "项目下拉打开",
+        |window| select_row_visible(window, 0, 0),
+    ));
+    // 下拉选项按 project_key ASC 排（walk-badge-scope < walk-target-proj-b），
+    // 当前选中首项（badge 项目）：down 一次即落在换选项目乙。
+    steps.push(Step::Keystrokes { text: "down" });
+    steps.extend(select_pick(
+        "换选到项目乙",
+        |studio, cx| {
+            skills_state(studio, cx)
+                .install_pick
+                .as_ref()
+                .and_then(|pick| pick.target.project_key.as_deref())
+                == Some(TARGET_PROJ_B_KEY)
+        },
+    ));
+    steps.extend([
+        expect_pick_target(
+            "换选后落点仍项目级且项目为新选",
+            Scope::Project,
+            Some(TARGET_PROJ_B_KEY),
+        ),
+        expect_target_rows("换选后落点路径行仍在场"),
+        Step::Snapshot("install-project-switched"),
+    ]);
+    steps.extend(close_install_dialog());
+    scenario("skills-install-dialog-project-scope", steps)
+}
+
+/// 项目级视图打开：默认落点项目级。
+fn install_project_view_scenario(first_install_id: &'static str) -> Scenario {
+    let mut steps = install_fixture_steps();
+    steps.extend([settle_when(
+        "技能页生效视图收敛（Claude Code 徽标在场）",
+        |_, window, _| badge_tag_visible(window, "Claude Code 已装"),
+    )]);
+    steps.extend(switch_to_project_scope());
+    steps.extend([
+        select_first_skill("选择首个技能"),
+        expect_first_skill_selected(),
+    ]);
+    steps.extend(open_install_dialog(first_install_id));
+    steps.push(settle_stable("对话框入场收敛", "skill-install-cancel"));
+    steps.extend([
+        expect_pick_target("项目级视图打开默认落点项目级", Scope::Project, Some(BADGE_PROJ_KEY)),
+        expect_project_select_present("项目级落点出现项目下拉", true),
+        expect_target_rows("落点路径行按勾选 Agent 逐行在场"),
+        Step::Snapshot("install-project-view-default"),
+    ]);
+    steps.extend(close_install_dialog());
+    scenario("skills-install-dialog-project-view", steps)
+}
+
+/// 只预置项目行 + 用户级 Agent（不装任何项目级）：所有内置条目项目级均未装，
+/// 生效视图徽标取自用户级那份。不复用徽标夹具（它会装 Claude Code 项目级）；
+/// 自定义技能也不可作锚——项目级扫描对无安装记录的自定义条目给 Unknown（按已装对待）。
+fn user_only_fixture_steps() -> Vec<Step> {
+    let mut steps = vec![Step::Act {
+        describe: "预置项目行并只装用户级 Agent",
+        action: Box::new(|_, _, _| {
+            seed_target_project_b();
+            seed_badge_project();
+            badge_agent_install(BADGE_AGENT_USER, Scope::User);
+        }),
+    }];
+    steps.push(reload_studio());
+    steps.push(settle_when(
+        "项目清单收敛（含徽标夹具项目）",
+        |studio, _, _| {
+            studio
+                .projects()
+                .iter()
+                .any(|row| row.key == BADGE_PROJ_KEY)
+        },
+    ));
+    steps.extend(select_project_steps("proj-row-walk-badge-scope", BADGE_PROJ_KEY));
+    steps.extend(super::support::click_sidebar(PageId::Skills));
+    steps
+}
+
+/// 生效视图 + 徽标取自用户级（仅装用户级 Agent）：默认落点用户级、无项目下拉。
+fn install_effective_user_badge_scenario() -> Scenario {
+    let first_install_id = leak_button_id("skill-install-", &catalog::skills()[0].name);
+    let mut steps = user_only_fixture_steps();
+    steps.extend([
+        settle_stable("技能页按生效口径挂载收敛", "skill-list"),
+        select_first_skill("选择首个技能"),
+        expect_first_skill_selected(),
+    ]);
+    steps.extend(open_install_dialog(first_install_id));
+    steps.push(settle_stable("对话框入场收敛", "skill-install-cancel"));
+    steps.extend([
+        expect_pick_target(
+            "生效视图徽标取自用户级，默认落点用户级",
+            Scope::User,
+            Some(BADGE_PROJ_KEY),
+        ),
+        expect_project_select_present("用户级落点不出现项目下拉", false),
+        expect_target_rows("落点路径行按勾选 Agent 逐行在场"),
+        Step::Snapshot("install-effective-user-badge-default"),
+    ]);
+    steps.extend(close_install_dialog());
+    scenario("skills-install-dialog-effective-user-badge", steps)
+}
+
+/// 用户级视图打开：默认落点用户级；点「项目级」单选出现下拉、点回「用户级」
+/// 下拉消失（落点单选行为）。
+fn install_user_view_scenario(first_install_id: &'static str) -> Scenario {
+    let mut steps = install_fixture_steps();
+    steps.extend([settle_when(
+        "技能页生效视图收敛（Claude Code 徽标在场）",
+        |_, window, _| badge_tag_visible(window, "Claude Code 已装"),
+    )]);
+    steps.extend([
+        click_scope_segment("口径切到用户级", 1),
+        settle_when("壳口径切到用户级", |studio, _, _| {
+            studio.view_scope() == ViewScope::User
+        }),
+        settle_stable("用户级视图整页重挂收敛", "skill-list"),
+        select_first_skill("选择首个技能"),
+        expect_first_skill_selected(),
+    ]);
+    steps.extend(open_install_dialog(first_install_id));
+    steps.push(settle_stable("对话框入场收敛", "skill-install-cancel"));
+    steps.extend([
+        expect_pick_target("用户级视图打开默认落点用户级", Scope::User, Some(BADGE_PROJ_KEY)),
+        expect_project_select_present("用户级落点不出现项目下拉", false),
+        expect_target_rows("落点路径行按勾选 Agent 逐行在场"),
+    ]);
+    steps.push(click(
+        "落点单选切到项目级",
+        id("scope-choice-project"),
+    ));
+    steps.extend([
+        expect_pick_target(
+            "点「项目级」后落点切到项目级",
+            Scope::Project,
+            Some(BADGE_PROJ_KEY),
+        ),
+        expect_project_select_present("落点选「项目级」时出现项目下拉", true),
+    ]);
+    steps.push(click(
+        "落点单选切回用户级",
+        id("scope-choice-user"),
+    ));
+    steps.extend([
+        expect_pick_target("点回「用户级」后落点切回用户级", Scope::User, Some(BADGE_PROJ_KEY)),
+        expect_project_select_present("切回用户级后项目下拉消失", false),
+        Step::Snapshot("install-user-view-default"),
+    ]);
+    steps.extend(close_install_dialog());
+    scenario("skills-install-dialog-user-view", steps)
+}
+
+/// 无项目：项目级单选禁用并显示提示，点击不改变落点（本场景清空项目行，
+/// 排在模块末位）。
+fn install_no_project_scenario(first_install_id: &'static str) -> Scenario {
+    let mut steps = vec![
+        Step::Act {
+            describe: "清空项目行制造「无项目」前置（经生产建库入口）",
+            action: Box::new(|_, _, _| clear_project_rows()),
+        },
+        reload_studio(),
+        settle_when("项目清单收敛为空", |studio, _, _| studio.projects().is_empty()),
+    ];
+    steps.extend(super::support::click_sidebar(PageId::Skills));
+    steps.extend([
+        click_scope_segment("口径回生效（触发整页按无项目 seed 重挂）", 0),
+        settle_when("壳口径回生效", |studio, _, _| {
+            studio.view_scope() == ViewScope::Effective
+        }),
+        settle_stable("无项目整页重挂收敛", "skill-list"),
+        select_first_skill("选择首个技能"),
+        expect_first_skill_selected(),
+    ]);
+    steps.extend(open_install_dialog(first_install_id));
+    steps.push(settle_stable("对话框入场收敛", "skill-install-cancel"));
+    steps.extend([
+        expect_pick_scope("无项目时默认落点用户级", Scope::User),
+        Step::ExpectState(Box::new(|_, window: &Window, _: &App| {
+            assert!(
+                window
+                    .try_find(ElementId::from("scope-choice-hint"))
+                    .is_some_and(|el| el.visible()),
+                "无项目时项目级单选后应显示提示"
+            );
+        })),
+        Step::Snapshot("install-no-project-hint"),
+        click("禁用的项目级单选", id("scope-choice-project")),
+        expect_pick_scope("点击禁用项目级不改变落点", Scope::User),
+        Step::Snapshot("install-no-project-disabled"),
+    ]);
+    steps.extend(close_install_dialog());
+    scenario("skills-install-dialog-no-project", steps)
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     let codex_ix = catalog::agent_display_names()
         .iter()
@@ -509,5 +882,11 @@ pub(super) fn scenarios() -> Vec<Scenario> {
     scenarios.push(skills_tree_scenario());
     let mut all = scenarios_on(PageId::Skills, scenarios);
     all.push(badge_scope_scenario());
+    let first_install_id = leak_button_id("skill-install-", &catalog::skills()[0].name);
+    all.push(install_project_scope_scenario(first_install_id));
+    all.push(install_project_view_scenario(first_install_id));
+    all.push(install_effective_user_badge_scenario());
+    all.push(install_user_view_scenario(first_install_id));
+    all.push(install_no_project_scenario(first_install_id));
     all
 }

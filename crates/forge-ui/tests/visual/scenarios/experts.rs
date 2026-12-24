@@ -25,7 +25,7 @@ use gpui_kit::{
 
 use crate::harness::{
     Scenario, Step,
-    id, segment, settle_when,
+    id, segment, settle_stable, settle_when,
 };
 fn expect_experts_markdown_preview(studio: &Studio, _window: &Window, cx: &App) {
     let state = experts_state(studio, cx);
@@ -225,6 +225,38 @@ fn badge_scope_scenario() -> Scenario {
     scenario("experts-badge-two-level-scope", steps)
 }
 
+/// 专家页安装对话框落点单选锚点在场（三页不共享代表页，防共用件漏接）。
+fn install_scope_choice_scenario() -> Scenario {
+    let mut steps = badge_fixture_steps(PageId::Experts);
+    steps.extend([
+        settle_when(
+            "专家页生效视图收敛（Claude Code 徽标在场）",
+            |_, window, _| super::skills::badge_tag_visible(window, "Claude Code 已装"),
+        ),
+        click("内置专家安装按钮", id("expert-install-architect")),
+        settle_when("安装对话框打开", |studio, _, cx| {
+            experts_state(studio, cx).install_pick.is_some()
+        }),
+        settle_stable("对话框入场收敛", "expert-install-cancel"),
+        Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
+            for anchor in ["scope-choice-row", "scope-choice-user", "scope-choice-project"] {
+                assert!(
+                    window
+                        .try_find(ElementId::from(anchor))
+                        .is_some_and(|el| el.visible()),
+                    "专家页安装对话框落点单选锚 {anchor} 应在场且可见"
+                );
+            }
+        })),
+        Step::Snapshot("experts-install-scope-choice"),
+        click("安装对话框取消", id("expert-install-cancel")),
+        settle_when("安装对话框关闭", |_, window, _| window
+            .try_find(ElementId::from("expert-install-cancel"))
+            .is_none()),
+    ]);
+    scenario("experts-install-scope-choice", steps)
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     let mut scenarios = vec![
         scenario(
@@ -267,5 +299,6 @@ pub(super) fn scenarios() -> Vec<Scenario> {
     scenarios.extend(experts_write_scenarios());
     let mut all = scenarios_on(PageId::Experts, scenarios);
     all.push(badge_scope_scenario());
+    all.push(install_scope_choice_scenario());
     all
 }
