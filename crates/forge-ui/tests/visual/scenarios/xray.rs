@@ -1622,8 +1622,9 @@ fn expect_values(count: usize) -> Expect {
     })
 }
 
-/// Roadmap 卡 / Task 卡摘要弹窗：点击卡头弹摘要 dialog，字段
-/// 简要，带「进入详情 / 进入任务」主按钮；弹窗快照过 assert_no_uuid。
+/// Roadmap 卡摘要弹窗与 Task 卡共用任务详情浮层：Roadmap 点卡弹摘要 dialog
+/// 带「进入详情」主按钮；Task 点卡打开 common::widgets::task_detail 浮层
+///（同一对象同一张浮层）；弹窗快照过 assert_no_uuid。
 fn xray_dialog_card_summary_scenario() -> Scenario {
     let mut steps = open_xray("生产写径构造透视夹具（幂等）");
     steps.extend(vec![
@@ -1644,26 +1645,25 @@ fn xray_dialog_card_summary_scenario() -> Scenario {
             action: Box::new(|_, window, cx| window.close_all_dialogs(cx)),
         },
         settle_dialog_closed("Roadmap 摘要弹窗关闭收敛"),
-        click_card_head("Task 卡头（→ Task 摘要弹窗）", "xr-node-3000000"),
-        settle_dialog("Task 摘要弹窗入场"),
-        Step::ExpectState(expect_keys(3)),
-        Step::ExpectState(expect_values(3)),
+        click_card_head("Task 卡头（→ 共用任务详情浮层）", "xr-node-3000000"),
+        settle_when("Task 详情浮层入场", |_, window, _| {
+            find_last(window, "task-dlg-body").is_some()
+        }),
         Step::ExpectState(Box::new(|_, window, _| {
+            // 路线图页点 Task 卡打开共用任务详情浮层，
+            // 不再落本页自拼 detail 摘要弹窗。
             assert!(
-                window.try_find(ElementId::from("detail-action-task")).is_some(),
-                "Task 摘要应带「进入任务」主按钮"
+                window.try_find(ElementId::from("task-dlg-body")).is_some(),
+                "Task 卡应打开共用任务详情浮层（task-dlg-body 在场）"
+            );
+            assert!(
+                window.try_find(ElementId::from("detail-body")).is_none(),
+                "透视页 Task 卡不应再落自拼 detail 摘要弹窗"
             );
         })),
         Step::Snapshot("xray-dialog-task"),
         expect_no_uuid(),
-        settle_stable("弹窗入场动画收敛（主按钮位置稳定）", "detail-body"),
-        click("「进入任务」主按钮", anchor("detail-action-task")),
-        settle_page(PageId::SpecDetail, "导航切到 Spec 详情（证据视图）"),
-        Step::ExpectState(expect_nav_spec(
-            TASK_SPEC_SLUG,
-            SpecView::Evidence,
-            "Task 摘要「进入任务」应发 NavTarget::SpecDetail（证据视图，选中任务）",
-        )),
+        settle_stable("浮层入场动画收敛", "task-dlg-body"),
     ]);
     Scenario {
         ignored: false,

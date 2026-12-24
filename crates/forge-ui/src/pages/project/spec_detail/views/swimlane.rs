@@ -19,8 +19,8 @@ impl SpecDetailPage {
 }
 
 /// 泳道视图（ui-usage §3.4）：容器间距 8、padding 12×14，列容器灰底圆角 7
-/// 内边距 8、列头名称 + 计数；卡片 = 简版 NodeCard（9×11、圆角 8：id 等宽 +
-/// 标题，无状态 pill、无专家 / 提交行），点击写任务详情弹窗目标（2.8 实现）。
+/// 内边距 8、列头名称 + 计数；卡片 = 连线任务卡同源组件（wire_card：首行
+/// local_id + 标题、次行专家 + 状态 pill），点击写任务详情弹窗目标。
 /// 列窗口：各列默认渲染前 `limit` 张卡，超出时窗口头「展开更多」逐批放量
 /// （wire::NODE_BATCH / expanded_limit，同 DAG 列窗口口径）。
 pub(in super::super) fn swimlane_body(
@@ -120,7 +120,8 @@ pub(in super::super) fn swimlane_body(
     body.into_any_element()
 }
 
-/// 简版 NodeCard：id 等宽 + 标题，无状态 pill、无专家 / 提交行（ui-usage §3.4）。
+/// 泳道任务卡：与 AC 连线任务卡共用 wire_card 行装配（ui-shape §0.2），
+/// 首行 local_id + 标题、次行专家 + 状态胶囊；点击写任务详情弹窗目标。
 fn swim_card(
     task: &TaskCard,
     page: &WeakEntity<SpecDetailPage>,
@@ -132,6 +133,7 @@ fn swim_card(
     )));
     let task_id = task.id.clone();
     let page = page.clone();
+    let status = crate::common::labels::task_status_label(&task.status);
     div()
         .id(element_id)
         .test_support()
@@ -153,24 +155,14 @@ fn swim_card(
             })
             .ok();
         })
-        .child(
-            div()
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(11.))
-                .text_color(theme.muted_foreground)
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(task.local_id.clone()),
-        )
-        .child(
-            div()
-                .text_size(px(12.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.foreground)
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(task.title.clone()),
-        )
+        .children(crate::common::widgets::wire_task_card_rows(
+            &crate::common::widgets::WireTaskCardFace {
+                id_prefix: &format!("sd-swim-card-{}", task.local_id),
+                label: &task.local_id,
+                title: &task.title,
+                meta: task.expert.as_deref(),
+                pill: Some((status.variant, status.label)),
+            },
+            theme,
+        ))
 }

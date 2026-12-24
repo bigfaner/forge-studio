@@ -40,15 +40,15 @@ use crate::common::widgets::{
     head_count, history_card, kpi_strip, kpi_strip_skeleton, kv_row_w, pill, section_block,
     tier_chip,
 };
+use crate::common::widgets::{
+    TaskDialogLinks, TaskDialogState, task_dialog, task_status_variant, task_transition_edges,
+};
 use crate::common::wire::{
     NODE_BATCH, NodeClickHandler, TreeRailState, WireCanvasState, expanded_limit,
 };
 use crate::pages::project::detail_data::{
     AcLinkWire, DagWire, DetailLoadFailure, KpiKind, ProjectionCache, ViewProjection, ac_link_wire,
     dag_task_wire, load_spec_detail, origin_line,
-};
-use crate::pages::project::task_dialog::{
-    TaskDialogLinks, TaskDialogState, task_dialog, task_status_variant, task_transition_edges,
 };
 use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView};
 use crate::shell_counts::ShellStatus;

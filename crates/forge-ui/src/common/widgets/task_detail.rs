@@ -1,8 +1,10 @@
 //! 任务详情弹窗 L4（ui-usage §4 / architecture §3–§4）：`DetailDialog(wide)` 宽 800
-//! 无 footer——头部任务 `slug#local_id` + 状态 pill（可点 → 流转弹窗）+ ×，下一行标题；
+//! 无 footer——头部任务标题 + 状态 pill（可点 → 流转弹窗）+ ×，下一行标识；
 //! 元信息两列中文（不显示 task_type）；正文九段有则显示、缺段隐藏（段间分隔线 + 段头）。
 //! 弹窗 state 封装：`TaskDetailCard` 来自 1.1 读面 `task_detail_card`，点开时按需读
 //! 1 次，同任务缓存命中不重拉；依赖关系前置 / 后继与修复来源 pill 点击换弹窗目标。
+//! 共用件（Goal 4）：spec_detail 与路线图页都经本模块开同一张浮层，读面装配在
+//! `task_detail_data`，本模块不依赖 pages。
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -49,7 +51,7 @@ impl TaskDialogState {
             self.current = Some(Arc::clone(cached));
             return Some(Arc::clone(cached));
         }
-        match crate::pages::project::detail_data::load_task_detail(reader, slug, local_id, sink) {
+        match super::task_detail_data::load_task_detail(reader, slug, local_id, sink) {
             Ok(card) => {
                 let card = Arc::new(card);
                 self.cache.insert(key, Arc::clone(&card));

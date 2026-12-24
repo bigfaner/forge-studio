@@ -18,7 +18,7 @@ use gpui_kit::test::TestWindowExt as _;
 
 use gpui_kit::{
     App, ElementId, Entity, Pixels,
-    SharedString, Size, Window, px,
+    SharedString, Size, Window, point, px,
 };
 
 use crate::harness::{
@@ -96,6 +96,66 @@ fn settle_image_ready(element: &'static str) -> Step {
     })
 }
 
+/// mermaid 块非背景探针：块 bounds 上缘外 4px 取背景基准，块内部按 8 逻辑像素
+/// 步进网格采样，任一点亮度低于背景 30 以上即命中（文字与描边）——空白判红。
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    reason = "网格步进与采样点数由 bounds 像素尺寸折算（恒正），截断只影响采样密度不影响判据"
+)]
+fn probe_mermaid_not_background(window: &mut Window, cx: &mut App) {
+    use crate::harness::{frame, probe_point, record_failure};
+
+    let Some(block) = window.try_find(ElementId::from("mermaid-block-0")) else {
+        record_failure("mermaid 块 mermaid-block-0 应在场（markdown_block 渲染 mermaid）".to_owned());
+        return;
+    };
+    let bounds = block.bounds();
+    frame(window, cx);
+    let image = match window.render_to_image() {
+        Ok(image) => image,
+        Err(error) => {
+            record_failure(format!("mermaid 探针 render_to_image 失败：{error}"));
+            return;
+        }
+    };
+    let background = {
+        let (x, y) = probe_point(
+            &image,
+            window.viewport_size(),
+            point(bounds.left(), bounds.top() - px(4.)),
+        );
+        let pixel = image.get_pixel(x, y);
+        (f32::from(pixel[0]) + f32::from(pixel[1]) + f32::from(pixel[2])) / 3.
+    };
+    let width = bounds.size.width.as_f32();
+    let height = bounds.size.height.as_f32();
+    let cols = ((width - 4.) / 8.).max(1.) as usize;
+    let rows = ((height - 4.) / 8.).max(1.) as usize;
+    let mut hit = false;
+    'outer: for row in 0..=rows {
+        for col in 0..=cols {
+            let at = point(
+                bounds.left() + px(2. + 8. * col as f32),
+                bounds.top() + px(2. + 8. * row as f32),
+            );
+            let (x, y) = probe_point(&image, window.viewport_size(), at);
+            let pixel = image.get_pixel(x, y);
+            let luminance = (f32::from(pixel[0]) + f32::from(pixel[1]) + f32::from(pixel[2])) / 3.;
+            if luminance < background - 30. {
+                hit = true;
+                break 'outer;
+            }
+        }
+    }
+    if !hit {
+        record_failure(format!(
+            "mermaid 块内部网格采样无深于背景（{background}）30 的像素：图未渲染为像素"
+        ));
+    }
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "弹窗走查编排：夹具 → 开窗 → 布局/实体/解码断言 → 翻页 → 1:1 → 键盘 → 请求态，顺序语义"
@@ -106,15 +166,15 @@ fn doc_dialog_scenario() -> Scenario {
     let state_cell: DocStateCell = Rc::default();
     let requested: RequestCell = Rc::default();
     let fixture_dir: RequestCell = Rc::default();
-    let text_id = Rc::new(RefCell::new(None::<gpui_kit::EntityId>));
     let body_width = Rc::new(Cell::new(None::<f32>));
 
+    // 每页正文首行标记（与夹具 markdown 对应，断言翻页正文随页切换）。
+    let page_marks = ["项目文档", "详细设计", "汇总"];
     let expect_page = |describe: &'static str,
                        index: usize,
                        decode_count: usize,
                        shot: Option<&'static str>|
      -> Vec<Step> {
-        let text_id = Rc::clone(&text_id);
         let body_width = Rc::clone(&body_width);
         let state_cell = Rc::clone(&state_cell);
         let mut steps = vec![Step::ExpectState(Box::new(
@@ -141,14 +201,12 @@ fn doc_dialog_scenario() -> Scenario {
                     );
                     body_width.set(Some(width));
                 }
-                let id = state.text_entity_id();
-                let mut seen = text_id.borrow_mut();
-                match *seen {
-                    Some(before) => {
-                        assert_eq!(id, before, "{describe}：翻页应复用同一 TextViewState 实体");
-                    }
-                    None => *seen = Some(id),
-                }
+                // 正文走共用 markdown_block：翻页后当前页正文在场。
+                assert!(
+                    page_text(window).contains(page_marks[index]),
+                    "{describe}：第 {index} 页正文标记「{}」应在场",
+                    page_marks[index]
+                );
             },
         ))];
         if let Some(shot) = shot {
@@ -168,12 +226,15 @@ fn doc_dialog_scenario() -> Scenario {
 
                 let dir = doc_fixture_dir();
                 *fixture_dir.borrow_mut() = Some(dir.clone());
+                // 首页带 frontmatter + mermaid 走查面：
+                // frontmatter 走表格化，mermaid 块紧贴正文开头（块 id = mermaid-block-0）。
+                let overview_md = concat!(
+                    "---\nreview: 评审状态\n---\n",
+                    "```mermaid\nflowchart LR\n  A[甲] --> B[乙]\n```\n",
+                    "\n# 项目文档\n\n首页正文段落。\n\n- 列表一\n\n![截图](overview.png)\n",
+                );
                 let files = vec![
-                    doc_fixture_file(
-                        &dir,
-                        "overview",
-                        "# 项目文档\n\n首页正文段落。\n\n- 列表一\n\n![截图](overview.png)\n",
-                    ),
+                    doc_fixture_file(&dir, "overview", overview_md),
                     doc_fixture_file(
                         &dir,
                         "details",
@@ -216,6 +277,22 @@ fn doc_dialog_scenario() -> Scenario {
         },
     ];
     steps.extend(expect_page("首页", 0, 1, Some("doc-first")));
+    // frontmatter 表格化：共用 markdown_block 的 frontmatter-table 在场。
+    steps.push(Step::ExpectState(Box::new(|_: &Studio, window: &Window, _| {
+        let table = window
+            .try_find(ElementId::from("frontmatter-table"))
+            .expect("frontmatter 应表格化（frontmatter-table 元素在场）");
+        assert!(
+            table.visible() && table.bounds().size.height > px(0.),
+            "frontmatter-table 应可见且有布局尺寸：bounds={:?}",
+            table.bounds()
+        );
+    })));
+    // mermaid 渲染为图：块内部网格采样命中非背景色。
+    steps.push(Step::Act {
+        describe: "mermaid 块像素探针：内部命中非背景色",
+        action: Box::new(|_, window, cx| probe_mermaid_not_background(window, cx)),
+    });
     steps.push(Step::ExpectState(Box::new(|_: &Studio, window: &Window, _| {
         for arrow in ["doc-arrow-prev", "doc-arrow-next"] {
             let el = window

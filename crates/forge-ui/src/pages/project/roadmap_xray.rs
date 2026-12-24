@@ -19,7 +19,10 @@ use crate::common::status::{
     history_entries, objective_key, objective_status_of, objective_variant, spec_status_of,
     spec_variant,
 };
-use crate::common::widgets::{PillVariant, history_card, pill};
+use crate::common::widgets::{
+    PillVariant, TaskDialogLinks, TaskDialogState, history_card, pill, task_dialog,
+    task_transition_edges,
+};
 use crate::common::wire::{
     AnchorMap, NODE_BATCH, TreeRailState, edge_classes, expanded_limit, node_card_colors,
     node_window, wire_layer,
@@ -31,7 +34,10 @@ use crate::pages::project::xray_data::{
 };
 use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView};
 use crate::shell_counts::ShellStatus;
-use crate::studio_read::{SharedReader, StudioDecisionFaces, StudioReaderHandle, decision_faces};
+use crate::studio_read::{
+    DecisionWrite, SharedReader, StudioDecisionFaces, StudioReaderHandle, decision_doc_root,
+    decision_faces, stderr_diag_sink,
+};
 use crate::theme::{
     DIM_NODE_OPACITY, DIM_ROW_OPACITY, DOT_AMBER, DOT_GREEN, border_strong, dot_color, hl,
 };
@@ -42,6 +48,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
@@ -215,6 +222,11 @@ pub struct RoadmapXrayPage {
     failure: Option<LoadFailure>,
     failure_face: Option<FailureFace>,
     canvas_scroll: ScrollHandle,
+    /// 任务详情浮层（Goal 4 共用件）：target = `slug/local_id`，点开按需读 1 次，
+    /// 同任务缓存命中不重拉；装载与开窗在 render 收口（同 spec_detail 口径）。
+    task_dialog: TaskDialogState,
+    task_dialog_target: Option<String>,
+    task_dialog_loaded: Option<String>,
 }
 
 impl std::fmt::Debug for RoadmapXrayPage {
@@ -645,26 +657,100 @@ fn node_dialog(
                 .iter()
                 .filter(|task| task.status == "completed")
                 .count();
+            // 归属链：roadmap › 里程碑 › spec；独立 Spec 无里程碑段。
+            let holder = holders.first().map_or_else(
+                || "独立 Spec".to_owned(),
+                |milestone| format!("{} › {}", milestone, spec.slug),
+            );
+            // 目标清单：承接该 spec 的里程碑模块 AC 所 address 的产品 AC 文本
+            //（去重保序）；悬空 address 不渲染。
+            let mut goals: Vec<String> = Vec::new();
+            for milestone in &data.milestones {
+                if !milestone
+                    .module_acs
+                    .iter()
+                    .any(|module| module.spec_slugs.iter().any(|known| known == &spec.slug))
+                {
+                    continue;
+                }
+                for module in &milestone.module_acs {
+                    if let Some(product) = data
+                        .roadmap
+                        .product_acs
+                        .iter()
+                        .find(|ac| ac.id == module.address)
+                        && !goals.contains(&product.text)
+                    {
+                        goals.push(product.text.clone());
+                    }
+                }
+            }
+            let goals_md = if goals.is_empty() {
+                "—".to_owned()
+            } else {
+                goals
+                    .iter()
+                    .enumerate()
+                    .map(|(index, text)| format!("{}. {text}", index + 1))
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+            };
+            let acs_md = if spec.acs.is_empty() {
+                "—".to_owned()
+            } else {
+                spec.acs
+                    .iter()
+                    .enumerate()
+                    .map(|(index, ac)| format!("{}. {} · {}", index + 1, ac.text, met_word(ac.met)))
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+            };
+            let tasks_md = if tasks.is_empty() {
+                "—".to_owned()
+            } else {
+                let mut grouped: Vec<String> = Vec::new();
+                for status in [
+                    "pending",
+                    "in_progress",
+                    "blocked",
+                    "suspended",
+                    "interrupted",
+                    "completed",
+                    "skipped",
+                    "rejected",
+                ] {
+                    let group: Vec<String> = tasks
+                        .iter()
+                        .filter(|task| task.status == status)
+                        .map(|task| format!("- {} {}", task.local_id, task.title))
+                        .collect();
+                    if !group.is_empty() {
+                        let label = crate::common::labels::task_status_label(status).label;
+                        grouped.push(format!("**{label}**\n\n{}", group.join("\n")));
+                    }
+                }
+                if grouped.is_empty() {
+                    "—".to_owned()
+                } else {
+                    grouped.join("\n\n")
+                }
+            };
             DetailDialogData {
                 headline: None,
                 status: None,
                 copy_value: None,
-                sections: Vec::new(),
+                sections: vec![
+                    ("目标清单".into(), goals_md.into()),
+                    ("AC 列表".into(), acs_md.into()),
+                    ("任务组".into(), tasks_md.into()),
+                ],
                 title: spec.slug.clone().into(),
                 badge: Some(spec_word(&spec.status)),
                 desc: Some(spec.title.clone().into()),
                 kind: stacked,
                 rows: vec![
                     DetailRow::text("标题", spec.title.clone()),
-                    {
-                        let holder: SharedString = if holders.is_empty() {
-                            "独立 Spec".into()
-                        } else {
-                            holders.join("、").into()
-                        };
-                        DetailRow::text("里程碑", holder)
-                    },
-                    DetailRow::text("档位", "—"),
+                    DetailRow::text("归属链", holder),
                     DetailRow::text(
                         "AC 达标",
                         format!(
@@ -675,6 +761,18 @@ fn node_dialog(
                         ),
                     ),
                     DetailRow::text("任务进度", format!("{}/{}", done, tasks.len())),
+                    DetailRow {
+                        label: "文档".into(),
+                        value: crate::common::dialogs::DetailValue::Pills(vec![enter_pill(
+                            format!("xr-dlg-spec-docs-{}", spec.slug),
+                            "查看文档".to_owned(),
+                            page,
+                            {
+                                let slug = spec.slug.clone();
+                                move |page, window, cx| page.open_spec_docs(&slug, window, cx)
+                            },
+                        )]),
+                    },
                 ],
                 markdown: None,
                 action: Some(nav_action(
@@ -1014,8 +1112,13 @@ impl RoadmapXrayPage {
         });
     }
 
-    /// 节点点击 → 摘要弹窗（ui-usage §3）：装配只读已加载缓存，不二次读盘。
-    fn open_node(&self, kind: NodeDialog, window: &mut Window, cx: &mut Context<Self>) {
+    /// 节点点击 → 摘要弹窗（ui-usage §3）：装配只读已加载缓存，不二次读盘；
+    /// Task 卡点开共用任务详情浮层（common::widgets::task_detail）。
+    fn open_node(&mut self, kind: NodeDialog, window: &mut Window, cx: &mut Context<Self>) {
+        if let NodeDialog::Task(ix) = kind {
+            self.open_task_overlay(ix, cx);
+            return;
+        }
         let Some(graph) = self.state.graph.as_ref() else {
             return;
         };
@@ -1026,8 +1129,89 @@ impl RoadmapXrayPage {
         window.open_dialog(cx, move |_, window, cx| detail_dialog(&data, window, cx));
     }
 
+    /// Spec 摘要弹窗「查看文档」pill → 规格目录文档序列弹窗（spec.md 在前）。
+    fn open_spec_docs(&self, slug: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let files =
+            crate::common::dialogs::spec_dir_doc_files(&decision_doc_root(&self.project_key), slug);
+        if files.is_empty() {
+            window.push_notification(Notification::info("该规格暂无文档"), cx);
+            return;
+        }
+        let state = crate::common::dialogs::DocSequenceState::new(files, |_, _, _| (), cx);
+        window.open_dialog(cx, move |_, window, cx| {
+            crate::common::dialogs::doc_sequence_dialog(&state, window, cx)
+        });
+    }
+
+    /// Task 卡 → 共用任务详情浮层：写 target，装载与开窗在 render 收口。
+    fn open_task_overlay(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(graph) = self.state.graph.as_ref() else {
+            return;
+        };
+        let Some(task) = graph.data.tasks.get(ix) else {
+            return;
+        };
+        let target = format!("{}/{}", task.slug, task.local_id);
+        if self.task_dialog_target.as_deref() != Some(target.as_str()) {
+            self.task_dialog_target = Some(target);
+            cx.notify();
+        }
+    }
+
+    /// 浮层状态 pill → 任务流转弹窗：边表 = 本页写缝（人工面转中断一条边），
+    /// 确认经组合根写缝落内核写径；成功后失效浮层缓存并重装配图。
+    fn open_task_transition(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(card) = self.task_dialog.current() else {
+            return;
+        };
+        let status = card.query.task.task_status;
+        let task_id = card.query.task.task_id.clone();
+        let label = format!("{}#{}", card.query.container_slug, card.query.task.local_id);
+        let faces = Arc::clone(&self.faces);
+        let project_key = self.project_key.clone();
+        let page = cx.entity().downgrade();
+        let status_label = crate::common::labels::task_status_label(status.as_str());
+        let data = TransitionDialogData {
+            title: format!("状态流转 · task {label}").into(),
+            status_variant: status_label.variant,
+            status_label: SharedString::from(status_label.label),
+            checks: Vec::new(),
+            docs: Vec::new(),
+            edges: task_transition_edges(status),
+            on_confirm: Some(Rc::new(move |_, note, window, cx| {
+                let _ = note;
+                match faces.interrupt_task(&project_key, &task_id) {
+                    Ok(()) => {
+                        window.push_notification(
+                            Notification::success(format!("已流转 {label} → 已中断")),
+                            cx,
+                        );
+                        page.update(cx, |page: &mut RoadmapXrayPage, cx| {
+                            cx.emit(ShellStatus::Pending);
+                            page.task_dialog.invalidate();
+                            page.task_dialog_target = None;
+                            page.task_dialog_loaded = None;
+                            page.reload_graph(cx);
+                        })
+                        .ok();
+                    }
+                    Err(failure) => window.push_notification(
+                        Notification::error(format!("状态流转失败：{failure}")),
+                        cx,
+                    ),
+                }
+                window.close_dialog(cx);
+            })),
+            on_docs: None,
+        };
+        let state = TransitionDialogState::new(data, window, cx);
+        window.open_dialog(cx, move |_, window, cx| {
+            transition_dialog(&state, window, cx)
+        });
+    }
+
     /// 里程碑弹窗「挂接 Spec」pill → Spec 摘要（按 slug 反查列内序号）。
-    fn open_spec_by_slug(&self, slug: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_spec_by_slug(&mut self, slug: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(graph) = self.state.graph.as_ref() else {
             return;
         };
@@ -1731,9 +1915,61 @@ impl RoadmapXrayPage {
     }
 }
 
+/// 共用任务详情浮层装配：spec_detail 与路线图页同一张浮层，
+/// 跳缝由本页注入——状态 pill → 任务流转弹窗；依赖 / 修复来源 pill → 换 target。
+fn task_dialog_of_page(page: &WeakEntity<RoadmapXrayPage>, cx: &mut App) -> Dialog {
+    let Some(entity) = page.upgrade() else {
+        return Dialog::new(cx);
+    };
+    let Some(card) = entity.read(cx).task_dialog.current_shared() else {
+        return Dialog::new(cx);
+    };
+    let links = task_dialog_links(&entity);
+    task_dialog(&card, &links, cx)
+}
+
+fn task_dialog_links(entity: &Entity<RoadmapXrayPage>) -> TaskDialogLinks {
+    let status_page = entity.downgrade();
+    let dep_page = entity.downgrade();
+    TaskDialogLinks {
+        on_status_pill: Rc::new(move |window: &mut Window, cx: &mut App| {
+            let _ = status_page.update(cx, |page: &mut RoadmapXrayPage, cx| {
+                page.open_task_transition(window, cx);
+            });
+        }),
+        on_dep_pill: Rc::new(
+            move |slug: &str, local_id: &str, _: &mut Window, cx: &mut App| {
+                let _ = dep_page.update(cx, |page: &mut RoadmapXrayPage, cx| {
+                    let target = format!("{slug}/{local_id}");
+                    if page.task_dialog_target.as_deref() != Some(target.as_str()) {
+                        page.task_dialog_target = Some(target);
+                        cx.notify();
+                    }
+                });
+            },
+        ),
+    }
+}
+
 impl Render for RoadmapXrayPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_roadmap_select(window, cx);
+        // 任务详情浮层（Goal 4 共用件）：target 装载（同任务缓存不重拉）→
+        // 无在开弹窗时开窗；内容闭包随页面 state 重读换绑（不发 NavTarget）。
+        if let Some(target) = self.task_dialog_target.clone()
+            && self.task_dialog_loaded.as_deref() != Some(target.as_str())
+        {
+            self.task_dialog_loaded = Some(target.clone());
+            let loaded = target.split_once('/').is_some_and(|(slug, local_id)| {
+                self.task_dialog
+                    .load(&self.reader, slug, local_id, stderr_diag_sink())
+                    .is_some()
+            });
+            if loaded && !window.has_active_dialog(cx) {
+                let page = cx.entity().downgrade();
+                window.open_dialog(cx, move |_, _, cx| task_dialog_of_page(&page, cx));
+            }
+        }
         let theme = cx.theme().clone();
         let page = cx.entity().downgrade();
         let frame = self.hl_frame();
@@ -1793,6 +2029,9 @@ pub fn build(
             failure: None,
             failure_face: None,
             canvas_scroll: ScrollHandle::default(),
+            task_dialog: TaskDialogState::default(),
+            task_dialog_target: None,
+            task_dialog_loaded: None,
         };
         page.reload_tree(cx);
         if !page.state.active_roadmap.is_empty() {

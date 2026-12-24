@@ -2,6 +2,10 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 
+pub use crate::common::dialogs::{
+    DocReadFailure, doc_failure_parts, doc_rel_display, read_doc_file,
+};
+
 /// 序列只来自读模型 `goals[].acs[].tasks[].artifacts`，装配期不取结算。
 #[must_use]
 pub fn evidence_sequence(card: &SpecDetailCard, goal_index: usize, ac_index: usize) -> Vec<String> {
@@ -17,111 +21,6 @@ pub fn evidence_sequence(card: &SpecDetailCard, goal_index: usize, ac_index: usi
                 .cloned()
                 .collect()
         })
-}
-
-#[must_use]
-fn doc_path_of(root: &Path, rel_path: &str) -> PathBuf {
-    Path::new(rel_path)
-        .components()
-        .fold(root.to_path_buf(), |path, component| {
-            path.join(component.as_os_str())
-        })
-} // 组件重建使分隔符随 OS（spec_docs 落库的 rel_path 以 '/' 记载）
-
-/// 读失败分类：不存在 / 编码不支持 / 读取被拒。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DocReadFailure {
-    NotFound,
-    UnsupportedEncoding,
-    ReadDenied,
-}
-
-fn classify_io_error(error: &std::io::Error) -> DocReadFailure {
-    match error.kind() {
-        std::io::ErrorKind::NotFound => DocReadFailure::NotFound,
-        _ => DocReadFailure::ReadDenied,
-    }
-}
-
-fn decode_utf16(bytes: &[u8], little_endian: bool) -> Result<String, DocReadFailure> {
-    let (pairs, rest) = bytes.as_chunks::<2>();
-    if !rest.is_empty() {
-        return Err(DocReadFailure::UnsupportedEncoding);
-    }
-    let units: Vec<u16> = pairs
-        .iter()
-        .map(|pair| {
-            if little_endian {
-                u16::from_le_bytes(*pair)
-            } else {
-                u16::from_be_bytes(*pair)
-            }
-        })
-        .collect();
-    String::from_utf16(&units).map_err(|_| DocReadFailure::UnsupportedEncoding)
-}
-
-fn decode_doc_text(bytes: &[u8]) -> Result<String, DocReadFailure> {
-    match bytes {
-        [0xFF, 0xFE, rest @ ..] => decode_utf16(rest, true),
-        [0xFE, 0xFF, rest @ ..] => decode_utf16(rest, false),
-        _ => String::from_utf8(bytes.to_vec()).map_err(|_| DocReadFailure::UnsupportedEncoding),
-    }
-}
-
-#[must_use]
-pub fn doc_rel_display(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .display()
-        .to_string()
-}
-
-#[must_use]
-fn doc_failure_text(root: &Path, rel_path: &str, failure: DocReadFailure) -> String {
-    let rel = doc_rel_display(root, &doc_path_of(root, rel_path));
-    match failure {
-        DocReadFailure::NotFound => format!("文档未找到：{rel}"),
-        DocReadFailure::UnsupportedEncoding => format!("文档编码不支持，无法预览：{rel}"),
-        DocReadFailure::ReadDenied => format!("文档读取被拒：{rel}"),
-    }
-}
-
-/// 缺失走「文档未找到」占位——空数据与读失败可区分（走查复用同一装配入口）。
-#[must_use]
-pub fn doc_failure_parts(
-    root: &Path,
-    rel_path: &str,
-    failure: DocReadFailure,
-) -> (String, PathBuf, String, String) {
-    let path = doc_path_of(root, rel_path);
-    let name = path.file_name().map_or_else(
-        || rel_path.to_owned(),
-        |name| name.to_string_lossy().into_owned(),
-    );
-    (
-        name,
-        path,
-        doc_failure_text(root, rel_path, failure),
-        "—".to_owned(),
-    )
-}
-
-/// 读失败按 `DocReadFailure` 分类上抛，不吞错；正文支持 BOM UTF-16 LE/BE 解码。
-pub fn read_doc_file(
-    root: &Path,
-    rel_path: &str,
-) -> Result<(String, PathBuf, String, String), DocReadFailure> {
-    let path = doc_path_of(root, rel_path);
-    let bytes = std::fs::read(&path).map_err(|error| classify_io_error(&error))?;
-    let markdown = decode_doc_text(&bytes)?;
-    let name = path.file_name().map_or_else(
-        || rel_path.to_owned(),
-        |name| name.to_string_lossy().into_owned(),
-    );
-    let size = std::fs::metadata(&path)
-        .map_or_else(|_| "—".to_owned(), |meta| format!("{} B", meta.len()));
-    Ok((name, path, markdown, size))
 }
 
 /// 产物 → 文档序列条目：读失败按分类落占位文案；元信息经 related 带「关联 AC」「关联任务」。

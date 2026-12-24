@@ -14,7 +14,10 @@ mod kpi;
 mod note;
 mod section;
 mod tag;
+mod task_detail;
+mod task_detail_data;
 mod text;
+mod wire_card;
 
 pub use alert::{danger_alert, warning_alert};
 pub use clipboard::copy_button;
@@ -48,4 +51,11 @@ pub use tag::{
     is_image_artifact, mini_badge, mini_badge_preset, pill, pill_preset, status_badges,
     status_pill_variant, status_pills, status_tag, status_tag_preset, status_word, tier_chip,
 };
+pub use task_detail::{
+    META_LABELS, MetaValue, TaskDialogLinks, TaskDialogState, ac_marks, ac_summary_line, gate_line,
+    meta_rows, session_source_label, settlement_view, task_dialog, task_status_of,
+    task_status_variant, task_transition_edges,
+};
+pub use task_detail_data::{TaskDetailLoadFailure, load_task_detail};
 pub use text::{mono_text_block, mono_text_lines};
+pub use wire_card::{WireTaskCardFace, wire_task_card_rows};

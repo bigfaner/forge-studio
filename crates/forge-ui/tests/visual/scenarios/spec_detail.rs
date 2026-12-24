@@ -1381,19 +1381,22 @@ fn swimlane_scenario() -> Scenario {
                 assert_eq!(counts, [2, 1, 1, 1], "pending 与 skipped 归待开始，其余各列一");
             })),
             Step::ExpectState(Box::new(|_, window, _| {
-                // 简版卡：五张卡片在场；卡内无状态 pill（tag-{status} 不注册）。
+                // 共用卡：五张卡片在场；卡内状态 pill 取
+                // 词表中文（wire_card：首行 local_id + 标题，次行专家 + pill）。
                 for local_id in ["sd-s-a", "sd-s-b", "sd-s-c", "sd-s-d", "sd-s-e"] {
                     let card = window
                         .try_find(eid_dyn(format!("sd-swim-card-{local_id}")))
                         .unwrap_or_else(|| panic!("泳道卡 {local_id} 应在场"));
                     assert!(card.visible(), "泳道卡 {local_id} 应可见");
                 }
-                for status in ["pending", "in_progress", "blocked", "completed", "skipped"] {
+                for word in ["待执行", "执行中", "阻塞", "已完成"] {
+                    let tag = window
+                        .try_find(ElementId::from(SharedString::from(format!("tag-{word}"))))
+                        .unwrap_or_else(|| panic!("泳道卡状态胶囊 tag-{word} 应在场"));
                     assert!(
-                        window
-                            .try_find(eid_dyn(format!("tag-{status}")))
-                            .is_none(),
-                        "泳道卡不应渲染状态 pill（tag-{status} 应缺席）"
+                        tag.visible() && tag.bounds().size.width > px(0.),
+                        "泳道卡状态胶囊 {word} 应可见且有尺寸：bounds={:?}",
+                        tag.bounds()
                     );
                 }
             })),

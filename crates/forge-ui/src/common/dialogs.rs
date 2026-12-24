@@ -1,7 +1,7 @@
 //! 文档序列弹窗（ui-usage §5）：Dialog 1200 / 94vw / 80vh，头部文档名 + N/M +
 //! ×，正文两侧箭头图标翻页（多文件，单文件不显示），←/→ 键盘翻页，元信息块
-//! （可注入 opener 发「打开所属文件夹」请求），正文 TextViewState 同一实体翻页
-//! set_text，图片按路径 LRU ≤ 32，无底部 chip 列表。
+//! （可注入 opener 发「打开所属文件夹」请求），正文走共用 markdown_block 翻页
+//! 重算，图片按路径 LRU ≤ 32，无底部 chip 列表。
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -24,10 +24,10 @@ use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Div, ElementId, Entity, EntityId,
-    FocusHandle, FontWeight, Image, ImageFormat, InteractiveElement as _, IntoElement as _,
-    KeyDownEvent, ObjectFit, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-    Styled as _, StyledImage as _, TestSupportExt as _, WeakEntity, Window, div, img, px,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Div, ElementId, Entity, FocusHandle,
+    FontWeight, Image, ImageFormat, InteractiveElement as _, IntoElement as _, KeyDownEvent,
+    ObjectFit, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, TestSupportExt as _, WeakEntity, Window, div, img, px,
 };
 
 /// 可注入的「打开所属文件夹」opener（裁决 23：UI 档只发请求，不真开）。
@@ -80,12 +80,13 @@ impl ImageLru {
     }
 }
 
-/// 文档序列弹窗状态：翻页只改 index 并对同一 [`TextViewState`] 实体 set_text，
-/// 不重建实体（走查 ExpectState 断言 entity id 不变）。
+/// 文档序列弹窗状态：翻页只改 index 并重算当前页正文（正文一律走
+/// 共用 markdown_block——frontmatter 表格化 + mermaid 渲染，不自带 TextView 实体）。
 pub struct DocSequenceState {
     files: Vec<DocFile>,
     index: usize,
-    text: Entity<TextViewState>,
+    /// 当前页去图正文（split_images 产物，装配期经 markdown_block 渲染）。
+    body: String,
     images: ImageLru,
     decode_count: usize,
     zoomed: Option<usize>,
@@ -101,7 +102,6 @@ impl std::fmt::Debug for DocSequenceState {
         f.debug_struct("DocSequenceState")
             .field("files", &self.files)
             .field("index", &self.index)
-            .field("text", &self.text)
             .field("images", &self.images)
             .field("decode_count", &self.decode_count)
             .field("zoomed", &self.zoomed)
@@ -148,6 +148,172 @@ fn image_format(path: &Path) -> Option<ImageFormat> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// 文档读盘装配（common 正本）：读失败三分类 + BOM UTF-16 解码；页面侧直接复用
+// ---------------------------------------------------------------------------
+
+/// 读失败分类：不存在 / 编码不支持 / 读取被拒。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DocReadFailure {
+    NotFound,
+    UnsupportedEncoding,
+    ReadDenied,
+}
+
+fn classify_io_error(error: &std::io::Error) -> DocReadFailure {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => DocReadFailure::NotFound,
+        _ => DocReadFailure::ReadDenied,
+    }
+}
+
+fn decode_utf16(bytes: &[u8], little_endian: bool) -> Result<String, DocReadFailure> {
+    let (pairs, rest) = bytes.as_chunks::<2>();
+    if !rest.is_empty() {
+        return Err(DocReadFailure::UnsupportedEncoding);
+    }
+    let units: Vec<u16> = pairs
+        .iter()
+        .map(|pair| {
+            if little_endian {
+                u16::from_le_bytes(*pair)
+            } else {
+                u16::from_be_bytes(*pair)
+            }
+        })
+        .collect();
+    String::from_utf16(&units).map_err(|_| DocReadFailure::UnsupportedEncoding)
+}
+
+fn decode_doc_text(bytes: &[u8]) -> Result<String, DocReadFailure> {
+    match bytes {
+        [0xFF, 0xFE, rest @ ..] => decode_utf16(rest, true),
+        [0xFE, 0xFF, rest @ ..] => decode_utf16(rest, false),
+        _ => String::from_utf8(bytes.to_vec()).map_err(|_| DocReadFailure::UnsupportedEncoding),
+    }
+}
+
+/// spec_docs 落库的 rel_path 以 '/' 记载，组件重建使分隔符随 OS。
+fn doc_path_of(root: &Path, rel_path: &str) -> PathBuf {
+    Path::new(rel_path)
+        .components()
+        .fold(root.to_path_buf(), |path, component| {
+            path.join(component.as_os_str())
+        })
+}
+
+#[must_use]
+pub fn doc_rel_display(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .display()
+        .to_string()
+}
+
+fn doc_failure_text(root: &Path, rel_path: &str, failure: DocReadFailure) -> String {
+    let rel = doc_rel_display(root, &doc_path_of(root, rel_path));
+    match failure {
+        DocReadFailure::NotFound => format!("文档未找到：{rel}"),
+        DocReadFailure::UnsupportedEncoding => format!("文档编码不支持，无法预览：{rel}"),
+        DocReadFailure::ReadDenied => format!("文档读取被拒：{rel}"),
+    }
+}
+
+/// 缺失走「文档未找到」占位——空数据与读失败可区分（走查复用同一装配入口）。
+#[must_use]
+pub fn doc_failure_parts(
+    root: &Path,
+    rel_path: &str,
+    failure: DocReadFailure,
+) -> (String, PathBuf, String, String) {
+    let path = doc_path_of(root, rel_path);
+    let name = path.file_name().map_or_else(
+        || rel_path.to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    (
+        name,
+        path,
+        doc_failure_text(root, rel_path, failure),
+        "—".to_owned(),
+    )
+}
+
+/// 读失败按 `DocReadFailure` 分类上抛，不吞错；正文支持 BOM UTF-16 LE/BE 解码。
+pub fn read_doc_file(
+    root: &Path,
+    rel_path: &str,
+) -> Result<(String, PathBuf, String, String), DocReadFailure> {
+    let path = doc_path_of(root, rel_path);
+    let bytes = std::fs::read(&path).map_err(|error| classify_io_error(&error))?;
+    let markdown = decode_doc_text(&bytes)?;
+    let name = path.file_name().map_or_else(
+        || rel_path.to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let size = std::fs::metadata(&path)
+        .map_or_else(|_| "—".to_owned(), |meta| format!("{} B", meta.len()));
+    Ok((name, path, markdown, size))
+}
+
+fn doc_dir_files(dir: &Path, rel: &Path, files: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut subdirs = Vec::new();
+    let mut markdowns = Vec::new();
+    for entry in entries.flatten() {
+        let child_rel = rel.join(entry.file_name());
+        if entry.path().is_dir() {
+            subdirs.push((entry.path(), child_rel));
+        } else if entry
+            .path()
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+        {
+            markdowns.push(child_rel);
+        }
+    }
+    markdowns.sort_by_key(|rel| rel.file_name().map(std::ffi::OsStr::to_os_string));
+    files.extend(markdowns);
+    subdirs.sort_by(|a, b| a.1.file_name().cmp(&b.1.file_name()));
+    for (path, child_rel) in subdirs {
+        doc_dir_files(&path, &child_rel, files);
+    }
+}
+
+/// 规格目录 markdown 文档 → 序列条目（spec.md 在前，其余按目录深度优先）。
+/// 读失败按分类落占位文案；无文档返回空序列（调用方给「暂无文档」反馈）。
+#[must_use]
+pub fn spec_dir_doc_files(root: &Path, slug: &str) -> Vec<DocFile> {
+    let spec_dir = root.join(".forge").join("specs").join(slug);
+    let mut rels: Vec<PathBuf> = Vec::new();
+    doc_dir_files(&spec_dir, Path::new(""), &mut rels);
+    if let Some(spec_ix) = rels
+        .iter()
+        .position(|rel| rel.file_name().is_some_and(|name| name == "spec.md"))
+    {
+        let spec = rels.remove(spec_ix);
+        rels.insert(0, spec);
+    }
+    rels.iter()
+        .map(|rel| {
+            let rel_str = rel.to_string_lossy().into_owned();
+            let (name, path, markdown, size) = read_doc_file(&spec_dir, &rel_str)
+                .unwrap_or_else(|failure| doc_failure_parts(&spec_dir, &rel_str, failure));
+            DocFile {
+                name: SharedString::from(name),
+                path,
+                markdown: SharedString::from(markdown),
+                kind: SharedString::from("文档"),
+                updated: SharedString::from("—"),
+                size: SharedString::from(size),
+                related: Vec::new(),
+            }
+        })
+        .collect()
+}
+
 /// 当前页图片槽：已解码复用 `Arc<Image>`（LRU 命中零拷贝），失败落 None。
 pub type ImageSlot = Option<Arc<Image>>;
 
@@ -164,7 +330,7 @@ impl DocSequenceState {
         cx.new(|cx| Self {
             files,
             index: 0,
-            text: cx.new(|cx| TextViewState::markdown(&first, cx)),
+            body: first,
             images: ImageLru {
                 entries: Vec::new(),
             },
@@ -190,11 +356,6 @@ impl DocSequenceState {
     #[must_use]
     pub fn index(&self) -> usize {
         self.index
-    }
-
-    #[must_use]
-    pub fn text_entity_id(&self) -> EntityId {
-        self.text.entity_id()
     }
 
     #[must_use]
@@ -230,15 +391,14 @@ impl DocSequenceState {
     }
 
     fn set_page_text(&mut self, cx: &mut Context<Self>) {
-        let markdown = self
+        self.body = self
             .files
             .get(self.index)
             .map_or_default(|file| split_images(&file.markdown).0);
-        self.text
-            .update(cx, |text, cx| text.set_text(&markdown, cx));
+        cx.notify();
     }
 
-    /// 翻页（+1 / −1），越界为空转；重置 1:1 态并复用文本实体。
+    /// 翻页（+1 / −1），越界为空转；重置 1:1 态并重算当前页正文。
     pub fn go(&mut self, delta: isize, cx: &mut Context<Self>) {
         let next = isize::try_from(self.index).unwrap_or(isize::MAX) + delta;
         if next < 0 || next >= self.files.len().cast_signed() {
@@ -480,10 +640,15 @@ pub fn doc_sequence_dialog(
                 .gap(px(12.))
                 .child(meta_block)
                 .child(
-                    v_flex()
+                    div()
+                        .id("doc-md")
+                        .test_support()
+                        .max_w(px(860.))
                         .w_full()
-                        .items_center()
-                        .child(TextView::new(&dialog_state.text).max_w(px(860.)).w_full()),
+                        .child(crate::common::widgets::markdown_block(
+                            cx,
+                            &dialog_state.body,
+                        )),
                 )
                 .children(image_blocks),
         )

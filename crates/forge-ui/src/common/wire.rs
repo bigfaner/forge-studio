@@ -1999,68 +1999,22 @@ fn node_card(
             card = card.on_click(move |_, window, cx| on_click(anchor, window, cx));
         }
     }
-    // 任务 / DAG 卡同构两行：首行 local_id（等宽 secondary）+ 标题（前景、省略），
-    // 次行 `专家 · 档位` 摘要 + 状态 pill；元素 id 后缀 -lid / -title / -meta 供 bounds 走查。
-    let lid_key = ElementId::from(SharedString::from(format!("{id_prefix}-lid")));
-    let title_key = ElementId::from(SharedString::from(format!("{id_prefix}-title")));
-    let meta_key = ElementId::from(SharedString::from(format!("{id_prefix}-meta")));
+    // 任务 / DAG 卡两行装配共用 wire_card（泳道卡同源）。
     match node.kind {
         WireNodeKind::Dag | WireNodeKind::Task => card
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .min_w_0()
-                    .child(
-                        div()
-                            .id(lid_key)
-                            .test_support()
-                            .flex_shrink_0()
-                            .font_family(theme.mono_font_family.clone())
-                            .text_size(px(11.5))
-                            .text_color(theme.secondary_foreground)
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(SharedString::from(node.label.clone())),
-                    )
-                    .child(
-                        div()
-                            .id(title_key)
-                            .test_support()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.foreground)
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(SharedString::from(node.title.clone().unwrap_or_default())),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .min_w_0()
-                    .mt(px(3.))
-                    .children(node.sub.clone().map(|meta| {
-                        div()
-                            .id(meta_key)
-                            .test_support()
-                            .min_w_0()
-                            .text_size(px(11.))
-                            .text_color(theme.muted_foreground)
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(SharedString::from(meta))
-                    }))
-                    .children(node.pill.clone().map(|(variant, text)| {
-                        pill_preset(variant).tag().child(SharedString::from(text))
-                    })),
-            )
+            .children(crate::common::widgets::wire_task_card_rows(
+                &crate::common::widgets::WireTaskCardFace {
+                    id_prefix: &id_prefix,
+                    label: &node.label,
+                    title: node.title.as_deref().unwrap_or_default(),
+                    meta: node.sub.as_deref(),
+                    pill: node
+                        .pill
+                        .as_ref()
+                        .map(|(variant, text)| (*variant, text.as_str())),
+                },
+                theme,
+            ))
             .into_any_element(),
         WireNodeKind::Ac => card
             .child(

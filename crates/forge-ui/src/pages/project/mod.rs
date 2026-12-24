@@ -10,7 +10,6 @@ pub mod overview;
 pub mod overview_data;
 pub mod roadmap_xray;
 pub mod spec_detail;
-pub mod task_dialog;
 pub mod tree_source;
 pub mod worker_inspector;
 pub mod xray_data;
