@@ -208,6 +208,7 @@ impl CommandRunner for GitConfigRunner {
         }
         Err(RunError {
             message: "git unavailable in fixture".to_owned(),
+            timed_out: false,
         })
     }
 }

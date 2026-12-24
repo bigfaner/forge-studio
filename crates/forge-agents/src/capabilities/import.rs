@@ -1163,6 +1163,7 @@ mod tests {
         fn run(&self, _: &str, _: &[&str], _: Option<&Path>) -> Result<RunOutput, RunError> {
             Err(RunError {
                 message: "测试中不应发起外部命令".to_owned(),
+                timed_out: false,
             })
         }
     }
@@ -1195,6 +1196,7 @@ mod tests {
             let dest = Path::new(args[args.len() - 1]);
             fs::create_dir_all(dest).map_err(|e| RunError {
                 message: e.to_string(),
+                timed_out: false,
             })?;
             Ok(RunOutput {
                 stdout: String::new(),

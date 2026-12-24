@@ -40,6 +40,7 @@ fn run_git(program: &str, args: &[&str], cwd: Option<&Path>) -> Result<RunOutput
     }
     let output = command.output().map_err(|e| RunError {
         message: format!("{program} 启动失败：{e}"),
+        timed_out: false,
     })?;
     if !output.status.success() {
         return Err(RunError {
@@ -47,6 +48,7 @@ fn run_git(program: &str, args: &[&str], cwd: Option<&Path>) -> Result<RunOutput
                 "{program} {args:?} 退出码非零：{}",
                 String::from_utf8_lossy(&output.stderr)
             ),
+            timed_out: false,
         });
     }
     Ok(RunOutput {

@@ -60,6 +60,7 @@ impl forge_infra::ports::CommandRunner for InstallRunner {
     ) -> Result<RunOutput, RunError> {
         let out = resolve::spawn_from_process(program, args).map_err(|e| RunError {
             message: e.to_string(),
+            timed_out: false,
         })?;
         Ok(RunOutput {
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),

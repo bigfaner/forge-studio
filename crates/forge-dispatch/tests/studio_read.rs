@@ -2011,6 +2011,7 @@ impl forge_infra::ports::CommandRunner for GitlessRunner {
     ) -> Result<forge_infra::ports::RunOutput, forge_infra::ports::RunError> {
         Err(forge_infra::ports::RunError {
             message: "git unavailable in bug-face fixture".to_owned(),
+            timed_out: false,
         })
     }
 }

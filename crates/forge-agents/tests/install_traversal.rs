@@ -29,6 +29,7 @@ impl CommandRunner for RefuseRunner {
     fn run(&self, _: &str, _: &[&str], _: Option<&Path>) -> Result<RunOutput, RunError> {
         Err(RunError {
             message: "遍历点测试不得发起外部命令".to_owned(),
+            timed_out: false,
         })
     }
 }
