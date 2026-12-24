@@ -321,8 +321,9 @@ pub fn open_import_dialog(
         };
         let preview = state.read(cx).preview.clone();
         let source = state.read(cx).current_spec(cx);
-        let url_invalid =
-            tab == ImportTab::Url && source.is_some() && matches!(&preview, Some(Err(_)));
+        // 校验失败 = 已有来源但预览推导报错：错误行以警示色显示原因与下一步，
+        // 主按钮禁用；修正来源后错误行退场、按钮恢复。
+        let source_invalid = source.is_some() && matches!(&preview, Some(Err(_)));
 
         let weak = state.downgrade();
         let tab_weak = weak.clone();
@@ -339,7 +340,7 @@ pub fn open_import_dialog(
         let url_block = InputGroup::new(SharedString::from(format!("{id}-url")))
             .input(Input::new(&url_entity).w_full())
             .disabled(busy)
-            .invalid(url_invalid)
+            .invalid(source_invalid)
             .into_any_element();
         let hint_line = div()
             .id(SharedString::from(format!("{id}-hint")))
@@ -431,7 +432,7 @@ pub fn open_import_dialog(
                     .small()
                     .primary()
                     .label("导入")
-                    .disabled(busy || source.is_none())
+                    .disabled(busy || source.is_none() || source_invalid)
                     .on_click(move |_, window, cx| {
                         let Some(spec) = confirm_state.read(cx).current_spec(cx) else {
                             return;
