@@ -175,6 +175,20 @@ fn ledger_slow_scenario() -> Scenario {
                 .any(|text| text.text().contains("没有登记过缺陷"));
             skeleton_visible && empty_text_absent
         }),
+        // 装载窗口内直呼落图：骨架页整帧处于布局过渡（图表退场/骨架入场），
+        // settle_render 2s 内不收敛，Step::Snapshot 会超时判红——取证用未验证帧。
+        Step::Act {
+            describe: "装载中骨架直呼落图（未验证帧取证）",
+            action: Box::new(|_, window, cx| {
+                crate::harness::snapshot(
+                    window,
+                    cx,
+                    &crate::harness::output_dir().join("three-state-ledger-slow"),
+                    "three-state-ledger-slow",
+                    "three-state-ledger-skeleton",
+                );
+            }),
+        },
         settle_when("慢读完成（读面已装载）", |studio, _, cx| {
             ledger_page_of(studio, cx).is_loaded()
         }),
@@ -220,6 +234,19 @@ fn ledger_read_failure_scenario() -> Scenario {
                 .any(|text| text.text().contains("没有登记过缺陷"));
             assert!(empty_text_absent, "读失败不应落空态文案");
         })),
+        // 错误条在场窗口内直呼落图：末帧 Snapshot 落在重试恢复后，捕不到错误条。
+        Step::Act {
+            describe: "读失败错误条直呼落图（未验证帧取证）",
+            action: Box::new(|_, window, cx| {
+                crate::harness::snapshot(
+                    window,
+                    cx,
+                    &crate::harness::output_dir().join("three-state-ledger-read-failure"),
+                    "three-state-ledger-read-failure",
+                    "three-state-ledger-failure",
+                );
+            }),
+        },
         restore_production_reader(),
         click("读失败「重试」按钮", crate::harness::id("ledger-retry")),
         settle_when("重试后读面恢复（已装载）", |studio, _, cx| {
