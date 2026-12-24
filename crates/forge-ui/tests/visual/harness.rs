@@ -437,6 +437,7 @@ fn drag_mid(
             cx,
         );
     }
+    // 拖动中途落图不经 settle_render，帧未经验证——同字节判重照常生效。
     snapshot(window, cx, out, scenario, name);
     for step in 5..=8 {
         #[expect(
@@ -527,9 +528,11 @@ fn keystrokes(window: &mut Window, text: &str, cx: &mut App) {
     }
 }
 
-fn bounds_document(window: &Window) -> serde_json::Value {
-    let viewport = window.viewport_size();
-    let mut elements = serde_json::Map::new();
+/// 全部可见元素按元素名归并的 bounds 旁表（BTreeMap 保证观察顺序确定）。
+type ElementBounds = std::collections::BTreeMap<String, Vec<[f32; 4]>>;
+
+fn visible_element_bounds(window: &Window) -> ElementBounds {
+    let mut elements = ElementBounds::default();
     for element in window.elements() {
         if !element.visible() {
             continue;
@@ -538,25 +541,151 @@ fn bounds_document(window: &Window) -> serde_json::Value {
             continue;
         };
         let bounds = element.bounds();
-        let rect = serde_json::json!([
+        elements.entry(id.to_string()).or_default().push([
             bounds.origin.x.as_f32(),
             bounds.origin.y.as_f32(),
             bounds.size.width.as_f32(),
             bounds.size.height.as_f32(),
         ]);
-        elements
-            .entry(id.to_string())
-            .or_insert_with(|| serde_json::Value::Array(Vec::new()))
-            .as_array_mut()
-            .expect("bounds 旁表按数组累积")
-            .push(rect);
     }
+    elements
+}
+
+fn bounds_document(window: &Window) -> serde_json::Value {
+    let viewport = window.viewport_size();
+    let elements: serde_json::Map<String, serde_json::Value> = visible_element_bounds(window)
+        .into_iter()
+        .map(|(name, rects)| {
+            let rects = rects
+                .into_iter()
+                .map(|rect| serde_json::json!([rect[0], rect[1], rect[2], rect[3]]))
+                .collect();
+            (name, serde_json::Value::Array(rects))
+        })
+        .collect();
     serde_json::json!({
         "viewport": [viewport.width.as_f32(), viewport.height.as_f32()],
         "elements": elements,
     })
 }
 
+/// Snapshot 前渲染收敛：连续两次采样全部可见元素的 bounds 均无变化即收敛。
+/// 持续位移的动画元素（如进度条）在连续变化超过豁免阈值后不再阻塞收敛——
+/// 否则真有常驻动画的页面永远到不了收敛上限，Snapshot 全数误判超时。
+const RENDER_SETTLE_STABLE_POLLS: usize = 2;
+const RENDER_SETTLE_ANIMATION_EXEMPT_POLLS: usize = 25;
+
+#[derive(Default)]
+struct RenderSettleTracker {
+    previous: ElementBounds,
+    moving_streaks: std::collections::HashMap<String, usize>,
+    stable_frames: std::collections::HashMap<String, usize>,
+}
+
+impl RenderSettleTracker {
+    /// 一帧一观察；返回（是否收敛，本帧仍在移动且未豁免的元素名）。
+    /// 收敛要求每个观察过的元素连续两帧 bounds 不变或已进入豁免——
+    /// 豁免元素不再阻塞收敛但仍在 unstable 里报名字；空元素集天然收敛。
+    fn observe(&mut self, current: &ElementBounds) -> (bool, Vec<String>) {
+        let mut union = self
+            .previous
+            .keys()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>();
+        union.extend(current.keys().cloned());
+        let mut unstable = Vec::new();
+        let mut settled = true;
+        for name in union {
+            let unchanged = self.previous.get(&name) == current.get(&name);
+            let stable = self.stable_frames.entry(name.clone()).or_default();
+            if unchanged {
+                *stable += 1;
+                self.moving_streaks.insert(name.clone(), 0);
+                settled &= *stable >= RENDER_SETTLE_STABLE_POLLS;
+            } else {
+                *stable = 0;
+                let streak = self.moving_streaks.entry(name.clone()).or_default();
+                *streak += 1;
+                unstable.push(name.clone());
+                settled &= *streak >= RENDER_SETTLE_ANIMATION_EXEMPT_POLLS;
+            }
+        }
+        self.previous = current.clone();
+        (settled, unstable)
+    }
+}
+
+/// bounds 收敛后再观察整帧像素 hash：淡入类动画只改透明度不改 bounds，只看 bounds
+/// 会在动画中途提前放行，截图仍透底。像素等待以弹窗入场动画时长（gpui-component
+/// dialog ANIMATION_DURATION 250ms）留余量封顶为 400ms 软上限——spinner、光标闪烁
+/// 这类常驻像素动画等不到静止，过限即落图；bounds 不收敛仍按既有 Settle 口径判 FAIL。
+const RENDER_SETTLE_PIXEL_MAX: std::time::Duration = std::time::Duration::from_millis(400);
+
+async fn settle_render(
+    handle: gpui_kit::AnyWindowHandle,
+    name: &str,
+    cx: &mut AsyncApp,
+) -> StepResult<()> {
+    let deadline = std::time::Instant::now() + SETTLE_TIMEOUT;
+    let mut tracker = RenderSettleTracker::default();
+    let mut pixels = PixelStability::default();
+    let mut pixel_deadline = None;
+    loop {
+        let (bounds_settled, pixels_stable, unstable) = handle
+            .update(cx, |_, window, cx| {
+                frame(window, cx);
+                let (bounds_settled, unstable) = tracker.observe(&visible_element_bounds(window));
+                let pixels_stable = bounds_settled
+                    && pixels.observe(frame_pixel_hash(window).map(|image| {
+                        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                        image.as_raw().hash(&mut hasher);
+                        hasher.finish()
+                    }));
+                (bounds_settled, pixels_stable, unstable)
+            })
+            .map_err(|e| window_lost(&format!("截图 {name} 渲染收敛"), e))?;
+        let exempt_only = bounds_settled && !unstable.is_empty();
+        if bounds_settled {
+            let limit = *pixel_deadline
+                .get_or_insert_with(|| std::time::Instant::now() + RENDER_SETTLE_PIXEL_MAX);
+            if exempt_only || pixels_stable || std::time::Instant::now() >= limit {
+                return Ok(());
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(format!(
+                "截图 {name} 渲染收敛等待超过 {SETTLE_TIMEOUT:?} 仍未收敛：不稳定元素 {unstable:?}"
+            ));
+        }
+        cx.background_executor().timer(SETTLE_POLL).await;
+    }
+}
+
+/// 连续两帧像素 hash 相同即稳定；frames 无变化后 reset 连续计数。
+#[derive(Default)]
+struct PixelStability {
+    previous: Option<u64>,
+    stable_polls: usize,
+}
+
+impl PixelStability {
+    fn observe(&mut self, hash: Option<u64>) -> bool {
+        if hash.is_some_and(|current| self.previous == Some(current)) {
+            self.stable_polls += 1;
+        } else {
+            self.stable_polls = 0;
+        }
+        self.previous = hash;
+        self.stable_polls + 1 >= RENDER_SETTLE_STABLE_POLLS
+    }
+}
+
+/// 走查收敛用的整帧像素 hash；渲染失败不算失败，返回 None 让稳定性重新计数。
+fn frame_pixel_hash(window: &mut Window) -> Option<image::RgbaImage> {
+    window.render_to_image().ok()
+}
+
+/// 未经验证的落图（拖动中途、场景直呼）：同字节判重照常生效。
 pub(crate) fn snapshot(
     window: &mut Window,
     cx: &mut App,
@@ -564,13 +693,35 @@ pub(crate) fn snapshot(
     scenario: &str,
     name: &str,
 ) -> PathBuf {
+    snapshot_with_verdict(window, cx, out, scenario, name, false)
+}
+
+/// Step::Snapshot 专用：落图前已经 settle_render 渲染收敛，登记为已验证帧。
+fn snapshot_settled(
+    window: &mut Window,
+    cx: &mut App,
+    out: &Path,
+    scenario: &str,
+    name: &str,
+) -> PathBuf {
+    snapshot_with_verdict(window, cx, out, scenario, name, true)
+}
+
+fn snapshot_with_verdict(
+    window: &mut Window,
+    cx: &mut App,
+    out: &Path,
+    scenario: &str,
+    name: &str,
+    settled: bool,
+) -> PathBuf {
     frame(window, cx);
     let image = window
         .render_to_image()
         .expect("真实窗口 render_to_image 失败");
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     image.as_raw().hash(&mut hasher);
-    record_snapshot_hash(scenario, name, hasher.finish());
+    record_snapshot_hash(scenario, name, hasher.finish(), settled);
     let dir = out.join(scenario);
     std::fs::create_dir_all(&dir).expect("创建截图目录");
     let path = dir.join(format!("{name}.png"));
@@ -635,7 +786,7 @@ fn apply_step(
         Step::ExpectState(expect) => expect(studio.read(cx), window, cx),
         Step::Act { action, .. } => action(studio, window, cx),
         Step::Snapshot(name) => {
-            snapshot(window, cx, out, scenario, name);
+            snapshot_settled(window, cx, out, scenario, name);
         }
         Step::ProbePixel { at, expected } => expect_pixel(window, cx, *at, *expected),
     }
@@ -857,6 +1008,19 @@ async fn run_steps(
             Step::Resize { size } => apply_resize(*handle, *size, cx).await,
             Step::Settle { describe, until } => settle(*handle, studio, describe, until, cx).await,
             Step::SampleUntil { describe, until } => sample(*handle, describe, until, cx).await,
+            Step::Snapshot(name) => {
+                settle_render(*handle, name, cx)
+                    .await
+                    .map_err(|message| format!("{what}：{message}"))?;
+                handle
+                    .update(cx, |_, window, cx| {
+                        caught(&what, || {
+                            apply_step(step, studio, out, scenario.name, window, cx);
+                        })
+                    })
+                    .map_err(|e| window_lost(&what, e))
+                    .and_then(|inner| inner)
+            }
             _ => handle
                 .update(cx, |_, window, cx| {
                     caught(&what, || {
@@ -1062,22 +1226,27 @@ fn take_recorded_failures() -> Vec<String> {
     RECORDED_FAILURES.with(|slot| std::mem::take(&mut *slot.borrow_mut()))
 }
 
-/// 同场景字节相同截图的检出台账：两次落图画面零变化即说明截图落在动画中间帧或
-/// 画面根本没动，这样的截图不能作证据。按场景分槽，`run` 开头清空。
+/// 同场景字节相同截图的检出台账：未经渲染收敛的两次落图画面零变化即说明截图落在
+/// 动画中间帧或画面根本没动，这样的截图不能作证据。经过 settle_render 收敛的落图
+/// 已验证每帧都稳定且新鲜，两次收敛落图全等是合法稳态（同一页面状态两次取证），
+/// 不判红。按场景分槽，`run` 开头清空。
 #[derive(Default)]
 struct SnapshotHashLedger {
-    seen: std::collections::HashMap<String, std::collections::HashMap<u64, String>>,
+    seen: std::collections::HashMap<String, std::collections::HashMap<u64, (String, bool)>>,
 }
 
 impl SnapshotHashLedger {
-    fn record(&mut self, scenario: &str, name: &str, hash: u64) -> Option<String> {
+    fn record(&mut self, scenario: &str, name: &str, hash: u64, settled: bool) -> Option<String> {
         let slot = self.seen.entry(scenario.to_owned()).or_default();
-        if let Some(first) = slot.get(&hash) {
-            return Some(format!(
-                "截图 {name} 与 {first} 字节相同：两次落图画面无变化，疑似动画中间帧或陈旧帧"
-            ));
+        if let Some(&(ref first, first_settled)) = slot.get(&hash) {
+            if !(first_settled && settled) {
+                return Some(format!(
+                    "截图 {name} 与 {first} 字节相同：两次落图画面无变化，疑似动画中间帧或陈旧帧"
+                ));
+            }
+        } else {
+            slot.insert(hash, (name.to_owned(), settled));
         }
-        slot.insert(hash, name.to_owned());
         None
     }
 }
@@ -1087,8 +1256,9 @@ thread_local! {
         std::cell::RefCell::new(SnapshotHashLedger::default());
 }
 
-fn record_snapshot_hash(scenario: &str, name: &str, hash: u64) {
-    let duplicate = SNAPSHOT_HASHES.with(|ledger| ledger.borrow_mut().record(scenario, name, hash));
+fn record_snapshot_hash(scenario: &str, name: &str, hash: u64, settled: bool) {
+    let duplicate =
+        SNAPSHOT_HASHES.with(|ledger| ledger.borrow_mut().record(scenario, name, hash, settled));
     if let Some(message) = duplicate {
         record_failure(message);
     }
@@ -1176,24 +1346,42 @@ pub(crate) const VIEW_HEADER_PROBE: Point<Pixels> = point(px(700.), px(59.));
 pub(crate) const HEADER_BACKGROUND: Rgb = (0xff, 0xff, 0xff);
 
 #[test]
-fn snapshot_hash_ledger_flags_identical_bytes_within_scenario() {
+fn snapshot_hash_ledger_flags_identical_unsettled_bytes_within_scenario() {
     let mut ledger = SnapshotHashLedger::default();
-    assert!(ledger.record("s", "first", 7).is_none());
+    assert!(ledger.record("s", "first", 7, false).is_none());
     let message = ledger
-        .record("s", "second", 7)
-        .expect("同场景同 hash 第二次落图应报警");
+        .record("s", "second", 7, false)
+        .expect("同场景同 hash 未收敛落图第二次应报警");
     assert!(
         message.contains("first") && message.contains("second"),
         "报警应指出两张同字节截图的名字：{message}"
     );
-    assert!(ledger.record("s", "third", 8).is_none());
+    assert!(ledger.record("s", "third", 8, false).is_none());
+    // 收敛后落图与收敛前同字节：收敛帧已验证新鲜，仍应报警（前置存疑）。
+    let warning = ledger
+        .record("s", "settled-late", 7, true)
+        .expect("收敛前同字节前置应触发报警");
+    assert!(
+        warning.contains("settled-late"),
+        "报警应指名后落截图：{warning}"
+    );
+}
+
+#[test]
+fn snapshot_hash_ledger_allows_identical_settled_frames() {
+    let mut ledger = SnapshotHashLedger::default();
+    assert!(ledger.record("s", "first", 7, true).is_none());
+    assert!(
+        ledger.record("s", "second", 7, true).is_none(),
+        "两次均经渲染收敛的同字节落图是合法稳态取证，不判红"
+    );
 }
 
 #[test]
 fn snapshot_hash_ledger_isolates_scenarios() {
     let mut ledger = SnapshotHashLedger::default();
-    assert!(ledger.record("a", "shot", 7).is_none());
-    assert!(ledger.record("b", "shot", 7).is_none());
+    assert!(ledger.record("a", "shot", 7, false).is_none());
+    assert!(ledger.record("b", "shot", 7, false).is_none());
 }
 
 #[test]
@@ -1250,4 +1438,115 @@ fn failure_message_hints_rerun_only_from_third_failure() {
         third.contains(RERUN_HINT),
         "第 3 次失败应提示换诊断手段：{third}"
     );
+}
+
+#[test]
+fn render_settle_converges_after_bounds_stable_for_two_polls() {
+    // 观察表构造器收在闭包里：本测试目标（visual_walkthrough）用自定义 main 编译，
+    // 顶层测试辅助会被 dead_code 判死。
+    let bounds_of =
+        |name: &str, rect: [f32; 4]| ElementBounds::from([(name.to_owned(), vec![rect])]);
+    let mut tracker = RenderSettleTracker::default();
+    let bounds = bounds_of("dialog-body", [10., 20., 300., 200.]);
+    let (first, unstable) = tracker.observe(&bounds);
+    assert!(!first, "首次观察无前帧可比，不应收敛");
+    assert_eq!(unstable, vec!["dialog-body"]);
+    let (second, unstable) = tracker.observe(&bounds);
+    assert!(!second, "仅一帧不变不足以判定收敛");
+    assert_eq!(unstable, Vec::<String>::new(), "稳定帧应无不稳定元素");
+    let (third, unstable) = tracker.observe(&bounds);
+    assert!(third, "连续两帧不变应收敛：{unstable:?}");
+}
+
+#[test]
+fn render_settle_keeps_pending_while_any_bounds_change() {
+    let bounds_of =
+        |name: &str, rect: [f32; 4]| ElementBounds::from([(name.to_owned(), vec![rect])]);
+    let mut tracker = RenderSettleTracker::default();
+    for frame in 0..(RENDER_SETTLE_STABLE_POLLS * 3) {
+        #[expect(clippy::cast_precision_loss, reason = "帧序号转坐标，个位数精度足够")]
+        let rect = [10. + frame as f32, 20., 300., 200.];
+        let (converged, unstable) = tracker.observe(&bounds_of("panel", rect));
+        assert!(
+            !converged,
+            "bounds 持续变化期间不得收敛（超时路径由 deadline 判 FAIL）：第 {frame} 帧"
+        );
+        assert_eq!(unstable, vec!["panel"]);
+    }
+}
+
+#[test]
+fn render_settle_exempts_continuously_moving_element() {
+    let bounds_of =
+        |name: &str, rect: [f32; 4]| ElementBounds::from([(name.to_owned(), vec![rect])]);
+    let mut tracker = RenderSettleTracker::default();
+    let mut converged = false;
+    for frame in 0..RENDER_SETTLE_ANIMATION_EXEMPT_POLLS {
+        #[expect(clippy::cast_precision_loss, reason = "帧序号转坐标，个位数精度足够")]
+        let rect = [10. + frame as f32, 20., 300., 200.];
+        let (round, unstable) = tracker.observe(&bounds_of("progress-fill", rect));
+        converged = round;
+        assert_eq!(
+            unstable,
+            vec!["progress-fill"],
+            "豁免前应计为不稳定：第 {frame} 帧"
+        );
+    }
+    assert!(
+        converged,
+        "连续位移超过豁免阈值后不再阻塞收敛（spinner 兜底）"
+    );
+}
+
+#[test]
+fn render_settle_resets_streak_when_element_stabilizes() {
+    let bounds_of =
+        |name: &str, rect: [f32; 4]| ElementBounds::from([(name.to_owned(), vec![rect])]);
+    let mut tracker = RenderSettleTracker::default();
+    for frame in 0..(RENDER_SETTLE_ANIMATION_EXEMPT_POLLS - 1) {
+        #[expect(clippy::cast_precision_loss, reason = "帧序号转坐标，个位数精度足够")]
+        let rect = [10. + frame as f32, 20., 300., 200.];
+        tracker.observe(&bounds_of("panel", rect));
+    }
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "豁免阈值常量个位数，转 f32 无损"
+    )]
+    let settled_x = 9. + (RENDER_SETTLE_ANIMATION_EXEMPT_POLLS - 1) as f32;
+    let (_, unstable) = tracker.observe(&bounds_of("panel", [settled_x, 20., 300., 200.]));
+    assert_eq!(unstable, Vec::<String>::new(), "稳定帧应清空不稳定清单");
+    let (_, unstable) = tracker.observe(&bounds_of("panel", [50., 20., 300., 200.]));
+    assert_eq!(
+        unstable,
+        vec!["panel"],
+        "稳定后再动应重新计数而非沿用旧 streak 提前豁免"
+    );
+}
+
+#[test]
+fn pixel_stability_requires_two_identical_consecutive_frames() {
+    let mut pixels = PixelStability::default();
+    assert!(!pixels.observe(Some(7)), "首帧无前帧可比，不应稳定");
+    assert!(pixels.observe(Some(7)), "连续两帧相同应稳定");
+    assert!(!pixels.observe(Some(9)), "像素变化应重置连续计数");
+    assert!(pixels.observe(Some(9)), "变化后重新连续两帧即稳定");
+    assert!(!pixels.observe(None), "渲染失败不得计为稳定");
+    assert!(!pixels.observe(None), "连续渲染失败同样不得计为稳定");
+    assert!(!pixels.observe(Some(3)), "恢复渲染后的首帧不应稳定");
+    assert!(pixels.observe(Some(3)), "恢复渲染后连续两帧应稳定");
+}
+
+#[test]
+fn render_settle_ignores_removed_elements() {
+    let bounds_of =
+        |name: &str, rect: [f32; 4]| ElementBounds::from([(name.to_owned(), vec![rect])]);
+    let mut tracker = RenderSettleTracker::default();
+    tracker.observe(&bounds_of("toast", [10., 20., 200., 40.]));
+    let (converged, unstable) = tracker.observe(&ElementBounds::default());
+    assert!(
+        !converged && unstable == vec!["toast"],
+        "元素退场帧算变化，退场动画期间不得收敛：converged={converged} unstable={unstable:?}"
+    );
+    let (converged, _) = tracker.observe(&ElementBounds::default());
+    assert!(converged, "退场完成后应收敛");
 }
