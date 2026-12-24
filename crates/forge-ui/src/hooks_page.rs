@@ -361,6 +361,7 @@ impl std::fmt::Debug for HooksPage {
 }
 
 impl EventEmitter<crate::pages::NavEvent> for HooksPage {}
+impl EventEmitter<crate::pages::ScopeEvent> for HooksPage {}
 
 impl EventEmitter<crate::shell_counts::ShellStatus> for HooksPage {}
 

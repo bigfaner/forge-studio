@@ -1762,6 +1762,7 @@ impl Render for RoadmapXrayPage {
 }
 
 impl EventEmitter<NavEvent> for RoadmapXrayPage {}
+impl EventEmitter<crate::pages::ScopeEvent> for RoadmapXrayPage {}
 
 impl EventEmitter<ShellStatus> for RoadmapXrayPage {}
 

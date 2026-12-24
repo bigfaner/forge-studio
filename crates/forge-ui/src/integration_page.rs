@@ -569,6 +569,7 @@ impl std::fmt::Debug for IntegrationPage {
 }
 
 impl EventEmitter<NavEvent> for IntegrationPage {}
+impl EventEmitter<crate::pages::ScopeEvent> for IntegrationPage {}
 
 impl EventEmitter<crate::shell_counts::ShellStatus> for IntegrationPage {}
 

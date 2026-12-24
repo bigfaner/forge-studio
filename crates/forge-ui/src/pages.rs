@@ -1,6 +1,9 @@
+use std::path::PathBuf;
 use std::sync::LazyLock;
 
 use gpui_kit::{AnyView, Context, EventEmitter, Subscription, Window};
+
+use crate::project_list::ProjectRow;
 
 pub mod project;
 
@@ -85,6 +88,21 @@ pub struct NavEvent {
     pub selection: Option<String>,
 }
 
+/// 壳级查看口径：生效（项目级优先、缺失回落用户级）、用户级、项目级。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ViewScope {
+    #[default]
+    Effective,
+    User,
+    Project,
+}
+
+/// 页面发出的查看口径切换请求；由应用壳统一切换并按新口径重挂当前页。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScopeEvent {
+    SetViewScope(ViewScope),
+}
+
 /// 左树行键 → 跨页导航目标（透视页与里程碑页同形单源）。
 #[must_use]
 pub fn nav_target(key: &TreeRowKey) -> NavTarget {
@@ -119,6 +137,11 @@ pub struct PageSeed {
     pub project_key: Option<String>,
     /// 项目显示名（壳项目清单投影；右栏项目配置头部用）。
     pub project_name: Option<String>,
+    pub view_scope: ViewScope,
+    /// 当前项目根（壳项目清单投影的 path；无选中项目时为空）。
+    pub project_root: Option<PathBuf>,
+    /// 壳项目清单快照（与顶栏弹层同源）。
+    pub projects: Vec<ProjectRow>,
     pub nav: Option<NavTarget>,
     pub selection: Option<String>,
 }
@@ -127,6 +150,7 @@ pub struct PageMount {
     pub view: AnyView,
     pub nav_events: Subscription,
     pub shell_status: Subscription,
+    pub scope_events: Subscription,
 }
 
 impl std::fmt::Debug for PageMount {
@@ -145,7 +169,12 @@ pub struct PageEntry {
     pub build: PageMounter,
 }
 
-fn mount<E: EventEmitter<NavEvent> + EventEmitter<ShellStatus> + gpui_kit::Render>(
+fn mount<
+    E: EventEmitter<NavEvent>
+        + EventEmitter<ShellStatus>
+        + EventEmitter<ScopeEvent>
+        + gpui_kit::Render,
+>(
     build: impl FnOnce(&mut Window, &mut Context<Studio>, &PageSeed) -> gpui_kit::Entity<E>,
     window: &mut Window,
     cx: &mut Context<Studio>,
@@ -158,10 +187,17 @@ fn mount<E: EventEmitter<NavEvent> + EventEmitter<ShellStatus> + gpui_kit::Rende
     let shell_status = cx.subscribe(&page, |studio: &mut Studio, _, status: &ShellStatus, cx| {
         studio.invalidate(status.clone(), cx);
     });
+    let scope_events = cx.subscribe(
+        &page,
+        |studio: &mut Studio, _, event: &ScopeEvent, cx: &mut Context<Studio>| match event {
+            ScopeEvent::SetViewScope(scope) => studio.set_view_scope(*scope, cx),
+        },
+    );
     PageMount {
         view: page.into(),
         nav_events,
         shell_status,
+        scope_events,
     }
 }
 
@@ -569,5 +605,8 @@ mod tests {
         assert_eq!(seed.project_key, None);
         assert_eq!(seed.nav, None);
         assert_eq!(seed.selection, None);
+        assert_eq!(seed.view_scope, ViewScope::Effective);
+        assert_eq!(seed.project_root, None);
+        assert!(seed.projects.is_empty(), "{:?}", seed.projects);
     }
 }

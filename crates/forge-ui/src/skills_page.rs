@@ -550,6 +550,7 @@ impl std::fmt::Debug for SkillsPage {
 }
 
 impl EventEmitter<NavEvent> for SkillsPage {}
+impl EventEmitter<crate::pages::ScopeEvent> for SkillsPage {}
 
 impl EventEmitter<crate::shell_counts::ShellStatus> for SkillsPage {}
 

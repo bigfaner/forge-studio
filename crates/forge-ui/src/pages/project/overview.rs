@@ -2696,6 +2696,7 @@ impl Render for OverviewPage {
 }
 
 impl EventEmitter<NavEvent> for OverviewPage {}
+impl EventEmitter<crate::pages::ScopeEvent> for OverviewPage {}
 
 impl EventEmitter<ShellStatus> for OverviewPage {}
 

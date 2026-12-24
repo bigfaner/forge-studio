@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui_kit::base::TestTextExt as _;
@@ -30,7 +30,8 @@ use crate::common::opener::{FolderOpenerHandle, system_folder_opener};
 use crate::common::widgets::{PillVariant, crumbs_bar, pill_preset};
 use crate::icons::NavIcon;
 use crate::pages::{
-    NavTarget, PAGES, PageGroup, PageGrouping, PageId, PageSeed, grouped_pages, page_of_nav,
+    NavTarget, PAGES, PageGroup, PageGrouping, PageId, PageSeed, ViewScope, grouped_pages,
+    page_of_nav,
 };
 use crate::project_list::{ProjectListSource, ProjectRow};
 use crate::read_cache::{Lookup, PageCache, ReadKind};
@@ -116,6 +117,7 @@ pub struct Studio {
     resizing: Option<(Pixels, Pixels)>,
     pending_seed: Option<(PageId, PageSeed)>,
     project_key: Option<String>,
+    view_scope: ViewScope,
     projects: Vec<ProjectRow>,
     counts: ShellCounts,
     status_cache: PageCache<String, ProjectCounts>,
@@ -184,6 +186,7 @@ impl Studio {
             resizing: None,
             pending_seed: None,
             project_key: None,
+            view_scope: ViewScope::Effective,
             projects: Vec::new(),
             counts: ShellCounts::default(),
             status_cache: PageCache::new(ReadKind::ShellStatus, Arc::new(SystemClock)),
@@ -315,9 +318,10 @@ impl Studio {
     }
 
     /// 首个项目的默认选中：与 `switch_project` 同一重置语义（清视图、回概览、
-    /// 重读壳计数），但不重读项目清单。
+    /// 重读壳计数），但不重读项目清单；查看口径一律回「生效」。
     fn select_project_default(&mut self, project_key: &str, cx: &mut Context<Self>) {
         self.project_key = Some(project_key.to_owned());
+        self.view_scope = ViewScope::Effective;
         self.views.clear();
         self.nav_stack.clear();
         self.pending_seed = None;
@@ -330,6 +334,39 @@ impl Studio {
         self.select_project_default(project_key, cx);
         self.reload_projects(cx);
         cx.notify();
+    }
+
+    /// toast 跳转专用入口：落到目标项目的发起页。清旧项目视图与导航栈、
+    /// 重读壳计数；不重读项目清单、不回概览、不 park 概览 seed，
+    /// 查看口径停在「项目级」（switch_project 回落「生效」之外的唯一例外）。
+    pub fn jump_for_toast(&mut self, project_key: &str, page: PageId, cx: &mut Context<Self>) {
+        self.project_key = Some(project_key.to_owned());
+        self.view_scope = ViewScope::Project;
+        self.current = page;
+        self.views.clear();
+        self.nav_stack.clear();
+        self.pending_seed = None;
+        self.reload_counts(cx);
+        cx.notify();
+    }
+
+    /// 查看口径切换：写壳状态、移除当前页视图、park 同页新 seed，下帧
+    /// `view()` 按新口径重挂当前页（整页重建，页面按新口径重扫）。
+    pub fn set_view_scope(&mut self, scope: ViewScope, cx: &mut Context<Self>) {
+        self.view_scope = scope;
+        self.views.remove(&self.current);
+        let nav = self
+            .nav_stack
+            .last()
+            .filter(|target| page_of_nav(target) == self.current)
+            .cloned();
+        self.pending_seed = Some((self.current, self.current_seed(nav, None)));
+        cx.notify();
+    }
+
+    #[must_use]
+    pub fn view_scope(&self) -> ViewScope {
+        self.view_scope
     }
 
     #[must_use]
@@ -394,13 +431,26 @@ impl Studio {
         self.nav_stack.clear();
     }
 
-    /// 当前项目的显示名（项目清单投影；种子注入右栏项目配置头部）。
-    fn project_name_of(&self) -> Option<String> {
+    /// 当前项目行（项目清单投影）。
+    fn current_project_row(&self) -> Option<&ProjectRow> {
         let key = self.project_key.as_deref()?;
-        self.projects
-            .iter()
-            .find(|row| row.key == key)
-            .map(|row| row.title.clone())
+        self.projects.iter().find(|row| row.key == key)
+    }
+
+    /// 壳状态 → 页面种子：口径、项目根与清单快照随导航一并下发。
+    fn current_seed(&self, nav: Option<NavTarget>, selection: Option<String>) -> PageSeed {
+        let row = self.current_project_row();
+        PageSeed {
+            project_key: self.project_key.clone(),
+            project_name: row.map(|row| row.title.clone()),
+            view_scope: self.view_scope,
+            project_root: row
+                .map(|row| PathBuf::from(&row.path))
+                .filter(|root| !root.as_os_str().is_empty()),
+            projects: self.projects.clone(),
+            nav,
+            selection,
+        }
     }
 
     pub fn navigate(&mut self, target: NavTarget, selection: Option<String>) {
@@ -410,15 +460,7 @@ impl Studio {
             None => self.nav_stack.push(target.clone()),
         }
         self.current = page;
-        self.pending_seed = Some((
-            page,
-            PageSeed {
-                project_key: self.project_key.clone(),
-                project_name: self.project_name_of(),
-                nav: Some(target),
-                selection,
-            },
-        ));
+        self.pending_seed = Some((page, self.current_seed(Some(target), selection)));
     }
 
     fn view(&mut self, page: PageId, window: &mut Window, cx: &mut Context<Self>) -> AnyView {
@@ -438,6 +480,7 @@ impl Studio {
         let mount = (entry.build)(window, cx, &seed.unwrap_or_default());
         self.subscriptions.push(mount.nav_events);
         self.subscriptions.push(mount.shell_status);
+        self.subscriptions.push(mount.scope_events);
         self.views.insert(page, mount.view.clone());
         mount.view
     }
@@ -613,15 +656,7 @@ impl Studio {
         let target = self.nav_stack[depth - 1].clone();
         self.nav_stack.truncate(depth);
         self.current = page_of_nav(&target);
-        self.pending_seed = Some((
-            self.current,
-            PageSeed {
-                project_key: self.project_key.clone(),
-                project_name: self.project_name_of(),
-                nav: Some(target),
-                selection: None,
-            },
-        ));
+        self.pending_seed = Some((self.current, self.current_seed(Some(target), None)));
         cx.notify();
     }
 
@@ -1028,8 +1063,8 @@ fn top_nav_label(current: PageId) -> Option<&'static str> {
         .map(|entry| entry.meta.label)
 }
 
-/// 导航栈 → 面包屑节点序列：首项恒「概览」；Overview / Selection 不入序列；
-/// 当前页为主导航页时只显页名；里程碑级标签取页面回填（缺省回落 id）。
+/// 导航栈 → 面包屑节点序列：首项恒「概览」（项目内页）；主导航页只显页名；
+/// Overview / Selection 不入序列；里程碑级标签取页面回填（缺省回落 id）。
 #[must_use]
 pub fn crumb_nodes(
     stack: &[NavTarget],
@@ -1037,12 +1072,9 @@ pub fn crumb_nodes(
     milestone_label: impl Fn(&str) -> Option<String>,
 ) -> Vec<CrumbNode> {
     if let Some(label) = top_nav_label(current) {
-        return vec![
-            CrumbNode::Overview,
-            CrumbNode::TopNav {
-                label: label.to_owned(),
-            },
-        ];
+        return vec![CrumbNode::TopNav {
+            label: label.to_owned(),
+        }];
     }
     let mut nodes = vec![CrumbNode::Overview];
     for target in stack {
@@ -1126,8 +1158,8 @@ mod shell_crumbs_tests {
         let stack = vec![NavTarget::Ledger];
         assert_eq!(
             labels_with(&stack, PageId::Hooks, no_labels),
-            vec!["概览".to_owned(), "Hooks".to_owned()],
-            "顶级导航页只显页名，不残留上一页路径"
+            vec!["Hooks".to_owned()],
+            "主导航页面包屑只显页名，不回溯「概览」与上一页路径"
         );
     }
 
@@ -1340,6 +1372,7 @@ mod tests {
             resizing: None,
             pending_seed: None,
             project_key: None,
+            view_scope: ViewScope::Effective,
             projects: Vec::new(),
             counts: ShellCounts::default(),
             status_cache: PageCache::new(ReadKind::ShellStatus, Arc::new(TestClock)),
@@ -1668,11 +1701,17 @@ mod tests {
             assert_eq!(studio.current_page(), PageId::Ledger);
         });
         studio.update(cx, |studio, cx| {
+            studio.set_view_scope(ViewScope::Project, cx);
             studio.switch_project("proj-b", cx);
         });
         cx.run_until_parked();
         studio.update(cx, |studio, _| {
             assert_eq!(studio.project_key(), Some("proj-b"));
+            assert_eq!(
+                studio.view_scope(),
+                ViewScope::Effective,
+                "切换项目路径后查看口径回「生效」"
+            );
             assert!(
                 studio.page_view(PageId::Ledger).is_none(),
                 "切换后已挂载视图被清空"
@@ -1729,6 +1768,118 @@ mod tests {
                 studio.reload_count(),
                 1,
                 "默认选中承担首读，启动后聚合计数恰读一次"
+            );
+        });
+        let _ = window;
+    }
+
+    #[gpui_kit::test]
+    fn set_view_scope_parks_same_page_seed_and_drops_current_view(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let calls = Arc::new(AtomicU64::new(0));
+        let (window, studio) = open_studio(cx, counting_loader(&calls));
+        cx.run_until_parked();
+        studio.update(cx, |studio, _| {
+            studio.navigate(NavTarget::Ledger, None);
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+        })
+        .expect("渲染失败");
+        studio.update(cx, |studio, _| {
+            studio.page_view(PageId::Ledger).expect("台账页已挂载");
+        });
+        studio.update(cx, |studio, cx| {
+            studio.set_view_scope(ViewScope::Project, cx);
+            assert_eq!(studio.view_scope(), ViewScope::Project);
+            assert!(
+                studio.page_view(PageId::Ledger).is_none(),
+                "当前页视图被移除，等待按新口径重挂"
+            );
+            let (page, seed) = studio.pending_seed.as_ref().expect("同页新 seed 已 park");
+            assert_eq!(*page, PageId::Ledger, "口径切换是同页重建");
+            assert_eq!(seed.view_scope, ViewScope::Project);
+            assert_eq!(seed.project_key, studio.project_key);
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+        })
+        .expect("渲染失败");
+        studio.update(cx, |studio, _| {
+            studio
+                .page_view(PageId::Ledger)
+                .expect("下帧按新口径重挂当前页");
+            assert_eq!(studio.pending_seed, None, "parked seed 已被重挂消费");
+        });
+        let _ = window;
+    }
+
+    #[gpui_kit::test]
+    fn jump_for_toast_lands_on_project_page_without_project_reload(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let calls = Arc::new(AtomicU64::new(0));
+        let project_reads = Arc::new(AtomicU64::new(0));
+        let projects = vec![
+            ProjectRow {
+                key: "proj-a".to_owned(),
+                title: "项目甲".to_owned(),
+                path: String::new(),
+                pending: 0,
+                bugs: 0,
+                running: 0,
+            },
+            ProjectRow {
+                key: "proj-b".to_owned(),
+                title: "项目乙".to_owned(),
+                path: String::new(),
+                pending: 0,
+                bugs: 0,
+                running: 0,
+            },
+        ];
+        let projects = Arc::new(projects);
+        let reads = Arc::clone(&project_reads);
+        let (window, studio) = open_studio_with_projects(cx, counting_loader(&calls), {
+            Arc::new(move |_, _| {
+                reads.fetch_add(1, Ordering::SeqCst);
+                projects.as_ref().clone()
+            })
+        });
+        cx.run_until_parked();
+        studio.update(cx, |studio, _| {
+            studio.navigate(NavTarget::Ledger, None);
+        });
+        let mut reloads_before = 0;
+        studio.update(cx, |studio, _| {
+            studio.navigate(NavTarget::Ledger, None);
+            reloads_before = studio.reload_count();
+        });
+        let reads_before = project_reads.load(Ordering::SeqCst);
+        studio.update(cx, |studio, cx| {
+            studio.jump_for_toast("proj-b", PageId::Hooks, cx);
+        });
+        cx.run_until_parked();
+        studio.update(cx, |studio, _| {
+            assert_eq!(studio.project_key(), Some("proj-b"), "落到目标项目");
+            assert_eq!(studio.view_scope(), ViewScope::Project, "口径停在项目级");
+            assert_eq!(studio.current_page(), PageId::Hooks, "落在发起页");
+            assert!(
+                studio.page_view(PageId::Overview).is_none(),
+                "不回概览、不挂概览视图"
+            );
+            assert!(studio.page_view(PageId::Ledger).is_none(), "旧项目视图作废");
+            assert!(studio.nav_stack().is_empty(), "导航栈清空");
+            assert_eq!(
+                studio.reload_count(),
+                reloads_before + 1,
+                "jump 触发一次壳计数重读"
+            );
+            assert_eq!(
+                project_reads.load(Ordering::SeqCst),
+                reads_before,
+                "不重读项目清单"
             );
         });
         let _ = window;

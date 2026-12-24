@@ -180,6 +180,7 @@ impl std::fmt::Debug for McpPage {
 }
 
 impl EventEmitter<NavEvent> for McpPage {}
+impl EventEmitter<crate::pages::ScopeEvent> for McpPage {}
 
 impl EventEmitter<crate::shell_counts::ShellStatus> for McpPage {}
 

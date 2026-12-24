@@ -318,6 +318,7 @@ impl std::fmt::Debug for ExpertsPage {
 }
 
 impl EventEmitter<NavEvent> for ExpertsPage {}
+impl EventEmitter<crate::pages::ScopeEvent> for ExpertsPage {}
 
 impl EventEmitter<crate::shell_counts::ShellStatus> for ExpertsPage {}
 
