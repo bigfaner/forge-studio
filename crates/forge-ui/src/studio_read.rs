@@ -212,6 +212,12 @@ pub fn decision_doc_root(project_key: &str) -> std::path::PathBuf {
     decision_doc_root_in(&crate::catalog::forge_home(), project_key)
 }
 
+/// 规格目录根：`{project_root}\.forge\specs`（与 tmp 目录同一拼法的绝对路径）。
+#[must_use]
+pub fn spec_dir_root(project_key: &str) -> std::path::PathBuf {
+    decision_doc_root(project_key).join(".forge").join("specs")
+}
+
 fn decision_doc_root_in(forge_root: &Path, project_key: &str) -> std::path::PathBuf {
     let fail = |detail: String| {
         report_degraded(

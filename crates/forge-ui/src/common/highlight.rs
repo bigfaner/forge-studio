@@ -22,7 +22,7 @@ pub struct Edge {
     pub from_status: EdgeStatus,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Kinship {
     parent_of: BTreeMap<NodeId, NodeId>,
 }

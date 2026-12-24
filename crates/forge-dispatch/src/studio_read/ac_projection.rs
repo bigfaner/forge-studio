@@ -332,20 +332,26 @@ pub(crate) fn spec_ac_state(
     Ok(SpecAcState { totals, acs, tasks })
 }
 
-/// AC 证据行：命中任务的最新 settlement 投影 commit / gate / artifacts / debt。
+/// AC 证据行：命中任务一条 ref（commit / gate / artifacts / debt 只来自最新
+/// settlement——未结算命中 ref 证据字段为空，但 ref 在场，AC 连线画到所有命中任务）。
 pub(crate) fn ac_refs(tasks: &[ContainerTask], criterion: &str) -> Vec<AcTaskRef> {
     tasks
         .iter()
         .filter(|task| task_aligns(task, criterion))
-        .filter_map(|task| {
-            task.settlement.as_ref().map(|settlement| AcTaskRef {
+        .map(|task| {
+            let settlement = task.settlement.as_ref();
+            AcTaskRef {
                 task_id: task.id.clone(),
-                commit: settlement.commit_hash.clone(),
-                gate: gate_summary(settlement.evidence_json.as_deref()),
-                artifacts: artifacts_of(settlement.evidence_json.as_deref()),
-                debt: debt_of(settlement.evidence_json.as_deref()),
-                settlement_seq: settlement.seq,
-            })
+                commit: settlement.and_then(|settlement| settlement.commit_hash.clone()),
+                gate: settlement
+                    .and_then(|settlement| gate_summary(settlement.evidence_json.as_deref())),
+                artifacts: settlement.map_or(Vec::new(), |settlement| {
+                    artifacts_of(settlement.evidence_json.as_deref())
+                }),
+                debt: settlement
+                    .and_then(|settlement| debt_of(settlement.evidence_json.as_deref())),
+                settlement_seq: settlement.map_or(0, |settlement| settlement.seq),
+            }
         })
         .collect()
 }

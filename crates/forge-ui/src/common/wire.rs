@@ -1699,6 +1699,21 @@ impl WireCanvasState {
         self.on_node_click = handler;
     }
 
+    /// 走查读数：当前模型节点 label 序与边数（KPI 筛选一致性断言用）。
+    #[must_use]
+    pub fn model_labels(&self) -> Vec<String> {
+        self.model
+            .nodes
+            .iter()
+            .map(|node| node.label.clone())
+            .collect()
+    }
+
+    #[must_use]
+    pub fn edge_count(&self) -> usize {
+        self.model.edges.len()
+    }
+
     fn set_hover(&mut self, anchor: Option<NodeId>, cx: &mut Context<Self>) {
         if self.hover != anchor {
             self.hover = anchor;

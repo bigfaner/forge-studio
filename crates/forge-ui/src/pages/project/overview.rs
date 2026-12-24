@@ -860,6 +860,12 @@ impl OverviewPage {
         self.config.as_ref()
     }
 
+    /// 本页项目键（走查诊断文档根解析用）。
+    #[must_use]
+    pub fn project_key(&self) -> &str {
+        &self.project_key
+    }
+
     #[must_use]
     pub fn worker_detail_state(&self) -> Option<&WorkerDetailView> {
         self.worker_detail.as_ref()
@@ -1061,7 +1067,7 @@ impl OverviewPage {
                 cx.notify();
             }
             OverviewEvent::OpenDocSequence { key, title, paths } => {
-                Self::open_decision_docs(key, title, paths, window, cx);
+                self.open_decision_docs(key, title, paths, window, cx);
             }
             OverviewEvent::OpenTransitionDialog { slug } => {
                 self.open_reject_dialog(slug, window, cx);
@@ -1117,7 +1123,9 @@ impl OverviewPage {
 
     /// 参考文件 chip → 文档序列弹窗：序列 = 该裁决项全部参考文件，
     /// 元信息「裁决项 {key} · 标题」（原型 openDocSequenceDialog owner 元信息）。
+    /// 文档根按本页项目键解析（裁决项 key 是任务键，不能当项目键查项目行）。
     fn open_decision_docs(
+        &self,
         key: &str,
         title: &str,
         paths: &[String],
@@ -1127,7 +1135,7 @@ impl OverviewPage {
         if paths.is_empty() {
             return;
         }
-        let root = crate::studio_read::decision_doc_root(key);
+        let root = crate::studio_read::decision_doc_root(&self.project_key);
         let related = SharedString::from(format!("裁决项 {key} · {title}"));
         let files: Vec<DocFile> = paths
             .iter()

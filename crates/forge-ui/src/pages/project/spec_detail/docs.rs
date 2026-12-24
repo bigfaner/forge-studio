@@ -200,12 +200,11 @@ impl SpecDetailPage {
         let Some(slug) = self.slug.clone() else {
             return;
         };
-        let root_rel = Path::new(".forge").join("specs").join(slug).join(rel);
-        let is_image = crate::common::widgets::is_image_artifact(&root_rel.to_string_lossy());
+        let is_image = crate::common::widgets::is_image_artifact(&rel.to_string_lossy());
         let kind = if is_image { "图片" } else { "文档" };
         let file = ins_doc_file(
-            &decision_doc_root(&self.project_key),
-            &root_rel.to_string_lossy(),
+            &spec_dir_root(&self.project_key).join(&slug),
+            &rel.to_string_lossy(),
             kind,
         );
         let file = if is_image {

@@ -29,7 +29,7 @@ use forge_task::transition::{TransitionInput, transition_human};
 use forge_ui::Studio;
 use forge_ui::catalog;
 use forge_ui::pages::PageId;
-use forge_ui::pages::project::detail_data::{DagWire, KpiKind, dag_task_wire};
+use forge_ui::pages::project::detail_data::{DagWire, KpiKind, ac_link_wire, dag_task_wire};
 use forge_ui::pages::project::spec_detail::SpecDetailPage;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, ElementId, Pixels, SharedString, Size, Window, point, px};
@@ -102,6 +102,8 @@ const HL_BLOCK_BG: (u8, u8, u8) = (0xff, 0xf8, 0xf8);
 
 /// DAG 默认边「其它」灰（`#94a3b8`）与悬浮下游链蓝（`#93c5fd`）。
 const DAG_EDGE_IDLE: (u8, u8, u8) = (0x94, 0xa3, 0xb8);
+/// AC 连线默认灰（theme::wire::IDLE）。
+const WIRE_IDLE_RGB: (u8, u8, u8) = (0xcb, 0xd5, 0xe1);
 const DAG_EDGE_DOWN: (u8, u8, u8) = (0x93, 0xc5, 0xfd);
 
 /// KPI 选中态下划线颜色（`--bd-2` 浅灰，不加黑边）。
@@ -546,6 +548,23 @@ fn kpi_scenario() -> Scenario {
                         "下划线应为 1px 浅灰线，实测 {bounds:?}"
                     );
                     expect_pixel(window, cx, bounds.center(), UNDERLINE_RGB);
+                }),
+            },
+            Step::ExpectState(Box::new(|studio, _, cx| {
+                let page = page_of(studio);
+                let (labels, edges) = page.read(cx).wire_probe(cx);
+                assert_eq!(
+                    labels,
+                    vec!["AC-1.1".to_owned(), "sd-k-c".to_owned()],
+                    "连线面只列 AC 节点与所选状态任务（仅 blocked 任务丙在场）"
+                );
+                assert_eq!(edges, 1, "阻塞筛选后剩 AC-1.1 → 丙 一条连线，实际 {edges}");
+            })),
+            Step::Act {
+                describe: "像素探针：AC→阻塞任务连线中点取色（默认灰 #cbd5e1）",
+                action: Box::new(|studio, window, cx| {
+                    let (from, to) = aclink_edge_of_page(studio.read(cx), cx);
+                    probe_aclink_edge(window, cx, from, to, WIRE_IDLE_RGB);
                 }),
             },
             Step::Snapshot("detail-kpi-active"),
@@ -1052,6 +1071,42 @@ fn probe_dag_edge(
             / 2.,
     );
     expect_pixel(window, cx, point(x, y), expected);
+}
+
+/// 当前筛选投影的 AC 连线模型（与页面 sync_wire 同一装配入口）→ 首条边两端元素 id。
+fn aclink_edge_of_page(studio: &Studio, cx: &App) -> (ElementId, ElementId) {
+    let page = page_of(studio);
+    let card = page.read(cx).spec().expect("详情卡已装载").clone();
+    let tasks = page.read(cx).filtered().to_vec();
+    let wire = ac_link_wire(&card, &tasks);
+    let edge = wire.model.edges.first().copied().expect("AC 连线应装配");
+    (
+        eid_dyn(SharedString::from(format!("node-ac-{}", edge.from))),
+        eid_dyn(SharedString::from(format!("node-task-{}", edge.to))),
+    )
+}
+
+/// 二分连线中点取色：贝塞尔 `C 中点` 在 t=.5 恰过两端锚点的几何中点。
+fn probe_aclink_edge(
+    window: &mut Window,
+    cx: &mut App,
+    from: ElementId,
+    to: ElementId,
+    expected: (u8, u8, u8),
+) {
+    let from_box = window.find(from).bounds();
+    let to_box = window.find(to).bounds();
+    let mid = point(
+        px(f32::midpoint(
+            from_box.right().as_f32(),
+            to_box.origin.x.as_f32(),
+        )),
+        px(f32::midpoint(
+            from_box.origin.y.as_f32() + from_box.size.height.as_f32() / 2.,
+            to_box.origin.y.as_f32() + to_box.size.height.as_f32() / 2.,
+        )),
+    );
+    expect_pixel(window, cx, mid, expected);
 }
 
 /// detail-dag 场景（1600 宽取证）：DAG 分层行居中、节点 215 宽、单入单出竖边

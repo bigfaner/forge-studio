@@ -322,7 +322,19 @@ fn multigoal_fixture_read_back_with_ac_hit_relations() {
     assert_eq!(single.tasks.len(), 1);
     let unsettled = ac_of(&card, MG_AC_UNSETTLED);
     assert_eq!(unsettled.status, "unmet", "命中任务无结算 → 未达标");
-    assert_eq!(unsettled.tasks, Vec::new(), "无结算命中无证据 ref");
+    assert_eq!(
+        unsettled.tasks.len(),
+        1,
+        "无结算命中 ref 在场（AC 连线画到命中任务）"
+    );
+    let ref_unsettled = &unsettled.tasks[0];
+    assert!(
+        ref_unsettled.commit.is_none()
+            && ref_unsettled.gate.is_none()
+            && ref_unsettled.artifacts.is_empty()
+            && ref_unsettled.debt.is_none(),
+        "无结算命中 ref 证据字段为空（证据只来自 settlement）"
+    );
 
     assert_eq!(card.kpi.tasks_total, 4);
     assert_eq!(card.kpi.ac_met, 2, "双命中 + 单命中两条 AC 达标");

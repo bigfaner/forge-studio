@@ -132,7 +132,7 @@ pub fn swimlane_columns(tasks: &[TaskCard]) -> [Vec<TaskCard>; 4] {
 
 /// AC 连线读面模型（ui-usage §3.1）：左列 AC 节点、右列任务节点、边 AC → 任务
 /// 一条 AC 可引出多条；Kinship 父链按 AC 编号建（兄弟 = 同 AC 其它任务）。
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct AcLinkWire {
     pub model: WireModel,
     pub kin: Kinship,
@@ -190,10 +190,11 @@ fn task_meta(expert: Option<&str>, commit: Option<&str>) -> Option<String> {
     }
 }
 
-/// AC 连线装配：AC 节点在前（goals → acs 序），任务节点在后（读面 rank 序）；
-/// 一条 AC 对每个命中任务一条边；任务的 Kinship 父 = 首个命中它的 AC。
+/// AC 连线装配：AC 节点在前（goals → acs 序），任务节点在后（`tasks` 投影序）；
+/// 一条 AC 对每个命中任务一条边（任务不在投影内的边不画）；任务的 Kinship
+/// 父 = 首个命中它的 AC。`tasks` 传 KPI 过滤后的任务集即得筛选态连线面。
 #[must_use]
-pub fn ac_link_wire(card: &SpecDetailCard) -> AcLinkWire {
+pub fn ac_link_wire(card: &SpecDetailCard, tasks: &[TaskCard]) -> AcLinkWire {
     let mut next_id: NodeId = 0;
     let mut model = WireModel::default();
     let mut kin_map = HashMap::new();
@@ -220,13 +221,12 @@ pub fn ac_link_wire(card: &SpecDetailCard) -> AcLinkWire {
     }
     let ac_count = next_id;
 
-    let node_id_of_task: HashMap<String, NodeId> = card
-        .tasks
+    let node_id_of_task: HashMap<String, NodeId> = tasks
         .iter()
         .enumerate()
         .map(|(index, task)| (task.id.clone(), ac_count + index as u64 + 1))
         .collect();
-    for task in &card.tasks {
+    for task in tasks {
         let Some(&node) = node_id_of_task.get(&task.id) else {
             continue;
         };
@@ -368,12 +368,13 @@ pub fn dag_task_wire(card: &SpecDetailCard) -> DagWire {
     DagWire { model, task_ids }
 }
 
-/// (view, kpi_filter) 键下的视图投影：过滤任务集、泳道四列与 DAG 读面模型。
+/// (view, kpi_filter) 键下的视图投影：过滤任务集、泳道四列、DAG 与 AC 连线读面模型。
 #[derive(Clone, Debug)]
 pub struct ViewProjection {
     pub tasks: Vec<TaskCard>,
     pub swimlane: [Vec<TaskCard>; 4],
     pub dag: DagWire,
+    pub aclink: AcLinkWire,
 }
 
 /// 投影记忆（architecture §3）：按 (view, kpi_filter) 记忆已算结果——切视图 /
@@ -406,11 +407,13 @@ impl ProjectionCache {
                 let tasks = filtered_tasks(kpi, card);
                 let swimlane = swimlane_columns(&tasks);
                 let dag = dag_task_wire(card);
+                let aclink = ac_link_wire(card, &tasks);
                 self.computes += 1;
                 slot.insert(ViewProjection {
                     tasks,
                     swimlane,
                     dag,
+                    aclink,
                 })
             }
         }
@@ -680,7 +683,7 @@ mod tests {
     mod ac_link {
         use forge_dispatch::studio_read::{AcTaskRef, GoalNode, SpecDetailCard, TaskCard};
 
-        use super::super::{AcLinkWire, ac_link_wire};
+        use super::super::{AcLinkWire, KpiKind, ac_link_wire, filtered_tasks};
         use super::{fixture, task};
         use crate::common::highlight::{EdgeClass, EdgeKey, EdgeStatus, NodeClass, highlight};
         use crate::common::widgets::PillVariant;
@@ -742,7 +745,8 @@ mod tests {
 
         #[test]
         fn ac_nodes_lead_and_task_nodes_follow_with_pills() {
-            let wire = ac_link_wire(&aclink_card());
+            let card = aclink_card();
+            let wire = ac_link_wire(&card, &card.tasks);
             let kinds: Vec<_> = wire
                 .model
                 .nodes
@@ -781,7 +785,8 @@ mod tests {
 
         #[test]
         fn one_ac_draws_multiple_edges_colored_by_ac_status() {
-            let wire = ac_link_wire(&aclink_card());
+            let card = aclink_card();
+            let wire = ac_link_wire(&card, &card.tasks);
             let edges: Vec<_> = wire
                 .model
                 .edges
@@ -801,7 +806,8 @@ mod tests {
 
         #[test]
         fn hovering_task_lights_same_ac_sibling_only() {
-            let AcLinkWire { model, kin, .. } = ac_link_wire(&aclink_card());
+            let card = aclink_card();
+            let AcLinkWire { model, kin, .. } = ac_link_wire(&card, &card.tasks);
             let edges: Vec<crate::common::highlight::Edge> = model
                 .edges
                 .iter()
@@ -828,7 +834,8 @@ mod tests {
 
         #[test]
         fn task_meta_joins_expert_and_commit_omitting_missing() {
-            let wire = ac_link_wire(&aclink_card());
+            let card = aclink_card();
+            let wire = ac_link_wire(&card, &card.tasks);
             let sub = |label: &str| {
                 wire.model
                     .nodes
@@ -843,9 +850,38 @@ mod tests {
 
         #[test]
         fn task_ids_map_nodes_to_task_id_for_dialog_target() {
-            let wire = ac_link_wire(&aclink_card());
+            let card = aclink_card();
+            let wire = ac_link_wire(&card, &card.tasks);
             assert_eq!(wire.task_ids.get(&3).map(String::as_str), Some("a"));
             assert_eq!(wire.task_ids.get(&1), None, "AC 节点不进任务映射");
+        }
+
+        #[test]
+        fn filtered_task_set_limits_task_nodes_and_edges() {
+            let card = aclink_card();
+            let blocked = filtered_tasks(Some(KpiKind::Blocked), &card);
+            let wire = ac_link_wire(&card, &blocked);
+            let labels: Vec<&str> = wire
+                .model
+                .nodes
+                .iter()
+                .map(|node| node.label.as_str())
+                .collect();
+            assert_eq!(
+                labels,
+                vec!["AC-1.1", "AC-2.1", "c"],
+                "筛选后任务列只剩所选状态任务，AC 列保持全量"
+            );
+            assert_eq!(
+                wire.model
+                    .edges
+                    .iter()
+                    .map(|edge| (edge.from, edge.to))
+                    .collect::<Vec<_>>(),
+                vec![(2, 3)],
+                "只画 AC → 投影内任务的连线"
+            );
+            assert_eq!(wire.task_ids.get(&3).map(String::as_str), Some("c"));
         }
     }
 

@@ -52,7 +52,7 @@ use crate::harness::{
     Anchor, Expect, Scenario, Step, click as harness_click, click as raw_click, segment, settle_stable,
     settle_when,
 };
-use crate::scenarios::support::{click, page_of, text_under};
+use crate::scenarios::support::{click, page_of, page_text, text_under};
 
 const OVERVIEW_SIZE: Size<Pixels> = Size {
     width: px(1600.),
@@ -811,6 +811,11 @@ fn decisions_scenario() -> Scenario {
                 assert!(
                     window.try_find(eid("doc-path")).is_some(),
                     "文档弹窗元信息（路径）应在场"
+                );
+                let text = page_text(window);
+                assert!(
+                    text.contains("走查裁决文档") || text.contains("裁决正文段落"),
+                    "裁决项 spec.md 弹窗应显示正文（规格目录根绝对路径解析），快照含 {text:?}"
                 );
             })),
             Step::Snapshot("overview-decisions-doc"),

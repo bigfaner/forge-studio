@@ -256,7 +256,13 @@ fn load_dirs(forge_home: &Path, root: &Path, project_key: &str) -> Vec<DirTree> 
     let children = WORKSPACE_TREE_KEYS
         .iter()
         .filter_map(|(key, name)| {
-            let dir = dir_of(key)?;
+            // spec.dir 注册表口径是带 slug 的单规格落点；目录树此行指规格根，
+            // 与临时区等行同一拼法解析为绝对路径 {project_root}\.forge\specs。
+            let dir = if *key == "spec.dir" {
+                Some(forge_dir.join("specs"))
+            } else {
+                dir_of(key)
+            }?;
             Some(DirRow {
                 key,
                 label: (*name).to_owned(),
@@ -908,6 +914,16 @@ mod tests {
                 child.dir.display()
             );
         }
+        let spec_row = ws_tree
+            .children
+            .iter()
+            .find(|child| child.key == "spec.dir")
+            .expect("规格行应在场");
+        assert_eq!(
+            spec_row.dir,
+            root.join(".forge").join("specs"),
+            "规格行 = 规格目录根绝对路径（项目键不进路径）"
+        );
         let joined: String = ws_tree
             .children
             .iter()

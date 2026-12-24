@@ -1,10 +1,10 @@
 use super::super::*;
 
 impl SpecDetailPage {
-    /// AC 连线画布装配：详情卡 → 二分模型 + Kinship 父链（兄弟 = 同 AC 其它任务）；
-    /// 节点点击把任务标识写进弹窗目标 state（弹窗由 2.8 实现）。
+    /// AC 连线画布装配：当前键投影（含 KPI 筛选）的连线模型 + Kinship 父链
+    /// （兄弟 = 同 AC 其它任务）；节点点击把任务标识写进弹窗目标 state。
     pub(in super::super) fn sync_wire(&mut self, cx: &mut Context<Self>) {
-        let Some(link) = self.spec.as_ref().map(ac_link_wire) else {
+        let Some(link) = self.projection.as_ref().map(|p| p.aclink.clone()) else {
             self.wire = None;
             self.wire_task_ids.clear();
             return;

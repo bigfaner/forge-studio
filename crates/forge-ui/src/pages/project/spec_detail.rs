@@ -47,14 +47,14 @@ use crate::common::wire::{
     NODE_BATCH, NodeClickHandler, TreeRailState, WireCanvasState, expanded_limit,
 };
 use crate::pages::project::detail_data::{
-    AcLinkWire, DagWire, DetailLoadFailure, KpiKind, ProjectionCache, ViewProjection, ac_link_wire,
+    AcLinkWire, DagWire, DetailLoadFailure, KpiKind, ProjectionCache, ViewProjection,
     dag_task_wire, load_spec_detail, origin_line,
 };
 use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView};
 use crate::shell_counts::ShellStatus;
 use crate::studio_read::{
     DecisionWrite, SharedDecisionWrite, SharedReader, StudioReaderHandle, WriteFailure,
-    decision_doc_root, decision_faces, stderr_diag_sink,
+    decision_doc_root, decision_faces, spec_dir_root, stderr_diag_sink,
 };
 use crate::theme::{DOT_AMBER, DOT_GREEN, DOT_NEUTRAL, dot_color, head_surface};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -180,10 +180,7 @@ impl SpecDetailPage {
         cx.spawn(async move |_, cx| {
             let loaded = load_spec_detail(&reader, &slug, stderr_diag_sink());
             // 盒③目录树随详情卡同轮装配：规格目录全量递归在后台线程读盘。
-            let spec_dir = decision_doc_root(&project_key)
-                .join(".forge")
-                .join("specs")
-                .join(&slug);
+            let spec_dir = spec_dir_root(&project_key).join(&slug);
             let doc_rows = doc_tree_rows(&spec_dir);
             page.update(cx, |page, cx| {
                 let (spec, failure) = match loaded {
@@ -237,6 +234,18 @@ impl SpecDetailPage {
         self.projection_cache.computes()
     }
 
+    /// 走查读数：AC 连线画布当前模型节点 label 序与边数（筛选一致性断言用）。
+    #[must_use]
+    pub fn wire_probe(&self, cx: &App) -> (Vec<String>, usize) {
+        self.wire.as_ref().map_or_else(
+            || (Vec::new(), 0),
+            |wire| {
+                let canvas = wire.read(cx);
+                (canvas.model_labels(), canvas.edge_count())
+            },
+        )
+    }
+
     /// 视图切换：清悬浮锚点（连线 / DAG 共用）。
     pub fn set_view(&mut self, view: SpecView, cx: &mut Context<Self>) {
         if self.view == view {
@@ -259,6 +268,7 @@ impl SpecDetailPage {
         }
         self.kpi_filter = next;
         self.sync_projection();
+        self.sync_wire(cx);
         cx.notify();
     }
 
