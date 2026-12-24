@@ -6,8 +6,6 @@ use std::collections::BTreeSet;
 
 use forge_dispatch::studio_read::{BugSort, BugStats, BugStatsInput, ListBugsInput};
 
-use crate::common::graph::{bar_window, palette_indices};
-
 pub const PAGE_SIZE: u64 = 10;
 
 const STATUS_SEGMENT_KEYS: [&str; 4] = ["open", "fixed", "unresolved", "closed"];
@@ -147,30 +145,32 @@ pub fn recurrence_segments(stats: &BugStats) -> Vec<(&'static str, u64)> {
     ]
 }
 
-/// 类型柱图数据：窗口截断 + 调色板序号（shell-common graph 正本承担窗口与配色）。
+/// 类型条形图窗口（ui-shape §6.2）：计数降序取前 10 行，其余类目归 `overflow`
+/// 由调用方渲染「其余 N 类合计」行（可点展开）。单色渲染，不再带调色板序号。
+pub const TYPE_CHART_MAX_ROWS: usize = 10;
+
+/// 类型横向条形图数据：shown 按计数降序（同名稳定），overflow = 第 10 行之后的其余类目。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeBarChart {
     pub shown: Vec<(String, u64)>,
-    pub palette: Vec<usize>,
-    /// 窗口外「另有 n 类未显示」。
-    pub overflow: usize,
+    pub overflow: Vec<(String, u64)>,
 }
 
 #[must_use]
-pub fn type_bar_chart(stats: &BugStats, container_width: f32) -> TypeBarChart {
+pub fn type_bar_chart(stats: &BugStats) -> TypeBarChart {
     let mut rows: Vec<(String, u64)> = stats
         .by_error_type
         .iter()
         .map(|row| (row.error_type.clone(), row.total))
         .collect();
     rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    let (shown_count, overflow) = bar_window(container_width, rows.len());
-    let shown: Vec<(String, u64)> = rows.into_iter().take(shown_count).collect();
-    let palette = palette_indices(shown.len());
+    let (shown, overflow) = match rows.split_at_checked(TYPE_CHART_MAX_ROWS) {
+        Some(split) => split,
+        None => (rows.as_slice(), [].as_slice()),
+    };
     TypeBarChart {
-        shown,
-        palette,
-        overflow,
+        shown: shown.to_vec(),
+        overflow: overflow.to_vec(),
     }
 }
 

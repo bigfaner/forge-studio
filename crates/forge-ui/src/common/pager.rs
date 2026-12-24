@@ -116,8 +116,9 @@ pub fn pager_bar(
     pager_bar_with(cx, id, state, None, on_page)
 }
 
-/// Pager 分页条（可选左翼控件，如页大小选择）：多页时「左翼 · 第 i / n 页 · Pagination」，
-/// 单页时仅左翼在场（页大小调节不依赖多页）；两者皆无不渲染。
+/// Pager 分页条（可选左翼控件，如页大小下拉）：收拢在右下（ui-shape §6.1）——
+/// 页大小控件与「页码 + 翻页」同置右缘紧凑簇（间距 4 < 常规 8），多页时簇内含
+/// 「第 i / n 页」+ Pagination（compact），单页仅页大小控件在场；两者皆无不渲染。
 #[must_use]
 pub fn pager_bar_with(
     cx: &App,
@@ -153,26 +154,28 @@ pub fn pager_bar_with(
             )
             .into_any_element()
     });
-    let row = h_flex()
-        .id(SharedString::from(format!("{id}-bar")))
+    let cluster = h_flex()
+        .id(SharedString::from(format!("{id}-cluster")))
         .test_support()
         .items_center()
-        .gap(px(8.))
-        .px(px(14.))
-        .py(px(8.))
-        .border_t_1()
-        .border_color(theme.border)
-        .bg(head_surface())
-        .text_size(px(11.5))
-        .text_color(theme.muted_foreground);
-    let row = if leading.is_some() {
-        row.justify_between()
-    } else {
-        row.justify_end()
-    };
+        .gap(px(4.))
+        .children(leading)
+        .children(pager_body);
     Some(
-        row.children(leading)
-            .children(pager_body)
+        h_flex()
+            .id(SharedString::from(format!("{id}-bar")))
+            .test_support()
+            .items_center()
+            .justify_end()
+            .gap(px(8.))
+            .px(px(14.))
+            .py(px(8.))
+            .border_t_1()
+            .border_color(theme.border)
+            .bg(head_surface())
+            .text_size(px(11.5))
+            .text_color(theme.muted_foreground)
+            .child(cluster)
             .into_any_element(),
     )
 }

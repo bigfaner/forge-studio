@@ -22,20 +22,21 @@ use gpui_kit::component::h_flex;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
+use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableEvent, TableState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _,
-    WeakEntity, Window, canvas, div, px, rgb,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
+    Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription,
+    TestSupportExt as _, WeakEntity, Window, canvas, div, px, rgb,
 };
 
 use crate::Studio;
 use crate::common::bug_read::{BugDetailCache, new_detail_cache, open_bug};
-use crate::common::charts::{DonutChart, DonutSlice, TypeBar, TypeBarChart};
+use crate::common::charts::{DonutChart, DonutSlice, TypeRow, TypeRowChart};
 use crate::common::dialogs::{DetailLinkAction, bug_dialog_data, detail_dialog, status_pill};
 use crate::common::labels::{short_id, time_label};
 
@@ -69,10 +70,13 @@ const STATUS_SEG_LABELS: [&str; 5] = ["全部", "待修复", "已修复", "无�
 const STATUS_KEYS: [&str; 4] = ["open", "fixed", "unresolved", "closed"];
 
 const FILTER_BAR_BACKGROUND: u32 = 0xfa_fb_fc;
-/// 图表卡距台账内容区顶缘的间距：内容区顶部不留大片空白（ui-usage §4.3）。
+/// 台账内容区左右/下缘的常规间距（ui-usage §4.3）。
 pub const CARD_GAP: f32 = 24.;
+/// 顶部间距：统计卡贴内容区顶（差 ≤ 常规内边距 12）。
+pub const CARD_GAP_TOP: f32 = 12.;
 const TYPE_COMBOBOX_WIDTH: f32 = 180.;
 const SEARCH_INPUT_WIDTH: f32 = 220.;
+const PAGE_SIZE_SELECT_WIDTH: f32 = 110.;
 
 /// 页大小选项与默认（ui-usage §9.1）：Bug 列表每页默认 30，分页条上可调。
 const PAGE_SIZE_DEFAULT: u64 = 30;
@@ -100,6 +104,35 @@ impl SearchableListItem for ErrorTypeItem {
 
 type ErrorTypeCombobox = ComboboxState<SearchableVec<ErrorTypeItem>>;
 
+/// 页大小下拉项：值 = 页大小。
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PageSizeItem {
+    label: &'static str,
+    size: u64,
+}
+
+impl SearchableListItem for PageSizeItem {
+    type Value = u64;
+
+    fn title(&self) -> SharedString {
+        SharedString::from(self.label)
+    }
+
+    fn value(&self) -> &u64 {
+        &self.size
+    }
+}
+
+fn page_size_items() -> Vec<PageSizeItem> {
+    PAGE_SIZE_OPTIONS
+        .iter()
+        .zip(PAGE_SIZE_LABELS)
+        .map(|(&size, label)| PageSizeItem { label, size })
+        .collect()
+}
+
+type PageSizeSelect = SelectState<SearchableVec<PageSizeItem>>;
+
 fn error_type_items(stats: &BugStats) -> Vec<ErrorTypeItem> {
     stats
         .by_error_type
@@ -122,6 +155,38 @@ const TABLE_EMPTY_STATE_H: f32 = 240.;
 #[derive(Debug)]
 struct BugTableDelegate {
     rows: Vec<BugRow>,
+    /// 表体容器上一帧实测宽（width_recorder 写入），0 = 未测回落 1200。
+    slot: Rc<Cell<f32>>,
+}
+
+const TRIGGER_COL_MIN_W: f32 = 120.;
+const TIME_COL_W: f32 = 160.;
+const RECURRENCE_COL_W: f32 = 96.;
+
+impl BugTableDelegate {
+    fn layout_width(&self) -> f32 {
+        let measured = self.slot.get();
+        if measured > 0.0 { measured } else { 1200.0 }
+    }
+
+    /// 列宽分配：表体宽按实测容器宽扣留纵向滚动条余量后铺满；摘要 = 22% 夹 [220, 420]
+    /// 优先保宽，状态/类型/复发/时间固定，触发/修复均分剩余。
+    fn column_widths(&self) -> [f32; 7] {
+        const SCROLLBAR_ALLOWANCE: f32 = 16.0;
+        let total = (self.layout_width() - SCROLLBAR_ALLOWANCE).max(720.0);
+        let summary = (total * 0.22).clamp(220.0, 420.0);
+        let fixed_rest = 84.0 + 132.0 + RECURRENCE_COL_W + TIME_COL_W;
+        let share = ((total - summary - fixed_rest) / 2.0).max(TRIGGER_COL_MIN_W);
+        [
+            summary,
+            84.0,
+            132.0,
+            share,
+            share,
+            RECURRENCE_COL_W,
+            TIME_COL_W,
+        ]
+    }
 }
 
 #[expect(
@@ -130,7 +195,7 @@ struct BugTableDelegate {
 )]
 impl TableDelegate for BugTableDelegate {
     fn columns_count(&self, _: &App) -> usize {
-        5
+        7
     }
 
     fn rows_count(&self, _: &App) -> usize {
@@ -138,15 +203,18 @@ impl TableDelegate for BugTableDelegate {
     }
 
     fn column(&self, col_ix: usize, _: &App) -> Column {
+        let widths = self.column_widths();
         match col_ix {
             0 => Column::new("summary", "摘要")
-                .width(px(300.))
+                .width(px(widths[0]))
                 .resizable(true)
                 .min_width(px(220.)),
-            1 => Column::new("status", "状态").width(px(84.)),
-            2 => Column::new("error-type", "错误类型").width(px(132.)),
-            3 => Column::new("recurrence", "复发").width(px(124.)),
-            _ => Column::new("created-at", "登记时间").width(px(180.)),
+            1 => Column::new("status", "状态").width(px(widths[1])),
+            2 => Column::new("error-type", "错误类型").width(px(widths[2])),
+            3 => Column::new("trigger", "触发方式").width(px(widths[3])),
+            4 => Column::new("fix", "修复方式").width(px(widths[4])),
+            5 => Column::new("recurrence", "复发").width(px(widths[5])),
+            _ => Column::new("created-at", "登记时间").width(px(widths[6])),
         }
     }
 
@@ -227,13 +295,23 @@ impl TableDelegate for BugTableDelegate {
                     None => muted_dash(theme.muted_foreground),
                 })
                 .into_any_element(),
-            3 => h_flex()
+            3 => cell_or_dash(
+                format!("ledger-bug-cell-{row_ix}-3"),
+                trimmed_field(row.trigger_desc.lines().next()),
+                &theme,
+            ),
+            4 => cell_or_dash(
+                format!("ledger-bug-cell-{row_ix}-4"),
+                trimmed_field(row.fix_approach.as_deref()),
+                &theme,
+            ),
+            5 => h_flex()
                 .min_w_0()
                 .child(match row.recurrence_of {
                     Some(predecessor) => {
                         let tooltip = predecessor.clone();
                         div()
-                            .id(SharedString::from(format!("ledger-bug-cell-{row_ix}-3")))
+                            .id(SharedString::from(format!("ledger-bug-cell-{row_ix}-5")))
                             .font_family(theme.mono_font_family.clone())
                             .text_size(px(11.))
                             .text_color(soft_amber().text)
@@ -251,7 +329,7 @@ impl TableDelegate for BugTableDelegate {
                 let tooltip = row.created_at.clone();
                 let displayed = time_label(&row.created_at);
                 div()
-                    .id(SharedString::from(format!("ledger-bug-cell-{row_ix}-4")))
+                    .id(SharedString::from(format!("ledger-bug-cell-{row_ix}-6")))
                     .font_family(theme.mono_font_family.clone())
                     .text_size(px(11.5))
                     .text_color(theme.muted_foreground)
@@ -265,6 +343,37 @@ impl TableDelegate for BugTableDelegate {
             }
         }
     }
+}
+
+/// 触发方式取 trigger_desc 首行（ui-shape §6.1 口径：怎么复现的一句话）；空串按未填。
+fn trimmed_field(line: Option<&str>) -> Option<String> {
+    line.map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+}
+
+/// 截断单元格（触发/修复列）：单行省略，悬停 tooltip 全文；未填渲染「—」。
+fn cell_or_dash(
+    key: String,
+    text: Option<String>,
+    theme: &gpui_kit::component::theme::Theme,
+) -> AnyElement {
+    let Some(text) = text else {
+        return muted_dash(theme.muted_foreground);
+    };
+    let tooltip = text.clone();
+    div()
+        .id(SharedString::from(key))
+        .min_w_0()
+        .text_size(px(12.))
+        .text_color(theme.foreground)
+        .text_ellipsis()
+        .test_text(SharedString::from(tooltip.clone()))
+        .tooltip(move |window, cx| {
+            Tooltip::new(SharedString::from(tooltip.clone())).build(window, cx)
+        })
+        .child(text)
+        .into_any_element()
 }
 
 fn muted_dash(color: gpui_kit::Hsla) -> AnyElement {
@@ -468,13 +577,18 @@ pub struct LedgerPage {
     detail: Option<Arc<GetBugResponse>>,
     /// 行点击后待开弹窗标记：render 里开窗（开窗需要 Window）。
     pending_open: bool,
-    /// 类型柱图容器实测宽：条数窗口只认上一帧真实布局，不算几何。
-    bar_slot_width: Rc<Cell<f32>>,
+    /// 表体容器实测宽：列宽铺满换算只认上一帧真实布局，不算几何。
+    table_slot_width: Rc<Cell<f32>>,
+    /// 类型条形图展开态：false = 前 10 行 + 「其余 N 类合计」（可点展开）。
+    type_rows_expanded: bool,
     /// 错误类型多选（gpui-kit Combobox multiple）：选项随 stats 重装，选择与 filter 双向同步。
     type_combobox: Entity<ErrorTypeCombobox>,
     _type_combobox_events: Subscription,
     /// 已装进 combobox 的选项签名：变了才重装。
     type_items: Vec<ErrorTypeItem>,
+    /// 页大小下拉（Select）：分页条右下簇内，Confirm → set_page_size。
+    page_size_select: Entity<PageSizeSelect>,
+    _page_size_select_events: Subscription,
 }
 
 impl std::fmt::Debug for LedgerPage {
@@ -638,6 +752,16 @@ impl LedgerPage {
         }
     }
 
+    /// 页大小下拉选中值与 page_size 双向同步（外部 set_page_size 变化回填触发器）。
+    fn sync_page_size_select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.page_size_select.read(cx).selected_value().copied();
+        if current != Some(self.page_size) {
+            self.page_size_select.update(cx, |state, cx| {
+                state.set_selected_value(&self.page_size, window, cx);
+            });
+        }
+    }
+
     /// 翻页入口：分页器（后续卡）与走查共用；筛选语义不变、不重置页码。
     pub fn go_to_page(&mut self, page: u64, cx: &mut Context<Self>) {
         self.filter.go_to_page(page);
@@ -776,42 +900,33 @@ fn width_recorder(slot: &Rc<Cell<f32>>) -> impl IntoElement + use<> {
     reason = "bug 计数是 UI 规模小整数，u64→u32 无精度损失"
 )]
 impl LedgerPage {
-    fn bug_charts_row(
-        &self,
-        snapshot: &LedgerSnapshot,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let measured = self.bar_slot_width.get();
-        let container_width = if measured > 0.0 {
-            measured
+    fn bug_charts_row(&self, snapshot: &LedgerSnapshot, cx: &mut Context<Self>) -> AnyElement {
+        let windowed = type_bar_chart(&snapshot.stats);
+        let shown = if self.type_rows_expanded {
+            let mut all = windowed.shown.clone();
+            all.extend(windowed.overflow.iter().cloned());
+            all
         } else {
-            window.viewport_size().width.as_f32()
+            windowed.shown.clone()
         };
-        let windowed = type_bar_chart(&snapshot.stats, container_width);
-        let bars: Vec<TypeBar> = windowed
-            .shown
+        let rows: Vec<TypeRow> = shown
             .iter()
-            .map(|(name, count)| TypeBar {
+            .map(|(name, count)| TypeRow {
                 name: SharedString::from(name.clone()),
                 count: *count as u32,
             })
             .collect();
-        let shown_names: Vec<String> = windowed
-            .shown
-            .iter()
-            .map(|(name, _)| name.clone())
-            .collect();
+        let shown_names: Vec<String> = shown.iter().map(|(name, _)| name.clone()).collect();
         let (status, recurrence, type_body) =
-            self.chart_entities(snapshot, bars, windowed.overflow, shown_names, cx);
+            self.chart_entities(snapshot, rows, &windowed.overflow, shown_names, cx);
         Self::charts_row_layout(status, recurrence, type_body, cx)
     }
 
     fn chart_entities(
         &self,
         snapshot: &LedgerSnapshot,
-        bars: Vec<TypeBar>,
-        overflow: usize,
+        rows: Vec<TypeRow>,
+        overflow: &[(String, u64)],
         shown_names: Vec<String>,
         cx: &mut Context<Self>,
     ) -> (Entity<DonutChart>, Entity<DonutChart>, AnyElement) {
@@ -840,7 +955,7 @@ impl LedgerPage {
                 filter.recurrence_only = !filter.recurrence_only;
             });
         });
-        let on_bar_click = cx.listener(move |this, index: &usize, _, cx| {
+        let on_row_click = cx.listener(move |this, index: &usize, _, cx| {
             let Some(name) = shown_names.get(*index).cloned() else {
                 return;
             };
@@ -867,21 +982,39 @@ impl LedgerPage {
         });
         let types = cx.new(|_| {
             let on_click = move |index: usize, window: &mut Window, cx: &mut App| {
-                on_bar_click(&index, window, cx);
+                on_row_click(&index, window, cx);
             };
-            TypeBarChart::new("ledger-type-chart", bars)
-                .overflow(overflow)
+            TypeRowChart::new("ledger-type-chart", rows)
                 .selected(selected_types)
-                .on_bar_click(on_click)
+                .on_row_click(on_click)
         });
-        let slot = Rc::clone(&self.bar_slot_width);
-        let type_body = div()
-            .relative()
+        let type_body = v_flex()
             .w_full()
             .child(types)
-            .child(width_recorder(&slot))
+            .when(!self.type_rows_expanded && !overflow.is_empty(), |body| {
+                body.child(Self::overflow_row(overflow.len(), cx))
+            })
             .into_any_element();
         (status, recurrence, type_body)
+    }
+
+    /// 「其余 N 类合计」行（ui-shape §6.2）：可点展开其余类目；总数可核不抽样。
+    fn overflow_row(hidden: usize, cx: &mut Context<Self>) -> AnyElement {
+        let on_expand = cx.listener(|this, _: &MouseDownEvent, _, cx| {
+            this.type_rows_expanded = true;
+            cx.notify();
+        });
+        div()
+            .id("ledger-type-chart-overflow")
+            .test_support()
+            .cursor_pointer()
+            .text_size(px(11.5))
+            .text_color(cx.theme().muted_foreground)
+            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                on_expand(event, window, cx);
+            })
+            .child(format!("其余 {hidden} 类合计"))
+            .into_any_element()
     }
 
     fn charts_row_layout(
@@ -1025,43 +1158,30 @@ impl LedgerPage {
         let table = div()
             .id("ledger-table-wrap")
             .test_support()
+            .relative()
             .w_full()
             .h(table_wrap_height(snapshot.rows.cards.len()))
-            .child(DataTable::new(&self.table).small());
+            .child(DataTable::new(&self.table).small())
+            .child(width_recorder(&self.table_slot_width));
         let mut body = v_flex().w_full().min_h_0().child(table);
-        // 页大小控件挂在分页条左翼：多页与单页都在场（可调不依赖多页）。
-        let size_segment = self.page_size_segment(cx);
-        if let Some(footer) = pager_bar_with(
-            cx,
-            "ledger-table-pager",
-            &pager_state,
-            Some(size_segment),
-            on_page,
-        ) {
+        // 页大小下拉挂分页条右下簇（ui-shape §6.1）：多页与单页都在场（可调不依赖多页）。
+        let size_select = Some(self.page_size_select_element(cx));
+        if let Some(footer) =
+            pager_bar_with(cx, "ledger-table-pager", &pager_state, size_select, on_page)
+        {
             body = body.child(footer);
         }
         body.into_any_element()
     }
 
-    /// 页大小分段控件（ui-usage §9.2）：选项含默认 30；切换回第 1 页。
-    fn page_size_segment(&self, cx: &mut Context<Self>) -> AnyElement {
-        let selected = PAGE_SIZE_OPTIONS
-            .iter()
-            .position(|&size| size == self.page_size)
-            .unwrap_or(1);
-        let on_select = cx.listener(|this, index: &usize, _, cx| {
-            let Some(&size) = PAGE_SIZE_OPTIONS.get(*index) else {
-                return;
-            };
-            this.set_page_size(size, cx);
-        });
-        segmented(
-            "ledger-page-size-seg",
-            &PAGE_SIZE_LABELS,
-            selected,
-            on_select,
-        )
-        .into_any_element()
+    /// 页大小下拉（ui-shape §6.1 分页右下簇）：选项含默认 30；切换回第 1 页。
+    fn page_size_select_element(&self, _cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("ledger-page-size")
+            .test_support()
+            .w(px(PAGE_SIZE_SELECT_WIDTH))
+            .child(Select::new(&self.page_size_select).small())
+            .into_any_element()
     }
 
     fn filter_bar(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1157,9 +1277,10 @@ impl Render for LedgerPage {
             window.open_dialog(cx, move |_, window, cx| bug_dialog(&page, window, cx));
         }
         self.sync_type_combobox(window, cx);
+        self.sync_page_size_select(window, cx);
         let theme = cx.theme().clone();
         let stage = if let Some(snapshot) = self.snapshot.as_ref() {
-            let charts = self.bug_charts_row(snapshot, window, cx);
+            let charts = self.bug_charts_row(snapshot, cx);
             let card = self.bug_table_card(snapshot, cx);
             v_flex()
                 .id("ledger-main")
@@ -1168,6 +1289,7 @@ impl Render for LedgerPage {
                 .min_w_0()
                 .min_h_0()
                 .p(px(CARD_GAP))
+                .pt(px(CARD_GAP_TOP))
                 .gap(px(12.))
                 .child(charts)
                 .child(card)
@@ -1232,6 +1354,26 @@ fn new_type_combobox(
     (combobox, events)
 }
 
+/// 页大小下拉 state：Confirm 即生效（SelectEvent → set_page_size），默认选中 30。
+fn new_page_size_select(
+    window: &mut Window,
+    cx: &mut Context<LedgerPage>,
+) -> (Entity<PageSizeSelect>, Subscription) {
+    let select = cx.new(|cx| {
+        // 初始选中交给 sync_page_size_select 回填（渲染帧以 page_size 为准）。
+        SelectState::new(SearchableVec::new(page_size_items()), None, window, cx)
+    });
+    let events = cx.subscribe(
+        &select,
+        |page, _, event: &SelectEvent<SearchableVec<PageSizeItem>>, cx| {
+            if let SelectEvent::Confirm(Some(size)) = event {
+                page.set_page_size(*size, cx);
+            }
+        },
+    );
+    (select, events)
+}
+
 pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entity<LedgerPage> {
     let project_key = seed.project_key.clone().unwrap_or_default();
     let reader = Arc::clone(&cx.global::<StudioReaderHandle>().0);
@@ -1239,7 +1381,17 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> 
         cx.new(|cx| InputState::new(window, cx).placeholder("搜索摘要 / 描述 / 错误类型…"));
     cx.new(|cx| {
         let rail = seed.rail.clone();
-        let table = cx.new(|cx| TableState::new(BugTableDelegate { rows: Vec::new() }, window, cx));
+        let table_slot_width = Rc::new(Cell::new(0.0));
+        let table = cx.new(|cx| {
+            TableState::new(
+                BugTableDelegate {
+                    rows: Vec::new(),
+                    slot: Rc::clone(&table_slot_width),
+                },
+                window,
+                cx,
+            )
+        });
         let table_events = cx.subscribe(
             &table,
             |page, _, event: &TableEvent, cx: &mut Context<LedgerPage>| {
@@ -1283,6 +1435,7 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> 
             },
         );
         let (type_combobox, type_combobox_events) = new_type_combobox(window, cx);
+        let (page_size_select, page_size_select_events) = new_page_size_select(window, cx);
         let mut page = LedgerPage {
             project_key,
             rail,
@@ -1300,10 +1453,13 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> 
             detail_cache: new_detail_cache(),
             detail: None,
             pending_open: false,
-            bar_slot_width: Rc::new(Cell::new(0.0)),
+            table_slot_width,
+            type_rows_expanded: false,
             type_combobox,
             _type_combobox_events: type_combobox_events,
             type_items: Vec::new(),
+            page_size_select,
+            _page_size_select_events: page_size_select_events,
         };
         page.reload(cx);
         page

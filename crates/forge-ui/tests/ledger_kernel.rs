@@ -195,15 +195,15 @@ fn open_ledger_assembles_stats_and_list_exactly_once() {
         "复发链图两段：链上复发环（有前向边）计入复发段，链根与散张计入首发"
     );
 
-    let bars = type_bar_chart(&snapshot.stats, 1120.0);
-    assert_eq!(bars.shown.len() + bars.overflow, 22, "类型总数 22");
+    let bars = type_bar_chart(&snapshot.stats);
+    assert_eq!(bars.shown.len() + bars.overflow.len(), 22, "类型总数 22");
     assert_eq!(
         bars.shown.first(),
         Some(&("regression-recurrence".to_owned(), 4)),
         "计数降序，复发链类型（夹具单张 + 链 3 环）居首"
     );
-    assert_eq!(bars.overflow, 2, "1120 宽 ÷ 56 = 20 柱窗口，溢出 2 类");
-    assert_eq!(bars.palette.len(), bars.shown.len(), "调色板序号随窗口等长");
+    assert_eq!(bars.shown.len(), 10, "取计数前 10 类在图");
+    assert_eq!(bars.overflow.len(), 12, "其余 12 类归合计行");
 
     assert_eq!(snapshot.rows.total, 25, "全表 total 与夹具一致");
     let kernel_ids: Vec<String> = bugs_of(&env, FIX_PROJECT_KEY)

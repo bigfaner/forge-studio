@@ -3,12 +3,14 @@ use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::chart::{BarChart, PieChart};
 use gpui_kit::component::h_flex;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Bounds, Context, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Render, SharedString, Styled as _,
-    TestSupportExt as _, Window, canvas, div, px,
+    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, canvas, div, px,
+    relative,
 };
 
 use crate::common::graph;
@@ -214,6 +216,165 @@ impl DonutChart {
             on_select: self.on_select.clone(),
             pie_bounds: Rc::clone(&self.pie_bounds),
         }
+    }
+}
+
+/// 横向条形图一行（ui-shape §6.2）：左类目标签、右单色条形、行尾数值。
+/// 官方 BarChart 复用核销：其条形/标签在 plot 画布内部绘制，类目标签不是可查询
+/// 元素（走查需断言标签 bounds 互不相交）、「其余 N 类合计」行可点展开也无官方
+/// 对应机械——台账图落本组件，官方 BarChart 保留给 theme_components 展示面。
+#[derive(Clone, Debug)]
+pub struct TypeRow {
+    pub name: SharedString,
+    pub count: u32,
+}
+
+/// 标签列宽：类目名 11.5px 单行省略，超出进 tooltip。
+pub const TYPE_ROW_LABEL_WIDTH: f32 = 140.0;
+/// 行尾数值列最小宽（等宽数字，右对齐）。
+const TYPE_ROW_VALUE_MIN_W: f32 = 28.0;
+/// 条形高。
+const TYPE_ROW_BAR_H: f32 = 10.0;
+
+pub struct TypeRowChart {
+    id: SharedString,
+    rows: Vec<TypeRow>,
+    /// 选中的类型名集合：非空时未选中行压暗（opacity 0.35，与 DonutChart 同口径）。
+    selected: Option<BTreeSet<SharedString>>,
+    on_row_click: Option<OnIndex>,
+}
+
+impl std::fmt::Debug for TypeRowChart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TypeRowChart")
+            .field("id", &self.id)
+            .field("rows", &self.rows)
+            .finish_non_exhaustive()
+    }
+}
+
+impl TypeRowChart {
+    pub fn new(id: impl Into<SharedString>, rows: Vec<TypeRow>) -> Self {
+        Self {
+            id: id.into(),
+            rows,
+            selected: None,
+            on_row_click: None,
+        }
+    }
+
+    /// 选中的类型名集合：非空时未选中行压暗。
+    #[must_use]
+    pub fn selected(mut self, selected: Option<BTreeSet<SharedString>>) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    #[must_use]
+    pub fn on_row_click(
+        mut self,
+        on_row_click: impl Fn(usize, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_row_click = Some(Rc::new(on_row_click));
+        self
+    }
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "计数转 f32 占比，UI 规模小整数精度足够"
+)]
+impl Render for TypeRowChart {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let max = self
+            .rows
+            .iter()
+            .map(|row| row.count)
+            .max()
+            .unwrap_or(0)
+            .max(1);
+        let selected = self.selected.clone();
+        let on_row_click = self.on_row_click.clone();
+        let rows = self.rows.clone();
+        let chart_id = self.id.clone();
+        v_flex()
+            .id(ElementId::from(SharedString::from(format!(
+                "{chart_id}-rows"
+            ))))
+            .test_support()
+            .w_full()
+            .gap(px(2.))
+            .children(rows.into_iter().enumerate().map(|(index, row)| {
+                let id = ElementId::from(SharedString::from(format!("{chart_id}-{index}")));
+                let label_id =
+                    ElementId::from(SharedString::from(format!("{chart_id}-label-{index}")));
+                let value_id =
+                    ElementId::from(SharedString::from(format!("{chart_id}-value-{index}")));
+                let dim = selected
+                    .as_ref()
+                    .is_some_and(|names| !names.is_empty() && !names.contains(&row.name));
+                let share = row.count as f32 / max as f32;
+                let tooltip_text = SharedString::from(format!("{} ({})", row.name, row.count));
+                let count_text = row.count.to_string();
+                let mono = theme.mono_font_family.clone();
+                let row_name = row.name.clone();
+                let click_proxy = on_row_click.clone();
+                h_flex()
+                    .id(id)
+                    .test_support()
+                    .items_center()
+                    .gap(px(8.))
+                    .cursor_pointer()
+                    .when(dim, |row| row.opacity(0.35))
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        if let Some(on_row_click) = click_proxy.as_ref() {
+                            on_row_click(index, window, cx);
+                        }
+                    })
+                    .child(
+                        div()
+                            .id(label_id)
+                            .test_support()
+                            .w(px(TYPE_ROW_LABEL_WIDTH))
+                            .flex_shrink_0()
+                            .text_size(px(11.5))
+                            .text_color(theme.foreground)
+                            .text_ellipsis()
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(tooltip_text.clone()).build(window, cx)
+                            })
+                            .child(row_name.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(TYPE_ROW_BAR_H))
+                            .rounded(px(3.))
+                            .bg(theme.muted)
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(share))
+                                    .min_w(px(2.))
+                                    .rounded(px(3.))
+                                    .bg(theme.secondary),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id(value_id)
+                            .test_support()
+                            .min_w(px(TYPE_ROW_VALUE_MIN_W))
+                            .flex_shrink_0()
+                            .text_right()
+                            .font_family(mono)
+                            .text_size(px(11.5))
+                            .text_color(theme.muted_foreground)
+                            .child(count_text),
+                    )
+            }))
     }
 }
 

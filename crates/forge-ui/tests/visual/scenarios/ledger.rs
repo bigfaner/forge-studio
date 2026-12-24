@@ -13,13 +13,12 @@ use forge_project::service::{
     BugOutcome, BugService, ListBugsInput, RecordBugInput, ResolveBugInput, SessionContext,
 };
 use forge_ui::catalog;
-use forge_ui::common::charts::{BAND_AXIS_GAP, VALUE_AXIS_GUTTER};
 use forge_ui::common::dialogs::DIALOG_HEAD_GAP;
 use forge_ui::pages::PageId;
-use forge_ui::pages::project::ledger::{CARD_GAP, LedgerPage, TABLE_ROW_HEIGHT};
-use forge_ui::pages::project::ledger_filter::LedgerFilter;
+use forge_ui::pages::project::ledger::{CARD_GAP_TOP, LedgerPage, TABLE_ROW_HEIGHT};
+use forge_ui::pages::project::ledger_filter::{LedgerFilter, type_bar_chart};
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{App, Bounds, ElementId, InputEvent as _, Modifiers, MouseMoveEvent, Pixels, Point, SharedString, point, px};
+use gpui_kit::{App, Bounds, ElementId, InputEvent as _, Modifiers, MouseMoveEvent, Pixels, SharedString, point, px};
 
 use crate::scenarios::wire::fixtures;
 use crate::harness::{
@@ -30,7 +29,9 @@ use crate::scenarios::support::{
     text_under,
 };
 
-const TABLE_HEADERS: [&str; 5] = ["摘要", "状态", "错误类型", "复发", "登记时间"];
+const TABLE_HEADERS: [&str; 7] = [
+    "摘要", "状态", "错误类型", "触发方式", "修复方式", "复发", "登记时间",
+];
 
 struct WallClock;
 impl Clock for WallClock {
@@ -217,58 +218,36 @@ fn click_chart_point(target: &'static str, dx: f32, dy: f32) -> Step {
     }
 }
 
-/// 柱命中下标按产品侧同源口径复算：type_bar_chart 排序（计数降序、同名稳定）+ 窗口。
-fn bar_index_of(shown_count: usize, rows: &[(String, u64)], error_type: &str) -> usize {
-    rows.iter()
-        .take(shown_count)
-        .position(|(name, _)| name == error_type)
-        .unwrap_or_else(|| panic!("柱 {error_type} 应在窗口内：shown {shown_count}"))
-}
-
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "命中坐标取整截断，UI 规模精度足够"
-)]
-fn bar_hit_point(
-    studio: &forge_ui::Studio,
-    cx: &App,
-    window: &gpui_kit::Window,
-    error_type: &str,
-) -> Point<Pixels> {
+/// 行下标按产品侧同源口径复算（计数降序、同名稳定 + 前 10 窗口）。
+fn type_row_index(error_type: &str, studio: &forge_ui::Studio, cx: &App) -> usize {
     let page = ledger_view(studio, cx);
-    let mut rows: Vec<(String, u64)> = page.stats().map_or_else(Vec::new, |stats| {
-        stats
-            .by_error_type
-            .iter()
-            .map(|row| (row.error_type.clone(), row.total))
-            .collect()
-    });
-    rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    let plot = window.find(eid("ledger-type-chart-plot-area")).bounds();
-    let (shown, _) = forge_ui::common::graph::bar_window(plot.size.width.as_f32(), rows.len());
-    let index = bar_index_of(shown, &rows, error_type);
-    let step = (plot.size.width.as_f32() - VALUE_AXIS_GUTTER) / shown as f32;
-    let x = plot.origin.x.as_f32() + VALUE_AXIS_GUTTER + step * (index as f32 + 0.5);
-    let y = plot.origin.y.as_f32() + (plot.size.height.as_f32() - BAND_AXIS_GAP) * 0.5;
-    point(px(x), px(y))
+    let stats = page.stats().expect("台账已装载");
+    type_bar_chart(stats)
+        .shown
+        .iter()
+        .position(|(name, _)| name == error_type)
+        .unwrap_or_else(|| panic!("行 {error_type} 应在前 10 窗口内"))
 }
 
-fn click_bar(error_type: &'static str) -> Step {
+fn click_type_row(error_type: &'static str) -> Step {
     Step::Act {
-        describe: "点击错误类型柱",
+        describe: "点击错误类型行",
         action: Box::new(move |studio, window, cx| {
-            let at = Anchor::At(bar_hit_point(studio.read(cx), cx, window, error_type));
+            let index = type_row_index(error_type, studio.read(cx), cx);
+            let row = window.find(eid(format!("ledger-type-chart-{index}")));
+            let at = Anchor::At(row.bounds().center());
             crate::harness::click(window, &at, cx);
         }),
     }
 }
 
-/// 悬停指定类型的柱（tooltip 取证：tooltip 文案带百分比，PNG 目检）。
-fn hover_bar(error_type: &'static str) -> Step {
+fn hover_type_label(error_type: &'static str) -> Step {
     Step::Act {
-        describe: "悬停错误类型柱",
+        describe: "悬停错误类型行标签",
         action: Box::new(move |studio, window, cx| {
-            let position = bar_hit_point(studio.read(cx), cx, window, error_type);
+            let index = type_row_index(error_type, studio.read(cx), cx);
+            let label = window.find(eid(format!("ledger-type-chart-label-{index}")));
+            let position = label.bounds().center();
             window.dispatch_event(
                 MouseMoveEvent {
                     position,
@@ -279,6 +258,124 @@ fn hover_bar(error_type: &'static str) -> Step {
                 cx,
             );
         }),
+    }
+}
+
+/// 标签 bounds 两两不相交：横向行布局按行排布，断言几何不相交。
+/// 展开至 22 行后图表行整体超出视口（壳滚动），只断言在场与几何，不逐行断言可见。
+fn expect_labels_no_overlap(window: &gpui_kit::Window, prefix: &str, count: usize) {
+    let mut labels: Vec<(usize, Bounds<Pixels>)> = Vec::new();
+    for index in 0..count {
+        let label = eid(SharedString::from(format!("{prefix}-label-{index}")));
+        let snapshot = window
+            .try_find(label)
+            .unwrap_or_else(|| panic!("{prefix} 标签第 {index} 行应在场"));
+        labels.push((index, snapshot.bounds()));
+    }
+    for (left, right) in labels.iter().zip(labels.iter().skip(1)) {
+        let overlap_x = left.1.right() > right.1.left() && right.1.right() > left.1.left();
+        let overlap_y = left.1.bottom() > right.1.top() && right.1.bottom() > left.1.top();
+        assert!(
+            !(overlap_x && overlap_y),
+            "{prefix} 标签 {} 与 {} bounds 相交：{:?} vs {:?}",
+            left.0,
+            right.0,
+            left.1,
+            right.1
+        );
+    }
+}
+
+/// 条形单色取样：任取两行条形填充像素颜色一致。
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "像素坐标换算取整截断，UI 规模精度足够"
+)]
+fn bars_single_color_evidence() -> Step {
+    sample_when("条形单色：首行与第 4 行填充同色", |window, _cx| {
+        let (Some(first), Some(fourth)) = (
+            window.try_find(eid("ledger-type-chart-0")),
+            window.try_find(eid("ledger-type-chart-3")),
+        ) else {
+            return false;
+        };
+        if !first.visible() || !fourth.visible() {
+            return false;
+        }
+        let image = window
+            .render_to_image()
+            .expect("条形单色取证渲染失败");
+        let scale = image.width() as f32 / window.viewport_size().width.as_f32();
+        let sample = |bounds: Bounds<Pixels>| {
+            // 标签列宽 140 + gap 8，向右偏 30px 落在条形填充段内。
+            let x = ((bounds.left().as_f32() + 178.0) * scale) as u32;
+            let y = (bounds.center().y.as_f32() * scale) as u32;
+            image.get_pixel(x.min(image.width() - 1), y.min(image.height() - 1)).0
+        };
+        sample(first.bounds()) == sample(fourth.bounds())
+    })
+}
+
+thread_local! {
+    static TOOLTIP_PROBE: std::cell::RefCell<Option<TooltipProbe>> =
+        const { std::cell::RefCell::new(None) };
+    static TOOLTIP_VALUE_INDEX: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn baseline_value_index() -> usize {
+    TOOLTIP_VALUE_INDEX.get()
+}
+
+/// tooltip 取证基线：整帧校验和（tooltip 出现必改变全帧）+ 数值单元格采样网格（不被覆盖）。
+#[derive(Clone)]
+struct TooltipProbe {
+    frame_checksum: u64,
+    value_grid: Vec<[u8; 4]>,
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "像素坐标换算取整截断，UI 规模精度足够"
+)]
+fn tooltip_probe_capture(
+    window: &gpui_kit::Window,
+    value_bounds: Bounds<Pixels>,
+) -> TooltipProbe {
+    let image = window.render_to_image().expect("取证渲染失败");
+    let scale = image.width() as f32 / window.viewport_size().width.as_f32();
+    let pixel = |x: f32, y: f32| -> [u8; 4] {
+        let px = (x * scale) as u32;
+        let py = (y * scale) as u32;
+        image.get_pixel(px.min(image.width() - 1), py.min(image.height() - 1)).0
+    };
+    let mut checksum = 0u64;
+    let mut y = 0u32;
+    while y < image.height() {
+        let mut x = 0u32;
+        while x < image.width() {
+            checksum = checksum
+                .wrapping_mul(31)
+                .wrapping_add(u64::from(u32::from_ne_bytes(image.get_pixel(x, y).0)));
+            x += 7;
+        }
+        y += 7;
+    }
+    let grid: Vec<[u8; 4]> = [(0.25, 0.25), (0.5, 0.5), (0.75, 0.75)]
+        .into_iter()
+        .map(|(fx, fy)| {
+            pixel(
+                value_bounds.left().as_f32() + value_bounds.size.width.as_f32() * fx,
+                value_bounds.top().as_f32() + value_bounds.size.height.as_f32() * fy,
+            )
+        })
+        .collect();
+    TooltipProbe {
+        frame_checksum: checksum,
+        value_grid: grid,
     }
 }
 
@@ -479,11 +576,18 @@ fn charts_scenario() -> Scenario {
         Step::ExpectState(Box::new(|_, window, _| {
             let stage = window.find(eid("ledger-main")).bounds();
             let card = window.find(eid("chart-status-card")).bounds();
-            let expected_top = stage.origin.y + px(CARD_GAP);
+            let gap = card.origin.y - stage.origin.y;
             assert!(
-                (card.origin.y - expected_top).abs() <= px(1.),
-                "图表卡 top 应 == 内容区 top + CARD_GAP({CARD_GAP})：card {:?} expected {expected_top:?}",
-                card.origin.y
+                gap <= px(CARD_GAP_TOP),
+                "统计卡应贴内容区顶：top 差 {gap:?} 应 ≤ 常规内边距 {CARD_GAP_TOP}"
+            );
+            // 一行三卡（方案 B）：三张卡同一行（top 齐平）。
+            let recurrence = window.find(eid("chart-recurrence-card")).bounds();
+            let types = window.find(eid("chart-types-card")).bounds();
+            assert!(
+                (card.origin.y - recurrence.origin.y).abs() <= px(1.)
+                    && (card.origin.y - types.origin.y).abs() <= px(1.),
+                "统计卡应保持一行三卡：tops {card:?} {recurrence:?} {types:?}"
             );
         })),
         Step::Snapshot("ledger-charts"),
@@ -497,30 +601,34 @@ fn overflow_scenario() -> Scenario {
         action: Box::new(|_, _, _| build_overflow_fixture()),
     }];
     steps.extend(nav_to_ledger());
-    steps.push(settle_stable("柱图按实测容器宽收敛", "ledger-type-chart-overflow"));
+    steps.push(settle_stable("类型条形图按前 10 行收敛", "ledger-type-chart-rows"));
     steps.push(Step::ExpectState(Box::new(|studio, window, cx| {
         let page = page_of(studio, PageId::Ledger)
             .downcast::<LedgerPage>()
             .expect("台账页视图类型不符");
         let stats = page.read(cx).stats().expect("台账已装载");
         let total = stats.by_error_type.len();
-        let plot = window.find(eid("ledger-type-chart-plot-area")).bounds();
-        // 条数窗口走 graph 正本函数，断言口径与产品侧同源。
-        let (shown, hidden) = forge_ui::common::graph::bar_window(plot.size.width.as_f32(), total);
-        assert!(
-            hidden > 0 && shown < 20,
-            "22 类夹具应产生溢出：total {total} shown {shown} hidden {hidden}"
-        );
+        assert_eq!(total, 22, "夹具应 22 类：{total}");
+        // 前 10 行 + 「其余 12 类合计」行在场（方案 B：不倾斜不抽样，总数可核）。
+        expect_labels_no_overlap(window, "ledger-type-chart", 10);
         let overflow = window.find("ledger-type-chart-overflow");
         assert!(
-            overflow.visible()
-                && overflow.bounds().origin.y >= plot.origin.y + plot.size.height,
-            "溢出文案应在柱图下方在场可见"
+            overflow.visible(),
+            "「其余 N 类合计」行应在场可见"
         );
-        // 溢出文案文本（另有 n 类未显示，可在下方筛选查看）由 PNG 截图目检取证；
-        // n 的数值口径已由 stats 总数与实测容器宽在本断言独立复算（公式+上限 20）。
+        // 溢出文案文本（其余 12 类合计）由 PNG 截图目检取证；类目计数已由 stats 独立复算。
         expect_legends(window, "ledger-donut-status", 4);
         expect_legends(window, "ledger-donut-recurrence", 2);
+    })));
+    steps.push(bars_single_color_evidence());
+    steps.push(click("展开其余类目", id("ledger-type-chart-overflow")));
+    steps.push(settle_stable("展开后全部 22 行渲染", "ledger-type-chart-rows"));
+    steps.push(Step::ExpectState(Box::new(|_, window, _| {
+        expect_labels_no_overlap(window, "ledger-type-chart", 22);
+        assert!(
+            window.try_find(eid("ledger-type-chart-overflow")).is_none(),
+            "展开后「其余 N 类合计」行应退场"
+        );
     })));
     steps.push(Step::Snapshot("ledger-chart-overflow"));
     scenario_at(WALKTHROUGH_SIZE, "ledger-chart-overflow", steps)
@@ -622,8 +730,8 @@ fn click_row(row_ix: usize) -> Step {
     }
 }
 
-/// 全表第 1 页（ui-usage §9）：表头列集合恰五列（无编号列）、每页默认 30、未闭环在前、
-/// 行点击置 dialog target、筛选无命中给「清除筛选」一键回全量；悬停摘要单元格对 tooltip 全文取证。
+/// 全表第 1 页（ui-shape §6.1）：七列表头、每页默认 30、未闭环在前、行点击开详情、
+/// 筛选无命中一键回全量；悬停摘要单元格对 tooltip 全文取证。
 #[expect(
     clippy::too_many_lines,
     reason = "表体 + 弹窗 + 筛选三段编排同场景走完，拆分会散落顺序语义"
@@ -646,7 +754,7 @@ fn table_p1_scenario() -> Scenario {
             let ids = page.row_ids();
             assert_eq!(ids.len(), 30, "每页默认拉取 30 行");
             assert_eq!(ids, expected_page(&expected, 1, 30), "第 1 页 = 内核 active 窗口（未闭环在前）");
-            assert_eq!(page.table_headers(cx), TABLE_HEADERS, "表头列集合恰五列（无编号列）");
+            assert_eq!(page.table_headers(cx), TABLE_HEADERS, "表头列集合恰七列（含触发/修复）");
         })),
         Step::ExpectState(Box::new(|_, window, _| {
             let height = window
@@ -660,6 +768,16 @@ fn table_p1_scenario() -> Scenario {
                 "表体高 = 表头 + 行集，封顶 460（每页 30 触顶）：实测 {height}"
             );
         })),
+        Step::ExpectState(Box::new(|_, window, _| {
+            // 表格铺满卡内容宽：表体与筛选条（同卡兄弟行）左右缘对齐。
+            let wrap = window.find(eid("ledger-table-wrap")).bounds();
+            let bar = window.find(eid("ledger-filter-bar")).bounds();
+            assert!(
+                (wrap.left() - bar.left()).abs() <= px(2.)
+                    && (wrap.right() - bar.right()).abs() <= px(2.),
+                "表体应铺满卡内容宽：wrap {wrap:?} vs filter-bar {bar:?}"
+            );
+        })),
         Step::ExpectState(Box::new(|studio, window, cx| {
             // 显示词表抽查（台账面）：登记时间列为本地短格式，不含 ISO 原始串标记；
             // 摘要列行首为摘要文本，不含整串 uuid。
@@ -668,7 +786,7 @@ fn table_p1_scenario() -> Scenario {
                 .first()
                 .cloned()
                 .expect("第 1 页应有行集");
-            let time_text = text_under(window, "ledger-bug-cell-0-4");
+            let time_text = text_under(window, "ledger-bug-cell-0-6");
             assert_eq!(
                 time_text.len(),
                 16,
@@ -797,8 +915,12 @@ fn table_p2_scenario() -> Scenario {
     scenario_at(WALKTHROUGH_SIZE, "ledger-table-p2", steps)
 }
 
-/// 页大小（ui-usage §9）：默认每页 30；切换页大小行数随之且回第 1 页；末页表体
+/// 页大小（ui-shape §6.1）：默认每页 30；下拉切换页大小行数随之且回第 1 页；末页表体
 /// 高度随行数收敛，不留大面积空白。
+#[expect(
+    clippy::too_many_lines,
+    reason = "分页簇断言与页大小切换编排同场景走完，拆分会散落顺序语义"
+)]
 fn table_pagesize_scenario() -> Scenario {
     let mut steps = vec![build_table_fixture()];
     steps.extend(nav_to_ledger());
@@ -806,6 +928,22 @@ fn table_pagesize_scenario() -> Scenario {
     steps.extend([
         settle_table_loaded(),
         settle_pager_visible(),
+        Step::ExpectState(Box::new(|_, window, _| {
+            // 分页右下收拢：页大小下拉与页码紧凑相邻（间距 < 常规 8），簇贴右缘。
+            let bar = window.find(eid("ledger-table-pager-bar")).bounds();
+            let cluster = window.find(eid("ledger-table-pager-cluster")).bounds();
+            let size = window.find(eid("ledger-page-size")).bounds();
+            let label = window.find(eid("ledger-table-pager-label")).bounds();
+            let gap = label.left() - size.right();
+            assert!(
+                gap > px(0.) && gap < px(8.),
+                "页大小与页码应紧凑相邻（< 常规间距 8）：gap {gap:?}"
+            );
+            assert!(
+                (bar.right() - cluster.right()).abs() <= px(16.),
+                "分页簇应贴右下缘：bar {bar:?} cluster {cluster:?}"
+            );
+        })),
         Step::ExpectState(Box::new(|studio, _, cx| {
             let page = ledger_view(studio, cx);
             let total = page.total().expect("台账已装载");
@@ -813,7 +951,15 @@ fn table_pagesize_scenario() -> Scenario {
             assert_eq!(page.page_size(), 30, "页大小默认 30");
             assert_eq!(page.row_ids().len(), 30, "首屏行数 == 30");
         })),
-        click("切页大小为每页 10", segment("ledger-page-size-seg", 0)),
+        Step::Act {
+            describe: "打开页大小下拉并选「每页 10」",
+            action: Box::new(|_, window, cx| {
+                let at = Anchor::At(window.find(eid("ledger-page-size")).bounds().center());
+                crate::harness::click(window, &at, cx);
+            }),
+        },
+        Step::Keystrokes { text: "up" },
+        Step::Keystrokes { text: "enter" },
         reload_page(),
         page_window_settled("页大小切到 10：行数随之且回第 1 页", |page, expected| {
             page.page_size() == 10
@@ -863,7 +1009,16 @@ fn table_pagesize_scenario() -> Scenario {
                 "末页表体不应留大面积空白：rows {rows} height {height}"
             );
         })),
-        click("切页大小为每页 50", segment("ledger-page-size-seg", 2)),
+        Step::Act {
+            describe: "打开页大小下拉并选「每页 50」",
+            action: Box::new(|_, window, cx| {
+                let at = Anchor::At(window.find(eid("ledger-page-size")).bounds().center());
+                crate::harness::click(window, &at, cx);
+            }),
+        },
+        Step::Keystrokes { text: "down" },
+        Step::Keystrokes { text: "down" },
+        Step::Keystrokes { text: "enter" },
         reload_page(),
         page_window_settled("页大小切到 50：行数随之且回第 1 页", |page, expected| {
             page.page_size() == 50
@@ -1043,7 +1198,9 @@ fn click_bug_row(summary: &'static str) -> Step {
                 .position(|candidate| candidate == &bug_id)
                 .unwrap_or_else(|| panic!("目标行应在当前页：{bug_id}"));
             let row = window.find(eid(format!("ledger-bug-row-{ix}")));
-            let at = Anchor::At(row.bounds().center());
+            // 摘要列内偏移点击：行中央可能落在带 tooltip 触发器的单元格上，事件被吞。
+            let bounds = row.bounds();
+            let at = Anchor::At(point(bounds.left() + px(60.0), bounds.center().y));
             crate::harness::click(window, &at, cx);
         }),
     }
@@ -1371,8 +1528,8 @@ fn chart_filtered_scenario() -> Scenario {
         }),
         click("复发图例（再点取消）", id("ledger-donut-recurrence-legend-0")),
         settle_filter("再点复发图例取消复发筛选", |filter| !filter.recurrence_only),
-        click_bar("clippy"),
-        settle_filter("点柱 → clippy 加入类型多选且回第 1 页", |filter| {
+        click_type_row("clippy"),
+        settle_filter("点行 → clippy 加入类型多选且回第 1 页", |filter| {
             filter.error_types == std::collections::BTreeSet::from(["clippy".to_owned()])
                 && filter.page == 1
         }),
@@ -1380,13 +1537,44 @@ fn chart_filtered_scenario() -> Scenario {
             assert_eq!(
                 ledger_view(studio, cx).selected_error_types(cx),
                 vec!["clippy".to_owned()],
-                "柱点击应与类型多选选中值双向同步"
+                "行点击应与类型多选选中值双向同步"
             );
         })),
-        hover_bar("clippy"),
+        Step::ExpectState(Box::new(|studio, window, cx| {
+            // tooltip 取证基线：悬停前行（整帧校验和 + 数值单元格采样网格）。
+            let index = type_row_index("clippy", studio, cx);
+            TOOLTIP_VALUE_INDEX.set(index);
+            let value = window
+                .find(eid(format!("ledger-type-chart-value-{index}")))
+                .bounds();
+            TOOLTIP_PROBE.with(|probe| {
+                *probe.borrow_mut() = Some(tooltip_probe_capture(window, value));
+            });
+        })),
+        hover_type_label("clippy"),
+        sample_when("tooltip 已绘制且数值单元格未被覆盖", |window, _cx| {
+            // tooltip 不遮挡数值：tooltip 已绘制（整帧像素变化）
+            // 且数值单元格采样网格与悬停前一致。官方 managed tooltip 有显示延迟且不注册
+            // 可查询元素，vendor 同以像素判定在场，故在轮询窗口内同时判两件事。
+            let Some(baseline) = TOOLTIP_PROBE.with(|probe| probe.borrow().clone()) else {
+                return false;
+            };
+            let Some(value) = window
+                .try_find(eid(format!(
+                    "ledger-type-chart-value-{}",
+                    baseline_value_index()
+                )))
+                .map(|snapshot| snapshot.bounds())
+            else {
+                return false;
+            };
+            let after = tooltip_probe_capture(window, value);
+            after.frame_checksum != baseline.frame_checksum
+                && after.value_grid == baseline.value_grid
+        }),
         Step::Snapshot("ledger-chart-filtered"),
-        click_bar("clippy"),
-        settle_filter("再点柱 → clippy 移出类型多选", |filter| {
+        click_type_row("clippy"),
+        settle_filter("再点行 → clippy 移出类型多选", |filter| {
             filter.error_types.is_empty()
         }),
     ]);
