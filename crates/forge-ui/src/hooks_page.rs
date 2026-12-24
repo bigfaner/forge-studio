@@ -1555,18 +1555,13 @@ mod tests {
         let project = hook_view_of("project.json", |_| Err("hooks.json 无法读取".to_string()));
         let cards = hooks_agents(MergeInput::Effective, &[user], Some(&[project]));
         let codex = &cards[0];
-        assert!(
-            codex.entries.iter().all(|entry| entry.installed.is_err()),
-            "读失败按 Unknown（已装对待）取项目级那份，保留不可用读数"
-        );
-        assert_eq!(
-            codex.entries[0]
-                .installed
-                .as_ref()
-                .err()
-                .map(String::as_str),
-            Some("hooks.json 无法读取")
-        );
+        for entry in &codex.entries {
+            assert_eq!(
+                entry.installed.as_ref().err().map(String::as_str),
+                Some("hooks.json 无法读取"),
+                "读失败按 Unknown（已装对待）取项目级那份，保留不可用读数"
+            );
+        }
     }
 
     #[test]

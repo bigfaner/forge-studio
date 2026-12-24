@@ -3184,7 +3184,7 @@ mod tests {
             |page| FullPageProbe { page: page.clone() },
         );
         assert!(
-            toolbar_contains(window, "scope-bar", cx),
+            toolbar_contains(window, "scope-bar-wrap", cx),
             "页头应出现三段查看口径开关"
         );
         assert!(

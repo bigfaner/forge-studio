@@ -101,7 +101,7 @@ pub fn scope_bar(
         .gap(px(2.))
         .child(
             div()
-                .id("scope-bar")
+                .id("scope-bar-wrap")
                 .test_support()
                 .when(!has_project, |wrap| {
                     wrap.tooltip(|window, cx| Tooltip::new(SCOPE_PROJECT_HINT).build(window, cx))

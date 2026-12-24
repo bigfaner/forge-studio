@@ -8,7 +8,6 @@ use chrono::Utc;
 use forge_infra::ports::Clock;
 use forge_ui::common::widgets::SCOPE_PROJECT_HINT;
 use forge_ui::pages::{PageId, ViewScope};
-use gpui_kit::base::test_support::TextSnapshot;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{ElementId, Window};
 
@@ -28,16 +27,13 @@ const SCOPE_PAGES: [PageId; 5] = [
     PageId::Integration,
 ];
 
-/// 只认开关子树内绘制的文本，不被侧栏 / 弹层同名片文误中。
-fn scope_bar_painted_text(window: &Window, expected: &str) -> Option<TextSnapshot> {
-    gpui_kit::base::test_support::texts(window).into_iter().find(|text| {
-        text.visible()
-            && text.text() == expected
-            && text
-                .path()
-                .iter()
-                .any(|id| id.to_string().contains("scope-bar"))
-    })
+/// 段下项目名小字在场且可见（该行仅在「生效/项目级 + 有项目名」时渲染）。
+/// 不走 `texts()`：静态文本命中 GPUI 绘制缓存时不重绘、不进记录，
+/// 文本内容由 Snapshot 截图目视核验。
+fn scope_sublabel_visible(window: &Window) -> Option<bool> {
+    window
+        .try_find(ElementId::from("scope-bar-sublabel"))
+        .map(|el| el.visible())
 }
 
 /// 清场后预置夹具项目（共享隔离根会留有前序任务项目行；本模块末位，清行不伤前序）。
@@ -56,22 +52,19 @@ fn seed_project_fixture() -> Step {
     }
 }
 
-/// 单页默认态断言：开关在场、壳口径生效、段下项目名小字在场。
 fn expect_scope_bar_default(snapshot: &'static str) -> Vec<Step> {
     vec![
         Step::ExpectState(Box::new(|studio, window, _| {
             assert_eq!(studio.view_scope(), ViewScope::Effective, "默认口径为生效");
             let bar = window
-                .try_find(ElementId::from("scope-bar"))
+                .try_find(ElementId::from("scope-bar-wrap"))
                 .map(|el| el.visible());
             assert_eq!(bar, Some(true), "页头应有三段查看口径开关");
             // 三段在场且可点由后续段点击证明；默认选中「生效」由壳口径断言。
-            let painted = scope_bar_painted_text(window, PROJ_TITLE)
-                .map(|text| text.text().to_owned());
             assert_eq!(
-                painted.as_deref(),
-                Some(PROJ_TITLE),
-                "生效口径且已选项目时，段下应以小字显示当前项目名"
+                scope_sublabel_visible(window),
+                Some(true),
+                "生效口径且已选项目时，段下应显示当前项目名小字"
             );
         })),
         Step::Snapshot(snapshot),
@@ -98,7 +91,7 @@ fn scroll_invariance_steps() -> Vec<Step> {
             action: Box::new(move |_, window, _| {
                 capture.set(
                     window
-                        .find(ElementId::from("scope-bar"))
+                        .find(ElementId::from("scope-bar-wrap"))
                         .bounds()
                         .origin
                         .y
@@ -109,7 +102,7 @@ fn scroll_invariance_steps() -> Vec<Step> {
         scroll_list("skill-list"),
         Step::ExpectState(Box::new(move |_, window, _| {
             let after = window
-                .find(ElementId::from("scope-bar"))
+                .find(ElementId::from("scope-bar-wrap"))
                 .bounds()
                 .origin
                 .y
@@ -146,12 +139,10 @@ fn switch_scope_steps() -> Vec<Step> {
             studio.view_scope() == ViewScope::Project
         }),
         Step::ExpectState(Box::new(|_, window, _| {
-            let painted = scope_bar_painted_text(window, PROJ_TITLE)
-                .map(|text| text.text().to_owned());
             assert_eq!(
-                painted.as_deref(),
-                Some(PROJ_TITLE),
-                "项目级口径且已选项目时，段下应以小字显示当前项目名"
+                scope_sublabel_visible(window),
+                Some(true),
+                "项目级口径且已选项目时，段下应显示当前项目名小字"
             );
         })),
         Step::Snapshot("scope-bar-project-sublabel"),
@@ -167,11 +158,9 @@ fn cross_page_steps() -> Vec<Step> {
             ViewScope::Project,
             "切页后壳口径应与技能页一致（项目级）"
         );
-        let painted = scope_bar_painted_text(window, PROJ_TITLE)
-            .map(|text| text.text().to_owned());
         assert_eq!(
-            painted.as_deref(),
-            Some(PROJ_TITLE),
+            scope_sublabel_visible(window),
+            Some(true),
             "专家页项目级口径段下应显示项目名小字"
         );
     })));
@@ -179,7 +168,6 @@ fn cross_page_steps() -> Vec<Step> {
     steps
 }
 
-/// 有项目场景：五页默认态 + 固定页头 + 口径切换 + 跨页一致。
 fn with_project_scenario() -> Scenario {
     let mut steps = vec![
         seed_project_fixture(),
@@ -224,7 +212,7 @@ fn no_project_scenario() -> Scenario {
                     "前置：项目清单空，当前项目名投影应无行可取"
                 );
                 let bar = window
-                    .try_find(ElementId::from("scope-bar"))
+                    .try_find(ElementId::from("scope-bar-wrap"))
                     .map(|el| el.visible());
                 assert_eq!(bar, Some(true), "无项目时三段开关仍在场");
                 let sublabel = window
@@ -243,7 +231,7 @@ fn no_project_scenario() -> Scenario {
             })),
             Step::Hover {
                 control: "三段开关（无项目）",
-                at: id("scope-bar"),
+                at: id("scope-bar-wrap"),
             },
             // tooltip 进不了元素树（settle 超时实测）；改读驱动提示的状态属性 + 快照目视。
             Step::ExpectState(Box::new(|studio, window, _| {

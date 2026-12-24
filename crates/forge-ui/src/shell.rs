@@ -324,8 +324,7 @@ impl Studio {
         self.view_scope = ViewScope::Effective;
         self.views.clear();
         self.nav_stack.clear();
-        self.pending_seed = None;
-        self.current = PAGES[0].meta.id;
+        self.goto_page(PAGES[0].meta.id, None, None);
         self.reload_counts(cx);
     }
 
@@ -342,10 +341,9 @@ impl Studio {
     pub fn jump_for_toast(&mut self, project_key: &str, page: PageId, cx: &mut Context<Self>) {
         self.project_key = Some(project_key.to_owned());
         self.view_scope = ViewScope::Project;
-        self.current = page;
         self.views.clear();
         self.nav_stack.clear();
-        self.pending_seed = None;
+        self.goto_page(page, None, None);
         self.reload_counts(cx);
         cx.notify();
     }
@@ -427,8 +425,16 @@ impl Studio {
     /// 图标栏点击的同义入口：切换当前页（不记导航栈）。
     /// 顶级导航跳转清栈：面包屑只反映当前页，不残留上一页路径。
     pub fn open_page(&mut self, page: PageId) {
-        self.current = page;
         self.nav_stack.clear();
+        self.goto_page(page, None, None);
+    }
+
+    /// 切页统一出口：所有改 `current` 的入口都经此落笔， park 同页 seed。
+    /// Root cause: open_page 等入口只改 current 不 park seed，能力页首访
+    /// 经 view() 以 `PageSeed::default()` 挂载，页面与壳状态分叉。
+    fn goto_page(&mut self, page: PageId, nav: Option<NavTarget>, selection: Option<String>) {
+        self.current = page;
+        self.pending_seed = Some((page, self.current_seed(nav, selection)));
     }
 
     /// 当前项目行（项目清单投影）。
@@ -459,8 +465,7 @@ impl Studio {
             Some(pos) => self.nav_stack.truncate(pos + 1),
             None => self.nav_stack.push(target.clone()),
         }
-        self.current = page;
-        self.pending_seed = Some((page, self.current_seed(Some(target), selection)));
+        self.goto_page(page, Some(target), selection);
     }
 
     fn view(&mut self, page: PageId, window: &mut Window, cx: &mut Context<Self>) -> AnyView {
@@ -648,15 +653,13 @@ impl Studio {
     pub fn jump_back(&mut self, depth: usize, cx: &mut Context<Self>) {
         if depth == 0 || depth > self.nav_stack.len() {
             self.nav_stack.clear();
-            self.current = PAGES[0].meta.id;
-            self.pending_seed = None;
+            self.goto_page(PAGES[0].meta.id, None, None);
             cx.notify();
             return;
         }
         let target = self.nav_stack[depth - 1].clone();
         self.nav_stack.truncate(depth);
-        self.current = page_of_nav(&target);
-        self.pending_seed = Some((self.current, self.current_seed(Some(target), None)));
+        self.goto_page(page_of_nav(&target), Some(target), None);
         cx.notify();
     }
 
@@ -1502,6 +1505,36 @@ mod tests {
     }
 
     #[test]
+    fn open_page_parks_seed_with_current_shell_state() {
+        let mut studio = studio();
+        studio.project_key = Some("proj-a".into());
+        studio.projects = vec![ProjectRow {
+            key: "proj-a".to_owned(),
+            title: "项目甲".to_owned(),
+            path: "Z:\\proj-a".to_owned(),
+            pending: 0,
+            bugs: 0,
+            running: 0,
+        }];
+        studio.view_scope = ViewScope::Project;
+        studio.open_page(PageId::Skills);
+        let (page, seed) = studio
+            .pending_seed
+            .as_ref()
+            .expect("切页必 park seed：首访挂载不得落 PageSeed::default()");
+        assert_eq!(*page, PageId::Skills);
+        assert_eq!(seed.project_key.as_deref(), Some("proj-a"));
+        assert_eq!(seed.project_name.as_deref(), Some("项目甲"));
+        assert_eq!(
+            seed.project_root.as_deref(),
+            Some(Path::new("Z:\\proj-a")),
+            "项目根随壳选中项目下发"
+        );
+        assert_eq!(seed.view_scope, ViewScope::Project);
+        assert_eq!(seed.nav, None, "侧栏/图标栏切页不带导航目标");
+    }
+
+    #[test]
     fn dragging_below_collapse_threshold_collapses_to_icon_width() {
         let layout = apply_sidebar_width(SIDEBAR_MIN_WIDTH - 0.1);
         assert_eq!(
@@ -1811,6 +1844,85 @@ mod tests {
                 .page_view(PageId::Ledger)
                 .expect("下帧按新口径重挂当前页");
             assert_eq!(studio.pending_seed, None, "parked seed 已被重挂消费");
+        });
+        let _ = window;
+    }
+
+    #[gpui_kit::test]
+    fn switch_entries_all_park_seed_for_their_target_page(cx: &mut gpui_kit::TestAppContext) {
+        let calls = Arc::new(AtomicU64::new(0));
+        let (window, studio) = open_studio(cx, counting_loader(&calls));
+        cx.run_until_parked();
+
+        studio.update(cx, |studio, _| {
+            studio.navigate(NavTarget::Ledger, None);
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+        })
+        .expect("渲染失败");
+        studio.update(cx, |studio, _| {
+            studio
+                .page_view(PageId::Ledger)
+                .expect("台账页已挂载，制造待重置的旧视图");
+        });
+
+        // 路径一：面包屑回概览（jump_back(0)）。
+        studio.update(cx, |studio, cx| {
+            studio.jump_back(0, cx);
+            let (page, seed) = studio
+                .pending_seed
+                .as_ref()
+                .expect("jump_back 回概览也必 park seed");
+            assert_eq!(*page, PageId::Overview);
+            assert_eq!(seed.nav, None);
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+        })
+        .expect("渲染失败");
+        studio.update(cx, |studio, _| {
+            assert_eq!(studio.pending_seed, None, "概览 seed 被挂载消费");
+        });
+
+        // 路径二：项目切换（switch_project → 回概览）。
+        studio.update(cx, |studio, cx| {
+            studio.switch_project("proj-b", cx);
+            let (page, seed) = studio
+                .pending_seed
+                .as_ref()
+                .expect("项目切换重建必 park 概览 seed");
+            assert_eq!(*page, PageId::Overview);
+            assert_eq!(seed.project_key.as_deref(), Some("proj-b"));
+            assert_eq!(seed.view_scope, ViewScope::Effective);
+        });
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+        })
+        .expect("渲染失败");
+        studio.update(cx, |studio, _| {
+            assert_eq!(studio.pending_seed, None, "概览 seed 被挂载消费");
+        });
+
+        // 路径三：toast 跳转（jump_for_toast → 落发起页）。
+        studio.update(cx, |studio, cx| {
+            studio.jump_for_toast("proj-a", PageId::Hooks, cx);
+            let (page, seed) = studio
+                .pending_seed
+                .as_ref()
+                .expect("toast 跳转落页必 park seed");
+            assert_eq!(*page, PageId::Hooks);
+            assert_eq!(seed.project_key.as_deref(), Some("proj-a"));
+            assert_eq!(seed.view_scope, ViewScope::Project);
+        });
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+        })
+        .expect("渲染失败");
+        studio.update(cx, |studio, _| {
+            assert_eq!(studio.pending_seed, None, "发起页 seed 被挂载消费");
         });
         let _ = window;
     }

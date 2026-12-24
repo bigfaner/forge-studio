@@ -145,8 +145,10 @@ fn all_landing_paths(kind: CapabilityKind, roots: &[(Scope, &Path)], name: &str)
 
 fn assert_all_landing_paths_gone(kind: CapabilityKind, roots: &[(Scope, &Path)], name: &str) {
     for path in all_landing_paths(kind, roots, name) {
-        assert!(
-            fs::symlink_metadata(&path).is_err(),
+        let err = fs::symlink_metadata(&path).expect_err("落点应已移除，实际仍存在");
+        assert_eq!(
+            err.kind(),
+            std::io::ErrorKind::NotFound,
             "落点应已移除：{}",
             path.display()
         );
@@ -364,7 +366,11 @@ fn project_uninstall_failure_keeps_canonical_and_uninstalls_the_rest() {
         rig.home.path(),
         &scan,
     );
-    assert!(!outcome.failures.is_empty(), "项目乙应有卸载失败");
+    assert_eq!(
+        outcome.failures.len(),
+        AGENTS.len(),
+        "项目乙每个 Agent 落点都应卸载失败（共享落点按路径去重破坏）"
+    );
     assert!(
         outcome.failures.iter().all(|failure| failure
             .target
