@@ -69,7 +69,39 @@ use gpui_kit::{
 const COLUMN_LABELS: [&str; 4] = ["Roadmap", "Milestone", "Spec", "Task"];
 
 /// 卡头状态显示规格：状态串 + 词色映射函数。
-type StatusSpec<'a> = Option<(&'a str, fn(&str) -> PillVariant)>;
+type StatusSpec<'a> = Option<(&'a str, StatusRender)>;
+
+/// 卡头状态胶囊渲染件：词色 + 显示词两条映射；显示词一律经词表，不直渲原值。
+#[derive(Clone, Copy)]
+struct StatusRender {
+    variant: fn(&str) -> PillVariant,
+    label: fn(&str) -> &'static str,
+}
+
+fn objective_label(status: &str) -> &'static str {
+    crate::common::labels::objective_status_label(status).label
+}
+
+fn spec_label(status: &str) -> &'static str {
+    crate::common::labels::spec_status_label(status).label
+}
+
+fn task_label(status: &str) -> &'static str {
+    crate::common::labels::task_status_label(status).label
+}
+
+const OBJECTIVE_RENDER: StatusRender = StatusRender {
+    variant: objective_variant,
+    label: objective_label,
+};
+const SPEC_RENDER: StatusRender = StatusRender {
+    variant: spec_variant,
+    label: spec_label,
+};
+const TASK_RENDER: StatusRender = StatusRender {
+    variant: task_variant,
+    label: task_label,
+};
 
 /// 可点状态胶囊的回调（Roadmap 卡 → 流转弹窗）。
 type StatusClick = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -1616,8 +1648,8 @@ impl RoadmapXrayPage {
                     .child(sub.to_owned()),
             );
         }
-        if let Some((status, variant_of)) = status {
-            let pill = pill(cx, variant_of(status), status.to_owned());
+        if let Some((status, render)) = status {
+            let pill = pill(cx, (render.variant)(status), (render.label)(status));
             head = head.child(match status_click {
                 Some(click) => {
                     let click = Rc::clone(click);
@@ -1703,7 +1735,7 @@ impl RoadmapXrayPage {
                     roadmap_card(),
                     &graph.data.roadmap.title,
                     Some(&graph.data.roadmap.slug),
-                    Some((&graph.data.roadmap.status, objective_variant)),
+                    Some((&graph.data.roadmap.status, OBJECTIVE_RENDER)),
                     true,
                     collapsed(roadmap_card()),
                     ac_expanded(roadmap_card()),
@@ -1741,7 +1773,7 @@ impl RoadmapXrayPage {
                         anchor,
                         &milestone.title,
                         Some(&sub),
-                        Some((&milestone.status, objective_variant)),
+                        Some((&milestone.status, OBJECTIVE_RENDER)),
                         true,
                         collapsed(anchor),
                         ac_expanded(anchor),
@@ -1779,7 +1811,7 @@ impl RoadmapXrayPage {
                         anchor,
                         &spec.title,
                         Some(&spec.slug),
-                        Some((&spec.status, spec_variant)),
+                        Some((&spec.status, SPEC_RENDER)),
                         true,
                         collapsed(anchor),
                         ac_expanded(anchor),
@@ -1822,7 +1854,7 @@ impl RoadmapXrayPage {
                         anchor,
                         &task.title,
                         Some(&format!("{}#{}", task.slug, task.local_id)),
-                        Some((&task.status, task_variant)),
+                        Some((&task.status, TASK_RENDER)),
                         false,
                         false,
                         ac_expanded(anchor),

@@ -123,7 +123,8 @@ fn expect_chrome_heights() -> Step {
     }
 }
 
-/// 标题栏无命令面板入口：按钮不在场、⌘K 提示不在标题栏绘制文本内。
+/// 命令面板入口全壳不残留：按钮不在场，⌘K 提示与「命令面板」文本不在任何
+/// 绘制文本内（含底部状态栏右端残留面）。
 fn expect_no_palette_in_top_bar() -> Step {
     Step::ExpectState(Box::new(|_, window, _| {
         assert!(
@@ -132,18 +133,19 @@ fn expect_no_palette_in_top_bar() -> Step {
                 .is_none(),
             "标题栏不应再有「命令面板」按钮"
         );
-        let in_top_bar = |expected: &str| {
-            gpui_kit::base::test_support::texts(window).into_iter().any(|text| {
-                text.visible()
-                    && text.text() == expected
-                    && text
-                        .path()
-                        .iter()
-                        .any(|id| id.to_string().contains("title-bar"))
-            })
+        let all_texts = || {
+            gpui_kit::base::test_support::texts(window)
+                .into_iter()
+                .filter(gpui_kit::base::test_support::TextSnapshot::visible)
+                .map(|text| text.text().to_owned())
+                .collect::<Vec<_>>()
         };
-        assert!(!in_top_bar("⌘K"), "标题栏不应再有 ⌘K 提示");
-        assert!(!in_top_bar("命令面板"), "标题栏不应再有「命令面板」文本");
+        for token in ["⌘K", "命令面板"] {
+            assert!(
+                !all_texts().iter().any(|text| text == token),
+                "壳层不应再有「{token}」提示文本（含状态栏残留面）"
+            );
+        }
     }))
 }
 

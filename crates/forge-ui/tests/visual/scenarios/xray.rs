@@ -1578,6 +1578,34 @@ fn row_has_text(window: &Window, row_id: &str, expect: &str) -> bool {
 
 /// 卡行标识序号 + AC 文本：Roadmap / Milestone /
 /// Spec / Task 四类卡行标识为序号、行文本为 AC 文本；页面快照过 assert_no_uuid。
+fn expect_no_raw_status_pills() -> Step {
+    Step::ExpectState(Box::new(|_, window, _| {
+        for token in [
+            "tag-completed",
+            "tag-in-progress",
+            "tag-blocked",
+            "tag-unmet",
+            "tag-in_progress",
+            "tag-waiting_acceptance",
+        ] {
+            assert!(
+                window.try_find(named(token)).is_none(),
+                "卡头不应出现英文内核值状态胶囊 {token}"
+            );
+        }
+        for word in ["tag-待验收", "tag-已完成"] {
+            let visible = window
+                .find_all(named(word))
+                .into_iter()
+                .any(|pill| gpui_kit::test::ElementSnapshot::visible(&pill));
+            assert!(
+                visible,
+                "卡头状态胶囊应为词表中文，{word} 至少一枚可见"
+            );
+        }
+    }))
+}
+
 fn xray_cards_ordinal_scenario() -> Scenario {
     let mut steps = open_xray("生产写径构造透视夹具（幂等）");
     steps.extend(vec![
@@ -1602,6 +1630,7 @@ fn xray_cards_ordinal_scenario() -> Scenario {
                 );
             }
         })),
+        expect_no_raw_status_pills(),
         Step::Snapshot("xray-cards-ordinal"),
         expect_no_uuid(),
     ]);

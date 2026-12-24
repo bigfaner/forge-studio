@@ -207,11 +207,11 @@ pub fn meta_rows(card: &TaskDetailCard) -> Vec<(&'static str, MetaValue)> {
         ),
         (
             META_LABELS[9],
-            MetaValue::Text(task.created_at.clone().into()),
+            MetaValue::Text(crate::common::labels::time_label(&task.created_at).into()),
         ),
         (
             META_LABELS[10],
-            MetaValue::Text(task.updated_at.clone().into()),
+            MetaValue::Text(crate::common::labels::time_label(&task.updated_at).into()),
         ),
     ]
 }

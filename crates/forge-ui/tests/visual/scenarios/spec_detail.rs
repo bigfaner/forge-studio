@@ -809,6 +809,8 @@ fn aclink_scenario() -> Scenario {
                         .unwrap_or_else(|| panic!("节点卡 {node} 应在场"));
                     assert!(element.visible(), "节点卡 {node} 应可见");
                 }
+                // 连线卡胶囊文本值（已达标/待达标/已完成/执行中/阻塞）由
+                // detail_data 词表单测钉住；wire 卡内 Tag 无元素 id，走查只出图。
             })),
             Step::ExpectState(Box::new(|_, window, _| {
                 let left = window.find(eid("node-ac-1")).bounds();
@@ -3440,6 +3442,14 @@ fn task_dialog_scenario() -> Scenario {
             );
             let title_text = text_under(window, "task-dlg-title");
             assert_eq!(title_text, "九段齐全任务", "标题行应以任务标题领头");
+            // 创建时间 / 更新时间走时间词表：本地短格式（YYYY-MM-DD HH:MM），无 ISO T/Z。
+            for ix in [9u8, 10] {
+                let shown = text_under(window, &format!("task-dlg-value-{ix}"));
+                assert!(
+                    !shown.contains('T') && !shown.contains('Z'),
+                    "元信息时间行 {ix} 应为本地短格式，实际「{shown}」"
+                );
+            }
             // 元信息两列十一行：键 0 与键 1 同行（两列），键 2 换行。
             for ix in 0..11u8 {
                 let key = window
@@ -4311,10 +4321,22 @@ fn doc_folder_toast_scenario() -> Scenario {
                     !window.find_all(eid("notification")).is_empty()
                 }),
                 Step::ExpectState(Box::new(|_, window, _| {
+                    let notifications = window.find_all(eid("notification"));
                     assert_eq!(
-                        window.find_all(eid("notification")).len(),
+                        notifications.len(),
                         1,
                         "打开所属文件夹应回流恰一条 toast"
+                    );
+                    let bounds = notifications[0].bounds();
+                    let top = bounds.origin.y.as_f32();
+                    let bottom = top + bounds.size.height.as_f32();
+                    assert!(
+                        top >= 0.,
+                        "toast bounds.top 应 ≥ 0（不得落在窗口顶边外），实际 {bounds:?}"
+                    );
+                    assert!(
+                        bottom <= window.viewport_size().height.as_f32(),
+                        "toast 应完整落在视口内，实际 {bounds:?}"
                     );
                 })),
                 Step::Snapshot("detail-doc-folder-toast"),

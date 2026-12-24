@@ -170,6 +170,20 @@ fn expect_header_no_bugs() -> Expect {
                 "页头卡元素 {id} 应在场且有尺寸，实测 {bounds:?}"
             );
         }
+        // 页头状态胶囊全走词表：英文内核值 pill 不在场。
+        for token in [
+            "tag-completed",
+            "tag-in-progress",
+            "tag-blocked",
+            "tag-unmet",
+            "tag-in_progress",
+            "tag-waiting_acceptance",
+        ] {
+            assert!(
+                window.try_find(named(token)).is_none(),
+                "里程碑卡头不应出现英文内核值状态胶囊 {token}"
+            );
+        }
         let note = milestone_state(studio, cx)
             .data
             .as_ref()

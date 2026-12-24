@@ -4,7 +4,7 @@
 //! 例外色（类型调色板、四态高亮、状态三色）只从这里引用，页面模块不写裸 hex
 //! （`theme_hex_guard` 测试强制）。
 
-use gpui_kit::{App, Hsla, rgb};
+use gpui_kit::{App, Hsla, px, rgb};
 
 const STUDIO_THEME: &str = r##"{
   "themes": [
@@ -99,7 +99,11 @@ pub fn apply_studio_theme(cx: &mut App) {
         .load_themes_from_str(STUDIO_THEME)
         .expect("解析 studio 主题 JSON");
     let config = std::rc::Rc::clone(&ThemeRegistry::global(cx).themes()[STUDIO_THEME_NAME]);
-    Theme::update(cx, |theme| theme.apply_config(&config));
+    Theme::update(cx, |theme| {
+        theme.apply_config(&config);
+        // Root cause: toast 入场下滑起点 = 顶边距 − 96px 过冲，顶边距 ≥ 96 才不落到窗口外。
+        theme.notification.margins.top = px(112.);
+    });
 }
 
 /// 类型调色板：按类型排序序号取色（ui-usage §0.B）。
@@ -212,7 +216,7 @@ pub fn ink_tooltip()
         tooltip
             .bg(rgb(0x11_18_27))
             .text_color(rgb(0xff_ff_ff))
-            .text_size(gpui_kit::px(12.))
+            .text_size(px(12.))
     }
 }
 
@@ -276,6 +280,23 @@ mod theme_hex_guard {
             }
         }
         hits
+    }
+
+    #[gpui_kit::test]
+    fn toast_top_margin_keeps_entry_slide_inside_viewport(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::px;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            super::apply_studio_theme(cx);
+            gpui_kit::component::theme::Theme::update(cx, |theme| {
+                assert!(
+                    theme.notification.margins.top >= px(96.),
+                    "toast 入场下滑起点 = 顶边距 − 96px 过冲，顶边距必须 ≥ 96 才不落到窗口外，实际 {:?}",
+                    theme.notification.margins.top
+                );
+            });
+        });
     }
 
     #[test]

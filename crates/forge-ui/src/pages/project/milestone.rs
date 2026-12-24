@@ -15,7 +15,7 @@ use crate::common::dialogs::{
 };
 use crate::common::highlight::{HighlightOut, NodeClass, NodeId, highlight};
 use crate::common::status::{
-    history_entries, objective_key, objective_status_of, objective_variant, spec_variant,
+    history_entries, objective_key, objective_status_of, objective_variant,
 };
 use crate::common::widgets::{self as widgets, PillVariant, history_card, pill};
 use crate::common::wire::{
@@ -459,11 +459,11 @@ impl MilestonePage {
                         Button::new(named("ms-status-pill".to_owned()))
                             .ghost()
                             .xsmall()
-                            .child(pill(
-                                cx,
-                                objective_variant(&head.status),
-                                head.status.clone(),
-                            ))
+                            .child({
+                                let label =
+                                    crate::common::labels::objective_status_label(&head.status);
+                                pill(cx, label.variant, label.label)
+                            })
                             .on_click(move |_, window, cx| {
                                 page_pill
                                     .update(cx, |page: &mut MilestonePage, cx| {
@@ -799,7 +799,10 @@ impl MilestonePage {
                             .text_ellipsis()
                             .child(spec.slug.clone()),
                     )
-                    .child(pill(cx, spec_variant(&spec.status), spec.status.clone())),
+                    .child({
+                        let label = crate::common::labels::spec_status_label(&spec.status);
+                        pill(cx, label.variant, label.label)
+                    }),
             )
             .child(
                 div()

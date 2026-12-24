@@ -179,26 +179,32 @@ fn expect_hook_picked(studio: &Studio, window: &Window, cx: &App) {
     expect_sync_panels(window, "切换 hook 入口后");
 }
 
-/// 弹层行可访问标签（= 选项 title，即 matcher 入口文本）。
+/// 弹层行可访问标签（= 选项 title，即「事件 · matcher · 命令摘要」三元组）。
 fn row_label(window: &Window, section: usize) -> Option<String> {
     window
         .try_find(select_row(section, 0))
         .map(|el| el.label().unwrap_or_default().to_owned())
 }
 
-/// 分组选择器展开态：四个分组（组名 = 事件类型）各一行，行文本 = 该事件组
-/// matcher 入口（无 matcher 显示「任意」，无「—」）；分组次序 = 事件类型次序。
+/// 分组选择器展开态：四个分组（组名 = 事件类型）各一行，行文本 = 三元组
+/// 全标签（事件 · matcher · 命令摘要，无 matcher 显示「任意」，无「—」）；
+/// 分组次序 = 事件类型次序。
 fn expect_select_groups(studio: &Studio, window: &Window, cx: &App) {
     assert_eq!(studio.current_page(), PageId::Hooks);
     let options = hooks_page::hook_options(hooks_state(studio, cx));
     assert_eq!(options.len(), 4, "前提：默认 Agent 有 4 个 hook 入口");
     for (section, entry) in options.iter().enumerate() {
-        let expected = hooks_page::matcher_text(entry.matcher);
-        assert!(!expected.contains('—'), "matcher 文本不应出现「—」占位");
+        let expected = hooks_page::hook_option_label(entry);
+        assert!(!expected.contains('—'), "选项 {expected:?} 不应出现「—」占位");
+        let summary = hooks_page::command_summary(&entry.command);
+        assert!(
+            !summary.is_empty() && expected.contains(&summary),
+            "选项行 {expected:?} 应含命令摘要 {summary:?}，摘要不被截没"
+        );
         assert_eq!(
             row_label(window, section),
             Some(expected.clone()),
-            "弹层 section {section} 行文本应为该事件组 matcher 入口 {expected}"
+            "弹层 section {section} 行文本应为三元组 {expected}"
         );
     }
 }
@@ -224,10 +230,11 @@ fn expect_matcher_filtered(_: &Studio, window: &Window, _: &App) {
 /// 即事件类型文本且分组标题随其组保留。
 fn expect_title_filtered(_: &Studio, window: &Window, _: &App) {
     for section in [0, 1] {
-        assert_eq!(
-            row_label(window, section),
-            Some("任意".to_string()),
-            "标题匹配保留的分组 section {section} 行应带全部行（无 matcher 行「任意」）"
+        let label = row_label(window, section);
+        assert!(
+            label.as_deref().is_some_and(|text| text.contains("任意")
+                && (text.contains("SubagentStart") || text.contains("SubagentStop"))),
+            "标题匹配保留的分组 section {section} 行应为三元组（事件名 ·「任意」· 摘要），实际 {label:?}"
         );
     }
     for section in [2, 3] {

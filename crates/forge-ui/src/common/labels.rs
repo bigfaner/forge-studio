@@ -108,6 +108,17 @@ pub fn task_status_label(status: &str) -> StatusLabel {
     task_status_of(status).map_or_else(unknown_label, Into::into)
 }
 
+/// AC 达标词表：达标「已达标」绿，未达标「待达标」中性灰。
+#[must_use]
+pub fn ac_status_label(status: &str) -> StatusLabel {
+    let (label, variant) = match status {
+        "met" => ("已达标", PillVariant::Green),
+        "unmet" => ("待达标", PillVariant::Gray),
+        _ => (UNKNOWN_STATUS, PillVariant::Gray),
+    };
+    StatusLabel { label, variant }
+}
+
 /// 里程碑 / 目标（四态）状态字符串 → 显示词；未知值落「未知状态」，不回显原值。
 #[must_use]
 pub fn objective_status_label(status: &str) -> StatusLabel {

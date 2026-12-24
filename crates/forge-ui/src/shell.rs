@@ -9,7 +9,6 @@ use gpui_kit::component::TitleBar;
 use gpui_kit::component::badge::Badge;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use gpui_kit::component::sidebar::{
@@ -1009,14 +1008,7 @@ impl Studio {
                     h_flex()
                         .items_center()
                         .gap(px(10.))
-                        .child(div().font_family(mono.clone()).child("forge.db"))
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap(px(6.))
-                                .child(Kbd::label("⌘K"))
-                                .child("命令面板"),
-                        ),
+                        .child(div().font_family(mono.clone()).child("forge.db")),
                 ),
         )
     }
@@ -1799,6 +1791,28 @@ mod tests {
         // 空清单走 reload_projects 兜底首读；非空清单由默认选中承担首读，
         // 两者启动都恰读一次。
         open_studio_with_projects(cx, loader, Arc::new(|_, _| Vec::new()))
+    }
+
+    #[gpui_kit::test]
+    fn statusbar_shows_no_command_palette_hint(cx: &mut gpui_kit::TestAppContext) {
+        let calls = Arc::new(AtomicU64::new(0));
+        let (window, _) = open_studio(cx, counting_loader(&calls));
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let palette_hint = gpui_kit::base::test_support::texts(window)
+                .into_iter()
+                .filter(gpui_kit::base::test_support::TextSnapshot::visible)
+                .any(|text| {
+                    let value = text.text();
+                    value == "⌘K" || value == "命令面板"
+                });
+            assert!(
+                !palette_hint,
+                "状态栏不应再显示「⌘K 命令面板」提示（2.1 残留面）"
+            );
+        })
+        .expect("渲染失败");
     }
 
     #[gpui_kit::test]

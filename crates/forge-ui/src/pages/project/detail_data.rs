@@ -150,23 +150,15 @@ fn ac_code(goal_index: usize, ac_index: usize) -> String {
 /// AC 状态 pill：达标绿、其余中性灰（染色规则：只染完成与「等你」，红只给失败）。
 #[must_use]
 fn ac_pill(status: &str) -> (PillVariant, String) {
-    let variant = if status == "met" {
-        PillVariant::Green
-    } else {
-        PillVariant::Gray
-    };
-    (variant, status.to_owned())
+    let label = crate::common::labels::ac_status_label(status);
+    (label.variant, label.label.to_owned())
 }
 
-/// 任务状态 pill：completed 绿、blocked 红、其余中性。
+/// 任务状态 pill：词表中文 + completed 绿、blocked 红、其余中性。
 #[must_use]
 fn task_pill(status: &str) -> (PillVariant, String) {
-    let variant = match status {
-        "completed" => PillVariant::Green,
-        "blocked" => PillVariant::Red,
-        _ => PillVariant::Gray,
-    };
-    (variant, status.to_owned())
+    let label = crate::common::labels::task_status_label(status);
+    (label.variant, label.label.to_owned())
 }
 
 /// 边染色来源状态：AC 达标按已完成染上游，其余按等待染。
@@ -770,20 +762,32 @@ mod tests {
             let ac = &wire.model.nodes[0];
             assert_eq!(
                 ac.pill,
-                Some((PillVariant::Green, "met".to_owned())),
-                "达标 AC 状态 pill 绿"
+                Some((PillVariant::Green, "已达标".to_owned())),
+                "达标 AC 状态 pill 绿 + 词表值"
+            );
+            let unmet = &wire.model.nodes[1];
+            assert_eq!(
+                unmet.pill,
+                Some((PillVariant::Gray, "待达标".to_owned())),
+                "未达标 AC pill 中性灰 + 词表值"
             );
             let done = &wire.model.nodes[2];
             assert_eq!(
                 done.pill,
-                Some((PillVariant::Green, "completed".to_owned())),
-                "completed 任务 pill 绿"
+                Some((PillVariant::Green, "已完成".to_owned())),
+                "completed 任务 pill 绿 + 词表值"
+            );
+            let running = &wire.model.nodes[3];
+            assert_eq!(
+                running.pill,
+                Some((PillVariant::Gray, "执行中".to_owned())),
+                "in_progress 任务 pill 中性 + 词表值"
             );
             let blocked = &wire.model.nodes[4];
             assert_eq!(
                 blocked.pill,
-                Some((PillVariant::Red, "blocked".to_owned())),
-                "blocked 任务 pill 红"
+                Some((PillVariant::Red, "阻塞".to_owned())),
+                "blocked 任务 pill 红 + 词表值"
             );
         }
 

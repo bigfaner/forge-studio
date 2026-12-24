@@ -22,18 +22,18 @@ use crate::pages::PageSeed;
 
 type HookSelectState = SelectState<SearchableVec<SelectGroup<HookOption>>>;
 
-/// Select 选项：下拉行显示与搜索过滤都按 matcher 文本（组名 = 事件类型），
-/// 值用「事件 · matcher · 命令摘要」全标签保证跨组唯一，确认事件据此解析回 hook 入口。
+/// Select 选项：下拉行 title =「事件 · matcher · 命令摘要」三元组（跨组唯一，
+/// 确认事件据此解析回 hook 入口）；搜索过滤仍只按 matcher 文本（组名 = 事件类型）。
 #[derive(Clone, Debug, PartialEq)]
 struct HookOption {
-    title: String,
+    search: String,
     label: String,
 }
 
 impl HookOption {
     fn new(entry: &forge_agents::HookEntryView) -> Self {
         Self {
-            title: matcher_text(entry.matcher),
+            search: matcher_text(entry.matcher),
             label: hook_option_label(entry),
         }
     }
@@ -43,11 +43,15 @@ impl SearchableListItem for HookOption {
     type Value = String;
 
     fn title(&self) -> SharedString {
-        SharedString::from(self.title.clone())
+        SharedString::from(self.label.clone())
     }
 
     fn value(&self) -> &Self::Value {
         &self.label
+    }
+
+    fn matches(&self, query: &str) -> bool {
+        self.search.to_lowercase().contains(&query.to_lowercase())
     }
 }
 
@@ -1046,6 +1050,26 @@ mod tests {
     }
 
     #[test]
+    fn hook_option_row_title_carries_full_triple_label() {
+        let mut entry = entry_view(HookEntry::Stop, "Stop", Some("Bash"), Ok(false));
+        entry.command = "forge hook run stop".to_string();
+        let option = HookOption::new(&entry);
+        assert_eq!(
+            option.title().to_string(),
+            hook_option_label(&entry),
+            "下拉行 title 应为「事件 · matcher · 命令摘要」三元组，命令摘要不被截没"
+        );
+        entry.matcher = None;
+        entry.command = String::new();
+        let bare = HookOption::new(&entry);
+        assert_eq!(
+            bare.title().to_string(),
+            "Stop · 任意",
+            "空命令时 title 为事件 · matcher 两段"
+        );
+    }
+
+    #[test]
     fn hook_option_label_covers_three_matcher_shapes() {
         let mut entry = entry_view(HookEntry::Stop, "Stop", Some("Bash"), Ok(false));
         entry.command = "forge hook run stop".to_string();
@@ -1085,8 +1109,8 @@ mod tests {
         let labels: Vec<_> = groups[0].1.iter().map(|o| o.label.clone()).collect();
         assert_eq!(labels.len(), 2);
         assert_ne!(labels[0], labels[1]);
-        assert_eq!(groups[0].1[0].title, "Bash");
-        assert_eq!(groups[0].1[1].title, "任意");
+        assert_eq!(groups[0].1[0].search, "Bash");
+        assert_eq!(groups[0].1[1].search, "任意");
     }
 
     #[test]
