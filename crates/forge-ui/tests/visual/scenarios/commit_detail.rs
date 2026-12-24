@@ -1594,13 +1594,13 @@ fn dialog_truncation_scenario() -> Scenario {
                                 .expect("cd-diff 应在场")
                                 .bounds()
                                 .center();
-                            for _ in 0..120 {
+                            for _ in 0..1200 {
                                 window.dispatch_event(
                                     gpui_kit::ScrollEvent {
                                         position: center,
                                         delta: gpui_kit::ScrollDelta::Pixels(point(
                                             px(0.),
-                                            px(-400.),
+                                            px(-500.),
                                         )),
                                         ..Default::default()
                                     }
@@ -1613,16 +1613,11 @@ fn dialog_truncation_scenario() -> Scenario {
                     ),
                 },
                 Step::ExpectState(Box::new(|_, window, _| {
-                    // 截断标记行被组件 parser 丢弃（登记在案），视图无截断呈现；
-                    // 视图无任何截断呈现；此断言钉住当前缺口，读面标记格式修复后翻绿。
+                    // 读面把截断标记收进末 hunk，组件按普通 diff 行默认呈现。
                     let rows = source_rows(window);
                     assert!(
-                        !rows.is_empty(),
-                        "展开后应仍有 diff 行（截断 hunk 的已解析部分）"
-                    );
-                    assert!(
-                        rows.iter().all(|text| !text.contains("…（patch 已截断）")),
-                        "截断标记行当前被组件 parser 丢弃，不得伪造渲染"
+                        rows.iter().any(|text| text.contains("…（patch 已截断）")),
+                        "截断标记行应在展开内容中可见（组件默认呈现，实际 {rows:?}）"
                     );
                     assert!(
                         window.try_find(eid("cd-empty")).is_none()
