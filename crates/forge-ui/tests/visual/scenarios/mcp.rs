@@ -69,7 +69,7 @@ fn expect_mcp_registry_manual(studio: &Studio, window: &Window, cx: &App) {
 
 fn expect_mcp_file_entry(studio: &Studio, _window: &Window, cx: &App) {
     expect_mcp_selected(studio, cx, "Codex");
-    let view = catalog::mcp_view(agent_card_ix("Codex"), &user_root());
+    let view = catalog::mcp_view(agent_card_ix("Codex"), forge_agents::Scope::User, &user_root(), &user_root());
     let entry = view
         .registration
         .entry_text
@@ -81,7 +81,12 @@ fn expect_mcp_file_entry(studio: &Studio, _window: &Window, cx: &App) {
 }
 
 fn expect_mcp_clipboard_register(_studio: &Studio, _window: &Window, cx: &App) {
-    let expected = catalog::mcp_view(agent_card_ix("Claude Code"), &user_root())
+    let expected = catalog::mcp_view(
+        agent_card_ix("Claude Code"),
+        forge_agents::Scope::User,
+        &user_root(),
+        &user_root(),
+    )
         .registration
         .manual
         .expect("注册表形态应有登记命令")

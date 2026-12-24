@@ -1383,9 +1383,8 @@ impl ExpertsPage {
                 rows.push(widgets::markdown_block(cx, &source).into_any_element());
             }
             ExpertView::AgentRender => {
-                let definition = AGENTS[preview_agent_ix].definition();
                 let expert_view =
-                    forge_agents::expert_view(definition, Scope::User, root, &name, &source);
+                    catalog::expert_view(preview_agent_ix, Scope::User, root, &name, &source);
                 let note_fields = catalog::expert_note_fields(&expert_view);
                 let on_panel_move = cx.listener(|page, event: &MouseMoveEvent, _, cx| {
                     let Some((last_x, last_y)) = page.panel_drag else {

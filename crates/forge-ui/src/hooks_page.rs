@@ -368,7 +368,7 @@ impl EventEmitter<crate::shell_counts::ShellStatus> for HooksPage {}
 pub fn build(window: &mut Window, cx: &mut Context<Studio>, _seed: &PageSeed) -> Entity<HooksPage> {
     let root = catalog::user_root();
     let views: Vec<forge_agents::HookView> = (0..catalog::agent_display_names().len())
-        .map(|agent_ix| catalog::hook_view(agent_ix, &root))
+        .map(|agent_ix| catalog::hook_view(agent_ix, forge_agents::Scope::User, &root))
         .collect();
     let state = HooksState::initial(hooks_agents(&views));
     let mut exe_located = ExeLocatedCache::default();

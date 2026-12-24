@@ -137,7 +137,7 @@ impl McpState {
     pub fn load(root: &Path) -> Self {
         let agent_count = catalog::agent_display_names().len();
         let views: Vec<McpView> = (0..agent_count)
-            .map(|ix| catalog::mcp_view(ix, root))
+            .map(|ix| catalog::mcp_view(ix, forge_agents::Scope::User, root, root))
             .collect();
         Self::initial(&views)
     }
@@ -216,7 +216,10 @@ fn count_text(cx: &App, text: Option<String>) -> impl IntoElement {
 impl McpPage {
     fn selected_view(&self, root: &Path) -> Option<(usize, McpView)> {
         let ix = self.state.selected_index()?;
-        Some((ix, catalog::mcp_view(ix, root)))
+        Some((
+            ix,
+            catalog::mcp_view(ix, forge_agents::Scope::User, root, root),
+        ))
     }
 
     fn render_agent_list(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {

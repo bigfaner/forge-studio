@@ -12,6 +12,7 @@ mod history;
 mod import_dialog;
 mod kpi;
 mod note;
+mod scope;
 mod section;
 mod tag;
 mod text;
@@ -41,6 +42,11 @@ pub use kpi::{KpiCell, KpiClick, KpiTone, kpi_strip, kpi_strip_skeleton, kpi_ton
 pub use note::{
     FloatingPanelCtl, FloatingPanelHandlers, FloatingPanelState, MouseHandler, NoteField,
     floating_note_panel,
+};
+pub use scope::{
+    ProjectSelectState, SCOPE_PROJECT_HINT, SCOPE_SEGMENT_LABELS, ScopeChoice,
+    project_option_labels, project_select, scope_bar, scope_bar_sublabel, scope_choice_row,
+    scope_from_segment, scope_segment_enabled, scope_segment_index, target_path_rows,
 };
 pub use section::{command_row, head_count, kv_row, kv_row_w, section_block, segmented};
 pub use tag::{

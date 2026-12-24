@@ -92,6 +92,67 @@ pub fn merge_status(
     }
 }
 
+/// 安装对话框落点选择状态（各页对话框内持有一份）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstallTargetPick {
+    pub scope: Scope,
+    pub project_key: Option<String>,
+}
+
+/// 默认落点推导纯函数：项目级视图→项目级；生效视图随徽标是否取自项目级那份；
+/// 用户级视图→用户级。
+#[must_use]
+pub fn default_install_scope(
+    view_scope: crate::pages::ViewScope,
+    effective_badge_from_project: bool,
+) -> Scope {
+    match view_scope {
+        crate::pages::ViewScope::Project => Scope::Project,
+        crate::pages::ViewScope::User => Scope::User,
+        crate::pages::ViewScope::Effective => {
+            if effective_badge_from_project {
+                Scope::Project
+            } else {
+                Scope::User
+            }
+        }
+    }
+}
+
+/// 落点路径计算纯函数：按（能力种类、Agent、层级、根）得该 Agent 的落点路径
+/// ——技能 skill_dir、专家 agents_dir，经 `install.layout(scope).resolve(root)`。
+#[must_use]
+pub fn install_target_path(
+    kind: CapabilityKind,
+    agent_ix: usize,
+    scope: Scope,
+    root: &Path,
+) -> PathBuf {
+    let agent = AGENTS.get(agent_ix).copied().unwrap_or(AGENTS[0]);
+    let layout = agent.definition().install.layout(scope);
+    match kind {
+        CapabilityKind::Skill => layout.skill_dir.resolve(root),
+        CapabilityKind::Expert => layout.agents_dir.resolve(root),
+    }
+}
+
+/// 全体 Agent 的落点路径行（`widgets::target_path_rows` 的数据入参）。
+#[must_use]
+pub fn install_target_rows(
+    kind: CapabilityKind,
+    scope: Scope,
+    root: &Path,
+) -> Vec<(String, PathBuf)> {
+    agent_display_names()
+        .into_iter()
+        .enumerate()
+        .map(|(agent_ix, name)| {
+            let path = install_target_path(kind, agent_ix, scope, root);
+            (name.to_string(), path)
+        })
+        .collect()
+}
+
 fn merge(
     list: &[(&'static str, &'static str)],
     kind: CapabilityKind,
@@ -195,25 +256,25 @@ pub fn expert_view(
     scope: Scope,
     scope_root: &Path,
     name: &str,
+    canonical: &str,
 ) -> forge_agents::ExpertView {
     let agent = AGENTS.get(agent_ix).copied().unwrap_or(AGENTS[0]);
-    forge_agents::expert_view(
-        agent.definition(),
-        scope,
-        scope_root,
-        name,
-        expert_source(name).unwrap_or(""),
-    )
+    forge_agents::expert_view(agent.definition(), scope, scope_root, name, canonical)
 }
 
 #[must_use]
-pub fn mcp_view(agent_ix: usize, root: &Path) -> forge_agents::McpView {
+pub fn mcp_view(
+    agent_ix: usize,
+    scope: Scope,
+    user_root: &Path,
+    project_root: &Path,
+) -> forge_agents::McpView {
     let agent = AGENTS.get(agent_ix).copied().unwrap_or(AGENTS[0]);
     forge_agents::mcp_view(
         agent,
-        Scope::User,
-        root,
-        root,
+        scope,
+        user_root,
+        project_root,
         &forge_exe(),
         &forge_mcp::TOOL_NAMES,
     )
@@ -230,10 +291,14 @@ pub fn user_root() -> PathBuf {
 }
 
 #[must_use]
-pub fn hook_view(agent_ix: usize, root: &Path) -> forge_agents::HookView {
+pub fn hook_view(agent_ix: usize, scope: Scope, scope_root: &Path) -> forge_agents::HookView {
     let agent = AGENTS.get(agent_ix).copied().unwrap_or(AGENTS[0]);
     let definition = agent.definition();
-    let hooks_file = user_layout(definition).hooks_file.resolve(root);
+    let hooks_file = definition
+        .install
+        .layout(scope)
+        .hooks_file
+        .resolve(scope_root);
     forge_agents::hook_view(definition, &hooks_file, &forge_exe())
 }
 
@@ -284,13 +349,6 @@ pub fn expert_note_fields(view: &forge_agents::ExpertView) -> Vec<widgets::NoteF
         });
     }
     fields
-}
-
-fn expert_source(name: &str) -> Option<&'static str> {
-    EXPERTS
-        .iter()
-        .find(|(expert, _)| *expert == name)
-        .map(|(_, source)| *source)
 }
 
 #[expect(
@@ -1407,6 +1465,55 @@ mod merge_tests {
         assert_eq!(
             merge_status(MergeInput::ProjectLevel, Missing, None),
             MergedStatus::Level(Missing)
+        );
+    }
+
+    #[test]
+    fn default_scope_follows_view_scope_then_badge() {
+        use super::default_install_scope;
+        use crate::pages::ViewScope;
+        use forge_agents::Scope;
+        assert_eq!(
+            default_install_scope(ViewScope::Project, false),
+            Scope::Project
+        );
+        assert_eq!(
+            default_install_scope(ViewScope::Effective, true),
+            Scope::Project
+        );
+        assert_eq!(
+            default_install_scope(ViewScope::Effective, false),
+            Scope::User
+        );
+        assert_eq!(default_install_scope(ViewScope::User, true), Scope::User);
+    }
+
+    #[test]
+    fn target_path_resolves_under_given_root() {
+        use super::{CapabilityKind, install_target_path, install_target_rows};
+        use forge_agents::{AGENTS, Scope};
+        use std::path::Path;
+        let root = Path::new("R");
+        let skill = install_target_path(CapabilityKind::Skill, 0, Scope::User, root);
+        let expert = install_target_path(CapabilityKind::Expert, 0, Scope::User, root);
+        assert!(skill.starts_with(root));
+        assert!(expert.starts_with(root));
+        assert_ne!(skill, expert, "技能 skill_dir 与专家 agents_dir 是不同落点");
+        let project = install_target_path(CapabilityKind::Skill, 0, Scope::Project, root);
+        assert!(project.starts_with(root));
+        let project_differs_from_user = (0..AGENTS.len()).any(|agent_ix| {
+            install_target_path(CapabilityKind::Skill, agent_ix, Scope::Project, root)
+                != install_target_path(CapabilityKind::Skill, agent_ix, Scope::User, root)
+        });
+        assert!(
+            project_differs_from_user,
+            "至少一个 Agent 的项目级 skill_dir 与用户级不同"
+        );
+        let rows = install_target_rows(CapabilityKind::Skill, Scope::User, root);
+        assert_eq!(rows.len(), AGENTS.len());
+        assert!(
+            rows.iter()
+                .all(|(name, path)| !name.is_empty() && path.starts_with(root))
         );
     }
 }
