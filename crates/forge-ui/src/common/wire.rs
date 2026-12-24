@@ -165,7 +165,7 @@ pub fn child_window(total: usize, show_all: bool) -> (usize, Option<usize>) {
     }
 }
 
-/// 一条树行的展示快照（键、文案、点、meta、箭头 id）。
+/// 一条树行的展示快照（键、文案、点、箭头 id）。
 struct RowView {
     row_id: SharedString,
     key: Option<TreeRowKey>,
@@ -174,7 +174,6 @@ struct RowView {
     semibold: bool,
     text_size: f32,
     status: Option<TreeStatus>,
-    meta: Option<String>,
     caret_id: Option<SharedString>,
 }
 
@@ -192,7 +191,6 @@ fn more_view(parent: &str, hidden: usize) -> (SharedString, RowView) {
         semibold: false,
         text_size: 11.5,
         status: None,
-        meta: None,
         caret_id: None,
     };
     (item_id, view)
@@ -202,6 +200,22 @@ fn ranked<T: Clone>(input: &[T], rank_of: impl Fn(&T) -> u8) -> Vec<T> {
     let mut items = input.to_vec();
     sort_by_rank(&mut items, rank_of);
     items
+}
+
+fn spec_row_view(spec: &SpecNode, standalone: bool) -> RowView {
+    RowView {
+        row_id: spec_row_id(&spec.slug),
+        key: Some(TreeRowKey::Spec {
+            slug: spec.slug.clone(),
+            standalone,
+        }),
+        label: SharedString::from(spec.slug.clone()),
+        mono: true,
+        semibold: false,
+        text_size: 11.5,
+        status: Some(spec.status),
+        caret_id: None,
+    }
 }
 
 fn push_spec_rows(
@@ -217,20 +231,7 @@ fn push_spec_rows(
         let sp_id = format!("sp-{}", spec.slug);
         rows.insert(
             SharedString::from(sp_id.clone()),
-            RowView {
-                row_id: spec_row_id(&spec.slug),
-                key: Some(TreeRowKey::Spec {
-                    slug: spec.slug.clone(),
-                    standalone: false,
-                }),
-                label: SharedString::from(spec.slug.clone()),
-                mono: true,
-                semibold: false,
-                text_size: 11.5,
-                status: Some(spec.status),
-                meta: None,
-                caret_id: None,
-            },
+            spec_row_view(spec, false),
         );
         items.push(TreeItem::new(sp_id, spec.slug.clone()));
     }
@@ -262,7 +263,6 @@ fn push_milestone_rows(
                 semibold: false,
                 text_size: 12.5,
                 status: Some(milestone.status),
-                meta: Some(format!("{}/{}", milestone.ac_done(), milestone.ac_total())),
                 caret_id: Some(SharedString::from(format!("tree-caret-{ms_id}"))),
             },
         );
@@ -304,7 +304,6 @@ fn build_items(
                 semibold: true,
                 text_size: 12.,
                 status: None,
-                meta: None,
                 caret_id: Some(SharedString::from(format!(
                     "tree-caret-rm-{}",
                     roadmap.slug
@@ -328,7 +327,61 @@ fn build_items(
         rows.insert(more_id.clone(), view);
         items.push(TreeItem::new(more_id, SharedString::from("")));
     }
+    items.push(standalone_group(model, expanded_more, &mut rows));
     (items, rows)
+}
+
+/// 独立 Spec 合成根组：进树流紧跟最后一个 Roadmap 节点（组距 = 树常规行距，
+/// 不贴底）；空数据落「暂无独立 Spec」行（三态互斥不变）。
+fn standalone_group(
+    model: &TreeRailModel,
+    expanded_more: &HashSet<String>,
+    rows: &mut RowMap,
+) -> TreeItem {
+    rows.insert(
+        SharedString::from(STANDALONE_KEY),
+        RowView {
+            row_id: SharedString::from("tree-title-standalone"),
+            key: None,
+            label: SharedString::from(format!("独立 Spec · {}", model.standalone.len())),
+            mono: false,
+            semibold: true,
+            text_size: 11.,
+            status: None,
+            caret_id: None,
+        },
+    );
+    let group = TreeItem::new(STANDALONE_KEY, SharedString::from("")).expanded(true);
+    let specs = ranked(&model.standalone, |spec| spec.status.rank());
+    if specs.is_empty() {
+        rows.insert(
+            SharedString::from("standalone-empty"),
+            RowView {
+                row_id: SharedString::from("tree-standalone-empty"),
+                key: None,
+                label: SharedString::from("暂无独立 Spec"),
+                mono: false,
+                semibold: false,
+                text_size: 11.5,
+                status: None,
+                caret_id: None,
+            },
+        );
+        return group.child(TreeItem::new("standalone-empty", SharedString::from("")));
+    }
+    let (visible, hidden) = child_window(specs.len(), expanded_more.contains(STANDALONE_KEY));
+    let mut group = group;
+    for spec in &specs[..visible] {
+        let sp_id = format!("sp-{}", spec.slug);
+        rows.insert(SharedString::from(sp_id.clone()), spec_row_view(spec, true));
+        group = group.child(TreeItem::new(sp_id, spec.slug.clone()));
+    }
+    if let Some(hidden) = hidden {
+        let (more_id, view) = more_view(STANDALONE_KEY, hidden);
+        rows.insert(more_id.clone(), view);
+        group = group.child(TreeItem::new(more_id, SharedString::from("")));
+    }
+    group
 }
 
 pub struct TreeRailState {
@@ -507,7 +560,8 @@ impl TreeRailState {
         )
     }
 
-    /// 第二区：Roadmap 三级树。折叠由本 state 管理并在会话内保持；
+    /// 第二区：Roadmap 三级树 + 独立 Spec 合成根组（组内行随树流滚动，
+    /// 紧跟最后一个 Roadmap 节点）。折叠由本 state 管理并在会话内保持；
     /// 点击行上抛导航，点击箭头只折叠（行点击 stop_propagation，
     /// TreeState 的点击展开路径不会被触达）。
     fn zone_roadmap(&self, theme: &Theme, rail: &WeakEntity<Self>) -> impl IntoElement + use<> {
@@ -537,54 +591,6 @@ impl TreeRailState {
         .min_h_0();
         v_flex().flex_1().min_h_0().child(title).child(tree)
     }
-
-    /// 第三区：独立 Spec 行（样式同三级、无树线），空态灰字，
-    /// 超出「展开更多」点一次全展开。
-    fn zone_standalone(&self, theme: &Theme, rail: &WeakEntity<Self>) -> impl IntoElement + use<> {
-        let (visible, hidden) = child_window(
-            self.model.standalone.len(),
-            self.expanded_more.contains(STANDALONE_KEY),
-        );
-        let specs = &self.model.standalone[..visible];
-        let mut zone = v_flex().child(rail_title(
-            theme,
-            "tree-title-standalone",
-            "独立 Spec",
-            self.model.standalone.len(),
-        ));
-        if specs.is_empty() {
-            zone = zone.child(
-                div()
-                    .id("tree-standalone-empty")
-                    .test_support()
-                    .aria_label("暂无独立 Spec")
-                    .pl(px(6.))
-                    .py(px(6.))
-                    .text_size(px(12.))
-                    .text_color(theme.muted_foreground)
-                    .child("暂无独立 Spec"),
-            );
-        }
-        for row in standalone_rows(theme, specs, self.selected.as_ref(), &self.on_row_click) {
-            zone = zone.child(row);
-        }
-        if let Some(hidden) = hidden {
-            let rail = rail.clone();
-            zone = zone.child(
-                div().pl(px(20.)).pt(px(2.)).child(
-                    Button::new("tree-more-standalone")
-                        .ghost()
-                        .xsmall()
-                        .label(format!("展开更多（还有 {hidden} 项）"))
-                        .on_click(move |_, _, cx| {
-                            rail.update(cx, |rail, cx| rail.expand_more(STANDALONE_KEY, cx))
-                                .ok();
-                        }),
-                ),
-            );
-        }
-        zone
-    }
 }
 
 impl Render for TreeRailState {
@@ -612,14 +618,11 @@ impl Render for TreeRailState {
             let overview = self.zone_overview_row(&theme, &rail);
             let ledger = self.zone_ledger_row(&theme, &rail);
             let roadmap = self.zone_roadmap(&theme, &rail);
-            let standalone = self.zone_standalone(&theme, &rail);
             root = root
                 .child(overview)
                 .child(ledger)
                 .child(section_divider(&theme))
-                .child(roadmap)
-                .child(section_divider(&theme))
-                .child(standalone);
+                .child(roadmap);
         }
         root.child(
             gpui_kit::component::resizable::resize_handle::<RailResize, RailResizeGhost>(
@@ -756,60 +759,7 @@ fn zone_row(
         })
 }
 
-/// 独立 Spec 行（样式同三级、无树线）：点、等宽 slug，行点击上抛导航。
-fn standalone_rows(
-    theme: &Theme,
-    specs: &[SpecNode],
-    selected: Option<&TreeRowKey>,
-    on_row_click: &RowClickHandler,
-) -> Vec<AnyElement> {
-    let mono = theme.mono_font_family.clone();
-    let tx2 = theme.secondary_foreground;
-    let mut rows = Vec::new();
-    for spec in specs {
-        let key = TreeRowKey::Spec {
-            slug: spec.slug.clone(),
-            standalone: true,
-        };
-        let is_selected = selected == Some(&key);
-        let on_row_click = Rc::clone(on_row_click);
-        let slug = spec.slug.clone();
-        rows.push(
-            ListItem::new(spec_row_id(&spec.slug))
-                .accessibility_label(SharedString::from(slug.clone()))
-                .selected(is_selected)
-                .py(px(6.))
-                .px(px(8.))
-                .rounded(px(5.))
-                .child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .gap(px(6.))
-                        .min_w_0()
-                        .child(status_dot(spec.status))
-                        .child(
-                            div()
-                                .font_family(mono.clone())
-                                .text_size(px(11.5))
-                                .text_color(tx2)
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child(slug),
-                        ),
-                )
-                .on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    on_row_click(&key, window, cx);
-                })
-                .into_any_element(),
-        );
-    }
-    rows
-}
-/// 树行渲染：一级 slug（缩进 6）/ 二级标题+AC 计数（缩进 20，树线 13px）/
+/// 树行渲染：一级 slug / 组标题（缩进 6）/ 二级标题（缩进 20，树线 13px）/
 /// 三级 slug（缩进 62，树线 13、47px）。
 fn tree_row(
     entry: &TreeEntry,
@@ -836,10 +786,7 @@ fn tree_row(
     };
 
     let mut row = ListItem::new(view.row_id.clone())
-        .accessibility_label(SharedString::from(match &view.meta {
-            Some(meta) => format!("{} {meta}", view.label),
-            None => view.label.to_string(),
-        }))
+        .accessibility_label(view.label.clone())
         .py(px(6.))
         .px(px(8.))
         .rounded(px(5.))
@@ -849,15 +796,19 @@ fn tree_row(
     if view.key.is_none() {
         let rail = rail.clone();
         let parent = id.strip_prefix("more-").unwrap_or_default().to_owned();
-        return row
-            .text_size(px(11.5))
+        let mut plain = row
+            .text_size(px(view.text_size))
             .text_color(theme.muted_foreground)
-            .child(view.label.clone())
-            .on_click(move |_, _, cx| {
+            .when(view.semibold, |this| this.font_weight(FontWeight::SEMIBOLD))
+            .child(view.label.clone());
+        if !parent.is_empty() {
+            plain = plain.on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 rail.update(cx, |rail, cx| rail.expand_more(&parent, cx))
                     .ok();
             });
+        }
+        return plain;
     }
 
     let Some(key) = view.key.clone() else {
@@ -875,7 +826,7 @@ fn tree_row(
     })
 }
 
-/// 树行内容装配：折叠箭头 + 状态点 + 标签 + meta + 树线。
+/// 树行内容装配：折叠箭头 + 状态点 + 标签 + 树线。
 fn tree_row_content(
     entry: &TreeEntry,
     view: &RowView,
@@ -934,16 +885,6 @@ fn tree_row_content(
             .text_ellipsis()
             .child(view.label.clone()),
     );
-    if let Some(meta) = &view.meta {
-        content = content.child(
-            div()
-                .flex_shrink_0()
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(11.))
-                .text_color(Hsla::from(rgb(TX_PLACEHOLDER)))
-                .child(meta.clone()),
-        );
-    }
     for line_x in tree_lines {
         content = content.child(
             div()
@@ -2205,7 +2146,7 @@ mod tests {
     #[test]
     fn windowing_applies_after_sorting_in_build_items() {
         let (items, rows) = build_items(&windowed_model(), &HashSet::new(), &HashSet::new());
-        assert_eq!(items.len(), 1);
+        assert_eq!(items.len(), 2, "Roadmap 根 + 独立 Spec 合成根组");
         let ms = &items[0].children[0];
         let ids: Vec<String> = ms.children.iter().map(|item| item.id.to_string()).collect();
         // 排序在前：已完成沉底；窗口截前 5 个 + 展开更多行。
@@ -2224,6 +2165,60 @@ mod tests {
         assert!(!rows.contains_key("sp-done"));
         assert!(rows.contains_key("sp-spec-4"));
         assert_eq!(rows["more-ms-roadmap-a-1"].label, "展开更多（还有 3 项）");
+    }
+
+    #[test]
+    fn standalone_group_follows_roadmap_nodes_in_tree_flow() {
+        let mut model = windowed_model();
+        model.standalone = (0..7)
+            .map(|ix| spec(&format!("free-{ix}"), TreeStatus::Neutral))
+            .collect();
+        let (items, rows) = build_items(&model, &HashSet::new(), &HashSet::new());
+        let group = items.last().expect("独立 Spec 根组");
+        assert_eq!(
+            group.id.to_string(),
+            STANDALONE_KEY,
+            "根组紧跟 Roadmap 节点"
+        );
+        let ids: Vec<String> = group
+            .children
+            .iter()
+            .map(|item| item.id.to_string())
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                "sp-free-0",
+                "sp-free-1",
+                "sp-free-2",
+                "sp-free-3",
+                "sp-free-4",
+                "more-standalone",
+            ],
+            "组内行窗口化：前 5 + 展开更多"
+        );
+        assert_eq!(rows[STANDALONE_KEY].label, "独立 Spec · 7");
+        assert_eq!(rows[STANDALONE_KEY].key, None, "组标题行不可导航");
+    }
+
+    #[test]
+    fn empty_standalone_yields_placeholder_row() {
+        let (items, rows) = build_items(&windowed_model(), &HashSet::new(), &HashSet::new());
+        let group = items.last().expect("独立 Spec 根组");
+        assert_eq!(group.children.len(), 1);
+        assert_eq!(group.children[0].id.to_string(), "standalone-empty");
+        assert_eq!(rows["standalone-empty"].label, "暂无独立 Spec");
+    }
+
+    #[test]
+    fn milestone_row_carries_title_without_ac_count() {
+        let (items, rows) = build_items(&windowed_model(), &HashSet::new(), &HashSet::new());
+        let ms = &items[0].children[0];
+        assert_eq!(
+            rows[ms.id.to_string().as_str()].label,
+            "M1",
+            "里程碑行只带标题，无 AC 计数"
+        );
     }
 
     #[test]

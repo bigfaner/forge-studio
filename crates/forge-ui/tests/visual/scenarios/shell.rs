@@ -164,6 +164,7 @@ fn expect_nav_btn_size() -> Step {
 const CRUMB_ROADMAP_SLUG: &str = "walk-roadmap-with-long-slug";
 const CRUMB_MILESTONE_ID: &str = "m1";
 const CRUMB_SPEC_SLUG: &str = "walk-spec-detail-with-a-long-slug-name";
+const SECOND_SPEC_SLUG: &str = "walk-spec-detail-second";
 
 fn navigate_shell(target: NavTarget, describe: &'static str) -> Step {
     Step::Act {
@@ -565,6 +566,10 @@ fn statusbar_scenario() -> Scenario {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "面包屑下钻 / 回跳 / 同层替换 / 一级菜单清栈在同一场景串链"
+)]
 fn crumbs_scenario() -> Scenario {
     let deep_stack = || {
         vec![
@@ -638,6 +643,60 @@ fn crumbs_scenario() -> Scenario {
                 slug: CRUMB_ROADMAP_SLUG.to_owned(),
             }]),
             expect_crumbs(&["概览", CRUMB_ROADMAP_SLUG], &[true, false]),
+            // 同层下钻替换不追加，面包屑恒 ≤ 4 级。
+            navigate_shell(
+                NavTarget::Milestone {
+                    roadmap: CRUMB_ROADMAP_SLUG.to_owned(),
+                    id: CRUMB_MILESTONE_ID.to_owned(),
+                },
+                "回链内下钻到里程碑",
+            ),
+            settle_page(PageId::RoadmapXray),
+            navigate_shell(
+                NavTarget::SpecDetail {
+                    slug: CRUMB_SPEC_SLUG.to_owned(),
+                    view: SpecView::AcLink,
+                },
+                "回链内下钻到 Spec",
+            ),
+            settle_page(PageId::SpecDetail),
+            navigate_shell(
+                NavTarget::SpecDetail {
+                    slug: SECOND_SPEC_SLUG.to_owned(),
+                    view: SpecView::AcLink,
+                },
+                "同层再次下钻到另一个 Spec",
+            ),
+            settle_page(PageId::SpecDetail),
+            expect_crumbs(
+                &[
+                    "概览",
+                    CRUMB_ROADMAP_SLUG,
+                    CRUMB_MILESTONE_ID,
+                    SECOND_SPEC_SLUG,
+                ],
+                &[true, true, true, false],
+            ),
+            expect_nav_stack(vec![
+                NavTarget::Roadmap {
+                    slug: CRUMB_ROADMAP_SLUG.to_owned(),
+                },
+                NavTarget::Milestone {
+                    roadmap: CRUMB_ROADMAP_SLUG.to_owned(),
+                    id: CRUMB_MILESTONE_ID.to_owned(),
+                },
+                NavTarget::SpecDetail {
+                    slug: SECOND_SPEC_SLUG.to_owned(),
+                    view: SpecView::AcLink,
+                },
+            ]),
+            Step::Snapshot("shell-crumbs-spec-replace"),
+            // 一级菜单清栈重进：面包屑不残留 Roadmap 链。
+            navigate_shell(NavTarget::Ledger, "导航到一级菜单 Bug 台账"),
+            settle_page(PageId::Ledger),
+            expect_crumbs(&["概览", "Bug 台账"], &[true, false]),
+            expect_nav_stack(vec![NavTarget::Ledger]),
+            Step::Snapshot("shell-crumbs-ledger-menu"),
         ],
     }
 }

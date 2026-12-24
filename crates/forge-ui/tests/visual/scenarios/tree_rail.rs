@@ -359,7 +359,55 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         tree_rail_read_failure_scenario(),
         shell_tree_stability_scenario(),
         rail_inspector_resize_scenario(),
+        tree_rail_standalone_shape_scenario(),
     ]
+}
+
+/// 独立 Spec 分组形态走查（ui-shape §1）：分组在树流内紧跟最后一个
+/// Roadmap 节点（组距 = 常规行距，不贴底），里程碑行右侧无 AC 计数。
+fn tree_rail_standalone_shape_scenario() -> Scenario {
+    Scenario {
+        ignored: false,
+        name: "tree-rail-standalone-shape",
+        size: TREE_RAIL_SIZE,
+        steps: vec![
+            build_tr_fixture(Rc::new(RefCell::new(None))),
+            reload_tree(),
+            settle_visible("左树走查 Roadmap 行出现", "tree-rm-tr-rm"),
+            click_caret("走查 roadmap 展开箭头", "tree-caret-rm-tr-rm"),
+            settle_visible("左树走查里程碑行出现", "tree-ms-tr-rm-1"),
+            click_caret("走查里程碑展开箭头", "tree-caret-ms-tr-rm-1"),
+            settle_visible("挂链 spec 三级行出现", "tree-spec-tr-spec"),
+            settle_visible("独立 Spec 组标题出现", "tree-title-standalone"),
+            settle_visible("独立 Spec 行出现", "tree-spec-tr-spec-free"),
+            Step::ExpectState(Box::new(|_, window, _| {
+                let header_snapshot = window.find(eid("tree-title-standalone"));
+                let header_label = header_snapshot.label().expect("独立 Spec 组标题标签缺失");
+                assert_eq!(header_label, "独立 Spec · 1", "独立 Spec 组标题带计数");
+                let header = window.find(eid("tree-title-standalone")).bounds();
+                let last_roadmap_node = window.find(eid("tree-spec-tr-spec")).bounds();
+                let gap = header.origin.y - (last_roadmap_node.origin.y + last_roadmap_node.size.height);
+                assert!(
+                    gap > px(0.) && gap < px(24.),
+                    "独立 Spec 组应紧跟最后一个 Roadmap 节点（组距 = 常规行距），实测 gap {gap:?}"
+                );
+                let rail = window.find(eid("tree-rail")).bounds();
+                assert!(
+                    header.origin.y < rail.origin.y + rail.size.height - px(200.),
+                    "独立 Spec 组不贴左树底缘（旧形态贴底），实测 header {header:?} rail {rail:?}"
+                );
+            })),
+            Step::ExpectState(Box::new(|_, window, _| {
+                let ms_snapshot = window.find(eid("tree-ms-tr-rm-1"));
+                let ms = ms_snapshot.label().expect("里程碑行标签缺失");
+                assert!(
+                    ms.contains("走查里程碑") && !ms.contains('/'),
+                    "里程碑行无 AC 计数（裁决 12），实测 {ms:?}"
+                );
+            })),
+            Step::Snapshot("tree-rail-standalone-shape"),
+        ],
+    }
 }
 
 /// 分栏可拖动走查（裁决 20）：项目树右缘拖宽（最小 200）→
@@ -586,8 +634,8 @@ fn tree_rail_ledger_scenario() -> Scenario {
                     .label()
                     .expect("左树里程碑行可访问标签缺失");
                 assert!(
-                    ms.contains("走查里程碑") && ms.contains("0/3"),
-                    "里程碑行应含标题与 AC 计数 0/3，实测 {ms:?}"
+                    ms.contains("走查里程碑") && !ms.contains("0/3") && !ms.contains('/'),
+                    "里程碑行右侧不显示 AC 计数（裁决 12），实测 {ms:?}"
                 );
                 let standalone_snapshot = window.find(eid("tree-title-standalone"));
                 let standalone = standalone_snapshot

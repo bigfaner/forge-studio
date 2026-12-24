@@ -530,10 +530,7 @@ impl Studio {
 
     pub fn navigate(&mut self, target: NavTarget, selection: Option<String>) {
         let page = page_of_nav(&target);
-        match self.nav_stack.iter().position(|t| *t == target) {
-            Some(pos) => self.nav_stack.truncate(pos + 1),
-            None => self.nav_stack.push(target.clone()),
-        }
+        push_nav(&mut self.nav_stack, target.clone());
         self.current = page;
         self.pending_seed = Some((
             page,
@@ -1144,6 +1141,38 @@ fn project_row(
         .into_any_element()
 }
 
+/// 导航层级：面包屑链固定 `概览 › Roadmap › Milestone › Spec` 四级，
+/// 选中更低对象不追加。None = 一级菜单目标（清栈重进）；
+/// Some = 下钻层号，同层目标替换该层并截去更深层级。
+fn nav_level(target: &NavTarget) -> Option<u8> {
+    match target {
+        NavTarget::Roadmap { .. } => Some(2),
+        NavTarget::Milestone { .. } => Some(3),
+        NavTarget::SpecDetail { .. } => Some(4),
+        NavTarget::Overview | NavTarget::Ledger | NavTarget::Selection(_) => None,
+    }
+}
+
+/// 导航压栈规则：重复目标截回该处；同层目标替换；一级菜单清栈。
+fn push_nav(stack: &mut Vec<NavTarget>, target: NavTarget) {
+    if let Some(pos) = stack.iter().position(|t| *t == target) {
+        stack.truncate(pos + 1);
+        return;
+    }
+    if let Some(level) = nav_level(&target) {
+        match stack.iter().position(|t| nav_level(t) == Some(level)) {
+            Some(pos) => {
+                stack.truncate(pos);
+                stack.push(target);
+            }
+            None => stack.push(target),
+        }
+    } else {
+        stack.clear();
+        stack.push(target);
+    }
+}
+
 /// 顶级导航页（主导航组）的页名：面包屑只显页名，不残留上一页路径。
 fn top_nav_label(current: PageId) -> Option<&'static str> {
     PAGES
@@ -1190,7 +1219,7 @@ pub fn crumb_nodes(
 
 #[cfg(test)]
 mod shell_crumbs_tests {
-    use super::crumb_nodes;
+    use super::{crumb_nodes, push_nav};
     use crate::common::crumbs::crumbs;
     use crate::pages::{NavTarget, PageId, SelectionKind, SpecView};
 
@@ -1254,6 +1283,69 @@ mod shell_crumbs_tests {
             vec!["概览".to_owned(), "Hooks".to_owned()],
             "顶级导航页只显页名，不残留上一页路径"
         );
+    }
+
+    #[test]
+    fn push_nav_spec_to_spec_replaces_tail_level() {
+        let mut stack = vec![
+            NavTarget::Roadmap { slug: "r1".into() },
+            NavTarget::Milestone {
+                roadmap: "r1".into(),
+                id: "m1".into(),
+            },
+            NavTarget::SpecDetail {
+                slug: "spec-a".into(),
+                view: SpecView::AcLink,
+            },
+        ];
+        push_nav(
+            &mut stack,
+            NavTarget::SpecDetail {
+                slug: "spec-b".into(),
+                view: SpecView::AcLink,
+            },
+        );
+        assert_eq!(
+            stack,
+            vec![
+                NavTarget::Roadmap { slug: "r1".into() },
+                NavTarget::Milestone {
+                    roadmap: "r1".into(),
+                    id: "m1".into(),
+                },
+                NavTarget::SpecDetail {
+                    slug: "spec-b".into(),
+                    view: SpecView::AcLink,
+                },
+            ],
+            "同层下钻替换该层，面包屑仍四级"
+        );
+    }
+
+    #[test]
+    fn push_nav_menu_target_clears_stack() {
+        let mut stack = vec![
+            NavTarget::Roadmap { slug: "r1".into() },
+            NavTarget::SpecDetail {
+                slug: "spec-a".into(),
+                view: SpecView::AcLink,
+            },
+        ];
+        push_nav(&mut stack, NavTarget::Ledger);
+        assert_eq!(stack, vec![NavTarget::Ledger], "一级菜单清栈重进");
+    }
+
+    #[test]
+    fn push_nav_repeated_target_truncates_back() {
+        let mut stack = vec![
+            NavTarget::Roadmap { slug: "r1".into() },
+            NavTarget::Milestone {
+                roadmap: "r1".into(),
+                id: "m1".into(),
+            },
+        ];
+        push_nav(&mut stack, NavTarget::Roadmap { slug: "r1".into() });
+        assert_eq!(stack, vec![NavTarget::Roadmap { slug: "r1".into() }]);
     }
 
     #[test]
@@ -1561,7 +1653,7 @@ mod tests {
             })
         );
         studio.navigate(NavTarget::Ledger, None);
-        assert_eq!(studio.nav_stack().len(), 2);
+        assert_eq!(studio.nav_stack().len(), 1, "一级菜单清栈重进，不追加层级");
         assert_eq!(studio.current, PageId::Ledger);
     }
 
