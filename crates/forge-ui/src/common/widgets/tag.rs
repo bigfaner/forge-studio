@@ -5,9 +5,11 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::h_flex;
 use gpui_kit::component::tag::Tag;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, Styled as _, TestSupportExt as _, Window, div, px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
+    px,
 };
 
 fn tagged(id: SharedString, tag: Tag) -> AnyElement {
@@ -243,6 +245,36 @@ fn status_mini_state(status: EntryStatus) -> MiniBadgeState {
         EntryStatus::Stale | EntryStatus::PendingUninstall => MiniBadgeState::Warn,
         _ => MiniBadgeState::Default,
     }
+}
+
+/// 「用户级」徽标（capability-scope design §3.3）：项目级未装而用户级已装时，
+/// 项目级口径下用此徽标替代状态字。SecondaryOutline 同款，灰点加描边。
+#[expect(
+    dead_code,
+    unreachable_pub,
+    reason = "徽标先行交付，四页口径接入任务随后消费"
+)]
+#[must_use]
+pub fn user_badge(cx: &App) -> AnyElement {
+    let dot = div()
+        .size(px(6.))
+        .rounded_full()
+        .bg(cx.theme().secondary_foreground)
+        .border_1()
+        .border_color(cx.theme().secondary);
+    div()
+        .id(ElementId::Name("tag-user-scope".into()))
+        .test_support()
+        .flex_shrink_0()
+        .tooltip(move |window, cx| {
+            Tooltip::new("当前项目未单独安装，使用用户级那一份").build(window, cx)
+        })
+        .child(
+            TagPreset::SecondaryOutline
+                .tag()
+                .child(h_flex().gap_1().child(dot).child("用户级")),
+        )
+        .into_any_element()
 }
 
 /// 证据产物是否图片（chip 前缀 ▣）：png / jpg / jpeg / gif / svg / webp / bmp。

@@ -50,6 +50,48 @@ pub fn rescan(forge_home: &Path, scope: Scope, scope_root: &Path) -> Scan {
     }
 }
 
+/// 一个口径下某条目在某 Agent 的界面侧合并状态（不改内核 EntryStatus）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MergedStatus {
+    /// 按对应层级的落点状态如实显示
+    Level(EntryStatus),
+    /// 项目级未装而用户级已装：徽标显示「用户级」
+    UserBadge,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MergeInput {
+    Effective,
+    UserLevel,
+    ProjectLevel,
+}
+
+/// 「已装」判定：`Unknown`（读失败）按已装对待——盘上有文件，宁可多显示
+/// 状态字也不误报未安装。
+#[must_use]
+pub fn level_installed(status: &EntryStatus) -> bool {
+    !matches!(status, EntryStatus::Missing)
+}
+
+/// 两级状态合并纯函数；`project: None` 表示没有项目根（等同用户级）。
+#[must_use]
+pub fn merge_status(
+    input: MergeInput,
+    user: EntryStatus,
+    project: Option<EntryStatus>,
+) -> MergedStatus {
+    let project_installed = project.filter(level_installed);
+    if input == MergeInput::UserLevel {
+        return MergedStatus::Level(user);
+    }
+    match (project_installed, level_installed(&user)) {
+        (Some(installed), _) => MergedStatus::Level(installed),
+        (None, _) if input == MergeInput::Effective => MergedStatus::Level(user),
+        (None, true) => MergedStatus::UserBadge,
+        (None, false) => MergedStatus::Level(EntryStatus::Missing),
+    }
+}
+
 fn merge(
     list: &[(&'static str, &'static str)],
     kind: CapabilityKind,
@@ -1289,5 +1331,89 @@ mod tests {
         let base = tempdir().expect("base tempdir");
         fs::create_dir_all(base.path().join(forge_executable_name())).expect("mkdir fake forge");
         assert_eq!(locate_forge(base.path(), &[]), None);
+    }
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::merge_status;
+    use forge_agents::EntryStatus::{Installed, Missing, Stale, Unknown};
+
+    use super::{MergeInput, MergedStatus};
+
+    #[test]
+    fn effective_prefers_installed_project_level() {
+        assert_eq!(
+            merge_status(MergeInput::Effective, Missing, Some(Installed)),
+            MergedStatus::Level(Installed)
+        );
+        assert_eq!(
+            merge_status(MergeInput::Effective, Missing, Some(Stale)),
+            MergedStatus::Level(Stale)
+        );
+        assert_eq!(
+            merge_status(MergeInput::Effective, Missing, Some(Unknown)),
+            MergedStatus::Level(Unknown)
+        );
+    }
+
+    #[test]
+    fn effective_falls_back_to_user_level_when_project_not_installed() {
+        assert_eq!(
+            merge_status(MergeInput::Effective, Installed, Some(Missing)),
+            MergedStatus::Level(Installed)
+        );
+        assert_eq!(
+            merge_status(MergeInput::Effective, Installed, None),
+            MergedStatus::Level(Installed)
+        );
+    }
+
+    #[test]
+    fn effective_reports_missing_when_neither_level_installed() {
+        assert_eq!(
+            merge_status(MergeInput::Effective, Missing, Some(Missing)),
+            MergedStatus::Level(Missing)
+        );
+        assert_eq!(
+            merge_status(MergeInput::Effective, Missing, None),
+            MergedStatus::Level(Missing)
+        );
+    }
+
+    #[test]
+    fn effective_without_project_root_shows_user_level() {
+        assert_eq!(
+            merge_status(MergeInput::Effective, Installed, None),
+            MergedStatus::Level(Installed)
+        );
+    }
+
+    #[test]
+    fn user_level_ignores_project_level() {
+        assert_eq!(
+            merge_status(MergeInput::UserLevel, Missing, Some(Installed)),
+            MergedStatus::Level(Missing)
+        );
+    }
+
+    #[test]
+    fn project_level_shows_user_badge_when_user_installed_project_missing() {
+        assert_eq!(
+            merge_status(MergeInput::ProjectLevel, Installed, Some(Missing)),
+            MergedStatus::UserBadge
+        );
+    }
+
+    #[test]
+    fn project_level_reports_missing_when_both_levels_missing() {
+        assert_eq!(
+            merge_status(MergeInput::ProjectLevel, Missing, Some(Missing)),
+            MergedStatus::Level(Missing)
+        );
+        assert_eq!(
+            merge_status(MergeInput::ProjectLevel, Missing, None),
+            MergedStatus::Level(Missing)
+        );
     }
 }
