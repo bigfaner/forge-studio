@@ -18,10 +18,13 @@ use forge_spec::specs::{CreateSpecInput, GoalInput, TransitionActor, TransitionS
 use gpui_kit::base::test_support::TextSnapshot;use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{ElementId, px};
 
-use forge_ui::pages::PageId;
+use forge_ui::pages::{PageId, ViewScope};
 use forge_ui::catalog;
 
-use super::support::{WALKTHROUGH_SIZE, click, reload_counts_capture, reload_studio};
+use super::support::{
+    WALKTHROUGH_SIZE, click, click_scope_segment, click_sidebar, expect_crumbs,
+    reload_counts_capture, reload_studio, select_project_steps,
+};
 use crate::harness::{Scenario, Step, id, settle_when};
 
 struct WalkClock;
@@ -258,6 +261,57 @@ fn empty_workdir_scenario() -> Scenario {
     }
 }
 
+/// 停在项目级口径切项目：查看口径回「生效」（capability-scope Goal 1）；
+/// 面包屑：主导航页（技能页）只含页名，切项目回概览后首项为「概览」（Goal 11）。
+fn switch_resets_scope_scenario() -> Scenario {
+    Scenario {
+        ignored: false,
+        name: "shell-proj-switch-resets-scope",
+        size: WALKTHROUGH_SIZE,
+        steps: vec![
+            reload_counts_capture(&Rc::new(Cell::new(0u64))),
+            Step::Act {
+                describe: "预置两枚项目夹具（经内核写径）",
+                action: Box::new(|_, _, _| seed_projects()),
+            },
+            reload_studio(),
+            settle_fixture_projects(),
+        ]
+        .into_iter()
+        .chain(select_project_steps(
+            "proj-row-walk-proj-alpha",
+            PROJ_ALPHA,
+        ))
+        .chain(click_sidebar(PageId::Skills))
+        .chain(vec![
+            click_scope_segment("口径切到项目级", 2),
+            settle_when("壳口径切到项目级", |studio, _, _| {
+                studio.view_scope() == ViewScope::Project
+            }),
+            expect_crumbs(&["技能"], &[false]),
+            Step::Snapshot("shell-proj-scope-project"),
+        ])
+        .chain(select_project_steps(
+            "proj-row-walk-proj-beta",
+            PROJ_BETA,
+        ))
+        .chain(vec![
+            Step::ExpectState(Box::new(|studio, _, _| {
+                assert_eq!(
+                    studio.view_scope(),
+                    ViewScope::Effective,
+                    "停在项目级切项目后查看口径应回「生效」"
+                );
+                assert_eq!(studio.current_page(), PageId::Overview, "切项目回概览");
+                assert!(studio.nav_stack().is_empty(), "切项目后导航栈清空");
+            })),
+            expect_crumbs(&["概览"], &[false]),
+            Step::Snapshot("shell-proj-scope-reset"),
+        ])
+        .collect(),
+    }
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     let baseline = Rc::new(Cell::new(0u64));
     let pending_of = Rc::clone(&baseline);
@@ -350,5 +404,5 @@ pub(super) fn scenarios() -> Vec<Scenario> {
             })),
             Step::Snapshot("shell-proj-switched"),
         ],
-    }, empty_workdir_scenario()]
+    }, empty_workdir_scenario(), switch_resets_scope_scenario()]
 }

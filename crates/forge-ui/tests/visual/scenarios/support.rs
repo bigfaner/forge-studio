@@ -282,6 +282,27 @@ pub(super) fn reload_studio() -> Step {
     }
 }
 
+pub(super) fn open_project_popover() -> Vec<Step> {
+    vec![
+        click("项目切换入口", id("proj-switch")),
+        settle_when("项目弹层打开", |_, window, _| {
+            window
+                .try_find(ElementId::from("proj-pop-content"))
+                .is_some_and(|snapshot| snapshot.visible())
+        }),
+    ]
+}
+
+pub(super) fn select_project_steps(row_id: &'static str, key: &'static str) -> Vec<Step> {
+    let mut steps = open_project_popover();
+    steps.push(click("切换到夹具项目", id(row_id)));
+    steps.push(settle_when(
+        "项目已选中且弹层关闭",
+        move |studio, _, _| studio.project_key() == Some(key),
+    ));
+    steps
+}
+
 pub(super) fn settle_projects_loaded() -> Step {
     settle_when("项目清单收敛（非空）", |studio, _, _| {
         !studio.projects().is_empty()
@@ -292,6 +313,22 @@ pub(super) fn expect_nav(collapsed: bool) -> Expect {
     Box::new(move |studio: &Studio, _: &Window, _: &App| {
         assert_eq!(studio.nav_collapsed(), collapsed);
     })
+}
+
+pub(super) fn expect_crumbs(labels: &[&str], clickables: &[bool]) -> Step {
+    let labels: Vec<String> = labels.iter().map(|label| (*label).to_owned()).collect();
+    let clickables: Vec<bool> = clickables.to_vec();
+    Step::ExpectState(Box::new(move |studio, _, _| {
+        let items = forge_ui::common::crumbs::crumbs(&forge_ui::shell::crumb_nodes(
+            studio.nav_stack(),
+            studio.current_page(),
+            |id: &str| studio.milestone_crumb_labels().get(id).cloned(),
+        ));
+        let actual_labels: Vec<String> = items.iter().map(|crumb| crumb.label.clone()).collect();
+        let actual_clickables: Vec<bool> = items.iter().map(|crumb| crumb.clickable).collect();
+        assert_eq!(actual_labels, labels, "面包屑各级应在场");
+        assert_eq!(actual_clickables, clickables, "末级不可点，非末级可点");
+    }))
 }
 
 pub(super) fn expect_sidebar(width: f32, collapsed: bool) -> Expect {
@@ -751,6 +788,26 @@ pub(super) fn expand_standalone_zone(converge: &'static str) -> Vec<Step> {
             }),
         },
     ]
+}
+
+/// 点三段开关第 `index` 段：外层 div 与 TabBar 同名 "scope-bar" 致 `within`
+/// 歧义，改经 find_all(Integer) 按路径筛段锚、取 bounds 中心点击。
+pub(super) fn click_scope_segment(describe: &'static str, index: usize) -> Step {
+    Step::Act {
+        describe,
+        action: Box::new(move |_, window, cx| {
+            let tab = window
+                .find_all(ElementId::Integer(index as u64))
+                .into_iter()
+                .find(|el| {
+                    el.path()
+                        .iter()
+                        .any(|id| id.to_string().contains("scope-bar"))
+                })
+                .unwrap_or_else(|| panic!("三段开关第 {index} 段应在场"));
+            click_at(window, &Anchor::At(tab.bounds().center()), cx);
+        }),
+    }
 }
 
 /// 简单入口场景的前置：展开独立 Spec 区 + 目标行收敛。

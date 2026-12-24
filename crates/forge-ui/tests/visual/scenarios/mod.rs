@@ -47,4 +47,5 @@ scenario_modules!(
     import_hidden_windows,
     import_public,
     commit_detail,
+    scope_bar,
 );

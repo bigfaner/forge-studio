@@ -18,8 +18,8 @@ use gpui_kit::{ElementId, Pixels, Size, Window, point, px};
 
 use crate::harness::{self, Anchor, Scenario, Step, id};
 use super::support::{
-    WALKTHROUGH_SIZE, click, click_sidebar, expect_nav, reload_studio, settle_projects_loaded,
-    settle_sidebar_width,
+    WALKTHROUGH_SIZE, click, click_sidebar, expect_crumbs, expect_nav, reload_studio,
+    settle_projects_loaded, settle_sidebar_width,
 };
 
 struct WalkClock;
@@ -167,26 +167,6 @@ fn expect_nav_stack(expected: Vec<NavTarget>) -> Step {
 }
 
 /// 顶栏（面包屑所在行，高 42）内实际绘制的文本快照。
-/// 面包屑序列断言：经壳的真实 nav_stack 派生（crumb_nodes + crumbs 纯函数），
-/// 逐级核对在场文案与可点性（末级不可点）。
-fn expect_crumbs(labels: &[&str], clickables: &[bool]) -> Step {
-    let labels: Vec<String> = labels.iter().map(|label| (*label).to_owned()).collect();
-    let clickables: Vec<bool> = clickables.to_vec();
-    Step::ExpectState(Box::new(move |studio, _, _| {
-        let items = forge_ui::common::crumbs::crumbs(&forge_ui::shell::crumb_nodes(
-            studio.nav_stack(),
-            studio.current_page(),
-            |id: &str| studio.milestone_crumb_labels().get(id).cloned(),
-        ));
-        let actual_labels: Vec<String> =
-            items.iter().map(|crumb| crumb.label.clone()).collect();
-        let actual_clickables: Vec<bool> =
-            items.iter().map(|crumb| crumb.clickable).collect();
-        assert_eq!(actual_labels, labels, "面包屑各级应在场");
-        assert_eq!(actual_clickables, clickables, "末级不可点，非末级可点");
-    }))
-}
-
 /// 页面可见文本不含上一页 Spec 路径（期望片段经 Path::join 构造，禁分隔符字面量）。
 fn expect_no_prev_spec_path() -> Step {
     let spec_dir = std::path::Path::new(".forge").join("specs").display().to_string();
@@ -584,11 +564,11 @@ fn crumbs_topnav_scenario() -> Scenario {
     steps.push(settle_page(PageId::SpecDetail));
     steps.push(expect_crumbs(&["概览", CRUMB_SPEC_SLUG], &[true, false]));
     steps.extend(click_sidebar(PageId::Hooks));
-    steps.push(expect_crumbs(&["概览", "Hooks"], &[true, false]));
+    steps.push(expect_crumbs(&["Hooks"], &[false]));
     steps.push(expect_no_prev_spec_path());
     steps.push(Step::Snapshot("shell-crumbs-topnav-hooks"));
     steps.extend(click_sidebar(PageId::Mcp));
-    steps.push(expect_crumbs(&["概览", "MCP"], &[true, false]));
+    steps.push(expect_crumbs(&["MCP"], &[false]));
     steps.push(expect_no_prev_spec_path());
     steps.push(Step::Snapshot("shell-crumbs-topnav-mcp"));
     Scenario {
