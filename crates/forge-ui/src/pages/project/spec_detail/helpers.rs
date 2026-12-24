@@ -126,3 +126,12 @@ pub(super) fn named_pill(
         .flex_shrink_0()
         .child(pill(cx, variant, text))
 }
+
+/// 「打开所属文件夹」opener
+pub(crate) fn folder_opener() -> impl Fn(&Path, &mut Window, &mut App) + 'static {
+    move |dir: &Path, window: &mut Window, cx: &mut App| {
+        if let Some(handle) = cx.try_global::<crate::common::opener::FolderOpenerHandle>() {
+            (Arc::clone(&handle.0))(dir, window, cx);
+        }
+    }
+}

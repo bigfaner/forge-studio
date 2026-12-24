@@ -2,8 +2,6 @@ use std::path::Path;
 
 use super::*;
 
-use gpui_kit::base::TestTextExt as _;
-
 const INS_KEY_WIDTH: f32 = 68.;
 
 /// 盒内键值行的值（带查询 id；单行省略）。
@@ -50,42 +48,9 @@ fn ins_box(
     box_el.children(body).into_any_element()
 }
 
-/// 右栏头（`.ins-head`）：slug 600 + 状态 pill。
-fn ins_head(cx: &App, card: &SpecDetailCard) -> AnyElement {
-    let status = spec_status_of(&card.head.status);
-    let status_variant = status.map_or(PillVariant::Gray, spec_status_variant);
-    let status_label = status.map_or(UNKNOWN_STATUS, |known| StatusLabel::from(known).label);
-    h_flex()
-        .id("sd-ins-head")
-        .test_support()
-        .w_full()
-        .items_center()
-        .justify_between()
-        .gap(px(8.))
-        .child(
-            div()
-                .id("sd-ins-slug")
-                .test_support()
-                .min_w_0()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .text_size(px(13.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(card.head.slug.clone()),
-        )
-        .child(
-            div()
-                .id("sd-ins-status")
-                .test_support()
-                .flex_shrink_0()
-                .test_text(SharedString::from(status_label))
-                .child(pill(cx, status_variant, status_label)),
-        )
-        .into_any_element()
-}
-
-/// 盒① 概览（ui-usage §3.7）：标题 / 里程碑 / 档位（tier-chip 多枚）/ AC 达标比。
-fn ins_overview_box(cx: &App, card: &SpecDetailCard) -> AnyElement {
+/// 盒① 元数据细节（右栏只放页头没有的信息）：档位（tier-chip
+/// 多枚）/ AC 达标比——标题、里程碑、slug 与状态已在页头。
+fn ins_meta_box(cx: &App, card: &SpecDetailCard) -> AnyElement {
     let tier_chips = if card.head.tiers.is_empty() {
         ins_value("sd-ins-tiers", "—").into_any_element()
     } else {
@@ -109,26 +74,6 @@ fn ins_overview_box(cx: &App, card: &SpecDetailCard) -> AnyElement {
         None,
         cx,
         vec![
-            kv_row_w(
-                cx,
-                INS_KEY_WIDTH,
-                "标题",
-                ins_value("sd-ins-title", card.head.title.clone()),
-            )
-            .into_any_element(),
-            kv_row_w(
-                cx,
-                INS_KEY_WIDTH,
-                "里程碑",
-                ins_value(
-                    "sd-ins-milestone",
-                    card.head
-                        .milestone_title
-                        .clone()
-                        .unwrap_or_else(|| "—".to_owned()),
-                ),
-            )
-            .into_any_element(),
             kv_row_w(cx, INS_KEY_WIDTH, "档位", tier_chips).into_any_element(),
             kv_row_w(
                 cx,
@@ -316,9 +261,9 @@ fn rel_is_dir(rel: &Path, doc_rows: &[DocTreeRow]) -> bool {
     doc_rows.iter().any(|row| row.rel == rel && row.is_dir)
 }
 
-/// 右栏 SpecInspector（ui-usage §3.7）：ins-head slug 600 + 状态 pill；盒① 标题 /
-/// 里程碑 / 档位（tier-chip 多枚）/ AC 达标比；盒②检查点指标五项（无检查点空态）；
-/// 盒③文档规格目录左对齐目录树（可折叠、点击开单文件弹窗、空态「暂无文档」）；不设「一键验收」。
+/// 右栏 SpecInspector（只放页头没有的信息）：盒①元数据细节（档位 /
+/// AC 达标比）；盒②检查点指标五项（无检查点空态）；盒③文档规格目录左对齐目录树
+/// （可折叠、点击开单文件弹窗、空态「暂无文档」）；slug 与状态不入右栏。
 pub(super) fn inspector_body(
     cx: &App,
     page: &WeakEntity<SpecDetailPage>,
@@ -333,8 +278,7 @@ pub(super) fn inspector_body(
         .flex_col()
         .gap(px(12.))
         .p(px(12.))
-        .child(ins_head(cx, card))
-        .child(ins_overview_box(cx, card))
+        .child(ins_meta_box(cx, card))
         .child(ins_checkpoints_box(cx, &card.inspector.checkpoints))
         .child(ins_docs_box(cx, page, doc_rows, collapsed))
         .into_any_element()

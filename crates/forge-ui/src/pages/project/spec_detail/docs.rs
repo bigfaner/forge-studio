@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use super::helpers::folder_opener;
 use super::*;
-
 pub use crate::common::dialogs::{
     DocReadFailure, doc_failure_parts, doc_path_of, doc_rel_display, doc_size_label,
     doc_updated_label, read_doc_file,
@@ -216,7 +216,7 @@ impl SpecDetailPage {
         } else {
             file
         };
-        let state = DocSequenceState::new(vec![file], |_, _, _| (), cx);
+        let state = DocSequenceState::new(vec![file], folder_opener(), cx);
         self.ins_doc = Some(state.clone());
         window.open_dialog(cx, move |_, window, cx| {
             doc_sequence_dialog(&state, window, cx)

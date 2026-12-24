@@ -17,7 +17,7 @@ use forge_ui::Studio;
 use gpui_kit::test::TestWindowExt as _;
 
 use gpui_kit::{
-    App, ElementId, Entity, InputEvent as _, Modifiers, MouseMoveEvent, Pixels,
+    App, Bounds, ElementId, Entity, InputEvent as _, Modifiers, MouseMoveEvent, Pixels,
     SharedString, Size, Window, point, px,
 };
 
@@ -37,6 +37,7 @@ const DOC_DIALOG_SIZE: Size<Pixels> = Size {
 type DocStateCell =
     Rc<RefCell<Option<Entity<forge_ui::common::dialogs::DocSequenceState>>>>;
 type RequestCell = Rc<RefCell<Option<PathBuf>>>;
+type ArrowBoundsCell = Rc<RefCell<Option<(Bounds<Pixels>, Bounds<Pixels>)>>>;
 
 fn write_fixture_png(dir: &Path, name: &str, width: u32, height: u32, color: [u8; 3]) {
     image::RgbaImage::from_pixel(
@@ -167,6 +168,7 @@ fn doc_dialog_scenario() -> Scenario {
     let requested: RequestCell = Rc::default();
     let fixture_dir: RequestCell = Rc::default();
     let body_width = Rc::new(Cell::new(None::<f32>));
+    let arrow_bounds: ArrowBoundsCell = Rc::default();
 
     // 每页正文首行标记（与夹具 markdown 对应，断言翻页正文随页切换）。
     let page_marks = ["项目文档", "详细设计", "汇总"];
@@ -177,6 +179,7 @@ fn doc_dialog_scenario() -> Scenario {
      -> Vec<Step> {
         let body_width = Rc::clone(&body_width);
         let state_cell = Rc::clone(&state_cell);
+        let arrow_bounds = Rc::clone(&arrow_bounds);
         let mut steps = vec![Step::ExpectState(Box::new(
             move |_: &Studio, window: &Window, cx: &App| {
                 let state = doc_entity(&state_cell).read(cx);
@@ -207,6 +210,33 @@ fn doc_dialog_scenario() -> Scenario {
                     "{describe}：第 {index} 页正文标记「{}」应在场",
                     page_marks[index]
                 );
+                let prev = window
+                    .try_find(ElementId::from("doc-arrow-prev"))
+                    .map(|el| el.bounds());
+                let next = window
+                    .try_find(ElementId::from("doc-arrow-next"))
+                    .map(|el| el.bounds());
+                let mut seen = arrow_bounds.borrow_mut();
+                match (seen.as_ref(), prev, next) {
+                    (None, Some(prev), Some(next)) => *seen = Some((prev, next)),
+                    (
+                        Some((seen_prev, seen_next)),
+                        Some(prev),
+                        Some(next),
+                    ) => {
+                        assert_eq!(
+                            (prev.origin, prev.size),
+                            (seen_prev.origin, seen_prev.size),
+                            "{describe}：翻页后左箭头 bounds 应与首页相同"
+                        );
+                        assert_eq!(
+                            (next.origin, next.size),
+                            (seen_next.origin, seen_next.size),
+                            "{describe}：翻页后右箭头 bounds 应与首页相同"
+                        );
+                    }
+                    _ => {}
+                }
             },
         ))];
         if let Some(shot) = shot {
@@ -339,16 +369,22 @@ fn doc_dialog_scenario() -> Scenario {
         click("大图进入 1:1", id("doc-image-0")),
         Step::ExpectState(Box::new({
             let state_cell = Rc::clone(&state_cell);
-            move |_: &Studio, _: &Window, cx: &App| {
+            move |_: &Studio, window: &Window, cx: &App| {
                 assert_eq!(
                     doc_entity(&state_cell).read(cx).zoomed(),
                     Some(0),
                     "点击大图应进入 1:1 内滚动态"
                 );
+                for id in ["doc-zoom-badge", "doc-zoom-exit"] {
+                    let element = window
+                        .try_find(ElementId::from(id))
+                        .unwrap_or_else(|| panic!("1:1 态 {id} 应在场"));
+                    assert!(element.visible(), "1:1 态 {id} 应可见");
+                }
             }
         })),
         Step::Snapshot("doc-image-1to1"),
-        click("退出 1:1", id("doc-image-0")),
+        click("退出 1:1（退出入口按钮）", id("doc-zoom-exit")),
         Step::ExpectState(Box::new({
             let state_cell = Rc::clone(&state_cell);
             move |_: &Studio, _: &Window, cx: &App| {

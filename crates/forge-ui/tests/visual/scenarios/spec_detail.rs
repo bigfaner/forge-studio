@@ -31,7 +31,7 @@ use forge_ui::catalog;
 use forge_ui::pages::PageId;
 use forge_ui::pages::project::detail_data::{DagWire, KpiKind, ac_link_wire, dag_task_wire};
 use forge_ui::pages::project::spec_detail::SpecDetailPage;
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{App, ElementId, Pixels, SharedString, Size, Window, point, px};
 
 use crate::harness::{
@@ -73,6 +73,10 @@ const EXPAND_SLUG: &str = "sd-expand";
 const EXPAND_TASKS: usize = 25;
 
 const MEMO_SLUG: &str = "sd-memo";
+const STICKY_SLUG: &str = "sd-sticky";
+const STICKY_TASKS: usize = 25;
+
+const FOLD_SLUG: &str = "sd-fold";
 
 const EV_SLUG: &str = "sd-ev";
 const EV_DOC_SLUG: &str = "sd-ev-doc";
@@ -465,14 +469,13 @@ fn head_scenario() -> Scenario {
                         .unwrap_or_else(|| panic!("待验收按钮 {button} 应在场"));
                     assert!(element.visible(), "待验收按钮 {button} 应可见");
                 }
-                // 页首与右栏状态胶囊显示词表中文（夹具态 = awaiting_acceptance）。
-                for id in ["sd-status", "sd-ins-status"] {
-                    let pill_text = text_under(window, id);
-                    assert_eq!(
-                        pill_text, "待验收",
-                        "状态胶囊 {id} 应显示词表值「待验收」，实际「{pill_text}」"
-                    );
-                }
+                // 页首状态胶囊显示词表中文（夹具态 = awaiting_acceptance；
+                // 状态胶囊只在页头，右栏不重复）。
+                let pill_text = text_under(window, "sd-status");
+                assert_eq!(
+                    pill_text, "待验收",
+                    "状态胶囊应显示词表值「待验收」，实际「{pill_text}」"
+                );
             })),
             Step::ExpectState(Box::new(|studio, window, cx| {
                 assert_eq!(
@@ -2523,14 +2526,9 @@ fn inspector_scenario() -> Scenario {
                     (2, 1, 1, 1),
                     "四快照取最新检查点行"
                 );
-                // 显示侧：头 + 盒①（标题 / 里程碑 / 档位 / AC 达标）。
+                // 显示侧：盒①（只放页头没有的信息：档位 / AC 达标）。
                 for id in [
-                    "sd-ins-head",
-                    "sd-ins-slug",
-                    "sd-ins-status",
                     "sd-ins-box-head",
-                    "sd-ins-title",
-                    "sd-ins-milestone",
                     "sd-ins-tiers",
                     "sd-ins-tier-ui",
                     "sd-ins-tier-internal-api",
@@ -2541,6 +2539,33 @@ fn inspector_scenario() -> Scenario {
                         .unwrap_or_else(|| panic!("右栏元素 {id} 应在场"));
                     assert!(element.visible(), "右栏元素 {id} 应可见");
                 }
+                // 页头已有的信息不入右栏：slug / 状态 / 标题 / 里程碑
+                // 四个右栏重复位全部退役，右栏区域内无任何含 slug 的查询元素。
+                for id in ["sd-ins-head", "sd-ins-slug", "sd-ins-status", "sd-ins-title", "sd-ins-milestone"]
+                {
+                    assert!(
+                        window.try_find(eid(id)).is_none(),
+                        "右栏退役位 {id} 不应再渲染（页头已有）"
+                    );
+                }
+                let inspector_bounds = window
+                    .find(eid("sd-inspector"))
+                    .bounds();
+                let slug_in_inspector = window
+                    .elements()
+                    .into_iter()
+                    .any(|element| {
+                        element.visible()
+                            && element.bounds().intersects(&inspector_bounds)
+                            && element
+                                .path()
+                                .last()
+                                .is_some_and(|id| id.to_string().contains("slug"))
+                    });
+                assert!(
+                    !slug_in_inspector,
+                    "右栏区域内不应出现 slug 元素（页头出处行已有 slug）"
+                );
             })),
             Step::ExpectState(Box::new(|_studio, window, _cx| {
                 // 显示侧：盒②检查点指标中文五项（含键名在场）。
@@ -3870,6 +3895,294 @@ fn view_memo_scenario() -> Scenario {
     }
 }
 
+/// 走查 opener 执行替身：命令永不真跑（结果 Ok 即可触发 toast 回流路径）。
+struct ToastOkRunner;
+impl CommandRunner for ToastOkRunner {
+    fn run(&self, _: &str, _: &[&str], _: Option<&Path>) -> Result<RunOutput, RunError> {
+        Ok(RunOutput {
+            stdout: String::new(),
+            stderr: String::new(),
+            code: 0,
+        })
+    }
+}
+
+/// 吸顶夹具 spec（独立 Spec）：25 个链式任务全部 completed（超出泳道窗口 20），
+/// 泳道列高超出内容区视口 → sd-canvas 可滚。
+fn build_sticky_fixture() {
+    let home = catalog::forge_home();
+    crate::project_seed::seed_project_row(&home, "p-sd-sticky", PROJECT_KEY, "吸顶走查项目");
+    let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
+    let specs = SpecService::from_shared(Arc::clone(&conn));
+    let writer = FsDocWriter {
+        project_root: home.join("project"),
+    };
+    specs
+        .create_spec(
+            &CreateSpecInput {
+                project_key: PROJECT_KEY.to_owned(),
+                slug: STICKY_SLUG.to_owned(),
+                title: "走查吸顶规格".to_owned(),
+                tiers: Some(vec!["chore".to_owned()]),
+                goals: vec![GoalInput {
+                    title: "G1".to_owned(),
+                    brief: None,
+                    acs: vec![ACLINK_AC_ONE.to_owned()],
+                }],
+                doc_rel_path: None,
+                doc_content: None,
+                milestone_id: None,
+            },
+            &writer,
+            WallClock.now(),
+        )
+        .expect("建吸顶走查 spec");
+    let ac_json: &'static str = Box::leak(format!(r#"["{ACLINK_AC_ONE}"]"#).into_boxed_str());
+    let local_ids: Vec<&'static str> = (1..=STICKY_TASKS)
+        .map(|index| -> &'static str { &*Box::leak(format!("sd-t-{index:02}").into_boxed_str()) })
+        .collect();
+    let items: Vec<BatchAddTaskItem> = (0..STICKY_TASKS)
+        .map(|index| BatchAddTaskItem {
+            local_id: local_ids[index],
+            title: Box::leak(format!("吸顶走查任务 {}", index + 1).into_boxed_str()),
+            brief: None,
+            acceptance_criteria_json: Some(ac_json),
+            priority: None,
+            tiers_json: Some(r#"["chore"]"#),
+            scope_json: None,
+            context_json: None,
+            depends_on: &[],
+            before: &[],
+        })
+        .collect();
+    {
+        let guard = conn.lock().expect("连接锁");
+        batch_add_tasks(
+            &guard,
+            &WallClock,
+            &BatchAddTasksInput {
+                project_key: PROJECT_KEY,
+                slug: STICKY_SLUG,
+                spec_tiers: None,
+                tasks: &items,
+            },
+        )
+        .expect("建吸顶走查任务");
+    }
+    for local_id in &local_ids {
+        let guard = conn.lock().expect("连接锁");
+        let task_id = guard
+            .prepare("SELECT id FROM task_tasks WHERE project_key = ?1 AND slug = ?2 AND local_id = ?3")
+            .and_then(|mut statement| {
+                statement.query_row([PROJECT_KEY, STICKY_SLUG, local_id], |row| {
+                    row.get::<_, String>(0)
+                })
+            })
+            .unwrap_or_else(|error| panic!("查吸顶走查任务 {local_id} 失败：{error}"));
+        transition_human(
+            &guard,
+            &WallClock,
+            &TransitionInput {
+                project_key: PROJECT_KEY,
+                task_id: &task_id,
+                to_status: TaskStatus::Completed,
+                reason: "吸顶走查任务流转",
+            },
+            AuditActor::Core,
+        )
+        .unwrap_or_else(|error| panic!("流转吸顶走查任务 {local_id} 失败：{error}"));
+    }
+}
+
+/// detail-sticky 场景：滚动内容区后 KPI 行与分段列头仍在视口内
+/// 且 bounds 与滚动前相同（常驻顶行不随内容滚动，卡片列随滚动不脱所属状态）。
+fn sticky_scenario() -> Scenario {
+    let spec_row: &'static str = Box::leak(format!("tree-spec-{STICKY_SLUG}").into_boxed_str());
+    let strip_before: &'static std::cell::RefCell<Option<gpui_kit::Bounds<Pixels>>> =
+        Box::leak(Box::new(std::cell::RefCell::new(None)));
+    let head_before: &'static std::cell::RefCell<Option<gpui_kit::Bounds<Pixels>>> =
+        Box::leak(Box::new(std::cell::RefCell::new(None)));
+    Scenario {
+        name: "detail-sticky",
+        size: SIZE,
+        ignored: false,
+        steps: {
+            let mut steps = vec![fixture_act("生产写径构造吸顶夹具", &[], build_sticky_fixture)];
+            steps.extend(with_standalone_expand(
+                spec_row,
+                vec![
+                    click("独立 Spec 行（左树真实入口）", by(spec_row)),
+                    Step::Settle {
+                        describe: "切页到规格详情",
+                        until: Box::new(|studio, _, _| {
+                            studio.current_page() == PageId::SpecDetail
+                        }),
+                    },
+                    settle_detail_loaded(),
+                    click("分段：泳道", segment("sd-view-seg", 3)),
+                    Step::Settle {
+                        describe: "泳道视图收敛",
+                        until: Box::new(|studio, _, cx| {
+                            page_of(studio).read(cx).view()
+                                == forge_ui::pages::SpecView::Swimlane
+                        }),
+                    },
+                    Step::ExpectState(Box::new(move |_, window, _| {
+                        // 滚动前基线：KPI 行与分段列头在场，bounds 记录待比对。
+                        for (cell, id) in [(strip_before, "kpi-strip"), (head_before, "sd-card-head")]
+                        {
+                            let element = window
+                                .try_find(eid(id))
+                                .unwrap_or_else(|| panic!("吸顶行 {id} 应在场"));
+                            assert!(element.visible(), "吸顶行 {id} 应可见");
+                            *cell.borrow_mut() = Some(element.bounds());
+                        }
+                    })),
+                    Step::Scroll {
+                        control: "画布滚到泳道尾部",
+                        at: Anchor::By(eid("sd-canvas")),
+                        delta: point(px(0.), px(-2000.)),
+                    },
+                    settle_when("泳道已滚动（尾部「展开更多」滚入视口）", |_, window, _| {
+                        window
+                            .try_find(eid("sd-swim-more"))
+                            .is_some_and(|element| element.visible())
+                    }),
+                    Step::ExpectState(Box::new(move |_, window, _| {
+                        // 吸顶口径：滚动后两行仍在窗口视口内且 bounds 与滚动前相同。
+                        let viewport = window.viewport_size();
+                        for (cell, id) in [(strip_before, "kpi-strip"), (head_before, "sd-card-head")]
+                        {
+                            let before = cell
+                                .borrow()
+                                .unwrap_or_else(|| panic!("滚动前基线 {id} 未记录"));
+                            let element = window
+                                .try_find(eid(id))
+                                .unwrap_or_else(|| panic!("滚动后吸顶行 {id} 应在场"));
+                            let bounds = element.bounds();
+                            assert!(
+                                element.visible(),
+                                "滚动后吸顶行 {id} 应仍可见（吸顶）"
+                            );
+                            assert_eq!(
+                                (bounds.origin, bounds.size),
+                                (before.origin, before.size),
+                                "滚动后吸顶行 {id} bounds 应与滚动前相同"
+                            );
+                            assert!(
+                                bounds.top() >= px(0.)
+                                    && bounds.bottom() <= viewport.height
+                                    && bounds.left() >= px(0.)
+                                    && bounds.right() <= viewport.width,
+                                "吸顶行 {id} 应仍在窗口视口内：{bounds:?} viewport {viewport:?}"
+                            );
+                        }
+                    })),
+                    Step::Snapshot("detail-sticky"),
+                ],
+            ));
+            steps
+        },
+    }
+}
+
+/// 文档夹具 spec（独立 Spec）：spec.md + design.md，供文档弹窗「打开所属文件夹」。
+fn build_fold_fixture() {
+    let home = catalog::forge_home();
+    crate::project_seed::seed_project_row(&home, "p-sd-fold", PROJECT_KEY, "打开文件夹反馈走查项目");
+    let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
+    let specs = SpecService::from_shared(Arc::clone(&conn));
+    let writer = FsDocWriter {
+        project_root: home.join("project"),
+    };
+    specs
+        .create_spec(
+            &CreateSpecInput {
+                project_key: PROJECT_KEY.to_owned(),
+                slug: FOLD_SLUG.to_owned(),
+                title: "走查打开文件夹反馈规格".to_owned(),
+                tiers: None,
+                goals: vec![GoalInput {
+                    title: "G1".to_owned(),
+                    brief: None,
+                    acs: vec!["打开文件夹反馈判据".to_owned()],
+                }],
+                doc_rel_path: None,
+                doc_content: None,
+                milestone_id: None,
+            },
+            &writer,
+            WallClock.now(),
+        )
+        .expect("建打开文件夹走查 spec");
+    std::fs::write(
+        home
+            .join("project")
+            .join(".forge")
+            .join("specs")
+            .join(FOLD_SLUG)
+            .join("design.md"),
+        "# 设计\n\n打开文件夹反馈走查设计文档。\n",
+    )
+    .expect("写走查 design.md");
+}
+
+/// detail-doc-folder-toast 场景：文档弹窗点路径「打开所属文件夹」→
+/// 生产 opener（执行走替身）后台回流恰一条 toast。
+fn doc_folder_toast_scenario() -> Scenario {
+    let spec_row: &'static str = Box::leak(format!("tree-spec-{FOLD_SLUG}").into_boxed_str());
+    Scenario {
+        name: "detail-doc-folder-toast",
+        size: SIZE,
+        ignored: false,
+        steps: {
+            let mut steps = vec![
+                fixture_act("生产写径构造打开文件夹反馈夹具", &[], build_fold_fixture),
+                Step::Act {
+                    describe: "注入生产 opener（执行缝走替身，toast 路径为真）",
+                    action: Box::new(|_, _, cx| {
+                        use forge_ui::common::opener::{FolderOpenerHandle, system_folder_opener};
+                        cx.set_global(FolderOpenerHandle(system_folder_opener(Arc::new(
+                            ToastOkRunner,
+                        ))));
+                    }),
+                },
+            ];
+            steps.extend(expand_standalone_specs(spec_row));
+            steps.extend(vec![
+                click("独立 Spec 行（左树真实入口）", by(spec_row)),
+                Step::Settle {
+                    describe: "切页到规格详情",
+                    until: Box::new(|studio, _, _| {
+                        studio.current_page() == PageId::SpecDetail
+                    }),
+                },
+                settle_detail_loaded(),
+                click("文档树行：spec.md", by("sd-doc-file-spec.md")),
+                Step::Settle {
+                    describe: "文档序列弹窗入场",
+                    until: Box::new(|studio, window, cx| {
+                        window.try_find(eid("doc-body")).is_some()
+                            && page_of(studio).read(cx).ins_doc_view(cx).is_some()
+                    }),
+                },
+                click("路径值：打开所属文件夹", by("doc-path")),
+                settle_when("打开文件夹 toast 回流", |_, window, _| {
+                    !window.find_all(eid("notification")).is_empty()
+                }),
+                Step::ExpectState(Box::new(|_, window, _| {
+                    assert_eq!(
+                        window.find_all(eid("notification")).len(),
+                        1,
+                        "打开所属文件夹应回流恰一条 toast"
+                    );
+                })),
+                Step::Snapshot("detail-doc-folder-toast"),
+            ]);
+            steps
+        },
+    }
+}
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![
         head_scenario(),
@@ -3887,6 +4200,8 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         history_scenario(),
         inspector_scenario(),
         docs_tree_scenario(),
+        sticky_scenario(),
+        doc_folder_toast_scenario(),
         task_dialog_scenario(),
         task_dialog_partial_scenario(),
     ]

@@ -624,26 +624,37 @@ pub fn doc_sequence_dialog(
         .collect();
 
     let weak_arrows = weak.clone();
-    // 翻页箭头贴弹窗左右内缘：加大档位 + 内容区只留窄内边距，
-    // 箭头是 body 行的首/末子元素，直接顶到弹窗左右内缘。
+
+    // 箭头列高固定为 body_cap：两页间 bounds 固定，不随页内容高度漂移。
     let page_arrow = |id: &'static str,
                       icon: gpui_kit::component::IconName,
                       delta: isize,
                       disabled: bool,
                       weak: WeakEntity<DocSequenceState>| {
-        Button::new(id)
-            .large()
-            .ghost()
-            .icon(icon)
-            .disabled(disabled)
-            .on_click(move |_, _, cx| {
-                let _ = weak.update(cx, |dialog, cx| dialog.go(delta, cx));
-            })
+        div()
+            .flex_shrink_0()
+            .h(body_cap)
+            .flex()
+            .items_center()
+            .child(
+                Button::new(id)
+                    .large()
+                    .ghost()
+                    .icon(icon)
+                    .disabled(disabled)
+                    .on_click(move |_, _, cx| {
+                        let _ = weak.update(cx, |dialog, cx| dialog.go(delta, cx));
+                    }),
+            )
     };
 
+    // 正文行高度固定为 body_cap：body origin 不随页内容高度漂移，
+    // 超高内容走行内滚动），翻页箭头 bounds 因此两页间相同。
     let body = h_flex()
         .id("doc-body")
         .test_support()
+        .h(body_cap)
+        .overflow_y_scroll() // ast-grep-ignore: forge-ui-no-overflow-scroll-y
         .track_focus(&dialog_state.focus)
         .on_key_down(move |event: &KeyDownEvent, _, cx| {
             let key = event.keystroke.key.clone();
@@ -654,6 +665,7 @@ pub fn doc_sequence_dialog(
         .w_full()
         .px(px(4.))
         .py(px(16.))
+        .items_start()
         .gap(px(4.))
         .when(multi, |row| {
             row.child(page_arrow(
@@ -762,23 +774,50 @@ fn image_block(
             .into_any_element();
     };
 
-    let toggle = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-        let _ = weak.update(cx, |dialog, cx| dialog.toggle_zoom(ix, cx));
+    let toggle_zoom = |weak: WeakEntity<DocSequenceState>| {
+        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            let _ = weak.update(cx, |dialog, cx| dialog.toggle_zoom(ix, cx));
+        }
     };
+    let toggle = toggle_zoom(weak.clone());
+    let exit = toggle_zoom(weak);
     let element = img(Arc::clone(&image)).object_fit(ObjectFit::Contain);
     if zoomed {
-        div()
+        // 进入 1:1 有「1:1」标识与退出入口（按钮退出 / 点图退出两条路）。
+        v_flex()
             .id(SharedString::from(format!("doc-image-{ix}")))
             .test_support()
             .w_full()
             .max_h(height_cap)
-            .cursor_pointer()
-            .on_click(toggle)
+            .gap(px(6.))
             .child(
-                div()
-                    .id(SharedString::from(format!("doc-image-zoom-{ix}")))
-                    .overflow_scrollbar()
-                    .child(element),
+                h_flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div().id("doc-zoom-badge").test_support().child(
+                            Tag::secondary()
+                                .outline()
+                                .rounded(px(5.))
+                                .child(SharedString::from("1:1")),
+                        ),
+                    )
+                    .child(
+                        Button::new("doc-zoom-exit")
+                            .small()
+                            .ghost()
+                            .label("退出 1:1")
+                            .on_click(exit),
+                    ),
+            )
+            .child(
+                div().flex_1().min_h_0().overflow_scrollbar().child(
+                    div()
+                        .id(SharedString::from(format!("doc-image-zoom-{ix}")))
+                        .cursor_pointer()
+                        .on_click(toggle)
+                        .child(element),
+                ),
             )
             .into_any_element()
     } else {

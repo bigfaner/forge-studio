@@ -3,7 +3,7 @@ use std::path::Path;
 use super::*;
 
 use super::docs::evidence_doc_files;
-use super::helpers::named_pill;
+use super::helpers::{folder_opener, named_pill};
 use super::views::view_body;
 
 impl SpecDetailPage {
@@ -37,7 +37,7 @@ impl SpecDetailPage {
             .iter()
             .position(|file| file.path == clicked)
             .unwrap_or(0);
-        let state = DocSequenceState::new(std::mem::take(&mut files), |_, _, _| (), cx);
+        let state = DocSequenceState::new(std::mem::take(&mut files), folder_opener(), cx);
         state.update(cx, |docs, cx| docs.start_at(start, cx));
         self.evidence_docs = Some(state.clone());
         window.open_dialog(cx, move |_, window, cx| {

@@ -508,75 +508,89 @@ impl Render for SpecDetailPage {
             )
             .child(seg);
 
+        let card_head_bar = div()
+            .id("sd-card-head")
+            .test_support()
+            .w_full()
+            .flex()
+            .items_center()
+            .py(px(8.))
+            .px(px(14.))
+            .bg(head_surface())
+            .border_t_1()
+            .border_x_1()
+            .border_color(theme.border)
+            .rounded_t(theme.radius_lg)
+            .child(card_head);
+
         let canvas = v_flex()
-            .id("sd-canvas")
-            .overflow_y_scroll() // ast-grep-ignore: forge-ui-no-overflow-scroll-y
+            .id("sd-content")
             .test_support()
             .flex_1()
             .min_w_0()
             .min_h_0()
             .flex_col()
-            .gap(px(12.))
-            .py(px(14.))
-            .px(px(16.))
             .bg(theme.background)
-            .child(head)
-            .child(strip)
+            .child(div().pt(px(14.)).px(px(16.)).child(head))
+            .child(div().px(px(16.)).mt(px(12.)).child(strip))
+            .child(div().px(px(16.)).mt(px(12.)).child(card_head_bar))
             .child(
                 v_flex()
-                    .id("sd-card")
+                    .id("sd-canvas")
+                    .overflow_y_scroll() // ast-grep-ignore: forge-ui-no-overflow-scroll-y
                     .test_support()
-                    .w_full()
-                    .flex_shrink_0()
-                    .bg(theme.popover)
-                    .border_1()
-                    .border_color(theme.border)
-                    .rounded(theme.radius_lg)
-                    .overflow_hidden()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex_col()
+                    .gap(px(12.))
+                    .px(px(16.))
+                    .pb(px(14.))
+                    .bg(theme.background)
                     .child(
-                        div()
+                        v_flex()
+                            .id("sd-card")
+                            .test_support()
                             .w_full()
-                            .flex()
-                            .items_center()
-                            .py(px(8.))
-                            .px(px(14.))
-                            .bg(head_surface())
+                            .flex_shrink_0()
+                            .bg(theme.popover)
                             .border_b_1()
+                            .border_x_1()
                             .border_color(theme.border)
-                            .child(card_head),
+                            .rounded_b(theme.radius_lg)
+                            .overflow_hidden()
+                            .child(match (view, self.wire.as_ref(), self.dag_wire.as_ref()) {
+                                (SpecView::AcLink, Some(wire), _) => div()
+                                    .id("sd-view-aclink")
+                                    .test_support()
+                                    .w_full()
+                                    .py(px(4.))
+                                    .px(px(14.))
+                                    .child(wire.clone())
+                                    .into_any_element(),
+                                (SpecView::Dag, _, Some(dag)) => div()
+                                    .id("sd-view-dag")
+                                    .test_support()
+                                    .w_full()
+                                    .py(px(16.))
+                                    .px(px(14.))
+                                    .child(dag.clone())
+                                    .into_any_element(),
+                                (SpecView::Evidence, _, _) => {
+                                    evidence_body(cx, &page, &self.expanded_sources, card.as_ref())
+                                }
+                                (SpecView::Swimlane, _, _) => {
+                                    swimlane_body(cx, &page, self.swimlane(), self.swim_limit)
+                                }
+                                (view, _, _) => view_body(cx, view),
+                            }),
                     )
-                    .child(match (view, self.wire.as_ref(), self.dag_wire.as_ref()) {
-                        (SpecView::AcLink, Some(wire), _) => div()
-                            .id("sd-view-aclink")
-                            .test_support()
-                            .w_full()
-                            .py(px(4.))
-                            .px(px(14.))
-                            .child(wire.clone())
-                            .into_any_element(),
-                        (SpecView::Dag, _, Some(dag)) => div()
-                            .id("sd-view-dag")
-                            .test_support()
-                            .w_full()
-                            .py(px(16.))
-                            .px(px(14.))
-                            .child(dag.clone())
-                            .into_any_element(),
-                        (SpecView::Evidence, _, _) => {
-                            evidence_body(cx, &page, &self.expanded_sources, card.as_ref())
-                        }
-                        (SpecView::Swimlane, _, _) => {
-                            swimlane_body(cx, &page, self.swimlane(), self.swim_limit)
-                        }
-                        (view, _, _) => view_body(cx, view),
-                    }),
-            )
-            .children(card.as_ref().filter(|card| !card.bugs.is_empty()).map(|card| {
-                bug_card(cx, &page, &card.bugs)
-            }))
-            .children(
-                card.as_ref()
-                    .map(|card| history_card(cx, &history_entries(&card.history))),
+                    .children(card.as_ref().filter(|card| !card.bugs.is_empty()).map(|card| {
+                        bug_card(cx, &page, &card.bugs)
+                    }))
+                    .children(card.as_ref().map(|card| {
+                        history_card(cx, &history_entries(&card.history))
+                    })),
             );
 
         let inspector = div()
