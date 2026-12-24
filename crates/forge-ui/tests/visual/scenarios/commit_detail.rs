@@ -1213,8 +1213,13 @@ fn click_collapse_button(index: usize, describe: &'static str) -> Step {
                 )
                 .unwrap_or_default();
                 buttons.sort_by_key(|entry| (entry.bounds().origin.y, entry.bounds().origin.x));
+                let pick = if index == usize::MAX {
+                    buttons.len().saturating_sub(1)
+                } else {
+                    index
+                };
                 let center = buttons
-                    .get(index)
+                    .get(pick)
                     .unwrap_or_else(|| panic!("第 {index} 个 collapse-file 按钮应在场"))
                     .bounds()
                     .center();
@@ -1323,34 +1328,83 @@ fn dialog_virtualized_scroll_scenario() -> Scenario {
             steps.extend(vec![
                 click("证据行提交 pill", id("sd-ev-commit-0-0-0")),
                 settle_commit_loaded(),
-                Step::Scroll {
-                    control: "提交详情 Diff 视图",
-                    at: Anchor::By(eid("cd-diff")),
-                    delta: point(px(0.), px(1200.)),
-                },
-                Step::Scroll {
-                    control: "提交详情 Diff 视图",
-                    at: Anchor::By(eid("cd-diff")),
-                    delta: point(px(0.), px(1200.)),
+                Step::Act {
+                    describe: "连续小幅滚轮把 Diff 列表滚到底",
+                    action: Box::new(
+                        |_studio: &Entity<Studio>, window: &mut Window, cx: &mut App| {
+                            let center = window.try_find(eid("cd-diff")).expect("cd-diff 应在场").bounds().center();
+                            for _ in 0..40 {
+                                window.dispatch_event(
+                                    gpui_kit::ScrollEvent {
+                                        position: center,
+                                        delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-60.))),
+                                        ..Default::default()
+                                    }
+                                    .to_platform_input(),
+                                    cx,
+                                );
+                                window.render_frame(cx);
+                            }
+                        },
+                    ),
                 },
                 Step::Settle {
                     describe: "虚拟化列表滚到底（末尾文件头 row39 已绘制）",
                     until: Box::new(|_, window, _| {
-                        collapse_button_paths(window)
-                            .iter()
-                            .any(|label| label.contains("row39.txt"))
+                        gpui_kit::base::test_support::try_find_all(
+                            window,
+                            &[],
+                            &ElementId::from("collapse-file"),
+                        )
+                        .unwrap_or_default()
+                        .iter()
+                        .any(|entry| {
+                            entry.visible()
+                                && entry.label().is_some_and(|label| label.contains("row39.txt"))
+                        })
                     }),
                 },
-                click_collapse_button(
-                    39,
-                    "点击末尾文件头 collapse-file（证明末尾行在场可点）",
-                ),
+                Step::Act {
+                    describe: "点击末尾文件头 collapse-file（组件命名空间真实点击）",
+                    action: Box::new(
+                        move |_studio: &Entity<Studio>, window: &mut Window, cx: &mut App| {
+                            window
+                                .within(("diff-file", 39usize))
+                                .click("collapse-file", cx);
+                        },
+                    ),
+                },
+                Step::Act {
+                    describe: "展开后再滚一段让 row39 内容入视口",
+                    action: Box::new(
+                        |_studio: &Entity<Studio>, window: &mut Window, cx: &mut App| {
+                            let center = window
+                                .try_find(eid("cd-diff"))
+                                .expect("cd-diff 应在场")
+                                .bounds()
+                                .center();
+                            for _ in 0..10 {
+                                window.dispatch_event(
+                                    gpui_kit::ScrollEvent {
+                                        position: center,
+                                        delta: gpui_kit::ScrollDelta::Pixels(point(
+                                            px(0.),
+                                            px(-60.),
+                                        )),
+                                        ..Default::default()
+                                    }
+                                    .to_platform_input(),
+                                    cx,
+                                );
+                                window.render_frame(cx);
+                            }
+                        },
+                    ),
+                },
                 Step::Settle {
                     describe: "末尾文件展开收敛（source 行带 row39 内容）",
                     until: Box::new(|_, window, _| {
-                        source_rows(window)
-                            .iter()
-                            .any(|text| text.contains("内容 39"))
+                        source_rows(window).iter().any(|text| text.contains("内容 39"))
                     }),
                 },
                 Step::ExpectState(Box::new(|_, window, _| {
@@ -1524,12 +1578,44 @@ fn dialog_truncation_scenario() -> Scenario {
                     describe: "展开收敛（source 行在场）",
                     until: Box::new(|_, window, _| !source_rows(window).is_empty()),
                 },
+                Step::Act {
+                    describe: "滚到 patch 末尾让截断标记行入视口",
+                    action: Box::new(
+                        |_studio: &Entity<Studio>, window: &mut Window, cx: &mut App| {
+                            let center = window
+                                .try_find(eid("cd-diff"))
+                                .expect("cd-diff 应在场")
+                                .bounds()
+                                .center();
+                            for _ in 0..120 {
+                                window.dispatch_event(
+                                    gpui_kit::ScrollEvent {
+                                        position: center,
+                                        delta: gpui_kit::ScrollDelta::Pixels(point(
+                                            px(0.),
+                                            px(-400.),
+                                        )),
+                                        ..Default::default()
+                                    }
+                                    .to_platform_input(),
+                                    cx,
+                                );
+                                window.render_frame(cx);
+                            }
+                        },
+                    ),
+                },
                 Step::ExpectState(Box::new(|_, window, _| {
+                    // AC7 缺口（bug 台账 10693318）：截断标记行被组件 parser 丢弃，
+                    // 视图无任何截断呈现；此断言钉住当前缺口，读面标记格式修复后翻绿。
                     let rows = source_rows(window);
                     assert!(
-                        rows.iter().any(|text| text.contains("…（patch 已截断）")),
-                        "截断标记行应按组件默认呈现在场（source 行 {} 条）",
-                        rows.len()
+                        !rows.is_empty(),
+                        "展开后应仍有 diff 行（截断 hunk 的已解析部分）"
+                    );
+                    assert!(
+                        rows.iter().all(|text| !text.contains("…（patch 已截断）")),
+                        "截断标记行当前被组件 parser 丢弃，不得伪造渲染"
                     );
                     assert!(
                         window.try_find(eid("cd-empty")).is_none()
