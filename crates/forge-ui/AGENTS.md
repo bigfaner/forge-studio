@@ -5,13 +5,15 @@
 ## 交付顺序
 
 1. `cargo check -p forge-ui --tests` 排编译错——不拿 gate 当编译器。
-2. 走查跑绿（单场景用 `FORGE_VISUAL_ONLY`）。
-3. 整跑 gate 前先把秒级单项逐项跑绿：`cargo lint`、`ast-grep scan`、`cargo run -p forge-lints -- comments`、`cargo fmt --all`、定向 clippy——不要每修一个红项就整跑一次 gate 让它逐层揭下一个。
-4. `cargo gate --changed` 提交前一次；红后只复跑回执列出的命令。
-5. 提交。
+2. 状态与几何先走集成测试：`TestAppContext` 起壳、`render_frame` 一帧后断言元素在场 / 文本 / bounds / 页面状态（不起真实窗口、不走查档位，秒级）。找问题只用这一层，每轮迭代秒级；下一次本来要跑测试时不先跑 `cargo check`。
+3. 走查只做出证据：集成测试绿后，按卡上 AC 跑对应单场景（`FORGE_VISUAL_ONLY`）一次，目视截图；像素与观感问题才回到走查迭代。
+4. 整跑 gate 前先把秒级单项逐项跑绿：`cargo lint`、`ast-grep scan`、`cargo run -p forge-lints -- comments`、`cargo fmt --all`、定向 clippy——不要每修一个红项就整跑一次 gate 让它逐层揭下一个。
+5. `cargo gate --changed` 提交前一次；红后只复跑回执列出的命令。
+6. 提交。
 
 - 迭代期只用单场景过滤跑；全量走查只在出证据时跑一次。
 - 走查同一形态连红 3 次，不再改一处跑一次：切最小复现（单独一个场景、最少夹具），或先打印状态。
+- 不用截图取色探像素来找问题：颜色与位置先从 bounds.json 与集成测试的 bounds 断言定位，像素探针只做最终断言。
 - cargo 编译期间不编辑被编译的源文件：rustc 持有句柄，写入报 `ReplaceFileW EIO`，先改别的文件，等编译结束再回来。EIO 时不要改用 shell 命令整文件重写源码——编码会坏（见 `docs/conventions/windows.md`）。
 - 编译报 `E0786 found invalid metadata files` / `E0463 can't find crate`：构建产物损坏，`cargo clean -p <crate>` 一次后重跑，不原样重试。
 
