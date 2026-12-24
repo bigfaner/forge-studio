@@ -41,6 +41,7 @@ impl ScriptedRunner {
             args.to_owned(),
             Err(RunError {
                 message: "injected git failure".to_owned(),
+                timed_out: false,
             }),
         );
     }
@@ -70,9 +71,11 @@ impl CommandRunner for ScriptedRunner {
             }),
             Some(Err(error)) => Err(RunError {
                 message: error.message.clone(),
+                timed_out: error.timed_out,
             }),
             None => Err(RunError {
                 message: format!("unscripted git command: {program} {key}"),
+                timed_out: false,
             }),
         }
     }

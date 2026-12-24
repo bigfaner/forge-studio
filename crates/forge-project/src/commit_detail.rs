@@ -1,7 +1,14 @@
-use std::path::Path;
+//! 提交读面：`read_commit` 同步读取提交元信息、变更文件清单与整提交 patch。
+//!
+//! 错误分类全部走枚举 match；唯一一处按外部输出字符串分类的例外是 git 的
+//! stderr 含 `not a git repository`（git 自身的错误归类协议）→ `NotGitDir`。
+
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use forge_infra::ports::{CommandRunner, RunError, RunOutput, RunSpec};
+
+use crate::git::{parse_worktree_porcelain, validate_commit_hash};
 
 pub const GIT_TIMEOUT: Duration = Duration::from_secs(10);
 pub const PATCH_MAX_BYTES: usize = 1024 * 1024;
@@ -72,6 +79,21 @@ pub fn numstat_args(hash: &str, parent_count: usize) -> Vec<String> {
     }
     args.push(hash.to_owned());
     args
+}
+
+// `git diff --root <hash>`（单提交形态）对比的是工作区，根提交清单恒空；
+// `git show --numstat` 的单提交形态才真正对空树出 diff，根提交必须走这里。
+#[must_use]
+pub fn root_numstat_args(hash: &str) -> Vec<String> {
+    vec![
+        "show".into(),
+        "--numstat".into(),
+        "--format=".into(),
+        "--find-renames".into(),
+        "--root".into(),
+        "-z".into(),
+        hash.into(),
+    ]
 }
 
 #[must_use]
@@ -202,6 +224,171 @@ pub fn run_git(
     })
 }
 
+const NOT_A_GIT_REPO_MARKER: &str = "not a git repository";
+
+#[derive(Debug, Clone)]
+pub struct CommitDetail {
+    pub hash: String,
+    pub title: String,
+    pub author: String,
+    pub time: String,
+    pub files: Vec<ChangedFile>,
+    pub patch: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommitReadError {
+    HashInvalid(String),
+    HashNotFound { hash: String },
+    NotGitDir { path: String },
+    GitUnavailable { message: String },
+    GitFailed { stderr: String },
+    Timeout,
+    AmbiguousRoot { candidates: Vec<String> },
+}
+
+impl CommitReadError {
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::HashInvalid(_) => "ERR_BUG_COMMIT_HASH_INVALID",
+            Self::HashNotFound { .. } => "ERR_COMMIT_HASH_NOT_FOUND",
+            Self::NotGitDir { .. } => "ERR_COMMIT_NOT_GIT_DIR",
+            Self::GitUnavailable { .. } => "ERR_COMMIT_GIT_UNAVAILABLE",
+            Self::GitFailed { .. } => "ERR_COMMIT_GIT_FAILED",
+            Self::Timeout => "ERR_COMMIT_TIMEOUT",
+            Self::AmbiguousRoot { .. } => "ERR_COMMIT_ROOT_AMBIGUOUS",
+        }
+    }
+}
+
+pub fn read_commit(
+    runner: &dyn CommandRunner,
+    project_root: &Path,
+    ledger_worktree: Option<&str>,
+    hash: &str,
+) -> Result<CommitDetail, CommitReadError> {
+    let normalized = hash.trim().to_ascii_lowercase();
+    validate_commit_hash(&normalized)
+        .map_err(|_| CommitReadError::HashInvalid(normalized.clone()))?;
+
+    let root = resolve_root(runner, project_root, ledger_worktree, &normalized)?;
+
+    let (title, author, time) = commit_meta(runner, &root, &normalized)?;
+    let parent_count = parent_count(runner, &root, &normalized)?;
+    let numstat_args = if parent_count == 0 {
+        root_numstat_args(&normalized)
+    } else {
+        numstat_args(&normalized, parent_count)
+    };
+    let files = parse_numstat_z(&ensure_ok(runner, &root, &numstat_args)?.stdout);
+    let patch = truncate_patch(ensure_ok(runner, &root, &patch_args(&normalized))?.stdout);
+
+    Ok(CommitDetail {
+        hash: normalized,
+        title,
+        author,
+        time,
+        files,
+        patch,
+    })
+}
+
+fn resolve_root(
+    runner: &dyn CommandRunner,
+    project_root: &Path,
+    ledger_worktree: Option<&str>,
+    hash: &str,
+) -> Result<PathBuf, CommitReadError> {
+    if let Some(worktree) = ledger_worktree.map(str::trim).filter(|w| !w.is_empty())
+        && probe_commit(runner, Path::new(worktree), hash)?
+    {
+        return Ok(PathBuf::from(worktree));
+    }
+
+    let entries =
+        parse_worktree_porcelain(&ensure_ok(runner, project_root, &worktree_list_args())?.stdout);
+    let candidates: Vec<String> = entries
+        .into_iter()
+        .filter(|entry| entry.head.eq_ignore_ascii_case(hash))
+        .map(|entry| entry.path)
+        .collect();
+    match candidates.as_slice() {
+        [only] => return Ok(PathBuf::from(only)),
+        [_, ..] => return Err(CommitReadError::AmbiguousRoot { candidates }),
+        [] => {}
+    }
+
+    if probe_commit(runner, project_root, hash)? {
+        Ok(project_root.to_path_buf())
+    } else {
+        Err(CommitReadError::HashNotFound {
+            hash: hash.to_owned(),
+        })
+    }
+}
+
+fn probe_commit(
+    runner: &dyn CommandRunner,
+    root: &Path,
+    hash: &str,
+) -> Result<bool, CommitReadError> {
+    match run_git(runner, root, &cat_file_args(hash)) {
+        Ok(output) => Ok(output.code == 0 && output.stdout.trim() == "commit"),
+        Err(err) if err.timed_out => Err(CommitReadError::Timeout),
+        Err(err) => Err(CommitReadError::GitUnavailable {
+            message: err.message,
+        }),
+    }
+}
+
+fn ensure_ok(
+    runner: &dyn CommandRunner,
+    root: &Path,
+    args: &[String],
+) -> Result<RunOutput, CommitReadError> {
+    let output = run_git(runner, root, args).map_err(classify_run_error)?;
+    if output.code == 0 {
+        return Ok(output);
+    }
+    if output.stderr.contains(NOT_A_GIT_REPO_MARKER) {
+        return Err(CommitReadError::NotGitDir {
+            path: root.to_string_lossy().into_owned(),
+        });
+    }
+    Err(CommitReadError::GitFailed {
+        stderr: output.stderr.trim().to_owned(),
+    })
+}
+
+fn classify_run_error(err: RunError) -> CommitReadError {
+    if err.timed_out {
+        CommitReadError::Timeout
+    } else {
+        CommitReadError::GitUnavailable {
+            message: err.message,
+        }
+    }
+}
+
+fn commit_meta(
+    runner: &dyn CommandRunner,
+    root: &Path,
+    hash: &str,
+) -> Result<(String, String, String), CommitReadError> {
+    let output = ensure_ok(runner, root, &commit_meta_args(hash))?;
+    Ok(parse_commit_meta(&output.stdout))
+}
+
+fn parent_count(
+    runner: &dyn CommandRunner,
+    root: &Path,
+    hash: &str,
+) -> Result<usize, CommitReadError> {
+    let output = ensure_ok(runner, root, &parent_ids_args(hash))?;
+    Ok(parse_parent_count(&output.stdout))
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -258,6 +445,22 @@ mod tests {
         assert_eq!(
             numstat_args(HASH, 0),
             ["diff", "--numstat", "--find-renames", "-z", "--root", HASH]
+        );
+    }
+
+    #[test]
+    fn root_numstat_args_exact() {
+        assert_eq!(
+            root_numstat_args(HASH),
+            [
+                "show",
+                "--numstat",
+                "--format=",
+                "--find-renames",
+                "--root",
+                "-z",
+                HASH
+            ]
         );
     }
 

@@ -15,6 +15,7 @@ thiserror.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+gpui-kit.workspace = true
 tempfile.workspace = true
 
 [lints]
