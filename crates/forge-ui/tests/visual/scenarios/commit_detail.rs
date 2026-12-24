@@ -1120,7 +1120,7 @@ fn row_text(window: &Window, ix: usize) -> String {
     let row = ElementId::NamedInteger("diff-file".into(), ix as u64);
     gpui_kit::base::test_support::texts(window)
         .into_iter()
-        .filter(|entry| entry.path().iter().any(|id| *id == row))
+        .filter(|entry| entry.path().contains(&row))
         .map(|entry| entry.text().to_owned())
         .collect::<Vec<_>>()
         .join(" ")
@@ -1194,9 +1194,12 @@ fn temp_repo_with_binary() -> (PathBuf, String) {
 
 /// 场景 9 夹具仓：单文件 2.5 万行变更，patch 超 1 MiB 触发读面截断。
 fn temp_repo_oversized_patch() -> (PathBuf, String) {
-    let content: String = (0..25_000)
-        .map(|ix| format!("line {ix:05} abcdefghijklmnopqrstuvwxyz abcdefghijklmnopqrstuvwxyz\n"))
-        .collect();
+    let mut content = String::new();
+    for ix in 0..25_000 {
+        content.push_str("line ");
+        content.push_str(&ix.to_string());
+        content.push_str(" abcdefghijklmnopqrstuvwxyz abcdefghijklmnopqrstuvwxyz\n");
+    }
     temp_commit_repo(&[("big.txt", &content)], "超限 patch 提交", false)
 }
 
@@ -1302,6 +1305,10 @@ fn dialog_split_file_headers_scenario() -> Scenario {
 }
 
 /// 场景 5：40 文件清单虚拟化滚动，滚到底后末尾文件头可见且可展开。
+#[expect(
+    clippy::too_many_lines,
+    reason = "滚动、可见收敛与展开收敛三段共用同一夹具，单函数保持虚拟化叙事连贯"
+)]
 fn dialog_virtualized_scroll_scenario() -> Scenario {
     if !require_git() {
         return Scenario {
@@ -1606,7 +1613,7 @@ fn dialog_truncation_scenario() -> Scenario {
                     ),
                 },
                 Step::ExpectState(Box::new(|_, window, _| {
-                    // AC7 缺口（bug 台账 10693318）：截断标记行被组件 parser 丢弃，
+                    // 截断标记行被组件 parser 丢弃（登记在案），视图无截断呈现；
                     // 视图无任何截断呈现；此断言钉住当前缺口，读面标记格式修复后翻绿。
                     let rows = source_rows(window);
                     assert!(
