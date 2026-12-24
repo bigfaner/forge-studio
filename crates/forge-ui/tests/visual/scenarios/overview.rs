@@ -2025,8 +2025,197 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         bug_dialog_scenario(),
         read_failure_scenario(),
         decision_write_scenario(),
+        count_consistency_scenario(),
         first_paint_scenario(),
     ]
+}
+
+/// 计数一致性夹具真值：两个待验收 spec + 裁决夹具受阻任务 → 待裁决 3 行
+/// （acceptance 2 + blocked 1）；开放缺陷 1 条；进行中夹具 12 条流转触发
+/// 时间线分页。
+const CONSISTENCY_PENDING: u64 = 3;
+const CONSISTENCY_ACCEPTANCE: u64 = 2;
+const CONSISTENCY_OPEN_BUGS: u64 = 1;
+
+/// 时间线翻页首行缓存：页 1 首行 (行键, 观察文本) → 页 2 对照。
+type FirstRowSlot = std::rc::Rc<std::cell::RefCell<Option<(String, String)>>>;
+
+/// 计数一致性走查：全部区块收敛后一条端际断言——
+/// 壳徽标（shell_status 面）= 待裁决区块行数 = 夹具真值；待修复卡「全部 (N)」
+/// 按钮 painted 计数 = Bug 区块行数；规格进度总数与内核读面同源。
+/// 时间线翻页后首行文本变化（页 1 首行 ≠ 页 2 首行）。
+#[expect(
+    clippy::too_many_lines,
+    reason = "计数一致性走查编排：三夹具叠加 → 全区块收敛端际对照 → 时间线翻页，顺序语义"
+)]
+fn count_consistency_scenario() -> Scenario {
+    let first_row: FirstRowSlot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    Scenario {
+        ignored: false,
+        name: "shell-count-consistency",
+        size: OVERVIEW_SIZE,
+        steps: vec![
+            Step::Act {
+                describe: "生产写径叠加计数夹具（待验收×2 + 开放 bug + 12 条时间线任务）",
+                action: Box::new(|_, _, _| {
+                    build_fixture();
+                    build_decision_fixture();
+                    build_active_fixture();
+                }),
+            },
+            reload_overview(),
+            reload_decisions(),
+            reload_specs(),
+            reload_bugs(),
+            settle_when(
+                "全部区块收敛（KPI 格 + 待裁决 2 行 + 规格行 + Bug 卡 + 徽标同读）",
+                |studio, window, cx| {
+                    let view = page_of(studio, PageId::Overview);
+                    let page = view
+                        .downcast::<OverviewPage>()
+                        .expect("概览页视图类型不符");
+                    let state = page.read(cx);
+                    window.try_find(eid("kpi-bugs")).is_some()
+                        && state.decisions().len() == usize::try_from(CONSISTENCY_PENDING).unwrap_or(0)
+                        && state.spec_total() > 0
+                        && state.bug_total() == CONSISTENCY_OPEN_BUGS
+                },
+            ),
+            Step::ExpectState(Box::new(|studio, window, cx| {
+                let view = page_of(studio, PageId::Overview);
+                let page = view
+                    .downcast::<OverviewPage>()
+                    .expect("概览页视图类型不符");
+                let state = page.read(cx);
+                // 壳徽标（shell_status 读面）↔ 待裁决区块（pending_decisions 行面）↔ 夹具真值。
+                assert_eq!(
+                    studio.counts().pending,
+                    CONSISTENCY_PENDING,
+                    "壳徽标待裁决应等于夹具真值 2"
+                );
+                assert_eq!(
+                    usize::try_from(studio.counts().pending).unwrap_or_default(),
+                    state.decisions().len(),
+                    "导航徽标与待裁决区块行数对同一事实必须同数"
+                );
+                assert_eq!(
+                    state
+                        .decisions()
+                        .iter()
+                        .filter(|row| row.phase == "acceptance")
+                        .count(),
+                    usize::try_from(CONSISTENCY_ACCEPTANCE).unwrap_or(0),
+                    "待验收行数应等于徽标计数中的 acceptance 族"
+                );
+                // Bug 区块 ↔ painted 计数（「全部 (N) ›」按钮标签）↔ 夹具真值。
+                let all_button = window
+                    .try_find(eid("ov-bug-all"))
+                    .expect("「全部 (N) ›」入口应在场");
+                let all = all_button
+                    .label()
+                    .expect("全部入口应带计数标签");
+                let painted = all
+                    .trim()
+                    .trim_start_matches("全部 (")
+                    .trim_end_matches(") ›")
+                    .trim()
+                    .parse::<u64>()
+                    .expect("全部入口标签应携带计数");
+                assert_eq!(
+                    painted,
+                    state.bug_total(),
+                    "「全部 (N)」painted 计数与 Bug 区块行数对同一事实必须同数"
+                );
+                assert_eq!(painted, CONSISTENCY_OPEN_BUGS, "开放 Bug = 夹具真值 1");
+                // 规格进度区块 ↔ 内核读面同源（同一 production_reader）。
+                assert_eq!(
+                    state.spec_total(),
+                    kernel_spec_page(None, 0).total,
+                    "规格进度区块总数应与内核读面同数"
+                );
+            })),
+            Step::Snapshot("shell-count-consistency"),
+            click("分段：时间线", segment("ov-active-seg", 2)),
+            settle_timeline_page1(),
+            Step::ExpectState(Box::new({
+                let slot = std::rc::Rc::clone(&first_row);
+                move |studio, window, cx| {
+                    let page = active_page(studio, cx);
+                    let state = page.read(cx);
+                    let first = state.timeline_state().first().expect("第一页应有首行");
+                    assert!(
+                        window.try_find(named(format!("ov-timeline-row-{}", first.id))).is_some(),
+                        "页 1 首行元素应在场，行 {}",
+                        first.id
+                    );
+                    *slot.borrow_mut() =
+                        Some((first.id.clone(), first.title.clone()));
+                }
+            })),
+            Step::Snapshot("shell-count-consistency-timeline-p1"),
+            Step::Act {
+                describe: "时间线分页下一页（ov-active 分页器作用域内定位 next）",
+                action: Box::new(|_, window, cx| {
+                    let next = window
+                        .within(eid("ov-active-bar"))
+                        .find(eid("next"))
+                        .bounds()
+                        .center();
+                    crate::harness::click(window, &Anchor::At(next), cx);
+                }),
+            },
+            settle_when("时间线第二页装配收敛（页码 2 且首行换新行）", {
+                let slot = std::rc::Rc::clone(&first_row);
+                move |studio, _, cx| {
+                    let page = active_page(studio, cx);
+                    let state = page.read(cx);
+                    if state.timeline_page() != 2 {
+                        return false;
+                    }
+                    let Some((page1_id, _)) = slot.borrow().clone() else {
+                        return false;
+                    };
+                    let Some(first) = state.timeline_state().first() else {
+                        return false;
+                    };
+                    first.id != page1_id
+                }
+            }),
+            Step::ExpectState(Box::new({
+                let slot = first_row;
+                move |studio, window, cx| {
+                    let page = active_page(studio, cx);
+                    let state = page.read(cx);
+                    let first = state.timeline_state().first().expect("第二页应有首行");
+                    let (page1_id, page1_title) =
+                        slot.borrow().clone().expect("页 1 首行应已捕获");
+                    assert_ne!(
+                        first.id, page1_id,
+                        "翻页后首行应是新行（页 2 行 {} ≠ 页 1 行 {page1_id}）",
+                        first.id
+                    );
+                    assert_ne!(
+                        first.title, page1_title,
+                        "翻页后首行文本应变化：页 2 首行 {:?} vs 页 1 首行 {page1_title:?}",
+                        first.title
+                    );
+                    assert!(
+                        window
+                            .try_find(named(format!("ov-timeline-row-{}", first.id)))
+                            .is_some(),
+                        "页 2 首行元素应在场"
+                    );
+                    assert!(
+                        window
+                            .try_find(named(format!("ov-timeline-row-{page1_id}")))
+                            .is_none(),
+                        "页 1 首行元素应退场"
+                    );
+                }
+            })),
+            Step::Snapshot("shell-count-consistency-timeline-p2"),
+        ],
+    }
 }
 
 const FPD_BETA: &str = "fpd-beta";
