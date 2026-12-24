@@ -97,18 +97,31 @@ impl CommandRunner for FailRunner {
     }
 }
 
-fn build_fixture() {
+/// 概览 KPI 夹具（批内幂等：ov-spec 已存在则跳过——shell-count-consistency 与
+/// overview-kpi 在全量跑里先后叠加同一夹具，不幂等会 DuplicateSlug）。
+/// shell-count-consistency 用独立项目键调它，计数真值不被 "" 公共桶累积污染。
+fn build_fixture(project_key: &str) {
     let home = catalog::forge_home();
     crate::project_seed::seed_project_row(&home, "p-ov-kpi", "", "概览走查项目");
+    if !project_key.is_empty() {
+        crate::project_seed::seed_project_row(&home, project_key, project_key, "计数一致性走查项目");
+    }
     let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
     let specs = SpecService::from_shared(Arc::clone(&conn));
+    if specs
+        .find_spec(project_key, "ov-spec")
+        .expect("查概览走查 spec 失败")
+        .is_some()
+    {
+        return;
+    }
     let writer = FsDocWriter {
         project_root: home.join("project"),
     };
     let roadmap = specs
         .create_roadmap(
             &CreateRoadmapInput {
-                project_key: PROJECT_KEY.to_owned(),
+                project_key: project_key.to_owned(),
                 slug: "ov-rm".to_owned(),
                 title: "概览走查路线图".to_owned(),
                 brief: None,
@@ -131,7 +144,7 @@ fn build_fixture() {
     let created = specs
         .create_spec(
             &CreateSpecInput {
-                project_key: PROJECT_KEY.to_owned(),
+                project_key: project_key.to_owned(),
                 slug: "ov-spec".to_owned(),
                 title: "概览走查规格".to_owned(),
                 tiers: None,
@@ -158,7 +171,7 @@ fn build_fixture() {
         specs
             .transition_spec(
                 &TransitionSpecInput {
-                    project_key: PROJECT_KEY.to_owned(),
+                    project_key: project_key.to_owned(),
                     slug: "ov-spec".to_owned(),
                     to,
                     note: None,
@@ -172,7 +185,7 @@ fn build_fixture() {
     let bugs = BugService::from_parts(Arc::clone(&conn), Arc::new(FailRunner), Arc::new(WallClock));
     bugs.record_bug(
         &RecordBugInput {
-            project_key: PROJECT_KEY.to_owned(),
+            project_key: project_key.to_owned(),
             summary: "概览走查开放缺陷".to_owned(),
             bug_desc: "描述".to_owned(),
             trigger_desc: "触发".to_owned(),
@@ -190,18 +203,25 @@ fn build_fixture() {
 }
 
 /// 待裁决夹具：追加一份带正文的待验收 spec（chip 文档在场）与一个受阻任务
-/// （全部经生产写径，与 overview-kpi 夹具同库叠加）。
-fn build_decision_fixture() {
+/// （全部经生产写径，与概览 KPI 夹具同库叠加；批内幂等同 build_fixture）。
+fn build_decision_fixture(project_key: &str) {
     let home = catalog::forge_home();
     let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
     let specs = SpecService::from_shared(Arc::clone(&conn));
+    if specs
+        .find_spec(project_key, DEC_SPEC_SLUG)
+        .expect("查走查裁决 spec 失败")
+        .is_some()
+    {
+        return;
+    }
     let writer = FsDocWriter {
         project_root: home.join("project"),
     };
     specs
         .create_spec(
             &CreateSpecInput {
-                project_key: PROJECT_KEY.to_owned(),
+                project_key: project_key.to_owned(),
                 slug: DEC_SPEC_SLUG.to_owned(),
                 title: DEC_SPEC_TITLE.to_owned(),
                 tiers: None,
@@ -227,7 +247,7 @@ fn build_decision_fixture() {
         specs
             .transition_spec(
                 &TransitionSpecInput {
-                    project_key: PROJECT_KEY.to_owned(),
+                    project_key: project_key.to_owned(),
                     slug: DEC_SPEC_SLUG.to_owned(),
                     to,
                     note: None,
@@ -244,7 +264,7 @@ fn build_decision_fixture() {
             &guard,
             &WallClock,
             &BatchAddTasksInput {
-                project_key: PROJECT_KEY,
+                project_key,
                 slug: DEC_BLOCKED_SLUG,
                 spec_tiers: None,
                 tasks: &[BatchAddTaskItem {
@@ -271,7 +291,7 @@ fn build_decision_fixture() {
             &guard,
             &WallClock,
             &TransitionInput {
-                project_key: PROJECT_KEY,
+                project_key,
                 task_id: &task_id,
                 to_status: TaskStatus::Blocked,
                 reason: "走查受阻：待裁决卡样例",
@@ -312,17 +332,25 @@ const ACTIVE_TIMELINE_TASKS: usize = 12;
     clippy::too_many_lines,
     reason = "夹具按生产写径逐条预置：建规格 → 建卡 → 领取 → 事件 → 流转 → 形态锚事件"
 )]
-fn build_active_fixture() -> (String, String) {
+fn build_active_fixture(project_key: &str) -> (String, String) {
     let home = catalog::forge_home();
     let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
     let specs = SpecService::from_shared(Arc::clone(&conn));
+    if specs
+        .find_spec(project_key, ACTIVE_SLUG)
+        .expect("查进行中走查 spec 失败")
+        .is_some()
+    {
+        // 批内幂等：回执只被首次构造方（overview-active）消费，重复叠加时返回空值。
+        return (String::new(), String::new());
+    }
     let writer = FsDocWriter {
         project_root: home.join("project"),
     };
     specs
         .create_spec(
             &CreateSpecInput {
-                project_key: PROJECT_KEY.to_owned(),
+                project_key: project_key.to_owned(),
                 slug: ACTIVE_SLUG.to_owned(),
                 title: "进行中走查规格".to_owned(),
                 tiers: None,
@@ -348,7 +376,7 @@ fn build_active_fixture() -> (String, String) {
             &guard,
             &WallClock,
             &AddTaskInput {
-                project_key: PROJECT_KEY,
+                project_key,
                 slug: ACTIVE_SLUG,
                 title,
                 brief: None,
@@ -369,7 +397,7 @@ fn build_active_fixture() -> (String, String) {
         &mut guard,
         &WallClock,
         &ClaimStepInput {
-            project_key: PROJECT_KEY,
+            project_key,
             slug: ACTIVE_SLUG,
             session_id: ACTIVE_SESSION,
         },
@@ -381,7 +409,7 @@ fn build_active_fixture() -> (String, String) {
     };
     EventLog::new(&guard, &WallClock)
         .append(&DispatchAppend {
-            project_key: PROJECT_KEY.to_owned(),
+            project_key: project_key.to_owned(),
             slug: Some(ACTIVE_SLUG.to_owned()),
             event_type: EventType::AttemptWorkerStarted,
             entity_id: Some(claimed.attempt_id.clone()),
@@ -397,7 +425,7 @@ fn build_active_fixture() -> (String, String) {
             &guard,
             &WallClock,
             &TransitionInput {
-                project_key: PROJECT_KEY,
+                project_key,
                 task_id,
                 to_status: TaskStatus::InProgress,
                 reason: "进行中走查时间线夹具",
@@ -412,7 +440,7 @@ fn build_active_fixture() -> (String, String) {
     std::thread::sleep(std::time::Duration::from_millis(5));
     EventLog::new(&guard, &WallClock)
         .append(&DispatchAppend {
-            project_key: PROJECT_KEY.to_owned(),
+            project_key: project_key.to_owned(),
             slug: Some(ACTIVE_SLUG.to_owned()),
             event_type: EventType::AttemptSubmitReminded,
             entity_id: Some(claimed.attempt_id.clone()),
@@ -685,7 +713,7 @@ fn kpi_scenario() -> Scenario {
         steps: vec![
             Step::Act {
                 describe: "生产写径构造概览夹具（待验收 spec + 开放 bug + roadmap）",
-                action: Box::new(|_, _, _| build_fixture()),
+                action: Box::new(|_, _, _| build_fixture(PROJECT_KEY)),
             },
             reload_overview(),
             settle_kpi_loaded(),
@@ -784,7 +812,7 @@ fn decisions_scenario() -> Scenario {
                     let dec_key = std::rc::Rc::clone(&dec_key);
                     let blocked_key = std::rc::Rc::clone(&blocked_key);
                     move |_, _, _| {
-                        build_decision_fixture();
+                        build_decision_fixture(PROJECT_KEY);
                         dec_key
                             .borrow_mut()
                             .replace(decision_row_key(DEC_SPEC_TITLE));
@@ -996,7 +1024,7 @@ fn active_scenario() -> Scenario {
             Step::Act {
                 describe: "预置进行中夹具（claim + worker_started + 时间线分页任务，经生产写径）",
                 action: Box::new(move |_, _, _| {
-                    *ids_seed.borrow_mut() = Some(build_active_fixture());
+                    *ids_seed.borrow_mut() = Some(build_active_fixture(PROJECT_KEY));
                 }),
             },
             reload_active(),
@@ -1249,10 +1277,10 @@ fn build_spec_progress_fixture() -> String {
 }
 
 /// 与页面同源的内核规格进度页（production_reader 只读面 + load_spec_page）。
-fn kernel_spec_page(milestone_id: Option<&str>, offset: u64) -> SpecCardPage {
+fn kernel_spec_page(project_key: &str, milestone_id: Option<&str>, offset: u64) -> SpecCardPage {
     let home = catalog::forge_home();
     let reader = production_reader(&home);
-    load_spec_page(&reader, PROJECT_KEY, milestone_id, offset).expect("内核规格进度装配")
+    load_spec_page(&reader, project_key, milestone_id, offset).expect("内核规格进度装配")
 }
 
 fn reload_specs() -> Step {
@@ -1326,7 +1354,7 @@ fn spec_progress_scenario() -> Scenario {
                 },
             ),
             Step::ExpectState(Box::new(|_studio, window, _cx| {
-                let page1 = kernel_spec_page(None, 0);
+                let page1 = kernel_spec_page(PROJECT_KEY, None, 0);
                 assert!(
                     page1.rows.iter().all(|card| card.slug != SPEC_DONE_SLUG),
                     "未完成在前：第一页不应含已完成规格"
@@ -1437,7 +1465,7 @@ fn spec_progress_scenario() -> Scenario {
             Step::ExpectState(Box::new(move |_studio, window, _cx| {
                 let milestone_id = milestone_assert.borrow();
                 assert_eq!(
-                    kernel_spec_page(Some(&milestone_id), 0).rows.len(),
+                    kernel_spec_page(PROJECT_KEY, Some(&milestone_id), 0).rows.len(),
                         1,
                         "内核同源：按里程碑过滤后仅 1 份"
                     );
@@ -2032,38 +2060,61 @@ pub(super) fn scenarios() -> Vec<Scenario> {
 
 /// 计数一致性夹具真值：两个待验收 spec + 裁决夹具受阻任务 → 待裁决 3 行
 /// （acceptance 2 + blocked 1）；开放缺陷 1 条；进行中夹具 12 条流转触发
-/// 时间线分页。
+/// 时间线分页。计数真值落独立项目（COUNT_PROJECT_KEY）并在场景内经真实
+/// 项目切换入口到达："" 公共桶在全量跑里被前序场景累积，精确等值会假红。
+/// 壳徽标是跨项目聚合（全量跑含 shell-badge 等前序夹具），只作下限 + 聚合
+/// 不变式；其余计数对独立项目逐面精确。
 const CONSISTENCY_PENDING: u64 = 3;
 const CONSISTENCY_ACCEPTANCE: u64 = 2;
 const CONSISTENCY_OPEN_BUGS: u64 = 1;
+const COUNT_PROJECT_KEY: &str = "walk-ov-count";
+
+/// 经真实入口切换项目（项目弹层 → 项目行），弹层关闭即切换完成。
+fn switch_project() -> Vec<Step> {
+    vec![
+        click("项目切换入口", by("proj-switch")),
+        settle_when("项目弹层打开", |_, window, _| {
+            window.try_find(eid("proj-pop-content")).is_some()
+        }),
+        click("切换到计数一致性走查项目", by("proj-row-walk-ov-count")),
+        settle_when("弹层关闭（项目已切换）", |_, window, _| {
+            window.try_find(eid("proj-pop-content")).is_none()
+        }),
+    ]
+}
 
 /// 时间线翻页首行缓存：页 1 首行 (行键, 观察文本) → 页 2 对照。
 type FirstRowSlot = std::rc::Rc<std::cell::RefCell<Option<(String, String)>>>;
 
-/// 计数一致性走查：全部区块收敛后一条端际断言——
-/// 壳徽标（shell_status 面）= 待裁决区块行数 = 夹具真值；待修复卡「全部 (N)」
-/// 按钮 painted 计数 = Bug 区块行数；规格进度总数与内核读面同源。
-/// 时间线翻页后首行文本变化（页 1 首行 ≠ 页 2 首行）。
+/// 计数一致性走查：三夹具叠加在独立项目（COUNT_PROJECT_KEY）→ 经真实入口
+/// 切换过去 → 全区块收敛端际对照（徽标跨项目聚合只作下限与求和不变式，
+/// 其余计数对独立项目精确等于夹具真值）→ 时间线翻页首行变化。
 #[expect(
     clippy::too_many_lines,
     reason = "计数一致性走查编排：三夹具叠加 → 全区块收敛端际对照 → 时间线翻页，顺序语义"
 )]
 fn count_consistency_scenario() -> Scenario {
+    // 项目行须在窗口挂载前预置：项目弹层清单随壳启动装配，Act 期补种不进清单。
+    crate::project_seed::seed_project_row(
+        &catalog::forge_home(),
+        COUNT_PROJECT_KEY,
+        COUNT_PROJECT_KEY,
+        "计数一致性走查项目",
+    );
     let first_row: FirstRowSlot = std::rc::Rc::new(std::cell::RefCell::new(None));
-    Scenario {
-        ignored: false,
-        name: "shell-count-consistency",
-        size: OVERVIEW_SIZE,
-        steps: vec![
-            Step::Act {
-                describe: "生产写径叠加计数夹具（待验收×2 + 开放 bug + 12 条时间线任务）",
-                action: Box::new(|_, _, _| {
-                    build_fixture();
-                    build_decision_fixture();
-                    build_active_fixture();
-                }),
-            },
-            reload_overview(),
+    let mut steps = vec![
+        Step::Act {
+            describe: "生产写径叠加计数夹具（独立项目：待验收×2 + 开放 bug + 12 条时间线任务）",
+            action: Box::new(|_, _, _| {
+                build_fixture(COUNT_PROJECT_KEY);
+                build_decision_fixture(COUNT_PROJECT_KEY);
+                build_active_fixture(COUNT_PROJECT_KEY);
+            }),
+        },
+    ];
+    steps.extend(switch_project());
+    steps.extend([
+        reload_overview(),
             reload_decisions(),
             reload_specs(),
             reload_bugs(),
@@ -2078,7 +2129,7 @@ fn count_consistency_scenario() -> Scenario {
                     window.try_find(eid("kpi-bugs")).is_some()
                         && state.decisions().len() == usize::try_from(CONSISTENCY_PENDING).unwrap_or(0)
                         && state.spec_total() > 0
-                        && state.bug_total() == CONSISTENCY_OPEN_BUGS
+                        && state.bug_total() >= CONSISTENCY_OPEN_BUGS
                 },
             ),
             Step::ExpectState(Box::new(|studio, window, cx| {
@@ -2087,16 +2138,19 @@ fn count_consistency_scenario() -> Scenario {
                     .downcast::<OverviewPage>()
                     .expect("概览页视图类型不符");
                 let state = page.read(cx);
-                // 壳徽标（shell_status 读面）↔ 待裁决区块（pending_decisions 行面）↔ 夹具真值。
-                assert_eq!(
-                    studio.counts().pending,
-                    CONSISTENCY_PENDING,
-                    "壳徽标待裁决应等于夹具真值 2"
+                // 壳徽标（shell_status 读面）是跨项目聚合（全量跑含 shell-badge 等
+                // 前序夹具），夹具真值作下限；本项目的裁决区块行数仍须精确等于真值。
+                assert!(
+                    studio.counts().pending >= CONSISTENCY_PENDING,
+                    "壳徽标待裁决应 ≥ 夹具真值 {CONSISTENCY_PENDING}，实际 {}",
+                    studio.counts().pending
                 );
+                // 徽标 = 全项目待裁决求和（shell 徽标聚合不变式，与 shell-badge 场景同口径）；
+                // 本项目区块行数已由收敛判据精确等于夹具真值。
+                let row_sum: u64 = studio.projects().iter().map(|row| row.pending).sum();
                 assert_eq!(
-                    usize::try_from(studio.counts().pending).unwrap_or_default(),
-                    state.decisions().len(),
-                    "导航徽标与待裁决区块行数对同一事实必须同数"
+                    studio.counts().pending, row_sum,
+                    "导航徽标与项目行待裁决求和对同一事实必须同数"
                 );
                 assert_eq!(
                     state
@@ -2126,11 +2180,14 @@ fn count_consistency_scenario() -> Scenario {
                     state.bug_total(),
                     "「全部 (N)」painted 计数与 Bug 区块行数对同一事实必须同数"
                 );
-                assert_eq!(painted, CONSISTENCY_OPEN_BUGS, "开放 Bug = 夹具真值 1");
+                assert_eq!(
+                    painted, CONSISTENCY_OPEN_BUGS,
+                    "独立项目内开放 Bug 应恰为夹具真值 {CONSISTENCY_OPEN_BUGS}，实际 {painted}"
+                );
                 // 规格进度区块 ↔ 内核读面同源（同一 production_reader）。
                 assert_eq!(
                     state.spec_total(),
-                    kernel_spec_page(None, 0).total,
+                    kernel_spec_page(COUNT_PROJECT_KEY, None, 0).total,
                     "规格进度区块总数应与内核读面同数"
                 );
             })),
@@ -2143,10 +2200,14 @@ fn count_consistency_scenario() -> Scenario {
                     let page = active_page(studio, cx);
                     let state = page.read(cx);
                     let first = state.timeline_state().first().expect("第一页应有首行");
+                    let row = window
+                        .try_find(named(format!("ov-timeline-row-{}", first.id)))
+                        .unwrap_or_else(|| panic!("页 1 首行元素应在场，行 {}", first.id));
                     assert!(
-                        window.try_find(named(format!("ov-timeline-row-{}", first.id))).is_some(),
-                        "页 1 首行元素应在场，行 {}",
-                        first.id
+                        row.bounds().size.width > px(0.) && row.bounds().size.height > px(0.),
+                        "页 1 首行元素应有布局尺寸，行 {}，实测 {:?}",
+                        first.id,
+                        row.bounds()
                     );
                     *slot.borrow_mut() =
                         Some((first.id.clone(), first.title.clone()));
@@ -2199,11 +2260,14 @@ fn count_consistency_scenario() -> Scenario {
                         "翻页后首行文本应变化：页 2 首行 {:?} vs 页 1 首行 {page1_title:?}",
                         first.title
                     );
+                    let row = window
+                        .try_find(named(format!("ov-timeline-row-{}", first.id)))
+                        .unwrap_or_else(|| panic!("页 2 首行元素应在场，行 {}", first.id));
                     assert!(
-                        window
-                            .try_find(named(format!("ov-timeline-row-{}", first.id)))
-                            .is_some(),
-                        "页 2 首行元素应在场"
+                        row.bounds().size.width > px(0.) && row.bounds().size.height > px(0.),
+                        "页 2 首行元素应有布局尺寸，行 {}，实测 {:?}",
+                        first.id,
+                        row.bounds()
                     );
                     assert!(
                         window
@@ -2214,7 +2278,12 @@ fn count_consistency_scenario() -> Scenario {
                 }
             })),
             Step::Snapshot("shell-count-consistency-timeline-p2"),
-        ],
+    ]);
+    Scenario {
+        ignored: false,
+        name: "shell-count-consistency",
+        size: OVERVIEW_SIZE,
+        steps,
     }
 }
 

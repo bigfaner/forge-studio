@@ -581,13 +581,12 @@ fn charts_scenario() -> Scenario {
                 gap <= px(CARD_GAP_TOP),
                 "统计卡应贴内容区顶：top 差 {gap:?} 应 ≤ 常规内边距 {CARD_GAP_TOP}"
             );
-            // 一行三卡（方案 B）：三张卡同一行（top 齐平）。
             let recurrence = window.find(eid("chart-recurrence-card")).bounds();
             let types = window.find(eid("chart-types-card")).bounds();
             assert!(
                 (card.origin.y - recurrence.origin.y).abs() <= px(1.)
                     && (card.origin.y - types.origin.y).abs() <= px(1.),
-                "统计卡应保持一行三卡：tops {card:?} {recurrence:?} {types:?}"
+                "统计卡应保持一行三卡（top 齐平）：tops {card:?} {recurrence:?} {types:?}"
             );
         })),
         Step::Snapshot("ledger-charts"),
@@ -608,23 +607,33 @@ fn overflow_scenario() -> Scenario {
             .expect("台账页视图类型不符");
         let stats = page.read(cx).stats().expect("台账已装载");
         let total = stats.by_error_type.len();
-        assert_eq!(total, 22, "夹具应 22 类：{total}");
-        // 前 10 行 + 「其余 12 类合计」行在场（方案 B：不倾斜不抽样，总数可核）。
+        // 全量跑里前序场景向同一 "" 桶追加类目：夹具 22 类作下限，行数按实测 total 同口径。
+        assert!(total >= 22, "夹具 22 类应至少在场：{total}");
+        // 前 10 行 + 「其余 N 类合计」行在场（方案 B：不倾斜不抽样，总数可核）。
         expect_labels_no_overlap(window, "ledger-type-chart", 10);
         let overflow = window.find("ledger-type-chart-overflow");
         assert!(
             overflow.visible(),
             "「其余 N 类合计」行应在场可见"
         );
-        // 溢出文案文本（其余 12 类合计）由 PNG 截图目检取证；类目计数已由 stats 独立复算。
+        // 溢出文案文本（其余 N 类合计）由 PNG 截图目检取证；类目计数已由 stats 独立复算。
         expect_legends(window, "ledger-donut-status", 4);
         expect_legends(window, "ledger-donut-recurrence", 2);
     })));
     steps.push(bars_single_color_evidence());
     steps.push(click("展开其余类目", id("ledger-type-chart-overflow")));
-    steps.push(settle_stable("展开后全部 22 行渲染", "ledger-type-chart-rows"));
-    steps.push(Step::ExpectState(Box::new(|_, window, _| {
-        expect_labels_no_overlap(window, "ledger-type-chart", 22);
+    steps.push(settle_stable("展开后全部类目行渲染", "ledger-type-chart-rows"));
+    steps.push(Step::ExpectState(Box::new(move |studio, window, cx| {
+        let page = page_of(studio, PageId::Ledger)
+            .downcast::<LedgerPage>()
+            .expect("台账页视图类型不符");
+        let total = page
+            .read(cx)
+            .stats()
+            .expect("台账已装载")
+            .by_error_type
+            .len();
+        expect_labels_no_overlap(window, "ledger-type-chart", total);
         assert!(
             window.try_find(eid("ledger-type-chart-overflow")).is_none(),
             "展开后「其余 N 类合计」行应退场"
@@ -1690,12 +1699,12 @@ fn multiselect_scenario() -> Scenario {
         Step::Keystrokes { text: "enter" },
         settle_when("已选后仍可加选第二项", |studio, _, cx| {
             let page = ledger_view(studio, cx);
-            let expected: Vec<String> = sorted_error_types(page.stats())
+            // 选中集是 BTreeSet：迭代序恒为字典序，与 count 序的选项序不可比，只对集合相等。
+            let expected: std::collections::BTreeSet<String> = sorted_error_types(page.stats())
                 .into_iter()
                 .take(2)
                 .collect();
-            page.filter().error_types.len() == 2
-                && page.filter().error_types.iter().eq(expected.iter())
+            page.filter().error_types == expected
         }),
         Step::Snapshot("ledger-multiselect"),
     ]);
