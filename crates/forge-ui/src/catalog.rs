@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use forge_agents::{
-    AGENTS, AgentDefinition, CapabilityKind, EXPERTS, EntryStatus, SKILLS, Scope, agents_dir,
-    capabilities, is_expert_file_installed,
+    AGENTS, AgentDefinition, CapabilityKind, EXPERTS, EntryStatus, McpRegistered, SKILLS, Scope,
+    ViewStatus, agents_dir, capabilities, is_expert_file_installed,
 };
 
 use crate::common::widgets;
@@ -89,6 +89,44 @@ pub fn merge_status(
         (None, _) if input == MergeInput::Effective => MergedStatus::Level(user),
         (None, true) => MergedStatus::UserBadge,
         (None, false) => MergedStatus::Level(EntryStatus::Missing),
+    }
+}
+
+/// 查看口径 → 合并入参（壳三值与合并函数三值的统一换算）。
+#[must_use]
+pub fn merge_input(view_scope: crate::pages::ViewScope) -> MergeInput {
+    match view_scope {
+        crate::pages::ViewScope::Effective => MergeInput::Effective,
+        crate::pages::ViewScope::User => MergeInput::UserLevel,
+        crate::pages::ViewScope::Project => MergeInput::ProjectLevel,
+    }
+}
+
+/// Hook installed 读数 → EntryStatus 薄适配（hooks 页两级合并共用）：
+/// 读失败按 Unknown——盘上状态不明，宁可多显示状态字也不误报未装。
+#[must_use]
+pub fn hook_entry_status(installed: &Result<bool, String>) -> EntryStatus {
+    match installed {
+        Ok(true) => EntryStatus::Installed,
+        Ok(false) => EntryStatus::Missing,
+        Err(_) => EntryStatus::Unknown,
+    }
+}
+
+/// MCP 登记读数 → EntryStatus 薄适配（MCP 页两级合并共用）：注册表登记按
+/// 已装，读失败与解析失败按 Unknown。
+#[must_use]
+pub fn mcp_entry_status(
+    registered: &Result<McpRegistered, String>,
+    status: &ViewStatus,
+) -> EntryStatus {
+    if matches!(status, ViewStatus::Unavailable(_)) {
+        return EntryStatus::Unknown;
+    }
+    match registered {
+        Ok(McpRegistered::Registered | McpRegistered::RegistryForm) => EntryStatus::Installed,
+        Ok(McpRegistered::Absent) => EntryStatus::Missing,
+        Ok(McpRegistered::Invalid(_)) | Err(_) => EntryStatus::Unknown,
     }
 }
 
@@ -1387,10 +1425,45 @@ mod tests {
 
 #[cfg(test)]
 mod merge_tests {
-    use super::merge_status;
     use forge_agents::EntryStatus::{Installed, Missing, Stale, Unknown};
 
-    use super::{MergeInput, MergedStatus};
+    use super::{
+        MergeInput, MergedStatus, hook_entry_status, mcp_entry_status, merge_input, merge_status,
+    };
+
+    #[test]
+    fn merge_input_maps_view_scope_one_to_one() {
+        use crate::pages::ViewScope;
+        assert_eq!(merge_input(ViewScope::Effective), MergeInput::Effective);
+        assert_eq!(merge_input(ViewScope::User), MergeInput::UserLevel);
+        assert_eq!(merge_input(ViewScope::Project), MergeInput::ProjectLevel);
+    }
+
+    #[test]
+    fn hook_entry_status_maps_read_results() {
+        assert_eq!(hook_entry_status(&Ok(true)), Installed);
+        assert_eq!(hook_entry_status(&Ok(false)), Missing);
+        assert_eq!(hook_entry_status(&Err("读盘失败".to_string())), Unknown);
+    }
+
+    #[test]
+    fn mcp_entry_status_maps_registration_reads() {
+        use forge_agents::{McpRegistered, ViewStatus};
+        let read = |registered| mcp_entry_status(&registered, &ViewStatus::Ready);
+        assert_eq!(read(Ok(McpRegistered::Registered)), Installed);
+        assert_eq!(read(Ok(McpRegistered::RegistryForm)), Installed);
+        assert_eq!(read(Ok(McpRegistered::Absent)), Missing);
+        assert_eq!(
+            read(Ok(McpRegistered::Invalid("无法解析".to_string()))),
+            Unknown
+        );
+        assert_eq!(read(Err("无法读取".to_string())), Unknown);
+        let unavailable = mcp_entry_status(
+            &Ok(McpRegistered::Registered),
+            &ViewStatus::Unavailable("读盘失败".to_string()),
+        );
+        assert_eq!(unavailable, Unknown);
+    }
 
     #[test]
     fn effective_prefers_installed_project_level() {

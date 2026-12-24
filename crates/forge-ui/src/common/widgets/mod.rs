@@ -53,6 +53,6 @@ pub use tag::{
     EntryStatus, InstallBadge, MiniBadgeState, PillVariant, TagPreset, chip_file, commit_pill,
     install_badges, is_image_artifact, mini_badge, mini_badge_preset, pill, pill_preset,
     status_badges, status_pill_variant, status_pills, status_tag, status_tag_preset, status_word,
-    tier_chip,
+    tier_chip, user_badge,
 };
 pub use text::{mono_text_block, mono_text_lines};

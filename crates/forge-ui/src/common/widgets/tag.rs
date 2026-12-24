@@ -249,11 +249,6 @@ fn status_mini_state(status: EntryStatus) -> MiniBadgeState {
 
 /// 「用户级」徽标（capability-scope design §3.3）：项目级未装而用户级已装时，
 /// 项目级口径下用此徽标替代状态字。SecondaryOutline 同款，灰点加描边。
-#[expect(
-    dead_code,
-    unreachable_pub,
-    reason = "徽标先行交付，四页口径接入任务随后消费"
-)]
 #[must_use]
 pub fn user_badge(cx: &App) -> AnyElement {
     let dot = div()
