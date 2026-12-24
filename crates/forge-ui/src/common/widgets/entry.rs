@@ -46,7 +46,6 @@ pub fn entry_card(
     let name = card.name.to_string();
     let description = card.description.to_string();
     let badges = card.badges;
-    let has_toggle = card.toggle.is_some();
     let toggle = std::cell::RefCell::new(card.toggle);
     let index = card.index;
     let active = card.active;
@@ -54,21 +53,34 @@ pub fn entry_card(
     // 同链 .bg 覆盖不到；改为外层垫同色实底，半透明叠加同色后仍为本色。
     let list_active = theme.list_active.alpha(1.0);
     let body = v_flex()
+        .w_full()
         .min_w_0()
         .child(
-            h_flex().items_center().gap_2().child(
-                div()
-                    .min_w_0()
-                    .font_family(mono.clone())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(13.))
-                    .text_ellipsis()
-                    .child(name),
-            ),
+            h_flex()
+                .w_full()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_family(mono.clone())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(13.))
+                        .text_ellipsis()
+                        .child(name),
+                )
+                .children(
+                    toggle
+                        .borrow_mut()
+                        .take()
+                        .map(|toggle| div().flex_shrink_0().child(toggle)),
+                ),
         )
         .when(!description.is_empty(), |card| {
             card.child(
                 div()
+                    .min_w_0()
                     .text_size(px(12.))
                     .text_color(muted)
                     .text_ellipsis()
@@ -86,9 +98,7 @@ pub fn entry_card(
         );
     div()
         .when(active, |row| row.bg(list_active))
-        .child(list_item(
-            index, active, border, on_select, body, has_toggle, toggle,
-        ))
+        .child(list_item(index, active, border, on_select, body))
         .into_any_element()
 }
 
@@ -98,8 +108,6 @@ fn list_item(
     border: gpui_kit::Hsla,
     on_select: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     body: impl IntoElement,
-    has_toggle: bool,
-    toggle: std::cell::RefCell<Option<AnyElement>>,
 ) -> ListItem {
     ListItem::new(SharedString::from(format!("entry-card-{index}")))
         .selected(active)
@@ -109,12 +117,4 @@ fn list_item(
         .border_color(border)
         .on_click(on_select)
         .child(body)
-        .when(has_toggle, |item| {
-            item.suffix(move |_, _| {
-                toggle
-                    .borrow_mut()
-                    .take()
-                    .unwrap_or_else(|| div().into_any_element())
-            })
-        })
 }
