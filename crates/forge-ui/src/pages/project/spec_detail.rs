@@ -37,10 +37,11 @@ use crate::common::dialogs::{
 };
 use crate::common::highlight::{Kinship, NodeId};
 use crate::common::labels::{StatusLabel, UNKNOWN_STATUS};
+use crate::common::widgets::{self as widgets};
 use crate::common::widgets::{
-    HistoryEntry, HistoryLine, HistoryPill, KpiCell, KpiClick, KpiTone, PillVariant, chip_file,
-    head_count, history_card, kpi_strip, kpi_strip_skeleton, kv_row_w, pill, section_block,
-    tier_chip,
+    HistoryEntry, HistoryLine, HistoryPill, KpiCell, KpiClick, KpiTone, PillVariant,
+    WireTaskCardFace, chip_file, head_count, history_card, is_image_artifact, kpi_strip,
+    kpi_strip_skeleton, kv_row_w, pill, section_block, segmented, tier_chip, wire_task_card_rows,
 };
 use crate::common::widgets::{
     TaskDialogLinks, TaskDialogState, task_dialog, task_status_variant, task_transition_edges,
@@ -482,22 +483,41 @@ impl Render for SpecDetailPage {
             None => kpi_strip_skeleton(5),
         };
 
+        // 三态互斥（ui-shape §0.5）：装载中骨架、读失败错误条、已加载正文；
+        // 无 slug 的空 seed 不是装载也不是失败，落现状句。
         let view = self.view;
+        let loading = self.slug.is_some() && card.is_none() && self.load_failure.is_none();
         let head = match card.as_ref() {
             Some(card) => page_head(cx, &page, card),
-            None if self.load_failure.is_some() => div()
-                .id("sd-head")
-                .test_support()
-                .text_size(px(13.))
-                .text_color(theme.muted_foreground)
-                .child("读取失败，请重试")
-                .into_any_element(),
+            None if self.load_failure.is_some() => {
+                let retry_page = page.clone();
+                div()
+                    .w_full()
+                    .child(widgets::failure_bar(
+                        cx,
+                        "sd-failure",
+                        self.load_failure
+                            .as_ref()
+                            .map_or("", |failure| failure.code),
+                        widgets::next_step_button("sd-retry", "重试")
+                            .on_click(move |_, _, cx| {
+                                retry_page
+                                    .update(cx, |page: &mut SpecDetailPage, cx| {
+                                        page.load_failure = None;
+                                        page.reload(cx);
+                                    })
+                                    .ok();
+                            })
+                            .into_any_element(),
+                    ))
+                    .into_any_element()
+            }
             None => div().id("sd-head").test_support().into_any_element(),
         };
 
         let seg = {
             let page = page.clone();
-            crate::common::widgets::segmented(
+            segmented(
                 "sd-view-seg",
                 &["AC 连线", "AC 证据", "DAG", "泳道"],
                 view.index(),
@@ -575,30 +595,34 @@ impl Render for SpecDetailPage {
                             .border_color(theme.border)
                             .rounded_b(theme.radius_lg)
                             .overflow_hidden()
-                            .child(match (view, self.wire.as_ref(), self.dag_wire.as_ref()) {
-                                (SpecView::AcLink, Some(wire), _) => div()
-                                    .id("sd-view-aclink")
-                                    .test_support()
-                                    .w_full()
-                                    .py(px(4.))
-                                    .px(px(14.))
-                                    .child(wire.clone())
-                                    .into_any_element(),
-                                (SpecView::Dag, _, Some(dag)) => div()
-                                    .id("sd-view-dag")
-                                    .test_support()
-                                    .w_full()
-                                    .py(px(16.))
-                                    .px(px(14.))
-                                    .child(dag.clone())
-                                    .into_any_element(),
-                                (SpecView::Evidence, _, _) => {
-                                    evidence_body(cx, &page, &self.expanded_sources, card.as_ref())
+                            .child(if loading {
+                                widgets::loading_skeleton("sd-skeleton", 6)
+                            } else {
+                                match (view, self.wire.as_ref(), self.dag_wire.as_ref()) {
+                                    (SpecView::AcLink, Some(wire), _) => div()
+                                        .id("sd-view-aclink")
+                                        .test_support()
+                                        .w_full()
+                                        .py(px(4.))
+                                        .px(px(14.))
+                                        .child(wire.clone())
+                                        .into_any_element(),
+                                    (SpecView::Dag, _, Some(dag)) => div()
+                                        .id("sd-view-dag")
+                                        .test_support()
+                                        .w_full()
+                                        .py(px(16.))
+                                        .px(px(14.))
+                                        .child(dag.clone())
+                                        .into_any_element(),
+                                    (SpecView::Evidence, _, _) => {
+                                        evidence_body(cx, &page, &self.expanded_sources, card.as_ref())
+                                    }
+                                    (SpecView::Swimlane, _, _) => {
+                                        swimlane_body(cx, &page, self.swimlane(), self.swim_limit)
+                                    }
+                                    (view, _, _) => view_body(cx, view),
                                 }
-                                (SpecView::Swimlane, _, _) => {
-                                    swimlane_body(cx, &page, self.swimlane(), self.swim_limit)
-                                }
-                                (view, _, _) => view_body(cx, view),
                             }),
                     )
                     .children(card.as_ref().filter(|card| !card.bugs.is_empty()).map(|card| {

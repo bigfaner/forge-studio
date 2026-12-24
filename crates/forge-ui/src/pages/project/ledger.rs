@@ -20,6 +20,7 @@ use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
 use gpui_kit::component::h_flex;
 use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableEvent, TableState};
 use gpui_kit::component::tooltip::Tooltip;
@@ -39,6 +40,7 @@ use crate::common::dialogs::{DetailLinkAction, bug_dialog_data, detail_dialog, s
 use crate::common::labels::{short_id, time_label};
 
 use crate::common::pager::{DEFAULT_PAGE_SIZE, PagerState, pager_bar_with};
+use crate::common::widgets::{self as widgets, next_step_button};
 use crate::common::widgets::{PillVariant, empty_state, head_count, pill, search_input, segmented};
 use crate::common::wire::TreeRailState;
 use crate::pages::NavEvent;
@@ -46,6 +48,7 @@ use crate::pages::project::ledger_data::LedgerSnapshot;
 use crate::pages::project::ledger_filter::{
     LedgerFilter, recurrence_segments, status_segments, type_bar_chart,
 };
+use crate::pages::project::overview_data::LoadFailure;
 use crate::pages::{NavTarget, PageSeed, SpecView};
 use crate::shell_counts::ShellStatus;
 use crate::studio_read::stderr_diag_sink;
@@ -273,14 +276,15 @@ fn muted_dash(color: gpui_kit::Hsla) -> AnyElement {
 }
 
 /// 台账读面装配 + 失败降级诊断：stats / list 逐面 `report_degraded`
-/// （face=bug_stats / bug_list，typed 码），失败面按空态收敛、Err 不再静默吞。
+/// （face=bug_stats / bug_list，typed 码），失败上抛渲染错误条、Err 不再静默吞。
 pub fn load_ledger_snapshot(
     reader: &SharedReader,
     stats_input: &BugStatsInput,
     list_input: &ListBugsInput,
     project_key: &str,
     sink: &ReadDiagSink,
-) -> Option<LedgerSnapshot> {
+) -> Result<LedgerSnapshot, LoadFailure> {
+    let mut failure: Option<LoadFailure> = None;
     let stats = match reader.bug_stats(stats_input) {
         Ok(stats) => Some(stats),
         Err(error) => {
@@ -291,6 +295,12 @@ pub fn load_ledger_snapshot(
                 error.code(),
                 &error.to_string(),
             );
+            failure = failure.or_else(|| {
+                Some(LoadFailure {
+                    code: error.code(),
+                    detail: error.to_string(),
+                })
+            });
             None
         }
     };
@@ -304,12 +314,26 @@ pub fn load_ledger_snapshot(
                 error.code(),
                 &error.to_string(),
             );
+            failure = failure.or_else(|| {
+                Some(LoadFailure {
+                    code: error.code(),
+                    detail: error.to_string(),
+                })
+            });
             None
         }
     };
-    match (stats, rows) {
-        (Some(stats), Some(rows)) => Some(LedgerSnapshot { stats, rows }),
-        _ => None,
+    match (stats, rows, failure) {
+        (Some(stats), Some(rows), _) => Ok(LedgerSnapshot { stats, rows }),
+        (_, _, Some(failure)) => Err(failure),
+        (None, _, _) => Err(LoadFailure {
+            code: "ERR_STUDIO_READ_INTERNAL",
+            detail: "bug_stats 装配失败".to_owned(),
+        }),
+        (_, None, _) => Err(LoadFailure {
+            code: "ERR_STUDIO_READ_INTERNAL",
+            detail: "bug_list 装配失败".to_owned(),
+        }),
     }
 }
 
@@ -427,6 +451,7 @@ pub struct LedgerPage {
     /// 读失败降级诊断出口（report_degraded 同形），测试注入捕获 sink。
     diag: ReadDiagSink,
     snapshot: Option<LedgerSnapshot>,
+    failure: Option<LoadFailure>,
     filter: LedgerFilter,
     /// 页大小（ui-usage §9.1）：每页默认 30，分页条上可调；不在 filter 语义描述符内。
     page_size: u64,
@@ -474,10 +499,15 @@ impl LedgerPage {
         list_input.offset = filter.page.saturating_sub(1) * self.page_size;
         list_input.limit = Some(self.page_size);
         cx.spawn(async move |this, cx| {
-            let snapshot =
-                load_ledger_snapshot(&reader, &stats_input, &list_input, &project_key, &sink);
+            let (snapshot, failure) =
+                match load_ledger_snapshot(&reader, &stats_input, &list_input, &project_key, &sink)
+                {
+                    Ok(snapshot) => (Some(snapshot), None),
+                    Err(failure) => (None, Some(failure)),
+                };
             this.update(cx, |page, cx| {
                 page.snapshot = snapshot;
+                page.failure = failure;
                 page.sync_table_rows(cx);
             })
             .ok();
@@ -636,6 +666,17 @@ impl LedgerPage {
         self.filter.page = 1;
         cx.notify();
         self.reload(cx);
+    }
+
+    fn retry_after_failure(&mut self, cx: &mut Context<Self>) {
+        self.failure = None;
+        self.reload(cx);
+    }
+
+    fn clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.apply_filter(cx, |filter| *filter = LedgerFilter::default());
     }
 
     fn status_segment_index(&self) -> usize {
@@ -926,11 +967,22 @@ impl LedgerPage {
             .into_any_element()
     }
 
-    /// 表体区：整页空态（进页默认筛选且没有登记过缺陷）或 DataTable（最大高 460 表头固定）
-    /// + 分页条；筛选无命中（total=0 但筛选非默认）仍走表体，由 DataTable 空态显示「无匹配 Bug」。
+    /// 表体区：整页空态（进页默认筛选且没有登记过缺陷，带「登记第一笔」入口）、
+    /// 筛选无命中空态（非默认筛选 total=0，「清除筛选」一键回全量）或 DataTable
+    /// （最大高 460 表头固定）+ 分页条。
     fn bug_table_body(&self, snapshot: &LedgerSnapshot, cx: &mut Context<Self>) -> AnyElement {
         let at_entry_default = self.filter.descriptor() == LedgerFilter::default().descriptor();
         if snapshot.rows.total == 0 && at_entry_default {
+            let register = next_step_button("ledger-register-bug", "登记第一笔").on_click(
+                move |_, window, cx: &mut App| {
+                    window.push_notification(
+                        Notification::info(
+                            "缺陷由 agent 经 MCP 登记——在对话里让 agent 记第一笔即可",
+                        ),
+                        cx,
+                    );
+                },
+            );
             return div()
                 .id("ledger-table-empty")
                 .test_support()
@@ -939,9 +991,26 @@ impl LedgerPage {
                 .items_center()
                 .justify_center()
                 .child(empty_state(
-                    "没有登记过缺陷——登记第一笔",
+                    "没有登记过缺陷",
                     None::<&str>,
-                    None,
+                    Some(register.into_any_element()),
+                ))
+                .into_any_element();
+        }
+        if snapshot.rows.total == 0 {
+            let clear = ledger_clear_filter_button(cx.entity().downgrade()).into_any_element();
+            return div()
+                .id("ledger-filter-empty")
+                .test_support()
+                .flex()
+                .h(px(TABLE_EMPTY_STATE_H))
+                .items_center()
+                .justify_center()
+                .child(widgets::empty_next(
+                    cx,
+                    "ledger-filter-empty-line",
+                    "当前筛选条件下没有匹配项",
+                    Some(clear.into_any_element()),
                 ))
                 .into_any_element();
         }
@@ -1060,6 +1129,23 @@ impl LedgerPage {
     }
 }
 
+fn ledger_retry_button(page: WeakEntity<LedgerPage>) -> AnyElement {
+    next_step_button("ledger-retry", "重试")
+        .on_click(move |_, _, cx| {
+            page.update(cx, LedgerPage::retry_after_failure).ok();
+        })
+        .into_any_element()
+}
+
+fn ledger_clear_filter_button(page: WeakEntity<LedgerPage>) -> AnyElement {
+    next_step_button("ledger-clear-filter", "清除筛选")
+        .on_click(move |_, window, cx| {
+            page.update(cx, |page, cx| page.clear_filter(window, cx))
+                .ok();
+        })
+        .into_any_element()
+}
+
 impl Render for LedgerPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.pending_open && self.detail.is_some() {
@@ -1072,28 +1158,40 @@ impl Render for LedgerPage {
         }
         self.sync_type_combobox(window, cx);
         let theme = cx.theme().clone();
-        let stage = match self.snapshot.as_ref() {
-            Some(snapshot) => {
-                let charts = self.bug_charts_row(snapshot, window, cx);
-                let card = self.bug_table_card(snapshot, cx);
-                v_flex()
-                    .id("ledger-main")
-                    .test_support()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .p(px(CARD_GAP))
-                    .gap(px(12.))
-                    .child(charts)
-                    .child(card)
-                    .into_any_element()
-            }
-            None => div()
+        let stage = if let Some(snapshot) = self.snapshot.as_ref() {
+            let charts = self.bug_charts_row(snapshot, window, cx);
+            let card = self.bug_table_card(snapshot, cx);
+            v_flex()
                 .id("ledger-main")
                 .test_support()
                 .flex_1()
                 .min_w_0()
+                .min_h_0()
+                .p(px(CARD_GAP))
+                .gap(px(12.))
+                .child(charts)
+                .child(card)
+                .into_any_element()
+        } else {
+            let state: AnyElement = match self.failure.as_ref() {
+                Some(failure) => widgets::failure_bar(
+                    cx,
+                    "ledger-failure",
+                    failure.code,
+                    ledger_retry_button(cx.entity().downgrade()),
+                )
                 .into_any_element(),
+                None => widgets::loading_skeleton("ledger-skeleton", 6).into_any_element(),
+            };
+            div()
+                .id("ledger-main")
+                .test_support()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .p(px(CARD_GAP))
+                .child(state)
+                .into_any_element()
         };
         let rail_element = self.rail.clone().and_then(|rail| rail.upgrade());
         h_flex()
@@ -1191,6 +1289,7 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> 
             reader,
             diag: Arc::clone(stderr_diag_sink()),
             snapshot: None,
+            failure: None,
             filter: LedgerFilter::default(),
             page_size: PAGE_SIZE_DEFAULT,
             search,

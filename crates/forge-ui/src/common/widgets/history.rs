@@ -133,7 +133,8 @@ fn history_row(cx: &App, ix: usize, entry: &HistoryEntry, last: bool) -> AnyElem
         .into_any_element()
 }
 
-/// 修订记录卡：`section_block`「修订记录」+「N 条」计数，空态「暂无记录」。
+/// 修订记录卡：`section_block`「修订记录」+「N 条」计数；空态「现状句——指引」
+///（ui-usage 空态表：复核或流转后出现，无界面可点下一步，不下发死按钮）。
 #[must_use]
 pub fn history_card(cx: &App, entries: &[HistoryEntry]) -> AnyElement {
     let body: AnyElement = if entries.is_empty() {
@@ -143,7 +144,7 @@ pub fn history_card(cx: &App, entries: &[HistoryEntry]) -> AnyElement {
             .text_align(TextAlign::Center)
             .text_size(px(12.))
             .text_color(cx.theme().muted_foreground)
-            .child("暂无记录")
+            .child("暂无修订记录——复核或流转后会出现在这里")
             .into_any_element()
     } else {
         v_flex()

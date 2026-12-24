@@ -17,7 +17,7 @@ use crate::common::highlight::{HighlightOut, NodeClass, NodeId, highlight};
 use crate::common::status::{
     history_entries, objective_key, objective_status_of, objective_variant, spec_variant,
 };
-use crate::common::widgets::{PillVariant, history_card, pill};
+use crate::common::widgets::{self as widgets, PillVariant, history_card, pill};
 use crate::common::wire::{
     AnchorMap, MilestoneNode, TreeRailModel, TreeRailState, TreeRowKey, edge_classes,
     node_card_colors, wire_layer,
@@ -1064,45 +1064,28 @@ impl Render for MilestonePage {
             .as_ref()
             .map_or_default(|bundle| history_entries(&bundle.history));
         let history_card = history_card(cx, &history);
-        let retry = self.failure.is_some().then(|| {
-            let page_retry = page.clone();
-            Button::new(named("ms-retry".to_owned()))
-                .xsmall()
-                .outline()
-                .label("重试")
-                .on_click(move |_, _, cx| {
-                    page_retry
-                        .update(cx, |page: &mut MilestonePage, cx| {
-                            page.failure = None;
-                            page.reload(cx);
-                        })
-                        .ok();
-                })
-        });
         let cards = v_flex().flex_shrink_0().m(px(16.)).gap(px(10.)).child(
-            match (loading, self.failure.is_some()) {
-                // 三态互斥：读失败 ≠ 装配中 ≠ 已加载；重试按钮只挂 failure 分支。
-                (_, true) => h_flex()
-                    .id(named("ms-failure".to_owned()))
-                    .test_support()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .py(px(14.))
-                            .text_size(px(12.))
-                            .text_color(theme.muted_foreground)
-                            .child("读取失败，请重试"),
-                    )
-                    .children(retry)
-                    .into_any_element(),
-                (true, false) => div()
-                    .py(px(14.))
-                    .text_size(px(12.))
-                    .text_color(theme.muted_foreground)
-                    .child("装配中…")
-                    .into_any_element(),
-                (false, false) => v_flex()
+            match (loading, self.failure.as_ref()) {
+                // 三态互斥：读失败 ≠ 装载中 ≠ 已加载；重试按钮只挂失败分支。
+                (_, Some(failure)) => {
+                    let page_retry = page.clone();
+                    let retry = Button::new(named("ms-retry".to_owned()))
+                        .xsmall()
+                        .outline()
+                        .label("重试")
+                        .on_click(move |_, _, cx| {
+                            page_retry
+                                .update(cx, |page: &mut MilestonePage, cx| {
+                                    page.failure = None;
+                                    page.reload(cx);
+                                })
+                                .ok();
+                        });
+                    widgets::failure_bar(cx, "ms-failure", failure.code, retry.into_any_element())
+                        .into_any_element()
+                }
+                (true, None) => widgets::loading_skeleton("ms-skeleton", 3).into_any_element(),
+                (false, None) => v_flex()
                     .gap(px(10.))
                     .child(
                         div()

@@ -356,7 +356,7 @@ fn settle_ledger_loaded() -> Step {
 }
 
 /// 项目组侧栏入口（nav-5）：组收敛为单枚菜单项（NamedChild 序 0），非主导航的 "2"。
-fn project_entry() -> Anchor {
+pub(super) fn project_entry() -> Anchor {
     Anchor::By(ElementId::NamedChild(
         Arc::new(ElementId::from(SharedString::from("nav-5"))),
         "0".into(),
@@ -364,7 +364,8 @@ fn project_entry() -> Anchor {
 }
 
 /// 真实入口链：侧栏项目组入口 → 概览 → 左树「Bug 台账」行，全程点击不经 goto_page。
-fn nav_to_ledger() -> Vec<Step> {
+/// 前置夹具步骤由调用方自插；`tail` 控制收敛深度（默认等读面装载）。
+pub(super) fn nav_to_ledger() -> Vec<Step> {
     let mut steps = vec![
         click("侧栏项目管理入口", project_entry()),
         settle_when("侧栏切至概览页", |studio, _, _| {
@@ -622,7 +623,11 @@ fn click_row(row_ix: usize) -> Step {
 }
 
 /// 全表第 1 页（ui-usage §9）：表头列集合恰五列（无编号列）、每页默认 30、未闭环在前、
-/// 行点击置 dialog target、筛选无命中「无匹配 Bug」；悬停摘要单元格对 tooltip 全文取证。
+/// 行点击置 dialog target、筛选无命中给「清除筛选」一键回全量；悬停摘要单元格对 tooltip 全文取证。
+#[expect(
+    clippy::too_many_lines,
+    reason = "表体 + 弹窗 + 筛选三段编排同场景走完，拆分会散落顺序语义"
+)]
 fn table_p1_scenario() -> Scenario {
     let mut steps = vec![build_table_fixture()];
     steps.extend(nav_to_ledger());
@@ -715,14 +720,42 @@ fn table_p1_scenario() -> Scenario {
             ledger_view(studio, cx).total() == Some(0)
         }),
         Step::ExpectState(Box::new(|_, window, _| {
+            let empty = window
+                .try_find(eid("ledger-filter-empty"))
+                .expect("筛选无命中应显示「清除筛选」空态面");
+            assert!(empty.visible(), "筛选无命中空态面应可见");
+            let clear = window
+                .try_find(eid("ledger-clear-filter"))
+                .expect("筛选无命中应带「清除筛选」入口");
             assert!(
-                window
-                    .try_find(eid("ledger-table-no-match"))
-                    .is_some_and(|empty| empty.visible()),
-                "筛选无命中应显示「无匹配 Bug」"
+                clear.visible() && clear.bounds().size.width > px(0.),
+                "「清除筛选」入口应在场可见"
+            );
+            assert!(
+                window.try_find(eid("ledger-table-wrap")).is_none(),
+                "筛选无命中不应渲染空表体"
             );
         })),
         Step::Snapshot("ledger-table-p1-nomatch"),
+        click("清除筛选（一键回全量）", id("ledger-clear-filter")),
+        settle_when("清除筛选后行集恢复（非默认筛选退场）", |studio, _, cx| {
+            let page = ledger_view(studio, cx);
+            page.total().is_some_and(|total| total > 0) && !page.row_ids().is_empty()
+        }),
+        Step::ExpectState(Box::new(|_, window, _| {
+            assert!(
+                window.try_find(eid("ledger-filter-empty")).is_none(),
+                "清除筛选后空态面应退场"
+            );
+            let wrap = window
+                .try_find(eid("ledger-table-wrap"))
+                .expect("清除筛选后表体应在场");
+            assert!(
+                wrap.bounds().size.width > px(0.),
+                "清除筛选后表体应有布局尺寸，实测 {:?}",
+                wrap.bounds()
+            );
+        })),
     ]);
     scenario_at(WALKTHROUGH_SIZE, "ledger-table-p1", steps)
 }
@@ -842,8 +875,8 @@ fn table_pagesize_scenario() -> Scenario {
     scenario_at(WALKTHROUGH_SIZE, "ledger-table-pagesize", steps)
 }
 
-/// 整页空态（ui-usage §1.2）：空库走查（不种夹具），「没有登记过缺陷——登记第一笔」，
-/// 无分页条、无表体。依赖全新临时 FORGE_HOME，故标 ignored——仅 FORGE_VISUAL_ONLY 点名执行。
+/// 整页空态（ui-usage §1.2）：空库走查（不种夹具），「没有登记过缺陷」+「登记第一笔」
+/// 入口，无分页条、无表体。依赖全新临时 FORGE_HOME，故标 ignored——仅 FORGE_VISUAL_ONLY 点名执行。
 fn table_empty_scenario() -> Scenario {
     let mut steps = nav_to_ledger();
     steps.extend([
@@ -856,6 +889,13 @@ fn table_empty_scenario() -> Scenario {
                     .try_find(eid("ledger-table-empty"))
                     .is_some_and(|empty| empty.visible()),
                 "整页空态应在场"
+            );
+            let register = window
+                .try_find(eid("ledger-register-bug"))
+                .expect("整页空态应带「登记第一笔」入口");
+            assert!(
+                register.visible() && register.bounds().size.width > px(0.),
+                "「登记第一笔」入口应在场可见"
             );
             assert!(
                 window.try_find(eid("ledger-table-wrap")).is_none(),
@@ -926,7 +966,7 @@ fn fixture_bug_id(summary: &str) -> String {
         .id
 }
 
-fn ledger_entity(studio: &forge_ui::Studio, _cx: &App) -> gpui_kit::Entity<LedgerPage> {
+pub(super) fn ledger_entity(studio: &forge_ui::Studio, _cx: &App) -> gpui_kit::Entity<LedgerPage> {
     page_of(studio, PageId::Ledger)
         .downcast::<LedgerPage>()
         .expect("台账页视图类型不符")

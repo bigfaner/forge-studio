@@ -100,7 +100,7 @@ fn ins_checkpoints_box(cx: &App, metrics: &CheckpointMetrics) -> AnyElement {
                 .test_support()
                 .text_size(px(12.))
                 .text_color(theme.muted_foreground)
-                .child("暂无检查点"),
+                .child("暂无检查点记录——完成一次实现结算后到这里看"),
         ),
         Some(snapshot) => v_flex()
             .gap(px(6.))

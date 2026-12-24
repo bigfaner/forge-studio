@@ -155,8 +155,8 @@ fn swim_card(
             })
             .ok();
         })
-        .children(crate::common::widgets::wire_task_card_rows(
-            &crate::common::widgets::WireTaskCardFace {
+        .children(wire_task_card_rows(
+            &WireTaskCardFace {
                 id_prefix: &format!("sd-swim-card-{}", task.local_id),
                 label: &task.local_id,
                 title: &task.title,

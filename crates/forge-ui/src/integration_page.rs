@@ -883,7 +883,6 @@ impl IntegrationPage {
     fn render_report(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let mono = theme.mono_font_family.clone();
-        let muted = theme.muted_foreground;
         v_flex()
             .flex_shrink_0()
             .max_h(px(180.))
@@ -895,12 +894,27 @@ impl IntegrationPage {
             .border_t_1()
             .border_color(theme.border)
             .when(self.state.report.is_empty(), |block| {
-                block.child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(muted)
-                        .child("尚无执行报告"),
-                )
+                // 空态（ui-shape §0.5）：现状句 + 可点下一步（选第一个 Agent 开始）。
+                let select_first = cx.listener(|page, _, _, cx| {
+                    let first = catalog::agent_display_names()
+                        .first()
+                        .map(|name| (*name).to_owned());
+                    page.state = page
+                        .state
+                        .clone()
+                        .apply(IntegrationEvent::SelectAgent(first));
+                    cx.notify();
+                });
+                block.child(widgets::empty_next(
+                    cx,
+                    "run-report-empty",
+                    "还没有执行记录",
+                    Some(
+                        widgets::next_step_button("run-report-pick-agent", "选择一个 Agent 开始")
+                            .on_click(select_first)
+                            .into_any_element(),
+                    ),
+                ))
             })
             .when(!self.state.report.is_empty(), |block| {
                 block.children(self.state.report.iter().enumerate().map(|(ix, line)| {
@@ -936,6 +950,28 @@ impl IntegrationPage {
     fn render_agent_cards(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = self.state.selected_agent.clone();
         let cards = agent_cards(&self.root);
+        if cards.is_empty() {
+            // 空态（ui-shape §0.5）：磁盘上没有接入的 Agent——给重新扫描入口。
+            let rescan = cx.listener(|page, _, window, cx| {
+                page.rescan_with_toast(window, cx);
+                cx.notify();
+            });
+            return v_flex()
+                .id("agent-list")
+                .test_support()
+                .flex_shrink_0()
+                .self_stretch()
+                .child(widgets::empty_next(
+                    cx,
+                    "agent-list-empty",
+                    "还没有接入的 agent",
+                    Some(
+                        widgets::next_step_button("agent-list-rescan", "重新扫描磁盘")
+                            .on_click(rescan)
+                            .into_any_element(),
+                    ),
+                ));
+        }
         div()
             .id("agent-list")
             .test_support()

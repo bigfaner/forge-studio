@@ -205,7 +205,11 @@ fn ledger_view_degradation_records_face_diagnostics() {
 
     let snapshot = load_ledger_snapshot(&fail_reader(), &stats_input, &list_input, "diag-e", &sink);
 
-    assert!(snapshot.is_none(), "读模型失败页面按空态收敛");
+    let failure = snapshot.expect_err("读模型失败应上抛失败槽");
+    assert_eq!(
+        failure.code, "ERR_STUDIO_READ_INPUT_INVALID",
+        "失败槽携带注入 typed 码：{failure:?}"
+    );
     let diagnostics = captured(&lines);
     assert_eq!(
         diagnostics.len(),
@@ -266,7 +270,11 @@ fn ledger_success_path_records_no_diagnostic() {
     let snapshot = load_ledger_snapshot(&reader, &stats_input, &list_input, "diag-g", &sink);
     let detail = open_bug_diagnosed(&mut cache, &reader, "bug-missing", "diag-g", &sink);
 
-    assert_eq!(snapshot.map(|s| s.rows.total), Some(0), "成功路径正常装配");
+    let total = snapshot.map_or_else(
+        |failure| panic!("成功路径正常装配：{failure:?}"),
+        |s| s.rows.total,
+    );
+    assert_eq!(total, 0, "成功路径正常装配");
     assert!(detail.is_none(), "无此 bug 不开弹窗");
     let diagnostics = captured(&lines);
     assert_eq!(

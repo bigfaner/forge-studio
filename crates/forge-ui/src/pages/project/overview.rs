@@ -44,6 +44,7 @@ use crate::common::dialogs::{
 };
 use crate::common::pager::window as pager_window;
 use crate::common::pager::{PagerState, list_cap, pager_bar};
+use crate::common::widgets::{self as widgets};
 use crate::common::widgets::{
     KpiCell, KpiClick, KpiTone, PillVariant, kpi_strip, kpi_strip_skeleton, pill,
 };
@@ -62,7 +63,7 @@ use crate::studio_read::{
     DecisionWrite, SharedDecisionWrite, SharedReader, StudioReaderHandle, WriteFailure,
     stderr_diag_sink,
 };
-use crate::theme::{DOT_AMBER, DOT_RED, dot_color, head_surface, soft_amber};
+use crate::theme::{DOT_AMBER, dot_color, head_surface, soft_amber};
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::base::text::TextViewState;
 
@@ -448,6 +449,23 @@ impl DecisionWriteJob {
     }
 }
 
+/// 区块首装载标记：区分「装载中」（骨架）与「确实为空」（空态）——ui-shape §0.5
+/// 空态只在确实没数据时出场。置位随各 reload 收敛（成功或失败都算装载完成）。
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "七个区块的首装载标记语义平铺，位打包反而不可读"
+)]
+#[derive(Debug, Default, Clone, Copy)]
+struct BlockLoaded {
+    decisions: bool,
+    workers: bool,
+    attempts: bool,
+    timeline: bool,
+    audit: bool,
+    specs: bool,
+    bugs: bool,
+}
+
 pub struct OverviewPage {
     /// 壳层左树实体（seed 接线）：只渲染与收窄，不自建不装配模型。
     rail: Option<WeakEntity<TreeRailState>>,
@@ -470,6 +488,8 @@ pub struct OverviewPage {
     kpi: Option<KpiCounts>,
     /// 各读面区块失败槽：Some 渲染「读取失败，请重试」兜底态，与空态互斥。
     kpi_failure: Option<LoadFailure>,
+    /// 各区块首装载标记：装载中出骨架，不落空态。
+    loaded: BlockLoaded,
     /// 待裁决行缓存（api-usage §2.2 一次聚合）。
     decisions: Vec<DecisionItem>,
     decisions_failure: Option<LoadFailure>,
@@ -693,6 +713,7 @@ impl OverviewPage {
                     page.workers.clear();
                     page.worker_pager.total = 0;
                 }
+                page.loaded.workers = true;
                 cx.notify();
             })
             .ok();
@@ -720,6 +741,7 @@ impl OverviewPage {
                     page.attempts_total = 0;
                     page.attempt_pager.total = 0;
                 }
+                page.loaded.attempts = true;
                 cx.notify();
             })
             .ok();
@@ -745,6 +767,7 @@ impl OverviewPage {
                     page.timeline_rows.clear();
                     page.timeline_total = 0;
                 }
+                page.loaded.timeline = true;
                 page.timeline_pager.total = page.timeline_total;
                 cx.notify();
             })
@@ -770,6 +793,7 @@ impl OverviewPage {
                     page.audit_rows.clear();
                     page.audit_total = 0;
                 }
+                page.loaded.audit = true;
                 page.audit_pager.total = page.audit_total;
                 cx.notify();
             })
@@ -798,6 +822,7 @@ impl OverviewPage {
                     page.spec_total = 0;
                     page.spec_pager.total = 0;
                 }
+                page.loaded.specs = true;
                 cx.notify();
             })
             .ok();
@@ -820,6 +845,7 @@ impl OverviewPage {
                     page.bug_rows.clear();
                     page.bug_total = 0;
                 }
+                page.loaded.bugs = true;
                 cx.notify();
             })
             .ok();
@@ -938,6 +964,7 @@ impl OverviewPage {
             page.update(cx, |page, cx| {
                 page.decisions = overview_data::settle_result(&mut page.decisions_failure, loaded)
                     .unwrap_or_default();
+                page.loaded.decisions = true;
                 cx.notify();
             })
             .ok();
@@ -1502,50 +1529,32 @@ impl FailureFace {
     }
 }
 
-/// 读失败兜底行（milestone.rs 三态互斥范式）：红点 + 「读取失败，请重试」+ 重试
-/// 按钮，与空态（无红点无动作）区分；id 前缀 ov-failure-{face} / ov-retry-{face}。
-fn failure_row(cx: &App, face: FailureFace, page: &WeakEntity<OverviewPage>) -> AnyElement {
-    let theme = cx.theme();
+/// 读失败兜底行（共用 failure_bar）：`读取失败：{原因短语}——[重试]`，与空态
+/// （无红点无动作）区分；id 前缀 ov-failure-{face} / ov-retry-{face}。
+fn failure_row(
+    cx: &App,
+    face: FailureFace,
+    failure: &LoadFailure,
+    page: &WeakEntity<OverviewPage>,
+) -> AnyElement {
     let retry_page = page.clone();
     let face_key = face.key();
-    h_flex()
-        .id(ElementId::Name(SharedString::from(format!(
-            "ov-failure-{face_key}"
-        ))))
-        .test_support()
-        .w_full()
-        .items_center()
-        .gap(px(10.))
-        .px(px(14.))
-        .py(px(9.))
-        .child(
-            div()
-                .w(px(7.))
-                .h(px(7.))
-                .rounded_full()
-                .bg(dot_color(DOT_RED)),
-        )
-        .child(
-            div()
-                .text_size(px(12.))
-                .text_color(theme.muted_foreground)
-                .child("读取失败，请重试"),
-        )
-        .child(
-            Button::new(SharedString::from(format!("ov-retry-{face_key}")))
-                .xsmall()
-                .outline()
-                .label("重试")
-                .on_click(move |_, _, cx| {
-                    retry_page
-                        .update(cx, |page, cx| {
-                            face.clear(page);
-                            face.reload(page, cx);
-                        })
-                        .ok();
-                }),
-        )
-        .into_any_element()
+    widgets::failure_bar(
+        cx,
+        &format!("ov-failure-{face_key}"),
+        failure.code,
+        widgets::next_step_button(SharedString::from(format!("ov-retry-{face_key}")), "重试")
+            .on_click(move |_, _, cx| {
+                retry_page
+                    .update(cx, |page, cx| {
+                        face.clear(page);
+                        face.reload(page, cx);
+                    })
+                    .ok();
+            })
+            .into_any_element(),
+    )
+    .into_any_element()
 }
 
 /// 卡容器（原型 `.card`）：白底、边线、radius-lg。核销结论：gpui-kit GroupBox 的
@@ -1624,11 +1633,13 @@ fn decisions_card(
     page: &WeakEntity<OverviewPage>,
     items: &[DecisionItem],
     failure: Option<&LoadFailure>,
+    loaded: BlockLoaded,
     inflight: &[DecisionActionKey],
 ) -> AnyElement {
     let count = u64::try_from(items.len()).unwrap_or(u64::MAX);
     let rows: Vec<AnyElement> = match failure {
-        Some(_) => vec![failure_row(cx, FailureFace::Decisions, page)],
+        Some(failure) => vec![failure_row(cx, FailureFace::Decisions, failure, page)],
+        None if !loaded.decisions => vec![widgets::loading_skeleton("ov-dec-skeleton", 3)],
         None => items
             .iter()
             .enumerate()
@@ -2050,11 +2061,36 @@ fn trailing_time(cx: &App, at: &str) -> AnyElement {
 
 /// 工人行：任务标识(等宽) + 标题 / 专家 · 会话号 · 开始时间 / 状态 pill；点击发 SelectWorker。
 fn worker_rows(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) -> Vec<AnyElement> {
-    if state.workers_failure.is_some() {
-        return vec![failure_row(cx, FailureFace::Workers, page)];
+    if let Some(failure) = state.workers_failure.as_ref() {
+        return vec![failure_row(cx, FailureFace::Workers, failure, page)];
+    }
+    if !state.loaded.workers {
+        return vec![widgets::loading_skeleton("ov-workers-skeleton", 3)];
     }
     if state.workers.is_empty() {
-        return vec![empty_row(cx, "ov-active-idle", "空闲")];
+        // 空态（ui-usage 空态表「进行中」）：现状句 + 去路线图挑一个规格；
+        // 项目还没有路线图时无去向，只写现状句。
+        let action = state.first_roadmap.clone().map(|slug| {
+            let page = page.clone();
+            widgets::next_step_button("ov-active-to-roadmap", "去路线图挑一个规格")
+                .on_click(move |_, window, cx: &mut App| {
+                    page.update(cx, |page, cx| {
+                        page.handle_event(
+                            &OverviewEvent::OpenRoadmap { slug: slug.clone() },
+                            window,
+                            cx,
+                        );
+                    })
+                    .ok();
+                })
+                .into_any_element()
+        });
+        return vec![widgets::empty_next(
+            cx,
+            "ov-active-idle",
+            "没有进行中的工作",
+            action,
+        )];
     }
     let window = pager_window(&state.worker_pager);
     let start = usize::try_from(window.offset).unwrap_or(usize::MAX);
@@ -2101,8 +2137,11 @@ fn attempts_rows(
     page: &WeakEntity<OverviewPage>,
     state: &OverviewPage,
 ) -> Vec<AnyElement> {
-    if state.attempts_failure.is_some() {
-        return vec![failure_row(cx, FailureFace::Attempts, page)];
+    if let Some(failure) = state.attempts_failure.as_ref() {
+        return vec![failure_row(cx, FailureFace::Attempts, failure, page)];
+    }
+    if !state.loaded.attempts {
+        return vec![widgets::loading_skeleton("ov-attempts-skeleton", 3)];
     }
     state
         .attempts
@@ -2145,8 +2184,11 @@ fn timeline_rows(
     page: &WeakEntity<OverviewPage>,
     state: &OverviewPage,
 ) -> Vec<AnyElement> {
-    if state.timeline_failure.is_some() {
-        return vec![failure_row(cx, FailureFace::Timeline, page)];
+    if let Some(failure) = state.timeline_failure.as_ref() {
+        return vec![failure_row(cx, FailureFace::Timeline, failure, page)];
+    }
+    if !state.loaded.timeline {
+        return vec![widgets::loading_skeleton("ov-timeline-skeleton", 3)];
     }
     state
         .timeline_rows
@@ -2171,8 +2213,11 @@ fn timeline_rows(
 /// 审计行：动作(等宽) + 操作者（dispatch 事件行无 actor，显示 `-`）/ 对象 · 来源流 / 右侧时间。
 /// 操作者元素的 id 编码显示文本（`ov-audit-actor-{行键}-{文本}`），走查按此断言第二列。
 fn audit_rows(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) -> Vec<AnyElement> {
-    if state.audit_failure.is_some() {
-        return vec![failure_row(cx, FailureFace::Audit, page)];
+    if let Some(failure) = state.audit_failure.as_ref() {
+        return vec![failure_row(cx, FailureFace::Audit, failure, page)];
+    }
+    if !state.loaded.audit {
+        return vec![widgets::loading_skeleton("ov-audit-skeleton", 3)];
     }
     state
         .audit_rows
@@ -2246,10 +2291,34 @@ fn spec_card(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) ->
             .text_color(cx.theme().muted_foreground)
             .child(format!("{} 份", state.spec_total)),
     );
-    let rows: Vec<AnyElement> = if state.specs_failure.is_some() {
-        vec![failure_row(cx, FailureFace::Specs, page)]
+    let rows: Vec<AnyElement> = if let Some(failure) = state.specs_failure.as_ref() {
+        vec![failure_row(cx, FailureFace::Specs, failure, page)]
+    } else if !state.loaded.specs {
+        vec![widgets::loading_skeleton("ov-specs-skeleton", 3)]
     } else if state.spec_cards.is_empty() {
-        vec![empty_row(cx, "ov-spec-empty", "暂无规格")]
+        // 空态（ui-usage 空态表「规格列表」）：现状句 + 创建入口（去路线图）；
+        // 项目还没有路线图时无去向，只写现状句。
+        let action = state.first_roadmap.clone().map(|slug| {
+            let page = page.clone();
+            widgets::next_step_button("ov-spec-create", "创建第一个规格")
+                .on_click(move |_, window, cx: &mut App| {
+                    page.update(cx, |page, cx| {
+                        page.handle_event(
+                            &OverviewEvent::OpenRoadmap { slug: slug.clone() },
+                            window,
+                            cx,
+                        );
+                    })
+                    .ok();
+                })
+                .into_any_element()
+        });
+        vec![widgets::empty_next(
+            cx,
+            "ov-spec-empty",
+            "该项目还没有规格",
+            action,
+        )]
     } else {
         state
             .spec_cards
@@ -2383,10 +2452,18 @@ fn bug_card(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) -> 
                     }
                 }),
         );
-    let rows: Vec<AnyElement> = if state.bugs_failure.is_some() {
-        vec![failure_row(cx, FailureFace::Bugs, page)]
+    let rows: Vec<AnyElement> = if let Some(failure) = state.bugs_failure.as_ref() {
+        vec![failure_row(cx, FailureFace::Bugs, failure, page)]
+    } else if !state.loaded.bugs {
+        vec![widgets::loading_skeleton("ov-bugs-skeleton", 3)]
     } else if state.bug_rows.is_empty() {
-        vec![empty_row(cx, "ov-bug-empty", "无待修复 Bug")]
+        // 健康态（ui-usage 空态表「需关注」）：只写现状句，不下发死按钮。
+        vec![widgets::empty_next(
+            cx,
+            "ov-bug-empty",
+            "没有待修复 Bug",
+            None,
+        )]
     } else {
         state
             .bug_rows
@@ -2448,19 +2525,6 @@ fn meta_parts(cx: &App, parts: impl IntoIterator<Item = String>) -> AnyElement {
         .collect::<Vec<_>>()
         .join(" · ");
     meta_line(cx, text)
-}
-
-fn empty_row(cx: &App, id: &'static str, text: &str) -> AnyElement {
-    div()
-        .id(id)
-        .test_support()
-        .w_full()
-        .py(px(9.))
-        .px(px(14.))
-        .text_size(px(12.))
-        .text_color(cx.theme().muted_foreground)
-        .child(text.to_owned())
-        .into_any_element()
 }
 
 /// 参考文件 → 文档弹窗条目：路径相对项目根（forge 根下 project/），
@@ -2590,8 +2654,8 @@ impl Render for OverviewPage {
         }
         let rail_element = self.rail.clone().and_then(|rail| rail.upgrade());
 
-        let strip = if self.kpi_failure.is_some() {
-            failure_row(cx, FailureFace::Kpi, &page)
+        let strip = if let Some(failure) = self.kpi_failure.as_ref() {
+            failure_row(cx, FailureFace::Kpi, failure, &page)
         } else if self.kpi.is_some() {
             let cells = self.kpi_cells(&page);
             kpi_strip(cx, &cells, if narrow { 3 } else { 5 })
@@ -2621,13 +2685,16 @@ impl Render for OverviewPage {
             .bg(theme.background)
             .child(strip)
             .when(
-                !self.decisions.is_empty() || self.decisions_failure.is_some(),
+                !self.decisions.is_empty()
+                    || self.decisions_failure.is_some()
+                    || !self.loaded.decisions,
                 |canvas| {
                     canvas.child(decisions_card(
                         cx,
                         &page,
                         &self.decisions,
                         self.decisions_failure.as_ref(),
+                        self.loaded,
                         self.decision_inflight.slots(),
                     ))
                 },
@@ -2637,15 +2704,15 @@ impl Render for OverviewPage {
             .child(bug_card(cx, &page, self));
 
         let inspector_content = match self.selected_worker.as_deref() {
-            Some(_session_id) if self.worker_detail_failure.is_some() => {
-                failure_row(cx, FailureFace::WorkerDetail, &page)
-            }
-            Some(session_id) => worker_inspector(
-                cx,
-                &page,
-                &expert_label_of(&self.workers, session_id),
-                self.worker_detail.as_ref(),
-            ),
+            Some(session_id) => match self.worker_detail_failure.as_ref() {
+                Some(failure) => failure_row(cx, FailureFace::WorkerDetail, failure, &page),
+                None => worker_inspector(
+                    cx,
+                    &page,
+                    &expert_label_of(&self.workers, session_id),
+                    self.worker_detail.as_ref(),
+                ),
+            },
             None => config::project_config_panel(
                 cx,
                 &page,
@@ -2789,6 +2856,7 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
             decision_inflight: DecisionInflight::default(),
             decisions: Vec::new(),
             decisions_failure: None,
+            loaded: BlockLoaded::default(),
             kpi: None,
             kpi_failure: None,
             first_roadmap: None,
@@ -2839,10 +2907,11 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::{
-        ActiveTab, DecisionActionKey, DecisionInflight, DecisionWriteJob, DecisionWriteOutcome,
-        LoadFailure, OverviewBlock, OverviewEvent, OverviewPage, PagerState, ScrollHandle,
-        SharedDecisionWrite, SharedReader, WriteFailure, action_inflight_key, action_plan,
-        block_index, decisions_shown, event_nav_target, failure_toast, new_detail_cache,
+        ActiveTab, BlockLoaded, DecisionActionKey, DecisionInflight, DecisionWriteJob,
+        DecisionWriteOutcome, LoadFailure, OverviewBlock, OverviewEvent, OverviewPage, PagerState,
+        ScrollHandle, SharedDecisionWrite, SharedReader, WriteFailure, action_inflight_key,
+        action_plan, block_index, decisions_shown, event_nav_target, failure_toast,
+        new_detail_cache,
     };
     use crate::pages::project::overview_data::{DecisionItem, KernelOverview};
     use crate::pages::project::tree_source::nav_target;
@@ -3110,6 +3179,7 @@ mod tests {
             kpi_failure: None,
             decisions: Vec::new(),
             decisions_failure: None,
+            loaded: BlockLoaded::default(),
             first_roadmap: None,
             spec_milestone_filter: None,
             spec_cards: Vec::new(),

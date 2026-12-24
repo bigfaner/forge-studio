@@ -28,7 +28,7 @@ pub fn evidence_sequence(card: &SpecDetailCard, goal_index: usize, ac_index: usi
 /// 解码），更新时间与大小取文件元数据；文本产物读失败按分类落占位文案。
 #[must_use]
 fn evidence_doc_file(root: &Path, artifact: &str, related: &[SharedString]) -> DocFile {
-    if crate::common::widgets::is_image_artifact(artifact) {
+    if is_image_artifact(artifact) {
         let path = doc_path_of(root, artifact);
         let name = path
             .file_name()
@@ -200,7 +200,7 @@ impl SpecDetailPage {
         let Some(slug) = self.slug.clone() else {
             return;
         };
-        let is_image = crate::common::widgets::is_image_artifact(&rel.to_string_lossy());
+        let is_image = is_image_artifact(&rel.to_string_lossy());
         let kind = if is_image { "图片" } else { "文档" };
         let file = ins_doc_file(
             &spec_dir_root(&self.project_key).join(&slug),

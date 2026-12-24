@@ -65,6 +65,30 @@ pub(super) fn evidence_body(
         .enumerate()
         .map(|(goal_index, goal)| goal_block(cx, page, expanded_sources, goal_index, goal, card))
         .collect();
+    if blocks.is_empty() {
+        let event_page = page.clone();
+        return widgets::empty_next(
+            cx,
+            "sd-evidence-empty",
+            "该规格还没有证据",
+            Some(
+                widgets::next_step_button("sd-evidence-to-aclink", "查看 AC 连线区了解任务进度")
+                    .on_click(move |_, window, cx: &mut App| {
+                        event_page
+                            .update(cx, |page: &mut SpecDetailPage, cx| {
+                                page.handle_event(
+                                    &SpecDetailEvent::SetView(SpecView::AcLink),
+                                    window,
+                                    cx,
+                                );
+                            })
+                            .ok();
+                    })
+                    .into_any_element(),
+            ),
+        )
+        .into_any_element();
+    }
     v_flex()
         .id("sd-view-evidence")
         .test_support()
@@ -413,7 +437,7 @@ enum ArtifactGroup {
 /// 按扩展名分组：图片扩展名走 `chip_file` 同一判定；`.log` / `.md` 为日志/文档，其余算源码。
 #[must_use]
 fn artifact_group(artifact: &str) -> ArtifactGroup {
-    if crate::common::widgets::is_image_artifact(artifact) {
+    if is_image_artifact(artifact) {
         return ArtifactGroup::Image;
     }
     let source_or_doc = Path::new(artifact)

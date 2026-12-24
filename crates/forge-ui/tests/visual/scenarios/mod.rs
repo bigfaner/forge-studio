@@ -39,6 +39,7 @@ scenario_modules!(
     overview,
     spec_detail,
     ledger,
+    three_state,
     wire,
     scale,
     xray,
