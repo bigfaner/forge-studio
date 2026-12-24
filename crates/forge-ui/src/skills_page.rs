@@ -1451,6 +1451,7 @@ impl SkillsPage {
             .unwrap_or_default();
         let view = catalog::skill_view(
             self.state.preview_agent_ix,
+            forge_agents::Scope::User,
             &catalog::user_root(),
             name,
             &canonical,
@@ -1924,6 +1925,7 @@ impl SkillsPage {
         let preview_agent_ix = self.state.preview_agent_ix;
         let skill_view = catalog::skill_view(
             preview_agent_ix,
+            forge_agents::Scope::User,
             root,
             &name,
             files.get(Path::new("SKILL.md")).map_or("", String::as_str),

@@ -180,20 +180,27 @@ fn custom_entries(
 #[must_use]
 pub fn skill_view(
     agent_ix: usize,
-    root: &Path,
+    scope: Scope,
+    scope_root: &Path,
     name: &str,
     canonical: &str,
 ) -> forge_agents::SkillView {
     let agent = AGENTS.get(agent_ix).copied().unwrap_or(AGENTS[0]);
-    forge_agents::skill_view(agent.definition(), root, name, canonical)
+    forge_agents::skill_view(agent.definition(), scope, scope_root, name, canonical)
 }
 
 #[must_use]
-pub fn expert_view(agent_ix: usize, root: &Path, name: &str) -> forge_agents::ExpertView {
+pub fn expert_view(
+    agent_ix: usize,
+    scope: Scope,
+    scope_root: &Path,
+    name: &str,
+) -> forge_agents::ExpertView {
     let agent = AGENTS.get(agent_ix).copied().unwrap_or(AGENTS[0]);
     forge_agents::expert_view(
         agent.definition(),
-        root,
+        scope,
+        scope_root,
         name,
         expert_source(name).unwrap_or(""),
     )
@@ -815,9 +822,9 @@ mod tests {
         }
     }
 
-    fn install_custom_skill_tree(forge_home: &Path, scope_root: &Path, name: &str) {
+    fn install_custom_skill_tree(forge_home: &Path, scope: Scope, scope_root: &Path, name: &str) {
         let env = forge_agents::install::AssetEnv {
-            scope: Scope::User,
+            scope,
             home_root: scope_root,
             project_root: scope_root,
             now_utc: chrono::Utc::now(),
@@ -841,7 +848,7 @@ mod tests {
         let home = tempdir().expect("home tempdir");
         let scope = tempdir().expect("scope tempdir");
         seed_custom_skill(home.path(), "my-skill", "v1");
-        install_custom_skill_tree(home.path(), scope.path(), "my-skill");
+        install_custom_skill_tree(home.path(), Scope::User, scope.path(), "my-skill");
 
         let scan = rescan(home.path(), Scope::User, scope.path());
         assert_eq!(
@@ -875,7 +882,7 @@ mod tests {
         let home = tempdir().expect("home tempdir");
         let scope = tempdir().expect("scope tempdir");
         seed_custom_skill(home.path(), "my-skill", "v1");
-        install_custom_skill_tree(home.path(), scope.path(), "my-skill");
+        install_custom_skill_tree(home.path(), Scope::User, scope.path(), "my-skill");
         capabilities::set_enabled(home.path(), CapabilityKind::Skill, "my-skill", false)
             .expect("disable");
 
@@ -893,7 +900,7 @@ mod tests {
         let home = tempdir().expect("home tempdir");
         let scope = tempdir().expect("scope tempdir");
         seed_custom_skill(home.path(), "my-skill", "v1");
-        install_custom_skill_tree(home.path(), scope.path(), "my-skill");
+        install_custom_skill_tree(home.path(), Scope::User, scope.path(), "my-skill");
         capabilities::save_skill(home.path(), "my-skill", &skill_files("my-skill", "v2"))
             .expect("save v2");
 
@@ -909,7 +916,7 @@ mod tests {
         let home = tempdir().expect("home tempdir");
         let scope = tempdir().expect("scope tempdir");
         seed_custom_skill(home.path(), "my-skill", "v1");
-        install_custom_skill_tree(home.path(), scope.path(), "my-skill");
+        install_custom_skill_tree(home.path(), Scope::User, scope.path(), "my-skill");
         let dir = AGENTS[0]
             .definition()
             .install
@@ -930,21 +937,7 @@ mod tests {
         let home = tempdir().expect("home tempdir");
         let scope = tempdir().expect("scope tempdir");
         seed_custom_skill(home.path(), "my-skill", "v1");
-        for agent in AGENTS {
-            let dir = agent
-                .definition()
-                .install
-                .layout(Scope::Project)
-                .skill_dir
-                .resolve(scope.path())
-                .join("my-skill");
-            fs::create_dir_all(&dir).expect("mkdir skill dir");
-            fs::write(
-                dir.join("SKILL.md"),
-                skill_files("my-skill", "v1")[&PathBuf::from("SKILL.md")].as_slice(),
-            )
-            .expect("write SKILL.md");
-        }
+        install_custom_skill_tree(home.path(), Scope::Project, scope.path(), "my-skill");
 
         let scan = rescan(home.path(), Scope::Project, scope.path());
         assert_eq!(
@@ -970,7 +963,7 @@ mod tests {
         let home = tempdir().expect("home tempdir");
         let scope = tempdir().expect("scope tempdir");
         seed_custom_skill(home.path(), "my-skill", "v1");
-        install_custom_skill_tree(home.path(), scope.path(), "my-skill");
+        install_custom_skill_tree(home.path(), Scope::User, scope.path(), "my-skill");
         fs::remove_file(home.path().join("capabilities").join("digests.json"))
             .expect("remove digests");
 
@@ -986,7 +979,7 @@ mod tests {
         let home = tempdir().expect("home tempdir");
         let scope = tempdir().expect("scope tempdir");
         seed_custom_skill(home.path(), "my-skill", "v1");
-        install_custom_skill_tree(home.path(), scope.path(), "my-skill");
+        install_custom_skill_tree(home.path(), Scope::User, scope.path(), "my-skill");
         fs::write(
             home.path().join("capabilities").join("manifest.json"),
             "不是 JSON",

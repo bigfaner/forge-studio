@@ -12,7 +12,7 @@ use tempfile::TempDir;
 
 use forge_agents::capabilities::{self, CapabilityKind, CustomEntry};
 use forge_agents::install::{CustomExpert, CustomSkill, InstallError, InstallRequest, run};
-use forge_agents::{Agent, SKILLS, Scope, tree_digest};
+use forge_agents::{Agent, SKILLS, Scope};
 use forge_infra::ports::{CommandRunner, RunError, RunOutput};
 
 const AGENT: Agent = Agent::Codex;
@@ -138,6 +138,19 @@ fn agent_entries(env: &Env, kind: CapabilityKind, name: &str) -> BTreeMap<String
         .into_iter()
         .find(|entry| entry.kind == kind && entry.name == name)
         .map_or_default(|entry: CustomEntry| entry.agents)
+}
+
+fn project_status(env: &Env, kind: CapabilityKind, name: &str) -> capabilities::EntryStatus {
+    capabilities::status(
+        env.forge_root.path(),
+        kind,
+        name,
+        AGENT,
+        Scope::Project,
+        env.install_root.path(),
+        true,
+    )
+    .status
 }
 
 fn cli_name() -> String {
@@ -481,7 +494,12 @@ fn digests_write_failure_keeps_landing_complete_and_unknown_then_converges() {
     let entries = agent_entries(&env, CapabilityKind::Skill, "crashy-skill");
     assert!(
         !entries.contains_key(&cli_name()),
-        "崩溃窗口后该 Agent 摘要应缺失（状态未知）"
+        "崩溃窗口后用户级摘要应缺失"
+    );
+    assert_eq!(
+        project_status(&env, CapabilityKind::Skill, "crashy-skill"),
+        capabilities::EntryStatus::Unknown,
+        "崩溃窗口后该 Agent 项目级摘要应缺失（状态未知）"
     );
 
     fs::remove_dir_all(cap_root.join("digests.json")).expect("恢复应可执行");
@@ -493,11 +511,10 @@ fn digests_write_failure_keeps_landing_complete_and_unknown_then_converges() {
         &mut |_, _| {},
     )
     .expect("恢复后重装应收敛");
-    let entries = agent_entries(&env, CapabilityKind::Skill, "crashy-skill");
     assert_eq!(
-        entries.get(&cli_name()).and_then(Option::as_deref),
-        Some(tree_digest(&files).as_str()),
-        "收敛后摘要应等于落点整树摘要"
+        project_status(&env, CapabilityKind::Skill, "crashy-skill"),
+        capabilities::EntryStatus::Installed,
+        "收敛后项目级摘要应等于落点整树摘要"
     );
 }
 
@@ -531,8 +548,11 @@ fn invalid_digests_treated_as_empty_and_install_still_records() {
         &mut |_, _| {},
     )
     .expect("非法摘要下安装应成功");
-    let entries = agent_entries(&env, CapabilityKind::Skill, "odd-skill");
-    assert!(entries.contains_key(&cli_name()), "安装后摘要应重新记账");
+    assert_eq!(
+        project_status(&env, CapabilityKind::Skill, "odd-skill"),
+        capabilities::EntryStatus::Installed,
+        "安装后摘要应重新记账"
+    );
 }
 
 #[test]
@@ -565,10 +585,10 @@ fn wrapper_artifacts_match_run_and_uninstall_clears_digest_entry() {
         "单项安装落点应与整体安装产物逐字一致"
     );
 
-    let entries = agent_entries(&wrapper_env, CapabilityKind::Skill, "paired-skill");
     assert_eq!(
-        entries.get(&cli_name()).and_then(Option::as_deref),
-        Some(tree_digest(&files).as_str())
+        project_status(&wrapper_env, CapabilityKind::Skill, "paired-skill"),
+        capabilities::EntryStatus::Installed,
+        "项目级摘要应记账且等于落点整树摘要"
     );
 
     fs::write(
@@ -576,10 +596,9 @@ fn wrapper_artifacts_match_run_and_uninstall_clears_digest_entry() {
         "被手改",
     )
     .expect("手改落点应成功");
-    let tampered = tree_digest(&read_tree(&skill_target(&wrapper_env, "paired-skill")));
-    assert_ne!(
-        entries.get(&cli_name()).and_then(Option::as_deref),
-        Some(tampered.as_str()),
+    assert_eq!(
+        project_status(&wrapper_env, CapabilityKind::Skill, "paired-skill"),
+        capabilities::EntryStatus::Foreign,
         "手改落点后摘要应不匹配"
     );
 
@@ -592,6 +611,9 @@ fn wrapper_artifacts_match_run_and_uninstall_clears_digest_entry() {
     )
     .expect("单项卸载应成功");
     assert!(!skill_target(&wrapper_env, "paired-skill").exists());
-    let entries = agent_entries(&wrapper_env, CapabilityKind::Skill, "paired-skill");
-    assert!(!entries.contains_key(&cli_name()), "卸载应清除摘要条目");
+    assert_eq!(
+        project_status(&wrapper_env, CapabilityKind::Skill, "paired-skill"),
+        capabilities::EntryStatus::Missing,
+        "卸载应清除摘要条目"
+    );
 }

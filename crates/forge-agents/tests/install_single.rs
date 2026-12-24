@@ -529,6 +529,95 @@ fn single_entry_does_not_touch_hooks_mcp_permissions_or_managed_block() {
     }
 }
 
+#[test]
+fn project_scope_installs_to_project_only_and_uninstall_preserves_user_level() {
+    let env = Env::new();
+    let agent = Agent::Codex;
+    let def = agent.definition();
+    let files = sample_files();
+    let user_skill_dir = layout(agent, Scope::User)
+        .skill_dir
+        .resolve(scope_root(&env, Scope::User))
+        .join("my-skill");
+    let project_skill_dir = layout(agent, Scope::Project)
+        .skill_dir
+        .resolve(scope_root(&env, Scope::Project))
+        .join("my-skill");
+    let user_expert_file = expert_file(
+        def,
+        &layout(agent, Scope::User)
+            .agents_dir
+            .resolve(scope_root(&env, Scope::User)),
+        "my-expert",
+    );
+    let project_expert_file = expert_file(
+        def,
+        &layout(agent, Scope::Project)
+            .agents_dir
+            .resolve(scope_root(&env, Scope::Project)),
+        "my-expert",
+    );
+
+    install_skill(
+        agent,
+        &env.asset_env(Scope::User),
+        &SkillRef::Custom {
+            name: "my-skill",
+            files: &files,
+        },
+        &mut |_, _| {},
+    )
+    .expect("用户级安装应成功");
+    install_skill(
+        agent,
+        &env.asset_env(Scope::Project),
+        &SkillRef::Custom {
+            name: "my-skill",
+            files: &files,
+        },
+        &mut |_, _| {},
+    )
+    .expect("项目级安装应成功");
+    install_expert(
+        agent,
+        &env.asset_env(Scope::User),
+        &ExpertRef::Custom {
+            name: "my-expert",
+            source: "---\nname: my-expert\ndescription: 自定义专家\n---\n正文\n",
+        },
+        &mut |_, _| {},
+    )
+    .expect("用户级专家安装应成功");
+    install_expert(
+        agent,
+        &env.asset_env(Scope::Project),
+        &ExpertRef::Custom {
+            name: "my-expert",
+            source: "---\nname: my-expert\ndescription: 自定义专家\n---\n正文\n",
+        },
+        &mut |_, _| {},
+    )
+    .expect("项目级专家安装应成功");
+
+    assert!(project_skill_dir.is_dir(), "项目级技能应落项目目录");
+    assert!(project_expert_file.is_file(), "项目级专家应落项目目录");
+
+    lines(|emit| {
+        uninstall_skill(agent, &env.asset_env(Scope::Project), "my-skill", emit)
+            .expect("项目级卸载应成功");
+        uninstall_expert(agent, &env.asset_env(Scope::Project), "my-expert", emit)
+            .expect("项目级专家卸载应成功");
+    });
+
+    assert!(!project_skill_dir.exists(), "项目级卸载应移除项目落点");
+    assert!(!project_expert_file.exists(), "项目级卸载应移除项目落点");
+    assert!(user_skill_dir.is_dir(), "项目级卸载不应触碰用户级技能落点");
+    assert!(
+        user_expert_file.is_file(),
+        "项目级卸载不应触碰用户级专家落点"
+    );
+}
+
 #[derive(Default)]
 struct FakeRunner;
 

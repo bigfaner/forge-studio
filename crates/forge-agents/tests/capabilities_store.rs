@@ -11,9 +11,25 @@ use sha2::{Digest, Sha256};
 use tempfile::tempdir;
 
 use forge_agents::capabilities::{
-    CapabilityError, CapabilityKind, create_expert, create_skill, delete, list, read_expert,
-    read_skill, save_expert, save_skill, set_enabled, tree_digest,
+    CapabilityError, CapabilityKind, EntryStatus, create_expert, create_skill, delete,
+    install_custom_expert, install_custom_skill, list, read_expert, read_skill, save_expert,
+    save_skill, set_enabled, status, tree_digest, uninstall_custom_expert, uninstall_custom_skill,
 };
+use forge_agents::install::AssetEnv;
+use forge_agents::{Agent, Scope};
+
+fn asset_env<'a>(home: &'a Path, project: &'a Path, scope: Scope) -> AssetEnv<'a> {
+    AssetEnv {
+        scope,
+        home_root: home,
+        project_root: project,
+        now_utc: chrono::Utc::now(),
+    }
+}
+
+fn custom_expert_source() -> &'static str {
+    "---\nname: helper\ndescription: 助手\n---\n\n你是助手。\n<!-- forge-studio:expert -->\n"
+}
 
 fn must<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
     match result {
@@ -428,4 +444,138 @@ fn skill_tree_digest_is_stable_across_read_and_separator_shape() {
         mirrored.insert(PathBuf::from(backslash), bytes.clone());
     }
     assert_eq!(tree_digest(&mirrored), first);
+}
+
+fn install_custom(home: &Path, project: &Path, scope: Scope, kind: CapabilityKind) {
+    let mut emit = |_: bool, _: &str| {};
+    let env = asset_env(home, project, scope);
+    must(match kind {
+        CapabilityKind::Skill => {
+            install_custom_skill(home, Agent::Codex, &env, "my-skill", &mut emit)
+        }
+        CapabilityKind::Expert => {
+            install_custom_expert(home, Agent::Codex, &env, "helper", &mut emit)
+        }
+    });
+}
+
+fn uninstall_custom(home: &Path, project: &Path, scope: Scope, kind: CapabilityKind) {
+    let mut emit = |_: bool, _: &str| {};
+    let env = asset_env(home, project, scope);
+    must(match kind {
+        CapabilityKind::Skill => {
+            uninstall_custom_skill(home, Agent::Codex, &env, "my-skill", &mut emit)
+        }
+        CapabilityKind::Expert => {
+            uninstall_custom_expert(home, Agent::Codex, &env, "helper", &mut emit)
+        }
+    });
+}
+
+fn user_status(home: &Path, kind: CapabilityKind) -> EntryStatus {
+    status(
+        home,
+        kind,
+        if kind == CapabilityKind::Skill {
+            "my-skill"
+        } else {
+            "helper"
+        },
+        Agent::Codex,
+        Scope::User,
+        home,
+        true,
+    )
+    .status
+}
+
+#[test]
+fn two_level_install_keeps_user_level_status_independent() {
+    let home = must(tempdir());
+    let project = must(tempdir());
+    let agent = Agent::Codex;
+    let skill_files = map(&[("SKILL.md", valid_skill_md("my-skill"))]);
+    must(create_skill(home.path(), "my-skill"));
+    must(save_skill(home.path(), "my-skill", &skill_files));
+    must(create_expert(home.path(), "helper"));
+    must(save_expert(home.path(), "helper", custom_expert_source()));
+
+    for kind in [CapabilityKind::Skill, CapabilityKind::Expert] {
+        install_custom(home.path(), project.path(), Scope::User, kind);
+        install_custom(home.path(), project.path(), Scope::Project, kind);
+    }
+
+    assert_eq!(
+        user_status(home.path(), CapabilityKind::Skill),
+        EntryStatus::Installed
+    );
+    assert_eq!(
+        user_status(home.path(), CapabilityKind::Expert),
+        EntryStatus::Installed,
+        "用户级已装状态不应受项目级安装影响"
+    );
+
+    for kind in [CapabilityKind::Skill, CapabilityKind::Expert] {
+        uninstall_custom(home.path(), project.path(), Scope::Project, kind);
+    }
+
+    assert_eq!(
+        user_status(home.path(), CapabilityKind::Skill),
+        EntryStatus::Installed,
+        "卸载项目级技能后用户级仍应显示已安装"
+    );
+    assert_eq!(
+        user_status(home.path(), CapabilityKind::Expert),
+        EntryStatus::Installed,
+        "卸载项目级专家后用户级仍应显示已安装"
+    );
+    let project_status = status(
+        home.path(),
+        CapabilityKind::Skill,
+        "my-skill",
+        agent,
+        Scope::Project,
+        project.path(),
+        true,
+    )
+    .status;
+    assert_eq!(project_status, EntryStatus::Missing);
+
+    let digests = read_json(home.path(), "digests.json");
+    assert!(
+        digests["skills"]["my-skill"]["projects"].is_null(),
+        "项目级清空后摘要不应残留项目分表：{digests}"
+    );
+}
+
+#[test]
+fn legacy_digests_without_projects_field_read_as_user_level() {
+    let home = must(tempdir());
+    must(create_skill(home.path(), "legacy"));
+    must(save_skill(
+        home.path(),
+        "legacy",
+        &map(&[("SKILL.md", valid_skill_md("legacy"))]),
+    ));
+
+    let canonical = entries_of(home.path())[0]
+        .canonical
+        .clone()
+        .expect("保存后应有 canonical 摘要");
+    let legacy = format!(
+        "{{\"skills\": {{\"legacy\": {{\"canonical\": \"{canonical}\", \"agents\": {{\"codex\": \"ab\"}}}}}}}}"
+    );
+    fs::write(
+        home.path().join("capabilities").join("digests.json"),
+        legacy,
+    )
+    .expect("旧格式摘要应可写");
+
+    let entry = &entries_of(home.path())[0];
+    assert_eq!(entry.canonical.as_deref(), Some(canonical.as_str()));
+    assert_eq!(
+        entry.agents.get("codex").map(|digest| digest.as_deref()),
+        Some(Some("ab")),
+        "旧文件整表应按用户级读"
+    );
 }

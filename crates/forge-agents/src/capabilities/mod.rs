@@ -476,6 +476,8 @@ pub fn install_custom_skill(
         CapabilityKind::Skill,
         name,
         agent,
+        env.scope,
+        &project_digest_key(env.project_root),
         &digest.rendered_sha256,
     )
 }
@@ -488,7 +490,14 @@ pub fn uninstall_custom_skill(
     emit: &mut dyn FnMut(bool, &str),
 ) -> Result<(), CapabilityError> {
     uninstall_skill(agent, env, name, emit)?;
-    clear_agent_digest(forge_home, CapabilityKind::Skill, name, agent)
+    clear_agent_digest(
+        forge_home,
+        CapabilityKind::Skill,
+        name,
+        agent,
+        env.scope,
+        &project_digest_key(env.project_root),
+    )
 }
 
 pub fn install_custom_expert(
@@ -514,6 +523,8 @@ pub fn install_custom_expert(
         CapabilityKind::Expert,
         name,
         agent,
+        env.scope,
+        &project_digest_key(env.project_root),
         &digest.rendered_sha256,
     )
 }
@@ -526,7 +537,14 @@ pub fn uninstall_custom_expert(
     emit: &mut dyn FnMut(bool, &str),
 ) -> Result<(), CapabilityError> {
     uninstall_expert(agent, env, name, emit)?;
-    clear_agent_digest(forge_home, CapabilityKind::Expert, name, agent)
+    clear_agent_digest(
+        forge_home,
+        CapabilityKind::Expert,
+        name,
+        agent,
+        env.scope,
+        &project_digest_key(env.project_root),
+    )
 }
 
 pub fn record_rendered(
@@ -537,7 +555,7 @@ pub fn record_rendered(
 ) -> Result<(), CapabilityError> {
     let digest =
         rendered_digest(forge_home, kind, name, agent)?.ok_or(CapabilityError::EntryMissing)?;
-    record_agent_digest(forge_home, kind, name, agent, &digest)
+    record_agent_digest(forge_home, kind, name, agent, Scope::User, "", &digest)
 }
 
 pub fn rendered_digest(
@@ -563,11 +581,17 @@ pub fn rendered_digest(
     }
 }
 
+pub(crate) fn project_digest_key(root: &Path) -> String {
+    root.to_string_lossy().replace('\\', "/").to_lowercase()
+}
+
 fn record_agent_digest(
     forge_home: &Path,
     kind: CapabilityKind,
     name: &str,
     agent: Agent,
+    scope: Scope,
+    project_key: &str,
     digest: &str,
 ) -> Result<(), CapabilityError> {
     let cap_root = capabilities_root(forge_home)?;
@@ -576,11 +600,18 @@ fn record_agent_digest(
         CapabilityKind::Skill => &mut file.skills,
         CapabilityKind::Expert => &mut file.experts,
     };
-    table
-        .entry(name.to_owned())
-        .or_default()
-        .agents
-        .insert(agent_digest_key(agent), Some(digest.to_owned()));
+    let entry = table.entry(name.to_owned()).or_default();
+    let agents = match scope {
+        Scope::User => &mut entry.agents,
+        Scope::Project => {
+            &mut entry
+                .projects
+                .entry(project_key.to_owned())
+                .or_default()
+                .agents
+        }
+    };
+    agents.insert(agent_digest_key(agent), Some(digest.to_owned()));
     digests::store(&cap_root, &file)
 }
 
@@ -589,6 +620,8 @@ fn clear_agent_digest(
     kind: CapabilityKind,
     name: &str,
     agent: Agent,
+    scope: Scope,
+    project_key: &str,
 ) -> Result<(), CapabilityError> {
     let cap_root = capabilities_root(forge_home)?;
     let (mut file, _) = digests::load(&cap_root);
@@ -597,7 +630,19 @@ fn clear_agent_digest(
         CapabilityKind::Expert => &mut file.experts,
     };
     if let Some(entry) = table.get_mut(name) {
-        entry.agents.remove(&agent_digest_key(agent));
+        match scope {
+            Scope::User => {
+                entry.agents.remove(&agent_digest_key(agent));
+            }
+            Scope::Project => {
+                if let Some(project) = entry.projects.get_mut(project_key) {
+                    project.agents.remove(&agent_digest_key(agent));
+                    if project.agents.is_empty() {
+                        entry.projects.remove(project_key);
+                    }
+                }
+            }
+        }
     }
     digests::store(&cap_root, &file)
 }
@@ -695,6 +740,8 @@ fn recorded_digest(
     kind: CapabilityKind,
     name: &str,
     agent: Agent,
+    scope: Scope,
+    scope_root: &Path,
 ) -> Option<String> {
     let cap_root = capabilities_root(forge_home).ok()?;
     let (file, _) = digests::load(&cap_root);
@@ -702,12 +749,12 @@ fn recorded_digest(
         CapabilityKind::Skill => &file.skills,
         CapabilityKind::Expert => &file.experts,
     };
-    table
-        .get(name)?
-        .agents
-        .get(&agent_digest_key(agent))
-        .cloned()
-        .flatten()
+    let entry = table.get(name)?;
+    let agents = match scope {
+        Scope::User => &entry.agents,
+        Scope::Project => &entry.projects.get(&project_digest_key(scope_root))?.agents,
+    };
+    agents.get(&agent_digest_key(agent)).cloned().flatten()
 }
 
 #[must_use]
@@ -726,7 +773,7 @@ pub fn status(
         status: EntryStatus::Unknown,
         note: Some(note),
     };
-    let recorded = recorded_digest(forge_home, kind, name, agent);
+    let recorded = recorded_digest(forge_home, kind, name, agent, scope, scope_root);
     let rendered = match rendered_digest(forge_home, kind, name, agent) {
         Ok(rendered) => rendered,
         Err(e) => return unknown_with(e.to_string()),

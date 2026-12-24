@@ -440,13 +440,13 @@ fn skill_view_files_match_render_skill_files_with_codex_conditional_yaml() {
         "---\nname: grilling\ndescription: d\ndisable-model-invocation: true\n---\n正文。\n";
     for agent in [Agent::Codex, Agent::ClaudeCode, Agent::Antigravity] {
         let definition = agent.definition();
-        let view = skill_view(definition, home.path(), "grilling", disabled);
+        let view = skill_view(definition, Scope::User, home.path(), "grilling", disabled);
         assert_eq!(view.status, ViewStatus::Ready);
         assert_eq!(
             view.target_dir,
             definition
                 .install
-                .user
+                .layout(Scope::User)
                 .skill_dir
                 .resolve(home.path())
                 .join("grilling")
@@ -479,7 +479,13 @@ fn skill_view_files_match_render_skill_files_with_codex_conditional_yaml() {
     }
 
     let plain = "---\nname: to-spec\ndescription: d\n---\n正文。\n";
-    let view = skill_view(Agent::Codex.definition(), home.path(), "to-spec", plain);
+    let view = skill_view(
+        Agent::Codex.definition(),
+        Scope::User,
+        home.path(),
+        "to-spec",
+        plain,
+    );
     assert_eq!(
         view.files.len(),
         1,
@@ -494,6 +500,7 @@ fn skill_view_reports_unavailable_on_unrecognized_placeholder() {
     let home = TempDir::new().expect("临时 HOME");
     let view = skill_view(
         Agent::ClaudeCode.definition(),
+        Scope::User,
         home.path(),
         "broken",
         "正本含 {{nope}}",
@@ -514,7 +521,7 @@ fn expert_view_matches_render_expert_with_conditional_sandbox_mode() {
     for agent in [Agent::Codex, Agent::ClaudeCode, Agent::Antigravity] {
         let definition = agent.definition();
         for canonical in [readonly.as_str(), writable.as_str()] {
-            let view = expert_view(definition, home.path(), "architect", canonical);
+            let view = expert_view(definition, Scope::User, home.path(), "architect", canonical);
             assert_eq!(view.status, ViewStatus::Ready);
             assert_eq!(
                 view.artifact_text,
@@ -557,7 +564,7 @@ fn expert_view_matches_render_expert_with_conditional_sandbox_mode() {
             .entries
             .iter()
             .any(|(_, names)| names.is_empty());
-        let view = expert_view(definition, home.path(), "architect", &readonly);
+        let view = expert_view(definition, Scope::User, home.path(), "architect", &readonly);
         assert_eq!(view.mcp_tool_note.is_some(), note_expected);
     }
 }
@@ -567,6 +574,7 @@ fn expert_view_reports_unavailable_on_malformed_frontmatter() {
     let home = TempDir::new().expect("临时 HOME");
     let view = expert_view(
         Agent::Codex.definition(),
+        Scope::User,
         home.path(),
         "architect",
         "没有 frontmatter 的正文",
@@ -577,4 +585,76 @@ fn expert_view_reports_unavailable_on_malformed_frontmatter() {
         view.status
     );
     assert!(view.artifact_text.is_empty(), "不可用时产物文本为空");
+}
+
+#[test]
+fn skill_view_target_dir_follows_project_scope_layout() {
+    let home = TempDir::new().expect("临时 HOME");
+    let project = TempDir::new().expect("临时项目");
+    let definition = Agent::Codex.definition();
+    let canonical = "---\nname: to-spec\ndescription: d\n---\n正文。\n";
+
+    let view = skill_view(
+        definition,
+        Scope::Project,
+        project.path(),
+        "to-spec",
+        canonical,
+    );
+    assert_eq!(view.status, ViewStatus::Ready);
+    assert_eq!(
+        view.target_dir,
+        definition
+            .install
+            .layout(Scope::Project)
+            .skill_dir
+            .resolve(project.path())
+            .join("to-spec"),
+        "项目级口径的目标目录应为项目的技能目录"
+    );
+    assert_ne!(
+        view.target_dir,
+        skill_view(definition, Scope::User, home.path(), "to-spec", canonical).target_dir
+    );
+}
+
+#[test]
+fn expert_view_target_file_follows_project_scope_layout() {
+    let home = TempDir::new().expect("临时 HOME");
+    let project = TempDir::new().expect("临时项目");
+    let definition = Agent::Codex.definition();
+    let canonical = expert_canonical("");
+
+    let view = expert_view(
+        definition,
+        Scope::Project,
+        project.path(),
+        "architect",
+        &canonical,
+    );
+    assert_eq!(view.status, ViewStatus::Ready);
+    assert_eq!(
+        view.target_file,
+        expert_file(
+            definition,
+            &definition
+                .install
+                .layout(Scope::Project)
+                .agents_dir
+                .resolve(project.path()),
+            "architect"
+        ),
+        "项目级口径的目标文件应为项目的专家目录落点"
+    );
+    assert_ne!(
+        view.target_file,
+        expert_view(
+            definition,
+            Scope::User,
+            home.path(),
+            "architect",
+            &canonical
+        )
+        .target_file
+    );
 }

@@ -83,8 +83,8 @@ mod tests {
         let _: fn(&AgentDefinition, &Path, &str) -> PathBuf = expert_file;
         let _: fn(&AgentDefinition) -> &'static str = marker_for;
         let _: fn(&RelPath, &Path) -> PathBuf = RelPath::resolve;
-        let _: fn(&AgentDefinition, &Path, &str, &str) -> SkillView = skill_view;
-        let _: fn(&AgentDefinition, &Path, &str, &str) -> ExpertView = expert_view;
+        let _: fn(&AgentDefinition, Scope, &Path, &str, &str) -> SkillView = skill_view;
+        let _: fn(&AgentDefinition, Scope, &Path, &str, &str) -> ExpertView = expert_view;
         let _: fn(&AgentDefinition, &Path, &Path) -> HookView = hook_view;
         let _: fn(Agent, Scope, &Path, &Path, &Path, &[&str]) -> McpView = mcp_view;
     }
