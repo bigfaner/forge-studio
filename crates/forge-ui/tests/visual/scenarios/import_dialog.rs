@@ -951,8 +951,8 @@ fn overwrite_scenario() -> Scenario {
         Step::ExpectState(Box::new(|_: &forge_ui::Studio, window: &Window, _: &App| {
             assert_eq!(
                 window.find(ElementId::from("skill-import-confirm")).label(),
-                Some("覆盖导入"),
-                "存在同名条目时确认按钮应改为覆盖导入"
+                Some("确认"),
+                "页脚确认按钮文案统一为确认"
             );
             assert!(
                 window

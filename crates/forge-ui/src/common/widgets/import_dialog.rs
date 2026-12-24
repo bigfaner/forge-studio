@@ -392,8 +392,6 @@ pub fn open_import_dialog(
         };
 
         let mut body = v_flex().p_4().gap_2().child(tabs).child(source_block);
-        let overwrite = matches!(&preview, Some(Ok(item)) if item.exists);
-
         match preview {
             Some(Ok(item)) => {
                 body = body
@@ -453,7 +451,7 @@ pub fn open_import_dialog(
                 Button::new(SharedString::from(format!("{id}-confirm")))
                     .small()
                     .primary()
-                    .label(if overwrite { "覆盖导入" } else { "导入" })
+                    .label("确认")
                     .disabled(busy || source.is_none())
                     .on_click(move |_, window, cx| {
                         let Some(spec) = confirm_state.read(cx).current_spec(cx) else {
