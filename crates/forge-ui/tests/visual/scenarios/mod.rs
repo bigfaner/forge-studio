@@ -45,4 +45,5 @@ scenario_modules!(
     milestone,
     import_dialog,
     import_hidden_windows,
+    import_public,
 );
