@@ -27,6 +27,7 @@
 /.forge/**/*.gif
 /.forge/**/*.mp4
 /.forge/**/walkthrough/
+/.forge/specs/**/evidence/
 
 # SQLite 旁车文件与迁移快照、日志、操作系统杂项
 *.db-wal
