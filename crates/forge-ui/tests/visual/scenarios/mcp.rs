@@ -134,8 +134,19 @@ fn expect_command_alignment(_: &Studio, window: &Window, _: &App) {
     let register = window
         .find(ElementId::from("mcp-copy-register-value"))
         .bounds();
+    let register_button = window.find(ElementId::from("mcp-copy-register")).bounds();
     let remove = window.find(ElementId::from("mcp-copy-remove-value")).bounds();
     let target = window.find(ElementId::from("mcp-kv-target")).bounds();
+    let card = window.find(ElementId::from("card-条目预览")).bounds();
+    assert!(
+        register_button.origin.x >= card.origin.x
+            && register_button.origin.y >= card.origin.y
+            && register_button.origin.x + register_button.size.width
+                <= card.origin.x + card.size.width
+            && register_button.origin.y + register_button.size.height
+                <= card.origin.y + card.size.height,
+        "复制按钮必须完整落在卡片内（3f79fcde）：按钮 {register_button:?} 卡 {card:?}"
+    );
     assert!(
         (register.origin.x - target.origin.x).abs() <= px(1.),
         "登记命令值左 x 应与登记描述卡 kv 值左 x 相等（±1px），register {:?} / kv {:?}",

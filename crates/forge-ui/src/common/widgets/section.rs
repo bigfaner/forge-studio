@@ -5,17 +5,20 @@ use gpui_kit::component::description_list::{DescriptionItem, DescriptionList, De
 use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
 use gpui_kit::component::h_flex;
 use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ElementId, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, Styled as _, TestSupportExt as _, Window, div, px,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window, div, px,
 };
 
 use super::clipboard::copy_button;
 use crate::soft_amber;
 
 /// command_row：kv_row_w 定宽键列（与同卡 kv 行同宽 84），值列左缘对齐；
-/// 长 command 不折行（whitespace_nowrap，超宽由容器裁切）。
+/// 长 command 单行省略（flex_1 挤压文本、复制按钮 flex_shrink_0 恒完整可见），
+/// 悬停 tooltip 全文，复制值为完整命令。
 #[must_use]
 pub fn command_row(
     cx: &App,
@@ -26,6 +29,7 @@ pub fn command_row(
 ) -> AnyElement {
     let theme = cx.theme();
     let amber_text = soft_amber().text;
+    let full_command = command.to_string();
     let value = h_flex()
         .min_w_0()
         .items_center()
@@ -34,14 +38,24 @@ pub fn command_row(
             div()
                 .id(ElementId::from(SharedString::from(format!("{id}-value"))))
                 .test_support()
+                .flex_1()
                 .min_w_0()
                 .font_family(theme.mono_font_family.clone())
                 .text_size(px(12.))
+                .overflow_hidden()
                 .whitespace_nowrap()
+                .text_ellipsis()
                 .when(amber, |text| text.text_color(amber_text))
+                .tooltip(move |window, cx| {
+                    Tooltip::new(SharedString::from(full_command.clone())).build(window, cx)
+                })
                 .child(command.to_string()),
         )
-        .child(copy_button(id, command.to_string()));
+        .child(
+            div()
+                .flex_shrink_0()
+                .child(copy_button(id, command.to_string())),
+        );
     kv_row_w(cx, 84., label, value)
 }
 

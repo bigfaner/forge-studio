@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::rc::Rc;
+use std::time::Instant;
 
 use super::support::{
     click, click_sidebar, expect_viewport, page_of, scenario, scenario_at, scenarios_on,
@@ -443,17 +444,37 @@ fn expect_command_layout(studio: &Studio, window: &Window, _: &App) {
     let command = window
         .find(ElementId::from("hooks-copy-command-value"))
         .bounds();
-    let target = window.find(ElementId::from("hooks-kv-target")).bounds();
+    let button = window.find(ElementId::from("hooks-copy-command")).bounds();
+    let card = window.find(ElementId::from("card-hook 详情")).bounds();
     assert!(
-        (command.origin.x - target.origin.x).abs() <= px(1.),
+        (command.origin.x - window.find(ElementId::from("hooks-kv-target")).bounds().origin.x)
+            .abs()
+            <= px(1.),
         "执行命令值左 x 应与同卡 kv 值左 x 相等（±1px），command {:?} / kv {:?}",
         command.origin.x,
-        target.origin.x
+        window.find(ElementId::from("hooks-kv-target")).bounds().origin.x
     );
     assert!(
         command.size.height <= px(24.),
         "长 command 应单行不折行（文本高 {:?}）",
         command.size.height
+    );
+    assert!(
+        button.origin.x >= card.origin.x
+            && button.origin.y >= card.origin.y
+            && button.origin.x + button.size.width <= card.origin.x + card.size.width
+            && button.origin.y + button.size.height <= card.origin.y + card.size.height,
+        "复制按钮必须完整落在卡片内（3f79fcde）：按钮 {button:?} 卡 {card:?}"
+    );
+    assert!(
+        command.origin.x + command.size.width <= button.origin.x + px(1.),
+        "长 command 应在复制按钮左缘收口（省略让位），值右缘 {:?} 按钮左缘 {:?}",
+        command.origin.x + command.size.width,
+        button.origin.x
+    );
+    assert!(
+        !super::support::page_text(window).contains(FIX_HOOKS_LONG_COMMAND),
+        "悬停前长 command 应被省略（全文不得直接出现在页面文本）"
     );
     for card_id in ["card-hook 详情", "card-JSON 配置片段预览"] {
         let width = window.find(ElementId::from(card_id)).bounds().size.width;
@@ -462,6 +483,37 @@ fn expect_command_layout(studio: &Studio, window: &Window, _: &App) {
             "{card_id} 容器宽应 ≥ 1000px，实际 {width:?}"
         );
     }
+}
+
+// div 托管 tooltip 500ms 显示延迟且不注册可查询元素：悬停后 ≥700ms 且整帧变化才采样。
+thread_local! {
+    static TOOLTIP_HOVER_AT: Cell<Option<Instant>> = const { Cell::new(None) };
+    static TOOLTIP_FRAME_BASELINE: Cell<u64> = const { Cell::new(0) };
+}
+
+fn frame_checksum(window: &Window) -> u64 {
+    let image = window.render_to_image().expect("取证渲染失败");
+    let mut checksum = 0u64;
+    let mut y = 0u32;
+    while y < image.height() {
+        let mut x = 0u32;
+        while x < image.width() {
+            checksum = checksum
+                .wrapping_mul(31)
+                .wrapping_add(u64::from(u32::from_ne_bytes(image.get_pixel(x, y).0)));
+            x += 7;
+        }
+        y += 7;
+    }
+    checksum
+}
+
+fn tooltip_window_reached(window: &Window) -> bool {
+    let Some(hover_at) = TOOLTIP_HOVER_AT.with(Cell::get) else {
+        return false;
+    };
+    hover_at.elapsed() >= std::time::Duration::from_millis(700)
+        && TOOLTIP_FRAME_BASELINE.with(Cell::get) != frame_checksum(window)
 }
 
 fn expect_detail_column_width(studio: &Studio, window: &Window, _: &App) {
@@ -545,6 +597,23 @@ fn command_alignment_scenario() -> Scenario {
         ),
         settle_stable("hook 详情卡尺寸收敛", "card-hook 详情"),
         Step::ExpectState(Box::new(expect_command_layout)),
+        Step::ExpectState(Box::new(|_, window, _| {
+            TOOLTIP_FRAME_BASELINE.with(|cell| cell.set(frame_checksum(window)));
+        })),
+        Step::Hover {
+            control: "执行命令值（悬停 tooltip 全文）",
+            at: Anchor::By(ElementId::from("hooks-copy-command-value")),
+        },
+        Step::ExpectState(Box::new(|_, _, _| {
+            TOOLTIP_HOVER_AT.with(|cell| cell.set(Some(Instant::now())));
+        })),
+        crate::harness::sample_when(
+            "tooltip 已绘制（悬停后过显示延迟且整帧变化）",
+            |window, _| tooltip_window_reached(window),
+        ),
+        // div 托管 tooltip 不注册可查询元素、文本不进绘制帧文本快照，
+        // 全文在场以截图目视取证（Snapshot "hooks-command-tooltip-full-text"）。
+        Step::Snapshot("hooks-command-tooltip-full-text"),
         Step::Snapshot("hooks-command-alignment"),
     ]);
     scenario_at(
