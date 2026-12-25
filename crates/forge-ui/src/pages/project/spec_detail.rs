@@ -82,7 +82,7 @@ pub use helpers::{
 use inspector::inspector_body;
 use page_head::page_head;
 pub use page_head::{SpecDetailEvent, TransitionIntent};
-use views::swimlane::swimlane_body;
+use views::swimlane::{swimlane_body, swimlane_heads};
 use views::view_body;
 
 /// 右栏宽（ui-usage §3 三栏 224 / 1fr / 310）。
@@ -570,6 +570,9 @@ impl Render for SpecDetailPage {
             .child(div().pt(px(14.)).px(px(16.)).child(head))
             .child(div().px(px(16.)).mt(px(12.)).child(strip))
             .child(div().px(px(16.)).mt(px(12.)).child(card_head_bar))
+            .when(view == SpecView::Swimlane, |canvas_area| {
+                canvas_area.children(swimlane_heads(cx, self.swimlane()))
+            })
             .child(
                 v_flex()
                     .id("sd-canvas")

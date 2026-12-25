@@ -1,8 +1,12 @@
 use super::super::*;
 
 use super::view_body;
+use gpui_kit::Pixels;
 
 const SWIM_LANE_TITLES: [&str; 4] = ["待开始", "进行中", "阻塞", "已完成"];
+/// 空泳道列定宽：列头行与滚动区卡列两行各自独立分宽，
+/// 空列无内容无法靠 flex 对齐，定宽保证两行列位一致。
+const SWIM_EMPTY_LANE_W: Pixels = px(88.);
 
 impl SpecDetailPage {
     /// 泳道「展开更多」：点一次逐批放量一批（上限 = 最长列）。
@@ -18,9 +22,79 @@ impl SpecDetailPage {
     }
 }
 
+fn swim_lane_header(
+    lane_index: usize,
+    lane_len: usize,
+    theme: &gpui_kit::component::theme::Theme,
+) -> impl IntoElement {
+    h_flex()
+        .id(ElementId::from(SharedString::from(format!(
+            "sd-swim-col-h-{lane_index}"
+        ))))
+        .test_support()
+        .items_center()
+        .justify_between()
+        .px(px(2.))
+        .child(
+            div()
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(SWIM_LANE_TITLES[lane_index]),
+        )
+        .child(
+            div()
+                .text_size(px(12.))
+                .text_color(theme.muted_foreground)
+                .child(lane_len.to_string()),
+        )
+}
+
+/// 泳道列头行：常驻滚动区上方（吸顶）——列头不随 sd-canvas 滚出视口。
+/// 列宽口径与滚动区卡列一致（有卡列 flex_1 平分，空列定宽让位）。
+pub(in super::super) fn swimlane_heads(
+    cx: &App,
+    lanes: Option<&[Vec<TaskCard>; 4]>,
+) -> Option<AnyElement> {
+    let lanes = lanes?;
+    let theme = cx.theme();
+    let heads = h_flex()
+        .id("sd-view-swim-heads")
+        .test_support()
+        .w_full()
+        .items_start()
+        .gap(px(8.))
+        .children(lanes.iter().enumerate().map(|(lane_index, lane)| {
+            let empty = lane.is_empty();
+            let shell = v_flex()
+                .id(ElementId::from(SharedString::from(format!(
+                    "sd-swim-col-{lane_index}"
+                ))))
+                .test_support();
+            let shell = if empty {
+                shell.flex_shrink_0().w(SWIM_EMPTY_LANE_W)
+            } else {
+                shell
+                    .flex_1()
+                    .min_w_0()
+                    .bg(theme.muted)
+                    .rounded(px(7.))
+                    .p(px(8.))
+            };
+            shell.child(swim_lane_header(lane_index, lane.len(), theme))
+        }));
+    Some(
+        div()
+            .w_full()
+            .px(px(16.))
+            .pt(px(8.))
+            .child(div().px(px(14.)).child(heads))
+            .into_any_element(),
+    )
+}
+
 /// 泳道视图（ui-usage §3.4）：四列灰底卡容器，卡片 = 连线任务卡同源组件
 /// （wire_card），列窗口同 DAG 口径（NODE_BATCH / expanded_limit）。
-/// 空泳道只渲染列头一行，宽度让给其它泳道。
+/// 列头在 swimlane_heads 吸顶行；空泳道滚动区只占定宽位，头部一行在吸顶行。
 pub(in super::super) fn swimlane_body(
     cx: &App,
     page: &WeakEntity<SpecDetailPage>,
@@ -31,55 +105,21 @@ pub(in super::super) fn swimlane_body(
     let Some(lanes) = lanes else {
         return view_body(cx, SpecView::Swimlane);
     };
-    let columns = lanes.iter().enumerate().map(|(lane_index, lane)| {
+    let columns = lanes.iter().map(|lane| {
         let page = page.clone();
-        let header = h_flex()
-            .id(ElementId::from(SharedString::from(format!(
-                "sd-swim-col-h-{lane_index}"
-            ))))
-            .test_support()
-            .items_center()
-            .justify_between()
-            .px(px(2.))
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(SWIM_LANE_TITLES[lane_index]),
-            )
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(theme.muted_foreground)
-                    .child(lane.len().to_string()),
-            );
-        // 空泳道收为一行头部：只渲染列头行，宽度让给其它泳道。
+        let mut column = v_flex().bg(theme.muted).rounded(px(7.));
         if lane.is_empty() {
-            return v_flex()
-                .id(ElementId::from(SharedString::from(format!(
-                    "sd-swim-col-{lane_index}"
-                ))))
-                .test_support()
+            return column
                 .flex_shrink_0()
-                .child(header);
+                .w(SWIM_EMPTY_LANE_W)
+                .into_any_element();
         }
-        v_flex()
-            .id(ElementId::from(SharedString::from(format!(
-                "sd-swim-col-{lane_index}"
-            ))))
-            .test_support()
-            .flex_1()
-            .min_w_0()
-            .bg(theme.muted)
-            .rounded(px(7.))
-            .p(px(8.))
-            .gap(px(8.))
-            .child(header)
-            .children(
-                lane.iter()
-                    .take(limit)
-                    .map(|task| swim_card(task, &page, theme)),
-            )
+        column = column.flex_1().min_w_0().p(px(8.)).gap(px(8.)).children(
+            lane.iter()
+                .take(limit)
+                .map(|task| swim_card(task, &page, theme)),
+        );
+        column.into_any_element()
     });
     let total: usize = lanes.iter().map(Vec::len).sum();
     let shown: usize = lanes.iter().map(|lane| lane.len().min(limit)).sum();

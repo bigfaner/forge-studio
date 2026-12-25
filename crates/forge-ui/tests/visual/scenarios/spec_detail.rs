@@ -4157,6 +4157,8 @@ fn sticky_scenario() -> Scenario {
         Box::leak(Box::new(std::cell::RefCell::new(None)));
     let head_before: &'static std::cell::RefCell<Option<gpui_kit::Bounds<Pixels>>> =
         Box::leak(Box::new(std::cell::RefCell::new(None)));
+    let swim_heads_before: &'static std::cell::RefCell<Vec<gpui_kit::Bounds<Pixels>>> =
+        Box::leak(Box::new(std::cell::RefCell::new(Vec::new())));
     Scenario {
         name: "detail-sticky",
         size: SIZE,
@@ -4192,6 +4194,17 @@ fn sticky_scenario() -> Scenario {
                             assert!(element.visible(), "吸顶行 {id} 应可见");
                             *cell.borrow_mut() = Some(element.bounds());
                         }
+                        // 泳道四个状态列头基线（吸顶主体）。
+                        let heads = (0..4)
+                            .map(|index| {
+                                let header = window
+                                    .try_find(eid_dyn(format!("sd-swim-col-h-{index}")))
+                                    .unwrap_or_else(|| panic!("泳道列头 {index} 应在场"));
+                                assert!(header.visible(), "泳道列头 {index} 应可见");
+                                header.bounds()
+                            })
+                            .collect::<Vec<_>>();
+                        *swim_heads_before.borrow_mut() = heads;
                     })),
                     Step::Scroll {
                         control: "画布滚到泳道尾部",
@@ -4230,6 +4243,29 @@ fn sticky_scenario() -> Scenario {
                                     && bounds.left() >= px(0.)
                                     && bounds.right() <= viewport.width,
                                 "吸顶行 {id} 应仍在窗口视口内：{bounds:?} viewport {viewport:?}"
+                            );
+                        }
+                        // 泳道状态列头吸顶：滚动后 bounds 与滚动前一致且在视口内。
+                        for (index, before) in swim_heads_before.borrow().iter().enumerate() {
+                            let header = window
+                                .try_find(eid_dyn(format!("sd-swim-col-h-{index}")))
+                                .unwrap_or_else(|| panic!("滚动后泳道列头 {index} 应在场"));
+                            let bounds = header.bounds();
+                            assert!(
+                                header.visible(),
+                                "滚动后泳道列头 {index} 应可见（吸顶）"
+                            );
+                            assert_eq!(
+                                (bounds.origin, bounds.size),
+                                (before.origin, before.size),
+                                "滚动后泳道列头 {index} bounds 应与滚动前一致（吸顶）"
+                            );
+                            assert!(
+                                bounds.top() >= px(0.)
+                                    && bounds.bottom() <= viewport.height
+                                    && bounds.left() >= px(0.)
+                                    && bounds.right() <= viewport.width,
+                                "滚动后泳道列头 {index} 应在视口内：{bounds:?} viewport {viewport:?}"
                             );
                         }
                     })),
