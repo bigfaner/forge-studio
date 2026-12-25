@@ -4146,6 +4146,11 @@ fn build_sticky_fixture() {
 
 /// detail-sticky 场景：滚动内容区后 KPI 行与分段列头仍在视口内
 /// 且 bounds 与滚动前相同（常驻顶行不随内容滚动，卡片列随滚动不脱所属状态）。
+/// 空态下一步与 toast 回流编排在同一吸顶上下文里，拆分会散落顺序语义。
+#[expect(
+    clippy::too_many_lines,
+    reason = "吸顶 + 空态下一步 + toast 回流同一编排，拆分散落顺序语义"
+)]
 fn sticky_scenario() -> Scenario {
     let spec_row: &'static str = Box::leak(format!("tree-spec-{STICKY_SLUG}").into_boxed_str());
     let strip_before: &'static std::cell::RefCell<Option<gpui_kit::Bounds<Pixels>>> =
@@ -4229,6 +4234,36 @@ fn sticky_scenario() -> Scenario {
                         }
                     })),
                     Step::Snapshot("detail-sticky"),
+                    // 空态下一步：检查点 / 修订记录空态带可点入口，
+                    // 点击回流 toast（状态变化取证）。
+                    Step::ExpectState(Box::new(|_, window, _| {
+                        for (row, button) in [
+                            ("sd-ins-cp-empty", "sd-ins-cp-how"),
+                            ("history-empty-line", "history-empty-how"),
+                        ] {
+                            let element = window
+                                .try_find(eid(row))
+                                .unwrap_or_else(|| panic!("空态行 {row} 应在场"));
+                            assert!(element.visible(), "空态行 {row} 应可见");
+                            let action = window
+                                .try_find(eid(button))
+                                .unwrap_or_else(|| panic!("空态 {row} 应带下一步入口 {button}"));
+                            assert!(
+                                action.visible() && action.bounds().size.width > px(0.),
+                                "下一步入口 {button} 应在场可见"
+                            );
+                        }
+                    })),
+                    click("检查点空态「实现结算是什么」", by("sd-ins-cp-how")),
+                    settle_when("检查点空态下一步 toast 回流", |_, window, _| {
+                        !window.find_all(eid("notification")).is_empty()
+                    }),
+                    Step::Snapshot("detail-cp-empty-next"),
+                    click("修订记录空态「记录怎么产生」", by("history-empty-how")),
+                    settle_when("修订记录空态下一步 toast 回流", |_, window, _| {
+                        !window.find_all(eid("notification")).is_empty()
+                    }),
+                    Step::Snapshot("detail-history-empty-next"),
                 ],
             ));
             steps

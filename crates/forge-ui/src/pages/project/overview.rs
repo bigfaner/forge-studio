@@ -2457,12 +2457,21 @@ fn bug_card(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) -> 
     } else if !state.loaded.bugs {
         vec![widgets::loading_skeleton("ov-bugs-skeleton", 3)]
     } else if state.bug_rows.is_empty() {
-        // 健康态（ui-usage 空态表「需关注」）：只写现状句，不下发死按钮。
+        // 空态（ui-usage 空态表机械判据：至少一个可点入口）：现状句 + 去 Bug 台账看全部记录。
+        let page = page.clone();
+        let action = widgets::next_step_button("ov-bug-to-ledger", "去 Bug 台账")
+            .on_click(move |_, window, cx: &mut App| {
+                page.update(cx, |page, cx| {
+                    page.handle_event(&OverviewEvent::OpenLedger, window, cx);
+                })
+                .ok();
+            })
+            .into_any_element();
         vec![widgets::empty_next(
             cx,
             "ov-bug-empty",
             "没有待修复 Bug",
-            None,
+            Some(action),
         )]
     } else {
         state

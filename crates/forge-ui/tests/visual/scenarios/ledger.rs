@@ -154,11 +154,14 @@ fn build_charts_fixture() {
     let _ = record(&bugs, "race-condition", Some(&root));
 }
 
-/// 22 个互异错误类型全开放：柱图窗口截断后必有溢出文案。
+/// 22 个互异错误类型全开放（首类记两条：填充取证需计数不同的行），柱图必有溢出文案。
 fn build_overflow_fixture() {
     let bugs = open_bug_service();
-    for error_type in fixtures::FIX_ERROR_TYPES {
+    for (ix, error_type) in fixtures::FIX_ERROR_TYPES.iter().enumerate() {
         let _ = record(&bugs, error_type, None);
+        if ix == 0 {
+            let _ = record(&bugs, error_type, None);
+        }
     }
 }
 
@@ -286,36 +289,76 @@ fn expect_labels_no_overlap(window: &gpui_kit::Window, prefix: &str, count: usiz
     }
 }
 
-/// 条形单色取样：任取两行条形填充像素颜色一致。
+/// 条形填充取证：按 stats 同源口径取计数最大行与最小行（夹具保证计数不同）。
+/// 填充色 = 轨道起点内 2 设备像素，轨道色 = 轨道终点前 2 设备像素；占比 = 与填充
+/// 色同色（±8/通道）像素占比。断言最小计数行填充与轨道并存且可分辨、计数大的行
+/// 占比更大、两行填充同色——比对基准是轨道内真实像素。
 #[expect(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     reason = "像素坐标换算取整截断，UI 规模精度足够"
 )]
-fn bars_single_color_evidence() -> Step {
-    sample_when("条形单色：首行与第 4 行填充同色", |window, _cx| {
-        let (Some(first), Some(fourth)) = (
-            window.try_find(eid("ledger-type-chart-0")),
-            window.try_find(eid("ledger-type-chart-3")),
-        ) else {
-            return false;
-        };
-        if !first.visible() || !fourth.visible() {
-            return false;
-        }
-        let image = window
-            .render_to_image()
-            .expect("条形单色取证渲染失败");
-        let scale = image.width() as f32 / window.viewport_size().width.as_f32();
-        let sample = |bounds: Bounds<Pixels>| {
-            // 标签列宽 140 + gap 8，向右偏 30px 落在条形填充段内。
-            let x = ((bounds.left().as_f32() + 178.0) * scale) as u32;
-            let y = (bounds.center().y.as_f32() * scale) as u32;
-            image.get_pixel(x.min(image.width() - 1), y.min(image.height() - 1)).0
-        };
-        sample(first.bounds()) == sample(fourth.bounds())
-    })
+fn bars_fill_evidence() -> Step {
+    Step::Act {
+        describe: "条形填充像素取证：计数不同两行填充占比非空且不等、填充同色",
+        action: Box::new(|studio, window, cx| {
+            let stats = ledger_view(studio.read(cx), cx)
+                .stats()
+                .expect("台账已装载");
+            let shown = type_bar_chart(stats).shown;
+            let max_count = shown.iter().map(|(_, count)| *count).max().expect("行集非空");
+            let min_count = shown.iter().map(|(_, count)| *count).min().expect("行集非空");
+            assert!(
+                max_count > min_count,
+                "夹具应有计数不同的行：max {max_count} min {min_count}"
+            );
+            let near =
+                |a: [u8; 4], b: [u8; 4]| a.iter().zip(b.iter()).all(|(x, y)| x.abs_diff(*y) <= 8);
+            let fill_profile = |index: usize| -> (u32, [u8; 4], [u8; 4]) {
+                let row = window.find(eid(format!("ledger-type-chart-{index}")));
+                assert!(row.visible(), "条形第 {index} 行应可见");
+                let bounds = row.bounds();
+                let image = window.render_to_image().expect("条形填充取证渲染失败");
+                let scale = image.width() as f32 / window.viewport_size().width.as_f32();
+                // 扫描线：标签列 140 + gap 8 = 轨道起点；行尾计数列（min_w 28）前收尾。
+                let y = (bounds.center().y.as_f32() * scale) as u32;
+                let x0 = ((bounds.left().as_f32() + 148.) * scale) as u32;
+                let x1 = ((bounds.right().as_f32() - 44.) * scale) as u32;
+                let x0 = x0.min(image.width().saturating_sub(3));
+                let x1 = x1.min(image.width().saturating_sub(1));
+                let fill = image.get_pixel(x0 + 2, y).0;
+                let track = image.get_pixel(x1 - 2, y).0;
+                let total = (x0 + 2..x1 - 2).count() as u32;
+                let filled = (x0 + 2..x1 - 2)
+                    .filter(|x| near(image.get_pixel(*x, y).0, fill))
+                    .count() as u32;
+                (filled * 100 / total, fill, track)
+            };
+            let max_index = shown
+                .iter()
+                .position(|(_, count)| *count == max_count)
+                .expect("最大计数行应在窗口内");
+            let min_index = shown
+                .iter()
+                .rposition(|(_, count)| *count == min_count)
+                .expect("最小计数行应在窗口内");
+            let first = fill_profile(max_index);
+            let last = fill_profile(min_index);
+            assert!(
+                last.0 > 0 && last.0 < 100 && last.1 != last.2,
+                "最小计数行应填充与轨道底色并存且可分辨（占比 0<r<100）：fill {:?} track {:?} r {}",
+                last.1,
+                last.2,
+                last.0
+            );
+            assert!(
+                first.0 > last.0,
+                "计数大的行填充占比应更大：max {first:?} min {last:?}"
+            );
+            assert_eq!(first.1, last.1, "两行填充应同色（单色）");
+        }),
+    }
 }
 
 thread_local! {
@@ -574,12 +617,13 @@ fn charts_scenario() -> Scenario {
             expect_legends(window, "ledger-donut-recurrence", 2);
         })),
         Step::ExpectState(Box::new(|_, window, _| {
+            let page = window.find(eid("ledger-page")).bounds(); // 不留空带：参照固定锚内容区顶
             let stage = window.find(eid("ledger-main")).bounds();
             let card = window.find(eid("chart-status-card")).bounds();
-            let gap = card.origin.y - stage.origin.y;
+            let gap = card.origin.y - page.origin.y;
             assert!(
                 gap <= px(CARD_GAP_TOP),
-                "统计卡应贴内容区顶：top 差 {gap:?} 应 ≤ 常规内边距 {CARD_GAP_TOP}"
+                "统计卡应贴内容区顶：top 差 {gap:?} 应 ≤ 常规内边距 {CARD_GAP_TOP}（page {page:?} stage {stage:?} card {card:?}）"
             );
             let recurrence = window.find(eid("chart-recurrence-card")).bounds();
             let types = window.find(eid("chart-types-card")).bounds();
@@ -620,7 +664,7 @@ fn overflow_scenario() -> Scenario {
         expect_legends(window, "ledger-donut-status", 4);
         expect_legends(window, "ledger-donut-recurrence", 2);
     })));
-    steps.push(bars_single_color_evidence());
+    steps.push(bars_fill_evidence());
     steps.push(click("展开其余类目", id("ledger-type-chart-overflow")));
     steps.push(settle_stable("展开后全部类目行渲染", "ledger-type-chart-rows"));
     steps.push(Step::ExpectState(Box::new(move |studio, window, cx| {
@@ -746,6 +790,8 @@ fn click_row(row_ix: usize) -> Step {
     reason = "表体 + 弹窗 + 筛选三段编排同场景走完，拆分会散落顺序语义"
 )]
 fn table_p1_scenario() -> Scenario {
+    let chart_top_before: &'static std::cell::RefCell<Option<Pixels>> =
+        Box::leak(Box::new(std::cell::RefCell::new(None)));
     let mut steps = vec![build_table_fixture()];
     steps.extend(nav_to_ledger());
     steps.extend(show_all_status(table_rows_settled));
@@ -835,6 +881,10 @@ fn table_p1_scenario() -> Scenario {
         Step::Keystrokes { text: "escape" },
         settle_dialog_closed("Esc 收起详情弹窗再继续筛选"),
         Step::Snapshot("ledger-table-p1"),
+        Step::ExpectState(Box::new(move |_, window, _| {
+            let chart = window.find(eid("chart-types-card")).bounds(); // 正常态图表区顶基线
+            *chart_top_before.borrow_mut() = Some(chart.origin.y);
+        })),
         Step::Act {
             describe: "点击搜索框",
             action: Box::new(|_, window, cx| {
@@ -862,6 +912,12 @@ fn table_p1_scenario() -> Scenario {
                 window.try_find(eid("ledger-table-wrap")).is_none(),
                 "筛选无命中不应渲染空表体"
             );
+            let before = chart_top_before
+                .borrow()
+                .expect("正常态图表区顶基线未记录");
+            let chart = window.find(eid("chart-types-card")).bounds();
+            let drift = (chart.origin.y - before).abs();
+            assert!(drift <= px(1.), "无匹配态图表区不下沉（8bee676c）：漂移 {drift:?}");
         })),
         Step::Snapshot("ledger-table-p1-nomatch"),
         click("清除筛选（一键回全量）", id("ledger-clear-filter")),
@@ -1068,6 +1124,17 @@ fn table_empty_scenario() -> Scenario {
             assert!(
                 window.try_find(eid("ledger-table-pager-bar")).is_none(),
                 "空库不应渲染分页条"
+            );
+            // 空态图表区不下沉：以内容区顶固定锚为参照。
+            let page = window.find(eid("ledger-page")).bounds();
+            let chart = window
+                .try_find(eid("chart-types-card"))
+                .expect("空态也应渲染图表区")
+                .bounds();
+            let gap = chart.origin.y - page.origin.y;
+            assert!(
+                gap <= px(CARD_GAP_TOP),
+                "空态图表区应贴内容区顶：top 差 {gap:?} 应 ≤ {CARD_GAP_TOP}"
             );
         })),
         Step::Snapshot("ledger-table-empty"),

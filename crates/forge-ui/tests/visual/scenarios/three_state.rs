@@ -175,8 +175,7 @@ fn ledger_slow_scenario() -> Scenario {
                 .any(|text| text.text().contains("没有登记过缺陷"));
             skeleton_visible && empty_text_absent
         }),
-        // 装载窗口内直呼落图：骨架页整帧处于布局过渡（图表退场/骨架入场），
-        // settle_render 2s 内不收敛，Step::Snapshot 会超时判红——取证用未验证帧。
+        // 装载窗口内直呼落图：布局过渡期 settle_render 不收敛、Snapshot 会超时判红——取证用未验证帧。
         Step::Act {
             describe: "装载中骨架直呼落图（未验证帧取证）",
             action: Box::new(|_, window, cx| {

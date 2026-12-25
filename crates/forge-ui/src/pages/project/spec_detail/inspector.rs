@@ -92,16 +92,24 @@ fn ins_meta_box(cx: &App, card: &SpecDetailCard) -> AnyElement {
 
 /// 盒② 检查点指标（ui-usage §3.7）：中文五项；无检查点整盒空态文案。
 fn ins_checkpoints_box(cx: &App, metrics: &CheckpointMetrics) -> AnyElement {
-    let theme = cx.theme();
     let body = match metrics.snapshots {
-        None => v_flex().child(
-            div()
-                .id("sd-ins-cp-empty")
-                .test_support()
-                .text_size(px(12.))
-                .text_color(theme.muted_foreground)
-                .child("暂无检查点记录——完成一次实现结算后到这里看"),
-        ),
+        None => v_flex().child(widgets::empty_next(
+            cx,
+            "sd-ins-cp-empty",
+            "暂无检查点记录",
+            Some(
+                widgets::next_step_button("sd-ins-cp-how", "实现结算是什么")
+                    .on_click(|_, window, cx| {
+                        window.push_notification(
+                            Notification::info(
+                                "检查点由实现结算自动写入——在对话里让 agent 推进任务并结算即可",
+                            ),
+                            cx,
+                        );
+                    })
+                    .into_any_element(),
+            ),
+        )),
         Some(snapshot) => v_flex()
             .gap(px(6.))
             .child(kv_row_w(

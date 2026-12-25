@@ -4,12 +4,14 @@
 //! 状态 pill 的词与色由调用方给（`PillVariant`），此处不接内核类型。
 
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::h_flex;
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    Styled as _, TestSupportExt as _, TextAlign, div, px,
+    Styled as _, TestSupportExt as _, div, px,
 };
 
 use super::{PillVariant, head_count, pill_preset, section_block};
@@ -138,14 +140,24 @@ fn history_row(cx: &App, ix: usize, entry: &HistoryEntry, last: bool) -> AnyElem
 #[must_use]
 pub fn history_card(cx: &App, entries: &[HistoryEntry]) -> AnyElement {
     let body: AnyElement = if entries.is_empty() {
-        div()
-            .w_full()
-            .py(px(14.))
-            .text_align(TextAlign::Center)
-            .text_size(px(12.))
-            .text_color(cx.theme().muted_foreground)
-            .child("暂无修订记录——复核或流转后会出现在这里")
-            .into_any_element()
+        // 空态（ui-usage 空态表机械判据：至少一个可点入口）：现状句 + 说明入口。
+        crate::common::widgets::empty_next(
+            cx,
+            "history-empty-line",
+            "暂无修订记录",
+            Some(
+                crate::common::widgets::next_step_button("history-empty-how", "记录怎么产生")
+                    .on_click(|_, window, cx| {
+                        window.push_notification(
+                            Notification::info(
+                                "修订记录由复核与流转写入——在对话里让 agent 复核或流转规格即可",
+                            ),
+                            cx,
+                        );
+                    })
+                    .into_any_element(),
+            ),
+        )
     } else {
         v_flex()
             .w_full()

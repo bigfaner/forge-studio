@@ -1571,6 +1571,28 @@ fn build_bug_fixture() -> Vec<String> {
         "walk-proj-ovb",
         "Bug 卡走查空项目",
     );
+    // 空项目种一条路线图（幂等）：「进行中 / 规格列表」空态下一步以 first_roadmap
+    // 为去向，无路线图时按钮不渲染。
+    let specs = SpecService::from_shared(Arc::clone(&conn));
+    let has_roadmap = specs
+        .list_roadmaps("walk-proj-ovb")
+        .expect("列空项目 roadmap 失败")
+        .iter()
+        .any(|roadmap| roadmap.slug == "ovb-rm");
+    if !has_roadmap {
+        specs
+            .create_roadmap(
+                &CreateRoadmapInput {
+                    project_key: "walk-proj-ovb".to_owned(),
+                    slug: "ovb-rm".to_owned(),
+                    title: "Bug 卡走查空项目路线图".to_owned(),
+                    brief: None,
+                    ac_entries: None,
+                },
+                WallClock.now(),
+            )
+            .expect("建空项目 roadmap");
+    }
     let source = ProjectBugs::new(BugService::from_parts(
         Arc::clone(&conn),
         Arc::new(FailRunner),
@@ -1744,7 +1766,79 @@ fn bugs_scenario() -> Scenario {
                     window.try_find(eid("ov-spec-empty")).is_some(),
                     "空项目规格进度应渲染空态"
                 );
+                // 三块空态都要有可点下一步：行元素在场且可见。
+                for (row, button) in [
+                    ("ov-active-idle", "ov-active-to-roadmap"),
+                    ("ov-spec-empty", "ov-spec-create"),
+                    ("ov-bug-empty", "ov-bug-to-ledger"),
+                ] {
+                    let element = window
+                        .try_find(eid(row))
+                        .unwrap_or_else(|| panic!("空态行 {row} 应在场"));
+                    assert!(element.visible(), "空态行 {row} 应可见");
+                    let action = window
+                        .try_find(eid(button))
+                        .unwrap_or_else(|| panic!("空态 {row} 应带下一步入口 {button}"));
+                    assert!(
+                        action.visible() && action.bounds().size.width > px(0.),
+                        "下一步入口 {button} 应在场可见"
+                    );
+                }
             })),
+            click("进行中空态「去路线图挑一个规格」", by("ov-active-to-roadmap")),
+            Step::ExpectState(Box::new(|studio, _, _| {
+                assert_eq!(
+                    studio.current_page(),
+                    PageId::RoadmapXray,
+                    "进行中空态下一步应跳路线图"
+                );
+            })),
+            Step::Act {
+                describe: "经壳回跳清栈回概览",
+                action: Box::new(|studio, _, cx| {
+                    studio.update(cx, |studio, cx| studio.jump_back(0, cx));
+                }),
+            },
+            settle_when("回跳后概览重建（空项目）", |studio, _, _| {
+                studio.current_page() == PageId::Overview
+                    && studio.project_key() == Some("walk-proj-ovb")
+            }),
+            click("规格空态「创建第一个规格」", by("ov-spec-create")),
+            Step::ExpectState(Box::new(|studio, _, _| {
+                assert_eq!(
+                    studio.current_page(),
+                    PageId::RoadmapXray,
+                    "规格空态下一步应跳路线图"
+                );
+            })),
+            Step::Act {
+                describe: "经壳回跳清栈回概览",
+                action: Box::new(|studio, _, cx| {
+                    studio.update(cx, |studio, cx| studio.jump_back(0, cx));
+                }),
+            },
+            settle_when("回跳后概览重建（空项目）", |studio, _, _| {
+                studio.current_page() == PageId::Overview
+                    && studio.project_key() == Some("walk-proj-ovb")
+            }),
+            click("Bug 空态「去 Bug 台账」", by("ov-bug-to-ledger")),
+            Step::ExpectState(Box::new(|studio, _, _| {
+                assert_eq!(
+                    studio.current_page(),
+                    PageId::Ledger,
+                    "Bug 空态下一步应跳 Bug 台账"
+                );
+            })),
+            Step::Act {
+                describe: "经壳回跳清栈回概览",
+                action: Box::new(|studio, _, cx| {
+                    studio.update(cx, |studio, cx| studio.jump_back(0, cx));
+                }),
+            },
+            settle_when("回跳后概览重建（空项目）", |studio, _, _| {
+                studio.current_page() == PageId::Overview
+                    && studio.project_key() == Some("walk-proj-ovb")
+            }),
             Step::Snapshot("overview-bugs-empty"),
         ],
     }

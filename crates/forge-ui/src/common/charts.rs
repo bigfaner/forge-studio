@@ -10,11 +10,14 @@ use gpui_kit::{
     App, Bounds, Context, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     MouseButton, MouseDownEvent, ParentElement as _, Pixels, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, canvas, div, px,
-    relative,
+    relative, rgb,
 };
 
 use crate::common::graph;
 use crate::theme::type_color;
+
+/// 错误类型条形图填充色：与轨道底色（muted）可分辨的实色。
+const TYPE_ROW_FILL: u32 = 0x93_c5_fd;
 
 /// 环形图直径（components.md §4 DonutChart）。
 pub const DONUT_SIZE_PX: f32 = 72.0;
@@ -359,7 +362,9 @@ impl Render for TypeRowChart {
                                     .w(relative(share))
                                     .min_w(px(2.))
                                     .rounded(px(3.))
-                                    .bg(theme.secondary),
+                                    // 填充色不用 theme.secondary（白，白卡上不可见）：
+                                    // 条形填充必须是轨道底色可分辨的实色。
+                                    .bg(rgb(TYPE_ROW_FILL)),
                             ),
                     )
                     .child(

@@ -1322,6 +1322,7 @@ impl Render for LedgerPage {
             .flex_1()
             .min_w_0()
             .min_h_0()
+            .items_stretch() // h_flex 交叉轴默认 center 会把矮内容整块垂直居中出顶部空带
             .bg(theme.background)
             .when_some(rail_element, gpui_kit::ParentElement::child)
             .child(stage)
