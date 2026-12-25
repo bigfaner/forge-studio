@@ -2,7 +2,8 @@
 
 use super::support::{
     STUDIO_SIZE, click, click_scope_segment, expect_list_bounded, expect_mermaid_block_rendered,
-    expect_no_report_line, expect_toast_count, expect_toasts_disjoint, hover_toast_stack,
+    expect_no_report_line, expect_toast_count, expect_toasts_avoid_elements, expect_toasts_disjoint,
+    hover_toast_stack,
     reload_studio, scenario, scenarios_on, scroll_content, scroll_list, select_agent, select_open,
     select_project_steps, select_skill, settle_dialog_stable, settle_toasts, settle_toasts_placed,
     skill_catalog_source, skills_panel_visible, skills_state,
@@ -1158,6 +1159,14 @@ fn install_toast_scenario() -> Scenario {
         hover_toast_stack("悬停展开 toast 栈"),
         settle_toasts_placed("toast 栈展开收敛"),
         expect_toasts_disjoint("多条 toast 堆叠"),
+        expect_toasts_avoid_elements(
+            "toast 不盖详情头动作区（编辑/安装/删除按钮 bounds 与 toast 不相交）",
+            vec![
+                leak_button_id("skill-edit-", TOAST_SKILL),
+                leak_button_id("skill-install-", TOAST_SKILL),
+                leak_button_id("skill-delete-", TOAST_SKILL),
+            ],
+        ),
         expect_no_report_line("skill-report", "技能页安装后"),
         Step::Snapshot("skills-install-toast-stacked"),
     ]);
