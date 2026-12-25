@@ -18,7 +18,7 @@ use forge_ui::pages::PageId;
 use forge_ui::pages::project::ledger::{CARD_GAP_TOP, LedgerPage, TABLE_ROW_HEIGHT};
 use forge_ui::pages::project::ledger_filter::{LedgerFilter, type_bar_chart};
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{App, Bounds, ElementId, InputEvent as _, Modifiers, MouseMoveEvent, Pixels, SharedString, point, px};
+use gpui_kit::{App, Bounds, ElementId, InputEvent as _, Modifiers, MouseMoveEvent, Pixels, SharedString, Size, point, px};
 
 use crate::scenarios::wire::fixtures;
 use crate::harness::{
@@ -27,6 +27,12 @@ use crate::harness::{
 use crate::scenarios::support::{
     WALKTHROUGH_SIZE, assert_right_of, assert_same_row, click, find_last, page_of, scenario_at,
     text_under,
+};
+
+/// 全表交互场景用更高窗口：全量共享夹具库时错误类型累积，分布图区块变高，900 高视口放不下分页簇。
+const LEDGER_TABLE_SIZE: Size<Pixels> = Size {
+    width: px(1600.),
+    height: px(1100.),
 };
 
 const TABLE_HEADERS: [&str; 7] = [
@@ -777,20 +783,64 @@ fn settle_pager_visible() -> Step {
     })
 }
 
-/// 点击真实分页控件「下一页」（Pagination compact 导航按钮，分页语义不经 go_to_page 直注入）。
-fn click_pager_next() -> Step {
-    Step::Act {
-        describe: "点击分页「下一页」",
-        action: Box::new(|_, window, cx| {
-            let next = window.within(eid("ledger-table-pager")).find(eid("next"));
-            assert!(
-                next.visible(),
-                "分页「下一页」按钮应在场"
-            );
-            let at = Anchor::At(next.bounds().center());
-            crate::harness::click(window, &at, cx);
+/// 点击真实分页控件「下一页」；点击前 settle 到按钮在场（负载下分页条已现而 next 未渲染）。
+fn click_pager_next() -> Vec<Step> {
+    vec![
+        settle_when("分页「下一页」按钮在场且可见", |_, window, _| {
+            window
+                .try_find(eid("next"))
+                .is_some_and(|next| next.visible())
         }),
-    }
+        Step::Act {
+            describe: "点击分页「下一页」",
+            action: Box::new(|_, window, cx| {
+                let next = window.within(eid("ledger-table-pager")).find(eid("next"));
+                let at = Anchor::At(next.bounds().center());
+                crate::harness::click(window, &at, cx);
+            }),
+        },
+    ]
+}
+
+/// 页大小下拉展开收敛：弹层行未注册 test 路径，按触发器正下方、横向重叠的可见 ListItem 行判开。
+fn settle_page_size_open() -> Step {
+    settle_when("页大小下拉展开（触发器下方弹层行出现）", |_, window, _| {
+        let Some(trigger) = window.try_find(eid("ledger-page-size")) else {
+            return false;
+        };
+        let bounds = trigger.bounds();
+        let (top, left, right) = (bounds.bottom(), bounds.left(), bounds.right());
+        gpui_kit::base::test_support::snapshots(window)
+            .into_iter()
+            .any(|row| {
+                row.visible()
+                    && row.role().is_some_and(|role| format!("{role:?}") == "ListItem")
+                    && {
+                        let row = row.bounds();
+                        row.top() >= top - px(8.) && row.top() <= top + px(64.)
+                            && row.right() > left
+                            && row.left() < right
+                    }
+            })
+    })
+}
+
+fn open_page_size_dropdown() -> Vec<Step> {
+    vec![
+        settle_when("页大小触发器在场且可见", |_, window, _| {
+            window
+                .try_find(eid("ledger-page-size"))
+                .is_some_and(|trigger| trigger.visible())
+        }),
+        Step::Act {
+            describe: "点击页大小触发器",
+            action: Box::new(|_, window, cx| {
+                let at = Anchor::At(window.find(eid("ledger-page-size")).bounds().center());
+                crate::harness::click(window, &at, cx);
+            }),
+        },
+        settle_page_size_open(),
+    ]
 }
 
 fn click_row(row_ix: usize) -> Step {
@@ -980,7 +1030,9 @@ fn table_p2_scenario() -> Scenario {
     steps.extend([
         settle_table_loaded(),
         settle_pager_visible(),
-        click_pager_next(),
+    ]);
+    steps.extend(click_pager_next());
+    steps.extend([
         reload_page(),
         page_window_settled("翻到第 2 页且行集 = 内核窗口", |page, expected| {
             page.filter().page == 2 && page.row_ids() == expected_page(expected, 2, page.page_size())
@@ -1006,15 +1058,11 @@ fn table_p2_scenario() -> Scenario {
         })),
         Step::Snapshot("ledger-table-p2"),
     ]);
-    scenario_at(WALKTHROUGH_SIZE, "ledger-table-p2", steps)
+    scenario_at(LEDGER_TABLE_SIZE, "ledger-table-p2", steps)
 }
 
 /// 页大小（ui-shape §6.1）：默认每页 30；下拉切换页大小行数随之且回第 1 页；末页表体
 /// 高度随行数收敛，不留大面积空白。
-#[expect(
-    clippy::too_many_lines,
-    reason = "分页簇断言与页大小切换编排同场景走完，拆分会散落顺序语义"
-)]
 fn table_pagesize_scenario() -> Scenario {
     let mut steps = vec![build_table_fixture()];
     steps.extend(nav_to_ledger());
@@ -1045,13 +1093,9 @@ fn table_pagesize_scenario() -> Scenario {
             assert_eq!(page.page_size(), 30, "页大小默认 30");
             assert_eq!(page.row_ids().len(), 30, "首屏行数 == 30");
         })),
-        Step::Act {
-            describe: "打开页大小下拉并选「每页 10」",
-            action: Box::new(|_, window, cx| {
-                let at = Anchor::At(window.find(eid("ledger-page-size")).bounds().center());
-                crate::harness::click(window, &at, cx);
-            }),
-        },
+    ]);
+    steps.extend(open_page_size_dropdown());
+    steps.extend([
         Step::Keystrokes { text: "up" },
         Step::Keystrokes { text: "enter" },
         reload_page(),
@@ -1103,13 +1147,9 @@ fn table_pagesize_scenario() -> Scenario {
                 "末页表体不应留大面积空白：rows {rows} height {height}"
             );
         })),
-        Step::Act {
-            describe: "打开页大小下拉并选「每页 50」",
-            action: Box::new(|_, window, cx| {
-                let at = Anchor::At(window.find(eid("ledger-page-size")).bounds().center());
-                crate::harness::click(window, &at, cx);
-            }),
-        },
+    ]);
+    steps.extend(open_page_size_dropdown());
+    steps.extend([
         Step::Keystrokes { text: "down" },
         Step::Keystrokes { text: "down" },
         Step::Keystrokes { text: "enter" },
@@ -1121,7 +1161,7 @@ fn table_pagesize_scenario() -> Scenario {
         }),
         Step::Snapshot("ledger-table-pagesize"),
     ]);
-    scenario_at(WALKTHROUGH_SIZE, "ledger-table-pagesize", steps)
+    scenario_at(LEDGER_TABLE_SIZE, "ledger-table-pagesize", steps)
 }
 
 /// 整页空态（ui-usage §1.2）：空库走查（不种夹具），「没有登记过缺陷」+「登记第一笔」
@@ -1330,22 +1370,36 @@ fn settle_dialog_closed(describe: &'static str) -> Step {
     settle_when(describe, |_, window, _| dialog_surface(window).is_none())
 }
 
-fn click_dialog_close() -> Step {
-    Step::Act {
-        describe: "点击弹窗 ×",
-        action: Box::new(|_, window, cx| {
-            assert!(
-                window
-                    .within(eid("surface"))
-                    .try_find(eid("close"))
-                    .is_some_and(|close| close.visible()),
-                "弹窗 × 按钮应在场"
-            );
-            let close = window.within(eid("surface")).find(eid("close"));
-            let at = Anchor::At(close.bounds().center());
-            crate::harness::click(window, &at, cx);
-        }),
-    }
+/// 点击弹窗 ×：先 settle 到 × bounds 连续两帧稳定（入场过渡中读到一半的坐标会点空）。
+fn click_dialog_close() -> Vec<Step> {
+    let last = std::cell::RefCell::new(None);
+    vec![
+        settle_when(
+            "弹窗 × 入场过渡结束（bounds 稳定）",
+            move |_, window, _| {
+                let Some(close) = window
+                    .find_all(eid("close"))
+                    .into_iter()
+                    .rfind(gpui_kit::test::ElementSnapshot::visible)
+                else {
+                    return false;
+                };
+                let bounds = close.bounds();
+                let mut seen = last.borrow_mut();
+                let stable = *seen == Some(bounds);
+                *seen = Some(bounds);
+                stable
+            },
+        ),
+        Step::Act {
+            describe: "点击弹窗 ×",
+            action: Box::new(|_, window, cx| {
+                let close = window.within(eid("surface")).find(eid("close"));
+                let at = Anchor::At(close.bounds().center());
+                crate::harness::click(window, &at, cx);
+            }),
+        },
+    ]
 }
 
 /// Bug 详情弹窗头部判定（ui-usage §5）：头部元素集合恰为 {标题, 状态 chip,
@@ -1520,9 +1574,9 @@ fn dialog_root_scenario() -> Scenario {
         settle_dialog_closed("Esc 关闭弹窗（关闭路径仍有效）"),
         click_bug_row("弹窗链根缺陷"),
         settle_dialog_open("链根详情弹窗重开"),
-        click_dialog_close(),
-        settle_dialog_closed("× 关闭弹窗（关闭路径仍有效）"),
     ]);
+    steps.extend(click_dialog_close());
+    steps.extend([settle_dialog_closed("× 关闭弹窗（关闭路径仍有效）")]);
     scenario_at(WALKTHROUGH_SIZE, "ledger-dialog-root", steps)
 }
 
