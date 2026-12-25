@@ -4,9 +4,8 @@ use super::support::{
     STUDIO_SIZE, click, click_scope_segment, expect_list_bounded, expect_mermaid_block_rendered,
     expect_no_report_line, expect_toast_count, expect_toasts_disjoint, hover_toast_stack,
     reload_studio, scenario, scenarios_on, scroll_content, scroll_list, select_agent, select_open,
-    select_pick_other, select_project_steps, select_skill,
-    settle_dialog_stable, settle_toasts, settle_toasts_placed, skill_catalog_source,
-    skills_panel_visible, skills_state,
+    select_project_steps, select_skill, settle_dialog_stable, settle_toasts, settle_toasts_placed,
+    skill_catalog_source, skills_panel_visible, skills_state,
 };
 
 use std::path::Path;
@@ -23,7 +22,10 @@ use forge_ui::skills_page::{SkillView, SkillsPage};
 use forge_ui::{Studio, common::widgets};
 use gpui_kit::test::TestWindowExt as _;
 
-use gpui_kit::{App, ElementId, Pixels, Point, SharedString, Size, Window, point, px};
+use gpui_kit::{
+    App, ElementId, InputEvent as _, Modifiers, MouseMoveEvent, Pixels, Point, ScrollDelta, ScrollEvent,
+    SharedString, Size, Window, point, px,
+};
 
 use crate::harness::{
     Anchor, HEADER_BACKGROUND, Rgb, Scenario, Step, VIEW_HEADER_PROBE, click as click_at,
@@ -537,7 +539,7 @@ fn badge_scope_scenario() -> Scenario {
 // ===== 安装对话框落点选择走查（ui-usage §3，test-strategy §2 Goal 4）=====
 
 /// 落点换选项目键：独立于当前落点项目的第二个项目，供「换选项目后路径文本
-/// 更新」场景在弹层渲染行中锚定非当前项使用。
+/// 更新」场景在弹层渲染行中按标题锚定点中使用。
 const TARGET_PROJ_B_KEY: &str = "walk-target-proj-b";
 
 struct ClearClock;
@@ -582,6 +584,12 @@ fn seed_target_project_b() {
             ],
         )
         .expect("预置换选项目主工作区行");
+    // workdir 根落盘：落点路径文本断言要求真实临时目录。
+    std::fs::create_dir_all(home.join("project-b")).expect("创建项目乙 workdir 根目录");
+}
+
+fn target_project_b_root() -> std::path::PathBuf {
+    catalog::forge_home().join("project-b")
 }
 
 /// 安装对话框场景共享前置：换选项目行 + 徽标夹具（选中徽标夹具项目）。
@@ -688,6 +696,81 @@ fn close_install_dialog() -> Vec<Step> {
     ]
 }
 
+/// 弹层行按项目乙标题锚定点击（行点击即提交）：全量清单含空 workdir 项目，
+/// 「首个非当前项」不必然是项目乙，路径文本断言需固定点中项目乙。
+fn select_pick_project_b(describe: &'static str) -> Vec<Step> {
+    vec![
+        Step::Act {
+            describe: "在弹层渲染行中锚定「落点换选项目乙」并点击",
+            action: Box::new(move |_, window, cx| {
+                let rendered_rows = |window: &Window| {
+                    gpui_kit::base::test_support::snapshots(window)
+                        .into_iter()
+                        .filter(|snapshot| {
+                            snapshot.visible()
+                                && snapshot
+                                    .role()
+                                    .is_some_and(|role| format!("{role:?}") == "ListItem")
+                        })
+                        .map(|snapshot| {
+                            (
+                                snapshot.label().unwrap_or_default().to_owned(),
+                                snapshot.bounds(),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                };
+                for _ in 0..5 {
+                    let rows = rendered_rows(window);
+                    if let Some((_, bounds)) = rows
+                        .iter()
+                        .find(|(label, _)| label.contains("落点换选项目乙"))
+                    {
+                        click_at(window, &Anchor::At(bounds.center()), cx);
+                        return;
+                    }
+                    let Some((_, first)) = rows.first() else {
+                        break;
+                    };
+                    window.dispatch_event(
+                        MouseMoveEvent {
+                            position: first.center(),
+                            modifiers: Modifiers::default(),
+                            pressed_button: None,
+                        }
+                        .to_platform_input(),
+                        cx,
+                    );
+                    window.dispatch_event(
+                        ScrollEvent {
+                            position: first.center(),
+                            delta: ScrollDelta::Pixels(point(px(0.), px(240.))),
+                            ..Default::default()
+                        }
+                        .to_platform_input(),
+                        cx,
+                    );
+                    crate::harness::frame(window, cx);
+                }
+                panic!(
+                    "{describe}: 弹层渲染行无「落点换选项目乙」可选，最终渲染行 {:?}",
+                    rendered_rows(window)
+                        .iter()
+                        .map(|(label, _)| label.as_str())
+                        .collect::<Vec<_>>()
+                );
+            }),
+        },
+        settle_when(describe, |studio, _, cx| {
+            skills_state(studio, cx)
+                .install_pick
+                .as_ref()
+                .and_then(|pick| pick.target.project_key.clone())
+                == Some(TARGET_PROJ_B_KEY.to_owned())
+        }),
+    ]
+}
+
 /// 生效视图 + 徽标取自项目级：默认落点项目级、下拉默认当前项目、换选项目跟新。
 fn install_project_scope_scenario(first_install_id: &'static str) -> Scenario {
     let mut steps = install_fixture_steps();
@@ -711,8 +794,6 @@ fn install_project_scope_scenario(first_install_id: &'static str) -> Scenario {
         expect_target_rows("落点路径行按勾选 Agent 逐行在场"),
         Step::Snapshot("install-project-default"),
     ]);
-    // 下拉选项 = 壳项目清单全量，固定目标键是否出窗随批内清单规模漂移：锚定
-    // 「非当前落点项目」的第一渲染行点击（行点击即提交），点中键动态断言。
 
     steps.push(settle_stable("项目下拉触发器入场收敛", "skill-project-select"));
     steps.extend(select_open(
@@ -720,46 +801,33 @@ fn install_project_scope_scenario(first_install_id: &'static str) -> Scenario {
         "项目下拉弹层在触发器下方打开",
         super::support::popup_rows_below_trigger("skill-project-select"),
     ));
-    let picked = std::rc::Rc::new(std::cell::RefCell::new(None::<String>));
-    steps.extend(select_pick_other(
-        "徽标口径走查项目",
-        "换选到另一项目",
-        {
-            let picked = std::rc::Rc::clone(&picked);
-            move |studio, cx| {
-                let key = skills_state(studio, cx)
-                    .install_pick
-                    .as_ref()
-                    .and_then(|pick| pick.target.project_key.clone());
-                match key {
-                    Some(key) if key != BADGE_PROJ_KEY => {
-                        *picked.borrow_mut() = Some(key);
-                        true
-                    }
-                    _ => false,
-                }
-            }
-        },
-    ));
+    steps.extend(select_pick_project_b("换选到项目乙"));
     steps.extend([
-        Step::ExpectState({
-            let picked = std::rc::Rc::clone(&picked);
-            Box::new(move |studio: &Studio, _: &Window, cx: &App| {
-                let pick = skills_state(studio, cx)
-                    .install_pick
-                    .clone()
-                    .expect("换选后对话框应仍打开");
-                let key = pick.target.project_key.as_deref().expect("换选后应带项目键");
-                assert_ne!(key, BADGE_PROJ_KEY, "换选后落点应离开当前项目");
-                assert_eq!(
-                    picked.borrow().as_deref(),
-                    Some(key),
-                    "点中选项应与落点项目一致"
-                );
-                assert_eq!(pick.target.scope, Scope::Project, "换选后落点仍项目级");
-            })
-        }),
+        Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
+            let pick = skills_state(studio, cx)
+                .install_pick
+                .clone()
+                .expect("换选后对话框应仍打开");
+            assert_eq!(
+                pick.target.project_key.as_deref(),
+                Some(TARGET_PROJ_B_KEY),
+                "换选后落点应为项目乙"
+            );
+            assert_eq!(pick.target.scope, Scope::Project, "换选后落点仍项目级");
+        })),
         expect_target_rows("换选后落点路径行仍在场"),
+        // 换选项目乙后落点路径文本应含项目乙 workdir 根（绝对路径）。
+        Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
+            let needle = target_project_b_root().display().to_string();
+            let hit = gpui_kit::base::test_support::texts(window)
+                .into_iter()
+                .filter(gpui_kit::base::test_support::TextSnapshot::visible)
+                .any(|text| text.text().contains(&needle));
+            assert!(
+                hit,
+                "换选项目乙后落点路径文本应含项目乙根路径 {needle}"
+            );
+        })),
         Step::Snapshot("install-project-switched"),
     ]);
     steps.extend(close_install_dialog());

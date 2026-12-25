@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Selectable as _;
 use gpui_kit::component::Sizable as _;
@@ -207,7 +208,10 @@ pub fn target_path_rows(cx: &App, id: &'static str, rows: &[(String, PathBuf)]) 
                 .border_1()
                 .border_color(border)
                 .child(pill(cx, PillVariant::Default, agent.as_str()))
-                .child(
+                .child({
+                    // 路径行文本走 test_text 观察通道（普通 div 文本不进 texts() 录制面，
+                    // 落点路径断言的唯一取材口）；test-support 下纯记录，发布构建直通原元素。
+                    let observed = full_path.clone();
                     div()
                         .id(SharedString::from(format!("{id}-path-{index}")))
                         .test_support()
@@ -218,8 +222,9 @@ pub fn target_path_rows(cx: &App, id: &'static str, rows: &[(String, PathBuf)]) 
                         .tooltip(move |window, cx| {
                             Tooltip::new(SharedString::from(full_path.clone())).build(window, cx)
                         })
-                        .child(path_text),
-                )
+                        .child(path_text)
+                        .test_text(observed)
+                })
         }))
         .into_any_element()
 }
