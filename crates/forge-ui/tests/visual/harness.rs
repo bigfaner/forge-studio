@@ -499,10 +499,12 @@ fn title_bar_press(window: &mut Window, at: Point<Pixels>, cx: &mut App) {
     );
 }
 
-fn scroll(window: &mut Window, at: &Anchor, delta: Point<Pixels>, cx: &mut App) {
+pub(crate) fn scroll(window: &mut Window, at: &Anchor, delta: Point<Pixels>, cx: &mut App) {
     frame(window, cx);
     let position = resolve(window, at);
     move_pointer(window, position, false, cx);
+    // 悬停须落一帧才被滚动容器登记，wheel 事件按 hover 路由——同帧分发不生效。
+    frame(window, cx);
     dispatch(
         window,
         ScrollEvent {
@@ -515,7 +517,7 @@ fn scroll(window: &mut Window, at: &Anchor, delta: Point<Pixels>, cx: &mut App) 
     );
 }
 
-fn keystrokes(window: &mut Window, text: &str, cx: &mut App) {
+pub(crate) fn keystrokes(window: &mut Window, text: &str, cx: &mut App) {
     frame(window, cx);
     for unit in text.split(' ') {
         let mut key = Keystroke::parse_with_os(unit, cx.platform_info().os)

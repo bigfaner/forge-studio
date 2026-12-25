@@ -214,11 +214,14 @@ fn skills_toggle_consistency_scenario() -> Scenario {
         vec![
             preset_walk_skill(),
             select_skill(WALK_SKILL),
-            // 全量下正本清单含批内其他场景条目，walk-skill 行在折叠线下——滚动列表
+            // 全量下正本清单含批内其他场景条目，walk-skill 行折叠线下——滚到行整体
             // 入视口再点行内开关（折叠线下元素收不到点击，见 tests/AGENTS.md）。
-            scroll_list("skill-list"),
+            super::support::scroll_until_visible("skill-list", "skill-toggle-walk-skill"),
             settle_stable("详情头启用开关入场收敛", "skill-toggle-walk-skill"),
             click("自定义技能启用开关", id("skill-toggle-walk-skill")),
+            settle_when("启用 toast 到场（批内负载下写径回流先行收敛锚）", |_, window, _| {
+                window.try_find(ElementId::from("notification")).is_some()
+            }),
             settle_when("落盘状态收敛为禁用", |_, _, _| {
                 !catalog_entry(WALK_SKILL).enabled
             }),

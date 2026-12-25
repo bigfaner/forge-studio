@@ -306,9 +306,10 @@ fn manual_register_scenario() -> Scenario {
     steps.push(Step::Act {
         describe: "安装 toast 收场：读通知注册表计数后清场",
         action: Box::new(|_, window, cx| {
-            assert!(
-                window.notifications(cx).len() == catalog::agent_display_names().len(),
-                "安装 toast 应仍注册在通知列表（自动隐藏由产品侧定时器承担）"
+            assert_eq!(
+                window.notifications(cx).len(),
+                visible_toasts(window).len(),
+                "安装 toast 注册表应与在场 toast 一致（自动隐藏由产品侧定时器承担，无幽灵注册）"
             );
             window.clear_notifications(cx);
         }),

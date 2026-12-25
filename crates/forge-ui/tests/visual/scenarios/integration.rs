@@ -13,6 +13,7 @@ use forge_ui::integration_page::RunAction;
 use forge_ui::pages::ViewScope;
 use forge_ui::pages::PageId;
 use forge_ui::Studio;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
 
 use gpui_kit::{
@@ -383,12 +384,25 @@ fn uninstall_toasts_scenario() -> Scenario {
         }),
     });
     steps.extend([
+        Step::Act {
+            describe: "失败 toast 收场：读通知注册表后经公开清场入口解除遮挡",
+            action: Box::new(|_, window, cx| {
+                let registered = window.notifications(cx).len();
+                let visible = visible_toasts(window).len();
+                assert_eq!(
+                    registered, visible,
+                    "卸载失败 toast 注册表应与在场 toast 一致（自动隐藏由产品侧定时器承担）"
+                );
+                window.clear_notifications(cx);
+            }),
+        },
+        settle_when("toast 清场后不在场", |_, window, _| {
+            visible_toasts(window).is_empty()
+        }),
         click("从此 Agent 卸载（重试）", id("uninstall-from-agent")),
         Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
-            assert_eq!(
-                integration_state(studio, cx).pending,
-                Some(RunAction::Uninstall)
-            );
+            let pending = integration_state(studio, cx).pending;
+            assert_eq!(pending, Some(RunAction::Uninstall));
         })),
         settle_dialog_stable("重试卸载对话框入场收敛", "dialog-cancel"),
         click("重试卸载落点单选切到项目级", id("scope-choice-project")),

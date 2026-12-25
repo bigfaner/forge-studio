@@ -2780,7 +2780,7 @@ impl Render for SkillsPage {
         let editing = self.state.edit.is_some();
         let list = self.render_list(&view, cx);
         let (detail, panel) = self.render_detail(&view, window, cx);
-        let search = widgets::search_input(&self.search, 170.);
+        let search = widgets::search_input(&self.search, 170., "skills-search-input");
         let page = cx.entity().clone();
         let scope_bar = widgets::scope_bar(
             cx,

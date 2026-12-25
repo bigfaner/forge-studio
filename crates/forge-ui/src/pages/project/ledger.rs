@@ -1290,7 +1290,11 @@ impl LedgerPage {
                 div()
                     .id("ledger-search-wrap")
                     .test_support()
-                    .child(search_input(&self.search, SEARCH_INPUT_WIDTH)),
+                    .child(search_input(
+                        &self.search,
+                        SEARCH_INPUT_WIDTH,
+                        "ledger-search-input",
+                    )),
             )
             .into_any_element()
     }

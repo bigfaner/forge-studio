@@ -23,8 +23,7 @@ use forge_ui::{Studio, common::widgets};
 use gpui_kit::test::TestWindowExt as _;
 
 use gpui_kit::{
-    App, ElementId, InputEvent as _, Modifiers, MouseMoveEvent, Pixels, Point, ScrollDelta, ScrollEvent,
-    SharedString, Size, Window, point, px,
+    App, ElementId, Pixels, Point, SharedString, Size, Window, point, px,
 };
 
 use crate::harness::{
@@ -494,10 +493,28 @@ pub(super) fn expect_badge_tags(window: &Window, tags: &[&str], describe: &'stat
 
 /// 切到项目级口径并等整页重挂收敛（以项目级视图独有的「用户级」徽标为收敛锚）。
 pub(super) fn switch_to_project_scope() -> Vec<Step> {
+    let last_bar = std::cell::RefCell::new(None::<[f32; 4]>);
     vec![
         click_scope_segment("口径切到项目级", 2),
         settle_when("壳口径切到项目级", |studio, _, _| {
             studio.view_scope() == ViewScope::Project
+        }),
+        // 重挂 + 落点扫描在全量负载下超单段 settle 上限：先等帧收敛（元素缺席须容忍）再等徽标。
+        settle_when("项目级视图重挂帧收敛（口径条稳定）", move |_, window, _| {
+            let Some(el) = window.try_find(ElementId::from("scope-bar-wrap")) else {
+                *last_bar.borrow_mut() = None;
+                return false;
+            };
+            let bounds = el.bounds();
+            let rect = [
+                bounds.origin.x.as_f32(),
+                bounds.origin.y.as_f32(),
+                bounds.size.width.as_f32(),
+                bounds.size.height.as_f32(),
+            ];
+            let stable = *last_bar.borrow() == Some(rect);
+            *last_bar.borrow_mut() = Some(rect);
+            stable
         }),
         settle_when(
             "项目级视图重挂收敛（「用户级」徽标在场）",
@@ -696,69 +713,31 @@ fn close_install_dialog() -> Vec<Step> {
     ]
 }
 
-/// 弹层行按项目乙标题锚定点击（行点击即提交）：全量清单含空 workdir 项目，
-/// 「首个非当前项」不必然是项目乙，路径文本断言需固定点中项目乙。
+/// 键盘相对导航选中项目乙后 enter 确认：弹层滚轮不可路由、越界行点击不落；高亮停在已提交项。
 fn select_pick_project_b(describe: &'static str) -> Vec<Step> {
     vec![
         Step::Act {
-            describe: "在弹层渲染行中锚定「落点换选项目乙」并点击",
-            action: Box::new(move |_, window, cx| {
-                let rendered_rows = |window: &Window| {
-                    gpui_kit::base::test_support::snapshots(window)
-                        .into_iter()
-                        .filter(|snapshot| {
-                            snapshot.visible()
-                                && snapshot
-                                    .role()
-                                    .is_some_and(|role| format!("{role:?}") == "ListItem")
-                        })
-                        .map(|snapshot| {
-                            (
-                                snapshot.label().unwrap_or_default().to_owned(),
-                                snapshot.bounds(),
-                            )
-                        })
-                        .collect::<Vec<_>>()
+            describe: "键盘相对导航选中「落点换选项目乙」并确认",
+            action: Box::new(move |studio, window, cx| {
+                let shell = studio.read(cx);
+                let projects = shell.projects();
+                let target_ix = projects
+                    .iter()
+                    .position(|row| row.key == TARGET_PROJ_B_KEY)
+                    .expect("换选项目乙应在壳项目清单中");
+                let committed_ix = projects
+                    .iter()
+                    .position(|row| Some(row.key.as_str()) == shell.project_key())
+                    .unwrap_or(0);
+                let (key, count) = if target_ix >= committed_ix {
+                    ("down", target_ix - committed_ix)
+                } else {
+                    ("up", committed_ix - target_ix)
                 };
-                for _ in 0..5 {
-                    let rows = rendered_rows(window);
-                    if let Some((_, bounds)) = rows
-                        .iter()
-                        .find(|(label, _)| label.contains("落点换选项目乙"))
-                    {
-                        click_at(window, &Anchor::At(bounds.center()), cx);
-                        return;
-                    }
-                    let Some((_, first)) = rows.first() else {
-                        break;
-                    };
-                    window.dispatch_event(
-                        MouseMoveEvent {
-                            position: first.center(),
-                            modifiers: Modifiers::default(),
-                            pressed_button: None,
-                        }
-                        .to_platform_input(),
-                        cx,
-                    );
-                    window.dispatch_event(
-                        ScrollEvent {
-                            position: first.center(),
-                            delta: ScrollDelta::Pixels(point(px(0.), px(240.))),
-                            ..Default::default()
-                        }
-                        .to_platform_input(),
-                        cx,
-                    );
-                    crate::harness::frame(window, cx);
+                for _ in 0..count {
+                    crate::harness::keystrokes(window, key, cx);
                 }
-                panic!(
-                    "{describe}: 弹层渲染行无「落点换选项目乙」可选，最终渲染行 {:?}",
-                    rendered_rows(window)
-                        .iter()
-                        .map(|(label, _)| label.as_str())
-                        .collect::<Vec<_>>()
-                );
+                crate::harness::keystrokes(window, "enter", cx);
             }),
         },
         settle_when(describe, |studio, _, cx| {

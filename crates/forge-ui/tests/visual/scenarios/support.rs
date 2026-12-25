@@ -397,6 +397,38 @@ pub(super) fn scroll_list(list_id: &'static str) -> Step {
     }
 }
 
+/// 滚动列表直到目标行元素整体进入列表视口再停（行内控件在折叠线下收不到点击，
+/// 见 tests/AGENTS.md「滚动容器内点击」；单轮定距滚动在全量批内条目增多后不够深）。
+pub(super) fn scroll_until_visible(list_id: &'static str, element_id: &'static str) -> Step {
+    Step::Act {
+        describe: "滚动条目列表直到目标行进入视口",
+        action: Box::new(move |_, window, cx| {
+            for _ in 0..12 {
+                let target = window.try_find(ElementId::from(element_id));
+                let list = window.try_find(ElementId::from(list_id));
+                if let (Some(target), Some(list)) = (target, list) {
+                    let (target, list) = (target.bounds(), list.bounds());
+                    let inside = target.origin.y >= list.origin.y
+                        && target.origin.y + target.size.height <= list.origin.y + list.size.height;
+                    if inside {
+                        return;
+                    }
+                }
+                let Some(_) = window.try_find(ElementId::from(list_id)) else {
+                    break;
+                };
+                crate::harness::scroll(
+                    window,
+                    &Anchor::By(ElementId::from(list_id)),
+                    point(px(0.), px(240.)),
+                    cx,
+                );
+            }
+            panic!("滚动 12 轮后 {element_id} 仍未整体进入 {list_id} 视口");
+        }),
+    }
+}
+
 pub(super) fn expect_list_bounded(list_id: &'static str, viewport_height: Pixels) -> Step {
     Step::Act {
         describe: "列表容器高度被视口约束（溢出可滚动）",

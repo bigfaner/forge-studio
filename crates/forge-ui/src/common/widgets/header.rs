@@ -135,8 +135,8 @@ pub fn page_header(cx: &App, title: &str, count: &str, trailing: AnyElement) -> 
 }
 
 #[must_use]
-pub fn search_input(state: &Entity<InputState>, width: f32) -> impl IntoElement {
-    Input::new(state).w(px(width))
+pub fn search_input(state: &Entity<InputState>, width: f32, id: &'static str) -> impl IntoElement {
+    Input::new(state).id(id).w(px(width))
 }
 
 pub type AgentSelectState = SelectState<Vec<&'static str>>;

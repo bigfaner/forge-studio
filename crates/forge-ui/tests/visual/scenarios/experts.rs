@@ -8,8 +8,10 @@ use super::support::{
     STUDIO_SIZE, assert_preset_label, click, click_scope_segment, expect_list_bounded,
     expect_no_report_line, expect_toast_count, expect_toasts_disjoint, expert_catalog_source,
     experts_state, hover_toast_stack, scenario, scenarios_on, scroll_list, select_agent,
-    settle_toasts, settle_toasts_placed,
+    settle_toasts, settle_toasts_placed, visible_toasts,
 };
+
+use gpui_kit::component::WindowExt as _;
 
 use std::path::Path;
 
@@ -186,6 +188,15 @@ fn experts_custom_lifecycle_scenario() -> Scenario {
         }),
         Step::Snapshot("custom-created-toast"),
         select_expert("e2eexpert"),
+        // 列表 19 行，e2eexpert 折叠线下且滚轮对该滚动容器不生效（实测
+        // SCROLLDBG bounds 恒定）——经页头搜索过滤收敛到目标行再点行内开关。
+        click("页头搜索专家输入框", id("experts-search-input")),
+        Step::Keystrokes { text: "e2eexpert" },
+        settle_when("搜索过滤收敛（目标行行内开关入场）", |_, window, _| {
+            window
+                .try_find(ElementId::from("expert-toggle-e2eexpert"))
+                .is_some_and(|el| el.visible())
+        }),
         click("自定义专家启用开关", id("expert-toggle-e2eexpert")),
         settle_when("启用 toast 出现", |_, window, _| {
             window.try_find(ElementId::from("notification")).is_some()
@@ -197,6 +208,22 @@ fn experts_custom_lifecycle_scenario() -> Scenario {
             assert_preset_label(window, "expert-status-e2eexpert", "已禁用");
         })),
         Step::Snapshot("custom-toggle-toast"),
+        // 在场 toast 会挡住后续行内/详情按钮点击（integration-uninstall-toasts 同判例）：
+        // 经公开清场入口收场后再继续行点击。
+        Step::Act {
+            describe: "toggle toast 收场：读通知注册表后经公开清场入口解除遮挡",
+            action: Box::new(|_, window, cx| {
+                assert_eq!(
+                    window.notifications(cx).len(),
+                    visible_toasts(window).len(),
+                    "toggle toast 注册表应与在场 toast 一致（自动隐藏由产品侧定时器承担）"
+                );
+                window.clear_notifications(cx);
+            }),
+        },
+        settle_when("toast 清场后不在场", |_, window, _| {
+            visible_toasts(window).is_empty()
+        }),
         select_expert("e2eexpert"),
         click("自定义专家编辑按钮", id("expert-edit-e2eexpert")),
         Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
