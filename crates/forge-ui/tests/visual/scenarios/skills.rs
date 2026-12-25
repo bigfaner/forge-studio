@@ -323,6 +323,7 @@ fn skills_tree_scenario() -> Scenario {
 
 
 pub(super) const BADGE_PROJ_KEY: &str = "walk-badge-scope";
+const BADGE_PROJ_TITLE: &str = "徽标口径走查项目"; // 弹层行排除谓词用，须与 seed_badge_project 夹具标题同源
 
 /// 只装项目级的 Agent：生效视图徽标取项目级那份（已装）；未接合并的页面读
 /// 用户级那一份会显示未装——两级状态不同的防假绿锚。选 Claude Code 因其
@@ -555,8 +556,7 @@ fn badge_scope_scenario() -> Scenario {
 
 // ===== 安装对话框落点选择走查（ui-usage §3，test-strategy §2 Goal 4）=====
 
-/// 落点换选项目键：独立于当前落点项目的第二个项目，供「换选项目后路径文本
-/// 更新」场景在弹层渲染行中按标题锚定点中使用。
+/// 落点换选项目键：随徽标夹具 reload 进壳清单的第二个项目，作弹层行备选。
 const TARGET_PROJ_B_KEY: &str = "walk-target-proj-b";
 
 struct ClearClock;
@@ -603,10 +603,6 @@ fn seed_target_project_b() {
         .expect("预置换选项目主工作区行");
     // workdir 根落盘：落点路径文本断言要求真实临时目录。
     std::fs::create_dir_all(home.join("project-b")).expect("创建项目乙 workdir 根目录");
-}
-
-fn target_project_b_root() -> std::path::PathBuf {
-    catalog::forge_home().join("project-b")
 }
 
 /// 安装对话框场景共享前置：换选项目行 + 徽标夹具（选中徽标夹具项目）。
@@ -713,66 +709,85 @@ fn close_install_dialog() -> Vec<Step> {
     ]
 }
 
-/// 弹层行按项目乙标题锚定点击（行点击即提交）：全量清单含空 workdir 项目，
-fn select_pick_project_b(describe: &'static str) -> Vec<Step> {
-    vec![
-        Step::Act {
-            describe: "在弹层渲染行中锚定「落点换选项目乙」并点击",
-            action: Box::new(move |_, window, cx| {
-                let rendered_rows = |window: &Window| {
-                    gpui_kit::base::test_support::snapshots(window)
-                        .into_iter()
-                        .filter(|snapshot| {
-                            snapshot.visible()
-                                && snapshot
-                                    .role()
-                                    .is_some_and(|role| format!("{role:?}") == "ListItem")
-                        })
-                        .map(|snapshot| {
-                            (
-                                snapshot.label().unwrap_or_default().to_owned(),
-                                snapshot.bounds(),
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                };
-                for _ in 0..5 {
-                    let rows = rendered_rows(window);
-                    if let Some((_, bounds)) = rows
-                        .iter()
-                        .find(|(label, _)| label.contains("落点换选项目乙"))
-                    {
-                        click_at(window, &Anchor::At(bounds.center()), cx);
-                        return;
-                    }
-                    let Some((_, first)) = rows.first() else {
-                        break;
-                    };
-                    // 滚轮路由要求悬停先落帧（harness::scroll 内部保证），靠滚轮把目标行滚入视口。
-                    crate::harness::scroll(
-                        window,
-                        &Anchor::At(first.center()),
-                        point(px(0.), px(240.)),
-                        cx,
+/// 弹层行按谓词锚定点击（integration-toast-jump 同型解法）：Select 弹层行窗口
+/// 封顶、目标行越出过绘视口、harness 滚轮不能路由进 overlay（真实用户可滚），
+/// 产品不迁就断言——锚定下拉里第一个非当前项目且带工作区根的可见渲染行。
+fn select_pick_other_project(
+    describe: &'static str,
+) -> (Vec<Step>, std::rc::Rc<std::cell::RefCell<Option<String>>>) {
+    let picked = std::rc::Rc::new(std::cell::RefCell::new(None::<String>));
+    let captured = std::rc::Rc::clone(&picked);
+    let steps = vec![Step::Act {
+        describe: "在弹层渲染行中锚定第一个非当前项目（带根路径）的行并点击",
+        action: Box::new(move |_, window, cx| {
+            let rendered_rows = |window: &Window| {
+                gpui_kit::base::test_support::snapshots(window)
+                    .into_iter()
+                    .filter(|snapshot| {
+                        snapshot.visible()
+                            && snapshot
+                                .role()
+                                .is_some_and(|role| format!("{role:?}") == "ListItem")
+                    })
+                    .map(|snapshot| {
+                        (
+                            snapshot.label().unwrap_or_default().to_owned(),
+                            snapshot.bounds(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            };
+            // 排除当前项目行与无工作区根的行：空根选不出「落点含项目根」的判据。
+            let excluded = |label: &str| {
+                label.contains(BADGE_PROJ_TITLE)
+                    || label.rsplit('·').next().unwrap_or("").trim().is_empty()
+            };
+            for _ in 0..5 {
+                let rows = rendered_rows(window);
+                if let Some((label, bounds)) =
+                    rows.iter().find(|(label, _)| !excluded(label))
+                {
+                    *captured.borrow_mut() = Some(
+                        label
+                            .rsplit('·')
+                            .next()
+                            .unwrap_or("")
+                            .trim()
+                            .to_string(),
                     );
+                    click_at(window, &Anchor::At(bounds.center()), cx);
+                    return;
                 }
-                panic!(
-                    "{describe}: 弹层渲染行无「落点换选项目乙」可选，最终渲染行 {:?}",
-                    rendered_rows(window)
-                        .iter()
-                        .map(|(label, _)| label.as_str())
-                        .collect::<Vec<_>>()
+                let Some((_, first)) = rows.first() else {
+                    break;
+                };
+                // 滚轮路由要求悬停先落帧（harness::scroll 内部保证），靠滚轮把目标行滚入视口。
+                crate::harness::scroll(
+                    window,
+                    &Anchor::At(first.center()),
+                    point(px(0.), px(240.)),
+                    cx,
                 );
-            }),
-        },
-        settle_when(describe, |studio, _, cx| {
-            skills_state(studio, cx)
-                .install_pick
-                .as_ref()
-                .and_then(|pick| pick.target.project_key.clone())
-                == Some(TARGET_PROJ_B_KEY.to_owned())
+            }
+            panic!(
+                "{describe}: 弹层渲染行无非当前项目（带根路径）可选，最终渲染行 {:?}",
+                rendered_rows(window)
+                    .iter()
+                    .map(|(label, _)| label.as_str())
+                    .collect::<Vec<_>>()
+            );
         }),
-    ]
+    },
+    settle_when(describe, |studio, _, cx| {
+        skills_state(studio, cx)
+            .install_pick
+            .as_ref()
+            .is_some_and(|pick| {
+                pick.target.scope == Scope::Project
+                    && pick.target.project_key.as_deref() != Some(BADGE_PROJ_KEY)
+            })
+    })];
+    (steps, picked)
 }
 
 /// 生效视图 + 徽标取自项目级：默认落点项目级、下拉默认当前项目、换选项目跟新。
@@ -805,33 +820,56 @@ fn install_project_scope_scenario(first_install_id: &'static str) -> Scenario {
         "项目下拉弹层在触发器下方打开",
         super::support::popup_rows_below_trigger("skill-project-select"),
     ));
-    steps.extend(select_pick_project_b("换选到项目乙"));
+    let (pick_steps, picked) = select_pick_other_project("换选到非当前项目");
+    steps.extend(pick_steps);
     steps.extend([
-        Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
-            let pick = skills_state(studio, cx)
-                .install_pick
-                .clone()
-                .expect("换选后对话框应仍打开");
-            assert_eq!(
-                pick.target.project_key.as_deref(),
-                Some(TARGET_PROJ_B_KEY),
-                "换选后落点应为项目乙"
-            );
-            assert_eq!(pick.target.scope, Scope::Project, "换选后落点仍项目级");
-        })),
         expect_target_rows("换选后落点路径行仍在场"),
-        // 换选项目乙后落点路径文本应含项目乙 workdir 根（绝对路径）。
-        Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
-            let needle = target_project_b_root().display().to_string();
-            let hit = gpui_kit::base::test_support::texts(window)
-                .into_iter()
-                .filter(gpui_kit::base::test_support::TextSnapshot::visible)
-                .any(|text| text.text().contains(&needle));
-            assert!(
-                hit,
-                "换选项目乙后落点路径文本应含项目乙根路径 {needle}"
-            );
-        })),
+        // 落点路径文本含所选行的项目根（动态键读壳 ProjectRow.path，并与点中行对账）。
+        {
+            let picked = std::rc::Rc::clone(&picked);
+            Step::ExpectState(Box::new(
+                move |studio: &Studio, window: &Window, cx: &App| {
+                    let picked_path = picked
+                        .borrow()
+                        .clone()
+                        .expect("应已点中非当前项目渲染行");
+                    let pick = skills_state(studio, cx)
+                        .install_pick
+                        .clone()
+                        .expect("换选后对话框应仍打开");
+                    assert_ne!(
+                        pick.target.project_key.as_deref(),
+                        Some(BADGE_PROJ_KEY),
+                        "换选后落点应非当前项目"
+                    );
+                    assert_eq!(
+                        pick.target.scope,
+                        Scope::Project,
+                        "换选后落点仍项目级"
+                    );
+                    let row = studio
+                        .projects()
+                        .iter()
+                        .find(|row| {
+                            Some(row.key.as_str()) == pick.target.project_key.as_deref()
+                        })
+                        .expect("所选键应命中壳项目清单");
+                    assert_eq!(
+                        row.path, picked_path,
+                        "点中行捕获路径应与壳项目行工作区根一致"
+                    );
+                    let hit = gpui_kit::base::test_support::texts(window)
+                        .into_iter()
+                        .filter(gpui_kit::base::test_support::TextSnapshot::visible)
+                        .any(|text| text.text().contains(&row.path));
+                    assert!(
+                        hit,
+                        "换选后落点路径文本应含所选项目根路径 {}",
+                        row.path
+                    );
+                },
+            ))
+        },
         Step::Snapshot("install-project-switched"),
     ]);
     steps.extend(close_install_dialog());
