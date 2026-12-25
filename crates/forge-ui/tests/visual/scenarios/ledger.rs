@@ -371,6 +371,43 @@ fn baseline_value_index() -> usize {
     TOOLTIP_VALUE_INDEX.get()
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "网格步进与采样点数由像素尺寸折算，截断只影响采样密度不影响判据"
+)]
+fn frame_checksum(window: &gpui_kit::Window) -> u64 {
+    let image = window.render_to_image().expect("取证渲染失败");
+    let mut checksum = 0u64;
+    let mut y = 0u32;
+    while y < image.height() {
+        let mut x = 0u32;
+        while x < image.width() {
+            checksum = checksum
+                .wrapping_mul(31)
+                .wrapping_add(u64::from(u32::from_ne_bytes(image.get_pixel(x, y).0)));
+            x += 7;
+        }
+        y += 7;
+    }
+    checksum
+}
+
+// managed tooltip 500ms 显示延迟且不注册可查询元素：悬停后 ≥700ms 且整帧变化才采样。
+
+thread_local! {
+    static TOOLTIP_HOVER_AT: std::cell::Cell<Option<std::time::Instant>> =
+        const { std::cell::Cell::new(None) };
+    static TOOLTIP_FRAME_BASELINE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn tooltip_window_reached(window: &gpui_kit::Window) -> bool {
+    let Some(hover_at) = TOOLTIP_HOVER_AT.with(std::cell::Cell::get) else {
+        return false;
+    };
+    hover_at.elapsed() >= std::time::Duration::from_millis(700)
+        && TOOLTIP_FRAME_BASELINE.with(std::cell::Cell::get) != frame_checksum(window)
+}
 /// tooltip 取证基线：整帧校验和（tooltip 出现必改变全帧）+ 数值单元格采样网格（不被覆盖）。
 #[derive(Clone)]
 struct TooltipProbe {
@@ -395,18 +432,7 @@ fn tooltip_probe_capture(
         let py = (y * scale) as u32;
         image.get_pixel(px.min(image.width() - 1), py.min(image.height() - 1)).0
     };
-    let mut checksum = 0u64;
-    let mut y = 0u32;
-    while y < image.height() {
-        let mut x = 0u32;
-        while x < image.width() {
-            checksum = checksum
-                .wrapping_mul(31)
-                .wrapping_add(u64::from(u32::from_ne_bytes(image.get_pixel(x, y).0)));
-            x += 7;
-        }
-        y += 7;
-    }
+    let checksum = frame_checksum(window);
     let grid: Vec<[u8; 4]> = [(0.25, 0.25), (0.5, 0.5), (0.75, 0.75)]
         .into_iter()
         .map(|(fx, fy)| {
@@ -854,12 +880,16 @@ fn table_p1_scenario() -> Scenario {
             let summary_text = text_under(window, "ledger-bug-cell-0-0");
             assert!(!summary_text.contains(&first_id), "行首应为摘要，不含整串 uuid：{summary_text}");
         })),
+        Step::ExpectState(Box::new(|_, window, _| {
+            TOOLTIP_FRAME_BASELINE.with(|cell| cell.set(frame_checksum(window)));
+        })),
         Step::Act {
             describe: "悬停首行摘要单元格（tooltip 全文取证）",
             action: Box::new(|_, window, cx| {
                 let row = window.find(eid("ledger-bug-row-0"));
                 let bounds = row.bounds();
                 let position = point(bounds.origin.x + px(60.0), bounds.center().y);
+                TOOLTIP_HOVER_AT.with(|cell| cell.set(Some(std::time::Instant::now())));
                 window.dispatch_event(
                     MouseMoveEvent {
                         position,
@@ -871,6 +901,10 @@ fn table_p1_scenario() -> Scenario {
                 );
             }),
         },
+        sample_when(
+            "tooltip 已绘制（悬停后过显示延迟且整帧变化）",
+            |window, _| tooltip_window_reached(window),
+        ),
         Step::Snapshot("ledger-table-tooltip"),
         click_row(0),
         settle_when("行点击 → 弹窗 target 置为该行 Bug id", |studio, _, cx| {

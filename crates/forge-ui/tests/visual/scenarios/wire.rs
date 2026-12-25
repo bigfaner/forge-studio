@@ -119,6 +119,38 @@ fn card_id(id: u64) -> ElementId {
 
 type CanvasSlot = Rc<RefCell<Option<Entity<WireCanvasState>>>>;
 
+// managed tooltip 500ms 显示延迟且不注册可查询元素：悬停后 ≥700ms 且整帧变化才采样。
+thread_local! {
+    static TOOLTIP_HOVER_AT: std::cell::Cell<Option<Instant>> =
+        const { std::cell::Cell::new(None) };
+    static TOOLTIP_FRAME_BASELINE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn frame_checksum(window: &mut Window) -> u64 {
+    let image = window.render_to_image().expect("取证渲染失败");
+    let mut checksum = 0u64;
+    let mut y = 0u32;
+    while y < image.height() {
+        let mut x = 0u32;
+        while x < image.width() {
+            checksum = checksum
+                .wrapping_mul(31)
+                .wrapping_add(u64::from(u32::from_ne_bytes(image.get_pixel(x, y).0)));
+            x += 7;
+        }
+        y += 7;
+    }
+    checksum
+}
+
+fn tooltip_window_reached(window: &mut Window) -> bool {
+    let Some(hover_at) = TOOLTIP_HOVER_AT.with(std::cell::Cell::get) else {
+        return false;
+    };
+    hover_at.elapsed() >= std::time::Duration::from_millis(700)
+        && TOOLTIP_FRAME_BASELINE.with(std::cell::Cell::get) != frame_checksum(window)
+}
+
 pub(super) struct WireWindow {
     handle: gpui_kit::AnyWindowHandle,
 }
@@ -579,6 +611,43 @@ fn wire_card_layout_scenario() -> crate::harness::Scenario {
                         .expect("节点卡版式断言失败");
                     window
                         .snap(cx, "wire-card-layout", "wire-card-layout-two-row");
+                    // AC 卡悬停全文 tooltip 取证（AC-5）：正文两行省略，悬停出 tooltip 全文。
+                    window
+                        .handle
+                        .update(cx, |_, window, cx| {
+                            TOOLTIP_FRAME_BASELINE.with(|cell| cell.set(frame_checksum(window)));
+                            let position =
+                                window.find(ElementId::from("node-ac-3-text")).bounds().center();
+                            TOOLTIP_HOVER_AT
+                                .with(|cell| cell.set(Some(Instant::now())));
+                            window.dispatch_event(
+                                MouseMoveEvent {
+                                    position,
+                                    modifiers: gpui_kit::Modifiers::default(),
+                                    pressed_button: None,
+                                }
+                                .to_platform_input(),
+                                cx,
+                            );
+                            frame(window, cx);
+                        })
+                        .expect("悬浮 AC 卡正文失败");
+                    loop {
+                        let reached = window
+                            .handle
+                            .update(cx, |_, window, cx| {
+                                frame(window, cx);
+                                tooltip_window_reached(window)
+                            })
+                            .expect("tooltip 采样失败");
+                        if reached {
+                            break;
+                        }
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(50))
+                            .await;
+                    }
+                    window.snap(cx, "wire-card-layout", "wire-card-layout-ac-tooltip");
                     window.close(cx);
                     *done.borrow_mut() = true;
                 })
