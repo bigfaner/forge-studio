@@ -1,0 +1,68 @@
+id: forge-ui-no-disk-scan-in-render
+valid:
+  - |
+    // 装配期后台 Task：扫描进 cx.spawn + background_spawn，完成后回填快照
+    fn ok(cx: &mut Context<SkillsPage>) {
+        let project_root = None;
+        cx.spawn(async move |page, cx| {
+            let scan = cx
+                .background_spawn(async move {
+                    catalog::scan_two_level(CapabilityKind::Skill, project_root)
+                })
+                .await;
+            let _ = page.update(cx, |page, cx| {
+                page.scan = scan;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+  - |
+    // 删除对话框：级联扫描进后台 Task，完成后回 UI 线程开对话框
+    fn ok(cx: &mut Context<SkillsPage>) {
+        cx.spawn(async move |page, cx| {
+            let scan = cx
+                .background_spawn(async move {
+                    catalog::scan_delete_targets(CapabilityKind::Skill, "name", &home, &root, &[])
+                })
+                .await;
+            let _ = page.update_in(cx, |page, window, cx| {
+                page.state.delete_scan = Some(scan);
+                page.show_delete_dialog(window, cx);
+            });
+        })
+        .detach();
+    }
+  - |
+    // catalog.rs 内部裸调用 rescan 不在本规则文件面内
+    fn ok(home: &Path) -> Scan {
+        rescan(home, Scope::User, home)
+    }
+invalid:
+  - |
+    // 渲染路径同步扫描
+    impl Render for SkillsPage {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let view = self.scan_view();
+            let _ = catalog::rescan(&home, Scope::User, &user_root);
+            view
+        }
+    }
+  - |
+    // render 内联 listener 闭包内同步级联扫描
+    impl Render for ExpertsPage {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            cx.listener(|page, _, _, _| {
+                let scan = catalog::scan_delete_targets(CapabilityKind::Expert, "n", &home, &root, &[]);
+                page.state.delete_scan = Some(scan);
+            })
+        }
+    }
+  - |
+    // 事件处理器内同步扫描读盘
+    fn bad(&mut self, cx: &mut Context<Self>) {
+        self.state = self
+            .state
+            .clone()
+            .apply(SkillsEvent::SetView(view_of(0)), &catalog::rescan(&home, Scope::User, &root).skills);
+    }

@@ -106,6 +106,14 @@ cargo install --locked ast-grep cargo-deny cargo-machete cargo-hack
 - **已知漏报面（review 兜底）**：改名后的变量携带原值（如 `let s = status; child(s)`）、自定义 `Display` / `to_string` 包装、裸 `status` / `state` 变量进 `.child` / `format!`（AST 无法与 pill / widget 变量判型，存量 `header.rs` / `shell.rs` 即持 pill 元素的合法命名）、组件构造函数中间实参位的原值字段（如 `pill(cx, objective_variant(&head.status), head.status.clone())` 文本位——深搜会连带命中查键位，不进规则面，靠 review 收口）、`format!` 多实参形态、`to_string` / `to_owned` 等非 `.clone()` 包装、带显示件后缀的字段恰持原值。
 
 
+## 源码规则登记：`forge-ui-no-disk-scan-in-render`
+
+规则文件 `lints/rules/forge-ui-no-disk-scan-in-render.yml`，正反用例在 `lints/rule-tests/forge-ui-no-disk-scan-in-render-test.yml`。
+
+- **守卫面**：`crates/forge-ui/src/**`。两类形态：① `catalog::rescan` 全限定调用——forge-ui src 内零合法点，扫描入口收敛到 catalog.rs 的 `rescan` / `scan_two_level`（后者只允许装配期与写径回流的后台 Task 调用）；② `catalog::scan_delete_targets` 出现在 `fn render` 或 `impl Render for` 块内（render 内联 listener 闭包在 fn render 体内，同被拦截）。
+- **正确写法**：页面装配期与写径完成后经 `cx.spawn` + `background_spawn` 调 `catalog::scan_two_level` 把两级快照存入页状态，render 与事件处理器只读内存；删除对话框的级联扫描在 `cx.spawn` 后台闭包内完成，回 UI 线程再开对话框。
+- **已知漏报面（review 兜底）**：`render_list` / `render_detail` 等 render 辅助函数内的 `scan_delete_targets`、事件处理器方法体内的同步级联扫描、alias use 引入后的短名调用——AST 无法判型，靠 review 收口。
+
 ## 检查项登记：`commit-msg`（提交信息归属键）
 
 forge-lints 的 `commit-msg <msgfile>` 子命令对提交信息首行做归属键校验：`<type>(<owner>)!: <subject>` 或任务卡简写 `<slug>/<local_id>: <subject>`；type 固定枚举，owner 六类（文档域保留字、工程事务保留字、crate、spec、任务卡、Spike）按固定判定顺序逐段校验，`Revert "`、`Merge `、`fixup! `、`squash! `、`amend! `前缀放行，其余拒绝（fail-closed）。正反用例在 `lints/tests/`，随 `cargo gate` 跑（不依赖 sh）。钩子薄壳在 `githooks/commit-msg`，配置与规范全文见 `githooks/README.md`；`githooks/` 与本子命令列入根 `AGENTS.md` 受保护清单。

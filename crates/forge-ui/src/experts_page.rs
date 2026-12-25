@@ -362,6 +362,12 @@ pub struct ExpertsPage {
     project_key: Option<String>,
     project_name: Option<String>,
     project_root: Option<PathBuf>,
+    /// 两级扫描快照（装配期后台 Task 算好，render 与事件只读内存）。
+    scan: catalog::TwoLevelSnapshot,
+    /// 种子选中项：快照就绪后再应用到状态（后台装配时条目尚未在场）。
+    pending_selection: Option<String>,
+    /// 装配种子是否已应用（首个快照重建状态；此后写径回流不重置用户状态）。
+    scan_seeded: bool,
     studio: Option<gpui_kit::WeakEntity<crate::shell::Studio>>,
     _search_events: Subscription,
     _name_events: Subscription,
@@ -391,18 +397,6 @@ pub fn build<W: 'static>(
     cx: &mut Context<W>,
     seed: &PageSeed,
 ) -> Entity<ExpertsPage> {
-    let home = catalog::forge_home();
-    let user_root = catalog::user_root();
-    let user = catalog::rescan(&home, Scope::User, &user_root).experts;
-    let project = seed
-        .project_root
-        .as_ref()
-        .map(|root| catalog::rescan(&home, Scope::Project, root).experts);
-    let entries = catalog::merged_entries(
-        catalog::merge_input(seed.view_scope),
-        &user,
-        project.as_deref(),
-    );
     let studio = cx
         .entity()
         .into_any()
@@ -413,10 +407,7 @@ pub fn build<W: 'static>(
     let name_input =
         cx.new(|cx| InputState::new(window, cx).placeholder("专家标识（小写字母、数字、连字符）"));
     let source_area = cx.new(|cx| TextareaState::new(window, cx).rows(18));
-    let mut state = ExpertsState::initial(&entries);
-    if let Some(name) = &seed.selection {
-        state = state.apply(ExpertsEvent::Select(Some(name.clone())), &entries);
-    }
+    let state = ExpertsState::initial(&[]);
     cx.new(|cx| {
         let projects = seed.projects.clone();
         let initial_project = projects
@@ -502,7 +493,7 @@ pub fn build<W: 'static>(
                 }
             },
         );
-        ExpertsPage {
+        let mut page = ExpertsPage {
             state,
             search,
             name_input,
@@ -514,6 +505,9 @@ pub fn build<W: 'static>(
             project_key: seed.project_key.clone(),
             project_name: seed.project_name.clone(),
             project_root: seed.project_root.clone(),
+            scan: catalog::TwoLevelSnapshot::Loading,
+            pending_selection: seed.selection.clone(),
+            scan_seeded: false,
             studio,
             panel_ctl: widgets::FloatingPanelCtl::default(),
             panel_drag: None,
@@ -523,7 +517,9 @@ pub fn build<W: 'static>(
             _name_events: name_events,
             _source_events: source_events,
             _project_events: project_events,
-        }
+        };
+        page.reload_scan(cx);
+        page
     })
 }
 
@@ -663,20 +659,105 @@ impl ExpertsPage {
         &self.state
     }
 
-    /// 当前口径的条目与逐 Agent 合并状态（用户根 + 项目根各扫一次）。
+    /// 装配期与写径回流的统一读入口：单 kind 两级扫描进后台 Task，
+    /// 完成后回填内存快照；render 与事件处理器只读快照，零读盘。
+    fn reload_scan(&mut self, cx: &mut Context<Self>) {
+        let project_root = self.project_root.clone();
+        cx.spawn(async move |page, cx| {
+            let scan = cx
+                .background_spawn(async move {
+                    catalog::scan_two_level(CapabilityKind::Expert, project_root.as_deref())
+                })
+                .await;
+            let _ = page.update(cx, |page, cx| {
+                page.scan = match scan {
+                    Ok(entries) => catalog::TwoLevelSnapshot::Ready(entries),
+                    Err(reason) => catalog::TwoLevelSnapshot::Failed(reason),
+                };
+                page.apply_pending_selection();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 快照就绪后应用装配种子：种子选中项优先；无种子且尚无选中（装配期
+    /// 条目未在场）时补默认首个——不整体重建状态，不冲掉 Loading 期用户操作。
+    fn apply_pending_selection(&mut self) {
+        if self.scan_seeded {
+            return;
+        }
+        self.scan_seeded = true;
+        let entries = self.scan_entries();
+        if let Some(name) = self.pending_selection.take() {
+            self.state = self
+                .state
+                .clone()
+                .apply(ExpertsEvent::Select(Some(name)), &entries);
+        } else if self.state.selected.is_none() {
+            self.state.selected = entries.first().map(|entry| entry.name.clone());
+        }
+    }
+
+    /// 扫描快照是否就绪（装配期后台 Task 完成后为 true）。
+    #[must_use]
+    pub fn scan_is_ready(&self) -> bool {
+        self.ready_scan().is_some()
+    }
+
+    fn ready_scan(&self) -> Option<&catalog::TwoLevelEntries> {
+        match &self.scan {
+            catalog::TwoLevelSnapshot::Ready(entries) => Some(entries),
+            catalog::TwoLevelSnapshot::Loading | catalog::TwoLevelSnapshot::Failed(_) => None,
+        }
+    }
+
+    /// 读失败兜底态：横幅提示 + 重试按钮——空数据与读失败必须可区分。
+    fn scan_failed_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let catalog::TwoLevelSnapshot::Failed(reason) = &self.scan else {
+            return None;
+        };
+        let theme = cx.theme();
+        let on_retry = cx.listener(|page, _, _, cx| page.reload_scan(cx));
+        Some(
+            h_flex()
+                .id("experts-scan-failed")
+                .test_support()
+                .flex_shrink_0()
+                .items_center()
+                .justify_between()
+                .px(px(16.))
+                .py(px(8.))
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme.muted_foreground)
+                        .child(format!("读取失败：{reason}")),
+                )
+                .child(
+                    Button::new("experts-scan-retry")
+                        .small()
+                        .label("重试")
+                        .on_click(on_retry),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// 当前口径的条目与逐 Agent 合并状态（只读装配期快照，零读盘）。
     fn scan_view(&self) -> Vec<(Entry, Vec<MergedStatus>)> {
-        let home = catalog::forge_home();
-        let user_root = catalog::user_root();
-        let user = catalog::rescan(&home, Scope::User, &user_root).experts;
-        let project = self
-            .project_root
-            .as_ref()
-            .map(|root| catalog::rescan(&home, Scope::Project, root).experts);
+        let Some(entries) = self.ready_scan() else {
+            return Vec::new();
+        };
         let input = catalog::merge_input(self.view_scope);
-        user.iter()
+        entries
+            .user
+            .iter()
             .map(|entry| {
-                let project_entry = project.as_ref().and_then(|entries| {
-                    entries
+                let project_entry = entries.project.as_ref().and_then(|project| {
+                    project
                         .iter()
                         .find(|candidate| candidate.name == entry.name)
                 });
@@ -694,7 +775,9 @@ impl ExpertsPage {
             .collect()
     }
 
-    fn scan_entries(&self) -> Vec<Entry> {
+    /// 当前口径条目（只读装配期快照，供壳与测试读面）。
+    #[must_use]
+    pub fn scan_entries(&self) -> Vec<Entry> {
         self.scan_view()
             .into_iter()
             .map(|(entry, _)| entry)
@@ -702,13 +785,12 @@ impl ExpertsPage {
     }
 
     fn project_statuses(&self, name: &str) -> Option<Vec<EntryStatus>> {
-        let root = self.project_root.as_ref()?;
+        let project = self.ready_scan()?.project.as_ref()?;
         Some(
-            catalog::rescan(&catalog::forge_home(), Scope::Project, root)
-                .experts
-                .into_iter()
+            project
+                .iter()
                 .find(|entry| entry.name == name)
-                .map_or_else(Vec::new, |entry| entry.statuses),
+                .map_or_else(Vec::new, |entry| entry.statuses.clone()),
         )
     }
 
@@ -811,26 +893,45 @@ impl ExpertsPage {
         );
     }
 
-    fn open_delete_dialog(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_delete_dialog(&mut self, name: &str, _window: &mut Window, cx: &mut Context<Self>) {
         if self.state.busy {
             return;
         }
-        let home = catalog::forge_home();
-        let scan = catalog::scan_delete_targets(
-            CapabilityKind::Expert,
-            name,
-            &home,
-            &catalog::user_root(),
-            &self.projects,
-        );
         self.state = self
             .state
             .clone()
             .apply(ExpertsEvent::BeginDelete(name.to_string()), &[]);
-        self.state.delete_scan = Some(scan);
+        self.state.delete_scan = None;
         self.state.delete_failures = Vec::new();
         cx.notify();
-        self.show_delete_dialog(window, cx);
+        // 级联落点扫描进后台 Task，完成后回 UI 线程开对话框（读走后台 Task 纪律）。
+        let home = catalog::forge_home();
+        let user_root = catalog::user_root();
+        let projects = self.projects.clone();
+        let name = name.to_string();
+        cx.spawn(async move |page, cx| {
+            let pick = name.clone();
+            let scan = cx
+                .background_spawn(async move {
+                    catalog::scan_delete_targets(
+                        CapabilityKind::Expert,
+                        &name,
+                        &home,
+                        &user_root,
+                        &projects,
+                    )
+                })
+                .await;
+            let _ = page.update_in(cx, |page, window, cx| {
+                if page.state.delete_pick.as_deref() != Some(&pick) {
+                    return;
+                }
+                page.state.delete_scan = Some(scan);
+                cx.notify();
+                page.show_delete_dialog(window, cx);
+            });
+        })
+        .detach();
     }
 
     #[expect(
@@ -1429,10 +1530,12 @@ impl ExpertsPage {
                             .clone()
                             .apply(ExpertsEvent::SetBusy(false), &page.scan_entries());
                         page.push_install_toasts(&name, uninstall, &target, &outcomes, window, cx);
+                        page.reload_scan(cx);
                     }
                     WriteOutcome::Saved { .. } => {
                         page.state = page.state.clone().apply(ExpertsEvent::Save, &[]);
                         window.push_notification(Notification::success(saved_message()), cx);
+                        page.reload_scan(cx);
                     }
                     WriteOutcome::SaveFailed { name: _, reason } => {
                         page.state = page
@@ -1451,6 +1554,7 @@ impl ExpertsPage {
                             ExpertsEvent::ToggleEnabled { name, enabled },
                             &page.scan_entries(),
                         );
+                        page.reload_scan(cx);
                     }
                     WriteOutcome::ToggleFailed { reason } => {
                         window.push_notification(Notification::error(reason), cx);
@@ -2268,6 +2372,7 @@ impl Render for ExpertsPage {
             .min_w_0()
             .bg(theme.background)
             .child(header)
+            .children(self.scan_failed_banner(cx))
             .child(
                 div().relative().flex_1().min_h_0().child(
                     h_resizable("experts-split")

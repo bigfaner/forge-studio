@@ -234,6 +234,8 @@ impl McpState {
 
 pub struct McpPage {
     state: McpState,
+    /// 两级视图快照（装配期后台 Task 算好）；未就绪时为 None。
+    views: Option<Vec<(McpView, Option<McpView>)>>,
     view_scope: ViewScope,
     project_name: Option<String>,
     user_root: PathBuf,
@@ -261,17 +263,18 @@ pub fn user_root() -> PathBuf {
 
 pub fn build(_window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entity<McpPage> {
     let user_root = user_root();
-    let state = McpState::load(
-        catalog::merge_input(seed.view_scope),
-        &user_root,
-        seed.project_root.as_deref(),
-    );
-    cx.new(|_| McpPage {
-        state,
-        view_scope: seed.view_scope,
-        project_name: seed.project_name.clone(),
-        user_root,
-        project_root: seed.project_root.clone(),
+    let state = McpState::merged(catalog::merge_input(seed.view_scope), &[]);
+    cx.new(|cx| {
+        let mut page = McpPage {
+            state,
+            views: None,
+            view_scope: seed.view_scope,
+            project_name: seed.project_name.clone(),
+            user_root,
+            project_root: seed.project_root.clone(),
+        };
+        page.reload_views(cx);
+        page
     })
 }
 
@@ -293,30 +296,58 @@ fn count_text(cx: &App, text: Option<String>) -> impl IntoElement {
         .when_some(text, ParentElement::child)
 }
 
+/// 逐 Agent 两级 MCP 视图扫描（仅供装配期后台 Task 调用）。
+fn two_level_mcp_views(
+    user_root: &Path,
+    project_root: Option<&Path>,
+) -> Vec<(McpView, Option<McpView>)> {
+    (0..catalog::agent_display_names().len())
+        .map(|ix| {
+            let user = catalog::mcp_view(ix, forge_agents::Scope::User, user_root, user_root);
+            let project = project_root
+                .map(|root| catalog::mcp_view(ix, forge_agents::Scope::Project, user_root, root));
+            (user, project)
+        })
+        .collect()
+}
+
 impl McpPage {
-    /// 当前口径显示的那一份视图（生效口径在项目级已装时取项目级）。
-    fn agent_view(&self, ix: usize) -> McpView {
-        let user = catalog::mcp_view(
-            ix,
-            forge_agents::Scope::User,
-            &self.user_root,
-            &self.user_root,
-        );
-        let project = self
-            .project_root
-            .as_ref()
-            .map(|root| catalog::mcp_view(ix, forge_agents::Scope::Project, &self.user_root, root));
-        displayed_view(
-            catalog::merge_input(self.view_scope),
-            &user,
-            project.as_ref(),
+    /// 装配期后台 Task：两级视图一次算好存快照；render 只读快照，零读盘。
+    fn reload_views(&mut self, cx: &mut Context<Self>) {
+        let user_root = self.user_root.clone();
+        let project_root = self.project_root.clone();
+        let input = catalog::merge_input(self.view_scope);
+        cx.spawn(async move |page, cx| {
+            let views = cx
+                .background_spawn(async move {
+                    two_level_mcp_views(&user_root, project_root.as_deref())
+                })
+                .await;
+            let _ = page.update(cx, |page, cx| {
+                page.state = McpState::merged(input, &views);
+                page.views = Some(views);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 当前口径显示的那份视图（生效口径在项目级已装时取项目级；只读快照）。
+    fn agent_view(&self, ix: usize) -> Option<McpView> {
+        let (user, project) = self.views.as_ref()?.get(ix)?;
+        Some(
+            displayed_view(
+                catalog::merge_input(self.view_scope),
+                user,
+                project.as_ref(),
+            )
+            .clone(),
         )
-        .clone()
     }
 
     fn selected_view(&self) -> Option<(usize, McpView)> {
         let ix = self.state.selected_index()?;
-        Some((ix, self.agent_view(ix)))
+        Some((ix, self.agent_view(ix)?))
     }
 
     fn render_agent_list(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {

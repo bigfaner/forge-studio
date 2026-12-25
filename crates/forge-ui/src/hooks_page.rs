@@ -1,4 +1,5 @@
 use std::fmt::Write as _;
+use std::path::PathBuf;
 
 use forge_agents::{EntryStatus, ViewStatus};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -360,6 +361,11 @@ pub fn hook_note_fields(entry: &forge_agents::HookEntryView) -> Vec<widgets::Not
 
 pub struct HooksPage {
     state: HooksState,
+    /// 两级 HookView 快照（装配期后台 Task 算好）；未就绪时为 None。
+    hook_views: Option<(
+        Vec<forge_agents::HookView>,
+        Option<Vec<forge_agents::HookView>>,
+    )>,
     exe_located: ExeLocatedCache,
     hook_select: Entity<HookSelectState>,
     panel_ctl: widgets::FloatingPanelCtl,
@@ -367,6 +373,7 @@ pub struct HooksPage {
     panel_moved: f32,
     view_scope: ViewScope,
     project_name: Option<String>,
+    project_root: Option<PathBuf>,
     _select_events: Subscription,
 }
 
@@ -427,7 +434,43 @@ impl ExeLocatedCache {
     }
 }
 
+/// 单层级逐 Agent 的 HookView 扫描（仅供装配期后台 Task 调用）。
+fn hook_views_for(
+    scope: forge_agents::Scope,
+    root: &std::path::Path,
+) -> Vec<forge_agents::HookView> {
+    (0..catalog::agent_display_names().len())
+        .map(|agent_ix| catalog::hook_view(agent_ix, scope, root))
+        .collect()
+}
+
 impl HooksPage {
+    /// 装配期与失效回流的统一读入口：两级 HookView 进后台 Task 一次算好，
+    /// 完成后重建状态与下拉；render 与事件处理器只读快照，零读盘。
+    fn reload_hook_views(&mut self, cx: &mut Context<Self>) {
+        let user_root = catalog::user_root();
+        let project_root = self.project_root.clone();
+        cx.spawn(async move |page, cx| {
+            let views = cx
+                .background_spawn(async move {
+                    let user = hook_views_for(forge_agents::Scope::User, &user_root);
+                    let project = project_root
+                        .as_deref()
+                        .map(|root| hook_views_for(forge_agents::Scope::Project, root));
+                    (user, project)
+                })
+                .await;
+            let _ = page.update_in(cx, |page, window, cx| {
+                let input = catalog::merge_input(page.view_scope);
+                page.hook_views = Some(views.clone());
+                page.state = HooksState::initial(hooks_agents(input, &views.0, views.1.as_deref()));
+                page.sync_hook_select(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn sync_hook_select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let items = hook_select_items(&self.state);
         let selected = resolved_option_index(&self.state);
@@ -491,17 +534,7 @@ impl EventEmitter<ScopeEvent> for HooksPage {}
 impl EventEmitter<crate::shell_counts::ShellStatus> for HooksPage {}
 
 pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entity<HooksPage> {
-    let user_root = catalog::user_root();
-    let input = catalog::merge_input(seed.view_scope);
-    let user_views: Vec<forge_agents::HookView> = (0..catalog::agent_display_names().len())
-        .map(|agent_ix| catalog::hook_view(agent_ix, forge_agents::Scope::User, &user_root))
-        .collect();
-    let project_views = seed.project_root.as_ref().map(|root| {
-        (0..catalog::agent_display_names().len())
-            .map(|agent_ix| catalog::hook_view(agent_ix, forge_agents::Scope::Project, root))
-            .collect::<Vec<_>>()
-    });
-    let state = HooksState::initial(hooks_agents(input, &user_views, project_views.as_deref()));
+    let state = HooksState::initial(Vec::new());
     let mut exe_located = ExeLocatedCache::default();
     exe_located.refresh(catalog::forge_exe_located);
     cx.new(|cx| {
@@ -515,8 +548,9 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> 
             .searchable(true)
         });
         let select_events = cx.subscribe_in(&hook_select, window, HooksPage::on_hook_confirmed);
-        HooksPage {
+        let mut page = HooksPage {
             state,
+            hook_views: None,
             exe_located,
             hook_select,
             panel_ctl: widgets::FloatingPanelCtl::default(),
@@ -524,8 +558,11 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> 
             panel_moved: 0.0,
             view_scope: seed.view_scope,
             project_name: seed.project_name.clone(),
+            project_root: seed.project_root.clone(),
             _select_events: select_events,
-        }
+        };
+        page.reload_hook_views(cx);
+        page
     })
 }
 

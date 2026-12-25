@@ -667,6 +667,12 @@ pub struct SkillsPage {
     project_key: Option<String>,
     project_name: Option<String>,
     project_root: Option<PathBuf>,
+    /// 两级扫描快照（装配期后台 Task 算好，render 与事件只读内存）。
+    scan: catalog::TwoLevelSnapshot,
+    /// 种子选中项：快照就绪后再应用到状态（后台装配时条目尚未在场）。
+    pending_selection: Option<String>,
+    /// 装配种子是否已应用（首个快照重建状态；此后写径回流不重置用户状态）。
+    scan_seeded: bool,
     studio: Option<gpui_kit::WeakEntity<crate::shell::Studio>>,
     _search_events: Subscription,
     _name_events: Subscription,
@@ -699,18 +705,6 @@ pub fn build<W: 'static>(
     cx: &mut Context<W>,
     seed: &PageSeed,
 ) -> Entity<SkillsPage> {
-    let home = catalog::forge_home();
-    let user_root = catalog::user_root();
-    let user = catalog::rescan(&home, forge_agents::Scope::User, &user_root).skills;
-    let project = seed
-        .project_root
-        .as_ref()
-        .map(|root| catalog::rescan(&home, forge_agents::Scope::Project, root).skills);
-    let entries = merged_entries(
-        catalog::merge_input(seed.view_scope),
-        &user,
-        project.as_deref(),
-    );
     let studio = cx
         .entity()
         .into_any()
@@ -722,10 +716,7 @@ pub fn build<W: 'static>(
         cx.new(|cx| InputState::new(window, cx).placeholder("技能标识（小写字母、数字、连字符）"));
     let tree_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入文件名，回车创建"));
     let source_area = cx.new(|cx| TextareaState::new(window, cx).rows(18));
-    let mut state = SkillsState::initial(&entries);
-    if let Some(name) = &seed.selection {
-        state = state.apply(SkillsEvent::Select(Some(name.clone())), &entries);
-    }
+    let state = SkillsState::initial(&[]);
     cx.new(|cx| {
         let projects = seed.projects.clone();
         let initial_project = projects
@@ -780,7 +771,7 @@ pub fn build<W: 'static>(
                     page.state = page
                         .state
                         .clone()
-                        .apply(SkillsEvent::Query(query), &catalog::skills());
+                        .apply(SkillsEvent::Query(query), &page.user_entries());
                     cx.notify();
                 }
             },
@@ -793,7 +784,7 @@ pub fn build<W: 'static>(
                     page.state = page
                         .state
                         .clone()
-                        .apply(SkillsEvent::SetDraftName(name), &catalog::skills());
+                        .apply(SkillsEvent::SetDraftName(name), &page.user_entries());
                     cx.notify();
                 }
             },
@@ -816,7 +807,7 @@ pub fn build<W: 'static>(
                     page.state = page
                         .state
                         .clone()
-                        .apply(SkillsEvent::SetDraftSource(source), &catalog::skills());
+                        .apply(SkillsEvent::SetDraftSource(source), &page.user_entries());
                     cx.notify();
                 }
             },
@@ -829,7 +820,7 @@ pub fn build<W: 'static>(
         let view_tree_events = cx.observe(&view_tree, |page, tree, cx| {
             page.follow_tree_file(&tree, true, cx);
         });
-        SkillsPage {
+        let mut page = SkillsPage {
             state,
             search,
             name_input,
@@ -842,6 +833,9 @@ pub fn build<W: 'static>(
             project_key: seed.project_key.clone(),
             project_name: seed.project_name.clone(),
             project_root: seed.project_root.clone(),
+            scan: catalog::TwoLevelSnapshot::Loading,
+            pending_selection: seed.selection.clone(),
+            scan_seeded: false,
             studio,
             panel_ctl: widgets::FloatingPanelCtl::default(),
             panel_drag: None,
@@ -858,7 +852,9 @@ pub fn build<W: 'static>(
             _edit_tree_events: edit_tree_events,
             _view_tree_events: view_tree_events,
             _project_events: project_events,
-        }
+        };
+        page.reload_scan(cx);
+        page
     })
 }
 
@@ -997,7 +993,7 @@ impl SkillsPage {
                 page.state = page
                     .state
                     .clone()
-                    .apply(SkillsEvent::SetView(view_of(*index)), &catalog::skills());
+                    .apply(SkillsEvent::SetView(view_of(*index)), &page.user_entries());
                 cx.notify();
             }),
             leading,
@@ -1010,20 +1006,111 @@ impl SkillsPage {
         &self.state
     }
 
-    /// 当前口径的条目与逐 Agent 合并状态（用户根 + 项目根各扫一次）。
+    /// 装配期与写径回流的统一读入口：单 kind 两级扫描进后台 Task，
+    /// 完成后回填内存快照；render 与事件处理器只读快照，零读盘。
+    fn reload_scan(&mut self, cx: &mut Context<Self>) {
+        let project_root = self.project_root.clone();
+        cx.spawn(async move |page, cx| {
+            let scan = cx
+                .background_spawn(async move {
+                    catalog::scan_two_level(CapabilityKind::Skill, project_root.as_deref())
+                })
+                .await;
+            let _ = page.update(cx, |page, cx| {
+                page.scan = match scan {
+                    Ok(entries) => catalog::TwoLevelSnapshot::Ready(entries),
+                    Err(reason) => catalog::TwoLevelSnapshot::Failed(reason),
+                };
+                page.apply_pending_selection();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 快照就绪后应用装配种子：种子选中项优先；无种子且尚无选中（装配期
+    /// 条目未在场）时补默认首个——不整体重建状态，不冲掉 Loading 期用户操作。
+    fn apply_pending_selection(&mut self) {
+        if self.scan_seeded {
+            return;
+        }
+        self.scan_seeded = true;
+        let entries = self.scan_entries();
+        if let Some(name) = self.pending_selection.take() {
+            self.state = self
+                .state
+                .clone()
+                .apply(SkillsEvent::Select(Some(name)), &entries);
+        } else if self.state.selected.is_none() {
+            self.state.selected = entries.first().map(|entry| entry.name.clone());
+        }
+    }
+
+    /// 扫描快照是否就绪（装配期后台 Task 完成后为 true）。
+    #[must_use]
+    pub fn scan_is_ready(&self) -> bool {
+        self.ready_scan().is_some()
+    }
+
+    fn ready_scan(&self) -> Option<&catalog::TwoLevelEntries> {
+        match &self.scan {
+            catalog::TwoLevelSnapshot::Ready(entries) => Some(entries),
+            catalog::TwoLevelSnapshot::Loading | catalog::TwoLevelSnapshot::Failed(_) => None,
+        }
+    }
+
+    /// 读失败兜底态：横幅提示 + 重试按钮——空数据与读失败必须可区分。
+    fn scan_failed_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let catalog::TwoLevelSnapshot::Failed(reason) = &self.scan else {
+            return None;
+        };
+        let theme = cx.theme();
+        let on_retry = cx.listener(|page, _, _, cx| page.reload_scan(cx));
+        Some(
+            h_flex()
+                .id("skills-scan-failed")
+                .test_support()
+                .flex_shrink_0()
+                .items_center()
+                .justify_between()
+                .px(px(16.))
+                .py(px(8.))
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme.muted_foreground)
+                        .child(format!("读取失败：{reason}")),
+                )
+                .child(
+                    Button::new("skills-scan-retry")
+                        .small()
+                        .label("重试")
+                        .on_click(on_retry),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// 快照中的用户级条目（未就绪时为空，事件处理器只读内存）。
+    fn user_entries(&self) -> Vec<Entry> {
+        self.ready_scan()
+            .map_or_else(Vec::new, |entries| entries.user.clone())
+    }
+
+    /// 当前口径的条目与逐 Agent 合并状态（只读装配期快照，零读盘）。
     fn scan_view(&self) -> Vec<(Entry, Vec<MergedStatus>)> {
-        let home = catalog::forge_home();
-        let user_root = catalog::user_root();
-        let user = catalog::rescan(&home, forge_agents::Scope::User, &user_root).skills;
-        let project = self
-            .project_root
-            .as_ref()
-            .map(|root| catalog::rescan(&home, forge_agents::Scope::Project, root).skills);
+        let Some(entries) = self.ready_scan() else {
+            return Vec::new();
+        };
         let input = catalog::merge_input(self.view_scope);
-        user.iter()
+        entries
+            .user
+            .iter()
             .map(|entry| {
-                let project_entry = project.as_ref().and_then(|entries| {
-                    entries
+                let project_entry = entries.project.as_ref().and_then(|project| {
+                    project
                         .iter()
                         .find(|candidate| candidate.name == entry.name)
                 });
@@ -1041,7 +1128,9 @@ impl SkillsPage {
             .collect()
     }
 
-    fn scan_entries(&self) -> Vec<Entry> {
+    /// 当前口径条目（只读装配期快照，供壳与测试读面）。
+    #[must_use]
+    pub fn scan_entries(&self) -> Vec<Entry> {
         self.scan_view()
             .into_iter()
             .map(|(entry, _)| entry)
@@ -1049,13 +1138,12 @@ impl SkillsPage {
     }
 
     fn project_statuses(&self, name: &str) -> Option<Vec<EntryStatus>> {
-        let root = self.project_root.as_ref()?;
+        let project = self.ready_scan()?.project.as_ref()?;
         Some(
-            catalog::rescan(&catalog::forge_home(), forge_agents::Scope::Project, root)
-                .skills
-                .into_iter()
+            project
+                .iter()
                 .find(|entry| entry.name == name)
-                .map_or_else(Vec::new, |entry| entry.statuses),
+                .map_or_else(Vec::new, |entry| entry.statuses.clone()),
         )
     }
 
@@ -1095,7 +1183,7 @@ impl SkillsPage {
 
     #[must_use]
     pub fn note_panel_visible(&self) -> bool {
-        note_panel_visible(self.state.view, &self.note_fields(&catalog::skills()))
+        note_panel_visible(self.state.view, &self.note_fields(&self.user_entries()))
     }
 
     fn on_agent_confirmed(
@@ -1116,7 +1204,7 @@ impl SkillsPage {
             self.state = self
                 .state
                 .clone()
-                .apply(SkillsEvent::SetPreviewAgent(ix), &catalog::skills());
+                .apply(SkillsEvent::SetPreviewAgent(ix), &self.user_entries());
             cx.notify();
         }
     }
@@ -1149,7 +1237,7 @@ impl SkillsPage {
         self.state = self
             .state
             .clone()
-            .apply(SkillsEvent::BeginEdit(draft), &catalog::skills());
+            .apply(SkillsEvent::BeginEdit(draft), &self.user_entries());
         self.sync_edit_inputs(window, cx);
         cx.notify();
     }
@@ -1180,7 +1268,7 @@ impl SkillsPage {
         self.state = self
             .state
             .clone()
-            .apply(SkillsEvent::CancelEdit, &catalog::skills());
+            .apply(SkillsEvent::CancelEdit, &self.user_entries());
         cx.notify();
     }
 
@@ -1206,10 +1294,10 @@ impl SkillsPage {
     pub fn commit_new_file(&mut self, raw: &str, window: &mut Window, cx: &mut Context<Self>) {
         match validate_rel_path(raw) {
             Ok(path) => {
-                self.state = self
-                    .state
-                    .clone()
-                    .apply(SkillsEvent::CommitNewFile(path.clone()), &catalog::skills());
+                self.state = self.state.clone().apply(
+                    SkillsEvent::CommitNewFile(path.clone()),
+                    &self.user_entries(),
+                );
                 window.push_notification(
                     Notification::success(format!("已新建文件 {}", path.display())),
                     cx,
@@ -1233,26 +1321,45 @@ impl SkillsPage {
         );
     }
 
-    fn open_delete_dialog(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_delete_dialog(&mut self, name: &str, _window: &mut Window, cx: &mut Context<Self>) {
         if self.state.busy {
             return;
         }
-        let home = catalog::forge_home();
-        let scan = catalog::scan_delete_targets(
-            CapabilityKind::Skill,
-            name,
-            &home,
-            &catalog::user_root(),
-            &self.projects,
-        );
         self.state = self
             .state
             .clone()
             .apply(SkillsEvent::BeginDelete(name.to_string()), &[]);
-        self.state.delete_scan = Some(scan);
+        self.state.delete_scan = None;
         self.state.delete_failures = Vec::new();
         cx.notify();
-        self.show_delete_dialog(window, cx);
+        // 级联落点扫描进后台 Task，完成后回 UI 线程开对话框（读走后台 Task 纪律）。
+        let home = catalog::forge_home();
+        let user_root = catalog::user_root();
+        let projects = self.projects.clone();
+        let name = name.to_string();
+        cx.spawn(async move |page, cx| {
+            let pick = name.clone();
+            let scan = cx
+                .background_spawn(async move {
+                    catalog::scan_delete_targets(
+                        CapabilityKind::Skill,
+                        &name,
+                        &home,
+                        &user_root,
+                        &projects,
+                    )
+                })
+                .await;
+            let _ = page.update_in(cx, |page, window, cx| {
+                if page.state.delete_pick.as_deref() != Some(&pick) {
+                    return;
+                }
+                page.state.delete_scan = Some(scan);
+                cx.notify();
+                page.show_delete_dialog(window, cx);
+            });
+        })
+        .detach();
     }
 
     #[expect(
@@ -1779,7 +1886,7 @@ impl SkillsPage {
         self.state = self
             .state
             .clone()
-            .apply(SkillsEvent::SetBusy(true), &catalog::skills());
+            .apply(SkillsEvent::SetBusy(true), &self.user_entries());
         if let Some(dialog) = &self.import_dialog {
             dialog.update(cx, |dialog, cx| dialog.set_busy(true, cx));
         }
@@ -1795,7 +1902,7 @@ impl SkillsPage {
                 page.state = page
                     .state
                     .clone()
-                    .apply(SkillsEvent::SetBusy(false), &catalog::skills());
+                    .apply(SkillsEvent::SetBusy(false), &page.user_entries());
                 let Some(dialog) = dialog else {
                     return;
                 };
@@ -1852,10 +1959,12 @@ impl SkillsPage {
                             .clone()
                             .apply(SkillsEvent::SetBusy(false), &page.scan_entries());
                         page.push_install_toasts(&name, uninstall, &target, &outcomes, window, cx);
+                        page.reload_scan(cx);
                     }
                     WriteOutcome::Saved { .. } => {
                         page.state = page.state.clone().apply(SkillsEvent::Save, &[]);
                         window.push_notification(Notification::success(saved_message()), cx);
+                        page.reload_scan(cx);
                     }
                     WriteOutcome::SaveFailed { name: _, reason } => {
                         page.state = page
@@ -1874,6 +1983,7 @@ impl SkillsPage {
                             SkillsEvent::ToggleEnabled { name, enabled },
                             &page.scan_entries(),
                         );
+                        page.reload_scan(cx);
                     }
                     WriteOutcome::ToggleFailed { reason } => {
                         window.push_notification(Notification::error(reason), cx);
@@ -1970,7 +2080,7 @@ impl SkillsPage {
             page.state = page
                 .state
                 .clone()
-                .apply(SkillsEvent::MoveNotePanel { dx, dy }, &catalog::skills());
+                .apply(SkillsEvent::MoveNotePanel { dx, dy }, &page.user_entries());
             page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));
             page.panel_moved += dx.abs() + dy.abs();
             cx.notify();
@@ -2104,7 +2214,7 @@ impl SkillsPage {
                 page.state = page
                     .state
                     .clone()
-                    .apply(SkillsEvent::ToggleNotePanel, &catalog::skills());
+                    .apply(SkillsEvent::ToggleNotePanel, &page.user_entries());
             }
             cx.notify();
         })
@@ -2181,7 +2291,7 @@ impl SkillsPage {
             page.state = page
                 .state
                 .clone()
-                .apply(SkillsEvent::MoveNotePanel { dx, dy }, &catalog::skills());
+                .apply(SkillsEvent::MoveNotePanel { dx, dy }, &page.user_entries());
             page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));
             page.panel_moved += dx.abs() + dy.abs();
             cx.notify();
@@ -2247,7 +2357,7 @@ impl SkillsPage {
                     page.state = page
                         .state
                         .clone()
-                        .apply(SkillsEvent::SetView(view_of(*index)), &catalog::skills());
+                        .apply(SkillsEvent::SetView(view_of(*index)), &page.user_entries());
                     cx.notify();
                 }),
             ))
@@ -2848,6 +2958,7 @@ impl Render for SkillsPage {
             .min_w_0()
             .bg(theme.background)
             .child(header)
+            .children(self.scan_failed_banner(cx))
             .child(
                 div()
                     .relative()
@@ -4011,6 +4122,7 @@ mod tests {
             },
             |page| FullPageProbe { page: page.clone() },
         );
+        cx.run_until_parked();
         assert!(
             !toolbar_contains(window, "skill-toolbar-dir", cx),
             "非 Agent 渲染视图不得出现目标目录提示"

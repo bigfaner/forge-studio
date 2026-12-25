@@ -1,0 +1,43 @@
+id: forge-ui-no-disk-scan-in-render
+language: Rust
+severity: error
+files:
+  - "crates/forge-ui/src/**/*.rs"
+message: "forge-ui 禁止在渲染与事件路径同步扫描读盘（catalog::rescan / scan_delete_targets 出现在 render 或事件闭包内）"
+note: |
+  修复：读走后台 Task——页面装配期与写径完成后经 cx.spawn + background_spawn 调
+  catalog::scan_two_level（单 kind 两级扫描）把快照存入页状态，render 与事件处理器
+  只读内存快照；读失败渲染「读取失败，请重试」兜底态。删除对话框的落点级联扫描
+  （scan_delete_targets）只允许出现在 cx.spawn 后台闭包内，完成后回 UI 线程开对话框。
+  本规则拦：① catalog::rescan 全限定调用（forge-ui src 内零合法点，扫描入口收敛到
+  catalog.rs 的 scan_two_level / rescan）；② scan_delete_targets 出现在 fn render
+  或 impl Render for 块内（render 内联的 listener 闭包在 fn render 体内，同被拦截）。
+  已知漏报面（review 兜底）：render_list / render_detail 等 render 辅助函数内的
+  scan_delete_targets、事件处理器方法体内对 scan_delete_targets 的同步调用、
+  alias use 引入后的短名调用，AST 无法判型，靠 review 收口。
+rule:
+  any:
+    # ① catalog::rescan 全限定调用：forge-ui src 内零合法点（扫描入口收敛到 catalog.rs）
+    - kind: call_expression
+      has:
+        field: function
+        kind: scoped_identifier
+        regex: '(?:^|::)rescan$'
+    # ② scan_delete_targets 不得出现在 fn render 或 impl Render 块内
+    - all:
+        - kind: call_expression
+          has:
+            field: function
+            kind: scoped_identifier
+            regex: '(?:^|::)scan_delete_targets$'
+        - any:
+            - inside:
+                stopBy: end
+                kind: function_item
+                has:
+                  field: name
+                  kind: identifier
+                  regex: '^render$'
+            - inside:
+                stopBy: end
+                pattern: 'impl Render for $$$T { $$$BODY }'

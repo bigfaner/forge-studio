@@ -40,15 +40,63 @@ pub fn digest_prefix(digest: Option<&str>) -> String {
 #[must_use]
 pub fn rescan(forge_home: &Path, scope: Scope, scope_root: &Path) -> Scan {
     Scan {
-        skills: merge(SKILLS, CapabilityKind::Skill, forge_home, scope, scope_root),
-        experts: merge(
-            EXPERTS,
+        skills: scan_kind(CapabilityKind::Skill, SKILLS, forge_home, scope, scope_root),
+        experts: scan_kind(
             CapabilityKind::Expert,
+            EXPERTS,
             forge_home,
             scope,
             scope_root,
         ),
     }
+}
+
+/// 单能力域两级扫描快照：装配期后台 Task 一次算好存入页状态，
+/// render 与事件处理器只读内存，不再触发读盘。
+#[derive(Clone, Debug, Default)]
+pub struct TwoLevelEntries {
+    pub user: Vec<Entry>,
+    pub project: Option<Vec<Entry>>,
+}
+
+/// 页面扫描快照三态：Loading 渲染空列表；Failed 渲染「读取失败，请重试」
+/// 兜底态——空数据与读失败必须可区分，不得 `.ok()` 后落空态。
+#[derive(Clone, Debug)]
+pub enum TwoLevelSnapshot {
+    Loading,
+    Failed(String),
+    Ready(TwoLevelEntries),
+}
+
+/// 单能力域的用户级 + 项目级一次扫描；只允许装配期与写径回流的后台 Task
+/// 调用，不得出现在 render 或事件闭包内（lints 规则 forge-ui-no-disk-scan-in-render）。
+pub fn scan_two_level(
+    kind: CapabilityKind,
+    project_root: Option<&Path>,
+) -> Result<TwoLevelEntries, String> {
+    let home = forge_home();
+    let user_root = user_root();
+    let list = kind_list(kind);
+    let user = scan_kind(kind, list, &home, Scope::User, &user_root);
+    let project = project_root.map(|root| scan_kind(kind, list, &home, Scope::Project, root));
+    Ok(TwoLevelEntries { user, project })
+}
+
+fn kind_list(kind: CapabilityKind) -> &'static [(&'static str, &'static str)] {
+    match kind {
+        CapabilityKind::Skill => SKILLS,
+        CapabilityKind::Expert => EXPERTS,
+    }
+}
+
+fn scan_kind(
+    kind: CapabilityKind,
+    list: &[(&'static str, &'static str)],
+    forge_home: &Path,
+    scope: Scope,
+    scope_root: &Path,
+) -> Vec<Entry> {
+    merge(list, kind, forge_home, scope, scope_root)
 }
 
 /// 一个口径下某条目在某 Agent 的界面侧合并状态（不改内核 EntryStatus）。
