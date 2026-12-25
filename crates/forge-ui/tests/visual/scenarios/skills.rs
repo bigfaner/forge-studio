@@ -23,8 +23,7 @@ use forge_ui::{Studio, common::widgets};
 use gpui_kit::test::TestWindowExt as _;
 
 use gpui_kit::{
-    App, ElementId, Modifiers, MouseMoveEvent, Pixels, Point, ScrollDelta, ScrollEvent,
-    SharedString, Size, Window, point, px,
+    App, ElementId, Pixels, Point, SharedString, Size, Window, point, px,
 };
 
 use crate::harness::{
@@ -749,22 +748,12 @@ fn select_pick_project_b(describe: &'static str) -> Vec<Step> {
                     let Some((_, first)) = rows.first() else {
                         break;
                     };
-                    crate::harness::dispatch(
+                    // 滚轮路由要求悬停先落帧（harness::scroll 内部保证）：
+                    // 弹层行过绘窗口外目标行不可点，靠滚轮把目标行滚入视口。
+                    crate::harness::scroll(
                         window,
-                        MouseMoveEvent {
-                            position: first.center(),
-                            modifiers: Modifiers::default(),
-                            pressed_button: None,
-                        },
-                        cx,
-                    );
-                    crate::harness::dispatch(
-                        window,
-                        ScrollEvent {
-                            position: first.center(),
-                            delta: ScrollDelta::Pixels(point(px(0.), px(240.))),
-                            ..Default::default()
-                        },
+                        &Anchor::At(first.center()),
+                        point(px(0.), px(240.)),
                         cx,
                     );
                 }

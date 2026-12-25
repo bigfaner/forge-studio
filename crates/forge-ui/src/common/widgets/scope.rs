@@ -176,18 +176,13 @@ pub fn project_option_labels(projects: &[ProjectRow]) -> Vec<String> {
         .collect()
 }
 
-/// 安装对话框项目下拉（gpui-kit Select 薄包装）：菜单默认 20rem 高只容 ~12 行，
-/// 项目清单超出行数时目标行落在过绘视口外不可点——放宽到 34rem 容常规清单全量。
+/// 安装对话框项目下拉（gpui-kit Select 薄包装）。
 #[must_use]
 pub fn project_select(
     state: &Entity<ProjectSelectState>,
     id: &'static str,
 ) -> impl IntoElement + use<> {
-    Select::new(state)
-        .id(id)
-        .menu_max_h(px(680.))
-        .small()
-        .w_full()
+    Select::new(state).id(id).small().w_full()
 }
 
 /// 落点路径列表：Agent 名 pill + 等宽逐行路径，边框行形态与删除对话框落点行同款；
