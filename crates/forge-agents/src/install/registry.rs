@@ -121,6 +121,7 @@ mod tests {
             if let Some(message) = &self.fail_message {
                 return Err(RunError {
                     message: message.clone(),
+                    timed_out: false,
                 });
             }
             Ok(RunOutput {

@@ -21,6 +21,7 @@ pub struct RunOutput {
 #[error("命令执行失败：{message}")]
 pub struct RunError {
     pub message: String,
+    pub timed_out: bool,
 }
 
 pub trait EnvProbe: Send + Sync {
@@ -44,6 +45,7 @@ pub trait CommandRunner: Send + Sync {
         if spec.timeout.is_some() || !spec.env_overrides.is_empty() {
             return Err(RunError {
                 message: "run_spec 不支持超时或环境覆写".to_owned(),
+                timed_out: false,
             });
         }
         self.run(spec.program, spec.args, spec.cwd)
@@ -57,6 +59,7 @@ pub fn spawn_and_collect(
     let Some(timeout) = timeout else {
         return Ok(collect_output(&command.output().map_err(|e| RunError {
             message: e.to_string(),
+            timed_out: false,
         })?));
     };
     let mut child = command
@@ -65,6 +68,7 @@ pub fn spawn_and_collect(
         .spawn()
         .map_err(|e| RunError {
             message: e.to_string(),
+            timed_out: false,
         })?;
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
@@ -88,6 +92,7 @@ pub fn spawn_and_collect(
                 let _ = stderr_reader.join();
                 return Err(RunError {
                     message: e.to_string(),
+                    timed_out: false,
                 });
             }
         }
@@ -97,6 +102,7 @@ pub fn spawn_and_collect(
             let stderr = join_reader(stderr_reader);
             return Err(RunError {
                 message: format!("子进程超时被终止：{}", summarize(&stderr)),
+                timed_out: true,
             });
         }
         thread::sleep(Duration::from_millis(5));

@@ -31,8 +31,8 @@ use gpui_kit::{
 };
 
 use crate::harness::{
-    Anchor, Expect, MIN_NON_CANVAS_RATIO, Scenario, Step, element_pixel_rect, hex_rgb, id,
-    non_canvas_ratio, sample_when, settle_when,
+    Anchor, Expect, MIN_NON_CANVAS_RATIO, Scenario, Step, click as click_at, element_pixel_rect,
+    hex_rgb, id, non_canvas_ratio, sample_when, settle_when,
 };
 pub(super) fn select_skill(name: &'static str) -> Step {
     Step::Act {
@@ -52,6 +52,25 @@ pub(super) const STUDIO_SIZE: Size<Pixels> = Size {
     width: px(1180.),
     height: px(820.),
 };
+
+/// 提交详情弹窗走查项目行：单一 project_key 行（清空后重插），forge_dir 与
+/// worktree_dir 指向场景临时仓——提交读取按行解析工作区根与台账 worktree 列。
+pub(super) fn seed_commit_dialog_project(forge_root: &Path, forge_dir: &Path, worktree_dir: &Path) {
+    let conn = open_forge_db(forge_root, &ArchiveClock).expect("种子开库");
+    let guard = conn.lock().expect("连接锁");
+    guard
+        .execute("DELETE FROM project_projects WHERE project_key = ''", [])
+        .expect("清空走查项目行");
+    let forge_dir_text = forge_dir.to_string_lossy().into_owned();
+    let worktree_text = worktree_dir.to_string_lossy().into_owned();
+    guard
+        .execute(
+            "INSERT INTO project_projects (id, project_key, title, forge_dir, forge_dir_external, worktree_dir, archived, created_at, updated_at)
+             VALUES ('p-commit-dialog', '', '提交详情弹窗走查项目', ?1, 0, ?2, 0, '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
+            [forge_dir_text.as_str(), worktree_text.as_str()],
+        )
+        .expect("预置提交详情弹窗走查项目行");
+}
 
 pub(super) fn page_of(studio: &Studio, page: PageId) -> gpui_kit::AnyView {
     studio
@@ -288,6 +307,27 @@ pub(super) fn reload_studio() -> Step {
     }
 }
 
+pub(super) fn open_project_popover() -> Vec<Step> {
+    vec![
+        click("项目切换入口", id("proj-switch")),
+        settle_when("项目弹层打开", |_, window, _| {
+            window
+                .try_find(ElementId::from("proj-pop-content"))
+                .is_some_and(|snapshot| snapshot.visible())
+        }),
+    ]
+}
+
+pub(super) fn select_project_steps(row_id: &'static str, key: &'static str) -> Vec<Step> {
+    let mut steps = open_project_popover();
+    steps.push(click("切换到夹具项目", id(row_id)));
+    steps.push(settle_when(
+        "项目已选中且弹层关闭",
+        move |studio, _, _| studio.project_key() == Some(key),
+    ));
+    steps
+}
+
 pub(super) fn settle_projects_loaded() -> Step {
     settle_when("项目清单收敛（非空）", |studio, _, _| {
         !studio.projects().is_empty()
@@ -298,6 +338,22 @@ pub(super) fn expect_nav(collapsed: bool) -> Expect {
     Box::new(move |studio: &Studio, _: &Window, _: &App| {
         assert_eq!(studio.nav_collapsed(), collapsed);
     })
+}
+
+pub(super) fn expect_crumbs(labels: &[&str], clickables: &[bool]) -> Step {
+    let labels: Vec<String> = labels.iter().map(|label| (*label).to_owned()).collect();
+    let clickables: Vec<bool> = clickables.to_vec();
+    Step::ExpectState(Box::new(move |studio, _, _| {
+        let items = forge_ui::common::crumbs::crumbs(&forge_ui::shell::crumb_nodes(
+            studio.nav_stack(),
+            studio.current_page(),
+            |id: &str| studio.milestone_crumb_labels().get(id).cloned(),
+        ));
+        let actual_labels: Vec<String> = items.iter().map(|crumb| crumb.label.clone()).collect();
+        let actual_clickables: Vec<bool> = items.iter().map(|crumb| crumb.clickable).collect();
+        assert_eq!(actual_labels, labels, "面包屑各级应在场");
+        assert_eq!(actual_clickables, clickables, "末级不可点，非末级可点");
+    }))
 }
 
 pub(super) fn expect_sidebar(width: f32, collapsed: bool) -> Expect {
@@ -533,6 +589,32 @@ pub(super) fn select_open(
     ]
 }
 
+/// 弹层打开收敛：行渲染在触发器正下方且横向重叠，排除其他页面列表行的假满足。
+pub(super) fn popup_rows_below_trigger(trigger_id: &'static str) -> impl Fn(&Window) -> bool {
+    move |window: &Window| {
+        let Some(trigger) = window.try_find(ElementId::from(trigger_id)) else {
+            return false;
+        };
+        let bounds = trigger.bounds();
+        let (top, left, right) = (bounds.bottom(), bounds.left(), bounds.right());
+        gpui_kit::base::test_support::snapshots(window)
+            .into_iter()
+            .any(|snapshot| {
+                snapshot.visible()
+                    && snapshot
+                        .role()
+                        .is_some_and(|role| format!("{role:?}") == "ListItem")
+                    && {
+                        let row = snapshot.bounds();
+                        row.top() >= top - px(8.)
+                            && row.top() <= top + px(64.)
+                            && row.right() > left
+                            && row.left() < right
+                    }
+            })
+    }
+}
+
 pub(super) fn select_type(
     query: &'static str,
     describe: &'static str,
@@ -551,6 +633,79 @@ pub(super) fn select_pick(
     vec![
         Step::Keystrokes { text: "down" },
         Step::Keystrokes { text: "enter" },
+        settle_when(describe, move |studio, _, cx| settled(studio, cx)),
+    ]
+}
+
+pub(super) fn select_pick_other(
+    exclude_label_contains: &'static str,
+    describe: &'static str,
+    settled: impl Fn(&Studio, &App) -> bool + 'static,
+) -> Vec<Step> {
+    vec![
+        Step::Act {
+            describe: "在弹层渲染行中锚定非当前项目并点击",
+            action: Box::new(move |_, window, cx| {
+                let rendered_rows = |window: &Window| {
+                    gpui_kit::base::test_support::snapshots(window)
+                        .into_iter()
+                        .filter(|snapshot| {
+                            snapshot.visible()
+                                && snapshot
+                                    .role()
+                                    .is_some_and(|role| format!("{role:?}") == "ListItem")
+                        })
+                        .map(|snapshot| {
+                            (
+                                snapshot.label().unwrap_or_default().to_owned(),
+                                snapshot.bounds(),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                };
+                for _ in 0..5 {
+                    let rows = rendered_rows(window);
+                    if let Some((_, bounds)) = rows
+                        .iter()
+                        .find(|(label, _)| !label.contains(exclude_label_contains))
+                    {
+                        click_at(window, &Anchor::At(bounds.center()), cx);
+                        return;
+                    }
+                    let Some((_, first)) = rows.first() else {
+                        break;
+                    };
+                    // 目标行未渲染：指针落到弹层行上（滚轮按悬停位置路由），滚一屏再找
+
+                    window.dispatch_event(
+                        MouseMoveEvent {
+                            position: first.center(),
+                            modifiers: Modifiers::default(),
+                            pressed_button: None,
+                        }
+                        .to_platform_input(),
+                        cx,
+                    );
+                    window.dispatch_event(
+                        ScrollEvent {
+                            position: first.center(),
+                            delta: ScrollDelta::Pixels(point(px(0.), px(240.))),
+                            ..Default::default()
+                        }
+                        .to_platform_input(),
+                        cx,
+                    );
+                    crate::harness::frame(window, cx);
+                }
+                panic!(
+                    "{describe}: 弹层渲染行无非当前项目可选，最终渲染行 {:?}",
+                    rendered_rows(window)
+                        .iter()
+                        .map(|(label, _)| label.as_str())
+                        .collect::<Vec<_>>()
+                );
+            }),
+        },
         settle_when(describe, move |studio, _, cx| settled(studio, cx)),
     ]
 }
@@ -735,4 +890,191 @@ pub(super) fn expect_hgap_at_least(a: &'static str, b: &'static str, min_gap: f3
             "{a} 与 {b} 水平间隙应 ≥ {min_gap}px，实测 {gap:?}"
         );
     })
+}
+
+/// 独立 Spec 列表展开：懒播种夹具先按需重读左树，锚行在场再点「展开更多」。
+pub(super) fn expand_standalone_zone(converge: &'static str) -> Vec<Step> {
+    vec![
+        Step::Act {
+            describe: "壳层左树重读内核（夹具懒播种后重读）",
+            action: Box::new(|studio, _, cx| {
+                studio.update(cx, Studio::reload_tree);
+            }),
+        },
+        settle_when(
+            "左树重读收敛（夹具锚行在场）",
+            move |_, window, _| window.try_find(ElementId::from(converge)).is_some(),
+        ),
+        Step::Act {
+            describe: "独立 Spec 列表展开更多（夹具超出默认窗口时）",
+            action: Box::new(|_, window, cx| {
+                if window
+                    .try_find(ElementId::from("tree-more-standalone"))
+                    .is_some()
+                {
+                    click_at(
+                        window,
+                        &Anchor::By(ElementId::from("tree-more-standalone")),
+                        cx,
+                    );
+                }
+            }),
+        },
+    ]
+}
+
+/// 点三段开关第 `index` 段：外层 div 与 TabBar 同名 "scope-bar" 致 `within`
+/// 歧义，改经 find_all(Integer) 按路径筛段锚、取 bounds 中心点击。
+pub(super) fn click_scope_segment(describe: &'static str, index: usize) -> Step {
+    Step::Act {
+        describe,
+        action: Box::new(move |_, window, cx| {
+            let tab = window
+                .find_all(ElementId::Integer(index as u64))
+                .into_iter()
+                .find(|el| {
+                    el.path()
+                        .iter()
+                        .any(|id| id.to_string().contains("scope-bar"))
+                })
+                .unwrap_or_else(|| panic!("三段开关第 {index} 段应在场"));
+            click_at(window, &Anchor::At(tab.bounds().center()), cx);
+        }),
+    }
+}
+
+/// 简单入口场景的前置：展开独立 Spec 区 + 目标行收敛。
+pub(super) fn expand_standalone_specs(spec_row: &'static str) -> Vec<Step> {
+    let mut steps = expand_standalone_zone(spec_row);
+    steps.push(settle_when(
+        "展开后目标独立 Spec 行在场",
+        move |_, window, _| {
+            window
+                .try_find(ElementId::from(spec_row))
+                .is_some_and(|element| element.visible())
+        },
+    ));
+    steps
+}
+
+// ===== toast 观察面（ui-usage §5）：toast 文案无走查层观察缝，在场、条数与
+// bounds 走元素断言，逐字文案以同帧截图目视取证。
+
+pub(super) fn visible_toasts(window: &Window) -> Vec<gpui_kit::Bounds<Pixels>> {
+    window
+        .find_all(ElementId::from("notification"))
+        .into_iter()
+        .filter(gpui_kit::test::ElementSnapshot::visible)
+        .map(|el| el.bounds())
+        .collect()
+}
+
+pub(super) fn settle_toasts(describe: &'static str, at_least: usize) -> Step {
+    settle_when(describe, move |_, window, _| {
+        visible_toasts(window).len() >= at_least
+    })
+}
+
+/// toast 入场/堆叠动画收敛：可见 toast 的 bounds 连续两次采样不变后再做几何断言。
+pub(super) fn settle_toasts_placed(describe: &'static str) -> Step {
+    let last = std::cell::RefCell::new(None);
+    settle_when(describe, move |_, window, _| {
+        let bounds = visible_toasts(window);
+        let mut seen = last.borrow_mut();
+        let stable = *seen == Some(bounds.clone());
+        *seen = Some(bounds);
+        stable
+    })
+}
+
+/// 悬停展开 sonner 折叠栈：「堆叠互不遮挡」的几何断言在展开态上做。
+pub(super) fn hover_toast_stack(describe: &'static str) -> Step {
+    Step::Act {
+        describe,
+        action: Box::new(move |_, window, cx| {
+            let bounds = visible_toasts(window)
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| panic!("{describe}: toast 应在场"));
+            window.dispatch_event(
+                MouseMoveEvent {
+                    position: bounds.center(),
+                    modifiers: Modifiers::default(),
+                    pressed_button: None,
+                }
+                .to_platform_input(),
+                cx,
+            );
+        }),
+    }
+}
+
+pub(super) fn expect_toast_count(describe: &'static str, expected: usize) -> Step {
+    Step::ExpectState(Box::new(move |_: &Studio, window: &Window, _: &App| {
+        assert_eq!(
+            visible_toasts(window).len(),
+            expected,
+            "{describe}: 可见 toast 条数应为 {expected}"
+        );
+    }))
+}
+
+pub(super) fn expect_toasts_disjoint(describe: &'static str) -> Step {
+    Step::ExpectState(Box::new(move |_: &Studio, window: &Window, _: &App| {
+        let bounds = visible_toasts(window);
+        for (ix, a) in bounds.iter().enumerate() {
+            for b in bounds.iter().skip(ix + 1) {
+                let overlap_x = (a.origin.x + a.size.width).min(b.origin.x + b.size.width)
+                    - a.origin.x.max(b.origin.x);
+                let overlap_y = (a.origin.y + a.size.height).min(b.origin.y + b.size.height)
+                    - a.origin.y.max(b.origin.y);
+                assert!(
+                    overlap_x <= px(0.) || overlap_y <= px(0.),
+                    "{describe}: 第 {ix} 条与相邻 toast bounds 相交（{a:?} 与 {b:?}）"
+                );
+            }
+        }
+    }))
+}
+
+pub(super) fn click_toast(index: usize, describe: &'static str) -> Step {
+    Step::Act {
+        describe,
+        action: Box::new(move |_, window, cx| {
+            let bounds = visible_toasts(window)
+                .into_iter()
+                .nth(index)
+                .unwrap_or_else(|| panic!("{describe}: 第 {index} 条 toast 应在场"));
+            click_at(window, &Anchor::At(bounds.center()), cx);
+        }),
+    }
+}
+
+/// 弹窗入场收敛（find_last 口径）：前一实例退场动画期间同名 id 双实例并存，
+/// `find` 会歧义 panic，改取最后一个可见匹配判稳。
+pub(super) fn settle_dialog_stable(describe: &'static str, element: &'static str) -> Step {
+    let last = std::cell::RefCell::new(None);
+    settle_when(describe, move |_, window, _| {
+        let bounds = find_last(window, element);
+        let mut seen = last.borrow_mut();
+        let stable = bounds.is_some() && *seen == bounds;
+        *seen = bounds;
+        stable
+    })
+}
+pub(super) fn expect_no_report_line(report_id: &'static str, describe: &'static str) -> Step {
+    Step::ExpectState(Box::new(move |_: &Studio, window: &Window, _: &App| {
+        assert!(
+            window.try_find(ElementId::from(report_id)).is_none(),
+            "{describe}: 旧报告区 {report_id} 应已移除"
+        );
+        assert!(
+            window
+                .try_find(ElementId::from(SharedString::from(format!(
+                    "{report_id}-0"
+                ))))
+                .is_none(),
+            "{describe}: 旧报告行 {report_id}-0 应已移除"
+        );
+    }))
 }

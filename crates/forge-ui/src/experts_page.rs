@@ -1,10 +1,10 @@
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::Utc;
-use forge_agents::capabilities::{self, CapabilityKind};
+use forge_agents::capabilities::{self, CapabilityKind, EntryStatus};
 use forge_agents::install::{AssetEnv, ExpertRef, install_expert};
-use forge_agents::{AGENTS, EXPERTS, Scope, ViewStatus, agents_dir};
+use forge_agents::{AGENTS, Agent, EXPERTS, Scope, ViewStatus};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -17,16 +17,15 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, InteractiveElement as _,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
-    Render, SharedString, Styled, Subscription, TestSupportExt as _, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FontWeight,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement as _, Render, SharedString, Styled, Subscription,
+    TestSupportExt as _, Window, div, px,
 };
 
-use crate::catalog::{self, Entry};
-use crate::common::widgets::{self, ReportLine};
-use crate::pages::{NavEvent, PageSeed};
-use crate::skills_page::{default_install_selection, installed_agents, pending_uninstall_agents};
-use crate::skills_page::{draft_template, valid_draft_name, with_frontmatter_name};
+use crate::catalog::{self, Entry, MergedStatus};
+use crate::common::widgets::{self, ProjectSelectState, ScopeChoice};
+use crate::pages::{NavEvent, PageId, PageSeed, ScopeEvent, ViewScope};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExpertView {
@@ -70,7 +69,8 @@ pub struct ExpertsState {
     pub edit: Option<ExpertDraft>,
     pub install_pick: Option<InstallPick>,
     pub delete_pick: Option<String>,
-    pub reports: Vec<ReportLine>,
+    pub delete_scan: Option<catalog::DeleteScan>,
+    pub delete_failures: Vec<catalog::UninstallFailure>,
     pub busy: bool,
     pub save_error: Option<String>,
 }
@@ -87,7 +87,7 @@ impl ExpertDraft {
     pub fn new_draft(name: &str) -> Self {
         Self {
             name: name.to_string(),
-            source: draft_template(name),
+            source: catalog::draft_template(name),
             is_new: true,
         }
     }
@@ -104,6 +104,24 @@ pub struct InstallPick {
     pub name: String,
     pub mode: PickMode,
     pub selected: BTreeSet<usize>,
+    pub target: catalog::InstallTargetPick,
+}
+
+/// 写径落点（对话框所选）：写径 `AssetEnv` 与 toast 文案共用同一份取数。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WriteTarget {
+    pub scope: Scope,
+    pub root: PathBuf,
+    pub project_name: Option<String>,
+    pub project_key: Option<String>,
+}
+
+/// 单个 Agent 的写径结果（toast 逐 Agent 构造的取数面）。
+#[derive(Debug)]
+pub struct AgentOutcome {
+    pub agent_ix: usize,
+    pub result: Result<(), String>,
+    pub lines: Vec<(bool, String)>,
 }
 
 fn editing_entry_matches(edit: Option<&ExpertDraft>, name: &str) -> bool {
@@ -123,18 +141,17 @@ pub enum WriteJob {
     InstallBuiltin {
         name: String,
         agents: Vec<usize>,
+        target: WriteTarget,
     },
     InstallCustom {
         name: String,
         agents: Vec<usize>,
+        target: WriteTarget,
     },
     Uninstall {
         name: String,
         agents: Vec<usize>,
-    },
-    Delete {
-        name: String,
-        agents: Vec<usize>,
+        target: WriteTarget,
     },
     Save {
         name: String,
@@ -147,13 +164,28 @@ pub enum WriteJob {
     },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub enum WriteOutcome {
-    Installed(Vec<ReportLine>),
-    Saved { name: String },
-    SaveFailed { name: String, reason: String },
-    Toggled { name: String, enabled: bool },
-    ToggleFailed { reason: String },
+    Installed {
+        name: String,
+        uninstall: bool,
+        target: WriteTarget,
+        outcomes: Vec<AgentOutcome>,
+    },
+    Saved {
+        name: String,
+    },
+    SaveFailed {
+        name: String,
+        reason: String,
+    },
+    Toggled {
+        name: String,
+        enabled: bool,
+    },
+    ToggleFailed {
+        reason: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -178,8 +210,7 @@ pub enum ExpertsEvent {
     CancelDelete,
     ConfirmDelete,
     SetBusy(bool),
-    AppendReports(Vec<ReportLine>),
-    DismissReports,
+    DeleteFailed(Vec<catalog::UninstallFailure>),
 }
 
 impl ExpertsState {
@@ -194,7 +225,8 @@ impl ExpertsState {
             edit: None,
             install_pick: None,
             delete_pick: None,
-            reports: Vec::new(),
+            delete_scan: None,
+            delete_failures: Vec::new(),
             busy: false,
             save_error: None,
         }
@@ -243,9 +275,9 @@ impl ExpertsState {
                 {
                     edit.name.clone_from(&name);
                     edit.source = if edit.source.is_empty() {
-                        draft_template(&name)
+                        catalog::draft_template(&name)
                     } else {
-                        with_frontmatter_name(&edit.source, &name)
+                        catalog::with_frontmatter_name(&edit.source, &name)
                     };
                 }
             }
@@ -271,8 +303,10 @@ impl ExpertsState {
                 state.busy = true;
             }
             ExpertsEvent::SetBusy(busy) => state.busy = busy,
-            ExpertsEvent::AppendReports(lines) => state.reports.extend(lines),
-            ExpertsEvent::DismissReports => state.reports.clear(),
+            ExpertsEvent::DeleteFailed(failures) => {
+                state.delete_failures = failures;
+                state.busy = false;
+            }
         }
         state
     }
@@ -294,6 +328,24 @@ impl ExpertsState {
     }
 }
 
+/// 当前口径落点推导：生效视图取项目级那份（项目级装了任一 Agent）、用户级
+/// 视图取用户根、项目级视图取项目根；无项目时一律用户根。
+#[must_use]
+pub fn view_scope_root(
+    view_scope: ViewScope,
+    project_root: Option<&Path>,
+    project_installed: bool,
+    user_root: &Path,
+) -> (Scope, PathBuf) {
+    let project_fallback = |root: &Path| (Scope::Project, root.to_path_buf());
+    match view_scope {
+        ViewScope::Project => project_root.map(project_fallback),
+        ViewScope::Effective if project_installed => project_root.map(project_fallback),
+        _ => None,
+    }
+    .unwrap_or_else(|| (Scope::User, user_root.to_path_buf()))
+}
+
 pub struct ExpertsPage {
     state: ExpertsState,
     search: Entity<InputState>,
@@ -304,9 +356,17 @@ pub struct ExpertsPage {
     panel_drag: Option<(f32, f32)>,
     panel_moved: f32,
     import_dialog: Option<Entity<widgets::ImportDialogState>>,
+    project_select: Entity<ProjectSelectState>,
+    projects: Vec<crate::project_list::ProjectRow>,
+    view_scope: ViewScope,
+    project_key: Option<String>,
+    project_name: Option<String>,
+    project_root: Option<PathBuf>,
+    studio: Option<gpui_kit::WeakEntity<crate::shell::Studio>>,
     _search_events: Subscription,
     _name_events: Subscription,
     _source_events: Subscription,
+    _project_events: Subscription,
 }
 
 impl std::fmt::Debug for ExpertsPage {
@@ -318,15 +378,37 @@ impl std::fmt::Debug for ExpertsPage {
 }
 
 impl EventEmitter<NavEvent> for ExpertsPage {}
+impl EventEmitter<ScopeEvent> for ExpertsPage {}
 
 impl EventEmitter<crate::shell_counts::ShellStatus> for ExpertsPage {}
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "页面装配：输入实体、订阅与初始状态的声明逐一展开，拆分反而散落上下文"
+)]
 pub fn build<W: 'static>(
     window: &mut Window,
     cx: &mut Context<W>,
     seed: &PageSeed,
 ) -> Entity<ExpertsPage> {
-    let entries = catalog::experts();
+    let home = catalog::forge_home();
+    let user_root = catalog::user_root();
+    let user = catalog::rescan(&home, Scope::User, &user_root).experts;
+    let project = seed
+        .project_root
+        .as_ref()
+        .map(|root| catalog::rescan(&home, Scope::Project, root).experts);
+    let entries = catalog::merged_entries(
+        catalog::merge_input(seed.view_scope),
+        &user,
+        project.as_deref(),
+    );
+    let studio = cx
+        .entity()
+        .into_any()
+        .downcast::<crate::shell::Studio>()
+        .ok()
+        .map(|entity| entity.downgrade());
     let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索专家…"));
     let name_input =
         cx.new(|cx| InputState::new(window, cx).placeholder("专家标识（小写字母、数字、连字符）"));
@@ -336,6 +418,41 @@ pub fn build<W: 'static>(
         state = state.apply(ExpertsEvent::Select(Some(name.clone())), &entries);
     }
     cx.new(|cx| {
+        let projects = seed.projects.clone();
+        let initial_project = projects
+            .iter()
+            .position(|row| Some(&row.key) == seed.project_key.as_ref())
+            .map(IndexPath::new);
+        let project_select = cx.new(|cx| {
+            SelectState::new(
+                widgets::project_option_labels(&projects),
+                initial_project,
+                window,
+                cx,
+            )
+        });
+        let project_events = cx.subscribe_in(
+            &project_select,
+            window,
+            |page,
+             _,
+             event: &SelectEvent<Vec<String>>,
+             _: &mut Window,
+             cx: &mut Context<ExpertsPage>| {
+                let SelectEvent::Confirm(value) = event;
+                let Some(label) = value else {
+                    return;
+                };
+                if let Some(ix) = widgets::project_option_labels(&page.projects)
+                    .iter()
+                    .position(|option| option == label)
+                    && let Some(pick) = &mut page.state.install_pick
+                {
+                    pick.target.project_key = Some(page.projects[ix].key.clone());
+                }
+                cx.notify();
+            },
+        );
         let agent_select = cx.new(|cx| {
             SelectState::new(
                 catalog::agent_display_names(),
@@ -354,7 +471,7 @@ pub fn build<W: 'static>(
                     page.state = page
                         .state
                         .clone()
-                        .apply(ExpertsEvent::Query(query), &catalog::experts());
+                        .apply(ExpertsEvent::Query(query), &page.scan_entries());
                     cx.notify();
                 }
             },
@@ -367,7 +484,7 @@ pub fn build<W: 'static>(
                     page.state = page
                         .state
                         .clone()
-                        .apply(ExpertsEvent::SetDraftName(name), &catalog::experts());
+                        .apply(ExpertsEvent::SetDraftName(name), &page.scan_entries());
                     cx.notify();
                 }
             },
@@ -380,7 +497,7 @@ pub fn build<W: 'static>(
                     page.state = page
                         .state
                         .clone()
-                        .apply(ExpertsEvent::SetDraftSource(source), &catalog::experts());
+                        .apply(ExpertsEvent::SetDraftSource(source), &page.scan_entries());
                     cx.notify();
                 }
             },
@@ -391,6 +508,13 @@ pub fn build<W: 'static>(
             name_input,
             source_area,
             agent_select,
+            project_select,
+            projects,
+            view_scope: seed.view_scope,
+            project_key: seed.project_key.clone(),
+            project_name: seed.project_name.clone(),
+            project_root: seed.project_root.clone(),
+            studio,
             panel_ctl: widgets::FloatingPanelCtl::default(),
             panel_drag: None,
             panel_moved: 0.0,
@@ -398,21 +522,9 @@ pub fn build<W: 'static>(
             _search_events: search_events,
             _name_events: name_events,
             _source_events: source_events,
+            _project_events: project_events,
         }
     })
-}
-
-fn expert_badges(root: &Path, name: &str) -> Vec<widgets::InstallBadge> {
-    AGENTS
-        .iter()
-        .map(|agent| {
-            let definition = agent.definition();
-            widgets::InstallBadge {
-                agent: definition.identity.display_name,
-                installed: catalog::expert_installed(definition, root, name),
-            }
-        })
-        .collect()
 }
 
 fn expert_source(name: &str) -> Option<&'static str> {
@@ -430,19 +542,6 @@ fn expert_render_source(name: &str, builtin: bool) -> String {
     capabilities::read_expert(&catalog::forge_home(), name).unwrap_or_default()
 }
 
-fn expert_target_file(
-    definition: &forge_agents::AgentDefinition,
-    scope: &Path,
-    name: &str,
-) -> std::path::PathBuf {
-    let dir = agents_dir(definition, Scope::User, scope);
-    let file = &definition.install.expert_file;
-    file.nested_file.map_or_else(
-        || dir.join(format!("{name}.{}", file.extension)),
-        |nested| dir.join(name).join(nested),
-    )
-}
-
 fn expert_agent_render_parts(
     view: &forge_agents::ExpertView,
 ) -> (Option<String>, Vec<(String, String)>) {
@@ -453,6 +552,36 @@ fn expert_agent_render_parts(
     };
     (None, vec![(path, artifact)])
 }
+
+/// 徽标状态：合并状态映射为 mini badge / 「用户级」徽标。
+fn scope_status_badges(cx: &App, merged: &[MergedStatus]) -> AnyElement {
+    let agents = catalog::agent_display_names();
+    let badges: Vec<AnyElement> = agents
+        .iter()
+        .zip(merged.iter())
+        .map(|(agent, status)| match status {
+            MergedStatus::UserBadge => widgets::user_badge(cx),
+            MergedStatus::Level(status) => widgets::mini_badge(
+                cx,
+                badge_mini_state(*status),
+                format!(
+                    "{agent} {}",
+                    widgets::status_word(catalog::entry_status(*status))
+                ),
+            ),
+        })
+        .collect();
+    h_flex().gap_1().children(badges).into_any_element()
+}
+
+fn badge_mini_state(status: EntryStatus) -> widgets::MiniBadgeState {
+    match status {
+        EntryStatus::Installed => widgets::MiniBadgeState::Synced,
+        EntryStatus::Stale | EntryStatus::PendingUninstall => widgets::MiniBadgeState::Warn,
+        _ => widgets::MiniBadgeState::Default,
+    }
+}
+
 #[must_use]
 pub fn enabled_message(enabled: bool) -> &'static str {
     if enabled { "已启用" } else { "已禁用" }
@@ -498,7 +627,7 @@ impl ExpertsPage {
                 page.state = page
                     .state
                     .clone()
-                    .apply(ExpertsEvent::SetView(view_of(*index)), &catalog::experts());
+                    .apply(ExpertsEvent::SetView(view_of(*index)), &page.scan_entries());
                 cx.notify();
             }),
             leading,
@@ -524,7 +653,7 @@ impl ExpertsPage {
             self.state = self
                 .state
                 .clone()
-                .apply(ExpertsEvent::SetPreviewAgent(ix), &catalog::experts());
+                .apply(ExpertsEvent::SetPreviewAgent(ix), &self.scan_entries());
             cx.notify();
         }
     }
@@ -534,10 +663,93 @@ impl ExpertsPage {
         &self.state
     }
 
+    /// 当前口径的条目与逐 Agent 合并状态（用户根 + 项目根各扫一次）。
+    fn scan_view(&self) -> Vec<(Entry, Vec<MergedStatus>)> {
+        let home = catalog::forge_home();
+        let user_root = catalog::user_root();
+        let user = catalog::rescan(&home, Scope::User, &user_root).experts;
+        let project = self
+            .project_root
+            .as_ref()
+            .map(|root| catalog::rescan(&home, Scope::Project, root).experts);
+        let input = catalog::merge_input(self.view_scope);
+        user.iter()
+            .map(|entry| {
+                let project_entry = project.as_ref().and_then(|entries| {
+                    entries
+                        .iter()
+                        .find(|candidate| candidate.name == entry.name)
+                });
+                let statuses = catalog::merged_statuses(entry, project_entry, input);
+                let mut merged = entry.clone();
+                merged.statuses = statuses
+                    .iter()
+                    .map(|status| match status {
+                        MergedStatus::Level(status) => *status,
+                        MergedStatus::UserBadge => EntryStatus::Installed,
+                    })
+                    .collect();
+                (merged, statuses)
+            })
+            .collect()
+    }
+
+    fn scan_entries(&self) -> Vec<Entry> {
+        self.scan_view()
+            .into_iter()
+            .map(|(entry, _)| entry)
+            .collect()
+    }
+
+    fn project_statuses(&self, name: &str) -> Option<Vec<EntryStatus>> {
+        let root = self.project_root.as_ref()?;
+        Some(
+            catalog::rescan(&catalog::forge_home(), Scope::Project, root)
+                .experts
+                .into_iter()
+                .find(|entry| entry.name == name)
+                .map_or_else(Vec::new, |entry| entry.statuses),
+        )
+    }
+
+    fn project_row(&self, key: Option<&str>) -> Option<&crate::project_list::ProjectRow> {
+        key.and_then(|key| self.projects.iter().find(|row| row.key == key))
+    }
+
+    /// 安装对话框所选落点 → 写径目标（项目级取所选项目的 path 为项目根）。
+    fn install_write_target(&self, pick: &InstallPick) -> WriteTarget {
+        let project_row = self.project_row(pick.target.project_key.as_deref());
+        let root = match pick.target.scope {
+            Scope::User => catalog::user_root(),
+            Scope::Project => project_row
+                .map(|row| PathBuf::from(&row.path))
+                .or_else(|| self.project_root.clone())
+                .unwrap_or_else(catalog::user_root),
+        };
+        let (project_name, project_key) = match pick.target.scope {
+            Scope::User => (None, None),
+            Scope::Project => (
+                project_row.map_or(self.project_name.clone(), |row| Some(row.title.clone())),
+                Some(
+                    pick.target
+                        .project_key
+                        .clone()
+                        .unwrap_or_else(|| self.project_key.clone().unwrap_or_default()),
+                ),
+            ),
+        };
+        WriteTarget {
+            scope: pick.target.scope,
+            root,
+            project_name,
+            project_key,
+        }
+    }
+
     pub fn select(&mut self, name: &str, cx: &mut Context<Self>) {
         self.state = self.state.clone().apply(
             ExpertsEvent::Select(Some(name.to_string())),
-            &catalog::experts(),
+            &self.scan_entries(),
         );
         cx.notify();
     }
@@ -558,7 +770,7 @@ impl ExpertsPage {
         self.state = self
             .state
             .clone()
-            .apply(ExpertsEvent::BeginEdit(draft), &catalog::experts());
+            .apply(ExpertsEvent::BeginEdit(draft), &self.scan_entries());
         self.sync_edit_inputs(window, cx);
         cx.notify();
     }
@@ -571,7 +783,7 @@ impl ExpertsPage {
         self.state = self
             .state
             .clone()
-            .apply(ExpertsEvent::CancelEdit, &catalog::experts());
+            .apply(ExpertsEvent::CancelEdit, &self.scan_entries());
         cx.notify();
     }
 
@@ -599,68 +811,123 @@ impl ExpertsPage {
         );
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "删除确认对话框的落点行、文案与确认动作一体成形，拆分会散落上下文"
-    )]
     fn open_delete_dialog(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.busy {
             return;
         }
-        let Some(entry) = catalog::experts()
-            .iter()
-            .find(|entry| entry.name == name)
-            .cloned()
-        else {
+        let home = catalog::forge_home();
+        let scan = catalog::scan_delete_targets(
+            CapabilityKind::Expert,
+            name,
+            &home,
+            &catalog::user_root(),
+            &self.projects,
+        );
+        self.state = self
+            .state
+            .clone()
+            .apply(ExpertsEvent::BeginDelete(name.to_string()), &[]);
+        self.state.delete_scan = Some(scan);
+        self.state.delete_failures = Vec::new();
+        cx.notify();
+        self.show_delete_dialog(window, cx);
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "删除对话框的分组落点行、失败标记与确认动作一体成形，拆分会散落上下文"
+    )]
+    fn show_delete_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.state.delete_pick.clone() else {
             return;
         };
-        self.state = self.state.clone().apply(
-            ExpertsEvent::BeginDelete(name.to_string()),
-            &catalog::experts(),
-        );
-        cx.notify();
-        let page = cx.entity().downgrade();
-        let scope = catalog::user_root();
-        let agents = catalog::agent_display_names();
-        let installed = installed_agents(&entry);
-        let count = installed.len();
-        let label = if count > 0 {
-            format!("删除并卸载 ({count})")
+        let Some(scan) = self.state.delete_scan.clone() else {
+            return;
+        };
+        let failures = self.state.delete_failures.clone();
+        let total: usize = scan.groups.iter().map(|group| group.targets.len()).sum();
+        let label = if total > 0 {
+            format!("删除并卸载 ({total})")
         } else {
             "删除".to_string()
         };
+        let user_root = catalog::user_root();
+        let agents = catalog::agent_display_names();
         let border = cx.theme().border;
         let mono = cx.theme().mono_font_family.clone();
         let muted = cx.theme().muted_foreground;
-        let name = name.to_string();
-        let entry_name = entry.name.clone();
+        let page = cx.entity().downgrade();
+        let on_confirm = {
+            let page = page.clone();
+            move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
+                page.update(cx, ExpertsPage::confirm_delete).ok();
+            }
+        };
         window.open_dialog(cx, move |dialog, _, cx: &mut App| {
-            let rows: Vec<AnyElement> = installed
-                .iter()
-                .map(|&ix| {
-                    let definition = AGENTS[ix].definition();
-                    let path = expert_target_file(definition, &scope, &entry_name);
+            let mut rows: Vec<AnyElement> = Vec::new();
+            for group in &scan.groups {
+                let is_user_group = group.label == "用户级";
+                rows.push(
                     h_flex()
                         .flex_shrink_0()
                         .items_center()
-                        .gap_2()
-                        .px(px(10.))
-                        .py(px(6.))
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(border)
-                        .child(widgets::pill(cx, widgets::PillVariant::Default, agents[ix]))
+                        .justify_between()
                         .child(
                             div()
-                                .min_w_0()
-                                .font_family(mono.clone())
-                                .text_size(px(11.5))
-                                .text_ellipsis()
-                                .child(path.display().to_string()),
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(group.label.clone()),
                         )
-                        .into_any_element()
-                })
-                .collect();
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(muted)
+                                .child(format!("{} 条", group.targets.len())),
+                        )
+                        .into_any_element(),
+                );
+                for target in &group.targets {
+                    let path = catalog::install_target_path(
+                        CapabilityKind::Expert,
+                        target.agent_ix,
+                        target.scope,
+                        target
+                            .project
+                            .as_ref()
+                            .map_or(user_root.as_path(), |project| project.root.as_path()),
+                    );
+                    let failed = failures
+                        .iter()
+                        .find(|failure| &failure.target == target)
+                        .map(|failure| failure.reason.clone());
+                    rows.push(delete_target_row(
+                        cx,
+                        agents[target.agent_ix],
+                        &path,
+                        failed,
+                        border,
+                        mono.clone(),
+                    ));
+                }
+                let group_failures = scan
+                    .failures
+                    .iter()
+                    .filter(|failure| {
+                        failure
+                            .project
+                            .as_deref()
+                            .map_or(is_user_group, |project| project == group.label)
+                    })
+                    .map(|failure| {
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(11.5))
+                            .text_color(muted)
+                            .child(format!("扫描失败：{}", failure.reason))
+                            .into_any_element()
+                    });
+                rows.extend(group_failures);
+            }
             dialog
                 .w(px(560.))
                 .title(format!("删除「{name}」"))
@@ -669,7 +936,7 @@ impl ExpertsPage {
                         .p_4()
                         .gap_2()
                         .child(div().text_size(px(12.)).child("将删除正本（单文件专家）。"))
-                        .when(!rows.is_empty(), |block| {
+                        .when(!scan.groups.is_empty(), |block| {
                             block
                                 .child(
                                     div().text_size(px(12.)).child(
@@ -692,97 +959,219 @@ impl ExpertsPage {
                     "expert-delete-confirm",
                     label.clone(),
                     Button::danger,
-                    {
-                        let page = page.clone();
-                        let name = std::rc::Rc::new(name.clone());
-                        let installed = std::rc::Rc::new(installed.clone());
-                        move |_, _, cx| {
-                            run_confirm_delete(&page, (*name).clone(), (*installed).clone(), cx);
-                        }
-                    },
+                    on_confirm.clone(),
                 ))
                 .on_ok({
                     let page = page.clone();
-                    let name = std::rc::Rc::new(name.clone());
-                    let installed = std::rc::Rc::new(installed.clone());
                     move |_, _, cx| {
-                        run_confirm_delete(&page, (*name).clone(), (*installed).clone(), cx);
+                        page.update(cx, ExpertsPage::confirm_delete).ok();
                         true
                     }
                 })
         });
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "安装对话框的逐 Agent 复选行、禁用说明与确认动作一体成形，拆分会散落上下文"
-    )]
     fn open_install_dialog(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.busy {
             return;
         }
-        let Some(entry) = catalog::experts()
-            .iter()
-            .find(|entry| entry.name == name)
-            .cloned()
-        else {
+        let entries = self.scan_entries();
+        let Some(entry) = entries.iter().find(|entry| entry.name == name).cloned() else {
             return;
         };
-        let uninstalling = !pending_uninstall_agents(&entry).is_empty();
+        let uninstalling = !catalog::pending_uninstall_agents(&entry).is_empty();
         let mode = if uninstalling {
             PickMode::Uninstall
         } else {
             PickMode::Install
         };
         let default_selected = if uninstalling {
-            installed_agents(&entry).into_iter().collect()
+            catalog::installed_agents(&entry).into_iter().collect()
         } else {
-            default_install_selection(&entry)
+            catalog::default_install_selection(&entry)
         };
         let builtin = entry.origin == catalog::Origin::Builtin;
-        let name = name.to_string();
+        let project_installed = self
+            .project_statuses(name)
+            .is_some_and(|statuses| statuses.iter().any(catalog::level_installed));
+        let both_levels = project_installed && entry.statuses.iter().any(catalog::level_installed);
+        let uninstall_note = uninstalling && self.view_scope == ViewScope::Effective && both_levels;
+        let default_scope = catalog::default_install_scope(self.view_scope, project_installed);
         self.state.install_pick = Some(InstallPick {
-            name: name.clone(),
+            name: name.to_string(),
             mode,
             selected: default_selected,
+            target: catalog::InstallTargetPick {
+                scope: default_scope,
+                project_key: self.project_key.clone(),
+            },
         });
         cx.notify();
+        let statuses: Vec<widgets::EntryStatus> = entry
+            .statuses
+            .iter()
+            .map(|&status| catalog::entry_status(status))
+            .collect();
+        let enabled = entry.enabled || builtin || uninstalling;
+        self.show_install_dialog(
+            uninstalling,
+            builtin,
+            uninstall_note,
+            enabled,
+            statuses,
+            window,
+            cx,
+        );
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "安装/卸载对话框的落点单选、项目下拉、标题与逐 Agent 行一体成形，拆分会散落上下文"
+    )]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "对话框装配的开关与状态逐项传入，收拢成结构只会把参数换个地方堆"
+    )]
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "卸载/内置/说明句/可用四个开关语义互斥不成组"
+    )]
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "对话框闭包按渲染序装配：落点选择、项目下拉、逐 Agent 行同屏一体"
+    )]
+    fn show_install_dialog(
+        &mut self,
+        uninstalling: bool,
+        builtin: bool,
+        uninstall_note: bool,
+        enabled: bool,
+        statuses: Vec<widgets::EntryStatus>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let page = cx.entity().downgrade();
         let agents = catalog::agent_display_names();
-        let statuses: Vec<widgets::EntryStatus> =
-            entry.statuses.iter().map(|&status| status.into()).collect();
-        let enabled = entry.enabled || builtin || uninstalling;
         let border = cx.theme().border;
+        let has_project = self.project_root.is_some();
         window.open_dialog(cx, move |dialog, _, cx: &mut App| {
-            let selected_count = page.upgrade().map_or(0, |page| {
-                page.read(cx)
-                    .state
-                    .install_pick
-                    .as_ref()
-                    .map_or(0, |pick| pick.selected.len())
-            });
-            let verb = if mode == PickMode::Uninstall {
-                "执行卸载"
-            } else {
-                "立即安装"
+            let Some(pick) = page
+                .upgrade()
+                .and_then(|page| page.read(cx).state.install_pick.clone())
+            else {
+                return dialog.w(px(560.)).title("").child(v_flex());
             };
-            let label = format!("{verb} ({selected_count})");
-            let ok_id = if mode == PickMode::Uninstall {
+            let selected_count = pick.selected.len();
+            let who = if pick.selected.is_empty() {
+                "所选 Agent".to_string()
+            } else {
+                pick.selected
+                    .iter()
+                    .filter_map(|&ix| agents.get(ix).copied())
+                    .collect::<Vec<_>>()
+                    .join("、")
+            };
+            let title = if uninstalling {
+                format!("卸载「{}」", pick.name)
+            } else {
+                match pick.target.scope {
+                    Scope::Project => {
+                        let project =
+                            project_display_name(&page, pick.target.project_key.as_deref(), cx);
+                        format!("将 {} 安装到项目 {project}，供 {who} 使用", pick.name)
+                    }
+                    Scope::User => {
+                        format!("将 {} 安装到用户目录，供 {who} 在所有项目使用", pick.name)
+                    }
+                }
+            };
+            let label = if uninstalling {
+                format!("执行卸载 ({selected_count})")
+            } else {
+                format!("安装 ({selected_count})")
+            };
+            let ok_id = if uninstalling {
                 "expert-install-uninstall"
             } else {
                 "expert-install-confirm"
             };
             let mut body = v_flex().p_4().gap_2();
             if enabled {
-                body = body.child(
-                    div()
-                        .text_size(px(12.))
-                        .child(if mode == PickMode::Uninstall {
-                            "勾选要卸载的目标 Agent（用户级落点）："
-                        } else {
-                            "勾选要安装的目标 Agent（用户级全局落点）："
-                        }),
-                );
+                body = body.child(div().text_size(px(12.)).child(if uninstalling {
+                    "勾选要卸载的目标 Agent："
+                } else {
+                    "勾选要安装的目标 Agent："
+                }));
+                if uninstall_note {
+                    body = body.child(
+                        div()
+                            .text_size(px(12.))
+                            .child("卸载后，该项目将改用用户级那一份"),
+                    );
+                }
+                if !uninstalling {
+                    let scope_choice = match pick.target.scope {
+                        Scope::Project => ScopeChoice::Project,
+                        Scope::User => ScopeChoice::User,
+                    };
+                    let on_scope_change = {
+                        let page = page.clone();
+                        move |choice: ScopeChoice, _: &mut Window, cx: &mut App| {
+                            page.update(cx, |page, cx| {
+                                if let Some(pick) = &mut page.state.install_pick {
+                                    pick.target.scope = match choice {
+                                        ScopeChoice::Project => Scope::Project,
+                                        ScopeChoice::User => Scope::User,
+                                    };
+                                }
+                                cx.notify();
+                            })
+                            .ok();
+                        }
+                    };
+                    body = body.child(widgets::scope_choice_row(
+                        cx,
+                        scope_choice,
+                        has_project,
+                        on_scope_change,
+                    ));
+                    let select = (scope_choice == ScopeChoice::Project)
+                        .then(|| {
+                            page.upgrade()
+                                .map(|page| page.read(cx).project_select.clone())
+                        })
+                        .flatten();
+                    body = body.when_some(select, |body, select| {
+                        body.child(widgets::project_select(&select, "expert-project-select"))
+                    });
+                    let root = match pick.target.scope {
+                        Scope::Project => {
+                            install_project_root(&page, pick.target.project_key.as_deref(), cx)
+                        }
+                        Scope::User => catalog::user_root(),
+                    };
+                    let rows: Vec<(String, PathBuf)> = pick
+                        .selected
+                        .iter()
+                        .filter_map(|&ix| agents.get(ix).map(|&agent| (ix, agent)))
+                        .map(|(ix, agent)| {
+                            (
+                                agent.to_string(),
+                                catalog::install_target_path(
+                                    CapabilityKind::Expert,
+                                    ix,
+                                    pick.target.scope,
+                                    &root,
+                                ),
+                            )
+                        })
+                        .collect();
+                    body = body.child(widgets::target_path_rows(
+                        cx,
+                        "expert-install-targets",
+                        &rows,
+                    ));
+                }
             } else {
                 body = body.child(widgets::warning_alert(
                     "expert-install-disabled",
@@ -790,19 +1179,12 @@ impl ExpertsPage {
                 ));
             }
             for (ix, &agent) in agents.iter().enumerate() {
-                let checked = page.upgrade().and_then(|page| {
-                    page.read(cx)
-                        .state
-                        .install_pick
-                        .as_ref()
-                        .map(|pick| pick.selected.contains(&ix))
-                });
                 body = body.child(widgets::install_pick_row(
                     "expert",
                     ix,
                     agent,
                     enabled,
-                    checked.unwrap_or(false),
+                    pick.selected.contains(&ix),
                     statuses.get(ix).copied(),
                     border,
                     pick_agent_action(&page, ix),
@@ -811,14 +1193,7 @@ impl ExpertsPage {
             }
             dialog
                 .w(px(560.))
-                .title(format!(
-                    "{}「{name}」到 Agent",
-                    if mode == PickMode::Uninstall {
-                        "卸载"
-                    } else {
-                        "安装"
-                    }
-                ))
+                .title(title)
                 .child(body)
                 .footer(widgets::dialog_footer_buttons(
                     "expert-install-cancel",
@@ -853,7 +1228,7 @@ impl ExpertsPage {
         self.state = self
             .state
             .clone()
-            .apply(ExpertsEvent::PickAgents(vec![ix]), &catalog::experts());
+            .apply(ExpertsEvent::PickAgents(vec![ix]), &self.scan_entries());
         cx.notify();
     }
 
@@ -861,30 +1236,85 @@ impl ExpertsPage {
         let Some(pick) = self.state.install_pick.clone() else {
             return;
         };
+        let target = self.install_write_target(&pick);
+        let agents = pick.selected.into_iter().collect();
         let job = match pick.mode {
             PickMode::Install => {
                 if builtin {
                     WriteJob::InstallBuiltin {
                         name: pick.name,
-                        agents: pick.selected.into_iter().collect(),
+                        agents,
+                        target,
                     }
                 } else {
                     WriteJob::InstallCustom {
                         name: pick.name,
-                        agents: pick.selected.into_iter().collect(),
+                        agents,
+                        target,
                     }
                 }
             }
             PickMode::Uninstall => WriteJob::Uninstall {
                 name: pick.name,
-                agents: pick.selected.into_iter().collect(),
+                agents,
+                target,
             },
         };
         self.run_write(job, cx);
     }
 
-    fn confirm_delete(&mut self, name: String, agents: Vec<usize>, cx: &mut Context<Self>) {
-        self.run_write(WriteJob::Delete { name, agents }, cx);
+    fn confirm_delete(&mut self, cx: &mut Context<Self>) {
+        let Some(name) = self.state.delete_pick.clone() else {
+            return;
+        };
+        let Some(scan) = self.state.delete_scan.clone() else {
+            return;
+        };
+        self.state = self.state.clone().apply(ExpertsEvent::SetBusy(true), &[]);
+        cx.notify();
+        let home = catalog::forge_home();
+        let user_root = catalog::user_root();
+        let toast_name = name.clone();
+        cx.spawn(async move |page, cx| {
+            let outcome = cx
+                .background_spawn(async move {
+                    catalog::delete_cascade(&home, CapabilityKind::Expert, &name, &user_root, &scan)
+                })
+                .await;
+            let _ = page.update_in(cx, |page, window, cx| {
+                let deleted = outcome.canonical_deleted();
+                let catalog::DeleteCascadeOutcome {
+                    failures,
+                    canonical_delete_error,
+                } = outcome;
+                if deleted {
+                    page.state = page.state.clone().apply(ExpertsEvent::ConfirmDelete, &[]);
+                    page.state.busy = false;
+                    window.push_notification(
+                        Notification::success(format!("已删除专家 {toast_name}")),
+                        cx,
+                    );
+                } else if !failures.is_empty() {
+                    page.state = page
+                        .state
+                        .clone()
+                        .apply(ExpertsEvent::DeleteFailed(failures), &[]);
+                    page.show_delete_dialog(window, cx);
+                } else {
+                    page.state = page.state.clone().apply(ExpertsEvent::ConfirmDelete, &[]);
+                    page.state.busy = false;
+                    window.push_notification(
+                        Notification::error(format!(
+                            "删除专家失败：{}",
+                            canonical_delete_error.unwrap_or_default()
+                        )),
+                        cx,
+                    );
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn open_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -896,26 +1326,33 @@ impl ExpertsPage {
             id_prefix: "expert-import",
             title: "导入专家",
             hint: "专家取其中唯一的 .md 文件名",
-            preview: catalog::import::preview_adapter(),
+            preview: catalog::import::preview_adapter(CapabilityKind::Expert),
         };
         let state = widgets::ImportDialogState::new(options.clone(), window, cx);
         self.import_dialog = Some(state.clone());
         cx.notify();
         let page = cx.entity().downgrade();
-        let on_confirm: widgets::ImportConfirm = std::sync::Arc::new(move |spec, _, cx| {
-            page.update(cx, |page, cx| page.run_import(spec, cx)).ok();
-        });
+        let on_confirm: widgets::ImportConfirm =
+            std::sync::Arc::new(move |spec, overwrite, _, cx| {
+                page.update(cx, |page, cx| page.run_import(spec, overwrite, cx))
+                    .ok();
+            });
         widgets::open_import_dialog(&options, state, on_confirm, window, cx);
     }
 
-    pub fn run_import(&mut self, spec: widgets::ImportSpec, cx: &mut Context<Self>) {
+    pub fn run_import(
+        &mut self,
+        spec: widgets::ImportSpec,
+        overwrite: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.state.busy {
             return;
         }
         self.state = self
             .state
             .clone()
-            .apply(ExpertsEvent::SetBusy(true), &catalog::experts());
+            .apply(ExpertsEvent::SetBusy(true), &self.scan_entries());
         if let Some(dialog) = &self.import_dialog {
             dialog.update(cx, |dialog, cx| dialog.set_busy(true, cx));
         }
@@ -924,14 +1361,14 @@ impl ExpertsPage {
         cx.spawn(async move |page, cx| {
             let outcome = cx
                 .background_spawn(async move {
-                    catalog::import::run_blocking(CapabilityKind::Expert, &spec)
+                    catalog::import::run_blocking(CapabilityKind::Expert, &spec, overwrite)
                 })
                 .await;
             let _ = page.update_in(cx, |page, window, cx| {
                 page.state = page
                     .state
                     .clone()
-                    .apply(ExpertsEvent::SetBusy(false), &catalog::experts());
+                    .apply(ExpertsEvent::SetBusy(false), &page.scan_entries());
                 let Some(dialog) = dialog else {
                     return;
                 };
@@ -960,51 +1397,60 @@ impl ExpertsPage {
     }
 
     fn run_write(&mut self, job: WriteJob, cx: &mut Context<Self>) {
-        let event = match &job {
-            WriteJob::Delete { .. } => ExpertsEvent::ConfirmDelete,
-            _ => ExpertsEvent::ConfirmInstall,
-        };
-        self.state = self.state.clone().apply(event, &catalog::experts());
+        self.state = self
+            .state
+            .clone()
+            .apply(ExpertsEvent::ConfirmInstall, &self.scan_entries());
         cx.notify();
         Self::spawn_write(job, cx);
     }
 
     fn spawn_write(job: WriteJob, cx: &mut Context<Self>) {
         let home = catalog::forge_home();
-        let scope = catalog::user_root();
+        let user_root = catalog::user_root();
         cx.spawn(async move |page, cx| {
             let outcome = cx
-                .background_spawn(async move { perform_write(&job, &home, &scope) })
+                .background_spawn(async move { perform_write(&job, &home, &user_root) })
                 .await;
             let _ = page.update_in(cx, |page, window, cx| {
-                let mut events: Vec<ExpertsEvent> = Vec::new();
-                let mut toast = None;
                 match outcome {
-                    WriteOutcome::Installed(reports) => {
-                        events.push(ExpertsEvent::SetBusy(false));
-                        events.push(ExpertsEvent::AppendReports(reports));
+                    WriteOutcome::Installed {
+                        name,
+                        uninstall,
+                        target,
+                        outcomes,
+                    } => {
+                        page.state = page
+                            .state
+                            .clone()
+                            .apply(ExpertsEvent::SetBusy(false), &page.scan_entries());
+                        page.push_install_toasts(&name, uninstall, &target, &outcomes, window, cx);
                     }
                     WriteOutcome::Saved { .. } => {
-                        events.push(ExpertsEvent::Save);
-                        toast = Some(Notification::success(saved_message()));
+                        page.state = page.state.clone().apply(ExpertsEvent::Save, &[]);
+                        window.push_notification(Notification::success(saved_message()), cx);
                     }
-                    WriteOutcome::SaveFailed { reason, .. } => {
-                        events.push(ExpertsEvent::SaveFailed(reason.clone()));
-                        toast = Some(Notification::error(format!("保存专家失败：{reason}")));
+                    WriteOutcome::SaveFailed { name: _, reason } => {
+                        page.state = page
+                            .state
+                            .clone()
+                            .apply(ExpertsEvent::SaveFailed(reason.clone()), &[]);
+                        window.push_notification(
+                            Notification::error(format!("保存专家失败：{reason}")),
+                            cx,
+                        );
                     }
                     WriteOutcome::Toggled { name, enabled } => {
-                        toast = Some(Notification::success(enabled_message(enabled)));
-                        events.push(ExpertsEvent::ToggleEnabled { name, enabled });
+                        window
+                            .push_notification(Notification::success(enabled_message(enabled)), cx);
+                        page.state = page.state.clone().apply(
+                            ExpertsEvent::ToggleEnabled { name, enabled },
+                            &page.scan_entries(),
+                        );
                     }
                     WriteOutcome::ToggleFailed { reason } => {
-                        toast = Some(Notification::error(reason));
+                        window.push_notification(Notification::error(reason), cx);
                     }
-                }
-                for event in events {
-                    page.state = page.state.clone().apply(event, &catalog::experts());
-                }
-                if let Some(note) = toast {
-                    window.push_notification(note, cx);
                 }
                 cx.notify();
             });
@@ -1012,11 +1458,77 @@ impl ExpertsPage {
         .detach();
     }
 
-    fn panel_down_listener(
+    /// 写径回流：逐 Agent 经 window.push_notification 发 toast（挂窗口不挂页面）。
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "逐 Agent toast 的取数、文案与可点跳转按序装配在同一循环内"
+    )]
+    fn push_install_toasts(
         &mut self,
+        name: &str,
+        uninstall: bool,
+        target: &WriteTarget,
+        outcomes: &[AgentOutcome],
         window: &mut Window,
         cx: &mut Context<Self>,
-        fields: &[widgets::NoteField],
+    ) {
+        let agents = catalog::agent_display_names();
+        let switchable = target.scope == Scope::Project
+            && target.project_key.as_deref() != self.project_key.as_deref()
+            && self.studio.is_some();
+        for outcome in outcomes {
+            let agent = agents.get(outcome.agent_ix).copied().unwrap_or("");
+            let hints = AGENTS
+                .get(outcome.agent_ix)
+                .map_or(&[] as &[(forge_agents::HintScope, &'static str)], |agent| {
+                    agent.definition().install.hints
+                });
+            let failure = outcome.result.as_ref().err().map(String::as_str);
+            let text = catalog::toast_copy(&catalog::ToastCopy {
+                capability: name,
+                agent,
+                scope: target.scope,
+                project_name: target.project_name.as_deref(),
+                uninstall,
+                failure,
+                backed_up: catalog::emit_has_prefix(&outcome.lines, catalog::EMIT_BACKUP_PREFIX),
+                host_hint: failure.is_none()
+                    && catalog::emit_host_hint(&outcome.lines, hints, target.scope),
+                mcp_skipped: catalog::emit_has_prefix(
+                    &outcome.lines,
+                    catalog::EMIT_MCP_SKIP_PREFIX,
+                ),
+                switch_hint: switchable,
+            });
+            let note = if failure.is_some() {
+                Notification::error(text)
+            } else {
+                Notification::success(text)
+            };
+            let note = if switchable && failure.is_none() {
+                match (self.studio.clone(), target.project_key.clone()) {
+                    (Some(studio), Some(key)) => note.on_click(move |_, _, cx| {
+                        studio
+                            .update(cx, |studio, cx| {
+                                studio.jump_for_toast(&key, PageId::Experts, cx);
+                            })
+                            .ok();
+                    }),
+                    _ => note,
+                }
+            } else {
+                note
+            };
+            window.push_notification(note, cx);
+        }
+        cx.notify();
+    }
+
+    fn panel_down_listener(
+        &mut self,
+        entries: &[Entry],
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         let on_down = cx.listener(|page, event: &MouseDownEvent, _, _| {
             page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));
@@ -1031,7 +1543,7 @@ impl ExpertsPage {
             page.state = page
                 .state
                 .clone()
-                .apply(ExpertsEvent::MoveNotePanel { dx, dy }, &catalog::experts());
+                .apply(ExpertsEvent::MoveNotePanel { dx, dy }, &page.scan_entries());
             page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));
             page.panel_moved += dx.abs() + dy.abs();
             cx.notify();
@@ -1041,7 +1553,7 @@ impl ExpertsPage {
             cx,
             window.viewport_size().width,
             "落盘差异说明",
-            fields,
+            &self.note_fields(entries),
             self.state.panel,
             &self.panel_ctl,
             widgets::FloatingPanelHandlers {
@@ -1050,6 +1562,35 @@ impl ExpertsPage {
                 on_up: Box::new(on_up),
             },
         )
+    }
+
+    fn note_fields(&self, entries: &[Entry]) -> Vec<widgets::NoteField> {
+        let Some(name) = self.state.selected.as_deref() else {
+            return Vec::new();
+        };
+        let Some(entry) = entries.iter().find(|entry| entry.name == name) else {
+            return Vec::new();
+        };
+        let builtin = entry.origin == catalog::Origin::Builtin;
+        let canonical = expert_render_source(name, builtin);
+        let project_installed = self
+            .project_statuses(name)
+            .and_then(|statuses| statuses.get(self.state.preview_agent_ix).copied())
+            .is_some_and(|status| catalog::level_installed(&status));
+        let (scope, view_root) = view_scope_root(
+            self.view_scope,
+            self.project_root.as_deref(),
+            project_installed,
+            &catalog::user_root(),
+        );
+        let view = catalog::expert_view(
+            self.state.preview_agent_ix,
+            scope,
+            &view_root,
+            name,
+            &canonical,
+        );
+        catalog::expert_note_fields(&view)
     }
 
     fn panel_up_listener(
@@ -1062,7 +1603,7 @@ impl ExpertsPage {
                 page.state = page
                     .state
                     .clone()
-                    .apply(ExpertsEvent::ToggleNotePanel, &catalog::experts());
+                    .apply(ExpertsEvent::ToggleNotePanel, &page.scan_entries());
             }
             cx.notify();
         })
@@ -1070,13 +1611,12 @@ impl ExpertsPage {
 
     fn render_list(
         &mut self,
-        entries: &[Entry],
-        root: &Path,
+        entries: &[(Entry, Vec<MergedStatus>)],
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let visible: Vec<&Entry> = self.state.visible(entries);
+        let list: Vec<Entry> = entries.iter().map(|(entry, _)| entry.clone()).collect();
+        let visible: Vec<&Entry> = self.state.visible(&list);
         let selected = self.state.selected.clone();
-        let agents = catalog::agent_display_names();
         let cards: Vec<AnyElement> = visible
             .into_iter()
             .enumerate()
@@ -1084,13 +1624,11 @@ impl ExpertsPage {
                 let name = entry.name.clone();
                 let name_for_select = name.clone();
                 let builtin = entry.origin == catalog::Origin::Builtin;
-                let badges = if builtin {
-                    widgets::install_badges(cx, &expert_badges(root, &name)).into_any_element()
-                } else {
-                    let statuses: Vec<widgets::EntryStatus> =
-                        entry.statuses.iter().map(|&status| status.into()).collect();
-                    widgets::status_badges(cx, &agents, &statuses)
-                };
+                let merged = entries
+                    .iter()
+                    .find(|(candidate, _)| candidate.name == entry.name)
+                    .map_or_else(Vec::new, |(_, statuses)| statuses.clone());
+                let badges = scope_status_badges(cx, &merged);
                 let page_toggle = cx.entity();
                 let enabled = entry.enabled;
                 let toggle = (!builtin).then(|| {
@@ -1116,7 +1654,7 @@ impl ExpertsPage {
                     cx.listener(move |page, _, _, cx| {
                         page.state = page.state.clone().apply(
                             ExpertsEvent::Select(Some(name_for_select.clone())),
-                            &catalog::experts(),
+                            &page.scan_entries(),
                         );
                         cx.notify();
                     }),
@@ -1142,7 +1680,7 @@ impl ExpertsPage {
             page.state = page
                 .state
                 .clone()
-                .apply(ExpertsEvent::MoveNotePanel { dx, dy }, &catalog::experts());
+                .apply(ExpertsEvent::MoveNotePanel { dx, dy }, &page.scan_entries());
             page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));
             page.panel_moved += dx.abs() + dy.abs();
             cx.notify();
@@ -1151,10 +1689,6 @@ impl ExpertsPage {
         container
             .on_mouse_move(on_move)
             .on_mouse_up(MouseButton::Left, on_up)
-    }
-
-    fn render_report(&self, cx: &App) -> Option<AnyElement> {
-        widgets::render_report(cx, "expert-report", &self.state.reports)
     }
 
     #[expect(
@@ -1169,7 +1703,7 @@ impl ExpertsPage {
         let view = self.state.view;
         let busy = self.state.busy;
         let save_error = self.state.save_error.clone();
-        let name_valid = !draft.is_new || valid_draft_name(&draft.name);
+        let name_valid = !draft.is_new || catalog::valid_draft_name(&draft.name);
         let name_error =
             (draft.is_new && !name_valid).then(|| "名称只能用小写字母、数字与连字符".to_string());
         let toolbar = h_flex()
@@ -1194,7 +1728,7 @@ impl ExpertsPage {
                     page.state = page
                         .state
                         .clone()
-                        .apply(ExpertsEvent::SetView(view_of(*index)), &catalog::experts());
+                        .apply(ExpertsEvent::SetView(view_of(*index)), &page.scan_entries());
                     cx.notify();
                 }),
             ))
@@ -1274,8 +1808,7 @@ impl ExpertsPage {
     )]
     fn render_detail(
         &mut self,
-        entries: &[Entry],
-        root: &Path,
+        entries: &[(Entry, Vec<MergedStatus>)],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (AnyElement, Option<AnyElement>) {
@@ -1295,21 +1828,21 @@ impl ExpertsPage {
                 .into_any_element()
         };
         if let Some(draft) = self.state.edit.clone() {
-            let report = self.render_report(cx);
             let detail = self.render_edit(&draft, cx);
-            let mut container = v_flex().flex_1().min_h_0().min_w_0().child(detail);
-            if let Some(report) = report {
-                container = container.child(report);
-            }
             return (
-                Self::with_panel_tracking(container, cx).into_any_element(),
+                Self::with_panel_tracking(v_flex().flex_1().min_h_0().min_w_0().child(detail), cx)
+                    .into_any_element(),
                 None,
             );
         }
         let Some(name) = self.state.selected.clone() else {
             return (empty(), None);
         };
-        let Some(entry) = entries.iter().find(|entry| entry.name == name).cloned() else {
+        let Some(entry) = entries
+            .iter()
+            .find(|(candidate, _)| candidate.name == name)
+            .map(|(entry, _)| entry.clone())
+        else {
             return (empty(), None);
         };
         let builtin = entry.origin == catalog::Origin::Builtin;
@@ -1350,16 +1883,17 @@ impl ExpertsPage {
                     });
                 });
             });
-        let statuses: Vec<widgets::EntryStatus> =
-            entry.statuses.iter().map(|&status| status.into()).collect();
-        let badges =
-            widgets::detail_badges(cx, builtin, || expert_badges(root, &entry.name), &statuses);
+        let merged = entries
+            .iter()
+            .find(|(candidate, _)| candidate.name == entry.name)
+            .map_or_else(Vec::new, |(_, statuses)| statuses.clone());
+        let badges = scope_status_badges(cx, &merged);
         let head = widgets::detail_head(
             cx,
             "expert",
             &entry,
             busy,
-            !pending_uninstall_agents(&entry).is_empty(),
+            !catalog::pending_uninstall_agents(&entry).is_empty(),
             badges,
             Some(open_edit),
             Some(open_delete),
@@ -1367,6 +1901,7 @@ impl ExpertsPage {
         );
         let view = self.state.view;
         let preview_agent_ix = self.state.preview_agent_ix;
+        let plain_entries: Vec<Entry> = entries.iter().map(|(entry, _)| entry.clone()).collect();
         let toolbar = self.render_toolbar(view, cx);
         let source = expert_render_source(&name, builtin);
         let mut rows: Vec<AnyElement> = Vec::new();
@@ -1376,8 +1911,18 @@ impl ExpertsPage {
                 rows.push(widgets::markdown_block(cx, &source).into_any_element());
             }
             ExpertView::AgentRender => {
-                let definition = AGENTS[preview_agent_ix].definition();
-                let expert_view = forge_agents::expert_view(definition, root, &name, &source);
+                let project_installed = self
+                    .project_statuses(&name)
+                    .and_then(|statuses| statuses.get(preview_agent_ix).copied())
+                    .is_some_and(|status| catalog::level_installed(&status));
+                let (scope, view_root) = view_scope_root(
+                    self.view_scope,
+                    self.project_root.as_deref(),
+                    project_installed,
+                    &catalog::user_root(),
+                );
+                let expert_view =
+                    catalog::expert_view(preview_agent_ix, scope, &view_root, &name, &source);
                 let note_fields = catalog::expert_note_fields(&expert_view);
                 let on_panel_move = cx.listener(|page, event: &MouseMoveEvent, _, cx| {
                     let Some((last_x, last_y)) = page.panel_drag else {
@@ -1388,14 +1933,14 @@ impl ExpertsPage {
                     page.state = page
                         .state
                         .clone()
-                        .apply(ExpertsEvent::MoveNotePanel { dx, dy }, &catalog::experts());
+                        .apply(ExpertsEvent::MoveNotePanel { dx, dy }, &page.scan_entries());
                     page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));
                     page.panel_moved += dx.abs() + dy.abs();
                     cx.notify();
                 });
                 let on_panel_up = Self::panel_up_listener(cx);
                 panel = note_panel_visible(view, &note_fields)
-                    .then(|| self.panel_down_listener(window, cx, &note_fields));
+                    .then(|| self.panel_down_listener(&plain_entries, window, cx));
                 rows.push(
                     div()
                         .relative()
@@ -1436,11 +1981,6 @@ impl ExpertsPage {
                     .border_color(border)
                     .children(rows),
             );
-        let detail = if let Some(report) = self.render_report(cx) {
-            detail.child(report)
-        } else {
-            detail
-        };
         (
             Self::with_panel_tracking(detail, cx).into_any_element(),
             panel,
@@ -1448,109 +1988,176 @@ impl ExpertsPage {
     }
 }
 
-fn run_confirm_delete(
-    page: &gpui_kit::WeakEntity<ExpertsPage>,
-    name: String,
-    installed: Vec<usize>,
-    cx: &mut App,
-) {
-    let _ = page.update(cx, |page, cx| page.confirm_delete(name, installed, cx));
+// User 作用域从不读 project_root（scope_dirs 取 home_root，备份仅 Project 作用域建）；
+// 空路径让误用的 Project 读径当场暴露，而不是落到用户根下。
+fn no_project_root() -> &'static Path {
+    Path::new("")
 }
 
-fn perform_write(job: &WriteJob, home: &Path, scope: &Path) -> WriteOutcome {
-    let env = AssetEnv {
-        scope: Scope::User,
-        home_root: scope,
-        project_root: scope,
+fn write_env<'a>(target: &'a WriteTarget, user_root: &'a Path) -> AssetEnv<'a> {
+    AssetEnv {
+        scope: target.scope,
+        home_root: user_root,
+        project_root: match target.scope {
+            Scope::Project => target.root.as_path(),
+            Scope::User => no_project_root(),
+        },
         now_utc: Utc::now(),
-    };
-    let mut lines: Vec<ReportLine> = Vec::new();
-    // 报告按 Agent 逐行收口：一个勾选 Agent 恰一行 `{Agent 名} {结果}`，
-    // 安装例程内部的备份等细节行不进报告（报告行数 = 勾选 Agent 数）。
-    let mut emit = |_: bool, _: &str| {};
-    let record = |lines: &mut Vec<ReportLine>, display: &str, ok: bool, detail: String| {
-        lines.push(ReportLine {
-            ok,
-            text: format!("{display} {detail}"),
-        });
-    };
-    let agents_of = |indices: &[usize]| -> Vec<forge_agents::Agent> {
-        indices
-            .iter()
-            .filter_map(|&ix| AGENTS.get(ix).copied())
-            .collect()
-    };
+    }
+}
+
+/// 逐 Agent 写径：单个 Agent 失败不中断其余（toast 逐 Agent 产出）。
+fn agents_outcomes(
+    agents: &[usize],
+    run: impl Fn(Agent, &mut dyn FnMut(bool, &str)) -> Result<(), String>,
+) -> Vec<AgentOutcome> {
+    agents
+        .iter()
+        .filter_map(|&ix| AGENTS.get(ix).map(|&agent| (ix, agent)))
+        .map(|(ix, agent)| {
+            let mut lines = Vec::new();
+            {
+                let mut emit = |ok: bool, text: &str| lines.push((ok, text.to_string()));
+                let result = run(agent, &mut emit);
+                AgentOutcome {
+                    agent_ix: ix,
+                    result,
+                    lines,
+                }
+            }
+        })
+        .collect()
+}
+
+/// 删除对话框的单条落点行：卸载失败的行尾追加琥珀标记。
+#[must_use]
+fn delete_target_row(
+    cx: &App,
+    agent: &'static str,
+    path: &Path,
+    failed: Option<String>,
+    border: gpui_kit::Hsla,
+    mono: SharedString,
+) -> AnyElement {
+    let mut row = h_flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap_2()
+        .px(px(10.))
+        .py(px(6.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(border)
+        .child(widgets::pill(cx, widgets::PillVariant::Default, agent))
+        .child(
+            div()
+                .min_w_0()
+                .font_family(mono)
+                .text_size(px(11.5))
+                .text_ellipsis()
+                .child(path.display().to_string()),
+        );
+    if let Some(reason) = failed {
+        row = row.child(widgets::pill(
+            cx,
+            widgets::PillVariant::Amber,
+            format!("卸载失败：{reason}"),
+        ));
+    }
+    row.into_any_element()
+}
+
+fn project_display_name(
+    page: &gpui_kit::WeakEntity<ExpertsPage>,
+    key: Option<&str>,
+    cx: &App,
+) -> String {
+    page.upgrade()
+        .and_then(|page| {
+            let page = page.read(cx);
+            page.project_row(key)
+                .map(|row| row.title.clone())
+                .or_else(|| page.project_name.clone())
+        })
+        .unwrap_or_default()
+}
+
+fn install_project_root(
+    page: &gpui_kit::WeakEntity<ExpertsPage>,
+    key: Option<&str>,
+    cx: &App,
+) -> PathBuf {
+    page.upgrade()
+        .and_then(|page| {
+            let page = page.read(cx);
+            page.project_row(key)
+                .map(|row| PathBuf::from(&row.path))
+                .or_else(|| page.project_root.clone())
+        })
+        .unwrap_or_else(catalog::user_root)
+}
+
+fn perform_write(job: &WriteJob, home: &Path, user_root: &Path) -> WriteOutcome {
     match job {
-        WriteJob::InstallBuiltin { name, agents } => {
-            for agent in agents_of(agents) {
-                let display = agent.definition().identity.display_name;
-                if let Err(error) =
-                    install_expert(agent, &env, &ExpertRef::Builtin { name }, &mut emit)
-                {
-                    record(&mut lines, display, false, error.to_string());
-                } else {
-                    record(&mut lines, display, true, format!("已安装专家 {name}"));
-                }
+        WriteJob::InstallBuiltin {
+            name,
+            agents,
+            target,
+        } => {
+            let env = write_env(target, user_root);
+            let outcomes = agents_outcomes(agents, |agent, emit| {
+                install_expert(agent, &env, &ExpertRef::Builtin { name }, emit)
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            });
+            WriteOutcome::Installed {
+                name: name.clone(),
+                uninstall: false,
+                target: target.clone(),
+                outcomes,
             }
         }
-        WriteJob::InstallCustom { name, agents } => {
-            for agent in agents_of(agents) {
-                let display = agent.definition().identity.display_name;
-                match capabilities::install_custom_expert(home, agent, &env, name, &mut emit) {
-                    Ok(()) => {
-                        record(&mut lines, display, true, format!("已安装专家 {name}"));
-                    }
-                    Err(error) => record(&mut lines, display, false, error.to_string()),
-                }
+        WriteJob::InstallCustom {
+            name,
+            agents,
+            target,
+        } => {
+            let env = write_env(target, user_root);
+            let outcomes = agents_outcomes(agents, |agent, emit| {
+                capabilities::install_custom_expert(home, agent, &env, name, emit)
+                    .map_err(|error| error.to_string())
+            });
+            WriteOutcome::Installed {
+                name: name.clone(),
+                uninstall: false,
+                target: target.clone(),
+                outcomes,
             }
         }
-        WriteJob::Uninstall { name, agents } => {
-            for agent in agents_of(agents) {
-                let display = agent.definition().identity.display_name;
-                match capabilities::uninstall_custom_expert(home, agent, &env, name, &mut emit) {
-                    Ok(()) => record(&mut lines, display, true, format!("已卸载专家 {name}")),
-                    Err(error) => record(&mut lines, display, false, error.to_string()),
-                }
-            }
-        }
-        WriteJob::Delete { name, agents } => {
-            let mut failed = false;
-            for agent in agents_of(agents) {
-                let display = agent.definition().identity.display_name;
-                match capabilities::uninstall_custom_expert(home, agent, &env, name, &mut emit) {
-                    Ok(()) => record(&mut lines, display, true, format!("已卸载专家 {name}")),
-                    Err(error) => {
-                        failed = true;
-                        record(&mut lines, display, false, error.to_string());
-                    }
-                }
-            }
-            if failed {
-                lines.push(ReportLine {
-                    ok: false,
-                    text: "存在卸载失败，正本保留未删".to_string(),
-                });
-            } else {
-                match capabilities::delete(home, CapabilityKind::Expert, name) {
-                    Ok(()) => lines.push(ReportLine {
-                        ok: true,
-                        text: format!("已删除专家 {name}"),
-                    }),
-                    Err(error) => lines.push(ReportLine {
-                        ok: false,
-                        text: error.to_string(),
-                    }),
-                }
+        WriteJob::Uninstall {
+            name,
+            agents,
+            target,
+        } => {
+            let env = write_env(target, user_root);
+            let outcomes = agents_outcomes(agents, |agent, emit| {
+                capabilities::uninstall_custom_expert(home, agent, &env, name, emit)
+                    .map_err(|error| error.to_string())
+            });
+            WriteOutcome::Installed {
+                name: name.clone(),
+                uninstall: true,
+                target: target.clone(),
+                outcomes,
             }
         }
         WriteJob::Save {
             name,
             source,
             is_new,
-        } => return perform_save(home, name, source, *is_new),
-        WriteJob::SetEnabled { name, enabled } => return perform_set_enabled(home, name, *enabled),
+        } => perform_save(home, name, source, *is_new),
+        WriteJob::SetEnabled { name, enabled } => perform_set_enabled(home, name, *enabled),
     }
-    WriteOutcome::Installed(lines)
 }
 
 fn perform_save(home: &Path, name: &str, source: &str, is_new: bool) -> WriteOutcome {
@@ -1586,20 +2193,32 @@ fn perform_set_enabled(home: &Path, name: &str, enabled: bool) -> WriteOutcome {
 impl Render for ExpertsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let entries = catalog::experts();
-        let count = format!("{} 位", self.state.visible(&entries).len());
-        let root = catalog::user_root();
+        let view = self.scan_view();
+        let plain: Vec<Entry> = view.iter().map(|(entry, _)| entry.clone()).collect();
+        let count = format!("{} 位", self.state.visible(&plain).len());
         let busy = self.state.busy;
         let editing = self.state.edit.is_some();
-        let list = self.render_list(&entries, &root, cx);
-        let (detail, panel) = self.render_detail(&entries, &root, window, cx);
+        let list = self.render_list(&view, cx);
+        let (detail, panel) = self.render_detail(&view, window, cx);
         let search = widgets::search_input(&self.search, 160.);
+        let page = cx.entity().clone();
+        let scope_bar = widgets::scope_bar(
+            cx,
+            self.view_scope,
+            self.project_name.as_deref(),
+            move |scope, _: &mut Window, cx: &mut App| {
+                page.update(cx, |_, cx| {
+                    cx.emit(ScopeEvent::SetViewScope(scope));
+                });
+            },
+        );
         let header = widgets::page_header(
             cx,
             "专家团",
             &count,
             h_flex()
                 .gap_2()
+                .child(scope_bar)
                 .child(search.into_any_element())
                 .child(
                     Button::new("expert-import")
@@ -1648,6 +2267,7 @@ impl Render for ExpertsPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::MergeInput;
     use crate::pages::{NavTarget, SelectionKind};
     use gpui_kit::test::TestWindowExt as _;
 
@@ -1673,6 +2293,18 @@ mod tests {
         initial.clone().apply(event, list)
     }
 
+    fn install_pick(name: &str, selected: BTreeSet<usize>) -> InstallPick {
+        InstallPick {
+            name: name.to_string(),
+            mode: PickMode::Install,
+            selected,
+            target: catalog::InstallTargetPick {
+                scope: Scope::User,
+                project_key: None,
+            },
+        }
+    }
+
     #[test]
     fn initial_selects_first_entry_with_markdown_preview() {
         let list = entries(&[("architect", "架构师"), ("reviewer", "评审")]);
@@ -1683,6 +2315,8 @@ mod tests {
         assert_eq!(state.edit, None);
         assert_eq!(state.install_pick, None);
         assert_eq!(state.delete_pick, None);
+        assert_eq!(state.delete_scan, None);
+        assert_eq!(state.delete_failures, Vec::new());
         assert!(!state.busy);
     }
 
@@ -1922,10 +2556,10 @@ mod tests {
 
     #[test]
     fn valid_draft_name_enforces_slug_rule() {
-        assert!(valid_draft_name("my-expert-2"));
-        assert!(!valid_draft_name(""));
-        assert!(!valid_draft_name("My-Expert"));
-        assert!(!valid_draft_name("有中文"));
+        assert!(catalog::valid_draft_name("my-expert-2"));
+        assert!(!catalog::valid_draft_name(""));
+        assert!(!catalog::valid_draft_name("My-Expert"));
+        assert!(!catalog::valid_draft_name("有中文"));
     }
 
     #[test]
@@ -1937,15 +2571,15 @@ mod tests {
             },
             &[],
         );
-        assert_eq!(state.reports.len(), 0, "结果应走 toast，不落报告行");
+        assert_eq!(state.delete_failures.len(), 0, "结果应走 toast，不落报告行");
         assert_eq!(enabled_message(false), "已禁用");
         assert_eq!(enabled_message(true), "已启用");
     }
 
     fn custom_entry(installed: usize) -> Entry {
-        let mut statuses = vec![forge_agents::EntryStatus::Missing; AGENTS.len()];
+        let mut statuses = vec![EntryStatus::Missing; AGENTS.len()];
         for status in statuses.iter_mut().take(installed) {
-            *status = forge_agents::EntryStatus::Installed;
+            *status = EntryStatus::Installed;
         }
         Entry {
             name: "my-expert".to_string(),
@@ -1959,43 +2593,89 @@ mod tests {
 
     #[test]
     fn installed_agents_lists_every_non_missing_index() {
-        assert_eq!(installed_agents(&custom_entry(2)), vec![0, 1]);
+        assert_eq!(catalog::installed_agents(&custom_entry(2)), vec![0, 1]);
     }
 
     #[test]
     fn pending_uninstall_agents_only_lists_disabled_installed() {
         let mut entry = custom_entry(2);
         entry.enabled = false;
-        entry.statuses = vec![
-            forge_agents::EntryStatus::PendingUninstall,
-            forge_agents::EntryStatus::Missing,
-        ];
-        assert_eq!(pending_uninstall_agents(&entry), vec![0]);
+        entry.statuses = vec![EntryStatus::PendingUninstall, EntryStatus::Missing];
+        assert_eq!(catalog::pending_uninstall_agents(&entry), vec![0]);
     }
 
     #[test]
     fn default_install_selection_prefers_missing_stale_unknown() {
         let mut entry = custom_entry(AGENTS.len());
         entry.statuses = vec![
-            forge_agents::EntryStatus::Installed,
-            forge_agents::EntryStatus::Stale,
-            forge_agents::EntryStatus::Unknown,
-            forge_agents::EntryStatus::Foreign,
+            EntryStatus::Installed,
+            EntryStatus::Stale,
+            EntryStatus::Unknown,
+            EntryStatus::Foreign,
         ];
         assert_eq!(
-            default_install_selection(&entry),
+            catalog::default_install_selection(&entry),
             BTreeSet::from([1, 2]),
             "已装与被手改默认不勾"
         );
     }
 
     #[test]
+    fn merged_statuses_flags_user_badge_only_in_project_level_view() {
+        let mut user = custom_entry(0);
+        user.statuses = vec![EntryStatus::Installed];
+        let mut project = custom_entry(0);
+        project.statuses = vec![EntryStatus::Missing];
+        let statuses = catalog::merged_statuses(&user, Some(&project), MergeInput::ProjectLevel);
+        assert_eq!(statuses, vec![MergedStatus::UserBadge]);
+        let statuses = catalog::merged_statuses(&user, Some(&project), MergeInput::Effective);
+        assert_eq!(statuses, vec![MergedStatus::Level(EntryStatus::Installed)]);
+    }
+
+    #[test]
+    fn merged_entries_align_by_name_and_take_project_level_first() {
+        let mut user = custom_entry(0);
+        user.statuses = vec![EntryStatus::Installed, EntryStatus::Missing];
+        let mut project = custom_entry(0);
+        project.statuses = vec![EntryStatus::Missing, EntryStatus::Installed];
+        let merged = catalog::merged_entries(MergeInput::Effective, &[user], Some(&[project]));
+        assert_eq!(
+            merged[0].statuses,
+            vec![EntryStatus::Installed, EntryStatus::Installed],
+            "生效视图逐 Agent 项目级优先、缺失回落用户级"
+        );
+    }
+
+    #[test]
+    fn view_scope_root_takes_project_level_when_installed_else_user() {
+        let user_root = Path::new("C:/users/u");
+        let project_root = Some(Path::new("Z:/proj"));
+        assert_eq!(
+            view_scope_root(ViewScope::Effective, project_root, true, user_root),
+            (Scope::Project, PathBuf::from("Z:/proj"))
+        );
+        assert_eq!(
+            view_scope_root(ViewScope::Effective, project_root, false, user_root),
+            (Scope::User, PathBuf::from("C:/users/u"))
+        );
+        assert_eq!(
+            view_scope_root(ViewScope::User, project_root, true, user_root),
+            (Scope::User, PathBuf::from("C:/users/u"))
+        );
+        assert_eq!(
+            view_scope_root(ViewScope::Project, project_root, false, user_root),
+            (Scope::Project, PathBuf::from("Z:/proj"))
+        );
+        assert_eq!(
+            view_scope_root(ViewScope::Project, None, false, user_root),
+            (Scope::User, PathBuf::from("C:/users/u")),
+            "无项目时一律用户根"
+        );
+    }
+
+    #[test]
     fn pick_agents_toggles_set_membership() {
-        let pick = InstallPick {
-            name: "my-expert".into(),
-            mode: PickMode::Install,
-            selected: BTreeSet::from([0]),
-        };
+        let pick = install_pick("my-expert", BTreeSet::from([0]));
         let state = ExpertsState {
             install_pick: Some(pick),
             ..ExpertsState::initial(&[])
@@ -2014,17 +2694,9 @@ mod tests {
 
     #[test]
     fn confirm_install_closes_pick_dialog_and_sets_busy() {
-        let pick = InstallPick {
-            name: "my-expert".into(),
-            mode: PickMode::Install,
-            selected: BTreeSet::from([0]),
-        };
+        let pick = install_pick("my-expert", BTreeSet::from([0]));
         let state = ExpertsState {
             install_pick: Some(pick),
-            reports: vec![ReportLine {
-                ok: true,
-                text: "已安装".into(),
-            }],
             ..ExpertsState::initial(&[])
         };
         let state = state.apply(ExpertsEvent::ConfirmInstall, &[]);
@@ -2032,8 +2704,6 @@ mod tests {
         assert!(state.busy);
         let state = state.apply(ExpertsEvent::SetBusy(false), &[]);
         assert!(!state.busy);
-        let state = state.apply(ExpertsEvent::DismissReports, &[]);
-        assert_eq!(state.reports, Vec::new());
     }
 
     #[test]
@@ -2051,33 +2721,25 @@ mod tests {
     }
 
     #[test]
-    fn append_reports_extends_lines() {
-        let state = ExpertsState::initial(&[]).apply(
-            ExpertsEvent::AppendReports(vec![ReportLine {
-                ok: true,
-                text: "已安装专家 a".into(),
-            }]),
-            &[],
+    fn delete_failed_keeps_dialog_pick_and_lists_failures() {
+        let state =
+            ExpertsState::initial(&[]).apply(ExpertsEvent::BeginDelete("my-expert".into()), &[]);
+        let failures = vec![catalog::UninstallFailure {
+            target: catalog::DeleteTarget {
+                agent_ix: 0,
+                scope: Scope::User,
+                project: None,
+            },
+            reason: "占用中".to_string(),
+        }];
+        let state = state.apply(ExpertsEvent::DeleteFailed(failures), &[]);
+        assert_eq!(
+            state.delete_pick.as_deref(),
+            Some("my-expert"),
+            "存在卸载失败时对话框不关闭（delete_pick 保留）"
         );
-        assert_eq!(state.reports.len(), 1);
-    }
-
-    #[test]
-    fn expert_target_file_follows_agent_expert_file_shape() {
-        let (name, _) = EXPERTS[0];
-        let root = std::env::temp_dir();
-        for agent in AGENTS {
-            let def = agent.definition();
-            let file = expert_target_file(def, &root, name);
-            let dir = agents_dir(def, Scope::User, &root);
-            let nested = def.install.expert_file.nested_file;
-            if let Some(nested) = nested {
-                assert_eq!(file, dir.join(name).join(nested));
-            } else {
-                let extension = def.install.expert_file.extension;
-                assert_eq!(file, dir.join(format!("{name}.{extension}")));
-            }
-        }
+        assert_eq!(state.delete_failures.len(), 1);
+        assert!(!state.busy);
     }
 
     #[test]
@@ -2110,12 +2772,13 @@ mod tests {
         dir
     }
 
-    const ROUTING_TESTS: [&str; 5] = [
+    const ROUTING_TESTS: [&str; 6] = [
         "experts_page::tests::detail_head_edit_callback_routes_to_page_edit",
         "experts_page::tests::install_pick_row_callback_routes_to_page_pick",
         "experts_page::tests::entry_toggle_callback_routes_to_page_toggle",
         "experts_page::tests::agent_render_block_maps_page_view_into_render",
         "experts_page::tests::toolbar_never_shows_target_dir_hint",
+        "experts_page::tests::header_scope_bar_renders_in_full_page",
     ];
 
     #[test]
@@ -2304,11 +2967,7 @@ mod tests {
             page: page.clone(),
         });
         page.update(cx, |page, _| {
-            page.state.install_pick = Some(InstallPick {
-                name: "probe".into(),
-                mode: PickMode::Install,
-                selected: BTreeSet::new(),
-            });
+            page.state.install_pick = Some(install_pick("probe", BTreeSet::new()));
         });
         click_in_window(window, "expert-install-row-0", cx);
         let selected = page.read_with(cx, |page, _| {
@@ -2406,7 +3065,7 @@ mod tests {
         let ready = forge_agents::ExpertView {
             artifact_kind: "AGENTS.md",
             artifact_text: "渲染正文".into(),
-            target_file: std::path::PathBuf::from("AGENTS.md"),
+            target_file: PathBuf::from("AGENTS.md"),
             extra_fields: &[],
             sandbox_mode: None,
             mcp_tool_note: None,
@@ -2421,7 +3080,7 @@ mod tests {
         let broken = forge_agents::ExpertView {
             artifact_kind: "AGENTS.md",
             artifact_text: String::new(),
-            target_file: std::path::PathBuf::from("AGENTS.md"),
+            target_file: PathBuf::from("AGENTS.md"),
             extra_fields: &[],
             sandbox_mode: None,
             mcp_tool_note: None,
@@ -2489,12 +3148,46 @@ mod tests {
         page.update(cx, |page, _| {
             page.state = page.state.clone().apply(
                 ExpertsEvent::SetView(ExpertView::AgentRender),
-                &catalog::experts(),
+                &page.scan_entries(),
             );
         });
         assert!(
             !toolbar_contains(window, "expert-toolbar-dir", cx),
             "experts 工具条不得出现目标目录提示"
         );
+    }
+
+    #[gpui_kit::test]
+    fn header_scope_bar_renders_in_full_page(cx: &mut gpui_kit::TestAppContext) {
+        if !require_isolated() {
+            return;
+        }
+        let _home = temp_forge_home();
+        let (window, page) = open_page_window(
+            cx,
+            &PageSeed {
+                project_key: Some("k1".to_string()),
+                project_name: Some("演示".to_string()),
+                project_root: Some(PathBuf::from("Z:/demo")),
+                projects: vec![crate::project_list::ProjectRow {
+                    key: "k1".to_string(),
+                    title: "演示".to_string(),
+                    path: "Z:/demo".to_string(),
+                    ..crate::project_list::ProjectRow::default()
+                }],
+                ..PageSeed::default()
+            },
+            |page| FullPageProbe { page: page.clone() },
+        );
+        assert!(
+            toolbar_contains(window, "scope-bar-wrap", cx),
+            "页头应出现三段查看口径开关"
+        );
+        assert!(
+            toolbar_contains(window, "scope-bar-sublabel", cx),
+            "生效口径且带项目时应显示项目名小字"
+        );
+        let scope = page.read_with(cx, |page, _| page.view_scope);
+        assert_eq!(scope, ViewScope::Effective, "默认口径为生效");
     }
 }

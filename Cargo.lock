@@ -2208,6 +2208,7 @@ dependencies = [
  "chrono",
  "forge-db",
  "forge-infra",
+ "gpui-kit",
  "rusqlite",
  "serde_json",
  "tempfile",

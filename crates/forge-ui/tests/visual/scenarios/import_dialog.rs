@@ -622,7 +622,7 @@ fn import_lifecycle_scenario() -> Scenario {
                     .downcast::<SkillsPage>()
                     .expect("技能页视图类型不符");
                 page.update(cx, |page, cx| {
-                    page.run_import(ImportSpec::File(missing), cx);
+                    page.run_import(ImportSpec::File(missing), false, cx);
                 });
             }),
         },
@@ -761,11 +761,11 @@ fn direct_import(
                 PageId::Skills => view
                     .downcast::<SkillsPage>()
                     .expect("技能页视图类型不符")
-                    .update(cx, |page, cx| page.run_import(spec(), cx)),
+                    .update(cx, |page, cx| page.run_import(spec(), false, cx)),
                 PageId::Experts => view
                     .downcast::<ExpertsPage>()
                     .expect("专家页视图类型不符")
-                    .update(cx, |page, cx| page.run_import(spec(), cx)),
+                    .update(cx, |page, cx| page.run_import(spec(), false, cx)),
                 _ => panic!("直调导入不支持页面 {page:?}"),
             }
         }),
@@ -960,10 +960,59 @@ fn native_pick_scenario() -> Scenario {
     picked
 }
 
+const OVERWRITE_SKILL: &str = "imported-skill";
+
+fn overwrite_scenario() -> Scenario {
+    let preset = Step::Act {
+        describe: "预置与来源同名的自定义技能",
+        action: Box::new(|_, _, _| {
+            let dir = capability_home()
+                .join("capabilities")
+                .join("skills")
+                .join(OVERWRITE_SKILL);
+            std::fs::create_dir_all(&dir).expect("创建预置技能目录");
+            std::fs::write(
+                dir.join("SKILL.md"),
+                "---\nname: imported-skill\ndescription: 旧内容\n---\n\n旧正文\n",
+            )
+            .expect("写入预置 SKILL.md");
+        }),
+    };
+    let mut steps = click_sidebar(PageId::Skills);
+    steps.push(preset);
+    steps.extend(vec![
+        click("技能页头「导入」按钮", id("skill-import")),
+        settle_stable("导入对话框入场收敛", "skill-import-url"),
+        type_url("键入与预置同名的地址", || {
+            "https://walkthrough.test/imported-skill".to_owned()
+        }),
+        settle_when("覆盖警告锚点出现", |_, window, _| {
+            visible(window, "skill-import-overwrite-warning")
+        }),
+        Step::ExpectState(Box::new(|_: &forge_ui::Studio, window: &Window, _: &App| {
+            assert_eq!(
+                window.find(ElementId::from("skill-import-confirm")).label(),
+                Some("确认"),
+                "页脚确认按钮文案统一为确认"
+            );
+            assert!(
+                window
+                    .try_find(ElementId::from("skill-import-name-warning"))
+                    .is_none(),
+                "合法名不应同时出现名称警告"
+            );
+        })),
+        Step::Snapshot("import-overwrite-warning"),
+        click("导入对话框取消", id("skill-import-cancel")),
+    ]);
+    scenario("import-dialog-overwrite", steps)
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     vec![
         import_scenario(),
         import_preview_scenario(),
+        overwrite_scenario(),
         import_lifecycle_scenario(),
         import_local_direct_scenario(),
         native_pick_scenario(),

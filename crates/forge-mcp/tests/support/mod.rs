@@ -60,6 +60,7 @@ impl CommandRunner for TestRunner {
     ) -> Result<RunOutput, RunError> {
         Err(RunError {
             message: "test runner always fails".to_owned(),
+            timed_out: false,
         })
     }
 }

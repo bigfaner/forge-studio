@@ -492,6 +492,17 @@ pub(crate) fn uninstall_dir(
 
 fn uninstall_managed(skill_dir: &Path, skill_name: &str, managed: &[&Path]) -> io::Result<()> {
     let target_dir = skill_dir.join(skill_name);
+    match fs::symlink_metadata(&target_dir) {
+        Ok(meta) if !meta.file_type().is_dir() => {
+            return Err(reject_entry(
+                skill_name,
+                &format!("落点不是目录：{}", target_dir.display()),
+            ));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    }
     let mut dirs_to_prune = BTreeSet::new();
     for rel in managed {
         let file = target_dir.join(rel);

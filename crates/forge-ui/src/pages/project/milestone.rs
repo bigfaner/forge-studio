@@ -1136,6 +1136,7 @@ impl Render for MilestonePage {
 }
 
 impl EventEmitter<NavEvent> for MilestonePage {}
+impl EventEmitter<crate::pages::ScopeEvent> for MilestonePage {}
 
 impl EventEmitter<ShellStatus> for MilestonePage {}
 

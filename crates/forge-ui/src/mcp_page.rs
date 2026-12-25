@@ -12,10 +12,10 @@ use gpui_kit::{
 };
 
 use crate::Studio;
-use crate::catalog;
+use crate::catalog::{self, MergeInput, MergedStatus};
 use crate::common::pager::LEFT_RAIL_WIDTH;
 use crate::common::widgets::{self, PillVariant};
-use crate::pages::{NavEvent, PageSeed};
+use crate::pages::{NavEvent, PageSeed, ScopeEvent, ViewScope};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum McpStatus {
@@ -32,6 +32,52 @@ pub struct McpAgentCard {
     pub display_name: &'static str,
     pub format_label: &'static str,
     pub status: McpStatus,
+    /// 项目级未装而用户级已装：行徽标渲染「用户级」（user_badge）。
+    pub user_only: bool,
+}
+
+/// 行徽标二态：常规状态 pill 或「用户级」徽标。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AgentBadge {
+    Pill(PillVariant, &'static str),
+    User,
+}
+
+#[must_use]
+pub fn agent_badge(card: &McpAgentCard) -> AgentBadge {
+    if card.user_only {
+        AgentBadge::User
+    } else {
+        let (variant, text) = status_pill(card.status);
+        AgentBadge::Pill(variant, text)
+    }
+}
+
+#[must_use]
+pub fn badge_element(cx: &App, badge: &AgentBadge) -> AnyElement {
+    match badge {
+        AgentBadge::Pill(variant, text) => widgets::pill(cx, *variant, *text).into_any_element(),
+        AgentBadge::User => widgets::user_badge(cx),
+    }
+}
+
+/// 当前口径显示的那一份视图：项目级口径取项目级，生效口径在项目级已装时
+/// 取项目级，其余（含无项目根）回落用户级。
+#[must_use]
+pub fn displayed_view<'a>(
+    input: MergeInput,
+    user: &'a McpView,
+    project: Option<&'a McpView>,
+) -> &'a McpView {
+    match input {
+        MergeInput::UserLevel => user,
+        MergeInput::ProjectLevel => project.unwrap_or(user),
+        MergeInput::Effective => project
+            .filter(|view| {
+                catalog::level_installed(&catalog::mcp_entry_status(&view.registered, &view.status))
+            })
+            .unwrap_or(user),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -113,33 +159,52 @@ pub fn detail_reason(view: &McpView) -> Option<String> {
 }
 
 #[must_use]
-pub fn agent_card(display_name: &'static str, view: &McpView) -> McpAgentCard {
+pub fn agent_card(display_name: &'static str, view: &McpView, user_only: bool) -> McpAgentCard {
     McpAgentCard {
         display_name,
         format_label: format_label(view.registration.format),
         status: card_status(view),
+        user_only,
     }
 }
 
 impl McpState {
+    /// 按口径装配：每个 Agent 构造用户级与项目级两份视图，状态层经
+    /// `catalog::merge_status` 合并（`project_root` 为空则只有用户级）。
     #[must_use]
-    pub fn initial(views: &[McpView]) -> Self {
+    pub fn load(input: MergeInput, user_root: &Path, project_root: Option<&Path>) -> Self {
+        let views: Vec<(McpView, Option<McpView>)> = (0..catalog::agent_display_names().len())
+            .map(|ix| {
+                let user = catalog::mcp_view(ix, forge_agents::Scope::User, user_root, user_root);
+                let project = project_root.map(|root| {
+                    catalog::mcp_view(ix, forge_agents::Scope::Project, user_root, root)
+                });
+                (user, project)
+            })
+            .collect();
+        Self::merged(input, &views)
+    }
+
+    /// 两级视图 → 合并卡片（纯函数，单测入口）。
+    #[must_use]
+    pub fn merged(input: MergeInput, views: &[(McpView, Option<McpView>)]) -> Self {
         let agents: Vec<_> = catalog::agent_display_names()
             .iter()
             .zip(views)
-            .map(|(name, view)| agent_card(name, view))
+            .map(|(name, (user, project))| {
+                let merged = catalog::merge_status(
+                    input,
+                    catalog::mcp_entry_status(&user.registered, &user.status),
+                    project
+                        .as_ref()
+                        .map(|view| catalog::mcp_entry_status(&view.registered, &view.status)),
+                );
+                let displayed = displayed_view(input, user, project.as_ref());
+                agent_card(name, displayed, merged == MergedStatus::UserBadge)
+            })
             .collect();
         let selected = agents.first().map(|card| card.display_name);
         Self { selected, agents }
-    }
-
-    #[must_use]
-    pub fn load(root: &Path) -> Self {
-        let agent_count = catalog::agent_display_names().len();
-        let views: Vec<McpView> = (0..agent_count)
-            .map(|ix| catalog::mcp_view(ix, root))
-            .collect();
-        Self::initial(&views)
     }
 
     #[must_use]
@@ -169,17 +234,23 @@ impl McpState {
 
 pub struct McpPage {
     state: McpState,
+    view_scope: ViewScope,
+    project_name: Option<String>,
+    user_root: PathBuf,
+    project_root: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for McpPage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("McpPage")
             .field("state", &self.state)
+            .field("view_scope", &self.view_scope)
             .finish_non_exhaustive()
     }
 }
 
 impl EventEmitter<NavEvent> for McpPage {}
+impl EventEmitter<ScopeEvent> for McpPage {}
 
 impl EventEmitter<crate::shell_counts::ShellStatus> for McpPage {}
 
@@ -188,10 +259,20 @@ pub fn user_root() -> PathBuf {
     catalog::user_root()
 }
 
-pub fn build(_window: &mut Window, cx: &mut Context<Studio>, _seed: &PageSeed) -> Entity<McpPage> {
-    let root = user_root();
-    let state = McpState::load(&root);
-    cx.new(|_| McpPage { state })
+pub fn build(_window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entity<McpPage> {
+    let user_root = user_root();
+    let state = McpState::load(
+        catalog::merge_input(seed.view_scope),
+        &user_root,
+        seed.project_root.as_deref(),
+    );
+    cx.new(|_| McpPage {
+        state,
+        view_scope: seed.view_scope,
+        project_name: seed.project_name.clone(),
+        user_root,
+        project_root: seed.project_root.clone(),
+    })
 }
 
 fn mono_value(cx: &App, text: &str) -> impl IntoElement {
@@ -213,9 +294,29 @@ fn count_text(cx: &App, text: Option<String>) -> impl IntoElement {
 }
 
 impl McpPage {
-    fn selected_view(&self, root: &Path) -> Option<(usize, McpView)> {
+    /// 当前口径显示的那一份视图（生效口径在项目级已装时取项目级）。
+    fn agent_view(&self, ix: usize) -> McpView {
+        let user = catalog::mcp_view(
+            ix,
+            forge_agents::Scope::User,
+            &self.user_root,
+            &self.user_root,
+        );
+        let project = self
+            .project_root
+            .as_ref()
+            .map(|root| catalog::mcp_view(ix, forge_agents::Scope::Project, &self.user_root, root));
+        displayed_view(
+            catalog::merge_input(self.view_scope),
+            &user,
+            project.as_ref(),
+        )
+        .clone()
+    }
+
+    fn selected_view(&self) -> Option<(usize, McpView)> {
         let ix = self.state.selected_index()?;
-        Some((ix, catalog::mcp_view(ix, root)))
+        Some((ix, self.agent_view(ix)))
     }
 
     fn render_agent_list(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -235,7 +336,7 @@ impl McpPage {
                     .children(self.state.agents.iter().enumerate().map(|(ix, card)| {
                         let name = card.display_name;
                         let is_active = selected == Some(name);
-                        let (variant, text) = status_pill(card.status);
+                        let badge = badge_element(cx, &agent_badge(card));
                         let format_label = card.format_label;
                         let on_select = cx.listener(move |page, _, _, cx| {
                             page.state = page
@@ -252,7 +353,7 @@ impl McpPage {
                                 name,
                                 description: format_label,
                                 builtin: false,
-                                badges: widgets::pill(cx, variant, text).into_any_element(),
+                                badges: badge,
                                 toggle: None,
                             },
                             on_select,
@@ -261,11 +362,11 @@ impl McpPage {
             )
     }
 
-    fn render_detail(&mut self, root: &Path, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_detail(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let muted = theme.muted_foreground;
         let border = theme.border;
-        let Some((ix, view)) = self.selected_view(root) else {
+        let Some((ix, view)) = self.selected_view() else {
             return div()
                 .flex_1()
                 .items_center()
@@ -276,7 +377,7 @@ impl McpPage {
                 .into_any_element();
         };
         let name = self.state.agents[ix].display_name;
-        let (status_variant, status_text) = status_pill(card_status(&view));
+        let badge = agent_badge(&self.state.agents[ix]);
 
         let head = h_flex()
             .flex_shrink_0()
@@ -293,9 +394,9 @@ impl McpPage {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(name),
             )
-            .child(h_flex().child(widgets::pill(cx, status_variant, status_text)));
+            .child(h_flex().child(badge_element(cx, &badge)));
 
-        let description = description_block(cx, &view);
+        let description = description_block(cx, &view, &badge);
 
         let preview = preview_block(cx, &view.registration);
 
@@ -336,9 +437,8 @@ impl McpPage {
     }
 }
 
-fn description_block(cx: &App, view: &McpView) -> AnyElement {
+fn description_block(cx: &App, view: &McpView, badge: &AgentBadge) -> AnyElement {
     let registration = &view.registration;
-    let (variant, text) = status_pill(card_status(view));
     let reason = detail_reason(view);
     widgets::section_block(
         cx,
@@ -371,7 +471,7 @@ fn description_block(cx: &App, view: &McpView) -> AnyElement {
                     .items_center()
                     .gap_2()
                     .flex_wrap()
-                    .child(widgets::pill(cx, variant, text))
+                    .child(badge_element(cx, badge))
                     .when_some(reason, |row, reason| {
                         row.child(
                             div()
@@ -451,11 +551,22 @@ fn hints_block(cx: &App, registration: &McpRegistration) -> AnyElement {
 impl Render for McpPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let root = user_root();
         let list = self.render_agent_list(cx);
-        let detail = self.render_detail(&root, cx);
+        let detail = self.render_detail(cx);
         let count = format!("{} 个 Agent", self.state.agents.len());
-        let header = widgets::page_header(cx, "MCP", &count, div().into_any_element());
+        let page = cx.entity().clone();
+        let project_name = self.project_name.clone();
+        let scope_bar = widgets::scope_bar(
+            cx,
+            self.view_scope,
+            project_name.as_deref(),
+            move |scope, _, cx| {
+                page.update(cx, |_, cx| {
+                    cx.emit(ScopeEvent::SetViewScope(scope));
+                });
+            },
+        );
+        let header = widgets::page_header(cx, "MCP", &count, scope_bar);
         v_flex()
             .flex_1()
             .min_h_0()
@@ -475,6 +586,7 @@ mod tests {
     use forge_agents::{DuplicatePolicy, ViewStatus};
 
     use super::*;
+    use catalog::MergeInput;
 
     fn registration(format: McpFormat) -> McpRegistration {
         McpRegistration {
@@ -497,11 +609,17 @@ mod tests {
 
     fn initial_state() -> McpState {
         let views = vec![
-            view(McpFormat::JsonEntry, Ok(McpRegistered::Registered)),
-            view(McpFormat::Toml, Ok(McpRegistered::Absent)),
-            view(McpFormat::Registry, Ok(McpRegistered::RegistryForm)),
+            (
+                view(McpFormat::JsonEntry, Ok(McpRegistered::Registered)),
+                None,
+            ),
+            (view(McpFormat::Toml, Ok(McpRegistered::Absent)), None),
+            (
+                view(McpFormat::Registry, Ok(McpRegistered::RegistryForm)),
+                None,
+            ),
         ];
-        McpState::initial(&views)
+        McpState::merged(MergeInput::Effective, &views)
     }
 
     #[test]
@@ -677,7 +795,11 @@ mod tests {
 
     #[test]
     fn cards_carry_format_label_and_status_from_view() {
-        let card = agent_card("显示名", &view(McpFormat::Toml, Ok(McpRegistered::Absent)));
+        let card = agent_card(
+            "显示名",
+            &view(McpFormat::Toml, Ok(McpRegistered::Absent)),
+            false,
+        );
         assert_eq!(card.display_name, "显示名");
         assert_eq!(card.format_label, "TOML 表");
         assert_eq!(card.status, McpStatus::Absent);
@@ -697,19 +819,184 @@ mod tests {
             registered: Ok(McpRegistered::RegistryForm),
             status: ViewStatus::Ready,
         };
-        let card = agent_card("Claude Code", &registered);
+        let card = agent_card("Claude Code", &registered, false);
         assert_eq!(card.status, McpStatus::RegistryForm);
     }
 
     #[test]
     fn initial_state_zips_agent_names_with_views_in_order() {
         let names = catalog::agent_display_names();
-        let views: Vec<McpView> = (0..names.len())
-            .map(|_ix| view(McpFormat::JsonEntry, Ok(McpRegistered::Registered)))
+        let views: Vec<_> = (0..names.len())
+            .map(|_ix| {
+                (
+                    view(McpFormat::JsonEntry, Ok(McpRegistered::Registered)),
+                    None,
+                )
+            })
             .collect();
-        let state = McpState::initial(&views);
+        let state = McpState::merged(MergeInput::Effective, &views);
         let card_names: Vec<&str> = state.agents.iter().map(|card| card.display_name).collect();
         assert_eq!(card_names, names);
+    }
+
+    #[test]
+    fn effective_view_prefers_registered_project_level() {
+        let views = vec![(
+            view(McpFormat::Toml, Ok(McpRegistered::Absent)),
+            Some(view(McpFormat::JsonEntry, Ok(McpRegistered::Registered))),
+        )];
+        let state = McpState::merged(MergeInput::Effective, &views);
+        let card = &state.agents[0];
+        assert!(!card.user_only, "项目级已装时不渲染用户级徽标");
+        assert_eq!(card.status, McpStatus::Ready, "徽标取项目级那份的状态");
+        assert_eq!(card.format_label, "JSON 条目", "预览取项目级那份的形态");
+    }
+
+    #[test]
+    fn effective_view_falls_back_to_user_level_when_project_absent() {
+        let views = vec![(
+            view(McpFormat::Registry, Ok(McpRegistered::RegistryForm)),
+            Some(view(McpFormat::Toml, Ok(McpRegistered::Absent))),
+        )];
+        let state = McpState::merged(MergeInput::Effective, &views);
+        let card = &state.agents[0];
+        assert!(!card.user_only);
+        assert_eq!(card.format_label, "注册表");
+    }
+
+    #[test]
+    fn project_level_view_shows_user_badge_when_user_registered_project_absent() {
+        let views = vec![(
+            view(McpFormat::JsonEntry, Ok(McpRegistered::Registered)),
+            Some(view(McpFormat::Toml, Ok(McpRegistered::Absent))),
+        )];
+        let state = McpState::merged(MergeInput::ProjectLevel, &views);
+        let card = &state.agents[0];
+        assert!(card.user_only, "项目级未装、用户级已装应渲染「用户级」徽标");
+        assert_eq!(agent_badge(card), AgentBadge::User);
+    }
+
+    #[test]
+    fn project_level_view_shows_missing_when_neither_level_registered() {
+        let views = vec![(
+            view(McpFormat::JsonEntry, Ok(McpRegistered::Absent)),
+            Some(view(McpFormat::Toml, Ok(McpRegistered::Absent))),
+        )];
+        let state = McpState::merged(MergeInput::ProjectLevel, &views);
+        let card = &state.agents[0];
+        assert!(!card.user_only);
+        assert_eq!(
+            agent_badge(card),
+            AgentBadge::Pill(PillVariant::Default, "未登记")
+        );
+    }
+
+    #[test]
+    fn project_level_view_displays_project_level_manual_commands() {
+        let manual = McpRegistration {
+            manual: Some(McpManualCommands {
+                register: "claude mcp add --scope project".to_string(),
+                remove: "claude mcp remove --scope project".to_string(),
+            }),
+            ..registration(McpFormat::Registry)
+        };
+        let views = vec![(
+            view(McpFormat::Registry, Ok(McpRegistered::RegistryForm)),
+            Some(McpView {
+                registration: manual,
+                registered: Ok(McpRegistered::RegistryForm),
+                status: ViewStatus::Ready,
+            }),
+        )];
+        let state = McpState::merged(MergeInput::ProjectLevel, &views);
+        let card = &state.agents[0];
+        assert!(!card.user_only);
+        assert_eq!(
+            card.format_label, "注册表",
+            "项目级口径预览取项目级那份的 registration"
+        );
+    }
+
+    #[test]
+    fn user_level_view_ignores_project_level() {
+        let views = vec![(
+            view(McpFormat::Toml, Ok(McpRegistered::Absent)),
+            Some(view(McpFormat::JsonEntry, Ok(McpRegistered::Registered))),
+        )];
+        let state = McpState::merged(MergeInput::UserLevel, &views);
+        let card = &state.agents[0];
+        assert!(!card.user_only);
+        assert_eq!(
+            card.status,
+            McpStatus::Absent,
+            "用户级口径如实显示用户级那份"
+        );
+        assert_eq!(card.format_label, "TOML 表");
+    }
+
+    #[test]
+    fn displayed_view_selects_level_by_input_and_installation() {
+        let user = view(McpFormat::Toml, Ok(McpRegistered::Absent));
+        let project = view(McpFormat::JsonEntry, Ok(McpRegistered::Registered));
+        let absent_project = view(
+            McpFormat::JsonEntryWithEagerTools,
+            Ok(McpRegistered::Absent),
+        );
+        assert_eq!(
+            displayed_view(MergeInput::UserLevel, &user, Some(&project))
+                .registration
+                .format,
+            McpFormat::Toml,
+            "用户级口径恒显用户级那份"
+        );
+        assert_eq!(
+            displayed_view(MergeInput::ProjectLevel, &user, Some(&project))
+                .registration
+                .format,
+            McpFormat::JsonEntry,
+            "项目级口径恒显项目级那份"
+        );
+        assert_eq!(
+            displayed_view(MergeInput::Effective, &user, Some(&project))
+                .registration
+                .format,
+            McpFormat::JsonEntry,
+            "生效口径项目级已装取项目级"
+        );
+        assert_eq!(
+            displayed_view(MergeInput::Effective, &user, Some(&absent_project))
+                .registration
+                .format,
+            McpFormat::Toml,
+            "生效口径项目级未装回落用户级"
+        );
+        assert_eq!(
+            displayed_view(MergeInput::ProjectLevel, &user, None)
+                .registration
+                .format,
+            McpFormat::Toml,
+            "无项目根回落用户级那份"
+        );
+    }
+
+    #[test]
+    fn badge_element_renders_user_badge_and_pill_variants() {
+        let user_card = McpAgentCard {
+            display_name: "Claude Code",
+            format_label: "注册表",
+            status: McpStatus::Absent,
+            user_only: true,
+        };
+        assert_eq!(agent_badge(&user_card), AgentBadge::User);
+        let pill_card = McpAgentCard {
+            user_only: false,
+            status: McpStatus::Ready,
+            ..user_card
+        };
+        assert_eq!(
+            agent_badge(&pill_card),
+            AgentBadge::Pill(PillVariant::Green, "已登记")
+        );
     }
 
     #[test]

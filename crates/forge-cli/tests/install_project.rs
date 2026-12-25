@@ -167,6 +167,7 @@ impl CommandRunner for RecordingRunner {
         if let Some(message) = &self.fail_message {
             return Err(RunError {
                 message: message.clone(),
+                timed_out: false,
             });
         }
         self.calls
@@ -221,6 +222,7 @@ impl CommandRunner for NoopRunnerStub {
     fn run(&self, _: &str, _: &[&str], _: Option<&Path>) -> Result<RunOutput, RunError> {
         Err(RunError {
             message: "项目级安装不应调用命令执行器".to_owned(),
+            timed_out: false,
         })
     }
 }

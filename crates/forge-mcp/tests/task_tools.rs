@@ -94,6 +94,7 @@ impl CommandRunner for GitHashRunner {
         }
         Err(RunError {
             message: "unexpected command".to_owned(),
+            timed_out: false,
         })
     }
 }

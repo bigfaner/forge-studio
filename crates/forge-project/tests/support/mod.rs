@@ -228,6 +228,7 @@ pub(crate) mod write_fixtures {
         ) -> Result<RunOutput, RunError> {
             Err(RunError {
                 message: "git unavailable in fixture".to_owned(),
+                timed_out: false,
             })
         }
     }

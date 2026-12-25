@@ -316,6 +316,7 @@ mod tests {
             fn run(&self, _: &str, _: &[&str], _: Option<&Path>) -> Result<RunOutput, RunError> {
                 Err(RunError {
                     message: "Antigravity 安装不得调用命令执行器".to_owned(),
+                    timed_out: false,
                 })
             }
         }

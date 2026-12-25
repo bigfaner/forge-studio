@@ -38,9 +38,10 @@ use forge_dispatch::timeline::TimelineFilter;
 use crate::Studio;
 use crate::common::bug_read::{BugDetailCache, new_detail_cache, open_bug};
 use crate::common::dialogs::{
-    DetailDialogData, DetailDialogKind, DetailLinkAction, DetailRow, DocFile, DocSequenceState,
-    TransitionCheck, TransitionDialogData, TransitionDialogState, TransitionEdge,
-    TransitionEdgeVerdict, bug_dialog_data, detail_dialog, doc_sequence_dialog, transition_dialog,
+    CommitDetailDialogState, CommitDialogHost, DetailDialogData, DetailDialogKind,
+    DetailLinkAction, DetailRow, DocFile, DocSequenceState, TransitionCheck, TransitionDialogData,
+    TransitionDialogState, TransitionEdge, TransitionEdgeVerdict, bug_dialog_data, detail_dialog,
+    doc_sequence_dialog, transition_dialog,
 };
 use crate::common::pager::window as pager_window;
 use crate::common::pager::{PagerState, list_cap, pager_bar};
@@ -473,7 +474,6 @@ pub struct OverviewPage {
     studio: Option<WeakEntity<Studio>>,
     project_key: String,
     project_name: Option<String>,
-    /// 读模型经构造注入（studio-read-faces 4.6）：由壳组合根传入 SharedReader。
     reader: SharedReader,
     /// 直取读面统一装配缝：KPI / 工人 / 尝试 / 规格进度 / 工人详情取数，
     /// 组装根注入可替换替身构造读失败，正式装配传 KernelOverview。
@@ -494,6 +494,8 @@ pub struct OverviewPage {
     decisions: Vec<DecisionItem>,
     decisions_failure: Option<LoadFailure>,
     first_roadmap: Option<String>,
+    /// 挂载期 `project_tree` 结果缓存：首条 Roadmap 派生复用同源，不重复调用读面。
+    tree: Option<Arc<forge_dispatch::studio_read::ProjectTree>>,
     /// 规格进度里程碑筛选游标（KPI 格 2 的筛选态来源）。
     spec_milestone_filter: Option<String>,
     /// 规格进度卡缓存（内核分页一页，读模型排序：未完成在前）。
@@ -539,6 +541,8 @@ pub struct OverviewPage {
     bug_cache: BugDetailCache,
     bug_detail: Option<Arc<forge_dispatch::studio_read::GetBugResponse>>,
     bug_pending_open: bool,
+    commit_open_request: Option<String>,
+    commit_host: CommitDialogHost,
     /// 画布滚动句柄：KPI 格 1 / 5 的程序化锚点滚动（scroll_to_item）。
     canvas_scroll: ScrollHandle,
     inspector_scroll: ScrollHandle,
@@ -563,16 +567,11 @@ impl OverviewPage {
     pub fn reload_overview(&mut self, cx: &mut Context<Self>) {
         let page = cx.entity().downgrade();
         let source = Arc::clone(&self.read_source);
-        let reader = Arc::clone(&self.reader);
+        let tree = self.tree.clone();
         let project_key = self.project_key.clone();
         cx.spawn(async move |_, cx| {
             let loaded = source.kpi(&project_key);
-            let tree = reader
-                .project_tree(&forge_dispatch::studio_read::ProjectTreeInput {
-                    project_key: project_key.clone(),
-                })
-                .ok();
-            let first_roadmap = tree.as_ref().and_then(overview_data::first_roadmap_of);
+            let first_roadmap = tree.as_deref().and_then(overview_data::first_roadmap_of);
             page.update(cx, |page, cx| {
                 match loaded {
                     Ok(kpi) => {
@@ -601,6 +600,30 @@ impl OverviewPage {
     #[must_use]
     pub fn bug_detail(&self) -> Option<&forge_dispatch::studio_read::GetBugResponse> {
         self.bug_detail.as_deref()
+    }
+
+    #[must_use]
+    pub fn commit_open_request(&self) -> Option<&str> {
+        self.commit_open_request.as_deref()
+    }
+
+    /// 提交 pill 点击：上抛「打开提交详情」请求并开提交详情弹窗。
+    pub fn request_commit_detail(
+        &mut self,
+        commit_hash: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.commit_open_request = Some(commit_hash.to_owned());
+        let deps = crate::studio_read::commit_read_deps(&self.project_key);
+        self.commit_host.consume(commit_hash, deps, window, cx);
+        cx.notify();
+    }
+
+    /// 提交详情弹窗实体（走查断言 §8 状态机）。
+    #[must_use]
+    pub fn commit_dialog_entity(&self) -> Option<Entity<CommitDetailDialogState>> {
+        self.commit_host.state()
     }
 
     /// 规格进度里程碑筛选游标读数（走查与规格进度卡共用）。
@@ -2622,8 +2645,29 @@ fn bug_dialog(page: &WeakEntity<OverviewPage>, window: &mut Window, cx: &mut App
         return Dialog::new(cx);
     };
     let (task_link, predecessor_link) = OverviewPage::bug_dialog_links(&detail.card.row, page);
-    let data = bug_dialog_data(&detail.card.row, task_link, predecessor_link);
+    let data = bug_dialog_data(
+        &detail.card.row,
+        task_link,
+        predecessor_link,
+        Some(commit_open_link(page)),
+    );
     detail_dialog(&data, window, cx)
+}
+
+/// 「提交哈希」pill 跳缝：上抛打开提交详情请求并开提交详情弹窗。
+fn commit_open_link(page: &WeakEntity<OverviewPage>) -> DetailLinkAction {
+    let page = page.clone();
+    Rc::new(move |window: &mut Window, cx: &mut App| {
+        let _ = page.update(cx, |page, cx| {
+            let hash = page
+                .bug_detail
+                .as_ref()
+                .and_then(|detail| detail.card.row.commit_hash.clone());
+            if let Some(hash) = hash {
+                page.request_commit_detail(&hash, window, cx);
+            }
+        });
+    }) as DetailLinkAction
 }
 
 impl Render for OverviewPage {
@@ -2794,6 +2838,7 @@ impl Render for OverviewPage {
 }
 
 impl EventEmitter<NavEvent> for OverviewPage {}
+impl EventEmitter<crate::pages::ScopeEvent> for OverviewPage {}
 
 impl EventEmitter<ShellStatus> for OverviewPage {}
 
@@ -2838,11 +2883,13 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
                 })
                 .ok();
             let first_roadmap = tree.as_ref().and_then(overview_data::first_roadmap_of);
+            let tree_cache = tree.map(Arc::new);
             let kpi_loaded = overview_data::load_kpi(&load_reader, &load_key);
             overview_weak
                 .update(cx, |page, cx| {
                     page.kpi = overview_data::settle_result(&mut page.kpi_failure, kpi_loaded);
                     page.first_roadmap = first_roadmap;
+                    page.tree = tree_cache;
                     page.reload_decisions(cx);
                     page.reload_active(cx);
                     page.reload_specs(cx);
@@ -2869,6 +2916,7 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
             kpi: None,
             kpi_failure: None,
             first_roadmap: None,
+            tree: None,
             spec_milestone_filter: None,
             spec_cards: Vec::new(),
             spec_total: 0,
@@ -2902,6 +2950,8 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
             bug_cache: new_detail_cache(),
             bug_detail: None,
             bug_pending_open: false,
+            commit_open_request: None,
+            commit_host: CommitDialogHost::default(),
             canvas_scroll: ScrollHandle::default(),
             inspector_scroll: ScrollHandle::default(),
             main_width: Rc::new(Cell::new(None)),
@@ -2916,11 +2966,11 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::{
-        ActiveTab, BlockLoaded, DecisionActionKey, DecisionInflight, DecisionWriteJob,
-        DecisionWriteOutcome, LoadFailure, OverviewBlock, OverviewEvent, OverviewPage, PagerState,
-        ScrollHandle, SharedDecisionWrite, SharedReader, WriteFailure, action_inflight_key,
-        action_plan, block_index, decisions_shown, event_nav_target, failure_toast,
-        new_detail_cache,
+        ActiveTab, BlockLoaded, CommitDialogHost, DecisionActionKey, DecisionInflight,
+        DecisionWriteJob, DecisionWriteOutcome, LoadFailure, OverviewBlock, OverviewEvent,
+        OverviewPage, PagerState, ScrollHandle, SharedDecisionWrite, SharedReader, WriteFailure,
+        action_inflight_key, action_plan, block_index, decisions_shown, event_nav_target,
+        failure_toast, new_detail_cache,
     };
     use crate::pages::project::overview_data::{DecisionItem, KernelOverview};
     use crate::pages::project::tree_source::nav_target;
@@ -3190,6 +3240,7 @@ mod tests {
             decisions_failure: None,
             loaded: BlockLoaded::default(),
             first_roadmap: None,
+            tree: None,
             spec_milestone_filter: None,
             spec_cards: Vec::new(),
             spec_total: 0,
@@ -3223,6 +3274,8 @@ mod tests {
             bug_cache: new_detail_cache(),
             bug_detail: None,
             bug_pending_open: false,
+            commit_open_request: None,
+            commit_host: CommitDialogHost::default(),
             canvas_scroll: ScrollHandle::default(),
             inspector_scroll: ScrollHandle::default(),
             main_width: Rc::new(Cell::new(None)),

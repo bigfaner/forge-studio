@@ -13,6 +13,7 @@ mod history;
 mod import_dialog;
 mod kpi;
 mod note;
+mod scope;
 mod section;
 mod states;
 mod tag;
@@ -48,12 +49,18 @@ pub use note::{
     FloatingPanelCtl, FloatingPanelHandlers, FloatingPanelState, MouseHandler, NoteField,
     floating_note_panel,
 };
+pub use scope::{
+    ProjectSelectState, SCOPE_PROJECT_HINT, SCOPE_SEGMENT_LABELS, ScopeChoice,
+    project_option_labels, project_select, scope_bar, scope_bar_sublabel, scope_choice_row,
+    scope_from_segment, scope_segment_enabled, scope_segment_index, target_path_rows,
+};
 pub use section::{command_row, head_count, kv_row, kv_row_w, section_block, segmented};
 pub use states::{empty_next, failure_bar, failure_reason, loading_skeleton, next_step_button};
 pub use tag::{
-    EntryStatus, InstallBadge, MiniBadgeState, PillVariant, TagPreset, chip_file, install_badges,
-    is_image_artifact, mini_badge, mini_badge_preset, pill, pill_preset, status_badges,
-    status_pill_variant, status_pills, status_tag, status_tag_preset, status_word, tier_chip,
+    EntryStatus, InstallBadge, MiniBadgeState, PillVariant, TagPreset, chip_file, commit_pill,
+    install_badges, is_image_artifact, mini_badge, mini_badge_preset, pill, pill_preset,
+    status_badges, status_pill_variant, status_pills, status_tag, status_tag_preset, status_word,
+    tier_chip, user_badge,
 };
 pub use task_detail::{
     META_LABELS, MetaValue, TaskDialogLinks, TaskDialogState, ac_marks, ac_summary_line, gate_line,

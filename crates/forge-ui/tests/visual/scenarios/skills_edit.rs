@@ -11,6 +11,7 @@ use super::support::{
     WALK_SKILL, 
     capability_home, 
     preset_walk_skill,
+    scroll_list,
 };
 
 
@@ -87,6 +88,9 @@ fn edit_existing_skill_scenario() -> Scenario {
         vec![
             preset_walk_skill(),
             select_skill(WALK_SKILL),
+            // 全量下正本清单含批内其他场景条目，walk-skill 行在折叠线下——滚动列表
+            // 入视口再点行内开关（折叠线下元素收不到点击，见 tests/AGENTS.md）。
+            scroll_list("skill-list"),
             Step::ExpectState(Box::new(expect_walk_skill_selected)),
             click("详情头编辑按钮", id("skill-edit-walk-skill")),
             Step::ExpectState(Box::new(expect_existing_edit_draft)),
@@ -103,13 +107,16 @@ fn edit_existing_skill_scenario() -> Scenario {
     )
 }
 
-fn install_report_scenario() -> Scenario {
-    let expected_reports = std::rc::Rc::new(std::cell::RefCell::new(None));
+fn install_toast_scenario() -> Scenario {
+    let expected_agents = std::rc::Rc::new(std::cell::RefCell::new(None));
     scenario(
         "install-report",
         vec![
             preset_walk_skill(),
             select_skill(WALK_SKILL),
+            // 全量下正本清单含批内其他场景条目，walk-skill 行在折叠线下——滚动列表
+            // 入视口再点行内开关（折叠线下元素收不到点击，见 tests/AGENTS.md）。
+            scroll_list("skill-list"),
             click("技能安装按钮", id("skill-install-walk-skill")),
             Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
                 assert!(
@@ -122,7 +129,7 @@ fn install_report_scenario() -> Scenario {
             click("勾选首个 Agent", id("skill-install-opt-0")),
             click("勾选第二个 Agent", id("skill-install-opt-1")),
             Step::ExpectState(Box::new({
-                let expected_reports = std::rc::Rc::clone(&expected_reports);
+                let expected_agents = std::rc::Rc::clone(&expected_agents);
                 move |studio: &Studio, _: &Window, cx: &App| {
                     let selected = skills_state(studio, cx)
                         .install_pick
@@ -130,29 +137,19 @@ fn install_report_scenario() -> Scenario {
                         .expect("确认安装前应保持多选态")
                         .selected
                         .len();
-                    *expected_reports.borrow_mut() = Some(selected);
+                    *expected_agents.borrow_mut() = Some(selected);
                 }
             })),
             click("确认安装", id("skill-install-confirm")),
-            settle_when("安装报告", {
-                let expected_reports = std::rc::Rc::clone(&expected_reports);
-                move |studio, _, cx| {
-                    let state = skills_state(studio, cx);
-                    !state.busy && Some(state.reports.len()) == *expected_reports.borrow()
-                }
+            settle_when("安装结果 toast", |_, window, _| {
+                window.try_find(ElementId::from("notification")).is_some()
             }),
-            Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
-                let agents = catalog::agent_display_names();
-                let reports = &skills_state(studio, cx).reports;
-                assert!(!reports.is_empty(), "安装后应有报告行");
-                for line in reports {
-                    assert!(
-                        agents.iter().any(|a| line.text.starts_with(*a)),
-                        "报告行应以 Agent 名开头，实际：{}",
-                        line.text
-                    );
-                    assert!(line.ok, "安装应成功：{}", line.text);
-                }
+            Step::ExpectState(Box::new(move |studio: &Studio, _: &Window, cx: &App| {
+                let state = skills_state(studio, cx);
+                assert!(
+                    !state.busy && state.install_pick.is_none(),
+                    "确认安装后对话框关闭且写径收敛"
+                );
             })),
             Step::Snapshot("install-report"),
         ],
@@ -165,6 +162,9 @@ fn skills_save_toast_scenario() -> Scenario {
         vec![
             preset_walk_skill(),
             select_skill(WALK_SKILL),
+            // 全量下正本清单含批内其他场景条目，walk-skill 行在折叠线下——滚动列表
+            // 入视口再点行内开关（折叠线下元素收不到点击，见 tests/AGENTS.md）。
+            scroll_list("skill-list"),
             click("详情头编辑按钮", id("skill-edit-walk-skill")),
             Step::ExpectState(Box::new(expect_existing_edit_draft)),
             click("保存按钮", id("skill-save")),
@@ -172,9 +172,10 @@ fn skills_save_toast_scenario() -> Scenario {
                 window.try_find(ElementId::from("notification")).is_some()
             }),
             Step::ExpectState(Box::new(|studio: &Studio, window: &Window, cx: &App| {
+                let state = skills_state(studio, cx);
                 assert!(
-                    skills_state(studio, cx).reports.is_empty(),
-                    "保存结果应走 toast，不落报告行"
+                    !state.busy && state.edit.is_none(),
+                    "保存结果应走 toast，编辑态收敛"
                 );
                 assert!(
                     !window.find_all(ElementId::from("notification")).is_empty(),
@@ -213,6 +214,10 @@ fn skills_toggle_consistency_scenario() -> Scenario {
         vec![
             preset_walk_skill(),
             select_skill(WALK_SKILL),
+            // 全量下正本清单含批内其他场景条目，walk-skill 行在折叠线下——滚动列表
+            // 入视口再点行内开关（折叠线下元素收不到点击，见 tests/AGENTS.md）。
+            scroll_list("skill-list"),
+            settle_stable("详情头启用开关入场收敛", "skill-toggle-walk-skill"),
             click("自定义技能启用开关", id("skill-toggle-walk-skill")),
             settle_when("落盘状态收敛为禁用", |_, _, _| {
                 !catalog_entry(WALK_SKILL).enabled
@@ -220,8 +225,8 @@ fn skills_toggle_consistency_scenario() -> Scenario {
             repaint(),
             Step::ExpectState(Box::new(|studio: &Studio, window: &Window, cx: &App| {
                 assert!(
-                    skills_state(studio, cx).reports.is_empty(),
-                    "启用结果应走 toast，不落报告行"
+                    !skills_state(studio, cx).busy,
+                    "启用结果应走 toast，写径收敛"
                 );
                 assert!(
                     !window.find_all(ElementId::from("notification")).is_empty(),
@@ -430,6 +435,9 @@ fn file_tree_nav_scenario() -> Scenario {
             write_refs_note(),
             preset_walk_skill(),
             select_skill(WALK_SKILL),
+            // 全量下正本清单含批内其他场景条目，walk-skill 行在折叠线下——滚动列表
+            // 入视口再点行内开关（折叠线下元素收不到点击，见 tests/AGENTS.md）。
+            scroll_list("skill-list"),
             click("详情头编辑按钮", id("skill-edit-walk-skill")),
             Step::ExpectState(Box::new(expect_existing_edit_draft)),
             Step::ExpectState(Box::new(expect_tree_default_expanded)),
@@ -453,7 +461,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
             edit_new_skill_scenario(),
             edit_existing_skill_scenario(),
             file_tree_nav_scenario(),
-            install_report_scenario(),
+            install_toast_scenario(),
             skill_head_status_bounds_scenario(),
             skills_save_toast_scenario(),
             skills_toggle_toast_scenario(),

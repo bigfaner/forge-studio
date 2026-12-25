@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use crate::common::widgets::PillVariant;
-use forge_project::{BugRow, BugStatus};
+use crate::common::widgets::{PillVariant, copy_button};
+use forge_infra::ports::CommandRunner;
+use forge_project::{BugRow, BugStatus, CommitDetail, CommitReadError, read_commit};
 
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::base::text::{TextView, TextViewState};
@@ -16,16 +17,19 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::description_list::{DescriptionItem, DescriptionList, DescriptionText};
 use gpui_kit::component::dialog::{Dialog, DialogFooter};
+use gpui_kit::component::diff::{Diff, DiffFile, DiffMode, DiffParseOptions, DiffState};
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::radio::Radio;
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::tag::Tag;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, ElementId, Entity, FocusHandle,
-    FontWeight, Image, ImageFormat, InteractiveElement as _, IntoElement as _, KeyDownEvent,
+    FontWeight, Hsla, Image, ImageFormat, InteractiveElement as _, IntoElement as _, KeyDownEvent,
     ObjectFit, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     StyledImage as _, TestSupportExt as _, WeakEntity, Window, div, img, px,
 };
@@ -856,6 +860,8 @@ pub enum DetailValue {
         on_click: DetailLinkAction,
     },
     LinkPill {
+        /// 稳定查询名（走查锚，如 `bug-commit-pill`）；缺省回退 `detail-link-{ix}`。
+        id: Option<SharedString>,
         variant: PillVariant,
         text: SharedString,
         on_click: DetailLinkAction,
@@ -900,8 +906,11 @@ impl std::fmt::Debug for DetailValue {
                 .debug_struct("Link")
                 .field("text", text)
                 .finish_non_exhaustive(),
-            Self::LinkPill { variant, text, .. } => f
+            Self::LinkPill {
+                id, variant, text, ..
+            } => f
                 .debug_struct("LinkPill")
+                .field("id", id)
                 .field("variant", variant)
                 .field("text", text)
                 .finish_non_exhaustive(),
@@ -981,12 +990,20 @@ impl DetailValue {
                         .collect::<Vec<_>>(),
                 )
                 .into_any_element(),
-            Self::Link { text, on_click } => link_value(id, None, text.clone(), cx, on_click),
+            Self::Link { text, on_click } => link_value(id, None, &text.clone(), cx, on_click),
             Self::LinkPill {
+                id,
                 variant,
                 text,
                 on_click,
-            } => link_value(id, Some(*variant), text.clone(), cx, on_click),
+            } => link_value(
+                id.clone()
+                    .unwrap_or_else(|| SharedString::from(format!("detail-link-{ix}"))),
+                Some(*variant),
+                &text.clone(),
+                cx,
+                on_click,
+            ),
         }
     }
 }
@@ -994,7 +1011,7 @@ impl DetailValue {
 fn link_value(
     id: SharedString,
     pill: Option<PillVariant>,
-    text: SharedString,
+    text: &SharedString,
     cx: &App,
     on_click: &DetailLinkAction,
 ) -> AnyElement {
@@ -1006,12 +1023,13 @@ fn link_value(
             .into_any_element(),
         Some(variant) => crate::common::widgets::pill_preset(variant)
             .tag()
-            .child(text)
+            .child(text.clone())
             .into_any_element(),
     };
     div()
         .id(id)
         .test_support()
+        .test_text(text.clone())
         .cursor_pointer()
         .child(content)
         .on_click({
@@ -1118,12 +1136,11 @@ fn detail_title_row(data: &DetailDialogData, cx: &App) -> AnyElement {
         .gap(px(8.))
         .pr(px(HEAD_CLOSE_RESERVE))
         .child(title)
-        .children(data.copy_value.clone().map(|text| {
-            div().child(crate::common::widgets::copy_button(
-                "detail-copy",
-                text.to_string(),
-            ))
-        }))
+        .children(
+            data.copy_value
+                .clone()
+                .map(|text| div().child(copy_button("detail-copy", text.to_string()))),
+        )
         .children(data.status.as_ref().map(|(variant, label)| {
             div().id("detail-status").test_support().child(
                 crate::common::widgets::pill_preset(*variant)
@@ -1818,6 +1835,7 @@ pub(crate) fn bug_dialog_data(
     row: &BugRow,
     task_link: Option<DetailLinkAction>,
     predecessor_link: Option<DetailLinkAction>,
+    commit_link: Option<DetailLinkAction>,
 ) -> DetailDialogData {
     let (status_label, status_variant) = status_pill(row.bug_status);
     let task = row
@@ -1835,14 +1853,29 @@ pub(crate) fn bug_dialog_data(
         .filter(|pred| !pred.is_empty())
         .zip(predecessor_link)
         .map(|(pred, on_click)| DetailValue::LinkPill {
+            id: None,
             variant: PillVariant::Amber,
             text: SharedString::from(format!("↩ {}", crate::common::labels::short_id(&pred))),
+            on_click,
+        });
+    // 提交哈希：同一 commit_pill 语义（Gray 短哈希，点击上抛打开提交详情请求）；
+    // 无 commit_hash 的结算保留纯文本不渲染 pill。
+    let commit = row
+        .commit_hash
+        .clone()
+        .filter(|hash| !hash.is_empty())
+        .zip(commit_link)
+        .map(|(hash, on_click)| DetailValue::LinkPill {
+            id: Some(SharedString::from("bug-commit-pill")),
+            variant: PillVariant::Gray,
+            text: SharedString::from(hash[..hash.len().min(8)].to_owned()),
             on_click,
         });
     let rows = bug_meta_rows(
         row,
         task.unwrap_or_else(|| bug_meta_text(None)),
         predecessor.unwrap_or_else(|| DetailValue::Text("无 · 链根".into())),
+        commit,
     );
     let sections = bug_sections(row);
     DetailDialogData {
@@ -1864,7 +1897,12 @@ pub(crate) fn bug_dialog_data(
     }
 }
 
-fn bug_meta_rows(row: &BugRow, task: DetailValue, predecessor: DetailValue) -> Vec<DetailRow> {
+fn bug_meta_rows(
+    row: &BugRow,
+    task: DetailValue,
+    predecessor: DetailValue,
+    commit: Option<DetailValue>,
+) -> Vec<DetailRow> {
     vec![
         DetailRow {
             label: "错误类型".into(),
@@ -1890,7 +1928,7 @@ fn bug_meta_rows(row: &BugRow, task: DetailValue, predecessor: DetailValue) -> V
         },
         DetailRow {
             label: "提交哈希".into(),
-            value: bug_meta_text(row.commit_hash.as_deref()),
+            value: commit.unwrap_or_else(|| bug_meta_text(row.commit_hash.as_deref())),
         },
         DetailRow {
             label: "分支".into(),
@@ -1934,6 +1972,444 @@ fn bug_sections(row: &BugRow) -> Vec<(SharedString, SharedString)> {
             source.map(|source| (SharedString::from(title), SharedString::from(source)))
         })
         .collect()
+}
+
+/// 提交详情读取装配缝：git 子进程经注入的 `CommandRunner` 在后台执行
+/// （UI 线程不起 git 子进程），工作区根与台账 worktree 列由装配层解析注入。
+#[derive(Clone)]
+pub struct CommitReadDeps {
+    pub runner: Arc<dyn CommandRunner>,
+    pub project_root: PathBuf,
+    pub ledger_worktree: Option<String>,
+}
+
+impl std::fmt::Debug for CommitReadDeps {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CommitReadDeps")
+            .field("project_root", &self.project_root)
+            .field("ledger_worktree", &self.ledger_worktree)
+            .finish_non_exhaustive()
+    }
+}
+
+/// 提交详情弹窗四态（ui-usage §3）：Loading / Loaded / Empty / NotFound / ReadFailed。
+#[derive(Debug)]
+pub enum CommitPhase {
+    Loading,
+    Loaded(Box<CommitDetail>),
+    Empty,
+    NotFound,
+    ReadFailed,
+}
+
+impl CommitPhase {
+    #[must_use]
+    pub const fn tag(&self) -> &'static str {
+        match self {
+            Self::Loading => "loading",
+            Self::Loaded(_) => "loaded",
+            Self::Empty => "empty",
+            Self::NotFound => "not-found",
+            Self::ReadFailed => "read-failed",
+        }
+    }
+}
+
+/// 弹窗宿主实体状态机（ui-usage §8）：持 current_hash 与 request_generation，
+/// 同哈希且 Loading 中忽略（在途复用），异哈希 generation+1，回流结果
+/// generation 不等即丢弃不回填。
+pub struct CommitDetailDialogState {
+    current_hash: String,
+    generation: u64,
+    phase: CommitPhase,
+    deps: CommitReadDeps,
+    read_requests: usize,
+    diff: Option<Entity<DiffState>>,
+}
+
+impl std::fmt::Debug for CommitDetailDialogState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CommitDetailDialogState")
+            .field("current_hash", &self.current_hash)
+            .field("generation", &self.generation)
+            .field("phase", &self.phase.tag())
+            .field("read_requests", &self.read_requests)
+            .finish_non_exhaustive()
+    }
+}
+
+impl CommitDetailDialogState {
+    /// 打开（首次点击 pill）：置 Loading 并发后台读。
+    pub fn open(hash: &str, deps: CommitReadDeps, cx: &mut App) -> Entity<Self> {
+        let normalized = hash.trim().to_ascii_lowercase();
+        cx.new(|cx| {
+            let mut state = Self {
+                current_hash: normalized,
+                generation: 0,
+                phase: CommitPhase::Loading,
+                deps: CommitReadDeps {
+                    runner: deps.runner,
+                    project_root: deps.project_root,
+                    ledger_worktree: deps.ledger_worktree,
+                },
+                read_requests: 0,
+                diff: None,
+            };
+            state.spawn_read(cx);
+            state
+        })
+    }
+
+    #[must_use]
+    pub fn current_hash(&self) -> &str {
+        &self.current_hash
+    }
+
+    #[must_use]
+    pub const fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    #[must_use]
+    pub const fn read_requests(&self) -> usize {
+        self.read_requests
+    }
+
+    /// Loaded 态装配的 gpui-kit Diff 宿主（Split 模式，默认全收起）。
+    #[must_use]
+    pub fn diff(&self) -> Option<&Entity<DiffState>> {
+        self.diff.as_ref()
+    }
+
+    #[must_use]
+    pub const fn phase(&self) -> &CommitPhase {
+        &self.phase
+    }
+
+    /// 请求（pill 重开 / 重试 / 弹窗内切哈希共用入口）：同哈希且 Loading 中
+    /// 忽略（在途复用）；其余 generation+1 重读。
+    pub fn request(&mut self, hash: &str, cx: &mut Context<Self>) {
+        let hash = hash.trim().to_ascii_lowercase();
+        if hash == self.current_hash && matches!(self.phase, CommitPhase::Loading) {
+            return;
+        }
+        self.generation += 1;
+        self.current_hash = hash;
+        self.phase = CommitPhase::Loading;
+        self.diff = None;
+        cx.notify();
+        self.spawn_read(cx);
+    }
+
+    fn spawn_read(&mut self, cx: &mut Context<Self>) {
+        self.read_requests += 1;
+        let generation = self.generation;
+        let runner = Arc::clone(&self.deps.runner);
+        let root = self.deps.project_root.clone();
+        let worktree = self.deps.ledger_worktree.clone();
+        let hash = self.current_hash.clone();
+        let state = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let outcome = cx
+                .background_spawn(async move {
+                    read_commit(runner.as_ref(), &root, worktree.as_deref(), &hash)
+                })
+                .await;
+            let _ = state.update(cx, |state, cx| state.apply_read(generation, outcome, cx));
+        })
+        .detach();
+    }
+
+    fn apply_read(
+        &mut self,
+        generation: u64,
+        outcome: Result<CommitDetail, CommitReadError>,
+        cx: &mut Context<Self>,
+    ) {
+        if generation != self.generation {
+            return; // 旧结果不回填、不置终态
+        }
+        self.phase = match outcome {
+            Ok(detail) if detail.files.is_empty() => CommitPhase::Empty,
+            Ok(detail) => CommitPhase::Loaded(Box::new(detail)),
+            Err(CommitReadError::HashNotFound { .. }) => CommitPhase::NotFound,
+            Err(_) => CommitPhase::ReadFailed,
+        };
+        self.diff = match &self.phase {
+            CommitPhase::Loaded(detail) => Some(Self::build_diff(detail.patch.as_str(), cx)),
+            _ => None,
+        };
+        cx.notify();
+    }
+
+    /// 装配 Split 模式 Diff 宿主：patch 经 truncated_hunks 解析（读面超限
+    /// 截断不破坏解析），Loaded 后一次全收起（零覆写组件呈现开关）。
+    fn build_diff(patch: &str, cx: &mut Context<Self>) -> Entity<DiffState> {
+        let files = DiffFile::parse_with(patch, DiffParseOptions::new().truncated_hunks(true))
+            .unwrap_or_default();
+        let diff = cx.new(|cx| DiffState::new(files, cx).with_mode(DiffMode::Split));
+        diff.update(cx, |diff, cx| diff.set_all_files_collapsed(true, cx));
+        diff
+    }
+}
+
+/// 页面宿主的弹窗装配缓存：consume 消费「打开提交详情」请求（显示 = 实际开窗）。
+#[derive(Debug, Default)]
+pub struct CommitDialogHost {
+    state: Option<Entity<CommitDetailDialogState>>,
+}
+
+impl CommitDialogHost {
+    #[must_use]
+    pub fn state(&self) -> Option<Entity<CommitDetailDialogState>> {
+        self.state.clone()
+    }
+
+    /// 消费请求：同哈希已装载且弹窗在开 → 忽略；异哈希 → 同实体换请求
+    /// （generation+1，闭包随实体状态重读）；无实体 / 弹窗已关 → 开窗。
+    pub fn consume(&mut self, hash: &str, deps: CommitReadDeps, window: &mut Window, cx: &mut App) {
+        match self.state.clone() {
+            Some(state) if state.read(cx).current_hash() == hash => {}
+            Some(state) => state.update(cx, |state, cx| state.request(hash, cx)),
+            None => {
+                let opened = CommitDetailDialogState::open(hash, deps, cx);
+                open_commit_dialog(&opened, window, cx);
+                self.state = Some(opened);
+                return;
+            }
+        }
+        if let Some(state) = self.state.as_ref()
+            && !window.has_active_dialog(cx)
+        {
+            open_commit_dialog(state, window, cx);
+        }
+    }
+}
+
+fn open_commit_dialog(state: &Entity<CommitDetailDialogState>, window: &mut Window, cx: &mut App) {
+    let state = state.clone();
+    window.open_dialog(cx, move |_, window, cx| {
+        commit_detail_dialog(&state, window, cx)
+    });
+}
+
+/// 弹窗高度上限（与 doc_sequence_dialog 同口径）：min(640, 80vh−190).max(120)。
+fn commit_body_cap(window: &Window) -> gpui_kit::Pixels {
+    let viewport = window.viewport_size();
+    px((viewport.height.as_f32() * 0.8 - 190.).clamp(120., 640.))
+}
+
+/// 装配提交详情弹窗（宽 1200，上限 94vw）：标题区 = 提交标题（截断 + tooltip
+/// 全文）+ meta kv（完整哈希等宽 + 复制按钮 · 作者 · 时间）；四态分叉见 §3。
+#[expect(
+    clippy::too_many_lines,
+    reason = "四态分叉与标题区/元信息行共用同一组主题常量，单函数保持装配连贯"
+)]
+pub fn commit_detail_dialog(
+    state: &Entity<CommitDetailDialogState>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Dialog {
+    let (phase, hash, title, loaded, diff) = {
+        let snapshot = state.read(cx);
+        let (title, loaded) = match &snapshot.phase {
+            CommitPhase::Loaded(detail) => (detail.title.clone(), Some(detail.as_ref().clone())),
+            _ => (snapshot.current_hash[..8].to_owned(), None),
+        };
+        (
+            snapshot.phase.tag(),
+            snapshot.current_hash.clone(),
+            title,
+            loaded,
+            snapshot.diff().cloned(),
+        )
+    };
+    let theme = cx.theme();
+    let mono = theme.mono_font_family.clone();
+    let muted = theme.muted_foreground;
+    let tx2 = theme.secondary_foreground;
+    let viewport = window.viewport_size();
+
+    let title_text = SharedString::from(title.clone());
+    let header = dialog_header_row().child(
+        div()
+            .id("cd-title")
+            .test_support()
+            .min_w_0()
+            .text_ellipsis()
+            .whitespace_nowrap()
+            .text_size(px(13.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme.foreground)
+            .aria_label(title_text.clone())
+            .tooltip(move |window, cx| Tooltip::new(title_text.clone()).build(window, cx))
+            .child(title.clone()),
+    );
+
+    let meta_block = v_flex()
+        .w_full()
+        .gap(px(6.))
+        .pb(px(10.))
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            h_flex()
+                .items_center()
+                .gap(px(8.))
+                .child(div().text_size(px(12.)).text_color(muted).child("提交"))
+                .child(
+                    div()
+                        .id("cd-hash")
+                        .test_support()
+                        .text_size(px(12.))
+                        .font_family(mono.clone())
+                        .text_color(tx2)
+                        .aria_label(hash.clone())
+                        .child(hash.clone()),
+                )
+                .child(copy_button("cd-hash-copy", hash.clone())),
+        )
+        .when_some(loaded.clone(), |row, detail| {
+            row.child(
+                h_flex()
+                    .items_center()
+                    .gap(px(16.))
+                    .child(meta_kv(
+                        "cd-author",
+                        "作者",
+                        detail.author.clone(),
+                        muted,
+                        tx2,
+                    ))
+                    .child(meta_kv("cd-time", "时间", detail.time.clone(), muted, tx2)),
+            )
+        });
+
+    let cap = commit_body_cap(window);
+    let body = match phase {
+        "empty" => v_flex()
+            .id("cd-empty-body")
+            .test_support()
+            .w_full()
+            .items_center()
+            .justify_center()
+            .h(cap)
+            .child(
+                div()
+                    .id("cd-empty")
+                    .test_support()
+                    .text_size(px(12.))
+                    .text_color(muted)
+                    .aria_label("该提交没有变更文件")
+                    .child("该提交没有变更文件"),
+            ),
+        "loaded" => v_flex()
+            .id("cd-diff")
+            .test_support()
+            .w_full()
+            .h(cap)
+            .when_some(diff, |block, diff| {
+                block.child(Diff::new(&diff).h_full().w_full())
+            }),
+        _ => v_flex()
+            .id("cd-state-body")
+            .test_support()
+            .w_full()
+            .items_center()
+            .justify_center()
+            .h(cap)
+            .when(phase == "loading", |block| {
+                block.child(
+                    v_flex()
+                        .id("cd-skeleton")
+                        .test_support()
+                        .w_full()
+                        .gap(px(8.))
+                        .children(
+                            (0..5).map(|_| Skeleton::new().w_full().h(px(20.)).rounded(px(5.))),
+                        ),
+                )
+            })
+            .when(phase == "not-found", |block| {
+                let copy = SharedString::from(format!(
+                    "当前工作区找不到该提交 {}",
+                    &hash[..hash.len().min(8)]
+                ));
+                block.child(
+                    div()
+                        .id("cd-not-found")
+                        .test_support()
+                        .text_size(px(12.))
+                        .text_color(muted)
+                        .aria_label(copy.clone())
+                        .child(copy),
+                )
+            })
+            .when(phase == "read-failed", |block| {
+                block.child(
+                    h_flex()
+                        .id("cd-retry")
+                        .test_support()
+                        .items_center()
+                        .gap(px(8.))
+                        .aria_label("读取失败，请重试")
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(muted)
+                                .child("读取失败，请重试"),
+                        )
+                        .child(
+                            Button::new("cd-retry-btn")
+                                .xsmall()
+                                .ghost()
+                                .label("请重试")
+                                .on_click({
+                                    let state = state.clone();
+                                    move |_, _, cx| {
+                                        let hash = state.read(cx).current_hash().to_owned();
+                                        state.update(cx, |state, cx| state.request(&hash, cx));
+                                    }
+                                }),
+                        ),
+                )
+            }),
+    };
+
+    Dialog::new(cx)
+        .w(px(1200.))
+        .max_w(px(viewport.width.as_f32() * 0.94))
+        .title(header)
+        .close_button(true)
+        .overlay_closable(true)
+        .child(
+            v_flex()
+                .id("cd-dialog")
+                .test_support()
+                .w_full()
+                .px(px(24.))
+                .py(px(16.))
+                .gap(px(12.))
+                .child(meta_block)
+                .child(body),
+        )
+}
+
+fn meta_kv(id: &'static str, label: &'static str, value: String, muted: Hsla, tx2: Hsla) -> Div {
+    let value_text = SharedString::from(value.clone());
+    h_flex()
+        .items_center()
+        .gap(px(8.))
+        .child(div().text_size(px(12.)).text_color(muted).child(label))
+        .child(
+            div()
+                .id(id)
+                .test_support()
+                .text_size(px(12.))
+                .text_color(tx2)
+                .aria_label(value_text)
+                .child(SharedString::from(value)),
+        )
 }
 
 #[cfg(test)]

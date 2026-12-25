@@ -73,6 +73,7 @@ impl CommandRunner for FakeRunner {
         if self.fail {
             return Err(RunError {
                 message: "git 缺席".to_owned(),
+                timed_out: false,
             });
         }
         Ok(RunOutput {

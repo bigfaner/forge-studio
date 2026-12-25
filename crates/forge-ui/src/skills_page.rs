@@ -23,9 +23,9 @@ use gpui_kit::{
     TestSupportExt as _, Window, div, px,
 };
 
-use crate::catalog::{self, Entry};
-use crate::common::widgets::{self, ReportLine, TreeState};
-use crate::pages::{NavEvent, PageSeed};
+use crate::catalog::{self, Entry, MergeInput, MergedStatus};
+use crate::common::widgets::{self, ProjectSelectState, ScopeChoice, TreeState};
+use crate::pages::{NavEvent, PageId, PageSeed, ScopeEvent, ViewScope};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SkillView {
@@ -73,7 +73,8 @@ pub struct SkillsState {
     pub edit: Option<EditDraft>,
     pub install_pick: Option<InstallPick>,
     pub delete_pick: Option<String>,
-    pub reports: Vec<ReportLine>,
+    pub delete_scan: Option<catalog::DeleteScan>,
+    pub delete_failures: Vec<catalog::UninstallFailure>,
     pub busy: bool,
     pub save_error: Option<String>,
     pub adding_file: bool,
@@ -211,6 +212,24 @@ pub struct InstallPick {
     pub name: String,
     pub mode: PickMode,
     pub selected: BTreeSet<usize>,
+    pub target: catalog::InstallTargetPick,
+}
+
+/// 写径落点（对话框所选）：写径 `AssetEnv` 与 toast 文案共用同一份取数。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WriteTarget {
+    pub scope: forge_agents::Scope,
+    pub root: PathBuf,
+    pub project_name: Option<String>,
+    pub project_key: Option<String>,
+}
+
+/// 单个 Agent 的写径结果（toast 逐 Agent 构造的取数面）。
+#[derive(Debug)]
+pub struct AgentOutcome {
+    pub agent_ix: usize,
+    pub result: Result<(), String>,
+    pub lines: Vec<(bool, String)>,
 }
 
 fn editing_entry_matches(edit: Option<&EditDraft>, name: &str) -> bool {
@@ -230,18 +249,17 @@ pub enum WriteJob {
     InstallBuiltin {
         name: String,
         agents: Vec<usize>,
+        target: WriteTarget,
     },
     InstallCustom {
         name: String,
         agents: Vec<usize>,
+        target: WriteTarget,
     },
     Uninstall {
         name: String,
         agents: Vec<usize>,
-    },
-    Delete {
-        name: String,
-        agents: Vec<usize>,
+        target: WriteTarget,
     },
     Save {
         name: String,
@@ -254,13 +272,28 @@ pub enum WriteJob {
     },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub enum WriteOutcome {
-    Installed(Vec<ReportLine>),
-    Saved { name: String },
-    SaveFailed { name: String, reason: String },
-    Toggled { name: String, enabled: bool },
-    ToggleFailed { reason: String },
+    Installed {
+        name: String,
+        uninstall: bool,
+        target: WriteTarget,
+        outcomes: Vec<AgentOutcome>,
+    },
+    Saved {
+        name: String,
+    },
+    SaveFailed {
+        name: String,
+        reason: String,
+    },
+    Toggled {
+        name: String,
+        enabled: bool,
+    },
+    ToggleFailed {
+        reason: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -289,8 +322,7 @@ pub enum SkillsEvent {
     CancelDelete,
     ConfirmDelete,
     SetBusy(bool),
-    AppendReports(Vec<ReportLine>),
-    DismissReports,
+    DeleteFailed(Vec<catalog::UninstallFailure>),
 }
 
 impl SkillsState {
@@ -306,7 +338,8 @@ impl SkillsState {
             edit: None,
             install_pick: None,
             delete_pick: None,
-            reports: Vec::new(),
+            delete_scan: None,
+            delete_failures: Vec::new(),
             busy: false,
             save_error: None,
             adding_file: false,
@@ -419,8 +452,10 @@ impl SkillsState {
                 state.busy = true;
             }
             SkillsEvent::SetBusy(busy) => state.busy = busy,
-            SkillsEvent::AppendReports(lines) => state.reports.extend(lines),
-            SkillsEvent::DismissReports => state.reports.clear(),
+            SkillsEvent::DeleteFailed(failures) => {
+                state.delete_failures = failures;
+                state.busy = false;
+            }
         }
         state
     }
@@ -518,6 +553,99 @@ impl From<EntryStatus> for widgets::EntryStatus {
     }
 }
 
+/// 当前口径落点推导：生效视图取项目级那份（项目级装了任一 Agent）、用户级
+/// 视图取用户根、项目级视图取项目根；无项目时一律用户根。
+#[must_use]
+pub fn view_scope_root(
+    view_scope: ViewScope,
+    project_root: Option<&Path>,
+    project_installed: bool,
+    user_root: &Path,
+) -> (forge_agents::Scope, PathBuf) {
+    let project_fallback = |root: &Path| (forge_agents::Scope::Project, root.to_path_buf());
+    match view_scope {
+        ViewScope::Project => project_root.map(project_fallback),
+        ViewScope::Effective if project_installed => project_root.map(project_fallback),
+        _ => None,
+    }
+    .unwrap_or_else(|| (forge_agents::Scope::User, user_root.to_path_buf()))
+}
+
+/// 单条目逐 Agent 的合并状态（UserBadge 保留原样供徽标渲染）。
+#[must_use]
+pub fn merged_statuses(
+    entry: &Entry,
+    project: Option<&Entry>,
+    input: MergeInput,
+) -> Vec<MergedStatus> {
+    entry
+        .statuses
+        .iter()
+        .enumerate()
+        .map(|(ix, &user_status)| {
+            catalog::merge_status(
+                input,
+                user_status,
+                project
+                    .and_then(|project| project.statuses.get(ix))
+                    .copied(),
+            )
+        })
+        .collect()
+}
+
+/// 两级扫描按条目名对齐合并为当前口径条目；「用户级」徽标位按已装计数。
+#[must_use]
+pub fn merged_entries(input: MergeInput, user: &[Entry], project: Option<&[Entry]>) -> Vec<Entry> {
+    user.iter()
+        .map(|entry| {
+            let project_entry = project.and_then(|entries| {
+                entries
+                    .iter()
+                    .find(|candidate| candidate.name == entry.name)
+            });
+            let mut merged = entry.clone();
+            merged.statuses = merged_statuses(entry, project_entry, input)
+                .into_iter()
+                .map(|status| match status {
+                    MergedStatus::Level(status) => status,
+                    MergedStatus::UserBadge => EntryStatus::Installed,
+                })
+                .collect();
+            merged
+        })
+        .collect()
+}
+
+/// 徽标状态：合并状态映射为 mini badge / 「用户级」徽标。
+fn scope_status_badges(cx: &App, merged: &[MergedStatus]) -> AnyElement {
+    let agents = catalog::agent_display_names();
+    let badges: Vec<AnyElement> = agents
+        .iter()
+        .zip(merged.iter())
+        .map(|(agent, status)| match status {
+            MergedStatus::UserBadge => widgets::user_badge(cx),
+            MergedStatus::Level(status) => widgets::mini_badge(
+                cx,
+                badge_mini_state(*status),
+                format!(
+                    "{agent} {}",
+                    widgets::status_word(widgets::EntryStatus::from(*status))
+                ),
+            ),
+        })
+        .collect();
+    h_flex().gap_1().children(badges).into_any_element()
+}
+
+fn badge_mini_state(status: EntryStatus) -> widgets::MiniBadgeState {
+    match status {
+        EntryStatus::Installed => widgets::MiniBadgeState::Synced,
+        EntryStatus::Stale | EntryStatus::PendingUninstall => widgets::MiniBadgeState::Warn,
+        _ => widgets::MiniBadgeState::Default,
+    }
+}
+
 pub struct SkillsPage {
     state: SkillsState,
     search: Entity<InputState>,
@@ -533,12 +661,20 @@ pub struct SkillsPage {
     edit_tree_sync: Option<(Vec<String>, String)>,
     view_tree_sync: Option<(Vec<String>, String)>,
     import_dialog: Option<Entity<widgets::ImportDialogState>>,
+    project_select: Entity<ProjectSelectState>,
+    projects: Vec<crate::project_list::ProjectRow>,
+    view_scope: ViewScope,
+    project_key: Option<String>,
+    project_name: Option<String>,
+    project_root: Option<PathBuf>,
+    studio: Option<gpui_kit::WeakEntity<crate::shell::Studio>>,
     _search_events: Subscription,
     _name_events: Subscription,
     _tree_events: Subscription,
     _source_events: Subscription,
     _edit_tree_events: Subscription,
     _view_tree_events: Subscription,
+    _project_events: Subscription,
 }
 
 impl std::fmt::Debug for SkillsPage {
@@ -550,6 +686,7 @@ impl std::fmt::Debug for SkillsPage {
 }
 
 impl EventEmitter<NavEvent> for SkillsPage {}
+impl EventEmitter<ScopeEvent> for SkillsPage {}
 
 impl EventEmitter<crate::shell_counts::ShellStatus> for SkillsPage {}
 
@@ -562,7 +699,24 @@ pub fn build<W: 'static>(
     cx: &mut Context<W>,
     seed: &PageSeed,
 ) -> Entity<SkillsPage> {
-    let entries = catalog::skills();
+    let home = catalog::forge_home();
+    let user_root = catalog::user_root();
+    let user = catalog::rescan(&home, forge_agents::Scope::User, &user_root).skills;
+    let project = seed
+        .project_root
+        .as_ref()
+        .map(|root| catalog::rescan(&home, forge_agents::Scope::Project, root).skills);
+    let entries = merged_entries(
+        catalog::merge_input(seed.view_scope),
+        &user,
+        project.as_deref(),
+    );
+    let studio = cx
+        .entity()
+        .into_any()
+        .downcast::<crate::shell::Studio>()
+        .ok()
+        .map(|entity| entity.downgrade());
     let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索技能…"));
     let name_input =
         cx.new(|cx| InputState::new(window, cx).placeholder("技能标识（小写字母、数字、连字符）"));
@@ -573,6 +727,41 @@ pub fn build<W: 'static>(
         state = state.apply(SkillsEvent::Select(Some(name.clone())), &entries);
     }
     cx.new(|cx| {
+        let projects = seed.projects.clone();
+        let initial_project = projects
+            .iter()
+            .position(|row| Some(&row.key) == seed.project_key.as_ref())
+            .map(IndexPath::new);
+        let project_select = cx.new(|cx| {
+            SelectState::new(
+                widgets::project_option_labels(&projects),
+                initial_project,
+                window,
+                cx,
+            )
+        });
+        let project_events = cx.subscribe_in(
+            &project_select,
+            window,
+            |page,
+             _,
+             event: &SelectEvent<Vec<String>>,
+             _: &mut Window,
+             cx: &mut Context<SkillsPage>| {
+                let SelectEvent::Confirm(value) = event;
+                let Some(label) = value else {
+                    return;
+                };
+                if let Some(ix) = widgets::project_option_labels(&page.projects)
+                    .iter()
+                    .position(|option| option == label)
+                    && let Some(pick) = &mut page.state.install_pick
+                {
+                    pick.target.project_key = Some(page.projects[ix].key.clone());
+                }
+                cx.notify();
+            },
+        );
         let agent_select = cx.new(|cx| {
             SelectState::new(
                 catalog::agent_display_names(),
@@ -647,6 +836,13 @@ pub fn build<W: 'static>(
             tree_input,
             source_area,
             agent_select,
+            project_select,
+            projects,
+            view_scope: seed.view_scope,
+            project_key: seed.project_key.clone(),
+            project_name: seed.project_name.clone(),
+            project_root: seed.project_root.clone(),
+            studio,
             panel_ctl: widgets::FloatingPanelCtl::default(),
             panel_drag: None,
             panel_moved: 0.0,
@@ -661,21 +857,9 @@ pub fn build<W: 'static>(
             _source_events: source_events,
             _edit_tree_events: edit_tree_events,
             _view_tree_events: view_tree_events,
+            _project_events: project_events,
         }
     })
-}
-
-fn skill_badges(root: &Path, name: &str) -> Vec<widgets::InstallBadge> {
-    AGENTS
-        .iter()
-        .map(|agent| {
-            let definition = agent.definition();
-            widgets::InstallBadge {
-                agent: definition.identity.display_name,
-                installed: catalog::skill_installed(definition, root, name),
-            }
-        })
-        .collect()
 }
 
 fn skill_source(name: &str) -> Option<&'static str> {
@@ -826,6 +1010,89 @@ impl SkillsPage {
         &self.state
     }
 
+    /// 当前口径的条目与逐 Agent 合并状态（用户根 + 项目根各扫一次）。
+    fn scan_view(&self) -> Vec<(Entry, Vec<MergedStatus>)> {
+        let home = catalog::forge_home();
+        let user_root = catalog::user_root();
+        let user = catalog::rescan(&home, forge_agents::Scope::User, &user_root).skills;
+        let project = self
+            .project_root
+            .as_ref()
+            .map(|root| catalog::rescan(&home, forge_agents::Scope::Project, root).skills);
+        let input = catalog::merge_input(self.view_scope);
+        user.iter()
+            .map(|entry| {
+                let project_entry = project.as_ref().and_then(|entries| {
+                    entries
+                        .iter()
+                        .find(|candidate| candidate.name == entry.name)
+                });
+                let statuses = merged_statuses(entry, project_entry, input);
+                let mut merged = entry.clone();
+                merged.statuses = statuses
+                    .iter()
+                    .map(|status| match status {
+                        MergedStatus::Level(status) => *status,
+                        MergedStatus::UserBadge => EntryStatus::Installed,
+                    })
+                    .collect();
+                (merged, statuses)
+            })
+            .collect()
+    }
+
+    fn scan_entries(&self) -> Vec<Entry> {
+        self.scan_view()
+            .into_iter()
+            .map(|(entry, _)| entry)
+            .collect()
+    }
+
+    fn project_statuses(&self, name: &str) -> Option<Vec<EntryStatus>> {
+        let root = self.project_root.as_ref()?;
+        Some(
+            catalog::rescan(&catalog::forge_home(), forge_agents::Scope::Project, root)
+                .skills
+                .into_iter()
+                .find(|entry| entry.name == name)
+                .map_or_else(Vec::new, |entry| entry.statuses),
+        )
+    }
+
+    fn project_row(&self, key: Option<&str>) -> Option<&crate::project_list::ProjectRow> {
+        key.and_then(|key| self.projects.iter().find(|row| row.key == key))
+    }
+
+    /// 安装对话框所选落点 → 写径目标（项目级取所选项目的 path 为项目根）。
+    fn install_write_target(&self, pick: &InstallPick) -> WriteTarget {
+        let project_row = self.project_row(pick.target.project_key.as_deref());
+        let root = match pick.target.scope {
+            forge_agents::Scope::User => catalog::user_root(),
+            forge_agents::Scope::Project => project_row
+                .map(|row| PathBuf::from(&row.path))
+                .or_else(|| self.project_root.clone())
+                .unwrap_or_else(catalog::user_root),
+        };
+        let (project_name, project_key) = match pick.target.scope {
+            forge_agents::Scope::User => (None, None),
+            forge_agents::Scope::Project => (
+                project_row.map_or(self.project_name.clone(), |row| Some(row.title.clone())),
+                Some(
+                    pick.target
+                        .project_key
+                        .clone()
+                        .unwrap_or_else(|| self.project_key.clone().unwrap_or_default()),
+                ),
+            ),
+        };
+        WriteTarget {
+            scope: pick.target.scope,
+            root,
+            project_name,
+            project_key,
+        }
+    }
+
     #[must_use]
     pub fn note_panel_visible(&self) -> bool {
         note_panel_visible(self.state.view, &self.note_fields(&catalog::skills()))
@@ -857,7 +1124,7 @@ impl SkillsPage {
     pub fn select(&mut self, name: &str, cx: &mut Context<Self>) {
         self.state = self.state.clone().apply(
             SkillsEvent::Select(Some(name.to_string())),
-            &catalog::skills(),
+            &self.scan_entries(),
         );
         cx.notify();
     }
@@ -966,83 +1233,123 @@ impl SkillsPage {
         );
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "删除确认对话框的落点行、文案与确认动作一体成形，拆分会散落上下文"
-    )]
     fn open_delete_dialog(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.busy {
             return;
         }
-        let Some(entry) = catalog::skills()
-            .iter()
-            .find(|entry| entry.name == name)
-            .cloned()
-        else {
+        let home = catalog::forge_home();
+        let scan = catalog::scan_delete_targets(
+            CapabilityKind::Skill,
+            name,
+            &home,
+            &catalog::user_root(),
+            &self.projects,
+        );
+        self.state = self
+            .state
+            .clone()
+            .apply(SkillsEvent::BeginDelete(name.to_string()), &[]);
+        self.state.delete_scan = Some(scan);
+        self.state.delete_failures = Vec::new();
+        cx.notify();
+        self.show_delete_dialog(window, cx);
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "删除对话框的分组落点行、失败标记与确认动作一体成形，拆分会散落上下文"
+    )]
+    fn show_delete_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.state.delete_pick.clone() else {
             return;
         };
-        self.state = self.state.clone().apply(
-            SkillsEvent::BeginDelete(name.to_string()),
-            &catalog::skills(),
-        );
-        cx.notify();
-        let page = cx.entity().downgrade();
-        let scope = catalog::user_root();
-        let agents = catalog::agent_display_names();
-        let installed = installed_agents(&entry);
-        let count = installed.len();
-        let label = if count > 0 {
-            format!("删除并卸载 ({count})")
+        let Some(scan) = self.state.delete_scan.clone() else {
+            return;
+        };
+        let failures = self.state.delete_failures.clone();
+        let total: usize = scan.groups.iter().map(|group| group.targets.len()).sum();
+        let label = if total > 0 {
+            format!("删除并卸载 ({total})")
         } else {
             "删除".to_string()
         };
+        let user_root = catalog::user_root();
+        let agents = catalog::agent_display_names();
         let border = cx.theme().border;
         let mono = cx.theme().mono_font_family.clone();
         let muted = cx.theme().muted_foreground;
-        let name = name.to_string();
-        let entry_name = entry.name.clone();
+        let page = cx.entity().downgrade();
         let on_confirm = {
             let page = page.clone();
-            let name = std::rc::Rc::new(name.clone());
-            let installed = std::rc::Rc::new(installed.clone());
             move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
-                let _ = page.update(cx, |page, cx| {
-                    page.confirm_delete((*name).clone(), (*installed).clone(), cx);
-                });
+                page.update(cx, SkillsPage::confirm_delete).ok();
             }
         };
         window.open_dialog(cx, move |dialog, _, cx: &mut App| {
-            let rows: Vec<AnyElement> = installed
-                .iter()
-                .map(|&ix| {
-                    let definition = AGENTS[ix].definition();
-                    let path = definition
-                        .install
-                        .layout(forge_agents::Scope::User)
-                        .skill_dir
-                        .resolve(&scope)
-                        .join(&entry_name);
+            let mut rows: Vec<AnyElement> = Vec::new();
+            for group in &scan.groups {
+                let is_user_group = group.label == "用户级";
+                rows.push(
                     h_flex()
                         .flex_shrink_0()
                         .items_center()
-                        .gap_2()
-                        .px(px(10.))
-                        .py(px(6.))
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(border)
-                        .child(widgets::pill(cx, widgets::PillVariant::Default, agents[ix]))
+                        .justify_between()
                         .child(
                             div()
-                                .min_w_0()
-                                .font_family(mono.clone())
-                                .text_size(px(11.5))
-                                .text_ellipsis()
-                                .child(path.display().to_string()),
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(group.label.clone()),
                         )
-                        .into_any_element()
-                })
-                .collect();
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(muted)
+                                .child(format!("{} 条", group.targets.len())),
+                        )
+                        .into_any_element(),
+                );
+                for target in &group.targets {
+                    let path = catalog::install_target_path(
+                        CapabilityKind::Skill,
+                        target.agent_ix,
+                        target.scope,
+                        target
+                            .project
+                            .as_ref()
+                            .map_or(user_root.as_path(), |project| project.root.as_path()),
+                    );
+                    let failed = failures
+                        .iter()
+                        .find(|failure| &failure.target == target)
+                        .map(|failure| failure.reason.clone());
+                    rows.push(delete_target_row(
+                        cx,
+                        agents[target.agent_ix],
+                        &path,
+                        failed,
+                        border,
+                        mono.clone(),
+                    ));
+                }
+                let group_failures = scan
+                    .failures
+                    .iter()
+                    .filter(|failure| {
+                        failure
+                            .project
+                            .as_deref()
+                            .map_or(is_user_group, |project| project == group.label)
+                    })
+                    .map(|failure| {
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(11.5))
+                            .text_color(muted)
+                            .child(format!("扫描失败：{}", failure.reason))
+                            .into_any_element()
+                    });
+                rows.extend(group_failures);
+            }
             dialog
                 .w(px(560.))
                 .title(format!("删除「{name}」"))
@@ -1055,7 +1362,7 @@ impl SkillsPage {
                                 .text_size(px(12.))
                                 .child("将删除正本（技能为整目录树）。"),
                         )
-                        .when(!rows.is_empty(), |block| {
+                        .when(!scan.groups.is_empty(), |block| {
                             block
                                 .child(
                                     div().text_size(px(12.)).child(
@@ -1082,29 +1389,20 @@ impl SkillsPage {
                 ))
                 .on_ok({
                     let page = page.clone();
-                    let name = std::rc::Rc::new(name.clone());
-                    let installed = std::rc::Rc::new(installed.clone());
                     move |_, _, cx| {
-                        let _ = page.update(cx, |page, cx| page.confirm_delete((*name).clone(), (*installed).clone(), cx));
+                        page.update(cx, SkillsPage::confirm_delete).ok();
                         true
                     }
                 })
         });
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "安装对话框的逐 Agent 复选行、禁用说明与确认动作一体成形，拆分会散落上下文"
-    )]
     fn open_install_dialog(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.busy {
             return;
         }
-        let Some(entry) = catalog::skills()
-            .iter()
-            .find(|entry| entry.name == name)
-            .cloned()
-        else {
+        let entries = self.scan_entries();
+        let Some(entry) = entries.iter().find(|entry| entry.name == name).cloned() else {
             return;
         };
         let uninstalling = !pending_uninstall_agents(&entry).is_empty();
@@ -1119,49 +1417,184 @@ impl SkillsPage {
             default_install_selection(&entry)
         };
         let builtin = entry.origin == catalog::Origin::Builtin;
-        let name = name.to_string();
+        let project_installed = self
+            .project_statuses(name)
+            .is_some_and(|statuses| statuses.iter().any(catalog::level_installed));
+        let both_levels = project_installed && entry.statuses.iter().any(catalog::level_installed);
+        let uninstall_note = uninstalling && self.view_scope == ViewScope::Effective && both_levels;
+        let default_scope = catalog::default_install_scope(self.view_scope, project_installed);
         self.state.install_pick = Some(InstallPick {
-            name: name.clone(),
+            name: name.to_string(),
             mode,
             selected: default_selected,
+            target: catalog::InstallTargetPick {
+                scope: default_scope,
+                project_key: self.project_key.clone(),
+            },
         });
         cx.notify();
-        let page = cx.entity().downgrade();
-        let agents = catalog::agent_display_names();
         let statuses: Vec<widgets::EntryStatus> =
             entry.statuses.iter().map(|&status| status.into()).collect();
         let enabled = entry.enabled || builtin || uninstalling;
+        self.show_install_dialog(
+            uninstalling,
+            builtin,
+            uninstall_note,
+            enabled,
+            statuses,
+            window,
+            cx,
+        );
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "安装/卸载对话框的落点单选、项目下拉、标题与逐 Agent 行一体成形，拆分会散落上下文"
+    )]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "对话框装配的开关与状态逐项传入，收拢成结构只会把参数换个地方堆"
+    )]
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "卸载/内置/说明句/可用四个开关语义互斥不成组"
+    )]
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "对话框闭包按渲染序装配：落点选择、项目下拉、逐 Agent 行同屏一体"
+    )]
+    fn show_install_dialog(
+        &mut self,
+        uninstalling: bool,
+        builtin: bool,
+        uninstall_note: bool,
+        enabled: bool,
+        statuses: Vec<widgets::EntryStatus>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let page = cx.entity().downgrade();
+        let agents = catalog::agent_display_names();
         let border = cx.theme().border;
+        let has_project = self.project_root.is_some();
         window.open_dialog(cx, move |dialog, _, cx: &mut App| {
-            let selected_count = page.upgrade().map_or(0, |page| {
-                page.read(cx)
-                    .state
-                    .install_pick
-                    .as_ref()
-                    .map_or(0, |pick| pick.selected.len())
-            });
-            let verb = if mode == PickMode::Uninstall {
-                "执行卸载"
-            } else {
-                "立即安装"
+            let Some(pick) = page
+                .upgrade()
+                .and_then(|page| page.read(cx).state.install_pick.clone())
+            else {
+                return dialog.w(px(560.)).title("").child(v_flex());
             };
-            let label = format!("{verb} ({selected_count})");
-            let ok_id = if mode == PickMode::Uninstall {
+            let selected_count = pick.selected.len();
+            let who = if pick.selected.is_empty() {
+                "所选 Agent".to_string()
+            } else {
+                pick.selected
+                    .iter()
+                    .filter_map(|&ix| agents.get(ix).copied())
+                    .collect::<Vec<_>>()
+                    .join("、")
+            };
+            let title = if uninstalling {
+                format!("卸载「{}」", pick.name)
+            } else {
+                match pick.target.scope {
+                    forge_agents::Scope::Project => {
+                        let project =
+                            project_display_name(&page, pick.target.project_key.as_deref(), cx);
+                        format!("将 {} 安装到项目 {project}，供 {who} 使用", pick.name)
+                    }
+                    forge_agents::Scope::User => {
+                        format!("将 {} 安装到用户目录，供 {who} 在所有项目使用", pick.name)
+                    }
+                }
+            };
+            let label = if uninstalling {
+                format!("执行卸载 ({selected_count})")
+            } else {
+                format!("安装 ({selected_count})")
+            };
+            let ok_id = if uninstalling {
                 "skill-install-uninstall"
             } else {
                 "skill-install-confirm"
             };
             let mut body = v_flex().p_4().gap_2();
             if enabled {
-                body = body.child(
-                    div()
-                        .text_size(px(12.))
-                        .child(if mode == PickMode::Uninstall {
-                            "勾选要卸载的目标 Agent（用户级落点）："
-                        } else {
-                            "勾选要安装的目标 Agent（用户级全局落点）："
-                        }),
-                );
+                body = body.child(div().text_size(px(12.)).child(if uninstalling {
+                    "勾选要卸载的目标 Agent："
+                } else {
+                    "勾选要安装的目标 Agent："
+                }));
+                if uninstall_note {
+                    body = body.child(
+                        div()
+                            .text_size(px(12.))
+                            .child("卸载后，该项目将改用用户级那一份"),
+                    );
+                }
+                if !uninstalling {
+                    let scope_choice = match pick.target.scope {
+                        forge_agents::Scope::Project => ScopeChoice::Project,
+                        forge_agents::Scope::User => ScopeChoice::User,
+                    };
+                    let on_scope_change = {
+                        let page = page.clone();
+                        move |choice: ScopeChoice, _: &mut Window, cx: &mut App| {
+                            page.update(cx, |page, cx| {
+                                if let Some(pick) = &mut page.state.install_pick {
+                                    pick.target.scope = match choice {
+                                        ScopeChoice::Project => forge_agents::Scope::Project,
+                                        ScopeChoice::User => forge_agents::Scope::User,
+                                    };
+                                }
+                                cx.notify();
+                            })
+                            .ok();
+                        }
+                    };
+                    body = body.child(widgets::scope_choice_row(
+                        cx,
+                        scope_choice,
+                        has_project,
+                        on_scope_change,
+                    ));
+                    let select = (scope_choice == ScopeChoice::Project)
+                        .then(|| {
+                            page.upgrade()
+                                .map(|page| page.read(cx).project_select.clone())
+                        })
+                        .flatten();
+                    body = body.when_some(select, |body, select| {
+                        body.child(widgets::project_select(&select, "skill-project-select"))
+                    });
+                    let root = match pick.target.scope {
+                        forge_agents::Scope::Project => {
+                            install_project_root(&page, pick.target.project_key.as_deref(), cx)
+                        }
+                        forge_agents::Scope::User => catalog::user_root(),
+                    };
+                    let rows: Vec<(String, PathBuf)> = pick
+                        .selected
+                        .iter()
+                        .filter_map(|&ix| agents.get(ix).map(|&agent| (ix, agent)))
+                        .map(|(ix, agent)| {
+                            (
+                                agent.to_string(),
+                                catalog::install_target_path(
+                                    CapabilityKind::Skill,
+                                    ix,
+                                    pick.target.scope,
+                                    &root,
+                                ),
+                            )
+                        })
+                        .collect();
+                    body = body.child(widgets::target_path_rows(
+                        cx,
+                        "skill-install-targets",
+                        &rows,
+                    ));
+                }
             } else {
                 body = body.child(widgets::warning_alert(
                     "skill-install-disabled",
@@ -1169,19 +1602,12 @@ impl SkillsPage {
                 ));
             }
             for (ix, &agent) in agents.iter().enumerate() {
-                let checked = page.upgrade().and_then(|page| {
-                    page.read(cx)
-                        .state
-                        .install_pick
-                        .as_ref()
-                        .map(|pick| pick.selected.contains(&ix))
-                });
                 body = body.child(widgets::install_pick_row(
                     "skill",
                     ix,
                     agent,
                     enabled,
-                    checked.unwrap_or(false),
+                    pick.selected.contains(&ix),
                     statuses.get(ix).copied(),
                     border,
                     pick_agent_action(&page, ix),
@@ -1190,14 +1616,7 @@ impl SkillsPage {
             }
             dialog
                 .w(px(560.))
-                .title(format!(
-                    "{}「{name}」到 Agent",
-                    if mode == PickMode::Uninstall {
-                        "卸载"
-                    } else {
-                        "安装"
-                    }
-                ))
+                .title(title)
                 .child(body)
                 .footer(widgets::dialog_footer_buttons(
                     "skill-install-cancel",
@@ -1232,7 +1651,7 @@ impl SkillsPage {
         self.state = self
             .state
             .clone()
-            .apply(SkillsEvent::PickAgents(vec![ix]), &catalog::skills());
+            .apply(SkillsEvent::PickAgents(vec![ix]), &self.scan_entries());
         cx.notify();
     }
 
@@ -1240,30 +1659,85 @@ impl SkillsPage {
         let Some(pick) = self.state.install_pick.clone() else {
             return;
         };
+        let target = self.install_write_target(&pick);
+        let agents = pick.selected.into_iter().collect();
         let job = match pick.mode {
             PickMode::Install => {
                 if builtin {
                     WriteJob::InstallBuiltin {
                         name: pick.name,
-                        agents: pick.selected.into_iter().collect(),
+                        agents,
+                        target,
                     }
                 } else {
                     WriteJob::InstallCustom {
                         name: pick.name,
-                        agents: pick.selected.into_iter().collect(),
+                        agents,
+                        target,
                     }
                 }
             }
             PickMode::Uninstall => WriteJob::Uninstall {
                 name: pick.name,
-                agents: pick.selected.into_iter().collect(),
+                agents,
+                target,
             },
         };
         self.run_write(job, cx);
     }
 
-    fn confirm_delete(&mut self, name: String, agents: Vec<usize>, cx: &mut Context<Self>) {
-        self.run_write(WriteJob::Delete { name, agents }, cx);
+    fn confirm_delete(&mut self, cx: &mut Context<Self>) {
+        let Some(name) = self.state.delete_pick.clone() else {
+            return;
+        };
+        let Some(scan) = self.state.delete_scan.clone() else {
+            return;
+        };
+        self.state = self.state.clone().apply(SkillsEvent::SetBusy(true), &[]);
+        cx.notify();
+        let home = catalog::forge_home();
+        let user_root = catalog::user_root();
+        let toast_name = name.clone();
+        cx.spawn(async move |page, cx| {
+            let outcome = cx
+                .background_spawn(async move {
+                    catalog::delete_cascade(&home, CapabilityKind::Skill, &name, &user_root, &scan)
+                })
+                .await;
+            let _ = page.update_in(cx, |page, window, cx| {
+                let deleted = outcome.canonical_deleted();
+                let catalog::DeleteCascadeOutcome {
+                    failures,
+                    canonical_delete_error,
+                } = outcome;
+                if deleted {
+                    page.state = page.state.clone().apply(SkillsEvent::ConfirmDelete, &[]);
+                    page.state.busy = false;
+                    window.push_notification(
+                        Notification::success(format!("已删除技能 {toast_name}")),
+                        cx,
+                    );
+                } else if !failures.is_empty() {
+                    page.state = page
+                        .state
+                        .clone()
+                        .apply(SkillsEvent::DeleteFailed(failures), &[]);
+                    page.show_delete_dialog(window, cx);
+                } else {
+                    page.state = page.state.clone().apply(SkillsEvent::ConfirmDelete, &[]);
+                    page.state.busy = false;
+                    window.push_notification(
+                        Notification::error(format!(
+                            "删除技能失败：{}",
+                            canonical_delete_error.unwrap_or_default()
+                        )),
+                        cx,
+                    );
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn open_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1275,19 +1749,26 @@ impl SkillsPage {
             id_prefix: "skill-import",
             title: "导入技能",
             hint: "技能取子目录名 / 压缩包顶层目录名",
-            preview: catalog::import::preview_adapter(),
+            preview: catalog::import::preview_adapter(CapabilityKind::Skill),
         };
         let state = widgets::ImportDialogState::new(options.clone(), window, cx);
         self.import_dialog = Some(state.clone());
         cx.notify();
         let page = cx.entity().downgrade();
-        let on_confirm: widgets::ImportConfirm = std::sync::Arc::new(move |spec, _, cx| {
-            page.update(cx, |page, cx| page.run_import(spec, cx)).ok();
-        });
+        let on_confirm: widgets::ImportConfirm =
+            std::sync::Arc::new(move |spec, overwrite, _, cx| {
+                page.update(cx, |page, cx| page.run_import(spec, overwrite, cx))
+                    .ok();
+            });
         widgets::open_import_dialog(&options, state, on_confirm, window, cx);
     }
 
-    pub fn run_import(&mut self, spec: widgets::ImportSpec, cx: &mut Context<Self>) {
+    pub fn run_import(
+        &mut self,
+        spec: widgets::ImportSpec,
+        overwrite: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.state.busy {
             return;
         }
@@ -1303,7 +1784,7 @@ impl SkillsPage {
         cx.spawn(async move |page, cx| {
             let outcome = cx
                 .background_spawn(async move {
-                    catalog::import::run_blocking(CapabilityKind::Skill, &spec)
+                    catalog::import::run_blocking(CapabilityKind::Skill, &spec, overwrite)
                 })
                 .await;
             let _ = page.update_in(cx, |page, window, cx| {
@@ -1339,56 +1820,131 @@ impl SkillsPage {
     }
 
     fn run_write(&mut self, job: WriteJob, cx: &mut Context<Self>) {
-        let event = match &job {
-            WriteJob::Delete { .. } => SkillsEvent::ConfirmDelete,
-            _ => SkillsEvent::ConfirmInstall,
-        };
-        self.state = self.state.clone().apply(event, &catalog::skills());
+        self.state = self
+            .state
+            .clone()
+            .apply(SkillsEvent::ConfirmInstall, &self.scan_entries());
         cx.notify();
         Self::spawn_write(job, cx);
     }
 
     fn spawn_write(job: WriteJob, cx: &mut Context<Self>) {
         let home = catalog::forge_home();
-        let scope = catalog::user_root();
+        let user_root = catalog::user_root();
         cx.spawn(async move |page, cx| {
             let outcome = cx
-                .background_spawn(async move { perform_write(&job, &home, &scope) })
+                .background_spawn(async move { perform_write(&job, &home, &user_root) })
                 .await;
             let _ = page.update_in(cx, |page, window, cx| {
-                let mut events: Vec<SkillsEvent> = Vec::new();
-                let mut toast = None;
                 match outcome {
-                    WriteOutcome::Installed(reports) => {
-                        events.push(SkillsEvent::SetBusy(false));
-                        events.push(SkillsEvent::AppendReports(reports));
+                    WriteOutcome::Installed {
+                        name,
+                        uninstall,
+                        target,
+                        outcomes,
+                    } => {
+                        page.state = page
+                            .state
+                            .clone()
+                            .apply(SkillsEvent::SetBusy(false), &page.scan_entries());
+                        page.push_install_toasts(&name, uninstall, &target, &outcomes, window, cx);
                     }
                     WriteOutcome::Saved { .. } => {
-                        events.push(SkillsEvent::Save);
-                        toast = Some(Notification::success(saved_message()));
+                        page.state = page.state.clone().apply(SkillsEvent::Save, &[]);
+                        window.push_notification(Notification::success(saved_message()), cx);
                     }
-                    WriteOutcome::SaveFailed { reason, .. } => {
-                        events.push(SkillsEvent::SaveFailed(reason.clone()));
-                        toast = Some(Notification::error(format!("保存技能失败：{reason}")));
+                    WriteOutcome::SaveFailed { name: _, reason } => {
+                        page.state = page
+                            .state
+                            .clone()
+                            .apply(SkillsEvent::SaveFailed(reason.clone()), &[]);
+                        window.push_notification(
+                            Notification::error(format!("保存技能失败：{reason}")),
+                            cx,
+                        );
                     }
                     WriteOutcome::Toggled { name, enabled } => {
-                        toast = Some(Notification::success(enabled_message(enabled)));
-                        events.push(SkillsEvent::ToggleEnabled { name, enabled });
+                        window
+                            .push_notification(Notification::success(enabled_message(enabled)), cx);
+                        page.state = page.state.clone().apply(
+                            SkillsEvent::ToggleEnabled { name, enabled },
+                            &page.scan_entries(),
+                        );
                     }
                     WriteOutcome::ToggleFailed { reason } => {
-                        toast = Some(Notification::error(reason));
+                        window.push_notification(Notification::error(reason), cx);
                     }
-                }
-                for event in events {
-                    page.state = page.state.clone().apply(event, &catalog::skills());
-                }
-                if let Some(note) = toast {
-                    window.push_notification(note, cx);
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// 写径回流：逐 Agent 经 window.push_notification 发 toast（挂窗口不挂页面）。
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "逐 Agent toast 的取数、文案与可点跳转按序装配在同一循环内"
+    )]
+    fn push_install_toasts(
+        &mut self,
+        name: &str,
+        uninstall: bool,
+        target: &WriteTarget,
+        outcomes: &[AgentOutcome],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let agents = catalog::agent_display_names();
+        let switchable = target.scope == forge_agents::Scope::Project
+            && target.project_key.as_deref() != self.project_key.as_deref()
+            && self.studio.is_some();
+        for outcome in outcomes {
+            let agent = agents.get(outcome.agent_ix).copied().unwrap_or("");
+            let hints = AGENTS
+                .get(outcome.agent_ix)
+                .map_or(&[] as &[(forge_agents::HintScope, &'static str)], |agent| {
+                    agent.definition().install.hints
+                });
+            let failure = outcome.result.as_ref().err().map(String::as_str);
+            let text = catalog::toast_copy(&catalog::ToastCopy {
+                capability: name,
+                agent,
+                scope: target.scope,
+                project_name: target.project_name.as_deref(),
+                uninstall,
+                failure,
+                backed_up: catalog::emit_has_prefix(&outcome.lines, catalog::EMIT_BACKUP_PREFIX),
+                host_hint: failure.is_none()
+                    && catalog::emit_host_hint(&outcome.lines, hints, target.scope),
+                mcp_skipped: catalog::emit_has_prefix(
+                    &outcome.lines,
+                    catalog::EMIT_MCP_SKIP_PREFIX,
+                ),
+                switch_hint: switchable,
+            });
+            let note = if failure.is_some() {
+                Notification::error(text)
+            } else {
+                Notification::success(text)
+            };
+            let note = if switchable && failure.is_none() {
+                match (self.studio.clone(), target.project_key.clone()) {
+                    (Some(studio), Some(key)) => note.on_click(move |_, _, cx| {
+                        studio
+                            .update(cx, |studio, cx| {
+                                studio.jump_for_toast(&key, PageId::Skills, cx);
+                            })
+                            .ok();
+                    }),
+                    _ => note,
+                }
+            } else {
+                note
+            };
+            window.push_notification(note, cx);
+        }
+        cx.notify();
     }
 
     fn panel_down_listener(
@@ -1442,9 +1998,20 @@ impl SkillsPage {
             .ok()
             .and_then(|files| files.get(Path::new("SKILL.md")).cloned())
             .unwrap_or_default();
+        let project_installed = self
+            .project_statuses(name)
+            .and_then(|statuses| statuses.get(self.state.preview_agent_ix).copied())
+            .is_some_and(|status| catalog::level_installed(&status));
+        let (scope, view_root) = view_scope_root(
+            self.view_scope,
+            self.project_root.as_deref(),
+            project_installed,
+            &catalog::user_root(),
+        );
         let view = catalog::skill_view(
             self.state.preview_agent_ix,
-            &catalog::user_root(),
+            scope,
+            &view_root,
             name,
             &canonical,
         );
@@ -1454,7 +2021,7 @@ impl SkillsPage {
     fn select_view_file(&mut self, rel: &str, cx: &mut Context<Self>) {
         self.state = self.state.clone().apply(
             SkillsEvent::SelectViewFile(PathBuf::from(rel)),
-            &catalog::skills(),
+            &self.scan_entries(),
         );
         cx.notify();
     }
@@ -1541,13 +2108,12 @@ impl SkillsPage {
 
     fn render_list(
         &mut self,
-        entries: &[Entry],
-        root: &Path,
+        entries: &[(Entry, Vec<MergedStatus>)],
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let visible: Vec<&Entry> = self.state.visible(entries);
+        let list: Vec<Entry> = entries.iter().map(|(entry, _)| entry.clone()).collect();
+        let visible: Vec<&Entry> = self.state.visible(&list);
         let selected = self.state.selected.clone();
-        let agents = catalog::agent_display_names();
         let cards: Vec<AnyElement> = visible
             .into_iter()
             .enumerate()
@@ -1555,13 +2121,11 @@ impl SkillsPage {
                 let name = entry.name.clone();
                 let name_for_select = name.clone();
                 let builtin = entry.origin == catalog::Origin::Builtin;
-                let badges = if builtin {
-                    widgets::install_badges(cx, &skill_badges(root, &name)).into_any_element()
-                } else {
-                    let statuses: Vec<widgets::EntryStatus> =
-                        entry.statuses.iter().map(|&status| status.into()).collect();
-                    widgets::status_badges(cx, &agents, &statuses)
-                };
+                let merged = entries
+                    .iter()
+                    .find(|(candidate, _)| candidate.name == entry.name)
+                    .map_or_else(Vec::new, |(_, statuses)| statuses.clone());
+                let badges = scope_status_badges(cx, &merged);
                 let page_toggle = cx.entity();
                 let enabled = entry.enabled;
                 let toggle = (!builtin).then(|| {
@@ -1587,7 +2151,7 @@ impl SkillsPage {
                     cx.listener(move |page, _, _, cx| {
                         page.state = page.state.clone().apply(
                             SkillsEvent::Select(Some(name_for_select.clone())),
-                            &catalog::skills(),
+                            &page.scan_entries(),
                         );
                         cx.notify();
                     }),
@@ -1624,14 +2188,10 @@ impl SkillsPage {
             .on_mouse_up(MouseButton::Left, on_up)
     }
 
-    fn render_report(&self, cx: &App) -> Option<AnyElement> {
-        widgets::render_report(cx, "skill-report", &self.state.reports)
-    }
-
     fn select_draft_file(&mut self, rel: &str, cx: &mut Context<Self>) {
         self.state = self.state.clone().apply(
             SkillsEvent::SelectDraftFile(PathBuf::from(rel)),
-            &catalog::skills(),
+            &self.scan_entries(),
         );
         cx.notify();
     }
@@ -1767,7 +2327,7 @@ impl SkillsPage {
                                     let open = !page.state.adding_file;
                                     page.state = page.state.clone().apply(
                                         SkillsEvent::ToggleAddFile(open),
-                                        &catalog::skills(),
+                                        &page.scan_entries(),
                                     );
                                     cx.notify();
                                 })),
@@ -1813,8 +2373,7 @@ impl SkillsPage {
     )]
     fn render_detail(
         &mut self,
-        entries: &[Entry],
-        root: &Path,
+        entries: &[(Entry, Vec<MergedStatus>)],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (AnyElement, Option<AnyElement>) {
@@ -1834,21 +2393,21 @@ impl SkillsPage {
                 .into_any_element()
         };
         if let Some(draft) = self.state.edit.clone() {
-            let report = self.render_report(cx);
             let detail = self.render_edit(&draft, window, cx);
-            let mut container = v_flex().flex_1().min_h_0().min_w_0().child(detail);
-            if let Some(report) = report {
-                container = container.child(report);
-            }
             return (
-                Self::with_panel_tracking(container, cx).into_any_element(),
+                Self::with_panel_tracking(v_flex().flex_1().min_h_0().min_w_0().child(detail), cx)
+                    .into_any_element(),
                 None,
             );
         }
         let Some(name) = self.state.selected.clone() else {
             return (empty(), None);
         };
-        let Some(entry) = entries.iter().find(|entry| entry.name == name).cloned() else {
+        let Some(entry) = entries
+            .iter()
+            .find(|(candidate, _)| candidate.name == name)
+            .map(|(entry, _)| entry.clone())
+        else {
             return (empty(), None);
         };
         let busy = self.state.busy;
@@ -1880,11 +2439,11 @@ impl SkillsPage {
                     });
                 });
             });
-        let builtin = entry.origin == catalog::Origin::Builtin;
-        let statuses: Vec<widgets::EntryStatus> =
-            entry.statuses.iter().map(|&status| status.into()).collect();
-        let badges =
-            widgets::detail_badges(cx, builtin, || skill_badges(root, &entry.name), &statuses);
+        let merged = entries
+            .iter()
+            .find(|(candidate, _)| candidate.name == entry.name)
+            .map_or_else(Vec::new, |(_, statuses)| statuses.clone());
+        let badges = scope_status_badges(cx, &merged);
         let head = widgets::detail_head(
             cx,
             "skill",
@@ -1915,9 +2474,20 @@ impl SkillsPage {
         };
         let view = self.state.view;
         let preview_agent_ix = self.state.preview_agent_ix;
+        let project_installed = self
+            .project_statuses(&name)
+            .and_then(|statuses| statuses.get(preview_agent_ix).copied())
+            .is_some_and(|status| catalog::level_installed(&status));
+        let (scope, view_root) = view_scope_root(
+            self.view_scope,
+            self.project_root.as_deref(),
+            project_installed,
+            &catalog::user_root(),
+        );
         let skill_view = catalog::skill_view(
             preview_agent_ix,
-            root,
+            scope,
+            &view_root,
             &name,
             files.get(Path::new("SKILL.md")).map_or("", String::as_str),
         );
@@ -1976,13 +2546,8 @@ impl SkillsPage {
                         ),
                 ),
             );
-        let report = self.render_report(cx);
-        let detail = if let Some(report) = report {
-            detail.child(report)
-        } else {
-            detail
-        };
-        let panel = show_panel.then(|| self.panel_down_listener(entries, window, cx));
+        let plain_entries: Vec<Entry> = entries.iter().map(|(entry, _)| entry.clone()).collect();
+        let panel = show_panel.then(|| self.panel_down_listener(&plain_entries, window, cx));
         (
             Self::with_panel_tracking(detail, cx).into_any_element(),
             panel,
@@ -2004,100 +2569,170 @@ fn no_project_root() -> &'static Path {
     Path::new("")
 }
 
-fn perform_write(job: &WriteJob, home: &Path, scope: &Path) -> WriteOutcome {
-    let env = AssetEnv {
-        scope: forge_agents::Scope::User,
-        home_root: scope,
-        project_root: no_project_root(),
+fn write_env<'a>(target: &'a WriteTarget, user_root: &'a Path) -> AssetEnv<'a> {
+    AssetEnv {
+        scope: target.scope,
+        home_root: user_root,
+        project_root: match target.scope {
+            forge_agents::Scope::Project => target.root.as_path(),
+            forge_agents::Scope::User => no_project_root(),
+        },
         now_utc: Utc::now(),
-    };
-    let mut lines: Vec<ReportLine> = Vec::new();
-    // 报告按 Agent 逐行收口：一个勾选 Agent 恰一行 `{Agent 名} {结果}`，
-    // 安装例程内部的备份等细节行不进报告（报告行数 = 勾选 Agent 数）。
-    let mut emit = |_: bool, _: &str| {};
-    let record = |lines: &mut Vec<ReportLine>, display: &str, ok: bool, detail: String| {
-        lines.push(ReportLine {
-            ok,
-            text: format!("{display} {detail}"),
-        });
-    };
-    let agents_of = |indices: &[usize]| -> Vec<Agent> {
-        indices
-            .iter()
-            .filter_map(|&ix| AGENTS.get(ix).copied())
-            .collect()
-    };
+    }
+}
+
+/// 逐 Agent 写径：单个 Agent 失败不中断其余（toast 逐 Agent 产出）。
+fn agents_outcomes(
+    agents: &[usize],
+    run: impl Fn(Agent, &mut dyn FnMut(bool, &str)) -> Result<(), String>,
+) -> Vec<AgentOutcome> {
+    agents
+        .iter()
+        .filter_map(|&ix| AGENTS.get(ix).map(|&agent| (ix, agent)))
+        .map(|(ix, agent)| {
+            let mut lines = Vec::new();
+            {
+                let mut emit = |ok: bool, text: &str| lines.push((ok, text.to_string()));
+                let result = run(agent, &mut emit);
+                AgentOutcome {
+                    agent_ix: ix,
+                    result,
+                    lines,
+                }
+            }
+        })
+        .collect()
+}
+
+/// 删除对话框的单条落点行：卸载失败的行尾追加琥珀标记。
+#[must_use]
+fn delete_target_row(
+    cx: &App,
+    agent: &'static str,
+    path: &Path,
+    failed: Option<String>,
+    border: gpui_kit::Hsla,
+    mono: SharedString,
+) -> AnyElement {
+    let mut row = h_flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap_2()
+        .px(px(10.))
+        .py(px(6.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(border)
+        .child(widgets::pill(cx, widgets::PillVariant::Default, agent))
+        .child(
+            div()
+                .min_w_0()
+                .font_family(mono)
+                .text_size(px(11.5))
+                .text_ellipsis()
+                .child(path.display().to_string()),
+        );
+    if let Some(reason) = failed {
+        row = row.child(widgets::pill(
+            cx,
+            widgets::PillVariant::Amber,
+            format!("卸载失败：{reason}"),
+        ));
+    }
+    row.into_any_element()
+}
+
+fn project_display_name(
+    page: &gpui_kit::WeakEntity<SkillsPage>,
+    key: Option<&str>,
+    cx: &App,
+) -> String {
+    page.upgrade()
+        .and_then(|page| {
+            let page = page.read(cx);
+            page.project_row(key)
+                .map(|row| row.title.clone())
+                .or_else(|| page.project_name.clone())
+        })
+        .unwrap_or_default()
+}
+
+fn install_project_root(
+    page: &gpui_kit::WeakEntity<SkillsPage>,
+    key: Option<&str>,
+    cx: &App,
+) -> PathBuf {
+    page.upgrade()
+        .and_then(|page| {
+            let page = page.read(cx);
+            page.project_row(key)
+                .map(|row| PathBuf::from(&row.path))
+                .or_else(|| page.project_root.clone())
+        })
+        .unwrap_or_else(catalog::user_root)
+}
+
+fn perform_write(job: &WriteJob, home: &Path, user_root: &Path) -> WriteOutcome {
     match job {
-        WriteJob::InstallBuiltin { name, agents } => {
-            for agent in agents_of(agents) {
-                let display = agent.definition().identity.display_name;
-                if let Err(error) =
-                    install_skill(agent, &env, &SkillRef::Builtin { name }, &mut emit)
-                {
-                    record(&mut lines, display, false, error.to_string());
-                } else {
-                    record(&mut lines, display, true, format!("已安装技能 {name}"));
-                }
+        WriteJob::InstallBuiltin {
+            name,
+            agents,
+            target,
+        } => {
+            let env = write_env(target, user_root);
+            let outcomes = agents_outcomes(agents, |agent, emit| {
+                install_skill(agent, &env, &SkillRef::Builtin { name }, emit)
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            });
+            WriteOutcome::Installed {
+                name: name.clone(),
+                uninstall: false,
+                target: target.clone(),
+                outcomes,
             }
         }
-        WriteJob::InstallCustom { name, agents } => {
-            for agent in agents_of(agents) {
-                let display = agent.definition().identity.display_name;
-                match capabilities::install_custom_skill(home, agent, &env, name, &mut emit) {
-                    Ok(()) => {
-                        record(&mut lines, display, true, format!("已安装技能 {name}"));
-                    }
-                    Err(error) => record(&mut lines, display, false, error.to_string()),
-                }
+        WriteJob::InstallCustom {
+            name,
+            agents,
+            target,
+        } => {
+            let env = write_env(target, user_root);
+            let outcomes = agents_outcomes(agents, |agent, emit| {
+                capabilities::install_custom_skill(home, agent, &env, name, emit)
+                    .map_err(|error| error.to_string())
+            });
+            WriteOutcome::Installed {
+                name: name.clone(),
+                uninstall: false,
+                target: target.clone(),
+                outcomes,
             }
         }
-        WriteJob::Uninstall { name, agents } => {
-            for agent in agents_of(agents) {
-                let display = agent.definition().identity.display_name;
-                match capabilities::uninstall_custom_skill(home, agent, &env, name, &mut emit) {
-                    Ok(()) => record(&mut lines, display, true, format!("已卸载技能 {name}")),
-                    Err(error) => record(&mut lines, display, false, error.to_string()),
-                }
-            }
-        }
-        WriteJob::Delete { name, agents } => {
-            let mut failed = false;
-            for agent in agents_of(agents) {
-                let display = agent.definition().identity.display_name;
-                match capabilities::uninstall_custom_skill(home, agent, &env, name, &mut emit) {
-                    Ok(()) => record(&mut lines, display, true, format!("已卸载技能 {name}")),
-                    Err(error) => {
-                        failed = true;
-                        record(&mut lines, display, false, error.to_string());
-                    }
-                }
-            }
-            if failed {
-                lines.push(ReportLine {
-                    ok: false,
-                    text: "存在卸载失败，正本保留未删".to_string(),
-                });
-            } else {
-                match capabilities::delete(home, CapabilityKind::Skill, name) {
-                    Ok(()) => lines.push(ReportLine {
-                        ok: true,
-                        text: format!("已删除技能 {name}"),
-                    }),
-                    Err(error) => lines.push(ReportLine {
-                        ok: false,
-                        text: error.to_string(),
-                    }),
-                }
+        WriteJob::Uninstall {
+            name,
+            agents,
+            target,
+        } => {
+            let env = write_env(target, user_root);
+            let outcomes = agents_outcomes(agents, |agent, emit| {
+                capabilities::uninstall_custom_skill(home, agent, &env, name, emit)
+                    .map_err(|error| error.to_string())
+            });
+            WriteOutcome::Installed {
+                name: name.clone(),
+                uninstall: true,
+                target: target.clone(),
+                outcomes,
             }
         }
         WriteJob::Save {
             name,
             files,
             is_new,
-        } => return perform_save(home, name, files, *is_new),
-        WriteJob::SetEnabled { name, enabled } => return perform_set_enabled(home, name, *enabled),
+        } => perform_save(home, name, files, *is_new),
+        WriteJob::SetEnabled { name, enabled } => perform_set_enabled(home, name, *enabled),
     }
-    WriteOutcome::Installed(lines)
 }
 
 fn perform_save(
@@ -2138,20 +2773,32 @@ fn perform_set_enabled(home: &Path, name: &str, enabled: bool) -> WriteOutcome {
 impl Render for SkillsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let entries = catalog::skills();
-        let count = format!("{} 项", self.state.visible(&entries).len());
-        let root = catalog::user_root();
+        let view = self.scan_view();
+        let plain: Vec<Entry> = view.iter().map(|(entry, _)| entry.clone()).collect();
+        let count = format!("{} 项", self.state.visible(&plain).len());
         let busy = self.state.busy;
         let editing = self.state.edit.is_some();
-        let list = self.render_list(&entries, &root, cx);
-        let (detail, panel) = self.render_detail(&entries, &root, window, cx);
+        let list = self.render_list(&view, cx);
+        let (detail, panel) = self.render_detail(&view, window, cx);
         let search = widgets::search_input(&self.search, 170.);
+        let page = cx.entity().clone();
+        let scope_bar = widgets::scope_bar(
+            cx,
+            self.view_scope,
+            self.project_name.as_deref(),
+            move |scope, _: &mut Window, cx: &mut App| {
+                page.update(cx, |_, cx| {
+                    cx.emit(ScopeEvent::SetViewScope(scope));
+                });
+            },
+        );
         let header = widgets::page_header(
             cx,
             "技能",
             &count,
             h_flex()
                 .gap_2()
+                .child(scope_bar)
                 .child(search.into_any_element())
                 .child(
                     Button::new("skill-import")
@@ -2692,18 +3339,26 @@ mod tests {
             },
             &[],
         );
-        assert_eq!(state.reports.len(), 0, "结果应走 toast，不落报告行");
+        assert_eq!(state.delete_failures.len(), 0, "结果应走 toast，不落报告行");
         assert_eq!(enabled_message(false), "已禁用");
         assert_eq!(enabled_message(true), "已启用");
     }
 
+    fn install_pick(name: &str, selected: BTreeSet<usize>) -> InstallPick {
+        InstallPick {
+            name: name.to_string(),
+            mode: PickMode::Install,
+            selected,
+            target: catalog::InstallTargetPick {
+                scope: forge_agents::Scope::User,
+                project_key: None,
+            },
+        }
+    }
+
     #[test]
     fn pick_agents_toggles_set_membership() {
-        let pick = InstallPick {
-            name: "my-skill".into(),
-            mode: PickMode::Install,
-            selected: BTreeSet::from([0]),
-        };
+        let pick = install_pick("my-skill", BTreeSet::from([0]));
         let state = SkillsState::initial(&[]).apply(SkillsEvent::BeginEdit(draft("my-skill")), &[]);
         let state = SkillsState {
             install_pick: Some(pick),
@@ -2723,17 +3378,9 @@ mod tests {
 
     #[test]
     fn confirm_install_closes_pick_dialog_and_sets_busy() {
-        let pick = InstallPick {
-            name: "my-skill".into(),
-            mode: PickMode::Install,
-            selected: BTreeSet::from([0]),
-        };
+        let pick = install_pick("my-skill", BTreeSet::from([0]));
         let state = SkillsState {
             install_pick: Some(pick),
-            reports: vec![ReportLine {
-                ok: true,
-                text: "已安装".into(),
-            }],
             ..SkillsState::initial(&[])
         };
         let state = state.apply(SkillsEvent::ConfirmInstall, &[]);
@@ -2741,8 +3388,6 @@ mod tests {
         assert!(state.busy);
         let state = state.apply(SkillsEvent::SetBusy(false), &[]);
         assert!(!state.busy);
-        let state = state.apply(SkillsEvent::DismissReports, &[]);
-        assert_eq!(state.reports, Vec::new());
     }
 
     #[test]
@@ -2760,15 +3405,25 @@ mod tests {
     }
 
     #[test]
-    fn append_reports_extends_lines() {
-        let state = SkillsState::initial(&[]).apply(
-            SkillsEvent::AppendReports(vec![ReportLine {
-                ok: true,
-                text: "已安装技能 a".into(),
-            }]),
-            &[],
+    fn delete_failed_keeps_dialog_pick_and_lists_failures() {
+        let state =
+            SkillsState::initial(&[]).apply(SkillsEvent::BeginDelete("my-skill".into()), &[]);
+        let failures = vec![catalog::UninstallFailure {
+            target: catalog::DeleteTarget {
+                agent_ix: 0,
+                scope: forge_agents::Scope::User,
+                project: None,
+            },
+            reason: "占用中".to_string(),
+        }];
+        let state = state.apply(SkillsEvent::DeleteFailed(failures), &[]);
+        assert_eq!(
+            state.delete_pick.as_deref(),
+            Some("my-skill"),
+            "存在卸载失败时对话框不关闭（delete_pick 保留）"
         );
-        assert_eq!(state.reports.len(), 1);
+        assert_eq!(state.delete_failures.len(), 1);
+        assert!(!state.busy);
     }
 
     fn custom_entry(installed: usize) -> Entry {
@@ -2784,6 +3439,76 @@ mod tests {
             canonical: Some("0123456789abcdef".to_string()),
             statuses,
         }
+    }
+
+    #[test]
+    fn merged_entries_align_by_name_and_take_project_level_first() {
+        let input = MergeInput::Effective;
+        let mut user = custom_entry(0);
+        user.statuses = vec![EntryStatus::Installed, EntryStatus::Missing];
+        let mut project = custom_entry(0);
+        project.statuses = vec![EntryStatus::Missing, EntryStatus::Installed];
+        let merged = merged_entries(input, &[user], Some(&[project]));
+        assert_eq!(
+            merged[0].statuses,
+            vec![EntryStatus::Installed, EntryStatus::Installed],
+            "生效视图逐 Agent 项目级优先、缺失回落用户级"
+        );
+    }
+
+    #[test]
+    fn merged_statuses_flags_user_badge_only_in_project_level_view() {
+        let mut user = custom_entry(0);
+        user.statuses = vec![EntryStatus::Installed];
+        let mut project = custom_entry(0);
+        project.statuses = vec![EntryStatus::Missing];
+        let statuses = merged_statuses(&user, Some(&project), MergeInput::ProjectLevel);
+        assert_eq!(statuses, vec![MergedStatus::UserBadge]);
+        let statuses = merged_statuses(&user, Some(&project), MergeInput::Effective);
+        assert_eq!(statuses, vec![MergedStatus::Level(EntryStatus::Installed)]);
+        let statuses = merged_statuses(&user, None, MergeInput::ProjectLevel);
+        assert_eq!(
+            statuses,
+            vec![MergedStatus::UserBadge],
+            "无项目根等同未装，用户级已装记用户级徽标"
+        );
+        let mut absent = custom_entry(0);
+        absent.statuses = vec![EntryStatus::Missing];
+        let statuses = merged_statuses(&absent, None, MergeInput::ProjectLevel);
+        assert_eq!(statuses, vec![MergedStatus::Level(EntryStatus::Missing)]);
+        let merged = merged_entries(MergeInput::ProjectLevel, &[user], Some(&[project]));
+        assert_eq!(
+            merged[0].statuses,
+            vec![EntryStatus::Installed],
+            "「用户级」徽标位按已装计数"
+        );
+    }
+
+    #[test]
+    fn view_scope_root_takes_project_level_when_installed_else_user() {
+        let user_root = Path::new("C:/users/u");
+        let project_root = Some(Path::new("Z:/proj"));
+        assert_eq!(
+            view_scope_root(ViewScope::Effective, project_root, true, user_root),
+            (forge_agents::Scope::Project, PathBuf::from("Z:/proj"))
+        );
+        assert_eq!(
+            view_scope_root(ViewScope::Effective, project_root, false, user_root),
+            (forge_agents::Scope::User, PathBuf::from("C:/users/u"))
+        );
+        assert_eq!(
+            view_scope_root(ViewScope::User, project_root, true, user_root),
+            (forge_agents::Scope::User, PathBuf::from("C:/users/u"))
+        );
+        assert_eq!(
+            view_scope_root(ViewScope::Project, project_root, false, user_root),
+            (forge_agents::Scope::Project, PathBuf::from("Z:/proj"))
+        );
+        assert_eq!(
+            view_scope_root(ViewScope::Project, None, false, user_root),
+            (forge_agents::Scope::User, PathBuf::from("C:/users/u")),
+            "无项目时一律用户根"
+        );
     }
 
     #[test]
@@ -3083,11 +3808,7 @@ mod tests {
             page: page.clone(),
         });
         page.update(cx, |page, _| {
-            page.state.install_pick = Some(InstallPick {
-                name: "probe".into(),
-                mode: PickMode::Install,
-                selected: BTreeSet::new(),
-            });
+            page.state.install_pick = Some(install_pick("probe", BTreeSet::new()));
         });
         click_in_window(window, "skill-install-row-0", cx);
         let selected = page.read_with(cx, |page, _| {
@@ -3276,7 +3997,7 @@ mod tests {
         page.update(cx, |page, _| {
             page.state = page.state.clone().apply(
                 SkillsEvent::SetView(SkillView::AgentRender),
-                &catalog::skills(),
+                &page.scan_entries(),
             );
         });
         assert!(

@@ -5,6 +5,7 @@ use super::*;
 use super::docs::evidence_doc_files;
 use super::helpers::{folder_opener, named_pill};
 use super::views::view_body;
+use crate::studio_read::commit_read_deps;
 
 impl SpecDetailPage {
     /// 证据视图任务 pill 点击：写流转弹窗目标 state（2.8 接线开窗与写缝）。
@@ -13,6 +14,19 @@ impl SpecDetailPage {
             self.transition_target = Some(task_id);
             cx.notify();
         }
+    }
+
+    /// 提交 pill 点击：上抛「打开提交详情」请求并开提交详情弹窗（§8 状态机在弹窗实体）。
+    pub fn request_commit_detail(
+        &mut self,
+        commit_hash: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.commit_open_request = Some(commit_hash.to_owned());
+        let deps = commit_read_deps(&self.project_key);
+        self.commit_host.consume(commit_hash, deps, window, cx);
+        cx.notify();
     }
 
     /// 证据 chip 点击 → 文档序列弹窗：序列 = 该 AC 全任务产物并集，从点中项开始。
@@ -248,6 +262,10 @@ fn ac_block(
 /// 提交哈希 pill（等宽）+ gate pill（全绿 PASS / 含失败 FAIL）+ 证据 chip
 /// （▣ 图片 / ⌁ 其余，点击 → 文档序列弹窗）+ 欠账 pill（琥珀）。
 /// 四类元素各带「任务 / 提交 / 门禁 / 证据」标签（ui-usage §8）。
+#[expect(
+    clippy::too_many_lines,
+    reason = "五类元素的齐备/缺席分支同处一行装配，拆分会散落同一行语义"
+)]
 fn evidence_row(
     cx: &App,
     page: &WeakEntity<SpecDetailPage>,
@@ -293,14 +311,21 @@ fn evidence_row(
         .as_deref()
         .filter(|commit| !commit.is_empty())
     {
-        let short = &commit[..commit.len().min(8)];
+        let commit = commit.to_owned();
+        let page_commit = page.clone();
         row = row
             .child(row_label(cx, format!("sd-ev-lbl-commit-{row_key}"), "提交"))
-            .child(named_pill(
+            .child(commit_pill(
                 format!("sd-ev-commit-{row_key}"),
                 cx,
-                PillVariant::Gray,
-                short,
+                commit.clone(),
+                move |window, cx| {
+                    page_commit
+                        .update(cx, |page: &mut SpecDetailPage, cx| {
+                            page.request_commit_detail(&commit, window, cx);
+                        })
+                        .ok();
+                },
             ));
     }
     if let Some((variant, text)) = gate_pill(reference.gate.as_deref()) {

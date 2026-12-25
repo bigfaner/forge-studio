@@ -266,6 +266,7 @@ mod tests {
         ) -> Result<forge_infra::ports::RunOutput, forge_infra::ports::RunError> {
             Err(forge_infra::ports::RunError {
                 message: "not called".to_owned(),
+                timed_out: false,
             })
         }
     }

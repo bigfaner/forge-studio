@@ -74,6 +74,7 @@ impl forge_infra::ports::CommandRunner for FailRunner {
     ) -> Result<forge_infra::ports::RunOutput, forge_infra::ports::RunError> {
         Err(forge_infra::ports::RunError {
             message: "test runner never runs".to_owned(),
+            timed_out: false,
         })
     }
 }

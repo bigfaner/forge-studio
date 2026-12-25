@@ -83,6 +83,22 @@ fn seed_draft_spec(specs: &SpecService, writer: &FsDocWriter) {
         .expect("建 draft spec");
 }
 
+fn switch_to_invalidated_project(
+    studio: &gpui_kit::Entity<Studio>,
+    cx: &mut gpui_kit::TestAppContext,
+    calls: &Arc<AtomicU64>,
+) {
+    studio_assert(studio, cx, |studio, cx| {
+        studio.switch_project("invalidation", cx);
+    });
+    cx.run_until_parked();
+    studio_assert(studio, cx, |studio, _| {
+        assert_eq!(studio.reload_count(), 2, "项目切换整体重读一次");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(studio.project_key(), Some("invalidation"), "当前项目已选中");
+    });
+}
+
 #[gpui_kit::test]
 fn shell_counts_reload_only_on_write_path_invalidation(cx: &mut gpui_kit::TestAppContext) {
     let home = tempfile::tempdir().expect("临时 FORGE_HOME");
@@ -128,6 +144,7 @@ fn shell_counts_reload_only_on_write_path_invalidation(cx: &mut gpui_kit::TestAp
         );
         assert_eq!(studio.counts().pending, 0, "draft spec 不计入待裁决");
     });
+    switch_to_invalidated_project(&studio, cx, &calls);
 
     cx.executor()
         .advance_clock(std::time::Duration::from_secs(5));
@@ -140,11 +157,11 @@ fn shell_counts_reload_only_on_write_path_invalidation(cx: &mut gpui_kit::TestAp
     studio_assert(&studio, cx, |studio, _| {
         assert_eq!(
             studio.reload_count(),
-            1,
+            2,
             "挂壳静置 5 s：无定时器无周期刷新，重读数不变"
         );
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert_eq!(project_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(project_calls.load(Ordering::SeqCst), 0, "静置零单项目读");
     });
 
     for to in [
@@ -173,16 +190,16 @@ fn shell_counts_reload_only_on_write_path_invalidation(cx: &mut gpui_kit::TestAp
     });
     cx.run_until_parked();
     studio_assert(&studio, cx, |studio, _| {
-        assert_eq!(studio.reload_count(), 2, "一次写径失效恰触发一次重读");
-        assert_eq!(
-            calls.load(Ordering::SeqCst),
-            1,
-            "选中项目后写径失效不经聚合装载器"
-        );
+        assert_eq!(studio.reload_count(), 3, "一次写径失效恰触发一次单项目重读");
         assert_eq!(
             project_calls.load(Ordering::SeqCst),
             1,
-            "写径失效经单项目读缝恰重读一次"
+            "失效走单项目读（shell_project_counts），恰一次"
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "精确失效不触发聚合计数整块重读"
         );
         assert_eq!(studio.counts().pending, 1, "待验收 spec 计入待裁决");
     });

@@ -37,9 +37,11 @@ use gpui_kit::{
 use crate::Studio;
 use crate::common::bug_read::{BugDetailCache, new_detail_cache, open_bug};
 use crate::common::charts::{DonutChart, DonutSlice, TypeRow, TypeRowChart};
-use crate::common::dialogs::{DetailLinkAction, bug_dialog_data, detail_dialog, status_pill};
+use crate::common::dialogs::{
+    CommitDetailDialogState, CommitDialogHost, DetailLinkAction, bug_dialog_data, detail_dialog,
+    status_pill,
+};
 use crate::common::labels::{short_id, time_label};
-
 use crate::common::pager::{DEFAULT_PAGE_SIZE, PagerState, pager_bar_with};
 use crate::common::widgets::{self as widgets, next_step_button};
 use crate::common::widgets::{PillVariant, empty_state, head_count, pill, search_input, segmented};
@@ -480,8 +482,29 @@ fn bug_dialog(page: &WeakEntity<LedgerPage>, window: &mut Window, cx: &mut App) 
         return Dialog::new(cx);
     };
     let (task_link, predecessor_link) = ledger_dialog_links(&detail.card.row, page);
-    let data = bug_dialog_data(&detail.card.row, task_link, predecessor_link);
+    let data = bug_dialog_data(
+        &detail.card.row,
+        task_link,
+        predecessor_link,
+        Some(commit_open_link(page)),
+    );
     detail_dialog(&data, window, cx)
+}
+
+/// 「提交哈希」pill 跳缝：上抛打开提交详情请求并开提交详情弹窗。
+fn commit_open_link(page: &WeakEntity<LedgerPage>) -> DetailLinkAction {
+    let page = page.clone();
+    Rc::new(move |window: &mut Window, cx: &mut App| {
+        let _ = page.update(cx, |page, cx| {
+            let hash = page
+                .detail
+                .as_ref()
+                .and_then(|detail| detail.card.row.commit_hash.clone());
+            if let Some(hash) = hash {
+                page.request_commit_detail(&hash, window, cx);
+            }
+        });
+    }) as DetailLinkAction
 }
 
 /// 台账页两条弹窗内跳缝：首发任务 → 任务详情（Spec 详情 AC 视图）、
@@ -562,18 +585,17 @@ pub struct LedgerPage {
     snapshot: Option<LedgerSnapshot>,
     failure: Option<LoadFailure>,
     filter: LedgerFilter,
-    /// 页大小（ui-usage §9.1）：每页默认 30，分页条上可调；不在 filter 语义描述符内。
     page_size: u64,
     search: Entity<InputState>,
     _search_events: Subscription,
-    /// 全表表体（DataTable + 委托行集）；行点击置 dialog target。
     table: Entity<TableState<BugTableDelegate>>,
     _table_events: Subscription,
     /// 行点击的弹窗 target（Bug 详情弹窗由后续卡承接）；None = 无选中弹窗。
     dialog: Option<String>,
+    commit_open_request: Option<String>,
+    commit_host: CommitDialogHost,
     /// 详情读面缓存（ledger_data open_bug，同 bug 不重拉）。
     detail_cache: BugDetailCache,
-    /// 当前 target 的详情回执（弹窗装配数据源）。
     detail: Option<Arc<GetBugResponse>>,
     /// 行点击后待开弹窗标记：render 里开窗（开窗需要 Window）。
     pending_open: bool,
@@ -662,6 +684,31 @@ impl LedgerPage {
     #[must_use]
     pub fn dialog(&self) -> Option<&str> {
         self.dialog.as_deref()
+    }
+
+    /// 待打开的提交详情哈希（pill 点击上抛；走查以请求已上抛为断点）。
+    #[must_use]
+    pub fn commit_open_request(&self) -> Option<&str> {
+        self.commit_open_request.as_deref()
+    }
+
+    /// 提交 pill 点击：上抛「打开提交详情」请求并开提交详情弹窗。
+    pub fn request_commit_detail(
+        &mut self,
+        commit_hash: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.commit_open_request = Some(commit_hash.to_owned());
+        let deps = crate::studio_read::commit_read_deps(&self.project_key);
+        self.commit_host.consume(commit_hash, deps, window, cx);
+        cx.notify();
+    }
+
+    /// 提交详情弹窗实体（走查断言 §8 状态机）。
+    #[must_use]
+    pub fn commit_dialog_entity(&self) -> Option<Entity<CommitDetailDialogState>> {
+        self.commit_host.state()
     }
 
     /// 当前 target 的详情回执：走查按它断言弹窗「显示 = 数据」。
@@ -1330,6 +1377,7 @@ impl Render for LedgerPage {
 }
 
 impl EventEmitter<NavEvent> for LedgerPage {}
+impl EventEmitter<crate::pages::ScopeEvent> for LedgerPage {}
 
 impl EventEmitter<ShellStatus> for LedgerPage {}
 
@@ -1451,6 +1499,8 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> 
             table,
             _table_events: table_events,
             dialog: None,
+            commit_open_request: None,
+            commit_host: CommitDialogHost::default(),
             detail_cache: new_detail_cache(),
             detail: None,
             pending_open: false,

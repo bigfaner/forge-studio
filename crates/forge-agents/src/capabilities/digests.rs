@@ -22,6 +22,14 @@ pub struct EntryDigests {
     pub canonical: Option<String>,
     #[serde(default)]
     pub agents: BTreeMap<String, Option<String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub projects: BTreeMap<String, ProjectDigests>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectDigests {
+    #[serde(default)]
+    pub agents: BTreeMap<String, Option<String>>,
 }
 
 pub(crate) fn load(cap_root: &Path) -> (DigestsFile, Vec<String>) {

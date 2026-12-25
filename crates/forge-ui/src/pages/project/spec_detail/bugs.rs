@@ -182,8 +182,29 @@ pub(super) fn bug_dialog(
         return Dialog::new(cx);
     };
     let (task_link, predecessor_link) = bug_dialog_links(&detail.card.row, page);
-    let data = bug_dialog_data(&detail.card.row, task_link, predecessor_link);
+    let data = bug_dialog_data(
+        &detail.card.row,
+        task_link,
+        predecessor_link,
+        Some(commit_open_link(page)),
+    );
     detail_dialog(&data, window, cx)
+}
+
+/// 「提交哈希」pill 跳缝：上抛打开提交详情请求并开提交详情弹窗。
+fn commit_open_link(page: &WeakEntity<SpecDetailPage>) -> DetailLinkAction {
+    let page = page.clone();
+    Rc::new(move |window: &mut Window, cx: &mut App| {
+        let _ = page.update(cx, |page, cx| {
+            let hash = page
+                .bug_detail
+                .as_ref()
+                .and_then(|detail| detail.card.row.commit_hash.clone());
+            if let Some(hash) = hash {
+                page.request_commit_detail(&hash, window, cx);
+            }
+        });
+    }) as DetailLinkAction
 }
 
 /// 本页 Bug 弹窗两条跳缝：首发任务 → Spec 详情（同容器 slug）、

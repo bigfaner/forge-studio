@@ -1,8 +1,9 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use forge_agents::{
-    AGENTS, AgentDefinition, CapabilityKind, EXPERTS, EntryStatus, SKILLS, Scope, agents_dir,
-    capabilities, is_expert_file_installed,
+    AGENTS, AgentDefinition, CapabilityKind, EXPERTS, EntryStatus, HintScope, McpRegistered,
+    SKILLS, Scope, ViewStatus, agents_dir, capabilities, is_expert_file_installed,
 };
 
 use crate::common::widgets;
@@ -48,6 +49,243 @@ pub fn rescan(forge_home: &Path, scope: Scope, scope_root: &Path) -> Scan {
             scope_root,
         ),
     }
+}
+
+/// 一个口径下某条目在某 Agent 的界面侧合并状态（不改内核 EntryStatus）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MergedStatus {
+    /// 按对应层级的落点状态如实显示
+    Level(EntryStatus),
+    /// 项目级未装而用户级已装：徽标显示「用户级」
+    UserBadge,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MergeInput {
+    Effective,
+    UserLevel,
+    ProjectLevel,
+}
+
+/// 「已装」判定：`Unknown`（读失败）按已装对待——盘上有文件，宁可多显示
+/// 状态字也不误报未安装。
+#[must_use]
+pub fn level_installed(status: &EntryStatus) -> bool {
+    !matches!(status, EntryStatus::Missing)
+}
+
+/// 两级状态合并纯函数；`project: None` 表示没有项目根（等同用户级）。
+#[must_use]
+pub fn merge_status(
+    input: MergeInput,
+    user: EntryStatus,
+    project: Option<EntryStatus>,
+) -> MergedStatus {
+    let project_installed = project.filter(level_installed);
+    if input == MergeInput::UserLevel {
+        return MergedStatus::Level(user);
+    }
+    match (project_installed, level_installed(&user)) {
+        (Some(installed), _) => MergedStatus::Level(installed),
+        (None, _) if input == MergeInput::Effective => MergedStatus::Level(user),
+        (None, true) => MergedStatus::UserBadge,
+        (None, false) => MergedStatus::Level(EntryStatus::Missing),
+    }
+}
+
+/// 查看口径 → 合并入参（壳三值与合并函数三值的统一换算）。
+#[must_use]
+pub fn merge_input(view_scope: crate::pages::ViewScope) -> MergeInput {
+    match view_scope {
+        crate::pages::ViewScope::Effective => MergeInput::Effective,
+        crate::pages::ViewScope::User => MergeInput::UserLevel,
+        crate::pages::ViewScope::Project => MergeInput::ProjectLevel,
+    }
+}
+
+/// Hook installed 读数 → EntryStatus 薄适配（hooks 页两级合并共用）：
+/// 读失败按 Unknown——盘上状态不明，宁可多显示状态字也不误报未装。
+#[must_use]
+pub fn hook_entry_status(installed: &Result<bool, String>) -> EntryStatus {
+    match installed {
+        Ok(true) => EntryStatus::Installed,
+        Ok(false) => EntryStatus::Missing,
+        Err(_) => EntryStatus::Unknown,
+    }
+}
+
+/// MCP 登记读数 → EntryStatus 薄适配（MCP 页两级合并共用）：注册表登记按
+/// 已装，读失败与解析失败按 Unknown。
+#[must_use]
+pub fn mcp_entry_status(
+    registered: &Result<McpRegistered, String>,
+    status: &ViewStatus,
+) -> EntryStatus {
+    if matches!(status, ViewStatus::Unavailable(_)) {
+        return EntryStatus::Unknown;
+    }
+    match registered {
+        Ok(McpRegistered::Registered | McpRegistered::RegistryForm) => EntryStatus::Installed,
+        Ok(McpRegistered::Absent) => EntryStatus::Missing,
+        Ok(McpRegistered::Invalid(_)) | Err(_) => EntryStatus::Unknown,
+    }
+}
+
+/// 安装对话框落点选择状态（各页对话框内持有一份）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstallTargetPick {
+    pub scope: Scope,
+    pub project_key: Option<String>,
+}
+
+/// 默认落点推导纯函数：项目级视图→项目级；生效视图随徽标是否取自项目级那份；
+/// 用户级视图→用户级。
+#[must_use]
+pub fn default_install_scope(
+    view_scope: crate::pages::ViewScope,
+    effective_badge_from_project: bool,
+) -> Scope {
+    match view_scope {
+        crate::pages::ViewScope::Project => Scope::Project,
+        crate::pages::ViewScope::User => Scope::User,
+        crate::pages::ViewScope::Effective => {
+            if effective_badge_from_project {
+                Scope::Project
+            } else {
+                Scope::User
+            }
+        }
+    }
+}
+
+/// 落点路径计算纯函数：按（能力种类、Agent、层级、根）得该 Agent 的落点路径
+/// ——技能 skill_dir、专家 agents_dir，经 `install.layout(scope).resolve(root)`。
+#[must_use]
+pub fn install_target_path(
+    kind: CapabilityKind,
+    agent_ix: usize,
+    scope: Scope,
+    root: &Path,
+) -> PathBuf {
+    let agent = AGENTS.get(agent_ix).copied().unwrap_or(AGENTS[0]);
+    let layout = agent.definition().install.layout(scope);
+    match kind {
+        CapabilityKind::Skill => layout.skill_dir.resolve(root),
+        CapabilityKind::Expert => layout.agents_dir.resolve(root),
+    }
+}
+
+/// 全体 Agent 的落点路径行（`widgets::target_path_rows` 的数据入参）。
+#[must_use]
+pub fn install_target_rows(
+    kind: CapabilityKind,
+    scope: Scope,
+    root: &Path,
+) -> Vec<(String, PathBuf)> {
+    agent_display_names()
+        .into_iter()
+        .enumerate()
+        .map(|(agent_ix, name)| {
+            let path = install_target_path(kind, agent_ix, scope, root);
+            (name.to_string(), path)
+        })
+        .collect()
+}
+
+/// emit 流备份行前缀（与内核 install 模块逐字一致，细节派生只认此锚）。
+pub const EMIT_BACKUP_PREFIX: &str = "已备份冲突技能到：";
+
+/// emit 流 MCP 跳过行前缀（与内核 install 模块逐字一致）。
+pub const EMIT_MCP_SKIP_PREFIX: &str = "MCP 登记跳过：";
+
+/// 该 Agent 的 emit 流是否出现指定前缀行（备份 / MCP 跳过共用）。
+#[must_use]
+pub fn emit_has_prefix(lines: &[(bool, String)], prefix: &str) -> bool {
+    lines.iter().any(|(_, text)| text.starts_with(prefix))
+}
+
+/// 宿主 hints 命中：emit 流出现该 Agent 在此层级生效的 hint 原文行
+/// （`HintScope::ProjectOnly` 的行仅项目级安装生效，与内核过滤同规则）。
+#[must_use]
+pub fn emit_host_hint(
+    lines: &[(bool, String)],
+    hints: &[(HintScope, &'static str)],
+    scope: Scope,
+) -> bool {
+    hints
+        .iter()
+        .filter(|(hint_scope, _)| *hint_scope == HintScope::Always || scope == Scope::Project)
+        .any(|(_, hint)| lines.iter().any(|(_, line)| line == *hint))
+}
+
+/// toast 文案输入（ui-usage §5 文案表的全部取数面）。
+#[derive(Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "文案表每个开关一一对应一个追加说明位，字段即契约"
+)]
+pub struct ToastCopy<'a> {
+    pub capability: &'a str,
+    pub agent: &'a str,
+    pub scope: Scope,
+    /// 项目级落点时的项目显示名
+    pub project_name: Option<&'a str>,
+    /// false = 安装，true = 卸载
+    pub uninstall: bool,
+    /// `Some` = 失败原因
+    pub failure: Option<&'a str>,
+    pub backed_up: bool,
+    pub host_hint: bool,
+    pub mcp_skipped: bool,
+    /// 落点为项目级且非当前项目：末尾追加「，点击切换到该项目」
+    pub switch_hint: bool,
+}
+
+/// toast 文案拼装纯函数（ui-usage §5 文案表逐字；技能 / 专家 / 集成页共用）。
+#[must_use]
+pub fn toast_copy(copy: &ToastCopy) -> String {
+    let project = copy.project_name.unwrap_or_default();
+    let mut text = match (copy.uninstall, copy.failure, copy.scope) {
+        (true, Some(reason), Scope::Project) => {
+            format!("{} 从项目 {project} 卸载失败：{}", copy.capability, reason)
+        }
+        (true, Some(reason), Scope::User) => {
+            format!("{} 从用户目录卸载失败：{}", copy.capability, reason)
+        }
+        (true, None, Scope::Project) => format!("{} 已从项目 {project} 移除", copy.capability),
+        (true, None, Scope::User) => format!("{} 已从用户目录移除", copy.capability),
+        (false, Some(reason), Scope::Project) => {
+            format!("{} 安装到项目 {project} 失败：{}", copy.capability, reason)
+        }
+        (false, Some(reason), Scope::User) => {
+            format!("{} 安装到用户目录失败：{}", copy.capability, reason)
+        }
+        (false, None, Scope::Project) => {
+            format!(
+                "{} 已装到项目 {project}，供 {} 使用",
+                copy.capability, copy.agent
+            )
+        }
+        (false, None, Scope::User) => {
+            format!(
+                "{} 已装到用户目录，供 {} 在所有项目使用",
+                copy.capability, copy.agent
+            )
+        }
+    };
+    if copy.backed_up {
+        text.push_str("，旧版本已备份到 .forge/backup");
+    }
+    if copy.host_hint {
+        text.push_str("，需在该项目中放行 MCP");
+    }
+    if copy.mcp_skipped {
+        text.push_str("，MCP 需手工登记");
+    }
+    if copy.switch_hint {
+        text.push_str("，点击切换到该项目");
+    }
+    text
 }
 
 fn merge(
@@ -138,33 +376,40 @@ fn custom_entries(
 #[must_use]
 pub fn skill_view(
     agent_ix: usize,
-    root: &Path,
+    scope: Scope,
+    scope_root: &Path,
     name: &str,
     canonical: &str,
 ) -> forge_agents::SkillView {
     let agent = AGENTS.get(agent_ix).copied().unwrap_or(AGENTS[0]);
-    forge_agents::skill_view(agent.definition(), root, name, canonical)
+    forge_agents::skill_view(agent.definition(), scope, scope_root, name, canonical)
 }
 
 #[must_use]
-pub fn expert_view(agent_ix: usize, root: &Path, name: &str) -> forge_agents::ExpertView {
+pub fn expert_view(
+    agent_ix: usize,
+    scope: Scope,
+    scope_root: &Path,
+    name: &str,
+    canonical: &str,
+) -> forge_agents::ExpertView {
     let agent = AGENTS.get(agent_ix).copied().unwrap_or(AGENTS[0]);
-    forge_agents::expert_view(
-        agent.definition(),
-        root,
-        name,
-        expert_source(name).unwrap_or(""),
-    )
+    forge_agents::expert_view(agent.definition(), scope, scope_root, name, canonical)
 }
 
 #[must_use]
-pub fn mcp_view(agent_ix: usize, root: &Path) -> forge_agents::McpView {
+pub fn mcp_view(
+    agent_ix: usize,
+    scope: Scope,
+    user_root: &Path,
+    project_root: &Path,
+) -> forge_agents::McpView {
     let agent = AGENTS.get(agent_ix).copied().unwrap_or(AGENTS[0]);
     forge_agents::mcp_view(
         agent,
-        Scope::User,
-        root,
-        root,
+        scope,
+        user_root,
+        project_root,
         &forge_exe(),
         &forge_mcp::TOOL_NAMES,
     )
@@ -181,10 +426,14 @@ pub fn user_root() -> PathBuf {
 }
 
 #[must_use]
-pub fn hook_view(agent_ix: usize, root: &Path) -> forge_agents::HookView {
+pub fn hook_view(agent_ix: usize, scope: Scope, scope_root: &Path) -> forge_agents::HookView {
     let agent = AGENTS.get(agent_ix).copied().unwrap_or(AGENTS[0]);
     let definition = agent.definition();
-    let hooks_file = user_layout(definition).hooks_file.resolve(root);
+    let hooks_file = definition
+        .install
+        .layout(scope)
+        .hooks_file
+        .resolve(scope_root);
     forge_agents::hook_view(definition, &hooks_file, &forge_exe())
 }
 
@@ -235,13 +484,6 @@ pub fn expert_note_fields(view: &forge_agents::ExpertView) -> Vec<widgets::NoteF
         });
     }
     fields
-}
-
-fn expert_source(name: &str) -> Option<&'static str> {
-    EXPERTS
-        .iter()
-        .find(|(expert, _)| *expert == name)
-        .map(|(_, source)| *source)
 }
 
 #[expect(
@@ -407,6 +649,368 @@ fn expert_names() -> Vec<&'static str> {
     EXPERTS.iter().map(|(name, _)| *name).collect()
 }
 
+/// 删除级联的一个已登记落点（一行可卸载目标）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeleteTarget {
+    pub agent_ix: usize,
+    pub scope: Scope,
+    pub project: Option<ProjectRef>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectRef {
+    pub key: String,
+    pub name: String,
+    pub root: PathBuf,
+}
+
+/// 扫描结果：按「用户级 / 项目名」分组 + 各组计数 + 单项失败。
+/// 首组恒为用户级，其后每个登记项目一组（含无落点的空组，计数为 0）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeleteScan {
+    pub groups: Vec<DeleteScanGroup>,
+    pub failures: Vec<DeleteScanFailure>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeleteScanGroup {
+    pub label: String,
+    pub targets: Vec<DeleteTarget>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeleteScanFailure {
+    /// `None` = 用户根扫描失败
+    pub project: Option<String>,
+    pub reason: String,
+}
+
+/// 级联卸载的单项失败；失败非空时正本保留未删。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UninstallFailure {
+    pub target: DeleteTarget,
+    pub reason: String,
+}
+
+#[derive(Debug)]
+pub struct DeleteCascadeOutcome {
+    pub failures: Vec<UninstallFailure>,
+    pub canonical_delete_error: Option<String>,
+}
+
+impl DeleteCascadeOutcome {
+    #[must_use]
+    pub fn canonical_deleted(&self) -> bool {
+        self.failures.is_empty() && self.canonical_delete_error.is_none()
+    }
+}
+
+/// 删除级联扫描：用户根一次，其后每个项目一次（项目级 layout 逐 Agent
+/// 探测已装）。落点读失败记 `DeleteScanFailure`，不阻塞其余项目。
+#[must_use]
+pub fn scan_delete_targets(
+    kind: CapabilityKind,
+    name: &str,
+    forge_home: &Path,
+    user_root: &Path,
+    projects: &[crate::project_list::ProjectRow],
+) -> DeleteScan {
+    let enabled = capabilities::list(forge_home)
+        .ok()
+        .and_then(|listing| {
+            listing
+                .entries
+                .into_iter()
+                .find(|entry| entry.kind == kind && entry.name == name)
+        })
+        .is_none_or(|entry| entry.enabled);
+
+    let mut scan = DeleteScan::default();
+    match scan_scope(
+        kind,
+        name,
+        forge_home,
+        enabled,
+        Scope::User,
+        user_root,
+        None,
+    ) {
+        Ok(targets) => scan.groups.push(DeleteScanGroup {
+            label: "用户级".to_string(),
+            targets,
+        }),
+        Err(reason) => scan.failures.push(DeleteScanFailure {
+            project: None,
+            reason,
+        }),
+    }
+    for project in projects {
+        let project_ref = ProjectRef {
+            key: project.key.clone(),
+            name: project.title.clone(),
+            root: PathBuf::from(&project.path),
+        };
+        let scope_root = project_ref.root.clone();
+        match scan_scope(
+            kind,
+            name,
+            forge_home,
+            enabled,
+            Scope::Project,
+            &scope_root,
+            Some(&project_ref),
+        ) {
+            Ok(targets) => scan.groups.push(DeleteScanGroup {
+                label: project.title.clone(),
+                targets,
+            }),
+            Err(reason) => scan.failures.push(DeleteScanFailure {
+                project: Some(project.title.clone()),
+                reason,
+            }),
+        }
+    }
+    scan
+}
+
+/// 单层级逐 Agent 探测；任一 Agent 落点读失败整组报失败。
+/// 读失败与摘要缺记的区分以 `note` 为锚：有 note 才是真读失败。
+fn scan_scope(
+    kind: CapabilityKind,
+    name: &str,
+    forge_home: &Path,
+    enabled: bool,
+    scope: Scope,
+    scope_root: &Path,
+    project: Option<&ProjectRef>,
+) -> Result<Vec<DeleteTarget>, String> {
+    let mut targets = Vec::new();
+    for (agent_ix, agent) in AGENTS.iter().enumerate() {
+        let report =
+            capabilities::status(forge_home, kind, name, *agent, scope, scope_root, enabled);
+        if report.status == EntryStatus::Unknown
+            && let Some(reason) = report.note
+        {
+            return Err(reason);
+        }
+        if report.status != EntryStatus::Missing {
+            targets.push(DeleteTarget {
+                agent_ix,
+                scope,
+                project: project.cloned(),
+            });
+        }
+    }
+    Ok(targets)
+}
+
+/// 级联卸载编排（页面写径与集成测试共用，页面不得另写一份循环）：
+/// 按 `DeleteTarget` 逐项卸载，任一项失败收进失败列表并继续其余；
+/// 失败非空不调 `capabilities::delete`，正本保留；全部成功才删正本。
+#[must_use]
+pub fn delete_cascade(
+    forge_home: &Path,
+    kind: CapabilityKind,
+    name: &str,
+    user_root: &Path,
+    scan: &DeleteScan,
+) -> DeleteCascadeOutcome {
+    let mut failures = Vec::new();
+    let mut emit = |_: bool, _: &str| {};
+    for group in &scan.groups {
+        for target in &group.targets {
+            if let Err(reason) =
+                uninstall_target(forge_home, kind, name, user_root, target, &mut emit)
+            {
+                failures.push(UninstallFailure {
+                    target: target.clone(),
+                    reason,
+                });
+            }
+        }
+    }
+    let canonical_delete_error = if failures.is_empty() {
+        capabilities::delete(forge_home, kind, name)
+            .err()
+            .map(|error| error.to_string())
+    } else {
+        None
+    };
+    DeleteCascadeOutcome {
+        failures,
+        canonical_delete_error,
+    }
+}
+
+fn uninstall_target(
+    forge_home: &Path,
+    kind: CapabilityKind,
+    name: &str,
+    user_root: &Path,
+    target: &DeleteTarget,
+    emit: &mut dyn FnMut(bool, &str),
+) -> Result<(), String> {
+    let agent = AGENTS.get(target.agent_ix).copied().unwrap_or(AGENTS[0]);
+    let project_root = target
+        .project
+        .as_ref()
+        .map_or(user_root, |project| project.root.as_path());
+    let env = forge_agents::install::AssetEnv {
+        scope: target.scope,
+        home_root: user_root,
+        project_root,
+        now_utc: chrono::Utc::now(),
+    };
+    let result = match kind {
+        CapabilityKind::Skill => {
+            capabilities::uninstall_custom_skill(forge_home, agent, &env, name, emit)
+        }
+        CapabilityKind::Expert => {
+            capabilities::uninstall_custom_expert(forge_home, agent, &env, name, emit)
+        }
+    };
+    result.map_err(|error| error.to_string())
+}
+
+/// 内核条目状态 → 徽标状态薄映射（技能 / 专家两页共用，页面不各自转换）。
+#[must_use]
+pub fn entry_status(status: EntryStatus) -> widgets::EntryStatus {
+    match status {
+        EntryStatus::Installed => widgets::EntryStatus::Installed,
+        EntryStatus::Missing => widgets::EntryStatus::Missing,
+        EntryStatus::Stale => widgets::EntryStatus::Stale,
+        EntryStatus::PendingUninstall => widgets::EntryStatus::PendingUninstall,
+        EntryStatus::Foreign => widgets::EntryStatus::Foreign,
+        EntryStatus::Unknown => widgets::EntryStatus::Unknown,
+    }
+}
+
+/// 单条目已装 Agent 下标（非 Missing 即视为已装，与 `level_installed` 同口径）。
+#[must_use]
+pub fn installed_agents(entry: &Entry) -> Vec<usize> {
+    entry
+        .statuses
+        .iter()
+        .enumerate()
+        .filter(|(_, status)| **status != EntryStatus::Missing)
+        .map(|(ix, _)| ix)
+        .collect()
+}
+
+/// 待卸载 Agent 下标（禁用后仍已装的落点）。
+#[must_use]
+pub fn pending_uninstall_agents(entry: &Entry) -> Vec<usize> {
+    entry
+        .statuses
+        .iter()
+        .enumerate()
+        .filter(|(_, status)| **status == EntryStatus::PendingUninstall)
+        .map(|(ix, _)| ix)
+        .collect()
+}
+
+/// 安装对话框默认勾选：缺失 / 待更新 / 状态不明默认勾上，已装与被手改不勾。
+#[must_use]
+pub fn default_install_selection(entry: &Entry) -> BTreeSet<usize> {
+    entry
+        .statuses
+        .iter()
+        .enumerate()
+        .filter(|(_, status)| {
+            matches!(
+                **status,
+                EntryStatus::Missing | EntryStatus::Stale | EntryStatus::Unknown
+            )
+        })
+        .map(|(ix, _)| ix)
+        .collect()
+}
+
+/// 新建能力正本的 frontmatter 模板。
+#[must_use]
+pub fn draft_template(name: &str) -> String {
+    format!("---\nname: {name}\ndescription: \n---\n\n")
+}
+
+/// 重写 frontmatter 的 name 行；无合法 frontmatter 时原文返回。
+#[must_use]
+pub fn with_frontmatter_name(source: &str, name: &str) -> String {
+    let Some(rest) = source.strip_prefix("---\n") else {
+        return source.to_string();
+    };
+    let Some(closing) = rest.find("\n---") else {
+        return source.to_string();
+    };
+    let front = &rest[..closing];
+    let rewritten: String = front
+        .lines()
+        .map(|line| {
+            if line.trim_start().starts_with("name:") {
+                format!("name: {name}")
+            } else {
+                line.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("---\n{rewritten}{}", &rest[closing..])
+}
+
+/// 能力标识 slug 规则：小写字母、数字与连字符，非空。
+#[must_use]
+pub fn valid_draft_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// 单条目逐 Agent 的合并状态（UserBadge 保留原样供徽标渲染）。
+#[must_use]
+pub fn merged_statuses(
+    entry: &Entry,
+    project: Option<&Entry>,
+    input: MergeInput,
+) -> Vec<MergedStatus> {
+    entry
+        .statuses
+        .iter()
+        .enumerate()
+        .map(|(ix, &user_status)| {
+            merge_status(
+                input,
+                user_status,
+                project
+                    .and_then(|project| project.statuses.get(ix))
+                    .copied(),
+            )
+        })
+        .collect()
+}
+
+/// 两级扫描按条目名对齐合并为当前口径条目；「用户级」徽标位按已装计数。
+#[must_use]
+pub fn merged_entries(input: MergeInput, user: &[Entry], project: Option<&[Entry]>) -> Vec<Entry> {
+    user.iter()
+        .map(|entry| {
+            let project_entry = project.and_then(|entries| {
+                entries
+                    .iter()
+                    .find(|candidate| candidate.name == entry.name)
+            });
+            let mut merged = entry.clone();
+            merged.statuses = merged_statuses(entry, project_entry, input)
+                .into_iter()
+                .map(|status| match status {
+                    MergedStatus::Level(status) => status,
+                    MergedStatus::UserBadge => EntryStatus::Installed,
+                })
+                .collect();
+            merged
+        })
+        .collect()
+}
+
 /// 导入内核胶水（页面侧共享层）：common 对话框保持内核无关，此处做
 /// `ImportSpec` ↔ forge-agents 导入公开面的映射、预览适配、错误文案与
 /// 生产装配的阻塞导入。两页（skills/experts）共用，不落 common。
@@ -416,8 +1020,8 @@ pub mod import {
     use forge_agents::capabilities::import::SourceShape;
     use forge_agents::{
         ByteSource, CapabilityError, CapabilityKind, ForgeDirsRoot, HttpFetcher, ImportError,
-        ImportOutcome, ImportRequest, ImportSource, LocalFileFetcher, SystemTempRoot, import,
-        preview_source,
+        ImportOutcome, ImportRequest, ImportSource, LocalFileFetcher, SystemTempRoot, entry_exists,
+        import, preview_source,
     };
 
     use crate::common::widgets::{ImportPreviewView, ImportSpec, PreviewAdapter};
@@ -446,14 +1050,18 @@ pub mod import {
     /// 预览适配器：经 forge-agents 纯同步 `preview_source`（URL 只解析字符串
     /// 形态不联网），错误就地转文案供对话框错误行。
     #[must_use]
-    pub fn preview_adapter() -> PreviewAdapter {
-        Arc::new(|spec: &ImportSpec| {
-            preview_source(&source_of(spec))
-                .map(|preview| ImportPreviewView {
+    pub fn preview_adapter(kind: CapabilityKind) -> PreviewAdapter {
+        Arc::new(move |spec: &ImportSpec| {
+            let view = || -> Result<ImportPreviewView, ImportError> {
+                let preview = preview_source(&source_of(spec))?;
+                let exists = entry_exists(kind, &preview.name)?;
+                Ok(ImportPreviewView {
+                    exists,
                     name: preview.name,
                     shape_label: shape_label(preview.shape),
                 })
-                .map_err(|error| error_message(&error, None))
+            };
+            view().map_err(|error| error_message(&error, None))
         })
     }
 
@@ -505,15 +1113,20 @@ pub mod import {
     pub fn run_blocking(
         kind: CapabilityKind,
         spec: &ImportSpec,
+        overwrite: bool,
     ) -> Result<ImportOutcome, ImportError> {
-        dispatch(kind, source_of(spec))
+        dispatch(kind, source_of(spec), overwrite)
     }
 
-    fn dispatch(kind: CapabilityKind, source: ImportSource) -> Result<ImportOutcome, ImportError> {
+    fn dispatch(
+        kind: CapabilityKind,
+        source: ImportSource,
+        overwrite: bool,
+    ) -> Result<ImportOutcome, ImportError> {
         match &source {
-            ImportSource::Url(_) => with_bytes(kind, source, &HttpFetcher),
+            ImportSource::Url(_) => with_bytes(kind, source, &HttpFetcher, overwrite),
             ImportSource::LocalFile(_) | ImportSource::LocalDir(_) => {
-                with_bytes(kind, source, &LocalFileFetcher)
+                with_bytes(kind, source, &LocalFileFetcher, overwrite)
             }
         }
     }
@@ -522,6 +1135,7 @@ pub mod import {
         kind: CapabilityKind,
         source: ImportSource,
         bytes: &dyn ByteSource,
+        overwrite: bool,
     ) -> Result<ImportOutcome, ImportError> {
         let runner = forge_infra::ports::SystemRunner;
         let temp_root = SystemTempRoot;
@@ -529,6 +1143,7 @@ pub mod import {
         let request = ImportRequest {
             kind,
             source,
+            overwrite,
             runner: &runner,
             bytes,
             temp_root: &temp_root,
@@ -628,7 +1243,7 @@ pub mod import {
 
         #[test]
         fn preview_adapter_maps_spec_to_view_and_readable_error() {
-            let adapter = preview_adapter();
+            let adapter = preview_adapter(CapabilityKind::Skill);
             let temp = tempfile::tempdir().unwrap_or_else(|error| panic!("tempdir: {error}"));
             let archive = temp.path().join("my-skill.tar.gz");
             std::fs::write(&archive, b"pk").unwrap_or_else(|error| panic!("write: {error}"));
@@ -645,7 +1260,7 @@ pub mod import {
 
         #[test]
         fn local_markdown_shape_labels_as_local_markdown() {
-            let adapter = preview_adapter();
+            let adapter = preview_adapter(CapabilityKind::Skill);
             let temp = tempfile::tempdir().unwrap_or_else(|error| panic!("tempdir: {error}"));
             let markdown = temp.path().join("expert.md");
             std::fs::write(&markdown, b"# expert").unwrap_or_else(|error| panic!("write: {error}"));
@@ -762,9 +1377,9 @@ mod tests {
         }
     }
 
-    fn install_custom_skill_tree(forge_home: &Path, scope_root: &Path, name: &str) {
+    fn install_custom_skill_tree(forge_home: &Path, scope: Scope, scope_root: &Path, name: &str) {
         let env = forge_agents::install::AssetEnv {
-            scope: Scope::User,
+            scope,
             home_root: scope_root,
             project_root: scope_root,
             now_utc: chrono::Utc::now(),
@@ -788,7 +1403,7 @@ mod tests {
         let home = tempdir().expect("home tempdir");
         let scope = tempdir().expect("scope tempdir");
         seed_custom_skill(home.path(), "my-skill", "v1");
-        install_custom_skill_tree(home.path(), scope.path(), "my-skill");
+        install_custom_skill_tree(home.path(), Scope::User, scope.path(), "my-skill");
 
         let scan = rescan(home.path(), Scope::User, scope.path());
         assert_eq!(
@@ -822,7 +1437,7 @@ mod tests {
         let home = tempdir().expect("home tempdir");
         let scope = tempdir().expect("scope tempdir");
         seed_custom_skill(home.path(), "my-skill", "v1");
-        install_custom_skill_tree(home.path(), scope.path(), "my-skill");
+        install_custom_skill_tree(home.path(), Scope::User, scope.path(), "my-skill");
         capabilities::set_enabled(home.path(), CapabilityKind::Skill, "my-skill", false)
             .expect("disable");
 
@@ -840,7 +1455,7 @@ mod tests {
         let home = tempdir().expect("home tempdir");
         let scope = tempdir().expect("scope tempdir");
         seed_custom_skill(home.path(), "my-skill", "v1");
-        install_custom_skill_tree(home.path(), scope.path(), "my-skill");
+        install_custom_skill_tree(home.path(), Scope::User, scope.path(), "my-skill");
         capabilities::save_skill(home.path(), "my-skill", &skill_files("my-skill", "v2"))
             .expect("save v2");
 
@@ -856,7 +1471,7 @@ mod tests {
         let home = tempdir().expect("home tempdir");
         let scope = tempdir().expect("scope tempdir");
         seed_custom_skill(home.path(), "my-skill", "v1");
-        install_custom_skill_tree(home.path(), scope.path(), "my-skill");
+        install_custom_skill_tree(home.path(), Scope::User, scope.path(), "my-skill");
         let dir = AGENTS[0]
             .definition()
             .install
@@ -877,21 +1492,7 @@ mod tests {
         let home = tempdir().expect("home tempdir");
         let scope = tempdir().expect("scope tempdir");
         seed_custom_skill(home.path(), "my-skill", "v1");
-        for agent in AGENTS {
-            let dir = agent
-                .definition()
-                .install
-                .layout(Scope::Project)
-                .skill_dir
-                .resolve(scope.path())
-                .join("my-skill");
-            fs::create_dir_all(&dir).expect("mkdir skill dir");
-            fs::write(
-                dir.join("SKILL.md"),
-                skill_files("my-skill", "v1")[&PathBuf::from("SKILL.md")].as_slice(),
-            )
-            .expect("write SKILL.md");
-        }
+        install_custom_skill_tree(home.path(), Scope::Project, scope.path(), "my-skill");
 
         let scan = rescan(home.path(), Scope::Project, scope.path());
         assert_eq!(
@@ -917,7 +1518,7 @@ mod tests {
         let home = tempdir().expect("home tempdir");
         let scope = tempdir().expect("scope tempdir");
         seed_custom_skill(home.path(), "my-skill", "v1");
-        install_custom_skill_tree(home.path(), scope.path(), "my-skill");
+        install_custom_skill_tree(home.path(), Scope::User, scope.path(), "my-skill");
         fs::remove_file(home.path().join("capabilities").join("digests.json"))
             .expect("remove digests");
 
@@ -933,7 +1534,7 @@ mod tests {
         let home = tempdir().expect("home tempdir");
         let scope = tempdir().expect("scope tempdir");
         seed_custom_skill(home.path(), "my-skill", "v1");
-        install_custom_skill_tree(home.path(), scope.path(), "my-skill");
+        install_custom_skill_tree(home.path(), Scope::User, scope.path(), "my-skill");
         fs::write(
             home.path().join("capabilities").join("manifest.json"),
             "不是 JSON",
@@ -1278,5 +1879,324 @@ mod tests {
         let base = tempdir().expect("base tempdir");
         fs::create_dir_all(base.path().join(forge_executable_name())).expect("mkdir fake forge");
         assert_eq!(locate_forge(base.path(), &[]), None);
+    }
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use forge_agents::EntryStatus::{Installed, Missing, Stale, Unknown};
+
+    use super::{
+        EMIT_BACKUP_PREFIX, EMIT_MCP_SKIP_PREFIX, HintScope, MergeInput, MergedStatus, Scope,
+        ToastCopy, emit_has_prefix, emit_host_hint, hook_entry_status, mcp_entry_status,
+        merge_input, merge_status, toast_copy,
+    };
+
+    #[test]
+    fn merge_input_maps_view_scope_one_to_one() {
+        use crate::pages::ViewScope;
+        assert_eq!(merge_input(ViewScope::Effective), MergeInput::Effective);
+        assert_eq!(merge_input(ViewScope::User), MergeInput::UserLevel);
+        assert_eq!(merge_input(ViewScope::Project), MergeInput::ProjectLevel);
+    }
+
+    fn toast_copy_sample() -> ToastCopy<'static> {
+        ToastCopy {
+            capability: "my-skill",
+            agent: "Claude Code",
+            scope: Scope::User,
+            project_name: None,
+            uninstall: false,
+            failure: None,
+            backed_up: false,
+            host_hint: false,
+            mcp_skipped: false,
+            switch_hint: false,
+        }
+    }
+
+    #[test]
+    fn toast_copy_follows_usage_wording_table_verbatim() {
+        let base = toast_copy_sample();
+        assert_eq!(
+            toast_copy(&base),
+            "my-skill 已装到用户目录，供 Claude Code 在所有项目使用"
+        );
+        assert_eq!(
+            toast_copy(&ToastCopy {
+                scope: Scope::Project,
+                project_name: Some("演示"),
+                ..base
+            }),
+            "my-skill 已装到项目 演示，供 Claude Code 使用"
+        );
+        assert_eq!(
+            toast_copy(&ToastCopy {
+                failure: Some("磁盘已满"),
+                ..toast_copy_sample()
+            }),
+            "my-skill 安装到用户目录失败：磁盘已满"
+        );
+        assert_eq!(
+            toast_copy(&ToastCopy {
+                scope: Scope::Project,
+                project_name: Some("演示"),
+                failure: Some("只读"),
+                ..toast_copy_sample()
+            }),
+            "my-skill 安装到项目 演示 失败：只读"
+        );
+        assert_eq!(
+            toast_copy(&ToastCopy {
+                uninstall: true,
+                ..toast_copy_sample()
+            }),
+            "my-skill 已从用户目录移除"
+        );
+        assert_eq!(
+            toast_copy(&ToastCopy {
+                uninstall: true,
+                scope: Scope::Project,
+                project_name: Some("演示"),
+                ..toast_copy_sample()
+            }),
+            "my-skill 已从项目 演示 移除"
+        );
+        assert_eq!(
+            toast_copy(&ToastCopy {
+                uninstall: true,
+                failure: Some("占用中"),
+                ..toast_copy_sample()
+            }),
+            "my-skill 从用户目录卸载失败：占用中"
+        );
+        assert_eq!(
+            toast_copy(&ToastCopy {
+                uninstall: true,
+                scope: Scope::Project,
+                project_name: Some("演示"),
+                failure: Some("占用中"),
+                ..toast_copy_sample()
+            }),
+            "my-skill 从项目 演示 卸载失败：占用中"
+        );
+    }
+
+    #[test]
+    fn toast_copy_appends_details_then_switch_hint() {
+        let base = toast_copy_sample();
+        assert_eq!(
+            toast_copy(&ToastCopy {
+                backed_up: true,
+                host_hint: true,
+                mcp_skipped: true,
+                ..toast_copy_sample()
+            }),
+            format!(
+                "{}，旧版本已备份到 .forge/backup，需在该项目中放行 MCP，MCP 需手工登记",
+                toast_copy(&base)
+            )
+        );
+        let project_toast = toast_copy(&ToastCopy {
+            scope: Scope::Project,
+            project_name: Some("其他项目"),
+            ..toast_copy_sample()
+        });
+        assert_eq!(
+            toast_copy(&ToastCopy {
+                scope: Scope::Project,
+                project_name: Some("其他项目"),
+                switch_hint: true,
+                ..toast_copy_sample()
+            }),
+            format!("{project_toast}，点击切换到该项目")
+        );
+    }
+
+    #[test]
+    fn emit_prefix_and_host_hint_derive_from_emit_stream() {
+        let lines = vec![
+            (true, format!("{EMIT_BACKUP_PREFIX}C:/backup")),
+            (true, "需在该项目中放行 MCP".to_string()),
+            (false, "MCP 登记跳过：无写权限".to_string()),
+        ];
+        assert!(emit_has_prefix(&lines, EMIT_BACKUP_PREFIX));
+        assert!(emit_has_prefix(&lines, EMIT_MCP_SKIP_PREFIX));
+        assert!(!emit_has_prefix(&[], EMIT_BACKUP_PREFIX));
+        let hints = [
+            (HintScope::Always, "提示甲"),
+            (HintScope::ProjectOnly, "提示乙"),
+        ];
+        assert!(emit_host_hint(
+            &[(true, "提示甲".to_string())],
+            &hints,
+            Scope::User
+        ));
+        assert!(!emit_host_hint(
+            &[(true, "提示乙".to_string())],
+            &hints,
+            Scope::User
+        ));
+        assert!(emit_host_hint(
+            &[(true, "提示乙".to_string())],
+            &hints,
+            Scope::Project
+        ));
+        assert!(!emit_host_hint(
+            &[(true, "写入完成".to_string())],
+            &hints,
+            Scope::Project
+        ));
+    }
+
+    #[test]
+    fn hook_entry_status_maps_read_results() {
+        assert_eq!(hook_entry_status(&Ok(true)), Installed);
+        assert_eq!(hook_entry_status(&Ok(false)), Missing);
+        assert_eq!(hook_entry_status(&Err("读盘失败".to_string())), Unknown);
+    }
+
+    #[test]
+    fn mcp_entry_status_maps_registration_reads() {
+        use forge_agents::{McpRegistered, ViewStatus};
+        let read = |registered| mcp_entry_status(&registered, &ViewStatus::Ready);
+        assert_eq!(read(Ok(McpRegistered::Registered)), Installed);
+        assert_eq!(read(Ok(McpRegistered::RegistryForm)), Installed);
+        assert_eq!(read(Ok(McpRegistered::Absent)), Missing);
+        assert_eq!(
+            read(Ok(McpRegistered::Invalid("无法解析".to_string()))),
+            Unknown
+        );
+        assert_eq!(read(Err("无法读取".to_string())), Unknown);
+        let unavailable = mcp_entry_status(
+            &Ok(McpRegistered::Registered),
+            &ViewStatus::Unavailable("读盘失败".to_string()),
+        );
+        assert_eq!(unavailable, Unknown);
+    }
+
+    #[test]
+    fn effective_prefers_installed_project_level() {
+        assert_eq!(
+            merge_status(MergeInput::Effective, Missing, Some(Installed)),
+            MergedStatus::Level(Installed)
+        );
+        assert_eq!(
+            merge_status(MergeInput::Effective, Missing, Some(Stale)),
+            MergedStatus::Level(Stale)
+        );
+        assert_eq!(
+            merge_status(MergeInput::Effective, Missing, Some(Unknown)),
+            MergedStatus::Level(Unknown)
+        );
+    }
+
+    #[test]
+    fn effective_falls_back_to_user_level_when_project_not_installed() {
+        assert_eq!(
+            merge_status(MergeInput::Effective, Installed, Some(Missing)),
+            MergedStatus::Level(Installed)
+        );
+        assert_eq!(
+            merge_status(MergeInput::Effective, Installed, None),
+            MergedStatus::Level(Installed)
+        );
+    }
+
+    #[test]
+    fn effective_reports_missing_when_neither_level_installed() {
+        assert_eq!(
+            merge_status(MergeInput::Effective, Missing, Some(Missing)),
+            MergedStatus::Level(Missing)
+        );
+        assert_eq!(
+            merge_status(MergeInput::Effective, Missing, None),
+            MergedStatus::Level(Missing)
+        );
+    }
+
+    #[test]
+    fn effective_without_project_root_shows_user_level() {
+        assert_eq!(
+            merge_status(MergeInput::Effective, Installed, None),
+            MergedStatus::Level(Installed)
+        );
+    }
+
+    #[test]
+    fn user_level_ignores_project_level() {
+        assert_eq!(
+            merge_status(MergeInput::UserLevel, Missing, Some(Installed)),
+            MergedStatus::Level(Missing)
+        );
+    }
+
+    #[test]
+    fn project_level_shows_user_badge_when_user_installed_project_missing() {
+        assert_eq!(
+            merge_status(MergeInput::ProjectLevel, Installed, Some(Missing)),
+            MergedStatus::UserBadge
+        );
+    }
+
+    #[test]
+    fn project_level_reports_missing_when_both_levels_missing() {
+        assert_eq!(
+            merge_status(MergeInput::ProjectLevel, Missing, Some(Missing)),
+            MergedStatus::Level(Missing)
+        );
+        assert_eq!(
+            merge_status(MergeInput::ProjectLevel, Missing, None),
+            MergedStatus::Level(Missing)
+        );
+    }
+
+    #[test]
+    fn default_scope_follows_view_scope_then_badge() {
+        use super::default_install_scope;
+        use crate::pages::ViewScope;
+        use forge_agents::Scope;
+        assert_eq!(
+            default_install_scope(ViewScope::Project, false),
+            Scope::Project
+        );
+        assert_eq!(
+            default_install_scope(ViewScope::Effective, true),
+            Scope::Project
+        );
+        assert_eq!(
+            default_install_scope(ViewScope::Effective, false),
+            Scope::User
+        );
+        assert_eq!(default_install_scope(ViewScope::User, true), Scope::User);
+    }
+
+    #[test]
+    fn target_path_resolves_under_given_root() {
+        use super::{CapabilityKind, install_target_path, install_target_rows};
+        use forge_agents::{AGENTS, Scope};
+        use std::path::Path;
+        let root = Path::new("R");
+        let skill = install_target_path(CapabilityKind::Skill, 0, Scope::User, root);
+        let expert = install_target_path(CapabilityKind::Expert, 0, Scope::User, root);
+        assert!(skill.starts_with(root));
+        assert!(expert.starts_with(root));
+        assert_ne!(skill, expert, "技能 skill_dir 与专家 agents_dir 是不同落点");
+        let project = install_target_path(CapabilityKind::Skill, 0, Scope::Project, root);
+        assert!(project.starts_with(root));
+        let project_differs_from_user = (0..AGENTS.len()).any(|agent_ix| {
+            install_target_path(CapabilityKind::Skill, agent_ix, Scope::Project, root)
+                != install_target_path(CapabilityKind::Skill, agent_ix, Scope::User, root)
+        });
+        assert!(
+            project_differs_from_user,
+            "至少一个 Agent 的项目级 skill_dir 与用户级不同"
+        );
+        let rows = install_target_rows(CapabilityKind::Skill, Scope::User, root);
+        assert_eq!(rows.len(), AGENTS.len());
+        assert!(
+            rows.iter()
+                .all(|(name, path)| !name.is_empty() && path.starts_with(root))
+        );
     }
 }

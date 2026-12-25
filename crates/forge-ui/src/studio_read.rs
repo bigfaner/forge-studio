@@ -28,6 +28,7 @@ use forge_task::machines::TaskStatus;
 use forge_task::query::{TaskDetailInput, task_detail};
 use forge_task::transition::{TransitionInput, transition_human};
 
+use crate::common::dialogs::CommitReadDeps;
 use crate::pages::project::overview_data::{
     BugTopPage, DecisionItem, DecisionSource, KernelDecisions, KernelTimeline, LoadFailure,
     OpenBugSource, ProjectBugs, TimelineSource,
@@ -139,9 +140,7 @@ impl std::fmt::Display for WriteFailure {
     }
 }
 
-/// 内核服务句柄（studio-project-list-overview 1.2）：待裁决聚合与动作写径经
-/// 组合根构造一次，页面经 gpui Global 取用；页面不开连接、不拼 SQL
-/// （lint `forge-ui-no-shared-conn-read`）。开库失败按服务缺席收敛（typed 失败上抛）。
+/// 页面不开连接、不拼 SQL（lint `forge-ui-no-shared-conn-read`）；开库失败按服务缺席收敛（typed 失败上抛）。
 /// 写径端以组合根闭包持有服务与连接：页面只见 `DecisionWrite` 缝，连接类型不出组合根。
 pub struct StudioDecisionFaces {
     source: Option<KernelDecisions>,
@@ -245,6 +244,52 @@ fn decision_doc_root_in(forge_root: &Path, project_key: &str) -> std::path::Path
         )
         .unwrap_or_default();
     doc_root_of(Path::new(&forge_dir))
+}
+
+/// 提交详情读取装配缝（studio-commit-detail ui-usage §2）：项目行 forge_dir 父目录
+/// （工作区根）+ worktree_dir（台账列）+ SystemRunner。行缺席/读失败 → 空根 +
+/// 无台账列，交由读面 typed 错误收敛（不猜测回退）。
+#[must_use]
+pub fn commit_read_deps(project_key: &str) -> CommitReadDeps {
+    commit_read_deps_in(&crate::catalog::forge_home(), project_key)
+}
+
+fn commit_read_deps_in(forge_root: &Path, project_key: &str) -> CommitReadDeps {
+    let fail = |detail: String| {
+        report_degraded(
+            stderr_diag_sink(),
+            "commit_read_deps",
+            project_key,
+            "none",
+            &detail,
+        );
+        CommitReadDeps {
+            runner: Arc::new(SystemRunner),
+            project_root: std::path::PathBuf::new(),
+            ledger_worktree: None,
+        }
+    };
+    let conn = match open_forge_db(forge_root, &SystemClock) {
+        Ok(conn) => conn,
+        Err(error) => return fail(error.to_string()),
+    };
+    let guard = match conn.lock() {
+        Ok(guard) => guard,
+        Err(error) => return fail(error.to_string()),
+    };
+    let row = guard
+        .query_row(
+            "SELECT forge_dir, worktree_dir FROM project_projects WHERE project_key = ?1",
+            [project_key],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .unwrap_or_default();
+    let (forge_dir, worktree) = row;
+    CommitReadDeps {
+        runner: Arc::new(SystemRunner),
+        project_root: doc_root_of(Path::new(&forge_dir)),
+        ledger_worktree: (!worktree.is_empty()).then_some(worktree),
+    }
 }
 
 fn conn_poisoned() -> WriteFailure {
@@ -878,6 +923,7 @@ mod tests {
         fn run(&self, _: &str, _: &[&str], _: Option<&Path>) -> Result<RunOutput, RunError> {
             Err(RunError {
                 message: "test runner never runs".to_owned(),
+                timed_out: false,
             })
         }
     }

@@ -1,11 +1,15 @@
 use crate::soft_accent;
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::h_flex;
 use gpui_kit::component::tag::Tag;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, Styled as _, TestSupportExt as _, div, px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
+    px,
 };
 
 fn tagged(id: SharedString, tag: Tag) -> AnyElement {
@@ -113,6 +117,40 @@ pub fn pill(_cx: &App, variant: PillVariant, text: impl Into<SharedString>) -> A
     )
 }
 
+/// 提交 pill（studio-commit-detail ui-usage §1）：named_pill(Gray) 等宽形态
+/// 外包 `Button::xsmall().ghost()`，文本取完整哈希前 8 位，悬停 tooltip 显示
+/// 完整哈希；点击经回调上抛「打开提交详情」请求——回调经参数注入，
+/// common/ 不接页面类型（forge-ui-page-no-cross-import）。
+#[must_use]
+pub fn commit_pill(
+    id: impl Into<SharedString>,
+    cx: &App,
+    full_hash: impl Into<SharedString>,
+    on_open: impl Fn(&mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let full_hash = full_hash.into();
+    let id = id.into();
+    let text_id = SharedString::from(format!("{id}-text"));
+    let short = full_hash[..full_hash.len().min(8)].to_owned();
+    Button::new(id)
+        .xsmall()
+        .ghost()
+        .child(
+            pill_preset(PillVariant::Gray).tag().child(
+                div()
+                    .id(text_id)
+                    .test_support()
+                    .test_text(short.clone())
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .text_size(px(11.))
+                    .child(short),
+            ),
+        )
+        .tooltip(full_hash)
+        .on_click(move |_, window, cx| on_open(window, cx))
+        .into_any_element()
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct InstallBadge {
     pub agent: &'static str,
@@ -207,6 +245,31 @@ fn status_mini_state(status: EntryStatus) -> MiniBadgeState {
         EntryStatus::Stale | EntryStatus::PendingUninstall => MiniBadgeState::Warn,
         _ => MiniBadgeState::Default,
     }
+}
+
+/// 「用户级」徽标（capability-scope design §3.3）：项目级未装而用户级已装时，
+/// 项目级口径下用此徽标替代状态字。SecondaryOutline 同款，灰点加描边。
+#[must_use]
+pub fn user_badge(cx: &App) -> AnyElement {
+    let dot = div()
+        .size(px(6.))
+        .rounded_full()
+        .bg(cx.theme().secondary_foreground)
+        .border_1()
+        .border_color(cx.theme().secondary);
+    div()
+        .id(ElementId::Name("tag-user-scope".into()))
+        .test_support()
+        .flex_shrink_0()
+        .tooltip(move |window, cx| {
+            Tooltip::new("当前项目未单独安装，使用用户级那一份").build(window, cx)
+        })
+        .child(
+            TagPreset::SecondaryOutline
+                .tag()
+                .child(h_flex().gap_1().child(dot).child("用户级")),
+        )
+        .into_any_element()
 }
 
 /// 证据产物是否图片（chip 前缀 ▣）：png / jpg / jpeg / gif / svg / webp / bmp。

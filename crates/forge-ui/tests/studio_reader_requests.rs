@@ -158,12 +158,13 @@ fn page_mount_counts_are_constant_at_small_scale(cx: &mut gpui_kit::TestAppConte
         })
     };
     let studio = entity.expect("壳实体应在开窗时构造");
-    // 页面 build 经全局句柄取读面：壳构造后把句柄替换为计数装饰器（测试侧组合根）。
+    // 启动默认选中（select_project_default）在首个 park 内经全局句柄装配左树并
+    // park 概览 seed：先换计数装饰器，挂载常量才能覆盖这条启动链。
     cx.update(|cx| {
         let reader = counting.shared();
         cx.set_global(StudioReaderHandle(reader));
     });
-    cx.run_until_parked(); // 先等启动默认选中（select_project_default）完成，概览已挂载一次
+    cx.run_until_parked();
     studio.update(cx, |studio, _| {
         if studio.current_page() != forge_ui::pages::PageId::Overview {
             studio.navigate(forge_ui::pages::NavTarget::Overview, None);

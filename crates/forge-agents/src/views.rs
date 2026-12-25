@@ -90,15 +90,16 @@ pub struct McpView {
 #[must_use]
 pub fn skill_view(
     definition: &AgentDefinition,
-    home_root: &Path,
+    scope: Scope,
+    scope_root: &Path,
     name: &str,
     canonical: &str,
 ) -> SkillView {
     let target_dir = definition
         .install
-        .user
+        .layout(scope)
         .skill_dir
-        .resolve(home_root)
+        .resolve(scope_root)
         .join(name);
     match render_skill_files(definition, canonical) {
         Ok(files) => SkillView {
@@ -147,7 +148,8 @@ fn condition_note(definition: &AgentDefinition, canonical: &str) -> Option<&'sta
 #[must_use]
 pub fn expert_view(
     definition: &AgentDefinition,
-    home_root: &Path,
+    scope: Scope,
+    scope_root: &Path,
     name: &str,
     canonical: &str,
 ) -> ExpertView {
@@ -160,7 +162,11 @@ pub fn expert_view(
         artifact_text,
         target_file: expert_file(
             definition,
-            &definition.install.user.agents_dir.resolve(home_root),
+            &definition
+                .install
+                .layout(scope)
+                .agents_dir
+                .resolve(scope_root),
             name,
         ),
         extra_fields: extra_fields(definition),

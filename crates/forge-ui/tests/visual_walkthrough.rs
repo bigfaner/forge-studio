@@ -36,6 +36,24 @@ fn stub_forge_binary() -> PathBuf {
     forge
 }
 
+/// claude 替身 = System32 robocopy 副本（对不存在源目录恒非零退出且不等
+/// stdin）：`claude mcp add` 调用即得「登记跳过」分支；前插隔离子进程 PATH。
+#[cfg(test)]
+fn stub_claude_dir(home: &std::path::Path) -> PathBuf {
+    let dir = home.join("claude-stub");
+    std::fs::create_dir_all(&dir).expect("创建 claude 替身目录");
+    let claude = dir.join(format!("claude{}", std::env::consts::EXE_SUFFIX));
+    if !claude.exists() {
+        let source = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .map(|root| root.join("System32").join("robocopy.exe"))
+            .filter(|source| source.is_file())
+            .expect("System32\\robocopy.exe 应在场（claude 替身源）");
+        std::fs::copy(&source, &claude).expect("复制 robocopy 为 claude 替身");
+    }
+    dir
+}
+
 #[cfg(test)]
 struct TempForgeHome {
     path: PathBuf,
@@ -90,7 +108,12 @@ fn run_isolated() -> ! {
     let temp_home = preset
         .clone()
         .unwrap_or_else(|| TempForgeHome::create().path);
+    let claude_stub = stub_claude_dir(&temp_home);
     let exe = std::env::current_exe().expect("定位测试可执行文件");
+    let path = std::env::join_paths(std::iter::once(claude_stub).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))
+    .expect("拼接替身 PATH");
     let status = std::process::Command::new(exe)
         .arg("--run")
         .env(ISOLATION_MARKER, "1")
@@ -98,6 +121,7 @@ fn run_isolated() -> ! {
         .env("FORGE_HOME", &temp_home)
         .env("USERPROFILE", &temp_home)
         .env("HOME", &temp_home)
+        .env("PATH", &path)
         .status()
         .expect("启动隔离走查子进程");
     if preset.is_none() {

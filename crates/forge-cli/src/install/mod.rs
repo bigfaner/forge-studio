@@ -114,6 +114,7 @@ mod tests {
         ) -> Result<forge_infra::ports::RunOutput, forge_infra::ports::RunError> {
             Err(forge_infra::ports::RunError {
                 message: "claude 缺席时不得发起命令调用".to_owned(),
+                timed_out: false,
             })
         }
     }

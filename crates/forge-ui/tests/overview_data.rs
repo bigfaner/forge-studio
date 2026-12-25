@@ -73,6 +73,7 @@ impl CommandRunner for FailRunner {
     fn run(&self, _: &str, _: &[&str], _: Option<&std::path::Path>) -> Result<RunOutput, RunError> {
         Err(RunError {
             message: "test runner never runs".to_owned(),
+            timed_out: false,
         })
     }
 }

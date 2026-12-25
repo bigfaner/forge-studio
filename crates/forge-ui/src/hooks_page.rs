@@ -1,6 +1,6 @@
 use std::fmt::Write as _;
 
-use forge_agents::ViewStatus;
+use forge_agents::{EntryStatus, ViewStatus};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_kit::component::select::{Select, SelectEvent, SelectGroup, SelectState};
@@ -15,10 +15,10 @@ use gpui_kit::{
 };
 
 use crate::Studio;
-use crate::catalog;
+use crate::catalog::{self, MergeInput, MergedStatus};
 use crate::common::pager::LEFT_RAIL_WIDTH;
 use crate::common::widgets::{self, PillVariant};
-use crate::pages::PageSeed;
+use crate::pages::{PageSeed, ScopeEvent, ViewScope};
 
 type HookSelectState = SelectState<SearchableVec<SelectGroup<HookOption>>>;
 
@@ -61,6 +61,8 @@ pub struct AgentHooksCard {
     pub hooks_file: String,
     pub unavailable_reason: Option<String>,
     pub entries: Vec<forge_agents::HookEntryView>,
+    /// 项目级未装而用户级已装的入口（「用户级」徽标）。
+    pub user_only_keys: Vec<HookKey>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -96,19 +98,119 @@ pub enum HooksEvent {
     MovePanel { dx: f32, dy: f32 },
 }
 
+/// 当前口径显示的那份 hook 视图：项目级口径取项目级，生效口径在项目级有已装
+/// 入口时取项目级，其余（含无项目根）回落用户级。
 #[must_use]
-pub fn hooks_agents(views: &[forge_agents::HookView]) -> Vec<AgentHooksCard> {
+pub fn displayed_hook_view<'a>(
+    input: MergeInput,
+    user: &'a forge_agents::HookView,
+    project: Option<&'a forge_agents::HookView>,
+) -> &'a forge_agents::HookView {
+    let project_has_installed = |view: &forge_agents::HookView| {
+        view.entries
+            .iter()
+            .any(|entry| catalog::level_installed(&catalog::hook_entry_status(&entry.installed)))
+    };
+    match input {
+        MergeInput::UserLevel => user,
+        MergeInput::ProjectLevel => project.unwrap_or(user),
+        MergeInput::Effective => project
+            .filter(|view| matches!(view.status, ViewStatus::Ready) && project_has_installed(view))
+            .unwrap_or(user),
+    }
+}
+
+/// 当前口径显示的那份入口：与 `displayed_hook_view` 同一规则逐入口取。
+#[must_use]
+pub fn displayed_entry<'a>(
+    input: MergeInput,
+    user: &'a forge_agents::HookEntryView,
+    project: Option<&'a forge_agents::HookEntryView>,
+) -> &'a forge_agents::HookEntryView {
+    match input {
+        MergeInput::UserLevel => user,
+        MergeInput::ProjectLevel => project.unwrap_or(user),
+        MergeInput::Effective => project
+            .filter(|entry| catalog::level_installed(&catalog::hook_entry_status(&entry.installed)))
+            .unwrap_or(user),
+    }
+}
+
+/// EntryStatus → hook installed 读数回转：读失败（Unknown）保留显示层级原读数
+/// （amber「不可用」语义），其余按已装判定。
+fn installed_from_status(status: EntryStatus, read: &Result<bool, String>) -> Result<bool, String> {
+    match status {
+        EntryStatus::Unknown => read.clone(),
+        _ => Ok(catalog::level_installed(&status)),
+    }
+}
+
+/// 两级 hook 入口合并为当前口径显示的那份：逐入口经 `catalog::merge_status`
+/// 合并；项目级未装而用户级已装的入口记入「用户级」徽标键并按已装计数。
+#[must_use]
+pub fn merged_entries(
+    input: MergeInput,
+    user: &[forge_agents::HookEntryView],
+    project: Option<&[forge_agents::HookEntryView]>,
+) -> (Vec<forge_agents::HookEntryView>, Vec<HookKey>) {
+    let mut user_only_keys = Vec::new();
+    let entries = user
+        .iter()
+        .enumerate()
+        .map(|(ix, user_entry)| {
+            let project_entry = project.and_then(|entries| entries.get(ix));
+            let merged = catalog::merge_status(
+                input,
+                catalog::hook_entry_status(&user_entry.installed),
+                project_entry.map(|entry| catalog::hook_entry_status(&entry.installed)),
+            );
+            let displayed = displayed_entry(input, user_entry, project_entry);
+            match merged {
+                MergedStatus::UserBadge => {
+                    user_only_keys.push(hook_key(user_entry));
+                    forge_agents::HookEntryView {
+                        installed: Ok(true),
+                        ..displayed.clone()
+                    }
+                }
+                MergedStatus::Level(status) => forge_agents::HookEntryView {
+                    installed: installed_from_status(status, &displayed.installed),
+                    ..displayed.clone()
+                },
+            }
+        })
+        .collect();
+    (entries, user_only_keys)
+}
+
+#[must_use]
+pub fn hooks_agents(
+    input: MergeInput,
+    user: &[forge_agents::HookView],
+    project: Option<&[forge_agents::HookView]>,
+) -> Vec<AgentHooksCard> {
     catalog::agent_display_names()
         .iter()
-        .zip(views)
-        .map(|(name, view)| AgentHooksCard {
-            display_name: name,
-            hooks_file: view.hooks_file.display().to_string(),
-            unavailable_reason: match &view.status {
-                ViewStatus::Unavailable(reason) => Some(reason.clone()),
-                ViewStatus::Ready => None,
-            },
-            entries: view.entries.clone(),
+        .zip(user.iter())
+        .enumerate()
+        .map(|(ix, (name, user_view))| {
+            let project_view = project.and_then(|views| views.get(ix));
+            let displayed = displayed_hook_view(input, user_view, project_view);
+            let (entries, user_only_keys) = merged_entries(
+                input,
+                &user_view.entries,
+                project_view.map(|view| view.entries.as_slice()),
+            );
+            AgentHooksCard {
+                display_name: name,
+                hooks_file: displayed.hooks_file.display().to_string(),
+                unavailable_reason: match &displayed.status {
+                    ViewStatus::Unavailable(reason) => Some(reason.clone()),
+                    ViewStatus::Ready => None,
+                },
+                entries,
+                user_only_keys,
+            }
         })
         .collect()
 }
@@ -263,6 +365,8 @@ pub struct HooksPage {
     panel_ctl: widgets::FloatingPanelCtl,
     panel_drag: Option<(f32, f32)>,
     panel_moved: f32,
+    view_scope: ViewScope,
+    project_name: Option<String>,
     _select_events: Subscription,
 }
 
@@ -382,15 +486,22 @@ impl std::fmt::Debug for HooksPage {
 }
 
 impl EventEmitter<crate::pages::NavEvent> for HooksPage {}
+impl EventEmitter<ScopeEvent> for HooksPage {}
 
 impl EventEmitter<crate::shell_counts::ShellStatus> for HooksPage {}
 
-pub fn build(window: &mut Window, cx: &mut Context<Studio>, _seed: &PageSeed) -> Entity<HooksPage> {
-    let root = catalog::user_root();
-    let views: Vec<forge_agents::HookView> = (0..catalog::agent_display_names().len())
-        .map(|agent_ix| catalog::hook_view(agent_ix, &root))
+pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entity<HooksPage> {
+    let user_root = catalog::user_root();
+    let input = catalog::merge_input(seed.view_scope);
+    let user_views: Vec<forge_agents::HookView> = (0..catalog::agent_display_names().len())
+        .map(|agent_ix| catalog::hook_view(agent_ix, forge_agents::Scope::User, &user_root))
         .collect();
-    let state = HooksState::initial(hooks_agents(&views));
+    let project_views = seed.project_root.as_ref().map(|root| {
+        (0..catalog::agent_display_names().len())
+            .map(|agent_ix| catalog::hook_view(agent_ix, forge_agents::Scope::Project, root))
+            .collect::<Vec<_>>()
+    });
+    let state = HooksState::initial(hooks_agents(input, &user_views, project_views.as_deref()));
     let mut exe_located = ExeLocatedCache::default();
     exe_located.refresh(catalog::forge_exe_located);
     cx.new(|cx| {
@@ -411,6 +522,8 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, _seed: &PageSeed) ->
             panel_ctl: widgets::FloatingPanelCtl::default(),
             panel_drag: None,
             panel_moved: 0.0,
+            view_scope: seed.view_scope,
+            project_name: seed.project_name.clone(),
             _select_events: select_events,
         }
     })
@@ -486,6 +599,26 @@ impl HooksPage {
     }
 }
 
+/// 选中入口的状态徽标：项目级未装而用户级已装渲染「用户级」徽标，其余按
+/// 安装读数走状态 pill。
+#[must_use]
+fn status_badge_for_entry(
+    cx: &App,
+    state: &HooksState,
+    entry: &forge_agents::HookEntryView,
+) -> AnyElement {
+    let user_only =
+        selected_card(state).is_some_and(|card| card.user_only_keys.contains(&hook_key(entry)));
+    if user_only {
+        widgets::user_badge(cx)
+    } else {
+        let unavailable =
+            selected_card(state).is_some_and(|card| card.unavailable_reason.is_some());
+        let (variant, text) = hook_status_pill(&entry.installed, unavailable);
+        widgets::pill(cx, variant, text).into_any_element()
+    }
+}
+
 fn kv_value(cx: &App, text: &str, amber: bool) -> AnyElement {
     let theme = cx.theme();
     let amber_text = crate::soft_amber().text;
@@ -518,6 +651,8 @@ impl HooksPage {
                         let name = card.display_name;
                         let subtitle = format!("{} 个 hook 入口", card.entries.len());
                         let tooltip = reason.clone();
+                        let all_user_only = !card.entries.is_empty()
+                            && card.user_only_keys.len() == card.entries.len();
                         let badge = div()
                             .id(SharedString::from(format!("hooks-agent-badge-{ix}")))
                             .test_support()
@@ -527,7 +662,11 @@ impl HooksPage {
                                         .build(window, cx)
                                 })
                             })
-                            .child(widgets::pill(cx, variant, text))
+                            .child(if all_user_only {
+                                widgets::user_badge(cx)
+                            } else {
+                                widgets::pill(cx, variant, text).into_any_element()
+                            })
                             .into_any_element();
                         let on_select = cx.listener(move |page, _, window, cx| {
                             page.select_agent(Some(name.to_string()), window, cx);
@@ -555,13 +694,9 @@ impl HooksPage {
     fn render_head(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let border = cx.theme().border;
         let entry_empty = selected_card(&self.state).is_none_or(|card| card.entries.is_empty());
-        let unavailable =
-            selected_card(&self.state).is_some_and(|card| card.unavailable_reason.is_some());
         let status = resolve_hook(&self.state).map(|entry| {
-            let (variant, text) = hook_status_pill(&entry.installed, unavailable);
-            h_flex()
-                .child(widgets::pill(cx, variant, text))
-                .into_any_element()
+            let badge = status_badge_for_entry(cx, &self.state, entry);
+            h_flex().child(badge).into_any_element()
         });
         let select = div().w(px(300.)).child(
             Select::new(&self.hook_select)
@@ -728,8 +863,8 @@ fn detail_column(
     entry: &forge_agents::HookEntryView,
 ) -> AnyElement {
     let unavailable = card.unavailable_reason.is_some();
-    let (variant, pill_text) = hook_status_pill(&entry.installed, unavailable);
-    let amber = unavailable || entry.installed.is_err();
+    let user_only = card.user_only_keys.contains(&hook_key(entry));
+    let amber = unavailable || (!user_only && entry.installed.is_err());
     let reason = card
         .unavailable_reason
         .clone()
@@ -760,7 +895,12 @@ fn detail_column(
                 .items_center()
                 .gap_2()
                 .flex_wrap()
-                .child(widgets::pill(cx, variant, pill_text))
+                .child(if user_only {
+                    widgets::user_badge(cx)
+                } else {
+                    let (variant, pill_text) = hook_status_pill(&entry.installed, unavailable);
+                    widgets::pill(cx, variant, pill_text).into_any_element()
+                })
                 .when_some(reason, |row, reason| {
                     row.child(
                         div()
@@ -782,7 +922,19 @@ impl Render for HooksPage {
         let list = self.render_agent_list(cx);
         let right = self.render_right(cx);
         let panel = (!self.note_fields().is_empty()).then(|| self.panel_down_listener(window, cx));
-        let header = widgets::page_header(cx, "Hooks", &count, div().into_any_element());
+        let page = cx.entity().clone();
+        let project_name = self.project_name.clone();
+        let scope_bar = widgets::scope_bar(
+            cx,
+            self.view_scope,
+            project_name.as_deref(),
+            move |scope, _, cx| {
+                page.update(cx, |_, cx| {
+                    cx.emit(ScopeEvent::SetViewScope(scope));
+                });
+            },
+        );
+        let header = widgets::page_header(cx, "Hooks", &count, scope_bar);
         v_flex()
             .flex_1()
             .min_h_0()
@@ -844,6 +996,7 @@ mod tests {
             hooks_file: "hooks.json".to_string(),
             unavailable_reason: None,
             entries,
+            user_only_keys: Vec::new(),
         }
     }
 
@@ -972,7 +1125,7 @@ mod tests {
                 status: ViewStatus::Unavailable("读盘失败".to_string()),
             },
         ];
-        let cards = hooks_agents(&views);
+        let cards = hooks_agents(MergeInput::Effective, &views, None);
         assert_eq!(cards[0].display_name, "Claude Code");
         assert_eq!(cards[1].display_name, "Antigravity");
         assert_eq!(cards[0].hooks_file, "codex.json");
@@ -1399,5 +1552,113 @@ mod tests {
         let purpose_only = hook_note_fields(&doc_entry("有作用", vec![]));
         assert_eq!(purpose_only.len(), 1);
         assert_eq!(purpose_only[0].name, "作用");
+    }
+
+    fn hook_view_of(
+        hooks_file: &str,
+        installed: impl Fn(usize) -> Result<bool, String>,
+    ) -> forge_agents::HookView {
+        forge_agents::HookView {
+            hooks_file: PathBuf::from(hooks_file),
+            entries: codex_entries(installed),
+            status: ViewStatus::Ready,
+        }
+    }
+
+    #[test]
+    fn effective_view_takes_project_level_when_installed() {
+        let user = hook_view_of("user.json", |_| Ok(false));
+        let project = hook_view_of("project.json", |_| Ok(true));
+        let cards = hooks_agents(MergeInput::Effective, &[user], Some(&[project]));
+        let codex = &cards[0];
+        assert_eq!(codex.hooks_file, "project.json", "落点取项目级那份");
+        assert!(
+            codex.user_only_keys.is_empty(),
+            "项目级已装不渲染用户级徽标"
+        );
+        assert!(
+            codex
+                .entries
+                .iter()
+                .all(|entry| entry.installed == Ok(true)),
+            "项目级已装徽标为已安装"
+        );
+    }
+
+    #[test]
+    fn project_level_view_records_user_badge_keys_when_user_installed() {
+        let user = hook_view_of("user.json", |_| Ok(true));
+        let project = hook_view_of("project.json", |_| Ok(false));
+        let cards = hooks_agents(MergeInput::ProjectLevel, &[user], Some(&[project]));
+        let codex = &cards[0];
+        assert_eq!(
+            codex.user_only_keys.len(),
+            codex.entries.len(),
+            "项目级全未装、用户级全装：全部入口记「用户级」徽标键"
+        );
+        assert!(
+            codex
+                .entries
+                .iter()
+                .all(|entry| entry.installed == Ok(true)),
+            "用户级那份在用，按已装计数"
+        );
+    }
+
+    #[test]
+    fn effective_view_preserves_read_failure_as_unavailable_entry() {
+        let user = hook_view_of("user.json", |_| Ok(true));
+        let project = hook_view_of("project.json", |_| Err("hooks.json 无法读取".to_string()));
+        let cards = hooks_agents(MergeInput::Effective, &[user], Some(&[project]));
+        let codex = &cards[0];
+        for entry in &codex.entries {
+            assert_eq!(
+                entry.installed.as_ref().err().map(String::as_str),
+                Some("hooks.json 无法读取"),
+                "读失败按 Unknown（已装对待）取项目级那份，保留不可用读数"
+            );
+        }
+    }
+
+    #[test]
+    fn user_level_view_ignores_project_level() {
+        let user = hook_view_of("user.json", |_| Ok(false));
+        let project = hook_view_of("project.json", |_| Ok(true));
+        let cards = hooks_agents(MergeInput::UserLevel, &[user], Some(&[project]));
+        let codex = &cards[0];
+        assert_eq!(codex.hooks_file, "user.json", "落点取用户级那份");
+        assert_eq!(codex.user_only_keys, []);
+        assert!(
+            codex
+                .entries
+                .iter()
+                .all(|entry| entry.installed == Ok(false)),
+            "用户级口径如实显示用户级那份"
+        );
+    }
+
+    #[test]
+    fn project_level_without_project_root_follows_merge_rule() {
+        let user = hook_view_of("user.json", |_| Ok(true));
+        let cards = hooks_agents(MergeInput::ProjectLevel, &[user], None);
+        let codex = &cards[0];
+        assert_eq!(codex.hooks_file, "user.json", "无项目根回落用户级那份");
+        assert_eq!(
+            codex.user_only_keys.len(),
+            codex.entries.len(),
+            "与 merge_status 共享规则一致：项目级口径无项目根、用户级已装记用户级徽标"
+        );
+    }
+
+    #[test]
+    fn merged_entries_user_badge_entry_counts_installed_for_agent_badge() {
+        let user = hook_view_of("user.json", |_| Ok(true));
+        let project = hook_view_of("project.json", |_| Ok(false));
+        let cards = hooks_agents(MergeInput::ProjectLevel, &[user], Some(&[project]));
+        assert_eq!(
+            agent_badge(&cards[0]),
+            (PillVariant::Green, "已安装", None),
+            "用户级入口按已装计数，Agent 行徽标保持已安装"
+        );
     }
 }
