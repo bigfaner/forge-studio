@@ -20,6 +20,7 @@ use forge_ui::catalog;
 use forge_ui::pages::{PageId, ViewScope};
 use forge_ui::skills_page::{SkillView, SkillsPage};
 use forge_ui::{Studio, common::widgets};
+use gpui_kit::Entity;
 use gpui_kit::test::TestWindowExt as _;
 
 use gpui_kit::{
@@ -714,13 +715,35 @@ fn close_install_dialog() -> Vec<Step> {
     ]
 }
 
+/// 键盘导航兜底：重开弹层后 down×count 自首行键入并 enter 确认，落点换到项目乙即成。
+fn keyboard_pick_project_b(
+    window: &mut Window,
+    studio: &Entity<Studio>,
+    cx: &mut App,
+    count: usize,
+) -> bool {
+    crate::harness::click(
+        window,
+        &Anchor::By(ElementId::from("skill-project-select")),
+        cx,
+    );
+    for _ in 0..count {
+        crate::harness::keystrokes(window, "down", cx);
+    }
+    crate::harness::keystrokes(window, "enter", cx);
+    skills_state(studio.read(cx), cx)
+        .install_pick
+        .as_ref()
+        .and_then(|pick| pick.target.project_key.clone())
+        == Some(TARGET_PROJ_B_KEY.to_owned())
+}
+
 /// 弹层行按项目乙标题锚定点击（行点击即提交）：全量清单含空 workdir 项目，
-/// 「首个非当前项」不必然是项目乙，路径文本断言需固定点中项目乙。
 fn select_pick_project_b(describe: &'static str) -> Vec<Step> {
     vec![
         Step::Act {
             describe: "在弹层渲染行中锚定「落点换选项目乙」并点击",
-            action: Box::new(move |_, window, cx| {
+            action: Box::new(move |studio, window, cx| {
                 let rendered_rows = |window: &Window| {
                     gpui_kit::base::test_support::snapshots(window)
                         .into_iter()
@@ -769,8 +792,26 @@ fn select_pick_project_b(describe: &'static str) -> Vec<Step> {
                         cx,
                     );
                 }
+                // 全量批内项目增多后目标行越出弹层过绘窗口不可点——键盘导航兜底。
+                let target_ix = studio
+                    .read(cx)
+                    .projects()
+                    .iter()
+                    .position(|row| row.key == TARGET_PROJ_B_KEY)
+                    .expect("换选项目乙应在壳项目清单中");
+                let committed_ix = studio
+                    .read(cx)
+                    .projects()
+                    .iter()
+                    .position(|row| Some(row.key.as_str()) == studio.read(cx).project_key())
+                    .unwrap_or(0);
+                for count in [target_ix.saturating_sub(committed_ix), target_ix] {
+                    if keyboard_pick_project_b(window, studio, cx, count) {
+                        return;
+                    }
+                }
                 panic!(
-                    "{describe}: 弹层渲染行无「落点换选项目乙」可选，最终渲染行 {:?}",
+                    "{describe}: 弹层渲染行与键盘导航均未换到项目乙，最终渲染行 {:?}",
                     rendered_rows(window)
                         .iter()
                         .map(|(label, _)| label.as_str())
