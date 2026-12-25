@@ -748,8 +748,7 @@ fn select_pick_project_b(describe: &'static str) -> Vec<Step> {
                     let Some((_, first)) = rows.first() else {
                         break;
                     };
-                    // 滚轮路由要求悬停先落帧（harness::scroll 内部保证）：
-                    // 弹层行过绘窗口外目标行不可点，靠滚轮把目标行滚入视口。
+                    // 滚轮路由要求悬停先落帧（harness::scroll 内部保证），靠滚轮把目标行滚入视口。
                     crate::harness::scroll(
                         window,
                         &Anchor::At(first.center()),
