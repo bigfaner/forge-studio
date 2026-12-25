@@ -572,6 +572,12 @@ impl HooksPage {
         &self.state
     }
 
+    /// hook 视图快照是否就绪（装配期后台 Task 完成后为 true）。
+    #[must_use]
+    pub fn load_is_ready(&self) -> bool {
+        self.hook_views.is_some()
+    }
+
     #[must_use]
     pub fn exe_located(&self) -> bool {
         self.exe_located.located()

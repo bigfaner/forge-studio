@@ -12,7 +12,9 @@ use forge_ui::Studio;
 use forge_ui::catalog;
 use forge_ui::diagrams::theme::DiagramTheme;
 use forge_ui::experts_page::ExpertsPage;
+use forge_ui::hooks_page::HooksPage;
 use forge_ui::integration_page::{IntegrationPage, RunAction};
+use forge_ui::mcp_page::McpPage;
 use forge_ui::pages::PageId;
 use forge_ui::skills_page::SkillsPage;
 use gpui_kit::test::TestWindowExt as _;
@@ -474,13 +476,40 @@ pub(super) fn nav_entry(order: u32) -> Anchor {
     ))
 }
 
+/// 能力四页（技能/专家/Hook/MCP）装配是否就绪：读页面状态，非固定延时——数据经后台 Task 异步到达。
+pub(super) fn capability_page_ready(studio: &Studio, page: PageId, cx: &App) -> bool {
+    let Some(view) = studio.page_view(page) else {
+        return false;
+    };
+    match page {
+        PageId::Skills => view
+            .downcast::<SkillsPage>()
+            .is_ok_and(|page| page.read(cx).scan_is_ready()),
+        PageId::Experts => view
+            .downcast::<ExpertsPage>()
+            .is_ok_and(|page| page.read(cx).scan_is_ready()),
+        PageId::Hooks => view
+            .downcast::<HooksPage>()
+            .is_ok_and(|page| page.read(cx).load_is_ready()),
+        PageId::Mcp => view
+            .downcast::<McpPage>()
+            .is_ok_and(|page| page.read(cx).load_is_ready()),
+        _ => true,
+    }
+}
+
 /// 点击展开侧栏入口并等待切页收敛（真实点击，不经 open_page 直开）。
+/// 能力四页追加装配就绪 settle：切页到位不代表数据已到。
 pub(super) fn click_sidebar(page: PageId) -> Vec<Step> {
     vec![
         click("侧栏入口", nav_entry(sidebar_order(page))),
         Step::Settle {
             describe: "侧栏切页收敛",
             until: Box::new(move |studio, _, _| studio.current_page() == page),
+        },
+        Step::Settle {
+            describe: "页面装配就绪（读页面状态）",
+            until: Box::new(move |studio, _, cx| capability_page_ready(studio, page, cx)),
         },
     ]
 }

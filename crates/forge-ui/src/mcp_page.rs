@@ -312,6 +312,12 @@ fn two_level_mcp_views(
 }
 
 impl McpPage {
+    /// 两级视图快照是否就绪（装配期后台 Task 完成后为 true）。
+    #[must_use]
+    pub fn load_is_ready(&self) -> bool {
+        self.views.is_some()
+    }
+
     /// 装配期后台 Task：两级视图一次算好存快照；render 只读快照，零读盘。
     fn reload_views(&mut self, cx: &mut Context<Self>) {
         let user_root = self.user_root.clone();

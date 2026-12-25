@@ -1539,6 +1539,10 @@ fn uninstall_user_feedback_scenario() -> Scenario {
         settle_when("用户级口径徽标变为未装", |_, window, _| {
             agent_word_tag(window, "未装")
         }),
+        settle_when(
+            "卸载重扫收敛（待卸载徽标清空）",
+            |_, window, _| !agent_word_tag(window, "待卸载"),
+        ),
         Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
             assert!(!agent_word_tag(window, "待卸载"), "卸载后待卸载徽标应消失");
         })),
@@ -1579,6 +1583,11 @@ fn uninstall_project_feedback_scenario() -> Scenario {
         settle_when(
             "项目级口径徽标变为「用户级」",
             |_, window, _| badge_tag_visible(window, "user-scope"),
+        ),
+        // 卸载写径回流后整页重扫异步：徽标清空收敛先行，断言同帧复核。
+        settle_when(
+            "卸载重扫收敛（已装/待卸载徽标清空）",
+            |_, window, _| !agent_word_tag(window, "已装") && !agent_word_tag(window, "待卸载"),
         ),
         Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
             assert!(
