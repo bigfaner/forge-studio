@@ -34,7 +34,6 @@ use super::support::{
     scenario,
     scenarios_on,
     select_project_steps,
-    select_row,
     settle_dialog_stable,
     settle_toasts,
     settle_toasts_placed,
@@ -43,10 +42,7 @@ use super::support::{
     click,
 };
 
-use crate::harness::{
-    Anchor, Scenario, Step,
-    click as harness_click, id, settle_stable, settle_when,
-};
+use crate::harness::{Anchor, Scenario, Step, id, settle_stable, settle_when};
 fn expect_integration_selected(studio: &Studio, _window: &Window, cx: &App) {
     let state = integration_state(studio, cx);
     assert_eq!(studio.current_page(), PageId::Integration);
@@ -63,8 +59,10 @@ fn expect_integration_selected(studio: &Studio, _window: &Window, cx: &App) {
 /// 失败夹具项目键（toast 失败场景）：Claude Code 项目技能落点被 sabotage 成文件。
 const FAIL_PROJ_KEY: &str = "walk-toast-fail";
 
-/// 跳转目标项目键（toast 跳转场景）：落点项目 ≠ 当前项目触发可跳转 toast。
-const JUMP_PROJ_KEY: &str = "walk-toast-jump";
+/// 跳转目标项目键（toast 跳转场景）：键序紧随徽标夹具项目（当前落点）之后——
+/// Select 弹层窗口锚在已提交项开始渲染，目标键相邻保证跳转目标行始终在可视
+/// 窗口内，全量跑下清单被批内其他场景项目撑大也不出窗。
+const JUMP_PROJ_KEY: &str = "walk-badge-scope-jump";
 
 struct SeedClock;
 
@@ -430,27 +428,40 @@ fn toast_jump_scenario() -> Scenario {
     // 跳转 toast 唯一在场，点击后断三项壳状态。
     steps.extend(open_install_dialog());
     steps.extend(choose_project_scope());
-    steps.extend([
-        click("打开项目下拉", id("integration-project-select")),
-        Step::Act {
-            describe: "下拉选中跳转目标项目",
-            action: Box::new(|studio, window, cx| {
-                let index = studio
-                    .read(cx)
-                    .projects()
-                    .iter()
-                    .position(|row| row.key == JUMP_PROJ_KEY)
-                    .expect("跳转项目应在项目清单");
-                harness_click(window, &Anchor::By(select_row(0, index)), cx);
-            }),
+    // 下拉选项 = 壳项目清单全量；全量跑下清单被批内其他场景项目撑大，固定
+    // 目标键是否出窗随批内清单规模漂移，弹层游标键盘与滚轮不可路由——锚定
+    // 「非当前落点项目」的第一渲染行点击（行点击即提交），点中键动态断言。
+    steps.push(settle_stable(
+        "项目下拉触发器入场收敛",
+        "integration-project-select",
+    ));
+    steps.extend(super::support::select_open(
+        "integration-project-select",
+        "项目下拉弹层在触发器下方打开",
+        super::support::popup_rows_below_trigger("integration-project-select"),
+    ));
+    let picked = std::rc::Rc::new(std::cell::RefCell::new(None::<String>));
+    steps.extend(super::support::select_pick_other(
+        "徽标口径走查项目",
+        "落点项目切到跳转目标",
+        {
+            let picked = std::rc::Rc::clone(&picked);
+            move |studio, cx| {
+                let key = integration_state(studio, cx)
+                    .target
+                    .as_ref()
+                    .and_then(|target| target.project_key.clone());
+                match key {
+                    Some(key) if key != BADGE_PROJ_KEY => {
+                        *picked.borrow_mut() = Some(key);
+                        true
+                    }
+                    _ => false,
+                }
+            }
         },
-        settle_when("落点项目切到跳转目标", move |studio, _, cx| {
-            integration_state(studio, cx)
-                .target
-                .as_ref()
-                .and_then(|target| target.project_key.as_deref())
-                == Some(JUMP_PROJ_KEY)
-        }),
+    ));
+    steps.extend([
         click("执行安装（跳转目标）", id("confirm-install")),
         settle_run_done("跳转目标安装回流"),
         settle_toasts("跳转 toast 到场", 1),
@@ -464,30 +475,50 @@ fn toast_jump_scenario() -> Scenario {
             );
         })),
         click_toast(0, "点击跳转 toast"),
-        settle_when("toast 跳转收敛（项目已切）", move |studio, _, _| {
-            studio.project_key() == Some(JUMP_PROJ_KEY)
+        settle_when("toast 跳转收敛（项目已切）", {
+            let picked = std::rc::Rc::clone(&picked);
+            move |studio, _, _| {
+                studio
+                    .project_key()
+                    .is_some_and(|key| picked.borrow().as_deref() == Some(key))
+            }
         }),
-        Step::ExpectState(Box::new(|studio: &Studio, _: &Window, _: &App| {
-            assert_eq!(
-                studio.project_key(),
-                Some(JUMP_PROJ_KEY),
-                "点击跳转 toast 后当前项目为所选项目"
-            );
-            assert_eq!(
-                studio.current_page(),
-                PageId::Integration,
-                "点击跳转 toast 后当前页为发起页"
-            );
-            assert_eq!(
-                studio.view_scope(),
-                ViewScope::Project,
-                "点击跳转 toast 后口径为项目级"
-            );
-        })),
+        Step::ExpectState({
+            let picked = std::rc::Rc::clone(&picked);
+            Box::new(move |studio: &Studio, _: &Window, _: &App| {
+                assert_ne!(
+                    studio.project_key(),
+                    Some(BADGE_PROJ_KEY),
+                    "点击跳转 toast 后应离开发起项目"
+                );
+                assert_eq!(
+                    studio.project_key(),
+                    picked.borrow().as_deref(),
+                    "点击跳转 toast 后当前项目为所选项目"
+                );
+                assert_eq!(
+                    studio.current_page(),
+                    PageId::Integration,
+                    "点击跳转 toast 后当前页为发起页"
+                );
+                assert_eq!(
+                    studio.view_scope(),
+                    ViewScope::Project,
+                    "点击跳转 toast 后口径为项目级"
+                );
+            })
+        }),
         Step::Snapshot("integration-toast-jump"),
     ]);
-    // 负分支：跳转落定后用户级安装 toast 不携带切换提示——点击后项目、页面均不变。
-    steps.extend(open_install_dialog());
+    steps.extend(toast_no_jump_steps(picked));
+    scenario("integration-toast-jump", steps)
+}
+
+/// 负分支：跳转落定后用户级安装 toast 不携带切换提示——点击后项目、页面均不变。
+fn toast_no_jump_steps(
+    landed: std::rc::Rc<std::cell::RefCell<Option<String>>>,
+) -> Vec<Step> {
+    let mut steps = open_install_dialog();
     steps.extend([
         click("落点单选切到用户级", id("scope-choice-user")),
         settle_target_scope("落点用户级", Scope::User),
@@ -498,17 +529,17 @@ fn toast_jump_scenario() -> Scenario {
         }),
         settle_toasts_placed("用户级 toast 入场收敛"),
         click_toast(0, "点击用户级 toast（应无跳转）"),
-        Step::ExpectState(Box::new(|studio: &Studio, _: &Window, _: &App| {
+        Step::ExpectState(Box::new(move |studio: &Studio, _: &Window, _: &App| {
             assert_eq!(
                 studio.project_key(),
-                Some(JUMP_PROJ_KEY),
+                landed.borrow().as_deref(),
                 "用户级 toast 点击后当前项目不变"
             );
             assert_eq!(studio.current_page(), PageId::Integration);
         })),
         Step::Snapshot("integration-toast-user-no-jump"),
     ]);
-    scenario("integration-toast-jump", steps)
+    steps
 }
 
 pub(super) fn scenarios() -> Vec<Scenario> {

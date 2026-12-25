@@ -281,6 +281,17 @@ fn preset_partial_codex_hooks() -> Step {
     Step::Act {
         describe: "预置 Codex 半装 hooks 文件（临时 FORGE_HOME）",
         action: Box::new(|_, _, _| {
+            // 全量下 mcp 页手工登记场景已把 Claude Code 装到用户级（临时根批内
+            // 累积），先经域卸载复位用户级 hooks——「未预置的行未安装」负锚不受
+            // 批序影响（install::run 全量卸载需 claude CLI，hooks 域卸载不需要）。
+            let claude = Agent::ClaudeCode.definition();
+            let claude_hooks_file = claude
+                .install
+                .user
+                .hooks_file
+                .resolve(&catalog::forge_home());
+            forge_agents::uninstall(claude, &claude_hooks_file)
+                .expect("经域卸载复位 Claude Code 用户级 hooks");
             let definition = Agent::Codex.definition();
             let hooks_file = definition
                 .install

@@ -11,6 +11,7 @@ use super::support::{
     WALK_SKILL, 
     capability_home, 
     preset_walk_skill,
+    scroll_list,
 };
 
 
@@ -84,6 +85,9 @@ fn edit_existing_skill_scenario() -> Scenario {
         vec![
             preset_walk_skill(),
             select_skill(WALK_SKILL),
+            // 全量下正本清单含批内其他场景条目，walk-skill 行在折叠线下——滚动列表
+            // 入视口再点行内开关（折叠线下元素收不到点击，见 tests/AGENTS.md）。
+            scroll_list("skill-list"),
             Step::ExpectState(Box::new(expect_walk_skill_selected)),
             click("详情头编辑按钮", id("skill-edit-walk-skill")),
             Step::ExpectState(Box::new(expect_existing_edit_draft)),
@@ -107,6 +111,9 @@ fn install_toast_scenario() -> Scenario {
         vec![
             preset_walk_skill(),
             select_skill(WALK_SKILL),
+            // 全量下正本清单含批内其他场景条目，walk-skill 行在折叠线下——滚动列表
+            // 入视口再点行内开关（折叠线下元素收不到点击，见 tests/AGENTS.md）。
+            scroll_list("skill-list"),
             click("技能安装按钮", id("skill-install-walk-skill")),
             Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
                 assert!(
@@ -152,6 +159,9 @@ fn skills_save_toast_scenario() -> Scenario {
         vec![
             preset_walk_skill(),
             select_skill(WALK_SKILL),
+            // 全量下正本清单含批内其他场景条目，walk-skill 行在折叠线下——滚动列表
+            // 入视口再点行内开关（折叠线下元素收不到点击，见 tests/AGENTS.md）。
+            scroll_list("skill-list"),
             click("详情头编辑按钮", id("skill-edit-walk-skill")),
             Step::ExpectState(Box::new(expect_existing_edit_draft)),
             click("保存按钮", id("skill-save")),
@@ -176,6 +186,10 @@ fn skills_toggle_toast_scenario() -> Scenario {
         vec![
             preset_walk_skill(),
             select_skill(WALK_SKILL),
+            // 全量下正本清单含批内其他场景条目，walk-skill 行在折叠线下——滚动列表
+            // 入视口再点行内开关（折叠线下元素收不到点击，见 tests/AGENTS.md）。
+            scroll_list("skill-list"),
+            settle_stable("详情头启用开关入场收敛", "skill-toggle-walk-skill"),
             click("自定义技能启用开关", id("skill-toggle-walk-skill")),
             settle_when("启用 toast 出现", |_, window, _| {
                 window.try_find(ElementId::from("notification")).is_some()
@@ -318,6 +332,9 @@ fn file_tree_nav_scenario() -> Scenario {
             write_refs_note(),
             preset_walk_skill(),
             select_skill(WALK_SKILL),
+            // 全量下正本清单含批内其他场景条目，walk-skill 行在折叠线下——滚动列表
+            // 入视口再点行内开关（折叠线下元素收不到点击，见 tests/AGENTS.md）。
+            scroll_list("skill-list"),
             click("详情头编辑按钮", id("skill-edit-walk-skill")),
             Step::ExpectState(Box::new(expect_existing_edit_draft)),
             Step::ExpectState(Box::new(expect_tree_default_expanded)),

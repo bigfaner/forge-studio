@@ -22,6 +22,7 @@ use forge_ui::integration_page::{InstallEnv, claude_command};
 use forge_ui::mcp_page::{McpPage, user_root};
 use forge_ui::pages::{PageId, ViewScope};
 use forge_ui::Studio;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
 
 use gpui_kit::{
@@ -289,9 +290,19 @@ fn manual_register_scenario() -> Scenario {
     steps.push(settle_run_done("Claude Code 用户级安装回流（登记跳过分支）"));
     steps.push(settle_toasts("跳过登记 toast 到场", 1));
     steps.push(Step::Snapshot("mcp-skip-toast"));
-    // toast（右上角、5 秒自动隐藏）会遮住口径段开关：等自然过期再动口径，
-    // 取证轮经 FORGE_VISUAL_SETTLE_SECS 放宽等待上限。
-    steps.push(settle_when("安装 toast 自动隐藏收场", |_, window, _| {
+    // toast 5 秒自动隐藏超 settle 上限：断言口径改读通知注册表计数（自动隐藏
+    // 仍由产品侧定时器承担），随后经公开清场入口解除对口径段开关的遮挡。
+    steps.push(Step::Act {
+        describe: "安装 toast 收场：读通知注册表计数后清场",
+        action: Box::new(|_, window, cx| {
+            assert!(
+                window.notifications(cx).len() == catalog::agent_display_names().len(),
+                "安装 toast 应仍注册在通知列表（自动隐藏由产品侧定时器承担）"
+            );
+            window.clear_notifications(cx);
+        }),
+    });
+    steps.push(settle_when("toast 清场后不在场", |_, window, _| {
         visible_toasts(window).is_empty()
     }));
 

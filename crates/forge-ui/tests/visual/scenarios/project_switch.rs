@@ -85,6 +85,15 @@ fn seed_projects() {
     seed_project_workspace(&home, PROJ_ALPHA, ALPHA_WORKDIR);
     let conn = open_forge_db(&home, &WalkClock).expect("走查临时库打开失败");
     let specs = SpecService::from_shared(Arc::clone(&conn));
+    // 批内幂等：已预置过即整组跳过（避免 DuplicateSlug 与重复 bug）。
+
+    if specs
+        .find_spec(PROJ_ALPHA, "pop-pending")
+        .expect("查走查 spec 失败")
+        .is_some()
+    {
+        return;
+    }
     specs
         .create_spec(
             &CreateSpecInput {

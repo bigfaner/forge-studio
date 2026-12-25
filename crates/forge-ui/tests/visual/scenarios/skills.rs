@@ -4,8 +4,9 @@ use super::support::{
     STUDIO_SIZE, click, click_scope_segment, expect_list_bounded, expect_mermaid_block_rendered,
     expect_no_report_line, expect_toast_count, expect_toasts_disjoint, hover_toast_stack,
     reload_studio, scenario, scenarios_on, scroll_content, scroll_list, select_agent, select_open,
-    select_pick, select_project_steps, select_row_visible, select_skill, settle_dialog_stable,
-    settle_toasts, settle_toasts_placed, skill_catalog_source, skills_panel_visible, skills_state,
+    select_pick_other, select_project_steps, select_skill,
+    settle_dialog_stable, settle_toasts, settle_toasts_placed, skill_catalog_source,
+    skills_panel_visible, skills_state,
 };
 
 use std::path::Path;
@@ -319,7 +320,7 @@ fn skills_tree_scenario() -> Scenario {
 
 // ===== 两级并存徽标共享夹具（skills / experts / mcp / hooks 四个徽标场景共用）=====
 
-/// 徽标夹具项目键；弹层行 id = `proj-row-{key}`。
+
 pub(super) const BADGE_PROJ_KEY: &str = "walk-badge-scope";
 
 /// 只装项目级的 Agent：生效视图徽标取项目级那份（已装）；未接合并的页面读
@@ -351,25 +352,65 @@ impl CommandRunner for BadgeNoopRunner {
     }
 }
 
+/// 卸载径专用：放行 claude 替身的 MCP 登记撤销（替身恒非零退出 → 登记跳过）。
+struct BadgeUninstallRunner;
+
+impl CommandRunner for BadgeUninstallRunner {
+    fn run(&self, program: &str, args: &[&str], _: Option<&Path>) -> Result<RunOutput, RunError> {
+        let is_claude = Path::new(program)
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("claude"));
+        if is_claude && args.first().is_some_and(|arg| *arg == "mcp") {
+            return Err(RunError {
+                message: "claude 替身非零退出（登记撤销跳过）".to_owned(),
+                timed_out: false,
+            });
+        }
+        Err(RunError {
+            message: "徽标夹具卸载不应发起 claude 之外的命令".to_owned(),
+            timed_out: false,
+        })
+    }
+}
+
 /// 经生产写径 `install::run` 把一个 Agent 装到指定层级：一次写入技能、专家、
 /// MCP 登记与 hooks 落点，四页徽标共用。
-fn badge_agent_install(agent: Agent, scope: Scope) {
+fn badge_agent_run(agent: Agent, scope: Scope, uninstall: bool) {
     let home = catalog::forge_home();
     let exe = std::env::current_exe().expect("当前测试进程可执行路径");
+    let path_entries: Vec<std::path::PathBuf> =
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
+    // claude 替身经走查入口前插的 PATH 解析：卸载径缺 claude 会以 ClaudeMissing 失败。
+    let claude = forge_ui::integration_page::claude_command(&path_entries)
+        .map(|path| path.to_string_lossy().into_owned());
+    let runner: &dyn CommandRunner = if uninstall {
+        &BadgeUninstallRunner
+    } else {
+        &BadgeNoopRunner
+    };
     let request = InstallRequest {
         scope,
-        uninstall: false,
+        uninstall,
         home_root: &home,
         project_root: &home.join("project"),
         exe: &exe,
-        runner: &BadgeNoopRunner,
-        claude_command: None,
+        runner,
+        claude_command: claude.as_deref(),
         now_utc: Utc::now(),
         eager_tool_names: &forge_mcp::TOOL_NAMES,
         custom_skills: &[],
         custom_experts: &[],
     };
-    install_run(agent, &request, &mut |_, _| {}).expect("经生产写径安装徽标夹具 Agent");
+    install_run(agent, &request, &mut |_, _| {}).expect("经生产写径装配徽标夹具 Agent");
+}
+
+fn badge_agent_install(agent: Agent, scope: Scope) {
+    badge_agent_run(agent, scope, false);
+}
+
+/// 经生产写径卸载复位：恢复后续场景需要的「未装」前提（不加测试开关）。
+pub(super) fn badge_agent_uninstall(agent: Agent, scope: Scope) {
+    badge_agent_run(agent, scope, true);
 }
 
 /// 伪造项目行 + 主工作区行（workdir 读面据此给出项目根 = 临时根下 project/），
@@ -495,7 +536,8 @@ fn badge_scope_scenario() -> Scenario {
 
 // ===== 安装对话框落点选择走查（ui-usage §3，test-strategy §2 Goal 4）=====
 
-/// 落点换选项目键：与徽标夹具项目并存，供「换选项目后路径文本更新」场景过滤选中。
+/// 落点换选项目键：独立于当前落点项目的第二个项目，供「换选项目后路径文本
+/// 更新」场景在弹层渲染行中锚定非当前项使用。
 const TARGET_PROJ_B_KEY: &str = "walk-target-proj-b";
 
 struct ClearClock;
@@ -669,27 +711,54 @@ fn install_project_scope_scenario(first_install_id: &'static str) -> Scenario {
         expect_target_rows("落点路径行按勾选 Agent 逐行在场"),
         Step::Snapshot("install-project-default"),
     ]);
+    // 下拉选项 = 壳项目清单全量，固定目标键是否出窗随批内清单规模漂移：锚定
+    // 「非当前落点项目」的第一渲染行点击（行点击即提交），点中键动态断言。
+
+    steps.push(settle_stable("项目下拉触发器入场收敛", "skill-project-select"));
     steps.extend(select_open(
         "skill-project-select",
-        "项目下拉打开",
-        |window| select_row_visible(window, 0, 0),
+        "项目下拉弹层在触发器下方打开",
+        super::support::popup_rows_below_trigger("skill-project-select"),
     ));
-    // 下拉选项按 project_key ASC 排（walk-badge-scope < walk-target-proj-b），
-    // 当前选中首项（badge 项目）：down 一次即落在换选项目乙。
-    steps.push(Step::Keystrokes { text: "down" });
-    steps.extend(select_pick("换选到项目乙", |studio, cx| {
-        skills_state(studio, cx)
-            .install_pick
-            .as_ref()
-            .and_then(|pick| pick.target.project_key.as_deref())
-            == Some(TARGET_PROJ_B_KEY)
-    }));
+    let picked = std::rc::Rc::new(std::cell::RefCell::new(None::<String>));
+    steps.extend(select_pick_other(
+        "徽标口径走查项目",
+        "换选到另一项目",
+        {
+            let picked = std::rc::Rc::clone(&picked);
+            move |studio, cx| {
+                let key = skills_state(studio, cx)
+                    .install_pick
+                    .as_ref()
+                    .and_then(|pick| pick.target.project_key.clone());
+                match key {
+                    Some(key) if key != BADGE_PROJ_KEY => {
+                        *picked.borrow_mut() = Some(key);
+                        true
+                    }
+                    _ => false,
+                }
+            }
+        },
+    ));
     steps.extend([
-        expect_pick_target(
-            "换选后落点仍项目级且项目为新选",
-            Scope::Project,
-            Some(TARGET_PROJ_B_KEY),
-        ),
+        Step::ExpectState({
+            let picked = std::rc::Rc::clone(&picked);
+            Box::new(move |studio: &Studio, _: &Window, cx: &App| {
+                let pick = skills_state(studio, cx)
+                    .install_pick
+                    .clone()
+                    .expect("换选后对话框应仍打开");
+                let key = pick.target.project_key.as_deref().expect("换选后应带项目键");
+                assert_ne!(key, BADGE_PROJ_KEY, "换选后落点应离开当前项目");
+                assert_eq!(
+                    picked.borrow().as_deref(),
+                    Some(key),
+                    "点中选项应与落点项目一致"
+                );
+                assert_eq!(pick.target.scope, Scope::Project, "换选后落点仍项目级");
+            })
+        }),
         expect_target_rows("换选后落点路径行仍在场"),
         Step::Snapshot("install-project-switched"),
     ]);
@@ -734,6 +803,9 @@ fn user_only_fixture_steps() -> Vec<Step> {
         action: Box::new(|_, _, _| {
             seed_target_project_b();
             seed_badge_project();
+            // 全量下徽标夹具已把 Claude Code 项目级装进同一伪造项目：卸载复位保前提。
+
+            badge_agent_uninstall(BADGE_AGENT_PROJECT, Scope::Project);
             badge_agent_install(BADGE_AGENT_USER, Scope::User);
         }),
     }];
@@ -877,8 +949,21 @@ fn install_no_project_scenario(first_install_id: &'static str) -> Scenario {
 
 // ===== toast 结果通知与页内报告行移除走查（ui-usage §5，test-strategy §2 Goal 6）=====
 
-/// toast 场景专用技能名：全新条目零既有安装，默认勾选与条数判定不受他场景盘上状态影响。
+/// toast 场景专用技能名：全新条目零既有安装，判定不受他场景盘上状态影响。
 const TOAST_SKILL: &str = "toast-skill";
+
+/// 备份场景专用技能名：全量跑里 toast 条目已被前序场景装到用户级，复用会使默认勾选为空、无 toast。
+const BACKUP_SKILL: &str = "backup-skill";
+
+fn backup_skill_files() -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    files.insert(
+        std::path::PathBuf::from("SKILL.md"),
+        format!("---\nname: {BACKUP_SKILL}\ndescription: 备份走查技能\n---\n\n正文。\n")
+            .into_bytes(),
+    );
+    files
+}
 
 fn toast_skill_files() -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
     let mut files = std::collections::BTreeMap::new();
@@ -890,15 +975,28 @@ fn toast_skill_files() -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>
     files
 }
 
-/// 经生产写径预置自定义技能正本（capabilities::create_skill + save_skill）。
+/// 经生产写径预置自定义技能正本；批内幂等（b16970a 判例）：已存在即跳过创建。
+fn ensure_skill_canonical(
+    home: &Path,
+    name: &str,
+    files: &std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>,
+) {
+    let dir = home.join("capabilities").join("skills").join(name);
+    if !dir.exists() {
+        capabilities::create_skill(home, name).expect("创建技能正本");
+    }
+    capabilities::save_skill(home, name, files).expect("写入技能正本");
+}
+
 fn preset_toast_skill() -> Step {
     Step::Act {
         describe: "预置 toast 场景技能正本",
         action: Box::new(|_, _, _| {
-            let home = catalog::forge_home();
-            capabilities::create_skill(&home, TOAST_SKILL).expect("创建技能正本");
-            capabilities::save_skill(&home, TOAST_SKILL, &toast_skill_files())
-                .expect("写入技能正本");
+            ensure_skill_canonical(
+                &catalog::forge_home(),
+                TOAST_SKILL,
+                &toast_skill_files(),
+            );
         }),
     }
 }
@@ -961,7 +1059,7 @@ fn backup_reinstall_steps() -> Vec<Step> {
     vec![
         click(
             "详情头安装按钮（重装）",
-            id(leak_button_id("skill-install-", TOAST_SKILL)),
+            id(leak_button_id("skill-install-", BACKUP_SKILL)),
         ),
         settle_dialog_stable("重装对话框入场收敛", "skill-install-confirm"),
         expect_pick_target(
@@ -1008,8 +1106,8 @@ fn backup_reinstall_steps() -> Vec<Step> {
                 let found = std::fs::read_dir(&backup)
                     .expect("备份目录应在场")
                     .filter_map(Result::ok)
-                    .any(|batch| batch.path().join("skills").join(TOAST_SKILL).is_dir());
-                assert!(found, "备份应含被替换版本 skills/{TOAST_SKILL}");
+                    .any(|batch| batch.path().join("skills").join(BACKUP_SKILL).is_dir());
+                assert!(found, "备份应含被替换版本 skills/{BACKUP_SKILL}");
             }),
         },
     ]
@@ -1020,13 +1118,14 @@ fn backup_reinstall_steps() -> Vec<Step> {
 fn install_backup_scenario() -> Scenario {
     let mut steps = vec![
         Step::Act {
-            describe: "预置徽标夹具项目与 toast 场景技能正本",
+            describe: "预置徽标夹具项目与备份场景技能正本",
             action: Box::new(|_, _, _| {
                 seed_badge_project();
-                let home = catalog::forge_home();
-                capabilities::create_skill(&home, TOAST_SKILL).expect("创建技能正本");
-                capabilities::save_skill(&home, TOAST_SKILL, &toast_skill_files())
-                    .expect("写入技能正本");
+                ensure_skill_canonical(
+                    &catalog::forge_home(),
+                    BACKUP_SKILL,
+                    &backup_skill_files(),
+                );
             }),
         },
         reload_studio(),
@@ -1047,8 +1146,8 @@ fn install_backup_scenario() -> Scenario {
     steps.extend(super::support::click_sidebar(PageId::Skills));
     steps.extend([
         settle_stable("技能页挂载收敛", "skill-list"),
-        select_skill(TOAST_SKILL),
-        click("详情头安装按钮", id(leak_button_id("skill-install-", TOAST_SKILL))),
+        select_skill(BACKUP_SKILL),
+        click("详情头安装按钮", id(leak_button_id("skill-install-", BACKUP_SKILL))),
         settle_dialog_stable("对话框入场收敛", "skill-install-confirm"),
         click("落点单选切到项目级", id("scope-choice-project")),
         expect_pick_target(
@@ -1072,19 +1171,34 @@ fn install_backup_scenario() -> Scenario {
             describe: "更新正本内容（重装触发冲突换位备份的前提）",
             action: Box::new(|_, _, _| {
                 let home = catalog::forge_home();
-                let mut files = toast_skill_files();
+                let mut files = backup_skill_files();
                 files.insert(
                     std::path::PathBuf::from("SKILL.md"),
                     format!(
-                        "---\nname: {TOAST_SKILL}\ndescription: toast 走查技能\n---\n\n更新后的正文。\n"
+                        "---\nname: {BACKUP_SKILL}\ndescription: 备份走查技能\n---\n\n更新后的正文。\n"
                     )
                     .into_bytes(),
                 );
-                capabilities::save_skill(&home, TOAST_SKILL, &files)
+                capabilities::save_skill(&home, BACKUP_SKILL, &files)
                     .expect("更新技能正本");
             }),
         },
     ]);
+    // 首次安装 toast（5 秒自动隐藏）会遮住详情头安装按钮：清场后再开重装对话框。
+    steps.push(Step::Act {
+        describe: "首次安装 toast 清场（读注册表计数后清场）",
+        action: Box::new(|_, window, cx| {
+            use gpui_kit::component::WindowExt as _;
+            assert!(
+                window.notifications(cx).len() == catalog::agent_display_names().len(),
+                "首次项目级安装 toast 应仍注册在通知列表"
+            );
+            window.clear_notifications(cx);
+        }),
+    });
+    steps.push(settle_when("toast 清场后不在场", |_, window, _| {
+        super::support::visible_toasts(window).is_empty()
+    }));
     steps.extend(backup_reinstall_steps());
     steps.extend([Step::Snapshot("skills-install-backup-toast")]);
     scenario("skills-install-backup-toast", steps)
@@ -1158,7 +1272,7 @@ fn feedback_skill_files(name: &str) -> std::collections::BTreeMap<std::path::Pat
     files
 }
 
-/// 反馈场景只播种项目行（不装徽标夹具 Agent）：保证徽标 tag 信号唯一。
+
 pub(super) fn feedback_project_steps(page: PageId) -> Vec<Step> {
     let mut steps = vec![
         Step::Act {
@@ -1188,10 +1302,11 @@ fn preset_feedback_skill() -> Step {
     Step::Act {
         describe: "预置反馈场景技能正本",
         action: Box::new(|_, _, _| {
-            let home = catalog::forge_home();
-            capabilities::create_skill(&home, FEEDBACK_SKILL).expect("创建技能正本");
-            capabilities::save_skill(&home, FEEDBACK_SKILL, &feedback_skill_files(FEEDBACK_SKILL))
-                .expect("写入技能正本");
+            ensure_skill_canonical(
+                &catalog::forge_home(),
+                FEEDBACK_SKILL,
+                &feedback_skill_files(FEEDBACK_SKILL),
+            );
         }),
     }
 }
@@ -1201,10 +1316,11 @@ fn feedback_skill_two_level_act() -> Step {
     Step::Act {
         describe: "预置两级都装并禁用的夹具技能（先用户级后项目级，经生产写径）",
         action: Box::new(|_, _, _| {
-            let home = catalog::forge_home();
-            capabilities::create_skill(&home, FEEDBACK_SKILL).expect("创建技能正本");
-            capabilities::save_skill(&home, FEEDBACK_SKILL, &feedback_skill_files(FEEDBACK_SKILL))
-                .expect("写入技能正本");
+            ensure_skill_canonical(
+                &catalog::forge_home(),
+                FEEDBACK_SKILL,
+                &feedback_skill_files(FEEDBACK_SKILL),
+            );
             install_custom_fixture(CapabilityKind::Skill, FEEDBACK_SKILL, Scope::User);
             install_custom_fixture(CapabilityKind::Skill, FEEDBACK_SKILL, Scope::Project);
             disable_custom_fixture(CapabilityKind::Skill, FEEDBACK_SKILL);

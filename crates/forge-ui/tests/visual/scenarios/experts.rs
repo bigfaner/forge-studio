@@ -11,6 +11,8 @@ use super::support::{
     settle_toasts_placed,
 };
 
+use std::path::Path;
+
 use forge_agents::Scope;
 use forge_agents::capabilities::{self, CapabilityKind};
 use forge_ui::Studio;
@@ -135,55 +137,81 @@ fn experts_write_scenarios() -> Vec<Scenario> {
     vec![install_dialog, builtin_readonly, lifecycle]
 }
 
-fn experts_custom_lifecycle_scenario() -> Scenario {
-    scenario(
-        "experts-custom-lifecycle",
-        vec![
-            click("新建专家按钮", id("expert-new")),
-            click("新建专家名称输入框", id("expert-edit-name")),
-            Step::Keystrokes { text: "e2eexpert" },
-            click("保存按钮", id("expert-save")),
-            settle_when("保存 toast 出现", |_, window, _| {
-                window.try_find(ElementId::from("notification")).is_some()
-            }),
-            Step::Snapshot("custom-created-toast"),
-            select_expert("e2eexpert"),
-            click("自定义专家启用开关", id("expert-toggle-e2eexpert")),
-            settle_when("启用 toast 出现", |_, window, _| {
-                window.try_find(ElementId::from("notification")).is_some()
-            }),
-            Step::Snapshot("custom-toggle-toast"),
-            select_expert("e2eexpert"),
-            click("自定义专家编辑按钮", id("expert-edit-e2eexpert")),
-            Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
-                let state = experts_state(studio, cx);
-                assert!(
-                    state
-                        .edit
+/// 勾选回流收敛三步：记录勾选前选中集 → 点选 → 选中集相对勾选前变化
+/// （条件读真实选中状态，非恒真）。
+fn toggle_pick_steps(button_id: &'static str) -> Vec<Step> {
+    let before = std::rc::Rc::new(std::cell::RefCell::new(Vec::<usize>::new()));
+    vec![
+        Step::Act {
+            describe: "记录勾选前选中集",
+            action: {
+                let before = std::rc::Rc::clone(&before);
+                Box::new(move |studio, _, cx| {
+                    let picked = experts_state(studio.read(cx), cx)
+                        .install_pick
                         .as_ref()
-                        .is_some_and(|draft| draft.name == "e2eexpert"),
-                    "编辑按钮应进入源文编辑态"
-                );
-            })),
-            Step::Snapshot("custom-edit"),
-            click("取消编辑", id("expert-cancel")),
-            click("自定义专家安装按钮", id("expert-install-e2eexpert")),
-            Step::Snapshot("custom-install-dialog"),
-            click("勾选首个 Agent", id("expert-install-opt-0")),
-            click("确认安装", id("expert-install-confirm")),
-            settle_when("安装结果 toast", |_, window, _| {
-                window.try_find(ElementId::from("notification")).is_some()
-            }),
-            Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
-                let state = experts_state(studio, cx);
-                assert!(
-                    !state.busy && state.install_pick.is_none(),
-                    "确认安装后对话框关闭且写径收敛"
-                );
-            })),
-            Step::Snapshot("custom-install-toast"),
-        ],
-    )
+                        .map_or_else(Vec::new, |pick| {
+                            pick.selected.iter().copied().collect::<Vec<_>>()
+                        });
+                    *before.borrow_mut() = picked;
+                })
+            },
+        },
+        click("勾选首个 Agent", id(button_id)),
+        settle_when("勾选回流收敛（选中集相对勾选前变化）", move |studio, _, cx| {
+            experts_state(studio, cx)
+                .install_pick
+                .as_ref()
+                .map(|pick| pick.selected.iter().copied().collect::<Vec<_>>())
+                != Some(before.borrow().clone())
+        }),
+    ]
+}
+
+fn experts_custom_lifecycle_scenario() -> Scenario {
+    let mut lifecycle_steps = vec![
+        click("新建专家按钮", id("expert-new")),
+        click("新建专家名称输入框", id("expert-edit-name")),
+        Step::Keystrokes { text: "e2eexpert" },
+        click("保存按钮", id("expert-save")),
+        settle_when("保存 toast 出现", |_, window, _| {
+            window.try_find(ElementId::from("notification")).is_some()
+        }),
+        Step::Snapshot("custom-created-toast"),
+        select_expert("e2eexpert"),
+        click("自定义专家启用开关", id("expert-toggle-e2eexpert")),
+        settle_when("启用 toast 出现", |_, window, _| {
+            window.try_find(ElementId::from("notification")).is_some()
+        }),
+        Step::Snapshot("custom-toggle-toast"),
+        select_expert("e2eexpert"),
+        click("自定义专家编辑按钮", id("expert-edit-e2eexpert")),
+        Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
+            let state = experts_state(studio, cx);
+            assert!(
+                state
+                    .edit
+                    .as_ref()
+                    .is_some_and(|draft| draft.name == "e2eexpert"),
+                "编辑按钮应进入源文编辑态"
+            );
+        })),
+        Step::Snapshot("custom-edit"),
+        click("取消编辑", id("expert-cancel")),
+        click("自定义专家安装按钮", id("expert-install-e2eexpert")),
+        settle_stable("安装对话框入场收敛（确认键在场且稳定）", "expert-install-confirm"),
+        Step::Snapshot("custom-install-dialog"),
+    ];
+    lifecycle_steps.extend(toggle_pick_steps("expert-install-opt-0"));
+    lifecycle_steps.extend([
+        click("确认安装", id("expert-install-confirm")),
+        settle_when("安装写径回流（busy 清且对话框关闭）", |studio, _, cx| {
+            let state = experts_state(studio, cx);
+            !state.busy && state.install_pick.is_none()
+        }),
+        Step::Snapshot("custom-install-toast"),
+    ]);
+    scenario("experts-custom-lifecycle", lifecycle_steps)
 }
 
 /// 专家页两级徽标场景（test-strategy §2 Goal 3）：生效视图徽标取项目级那份，
@@ -262,7 +290,19 @@ fn install_scope_choice_scenario() -> Scenario {
 const FEEDBACK_EXPERT: &str = "feedbackexpert";
 
 /// 经生产写径预置自定义专家正本（create_expert + save_expert，源文取内置专家
-/// 正本改名，保证逐 Agent 渲染校验可过）。
+/// 正本改名，保证逐 Agent 渲染校验可过）。批内幂等（b16970a 判例）：正本已存在
+/// 即跳过创建，源文仍经 save_expert 覆写对齐。
+fn preset_expert_canonical(home: &Path, name: &str, source: &str) {
+    let file = home
+        .join("capabilities")
+        .join("experts")
+        .join(format!("{name}.md"));
+    if !file.exists() {
+        capabilities::create_expert(home, name).expect("创建专家正本");
+    }
+    capabilities::save_expert(home, name, source).expect("写入专家正本");
+}
+
 fn preset_feedback_expert() -> Step {
     Step::Act {
         describe: "预置反馈场景专家正本",
@@ -270,8 +310,7 @@ fn preset_feedback_expert() -> Step {
             let home = catalog::forge_home();
             let source =
                 catalog::with_frontmatter_name(expert_catalog_source("architect"), FEEDBACK_EXPERT);
-            capabilities::create_expert(&home, FEEDBACK_EXPERT).expect("创建专家正本");
-            capabilities::save_expert(&home, FEEDBACK_EXPERT, &source).expect("写入专家正本");
+            preset_expert_canonical(&home, FEEDBACK_EXPERT, &source);
         }),
     }
 }
@@ -550,8 +589,7 @@ fn preset_toast_expert() -> Step {
             let home = catalog::forge_home();
             let source =
                 catalog::with_frontmatter_name(expert_catalog_source("architect"), TOAST_EXPERT);
-            capabilities::create_expert(&home, TOAST_EXPERT).expect("创建专家正本");
-            capabilities::save_expert(&home, TOAST_EXPERT, &source).expect("写入专家正本");
+            preset_expert_canonical(&home, TOAST_EXPERT, &source);
         }),
     }
 }

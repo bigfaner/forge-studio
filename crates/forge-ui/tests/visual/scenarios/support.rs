@@ -564,6 +564,32 @@ pub(super) fn select_open(
     ]
 }
 
+/// 弹层打开收敛：行渲染在触发器正下方且横向重叠，排除其他页面列表行的假满足。
+pub(super) fn popup_rows_below_trigger(trigger_id: &'static str) -> impl Fn(&Window) -> bool {
+    move |window: &Window| {
+        let Some(trigger) = window.try_find(ElementId::from(trigger_id)) else {
+            return false;
+        };
+        let bounds = trigger.bounds();
+        let (top, left, right) = (bounds.bottom(), bounds.left(), bounds.right());
+        gpui_kit::base::test_support::snapshots(window)
+            .into_iter()
+            .any(|snapshot| {
+                snapshot.visible()
+                    && snapshot
+                        .role()
+                        .is_some_and(|role| format!("{role:?}") == "ListItem")
+                    && {
+                        let row = snapshot.bounds();
+                        row.top() >= top - px(8.)
+                            && row.top() <= top + px(64.)
+                            && row.right() > left
+                            && row.left() < right
+                    }
+            })
+    }
+}
+
 pub(super) fn select_type(
     query: &'static str,
     describe: &'static str,
@@ -582,6 +608,79 @@ pub(super) fn select_pick(
     vec![
         Step::Keystrokes { text: "down" },
         Step::Keystrokes { text: "enter" },
+        settle_when(describe, move |studio, _, cx| settled(studio, cx)),
+    ]
+}
+
+pub(super) fn select_pick_other(
+    exclude_label_contains: &'static str,
+    describe: &'static str,
+    settled: impl Fn(&Studio, &App) -> bool + 'static,
+) -> Vec<Step> {
+    vec![
+        Step::Act {
+            describe: "在弹层渲染行中锚定非当前项目并点击",
+            action: Box::new(move |_, window, cx| {
+                let rendered_rows = |window: &Window| {
+                    gpui_kit::base::test_support::snapshots(window)
+                        .into_iter()
+                        .filter(|snapshot| {
+                            snapshot.visible()
+                                && snapshot
+                                    .role()
+                                    .is_some_and(|role| format!("{role:?}") == "ListItem")
+                        })
+                        .map(|snapshot| {
+                            (
+                                snapshot.label().unwrap_or_default().to_owned(),
+                                snapshot.bounds(),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                };
+                for _ in 0..5 {
+                    let rows = rendered_rows(window);
+                    if let Some((_, bounds)) = rows
+                        .iter()
+                        .find(|(label, _)| !label.contains(exclude_label_contains))
+                    {
+                        click_at(window, &Anchor::At(bounds.center()), cx);
+                        return;
+                    }
+                    let Some((_, first)) = rows.first() else {
+                        break;
+                    };
+                    // 目标行未渲染：指针落到弹层行上（滚轮按悬停位置路由），滚一屏再找
+
+                    window.dispatch_event(
+                        MouseMoveEvent {
+                            position: first.center(),
+                            modifiers: Modifiers::default(),
+                            pressed_button: None,
+                        }
+                        .to_platform_input(),
+                        cx,
+                    );
+                    window.dispatch_event(
+                        ScrollEvent {
+                            position: first.center(),
+                            delta: ScrollDelta::Pixels(point(px(0.), px(240.))),
+                            ..Default::default()
+                        }
+                        .to_platform_input(),
+                        cx,
+                    );
+                    crate::harness::frame(window, cx);
+                }
+                panic!(
+                    "{describe}: 弹层渲染行无非当前项目可选，最终渲染行 {:?}",
+                    rendered_rows(window)
+                        .iter()
+                        .map(|(label, _)| label.as_str())
+                        .collect::<Vec<_>>()
+                );
+            }),
+        },
         settle_when(describe, move |studio, _, cx| settled(studio, cx)),
     ]
 }
