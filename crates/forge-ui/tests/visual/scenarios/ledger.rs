@@ -371,11 +371,6 @@ fn baseline_value_index() -> usize {
     TOOLTIP_VALUE_INDEX.get()
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "网格步进与采样点数由像素尺寸折算，截断只影响采样密度不影响判据"
-)]
 fn frame_checksum(window: &gpui_kit::Window) -> u64 {
     let image = window.render_to_image().expect("取证渲染失败");
     let mut checksum = 0u64;

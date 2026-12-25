@@ -555,6 +555,47 @@ fn card_layout_model() -> WireModel {
     }
 }
 
+fn assert_wire_card_two_row_layout(window: &mut Window) {
+    let eid = |key: &str| ElementId::from(SharedString::from(key.to_owned()));
+    // 任务卡首行 标题 … 状态胶囊（胶囊右贴行尾）。
+    let title = window.find(eid("node-task-1-title")).bounds();
+    let pill = window
+        .try_find(eid("tag-已完成"))
+        .map(|element| element.bounds())
+        .expect("任务卡状态胶囊应在场");
+    assert_same_row(title, pill, "任务卡标题与状态胶囊");
+    assert!(
+        pill.origin.x >= title.origin.x,
+        "状态胶囊应在标题右方"
+    );
+    // 次行 local_id + 可读元信息，在标题行之下。
+    let lid = window.find(eid("node-task-1-lid")).bounds();
+    let meta = window.find(eid("node-task-1-meta")).bounds();
+    assert_same_row(lid, meta, "任务卡 local_id 与元信息");
+    assert!(
+        lid.origin.y >= title.origin.y + title.size.height,
+        "次行应在标题行之下"
+    );
+    // DAG 卡同版式：标题行 + 次行。
+    let dag_title = window.find(eid("node-2-title")).bounds();
+    let dag_lid = window.find(eid("node-2-lid")).bounds();
+    assert!(
+        dag_lid.origin.y >= dag_title.origin.y + dag_title.size.height,
+        "DAG 卡次行应在标题行之下"
+    );
+    // AC 卡：无证据行元素；正文两行省略（高度 ≤ 两行）。
+    assert!(
+        window.try_find(eid("node-ac-3-ev")).is_none(),
+        "AC 卡不应再渲染证据行（无「暂无证据」）"
+    );
+    let text = window.find(eid("node-ac-3-text")).bounds();
+    crate::harness::probe!(
+        text.size.height <= px(40.),
+        "AC 卡正文应两行省略（高度 ≤ 两行），实测 {:?}",
+        text.size
+    );
+}
+
 fn wire_card_layout_scenario() -> crate::harness::Scenario {
     let done = Rc::new(RefCell::new(false));
     let run_layout = {
@@ -566,48 +607,9 @@ fn wire_card_layout_scenario() -> crate::harness::Scenario {
                 cx.spawn(async move |cx| {
                     let window = open_wire_window(card_layout_model(), cx).await;
                     window.park_pointer(cx);
-                    let eid = |key: &str| ElementId::from(SharedString::from(key.to_owned()));
                     window
                         .handle
-                        .update(cx, |_, window, _| {
-                            // 任务卡首行 标题 … 状态胶囊（胶囊右贴行尾）。
-                            let title = window.find(eid("node-task-1-title")).bounds();
-                            let pill = window
-                                .try_find(eid("tag-已完成"))
-                                .map(|element| element.bounds())
-                                .expect("任务卡状态胶囊应在场");
-                            assert_same_row(title, pill, "任务卡标题与状态胶囊");
-                            assert!(
-                                pill.origin.x >= title.origin.x,
-                                "状态胶囊应在标题右方"
-                            );
-                            // 次行 local_id + 可读元信息，在标题行之下。
-                            let lid = window.find(eid("node-task-1-lid")).bounds();
-                            let meta = window.find(eid("node-task-1-meta")).bounds();
-                            assert_same_row(lid, meta, "任务卡 local_id 与元信息");
-                            assert!(
-                                lid.origin.y >= title.origin.y + title.size.height,
-                                "次行应在标题行之下"
-                            );
-                            // DAG 卡同版式：标题行 + 次行。
-                            let dag_title = window.find(eid("node-2-title")).bounds();
-                            let dag_lid = window.find(eid("node-2-lid")).bounds();
-                            assert!(
-                                dag_lid.origin.y >= dag_title.origin.y + dag_title.size.height,
-                                "DAG 卡次行应在标题行之下"
-                            );
-                            // AC 卡：无证据行元素；正文两行省略（高度 ≤ 两行）。
-                            assert!(
-                                window.try_find(eid("node-ac-3-ev")).is_none(),
-                                "AC 卡不应再渲染证据行（无「暂无证据」）"
-                            );
-                            let text = window.find(eid("node-ac-3-text")).bounds();
-                            crate::harness::probe!(
-                                text.size.height <= px(40.),
-                                "AC 卡正文应两行省略（高度 ≤ 两行），实测 {:?}",
-                                text.size
-                            );
-                        })
+                        .update(cx, |_, window, _| assert_wire_card_two_row_layout(window))
                         .expect("节点卡版式断言失败");
                     window
                         .snap(cx, "wire-card-layout", "wire-card-layout-two-row");
