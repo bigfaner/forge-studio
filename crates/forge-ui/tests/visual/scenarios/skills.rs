@@ -20,6 +20,13 @@ use super::support::{
     select_open,
     select_pick,
     select_row_visible,
+    settle_toasts,
+    settle_toasts_placed,
+    settle_dialog_stable,
+    hover_toast_stack,
+    expect_toast_count,
+    expect_toasts_disjoint,
+    expect_no_report_line,
 };
 
 
@@ -41,8 +48,8 @@ use gpui_kit::{
 };
 
 use crate::harness::{
-    Anchor, HEADER_BACKGROUND, Rgb, Scenario, Step, VIEW_HEADER_PROBE, expect_pixel,
-    id, segment, settle_stable, settle_when,
+    Anchor, HEADER_BACKGROUND, Rgb, Scenario, Step, VIEW_HEADER_PROBE, click as click_at,
+    expect_pixel, id, segment, settle_stable, settle_when,
 };
 const STATUS_TAG_CORNER_BACKGROUND: Rgb = (0xf6, 0xf7, 0xf9);
 
@@ -872,6 +879,207 @@ fn install_no_project_scenario(first_install_id: &'static str) -> Scenario {
     scenario("skills-install-dialog-no-project", steps)
 }
 
+// ===== toast 结果通知与页内报告行移除走查（ui-usage §5，test-strategy §2 Goal 6）=====
+
+/// toast 场景专用技能名：全新条目零既有安装，默认勾选与条数判定不受他场景盘上状态影响。
+const TOAST_SKILL: &str = "toast-skill";
+
+fn toast_skill_files() -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    files.insert(
+        std::path::PathBuf::from("SKILL.md"),
+        format!("---\nname: {TOAST_SKILL}\ndescription: toast 走查技能\n---\n\n正文。\n").into_bytes(),
+    );
+    files
+}
+
+/// 经生产写径预置自定义技能正本（capabilities::create_skill + save_skill）。
+fn preset_toast_skill() -> Step {
+    Step::Act {
+        describe: "预置 toast 场景技能正本",
+        action: Box::new(|_, _, _| {
+            let home = catalog::forge_home();
+            forge_agents::capabilities::create_skill(&home, TOAST_SKILL).expect("创建技能正本");
+            forge_agents::capabilities::save_skill(&home, TOAST_SKILL, &toast_skill_files())
+                .expect("写入技能正本");
+        }),
+    }
+}
+
+fn backup_skill_dir() -> std::path::PathBuf {
+    catalog::forge_home()
+        .join("project")
+        .join(".forge")
+        .join("backup")
+        .join("claude")
+}
+
+/// 技能页安装成功：逐 Agent 一条 toast、条数恰等于 Agent 数、堆叠互不遮挡、
+/// 无页内报告行。逐字文案由同帧截图目视取证（Notification.message 无观察缝）。
+fn install_toast_scenario() -> Scenario {
+    let agent_count = catalog::agent_display_names().len();
+    let mut steps = vec![preset_toast_skill()];
+    steps.extend(super::support::click_sidebar(PageId::Skills));
+    steps.extend([
+        settle_stable("技能页挂载收敛", "skill-list"),
+        select_skill(TOAST_SKILL),
+        settle_when("目标技能选中收敛", |studio, _, cx| {
+            skills_state(studio, cx).selected.as_deref() == Some(TOAST_SKILL)
+        }),
+        click("详情头安装按钮", id(leak_button_id("skill-install-", TOAST_SKILL))),
+        settle_when("安装对话框打开", |studio, _, cx| {
+            skills_state(studio, cx).install_pick.is_some()
+        }),
+        settle_dialog_stable("对话框入场收敛", "skill-install-confirm"),
+        expect_pick_scope("生效视图未装默认落点用户级", Scope::User),
+        Step::ExpectState(Box::new(move |studio: &Studio, _: &Window, cx: &App| {
+            let pick = skills_state(studio, cx)
+                .install_pick
+                .clone()
+                .expect("对话框应已打开");
+            assert_eq!(
+                pick.selected.len(),
+                agent_count,
+                "全新条目默认应勾选全部 {agent_count} 个 Agent"
+            );
+        })),
+        click("确认安装", id("skill-install-confirm")),
+        settle_toasts("逐 Agent toast 到场", agent_count),
+        expect_toast_count("一次安装每 Agent 恰一条 toast", agent_count),
+        settle_toasts_placed("toast 堆叠入场收敛"),
+        hover_toast_stack("悬停展开 toast 栈"),
+        settle_toasts_placed("toast 栈展开收敛"),
+        expect_toasts_disjoint("多条 toast 堆叠"),
+        expect_no_report_line("skill-report", "技能页安装后"),
+        Step::Snapshot("skills-install-toast-stacked"),
+    ]);
+    scenario("skills-install-toast-stacked", steps)
+}
+
+/// 重装段：勾选收敛到单 Agent、确认重装并核对内核备份目录。
+fn backup_reinstall_steps() -> Vec<Step> {
+    vec![
+        click(
+            "详情头安装按钮（重装）",
+            id(leak_button_id("skill-install-", TOAST_SKILL)),
+        ),
+        settle_dialog_stable("重装对话框入场收敛", "skill-install-confirm"),
+        expect_pick_target("已装条目重装默认落点项目级", Scope::Project, Some(BADGE_PROJ_KEY)),
+        Step::Act {
+            describe: "勾选收敛到仅 Claude Code（默认勾选随 Stale 态变化，逐项对齐）",
+            action: Box::new(|studio, window, cx| {
+                for (ix, _) in catalog::agent_display_names().iter().enumerate() {
+                    let picked = skills_state(studio.read(cx), cx)
+                        .install_pick
+                        .clone()
+                        .expect("对话框应已打开")
+                        .selected;
+                    if picked.contains(&ix) != (ix == 0) {
+                        click_at(
+                            window,
+                            &Anchor::By(ElementId::Name(SharedString::from(format!(
+                                "skill-install-opt-{ix}"
+                            )))),
+                            cx,
+                        );
+                    }
+                }
+            }),
+        },
+        Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
+            let pick = skills_state(studio, cx)
+                .install_pick
+                .clone()
+                .expect("对话框应已打开");
+            assert_eq!(pick.selected.len(), 1, "重装应只勾选被点选的 Agent");
+        })),
+        click("确认重装", id("skill-install-confirm")),
+        settle_when("重装写径回流（busy 清）", |studio, _, cx| {
+            !skills_state(studio, cx).busy
+        }),
+        Step::Act {
+            describe: "重装产生内核备份（.forge/backup/claude 下含被替换技能）",
+            action: Box::new(|_, _, _| {
+                let backup = backup_skill_dir();
+                let found = std::fs::read_dir(&backup)
+                    .expect("备份目录应在场")
+                    .filter_map(Result::ok)
+                    .any(|batch| batch.path().join("skills").join(TOAST_SKILL).is_dir());
+                assert!(found, "备份应含被替换版本 skills/{TOAST_SKILL}");
+            }),
+        },
+    ]
+}
+
+/// 项目级安装触发内核备份：重装同一落点产生冲突换位，toast 在场且真实临时根
+/// 的 .forge/backup 出现被替换版本；首次安装不得产生备份。
+fn install_backup_scenario() -> Scenario {
+    let mut steps = vec![
+        Step::Act {
+            describe: "预置徽标夹具项目与 toast 场景技能正本",
+            action: Box::new(|_, _, _| {
+                seed_badge_project();
+                let home = catalog::forge_home();
+                forge_agents::capabilities::create_skill(&home, TOAST_SKILL).expect("创建技能正本");
+                forge_agents::capabilities::save_skill(&home, TOAST_SKILL, &toast_skill_files())
+                    .expect("写入技能正本");
+            }),
+        },
+        reload_studio(),
+        settle_when("项目清单收敛（含徽标夹具项目）", |studio, _, _| {
+            studio
+                .projects()
+                .iter()
+                .any(|row| row.key == BADGE_PROJ_KEY)
+        }),
+    ];
+    steps.extend(select_project_steps("proj-row-walk-badge-scope", BADGE_PROJ_KEY));
+    steps.extend(super::support::click_sidebar(PageId::Skills));
+    steps.extend([
+        settle_stable("技能页挂载收敛", "skill-list"),
+        select_skill(TOAST_SKILL),
+        click("详情头安装按钮", id(leak_button_id("skill-install-", TOAST_SKILL))),
+        settle_dialog_stable("对话框入场收敛", "skill-install-confirm"),
+        click("落点单选切到项目级", id("scope-choice-project")),
+        expect_pick_target(
+            "项目级落点默认当前项目",
+            Scope::Project,
+            Some(BADGE_PROJ_KEY),
+        ),
+        click("确认安装", id("skill-install-confirm")),
+        settle_toasts("首次项目级安装 toast 到场", 1),
+        Step::Act {
+            describe: "首次安装不产生备份（backup 目录缺席）",
+            action: Box::new(|_, _, _| {
+                assert!(
+                    !backup_skill_dir().exists(),
+                    "首次安装不应产生备份目录：{:?}",
+                    backup_skill_dir()
+                );
+            }),
+        },
+        Step::Act {
+            describe: "更新正本内容（重装触发冲突换位备份的前提）",
+            action: Box::new(|_, _, _| {
+                let home = catalog::forge_home();
+                let mut files = toast_skill_files();
+                files.insert(
+                    std::path::PathBuf::from("SKILL.md"),
+                    format!(
+                        "---\nname: {TOAST_SKILL}\ndescription: toast 走查技能\n---\n\n更新后的正文。\n"
+                    )
+                    .into_bytes(),
+                );
+                forge_agents::capabilities::save_skill(&home, TOAST_SKILL, &files)
+                    .expect("更新技能正本");
+            }),
+        },
+    ]);
+    steps.extend(backup_reinstall_steps());
+    steps.extend([Step::Snapshot("skills-install-backup-toast")]);
+    scenario("skills-install-backup-toast", steps)
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     let codex_ix = catalog::agent_display_names()
         .iter()
@@ -888,5 +1096,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
     all.push(install_effective_user_badge_scenario());
     all.push(install_user_view_scenario(first_install_id));
     all.push(install_no_project_scenario(first_install_id));
+    all.push(install_toast_scenario());
+    all.push(install_backup_scenario());
     all
 }

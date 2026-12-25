@@ -10,6 +10,13 @@ use super::support::{
     scenarios_on,
     click, 
     select_agent,
+    expert_catalog_source,
+    settle_toasts,
+    settle_toasts_placed,
+    hover_toast_stack,
+    expect_toast_count,
+    expect_toasts_disjoint,
+    expect_no_report_line,
 };
 
 
@@ -257,6 +264,61 @@ fn install_scope_choice_scenario() -> Scenario {
     scenario("experts-install-scope-choice", steps)
 }
 
+// ===== 专家页安装成功 toast 与页内报告行移除走查（ui-usage §5，Goal 6）=====
+
+/// toast 场景专用专家名：全新条目零既有安装，默认勾选与条数判定不受他场景盘上状态影响。
+const TOAST_EXPERT: &str = "toastexpert";
+
+/// 经生产写径预置自定义专家正本（capabilities::create_expert + save_expert），
+/// 源文取内置专家正本改名，保证逐 Agent 渲染校验可过。
+fn preset_toast_expert() -> Step {
+    Step::Act {
+        describe: "预置 toast 场景专家正本",
+        action: Box::new(|_, _, _| {
+            let home = catalog::forge_home();
+            let source =
+                catalog::with_frontmatter_name(expert_catalog_source("architect"), TOAST_EXPERT);
+            forge_agents::capabilities::create_expert(&home, TOAST_EXPERT).expect("创建专家正本");
+            forge_agents::capabilities::save_expert(&home, TOAST_EXPERT, &source)
+                .expect("写入专家正本");
+        }),
+    }
+}
+
+fn leak_expert_install_id(name: &str) -> &'static str {
+    Box::leak(format!("expert-install-{name}").into_boxed_str())
+}
+
+/// 专家页安装成功：逐 Agent 一条 toast、条数恰等于 Agent 数、堆叠互不遮挡、
+/// 无页内报告行。逐字文案由同帧截图目视取证（Notification.message 无观察缝）。
+fn install_toast_scenario() -> Scenario {
+    let agent_count = catalog::agent_display_names().len();
+    let mut steps = vec![preset_toast_expert()];
+    steps.extend(super::support::click_sidebar(PageId::Experts));
+    steps.extend([
+        settle_stable("专家页挂载收敛", "expert-list"),
+        select_expert(TOAST_EXPERT),
+        settle_when("目标专家选中收敛", |studio, _, cx| {
+            experts_state(studio, cx).selected.as_deref() == Some(TOAST_EXPERT)
+        }),
+        click("详情头安装按钮", id(leak_expert_install_id(TOAST_EXPERT))),
+        settle_when("安装对话框打开", |studio, _, cx| {
+            experts_state(studio, cx).install_pick.is_some()
+        }),
+        settle_stable("对话框入场收敛", "expert-install-confirm"),
+        click("确认安装", id("expert-install-confirm")),
+        settle_toasts("逐 Agent toast 到场", agent_count),
+        expect_toast_count("一次安装每 Agent 恰一条 toast", agent_count),
+        settle_toasts_placed("toast 堆叠入场收敛"),
+        hover_toast_stack("悬停展开 toast 栈"),
+        settle_toasts_placed("toast 栈展开收敛"),
+        expect_toasts_disjoint("多条 toast 堆叠"),
+        expect_no_report_line("expert-report", "专家页安装后"),
+        Step::Snapshot("experts-install-toast-stacked"),
+    ]);
+    scenario("experts-install-toast-stacked", steps)
+}
+
 pub(super) fn scenarios() -> Vec<Scenario> {
     let mut scenarios = vec![
         scenario(
@@ -300,5 +362,6 @@ pub(super) fn scenarios() -> Vec<Scenario> {
     let mut all = scenarios_on(PageId::Experts, scenarios);
     all.push(badge_scope_scenario());
     all.push(install_scope_choice_scenario());
+    all.push(install_toast_scenario());
     all
 }

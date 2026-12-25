@@ -823,3 +823,125 @@ pub(super) fn expand_standalone_specs(spec_row: &'static str) -> Vec<Step> {
     ));
     steps
 }
+
+// ===== toast 观察面（ui-usage §5）：toast 文案无走查层观察缝，在场、条数与
+// bounds 走元素断言，逐字文案以同帧截图目视取证。
+
+pub(super) fn visible_toasts(window: &Window) -> Vec<gpui_kit::Bounds<Pixels>> {
+    window
+        .find_all(ElementId::from("notification"))
+        .into_iter()
+        .filter(gpui_kit::test::ElementSnapshot::visible)
+        .map(|el| el.bounds())
+        .collect()
+}
+
+pub(super) fn settle_toasts(describe: &'static str, at_least: usize) -> Step {
+    settle_when(describe, move |_, window, _| {
+        visible_toasts(window).len() >= at_least
+    })
+}
+
+/// toast 入场/堆叠动画收敛：可见 toast 的 bounds 连续两次采样不变后再做几何断言。
+pub(super) fn settle_toasts_placed(describe: &'static str) -> Step {
+    let last = std::cell::RefCell::new(None);
+    settle_when(describe, move |_, window, _| {
+        let bounds = visible_toasts(window);
+        let mut seen = last.borrow_mut();
+        let stable = *seen == Some(bounds.clone());
+        *seen = Some(bounds);
+        stable
+    })
+}
+
+/// 悬停展开 sonner 折叠栈：「堆叠互不遮挡」的几何断言在展开态上做。
+pub(super) fn hover_toast_stack(describe: &'static str) -> Step {
+    Step::Act {
+        describe,
+        action: Box::new(move |_, window, cx| {
+            let bounds = visible_toasts(window)
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| panic!("{describe}: toast 应在场"));
+            window.dispatch_event(
+                MouseMoveEvent {
+                    position: bounds.center(),
+                    modifiers: Modifiers::default(),
+                    pressed_button: None,
+                }
+                .to_platform_input(),
+                cx,
+            );
+        }),
+    }
+}
+
+pub(super) fn expect_toast_count(describe: &'static str, expected: usize) -> Step {
+    Step::ExpectState(Box::new(move |_: &Studio, window: &Window, _: &App| {
+        assert_eq!(
+            visible_toasts(window).len(),
+            expected,
+            "{describe}: 可见 toast 条数应为 {expected}"
+        );
+    }))
+}
+
+pub(super) fn expect_toasts_disjoint(describe: &'static str) -> Step {
+    Step::ExpectState(Box::new(move |_: &Studio, window: &Window, _: &App| {
+        let bounds = visible_toasts(window);
+        for (ix, a) in bounds.iter().enumerate() {
+            for b in bounds.iter().skip(ix + 1) {
+                let overlap_x = (a.origin.x + a.size.width).min(b.origin.x + b.size.width)
+                    - a.origin.x.max(b.origin.x);
+                let overlap_y = (a.origin.y + a.size.height).min(b.origin.y + b.size.height)
+                    - a.origin.y.max(b.origin.y);
+                assert!(
+                    overlap_x <= px(0.) || overlap_y <= px(0.),
+                    "{describe}: 第 {ix} 条与相邻 toast bounds 相交（{a:?} 与 {b:?}）"
+                );
+            }
+        }
+    }))
+}
+
+pub(super) fn click_toast(index: usize, describe: &'static str) -> Step {
+    Step::Act {
+        describe,
+        action: Box::new(move |_, window, cx| {
+            let bounds = visible_toasts(window)
+                .into_iter()
+                .nth(index)
+                .unwrap_or_else(|| panic!("{describe}: 第 {index} 条 toast 应在场"));
+            click_at(window, &Anchor::At(bounds.center()), cx);
+        }),
+    }
+}
+
+/// 弹窗入场收敛（find_last 口径）：前一实例退场动画期间同名 id 双实例并存，
+/// `find` 会歧义 panic，改取最后一个可见匹配判稳。
+pub(super) fn settle_dialog_stable(describe: &'static str, element: &'static str) -> Step {
+    let last = std::cell::RefCell::new(None);
+    settle_when(describe, move |_, window, _| {
+        let bounds = find_last(window, element);
+        let mut seen = last.borrow_mut();
+        let stable = bounds.is_some() && *seen == bounds;
+        *seen = bounds;
+        stable
+    })
+}
+pub(super) fn expect_no_report_line(report_id: &'static str, describe: &'static str) -> Step {
+    Step::ExpectState(Box::new(move |_: &Studio, window: &Window, _: &App| {
+        assert!(
+            window.try_find(ElementId::from(report_id)).is_none(),
+            "{describe}: 旧报告区 {report_id} 应已移除"
+        );
+        assert!(
+            window
+                .try_find(ElementId::from(SharedString::from(format!(
+                    "{report_id}-0"
+                ))))
+                .is_none(),
+            "{describe}: 旧报告行 {report_id}-0 应已移除"
+        );
+    }))
+}
