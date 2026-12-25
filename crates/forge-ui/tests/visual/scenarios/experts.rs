@@ -183,6 +183,10 @@ fn experts_custom_lifecycle_scenario() -> Scenario {
                 }),
             },
             select_expert("e2eexpert"),
+            // toast 退场动画期间其 occlude 命中盒仍盖住详情头按钮，
+            settle_when("toast 清空退净", |_, window, _| {
+                window.find_all(ElementId::from("notification")).is_empty()
+            }),
             click("自定义专家安装按钮", id("expert-install-e2eexpert")),
             Step::Snapshot("custom-install-dialog"),
             click("勾选首个 Agent", id("expert-install-opt-0")),
