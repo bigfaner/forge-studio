@@ -298,7 +298,7 @@ pub(crate) fn frame(window: &mut Window, cx: &mut App) {
     window.draw(cx).clear(cx);
 }
 
-fn dispatch<E: InputEvent>(window: &mut Window, event: E, cx: &mut App) {
+pub(crate) fn dispatch<E: InputEvent>(window: &mut Window, event: E, cx: &mut App) {
     window.dispatch_event(event.to_platform_input(), cx);
     frame(window, cx);
 }

@@ -238,7 +238,20 @@ fn experts_custom_lifecycle_scenario() -> Scenario {
         })),
         Step::Snapshot("custom-edit"),
         click("取消编辑", id("expert-cancel")),
-        click("自定义专家安装按钮", id("expert-install-e2eexpert")),
+        settle_when("编辑态退出收敛", |studio, _, cx| {
+            experts_state(studio, cx).edit.is_none()
+        }),
+        // 前段开关已把专家禁用，安装按钮按设计 disabled（detail.rs 安装禁用禁用条目）：
+        // 重启用后再开安装对话框（单击翻转写径，落盘收敛判成）。
+        settle_stable("行内开关入场收敛", "expert-toggle-e2eexpert"),
+        click("重新启用专家开关", id("expert-toggle-e2eexpert")),
+        settle_when("落盘状态收敛为启用", |_, _, _| catalog_expert("e2eexpert").enabled),
+        settle_stable("详情头安装按钮入场收敛", "expert-install-e2eexpert"),
+        super::support::click_until(
+            "打开安装对话框",
+            "expert-install-e2eexpert",
+            |studio, cx| experts_state(studio, cx).install_pick.is_some(),
+        ),
         settle_stable("安装对话框入场收敛（确认键在场且稳定）", "expert-install-confirm"),
         Step::Snapshot("custom-install-dialog"),
     ];

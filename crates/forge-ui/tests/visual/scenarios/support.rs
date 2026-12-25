@@ -397,34 +397,23 @@ pub(super) fn scroll_list(list_id: &'static str) -> Step {
     }
 }
 
-/// 滚动列表直到目标行元素整体进入列表视口再停（行内控件在折叠线下收不到点击，
-/// 见 tests/AGENTS.md「滚动容器内点击」；单轮定距滚动在全量批内条目增多后不够深）。
-pub(super) fn scroll_until_visible(list_id: &'static str, element_id: &'static str) -> Step {
+/// 重试式点击：点击后读真实效果条件，未生效则再点（走查注入点击偶发落在
+/// 重渲染间隙不生效，重试至效果出现或 5 次上限判红）。
+pub(super) fn click_until(
+    describe: &'static str,
+    element_id: &'static str,
+    effect: impl Fn(&Studio, &App) -> bool + 'static,
+) -> Step {
     Step::Act {
-        describe: "滚动条目列表直到目标行进入视口",
-        action: Box::new(move |_, window, cx| {
-            for _ in 0..12 {
-                let target = window.try_find(ElementId::from(element_id));
-                let list = window.try_find(ElementId::from(list_id));
-                if let (Some(target), Some(list)) = (target, list) {
-                    let (target, list) = (target.bounds(), list.bounds());
-                    let inside = target.origin.y >= list.origin.y
-                        && target.origin.y + target.size.height <= list.origin.y + list.size.height;
-                    if inside {
-                        return;
-                    }
+        describe,
+        action: Box::new(move |studio, window, cx| {
+            for _ in 0..5 {
+                crate::harness::click(window, &Anchor::By(ElementId::from(element_id)), cx);
+                if effect(studio.read(cx), cx) {
+                    return;
                 }
-                let Some(_) = window.try_find(ElementId::from(list_id)) else {
-                    break;
-                };
-                crate::harness::scroll(
-                    window,
-                    &Anchor::By(ElementId::from(list_id)),
-                    point(px(0.), px(240.)),
-                    cx,
-                );
             }
-            panic!("滚动 12 轮后 {element_id} 仍未整体进入 {list_id} 视口");
+            panic!("{describe}: 点击 {element_id} 5 次后效果仍未出现");
         }),
     }
 }
