@@ -39,7 +39,7 @@ use gpui_kit::InputEvent as _;
 use gpui_kit::{ElementId, Keystroke, Pixels, Size, Window, point, px};
 
 use crate::harness::{
-    Anchor, Expect, Rgb, Scenario, Step, expect_pixel_any, settle_stable,
+    Anchor, Expect, Rgb, Scenario, Step, expect_pixel_any, sample_when, settle_stable,
     settle_when,
 };
 use crate::scenarios::support::{
@@ -661,6 +661,58 @@ fn settle_hovered(expected: u64, describe: &'static str) -> Step {
     })
 }
 
+fn frame_checksum(window: &Window) -> u64 {
+    let image = window.render_to_image().expect("取证渲染失败");
+    let mut checksum = 0u64;
+    let mut y = 0u32;
+    while y < image.height() {
+        let mut x = 0u32;
+        while x < image.width() {
+            checksum = checksum
+                .wrapping_mul(31)
+                .wrapping_add(u64::from(u32::from_ne_bytes(image.get_pixel(x, y).0)));
+            x += 7;
+        }
+        y += 7;
+    }
+    checksum
+}
+
+// managed tooltip 500ms 显示延迟且不注册可查询元素：悬停后 ≥700ms 且整帧变化才采样。
+
+thread_local! {
+    static TOOLTIP_HOVER_AT: std::cell::Cell<Option<std::time::Instant>> =
+        const { std::cell::Cell::new(None) };
+    static TOOLTIP_FRAME_BASELINE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn tooltip_window_reached(window: &Window) -> bool {
+    let Some(hover_at) = TOOLTIP_HOVER_AT.with(std::cell::Cell::get) else {
+        return false;
+    };
+    hover_at.elapsed() >= std::time::Duration::from_millis(700)
+        && TOOLTIP_FRAME_BASELINE.with(std::cell::Cell::get) != frame_checksum(window)
+}
+
+fn mark_tooltip_baseline() -> Step {
+    Step::ExpectState(Box::new(|_, window, _| {
+        TOOLTIP_FRAME_BASELINE.with(|cell| cell.set(frame_checksum(window)));
+    }))
+}
+
+fn mark_tooltip_hover_at() -> Step {
+    Step::ExpectState(Box::new(|_, _, _| {
+        TOOLTIP_HOVER_AT.with(|cell| cell.set(Some(std::time::Instant::now())));
+    }))
+}
+
+fn settle_tooltip_drawn() -> Step {
+    sample_when(
+        "tooltip 已绘制（悬停后过显示延迟且整帧变化）",
+        |window, _| tooltip_window_reached(window),
+    )
+}
+
 /// 入边左邻邻域取色：越箭头留白取描边，三档 x 相位 × 上下各一像素命中。
 fn wire_left_pixel(
     window: &mut Window,
@@ -712,16 +764,19 @@ fn probe_right_of(element: &'static str, describe: &'static str, expected: Rgb) 
 fn xray_hover_product_ac_scenario() -> Scenario {
     let mut steps = open_xray("生产写径构造透视夹具（幂等）");
     steps.extend(vec![
+        mark_tooltip_baseline(),
         Step::Hover {
             control: "产品 AC 行 1",
             at: anchor("xr-ac-0-1"),
         },
+        mark_tooltip_hover_at(),
         settle_hovered(1, "悬浮种子写入产品 AC 行锚（node 1）"),
         probe_left_of(
             "xr-node-2000000",
             "下游连线取色：产品 AC 行 → 模块 AC 行 → Spec 卡呈蓝",
             WIRE_DOWN_BLUE,
         ),
+        settle_tooltip_drawn(),
         Step::Snapshot("xray-hover-product-ac"),
     ]);
     Scenario {
@@ -736,10 +791,12 @@ fn xray_hover_product_ac_scenario() -> Scenario {
 fn xray_hover_module_ac_scenario() -> Scenario {
     let mut steps = open_xray("生产写径构造透视夹具（幂等）");
     steps.extend(vec![
+        mark_tooltip_baseline(),
         Step::Hover {
             control: "模块 AC 行 1",
             at: anchor("xr-ac-1000000-1"),
         },
+        mark_tooltip_hover_at(),
         settle_hovered(1_000_001, "悬浮种子写入模块 AC 行锚（node 1000001）"),
         probe_right_of(
             "xr-ac-0-1",
@@ -751,6 +808,7 @@ fn xray_hover_module_ac_scenario() -> Scenario {
             "下游连线取色：模块 AC 行 → Spec 卡呈蓝",
             WIRE_DOWN_BLUE,
         ),
+        settle_tooltip_drawn(),
         Step::Snapshot("xray-hover-module-ac"),
     ]);
     Scenario {
