@@ -290,13 +290,14 @@ pub fn uninstall_skill(
     agent: Agent,
     env: &AssetEnv<'_>,
     name: &str,
+    managed_rel_paths: &[PathBuf],
     emit: &mut dyn FnMut(bool, &str),
 ) -> Result<(), InstallError> {
     let (skill_dir, _) = scope_dirs(agent, env);
     if SKILLS.iter().any(|(existing, _)| *existing == name) {
         skill::uninstall_dir(&skill_dir, name, skill::MANAGED_REL_PATHS)?;
     } else {
-        skill::uninstall_tree_dir(&skill_dir, name)?;
+        skill::uninstall_tree_dir(&skill_dir, name, managed_rel_paths)?;
     }
     emit(true, &format!("已卸载技能：{name}"));
     Ok(())
@@ -579,7 +580,8 @@ fn uninstall_assets(
         skill::uninstall_dir(&paths.skill_dir, name, skill::MANAGED_REL_PATHS)?;
     }
     for entry in custom.skills {
-        skill::uninstall_tree_dir(&paths.skill_dir, entry.name)
+        let manifest: Vec<PathBuf> = entry.files.keys().cloned().collect();
+        skill::uninstall_tree_dir(&paths.skill_dir, entry.name, &manifest)
             .map_err(|e| custom_asset_error("技能", entry.name, &e))?;
     }
     expert::uninstall(&paths.agents_dir, agent.definition())?;

@@ -50,21 +50,22 @@ pub(crate) fn install_dir(
 ) -> io::Result<()> {
     let target_dir = skill_dir.join(skill_name);
     match fs::symlink_metadata(&target_dir) {
-        Ok(meta) => {
+        Ok(_) => {
             // Root cause: 冲突清场的判据是「目录含本应用托管路径残留」（上次安装/跨宿主指纹）。
-            // 无托管残留的目录是用户领地——只增量写入托管文件，不整树备份清场，
-            // 否则用户自建文件会被随目录搬进备份。
-            if managed_residue_present(&target_dir) {
-                if let Some(batch) = backup {
-                    if !trees_match(&target_dir, files) {
-                        let batch_dir = batch.ensure_dir()?;
-                        let backup_skill_dir = batch_dir.join("skills").join(skill_name);
-                        copy_tree(&target_dir, &backup_skill_dir)?;
-                        remove_target(&target_dir, meta.file_type().is_dir())?;
-                    }
-                } else {
-                    clean_stale_managed_files(&target_dir, files)?;
+            // 冲突处置只动托管路径：备份与删除都以托管清单为准，非托管文件原位保留。
+            if managed_residue_present(&target_dir) && !trees_match(&target_dir, files) {
+                let managed = managed_rel_paths();
+                if let Some(batch) = backup
+                    && managed_paths_present(&target_dir, &managed)
+                {
+                    let batch_dir = batch.ensure_dir()?;
+                    copy_managed_files(
+                        &target_dir,
+                        &batch_dir.join("skills").join(skill_name),
+                        &managed,
+                    )?;
                 }
+                clean_stale_managed_files(&target_dir, files)?;
             }
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -77,6 +78,36 @@ pub(crate) fn install_dir(
 fn write_managed_files(target_dir: &Path, files: &BTreeMap<PathBuf, String>) -> io::Result<()> {
     for (rel, content) in files {
         super::write_atomic(&target_dir.join(rel), content)?;
+    }
+    Ok(())
+}
+
+fn managed_rel_paths() -> Vec<&'static Path> {
+    MANAGED_REL_PATHS.iter().map(Path::new).collect()
+}
+
+fn managed_paths_present(dir: &Path, managed: &[&Path]) -> bool {
+    managed
+        .iter()
+        .any(|rel| fs::symlink_metadata(dir.join(rel)).is_ok())
+}
+
+fn copy_managed_files(
+    source_dir: &Path,
+    backup_skill_dir: &Path,
+    managed: &[&Path],
+) -> io::Result<()> {
+    for rel in managed {
+        let src = source_dir.join(rel);
+        if fs::symlink_metadata(&src).is_err() {
+            continue;
+        }
+        let dst = backup_skill_dir.join(rel);
+        let parent = dst
+            .parent()
+            .ok_or_else(|| io::Error::other("备份路径缺少父目录"))?;
+        fs::create_dir_all(parent)?;
+        fs::copy(&src, &dst)?;
     }
     Ok(())
 }
@@ -129,8 +160,15 @@ pub(crate) fn install_tree_dir(
                 return Ok(());
             }
             if let Some(batch) = backup {
-                let batch_dir = batch.ensure_dir()?;
-                copy_tree(&target_dir, &batch_dir.join("skills").join(name))?;
+                let managed: Vec<&Path> = files.keys().map(PathBuf::as_path).collect();
+                if managed_paths_present(&target_dir, &managed) {
+                    let batch_dir = batch.ensure_dir()?;
+                    copy_managed_files(
+                        &target_dir,
+                        &batch_dir.join("skills").join(name),
+                        &managed,
+                    )?;
+                }
             }
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -139,15 +177,13 @@ pub(crate) fn install_tree_dir(
     write_tree_atomically_with_recovery(&target_dir, files, &RealFs, recover_from_backup)
 }
 
-pub(crate) fn uninstall_tree_dir(skill_dir: &Path, name: &str) -> io::Result<()> {
-    let target_dir = skill_dir.join(name);
-    match fs::symlink_metadata(&target_dir) {
-        Ok(_) => fs::remove_dir_all(&target_dir)?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e),
-    }
-    super::prune_dir_if_empty(skill_dir);
-    Ok(())
+pub(crate) fn uninstall_tree_dir(
+    skill_dir: &Path,
+    name: &str,
+    manifest: &[PathBuf],
+) -> io::Result<()> {
+    let managed: Vec<&Path> = manifest.iter().map(PathBuf::as_path).collect();
+    uninstall_managed(skill_dir, name, &managed)
 }
 
 fn reject_entry(name: &str, detail: &str) -> io::Error {
@@ -414,33 +450,6 @@ fn collect_tree(
     Ok(())
 }
 
-fn copy_tree(src: &Path, dst: &Path) -> io::Result<()> {
-    fs::create_dir_all(dst)?;
-    for entry in fs::read_dir(src)? {
-        let entry = entry?;
-        let file_type = entry.file_type()?;
-        let src_path = entry.path();
-        let dst_path = dst.join(entry.file_name());
-        if file_type.is_symlink() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("不支持备份符号链接：{}", src_path.display()),
-            ));
-        }
-        if file_type.is_dir() {
-            copy_tree(&src_path, &dst_path)?;
-        } else if file_type.is_file() {
-            fs::copy(&src_path, &dst_path)?;
-        } else {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("不支持备份非常规文件：{}", src_path.display()),
-            ));
-        }
-    }
-    Ok(())
-}
-
 fn clean_stale_managed_files(
     target_dir: &Path,
     desired: &BTreeMap<PathBuf, String>,
@@ -472,22 +481,19 @@ fn clean_stale_managed_files(
     Ok(())
 }
 
-fn remove_target(path: &Path, is_dir: bool) -> io::Result<()> {
-    if is_dir {
-        fs::remove_dir_all(path)
-    } else {
-        fs::remove_file(path)
-    }
-}
-
 pub(crate) fn uninstall_dir(
     skill_dir: &Path,
     skill_name: &str,
     managed_rel_paths: &[&str],
 ) -> io::Result<()> {
+    let managed: Vec<&Path> = managed_rel_paths.iter().map(Path::new).collect();
+    uninstall_managed(skill_dir, skill_name, &managed)
+}
+
+fn uninstall_managed(skill_dir: &Path, skill_name: &str, managed: &[&Path]) -> io::Result<()> {
     let target_dir = skill_dir.join(skill_name);
     let mut dirs_to_prune = BTreeSet::new();
-    for rel in managed_rel_paths {
+    for rel in managed {
         let file = target_dir.join(rel);
         match fs::remove_file(&file) {
             Ok(()) => {}
@@ -622,7 +628,167 @@ mod tests {
                     .as_path()
             )
         );
-        assert!(!target.join("extra").exists());
+        assert!(
+            target.join("extra").exists(),
+            "非托管子目录原位保留，不随冲突清场删除"
+        );
+    }
+
+    #[test]
+    fn uninstall_tree_dir_keeps_foreign_files_and_removes_managed() {
+        let root = must(tempdir());
+        let skill_dir = root.path().join("skills");
+        let target = skill_dir.join("my-skill");
+        let manifest = vec![PathBuf::from("SKILL.md"), PathBuf::from("refs/a.md")];
+        must(fs::create_dir_all(target.join("refs")));
+        must(fs::write(target.join("SKILL.md"), "old\n"));
+        must(fs::write(target.join("refs").join("a.md"), "note\n"));
+        must(fs::write(target.join("用户自己的笔记.txt"), "用户内容\n"));
+
+        must(uninstall_tree_dir(&skill_dir, "my-skill", &manifest));
+
+        assert!(!target.join("SKILL.md").exists(), "托管文件应移除");
+        assert!(!target.join("refs").exists(), "清空的托管子目录应移除");
+        assert_eq!(
+            must(fs::read_to_string(target.join("用户自己的笔记.txt"))),
+            "用户内容\n",
+            "非托管用户文件应原位保留"
+        );
+        assert!(target.exists(), "含用户文件的技能目录不应删除");
+    }
+
+    #[test]
+    fn install_tree_dir_backup_carries_only_managed_files() {
+        let root = must(tempdir());
+        let skill_dir = root.path().join("skills");
+        let target = skill_dir.join("my-skill");
+        must(fs::create_dir_all(&target));
+        must(fs::write(target.join("SKILL.md"), "old managed\n"));
+        must(fs::write(target.join("用户自己的笔记.txt"), "用户内容\n"));
+
+        let mut files = BTreeMap::new();
+        files.insert(PathBuf::from("SKILL.md"), b"new managed\n".to_vec());
+        let now = must(
+            Utc.with_ymd_and_hms(2026, 12, 15, 10, 30, 45)
+                .single()
+                .ok_or("invalid time"),
+        );
+        let mut batch = BackupBatch::new(
+            &root.path().join(".forge").join("backup"),
+            Agent::Codex,
+            now,
+        );
+        must(install_tree_dir(
+            &skill_dir,
+            "my-skill",
+            &files,
+            Some(&mut batch),
+            |_| Ok(()),
+        ));
+
+        let backup_skill = root
+            .path()
+            .join(".forge")
+            .join("backup")
+            .join("codex")
+            .join("2026-12-15T10-30-45Z")
+            .join("skills")
+            .join("my-skill");
+        assert_eq!(
+            must(fs::read_to_string(backup_skill.join("SKILL.md"))),
+            "old managed\n",
+            "备份应含旧托管文件"
+        );
+        assert_eq!(
+            batch.created_dir(),
+            Some(
+                root.path()
+                    .join(".forge")
+                    .join("backup")
+                    .join("codex")
+                    .join("2026-12-15T10-30-45Z")
+                    .as_path()
+            )
+        );
+        let mut backup_entries: Vec<String> = must(fs::read_dir(&backup_skill))
+            .filter_map(|entry| must(entry).file_name().into_string().ok())
+            .collect();
+        backup_entries.sort();
+        assert_eq!(
+            backup_entries,
+            vec!["SKILL.md".to_string()],
+            "备份只应含托管文件，不应搬走用户文件"
+        );
+    }
+
+    #[test]
+    fn install_dir_backup_carries_only_managed_files_and_keeps_foreign_in_place() {
+        let root = must(tempdir());
+        let skill_dir = root.path().join("skills");
+        let target = skill_dir.join("grilling");
+        must(fs::create_dir_all(&target));
+        must(fs::write(target.join("SKILL.md"), "用户手改内容\n"));
+        must(fs::write(target.join("用户自己的笔记.txt"), "用户内容\n"));
+
+        let mut files = BTreeMap::new();
+        files.insert(PathBuf::from("SKILL.md"), "new body\n".to_string());
+        let now = must(
+            Utc.with_ymd_and_hms(2026, 12, 15, 10, 30, 45)
+                .single()
+                .ok_or("invalid time"),
+        );
+        let mut batch = BackupBatch::new(
+            &root.path().join(".forge").join("backup"),
+            Agent::Antigravity,
+            now,
+        );
+        must(install_dir(
+            &skill_dir,
+            "grilling",
+            &files,
+            Some(&mut batch),
+        ));
+
+        assert_eq!(
+            must(fs::read_to_string(target.join("SKILL.md"))),
+            "new body\n",
+            "冲突托管文件应被安装产物替换"
+        );
+        assert_eq!(
+            must(fs::read_to_string(target.join("用户自己的笔记.txt"))),
+            "用户内容\n",
+            "用户自建文件应原位保留，不搬进备份"
+        );
+        let backup_skill = root
+            .path()
+            .join(".forge")
+            .join("backup")
+            .join("agy")
+            .join("2026-12-15T10-30-45Z")
+            .join("skills")
+            .join("grilling");
+        assert_eq!(
+            must(fs::read_to_string(backup_skill.join("SKILL.md"))),
+            "用户手改内容\n",
+            "备份应留档旧托管文件"
+        );
+        assert_eq!(
+            must(fs::read_dir(&backup_skill)).count(),
+            1,
+            "备份只应含托管文件"
+        );
+        assert_eq!(
+            batch.created_dir(),
+            Some(
+                root.path()
+                    .join(".forge")
+                    .join("backup")
+                    .join("agy")
+                    .join("2026-12-15T10-30-45Z")
+                    .as_path()
+            ),
+            "冲突备份应落在本批时间戳目录"
+        );
     }
 
     struct FailSwapInFs;

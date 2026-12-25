@@ -36,20 +36,20 @@ pub(crate) fn run_with_reporter_at(
         .collect();
     let mut skill_files = Vec::new();
     let mut expert_sources = Vec::new();
-    if !args.uninstall {
-        for entry in &selected {
-            match entry.kind {
-                CapabilityKind::Skill => {
-                    let files = forge_agents::capabilities::read_skill(home_root, &entry.name)
-                        .map_err(|e| entry_error("技能", &entry.name, &e))?;
-                    skill_files.push((entry.name.as_str(), files));
-                }
-                CapabilityKind::Expert => {
-                    let source = forge_agents::capabilities::read_expert(home_root, &entry.name)
-                        .map_err(|e| entry_error("专家", &entry.name, &e))?;
-                    expert_sources.push((entry.name.as_str(), source));
-                }
+    for entry in &selected {
+        match entry.kind {
+            // 卸载同样要读技能正本：托管文件清单是卸载只删托管文件的依据。
+            CapabilityKind::Skill => {
+                let files = forge_agents::capabilities::read_skill(home_root, &entry.name)
+                    .map_err(|e| entry_error("技能", &entry.name, &e))?;
+                skill_files.push((entry.name.as_str(), files));
             }
+            CapabilityKind::Expert if !args.uninstall => {
+                let source = forge_agents::capabilities::read_expert(home_root, &entry.name)
+                    .map_err(|e| entry_error("专家", &entry.name, &e))?;
+                expert_sources.push((entry.name.as_str(), source));
+            }
+            CapabilityKind::Expert => {}
         }
     }
     let custom_skills: Vec<CustomSkill> = skill_files

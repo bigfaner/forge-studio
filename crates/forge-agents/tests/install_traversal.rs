@@ -234,18 +234,19 @@ fn install_takes_only_enabled_uninstall_takes_all_injected() {
     )
     .expect("禁用已装条目应成功");
     let (skill_names, expert_names) = all_names(&env);
-    let empty_files: BTreeMap<PathBuf, Vec<u8>> = BTreeMap::new();
-    let custom_skills: Vec<CustomSkill> = skill_names
+    let all_skill_files: Vec<(String, BTreeMap<PathBuf, Vec<u8>>)> = skill_names
         .iter()
-        .map(|name| CustomSkill {
-            name,
-            files: &empty_files,
+        .map(|name| {
+            let files =
+                capabilities::read_skill(env.forge_root.path(), name).expect("技能正本应可读");
+            (name.clone(), files)
         })
         .collect();
     let custom_experts: Vec<CustomExpert> = expert_names
         .iter()
         .map(|name| CustomExpert { name, source: "" })
         .collect();
+    let (custom_skills, _) = borrow_injection(&all_skill_files, &[]);
     env.drive(true, &custom_skills, &custom_experts)
         .expect("整体卸载应成功");
     assert!(

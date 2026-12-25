@@ -167,8 +167,16 @@ fn custom_skill_uninstall_removes_whole_tree() {
         &mut |_, _| {},
     )
     .expect("安装应成功");
+    let manifest: Vec<PathBuf> = files.keys().cloned().collect();
     let lines = lines(|emit| {
-        uninstall_skill(agent, &env.asset_env(Scope::User), "my-skill", emit).expect("卸载应成功");
+        uninstall_skill(
+            agent,
+            &env.asset_env(Scope::User),
+            "my-skill",
+            &manifest,
+            emit,
+        )
+        .expect("卸载应成功");
     });
 
     assert_eq!(lines, vec![(true, "已卸载技能：my-skill".to_owned())]);

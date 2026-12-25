@@ -487,7 +487,9 @@ pub fn uninstall_custom_skill(
     name: &str,
     emit: &mut dyn FnMut(bool, &str),
 ) -> Result<(), CapabilityError> {
-    uninstall_skill(agent, env, name, emit)?;
+    let files = read_skill(forge_home, name)?;
+    let manifest: Vec<PathBuf> = files.keys().cloned().collect();
+    uninstall_skill(agent, env, name, &manifest, emit)?;
     clear_agent_digest(forge_home, CapabilityKind::Skill, name, agent)
 }
 

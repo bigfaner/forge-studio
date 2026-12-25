@@ -224,13 +224,22 @@ fn project_install_backs_up_differing_tree_for_all_three_hosts_and_prints_path()
             must(fs::read_to_string(backed_up_grilling.join("SKILL.md"))),
             "stale skill\n"
         );
+        let mut backup_entries: Vec<String> = must(fs::read_dir(&backed_up_grilling))
+            .filter_map(|entry| must(entry).file_name().into_string().ok())
+            .collect();
+        backup_entries.sort();
+        assert_eq!(
+            backup_entries,
+            vec!["SKILL.md".to_string()],
+            "备份只应含托管文件，不应搬走非托管文件"
+        );
         assert_eq!(
             must(fs::read_to_string(
-                backed_up_grilling.join("extra").join("stale.txt")
+                grilling_dir.join("extra").join("stale.txt")
             )),
-            "stale extra\n"
+            "stale extra\n",
+            "非托管文件应原位保留"
         );
-        assert!(!grilling_dir.join("extra").exists());
         assert_ne!(
             must(fs::read_to_string(grilling_dir.join("SKILL.md"))),
             "stale skill\n"
