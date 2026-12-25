@@ -739,10 +739,16 @@ pub fn scan_delete_targets(
             label: "用户级".to_string(),
             targets,
         }),
-        Err(reason) => scan.failures.push(DeleteScanFailure {
-            project: None,
-            reason,
-        }),
+        Err(reason) => {
+            scan.failures.push(DeleteScanFailure {
+                project: None,
+                reason,
+            });
+            scan.groups.push(DeleteScanGroup {
+                label: "用户级".to_string(),
+                targets: Vec::new(),
+            });
+        }
     }
     for project in projects {
         let project_ref = ProjectRef {
@@ -764,10 +770,16 @@ pub fn scan_delete_targets(
                 label: project.title.clone(),
                 targets,
             }),
-            Err(reason) => scan.failures.push(DeleteScanFailure {
-                project: Some(project.title.clone()),
-                reason,
-            }),
+            Err(reason) => {
+                scan.failures.push(DeleteScanFailure {
+                    project: Some(project.title.clone()),
+                    reason,
+                });
+                scan.groups.push(DeleteScanGroup {
+                    label: project.title.clone(),
+                    targets: Vec::new(),
+                });
+            }
         }
     }
     scan
@@ -842,6 +854,19 @@ pub fn delete_cascade(
     }
 }
 
+/// 错误链 Display 的逐层包装前缀剥离，只留最内层原因（失败行 / toast 文案
+/// 取自 `CapabilityError::to_string`，其 `Io` 包装会叠加两层「…失败：」前缀）。
+fn innermost_reason(mut reason: String) -> String {
+    const WRAPPERS: [&str; 2] = ["文件写入失败：", "安装写入失败："];
+    while let Some(wrapper) = WRAPPERS
+        .iter()
+        .find(|wrapper| reason.starts_with(**wrapper))
+    {
+        reason.drain(..wrapper.len());
+    }
+    reason
+}
+
 fn uninstall_target(
     forge_home: &Path,
     kind: CapabilityKind,
@@ -869,7 +894,7 @@ fn uninstall_target(
             capabilities::uninstall_custom_expert(forge_home, agent, &env, name, emit)
         }
     };
-    result.map_err(|error| error.to_string())
+    result.map_err(|error| innermost_reason(error.to_string()))
 }
 
 /// 内核条目状态 → 徽标状态薄映射（技能 / 专家两页共用，页面不各自转换）。
@@ -1282,6 +1307,16 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+
+    #[test]
+    fn innermost_reason_strips_error_chain_wrappers() {
+        let chained = "文件写入失败：安装写入失败：技能 my-skill：落点不是目录：C:\\x";
+        assert_eq!(
+            innermost_reason(chained.to_string()),
+            "技能 my-skill：落点不是目录：C:\\x"
+        );
+        assert_eq!(innermost_reason("占用中".to_string()), "占用中");
+    }
 
     fn builtin(scan: &Scan) -> (Vec<Entry>, Vec<Entry>) {
         let builtin_only = |entries: &[Entry]| -> Vec<Entry> {

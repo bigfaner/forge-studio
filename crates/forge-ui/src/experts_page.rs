@@ -903,6 +903,7 @@ impl ExpertsPage {
                     rows.push(delete_target_row(
                         cx,
                         agents[target.agent_ix],
+                        &group.label,
                         &path,
                         failed,
                         border,
@@ -920,7 +921,10 @@ impl ExpertsPage {
                     })
                     .map(|failure| {
                         div()
-                            .flex_shrink_0()
+                            .id(SharedString::from(failure.reason.clone()))
+                            .test_support()
+                            .flex_1()
+                            .min_w_0()
                             .text_size(px(11.5))
                             .text_color(muted)
                             .child(format!("扫描失败：{}", failure.reason))
@@ -2029,17 +2033,19 @@ fn agents_outcomes(
         .collect()
 }
 
-/// 删除对话框的单条落点行：卸载失败的行尾追加琥珀标记。
+/// 删除对话框的单条落点行：失败行列 Agent 名 + 层级/项目 + 原因（原因行内
+/// 换行不出框），琥珀标记独立成 pill；未失败行仍列落点路径。
 #[must_use]
 fn delete_target_row(
     cx: &App,
     agent: &'static str,
+    scope_label: &str,
     path: &Path,
     failed: Option<String>,
     border: gpui_kit::Hsla,
     mono: SharedString,
 ) -> AnyElement {
-    let mut row = h_flex()
+    let row = h_flex()
         .flex_shrink_0()
         .items_center()
         .gap_2()
@@ -2048,23 +2054,38 @@ fn delete_target_row(
         .rounded(px(6.))
         .border_1()
         .border_color(border)
-        .child(widgets::pill(cx, widgets::PillVariant::Default, agent))
+        .child(widgets::pill(cx, widgets::PillVariant::Default, agent));
+    let Some(reason) = failed else {
+        return row
+            .child(
+                div()
+                    .min_w_0()
+                    .font_family(mono)
+                    .text_size(px(11.5))
+                    .text_ellipsis()
+                    .child(path.display().to_string()),
+            )
+            .into_any_element();
+    };
+    row.items_start()
         .child(
             div()
-                .min_w_0()
-                .font_family(mono)
+                .flex_shrink_0()
                 .text_size(px(11.5))
-                .text_ellipsis()
-                .child(path.display().to_string()),
-        );
-    if let Some(reason) = failed {
-        row = row.child(widgets::pill(
-            cx,
-            widgets::PillVariant::Amber,
-            format!("卸载失败：{reason}"),
-        ));
-    }
-    row.into_any_element()
+                .text_color(cx.theme().muted_foreground)
+                .child(scope_label.to_string()),
+        )
+        .child(widgets::pill(cx, widgets::PillVariant::Amber, "卸载失败"))
+        .child(
+            div()
+                .id(SharedString::from(reason.clone()))
+                .test_support()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(11.5))
+                .child(reason),
+        )
+        .into_any_element()
 }
 
 fn project_display_name(

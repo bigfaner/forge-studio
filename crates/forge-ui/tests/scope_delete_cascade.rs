@@ -380,6 +380,16 @@ fn project_uninstall_failure_keeps_canonical_and_uninstalls_the_rest() {
         "失败项应全部落在项目乙：{:?}",
         outcome.failures
     );
+    assert!(
+        outcome
+            .failures
+            .iter()
+            .all(|failure| !failure.reason.contains("文件写入失败")
+                && !failure.reason.contains("安装写入失败")
+                && !failure.reason.is_empty()),
+        "失败原因应只留最内层、不重复嵌套：{:?}",
+        outcome.failures
+    );
     assert!(!outcome.canonical_deleted());
     assert!(canonical_exists(
         rig.forge_home(),
@@ -425,6 +435,12 @@ fn scan_failure_records_project_and_continues_the_rest() {
         .find(|failure| failure.project.as_deref() == Some("项目乙"))
         .unwrap_or_else(|| panic!("项目乙应记扫描失败：{:?}", scan.failures));
     assert_ne!(failure_for_b.reason, "");
+    assert!(
+        group_labels(&scan).contains(&"项目乙"),
+        "扫描失败的项目也应产出组（空组带失败说明），实际 {:?}",
+        group_labels(&scan)
+    );
+    assert_eq!(group_target_count(&scan, "项目乙"), 0);
     assert_eq!(group_target_count(&scan, "项目甲"), AGENTS.len());
     assert_eq!(group_target_count(&scan, "用户级"), 0);
 

@@ -38,10 +38,11 @@ const SKILL_GROUPS: &[(&str, &str, Option<usize>)] = &[
     ("用户级", "", None),
     (PROJ_A_TITLE, PROJ_A_KEY, None),
 ];
-/// 扫描失败的项目不生成落点组、只记 failure（组头与灰字渲染缺口待修，核对靠截图）。
+/// 扫描失败的项目产出空组（组头在场、0 条），失败原因作灰字行挂组内。
 const SCAN_FAIL_GROUPS: &[(&str, &str, Option<usize>)] = &[
     ("用户级", "", None),
     (PROJ_A_TITLE, PROJ_A_KEY, None),
+    (PROJ_BROKEN_TITLE, PROJ_BROKEN_KEY, Some(0)),
 ];
 
 /// 扫描应列的落点条数：逐 Agent 经生产读面 `capabilities::status` 推导（共享
@@ -503,6 +504,22 @@ fn scan_failure_scenario() -> Scenario {
         SCAN_FAIL_GROUPS,
         &[PROJ_BROKEN_TITLE],
     ));
+    steps.push(settle_when(
+        "扫描失败组收敛（失败灰字原因行在场且可读）",
+        move |studio, window, cx| {
+            let Some(scan) = scan_of(CapabilityKind::Expert, studio, cx) else {
+                return false;
+            };
+            scan.groups
+                .iter()
+                .any(|group| group.label == PROJ_BROKEN_TITLE && group.targets.is_empty())
+                && scan
+                    .failures
+                    .iter()
+                    .filter(|failure| failure.project.as_deref() == Some(PROJ_BROKEN_TITLE))
+                    .all(|failure| visible(window, &failure.reason))
+        },
+    ));
     steps.push(Step::Snapshot("cascade-scan-failure"));
     steps.extend(close_delete_dialog(CapabilityKind::Expert));
     scenario("cascade-delete-scan-failure", steps)
@@ -594,12 +611,16 @@ fn expect_uninstall_failure_feedback() -> Vec<Step> {
                             .is_some_and(|project| project.key == PROJ_A_KEY),
                         "失败落点应全部落在项目甲：{failure:?}"
                     );
-                    let pill = format!("tag-卸载失败：{}", failure.reason);
-                    let pill_present = window
-                        .find_all(ElementId::Name(SharedString::from(pill.clone())))
+                    let marker_present = window
+                        .find_all(ElementId::from("tag-卸载失败"))
                         .iter()
                         .any(gpui_kit::test::ElementSnapshot::visible);
-                    assert!(pill_present, "失败落点行应带琥珀标记 {pill}");
+                    assert!(marker_present, "失败落点行应带独立琥珀「卸载失败」标记");
+                    assert!(
+                        visible(window, &failure.reason),
+                        "失败原因应在行内可见（最内层、不嵌套）：{}",
+                        failure.reason
+                    );
                 }
             },
         )),
