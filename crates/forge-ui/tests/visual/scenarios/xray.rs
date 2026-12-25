@@ -1258,6 +1258,7 @@ fn xray_dialog_milestone_scenario() -> Scenario {
         settle_dialog_closed("弹窗全部关闭收敛"),
         click_card_head("里程碑卡头（重开里程碑摘要弹窗）", "xr-node-1000000"),
         settle_dialog("里程碑摘要弹窗再次入场"),
+        settle_stable("弹窗再次入场动画收敛（「进入里程碑」位置稳定）", "detail-action-milestone"),
         click("「进入里程碑」动作", anchor("detail-action-milestone")),
         Step::Settle {
             describe: "导航切到里程碑视图（同页分流）",
