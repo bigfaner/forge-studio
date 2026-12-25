@@ -1,39 +1,18 @@
 //! 技能页走查：列表视图、搜索、详情面板折叠拖拽与技能树。
 
 use super::support::{
-    select_skill, 
-    STUDIO_SIZE, 
-    skills_state, 
-    skills_panel_visible, 
-    skill_catalog_source, 
-    expect_mermaid_block_rendered, 
-    scroll_content, 
-    scroll_list, 
-    expect_list_bounded, 
-    scenario, 
-    scenarios_on,
-    click, 
-    select_agent,
-    click_scope_segment,
-    reload_studio,
-    select_project_steps,
-    select_open,
-    select_pick,
-    select_row_visible,
-    settle_toasts,
-    settle_toasts_placed,
-    settle_dialog_stable,
-    hover_toast_stack,
-    expect_toast_count,
-    expect_toasts_disjoint,
-    expect_no_report_line,
+    STUDIO_SIZE, click, click_scope_segment, expect_list_bounded, expect_mermaid_block_rendered,
+    expect_no_report_line, expect_toast_count, expect_toasts_disjoint, hover_toast_stack,
+    reload_studio, scenario, scenarios_on, scroll_content, scroll_list, select_agent, select_open,
+    select_pick, select_project_steps, select_row_visible, select_skill, settle_dialog_stable,
+    settle_toasts, settle_toasts_placed, skill_catalog_source, skills_panel_visible, skills_state,
 };
-
 
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
-use forge_agents::install::{InstallRequest, run as install_run};
+use forge_agents::capabilities::{self, CapabilityKind};
+use forge_agents::install::{AssetEnv, InstallRequest, run as install_run};
 use forge_agents::{Agent, Scope};
 use forge_compose::open_forge_db;
 use forge_infra::ports::{Clock, CommandRunner, RunError, RunOutput};
@@ -43,9 +22,7 @@ use forge_ui::skills_page::{SkillView, SkillsPage};
 use forge_ui::{Studio, common::widgets};
 use gpui_kit::test::TestWindowExt as _;
 
-use gpui_kit::{
-    App, ElementId, Pixels, Point, SharedString, Size, Window, point, px,
-};
+use gpui_kit::{App, ElementId, Pixels, Point, SharedString, Size, Window, point, px};
 
 use crate::harness::{
     Anchor, HEADER_BACKGROUND, Rgb, Scenario, Step, VIEW_HEADER_PROBE, click as click_at,
@@ -435,14 +412,20 @@ pub(super) fn badge_fixture_steps(page: PageId) -> Vec<Step> {
             }),
         },
         reload_studio(),
-        settle_when("项目清单收敛（含徽标夹具项目）", |studio, _, _| {
-            studio
-                .projects()
-                .iter()
-                .any(|row| row.key == BADGE_PROJ_KEY)
-        }),
+        settle_when(
+            "项目清单收敛（含徽标夹具项目）",
+            |studio, _, _| {
+                studio
+                    .projects()
+                    .iter()
+                    .any(|row| row.key == BADGE_PROJ_KEY)
+            },
+        ),
     ];
-    steps.extend(select_project_steps("proj-row-walk-badge-scope", BADGE_PROJ_KEY));
+    steps.extend(select_project_steps(
+        "proj-row-walk-badge-scope",
+        BADGE_PROJ_KEY,
+    ));
     steps.extend(super::support::click_sidebar(page));
     steps
 }
@@ -473,9 +456,10 @@ pub(super) fn switch_to_project_scope() -> Vec<Step> {
         settle_when("壳口径切到项目级", |studio, _, _| {
             studio.view_scope() == ViewScope::Project
         }),
-        settle_when("项目级视图重挂收敛（「用户级」徽标在场）", |_, window, _| {
-            badge_tag_visible(window, "user-scope")
-        }),
+        settle_when(
+            "项目级视图重挂收敛（「用户级」徽标在场）",
+            |_, window, _| badge_tag_visible(window, "user-scope"),
+        ),
     ]
 }
 
@@ -617,26 +601,28 @@ fn expect_project_select_present(describe: &'static str, present: bool) -> Step 
 /// 标题/路径行文本通道缺失的兜底观测：路径行逐行在场（行数 = 勾选 Agent 数）。
 /// 弹层文本不进 texts() 录制面、标题无 a11y label——三通道实测见结算 notes。
 fn expect_target_rows(describe: &'static str) -> Step {
-    Step::ExpectState(Box::new(move |studio: &Studio, window: &Window, cx: &App| {
-        let pick = skills_state(studio, cx)
-            .install_pick
-            .clone()
-            .unwrap_or_else(|| panic!("{describe}: 安装对话框应已打开"));
-        let expected = pick.selected.len();
-        let mut count = 0;
-        for index in 0..catalog::agent_display_names().len() {
-            let row_id = ElementId::Name(SharedString::from(format!(
-                "skill-install-targets-row-{index}"
-            )));
-            if window.try_find(row_id).is_some_and(|el| el.visible()) {
-                count += 1;
+    Step::ExpectState(Box::new(
+        move |studio: &Studio, window: &Window, cx: &App| {
+            let pick = skills_state(studio, cx)
+                .install_pick
+                .clone()
+                .unwrap_or_else(|| panic!("{describe}: 安装对话框应已打开"));
+            let expected = pick.selected.len();
+            let mut count = 0;
+            for index in 0..catalog::agent_display_names().len() {
+                let row_id = ElementId::Name(SharedString::from(format!(
+                    "skill-install-targets-row-{index}"
+                )));
+                if window.try_find(row_id).is_some_and(|el| el.visible()) {
+                    count += 1;
+                }
             }
-        }
-        assert_eq!(
-            count, expected,
-            "{describe}: 落点路径行数应等于勾选 Agent 数（{expected}）"
-        );
-    }))
+            assert_eq!(
+                count, expected,
+                "{describe}: 落点路径行数应等于勾选 Agent 数（{expected}）"
+            );
+        },
+    ))
 }
 
 /// 从详情头「安装到 Agent」按钮真实点击打开对话框；文本断言需紧随其后直读。
@@ -652,9 +638,11 @@ fn open_install_dialog(button_id: &'static str) -> Vec<Step> {
 fn close_install_dialog() -> Vec<Step> {
     vec![
         click("安装对话框取消", id("skill-install-cancel")),
-        settle_when("安装对话框关闭", |_, window, _| window
-            .try_find(ElementId::from("skill-install-cancel"))
-            .is_none()),
+        settle_when("安装对话框关闭", |_, window, _| {
+            window
+                .try_find(ElementId::from("skill-install-cancel"))
+                .is_none()
+        }),
     ]
 }
 
@@ -689,16 +677,13 @@ fn install_project_scope_scenario(first_install_id: &'static str) -> Scenario {
     // 下拉选项按 project_key ASC 排（walk-badge-scope < walk-target-proj-b），
     // 当前选中首项（badge 项目）：down 一次即落在换选项目乙。
     steps.push(Step::Keystrokes { text: "down" });
-    steps.extend(select_pick(
-        "换选到项目乙",
-        |studio, cx| {
-            skills_state(studio, cx)
-                .install_pick
-                .as_ref()
-                .and_then(|pick| pick.target.project_key.as_deref())
-                == Some(TARGET_PROJ_B_KEY)
-        },
-    ));
+    steps.extend(select_pick("换选到项目乙", |studio, cx| {
+        skills_state(studio, cx)
+            .install_pick
+            .as_ref()
+            .and_then(|pick| pick.target.project_key.as_deref())
+            == Some(TARGET_PROJ_B_KEY)
+    }));
     steps.extend([
         expect_pick_target(
             "换选后落点仍项目级且项目为新选",
@@ -727,7 +712,11 @@ fn install_project_view_scenario(first_install_id: &'static str) -> Scenario {
     steps.extend(open_install_dialog(first_install_id));
     steps.push(settle_stable("对话框入场收敛", "skill-install-cancel"));
     steps.extend([
-        expect_pick_target("项目级视图打开默认落点项目级", Scope::Project, Some(BADGE_PROJ_KEY)),
+        expect_pick_target(
+            "项目级视图打开默认落点项目级",
+            Scope::Project,
+            Some(BADGE_PROJ_KEY),
+        ),
         expect_project_select_present("项目级落点出现项目下拉", true),
         expect_target_rows("落点路径行按勾选 Agent 逐行在场"),
         Step::Snapshot("install-project-view-default"),
@@ -758,7 +747,10 @@ fn user_only_fixture_steps() -> Vec<Step> {
                 .any(|row| row.key == BADGE_PROJ_KEY)
         },
     ));
-    steps.extend(select_project_steps("proj-row-walk-badge-scope", BADGE_PROJ_KEY));
+    steps.extend(select_project_steps(
+        "proj-row-walk-badge-scope",
+        BADGE_PROJ_KEY,
+    ));
     steps.extend(super::support::click_sidebar(PageId::Skills));
     steps
 }
@@ -808,14 +800,15 @@ fn install_user_view_scenario(first_install_id: &'static str) -> Scenario {
     steps.extend(open_install_dialog(first_install_id));
     steps.push(settle_stable("对话框入场收敛", "skill-install-cancel"));
     steps.extend([
-        expect_pick_target("用户级视图打开默认落点用户级", Scope::User, Some(BADGE_PROJ_KEY)),
+        expect_pick_target(
+            "用户级视图打开默认落点用户级",
+            Scope::User,
+            Some(BADGE_PROJ_KEY),
+        ),
         expect_project_select_present("用户级落点不出现项目下拉", false),
         expect_target_rows("落点路径行按勾选 Agent 逐行在场"),
     ]);
-    steps.push(click(
-        "落点单选切到项目级",
-        id("scope-choice-project"),
-    ));
+    steps.push(click("落点单选切到项目级", id("scope-choice-project")));
     steps.extend([
         expect_pick_target(
             "点「项目级」后落点切到项目级",
@@ -824,12 +817,13 @@ fn install_user_view_scenario(first_install_id: &'static str) -> Scenario {
         ),
         expect_project_select_present("落点选「项目级」时出现项目下拉", true),
     ]);
-    steps.push(click(
-        "落点单选切回用户级",
-        id("scope-choice-user"),
-    ));
+    steps.push(click("落点单选切回用户级", id("scope-choice-user")));
     steps.extend([
-        expect_pick_target("点回「用户级」后落点切回用户级", Scope::User, Some(BADGE_PROJ_KEY)),
+        expect_pick_target(
+            "点回「用户级」后落点切回用户级",
+            Scope::User,
+            Some(BADGE_PROJ_KEY),
+        ),
         expect_project_select_present("切回用户级后项目下拉消失", false),
         Step::Snapshot("install-user-view-default"),
     ]);
@@ -846,7 +840,9 @@ fn install_no_project_scenario(first_install_id: &'static str) -> Scenario {
             action: Box::new(|_, _, _| clear_project_rows()),
         },
         reload_studio(),
-        settle_when("项目清单收敛为空", |studio, _, _| studio.projects().is_empty()),
+        settle_when("项目清单收敛为空", |studio, _, _| {
+            studio.projects().is_empty()
+        }),
     ];
     steps.extend(super::support::click_sidebar(PageId::Skills));
     steps.extend([
@@ -888,7 +884,8 @@ fn toast_skill_files() -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>
     let mut files = std::collections::BTreeMap::new();
     files.insert(
         std::path::PathBuf::from("SKILL.md"),
-        format!("---\nname: {TOAST_SKILL}\ndescription: toast 走查技能\n---\n\n正文。\n").into_bytes(),
+        format!("---\nname: {TOAST_SKILL}\ndescription: toast 走查技能\n---\n\n正文。\n")
+            .into_bytes(),
     );
     files
 }
@@ -899,8 +896,8 @@ fn preset_toast_skill() -> Step {
         describe: "预置 toast 场景技能正本",
         action: Box::new(|_, _, _| {
             let home = catalog::forge_home();
-            forge_agents::capabilities::create_skill(&home, TOAST_SKILL).expect("创建技能正本");
-            forge_agents::capabilities::save_skill(&home, TOAST_SKILL, &toast_skill_files())
+            capabilities::create_skill(&home, TOAST_SKILL).expect("创建技能正本");
+            capabilities::save_skill(&home, TOAST_SKILL, &toast_skill_files())
                 .expect("写入技能正本");
         }),
     }
@@ -926,7 +923,10 @@ fn install_toast_scenario() -> Scenario {
         settle_when("目标技能选中收敛", |studio, _, cx| {
             skills_state(studio, cx).selected.as_deref() == Some(TOAST_SKILL)
         }),
-        click("详情头安装按钮", id(leak_button_id("skill-install-", TOAST_SKILL))),
+        click(
+            "详情头安装按钮",
+            id(leak_button_id("skill-install-", TOAST_SKILL)),
+        ),
         settle_when("安装对话框打开", |studio, _, cx| {
             skills_state(studio, cx).install_pick.is_some()
         }),
@@ -964,7 +964,11 @@ fn backup_reinstall_steps() -> Vec<Step> {
             id(leak_button_id("skill-install-", TOAST_SKILL)),
         ),
         settle_dialog_stable("重装对话框入场收敛", "skill-install-confirm"),
-        expect_pick_target("已装条目重装默认落点项目级", Scope::Project, Some(BADGE_PROJ_KEY)),
+        expect_pick_target(
+            "已装条目重装默认落点项目级",
+            Scope::Project,
+            Some(BADGE_PROJ_KEY),
+        ),
         Step::Act {
             describe: "勾选收敛到仅 Claude Code（默认勾选随 Stale 态变化，逐项对齐）",
             action: Box::new(|studio, window, cx| {
@@ -1020,20 +1024,26 @@ fn install_backup_scenario() -> Scenario {
             action: Box::new(|_, _, _| {
                 seed_badge_project();
                 let home = catalog::forge_home();
-                forge_agents::capabilities::create_skill(&home, TOAST_SKILL).expect("创建技能正本");
-                forge_agents::capabilities::save_skill(&home, TOAST_SKILL, &toast_skill_files())
+                capabilities::create_skill(&home, TOAST_SKILL).expect("创建技能正本");
+                capabilities::save_skill(&home, TOAST_SKILL, &toast_skill_files())
                     .expect("写入技能正本");
             }),
         },
         reload_studio(),
-        settle_when("项目清单收敛（含徽标夹具项目）", |studio, _, _| {
-            studio
-                .projects()
-                .iter()
-                .any(|row| row.key == BADGE_PROJ_KEY)
-        }),
+        settle_when(
+            "项目清单收敛（含徽标夹具项目）",
+            |studio, _, _| {
+                studio
+                    .projects()
+                    .iter()
+                    .any(|row| row.key == BADGE_PROJ_KEY)
+            },
+        ),
     ];
-    steps.extend(select_project_steps("proj-row-walk-badge-scope", BADGE_PROJ_KEY));
+    steps.extend(select_project_steps(
+        "proj-row-walk-badge-scope",
+        BADGE_PROJ_KEY,
+    ));
     steps.extend(super::support::click_sidebar(PageId::Skills));
     steps.extend([
         settle_stable("技能页挂载收敛", "skill-list"),
@@ -1070,7 +1080,7 @@ fn install_backup_scenario() -> Scenario {
                     )
                     .into_bytes(),
                 );
-                forge_agents::capabilities::save_skill(&home, TOAST_SKILL, &files)
+                capabilities::save_skill(&home, TOAST_SKILL, &files)
                     .expect("更新技能正本");
             }),
         },
@@ -1078,6 +1088,354 @@ fn install_backup_scenario() -> Scenario {
     steps.extend(backup_reinstall_steps());
     steps.extend([Step::Snapshot("skills-install-backup-toast")]);
     scenario("skills-install-backup-toast", steps)
+}
+
+// ===== 按落点安装与卸载的界面反馈走查（test-strategy §2 Goal 5 ui 八条）=====
+
+/// 反馈场景共用 Agent：夹具只装这一个 Agent 的自定义条目；本夹具下无其他安装，
+/// 「{Codex} 已装 / 待卸载 / 未装」与「用户级」tag 的在场即该条目徽标的唯一信号。
+pub(super) const FEEDBACK_AGENT_NAME: &str = "Codex";
+
+/// 反馈场景共用技能名：全新自定义条目，安装前后状态只由本场景写径决定。
+pub(super) const FEEDBACK_SKILL: &str = "feedbackskill";
+
+fn feedback_agent() -> Agent {
+    let agents = catalog::agent_display_names();
+    let ix = agents
+        .iter()
+        .position(|name| *name == FEEDBACK_AGENT_NAME)
+        .expect("Agent 列表应含 Codex");
+    forge_agents::AGENTS[ix]
+}
+
+/// 「{共用 Agent} {状态字}」徽标 tag 的在场判定（tag id 即徽标文本）。
+pub(super) fn agent_word_tag(window: &Window, word: &str) -> bool {
+    badge_tag_visible(window, &format!("{FEEDBACK_AGENT_NAME} {word}"))
+}
+
+/// 经生产写径把自定义能力装到指定层级（夹具顺序铁律：只经 install API）。
+pub(super) fn install_custom_fixture(kind: CapabilityKind, name: &str, scope: Scope) {
+    let home = catalog::forge_home();
+    let user_root = catalog::user_root();
+    let project_root;
+    let env = AssetEnv {
+        scope,
+        home_root: &user_root,
+        project_root: match scope {
+            Scope::User => Path::new(""),
+            Scope::Project => {
+                project_root = home.join("project");
+                &project_root
+            }
+        },
+        now_utc: Utc::now(),
+    };
+    let mut emit = |_: bool, _: &str| {};
+    let result = match kind {
+        CapabilityKind::Skill => {
+            capabilities::install_custom_skill(&home, feedback_agent(), &env, name, &mut emit)
+        }
+        CapabilityKind::Expert => {
+            capabilities::install_custom_expert(&home, feedback_agent(), &env, name, &mut emit)
+        }
+    };
+    result.expect("经生产写径安装自定义夹具条目");
+}
+
+/// 禁用即制造「已装待卸载」前置（卸载模式由页面对禁用已装条目自动判定）。
+pub(super) fn disable_custom_fixture(kind: CapabilityKind, name: &str) {
+    capabilities::set_enabled(&catalog::forge_home(), kind, name, false)
+        .expect("禁用自定义夹具条目");
+}
+
+fn feedback_skill_files(name: &str) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    files.insert(
+        std::path::PathBuf::from("SKILL.md"),
+        format!("---\nname: {name}\ndescription: 安装卸载反馈走查技能\n---\n\n正文。\n")
+            .into_bytes(),
+    );
+    files
+}
+
+/// 反馈场景只播种项目行（不装徽标夹具 Agent）：保证徽标 tag 信号唯一。
+pub(super) fn feedback_project_steps(page: PageId) -> Vec<Step> {
+    let mut steps = vec![
+        Step::Act {
+            describe: "预置反馈夹具项目（项目级写入只落临时根内的伪造项目）",
+            action: Box::new(|_, _, _| seed_badge_project()),
+        },
+        reload_studio(),
+        settle_when(
+            "项目清单收敛（含反馈夹具项目）",
+            |studio, _, _| {
+                studio
+                    .projects()
+                    .iter()
+                    .any(|row| row.key == BADGE_PROJ_KEY)
+            },
+        ),
+    ];
+    steps.extend(select_project_steps(
+        "proj-row-walk-badge-scope",
+        BADGE_PROJ_KEY,
+    ));
+    steps.extend(super::support::click_sidebar(page));
+    steps
+}
+
+fn preset_feedback_skill() -> Step {
+    Step::Act {
+        describe: "预置反馈场景技能正本",
+        action: Box::new(|_, _, _| {
+            let home = catalog::forge_home();
+            capabilities::create_skill(&home, FEEDBACK_SKILL).expect("创建技能正本");
+            capabilities::save_skill(&home, FEEDBACK_SKILL, &feedback_skill_files(FEEDBACK_SKILL))
+                .expect("写入技能正本");
+        }),
+    }
+}
+
+/// 两级都装并禁用的夹具技能（先用户级再项目级，卸载确认框提示句的前提）。
+fn feedback_skill_two_level_act() -> Step {
+    Step::Act {
+        describe: "预置两级都装并禁用的夹具技能（先用户级后项目级，经生产写径）",
+        action: Box::new(|_, _, _| {
+            let home = catalog::forge_home();
+            capabilities::create_skill(&home, FEEDBACK_SKILL).expect("创建技能正本");
+            capabilities::save_skill(&home, FEEDBACK_SKILL, &feedback_skill_files(FEEDBACK_SKILL))
+                .expect("写入技能正本");
+            install_custom_fixture(CapabilityKind::Skill, FEEDBACK_SKILL, Scope::User);
+            install_custom_fixture(CapabilityKind::Skill, FEEDBACK_SKILL, Scope::Project);
+            disable_custom_fixture(CapabilityKind::Skill, FEEDBACK_SKILL);
+        }),
+    }
+}
+
+fn select_feedback_skill() -> Vec<Step> {
+    vec![
+        settle_stable("条目列表挂载收敛", "skill-list"),
+        select_skill(FEEDBACK_SKILL),
+        settle_when("反馈夹具技能选中收敛", |studio, _, cx| {
+            skills_state(studio, cx).selected.as_deref() == Some(FEEDBACK_SKILL)
+        }),
+    ]
+}
+
+/// 卸载模式对话框入场：确认键 id 随模式换名，其在场即卸载模式信号。
+fn open_uninstall_dialog(button_id: &'static str, ok_id: &'static str) -> Vec<Step> {
+    vec![
+        click("详情头卸载按钮", id(button_id)),
+        settle_stable("卸载对话框入场收敛（卸载确认键在场）", ok_id),
+    ]
+}
+
+/// 技能页项目级安装反馈（Goal 5 AC1）：落点选项目级执行安装后，当前项目
+/// 口径下徽标变为已装。安装前「Codex 已装」不在场是「变为」的负锚。
+fn install_project_feedback_scenario() -> Scenario {
+    let install_id = leak_button_id("skill-install-", FEEDBACK_SKILL);
+    let mut steps = vec![preset_feedback_skill()];
+    steps.extend(feedback_project_steps(PageId::Skills));
+    steps.extend(select_feedback_skill());
+    steps.extend([Step::ExpectState(Box::new(
+        |_: &Studio, window: &Window, _: &App| {
+            assert!(
+                !agent_word_tag(window, "已装"),
+                "安装前当前项目口径下该技能不应显示已装徽标"
+            );
+        },
+    ))]);
+    steps.extend(open_install_dialog(install_id));
+    steps.push(settle_dialog_stable(
+        "对话框入场收敛",
+        "skill-install-confirm",
+    ));
+    steps.extend([
+        click("落点单选切到项目级", id("scope-choice-project")),
+        expect_pick_target(
+            "落点选项目级且项目为夹具项目",
+            Scope::Project,
+            Some(BADGE_PROJ_KEY),
+        ),
+        click("确认安装", id("skill-install-confirm")),
+        settle_when("安装写径回流（busy 清）", |studio, _, cx| {
+            !skills_state(studio, cx).busy
+        }),
+        settle_when(
+            "项目级安装后当前项目口径徽标变为已装",
+            |_, window, _| agent_word_tag(window, "已装"),
+        ),
+        Step::Snapshot("skills-install-project-badge-installed"),
+    ]);
+    scenario("skills-install-project-feedback", steps)
+}
+
+/// 技能页用户级视图卸载反馈（Goal 5 AC3）：待卸载 → 未装。
+fn uninstall_user_feedback_scenario() -> Scenario {
+    let install_id = leak_button_id("skill-install-", FEEDBACK_SKILL);
+    let mut steps = vec![
+        preset_feedback_skill(),
+        Step::Act {
+            describe: "用户级安装并禁用（经生产写径）",
+            action: Box::new(|_, _, _| {
+                install_custom_fixture(CapabilityKind::Skill, FEEDBACK_SKILL, Scope::User);
+                disable_custom_fixture(CapabilityKind::Skill, FEEDBACK_SKILL);
+            }),
+        },
+    ];
+    steps.extend(feedback_project_steps(PageId::Skills));
+    steps.extend([
+        click_scope_segment("口径切到用户级", 1),
+        settle_when("壳口径切到用户级", |studio, _, _| {
+            studio.view_scope() == ViewScope::User
+        }),
+    ]);
+    steps.extend(select_feedback_skill());
+    steps.extend([settle_when(
+        "禁用已装条目显示待卸载徽标",
+        |_, window, _| agent_word_tag(window, "待卸载"),
+    )]);
+    steps.extend(open_uninstall_dialog(install_id, "skill-install-uninstall"));
+    steps.extend([
+        click("确认卸载", id("skill-install-uninstall")),
+        settle_when("卸载写径回流（busy 清）", |studio, _, cx| {
+            !skills_state(studio, cx).busy
+        }),
+        settle_when("用户级口径徽标变为未装", |_, window, _| {
+            agent_word_tag(window, "未装")
+        }),
+        Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
+            assert!(!agent_word_tag(window, "待卸载"), "卸载后待卸载徽标应消失");
+        })),
+        Step::Snapshot("skills-uninstall-user-badge-missing"),
+    ]);
+    scenario("skills-uninstall-user-feedback", steps)
+}
+
+/// 技能页项目级视图卸载反馈（Goal 5 AC5）：已装 → 「用户级」。
+/// 反馈场景的项目级切换：夹具没有用户级独装的条目，不能用「用户级」徽标做
+/// 收敛锚，改以壳口径状态 + 整页重挂稳定收敛（列表元素随页传入）。
+pub(super) fn switch_project_scope_steps(list: &'static str) -> Vec<Step> {
+    vec![
+        click_scope_segment("口径切到项目级", 2),
+        settle_when("壳口径切到项目级", |studio, _, _| {
+            studio.view_scope() == ViewScope::Project
+        }),
+        settle_stable("项目级视图整页重挂收敛", list),
+    ]
+}
+
+fn uninstall_project_feedback_scenario() -> Scenario {
+    let install_id = leak_button_id("skill-install-", FEEDBACK_SKILL);
+    let mut steps = vec![feedback_skill_two_level_act()];
+    steps.extend(feedback_project_steps(PageId::Skills));
+    steps.extend(switch_project_scope_steps("skill-list"));
+    steps.extend(select_feedback_skill());
+    steps.extend([settle_when(
+        "项目级口径显示待卸载徽标（项目级那份已装但条目被禁用）",
+        |_, window, _| agent_word_tag(window, "待卸载"),
+    )]);
+    steps.extend(open_uninstall_dialog(install_id, "skill-install-uninstall"));
+    steps.extend([
+        click("确认卸载", id("skill-install-uninstall")),
+        settle_when("卸载写径回流（busy 清）", |studio, _, cx| {
+            !skills_state(studio, cx).busy
+        }),
+        settle_when(
+            "项目级口径徽标变为「用户级」",
+            |_, window, _| badge_tag_visible(window, "user-scope"),
+        ),
+        Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
+            assert!(
+                !agent_word_tag(window, "已装") && !agent_word_tag(window, "待卸载"),
+                "卸掉项目级那一份后不应再显示已装 / 待卸载徽标"
+            );
+        })),
+        Step::Snapshot("skills-uninstall-project-badge-user-scope"),
+    ]);
+    scenario("skills-uninstall-project-feedback", steps)
+}
+
+/// 技能页生效视图两级卸载确认框提示句（Goal 5 AC7）。提示句是普通 div 文本，
+/// 不进 texts() 录制面（见 open_install_dialog 上方三通道实测注释）；改用
+/// 「生效视图对话框比项目级视图高出一行提示」的确认键纵向位移做可红断言，
+/// 句子本身由同帧截图目视取证。
+fn uninstall_note_scenario() -> Scenario {
+    let install_id = leak_button_id("skill-install-", FEEDBACK_SKILL);
+    let base_y = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
+    let note_y = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
+    let mut steps = vec![feedback_skill_two_level_act()];
+    steps.extend(feedback_project_steps(PageId::Skills));
+    steps.extend(switch_project_scope_steps("skill-list"));
+    steps.extend(select_feedback_skill());
+    steps.extend([settle_when(
+        "项目级口径显示待卸载徽标",
+        |_, window, _| agent_word_tag(window, "待卸载"),
+    )]);
+    steps.extend(open_uninstall_dialog(install_id, "skill-install-uninstall"));
+    steps.push(Step::Act {
+        describe: "记录项目级视图卸载对话框确认键纵向位置（无提示句基准）",
+        action: {
+            let cell = std::rc::Rc::clone(&base_y);
+            Box::new(move |_, window, _| {
+                cell.set(
+                    window
+                        .find(ElementId::from("skill-install-uninstall"))
+                        .bounds()
+                        .top()
+                        .as_f32(),
+                );
+            })
+        },
+    });
+    steps.extend(close_install_dialog());
+    steps.extend([
+        click_scope_segment("口径切到生效", 0),
+        settle_when("壳口径切到生效", |studio, _, _| {
+            studio.view_scope() == ViewScope::Effective
+        }),
+    ]);
+    steps.extend(select_feedback_skill());
+    steps.extend([settle_when(
+        "两级都装的禁用条目显示待卸载徽标",
+        |_, window, _| agent_word_tag(window, "待卸载"),
+    )]);
+    steps.extend(open_uninstall_dialog(install_id, "skill-install-uninstall"));
+    steps.push(Step::Act {
+        describe: "记录生效视图卸载对话框确认键纵向位置（含提示句一行）",
+        action: {
+            let cell = std::rc::Rc::clone(&note_y);
+            Box::new(move |_, window, _| {
+                cell.set(
+                    window
+                        .find(ElementId::from("skill-install-uninstall"))
+                        .bounds()
+                        .top()
+                        .as_f32(),
+                );
+            })
+        },
+    });
+    steps.extend([
+        Step::ExpectState(Box::new(move |_: &Studio, _: &Window, _: &App| {
+            assert!(
+                note_y.get() - base_y.get() >= 12.0,
+                "生效视图两级卸载确认框应比项目级视图高出一行改用用户级提示：基准 {} / 生效 {}",
+                base_y.get(),
+                note_y.get()
+            );
+        })),
+        Step::Snapshot("skills-uninstall-effective-note"),
+        click("确认卸载", id("skill-install-uninstall")),
+        settle_when(
+            "卸载写径回流（busy 清且对话框关闭）",
+            |studio, _, cx| {
+                let state = skills_state(studio, cx);
+                !state.busy && state.install_pick.is_none()
+            },
+        ),
+    ]);
+    scenario("skills-uninstall-effective-note", steps)
 }
 
 pub(super) fn scenarios() -> Vec<Scenario> {
@@ -1090,6 +1448,10 @@ pub(super) fn scenarios() -> Vec<Scenario> {
     scenarios.push(skills_tree_scenario());
     let mut all = scenarios_on(PageId::Skills, scenarios);
     all.push(badge_scope_scenario());
+    all.push(install_project_feedback_scenario());
+    all.push(uninstall_user_feedback_scenario());
+    all.push(uninstall_project_feedback_scenario());
+    all.push(uninstall_note_scenario());
     let first_install_id = leak_button_id("skill-install-", &catalog::skills()[0].name);
     all.push(install_project_scope_scenario(first_install_id));
     all.push(install_project_view_scenario(first_install_id));
