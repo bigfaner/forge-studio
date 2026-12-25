@@ -75,7 +75,7 @@ const STUDIO_THEME: &str = r##"{
         "button.warning.background": "#d97706",
         "button.warning.hover.background": "#b45309",
         "button.warning.foreground": "#ffffff",
-        "danger.background": "#fef2f2",
+        "danger.background": "#b91c1c",
         "danger.foreground": "#b91c1c",
         "danger.hover.background": "#fecaca",
         "button.danger.background": "#dc2626",

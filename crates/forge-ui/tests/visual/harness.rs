@@ -844,12 +844,25 @@ async fn open_studio(
     size: Size<Pixels>,
     cx: &mut AsyncApp,
 ) -> (gpui_kit::AnyWindowHandle, gpui_kit::Entity<Studio>) {
-    let opening = cx.update(|cx| {
-        gpui_kit::open_window(studio_window_options(size), cx, |window, cx| {
-            cx.new(|cx| Studio::new(window, cx))
-        })
+    let studio_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let opening = cx.update({
+        let studio_slot = std::rc::Rc::clone(&studio_slot);
+        move |cx| {
+            gpui_kit::open_window(studio_window_options(size), cx, {
+                let studio_slot = std::rc::Rc::clone(&studio_slot);
+                move |window, cx| {
+                    let studio = cx.new(|cx| Studio::new(window, cx));
+                    *studio_slot.borrow_mut() = Some(studio.clone());
+                    cx.new(|cx| gpui_kit::component::Root::new(studio, window, cx))
+                }
+            })
+        }
     });
-    let (handle, studio) = opening.await.expect("走查窗口未打开");
+    let (handle, _) = opening.await.expect("走查窗口未打开");
+    let studio = studio_slot
+        .borrow_mut()
+        .take()
+        .expect("壳实体应在开窗时构造");
     (handle, studio)
 }
 

@@ -152,7 +152,7 @@ fn theme_components_scenario() -> Scenario {
     const WARNING_SOLID: Rgb = (0xd9, 0x77, 0x06);
     const TAG_WARNING_BG: Rgb = (0xff, 0xfb, 0xeb);
     const TAG_SUCCESS_BG: Rgb = (0xf0, 0xfd, 0xf4);
-    const TAG_DANGER_BG: Rgb = (0xfe, 0xf2, 0xf2);
+    const TAG_DANGER_BG: Rgb = (0xb9, 0x1c, 0x1c);
     const INPUT_BORDER: Rgb = (0xd4, 0xd8, 0xdf);
     // 主题 token `tab_bar.segmented.background` = #e5e7eb，实测与 token 一致。
     const SEGMENTED_BG: Rgb = (0xe5, 0xe7, 0xeb);

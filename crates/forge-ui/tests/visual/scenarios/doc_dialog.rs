@@ -23,7 +23,7 @@ use gpui_kit::{
 
 use crate::harness::{
     Scenario, Step,
-    id, segment, settle_stable, settle_when,
+    id, sample_when, segment, settle_stable, settle_when,
 };
 use super::support::{
     assert_path_contains, page_of, scenario, scenario_at, click, page_text,
@@ -605,6 +605,38 @@ fn click_open_and_expect(
     ]
 }
 
+// tooltip 取证：managed tooltip 500ms 显示延迟且不注册可查询元素——
+// 记录悬停时刻与悬停前整帧校验和，采样条件 = 悬停后 ≥700ms 且整帧已变化。
+thread_local! {
+    static HOVER_AT: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
+    static FRAME_BASELINE: Cell<u64> = const { Cell::new(0) };
+}
+
+fn frame_checksum(window: &Window) -> u64 {
+    let image = window.render_to_image().expect("取证渲染失败");
+    let mut checksum = 0u64;
+    let mut y = 0u32;
+    while y < image.height() {
+        let mut x = 0u32;
+        while x < image.width() {
+            checksum = checksum
+                .wrapping_mul(31)
+                .wrapping_add(u64::from(u32::from_ne_bytes(image.get_pixel(x, y).0)));
+            x += 7;
+        }
+        y += 7;
+    }
+    checksum
+}
+
+fn tooltip_window_reached(window: &Window) -> bool {
+    let Some(hover_at) = HOVER_AT.with(Cell::get) else {
+        return false;
+    };
+    hover_at.elapsed() >= std::time::Duration::from_millis(700)
+        && FRAME_BASELINE.with(Cell::get) != frame_checksum(window)
+}
+
 /// product-tree 走查：两棵树表头与子行文案齐备、
 /// 快照不含退役键与 "." 路径；行尾「打开文件夹」经记录型 opener 断言请求路径；
 /// 目录不在场行显示「目录尚未生成」。
@@ -839,6 +871,9 @@ fn product_tree_scenario() -> Scenario {
         },
     ));
     steps.push(Step::Snapshot("product-tree"));
+    steps.push(Step::ExpectState(Box::new(|_, window, _| {
+        FRAME_BASELINE.with(|cell| cell.set(frame_checksum(window)));
+    })));
     steps.push(Step::Act {
         describe: "悬停规格目录行（tooltip 完整路径取证）",
         action: Box::new(|_, window, cx| {
@@ -847,6 +882,7 @@ fn product_tree_scenario() -> Scenario {
                 .expect("规格目录行应在场")
                 .bounds()
                 .center();
+            HOVER_AT.with(|cell| cell.set(Some(std::time::Instant::now())));
             window.dispatch_event(
                 MouseMoveEvent {
                     position,
@@ -858,6 +894,10 @@ fn product_tree_scenario() -> Scenario {
             );
         }),
     });
+    steps.push(sample_when(
+        "tooltip 已绘制（悬停后过显示延迟且整帧变化）",
+        |window, _| tooltip_window_reached(window),
+    ));
     steps.push(Step::Snapshot("product-tree-tooltip"));
     steps.push(Step::Act {
         describe: "还原共享项目行 forge_dir 默认锚",

@@ -15,7 +15,7 @@ pub mod skills_page;
 pub mod studio_read;
 pub mod theme;
 
-use gpui_kit::component::TitleBar;
+use gpui_kit::component::{Root, TitleBar};
 use gpui_kit::{
     AppContext as _, Bounds, Pixels, Point, Size, TaskExt as _, WindowBounds, WindowOptions, px,
 };
@@ -60,7 +60,10 @@ pub fn run_app() {
             gpui_kit::open_window(
                 studio_window_options(DEFAULT_WINDOW_SIZE),
                 cx,
-                |window, cx| cx.new(|cx| Studio::new(window, cx)),
+                |window, cx| {
+                    let studio = cx.new(|cx| Studio::new(window, cx));
+                    cx.new(|cx| Root::new(studio, window, cx))
+                },
             )
             .detach_and_log_err(cx);
             diagrams::warm_up(cx);

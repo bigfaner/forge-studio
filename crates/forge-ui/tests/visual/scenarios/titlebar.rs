@@ -18,7 +18,8 @@ const TITLE_BAR_CENTER_Y: Pixels = px(21.);
 const TITLE_BAR_BACKGROUND: Rgb = (0xff, 0xff, 0xff);
 const TITLE_BAR_BORDER: Rgb = (0xe6, 0xe8, 0xec);
 const BRAND_BADGE_BACKGROUND: Rgb = (0x11, 0x18, 0x27);
-const CLOSE_HOVER_BACKGROUND: Rgb = (0xfe, 0xf2, 0xf2);
+// 主题 token `danger.background` 为饱和红（错误色变量），关闭键悬停底随之为实色红。
+const CLOSE_HOVER_BACKGROUND: Rgb = (0xb9, 0x1c, 0x1c);
 const MINIMIZE_HOVER_BACKGROUND: Rgb = (0xee, 0xf0, 0xf4);
 
 pub(super) fn scenarios() -> Vec<Scenario> {
