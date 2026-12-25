@@ -56,6 +56,7 @@ use gpui_kit::component::select::{
     SearchableVec, Select, SelectEvent, SelectItem as SearchableListItem, SelectState,
 };
 use gpui_kit::component::theme::Theme;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -1432,6 +1433,10 @@ impl RoadmapXrayPage {
                     })
                     .ok();
             });
+        }
+        if !row.text.is_empty() {
+            let full_text = row.text.clone();
+            el = el.tooltip(move |window, cx| Tooltip::new(full_text.clone()).build(window, cx));
         }
         if let Some(met) = row.met {
             el = el.child(
