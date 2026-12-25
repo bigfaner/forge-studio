@@ -1,23 +1,31 @@
-//! MCP 页走查：Agent 卡片切换、注册表来源、文件条目与复制反馈。
+//! MCP 页走查：Agent 卡片切换、注册表来源、文件条目与复制反馈、登记跳过
+//! toast 与两级条目预览（手工登记命令）。
 
 use super::skills::{badge_fixture_steps, expect_badge_tags, switch_to_project_scope};
 use super::support::{
-    page_of, 
-    agent_card_ix, 
-    scenario, 
-    scenarios_on,
+    page_of,
+    agent_card_ix,
     click,
+    click_scope_segment,
+    click_sidebar,
+    integration_state,
+    scenario,
+    scenarios_on,
+    settle_dialog_stable,
+    settle_toasts,
+    visible_toasts,
 };
 
 
 use forge_ui::catalog;
+use forge_ui::integration_page::{InstallEnv, claude_command};
 use forge_ui::mcp_page::{McpPage, user_root};
-use forge_ui::pages::PageId;
+use forge_ui::pages::{PageId, ViewScope};
 use forge_ui::Studio;
 use gpui_kit::test::TestWindowExt as _;
 
 use gpui_kit::{
-    App, ElementId, Pixels, Window, point, px,
+    App, ElementId, Pixels, SharedString, Window, point, px,
 };
 
 use crate::harness::{
@@ -192,8 +200,151 @@ fn badge_scope_scenario() -> Scenario {
     scenario("mcp-badge-two-level-scope", steps)
 }
 
-pub(super) fn scenarios() -> Vec<Scenario> {
-    let default = scenario(
+// ===== 登记跳过 toast 与两级条目预览（ui-usage §4.16/§5，test-strategy §2 Goal 10）=====
+
+/// 替身由走查入口装配（前插隔离子进程 PATH，详见 stub_claude_dir）：守卫解析结果。
+fn guard_claude_stub() {
+    let env = InstallEnv::collect();
+    let resolved = claude_command(&env.path_entries)
+        .unwrap_or_else(|| panic!("claude 替身应可经 PATH 解析到"));
+    assert!(
+        resolved.file_name().is_some_and(|name| name
+            .to_string_lossy()
+            .starts_with("claude")),
+        "PATH 上应解析到 claude 替身，实际 {resolved:?}"
+    );
+}
+
+fn select_agent_steps(name: &'static str) -> Vec<Step> {
+    let ix = agent_card_ix(name);
+    vec![
+        click(
+            "Agent 卡",
+            Anchor::By(ElementId::Name(SharedString::from(format!(
+                "entry-card-{ix}"
+            )))),
+        ),
+        settle_when("Agent 选中收敛", move |studio, _, cx| {
+            integration_state(studio, cx).selected_agent.as_deref() == Some(name)
+        }),
+    ]
+}
+
+fn settle_run_done(describe: &'static str) -> Step {
+    settle_when(describe, |studio, _, cx| {
+        let state = integration_state(studio, cx);
+        !state.busy && state.pending.is_none()
+    })
+}
+
+fn choose_scope(scope: forge_agents::Scope) -> Vec<Step> {
+    let (control, button) = match scope {
+        forge_agents::Scope::User => ("落点单选切到用户级", "scope-choice-user"),
+        forge_agents::Scope::Project => ("落点单选切到项目级", "scope-choice-project"),
+    };
+    vec![
+        click(control, id(button)),
+        settle_when("落点单选收敛", move |studio, _, cx| {
+            integration_state(studio, cx)
+                .target
+                .as_ref()
+                .is_some_and(|target| target.scope == scope)
+        }),
+    ]
+}
+
+/// 断言指定 Agent 卡当前口径的预览源形态（注册表形态出手工登记命令、JSON
+/// 条目形态出落点文件条目文本）。
+fn assert_selected_card_format(describe: &'static str, agent: &'static str, format: &'static str) -> Step {
+    Step::ExpectState(Box::new(move |studio: &Studio, _: &Window, cx: &App| {
+        let debug = mcp_state_debug(studio, cx);
+        let start = debug
+            .find(&format!("display_name: \"{agent}\""))
+            .unwrap_or_else(|| panic!("{describe}: 卡片 {agent} 应在 MCP 状态中，实际 {debug}"));
+        let end = debug[start..]
+            .find("McpAgentCard {")
+            .map_or(debug.len(), |offset| start + offset);
+        let card = &debug[start..end];
+        assert!(
+            card.contains(&format!("format_label: \"{format}\"")),
+            "{describe}: {agent} 当前口径的预览源应为 {format}，实际 {card}"
+        );
+    }))
+}
+
+/// toast 逐字文案无走查层观察缝（Notification.message 私有、纯 div 文本不进
+/// 快照文本记录，同 3.5 口径）：在场与回流走元素断言，文案以同帧截图目视。
+fn manual_register_scenario() -> Scenario {
+    let mut steps = vec![Step::Act {
+        describe: "守卫：PATH 上应解析到 claude 替身",
+        action: Box::new(|_, _, _| guard_claude_stub()),
+    }];
+    steps.extend(badge_fixture_steps(PageId::Integration));
+    steps.push(settle_stable("集成页挂载收敛", "install-to-agent"));
+    steps.extend(select_agent_steps("Claude Code"));
+    steps.push(click("安装到此 Agent", id("install-to-agent")));
+    steps.push(settle_dialog_stable("安装对话框入场收敛", "dialog-cancel"));
+    steps.extend(choose_scope(forge_agents::Scope::User));
+    steps.push(click("执行安装（用户级）", id("confirm-install")));
+    steps.push(settle_run_done("Claude Code 用户级安装回流（登记跳过分支）"));
+    steps.push(settle_toasts("跳过登记 toast 到场", 1));
+    steps.push(Step::Snapshot("mcp-skip-toast"));
+    // toast（右上角、5 秒自动隐藏）会遮住口径段开关：等自然过期再动口径，
+    // 取证轮经 FORGE_VISUAL_SETTLE_SECS 放宽等待上限。
+    steps.push(settle_when("安装 toast 自动隐藏收场", |_, window, _| {
+        visible_toasts(window).is_empty()
+    }));
+
+    steps.extend(click_sidebar(PageId::Mcp));
+    steps.push(settle_stable("MCP 页挂载收敛", "card-登记描述"));
+    // 用户级口径：注册表形态条目预览 = 可复制的手工登记命令。
+    steps.push(click_scope_segment("口径切到用户级", 1));
+    steps.push(settle_when("壳口径切到用户级", |studio, _, _| {
+        studio.view_scope() == ViewScope::User
+    }));
+    steps.extend(vec![
+        click("MCP Agent 列表 → Claude Code", agent_card("Claude Code")),
+        settle_when("用户级视图选中 Claude Code", |studio, _, cx| {
+            mcp_state_debug(studio, cx)
+                .contains("selected: Some(\"Claude Code\")")
+        }),
+    ]);
+    steps.push(assert_selected_card_format("用户级口径", "Claude Code", "注册表"));
+    steps.push(Step::ExpectState(Box::new(
+        |_: &Studio, window: &Window, _: &App| {
+            let button = window
+                .try_find(ElementId::from("mcp-copy-register"))
+                .expect("用户级口径条目预览应带可复制的登记命令按钮");
+            assert!(button.visible(), "登记命令复制按钮应可见");
+        },
+    )));
+    steps.push(click("复制登记命令", id("mcp-copy-register")));
+    steps.push(Step::ExpectState(Box::new(expect_mcp_clipboard_register)));
+    steps.push(Step::Snapshot("mcp-manual-register-user"));
+
+    // 项目级口径：同一 Agent 切为 .mcp.json 文件条目，登记命令随之消失。
+    steps.extend(switch_to_project_scope());
+    steps.extend(vec![
+        click("MCP Agent 列表 → Claude Code（项目级）", agent_card("Claude Code")),
+        settle_when("项目级视图选中 Claude Code", |studio, _, cx| {
+            mcp_state_debug(studio, cx)
+                .contains("selected: Some(\"Claude Code\")")
+        }),
+    ]);
+    steps.push(assert_selected_card_format("项目级口径", "Claude Code", "JSON 条目"));
+    steps.push(Step::ExpectState(Box::new(
+        |_: &Studio, window: &Window, _: &App| {
+            assert!(
+                window.try_find(ElementId::from("mcp-copy-register")).is_none(),
+                "项目级口径是 .mcp.json 条目，注册表登记命令与复制按钮应缺席"
+            );
+        },
+    )));
+    steps.push(Step::Snapshot("mcp-manual-register-project"));
+    scenario("mcp-manual-register", steps)
+}
+
+pub(super) fn scenarios() -> Vec<Scenario> {    let default = scenario(
         "mcp-default",
         vec![
             Step::ExpectState(Box::new(expect_mcp_default)),
@@ -272,5 +423,6 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         vec![default, registry, file, copy, command_align],
     );
     all.push(badge_scope_scenario());
+    all.push(manual_register_scenario());
     all
 }

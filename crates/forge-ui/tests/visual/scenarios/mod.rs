@@ -48,4 +48,5 @@ scenario_modules!(
     import_public,
     commit_detail,
     scope_bar,
+    scope_delete_cascade,
 );
