@@ -1574,8 +1574,15 @@ mod tests {
         capabilities::create_skill(forge_home, name).expect("create skill");
         capabilities::save_skill(forge_home, name, &skill_files(name, body)).expect("save skill");
         for agent in AGENTS {
-            capabilities::record_rendered(forge_home, CapabilityKind::Skill, name, agent)
-                .expect("record rendered");
+            capabilities::record_rendered(
+                forge_home,
+                CapabilityKind::Skill,
+                name,
+                agent,
+                Scope::User,
+                forge_home,
+            )
+            .expect("record rendered");
         }
     }
 

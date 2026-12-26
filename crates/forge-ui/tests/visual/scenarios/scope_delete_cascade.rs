@@ -116,8 +116,15 @@ fn seed_custom_skill(name: &str) {
     );
     forge_agents::capabilities::save_skill(&home, name, &files).expect("保存技能正本");
     for agent in AGENTS {
-        forge_agents::capabilities::record_rendered(&home, CapabilityKind::Skill, name, agent)
-            .expect("登记技能渲染记录");
+        forge_agents::capabilities::record_rendered(
+            &home,
+            CapabilityKind::Skill,
+            name,
+            agent,
+            Scope::User,
+            &home,
+        )
+        .expect("登记技能渲染记录");
     }
 }
 
@@ -134,8 +141,15 @@ fn seed_custom_expert(name: &str) {
     );
     forge_agents::capabilities::save_expert(&home, name, &source).expect("保存专家正本");
     for agent in AGENTS {
-        forge_agents::capabilities::record_rendered(&home, CapabilityKind::Expert, name, agent)
-            .expect("登记专家渲染记录");
+        forge_agents::capabilities::record_rendered(
+            &home,
+            CapabilityKind::Expert,
+            name,
+            agent,
+            Scope::User,
+            &home,
+        )
+        .expect("登记专家渲染记录");
     }
 }
 

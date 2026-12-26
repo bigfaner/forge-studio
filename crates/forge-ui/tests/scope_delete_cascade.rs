@@ -32,8 +32,15 @@ fn seed_custom_skill(forge_home: &Path, name: &str) {
     forge_agents::capabilities::save_skill(forge_home, name, &skill_files(name))
         .expect("save skill");
     for agent in AGENTS {
-        forge_agents::capabilities::record_rendered(forge_home, CapabilityKind::Skill, name, agent)
-            .expect("record rendered");
+        forge_agents::capabilities::record_rendered(
+            forge_home,
+            CapabilityKind::Skill,
+            name,
+            agent,
+            Scope::User,
+            forge_home,
+        )
+        .expect("record rendered");
     }
 }
 
@@ -50,6 +57,8 @@ fn seed_custom_expert(forge_home: &Path, name: &str) {
             CapabilityKind::Expert,
             name,
             agent,
+            Scope::User,
+            forge_home,
         )
         .expect("record rendered");
     }

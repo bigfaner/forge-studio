@@ -76,8 +76,15 @@ pub(crate) fn run_with_reporter_at(
     let outcome = forge_agents::install::run(agent, &request, emit);
     if outcome.is_ok() && !args.uninstall {
         for entry in &selected {
-            forge_agents::capabilities::record_rendered(home_root, entry.kind, &entry.name, agent)
-                .map_err(|e| entry_error("自定义条目", &entry.name, &e))?;
+            forge_agents::capabilities::record_rendered(
+                home_root,
+                entry.kind,
+                &entry.name,
+                agent,
+                request.scope,
+                project_root,
+            )
+            .map_err(|e| entry_error("自定义条目", &entry.name, &e))?;
         }
     }
     outcome

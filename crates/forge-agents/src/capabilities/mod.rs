@@ -556,10 +556,20 @@ pub fn record_rendered(
     kind: CapabilityKind,
     name: &str,
     agent: Agent,
+    scope: Scope,
+    project_root: &Path,
 ) -> Result<(), CapabilityError> {
     let digest =
         rendered_digest(forge_home, kind, name, agent)?.ok_or(CapabilityError::EntryMissing)?;
-    record_agent_digest(forge_home, kind, name, agent, Scope::User, "", &digest)
+    record_agent_digest(
+        forge_home,
+        kind,
+        name,
+        agent,
+        scope,
+        &project_digest_key(project_root),
+        &digest,
+    )
 }
 
 pub fn rendered_digest(
@@ -979,6 +989,8 @@ mod tests {
             CapabilityKind::Expert,
             "my-expert",
             Agent::Codex,
+            Scope::User,
+            home.path(),
         )
         .expect("记录摘要应成功");
 
@@ -1293,5 +1305,44 @@ mod tests {
         delete(home.path(), CapabilityKind::Skill, "my-skill").expect("删除应成功");
         let (after, _) = manifest::load(&cap_root);
         assert!(!after.sources.contains_key("my-skill"));
+    }
+
+    #[test]
+    fn record_rendered_writes_to_given_scope_and_project_bucket() {
+        let home = tempdir().expect("临时目录应可创建");
+        let project = tempdir().expect("项目目录应可创建");
+        save_expert(
+            home.path(),
+            "my-expert",
+            "---\nname: my-expert\ndescription: 描述\n---\n正文\n",
+        )
+        .expect("保存专家应成功");
+
+        record_rendered(
+            home.path(),
+            CapabilityKind::Expert,
+            "my-expert",
+            Agent::Codex,
+            Scope::Project,
+            project.path(),
+        )
+        .expect("记录项目级摘要应成功");
+
+        let cap_root = capabilities_root(home.path()).expect("解析应成功");
+        let (file, _) = digests::load(&cap_root);
+        let entry = file.experts.get("my-expert").expect("应写入专家记录");
+        assert!(
+            entry.agents.is_empty(),
+            "项目级记录不应污染用户级摘要槽：{:?}",
+            entry.agents
+        );
+        let key = project_digest_key(project.path());
+        let project_entry = entry.projects.get(&key).expect("应写入项目桶");
+        assert!(
+            project_entry
+                .agents
+                .contains_key(&agent_digest_key(Agent::Codex)),
+            "项目桶应记录目标 agent 摘要"
+        );
     }
 }

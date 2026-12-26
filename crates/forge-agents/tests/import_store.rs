@@ -114,8 +114,19 @@ fn expert_source(store: &Store, file_name: &str, frontmatter_name: Option<&str>)
 }
 
 fn assert_no_staging_leftovers(kind_dir: &Path) {
-    let leftovers: Vec<String> = fs::read_dir(kind_dir)
-        .expect("kind 目录应可读")
+    assert_dir_clean(kind_dir);
+    if let Some(cap_root) = kind_dir.parent() {
+        assert_dir_clean(&cap_root.join(".staging"));
+    }
+}
+
+fn assert_dir_clean(dir: &Path) {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return,
+        Err(err) => panic!("目录应可读（{}）：{err}", dir.display()),
+    };
+    let leftovers: Vec<String> = entries
         .map(|entry| {
             entry
                 .expect("目录项应可读")
@@ -123,11 +134,12 @@ fn assert_no_staging_leftovers(kind_dir: &Path) {
                 .to_string_lossy()
                 .into_owned()
         })
-        .filter(|name| name.starts_with(".import-tmp"))
+        .filter(|name| name.starts_with(".import-tmp") || name.starts_with(".import-backup"))
         .collect();
     assert!(
         leftovers.is_empty(),
-        "失败后不应残留临时落盘目录：{leftovers:?}"
+        "失败后不应残留临时落盘或备份目录（{}）：{leftovers:?}",
+        dir.display()
     );
 }
 
