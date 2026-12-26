@@ -4,6 +4,8 @@ use gpui::{App, Context, Global, IntoElement, Pixels, Point, Render, Window, div
 
 use crate::resizable::HandleEdge;
 
+pub(crate) const MIN_HEIGHT: Pixels = px(180.);
+
 /// Per-dialog surface geometry, in dialog-layer coordinates.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct SurfaceEntry {
@@ -11,6 +13,8 @@ pub(crate) struct SurfaceEntry {
     pub(crate) offset: Point<Pixels>,
     /// Width override; `None` keeps the builder's width.
     pub(crate) width: Option<Pixels>,
+    pub(crate) height: Option<Pixels>,
+    pub(crate) measured_height: Option<Pixels>,
     /// Absolute pointer position where the active drag started. GPUI hands the
     /// drag-start callback a cursor offset (pointer relative to the element),
     /// so the absolute origin is captured from the first move event instead.
@@ -18,6 +22,13 @@ pub(crate) struct SurfaceEntry {
     /// Offset/width captured when the active drag started.
     pub(crate) start_offset: Point<Pixels>,
     pub(crate) start_width: Option<Pixels>,
+    pub(crate) start_height: Option<Pixels>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VerticalEdge {
+    Top,
+    Bottom,
 }
 
 /// Which gesture is in flight. A surface's drag-move listeners fire for any
@@ -26,6 +37,7 @@ pub(crate) struct SurfaceEntry {
 pub(crate) enum DragKind {
     Move,
     Resize(HandleEdge),
+    ResizeHeight(VerticalEdge),
 }
 
 #[derive(Default)]
@@ -98,6 +110,25 @@ pub(crate) struct DialogEdgeDrag {
     pub(crate) current_width: Pixels,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct DialogVerticalEdgeDrag {
+    pub(crate) dialog: usize,
+    pub(crate) edge: VerticalEdge,
+    pub(crate) current_height: Pixels,
+}
+
+pub(crate) fn record_measured_height(cx: &mut App, dialog: usize, height: Pixels) {
+    if !cx.has_global::<DialogSurfaces>() || height <= px(0.) {
+        return;
+    }
+    let state = cx.global_mut::<DialogSurfaces>();
+    if !state.enabled {
+        return;
+    }
+    let entry = state.entries.entry(dialog).or_default();
+    entry.measured_height = Some(height);
+}
+
 pub(crate) struct DialogSurfaceGhost;
 
 impl Render for DialogSurfaceGhost {
@@ -157,6 +188,63 @@ pub(crate) fn begin_edge_drag(
     if entry.start_width.is_none() {
         entry.start_width = Some(current_width);
     }
+}
+
+pub(crate) fn begin_vertical_edge_drag(
+    cx: &mut App,
+    dialog: usize,
+    edge: VerticalEdge,
+    current_height: Pixels,
+    origin: Option<Point<Pixels>>,
+) {
+    begin_drag(cx, dialog, DragKind::ResizeHeight(edge), origin, false);
+    if !cx.has_global::<DialogSurfaces>() {
+        return;
+    }
+    let state = cx.global_mut::<DialogSurfaces>();
+    let Some(entry) = state.entries.get_mut(&dialog) else {
+        return;
+    };
+    entry.start_height = entry.height.or(entry.measured_height).or(Some(current_height));
+}
+
+pub(crate) fn move_vertical_edge(
+    cx: &mut App,
+    dialog: usize,
+    position: Point<Pixels>,
+    max_height: Pixels,
+    centered: bool,
+) -> Option<(Pixels, Point<Pixels>)> {
+    let DragKind::ResizeHeight(edge) = state_edge(cx, dialog)? else {
+        return None;
+    };
+    if !cx.has_global::<DialogSurfaces>() {
+        return None;
+    }
+    let state = cx.global_mut::<DialogSurfaces>();
+    let entry = state.entries.get_mut(&dialog)?;
+    let origin = gesture_origin(entry, position);
+    let dy = position.y - origin.y;
+    let start_height = entry.start_height.unwrap_or(MIN_HEIGHT);
+    let mut height = start_height;
+    let mut offset = entry.start_offset;
+    match edge {
+        VerticalEdge::Bottom => height += dy,
+        VerticalEdge::Top => height -= dy,
+    }
+    height = height.clamp(MIN_HEIGHT, max_height.max(MIN_HEIGHT));
+    let actual_dh = height - start_height;
+    if centered {
+        match edge {
+            VerticalEdge::Bottom => offset.y += actual_dh / 2.,
+            VerticalEdge::Top => offset.y -= actual_dh / 2.,
+        }
+    } else if edge == VerticalEdge::Top {
+        offset.y -= actual_dh;
+    }
+    entry.height = Some(height);
+    entry.offset = offset;
+    Some((height, offset))
 }
 
 /// Resolve (and record) the absolute origin of the in-flight gesture: the

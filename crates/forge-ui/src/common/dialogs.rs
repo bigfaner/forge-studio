@@ -691,7 +691,6 @@ pub fn doc_sequence_dialog(
                     div()
                         .id("doc-md")
                         .test_support()
-                        .max_w(px(860.))
                         .w_full()
                         .child(crate::common::widgets::markdown_block(
                             cx,
@@ -734,8 +733,10 @@ pub fn doc_sequence_dialog(
 
     crate::common::widgets::dialog::shell_dialog(
         Dialog::new(cx)
-            .w(px(1200.))
-            .max_w(px(viewport.width.as_f32() * 0.94))
+            .w(px(crate::common::widgets::dialog::DIALOG_MAX_WIDTH))
+            .max_w(crate::common::widgets::dialog::dialog_max_width(
+                viewport.width,
+            ))
             .title(header)
             .close_button(true)
             .overlay_closable(true)
@@ -1123,7 +1124,6 @@ fn detail_title_row(data: &DetailDialogData, cx: &App) -> AnyElement {
         .test_support()
         .test_text(data.title.clone())
         .min_w_0()
-        .flex_1()
         .text_ellipsis()
         .whitespace_nowrap()
         .text_size(px(13.))
@@ -1136,31 +1136,57 @@ fn detail_title_row(data: &DetailDialogData, cx: &App) -> AnyElement {
         .gap(px(8.))
         .pr(px(HEAD_CLOSE_RESERVE))
         .child(title)
-        .children(
-            data.copy_value
-                .clone()
-                .map(|text| div().child(copy_button("detail-copy", text.to_string()))),
-        )
+        .children(data.copy_value.clone().map(|text| {
+            div()
+                .flex_shrink_0()
+                .child(copy_button("detail-copy", text.to_string()))
+        }))
         .children(data.status.as_ref().map(|(variant, label)| {
-            div().id("detail-status").test_support().child(
-                crate::common::widgets::pill_preset(*variant)
-                    .tag()
-                    .child(label.clone()),
-            )
+            div()
+                .id("detail-status")
+                .test_support()
+                .flex_shrink_0()
+                .child(
+                    crate::common::widgets::pill_preset(*variant)
+                        .tag()
+                        .child(label.clone()),
+                )
         }))
         .children(data.badge.clone().map(|badge| {
-            div().id("detail-badge").test_support().child(
-                crate::common::widgets::pill_preset(PillVariant::Accent)
-                    .tag()
-                    .child(badge),
-            )
+            div()
+                .id("detail-badge")
+                .test_support()
+                .flex_shrink_0()
+                .child(
+                    crate::common::widgets::pill_preset(PillVariant::Accent)
+                        .tag()
+                        .child(badge),
+                )
         }))
+        .child(div().flex_1())
         .into_any_element()
 }
 
-pub fn detail_dialog(data: &DetailDialogData, _window: &mut Window, cx: &mut App) -> Dialog {
+fn adaptive_label_width(rows: &[DetailRow]) -> f32 {
+    let max_width = rows
+        .iter()
+        .map(|row| {
+            row.label.chars().fold(0.0_f32, |acc, ch| {
+                acc + if ch.is_ascii() { 7.5 } else { 13.0 }
+            })
+        })
+        .fold(0.0_f32, f32::max);
+    (max_width + 24.0).clamp(68.0, 160.0)
+}
+
+pub fn detail_dialog(data: &DetailDialogData, window: &mut Window, cx: &mut App) -> Dialog {
     let stacked = data.kind == DetailDialogKind::Stacked;
-    let width = px(if stacked { 690. } else { 800. });
+    let width = px(if stacked {
+        crate::common::widgets::dialog::DIALOG_WIDTH_STACKED
+    } else {
+        crate::common::widgets::dialog::DIALOG_WIDTH_WIDE
+    });
+    let max_w = crate::common::widgets::dialog::dialog_max_width(window.viewport_size().width);
     let title_row = detail_title_row(data, cx);
 
     let rows = data
@@ -1171,6 +1197,7 @@ pub fn detail_dialog(data: &DetailDialogData, _window: &mut Window, cx: &mut App
             let label = div()
                 .id(SharedString::from(format!("detail-key-{ix}")))
                 .test_support()
+                .whitespace_nowrap()
                 .child(row.label.clone());
             let value = div()
                 .id(SharedString::from(format!("detail-value-{ix}")))
@@ -1199,7 +1226,7 @@ pub fn detail_dialog(data: &DetailDialogData, _window: &mut Window, cx: &mut App
     let list = DescriptionList::horizontal()
         .bordered(true)
         .columns(if stacked { 1 } else { 2 })
-        .label_width(px(68.))
+        .label_width(px(adaptive_label_width(&data.rows)))
         .children(rows);
 
     let mut body = v_flex()
@@ -1237,6 +1264,7 @@ pub fn detail_dialog(data: &DetailDialogData, _window: &mut Window, cx: &mut App
     let mut dialog = crate::common::widgets::dialog::shell_dialog(
         Dialog::new(cx)
             .w(width)
+            .max_w(max_w)
             .title(title_row)
             .close_button(true)
             .overlay_closable(true)
@@ -1521,7 +1549,7 @@ fn transition_pill(variant: PillVariant, text: SharedString) -> AnyElement {
 )]
 pub fn transition_dialog(
     state: &Entity<TransitionDialogState>,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut App,
 ) -> Dialog {
     let theme = cx.theme();
@@ -1756,14 +1784,13 @@ pub fn transition_dialog(
         )
         .child(note_block);
 
-    let header = h_flex()
-        .w_full()
-        .items_center()
+    let header = dialog_header_row()
         .gap(px(10.))
         .child(
             div()
+                .id("tr-title")
+                .test_support()
                 .min_w_0()
-                .flex_1()
                 .text_ellipsis()
                 .whitespace_nowrap()
                 .text_size(px(13.))
@@ -1771,16 +1798,26 @@ pub fn transition_dialog(
                 .text_color(theme.foreground)
                 .child(state.read(cx).data.title.clone()),
         )
-        .child(transition_pill(
-            state.read(cx).data.status_variant,
-            state.read(cx).data.status_label.clone(),
-        ));
+        .child(
+            div()
+                .id("tr-status")
+                .test_support()
+                .flex_shrink_0()
+                .child(transition_pill(
+                    state.read(cx).data.status_variant,
+                    state.read(cx).data.status_label.clone(),
+                )),
+        )
+        .child(div().flex_1());
 
     let weak_confirm = weak.clone();
     let confirm_disabled = !state.read(cx).can_confirm(cx);
     crate::common::widgets::dialog::shell_dialog(
         Dialog::new(cx)
-            .w(px(460.))
+            .w(px(crate::common::widgets::dialog::DIALOG_MIN_WIDTH))
+            .max_w(crate::common::widgets::dialog::dialog_max_width(
+                window.viewport_size().width,
+            ))
             .title(header)
             .close_button(true)
             .overlay_closable(true)
@@ -2376,23 +2413,28 @@ pub fn commit_detail_dialog(
             }),
     };
 
-    Dialog::new(cx)
-        .w(px(1200.))
-        .max_w(px(viewport.width.as_f32() * 0.94))
-        .title(header)
-        .close_button(true)
-        .overlay_closable(true)
-        .child(
-            v_flex()
-                .id("cd-dialog")
-                .test_support()
-                .w_full()
-                .px(px(24.))
-                .py(px(16.))
-                .gap(px(12.))
-                .child(meta_block)
-                .child(body),
-        )
+    crate::common::widgets::dialog::shell_dialog(
+        Dialog::new(cx)
+            .w(px(crate::common::widgets::dialog::DIALOG_MAX_WIDTH))
+            .max_w(crate::common::widgets::dialog::dialog_max_width(
+                viewport.width,
+            ))
+            .title(header)
+            .close_button(true)
+            .overlay_closable(true)
+            .child(
+                v_flex()
+                    .id("cd-dialog")
+                    .test_support()
+                    .w_full()
+                    .px(px(24.))
+                    .py(px(16.))
+                    .gap(px(12.))
+                    .child(meta_block)
+                    .child(body),
+            ),
+        cx,
+    )
 }
 
 fn meta_kv(id: &'static str, label: &'static str, value: String, muted: Hsla, tx2: Hsla) -> Div {
@@ -2450,5 +2492,229 @@ mod tests {
         let hit = lru.get(&PathBuf::from("p31")).expect("p31 应在缓存中");
         assert!(Arc::ptr_eq(&hit, &image));
         assert_eq!(lru.entries[0].0, PathBuf::from("p31"));
+    }
+
+    #[test]
+    fn dialog_max_width_caps_at_960_and_90vw() {
+        use crate::common::widgets::dialog::{
+            DIALOG_MAX_WIDTH, DIALOG_MIN_WIDTH, DIALOG_WIDTH_STACKED, DIALOG_WIDTH_WIDE,
+            dialog_max_width,
+        };
+
+        assert_eq!(dialog_max_width(px(1600.)), px(DIALOG_MAX_WIDTH));
+        assert_eq!(dialog_max_width(px(800.)), px(720.));
+        const {
+            assert!(DIALOG_MIN_WIDTH <= DIALOG_WIDTH_STACKED);
+            assert!(DIALOG_WIDTH_STACKED <= DIALOG_WIDTH_WIDE);
+            assert!(DIALOG_WIDTH_WIDE <= DIALOG_MAX_WIDTH);
+        }
+    }
+
+    #[test]
+    fn adaptive_label_width_grows_with_longest_label() {
+        let short = vec![DetailRow::text("状态", "待办")];
+        let long = vec![DetailRow::text("前序缺陷标识", "abc")];
+        let very_long = vec![DetailRow::text(
+            "这是一段非常长的需要被上限钳制的中文标签",
+            "x",
+        )];
+
+        assert_eq!(adaptive_label_width(&short), 68.);
+        assert!(adaptive_label_width(&long) > 68.);
+        assert!(adaptive_label_width(&long) < 160.);
+        assert_eq!(adaptive_label_width(&very_long), 160.);
+    }
+
+    struct DialogProbe;
+
+    impl gpui_kit::Render for DialogProbe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui_kit::IntoElement {
+            div().id("dialog-probe").size_full()
+        }
+    }
+
+    fn setup_dialog_window(
+        cx: &mut gpui_kit::TestAppContext,
+        width: f32,
+        height: f32,
+    ) -> gpui_kit::WindowHandle<gpui_kit::component::Root> {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+            crate::theme::apply_studio_theme(cx);
+        });
+        let window = cx.add_window(|window, cx| {
+            let view = cx.new(|_| DialogProbe);
+            gpui_kit::component::Root::new(view, window, cx)
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.resize(gpui_kit::size(px(width), px(height)));
+            let _ = cx;
+        })
+        .expect("调整测试窗口尺寸");
+        window
+    }
+
+    #[gpui_kit::test]
+    fn detail_dialog_status_tracks_title_and_clears_close_button(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let window = setup_dialog_window(cx, 1280., 800.);
+        let make_data = |title: &'static str| DetailDialogData {
+            title: SharedString::from(title),
+            badge: None,
+            desc: None,
+            kind: DetailDialogKind::Wide,
+            rows: vec![DetailRow::text("关联里程碑", "M1")],
+            markdown: None,
+            action: None,
+            status: Some((PillVariant::Green, SharedString::from("已完成"))),
+            copy_value: None,
+            headline: None,
+            sections: Vec::new(),
+        };
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.open_dialog(cx, move |_, window, cx| {
+                detail_dialog(&make_data("短标题"), window, cx)
+            });
+        })
+        .expect("打开短标题详情弹窗");
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let title = window.find(ElementId::from("detail-title")).bounds();
+            let status = window.find(ElementId::from("detail-status")).bounds();
+            let close = window.find(ElementId::from("close")).bounds();
+            let title_right = (title.origin.x + title.size.width).as_f32();
+            let status_left = status.origin.x.as_f32();
+            let status_right = (status.origin.x + status.size.width).as_f32();
+            let close_left = close.origin.x.as_f32();
+            assert!(status_left >= title_right && status_left - title_right <= 48.);
+            assert!(status_right + DIALOG_HEAD_GAP <= close_left);
+            let surface = window.find(ElementId::from("surface")).bounds();
+            let drag_bar = window.find(ElementId::from("dialog-title-drag")).bounds();
+            let edge_top = window.find(ElementId::from("dialog-edge-top")).bounds();
+            let edge_bottom = window.find(ElementId::from("dialog-edge-bottom")).bounds();
+            let edge_leading = window.find(ElementId::from("dialog-edge-leading")).bounds();
+            let edge_trailing = window
+                .find(ElementId::from("dialog-edge-trailing"))
+                .bounds();
+            assert!(drag_bar.origin.y >= surface.origin.y);
+            assert!(edge_top.origin.y < edge_bottom.origin.y);
+            assert!(edge_leading.origin.x < edge_trailing.origin.x);
+            window.close_all_dialogs(cx);
+        })
+        .expect("断言短标题详情弹窗拓扑");
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.open_dialog(cx, move |_, window, cx| {
+                detail_dialog(
+                    &make_data("这是一段非常非常非常非常非常非常非常非常非常非常非常非常非常非常非常非常非常非常非常非常长的标题文本用于验证省略号与关闭按钮间距"),
+                    window,
+                    cx,
+                )
+            });
+        })
+        .expect("打开长标题详情弹窗");
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let status = window.find(ElementId::from("detail-status")).bounds();
+            let close = window.find(ElementId::from("close")).bounds();
+            let status_right = (status.origin.x + status.size.width).as_f32();
+            let close_left = close.origin.x.as_f32();
+            assert!(status_right + DIALOG_HEAD_GAP <= close_left);
+        })
+        .expect("断言长标题详情弹窗拓扑");
+    }
+
+    #[gpui_kit::test]
+    fn transition_dialog_status_tracks_title_and_clears_close_button(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let window = setup_dialog_window(cx, 1280., 800.);
+        cx.update_window(window.into(), |_, window, cx| {
+            let state = TransitionDialogState::new(
+                TransitionDialogData {
+                    title: SharedString::from("短流转标题"),
+                    status_variant: PillVariant::Gray,
+                    status_label: SharedString::from("进行中"),
+                    checks: Vec::new(),
+                    docs: Vec::new(),
+                    edges: Vec::new(),
+                    on_confirm: None,
+                    on_docs: None,
+                },
+                window,
+                cx,
+            );
+            window.open_dialog(cx, move |_, window, cx| {
+                transition_dialog(&state, window, cx)
+            });
+        })
+        .expect("打开流转弹窗");
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let title = window.find(ElementId::from("tr-title")).bounds();
+            let status = window.find(ElementId::from("tr-status")).bounds();
+            let close = window.find(ElementId::from("close")).bounds();
+            let surface = window.find(ElementId::from("surface")).bounds();
+            let title_right = (title.origin.x + title.size.width).as_f32();
+            let status_left = status.origin.x.as_f32();
+            let status_right = (status.origin.x + status.size.width).as_f32();
+            let close_left = close.origin.x.as_f32();
+            assert!(status_left >= title_right && status_left - title_right <= 48.);
+            assert!(status_right + DIALOG_HEAD_GAP <= close_left);
+            assert!(
+                (surface.size.width.as_f32() - crate::common::widgets::dialog::DIALOG_MIN_WIDTH)
+                    .abs()
+                    <= 2.
+            );
+        })
+        .expect("断言流转弹窗拓扑");
+    }
+
+    #[gpui_kit::test]
+    fn doc_sequence_dialog_fills_width_without_860_cap(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let window = setup_dialog_window(cx, 1400., 900.);
+        cx.update_window(window.into(), |_, window, cx| {
+            let state = DocSequenceState::new(
+                vec![DocFile {
+                    name: SharedString::from("spec.md"),
+                    path: PathBuf::from("/tmp/spec.md"),
+                    markdown: SharedString::from("# 标题\n\n| 列A | 列B |\n|---|---|\n| 1 | 2 |"),
+                    kind: SharedString::from("文档"),
+                    updated: SharedString::from("—"),
+                    size: SharedString::from("64 B"),
+                    related: Vec::new(),
+                }],
+                |_, _, _| {},
+                cx,
+            );
+            window.open_dialog(cx, move |_, window, cx| {
+                doc_sequence_dialog(&state, window, cx)
+            });
+        })
+        .expect("打开文档弹窗");
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let doc_md = window.find(ElementId::from("doc-md")).bounds();
+            let surface = window.find(ElementId::from("surface")).bounds();
+            assert!(
+                surface.size.width.as_f32()
+                    <= crate::common::widgets::dialog::DIALOG_MAX_WIDTH + 1.
+            );
+            assert!(doc_md.size.width.as_f32() > 860.);
+        })
+        .expect("断言文档弹窗铺满宽度");
     }
 }

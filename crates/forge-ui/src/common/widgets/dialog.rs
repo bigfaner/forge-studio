@@ -5,11 +5,20 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::dialog::{Dialog, DialogFooter, enable_dialog_surfaces};
 use gpui_kit::{
-    App, ClickEvent, ElementId, ParentElement as _, SharedString, Styled as _, Window, px,
+    App, ClickEvent, ElementId, ParentElement as _, Pixels, SharedString, Styled as _, Window, px,
 };
 
 /// 对话框最小宽度（ui-shape §0.3）。
 pub const DIALOG_MIN_WIDTH: f32 = 480.;
+pub const DIALOG_MAX_WIDTH: f32 = 960.;
+pub const DIALOG_VIEWPORT_RATIO: f32 = 0.90;
+pub const DIALOG_WIDTH_STACKED: f32 = 690.;
+pub const DIALOG_WIDTH_WIDE: f32 = 800.;
+
+#[must_use]
+pub fn dialog_max_width(viewport_width: Pixels) -> Pixels {
+    px((viewport_width.as_f32() * DIALOG_VIEWPORT_RATIO).min(DIALOG_MAX_WIDTH))
+}
 
 pub fn enable_shell_dialogs(cx: &mut App) {
     enable_dialog_surfaces(cx, px(DIALOG_MIN_WIDTH));

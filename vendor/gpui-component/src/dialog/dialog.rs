@@ -18,8 +18,9 @@ use crate::{
     animation::cubic_bezier,
     button::{Button, ButtonVariant, ButtonVariants as _},
     dialog::surface::{
-        DialogEdgeDrag, DialogSurfaceDrag, DialogSurfaceGhost, begin_edge_drag, begin_surface_drag,
-        entry_of, is_enabled, min_width, move_edge, move_surface,
+        DialogEdgeDrag, DialogSurfaceDrag, DialogSurfaceGhost, DialogVerticalEdgeDrag,
+        VerticalEdge, begin_edge_drag, begin_surface_drag, begin_vertical_edge_drag, entry_of,
+        is_enabled, min_width, move_edge, move_surface, move_vertical_edge, record_measured_height,
     },
     dialog::{DialogContent, DialogDispatchAnchor, DialogTitle},
     resizable::{HandleEdge, resize_handle},
@@ -756,6 +757,11 @@ impl RenderOnce for Dialog {
             .min((view_size.width - margin * 2.).max(px(0.)));
         let x = (view_size.width - width) / 2. + surface_offset.x;
         let max_height = (view_size.height - margin * 2. - layer_offset).max(px(0.));
+        let surface_height = entry_of(cx, self.id).and_then(|entry| entry.height);
+        let requested_height = entry_of(cx, self.id)
+            .and_then(|entry| entry.height.or(entry.measured_height))
+            .unwrap_or(max_height);
+        let centered = self.props.centered;
 
         let base_size = window.text_style().font_size;
         let rem_size = window.rem_size();
@@ -770,6 +776,7 @@ impl RenderOnce for Dialog {
                 div()
                     .id("dialog-title-drag")
                     .test_support()
+                    .cursor_grab()
                     .on_mouse_down(
                         MouseButton::Left,
                         move |event: &MouseDownEvent, _, cx| {
@@ -789,7 +796,7 @@ impl RenderOnce for Dialog {
                     .into_any_element(),
             );
         }
-        let edge_handles: Vec<AnyElement> = if movable {
+        let mut edge_handles: Vec<AnyElement> = if movable {
             [
                 ("dialog-edge-leading", HandleEdge::Leading),
                 ("dialog-edge-trailing", HandleEdge::Trailing),
@@ -845,6 +852,63 @@ impl RenderOnce for Dialog {
         } else {
             Vec::new()
         };
+        if movable {
+            edge_handles.extend(
+                [
+                    ("dialog-edge-top", VerticalEdge::Top),
+                    ("dialog-edge-bottom", VerticalEdge::Bottom),
+                ]
+                .into_iter()
+                .map(|(id, edge)| {
+                    let band_anchor = div()
+                        .absolute()
+                        .left_0()
+                        .w_full()
+                        .h(px(1.))
+                        .map(|panel| match edge {
+                            VerticalEdge::Top => panel.top_0(),
+                            VerticalEdge::Bottom => panel.bottom_0(),
+                        });
+                    band_anchor
+                        .child(
+                            resize_handle::<DialogVerticalEdgeDrag, DialogSurfaceGhost>(
+                                id,
+                                Axis::Vertical,
+                            )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                move |event: &MouseDownEvent, _, cx| {
+                                    begin_vertical_edge_drag(
+                                        cx,
+                                        dialog_id,
+                                        edge,
+                                        requested_height,
+                                        Some(event.position),
+                                    );
+                                },
+                            )
+                            .on_drag(
+                                DialogVerticalEdgeDrag {
+                                    dialog: dialog_id,
+                                    edge,
+                                    current_height: requested_height,
+                                },
+                                |drag, _, _, cx| {
+                                    begin_vertical_edge_drag(
+                                        cx,
+                                        drag.dialog,
+                                        drag.edge,
+                                        drag.current_height,
+                                        None,
+                                    );
+                                    cx.new(|_| DialogSurfaceGhost)
+                                },
+                            ),
+                        )
+                        .into_any_element()
+                }),
+            );
+        }
 
         let mut paddings = Edges::all(px(16.));
         if let Some(pl) = self.style.padding.left {
@@ -977,9 +1041,46 @@ impl RenderOnce for Dialog {
                                                 }
                                             },
                                         )
+                                        .on_drag_move(
+                                            move |event: &DragMoveEvent<DialogVerticalEdgeDrag>,
+                                                  window,
+                                                  cx| {
+                                                if move_vertical_edge(
+                                                    cx,
+                                                    dialog_id,
+                                                    event.event.position,
+                                                    max_height,
+                                                    centered,
+                                                )
+                                                .is_some()
+                                                {
+                                                    window.refresh();
+                                                }
+                                            },
+                                        )
                                         .w(width)
                                         .when_some(self.props.max_width, |this, w| this.max_w(w))
+                                        .when_some(surface_height, |this, h| {
+                                            this.h(h.min(max_height))
+                                        })
                                         .max_h(max_height)
+                                        .when(movable, |this| {
+                                            this.child(
+                                                gpui::canvas(
+                                                    move |bounds, _, cx| {
+                                                        record_measured_height(
+                                                            cx,
+                                                            dialog_id,
+                                                            bounds.size.height,
+                                                        );
+                                                    },
+                                                    |_, _, _, _| {},
+                                                )
+                                                .absolute()
+                                                .inset_0()
+                                                .size_full(),
+                                            )
+                                        })
                                         .child(
                                             // Both this and the body clip their content. The
                                             // matching padding and negative margin leave room
