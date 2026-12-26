@@ -12,17 +12,19 @@ use std::rc::Rc;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::theme::Theme;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::tree::{TreeEntry, TreeItem, TreeState, tree};
 use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, Context, ElementId, Entity, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Path, PathBuilder, Pixels, Point,
-    Render, SharedString, Size, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    WeakEntity, Window, canvas, div, point, px, rgb, size,
+    Render, SharedString, Size, StatefulInteractiveElement as _, Styled as _, Subscription,
+    TestSupportExt as _, WeakEntity, Window, canvas, div, point, px, rgb, size,
 };
 
 use crate::common::graph::{DagTask, layer, lifted_endpoint, stagger};
@@ -93,6 +95,7 @@ impl TreeStatus {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpecNode {
     pub slug: String,
+    pub title: String,
     pub status: TreeStatus,
     /// AC 汇总（done, total）；三级行不渲染，里程碑行聚合后渲染。
     pub ac_done: u64,
@@ -123,6 +126,7 @@ impl MilestoneNode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoadmapNode {
     pub slug: String,
+    pub title: String,
     pub status: TreeStatus,
     pub milestones: Vec<MilestoneNode>,
 }
@@ -165,11 +169,12 @@ pub fn child_window(total: usize, show_all: bool) -> (usize, Option<usize>) {
     }
 }
 
-/// 一条树行的展示快照（键、文案、点、箭头 id）。
+/// 一条树行的展示快照（键、文案、点、箭头 id、悬停提示）。
 struct RowView {
     row_id: SharedString,
     key: Option<TreeRowKey>,
     label: SharedString,
+    tooltip: Option<SharedString>,
     mono: bool,
     semibold: bool,
     text_size: f32,
@@ -187,6 +192,7 @@ fn more_view(parent: &str, hidden: usize) -> (SharedString, RowView) {
         row_id: SharedString::from(format!("tree-more-{parent}")),
         key: None,
         label: SharedString::from(format!("展开更多（还有 {hidden} 项）")),
+        tooltip: None,
         mono: false,
         semibold: false,
         text_size: 11.5,
@@ -210,6 +216,7 @@ fn spec_row_view(spec: &SpecNode, standalone: bool) -> RowView {
             standalone,
         }),
         label: SharedString::from(spec.slug.clone()),
+        tooltip: (!spec.title.is_empty()).then(|| SharedString::from(spec.title.clone())),
         mono: true,
         semibold: false,
         text_size: 11.5,
@@ -222,10 +229,11 @@ fn push_spec_rows(
     milestone: &MilestoneNode,
     ms_id: &str,
     expanded_more: &HashSet<String>,
+    show_all: bool,
     rows: &mut RowMap,
 ) -> (Vec<TreeItem>, Option<usize>) {
     let specs = ranked(&milestone.specs, |spec| spec.status.rank());
-    let (visible, hidden) = child_window(specs.len(), expanded_more.contains(ms_id));
+    let (visible, hidden) = child_window(specs.len(), show_all || expanded_more.contains(ms_id));
     let mut items = Vec::new();
     for spec in &specs[..visible] {
         let sp_id = format!("sp-{}", spec.slug);
@@ -243,13 +251,18 @@ fn push_milestone_rows(
     roadmap: &RoadmapNode,
     expanded: &HashSet<String>,
     expanded_more: &HashSet<String>,
+    show_all: bool,
     rows: &mut RowMap,
 ) -> (Vec<TreeItem>, Option<usize>) {
     let milestones = ranked(&roadmap.milestones, |milestone| milestone.status.rank());
-    let (visible, hidden) = child_window(milestones.len(), expanded_more.contains(parent_key));
+    let (visible, hidden) = child_window(
+        milestones.len(),
+        show_all || expanded_more.contains(parent_key),
+    );
     let mut items = Vec::new();
     for milestone in &milestones[..visible] {
         let ms_id = format!("ms-{}-{}", roadmap.slug, milestone.seq);
+        let label = format!("M{} · {}", milestone.seq, milestone.title);
         rows.insert(
             SharedString::from(ms_id.clone()),
             RowView {
@@ -258,7 +271,8 @@ fn push_milestone_rows(
                     roadmap: roadmap.slug.clone(),
                     id: milestone.id.clone(),
                 }),
-                label: SharedString::from(milestone.title.clone()),
+                label: SharedString::from(label.clone()),
+                tooltip: Some(SharedString::from(label.clone())),
                 mono: false,
                 semibold: false,
                 text_size: 12.5,
@@ -266,8 +280,9 @@ fn push_milestone_rows(
                 caret_id: Some(SharedString::from(format!("tree-caret-{ms_id}"))),
             },
         );
-        let (spec_items, hidden_specs) = push_spec_rows(milestone, &ms_id, expanded_more, rows);
-        let mut ms_item = TreeItem::new(ms_id.clone(), milestone.title.clone())
+        let (spec_items, hidden_specs) =
+            push_spec_rows(milestone, &ms_id, expanded_more, show_all, rows);
+        let mut ms_item = TreeItem::new(ms_id.clone(), label)
             .expanded(expanded.contains(&ms_id))
             .children(spec_items);
         if let Some(hidden) = hidden_specs {
@@ -280,39 +295,134 @@ fn push_milestone_rows(
     (items, hidden)
 }
 
+#[must_use]
+pub fn filter_tree_model(model: &TreeRailModel, query: &str) -> (TreeRailModel, HashSet<String>) {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return (model.clone(), HashSet::new());
+    }
+    let mut auto_expanded = HashSet::new();
+    let matches_spec = |spec: &SpecNode| {
+        spec.slug.to_lowercase().contains(&q) || spec.title.to_lowercase().contains(&q)
+    };
+    let matches_milestone = |ms: &MilestoneNode| {
+        ms.title.to_lowercase().contains(&q)
+            || format!("m{} · {}", ms.seq, ms.title)
+                .to_lowercase()
+                .contains(&q)
+    };
+    let matches_roadmap = |rm: &RoadmapNode| {
+        rm.slug.to_lowercase().contains(&q) || rm.title.to_lowercase().contains(&q)
+    };
+
+    let mut roadmaps = Vec::new();
+    for roadmap in &model.roadmaps {
+        let rm_match = matches_roadmap(roadmap);
+        let rm_id = format!("rm-{}", roadmap.slug);
+        let mut milestones = Vec::new();
+        for milestone in &roadmap.milestones {
+            let ms_match = matches_milestone(milestone);
+            let ms_id = format!("ms-{}-{}", roadmap.slug, milestone.seq);
+            let matched_specs: Vec<SpecNode> = milestone
+                .specs
+                .iter()
+                .filter(|spec| matches_spec(spec))
+                .cloned()
+                .collect();
+            if !matched_specs.is_empty() {
+                auto_expanded.insert(rm_id.clone());
+                auto_expanded.insert(ms_id);
+                let mut ms = milestone.clone();
+                ms.specs = matched_specs;
+                milestones.push(ms);
+            } else if ms_match {
+                auto_expanded.insert(rm_id.clone());
+                milestones.push(milestone.clone());
+            } else if rm_match {
+                milestones.push(milestone.clone());
+            }
+        }
+        if rm_match || !milestones.is_empty() {
+            let mut rm = roadmap.clone();
+            rm.milestones = milestones;
+            roadmaps.push(rm);
+        }
+    }
+
+    let standalone = model
+        .standalone
+        .iter()
+        .filter(|spec| matches_spec(spec))
+        .cloned()
+        .collect();
+
+    (
+        TreeRailModel {
+            roadmaps,
+            standalone,
+            ..model.clone()
+        },
+        auto_expanded,
+    )
+}
+
 /// 模型 → 树项：同级先经秩排序，再逐层窗口化（每批 5 + 展开更多）。
 /// 折叠集合由调用方保持（会话内），重建时按集合恢复展开态。
+#[cfg(test)]
 fn build_items(
     model: &TreeRailModel,
     expanded: &HashSet<String>,
     expanded_more: &HashSet<String>,
 ) -> (Vec<TreeItem>, RowMap) {
+    build_items_with_limit(model, expanded, expanded_more, false)
+}
+
+fn build_items_with_limit(
+    model: &TreeRailModel,
+    expanded: &HashSet<String>,
+    expanded_more: &HashSet<String>,
+    show_all: bool,
+) -> (Vec<TreeItem>, RowMap) {
     let mut rows = RowMap::new();
     let roadmaps = ranked(&model.roadmaps, |roadmap| roadmap.status.rank());
-    let (visible_roads, hidden_roads) =
-        child_window(roadmaps.len(), expanded_more.contains(ROADMAPS_KEY));
+    let (visible_roads, hidden_roads) = child_window(
+        roadmaps.len(),
+        show_all || expanded_more.contains(ROADMAPS_KEY),
+    );
     let mut items = Vec::new();
     for roadmap in &roadmaps[..visible_roads] {
         let rm_id = format!("rm-{}", roadmap.slug);
+        let rm_label = if roadmap.title.is_empty() {
+            roadmap.slug.clone()
+        } else {
+            roadmap.title.clone()
+        };
         rows.insert(
             SharedString::from(rm_id.clone()),
             RowView {
                 row_id: SharedString::from(format!("tree-rm-{}", roadmap.slug)),
                 key: Some(TreeRowKey::Roadmap(roadmap.slug.clone())),
-                label: SharedString::from(roadmap.slug.clone()),
-                mono: true,
+                label: SharedString::from(rm_label.clone()),
+                tooltip: Some(SharedString::from(rm_label.clone())),
+                mono: false,
                 semibold: true,
                 text_size: 12.,
-                status: None,
+                status: Some(roadmap.status),
                 caret_id: Some(SharedString::from(format!(
                     "tree-caret-rm-{}",
                     roadmap.slug
                 ))),
             },
         );
-        let (milestone_items, hidden_ms) =
-            push_milestone_rows(&rm_id, roadmap, expanded, expanded_more, &mut rows);
-        let mut rm_item = TreeItem::new(rm_id.clone(), roadmap.slug.clone())
+        let (milestone_items, hidden_ms) = push_milestone_rows(
+            &rm_id,
+            roadmap,
+            expanded,
+            expanded_more,
+            show_all,
+            &mut rows,
+        );
+        let mut rm_item = TreeItem::new(rm_id.clone(), rm_label)
             .expanded(expanded.contains(&rm_id))
             .children(milestone_items);
         if let Some(hidden) = hidden_ms {
@@ -327,15 +437,17 @@ fn build_items(
         rows.insert(more_id.clone(), view);
         items.push(TreeItem::new(more_id, SharedString::from("")));
     }
-    items.push(standalone_group(model, expanded_more, &mut rows));
+    if !model.standalone.is_empty() {
+        items.push(standalone_group(model, expanded_more, show_all, &mut rows));
+    }
     (items, rows)
 }
 
-/// 独立 Spec 合成根组：进树流紧跟最后一个 Roadmap 节点（组距 = 树常规行距，
-/// 不贴底）；空数据落「暂无独立 Spec」行（三态互斥不变）。
+/// 独立 Spec 合成根组：进树流紧跟最后一个 Roadmap 节点；空列表时不占位。
 fn standalone_group(
     model: &TreeRailModel,
     expanded_more: &HashSet<String>,
+    show_all: bool,
     rows: &mut RowMap,
 ) -> TreeItem {
     rows.insert(
@@ -344,6 +456,7 @@ fn standalone_group(
             row_id: SharedString::from("tree-title-standalone"),
             key: None,
             label: SharedString::from(format!("独立 Spec · {}", model.standalone.len())),
+            tooltip: None,
             mono: false,
             semibold: true,
             text_size: 11.,
@@ -353,23 +466,10 @@ fn standalone_group(
     );
     let group = TreeItem::new(STANDALONE_KEY, SharedString::from("")).expanded(true);
     let specs = ranked(&model.standalone, |spec| spec.status.rank());
-    if specs.is_empty() {
-        rows.insert(
-            SharedString::from("standalone-empty"),
-            RowView {
-                row_id: SharedString::from("tree-standalone-empty"),
-                key: None,
-                label: SharedString::from("暂无独立 Spec"),
-                mono: false,
-                semibold: false,
-                text_size: 11.5,
-                status: None,
-                caret_id: None,
-            },
-        );
-        return group.child(TreeItem::new("standalone-empty", SharedString::from("")));
-    }
-    let (visible, hidden) = child_window(specs.len(), expanded_more.contains(STANDALONE_KEY));
+    let (visible, hidden) = child_window(
+        specs.len(),
+        show_all || expanded_more.contains(STANDALONE_KEY),
+    );
     let mut group = group;
     for spec in &specs[..visible] {
         let sp_id = format!("sp-{}", spec.slug);
@@ -394,6 +494,9 @@ pub struct TreeRailState {
     on_retry: Option<RailRetryHandler>,
     tree: Entity<TreeState>,
     items: Vec<TreeItem>,
+    filter_query: String,
+    search_input: Option<Entity<InputState>>,
+    search_sub: Option<Subscription>,
     rail_width: f32,
     manual_width: bool,
     collapsed: bool,
@@ -426,6 +529,9 @@ impl TreeRailState {
             on_retry: None,
             tree,
             items: Vec::new(),
+            filter_query: String::new(),
+            search_input: None,
+            search_sub: None,
             rail_width: TREE_RAIL_WIDTH,
             manual_width: false,
             collapsed: false,
@@ -496,8 +602,28 @@ impl TreeRailState {
         self.rail_width
     }
 
+    pub fn set_filter(&mut self, query: impl Into<String>, cx: &mut Context<Self>) {
+        let query = query.into();
+        if self.filter_query != query {
+            self.filter_query = query;
+            self.rebuild(cx);
+        }
+    }
+
     fn rebuild(&mut self, cx: &mut Context<Self>) {
-        let (items, rows) = build_items(&self.model, &self.expanded, &self.expanded_more);
+        let filtering = !self.filter_query.trim().is_empty();
+        let (filtered_model, auto_expanded) = filter_tree_model(&self.model, &self.filter_query);
+        let effective_expanded: HashSet<String> = if filtering {
+            self.expanded.union(&auto_expanded).cloned().collect()
+        } else {
+            self.expanded.clone()
+        };
+        let (items, rows) = build_items_with_limit(
+            &filtered_model,
+            &effective_expanded,
+            &self.expanded_more,
+            filtering,
+        );
         self.tree
             .update(cx, |state, cx| state.set_items(items.clone(), cx));
         self.items = items;
@@ -605,7 +731,7 @@ impl TreeRailState {
 }
 
 impl Render for TreeRailState {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.collapsed {
             return div()
                 .id("tree-rail")
@@ -614,6 +740,17 @@ impl Render for TreeRailState {
                 .h_full()
                 .flex_shrink_0()
                 .into_any_element();
+        }
+        if self.search_input.is_none() {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("过滤项目导航…"));
+            let sub = cx.subscribe(&input, |state, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let query = input.read(cx).value().to_string();
+                    state.set_filter(query, cx);
+                }
+            });
+            self.search_input = Some(input);
+            self.search_sub = Some(sub);
         }
         let theme = cx.theme().clone();
         let rail = cx.entity().downgrade();
@@ -635,10 +772,26 @@ impl Render for TreeRailState {
                 .child(rail_failure_row(&theme, self.on_retry.clone()))
                 .child(section_divider(&theme));
         } else {
+            let search_bar = self.search_input.as_ref().map(|input| {
+                div()
+                    .id("tree-search-head")
+                    .test_support()
+                    .pb(px(8.))
+                    .mb(px(6.))
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        Input::new(input)
+                            .id("tree-search-input")
+                            .small()
+                            .cleanable(true),
+                    )
+            });
             let overview = self.zone_overview_row(&theme, &rail);
             let ledger = self.zone_ledger_row(&theme, &rail);
             let roadmap = self.zone_roadmap(&theme, &rail);
             root = root
+                .children(search_bar)
                 .child(overview)
                 .child(ledger)
                 .child(section_divider(&theme))
@@ -843,6 +996,9 @@ fn tree_row(
 
     let content = tree_row_content(entry, view, &id, theme, rail);
     let on_row_click = Rc::clone(on_row_click);
+    if let Some(tip) = view.tooltip.clone() {
+        row = row.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx));
+    }
     row.child(content).on_click(move |_, window, cx| {
         cx.stop_propagation();
         on_row_click(&key, window, cx);
@@ -2052,7 +2208,7 @@ fn node_card(
                             // 正文两行省略，悬停 tooltip 全文（ui-shape §0.2）。
                             .line_clamp(2)
                             .tooltip(move |window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(tooltip_text.clone())
+                                Tooltip::new(tooltip_text.clone())
                                     .build(window, cx)
                             })
                             .child(SharedString::from(text))
@@ -2072,6 +2228,7 @@ mod tests {
     fn spec(slug: &str, status: TreeStatus) -> SpecNode {
         SpecNode {
             slug: slug.to_owned(),
+            title: String::new(),
             status,
             ac_done: 0,
             ac_total: 0,
@@ -2125,6 +2282,7 @@ mod tests {
         TreeRailModel {
             roadmaps: vec![RoadmapNode {
                 slug: "roadmap-a".to_owned(),
+                title: "路线图甲".to_owned(),
                 status: TreeStatus::Neutral,
                 milestones: vec![MilestoneNode {
                     id: "m1".to_owned(),
@@ -2141,7 +2299,7 @@ mod tests {
     #[test]
     fn windowing_applies_after_sorting_in_build_items() {
         let (items, rows) = build_items(&windowed_model(), &HashSet::new(), &HashSet::new());
-        assert_eq!(items.len(), 2, "Roadmap 根 + 独立 Spec 合成根组");
+        assert_eq!(items.len(), 1, "仅 Roadmap 根（空独立 Spec 不占位）");
         let ms = &items[0].children[0];
         let ids: Vec<String> = ms.children.iter().map(|item| item.id.to_string()).collect();
         // 排序在前：已完成沉底；窗口截前 5 个 + 展开更多行。
@@ -2197,23 +2355,48 @@ mod tests {
     }
 
     #[test]
-    fn empty_standalone_yields_placeholder_row() {
+    fn empty_standalone_is_omitted() {
         let (items, rows) = build_items(&windowed_model(), &HashSet::new(), &HashSet::new());
-        let group = items.last().expect("独立 Spec 根组");
-        assert_eq!(group.children.len(), 1);
-        assert_eq!(group.children[0].id.to_string(), "standalone-empty");
-        assert_eq!(rows["standalone-empty"].label, "暂无独立 Spec");
+        assert_eq!(items.len(), 1);
+        assert!(!rows.contains_key(STANDALONE_KEY));
+        assert!(!rows.contains_key("standalone-empty"));
     }
 
     #[test]
-    fn milestone_row_carries_title_without_ac_count() {
+    fn milestone_row_carries_seq_and_title_without_ac_count() {
         let (items, rows) = build_items(&windowed_model(), &HashSet::new(), &HashSet::new());
         let ms = &items[0].children[0];
         assert_eq!(
             rows[ms.id.to_string().as_str()].label,
-            "M1",
-            "里程碑行只带标题，无 AC 计数"
+            "M1 · M1",
+            "里程碑行带 M{{seq}} · title，无 AC 计数"
         );
+    }
+
+    #[test]
+    fn filter_tree_model_matches_slug_and_title_and_auto_expands() {
+        let mut model = windowed_model();
+        model.roadmaps[0].milestones[0].specs[0].title = "搜索标题".to_owned();
+        model.standalone = vec![SpecNode {
+            slug: "free-alpha".into(),
+            title: "独立能力".into(),
+            status: TreeStatus::Neutral,
+            ac_done: 0,
+            ac_total: 0,
+        }];
+
+        let (filtered, expanded) = filter_tree_model(&model, "搜索标题");
+        assert_eq!(filtered.roadmaps.len(), 1);
+        assert_eq!(filtered.roadmaps[0].milestones[0].specs.len(), 1);
+        assert_eq!(filtered.roadmaps[0].milestones[0].specs[0].slug, "spec-0");
+        assert_eq!(filtered.standalone, Vec::new());
+        assert!(expanded.contains("rm-roadmap-a"));
+        assert!(expanded.contains("ms-roadmap-a-1"));
+
+        let (standalone_filtered, standalone_expanded) = filter_tree_model(&model, "free-alpha");
+        assert_eq!(standalone_filtered.roadmaps, Vec::new());
+        assert_eq!(standalone_filtered.standalone.len(), 1);
+        assert_eq!(standalone_expanded, HashSet::new());
     }
 
     #[test]
@@ -2240,12 +2423,14 @@ mod tests {
             specs: vec![
                 SpecNode {
                     slug: "a".into(),
+                    title: String::new(),
                     status: TreeStatus::Neutral,
                     ac_done: 2,
                     ac_total: 5,
                 },
                 SpecNode {
                     slug: "b".into(),
+                    title: String::new(),
                     status: TreeStatus::Neutral,
                     ac_done: 3,
                     ac_total: 7,

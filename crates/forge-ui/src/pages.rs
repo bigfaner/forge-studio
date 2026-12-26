@@ -6,6 +6,7 @@ use gpui_kit::{AnyView, Context, EventEmitter, Subscription, WeakEntity, Window}
 use crate::project_list::ProjectRow;
 
 pub mod project;
+pub mod settings;
 
 pub use project::tree_source::load_tree_rail;
 
@@ -25,10 +26,11 @@ pub enum PageId {
     RoadmapXray,
     SpecDetail,
     Ledger,
+    Settings,
 }
 
 impl PageId {
-    pub const ALL: [PageId; 9] = [
+    pub const ALL: [PageId; 10] = [
         PageId::Skills,
         PageId::Experts,
         PageId::Integration,
@@ -38,6 +40,7 @@ impl PageId {
         PageId::RoadmapXray,
         PageId::SpecDetail,
         PageId::Ledger,
+        PageId::Settings,
     ];
 }
 
@@ -46,6 +49,7 @@ impl PageId {
 pub enum PageGroup {
     Project,
     Main,
+    System,
 }
 
 impl PageGroup {
@@ -54,6 +58,7 @@ impl PageGroup {
         match self {
             Self::Project => "项目管理",
             Self::Main => "主导航",
+            Self::System => "系统",
         }
     }
 }
@@ -81,6 +86,7 @@ pub enum NavTarget {
     Milestone { roadmap: String, id: String },
     SpecDetail { slug: String, view: SpecView },
     Ledger,
+    Settings,
     Selection(SelectionKind),
 }
 
@@ -220,6 +226,7 @@ pub fn page_of_nav(target: &NavTarget) -> PageId {
         NavTarget::Roadmap { .. } | NavTarget::Milestone { .. } => PageId::RoadmapXray,
         NavTarget::SpecDetail { .. } => PageId::SpecDetail,
         NavTarget::Ledger => PageId::Ledger,
+        NavTarget::Settings => PageId::Settings,
         NavTarget::Selection(kind) => match page_of(*kind) {
             Some(page) => page,
             None => unreachable!("selection kind is registered"),
@@ -334,6 +341,17 @@ pub static PAGES: LazyLock<Vec<PageEntry>> = LazyLock::new(|| {
             },
             build: |window, cx, seed| mount(integration_page::build, window, cx, seed),
         },
+        PageEntry {
+            meta: PageMeta {
+                id: PageId::Settings,
+                order: 90,
+                label: "设置",
+                icon: NavIcon::Integrations,
+                group: PageGroup::System,
+                selection: None,
+            },
+            build: |window, cx, seed| mount(settings::build, window, cx, seed),
+        },
     ]
 });
 
@@ -349,7 +367,7 @@ impl PageGrouping {
     pub fn sidebar_entries(&self) -> &[&'static PageEntry] {
         match self.group {
             PageGroup::Project => &self.pages[..1],
-            PageGroup::Main => &self.pages,
+            PageGroup::Main | PageGroup::System => &self.pages,
         }
     }
 
@@ -357,7 +375,7 @@ impl PageGrouping {
     pub fn entry_label(&self, entry: &PageEntry) -> &'static str {
         match self.group {
             PageGroup::Project => self.group.label(),
-            PageGroup::Main => entry.meta.label,
+            PageGroup::Main | PageGroup::System => entry.meta.label,
         }
     }
 
@@ -365,14 +383,17 @@ impl PageGrouping {
     pub fn highlights(&self, entry: &PageEntry, current: PageId) -> bool {
         match self.group {
             PageGroup::Project => self.pages.iter().any(|page| page.meta.id == current),
-            PageGroup::Main => entry.meta.id == current,
+            PageGroup::Main | PageGroup::System => entry.meta.id == current,
         }
     }
 }
 
 #[must_use]
 pub fn grouped_pages() -> Vec<PageGrouping> {
-    let mut ordered: Vec<&PageEntry> = PAGES.iter().collect();
+    let mut ordered: Vec<&PageEntry> = PAGES
+        .iter()
+        .filter(|entry| entry.meta.group != PageGroup::System)
+        .collect();
     ordered.sort_by_key(|entry| entry.meta.order);
 
     let mut groups: Vec<PageGrouping> = Vec::new();
@@ -559,6 +580,7 @@ mod tests {
                 view: SpecView::Swimlane,
             },
             NavTarget::Ledger,
+            NavTarget::Settings,
             NavTarget::Selection(SelectionKind::Skill),
             NavTarget::Selection(SelectionKind::Expert),
         ];

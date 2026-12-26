@@ -1,9 +1,10 @@
 //! 左树读面装配（studio-shell-common 5.1）：门面 `project_tree` 一次调用 → `TreeRailModel`。
 //! 过渡直查（逐级内核调用 + 同连接 AC 聚合）已删除；折叠与「每批 5 个」归 TreeRailState。
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use forge_dispatch::studio_read::{ProjectTree, ProjectTreeInput, ReadError};
+use forge_dispatch::studio_read::{ProjectTree, ProjectTreeInput, ReadError, SpecCardsInput};
 
 use crate::common::wire::{
     MilestoneNode, RoadmapNode, SpecNode, TreeRailModel, TreeRowKey, TreeStatus,
@@ -56,8 +57,12 @@ pub fn load_tree_rail(
     let input = ProjectTreeInput {
         project_key: project_key.to_owned(),
     };
-    reader.project_tree(&input).map_or_else(
-        |error| {
+    match reader.project_tree(&input) {
+        Ok(tree) => {
+            let titles = load_spec_titles(reader, project_key, tree.spec_total);
+            Ok(model_of(&tree, &titles))
+        }
+        Err(error) => {
             report_degraded(
                 sink,
                 "load_tree_rail",
@@ -66,58 +71,84 @@ pub fn load_tree_rail(
                 &error.to_string(),
             );
             Err(error)
-        },
-        |tree| Ok(tree_rail_model_of(&tree)),
-    )
+        }
+    }
+}
+
+fn load_spec_titles(
+    reader: &SharedReader,
+    project_key: &str,
+    spec_total: u64,
+) -> HashMap<String, String> {
+    let mut titles = HashMap::new();
+    if spec_total == 0 {
+        return titles;
+    }
+    let mut offset = 0u64;
+    let page_size = 200u64;
+    while offset < spec_total {
+        let Ok(page) = reader.spec_cards(&SpecCardsInput {
+            project_key: project_key.to_owned(),
+            milestone_id: None,
+            offset,
+            limit: page_size,
+        }) else {
+            break;
+        };
+        if page.rows.is_empty() {
+            break;
+        }
+        let fetched = u64::try_from(page.rows.len()).unwrap_or(page_size);
+        for card in page.rows {
+            titles.insert(card.slug, card.title);
+        }
+        offset += fetched;
+        if fetched < page_size {
+            break;
+        }
+    }
+    titles
 }
 
 /// `ProjectTree` → 左树模型：挂载期与概览 KPI 共用同一份 `project_tree` 结果。
 #[must_use]
 pub fn tree_rail_model_of(tree: &ProjectTree) -> TreeRailModel {
-    model_of(tree)
+    model_of(tree, &HashMap::new())
 }
 
-fn model_of(tree: &ProjectTree) -> TreeRailModel {
-    let mut overview_pending = 0u64;
+fn model_of(tree: &ProjectTree, spec_titles: &HashMap<String, String>) -> TreeRailModel {
     let mut roadmaps = Vec::with_capacity(tree.roadmaps.len());
     for roadmap in &tree.roadmaps {
         let milestones = roadmap
             .milestones
             .iter()
-            .map(|milestone| {
-                overview_pending += count_waiting(
-                    &milestone
-                        .specs
-                        .iter()
-                        .map(|spec| spec.status.as_str())
-                        .collect::<Vec<_>>(),
-                );
-                MilestoneNode {
-                    id: milestone.id.clone(),
-                    seq: milestone.seq,
-                    title: milestone.title.clone(),
-                    status: status_of(&milestone.status),
-                    specs: milestone.specs.iter().map(spec_node_of).collect(),
-                }
+            .map(|milestone| MilestoneNode {
+                id: milestone.id.clone(),
+                seq: milestone.seq,
+                title: milestone.title.clone(),
+                status: status_of(&milestone.status),
+                specs: milestone
+                    .specs
+                    .iter()
+                    .map(|spec| spec_node_of(spec, spec_titles))
+                    .collect(),
             })
             .collect();
         roadmaps.push(RoadmapNode {
             slug: roadmap.slug.clone(),
+            title: roadmap.title.clone(),
             status: status_of(&roadmap.status),
             milestones,
         });
     }
-    let standalone: Vec<SpecNode> = tree.standalone_specs.iter().map(spec_node_of).collect();
-    overview_pending += count_waiting(
-        &tree
-            .standalone_specs
-            .iter()
-            .map(|spec| spec.status.as_str())
-            .collect::<Vec<_>>(),
-    );
+    let standalone: Vec<SpecNode> = tree
+        .standalone_specs
+        .iter()
+        .map(|spec| spec_node_of(spec, spec_titles))
+        .collect();
     TreeRailModel {
         read_failed: false,
-        overview_pending,
+        overview_pending: tree.pending_count,
         overview_specs: tree.spec_total,
         ledger_open: tree.open_bug_count,
         ledger_total: tree.bug_total,
@@ -126,23 +157,17 @@ fn model_of(tree: &ProjectTree) -> TreeRailModel {
     }
 }
 
-fn spec_node_of(spec: &forge_dispatch::studio_read::SpecNode) -> SpecNode {
+fn spec_node_of(
+    spec: &forge_dispatch::studio_read::SpecNode,
+    spec_titles: &HashMap<String, String>,
+) -> SpecNode {
     SpecNode {
         slug: spec.slug.clone(),
+        title: spec_titles.get(&spec.slug).cloned().unwrap_or_default(),
         status: status_of(&spec.status),
         ac_done: spec.ac_done,
         ac_total: spec.ac_total,
     }
-}
-
-fn count_waiting(statuses: &[&str]) -> u64 {
-    u64::try_from(
-        statuses
-            .iter()
-            .filter(|status| **status == "awaiting_approval" || **status == "awaiting_acceptance")
-            .count(),
-    )
-    .unwrap_or(0)
 }
 
 #[cfg(test)]

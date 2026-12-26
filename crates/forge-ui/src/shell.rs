@@ -1002,9 +1002,9 @@ impl Studio {
 
     /// 折叠图标钮 36×36：gpui-kit `SidebarMenuItem` 折叠行是 32px（行 p_2 ×
     /// 侧栏 p_2 常量、无样式钩子），36×36 与原型覆盖徽标不可达，故自绘。
-    fn render_rail_button(
+    fn render_rail_icon_button(
         id: impl Into<ElementId>,
-        icon: NavIcon,
+        icon: Icon,
         active: bool,
         badge: usize,
         label: &'static str,
@@ -1032,7 +1032,7 @@ impl Studio {
                     .when(!active, |this| {
                         this.hover(move |this| this.bg(page_hover_bg))
                     })
-                    .child(Icon::new(icon).size(px(17.)))
+                    .child(icon)
                     .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
                     .on_click(on_click)
                     .test_support(),
@@ -1055,6 +1055,48 @@ impl Studio {
                         ),
                 )
             })
+            .into_any_element()
+    }
+
+    fn render_rail_button(
+        id: impl Into<ElementId>,
+        icon: NavIcon,
+        active: bool,
+        badge: usize,
+        label: &'static str,
+        on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        Self::render_rail_icon_button(
+            id,
+            Icon::new(icon).size(px(17.)),
+            active,
+            badge,
+            label,
+            on_click,
+            cx,
+        )
+    }
+
+    fn render_rail_disabled_button(
+        id: impl Into<ElementId>,
+        icon: Icon,
+        label: &'static str,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        div()
+            .id(id)
+            .test_support()
+            .size(px(NAV_BTN_SIZE))
+            .rounded(px(7.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(theme.muted_foreground)
+            .opacity(0.45)
+            .child(icon)
+            .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
             .into_any_element()
     }
 
@@ -1138,6 +1180,21 @@ impl Studio {
             }
         }
         rail.child(div().flex_1())
+            .child(Self::render_rail_disabled_button(
+                "nav-rail-kb",
+                Icon::new(gpui_kit::assets::IconName::BookOpen).size(px(17.)),
+                "知识库（规划中）",
+                cx,
+            ))
+            .child(Self::render_rail_icon_button(
+                "nav-rail-settings",
+                Icon::new(gpui_kit::assets::IconName::Settings).size(px(17.)),
+                current == PageId::Settings,
+                0,
+                "设置",
+                cx.listener(|studio, _, _, _| studio.open_page(PageId::Settings)),
+                cx,
+            ))
             .child(div().flex().items_center().justify_center().child(footer))
     }
 
@@ -1170,6 +1227,20 @@ impl Studio {
                 }
             }
         }
+        let system_menu = SidebarMenu::new()
+            .child(
+                SidebarMenuItem::new("知识库（规划中）")
+                    .id("nav-kb")
+                    .icon(Icon::new(gpui_kit::assets::IconName::BookOpen))
+                    .disable(true),
+            )
+            .child(
+                SidebarMenuItem::new("设置")
+                    .id("nav-settings")
+                    .icon(Icon::new(gpui_kit::assets::IconName::Settings))
+                    .active(current == PageId::Settings)
+                    .on_click(cx.listener(|studio, _, _, _| studio.open_page(PageId::Settings))),
+            );
         Sidebar::new("studio-sidebar")
             .collapsible(SidebarCollapsible::Icon)
             .collapsed(false)
@@ -1178,6 +1249,8 @@ impl Studio {
             .child(NavItem::Menu(Box::new(project_menu)))
             .child(NavItem::Separator)
             .child(NavItem::Menu(Box::new(main_menu)))
+            .child(NavItem::Separator)
+            .child(NavItem::Menu(Box::new(system_menu)))
     }
 
     fn render_status_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -1386,7 +1459,9 @@ fn nav_level(target: &NavTarget) -> Option<u8> {
         NavTarget::Roadmap { .. } => Some(2),
         NavTarget::Milestone { .. } => Some(3),
         NavTarget::SpecDetail { .. } => Some(4),
-        NavTarget::Overview | NavTarget::Ledger | NavTarget::Selection(_) => None,
+        NavTarget::Overview | NavTarget::Ledger | NavTarget::Selection(_) | NavTarget::Settings => {
+            None
+        }
     }
 }
 
@@ -1410,12 +1485,12 @@ fn push_nav(stack: &mut Vec<NavTarget>, target: NavTarget) {
     }
 }
 
-/// 顶级导航页（主导航组）的页名：面包屑只显页名，不残留上一页路径。
+/// 顶级导航页（主导航组与系统页）的面包屑：只显页名，不残留上一页路径。
 fn top_nav_label(current: PageId) -> Option<&'static str> {
     PAGES
         .iter()
         .find(|entry| entry.meta.id == current)
-        .filter(|entry| entry.meta.group == PageGroup::Main)
+        .filter(|entry| entry.meta.group != PageGroup::Project)
         .map(|entry| entry.meta.label)
 }
 
@@ -1435,7 +1510,7 @@ pub fn crumb_nodes(
     let mut nodes = vec![CrumbNode::Overview];
     for target in stack {
         match target {
-            NavTarget::Overview | NavTarget::Selection(_) => {}
+            NavTarget::Overview | NavTarget::Selection(_) | NavTarget::Settings => {}
             NavTarget::Roadmap { slug } => nodes.push(CrumbNode::Roadmap { slug: slug.clone() }),
             NavTarget::Milestone { id, .. } => {
                 let label = milestone_label(id).unwrap_or_else(|| id.clone());
@@ -2636,6 +2711,7 @@ mod tests {
                     TreeRailModel {
                         roadmaps: vec![RoadmapNode {
                             slug: "rm-1".to_owned(),
+                            title: "路线图 1".to_owned(),
                             status: TreeStatus::Running,
                             milestones: vec![MilestoneNode {
                                 id: "ms-1".to_owned(),
@@ -2644,6 +2720,7 @@ mod tests {
                                 status: TreeStatus::Running,
                                 specs: vec![SpecNode {
                                     slug: "spec-1".to_owned(),
+                                    title: "规格 1".to_owned(),
                                     status: TreeStatus::Running,
                                     ac_done: 1,
                                     ac_total: 2,
@@ -2998,5 +3075,41 @@ mod tests {
                 "awaiting_approval"
             );
         });
+    }
+
+    #[gpui_kit::test]
+    fn sidebar_settings_opens_readonly_page_and_kb_stays_silent(cx: &mut gpui_kit::TestAppContext) {
+        let calls = Arc::new(AtomicU64::new(0));
+        let (window, studio) = open_studio(cx, counting_loader(&calls));
+        cx.run_until_parked();
+        let before = studio.read_with(cx, |studio, _| studio.current_page());
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(ElementId::from("nav-rail-kb"), cx);
+            window.render_frame(cx);
+        })
+        .expect("点击知识库后渲染");
+        cx.run_until_parked();
+        studio.read_with(cx, |studio, _| {
+            assert_eq!(studio.current_page(), before, "disabled 知识库不跳转");
+        });
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.click(ElementId::from("nav-rail-settings"), cx);
+            window.render_frame(cx);
+        })
+        .expect("点击设置后渲染");
+        cx.run_until_parked();
+        studio.read_with(cx, |studio, _| {
+            assert_eq!(studio.current_page(), PageId::Settings);
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let page = window
+                .try_find(ElementId::from("settings-page"))
+                .expect("设置页应挂载并可查询");
+            assert!(page.bounds().size.width > px(0.));
+        })
+        .expect("查询设置页");
     }
 }
