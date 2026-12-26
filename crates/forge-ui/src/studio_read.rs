@@ -19,10 +19,10 @@ use forge_dispatch::studio_read::{
 };
 use forge_dispatch::timeline::{TimelineFilter, TimelinePage, list_audit, list_timeline};
 use forge_infra::ports::{Clock, SystemClock, SystemRunner};
-use forge_project::service::{BugService, ListBugsInput};
 use forge_project::{
-    BugRow, BugStatus, CommandRunner, CommitReadError, CommitSummary, ListSort, ProjectCounters,
-    ProjectSummary, list_projects as kernel_list_projects, read_commit_summaries,
+    BugOutcome, BugRow, BugService, BugStatus, CloseKind, CommandRunner, CommitReadError,
+    CommitSummary, ListBugsInput, ListSort, ProjectCounters, ProjectError, ProjectSummary,
+    ResolveBugInput, SessionContext, list_projects as kernel_list_projects, read_commit_summaries,
 };
 use forge_spec::doc_writer::FsDocWriter;
 use forge_spec::errors::SpecErrorCode;
@@ -390,6 +390,19 @@ pub trait DecisionWrite: Send + Sync {
         to: SpecStatus,
         note: &str,
     ) -> Result<(), WriteFailure>;
+    fn transition_task(
+        &self,
+        project_key: &str,
+        task_id: &str,
+        to: TaskStatus,
+        note: &str,
+    ) -> Result<(), WriteFailure>;
+    fn resolve_bug(
+        &self,
+        project_key: &str,
+        bug_id: &str,
+        outcome: BugTransitionOutcome,
+    ) -> Result<(), WriteFailure>;
 }
 
 pub type SharedDecisionWrite = Arc<dyn DecisionWrite>;
@@ -405,6 +418,22 @@ impl std::fmt::Display for WriteFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "[{}] {}", self.code, self.detail)
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BugTransitionOutcome {
+    Fixed {
+        commit_hash: String,
+        fix_approach: String,
+    },
+    Unresolved {
+        reason: String,
+    },
+    Closed {
+        kind: CloseKind,
+        reason: String,
+        duplicate_of: Option<String>,
+    },
 }
 
 /// 页面不开连接、不拼 SQL（lint `forge-ui-no-shared-conn-read`）；开库失败按服务缺席收敛（typed 失败上抛）。
@@ -429,12 +458,18 @@ pub struct StudioDecisionFaces {
     roadmap_transition: Option<RoadmapStatusWrite>,
     /// 里程碑流转写缝（任意边，UI 面）：里程碑页状态 pill 弹窗确认落点。
     milestone_transition: Option<MilestoneStatusWrite>,
+    task_transition: Option<TaskStatusWrite>,
+    bug_resolve: Option<BugResolveWrite>,
 }
 
 type SpecWrite = Arc<dyn Fn(&str, &str) -> Result<(), WriteFailure> + Send + Sync>;
 type SpecNoteWrite = Arc<dyn Fn(&str, &str, &str) -> Result<(), WriteFailure> + Send + Sync>;
 type FixWrite = Arc<dyn Fn(&str, &str, &str) -> Result<String, WriteFailure> + Send + Sync>;
 type TaskWrite = Arc<dyn Fn(&str, &str, &str) -> Result<(), WriteFailure> + Send + Sync>;
+type TaskStatusWrite =
+    Arc<dyn Fn(&str, &str, TaskStatus, &str) -> Result<(), WriteFailure> + Send + Sync>;
+type BugResolveWrite =
+    Arc<dyn Fn(&str, &str, BugTransitionOutcome) -> Result<(), WriteFailure> + Send + Sync>;
 type SpecStatusWrite =
     Arc<dyn Fn(&str, &str, SpecStatus, &str) -> Result<(), WriteFailure> + Send + Sync>;
 type RoadmapStatusWrite =
@@ -867,18 +902,29 @@ fn service_missing() -> WriteFailure {
 
 /// 取（或构造）组合根待裁决读写缝；页面经此拿 `DecisionSource` / `DecisionWrite`。
 #[must_use]
-#[expect(
-    clippy::too_many_lines,
-    reason = "组合根一次装配全部读写缝（读源 / 写径 / Bug / 流转），拆分会割裂同一连接的组合"
-)]
 pub fn decision_faces(cx: &mut gpui_kit::App) -> Arc<StudioDecisionFaces> {
     if cx.has_global::<StudioDecisionHandle>() {
         return Arc::clone(&cx.global::<StudioDecisionHandle>().0);
     }
     let root = studio_forge_root(cx);
-    let faces = match open_forge_db(&root, &SystemClock) {
+    let faces = decision_faces_at(&root, Arc::new(SystemRunner), Arc::new(SystemClock));
+    cx.set_global(StudioDecisionHandle(Arc::new(faces)));
+    Arc::clone(&cx.global::<StudioDecisionHandle>().0)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "组合根一次装配全部读写缝（读源 / 写径 / Bug / 流转），拆分会割裂同一连接的组合"
+)]
+#[must_use]
+pub fn decision_faces_at(
+    forge_root: &Path,
+    runner: Arc<dyn CommandRunner>,
+    clock: Arc<dyn Clock>,
+) -> StudioDecisionFaces {
+    let root = forge_root.to_path_buf();
+    match open_forge_db(forge_root, clock.as_ref()) {
         Ok(conn) => {
-            let clock: Arc<dyn Clock> = Arc::new(SystemClock);
             let dispatch = DispatchService::new(Arc::clone(&conn), Arc::clone(&clock));
             let source = KernelDecisions::new(
                 SpecService::from_shared(Arc::clone(&conn)),
@@ -985,11 +1031,54 @@ pub fn decision_faces(cx: &mut gpui_kit::App) -> Arc<StudioDecisionFaces> {
                     milestone_transition_write(&specs, clock.as_ref(), milestone_id, to, note)
                 })
             };
-            let bugs = ProjectBugs::new(BugService::from_parts(
-                Arc::clone(&conn),
-                Arc::new(SystemRunner),
-                clock,
-            ));
+            let task_transition: TaskStatusWrite = {
+                let conn = Arc::clone(&conn);
+                let clock = Arc::clone(&clock);
+                Arc::new(move |project_key, task_id, to_status, note| {
+                    let guard = conn.lock().map_err(|_| conn_poisoned())?;
+                    let reason = if note.trim().is_empty() {
+                        "人工切换"
+                    } else {
+                        note.trim()
+                    };
+                    transition_human(
+                        &guard,
+                        clock.as_ref(),
+                        &TransitionInput {
+                            project_key,
+                            task_id,
+                            to_status,
+                            reason,
+                        },
+                        AuditActor::Ui,
+                    )
+                    .map(|_| ())
+                    .map_err(|error| WriteFailure {
+                        code: error.code().to_owned(),
+                        detail: error.to_string(),
+                    })
+                })
+            };
+            let bug_resolve: BugResolveWrite = {
+                let service = Arc::new(BugService::from_parts(
+                    Arc::clone(&conn),
+                    Arc::clone(&runner),
+                    Arc::clone(&clock),
+                ));
+                let runner = Arc::clone(&runner);
+                let forge_root = root;
+                Arc::new(move |project_key, bug_id, outcome| {
+                    resolve_bug_write(
+                        &forge_root,
+                        &service,
+                        runner.as_ref(),
+                        project_key,
+                        bug_id,
+                        outcome,
+                    )
+                })
+            };
+            let bugs = ProjectBugs::new(BugService::from_parts(conn, runner, clock));
             StudioDecisionFaces {
                 source: Some(source),
                 timeline: Some(timeline),
@@ -1001,12 +1090,12 @@ pub fn decision_faces(cx: &mut gpui_kit::App) -> Arc<StudioDecisionFaces> {
                 transition: Some(transition),
                 roadmap_transition: Some(roadmap_transition),
                 milestone_transition: Some(milestone_transition),
+                task_transition: Some(task_transition),
+                bug_resolve: Some(bug_resolve),
             }
         }
         Err(error) => degraded_faces(&error.to_string()),
-    };
-    cx.set_global(StudioDecisionHandle(Arc::new(faces)));
-    Arc::clone(&cx.global::<StudioDecisionHandle>().0)
+    }
 }
 
 fn degraded_faces(detail: &str) -> StudioDecisionFaces {
@@ -1022,6 +1111,8 @@ fn degraded_faces(detail: &str) -> StudioDecisionFaces {
         transition: None,
         roadmap_transition: None,
         milestone_transition: None,
+        task_transition: None,
+        bug_resolve: None,
     }
 }
 
@@ -1118,6 +1209,31 @@ impl StudioDecisionFaces {
         };
         write(milestone_id, to, note)
     }
+
+    pub fn transition_task_status(
+        &self,
+        project_key: &str,
+        task_id: &str,
+        to: TaskStatus,
+        note: &str,
+    ) -> Result<(), WriteFailure> {
+        let Some(write) = self.task_transition.as_ref() else {
+            return Err(service_missing());
+        };
+        write(project_key, task_id, to, note)
+    }
+
+    pub fn resolve_bug_status(
+        &self,
+        project_key: &str,
+        bug_id: &str,
+        outcome: BugTransitionOutcome,
+    ) -> Result<(), WriteFailure> {
+        let Some(write) = self.bug_resolve.as_ref() else {
+            return Err(service_missing());
+        };
+        write(project_key, bug_id, outcome)
+    }
 }
 
 impl DecisionSource for StudioDecisionFaces {
@@ -1213,6 +1329,135 @@ impl DecisionWrite for StudioDecisionFaces {
     ) -> Result<(), WriteFailure> {
         self.transition_spec_status(project_key, slug, to, note)
     }
+
+    fn transition_task(
+        &self,
+        project_key: &str,
+        task_id: &str,
+        to: TaskStatus,
+        note: &str,
+    ) -> Result<(), WriteFailure> {
+        self.transition_task_status(project_key, task_id, to, note)
+    }
+
+    fn resolve_bug(
+        &self,
+        project_key: &str,
+        bug_id: &str,
+        outcome: BugTransitionOutcome,
+    ) -> Result<(), WriteFailure> {
+        self.resolve_bug_status(project_key, bug_id, outcome)
+    }
+}
+
+fn expand_short_commit_hash(
+    forge_root: &Path,
+    runner: &dyn CommandRunner,
+    project_key: &str,
+    raw: &str,
+) -> Result<String, WriteFailure> {
+    let trimmed = raw.trim();
+    if trimmed.len() < 7 || trimmed.len() > 40 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let invalid = ProjectError::CommitHashInvalid(trimmed.to_owned());
+        return Err(WriteFailure {
+            code: invalid.code().to_owned(),
+            detail: format!("提交哈希须为至少 7 位十六进制字符：{trimmed}"),
+        });
+    }
+    let project_root = decision_doc_root_in(forge_root, project_key);
+    let cwd = (!project_root.as_os_str().is_empty()).then_some(project_root.as_path());
+    let rev = format!("{trimmed}^{{commit}}");
+    let output = runner
+        .run("git", &["rev-parse", "--verify", &rev], cwd)
+        .map_err(|error| {
+            let invalid = ProjectError::CommitHashInvalid(trimmed.to_owned());
+            WriteFailure {
+                code: invalid.code().to_owned(),
+                detail: format!("git rev-parse 执行失败：{error}"),
+            }
+        })?;
+    if output.code != 0 {
+        let invalid = ProjectError::CommitHashInvalid(trimmed.to_owned());
+        return Err(WriteFailure {
+            code: invalid.code().to_owned(),
+            detail: format!("无法解析提交哈希：{trimmed}"),
+        });
+    }
+    let expanded = output.stdout.trim().to_ascii_lowercase();
+    if expanded.len() != 40
+        || !expanded
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        let invalid = ProjectError::CommitHashInvalid(trimmed.to_owned());
+        return Err(WriteFailure {
+            code: invalid.code().to_owned(),
+            detail: format!("git rev-parse 返回非法哈希：{expanded}"),
+        });
+    }
+    Ok(expanded)
+}
+
+fn resolve_bug_write(
+    forge_root: &Path,
+    service: &BugService,
+    runner: &dyn CommandRunner,
+    project_key: &str,
+    bug_id: &str,
+    outcome: BugTransitionOutcome,
+) -> Result<(), WriteFailure> {
+    let input = match outcome {
+        BugTransitionOutcome::Fixed {
+            commit_hash,
+            fix_approach,
+        } => {
+            let expanded = expand_short_commit_hash(forge_root, runner, project_key, &commit_hash)?;
+            ResolveBugInput {
+                project_key: project_key.to_owned(),
+                bug_id: bug_id.to_owned(),
+                outcome: BugOutcome::Fixed,
+                commit_hash: Some(expanded),
+                fix_approach: Some(fix_approach),
+                unresolved_reason: None,
+                close_kind: None,
+                close_reason: None,
+                duplicate_of: None,
+            }
+        }
+        BugTransitionOutcome::Unresolved { reason } => ResolveBugInput {
+            project_key: project_key.to_owned(),
+            bug_id: bug_id.to_owned(),
+            outcome: BugOutcome::Unresolved,
+            commit_hash: None,
+            fix_approach: None,
+            unresolved_reason: Some(reason),
+            close_kind: None,
+            close_reason: None,
+            duplicate_of: None,
+        },
+        BugTransitionOutcome::Closed {
+            kind,
+            reason,
+            duplicate_of,
+        } => ResolveBugInput {
+            project_key: project_key.to_owned(),
+            bug_id: bug_id.to_owned(),
+            outcome: BugOutcome::Closed,
+            commit_hash: None,
+            fix_approach: None,
+            unresolved_reason: None,
+            close_kind: Some(kind),
+            close_reason: Some(reason),
+            duplicate_of,
+        },
+    };
+    service
+        .resolve_bug(&input, &SessionContext::default())
+        .map(|_| ())
+        .map_err(|error| WriteFailure {
+            code: error.code().to_owned(),
+            detail: error.to_string(),
+        })
 }
 
 /// Roadmap 流转写径（透视页状态 pill 弹窗确认落点）：slug 解析为 id 后走内核
@@ -1567,6 +1812,8 @@ mod tests {
                 roadmap_transition_write(&write_specs, clock.as_ref(), project_key, slug, to, note)
             })),
             milestone_transition: None,
+            task_transition: None,
+            bug_resolve: None,
         };
         let error = faces
             .transition_roadmap_status("proj-a", "no-roadmap", ObjectiveStatus::Completed, "")
@@ -1899,5 +2146,256 @@ mod tests {
             ),
             None
         );
+    }
+
+    struct GitCall {
+        program: String,
+        args: Vec<String>,
+        cwd: Option<PathBuf>,
+    }
+
+    struct StubGitRunner {
+        calls: std::sync::Mutex<Vec<GitCall>>,
+        expand_ok: &'static str,
+        full_sha: &'static str,
+    }
+
+    impl CommandRunner for StubGitRunner {
+        fn run(
+            &self,
+            program: &str,
+            args: &[&str],
+            cwd: Option<&Path>,
+        ) -> Result<RunOutput, RunError> {
+            self.calls.lock().expect("calls 锁").push(GitCall {
+                program: program.to_owned(),
+                args: args.iter().map(|s| (*s).to_owned()).collect(),
+                cwd: cwd.map(Path::to_path_buf),
+            });
+            if args.first().copied() == Some("rev-parse")
+                && args
+                    .get(2)
+                    .is_some_and(|arg| arg.starts_with(self.expand_ok))
+            {
+                return Ok(RunOutput {
+                    code: 0,
+                    stdout: format!("{}\n", self.full_sha),
+                    stderr: String::new(),
+                });
+            }
+            Ok(RunOutput {
+                code: 128,
+                stdout: String::new(),
+                stderr: "fatal: Needed a single revision".to_owned(),
+            })
+        }
+    }
+
+    fn stub_runner() -> Arc<dyn CommandRunner> {
+        Arc::new(StubGitRunner {
+            calls: std::sync::Mutex::new(Vec::new()),
+            expand_ok: "",
+            full_sha: "",
+        })
+    }
+
+    fn seed_open_bug(service: &BugService, project_key: &str) -> String {
+        let res = service
+            .record_bug(
+                &RecordBugInput {
+                    project_key: project_key.to_owned(),
+                    summary: "短哈希测试".to_owned(),
+                    bug_desc: "desc".to_owned(),
+                    trigger_desc: "trigger".to_owned(),
+                    expected: "expected".to_owned(),
+                    actual: "actual".to_owned(),
+                    suspected: None,
+                    error_type: None,
+                    recurrence_of: None,
+                    source_task_id: None,
+                    container_slug: None,
+                },
+                &SessionContext::default(),
+            )
+            .expect("预置 bug");
+        res.card.row.id
+    }
+
+    #[test]
+    fn decision_faces_at_expands_short_hash_at_project_root_and_rejects_invalid_hash() {
+        let root = tempfile::tempdir().expect("临时根");
+        let workspace = root.path().join("ws-target");
+        let forge_dir = workspace.join(".forge");
+        let conn = open_forge_db(root.path(), &TestClock).expect("建库");
+        conn.lock()
+            .expect("连接锁")
+            .execute(
+                "INSERT OR IGNORE INTO project_projects (id, project_key, title, forge_dir, forge_dir_external, worktree_dir, archived, created_at, updated_at)
+                 VALUES (?1, ?1, '项目', ?2, 0, '', 0, '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
+                ["proj-a", forge_dir.to_string_lossy().as_ref()],
+            )
+            .expect("预置项目");
+        let bug_service =
+            BugService::from_parts(Arc::clone(&conn), stub_runner(), Arc::new(TestClock));
+        let bug_id = seed_open_bug(&bug_service, "proj-a");
+
+        let full_sha = "0123456789abcdef0123456789abcdef01234567";
+        let runner = Arc::new(StubGitRunner {
+            calls: std::sync::Mutex::new(Vec::new()),
+            expand_ok: "0123456",
+            full_sha,
+        });
+        let faces = decision_faces_at(
+            root.path(),
+            Arc::clone(&runner) as Arc<dyn CommandRunner>,
+            Arc::new(TestClock),
+        );
+
+        let too_short = faces
+            .resolve_bug_status(
+                "proj-a",
+                &bug_id,
+                BugTransitionOutcome::Fixed {
+                    commit_hash: "012345".to_owned(),
+                    fix_approach: "too short".to_owned(),
+                },
+            )
+            .expect_err("少于 7 位应拒绝");
+        assert_eq!(too_short.code, "ERR_BUG_COMMIT_HASH_INVALID");
+        assert!(runner.calls.lock().expect("calls 锁").is_empty());
+
+        let unknown_sha = faces
+            .resolve_bug_status(
+                "proj-a",
+                &bug_id,
+                BugTransitionOutcome::Fixed {
+                    commit_hash: "deadbee".to_owned(),
+                    fix_approach: "missing commit".to_owned(),
+                },
+            )
+            .expect_err("rev-parse 失败应拒绝且零落库");
+        assert_eq!(unknown_sha.code, "ERR_BUG_COMMIT_HASH_INVALID");
+        let after_fail = bug_service.get_bug(&bug_id).expect("查询 bug");
+        assert_eq!(after_fail.card.row.bug_status, BugStatus::Open);
+
+        faces
+            .resolve_bug_status(
+                "proj-a",
+                &bug_id,
+                BugTransitionOutcome::Fixed {
+                    commit_hash: "0123456".to_owned(),
+                    fix_approach: "短哈希展开落库".to_owned(),
+                },
+            )
+            .expect("7 位合法短哈希应展开并落库");
+
+        let resolved = bug_service.get_bug(&bug_id).expect("查询已修复 bug");
+        assert_eq!(resolved.card.row.bug_status, BugStatus::Fixed);
+        assert_eq!(resolved.card.row.commit_hash.as_deref(), Some(full_sha));
+
+        let calls = runner.calls.lock().expect("calls 锁");
+        assert!(calls.iter().any(|call| {
+            call.program == "git"
+                && call.args == ["rev-parse", "--verify", "0123456^{commit}"]
+                && call.cwd.as_deref() == Some(workspace.as_path())
+        }));
+    }
+
+    #[test]
+    fn decision_faces_at_resolves_bug_unresolved_and_closed() {
+        let root = tempfile::tempdir().expect("临时根");
+        let conn = open_forge_db(root.path(), &TestClock).expect("建库");
+        let specs = SpecService::from_shared(Arc::clone(&conn));
+        seed_projects(&specs, &["proj-a"]);
+        let bug_service =
+            BugService::from_parts(Arc::clone(&conn), stub_runner(), Arc::new(TestClock));
+        let b1 = seed_open_bug(&bug_service, "proj-a");
+        let b2 = seed_open_bug(&bug_service, "proj-a");
+
+        let faces = decision_faces_at(root.path(), stub_runner(), Arc::new(TestClock));
+        faces
+            .resolve_bug_status(
+                "proj-a",
+                &b1,
+                BugTransitionOutcome::Unresolved {
+                    reason: "暂无法复现".to_owned(),
+                },
+            )
+            .expect("unresolved 应成功");
+        faces
+            .resolve_bug_status(
+                "proj-a",
+                &b2,
+                BugTransitionOutcome::Closed {
+                    kind: CloseKind::WontFix,
+                    reason: "按设计不修".to_owned(),
+                    duplicate_of: None,
+                },
+            )
+            .expect("closed 应成功");
+
+        assert_eq!(
+            bug_service
+                .get_bug(&b1)
+                .expect("查询 b1")
+                .card
+                .row
+                .bug_status,
+            BugStatus::Unresolved
+        );
+        assert_eq!(
+            bug_service
+                .get_bug(&b2)
+                .expect("查询 b2")
+                .card
+                .row
+                .bug_status,
+            BugStatus::Closed
+        );
+    }
+
+    #[test]
+    fn decision_faces_at_transitions_task_human_subset_with_default_reason() {
+        let root = tempfile::tempdir().expect("临时根");
+        let conn = open_forge_db(root.path(), &TestClock).expect("建库");
+        let specs = SpecService::from_shared(Arc::clone(&conn));
+        seed_projects(&specs, &["proj-a"]);
+        let task_id = "44444444-4444-4444-8444-444444444444";
+        conn.lock()
+            .expect("连接锁")
+            .execute(
+                "INSERT INTO task_tasks (id, project_key, slug, local_id, title, task_type, expert, task_status, brief, ac_json, priority, scope_json, context_json, tiers, complexity, created_at, updated_at)
+                 VALUES (?1, 'proj-a', 'demo', '1.1', '流转测试', 'coding-feature', 'feature-dev', 'pending', '', '[]', 'P1', '{}', '[]', '[\"internal-api\"]', 'medium', '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
+                [task_id],
+            )
+            .expect("预置任务");
+
+        let faces = decision_faces_at(root.path(), stub_runner(), Arc::new(TestClock));
+        faces
+            .transition_task_status("proj-a", task_id, TaskStatus::Suspended, "   ")
+            .expect("免填边自动填入默认审计原因");
+
+        let (status, note): (String, Option<String>) = conn
+            .lock()
+            .expect("连接锁")
+            .query_row(
+                "SELECT t.task_status, r.note
+                 FROM task_tasks t
+                 JOIN task_records r ON r.task_id = t.id
+                 WHERE t.id = ?1
+                 ORDER BY r.rowid DESC LIMIT 1",
+                [task_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("查询任务与审计");
+        assert_eq!(status, "suspended");
+        assert_eq!(note.as_deref(), Some("人工切换"));
+
+        faces
+            .transition_task_status("proj-a", task_id, TaskStatus::Interrupted, "人为挂起排查")
+            .expect("转中断");
+        faces
+            .transition_task_status("proj-a", task_id, TaskStatus::Pending, "")
+            .expect("恢复待执行");
     }
 }

@@ -40,8 +40,8 @@ use crate::pages::project::xray_data::{
 use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView};
 use crate::shell_counts::ShellStatus;
 use crate::studio_read::{
-    DecisionWrite, SharedReader, StudioDecisionFaces, StudioReaderHandle, decision_doc_root,
-    decision_faces, stderr_diag_sink,
+    SharedReader, StudioDecisionFaces, StudioReaderHandle, decision_doc_root, decision_faces,
+    stderr_diag_sink,
 };
 use crate::theme::{
     DIM_NODE_OPACITY, DIM_ROW_OPACITY, DOT_AMBER, DOT_GREEN, border_strong, dot_color, hl,
@@ -781,24 +781,23 @@ impl RoadmapXrayPage {
                     else {
                         return;
                     };
-                    match faces.transition_roadmap_status(&project_key, &slug, to, note) {
-                        Ok(()) => {
-                            window.push_notification(
-                                Notification::success(format!("已流转 {slug} → {}", to.label())),
-                                cx,
-                            );
-                            page.update(cx, |page: &mut RoadmapXrayPage, cx| {
-                                cx.emit(ShellStatus::Pending);
-                                page.reload_graph(cx);
-                            })
-                            .ok();
-                        }
-                        Err(failure) => window.push_notification(
-                            Notification::error(format!("状态流转失败：{failure}")),
-                            cx,
-                        ),
-                    }
+                    let faces = Arc::clone(&faces);
+                    let project_key = project_key.clone();
+                    let slug = slug.clone();
+                    let note = note.to_owned();
+                    let page = page.clone();
                     window.close_dialog(cx);
+                    let task = cx.background_spawn(async move {
+                        faces.transition_roadmap_status(&project_key, &slug, to, &note)
+                    });
+                    window
+                        .spawn(cx, async move |cx| {
+                            let result = task.await;
+                            let _ = page.update_in(cx, |page: &mut RoadmapXrayPage, window, cx| {
+                                page.settle_roadmap_transition(result, to.label(), window, cx);
+                            });
+                        })
+                        .detach();
                 },
             ),
         );
@@ -806,6 +805,24 @@ impl RoadmapXrayPage {
         window.open_dialog(cx, move |_, window, cx| {
             transition_dialog(&state, window, cx)
         });
+    }
+
+    fn settle_roadmap_transition(
+        &mut self,
+        result: Result<(), crate::studio_read::WriteFailure>,
+        to_label: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(()) => {
+                window.push_notification(Notification::success(format!("已流转 → {to_label}")), cx);
+                cx.emit(ShellStatus::Pending);
+                self.reload_graph(cx);
+            }
+            Err(failure) => window
+                .push_notification(Notification::error(format!("状态流转失败：{failure}")), cx),
+        }
     }
 
     fn open_node(&mut self, kind: NodeDialog, window: &mut Window, cx: &mut Context<Self>) {
@@ -869,34 +886,64 @@ impl RoadmapXrayPage {
         let data = task_transition_dialog(
             &dialog_label,
             status,
-            Rc::new(move |_, note, window, cx| {
-                match faces.interrupt_task(&project_key, &task_id, note) {
-                    Ok(()) => {
-                        window.push_notification(
-                            Notification::success(format!("已流转 {label} → 已中断")),
-                            cx,
-                        );
-                        page.update(cx, |page: &mut RoadmapXrayPage, cx| {
-                            cx.emit(ShellStatus::Pending);
-                            page.task_dialog.invalidate();
-                            page.task_dialog_target = None;
-                            page.task_dialog_loaded = None;
-                            page.reload_graph(cx);
-                        })
-                        .ok();
-                    }
-                    Err(failure) => window.push_notification(
-                        Notification::error(format!("状态流转失败：{failure}")),
-                        cx,
-                    ),
-                }
+            Rc::new(move |edge, note, window, cx| {
+                let Some(to) = edge
+                    .id
+                    .strip_prefix("task-transition-")
+                    .and_then(crate::common::widgets::task_status_of)
+                else {
+                    return;
+                };
+                let faces = Arc::clone(&faces);
+                let project_key = project_key.clone();
+                let task_id = task_id.clone();
+                let label = label.clone();
+                let note = note.to_owned();
+                let page = page.clone();
+                let target_label = crate::common::labels::task_status_label(to.as_str()).label;
                 window.close_dialog(cx);
+                let task = cx.background_spawn(async move {
+                    faces.transition_task_status(&project_key, &task_id, to, &note)
+                });
+                window
+                    .spawn(cx, async move |cx| {
+                        let result = task.await;
+                        let _ = page.update_in(cx, |page: &mut RoadmapXrayPage, window, cx| {
+                            page.settle_task_transition(result, &label, target_label, window, cx);
+                        });
+                    })
+                    .detach();
             }),
         );
         let state = TransitionDialogState::new(data, window, cx);
         window.open_dialog(cx, move |_, window, cx| {
             transition_dialog(&state, window, cx)
         });
+    }
+
+    fn settle_task_transition(
+        &mut self,
+        result: Result<(), crate::studio_read::WriteFailure>,
+        label: &str,
+        target_label: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(()) => {
+                window.push_notification(
+                    Notification::success(format!("已流转 {label} → {target_label}")),
+                    cx,
+                );
+                cx.emit(ShellStatus::Pending);
+                self.task_dialog.invalidate();
+                self.task_dialog_target = None;
+                self.task_dialog_loaded = None;
+                self.reload_graph(cx);
+            }
+            Err(failure) => window
+                .push_notification(Notification::error(format!("状态流转失败：{failure}")), cx),
+        }
     }
 
     /// 里程碑弹窗「挂接 Spec」pill → Spec 摘要（按 slug 反查列内序号）。

@@ -3015,6 +3015,25 @@ mod tests {
         ) -> Result<(), WriteFailure> {
             Ok(())
         }
+
+        fn transition_task(
+            &self,
+            _: &str,
+            _: &str,
+            _: forge_task::machines::TaskStatus,
+            _: &str,
+        ) -> Result<(), WriteFailure> {
+            Ok(())
+        }
+
+        fn resolve_bug(
+            &self,
+            _: &str,
+            _: &str,
+            _: crate::studio_read::BugTransitionOutcome,
+        ) -> Result<(), WriteFailure> {
+            Ok(())
+        }
     }
 
     struct EmptyDecisions;

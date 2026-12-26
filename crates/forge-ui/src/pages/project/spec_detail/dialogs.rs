@@ -50,41 +50,40 @@ impl SpecDetailPage {
         let project_key = self.project_key.clone();
         let page = cx.entity().downgrade();
         let close_page = page.clone();
-        let target_label = crate::common::labels::task_status_label(
-            forge_task::machines::TaskStatus::Interrupted.as_str(),
-        )
-        .label;
         let dialog_label = label.clone();
         let data = crate::pages::project::dialog_data::task_transition_dialog(
             &dialog_label,
             status,
-            Rc::new(move |_, note, window, cx| {
+            Rc::new(move |edge, note, window, cx| {
                 let Some(write) = write.as_ref() else {
                     return;
                 };
-                match write.interrupt_task(&project_key, &task_id, note) {
-                    Ok(()) => {
-                        window.push_notification(
-                            Notification::success(format!("已流转 {label} → {target_label}")),
-                            cx,
-                        );
-                        page.update(cx, |page: &mut SpecDetailPage, cx| {
-                            cx.emit(ShellStatus::Pending);
-                            page.task_dialog.invalidate();
-                            page.task_dialog_target = None;
-                            page.task_dialog_loaded = None;
-                            page.transition_target = None;
-                            page.transition_shown = None;
-                            page.reload(cx);
-                        })
-                        .ok();
-                    }
-                    Err(failure) => window.push_notification(
-                        Notification::error(format!("状态流转失败：{failure}")),
-                        cx,
-                    ),
-                }
+                let Some(to) = edge
+                    .id
+                    .strip_prefix("task-transition-")
+                    .and_then(widgets::task_status_of)
+                else {
+                    return;
+                };
+                let write = Arc::clone(write);
+                let project_key = project_key.clone();
+                let task_id = task_id.clone();
+                let label = label.clone();
+                let note = note.to_owned();
+                let page = page.clone();
+                let target_label = crate::common::labels::task_status_label(to.as_str()).label;
                 window.close_dialog(cx);
+                let task = cx.background_spawn(async move {
+                    write.transition_task(&project_key, &task_id, to, &note)
+                });
+                window
+                    .spawn(cx, async move |cx| {
+                        let result = task.await;
+                        let _ = page.update_in(cx, |page: &mut SpecDetailPage, window, cx| {
+                            page.settle_task_transition(result, &label, target_label, window, cx);
+                        });
+                    })
+                    .detach();
             }),
         );
         let state = TransitionDialogState::new(data, window, cx);
@@ -99,6 +98,33 @@ impl SpecDetailPage {
                     .ok();
             })
         });
+    }
+
+    fn settle_task_transition(
+        &mut self,
+        result: Result<(), WriteFailure>,
+        label: &str,
+        target_label: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(()) => {
+                window.push_notification(
+                    Notification::success(format!("已流转 {label} → {target_label}")),
+                    cx,
+                );
+                cx.emit(ShellStatus::Pending);
+                self.task_dialog.invalidate();
+                self.task_dialog_target = None;
+                self.task_dialog_loaded = None;
+                self.transition_target = None;
+                self.transition_shown = None;
+                self.reload(cx);
+            }
+            Err(failure) => window
+                .push_notification(Notification::error(format!("状态流转失败：{failure}")), cx),
+        }
     }
 
     /// 页头按钮 → 状态流转弹窗：边表取内核 `SPEC_MACHINE`（显示 = 实际可切换边），
@@ -169,34 +195,35 @@ impl SpecDetailPage {
                 else {
                     return;
                 };
-                let result = match to {
-                    SpecStatus::Completed => write.accept_spec(&project_key, &slug).map(|()| to),
-                    SpecStatus::InProgress => {
-                        write.reject_spec(&project_key, &slug, note).map(|()| to)
-                    }
-                    _ => Err(WriteFailure {
-                        code: "ERR_STUDIO_EDGE_UNSUPPORTED".to_owned(),
-                        detail: "本页写缝不含该边".to_owned(),
-                    }),
-                };
-                match result {
-                    Ok(to) => {
-                        window.push_notification(
-                            Notification::success(format!("已流转 {slug} → {}", to.label())),
-                            cx,
-                        );
-                        page.update(cx, |page: &mut SpecDetailPage, cx| {
-                            cx.emit(ShellStatus::Pending);
-                            page.reload(cx);
-                        })
-                        .ok();
-                    }
-                    Err(failure) => window.push_notification(
-                        Notification::error(format!("状态流转失败：{failure}")),
-                        cx,
-                    ),
-                }
+                let write = Arc::clone(write);
+                let project_key = project_key.clone();
+                let task_slug = slug.clone();
+                let toast_slug = slug.clone();
+                let note = note.to_owned();
+                let page = page.clone();
                 window.close_dialog(cx);
+                let task = cx.background_spawn(async move {
+                    match to {
+                        SpecStatus::Completed => {
+                            write.accept_spec(&project_key, &task_slug).map(|()| to)
+                        }
+                        SpecStatus::InProgress => write
+                            .reject_spec(&project_key, &task_slug, &note)
+                            .map(|()| to),
+                        _ => Err(WriteFailure {
+                            code: "ERR_STUDIO_EDGE_UNSUPPORTED".to_owned(),
+                            detail: "本页写缝不含该边".to_owned(),
+                        }),
+                    }
+                });
+                window
+                    .spawn(cx, async move |cx| {
+                        let result = task.await;
+                        let _ = page.update_in(cx, |page: &mut SpecDetailPage, window, cx| {
+                            page.settle_spec_transition(result, &toast_slug, window, cx);
+                        });
+                    })
+                    .detach();
             }),
         );
         let state = TransitionDialogState::new(data, window, cx);
@@ -206,5 +233,26 @@ impl SpecDetailPage {
         window.open_dialog(cx, move |_, window, cx| {
             transition_dialog(&state, window, cx)
         });
+    }
+
+    fn settle_spec_transition(
+        &mut self,
+        result: Result<SpecStatus, WriteFailure>,
+        slug: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(to) => {
+                window.push_notification(
+                    Notification::success(format!("已流转 {slug} → {}", to.label())),
+                    cx,
+                );
+                cx.emit(ShellStatus::Pending);
+                self.reload(cx);
+            }
+            Err(failure) => window
+                .push_notification(Notification::error(format!("状态流转失败：{failure}")), cx),
+        }
     }
 }

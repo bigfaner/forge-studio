@@ -623,23 +623,34 @@ pub fn task_dialog(card: &TaskDetailCard, links: &TaskDialogLinks, cx: &mut App)
         )
         .child({
             let status_label = crate::common::labels::task_status_label(task.task_status.as_str());
-            Button::new("task-dlg-status")
-                .xsmall()
-                .ghost()
-                .flex_shrink_0()
-                .child(
-                    div()
-                        .id("task-dlg-status-pill")
-                        .test_support()
-                        .test_text(SharedString::from(status_label.label))
-                        .child(pill(cx, status_label.variant, status_label.label)),
-                )
-                .on_click({
-                    let on_status_pill = Rc::clone(&links.on_status_pill);
-                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                        on_status_pill(window, cx);
-                    }
-                })
+            if task.task_status.is_terminal() {
+                div()
+                    .id("task-dlg-status-pill")
+                    .test_support()
+                    .test_text(SharedString::from(status_label.label))
+                    .flex_shrink_0()
+                    .child(pill(cx, status_label.variant, status_label.label))
+                    .into_any_element()
+            } else {
+                Button::new("task-dlg-status")
+                    .xsmall()
+                    .ghost()
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .id("task-dlg-status-pill")
+                            .test_support()
+                            .test_text(SharedString::from(status_label.label))
+                            .child(pill(cx, status_label.variant, status_label.label)),
+                    )
+                    .on_click({
+                        let on_status_pill = Rc::clone(&links.on_status_pill);
+                        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                            on_status_pill(window, cx);
+                        }
+                    })
+                    .into_any_element()
+            }
         })
         .child(div().flex_1());
 
@@ -1066,18 +1077,23 @@ pub fn task_dialog(card: &TaskDetailCard, links: &TaskDialogLinks, cx: &mut App)
     )
 }
 
-/// 任务流转弹窗边装配（ui-usage §3.2 视图模型）：边表取内核 human 面
-/// `allowed_transitions`；本页写缝只有人工面转中断一条边，其余边无 UI 写缝
-/// 不渲染（显示 = 实际可执行，同 spec 页口径）。
 #[must_use]
 pub fn task_transition_edges(status: TaskStatus) -> Vec<crate::common::dialogs::TransitionEdge> {
     use crate::common::dialogs::{TransitionEdge, TransitionEdgeVerdict};
+    if status.is_terminal() {
+        return Vec::new();
+    }
     machines()
         .human()
         .available_transitions(status)
         .into_iter()
-        .filter(|(to, _)| *to == TaskStatus::Interrupted)
-        .map(|(to, _meta)| TransitionEdge {
+        .filter(|(to, _)| {
+            matches!(
+                *to,
+                TaskStatus::Pending | TaskStatus::Suspended | TaskStatus::Interrupted
+            )
+        })
+        .map(|(to, meta)| TransitionEdge {
             id: SharedString::from(format!("task-transition-{}", to.as_str())),
             from_label: crate::common::labels::task_status_label(status.as_str())
                 .label
@@ -1087,8 +1103,16 @@ pub fn task_transition_edges(status: TaskStatus) -> Vec<crate::common::dialogs::
                 .label
                 .into(),
             to_variant: task_status_variant(to.as_str()),
-            verdict: TransitionEdgeVerdict::NoteRequired,
-            description: "须填说明（记入审计台账）。".into(),
+            verdict: if meta.note_required {
+                TransitionEdgeVerdict::NoteRequired
+            } else {
+                TransitionEdgeVerdict::Switchable
+            },
+            description: if meta.note_required {
+                "须填说明（记入审计台账）。".into()
+            } else {
+                "可切换（无说明时自动记入默认审计原因）。".into()
+            },
             blocked_reason: None,
         })
         .collect()
@@ -1195,15 +1219,22 @@ mod tests {
     }
 
     #[test]
-    fn task_transition_edges_keep_only_write_supported_interrupt() {
+    fn task_transition_edges_expose_human_subset_and_hide_terminal() {
         let edges = task_transition_edges(TaskStatus::InProgress);
-        assert_eq!(edges.len(), 1, "本页写缝只有人工面转中断一条边");
-        assert_eq!(edges[0].to_label, "已中断", "流转边 pill 走词表中文");
-        assert_eq!(edges[0].verdict.variant(), PillVariant::Amber);
-        assert_eq!(
-            edges[0].verdict,
-            crate::common::dialogs::TransitionEdgeVerdict::NoteRequired
-        );
+        assert_eq!(edges.len(), 3);
+        let ids: Vec<&str> = edges.iter().map(|e| e.id.as_ref()).collect();
+        assert!(ids.contains(&"task-transition-pending"));
+        assert!(ids.contains(&"task-transition-suspended"));
+        assert!(ids.contains(&"task-transition-interrupted"));
+        for edge in &edges {
+            assert_eq!(
+                edge.verdict,
+                crate::common::dialogs::TransitionEdgeVerdict::Switchable
+            );
+        }
+        assert!(task_transition_edges(TaskStatus::Completed).is_empty());
+        assert!(task_transition_edges(TaskStatus::Skipped).is_empty());
+        assert!(task_transition_edges(TaskStatus::Rejected).is_empty());
     }
 
     #[test]

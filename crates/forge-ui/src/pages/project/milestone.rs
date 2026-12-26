@@ -382,24 +382,22 @@ impl MilestonePage {
                     else {
                         return;
                     };
-                    match faces.transition_milestone_status(&milestone_id, to, note) {
-                        Ok(()) => {
-                            window.push_notification(
-                                Notification::success(format!("已流转里程碑 → {}", to.label())),
-                                cx,
-                            );
-                            page.update(cx, |page: &mut MilestonePage, cx| {
-                                cx.emit(ShellStatus::Pending);
-                                page.reload(cx);
-                            })
-                            .ok();
-                        }
-                        Err(failure) => window.push_notification(
-                            Notification::error(format!("状态流转失败：{failure}")),
-                            cx,
-                        ),
-                    }
+                    let faces = Arc::clone(&faces);
+                    let milestone_id = milestone_id.clone();
+                    let note = note.to_owned();
+                    let page = page.clone();
                     window.close_dialog(cx);
+                    let task = cx.background_spawn(async move {
+                        faces.transition_milestone_status(&milestone_id, to, &note)
+                    });
+                    window
+                        .spawn(cx, async move |cx| {
+                            let result = task.await;
+                            let _ = page.update_in(cx, |page: &mut MilestonePage, window, cx| {
+                                page.settle_transition(result, to.label(), window, cx);
+                            });
+                        })
+                        .detach();
                 },
             ),
         );
@@ -407,6 +405,27 @@ impl MilestonePage {
         window.open_dialog(cx, move |_, window, cx| {
             transition_dialog(&state, window, cx)
         });
+    }
+
+    fn settle_transition(
+        &mut self,
+        result: Result<(), crate::studio_read::WriteFailure>,
+        to_label: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(()) => {
+                window.push_notification(
+                    Notification::success(format!("已流转里程碑 → {to_label}")),
+                    cx,
+                );
+                cx.emit(ShellStatus::Pending);
+                self.reload(cx);
+            }
+            Err(failure) => window
+                .push_notification(Notification::error(format!("状态流转失败：{failure}")), cx),
+        }
     }
 
     fn head_card(&self, page: &WeakEntity<Self>, theme: &Theme, cx: &App) -> AnyElement {
