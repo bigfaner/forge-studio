@@ -197,6 +197,15 @@ fn experts_custom_lifecycle_scenario() -> Scenario {
                 .try_find(ElementId::from("expert-toggle-e2eexpert"))
                 .is_some_and(|el| el.visible())
         }),
+        Step::Act {
+            describe: "切换启用前清理旧 toast",
+            action: Box::new(|_, window, cx| {
+                window.clear_notifications(cx);
+            }),
+        },
+        settle_when("旧 toast 清场后不在场", |_, window, _| {
+            visible_toasts(window).is_empty()
+        }),
         click("自定义专家启用开关", id("expert-toggle-e2eexpert")),
         settle_when("启用 toast 出现", |_, window, _| {
             window.try_find(ElementId::from("notification")).is_some()

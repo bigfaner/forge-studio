@@ -137,10 +137,15 @@ pub(crate) fn sample_when(
 pub(crate) fn settle_stable(describe: &'static str, element: &'static str) -> Step {
     let last = std::cell::RefCell::new(None);
     settle_when(describe, move |_, window, _| {
-        let bounds = window.find(element).bounds();
+        let bounds = window
+            .find_all(ElementId::from(element))
+            .into_iter()
+            .filter(gpui_kit::test::ElementSnapshot::visible)
+            .map(|el| el.bounds())
+            .next_back();
         let mut seen = last.borrow_mut();
-        let stable = *seen == Some(bounds);
-        *seen = Some(bounds);
+        let stable = bounds.is_some() && *seen == bounds;
+        *seen = bounds;
         stable
     })
 }

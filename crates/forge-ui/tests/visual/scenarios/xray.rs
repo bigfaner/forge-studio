@@ -1328,6 +1328,7 @@ fn xray_dialog_spec_ac_scenario() -> Scenario {
         settle_canvas_loaded(),
         click_first_by_prefix("Spec AC 行（重开摘要弹窗）", "xr-ac-2000000-"),
         settle_dialog("Spec AC 摘要弹窗再次入场"),
+        settle_stable("弹窗再次入场动画收敛（「进入 Spec」位置稳定）", "detail-action-spec"),
         click("「进入 Spec」动作", anchor("detail-action-spec")),
         settle_page(PageId::SpecDetail, "导航切到 Spec 详情"),
         Step::ExpectState(expect_nav_spec(
