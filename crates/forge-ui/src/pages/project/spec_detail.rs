@@ -183,14 +183,17 @@ impl SpecDetailPage {
         let page = cx.entity().downgrade();
         let reader = Arc::clone(&self.reader);
         let project_key = self.project_key.clone();
-        cx.spawn(async move |_, cx| {
+        let task = cx.background_spawn(async move {
             let loaded = load_spec_detail(&reader, &slug, stderr_diag_sink());
-            // 盒③目录树随详情卡同轮装配：规格目录全量递归在后台线程读盘。
             let spec_dir = spec_dir_root(&project_key).join(&slug);
             let (doc_rows, doc_error) = match doc_tree_rows(&spec_dir) {
                 Ok(rows) => (rows, None),
                 Err(error) => (Vec::new(), Some(error.to_string())),
             };
+            (loaded, doc_rows, doc_error)
+        });
+        cx.spawn(async move |_, cx| {
+            let (loaded, doc_rows, doc_error) = task.await;
             page.update(cx, |page, cx| {
                 let (spec, failure) = match loaded {
                     Ok(card) => (Some(card), None),
@@ -218,12 +221,15 @@ impl SpecDetailPage {
         };
         let page = cx.entity().downgrade();
         let project_key = self.project_key.clone();
-        cx.spawn(async move |_, cx| {
+        let task = cx.background_spawn(async move {
             let spec_dir = spec_dir_root(&project_key).join(&slug);
-            let (doc_rows, doc_error) = match doc_tree_rows(&spec_dir) {
+            match doc_tree_rows(&spec_dir) {
                 Ok(rows) => (rows, None),
                 Err(error) => (Vec::new(), Some(error.to_string())),
-            };
+            }
+        });
+        cx.spawn(async move |_, cx| {
+            let (doc_rows, doc_error) = task.await;
             page.update(cx, |page, cx| {
                 page.doc_rows = doc_rows;
                 page.doc_error = doc_error;

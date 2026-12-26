@@ -20,12 +20,21 @@ impl SpecDetailPage {
     pub fn request_commit_detail(
         &mut self,
         commit_hash: &str,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.commit_open_request = Some(commit_hash.to_owned());
-        let deps = commit_read_deps(&self.project_key);
-        self.commit_host.consume(commit_hash, deps, window, cx);
+        let project_key = self.project_key.clone();
+        let hash = commit_hash.to_owned();
+        let task = cx.background_spawn(async move { commit_read_deps(&project_key) });
+        cx.spawn(async move |page, cx| {
+            let deps = task.await;
+            let _ = page.update_in(cx, |page, window, cx| {
+                page.commit_host.consume(&hash, deps, window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -35,28 +44,39 @@ impl SpecDetailPage {
         goal_index: usize,
         ac_index: usize,
         artifact: &str,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(card) = self.spec.as_ref() else {
+        let Some(card) = self.spec.clone() else {
             return;
         };
-        let root = decision_doc_root(&self.project_key);
-        let mut files = evidence_doc_files(&root, card, goal_index, ac_index).0;
-        if files.is_empty() {
-            return;
-        }
-        let clicked = root.join(artifact);
-        let start = files
-            .iter()
-            .position(|file| file.path == clicked)
-            .unwrap_or(0);
-        let state = DocSequenceState::new(std::mem::take(&mut files), folder_opener(), cx);
-        state.update(cx, |docs, cx| docs.start_at(start, cx));
-        self.evidence_docs = Some(state.clone());
-        window.open_dialog(cx, move |_, window, cx| {
-            doc_sequence_dialog(&state, window, cx)
+        let project_key = self.project_key.clone();
+        let artifact = artifact.to_owned();
+        let task = cx.background_spawn(async move {
+            let root = decision_doc_root(&project_key);
+            let files = evidence_doc_files(&root, &card, goal_index, ac_index).0;
+            let clicked = root.join(&artifact);
+            (files, clicked)
         });
+        cx.spawn(async move |page, cx| {
+            let (mut files, clicked) = task.await;
+            if files.is_empty() {
+                return;
+            }
+            let start = files
+                .iter()
+                .position(|file| file.path == clicked)
+                .unwrap_or(0);
+            let _ = page.update_in(cx, |page, window, cx| {
+                let state = DocSequenceState::new(std::mem::take(&mut files), folder_opener(), cx);
+                state.update(cx, |docs, cx| docs.start_at(start, cx));
+                page.evidence_docs = Some(state.clone());
+                window.open_dialog(cx, move |_, window, cx| {
+                    doc_sequence_dialog(&state, window, cx)
+                });
+            });
+        })
+        .detach();
     }
 }
 

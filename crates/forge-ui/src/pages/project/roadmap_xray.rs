@@ -591,10 +591,13 @@ impl RoadmapXrayPage {
         let page = cx.entity().downgrade();
         let reader = Arc::clone(&self.reader);
         let project_key = self.project_key.clone();
-        cx.spawn(async move |_, cx| {
-            let tree = match reader.project_tree(&forge_dispatch::studio_read::ProjectTreeInput {
+        let task = cx.background_spawn(async move {
+            reader.project_tree(&forge_dispatch::studio_read::ProjectTreeInput {
                 project_key: project_key.clone(),
-            }) {
+            })
+        });
+        cx.spawn(async move |_, cx| {
+            let tree = match task.await {
                 Ok(tree) => tree,
                 Err(error) => {
                     let failure = LoadFailure {
@@ -641,7 +644,7 @@ impl RoadmapXrayPage {
         let page = cx.entity().downgrade();
         let reader = Arc::clone(&self.reader);
         let slug = self.state.active_roadmap.clone();
-        cx.spawn(async move |_, cx| {
+        let task = cx.background_spawn(async move {
             let mut loaded = None;
             let mut failure = None;
             if !slug.is_empty() {
@@ -650,6 +653,10 @@ impl RoadmapXrayPage {
                     Err(load_failure) => failure = Some(load_failure),
                 }
             }
+            (loaded, failure)
+        });
+        cx.spawn(async move |_, cx| {
+            let (loaded, failure) = task.await;
             page.update(cx, |page, cx| {
                 page.set_load_failure(FailureFace::Graph, failure);
                 page.state.graph = loaded;

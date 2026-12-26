@@ -639,13 +639,14 @@ impl LedgerPage {
         let mut list_input = filter.to_list_input(&project_key);
         list_input.offset = filter.page.saturating_sub(1) * self.page_size;
         list_input.limit = Some(self.page_size);
+        let task = cx.background_spawn(async move {
+            match load_ledger_snapshot(&reader, &stats_input, &list_input, &project_key, &sink) {
+                Ok(snapshot) => (Some(snapshot), None),
+                Err(failure) => (None, Some(failure)),
+            }
+        });
         cx.spawn(async move |this, cx| {
-            let (snapshot, failure) =
-                match load_ledger_snapshot(&reader, &stats_input, &list_input, &project_key, &sink)
-                {
-                    Ok(snapshot) => (Some(snapshot), None),
-                    Err(failure) => (None, Some(failure)),
-                };
+            let (snapshot, failure) = task.await;
             this.update(cx, |page, cx| {
                 page.snapshot = snapshot;
                 page.failure = failure;
@@ -701,12 +702,22 @@ impl LedgerPage {
     pub fn request_commit_detail(
         &mut self,
         commit_hash: &str,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.commit_open_request = Some(commit_hash.to_owned());
-        let deps = crate::studio_read::commit_read_deps(&self.project_key);
-        self.commit_host.consume(commit_hash, deps, window, cx);
+        let project_key = self.project_key.clone();
+        let hash = commit_hash.to_owned();
+        let task =
+            cx.background_spawn(async move { crate::studio_read::commit_read_deps(&project_key) });
+        cx.spawn(async move |page, cx| {
+            let deps = task.await;
+            let _ = page.update_in(cx, |page, window, cx| {
+                page.commit_host.consume(&hash, deps, window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 

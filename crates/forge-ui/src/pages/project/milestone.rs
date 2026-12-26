@@ -272,18 +272,23 @@ impl MilestonePage {
         let milestone_id = self.state.milestone_id.clone();
         let rail_entity = self.rail.clone().and_then(|rail| rail.upgrade());
         let (seq, row_key) = self.rail_anchor(cx, &milestone_id);
-        cx.spawn(async move |_, cx| {
+        let load_milestone_id = milestone_id.clone();
+        let task = cx.background_spawn(async move {
             let mut loaded = None;
             let mut failure = None;
-            if !milestone_id.is_empty() {
+            if !load_milestone_id.is_empty() {
                 match crate::pages::project::milestone_data::load_milestone_view(
                     &reader,
-                    &milestone_id,
+                    &load_milestone_id,
                 ) {
                     Ok(bundle) => loaded = Some(bundle),
                     Err(load_failure) => failure = Some(load_failure),
                 }
             }
+            (loaded, failure)
+        });
+        cx.spawn(async move |_, cx| {
+            let (loaded, failure) = task.await;
             page.update(cx, |page, cx| {
                 page.failure = failure;
                 page.state.seq = seq;

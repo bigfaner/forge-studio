@@ -568,9 +568,13 @@ impl OverviewPage {
         let source = Arc::clone(&self.read_source);
         let tree = self.tree.clone();
         let project_key = self.project_key.clone();
-        cx.spawn(async move |_, cx| {
+        let task = cx.background_spawn(async move {
             let loaded = source.kpi(&project_key);
             let first_roadmap = tree.as_deref().and_then(overview_data::first_roadmap_of);
+            (loaded, first_roadmap)
+        });
+        cx.spawn(async move |_, cx| {
+            let (loaded, first_roadmap) = task.await;
             page.update(cx, |page, cx| {
                 match loaded {
                     Ok(kpi) => {
@@ -610,12 +614,22 @@ impl OverviewPage {
     pub fn request_commit_detail(
         &mut self,
         commit_hash: &str,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.commit_open_request = Some(commit_hash.to_owned());
-        let deps = crate::studio_read::commit_read_deps(&self.project_key);
-        self.commit_host.consume(commit_hash, deps, window, cx);
+        let project_key = self.project_key.clone();
+        let hash = commit_hash.to_owned();
+        let task =
+            cx.background_spawn(async move { crate::studio_read::commit_read_deps(&project_key) });
+        cx.spawn(async move |page, cx| {
+            let deps = task.await;
+            let _ = page.update_in(cx, |page, window, cx| {
+                page.commit_host.consume(&hash, deps, window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -723,8 +737,9 @@ impl OverviewPage {
         let page = cx.entity().downgrade();
         let source = Arc::clone(&self.read_source);
         let project_key = self.project_key.clone();
+        let task = cx.background_spawn(async move { source.workers(&project_key) });
         cx.spawn(async move |_, cx| {
-            let loaded = source.workers(&project_key);
+            let loaded = task.await;
             page.update(cx, |page, cx| {
                 if let Some(workers) =
                     overview_data::settle_result(&mut page.workers_failure, loaded)
@@ -749,8 +764,9 @@ impl OverviewPage {
         let source = Arc::clone(&self.read_source);
         let project_key = self.project_key.clone();
         let offset = pager_window(&self.attempt_pager).offset;
+        let task = cx.background_spawn(async move { source.attempt_page(&project_key, offset) });
         cx.spawn(async move |_, cx| {
-            let loaded = source.attempt_page(&project_key, offset);
+            let loaded = task.await;
             page.update(cx, |page, cx| {
                 if let Some(loaded) =
                     overview_data::settle_result(&mut page.attempts_failure, loaded)
@@ -777,8 +793,10 @@ impl OverviewPage {
         let source = self.timeline_source.clone();
         let project_key = self.project_key.clone();
         let offset = pager_window(&self.timeline_pager).offset;
+        let task = cx
+            .background_spawn(async move { timeline_source_loaded(source, &project_key, offset) });
         cx.spawn(async move |_, cx| {
-            let loaded = timeline_source_loaded(source, &project_key, offset);
+            let loaded = task.await;
             page.update(cx, |page, cx| {
                 if let Some(loaded) =
                     overview_data::settle_result(&mut page.timeline_failure, loaded)
@@ -804,8 +822,10 @@ impl OverviewPage {
         let source = self.timeline_source.clone();
         let project_key = self.project_key.clone();
         let offset = pager_window(&self.audit_pager).offset;
+        let task =
+            cx.background_spawn(async move { audit_source_loaded(source, &project_key, offset) });
         cx.spawn(async move |_, cx| {
-            let loaded = audit_source_loaded(source, &project_key, offset);
+            let loaded = task.await;
             page.update(cx, |page, cx| {
                 if let Some(loaded) = overview_data::settle_result(&mut page.audit_failure, loaded)
                 {
@@ -831,8 +851,11 @@ impl OverviewPage {
         let project_key = self.project_key.clone();
         let milestone = self.spec_milestone_filter.clone();
         let offset = pager_window(&self.spec_pager).offset;
+        let task = cx.background_spawn(async move {
+            source.spec_page(&project_key, milestone.as_deref(), offset)
+        });
         cx.spawn(async move |_, cx| {
-            let loaded = source.spec_page(&project_key, milestone.as_deref(), offset);
+            let loaded = task.await;
             page.update(cx, |page, cx| {
                 if let Some(loaded) = overview_data::settle_result(&mut page.specs_failure, loaded)
                 {
@@ -857,8 +880,9 @@ impl OverviewPage {
         let page = cx.entity().downgrade();
         let source = self.bug_source.clone();
         let project_key = self.project_key.clone();
+        let task = cx.background_spawn(async move { bug_source_loaded(source, &project_key) });
         cx.spawn(async move |_, cx| {
-            let loaded = bug_source_loaded(source, &project_key);
+            let loaded = task.await;
             page.update(cx, |page, cx| {
                 if let Some(loaded) = overview_data::settle_result(&mut page.bugs_failure, loaded) {
                     page.bug_rows = loaded.rows;
@@ -881,14 +905,17 @@ impl OverviewPage {
         let page = cx.entity().downgrade();
         let project_key = self.project_key.clone();
         let project_name = self.project_name.clone().unwrap_or_default();
-        cx.spawn(async move |_, cx| {
+        let task = cx.background_spawn(async move {
             let forge_home = crate::catalog::forge_home();
-            let loaded = config::load_project_config(
+            config::load_project_config(
                 &forge_home,
                 &crate::studio_read::decision_doc_root(&project_key),
                 &project_key,
                 &project_name,
-            );
+            )
+        });
+        cx.spawn(async move |_, cx| {
+            let loaded = task.await;
             page.update(cx, |page, cx| {
                 page.config = Some(loaded);
                 cx.notify();
@@ -905,8 +932,9 @@ impl OverviewPage {
         };
         let page = cx.entity().downgrade();
         let source = Arc::clone(&self.read_source);
+        let task = cx.background_spawn(async move { source.worker_detail(&session_id) });
         cx.spawn(async move |_, cx| {
-            let loaded = source.worker_detail(&session_id);
+            let loaded = task.await;
             page.update(cx, |page, cx| {
                 page.worker_detail =
                     overview_data::settle_result(&mut page.worker_detail_failure, loaded);
@@ -981,8 +1009,11 @@ impl OverviewPage {
         let page = cx.entity().downgrade();
         let source = Arc::clone(&self.decisions_source);
         let project_key = self.project_key.clone();
+        let task = cx.background_spawn(async move {
+            overview_data::load_decisions(source.as_ref(), &project_key)
+        });
         cx.spawn(async move |_, cx| {
-            let loaded = overview_data::load_decisions(source.as_ref(), &project_key);
+            let loaded = task.await;
             page.update(cx, |page, cx| {
                 page.decisions = overview_data::settle_result(&mut page.decisions_failure, loaded)
                     .unwrap_or_default();
@@ -1193,22 +1224,32 @@ impl OverviewPage {
         key: &str,
         title: &str,
         paths: &[String],
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if paths.is_empty() {
             return;
         }
-        let root = crate::studio_read::decision_doc_root(&self.project_key);
+        let project_key = self.project_key.clone();
         let related = SharedString::from(format!("裁决项 {key} · {title}"));
-        let files: Vec<DocFile> = paths
-            .iter()
-            .map(|rel| doc_file_of(&root, rel, &related))
-            .collect();
-        let state = DocSequenceState::new(files, |_, _, _| (), cx);
-        window.open_dialog(cx, move |_, window, cx| {
-            doc_sequence_dialog(&state, window, cx)
+        let paths = paths.to_vec();
+        let task = cx.background_spawn(async move {
+            let root = crate::studio_read::decision_doc_root(&project_key);
+            paths
+                .iter()
+                .map(|rel| doc_file_of(&root, rel, &related))
+                .collect::<Vec<DocFile>>()
         });
+        cx.spawn(async move |page, cx| {
+            let files = task.await;
+            let _ = page.update_in(cx, |_, window, cx| {
+                let state = DocSequenceState::new(files, |_, _, _| (), cx);
+                window.open_dialog(cx, move |_, window, cx| {
+                    doc_sequence_dialog(&state, window, cx)
+                });
+            });
+        })
+        .detach();
     }
 
     /// 宿主条目 → 详情弹窗。
@@ -2847,7 +2888,7 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
         let load_reader = Arc::clone(&reader);
         // 挂载装配一次：project_tree ×1（首条 Roadmap 与左树模型同源；模型
         // 装配归壳层，本页只消费 first_roadmap）+ KPI/各区块重装配链。
-        cx.spawn(async move |_, cx| {
+        let task = cx.background_spawn(async move {
             let tree = load_reader
                 .project_tree(&forge_dispatch::studio_read::ProjectTreeInput {
                     project_key: load_key.clone(),
@@ -2865,6 +2906,10 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
             let first_roadmap = tree.as_ref().and_then(overview_data::first_roadmap_of);
             let tree_cache = tree.map(Arc::new);
             let kpi_loaded = overview_data::load_kpi(&load_reader, &load_key);
+            (first_roadmap, tree_cache, kpi_loaded)
+        });
+        cx.spawn(async move |_, cx| {
+            let (first_roadmap, tree_cache, kpi_loaded) = task.await;
             overview_weak
                 .update(cx, |page, cx| {
                     page.kpi = overview_data::settle_result(&mut page.kpi_failure, kpi_loaded);
