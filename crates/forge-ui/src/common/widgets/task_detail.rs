@@ -478,7 +478,8 @@ fn section(key: &'static str, title: &str, body: Vec<AnyElement>, cx: &App) -> O
 }
 
 /// 单行键值（`kv`：68px 键列 + 值）。
-fn kv_row(key: &'static str, label: &str, value: AnyElement, cx: &App) -> AnyElement {
+fn kv_row(key: impl Into<String>, label: &str, value: AnyElement, cx: &App) -> AnyElement {
+    let key = key.into();
     h_flex()
         .id(SharedString::from(format!("task-dlg-kv-{key}")))
         .test_support()
@@ -553,10 +554,26 @@ fn dep_pills(
         .into_any_element()
 }
 
-fn file_group(title: &str, files: &[String], cx: &App) -> Option<AnyElement> {
+fn file_list(id_prefix: &str, files: &[String], cx: &App) -> Option<AnyElement> {
     if files.is_empty() {
         return None;
     }
+    Some(
+        v_flex()
+            .gap(px(2.))
+            .children(files.iter().enumerate().map(|(ix, file)| {
+                mono_text(
+                    SharedString::from(format!("task-dlg-{id_prefix}-{ix}")),
+                    file.clone(),
+                    cx,
+                )
+            }))
+            .into_any_element(),
+    )
+}
+
+fn file_group(id_prefix: &str, title: &str, files: &[String], cx: &App) -> Option<AnyElement> {
+    let list = file_list(id_prefix, files, cx)?;
     Some(
         v_flex()
             .gap(px(2.))
@@ -566,14 +583,19 @@ fn file_group(title: &str, files: &[String], cx: &App) -> Option<AnyElement> {
                     .text_color(cx.theme().muted_foreground)
                     .child(title.to_owned()),
             )
-            .children(
-                files
-                    .iter()
-                    .cloned()
-                    .map(|file| mono_text(file.clone(), file, cx)),
-            )
+            .child(list)
             .into_any_element(),
     )
+}
+
+fn short_session_display(session_id: &str) -> String {
+    if let Some((_, raw)) = session_id.split_once(':') {
+        let executor = forge_dispatch::session_identity::executor_label(session_id);
+        let short = crate::common::labels::short_id(raw);
+        format!("{executor} · {short}")
+    } else {
+        crate::common::labels::short_id(session_id).to_owned()
+    }
 }
 
 fn plain_value(id: &'static str, text: impl Into<SharedString>) -> AnyElement {
@@ -600,6 +622,7 @@ pub fn task_dialog(card: &TaskDetailCard, links: &TaskDialogLinks, cx: &mut App)
         .w_full()
         .items_center()
         .gap(px(10.))
+        .pr(px(crate::common::dialogs::HEAD_CLOSE_RESERVE))
         .child(
             div()
                 .id("task-dlg-title")
@@ -632,16 +655,6 @@ pub fn task_dialog(card: &TaskDetailCard, links: &TaskDialogLinks, cx: &mut App)
                     }
                 })
         })
-        .child(
-            div()
-                .id("task-dlg-id")
-                .test_support()
-                .flex_shrink_0()
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(11.5))
-                .text_color(theme.muted_foreground)
-                .child(SharedString::from(format!("{slug}#{}", task.local_id))),
-        )
         .child(div().flex_1());
 
     let meta = DescriptionList::horizontal()
@@ -746,7 +759,7 @@ pub fn task_dialog(card: &TaskDetailCard, links: &TaskDialogLinks, cx: &mut App)
     .into_iter()
     .filter_map(|(key, label)| {
         let files = strings_of(scope.and_then(|scope| scope.get(key)));
-        file_group(label, &files, cx)
+        file_group(&format!("scope-{key}"), label, &files, cx)
     })
     .collect();
     sections.extend(section("scope", "范围", scope_groups, cx));
@@ -837,8 +850,8 @@ pub fn task_dialog(card: &TaskDetailCard, links: &TaskDialogLinks, cx: &mut App)
             plain_value("task-dlg-settle-ac", ac_summary_line(settlement)),
             cx,
         ));
-        if let Some(group) = file_group("改动文件", &parsed.files, cx) {
-            settle_body.push(kv_row("settle-files", "改动文件", group, cx));
+        if let Some(list) = file_list("settle-file", &parsed.files, cx) {
+            settle_body.push(kv_row("settle-files", "改动文件", list, cx));
         }
         if let Some(debt) = parsed.debt.as_ref() {
             settle_body.push(kv_row(
@@ -856,7 +869,9 @@ pub fn task_dialog(card: &TaskDetailCard, links: &TaskDialogLinks, cx: &mut App)
             .as_deref()
             .filter(|summary| !summary.is_empty())
         {
-            settle_body.push(
+            settle_body.push(kv_row(
+                "settle-summary",
+                "结算摘要",
                 div()
                     .id("task-dlg-settle-summary")
                     .test_support()
@@ -864,7 +879,8 @@ pub fn task_dialog(card: &TaskDetailCard, links: &TaskDialogLinks, cx: &mut App)
                     .text_color(theme.secondary_foreground)
                     .child(summary.to_owned())
                     .into_any_element(),
-            );
+                cx,
+            ));
         }
         settle_body.push(
             div()
@@ -889,12 +905,14 @@ pub fn task_dialog(card: &TaskDetailCard, links: &TaskDialogLinks, cx: &mut App)
             ("ev-integration", "集成测试", &evidence.integration),
             ("ev-unit", "单元测试", &evidence.unit),
         ] {
-            if let Some(group) = file_group(label, files, cx) {
-                evidence_body.push(kv_row(key, label, group, cx));
+            if let Some(list) = file_list(key, files, cx) {
+                evidence_body.push(kv_row(key, label, list, cx));
             }
         }
         if let Some(note) = evidence.note.as_deref().filter(|note| !note.is_empty()) {
-            evidence_body.push(
+            evidence_body.push(kv_row(
+                "ev-note",
+                "证据说明",
                 div()
                     .id("task-dlg-ev-note")
                     .test_support()
@@ -902,7 +920,8 @@ pub fn task_dialog(card: &TaskDetailCard, links: &TaskDialogLinks, cx: &mut App)
                     .text_color(theme.secondary_foreground)
                     .child(note.to_owned())
                     .into_any_element(),
-            );
+                cx,
+            ));
         }
         sections.extend(section("evidence", "运行证据", evidence_body, cx));
     }
@@ -920,24 +939,23 @@ pub fn task_dialog(card: &TaskDetailCard, links: &TaskDialogLinks, cx: &mut App)
                 .enumerate()
                 .map(|(ix, session)| {
                     kv_row(
-                        "session",
-                        "会话",
+                        format!("session-{ix}"),
+                        session_source_label(session.source),
                         h_flex()
                             .id(SharedString::from(format!("task-dlg-session-{ix}")))
                             .test_support()
                             .items_center()
-                            .gap(px(8.))
+                            .gap(px(6.))
                             .child(mono_text(
                                 SharedString::from(format!("task-dlg-session-id-{ix}")),
-                                session.session_id.clone(),
+                                short_session_display(&session.session_id),
                                 cx,
                             ))
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(theme.muted_foreground)
-                                    .child(session_source_label(session.source)),
-                            )
+                            .child(super::clipboard::copy_button_with_tooltip(
+                                SharedString::from(format!("task-dlg-session-copy-{ix}")),
+                                session.session_id.clone(),
+                                "复制完整会话 ID",
+                            ))
                             .into_any_element(),
                         cx,
                     )
@@ -1207,5 +1225,18 @@ mod tests {
         assert_eq!(task_status_variant("in_progress"), PillVariant::Gray);
         assert_eq!(task_status_of("interrupted"), Some(TaskStatus::Interrupted));
         assert_eq!(task_status_of("ghost"), None);
+    }
+
+    #[test]
+    fn short_session_display_shows_executor_and_short_id() {
+        let id = forge_dispatch::session_identity::qualify(
+            forge_dispatch::session_identity::Agent::Agy,
+            "684dcf27-ffe1-431a-8fe9-acdf4b8c4634",
+        );
+        assert_eq!(short_session_display(&id), "agy · 684dcf27");
+        assert_eq!(
+            short_session_display("12345678-aaaa-bbbb-cccc-000000000000"),
+            "12345678"
+        );
     }
 }

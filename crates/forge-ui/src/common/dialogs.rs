@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use crate::common::widgets::{PillVariant, copy_button};
+use crate::common::widgets::PillVariant;
 use forge_infra::ports::CommandRunner;
 use forge_project::{BugRow, BugStatus, CommitDetail, CommitReadError, read_commit};
 
@@ -15,6 +15,7 @@ use gpui_kit::base::TestTextExt as _;
 use gpui_kit::base::text::{TextView, TextViewState};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::description_list::{DescriptionItem, DescriptionList, DescriptionText};
 use gpui_kit::component::dialog::{Dialog, DialogFooter};
 use gpui_kit::component::diff::{Diff, DiffFile, DiffMode, DiffParseOptions, DiffState};
@@ -55,7 +56,28 @@ const IMAGE_CACHE_CAP: usize = 32;
 /// 详情弹窗头部：状态 chip 与右上角关闭 × 的最小水平间距（走查断言下限）。
 pub const DIALOG_HEAD_GAP: f32 = 12.;
 /// 弹窗标题行右侧为关闭 × 预留的水平空间（× 按钮宽 + 弹窗右内边距 + 最小间距）。
-const HEAD_CLOSE_RESERVE: f32 = 40.;
+pub(crate) const HEAD_CLOSE_RESERVE: f32 = 40.;
+
+fn copy_button_labeled(
+    id: impl Into<ElementId>,
+    text: String,
+    tooltip: impl Into<SharedString>,
+) -> impl gpui_kit::IntoElement {
+    let tooltip = tooltip.into();
+    Clipboard::new(id)
+        .value(text)
+        .small()
+        .tooltip(tooltip.clone())
+        .accessibility_label(tooltip)
+}
+
+fn copy_tooltip_for_detail(headline: Option<&SharedString>) -> &'static str {
+    if headline.is_some_and(|text| text.starts_with("Bug ")) {
+        "复制 Bug ID"
+    } else {
+        "复制完整 ID"
+    }
+}
 
 /// 头部行通用样式：右侧预留关闭 × 的空间，行内元素不与 × 贴合。
 fn dialog_header_row() -> Div {
@@ -954,10 +976,12 @@ impl DetailValue {
         let id = SharedString::from(format!("detail-link-{ix}"));
         match self {
             Self::Text(text) => div().child(text.clone()).into_any_element(),
-            Self::Pill(variant, text) => div()
+            Self::Pill(variant, text) => h_flex()
+                .items_center()
                 .child(
                     crate::common::widgets::pill_preset(*variant)
                         .tag()
+                        .flex_none()
                         .child(text.clone()),
                 )
                 .into_any_element(),
@@ -997,14 +1021,17 @@ impl DetailValue {
                 variant,
                 text,
                 on_click,
-            } => link_value(
-                id.clone()
-                    .unwrap_or_else(|| SharedString::from(format!("detail-link-{ix}"))),
-                Some(*variant),
-                &text.clone(),
-                cx,
-                on_click,
-            ),
+            } => h_flex()
+                .items_center()
+                .child(link_value(
+                    id.clone()
+                        .unwrap_or_else(|| SharedString::from(format!("detail-link-{ix}"))),
+                    Some(*variant),
+                    &text.clone(),
+                    cx,
+                    on_click,
+                ))
+                .into_any_element(),
         }
     }
 }
@@ -1016,22 +1043,33 @@ fn link_value(
     cx: &App,
     on_click: &DetailLinkAction,
 ) -> AnyElement {
+    let full_text = text.clone();
     let content = match pill {
         None => div()
+            .min_w_0()
+            .text_ellipsis()
+            .whitespace_nowrap()
             .text_size(px(12.))
             .text_color(cx.theme().link)
             .child(text.clone())
             .into_any_element(),
         Some(variant) => crate::common::widgets::pill_preset(variant)
             .tag()
+            .flex_none()
             .child(text.clone())
             .into_any_element(),
     };
-    div()
+    h_flex()
         .id(id)
         .test_support()
         .test_text(text.clone())
+        .items_center()
+        .max_w_full()
+        .min_w_0()
         .cursor_pointer()
+        .when(pill.is_none(), |row| {
+            row.tooltip(move |window, cx| Tooltip::new(full_text.clone()).build(window, cx))
+        })
         .child(content)
         .on_click({
             let on_click = Rc::clone(on_click);
@@ -1136,11 +1174,15 @@ fn detail_title_row(data: &DetailDialogData, cx: &App) -> AnyElement {
         .gap(px(8.))
         .pr(px(HEAD_CLOSE_RESERVE))
         .child(title)
-        .children(data.copy_value.clone().map(|text| {
-            div()
-                .flex_shrink_0()
-                .child(copy_button("detail-copy", text.to_string()))
-        }))
+        .when(data.headline.is_none(), |row| {
+            row.children(data.copy_value.clone().map(|text| {
+                div().flex_shrink_0().child(copy_button_labeled(
+                    "detail-copy",
+                    text.to_string(),
+                    copy_tooltip_for_detail(None),
+                ))
+            }))
+        })
         .children(data.status.as_ref().map(|(variant, label)| {
             div()
                 .id("detail-status")
@@ -1177,6 +1219,26 @@ fn adaptive_label_width(rows: &[DetailRow]) -> f32 {
         })
         .fold(0.0_f32, f32::max);
     (max_width + 24.0).clamp(68.0, 160.0)
+}
+
+fn detail_headline_row(
+    headline: SharedString,
+    copy_value: Option<&SharedString>,
+    cx: &App,
+) -> AnyElement {
+    let copy_tooltip = copy_tooltip_for_detail(Some(&headline));
+    h_flex()
+        .items_center()
+        .gap(px(6.))
+        .child(bold_line("detail-headline", headline, cx))
+        .children(copy_value.map(|text| {
+            div().flex_shrink_0().child(copy_button_labeled(
+                "detail-copy",
+                text.to_string(),
+                copy_tooltip,
+            ))
+        }))
+        .into_any_element()
 }
 
 pub fn detail_dialog(data: &DetailDialogData, window: &mut Window, cx: &mut App) -> Dialog {
@@ -1239,7 +1301,7 @@ pub fn detail_dialog(data: &DetailDialogData, window: &mut Window, cx: &mut App)
         .children(
             data.headline
                 .clone()
-                .map(|headline| bold_line("detail-headline", headline, cx)),
+                .map(|headline| detail_headline_row(headline, data.copy_value.as_ref(), cx)),
         )
         .child(div().w_full().child(list));
     if let Some(desc) = &data.desc {
@@ -2304,7 +2366,11 @@ pub fn commit_detail_dialog(
                         .aria_label(hash.clone())
                         .child(hash.clone()),
                 )
-                .child(copy_button("cd-hash-copy", hash.clone())),
+                .child(copy_button_labeled(
+                    "cd-hash-copy",
+                    hash.clone(),
+                    "复制完整提交哈希",
+                )),
         )
         .when_some(loaded.clone(), |row, detail| {
             row.child(
@@ -2716,5 +2782,54 @@ mod tests {
             assert!(doc_md.size.width.as_f32() > 860.);
         })
         .expect("断言文档弹窗铺满宽度");
+    }
+
+    #[gpui_kit::test]
+    fn detail_dialog_copy_button_beside_headline_and_pill_fits_content(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let window = setup_dialog_window(cx, 1280., 800.);
+        cx.update_window(window.into(), |_, window, cx| {
+            let data = DetailDialogData {
+                title: SharedString::from("Bug 标题"),
+                badge: None,
+                desc: None,
+                kind: DetailDialogKind::Wide,
+                rows: vec![
+                    DetailRow::pill("状态", PillVariant::Red, "待修复"),
+                    DetailRow {
+                        label: SharedString::from("提交哈希"),
+                        value: DetailValue::LinkPill {
+                            id: Some(SharedString::from("bug-commit-pill")),
+                            variant: PillVariant::Gray,
+                            text: SharedString::from("abc12345"),
+                            on_click: Rc::new(|_, _| {}),
+                        },
+                    },
+                ],
+                markdown: None,
+                action: None,
+                status: Some((PillVariant::Red, SharedString::from("待修复"))),
+                copy_value: Some(SharedString::from("63e78230-0000-0000-0000-000000000000")),
+                headline: Some(SharedString::from("Bug 63e78230")),
+                sections: Vec::new(),
+            };
+            window.open_dialog(cx, move |_, window, cx| detail_dialog(&data, window, cx));
+        })
+        .expect("打开带短 ID 的 Bug 详情弹窗");
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let headline = window.find(ElementId::from("detail-headline")).bounds();
+            let copy = window.find(ElementId::from("detail-copy")).bounds();
+            let value_cell = window.find(ElementId::from("detail-value-1")).bounds();
+            let commit_pill = window.find(ElementId::from("bug-commit-pill")).bounds();
+            assert!((copy.origin.y - headline.origin.y).abs().as_f32() <= 12.);
+            assert!(copy.origin.x >= headline.origin.x + headline.size.width);
+            assert!(commit_pill.size.width < value_cell.size.width * 0.75);
+        })
+        .expect("断言复制钮位置与胶囊收宽");
     }
 }
