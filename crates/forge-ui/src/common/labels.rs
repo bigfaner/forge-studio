@@ -309,6 +309,7 @@ pub fn actor_label(actor: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::common::widgets::{EntryStatus, status_pill_variant, status_word};
     use forge_spec::machines::SpecStatus;
     use forge_task::machines::TaskStatus;
 
@@ -349,6 +350,11 @@ mod tests {
         for (status, label) in expected {
             let displayed: StatusLabel = status.into();
             assert_eq!(displayed.label, label, "{label} 词表值");
+            assert_eq!(
+                task_status_label(status.as_str()),
+                displayed,
+                "{label} 字符串反查与枚举映射一致"
+            );
         }
     }
 
@@ -383,10 +389,16 @@ mod tests {
             PillVariant::Red
         );
         assert_eq!(TaskStatus::Rejected.into_label_variant(), PillVariant::Red);
+        assert_eq!(TaskStatus::Pending.into_label_variant(), PillVariant::Gray);
         assert_eq!(
             TaskStatus::InProgress.into_label_variant(),
             PillVariant::Gray
         );
+        assert_eq!(
+            TaskStatus::Suspended.into_label_variant(),
+            PillVariant::Gray
+        );
+        assert_eq!(TaskStatus::Skipped.into_label_variant(), PillVariant::Gray);
     }
 
     #[test]
@@ -419,12 +431,53 @@ mod tests {
                 variant: PillVariant::Gray
             }
         );
+        assert_eq!(
+            ac_status_label(""),
+            StatusLabel {
+                label: UNKNOWN_STATUS,
+                variant: PillVariant::Gray
+            }
+        );
+    }
+
+    #[test]
+    fn entry_status_foreign_maps_to_hand_edited_label() {
+        assert_eq!(status_word(EntryStatus::Foreign), "被手改");
+        assert_eq!(status_pill_variant(EntryStatus::Foreign), PillVariant::Gray);
     }
 
     #[test]
     fn bug_status_unknown_falls_back_to_unknown_status() {
-        assert_eq!(bug_status_label("open"), "待修复");
+        assert_eq!(
+            bug_status_pill("open"),
+            StatusLabel {
+                label: "待修复",
+                variant: PillVariant::Red
+            }
+        );
+        assert_eq!(
+            bug_status_pill("fixed"),
+            StatusLabel {
+                label: "已修复",
+                variant: PillVariant::Green
+            }
+        );
+        assert_eq!(
+            bug_status_pill("unresolved"),
+            StatusLabel {
+                label: "无法复现",
+                variant: PillVariant::Amber
+            }
+        );
+        assert_eq!(
+            bug_status_pill("closed"),
+            StatusLabel {
+                label: "已关闭",
+                variant: PillVariant::Gray
+            }
+        );
         assert_eq!(bug_status_label("ghost"), UNKNOWN_STATUS);
+        assert_eq!(bug_status_label(""), UNKNOWN_STATUS);
         assert_eq!(
             bug_status_pill("ghost"),
             StatusLabel {

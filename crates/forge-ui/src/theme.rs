@@ -250,6 +250,22 @@ pub fn ink_tooltip()
 mod theme_hex_guard {
     use std::path::Path;
 
+    fn contrast_ratio(a: gpui_kit::Hsla, b: gpui_kit::Hsla) -> f32 {
+        let lum = |c: gpui_kit::Hsla| {
+            let r = c.to_rgb();
+            let chan = |v: f32| {
+                if v <= 0.03928 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * chan(r.r) + 0.7152 * chan(r.g) + 0.0722 * chan(r.b)
+        };
+        let (l1, l2) = (lum(a), lum(b));
+        (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
+    }
+
     fn page_sources() -> Vec<std::path::PathBuf> {
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut files = Vec::new();
@@ -392,22 +408,6 @@ mod theme_hex_guard {
     fn semantic_badge_tokens_have_readable_contrast(cx: &mut gpui_kit::TestAppContext) {
         use gpui_kit::component::ActiveTheme as _;
 
-        fn contrast_ratio(a: gpui_kit::Hsla, b: gpui_kit::Hsla) -> f32 {
-            let lum = |c: gpui_kit::Hsla| {
-                let r = c.to_rgb();
-                let chan = |v: f32| {
-                    if v <= 0.03928 {
-                        v / 12.92
-                    } else {
-                        ((v + 0.055) / 1.055).powf(2.4)
-                    }
-                };
-                0.2126 * chan(r.r) + 0.7152 * chan(r.g) + 0.0722 * chan(r.b)
-            };
-            let (l1, l2) = (lum(a), lum(b));
-            (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
-        }
-
         cx.update(|cx| {
             gpui_kit::init(cx);
             super::apply_studio_theme(cx);
@@ -421,6 +421,19 @@ mod theme_hex_guard {
                 assert!(ratio >= 4.5, "{name} 语义胶囊对比度不足：{ratio:.2} < 4.5");
             }
         });
+    }
+
+    #[test]
+    fn soft_palettes_have_readable_contrast() {
+        for (name, palette) in [
+            ("soft_green", super::soft_green()),
+            ("soft_amber", super::soft_amber()),
+            ("soft_red", super::soft_red()),
+            ("soft_accent", super::soft_accent()),
+        ] {
+            let ratio = contrast_ratio(palette.bg, palette.text);
+            assert!(ratio >= 4.5, "{name} 胶囊对比度不足：{ratio:.2} < 4.5");
+        }
     }
 
     #[gpui_kit::test]
