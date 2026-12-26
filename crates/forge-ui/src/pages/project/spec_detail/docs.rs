@@ -81,20 +81,32 @@ impl DocTreeRow {
 }
 
 /// 递归展开规格目录下全部文件（含非 md）：目录在前、同名按名称序、深度优先平铺。
-#[must_use]
-pub fn doc_tree_rows(spec_dir: &Path) -> Vec<DocTreeRow> {
+/// 目录不存在视为空目录；其余读取失败返回 `Err` 供界面渲染失败占位与重试。
+pub fn doc_tree_rows(spec_dir: &Path) -> std::io::Result<Vec<DocTreeRow>> {
     let mut rows = Vec::new();
-    collect_doc_tree(spec_dir, Path::new(""), &mut rows);
-    rows
+    match std::fs::read_dir(spec_dir) {
+        Ok(entries) => collect_doc_tree_entries(spec_dir, Path::new(""), entries, &mut rows)?,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err),
+    }
+    Ok(rows)
 }
 
-fn collect_doc_tree(dir: &Path, rel: &Path, rows: &mut Vec<DocTreeRow>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
+fn collect_doc_tree(dir: &Path, rel: &Path, rows: &mut Vec<DocTreeRow>) -> std::io::Result<()> {
+    let entries = std::fs::read_dir(dir)?;
+    collect_doc_tree_entries(dir, rel, entries, rows)
+}
+
+fn collect_doc_tree_entries(
+    dir: &Path,
+    rel: &Path,
+    entries: std::fs::ReadDir,
+    rows: &mut Vec<DocTreeRow>,
+) -> std::io::Result<()> {
     let mut dirs = Vec::new();
     let mut files = Vec::new();
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = entry?;
         let child_rel = rel.join(entry.file_name());
         if entry.path().is_dir() {
             dirs.push(child_rel);
@@ -116,7 +128,7 @@ fn collect_doc_tree(dir: &Path, rel: &Path, rows: &mut Vec<DocTreeRow>) {
             &dir.join(child_rel.file_name().unwrap_or(child_rel.as_os_str())),
             &child_rel,
             rows,
-        );
+        )?;
     }
     for child_rel in files {
         rows.push(DocTreeRow {
@@ -125,6 +137,7 @@ fn collect_doc_tree(dir: &Path, rel: &Path, rows: &mut Vec<DocTreeRow>) {
             is_dir: false,
         });
     }
+    Ok(())
 }
 
 fn file_label(rel: &Path) -> SharedString {

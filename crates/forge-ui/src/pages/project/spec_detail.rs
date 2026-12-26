@@ -141,6 +141,7 @@ pub struct SpecDetailPage {
     /// 右栏盒③文档弹窗状态（单文件序列，点击行时装配，供走查断言）。
     ins_doc: Option<Entity<DocSequenceState>>,
     doc_rows: Vec<DocTreeRow>,
+    doc_error: Option<String>,
     doc_collapsed: std::collections::HashSet<PathBuf>,
     /// Bug 详情弹窗装配缓存（common BugDialog 入口，同 bug 不重拉）。
     bug_cache: BugDetailCache,
@@ -188,7 +189,10 @@ impl SpecDetailPage {
             let loaded = load_spec_detail(&reader, &slug, stderr_diag_sink());
             // 盒③目录树随详情卡同轮装配：规格目录全量递归在后台线程读盘。
             let spec_dir = spec_dir_root(&project_key).join(&slug);
-            let doc_rows = doc_tree_rows(&spec_dir);
+            let (doc_rows, doc_error) = match doc_tree_rows(&spec_dir) {
+                Ok(rows) => (rows, None),
+                Err(error) => (Vec::new(), Some(error.to_string())),
+            };
             page.update(cx, |page, cx| {
                 let (spec, failure) = match loaded {
                     Ok(card) => (Some(card), None),
@@ -197,11 +201,35 @@ impl SpecDetailPage {
                 page.spec = spec;
                 page.load_failure = failure;
                 page.doc_rows = doc_rows;
+                page.doc_error = doc_error;
                 page.doc_collapsed.clear();
                 page.projection_cache.clear();
                 page.sync_projection();
                 page.sync_wire(cx);
                 page.sync_dag(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn reload_docs(&mut self, cx: &mut Context<Self>) {
+        let Some(slug) = self.slug.clone() else {
+            return;
+        };
+        let page = cx.entity().downgrade();
+        let project_key = self.project_key.clone();
+        cx.spawn(async move |_, cx| {
+            let spec_dir = spec_dir_root(&project_key).join(&slug);
+            let (doc_rows, doc_error) = match doc_tree_rows(&spec_dir) {
+                Ok(rows) => (rows, None),
+                Err(error) => (Vec::new(), Some(error.to_string())),
+            };
+            page.update(cx, |page, cx| {
+                page.doc_rows = doc_rows;
+                page.doc_error = doc_error;
+                page.doc_collapsed.clear();
                 cx.notify();
             })
             .ok();
@@ -346,6 +374,11 @@ impl SpecDetailPage {
         &self.doc_rows
     }
 
+    #[must_use]
+    pub fn doc_error(&self) -> Option<&str> {
+        self.doc_error.as_deref()
+    }
+
     pub fn toggle_doc_dir(&mut self, rel: &Path, cx: &mut Context<Self>) {
         if !self.doc_collapsed.remove(rel) {
             self.doc_collapsed.insert(rel.to_path_buf());
@@ -386,6 +419,21 @@ impl SpecDetailPage {
             }
         }
     }
+}
+
+fn open_task_dialog(page: &WeakEntity<SpecDetailPage>, window: &mut Window, cx: &mut App) {
+    let page = page.clone();
+    window.open_dialog(cx, move |_, _, cx| {
+        let close_page = page.clone();
+        task_dialog_of_page(&page, cx).on_close(move |_, _, cx| {
+            close_page
+                .update(cx, |page: &mut SpecDetailPage, _| {
+                    page.task_dialog_target = None;
+                    page.task_dialog_loaded = None;
+                })
+                .ok();
+        })
+    });
 }
 
 pub(crate) fn task_dialog_of_page(page: &WeakEntity<SpecDetailPage>, cx: &mut App) -> Dialog {
@@ -451,6 +499,16 @@ impl Render for SpecDetailPage {
             let page = cx.entity().downgrade();
             window.open_dialog(cx, move |_, window, cx| bug_dialog(&page, window, cx));
         }
+        if !window.has_active_dialog(cx) {
+            if self.task_dialog_loaded.is_some() {
+                self.task_dialog_target = None;
+                self.task_dialog_loaded = None;
+            }
+            if self.transition_shown.is_some() {
+                self.transition_target = None;
+                self.transition_shown = None;
+            }
+        }
         // 任务详情弹窗（G4）：target 装载（同任务缓存不重拉）→ 无在开弹窗时开窗；
         // 依赖 / 修复来源 pill 换 target 时内容闭包随页面 state 重读换绑（不发 NavTarget）。
         if let Some(target) = self.task_dialog_target.clone()
@@ -458,8 +516,7 @@ impl Render for SpecDetailPage {
         {
             self.task_dialog_loaded = Some(target.clone());
             if self.ensure_task_card(&target) && !window.has_active_dialog(cx) {
-                let page = cx.entity().downgrade();
-                window.open_dialog(cx, move |_, _, cx| task_dialog_of_page(&page, cx));
+                open_task_dialog(&cx.entity().downgrade(), window, cx);
             }
         }
         if let Some(target) = self.transition_target.clone()
@@ -477,6 +534,7 @@ impl Render for SpecDetailPage {
         let page = cx.entity().downgrade();
         let card = self.spec.clone();
         let doc_rows = self.doc_rows.clone();
+        let doc_error = self.doc_error.clone();
         let doc_collapsed = self.doc_collapsed.clone();
 
         let strip = match card.as_ref() {
@@ -647,10 +705,16 @@ impl Render for SpecDetailPage {
             .test_support()
             .h_full()
             .overflow_y_scroll() // ast-grep-ignore: forge-ui-no-overflow-scroll-y
-            .children(
-                card.as_ref()
-                    .map(|card| inspector_body(cx, &page, card, &doc_rows, &doc_collapsed)),
-            );
+            .children(card.as_ref().map(|card| {
+                inspector_body(
+                    cx,
+                    &page,
+                    card,
+                    &doc_rows,
+                    doc_error.as_deref(),
+                    &doc_collapsed,
+                )
+            }));
         let inspector = div()
             .id("sd-inspector")
             .test_support()
@@ -745,6 +809,7 @@ pub fn build(
             evidence_docs: None,
             ins_doc: None,
             doc_rows: Vec::new(),
+            doc_error: None,
             doc_collapsed: std::collections::HashSet::new(),
             bug_cache: new_detail_cache(),
             bug_detail: None,

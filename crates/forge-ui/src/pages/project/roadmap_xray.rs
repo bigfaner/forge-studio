@@ -2081,6 +2081,21 @@ impl RoadmapXrayPage {
 
 /// 共用任务详情浮层装配：spec_detail 与路线图页同一张浮层，
 /// 跳缝由本页注入——状态 pill → 任务流转弹窗；依赖 / 修复来源 pill → 换 target。
+fn open_task_dialog(page: &WeakEntity<RoadmapXrayPage>, window: &mut Window, cx: &mut App) {
+    let page = page.clone();
+    window.open_dialog(cx, move |_, _, cx| {
+        let close_page = page.clone();
+        task_dialog_of_page(&page, cx).on_close(move |_, _, cx| {
+            close_page
+                .update(cx, |page: &mut RoadmapXrayPage, _| {
+                    page.task_dialog_target = None;
+                    page.task_dialog_loaded = None;
+                })
+                .ok();
+        })
+    });
+}
+
 fn task_dialog_of_page(page: &WeakEntity<RoadmapXrayPage>, cx: &mut App) -> Dialog {
     let Some(entity) = page.upgrade() else {
         return Dialog::new(cx);
@@ -2118,6 +2133,10 @@ fn task_dialog_links(entity: &Entity<RoadmapXrayPage>) -> TaskDialogLinks {
 impl Render for RoadmapXrayPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_roadmap_select(window, cx);
+        if !window.has_active_dialog(cx) && self.task_dialog_loaded.is_some() {
+            self.task_dialog_target = None;
+            self.task_dialog_loaded = None;
+        }
         // 任务详情浮层（Goal 4 共用件）：target 装载（同任务缓存不重拉）→
         // 无在开弹窗时开窗；内容闭包随页面 state 重读换绑（不发 NavTarget）。
         if let Some(target) = self.task_dialog_target.clone()
@@ -2130,8 +2149,7 @@ impl Render for RoadmapXrayPage {
                     .is_some()
             });
             if loaded && !window.has_active_dialog(cx) {
-                let page = cx.entity().downgrade();
-                window.open_dialog(cx, move |_, _, cx| task_dialog_of_page(&page, cx));
+                open_task_dialog(&cx.entity().downgrade(), window, cx);
             }
         }
         let theme = cx.theme().clone();

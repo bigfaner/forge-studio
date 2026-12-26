@@ -92,7 +92,7 @@ fn doc_tree_rows_walk_all_files_dirs_first_sorted() {
     std::fs::write(dir.join("design").join("design.md"), "# design").expect("写 design.md");
     std::fs::write(dir.join("design").join("nested").join("a.txt"), "x").expect("写 a.txt");
     std::fs::write(dir.join("notes.txt"), "n").expect("写 notes.txt");
-    let rows = doc_tree_rows(dir);
+    let rows = doc_tree_rows(dir).expect("读取文档目录");
     let labels: Vec<(bool, String, usize)> = rows
         .iter()
         .map(|row| (row.is_dir, row.name.to_string(), row.depth()))
@@ -114,11 +114,24 @@ fn doc_tree_rows_walk_all_files_dirs_first_sorted() {
 #[test]
 fn doc_tree_rows_missing_or_empty_dir_yield_empty() {
     assert!(
-        doc_tree_rows(Path::new("absent-spec-dir")).is_empty(),
+        doc_tree_rows(Path::new("absent-spec-dir"))
+            .expect("缺失目录视为空")
+            .is_empty(),
         "规格目录缺失整盒为空"
     );
     let empty = tempfile::tempdir().expect("临时空目录");
-    assert!(doc_tree_rows(empty.path()).is_empty(), "空目录整盒为空");
+    assert!(
+        doc_tree_rows(empty.path()).expect("读取空目录").is_empty(),
+        "空目录整盒为空"
+    );
+}
+
+#[test]
+fn doc_tree_rows_file_path_returns_error() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let file = dir.path().join("not-a-dir");
+    std::fs::write(&file, "x").expect("写普通文件");
+    assert!(doc_tree_rows(&file).is_err(), "非目录读取应返回错误");
 }
 
 #[test]

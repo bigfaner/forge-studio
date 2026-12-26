@@ -155,12 +155,65 @@ fn ins_checkpoints_box(cx: &App, metrics: &CheckpointMetrics) -> AnyElement {
     .into_any_element()
 }
 
+fn ins_docs_error(cx: &App, page: &WeakEntity<SpecDetailPage>) -> AnyElement {
+    let theme = cx.theme();
+    let retry_page = page.clone();
+    v_flex()
+        .id("sd-docs-error")
+        .test_support()
+        .gap(px(8.))
+        .child(
+            div()
+                .text_size(px(12.))
+                .text_color(theme.muted_foreground)
+                .child("读取失败，请重试"),
+        )
+        .child(
+            widgets::next_step_button("sd-docs-retry", "重试")
+                .on_click(move |_, _, cx| {
+                    retry_page
+                        .update(cx, |page: &mut SpecDetailPage, cx| {
+                            page.doc_error = None;
+                            page.reload_docs(cx);
+                        })
+                        .ok();
+                })
+                .into_any_element(),
+        )
+        .into_any_element()
+}
+
+fn ins_docs_body(
+    cx: &App,
+    page: &WeakEntity<SpecDetailPage>,
+    rows: Vec<AnyElement>,
+    doc_error: Option<&str>,
+) -> AnyElement {
+    if doc_error.is_some() {
+        return ins_docs_error(cx, page);
+    }
+    if rows.is_empty() {
+        return v_flex()
+            .child(
+                div()
+                    .id("sd-docs-empty")
+                    .test_support()
+                    .text_size(px(12.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child("暂无文档"),
+            )
+            .into_any_element();
+    }
+    v_flex().gap(px(1.)).children(rows).into_any_element()
+}
+
 /// 盒③ 文档（ui-usage §3.7 / §1.1B）：规格目录左对齐目录树——目录行可折叠、
 /// 文件行点击开文档序列弹窗；深度缩进按 `Path::components` 数；空目录「暂无文档」。
 fn ins_docs_box(
     cx: &App,
     page: &WeakEntity<SpecDetailPage>,
     doc_rows: &[DocTreeRow],
+    doc_error: Option<&str>,
     collapsed: &std::collections::HashSet<PathBuf>,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -243,23 +296,12 @@ fn ins_docs_box(
                 .into_any_element()
         })
         .collect::<Vec<_>>();
-    let body = if rows.is_empty() {
-        v_flex().child(
-            div()
-                .id("sd-docs-empty")
-                .test_support()
-                .text_size(px(12.))
-                .text_color(theme.muted_foreground)
-                .child("暂无文档"),
-        )
-    } else {
-        v_flex().gap(px(1.)).children(rows)
-    };
+    let body = ins_docs_body(cx, page, rows, doc_error);
     ins_box(
         "sd-ins-box-docs",
         Some(("sd-ins-docs-title", "文档")),
         cx,
-        vec![body.into_any_element()],
+        vec![body],
     )
     .into_any_element()
 }
@@ -277,6 +319,7 @@ pub(super) fn inspector_body(
     page: &WeakEntity<SpecDetailPage>,
     card: &SpecDetailCard,
     doc_rows: &[DocTreeRow],
+    doc_error: Option<&str>,
     collapsed: &std::collections::HashSet<PathBuf>,
 ) -> AnyElement {
     v_flex()
@@ -288,6 +331,6 @@ pub(super) fn inspector_body(
         .p(px(12.))
         .child(ins_meta_box(cx, card))
         .child(ins_checkpoints_box(cx, &card.inspector.checkpoints))
-        .child(ins_docs_box(cx, page, doc_rows, collapsed))
+        .child(ins_docs_box(cx, page, doc_rows, doc_error, collapsed))
         .into_any_element()
 }

@@ -49,6 +49,7 @@ impl SpecDetailPage {
         let write = self.write.clone();
         let project_key = self.project_key.clone();
         let page = cx.entity().downgrade();
+        let close_page = page.clone();
         let status_label = crate::common::labels::task_status_label(status.as_str());
         let target_label = crate::common::labels::task_status_label(
             forge_task::machines::TaskStatus::Interrupted.as_str(),
@@ -74,6 +75,7 @@ impl SpecDetailPage {
                         page.update(cx, |page: &mut SpecDetailPage, cx| {
                             cx.emit(ShellStatus::Pending);
                             page.task_dialog.invalidate();
+                            page.task_dialog_target = None;
                             page.task_dialog_loaded = None;
                             page.transition_target = None;
                             page.transition_shown = None;
@@ -92,7 +94,15 @@ impl SpecDetailPage {
         };
         let state = TransitionDialogState::new(data, window, cx);
         window.open_dialog(cx, move |_, window, cx| {
-            transition_dialog(&state, window, cx)
+            let close_page = close_page.clone();
+            transition_dialog(&state, window, cx).on_close(move |_, _, cx| {
+                close_page
+                    .update(cx, |page: &mut SpecDetailPage, _| {
+                        page.transition_target = None;
+                        page.transition_shown = None;
+                    })
+                    .ok();
+            })
         });
     }
 
