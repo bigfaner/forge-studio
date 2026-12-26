@@ -42,6 +42,7 @@ scenario_modules!(
     three_state,
     wire,
     scale,
+    scope_bar,
     xray,
     milestone,
     import_dialog,

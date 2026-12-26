@@ -3,7 +3,7 @@
 use super::support::{
     STUDIO_SIZE, click, expect_list_bounded, expect_mermaid_block_rendered, reload_studio,
     scenario, scenarios_on, scroll_content, scroll_list, select_agent, select_project_steps,
-    select_skill, skill_catalog_source, skills_panel_visible, skills_state,
+    select_skill, skill_catalog_source, skills_state,
 };
 
 use std::path::Path;
@@ -12,15 +12,13 @@ use chrono::Utc;
 use forge_agents::install::{InstallRequest, run as install_run};
 use forge_agents::{Agent, Scope};
 use forge_infra::ports::{CommandRunner, RunError, RunOutput};
+use forge_ui::Studio;
 use forge_ui::catalog;
 use forge_ui::pages::PageId;
 use forge_ui::skills_page::{SkillView, SkillsPage};
-use forge_ui::{Studio, common::widgets};
 use gpui_kit::test::TestWindowExt as _;
 
-use gpui_kit::{
-    App, ElementId, Pixels, Point, SharedString, Size, Window, point, px,
-};
+use gpui_kit::{App, ElementId, Pixels, Point, SharedString, Window, point, px};
 
 use crate::harness::{
     Anchor, HEADER_BACKGROUND, Rgb, Scenario, Step, VIEW_HEADER_PROBE, expect_pixel, id, segment,
@@ -47,10 +45,6 @@ fn probe_entry_row(element: &'static str, describe: &'static str, expected: Rgb)
     }
 }
 
-fn panel_header(window_size: Size<Pixels>) -> Point<Pixels> {
-    point(window_size.width - px(462.), window_size.height - px(96.))
-}
-
 fn expect_skills_source(studio: &Studio, _window: &Window, cx: &App) {
     let state = skills_state(studio, cx);
     assert_eq!(state.view, SkillView::Source);
@@ -61,24 +55,12 @@ fn expect_skills_source(studio: &Studio, _window: &Window, cx: &App) {
     assert_eq!(state.query, "");
 }
 
-fn expect_skills_agent_render_with_agent(studio: &Studio, _window: &Window, cx: &App) {
-    let state = skills_state(studio, cx);
-    assert_eq!(state.view, SkillView::AgentRender);
-    assert!(!state.panel.collapsed);
-    assert_eq!(state.panel, widgets::FloatingPanelState::docked());
-    assert!(
-        skills_panel_visible(studio, cx),
-        "有落盘差异的目标 Agent 应显示说明面板"
-    );
-}
-
-fn expect_skills_no_diff_hides_panel(studio: &Studio, _window: &Window, cx: &App) {
-    let state = skills_state(studio, cx);
-    assert_eq!(state.view, SkillView::AgentRender);
-    assert!(
-        !skills_panel_visible(studio, cx),
-        "无落盘差异的目标 Agent 应隐藏整个面板（含标题条）"
-    );
+fn expect_skills_agent_render(expected_ix: usize) -> impl Fn(&Studio, &Window, &App) {
+    move |studio: &Studio, _window: &Window, cx: &App| {
+        let state = skills_state(studio, cx);
+        assert_eq!(state.view, SkillView::AgentRender);
+        assert_eq!(state.preview_agent_ix, expected_ix);
+    }
 }
 
 fn expect_skills_search_filtered(studio: &Studio, _window: &Window, cx: &App) {
@@ -87,18 +69,6 @@ fn expect_skills_search_filtered(studio: &Studio, _window: &Window, cx: &App) {
 
 fn expect_skills_search_cleared(studio: &Studio, _window: &Window, cx: &App) {
     assert_eq!(skills_state(studio, cx).query, "");
-}
-
-fn expect_skills_panel_collapsed(studio: &Studio, _window: &Window, cx: &App) {
-    assert!(skills_state(studio, cx).panel.collapsed);
-}
-
-fn expect_skills_panel_dragged(studio: &Studio, _window: &Window, cx: &App) {
-    let state = skills_state(studio, cx);
-    assert_eq!(state.view, SkillView::AgentRender);
-    assert!(!state.panel.collapsed);
-    assert_eq!(state.panel.dx, 116.0);
-    assert_eq!(state.panel.dy, 56.0);
 }
 
 fn expect_skills_markdown_preview(studio: &Studio, _window: &Window, cx: &App) {
@@ -170,13 +140,10 @@ fn skills_view_scenarios() -> Vec<Scenario> {
             scroll_list("skill-list"),
             Step::Snapshot("list-scrolled"),
             expect_list_bounded("skill-list", STUDIO_SIZE.height),
-            click(
-                "技能搜索框",
-                Anchor::At(point(STUDIO_SIZE.width - px(101.), px(59.))),
-            ),
+            click("技能搜索框", id("skills-search-input")),
             Step::Keystrokes { text: "渲染" },
             Step::ExpectState(Box::new(expect_skills_search_filtered)),
-            Step::Keystrokes { text: "ctrl-a" },
+            Step::Keystrokes { text: "backspace" },
             Step::Keystrokes { text: "backspace" },
             Step::ExpectState(Box::new(expect_skills_search_cleared)),
             Step::Snapshot("default-search-cleared"),
@@ -235,58 +202,18 @@ fn skills_view_scenarios() -> Vec<Scenario> {
     vec![default_source, markdown_preview, markdown_mermaid]
 }
 
-fn skills_panel_scenarios(codex_ix: usize) -> Vec<Scenario> {
-    let to_codex = |rest: Vec<Step>| {
-        let mut steps = vec![click(
-            "技能视图分段切换 → Agent 渲染",
-            segment("skills-view-seg", 2),
-        )];
-        steps.extend(select_agent("skills-agent-select", codex_ix));
-        steps.extend(rest);
-        steps
-    };
-    let agent_render = scenario(
-        "skills-agent-render-panel-expanded",
-        to_codex(vec![
-            Step::ExpectState(Box::new(expect_skills_agent_render_with_agent)),
-            Step::Snapshot("agent-render-panel-expanded"),
-        ]),
-    );
-    let panel_collapsed = scenario(
-        "skills-panel-collapsed",
-        to_codex(vec![
-            click(
-                "落盘差异说明面板标题条",
-                Anchor::At(panel_header(STUDIO_SIZE)),
-            ),
-            Step::ExpectState(Box::new(expect_skills_panel_collapsed)),
-            Step::Snapshot("panel-collapsed"),
-        ]),
-    );
-    let panel_dragged = scenario(
-        "skills-panel-dragged",
-        to_codex(vec![
-            Step::Drag {
-                control: "落盘差异说明面板标题条",
-                from: Anchor::At(panel_header(STUDIO_SIZE)),
-                to: point(STUDIO_SIZE.width - px(562.), STUDIO_SIZE.height - px(136.)),
-            },
-            Step::ExpectState(Box::new(expect_skills_panel_dragged)),
-            Step::Snapshot("panel-dragged"),
-        ]),
-    );
-    let no_diff = scenario(
-        "skills-agent-render-no-diff-hides-panel",
-        vec![
-            click(
-                "技能视图分段切换 → Agent 渲染",
-                segment("skills-view-seg", 2),
-            ),
-            Step::ExpectState(Box::new(expect_skills_no_diff_hides_panel)),
-            Step::Snapshot("no-diff-panel-hidden"),
-        ],
-    );
-    vec![agent_render, panel_collapsed, panel_dragged, no_diff]
+fn skills_agent_render_scenarios(codex_ix: usize) -> Vec<Scenario> {
+    let mut to_codex = vec![click(
+        "技能视图分段切换 → Agent 渲染",
+        segment("skills-view-seg", 2),
+    )];
+    to_codex.extend(select_agent("skills-agent-select", codex_ix));
+    to_codex.push(Step::ExpectState(Box::new(expect_skills_agent_render(
+        codex_ix,
+    ))));
+    to_codex.push(Step::Snapshot("agent-render-codex"));
+    let agent_render = scenario("skills-agent-render", to_codex);
+    vec![agent_render]
 }
 
 fn skills_tree_scenario() -> Scenario {
@@ -474,7 +401,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         .position(|name| *name == "Codex")
         .expect("Agent 列表应含 Codex");
     let mut scenarios = skills_view_scenarios();
-    scenarios.extend(skills_panel_scenarios(codex_ix));
+    scenarios.extend(skills_agent_render_scenarios(codex_ix));
     scenarios.push(skills_tree_scenario());
     let mut all = scenarios_on(PageId::Skills, scenarios);
     all.push(badge_scope_scenario());

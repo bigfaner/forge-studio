@@ -225,6 +225,10 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         scenario(
             "experts-markdown-preview",
             vec![
+                click(
+                    "专家视图分段切换 → Markdown 预览",
+                    segment("experts-view-seg", 1),
+                ),
                 Step::ExpectState(Box::new(expect_experts_markdown_preview)),
                 scroll_list("expert-list"),
                 scroll_list("expert-list"),
@@ -236,8 +240,8 @@ pub(super) fn scenarios() -> Vec<Scenario> {
             "experts-agent-output-panel",
             vec![
                 click(
-                    "专家视图分段切换 → Agent 产物",
-                    segment("experts-view-seg", 1),
+                    "专家视图分段切换 → Agent 渲染",
+                    segment("experts-view-seg", 2),
                 ),
                 Step::ExpectState(Box::new(expect_experts)),
                 Step::Snapshot("experts-agent-output"),
@@ -245,8 +249,8 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         ),
         scenario("experts-agent-select-switch", {
             let mut steps = vec![click(
-                "专家视图分段切换 → Agent 产物",
-                segment("experts-view-seg", 1),
+                "专家视图分段切换 → Agent 渲染",
+                segment("experts-view-seg", 2),
             )];
             steps.extend(select_agent("experts-agent-select", 1));
             steps.extend(vec![

@@ -93,13 +93,6 @@ pub(super) fn integration_state<'a>(
     view.read(cx).state()
 }
 
-pub(super) fn skills_panel_visible(studio: &Studio, cx: &App) -> bool {
-    let view = page_of(studio, PageId::Skills)
-        .downcast::<SkillsPage>()
-        .unwrap_or_else(|_| panic!("技能页视图类型不符"));
-    view.read(cx).note_panel_visible()
-}
-
 pub(super) fn expert_catalog_source(name: &str) -> &'static str {
     forge_agents::EXPERTS
         .iter()
@@ -459,20 +452,67 @@ pub(super) fn capability_page_ready(studio: &Studio, page: PageId, cx: &App) -> 
     }
 }
 
+fn agent_segment_index(page: PageId) -> Option<usize> {
+    match page {
+        PageId::Integration => Some(0),
+        PageId::Skills => Some(1),
+        PageId::Experts => Some(2),
+        PageId::Mcp => Some(3),
+        PageId::Hooks => Some(4),
+        _ => None,
+    }
+}
+
 /// 点击展开侧栏入口并等待切页收敛（真实点击，不经 open_page 直开）。
-/// 能力四页追加装配就绪 settle：切页到位不代表数据已到。
+/// Agent 域五分段先点唯一「Agent」侧栏入口落集成总览，再按需点顶部分段。
+/// 能力页追加装配就绪 settle：切页到位不代表数据已到。
 pub(super) fn click_sidebar(page: PageId) -> Vec<Step> {
-    vec![
-        click("侧栏入口", nav_entry(sidebar_order(page))),
-        Step::Settle {
-            describe: "侧栏切页收敛",
-            until: Box::new(move |studio, _, _| studio.current_page() == page),
-        },
-        Step::Settle {
-            describe: "页面装配就绪（读页面状态）",
-            until: Box::new(move |studio, _, cx| capability_page_ready(studio, page, cx)),
-        },
-    ]
+    let mut steps = if let Some(seg_ix) = agent_segment_index(page) {
+        let mut s = vec![
+            Step::Act {
+                describe: "Agent 侧栏入口",
+                action: Box::new(|studio, window, cx| {
+                    let target = if studio.read(cx).nav_collapsed() {
+                        ElementId::from("nav-btn-10")
+                    } else {
+                        ElementId::NamedChild(
+                            std::sync::Arc::new(ElementId::from("nav-10")),
+                            "2".into(),
+                        )
+                    };
+                    window.click(target, cx);
+                }),
+            },
+            Step::Settle {
+                describe: "Agent 侧栏切页收敛",
+                until: Box::new(|studio, _, _| studio.current_page() == PageId::Integration),
+            },
+        ];
+        if seg_ix > 0 {
+            s.push(click(
+                "Agent 顶部分段",
+                crate::harness::segment("agent-subnav", seg_ix),
+            ));
+            s.push(Step::Settle {
+                describe: "Agent 分段切页收敛",
+                until: Box::new(move |studio, _, _| studio.current_page() == page),
+            });
+        }
+        s
+    } else {
+        vec![
+            click("侧栏入口", nav_entry(sidebar_order(page))),
+            Step::Settle {
+                describe: "侧栏切页收敛",
+                until: Box::new(move |studio, _, _| studio.current_page() == page),
+            },
+        ]
+    };
+    steps.push(Step::Settle {
+        describe: "页面装配就绪（读页面状态）",
+        until: Box::new(move |studio, _, cx| capability_page_ready(studio, page, cx)),
+    });
+    steps
 }
 
 /// 一组场景共用同一目标页：逐场景在首步前插入侧栏入口点击。
@@ -598,28 +638,6 @@ pub(super) fn popup_rows_below_trigger(trigger_id: &'static str) -> impl Fn(&Win
                     }
             })
     }
-}
-
-pub(super) fn select_type(
-    query: &'static str,
-    describe: &'static str,
-    settled: impl Fn(&Window) -> bool + 'static,
-) -> Vec<Step> {
-    vec![
-        Step::Keystrokes { text: query },
-        settle_when(describe, move |_, window, _| settled(window)),
-    ]
-}
-
-pub(super) fn select_pick(
-    describe: &'static str,
-    settled: impl Fn(&Studio, &App) -> bool + 'static,
-) -> Vec<Step> {
-    vec![
-        Step::Keystrokes { text: "down" },
-        Step::Keystrokes { text: "enter" },
-        settle_when(describe, move |studio, _, cx| settled(studio, cx)),
-    ]
 }
 
 pub(super) fn select_pick_other(
