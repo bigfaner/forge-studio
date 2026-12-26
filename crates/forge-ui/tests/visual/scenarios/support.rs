@@ -6,8 +6,6 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::Utc;
-use forge_compose::open_forge_db;
-use forge_infra::ports::Clock;
 use forge_ui::Studio;
 use forge_ui::catalog;
 use forge_ui::diagrams::theme::DiagramTheme;
@@ -18,14 +16,6 @@ use forge_ui::mcp_page::McpPage;
 use forge_ui::pages::PageId;
 use forge_ui::skills_page::SkillsPage;
 use gpui_kit::test::TestWindowExt as _;
-
-struct ArchiveClock;
-
-impl Clock for ArchiveClock {
-    fn now(&self) -> chrono::DateTime<Utc> {
-        Utc::now()
-    }
-}
 
 use gpui_kit::{
     App, ElementId, InputEvent as _, Modifiers, MouseMoveEvent, Pixels, ScrollDelta, ScrollEvent,
@@ -58,20 +48,13 @@ pub(super) const STUDIO_SIZE: Size<Pixels> = Size {
 /// 提交详情弹窗走查项目行：单一 project_key 行（清空后重插），forge_dir 与
 /// worktree_dir 指向场景临时仓——提交读取按行解析工作区根与台账 worktree 列。
 pub(super) fn seed_commit_dialog_project(forge_root: &Path, forge_dir: &Path, worktree_dir: &Path) {
-    let conn = open_forge_db(forge_root, &ArchiveClock).expect("种子开库");
-    let guard = conn.lock().expect("连接锁");
-    guard
-        .execute("DELETE FROM project_projects WHERE project_key = ''", [])
-        .expect("清空走查项目行");
-    let forge_dir_text = forge_dir.to_string_lossy().into_owned();
-    let worktree_text = worktree_dir.to_string_lossy().into_owned();
-    guard
-        .execute(
-            "INSERT INTO project_projects (id, project_key, title, forge_dir, forge_dir_external, worktree_dir, archived, created_at, updated_at)
-             VALUES ('p-commit-dialog', '', '提交详情弹窗走查项目', ?1, 0, ?2, 0, '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
-            [forge_dir_text.as_str(), worktree_text.as_str()],
-        )
-        .expect("预置提交详情弹窗走查项目行");
+    crate::project_seed::replace_default_project_row(
+        forge_root,
+        "p-commit-dialog",
+        "提交详情弹窗走查项目",
+        forge_dir,
+        worktree_dir,
+    );
 }
 
 pub(super) fn page_of(studio: &Studio, page: PageId) -> gpui_kit::AnyView {
@@ -536,38 +519,12 @@ pub(super) fn click(control: &'static str, at: Anchor) -> Step {
 /// 不走 DELETE：goals / docs / transitions 外键引用 spec 行且 transitions 禁删。
 pub(super) fn archive_shared_spec_tree(forge_root: &Path, keep: &[&str]) {
     static ARCHIVE_SEQ: AtomicU64 = AtomicU64::new(0);
-    let conn = open_forge_db(forge_root, &ArchiveClock).expect("清场开库");
-    let guard = conn.lock().expect("连接锁");
     let archive_key = format!(
         "walk-done-{}-{}",
         Utc::now().format("%Y%m%d%H%M%S%3f"),
         ARCHIVE_SEQ.fetch_add(1, Ordering::Relaxed)
     );
-    let keep_clause = if keep.is_empty() {
-        String::new()
-    } else {
-        let quoted = keep
-            .iter()
-            .map(|slug| format!("'{slug}'"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        format!(" AND slug NOT IN ({quoted})")
-    };
-    guard
-        .execute(
-            &format!(
-                "UPDATE spec_specs SET project_key = ?1
-                 WHERE project_key = ''{keep_clause}"
-            ),
-            [&archive_key],
-        )
-        .expect("归档共享 spec 行");
-    guard
-        .execute(
-            "UPDATE spec_roadmaps SET project_key = ?1 WHERE project_key = ''",
-            [&archive_key],
-        )
-        .expect("归档共享 roadmap 行");
+    crate::project_seed::archive_shared_spec_tree(forge_root, &archive_key, keep);
 }
 
 /// 场景夹具统一懒播种：夹具一律进场景首个 Act——`scenarios::all()` 在

@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 use chrono::Utc;
 use forge_agents::install::AssetEnv;
 use forge_agents::{AGENTS, CapabilityKind, Scope};
-use forge_compose::open_forge_db;
 use forge_ui::catalog;
 use forge_ui::experts_page::ExpertsPage;
 use forge_ui::pages::PageId;
@@ -73,14 +72,6 @@ fn delete_cancel_anchor(kind: CapabilityKind) -> &'static str {
     }
 }
 
-struct CascadeClock;
-
-impl forge_infra::ports::Clock for CascadeClock {
-    fn now(&self) -> chrono::DateTime<Utc> {
-        Utc::now()
-    }
-}
-
 fn forge_home() -> PathBuf {
     catalog::forge_home()
 }
@@ -100,20 +91,7 @@ fn seed_cascade_project(id: &str, key: &str, title: &str, ws_root: &Path) {
         title,
         &ws_root.join(".forge"),
     );
-    open_forge_db(&home, &CascadeClock)
-        .expect("种子开库")
-        .lock()
-        .expect("连接锁")
-        .execute(
-            "INSERT OR IGNORE INTO project_workspaces (project_id, workspace_id, ws_path, member_role, bound_at, created_at)
-             VALUES (?1, ?2, ?3, 'main', '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
-            [
-                id,
-                format!("{id}-ws-main").as_str(),
-                ws_root.to_string_lossy().as_ref(),
-            ],
-        )
-        .expect("预置级联夹具项目主工作区行");
+    crate::project_seed::seed_project_workspace(&home, id, &ws_root.to_string_lossy());
 }
 
 fn canonical_exists(kind: CapabilityKind, name: &str) -> bool {

@@ -11,12 +11,11 @@ use super::support::{
 
 use std::path::Path;
 
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use forge_agents::capabilities::{self, CapabilityKind};
 use forge_agents::install::{AssetEnv, InstallRequest, run as install_run};
 use forge_agents::{Agent, Scope};
-use forge_compose::open_forge_db;
-use forge_infra::ports::{Clock, CommandRunner, RunError, RunOutput};
+use forge_infra::ports::{CommandRunner, RunError, RunOutput};
 use forge_ui::catalog;
 use forge_ui::pages::{PageId, ViewScope};
 use forge_ui::skills_page::{SkillView, SkillsPage};
@@ -336,14 +335,6 @@ pub(super) const BADGE_AGENT_PROJECT: Agent = Agent::ClaudeCode;
 /// 只装用户级的 Agent：项目级视图徽标显示「用户级」。
 pub(super) const BADGE_AGENT_USER: Agent = Agent::Antigravity;
 
-struct BadgeSeedClock;
-
-impl Clock for BadgeSeedClock {
-    fn now(&self) -> DateTime<Utc> {
-        Utc::now()
-    }
-}
-
 struct BadgeNoopRunner;
 
 impl CommandRunner for BadgeNoopRunner {
@@ -426,20 +417,11 @@ fn seed_badge_project() {
         BADGE_PROJ_KEY,
         "徽标口径走查项目",
     );
-    open_forge_db(&home, &BadgeSeedClock)
-        .expect("种子开库")
-        .lock()
-        .expect("连接锁")
-        .execute(
-            "INSERT OR IGNORE INTO project_workspaces (project_id, workspace_id, ws_path, member_role, bound_at, created_at)
-             VALUES (?1, ?2, ?3, 'main', '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
-            [
-                "badge-scope-proj",
-                "badge-scope-proj-ws-main",
-                home.join("project").to_string_lossy().as_ref(),
-            ],
-        )
-        .expect("预置徽标夹具项目主工作区行");
+    crate::project_seed::seed_project_workspace(
+        &home,
+        "badge-scope-proj",
+        &home.join("project").to_string_lossy(),
+    );
 }
 
 /// 四页徽标场景共享前置（对齐 test-strategy §3.1）：夹具进首个 Act——先用户级
@@ -560,23 +542,9 @@ fn badge_scope_scenario() -> Scenario {
 /// 落点换选项目键：随徽标夹具 reload 进壳清单的第二个项目，作弹层行备选。
 const TARGET_PROJ_B_KEY: &str = "walk-target-proj-b";
 
-struct ClearClock;
-
-impl Clock for ClearClock {
-    fn now(&self) -> DateTime<Utc> {
-        Utc::now()
-    }
-}
-
 /// 清空项目行制造「无项目」前置（清单空态只能删除、无法预置）。
 fn clear_project_rows() {
-    let home = catalog::forge_home();
-    open_forge_db(&home, &ClearClock)
-        .expect("清空项目行开库")
-        .lock()
-        .expect("连接锁")
-        .execute("DELETE FROM project_projects", [])
-        .expect("清空项目行");
+    crate::project_seed::clear_project_rows(&catalog::forge_home());
 }
 
 /// 第二个项目行（含主工作区行）：随徽标夹具的 reload_projects 进壳清单。
@@ -588,20 +556,11 @@ fn seed_target_project_b() {
         TARGET_PROJ_B_KEY,
         "落点换选项目乙",
     );
-    open_forge_db(&home, &BadgeSeedClock)
-        .expect("种子开库")
-        .lock()
-        .expect("连接锁")
-        .execute(
-            "INSERT OR IGNORE INTO project_workspaces (project_id, workspace_id, ws_path, member_role, bound_at, created_at)
-             VALUES (?1, ?2, ?3, 'main', '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
-            [
-                "target-proj-b",
-                "target-proj-b-ws-main",
-                home.join("project-b").to_string_lossy().as_ref(),
-            ],
-        )
-        .expect("预置换选项目主工作区行");
+    crate::project_seed::seed_project_workspace(
+        &home,
+        "target-proj-b",
+        &home.join("project-b").to_string_lossy(),
+    );
     // workdir 根落盘：落点路径文本断言要求真实临时目录。
     std::fs::create_dir_all(home.join("project-b")).expect("创建项目乙 workdir 根目录");
 }

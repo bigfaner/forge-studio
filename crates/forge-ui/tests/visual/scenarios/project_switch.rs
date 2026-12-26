@@ -49,25 +49,7 @@ impl CommandRunner for FailRunner {
 /// 预置项目主工作区行：workdir 读面（project_workspaces.member_role='main'）据此给出。
 /// 项目登记无测试侧 service 写径，与 tests/support/project_seed.rs 同走 open_forge_db 直插。
 fn seed_project_workspace(forge_root: &Path, project_id: &str, ws_path: &str) {
-    struct SeedClock;
-
-    impl Clock for SeedClock {
-        fn now(&self) -> chrono::DateTime<Utc> {
-            Utc::now()
-        }
-    }
-
-    let workspace_id = format!("{project_id}-ws-main");
-    open_forge_db(forge_root, &SeedClock)
-        .expect("种子开库")
-        .lock()
-        .expect("连接锁")
-        .execute(
-            "INSERT OR IGNORE INTO project_workspaces (project_id, workspace_id, ws_path, member_role, bound_at, created_at)
-             VALUES (?1, ?2, ?3, 'main', '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
-            [project_id, workspace_id.as_str(), ws_path],
-        )
-        .expect("预置项目工作区行");
+    crate::project_seed::seed_project_workspace(forge_root, project_id, ws_path);
 }
 
 const PROJ_ALPHA: &str = "walk-proj-alpha";

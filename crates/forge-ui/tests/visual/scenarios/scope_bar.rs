@@ -4,8 +4,6 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use chrono::Utc;
-use forge_infra::ports::Clock;
 use forge_ui::common::widgets::SCOPE_PROJECT_HINT;
 use forge_ui::pages::{PageId, ViewScope};
 use gpui_kit::test::TestWindowExt as _;
@@ -256,23 +254,9 @@ fn no_project_scenario() -> Scenario {
     )
 }
 
-struct ClearClock;
-
-impl Clock for ClearClock {
-    fn now(&self) -> chrono::DateTime<Utc> {
-        Utc::now()
-    }
-}
-
 /// 清空项目行（工作区行随 ON DELETE CASCADE 级联）：清单空态只能删除、无法预置。
 fn clear_project_rows() {
-    let home = forge_ui::catalog::forge_home();
-    forge_compose::open_forge_db(&home, &ClearClock)
-        .expect("清空项目行开库")
-        .lock()
-        .expect("连接锁")
-        .execute("DELETE FROM project_projects", [])
-        .expect("清空项目行");
+    crate::project_seed::clear_project_rows(&forge_ui::catalog::forge_home());
 }
 
 pub(super) fn scenarios() -> Vec<Scenario> {

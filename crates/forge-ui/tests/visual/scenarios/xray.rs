@@ -566,24 +566,11 @@ const WIRE_IDLE: Rgb = (0xcb, 0xd5, 0xe1);
 /// 夹具幂等：路线图已存在即跳过整批装配（多个场景共享同一次运行的临时库）。
 pub(super) fn ensure_fixture() {
     let home = catalog::forge_home();
-    let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
-    let guard = conn.lock().expect("夹具连接锁中毒");
     // tree-rail-read-failure 清场把 project '' 的夹具行改写成归档键：同 slug 残留
     // 既让本场景树读不到 xr-rm，也会让按 slug 全局取行的透视读面判歧义。先回收。
-    guard
-        .execute(
-            "UPDATE spec_specs SET project_key = ''
-             WHERE slug LIKE 'xr-spec-%' AND project_key != ''",
-            [],
-        )
-        .expect("回收 xr spec 行");
-    guard
-        .execute(
-            "UPDATE spec_roadmaps SET project_key = ''
-             WHERE slug IN ('xr-rm', 'xr-rm-b') AND project_key != ''",
-            [],
-        )
-        .expect("回收 xr roadmap 行");
+    crate::project_seed::reclaim_xr_spec_tree(&home);
+    let conn = forge_compose::open_forge_db(&home, &WallClock).expect("临时库打开失败");
+    let guard = conn.lock().expect("夹具连接锁中毒");
     let exists = guard
         .query_row(
             "SELECT COUNT(*) FROM spec_roadmaps WHERE slug = ?1 AND project_key = ''",

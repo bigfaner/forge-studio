@@ -3,11 +3,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use forge_agents::install::{InstallRequest, run as install_run};
 use forge_agents::{Agent, CapabilityKind, Scope};
-use forge_compose::open_forge_db;
-use forge_infra::ports::{Clock, CommandRunner, RunError, RunOutput};
+use forge_infra::ports::{CommandRunner, RunError, RunOutput};
 use forge_ui::catalog;
 use forge_ui::integration_page::RunAction;
 use forge_ui::pages::ViewScope;
@@ -65,14 +64,6 @@ const FAIL_PROJ_KEY: &str = "walk-toast-fail";
 /// 窗口内，全量跑下清单被批内其他场景项目撑大也不出窗。
 const JUMP_PROJ_KEY: &str = "walk-badge-scope-jump";
 
-struct SeedClock;
-
-impl Clock for SeedClock {
-    fn now(&self) -> DateTime<Utc> {
-        Utc::now()
-    }
-}
-
 struct RefuseRunner;
 
 impl CommandRunner for RefuseRunner {
@@ -88,21 +79,7 @@ impl CommandRunner for RefuseRunner {
 fn seed_extra_project(key: &'static str, id: &'static str, title: &'static str, ws_dir: &str) {
     let home = catalog::forge_home();
     crate::project_seed::seed_project_row(&home, id, key, title);
-    let ws_id = format!("{id}-ws-main");
-    open_forge_db(&home, &SeedClock)
-        .expect("种子开库")
-        .lock()
-        .expect("连接锁")
-        .execute(
-            "INSERT OR IGNORE INTO project_workspaces (project_id, workspace_id, ws_path, member_role, bound_at, created_at)
-             VALUES (?1, ?2, ?3, 'main', '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
-            [
-                id,
-                ws_id.as_str(),
-                home.join(ws_dir).to_string_lossy().as_ref(),
-            ],
-        )
-        .expect("预置夹具项目主工作区行");
+    crate::project_seed::seed_project_workspace(&home, id, &home.join(ws_dir).to_string_lossy());
 }
 
 /// 经生产写径 `install::run` 补装一个 Agent（卸载场景的前置落盘）。
