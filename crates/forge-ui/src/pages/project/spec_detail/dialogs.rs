@@ -49,22 +49,26 @@ impl SpecDetailPage {
         let write = self.write.clone();
         let project_key = self.project_key.clone();
         let page = cx.entity().downgrade();
+        let status_label = crate::common::labels::task_status_label(status.as_str());
+        let target_label = crate::common::labels::task_status_label(
+            forge_task::machines::TaskStatus::Interrupted.as_str(),
+        )
+        .label;
         let data = TransitionDialogData {
             title: format!("状态流转 · task {label}").into(),
-            status_variant: task_status_variant(status.as_str()),
-            status_label: SharedString::from(status.as_str()),
+            status_variant: status_label.variant,
+            status_label: SharedString::from(status_label.label),
             checks: Vec::new(),
             docs: Vec::new(),
             edges: task_transition_edges(status),
             on_confirm: Some(Rc::new(move |_, note, window, cx| {
-                let _ = note;
                 let Some(write) = write.as_ref() else {
                     return;
                 };
-                match write.interrupt_task(&project_key, &task_id) {
+                match write.interrupt_task(&project_key, &task_id, note) {
                     Ok(()) => {
                         window.push_notification(
-                            Notification::success(format!("已流转 {label} → interrupted")),
+                            Notification::success(format!("已流转 {label} → {target_label}")),
                             cx,
                         );
                         page.update(cx, |page: &mut SpecDetailPage, cx| {

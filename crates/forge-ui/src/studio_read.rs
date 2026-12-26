@@ -347,7 +347,12 @@ pub trait DecisionWrite: Send + Sync {
         task_id: &str,
         title: &str,
     ) -> Result<String, WriteFailure>;
-    fn interrupt_task(&self, project_key: &str, task_id: &str) -> Result<(), WriteFailure>;
+    fn interrupt_task(
+        &self,
+        project_key: &str,
+        task_id: &str,
+        note: &str,
+    ) -> Result<(), WriteFailure>;
     /// 规格状态流转（任意状态机边）：状态 pill 弹窗确认落点；`note` 空串按无说明边。
     fn transition_spec(
         &self,
@@ -400,7 +405,7 @@ pub struct StudioDecisionFaces {
 type SpecWrite = Arc<dyn Fn(&str, &str) -> Result<(), WriteFailure> + Send + Sync>;
 type SpecNoteWrite = Arc<dyn Fn(&str, &str, &str) -> Result<(), WriteFailure> + Send + Sync>;
 type FixWrite = Arc<dyn Fn(&str, &str, &str) -> Result<String, WriteFailure> + Send + Sync>;
-type TaskWrite = Arc<dyn Fn(&str, &str) -> Result<(), WriteFailure> + Send + Sync>;
+type TaskWrite = Arc<dyn Fn(&str, &str, &str) -> Result<(), WriteFailure> + Send + Sync>;
 type SpecStatusWrite =
     Arc<dyn Fn(&str, &str, SpecStatus, &str) -> Result<(), WriteFailure> + Send + Sync>;
 type RoadmapStatusWrite =
@@ -653,7 +658,7 @@ pub fn decision_faces(cx: &mut gpui_kit::App) -> Arc<StudioDecisionFaces> {
             let interrupt: TaskWrite = {
                 let conn = Arc::clone(&conn);
                 let clock = Arc::clone(&clock);
-                Arc::new(move |project_key, task_id| {
+                Arc::new(move |project_key, task_id, note| {
                     let guard = conn.lock().map_err(|_| conn_poisoned())?;
                     transition_human(
                         &guard,
@@ -662,7 +667,7 @@ pub fn decision_faces(cx: &mut gpui_kit::App) -> Arc<StudioDecisionFaces> {
                             project_key,
                             task_id,
                             to_status: TaskStatus::Interrupted,
-                            reason: "待裁决：转中断",
+                            reason: note,
                         },
                         AuditActor::Ui,
                     )
@@ -908,11 +913,16 @@ impl DecisionWrite for StudioDecisionFaces {
         write(project_key, task_id, title)
     }
 
-    fn interrupt_task(&self, project_key: &str, task_id: &str) -> Result<(), WriteFailure> {
+    fn interrupt_task(
+        &self,
+        project_key: &str,
+        task_id: &str,
+        note: &str,
+    ) -> Result<(), WriteFailure> {
         let Some(write) = self.interrupt.as_ref() else {
             return Err(service_missing());
         };
-        write(project_key, task_id)
+        write(project_key, task_id, note)
     }
 
     fn transition_spec(

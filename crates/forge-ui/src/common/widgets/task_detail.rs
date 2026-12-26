@@ -1093,8 +1093,8 @@ pub fn task_transition_edges(status: TaskStatus) -> Vec<crate::common::dialogs::
                 .label
                 .into(),
             to_variant: task_status_variant(to.as_str()),
-            verdict: TransitionEdgeVerdict::Switchable,
-            description: "可切换。".into(),
+            verdict: TransitionEdgeVerdict::NoteRequired,
+            description: "须填说明（记入审计台账）。".into(),
             blocked_reason: None,
         })
         .collect()
@@ -1205,7 +1205,11 @@ mod tests {
         let edges = task_transition_edges(TaskStatus::InProgress);
         assert_eq!(edges.len(), 1, "本页写缝只有人工面转中断一条边");
         assert_eq!(edges[0].to_label, "已中断", "流转边 pill 走词表中文");
-        assert_eq!(edges[0].verdict.variant(), PillVariant::Green);
+        assert_eq!(edges[0].verdict.variant(), PillVariant::Amber);
+        assert_eq!(
+            edges[0].verdict,
+            crate::common::dialogs::TransitionEdgeVerdict::NoteRequired
+        );
     }
 
     #[test]

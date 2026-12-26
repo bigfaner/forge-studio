@@ -1290,8 +1290,7 @@ impl RoadmapXrayPage {
             docs: Vec::new(),
             edges: task_transition_edges(status),
             on_confirm: Some(Rc::new(move |_, note, window, cx| {
-                let _ = note;
-                match faces.interrupt_task(&project_key, &task_id) {
+                match faces.interrupt_task(&project_key, &task_id, note) {
                     Ok(()) => {
                         window.push_notification(
                             Notification::success(format!("已流转 {label} → 已中断")),

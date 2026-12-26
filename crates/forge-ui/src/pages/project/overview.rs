@@ -423,7 +423,7 @@ impl DecisionWriteJob {
                 }
             }
             Self::Interrupt { task_id, title } => {
-                match write.interrupt_task(project_key, &task_id) {
+                match write.interrupt_task(project_key, &task_id, "待裁决：转中断") {
                     Ok(()) => DecisionWriteOutcome::Done {
                         toast: format!("已转中断 {title}"),
                         reload_specs: false,
@@ -3210,7 +3210,7 @@ mod tests {
             Ok("3.7".to_owned())
         }
 
-        fn interrupt_task(&self, _: &str, _: &str) -> Result<(), WriteFailure> {
+        fn interrupt_task(&self, _: &str, _: &str, _: &str) -> Result<(), WriteFailure> {
             Ok(())
         }
 
