@@ -202,8 +202,8 @@ fn open_ledger_assembles_stats_and_list_exactly_once() {
         Some(&("regression-recurrence".to_owned(), 4)),
         "计数降序，复发链类型（夹具单张 + 链 3 环）居首"
     );
-    assert_eq!(bars.shown.len(), 10, "取计数前 10 类在图");
-    assert_eq!(bars.overflow.len(), 12, "其余 12 类归合计行");
+    assert_eq!(bars.shown.len(), 5, "取计数前 5 类在图");
+    assert_eq!(bars.overflow.len(), 17, "其余 17 类归合计行");
 
     assert_eq!(snapshot.rows.total, 25, "全表 total 与夹具一致");
     let kernel_ids: Vec<String> = bugs_of(&env, FIX_PROJECT_KEY)
@@ -230,7 +230,7 @@ fn bug_list_window_matches_kernel_full_order_slice() {
     let env = FixtureEnv::create();
     bug_fixture(&env);
     let mut filter = LedgerFilter::default();
-    assert_eq!(filter.status.as_deref(), Some("open"), "进页默认 = 待修复");
+    assert_eq!(filter.status, None, "进页默认 = 全部");
     filter.set_status(None);
     filter.go_to_page(3);
 
