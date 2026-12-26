@@ -10,7 +10,11 @@ pub mod revision;
 pub mod service;
 pub mod suggestions;
 
-pub use commit_detail::{ChangedFile, CommitDetail, CommitReadError, FileStatus, read_commit};
+pub use commit_detail::{
+    ChangedFile, CommitDetail, CommitReadError, CommitSummary, FileStatus, read_commit,
+    read_commit_summaries,
+};
+pub use forge_infra::ports::CommandRunner;
 
 pub use errors::ProjectError;
 pub use filter::{BugCard, BugListPage, ListSort};

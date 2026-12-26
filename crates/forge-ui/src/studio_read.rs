@@ -21,8 +21,8 @@ use forge_dispatch::timeline::{TimelineFilter, TimelinePage, list_audit, list_ti
 use forge_infra::ports::{Clock, SystemClock, SystemRunner};
 use forge_project::service::{BugService, ListBugsInput};
 use forge_project::{
-    BugRow, BugStatus, ListSort, ProjectCounters, ProjectSummary,
-    list_projects as kernel_list_projects,
+    BugRow, BugStatus, CommandRunner, CommitReadError, CommitSummary, ListSort, ProjectCounters,
+    ProjectSummary, list_projects as kernel_list_projects, read_commit_summaries,
 };
 use forge_spec::doc_writer::FsDocWriter;
 use forge_spec::errors::SpecErrorCode;
@@ -40,6 +40,7 @@ use forge_task::transition::{TransitionInput, transition_human};
 use crate::common::bug_read::BugDetailReader;
 pub(crate) use crate::common::bug_read::report_degraded;
 pub use crate::common::bug_read::{ReadDiagSink, TaskDetailReader};
+use crate::common::commit_cache::CommitSummaryLoader;
 use crate::common::dialogs::{CommitReadDeps, classify_io_error, decode_doc_text};
 pub use crate::common::dialogs::{
     DocFile, DocReadFailure, doc_failure_parts, doc_path_of, doc_rel_display,
@@ -808,6 +809,45 @@ pub fn commit_read_deps_in(forge_root: &Path, project_key: &str) -> CommitReadDe
         runner: Arc::new(SystemRunner),
         project_root: doc_root_of(Path::new(&paths.forge_dir)),
         ledger_worktree: (!paths.worktree_dir.is_empty()).then_some(paths.worktree_dir),
+    }
+}
+
+pub struct StudioCommitSummaryLoader {
+    forge_root: PathBuf,
+    runner: Arc<dyn CommandRunner>,
+}
+
+impl std::fmt::Debug for StudioCommitSummaryLoader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StudioCommitSummaryLoader")
+            .field("forge_root", &self.forge_root)
+            .finish_non_exhaustive()
+    }
+}
+
+impl StudioCommitSummaryLoader {
+    #[must_use]
+    pub fn new(forge_root: PathBuf, runner: Arc<dyn CommandRunner>) -> Self {
+        Self { forge_root, runner }
+    }
+}
+
+impl CommitSummaryLoader for StudioCommitSummaryLoader {
+    fn load_summaries(
+        &self,
+        project_key: &str,
+        hashes: &[String],
+    ) -> Result<Vec<CommitSummary>, CommitReadError> {
+        let deps = commit_read_deps_in(&self.forge_root, project_key);
+        if deps.project_root.as_os_str().is_empty() && deps.ledger_worktree.is_none() {
+            return Ok(Vec::new());
+        }
+        read_commit_summaries(
+            self.runner.as_ref(),
+            &deps.project_root,
+            deps.ledger_worktree.as_deref(),
+            hashes,
+        )
     }
 }
 

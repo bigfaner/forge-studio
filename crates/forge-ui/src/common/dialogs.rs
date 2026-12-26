@@ -3150,6 +3150,7 @@ mod tests {
                         Ok(CommitDetail {
                             hash: "abc1234".to_owned(),
                             title: "fix: demo".to_owned(),
+                            message: "fix: demo".to_owned(),
                             author: "dev".to_owned(),
                             time: "2026-01-01".to_owned(),
                             files: vec![forge_project::ChangedFile {

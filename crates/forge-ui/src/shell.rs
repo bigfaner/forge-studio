@@ -234,6 +234,12 @@ impl Studio {
         cx.set_global(FolderOpenerHandle(system_folder_opener(Arc::new(
             forge_infra::ports::SystemRunner,
         ))));
+        cx.set_global(crate::common::commit_cache::CommitMetaCache::new(Arc::new(
+            crate::studio_read::StudioCommitSummaryLoader::new(
+                forge_root.clone(),
+                Arc::new(forge_infra::ports::SystemRunner),
+            ),
+        )));
         // 应用装配点开启对话框拖动/改宽（所有对话框自动继承，common/widgets/dialog.rs）。
         crate::common::widgets::dialog::enable_shell_dialogs(cx);
         let mut studio = Self {

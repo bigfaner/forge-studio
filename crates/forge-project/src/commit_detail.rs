@@ -3,6 +3,7 @@
 //! 错误分类全部走枚举 match；唯一一处按外部输出字符串分类的例外是 git 的
 //! stderr 含 `not a git repository`（git 自身的错误归类协议）→ `NotGitDir`。
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -48,9 +49,21 @@ pub fn commit_meta_args(hash: &str) -> Vec<String> {
     vec![
         "show".into(),
         "-s".into(),
-        "--format=%s%n%an%n%aI".into(),
+        "--format=%s%x1f%an%x1f%aI%x1f%B".into(),
         hash.into(),
     ]
+}
+
+#[must_use]
+pub fn commit_summaries_args(hashes: &[String]) -> Vec<String> {
+    let mut args = vec![
+        "show".to_owned(),
+        "-s".to_owned(),
+        "--no-patch".to_owned(),
+        "--format=%H%x1f%an%x1f%aI%x1f%s%x1f%b%x1e".to_owned(),
+    ];
+    args.extend(hashes.iter().cloned());
+    args
 }
 
 #[must_use]
@@ -238,12 +251,59 @@ fn last_line_start(text: &str) -> Option<usize> {
 }
 
 #[must_use]
-pub fn parse_commit_meta(stdout: &str) -> (String, String, String) {
-    let mut lines = stdout.lines();
-    let title = lines.next().unwrap_or_default().to_owned();
-    let author = lines.next().unwrap_or_default().to_owned();
-    let time = lines.next().unwrap_or_default().to_owned();
-    (title, author, time)
+pub fn parse_commit_meta(stdout: &str) -> (String, String, String, String) {
+    let mut fields = stdout.splitn(4, '\x1f');
+    let title = fields.next().unwrap_or_default().to_owned();
+    let author = fields.next().unwrap_or_default().to_owned();
+    let time = fields.next().unwrap_or_default().to_owned();
+    let message = fields
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(&['\n', '\r'][..])
+        .to_owned();
+    (title, author, time, message)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitSummary {
+    pub hash: String,
+    pub author: String,
+    pub time: String,
+    pub subject: String,
+    pub body: String,
+}
+
+#[must_use]
+pub fn parse_commit_summaries(stdout: &str) -> Vec<CommitSummary> {
+    stdout
+        .split('\x1e')
+        .filter_map(|record| {
+            let record = record.trim_start_matches(&['\n', '\r'][..]);
+            if record.is_empty() {
+                return None;
+            }
+            let mut fields = record.splitn(5, '\x1f');
+            let hash = fields.next()?.trim().to_owned();
+            if hash.is_empty() {
+                return None;
+            }
+            let author = fields.next().unwrap_or_default().to_owned();
+            let time = fields.next().unwrap_or_default().to_owned();
+            let subject = fields.next().unwrap_or_default().to_owned();
+            let body = fields
+                .next()
+                .unwrap_or_default()
+                .trim_end_matches(&['\n', '\r'][..])
+                .to_owned();
+            Some(CommitSummary {
+                hash,
+                author,
+                time,
+                subject,
+                body,
+            })
+        })
+        .collect()
 }
 
 #[must_use]
@@ -331,6 +391,7 @@ const NOT_A_GIT_REPO_MARKER: &str = "not a git repository";
 pub struct CommitDetail {
     pub hash: String,
     pub title: String,
+    pub message: String,
     pub author: String,
     pub time: String,
     pub files: Vec<ChangedFile>,
@@ -375,7 +436,7 @@ pub fn read_commit(
 
     let root = resolve_root(runner, project_root, ledger_worktree, &normalized)?;
 
-    let (title, author, time) = commit_meta(runner, &root, &normalized)?;
+    let (title, author, time, message) = commit_meta(runner, &root, &normalized)?;
     let parent_count = parent_count(runner, &root, &normalized)?;
     let numstat_args = if parent_count == 0 {
         root_numstat_args(&normalized)
@@ -388,11 +449,53 @@ pub fn read_commit(
     Ok(CommitDetail {
         hash: normalized,
         title,
+        message,
         author,
         time,
         files,
         patch,
     })
+}
+
+pub fn read_commit_summaries(
+    runner: &dyn CommandRunner,
+    project_root: &Path,
+    ledger_worktree: Option<&str>,
+    hashes: &[String],
+) -> Result<Vec<CommitSummary>, CommitReadError> {
+    let mut seen = HashSet::new();
+    let mut normalized = Vec::new();
+    for raw in hashes {
+        let hash = raw.trim().to_ascii_lowercase();
+        if hash.is_empty() {
+            continue;
+        }
+        if !(4..=40).contains(&hash.len()) || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(CommitReadError::HashInvalid(hash));
+        }
+        if seen.insert(hash.clone()) {
+            normalized.push(hash);
+        }
+    }
+    if normalized.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let root = if project_root.as_os_str().is_empty() {
+        match ledger_worktree.map(str::trim).filter(|w| !w.is_empty()) {
+            Some(wt) => Path::new(wt),
+            None => {
+                return Err(CommitReadError::NotGitDir {
+                    path: String::new(),
+                });
+            }
+        }
+    } else {
+        project_root
+    };
+
+    let output = ensure_ok(runner, root, &commit_summaries_args(&normalized))?;
+    Ok(parse_commit_summaries(&output.stdout))
 }
 
 fn resolve_root(
@@ -476,7 +579,7 @@ fn commit_meta(
     runner: &dyn CommandRunner,
     root: &Path,
     hash: &str,
-) -> Result<(String, String, String), CommitReadError> {
+) -> Result<(String, String, String, String), CommitReadError> {
     let output = ensure_ok(runner, root, &commit_meta_args(hash))?;
     Ok(parse_commit_meta(&output.stdout))
 }
@@ -514,7 +617,23 @@ mod tests {
     fn commit_meta_args_exact() {
         assert_eq!(
             commit_meta_args(HASH),
-            ["show", "-s", "--format=%s%n%an%n%aI", HASH]
+            ["show", "-s", "--format=%s%x1f%an%x1f%aI%x1f%B", HASH]
+        );
+    }
+
+    #[test]
+    fn commit_summaries_args_exact() {
+        let hashes = vec![HASH.to_owned(), "abcdef1".to_owned()];
+        assert_eq!(
+            commit_summaries_args(&hashes),
+            [
+                "show",
+                "-s",
+                "--no-patch",
+                "--format=%H%x1f%an%x1f%aI%x1f%s%x1f%b%x1e",
+                HASH,
+                "abcdef1",
+            ]
         );
     }
 
@@ -703,15 +822,86 @@ mod tests {
     }
 
     #[test]
-    fn parse_commit_meta_three_lines() {
-        let stdout = "fix: bug\n张三\n2026-01-02T03:04:05+08:00\n";
+    fn parse_commit_meta_multiline_message() {
+        let stdout =
+            "fix: bug\x1f张三\x1f2026-01-02T03:04:05+08:00\x1ffix: bug\n\nline 1\n\nline 2\n";
         assert_eq!(
             parse_commit_meta(stdout),
             (
                 "fix: bug".to_owned(),
                 "张三".to_owned(),
-                "2026-01-02T03:04:05+08:00".to_owned()
+                "2026-01-02T03:04:05+08:00".to_owned(),
+                "fix: bug\n\nline 1\n\nline 2".to_owned(),
             )
+        );
+    }
+
+    #[test]
+    fn parse_commit_summaries_multiline_and_blank_lines() {
+        let stdout = concat!(
+            "0123456789abcdef0123456789abcdef01234567\x1fAlice\x1f2026-01-01T00:00:00Z\x1ffeat: one\x1ffirst line\n\nsecond line | special: \"quoted\"\n\x1e\n",
+            "fedcba9876543210fedcba9876543210fedcba98\x1fBob\x1f2026-01-02T00:00:00Z\x1ffix: two\x1f\x1e\n"
+        );
+        assert_eq!(
+            parse_commit_summaries(stdout),
+            vec![
+                CommitSummary {
+                    hash: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+                    author: "Alice".to_owned(),
+                    time: "2026-01-01T00:00:00Z".to_owned(),
+                    subject: "feat: one".to_owned(),
+                    body: "first line\n\nsecond line | special: \"quoted\"".to_owned(),
+                },
+                CommitSummary {
+                    hash: "fedcba9876543210fedcba9876543210fedcba98".to_owned(),
+                    author: "Bob".to_owned(),
+                    time: "2026-01-02T00:00:00Z".to_owned(),
+                    subject: "fix: two".to_owned(),
+                    body: String::new(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn read_commit_summaries_empty_skips_git() {
+        let runner = RecordingRunner::default();
+        let out = read_commit_summaries(&runner, Path::new(ROOT), None, &[]).expect("empty ok");
+        assert_eq!(out, Vec::new());
+        assert_eq!(runner.records.lock().expect("lock").len(), 0);
+    }
+
+    #[test]
+    fn read_commit_summaries_rejects_option_injection() {
+        let runner = RecordingRunner::default();
+        let err =
+            read_commit_summaries(&runner, Path::new(ROOT), None, &["--exec=evil".to_owned()])
+                .expect_err("option injection rejected");
+        assert_eq!(err, CommitReadError::HashInvalid("--exec=evil".to_owned()));
+        assert_eq!(runner.records.lock().expect("lock").len(), 0);
+    }
+
+    #[test]
+    fn read_commit_summaries_single_git_call_dedupes() {
+        let runner = RecordingRunner::default();
+        let hashes = vec![
+            HASH.to_owned(),
+            HASH.to_ascii_uppercase(),
+            "abcdef1".to_owned(),
+        ];
+        let _ = read_commit_summaries(&runner, Path::new(ROOT), None, &hashes).expect("ok");
+        let specs = runner.records.lock().expect("lock");
+        assert_eq!(specs.len(), 1);
+        assert_eq!(
+            specs[0].args,
+            vec![
+                "show",
+                "-s",
+                "--no-patch",
+                "--format=%H%x1f%an%x1f%aI%x1f%s%x1f%b%x1e",
+                HASH,
+                "abcdef1",
+            ]
         );
     }
 

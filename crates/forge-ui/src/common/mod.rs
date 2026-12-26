@@ -1,5 +1,6 @@
 pub mod bug_read;
 pub mod charts;
+pub mod commit_cache;
 pub mod crumbs;
 pub mod dialogs;
 pub mod graph;
