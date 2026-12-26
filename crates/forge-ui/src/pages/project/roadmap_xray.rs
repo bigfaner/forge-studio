@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use crate::Studio;
 use crate::common::dialogs::{
-    DetailAction, DetailDialogData, DetailDialogKind, DetailPill, DetailRow, TransitionDialogData,
-    TransitionDialogState, TransitionEdge, TransitionEdgeVerdict, detail_dialog, transition_dialog,
+    DetailAction, DetailDialogData, DetailPill, TransitionDialogState, TransitionEdge,
+    TransitionEdgeVerdict, detail_dialog, transition_dialog,
 };
 use crate::common::highlight::{HighlightOut, NodeClass, NodeId, highlight};
 use crate::common::status::{
@@ -21,11 +21,16 @@ use crate::common::status::{
 };
 use crate::common::widgets::{
     AC_PREVIEW_LIMIT, ExpandToggleFace, PillVariant, TaskDialogLinks, TaskDialogState,
-    ac_card_list, expand_toggle, history_card, pill, task_dialog, task_transition_edges,
+    ac_card_list, expand_toggle, history_card, pill, task_dialog,
 };
 use crate::common::wire::{
     AnchorMap, NODE_BATCH, TreeRailState, edge_classes, expanded_limit, node_card_colors,
     node_window, wire_layer,
+};
+use crate::pages::project::dialog_data::{
+    milestone_detail_dialog, module_ac_detail_dialog, product_ac_detail_dialog,
+    roadmap_detail_dialog, roadmap_transition_dialog, spec_ac_detail_dialog, spec_detail_dialog,
+    task_transition_dialog,
 };
 use crate::pages::project::overview_data::LoadFailure;
 use crate::pages::project::xray_data::{
@@ -143,7 +148,6 @@ enum NodeDialog {
     Milestone(usize),
     Spec(usize),
     SpecAc(usize, usize),
-    Task(usize),
 }
 
 impl From<RowDialog> for NodeDialog {
@@ -152,17 +156,6 @@ impl From<RowDialog> for NodeDialog {
             RowDialog::Product(ix) => Self::ProductAc(ix),
             RowDialog::Module(a, b) => Self::ModuleAc(a, b),
             RowDialog::Spec(a, b) => Self::SpecAc(a, b),
-        }
-    }
-}
-
-impl From<CardDialog> for NodeDialog {
-    fn from(card: CardDialog) -> Self {
-        match card {
-            CardDialog::Roadmap => Self::Roadmap,
-            CardDialog::Milestone(ix) => Self::Milestone(ix),
-            CardDialog::Spec(ix) => Self::Spec(ix),
-            CardDialog::Task(ix) => Self::Task(ix),
         }
     }
 }
@@ -320,47 +313,6 @@ fn named(id: String) -> ElementId {
     ElementId::Name(id.into())
 }
 
-fn met_word(met: bool) -> &'static str {
-    crate::common::labels::ac_status_label(if met { "met" } else { "unmet" }).label
-}
-
-fn objective_word(status: &str) -> SharedString {
-    crate::common::labels::objective_status_label(status)
-        .label
-        .into()
-}
-
-fn spec_word(status: &str) -> SharedString {
-    crate::common::labels::spec_status_label(status)
-        .label
-        .into()
-}
-
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "AC 达标率展示用百分比，计数在此量级无精度风险"
-)]
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "round 后取值范围 0..=100，截断不发生"
-)]
-#[expect(clippy::cast_sign_loss, reason = "达标率恒为非负百分比")]
-fn ac_pct(met: usize, total: usize) -> u64 {
-    if total == 0 {
-        0
-    } else {
-        (met as f32 / total as f32 * 100.).round() as u64
-    }
-}
-
-fn joined_or_none(parts: &[String]) -> SharedString {
-    if parts.is_empty() {
-        "无".into()
-    } else {
-        parts.join("、").into()
-    }
-}
-
 fn unique_of<'a>(items: impl Iterator<Item = &'a String>) -> Vec<String> {
     let mut seen: Vec<String> = Vec::new();
     for item in items {
@@ -416,131 +368,113 @@ fn enter_pill(
 
 /// 五类摘要弹窗装配（ui-usage §3，字段全部来自已加载 RoadmapXray 缓存）：
 /// 产品 AC / 模块 AC 无动作；里程碑 / Spec / Spec AC 带「进入…」主按钮。
-#[expect(
-    clippy::too_many_lines,
-    reason = "五类弹窗同处一装配函数：字段清单与 §3 手册逐行对应，拆分会散落语义"
-)]
+fn milestone_spec_pills(
+    data: &RoadmapXray,
+    milestone: &forge_dispatch::studio_read::MilestoneXray,
+    page: &WeakEntity<RoadmapXrayPage>,
+) -> Vec<DetailPill> {
+    let hooked = unique_of(
+        data.specs
+            .iter()
+            .filter(|spec| spec.milestone_id.as_deref() == Some(milestone.id.as_str()))
+            .map(|spec| &spec.slug)
+            .chain(
+                milestone
+                    .module_acs
+                    .iter()
+                    .flat_map(|module| &module.spec_slugs),
+            ),
+    );
+    if hooked.is_empty() {
+        vec![
+            DetailPill {
+                id: "xr-dlg-hook-empty".into(),
+                variant: PillVariant::Gray,
+                label: "尚未挂接".into(),
+                on_click: None,
+            },
+            enter_pill(
+                "xr-dlg-hook-enter".to_owned(),
+                "进入里程碑".to_owned(),
+                page,
+                {
+                    let roadmap = data.roadmap.slug.clone();
+                    let milestone_id = milestone.id.clone();
+                    move |_, window, cx| {
+                        window.close_dialog(cx);
+                        cx.emit(NavEvent {
+                            target: NavTarget::Milestone {
+                                roadmap: roadmap.clone(),
+                                id: milestone_id.clone(),
+                            },
+                            selection: None,
+                        });
+                    }
+                },
+            ),
+        ]
+    } else {
+        hooked
+            .iter()
+            .map(|slug| {
+                enter_pill(format!("xr-dlg-spec-{slug}"), slug.clone(), page, {
+                    let slug = slug.clone();
+                    move |page, window, cx| page.open_spec_by_slug(&slug, window, cx)
+                })
+            })
+            .collect()
+    }
+}
+
+fn spec_ac_task_pills(
+    data: &RoadmapXray,
+    spec: &forge_dispatch::studio_read::SpecXray,
+    ac_id: &str,
+    page: &WeakEntity<RoadmapXrayPage>,
+) -> Vec<DetailPill> {
+    data.tasks
+        .iter()
+        .filter(|task| task.slug == spec.slug && task.ac_ids.iter().any(|known| known == ac_id))
+        .map(|task| {
+            let local_id = task.local_id.clone();
+            let slug = spec.slug.clone();
+            enter_pill(
+                format!("xr-dlg-task-{local_id}"),
+                format!("任务 {local_id}"),
+                page,
+                move |_, window, cx| {
+                    window.close_dialog(cx);
+                    cx.emit(NavEvent {
+                        target: NavTarget::SpecDetail {
+                            slug: slug.clone(),
+                            view: SpecView::Evidence,
+                        },
+                        selection: Some(local_id.clone()),
+                    });
+                },
+            )
+        })
+        .collect()
+}
+
 fn node_dialog(
     kind: NodeDialog,
     data: &RoadmapXray,
     page: &WeakEntity<RoadmapXrayPage>,
 ) -> Option<DetailDialogData> {
-    let stacked = DetailDialogKind::Stacked;
     match kind {
-        NodeDialog::Roadmap => {
-            let head = &data.roadmap;
-            let counts = &data.counts;
-            let met = head.product_acs.iter().filter(|ac| ac.met).count();
-            let total = head.product_acs.len();
-            // 产品 AC 段同卡片 AC 行口径（序号 + 文本 + 达标词）。
-            let product_md = if head.product_acs.is_empty() {
-                "—".to_owned()
-            } else {
-                head.product_acs
-                    .iter()
-                    .enumerate()
-                    .map(|(index, ac)| format!("{}. {} · {}", index + 1, ac.text, met_word(ac.met)))
-                    .collect::<Vec<_>>()
-                    .join("\n\n")
-            };
-            // 里程碑序列段：M{i} 标识 + 标题 + 状态词表值。
-            let milestone_md = if data.milestones.is_empty() {
-                "—".to_owned()
-            } else {
-                data.milestones
-                    .iter()
-                    .enumerate()
-                    .map(|(index, milestone)| {
-                        format!(
-                            "{}. M{} {} · {}",
-                            index + 1,
-                            index + 1,
-                            milestone.title,
-                            objective_word(&milestone.status)
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n\n")
-            };
-            Some(DetailDialogData {
-                headline: None,
-                // 状态胶囊紧随标题（0.1）：词表中文 + 词色，badge 不再另置。
-                status: Some((
-                    objective_variant(&head.status),
-                    objective_word(&head.status),
-                )),
-                copy_value: None,
-                sections: vec![
-                    ("产品 AC".into(), product_md.into()),
-                    ("里程碑序列".into(), milestone_md.into()),
-                ],
-                title: head.title.clone().into(),
-                badge: None,
-                desc: None,
-                kind: stacked,
-                rows: vec![
-                    DetailRow::text("标识", head.slug.clone()),
-                    DetailRow::text(
-                        "规模",
-                        format!(
-                            "{} 产品 AC · {} 里程碑 · {} Spec · {} 任务",
-                            counts.product_acs, counts.milestones, counts.specs, counts.tasks
-                        ),
-                    ),
-                    DetailRow::text("进度", format!("{met}/{total} 产品 AC")),
-                ],
-                markdown: None,
-                action: Some(nav_action(
-                    page,
-                    "detail-action-roadmap",
-                    "进入详情",
-                    NavTarget::Roadmap {
-                        slug: head.slug.clone(),
-                    },
-                    None,
-                )),
-            })
-        }
-        NodeDialog::Task(ix) => data.tasks.get(ix).map(|task| {
-            let aligned: Vec<String> = data
-                .specs
-                .iter()
-                .find(|spec| spec.slug == task.slug)
-                .map_or_default(|spec| {
-                    task_ac_rows(spec, task)
-                        .into_iter()
-                        .filter_map(|face| face.text)
-                        .collect()
-                });
-            let slug = task.slug.clone();
-            let local_id = task.local_id.clone();
-            DetailDialogData {
-                headline: None,
-                status: None,
-                copy_value: None,
-                sections: Vec::new(),
-                title: task.title.clone().into(),
-                badge: Some(task.status.clone().into()),
-                desc: None,
-                kind: stacked,
-                rows: vec![
-                    DetailRow::text("所属 Spec", slug.clone()),
-                    DetailRow::text("编号", local_id.clone()),
-                    DetailRow::text("对齐 AC", joined_or_none(&aligned)),
-                ],
-                markdown: None,
-                action: Some(nav_action(
-                    page,
-                    "detail-action-task",
-                    "进入任务",
-                    NavTarget::SpecDetail {
-                        slug,
-                        view: SpecView::Evidence,
-                    },
-                    Some(local_id),
-                )),
-            }
-        }),
+        NodeDialog::Roadmap => Some(roadmap_detail_dialog(
+            data,
+            Some(nav_action(
+                page,
+                "detail-action-roadmap",
+                "进入详情",
+                NavTarget::Roadmap {
+                    slug: data.roadmap.slug.clone(),
+                },
+                None,
+            )),
+        )),
         NodeDialog::ProductAc(ix) => data.roadmap.product_acs.get(ix).map(|ac| {
             let holders: Vec<String> = data
                 .milestones
@@ -553,401 +487,66 @@ fn node_dialog(
                 })
                 .map(|milestone| milestone.title.clone())
                 .collect();
-            DetailDialogData {
-                headline: None,
-                status: None,
-                copy_value: None,
-                sections: Vec::new(),
-                title: format!("产品 AC #{}", ix + 1).into(),
-                badge: Some(met_word(ac.met).into()),
-                desc: Some(ac.text.clone().into()),
-                kind: stacked,
-                rows: vec![
-                    DetailRow::text("所属路线图", data.roadmap.slug.clone()),
-                    DetailRow::text("承接里程碑", joined_or_none(&holders)),
-                ],
-                markdown: None,
-                action: None,
-            }
+            product_ac_detail_dialog(ix + 1, ac, &data.roadmap.slug, &holders)
         }),
-        NodeDialog::ModuleAc(mi, ai) => data.milestones.get(mi).and_then(|milestone| {
-            milestone.module_acs.get(ai).map(|module| DetailDialogData {
-                headline: None,
-                status: None,
-                copy_value: None,
-                sections: Vec::new(),
-                title: format!("模块 AC #{}", ai + 1).into(),
-                badge: Some(met_word(module.met).into()),
-                desc: Some(module.text.clone().into()),
-                kind: stacked,
-                rows: vec![
-                    DetailRow::text("所属里程碑", milestone.title.clone()),
-                    {
-                        let address: SharedString = if module.address.is_empty() {
-                            "—".into()
-                        } else {
-                            module.address.clone().into()
-                        };
-                        DetailRow::text("承接产品 AC", address)
-                    },
-                    DetailRow::text("挂接 Spec", joined_or_none(&module.spec_slugs)),
-                ],
-                markdown: None,
-                action: None,
-            })
-        }),
-        NodeDialog::Milestone(ix) => data.milestones.get(ix).map(|milestone| {
-            let met = milestone
-                .module_acs
-                .iter()
-                .filter(|module| module.met)
-                .count();
-            let holders = unique_of(milestone.module_acs.iter().map(|module| &module.address));
-            // 挂接 Spec = 里程碑直接挂接（spec.milestone_id）∪ 模块 AC 推导。
-            let hooked = unique_of(
-                data.specs
-                    .iter()
-                    .filter(|spec| spec.milestone_id.as_deref() == Some(milestone.id.as_str()))
-                    .map(|spec| &spec.slug)
-                    .chain(
-                        milestone
-                            .module_acs
-                            .iter()
-                            .flat_map(|module| &module.spec_slugs),
-                    ),
-            );
-            let spec_pills: Vec<DetailPill> = if hooked.is_empty() {
-                vec![
-                    DetailPill {
-                        id: "xr-dlg-hook-empty".into(),
-                        variant: PillVariant::Gray,
-                        label: "尚未挂接".into(),
-                        on_click: None,
-                    },
-                    enter_pill(
-                        "xr-dlg-hook-enter".to_owned(),
-                        "进入里程碑".to_owned(),
-                        page,
-                        {
-                            let roadmap = data.roadmap.slug.clone();
-                            let milestone_id = milestone.id.clone();
-                            move |_, window, cx| {
-                                window.close_dialog(cx);
-                                cx.emit(NavEvent {
-                                    target: NavTarget::Milestone {
-                                        roadmap: roadmap.clone(),
-                                        id: milestone_id.clone(),
-                                    },
-                                    selection: None,
-                                });
-                            }
-                        },
-                    ),
-                ]
-            } else {
-                hooked
-                    .iter()
-                    .map(|slug| {
-                        enter_pill(format!("xr-dlg-spec-{slug}"), slug.clone(), page, {
-                            let slug = slug.clone();
-                            move |page, window, cx| page.open_spec_by_slug(&slug, window, cx)
-                        })
-                    })
-                    .collect()
-            };
-            // 模块 AC 列表段：序号 + 文本 + 达标点；承接产品 AC 段：address 解析
-            // 到产品 AC 的序号 + 文本，悬空引用整行不渲染。
-            let module_md = if milestone.module_acs.is_empty() {
-                "本里程碑暂无模块 AC".to_owned()
-            } else {
-                milestone
-                    .module_acs
-                    .iter()
-                    .enumerate()
-                    .map(|(index, module)| {
-                        format!("{}. {} · {}", index + 1, module.text, met_word(module.met))
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n\n")
-            };
-            let addressed: Vec<String> = milestone
-                .module_acs
-                .iter()
-                .filter_map(|module| {
-                    data.roadmap
-                        .product_acs
-                        .iter()
-                        .position(|ac| ac.id == module.address)
-                        .map(|position| {
-                            format!(
-                                "{}. {}",
-                                position + 1,
-                                data.roadmap.product_acs[position].text
-                            )
-                        })
-                })
-                .collect();
-            let addressed_md = if addressed.is_empty() {
-                "—".to_owned()
-            } else {
-                addressed.join("\n\n")
-            };
-            DetailDialogData {
-                headline: None,
-                // 状态胶囊紧随标题（0.1）：词表中文 + 词色。
-                status: Some((
-                    objective_variant(&milestone.status),
-                    objective_word(&milestone.status),
-                )),
-                copy_value: None,
-                title: milestone.title.clone().into(),
-                badge: None,
-                desc: milestone
-                    .brief
-                    .as_deref()
-                    .filter(|brief| !brief.trim().is_empty())
-                    .map(SharedString::from),
-                kind: stacked,
-                rows: vec![
-                    DetailRow::text("标识", format!("M{}", ix + 1)),
-                    DetailRow::text("模块 AC", format!("{}/{}", met, milestone.module_acs.len())),
-                    DetailRow::text("承接产品 AC", joined_or_none(&holders)),
-                    DetailRow {
-                        label: "挂接 Spec".into(),
-                        value: crate::common::dialogs::DetailValue::Pills(spec_pills),
-                    },
-                ],
-                sections: vec![
-                    ("模块 AC".into(), module_md.into()),
-                    ("承接产品 AC".into(), addressed_md.into()),
-                ],
-                markdown: None,
-                action: Some(nav_action(
-                    page,
-                    "detail-action-milestone",
-                    "进入里程碑",
-                    NavTarget::Milestone {
-                        roadmap: data.roadmap.slug.clone(),
-                        id: milestone.id.clone(),
-                    },
-                    None,
-                )),
-            }
-        }),
-        NodeDialog::Spec(ix) => data.specs.get(ix).map(|spec| {
-            let holders: Vec<String> = data
-                .milestones
-                .iter()
-                .filter(|milestone| {
-                    milestone
-                        .module_acs
-                        .iter()
-                        .any(|module| module.spec_slugs.iter().any(|known| known == &spec.slug))
-                })
-                .map(|milestone| milestone.title.clone())
-                .collect();
-            let met = spec.acs.iter().filter(|ac| ac.met).count();
-            let tasks: Vec<&_> = data
-                .tasks
-                .iter()
-                .filter(|task| task.slug == spec.slug)
-                .collect();
-            let done = tasks
-                .iter()
-                .filter(|task| task.status == "completed")
-                .count();
-            // 归属链：roadmap › 里程碑 › spec；独立 Spec 无里程碑段。
-            let holder = holders.first().map_or_else(
-                || "独立 Spec".to_owned(),
-                |milestone| format!("{} › {}", milestone, spec.slug),
-            );
-            // 目标清单：承接该 spec 的里程碑模块 AC 所 address 的产品 AC 文本
-            //（去重保序）；悬空 address 不渲染。
-            let mut goals: Vec<String> = Vec::new();
-            for milestone in &data.milestones {
-                if !milestone
-                    .module_acs
-                    .iter()
-                    .any(|module| module.spec_slugs.iter().any(|known| known == &spec.slug))
+        NodeDialog::ModuleAc(mi, ai) => data
+            .milestones
+            .get(mi)
+            .and_then(|milestone| module_ac_detail_dialog(milestone, ai)),
+        NodeDialog::Milestone(ix) => {
+            let milestone = data.milestones.get(ix)?;
+            let spec_pills = milestone_spec_pills(data, milestone, page);
+            let action = Some(nav_action(
+                page,
+                "detail-action-milestone",
+                "进入里程碑",
+                NavTarget::Milestone {
+                    roadmap: data.roadmap.slug.clone(),
+                    id: milestone.id.clone(),
+                },
+                None,
+            ));
+            milestone_detail_dialog(data, ix, spec_pills, action)
+        }
+        NodeDialog::Spec(ix) => {
+            let spec = data.specs.get(ix)?;
+            let doc_pill = enter_pill(
+                format!("xr-dlg-spec-docs-{}", spec.slug),
+                "查看文档".to_owned(),
+                page,
                 {
-                    continue;
-                }
-                for module in &milestone.module_acs {
-                    if let Some(product) = data
-                        .roadmap
-                        .product_acs
-                        .iter()
-                        .find(|ac| ac.id == module.address)
-                        && !goals.contains(&product.text)
-                    {
-                        goals.push(product.text.clone());
-                    }
-                }
-            }
-            let goals_md = if goals.is_empty() {
-                "—".to_owned()
-            } else {
-                goals
-                    .iter()
-                    .enumerate()
-                    .map(|(index, text)| format!("{}. {text}", index + 1))
-                    .collect::<Vec<_>>()
-                    .join("\n\n")
-            };
-            let acs_md = if spec.acs.is_empty() {
-                "—".to_owned()
-            } else {
-                spec.acs
-                    .iter()
-                    .enumerate()
-                    .map(|(index, ac)| format!("{}. {} · {}", index + 1, ac.text, met_word(ac.met)))
-                    .collect::<Vec<_>>()
-                    .join("\n\n")
-            };
-            let tasks_md = if tasks.is_empty() {
-                "—".to_owned()
-            } else {
-                let mut grouped: Vec<String> = Vec::new();
-                for status in [
-                    "pending",
-                    "in_progress",
-                    "blocked",
-                    "suspended",
-                    "interrupted",
-                    "completed",
-                    "skipped",
-                    "rejected",
-                ] {
-                    let group: Vec<String> = tasks
-                        .iter()
-                        .filter(|task| task.status == status)
-                        .map(|task| format!("- {} {}", task.local_id, task.title))
-                        .collect();
-                    if !group.is_empty() {
-                        let label = crate::common::labels::task_status_label(status).label;
-                        grouped.push(format!("**{label}**\n\n{}", group.join("\n")));
-                    }
-                }
-                if grouped.is_empty() {
-                    "—".to_owned()
-                } else {
-                    grouped.join("\n\n")
-                }
-            };
-            DetailDialogData {
-                headline: None,
-                status: None,
-                copy_value: None,
-                sections: vec![
-                    ("目标清单".into(), goals_md.into()),
-                    ("AC 列表".into(), acs_md.into()),
-                    ("任务组".into(), tasks_md.into()),
-                ],
-                title: spec.slug.clone().into(),
-                badge: Some(spec_word(&spec.status)),
-                desc: Some(spec.title.clone().into()),
-                kind: stacked,
-                rows: vec![
-                    DetailRow::text("标题", spec.title.clone()),
-                    DetailRow::text("归属链", holder),
-                    DetailRow::text(
-                        "AC 达标",
-                        format!(
-                            "{}/{} ({}%)",
-                            met,
-                            spec.acs.len(),
-                            ac_pct(met, spec.acs.len())
-                        ),
-                    ),
-                    DetailRow::text("任务进度", format!("{}/{}", done, tasks.len())),
-                    DetailRow {
-                        label: "文档".into(),
-                        value: crate::common::dialogs::DetailValue::Pills(vec![enter_pill(
-                            format!("xr-dlg-spec-docs-{}", spec.slug),
-                            "查看文档".to_owned(),
-                            page,
-                            {
-                                let slug = spec.slug.clone();
-                                move |page, window, cx| page.open_spec_docs(&slug, window, cx)
-                            },
-                        )]),
-                    },
-                ],
-                markdown: None,
-                action: Some(nav_action(
-                    page,
-                    "detail-action-spec",
-                    "进入 Spec",
-                    NavTarget::SpecDetail {
-                        slug: spec.slug.clone(),
-                        view: SpecView::AcLink,
-                    },
-                    None,
-                )),
-            }
-        }),
-        NodeDialog::SpecAc(si, ai) => data.specs.get(si).and_then(|spec| {
-            spec.acs.get(ai).map(|ac| {
-                let task_pills = data
-                    .tasks
-                    .iter()
-                    .filter(|task| {
-                        task.slug == spec.slug && task.ac_ids.iter().any(|known| known == &ac.id)
-                    })
-                    .map(|task| {
-                        let local_id = task.local_id.clone();
-                        let slug = spec.slug.clone();
-                        enter_pill(
-                            format!("xr-dlg-task-{local_id}"),
-                            format!("任务 {local_id}"),
-                            page,
-                            move |_, window, cx| {
-                                window.close_dialog(cx);
-                                // 任务详情弹窗属 studio-spec-detail：这里只把
-                                // 入口上抛到 Spec 详情（证据视图承载任务详情）。
-                                cx.emit(NavEvent {
-                                    target: NavTarget::SpecDetail {
-                                        slug: slug.clone(),
-                                        view: SpecView::Evidence,
-                                    },
-                                    selection: Some(local_id.clone()),
-                                });
-                            },
-                        )
-                    })
-                    .collect();
-                DetailDialogData {
-                    headline: None,
-                    status: None,
-                    copy_value: None,
-                    sections: Vec::new(),
-                    title: format!("Spec AC #{} · {}", ai + 1, spec.title).into(),
-                    badge: Some(met_word(ac.met).into()),
-                    desc: Some(ac.text.clone().into()),
-                    kind: stacked,
-                    rows: vec![
-                        DetailRow::text("所属 Spec", spec.slug.clone()),
-                        DetailRow {
-                            label: "覆盖任务".into(),
-                            value: crate::common::dialogs::DetailValue::Pills(task_pills),
-                        },
-                        DetailRow::text("提交哈希", "—"),
-                        DetailRow::text("质量门", "—"),
-                    ],
-                    markdown: None,
-                    action: Some(nav_action(
-                        page,
-                        "detail-action-spec",
-                        "进入 Spec",
-                        NavTarget::SpecDetail {
-                            slug: spec.slug.clone(),
-                            view: SpecView::AcLink,
-                        },
-                        None,
-                    )),
-                }
-            })
-        }),
+                    let slug = spec.slug.clone();
+                    move |page, window, cx| page.open_spec_docs(&slug, window, cx)
+                },
+            );
+            let action = Some(nav_action(
+                page,
+                "detail-action-spec",
+                "进入 Spec",
+                NavTarget::SpecDetail {
+                    slug: spec.slug.clone(),
+                    view: SpecView::AcLink,
+                },
+                None,
+            ));
+            spec_detail_dialog(data, ix, doc_pill, action)
+        }
+        NodeDialog::SpecAc(si, ai) => {
+            let spec = data.specs.get(si)?;
+            let ac = spec.acs.get(ai)?;
+            let task_pills = spec_ac_task_pills(data, spec, &ac.id, page);
+            let action = Some(nav_action(
+                page,
+                "detail-action-spec",
+                "进入 Spec",
+                NavTarget::SpecDetail {
+                    slug: spec.slug.clone(),
+                    view: SpecView::AcLink,
+                },
+                None,
+            ));
+            spec_ac_detail_dialog(spec, ai, task_pills, action)
+        }
     }
 }
 
@@ -1182,14 +781,12 @@ impl RoadmapXrayPage {
             })
             .collect();
         let faces = Arc::clone(&self.faces);
-        let data = TransitionDialogData {
-            title: format!("状态流转 · roadmap {slug}").into(),
-            status_variant: objective_variant(objective_key(status)),
-            status_label: status.label().into(),
-            checks: Vec::new(),
-            docs: Vec::new(),
+        let dialog_slug = slug.clone();
+        let data = roadmap_transition_dialog(
+            &dialog_slug,
+            status,
             edges,
-            on_confirm: Some(Rc::new(
+            Rc::new(
                 move |edge: &TransitionEdge, note: &str, window: &mut Window, cx| {
                     let Some(to) = edge.id.strip_prefix("xr-tr-").and_then(objective_status_of)
                     else {
@@ -1214,22 +811,15 @@ impl RoadmapXrayPage {
                     }
                     window.close_dialog(cx);
                 },
-            )),
-            on_docs: None,
-        };
+            ),
+        );
         let state = TransitionDialogState::new(data, window, cx);
         window.open_dialog(cx, move |_, window, cx| {
             transition_dialog(&state, window, cx)
         });
     }
 
-    /// 节点点击 → 摘要弹窗（ui-usage §3）：装配只读已加载缓存，不二次读盘；
-    /// Task 卡点开共用任务详情浮层（common::widgets::task_detail）。
     fn open_node(&mut self, kind: NodeDialog, window: &mut Window, cx: &mut Context<Self>) {
-        if let NodeDialog::Task(ix) = kind {
-            self.open_task_overlay(ix, cx);
-            return;
-        }
         let Some(graph) = self.state.graph.as_ref() else {
             return;
         };
@@ -1281,15 +871,11 @@ impl RoadmapXrayPage {
         let faces = Arc::clone(&self.faces);
         let project_key = self.project_key.clone();
         let page = cx.entity().downgrade();
-        let status_label = crate::common::labels::task_status_label(status.as_str());
-        let data = TransitionDialogData {
-            title: format!("状态流转 · task {label}").into(),
-            status_variant: status_label.variant,
-            status_label: SharedString::from(status_label.label),
-            checks: Vec::new(),
-            docs: Vec::new(),
-            edges: task_transition_edges(status),
-            on_confirm: Some(Rc::new(move |_, note, window, cx| {
+        let dialog_label = label.clone();
+        let data = task_transition_dialog(
+            &dialog_label,
+            status,
+            Rc::new(move |_, note, window, cx| {
                 match faces.interrupt_task(&project_key, &task_id, note) {
                     Ok(()) => {
                         window.push_notification(
@@ -1311,9 +897,8 @@ impl RoadmapXrayPage {
                     ),
                 }
                 window.close_dialog(cx);
-            })),
-            on_docs: None,
-        };
+            }),
+        );
         let state = TransitionDialogState::new(data, window, cx);
         window.open_dialog(cx, move |_, window, cx| {
             transition_dialog(&state, window, cx)
@@ -1549,8 +1134,13 @@ impl RoadmapXrayPage {
             let page_click = page.clone();
             card = card.on_click(move |_, window, cx| {
                 page_click
-                    .update(cx, |page: &mut RoadmapXrayPage, cx| {
-                        page.open_node(kind.into(), window, cx);
+                    .update(cx, |page: &mut RoadmapXrayPage, cx| match kind {
+                        CardDialog::Roadmap => page.open_node(NodeDialog::Roadmap, window, cx),
+                        CardDialog::Milestone(ix) => {
+                            page.open_node(NodeDialog::Milestone(ix), window, cx);
+                        }
+                        CardDialog::Spec(ix) => page.open_node(NodeDialog::Spec(ix), window, cx),
+                        CardDialog::Task(ix) => page.open_task_overlay(ix, cx),
                     })
                     .ok();
             });

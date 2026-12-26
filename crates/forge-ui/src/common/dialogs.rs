@@ -1586,32 +1586,6 @@ impl TransitionDialogState {
         cx.notify();
     }
 
-    /// 清空选中与理由（重开弹窗时）。
-    pub fn open(
-        &mut self,
-        mut data: TransitionDialogData,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let on_confirm = data.on_confirm.take();
-        let on_docs = data.on_docs.take();
-        self.data = data;
-        self.selected = None;
-        self.docs_requested = false;
-        self.confirmed = None;
-        if let Some(on_confirm) = on_confirm {
-            self.on_confirm = Some(on_confirm);
-        }
-        if let Some(on_docs) = on_docs {
-            self.on_docs = Some(on_docs);
-        }
-        let note = self.note.clone();
-        note.update(cx, |note, cx| {
-            note.set_value(String::new(), window, cx);
-        });
-        cx.notify();
-    }
-
     #[must_use]
     pub fn can_confirm(&self, cx: &App) -> bool {
         let Some(edge) = self.selected_edge() else {

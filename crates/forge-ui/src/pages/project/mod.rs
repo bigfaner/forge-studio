@@ -1,6 +1,7 @@
 // 占位：页面内容由后续卡实现，本卡只落四子页的注册占位。
 pub mod config;
 pub mod detail_data;
+pub mod dialog_data;
 pub mod ledger;
 pub mod ledger_data;
 pub mod ledger_filter;

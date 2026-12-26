@@ -38,8 +38,7 @@ use forge_dispatch::timeline::TimelineFilter;
 use crate::Studio;
 use crate::common::bug_read::{BugDetailCache, new_detail_cache, open_bug};
 use crate::common::dialogs::{
-    CommitDetailDialogState, CommitDialogHost, DetailDialogData, DetailDialogKind,
-    DetailLinkAction, DetailRow, DocFile, DocSequenceState, TransitionCheck, TransitionDialogData,
+    CommitDetailDialogState, CommitDialogHost, DetailLinkAction, DocFile, DocSequenceState,
     TransitionDialogState, TransitionEdge, TransitionEdgeVerdict, bug_dialog_data, detail_dialog,
     doc_failure_parts, doc_path_of, doc_sequence_dialog, doc_size_label, doc_updated_label,
     read_doc_file, transition_dialog,
@@ -1225,23 +1224,8 @@ impl OverviewPage {
         } else {
             &item.detail
         };
-        let data = DetailDialogData {
-            headline: None,
-            status: None,
-            copy_value: None,
-            sections: Vec::new(),
-            title: item.dialog_title().into(),
-            badge: Some(format!("{} · {}", item.host, item.kind.category()).into()),
-            desc: Some("说明".into()),
-            kind: DetailDialogKind::Wide,
-            rows: vec![
-                DetailRow::text("名称", item.name.clone()),
-                DetailRow::text("类型", item.kind.category()),
-                DetailRow::text("文件", item.file.clone()),
-            ],
-            markdown: Some(cx.new(|cx| TextViewState::markdown(markdown, cx))),
-            action: None,
-        };
+        let markdown = cx.new(|cx| TextViewState::markdown(markdown, cx));
+        let data = crate::pages::project::dialog_data::host_item_detail_dialog(item, markdown);
         window.open_dialog(cx, move |_, window, cx| detail_dialog(&data, window, cx));
     }
 
@@ -1253,26 +1237,10 @@ impl OverviewPage {
         }
         let slug = slug.to_owned();
         let page = cx.entity().downgrade();
-        let data = TransitionDialogData {
-            title: format!("状态流转 · spec {slug}").into(),
-            status_variant: PillVariant::Amber,
-            status_label: "待验收".into(),
-            checks: vec![TransitionCheck {
-                label: "规格在待裁决清单（待验收行）".into(),
-                passed: true,
-            }],
-            docs: Vec::new(),
-            edges: vec![TransitionEdge {
-                id: "reject-in-progress".into(),
-                from_label: "待验收".into(),
-                from_variant: PillVariant::Amber,
-                to_label: "进行中".into(),
-                to_variant: PillVariant::Gray,
-                verdict: TransitionEdgeVerdict::NoteRequired,
-                description: "打回实现：存在未达标项，须填说明。".into(),
-                blocked_reason: None,
-            }],
-            on_confirm: Some(Rc::new(move |_, note, window, cx| {
+        let dialog_slug = slug.clone();
+        let data = crate::pages::project::dialog_data::spec_reject_dialog(
+            &dialog_slug,
+            Rc::new(move |_, note, window, cx| {
                 window.close_dialog(cx);
                 let job = DecisionWriteJob::Reject {
                     slug: slug.clone(),
@@ -1281,9 +1249,8 @@ impl OverviewPage {
                 let _ = page.update_in(cx, |page, _, cx| {
                     page.run_decision_write(job, cx);
                 });
-            })),
-            on_docs: None,
-        };
+            }),
+        );
         let state = TransitionDialogState::new(data, window, cx);
         window.open_dialog(cx, move |_, window, cx| {
             transition_dialog(&state, window, cx)
@@ -1328,14 +1295,12 @@ impl OverviewPage {
                 blocked_reason: None,
             })
             .collect();
-        let data = TransitionDialogData {
-            title: format!("状态流转 · spec {slug}").into(),
-            status_variant: spec_status_variant(status),
-            status_label: status.label().into(),
-            checks: Vec::new(),
-            docs: Vec::new(),
+        let dialog_slug = slug.clone();
+        let data = crate::pages::project::dialog_data::spec_transition_dialog(
+            &dialog_slug,
+            status,
             edges,
-            on_confirm: Some(Rc::new(move |edge, note, window, cx| {
+            Rc::new(move |edge, note, window, cx| {
                 let Some(to) = edge
                     .id
                     .strip_prefix("spec-transition-")
@@ -1352,9 +1317,8 @@ impl OverviewPage {
                 let _ = page.update_in(cx, |page, _, cx| {
                     page.run_decision_write(job, cx);
                 });
-            })),
-            on_docs: None,
-        };
+            }),
+        );
         let state = TransitionDialogState::new(data, window, cx);
         window.open_dialog(cx, move |_, window, cx| {
             transition_dialog(&state, window, cx)

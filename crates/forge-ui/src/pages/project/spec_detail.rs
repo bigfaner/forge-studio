@@ -32,8 +32,8 @@ use crate::Studio;
 use crate::common::bug_read::{BugDetailCache, new_detail_cache, open_bug};
 use crate::common::dialogs::{
     CommitDetailDialogState, CommitDialogHost, DetailLinkAction, DocFile, DocSequenceState,
-    TransitionDialogData, TransitionDialogState, TransitionEdge, TransitionEdgeVerdict,
-    bug_dialog_data, detail_dialog, doc_sequence_dialog, transition_dialog,
+    TransitionDialogState, TransitionEdge, TransitionEdgeVerdict, bug_dialog_data, detail_dialog,
+    doc_sequence_dialog, transition_dialog,
 };
 use crate::common::highlight::{Kinship, NodeId};
 use crate::common::labels::{StatusLabel, UNKNOWN_STATUS};
@@ -45,9 +45,7 @@ use crate::common::widgets::{
     commit_pill, head_count, history_card, is_image_artifact, kpi_strip, kpi_strip_skeleton,
     kv_row_w, pill, section_block, segmented, tier_chip, wire_task_card_rows,
 };
-use crate::common::widgets::{
-    TaskDialogLinks, TaskDialogState, task_dialog, task_status_variant, task_transition_edges,
-};
+use crate::common::widgets::{TaskDialogLinks, TaskDialogState, task_dialog, task_status_variant};
 use crate::common::wire::{
     NODE_BATCH, NodeClickHandler, TreeRailState, WireCanvasState, expanded_limit,
 };

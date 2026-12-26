@@ -8,8 +8,7 @@ use std::sync::Arc;
 
 use crate::Studio;
 use crate::common::dialogs::{
-    DetailDialogData, DetailDialogKind, DetailRow, TransitionDialogData, TransitionDialogState,
-    TransitionEdge, TransitionEdgeVerdict, detail_dialog, transition_dialog,
+    TransitionDialogState, TransitionEdge, TransitionEdgeVerdict, detail_dialog, transition_dialog,
 };
 use crate::common::highlight::{HighlightOut, NodeClass, NodeId, highlight};
 use crate::common::status::{
@@ -20,6 +19,7 @@ use crate::common::wire::{
     AnchorMap, MilestoneNode, TreeRailModel, TreeRailState, TreeRowKey, edge_classes,
     node_card_colors, wire_layer,
 };
+use crate::pages::project::dialog_data::{milestone_transition_dialog, product_ac_detail_dialog};
 use crate::pages::project::milestone_data::{MilestoneBundle, module_ac_node, spec_node};
 use crate::pages::project::overview_data::LoadFailure;
 use crate::pages::{NavEvent, NavTarget, PageSeed};
@@ -357,14 +357,11 @@ impl MilestonePage {
             })
             .collect();
         let faces = Arc::clone(&self.faces);
-        let data = TransitionDialogData {
-            title: format!("状态流转 · milestone {}", bundle.head.title).into(),
-            status_variant: objective_variant(objective_key(status)),
-            status_label: status.label().into(),
-            checks: Vec::new(),
-            docs: Vec::new(),
+        let data = milestone_transition_dialog(
+            &bundle.head.title,
+            status,
             edges,
-            on_confirm: Some(Rc::new(
+            Rc::new(
                 move |edge: &TransitionEdge, note: &str, window: &mut Window, cx| {
                     let Some(to) = edge.id.strip_prefix("ms-tr-").and_then(objective_status_of)
                     else {
@@ -389,9 +386,8 @@ impl MilestonePage {
                     }
                     window.close_dialog(cx);
                 },
-            )),
-            on_docs: None,
-        };
+            ),
+        );
         let state = TransitionDialogState::new(data, window, cx);
         window.open_dialog(cx, move |_, window, cx| {
             transition_dialog(&state, window, cx)
@@ -866,22 +862,12 @@ fn roadmap_ac_row(
     let theme = cx.theme();
     let ac_label = crate::common::labels::ac_status_label(if ac.met { "met" } else { "unmet" });
     let (word, variant) = (ac_label.label, ac_label.variant);
-    let dialog = Rc::new(DetailDialogData {
-        headline: None,
-        status: None,
-        copy_value: None,
-        sections: Vec::new(),
-        title: format!("产品 AC #{index}").into(),
-        badge: Some(word.into()),
-        desc: Some(ac.text.clone().into()),
-        kind: DetailDialogKind::Stacked,
-        rows: vec![
-            DetailRow::text("所属路线图", roadmap_slug.to_owned()),
-            DetailRow::text("承接里程碑", milestone_title.to_owned()),
-        ],
-        markdown: None,
-        action: None,
-    });
+    let dialog = Rc::new(product_ac_detail_dialog(
+        index,
+        ac,
+        roadmap_slug,
+        &[milestone_title.to_owned()],
+    ));
     h_flex()
         .id(named(format!("ms-rm-row-{index}")))
         .test_support()

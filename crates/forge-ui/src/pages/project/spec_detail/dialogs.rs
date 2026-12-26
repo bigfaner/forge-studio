@@ -50,19 +50,15 @@ impl SpecDetailPage {
         let project_key = self.project_key.clone();
         let page = cx.entity().downgrade();
         let close_page = page.clone();
-        let status_label = crate::common::labels::task_status_label(status.as_str());
         let target_label = crate::common::labels::task_status_label(
             forge_task::machines::TaskStatus::Interrupted.as_str(),
         )
         .label;
-        let data = TransitionDialogData {
-            title: format!("状态流转 · task {label}").into(),
-            status_variant: status_label.variant,
-            status_label: SharedString::from(status_label.label),
-            checks: Vec::new(),
-            docs: Vec::new(),
-            edges: task_transition_edges(status),
-            on_confirm: Some(Rc::new(move |_, note, window, cx| {
+        let dialog_label = label.clone();
+        let data = crate::pages::project::dialog_data::task_transition_dialog(
+            &dialog_label,
+            status,
+            Rc::new(move |_, note, window, cx| {
                 let Some(write) = write.as_ref() else {
                     return;
                 };
@@ -89,9 +85,8 @@ impl SpecDetailPage {
                     ),
                 }
                 window.close_dialog(cx);
-            })),
-            on_docs: None,
-        };
+            }),
+        );
         let state = TransitionDialogState::new(data, window, cx);
         window.open_dialog(cx, move |_, window, cx| {
             let close_page = close_page.clone();
@@ -158,14 +153,12 @@ impl SpecDetailPage {
         let write = self.write.clone();
         let project_key = self.project_key.clone();
         let page = cx.entity().downgrade();
-        let data = TransitionDialogData {
-            title: format!("状态流转 · spec {slug}").into(),
-            status_variant: spec_status_variant(status),
-            status_label: status.label().into(),
-            checks: Vec::new(),
-            docs: Vec::new(),
+        let dialog_slug = slug.clone();
+        let data = crate::pages::project::dialog_data::spec_transition_dialog(
+            &dialog_slug,
+            status,
             edges,
-            on_confirm: Some(Rc::new(move |edge, note, window, cx| {
+            Rc::new(move |edge, note, window, cx| {
                 let Some(write) = write.as_ref() else {
                     return;
                 };
@@ -204,9 +197,8 @@ impl SpecDetailPage {
                     ),
                 }
                 window.close_dialog(cx);
-            })),
-            on_docs: None,
-        };
+            }),
+        );
         let state = TransitionDialogState::new(data, window, cx);
         if let Some(ix) = preselect {
             state.update(cx, |state, cx| state.select(ix, cx));
