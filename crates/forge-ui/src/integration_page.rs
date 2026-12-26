@@ -2878,8 +2878,8 @@ mod tests {
             let studio = cx.new(|cx| {
                 Studio::with_counts_loader(
                     std::sync::Arc::new(|_, _| crate::studio_read::ShellCountsLoad {
-                        counts: Default::default(),
-                        projects: Default::default(),
+                        counts: crate::ShellCounts::default(),
+                        projects: Vec::default(),
                     }),
                     cx,
                 )
