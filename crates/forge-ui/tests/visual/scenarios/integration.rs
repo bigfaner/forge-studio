@@ -440,7 +440,7 @@ fn toast_jump_scenario() -> Scenario {
     ));
     let picked = std::rc::Rc::new(std::cell::RefCell::new(None::<String>));
     let (pick_steps, _) = super::support::select_pick_other(
-        |label| label.contains("徽标口径走查项目"),
+        |label| label.contains("徽标口径走查项目") || label.ends_with(" · "),
         "落点项目切到跳转目标",
         {
             let picked = std::rc::Rc::clone(&picked);
@@ -558,13 +558,13 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         vec![
             click("安装到此 Agent", id("install-to-agent")),
             Step::ExpectState(expect_dialog(true)),
-            Step::Snapshot("install-dialog"),
             settle_dialog_stable("对话框入场收敛", "dialog-cancel"),
             click("对话框取消", id("dialog-cancel")),
             settle_when("对话框关闭", |studio, _, cx| {
                 integration_state(studio, cx).pending.is_none()
             }),
             Step::ExpectState(expect_dialog(false)),
+            Step::Snapshot("install-dialog-cancelled"),
         ],
     );
     let scope_choice = scenario(

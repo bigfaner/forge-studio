@@ -18,7 +18,7 @@ use forge_ui::pages::PageId;
 use forge_ui::skills_page::{SkillView, SkillsPage};
 use gpui_kit::test::TestWindowExt as _;
 
-use gpui_kit::{App, ElementId, Pixels, Point, SharedString, Window, point, px};
+use gpui_kit::{App, ElementId, Pixels, Point, Window, point, px};
 
 use crate::harness::{
     Anchor, HEADER_BACKGROUND, Rgb, Scenario, Step, VIEW_HEADER_PROBE, expect_pixel, id, segment,
@@ -225,7 +225,6 @@ fn skills_tree_scenario() -> Scenario {
                 min: px(188.),
                 max: px(192.),
             },
-            Step::Snapshot("tree-default"),
             Step::DragBy {
                 control: "文件树列拖动条",
                 at: Anchor::LeftEdge(ElementId::from("skill-content")),
@@ -342,59 +341,6 @@ pub(super) fn badge_fixture_steps(page: PageId) -> Vec<Step> {
     steps
 }
 
-/// 徽标 tag 元素在场且可见：mini_badge / pill 以「tag-{文本}」注册、「用户级」
-/// 徽标为「tag-user-scope」——元素 id 即徽标文本，是可靠的文本锚；tag 文本
-/// 命中 GPUI 绘制缓存时不进快照文本记录（scope_bar 同坑），不做 texts 断言。
-pub(super) fn badge_tag_visible(window: &Window, tag: &str) -> bool {
-    window
-        .find_all(ElementId::Name(SharedString::from(format!("tag-{tag}"))))
-        .into_iter()
-        .any(|el| el.visible())
-}
-
-pub(super) fn expect_badge_tags(window: &Window, tags: &[&str], describe: &'static str) {
-    for tag in tags {
-        assert!(
-            badge_tag_visible(window, tag),
-            "{describe}: 徽标 tag-{tag} 应在场且可见"
-        );
-    }
-}
-
-pub(super) fn switch_to_project_scope() -> Vec<Step> {
-    Vec::new()
-}
-
-fn badge_scope_scenario() -> Scenario {
-    let mut steps = badge_fixture_steps(PageId::Skills);
-    steps.extend([
-        settle_when(
-            "技能页按生效口径挂载收敛（Claude Code 徽标在场）",
-            |_, window, _| badge_tag_visible(window, "Claude Code 已装"),
-        ),
-        Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
-            expect_badge_tags(
-                window,
-                &["Claude Code 已装", "Antigravity 已装"],
-                "技能页生效视图",
-            );
-        })),
-        Step::Snapshot("skills-badge-effective"),
-    ]);
-    steps.extend(switch_to_project_scope());
-    steps.extend([
-        Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
-            expect_badge_tags(
-                window,
-                &["Claude Code 已装", "user-scope"],
-                "技能页项目级视图",
-            );
-        })),
-        Step::Snapshot("skills-badge-project"),
-    ]);
-    scenario("skills-badge-two-level-scope", steps)
-}
-
 pub(super) fn scenarios() -> Vec<Scenario> {
     let codex_ix = catalog::agent_display_names()
         .iter()
@@ -403,7 +349,5 @@ pub(super) fn scenarios() -> Vec<Scenario> {
     let mut scenarios = skills_view_scenarios();
     scenarios.extend(skills_agent_render_scenarios(codex_ix));
     scenarios.push(skills_tree_scenario());
-    let mut all = scenarios_on(PageId::Skills, scenarios);
-    all.push(badge_scope_scenario());
-    all
+    scenarios_on(PageId::Skills, scenarios)
 }

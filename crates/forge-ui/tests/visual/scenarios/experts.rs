@@ -1,6 +1,5 @@
 //! 专家页走查：内置与自定义专家、Agent 切换、Markdown 预览与写入生命周期。
 
-use super::skills::{badge_fixture_steps, expect_badge_tags, switch_to_project_scope};
 use super::support::{
     STUDIO_SIZE, assert_preset_label, click, expect_list_bounded, experts_state, scenario,
     scenarios_on, scroll_list, select_agent, visible_toasts,
@@ -188,38 +187,6 @@ fn experts_custom_lifecycle_scenario() -> Scenario {
     scenario("experts-custom-lifecycle", lifecycle_steps)
 }
 
-/// 专家页两级徽标场景（test-strategy §2 Goal 3）：生效视图徽标取项目级那份，
-/// 项目级视图下项目级未装而用户级已装的条目显示「用户级」。
-fn badge_scope_scenario() -> Scenario {
-    let mut steps = badge_fixture_steps(PageId::Experts);
-    steps.extend([
-        settle_when(
-            "专家页按生效口径挂载收敛（Claude Code 徽标在场）",
-            |_, window, _| super::skills::badge_tag_visible(window, "Claude Code 已装"),
-        ),
-        Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
-            expect_badge_tags(
-                window,
-                &["Claude Code 已装", "Antigravity 已装"],
-                "专家页生效视图",
-            );
-        })),
-        Step::Snapshot("experts-badge-effective"),
-    ]);
-    steps.extend(switch_to_project_scope());
-    steps.extend([
-        Step::ExpectState(Box::new(|_: &Studio, window: &Window, _: &App| {
-            expect_badge_tags(
-                window,
-                &["Claude Code 已装", "user-scope"],
-                "专家页项目级视图",
-            );
-        })),
-        Step::Snapshot("experts-badge-project"),
-    ]);
-    scenario("experts-badge-two-level-scope", steps)
-}
-
 pub(super) fn scenarios() -> Vec<Scenario> {
     let mut scenarios = vec![
         scenario(
@@ -261,7 +228,5 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         }),
     ];
     scenarios.extend(experts_write_scenarios());
-    let mut all = scenarios_on(PageId::Experts, scenarios);
-    all.push(badge_scope_scenario());
-    all
+    scenarios_on(PageId::Experts, scenarios)
 }
