@@ -113,15 +113,15 @@ pub fn filtered_tasks(filter: Option<KpiKind>, card: &SpecDetailCard) -> Vec<Tas
     }
 }
 
-/// 泳道四列投影（ui-usage §3.4）：列序 0 待开始 / 1 进行中 / 2 阻塞 / 3 已完成；
-/// pending 归待开始，其余状态（suspended / skipped 等）也归待开始。
+/// 泳道四列投影（ui-usage §3.4）：列序 0 待办 / 1 进行中 / 2 阻塞与中断 / 3 已完成；
+/// pending 归待办，其余状态（suspended / skipped 等）也归待办。
 #[must_use]
 pub fn swimlane_columns(tasks: &[TaskCard]) -> [Vec<TaskCard>; 4] {
     let mut lanes: [Vec<TaskCard>; 4] = Default::default();
     for task in tasks {
         let lane = match task.status.as_str() {
             "in_progress" => 1,
-            "blocked" => 2,
+            "blocked" | "interrupted" => 2,
             "completed" => 3,
             _ => 0,
         };
@@ -586,6 +586,7 @@ mod tests {
             task("c", "blocked"),
             task("d", "completed"),
             task("e", "skipped"),
+            task("f", "interrupted"),
         ];
         let lanes = swimlane_columns(&cards);
         let labels: [Vec<&str>; 4] = lanes
@@ -596,8 +597,8 @@ mod tests {
             .expect("四列");
         assert_eq!(
             labels,
-            [vec!["a", "e"], vec!["b"], vec!["c"], vec!["d"]],
-            "pending 与其余状态归待开始，四列各按状态聚合"
+            [vec!["a", "e"], vec!["b"], vec!["c", "f"], vec!["d"]],
+            "pending 与其余状态归待办、interrupted 归阻塞列，四列各按状态聚合"
         );
     }
 

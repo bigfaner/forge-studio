@@ -1,4 +1,5 @@
 use super::super::*;
+use gpui_kit::component::scroll::ScrollableElement as _;
 
 impl SpecDetailPage {
     /// DAG 视图画布装配（ui-usage §3.3）：节点点击同 AC 连线写任务详情弹窗目标。
@@ -38,4 +39,24 @@ impl SpecDetailPage {
             self.dag_wire = Some(dag);
         }
     }
+}
+
+/// DAG 视图体：画布按内容宽居中，窄屏由底部主题横向滚动条承接。
+pub(in super::super) fn dag_body(dag: &Entity<WireCanvasState>, cx: &App) -> AnyElement {
+    let content_width = dag.read(cx).dag_content_width();
+    div()
+        .id("sd-view-dag")
+        .test_support()
+        .w_full()
+        .py(px(16.))
+        .px(px(14.))
+        .child(
+            div()
+                .id("sd-dag-scroll")
+                .test_support()
+                .w_full()
+                .overflow_x_scrollbar()
+                .child(div().w(px(content_width)).mx_auto().child(dag.clone())),
+        )
+        .into_any_element()
 }

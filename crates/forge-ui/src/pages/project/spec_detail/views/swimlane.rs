@@ -1,12 +1,11 @@
 use super::super::*;
+use gpui_kit::component::scroll::ScrollableElement as _;
 
 use super::view_body;
 use gpui_kit::Pixels;
 
-const SWIM_LANE_TITLES: [&str; 4] = ["待开始", "进行中", "阻塞", "已完成"];
-/// 空泳道列定宽：列头行与滚动区卡列两行各自独立分宽，
-/// 空列无内容无法靠 flex 对齐，定宽保证两行列位一致。
-const SWIM_EMPTY_LANE_W: Pixels = px(88.);
+const SWIM_LANE_TITLES: [&str; 4] = ["待办", "进行中", "阻塞 / 中断", "已完成"];
+const SWIM_MIN_WIDTH: Pixels = px(880.);
 
 impl SpecDetailPage {
     /// 泳道「展开更多」：点一次逐批放量一批（上限 = 最长列）。
@@ -50,7 +49,7 @@ fn swim_lane_header(
 }
 
 /// 泳道列头行：常驻滚动区上方（吸顶）——列头不随 sd-canvas 滚出视口。
-/// 列宽口径与滚动区卡列一致（有卡列 flex_1 平分，空列定宽让位）。
+/// 四列 flex_1 等分，与滚动区卡列同口径。
 pub(in super::super) fn swimlane_heads(
     cx: &App,
     lanes: Option<&[Vec<TaskCard>; 4]>,
@@ -70,15 +69,11 @@ pub(in super::super) fn swimlane_heads(
                     "sd-swim-col-{lane_index}"
                 ))))
                 .test_support();
+            let shell = shell.flex_1().min_w_0();
             let shell = if empty {
-                shell.flex_shrink_0().w(SWIM_EMPTY_LANE_W)
-            } else {
                 shell
-                    .flex_1()
-                    .min_w_0()
-                    .bg(theme.muted)
-                    .rounded(px(7.))
-                    .p(px(8.))
+            } else {
+                shell.bg(theme.muted).rounded(px(7.)).p(px(8.))
             };
             shell.child(swim_lane_header(lane_index, lane.len(), theme))
         }));
@@ -90,6 +85,28 @@ pub(in super::super) fn swimlane_heads(
             .child(div().px(px(14.)).child(heads))
             .into_any_element(),
     )
+}
+
+/// 泳道横向滚动框：列头行与垂直滚动区同处一个横向滚动容器，窄屏整体横滚、列头仍吸顶。
+pub(in super::super) fn swimlane_frame(
+    heads: Option<AnyElement>,
+    canvas: impl IntoElement,
+) -> AnyElement {
+    div()
+        .id("sd-swim-frame")
+        .test_support()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .overflow_x_scrollbar()
+        .child(
+            v_flex()
+                .h_full()
+                .min_w(SWIM_MIN_WIDTH)
+                .children(heads)
+                .child(canvas),
+        )
+        .into_any_element()
 }
 
 /// 泳道视图（ui-usage §3.4）：四列灰底卡容器，卡片 = 连线任务卡同源组件
@@ -107,19 +124,19 @@ pub(in super::super) fn swimlane_body(
     };
     let columns = lanes.iter().map(|lane| {
         let page = page.clone();
-        let mut column = v_flex().bg(theme.muted).rounded(px(7.));
-        if lane.is_empty() {
-            return column
-                .flex_shrink_0()
-                .w(SWIM_EMPTY_LANE_W)
-                .into_any_element();
-        }
-        column = column.flex_1().min_w_0().p(px(8.)).gap(px(8.)).children(
-            lane.iter()
-                .take(limit)
-                .map(|task| swim_card(task, &page, theme)),
-        );
-        column.into_any_element()
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .bg(theme.muted)
+            .rounded(px(7.))
+            .when(!lane.is_empty(), |column| column.p(px(8.)))
+            .gap(px(8.))
+            .children(
+                lane.iter()
+                    .take(limit)
+                    .map(|task| swim_card(task, &page, theme)),
+            )
+            .into_any_element()
     });
     let total: usize = lanes.iter().map(Vec::len).sum();
     let shown: usize = lanes.iter().map(|lane| lane.len().min(limit)).sum();

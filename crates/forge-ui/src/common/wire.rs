@@ -1681,6 +1681,16 @@ impl WireCanvasState {
         }
     }
 
+    /// 纵向 DAG 当前窗口的内容宽：页面据此居中与横向滚动。
+    #[must_use]
+    pub fn dag_content_width(&self) -> f32 {
+        let visible = node_window(self.model.nodes.len(), self.limit).0;
+        dag_layout(&self.model, visible)
+            .iter()
+            .map(|node| node.origin.x.as_f32() + node.size.width.as_f32())
+            .fold(0.0_f32, f32::max)
+    }
+
     /// 节点点击回调（页面侧把任务详情弹窗目标写入 state）。
     pub fn set_on_node_click(&mut self, handler: Option<NodeClickHandler>) {
         self.on_node_click = handler;

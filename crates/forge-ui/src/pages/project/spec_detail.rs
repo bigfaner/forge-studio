@@ -82,7 +82,8 @@ pub use helpers::{
 use inspector::inspector_body;
 use page_head::page_head;
 pub use page_head::{SpecDetailEvent, TransitionIntent};
-use views::swimlane::{swimlane_body, swimlane_heads};
+use views::dag::dag_body;
+use views::swimlane::{swimlane_body, swimlane_frame, swimlane_heads};
 use views::view_body;
 
 const INSPECTOR_WIDTH: f32 = 310.;
@@ -633,11 +634,8 @@ impl Render for SpecDetailPage {
             .child(div().pt(px(14.)).px(px(16.)).child(head))
             .child(div().px(px(16.)).mt(px(12.)).child(strip))
             .child(div().px(px(16.)).mt(px(12.)).child(card_head_bar))
-            .when(view == SpecView::Swimlane, |canvas_area| {
-                canvas_area.children(swimlane_heads(cx, self.swimlane()))
-            })
-            .child(
-                v_flex()
+            .child({
+                let sd_canvas = v_flex()
                     .id("sd-canvas")
                     .overflow_y_scroll() // ast-grep-ignore: forge-ui-no-overflow-scroll-y
                     .test_support()
@@ -673,14 +671,7 @@ impl Render for SpecDetailPage {
                                         .px(px(14.))
                                         .child(wire.clone())
                                         .into_any_element(),
-                                    (SpecView::Dag, _, Some(dag)) => div()
-                                        .id("sd-view-dag")
-                                        .test_support()
-                                        .w_full()
-                                        .py(px(16.))
-                                        .px(px(14.))
-                                        .child(dag.clone())
-                                        .into_any_element(),
+                                    (SpecView::Dag, _, Some(dag)) => dag_body(dag, cx),
                                     (SpecView::Evidence, _, _) => {
                                         evidence_body(cx, &page, card.as_ref())
                                     }
@@ -696,8 +687,13 @@ impl Render for SpecDetailPage {
                     }))
                     .children(card.as_ref().map(|card| {
                         history_card(cx, &history_entries(&card.history))
-                    })),
-            );
+                    }));
+                if view == SpecView::Swimlane {
+                    swimlane_frame(swimlane_heads(cx, self.swimlane()), sd_canvas)
+                } else {
+                    sd_canvas.into_any_element()
+                }
+            });
 
         let inspector_width = self
             .studio
