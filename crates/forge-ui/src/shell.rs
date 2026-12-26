@@ -529,7 +529,15 @@ impl Studio {
         self.nav_stack.clear();
         self.milestone_crumb_labels.clear();
         self.tree_sync = TreeSync::Pending;
-        self.goto_page(PAGES[0].meta.id, None, None);
+        let in_capability = PAGES
+            .iter()
+            .any(|entry| entry.meta.id == self.current && entry.meta.group == PageGroup::Main);
+        let target_page = if in_capability {
+            self.current
+        } else {
+            PAGES[0].meta.id
+        };
+        self.goto_page(target_page, None, None);
         let rail = self.ensure_rail(cx);
         rail.update(cx, |rail, cx| {
             rail.set_selected(Some(TreeRowKey::Overview), cx);
@@ -3030,5 +3038,41 @@ mod tests {
             assert!(page.bounds().size.width > px(0.));
         })
         .expect("查询设置页");
+    }
+
+    #[gpui_kit::test]
+    fn switch_project_in_capability_domain_stays_on_current_page(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let calls = Arc::new(AtomicU64::new(0));
+        let (window, studio) = open_studio(cx, counting_loader(&calls));
+        cx.run_until_parked();
+        let capability_pages = [
+            PageId::Skills,
+            PageId::Experts,
+            PageId::Integration,
+            PageId::Mcp,
+            PageId::Hooks,
+        ];
+        for (ix, page) in capability_pages.into_iter().enumerate() {
+            let next_project = if ix % 2 == 0 { "proj-b" } else { "proj-a" };
+            studio.update(cx, |studio, cx| {
+                studio.open_page(page);
+                studio.switch_project(next_project, cx);
+                assert_eq!(
+                    studio.current_page(),
+                    page,
+                    "能力域页面 {page:?} 切项目应留在当前页"
+                );
+                let (seeded_page, seed) = studio
+                    .pending_seed
+                    .as_ref()
+                    .expect("切项目后应为当前能力页准备刷新上下文的 seed");
+                assert_eq!(*seeded_page, page);
+                assert_eq!(seed.project_key.as_deref(), Some(next_project));
+            });
+            cx.run_until_parked();
+            let _ = window;
+        }
     }
 }

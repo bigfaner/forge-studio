@@ -7,8 +7,8 @@ use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement, Render, Styled as _, TestSupportExt as _,
-    Window, div, px,
+    InteractiveElement as _, IntoElement, ParentElement, Render, SharedString, Styled as _,
+    TestSupportExt as _, Window, div, px,
 };
 
 use crate::Studio;
@@ -256,14 +256,15 @@ pub fn build(_window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) ->
     })
 }
 
-fn mono_value(cx: &App, text: &str) -> impl IntoElement {
+fn mono_value_with_id(cx: &App, id: &str, text: &str) -> AnyElement {
     let theme = cx.theme();
     div()
-        .id("mcp-kv-target")
+        .id(SharedString::from(id.to_owned()))
         .test_support()
         .font_family(theme.mono_font_family.clone())
         .text_size(px(11.5))
         .child(text.to_string())
+        .into_any_element()
 }
 
 fn count_text(cx: &App, text: Option<String>) -> impl IntoElement {
@@ -315,15 +316,10 @@ impl McpPage {
         .detach();
     }
 
-    /// 当前口径显示的那份视图（生效口径在项目级已装时取项目级；只读快照）。
-    fn agent_view(&self, ix: usize) -> Option<McpView> {
-        let (user, project) = self.views.as_ref()?.get(ix)?;
-        Some(displayed_view(MergeInput::Effective, user, project.as_ref()).clone())
-    }
-
-    fn selected_view(&self) -> Option<(usize, McpView)> {
+    fn selected_two_level_views(&self) -> Option<(usize, &McpView, Option<&McpView>)> {
         let ix = self.state.selected_index()?;
-        Some((ix, self.agent_view(ix)?))
+        let (user, project) = self.views.as_ref()?.get(ix)?;
+        Some((ix, user, project.as_ref()))
     }
 
     fn render_agent_list(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -373,7 +369,7 @@ impl McpPage {
         let theme = cx.theme().clone();
         let muted = theme.muted_foreground;
         let border = theme.border;
-        let Some((ix, view)) = self.selected_view() else {
+        let Some((ix, user, project)) = self.selected_two_level_views() else {
             return div()
                 .flex_1()
                 .items_center()
@@ -384,7 +380,6 @@ impl McpPage {
                 .into_any_element();
         };
         let name = self.state.agents[ix].display_name;
-        let badge = agent_badge(&self.state.agents[ix]);
 
         let head = h_flex()
             .flex_shrink_0()
@@ -400,12 +395,11 @@ impl McpPage {
                     .text_size(px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(name),
-            )
-            .child(h_flex().child(badge_element(cx, &badge)));
+            );
 
-        let description = description_block(cx, &view, &badge);
-
-        let preview = preview_block(cx, &view.registration);
+        let user_card = scope_card(cx, "user", "用户级", Some(user));
+        let project_card = scope_card(cx, "project", "项目级", project);
+        let hints = user.registration.hints.clone();
 
         v_flex()
             .flex_1()
@@ -430,12 +424,12 @@ impl McpPage {
                             .p(px(16.))
                             .child(
                                 v_flex()
-                                    .max_w(px(660.))
+                                    .max_w(px(760.))
                                     .gap_3()
-                                    .child(description)
-                                    .child(preview)
-                                    .when(!view.registration.hints.is_empty(), |col| {
-                                        col.child(hints_block(cx, &view.registration))
+                                    .child(user_card)
+                                    .child(project_card)
+                                    .when(!hints.is_empty(), |col| {
+                                        col.child(hints_block(cx, &user.registration))
                                     }),
                             ),
                     ),
@@ -444,14 +438,14 @@ impl McpPage {
     }
 }
 
-fn description_block(cx: &App, view: &McpView, badge: &AgentBadge) -> AnyElement {
-    let registration = &view.registration;
-    let reason = detail_reason(view);
-    widgets::section_block(
-        cx,
-        "登记描述",
-        div().into_any_element(),
-        v_flex()
+fn scope_card(cx: &App, scope_id: &str, title: &'static str, view: Option<&McpView>) -> AnyElement {
+    let muted = cx.theme().muted_foreground;
+    let (pill, body) = if let Some(view) = view {
+        let (variant, text) = status_pill(card_status(view));
+        let pill = widgets::pill(cx, variant, text);
+        let registration = &view.registration;
+        let reason = detail_reason(view);
+        let body = v_flex()
             .child(widgets::kv_row(
                 cx,
                 "形态",
@@ -462,7 +456,11 @@ fn description_block(cx: &App, view: &McpView, badge: &AgentBadge) -> AnyElement
             .child(widgets::kv_row(
                 cx,
                 "落点",
-                mono_value(cx, &target_text(&registration.target)),
+                mono_value_with_id(
+                    cx,
+                    &format!("mcp-{scope_id}-kv-target"),
+                    &target_text(&registration.target),
+                ),
             ))
             .child(widgets::kv_row(
                 cx,
@@ -471,68 +469,75 @@ fn description_block(cx: &App, view: &McpView, badge: &AgentBadge) -> AnyElement
                     .child(duplicate_label(registration.duplicate))
                     .into_any_element(),
             ))
-            .child(widgets::kv_row(
-                cx,
-                "状态",
-                h_flex()
-                    .items_center()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(badge_element(cx, badge))
-                    .when_some(reason, |row, reason| {
-                        row.child(
-                            div()
-                                .min_w_0()
-                                .text_size(px(11.5))
-                                .text_color(cx.theme().muted_foreground)
-                                .child(reason),
-                        )
-                    })
-                    .into_any_element(),
-            ))
-            .into_any_element(),
-    )
-    .into_any_element()
+            .when_some(reason, |col, reason| {
+                col.child(widgets::kv_row(
+                    cx,
+                    "说明",
+                    div()
+                        .min_w_0()
+                        .text_size(px(11.5))
+                        .text_color(muted)
+                        .child(reason)
+                        .into_any_element(),
+                ))
+            })
+            .child(preview_content(cx, scope_id, registration))
+            .into_any_element();
+        (pill, body)
+    } else {
+        let pill = widgets::pill(cx, PillVariant::Gray, "未选项目");
+        let body = div()
+            .px(px(14.))
+            .py(px(10.))
+            .text_size(px(12.))
+            .text_color(muted)
+            .child("选择项目后可查看项目级 MCP 配置")
+            .into_any_element();
+        (pill, body)
+    };
+    div()
+        .id(SharedString::from(format!("mcp-{scope_id}-card")))
+        .test_support()
+        .child(widgets::section_block(cx, title, pill, body))
+        .into_any_element()
 }
 
-fn preview_block(cx: &App, registration: &McpRegistration) -> AnyElement {
+fn preview_content(cx: &App, scope_id: &str, registration: &McpRegistration) -> AnyElement {
     let muted = cx.theme().muted_foreground;
-    let tools = count_text(cx, file_target_text(&registration.target)).into_any_element();
-    widgets::section_block(
-        cx,
-        "条目预览",
-        tools,
-        match &registration.entry_text {
-            Some(text) => widgets::mono_text_lines(cx, text).into_any_element(),
-            None => v_flex()
-                .child(
-                    div()
-                        .px(px(14.))
-                        .py(px(8.))
-                        .text_size(px(12.5))
-                        .text_color(muted)
-                        .child("注册表登记，需在 Claude Code 内查看"),
-                )
-                .when_some(registration.manual.as_ref(), |col, manual| {
-                    col.child(widgets::command_row(
-                        cx,
-                        "登记",
-                        "mcp-copy-register",
-                        &manual.register,
-                        false,
-                    ))
-                    .child(widgets::command_row(
-                        cx,
-                        "移除",
-                        "mcp-copy-remove",
-                        &manual.remove,
-                        false,
-                    ))
-                })
-                .into_any_element(),
-        },
-    )
-    .into_any_element()
+    match &registration.entry_text {
+        Some(text) => widgets::mono_text_lines(cx, text).into_any_element(),
+        None => v_flex()
+            .child(
+                div()
+                    .px(px(14.))
+                    .py(px(8.))
+                    .text_size(px(12.5))
+                    .text_color(muted)
+                    .child("注册表登记，需在 Claude Code 内查看"),
+            )
+            .when_some(registration.manual.as_ref(), |col, manual| {
+                let (reg_id, rm_id) = if scope_id == "user" {
+                    ("mcp-user-copy-register", "mcp-user-copy-remove")
+                } else {
+                    ("mcp-project-copy-register", "mcp-project-copy-remove")
+                };
+                col.child(widgets::command_row(
+                    cx,
+                    "登记",
+                    reg_id,
+                    &manual.register,
+                    false,
+                ))
+                .child(widgets::command_row(
+                    cx,
+                    "移除",
+                    rm_id,
+                    &manual.remove,
+                    false,
+                ))
+            })
+            .into_any_element(),
+    }
 }
 
 fn hints_block(cx: &App, registration: &McpRegistration) -> AnyElement {
@@ -1051,5 +1056,58 @@ mod tests {
             hits.is_empty(),
             "forge-ui 源码只经 forge_agents::views 取视图，不得直引 install：{hits:?}"
         );
+    }
+
+    #[gpui_kit::test]
+    fn render_tiles_user_and_project_cards_with_readonly_status_pills(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::apply_studio_theme(cx);
+        });
+        let user_view = view(McpFormat::JsonEntry, Ok(McpRegistered::Registered));
+        let project_view = view(McpFormat::JsonEntry, Ok(McpRegistered::Absent));
+        let views = vec![(user_view, Some(project_view))];
+        let mut state = McpState::merged(MergeInput::Effective, &views);
+        state.agents.truncate(1);
+        state.selected = state.agents.first().map(|card| card.display_name);
+        let window = cx.add_window(|_, _| McpPage {
+            state,
+            views: Some(views),
+            user_root: PathBuf::from("/tmp/user"),
+            project_root: Some(PathBuf::from("/tmp/project")),
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window
+                    .try_find(gpui_kit::ElementId::from("mcp-user-card"))
+                    .is_some(),
+                "应平铺用户级卡片"
+            );
+            assert!(
+                window
+                    .try_find(gpui_kit::ElementId::from("mcp-project-card"))
+                    .is_some(),
+                "应平铺项目级卡片"
+            );
+            assert!(
+                window
+                    .within(gpui_kit::ElementId::from("mcp-user-card"))
+                    .try_find(gpui_kit::ElementId::from("tag-已登记"))
+                    .is_some(),
+                "用户级卡片应展示只读状态胶囊「已登记」"
+            );
+            assert!(
+                window
+                    .within(gpui_kit::ElementId::from("mcp-project-card"))
+                    .try_find(gpui_kit::ElementId::from("tag-未登记"))
+                    .is_some(),
+                "项目级卡片应展示只读状态胶囊「未登记」"
+            );
+        })
+        .expect("渲染 McpPage");
     }
 }

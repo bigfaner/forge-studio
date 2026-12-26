@@ -5,14 +5,12 @@ use forge_agents::{EntryStatus, ViewStatus};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_kit::component::select::{Select, SelectEvent, SelectGroup, SelectState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, IndexPath, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
     IntoElement, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _,
-    Window, div, px,
+    SharedString, Styled as _, Subscription, TestSupportExt as _, Window, div, px,
 };
 
 use crate::Studio;
@@ -643,26 +641,6 @@ impl HooksPage {
     }
 }
 
-/// 选中入口的状态徽标：项目级未装而用户级已装渲染「用户级」徽标，其余按
-/// 安装读数走状态 pill。
-#[must_use]
-fn status_badge_for_entry(
-    cx: &App,
-    state: &HooksState,
-    entry: &forge_agents::HookEntryView,
-) -> AnyElement {
-    let user_only =
-        selected_card(state).is_some_and(|card| card.user_only_keys.contains(&hook_key(entry)));
-    if user_only {
-        widgets::user_badge(cx)
-    } else {
-        let unavailable =
-            selected_card(state).is_some_and(|card| card.unavailable_reason.is_some());
-        let (variant, text) = hook_status_pill(&entry.installed, unavailable);
-        widgets::pill(cx, variant, text).into_any_element()
-    }
-}
-
 fn kv_value(cx: &App, text: &str, amber: bool) -> AnyElement {
     let theme = cx.theme();
     let amber_text = crate::soft_amber().text;
@@ -691,33 +669,25 @@ impl HooksPage {
                     .py(px(6.))
                     .px(px(6.))
                     .children(self.state.agents.iter().enumerate().map(|(ix, card)| {
-                        let (variant, text, reason) = agent_badge(card);
+                        let unsupported = card.entries.is_empty();
                         let name = card.display_name;
                         let subtitle = format!("{} 个 hook 入口", card.entries.len());
-                        let tooltip = reason.clone();
-                        let all_user_only = !card.entries.is_empty()
-                            && card.user_only_keys.len() == card.entries.len();
-                        let badge = div()
-                            .id(SharedString::from(format!("hooks-agent-badge-{ix}")))
-                            .test_support()
-                            .when_some(tooltip, |badge, reason| {
-                                badge.tooltip(move |window, cx| {
-                                    Tooltip::new(SharedString::from(reason.clone()))
-                                        .build(window, cx)
-                                })
-                            })
-                            .child(if all_user_only {
-                                widgets::user_badge(cx)
-                            } else {
-                                widgets::pill(cx, variant, text).into_any_element()
-                            })
-                            .into_any_element();
+                        let badge = if unsupported {
+                            div()
+                                .id(SharedString::from(format!("hooks-agent-badge-{ix}")))
+                                .test_support()
+                                .child(widgets::pill(cx, PillVariant::Gray, "不支持"))
+                                .into_any_element()
+                        } else {
+                            div().into_any_element()
+                        };
                         let on_select = cx.listener(move |page, _, window, cx| {
                             page.select_agent(Some(name.to_string()), window, cx);
                         });
                         div()
                             .id(SharedString::from(format!("hooks-agent-row-{ix}")))
                             .test_support()
+                            .when(unsupported, |row| row.opacity(0.65))
                             .child(widgets::entry_card(
                                 cx,
                                 widgets::EntryCard {
@@ -737,10 +707,12 @@ impl HooksPage {
 
     fn render_head(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let border = cx.theme().border;
+        let unsupported = selected_card(&self.state).is_some_and(|card| card.entries.is_empty());
         let entry_empty = selected_card(&self.state).is_none_or(|card| card.entries.is_empty());
-        let status = resolve_hook(&self.state).map(|entry| {
-            let badge = status_badge_for_entry(cx, &self.state, entry);
-            h_flex().child(badge).into_any_element()
+        let status = unsupported.then(|| {
+            h_flex()
+                .child(widgets::pill(cx, PillVariant::Gray, "不支持"))
+                .into_any_element()
         });
         let select = div().w(px(300.)).child(
             Select::new(&self.hook_select)
@@ -906,55 +878,24 @@ fn detail_column(
     card: &AgentHooksCard,
     entry: &forge_agents::HookEntryView,
 ) -> AnyElement {
-    let unavailable = card.unavailable_reason.is_some();
-    let user_only = card.user_only_keys.contains(&hook_key(entry));
-    let amber = unavailable || (!user_only && entry.installed.is_err());
-    let reason = card
-        .unavailable_reason
-        .clone()
-        .or_else(|| entry.installed.as_ref().err().cloned());
     let body = v_flex()
         .child(widgets::kv_row(
             cx,
             "事件",
-            kv_value(cx, entry.event_name, amber),
+            kv_value(cx, entry.event_name, false),
         ))
         .child(widgets::kv_row(
             cx,
             "匹配器",
-            kv_value(cx, &matcher_text(entry.matcher), amber),
+            kv_value(cx, &matcher_text(entry.matcher), false),
         ))
         .children((!entry.command.is_empty()).then(|| {
-            widgets::command_row(cx, "执行命令", "hooks-copy-command", &entry.command, amber)
+            widgets::command_row(cx, "执行命令", "hooks-copy-command", &entry.command, false)
         }))
         .child(widgets::kv_row(
             cx,
             "落点",
             mono_value(cx, &card.hooks_file),
-        ))
-        .child(widgets::kv_row(
-            cx,
-            "状态",
-            h_flex()
-                .items_center()
-                .gap_2()
-                .flex_wrap()
-                .child(if user_only {
-                    widgets::user_badge(cx)
-                } else {
-                    let (variant, pill_text) = hook_status_pill(&entry.installed, unavailable);
-                    widgets::pill(cx, variant, pill_text).into_any_element()
-                })
-                .when_some(reason, |row, reason| {
-                    row.child(
-                        div()
-                            .min_w_0()
-                            .text_size(px(11.5))
-                            .text_color(cx.theme().muted_foreground)
-                            .child(reason),
-                    )
-                })
-                .into_any_element(),
         ));
     widgets::section_block(cx, "hook 详情", div().into_any_element(), body).into_any_element()
 }
@@ -1710,5 +1651,76 @@ mod tests {
         assert_eq!(merged[0].installed, Ok(false));
         assert_eq!(merged[1].event_name, "Stop");
         assert_eq!(merged[1].installed, Ok(true));
+    }
+
+    #[gpui_kit::test]
+    fn render_hides_install_badges_and_marks_unsupported_only(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::apply_studio_theme(cx);
+        });
+        let supported = card(
+            "Claude Code",
+            vec![entry_view(
+                HookEntry::PreToolUse,
+                "PreToolUse",
+                None,
+                Ok(true),
+            )],
+        );
+        let unsupported = card("Antigravity", Vec::new());
+        let state = HooksState::initial(vec![supported, unsupported]);
+        let window = cx.add_window(|window, cx| {
+            let hook_select = cx.new(|cx| {
+                SelectState::new(
+                    hook_select_items(&state),
+                    resolved_option_index(&state),
+                    window,
+                    cx,
+                )
+                .searchable(true)
+            });
+            let select_events = cx.subscribe_in(&hook_select, window, HooksPage::on_hook_confirmed);
+            HooksPage {
+                state,
+                hook_views: Some((Vec::new(), None)),
+                exe_located: ExeLocatedCache { located: true },
+                hook_select,
+                panel_ctl: widgets::FloatingPanelCtl::default(),
+                panel_drag: None,
+                panel_moved: 0.0,
+                project_root: None,
+                _select_events: select_events,
+            }
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window
+                    .try_find(gpui_kit::ElementId::from("hooks-agent-badge-0"))
+                    .is_none(),
+                "支持 hook 的 Agent 不渲染安装状态徽标"
+            );
+            assert!(
+                window
+                    .try_find(gpui_kit::ElementId::from("tag-已安装"))
+                    .is_none(),
+                "Hooks 页不渲染已安装徽标"
+            );
+            assert!(
+                window
+                    .try_find(gpui_kit::ElementId::from("hooks-agent-badge-1"))
+                    .is_some(),
+                "不支持 hook 的 Agent 应渲染不支持徽标"
+            );
+            assert!(
+                window
+                    .try_find(gpui_kit::ElementId::from("tag-不支持"))
+                    .is_some(),
+                "不支持 hook 的 Agent 应标「不支持」"
+            );
+        })
+        .expect("渲染 HooksPage");
     }
 }
