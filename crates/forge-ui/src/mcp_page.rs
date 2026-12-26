@@ -1083,29 +1083,31 @@ mod tests {
             window.render_frame(cx);
             assert!(
                 window
-                    .try_find(gpui_kit::ElementId::from("mcp-user-card"))
-                    .is_some(),
+                    .find(gpui_kit::ElementId::from("mcp-user-card"))
+                    .visible(),
                 "应平铺用户级卡片"
             );
             assert!(
                 window
-                    .try_find(gpui_kit::ElementId::from("mcp-project-card"))
-                    .is_some(),
+                    .find(gpui_kit::ElementId::from("mcp-project-card"))
+                    .visible(),
                 "应平铺项目级卡片"
             );
             assert!(
                 window
                     .within(gpui_kit::ElementId::from("mcp-user-card"))
                     .try_find(gpui_kit::ElementId::from("tag-已登记"))
-                    .is_some(),
-                "用户级卡片应展示只读状态胶囊「已登记」"
+                    .expect("用户级卡片应展示只读状态胶囊「已登记」")
+                    .visible(),
+                "用户级卡片只读状态胶囊「已登记」应可见"
             );
             assert!(
                 window
                     .within(gpui_kit::ElementId::from("mcp-project-card"))
                     .try_find(gpui_kit::ElementId::from("tag-未登记"))
-                    .is_some(),
-                "项目级卡片应展示只读状态胶囊「未登记」"
+                    .expect("项目级卡片应展示只读状态胶囊「未登记」")
+                    .visible(),
+                "项目级卡片只读状态胶囊「未登记」应可见"
             );
         })
         .expect("渲染 McpPage");

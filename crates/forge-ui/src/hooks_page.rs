@@ -1710,14 +1710,14 @@ mod tests {
             );
             assert!(
                 window
-                    .try_find(gpui_kit::ElementId::from("hooks-agent-badge-1"))
-                    .is_some(),
+                    .find(gpui_kit::ElementId::from("hooks-agent-badge-1"))
+                    .visible(),
                 "不支持 hook 的 Agent 应渲染不支持徽标"
             );
             assert!(
                 window
-                    .try_find(gpui_kit::ElementId::from("tag-不支持"))
-                    .is_some(),
+                    .find(gpui_kit::ElementId::from("tag-不支持"))
+                    .visible(),
                 "不支持 hook 的 Agent 应标「不支持」"
             );
         })

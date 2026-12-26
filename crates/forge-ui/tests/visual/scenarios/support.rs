@@ -382,27 +382,6 @@ pub(super) fn scroll_list(list_id: &'static str) -> Step {
     }
 }
 
-/// 重试式点击：点击后读真实效果条件，未生效则再点（走查注入点击偶发落在
-/// 重渲染间隙不生效，重试至效果出现或 5 次上限判红）。
-pub(super) fn click_until(
-    describe: &'static str,
-    element_id: &'static str,
-    effect: impl Fn(&Studio, &App) -> bool + 'static,
-) -> Step {
-    Step::Act {
-        describe,
-        action: Box::new(move |studio, window, cx| {
-            for _ in 0..5 {
-                crate::harness::click(window, &Anchor::By(ElementId::from(element_id)), cx);
-                if effect(studio.read(cx), cx) {
-                    return;
-                }
-            }
-            panic!("{describe}: 点击 {element_id} 5 次后效果仍未出现");
-        }),
-    }
-}
-
 pub(super) fn expect_list_bounded(list_id: &'static str, viewport_height: Pixels) -> Step {
     Step::Act {
         describe: "列表容器高度被视口约束（溢出可滚动）",
@@ -996,34 +975,6 @@ pub(super) fn expect_toasts_disjoint(describe: &'static str) -> Step {
                 assert!(
                     overlap_x <= px(0.) || overlap_y <= px(0.),
                     "{describe}: 第 {ix} 条与相邻 toast bounds 相交（{a:?} 与 {b:?}）"
-                );
-            }
-        }
-    }))
-}
-
-/// toast 不得压住指定页面动作元素（如详情头 编辑/安装到 Agent/删除 按钮）：
-/// 逐元素取可见 bounds，与任一在场 toast bounds 相交即红。
-pub(super) fn expect_toasts_avoid_elements(
-    describe: &'static str,
-    element_ids: Vec<&'static str>,
-) -> Step {
-    Step::ExpectState(Box::new(move |_: &Studio, window: &Window, _: &App| {
-        let toasts = visible_toasts(window);
-        for element_id in &element_ids {
-            let Some(target) = find_last(window, element_id) else {
-                panic!("{describe}: 页面动作元素 {element_id} 应在场");
-            };
-            for (ix, toast) in toasts.iter().enumerate() {
-                let overlap_x = (target.origin.x + target.size.width)
-                    .min(toast.origin.x + toast.size.width)
-                    - target.origin.x.max(toast.origin.x);
-                let overlap_y = (target.origin.y + target.size.height)
-                    .min(toast.origin.y + toast.size.height)
-                    - target.origin.y.max(toast.origin.y);
-                assert!(
-                    overlap_x <= px(0.) || overlap_y <= px(0.),
-                    "{describe}: toast 第 {ix} 条压住页面动作元素 {element_id}（{toast:?} 与 {target:?}）"
                 );
             }
         }
