@@ -42,6 +42,7 @@ pub struct BugRowView<'a> {
     pub on_click: Option<BugRowAction>,
     pub on_predecessor_click: Option<BugRowAction>,
     pub on_commit_click: Option<BugRowAction>,
+    pub on_status_click: Option<BugRowAction>,
 }
 
 impl std::fmt::Debug for BugRowView<'_> {
@@ -81,6 +82,7 @@ pub fn bug_row(cx: &App, view: BugRowView<'_>) -> AnyElement {
         on_click,
         on_predecessor_click,
         on_commit_click,
+        on_status_click,
     } = view;
 
     let mut row = h_flex()
@@ -147,7 +149,15 @@ pub fn bug_row(cx: &App, view: BugRowView<'_>) -> AnyElement {
         .child(first_line)
         .child(second_line);
 
-    let trailing = trailing_pills(cx, status, error_type, error_type_id, status_id);
+    let trailing = trailing_pills(
+        cx,
+        &row_id,
+        status,
+        error_type,
+        error_type_id,
+        status_id,
+        on_status_click,
+    );
 
     row.child(left).child(trailing).into_any_element()
 }
@@ -345,10 +355,12 @@ fn meta_sep() -> AnyElement {
 
 fn trailing_pills(
     cx: &App,
+    row_id: &SharedString,
     status: &str,
     error_type: Option<&str>,
     error_type_id: Option<SharedString>,
     status_id: Option<SharedString>,
+    on_status_click: Option<BugRowAction>,
 ) -> AnyElement {
     let theme = cx.theme();
     let mut trailing = h_flex().flex_shrink_0().items_center().gap(px(6.));
@@ -373,15 +385,43 @@ fn trailing_pills(
     }
 
     let displayed = bug_status_pill(status);
-    let status_el = match status_id {
-        Some(id) => div()
-            .id(ElementId::Name(id))
-            .test_support()
-            .test_text(SharedString::from(displayed.label))
-            .flex_shrink_0()
-            .child(pill(cx, displayed.variant, displayed.label))
-            .into_any_element(),
-        None => pill(cx, displayed.variant, displayed.label),
+    let status_el = match (status == "open", on_status_click) {
+        (true, Some(on_click)) => {
+            let label = format!("{} ▾", displayed.label);
+            let pill_inner = pill(cx, displayed.variant, label);
+            let pill_node = match status_id {
+                Some(id) => div()
+                    .id(ElementId::Name(id))
+                    .test_support()
+                    .test_text(SharedString::from(displayed.label))
+                    .child(pill_inner)
+                    .into_any_element(),
+                None => pill_inner,
+            };
+            let btn = Button::new(SharedString::from(format!("{row_id}-status-btn")))
+                .xsmall()
+                .ghost()
+                .child(pill_node)
+                .on_click(move |_, window, cx| on_click(window, cx));
+            div()
+                .id(ElementId::Name(SharedString::from(format!(
+                    "{row_id}-status-slot"
+                ))))
+                .flex_shrink_0()
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(btn)
+                .into_any_element()
+        }
+        _ => match status_id {
+            Some(id) => div()
+                .id(ElementId::Name(id))
+                .test_support()
+                .test_text(SharedString::from(displayed.label))
+                .flex_shrink_0()
+                .child(pill(cx, displayed.variant, displayed.label))
+                .into_any_element(),
+            None => pill(cx, displayed.variant, displayed.label),
+        },
     };
     trailing.child(status_el).into_any_element()
 }
@@ -445,6 +485,7 @@ mod tests {
                     on_commit_click: Some(Box::new(move |_, _| {
                         commit.set(commit.get() + 1);
                     })),
+                    on_status_click: None,
                 },
             )
         }

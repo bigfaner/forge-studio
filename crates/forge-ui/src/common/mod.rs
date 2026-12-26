@@ -2,6 +2,7 @@ pub mod bug_read;
 pub mod charts;
 pub mod commit_cache;
 pub mod crumbs;
+pub mod dialog_stack;
 pub mod dialogs;
 pub mod graph;
 pub mod highlight;

@@ -929,6 +929,91 @@ impl MilestonePage {
         }
     }
 
+    fn open_bug_transition_dialog(
+        &self,
+        bug_id: &str,
+        summary: &str,
+        current_status: forge_project::BugStatus,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let faces = Arc::clone(&self.faces);
+        let project_key = self.project_key.clone();
+        let bug_id = bug_id.to_owned();
+        let page = cx.entity().downgrade();
+        let data = crate::common::dialogs::BugTransitionDialogData {
+            summary: SharedString::from(summary.to_owned()),
+            current_status,
+            on_confirm: Rc::new(move |choice, window, cx| {
+                crate::common::dialog_stack::clear_in(cx);
+                window.close_dialog(cx);
+                let faces = Arc::clone(&faces);
+                let project_key = project_key.clone();
+                let bug_id = bug_id.clone();
+                let page = page.clone();
+                let outcome = match choice {
+                    crate::common::dialogs::BugTransitionChoice::Fixed {
+                        commit_hash,
+                        fix_approach,
+                    } => crate::studio_read::BugTransitionOutcome::Fixed {
+                        commit_hash,
+                        fix_approach,
+                    },
+                    crate::common::dialogs::BugTransitionChoice::Unresolved { reason } => {
+                        crate::studio_read::BugTransitionOutcome::Unresolved { reason }
+                    }
+                    crate::common::dialogs::BugTransitionChoice::Closed {
+                        kind,
+                        reason,
+                        duplicate_of,
+                    } => crate::studio_read::BugTransitionOutcome::Closed {
+                        kind,
+                        reason,
+                        duplicate_of,
+                    },
+                };
+                let task_bug_id = bug_id.clone();
+                let task = cx.background_spawn(async move {
+                    faces.resolve_bug_status(&project_key, &task_bug_id, outcome)
+                });
+                window
+                    .spawn(cx, async move |cx| {
+                        let result = task.await;
+                        let _ = page.update_in(cx, |page: &mut MilestonePage, window, cx| {
+                            page.settle_bug_transition(result, &bug_id, window, cx);
+                        });
+                    })
+                    .detach();
+            }),
+        };
+        let state = crate::common::dialogs::BugTransitionDialogState::new(data, window, cx);
+        window.open_dialog(cx, move |_, window, cx| {
+            crate::common::dialogs::bug_transition_dialog(&state, window, cx)
+        });
+    }
+
+    fn settle_bug_transition(
+        &mut self,
+        result: Result<(), crate::studio_read::WriteFailure>,
+        bug_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(()) => {
+                window.push_notification(Notification::success("已更新 Bug 状态"), cx);
+                cx.emit(ShellStatus::Pending);
+                self.bug_cache.invalidate(&bug_id.to_owned());
+                self.bug_detail = None;
+                self.reload(cx);
+            }
+            Err(failure) => {
+                window
+                    .push_notification(Notification::error(format!("Bug 流转失败：{failure}")), cx);
+            }
+        }
+    }
+
     fn request_commit_detail(
         &mut self,
         commit_hash: &str,
@@ -1114,6 +1199,8 @@ fn bug_row(
             }) as Box<dyn Fn(&mut Window, &mut App) + 'static>
         });
 
+    let on_status_click = bug_status_click(page, &bug.id, &bug.summary, &bug.bug_status);
+
     widgets::bug_row(
         cx,
         widgets::BugRowView {
@@ -1135,8 +1222,36 @@ fn bug_row(
             on_click: Some(on_click),
             on_predecessor_click,
             on_commit_click,
+            on_status_click,
         },
     )
+}
+
+fn bug_status_click(
+    page: &WeakEntity<MilestonePage>,
+    bug_id: &str,
+    summary: &str,
+    bug_status: &str,
+) -> Option<widgets::BugRowAction> {
+    (bug_status == "open").then(|| {
+        let bug_id = bug_id.to_owned();
+        let summary = summary.to_owned();
+        let page_status = page.clone();
+        Box::new(move |window: &mut Window, cx: &mut App| {
+            crate::common::dialog_stack::clear_in(cx);
+            page_status
+                .update(cx, |page: &mut MilestonePage, cx| {
+                    page.open_bug_transition_dialog(
+                        &bug_id,
+                        &summary,
+                        forge_project::BugStatus::Open,
+                        window,
+                        cx,
+                    );
+                })
+                .ok();
+        }) as widgets::BugRowAction
+    })
 }
 
 fn bug_dialog(page: &WeakEntity<MilestonePage>, window: &mut Window, cx: &mut App) -> Dialog {
@@ -1160,12 +1275,54 @@ fn bug_dialog(page: &WeakEntity<MilestonePage>, window: &mut Window, cx: &mut Ap
         predecessor_link,
         Some(commit_open_link(page)),
     );
-    detail_dialog(&data, window, cx)
+    let status_action = (detail.card.row.bug_status == forge_project::BugStatus::Open).then(|| {
+        let page_status = page.clone();
+        let bug_id = detail.card.row.id.clone();
+        let summary = detail.card.row.summary.clone();
+        Rc::new(move |window: &mut Window, cx: &mut App| {
+            if window.has_active_dialog(cx) {
+                window.close_dialog(cx);
+            }
+            let reopen_page = page_status.clone();
+            crate::common::dialog_stack::push_frame(cx, move |window, cx| {
+                let reopen_page = reopen_page.clone();
+                window.open_dialog(cx, move |_, window, cx| {
+                    bug_dialog(&reopen_page, window, cx)
+                });
+            });
+            let _ = page_status.update(cx, |page: &mut MilestonePage, cx| {
+                page.open_bug_transition_dialog(
+                    &bug_id,
+                    &summary,
+                    forge_project::BugStatus::Open,
+                    window,
+                    cx,
+                );
+            });
+        }) as Rc<dyn Fn(&mut Window, &mut App) + 'static>
+    });
+    crate::common::dialogs::detail_dialog_with_status_action(
+        &data,
+        status_action.as_ref(),
+        window,
+        cx,
+    )
+    .on_close(|_, _, cx| crate::common::dialog_stack::clear_if_not_popping(cx))
 }
 
 fn commit_open_link(page: &WeakEntity<MilestonePage>) -> DetailLinkAction {
     let page = page.clone();
     Rc::new(move |window: &mut Window, cx: &mut App| {
+        if window.has_active_dialog(cx) {
+            window.close_dialog(cx);
+        }
+        let reopen_page = page.clone();
+        crate::common::dialog_stack::push_frame(cx, move |window, cx| {
+            let reopen_page = reopen_page.clone();
+            window.open_dialog(cx, move |_, window, cx| {
+                bug_dialog(&reopen_page, window, cx)
+            });
+        });
         let _ = page.update(cx, |page, cx| {
             let hash = page
                 .bug_detail

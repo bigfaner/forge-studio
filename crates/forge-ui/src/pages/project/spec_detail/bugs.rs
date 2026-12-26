@@ -18,6 +18,94 @@ impl SpecDetailPage {
             cx.notify();
         }
     }
+
+    pub(super) fn open_bug_transition_dialog(
+        &self,
+        bug_id: &str,
+        summary: &str,
+        current_status: forge_project::BugStatus,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let write = self.write.clone();
+        let project_key = self.project_key.clone();
+        let bug_id = bug_id.to_owned();
+        let page = cx.entity().downgrade();
+        let data = crate::common::dialogs::BugTransitionDialogData {
+            summary: SharedString::from(summary.to_owned()),
+            current_status,
+            on_confirm: Rc::new(move |choice, window, cx| {
+                crate::common::dialog_stack::clear_in(cx);
+                window.close_dialog(cx);
+                let Some(write) = write.as_ref() else {
+                    return;
+                };
+                let write = Arc::clone(write);
+                let project_key = project_key.clone();
+                let bug_id = bug_id.clone();
+                let page = page.clone();
+                let outcome = match choice {
+                    crate::common::dialogs::BugTransitionChoice::Fixed {
+                        commit_hash,
+                        fix_approach,
+                    } => crate::studio_read::BugTransitionOutcome::Fixed {
+                        commit_hash,
+                        fix_approach,
+                    },
+                    crate::common::dialogs::BugTransitionChoice::Unresolved { reason } => {
+                        crate::studio_read::BugTransitionOutcome::Unresolved { reason }
+                    }
+                    crate::common::dialogs::BugTransitionChoice::Closed {
+                        kind,
+                        reason,
+                        duplicate_of,
+                    } => crate::studio_read::BugTransitionOutcome::Closed {
+                        kind,
+                        reason,
+                        duplicate_of,
+                    },
+                };
+                let task_bug_id = bug_id.clone();
+                let task = cx.background_spawn(async move {
+                    write.resolve_bug(&project_key, &task_bug_id, outcome)
+                });
+                window
+                    .spawn(cx, async move |cx| {
+                        let result = task.await;
+                        let _ = page.update_in(cx, |page: &mut SpecDetailPage, window, cx| {
+                            page.settle_bug_transition(result, &bug_id, window, cx);
+                        });
+                    })
+                    .detach();
+            }),
+        };
+        let state = crate::common::dialogs::BugTransitionDialogState::new(data, window, cx);
+        window.open_dialog(cx, move |_, window, cx| {
+            crate::common::dialogs::bug_transition_dialog(&state, window, cx)
+        });
+    }
+
+    fn settle_bug_transition(
+        &mut self,
+        result: Result<(), WriteFailure>,
+        bug_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(()) => {
+                window.push_notification(Notification::success("已更新 Bug 状态"), cx);
+                cx.emit(ShellStatus::Pending);
+                self.bug_cache.invalidate(&bug_id.to_owned());
+                self.bug_detail = None;
+                self.reload(cx);
+            }
+            Err(failure) => {
+                window
+                    .push_notification(Notification::error(format!("Bug 流转失败：{failure}")), cx);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -136,6 +224,8 @@ fn bug_row(
             }) as Box<dyn Fn(&mut Window, &mut App) + 'static>
         });
 
+    let on_status_click = bug_status_click(page, bug);
+
     widgets::bug_row(
         cx,
         widgets::BugRowView {
@@ -157,8 +247,34 @@ fn bug_row(
             on_click: Some(on_click),
             on_predecessor_click,
             on_commit_click,
+            on_status_click,
         },
     )
+}
+
+fn bug_status_click(
+    page: &WeakEntity<SpecDetailPage>,
+    bug: &BugCard,
+) -> Option<widgets::BugRowAction> {
+    (bug.bug_status == "open").then(|| {
+        let bug_id = bug.id.clone();
+        let summary = bug.summary.clone();
+        let page_status = page.clone();
+        Box::new(move |window: &mut Window, cx: &mut App| {
+            crate::common::dialog_stack::clear_in(cx);
+            page_status
+                .update(cx, |page: &mut SpecDetailPage, cx| {
+                    page.open_bug_transition_dialog(
+                        &bug_id,
+                        &summary,
+                        forge_project::BugStatus::Open,
+                        window,
+                        cx,
+                    );
+                })
+                .ok();
+        }) as widgets::BugRowAction
+    })
 }
 
 #[must_use]
@@ -192,13 +308,55 @@ pub(super) fn bug_dialog(
         predecessor_link,
         Some(commit_open_link(page)),
     );
-    detail_dialog(&data, window, cx)
+    let status_action = (detail.card.row.bug_status == forge_project::BugStatus::Open).then(|| {
+        let page_status = page.clone();
+        let bug_id = detail.card.row.id.clone();
+        let summary = detail.card.row.summary.clone();
+        Rc::new(move |window: &mut Window, cx: &mut App| {
+            if window.has_active_dialog(cx) {
+                window.close_dialog(cx);
+            }
+            let reopen_page = page_status.clone();
+            crate::common::dialog_stack::push_frame(cx, move |window, cx| {
+                let reopen_page = reopen_page.clone();
+                window.open_dialog(cx, move |_, window, cx| {
+                    bug_dialog(&reopen_page, window, cx)
+                });
+            });
+            let _ = page_status.update(cx, |page: &mut SpecDetailPage, cx| {
+                page.open_bug_transition_dialog(
+                    &bug_id,
+                    &summary,
+                    forge_project::BugStatus::Open,
+                    window,
+                    cx,
+                );
+            });
+        }) as Rc<dyn Fn(&mut Window, &mut App) + 'static>
+    });
+    crate::common::dialogs::detail_dialog_with_status_action(
+        &data,
+        status_action.as_ref(),
+        window,
+        cx,
+    )
+    .on_close(|_, _, cx| crate::common::dialog_stack::clear_if_not_popping(cx))
 }
 
 /// 「提交哈希」pill 跳缝：上抛打开提交详情请求并开提交详情弹窗。
 fn commit_open_link(page: &WeakEntity<SpecDetailPage>) -> DetailLinkAction {
     let page = page.clone();
     Rc::new(move |window: &mut Window, cx: &mut App| {
+        if window.has_active_dialog(cx) {
+            window.close_dialog(cx);
+        }
+        let reopen_page = page.clone();
+        crate::common::dialog_stack::push_frame(cx, move |window, cx| {
+            let reopen_page = reopen_page.clone();
+            window.open_dialog(cx, move |_, window, cx| {
+                bug_dialog(&reopen_page, window, cx)
+            });
+        });
         let _ = page.update(cx, |page, cx| {
             let hash = page
                 .bug_detail

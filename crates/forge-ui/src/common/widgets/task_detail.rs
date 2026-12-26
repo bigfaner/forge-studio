@@ -609,6 +609,7 @@ pub fn task_dialog(card: &TaskDetailCard, links: &TaskDialogLinks, cx: &mut App)
         .items_center()
         .gap(px(10.))
         .pr(px(crate::common::dialogs::HEAD_CLOSE_RESERVE))
+        .children(crate::common::dialog_stack::back_button(cx))
         .child(
             div()
                 .id("task-dlg-title")

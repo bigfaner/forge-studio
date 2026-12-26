@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::common::widgets::PillVariant;
 use forge_infra::ports::CommandRunner;
-use forge_project::{BugRow, BugStatus, CommitDetail, CommitReadError, read_commit};
+use forge_project::{BugRow, BugStatus, CloseKind, CommitDetail, CommitReadError, read_commit};
 
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::base::text::{TextView, TextViewState};
@@ -19,7 +19,7 @@ use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::description_list::{DescriptionItem, DescriptionList, DescriptionText};
 use gpui_kit::component::dialog::{Dialog, DialogFooter};
 use gpui_kit::component::diff::{Diff, DiffFile, DiffMode, DiffParseOptions, DiffState};
-use gpui_kit::component::input::{Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::radio::Radio;
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -686,6 +686,7 @@ pub fn doc_sequence_dialog(
 
     let header = dialog_header_row()
         .gap(px(10.))
+        .children(crate::common::dialog_stack::back_button(cx))
         .child(
             div()
                 .min_w_0()
@@ -1145,7 +1146,13 @@ pub struct DetailDialogData {
     pub sections: Vec<(SharedString, SharedString)>,
 }
 
-fn detail_title_row(data: &DetailDialogData, cx: &App) -> AnyElement {
+pub type DetailStatusAction = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
+
+fn detail_title_row(
+    data: &DetailDialogData,
+    status_action: Option<&DetailStatusAction>,
+    cx: &App,
+) -> AnyElement {
     let title = div()
         .id("detail-title")
         .test_support()
@@ -1162,6 +1169,7 @@ fn detail_title_row(data: &DetailDialogData, cx: &App) -> AnyElement {
         .items_center()
         .gap(px(8.))
         .pr(px(HEAD_CLOSE_RESERVE))
+        .children(crate::common::dialog_stack::back_button(cx))
         .child(title)
         .when(data.headline.is_none(), |row| {
             row.children(data.copy_value.clone().map(|text| {
@@ -1173,15 +1181,36 @@ fn detail_title_row(data: &DetailDialogData, cx: &App) -> AnyElement {
             }))
         })
         .children(data.status.as_ref().map(|(variant, label)| {
-            div()
-                .id("detail-status")
-                .test_support()
-                .flex_shrink_0()
-                .child(
-                    crate::common::widgets::pill_preset(*variant)
-                        .tag()
-                        .child(label.clone()),
-                )
+            match status_action.cloned() {
+                Some(on_click) => Button::new("detail-status-btn")
+                    .xsmall()
+                    .ghost()
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .id("detail-status")
+                            .test_support()
+                            .test_text(label.clone())
+                            .child(
+                                crate::common::widgets::pill_preset(*variant)
+                                    .tag()
+                                    .child(SharedString::from(format!("{label} ▾"))),
+                            ),
+                    )
+                    .on_click(move |_, window, cx| on_click(window, cx))
+                    .into_any_element(),
+                None => div()
+                    .id("detail-status")
+                    .test_support()
+                    .test_text(label.clone())
+                    .flex_shrink_0()
+                    .child(
+                        crate::common::widgets::pill_preset(*variant)
+                            .tag()
+                            .child(label.clone()),
+                    )
+                    .into_any_element(),
+            }
         }))
         .children(data.badge.clone().map(|badge| {
             div()
@@ -1231,6 +1260,15 @@ fn detail_headline_row(
 }
 
 pub fn detail_dialog(data: &DetailDialogData, window: &mut Window, cx: &mut App) -> Dialog {
+    detail_dialog_with_status_action(data, None, window, cx)
+}
+
+pub fn detail_dialog_with_status_action(
+    data: &DetailDialogData,
+    status_action: Option<&DetailStatusAction>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Dialog {
     let stacked = data.kind == DetailDialogKind::Stacked;
     let width = px(if stacked {
         crate::common::widgets::dialog::DIALOG_WIDTH_STACKED
@@ -1238,7 +1276,7 @@ pub fn detail_dialog(data: &DetailDialogData, window: &mut Window, cx: &mut App)
         crate::common::widgets::dialog::DIALOG_WIDTH_WIDE
     });
     let max_w = crate::common::widgets::dialog::dialog_max_width(window.viewport_size().width);
-    let title_row = detail_title_row(data, cx);
+    let title_row = detail_title_row(data, status_action, cx);
 
     let rows = data
         .rows
@@ -1819,6 +1857,7 @@ pub fn transition_dialog(
 
     let header = dialog_header_row()
         .gap(px(10.))
+        .children(crate::common::dialog_stack::back_button(cx))
         .child(
             div()
                 .id("tr-title")
@@ -1857,12 +1896,13 @@ pub fn transition_dialog(
             .footer(
                 DialogFooter::new()
                     .gap_2()
-                    .child(
-                        Button::new("tr-cancel")
-                            .small()
-                            .label("取消")
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
+                    .child(Button::new("tr-cancel").small().label("取消").on_click(
+                        |_, window, cx| {
+                            if !crate::common::dialog_stack::try_pop(window, cx) {
+                                window.close_dialog(cx);
+                            }
+                        },
+                    ))
                     .child(
                         Button::new("tr-confirm")
                             .small()
@@ -2266,6 +2306,9 @@ impl CommitDialogHost {
         if let Some(state) = self.state.as_ref()
             && (!self.dialog_open.get() || !window.has_active_dialog(cx))
         {
+            if window.has_active_dialog(cx) {
+                window.close_dialog(cx);
+            }
             open_commit_dialog(state, &self.dialog_open, window, cx);
         }
     }
@@ -2282,7 +2325,10 @@ fn open_commit_dialog(
     let flag = Rc::clone(dialog_open);
     window.open_dialog(cx, move |_, window, cx| {
         let flag = Rc::clone(&flag);
-        commit_detail_dialog(&state, window, cx).on_close(move |_, _, _| flag.set(false))
+        commit_detail_dialog(&state, window, cx).on_close(move |_, _, cx| {
+            flag.set(false);
+            crate::common::dialog_stack::clear_if_not_popping(cx);
+        })
     });
 }
 
@@ -2327,20 +2373,23 @@ pub fn commit_detail_dialog(
     let viewport = window.viewport_size();
 
     let title_text = SharedString::from(title.clone());
-    let header = dialog_header_row().child(
-        div()
-            .id("cd-title")
-            .test_support()
-            .min_w_0()
-            .text_ellipsis()
-            .whitespace_nowrap()
-            .text_size(px(13.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme.foreground)
-            .aria_label(title_text.clone())
-            .tooltip(move |window, cx| Tooltip::new(title_text.clone()).build(window, cx))
-            .child(title.clone()),
-    );
+    let header = dialog_header_row()
+        .gap(px(8.))
+        .children(crate::common::dialog_stack::back_button(cx))
+        .child(
+            div()
+                .id("cd-title")
+                .test_support()
+                .min_w_0()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.foreground)
+                .aria_label(title_text.clone())
+                .tooltip(move |window, cx| Tooltip::new(title_text.clone()).build(window, cx))
+                .child(title.clone()),
+        );
 
     let meta_block = v_flex()
         .w_full()
@@ -2548,6 +2597,379 @@ fn meta_kv(id: &'static str, label: &'static str, value: String, muted: Hsla, tx
                 .aria_label(value_text)
                 .child(SharedString::from(value)),
         )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BugTransitionChoice {
+    Fixed {
+        commit_hash: String,
+        fix_approach: String,
+    },
+    Unresolved {
+        reason: String,
+    },
+    Closed {
+        kind: CloseKind,
+        reason: String,
+        duplicate_of: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BugOutcomeTab {
+    Fixed,
+    Unresolved,
+    Closed,
+}
+
+impl BugOutcomeTab {
+    const ALL: [Self; 3] = [Self::Fixed, Self::Unresolved, Self::Closed];
+
+    const fn id(self) -> &'static str {
+        match self {
+            Self::Fixed => "bug-tr-opt-fixed",
+            Self::Unresolved => "bug-tr-opt-unresolved",
+            Self::Closed => "bug-tr-opt-closed",
+        }
+    }
+
+    const fn status_key(self) -> &'static str {
+        match self {
+            Self::Fixed => "fixed",
+            Self::Unresolved => "unresolved",
+            Self::Closed => "closed",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        crate::common::labels::bug_status_pill(self.status_key()).label
+    }
+
+    fn variant(self) -> PillVariant {
+        crate::common::labels::bug_status_pill(self.status_key()).variant
+    }
+}
+
+pub struct BugTransitionDialogData {
+    pub summary: SharedString,
+    pub current_status: BugStatus,
+    #[expect(
+        clippy::type_complexity,
+        reason = "回调签名随 gpui 事件管线而定，包装类型反而加间接层"
+    )]
+    pub on_confirm: Rc<dyn Fn(BugTransitionChoice, &mut Window, &mut App) + 'static>,
+}
+
+impl std::fmt::Debug for BugTransitionDialogData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BugTransitionDialogData")
+            .field("summary", &self.summary)
+            .field("current_status", &self.current_status)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug)]
+pub struct BugTransitionDialogState {
+    data: BugTransitionDialogData,
+    selected: BugOutcomeTab,
+    close_kind: CloseKind,
+    commit_input: Entity<InputState>,
+    fix_approach: Entity<TextareaState>,
+    unresolved_reason: Entity<TextareaState>,
+    close_reason: Entity<TextareaState>,
+    duplicate_of: Entity<InputState>,
+}
+
+impl BugTransitionDialogState {
+    #[must_use]
+    pub fn new(data: BugTransitionDialogData, window: &mut Window, cx: &mut App) -> Entity<Self> {
+        let commit_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("输入提交哈希（≥ 7 位短哈希或完整 SHA）")
+        });
+        let fix_approach = cx.new(|cx| TextareaState::new(window, cx).placeholder("说明修复方案…"));
+        let unresolved_reason =
+            cx.new(|cx| TextareaState::new(window, cx).placeholder("说明无法复现原因…"));
+        let close_reason = cx.new(|cx| TextareaState::new(window, cx).placeholder("说明关闭原因…"));
+        let duplicate_of =
+            cx.new(|cx| InputState::new(window, cx).placeholder("重复 Bug ID（可选）"));
+        cx.new(|_| Self {
+            data,
+            selected: BugOutcomeTab::Fixed,
+            close_kind: CloseKind::WontFix,
+            commit_input,
+            fix_approach,
+            unresolved_reason,
+            close_reason,
+            duplicate_of,
+        })
+    }
+
+    pub fn select(&mut self, tab: BugOutcomeTab, cx: &mut Context<Self>) {
+        self.selected = tab;
+        cx.notify();
+    }
+
+    pub fn select_close_kind(&mut self, kind: CloseKind, cx: &mut Context<Self>) {
+        self.close_kind = kind;
+        cx.notify();
+    }
+
+    #[must_use]
+    pub fn selected(&self) -> BugOutcomeTab {
+        self.selected
+    }
+
+    #[must_use]
+    pub fn can_confirm(&self, cx: &App) -> bool {
+        match self.selected {
+            BugOutcomeTab::Fixed => {
+                let hash = self.commit_input.read(cx).value();
+                let hash = hash.trim();
+                let approach = self.fix_approach.read(cx).value();
+                hash.len() >= 7
+                    && hash.chars().all(|ch| ch.is_ascii_hexdigit())
+                    && !approach.trim().is_empty()
+            }
+            BugOutcomeTab::Unresolved => !self.unresolved_reason.read(cx).value().trim().is_empty(),
+            BugOutcomeTab::Closed => !self.close_reason.read(cx).value().trim().is_empty(),
+        }
+    }
+
+    pub fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_confirm(cx) {
+            return;
+        }
+        let choice = match self.selected {
+            BugOutcomeTab::Fixed => BugTransitionChoice::Fixed {
+                commit_hash: self.commit_input.read(cx).value().trim().to_owned(),
+                fix_approach: self.fix_approach.read(cx).value().trim().to_owned(),
+            },
+            BugOutcomeTab::Unresolved => BugTransitionChoice::Unresolved {
+                reason: self.unresolved_reason.read(cx).value().trim().to_owned(),
+            },
+            BugOutcomeTab::Closed => {
+                let dup = self.duplicate_of.read(cx).value().trim().to_owned();
+                BugTransitionChoice::Closed {
+                    kind: self.close_kind,
+                    reason: self.close_reason.read(cx).value().trim().to_owned(),
+                    duplicate_of: if self.close_kind == CloseKind::Duplicate && !dup.is_empty() {
+                        Some(dup)
+                    } else {
+                        None
+                    },
+                }
+            }
+        };
+        let on_confirm = Rc::clone(&self.data.on_confirm);
+        on_confirm(choice, window, cx);
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "Bug 流转弹窗包含三分支表单与头部/底部按钮，共用同一组主题令牌"
+)]
+#[must_use]
+pub fn bug_transition_dialog(
+    state: &Entity<BugTransitionDialogState>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Dialog {
+    let theme = cx.theme();
+    let tx2 = theme.secondary_foreground;
+    let border = theme.border;
+    let ink = theme.primary;
+    let snapshot = state.read(cx);
+    let selected = snapshot.selected;
+    let close_kind = snapshot.close_kind;
+    let summary = snapshot.data.summary.clone();
+    let (status_label, status_variant) = status_pill(snapshot.data.current_status);
+    let commit_input = snapshot.commit_input.clone();
+    let fix_approach = snapshot.fix_approach.clone();
+    let unresolved_reason = snapshot.unresolved_reason.clone();
+    let close_reason = snapshot.close_reason.clone();
+    let duplicate_of = snapshot.duplicate_of.clone();
+    let can_confirm = snapshot.can_confirm(cx);
+    let weak = state.downgrade();
+
+    let options = h_flex()
+        .w_full()
+        .gap(px(8.))
+        .children(BugOutcomeTab::ALL.into_iter().map(|tab| {
+            let is_selected = selected == tab;
+            let weak = weak.clone();
+            h_flex()
+                .id(tab.id())
+                .test_support()
+                .flex_1()
+                .items_center()
+                .gap(px(6.))
+                .px(px(10.))
+                .py(px(8.))
+                .rounded(px(7.))
+                .border_1()
+                .border_color(if is_selected { ink } else { border })
+                .when(is_selected, gpui_kit::Styled::border_2)
+                .on_click(move |_, _, cx| {
+                    let _ = weak.update(cx, |dialog, cx| dialog.select(tab, cx));
+                })
+                .child(
+                    Radio::new(SharedString::from(format!("{}-radio", tab.id())))
+                        .checked(is_selected),
+                )
+                .child(transition_pill(
+                    tab.variant(),
+                    SharedString::from(tab.label()),
+                ))
+        }));
+
+    let fields = match selected {
+        BugOutcomeTab::Fixed => v_flex()
+            .w_full()
+            .gap(px(8.))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(tx2)
+                    .child("修复提交哈希"),
+            )
+            .child(Input::new(&commit_input))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(tx2)
+                    .child("修复方案"),
+            )
+            .child(Textarea::new(&fix_approach).h(px(64.))),
+        BugOutcomeTab::Unresolved => v_flex()
+            .w_full()
+            .gap(px(8.))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(tx2)
+                    .child("无法复现原因"),
+            )
+            .child(Textarea::new(&unresolved_reason).h(px(64.))),
+        BugOutcomeTab::Closed => {
+            let kinds = h_flex().w_full().gap(px(6.)).children(
+                [
+                    (CloseKind::NotABug, "bug-tr-close-not-a-bug", "非 Bug"),
+                    (CloseKind::Duplicate, "bug-tr-close-duplicate", "重复"),
+                    (CloseKind::WontFix, "bug-tr-close-wont-fix", "暂不修复"),
+                ]
+                .into_iter()
+                .map(|(kind, id, label)| {
+                    let active = close_kind == kind;
+                    let weak = weak.clone();
+                    let btn = Button::new(id).xsmall().label(label);
+                    if active { btn.primary() } else { btn.outline() }.on_click(move |_, _, cx| {
+                        let _ = weak.update(cx, |dialog, cx| dialog.select_close_kind(kind, cx));
+                    })
+                }),
+            );
+            v_flex()
+                .w_full()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(tx2)
+                        .child("关闭类型"),
+                )
+                .child(kinds)
+                .when(close_kind == CloseKind::Duplicate, |col| {
+                    col.child(Input::new(&duplicate_of))
+                })
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(tx2)
+                        .child("关闭说明"),
+                )
+                .child(Textarea::new(&close_reason).h(px(64.)))
+        }
+    };
+
+    let header = dialog_header_row()
+        .gap(px(10.))
+        .children(crate::common::dialog_stack::back_button(cx))
+        .child(
+            div()
+                .id("bug-tr-title")
+                .test_support()
+                .min_w_0()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.foreground)
+                .child(summary),
+        )
+        .child(
+            div()
+                .id("bug-tr-status")
+                .test_support()
+                .flex_shrink_0()
+                .child(transition_pill(
+                    status_variant,
+                    SharedString::from(status_label),
+                )),
+        )
+        .child(div().flex_1());
+
+    let body = v_flex()
+        .id("bug-tr-body")
+        .test_support()
+        .w_full()
+        .px(px(24.))
+        .py(px(16.))
+        .gap(px(12.))
+        .child(options)
+        .child(fields);
+
+    let weak_confirm = weak.clone();
+    crate::common::widgets::dialog::shell_dialog(
+        Dialog::new(cx)
+            .w(px(crate::common::widgets::dialog::DIALOG_MIN_WIDTH))
+            .max_w(crate::common::widgets::dialog::dialog_max_width(
+                window.viewport_size().width,
+            ))
+            .title(header)
+            .close_button(true)
+            .overlay_closable(true)
+            .on_close(|_, _, cx| crate::common::dialog_stack::clear_if_not_popping(cx))
+            .footer(
+                DialogFooter::new()
+                    .gap_2()
+                    .child(Button::new("bug-tr-cancel").small().label("取消").on_click(
+                        |_, window, cx| {
+                            if !crate::common::dialog_stack::try_pop(window, cx) {
+                                window.close_dialog(cx);
+                            }
+                        },
+                    ))
+                    .child(
+                        Button::new("bug-tr-confirm")
+                            .small()
+                            .primary()
+                            .label("确认流转")
+                            .disabled(!can_confirm)
+                            .on_click(move |_, window, cx| {
+                                let _ = weak_confirm
+                                    .update(cx, |dialog, cx| dialog.confirm(window, cx));
+                            }),
+                    ),
+            )
+            .child(body),
+        cx,
+    )
 }
 
 #[cfg(test)]
@@ -3322,5 +3744,101 @@ index 1111111..2222222 100644
             assert!(message_bounds.bottom() <= diff.origin.y);
         })
         .expect("断言 commit message 在元信息行与 Diff 之间完整展示");
+    }
+
+    #[gpui_kit::test]
+    fn bug_transition_dialog_validates_branches_and_respects_dialog_stack(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let window = setup_dialog_window(cx, 1280., 800.);
+        let reopened = Rc::new(std::cell::Cell::new(0_u32));
+        let state_cell = Rc::new(std::cell::RefCell::new(None));
+        let state_hold = Rc::clone(&state_cell);
+
+        cx.update_window(window.into(), |_, window, cx| {
+            crate::common::dialog_stack::clear_in(cx);
+            let data = BugTransitionDialogData {
+                summary: SharedString::from("列表刷新后选中状态丢失"),
+                current_status: BugStatus::Open,
+                on_confirm: Rc::new(|_, _, _| {}),
+            };
+            let state = BugTransitionDialogState::new(data, window, cx);
+            *state_hold.borrow_mut() = Some(state.clone());
+            window.open_dialog(cx, move |_, window, cx| {
+                bug_transition_dialog(&state, window, cx)
+            });
+        })
+        .expect("从列表直达打开 Bug 流转弹窗");
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find(ElementId::from("dialog-back")).is_none());
+            let state = state_cell.borrow().clone().expect("dialog state");
+            assert_eq!(state.read(cx).selected(), BugOutcomeTab::Fixed);
+            assert!(!state.read(cx).can_confirm(cx));
+
+            state.update(cx, |s, cx| {
+                s.commit_input.update(cx, |input, cx| {
+                    input.set_value("deadbe", window, cx);
+                });
+                s.fix_approach.update(cx, |ta, cx| {
+                    ta.set_value("修复状态同步", window, cx);
+                });
+            });
+            assert!(!state.read(cx).can_confirm(cx));
+
+            state.update(cx, |s, cx| {
+                s.commit_input.update(cx, |input, cx| {
+                    input.set_value("deadbee", window, cx);
+                });
+            });
+            assert!(state.read(cx).can_confirm(cx));
+
+            state.update(cx, |s, cx| s.select(BugOutcomeTab::Unresolved, cx));
+            assert!(!state.read(cx).can_confirm(cx));
+            state.update(cx, |s, cx| {
+                s.unresolved_reason.update(cx, |ta, cx| {
+                    ta.set_value("本地无复现环境", window, cx);
+                });
+            });
+            assert!(state.read(cx).can_confirm(cx));
+
+            state.update(cx, |s, cx| s.select(BugOutcomeTab::Closed, cx));
+            assert!(!state.read(cx).can_confirm(cx));
+            state.update(cx, |s, cx| {
+                s.close_reason.update(cx, |ta, cx| {
+                    ta.set_value("按设计预期工作", window, cx);
+                });
+            });
+            assert!(state.read(cx).can_confirm(cx));
+            window.close_dialog(cx);
+        })
+        .expect("校验三分支输入与列表直达无返回按钮");
+
+        cx.update_window(window.into(), |_, window, cx| {
+            let hit = Rc::clone(&reopened);
+            crate::common::dialog_stack::push_frame(cx, move |_, _| {
+                hit.set(hit.get() + 1);
+            });
+            let state = state_cell.borrow().clone().expect("dialog state");
+            window.open_dialog(cx, move |_, window, cx| {
+                bug_transition_dialog(&state, window, cx)
+            });
+        })
+        .expect("压栈打开 Bug 流转弹窗");
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let back = window
+                .try_find(ElementId::from("dialog-back"))
+                .expect("压栈打开时应渲染 ← 返回按钮");
+            assert!(back.bounds().size.width > px(0.));
+            window.click(ElementId::from("bug-tr-cancel"), cx);
+            assert_eq!(reopened.get(), 1);
+            assert!(!crate::common::dialog_stack::has_back(cx));
+        })
+        .expect("点击取消应退回原详情弹窗");
     }
 }

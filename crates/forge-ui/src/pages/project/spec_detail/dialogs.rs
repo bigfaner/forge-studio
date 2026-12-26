@@ -1,5 +1,24 @@
 use super::*;
 
+fn push_task_dialog_frame(cx: &mut App, page: &WeakEntity<SpecDetailPage>) {
+    let reopen_page = page.clone();
+    crate::common::dialog_stack::push_frame(cx, move |window, cx| {
+        let reopen_page = reopen_page.clone();
+        window.open_dialog(cx, move |_, _, cx| {
+            let close_page = reopen_page.clone();
+            task_dialog_of_page(&reopen_page, cx).on_close(move |_, _, cx| {
+                crate::common::dialog_stack::clear_if_not_popping(cx);
+                close_page
+                    .update(cx, |page: &mut SpecDetailPage, _| {
+                        page.task_dialog_target = None;
+                        page.task_dialog_loaded = None;
+                    })
+                    .ok();
+            })
+        });
+    });
+}
+
 /// 内核状态 → 状态机边键（与 `TransitionEdge.id` 尾缀一致）。
 #[must_use]
 fn to_key(status: SpecStatus) -> &'static str {
@@ -72,6 +91,7 @@ impl SpecDetailPage {
                 let note = note.to_owned();
                 let page = page.clone();
                 let target_label = crate::common::labels::task_status_label(to.as_str()).label;
+                crate::common::dialog_stack::clear_in(cx);
                 window.close_dialog(cx);
                 let task = cx.background_spawn(async move {
                     write.transition_task(&project_key, &task_id, to, &note)
@@ -86,10 +106,15 @@ impl SpecDetailPage {
                     .detach();
             }),
         );
+        if window.has_active_dialog(cx) {
+            window.close_dialog(cx);
+            push_task_dialog_frame(cx, &close_page);
+        }
         let state = TransitionDialogState::new(data, window, cx);
         window.open_dialog(cx, move |_, window, cx| {
             let close_page = close_page.clone();
             transition_dialog(&state, window, cx).on_close(move |_, _, cx| {
+                crate::common::dialog_stack::clear_if_not_popping(cx);
                 close_page
                     .update(cx, |page: &mut SpecDetailPage, _| {
                         page.transition_target = None;
