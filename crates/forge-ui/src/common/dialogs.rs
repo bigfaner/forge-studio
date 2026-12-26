@@ -30,8 +30,8 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_fl
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, ElementId, Entity, FocusHandle,
-    FontWeight, Hsla, Image, ImageFormat, InteractiveElement as _, IntoElement as _, KeyDownEvent,
-    ObjectFit, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    FontWeight, Hsla, Image, InteractiveElement as _, IntoElement as _, KeyDownEvent, ObjectFit,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     StyledImage as _, TestSupportExt as _, WeakEntity, Window, div, img, px,
 };
 
@@ -179,18 +179,6 @@ pub fn split_images(source: &str) -> (String, Vec<String>) {
 
 fn short_hash(hash: &str) -> String {
     hash.chars().take(8).collect()
-}
-
-fn image_format(path: &Path) -> Option<ImageFormat> {
-    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
-        "png" => Some(ImageFormat::Png),
-        "jpg" | "jpeg" => Some(ImageFormat::Jpeg),
-        "gif" => Some(ImageFormat::Gif),
-        "svg" => Some(ImageFormat::Svg),
-        "webp" => Some(ImageFormat::Webp),
-        "bmp" => Some(ImageFormat::Bmp),
-        _ => None,
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -508,7 +496,7 @@ impl DocSequenceState {
             return Some(image);
         }
         let bytes = std::fs::read(path).ok()?;
-        let format = image_format(path)?;
+        let format = crate::common::widgets::image_format(path)?;
         self.decode_count += 1;
         let image = Arc::new(Image::from_bytes(format, bytes));
         self.images.put(path.to_path_buf(), Arc::clone(&image));
@@ -2584,6 +2572,7 @@ fn meta_kv(id: &'static str, label: &'static str, value: String, muted: Hsla, tx
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::ImageFormat;
 
     #[test]
     fn split_images_peels_refs_in_order() {
@@ -2628,11 +2617,18 @@ mod tests {
             ("a.BMP", ImageFormat::Bmp),
         ] {
             assert!(crate::common::widgets::is_image_artifact(name), "{name}");
-            assert_eq!(image_format(Path::new(name)), Some(expected), "{name}");
+            assert_eq!(
+                crate::common::widgets::image_format(Path::new(name)),
+                Some(expected),
+                "{name}"
+            );
         }
         for name in ["a.txt", "a.md", "no-ext"] {
             assert!(!crate::common::widgets::is_image_artifact(name), "{name}");
-            assert!(image_format(Path::new(name)).is_none(), "{name}");
+            assert!(
+                crate::common::widgets::image_format(Path::new(name)).is_none(),
+                "{name}"
+            );
         }
     }
 

@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use gpui_kit::{Image, ImageFormat, SharedString};
+use gpui_kit::{Image, SharedString};
 
 use forge_compose::open_forge_db;
 use forge_dispatch::DispatchService;
@@ -575,21 +575,9 @@ pub fn load_doc_file(root: &Path, rel_path: &str, kind: &str, related: &[SharedS
     }
 }
 
-fn doc_image_format(path: &Path) -> Option<ImageFormat> {
-    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
-        "png" => Some(ImageFormat::Png),
-        "jpg" | "jpeg" => Some(ImageFormat::Jpeg),
-        "gif" => Some(ImageFormat::Gif),
-        "svg" => Some(ImageFormat::Svg),
-        "webp" => Some(ImageFormat::Webp),
-        "bmp" => Some(ImageFormat::Bmp),
-        _ => None,
-    }
-}
-
 #[must_use]
 pub fn decode_image_file(path: &Path) -> Option<Arc<Image>> {
-    let format = doc_image_format(path)?;
+    let format = crate::common::widgets::image_format(path)?;
     let bytes = std::fs::read(path).ok()?;
     Some(Arc::new(Image::from_bytes(format, bytes)))
 }

@@ -275,15 +275,23 @@ pub fn user_badge(cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+#[must_use]
+pub fn image_format(path: &std::path::Path) -> Option<gpui_kit::ImageFormat> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => Some(gpui_kit::ImageFormat::Png),
+        "jpg" | "jpeg" => Some(gpui_kit::ImageFormat::Jpeg),
+        "gif" => Some(gpui_kit::ImageFormat::Gif),
+        "svg" => Some(gpui_kit::ImageFormat::Svg),
+        "webp" => Some(gpui_kit::ImageFormat::Webp),
+        "bmp" => Some(gpui_kit::ImageFormat::Bmp),
+        _ => None,
+    }
+}
+
 /// 证据产物是否图片（chip 前缀 ▣）：png / jpg / jpeg / gif / svg / webp / bmp。
 #[must_use]
 pub fn is_image_artifact(name: &str) -> bool {
-    name.rsplit('.').next().is_some_and(|ext| {
-        matches!(
-            ext.to_ascii_lowercase().as_str(),
-            "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "bmp"
-        )
-    })
+    image_format(std::path::Path::new(name)).is_some()
 }
 
 /// 档位 chip（`.tier-chip`）：outline 等宽 11px（ui-usage §3.7 右栏盒①，多枚）。

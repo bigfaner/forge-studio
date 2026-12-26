@@ -1837,14 +1837,13 @@ fn decision_action_button(
 /// 分段标签带动态计数（n / 槽位、尝试 n），故直接组 gpui-kit TabBar 而不走
 /// `widgets::segmented`（其入参只收静态文案）。
 fn active_card(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) -> AnyElement {
+    let title = crate::common::labels::task_status_label("in_progress").label;
     let head = h_flex()
         .w_full()
         .items_center()
         .justify_between()
         .gap(px(12.))
-        .child(card_title(
-            crate::common::labels::task_status_label("in_progress").label,
-        ))
+        .child(card_title(title))
         .child(active_segmented(cx, page, state));
     let body = match state.active_tab {
         ActiveTab::Workers => worker_rows(cx, page, state),
@@ -2568,7 +2567,7 @@ fn meta_parts(cx: &App, parts: impl IntoIterator<Item = String>) -> AnyElement {
 /// 元信息「裁决项 {key} · 标题」经 related 芯片随行；
 /// 读失败按 `DocReadFailure` 分类落占位文案（文档未找到 / 编码不支持 / 读取被拒）。
 fn doc_file_of(root: &Path, rel: &str, related: &SharedString) -> DocFile {
-    if is_image_path(rel) {
+    if widgets::is_image_artifact(rel) {
         // 图片产物不走文本解码：绝对路径图片引用内嵌显示，元数据取文件信息。
         let path = doc_path_of(root, rel);
         let name = path
@@ -2602,14 +2601,6 @@ fn doc_file_of(root: &Path, rel: &str, related: &SharedString) -> DocFile {
         size: SharedString::from(size),
         related: vec![related.clone()],
     }
-}
-
-#[must_use]
-fn is_image_path(path: &str) -> bool {
-    matches!(
-        path.rsplit('.').next(),
-        Some("png" | "jpg" | "jpeg" | "gif" | "svg" | "webp")
-    )
 }
 
 /// 主区宽度自量：根容器子项联合宽度写入 Cell，跨断点刷新一帧。

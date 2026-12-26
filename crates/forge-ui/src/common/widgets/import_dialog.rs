@@ -657,10 +657,20 @@ mod tests {
 
     #[test]
     fn picked_display_truncates_middle_and_dir_shows_last_segment() {
-        let file = Path::new("C:\\work\\repo\\dist\\my-skill.tar.gz");
-        assert_eq!(picked_display(file, false), "C:…\\my-skill.tar.gz");
-        let dir = Path::new("D:\\work\\my-skill");
-        assert_eq!(picked_display(dir, true), "…\\my-skill");
+        #[cfg(windows)]
+        {
+            let file = Path::new("C:\\work\\repo\\dist\\my-skill.tar.gz");
+            assert_eq!(picked_display(file, false), "C:…\\my-skill.tar.gz");
+            let dir = Path::new("D:\\work\\my-skill");
+            assert_eq!(picked_display(dir, true), "…\\my-skill");
+        }
+        #[cfg(not(windows))]
+        {
+            let file = Path::new("/work/repo/dist/my-skill.tar.gz");
+            assert_eq!(picked_display(file, false), "/…/my-skill.tar.gz");
+            let dir = Path::new("/work/my-skill");
+            assert_eq!(picked_display(dir, true), "…/my-skill");
+        }
         assert_eq!(
             picked_display(Path::new("relative.md"), false),
             "relative.md"
