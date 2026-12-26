@@ -11,14 +11,17 @@ use chrono::{DateTime, TimeZone, Utc};
 use tempfile::TempDir;
 
 use forge_agents::{
-    Agent, EXPERTS, SKILLS, Scope, expert_file,
+    Agent, EXPERTS, HookEntry, SKILLS, Scope, expert_file,
     install::{
-        AssetEnv, ExpertRef, InstallRequest, SkillRef, install_expert, install_skill, run,
-        uninstall_expert, uninstall_skill,
+        AssetEnv, ExpertRef, InstallError, InstallRequest, McpEnv, SkillRef, install_expert,
+        install_hook_entry, install_mcp, install_skill, remove_external_expert,
+        remove_external_skill, run, uninstall_expert, uninstall_hook_entry, uninstall_mcp,
+        uninstall_skill,
     },
     render_expert, render_skill_files, tree_digest,
 };
 use forge_infra::ports::{CommandRunner, RunError, RunOutput};
+use serde_json::{Value, json};
 
 fn fixed_now() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 12, 15, 10, 30, 45)
@@ -252,7 +255,7 @@ fn install_rejects_entry_point_file_without_writing() {
     )
     .expect_err("落点为普通文件应拒装");
 
-    let forge_agents::install::InstallError::Io(e) = &err else {
+    let InstallError::Io(e) = &err else {
         panic!("应归为 IO 错误：{err:?}");
     };
     assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
@@ -743,4 +746,428 @@ fn builtin_single_install_matches_run_install_artifacts_byte_for_byte() {
         .collect();
     assert_eq!(tree_digest(&rendered_bytes), tree_digest(&snapshot));
     assert_eq!(skill_digest.rendered_sha256, tree_digest(&snapshot));
+}
+
+#[derive(Default)]
+struct CaptureRunner {
+    calls: std::sync::Mutex<Vec<(String, Vec<String>)>>,
+}
+
+impl CommandRunner for CaptureRunner {
+    fn run(&self, program: &str, args: &[&str], _: Option<&Path>) -> Result<RunOutput, RunError> {
+        self.calls.lock().expect("lock").push((
+            program.to_owned(),
+            args.iter().map(|s| (*s).to_owned()).collect(),
+        ));
+        Ok(RunOutput {
+            code: 0,
+            stdout: String::new(),
+            stderr: String::new(),
+        })
+    }
+}
+
+fn read_json_file(path: &Path) -> Value {
+    let text = fs::read_to_string(path).expect("JSON 文件应存在");
+    serde_json::from_str(&text).expect("应为合法 JSON")
+}
+
+#[test]
+fn single_hook_entry_hooks_key_preserves_siblings_and_codex_keeps_empty_hooks() {
+    let env = Env::new();
+    let exe = Path::new("/tmp/forge");
+
+    let claude_hooks = layout(Agent::ClaudeCode, Scope::User)
+        .hooks_file
+        .resolve(env.home.path());
+    fs::create_dir_all(claude_hooks.parent().expect("parent")).expect("mkdir");
+    fs::write(
+        &claude_hooks,
+        serde_json::to_string_pretty(&json!({
+            "hooks": {
+                "PreToolUse": [{ "matcher": "Other", "hooks": [{ "type": "command", "command": "ext-cmd" }] }]
+            },
+            "theme": "dark"
+        }))
+        .expect("serialize"),
+    )
+    .expect("seed");
+
+    install_hook_entry(
+        Agent::ClaudeCode,
+        Scope::User,
+        env.home.path(),
+        HookEntry::PreToolUse,
+        exe,
+        &mut |_, _| {},
+    )
+    .expect("install PreToolUse");
+    let after_first = read_json_file(&claude_hooks);
+    assert_eq!(after_first["theme"], json!("dark"));
+    assert_eq!(
+        after_first["hooks"]["PreToolUse"]
+            .as_array()
+            .expect("arr")
+            .len(),
+        2
+    );
+    assert!(after_first["hooks"].get("Stop").is_none());
+
+    install_hook_entry(
+        Agent::ClaudeCode,
+        Scope::User,
+        env.home.path(),
+        HookEntry::Stop,
+        exe,
+        &mut |_, _| {},
+    )
+    .expect("install Stop");
+    uninstall_hook_entry(
+        Agent::ClaudeCode,
+        Scope::User,
+        env.home.path(),
+        HookEntry::PreToolUse,
+        &mut |_, _| {},
+    )
+    .expect("uninstall PreToolUse");
+    let after_un = read_json_file(&claude_hooks);
+    assert_eq!(
+        after_un["hooks"]["PreToolUse"]
+            .as_array()
+            .expect("arr")
+            .len(),
+        1
+    );
+    assert_eq!(
+        after_un["hooks"]["PreToolUse"][0]["matcher"],
+        json!("Other")
+    );
+    assert_eq!(after_un["hooks"]["Stop"].as_array().expect("arr").len(), 1);
+
+    let codex_hooks = layout(Agent::Codex, Scope::User)
+        .hooks_file
+        .resolve(env.home.path());
+    install_hook_entry(
+        Agent::Codex,
+        Scope::User,
+        env.home.path(),
+        HookEntry::PreToolUse,
+        exe,
+        &mut |_, _| {},
+    )
+    .expect("install codex PreToolUse");
+    uninstall_hook_entry(
+        Agent::Codex,
+        Scope::User,
+        env.home.path(),
+        HookEntry::PreToolUse,
+        &mut |_, _| {},
+    )
+    .expect("uninstall codex PreToolUse");
+    assert_eq!(read_json_file(&codex_hooks), json!({ "hooks": {} }));
+}
+
+#[test]
+fn single_hook_entry_top_level_key_preserves_siblings_and_rejects_unsupported() {
+    let env = Env::new();
+    let exe = Path::new("/tmp/forge");
+    let agy_hooks = layout(Agent::Antigravity, Scope::Project)
+        .hooks_file
+        .resolve(env.project.path());
+    fs::create_dir_all(agy_hooks.parent().expect("parent")).expect("mkdir");
+    fs::write(
+        &agy_hooks,
+        serde_json::to_string_pretty(&json!({
+            "forge-studio": {
+                "Stop": [{ "type": "command", "command": "ext-stop" }]
+            },
+            "other": 42
+        }))
+        .expect("serialize"),
+    )
+    .expect("seed");
+
+    install_hook_entry(
+        Agent::Antigravity,
+        Scope::Project,
+        env.project.path(),
+        HookEntry::PreToolUse,
+        exe,
+        &mut |_, _| {},
+    )
+    .expect("install PreToolUse");
+    install_hook_entry(
+        Agent::Antigravity,
+        Scope::Project,
+        env.project.path(),
+        HookEntry::Stop,
+        exe,
+        &mut |_, _| {},
+    )
+    .expect("install Stop");
+    let mid = read_json_file(&agy_hooks);
+    assert_eq!(mid["other"], json!(42));
+    assert_eq!(
+        mid["forge-studio"]["Stop"].as_array().expect("arr").len(),
+        2
+    );
+    assert_eq!(
+        mid["forge-studio"]["PreToolUse"]
+            .as_array()
+            .expect("arr")
+            .len(),
+        1
+    );
+
+    uninstall_hook_entry(
+        Agent::Antigravity,
+        Scope::Project,
+        env.project.path(),
+        HookEntry::PreToolUse,
+        &mut |_, _| {},
+    )
+    .expect("uninstall PreToolUse");
+    uninstall_hook_entry(
+        Agent::Antigravity,
+        Scope::Project,
+        env.project.path(),
+        HookEntry::Stop,
+        &mut |_, _| {},
+    )
+    .expect("uninstall Stop");
+    let after = read_json_file(&agy_hooks);
+    assert_eq!(
+        after,
+        json!({
+            "forge-studio": {
+                "Stop": [{ "type": "command", "command": "ext-stop" }]
+            },
+            "other": 42
+        })
+    );
+
+    let err = install_hook_entry(
+        Agent::Antigravity,
+        Scope::Project,
+        env.project.path(),
+        HookEntry::WorkerStop,
+        exe,
+        &mut |_, _| {},
+    )
+    .expect_err("WorkerStop unsupported on Antigravity");
+    assert!(matches!(err, InstallError::Io(e) if e.kind() == std::io::ErrorKind::InvalidInput));
+}
+
+#[test]
+fn single_mcp_handles_registry_json_permissions_and_toml_fidelity() {
+    let env = Env::new();
+    let exe = Path::new("/tmp/forge");
+    let runner = CaptureRunner::default();
+
+    install_mcp(
+        Agent::ClaudeCode,
+        &McpEnv {
+            scope: Scope::User,
+            root: env.home.path(),
+            exe,
+            claude_command: Some("claude"),
+            eager_tool_names: &[],
+        },
+        &runner,
+        &mut |_, _| {},
+    )
+    .expect("claude user mcp install");
+    uninstall_mcp(
+        Agent::ClaudeCode,
+        Scope::User,
+        env.home.path(),
+        &runner,
+        Some("claude"),
+        &mut |_, _| {},
+    )
+    .expect("claude user mcp uninstall");
+    let calls = runner.calls.lock().expect("lock");
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, "claude");
+    assert_eq!(calls[0].1[0..4], ["mcp", "add", "--scope", "user"]);
+    assert_eq!(calls[1].1, ["mcp", "remove", "forge"]);
+    drop(calls);
+
+    let agy_mcp = layout(Agent::Antigravity, Scope::User)
+        .mcp_file
+        .expect("mcp_file")
+        .resolve(env.home.path());
+    let agy_perm = layout(Agent::Antigravity, Scope::User)
+        .permissions
+        .expect("permissions")
+        .resolve(env.home.path());
+    fs::create_dir_all(agy_perm.parent().expect("parent")).expect("mkdir");
+    fs::write(
+        &agy_perm,
+        serde_json::to_string_pretty(&json!({
+            "permissions": { "allow": ["shell(ls)"] }
+        }))
+        .expect("serialize"),
+    )
+    .expect("seed perm");
+
+    install_mcp(
+        Agent::Antigravity,
+        &McpEnv {
+            scope: Scope::User,
+            root: env.home.path(),
+            exe,
+            claude_command: None,
+            eager_tool_names: &["list_tasks"],
+        },
+        &runner,
+        &mut |_, _| {},
+    )
+    .expect("agy user mcp install");
+    let mcp_val = read_json_file(&agy_mcp);
+    assert_eq!(mcp_val["mcpServers"]["forge"]["args"], json!(["mcp"]));
+    assert_eq!(
+        mcp_val["mcpServers"]["forge"]["tools"]["list_tasks"]["eager"],
+        json!(true)
+    );
+    assert_eq!(
+        read_json_file(&agy_perm)["permissions"]["allow"],
+        json!(["shell(ls)", "mcp(forge/*)"])
+    );
+
+    uninstall_mcp(
+        Agent::Antigravity,
+        Scope::User,
+        env.home.path(),
+        &runner,
+        None,
+        &mut |_, _| {},
+    )
+    .expect("agy user mcp uninstall");
+    assert!(
+        read_json_file(&agy_mcp)["mcpServers"]
+            .get("forge")
+            .is_none()
+    );
+    assert_eq!(
+        read_json_file(&agy_perm)["permissions"]["allow"],
+        json!(["shell(ls)"])
+    );
+
+    let codex_toml = layout(Agent::Codex, Scope::User)
+        .mcp_file
+        .expect("mcp_file")
+        .resolve(env.home.path());
+    fs::create_dir_all(codex_toml.parent().expect("parent")).expect("mkdir");
+    let original_toml =
+        "# keep comment\nmodel = \"o3\"\n\n[mcp_servers.other]\ncommand = \"node\"\n";
+    fs::write(&codex_toml, original_toml).expect("seed toml");
+
+    install_mcp(
+        Agent::Codex,
+        &McpEnv {
+            scope: Scope::User,
+            root: env.home.path(),
+            exe,
+            claude_command: None,
+            eager_tool_names: &[],
+        },
+        &runner,
+        &mut |_, _| {},
+    )
+    .expect("codex mcp install");
+    let mid_toml = fs::read_to_string(&codex_toml).expect("read toml");
+    assert!(mid_toml.contains("# keep comment"));
+    assert!(mid_toml.contains("[mcp_servers.other]"));
+    assert!(mid_toml.contains("[mcp_servers.forge]"));
+
+    uninstall_mcp(
+        Agent::Codex,
+        Scope::User,
+        env.home.path(),
+        &runner,
+        None,
+        &mut |_, _| {},
+    )
+    .expect("codex mcp uninstall");
+    assert_eq!(
+        fs::read_to_string(&codex_toml).expect("read toml"),
+        original_toml
+    );
+}
+
+#[test]
+fn remove_external_rejects_invalid_names() {
+    let env = Env::new();
+    for bad in ["", ".", "..", "a/b", "a\\b", "CON", "bad "] {
+        let skill_err = remove_external_skill(Agent::ClaudeCode, Scope::User, env.home.path(), bad)
+            .expect_err("非法名称应被拒绝");
+        assert!(
+            matches!(skill_err, InstallError::Io(e) if e.kind() == std::io::ErrorKind::InvalidInput)
+        );
+        let expert_err =
+            remove_external_expert(Agent::ClaudeCode, Scope::User, env.home.path(), bad)
+                .expect_err("非法名称应被拒绝");
+        assert!(
+            matches!(expert_err, InstallError::Io(e) if e.kind() == std::io::ErrorKind::InvalidInput)
+        );
+    }
+}
+
+#[test]
+fn remove_external_does_not_penetrate_reparse_points() {
+    let env = Env::new();
+    let target_dir = TempDir::new().expect("target");
+    let sentinel = target_dir.path().join("sentinel.txt");
+    fs::write(&sentinel, "keep-me").expect("write sentinel");
+
+    let skill_dir = layout(Agent::ClaudeCode, Scope::User)
+        .skill_dir
+        .resolve(env.home.path());
+    fs::create_dir_all(&skill_dir).expect("mkdir skill_dir");
+    let skill_link = skill_dir.join("ext-skill");
+
+    let agy_agents_dir = layout(Agent::Antigravity, Scope::User)
+        .agents_dir
+        .resolve(env.home.path());
+    fs::create_dir_all(&agy_agents_dir).expect("mkdir agy_agents_dir");
+    let expert_link = agy_agents_dir.join("ext-expert");
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target_dir.path(), &skill_link).expect("symlink skill");
+        std::os::unix::fs::symlink(target_dir.path(), &expert_link).expect("symlink expert");
+    }
+    #[cfg(windows)]
+    {
+        junction::create(target_dir.path(), &skill_link).expect("junction skill");
+        junction::create(target_dir.path(), &expert_link).expect("junction expert");
+    }
+
+    remove_external_skill(Agent::ClaudeCode, Scope::User, env.home.path(), "ext-skill")
+        .expect("remove external skill link");
+    remove_external_expert(
+        Agent::Antigravity,
+        Scope::User,
+        env.home.path(),
+        "ext-expert",
+    )
+    .expect("remove external expert link");
+
+    assert_eq!(
+        fs::symlink_metadata(&skill_link)
+            .expect_err("skill link removed")
+            .kind(),
+        std::io::ErrorKind::NotFound
+    );
+    assert_eq!(
+        fs::symlink_metadata(&expert_link)
+            .expect_err("expert link removed")
+            .kind(),
+        std::io::ErrorKind::NotFound
+    );
+    assert_eq!(
+        fs::read_to_string(&sentinel).expect("sentinel intact"),
+        "keep-me"
+    );
 }

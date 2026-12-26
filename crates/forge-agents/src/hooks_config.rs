@@ -348,10 +348,71 @@ pub fn uninstall(definition: &AgentDefinition, file: &Path) -> Result<Outcome, i
     }
 }
 
+pub(crate) fn install_entry(
+    definition: &AgentDefinition,
+    file: &Path,
+    entry: HookEntry,
+    exe: &Path,
+) -> Result<Outcome, io::Error> {
+    let item = find_entry(definition, entry)?;
+    match definition.hook.install.shape {
+        HooksShape::HooksKey => hooks_key_install_entries(definition, file, exe, &[item]),
+        HooksShape::TopLevelKey(key) => {
+            top_level_key_install_entry(definition, file, exe, key, &item)
+        }
+    }
+}
+
+pub(crate) fn uninstall_entry(
+    definition: &AgentDefinition,
+    file: &Path,
+    entry: HookEntry,
+) -> Result<Outcome, io::Error> {
+    let item = find_entry(definition, entry)?;
+    match definition.hook.install.shape {
+        HooksShape::HooksKey => hooks_key_uninstall_entries(definition, file, &[item]),
+        HooksShape::TopLevelKey(key) => top_level_key_uninstall_entry(definition, file, key, &item),
+    }
+}
+
+fn find_entry(definition: &AgentDefinition, entry: HookEntry) -> Result<Entry, io::Error> {
+    definition
+        .hook
+        .install
+        .entries
+        .iter()
+        .find(|(_, _, listed)| *listed == entry)
+        .map(|(event, matcher, listed)| Entry {
+            event: event_name(*event),
+            matcher: *matcher,
+            cli: entry_cli(*listed),
+        })
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "{} 不支持 hook 条目 {}",
+                    definition.identity.cli_name,
+                    entry.key()
+                ),
+            )
+        })
+}
+
 fn hooks_key_install(
     definition: &AgentDefinition,
     file: &Path,
     exe: &Path,
+) -> Result<Outcome, io::Error> {
+    let all = entries(definition);
+    hooks_key_install_entries(definition, file, exe, &all)
+}
+
+fn hooks_key_install_entries(
+    definition: &AgentDefinition,
+    file: &Path,
+    exe: &Path,
+    items: &[Entry],
 ) -> Result<Outcome, io::Error> {
     let mut root = read_object(file)?;
     let mut hooks = match root.remove(HOOKS_KEY) {
@@ -361,16 +422,16 @@ fn hooks_key_install(
             .ok_or_else(|| invalid(file, "的 hooks 不是对象"))?,
         None => Map::new(),
     };
-    for entry in entries(definition) {
+    for entry in items {
         let mut groups = hooks
             .get(entry.event)
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        groups.retain(|g| !is_our_entry(g, &entry, definition));
+        groups.retain(|g| !is_our_entry(g, entry, definition));
         groups.push(group_with(
             entry.matcher,
-            handler(&command(exe, &entry, definition)),
+            handler(&command(exe, entry, definition)),
         ));
         hooks.insert(entry.event.to_owned(), Value::Array(groups));
     }
@@ -380,17 +441,26 @@ fn hooks_key_install(
 }
 
 fn hooks_key_uninstall(definition: &AgentDefinition, file: &Path) -> Result<Outcome, io::Error> {
+    let all = entries(definition);
+    hooks_key_uninstall_entries(definition, file, &all)
+}
+
+fn hooks_key_uninstall_entries(
+    definition: &AgentDefinition,
+    file: &Path,
+    items: &[Entry],
+) -> Result<Outcome, io::Error> {
     let mut root = read_object(file)?;
     let Some(mut hooks) = root.remove(HOOKS_KEY).and_then(|v| v.as_object().cloned()) else {
         return Ok(Outcome::Absent);
     };
     let mut removed = false;
-    for entry in entries(definition) {
+    for entry in items {
         let Some(groups) = hooks.get_mut(entry.event).and_then(Value::as_array_mut) else {
             continue;
         };
         let before = groups.len();
-        groups.retain(|g| !is_our_entry(g, &entry, definition));
+        groups.retain(|g| !is_our_entry(g, entry, definition));
         if groups.len() != before {
             removed = true;
         }
@@ -432,10 +502,73 @@ fn top_level_key_install(
     Ok(Outcome::Written)
 }
 
+fn top_level_key_install_entry(
+    definition: &AgentDefinition,
+    file: &Path,
+    exe: &Path,
+    key: &str,
+    entry: &Entry,
+) -> Result<Outcome, io::Error> {
+    let mut root = read_object(file)?;
+    let mut events = match root.remove(key) {
+        Some(value) => value
+            .as_object()
+            .cloned()
+            .ok_or_else(|| invalid(file, &format!("的 {key} 不是对象")))?,
+        None => Map::new(),
+    };
+    let mut list = match events.get(entry.event) {
+        Some(value) => value
+            .as_array()
+            .cloned()
+            .ok_or_else(|| invalid(file, &format!("的 {key}.{} 不是数组", entry.event)))?,
+        None => Vec::new(),
+    };
+    list.retain(|g| !is_our_entry(g, entry, definition));
+    let h = handler(&command(exe, entry, definition));
+    let node = match entry.matcher {
+        Some(matcher) => group_with(Some(matcher), h),
+        None => h,
+    };
+    list.push(node);
+    events.insert(entry.event.to_owned(), Value::Array(list));
+    root.insert(key.to_owned(), Value::Object(events));
+    write_root(file, root)?;
+    Ok(Outcome::Written)
+}
+
 fn top_level_key_uninstall(file: &Path, key: &str) -> Result<Outcome, io::Error> {
     let mut root = read_object(file)?;
     if root.remove(key).is_none() {
         return Ok(Outcome::Absent);
+    }
+    write_root(file, root)?;
+    Ok(Outcome::Removed)
+}
+
+fn top_level_key_uninstall_entry(
+    definition: &AgentDefinition,
+    file: &Path,
+    key: &str,
+    entry: &Entry,
+) -> Result<Outcome, io::Error> {
+    let mut root = read_object(file)?;
+    let Some(mut events) = root.remove(key).and_then(|v| v.as_object().cloned()) else {
+        return Ok(Outcome::Absent);
+    };
+    let Some(list) = events.get_mut(entry.event).and_then(Value::as_array_mut) else {
+        return Ok(Outcome::Absent);
+    };
+    let before = list.len();
+    list.retain(|g| !is_our_entry(g, entry, definition));
+    if list.len() == before {
+        return Ok(Outcome::Absent);
+    }
+    if list.is_empty() {
+        events.remove(entry.event);
+    }
+    if definition.hook.install.keep_empty_hooks_on_uninstall || !events.is_empty() {
+        root.insert(key.to_owned(), Value::Object(events));
     }
     write_root(file, root)?;
     Ok(Outcome::Removed)

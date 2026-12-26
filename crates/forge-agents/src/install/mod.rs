@@ -25,8 +25,8 @@ use forge_infra::ports::{CommandRunner, SystemRunner};
 
 use crate::digest::{file_digest, tree_digest};
 use crate::{
-    Agent, AgentDefinition, DuplicatePolicy, EXPERTS, HintScope, McpFormat, SKILLS, Scope, TENETS,
-    render_expert,
+    Agent, AgentDefinition, DuplicatePolicy, EXPERTS, HintScope, HookEntry, McpFormat, SKILLS,
+    Scope, TENETS, expert_file, render_expert,
 };
 
 pub const EMIT_BACKUP_PREFIX: &str = "已备份冲突技能到：";
@@ -338,6 +338,194 @@ pub fn uninstall_expert(
     expert::uninstall_one(&agents_dir, agent.definition(), name)?;
     emit(true, &format!("已卸载专家：{name}"));
     Ok(())
+}
+
+pub fn install_hook_entry(
+    agent: Agent,
+    scope: Scope,
+    root: &Path,
+    entry: HookEntry,
+    exe: &Path,
+    emit: &mut dyn FnMut(bool, &str),
+) -> Result<hooks::Outcome, InstallError> {
+    let file = agent
+        .definition()
+        .install
+        .layout(scope)
+        .hooks_file
+        .resolve(root);
+    let outcome = hooks::install_entry(agent, &file, entry, exe)?;
+    report_hooks(&outcome, emit);
+    Ok(outcome)
+}
+
+pub fn uninstall_hook_entry(
+    agent: Agent,
+    scope: Scope,
+    root: &Path,
+    entry: HookEntry,
+    emit: &mut dyn FnMut(bool, &str),
+) -> Result<hooks::Outcome, InstallError> {
+    let file = agent
+        .definition()
+        .install
+        .layout(scope)
+        .hooks_file
+        .resolve(root);
+    let outcome = hooks::uninstall_entry(agent, &file, entry)?;
+    report_hooks(&outcome, emit);
+    Ok(outcome)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct McpEnv<'a> {
+    pub scope: Scope,
+    pub root: &'a Path,
+    pub exe: &'a Path,
+    pub claude_command: Option<&'a str>,
+    pub eager_tool_names: &'a [&'a str],
+}
+
+pub fn install_mcp(
+    agent: Agent,
+    env: &McpEnv<'_>,
+    runner: &dyn CommandRunner,
+    emit: &mut dyn FnMut(bool, &str),
+) -> Result<(), InstallError> {
+    let layout = agent.definition().install.layout(env.scope);
+    let paths = resolve_paths(&layout, env.root);
+    let mcp = McpStep {
+        runner,
+        exe: env.exe,
+        claude_command: env.claude_command,
+        eager_tool_names: env.eager_tool_names,
+    };
+    let registry_outcome = register_mcp(&mcp, &layout, &paths, false, emit)?;
+    if let Some(settings) = paths.permissions_file.as_deref() {
+        let outcome = permissions::install(settings)?;
+        report_permissions(&outcome, emit);
+    }
+    if let Some(outcome) = registry_outcome {
+        report_registry(&outcome, emit);
+    }
+    Ok(())
+}
+
+pub fn uninstall_mcp(
+    agent: Agent,
+    scope: Scope,
+    root: &Path,
+    runner: &dyn CommandRunner,
+    claude_command: Option<&str>,
+    emit: &mut dyn FnMut(bool, &str),
+) -> Result<(), InstallError> {
+    let layout = agent.definition().install.layout(scope);
+    let paths = resolve_paths(&layout, root);
+    let mcp = McpStep {
+        runner,
+        exe: Path::new(""),
+        claude_command,
+        eager_tool_names: &[],
+    };
+    let registry_outcome = register_mcp(&mcp, &layout, &paths, true, emit)?;
+    if let Some(settings) = paths.permissions_file.as_deref() {
+        let outcome = permissions::uninstall(settings)?;
+        report_permissions(&outcome, emit);
+    }
+    if let Some(outcome) = registry_outcome {
+        report_registry(&outcome, emit);
+    }
+    Ok(())
+}
+
+pub fn remove_external_skill(
+    agent: Agent,
+    scope: Scope,
+    root: &Path,
+    name: &str,
+) -> Result<(), InstallError> {
+    validate_external_name(name)?;
+    let skill_dir = agent
+        .definition()
+        .install
+        .layout(scope)
+        .skill_dir
+        .resolve(root);
+    remove_external_entry(&skill_dir.join(name))?;
+    prune_dir_if_empty(&skill_dir);
+    Ok(())
+}
+
+pub fn remove_external_expert(
+    agent: Agent,
+    scope: Scope,
+    root: &Path,
+    name: &str,
+) -> Result<(), InstallError> {
+    validate_external_name(name)?;
+    let definition = agent.definition();
+    let agents_dir = definition.install.layout(scope).agents_dir.resolve(root);
+    let target = if definition.install.expert_file.nested_file.is_some() {
+        agents_dir.join(name)
+    } else {
+        expert_file(definition, &agents_dir, name)
+    };
+    remove_external_entry(&target)?;
+    prune_dir_if_empty(&agents_dir);
+    Ok(())
+}
+
+fn validate_external_name(name: &str) -> Result<(), InstallError> {
+    crate::check_component(name).map_err(|e| {
+        InstallError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("非法名称 {name}：{e}"),
+        ))
+    })
+}
+
+fn remove_external_entry(path: &Path) -> io::Result<()> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let file_type = meta.file_type();
+    if file_type.is_symlink() || is_reparse_point(&meta) {
+        return remove_reparse_point(path, &meta);
+    }
+    if file_type.is_dir() {
+        return fs::remove_dir_all(path);
+    }
+    fs::remove_file(path)
+}
+
+#[cfg(windows)]
+fn is_reparse_point(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn is_reparse_point(_meta: &fs::Metadata) -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn remove_reparse_point(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0010;
+    if meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0 {
+        fs::remove_dir(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+#[cfg(not(windows))]
+fn remove_reparse_point(path: &Path, _meta: &fs::Metadata) -> io::Result<()> {
+    fs::remove_file(path)
 }
 
 fn scope_dirs(agent: Agent, env: &AssetEnv<'_>) -> (PathBuf, PathBuf) {
