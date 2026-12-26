@@ -141,7 +141,7 @@ fn mini_bar(id: &'static str, met: u64, total: u64, cx: &App) -> AnyElement {
     Progress::new(named(id.to_owned()))
         .with_size(Size::Size(px(5.)))
         .value(pct.clamp(0., 100.))
-        .color(cx.theme().success)
+        .color(cx.theme().success_foreground)
         .w(px(58.))
         .into_any_element()
 }

@@ -2446,7 +2446,7 @@ fn mini_bar(cx: &App, slug: &str, met: u64, total: u64) -> AnyElement {
     ))))
     .with_size(Size::Size(px(5.)))
     .value(pct.clamp(0., 100.))
-    .color(cx.theme().success)
+    .color(cx.theme().success_foreground)
     .w(px(58.))
     .into_any_element()
 }

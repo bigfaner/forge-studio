@@ -716,7 +716,11 @@ pub fn task_dialog(card: &TaskDetailCard, links: &TaskDialogLinks, cx: &mut App)
             .iter()
             .enumerate()
             .map(|(ix, (met, text))| {
-                let color = if *met { theme.success } else { theme.warning };
+                let color = if *met {
+                    theme.success_foreground
+                } else {
+                    theme.warning_foreground
+                };
                 h_flex()
                     .id(SharedString::from(format!("task-dlg-ac-{ix}")))
                     .test_support()
@@ -823,7 +827,7 @@ pub fn task_dialog(card: &TaskDetailCard, links: &TaskDialogLinks, cx: &mut App)
                     .id("task-dlg-settle-gates")
                     .test_support()
                     .text_size(px(12.))
-                    .text_color(theme.success)
+                    .text_color(theme.success_foreground)
                     .child(gate_line(gates))
                     .into_any_element(),
                 cx,

@@ -1529,7 +1529,7 @@ pub fn transition_dialog(
     let tx2 = theme.secondary_foreground;
     let border = theme.border;
     let ink = theme.primary;
-    let danger = theme.danger;
+    let danger = theme.danger_foreground;
     let selected = state.read(cx).selected;
     let note_required = state.read(cx).selected_note_required();
     let note_entity = state.read(cx).note.clone();
@@ -1548,9 +1548,9 @@ pub fn transition_dialog(
                     .enumerate()
                     .map(|(ix, check)| {
                         let (word, color) = if check.passed {
-                            ("通过", theme.success)
+                            ("通过", theme.success_foreground)
                         } else {
-                            ("未过", theme.warning)
+                            ("未过", theme.warning_foreground)
                         };
                         h_flex()
                             .id(SharedString::from(format!("tr-check-{ix}")))
