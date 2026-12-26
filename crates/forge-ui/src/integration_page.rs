@@ -2726,6 +2726,16 @@ mod tests {
                 })
                 .expect("后台重扫后应出现正本专家条目");
             assert_eq!(adopted.origin, IntegrationOrigin::Custom);
+            assert_ne!(
+                adopted.user.state,
+                CellState::Status(EntryStatus::Unknown),
+                "取消同步托管落盘后重扫绝不能落成 Unknown"
+            );
+            assert_eq!(
+                adopted.user.state,
+                CellState::Status(EntryStatus::Foreign),
+                "同名纳管未同步落盘且原文件与托管渲染存在差异时应标为被手改，绝不落成 Unknown"
+            );
         })
         .expect("verify expert adopted without sync");
     }
