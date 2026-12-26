@@ -60,14 +60,13 @@ impl SpecDetailPage {
     }
 }
 
-/// AC 证据视图（ui-usage §3.2）：按 Goal 分块，块头 `G{n} · 标题` + 绿 pill
-/// `n/m AC`；每条 AC 一行（状态点 + AC-x.y 等宽 + 文案），下方按任务分组多行
-/// `.ac-ev`（任务 pill 可点 → 流转弹窗 + 提交哈希 + gate + 证据 chip + 欠账）；
-/// 不渲染「检视」。`expanded_sources` = 已展开源码组的行键（渲染期读旁路实体）。
+/// AC 证据视图：按 Goal 分块，块头 `G{n} · 标题` + 绿 pill `n/m AC`；
+/// 每条 AC 一行（状态点 + AC-x.y 等宽 + 文案），下方按任务分组多行 `.ac-ev`
+/// （任务 / 提交 / 门禁 / 证据）；源码变更归同行提交 pill。
 pub(super) fn evidence_body(
     cx: &App,
     page: &WeakEntity<SpecDetailPage>,
-    expanded_sources: &Entity<std::collections::HashSet<String>>,
+    _expanded_sources: &Entity<std::collections::HashSet<String>>,
     card: Option<&SpecDetailCard>,
 ) -> AnyElement {
     let Some(card) = card else {
@@ -77,7 +76,7 @@ pub(super) fn evidence_body(
         .goals
         .iter()
         .enumerate()
-        .map(|(goal_index, goal)| goal_block(cx, page, expanded_sources, goal_index, goal, card))
+        .map(|(goal_index, goal)| goal_block(cx, page, goal_index, goal, card))
         .collect();
     if blocks.is_empty() {
         let event_page = page.clone();
@@ -119,7 +118,6 @@ pub(super) fn evidence_body(
 fn goal_block(
     cx: &App,
     page: &WeakEntity<SpecDetailPage>,
-    expanded_sources: &Entity<std::collections::HashSet<String>>,
     goal_index: usize,
     goal: &GoalNode,
     card: &SpecDetailCard,
@@ -156,9 +154,12 @@ fn goal_block(
                     format!("{met}/{total} AC"),
                 )),
         )
-        .children(goal.acs.iter().enumerate().map(|(ac_index, ac)| {
-            ac_block(cx, page, expanded_sources, goal_index, ac_index, ac, card)
-        }))
+        .children(
+            goal.acs
+                .iter()
+                .enumerate()
+                .map(|(ac_index, ac)| ac_block(cx, page, goal_index, ac_index, ac, card)),
+        )
         .into_any_element()
 }
 
@@ -166,7 +167,6 @@ fn goal_block(
 fn ac_block(
     cx: &App,
     page: &WeakEntity<SpecDetailPage>,
-    expanded_sources: &Entity<std::collections::HashSet<String>>,
     goal_index: usize,
     ac_index: usize,
     ac: &AcEvidence,
@@ -186,7 +186,6 @@ fn ac_block(
                     evidence_row(
                         cx,
                         page,
-                        expanded_sources,
                         (goal_index, ac_index),
                         task_index,
                         reference,
@@ -258,18 +257,11 @@ fn ac_block(
         .into_any_element()
 }
 
-/// 证据行（ui-usage §3.2 `.ac-ev`，间距 4）：任务 pill（可点 → 流转弹窗）+
-/// 提交哈希 pill（等宽）+ gate pill（全绿 PASS / 含失败 FAIL）+ 证据 chip
-/// （▣ 图片 / ⌁ 其余，点击 → 文档序列弹窗）+ 欠账 pill（琥珀）。
-/// 四类元素各带「任务 / 提交 / 门禁 / 证据」标签（ui-usage §8）。
-#[expect(
-    clippy::too_many_lines,
-    reason = "五类元素的齐备/缺席分支同处一行装配，拆分会散落同一行语义"
-)]
+/// 证据行：任务 pill + 提交哈希 pill + 门禁 pill（通过 / 未通过）+ 证据 chip + 欠账 pill，
+/// 四类元素显式带「任务 / 提交 / 门禁 / 证据」标签。
 fn evidence_row(
     cx: &App,
     page: &WeakEntity<SpecDetailPage>,
-    expanded_sources: &Entity<std::collections::HashSet<String>>,
     ac_pos: (usize, usize),
     task_index: usize,
     reference: &AcTaskRef,
@@ -328,7 +320,8 @@ fn evidence_row(
                 },
             ));
     }
-    if let Some((variant, text)) = gate_pill(reference.gate.as_deref()) {
+    if let Some((variant, _)) = gate_pill(reference.gate.as_deref()) {
+        let text = crate::common::labels::gate_verdict_label(variant == PillVariant::Green);
         row = row
             .child(row_label(cx, format!("sd-ev-lbl-gate-{row_key}"), "门禁"))
             .child(named_pill(
@@ -340,10 +333,11 @@ fn evidence_row(
     }
     let ordered = ordered_artifacts(&reference.artifacts);
     let split = split_at_source(&ordered);
-    if !ordered.is_empty() {
+    let evidence_artifacts = &ordered[..split];
+    if !evidence_artifacts.is_empty() {
         row = row.child(row_label(cx, format!("sd-ev-lbl-ev-{row_key}"), "证据"));
     }
-    for (artifact_index, artifact) in ordered[..split].iter().copied().enumerate() {
+    for (artifact_index, artifact) in evidence_artifacts.iter().copied().enumerate() {
         row = row.child(artifact_chip_button(
             cx,
             page,
@@ -352,22 +346,6 @@ fn evidence_row(
             artifact_index,
             artifact,
         ));
-    }
-    let source_count = ordered.len() - split;
-    if source_count > 0 {
-        row = row.child(source_toggle_button(cx, page, &row_key, source_count));
-        if expanded_sources.read(cx).contains(&row_key) {
-            for (source_index, artifact) in ordered[split..].iter().copied().enumerate() {
-                row = row.child(artifact_chip_button(
-                    cx,
-                    page,
-                    ac_pos,
-                    &row_key,
-                    split + source_index,
-                    artifact,
-                ));
-            }
-        }
     }
     if let Some(debt) = reference.debt.as_deref().filter(|debt| !debt.is_empty()) {
         row = row.child(named_pill(
@@ -405,29 +383,6 @@ fn artifact_chip_button(
             .ok();
     })
     .into_any_element()
-}
-
-/// 源码组折叠开关：标题计数，点击展开/收起（源码组默认折叠）。
-fn source_toggle_button(
-    cx: &App,
-    page: &WeakEntity<SpecDetailPage>,
-    row_key: &str,
-    source_count: usize,
-) -> AnyElement {
-    let row_key_owned = row_key.to_owned();
-    let page_toggle = page.clone();
-    Button::new(SharedString::from(format!("sd-ev-src-toggle-{row_key}")))
-        .xsmall()
-        .ghost()
-        .child(chip_file(cx, format!("源码 {source_count}")))
-        .on_click(move |_, _, cx| {
-            page_toggle
-                .update(cx, |page: &mut SpecDetailPage, cx| {
-                    page.toggle_source(&row_key_owned.clone(), cx);
-                })
-                .ok();
-        })
-        .into_any_element()
 }
 
 /// 证据行元素身份标签（ui-usage §8.2 定稿文案）：中性小字，置于元素左侧。

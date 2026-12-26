@@ -58,6 +58,11 @@ impl std::fmt::Debug for KpiCell {
     }
 }
 
+fn is_zero_kpi_value(value: &str) -> bool {
+    let head = value.trim().split('/').next().unwrap_or("");
+    head == "0"
+}
+
 #[must_use]
 fn kpi_cell(cx: &App, cell: &KpiCell) -> AnyElement {
     let theme = cx.theme();
@@ -67,7 +72,11 @@ fn kpi_cell(cx: &App, cell: &KpiCell) -> AnyElement {
     let surface = theme.popover;
     let muted = theme.muted_foreground;
     let mono = theme.mono_font_family.clone();
-    let value_color = kpi_tone_color(cell.tone);
+    let value_color = if is_zero_kpi_value(cell.value.as_ref()) {
+        muted
+    } else {
+        kpi_tone_color(cell.tone)
+    };
     let radius = theme.radius;
     let label = cell.label.to_string();
     let value = cell.value.clone();
@@ -174,4 +183,20 @@ pub fn kpi_strip_skeleton(columns: usize) -> AnyElement {
                 }),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_zero_kpi_value;
+
+    #[test]
+    fn detects_zero_kpi_values() {
+        assert!(is_zero_kpi_value("0"));
+        assert!(is_zero_kpi_value("0/0"));
+        assert!(is_zero_kpi_value("0/4"));
+        assert!(is_zero_kpi_value("0/0 (0%)"));
+        assert!(!is_zero_kpi_value("1"));
+        assert!(!is_zero_kpi_value("1/4"));
+        assert!(!is_zero_kpi_value("10"));
+    }
 }

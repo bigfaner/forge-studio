@@ -42,7 +42,7 @@ use crate::studio_read::{
     ProjectCounts, SharedReader, ShellCountsLoad, list_projects, load_shell_counts,
     production_reader, shell_project_counts, stderr_diag_sink,
 };
-use crate::theme::{DOT_AMBER, DOT_GREEN, dot_color};
+use crate::theme::{DOT_AMBER, DOT_GREEN, DOT_NEUTRAL, DOT_RED, dot_color};
 use forge_dispatch::studio_read::ReadError;
 use forge_infra::ports::SystemClock;
 
@@ -324,6 +324,11 @@ impl Studio {
         counts: ProjectCounts,
     ) {
         self.status_cache.finish(&project_key.to_owned(), counts);
+        if let Some(row) = self.projects.iter_mut().find(|row| row.key == project_key) {
+            row.pending = counts.pending;
+            row.bugs = counts.open_bugs;
+            row.running = counts.running_workers;
+        }
         self.counts.pending = self
             .counts
             .pending
@@ -681,11 +686,10 @@ impl Studio {
     fn render_project_switch(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let mono = theme.mono_font_family.clone();
-        let dot = if self.counts.pending > 0 {
-            dot_color(DOT_AMBER)
-        } else {
-            dot_color(DOT_GREEN)
-        };
+        let dot = dot_color(
+            self.current_project_row()
+                .map_or(DOT_NEUTRAL, |row| project_status_dot(row.pending, row.bugs)),
+        );
         let label = self.current_project_label();
         let trigger = Button::new("proj-switch")
             .outline()
@@ -956,18 +960,18 @@ impl Studio {
 
     fn render_status_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
-        let mono = theme.mono_font_family.clone();
         let muted = theme.muted_foreground;
         let counts = self.counts;
-        let pending_label = if counts.pending > 0 {
-            format!("{} 项待裁决", counts.pending)
-        } else {
-            "待裁决已清空".to_owned()
-        };
         let has_pending = counts.pending > 0;
+        let pending_label = format!("{} 项待裁决", counts.pending);
         let warn_fill = theme.warning;
         let warn_text = theme.warning_foreground;
         let workers_label = format!("{} 个任务执行中 · {} 槽位", counts.workers, counts.slots);
+        let workers_dot = if counts.workers > 0 {
+            dot_color(DOT_GREEN)
+        } else {
+            dot_color(DOT_NEUTRAL)
+        };
         div().id("statusbar").test_support().child(
             StatusBar::new()
                 .h(px(STATUS_BAR_HEIGHT))
@@ -977,59 +981,40 @@ impl Studio {
                     h_flex()
                         .items_center()
                         .gap(px(10.))
-                        .child(if has_pending {
-                            Button::new("statusbar-pending")
-                                .ghost()
-                                .xsmall()
-                                .text_color(warn_text)
-                                .bg(warn_fill)
-                                .child(
-                                    h_flex()
-                                        .items_center()
-                                        .gap(px(6.))
-                                        .child(
-                                            div()
-                                                .size(px(7.))
-                                                .rounded_full()
-                                                .bg(dot_color(DOT_AMBER)),
-                                        )
-                                        .child(
-                                            div()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .child(pending_label),
-                                        ),
-                                )
-                                .on_click(cx.listener(|studio, _, _, _| {
-                                    studio.navigate(NavTarget::Overview, None);
-                                }))
-                        } else {
-                            Button::new("statusbar-pending")
-                                .ghost()
-                                .xsmall()
-                                .child(
-                                    h_flex()
-                                        .items_center()
-                                        .gap(px(6.))
-                                        .child(
-                                            div()
-                                                .size(px(7.))
-                                                .rounded_full()
-                                                .bg(dot_color(DOT_GREEN)),
-                                        )
-                                        .child(pending_label),
-                                )
-                                .on_click(cx.listener(|studio, _, _, _| {
-                                    studio.navigate(NavTarget::Overview, None);
-                                }))
+                        .when(has_pending, |row| {
+                            row.child(
+                                Button::new("statusbar-pending")
+                                    .ghost()
+                                    .xsmall()
+                                    .text_color(warn_text)
+                                    .bg(warn_fill)
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .child(
+                                                div()
+                                                    .size(px(7.))
+                                                    .rounded_full()
+                                                    .bg(dot_color(DOT_AMBER)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child(pending_label),
+                                            ),
+                                    )
+                                    .on_click(cx.listener(|studio, _, _, _| {
+                                        studio.navigate(NavTarget::Overview, None);
+                                    })),
+                            )
                         })
                         .child(
                             div().id("statusbar-workers").test_support().child(
                                 h_flex()
                                     .items_center()
                                     .gap(px(6.))
-                                    .child(
-                                        div().size(px(7.)).rounded_full().bg(dot_color(DOT_GREEN)),
-                                    )
+                                    .child(div().size(px(7.)).rounded_full().bg(workers_dot))
                                     .child(
                                         div()
                                             .test_text(SharedString::from(workers_label.clone()))
@@ -1037,14 +1022,18 @@ impl Studio {
                                     ),
                             ),
                         ),
-                )
-                .right(
-                    h_flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .child(div().font_family(mono.clone()).child("forge.db")),
                 ),
         )
+    }
+}
+
+fn project_status_dot(pending: u64, bugs: u64) -> u32 {
+    if pending > 0 {
+        DOT_AMBER
+    } else if bugs > 0 {
+        DOT_RED
+    } else {
+        DOT_NEUTRAL
     }
 }
 
@@ -1867,11 +1856,38 @@ mod tests {
                 .filter(gpui_kit::base::test_support::TextSnapshot::visible)
                 .any(|text| {
                     let value = text.text();
-                    value == "⌘K" || value == "命令面板"
+                    value == "⌘K" || value == "命令面板" || value == "forge.db"
                 });
             assert!(
                 !palette_hint,
-                "状态栏不应再显示「⌘K 命令面板」提示（2.1 残留面）"
+                "状态栏不应再显示「⌘K 命令面板」提示或常驻 forge.db"
+            );
+        })
+        .expect("渲染失败");
+    }
+
+    #[test]
+    fn project_status_dot_reflects_health_pending_and_bugs() {
+        assert_eq!(project_status_dot(0, 0), DOT_NEUTRAL);
+        assert_eq!(project_status_dot(1, 0), DOT_AMBER);
+        assert_eq!(project_status_dot(0, 2), DOT_RED);
+        assert_eq!(project_status_dot(1, 2), DOT_AMBER);
+    }
+
+    #[gpui_kit::test]
+    fn statusbar_hides_cleared_pending_label_when_zero(cx: &mut gpui_kit::TestAppContext) {
+        let zero_loader: CountsLoader = Arc::new(|_, _| ShellCountsLoad::default());
+        let (window, _) = open_studio(cx, zero_loader);
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let has_cleared = gpui_kit::base::test_support::texts(window)
+                .into_iter()
+                .filter(gpui_kit::base::test_support::TextSnapshot::visible)
+                .any(|text| text.text() == "待裁决已清空" || text.text() == "forge.db");
+            assert!(
+                !has_cleared,
+                "待裁决为 0 时底栏不显示「待裁决已清空」或 forge.db"
             );
         })
         .expect("渲染失败");
