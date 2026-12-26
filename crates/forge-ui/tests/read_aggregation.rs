@@ -298,14 +298,24 @@ fn four_read_faces_agree_on_same_fixture(_cx: &mut gpui_kit::TestAppContext) {
     );
     assert_eq!(tree.overview_specs, SPECS, "规格总数 = 夹具真值");
 
-    // 台账列表默认（open 筛选）total 与左树开放计数同口径。
     let ledger_input = LedgerFilter::default().to_list_input(PROJECT_KEY);
     let ledger_rows = reader.bug_list(&ledger_input).expect("台账列表装配");
     assert_eq!(
-        ledger_rows.total, tree.ledger_open,
-        "台账「共 N 条」与左树 Bug 计数口径必须一致"
+        ledger_rows.total, tree.ledger_total,
+        "台账默认「全部」与左树 Bug 总数口径必须一致"
     );
-    assert_eq!(ledger_rows.total, OPEN_BUGS);
+    assert_eq!(ledger_rows.total, TOTAL_BUGS);
+
+    let mut open_filter = LedgerFilter::default();
+    open_filter.set_status(Some("open".to_owned()));
+    let open_rows = reader
+        .bug_list(&open_filter.to_list_input(PROJECT_KEY))
+        .expect("台账待修复筛选装配");
+    assert_eq!(
+        open_rows.total, tree.ledger_open,
+        "台账「待修复」筛选与左树开放 Bug 计数口径必须一致"
+    );
+    assert_eq!(open_rows.total, OPEN_BUGS);
 }
 
 #[gpui_kit::test]
