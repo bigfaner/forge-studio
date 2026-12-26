@@ -385,6 +385,10 @@ impl McpPage {
 
     fn render_cards(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
+        let user_open = self.expanded_scopes[0];
+        let project_open = self.expanded_scopes[1];
+        let user_listener = cx.listener(|page, _, _, cx| page.toggle_scope(0, cx));
+        let project_listener = cx.listener(|page, _, _, cx| page.toggle_scope(1, cx));
         let Some((_ix, user, project)) = self.selected_two_level_views() else {
             return div()
                 .flex_1()
@@ -398,27 +402,15 @@ impl McpPage {
                 .into_any_element();
         };
 
-        let user = user.clone();
-        let project = project.cloned();
-        let hints = user.registration.hints.clone();
-        let user_open = self.expanded_scopes[0];
-        let project_open = self.expanded_scopes[1];
-
-        let user_card = scope_card(
-            cx,
-            "user",
-            "用户级",
-            Some(&user),
-            user_open,
-            cx.listener(|page, _, _, cx| page.toggle_scope(0, cx)),
-        );
+        let has_hints = !user.registration.hints.is_empty();
+        let user_card = scope_card(cx, "user", "用户级", Some(user), user_open, user_listener);
         let project_card = scope_card(
             cx,
             "project",
             "项目级",
-            project.as_ref(),
+            project,
             project_open,
-            cx.listener(|page, _, _, cx| page.toggle_scope(1, cx)),
+            project_listener,
         );
 
         div()
@@ -434,7 +426,7 @@ impl McpPage {
                     .gap_3()
                     .child(user_card)
                     .child(project_card)
-                    .when(!hints.is_empty(), |col| {
+                    .when(has_hints, |col| {
                         col.child(hints_block(cx, &user.registration))
                     }),
             )

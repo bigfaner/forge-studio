@@ -786,6 +786,56 @@ impl Studio {
         );
     }
 
+    fn guarded_jump_back(&mut self, depth: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_unsaved_capability_edit(cx) {
+            self.jump_back(depth, cx);
+            return;
+        }
+        let studio = cx.entity().downgrade();
+        widgets::open_unsaved_guard_dialog(
+            window,
+            cx,
+            Rc::new(move |_, cx| {
+                let _ = studio.upgrade().map(|studio| {
+                    studio.update(cx, |studio, cx| {
+                        studio.discard_capability_edit(cx);
+                        studio.jump_back(depth, cx);
+                    });
+                });
+            }),
+        );
+    }
+
+    fn guarded_navigate(
+        &mut self,
+        target: NavTarget,
+        selection: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.has_unsaved_capability_edit(cx) {
+            self.navigate(target, selection);
+            cx.notify();
+            return;
+        }
+        let studio = cx.entity().downgrade();
+        widgets::open_unsaved_guard_dialog(
+            window,
+            cx,
+            Rc::new(move |_, cx| {
+                let target = target.clone();
+                let selection = selection.clone();
+                let _ = studio.upgrade().map(|studio| {
+                    studio.update(cx, |studio, cx| {
+                        studio.discard_capability_edit(cx);
+                        studio.navigate(target, selection);
+                        cx.notify();
+                    });
+                });
+            }),
+        );
+    }
+
     /// 切页统一出口：所有改 `current` 的入口都经此落笔， park 同页 seed。
     /// Root cause: open_page 等入口只改 current 不 park seed，Agent 页首访
     /// 经 view() 以 `PageSeed::default()` 挂载，页面与壳状态分叉。
@@ -862,7 +912,7 @@ impl Studio {
     /// 顶栏 42：品牌 · 分隔 · 项目切换入口（弹层）· 面包屑。命令面板入口未成形，
     /// 按用户裁决隐藏按钮与 ⌘K 提示；⌘K 触发实现不删，去留由 spec
     /// command-palette 裁决。
-    fn render_top_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn render_top_bar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let mono = theme.mono_font_family.clone();
         TitleBar::new()
@@ -906,7 +956,7 @@ impl Studio {
                     )
                     .child(div().w(px(1.)).h(px(16.)).flex_shrink_0().bg(theme.border))
                     .child(self.render_project_switch(cx))
-                    .child(self.render_crumbs(cx)),
+                    .child(self.render_crumbs(window, cx)),
             )
             .child(self.render_drawer_toggles(cx))
     }
@@ -1046,13 +1096,14 @@ impl Studio {
 
     /// 面包屑（§2.3）：导航栈 → 序列，首项恒「概览」；项目切换清栈后回「概览」。
     /// 点击回跳经 `CrumbsBar`（common/widgets）包装的 gpui-kit `Breadcrumb`。
-    fn render_crumbs(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn render_crumbs(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let labels = self.milestone_crumb_labels.clone();
         let nodes = crumb_nodes(&self.nav_stack, self.current, move |id| {
             labels.get(id).cloned()
         });
         let items = crumbs::crumbs(&nodes);
         let studio = cx.entity().downgrade();
+        let window_handle = window.window_handle();
         div()
             .id("crumbs")
             .test_support()
@@ -1060,8 +1111,12 @@ impl Studio {
             .min_w_0()
             .overflow_hidden()
             .child(crumbs_bar(cx, &items, move |depth, cx| {
-                studio
-                    .update(cx, |studio, cx| studio.jump_back(depth, cx))
+                window_handle
+                    .update(cx, |_, window, cx| {
+                        let _ = studio.update(cx, |studio, cx| {
+                            studio.guarded_jump_back(depth, window, cx);
+                        });
+                    })
                     .ok();
             }))
     }
@@ -1406,8 +1461,13 @@ impl Studio {
                                                     .child(pending_label),
                                             ),
                                     )
-                                    .on_click(cx.listener(|studio, _, _, _| {
-                                        studio.navigate(NavTarget::Overview, None);
+                                    .on_click(cx.listener(|studio, _, window, cx| {
+                                        studio.guarded_navigate(
+                                            NavTarget::Overview,
+                                            None,
+                                            window,
+                                            cx,
+                                        );
                                     })),
                             )
                         })
@@ -2141,7 +2201,7 @@ impl Render for Studio {
         let current = self.current;
         let view = self.view(current, window, cx);
         let agent_subnav = self.render_agent_subnav(cx);
-        let top_bar = self.render_top_bar(cx);
+        let top_bar = self.render_top_bar(window, cx);
         let status_bar = self.render_status_bar(cx);
         let sidebar = self.render_sidebar(cx);
         let resizer = resize_handle("sidebar-resizer", Axis::Horizontal)
@@ -3495,6 +3555,100 @@ mod tests {
         .expect("有改动切换分段应弹出确认框");
         studio.read_with(cx, |studio, _| {
             assert_eq!(studio.current_page(), PageId::Experts);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn crumbs_bar_and_statusbar_pending_guard_dirty_capability_edit(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let home = tempfile::tempdir().expect("临时根");
+        forge_compose::open_forge_db(home.path(), &TestClock).expect("建临时库");
+        let (window, studio, _reader) = open_studio_for_home(home.path(), cx);
+        studio.update(cx, |studio, _| {
+            studio.counts.pending = 1;
+            studio.open_page(PageId::Experts);
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+        })
+        .expect("首帧渲染专家页");
+
+        let experts_view = studio
+            .read_with(cx, |studio, _| studio.page_view(PageId::Experts))
+            .expect("专家页已挂载")
+            .downcast::<crate::experts_page::ExpertsPage>()
+            .expect("类型匹配");
+
+        // 路径一：crumbs_bar 回跳在脏编辑态下弹出确认框且停留在当前页
+        cx.update_window(window.into(), |_, window, cx| {
+            experts_view.update(cx, |page, cx| {
+                page.begin_new(window, cx);
+                page.apply_test_draft_source("# 未保存专家".into(), cx);
+            });
+            studio.update(cx, |studio, cx| {
+                studio.guarded_jump_back(0, window, cx);
+            });
+            window.render_frame(cx);
+            assert!(
+                window
+                    .find(ElementId::from("unsaved-guard-discard"))
+                    .visible(),
+                "面包屑回跳遇到脏编辑态应弹出确认框"
+            );
+        })
+        .expect("面包屑脏检查弹框");
+        studio.read_with(cx, |studio, _| {
+            assert_eq!(studio.current_page(), PageId::Experts);
+        });
+
+        // 路径二：状态栏待裁决入口点击在脏编辑态下弹出确认框且停留在当前页
+        cx.update_window(window.into(), |_, window, cx| {
+            window.click(ElementId::from("unsaved-guard-discard"), cx);
+            window.render_frame(cx);
+        })
+        .expect("确认放弃后回到集成页");
+        studio.read_with(cx, |studio, _| {
+            assert_eq!(studio.current_page(), PageId::Integration);
+        });
+
+        studio.update(cx, |studio, _| {
+            studio.open_page(PageId::Experts);
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+        })
+        .expect("再次渲染专家页");
+        let experts_view = studio
+            .read_with(cx, |studio, _| studio.page_view(PageId::Experts))
+            .expect("专家页已挂载")
+            .downcast::<crate::experts_page::ExpertsPage>()
+            .expect("类型匹配");
+        cx.update_window(window.into(), |_, window, cx| {
+            experts_view.update(cx, |page, cx| {
+                page.begin_new(window, cx);
+                page.apply_test_draft_source("# 未保存专家".into(), cx);
+            });
+            window.click(ElementId::from("statusbar-pending"), cx);
+            window.render_frame(cx);
+            assert!(
+                window
+                    .find(ElementId::from("unsaved-guard-discard"))
+                    .visible(),
+                "状态栏待裁决点击遇到脏编辑态应弹出确认框"
+            );
+        })
+        .expect("状态栏待裁决脏检查弹框");
+        studio.read_with(cx, |studio, _| {
+            assert_eq!(studio.current_page(), PageId::Experts);
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.click(ElementId::from("unsaved-guard-discard"), cx);
+            window.render_frame(cx);
+        })
+        .expect("确认放弃后切到概览");
+        studio.read_with(cx, |studio, _| {
+            assert_eq!(studio.current_page(), PageId::Overview);
         });
     }
 }

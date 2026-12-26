@@ -13,8 +13,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
-    px,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity,
+    Window, div, px,
 };
 
 use crate::Studio;
@@ -649,23 +649,21 @@ impl HooksPage {
     }
 
     fn render_hook_card(
-        &mut self,
+        &self,
         card: &AgentHooksCard,
         entry: &forge_agents::HookEntryView,
-        cx: &mut Context<Self>,
+        page: &WeakEntity<Self>,
+        cx: &App,
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let key = entry.entry.key().to_string();
         let is_open = self.is_card_expanded(entry);
         let unsupported = !entry.supported;
         let toggle_key = key.clone();
-        let header = hook_card_header(
-            cx,
-            entry,
-            &key,
-            is_open,
-            cx.listener(move |page, _, _, cx| page.toggle_card(&toggle_key, cx)),
-        );
+        let page = page.clone();
+        let header = hook_card_header(cx, entry, &key, is_open, move |_, _, cx| {
+            let _ = page.update(cx, |page, cx| page.toggle_card(&toggle_key, cx));
+        });
         let fields = hook_note_fields(entry);
         let note_section =
             (!fields.is_empty()).then(|| widgets::inline_note_block(cx, "触发字段与用途", &fields));
@@ -703,9 +701,10 @@ impl HooksPage {
             .into_any_element()
     }
 
-    fn render_cards(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_cards(&self, cx: &Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
-        let Some(card) = selected_card(&self.state).cloned() else {
+        let page = cx.entity().downgrade();
+        let Some(card) = selected_card(&self.state) else {
             return div()
                 .flex_1()
                 .min_h_0()
@@ -734,7 +733,7 @@ impl HooksPage {
         let cards: Vec<AnyElement> = card
             .entries
             .iter()
-            .map(|entry| self.render_hook_card(&card, entry, cx))
+            .map(|entry| self.render_hook_card(card, entry, &page, cx))
             .collect();
         div()
             .id("hooks-detail")
