@@ -29,6 +29,9 @@ use crate::{
     render_expert,
 };
 
+pub const EMIT_BACKUP_PREFIX: &str = "已备份冲突技能到：";
+pub const EMIT_MCP_SKIP_PREFIX: &str = "MCP 登记跳过：";
+
 pub use block::BlockError;
 pub(crate) use block::write_atomic;
 pub use mcp_read::{
@@ -409,7 +412,7 @@ fn custom_render_error(kind: &str, name: &str, e: &render::RenderError) -> Insta
 
 fn report_backup(backup: Option<&skill::BackupBatch>, emit: &mut dyn FnMut(bool, &str)) {
     if let Some(dir) = backup.and_then(skill::BackupBatch::created_dir) {
-        emit(true, &format!("已备份冲突技能到：{}", dir.display()));
+        emit(true, &format!("{EMIT_BACKUP_PREFIX}{}", dir.display()));
     }
 }
 
@@ -641,7 +644,10 @@ fn install_assets(
     let hooks_outcome = hooks::install(agent, &paths.hooks_file, exe)?;
     report_hooks(&hooks_outcome, emit);
     if let Some(backup_dir) = backup_batch.created_dir() {
-        emit(true, &format!("已备份冲突技能到：{}", backup_dir.display()));
+        emit(
+            true,
+            &format!("{EMIT_BACKUP_PREFIX}{}", backup_dir.display()),
+        );
     }
     emit_install_hints(definition, env.scope, emit);
     Ok(())
@@ -735,7 +741,7 @@ fn report_registry(outcome: &registry::Outcome, emit: &mut dyn FnMut(bool, &str)
             reason,
             manual_command,
         } => {
-            emit(false, &format!("MCP 登记跳过：{reason}"));
+            emit(false, &format!("{EMIT_MCP_SKIP_PREFIX}{reason}"));
             emit(true, manual_command);
         }
     }

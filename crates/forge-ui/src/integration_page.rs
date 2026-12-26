@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 
 use forge_agents::install::{InstallError, InstallRequest};
 use forge_agents::{
-    AGENTS, AgentDefinition, CapabilityKind, EXPERTS, SKILLS, Scope, agents_dir, expert_file,
+    AGENTS, AgentDefinition, CapabilityKind, EXPERTS, EntryStatus, SKILLS, Scope, agents_dir,
+    builtin_status, expert_file,
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
@@ -282,7 +283,8 @@ pub fn canonical_rows(definition: &AgentDefinition, root: &Path) -> Vec<Row> {
             kind: RowKind::Skill,
             name: (*name).to_string(),
             external: false,
-            installed: catalog::skill_installed(definition, root, name),
+            installed: builtin_status(definition, CapabilityKind::Skill, Scope::User, root, name)
+                == EntryStatus::Installed,
             path,
         });
     }
@@ -292,7 +294,8 @@ pub fn canonical_rows(definition: &AgentDefinition, root: &Path) -> Vec<Row> {
             kind: RowKind::Expert,
             name: (*name).to_string(),
             external: false,
-            installed: catalog::expert_installed(definition, root, name),
+            installed: builtin_status(definition, CapabilityKind::Expert, Scope::User, root, name)
+                == EntryStatus::Installed,
             path: expert_file(definition, &agents, name),
         });
     }

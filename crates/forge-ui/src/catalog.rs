@@ -3,8 +3,9 @@ use std::path::{Path, PathBuf};
 
 use forge_agents::{
     AGENTS, AgentDefinition, CapabilityKind, EXPERTS, EntryStatus, HintScope, McpRegistered,
-    SKILLS, Scope, ViewStatus, agents_dir, capabilities, is_expert_file_installed, validate_name,
+    SKILLS, Scope, ViewStatus, agents_dir, builtin_status, capabilities, validate_name,
 };
+pub use forge_agents::{EMIT_BACKUP_PREFIX, EMIT_MCP_SKIP_PREFIX};
 
 use crate::common::widgets;
 
@@ -240,12 +241,6 @@ pub fn install_target_rows(
         .collect()
 }
 
-/// emit 流备份行前缀（与内核 install 模块逐字一致，细节派生只认此锚）。
-pub const EMIT_BACKUP_PREFIX: &str = "已备份冲突技能到：";
-
-/// emit 流 MCP 跳过行前缀（与内核 install 模块逐字一致）。
-pub const EMIT_MCP_SKIP_PREFIX: &str = "MCP 登记跳过：";
-
 /// 该 Agent 的 emit 流是否出现指定前缀行（备份 / MCP 跳过共用）。
 #[must_use]
 pub fn emit_has_prefix(lines: &[(bool, String)], prefix: &str) -> bool {
@@ -359,21 +354,7 @@ fn builtin_entries(
         .map(|(name, source)| Entry {
             statuses: AGENTS
                 .iter()
-                .map(|agent| {
-                    let installed = match kind {
-                        CapabilityKind::Skill => {
-                            skill_installed_in(agent.definition(), scope, scope_root, name)
-                        }
-                        CapabilityKind::Expert => {
-                            expert_installed_in(agent.definition(), scope, scope_root, name)
-                        }
-                    };
-                    if installed {
-                        EntryStatus::Installed
-                    } else {
-                        EntryStatus::Missing
-                    }
-                })
+                .map(|agent| builtin_status(agent.definition(), kind, scope, scope_root, name))
                 .collect(),
             name: (*name).to_string(),
             description: description(source).to_string(),
@@ -587,36 +568,6 @@ pub fn matches(query: &str, name: &str, entry_description: &str) -> bool {
     query.is_empty()
         || name.to_lowercase().contains(&query)
         || entry_description.to_lowercase().contains(&query)
-}
-
-#[must_use]
-pub fn skill_installed(definition: &AgentDefinition, root: &Path, name: &str) -> bool {
-    skill_installed_in(definition, Scope::User, root, name)
-}
-
-#[must_use]
-pub fn expert_installed(definition: &AgentDefinition, root: &Path, name: &str) -> bool {
-    expert_installed_in(definition, Scope::User, root, name)
-}
-
-fn skill_installed_in(definition: &AgentDefinition, scope: Scope, root: &Path, name: &str) -> bool {
-    let skill_file = definition
-        .install
-        .layout(scope)
-        .skill_dir
-        .resolve(root)
-        .join(name)
-        .join("SKILL.md");
-    is_file(&skill_file)
-}
-
-fn expert_installed_in(
-    definition: &AgentDefinition,
-    scope: Scope,
-    root: &Path,
-    name: &str,
-) -> bool {
-    is_expert_file_installed(definition, &agents_dir(definition, scope, root), name)
 }
 
 #[must_use]
@@ -1994,65 +1945,6 @@ mod tests {
             .collect();
         assert_eq!(agent_display_names(), expected);
         assert_eq!(agent_display_names().len(), AGENTS.len());
-    }
-
-    #[test]
-    fn skill_installed_follows_user_skill_dir_layout() {
-        let dir = tempdir().expect("home tempdir");
-        let skill_name = SKILLS[0].0;
-        for agent in AGENTS {
-            let def = agent.definition();
-            assert!(!skill_installed(def, dir.path(), skill_name));
-            let skill_dir = def
-                .install
-                .layout(Scope::User)
-                .skill_dir
-                .resolve(dir.path());
-            fs::create_dir_all(skill_dir.join(skill_name)).expect("mkdir skill");
-            fs::write(skill_dir.join(skill_name).join("SKILL.md"), "# 技能").expect("write skill");
-        }
-        for agent in AGENTS {
-            assert!(skill_installed(agent.definition(), dir.path(), SKILLS[0].0));
-        }
-    }
-
-    #[test]
-    fn skill_without_skill_md_is_not_installed() {
-        let dir = tempdir().expect("home tempdir");
-        let def = AGENTS[0].definition();
-        let skill_dir = def
-            .install
-            .layout(Scope::User)
-            .skill_dir
-            .resolve(dir.path());
-        fs::create_dir_all(skill_dir.join(SKILLS[0].0)).expect("mkdir skill");
-        assert!(!skill_installed(def, dir.path(), SKILLS[0].0));
-    }
-
-    #[test]
-    fn expert_installed_follows_agent_expert_file_shape() {
-        let dir = tempdir().expect("home tempdir");
-        let claude = AGENTS
-            .iter()
-            .find(|a| a.definition().install.expert_file.nested_file.is_none())
-            .expect("flat agent")
-            .definition();
-        let nested = AGENTS
-            .iter()
-            .find(|a| a.definition().install.expert_file.nested_file.is_some())
-            .expect("nested agent")
-            .definition();
-        let expert_name = EXPERTS[0].0;
-
-        let claude_agents = user_agents_dir(claude, dir.path());
-        fs::create_dir_all(&claude_agents).expect("mkdir claude agents");
-        fs::write(claude_agents.join(format!("{expert_name}.md")), "md").expect("write flat");
-        assert!(expert_installed(claude, dir.path(), expert_name));
-
-        let nested_agents = user_agents_dir(nested, dir.path());
-        fs::create_dir_all(nested_agents.join(expert_name)).expect("mkdir nested");
-        fs::write(nested_agents.join(expert_name).join("agent.md"), "md").expect("write nested");
-        assert!(expert_installed(nested, dir.path(), expert_name));
     }
 
     #[test]

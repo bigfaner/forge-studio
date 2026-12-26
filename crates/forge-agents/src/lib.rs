@@ -23,8 +23,8 @@ pub use capabilities::import::{
     TempRoot, entry_exists, import, preview_source,
 };
 pub use capabilities::{
-    CapabilityError, CapabilityKind, CustomEntry, EntryStatus, StatusFacts, check_component,
-    check_duplicates, status_of, validate_name, validate_rel_path,
+    CapabilityError, CapabilityKind, CustomEntry, EntryStatus, StatusFacts, builtin_status,
+    check_component, check_duplicates, status_of, validate_name, validate_rel_path,
 };
 pub use definition::{
     AGENTS, Agent, AgentDefinition, CallToolFields, ExpertFileLayout, ExpertToolMap, FieldKind,
@@ -39,7 +39,7 @@ pub use format::{
     DecisionTemplate, EnvelopeFill, ExpertFormat, HookEnvelope, MarkdownRules, McpFormat, TomlRules,
 };
 pub use hooks_config::{Outcome, entry_preview, install, installed_entries, uninstall, validate};
-pub use install::SERVICE;
+pub use install::{EMIT_BACKUP_PREFIX, EMIT_MCP_SKIP_PREFIX, SERVICE};
 pub use layout::{DuplicatePolicy, Layout, McpConfig, RelPath, Scope};
 pub use normalize::{
     EntryKind, NormalizeError, NormalizedInput, SessionCtx, StopInput, ToolCall, normalize,
@@ -76,6 +76,8 @@ mod tests {
             normalize;
         let _: fn(&AgentDefinition, Scope, &Path) -> PathBuf = agents_dir;
         let _: fn(&AgentDefinition, &Path, &str) -> bool = is_expert_file_installed;
+        let _: fn(&AgentDefinition, CapabilityKind, Scope, &Path, &str) -> EntryStatus =
+            builtin_status;
         let _: fn(&AgentDefinition, &str) -> Result<String, RenderError> = render_expert;
         let _: fn(&AgentDefinition, &[&str]) -> Result<Option<String>, RenderError> =
             render_expert_tools;
