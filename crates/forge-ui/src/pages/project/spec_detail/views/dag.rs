@@ -1,5 +1,4 @@
 use super::super::*;
-use gpui_kit::component::scroll::ScrollableElement as _;
 
 impl SpecDetailPage {
     /// DAG 视图画布装配（ui-usage §3.3）：节点点击同 AC 连线写任务详情弹窗目标。

@@ -1,5 +1,4 @@
 use super::super::*;
-use gpui_kit::component::scroll::ScrollableElement as _;
 
 use super::view_body;
 use gpui_kit::Pixels;

@@ -177,17 +177,19 @@ fn swimlane_headers_stay_pinned_after_canvas_scroll(cx: &mut gpui_kit::TestAppCo
         apply_studio_theme(cx);
     });
     let mut entity = None;
-    let window = cx.add_window(|_, cx| {
-        let studio = Studio::with_loaders_at(
-            home.path(),
-            counts_loader,
-            Arc::new(|root, reader| list_projects(root, &reader, stderr_diag_sink())),
-            Arc::new(shell_project_counts),
-            Arc::clone(&tree_loader),
-            cx,
-        );
-        entity = Some(cx.entity());
-        studio
+    let window = cx.add_window(|window, cx| {
+        let studio = cx.new(|cx| {
+            Studio::with_loaders_at(
+                home.path(),
+                counts_loader,
+                Arc::new(|root, reader| list_projects(root, &reader, stderr_diag_sink())),
+                Arc::new(shell_project_counts),
+                Arc::clone(&tree_loader),
+                cx,
+            )
+        });
+        entity = Some(studio.clone());
+        gpui_kit::component::Root::new(studio, window, cx)
     });
     let studio = entity.expect("壳实体应在开窗时构造");
     cx.run_until_parked();
@@ -234,8 +236,8 @@ fn swimlane_headers_stay_pinned_after_canvas_scroll(cx: &mut gpui_kit::TestAppCo
         window.refresh();
         window.draw(cx).clear(cx);
         let canvas = window
-            .try_find(ElementId::from("sd-canvas"))
-            .expect("sd-canvas 应在场")
+            .try_find(card_id("swim-sticky-00"))
+            .expect("swim-sticky-00 应在场")
             .bounds()
             .center();
         window.dispatch_event(
