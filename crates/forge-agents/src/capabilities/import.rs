@@ -13,6 +13,7 @@ use super::{
     CapabilityError, CapabilityKind, capabilities_root, check_frontmatter_name, experts_file,
     forge_home, record_imported, skills_dir,
 };
+use crate::{Agent, Scope};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImportSource {
@@ -124,6 +125,207 @@ pub fn import(req: &ImportRequest<'_>) -> Result<ImportOutcome, ImportError> {
         &cap_root,
         &origin,
     )
+}
+
+pub fn adopt_external_skill(
+    forge_home: &Path,
+    agent: Agent,
+    scope: Scope,
+    scope_root: &Path,
+    source_name: &str,
+    target_name: &str,
+    sync_install: bool,
+) -> Result<ImportOutcome, ImportError> {
+    let _guard = IMPORT_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    naming::validate_name(target_name)?;
+    naming::check_component(target_name)?;
+    naming::check_duplicates(target_name)?;
+    naming::check_component(source_name)?;
+
+    let cap_root = capabilities_root(forge_home)?;
+    let target = skills_dir(&cap_root, target_name);
+    if fs::symlink_metadata(&target).is_ok() {
+        return Err(ImportError::DuplicateName);
+    }
+
+    let definition = agent.definition();
+    let source_dir = definition
+        .install
+        .layout(scope)
+        .skill_dir
+        .resolve(scope_root)
+        .join(source_name);
+    let source_meta = fs::symlink_metadata(&source_dir).map_err(|err| {
+        if err.kind() == io::ErrorKind::NotFound {
+            ImportError::LocalUnreadable {
+                display: source_dir.display().to_string(),
+            }
+        } else {
+            ImportError::Io(err)
+        }
+    })?;
+    if source_meta.file_type().is_symlink() || !source_meta.file_type().is_dir() {
+        return Err(ImportError::LocalUnreadable {
+            display: source_dir.display().to_string(),
+        });
+    }
+    let skill_md_path = source_dir.join("SKILL.md");
+    let skill_md_meta = fs::symlink_metadata(&skill_md_path).map_err(|err| {
+        if err.kind() == io::ErrorKind::NotFound {
+            ImportError::Name(CapabilityError::MissingSkillMd)
+        } else {
+            ImportError::Io(err)
+        }
+    })?;
+    if skill_md_meta.file_type().is_symlink() || !skill_md_meta.file_type().is_file() {
+        return Err(ImportError::Name(CapabilityError::MissingSkillMd));
+    }
+
+    let raw_bytes = fs::read(&skill_md_path)?;
+    let raw_text = String::from_utf8(raw_bytes)
+        .map_err(|_| CapabilityError::Render(crate::RenderError::MalformedFrontmatter))?;
+    let updated_skill_md = rewrite_skill_frontmatter_name(&raw_text, target_name)?;
+
+    let staging_root = cap_root.join(".staging");
+    let staging = TempImportDir::exclusive_under(&staging_root)?;
+    let staged_dir = staging.path.join(target_name);
+    fs::create_dir_all(&staged_dir)?;
+    copy_dir_filtered(&source_dir, &staged_dir, &ArchiveLimits::default())?;
+    fs::write(staged_dir.join("SKILL.md"), updated_skill_md)?;
+
+    land(&staged_dir, &target, false, &staging_root)?;
+    let origin = format!("external:{}:{source_name}", definition.identity.cli_name);
+    record_imported(&cap_root, CapabilityKind::Skill, target_name, &origin)?;
+
+    if sync_install {
+        let env = scope_asset_env(scope, scope_root);
+        super::install_custom_skill(forge_home, agent, &env, target_name, &mut |_, _| {})?;
+    }
+
+    Ok(ImportOutcome {
+        name: target_name.to_owned(),
+        origin,
+    })
+}
+
+pub fn adopt_external_expert(
+    forge_home: &Path,
+    agent: Agent,
+    scope: Scope,
+    scope_root: &Path,
+    source_name: &str,
+    target_name: &str,
+    sync_install: bool,
+) -> Result<ImportOutcome, ImportError> {
+    let _guard = IMPORT_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    naming::validate_name(target_name)?;
+    naming::check_component(target_name)?;
+    naming::check_duplicates(target_name)?;
+    naming::check_component(source_name)?;
+
+    let cap_root = capabilities_root(forge_home)?;
+    let target = experts_file(&cap_root, target_name);
+    if fs::symlink_metadata(&target).is_ok() {
+        return Err(ImportError::DuplicateName);
+    }
+
+    let definition = agent.definition();
+    let agents_dir = crate::agents_dir(definition, scope, scope_root);
+    let source_path = crate::expert_file(definition, &agents_dir, source_name);
+    let meta = fs::symlink_metadata(&source_path).map_err(|err| {
+        if err.kind() == io::ErrorKind::NotFound {
+            ImportError::LocalUnreadable {
+                display: source_path.display().to_string(),
+            }
+        } else {
+            ImportError::Io(err)
+        }
+    })?;
+    if meta.file_type().is_symlink()
+        || windows_reject::is_reparse_point(&meta)
+        || !meta.file_type().is_file()
+    {
+        return Err(ImportError::Name(CapabilityError::UnsupportedFileType));
+    }
+
+    let raw_bytes = fs::read(&source_path)?;
+    let raw_text = String::from_utf8(raw_bytes)
+        .map_err(|_| CapabilityError::Render(crate::RenderError::MalformedFrontmatter))?;
+    let canonical = crate::render::normalize_external_expert(definition, target_name, &raw_text)
+        .map_err(CapabilityError::from)?;
+    for candidate in &crate::AGENTS {
+        crate::render_expert(candidate.definition(), &canonical).map_err(CapabilityError::from)?;
+    }
+
+    crate::install::write_atomic(&target, &canonical)?;
+    let origin = format!("external:{}:{source_name}", definition.identity.cli_name);
+    record_imported(&cap_root, CapabilityKind::Expert, target_name, &origin)?;
+
+    if sync_install {
+        let rendered =
+            crate::render_expert(definition, &canonical).map_err(CapabilityError::from)?;
+        let dest_path = crate::expert_file(definition, &agents_dir, target_name);
+        crate::install::write_atomic(&dest_path, &rendered)?;
+        super::record_agent_digest(
+            forge_home,
+            CapabilityKind::Expert,
+            target_name,
+            agent,
+            scope,
+            &super::project_digest_key(scope_root),
+            &crate::file_digest(rendered.as_bytes()),
+        )?;
+    }
+
+    Ok(ImportOutcome {
+        name: target_name.to_owned(),
+        origin,
+    })
+}
+
+fn scope_asset_env(scope: Scope, scope_root: &Path) -> crate::install::AssetEnv<'_> {
+    let empty = Path::new("");
+    crate::install::AssetEnv {
+        scope,
+        home_root: if scope == Scope::User {
+            scope_root
+        } else {
+            empty
+        },
+        project_root: if scope == Scope::Project {
+            scope_root
+        } else {
+            empty
+        },
+        now_utc: chrono::Utc::now(),
+    }
+}
+
+fn rewrite_skill_frontmatter_name(text: &str, name: &str) -> Result<String, CapabilityError> {
+    if text.starts_with("---\n") || text.starts_with("---\r\n") {
+        if let Some(updated) = replace_frontmatter_name(text, name) {
+            return Ok(updated);
+        }
+        let (prefix, rest) = if let Some(rest) = text.strip_prefix("---\r\n") {
+            ("---\r\n", rest)
+        } else {
+            ("---\n", text.strip_prefix("---\n").unwrap_or(""))
+        };
+        let has_closing =
+            rest.contains("\n---\n") || rest.contains("\n---\r\n") || rest.ends_with("\n---");
+        if !has_closing {
+            return Err(CapabilityError::Render(
+                crate::RenderError::MalformedFrontmatter,
+            ));
+        }
+        let line_end = if prefix.ends_with("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        return Ok(format!("{prefix}name: {name}{line_end}{rest}"));
+    }
+    Ok(format!("---\nname: {name}\n---\n{text}"))
 }
 
 fn origin_label(source: &ImportSource) -> String {
@@ -2600,5 +2802,287 @@ mod tests {
             })
             .collect();
         assert_eq!(skill_siblings, vec!["dup".to_owned()]);
+    }
+
+    #[test]
+    fn adopt_external_skill_sync_rewrites_frontmatter_and_marks_installed() {
+        let forge_home = tempdir().expect("forge_home");
+        let user_home = tempdir().expect("user_home");
+        let skill_dir = Agent::ClaudeCode
+            .definition()
+            .install
+            .layout(Scope::User)
+            .skill_dir
+            .resolve(user_home.path())
+            .join("MyExternal");
+        fs::create_dir_all(&skill_dir).expect("create skill dir");
+        let original_md = "---\nname: MyExternal\ndescription: 外部技能\n---\n\n正文。\n";
+        fs::write(skill_dir.join("SKILL.md"), original_md).expect("write SKILL.md");
+        fs::write(skill_dir.join("helper.txt"), "aux").expect("write helper");
+
+        let outcome = adopt_external_skill(
+            forge_home.path(),
+            Agent::ClaudeCode,
+            Scope::User,
+            user_home.path(),
+            "MyExternal",
+            "my-external",
+            true,
+        )
+        .expect("纳管应成功");
+        assert_eq!(outcome.name, "my-external");
+
+        let canonical_md = fs::read_to_string(
+            forge_home
+                .path()
+                .join("capabilities/skills/my-external/SKILL.md"),
+        )
+        .expect("canonical SKILL.md");
+        assert!(canonical_md.contains("name: my-external\n"));
+        assert!(!canonical_md.contains("name: MyExternal"));
+
+        let target_dir = Agent::ClaudeCode
+            .definition()
+            .install
+            .layout(Scope::User)
+            .skill_dir
+            .resolve(user_home.path())
+            .join("my-external");
+        let synced_md = fs::read_to_string(target_dir.join("SKILL.md")).expect("synced SKILL.md");
+        assert_eq!(synced_md, canonical_md);
+
+        let report = crate::capabilities::status(
+            forge_home.path(),
+            CapabilityKind::Skill,
+            "my-external",
+            Agent::ClaudeCode,
+            Scope::User,
+            user_home.path(),
+            true,
+        );
+        assert_eq!(report.status, crate::EntryStatus::Installed);
+
+        let listing = crate::capabilities::list(forge_home.path()).expect("list");
+        assert!(listing.entries.iter().any(|e| {
+            e.kind == CapabilityKind::Skill && e.name == "my-external" && e.canonical.is_some()
+        }));
+    }
+
+    #[test]
+    fn adopt_external_skill_without_sync_keeps_original_untouched() {
+        let forge_home = tempdir().expect("forge_home");
+        let project_root = tempdir().expect("project_root");
+        let skill_dir = Agent::Codex
+            .definition()
+            .install
+            .layout(Scope::Project)
+            .skill_dir
+            .resolve(project_root.path())
+            .join("ext-skill");
+        fs::create_dir_all(&skill_dir).expect("create skill dir");
+        let original_md = "---\ndescription: 无 name 字段\n---\n\n内容。\n";
+        fs::write(skill_dir.join("SKILL.md"), original_md).expect("write SKILL.md");
+
+        adopt_external_skill(
+            forge_home.path(),
+            Agent::Codex,
+            Scope::Project,
+            project_root.path(),
+            "ext-skill",
+            "ext-skill",
+            false,
+        )
+        .expect("仅纳管应成功");
+
+        let canonical_md = fs::read_to_string(
+            forge_home
+                .path()
+                .join("capabilities/skills/ext-skill/SKILL.md"),
+        )
+        .expect("canonical SKILL.md");
+        assert!(canonical_md.contains("name: ext-skill\n"));
+
+        let on_disk_md = fs::read_to_string(skill_dir.join("SKILL.md")).expect("original SKILL.md");
+        assert_eq!(on_disk_md, original_md);
+    }
+
+    #[test]
+    fn adopt_external_skill_rejects_corrupt_and_invalid_with_zero_writes() {
+        let forge_home = tempdir().expect("forge_home");
+        let user_home = tempdir().expect("user_home");
+        let skill_dir = Agent::ClaudeCode
+            .definition()
+            .install
+            .layout(Scope::User)
+            .skill_dir
+            .resolve(user_home.path())
+            .join("bad-skill");
+        fs::create_dir_all(&skill_dir).expect("create skill dir");
+        fs::write(skill_dir.join("SKILL.md"), [0xff, 0xfe, 0xfd]).expect("write invalid utf8");
+
+        let err = adopt_external_skill(
+            forge_home.path(),
+            Agent::ClaudeCode,
+            Scope::User,
+            user_home.path(),
+            "bad-skill",
+            "bad-skill",
+            true,
+        )
+        .expect_err("损坏 SKILL.md 应拒绝");
+        assert_eq!(err.code(), "ERR_CAPABILITY_RENDER_FAILED");
+        assert!(!forge_home.path().join("capabilities").exists());
+
+        let dup_err = adopt_external_skill(
+            forge_home.path(),
+            Agent::ClaudeCode,
+            Scope::User,
+            user_home.path(),
+            "bad-skill",
+            "grilling",
+            true,
+        )
+        .expect_err("内置重名应拒绝");
+        assert_eq!(dup_err.code(), "ERR_CAPABILITY_NAME_DUPLICATE");
+        assert!(!forge_home.path().join("capabilities").exists());
+    }
+
+    #[test]
+    fn adopt_external_expert_syncs_markdown_nested_and_codex_toml() {
+        let forge_home = tempdir().expect("forge_home");
+        let user_home = tempdir().expect("user_home");
+
+        let agy_agents = crate::agents_dir(
+            Agent::Antigravity.definition(),
+            Scope::User,
+            user_home.path(),
+        );
+        let agy_file = crate::expert_file(Agent::Antigravity.definition(), &agy_agents, "agy-exp");
+        fs::create_dir_all(agy_file.parent().expect("parent")).expect("mkdir");
+        fs::write(
+            &agy_file,
+            "---\nname: agy-exp\ndescription: 嵌套专家\ntools:\n  - read_file\nsubagent: true\n---\n\n正文。\n",
+        )
+        .expect("write agy expert");
+
+        adopt_external_expert(
+            forge_home.path(),
+            Agent::Antigravity,
+            Scope::User,
+            user_home.path(),
+            "agy-exp",
+            "agy-exp",
+            true,
+        )
+        .expect("Antigravity 嵌套专家纳管应成功");
+
+        let agy_synced = fs::read_to_string(&agy_file).expect("read synced agy");
+        assert!(agy_synced.contains(crate::MARKER));
+        assert_eq!(
+            crate::capabilities::status(
+                forge_home.path(),
+                CapabilityKind::Expert,
+                "agy-exp",
+                Agent::Antigravity,
+                Scope::User,
+                user_home.path(),
+                true,
+            )
+            .status,
+            crate::EntryStatus::Installed
+        );
+
+        let codex_agents =
+            crate::agents_dir(Agent::Codex.definition(), Scope::User, user_home.path());
+        let codex_file = crate::expert_file(Agent::Codex.definition(), &codex_agents, "codex-ro");
+        fs::create_dir_all(codex_file.parent().expect("parent")).expect("mkdir");
+        fs::write(
+            &codex_file,
+            "name = \"codex-ro\"\ndescription = \"只读专家\"\nsandbox_mode = \"read-only\"\ndeveloper_instructions = \"审阅代码。\\n\"\n",
+        )
+        .expect("write codex toml");
+
+        adopt_external_expert(
+            forge_home.path(),
+            Agent::Codex,
+            Scope::User,
+            user_home.path(),
+            "codex-ro",
+            "codex-ro",
+            true,
+        )
+        .expect("Codex TOML 专家纳管应成功");
+
+        let codex_synced = fs::read_to_string(&codex_file).expect("read synced codex");
+        assert!(codex_synced.contains("# forge-studio:expert"));
+        assert!(codex_synced.contains("sandbox_mode = \"read-only\""));
+        assert_eq!(
+            crate::capabilities::status(
+                forge_home.path(),
+                CapabilityKind::Expert,
+                "codex-ro",
+                Agent::Codex,
+                Scope::User,
+                user_home.path(),
+                true,
+            )
+            .status,
+            crate::EntryStatus::Installed
+        );
+    }
+
+    #[test]
+    fn adopt_external_expert_without_sync_and_corrupt_zero_writes() {
+        let forge_home = tempdir().expect("forge_home");
+        let user_home = tempdir().expect("user_home");
+
+        let claude_agents = crate::agents_dir(
+            Agent::ClaudeCode.definition(),
+            Scope::User,
+            user_home.path(),
+        );
+        let claude_file =
+            crate::expert_file(Agent::ClaudeCode.definition(), &claude_agents, "ext-md");
+        fs::create_dir_all(claude_agents).expect("mkdir");
+        let raw = "---\nname: ext-md\ndescription: 外部\ntools: Read\n---\n\n正文。\n";
+        fs::write(&claude_file, raw).expect("write claude expert");
+
+        adopt_external_expert(
+            forge_home.path(),
+            Agent::ClaudeCode,
+            Scope::User,
+            user_home.path(),
+            "ext-md",
+            "ext-md",
+            false,
+        )
+        .expect("仅纳管应成功");
+        assert_eq!(fs::read_to_string(&claude_file).expect("read"), raw);
+        assert!(
+            forge_home
+                .path()
+                .join("capabilities/experts/ext-md.md")
+                .is_file()
+        );
+
+        let corrupt_home = tempdir().expect("corrupt_home");
+        let codex_agents =
+            crate::agents_dir(Agent::Codex.definition(), Scope::User, user_home.path());
+        let bad_toml = crate::expert_file(Agent::Codex.definition(), &codex_agents, "bad-toml");
+        fs::create_dir_all(codex_agents).expect("mkdir");
+        fs::write(&bad_toml, "broken = [").expect("write bad toml");
+
+        let err = adopt_external_expert(
+            corrupt_home.path(),
+            Agent::Codex,
+            Scope::User,
+            user_home.path(),
+            "bad-toml",
+            "bad-toml",
+            true,
+        )
+        .expect_err("损坏 TOML 应拒绝");
+        assert_eq!(err.code(), "ERR_CAPABILITY_RENDER_FAILED");
+        assert!(!corrupt_home.path().join("capabilities").exists());
     }
 }

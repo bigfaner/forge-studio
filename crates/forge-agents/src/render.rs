@@ -323,6 +323,170 @@ pub fn marker_for(definition: &AgentDefinition) -> &'static str {
     }
 }
 
+pub(crate) fn normalize_external_expert(
+    definition: &AgentDefinition,
+    target_name: &str,
+    raw: &str,
+) -> Result<String, RenderError> {
+    match definition.install.expert {
+        ExpertFormat::Markdown(_) => normalize_markdown_expert(definition, target_name, raw),
+        ExpertFormat::Toml(rules) => normalize_toml_expert(target_name, raw, rules),
+    }
+}
+
+fn normalize_markdown_expert(
+    definition: &AgentDefinition,
+    target_name: &str,
+    raw: &str,
+) -> Result<String, RenderError> {
+    let normalized = raw.replace("\r\n", "\n");
+    let rest = normalized
+        .strip_prefix("---\n")
+        .ok_or(RenderError::MalformedFrontmatter)?;
+    let (frontmatter, body) = split_at_closing_delimiter(rest)?;
+    let mut description = String::new();
+    let mut tools = Vec::new();
+    let mut current_key: Option<&str> = None;
+    for line in frontmatter.lines() {
+        let trimmed = line.trim_start();
+        if line.starts_with(char::is_whitespace) && trimmed.starts_with("- ") {
+            if current_key == Some("tools") {
+                let item = trimmed.strip_prefix("- ").unwrap_or("").trim();
+                if !item.is_empty() {
+                    push_reverse_mapped_tools(definition, item, &mut tools);
+                }
+            }
+            continue;
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        let (key, value) = line
+            .split_once(':')
+            .ok_or(RenderError::MalformedFrontmatter)?;
+        let key = key.trim();
+        let value = value.trim();
+        current_key = Some(key);
+        match key {
+            "description" => value.clone_into(&mut description),
+            "tools" => {
+                for item in value.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+                    push_reverse_mapped_tools(definition, item, &mut tools);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(format_canonical_expert(
+        target_name,
+        &description,
+        &tools,
+        body,
+    ))
+}
+
+fn normalize_toml_expert(
+    target_name: &str,
+    raw: &str,
+    rules: TomlRules,
+) -> Result<String, RenderError> {
+    let doc = raw
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|_| RenderError::MalformedFrontmatter)?;
+    let description = match doc.get("description") {
+        Some(item) => item
+            .as_str()
+            .ok_or(RenderError::MalformedFrontmatter)?
+            .to_owned(),
+        None => String::new(),
+    };
+    let instructions = doc
+        .get("developer_instructions")
+        .and_then(|item| item.as_str())
+        .ok_or(RenderError::MalformedFrontmatter)?;
+    let is_readonly = match doc.get("sandbox_mode") {
+        Some(item) => {
+            let mode = item.as_str().ok_or(RenderError::MalformedFrontmatter)?;
+            mode == rules.readonly_sandbox_mode
+        }
+        None => false,
+    };
+    let tools: Vec<String> = if is_readonly {
+        ["read", "grep", "glob"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    } else {
+        ["read", "grep", "glob", "edit", "write", "pwsh"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    };
+    let body = strip_trailing_marker(instructions, rules.marker);
+    let body = strip_trailing_expert_marker(&body);
+    Ok(format_canonical_expert(
+        target_name,
+        &description,
+        &tools,
+        &body,
+    ))
+}
+
+fn push_reverse_mapped_tools(definition: &AgentDefinition, host_tool: &str, out: &mut Vec<String>) {
+    let entries = definition.install.expert_tool_map.entries;
+    if let Some((canonical, _)) = entries
+        .iter()
+        .find(|(_, host_names)| host_names.contains(&host_tool))
+    {
+        if !out.iter().any(|existing| existing == canonical) {
+            out.push((*canonical).to_owned());
+        }
+        return;
+    }
+    if entries.iter().any(|(canonical, _)| *canonical == host_tool)
+        && !out.iter().any(|existing| existing == host_tool)
+    {
+        out.push(host_tool.to_owned());
+    }
+}
+
+fn strip_trailing_marker(body: &str, marker: &str) -> String {
+    let trimmed = body.trim_end_matches(['\r', '\n']);
+    let Some(without_marker) = trimmed.strip_suffix(marker) else {
+        return body.to_string();
+    };
+    let clean = without_marker.trim_end_matches(['\r', '\n']);
+    if clean.is_empty() {
+        String::new()
+    } else {
+        format!("{clean}\n")
+    }
+}
+
+fn format_canonical_expert(
+    target_name: &str,
+    description: &str,
+    tools: &[String],
+    body: &str,
+) -> String {
+    let mut out = format!("---\nname: {target_name}\ndescription: {description}\n");
+    if !tools.is_empty() {
+        out.push_str("tools: ");
+        out.push_str(&tools.join(", "));
+        out.push('\n');
+    }
+    out.push_str("---\n");
+    out.push_str(body);
+    if !body.trim_end().ends_with(MARKER) {
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(MARKER);
+        out.push('\n');
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -812,6 +976,99 @@ mod tests {
         assert_eq!(
             marker_for(Agent::Codex.definition()),
             "# forge-studio:expert"
+        );
+    }
+
+    #[test]
+    fn normalize_external_expert_handles_claude_markdown() {
+        let raw = "---\nname: OldName\ndescription: 审阅代码\ntools: Read, Edit, Bash, WebSearch\nmodel: sonnet\n---\n\n请审阅。\n";
+        let canonical = normalize_external_expert(Agent::ClaudeCode.definition(), "reviewer", raw)
+            .expect("规整应成功");
+        assert!(canonical.starts_with(
+            "---\nname: reviewer\ndescription: 审阅代码\ntools: read, edit, pwsh\n---\n"
+        ));
+        assert!(!canonical.contains("model:"));
+        assert!(!canonical.contains("WebSearch"));
+        assert!(canonical.ends_with("<!-- forge-studio:expert -->\n"));
+        render_expert(Agent::ClaudeCode.definition(), &canonical).expect("应可再渲染");
+    }
+
+    #[test]
+    fn normalize_external_expert_handles_antigravity_block_tools_and_extra_fields() {
+        let raw = "---\nname: old\ndescription: 架构师\ntools:\n  - read_file\n  - run_command\n  - manage_task\nsubagent: true\nmainAgent: false\nmodel: inherit\ncommandExecutionPolicy: sandbox\n---\n\n正文。\n";
+        let canonical =
+            normalize_external_expert(Agent::Antigravity.definition(), "arch-custom", raw)
+                .expect("规整应成功");
+        assert!(canonical.contains("name: arch-custom\n"));
+        assert!(canonical.contains("tools: read, pwsh\n"));
+        assert!(!canonical.contains("subagent:"));
+        assert!(!canonical.contains("commandExecutionPolicy:"));
+        assert!(canonical.ends_with("<!-- forge-studio:expert -->\n"));
+        for agent in &crate::AGENTS {
+            render_expert(agent.definition(), &canonical).expect("所有 Agent 均应可再渲染");
+        }
+    }
+
+    #[test]
+    fn normalize_external_expert_handles_codex_toml_readonly_and_writable() {
+        let readonly_toml = r#"
+name = "ro"
+description = "只读审阅"
+sandbox_mode = "read-only"
+developer_instructions = "只读正文。\n"
+"#;
+        let readonly_canonical =
+            normalize_external_expert(Agent::Codex.definition(), "ro-expert", readonly_toml)
+                .expect("只读 TOML 应规整成功");
+        assert!(readonly_canonical.contains("tools: read, grep, glob\n"));
+        assert!(readonly_canonical.ends_with("<!-- forge-studio:expert -->\n"));
+        let readonly_rendered =
+            render_expert(Agent::Codex.definition(), &readonly_canonical).expect("应可再渲染");
+        let readonly_doc: toml_edit::DocumentMut = readonly_rendered.parse().expect("合法 TOML");
+        assert_eq!(readonly_doc["sandbox_mode"].as_str(), Some("read-only"));
+        assert!(readonly_rendered.ends_with("# forge-studio:expert\n"));
+
+        let writable_toml = r#"
+name = "rw"
+description = "读写开发"
+developer_instructions = "开发正文。\n"
+# forge-studio:expert
+"#;
+        let writable_canonical =
+            normalize_external_expert(Agent::Codex.definition(), "rw-expert", writable_toml)
+                .expect("读写 TOML 应规整成功");
+        assert!(writable_canonical.contains("tools: read, grep, glob, edit, write, pwsh\n"));
+        let writable_rendered =
+            render_expert(Agent::Codex.definition(), &writable_canonical).expect("应可再渲染");
+        let writable_doc: toml_edit::DocumentMut = writable_rendered.parse().expect("合法 TOML");
+        assert!(writable_doc.get("sandbox_mode").is_none());
+    }
+
+    #[test]
+    fn normalize_external_expert_rejects_corrupt_inputs() {
+        assert_eq!(
+            normalize_external_expert(Agent::ClaudeCode.definition(), "bad", "no frontmatter"),
+            Err(RenderError::MalformedFrontmatter)
+        );
+        assert_eq!(
+            normalize_external_expert(
+                Agent::Antigravity.definition(),
+                "bad",
+                "---\nname: x\nunclosed"
+            ),
+            Err(RenderError::MalformedFrontmatter)
+        );
+        assert_eq!(
+            normalize_external_expert(Agent::Codex.definition(), "bad", "not = [valid toml"),
+            Err(RenderError::MalformedFrontmatter)
+        );
+        assert_eq!(
+            normalize_external_expert(
+                Agent::Codex.definition(),
+                "bad",
+                "name = \"only-name\"\ndescription = \"missing instructions\"\n"
+            ),
+            Err(RenderError::MalformedFrontmatter)
         );
     }
 }

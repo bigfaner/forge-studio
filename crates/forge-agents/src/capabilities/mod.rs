@@ -4,6 +4,7 @@ pub mod manifest;
 mod naming;
 
 pub use crate::digest::tree_digest;
+pub use import::{adopt_external_expert, adopt_external_skill};
 pub use naming::{check_component, check_duplicates, validate_name, validate_rel_path};
 
 use std::collections::BTreeMap;

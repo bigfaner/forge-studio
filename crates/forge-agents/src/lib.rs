@@ -20,7 +20,7 @@ pub use assets::{EXPERTS, SKILLS, TENETS};
 pub use capabilities::import::{
     ByteSource, CapabilitiesRoot, ForgeDirsRoot, HttpFetcher, ImportError, ImportOutcome,
     ImportPreview, ImportRequest, ImportSource, LocalFileFetcher, SourceShape, SystemTempRoot,
-    TempRoot, entry_exists, import, preview_source,
+    TempRoot, adopt_external_expert, adopt_external_skill, entry_exists, import, preview_source,
 };
 pub use capabilities::{
     CapabilityError, CapabilityKind, CustomEntry, EntryStatus, StatusFacts, builtin_status,
