@@ -3,10 +3,11 @@ use std::path::{Path, PathBuf};
 
 use forge_agents::install::{InstallError, InstallRequest};
 use forge_agents::{
-    AGENTS, AgentDefinition, CapabilityKind, EXPERTS, EntryStatus, SKILLS, Scope, agents_dir,
-    builtin_status, expert_file,
+    AGENTS, AgentDefinition, CapabilityKind, EXPERTS, EntryStatus, SKILLS, Scope, builtin_status,
 };
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::select::{SelectEvent, SelectState};
@@ -17,13 +18,14 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, EventEmitter, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, TestSupportExt as _, WeakEntity, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity,
+    Window, div, px,
 };
 
 use crate::Studio;
-use crate::catalog;
+use crate::catalog::{self, CellState, IntegrationKind, IntegrationRow, ScopeCell, StatusFilter};
 use crate::common::widgets;
 use crate::pages::{NavEvent, NavTarget, PageId, PageSeed, SelectionKind};
 
@@ -210,47 +212,23 @@ impl IntegrationState {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RowKind {
-    Skill,
-    Expert,
-}
-
-impl RowKind {
-    #[must_use]
-    pub fn label(self) -> &'static str {
-        match self {
-            RowKind::Skill => "技能",
-            RowKind::Expert => "专家",
-        }
-    }
-
-    #[must_use]
-    pub fn selection(self) -> SelectionKind {
-        match self {
-            RowKind::Skill => SelectionKind::Skill,
-            RowKind::Expert => SelectionKind::Expert,
-        }
+fn selection_of(kind: IntegrationKind) -> Option<SelectionKind> {
+    match kind {
+        IntegrationKind::Skill => Some(SelectionKind::Skill),
+        IntegrationKind::Expert => Some(SelectionKind::Expert),
+        IntegrationKind::Hook | IntegrationKind::Mcp => None,
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Row {
-    pub kind: RowKind,
-    pub name: String,
-    pub external: bool,
-    pub installed: bool,
-    pub path: PathBuf,
-}
-
-impl Row {
-    #[must_use]
-    pub fn nav_event(&self) -> NavEvent {
-        NavEvent {
-            target: NavTarget::Selection(self.kind.selection()),
-            selection: Some(self.name.clone()),
-        }
+fn nav_event_of(row: &IntegrationRow) -> Option<NavEvent> {
+    if !row.can_open_canonical() {
+        return None;
     }
+    let selection = selection_of(row.kind)?;
+    Some(NavEvent {
+        target: NavTarget::Selection(selection),
+        selection: Some(row.name.clone()),
+    })
 }
 
 #[must_use]
@@ -259,6 +237,13 @@ pub fn agent_definition(display_name: &str) -> Option<&'static AgentDefinition> 
         .iter()
         .map(|agent| agent.definition())
         .find(|definition| definition.identity.display_name == display_name)
+}
+
+#[must_use]
+pub fn agent_ix_of(display_name: &str) -> Option<usize> {
+    AGENTS
+        .iter()
+        .position(|agent| agent.definition().identity.display_name == display_name)
 }
 
 #[must_use]
@@ -274,72 +259,22 @@ pub fn user_base_dir(definition: &AgentDefinition, root: &Path) -> PathBuf {
 }
 
 #[must_use]
-pub fn canonical_rows(definition: &AgentDefinition, root: &Path) -> Vec<Row> {
-    let mut all = Vec::new();
-    let skill_root = definition.install.user.skill_dir.resolve(root);
-    for (name, _) in SKILLS {
-        let path = skill_root.join(name).join("SKILL.md");
-        all.push(Row {
-            kind: RowKind::Skill,
-            name: (*name).to_string(),
-            external: false,
-            installed: builtin_status(definition, CapabilityKind::Skill, Scope::User, root, name)
-                == EntryStatus::Installed,
-            path,
-        });
-    }
-    let agents = agents_dir(definition, Scope::User, root);
-    for (name, _) in EXPERTS {
-        all.push(Row {
-            kind: RowKind::Expert,
-            name: (*name).to_string(),
-            external: false,
-            installed: builtin_status(definition, CapabilityKind::Expert, Scope::User, root, name)
-                == EntryStatus::Installed,
-            path: expert_file(definition, &agents, name),
-        });
-    }
-    all
-}
-
-#[must_use]
-pub fn external_rows(definition: &AgentDefinition, root: &Path) -> Vec<Row> {
-    let mut all = Vec::new();
-    let skill_root = definition.install.user.skill_dir.resolve(root);
-    for name in catalog::external_skills(definition, root) {
-        all.push(Row {
-            kind: RowKind::Skill,
-            name: name.clone(),
-            external: true,
-            installed: false,
-            path: skill_root.join(&name),
-        });
-    }
-    let agents = agents_dir(definition, Scope::User, root);
-    for name in catalog::external_experts(definition, root) {
-        all.push(Row {
-            kind: RowKind::Expert,
-            name: name.clone(),
-            external: true,
-            installed: false,
-            path: expert_file(definition, &agents, &name),
-        });
-    }
-    all
-}
-
-#[must_use]
-pub fn rows(definition: &AgentDefinition, root: &Path) -> Vec<Row> {
-    let mut all = canonical_rows(definition, root);
-    all.extend(external_rows(definition, root));
-    all
-}
-
-#[must_use]
-pub fn missing_count(rows: &[Row]) -> usize {
-    rows.iter()
-        .filter(|row| !row.external && !row.installed)
-        .count()
+pub fn missing_count(definition: &AgentDefinition, root: &Path) -> usize {
+    let skill_missing = SKILLS
+        .iter()
+        .filter(|(name, _)| {
+            builtin_status(definition, CapabilityKind::Skill, Scope::User, root, name)
+                != EntryStatus::Installed
+        })
+        .count();
+    let expert_missing = EXPERTS
+        .iter()
+        .filter(|(name, _)| {
+            builtin_status(definition, CapabilityKind::Expert, Scope::User, root, name)
+                != EntryStatus::Installed
+        })
+        .count();
+    skill_missing + expert_missing
 }
 
 #[derive(Clone, Debug)]
@@ -358,30 +293,119 @@ pub fn agent_cards(root: &Path) -> Vec<AgentCard> {
             AgentCard {
                 display_name: definition.identity.display_name,
                 base_dir: user_base_dir(definition, root),
-                missing: missing_count(&rows(definition, root)),
+                missing: missing_count(definition, root),
             }
         })
         .collect()
 }
 
 struct IntegrationDelegate {
-    rows: Vec<Row>,
-    path_width: Pixels,
+    rows: Vec<IntegrationRow>,
+    project_name: Option<String>,
+    has_project: bool,
+    entry_width: Pixels,
+    scope_width: Pixels,
     page: WeakEntity<IntegrationPage>,
 }
 
-const FIXED_COLUMNS_WIDTH: f32 = 418.;
-const PATH_MIN_WIDTH: f32 = 120.;
-const PATH_DEFAULT_WIDTH: f32 = 268.;
+const FIXED_ACTION_WIDTH: f32 = 84.;
+const ENTRY_MIN_WIDTH: f32 = 180.;
+const SCOPE_MIN_WIDTH: f32 = 160.;
+const ENTRY_DEFAULT_WIDTH: f32 = 240.;
+const SCOPE_DEFAULT_WIDTH: f32 = 220.;
 
 #[must_use]
-fn path_column_width(viewport: Pixels) -> Pixels {
-    (viewport - px(FIXED_COLUMNS_WIDTH)).max(px(PATH_MIN_WIDTH))
+fn table_column_widths(viewport: Pixels) -> (Pixels, Pixels) {
+    let remaining =
+        (viewport - px(FIXED_ACTION_WIDTH)).max(px(ENTRY_MIN_WIDTH + 2. * SCOPE_MIN_WIDTH));
+    let entry_width = (remaining * 0.34).max(px(ENTRY_MIN_WIDTH));
+    let scope_width = ((remaining - entry_width) * 0.5).max(px(SCOPE_MIN_WIDTH));
+    (entry_width, scope_width)
+}
+
+fn render_cell_with_path(
+    id_prefix: &str,
+    pill: AnyElement,
+    cell: &ScopeCell,
+    mono: SharedString,
+    muted: gpui_kit::Hsla,
+) -> AnyElement {
+    let mut box_el = v_flex().gap(px(2.)).min_w_0().child(h_flex().child(pill));
+    if let Some(rel) = &cell.rel_path {
+        let full_path = cell
+            .path
+            .as_ref()
+            .map_or_else(|| rel.clone(), |p| p.display().to_string());
+        let rel_text = rel.clone();
+        box_el = box_el.child(
+            div()
+                .id(SharedString::from(format!("{id_prefix}-path")))
+                .test_support()
+                .font_family(mono)
+                .text_size(px(10.5))
+                .text_color(muted)
+                .text_ellipsis()
+                .child(rel_text)
+                .tooltip(move |window, cx| Tooltip::new(full_path.clone()).build(window, cx)),
+        );
+    }
+    box_el.into_any_element()
+}
+
+fn render_scope_cell(row_ix: usize, col_tag: &str, cell: &ScopeCell, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let mono = theme.mono_font_family.clone();
+    let muted = theme.muted_foreground;
+    let id_prefix = format!("integration-row-{row_ix}-{col_tag}");
+    match cell.state {
+        CellState::NoProject => div()
+            .id(SharedString::from(format!("{id_prefix}-no-project")))
+            .test_support()
+            .test_text("选项目后可用")
+            .text_size(px(11.5))
+            .text_color(muted)
+            .opacity(0.6)
+            .child("选项目后可用")
+            .into_any_element(),
+        CellState::Absent => div()
+            .id(SharedString::from(format!("{id_prefix}-absent")))
+            .test_support()
+            .text_size(px(11.5))
+            .text_color(muted)
+            .child("—")
+            .into_any_element(),
+        CellState::External => {
+            let pill = widgets::pill(cx, widgets::PillVariant::Gray, "外部");
+            render_cell_with_path(&id_prefix, pill, cell, mono, muted)
+        }
+        CellState::Disabled => {
+            let pill = widgets::pill(cx, widgets::PillVariant::Gray, "已禁用");
+            render_cell_with_path(&id_prefix, pill, cell, mono, muted)
+        }
+        CellState::Unsupported => widgets::pill(cx, widgets::PillVariant::Gray, "不支持"),
+        CellState::Registry => {
+            let pill = widgets::pill(cx, widgets::PillVariant::Gray, "注册表（需手工核对）");
+            render_cell_with_path(&id_prefix, pill, cell, mono, muted)
+        }
+        CellState::Status(status) => {
+            let ui_status = catalog::entry_status(status);
+            let pill = widgets::pill(
+                cx,
+                widgets::status_pill_variant(ui_status),
+                widgets::status_word(ui_status),
+            );
+            if status == EntryStatus::Missing {
+                pill
+            } else {
+                render_cell_with_path(&id_prefix, pill, cell, mono, muted)
+            }
+        }
+    }
 }
 
 impl TableDelegate for IntegrationDelegate {
     fn columns_count(&self, _: &App) -> usize {
-        6
+        4
     }
 
     fn rows_count(&self, _: &App) -> usize {
@@ -390,15 +414,25 @@ impl TableDelegate for IntegrationDelegate {
 
     fn column(&self, col_ix: usize, _: &App) -> Column {
         match col_ix {
-            0 => Column::new("kind", "类型").width(px(56.)),
-            1 => Column::new("name", "名称").width(px(130.)),
-            2 => Column::new("source", "来源").width(px(88.)),
-            3 => Column::new("path", "磁盘落点")
-                .width(self.path_width)
-                .resizable(true)
-                .min_width(px(120.)),
-            4 => Column::new("status", "状态").width(px(56.)),
-            _ => Column::new("action", "操作").width(px(88.)).fixed_right(),
+            0 => Column::new("entry", "条目")
+                .width(self.entry_width)
+                .min_width(px(ENTRY_MIN_WIDTH)),
+            1 => Column::new("user_scope", "用户级")
+                .width(self.scope_width)
+                .min_width(px(SCOPE_MIN_WIDTH)),
+            2 => {
+                let title = match (self.has_project, self.project_name.as_deref()) {
+                    (true, Some(name)) if !name.is_empty() => format!("项目级（{name}）"),
+                    (true, _) => "项目级".to_owned(),
+                    (false, _) => "项目级（未选项目）".to_owned(),
+                };
+                Column::new("project_scope", title)
+                    .width(self.scope_width)
+                    .min_width(px(SCOPE_MIN_WIDTH))
+            }
+            _ => Column::new("action", "操作")
+                .width(px(FIXED_ACTION_WIDTH))
+                .fixed_right(),
         }
     }
 
@@ -418,74 +452,84 @@ impl TableDelegate for IntegrationDelegate {
         let mono = theme.mono_font_family.clone();
         let muted = theme.muted_foreground;
         match col_ix {
-            0 => h_flex().child(widgets::pill(
-                cx,
-                widgets::PillVariant::Default,
-                row.kind.label(),
-            )),
-            1 => div()
-                .font_family(mono)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(12.))
-                .child(row.name),
-            2 => h_flex().child(widgets::pill(
-                cx,
-                widgets::PillVariant::Default,
-                if row.external {
-                    "外部自建"
+            0 => {
+                let meta = if row.summary.is_empty()
+                    || matches!(row.kind, IntegrationKind::Skill | IntegrationKind::Expert)
+                {
+                    format!("{} · {}", row.kind.label(), row.origin.label())
                 } else {
-                    "Forge 托管"
-                },
-            )),
-            3 => {
-                let full_path = row.path.display().to_string();
-                div().child(
-                    div()
-                        .id(SharedString::from(format!("path-{row_ix}")))
-                        .font_family(mono)
-                        .text_size(px(11.5))
-                        .text_color(muted)
-                        .text_ellipsis()
-                        .child(full_path.clone())
-                        .tooltip(move |window, cx| {
-                            Tooltip::new(full_path.clone()).build(window, cx)
-                        }),
-                )
+                    format!(
+                        "{} · {} · {}",
+                        row.kind.label(),
+                        row.origin.label(),
+                        row.summary
+                    )
+                };
+                v_flex()
+                    .id(SharedString::from(format!(
+                        "integration-row-{row_ix}-entry"
+                    )))
+                    .test_support()
+                    .test_text(format!("{}|{}", row.name, meta))
+                    .gap(px(2.))
+                    .min_w_0()
+                    .child(
+                        div()
+                            .font_family(mono)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(12.))
+                            .text_ellipsis()
+                            .child(row.name),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(muted)
+                            .text_ellipsis()
+                            .child(meta),
+                    )
+                    .into_any_element()
             }
-            4 => h_flex().child(if row.external {
-                widgets::pill(cx, widgets::PillVariant::Default, "外部")
-            } else if row.installed {
-                widgets::pill(cx, widgets::PillVariant::Green, "已装")
-            } else {
-                widgets::pill(cx, widgets::PillVariant::Default, "未装")
-            }),
-            _ => div().when_some(
-                (!row.external).then(|| {
+            1 => render_scope_cell(row_ix, "user", &row.user, cx),
+            2 => render_scope_cell(row_ix, "project", &row.project, cx),
+            _ => div()
+                .id(SharedString::from(format!(
+                    "integration-row-{row_ix}-action"
+                )))
+                .test_support()
+                .when_some(nav_event_of(&row), |cell, event| {
                     let page = self.page.clone();
-                    let event = row.nav_event();
-                    Button::new(SharedString::from(format!("goto-{row_ix}")))
-                        .ghost()
-                        .small()
-                        .label("正本 ↗")
-                        .on_click(move |_, _, cx| {
-                            let _ = page.update(cx, |_, cx: &mut Context<IntegrationPage>| {
-                                cx.emit(event.clone());
-                            });
-                        })
-                }),
-                gpui_kit::ParentElement::child,
-            ),
+                    cell.child(
+                        Button::new(SharedString::from(format!("goto-{row_ix}")))
+                            .ghost()
+                            .small()
+                            .label("正本 ↗")
+                            .on_click(move |_, _, cx| {
+                                let _ = page.update(cx, |_, cx: &mut Context<IntegrationPage>| {
+                                    cx.emit(event.clone());
+                                });
+                            }),
+                    )
+                })
+                .into_any_element(),
         }
     }
 }
 
 pub struct IntegrationPage {
     state: IntegrationState,
+    forge_home: PathBuf,
     root: PathBuf,
     env: InstallEnv,
     exe: Option<PathBuf>,
     claude_command: Option<PathBuf>,
     rows_agent: Option<String>,
+    rows_project_root: Option<PathBuf>,
+    all_rows: Vec<IntegrationRow>,
+    custom_error: Option<String>,
+    status_filter: StatusFilter,
+    search_input: Entity<InputState>,
+    search_query: String,
     table: Entity<TableState<IntegrationDelegate>>,
     projects: Vec<crate::project_list::ProjectRow>,
     project_key: Option<String>,
@@ -494,6 +538,7 @@ pub struct IntegrationPage {
     studio: Option<WeakEntity<Studio>>,
     project_select: Entity<widgets::ProjectSelectState>,
     _project_events: Subscription,
+    _search_events: Subscription,
 }
 
 impl std::fmt::Debug for IntegrationPage {
@@ -502,6 +547,7 @@ impl std::fmt::Debug for IntegrationPage {
             .field("state", &self.state)
             .field("root", &self.root)
             .field("rows_agent", &self.rows_agent)
+            .field("status_filter", &self.status_filter)
             .finish_non_exhaustive()
     }
 }
@@ -523,15 +569,21 @@ pub fn build(
     if let Some(agent) = &seed.selection {
         state = state.apply(IntegrationEvent::SelectAgent(Some(agent.clone())));
     }
+    let forge_home = catalog::forge_home();
     let root = catalog::user_root();
     let env = InstallEnv::collect();
     let exe = forge_exe(&env);
     let claude_command = claude_command(&env.path_entries);
     let rows_agent = state.selected_agent.clone();
-    let initial_rows = rows_agent
+    let snapshot = rows_agent
         .as_deref()
-        .and_then(agent_definition)
-        .map_or_default(|definition| rows(definition, &root));
+        .and_then(agent_ix_of)
+        .map_or_else(catalog::IntegrationSnapshot::default, |ix| {
+            catalog::scan_integration_rows(ix, &forge_home, &root, seed.project_root.as_deref())
+        });
+    let all_rows = snapshot.rows;
+    let custom_error = snapshot.custom_error;
+    let initial_rows = catalog::filter_integration_rows(&all_rows, StatusFilter::All, "");
     let studio = cx.entity().downgrade();
     cx.new(|cx| {
         let projects = seed.projects.clone();
@@ -547,42 +599,33 @@ pub fn build(
                 cx,
             )
         });
-        let project_events = cx.subscribe_in(
-            &project_select,
-            window,
-            |page,
-             _,
-             event: &SelectEvent<Vec<String>>,
-             _: &mut Window,
-             cx: &mut Context<IntegrationPage>| {
-                let SelectEvent::Confirm(value) = event;
-                let Some(label) = value else {
-                    return;
-                };
-                if let Some(ix) = widgets::project_option_labels(&page.projects)
-                    .iter()
-                    .position(|option| option == label)
-                    && let Some(pick) = &mut page.state.target
-                {
-                    pick.project_key = Some(page.projects[ix].key.clone());
-                }
-                cx.notify();
-            },
-        );
+        let project_events = subscribe_project_select(&project_select, window, cx);
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索条目…"));
+        let search_events = subscribe_search_input(&search_input, cx);
         let page = cx.entity();
         let delegate = IntegrationDelegate {
             rows: initial_rows,
-            path_width: px(PATH_DEFAULT_WIDTH),
+            project_name: seed.project_name.clone(),
+            has_project: seed.project_root.is_some(),
+            entry_width: px(ENTRY_DEFAULT_WIDTH),
+            scope_width: px(SCOPE_DEFAULT_WIDTH),
             page: page.downgrade(),
         };
         let table = cx.new(|cx| TableState::new(delegate, window, cx));
         IntegrationPage {
             state,
+            forge_home,
             root,
             env,
             exe,
             claude_command,
             rows_agent,
+            rows_project_root: seed.project_root.clone(),
+            all_rows,
+            custom_error,
+            status_filter: StatusFilter::All,
+            search_input,
+            search_query: String::new(),
             table,
             projects,
             project_key: seed.project_key.clone(),
@@ -591,8 +634,54 @@ pub fn build(
             studio: Some(studio),
             project_select,
             _project_events: project_events,
+            _search_events: search_events,
         }
     })
+}
+
+fn subscribe_project_select(
+    project_select: &Entity<widgets::ProjectSelectState>,
+    window: &mut Window,
+    cx: &mut Context<IntegrationPage>,
+) -> Subscription {
+    cx.subscribe_in(
+        project_select,
+        window,
+        |page,
+         _,
+         event: &SelectEvent<Vec<String>>,
+         _: &mut Window,
+         cx: &mut Context<IntegrationPage>| {
+            let SelectEvent::Confirm(value) = event;
+            let Some(label) = value else {
+                return;
+            };
+            if let Some(ix) = widgets::project_option_labels(&page.projects)
+                .iter()
+                .position(|option| option == label)
+                && let Some(pick) = &mut page.state.target
+            {
+                pick.project_key = Some(page.projects[ix].key.clone());
+            }
+            cx.notify();
+        },
+    )
+}
+
+fn subscribe_search_input(
+    search_input: &Entity<InputState>,
+    cx: &mut Context<IntegrationPage>,
+) -> Subscription {
+    cx.subscribe(
+        search_input,
+        |page, input, event: &InputEvent, cx: &mut Context<IntegrationPage>| {
+            if matches!(event, InputEvent::Change) {
+                page.search_query = input.read(cx).value().to_string();
+                page.apply_filters(cx);
+                cx.notify();
+            }
+        },
+    )
 }
 
 impl IntegrationPage {
@@ -619,47 +708,71 @@ impl IntegrationPage {
         if viewport <= px(0.) {
             return;
         }
-        let path_width = path_column_width(viewport);
+        let (entry_width, scope_width) = table_column_widths(viewport);
         self.table.update(cx, |table, cx| {
-            if table.delegate().path_width != path_width {
-                table.delegate_mut().path_width = path_width;
+            let d = table.delegate_mut();
+            if d.entry_width != entry_width || d.scope_width != scope_width {
+                d.entry_width = entry_width;
+                d.scope_width = scope_width;
                 table.refresh(cx);
             }
         });
+    }
+
+    fn apply_filters(&mut self, cx: &mut Context<Self>) {
+        let filtered = catalog::filter_integration_rows(
+            &self.all_rows,
+            self.status_filter,
+            &self.search_query,
+        );
+        let project_name = self.project_name.clone();
+        let has_project = self.project_root.is_some();
+        self.table.update(cx, |table, cx| {
+            let d = table.delegate_mut();
+            d.rows = filtered;
+            d.project_name = project_name;
+            d.has_project = has_project;
+            table.refresh(cx);
+        });
+    }
+
+    fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.status_filter = StatusFilter::All;
+        self.search_query.clear();
+        self.search_input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+        });
+        self.apply_filters(cx);
+        cx.notify();
     }
 
     fn sync_rows(&mut self, cx: &mut Context<Self>) {
         let Some(agent) = self.state.selected_agent.clone() else {
             return;
         };
-        if self.rows_agent.as_deref() == Some(agent.as_str()) {
+        if self.rows_agent.as_deref() == Some(agent.as_str())
+            && self.rows_project_root == self.project_root
+        {
             return;
         }
-        let Some(definition) = agent_definition(&agent) else {
-            return;
-        };
-        let computed = rows(definition, &self.root);
         self.rows_agent = Some(agent);
-        self.table.update(cx, |table, cx| {
-            table.delegate_mut().rows = computed;
-            table.refresh(cx);
-        });
+        self.rows_project_root = self.project_root.clone();
+        self.rescan(cx);
     }
 
     fn rescan(&mut self, cx: &mut Context<Self>) {
-        let Some(definition) = self
-            .state
-            .selected_agent
-            .as_deref()
-            .and_then(agent_definition)
-        else {
+        let Some(agent_ix) = self.selected_agent_ix() else {
             return;
         };
-        let computed = rows(definition, &self.root);
-        self.table.update(cx, |table, cx| {
-            table.delegate_mut().rows = computed;
-            table.refresh(cx);
-        });
+        let snapshot = catalog::scan_integration_rows(
+            agent_ix,
+            &self.forge_home,
+            &self.root,
+            self.project_root.as_deref(),
+        );
+        self.all_rows = snapshot.rows;
+        self.custom_error = snapshot.custom_error;
+        self.apply_filters(cx);
     }
 
     fn rescan_with_toast(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1014,8 +1127,11 @@ impl IntegrationPage {
         let theme = cx.theme().clone();
         let muted = theme.muted_foreground;
         let forge_found = self.exe.is_some();
+        let filter_ix = self.status_filter.index();
         h_flex()
             .flex_shrink_0()
+            .flex_wrap()
+            .items_center()
             .gap_2()
             .px(px(12.))
             .py(px(8.))
@@ -1040,6 +1156,31 @@ impl IntegrationPage {
                     .on_click(cx.listener(|page, _, window, cx| {
                         page.open_confirm(RunAction::Uninstall, window, cx);
                     })),
+            )
+            .child(
+                div()
+                    .id("integration-filter-bar")
+                    .test_support()
+                    .child(widgets::segmented(
+                        "integration-filter",
+                        &StatusFilter::LABELS,
+                        filter_ix,
+                        cx.listener(|page, ix: &usize, _, cx| {
+                            page.status_filter = StatusFilter::from_index(*ix);
+                            page.apply_filters(cx);
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .child(
+                div()
+                    .id("integration-search-bar")
+                    .test_support()
+                    .child(widgets::search_input(
+                        &self.search_input,
+                        180.,
+                        "integration-search-input",
+                    )),
             )
             .when(!forge_found, |row| {
                 row.child(
@@ -1144,10 +1285,60 @@ impl IntegrationPage {
 }
 
 impl Render for IntegrationPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_path_column(cx);
         self.sync_rows(cx);
         let theme = cx.theme().clone();
+        let filtered_empty = self.table.read(cx).delegate().rows.is_empty();
+        let has_active_filter =
+            self.status_filter != StatusFilter::All || !self.search_query.trim().is_empty();
+        let right_pane = v_flex()
+            .flex_1()
+            .self_stretch()
+            .min_w_0()
+            .min_h_0()
+            .border_l_1()
+            .border_color(theme.border)
+            .when_some(self.custom_error.as_deref(), |col, err| {
+                col.child(
+                    div()
+                        .px(px(12.))
+                        .pt(px(8.))
+                        .child(widgets::warning_alert("integration-scan-warning", err)),
+                )
+            })
+            .child(if filtered_empty {
+                let clear = has_active_filter.then(|| {
+                    widgets::next_step_button("integration-clear-filter", "清除筛选")
+                        .on_click(cx.listener(|page, _, window, cx| {
+                            page.clear_filters(window, cx);
+                        }))
+                        .into_any_element()
+                });
+                let message = if has_active_filter {
+                    "当前筛选无匹配"
+                } else {
+                    "暂无条目"
+                };
+                div()
+                    .id("integration-table-empty")
+                    .test_support()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(widgets::empty_next(
+                        cx,
+                        "integration-empty-state",
+                        message,
+                        clear,
+                    ))
+                    .into_any_element()
+            } else {
+                let _ = window;
+                DataTable::new(&self.table).into_any_element()
+            });
+
         v_flex()
             .flex_1()
             .min_h_0()
@@ -1165,16 +1356,7 @@ impl Render for IntegrationPage {
                     .flex_1()
                     .min_h_0()
                     .child(self.render_agent_cards(cx))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .self_stretch()
-                            .min_w_0()
-                            .min_h_0()
-                            .border_l_1()
-                            .border_color(theme.border)
-                            .child(DataTable::new(&self.table).small()),
-                    ),
+                    .child(right_pane),
             )
     }
 }
@@ -1187,14 +1369,7 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
-
-    fn flat_agent() -> &'static AgentDefinition {
-        AGENTS
-            .iter()
-            .map(|agent| agent.definition())
-            .find(|definition| definition.install.expert_file.nested_file.is_none())
-            .expect("flat expert agent")
-    }
+    use crate::catalog::IntegrationOrigin;
 
     fn registry_agent_ix() -> usize {
         AGENTS
@@ -1215,13 +1390,13 @@ mod tests {
     }
 
     #[test]
-    fn path_column_eats_remaining_width_on_wide_viewport() {
-        assert_eq!(path_column_width(px(1200.)), px(782.));
-    }
-
-    #[test]
-    fn path_column_clamps_to_min_width_on_narrow_viewport() {
-        assert_eq!(path_column_width(px(400.)), px(120.));
+    fn table_column_widths_scale_and_clamp() {
+        let (entry_w, scope_w) = table_column_widths(px(1084.));
+        assert!(entry_w >= px(ENTRY_MIN_WIDTH));
+        assert!(scope_w >= px(SCOPE_MIN_WIDTH));
+        let (narrow_entry, narrow_scope) = table_column_widths(px(300.));
+        assert_eq!(narrow_entry, px(ENTRY_MIN_WIDTH));
+        assert_eq!(narrow_scope, px(SCOPE_MIN_WIDTH));
     }
 
     #[test]
@@ -1593,144 +1768,55 @@ mod tests {
     }
 
     #[test]
-    fn canonical_rows_cover_skills_and_experts_with_user_paths() {
-        let dir = tempdir().expect("home tempdir");
-        let definition = flat_agent();
-        let rows = canonical_rows(definition, dir.path());
-        assert_eq!(rows.len(), SKILLS.len() + EXPERTS.len());
-        assert_eq!(rows[0].kind, RowKind::Skill);
-        assert!(!rows[0].installed);
-        let skill_path = definition
-            .install
-            .user
-            .skill_dir
-            .resolve(dir.path())
-            .join(SKILLS[0].0)
-            .join("SKILL.md");
-        assert_eq!(rows[0].path, skill_path);
-        let expert_row = &rows[SKILLS.len()];
-        assert_eq!(expert_row.kind, RowKind::Expert);
-        assert_eq!(
-            expert_row.path,
-            expert_file(
-                definition,
-                &agents_dir(definition, Scope::User, dir.path()),
-                EXPERTS[0].0
-            )
-        );
-    }
-
-    #[test]
-    fn canonical_rows_report_installed_entries() {
-        let dir = tempdir().expect("home tempdir");
-        let definition = flat_agent();
-        let skill_dir = definition
-            .install
-            .user
-            .skill_dir
-            .resolve(dir.path())
-            .join(SKILLS[0].0);
-        fs::create_dir_all(&skill_dir).expect("mkdir skill");
-        fs::write(skill_dir.join("SKILL.md"), "# 技能").expect("write skill");
-        let agents = agents_dir(definition, Scope::User, dir.path());
-        fs::create_dir_all(&agents).expect("mkdir agents");
-        let extension = definition.install.expert_file.extension;
-        fs::write(agents.join(format!("{}.{}", EXPERTS[0].0, extension)), "")
-            .expect("write expert");
-
-        let rows = canonical_rows(definition, dir.path());
-        assert!(rows[0].installed);
-        assert!(rows[SKILLS.len()].installed);
-        assert_eq!(missing_count(&rows), SKILLS.len() + EXPERTS.len() - 2);
-    }
-
-    #[test]
-    fn rows_append_external_entries_after_canonical_ones() {
-        let dir = tempdir().expect("home tempdir");
-        let definition = flat_agent();
-        let skill_dir = definition.install.user.skill_dir.resolve(dir.path());
-        fs::create_dir_all(skill_dir.join("my-own-skill")).expect("mkdir external skill");
-        let agents = agents_dir(definition, Scope::User, dir.path());
-        fs::create_dir_all(&agents).expect("mkdir agents");
-        let extension = definition.install.expert_file.extension;
-        fs::write(agents.join(format!("outsider.{extension}")), "").expect("write external expert");
-
-        let rows = rows(definition, dir.path());
-        assert_eq!(rows.len(), SKILLS.len() + EXPERTS.len() + 2);
-        for row in &rows[..SKILLS.len() + EXPERTS.len()] {
-            assert!(!row.external);
-        }
-        let external_skill = &rows[SKILLS.len() + EXPERTS.len()];
-        assert!(external_skill.external && !external_skill.installed);
-        assert_eq!(external_skill.kind, RowKind::Skill);
-        assert_eq!(external_skill.path, skill_dir.join("my-own-skill"));
-        let external_expert = &rows[SKILLS.len() + EXPERTS.len() + 1];
-        assert!(external_expert.external && !external_expert.installed);
-        assert_eq!(external_expert.kind, RowKind::Expert);
-        assert_eq!(
-            external_expert.path,
-            expert_file(definition, &agents, "outsider")
-        );
-    }
-
-    #[test]
-    fn missing_count_ignores_external_rows() {
-        let rows = vec![
-            Row {
-                kind: RowKind::Skill,
-                name: "a".into(),
-                external: false,
-                installed: false,
-                path: PathBuf::from("a"),
-            },
-            Row {
-                kind: RowKind::Skill,
-                name: "own".into(),
-                external: true,
-                installed: false,
-                path: PathBuf::from("own"),
-            },
-            Row {
-                kind: RowKind::Expert,
-                name: "b".into(),
-                external: false,
-                installed: true,
-                path: PathBuf::from("b"),
-            },
-        ];
-        assert_eq!(missing_count(&rows), 1);
-    }
-
-    #[test]
-    fn nav_event_routes_each_kind_to_its_page() {
-        let skill = Row {
-            kind: RowKind::Skill,
+    fn nav_event_routes_canonical_skill_and_expert_only() {
+        let skill = IntegrationRow {
+            kind: IntegrationKind::Skill,
+            origin: IntegrationOrigin::Builtin,
             name: "to-spec".into(),
-            external: false,
-            installed: true,
-            path: PathBuf::from("p"),
+            summary: String::new(),
+            user: ScopeCell::absent(),
+            project: ScopeCell::no_project(),
         };
-        let expert = Row {
-            kind: RowKind::Expert,
+        let expert = IntegrationRow {
+            kind: IntegrationKind::Expert,
+            origin: IntegrationOrigin::Custom,
             name: "grilling".into(),
-            external: false,
-            installed: false,
-            path: PathBuf::from("p"),
+            summary: String::new(),
+            user: ScopeCell::absent(),
+            project: ScopeCell::no_project(),
+        };
+        let ext_hook = IntegrationRow {
+            kind: IntegrationKind::Hook,
+            origin: IntegrationOrigin::External,
+            name: "Stop".into(),
+            summary: "echo hi".into(),
+            user: ScopeCell::absent(),
+            project: ScopeCell::no_project(),
+        };
+        let ext_mcp = IntegrationRow {
+            kind: IntegrationKind::Mcp,
+            origin: IntegrationOrigin::External,
+            name: "github".into(),
+            summary: "npx".into(),
+            user: ScopeCell::absent(),
+            project: ScopeCell::no_project(),
         };
         assert_eq!(
-            skill.nav_event(),
-            NavEvent {
+            nav_event_of(&skill),
+            Some(NavEvent {
                 target: NavTarget::Selection(SelectionKind::Skill),
                 selection: Some("to-spec".into()),
-            }
+            })
         );
         assert_eq!(
-            expert.nav_event(),
-            NavEvent {
+            nav_event_of(&expert),
+            Some(NavEvent {
                 target: NavTarget::Selection(SelectionKind::Expert),
                 selection: Some("grilling".into()),
-            }
+            })
         );
+        assert_eq!(nav_event_of(&ext_hook), None);
+        assert_eq!(nav_event_of(&ext_mcp), None);
     }
 
     #[test]
@@ -1760,5 +1846,214 @@ mod tests {
                 "空目录下全部正本条目都未装"
             );
         }
+    }
+
+    fn seed_codex_user_externals(user_root: &Path) {
+        let codex_def = forge_agents::Agent::Codex.definition();
+        let ext_skill = codex_def
+            .install
+            .user
+            .skill_dir
+            .resolve(user_root)
+            .join("ext-only-skill");
+        fs::create_dir_all(&ext_skill).expect("ext skill dir");
+        fs::write(
+            ext_skill.join("SKILL.md"),
+            "---\nname: ext-only-skill\n---\n",
+        )
+        .expect("ext skill");
+
+        let user_hooks = codex_def.install.user.hooks_file.resolve(user_root);
+        fs::create_dir_all(user_hooks.parent().expect("parent")).expect("hooks parent");
+        fs::write(
+            &user_hooks,
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo ext-hook"}]}]}}"#,
+        )
+        .expect("ext hook");
+
+        let user_mcp = user_root.join(".codex").join("config.toml");
+        fs::create_dir_all(user_mcp.parent().expect("parent")).expect("mcp parent");
+        fs::write(
+            &user_mcp,
+            "[mcp_servers.ext_srv]\ncommand = \"npx\"\nargs = [\"-y\", \"srv\"]\n",
+        )
+        .expect("ext mcp");
+    }
+
+    fn open_test_integration_window(
+        cx: &mut gpui_kit::TestAppContext,
+        rows: Vec<IntegrationRow>,
+        home: &Path,
+        user_root: &Path,
+        display_name: &str,
+    ) -> (
+        gpui_kit::WindowHandle<gpui_kit::component::Root>,
+        Entity<IntegrationPage>,
+    ) {
+        let home_buf = home.to_path_buf();
+        let user_buf = user_root.to_path_buf();
+        let name = display_name.to_owned();
+        let page_holder: std::cell::RefCell<Option<Entity<IntegrationPage>>> =
+            std::cell::RefCell::new(None);
+        let window = cx.add_window(|window, cx| {
+            let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索条目…"));
+            let search_events = cx.subscribe(&search_input, |_, _, _: &InputEvent, _| {});
+            let project_select =
+                cx.new(|cx| SelectState::new(Vec::<String>::new(), None, window, cx));
+            let project_events =
+                cx.subscribe(&project_select, |_, _, _: &SelectEvent<Vec<String>>, _| {});
+            let page = cx.new(|cx| {
+                let page_weak = cx.entity().downgrade();
+                let delegate = IntegrationDelegate {
+                    rows: rows.clone(),
+                    project_name: None,
+                    has_project: false,
+                    entry_width: px(ENTRY_DEFAULT_WIDTH),
+                    scope_width: px(SCOPE_DEFAULT_WIDTH),
+                    page: page_weak,
+                };
+                let table = cx.new(|cx| TableState::new(delegate, window, cx));
+                IntegrationPage {
+                    state: IntegrationState::initial(&[name.as_str()]),
+                    forge_home: home_buf,
+                    root: user_buf,
+                    env: InstallEnv::default(),
+                    exe: None,
+                    claude_command: None,
+                    rows_agent: Some(name),
+                    rows_project_root: None,
+                    all_rows: rows,
+                    custom_error: None,
+                    status_filter: StatusFilter::All,
+                    search_input,
+                    search_query: String::new(),
+                    table,
+                    projects: Vec::new(),
+                    project_key: None,
+                    project_name: None,
+                    project_root: None,
+                    studio: None,
+                    project_select,
+                    _project_events: project_events,
+                    _search_events: search_events,
+                }
+            });
+            *page_holder.borrow_mut() = Some(page.clone());
+            gpui_kit::component::Root::new(page, window, cx)
+        });
+        (window, page_holder.into_inner().expect("page entity"))
+    }
+
+    #[gpui_kit::test]
+    fn ui_renders_dual_columns_dimmed_no_project_filters_and_external_rows(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::ElementId;
+        use gpui_kit::test::TestWindowExt as _;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::apply_studio_theme(cx);
+        });
+        let home = tempdir().expect("home");
+        let user_root = tempdir().expect("user");
+        let codex = forge_agents::Agent::Codex;
+        let codex_ix = AGENTS.iter().position(|a| *a == codex).expect("codex");
+        let codex_def = codex.definition();
+        seed_codex_user_externals(user_root.path());
+
+        let snap = catalog::scan_integration_rows(codex_ix, home.path(), user_root.path(), None);
+        let (window, page_entity) = open_test_integration_window(
+            cx,
+            snap.rows,
+            home.path(),
+            user_root.path(),
+            codex_def.identity.display_name,
+        );
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let filter_bar = window
+                .try_find(ElementId::Name("integration-filter-bar".into()))
+                .expect("表头应渲染 全部 / 待处理 / 已安装 筛片");
+            assert!(filter_bar.bounds().size.width > px(0.));
+            let search_bar = window
+                .try_find(ElementId::Name("integration-search-bar".into()))
+                .expect("表头应渲染搜索框");
+            assert!(search_bar.bounds().size.width > px(0.));
+            let no_proj = window
+                .try_find(ElementId::Name(
+                    "integration-row-0-project-no-project".into(),
+                ))
+                .expect("无当前项目时项目级列应置灰提示");
+            assert!(no_proj.bounds().size.width > px(0.));
+
+            page_entity.update(cx, |page, cx| {
+                page.search_query = "外部".to_owned();
+                page.apply_filters(cx);
+                cx.notify();
+            });
+            window.render_frame(cx);
+
+            let texts = gpui_kit::base::test_support::texts(window);
+            let ext_hook_row = page_entity
+                .read(cx)
+                .table
+                .read(cx)
+                .delegate()
+                .rows
+                .iter()
+                .position(|r| {
+                    r.kind == IntegrationKind::Hook && r.origin == IntegrationOrigin::External
+                })
+                .expect("external hook row in filtered");
+            let ext_mcp_row = page_entity
+                .read(cx)
+                .table
+                .read(cx)
+                .delegate()
+                .rows
+                .iter()
+                .position(|r| {
+                    r.kind == IntegrationKind::Mcp && r.origin == IntegrationOrigin::External
+                })
+                .expect("external mcp row in filtered");
+
+            let hook_text = texts
+                .iter()
+                .find(|t| {
+                    t.path().last()
+                        == Some(&ElementId::Name(
+                            format!("integration-row-{ext_hook_row}-entry").into(),
+                        ))
+                })
+                .map_or_default(|t| t.text().to_owned());
+            assert!(hook_text.contains("外部"), "外部 Hook 应标注外部来源");
+
+            let mcp_text = texts
+                .iter()
+                .find(|t| {
+                    t.path().last()
+                        == Some(&ElementId::Name(
+                            format!("integration-row-{ext_mcp_row}-entry").into(),
+                        ))
+                })
+                .map_or_default(|t| t.text().to_owned());
+            assert!(mcp_text.contains("外部"), "外部 MCP 应标注外部来源");
+
+            assert!(
+                window
+                    .try_find(ElementId::Name(format!("goto-{ext_hook_row}").into()))
+                    .is_none(),
+                "外部 Hook 行无纳管/跳转动作"
+            );
+            assert!(
+                window
+                    .try_find(ElementId::Name(format!("goto-{ext_mcp_row}").into()))
+                    .is_none(),
+                "外部 MCP 行无纳管/跳转动作"
+            );
+        })
+        .expect("update window");
     }
 }

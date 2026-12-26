@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 
 use forge_agents::{
     AGENTS, Agent, AgentDefinition, CapabilityKind, EXPERTS, EntryStatus, HintScope, McpRegistered,
-    SKILLS, Scope, ViewStatus, agents_dir, builtin_status, capabilities, expert_file,
-    validate_name,
+    McpTarget, SKILLS, Scope, ViewStatus, agents_dir, builtin_status, capabilities, expert_file,
+    external_hooks, external_mcps, validate_name,
 };
 pub use forge_agents::{EMIT_BACKUP_PREFIX, EMIT_MCP_SKIP_PREFIX};
 
@@ -1154,6 +1154,735 @@ pub fn merged_entries(input: MergeInput, user: &[Entry], project: Option<&[Entry
         .collect()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum IntegrationKind {
+    Skill,
+    Expert,
+    Hook,
+    Mcp,
+}
+
+impl IntegrationKind {
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Skill => "技能",
+            Self::Expert => "专家",
+            Self::Hook => "Hook",
+            Self::Mcp => "MCP",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum IntegrationOrigin {
+    Builtin,
+    Custom,
+    External,
+}
+
+impl IntegrationOrigin {
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Builtin => "内置",
+            Self::Custom => "自定义",
+            Self::External => "外部",
+        }
+    }
+}
+
+impl From<Origin> for IntegrationOrigin {
+    fn from(origin: Origin) -> Self {
+        match origin {
+            Origin::Builtin => Self::Builtin,
+            Origin::Custom => Self::Custom,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CellState {
+    Status(EntryStatus),
+    Disabled,
+    Unsupported,
+    Registry,
+    External,
+    Absent,
+    NoProject,
+}
+
+impl CellState {
+    #[must_use]
+    pub fn is_pending(&self) -> bool {
+        matches!(
+            self,
+            Self::Status(EntryStatus::Stale | EntryStatus::Foreign | EntryStatus::PendingUninstall)
+        )
+    }
+
+    #[must_use]
+    pub fn is_installed(&self) -> bool {
+        matches!(self, Self::Status(EntryStatus::Installed) | Self::Registry)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopeCell {
+    pub state: CellState,
+    pub path: Option<PathBuf>,
+    pub rel_path: Option<String>,
+}
+
+impl ScopeCell {
+    #[must_use]
+    pub fn no_project() -> Self {
+        Self {
+            state: CellState::NoProject,
+            path: None,
+            rel_path: None,
+        }
+    }
+
+    #[must_use]
+    pub fn absent() -> Self {
+        Self {
+            state: CellState::Absent,
+            path: None,
+            rel_path: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IntegrationRow {
+    pub kind: IntegrationKind,
+    pub origin: IntegrationOrigin,
+    pub name: String,
+    pub summary: String,
+    pub user: ScopeCell,
+    pub project: ScopeCell,
+}
+
+impl IntegrationRow {
+    #[must_use]
+    pub fn is_pending(&self) -> bool {
+        self.origin != IntegrationOrigin::External
+            && (self.user.state.is_pending() || self.project.state.is_pending())
+    }
+
+    #[must_use]
+    pub fn is_installed(&self) -> bool {
+        self.origin != IntegrationOrigin::External
+            && (self.user.state.is_installed() || self.project.state.is_installed())
+    }
+
+    #[must_use]
+    pub fn can_open_canonical(&self) -> bool {
+        self.origin != IntegrationOrigin::External
+            && matches!(self.kind, IntegrationKind::Skill | IntegrationKind::Expert)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StatusFilter {
+    #[default]
+    All,
+    Pending,
+    Installed,
+}
+
+impl StatusFilter {
+    pub const LABELS: [&'static str; 3] = ["全部", "待处理", "已安装"];
+
+    #[must_use]
+    pub fn index(self) -> usize {
+        match self {
+            Self::All => 0,
+            Self::Pending => 1,
+            Self::Installed => 2,
+        }
+    }
+
+    #[must_use]
+    pub fn from_index(ix: usize) -> Self {
+        match ix {
+            1 => Self::Pending,
+            2 => Self::Installed,
+            _ => Self::All,
+        }
+    }
+
+    #[must_use]
+    pub fn matches_row(self, row: &IntegrationRow) -> bool {
+        match self {
+            Self::All => true,
+            Self::Pending => row.is_pending(),
+            Self::Installed => row.is_installed(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IntegrationSnapshot {
+    pub rows: Vec<IntegrationRow>,
+    pub custom_error: Option<String>,
+}
+
+#[must_use]
+pub fn filter_integration_rows(
+    rows: &[IntegrationRow],
+    filter: StatusFilter,
+    query: &str,
+) -> Vec<IntegrationRow> {
+    let q = query.trim().to_lowercase();
+    rows.iter()
+        .filter(|row| filter.matches_row(row))
+        .filter(|row| {
+            q.is_empty()
+                || row.name.to_lowercase().contains(&q)
+                || row.summary.to_lowercase().contains(&q)
+                || row.kind.label().to_lowercase().contains(&q)
+                || row.origin.label().to_lowercase().contains(&q)
+        })
+        .cloned()
+        .collect()
+}
+
+#[must_use]
+pub fn scan_integration_rows(
+    agent_ix: usize,
+    forge_home: &Path,
+    user_root: &Path,
+    project_root: Option<&Path>,
+) -> IntegrationSnapshot {
+    let Some(&agent) = AGENTS.get(agent_ix) else {
+        return IntegrationSnapshot::default();
+    };
+    let definition = agent.definition();
+    let mut rows = Vec::new();
+    let mut errors = Vec::new();
+
+    collect_capability_rows(
+        agent_ix,
+        definition,
+        CapabilityKind::Skill,
+        forge_home,
+        user_root,
+        project_root,
+        &mut rows,
+        &mut errors,
+    );
+    collect_capability_rows(
+        agent_ix,
+        definition,
+        CapabilityKind::Expert,
+        forge_home,
+        user_root,
+        project_root,
+        &mut rows,
+        &mut errors,
+    );
+    collect_hook_rows(agent_ix, user_root, project_root, &mut rows);
+    collect_mcp_rows(agent_ix, user_root, project_root, &mut rows);
+    collect_external_capability_rows(
+        agent,
+        forge_home,
+        user_root,
+        project_root,
+        &mut rows,
+        &mut errors,
+    );
+    collect_external_hook_rows(
+        agent,
+        definition,
+        user_root,
+        project_root,
+        &mut rows,
+        &mut errors,
+    );
+    collect_external_mcp_rows(
+        agent,
+        agent_ix,
+        user_root,
+        project_root,
+        &mut rows,
+        &mut errors,
+    );
+
+    let custom_error = (!errors.is_empty()).then(|| errors.join("；"));
+    IntegrationSnapshot { rows, custom_error }
+}
+
+fn relative_display(path: &Path, root: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .display()
+        .to_string()
+}
+
+fn capability_path(
+    definition: &AgentDefinition,
+    kind: CapabilityKind,
+    scope: Scope,
+    root: &Path,
+    name: &str,
+) -> PathBuf {
+    match kind {
+        CapabilityKind::Skill => definition
+            .install
+            .layout(scope)
+            .skill_dir
+            .resolve(root)
+            .join(name)
+            .join("SKILL.md"),
+        CapabilityKind::Expert => {
+            let dir = agents_dir(definition, scope, root);
+            expert_file(definition, &dir, name)
+        }
+    }
+}
+
+fn capability_cell(enabled: bool, status: EntryStatus, path: PathBuf, root: &Path) -> ScopeCell {
+    let state = if !enabled && status == EntryStatus::Missing {
+        CellState::Disabled
+    } else {
+        CellState::Status(status)
+    };
+    let rel_path = Some(relative_display(&path, root));
+    ScopeCell {
+        state,
+        path: Some(path),
+        rel_path,
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "两级能力扫描聚合参数逐项传入，保持纯函数无状态"
+)]
+fn collect_capability_rows(
+    agent_ix: usize,
+    definition: &AgentDefinition,
+    kind: CapabilityKind,
+    forge_home: &Path,
+    user_root: &Path,
+    project_root: Option<&Path>,
+    rows: &mut Vec<IntegrationRow>,
+    errors: &mut Vec<String>,
+) {
+    let two_level = scan_two_level_with_home(kind, forge_home, user_root, project_root);
+    if let Some(err) = two_level.custom_error {
+        errors.push(err);
+    }
+    let integration_kind = match kind {
+        CapabilityKind::Skill => IntegrationKind::Skill,
+        CapabilityKind::Expert => IntegrationKind::Expert,
+    };
+    for entry in &two_level.user {
+        let user_status = entry
+            .statuses
+            .get(agent_ix)
+            .copied()
+            .unwrap_or(EntryStatus::Unknown);
+        let user_path = capability_path(definition, kind, Scope::User, user_root, &entry.name);
+        let user = capability_cell(entry.enabled, user_status, user_path, user_root);
+
+        let project = match (project_root, two_level.project.as_ref()) {
+            (Some(proj_root), Some(proj_entries)) => {
+                let proj_status = proj_entries
+                    .iter()
+                    .find(|p| p.name == entry.name && p.origin == entry.origin)
+                    .and_then(|p| p.statuses.get(agent_ix).copied())
+                    .unwrap_or(EntryStatus::Unknown);
+                let proj_path =
+                    capability_path(definition, kind, Scope::Project, proj_root, &entry.name);
+                capability_cell(entry.enabled, proj_status, proj_path, proj_root)
+            }
+            _ => ScopeCell::no_project(),
+        };
+
+        rows.push(IntegrationRow {
+            kind: integration_kind,
+            origin: entry.origin.into(),
+            name: entry.name.clone(),
+            summary: entry.description.clone(),
+            user,
+            project,
+        });
+    }
+}
+
+fn collect_hook_rows(
+    agent_ix: usize,
+    user_root: &Path,
+    project_root: Option<&Path>,
+    rows: &mut Vec<IntegrationRow>,
+) {
+    let user_hv = hook_view(agent_ix, Scope::User, user_root);
+    let proj_hv = project_root.map(|r| hook_view(agent_ix, Scope::Project, r));
+    for u_entry in &user_hv.entries {
+        let name = match u_entry.matcher {
+            Some(matcher) => format!("{} · {matcher}", u_entry.event_name),
+            None => u_entry.event_name.to_owned(),
+        };
+        let user = ScopeCell {
+            state: CellState::Status(hook_entry_status(&u_entry.installed)),
+            path: Some(user_hv.hooks_file.clone()),
+            rel_path: Some(relative_display(&user_hv.hooks_file, user_root)),
+        };
+        let project = match (project_root, proj_hv.as_ref()) {
+            (Some(pr), Some(phv)) => {
+                let state = phv
+                    .entries
+                    .iter()
+                    .find(|p| p.entry == u_entry.entry)
+                    .map_or(CellState::Unsupported, |pe| {
+                        CellState::Status(hook_entry_status(&pe.installed))
+                    });
+                ScopeCell {
+                    state,
+                    path: Some(phv.hooks_file.clone()),
+                    rel_path: Some(relative_display(&phv.hooks_file, pr)),
+                }
+            }
+            _ => ScopeCell::no_project(),
+        };
+        rows.push(IntegrationRow {
+            kind: IntegrationKind::Hook,
+            origin: IntegrationOrigin::Builtin,
+            name,
+            summary: u_entry.command.clone(),
+            user,
+            project,
+        });
+    }
+}
+
+fn mcp_scope_cell(view: &forge_agents::McpView, root: &Path) -> ScopeCell {
+    if matches!(view.registered, Ok(McpRegistered::RegistryForm)) {
+        return ScopeCell {
+            state: CellState::Registry,
+            path: None,
+            rel_path: Some("用户级注册表".to_owned()),
+        };
+    }
+    let path = match &view.registration.target {
+        McpTarget::File(path) => Some(path.clone()),
+        McpTarget::Registry(_) => None,
+    };
+    let rel_path = path.as_deref().map(|p| relative_display(p, root));
+    ScopeCell {
+        state: CellState::Status(mcp_entry_status(&view.registered, &view.status)),
+        path,
+        rel_path,
+    }
+}
+
+fn collect_mcp_rows(
+    agent_ix: usize,
+    user_root: &Path,
+    project_root: Option<&Path>,
+    rows: &mut Vec<IntegrationRow>,
+) {
+    let user_mv = mcp_view(
+        agent_ix,
+        Scope::User,
+        user_root,
+        project_root.unwrap_or(user_root),
+    );
+    let user = mcp_scope_cell(&user_mv, user_root);
+    let project = match project_root {
+        Some(pr) => {
+            let proj_mv = mcp_view(agent_ix, Scope::Project, user_root, pr);
+            mcp_scope_cell(&proj_mv, pr)
+        }
+        None => ScopeCell::no_project(),
+    };
+    rows.push(IntegrationRow {
+        kind: IntegrationKind::Mcp,
+        origin: IntegrationOrigin::Builtin,
+        name: "forge".to_owned(),
+        summary: "Forge MCP".to_owned(),
+        user,
+        project,
+    });
+}
+
+fn collect_external_capability_rows(
+    agent: Agent,
+    forge_home: &Path,
+    user_root: &Path,
+    project_root: Option<&Path>,
+    rows: &mut Vec<IntegrationRow>,
+    errors: &mut Vec<String>,
+) {
+    let two_level = scan_external_two_level(forge_home, user_root, project_root);
+    if let Some(err) = two_level.custom_error {
+        errors.push(err);
+    }
+    let user_entries: Vec<ExternalEntry> = two_level
+        .user
+        .into_iter()
+        .filter(|e| e.agent == agent)
+        .collect();
+    let proj_entries: Vec<ExternalEntry> = two_level
+        .project
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|e| e.agent == agent)
+        .collect();
+
+    for u in &user_entries {
+        let proj_match = proj_entries
+            .iter()
+            .find(|p| p.kind == u.kind && p.name == u.name);
+        let project = match (project_root, proj_match) {
+            (None, _) => ScopeCell::no_project(),
+            (Some(pr), Some(p)) => ScopeCell {
+                state: CellState::External,
+                path: Some(p.path.clone()),
+                rel_path: Some(relative_display(&p.path, pr)),
+            },
+            (Some(_), None) => ScopeCell::absent(),
+        };
+        rows.push(IntegrationRow {
+            kind: match u.kind {
+                CapabilityKind::Skill => IntegrationKind::Skill,
+                CapabilityKind::Expert => IntegrationKind::Expert,
+            },
+            origin: IntegrationOrigin::External,
+            name: u.name.clone(),
+            summary: String::new(),
+            user: ScopeCell {
+                state: CellState::External,
+                path: Some(u.path.clone()),
+                rel_path: Some(relative_display(&u.path, user_root)),
+            },
+            project,
+        });
+    }
+
+    if let Some(pr) = project_root {
+        for p in &proj_entries {
+            if user_entries
+                .iter()
+                .any(|u| u.kind == p.kind && u.name == p.name)
+            {
+                continue;
+            }
+            rows.push(IntegrationRow {
+                kind: match p.kind {
+                    CapabilityKind::Skill => IntegrationKind::Skill,
+                    CapabilityKind::Expert => IntegrationKind::Expert,
+                },
+                origin: IntegrationOrigin::External,
+                name: p.name.clone(),
+                summary: String::new(),
+                user: ScopeCell::absent(),
+                project: ScopeCell {
+                    state: CellState::External,
+                    path: Some(p.path.clone()),
+                    rel_path: Some(relative_display(&p.path, pr)),
+                },
+            });
+        }
+    }
+}
+
+fn collect_external_hook_rows(
+    agent: Agent,
+    definition: &AgentDefinition,
+    user_root: &Path,
+    project_root: Option<&Path>,
+    rows: &mut Vec<IntegrationRow>,
+    errors: &mut Vec<String>,
+) {
+    let user_hooks = match external_hooks(agent, Scope::User, user_root) {
+        Ok(list) => list,
+        Err(err) => {
+            errors.push(err);
+            Vec::new()
+        }
+    };
+    let proj_hooks = match project_root {
+        Some(pr) => match external_hooks(agent, Scope::Project, pr) {
+            Ok(list) => list,
+            Err(err) => {
+                errors.push(err);
+                Vec::new()
+            }
+        },
+        None => Vec::new(),
+    };
+    let user_file = definition
+        .install
+        .layout(Scope::User)
+        .hooks_file
+        .resolve(user_root);
+    let proj_file = project_root.map(|pr| {
+        definition
+            .install
+            .layout(Scope::Project)
+            .hooks_file
+            .resolve(pr)
+    });
+
+    for u in &user_hooks {
+        let name = match &u.matcher {
+            Some(matcher) => format!("{} · {matcher}", u.event_name),
+            None => u.event_name.clone(),
+        };
+        let proj_match = proj_hooks.iter().any(|p| p == u);
+        let project = match (project_root, proj_file.as_ref()) {
+            (Some(pr), Some(pf)) if proj_match => ScopeCell {
+                state: CellState::External,
+                path: Some(pf.clone()),
+                rel_path: Some(relative_display(pf, pr)),
+            },
+            (Some(_), _) => ScopeCell::absent(),
+            (None, _) => ScopeCell::no_project(),
+        };
+        rows.push(IntegrationRow {
+            kind: IntegrationKind::Hook,
+            origin: IntegrationOrigin::External,
+            name,
+            summary: u.command.clone(),
+            user: ScopeCell {
+                state: CellState::External,
+                path: Some(user_file.clone()),
+                rel_path: Some(relative_display(&user_file, user_root)),
+            },
+            project,
+        });
+    }
+
+    if let (Some(pr), Some(pf)) = (project_root, proj_file.as_ref()) {
+        for p in &proj_hooks {
+            if user_hooks.iter().any(|u| u == p) {
+                continue;
+            }
+            let name = match &p.matcher {
+                Some(matcher) => format!("{} · {matcher}", p.event_name),
+                None => p.event_name.clone(),
+            };
+            rows.push(IntegrationRow {
+                kind: IntegrationKind::Hook,
+                origin: IntegrationOrigin::External,
+                name,
+                summary: p.command.clone(),
+                user: ScopeCell::absent(),
+                project: ScopeCell {
+                    state: CellState::External,
+                    path: Some(pf.clone()),
+                    rel_path: Some(relative_display(pf, pr)),
+                },
+            });
+        }
+    }
+}
+
+fn collect_external_mcp_rows(
+    agent: Agent,
+    agent_ix: usize,
+    user_root: &Path,
+    project_root: Option<&Path>,
+    rows: &mut Vec<IntegrationRow>,
+    errors: &mut Vec<String>,
+) {
+    let user_mcps = match external_mcps(agent, Scope::User, user_root) {
+        Ok(list) => list,
+        Err(err) => {
+            errors.push(err);
+            Vec::new()
+        }
+    };
+    let proj_mcps = match project_root {
+        Some(pr) => match external_mcps(agent, Scope::Project, pr) {
+            Ok(list) => list,
+            Err(err) => {
+                errors.push(err);
+                Vec::new()
+            }
+        },
+        None => Vec::new(),
+    };
+    let user_mv = mcp_view(
+        agent_ix,
+        Scope::User,
+        user_root,
+        project_root.unwrap_or(user_root),
+    );
+    let user_file = match &user_mv.registration.target {
+        McpTarget::File(path) => Some(path.clone()),
+        McpTarget::Registry(_) => None,
+    };
+    let proj_file = project_root.and_then(|pr| {
+        match &mcp_view(agent_ix, Scope::Project, user_root, pr)
+            .registration
+            .target
+        {
+            McpTarget::File(path) => Some(path.clone()),
+            McpTarget::Registry(_) => None,
+        }
+    });
+
+    for u in &user_mcps {
+        let proj_match = proj_mcps.iter().any(|p| p.name == u.name);
+        let project = match (project_root, proj_file.as_ref()) {
+            (Some(pr), Some(pf)) if proj_match => ScopeCell {
+                state: CellState::External,
+                path: Some(pf.clone()),
+                rel_path: Some(relative_display(pf, pr)),
+            },
+            (Some(_), _) => ScopeCell::absent(),
+            (None, _) => ScopeCell::no_project(),
+        };
+        let summary = u
+            .command
+            .clone()
+            .or_else(|| u.url.clone())
+            .unwrap_or_default();
+        rows.push(IntegrationRow {
+            kind: IntegrationKind::Mcp,
+            origin: IntegrationOrigin::External,
+            name: u.name.clone(),
+            summary,
+            user: ScopeCell {
+                state: CellState::External,
+                path: user_file.clone(),
+                rel_path: user_file.as_deref().map(|p| relative_display(p, user_root)),
+            },
+            project,
+        });
+    }
+
+    if let (Some(pr), Some(pf)) = (project_root, proj_file.as_ref()) {
+        for p in &proj_mcps {
+            if user_mcps.iter().any(|u| u.name == p.name) {
+                continue;
+            }
+            let summary = p
+                .command
+                .clone()
+                .or_else(|| p.url.clone())
+                .unwrap_or_default();
+            rows.push(IntegrationRow {
+                kind: IntegrationKind::Mcp,
+                origin: IntegrationOrigin::External,
+                name: p.name.clone(),
+                summary,
+                user: ScopeCell::absent(),
+                project: ScopeCell {
+                    state: CellState::External,
+                    path: Some(pf.clone()),
+                    rel_path: Some(relative_display(pf, pr)),
+                },
+            });
+        }
+    }
+}
+
 /// 导入内核胶水（页面侧共享层）：common 对话框保持内核无关，此处做
 /// `ImportSpec` ↔ forge-agents 导入公开面的映射、预览适配、错误文案与
 /// 生产装配的阻塞导入。两页（skills/experts）共用，不落 common。
@@ -1439,6 +2168,7 @@ pub mod import {
 mod tests {
     use std::collections::BTreeMap;
     use std::fs;
+    use std::path::Path;
 
     use forge_agents::{StatusFacts, status_of};
     use tempfile::tempdir;
@@ -2605,5 +3335,154 @@ mod merge_tests {
 
         let no_proj = scan_external_two_level(home.path(), user_root.path(), None);
         assert_eq!(no_proj.project, None);
+    }
+}
+
+#[cfg(test)]
+mod integration_scan_tests {
+    use std::fs;
+    use std::path::Path;
+
+    use forge_agents::{AGENTS, Agent};
+    use tempfile::tempdir;
+
+    use super::{
+        CellState, IntegrationKind, IntegrationOrigin, StatusFilter, filter_integration_rows,
+        scan_integration_rows,
+    };
+
+    fn seed_codex_externals(user_root: &Path, proj_root: &Path) {
+        let codex_def = Agent::Codex.definition();
+        let ext_skill = codex_def
+            .install
+            .user
+            .skill_dir
+            .resolve(user_root)
+            .join("ext-skill");
+        fs::create_dir_all(&ext_skill).expect("ext skill dir");
+        fs::write(ext_skill.join("SKILL.md"), "---\nname: ext-skill\n---\n").expect("ext skill");
+
+        let user_hooks = codex_def.install.user.hooks_file.resolve(user_root);
+        fs::create_dir_all(user_hooks.parent().expect("parent")).expect("hooks parent");
+        fs::write(
+            &user_hooks,
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo ext-hook"}]}]}}"#,
+        )
+        .expect("ext hook");
+
+        let proj_mcp = proj_root.join(".codex").join("config.toml");
+        fs::create_dir_all(proj_mcp.parent().expect("parent")).expect("mcp parent");
+        fs::write(
+            &proj_mcp,
+            "[mcp_servers.ext_srv]\ncommand = \"npx\"\nargs = [\"-y\", \"srv\"]\n",
+        )
+        .expect("ext mcp");
+    }
+
+    #[test]
+    fn integration_rows_include_all_four_kinds_and_filter_pending_excludes_external() {
+        let home = tempdir().expect("home");
+        let user_root = tempdir().expect("user");
+        let proj_root = tempdir().expect("project");
+        let codex_ix = AGENTS
+            .iter()
+            .position(|a| *a == Agent::Codex)
+            .expect("codex");
+        let codex_def = Agent::Codex.definition();
+        seed_codex_externals(user_root.path(), proj_root.path());
+
+        forge_agents::capabilities::create_skill(home.path(), "my-custom").expect("create skill");
+        forge_agents::capabilities::save_skill(
+            home.path(),
+            "my-custom",
+            &std::collections::BTreeMap::from([(
+                std::path::PathBuf::from("SKILL.md"),
+                b"---\nname: my-custom\ndescription: custom\n---\nbody\n".to_vec(),
+            )]),
+        )
+        .expect("save skill");
+        forge_agents::capabilities::record_rendered(
+            home.path(),
+            forge_agents::CapabilityKind::Skill,
+            "my-custom",
+            Agent::Codex,
+            forge_agents::Scope::User,
+            user_root.path(),
+        )
+        .expect("record rendered");
+        forge_agents::capabilities::set_enabled(
+            home.path(),
+            forge_agents::CapabilityKind::Skill,
+            "my-custom",
+            false,
+        )
+        .expect("disable skill");
+        let foreign_skill = codex_def
+            .install
+            .user
+            .skill_dir
+            .resolve(user_root.path())
+            .join("my-custom");
+        fs::create_dir_all(&foreign_skill).expect("foreign skill dir");
+        fs::write(foreign_skill.join("SKILL.md"), "modified by user").expect("foreign skill");
+
+        let snap = scan_integration_rows(
+            codex_ix,
+            home.path(),
+            user_root.path(),
+            Some(proj_root.path()),
+        );
+        assert!(
+            snap.rows
+                .iter()
+                .any(|r| r.kind == IntegrationKind::Skill && r.origin == IntegrationOrigin::Builtin)
+        );
+        assert!(
+            snap.rows.iter().any(
+                |r| r.kind == IntegrationKind::Expert && r.origin == IntegrationOrigin::Builtin
+            )
+        );
+        assert!(
+            snap.rows
+                .iter()
+                .any(|r| r.kind == IntegrationKind::Hook && r.origin == IntegrationOrigin::Builtin)
+        );
+        assert!(
+            snap.rows
+                .iter()
+                .any(|r| r.kind == IntegrationKind::Mcp && r.origin == IntegrationOrigin::Builtin)
+        );
+        assert!(snap.rows.iter().any(|r| r.kind == IntegrationKind::Skill
+            && r.origin == IntegrationOrigin::External
+            && r.name == "ext-skill"));
+        assert!(
+            snap.rows.iter().any(|r| r.kind == IntegrationKind::Hook
+                && r.origin == IntegrationOrigin::External)
+        );
+        assert!(snap.rows.iter().any(|r| r.kind == IntegrationKind::Mcp
+            && r.origin == IntegrationOrigin::External
+            && r.name == "ext_srv"));
+
+        let pending = filter_integration_rows(&snap.rows, StatusFilter::Pending, "");
+        assert!(pending.iter().any(|r| r.name == "my-custom"));
+        assert!(
+            pending
+                .iter()
+                .all(|r| r.origin != IntegrationOrigin::External)
+        );
+        let installed = filter_integration_rows(&snap.rows, StatusFilter::Installed, "");
+        assert!(
+            installed
+                .iter()
+                .all(|r| r.origin != IntegrationOrigin::External)
+        );
+
+        let no_proj = scan_integration_rows(codex_ix, home.path(), user_root.path(), None);
+        assert!(
+            no_proj
+                .rows
+                .iter()
+                .all(|r| r.project.state == CellState::NoProject)
+        );
     }
 }
