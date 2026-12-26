@@ -22,3 +22,9 @@ vendor 副本基于 crates.io `gpui-component 1.0.0`（经 gpui-kit =1.0.0 门�
 |:--|:--|:--|
 | `src/dialog/surface.rs` | `SurfaceEntry` 增 `height` / `start_height` / `measured_height`，`DragKind::ResizeHeight(VerticalEdge)`，以及 `record_measured_height` / `begin_vertical_edge_drag` / `move_vertical_edge` | 上下边缘改高与左右改宽同机制；首次拖动基线取 `canvas` 测得高度避免跳变 |
 | `src/dialog/dialog.rs` `RenderOnce::render` | ① `dialog-title-drag` 设 `.cursor_grab()`；② 开关开启时追加上下缘 `resize_handle`（`Axis::Vertical`，`dialog-edge-top` / `dialog-edge-bottom`）与 `on_drag_move`；③ 表面按 `height` 覆写并钳 `max_height`，经 `canvas` 记录实测高度 | 所有 `shell_dialog` 自动继承抓手光标与上下调高 |
+
+## forge.3 — 错误通知默认常驻
+
+| 位置 | 改动 | 为什么 |
+|:--|:--|:--|
+| `src/notification.rs` `Notification::error` | 构造时追加 `.autohide(false)` | 全应用错误提示统一常驻待用户关闭，避免报错瞬闪丢失 |

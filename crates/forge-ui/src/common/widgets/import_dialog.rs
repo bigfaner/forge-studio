@@ -466,14 +466,17 @@ pub fn open_import_dialog(
                     }),
             );
 
-        dialog
-            .w(px(560.))
-            .title(options.title)
-            .keyboard(!busy)
-            .close_button(!busy)
-            .overlay_closable(!busy)
-            .child(body)
-            .footer(footer)
+        crate::common::widgets::dialog::shell_dialog(
+            dialog
+                .w(px(560.))
+                .title(options.title)
+                .keyboard(!busy)
+                .close_button(!busy)
+                .overlay_closable(!busy)
+                .child(body)
+                .footer(footer),
+            cx,
+        )
     });
 }
 

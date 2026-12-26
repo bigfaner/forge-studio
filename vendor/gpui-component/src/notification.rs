@@ -225,6 +225,7 @@ impl Notification {
         Self::new()
             .message(message)
             .with_type(NotificationType::Error)
+            .autohide(false)
     }
 
     /// Set the type for unique identification of the notification.

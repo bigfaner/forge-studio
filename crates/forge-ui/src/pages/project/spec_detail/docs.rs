@@ -24,31 +24,32 @@ pub fn evidence_sequence(card: &SpecDetailCard, goal_index: usize, ac_index: usi
         })
 }
 
+fn image_doc_file(root: &Path, rel_path: &str, related: &[SharedString]) -> DocFile {
+    let path = doc_path_of(root, rel_path);
+    let name = path.file_name().map_or_else(
+        || rel_path.to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let markdown = format!("![{name}]({})", path.display());
+    let updated = doc_updated_label(&path).unwrap_or_else(|| "—".to_owned());
+    let size = doc_size_label(&path);
+    DocFile {
+        name: SharedString::from(name),
+        path,
+        markdown: SharedString::from(markdown),
+        kind: SharedString::from("图片"),
+        updated: SharedString::from(updated),
+        size: SharedString::from(size),
+        related: related.to_vec(),
+    }
+}
+
 /// 产物 → 文档序列条目：图片产物按绝对路径图片引用直接装配（二进制不走文本
 /// 解码），更新时间与大小取文件元数据；文本产物读失败按分类落占位文案。
 #[must_use]
 fn evidence_doc_file(root: &Path, artifact: &str, related: &[SharedString]) -> DocFile {
     if is_image_artifact(artifact) {
-        let path = doc_path_of(root, artifact);
-        let name = path
-            .file_name()
-            .map_or_else(
-                || artifact.to_owned(),
-                |name| name.to_string_lossy().into_owned(),
-            )
-            .clone();
-        let markdown = format!("![{name}]({})", path.display());
-        let updated = doc_updated_label(&path).unwrap_or_else(|| "—".to_owned());
-        let size = doc_size_label(&path);
-        return DocFile {
-            name: SharedString::from(name),
-            path,
-            markdown: SharedString::from(markdown),
-            kind: SharedString::from("图片"),
-            updated: SharedString::from(updated),
-            size: SharedString::from(size),
-            related: related.to_vec(),
-        };
+        return image_doc_file(root, artifact, related);
     }
     let (name, path, markdown, size, updated) = read_doc_file(root, artifact)
         .unwrap_or_else(|failure| doc_failure_parts(root, artifact, failure));
@@ -200,26 +201,40 @@ impl SpecDetailPage {
         let Some(slug) = self.slug.clone() else {
             return;
         };
-        let is_image = is_image_artifact(&rel.to_string_lossy());
-        let kind = if is_image { "图片" } else { "文档" };
-        let file = ins_doc_file(
-            &spec_dir_root(&self.project_key).join(&slug),
-            &rel.to_string_lossy(),
-            kind,
-        );
-        let file = if is_image {
-            let reference = format!("![{}]({})", file.name, file.path.display());
-            DocFile {
-                markdown: SharedString::from(reference),
-                ..file
-            }
+        let root = spec_dir_root(&self.project_key).join(&slug);
+        let rel_str = rel.to_string_lossy();
+        let file = if is_image_artifact(&rel_str) {
+            image_doc_file(&root, &rel_str, &[])
         } else {
-            file
+            ins_doc_file(&root, &rel_str, "文档")
         };
         let state = DocSequenceState::new(vec![file], folder_opener(), cx);
         self.ins_doc = Some(state.clone());
         window.open_dialog(cx, move |_, window, cx| {
             doc_sequence_dialog(&state, window, cx)
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_doc_file_preserves_size_and_updated_metadata() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("shot.png");
+        let bytes = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+        std::fs::write(&path, &bytes).expect("write image");
+
+        let file = image_doc_file(dir.path(), "shot.png", &[]);
+
+        assert_eq!(file.kind.as_ref(), "图片");
+        assert_eq!(file.size.as_ref(), format!("{} B", bytes.len()));
+        assert_ne!(file.updated.as_ref(), "—");
+        assert_eq!(
+            file.markdown.as_ref(),
+            format!("![shot.png]({})", path.display())
+        );
     }
 }

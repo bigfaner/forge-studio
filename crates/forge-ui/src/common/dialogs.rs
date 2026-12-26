@@ -145,13 +145,28 @@ pub fn split_images(source: &str) -> (String, Vec<String>) {
     while let Some(bang) = rest.find("![") {
         let after_bang = &rest[bang + 2..];
         let Some(closing) = after_bang.find("](") else {
-            break;
+            text.push_str(&rest[..bang + 2]);
+            rest = after_bang;
+            continue;
         };
+        let alt = &after_bang[..closing];
+        if alt.contains('\n') || alt.contains("![") {
+            text.push_str(&rest[..bang + 2]);
+            rest = after_bang;
+            continue;
+        }
         let after_link = &after_bang[closing + 2..];
         let Some(end) = after_link.find(')') else {
-            break;
+            text.push_str(&rest[..bang + 2]);
+            rest = after_bang;
+            continue;
         };
         let path = &after_link[..end];
+        if path.contains('\n') || path.contains("![") {
+            text.push_str(&rest[..bang + 2]);
+            rest = after_bang;
+            continue;
+        }
         if !path.is_empty() {
             paths.push(path.to_string());
         }
@@ -160,6 +175,10 @@ pub fn split_images(source: &str) -> (String, Vec<String>) {
     }
     text.push_str(rest);
     (text, paths)
+}
+
+fn short_hash(hash: &str) -> String {
+    hash.chars().take(8).collect()
 }
 
 fn image_format(path: &Path) -> Option<ImageFormat> {
@@ -466,11 +485,11 @@ impl DocSequenceState {
     }
 
     fn image_paths(&self) -> Vec<PathBuf> {
-        let base = self.files[self.index]
-            .path
-            .parent()
-            .map_or_default(Path::to_path_buf);
-        split_images(&self.files[self.index].markdown)
+        let Some(file) = self.files.get(self.index) else {
+            return Vec::new();
+        };
+        let base = file.path.parent().map_or_default(Path::to_path_buf);
+        split_images(&file.markdown)
             .1
             .into_iter()
             .map(|raw| {
@@ -516,10 +535,10 @@ impl DocSequenceState {
 
     /// 点击路径：记录请求目录并经可注入 opener 发出「打开所属文件夹」请求。
     pub fn open_containing_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let dir = self.files[self.index]
-            .path
-            .parent()
-            .map_or_default(Path::to_path_buf);
+        let Some(file) = self.files.get(self.index) else {
+            return;
+        };
+        let dir = file.path.parent().map_or_default(Path::to_path_buf);
         self.last_folder_request = Some(dir.clone());
         (self.opener)(&dir, window, cx);
         cx.notify();
@@ -546,8 +565,45 @@ pub fn doc_sequence_dialog(
         }
     });
     let dialog_state = state.read(cx);
-    let file = &dialog_state.files[dialog_state.index];
     let viewport = window.viewport_size();
+    let Some(file) = dialog_state.files.get(dialog_state.index) else {
+        return crate::common::widgets::dialog::shell_dialog(
+            Dialog::new(cx)
+                .w(px(crate::common::widgets::dialog::DIALOG_MIN_WIDTH))
+                .max_w(crate::common::widgets::dialog::dialog_max_width(
+                    viewport.width,
+                ))
+                .title(
+                    dialog_header_row().child(
+                        div()
+                            .id("doc-empty-title")
+                            .test_support()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().foreground)
+                            .child("文档"),
+                    ),
+                )
+                .close_button(true)
+                .overlay_closable(true)
+                .child(
+                    v_flex()
+                        .id("doc-empty")
+                        .test_support()
+                        .w_full()
+                        .px(px(24.))
+                        .py(px(32.))
+                        .items_center()
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(cx.theme().muted_foreground)
+                                .child("暂无文档"),
+                        ),
+                ),
+            cx,
+        );
+    };
     let body_cap = px(viewport.height.as_f32() * 0.8 - 190.).max(px(120.));
     let theme = cx.theme();
     let mono = theme.mono_font_family.clone();
@@ -1994,7 +2050,7 @@ pub(crate) fn bug_dialog_data(
         .map(|(hash, on_click)| DetailValue::LinkPill {
             id: Some(SharedString::from("bug-commit-pill")),
             variant: PillVariant::Gray,
-            text: SharedString::from(hash[..hash.len().min(8)].to_owned()),
+            text: SharedString::from(short_hash(&hash)),
             on_click,
         });
     let rows = bug_meta_rows(
@@ -2283,6 +2339,7 @@ impl CommitDetailDialogState {
 #[derive(Debug, Default)]
 pub struct CommitDialogHost {
     state: Option<Entity<CommitDetailDialogState>>,
+    dialog_open: Rc<std::cell::Cell<bool>>,
 }
 
 impl CommitDialogHost {
@@ -2291,31 +2348,40 @@ impl CommitDialogHost {
         self.state.clone()
     }
 
-    /// 消费请求：同哈希已装载且弹窗在开 → 忽略；异哈希 → 同实体换请求
-    /// （generation+1，闭包随实体状态重读）；无实体 / 弹窗已关 → 开窗。
+    /// 消费请求：同哈希已装载且提交弹窗仍在开 → 忽略；异哈希 → 同实体换请求
+    /// （generation+1，闭包随实体状态重读）；无实体 / 提交弹窗已关 → 开窗。
     pub fn consume(&mut self, hash: &str, deps: CommitReadDeps, window: &mut Window, cx: &mut App) {
+        let normalized = hash.trim().to_ascii_lowercase();
         match self.state.clone() {
-            Some(state) if state.read(cx).current_hash() == hash => {}
-            Some(state) => state.update(cx, |state, cx| state.request(hash, cx)),
+            Some(state) if state.read(cx).current_hash() == normalized => {}
+            Some(state) => state.update(cx, |state, cx| state.request(&normalized, cx)),
             None => {
-                let opened = CommitDetailDialogState::open(hash, deps, cx);
-                open_commit_dialog(&opened, window, cx);
+                let opened = CommitDetailDialogState::open(&normalized, deps, cx);
+                open_commit_dialog(&opened, &self.dialog_open, window, cx);
                 self.state = Some(opened);
                 return;
             }
         }
         if let Some(state) = self.state.as_ref()
-            && !window.has_active_dialog(cx)
+            && (!self.dialog_open.get() || !window.has_active_dialog(cx))
         {
-            open_commit_dialog(state, window, cx);
+            open_commit_dialog(state, &self.dialog_open, window, cx);
         }
     }
 }
 
-fn open_commit_dialog(state: &Entity<CommitDetailDialogState>, window: &mut Window, cx: &mut App) {
+fn open_commit_dialog(
+    state: &Entity<CommitDetailDialogState>,
+    dialog_open: &Rc<std::cell::Cell<bool>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    dialog_open.set(true);
     let state = state.clone();
+    let flag = Rc::clone(dialog_open);
     window.open_dialog(cx, move |_, window, cx| {
-        commit_detail_dialog(&state, window, cx)
+        let flag = Rc::clone(&flag);
+        commit_detail_dialog(&state, window, cx).on_close(move |_, _, _| flag.set(false))
     });
 }
 
@@ -2340,7 +2406,7 @@ pub fn commit_detail_dialog(
         let snapshot = state.read(cx);
         let (title, loaded) = match &snapshot.phase {
             CommitPhase::Loaded(detail) => (detail.title.clone(), Some(detail.as_ref().clone())),
-            _ => (snapshot.current_hash[..8].to_owned(), None),
+            _ => (short_hash(&snapshot.current_hash), None),
         };
         (
             snapshot.phase.tag(),
@@ -2461,10 +2527,8 @@ pub fn commit_detail_dialog(
                 )
             })
             .when(phase == "not-found", |block| {
-                let copy = SharedString::from(format!(
-                    "当前工作区找不到该提交 {}",
-                    &hash[..hash.len().min(8)]
-                ));
+                let copy =
+                    SharedString::from(format!("当前工作区找不到该提交 {}", short_hash(&hash)));
                 block.child(
                     div()
                         .id("cd-not-found")
@@ -2563,6 +2627,140 @@ mod tests {
         let (text, paths) = split_images("# 只有正文\n\n- 一\n- 二");
         assert_eq!(text, "# 只有正文\n\n- 一\n- 二");
         assert_eq!(paths, Vec::<String>::new());
+    }
+
+    #[test]
+    fn split_images_keeps_valid_image_after_malformed_syntax() {
+        let (text, paths) = split_images("坏图 ![unclosed\n后接 ![ok](a.png) 结尾");
+        assert_eq!(paths, vec!["a.png"]);
+        assert!(text.contains("![unclosed"));
+        assert!(text.contains("结尾"));
+
+        let (text2, paths2) = split_images("![bad](missing-paren\n![good](b.bmp)");
+        assert_eq!(paths2, vec!["b.bmp"]);
+        assert!(text2.contains("![bad](missing-paren"));
+
+        let (_, paths3) = split_images("![bad]![ok](c.PNG)");
+        assert_eq!(paths3, vec!["c.PNG"]);
+    }
+
+    #[test]
+    fn image_format_matches_is_image_artifact_including_bmp_case() {
+        for name in [
+            "a.png", "a.PNG", "a.jpg", "a.jpeg", "a.gif", "a.svg", "a.webp", "a.bmp", "a.BMP",
+        ] {
+            assert!(crate::common::widgets::is_image_artifact(name), "{name}");
+            assert!(image_format(Path::new(name)).is_some(), "{name}");
+        }
+        for name in ["a.txt", "a.md", "no-ext"] {
+            assert!(!crate::common::widgets::is_image_artifact(name), "{name}");
+            assert!(image_format(Path::new(name)).is_none(), "{name}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn doc_sequence_dialog_empty_files_does_not_panic(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let window = setup_dialog_window(cx, 1280., 800.);
+        cx.update_window(window.into(), |_, window, cx| {
+            let state = DocSequenceState::new(Vec::new(), |_, _, _| {}, cx);
+            state.update(cx, |dialog, cx| {
+                assert!(dialog.current_image_slots().is_empty());
+                dialog.open_containing_folder(window, cx);
+                assert!(dialog.last_folder_request().is_none());
+            });
+            window.open_dialog(cx, move |_, window, cx| {
+                doc_sequence_dialog(&state, window, cx)
+            });
+        })
+        .expect("打开空文档序列弹窗");
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(window.try_find(ElementId::from("doc-empty")).is_some());
+        })
+        .expect("断言空文档占位弹窗渲染");
+    }
+
+    struct NoopRunner;
+
+    impl CommandRunner for NoopRunner {
+        fn run(
+            &self,
+            _: &str,
+            _: &[&str],
+            _: Option<&Path>,
+        ) -> Result<forge_infra::ports::RunOutput, forge_infra::ports::RunError> {
+            Ok(forge_infra::ports::RunOutput {
+                stdout: String::new(),
+                stderr: String::new(),
+                code: 1,
+            })
+        }
+    }
+
+    #[gpui_kit::test]
+    fn commit_detail_dialog_short_hash_does_not_panic(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let window = setup_dialog_window(cx, 1280., 800.);
+        cx.update_window(window.into(), |_, window, cx| {
+            let deps = CommitReadDeps {
+                runner: Arc::new(NoopRunner),
+                project_root: PathBuf::from("."),
+                ledger_worktree: None,
+            };
+            let state = CommitDetailDialogState::open("abc12", deps, cx);
+            window.open_dialog(cx, move |_, window, cx| {
+                commit_detail_dialog(&state, window, cx)
+            });
+        })
+        .expect("打开短哈希提交弹窗");
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(window.try_find(ElementId::from("cd-hash")).is_some());
+        })
+        .expect("断言短哈希提交弹窗渲染");
+    }
+
+    #[gpui_kit::test]
+    fn commit_dialog_host_reopens_while_underlying_dialog_stays_open(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let window = setup_dialog_window(cx, 1280., 800.);
+        let deps = CommitReadDeps {
+            runner: Arc::new(NoopRunner),
+            project_root: PathBuf::from("."),
+            ledger_worktree: None,
+        };
+        let mut host = CommitDialogHost::default();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.open_dialog(cx, |dialog, _, _| {
+                dialog
+                    .title("Bug 详情")
+                    .close_button(true)
+                    .child(div().child("underlying"))
+            });
+            host.consume("abc12345", deps.clone(), window, cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(window.try_find(ElementId::from("cd-hash")).is_some());
+            window.close_dialog(cx);
+            host.dialog_open.set(false);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(window.has_active_dialog(cx));
+            assert!(window.try_find(ElementId::from("cd-hash")).is_none());
+            host.consume("ABC12345", deps, window, cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(window.try_find(ElementId::from("cd-hash")).is_some());
+        })
+        .expect("断言弹窗内二次点击提交胶囊可重开");
     }
 
     #[test]
