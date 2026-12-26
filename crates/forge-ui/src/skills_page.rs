@@ -19,8 +19,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FontWeight,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement as _, Render, SharedString, Styled, Subscription,
-    TestSupportExt as _, Window, div, px,
+    MouseUpEvent, ParentElement as _, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, TestSupportExt as _, Window, div, px,
 };
 
 use crate::catalog::{self, Entry, MergeInput, MergedStatus};
@@ -317,6 +317,7 @@ pub enum SkillsEvent {
     CommitNewFile(PathBuf),
     ToggleEnabled { name: String, enabled: bool },
     PickAgents(Vec<usize>),
+    CancelInstall,
     ConfirmInstall,
     BeginDelete(String),
     CancelDelete,
@@ -441,14 +442,21 @@ impl SkillsState {
                     toggle_pick(pick, &indices);
                 }
             }
+            SkillsEvent::CancelInstall => state.install_pick = None,
             SkillsEvent::ConfirmInstall => {
                 state.install_pick = None;
                 state.busy = true;
             }
             SkillsEvent::BeginDelete(name) => state.delete_pick = Some(name),
-            SkillsEvent::CancelDelete => state.delete_pick = None,
+            SkillsEvent::CancelDelete => {
+                state.delete_pick = None;
+                state.delete_scan = None;
+                state.delete_failures.clear();
+            }
             SkillsEvent::ConfirmDelete => {
                 state.delete_pick = None;
+                state.delete_scan = None;
+                state.delete_failures.clear();
                 state.busy = true;
             }
             SkillsEvent::SetBusy(busy) => state.busy = busy,
@@ -673,6 +681,8 @@ pub struct SkillsPage {
     pending_selection: Option<String>,
     /// 装配种子是否已应用（首个快照重建状态；此后写径回流不重置用户状态）。
     scan_seeded: bool,
+    list_scroll: ScrollHandle,
+    pending_scroll_to: Option<String>,
     studio: Option<gpui_kit::WeakEntity<crate::shell::Studio>>,
     _search_events: Subscription,
     _name_events: Subscription,
@@ -836,6 +846,8 @@ pub fn build<W: 'static>(
             scan: catalog::TwoLevelSnapshot::Loading,
             pending_selection: seed.selection.clone(),
             scan_seeded: false,
+            list_scroll: ScrollHandle::default(),
+            pending_scroll_to: None,
             studio,
             panel_ctl: widgets::FloatingPanelCtl::default(),
             panel_drag: None,
@@ -1043,6 +1055,7 @@ impl SkillsPage {
                     Err(reason) => catalog::TwoLevelSnapshot::Failed(reason),
                 };
                 page.apply_pending_selection();
+                page.apply_pending_scroll();
                 page.state = page
                     .state
                     .clone()
@@ -1051,6 +1064,21 @@ impl SkillsPage {
             });
         })
         .detach();
+    }
+
+    fn apply_pending_scroll(&mut self) {
+        let Some(name) = self.pending_scroll_to.take() else {
+            return;
+        };
+        let entries = self.scan_entries();
+        if let Some(ix) = self
+            .state
+            .visible(&entries)
+            .iter()
+            .position(|entry| entry.name == name)
+        {
+            self.list_scroll.scroll_to_item(ix);
+        }
     }
 
     /// 快照就绪后应用装配种子：种子选中项优先；无种子且尚无选中（装配期
@@ -1420,7 +1448,6 @@ impl SkillsPage {
         window.open_dialog(cx, move |dialog, _, cx: &mut App| {
             let mut rows: Vec<AnyElement> = Vec::new();
             for group in &scan.groups {
-                let is_user_group = group.label == "用户级";
                 rows.push(
                     h_flex()
                         .flex_shrink_0()
@@ -1467,15 +1494,15 @@ impl SkillsPage {
                 let group_failures = scan
                     .failures
                     .iter()
-                    .filter(|failure| {
-                        failure
-                            .project
-                            .as_deref()
-                            .map_or(is_user_group, |project| project == group.label)
-                    })
-                    .map(|failure| {
+                    .filter(|failure| failure.project_key == group.project_key)
+                    .enumerate()
+                    .map(|(failure_ix, failure)| {
+                        let id = match &group.project_key {
+                            Some(key) => format!("skill-delete-scan-fail-{key}-{failure_ix}"),
+                            None => format!("skill-delete-scan-fail-user-{failure_ix}"),
+                        };
                         div()
-                            .id(SharedString::from(failure.reason.clone()))
+                            .id(SharedString::from(id))
                             .test_support()
                             .flex_1()
                             .min_w_0()
@@ -1527,6 +1554,13 @@ impl SkillsPage {
                     let page = page.clone();
                     move |_, _, cx| {
                         page.update(cx, SkillsPage::confirm_delete).ok();
+                        true
+                    }
+                })
+                .on_cancel({
+                    let page = page.clone();
+                    move |_, _, cx| {
+                        page.update(cx, SkillsPage::cancel_delete).ok();
                         true
                     }
                 })
@@ -1794,6 +1828,13 @@ impl SkillsPage {
                         true
                     }
                 })
+                .on_cancel({
+                    let page = page.clone();
+                    move |_, _, cx| {
+                        page.update(cx, SkillsPage::cancel_install).ok();
+                        true
+                    }
+                })
         });
     }
 
@@ -1839,6 +1880,16 @@ impl SkillsPage {
         self.run_write(job, cx);
     }
 
+    fn cancel_delete(&mut self, cx: &mut Context<Self>) {
+        self.state = self.state.clone().apply(SkillsEvent::CancelDelete, &[]);
+        cx.notify();
+    }
+
+    fn cancel_install(&mut self, cx: &mut Context<Self>) {
+        self.state = self.state.clone().apply(SkillsEvent::CancelInstall, &[]);
+        cx.notify();
+    }
+
     fn confirm_delete(&mut self, cx: &mut Context<Self>) {
         let Some(name) = self.state.delete_pick.clone() else {
             return;
@@ -1870,6 +1921,7 @@ impl SkillsPage {
                         Notification::success(format!("已删除技能 {toast_name}")),
                         cx,
                     );
+                    page.reload_scan(cx);
                 } else if !failures.is_empty() {
                     page.state = page
                         .state
@@ -1958,7 +2010,11 @@ impl SkillsPage {
                             Notification::success(format!("已导入技能 {}", imported.name)),
                             cx,
                         );
-                        // busy 保持到失效重读落地：导入完成 ≠ 列表含新条目。
+                        page.state = page.state.clone().apply(
+                            SkillsEvent::Select(Some(imported.name.clone())),
+                            &page.scan_entries(),
+                        );
+                        page.pending_scroll_to = Some(imported.name);
                         page.reload_scan_holding_busy(cx);
                     }
                     Err(error) => {
@@ -2331,7 +2387,11 @@ impl SkillsPage {
             .id("skill-list")
             .test_support()
             .size_full()
-            .child(div().overflow_y_scrollbar().py(px(6.)).children(cards))
+            .overflow_y_scroll() // ast-grep-ignore: forge-ui-no-overflow-scroll-y
+            .track_scroll(&self.list_scroll)
+            .vertical_scrollbar(&self.list_scroll)
+            .py(px(6.))
+            .children(cards)
             .into_any_element()
     }
 
@@ -3578,16 +3638,45 @@ mod tests {
 
     #[test]
     fn delete_pick_opens_and_confirm_or_cancel_closes() {
-        let state =
+        let mut seeded =
             SkillsState::initial(&[]).apply(SkillsEvent::BeginDelete("my-skill".into()), &[]);
-        assert_eq!(state.delete_pick.as_deref(), Some("my-skill"));
-        let state = state.apply(SkillsEvent::CancelDelete, &[]);
-        assert_eq!(state.delete_pick, None);
-        let state =
-            SkillsState::initial(&[]).apply(SkillsEvent::BeginDelete("my-skill".into()), &[]);
-        let state = state.apply(SkillsEvent::ConfirmDelete, &[]);
-        assert_eq!(state.delete_pick, None);
-        assert!(state.busy);
+        seeded.delete_scan = Some(catalog::DeleteScan::default());
+        seeded.delete_failures.push(catalog::UninstallFailure {
+            target: catalog::DeleteTarget {
+                agent_ix: 0,
+                scope: forge_agents::Scope::User,
+                project: None,
+            },
+            reason: "占用中".to_string(),
+        });
+        assert_eq!(seeded.delete_pick.as_deref(), Some("my-skill"));
+        let canceled = seeded.clone().apply(SkillsEvent::CancelDelete, &[]);
+        assert_eq!(canceled.delete_pick, None);
+        assert_eq!(canceled.delete_scan, None);
+        assert!(canceled.delete_failures.is_empty());
+        let confirmed = seeded.apply(SkillsEvent::ConfirmDelete, &[]);
+        assert_eq!(confirmed.delete_pick, None);
+        assert_eq!(confirmed.delete_scan, None);
+        assert!(confirmed.delete_failures.is_empty());
+        assert!(confirmed.busy);
+    }
+
+    #[test]
+    fn cancel_install_clears_install_pick() {
+        let state = SkillsState {
+            install_pick: Some(InstallPick {
+                name: "my-skill".into(),
+                mode: PickMode::Install,
+                selected: BTreeSet::new(),
+                target: catalog::InstallTargetPick {
+                    scope: forge_agents::Scope::User,
+                    project_key: None,
+                },
+            }),
+            ..SkillsState::initial(&[])
+        };
+        let state = state.apply(SkillsEvent::CancelInstall, &[]);
+        assert_eq!(state.install_pick, None);
     }
 
     #[test]

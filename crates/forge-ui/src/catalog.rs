@@ -393,7 +393,7 @@ fn custom_entries(
     let Ok(listing) = capabilities::list(forge_home) else {
         return Vec::new();
     };
-    listing
+    let mut entries: Vec<Entry> = listing
         .entries
         .into_iter()
         .filter(|entry| entry.kind == kind)
@@ -419,7 +419,9 @@ fn custom_entries(
             enabled: entry.enabled,
             canonical: entry.canonical,
         })
-        .collect()
+        .collect();
+    entries.sort_by(|left, right| left.name.cmp(&right.name));
+    entries
 }
 
 #[must_use]
@@ -748,12 +750,14 @@ pub struct DeleteScan {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeleteScanGroup {
+    pub project_key: Option<String>,
     pub label: String,
     pub targets: Vec<DeleteTarget>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeleteScanFailure {
+    pub project_key: Option<String>,
     /// `None` = 用户根扫描失败
     pub project: Option<String>,
     pub reason: String,
@@ -810,15 +814,18 @@ pub fn scan_delete_targets(
         None,
     ) {
         Ok(targets) => scan.groups.push(DeleteScanGroup {
+            project_key: None,
             label: "用户级".to_string(),
             targets,
         }),
         Err(reason) => {
             scan.failures.push(DeleteScanFailure {
+                project_key: None,
                 project: None,
                 reason,
             });
             scan.groups.push(DeleteScanGroup {
+                project_key: None,
                 label: "用户级".to_string(),
                 targets: Vec::new(),
             });
@@ -841,15 +848,18 @@ pub fn scan_delete_targets(
             Some(&project_ref),
         ) {
             Ok(targets) => scan.groups.push(DeleteScanGroup {
+                project_key: Some(project.key.clone()),
                 label: project.title.clone(),
                 targets,
             }),
             Err(reason) => {
                 scan.failures.push(DeleteScanFailure {
+                    project_key: Some(project.key.clone()),
                     project: Some(project.title.clone()),
                     reason,
                 });
                 scan.groups.push(DeleteScanGroup {
+                    project_key: Some(project.key.clone()),
                     label: project.title.clone(),
                     targets: Vec::new(),
                 });
@@ -1622,6 +1632,79 @@ mod tests {
                 .iter()
                 .all(|entry| entry.origin == Origin::Builtin)
         );
+    }
+
+    #[test]
+    fn custom_entries_are_sorted_by_name() {
+        let home = tempdir().expect("home tempdir");
+        seed_custom_skill(home.path(), "zeta-skill", "v1");
+        seed_custom_skill(home.path(), "alpha-skill", "v1");
+        seed_custom_skill(home.path(), "mid-skill", "v1");
+
+        let scan = rescan(home.path(), Scope::User, home.path());
+        let names: Vec<&str> = scan
+            .skills
+            .iter()
+            .filter(|entry| entry.origin == Origin::Custom)
+            .map(|entry| entry.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["alpha-skill", "mid-skill", "zeta-skill"]);
+    }
+
+    #[test]
+    fn scan_delete_targets_attaches_project_key_for_same_title_projects() {
+        let home = tempdir().expect("home tempdir");
+        let user_root = tempdir().expect("user root");
+        let project_a = tempdir().expect("project a");
+        let project_b = tempdir().expect("project b");
+        capabilities::create_expert(home.path(), "my-expert").expect("create expert");
+        capabilities::save_expert(
+            home.path(),
+            "my-expert",
+            "---\nname: my-expert\ndescription: 测试\n---\n\nbody",
+        )
+        .expect("save expert");
+        let def = AGENTS[0].definition();
+        let target_b = agents_dir(def, Scope::Project, project_b.path()).join("my-expert.md");
+        fs::create_dir_all(&target_b).expect("mkdir fake expert file");
+
+        let projects = vec![
+            crate::project_list::ProjectRow {
+                key: "key-a".to_string(),
+                title: "同名项目".to_string(),
+                path: project_a.path().to_string_lossy().into_owned(),
+                running: 0,
+                pending: 0,
+                bugs: 0,
+            },
+            crate::project_list::ProjectRow {
+                key: "key-b".to_string(),
+                title: "同名项目".to_string(),
+                path: project_b.path().to_string_lossy().into_owned(),
+                running: 0,
+                pending: 0,
+                bugs: 0,
+            },
+        ];
+        let scan = scan_delete_targets(
+            CapabilityKind::Expert,
+            "my-expert",
+            home.path(),
+            user_root.path(),
+            &projects,
+        );
+        let group_keys: Vec<Option<&str>> = scan
+            .groups
+            .iter()
+            .map(|group| group.project_key.as_deref())
+            .collect();
+        assert_eq!(group_keys, vec![None, Some("key-a"), Some("key-b")]);
+        let failure_keys: Vec<Option<&str>> = scan
+            .failures
+            .iter()
+            .map(|failure| failure.project_key.as_deref())
+            .collect();
+        assert_eq!(failure_keys, vec![Some("key-b")]);
     }
 
     #[test]
