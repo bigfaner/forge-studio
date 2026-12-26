@@ -53,7 +53,7 @@ use crate::common::wire::{
 };
 use crate::pages::project::detail_data::{
     AcLinkWire, DagWire, DetailLoadFailure, KpiKind, ProjectionCache, ViewProjection,
-    dag_task_wire, load_spec_detail, origin_line,
+    load_spec_detail, origin_line,
 };
 use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView};
 use crate::shell_counts::ShellStatus;
@@ -338,6 +338,7 @@ impl SpecDetailPage {
         self.kpi_filter = next;
         self.sync_projection();
         self.sync_wire(cx);
+        self.sync_dag(cx);
         cx.notify();
     }
 

@@ -100,6 +100,7 @@ pub(in super::super) fn swimlane_frame(
         .overflow_x_scrollbar()
         .child(
             v_flex()
+                .w_full()
                 .h_full()
                 .min_w(SWIM_MIN_WIDTH)
                 .children(heads)

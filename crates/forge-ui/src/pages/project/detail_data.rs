@@ -296,6 +296,11 @@ fn task_edge_status(status: &str) -> EdgeStatus {
 /// DAG 装配：任务节点按读面 rank 序编号；前置不在本 spec 任务集内的边跳过。
 #[must_use]
 pub fn dag_task_wire(card: &SpecDetailCard) -> DagWire {
+    dag_task_wire_for(card, &card.tasks)
+}
+
+#[must_use]
+pub fn dag_task_wire_for(card: &SpecDetailCard, tasks: &[TaskCard]) -> DagWire {
     let mut commit_by_task: HashMap<&str, &str> = HashMap::new();
     for reference in card
         .goals
@@ -307,15 +312,14 @@ pub fn dag_task_wire(card: &SpecDetailCard) -> DagWire {
             .entry(reference.task_id.as_str())
             .or_insert(reference.commit.as_deref().unwrap_or(""));
     }
-    let node_of_task: HashMap<&str, NodeId> = card
-        .tasks
+    let node_of_task: HashMap<&str, NodeId> = tasks
         .iter()
         .enumerate()
         .map(|(index, task)| (task.id.as_str(), index as NodeId + 1))
         .collect();
     let mut model = WireModel::default();
     let mut task_ids = HashMap::new();
-    for task in &card.tasks {
+    for task in tasks {
         let Some(&node) = node_of_task.get(task.id.as_str()) else {
             continue;
         };
@@ -333,9 +337,8 @@ pub fn dag_task_wire(card: &SpecDetailCard) -> DagWire {
         ));
         task_ids.insert(node, task.id.clone());
     }
-    // 读模型 deps 可能同边重复（读面 edges 双源聚合）：同 (from, to) 只画一条。
     let mut seen_edges = HashSet::new();
-    for task in &card.tasks {
+    for task in tasks {
         let Some(&to) = node_of_task.get(task.id.as_str()) else {
             continue;
         };
@@ -346,11 +349,7 @@ pub fn dag_task_wire(card: &SpecDetailCard) -> DagWire {
             if !seen_edges.insert((from, to)) {
                 continue;
             }
-            let Some(&from) = node_of_task.get(dep.as_str()) else {
-                continue;
-            };
-            let from_status = card
-                .tasks
+            let from_status = tasks
                 .iter()
                 .find(|pre| pre.id == *dep)
                 .map_or(EdgeStatus::Other, |pre| task_edge_status(&pre.status));
@@ -402,7 +401,7 @@ impl ProjectionCache {
             std::collections::hash_map::Entry::Vacant(slot) => {
                 let tasks = filtered_tasks(kpi, card);
                 let swimlane = swimlane_columns(&tasks);
-                let dag = dag_task_wire(card);
+                let dag = dag_task_wire_for(card, &tasks);
                 let aclink = ac_link_wire(card, &tasks);
                 self.computes += 1;
                 slot.insert(ViewProjection {
@@ -978,6 +977,26 @@ mod tests {
             let cards = vec![dep_task("a", "in_progress", &["ghost"])];
             let DagWire { model, .. } = dag_task_wire(&fixture(&cards, &[], None, None));
             assert!(model.edges.is_empty(), "前置不在任务集内的边不画");
+        }
+
+        #[test]
+        fn dag_projection_follows_kpi_filter() {
+            use super::super::{KpiKind, ProjectionCache};
+            use crate::pages::SpecView;
+
+            let card = fixture(&diamond_card(), &[], None, None);
+            let mut cache = ProjectionCache::default();
+            let all = cache.get(SpecView::Dag, None, &card).dag.clone();
+            assert_eq!(all.model.nodes.len(), 5);
+            assert_eq!(all.model.edges.len(), 5);
+
+            let done = cache
+                .get(SpecView::Dag, Some(KpiKind::Done), &card)
+                .dag
+                .clone();
+            let labels: Vec<&str> = done.model.nodes.iter().map(|n| n.label.as_str()).collect();
+            assert_eq!(labels, vec!["a", "b"]);
+            assert_eq!(done.model.edges.len(), 1);
         }
     }
 }

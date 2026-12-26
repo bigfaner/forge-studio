@@ -3,12 +3,12 @@ use super::super::*;
 impl SpecDetailPage {
     /// DAG 视图画布装配（ui-usage §3.3）：节点点击同 AC 连线写任务详情弹窗目标。
     pub(in super::super) fn sync_dag(&mut self, cx: &mut Context<Self>) {
-        let Some(card) = self.spec.as_ref() else {
+        let Some(dag_wire) = self.projection.as_ref().map(|p| p.dag.clone()) else {
             self.dag_wire = None;
             self.dag_task_ids.clear();
             return;
         };
-        let DagWire { model, task_ids } = dag_task_wire(card);
+        let DagWire { model, task_ids } = dag_wire;
         self.dag_task_ids = task_ids;
         let page = cx.entity().downgrade();
         let on_click: NodeClickHandler = Rc::new(move |node, _, cx| {
