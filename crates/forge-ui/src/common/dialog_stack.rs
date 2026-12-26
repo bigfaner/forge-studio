@@ -4,15 +4,25 @@ use gpui_kit::{AnyElement, App, Global, IntoElement, Styled as _, Window};
 
 pub type DialogReopen = Box<dyn FnOnce(&mut Window, &mut App) + 'static>;
 
-#[derive(Default)]
-pub struct DialogStack {
-    frames: Vec<DialogReopen>,
+pub struct FrameStack<F> {
+    frames: Vec<F>,
     popping: bool,
+}
+
+pub type DialogStack = FrameStack<DialogReopen>;
+
+impl<F> Default for FrameStack<F> {
+    fn default() -> Self {
+        Self {
+            frames: Vec::new(),
+            popping: false,
+        }
+    }
 }
 
 impl Global for DialogStack {}
 
-impl std::fmt::Debug for DialogStack {
+impl<F> std::fmt::Debug for FrameStack<F> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DialogStack")
             .field("depth", &self.frames.len())
@@ -21,17 +31,17 @@ impl std::fmt::Debug for DialogStack {
     }
 }
 
-impl DialogStack {
+impl<F> FrameStack<F> {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    pub fn push(&mut self, reopen: impl FnOnce(&mut Window, &mut App) + 'static) {
-        self.frames.push(Box::new(reopen));
+    pub fn push_value(&mut self, frame: F) {
+        self.frames.push(frame);
     }
 
-    pub fn pop(&mut self) -> Option<DialogReopen> {
+    pub fn pop(&mut self) -> Option<F> {
         self.frames.pop()
     }
 
@@ -47,6 +57,12 @@ impl DialogStack {
     #[must_use]
     pub fn len(&self) -> usize {
         self.frames.len()
+    }
+}
+
+impl DialogStack {
+    pub fn push(&mut self, reopen: impl FnOnce(&mut Window, &mut App) + 'static) {
+        self.push_value(Box::new(reopen));
     }
 }
 
@@ -118,7 +134,8 @@ mod tests {
     use gpui_kit::{AppContext as _, Context, IntoElement, Render, TestAppContext, Window, div};
 
     use super::{
-        DialogStack, back_button, clear_if_not_popping, clear_in, has_back, push_frame, try_pop,
+        DialogStack, FrameStack, back_button, clear_if_not_popping, clear_in, has_back, push_frame,
+        try_pop,
     };
 
     struct StackProbe;
@@ -131,29 +148,33 @@ mod tests {
 
     #[test]
     fn pure_frame_stack_lifo_and_clear() {
-        let mut stack = DialogStack::new();
+        let mut stack: FrameStack<Box<dyn FnOnce()>> = FrameStack::new();
         assert_eq!(stack.len(), 0);
         assert!(stack.is_empty());
         assert!(stack.pop().is_none());
 
         let order = Rc::new(RefCell::new(Vec::new()));
         let o1 = Rc::clone(&order);
-        stack.push(move |_, _| o1.borrow_mut().push(1));
+        stack.push_value(Box::new(move || o1.borrow_mut().push(1)));
         let o2 = Rc::clone(&order);
-        stack.push(move |_, _| o2.borrow_mut().push(2));
+        stack.push_value(Box::new(move || o2.borrow_mut().push(2)));
 
         assert_eq!(stack.len(), 2);
-        assert!(!stack.is_empty());
 
-        assert!(stack.pop().is_some());
+        let first = stack.pop().expect("first popped frame");
+        first();
+        assert_eq!(*order.borrow(), vec![2]);
         assert_eq!(stack.len(), 1);
-        assert!(stack.pop().is_some());
+
+        let second = stack.pop().expect("second popped frame");
+        second();
+        assert_eq!(*order.borrow(), vec![2, 1]);
         assert_eq!(stack.len(), 0);
         assert!(stack.is_empty());
         assert!(stack.pop().is_none());
 
-        stack.push(|_, _| {});
-        stack.push(|_, _| {});
+        stack.push_value(Box::new(|| {}));
+        stack.push_value(Box::new(|| {}));
         assert_eq!(stack.len(), 2);
         stack.clear();
         assert_eq!(stack.len(), 0);
