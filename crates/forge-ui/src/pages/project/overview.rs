@@ -2099,11 +2099,7 @@ fn spec_row(cx: &App, page: &WeakEntity<OverviewPage>, card: &SpecCard, last: bo
                 }),
         );
     } else {
-        trailing = trailing.child(pill(
-            cx,
-            PillVariant::Gray,
-            format!("未知状态 {}", card.status),
-        ));
+        trailing = trailing.child(pill(cx, PillVariant::Gray, "未知状态"));
     }
     let event = OverviewEvent::OpenSpec {
         slug: card.slug.clone(),
