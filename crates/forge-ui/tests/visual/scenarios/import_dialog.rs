@@ -1,5 +1,4 @@
-//! 导入对话框走查：入口与结构（spec G2-01/02/03/14）与预览 / 名称警告 /
-//! 成功 / 失败态（G2-05/06/07/09/10）。
+//! 导入对话框走查：入口与结构、预览、名称警告与成功/失败态。
 
 use std::cell::Cell;
 use std::io::Write as _;
@@ -246,7 +245,7 @@ fn invalid_address_steps() -> Vec<Step> {
             assert_clickable(window, "skill-import-cancel");
         })),
         Step::Snapshot("import-preview-bad-address"),
-        // 失败后保留地址（G2-10 URL 臂）：切段清错后再切回，
+        // 失败后保留地址（URL 臂）：切段清错后再切回，
         // 预览错误由保留的地址文本重新推导复现。
         click("分段：文件", segment("import-source", 1)),
         settle_when("文件段切换收敛", |_, window, _| {
@@ -630,7 +629,7 @@ fn import_lifecycle_scenario() -> Scenario {
             visible(window, "skill-import-error")
         }),
         Step::Snapshot("import-unsafe-address-retained"),
-        // 本地路径不存在（G2-09 文件臂）：来源选择器无替身，经 2.5 公开的
+        // 本地路径不存在（文件臂）：来源选择器无替身，经公开的
         // run_import 直调注入不存在的隔离目录内路径，断言错误文案与对话框保留。
         Step::Act {
             describe: "直调 run_import：传入不存在的本地压缩包路径",
@@ -819,7 +818,7 @@ fn expect_entry_and_tree(
     }))
 }
 
-/// 本地来源直调走查（G3-03）：不经系统对话框——ImportSpec 由夹具路径直接构造，
+/// 本地来源直调走查：不经系统对话框——ImportSpec 由夹具路径直接构造，
 /// 页面 run_import 处理函数真实执行落盘（真实窗口 + 真实文件系统）。
 fn import_local_direct_scenario() -> Scenario {
     let skill_tree = capability_home()
@@ -902,7 +901,7 @@ fn import_local_direct_scenario() -> Scenario {
 
 const NATIVE_PICK_SKILL: &str = "native-pick-skill";
 
-/// 原生选取走查（G3-04 真机取证）：真实系统文件对话框（prompt_for_paths）完成
+/// 原生选取走查（真机取证）：真实系统文件对话框（prompt_for_paths）完成
 /// 路径选取并导入成功。`ignored: true`——仅 FORGE_VISUAL_ONLY 点名时执行；
 /// 原生对话框由外部驱动器（进程外）注入夹具路径并确认，场景内只断言
 /// 选取后的预览与导入结果。

@@ -58,7 +58,6 @@ fn expect_scope_bar_default(snapshot: &'static str) -> Vec<Step> {
                 .try_find(ElementId::from("scope-bar-wrap"))
                 .map(|el| el.visible());
             assert_eq!(bar, Some(true), "页头应有三段查看口径开关");
-            // 三段在场且可点由后续段点击证明；默认选中「生效」由壳口径断言。
             assert_eq!(
                 scope_sublabel_visible(window),
                 Some(true),
@@ -79,7 +78,6 @@ fn five_page_default_steps() -> Vec<Step> {
     steps
 }
 
-/// 固定页头：列表滚动前后段开关 bounds.y 不变。
 fn scroll_invariance_steps() -> Vec<Step> {
     let bar_top = Rc::new(Cell::new(0.0_f32));
     let capture = Rc::clone(&bar_top);
@@ -147,7 +145,6 @@ fn switch_scope_steps() -> Vec<Step> {
     ]
 }
 
-/// 跨页一致：技能页切口径后点侧栏到专家页，专家页壳口径与之一致。
 fn cross_page_steps() -> Vec<Step> {
     let mut steps = click_sidebar(PageId::Experts);
     steps.push(Step::ExpectState(Box::new(|studio, window, _| {

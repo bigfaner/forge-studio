@@ -465,7 +465,7 @@ fn missing_or_malformed_frontmatter_passes_consistency_check() {
     );
 }
 
-// ── G1-23 / G1-24 / G1-26：sources 记录、失败零落盘、同锁串行 ──
+// ── sources 记录、失败零落盘、同锁串行 ──
 
 fn manifest_sources(store: &Store) -> Value {
     let text =

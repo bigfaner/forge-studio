@@ -1,6 +1,5 @@
-//! 删除自定义条目级联对话框走查（ui-usage §6，test-strategy §2 Goal 8 的 ui
-//! 条）：分组计数断 delete_scan/delete_failures 真实状态，版式以截图目视；
-//! 级联落盘由集成测试断言。
+//! 删除自定义条目级联对话框走查：分组计数断 delete_scan/delete_failures 真实状态，
+//! 版式以截图目视，级联落盘由集成测试断言。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -45,7 +44,7 @@ const SCAN_FAIL_GROUPS: &[(&str, &str, Option<usize>)] = &[
 ];
 
 /// 扫描应列的落点条数：逐 Agent 经生产读面 `capabilities::status` 推导（共享
-/// 落点目录的后装 Agent 读面判 Missing；扫描正确性由 2.4 集成测试覆盖）。
+/// 落点目录的后装 Agent 读面判 Missing；扫描正确性由集成测试覆盖）。
 fn landed_target_count(kind: CapabilityKind, scope: Scope, root: &Path, name: &str) -> usize {
     let home = forge_home();
     (0..AGENTS.len())

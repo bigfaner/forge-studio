@@ -426,7 +426,6 @@ pub(super) fn scenario(name: &'static str, steps: Vec<Step>) -> Scenario {
     }
 }
 
-/// 指定窗口尺寸的场景构造：区块清单收口行按 1600 宽取证。
 pub(super) fn scenario_at(size: Size<Pixels>, name: &'static str, steps: Vec<Step>) -> Scenario {
     Scenario {
         name,
@@ -738,7 +737,6 @@ pub(super) fn assert_preset_label(window: &Window, id: &'static str, expected: &
     );
 }
 
-/// 窗口全量可见文本（按绘制帧收集）：快照文本断言与 uuid 断言的统一取材口。
 pub(super) fn page_text(window: &Window) -> String {
     gpui_kit::base::test_support::texts(window)
         .into_iter()
@@ -748,7 +746,6 @@ pub(super) fn page_text(window: &Window) -> String {
         .join("\n")
 }
 
-/// 元素子树观察文本（`test_text` 注册缝，按路径 id 过滤后逐行拼接）。
 pub(super) fn text_under(window: &Window, path_id: &str) -> String {
     gpui_kit::base::test_support::texts(window)
         .into_iter()
@@ -762,7 +759,6 @@ pub(super) fn text_under(window: &Window, path_id: &str) -> String {
 const UUID_SEGMENTS: [usize; 9] = [8, 1, 4, 1, 4, 1, 4, 1, 12];
 const UUID_LEN: usize = 36;
 
-/// uuid 正则等价匹配（不区分大小写），命中返回原文片段。
 fn find_uuid(text: &str) -> Option<&str> {
     let bytes = text.as_bytes();
     if bytes.len() < UUID_LEN {
@@ -787,7 +783,7 @@ fn find_uuid(text: &str) -> Option<&str> {
     None
 }
 
-/// 路径片段断言（ui-usage §0.5）：期望值经 `Path` 拼装后以 OS 实际分隔符
+/// 路径片段断言：期望值经 `Path` 拼装后以 OS 实际分隔符
 /// `display()` 比对，不在断言里手写分隔符。
 pub(super) fn assert_path_contains(text: &str, expected: &Path) {
     let needle = expected.display().to_string();
@@ -798,7 +794,6 @@ pub(super) fn assert_path_contains(text: &str, expected: &Path) {
     );
 }
 
-/// 快照全文本 uuid 断言：命中即 panic 并打印 40 字符上下文。
 pub(super) fn assert_no_uuid(text: &str) {
     let Some(hit) = find_uuid(text) else {
         return;
@@ -817,7 +812,6 @@ fn bounds_of(window: &Window, id: &'static str) -> gpui_kit::Bounds<Pixels> {
     window.find(ElementId::from(id)).bounds()
 }
 
-/// 同行（bounds 级）：两元素竖直区间重叠 ≥ 较矮者半高。
 pub(super) fn assert_same_row(
     a: gpui_kit::Bounds<Pixels>,
     b: gpui_kit::Bounds<Pixels>,
@@ -832,7 +826,6 @@ pub(super) fn assert_same_row(
     );
 }
 
-/// 右方（bounds 级）：a 左缘 ≥ b 右缘（容差 ±1px）。
 pub(super) fn assert_right_of(
     a: gpui_kit::Bounds<Pixels>,
     b: gpui_kit::Bounds<Pixels>,
@@ -936,7 +929,6 @@ pub(super) fn click_scope_segment(describe: &'static str, index: usize) -> Step 
     }
 }
 
-/// 简单入口场景的前置：展开独立 Spec 区 + 目标行收敛。
 pub(super) fn expand_standalone_specs(spec_row: &'static str) -> Vec<Step> {
     let mut steps = expand_standalone_zone(spec_row);
     steps.push(settle_when(
@@ -950,7 +942,7 @@ pub(super) fn expand_standalone_specs(spec_row: &'static str) -> Vec<Step> {
     steps
 }
 
-// ===== toast 观察面（ui-usage §5）：toast 文案无走查层观察缝，在场、条数与
+// ===== toast 观察面：toast 文案无走查层观察缝，在场、条数与
 // bounds 走元素断言，逐字文案以同帧截图目视取证。
 
 pub(super) fn visible_toasts(window: &Window) -> Vec<gpui_kit::Bounds<Pixels>> {
