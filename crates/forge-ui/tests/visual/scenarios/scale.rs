@@ -1,5 +1,5 @@
-//! scale 渲染取证（studio-shell-common 9.1 收口）：8.2 造数器真实规模 +
-//! DAG 连线画布与台账全表，`#[ignore]` 档位，FORGE_VISUAL_ONLY 点名 release 跑。
+//! scale 渲染取证：造数器真实规模 + DAG 连线画布与台账全表，
+//! `#[ignore]` 档位，FORGE_VISUAL_ONLY 点名 release 跑。
 //! 取证口径：首帧时长、帧耗时、首帧渲染节点数 ≤ 列窗口上限。
 
 use crate::scenarios::wire::fixtures;
@@ -16,10 +16,10 @@ use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
 use gpui_kit::component::{ActiveTheme as _, Root, Sizable as _, v_flex};
 use gpui_kit::{
     AppContext as _, AsyncApp, Context, Entity, IntoElement, ParentElement as _, Pixels, Render,
-    Styled as _, Size, Window, div, px, rgb,
+    Size, Styled as _, Window, div, px, rgb,
 };
 
-use crate::harness::{Step, frame, output_dir, settle_when, snapshot};
+use crate::harness::{Step, frame, output_dir, settle_when, snapshot, track_bg_task};
 use crate::scenarios::wire::{open_wire_window, scale_wire_model};
 
 const SCALE_SIZE: Size<Pixels> = Size {
@@ -27,66 +27,81 @@ const SCALE_SIZE: Size<Pixels> = Size {
     height: px(1000.),
 };
 
-/// DAG 连线画布真实规模取证：多容器任务链合并成分层 DAG。
 fn dag_scale_scenario() -> crate::harness::Scenario {
-    let done = Rc::new(RefCell::new(false));
+    let result: Rc<RefCell<Option<Result<(), String>>>> = Rc::default();
     let run_scale = {
-        let done = Rc::clone(&done);
+        let result = Rc::clone(&result);
         Step::Act {
-            describe: "8.2 造数器多容器 DAG：首帧节点数 ≤ 20 与首帧 / 帧耗时取证",
+            describe: "多容器 DAG：首帧节点数 ≤ 20 与首帧 / 帧耗时取证",
             action: Box::new(move |_, _, cx| {
-                let done = Rc::clone(&done);
-                cx.spawn(async move |cx| {
-                    let env = fixtures::FixtureEnv::create();
-                    fixtures::scale::fx_scale_real(&env);
-                    let cards: Vec<TaskCard> = (0..4)
-                        .map(|seq| fixtures::tasks_of(&env, &format!("scale-tasks-{seq}")))
-                        .collect::<Vec<_>>()
-                        .into_iter()
-                        .flatten()
-                        .collect();
-                    crate::harness::probe!(
-                        cards.len() > NODE_BATCH,
-                        "DAG scale 节点数应超出列窗口上限：{} ≤ {NODE_BATCH}",
-                        cards.len()
-                    );
-                    let model: WireModel = scale_wire_model(&cards);
+                let result = Rc::clone(&result);
+                let task = cx.spawn(async move |cx| {
+                    let outcome: Result<(), String> = async {
+                        let env = fixtures::FixtureEnv::create();
+                        fixtures::scale::fx_scale_real(&env);
+                        let cards: Vec<TaskCard> = (0..4)
+                            .map(|seq| fixtures::tasks_of(&env, &format!("scale-tasks-{seq}")))
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .flatten()
+                            .collect();
+                        if cards.len() <= NODE_BATCH {
+                            return Err(format!(
+                                "DAG scale 节点数应超出列窗口上限：{} ≤ {NODE_BATCH}",
+                                cards.len()
+                            ));
+                        }
+                        let model: WireModel = scale_wire_model(&cards);
 
-                    let frame_started = Instant::now();
-                    let window = open_wire_window(model, cx).await;
-                    let first_frame = window.render_count(cx);
-                    let first_frame_elapsed = frame_started.elapsed();
-                    crate::harness::probe!(
-                        first_frame <= NODE_BATCH,
-                        "首帧渲染节点数应 ≤ 列窗口上限：{first_frame} > {NODE_BATCH}"
-                    );
-                    window.snap(cx, "dag-scale", "dag-scale-first-frame");
-                    let frame_elapsed = measure_frame(&window, cx);
+                        let frame_started = Instant::now();
+                        let window = open_wire_window(model, cx).await?;
+                        let first_frame = window.render_count(cx)?;
+                        let first_frame_elapsed = frame_started.elapsed();
+                        if first_frame > NODE_BATCH {
+                            let _ = window.close(cx);
+                            return Err(format!(
+                                "首帧渲染节点数应 ≤ 列窗口上限：{first_frame} > {NODE_BATCH}"
+                            ));
+                        }
+                        window.snap(cx, "dag-scale", "dag-scale-first-frame")?;
+                        let frame_elapsed = measure_frame(&window, cx)?;
 
-                    println!(
-                        "dag-scale 取证：节点总量 {}（4 容器合并）；\
-                         首帧 {first_frame} 节点（上限 {NODE_BATCH}）首帧时长 {first_frame_elapsed:?}；帧 {frame_elapsed:?}",
-                        cards.len(),
-                    );
-                    window.close(cx);
-                    *done.borrow_mut() = true;
-                })
-                .detach();
+                        println!(
+                            "dag-scale 取证：节点总量 {}（4 容器合并）；\
+                             首帧 {first_frame} 节点（上限 {NODE_BATCH}）首帧时长 {first_frame_elapsed:?}；帧 {frame_elapsed:?}",
+                            cards.len(),
+                        );
+                        window.close(cx)
+                    }
+                    .await;
+                    *result.borrow_mut() = Some(outcome);
+                });
+                track_bg_task(task);
             }),
         }
     };
-    let wait_done = settle_when("dag-scale 取证收敛", move |_, _, _| *done.borrow());
+    let wait_done = settle_when("dag-scale 取证收敛", {
+        let result = Rc::clone(&result);
+        move |_, _, _| result.borrow().is_some()
+    });
+    let verify = Step::ExpectState(Box::new(move |_, _, _| match result.borrow_mut().take() {
+        Some(Ok(())) => {}
+        Some(Err(message)) => panic!("{message}"),
+        None => panic!("dag-scale 后台任务未回传结果"),
+    }));
     crate::harness::Scenario {
         name: "dag-scale",
         size: SCALE_SIZE,
-        steps: vec![run_scale, wait_done],
+        steps: vec![run_scale, wait_done, verify],
         ignored: true,
     }
 }
 
-fn measure_frame(window: &crate::scenarios::wire::WireWindow, cx: &mut AsyncApp) -> std::time::Duration {
-    window
-        .render_elapsed(cx)
+fn measure_frame(
+    window: &crate::scenarios::wire::WireWindow,
+    cx: &mut AsyncApp,
+) -> Result<std::time::Duration, String> {
+    window.render_elapsed(cx)
 }
 
 struct LedgerRow {
@@ -98,7 +113,11 @@ struct LedgerRow {
 impl LedgerRow {
     fn from_card(card: &BugCard) -> Self {
         Self {
-            error_type: card.row.error_type.clone().unwrap_or_else(|| "—".to_owned()),
+            error_type: card
+                .row
+                .error_type
+                .clone()
+                .unwrap_or_else(|| "—".to_owned()),
             summary: card.row.summary.clone(),
             status: card.row.bug_status.as_str().to_owned(),
         }
@@ -166,82 +185,98 @@ impl Render for LedgerHost {
     }
 }
 
-/// 台账全表真实规模取证：8.2 造数器 bug 全量入 DataTable。
 fn ledger_scale_scenario() -> crate::harness::Scenario {
-    let done = Rc::new(RefCell::new(false));
+    let result: Rc<RefCell<Option<Result<(), String>>>> = Rc::default();
     let run_scale = {
-        let done = Rc::clone(&done);
+        let result = Rc::clone(&result);
         Step::Act {
-            describe: "8.2 造数器台账全表：全量行数、首帧 / 帧耗时取证",
+            describe: "台账全表：全量行数、首帧 / 帧耗时取证",
             action: Box::new(move |_, _, cx| {
-                let done = Rc::clone(&done);
-                cx.spawn(async move |cx| {
-                    let env = fixtures::FixtureEnv::create();
-                    fixtures::scale::fx_scale_real(&env);
-                    let bugs = fixtures::bugs_of(&env, FIX_PROJECT_KEY);
-                    crate::harness::probe!(
-                        bugs.total >= 400,
-                        "台账 scale 行数应达规模阈值：{} < 400",
-                        bugs.total
-                    );
-                    let rows: Vec<LedgerRow> = bugs.cards.iter().map(LedgerRow::from_card).collect();
-                    let row_count = rows.len();
+                let result = Rc::clone(&result);
+                let task = cx.spawn(async move |cx| {
+                    let outcome: Result<(), String> = async {
+                        let env = fixtures::FixtureEnv::create();
+                        fixtures::scale::fx_scale_real(&env);
+                        let bugs = fixtures::bugs_of(&env, FIX_PROJECT_KEY);
+                        if bugs.total < 400 {
+                            return Err(format!(
+                                "台账 scale 行数应达规模阈值：{} < 400",
+                                bugs.total
+                            ));
+                        }
+                        let rows: Vec<LedgerRow> =
+                            bugs.cards.iter().map(LedgerRow::from_card).collect();
+                        let row_count = rows.len();
 
-                    let opened = cx.update(|cx| {
-                        gpui_kit::open_window(
-                            forge_ui::studio_window_options(SCALE_SIZE),
-                            cx,
-                            move |window, cx| {
-                                let delegate = LedgerDelegate { rows };
-                                let table = cx.new(|cx| TableState::new(delegate, window, cx));
-                                let host = cx.new(|_| LedgerHost { table });
-                                cx.new(|cx| Root::new(host, window, cx))
-                            },
-                        )
-                    });
-                    let first_frame_started = Instant::now();
-                    let (handle, _) = opened.await.expect("台账 scale 走查窗口未打开");
-                    let frame_started = Instant::now();
-                    handle
-                        .update(cx, |_, window, cx| frame(window, cx))
-                        .expect("台账 scale 首帧失败");
-                    let first_frame_elapsed = first_frame_started.elapsed();
-                    let frame_elapsed = frame_started.elapsed();
-
-                    handle
-                        .update(cx, |_, window, cx| {
-                            let render_started = Instant::now();
-                            let _ = window.render_to_image().expect("台账 scale 截图失败");
-                            let render_elapsed = render_started.elapsed();
-                            snapshot(
-                                window,
+                        let opened = cx.update(|cx| {
+                            gpui_kit::open_window(
+                                forge_ui::studio_window_options(SCALE_SIZE),
                                 cx,
-                                &output_dir(),
-                                "ledger-scale",
-                                "ledger-scale-full-table",
-                            );
-                            render_elapsed
-                        })
-                        .expect("台账 scale 截图失败");
+                                move |window, cx| {
+                                    let delegate = LedgerDelegate { rows };
+                                    let table = cx.new(|cx| TableState::new(delegate, window, cx));
+                                    let host = cx.new(|_| LedgerHost { table });
+                                    cx.new(|cx| Root::new(host, window, cx))
+                                },
+                            )
+                        });
+                        let first_frame_started = Instant::now();
+                        let (handle, _) = opened
+                            .await
+                            .map_err(|error| format!("台账 scale 走查窗口未打开：{error}"))?;
+                        let frame_started = Instant::now();
+                        handle
+                            .update(cx, |_, window, cx| frame(window, cx))
+                            .map_err(|error| format!("台账 scale 首帧失败：{error}"))?;
+                        let first_frame_elapsed = first_frame_started.elapsed();
+                        let frame_elapsed = frame_started.elapsed();
 
-                    println!(
-                        "ledger-scale 取证：全表行数 {row_count}（阈值 ≥400）；\
-                         首帧 {first_frame_elapsed:?}；帧 {frame_elapsed:?}"
-                    );
-                    handle
-                        .update(cx, |_, window, _| window.remove_window())
-                        .expect("关闭台账 scale 窗口失败");
-                    *done.borrow_mut() = true;
-                })
-                .detach();
+                        let snap_result = handle
+                            .update(cx, |_, window, cx| {
+                                let render_started = Instant::now();
+                                let _ = window
+                                    .render_to_image()
+                                    .map_err(|error| format!("台账 scale 截图失败：{error}"))?;
+                                let render_elapsed = render_started.elapsed();
+                                snapshot(
+                                    window,
+                                    cx,
+                                    &output_dir(),
+                                    "ledger-scale",
+                                    "ledger-scale-full-table",
+                                );
+                                Ok::<_, String>(render_elapsed)
+                            })
+                            .map_err(|error| format!("台账 scale 截图更新失败：{error}"))?;
+                        let _ = handle.update(cx, |_, window, _| window.remove_window());
+                        snap_result?;
+
+                        println!(
+                            "ledger-scale 取证：全表行数 {row_count}（阈值 ≥400）；\
+                             首帧 {first_frame_elapsed:?}；帧 {frame_elapsed:?}"
+                        );
+                        Ok(())
+                    }
+                    .await;
+                    *result.borrow_mut() = Some(outcome);
+                });
+                track_bg_task(task);
             }),
         }
     };
-    let wait_done = settle_when("ledger-scale 取证收敛", move |_, _, _| *done.borrow());
+    let wait_done = settle_when("ledger-scale 取证收敛", {
+        let result = Rc::clone(&result);
+        move |_, _, _| result.borrow().is_some()
+    });
+    let verify = Step::ExpectState(Box::new(move |_, _, _| match result.borrow_mut().take() {
+        Some(Ok(())) => {}
+        Some(Err(message)) => panic!("{message}"),
+        None => panic!("ledger-scale 后台任务未回传结果"),
+    }));
     crate::harness::Scenario {
         name: "ledger-scale",
         size: SCALE_SIZE,
-        steps: vec![run_scale, wait_done],
+        steps: vec![run_scale, wait_done, verify],
         ignored: true,
     }
 }

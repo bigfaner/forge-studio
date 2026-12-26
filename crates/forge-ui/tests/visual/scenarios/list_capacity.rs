@@ -1,22 +1,21 @@
 //! ListCap / Pager 列表分页组件走查。
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use super::support::scenario;
 
-
-use gpui_kit::AppContext as _;
 use forge_ui::common::pager::PagerState;
 use forge_ui::common::widgets;
+use gpui_kit::AppContext as _;
 use gpui_kit::test::TestWindowExt as _;
-
 use gpui_kit::{
     AnyElement, App, AsyncApp, Context, ElementId, Entity, IntoElement, Pixels, Render,
     SharedString, Size, Window, px,
 };
 
-use crate::harness::{
-    Scenario, Step, frame,
-    id, output_dir, settle_when, snapshot,
-};
+use crate::harness::{Scenario, Step, frame, id, output_dir, settle_when, snapshot, track_bg_task};
+
 const LIST_CAP_SIZE: Size<Pixels> = Size {
     width: px(700.),
     height: px(820.),
@@ -124,38 +123,37 @@ impl Render for ListCapShowcase {
     }
 }
 
-fn cap_bounds(window: &Window, element: &'static str) -> gpui_kit::Bounds<Pixels> {
+fn cap_bounds(window: &Window, element: &'static str) -> Result<gpui_kit::Bounds<Pixels>, String> {
     window
         .try_find(ElementId::from(element))
-        .unwrap_or_else(|| panic!("{element} 不在元素树中"))
-        .bounds()
+        .map(|found| found.bounds())
+        .ok_or_else(|| format!("{element} 不在元素树中"))
 }
 
-fn assert_list_cap_layout(window: &mut Window, cx: &mut App) {
+fn check_list_cap_layout(window: &mut Window, cx: &mut App) -> Result<(), String> {
     frame(window, cx);
-    let cap_one = cap_bounds(window, "cap-one");
+    let cap_one = cap_bounds(window, "cap-one")?;
     let height = cap_one.size.height.as_f32();
-    assert!(
-        height > 100. && height <= 392.5,
-        "两页列表容器应在 392px 内滚动，实测 {height}"
-    );
+    if !(height > 100. && height <= 392.5) {
+        return Err(format!("两页列表容器应在 392px 内滚动，实测 {height}"));
+    }
     let pager_label = window
         .try_find(ElementId::from("pager-cap-label"))
-        .expect("多页数据应渲染「第 i / n 页」分页条");
-    assert!(
-        window
-            .try_find(ElementId::from("pager-cap2-label"))
-            .is_none(),
-        "单页数据不应渲染分页条"
-    );
-    assert!(
-        pager_label.bounds().center().y > cap_one.center().y,
-        "分页条应在列表容器下方"
-    );
+        .ok_or_else(|| "多页数据应渲染「第 i / n 页」分页条".to_owned())?;
+    if window
+        .try_find(ElementId::from("pager-cap2-label"))
+        .is_some()
+    {
+        return Err("单页数据不应渲染分页条".to_owned());
+    }
+    if pager_label.bounds().center().y <= cap_one.center().y {
+        return Err("分页条应在列表容器下方".to_owned());
+    }
     snapshot(window, cx, &output_dir(), "list-cap", "list-cap");
+    Ok(())
 }
 
-fn assert_pager_page(
+fn check_pager_page(
     window: &mut Window,
     view: &Entity<ListCapShowcase>,
     cx: &mut App,
@@ -163,23 +161,28 @@ fn assert_pager_page(
     offset: u64,
     // 翻回已截过图的页面时画面与既有截图字节相同，传 None 只留状态断言。
     shot: Option<&'static str>,
-) {
+) -> Result<(), String> {
     frame(window, cx);
-    assert_eq!(view.read(cx).pager.page, page, "应在第 {page} 页");
-    assert_eq!(
-        view.read(cx).last_offset,
-        offset,
-        "第 {page} 页 offset 应为 {offset}"
-    );
+    let actual_page = view.read(cx).pager.page;
+    if actual_page != page {
+        return Err(format!("应在第 {page} 页，实测第 {actual_page} 页"));
+    }
+    let actual_offset = view.read(cx).last_offset;
+    if actual_offset != offset {
+        return Err(format!(
+            "第 {page} 页 offset 应为 {offset}，实测 {actual_offset}"
+        ));
+    }
     if let Some(shot) = shot {
         snapshot(window, cx, &output_dir(), "list-cap", shot);
     }
+    Ok(())
 }
 
 async fn open_list_cap_window(
     view: &Entity<ListCapShowcase>,
     cx: &mut AsyncApp,
-) -> gpui_kit::AnyWindowHandle {
+) -> Result<gpui_kit::AnyWindowHandle, String> {
     let opening = cx.update(|cx| {
         let root_view = view.clone();
         gpui_kit::open_window(
@@ -188,87 +191,99 @@ async fn open_list_cap_window(
             move |window, cx| cx.new(|cx| gpui_kit::component::Root::new(root_view, window, cx)),
         )
     });
-    opening.await.expect("list-cap 走查窗口未打开").0
+    opening
+        .await
+        .map(|(handle, _)| handle)
+        .map_err(|error| format!("list-cap 走查窗口未打开：{error}"))
 }
 
-async fn run_list_cap(cx: &mut AsyncApp) {
+async fn run_list_cap(cx: &mut AsyncApp) -> Result<(), String> {
     let view = cx.update(|cx| {
         cx.new(|_| ListCapShowcase {
             pager: PagerState::new(15),
             last_offset: 0,
         })
     });
-    let handle = open_list_cap_window(&view, cx).await;
-    handle
-        .update(cx, |_, window, cx| frame(window, cx))
-        .expect("list-cap 首帧失败");
-    cx.background_executor()
-        .timer(std::time::Duration::from_millis(100))
-        .await;
+    let handle = open_list_cap_window(&view, cx).await?;
+    let outcome = async {
+        handle
+            .update(cx, |_, window, cx| frame(window, cx))
+            .map_err(|error| format!("list-cap 首帧失败：{error}"))?;
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(100))
+            .await;
 
-    handle
-        .update(cx, |_, window, cx| assert_list_cap_layout(window, cx))
-        .expect("list-cap 布局断言失败");
+        handle
+            .update(cx, |_, window, cx| check_list_cap_layout(window, cx))
+            .map_err(|error| format!("list-cap 布局更新失败：{error}"))??;
 
-    handle
-        .update(cx, |_, window, cx| {
-            crate::harness::click(window, &id("next"), cx);
-        })
-        .expect("点击下一页失败");
-    handle
-        .update(cx, |_, window, cx| {
-            assert_pager_page(window, &view, cx, 2, 10, Some("list-cap-page2"));
-        })
-        .expect("下一页状态断言失败");
+        handle
+            .update(cx, |_, window, cx| {
+                crate::harness::click(window, &id("next"), cx);
+            })
+            .map_err(|error| format!("点击下一页失败：{error}"))?;
+        handle
+            .update(cx, |_, window, cx| {
+                check_pager_page(window, &view, cx, 2, 10, Some("list-cap-page2"))
+            })
+            .map_err(|error| format!("下一页状态更新失败：{error}"))??;
 
-    handle
-        .update(cx, |_, window, cx| {
-            crate::harness::click(window, &id("next"), cx);
-            frame(window, cx);
-            assert_eq!(
-                view.read(cx).last_offset,
-                10,
-                "末页下一页禁用，offset 不应再变化"
-            );
-            crate::harness::click(window, &id("prev"), cx);
-        })
-        .expect("末页禁用断言失败");
-    handle
-        .update(cx, |_, window, cx| {
-            assert_pager_page(window, &view, cx, 1, 0, None);
-        })
-        .expect("上一页状态断言失败");
+        handle
+            .update(cx, |_, window, cx| {
+                crate::harness::click(window, &id("next"), cx);
+                frame(window, cx);
+                let offset = view.read(cx).last_offset;
+                if offset != 10 {
+                    return Err(format!("末页下一页禁用，offset 不应再变化，实测 {offset}"));
+                }
+                crate::harness::click(window, &id("prev"), cx);
+                Ok(())
+            })
+            .map_err(|error| format!("末页禁用更新失败：{error}"))??;
+        handle
+            .update(cx, |_, window, cx| {
+                check_pager_page(window, &view, cx, 1, 0, None)
+            })
+            .map_err(|error| format!("上一页状态更新失败：{error}"))??;
+        Ok(())
+    }
+    .await;
 
-    handle
-        .update(cx, |_, window, _| window.remove_window())
-        .expect("关闭 list-cap 走查窗口失败");
+    let _ = handle.update(cx, |_, window, _| window.remove_window());
     cx.background_executor()
         .timer(std::time::Duration::from_millis(50))
         .await;
+    outcome
 }
 
 fn list_cap_scenario() -> Scenario {
-    let done = std::rc::Rc::new(std::cell::Cell::new(false));
+    let result: Rc<RefCell<Option<Result<(), String>>>> = Rc::default();
     let run_showcase = {
-        let done = std::rc::Rc::clone(&done);
+        let result = Rc::clone(&result);
         Step::Act {
             describe: "ListCap 走查：容器高度、分页在场/缺席、首末禁用与 offset 断言",
             action: Box::new(move |_, _, cx| {
-                let done = std::rc::Rc::clone(&done);
-                cx.spawn(async move |cx| {
-                    run_list_cap(cx).await;
-                    done.set(true);
-                })
-                .detach();
+                let result = Rc::clone(&result);
+                let task = cx.spawn(async move |cx| {
+                    let outcome = run_list_cap(cx).await;
+                    *result.borrow_mut() = Some(outcome);
+                });
+                track_bg_task(task);
             }),
         }
     };
-    let wait_done = settle_when("list-cap 断言收敛", move |_, _, _| done.get());
-    scenario("list-cap", vec![run_showcase, wait_done])
+    let wait_done = settle_when("list-cap 断言收敛", {
+        let result = Rc::clone(&result);
+        move |_, _, _| result.borrow().is_some()
+    });
+    let verify = Step::ExpectState(Box::new(move |_, _, _| match result.borrow_mut().take() {
+        Some(Ok(())) => {}
+        Some(Err(message)) => panic!("{message}"),
+        None => panic!("list-cap 后台任务未回传结果"),
+    }));
+    scenario("list-cap", vec![run_showcase, wait_done, verify])
 }
 
 pub(super) fn scenarios() -> Vec<Scenario> {
-    vec![
-        list_cap_scenario(),
-    ]
+    vec![list_cap_scenario()]
 }

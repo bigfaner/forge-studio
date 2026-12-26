@@ -1,0 +1,35 @@
+id: forge-walkthrough-no-bg-assert
+language: Rust
+severity: error
+files:
+  - "crates/forge-ui/tests/visual/**/*.rs"
+message: "走查场景自起后台任务（cx.spawn）内禁止 assert!/assert_eq!/assert_ne! 或 .expect(...)"
+note: |
+  后台任务里的 panic 会穿过窗口过程导致整套走查 abort。
+  修复：将断言与错误经 Result / 共享槽回传到主步骤线程（settle_when 收敛后的 ExpectState）断言，
+  并将后台任务登记到 harness::track_bg_task(...) 以便收尾等待退出。
+rule:
+  any:
+    - kind: macro_invocation
+      has:
+        field: macro
+        kind: identifier
+        regex: '^(?:assert|assert_eq|assert_ne)$'
+    - kind: call_expression
+      has:
+        field: function
+        kind: field_expression
+        has:
+          field: field
+          kind: field_identifier
+          regex: '^expect$'
+  inside:
+    stopBy: end
+    kind: call_expression
+    has:
+      field: function
+      kind: field_expression
+      has:
+        field: field
+        kind: field_identifier
+        regex: '^spawn$'

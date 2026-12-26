@@ -1428,10 +1428,6 @@ thread_local! {
     static BG_TASKS: std::cell::RefCell<Vec<gpui_kit::Task<()>>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-#[expect(
-    dead_code,
-    reason = "供场景自起后台任务登记并由 harness::run 收尾等待退出"
-)]
 pub(crate) fn track_bg_task(task: gpui_kit::Task<()>) {
     BG_TASKS.with(|slot| slot.borrow_mut().push(task));
 }

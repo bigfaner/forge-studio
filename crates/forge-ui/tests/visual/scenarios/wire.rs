@@ -1,4 +1,4 @@
-//! 连线画布走查（ui-usage §5 / spec G6）：四态取色、悬浮高亮、列窗口展开更多、
+//! 连线画布走查：四态取色、悬浮高亮、列窗口展开更多、
 //! scale 首帧窗口取证。画布经 WireCanvasState 直挂走查窗口，不进 Studio 页面。
 
 #[path = "../fixtures.rs"]
@@ -23,8 +23,9 @@ use gpui_kit::{
     SharedString, Size, Styled as _, Window, div, point, px, rgb,
 };
 
-use super::support::assert_same_row;
-use crate::harness::{Rgb, Step, expect_pixel, frame, output_dir, settle_when, snapshot};
+use crate::harness::{
+    Rgb, Step, expect_pixel, frame, output_dir, settle_when, snapshot, track_bg_task,
+};
 
 const WIRE_SIZE: Size<Pixels> = Size {
     width: px(1600.),
@@ -49,7 +50,11 @@ pub(super) struct WireHost {
 
 impl Render for WireHost {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().bg(rgb(0xf6_f7_f9)).p(px(24.)).child(self.canvas.clone())
+        div()
+            .size_full()
+            .bg(rgb(0xf6_f7_f9))
+            .p(px(24.))
+            .child(self.canvas.clone())
     }
 }
 
@@ -126,8 +131,10 @@ thread_local! {
     static TOOLTIP_FRAME_BASELINE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-fn frame_checksum(window: &mut Window) -> u64 {
-    let image = window.render_to_image().expect("取证渲染失败");
+fn frame_checksum(window: &mut Window) -> Result<u64, String> {
+    let image = window
+        .render_to_image()
+        .map_err(|error| format!("取证渲染失败：{error}"))?;
     let mut checksum = 0u64;
     let mut y = 0u32;
     while y < image.height() {
@@ -140,43 +147,54 @@ fn frame_checksum(window: &mut Window) -> u64 {
         }
         y += 7;
     }
-    checksum
+    Ok(checksum)
 }
 
-fn tooltip_window_reached(window: &mut Window) -> bool {
+fn tooltip_window_reached(window: &mut Window) -> Result<bool, String> {
     let Some(hover_at) = TOOLTIP_HOVER_AT.with(std::cell::Cell::get) else {
-        return false;
+        return Ok(false);
     };
-    hover_at.elapsed() >= std::time::Duration::from_millis(700)
-        && TOOLTIP_FRAME_BASELINE.with(std::cell::Cell::get) != frame_checksum(window)
+    if hover_at.elapsed() < std::time::Duration::from_millis(700) {
+        return Ok(false);
+    }
+    Ok(TOOLTIP_FRAME_BASELINE.with(std::cell::Cell::get) != frame_checksum(window)?)
 }
 
 pub(super) struct WireWindow {
     handle: gpui_kit::AnyWindowHandle,
 }
 
-pub(super) async fn open_wire_window(model: WireModel, cx: &mut AsyncApp) -> WireWindow {
+pub(super) async fn open_wire_window(
+    model: WireModel,
+    cx: &mut AsyncApp,
+) -> Result<WireWindow, String> {
     let slot: CanvasSlot = Rc::new(RefCell::new(None));
     let captured = Rc::clone(&slot);
     let opening = cx.update(|cx| {
-        gpui_kit::open_window(forge_ui::studio_window_options(WIRE_SIZE), cx, move |window, cx| {
-            let canvas = cx.new(|cx| WireCanvasState::new(model, cx));
-            *captured.borrow_mut() = Some(canvas.clone());
-            let host = cx.new(|_| WireHost { canvas });
-            cx.new(|cx| Root::new(host, window, cx))
-        })
+        gpui_kit::open_window(
+            forge_ui::studio_window_options(WIRE_SIZE),
+            cx,
+            move |window, cx| {
+                let canvas = cx.new(|cx| WireCanvasState::new(model, cx));
+                *captured.borrow_mut() = Some(canvas.clone());
+                let host = cx.new(|_| WireHost { canvas });
+                cx.new(|cx| Root::new(host, window, cx))
+            },
+        )
     });
-    let (handle, _) = opening.await.expect("连线画布走查窗口未打开");
+    let (handle, _) = opening
+        .await
+        .map_err(|error| format!("连线画布走查窗口未打开：{error}"))?;
     handle
         .update(cx, |_, window, cx| frame(window, cx))
-        .expect("连线画布首帧失败");
-    WireWindow { handle }
+        .map_err(|error| format!("连线画布首帧失败：{error}"))?;
+    Ok(WireWindow { handle })
 }
 
 impl WireWindow {
     /// 指针停靠到窗口角：跨场景复用同一物理光标，上一场景遗留的悬浮位置
     /// 会让新窗口的卡片直接进入高亮态，取证前先移出画布。
-    pub(super) fn park_pointer(&self, cx: &mut AsyncApp) {
+    pub(super) fn park_pointer(&self, cx: &mut AsyncApp) -> Result<(), String> {
         self.handle
             .update(cx, |_, window, cx| {
                 window.dispatch_event(
@@ -190,13 +208,17 @@ impl WireWindow {
                 );
                 frame(window, cx);
             })
-            .expect("停靠指针失败");
+            .map_err(|error| format!("停靠指针失败：{error}"))
     }
 
-    pub(super) fn hover_card(&self, id: u64, cx: &mut AsyncApp) {
+    pub(super) fn hover_card(&self, id: u64, cx: &mut AsyncApp) -> Result<(), String> {
         self.handle
             .update(cx, |_, window, cx| {
-                let position = window.find(card_id(id)).bounds().center();
+                let position = window
+                    .try_find(card_id(id))
+                    .ok_or_else(|| format!("悬浮目标节点 node-{id} 不在元素树中"))?
+                    .bounds()
+                    .center();
                 window.dispatch_event(
                     MouseMoveEvent {
                         position,
@@ -207,11 +229,12 @@ impl WireWindow {
                     cx,
                 );
                 frame(window, cx);
+                Ok(())
             })
-            .expect("悬浮节点卡失败");
+            .map_err(|error| format!("悬浮节点卡失败：{error}"))?
     }
 
-    pub(super) fn render_count(&self, cx: &mut AsyncApp) -> usize {
+    pub(super) fn render_count(&self, cx: &mut AsyncApp) -> Result<usize, String> {
         self.handle
             .update(cx, |_, window, _| {
                 window
@@ -229,15 +252,22 @@ impl WireWindow {
                     })
                     .count()
             })
-            .expect("统计渲染节点数失败")
+            .map_err(|error| format!("统计渲染节点数失败：{error}"))
     }
 
-    pub(super) fn probe(&self, cx: &mut AsyncApp, id: u64, dx: Pixels, dy: Pixels, expected: Rgb) {
+    pub(super) fn probe(
+        &self,
+        cx: &mut AsyncApp,
+        id: u64,
+        dx: Pixels,
+        dy: Pixels,
+        expected: Rgb,
+    ) -> Result<(), String> {
         self.handle
             .update(cx, |_, window, cx| {
                 let bounds = window
                     .try_find(card_id(id))
-                    .unwrap_or_else(|| panic!("取色探针元素 node-{id} 不在元素树中"))
+                    .ok_or_else(|| format!("取色探针元素 node-{id} 不在元素树中"))?
                     .bounds();
                 expect_pixel(
                     window,
@@ -245,24 +275,30 @@ impl WireWindow {
                     point(bounds.left() + dx, bounds.top() + dy),
                     expected,
                 );
+                Ok(())
             })
-            .expect("取色探针失败");
+            .map_err(|error| format!("取色探针失败：{error}"))?
     }
 
-    pub(super) fn snap(&self, cx: &mut AsyncApp, scenario: &'static str, name: &'static str) {
+    pub(super) fn snap(
+        &self,
+        cx: &mut AsyncApp,
+        scenario: &'static str,
+        name: &'static str,
+    ) -> Result<(), String> {
         self.handle
             .update(cx, |_, window, cx| {
                 snapshot(window, cx, &output_dir(), scenario, name);
             })
-            .expect("连线画布截图失败");
+            .map_err(|error| format!("连线画布截图失败：{error}"))
     }
 
-    pub(super) fn click_more(&self, cx: &mut AsyncApp) {
+    pub(super) fn click_more(&self, cx: &mut AsyncApp) -> Result<(), String> {
         self.handle
             .update(cx, |_, window, cx| {
                 let position = window
                     .try_find(ElementId::from("wire-more"))
-                    .expect("展开更多按钮不在元素树中")
+                    .ok_or_else(|| "展开更多按钮不在元素树中".to_owned())?
                     .bounds()
                     .center();
                 window.dispatch_event(
@@ -296,115 +332,130 @@ impl WireWindow {
                     cx,
                 );
                 frame(window, cx);
+                Ok(())
             })
-            .expect("点击展开更多失败");
+            .map_err(|error| format!("点击展开更多失败：{error}"))?
     }
 
-    pub(super) fn render_elapsed(&self, cx: &mut AsyncApp) -> std::time::Duration {
+    pub(super) fn render_elapsed(&self, cx: &mut AsyncApp) -> Result<std::time::Duration, String> {
         self.handle
             .update(cx, |_, window, _| {
                 let started = Instant::now();
-                let _ = window.render_to_image().expect("连线画布渲染帧失败");
-                started.elapsed()
+                let _ = window
+                    .render_to_image()
+                    .map_err(|error| format!("连线画布渲染帧失败：{error}"))?;
+                Ok::<_, String>(started.elapsed())
             })
-            .expect("测量连线画布帧耗时失败")
+            .map_err(|error| format!("测量连线画布帧耗时失败：{error}"))?
     }
 
-    pub(super) fn close(self, cx: &mut AsyncApp) {
+    pub(super) fn close(self, cx: &mut AsyncApp) -> Result<(), String> {
         self.handle
             .update(cx, |_, window, _| window.remove_window())
-            .expect("关闭连线画布走查窗口失败");
+            .map_err(|error| format!("关闭连线画布走查窗口失败：{error}"))
     }
 }
 
+async fn run_wire_canvas(cx: &mut AsyncApp) -> Result<(), String> {
+    let default_window = open_wire_window(showcase_model(), cx).await?;
+    default_window.park_pointer(cx)?;
+    default_window.probe(cx, 4, px(6.), px(6.), CARD_SURFACE)?;
+    default_window.probe(cx, 4, px(0.), px(29.), CARD_BORDER)?;
+    default_window.snap(cx, "wire-canvas", "wire-canvas-default")?;
+    default_window.close(cx)?;
+
+    let hl_window = open_wire_window(anchor_model(None, true), cx).await?;
+    hl_window.hover_card(1, cx)?;
+    hl_window.probe(cx, 3, px(6.), px(6.), HL_BG)?;
+    hl_window.probe(cx, 3, px(0.), px(29.), HL_BORDER)?;
+    hl_window.probe(cx, 6, px(6.), px(6.), DIM_BLEND_BG)?;
+    hl_window.snap(cx, "wire-canvas", "wire-canvas-hl")?;
+    hl_window.close(cx)?;
+
+    for (name, status, bg, border) in [
+        (
+            "wire-canvas-hl-pass",
+            EdgeStatus::Completed,
+            HL_PASS_BG,
+            HL_PASS_BORDER,
+        ),
+        (
+            "wire-canvas-hl-wait",
+            EdgeStatus::Other,
+            HL_WAIT_BG,
+            HL_WAIT_BORDER,
+        ),
+        (
+            "wire-canvas-hl-block",
+            EdgeStatus::Blocked,
+            HL_BLOCK_BG,
+            HL_BLOCK_BORDER,
+        ),
+    ] {
+        let window = open_wire_window(anchor_model(Some(status), false), cx).await?;
+        window.hover_card(1, cx)?;
+        window.probe(cx, 2, px(6.), px(6.), bg)?;
+        window.probe(cx, 2, px(0.), px(29.), border)?;
+        window.snap(cx, "wire-canvas", name)?;
+        window.close(cx)?;
+    }
+
+    let hover_window = open_wire_window(showcase_model(), cx).await?;
+    hover_window.hover_card(4, cx)?;
+    hover_window.probe(cx, 4, px(6.), px(6.), HL_BG)?;
+    hover_window.probe(cx, 1, px(6.), px(6.), HL_PASS_BG)?;
+    hover_window.probe(cx, 2, px(6.), px(6.), HL_WAIT_BG)?;
+    hover_window.probe(cx, 3, px(6.), px(6.), HL_BLOCK_BG)?;
+    hover_window.probe(cx, 6, px(6.), px(6.), DIM_BLEND_BG)?;
+    hover_window.snap(cx, "wire-canvas", "wire-canvas-hover")?;
+    hover_window.close(cx)?;
+
+    let expand_window = open_wire_window(window_model(45), cx).await?;
+    let first_frame = expand_window.render_count(cx)?;
+    crate::harness::probe_eq!(
+        first_frame,
+        NODE_BATCH,
+        "首帧渲染节点数应为列窗口上限 20，实际 {first_frame}"
+    );
+    expand_window.snap(cx, "wire-canvas", "wire-canvas-window")?;
+    expand_window.click_more(cx)?;
+    crate::harness::probe_eq!(expand_window.render_count(cx)?, 40, "展开更多第一批放量 20");
+    expand_window.click_more(cx)?;
+    let expanded = expand_window.render_count(cx)?;
+    crate::harness::probe_eq!(expanded, 45, "第二批放量后渲染全量 45 个节点");
+    expand_window.snap(cx, "wire-canvas", "wire-canvas-window-expanded")?;
+    expand_window.close(cx)
+}
+
 fn wire_canvas_scenario() -> crate::harness::Scenario {
-    let done = Rc::new(RefCell::new(false));
+    let result: Rc<RefCell<Option<Result<(), String>>>> = Rc::default();
     let run_shots = {
-        let done = Rc::clone(&done);
+        let result = Rc::clone(&result);
         Step::Act {
             describe: "连线画布四态开窗：悬浮驱动 + 取色探针 + 截图",
             action: Box::new(move |_, _, cx| {
-                let done = Rc::clone(&done);
-                cx.spawn(async move |cx| {
-                    let default_window = open_wire_window(showcase_model(), cx).await;
-                    default_window.park_pointer(cx);
-                    default_window.probe(cx, 4, px(6.), px(6.), CARD_SURFACE);
-                    default_window.probe(cx, 4, px(0.), px(29.), CARD_BORDER);
-                    default_window.snap(cx, "wire-canvas", "wire-canvas-default");
-                    default_window.close(cx);
-
-                    let hl_window = open_wire_window(anchor_model(None, true), cx).await;
-                    hl_window.hover_card(1, cx);
-                    hl_window.probe(cx, 3, px(6.), px(6.), HL_BG);
-                    hl_window.probe(cx, 3, px(0.), px(29.), HL_BORDER);
-                    hl_window.probe(cx, 6, px(6.), px(6.), DIM_BLEND_BG);
-                    hl_window.snap(cx, "wire-canvas", "wire-canvas-hl");
-                    hl_window.close(cx);
-
-                    for (name, status, bg, border) in [
-                        (
-                            "wire-canvas-hl-pass",
-                            EdgeStatus::Completed,
-                            HL_PASS_BG,
-                            HL_PASS_BORDER,
-                        ),
-                        (
-                            "wire-canvas-hl-wait",
-                            EdgeStatus::Other,
-                            HL_WAIT_BG,
-                            HL_WAIT_BORDER,
-                        ),
-                        (
-                            "wire-canvas-hl-block",
-                            EdgeStatus::Blocked,
-                            HL_BLOCK_BG,
-                            HL_BLOCK_BORDER,
-                        ),
-                    ] {
-                        let window = open_wire_window(anchor_model(Some(status), false), cx).await;
-                        window.hover_card(1, cx);
-                        window.probe(cx, 2, px(6.), px(6.), bg);
-                        window.probe(cx, 2, px(0.), px(29.), border);
-                        window.snap(cx, "wire-canvas", name);
-                        window.close(cx);
-                    }
-
-                    let hover_window = open_wire_window(showcase_model(), cx).await;
-                    hover_window.hover_card(4, cx);
-                    hover_window.probe(cx, 4, px(6.), px(6.), HL_BG);
-                    hover_window.probe(cx, 1, px(6.), px(6.), HL_PASS_BG);
-                    hover_window.probe(cx, 2, px(6.), px(6.), HL_WAIT_BG);
-                    hover_window.probe(cx, 3, px(6.), px(6.), HL_BLOCK_BG);
-                    hover_window.probe(cx, 6, px(6.), px(6.), DIM_BLEND_BG);
-                    hover_window.snap(cx, "wire-canvas", "wire-canvas-hover");
-                    hover_window.close(cx);
-
-                    let expand_window = open_wire_window(window_model(45), cx).await;
-                    let first_frame = expand_window.render_count(cx);
-                    crate::harness::probe_eq!(
-                        first_frame, NODE_BATCH,
-                        "首帧渲染节点数应为列窗口上限 20，实际 {first_frame}"
-                    );
-                    expand_window.snap(cx, "wire-canvas", "wire-canvas-window");
-                    expand_window.click_more(cx);
-                    crate::harness::probe_eq!(expand_window.render_count(cx), 40, "展开更多第一批放量 20");
-                    expand_window.click_more(cx);
-                    let expanded = expand_window.render_count(cx);
-                    crate::harness::probe_eq!(expanded, 45, "第二批放量后渲染全量 45 个节点");
-                    expand_window.snap(cx, "wire-canvas", "wire-canvas-window-expanded");
-                    expand_window.close(cx);
-
-                    *done.borrow_mut() = true;
-                })
-                .detach();
+                let result = Rc::clone(&result);
+                let task = cx.spawn(async move |cx| {
+                    let outcome = run_wire_canvas(cx).await;
+                    *result.borrow_mut() = Some(outcome);
+                });
+                track_bg_task(task);
             }),
         }
     };
-    let wait_done = settle_when("连线画布全部取证收敛", move |_, _, _| *done.borrow());
+    let wait_done = settle_when("连线画布全部取证收敛", {
+        let result = Rc::clone(&result);
+        move |_, _, _| result.borrow().is_some()
+    });
+    let verify = Step::ExpectState(Box::new(move |_, _, _| match result.borrow_mut().take() {
+        Some(Ok(())) => {}
+        Some(Err(message)) => panic!("{message}"),
+        None => panic!("wire-canvas 后台任务未回传结果"),
+    }));
     crate::harness::Scenario {
         name: "wire-canvas",
         size: WIRE_SIZE,
-        steps: vec![run_shots, wait_done],
+        steps: vec![run_shots, wait_done, verify],
         ignored: false,
     }
 }
@@ -461,69 +512,86 @@ pub(super) fn scale_wire_model(cards: &[TaskCard]) -> WireModel {
 }
 
 fn wire_scale_scenario() -> crate::harness::Scenario {
-    let done = Rc::new(RefCell::new(false));
+    let result: Rc<RefCell<Option<Result<(), String>>>> = Rc::default();
     let run_scale = {
-        let done = Rc::clone(&done);
+        let result = Rc::clone(&result);
         Step::Act {
-            describe: "8.2 造数器出规模画布：首帧节点数 ≤ 20 与首帧时长取证",
+            describe: "规模造数器出规模画布：首帧节点数 ≤ 20 与首帧时长取证",
             action: Box::new(move |_, _, cx| {
-                let done = Rc::clone(&done);
-                cx.spawn(async move |cx| {
-                    let started = Instant::now();
-                    let env = fixtures::FixtureEnv::create();
-                    let build = fixtures::scale::fx_scale_real(&env);
-                    let cards = tasks_of(&env, "scale-tasks-0");
-                    crate::harness::probe!(
-                        cards.len() > NODE_BATCH,
-                        "scale 容器任务数应超出列窗口上限：{} ≤ {NODE_BATCH}",
-                        cards.len()
-                    );
-                    let fixture_elapsed = started.elapsed();
+                let result = Rc::clone(&result);
+                let task = cx.spawn(async move |cx| {
+                    let outcome: Result<(), String> = async {
+                        let started = Instant::now();
+                        let env = fixtures::FixtureEnv::create();
+                        let build = fixtures::scale::fx_scale_real(&env);
+                        let cards = tasks_of(&env, "scale-tasks-0");
+                        if cards.len() <= NODE_BATCH {
+                            return Err(format!(
+                                "scale 容器任务数应超出列窗口上限：{} ≤ {NODE_BATCH}",
+                                cards.len()
+                            ));
+                        }
+                        let fixture_elapsed = started.elapsed();
 
-                    let model = scale_wire_model(&cards);
-                    let frame_started = Instant::now();
-                    let window = open_wire_window(model, cx).await;
-                    let first_frame = window.render_count(cx);
-                    let first_frame_elapsed = frame_started.elapsed();
-                    crate::harness::probe!(
-                        first_frame <= NODE_BATCH,
-                        "首帧渲染节点数应 ≤ 列窗口上限：{first_frame} > {NODE_BATCH}"
-                    );
-                    window.snap(cx, "wire-scale", "wire-scale-first-frame");
-                    let mut clicks = 0;
-                    while window.render_count(cx) < cards.len() && clicks < 5 {
-                        window.click_more(cx);
-                        clicks += 1;
+                        let model = scale_wire_model(&cards);
+                        let frame_started = Instant::now();
+                        let window = open_wire_window(model, cx).await?;
+                        let first_frame = window.render_count(cx)?;
+                        let first_frame_elapsed = frame_started.elapsed();
+                        if first_frame > NODE_BATCH {
+                            let _ = window.close(cx);
+                            return Err(format!(
+                                "首帧渲染节点数应 ≤ 列窗口上限：{first_frame} > {NODE_BATCH}"
+                            ));
+                        }
+                        window.snap(cx, "wire-scale", "wire-scale-first-frame")?;
+                        let mut clicks = 0;
+                        while window.render_count(cx)? < cards.len() && clicks < 5 {
+                            window.click_more(cx)?;
+                            clicks += 1;
+                        }
+                        let total = window.render_count(cx)?;
+                        if total != cards.len() {
+                            let _ = window.close(cx);
+                            return Err(format!(
+                                "逐批展开后渲染节点数 = 容器任务数：{total} != {}（{clicks} 次展开）",
+                                cards.len()
+                            ));
+                        }
+                        window.close(cx)?;
+
+                        println!(
+                            "wire-scale 取证：造数 {:?}（specs {:?} / tasks {:?} / bugs {:?}）；\
+                             首帧 {first_frame} 节点（上限 {NODE_BATCH}）首帧时长 {:?}；容器任务 {total}",
+                            build.elapsed,
+                            build.specs_elapsed,
+                            build.tasks_elapsed,
+                            build.bugs_elapsed,
+                            first_frame_elapsed,
+                        );
+                        let _ = fixture_elapsed;
+                        Ok(())
                     }
-                    let total = window.render_count(cx);
-                    crate::harness::probe_eq!(
-                        total,
-                        cards.len(),
-                        "逐批展开后渲染节点数 = 容器任务数：{total}（{clicks} 次展开）"
-                    );
-                    window.close(cx);
-
-                    println!(
-                        "wire-scale 取证：造数 {:?}（specs {:?} / tasks {:?} / bugs {:?}）；\
-                         首帧 {first_frame} 节点（上限 {NODE_BATCH}）首帧时长 {:?}；容器任务 {total}",
-                        build.elapsed,
-                        build.specs_elapsed,
-                        build.tasks_elapsed,
-                        build.bugs_elapsed,
-                        first_frame_elapsed,
-                    );
-                    let _ = fixture_elapsed;
-                    *done.borrow_mut() = true;
-                })
-                .detach();
+                    .await;
+                    *result.borrow_mut() = Some(outcome);
+                });
+                track_bg_task(task);
             }),
         }
     };
-    let wait_done = settle_when("wire-scale 取证收敛", move |_, _, _| *done.borrow());
+    let wait_done = settle_when("wire-scale 取证收敛", {
+        let result = Rc::clone(&result);
+        move |_, _, _| result.borrow().is_some()
+    });
+    let verify = Step::ExpectState(Box::new(move |_, _, _| match result.borrow_mut().take() {
+        Some(Ok(())) => {}
+        Some(Err(message)) => panic!("{message}"),
+        None => panic!("wire-scale 后台任务未回传结果"),
+    }));
     crate::harness::Scenario {
         name: "wire-scale",
         size: WIRE_SIZE,
-        steps: vec![run_scale, wait_done],
+        steps: vec![run_scale, wait_done, verify],
         ignored: true,
     }
 }
@@ -555,113 +623,151 @@ fn card_layout_model() -> WireModel {
     }
 }
 
-fn assert_wire_card_two_row_layout(window: &mut Window) {
+fn same_row(
+    a: gpui_kit::Bounds<Pixels>,
+    b: gpui_kit::Bounds<Pixels>,
+    what: &str,
+) -> Result<(), String> {
+    let dy = (a.center().y - b.center().y).abs();
+    if dy > px(4.) {
+        return Err(format!("{what} 应在同一行（中心 Y 差 {dy:?}）"));
+    }
+    Ok(())
+}
+
+fn check_wire_card_two_row_layout(window: &mut Window) -> Result<(), String> {
     let eid = |key: &str| ElementId::from(SharedString::from(key.to_owned()));
-    // 任务卡首行 标题 … 状态胶囊（胶囊右贴行尾）。
-    let title = window.find(eid("node-task-1-title")).bounds();
-    let pill = window
-        .try_find(eid("tag-已完成"))
-        .map(|element| element.bounds())
-        .expect("任务卡状态胶囊应在场");
-    assert_same_row(title, pill, "任务卡标题与状态胶囊");
-    assert!(
-        pill.origin.x >= title.origin.x,
-        "状态胶囊应在标题右方"
-    );
-    // 次行 local_id + 可读元信息，在标题行之下。
-    let lid = window.find(eid("node-task-1-lid")).bounds();
-    let meta = window.find(eid("node-task-1-meta")).bounds();
-    assert_same_row(lid, meta, "任务卡 local_id 与元信息");
-    assert!(
-        lid.origin.y >= title.origin.y + title.size.height,
-        "次行应在标题行之下"
-    );
-    // DAG 卡同版式：标题行 + 次行。
-    let dag_title = window.find(eid("node-2-title")).bounds();
-    let dag_lid = window.find(eid("node-2-lid")).bounds();
-    assert!(
-        dag_lid.origin.y >= dag_title.origin.y + dag_title.size.height,
-        "DAG 卡次行应在标题行之下"
-    );
-    // AC 卡：无证据行元素；正文两行省略（高度 ≤ 两行）。
-    assert!(
-        window.try_find(eid("node-ac-3-ev")).is_none(),
-        "AC 卡不应再渲染证据行（无「暂无证据」）"
-    );
-    let text = window.find(eid("node-ac-3-text")).bounds();
-    crate::harness::probe!(
-        text.size.height <= px(40.),
-        "AC 卡正文应两行省略（高度 ≤ 两行），实测 {:?}",
-        text.size
-    );
+    let find_bounds = |key: &str| {
+        window
+            .try_find(eid(key))
+            .map(|element| element.bounds())
+            .ok_or_else(|| format!("{key} 不在元素树中"))
+    };
+    let title = find_bounds("node-task-1-title")?;
+    let pill = find_bounds("tag-已完成")?;
+    same_row(title, pill, "任务卡标题与状态胶囊")?;
+    if pill.origin.x < title.origin.x {
+        return Err("状态胶囊应在标题右方".to_owned());
+    }
+    let lid = find_bounds("node-task-1-lid")?;
+    let meta = find_bounds("node-task-1-meta")?;
+    same_row(lid, meta, "任务卡 local_id 与元信息")?;
+    if lid.origin.y < title.origin.y + title.size.height {
+        return Err("次行应在标题行之下".to_owned());
+    }
+    let dag_title = find_bounds("node-2-title")?;
+    let dag_lid = find_bounds("node-2-lid")?;
+    if dag_lid.origin.y < dag_title.origin.y + dag_title.size.height {
+        return Err("DAG 卡次行应在标题行之下".to_owned());
+    }
+    if window.try_find(eid("node-ac-3-ev")).is_some() {
+        return Err("AC 卡不应再渲染证据行（无「暂无证据」）".to_owned());
+    }
+    let text = find_bounds("node-ac-3-text")?;
+    if text.size.height > px(40.) {
+        return Err(format!(
+            "AC 卡正文应两行省略（高度 ≤ 两行），实测 {:?}",
+            text.size
+        ));
+    }
+    Ok(())
 }
 
 fn wire_card_layout_scenario() -> crate::harness::Scenario {
-    let done = Rc::new(RefCell::new(false));
+    let result: Rc<RefCell<Option<Result<(), String>>>> = Rc::default();
     let run_layout = {
-        let done = Rc::clone(&done);
+        let result = Rc::clone(&result);
         Step::Act {
             describe: "节点卡版式：任务卡首行标题…胶囊、次行可读信息；AC 卡两行省略无证据行",
             action: Box::new(move |_, _, cx| {
-                let done = Rc::clone(&done);
-                cx.spawn(async move |cx| {
-                    let window = open_wire_window(card_layout_model(), cx).await;
-                    window.park_pointer(cx);
-                    window
-                        .handle
-                        .update(cx, |_, window, _| assert_wire_card_two_row_layout(window))
-                        .expect("节点卡版式断言失败");
-                    window
-                        .snap(cx, "wire-card-layout", "wire-card-layout-two-row");
-                    // AC 卡悬停全文 tooltip 取证（AC-5）：正文两行省略，悬停出 tooltip 全文。
-                    window
-                        .handle
-                        .update(cx, |_, window, cx| {
-                            TOOLTIP_FRAME_BASELINE.with(|cell| cell.set(frame_checksum(window)));
-                            let position =
-                                window.find(ElementId::from("node-ac-3-text")).bounds().center();
-                            TOOLTIP_HOVER_AT
-                                .with(|cell| cell.set(Some(Instant::now())));
-                            window.dispatch_event(
-                                MouseMoveEvent {
-                                    position,
-                                    modifiers: gpui_kit::Modifiers::default(),
-                                    pressed_button: None,
-                                }
-                                .to_platform_input(),
-                                cx,
-                            );
-                            frame(window, cx);
-                        })
-                        .expect("悬浮 AC 卡正文失败");
-                    loop {
-                        let reached = window
+                let result = Rc::clone(&result);
+                let task = cx.spawn(async move |cx| {
+                    let outcome: Result<(), String> = async {
+                        let window = open_wire_window(card_layout_model(), cx).await?;
+                        let check_result = window
+                            .park_pointer(cx)
+                            .and_then(|()| {
+                                window
+                                    .handle
+                                    .update(cx, |_, window, _| {
+                                        check_wire_card_two_row_layout(window)
+                                    })
+                                    .map_err(|error| format!("节点卡版式更新失败：{error}"))?
+                            })
+                            .and_then(|()| {
+                                window.snap(cx, "wire-card-layout", "wire-card-layout-two-row")
+                            });
+                        if let Err(error) = check_result {
+                            let _ = window.close(cx);
+                            return Err(error);
+                        }
+                        // AC 卡正文两行省略，悬停出 tooltip 全文。
+                        let hover_result = window
                             .handle
                             .update(cx, |_, window, cx| {
+                                TOOLTIP_FRAME_BASELINE
+                                    .with(|cell| cell.set(frame_checksum(window).unwrap_or(0)));
+                                let position = window
+                                    .try_find(ElementId::from("node-ac-3-text"))
+                                    .ok_or_else(|| "node-ac-3-text 不在元素树中".to_owned())?
+                                    .bounds()
+                                    .center();
+                                TOOLTIP_HOVER_AT.with(|cell| cell.set(Some(Instant::now())));
+                                window.dispatch_event(
+                                    MouseMoveEvent {
+                                        position,
+                                        modifiers: gpui_kit::Modifiers::default(),
+                                        pressed_button: None,
+                                    }
+                                    .to_platform_input(),
+                                    cx,
+                                );
                                 frame(window, cx);
-                                tooltip_window_reached(window)
+                                Ok(())
                             })
-                            .expect("tooltip 采样失败");
-                        if reached {
-                            break;
+                            .map_err(|error| format!("悬浮 AC 卡正文失败：{error}"))?;
+                        if let Err(error) = hover_result {
+                            let _ = window.close(cx);
+                            return Err(error);
                         }
-                        cx.background_executor()
-                            .timer(std::time::Duration::from_millis(50))
-                            .await;
+                        loop {
+                            let reached = window
+                                .handle
+                                .update(cx, |_, window, cx| {
+                                    frame(window, cx);
+                                    tooltip_window_reached(window)
+                                })
+                                .map_err(|error| format!("tooltip 采样更新失败：{error}"))??;
+                            if reached {
+                                break;
+                            }
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(50))
+                                .await;
+                        }
+                        window.snap(cx, "wire-card-layout", "wire-card-layout-ac-tooltip")?;
+                        window.close(cx)
                     }
-                    window.snap(cx, "wire-card-layout", "wire-card-layout-ac-tooltip");
-                    window.close(cx);
-                    *done.borrow_mut() = true;
-                })
-                .detach();
+                    .await;
+                    *result.borrow_mut() = Some(outcome);
+                });
+                track_bg_task(task);
             }),
         }
     };
-    let wait_done = settle_when("节点卡版式取证收敛", move |_, _, _| *done.borrow());
+    let wait_done = settle_when("节点卡版式取证收敛", {
+        let result = Rc::clone(&result);
+        move |_, _, _| result.borrow().is_some()
+    });
+    let verify = Step::ExpectState(Box::new(move |_, _, _| match result.borrow_mut().take() {
+        Some(Ok(())) => {}
+        Some(Err(message)) => panic!("{message}"),
+        None => panic!("wire-card-layout 后台任务未回传结果"),
+    }));
     crate::harness::Scenario {
         name: "wire-card-layout",
         size: WIRE_SIZE,
-        steps: vec![run_layout, wait_done],
+        steps: vec![run_layout, wait_done, verify],
         ignored: false,
     }
 }

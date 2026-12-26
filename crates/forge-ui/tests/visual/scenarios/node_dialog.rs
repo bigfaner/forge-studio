@@ -1,22 +1,20 @@
-//! 节点详情弹窗两型（ui-usage §3.4）与修订记录卡（§3.3）走查；
-//! 里程碑摘要弹窗（ui-usage §5，标识 M{seq} / brief / 模块 AC / 承接产品 AC /
+//! 节点详情弹窗两型与修订记录卡走查；
+//! 里程碑摘要弹窗（标识 M{seq} / brief / 模块 AC / 承接产品 AC /
 //! 挂接 Spec 直挂并集与空态入口）经透视页真实夹具驱动。
 
 use super::support::{
-    assert_no_uuid, assert_right_of, assert_same_row, click, find_last, scenario, scenario_at,
-    WALKTHROUGH_SIZE,
+    WALKTHROUGH_SIZE, assert_no_uuid, assert_right_of, assert_same_row, click, find_last, scenario,
+    scenario_at,
 };
 
 use super::xray::{
-    RM_B_SLUG, XRAY_SIZE, anchor, click_card_head, full_text, open_xray,
-    select_roadmap_steps, settle_dialog, settle_dialog_closed,
+    RM_B_SLUG, XRAY_SIZE, anchor, click_card_head, full_text, open_xray, select_roadmap_steps,
+    settle_dialog, settle_dialog_closed,
 };
 use forge_ui::pages::NavTarget;
 use gpui_kit::AppContext as _;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{
-    App, Context, ElementId, IntoElement, Render, Size, Window, px,
-};
+use gpui_kit::{App, Context, ElementId, IntoElement, Render, Size, Window, px};
 
 use forge_ui::common::dialogs::{
     DIALOG_HEAD_GAP, DetailAction, DetailDialogData, DetailDialogKind, DetailRow, detail_dialog,
@@ -26,7 +24,7 @@ use forge_ui::common::widgets::{
 };
 use gpui_kit::component::WindowExt as _;
 
-use crate::harness::{Scenario, Step, id, settle_when};
+use crate::harness::{Scenario, Step, id, settle_when, track_bg_task};
 
 type ActionCell = std::rc::Rc<std::cell::Cell<bool>>;
 
@@ -62,7 +60,10 @@ fn settle_body_stable(describe: &'static str) -> Step {
     })
 }
 
-#[expect(clippy::too_many_lines, reason = "三型弹窗编排：布局断言与动作链在同一场景")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "三型弹窗编排：布局断言与动作链在同一场景"
+)]
 fn detail_dialog_scenario() -> Scenario {
     let long_text = "长摘要文本验证值不折行——这一段足够长以超过弹窗键值行的可用宽度，\
         如果值折行则行高翻倍、断言立即失败，覆盖 stacked 型值不折行的验收口径。";
@@ -88,8 +89,7 @@ fn detail_dialog_scenario() -> Scenario {
     let expect_layout = |describe: &'static str, stacked: bool, width_range: (f32, f32)| -> Step {
         Step::ExpectState(Box::new(move |_: &forge_ui::Studio, window, cx| {
             let _ = cx;
-            let surface = find_last(window, "surface")
-                .expect("弹窗 surface 应在场且可见");
+            let surface = find_last(window, "surface").expect("弹窗 surface 应在场且可见");
             assert!(
                 surface.size.width.as_f32() >= width_range.0
                     && surface.size.width.as_f32() <= width_range.1,
@@ -111,8 +111,8 @@ fn detail_dialog_scenario() -> Scenario {
                     "{describe}：stacked 应为单列，键 0 与键 1 不同行"
                 );
                 for ix in [0, 5] {
-                    let value = find_last(window, &format!("detail-value-{ix}"))
-                        .expect("值元素应在场");
+                    let value =
+                        find_last(window, &format!("detail-value-{ix}")).expect("值元素应在场");
                     assert!(
                         value.size.height <= px(24.),
                         "{describe}：值 {ix} 不折行应单行，高度 {value:?}"
@@ -143,7 +143,10 @@ fn detail_dialog_scenario() -> Scenario {
                 badge: None,
                 desc: Some("stacked 型详情 + 进入动作".into()),
                 kind: DetailDialogKind::Stacked,
-                rows: vec![pill("待评审", PillVariant::Amber), DetailRow::text("类型", "Spec")],
+                rows: vec![
+                    pill("待评审", PillVariant::Amber),
+                    DetailRow::text("类型", "Spec"),
+                ],
                 markdown: None,
                 action: Some(DetailAction {
                     id: "detail-action",
@@ -184,8 +187,6 @@ fn detail_dialog_scenario() -> Scenario {
             settle_body_stable("stacked 弹窗入场收敛"),
             expect_layout("stacked", true, (685., 695.)),
             Step::ExpectState(Box::new(|_: &forge_ui::Studio, window, _: &App| {
-                // ui-usage §5：状态 chip 与标题同行且在其右方，
-                // 与右上角关闭 × 间距 ≥ DIALOG_HEAD_GAP。
                 let title = find_last(window, "detail-title").expect("标题元素应在场");
                 let chip = find_last(window, "detail-status").expect("状态 chip 应在场");
                 let close = find_last(window, "close").expect("关闭 × 应在场");
@@ -222,8 +223,8 @@ fn detail_dialog_scenario() -> Scenario {
             settle_detail("动作弹窗入场就绪"),
             settle_body_stable("动作弹窗入场收敛"),
             Step::ExpectState(Box::new(|_: &forge_ui::Studio, window, _: &App| {
-                let action = find_last(window, "detail-action")
-                    .expect("footer 应有「进入…」动作按钮");
+                let action =
+                    find_last(window, "detail-action").expect("footer 应有「进入…」动作按钮");
                 assert!(action.size.height > px(0.), "进入动作按钮应可见");
                 assert!(
                     window.try_find(ElementId::from("detail-cancel")).is_none(),
@@ -231,12 +232,11 @@ fn detail_dialog_scenario() -> Scenario {
                 );
             })),
             click("点击「进入 Spec 详情」", id("detail-action")),
-            Step::ExpectState(Box::new(move |_: &forge_ui::Studio, _: &Window, _: &App| {
-                assert!(
-                    entered.get(),
-                    "点击进入动作应触发 on_click 回调"
-                );
-            })),
+            Step::ExpectState(Box::new(
+                move |_: &forge_ui::Studio, _: &Window, _: &App| {
+                    assert!(entered.get(), "点击进入动作应触发 on_click 回调");
+                },
+            )),
             Step::Snapshot("node-action"),
         ],
     )
@@ -304,86 +304,89 @@ impl Render for HistoryShowcase {
 }
 
 fn history_card_scenario() -> Scenario {
-    let done = std::rc::Rc::new(std::cell::Cell::new(false));
+    let opened: std::rc::Rc<std::cell::RefCell<Option<Result<gpui_kit::AnyWindowHandle, String>>>> =
+        std::rc::Rc::default();
     let run_showcase = {
-        let done = std::rc::Rc::clone(&done);
+        let opened = std::rc::Rc::clone(&opened);
         Step::Act {
-            describe: "开窗渲染修订记录卡并断言行结构",
+            describe: "开窗渲染修订记录卡",
             action: Box::new(move |_, _, cx| {
-                let done = std::rc::Rc::clone(&done);
-                cx.spawn(async move |cx| {
-                    let opening = cx.update(|cx| {
-                        gpui_kit::open_window(
-                            forge_ui::studio_window_options(Size {
-                                width: px(900.),
-                                height: px(520.),
-                            }),
-                            cx,
-                            |window, cx| {
-                                let view = cx.new(|_| HistoryShowcase);
-                                cx.new(|cx| gpui_kit::component::Root::new(view, window, cx))
-                            },
-                        )
-                    });
-                    let (handle, _) = opening.await.expect("修订记录卡走查窗口未打开");
-                    handle
-                        .update(cx, |_, window, cx| {
-                            crate::harness::frame(window, cx);
-                            let present = |id: String| {
-                                find_last(window, &id).is_some()
-                            };
-                            for ix in 0..4 {
-                                crate::harness::probe!(
-                                    present(format!("history-row-{ix}")),
-                                    "修订行 {ix} 应在场"
-                                );
-                                crate::harness::probe!(
-                                    present(format!("history-time-{ix}")),
-                                    "时间 {ix} 应在场"
-                                );
-                                crate::harness::probe!(
-                                    present(format!("history-actor-{ix}")),
-                                    "操作者 {ix} 应在场"
-                                );
-                            }
-                            crate::harness::probe!(present("history-count".into()), "条数计数应在场");
-                            crate::harness::probe!(present("history-from-0".into()), "from pill 应在场");
-                            crate::harness::probe!(present("history-to-0".into()), "to pill 应在场");
-                            crate::harness::probe!(
-                                present("history-verdict-1".into()),
-                                "复核 passed pill 应在场"
-                            );
-                            crate::harness::probe!(
-                                present("history-verdict-2".into()),
-                                "复核 failed pill 应在场"
-                            );
-                            crate::harness::probe!(present("history-note-0".into()), "备注行应在场");
-                            crate::harness::probe!(present("history-note-2".into()), "复核退回备注应在场");
-                            crate::harness::probe!(
-                                window
-                                    .try_find(ElementId::from("history-note-1"))
-                                    .is_none(),
-                                "无备注条目不应渲染备注行"
-                            );
-                        })
-                        .expect("修订记录卡断言失败");
-                    handle
-                        .update(cx, |_, window, cx| {
-                            crate::harness::snapshot(
-                                window,
+                let opened = std::rc::Rc::clone(&opened);
+                let task = cx.spawn(async move |cx| {
+                    let result = async {
+                        let opening = cx.update(|cx| {
+                            gpui_kit::open_window(
+                                forge_ui::studio_window_options(Size {
+                                    width: px(900.),
+                                    height: px(520.),
+                                }),
                                 cx,
-                                &crate::harness::output_dir(),
-                                "history-card",
-                                "history-card",
-                            );
-                        })
-                        .expect("修订记录卡截图失败");
-                    handle
-                        .update(cx, |_, window, _| window.remove_window())
-                        .expect("关闭修订记录卡走查窗口失败");
-                    done.set(true);
-                })
-                .detach();
+                                |window, cx| {
+                                    let view = cx.new(|_| HistoryShowcase);
+                                    cx.new(|cx| gpui_kit::component::Root::new(view, window, cx))
+                                },
+                            )
+                        });
+                        let (handle, _) = opening
+                            .await
+                            .map_err(|error| format!("修订记录卡走查窗口未打开：{error}"))?;
+                        handle
+                            .update(cx, |_, window, cx| crate::harness::frame(window, cx))
+                            .map_err(|error| format!("修订记录卡首帧绘制失败：{error}"))?;
+                        Ok(handle)
+                    }
+                    .await;
+                    *opened.borrow_mut() = Some(result);
+                });
+                track_bg_task(task);
+            }),
+        }
+    };
+    let assert_and_snap = {
+        let opened = std::rc::Rc::clone(&opened);
+        Step::Act {
+            describe: "断言修订记录卡结构并落截图",
+            action: Box::new(move |_, _, cx| {
+                let handle = match opened.borrow_mut().take() {
+                    Some(Ok(handle)) => handle,
+                    Some(Err(message)) => panic!("{message}"),
+                    None => panic!("修订记录卡后台任务未回传结果"),
+                };
+                let outcome = handle.update(cx, |_, window, cx| {
+                    crate::harness::frame(window, cx);
+                    let present = |id: String| find_last(window, &id).is_some();
+                    for ix in 0..4 {
+                        assert!(present(format!("history-row-{ix}")), "修订行 {ix} 应在场");
+                        assert!(present(format!("history-time-{ix}")), "时间 {ix} 应在场");
+                        assert!(present(format!("history-actor-{ix}")), "操作者 {ix} 应在场");
+                    }
+                    assert!(present("history-count".into()), "条数计数应在场");
+                    assert!(present("history-from-0".into()), "from pill 应在场");
+                    assert!(present("history-to-0".into()), "to pill 应在场");
+                    assert!(
+                        present("history-verdict-1".into()),
+                        "复核 passed pill 应在场"
+                    );
+                    assert!(
+                        present("history-verdict-2".into()),
+                        "复核 failed pill 应在场"
+                    );
+                    assert!(present("history-note-0".into()), "备注行应在场");
+                    assert!(present("history-note-2".into()), "复核退回备注应在场");
+                    assert!(
+                        window.try_find(ElementId::from("history-note-1")).is_none(),
+                        "无备注条目不应渲染备注行"
+                    );
+                    crate::harness::snapshot(
+                        window,
+                        cx,
+                        &crate::harness::output_dir(),
+                        "history-card",
+                        "history-card",
+                    );
+                    window.remove_window();
+                });
+                outcome.expect("修订记录卡断言与截图失败");
             }),
         }
     };
@@ -391,7 +394,10 @@ fn history_card_scenario() -> Scenario {
         "history-card",
         vec![
             run_showcase,
-            settle_when("修订记录卡断言收敛", move |_, _, _| done.get()),
+            settle_when("修订记录卡窗口就绪", move |_, _, _| {
+                opened.borrow().is_some()
+            }),
+            assert_and_snap,
         ],
     )
 }
@@ -411,11 +417,14 @@ fn section_text(window: &Window, ix: usize) -> String {
         .join("\n")
 }
 
-/// 里程碑摘要弹窗（ui-usage §5）：标识 M{seq}（与树序同源）、
+/// 里程碑摘要弹窗：标识 M{seq}（与树序同源）、
 /// brief 段、模块 AC 列表段（序号 + 文本 + 达标点）、承接产品 AC 段（序号 +
 /// 文本）、挂接 Spec pill；切路线图乙后空挂接显示「尚未挂接」+「进入里程碑」
 /// 操作入口并真实导航。
-#[expect(clippy::too_many_lines, reason = "有挂接 / 空挂接两态编排与导航断言同场景")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "有挂接 / 空挂接两态编排与导航断言同场景"
+)]
 fn milestone_dialog_identity_scenario() -> Scenario {
     let mut steps = open_xray("生产写径构造透视夹具（幂等）");
     steps.extend(vec![
@@ -471,19 +480,22 @@ fn milestone_dialog_identity_scenario() -> Scenario {
         },
     ));
     steps.extend(vec![
-        settle_when("切换后路线图乙读面收敛（active + 图均已换）", |studio, _, cx| {
-            let view = super::support::page_of(studio, forge_ui::pages::PageId::RoadmapXray);
-            view.downcast::<forge_ui::pages::project::roadmap_xray::RoadmapXrayPage>()
-                .is_ok_and(|page| {
-                    let state = page.read(cx);
-                    state.xray().active_roadmap == RM_B_SLUG
-                        && state
-                            .xray()
-                            .graph
-                            .as_ref()
-                            .is_some_and(|graph| graph.data.milestones.len() == 1)
-                })
-        }),
+        settle_when(
+            "切换后路线图乙读面收敛（active + 图均已换）",
+            |studio, _, cx| {
+                let view = super::support::page_of(studio, forge_ui::pages::PageId::RoadmapXray);
+                view.downcast::<forge_ui::pages::project::roadmap_xray::RoadmapXrayPage>()
+                    .is_ok_and(|page| {
+                        let state = page.read(cx);
+                        state.xray().active_roadmap == RM_B_SLUG
+                            && state
+                                .xray()
+                                .graph
+                                .as_ref()
+                                .is_some_and(|graph| graph.data.milestones.len() == 1)
+                    })
+            },
+        ),
         click_card_head("路线图乙里程碑卡头（→ 摘要弹窗）", "xr-node-1000000"),
         settle_dialog("路线图乙里程碑摘要弹窗入场"),
         Step::ExpectState(Box::new(|_, window, _| {
@@ -501,8 +513,8 @@ fn milestone_dialog_identity_scenario() -> Scenario {
                 "空模块 AC 列表段应显示中性空态文案，实测 {:?}",
                 section_text(window, 0)
             );
-            let entry = find_last(window, "xr-dlg-hook-enter")
-                .expect("空挂接应给「进入里程碑」操作入口");
+            let entry =
+                find_last(window, "xr-dlg-hook-enter").expect("空挂接应给「进入里程碑」操作入口");
             assert!(entry.size.width > px(0.), "操作入口应可见");
             assert!(
                 find_last(window, "xr-dlg-spec-xr-spec-00").is_none(),

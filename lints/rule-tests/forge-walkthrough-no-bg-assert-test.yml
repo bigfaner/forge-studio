@@ -1,0 +1,56 @@
+id: forge-walkthrough-no-bg-assert
+valid:
+  - |
+    fn ok(cx: &mut App) {
+        let result = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let task = cx.spawn({
+            let result = std::rc::Rc::clone(&result);
+            async move |cx| {
+                let outcome = open_window(cx).await.map_err(|e| e.to_string());
+                *result.borrow_mut() = Some(outcome);
+            }
+        });
+        harness::track_bg_task(task);
+    }
+  - |
+    fn ok_main_thread(val: Option<usize>) {
+        let v = val.expect("主线程断言允许");
+        assert!(v > 0);
+        assert_eq!(v, 1);
+    }
+  - |
+    fn ok_probe(cx: &mut App) {
+        let task = cx.spawn(async move |_cx| {
+            harness::probe!(true, "probe 不 panic");
+        });
+        harness::track_bg_task(task);
+    }
+invalid:
+  - |
+    fn bad_assert(cx: &mut App) {
+        cx.spawn(async move |_cx| {
+            assert!(true);
+        })
+        .detach();
+    }
+  - |
+    fn bad_assert_eq(cx: &mut App) {
+        cx.spawn(async move |_cx| {
+            assert_eq!(1, 1);
+        })
+        .detach();
+    }
+  - |
+    fn bad_assert_ne(cx: &mut App) {
+        cx.spawn(async move |_cx| {
+            assert_ne!(1, 2);
+        })
+        .detach();
+    }
+  - |
+    fn bad_expect(cx: &mut App) {
+        cx.spawn(async move |cx| {
+            let _ = opening(cx).await.expect("开窗失败");
+        })
+        .detach();
+    }

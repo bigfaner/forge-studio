@@ -1,19 +1,29 @@
 //! Studio 主题逐组件取色走查（按钮、输入、标签、分页、页签）。
 
-use super::support::{scenario_at, WALKTHROUGH_SIZE};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
+use super::support::{WALKTHROUGH_SIZE, scenario_at};
+
+use forge_ui::common::charts::{
+    DONUT_SIZE_PX, DonutChart, DonutSlice, TypeBar, TypeBarChart, type_bar_window,
+};
 use gpui_kit::AppContext as _;
+use gpui_kit::SharedString;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::v_flex;
+use gpui_kit::rgb;
 use gpui_kit::test::TestWindowExt as _;
-
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, Entity, IntoElement, Pixels, Render, Size, Window, point, px,
+    AnyElement, App, Context, ElementId, Entity, IntoElement, Pixels, Render, Size, Window, point,
+    px,
 };
 
 use crate::harness::{
-    Rgb, Scenario, Step, expect_pixel, frame, output_dir, settle_when, snapshot,
+    Anchor, Rgb, Scenario, Step, click as raw_click, expect_pixel, frame, output_dir, settle_when,
+    snapshot, track_bg_task,
 };
+
 struct ThemeShowcase {
     kind: &'static str,
     input: Option<Entity<InputState>>,
@@ -123,17 +133,17 @@ const THEME_SHOWCASE_SIZE: Size<Pixels> = Size {
     height: px(240.),
 };
 
-fn theme_probe(
+fn check_theme_probe(
     window: &mut Window,
     cx: &mut App,
     element: &'static str,
     dx: Pixels,
     dy: Pixels,
     expected: Rgb,
-) {
+) -> Result<(), String> {
     let bounds = window
         .try_find(ElementId::from(element))
-        .unwrap_or_else(|| panic!("取色探针元素 {element} 不在元素树中"))
+        .ok_or_else(|| format!("取色探针元素 {element} 不在元素树中"))?
         .bounds();
     expect_pixel(
         window,
@@ -141,6 +151,7 @@ fn theme_probe(
         point(bounds.left() + dx, bounds.top() + dy),
         expected,
     );
+    Ok(())
 }
 
 #[expect(clippy::too_many_lines, reason = "七组组件的取色断言依次展开")]
@@ -158,221 +169,241 @@ fn theme_components_scenario() -> Scenario {
     const SEGMENTED_BG: Rgb = (0xe5, 0xe7, 0xeb);
     const SURFACE: Rgb = (0xff, 0xff, 0xff);
 
-    let done = Rc::new(Cell::new(false));
+    let result: Rc<RefCell<Option<Result<(), String>>>> = Rc::default();
     let run_showcase = {
-        let done = Rc::clone(&done);
+        let result = Rc::clone(&result);
         Step::Act {
             describe: "逐组件开窗：取色探针 + 单组件截图",
             action: Box::new(move |_, _, cx| {
-                let done = Rc::clone(&done);
-                cx.spawn(async move |cx| {
-                    for (kind, snapshot_name) in [
-                        ("button", "theme-button"),
-                        ("tag", "theme-tag"),
-                        ("input", "theme-input"),
-                        ("dialog", "theme-dialog"),
-                        ("tabbar", "theme-tabbar"),
-                        ("pagination", "theme-pagination"),
-                        ("tooltip", "theme-tooltip"),
-                    ] {
-                        let opening = cx.update(|cx| {
-                            gpui_kit::open_window(
-                                forge_ui::studio_window_options(THEME_SHOWCASE_SIZE),
-                                cx,
-                                |window, cx| {
-                                    let view = cx.new(|_| ThemeShowcase::new(kind));
-                                    cx.new(|cx| {
-                                        gpui_kit::component::Root::new(view, window, cx)
-                                    })
-                                },
-                            )
-                        });
-                        let (handle, _view) = opening.await.expect("组件走查窗口未打开");
+                let result = Rc::clone(&result);
+                let task = cx.spawn(async move |cx| {
+                    let outcome: Result<(), String> = async {
+                        for (kind, snapshot_name) in [
+                            ("button", "theme-button"),
+                            ("tag", "theme-tag"),
+                            ("input", "theme-input"),
+                            ("dialog", "theme-dialog"),
+                            ("tabbar", "theme-tabbar"),
+                            ("pagination", "theme-pagination"),
+                            ("tooltip", "theme-tooltip"),
+                        ] {
+                            let opening = cx.update(|cx| {
+                                gpui_kit::open_window(
+                                    forge_ui::studio_window_options(THEME_SHOWCASE_SIZE),
+                                    cx,
+                                    |window, cx| {
+                                        let view = cx.new(|_| ThemeShowcase::new(kind));
+                                        cx.new(|cx| {
+                                            gpui_kit::component::Root::new(view, window, cx)
+                                        })
+                                    },
+                                )
+                            });
+                            let (handle, _view) = opening
+                                .await
+                                .map_err(|error| format!("组件走查窗口未打开：{error}"))?;
 
-                        let is_dialog = kind == "dialog";
-                        handle
-                            .update(cx, |_, window, cx| {
-                                frame(window, cx);
-                                if is_dialog {
-                                    use gpui_kit::ParentElement as _;
-                                    use gpui_kit::Styled as _;
-                                    use gpui_kit::component::WindowExt as _;
-                                    window.open_dialog(cx, |dialog, _, _| {
-                                        dialog.title("状态流转").w(px(460.)).child(
-                                            v_flex().p_4().child("只读弹窗内容"),
-                                        )
-                                    });
-                                }
-                            })
-                            .expect("组件走查窗口首帧失败");
-                        for _ in 0..20 {
-                            cx.background_executor()
-                                .timer(std::time::Duration::from_millis(50))
-                                .await;
-                            let ready = handle
+                            let is_dialog = kind == "dialog";
+                            handle
                                 .update(cx, |_, window, cx| {
                                     frame(window, cx);
                                     if is_dialog {
+                                        use gpui_kit::ParentElement as _;
+                                        use gpui_kit::Styled as _;
                                         use gpui_kit::component::WindowExt as _;
-                                        window.has_active_dialog(cx)
-                                    } else {
-                                        true
+                                        window.open_dialog(cx, |dialog, _, _| {
+                                            dialog.title("状态流转").w(px(460.)).child(
+                                                v_flex().p_4().child("只读弹窗内容"),
+                                            )
+                                        });
                                     }
                                 })
-                                .expect("等待组件就绪失败");
-                            if ready {
-                                break;
-                            }
-                        }
-
-                        if is_dialog {
-                            cx.background_executor()
-                                .timer(std::time::Duration::from_millis(400))
-                                .await;
-                            handle
-                                .update(cx, |_, window, cx| frame(window, cx))
-                                .expect("入场动画后重绘失败");
-                        }
-                        handle
-                            .update(cx, |_, window, cx| {
-                                frame(window, cx);
-                                snapshot(                                    window,
-                                    cx,
-                                    &output_dir(),
-                                    "theme-components",
-                                    snapshot_name,
-                                );
-                                match kind {
-                                    "button" => {
-                                        theme_probe(window, cx, "theme-btn-primary", px(5.), px(4.), INK);
-                                        theme_probe(window, cx, "theme-btn-ghost", px(4.), px(4.), WINDOW_BG);
-                                        theme_probe(window, cx, "theme-btn-danger", px(5.), px(4.), DANGER_SOLID);
-                                        theme_probe(window, cx, "theme-btn-success", px(5.), px(4.), SUCCESS_SOLID);
-                                        theme_probe(window, cx, "theme-btn-warning", px(5.), px(4.), WARNING_SOLID);
-                                    }
-                                    "tag" => {
-                                        theme_probe(window, cx, "theme-tag-neutral", px(4.), px(4.), SURFACE);
-                                        theme_probe(window, cx, "theme-tag-warning", px(4.), px(4.), TAG_WARNING_BG);
-                                        theme_probe(window, cx, "theme-tag-success", px(4.), px(4.), TAG_SUCCESS_BG);
-                                        theme_probe(window, cx, "theme-tag-danger", px(4.), px(4.), TAG_DANGER_BG);
-                                    }
-                                    "input" => {
-                                        theme_probe(window, cx, "theme-input", px(40.), px(30.), SURFACE);
-                                        theme_probe(window, cx, "theme-input", px(40.), px(24.5), INPUT_BORDER);
-                                    }
-                                    "dialog" => {
-                                        theme_probe(window, cx, "surface", px(100.), px(60.), SURFACE);
-                                    }
-                                    "tabbar" => {
-                                        let tab0 = window
-                                            .within(ElementId::from("theme-tabbar"))
-                                            .find(ElementId::Integer(0))
-                                            .bounds();
-                                        let tab1 = window
-                                            .within(ElementId::from("theme-tabbar"))
-                                            .find(ElementId::Integer(1))
-                                            .bounds();
-                                        expect_pixel(
-                                            window,
-                                            cx,
-                                            point(tab0.left() + px(5.), tab0.center().y),
-                                            SURFACE,
-                                        );
-                                        expect_pixel(
-                                            window,
-                                            cx,
-                                            point(tab1.center().x, tab1.center().y),
-                                            SEGMENTED_BG,
-                                        );
-                                    }
-                                    "pagination" => {
-                                        let prev = window
-                                            .find(ElementId::from("prev"))
-                                            .bounds();
-                                        expect_pixel(
-                                            window,
-                                            cx,
-                                            point(prev.left() + px(3.), prev.top() + px(3.)),
-                                            WINDOW_BG,
-                                        );
-                                    }
-                                    "tooltip" => {
-                                        let image = window
-                                            .render_to_image()
-                                            .expect("悬浮提示 render_to_image 失败");
-                                        #[expect(
-                                            clippy::cast_precision_loss,
-                                            reason = "像素坐标换算比例，个位数精度足够"
-                                        )]
-                                        let scale =
-                                            image.width() as f32 / window.viewport_size().width.as_f32();
-                                        let mut ink_min_y = u32::MAX;
-                                        let mut ink_max_y = 0;
-                                        let mut ink_min_x = u32::MAX;
-                                        let mut ink_max_x = 0;
-                                        for y in 0..image.height() {
-                                            for x in 0..image.width() {
-                                                let [r, g, b, _] = image.get_pixel(x, y).0;
-                                                if i32::from(r).abs_diff(17) <= 12
-                                                    && i32::from(g).abs_diff(24) <= 12
-                                                    && i32::from(b).abs_diff(39) <= 12
-                                                {
-                                                    ink_min_x = ink_min_x.min(x);
-                                                    ink_max_x = ink_max_x.max(x);
-                                                    ink_min_y = ink_min_y.min(y);
-                                                    ink_max_y = ink_max_y.max(y);
-                                                }
-                                            }
+                                .map_err(|error| format!("组件走查窗口首帧失败：{error}"))?;
+                            for _ in 0..20 {
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_millis(50))
+                                    .await;
+                                let ready = handle
+                                    .update(cx, |_, window, cx| {
+                                        frame(window, cx);
+                                        if is_dialog {
+                                            use gpui_kit::component::WindowExt as _;
+                                            window.has_active_dialog(cx)
+                                        } else {
+                                            true
                                         }
-                                        crate::harness::probe!(
-                                            ink_max_y > ink_min_y,
-                                            "悬浮提示墨底未渲染"
-                                        );
-                                        #[expect(
-                                            clippy::cast_precision_loss,
-                                            reason = "像素计数转比例，个位数精度足够"
-                                        )]
-                                        let height_px =
-                                            (ink_max_y - ink_min_y + 1) as f32 / scale;
-                                        crate::harness::probe!(
-                                            (12. ..=26.).contains(&height_px),
-                                            "墨底白字 12px 提示高度应紧凑，实际 {height_px}"
-                                        );
-                                        let mut white_text = false;
-                                        let pad = 4;
-                                        for y in ink_min_y + pad..ink_max_y.saturating_sub(pad) {
-                                            for x in ink_min_x + pad..ink_max_x.saturating_sub(pad)
-                                            {
-                                                let [r, g, b, _] = image.get_pixel(x, y).0;
-                                                if r > 230 && g > 230 && b > 230 {
-                                                    white_text = true;
-                                                }
-                                            }
-                                        }
-                                        crate::harness::probe!(
-                                            white_text,
-                                            "悬浮提示应为白字（墨底 {ink_min_x}..{ink_max_x},{ink_min_y}..{ink_max_y}）"
-                                        );
-                                    }
-                                    _ => {}
+                                    })
+                                    .map_err(|error| format!("等待组件就绪失败：{error}"))?;
+                                if ready {
+                                    break;
                                 }
-                            })
-                            .expect("组件取色断言失败");
-                        handle
-                            .update(cx, |_, window, _| window.remove_window())
-                            .expect("关闭组件走查窗口失败");
-                        cx.background_executor()
-                            .timer(std::time::Duration::from_millis(50))
-                            .await;
+                            }
+
+                            if is_dialog {
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_millis(400))
+                                    .await;
+                                handle
+                                    .update(cx, |_, window, cx| frame(window, cx))
+                                    .map_err(|error| format!("入场动画后重绘失败：{error}"))?;
+                            }
+                            let step_result = handle
+                                .update(cx, |_, window, cx| {
+                                    frame(window, cx);
+                                    snapshot(
+                                        window,
+                                        cx,
+                                        &output_dir(),
+                                        "theme-components",
+                                        snapshot_name,
+                                    );
+                                    match kind {
+                                        "button" => {
+                                            check_theme_probe(window, cx, "theme-btn-primary", px(5.), px(4.), INK)?;
+                                            check_theme_probe(window, cx, "theme-btn-ghost", px(4.), px(4.), WINDOW_BG)?;
+                                            check_theme_probe(window, cx, "theme-btn-danger", px(5.), px(4.), DANGER_SOLID)?;
+                                            check_theme_probe(window, cx, "theme-btn-success", px(5.), px(4.), SUCCESS_SOLID)?;
+                                            check_theme_probe(window, cx, "theme-btn-warning", px(5.), px(4.), WARNING_SOLID)?;
+                                        }
+                                        "tag" => {
+                                            check_theme_probe(window, cx, "theme-tag-neutral", px(4.), px(4.), SURFACE)?;
+                                            check_theme_probe(window, cx, "theme-tag-warning", px(4.), px(4.), TAG_WARNING_BG)?;
+                                            check_theme_probe(window, cx, "theme-tag-success", px(4.), px(4.), TAG_SUCCESS_BG)?;
+                                            check_theme_probe(window, cx, "theme-tag-danger", px(4.), px(4.), TAG_DANGER_BG)?;
+                                        }
+                                        "input" => {
+                                            check_theme_probe(window, cx, "theme-input", px(40.), px(30.), SURFACE)?;
+                                            check_theme_probe(window, cx, "theme-input", px(40.), px(24.5), INPUT_BORDER)?;
+                                        }
+                                        "dialog" => {
+                                            check_theme_probe(window, cx, "surface", px(100.), px(60.), SURFACE)?;
+                                        }
+                                        "tabbar" => {
+                                            let tab0 = window
+                                                .within(ElementId::from("theme-tabbar"))
+                                                .find(ElementId::Integer(0))
+                                                .bounds();
+                                            let tab1 = window
+                                                .within(ElementId::from("theme-tabbar"))
+                                                .find(ElementId::Integer(1))
+                                                .bounds();
+                                            expect_pixel(
+                                                window,
+                                                cx,
+                                                point(tab0.left() + px(5.), tab0.center().y),
+                                                SURFACE,
+                                            );
+                                            expect_pixel(
+                                                window,
+                                                cx,
+                                                point(tab1.center().x, tab1.center().y),
+                                                SEGMENTED_BG,
+                                            );
+                                        }
+                                        "pagination" => {
+                                            let prev = window
+                                                .try_find(ElementId::from("prev"))
+                                                .ok_or_else(|| "分页 prev 按钮不在元素树中".to_owned())?
+                                                .bounds();
+                                            expect_pixel(
+                                                window,
+                                                cx,
+                                                point(prev.left() + px(3.), prev.top() + px(3.)),
+                                                WINDOW_BG,
+                                            );
+                                        }
+                                        "tooltip" => {
+                                            let image = window
+                                                .render_to_image()
+                                                .map_err(|error| format!("悬浮提示 render_to_image 失败：{error}"))?;
+                                            #[expect(
+                                                clippy::cast_precision_loss,
+                                                reason = "像素坐标换算比例，个位数精度足够"
+                                            )]
+                                            let scale = image.width() as f32
+                                                / window.viewport_size().width.as_f32();
+                                            let mut ink_min_y = u32::MAX;
+                                            let mut ink_max_y = 0;
+                                            let mut ink_min_x = u32::MAX;
+                                            let mut ink_max_x = 0;
+                                            for y in 0..image.height() {
+                                                for x in 0..image.width() {
+                                                    let [r, g, b, _] = image.get_pixel(x, y).0;
+                                                    if i32::from(r).abs_diff(17) <= 12
+                                                        && i32::from(g).abs_diff(24) <= 12
+                                                        && i32::from(b).abs_diff(39) <= 12
+                                                    {
+                                                        ink_min_x = ink_min_x.min(x);
+                                                        ink_max_x = ink_max_x.max(x);
+                                                        ink_min_y = ink_min_y.min(y);
+                                                        ink_max_y = ink_max_y.max(y);
+                                                    }
+                                                }
+                                            }
+                                            crate::harness::probe!(
+                                                ink_max_y > ink_min_y,
+                                                "悬浮提示墨底未渲染"
+                                            );
+                                            #[expect(
+                                                clippy::cast_precision_loss,
+                                                reason = "像素计数转比例，个位数精度足够"
+                                            )]
+                                            let height_px =
+                                                (ink_max_y - ink_min_y + 1) as f32 / scale;
+                                            crate::harness::probe!(
+                                                (12. ..=26.).contains(&height_px),
+                                                "墨底白字 12px 提示高度应紧凑，实际 {height_px}"
+                                            );
+                                            let mut white_text = false;
+                                            let pad = 4;
+                                            for y in ink_min_y + pad..ink_max_y.saturating_sub(pad) {
+                                                for x in ink_min_x + pad..ink_max_x.saturating_sub(pad)
+                                                {
+                                                    let [r, g, b, _] = image.get_pixel(x, y).0;
+                                                    if r > 230 && g > 230 && b > 230 {
+                                                        white_text = true;
+                                                    }
+                                                }
+                                            }
+                                            crate::harness::probe!(
+                                                white_text,
+                                                "悬浮提示应为白字（墨底 {ink_min_x}..{ink_max_x},{ink_min_y}..{ink_max_y}）"
+                                            );
+                                        }
+                                        _ => {}
+                                    }
+                                    Ok::<(), String>(())
+                                })
+                                .map_err(|error| format!("组件取色更新失败：{error}"))?;
+                            let _ = handle.update(cx, |_, window, _| window.remove_window());
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(50))
+                                .await;
+                            step_result?;
+                        }
+                        Ok(())
                     }
-                    done.set(true);
-                })
-                .detach();
+                    .await;
+                    *result.borrow_mut() = Some(outcome);
+                });
+                track_bg_task(task);
             }),
         }
     };
-    let wait_done = settle_when("全部组件取色断言收敛", move |_, _, _| done.get());
-    scenario_at(WALKTHROUGH_SIZE, "theme-components", vec![run_showcase, wait_done])
+    let wait_done = settle_when("全部组件取色断言收敛", {
+        let result = Rc::clone(&result);
+        move |_, _, _| result.borrow().is_some()
+    });
+    let verify = Step::ExpectState(Box::new(move |_, _, _| match result.borrow_mut().take() {
+        Some(Ok(())) => {}
+        Some(Err(message)) => panic!("{message}"),
+        None => panic!("theme-components 后台任务未回传结果"),
+    }));
+    scenario_at(
+        WALKTHROUGH_SIZE,
+        "theme-components",
+        vec![run_showcase, wait_done, verify],
+    )
 }
 
 pub(super) fn scenarios() -> Vec<Scenario> {
@@ -382,19 +413,6 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         type_bar_scenario(),
     ]
 }
-
-// ---- 公共组件：DonutChart / TypeBarChart 走查 ----
-
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
-
-use forge_ui::common::charts::{
-    DONUT_SIZE_PX, DonutChart, DonutSlice, TypeBar, TypeBarChart, type_bar_window,
-};
-use gpui_kit::SharedString;
-use gpui_kit::rgb;
-
-use crate::harness::{Anchor, click as raw_click};
 
 const SHOWCASE_SIZE: Size<Pixels> = Size {
     width: px(640.),
@@ -474,12 +492,12 @@ impl Render for ChartsShowcase {
 
         if self.kind == "donut" {
             if self.donut.is_none() {
-                    let selected = Rc::clone(&self.selected);
-                    self.donut = Some(cx.new(|_| {
-                        DonutChart::new("donut-status", donut_slices()).on_select(
-                            move |index, _, _| selected.set(Some(index)),
-                        )
-                    }));
+                let selected = Rc::clone(&self.selected);
+                self.donut = Some(cx.new(|_| {
+                    DonutChart::new("donut-status", donut_slices()).on_select(move |index, _, _| {
+                        selected.set(Some(index));
+                    })
+                }));
             }
             let donut = self.donut.clone().expect("环形图已建");
             div()
@@ -515,150 +533,185 @@ async fn open_showcase(
     cx: &mut gpui_kit::AsyncApp,
     kind: &'static str,
     configure: Box<dyn FnOnce(&mut ChartsShowcase)>,
-) -> gpui_kit::AnyWindowHandle {
+) -> Result<gpui_kit::AnyWindowHandle, String> {
     let opening = cx.update(|cx| {
         let mut view = ChartsShowcase::new(kind);
         configure(&mut view);
-        gpui_kit::open_window(forge_ui::studio_window_options(SHOWCASE_SIZE), cx, |window, cx| {
-            let view = cx.new(|_| view);
-            cx.new(|cx| gpui_kit::component::Root::new(view, window, cx))
-        })
+        gpui_kit::open_window(
+            forge_ui::studio_window_options(SHOWCASE_SIZE),
+            cx,
+            |window, cx| {
+                let view = cx.new(|_| view);
+                cx.new(|cx| gpui_kit::component::Root::new(view, window, cx))
+            },
+        )
     });
-    let (handle, _view) = opening.await.expect("组件走查窗口未打开");
+    let (handle, _view) = opening
+        .await
+        .map_err(|error| format!("组件走查窗口未打开：{error}"))?;
     handle
         .update(cx, |_, window, cx| frame(window, cx))
-        .expect("组件走查窗口首帧失败");
-    handle
+        .map_err(|error| format!("组件走查窗口首帧失败：{error}"))?;
+    Ok(handle)
 }
 
 fn charts_scenario(
     name: &'static str,
     describe: &'static str,
-    run: impl AsyncFnOnce(&mut gpui_kit::AsyncApp) + 'static,
+    run: impl AsyncFnOnce(&mut gpui_kit::AsyncApp) -> Result<(), String> + 'static,
 ) -> Scenario {
-    let done = Rc::new(Cell::new(false));
-    let run_done = Rc::clone(&done);
+    let result: Rc<RefCell<Option<Result<(), String>>>> = Rc::default();
+    let run_result = Rc::clone(&result);
     let run_cell = Rc::new(RefCell::new(Some(run)));
     let act = Step::Act {
         describe,
         action: Box::new(move |_, _, cx| {
-            let done = Rc::clone(&run_done);
+            let result = Rc::clone(&run_result);
             let run = run_cell
                 .borrow_mut()
                 .take()
                 .expect("组件走查场景只执行一次");
-            cx.spawn(async move |cx| {
-                run(cx).await;
-                done.set(true);
-            })
-            .detach();
+            let task = cx.spawn(async move |cx| {
+                let outcome = run(cx).await;
+                *result.borrow_mut() = Some(outcome);
+            });
+            track_bg_task(task);
         }),
     };
-    scenario_at(
-        WALKTHROUGH_SIZE,
-        name,
-        vec![act, settle_when("组件断言收敛", move |_, _, _| done.get())],
-    )
+    let wait = settle_when("组件断言收敛", {
+        let result = Rc::clone(&result);
+        move |_, _, _| result.borrow().is_some()
+    });
+    let verify = Step::ExpectState(Box::new(move |_, _, _| match result.borrow_mut().take() {
+        Some(Ok(())) => {}
+        Some(Err(message)) => panic!("{message}"),
+        None => panic!("{name} 后台任务未回传结果"),
+    }));
+    scenario_at(WALKTHROUGH_SIZE, name, vec![act, wait, verify])
 }
 
 fn donut_scenario() -> Scenario {
     const DOT_RED_RGB: Rgb = (220, 38, 38);
-    charts_scenario("charts-donut", "开环形图走查窗：尺寸、零值淡显与命中回调", async |cx| {
-        let selected = Rc::new(Cell::new(None));
-        let handle = open_showcase(cx, "donut", {
-            let selected = Rc::clone(&selected);
-            Box::new(move |view| view.selected = selected)
-        })
-        .await;
-        handle
-            .update(cx, |_, window, cx| {
-                let pie = window.find("donut-status-pie").bounds();
-                assert!(
-                    (pie.size.width.as_f32() - DONUT_SIZE_PX).abs() < 0.5
-                        && (pie.size.height.as_f32() - DONUT_SIZE_PX).abs() < 0.5,
-                    "环形图应占 72px，实际 {pie:?}"
-                );
-                let zero_row = window.find("donut-status-legend-2").bounds();
-                expect_pixel(
-                    window,
-                    cx,
-                    point(zero_row.left() + px(10.), zero_row.center().y),
-                    DIM_AMBER_DOT,
-                );
-                let first_row = window.find("donut-status-legend-0").bounds();
-                expect_pixel(
-                    window,
-                    cx,
-                    point(first_row.left() + px(10.), first_row.center().y),
-                    DOT_RED_RGB,
-                );
-                raw_click(
-                    window,
-                    &Anchor::At(point(pie.center().x + px(10.), pie.center().y - px(26.))),
-                    cx,
-                );
-                assert_eq!(
-                    selected.get(),
-                    Some(0),
-                    "弧段点击应回调选中第一段（12 点钟顺时针）"
-                );
-                raw_click(window, &Anchor::At(first_row.center()), cx);
-                assert_eq!(selected.get(), Some(0), "图例行点击应回调下标 0");
-                let second_row = window.find("donut-status-legend-1").bounds();
-                raw_click(window, &Anchor::At(second_row.center()), cx);
-                assert_eq!(selected.get(), Some(1), "图例行点击应回调下标 1");
-                snapshot(window, cx, &output_dir(), "charts-donut", "donut-default");
+    charts_scenario(
+        "charts-donut",
+        "开环形图走查窗：尺寸、零值淡显与命中回调",
+        async |cx| {
+            let selected = Rc::new(Cell::new(None));
+            let handle = open_showcase(cx, "donut", {
+                let selected = Rc::clone(&selected);
+                Box::new(move |view| view.selected = selected)
             })
-            .expect("环形图走查断言失败");
-        handle
-            .update(cx, |_, window, _| window.remove_window())
-            .expect("关闭环形图走查窗失败");
-    })
+            .await?;
+            let outcome = handle
+                .update(cx, |_, window, cx| {
+                    let pie = window
+                        .try_find("donut-status-pie")
+                        .ok_or_else(|| "donut-status-pie 不在元素树中".to_owned())?
+                        .bounds();
+                    if !((pie.size.width.as_f32() - DONUT_SIZE_PX).abs() < 0.5
+                        && (pie.size.height.as_f32() - DONUT_SIZE_PX).abs() < 0.5)
+                    {
+                        return Err(format!("环形图应占 72px，实际 {pie:?}"));
+                    }
+                    let zero_row = window
+                        .try_find("donut-status-legend-2")
+                        .ok_or_else(|| "donut-status-legend-2 不在元素树中".to_owned())?
+                        .bounds();
+                    expect_pixel(
+                        window,
+                        cx,
+                        point(zero_row.left() + px(10.), zero_row.center().y),
+                        DIM_AMBER_DOT,
+                    );
+                    let first_row = window
+                        .try_find("donut-status-legend-0")
+                        .ok_or_else(|| "donut-status-legend-0 不在元素树中".to_owned())?
+                        .bounds();
+                    expect_pixel(
+                        window,
+                        cx,
+                        point(first_row.left() + px(10.), first_row.center().y),
+                        DOT_RED_RGB,
+                    );
+                    raw_click(
+                        window,
+                        &Anchor::At(point(pie.center().x + px(10.), pie.center().y - px(26.))),
+                        cx,
+                    );
+                    if selected.get() != Some(0) {
+                        return Err(format!(
+                            "弧段点击应回调选中第一段（12 点钟顺时针），实测 {:?}",
+                            selected.get()
+                        ));
+                    }
+                    raw_click(window, &Anchor::At(first_row.center()), cx);
+                    if selected.get() != Some(0) {
+                        return Err(format!("图例行点击应回调下标 0，实测 {:?}", selected.get()));
+                    }
+                    let second_row = window
+                        .try_find("donut-status-legend-1")
+                        .ok_or_else(|| "donut-status-legend-1 不在元素树中".to_owned())?
+                        .bounds();
+                    raw_click(window, &Anchor::At(second_row.center()), cx);
+                    if selected.get() != Some(1) {
+                        return Err(format!("图例行点击应回调下标 1，实测 {:?}", selected.get()));
+                    }
+                    snapshot(window, cx, &output_dir(), "charts-donut", "donut-default");
+                    Ok(())
+                })
+                .map_err(|error| format!("环形图走查更新失败：{error}"))?;
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+            outcome
+        },
+    )
 }
 
 fn type_bar_scenario() -> Scenario {
-    charts_scenario("charts-bar", "开柱图走查窗：溢出文案与柱命中回调", async |cx| {
-        let bar_click = Rc::new(Cell::new(None));
-        let handle = open_showcase(cx, "bar", {
-            let bar_click = Rc::clone(&bar_click);
-            Box::new(move |view| view.bar_click = bar_click)
-        })
-        .await;
-        handle
-            .update(cx, |_, window, cx| {
-                let overflow = window
-                    .try_find("type-bar-overflow")
-                    .expect("25 类只显示 10 类时应出现溢出文案");
-                assert!(
-                    overflow.visible() && overflow.bounds().size.height > px(0.),
-                    "溢出文案应在场且可见"
-                );
-                let plot = window.find("type-bar-plot-area").bounds();
-                assert!(
-                    (plot.size.width.as_f32() - BAR_CONTAINER_WIDTH).abs() < 0.5,
-                    "柱图应吃满容器宽 {BAR_CONTAINER_WIDTH}，实际 {plot:?}"
-                );
-                let step = (BAR_CONTAINER_WIDTH - 32.0) / 10.0;
-                raw_click(
-                    window,
-                    &Anchor::At(point(
-                        plot.left() + px(32.0 + step * 2.5),
-                        plot.center().y,
-                    )),
-                    cx,
-                );
-                assert_eq!(
-                    bar_click.get(),
-                    Some(2),
-                    "柱点击应按带槽命中回调下标 2"
-                );
-                snapshot(window, cx, &output_dir(), "charts-bar", "bar-overflow");
+    charts_scenario(
+        "charts-bar",
+        "开柱图走查窗：溢出文案与柱命中回调",
+        async |cx| {
+            let bar_click = Rc::new(Cell::new(None));
+            let handle = open_showcase(cx, "bar", {
+                let bar_click = Rc::clone(&bar_click);
+                Box::new(move |view| view.bar_click = bar_click)
             })
-            .expect("柱图走查断言失败");
-        handle
-            .update(cx, |_, window, _| window.remove_window())
-            .expect("关闭柱图走查窗失败");
-    })
+            .await?;
+            let outcome = handle
+                .update(cx, |_, window, cx| {
+                    let overflow = window
+                        .try_find("type-bar-overflow")
+                        .ok_or_else(|| "25 类只显示 10 类时应出现溢出文案".to_owned())?;
+                    if !(overflow.visible() && overflow.bounds().size.height > px(0.)) {
+                        return Err("溢出文案应在场且可见".to_owned());
+                    }
+                    let plot = window
+                        .try_find("type-bar-plot-area")
+                        .ok_or_else(|| "type-bar-plot-area 不在元素树中".to_owned())?
+                        .bounds();
+                    if (plot.size.width.as_f32() - BAR_CONTAINER_WIDTH).abs() >= 0.5 {
+                        return Err(format!(
+                            "柱图应吃满容器宽 {BAR_CONTAINER_WIDTH}，实际 {plot:?}"
+                        ));
+                    }
+                    let step = (BAR_CONTAINER_WIDTH - 32.0) / 10.0;
+                    raw_click(
+                        window,
+                        &Anchor::At(point(plot.left() + px(32.0 + step * 2.5), plot.center().y)),
+                        cx,
+                    );
+                    if bar_click.get() != Some(2) {
+                        return Err(format!(
+                            "柱点击应按带槽命中回调下标 2，实测 {:?}",
+                            bar_click.get()
+                        ));
+                    }
+                    snapshot(window, cx, &output_dir(), "charts-bar", "bar-overflow");
+                    Ok(())
+                })
+                .map_err(|error| format!("柱图走查更新失败：{error}"))?;
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+            outcome
+        },
+    )
 }
-
-
