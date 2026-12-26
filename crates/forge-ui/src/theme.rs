@@ -126,9 +126,7 @@ pub fn apply_studio_theme(cx: &mut App) {
         theme.mono_font_family = mono.into();
         // 用户裁决 2026-12-25：toast 落右下角不盖详情头动作区；堆叠间距由 gpui-kit ToastStack 实测驱动。
         theme.notification.placement = Anchor::BottomRight;
-        // 底边距让出状态栏高度：toast 静止时不盖状态栏。
-        theme.notification.margins.bottom =
-            px(crate::shell::STATUS_BAR_HEIGHT) + theme.notification.margins.bottom;
+        theme.notification.margins.bottom = px(36.);
     });
 }
 
@@ -337,9 +335,14 @@ mod theme_hex_guard {
                     PlacementAnchor::BottomRight,
                     "toast 应落右下角，不得盖页面动作区（用户裁决 2026-12-25）"
                 );
+                assert_eq!(
+                    theme.notification.margins.bottom,
+                    gpui_kit::px(36.),
+                    "toast 底边距应设为 36px 以避让 24px 状态栏"
+                );
                 assert!(
-                    theme.notification.margins.bottom.as_f32() >= crate::shell::STATUS_BAR_HEIGHT,
-                    "toast 底边距应让出状态栏高度"
+                    theme.notification.margins.bottom.as_f32() > crate::shell::STATUS_BAR_HEIGHT,
+                    "toast 底边距应大于状态栏高度"
                 );
             });
         });

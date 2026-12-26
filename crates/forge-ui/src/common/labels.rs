@@ -196,6 +196,11 @@ pub const fn gate_verdict_label(passed: bool) -> &'static str {
     if passed { "通过" } else { "未通过" }
 }
 
+#[must_use]
+pub const fn enabled_message(enabled: bool) -> &'static str {
+    if enabled { "已启用" } else { "已禁用" }
+}
+
 pub const LOOP_SOURCE_LABEL: &str = "循环";
 
 #[must_use]
@@ -580,6 +585,12 @@ mod tests {
         assert_eq!(actor_label(Some("")), "未知");
         assert_eq!(actor_label(None), "未知");
         assert_eq!(actor_label(Some("faner")), "faner");
+    }
+
+    #[test]
+    fn enabled_message_maps_boolean() {
+        assert_eq!(enabled_message(true), "已启用");
+        assert_eq!(enabled_message(false), "已禁用");
     }
 
     trait IntoLabelVariant {

@@ -593,10 +593,7 @@ fn badge_mini_state(status: EntryStatus) -> widgets::MiniBadgeState {
     }
 }
 
-#[must_use]
-pub fn enabled_message(enabled: bool) -> &'static str {
-    if enabled { "已启用" } else { "已禁用" }
-}
+pub use crate::common::labels::enabled_message;
 
 #[must_use]
 pub fn saved_message() -> &'static str {
