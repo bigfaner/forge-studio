@@ -343,7 +343,7 @@ fn merge(
     scope: Scope,
     scope_root: &Path,
 ) -> Vec<Entry> {
-    builtin_entries(list, kind, scope_root)
+    builtin_entries(list, kind, scope, scope_root)
         .into_iter()
         .chain(custom_entries(forge_home, kind, scope, scope_root))
         .collect()
@@ -352,6 +352,7 @@ fn merge(
 fn builtin_entries(
     list: &[(&'static str, &'static str)],
     kind: CapabilityKind,
+    scope: Scope,
     scope_root: &Path,
 ) -> Vec<Entry> {
     list.iter()
@@ -361,10 +362,10 @@ fn builtin_entries(
                 .map(|agent| {
                     let installed = match kind {
                         CapabilityKind::Skill => {
-                            skill_installed(agent.definition(), scope_root, name)
+                            skill_installed_in(agent.definition(), scope, scope_root, name)
                         }
                         CapabilityKind::Expert => {
-                            expert_installed(agent.definition(), scope_root, name)
+                            expert_installed_in(agent.definition(), scope, scope_root, name)
                         }
                     };
                     if installed {
@@ -588,7 +589,18 @@ pub fn matches(query: &str, name: &str, entry_description: &str) -> bool {
 
 #[must_use]
 pub fn skill_installed(definition: &AgentDefinition, root: &Path, name: &str) -> bool {
-    let skill_file = user_layout(definition)
+    skill_installed_in(definition, Scope::User, root, name)
+}
+
+#[must_use]
+pub fn expert_installed(definition: &AgentDefinition, root: &Path, name: &str) -> bool {
+    expert_installed_in(definition, Scope::User, root, name)
+}
+
+fn skill_installed_in(definition: &AgentDefinition, scope: Scope, root: &Path, name: &str) -> bool {
+    let skill_file = definition
+        .install
+        .layout(scope)
         .skill_dir
         .resolve(root)
         .join(name)
@@ -596,9 +608,13 @@ pub fn skill_installed(definition: &AgentDefinition, root: &Path, name: &str) ->
     is_file(&skill_file)
 }
 
-#[must_use]
-pub fn expert_installed(definition: &AgentDefinition, root: &Path, name: &str) -> bool {
-    is_expert_file_installed(definition, &user_agents_dir(definition, root), name)
+fn expert_installed_in(
+    definition: &AgentDefinition,
+    scope: Scope,
+    root: &Path,
+    name: &str,
+) -> bool {
+    is_expert_file_installed(definition, &agents_dir(definition, scope, root), name)
 }
 
 #[must_use]
@@ -1423,6 +1439,95 @@ mod tests {
             assert!(entry.enabled);
             assert_eq!(entry.statuses, vec![EntryStatus::Missing; AGENTS.len()]);
         }
+    }
+
+    #[test]
+    fn builtin_skills_and_experts_resolve_layout_by_scope() {
+        let home = tempdir().expect("home tempdir");
+        let root = tempdir().expect("scope root tempdir");
+        let skill_name = SKILLS[0].0;
+        let expert_name = EXPERTS[0].0;
+
+        let skill_agent_ix = AGENTS
+            .iter()
+            .position(|agent| {
+                let install = &agent.definition().install;
+                install
+                    .layout(Scope::Project)
+                    .skill_dir
+                    .resolve(root.path())
+                    != install.layout(Scope::User).skill_dir.resolve(root.path())
+            })
+            .expect("at least one agent has distinct project/user skill_dir");
+        let skill_def = AGENTS[skill_agent_ix].definition();
+        let project_skill_dir = skill_def
+            .install
+            .layout(Scope::Project)
+            .skill_dir
+            .resolve(root.path())
+            .join(skill_name);
+        fs::create_dir_all(&project_skill_dir).expect("mkdir project skill");
+        fs::write(project_skill_dir.join("SKILL.md"), "# skill").expect("write project skill");
+
+        let user_scan = rescan(home.path(), Scope::User, root.path());
+        let project_scan = rescan(home.path(), Scope::Project, root.path());
+        let user_skill = user_scan
+            .skills
+            .iter()
+            .find(|entry| entry.name == skill_name && entry.origin == Origin::Builtin)
+            .expect("builtin skill in user scan");
+        let project_skill = project_scan
+            .skills
+            .iter()
+            .find(|entry| entry.name == skill_name && entry.origin == Origin::Builtin)
+            .expect("builtin skill in project scan");
+        assert_eq!(user_skill.statuses[skill_agent_ix], EntryStatus::Missing);
+        assert_eq!(
+            project_skill.statuses[skill_agent_ix],
+            EntryStatus::Installed
+        );
+
+        let expert_agent_ix = AGENTS
+            .iter()
+            .position(|agent| {
+                let def = agent.definition();
+                agents_dir(def, Scope::Project, root.path())
+                    != agents_dir(def, Scope::User, root.path())
+            })
+            .expect("at least one agent has distinct project/user agents_dir");
+        let expert_def = AGENTS[expert_agent_ix].definition();
+        let project_agents_dir = agents_dir(expert_def, Scope::Project, root.path());
+        let shape = expert_def.install.expert_file;
+        if let Some(nested) = shape.nested_file {
+            let dir = project_agents_dir.join(expert_name);
+            fs::create_dir_all(&dir).expect("mkdir project expert");
+            fs::write(dir.join(nested), "# expert").expect("write project nested expert");
+        } else {
+            fs::create_dir_all(&project_agents_dir).expect("mkdir project agents dir");
+            fs::write(
+                project_agents_dir.join(format!("{expert_name}.{}", shape.extension)),
+                "# expert",
+            )
+            .expect("write project flat expert");
+        }
+
+        let user_scan = rescan(home.path(), Scope::User, root.path());
+        let project_scan = rescan(home.path(), Scope::Project, root.path());
+        let user_expert = user_scan
+            .experts
+            .iter()
+            .find(|entry| entry.name == expert_name && entry.origin == Origin::Builtin)
+            .expect("builtin expert in user scan");
+        let project_expert = project_scan
+            .experts
+            .iter()
+            .find(|entry| entry.name == expert_name && entry.origin == Origin::Builtin)
+            .expect("builtin expert in project scan");
+        assert_eq!(user_expert.statuses[expert_agent_ix], EntryStatus::Missing);
+        assert_eq!(
+            project_expert.statuses[expert_agent_ix],
+            EntryStatus::Installed
+        );
     }
 
     #[test]
