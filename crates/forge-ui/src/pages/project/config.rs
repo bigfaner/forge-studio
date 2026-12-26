@@ -5,6 +5,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use forge_agents::{
@@ -19,11 +20,10 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, WeakEntity, div, px,
+    TestSupportExt as _, Window, div, px,
 };
 
 use crate::common::opener::FolderOpenerHandle;
-use crate::pages::project::overview::{OverviewEvent, OverviewPage};
 use crate::theme::{KPI_HOVER_SURFACE, head_surface};
 
 /// 树一表头键（forge 根 = forge_home 绝对路径）与树二表头键（工作区 .forge），
@@ -624,16 +624,17 @@ pub(crate) fn ins_box(
         .into_any_element()
 }
 
+type OpenItemCallback = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+
 fn cfg_row(
     cx: &App,
     id: SharedString,
     primary: SharedString,
     desc: &str,
-    page: &WeakEntity<OverviewPage>,
+    on_open_item: OpenItemCallback,
     item_id: &str,
 ) -> AnyElement {
     let theme = cx.theme();
-    let page = page.clone();
     let tooltip = desc.to_owned();
     let desc = desc.to_owned();
     let item_id = item_id.to_owned();
@@ -673,19 +674,9 @@ fn cfg_row(
             Tooltip::new(SharedString::from(tooltip.clone())).build(window, cx)
         })
         .on_click({
-            let page = page.clone();
             let item_id = item_id.clone();
             move |_: &ClickEvent, window, cx: &mut App| {
-                page.update(cx, |page, cx| {
-                    page.handle_event(
-                        &OverviewEvent::OpenHostItem {
-                            item: item_id.clone(),
-                        },
-                        window,
-                        cx,
-                    );
-                })
-                .ok();
+                on_open_item(&item_id, window, cx);
             }
         })
         .into_any_element()
@@ -724,10 +715,11 @@ fn source_head(cx: &App, id: &'static str, source: &str) -> AnyElement {
 /// 默认态整列（ins-head + 五卡）；config 未就绪时只渲染头部。
 pub fn project_config_panel(
     cx: &App,
-    page: &WeakEntity<OverviewPage>,
     project_key: &str,
     config: Option<&ProjectConfig>,
+    on_open_item: impl Fn(&str, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    let on_open_item: OpenItemCallback = Rc::new(on_open_item);
     let head_title = config
         .and_then(|config| (!config.project_name.is_empty()).then(|| config.project_name.clone()))
         .or_else(|| (!project_key.is_empty()).then(|| project_key.to_owned()))
@@ -783,7 +775,7 @@ pub fn project_config_panel(
                             SharedString::from(format!("ov-cfg-row-{}", item.id)),
                             SharedString::from(item.row_label.clone()),
                             &item.desc,
-                            page,
+                            Rc::clone(&on_open_item),
                             item.id.as_str(),
                         )
                     })

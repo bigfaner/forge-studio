@@ -169,22 +169,6 @@ pub fn agent_card(display_name: &'static str, view: &McpView, user_only: bool) -
 }
 
 impl McpState {
-    /// 按口径装配：每个 Agent 构造用户级与项目级两份视图，状态层经
-    /// `catalog::merge_status` 合并（`project_root` 为空则只有用户级）。
-    #[must_use]
-    pub fn load(input: MergeInput, user_root: &Path, project_root: Option<&Path>) -> Self {
-        let views: Vec<(McpView, Option<McpView>)> = (0..catalog::agent_display_names().len())
-            .map(|ix| {
-                let user = catalog::mcp_view(ix, forge_agents::Scope::User, user_root, user_root);
-                let project = project_root.map(|root| {
-                    catalog::mcp_view(ix, forge_agents::Scope::Project, user_root, root)
-                });
-                (user, project)
-            })
-            .collect();
-        Self::merged(input, &views)
-    }
-
     /// 两级视图 → 合并卡片（纯函数，单测入口）。
     #[must_use]
     pub fn merged(input: MergeInput, views: &[(McpView, Option<McpView>)]) -> Self {

@@ -41,7 +41,8 @@ use crate::common::dialogs::{
     CommitDetailDialogState, CommitDialogHost, DetailDialogData, DetailDialogKind,
     DetailLinkAction, DetailRow, DocFile, DocSequenceState, TransitionCheck, TransitionDialogData,
     TransitionDialogState, TransitionEdge, TransitionEdgeVerdict, bug_dialog_data, detail_dialog,
-    doc_sequence_dialog, transition_dialog,
+    doc_failure_parts, doc_path_of, doc_sequence_dialog, doc_size_label, doc_updated_label,
+    read_doc_file, transition_dialog,
 };
 use crate::common::pager::window as pager_window;
 use crate::common::pager::{PagerState, list_cap, pager_bar};
@@ -55,7 +56,6 @@ use crate::pages::project::overview_data::{
     self, BugTopRow, DecisionItem, DecisionSource, KernelOverview, KpiCounts, LoadFailure,
     OverviewReadSource, TimelineRow, WorkerDetailView,
 };
-use crate::pages::project::spec_detail::docs;
 
 use crate::pages::project::worker_inspector::{expert_label_of, worker_inspector};
 use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView};
@@ -2565,7 +2565,7 @@ fn meta_parts(cx: &App, parts: impl IntoIterator<Item = String>) -> AnyElement {
 fn doc_file_of(root: &Path, rel: &str, related: &SharedString) -> DocFile {
     if is_image_path(rel) {
         // 图片产物不走文本解码：绝对路径图片引用内嵌显示，元数据取文件信息。
-        let path = docs::doc_path_of(root, rel);
+        let path = doc_path_of(root, rel);
         let name = path
             .file_name()
             .map_or_else(
@@ -2574,8 +2574,8 @@ fn doc_file_of(root: &Path, rel: &str, related: &SharedString) -> DocFile {
             )
             .clone();
         let markdown = format!("![{name}]({})", path.display());
-        let updated = docs::doc_updated_label(&path).unwrap_or_else(|| "—".to_owned());
-        let size = docs::doc_size_label(&path);
+        let updated = doc_updated_label(&path).unwrap_or_else(|| "—".to_owned());
+        let size = doc_size_label(&path);
         return DocFile {
             name: SharedString::from(name),
             path,
@@ -2586,8 +2586,8 @@ fn doc_file_of(root: &Path, rel: &str, related: &SharedString) -> DocFile {
             related: vec![related.clone()],
         };
     }
-    let (name, path, markdown, size, updated) = docs::read_doc_file(root, rel)
-        .unwrap_or_else(|failure| docs::doc_failure_parts(root, rel, failure));
+    let (name, path, markdown, size, updated) =
+        read_doc_file(root, rel).unwrap_or_else(|failure| doc_failure_parts(root, rel, failure));
     DocFile {
         name: SharedString::from(name),
         path,
@@ -2762,8 +2762,8 @@ impl Render for OverviewPage {
             .child(spec_card(cx, &page, self))
             .child(bug_card(cx, &page, self));
 
-        let inspector_content = match self.selected_worker.as_deref() {
-            Some(session_id) => match self.worker_detail_failure.as_ref() {
+        let inspector_content = if let Some(session_id) = self.selected_worker.as_deref() {
+            match self.worker_detail_failure.as_ref() {
                 Some(failure) => failure_row(cx, FailureFace::WorkerDetail, failure, &page),
                 None => worker_inspector(
                     cx,
@@ -2771,13 +2771,25 @@ impl Render for OverviewPage {
                     &expert_label_of(&self.workers, session_id),
                     self.worker_detail.as_ref(),
                 ),
-            },
-            None => config::project_config_panel(
+            }
+        } else {
+            let page_for_cfg = page.clone();
+            config::project_config_panel(
                 cx,
-                &page,
                 self.project_name.as_deref().unwrap_or(&self.project_key),
                 self.config.as_ref(),
-            ),
+                move |item_id, window, cx| {
+                    let _ = page_for_cfg.update(cx, |page, cx| {
+                        page.handle_event(
+                            &OverviewEvent::OpenHostItem {
+                                item: item_id.to_owned(),
+                            },
+                            window,
+                            cx,
+                        );
+                    });
+                },
+            )
         };
         let inspector_width = self
             .studio
