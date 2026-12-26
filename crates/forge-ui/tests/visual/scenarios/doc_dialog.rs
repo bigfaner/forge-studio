@@ -1058,10 +1058,40 @@ fn production_doc_file(root: &Path, rel: &Path) -> forge_ui::common::dialogs::Do
     }
 }
 
-/// 预置三夹具：不存在（故意不写）/ UTF-16 LE BOM 正文 / ACL 拒读。
+#[cfg(windows)]
+fn write_unreadable_file(path: &Path, content: &[u8]) {
+    if path.exists() {
+        let _ = std::process::Command::new("icacls")
+            .arg(path)
+            .arg("/reset")
+            .status();
+        let _ = std::fs::remove_file(path);
+    }
+    std::fs::write(path, content).expect("写拒读夹具");
+    let status = std::process::Command::new("icacls")
+        .arg(path)
+        .args(["/deny", "*S-1-1-0:(R)"])
+        .status()
+        .expect("icacls 可用（Windows 自带）");
+    assert!(status.success(), "ACL 拒读设置失败（icacls /deny）");
+}
+
+#[cfg(unix)]
+fn write_unreadable_file(path: &Path, content: &[u8]) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    if path.exists() {
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644));
+        let _ = std::fs::remove_file(path);
+    }
+    std::fs::write(path, content).expect("写拒读夹具");
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000))
+        .expect("设置不可读权限失败（chmod 000）");
+}
+
 fn failure_cases_fixture_act() -> Step {
     Step::Act {
-        describe: "预置读失败三夹具：不存在 / UTF-16 LE 正文 / ACL 拒读",
+        describe: "预置读失败三夹具：不存在 / UTF-16 LE 正文 / 权限拒读",
         action: Box::new(|_, _, _| {
             let dir = forge_ui::studio_read::decision_doc_root("").join(FAIL_CASE_DIR);
             std::fs::create_dir_all(&dir).expect("创建失败分类夹具目录");
@@ -1070,23 +1100,7 @@ fn failure_cases_fixture_act() -> Step {
                 bytes.extend_from_slice(&unit.to_le_bytes());
             }
             std::fs::write(dir.join("utf16.md"), bytes).expect("写 UTF-16 夹具");
-            // 预置库（FORGE_VISUAL_PRESEEDED_HOME）复用时会残留上轮 ACL 拒读的
-            // denied.md，覆盖写会 PermissionDenied：先 /reset 撤 ACE 再删旧重写。
-            let denied = dir.join("denied.md");
-            if denied.exists() {
-                let _ = std::process::Command::new("icacls")
-                    .arg(&denied)
-                    .arg("/reset")
-                    .status();
-                let _ = std::fs::remove_file(&denied);
-            }
-            std::fs::write(&denied, b"denied body").expect("写拒读夹具");
-            let status = std::process::Command::new("icacls")
-                .arg(dir.join("denied.md"))
-                .args(["/deny", "*S-1-1-0:(R)"])
-                .status()
-                .expect("icacls 可用（Windows 自带）");
-            assert!(status.success(), "ACL 拒读设置失败（icacls /deny）");
+            write_unreadable_file(&dir.join("denied.md"), b"denied body");
         }),
     }
 }
