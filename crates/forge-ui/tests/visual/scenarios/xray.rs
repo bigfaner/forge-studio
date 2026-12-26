@@ -1740,7 +1740,7 @@ fn expect_values(count: usize) -> Expect {
 }
 
 /// Roadmap 卡摘要弹窗与 Task 卡共用任务详情浮层：Roadmap 点卡弹摘要 dialog
-/// 带「进入详情」主按钮；Task 点卡打开 common::widgets::task_detail 浮层
+/// 无诱饵主按钮；Task 点卡打开 common::widgets::task_detail 浮层
 ///（同一对象同一张浮层）；弹窗快照过 assert_no_uuid。
 fn xray_dialog_card_summary_scenario() -> Scenario {
     let mut steps = open_xray("生产写径构造透视夹具（幂等）");
@@ -1789,8 +1789,8 @@ fn xray_dialog_card_summary_scenario() -> Scenario {
         })),
         Step::ExpectState(Box::new(|_, window, _| {
             assert!(
-                window.try_find(ElementId::from("detail-action-roadmap")).is_some(),
-                "Roadmap 摘要应带「进入详情」主按钮"
+                window.try_find(ElementId::from("detail-action-roadmap")).is_none(),
+                "Roadmap 摘要弹窗已砍掉诱饵按钮 detail-action-roadmap，不应在场"
             );
         })),
         Step::Snapshot("xray-dialog-roadmap"),

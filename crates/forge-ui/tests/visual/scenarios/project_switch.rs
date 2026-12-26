@@ -472,7 +472,7 @@ fn switch_resets_scope_scenario() -> Scenario {
                     "切项目后弹层应关闭"
                 );
             })),
-            expect_crumbs(&["概览"], &[false]),
+            expect_crumbs(&["项目"], &[false]),
             Step::Snapshot("shell-proj-scope-reset"),
         ])
         .collect(),

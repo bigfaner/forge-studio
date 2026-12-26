@@ -1571,42 +1571,22 @@ fn bugs_scenario() -> Scenario {
                     window.try_find(eid("ov-spec-empty")).is_some(),
                     "空项目规格进度应渲染空态"
                 );
-                // 两块空态都要有可点下一步：行元素在场且可见。
-                for (row, button) in [
-                    ("ov-spec-empty", "ov-spec-create"),
-                    ("ov-bug-empty", "ov-bug-to-ledger"),
-                ] {
-                    let element = window
-                        .try_find(eid(row))
-                        .unwrap_or_else(|| panic!("空态行 {row} 应在场"));
-                    assert!(element.visible(), "空态行 {row} 应可见");
-                    let action = window
-                        .try_find(eid(button))
-                        .unwrap_or_else(|| panic!("空态 {row} 应带下一步入口 {button}"));
-                    assert!(
-                        action.visible() && action.bounds().size.width > px(0.),
-                        "下一步入口 {button} 应在场可见"
-                    );
-                }
-            })),
-            click("规格空态「创建第一个规格」", by("ov-spec-create")),
-            Step::ExpectState(Box::new(|studio, _, _| {
-                assert_eq!(
-                    studio.current_page(),
-                    PageId::RoadmapXray,
-                    "规格空态下一步应跳路线图"
+                assert!(
+                    window.try_find(eid("ov-spec-create")).is_none(),
+                    "规格空态已砍掉诱饵按钮 ov-spec-create"
+                );
+                let bug_empty = window
+                    .try_find(eid("ov-bug-empty"))
+                    .expect("空态行 ov-bug-empty 应在场");
+                assert!(bug_empty.visible(), "空态行 ov-bug-empty 应可见");
+                let action = window
+                    .try_find(eid("ov-bug-to-ledger"))
+                    .expect("空态 ov-bug-empty 应带下一步入口 ov-bug-to-ledger");
+                assert!(
+                    action.visible() && action.bounds().size.width > px(0.),
+                    "下一步入口 ov-bug-to-ledger 应在场可见"
                 );
             })),
-            Step::Act {
-                describe: "经壳回跳清栈回概览",
-                action: Box::new(|studio, _, cx| {
-                    studio.update(cx, |studio, cx| studio.jump_back(0, cx));
-                }),
-            },
-            settle_when("回跳后概览重建（空项目）", |studio, _, _| {
-                studio.current_page() == PageId::Overview
-                    && studio.project_key() == Some("walk-proj-ovb")
-            }),
             click("Bug 空态「去 Bug 台账」", by("ov-bug-to-ledger")),
             Step::ExpectState(Box::new(|studio, _, _| {
                 assert_eq!(

@@ -1,6 +1,6 @@
 //! 规格详情走查（spec G1 AC：三栏 / 页头 / KPI 筛选 / Segmented）：
 //! detail-head 到达页面走左树真实入口、三栏 224/310、页头标题与
-//! `slug · 路线图 › 里程碑` 与待验收两按钮在场；detail-kpi-active KPI 点击 →
+//! `slug · 路线图 › 里程碑` 与状态胶囊在场（开放全合法边流转）；detail-kpi-active KPI 点击 →
 //! 过滤投影收敛 + 选中态浅灰下划线像素探针、再点回全部。
 
 use std::path::Path;
@@ -411,6 +411,41 @@ fn expect_three_columns() -> Expect {
     })
 }
 
+fn expect_head_fields() -> Expect {
+    Box::new(move |studio, window, cx| {
+        let title = window.try_find(eid("sd-title")).expect("页头标题应在场");
+        assert!(title.visible(), "页头标题应可见");
+        let origin_el = window
+            .try_find(eid("sd-origin"))
+            .unwrap_or_else(|| panic!("页头出处行应在场"));
+        assert!(origin_el.visible(), "页头出处行应可见");
+        let page = page_of(studio);
+        let head = &page.read(cx).spec().expect("详情卡已装载").head;
+        assert_eq!(
+            (
+                head.slug.as_str(),
+                head.roadmap_slug.as_deref(),
+                head.milestone_title.as_deref()
+            ),
+            (HEAD_SLUG, Some(HEAD_ROADMAP), Some(HEAD_MILESTONE)),
+            "出处行数据侧应为 slug · 路线图 › 里程碑"
+        );
+        for removed in ["sd-reject", "sd-accept"] {
+            assert!(
+                window.try_find(eid(removed)).is_none(),
+                "旧待验收按钮 {removed} 已砍掉，不应在场"
+            );
+        }
+        let pill = window.try_find(eid("sd-status")).expect("状态胶囊应在场");
+        assert!(pill.visible(), "状态胶囊应可见");
+        let pill_text = text_under(window, "sd-status");
+        assert_eq!(
+            pill_text, "待验收",
+            "状态胶囊应显示词表值「待验收」，实际「{pill_text}」"
+        );
+    })
+}
+
 /// detail-head 场景（1600 宽取证）：夹具构造期落库，到达页面走左树真实入口。
 fn head_scenario() -> Scenario {
     let caret_roadmap: &'static str =
@@ -450,35 +485,7 @@ fn head_scenario() -> Scenario {
             },
             settle_detail_loaded(),
             Step::ExpectState(expect_three_columns()),
-            Step::ExpectState(Box::new(move |studio, window, cx| {
-                let title = window.try_find(eid("sd-title")).expect("页头标题应在场");
-                assert!(title.visible(), "页头标题应可见");
-                let origin_el = window
-                    .try_find(eid("sd-origin"))
-                    .unwrap_or_else(|| panic!("页头出处行应在场"));
-                assert!(origin_el.visible(), "页头出处行应可见");
-                // 出处行的数据侧：读面 head 携带路线图与里程碑（渲染同一来源）。
-                let page = page_of(studio);
-                let head = &page.read(cx).spec().expect("详情卡已装载").head;
-                assert_eq!(
-                    (head.slug.as_str(), head.roadmap_slug.as_deref(), head.milestone_title.as_deref()),
-                    (HEAD_SLUG, Some(HEAD_ROADMAP), Some(HEAD_MILESTONE)),
-                    "出处行数据侧应为 slug · 路线图 › 里程碑"
-                );
-                for button in ["sd-reject", "sd-accept"] {
-                    let element = window
-                        .try_find(eid(button))
-                        .unwrap_or_else(|| panic!("待验收按钮 {button} 应在场"));
-                    assert!(element.visible(), "待验收按钮 {button} 应可见");
-                }
-                // 页首状态胶囊显示词表中文（夹具态 = awaiting_acceptance；
-                // 状态胶囊只在页头，右栏不重复）。
-                let pill_text = text_under(window, "sd-status");
-                assert_eq!(
-                    pill_text, "待验收",
-                    "状态胶囊应显示词表值「待验收」，实际「{pill_text}」"
-                );
-            })),
+            Step::ExpectState(expect_head_fields()),
             Step::ExpectState(Box::new(|studio, window, cx| {
                 assert_eq!(
                     page_of(studio).read(cx).view(),
@@ -495,6 +502,22 @@ fn head_scenario() -> Scenario {
                 );
             })),
             Step::Snapshot("detail-head"),
+            click("页头状态胶囊（开放全合法边流转弹窗）", by("sd-status")),
+            settle_when("全合法边流转弹窗入场", |_, window, _| {
+                window.try_find(eid("tr-edges")).is_some()
+            }),
+            Step::ExpectState(Box::new(|_, window, _| {
+                let edges = window
+                    .try_find(eid("tr-edges"))
+                    .expect("待验收状态胶囊应开放全合法边流转列表");
+                assert!(edges.visible(), "流转边列表应可见");
+            })),
+            Step::Act {
+                describe: "关闭状态流转弹窗",
+                action: Box::new(|_, window, cx| {
+                    gpui_kit::component::WindowExt::close_dialog(window, cx);
+                }),
+            },
             ]);
             steps
         },

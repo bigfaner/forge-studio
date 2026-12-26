@@ -583,7 +583,7 @@ fn crumbs_scenario() -> Scenario {
                 "导航到 Roadmap 透视",
             ),
             settle_page(PageId::RoadmapXray),
-            expect_crumbs(&["概览", CRUMB_ROADMAP_SLUG], &[true, false]),
+            expect_crumbs(&["项目", CRUMB_ROADMAP_SLUG], &[true, false]),
             Step::Snapshot("shell-crumbs-roadmap"),
             navigate_shell(
                 NavTarget::Milestone {
@@ -594,7 +594,7 @@ fn crumbs_scenario() -> Scenario {
             ),
             settle_page(PageId::RoadmapXray),
             expect_crumbs(
-                &["概览", CRUMB_ROADMAP_SLUG, CRUMB_MILESTONE_ID],
+                &["项目", CRUMB_ROADMAP_SLUG, CRUMB_MILESTONE_ID],
                 &[true, true, false],
             ),
             Step::Snapshot("shell-crumbs-milestone"),
@@ -608,7 +608,7 @@ fn crumbs_scenario() -> Scenario {
             settle_page(PageId::SpecDetail),
             expect_crumbs(
                 &[
-                    "概览",
+                    "项目",
                     CRUMB_ROADMAP_SLUG,
                     CRUMB_MILESTONE_ID,
                     CRUMB_SPEC_SLUG,
@@ -624,7 +624,7 @@ fn crumbs_scenario() -> Scenario {
             expect_nav_stack(vec![NavTarget::Roadmap {
                 slug: CRUMB_ROADMAP_SLUG.to_owned(),
             }]),
-            expect_crumbs(&["概览", CRUMB_ROADMAP_SLUG], &[true, false]),
+            expect_crumbs(&["项目", CRUMB_ROADMAP_SLUG], &[true, false]),
             // 同层下钻替换不追加，面包屑恒 ≤ 4 级。
             navigate_shell(
                 NavTarget::Milestone {
@@ -652,7 +652,7 @@ fn crumbs_scenario() -> Scenario {
             settle_page(PageId::SpecDetail),
             expect_crumbs(
                 &[
-                    "概览",
+                    "项目",
                     CRUMB_ROADMAP_SLUG,
                     CRUMB_MILESTONE_ID,
                     SECOND_SPEC_SLUG,
@@ -676,7 +676,7 @@ fn crumbs_scenario() -> Scenario {
             // 一级菜单清栈重进：面包屑不残留 Roadmap 链。
             navigate_shell(NavTarget::Ledger, "导航到一级菜单 Bug 台账"),
             settle_page(PageId::Ledger),
-            expect_crumbs(&["概览", "Bug 台账"], &[true, false]),
+            expect_crumbs(&["项目", "Bug 台账"], &[true, false]),
             expect_nav_stack(vec![NavTarget::Ledger]),
             Step::Snapshot("shell-crumbs-ledger-menu"),
         ],
@@ -696,7 +696,7 @@ fn crumbs_topnav_scenario() -> Scenario {
         "先进入 Spec 详情（制造上一页 Spec 路径）",
     ));
     steps.push(settle_page(PageId::SpecDetail));
-    steps.push(expect_crumbs(&["概览", CRUMB_SPEC_SLUG], &[true, false]));
+    steps.push(expect_crumbs(&["项目", CRUMB_SPEC_SLUG], &[true, false]));
     steps.extend(click_sidebar(PageId::Hooks));
     steps.push(expect_crumbs(&["Hooks"], &[false]));
     steps.push(expect_no_prev_spec_path());
