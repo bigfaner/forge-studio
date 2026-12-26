@@ -1,6 +1,6 @@
-//! Windows 隐藏属性走查（G3-05 真机取证）：SetFileAttributesW 预置隐藏条目，
-//! 直调 run_import 走文件夹导入，断言落盘树与列表均无隐藏条目。
-//! 属性 API 平台专有，实现体 `#[cfg(windows)]`；非 Windows 清单为空。
+//! Windows 隐藏属性走查：预置隐藏条目后调用 run_import，断言落盘树与列表均无隐藏条目。
+//! 依赖 Windows 文件属性与 PowerShell 预置且仅作点名取证，故标 `ignored: true` 避开全量批跑；
+//! 属性 API 平台专有，实现体 `#[cfg(windows)]`，非 Windows 平台清单为空。
 
 #[cfg(windows)]
 use super::support::{capability_home, click_sidebar, page_of, scenario};
@@ -22,7 +22,9 @@ const HIDDEN_SKILL: &str = "hidden-walk-skill";
 
 #[cfg(windows)]
 pub(super) fn scenarios() -> Vec<Scenario> {
-    vec![scenario("import-hidden-windows", hidden_steps())]
+    let mut hidden = scenario("import-hidden-windows", hidden_steps());
+    hidden.ignored = true;
+    vec![hidden]
 }
 
 #[cfg(not(windows))]
