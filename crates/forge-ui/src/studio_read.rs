@@ -22,7 +22,8 @@ use forge_infra::ports::{Clock, SystemClock, SystemRunner};
 use forge_project::{
     BugOutcome, BugRow, BugService, BugStatus, CloseKind, CommandRunner, CommitReadError,
     CommitSummary, ListBugsInput, ListSort, ProjectCounters, ProjectError, ProjectSummary,
-    ResolveBugInput, SessionContext, list_projects as kernel_list_projects, read_commit_summaries,
+    ResolveBugInput, SessionContext, WorktreeEntry, list_projects as kernel_list_projects,
+    list_worktree_entries, read_commit_summaries,
 };
 use forge_spec::doc_writer::FsDocWriter;
 use forge_spec::errors::SpecErrorCode;
@@ -826,6 +827,24 @@ pub fn decision_doc_root_in(forge_root: &Path, project_key: &str) -> PathBuf {
         return PathBuf::new();
     };
     doc_root_of(Path::new(&paths.forge_dir))
+}
+
+#[must_use]
+pub fn list_project_worktrees(project_key: &str) -> Vec<WorktreeEntry> {
+    list_project_worktrees_in(&crate::catalog::forge_home(), project_key, &SystemRunner)
+}
+
+#[must_use]
+pub fn list_project_worktrees_in(
+    forge_root: &Path,
+    project_key: &str,
+    runner: &dyn CommandRunner,
+) -> Vec<WorktreeEntry> {
+    let root = decision_doc_root_in(forge_root, project_key);
+    if root.as_os_str().is_empty() {
+        return Vec::new();
+    }
+    list_worktree_entries(runner, &root)
 }
 
 #[must_use]
@@ -2399,5 +2418,68 @@ mod tests {
         faces
             .transition_task_status("proj-a", task_id, TaskStatus::Pending, "")
             .expect("恢复待执行");
+    }
+
+    #[test]
+    fn list_project_worktrees_in_resolves_project_root_and_degrades_absent_project() {
+        struct WorktreeRunner(PathBuf);
+        impl CommandRunner for WorktreeRunner {
+            fn run(
+                &self,
+                _program: &str,
+                args: &[&str],
+                cwd: Option<&Path>,
+            ) -> Result<RunOutput, RunError> {
+                match args {
+                    ["worktree", "list", "--porcelain"] if cwd == Some(self.0.as_path()) => {
+                        Ok(RunOutput {
+                            stdout: format!(
+                                "worktree {}\nHEAD aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nbranch refs/heads/main\n",
+                                self.0.display()
+                            ),
+                            stderr: String::new(),
+                            code: 0,
+                        })
+                    }
+                    ["status", "--porcelain"] if cwd == Some(self.0.as_path()) => Ok(RunOutput {
+                        stdout: " M Cargo.toml\n".to_owned(),
+                        stderr: String::new(),
+                        code: 0,
+                    }),
+                    _ => Err(RunError {
+                        message: "unexpected git call".to_owned(),
+                        timed_out: false,
+                    }),
+                }
+            }
+        }
+
+        let root = tempfile::tempdir().expect("临时根");
+        let conn = open_forge_db(root.path(), &TestClock).expect("建库");
+        let repo_root = root.path().join("repo");
+        let forge_dir = repo_root.join(".forge");
+        conn.lock()
+            .expect("连接锁")
+            .execute(
+                "INSERT OR IGNORE INTO project_projects (id, project_key, title, forge_dir, forge_dir_external, worktree_dir, archived, created_at, updated_at)
+                 VALUES (?1, 'proj-wt', 'WT项目', ?2, 0, '', 0, '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
+                [
+                    "55555555-5555-4555-8555-555555555555",
+                    forge_dir.to_string_lossy().as_ref(),
+                ],
+            )
+            .expect("预置项目");
+
+        let runner = WorktreeRunner(repo_root);
+        let entries = list_project_worktrees_in(root.path(), "proj-wt", &runner);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].branch.as_deref(), Some("main"));
+        assert!(entries[0].dirty);
+        assert!(!entries[0].prunable);
+
+        assert_eq!(
+            list_project_worktrees_in(root.path(), "absent-proj", &runner),
+            Vec::new()
+        );
     }
 }

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use forge_infra::forge_dirs::{DirParams, DirSources, registry, resolve};
+use forge_project::WorktreeEntry;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::IconName;
 use gpui_kit::component::button::Button;
@@ -16,7 +17,7 @@ use gpui_kit::{
 };
 
 use crate::common::opener::FolderOpenerHandle;
-use crate::theme::KPI_HOVER_SURFACE;
+use crate::theme::{DOT_AMBER, DOT_GREEN, DOT_RED, KPI_HOVER_SURFACE};
 
 const PROJECT_ROOT_KEY: &str = "project.root";
 const WORKSPACE_TREE_KEY: &str = "workspace.forge";
@@ -82,6 +83,7 @@ pub struct DirRow {
     pub key: &'static str,
     pub label: String,
     pub dir: PathBuf,
+    pub exists: bool,
 }
 
 /// 产物目录树：表头行 + 固定相对段子行。
@@ -90,6 +92,7 @@ pub struct DirTree {
     pub key: &'static str,
     pub label: &'static str,
     pub dir: PathBuf,
+    pub exists: bool,
     pub children: Vec<DirRow>,
 }
 
@@ -97,6 +100,7 @@ pub struct DirTree {
 pub struct ProjectConfig {
     pub project_name: String,
     pub dirs: Vec<DirTree>,
+    pub worktrees: Vec<WorktreeEntry>,
 }
 
 #[must_use]
@@ -105,10 +109,12 @@ pub fn load_project_config(
     root: &Path,
     project_key: &str,
     project_name: &str,
+    worktrees: Vec<WorktreeEntry>,
 ) -> ProjectConfig {
     ProjectConfig {
         project_name: project_name.to_owned(),
         dirs: load_dirs(forge_home, root, project_key),
+        worktrees,
     }
 }
 
@@ -135,10 +141,12 @@ fn load_dirs(forge_home: &Path, root: &Path, project_key: &str) -> Vec<DirTree> 
             } else {
                 dir_of(key)
             }?;
+            let exists = dir.exists();
             Some(DirRow {
                 key,
                 label: (*name).to_owned(),
                 dir,
+                exists,
             })
         })
         .collect();
@@ -147,12 +155,14 @@ fn load_dirs(forge_home: &Path, root: &Path, project_key: &str) -> Vec<DirTree> 
             key: PROJECT_ROOT_KEY,
             label: "项目根目录",
             dir: root.to_path_buf(),
+            exists: root.exists(),
             children: Vec::new(),
         },
         DirTree {
             key: WORKSPACE_TREE_KEY,
             label: "工作区 .forge",
-            dir: forge_dir,
+            dir: forge_dir.clone(),
+            exists: forge_dir.exists(),
             children,
         },
     ]
@@ -186,6 +196,18 @@ fn dir_row_element(cx: &App, row: &DirRow) -> AnyElement {
                 .whitespace_nowrap()
                 .child(row.label.clone()),
         )
+        .children((!row.exists).then(|| {
+            div()
+                .id(ElementId::Name(SharedString::from(format!(
+                    "cfg-dir-missing-{}",
+                    row.key
+                ))))
+                .test_support()
+                .text_size(px(11.))
+                .text_color(theme.muted_foreground)
+                .whitespace_nowrap()
+                .child("目录尚未生成")
+        }))
         .child(dir_open_button(row.key, &row.dir))
         .tooltip(move |window, cx| {
             Tooltip::new(SharedString::from(tooltip.clone())).build(window, cx)
@@ -223,11 +245,127 @@ fn dir_tree_elements(cx: &App, trees: &[DirTree]) -> Vec<AnyElement> {
                 key: tree.key,
                 label: tree.label.to_owned(),
                 dir: tree.dir.clone(),
+                exists: tree.exists,
             },
         ));
         elements.extend(tree.children.iter().map(|child| dir_row_element(cx, child)));
     }
     elements
+}
+
+fn worktree_row_element(cx: &App, idx: usize, wt: &WorktreeEntry) -> AnyElement {
+    let theme = cx.theme();
+    let (dot_color, status_label) = if wt.prunable {
+        (DOT_RED, "已失效")
+    } else if wt.dirty {
+        (DOT_AMBER, "有改动")
+    } else {
+        (DOT_GREEN, "干净")
+    };
+    let branch_label = wt.branch.clone().unwrap_or_else(|| {
+        if wt.head.len() >= 7 {
+            format!("detached@{}", &wt.head[..7])
+        } else {
+            "detached".to_owned()
+        }
+    });
+    let path_display = wt.path.clone();
+    let tooltip = wt.path.clone();
+    let open_dir = (!wt.prunable).then(|| PathBuf::from(&wt.path));
+    let mut row = div()
+        .id(ElementId::Name(SharedString::from(format!(
+            "ov-cfg-wt-{idx}"
+        ))))
+        .test_support()
+        .w_full()
+        .flex_col()
+        .gap(px(2.))
+        .py(px(4.))
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .w(px(7.))
+                                .h(px(7.))
+                                .rounded_full()
+                                .flex_shrink_0()
+                                .bg(gpui_kit::rgb(dot_color)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .child(branch_label),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(theme.muted_foreground)
+                        .whitespace_nowrap()
+                        .child(status_label),
+                ),
+        )
+        .child(
+            div()
+                .pl(px(13.))
+                .text_size(px(11.))
+                .text_color(theme.muted_foreground)
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .child(path_display),
+        )
+        .tooltip(move |window, cx| {
+            Tooltip::new(SharedString::from(tooltip.clone())).build(window, cx)
+        });
+    if let Some(dir) = open_dir {
+        row = row
+            .cursor_pointer()
+            .on_click(move |_, window, cx: &mut App| {
+                let opener = cx
+                    .try_global::<FolderOpenerHandle>()
+                    .map(|handle| Arc::clone(&handle.0));
+                if let Some(opener) = opener {
+                    opener(&dir, window, cx);
+                }
+            });
+    }
+    row.into_any_element()
+}
+
+fn worktree_elements(cx: &App, worktrees: &[WorktreeEntry]) -> Vec<AnyElement> {
+    if worktrees.is_empty() {
+        return vec![
+            div()
+                .text_size(px(12.))
+                .text_color(cx.theme().muted_foreground)
+                .child("暂无 Worktree")
+                .into_any_element(),
+        ];
+    }
+    worktrees
+        .iter()
+        .enumerate()
+        .map(|(idx, wt)| worktree_row_element(cx, idx, wt))
+        .collect()
 }
 
 /// 右栏头（工人态与默认态共用，原型 `.ins-head`）。
@@ -308,15 +446,29 @@ pub fn project_config_panel(
         .flex_col()
         .child(ins_head(cx, head_title));
     match config {
-        Some(config) => panel
-            .child(ins_box(
-                cx,
-                "ov-cfg-dirs",
-                "产物目录",
-                None,
-                dir_tree_elements(cx, &config.dirs),
-            ))
-            .into_any_element(),
+        Some(config) => {
+            let wt_count = div()
+                .text_size(px(11.))
+                .text_color(cx.theme().muted_foreground)
+                .child(format!("{} 个", config.worktrees.len()))
+                .into_any_element();
+            panel
+                .child(ins_box(
+                    cx,
+                    "ov-cfg-worktrees",
+                    "Worktree",
+                    Some(wt_count),
+                    worktree_elements(cx, &config.worktrees),
+                ))
+                .child(ins_box(
+                    cx,
+                    "ov-cfg-dirs",
+                    "产物目录",
+                    None,
+                    dir_tree_elements(cx, &config.dirs),
+                ))
+                .into_any_element()
+        }
         None => panel.into_any_element(),
     }
 }
@@ -326,7 +478,7 @@ mod tests {
     use super::*;
 
     fn loaded(root: &Path) -> ProjectConfig {
-        load_project_config(&root.join("home"), root, "slug-a", "项目名")
+        load_project_config(&root.join("home"), root, "slug-a", "项目名", Vec::new())
     }
 
     #[test]
@@ -372,5 +524,121 @@ mod tests {
     fn project_name_is_carried_to_panel_head() {
         let root = PathBuf::from("/nonexistent-forge-ui-config-test/project");
         assert_eq!(loaded(&root).project_name, "项目名");
+    }
+
+    #[test]
+    fn dir_exists_flag_tracks_disk_presence() {
+        let temp = tempfile::tempdir().expect("临时目录");
+        let root = temp.path();
+        std::fs::create_dir_all(root.join(".forge").join("docs")).expect("建 docs 目录");
+        let config = load_project_config(&root.join("home"), root, "slug-a", "项目名", Vec::new());
+
+        assert!(config.dirs[0].exists, "项目根目录存在");
+        assert!(config.dirs[1].exists, ".forge 根目录存在");
+        let docs = config.dirs[1]
+            .children
+            .iter()
+            .find(|c| c.key == "project.docs_dir")
+            .expect("docs 行应在场");
+        assert!(docs.exists, "已建 docs 目录应标 exists=true");
+        let probes = config.dirs[1]
+            .children
+            .iter()
+            .find(|c| c.key == "project.probes_dir")
+            .expect("probes 行应在场");
+        assert!(!probes.exists, "未建 probes 目录应标 exists=false");
+    }
+
+    #[test]
+    fn worktrees_are_preserved_in_project_config() {
+        let root = PathBuf::from("/nonexistent-forge-ui-config-test/project");
+        let wts = vec![
+            WorktreeEntry {
+                path: "/repo".to_owned(),
+                head: "1111111111111111111111111111111111111111".to_owned(),
+                branch: Some("main".to_owned()),
+                dirty: false,
+                prunable: false,
+            },
+            WorktreeEntry {
+                path: "/repo/.forge/worktrees/feat".to_owned(),
+                head: "2222222222222222222222222222222222222222".to_owned(),
+                branch: Some("feat".to_owned()),
+                dirty: true,
+                prunable: false,
+            },
+        ];
+        let config =
+            load_project_config(&root.join("home"), &root, "slug-a", "项目名", wts.clone());
+        assert_eq!(config.worktrees, wts);
+    }
+
+    #[gpui_kit::test]
+    fn panel_renders_worktree_card_and_missing_dir_hint(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{Render, Window, test::TestWindowExt as _};
+
+        struct Harness(ProjectConfig);
+        impl Render for Harness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                cx: &mut gpui_kit::Context<Self>,
+            ) -> impl IntoElement {
+                project_config_panel(cx, "slug-a", Some(&self.0))
+            }
+        }
+
+        let temp = tempfile::tempdir().expect("临时目录");
+        let root = temp.path();
+        std::fs::create_dir_all(root.join(".forge").join("docs")).expect("建 docs 目录");
+        let wts = vec![
+            WorktreeEntry {
+                path: root.display().to_string(),
+                head: "1111111111111111111111111111111111111111".to_owned(),
+                branch: Some("main".to_owned()),
+                dirty: false,
+                prunable: false,
+            },
+            WorktreeEntry {
+                path: root.join(".forge/worktrees/feat").display().to_string(),
+                head: "2222222222222222222222222222222222222222".to_owned(),
+                branch: Some("feat".to_owned()),
+                dirty: true,
+                prunable: false,
+            },
+            WorktreeEntry {
+                path: root.join(".forge/worktrees/gone").display().to_string(),
+                head: "3333333333333333333333333333333333333333".to_owned(),
+                branch: Some("gone".to_owned()),
+                dirty: false,
+                prunable: true,
+            },
+        ];
+        let config = load_project_config(&root.join("home"), root, "slug-a", "项目名", wts);
+        cx.update(gpui_kit::component::init);
+        let (_, window) = cx.add_window_view(|_, _| Harness(config));
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            for id in [
+                "ov-cfg-worktrees",
+                "ov-cfg-wt-0",
+                "ov-cfg-wt-1",
+                "ov-cfg-wt-2",
+                "cfg-dir-project.probes_dir",
+                "cfg-dir-missing-project.probes_dir",
+            ] {
+                let handle = window
+                    .try_find(ElementId::from(id))
+                    .unwrap_or_else(|| panic!("元素 {id} 应在场"));
+                assert!(handle.visible(), "元素 {id} 应可见");
+            }
+            assert_eq!(
+                window
+                    .try_find(ElementId::from("cfg-dir-missing-project.docs_dir"))
+                    .map(|h| h.visible()),
+                None,
+                "已存在目录行不应渲染「目录尚未生成」"
+            );
+        });
     }
 }

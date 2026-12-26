@@ -929,11 +929,13 @@ impl OverviewPage {
         let project_name = self.project_name.clone().unwrap_or_default();
         let task = cx.background_spawn(async move {
             let forge_home = crate::catalog::forge_home();
+            let worktrees = crate::studio_read::list_project_worktrees(&project_key);
             config::load_project_config(
                 &forge_home,
                 &crate::studio_read::decision_doc_root(&project_key),
                 &project_key,
                 &project_name,
+                worktrees,
             )
         });
         cx.spawn(async move |_, cx| {
