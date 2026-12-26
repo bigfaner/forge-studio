@@ -1,11 +1,12 @@
 use super::*;
 
 use gpui_kit::base::TestTextExt as _;
+use gpui_kit::component::h_flex;
+use gpui_kit::component::label::Label;
+use gpui_kit::{
+    AnyElement, App, ClickEvent, IntoElement, SharedString, WeakEntity, Window, div, px,
+};
 
-/// 待验收态（页头两按钮只在待验收显示）。
-const AWAITING_ACCEPTANCE: &str = "awaiting_acceptance";
-
-/// 页头两按钮预选的边：打回 → in_progress（须填说明）、验收通过 → completed（人专边）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransitionIntent {
     Reject,
@@ -20,30 +21,14 @@ impl TransitionIntent {
             Self::Accept => SpecStatus::Completed,
         }
     }
-
-    #[must_use]
-    pub const fn button_id(self) -> &'static str {
-        match self {
-            Self::Reject => "sd-reject",
-            Self::Accept => "sd-accept",
-        }
-    }
-
-    #[must_use]
-    pub const fn button_label(self) -> &'static str {
-        match self {
-            Self::Reject => "打回",
-            Self::Accept => "✓ 验收通过",
-        }
-    }
 }
 
-/// 页面事件词汇表（architecture §3）：区块回调一律上抛本枚举，页面统一分派。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SpecDetailEvent {
     SetView(SpecView),
     ToggleKpi(Option<KpiKind>),
     OpenTransition(TransitionIntent),
+    OpenStatusTransition,
 }
 
 impl SpecDetailPage {
@@ -128,9 +113,32 @@ pub(super) fn page_head(
     card: &SpecDetailCard,
 ) -> AnyElement {
     let theme = cx.theme();
-    let status_text = spec_status_of(&card.head.status)
-        .map_or(UNKNOWN_STATUS, |status| StatusLabel::from(status).label);
-    let mut head = h_flex()
+    let parsed_status = spec_status_of(&card.head.status);
+    let status_text =
+        parsed_status.map_or(UNKNOWN_STATUS, |status| StatusLabel::from(status).label);
+    let has_transitions =
+        parsed_status.is_some_and(|s| !SPEC_MACHINE.available_transitions(s).is_empty());
+    let mut status_pill = div()
+        .id("sd-status")
+        .test_support()
+        .flex_shrink_0()
+        .test_text(SharedString::from(status_text))
+        .child(pill(
+            cx,
+            parsed_status.map_or(PillVariant::Gray, spec_status_variant),
+            status_text,
+        ));
+    if has_transitions {
+        let page = page.clone();
+        status_pill = status_pill.cursor_pointer().on_click(
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                let event = SpecDetailEvent::OpenStatusTransition;
+                page.update(cx, |page, cx| page.handle_event(&event, window, cx))
+                    .ok();
+            },
+        );
+    }
+    let head = h_flex()
         .w_full()
         .items_center()
         .gap(px(10.))
@@ -152,37 +160,6 @@ pub(super) fn page_head(
                 .text_size(px(11.5))
                 .text_color(theme.muted_foreground),
         )
-        .child(
-            div()
-                .id("sd-status")
-                .test_support()
-                .flex_shrink_0()
-                .test_text(SharedString::from(status_text))
-                .child(pill(
-                    cx,
-                    spec_status_of(&card.head.status)
-                        .map_or(PillVariant::Gray, spec_status_variant),
-                    status_text,
-                )),
-        );
-    if card.head.status == AWAITING_ACCEPTANCE {
-        for intent in [TransitionIntent::Reject, TransitionIntent::Accept] {
-            let button = Button::new(intent.button_id())
-                .small()
-                .label(intent.button_label());
-            let button = match intent {
-                TransitionIntent::Reject => button.danger(),
-                TransitionIntent::Accept => button.primary(),
-            };
-            head = head.child(button.on_click({
-                let page = page.clone();
-                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                    let event = SpecDetailEvent::OpenTransition(intent);
-                    page.update(cx, |page, cx| page.handle_event(&event, window, cx))
-                        .ok();
-                }
-            }));
-        }
-    }
+        .child(status_pill);
     head.into_any_element()
 }

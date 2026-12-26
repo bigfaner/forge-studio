@@ -44,7 +44,7 @@ pub fn crumbs(stack: &[CrumbNode]) -> Vec<Crumb> {
 
 fn label_of(node: &CrumbNode) -> String {
     match node {
-        CrumbNode::Overview => "概览".to_string(),
+        CrumbNode::Overview => "项目".to_string(),
         CrumbNode::Roadmap { slug } => slug.clone(),
         CrumbNode::Ledger => "Bug 台账".to_string(),
         CrumbNode::Spec { slug, standalone } => {
@@ -84,7 +84,7 @@ mod tests {
 
     #[test]
     fn overview_only_stack() {
-        assert_eq!(labels(&[CrumbNode::Overview]), vec!["概览"]);
+        assert_eq!(labels(&[CrumbNode::Overview]), vec!["项目"]);
         assert_eq!(clickables(&[CrumbNode::Overview]), vec![false]);
     }
 
@@ -97,7 +97,7 @@ mod tests {
                 label: "M1 交付".into(),
             },
         ];
-        assert_eq!(labels(&stack), vec!["概览", "r1", "M1 交付"]);
+        assert_eq!(labels(&stack), vec!["项目", "r1", "M1 交付"]);
         assert_eq!(clickables(&stack), vec![true, true, false]);
     }
 
@@ -110,7 +110,7 @@ mod tests {
                 standalone: true,
             },
         ];
-        assert_eq!(labels(&stack), vec!["概览", "独立 Spec"]);
+        assert_eq!(labels(&stack), vec!["项目", "独立 Spec"]);
     }
 
     #[test]
@@ -123,7 +123,7 @@ mod tests {
                 standalone: false,
             },
         ];
-        assert_eq!(labels(&stack), vec!["概览", "r1", "spec-a"]);
+        assert_eq!(labels(&stack), vec!["项目", "r1", "spec-a"]);
     }
 
     #[test]
@@ -138,14 +138,14 @@ mod tests {
                 file_name: "design.md".into(),
             },
         ];
-        assert_eq!(labels(&stack), vec!["概览", "spec-a", "design.md"]);
+        assert_eq!(labels(&stack), vec!["项目", "spec-a", "design.md"]);
         assert_eq!(clickables(&stack), vec![true, true, false]);
     }
 
     #[test]
     fn ledger_shows_bug_ledger_label() {
         let stack = vec![CrumbNode::Overview, CrumbNode::Ledger];
-        assert_eq!(labels(&stack), vec!["概览", "Bug 台账"]);
+        assert_eq!(labels(&stack), vec!["项目", "Bug 台账"]);
         assert_eq!(clickables(&stack), vec![true, false]);
     }
 
@@ -190,7 +190,7 @@ mod tests {
         ]);
         assert_eq!(
             items.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(),
-            vec!["概览", "Hooks"]
+            vec!["项目", "Hooks"]
         );
         assert_eq!(
             items.iter().map(|c| c.mono).collect::<Vec<_>>(),

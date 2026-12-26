@@ -548,6 +548,7 @@ impl TreeRailState {
             rail.clone(),
             "tree-overview",
             &TreeRowKey::Overview,
+            self.selected.as_ref(),
             "概览",
             meta,
             pill,
@@ -563,6 +564,7 @@ impl TreeRailState {
             rail.clone(),
             "tree-ledger",
             &TreeRowKey::Ledger,
+            self.selected.as_ref(),
             "Bug 台账",
             meta,
             pill,
@@ -727,15 +729,21 @@ fn rail_title(
 }
 
 /// 区行（第一区）：padding 6×8、圆角 5、12.5px `--tx-2`；右侧 meta 或 pill。
+#[expect(
+    clippy::too_many_arguments,
+    reason = "第一区行装配需要主题、回调、选中态与计数"
+)]
 fn zone_row(
     theme: &Theme,
     rail: WeakEntity<TreeRailState>,
     row_id: &'static str,
     key: &TreeRowKey,
+    selected: Option<&TreeRowKey>,
     label: &'static str,
     meta: Option<String>,
     pill: Option<ZoneBadge>,
 ) -> ListItem {
+    let is_selected = selected == Some(key);
     let key = key.clone();
     let count_text = meta
         .clone()
@@ -746,6 +754,9 @@ fn zone_row(
         .py(px(6.))
         .px(px(8.))
         .rounded(px(5.))
+        .when(is_selected, |this| {
+            this.bg(theme.list_active).font_weight(FontWeight::SEMIBOLD)
+        })
         .child(
             h_flex()
                 .w_full()
@@ -778,8 +789,6 @@ fn zone_row(
         })
 }
 
-/// 树行渲染：一级 slug / 组标题（缩进 6）/ 二级标题（缩进 20，树线 13px）/
-/// 三级 slug（缩进 62，树线 13、47px）。
 fn tree_row(
     entry: &TreeEntry,
     rows: &RowMap,
@@ -797,11 +806,6 @@ fn tree_row(
         0 => 6.,
         1 => 20.,
         _ => 62.,
-    };
-    let tree_lines: &[f32] = match depth {
-        1 => &[13.],
-        2 => &[13., 47.],
-        _ => &[],
     };
 
     let mut row = ListItem::new(view.row_id.clone())
@@ -834,10 +838,10 @@ fn tree_row(
         return row;
     };
     if selected == Some(&key) {
-        row = row.font_weight(FontWeight::SEMIBOLD);
+        row = row.bg(theme.list_active).font_weight(FontWeight::SEMIBOLD);
     }
 
-    let content = tree_row_content(entry, view, &id, theme, rail, tree_lines);
+    let content = tree_row_content(entry, view, &id, theme, rail);
     let on_row_click = Rc::clone(on_row_click);
     row.child(content).on_click(move |_, window, cx| {
         cx.stop_propagation();
@@ -845,14 +849,12 @@ fn tree_row(
     })
 }
 
-/// 树行内容装配：折叠箭头 + 状态点 + 标签 + 树线。
 fn tree_row_content(
     entry: &TreeEntry,
     view: &RowView,
     id: &SharedString,
     theme: &Theme,
     rail: &WeakEntity<TreeRailState>,
-    tree_lines: &[f32],
 ) -> AnyElement {
     let mut content = h_flex().w_full().items_center().gap(px(6.)).min_w_0();
     if let Some(caret_id) = view.caret_id.clone() {
@@ -904,17 +906,6 @@ fn tree_row_content(
             .text_ellipsis()
             .child(view.label.clone()),
     );
-    for line_x in tree_lines {
-        content = content.child(
-            div()
-                .absolute()
-                .left(px(*line_x))
-                .top(px(0.))
-                .bottom(px(0.))
-                .w(px(1.))
-                .bg(theme.border),
-        );
-    }
     content.into_any_element()
 }
 /// 状态点：绿 / 琥珀 / 灰实心点，运行中转圈。

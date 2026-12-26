@@ -30,7 +30,9 @@ use crate::catalog;
 use crate::common::crumbs::{self, CrumbNode};
 use crate::common::opener::{FolderOpenerHandle, system_folder_opener};
 use crate::common::widgets::{PillVariant, crumbs_bar, pill_preset};
-use crate::common::wire::{RailRetryHandler, RowClickHandler, TreeRailModel, TreeRailState};
+use crate::common::wire::{
+    RailRetryHandler, RowClickHandler, TreeRailModel, TreeRailState, TreeRowKey,
+};
 use crate::icons::NavIcon;
 use crate::pages::{
     NavTarget, PAGES, PageGroup, PageGrouping, PageId, PageSeed, ViewScope, grouped_pages,
@@ -150,7 +152,14 @@ pub struct Studio {
     load_project: ProjectCountsLoader,
     load_tree: TreeRailLoader,
     reloads: u64,
-    subscriptions: Vec<Subscription>,
+    tree_sync: TreeSync,
+    subscriptions: HashMap<PageId, [Subscription; 3]>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TreeSync {
+    Idle,
+    Pending,
 }
 
 impl std::fmt::Debug for Studio {
@@ -221,6 +230,7 @@ impl Studio {
         let reader = production_reader(forge_root);
         let forge_root = forge_root.to_path_buf();
         cx.set_global(crate::studio_read::StudioReaderHandle(Arc::clone(&reader)));
+        cx.set_global(crate::studio_read::StudioForgeRoot(forge_root.clone()));
         cx.set_global(FolderOpenerHandle(system_folder_opener(Arc::new(
             forge_infra::ports::SystemRunner,
         ))));
@@ -251,7 +261,8 @@ impl Studio {
             load_project,
             load_tree,
             reloads: 0,
-            subscriptions: Vec::new(),
+            tree_sync: TreeSync::Idle,
+            subscriptions: HashMap::new(),
         };
         studio.reload_projects(cx);
         studio
@@ -293,6 +304,7 @@ impl Studio {
             Some(key) => {
                 self.status_cache.invalidate(&key);
                 self.ensure_project_counts(&key, cx);
+                self.reload_tree(cx);
             }
             None => self.reload_counts(cx),
         }
@@ -449,10 +461,14 @@ impl Studio {
         self.project_key = Some(project_key.to_owned());
         self.view_scope = ViewScope::Effective;
         self.views.clear();
+        self.subscriptions.clear();
         self.nav_stack.clear();
+        self.tree_sync = TreeSync::Pending;
         self.goto_page(PAGES[0].meta.id, None, None);
         let rail = self.ensure_rail(cx);
-        rail.update(cx, |rail, cx| rail.set_selected(None, cx));
+        rail.update(cx, |rail, cx| {
+            rail.set_selected(Some(TreeRowKey::Overview), cx);
+        });
         self.reload_tree(cx);
         self.reload_counts(cx);
     }
@@ -471,8 +487,14 @@ impl Studio {
         self.project_key = Some(project_key.to_owned());
         self.view_scope = ViewScope::Project;
         self.views.clear();
+        self.subscriptions.clear();
         self.nav_stack.clear();
+        self.tree_sync = TreeSync::Pending;
         self.goto_page(page, None, None);
+        let rail = self.ensure_rail(cx);
+        let selected = tree_key_for_state(page, &self.nav_stack, rail.read(cx).model());
+        rail.update(cx, |rail, cx| rail.set_selected(selected, cx));
+        self.reload_tree(cx);
         self.reload_counts(cx);
         cx.notify();
     }
@@ -482,6 +504,7 @@ impl Studio {
     pub fn set_view_scope(&mut self, scope: ViewScope, cx: &mut Context<Self>) {
         self.view_scope = scope;
         self.views.remove(&self.current);
+        self.subscriptions.remove(&self.current);
         let nav = self
             .nav_stack
             .last()
@@ -594,6 +617,7 @@ impl Studio {
     /// 顶级导航跳转清栈：面包屑只反映当前页，不残留上一页路径。
     pub fn open_page(&mut self, page: PageId) {
         self.nav_stack.clear();
+        self.tree_sync = TreeSync::Pending;
         self.goto_page(page, None, None);
     }
 
@@ -631,6 +655,7 @@ impl Studio {
     pub fn navigate(&mut self, target: NavTarget, selection: Option<String>) {
         let page = page_of_nav(&target);
         push_nav(&mut self.nav_stack, target.clone());
+        self.tree_sync = TreeSync::Pending;
         self.goto_page(page, Some(target), selection);
     }
 
@@ -641,6 +666,7 @@ impl Studio {
         };
         if seed.is_some() {
             self.views.remove(&page);
+            self.subscriptions.remove(&page);
         }
         if let Some(view) = self.views.get(&page) {
             return view.clone();
@@ -653,9 +679,10 @@ impl Studio {
         let mut seed = seed.unwrap_or_else(|| self.current_seed(None, None));
         seed.rail = self.rail.as_ref().map(Entity::downgrade);
         let mount = (entry.build)(window, cx, &seed);
-        self.subscriptions.push(mount.nav_events);
-        self.subscriptions.push(mount.shell_status);
-        self.subscriptions.push(mount.scope_events);
+        self.subscriptions.insert(
+            page,
+            [mount.nav_events, mount.shell_status, mount.scope_events],
+        );
         self.views.insert(page, mount.view.clone());
         mount.view
     }
@@ -806,6 +833,30 @@ impl Studio {
             .content(move |_state: &mut PopoverState, _, cx| {
                 let theme = cx.theme().clone();
                 let popover = cx.entity();
+                if projects.is_empty() {
+                    return v_flex()
+                        .id("proj-pop-content")
+                        .test_support()
+                        .w(px(324.))
+                        .py(px(14.))
+                        .px(px(12.))
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .id("proj-pop-empty")
+                                .test_support()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.foreground)
+                                .child("还没有登记项目"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(theme.muted_foreground)
+                                .child("在项目目录运行 dsh init 后即可在此切换。"),
+                        );
+                }
                 let rows: Vec<AnyElement> = projects
                     .iter()
                     .map(|row| project_row(row, current_key.as_deref(), &theme, &popover, &studio))
@@ -852,8 +903,9 @@ impl Studio {
             }))
     }
 
-    /// 回跳：栈截到目标深度并重放 seed（概览 = 清栈回首页）。
+    /// 回跳：栈截到目标深度并重放 seed（项目 = 清栈回首页）。
     pub fn jump_back(&mut self, depth: usize, cx: &mut Context<Self>) {
+        self.tree_sync = TreeSync::Pending;
         if depth == 0 || depth > self.nav_stack.len() {
             self.nav_stack.clear();
             self.goto_page(PAGES[0].meta.id, None, None);
@@ -864,6 +916,19 @@ impl Studio {
         self.nav_stack.truncate(depth);
         self.goto_page(page_of_nav(&target), Some(target), None);
         cx.notify();
+    }
+
+    fn sync_tree_and_crumbs(&mut self, cx: &mut Context<Self>) {
+        self.tree_sync = TreeSync::Idle;
+        let Some(rail) = self.rail.clone() else {
+            return;
+        };
+        let selected = {
+            let model = rail.read(cx).model();
+            resolve_nav_ownership(&mut self.nav_stack, &mut self.milestone_crumb_labels, model);
+            tree_key_for_state(self.current, &self.nav_stack, model)
+        };
+        rail.update(cx, |rail, cx| rail.set_selected(selected, cx));
     }
 
     /// 折叠图标钮 36×36：gpui-kit `SidebarMenuItem` 折叠行是 32px（行 p_2 ×
@@ -1346,7 +1411,7 @@ mod shell_crumbs_tests {
     fn empty_stack_leads_with_overview() {
         let items = crumbs(&crumb_nodes(&[], PageId::Overview, no_labels));
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].label, "概览");
+        assert_eq!(items[0].label, "项目");
         assert!(!items[0].clickable);
     }
 
@@ -1361,7 +1426,7 @@ mod shell_crumbs_tests {
         ];
         let items = crumbs(&crumb_nodes(&stack, PageId::Overview, no_labels));
         let labels: Vec<&str> = items.iter().map(|c| c.label.as_str()).collect();
-        assert_eq!(labels, vec!["概览", "Bug 台账", "spec-a"]);
+        assert_eq!(labels, vec!["项目", "Bug 台账", "spec-a"]);
         assert!(items[0].clickable && items[1].clickable && !items[2].clickable);
     }
 
@@ -1372,7 +1437,7 @@ mod shell_crumbs_tests {
             NavTarget::Selection(SelectionKind::Skill),
             NavTarget::Ledger,
         ];
-        assert_eq!(labels_of(&stack), vec!["概览", "Bug 台账"]);
+        assert_eq!(labels_of(&stack), vec!["项目", "Bug 台账"]);
     }
 
     #[test]
@@ -1457,11 +1522,11 @@ mod shell_crumbs_tests {
         let reported = |id: &str| (id == "ms-uuid").then(|| "M2 · 支付通道重构".to_owned());
         assert_eq!(
             labels_with(&stack, PageId::RoadmapXray, reported),
-            vec!["概览".to_owned(), "M2 · 支付通道重构".to_owned()]
+            vec!["项目".to_owned(), "M2 · 支付通道重构".to_owned()]
         );
         assert_eq!(
             labels_with(&stack, PageId::RoadmapXray, no_labels),
-            vec!["概览".to_owned(), "ms-uuid".to_owned()],
+            vec!["项目".to_owned(), "ms-uuid".to_owned()],
             "无回填时回落 id"
         );
     }
@@ -1574,8 +1639,109 @@ impl SidebarItem for NavItem {
     }
 }
 
+fn resolve_nav_ownership(
+    nav_stack: &mut Vec<NavTarget>,
+    milestone_labels: &mut HashMap<String, String>,
+    model: &TreeRailModel,
+) {
+    match nav_stack.last().cloned() {
+        Some(NavTarget::Milestone { roadmap, id }) => {
+            if let Some(rm) = model.roadmaps.iter().find(|r| r.slug == roadmap)
+                && let Some(ms) = rm.milestones.iter().find(|m| m.id == id)
+            {
+                milestone_labels
+                    .entry(id.clone())
+                    .or_insert_with(|| format!("M{} · {}", ms.seq, ms.title));
+            }
+            let has_roadmap = nav_stack
+                .iter()
+                .any(|t| matches!(t, NavTarget::Roadmap { slug } if slug == &roadmap));
+            if !has_roadmap {
+                *nav_stack = vec![
+                    NavTarget::Roadmap {
+                        slug: roadmap.clone(),
+                    },
+                    NavTarget::Milestone { roadmap, id },
+                ];
+            }
+        }
+        Some(NavTarget::SpecDetail { slug, view })
+            if !nav_stack
+                .iter()
+                .any(|t| matches!(t, NavTarget::Milestone { .. })) =>
+        {
+            if let Some((rm, ms)) = find_spec_owner(model, &slug) {
+                milestone_labels
+                    .entry(ms.id.clone())
+                    .or_insert_with(|| format!("M{} · {}", ms.seq, ms.title));
+                *nav_stack = vec![
+                    NavTarget::Roadmap {
+                        slug: rm.slug.clone(),
+                    },
+                    NavTarget::Milestone {
+                        roadmap: rm.slug.clone(),
+                        id: ms.id.clone(),
+                    },
+                    NavTarget::SpecDetail { slug, view },
+                ];
+            } else if model.standalone.iter().any(|s| s.slug == slug) {
+                *nav_stack = vec![NavTarget::SpecDetail { slug, view }];
+            }
+        }
+        _ => {}
+    }
+}
+
+fn find_spec_owner<'a>(
+    model: &'a TreeRailModel,
+    slug: &str,
+) -> Option<(
+    &'a crate::common::wire::RoadmapNode,
+    &'a crate::common::wire::MilestoneNode,
+)> {
+    model.roadmaps.iter().find_map(|rm| {
+        rm.milestones
+            .iter()
+            .find(|ms| ms.specs.iter().any(|s| s.slug == slug))
+            .map(|ms| (rm, ms))
+    })
+}
+
+fn tree_key_for_state(
+    current: PageId,
+    nav_stack: &[NavTarget],
+    model: &TreeRailModel,
+) -> Option<TreeRowKey> {
+    match current {
+        PageId::Overview => Some(TreeRowKey::Overview),
+        PageId::Ledger => Some(TreeRowKey::Ledger),
+        PageId::RoadmapXray => nav_stack.iter().rev().find_map(|target| match target {
+            NavTarget::Milestone { roadmap, id } => Some(TreeRowKey::Milestone {
+                roadmap: roadmap.clone(),
+                id: id.clone(),
+            }),
+            NavTarget::Roadmap { slug } => Some(TreeRowKey::Roadmap(slug.clone())),
+            _ => None,
+        }),
+        PageId::SpecDetail => nav_stack.iter().rev().find_map(|target| match target {
+            NavTarget::SpecDetail { slug, .. } => {
+                let standalone = model.standalone.iter().any(|s| s.slug == *slug);
+                Some(TreeRowKey::Spec {
+                    slug: slug.clone(),
+                    standalone,
+                })
+            }
+            _ => None,
+        }),
+        _ => None,
+    }
+}
+
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.tree_sync == TreeSync::Pending {
+            self.sync_tree_and_crumbs(cx);
+        }
         let theme = cx.theme().clone();
         let current = self.current;
         let view = self.view(current, window, cx);
@@ -1677,7 +1843,8 @@ mod tests {
             load_tree: Arc::new(|reader, key| load_tree_rail(reader, key, stderr_diag_sink())),
             rail: None,
             reloads: 0,
-            subscriptions: Vec::new(),
+            tree_sync: TreeSync::Idle,
+            subscriptions: HashMap::new(),
         }
     }
 
@@ -1774,7 +1941,7 @@ mod tests {
         .into_iter()
         .map(|c| c.label)
         .collect();
-        assert_eq!(labels, vec!["概览", "Bug 台账"]);
+        assert_eq!(labels, vec!["项目", "Bug 台账"]);
 
         studio.navigate(
             NavTarget::SpecDetail {
@@ -2122,7 +2289,7 @@ mod tests {
             .into_iter()
             .map(|crumb| crumb.label)
             .collect();
-            assert_eq!(labels, vec!["概览"], "面包屑回「概览」");
+            assert_eq!(labels, vec!["项目"], "面包屑回「项目」");
         });
     }
 
@@ -2382,5 +2549,100 @@ mod tests {
         });
         let entity = entity.expect("壳实体应在开窗时构造");
         (window, entity)
+    }
+
+    #[gpui_kit::test]
+    fn sync_tree_and_crumbs_resolves_ownership_and_highlights_rail(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use crate::common::wire::{MilestoneNode, RoadmapNode, SpecNode, TreeStatus};
+
+        let calls = Arc::new(AtomicU64::new(0));
+        let (window, studio) = open_studio(cx, counting_loader(&calls));
+        cx.run_until_parked();
+        studio.update(cx, |studio, cx| {
+            let rail = studio.ensure_rail(cx);
+            rail.update(cx, |rail, cx| {
+                rail.set_model(
+                    TreeRailModel {
+                        roadmaps: vec![RoadmapNode {
+                            slug: "rm-1".to_owned(),
+                            status: TreeStatus::Running,
+                            milestones: vec![MilestoneNode {
+                                id: "ms-1".to_owned(),
+                                seq: 1,
+                                title: "首阶段".to_owned(),
+                                status: TreeStatus::Running,
+                                specs: vec![SpecNode {
+                                    slug: "spec-1".to_owned(),
+                                    status: TreeStatus::Running,
+                                    ac_done: 1,
+                                    ac_total: 2,
+                                }],
+                            }],
+                        }],
+                        ..TreeRailModel::default()
+                    },
+                    cx,
+                );
+            });
+            studio.navigate(
+                NavTarget::SpecDetail {
+                    slug: "spec-1".to_owned(),
+                    view: SpecView::AcLink,
+                },
+                None,
+            );
+            studio.sync_tree_and_crumbs(cx);
+            let labels: Vec<String> = crumbs::crumbs(&crumb_nodes(
+                studio.nav_stack(),
+                studio.current_page(),
+                |id: &str| studio.milestone_crumb_labels().get(id).cloned(),
+            ))
+            .into_iter()
+            .map(|crumb| crumb.label)
+            .collect();
+            assert_eq!(labels, vec!["项目", "rm-1", "M1 · 首阶段", "spec-1"]);
+            let selected = studio
+                .rail()
+                .and_then(|rail| rail.read(cx).selected().cloned());
+            assert_eq!(
+                selected,
+                Some(TreeRowKey::Spec {
+                    slug: "spec-1".to_owned(),
+                    standalone: false,
+                })
+            );
+        });
+        let _ = window;
+    }
+
+    #[gpui_kit::test]
+    fn subscriptions_do_not_leak_across_page_rebuilds(cx: &mut gpui_kit::TestAppContext) {
+        let calls = Arc::new(AtomicU64::new(0));
+        let (window, studio) = open_studio(cx, counting_loader(&calls));
+        cx.run_until_parked();
+        for _ in 0..3 {
+            studio.update(cx, |studio, _| {
+                studio.navigate(NavTarget::Overview, None);
+            });
+            cx.update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+            })
+            .expect("渲染失败");
+            studio.update(cx, |studio, _| {
+                studio.navigate(NavTarget::Ledger, None);
+            });
+            cx.update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+            })
+            .expect("渲染失败");
+        }
+        studio.update(cx, |studio, _| {
+            assert!(
+                studio.subscriptions.len() <= 2,
+                "按 PageId 覆盖订阅，不随重建累积"
+            );
+        });
     }
 }

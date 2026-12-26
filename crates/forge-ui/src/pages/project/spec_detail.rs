@@ -17,12 +17,12 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::Dialog;
-use gpui_kit::component::label::Label;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Axis, ClickEvent, Context, DragMoveEvent, ElementId, Entity,
+    AnyElement, App, AppContext as _, Axis, Context, DragMoveEvent, ElementId, Entity,
     EventEmitter, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity,
     Window, div, px,
@@ -59,7 +59,7 @@ use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView};
 use crate::shell_counts::ShellStatus;
 use crate::studio_read::{
     DecisionWrite, SharedDecisionWrite, SharedReader, StudioReaderHandle, WriteFailure,
-    decision_doc_root, decision_faces, spec_dir_root, stderr_diag_sink,
+    decision_faces, spec_dir_root_in, stderr_diag_sink, studio_forge_root,
 };
 use crate::theme::{DOT_AMBER, DOT_GREEN, DOT_NEUTRAL, dot_color, head_surface};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -106,11 +106,13 @@ pub struct SpecDetailPage {
     rail: Option<WeakEntity<TreeRailState>>,
     /// 壳层实体：右栏宽度读面（Studio 持有，跨页保持）。
     studio: WeakEntity<Studio>,
+    forge_root: PathBuf,
     project_key: String,
     reader: SharedReader,
-    /// 规格写缝（组合根）：页头两按钮的 TransitionDialog 确认落点。
+    /// 规格写缝（组合根）：页头状态流转弹窗确认落点。
     write: Option<SharedDecisionWrite>,
     slug: Option<String>,
+    pending_selection: Option<String>,
     /// 详情卡缓存（spec_detail_card 一次调用；None 渲染骨架）。
     spec: Option<SpecDetailCard>,
     load_failure: Option<DetailLoadFailure>,
@@ -186,6 +188,7 @@ impl SpecDetailPage {
         };
         let page = cx.entity().downgrade();
         let reader = Arc::clone(&self.reader);
+        let forge_root = self.forge_root.clone();
         let project_key = self.project_key.clone();
         let task = cx.background_spawn(async move {
             let loaded = load_spec_detail(&reader, &slug, stderr_diag_sink());
@@ -202,7 +205,7 @@ impl SpecDetailPage {
                 }
                 Err(_) => HashMap::new(),
             };
-            let spec_dir = spec_dir_root(&project_key).join(&slug);
+            let spec_dir = spec_dir_root_in(&forge_root, &project_key).join(&slug);
             let (doc_rows, doc_error) = match doc_tree_rows(&spec_dir) {
                 Ok(rows) => (rows, None),
                 Err(error) => (Vec::new(), Some(error.to_string())),
@@ -216,6 +219,14 @@ impl SpecDetailPage {
                     Ok(card) => (Some(card), None),
                     Err(failure) => (None, Some(failure)),
                 };
+                if let (Some(card), Some(sel)) = (spec.as_ref(), page.pending_selection.take())
+                    && let Some(task) = card
+                        .tasks
+                        .iter()
+                        .find(|task| task.id == sel || task.local_id == sel)
+                {
+                    page.task_dialog_target = Some(task.id.clone());
+                }
                 page.spec = spec;
                 page.load_failure = failure;
                 page.bug_predecessors = predecessors;
@@ -238,9 +249,10 @@ impl SpecDetailPage {
             return;
         };
         let page = cx.entity().downgrade();
+        let forge_root = self.forge_root.clone();
         let project_key = self.project_key.clone();
         let task = cx.background_spawn(async move {
-            let spec_dir = spec_dir_root(&project_key).join(&slug);
+            let spec_dir = spec_dir_root_in(&forge_root, &project_key).join(&slug);
             match doc_tree_rows(&spec_dir) {
                 Ok(rows) => (rows, None),
                 Err(error) => (Vec::new(), Some(error.to_string())),
@@ -439,7 +451,101 @@ impl SpecDetailPage {
             SpecDetailEvent::OpenTransition(intent) => {
                 self.open_transition_dialog(*intent, window, cx);
             }
+            SpecDetailEvent::OpenStatusTransition => {
+                self.open_all_transitions_dialog(window, cx);
+            }
         }
+    }
+
+    fn open_all_transitions_dialog(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(card) = self.spec.as_ref() else {
+            return;
+        };
+        let Some(status) = spec_status_of(&card.head.status) else {
+            return;
+        };
+        let Some(write) = self.write.clone() else {
+            return;
+        };
+        let slug = card.head.slug.clone();
+        let edges: Vec<TransitionEdge> = SPEC_MACHINE
+            .available_transitions(status)
+            .into_iter()
+            .map(|(to, meta)| TransitionEdge {
+                id: SharedString::from(format!("sd-status-edge-{}", spec_status_wire_key(to))),
+                from_label: status.label().into(),
+                from_variant: spec_status_variant(status),
+                to_label: to.label().into(),
+                to_variant: spec_status_variant(to),
+                verdict: if meta.note_required {
+                    TransitionEdgeVerdict::NoteRequired
+                } else {
+                    TransitionEdgeVerdict::Switchable
+                },
+                description: if meta.human_only && meta.note_required {
+                    "人专边：须填说明，废弃 / 回退由人确认。".into()
+                } else if meta.note_required {
+                    "须填说明（记入审计台账）。".into()
+                } else {
+                    "可切换。".into()
+                },
+                blocked_reason: None,
+            })
+            .collect();
+        if edges.is_empty() {
+            return;
+        }
+        let project_key = self.project_key.clone();
+        let page = cx.entity().downgrade();
+        let dialog_slug = slug.clone();
+        let data = crate::pages::project::dialog_data::spec_transition_dialog(
+            &dialog_slug,
+            status,
+            edges,
+            Rc::new(move |edge, note, window, cx| {
+                let Some(to) = edge
+                    .id
+                    .strip_prefix("sd-status-edge-")
+                    .and_then(spec_status_of)
+                else {
+                    return;
+                };
+                match write.transition_spec(&project_key, &slug, to, note) {
+                    Ok(()) => {
+                        window.push_notification(
+                            Notification::success(format!("已流转 {slug} → {}", to.label())),
+                            cx,
+                        );
+                        page.update(cx, |page: &mut SpecDetailPage, cx| {
+                            cx.emit(ShellStatus::Pending);
+                            page.reload(cx);
+                        })
+                        .ok();
+                    }
+                    Err(failure) => window.push_notification(
+                        Notification::error(format!("状态流转失败：{failure}")),
+                        cx,
+                    ),
+                }
+                window.close_dialog(cx);
+            }),
+        );
+        let state = TransitionDialogState::new(data, window, cx);
+        window.open_dialog(cx, move |_, window, cx| {
+            transition_dialog(&state, window, cx)
+        });
+    }
+}
+
+const fn spec_status_wire_key(status: SpecStatus) -> &'static str {
+    match status {
+        SpecStatus::Draft => "draft",
+        SpecStatus::AwaitingApproval => "awaiting_approval",
+        SpecStatus::Approved => "approved",
+        SpecStatus::InProgress => "in_progress",
+        SpecStatus::AwaitingAcceptance => "awaiting_acceptance",
+        SpecStatus::Completed => "completed",
+        SpecStatus::Discarded => "discarded",
     }
 }
 
@@ -654,7 +760,6 @@ impl Render for SpecDetailPage {
             .child({
                 let sd_canvas = v_flex()
                     .id("sd-canvas")
-                    .overflow_y_scroll() // ast-grep-ignore: forge-ui-no-overflow-scroll-y
                     .test_support()
                     .flex_1()
                     .min_w_0()
@@ -699,12 +804,16 @@ impl Render for SpecDetailPage {
                                 }
                             }),
                     )
-                    .children(card.as_ref().filter(|card| !card.bugs.is_empty()).map(|card| {
-                        bug_card(cx, &page, &card.bugs, &self.bug_predecessors)
-                    }))
-                    .children(card.as_ref().map(|card| {
-                        history_card(cx, &history_entries(&card.history))
-                    }));
+                    .children(
+                        card.as_ref()
+                            .filter(|card| !card.bugs.is_empty())
+                            .map(|card| bug_card(cx, &page, &card.bugs, &self.bug_predecessors)),
+                    )
+                    .children(
+                        card.as_ref()
+                            .map(|card| history_card(cx, &history_entries(&card.history))),
+                    )
+                    .overflow_y_scrollbar();
                 if view == SpecView::Swimlane {
                     swimlane_frame(swimlane_heads(cx, self.swimlane()), sd_canvas)
                 } else {
@@ -721,7 +830,6 @@ impl Render for SpecDetailPage {
             .id("sd-inspector-scroll")
             .test_support()
             .h_full()
-            .overflow_y_scroll() // ast-grep-ignore: forge-ui-no-overflow-scroll-y
             .children(card.as_ref().map(|card| {
                 inspector_body(
                     cx,
@@ -731,7 +839,8 @@ impl Render for SpecDetailPage {
                     doc_error.as_deref(),
                     &doc_collapsed,
                 )
-            }));
+            }))
+            .overflow_y_scrollbar();
         let inspector = div()
             .id("sd-inspector")
             .test_support()
@@ -790,6 +899,7 @@ pub fn build(
     cx: &mut Context<Studio>,
     seed: &PageSeed,
 ) -> Entity<SpecDetailPage> {
+    let forge_root = studio_forge_root(cx);
     let project_key = seed.project_key.clone().unwrap_or_default();
     let reader = Arc::clone(&cx.global::<StudioReaderHandle>().0);
     let faces = decision_faces(cx);
@@ -798,16 +908,19 @@ pub fn build(
         Some(NavTarget::SpecDetail { slug, view }) => (Some(slug.clone()), *view),
         _ => (None, SpecView::AcLink),
     };
+    let pending_selection = seed.selection.clone();
     let studio = cx.entity().downgrade();
     cx.new(|cx| {
         let rail = seed.rail.clone();
         let mut page = SpecDetailPage {
             rail,
             studio,
+            forge_root,
             project_key,
             reader,
             write,
             slug: slug.clone(),
+            pending_selection,
             spec: None,
             load_failure: None,
             view,

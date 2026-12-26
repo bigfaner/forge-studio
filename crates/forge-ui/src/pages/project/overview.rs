@@ -1894,12 +1894,13 @@ fn dense_row(
         .gap(px(12.))
         .py(px(9.))
         .px(px(14.))
-        .hover(|style| style.bg(head_surface()))
         .when(!last, |row| row.border_b_1().border_color(theme.border))
         .child(body)
         .child(h_flex().flex_shrink_0().items_center().child(trailing));
     if let Some(on_click) = event.map(make_click).filter(|_| !body_click) {
-        row = row.on_click(on_click);
+        row = row
+            .hover(|style| style.bg(head_surface()))
+            .on_click(on_click);
     }
     row.into_any_element()
 }
@@ -1966,28 +1967,11 @@ fn spec_card(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) ->
     } else if !state.loaded.specs {
         vec![widgets::loading_skeleton("ov-specs-skeleton", 3)]
     } else if state.spec_cards.is_empty() {
-        // 空态：现状句 + 创建入口（去路线图）；
-        // 项目还没有路线图时无去向，只写现状句。
-        let action = state.first_roadmap.clone().map(|slug| {
-            let page = page.clone();
-            widgets::next_step_button("ov-spec-create", "创建第一个规格")
-                .on_click(move |_, window, cx: &mut App| {
-                    page.update(cx, |page, cx| {
-                        page.handle_event(
-                            &OverviewEvent::OpenRoadmap { slug: slug.clone() },
-                            window,
-                            cx,
-                        );
-                    })
-                    .ok();
-                })
-                .into_any_element()
-        });
         vec![widgets::empty_next(
             cx,
             "ov-spec-empty",
             "该项目还没有规格",
-            action,
+            None,
         )]
     } else {
         spec_rows(cx, page, state)

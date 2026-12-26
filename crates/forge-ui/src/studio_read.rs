@@ -307,6 +307,20 @@ pub struct StudioReaderHandle(pub SharedReader);
 
 impl gpui_kit::Global for StudioReaderHandle {}
 
+#[derive(Debug, Clone)]
+pub struct StudioForgeRoot(pub PathBuf);
+
+impl gpui_kit::Global for StudioForgeRoot {}
+
+#[must_use]
+pub fn studio_forge_root(cx: &gpui_kit::App) -> PathBuf {
+    if cx.has_global::<StudioForgeRoot>() {
+        cx.global::<StudioForgeRoot>().0.clone()
+    } else {
+        crate::catalog::forge_home()
+    }
+}
+
 impl std::fmt::Debug for StudioReaderHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StudioReaderHandle").finish_non_exhaustive()
@@ -461,10 +475,17 @@ pub fn decision_doc_root(project_key: &str) -> PathBuf {
     decision_doc_root_in(&crate::catalog::forge_home(), project_key)
 }
 
+#[must_use]
+pub fn spec_dir_root_in(forge_root: &Path, project_key: &str) -> PathBuf {
+    decision_doc_root_in(forge_root, project_key)
+        .join(".forge")
+        .join("specs")
+}
+
 /// 规格目录根：`{project_root}\.forge\specs`（与 tmp 目录同一拼法的绝对路径）。
 #[must_use]
 pub fn spec_dir_root(project_key: &str) -> PathBuf {
-    decision_doc_root(project_key).join(".forge").join("specs")
+    spec_dir_root_in(&crate::catalog::forge_home(), project_key)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -610,7 +631,8 @@ pub fn source_task_label(project_key: &str, source_task_id: Option<&str>) -> Opt
     source_task_label_in(&crate::catalog::forge_home(), project_key, task_id)
 }
 
-fn source_task_label_in(forge_root: &Path, project_key: &str, task_id: &str) -> Option<String> {
+#[must_use]
+pub fn source_task_label_in(forge_root: &Path, project_key: &str, task_id: &str) -> Option<String> {
     let conn = open_forge_db(forge_root, &SystemClock)
         .inspect_err(|error| {
             report_degraded(
@@ -649,7 +671,8 @@ fn source_task_label_in(forge_root: &Path, project_key: &str, task_id: &str) -> 
     ))
 }
 
-fn decision_doc_root_in(forge_root: &Path, project_key: &str) -> PathBuf {
+#[must_use]
+pub fn decision_doc_root_in(forge_root: &Path, project_key: &str) -> PathBuf {
     let fail = |detail: String| {
         report_degraded(
             stderr_diag_sink(),
@@ -685,7 +708,8 @@ pub fn commit_read_deps(project_key: &str) -> CommitReadDeps {
     commit_read_deps_in(&crate::catalog::forge_home(), project_key)
 }
 
-fn commit_read_deps_in(forge_root: &Path, project_key: &str) -> CommitReadDeps {
+#[must_use]
+pub fn commit_read_deps_in(forge_root: &Path, project_key: &str) -> CommitReadDeps {
     let fail = |detail: String| {
         report_degraded(
             stderr_diag_sink(),
@@ -747,7 +771,7 @@ pub fn decision_faces(cx: &mut gpui_kit::App) -> Arc<StudioDecisionFaces> {
     if cx.has_global::<StudioDecisionHandle>() {
         return Arc::clone(&cx.global::<StudioDecisionHandle>().0);
     }
-    let root = crate::catalog::forge_home();
+    let root = studio_forge_root(cx);
     let faces = match open_forge_db(&root, &SystemClock) {
         Ok(conn) => {
             let clock: Arc<dyn Clock> = Arc::new(SystemClock);
@@ -759,10 +783,12 @@ pub fn decision_faces(cx: &mut gpui_kit::App) -> Arc<StudioDecisionFaces> {
             let timeline =
                 KernelTimeline::new(SpecService::from_shared(Arc::clone(&conn)), dispatch);
             let accept = spec_accept_write(
+                root.clone(),
                 SpecService::from_shared(Arc::clone(&conn)),
                 Arc::clone(&clock),
             );
             let reject = spec_reject_write(
+                root.clone(),
                 SpecService::from_shared(Arc::clone(&conn)),
                 Arc::clone(&clock),
             );
@@ -825,9 +851,10 @@ pub fn decision_faces(cx: &mut gpui_kit::App) -> Arc<StudioDecisionFaces> {
             let transition: SpecStatusWrite = {
                 let specs = SpecService::from_shared(Arc::clone(&conn));
                 let clock = Arc::clone(&clock);
+                let forge_root = root.clone();
                 Arc::new(move |project_key, slug, to, note| {
                     let writer = FsDocWriter {
-                        project_root: decision_doc_root(project_key),
+                        project_root: decision_doc_root_in(&forge_root, project_key),
                     };
                     transition_spec_write(
                         &specs,
@@ -895,10 +922,10 @@ fn degraded_faces(detail: &str) -> StudioDecisionFaces {
 }
 
 /// 验收通过写闭包：awaiting_acceptance → completed（人专边，UI 面）。
-fn spec_accept_write(specs: SpecService, clock: Arc<dyn Clock>) -> SpecWrite {
+fn spec_accept_write(forge_root: PathBuf, specs: SpecService, clock: Arc<dyn Clock>) -> SpecWrite {
     Arc::new(move |project_key, slug| {
         let writer = FsDocWriter {
-            project_root: decision_doc_root(project_key),
+            project_root: decision_doc_root_in(&forge_root, project_key),
         };
         transition_spec_write(
             &specs,
@@ -913,10 +940,14 @@ fn spec_accept_write(specs: SpecService, clock: Arc<dyn Clock>) -> SpecWrite {
 }
 
 /// 打回写闭包：awaiting_acceptance → in_progress（须填说明边，UI 面）。
-fn spec_reject_write(specs: SpecService, clock: Arc<dyn Clock>) -> SpecNoteWrite {
+fn spec_reject_write(
+    forge_root: PathBuf,
+    specs: SpecService,
+    clock: Arc<dyn Clock>,
+) -> SpecNoteWrite {
     Arc::new(move |project_key, slug, note| {
         let writer = FsDocWriter {
-            project_root: decision_doc_root(project_key),
+            project_root: decision_doc_root_in(&forge_root, project_key),
         };
         transition_spec_write(
             &specs,

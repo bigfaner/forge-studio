@@ -2132,7 +2132,6 @@ impl std::fmt::Debug for CommitReadDeps {
     }
 }
 
-/// 提交详情弹窗四态（ui-usage §3）：Loading / Loaded / Empty / NotFound / ReadFailed。
 #[derive(Debug)]
 pub enum CommitPhase {
     Loading,
@@ -2276,20 +2275,18 @@ impl CommitDetailDialogState {
             Err(_) => CommitPhase::ReadFailed,
         };
         self.diff = match &self.phase {
-            CommitPhase::Loaded(detail) => Some(Self::build_diff(detail.patch.as_str(), cx)),
+            CommitPhase::Loaded(detail) => Self::build_diff(detail.patch.as_str(), cx),
             _ => None,
         };
         cx.notify();
     }
 
-    /// 装配 Split 模式 Diff 宿主：patch 经 truncated_hunks 解析（读面超限
-    /// 截断不破坏解析），Loaded 后一次全收起（零覆写组件呈现开关）。
-    fn build_diff(patch: &str, cx: &mut Context<Self>) -> Entity<DiffState> {
-        let files = DiffFile::parse_with(patch, DiffParseOptions::new().truncated_hunks(true))
-            .unwrap_or_default();
+    fn build_diff(patch: &str, cx: &mut Context<Self>) -> Option<Entity<DiffState>> {
+        let files =
+            DiffFile::parse_with(patch, DiffParseOptions::new().truncated_hunks(true)).ok()?;
         let diff = cx.new(|cx| DiffState::new(files, cx).with_mode(DiffMode::Split));
         diff.update(cx, |diff, cx| diff.set_all_files_collapsed(true, cx));
-        diff
+        Some(diff)
     }
 }
 
@@ -2349,28 +2346,29 @@ fn commit_body_cap(window: &Window) -> gpui_kit::Pixels {
     px((viewport.height.as_f32() * 0.8 - 190.).clamp(120., 640.))
 }
 
-/// 装配提交详情弹窗（宽 1200，上限 94vw）：标题区 = 提交标题（截断 + tooltip
-/// 全文）+ meta kv（完整哈希等宽 + 复制按钮 · 作者 · 时间）；四态分叉见 §3。
 #[expect(
     clippy::too_many_lines,
-    reason = "四态分叉与标题区/元信息行共用同一组主题常量，单函数保持装配连贯"
+    reason = "各态分支与标题区/元信息行共用同一组主题常量，单函数保持装配连贯"
 )]
 pub fn commit_detail_dialog(
     state: &Entity<CommitDetailDialogState>,
     window: &mut Window,
     cx: &mut App,
 ) -> Dialog {
-    let (phase, hash, title, loaded, diff) = {
+    let (phase, hash, title, author_time, diff) = {
         let snapshot = state.read(cx);
-        let (title, loaded) = match &snapshot.phase {
-            CommitPhase::Loaded(detail) => (detail.title.clone(), Some(detail.as_ref().clone())),
+        let (title, author_time) = match &snapshot.phase {
+            CommitPhase::Loaded(detail) => (
+                detail.title.clone(),
+                Some((detail.author.clone(), detail.time.clone())),
+            ),
             _ => (short_hash(&snapshot.current_hash), None),
         };
         (
             snapshot.phase.tag(),
             snapshot.current_hash.clone(),
             title,
-            loaded,
+            author_time,
             snapshot.diff().cloned(),
         )
     };
@@ -2423,19 +2421,13 @@ pub fn commit_detail_dialog(
                     "复制完整提交哈希",
                 )),
         )
-        .when_some(loaded.clone(), |row, detail| {
+        .when_some(author_time, |row, (author, time)| {
             row.child(
                 h_flex()
                     .items_center()
                     .gap(px(16.))
-                    .child(meta_kv(
-                        "cd-author",
-                        "作者",
-                        detail.author.clone(),
-                        muted,
-                        tx2,
-                    ))
-                    .child(meta_kv("cd-time", "时间", detail.time.clone(), muted, tx2)),
+                    .child(meta_kv("cd-author", "作者", author, muted, tx2))
+                    .child(meta_kv("cd-time", "时间", time, muted, tx2)),
             )
         });
 
@@ -2457,14 +2449,27 @@ pub fn commit_detail_dialog(
                     .aria_label("该提交没有变更文件")
                     .child("该提交没有变更文件"),
             ),
-        "loaded" => v_flex()
-            .id("cd-diff")
-            .test_support()
-            .w_full()
-            .h(cap)
-            .when_some(diff, |block, diff| {
-                block.child(Diff::new(&diff).h_full().w_full())
-            }),
+        "loaded" => match diff {
+            Some(diff) => v_flex()
+                .id("cd-diff")
+                .test_support()
+                .w_full()
+                .h(cap)
+                .child(Diff::new(&diff).h_full().w_full()),
+            None => v_flex()
+                .id("cd-diff-failed")
+                .test_support()
+                .w_full()
+                .items_center()
+                .justify_center()
+                .h(cap)
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(muted)
+                        .child("Diff 解析失败"),
+                ),
+        },
         _ => v_flex()
             .id("cd-state-body")
             .test_support()
@@ -3212,5 +3217,59 @@ mod tests {
             assert!(!state.read(cx).can_confirm(cx));
         })
         .expect("断言 NoteRequired 分支显示说明块且阻断空提交");
+    }
+
+    #[gpui_kit::test]
+    fn commit_detail_dialog_renders_diff_failed_when_patch_invalid(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let window = setup_dialog_window(cx, 1280., 800.);
+        let state = cx
+            .update_window(window.into(), |_, window, cx| {
+                let deps = CommitReadDeps {
+                    runner: Arc::new(NoopRunner),
+                    project_root: PathBuf::from("."),
+                    ledger_worktree: None,
+                };
+                let state = CommitDetailDialogState::open("abc1234", deps, cx);
+                state.update(cx, |state, cx| {
+                    state.apply_read(
+                        0,
+                        Ok(CommitDetail {
+                            hash: "abc1234".to_owned(),
+                            title: "fix: demo".to_owned(),
+                            author: "dev".to_owned(),
+                            time: "2026-01-01".to_owned(),
+                            files: vec![forge_project::ChangedFile {
+                                status: forge_project::FileStatus::Modified,
+                                old_path: None,
+                                path: "a.rs".to_owned(),
+                                additions: 1,
+                                deletions: 0,
+                                binary: false,
+                            }],
+                            patch: "not a valid git diff".to_owned(),
+                        }),
+                        cx,
+                    );
+                });
+                let opened = state.clone();
+                window.open_dialog(cx, move |_, window, cx| {
+                    commit_detail_dialog(&opened, window, cx)
+                });
+                state
+            })
+            .expect("打开 Diff 失败提交弹窗");
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(state.read(cx).diff().is_none(), "解析失败时 diff 为 None");
+            let _ = window
+                .try_find(ElementId::from("cd-diff-failed"))
+                .expect("应渲染 Diff 解析失败兜底态");
+        })
+        .expect("断言 Diff 失败态渲染");
     }
 }

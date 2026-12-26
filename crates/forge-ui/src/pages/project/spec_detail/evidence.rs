@@ -5,13 +5,12 @@ use super::*;
 use super::docs::evidence_doc_files;
 use super::helpers::{folder_opener, named_pill};
 use super::views::view_body;
-use crate::studio_read::commit_read_deps;
+use crate::studio_read::{commit_read_deps_in, decision_doc_root_in};
 
 impl SpecDetailPage {
-    /// 证据视图任务 pill 点击：写流转弹窗目标 state（2.8 接线开窗与写缝）。
-    pub fn request_task_transition(&mut self, task_id: String, cx: &mut Context<Self>) {
-        if self.transition_target.as_deref() != Some(task_id.as_str()) {
-            self.transition_target = Some(task_id);
+    pub fn open_task_detail(&mut self, task_id: String, cx: &mut Context<Self>) {
+        if self.task_dialog_target.as_deref() != Some(task_id.as_str()) {
+            self.task_dialog_target = Some(task_id);
             cx.notify();
         }
     }
@@ -24,9 +23,11 @@ impl SpecDetailPage {
         cx: &mut Context<Self>,
     ) {
         self.commit_open_request = Some(commit_hash.to_owned());
+        let forge_root = self.forge_root.clone();
         let project_key = self.project_key.clone();
         let hash = commit_hash.to_owned();
-        let task = cx.background_spawn(async move { commit_read_deps(&project_key) });
+        let task =
+            cx.background_spawn(async move { commit_read_deps_in(&forge_root, &project_key) });
         cx.spawn(async move |page, cx| {
             let deps = task.await;
             let _ = page.update_in(cx, |page, window, cx| {
@@ -50,10 +51,11 @@ impl SpecDetailPage {
         let Some(card) = self.spec.clone() else {
             return;
         };
+        let forge_root = self.forge_root.clone();
         let project_key = self.project_key.clone();
         let artifact = artifact.to_owned();
         let task = cx.background_spawn(async move {
-            let root = decision_doc_root(&project_key);
+            let root = decision_doc_root_in(&forge_root, &project_key);
             let files = evidence_doc_files(&root, &card, goal_index, ac_index).0;
             let clicked = root.join(&artifact);
             (files, clicked)
@@ -312,7 +314,7 @@ fn evidence_row(
                 .on_click(move |_, _, cx| {
                     page_click
                         .update(cx, |page: &mut SpecDetailPage, cx| {
-                            page.request_task_transition(task_id.clone(), cx);
+                            page.open_task_detail(task_id.clone(), cx);
                         })
                         .ok();
                 }),

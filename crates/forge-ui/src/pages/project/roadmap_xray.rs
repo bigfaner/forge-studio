@@ -459,18 +459,7 @@ fn node_dialog(
     page: &WeakEntity<RoadmapXrayPage>,
 ) -> Option<DetailDialogData> {
     match kind {
-        NodeDialog::Roadmap => Some(roadmap_detail_dialog(
-            data,
-            Some(nav_action(
-                page,
-                "detail-action-roadmap",
-                "进入详情",
-                NavTarget::Roadmap {
-                    slug: data.roadmap.slug.clone(),
-                },
-                None,
-            )),
-        )),
+        NodeDialog::Roadmap => Some(roadmap_detail_dialog(data, None)),
         NodeDialog::ProductAc(ix) => data.roadmap.product_acs.get(ix).map(|ac| {
             let holders: Vec<String> = data
                 .milestones
