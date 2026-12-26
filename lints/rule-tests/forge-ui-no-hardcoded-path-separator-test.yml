@@ -14,6 +14,9 @@ valid:
   # replace 非分隔符字面量不报
   - |
     fn ok(s: &str) -> String { s.replace('_', "-") }
+  # replace 普通转义序列不报
+  - |
+    fn ok(s: &str) -> String { s.replace("\n", " ") }
   # split 非分隔符字面量不报
   - |
     fn ok(csv: &str) -> Vec<&str> { csv.split(',').collect() }
@@ -38,6 +41,9 @@ invalid:
   # ② replace 字符串形式分隔符
   - |
     fn bad(rel: &str) -> String { rel.replace("/", "\\") }
+  # ② replace 反斜杠字符串作为首参
+  - |
+    fn bad(rel: &str) -> String { rel.replace("\\", "/") }
   # ③ split('/') 切路径
   - |
     fn bad(p: &str) -> Vec<&str> { p.split('/').collect() }

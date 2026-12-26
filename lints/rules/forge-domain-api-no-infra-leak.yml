@@ -30,8 +30,7 @@ rule:
     - kind: scoped_type_identifier
     - has:
         field: path
-        kind: identifier
-        regex: '^forge_infra$'
+        regex: '^forge_infra(::|$)'
     - inside:
         stopBy: end
         any:

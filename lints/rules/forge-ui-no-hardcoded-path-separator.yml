@@ -36,7 +36,7 @@ rule:
         kind: arguments
         has:
           kind: string_literal
-          regex: '^"\\\\\\""$|^"/"$'
+          regex: '^"\\\\"$|^"/"$'
     # ③ .split('/') / .split("\\")：按分隔符切路径
     - pattern: $OBJ.split($SEP)
       has:

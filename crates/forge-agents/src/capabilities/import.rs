@@ -53,7 +53,7 @@ pub struct ImportRequest<'a> {
     pub kind: CapabilityKind,
     pub source: ImportSource,
     pub overwrite: bool,
-    pub runner: &'a dyn forge_infra::ports::CommandRunner,
+    pub runner: &'a dyn crate::CommandRunner,
     pub bytes: &'a dyn ByteSource,
     pub temp_root: &'a dyn TempRoot,
     pub root: &'a dyn CapabilitiesRoot,
@@ -2071,7 +2071,7 @@ mod tests {
         let link = src.join("link");
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink(&src.join("a.md"), &link)
+            std::os::unix::fs::symlink(src.join("a.md"), &link)
                 .unwrap_or_else(|e| panic!("symlink 夹具应可建：{e}"));
         }
         #[cfg(windows)]

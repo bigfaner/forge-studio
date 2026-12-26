@@ -46,6 +46,11 @@ valid:
         fn execute(&self) -> crate::runner::Runner;
     }
   - |
+    // 同名前缀的非 forge_infra crate 多段路径不报
+    pub struct OtherRequest {
+        pub runner: forge_infra_ext::ports::CommandRunner,
+    }
+  - |
     // 内联 #[cfg(test)] 注入缝豁免
     #[cfg(test)]
     mod tests {
@@ -103,6 +108,14 @@ invalid:
     // pub fn 参数位与返回位经 impl Trait 暴露机制层类型
     pub fn f(p: &impl forge_infra::EnvProbe) -> impl forge_infra::SystemRunner {
         p
+    }
+  - |
+    // 多段限定路径 forge_infra::<submod>::<Type>
+    pub struct MultiSegRequest<'a> {
+        pub runner: &'a dyn forge_infra::ports::CommandRunner,
+    }
+    pub fn run_multi(r: forge_infra::a::b::Type) -> usize {
+        1
     }
 ---
 id: forge-domain-api-no-infra-leak-short-agents
