@@ -4,7 +4,6 @@ use super::support::{
     assert_preset_label,
     click_sidebar,
     select_skill,
-    settle_dialog_stable,
     page_of, 
     skills_state, 
     scenario, 
@@ -108,53 +107,6 @@ fn edit_existing_skill_scenario() -> Scenario {
         Step::Snapshot("edit-existing-markdown-preview"),
     ]);
     scenario("edit-existing-skill", steps)
-}
-
-fn install_toast_scenario() -> Scenario {
-    let expected_agents = std::rc::Rc::new(std::cell::RefCell::new(None));
-    let mut steps = vec![preset_walk_skill()];
-    steps.extend(click_sidebar(PageId::Skills));
-    steps.extend(vec![
-            select_skill(WALK_SKILL),
-            settle_dialog_stable("详情头装配到所选技能", "skill-install-walk-skill"),
-            scroll_list("skill-list"),
-            click("技能安装按钮", id("skill-install-walk-skill")),
-            Step::ExpectState(Box::new(|studio: &Studio, _: &Window, cx: &App| {
-                assert!(
-                    skills_state(studio, cx).install_pick.is_some(),
-                    "点安装应进入 Agent 多选态"
-                );
-            })),
-            Step::Snapshot("install-dialog"),
-            settle_stable("安装对话框入场收敛", "skill-install-opt-0"),
-            click("勾选首个 Agent", id("skill-install-opt-0")),
-            click("勾选第二个 Agent", id("skill-install-opt-1")),
-            Step::ExpectState(Box::new({
-                let expected_agents = std::rc::Rc::clone(&expected_agents);
-                move |studio: &Studio, _: &Window, cx: &App| {
-                    let selected = skills_state(studio, cx)
-                        .install_pick
-                        .as_ref()
-                        .expect("确认安装前应保持多选态")
-                        .selected
-                        .len();
-                    *expected_agents.borrow_mut() = Some(selected);
-                }
-            })),
-            click("确认安装", id("skill-install-confirm")),
-            settle_when("安装结果 toast", |_, window, _| {
-                window.try_find(ElementId::from("notification")).is_some()
-            }),
-            Step::ExpectState(Box::new(move |studio: &Studio, _: &Window, cx: &App| {
-                let state = skills_state(studio, cx);
-                assert!(
-                    !state.busy && state.install_pick.is_none(),
-                    "确认安装后对话框关闭且写径收敛"
-                );
-            })),
-            Step::Snapshot("install-report"),
-    ]);
-    scenario("install-report", steps)
 }
 
 fn skills_save_toast_scenario() -> Scenario {
@@ -295,16 +247,16 @@ fn skill_head_status_bounds_scenario() -> Scenario {
                 let status = window
                     .find(ElementId::from("skill-status-walk-skill"))
                     .bounds();
-                let install = window
-                    .find(ElementId::from("skill-install-walk-skill"))
+                let edit = window
+                    .find(ElementId::from("skill-edit-walk-skill"))
                     .bounds();
-                let disjoint_x = status.right() <= install.left() + px(1.)
-                    || install.right() <= status.left() + px(1.);
-                let disjoint_y = status.bottom() <= install.top() + px(1.)
-                    || install.bottom() <= status.top() + px(1.);
+                let disjoint_x = status.right() <= edit.left() + px(1.)
+                    || edit.right() <= status.left() + px(1.);
+                let disjoint_y = status.bottom() <= edit.top() + px(1.)
+                    || edit.bottom() <= status.top() + px(1.);
                 assert!(
                     disjoint_x || disjoint_y,
-                    "详情头状态文案与按钮 bounds 不应相交：status {status:?} install {install:?}"
+                    "详情头状态文案与按钮 bounds 不应相交：status {status:?} edit {edit:?}"
                 );
             })),
             Step::Snapshot("head-status-bounds"),
@@ -467,7 +419,6 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         PageId::Skills,
         vec![
             edit_new_skill_scenario(),
-            install_toast_scenario(),
             skill_head_status_bounds_scenario(),
             skills_save_toast_scenario(),
             skills_toggle_toast_scenario(),

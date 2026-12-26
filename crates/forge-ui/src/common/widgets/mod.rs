@@ -29,9 +29,7 @@ pub use bug_row::{BugPredecessorView, BugRowAction, BugRowView, bug_row};
 pub use clipboard::copy_button;
 pub use crumbs_bar::crumbs_bar;
 pub use description::{FrontmatterEntry, frontmatter_table, markdown_block, split_frontmatter};
-pub use detail::{
-    DetailAction, agent_render_block, detail_badges, detail_head, entry_toggle, install_pick_row,
-};
+pub use detail::{DetailAction, agent_render_block, detail_head, entry_toggle};
 pub use dialog::dialog_footer_buttons;
 pub use empty::empty_state;
 pub use entry::{EntryCard, entry_card};
