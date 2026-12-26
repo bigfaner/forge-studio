@@ -671,11 +671,9 @@ impl MilestonePage {
                 (rgb(border).into(), rgb(background).into())
             });
         let page_hover = page.clone();
-        let status = if module.met {
-            ("已达标", PillVariant::Green)
-        } else {
-            ("待达标", PillVariant::Gray)
-        };
+        let ac_label =
+            crate::common::labels::ac_status_label(if module.met { "met" } else { "unmet" });
+        let status = (ac_label.label, ac_label.variant);
         v_flex()
             .id(named(format!("ms-node-{anchor}")))
             .test_support()
@@ -884,18 +882,15 @@ fn roadmap_ac_row(
     last: bool,
 ) -> AnyElement {
     let theme = cx.theme();
-    let (word, variant) = if ac.met {
-        ("已达标", PillVariant::Green)
-    } else {
-        ("待达标", PillVariant::Gray)
-    };
+    let ac_label = crate::common::labels::ac_status_label(if ac.met { "met" } else { "unmet" });
+    let (word, variant) = (ac_label.label, ac_label.variant);
     let dialog = Rc::new(DetailDialogData {
         headline: None,
         status: None,
         copy_value: None,
         sections: Vec::new(),
         title: ac.id.clone().into(),
-        badge: Some(if ac.met { "已达标" } else { "待达标" }.into()),
+        badge: Some(word.into()),
         desc: Some(ac.text.clone().into()),
         kind: DetailDialogKind::Stacked,
         rows: vec![

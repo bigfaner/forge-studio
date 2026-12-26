@@ -1580,7 +1580,7 @@ fn swimlane_scenario() -> Scenario {
                         .unwrap_or_else(|| panic!("泳道卡 {local_id} 应在场"));
                     assert!(card.visible(), "泳道卡 {local_id} 应可见");
                 }
-                for word in ["待执行", "执行中", "阻塞", "已完成"] {
+                for word in ["待办", "进行中", "阻塞", "已完成"] {
                     let tag = window
                         .try_find(ElementId::from(SharedString::from(format!("tag-{word}"))))
                         .unwrap_or_else(|| panic!("泳道卡状态胶囊 tag-{word} 应在场"));
@@ -3428,11 +3428,11 @@ fn task_dialog_scenario() -> Scenario {
             // 状态胶囊走词表中文（任务八态词表），标题以任务标题领头非 slug#id。
             let pill_text = text_under(window, "task-dlg-status-pill");
             let task_words = [
-                "待执行",
-                "执行中",
+                "待办",
+                "进行中",
                 "已完成",
                 "阻塞",
-                "已挂起",
+                "挂起",
                 "已中断",
                 "已跳过",
                 "已拒绝",

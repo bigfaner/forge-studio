@@ -90,14 +90,10 @@ impl TaskDialogState {
     }
 }
 
-/// 任务状态 pill 变体：completed 绿、blocked 红、其余中性（染色规则：红只给失败）。
+/// 任务状态 pill 变体：取单源词表 `common::labels::task_status_label`。
 #[must_use]
 pub fn task_status_variant(status: &str) -> PillVariant {
-    match status {
-        "completed" => PillVariant::Green,
-        "blocked" => PillVariant::Red,
-        _ => PillVariant::Gray,
-    }
+    crate::common::labels::task_status_label(status).variant
 }
 
 /// 内核状态字符串 → `TaskStatus`（流转边表装配的入口）。
@@ -716,10 +712,12 @@ pub fn task_dialog(card: &TaskDetailCard, links: &TaskDialogLinks, cx: &mut App)
             .iter()
             .enumerate()
             .map(|(ix, (met, text))| {
+                let status =
+                    crate::common::labels::ac_status_label(if *met { "met" } else { "unmet" });
                 let color = if *met {
                     theme.success_foreground
                 } else {
-                    theme.warning_foreground
+                    theme.muted_foreground
                 };
                 h_flex()
                     .id(SharedString::from(format!("task-dlg-ac-{ix}")))
@@ -731,7 +729,7 @@ pub fn task_dialog(card: &TaskDetailCard, links: &TaskDialogLinks, cx: &mut App)
                         div()
                             .text_size(px(12.5))
                             .text_color(theme.secondary_foreground)
-                            .child(if *met { "已达标" } else { "未达标" }),
+                            .child(status.label),
                     )
                     .child(div().text_size(px(12.5)).child(text.clone()))
                     .into_any_element()
@@ -978,7 +976,11 @@ pub fn task_dialog(card: &TaskDetailCard, links: &TaskDialogLinks, cx: &mut App)
                         second.push(pill(cx, to_label.variant, to_label.label));
                     }
                     if record.loop_sourced {
-                        second.push(pill(cx, PillVariant::Gray, "loop"));
+                        second.push(pill(
+                            cx,
+                            PillVariant::Gray,
+                            crate::common::labels::LOOP_SOURCE_LABEL,
+                        ));
                     }
                     second.push(
                         div()
@@ -1201,6 +1203,7 @@ mod tests {
     fn task_status_variant_follows_dye_rules() {
         assert_eq!(task_status_variant("completed"), PillVariant::Green);
         assert_eq!(task_status_variant("blocked"), PillVariant::Red);
+        assert_eq!(task_status_variant("interrupted"), PillVariant::Red);
         assert_eq!(task_status_variant("in_progress"), PillVariant::Gray);
         assert_eq!(task_status_of("interrupted"), Some(TaskStatus::Interrupted));
         assert_eq!(task_status_of("ghost"), None);

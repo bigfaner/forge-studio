@@ -5,23 +5,21 @@ use forge_spec::machines::{ObjectiveStatus, SpecStatus};
 
 use crate::common::widgets::{HistoryEntry, HistoryLine, HistoryPill, PillVariant};
 
-/// 目标态（Roadmap / Milestone）pill 词色：待开始灰、进行中主色、待验收琥珀、完成绿。
+/// 目标态（Roadmap / Milestone）pill 词色：待验收琥珀、完成绿、其余中性灰。
 #[must_use]
 pub fn objective_variant(status: &str) -> PillVariant {
     match status {
-        "in_progress" => PillVariant::Accent,
         "awaiting_acceptance" => PillVariant::Amber,
         "completed" => PillVariant::Green,
         _ => PillVariant::Gray,
     }
 }
 
-/// Spec pill 词色：待评审 / 待验收琥珀、已批准 / 实现中主色、完成绿、其余灰。
+/// Spec pill 词色：待评审 / 待验收琥珀、完成绿、已批准 / 实现中与其余中性灰。
 #[must_use]
 pub fn spec_variant(status: &str) -> PillVariant {
     match status {
         "awaiting_approval" | "awaiting_acceptance" => PillVariant::Amber,
-        "approved" | "in_progress" => PillVariant::Accent,
         "completed" => PillVariant::Green,
         _ => PillVariant::Gray,
     }
@@ -63,23 +61,24 @@ pub fn spec_status_of(status: &str) -> Option<SpecStatus> {
 }
 
 #[must_use]
-fn history_status_pill(status: &str) -> HistoryPill {
-    use crate::common::labels::UNKNOWN_STATUS;
-    if let Some(objective) = objective_status_of(status) {
-        return HistoryPill {
-            variant: objective_variant(status),
-            label: objective.label().into(),
-        };
-    }
-    if let Some(spec) = spec_status_of(status) {
-        return HistoryPill {
-            variant: spec_variant(status),
-            label: spec.label().into(),
-        };
-    }
+fn history_status_pill(entity_kind: &str, status: &str) -> HistoryPill {
+    use crate::common::labels::{
+        StatusLabel, UNKNOWN_STATUS, bug_status_pill, objective_status_label, spec_status_label,
+        task_status_label,
+    };
+    let displayed = match entity_kind {
+        "spec" => spec_status_label(status),
+        "roadmap" | "milestone" | "objective" => objective_status_label(status),
+        "task" => task_status_label(status),
+        "bug" => bug_status_pill(status),
+        _ => StatusLabel {
+            label: UNKNOWN_STATUS,
+            variant: PillVariant::Gray,
+        },
+    };
     HistoryPill {
-        variant: PillVariant::Gray,
-        label: UNKNOWN_STATUS.into(),
+        variant: displayed.variant,
+        label: displayed.label.into(),
     }
 }
 
@@ -89,8 +88,8 @@ pub fn history_entries(rows: &[HistoryRow]) -> Vec<HistoryEntry> {
     rows.iter()
         .map(|row| HistoryEntry {
             line: HistoryLine::Transition {
-                from: history_status_pill(&row.from_status),
-                to: history_status_pill(&row.to_status),
+                from: history_status_pill(&row.entity_kind, &row.from_status),
+                to: history_status_pill(&row.entity_kind, &row.to_status),
             },
             note: (!row.note.is_empty()).then(|| row.note.clone().into()),
             actor: crate::common::labels::actor_label(Some(&row.actor)).into(),
@@ -122,5 +121,44 @@ mod tests {
         let entries = history_entries(&[row("复核说明"), row("")]);
         assert_eq!(entries[0].note.as_deref(), Some("复核说明"));
         assert_eq!(entries[1].note, None);
+    }
+
+    #[test]
+    fn history_entries_select_vocabulary_by_entity_kind() {
+        let spec_row = HistoryRow {
+            entity_kind: "spec".to_owned(),
+            from_status: "approved".to_owned(),
+            to_status: "in_progress".to_owned(),
+            ..row("")
+        };
+        let milestone_row = HistoryRow {
+            entity_kind: "milestone".to_owned(),
+            from_status: "pending".to_owned(),
+            to_status: "in_progress".to_owned(),
+            ..row("")
+        };
+        let task_row = HistoryRow {
+            entity_kind: "task".to_owned(),
+            from_status: "pending".to_owned(),
+            to_status: "interrupted".to_owned(),
+            ..row("")
+        };
+        let entries = history_entries(&[spec_row, milestone_row, task_row]);
+        assert!(matches!(
+            &entries[0].line,
+            HistoryLine::Transition { from, to }
+                if from.label == "已批准" && from.variant == PillVariant::Gray
+                    && to.label == "实现中" && to.variant == PillVariant::Gray
+        ));
+        assert!(matches!(
+            &entries[1].line,
+            HistoryLine::Transition { from, to }
+                if from.label == "待开始" && to.label == "进行中" && to.variant == PillVariant::Gray
+        ));
+        assert!(matches!(
+            &entries[2].line,
+            HistoryLine::Transition { from, to }
+                if from.label == "待办" && to.label == "已中断" && to.variant == PillVariant::Red
+        ));
     }
 }

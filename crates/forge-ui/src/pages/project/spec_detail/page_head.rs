@@ -91,11 +91,11 @@ impl SpecDetailPage {
             },
             KpiCell {
                 id: "sd-kpi-running",
-                label: "执行中",
+                label: "进行中",
                 value: card.kpi.in_progress.to_string().into(),
                 tone: KpiTone::Green,
                 active: self.kpi_filter == Some(KpiKind::Running),
-                tooltip: "筛选执行中任务",
+                tooltip: "筛选进行中任务",
                 on_click: Some(dispatch(Some(KpiKind::Running))),
             },
             KpiCell {

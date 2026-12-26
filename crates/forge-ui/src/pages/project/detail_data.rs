@@ -35,7 +35,7 @@ impl KpiKind {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Done => "已完成",
-            Self::Running => "执行中",
+            Self::Running => "进行中",
             Self::Blocked => "阻塞",
             Self::AcMet => "AC 达标",
         }
@@ -762,13 +762,13 @@ mod tests {
             let ac = &wire.model.nodes[0];
             assert_eq!(
                 ac.pill,
-                Some((PillVariant::Green, "已达标".to_owned())),
+                Some((PillVariant::Green, "已达成".to_owned())),
                 "达标 AC 状态 pill 绿 + 词表值"
             );
             let unmet = &wire.model.nodes[1];
             assert_eq!(
                 unmet.pill,
-                Some((PillVariant::Gray, "待达标".to_owned())),
+                Some((PillVariant::Gray, "未达成".to_owned())),
                 "未达标 AC pill 中性灰 + 词表值"
             );
             let done = &wire.model.nodes[2];
@@ -780,7 +780,7 @@ mod tests {
             let running = &wire.model.nodes[3];
             assert_eq!(
                 running.pill,
-                Some((PillVariant::Gray, "执行中".to_owned())),
+                Some((PillVariant::Gray, "进行中".to_owned())),
                 "in_progress 任务 pill 中性 + 词表值"
             );
             let blocked = &wire.model.nodes[4];

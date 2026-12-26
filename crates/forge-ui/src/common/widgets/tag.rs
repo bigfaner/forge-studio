@@ -179,7 +179,7 @@ pub fn status_word(status: EntryStatus) -> &'static str {
         EntryStatus::Missing => "未装",
         EntryStatus::Stale => "待更新",
         EntryStatus::PendingUninstall => "待卸载",
-        EntryStatus::Foreign => "外部",
+        EntryStatus::Foreign => "被手改",
         EntryStatus::Unknown => "未知",
     }
 }
@@ -326,7 +326,7 @@ mod tests {
         assert_eq!(status_word(EntryStatus::Missing), "未装");
         assert_eq!(status_word(EntryStatus::Stale), "待更新");
         assert_eq!(status_word(EntryStatus::PendingUninstall), "待卸载");
-        assert_eq!(status_word(EntryStatus::Foreign), "外部");
+        assert_eq!(status_word(EntryStatus::Foreign), "被手改");
         assert_eq!(status_word(EntryStatus::Unknown), "未知");
     }
 

@@ -17,8 +17,7 @@ use crate::common::dialogs::{
 };
 use crate::common::highlight::{HighlightOut, NodeClass, NodeId, highlight};
 use crate::common::status::{
-    history_entries, objective_key, objective_status_of, objective_variant, spec_status_of,
-    spec_variant,
+    history_entries, objective_key, objective_status_of, objective_variant, spec_variant,
 };
 use crate::common::widgets::{
     AC_PREVIEW_LIMIT, ExpandToggleFace, PillVariant, TaskDialogLinks, TaskDialogState,
@@ -312,15 +311,9 @@ fn column_total(graph: &XrayGraph, column: XrayColumn) -> usize {
     }
 }
 
-/// Task pill 词色：进行中主色、完成绿、受阻红、其余灰。
 #[must_use]
 fn task_variant(status: &str) -> PillVariant {
-    match status {
-        "in_progress" => PillVariant::Accent,
-        "completed" => PillVariant::Green,
-        "blocked" => PillVariant::Red,
-        _ => PillVariant::Gray,
-    }
+    crate::common::labels::task_status_label(status).variant
 }
 
 fn named(id: String) -> ElementId {
@@ -328,18 +321,18 @@ fn named(id: String) -> ElementId {
 }
 
 fn met_word(met: bool) -> &'static str {
-    if met { "已达标" } else { "待达标" }
+    crate::common::labels::ac_status_label(if met { "met" } else { "unmet" }).label
 }
 
 fn objective_word(status: &str) -> SharedString {
-    objective_status_of(status)
-        .map_or_else(|| status.to_owned(), |status| status.label().to_owned())
+    crate::common::labels::objective_status_label(status)
+        .label
         .into()
 }
 
 fn spec_word(status: &str) -> SharedString {
-    spec_status_of(status)
-        .map_or_else(|| status.to_owned(), |status| status.label().to_owned())
+    crate::common::labels::spec_status_label(status)
+        .label
         .into()
 }
 

@@ -73,15 +73,11 @@ fn history_row(cx: &App, ix: usize, entry: &HistoryEntry, last: bool) -> AnyElem
                 pill_preset(to.variant).tag().child(to.label.clone()),
             )),
         HistoryLine::Review { verdict } => {
-            let (variant, word) = match verdict {
-                HistoryVerdict::Passed => (PillVariant::Green, "passed"),
-                HistoryVerdict::Failed => (PillVariant::Red, "failed"),
-            };
+            let status =
+                crate::common::labels::review_verdict_label(*verdict == HistoryVerdict::Passed);
             h_flex().items_center().child(anchored(
                 SharedString::from(format!("history-verdict-{ix}")),
-                pill_preset(variant)
-                    .tag()
-                    .child(SharedString::from(format!("review · {word}"))),
+                pill_preset(status.variant).tag().child(status.label),
             ))
         }
     };

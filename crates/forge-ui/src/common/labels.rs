@@ -69,23 +69,23 @@ fn objective_key(status: ObjectiveStatus) -> &'static str {
 #[must_use]
 const fn task_label(status: TaskStatus) -> &'static str {
     match status {
-        TaskStatus::Pending => "待执行",
-        TaskStatus::InProgress => "执行中",
+        TaskStatus::Pending => "待办",
+        TaskStatus::InProgress => "进行中",
         TaskStatus::Completed => "已完成",
         TaskStatus::Blocked => "阻塞",
-        TaskStatus::Suspended => "已挂起",
+        TaskStatus::Suspended => "挂起",
         TaskStatus::Interrupted => "已中断",
         TaskStatus::Skipped => "已跳过",
         TaskStatus::Rejected => "已拒绝",
     }
 }
 
-/// 任务状态词色：已完成绿、阻塞 / 已拒绝红、其余灰（染色规则：红只给失败）。
+/// 任务状态词色：已完成绿、阻塞 / 已中断 / 已拒绝红、其余灰。
 #[must_use]
 const fn task_variant(status: TaskStatus) -> PillVariant {
     match status {
         TaskStatus::Completed => PillVariant::Green,
-        TaskStatus::Blocked | TaskStatus::Rejected => PillVariant::Red,
+        TaskStatus::Blocked | TaskStatus::Interrupted | TaskStatus::Rejected => PillVariant::Red,
         _ => PillVariant::Gray,
     }
 }
@@ -108,12 +108,13 @@ pub fn task_status_label(status: &str) -> StatusLabel {
     task_status_of(status).map_or_else(unknown_label, Into::into)
 }
 
-/// AC 达标词表：达标「已达标」绿，未达标「待达标」中性灰。
+/// AC 三态词表：已达成绿、未达成中性灰、未承接浅蓝 Accent。
 #[must_use]
 pub fn ac_status_label(status: &str) -> StatusLabel {
     let (label, variant) = match status {
-        "met" => ("已达标", PillVariant::Green),
-        "unmet" => ("待达标", PillVariant::Gray),
+        "met" => ("已达成", PillVariant::Green),
+        "unmet" => ("未达成", PillVariant::Gray),
+        "uncovered" => ("未承接", PillVariant::Accent),
         _ => (UNKNOWN_STATUS, PillVariant::Gray),
     };
     StatusLabel { label, variant }
@@ -155,14 +156,56 @@ pub fn settle_result_label(result: &str) -> StatusLabel {
     StatusLabel { label, variant }
 }
 
+/// Bug 状态胶囊词表：待修复红 / 已修复绿 / 无法复现琥珀 / 已关闭灰；未知值落「未知状态」。
+#[must_use]
+pub fn bug_status_pill(status: &str) -> StatusLabel {
+    let (label, variant) = match status {
+        "open" => ("待修复", PillVariant::Red),
+        "fixed" => ("已修复", PillVariant::Green),
+        "unresolved" => ("无法复现", PillVariant::Amber),
+        "closed" => ("已关闭", PillVariant::Gray),
+        _ => (UNKNOWN_STATUS, PillVariant::Gray),
+    };
+    StatusLabel { label, variant }
+}
+
 /// Bug 状态词表：待修复 / 已修复 / 无法复现 / 已关闭；未知值落「未知状态」。
 #[must_use]
 pub fn bug_status_label(status: &str) -> &'static str {
-    match status {
-        "open" => "待修复",
-        "fixed" => "已修复",
-        "unresolved" => "无法复现",
-        "closed" => "已关闭",
+    bug_status_pill(status).label
+}
+
+#[must_use]
+pub fn review_verdict_label(passed: bool) -> StatusLabel {
+    if passed {
+        StatusLabel {
+            label: "复核 · 通过",
+            variant: PillVariant::Green,
+        }
+    } else {
+        StatusLabel {
+            label: "复核 · 未通过",
+            variant: PillVariant::Red,
+        }
+    }
+}
+
+#[must_use]
+pub const fn gate_verdict_label(passed: bool) -> &'static str {
+    if passed { "通过" } else { "未通过" }
+}
+
+pub const LOOP_SOURCE_LABEL: &str = "循环";
+
+#[must_use]
+pub fn tier_label(tier: &str) -> &'static str {
+    match tier {
+        "ui" => "界面",
+        "public-api" => "对外接口",
+        "internal-api" => "内部接口",
+        "function" => "纯逻辑",
+        "chore" => "工程事务",
+        "docs" => "文档",
         _ => UNKNOWN_STATUS,
     }
 }
@@ -294,11 +337,11 @@ mod tests {
     #[test]
     fn task_label_covers_all_eight_states() {
         let expected = [
-            (TaskStatus::Pending, "待执行"),
-            (TaskStatus::InProgress, "执行中"),
+            (TaskStatus::Pending, "待办"),
+            (TaskStatus::InProgress, "进行中"),
             (TaskStatus::Completed, "已完成"),
             (TaskStatus::Blocked, "阻塞"),
-            (TaskStatus::Suspended, "已挂起"),
+            (TaskStatus::Suspended, "挂起"),
             (TaskStatus::Interrupted, "已中断"),
             (TaskStatus::Skipped, "已跳过"),
             (TaskStatus::Rejected, "已拒绝"),
@@ -335,10 +378,59 @@ mod tests {
             PillVariant::Green
         );
         assert_eq!(TaskStatus::Blocked.into_label_variant(), PillVariant::Red);
+        assert_eq!(
+            TaskStatus::Interrupted.into_label_variant(),
+            PillVariant::Red
+        );
         assert_eq!(TaskStatus::Rejected.into_label_variant(), PillVariant::Red);
         assert_eq!(
             TaskStatus::InProgress.into_label_variant(),
             PillVariant::Gray
+        );
+    }
+
+    #[test]
+    fn ac_status_covers_three_states_and_unknown() {
+        assert_eq!(
+            ac_status_label("met"),
+            StatusLabel {
+                label: "已达成",
+                variant: PillVariant::Green
+            }
+        );
+        assert_eq!(
+            ac_status_label("unmet"),
+            StatusLabel {
+                label: "未达成",
+                variant: PillVariant::Gray
+            }
+        );
+        assert_eq!(
+            ac_status_label("uncovered"),
+            StatusLabel {
+                label: "未承接",
+                variant: PillVariant::Accent
+            }
+        );
+        assert_eq!(
+            ac_status_label("ghost"),
+            StatusLabel {
+                label: UNKNOWN_STATUS,
+                variant: PillVariant::Gray
+            }
+        );
+    }
+
+    #[test]
+    fn bug_status_unknown_falls_back_to_unknown_status() {
+        assert_eq!(bug_status_label("open"), "待修复");
+        assert_eq!(bug_status_label("ghost"), UNKNOWN_STATUS);
+        assert_eq!(
+            bug_status_pill("ghost"),
+            StatusLabel {
+                label: UNKNOWN_STATUS,
+                variant: PillVariant::Gray
+            }
         );
     }
 
@@ -407,10 +499,10 @@ mod tests {
         assert_eq!(event_label("submitTask"), "提交结算");
         assert_eq!(event_label("rejectLanding"), "拒绝结算");
         assert_eq!(event_label("reviewTaskAc"), "复核验收");
-        assert_eq!(event_label("pending→in_progress"), "流转：待执行→执行中");
+        assert_eq!(event_label("pending→in_progress"), "流转：待办→进行中");
         assert_eq!(
             event_label("task-record:pending→in_progress"),
-            "流转：待执行→执行中"
+            "流转：待办→进行中"
         );
         assert_eq!(event_label("dash:—→blocked"), "流转：未知状态→阻塞");
     }

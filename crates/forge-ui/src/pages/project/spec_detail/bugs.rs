@@ -26,15 +26,10 @@ impl SpecDetailPage {
     }
 }
 
-/// Bug 状态 pill：待修复红 / 已修复绿 / 无法复现琥珀 / 已关闭灰（同 common 口径）。
 #[must_use]
 pub(super) fn bug_status_pill(status: &str) -> (&'static str, PillVariant) {
-    match status {
-        "open" => ("待修复", PillVariant::Red),
-        "fixed" => ("已修复", PillVariant::Green),
-        "unresolved" => ("无法复现", PillVariant::Amber),
-        _ => ("已关闭", PillVariant::Gray),
-    }
+    let displayed = crate::common::labels::bug_status_pill(status);
+    (displayed.label, displayed.variant)
 }
 
 /// Bug 卡（ui-usage §3.5）：卡头「Bug」+「N 条」，仅非空渲染，置四视图卡之下。
@@ -143,30 +138,9 @@ fn bug_row(cx: &App, page: &WeakEntity<SpecDetailPage>, ix: usize, bug: &BugCard
         .into_any_element()
 }
 
-/// 读模型流转史 → common HistoryCard 条目（from → to 状态 pill，操作者 + 时间）。
 #[must_use]
 pub(super) fn history_entries(history: &[HistoryRow]) -> Vec<HistoryEntry> {
-    let status_pill = |status: &str| {
-        let status_enum = spec_status_of(status);
-        HistoryPill {
-            variant: status_enum.map_or(PillVariant::Gray, spec_status_variant),
-            label: status_enum
-                .map_or(UNKNOWN_STATUS, |known| StatusLabel::from(known).label)
-                .into(),
-        }
-    };
-    history
-        .iter()
-        .map(|row| HistoryEntry {
-            line: HistoryLine::Transition {
-                from: status_pill(&row.from_status),
-                to: status_pill(&row.to_status),
-            },
-            note: (!row.note.is_empty()).then(|| row.note.clone().into()),
-            actor: crate::common::labels::actor_label(Some(&row.actor)).into(),
-            time: crate::common::labels::time_label(&row.created_at).into(),
-        })
-        .collect()
+    crate::common::status::history_entries(history)
 }
 
 /// Bug 详情弹窗：装配在 common::dialogs bug_dialog_data（跨入口唯一实现）。

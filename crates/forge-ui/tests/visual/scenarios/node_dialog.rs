@@ -432,7 +432,7 @@ fn milestone_dialog_identity_scenario() -> Scenario {
                 "brief 段应显示里程碑简报，快照文本：{text}"
             );
             assert!(
-                text.contains("1. 透视模块判据 · 待达标"),
+                text.contains("1. 透视模块判据 · 未达成"),
                 "模块 AC 列表段应含序号 + 文本 + 达标点，快照文本：{text}"
             );
             assert!(
