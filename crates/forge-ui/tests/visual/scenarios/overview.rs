@@ -897,11 +897,13 @@ fn expect_dir_panel() -> Expect {
                 "产物目录行 {key} 应可见且有布局尺寸，实测 {:?}",
                 row.bounds()
             );
+            let open_btn = window
+                .try_find(named(format!("cfg-dir-open-{key}")))
+                .unwrap_or_else(|| panic!("产物目录行 {key} 应带「打开文件夹」按钮"));
             assert!(
-                window
-                    .try_find(named(format!("cfg-dir-open-{key}")))
-                    .is_some(),
-                "产物目录行 {key} 应带「打开文件夹」按钮"
+                open_btn.visible() && open_btn.bounds().size.height > px(0.),
+                "产物目录行 {key} 的「打开文件夹」按钮应可见且有布局尺寸，实测 {:?}",
+                open_btn.bounds()
             );
         }
     })
