@@ -571,6 +571,153 @@ fn bounds_document(window: &Window) -> serde_json::Value {
     })
 }
 
+const VIEWPORT_BOUNDS_TOLERANCE: f32 = 1.0;
+const OVERLAY_BOUNDS_ELEMENT_IDS: &[&str] = &["notification", "proj-pop-content", "tooltip-popup"];
+
+pub(crate) fn bounds_within_viewport(rect: [f32; 4], viewport: [f32; 2]) -> bool {
+    let [x, y, w, h] = rect;
+    let [vw, vh] = viewport;
+    w >= 0.
+        && h >= 0.
+        && x >= -VIEWPORT_BOUNDS_TOLERANCE
+        && y >= -VIEWPORT_BOUNDS_TOLERANCE
+        && x + w <= vw + VIEWPORT_BOUNDS_TOLERANCE
+        && y + h <= vh + VIEWPORT_BOUNDS_TOLERANCE
+}
+
+pub(crate) fn assert_bounds_within_viewport(
+    label: &str,
+    bounds: Bounds<Pixels>,
+    viewport: Size<Pixels>,
+) {
+    let rect = [
+        bounds.origin.x.as_f32(),
+        bounds.origin.y.as_f32(),
+        bounds.size.width.as_f32(),
+        bounds.size.height.as_f32(),
+    ];
+    let vp = [viewport.width.as_f32(), viewport.height.as_f32()];
+    assert!(
+        bounds_within_viewport(rect, vp),
+        "{label} 超出视口边界：bounds={rect:?} viewport={vp:?}"
+    );
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "bounds.json 坐标与视口来自 f32 序列化，转回 f32 无损"
+)]
+pub(crate) fn overlay_bounds_violations(
+    scenario: &str,
+    name: &str,
+    doc: &serde_json::Value,
+) -> Vec<String> {
+    let Some(viewport) = doc
+        .get("viewport")
+        .and_then(|v| v.as_array())
+        .filter(|v| v.len() == 2)
+        .and_then(|v| Some([v[0].as_f64()? as f32, v[1].as_f64()? as f32]))
+    else {
+        return vec![format!(
+            "场景 {scenario}/{name} bounds.json 缺少合法 viewport"
+        )];
+    };
+    let Some(elements) = doc.get("elements").and_then(|v| v.as_object()) else {
+        return vec![format!(
+            "场景 {scenario}/{name} bounds.json 缺少合法 elements"
+        )];
+    };
+    let mut violations = Vec::new();
+    for &id in OVERLAY_BOUNDS_ELEMENT_IDS {
+        let Some(rects) = elements.get(id).and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for (index, item) in rects.iter().enumerate() {
+            let Some(rect) = item.as_array().filter(|r| r.len() == 4).and_then(|r| {
+                Some([
+                    r[0].as_f64()? as f32,
+                    r[1].as_f64()? as f32,
+                    r[2].as_f64()? as f32,
+                    r[3].as_f64()? as f32,
+                ])
+            }) else {
+                violations.push(format!(
+                    "场景 {scenario}/{name} bounds.json 中 {id}[{index}] 非法"
+                ));
+                continue;
+            };
+            if !bounds_within_viewport(rect, viewport) {
+                violations.push(format!(
+                    "场景 {scenario}/{name} 弹层/toast {id}[{index}] 超出视口：bounds={rect:?} viewport={viewport:?}"
+                ));
+            }
+        }
+    }
+    violations
+}
+
+pub(crate) fn visible_toast_bounds(window: &Window) -> Vec<Bounds<Pixels>> {
+    window
+        .find_all(ElementId::from("notification"))
+        .into_iter()
+        .filter(gpui_kit::test::ElementSnapshot::visible)
+        .map(|el| el.bounds())
+        .collect()
+}
+
+pub(crate) fn assert_toasts_in_viewport(window: &Window) {
+    let viewport = window.viewport_size();
+    for (index, bounds) in visible_toast_bounds(window).into_iter().enumerate() {
+        assert_bounds_within_viewport(&format!("toast[{index}]"), bounds, viewport);
+    }
+}
+
+pub(crate) fn assert_toast_count_matches(window: &mut Window, cx: &mut App) {
+    use gpui_kit::component::WindowExt as _;
+
+    let registered = window.notifications(cx).len();
+    let visible = visible_toast_bounds(window).len();
+    assert_eq!(
+        registered, visible,
+        "toast 注册表计数 ({registered}) 与在场可见 toast 数 ({visible}) 不一致"
+    );
+}
+
+pub(crate) fn settle_and_expect_toasts(
+    describe: &'static str,
+    expected: Option<usize>,
+) -> Vec<Step> {
+    let last = std::cell::RefCell::new(None);
+    vec![
+        settle_when(describe, move |_, window, _| {
+            let bounds = visible_toast_bounds(window);
+            if bounds.is_empty() {
+                return false;
+            }
+            let mut seen = last.borrow_mut();
+            let stable = *seen == Some(bounds.clone());
+            *seen = Some(bounds);
+            stable
+        }),
+        Step::Act {
+            describe,
+            action: Box::new(move |_, window, cx| {
+                assert_toast_count_matches(window, cx);
+                let visible = visible_toast_bounds(window);
+                if let Some(expected_len) = expected {
+                    assert_eq!(
+                        visible.len(),
+                        expected_len,
+                        "{describe}：可见 toast 数量应为 {expected_len}，实测 {}",
+                        visible.len()
+                    );
+                }
+                assert_toasts_in_viewport(window);
+            }),
+        },
+    ]
+}
+
 /// Snapshot 前渲染收敛：连续两次采样全部可见元素的 bounds 均无变化即收敛。
 /// 持续位移的动画元素（如进度条）在连续变化超过豁免阈值后不再阻塞收敛——
 /// 否则真有常驻动画的页面永远到不了收敛上限，Snapshot 全数误判超时。
@@ -687,7 +834,6 @@ fn frame_pixel_hash(window: &mut Window) -> Option<image::RgbaImage> {
     window.render_to_image().ok()
 }
 
-/// 未经验证的落图（拖动中途、场景直呼）：同字节判重照常生效。
 pub(crate) fn snapshot(
     window: &mut Window,
     cx: &mut App,
@@ -695,41 +841,23 @@ pub(crate) fn snapshot(
     scenario: &str,
     name: &str,
 ) -> PathBuf {
-    snapshot_with_verdict(window, cx, out, scenario, name, false)
-}
-
-/// Step::Snapshot 专用：落图前已经 settle_render 渲染收敛，登记为已验证帧。
-fn snapshot_settled(
-    window: &mut Window,
-    cx: &mut App,
-    out: &Path,
-    scenario: &str,
-    name: &str,
-) -> PathBuf {
-    snapshot_with_verdict(window, cx, out, scenario, name, true)
-}
-
-fn snapshot_with_verdict(
-    window: &mut Window,
-    cx: &mut App,
-    out: &Path,
-    scenario: &str,
-    name: &str,
-    settled: bool,
-) -> PathBuf {
     frame(window, cx);
     let image = window
         .render_to_image()
         .expect("真实窗口 render_to_image 失败");
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     image.as_raw().hash(&mut hasher);
-    record_snapshot_hash(scenario, name, hasher.finish(), settled);
+    record_snapshot_hash(scenario, name, hasher.finish());
     let dir = out.join(scenario);
     std::fs::create_dir_all(&dir).expect("创建截图目录");
     let path = dir.join(format!("{name}.png"));
     image.save(&path).expect("写入走查截图");
     let bounds_path = dir.join(format!("{name}.bounds.json"));
-    std::fs::write(&bounds_path, bounds_document(window).to_string()).expect("写入 bounds 旁表");
+    let doc = bounds_document(window);
+    std::fs::write(&bounds_path, doc.to_string()).expect("写入 bounds 旁表");
+    for violation in overlay_bounds_violations(scenario, name, &doc) {
+        record_failure(violation);
+    }
     path
 }
 
@@ -788,7 +916,7 @@ fn apply_step(
         Step::ExpectState(expect) => expect(studio.read(cx), window, cx),
         Step::Act { action, .. } => action(studio, window, cx),
         Step::Snapshot(name) => {
-            snapshot_settled(window, cx, out, scenario, name);
+            snapshot(window, cx, out, scenario, name);
         }
         Step::ProbePixel { at, expected } => expect_pixel(window, cx, *at, *expected),
     }
@@ -999,7 +1127,6 @@ pub(crate) async fn run(scenario: &Scenario, out: &Path, cx: &mut AsyncApp) -> S
         scenario.name
     );
     take_recorded_failures();
-    reset_snapshot_hashes();
     let (handle, studio) = open_studio(scenario.size, cx).await;
     handle
         .update(cx, |_, window, cx| frame(window, cx))
@@ -1161,32 +1288,53 @@ pub(crate) fn list_count_violation(modules: usize, files: usize) -> Option<Strin
     })
 }
 
+fn expected_snapshot_count(steps: &[Step]) -> usize {
+    steps
+        .iter()
+        .filter(|step| matches!(step, Step::Snapshot(_) | Step::DragMid { .. }))
+        .count()
+}
+
 fn stale_png_violations(
     out: &Path,
-    scenario_names: &[&str],
+    expected: &[(&str, usize)],
     run_started: std::time::SystemTime,
 ) -> Vec<String> {
-    // NTFS 的 mtime 更新有 ~10ms 粗粒度，可能落后捕获时钟几毫秒，留 5s 容差。
     let slack = std::time::Duration::from_secs(5);
-    scenario_names
-        .iter()
-        .filter_map(|name| {
-            let fresh = std::fs::read_dir(out.join(*name)).is_ok_and(|entries| {
-                entries.flatten().any(|entry| {
-                    let is_png = entry
-                        .path()
-                        .extension()
-                        .is_some_and(|extension| extension == "png");
-                    is_png
-                        && entry
-                            .metadata()
-                            .and_then(|metadata| metadata.modified())
-                            .is_ok_and(|modified| modified + slack >= run_started)
-                })
-            });
-            (!fresh).then(|| format!("场景 {name} 输出目录没有本轮新时间戳 PNG"))
-        })
-        .collect()
+    let mut violations = Vec::new();
+    for &(name, expected_count) in expected {
+        let Ok(entries) = std::fs::read_dir(out.join(name)) else {
+            if expected_count > 0 {
+                violations.push(format!(
+                    "场景 {name} 输出目录缺失或无法读取，期望 {expected_count} 张 PNG"
+                ));
+            }
+            continue;
+        };
+        let mut fresh_count = 0usize;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|ext| ext != "png") {
+                continue;
+            }
+            let is_fresh = entry
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .is_ok_and(|modified| modified + slack >= run_started);
+            if is_fresh {
+                fresh_count += 1;
+            } else {
+                let file_name = entry.file_name().to_string_lossy().into_owned();
+                violations.push(format!("场景 {name} 存在陈旧时间戳 PNG：{file_name}"));
+            }
+        }
+        if fresh_count < expected_count {
+            violations.push(format!(
+                "场景 {name} 本轮新 PNG 张数不足：实测 {fresh_count}，期望 {expected_count}"
+            ));
+        }
+    }
+    violations
 }
 
 /// 走查健康度核对：清单模块数 = 场景源文件数、运行时场景名唯一且非空、
@@ -1220,10 +1368,12 @@ pub(crate) fn health_check(
         }
     }
     if let Some(run_started) = run_started {
-        let succeeded: Vec<&str> = all
+        let succeeded: Vec<(&str, usize)> = all
             .iter()
-            .map(|scenario| scenario.name)
-            .filter(|name| executed.contains(name) && !failed.iter().any(|f| f == *name))
+            .filter(|scenario| {
+                executed.contains(&scenario.name) && !failed.iter().any(|f| f == scenario.name)
+            })
+            .map(|scenario| (scenario.name, expected_snapshot_count(&scenario.steps)))
             .collect();
         violations.extend(stale_png_violations(out, &succeeded, run_started));
     }
@@ -1254,21 +1404,26 @@ fn take_recorded_failures() -> Vec<String> {
 /// 不判红。按场景分槽，`run` 开头清空。
 #[derive(Default)]
 struct SnapshotHashLedger {
-    seen: std::collections::HashMap<String, std::collections::HashMap<u64, (String, bool)>>,
+    seen: std::collections::HashMap<u64, (String, String)>,
 }
 
 impl SnapshotHashLedger {
-    fn record(&mut self, scenario: &str, name: &str, hash: u64, settled: bool) -> Option<String> {
-        let slot = self.seen.entry(scenario.to_owned()).or_default();
-        if let Some(&(ref first, first_settled)) = slot.get(&hash) {
-            if !(first_settled && settled) {
+    fn record(&mut self, scenario: &str, name: &str, hash: u64) -> Option<String> {
+        if let Some((first_scenario, first_name)) = self.seen.get(&hash) {
+            if first_scenario != scenario {
                 return Some(format!(
-                    "截图 {name} 与 {first} 字节相同：两次落图画面无变化，疑似动画中间帧或陈旧帧"
+                    "跨场景截图 {scenario}/{name} 与 {first_scenario}/{first_name} 字节相同"
                 ));
             }
-        } else {
-            slot.insert(hash, (name.to_owned(), settled));
+            if first_name != name {
+                return Some(format!(
+                    "同场景截图 {scenario}/{name} 与 {first_name} 字节相同"
+                ));
+            }
+            return None;
         }
+        self.seen
+            .insert(hash, (scenario.to_owned(), name.to_owned()));
         None
     }
 }
@@ -1278,16 +1433,11 @@ thread_local! {
         std::cell::RefCell::new(SnapshotHashLedger::default());
 }
 
-fn record_snapshot_hash(scenario: &str, name: &str, hash: u64, settled: bool) {
-    let duplicate =
-        SNAPSHOT_HASHES.with(|ledger| ledger.borrow_mut().record(scenario, name, hash, settled));
+fn record_snapshot_hash(scenario: &str, name: &str, hash: u64) {
+    let duplicate = SNAPSHOT_HASHES.with(|ledger| ledger.borrow_mut().record(scenario, name, hash));
     if let Some(message) = duplicate {
         record_failure(message);
     }
-}
-
-fn reset_snapshot_hashes() {
-    SNAPSHOT_HASHES.with(|ledger| *ledger.borrow_mut() = SnapshotHashLedger::default());
 }
 
 /// 场景自起的后台任务里用的断言：不 panic，记入本场景失败槽后继续。
@@ -1368,42 +1518,87 @@ pub(crate) const VIEW_HEADER_PROBE: Point<Pixels> = point(px(700.), px(59.));
 pub(crate) const HEADER_BACKGROUND: Rgb = (0xff, 0xff, 0xff);
 
 #[test]
-fn snapshot_hash_ledger_flags_identical_unsettled_bytes_within_scenario() {
+fn snapshot_hash_ledger_flags_same_scenario_different_name_duplicates() {
     let mut ledger = SnapshotHashLedger::default();
-    assert!(ledger.record("s", "first", 7, false).is_none());
+    assert!(ledger.record("s", "first", 7).is_none());
     let message = ledger
-        .record("s", "second", 7, false)
-        .expect("同场景同 hash 未收敛落图第二次应报警");
+        .record("s", "second", 7)
+        .expect("同场景不同名同字节截图应报警");
     assert!(
         message.contains("first") && message.contains("second"),
         "报警应指出两张同字节截图的名字：{message}"
     );
-    assert!(ledger.record("s", "third", 8, false).is_none());
-    // 收敛后落图与收敛前同字节：收敛帧已验证新鲜，仍应报警（前置存疑）。
-    let warning = ledger
-        .record("s", "settled-late", 7, true)
-        .expect("收敛前同字节前置应触发报警");
+    assert!(ledger.record("s", "first", 7).is_none());
+    assert!(ledger.record("s", "third", 8).is_none());
+}
+
+#[test]
+fn snapshot_hash_ledger_flags_cross_scenario_duplicates() {
+    let mut ledger = SnapshotHashLedger::default();
+    assert!(ledger.record("a", "shot-a", 7).is_none());
+    let message = ledger
+        .record("b", "shot-b", 7)
+        .expect("跨场景同字节截图应报警");
     assert!(
-        warning.contains("settled-late"),
-        "报警应指名后落截图：{warning}"
+        message.contains("a/shot-a") && message.contains("b/shot-b"),
+        "报警应指出跨场景两张截图的名字：{message}"
     );
 }
 
 #[test]
-fn snapshot_hash_ledger_allows_identical_settled_frames() {
-    let mut ledger = SnapshotHashLedger::default();
-    assert!(ledger.record("s", "first", 7, true).is_none());
-    assert!(
-        ledger.record("s", "second", 7, true).is_none(),
-        "两次均经渲染收敛的同字节落图是合法稳态取证，不判红"
+fn overlay_bounds_violations_flags_out_of_viewport_and_passes_inside() {
+    let ok_doc = serde_json::json!({
+        "viewport": [1280.0, 720.0],
+        "elements": {
+            "notification": [[100.0, 20.0, 300.0, 48.0]],
+            "proj-pop-content": [[16.0, 40.0, 324.0, 200.0]],
+            "normal-scrolled-row": [[0.0, 900.0, 200.0, 32.0]],
+        },
+    });
+    assert_eq!(overlay_bounds_violations("s", "ok", &ok_doc), Vec::<String>::new());
+
+    let bad_doc = serde_json::json!({
+        "viewport": [1280.0, 720.0],
+        "elements": {
+            "notification": [[100.0, -10.0, 300.0, 48.0]],
+            "proj-pop-content": [[1000.0, 40.0, 324.0, 200.0]],
+        },
+    });
+    let violations = overlay_bounds_violations("s", "bad", &bad_doc);
+    assert_eq!(
+        violations.len(),
+        2,
+        "两处越界弹层/toast 均应报红：{violations:?}"
     );
+    assert!(violations[0].contains("notification[0]"));
+    assert!(violations[1].contains("proj-pop-content[0]"));
 }
 
 #[test]
-fn snapshot_hash_ledger_isolates_scenarios() {
-    let mut ledger = SnapshotHashLedger::default();
-    assert!(ledger.record("a", "shot", 7, false).is_none());
-    assert!(ledger.record("b", "shot", 7, false).is_none());
+fn stale_png_violations_checks_every_file_and_expected_count() {
+    let out = std::env::temp_dir().join(format!(
+        "forge-walkthrough-stale-png-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&out);
+    let dir = out.join("s");
+    std::fs::create_dir_all(&dir).expect("创建测试目录");
+    std::fs::write(dir.join("fresh.png"), b"png").expect("写新 PNG");
+    let run_started = std::time::SystemTime::now();
+    let too_few = stale_png_violations(&out, &[("s", 2)], run_started);
+    assert!(
+        too_few.iter().any(|msg| msg.contains("张数不足")),
+        "PNG 张数少于预期应报红：{too_few:?}"
+    );
+    let ok = stale_png_violations(&out, &[("s", 1)], run_started);
+    assert!(ok.is_empty(), "张数与时间戳均符合时不应报红：{ok:?}");
+    let future_started = run_started + std::time::Duration::from_secs(60);
+    let stale = stale_png_violations(&out, &[("s", 1)], future_started);
+    assert!(
+        stale.iter().any(|msg| msg.contains("fresh.png")),
+        "陈旧时间戳 PNG 应逐文件报红：{stale:?}"
+    );
+    let _ = std::fs::remove_dir_all(&out);
 }
 
 #[test]

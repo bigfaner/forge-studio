@@ -213,6 +213,12 @@ fn expect_pop_row_two_lines() -> Step {
             path_text.bounds().top() > name_text.bounds().top(),
             "工作目录路径应显示在项目名称下方（首行名称、次行路径）"
         );
+        let pop = window.find(ElementId::from("proj-pop-content"));
+        crate::harness::assert_bounds_within_viewport(
+            "proj-pop-content",
+            pop.bounds(),
+            window.viewport_size(),
+        );
     }))
 }
 
@@ -418,11 +424,18 @@ fn empty_workdir_scenario() -> Scenario {
                     painted_text(window, "proj-pop-content", "清空").is_none(),
                     "零待裁决、零 Bug 的弹层行不应显示任何摘要（8932865f）"
                 );
+                let pop = window.find(ElementId::from("proj-pop-content"));
+                crate::harness::assert_bounds_within_viewport(
+                    "proj-pop-content",
+                    pop.bounds(),
+                    window.viewport_size(),
+                );
             })),
             Step::Snapshot("shell-proj-pop-empty-workdir"),
             click("切换到空 workdir 项目", id(row_id)),
-            settle_when("弹层关闭且项目已切换（不崩）", |studio, _, _| {
+            settle_when("弹层关闭且项目已切换（不崩）", |studio, window, _| {
                 studio.project_key() == Some(PROJ_EMPTY_WS)
+                    && window.try_find(ElementId::from("proj-pop-content")).is_none()
             }),
             Step::Snapshot("shell-proj-empty-workdir-switched"),
         ],
@@ -464,7 +477,7 @@ fn switch_resets_scope_scenario() -> Scenario {
             PROJ_BETA,
         ))
         .chain(vec![
-            Step::ExpectState(Box::new(|studio, _, _| {
+            Step::ExpectState(Box::new(|studio, window, _| {
                 assert_eq!(
                     studio.view_scope(),
                     ViewScope::Effective,
@@ -472,6 +485,10 @@ fn switch_resets_scope_scenario() -> Scenario {
                 );
                 assert_eq!(studio.current_page(), PageId::Overview, "切项目回概览");
                 assert!(studio.nav_stack().is_empty(), "切项目后导航栈清空");
+                assert!(
+                    window.try_find(ElementId::from("proj-pop-content")).is_none(),
+                    "切项目后弹层应关闭"
+                );
             })),
             expect_crumbs(&["概览"], &[false]),
             Step::Snapshot("shell-proj-scope-reset"),

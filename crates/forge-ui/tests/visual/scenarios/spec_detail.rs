@@ -2120,6 +2120,12 @@ fn evidence_doc_scenario() -> Scenario {
             );
         })),
         Step::Snapshot("detail-evidence-doc"),
+        Step::ExpectState(Box::new(|_, window, _| {
+            let prev = window
+                .try_find(eid("doc-arrow-prev"))
+                .expect("多条证据文档弹窗应显示左翻页箭头 doc-arrow-prev");
+            assert!(prev.visible(), "左翻页箭头 doc-arrow-prev 应可见");
+        })),
         click("左箭头回到第 1 条", by("doc-arrow-prev")),
         Step::Settle {
             describe: "左箭头翻页收敛回首页",
@@ -2878,7 +2884,6 @@ fn docs_tree_scenario() -> Scenario {
                     .try_find(eid(design_file))
                     .is_some_and(|element| element.visible())
             }),
-            Step::Snapshot("spec-docs-tree"),
             Step::ExpectState(Box::new(|studio, _, cx| {
                 // 数据侧：树行 = 递归全部文件（含非 md），目录在前、同级按名称序。
                 let rows: Vec<(bool, String)> = page_of(studio)
@@ -2970,6 +2975,7 @@ fn docs_tree_scenario() -> Scenario {
                     "目录内文件行缩进应深于其目录行"
                 );
             })),
+            Step::Snapshot("spec-docs-tree"),
             click("目录行：design（折叠）", by("sd-doc-dir-design")),
             Step::Settle {
                 describe: "折叠后代文件行消失",
@@ -4290,17 +4296,21 @@ fn sticky_scenario() -> Scenario {
                         }
                     })),
                     click("检查点空态「实现结算是什么」", by("sd-ins-cp-how")),
-                    settle_when("检查点空态下一步 toast 回流", |_, window, _| {
-                        !window.find_all(eid("notification")).is_empty()
-                    }),
-                    Step::Snapshot("detail-cp-empty-next"),
-                    click("修订记录空态「记录怎么产生」", by("history-empty-how")),
-                    settle_when("修订记录空态下一步 toast 回流", |_, window, _| {
-                        !window.find_all(eid("notification")).is_empty()
-                    }),
-                    Step::Snapshot("detail-history-empty-next"),
                 ],
             ));
+            steps.extend(crate::harness::settle_and_expect_toasts(
+                "检查点空态下一步 toast 收敛且落在视口内",
+                None,
+            ));
+            steps.extend(vec![
+                Step::Snapshot("detail-cp-empty-next"),
+                click("修订记录空态「记录怎么产生」", by("history-empty-how")),
+            ]);
+            steps.extend(crate::harness::settle_and_expect_toasts(
+                "修订记录空态下一步 toast 收敛且落在视口内",
+                None,
+            ));
+            steps.push(Step::Snapshot("detail-history-empty-next"));
             steps
         },
     }
@@ -4387,55 +4397,12 @@ fn doc_folder_toast_scenario() -> Scenario {
                     }),
                 },
                 click("路径值：打开所属文件夹", by("doc-path")),
-                settle_when("打开文件夹 toast 回流", |_, window, _| {
-                    !window.find_all(eid("notification")).is_empty()
-                }),
-                // toast 入场动画（自锚点下方滑入）期间 bounds 未达静止位——
-                // 先收敛到稳态再断言视口钳制，不在动画帧采样。
-                {
-                    let last: &'static std::sync::Mutex<Option<(f32, f32)>> =
-                        Box::leak(Box::new(std::sync::Mutex::new(None)));
-                    settle_when("toast 定位收敛（bounds 与上一帧一致）", move |_, window, _| {
-                        let current = window
-                            .find_all(eid("notification"))
-                            .first()
-                            .map(|note| {
-                                let b = note.bounds();
-                                (
-                                    b.origin.y.as_f32(),
-                                    b.origin.y.as_f32() + b.size.height.as_f32(),
-                                )
-                            });
-                        let Some(current) = current else {
-                            return false;
-                        };
-                        let mut last = last.lock().expect("toast bounds 互斥锁");
-                        let settled = *last == Some(current);
-                        *last = Some(current);
-                        settled
-                    })
-                },
-                Step::ExpectState(Box::new(|_, window, _| {
-                    let notifications = window.find_all(eid("notification"));
-                    assert_eq!(
-                        notifications.len(),
-                        1,
-                        "打开所属文件夹应回流恰一条 toast"
-                    );
-                    let bounds = notifications[0].bounds();
-                    let top = bounds.origin.y.as_f32();
-                    let bottom = top + bounds.size.height.as_f32();
-                    assert!(
-                        top >= 0.,
-                        "toast bounds.top 应 ≥ 0（不得落在窗口顶边外），实际 {bounds:?}"
-                    );
-                    assert!(
-                        bottom <= window.viewport_size().height.as_f32(),
-                        "toast 应完整落在视口内，实际 {bounds:?}"
-                    );
-                })),
-                Step::Snapshot("detail-doc-folder-toast"),
             ]);
+            steps.extend(crate::harness::settle_and_expect_toasts(
+                "打开文件夹 toast 收敛且落在视口内",
+                Some(1),
+            ));
+            steps.push(Step::Snapshot("detail-doc-folder-toast"));
             steps
         },
     }
