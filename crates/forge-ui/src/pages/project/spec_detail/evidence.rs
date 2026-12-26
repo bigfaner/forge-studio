@@ -1,8 +1,10 @@
 use std::path::Path;
 
+use gpui_kit::base::TestTextExt as _;
+
 use super::*;
 
-use super::docs::evidence_doc_files;
+use super::docs::{doc_path_of, doc_size_label, doc_updated_label, evidence_sequence};
 use super::helpers::{folder_opener, named_pill};
 use super::views::view_body;
 use crate::studio_read::{commit_read_deps_in, decision_doc_root_in};
@@ -39,7 +41,7 @@ impl SpecDetailPage {
         cx.notify();
     }
 
-    /// 证据 chip 点击 → 文档序列弹窗：序列 = 该 AC 全任务产物并集，从点中项开始。
+    /// 证据 chip 点击 → 文档序列弹窗：序列 = 该 AC 全任务产物并集（视频 → 截图 → 日志/报告），从点中项开始。
     pub fn open_evidence_docs(
         &mut self,
         goal_index: usize,
@@ -56,12 +58,12 @@ impl SpecDetailPage {
         let artifact = artifact.to_owned();
         let task = cx.background_spawn(async move {
             let root = decision_doc_root_in(&forge_root, &project_key);
-            let files = evidence_doc_files(&root, &card, goal_index, ac_index).0;
-            let clicked = root.join(&artifact);
-            (files, clicked)
+            let (files, rationale) = build_evidence_doc_files(&root, &card, goal_index, ac_index);
+            let clicked = doc_path_of(&root, &artifact);
+            (files, clicked, rationale)
         });
         cx.spawn(async move |page, cx| {
-            let (mut files, clicked) = task.await;
+            let (mut files, clicked, rationale) = task.await;
             if files.is_empty() {
                 return;
             }
@@ -76,7 +78,10 @@ impl SpecDetailPage {
                     crate::studio_read::decode_image_file,
                     cx,
                 );
-                state.update(cx, |docs, cx| docs.start_at(start, cx));
+                state.update(cx, |docs, cx| {
+                    docs.start_at(start, cx);
+                    docs.set_worker_rationale(rationale.map(SharedString::from), cx);
+                });
                 page.evidence_docs = Some(state.clone());
                 window.open_dialog(cx, move |_, window, cx| {
                     doc_sequence_dialog(&state, window, cx)
@@ -222,7 +227,7 @@ fn goal_block(
         .into_any_element()
 }
 
-/// AC 行 + 下方按任务分组的证据行（ui-usage §3.2 `.ac-row` 网格 16px 1fr）。
+/// AC 行 + Worker 完成依据行（有依据才渲染）+ 下方按任务分组的证据行。
 fn ac_block(
     cx: &App,
     page: &WeakEntity<SpecDetailPage>,
@@ -233,6 +238,7 @@ fn ac_block(
 ) -> AnyElement {
     let theme = cx.theme();
     let dot = AcStatus::of(&ac.status).map_or(DOT_NEUTRAL, AcStatus::dot);
+    let rationale = ac_worker_rationale(ac);
     let rows: Vec<AnyElement> = ac
         .tasks
         .iter()
@@ -253,7 +259,7 @@ fn ac_block(
                 })
         })
         .collect();
-    v_flex()
+    let mut block = v_flex()
         .id(ElementId::Name(SharedString::from(format!(
             "sd-ev-ac-{goal_index}-{ac_index}"
         ))))
@@ -311,8 +317,42 @@ fn ac_block(
                                 .child(ac.text.clone()),
                         ),
                 ),
+        );
+    if let Some(rationale) = rationale {
+        block = block.child(ac_rationale_row(cx, goal_index, ac_index, &rationale));
+    }
+    block.children(rows).into_any_element()
+}
+
+fn ac_rationale_row(cx: &App, goal_index: usize, ac_index: usize, rationale: &str) -> AnyElement {
+    let text = SharedString::from(rationale.to_owned());
+    h_flex()
+        .id(ElementId::Name(SharedString::from(format!(
+            "sd-ev-rationale-{goal_index}-{ac_index}"
+        ))))
+        .test_support()
+        .w_full()
+        .pl(px(16.))
+        .gap(px(6.))
+        .items_start()
+        .child(row_label(
+            cx,
+            format!("sd-ev-lbl-rationale-{goal_index}-{ac_index}"),
+            "依据",
+        ))
+        .child(
+            div()
+                .id(ElementId::Name(SharedString::from(format!(
+                    "sd-ev-rationale-text-{goal_index}-{ac_index}"
+                ))))
+                .test_support()
+                .test_text(text.clone())
+                .flex_1()
+                .min_w_0()
+                .text_size(px(12.))
+                .text_color(cx.theme().secondary_foreground)
+                .child(text),
         )
-        .children(rows)
         .into_any_element()
 }
 
@@ -470,17 +510,33 @@ fn file_label_of(artifact: &str) -> String {
     )
 }
 
-/// 证据产物分组（chip 排序口径）：图片 → 日志/文档 → 源码。
+/// 证据产物分组（chip 排序口径）：视频 → 截图 → 日志/报告 → 源码。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum ArtifactGroup {
+    Video,
     Image,
     LogDoc,
     Source,
 }
 
-/// 按扩展名分组：图片扩展名走 `chip_file` 同一判定；`.log` / `.md` 为日志/文档，其余算源码。
+#[must_use]
+fn is_video_artifact(artifact: &str) -> bool {
+    Path::new(artifact)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("mp4")
+                || ext.eq_ignore_ascii_case("webm")
+                || ext.eq_ignore_ascii_case("mov")
+        })
+}
+
+/// 按扩展名分组：视频 → 图片 → `.log` / `.md` 日志/报告，其余算源码。
 #[must_use]
 fn artifact_group(artifact: &str) -> ArtifactGroup {
+    if is_video_artifact(artifact) {
+        return ArtifactGroup::Video;
+    }
     if is_image_artifact(artifact) {
         return ArtifactGroup::Image;
     }
@@ -504,7 +560,7 @@ fn split_at_source(ordered: &[&str]) -> usize {
         .unwrap_or(ordered.len())
 }
 
-/// 证据 chip 展示序：图片 → 日志/文档 → 源码（同组内保持读面原序，稳定排序）。
+/// 证据 chip 展示序：视频 → 截图 → 日志/报告 → 源码（同组内保持读面原序，稳定排序）。
 #[must_use]
 pub(super) fn ordered_artifacts(artifacts: &[String]) -> Vec<&str> {
     let mut ordered: Vec<(&str, ArtifactGroup)> = artifacts
@@ -513,4 +569,293 @@ pub(super) fn ordered_artifacts(artifacts: &[String]) -> Vec<&str> {
         .collect();
     ordered.sort_by_key(|(_, group)| *group);
     ordered.into_iter().map(|(artifact, _)| artifact).collect()
+}
+
+#[must_use]
+fn ac_worker_rationale(ac: &AcEvidence) -> Option<String> {
+    let mut items = Vec::new();
+    for reference in &ac.tasks {
+        let Some(text) = reference
+            .evidence
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if !items.contains(&text) {
+            items.push(text);
+        }
+    }
+    (!items.is_empty()).then(|| items.join("；"))
+}
+
+fn doc_kind_label(artifact: &str) -> &'static str {
+    let is_log = Path::new(artifact)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("log"));
+    if is_log { "日志" } else { "报告" }
+}
+
+fn load_video_doc_file(root: &Path, rel_path: &str, related: &[SharedString]) -> DocFile {
+    let path = doc_path_of(root, rel_path);
+    let name = path.file_name().map_or_else(
+        || rel_path.to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let updated = doc_updated_label(&path).unwrap_or_else(|| "—".to_owned());
+    let size = doc_size_label(&path);
+    DocFile {
+        name: SharedString::from(name),
+        path,
+        markdown: SharedString::new(""),
+        kind: SharedString::from("视频"),
+        updated: SharedString::from(updated),
+        size: SharedString::from(size),
+        related: related.to_vec(),
+    }
+}
+
+fn build_evidence_doc_files(
+    root: &Path,
+    card: &SpecDetailCard,
+    goal_index: usize,
+    ac_index: usize,
+) -> (Vec<DocFile>, Option<String>) {
+    let Some(ac) = card
+        .goals
+        .get(goal_index)
+        .and_then(|goal| goal.acs.get(ac_index))
+    else {
+        return (Vec::new(), None);
+    };
+    let task_ids: Vec<String> = ac
+        .tasks
+        .iter()
+        .filter_map(|reference| {
+            card.tasks
+                .iter()
+                .find(|task| task.id == reference.task_id)
+                .map(|task| task.local_id.clone())
+        })
+        .collect();
+    let mut related = vec![SharedString::from(format!(
+        "关联 AC {}",
+        ac_label(goal_index, ac_index)
+    ))];
+    if !task_ids.is_empty() {
+        related.push(SharedString::from(format!(
+            "关联任务 {}",
+            task_ids.join("、")
+        )));
+    }
+    let sequence = evidence_sequence(card, goal_index, ac_index);
+    let ordered = ordered_artifacts(&sequence);
+    let split = split_at_source(&ordered);
+    let files = ordered[..split]
+        .iter()
+        .map(|artifact| {
+            if is_video_artifact(artifact) {
+                load_video_doc_file(root, artifact, &related)
+            } else if is_image_artifact(artifact) {
+                crate::studio_read::load_image_doc_file(root, artifact, &related)
+            } else {
+                crate::studio_read::load_doc_file(
+                    root,
+                    artifact,
+                    doc_kind_label(artifact),
+                    &related,
+                )
+            }
+        })
+        .collect();
+    (files, ac_worker_rationale(ac))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use forge_dispatch::studio_read::{
+        AcEvidence, AcTaskRef, CheckpointMetrics, DocRef, GoalNode, Inspector, SpecDetailCard,
+        SpecDetailHead, SpecKpi, TaskCard,
+    };
+
+    fn sample_card() -> SpecDetailCard {
+        SpecDetailCard {
+            head: SpecDetailHead {
+                slug: "demo-spec".to_owned(),
+                title: "示例".to_owned(),
+                roadmap_slug: None,
+                milestone_title: None,
+                status: "in_progress".to_owned(),
+                tiers: vec!["ui".to_owned()],
+            },
+            kpi: SpecKpi {
+                tasks_total: 1,
+                tasks_done: 1,
+                in_progress: 0,
+                blocked: 0,
+                ac_met: 1,
+                ac_total: 2,
+            },
+            goals: vec![GoalNode {
+                id: "g1".to_owned(),
+                title: "目标一".to_owned(),
+                acs: vec![
+                    AcEvidence {
+                        id: "ac1".to_owned(),
+                        text: "有依据的 AC".to_owned(),
+                        status: "met".to_owned(),
+                        tasks: vec![AcTaskRef {
+                            task_id: "t1".to_owned(),
+                            commit: None,
+                            gate: Some("test:1".to_owned()),
+                            artifacts: vec![
+                                "src/lib.rs".to_owned(),
+                                "evidence/run.log".to_owned(),
+                                "evidence/shot.png".to_owned(),
+                                "evidence/walkthrough.mp4".to_owned(),
+                            ],
+                            debt: None,
+                            evidence: Some("真机走查录屏与单测均通过".to_owned()),
+                            settlement_seq: 1,
+                        }],
+                    },
+                    AcEvidence {
+                        id: "ac2".to_owned(),
+                        text: "无依据的 AC".to_owned(),
+                        status: "unmet".to_owned(),
+                        tasks: vec![AcTaskRef {
+                            task_id: "t1".to_owned(),
+                            commit: None,
+                            gate: None,
+                            artifacts: Vec::new(),
+                            debt: None,
+                            evidence: Some("   ".to_owned()),
+                            settlement_seq: 2,
+                        }],
+                    },
+                ],
+            }],
+            tasks: vec![TaskCard {
+                id: "t1".to_owned(),
+                slug: "demo-spec".to_owned(),
+                local_id: "1.1".to_owned(),
+                title: "任务一".to_owned(),
+                status: "completed".to_owned(),
+                expert: None,
+                deps: Vec::new(),
+                waiting_on_me: Vec::new(),
+            }],
+            bugs: Vec::new(),
+            history: Vec::new(),
+            inspector: Inspector {
+                checkpoints: CheckpointMetrics {
+                    total: 0,
+                    completed: 0,
+                    snapshots: None,
+                },
+                docs: Vec::<DocRef>::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn ordered_artifacts_sorts_video_then_image_then_log_doc_then_source() {
+        let artifacts = vec![
+            "src/main.rs".to_owned(),
+            "evidence/run.log".to_owned(),
+            "evidence/shot.png".to_owned(),
+            "evidence/clip.mov".to_owned(),
+            "evidence/report.md".to_owned(),
+            "evidence/demo.WEBM".to_owned(),
+            "evidence/walkthrough.mp4".to_owned(),
+        ];
+        let ordered = ordered_artifacts(&artifacts);
+        assert_eq!(
+            ordered,
+            vec![
+                "evidence/clip.mov",
+                "evidence/demo.WEBM",
+                "evidence/walkthrough.mp4",
+                "evidence/shot.png",
+                "evidence/run.log",
+                "evidence/report.md",
+                "src/main.rs",
+            ]
+        );
+    }
+
+    #[test]
+    fn ac_worker_rationale_skips_empty_and_deduplicates() {
+        let card = sample_card();
+        assert_eq!(
+            ac_worker_rationale(&card.goals[0].acs[0]).as_deref(),
+            Some("真机走查录屏与单测均通过")
+        );
+        assert_eq!(ac_worker_rationale(&card.goals[0].acs[1]), None);
+    }
+
+    #[test]
+    fn build_evidence_doc_files_orders_video_first_and_returns_rationale() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ev_dir = dir.path().join("evidence");
+        std::fs::create_dir_all(&ev_dir).expect("mkdir");
+        std::fs::write(ev_dir.join("walkthrough.mp4"), b"mp4").expect("write mp4");
+        std::fs::write(ev_dir.join("run.log"), b"ok").expect("write log");
+
+        let (files, rationale) = build_evidence_doc_files(dir.path(), &sample_card(), 0, 0);
+        assert_eq!(rationale.as_deref(), Some("真机走查录屏与单测均通过"));
+        let kinds: Vec<&str> = files.iter().map(|f| f.kind.as_ref()).collect();
+        assert_eq!(kinds, vec!["视频", "图片", "日志"]);
+    }
+
+    #[gpui_kit::test]
+    fn ac_block_renders_rationale_row_only_when_non_empty(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{Context, Render, VisualTestContext};
+
+        struct Host(SpecDetailCard);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let mut container = v_flex().w_full().gap(px(4.));
+                for (ac_index, ac) in self.0.goals[0].acs.iter().enumerate() {
+                    if let Some(rationale) = ac_worker_rationale(ac) {
+                        container = container.child(ac_rationale_row(cx, 0, ac_index, &rationale));
+                    }
+                }
+                container
+            }
+        }
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+        });
+        let card = sample_card();
+        let window = cx.add_window(|_, _| Host(card));
+        let mut vcx = VisualTestContext::from_window(*window, cx);
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let _ = window
+                .try_find(ElementId::from("sd-ev-rationale-0-0"))
+                .expect("有依据的 AC 应渲染依据行");
+            let _ = window
+                .try_find(ElementId::from("sd-ev-lbl-rationale-0-0"))
+                .expect("应渲染「依据」标签");
+            let rationale_text = gpui_kit::base::test_support::texts(window)
+                .into_iter()
+                .find(|t| t.path().last() == Some(&ElementId::from("sd-ev-rationale-text-0-0")))
+                .map_or_default(|t| t.text().to_owned());
+            assert_eq!(rationale_text, "真机走查录屏与单测均通过");
+            assert!(
+                window
+                    .try_find(ElementId::from("sd-ev-rationale-0-1"))
+                    .is_none(),
+                "空依据 AC 不得渲染占位"
+            );
+        });
+    }
 }

@@ -38,6 +38,7 @@ use gpui_kit::{
 /// 可注入的「打开所属文件夹」opener（裁决 23：UI 档只发请求，不真开）。
 /// 回调只在主线程触发，不要求 Send/Sync。
 pub type FolderOpener = Arc<dyn Fn(&Path, &mut Window, &mut App) + 'static>;
+pub type FileOpener = Arc<dyn Fn(&Path, &mut Window, &mut App) + 'static>;
 pub type ImageDecoder = Arc<dyn Fn(&Path) -> Option<Arc<Image>> + 'static>;
 
 /// 单个文档条目：文件、元信息与 markdown 正文（图片引用走 `![…](路径)` 语法）。
@@ -118,8 +119,11 @@ pub struct DocSequenceState {
     decode_count: usize,
     zoomed: Option<usize>,
     opener: FolderOpener,
+    file_opener: Option<FileOpener>,
     image_decoder: ImageDecoder,
+    worker_rationale: Option<SharedString>,
     last_folder_request: Option<PathBuf>,
+    last_file_request: Option<PathBuf>,
     /// ←/→ 翻页的按键接收焦点：弹窗内容容器持焦，按键沿焦点路径冒泡到此。
     focus: FocusHandle,
     focus_seeded: bool,
@@ -300,11 +304,28 @@ impl DocSequenceState {
             decode_count: 0,
             zoomed: None,
             opener: Arc::new(opener),
+            file_opener: None,
             image_decoder: Arc::new(image_decoder),
+            worker_rationale: None,
             last_folder_request: None,
+            last_file_request: None,
             focus: cx.focus_handle(),
             focus_seeded: false,
         })
+    }
+
+    pub fn set_worker_rationale(
+        &mut self,
+        rationale: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.worker_rationale = rationale.filter(|text| !text.trim().is_empty());
+        cx.notify();
+    }
+
+    pub fn set_file_opener(&mut self, opener: FileOpener, cx: &mut Context<Self>) {
+        self.file_opener = Some(opener);
+        cx.notify();
     }
 
     #[must_use]
@@ -335,6 +356,11 @@ impl DocSequenceState {
     #[must_use]
     pub fn last_folder_request(&self) -> Option<&Path> {
         self.last_folder_request.as_deref()
+    }
+
+    #[must_use]
+    pub fn last_file_request(&self) -> Option<&Path> {
+        self.last_file_request.as_deref()
     }
 
     /// 打开/重开序列：重置到首页并对同一文本实体 set_text。
@@ -440,6 +466,39 @@ impl DocSequenceState {
         (self.opener)(&dir, window, cx);
         cx.notify();
     }
+
+    pub fn open_with_system_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = self.files.get(self.index) else {
+            return;
+        };
+        let path = file.path.clone();
+        self.last_file_request = Some(path.clone());
+        if let Some(opener) = self.file_opener.clone() {
+            opener(&path, window, cx);
+        } else if let Some(handle) = cx.try_global::<crate::common::opener::FileOpenerHandle>() {
+            (Arc::clone(&handle.0))(&path, window, cx);
+        } else {
+            let opener = crate::common::opener::system_file_opener(Arc::new(
+                forge_infra::ports::SystemRunner,
+            ));
+            opener(&path, window, cx);
+        }
+        cx.notify();
+    }
+}
+
+fn is_video_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("mp4")
+                || ext.eq_ignore_ascii_case("webm")
+                || ext.eq_ignore_ascii_case("mov")
+        })
+}
+
+fn is_video_doc_file(file: &DocFile) -> bool {
+    file.kind.as_ref() == "视频" || is_video_extension(&file.path)
 }
 
 /// 装配文档序列弹窗（宽 1200，上限 94vw；正文滚动容器上限 80vh）。
@@ -571,6 +630,39 @@ pub fn doc_sequence_dialog(
                 .child(meta_kv("更新", "doc-meta-updated", file.updated.clone()))
                 .child(meta_kv("大小", "doc-meta-size", file.size.clone())),
         )
+        .when_some(
+            dialog_state
+                .worker_rationale
+                .as_ref()
+                .filter(|text| !text.is_empty()),
+            |block, rationale| {
+                block.child(
+                    h_flex()
+                        .id("doc-worker-rationale")
+                        .test_support()
+                        .items_start()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(12.))
+                                .text_color(muted)
+                                .child("Worker 依据"),
+                        )
+                        .child(
+                            div()
+                                .id("doc-worker-rationale-text")
+                                .test_support()
+                                .test_text(rationale.clone())
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(12.))
+                                .text_color(theme.foreground)
+                                .child(rationale.clone()),
+                        ),
+                )
+            },
+        )
         .when(!file.related.is_empty(), |block| {
             block.child(
                 h_flex()
@@ -627,6 +719,20 @@ pub fn doc_sequence_dialog(
             )
     };
 
+    let is_video = is_video_doc_file(file);
+    let content_block = if is_video {
+        video_meta_card(file, weak.clone(), mono.clone(), cx)
+    } else {
+        v_flex()
+            .w_full()
+            .gap(px(12.))
+            .child(div().id("doc-md").test_support().w_full().child(
+                crate::common::widgets::markdown_block(cx, &dialog_state.body),
+            ))
+            .children(image_blocks)
+            .into_any_element()
+    };
+
     // 正文行高度固定为 body_cap：body origin 不随页内容高度漂移，
     // 超高内容走行内滚动），翻页箭头 bounds 因此两页间相同。
     let body = h_flex()
@@ -662,17 +768,7 @@ pub fn doc_sequence_dialog(
                 .px(px(16.))
                 .gap(px(12.))
                 .child(meta_block)
-                .child(
-                    div()
-                        .id("doc-md")
-                        .test_support()
-                        .w_full()
-                        .child(crate::common::widgets::markdown_block(
-                            cx,
-                            &dialog_state.body,
-                        )),
-                )
-                .children(image_blocks),
+                .child(content_block),
         )
         .when(multi, |row| {
             row.child(page_arrow(
@@ -699,11 +795,41 @@ pub fn doc_sequence_dialog(
                 .child(file.name.clone()),
         )
         .when(multi, |bar| {
+            let weak_prev = weak.clone();
+            let weak_next = weak.clone();
             bar.child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(muted)
-                    .child(SharedString::from(format!("{} / {}", index + 1, total))),
+                h_flex()
+                    .id("doc-head-switch")
+                    .test_support()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(
+                        Button::new("doc-head-prev")
+                            .xsmall()
+                            .outline()
+                            .label("‹ 上一条")
+                            .disabled(index == 0)
+                            .on_click(move |_, _, cx| {
+                                let _ = weak_prev.update(cx, |dialog, cx| dialog.go(-1, cx));
+                            }),
+                    )
+                    .child(
+                        div()
+                            .px(px(4.))
+                            .text_size(px(12.))
+                            .text_color(muted)
+                            .child(SharedString::from(format!("{} / {}", index + 1, total))),
+                    )
+                    .child(
+                        Button::new("doc-head-next")
+                            .xsmall()
+                            .outline()
+                            .label("下一条 ›")
+                            .disabled(index + 1 == total)
+                            .on_click(move |_, _, cx| {
+                                let _ = weak_next.update(cx, |dialog, cx| dialog.go(1, cx));
+                            }),
+                    ),
             )
         });
 
@@ -719,6 +845,106 @@ pub fn doc_sequence_dialog(
             .child(body),
         cx,
     )
+}
+
+fn video_meta_card(
+    file: &DocFile,
+    weak: WeakEntity<DocSequenceState>,
+    mono: SharedString,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let ext = file
+        .path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map_or_else(|| "VIDEO".to_owned(), str::to_ascii_uppercase);
+    let badge = format!("录屏实证 · {ext} · {}", file.size);
+    let weak_player = weak.clone();
+    let weak_dir = weak;
+    v_flex()
+        .id("doc-video-card")
+        .test_support()
+        .w_full()
+        .p(px(24.))
+        .gap(px(14.))
+        .items_center()
+        .rounded(px(8.))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.secondary)
+        .child(
+            div()
+                .size(px(44.))
+                .rounded_full()
+                .bg(theme.accent)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(16.))
+                .text_color(theme.foreground)
+                .child("▶"),
+        )
+        .child(
+            Tag::secondary()
+                .outline()
+                .rounded_full()
+                .child(SharedString::from(badge)),
+        )
+        .child(
+            div()
+                .id("doc-video-name")
+                .test_support()
+                .test_text(file.name.clone())
+                .font_family(mono.clone())
+                .text_size(px(14.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.foreground)
+                .child(file.name.clone()),
+        )
+        .child(
+            h_flex()
+                .gap(px(14.))
+                .flex_wrap()
+                .justify_center()
+                .text_size(px(12.))
+                .text_color(theme.muted_foreground)
+                .child(format!("大小 {}", file.size))
+                .child(format!("更新 {}", file.updated))
+                .child(
+                    div()
+                        .font_family(mono)
+                        .child(file.path.display().to_string()),
+                ),
+        )
+        .child(
+            h_flex()
+                .gap(px(10.))
+                .flex_wrap()
+                .justify_center()
+                .child(
+                    Button::new("doc-video-open-player")
+                        .primary()
+                        .label("▶ 系统播放器打开")
+                        .on_click(move |_, window, cx| {
+                            let _ = weak_player.update(cx, |dialog, cx| {
+                                dialog.open_with_system_player(window, cx);
+                            });
+                        }),
+                )
+                .child(
+                    Button::new("doc-video-open-dir")
+                        .outline()
+                        .icon(gpui_kit::component::IconName::FolderOpen)
+                        .label("打开所属目录")
+                        .on_click(move |_, window, cx| {
+                            let _ = weak_dir.update(cx, |dialog, cx| {
+                                dialog.open_containing_folder(window, cx);
+                            });
+                        }),
+                ),
+        )
+        .into_any_element()
 }
 
 /// 单张图片块：宽度自适应、高 ≤ 80vh−190px，点击进 1:1 内滚动；解码失败落占位。
@@ -3840,5 +4066,115 @@ index 1111111..2222222 100644
             assert!(!crate::common::dialog_stack::has_back(cx));
         })
         .expect("点击取消应退回原详情弹窗");
+    }
+
+    #[gpui_kit::test]
+    fn doc_sequence_dialog_renders_video_meta_card_rationale_and_injected_openers(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+        use std::cell::RefCell;
+        use std::sync::Mutex;
+
+        let window = setup_dialog_window(cx, 1280., 800.);
+        let opened_files = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+        let opened_dirs = Rc::new(RefCell::new(Vec::<PathBuf>::new()));
+        let state_cell: Rc<RefCell<Option<Entity<DocSequenceState>>>> = Rc::new(RefCell::new(None));
+
+        cx.update_window(window.into(), |_, window, cx| {
+            let dir_log = Rc::clone(&opened_dirs);
+            let file_log = Arc::clone(&opened_files);
+            let state = DocSequenceState::new(
+                vec![
+                    DocFile {
+                        name: SharedString::from("walkthrough.mp4"),
+                        path: PathBuf::from("/tmp/evidence/walkthrough.mp4"),
+                        markdown: SharedString::new(""),
+                        kind: SharedString::from("视频"),
+                        updated: SharedString::from("2026-12-26 10:00"),
+                        size: SharedString::from("1.2 MB"),
+                        related: vec![SharedString::from("关联 AC AC-1.1")],
+                    },
+                    DocFile {
+                        name: SharedString::from("run.log"),
+                        path: PathBuf::from("/tmp/evidence/run.log"),
+                        markdown: SharedString::from("all passed"),
+                        kind: SharedString::from("日志"),
+                        updated: SharedString::from("2026-12-26 10:01"),
+                        size: SharedString::from("128 B"),
+                        related: vec![SharedString::from("关联 AC AC-1.1")],
+                    },
+                ],
+                move |dir, _, _| {
+                    dir_log.borrow_mut().push(dir.to_path_buf());
+                },
+                |_| None,
+                cx,
+            );
+            state.update(cx, |docs, cx| {
+                docs.set_worker_rationale(
+                    Some(SharedString::from("真机走查录屏与日志均已验证通过")),
+                    cx,
+                );
+                docs.set_file_opener(
+                    Arc::new(move |file, _, _| {
+                        file_log.lock().expect("file log").push(file.to_path_buf());
+                    }),
+                    cx,
+                );
+            });
+            *state_cell.borrow_mut() = Some(state.clone());
+            window.open_dialog(cx, move |_, window, cx| {
+                doc_sequence_dialog(&state, window, cx)
+            });
+        })
+        .expect("打开视频实证预览弹窗");
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let _ = window
+                .try_find(ElementId::from("doc-path"))
+                .expect("顶部应展示路径");
+            let _ = window
+                .try_find(ElementId::from("doc-head-switch"))
+                .expect("顶部应展示多条切换");
+            let rationale = gpui_kit::base::test_support::texts(window)
+                .into_iter()
+                .find(|t| t.path().last() == Some(&ElementId::from("doc-worker-rationale-text")))
+                .map_or_default(|t| t.text().to_owned());
+            assert_eq!(rationale, "真机走查录屏与日志均已验证通过");
+
+            let _ = window
+                .try_find(ElementId::from("doc-video-card"))
+                .expect("Video 应渲染结构化元数据卡");
+            assert!(window.try_find(ElementId::from("doc-md")).is_none());
+
+            window.click(ElementId::from("doc-video-open-player"), cx);
+            window.click(ElementId::from("doc-video-open-dir"), cx);
+
+            assert_eq!(
+                opened_files.lock().expect("file log").as_slice(),
+                &[PathBuf::from("/tmp/evidence/walkthrough.mp4")]
+            );
+            assert_eq!(
+                opened_dirs.borrow().as_slice(),
+                &[PathBuf::from("/tmp/evidence")]
+            );
+
+            window.click(ElementId::from("doc-head-next"), cx);
+        })
+        .expect("校验视频元数据卡与注入 opener");
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let state = state_cell.borrow().clone().expect("state");
+            assert_eq!(state.read(cx).index(), 1);
+            assert!(window.try_find(ElementId::from("doc-video-card")).is_none());
+            let _ = window
+                .try_find(ElementId::from("doc-md"))
+                .expect("切换至日志后应渲染正文");
+        })
+        .expect("校验多条切换");
     }
 }

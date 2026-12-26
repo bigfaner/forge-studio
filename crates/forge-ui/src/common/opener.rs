@@ -9,7 +9,7 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::{App, AppContext as _, Global, Window};
 
-use crate::common::dialogs::FolderOpener;
+use crate::common::dialogs::{FileOpener, FolderOpener};
 
 /// 组合根生产 opener 句柄（gpui Global，壳构造时登记一次）；走查侧仍按
 /// dialogs.rs 构造参数注入替身，两条缝互不干扰。
@@ -20,6 +20,16 @@ impl Global for FolderOpenerHandle {}
 impl std::fmt::Debug for FolderOpenerHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FolderOpenerHandle").finish_non_exhaustive()
+    }
+}
+
+pub struct FileOpenerHandle(pub FileOpener);
+
+impl Global for FileOpenerHandle {}
+
+impl std::fmt::Debug for FileOpenerHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FileOpenerHandle").finish_non_exhaustive()
     }
 }
 
@@ -48,6 +58,12 @@ pub(crate) enum FolderOpenPlan {
     DirNotGenerated,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FileOpenPlan {
+    Run(FolderCommand),
+    FileNotGenerated,
+}
+
 #[cfg(windows)]
 const CURRENT_PLATFORM: FolderPlatform = FolderPlatform::Windows;
 #[cfg(target_os = "macos")]
@@ -73,6 +89,14 @@ fn folder_open_plan(dir: &Path) -> FolderOpenPlan {
         FolderOpenPlan::Run(folder_command(CURRENT_PLATFORM, dir))
     } else {
         FolderOpenPlan::DirNotGenerated
+    }
+}
+
+fn file_open_plan(file: &Path) -> FileOpenPlan {
+    if file.is_file() {
+        FileOpenPlan::Run(folder_command(CURRENT_PLATFORM, file))
+    } else {
+        FileOpenPlan::FileNotGenerated
     }
 }
 
@@ -137,6 +161,53 @@ fn folder_open_toast(dir_display: &str, outcome: Result<RunOutput, RunError>) ->
     match outcome {
         Ok(_) => Notification::success(format!("已请求系统打开目录：{dir_display}")),
         Err(error) => Notification::error(format!("打开目录失败：{}", error.message)),
+    }
+}
+
+#[must_use]
+pub fn system_file_opener(runner: Arc<dyn CommandRunner>) -> FileOpener {
+    Arc::new(move |file: &Path, window: &mut Window, cx: &mut App| {
+        let command = match file_open_plan(file) {
+            FileOpenPlan::FileNotGenerated => {
+                window.push_notification(
+                    Notification::error(format!("文件尚未生成：{}", file.display())),
+                    cx,
+                );
+                return;
+            }
+            FileOpenPlan::Run(command) => command,
+        };
+        let Some(argv) = command_argv(&command) else {
+            window.push_notification(
+                Notification::error(format!("文件路径无法转为命令参数：{}", file.display())),
+                cx,
+            );
+            return;
+        };
+        let runner = Arc::clone(&runner);
+        let file_display = command.dir.display().to_string();
+        let task =
+            cx.background_spawn(
+                async move { execute_folder_command(runner.as_ref(), &command, &argv) },
+            );
+        window
+            .spawn(
+                cx,
+                async move |window_cx: &mut gpui_kit::AsyncWindowContext| {
+                    let outcome = task.await;
+                    let _ = window_cx.update(|window, cx| {
+                        window.push_notification(file_open_toast(&file_display, outcome), cx);
+                    });
+                },
+            )
+            .detach();
+    })
+}
+
+fn file_open_toast(file_display: &str, outcome: Result<RunOutput, RunError>) -> Notification {
+    match outcome {
+        Ok(_) => Notification::success(format!("已请求系统打开文件：{file_display}")),
+        Err(error) => Notification::error(format!("打开文件失败：{}", error.message)),
     }
 }
 
@@ -275,5 +346,35 @@ mod tests {
                 panic!("不在场目录应解析为 DirNotGenerated，实际 Run({command:?})");
             }
         }
+    }
+
+    #[test]
+    fn existing_file_plan_reaches_runner_with_platform_command() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("walkthrough.mp4");
+        std::fs::write(&file, b"mp4").expect("write sample file");
+        let runner = RecordingRunner::new();
+        match file_open_plan(&file) {
+            FileOpenPlan::Run(command) => {
+                let argv = argv_of(&command);
+                execute_folder_command(&runner, &command, &argv).expect("替身执行应成功");
+                let calls = runner.recorded();
+                assert_eq!(calls.len(), 1);
+                assert_eq!(
+                    calls[0].args,
+                    vec![file.to_str().expect("样本路径为 UTF-8").to_owned()]
+                );
+                assert_eq!(calls[0].cwd, None);
+            }
+            FileOpenPlan::FileNotGenerated => panic!("在场文件应解析为 Run"),
+        }
+    }
+
+    #[test]
+    fn nonexistent_file_signals_without_runner_call() {
+        let missing = std::env::temp_dir().join("forge-ui-opener-missing-file.mp4");
+        assert_eq!(file_open_plan(&missing), FileOpenPlan::FileNotGenerated);
+        let runner = RecordingRunner::new();
+        assert!(runner.recorded().is_empty());
     }
 }

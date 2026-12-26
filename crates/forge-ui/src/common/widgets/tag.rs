@@ -393,6 +393,28 @@ pub fn is_image_artifact(name: &str) -> bool {
     image_format(std::path::Path::new(name)).is_some()
 }
 
+#[must_use]
+fn is_video_artifact(name: &str) -> bool {
+    std::path::Path::new(name)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("mp4")
+                || ext.eq_ignore_ascii_case("webm")
+                || ext.eq_ignore_ascii_case("mov")
+        })
+}
+
+fn artifact_chip_prefix(name: &str) -> &'static str {
+    if is_video_artifact(name) {
+        "▶ "
+    } else if is_image_artifact(name) {
+        "▣ "
+    } else {
+        "⌁ "
+    }
+}
+
 /// 档位 chip（`.tier-chip`）：outline 等宽 11px（ui-usage §3.7 右栏盒①，多枚）。
 #[must_use]
 pub fn tier_chip(cx: &App, text: impl Into<SharedString>) -> Tag {
@@ -406,15 +428,11 @@ pub fn tier_chip(cx: &App, text: impl Into<SharedString>) -> Tag {
 }
 
 /// 证据 chip（`.chip-file`）：outline 圆角 5 等宽 11px，前缀按扩展名
-/// （▣ 图片 / ⌁ 其余）。可点时由调用方用 `Button::ghost().child(chip)` 包裹。
+/// （▶ 视频 / ▣ 图片 / ⌁ 其余）。可点时由调用方用 `Button::ghost().child(chip)` 包裹。
 #[must_use]
 pub fn chip_file(cx: &App, name: impl Into<SharedString>) -> Tag {
     let name = name.into();
-    let prefix = if is_image_artifact(&name) {
-        "▣ "
-    } else {
-        "⌁ "
-    };
+    let prefix = artifact_chip_prefix(&name);
     Tag::secondary().outline().rounded(px(5.)).child(
         div()
             .font_family(cx.theme().mono_font_family.clone())
@@ -492,6 +510,19 @@ mod tests {
         assert!(is_image_artifact("a/b.jpeg"));
         assert!(!is_image_artifact("run.log"));
         assert!(!is_image_artifact("no-ext"));
+    }
+
+    #[test]
+    fn video_artifact_prefix_follows_extension() {
+        assert!(is_video_artifact("walkthrough.mp4"));
+        assert!(is_video_artifact("clip.WEBM"));
+        assert!(is_video_artifact("a/b/demo.Mov"));
+        assert!(!is_video_artifact("shot.png"));
+        assert!(!is_video_artifact("run.log"));
+        assert!(!is_video_artifact("no-ext"));
+        assert_eq!(artifact_chip_prefix("walkthrough.mp4"), "▶ ");
+        assert_eq!(artifact_chip_prefix("shot.png"), "▣ ");
+        assert_eq!(artifact_chip_prefix("run.log"), "⌁ ");
     }
 
     #[gpui_kit::test]
