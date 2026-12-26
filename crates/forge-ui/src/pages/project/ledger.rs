@@ -1293,7 +1293,6 @@ impl Render for LedgerPage {
 }
 
 impl EventEmitter<NavEvent> for LedgerPage {}
-impl EventEmitter<crate::pages::ScopeEvent> for LedgerPage {}
 
 impl EventEmitter<ShellStatus> for LedgerPage {}
 

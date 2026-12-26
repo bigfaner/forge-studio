@@ -15,7 +15,7 @@ use crate::Studio;
 use crate::catalog::{self, MergeInput, MergedStatus};
 use crate::common::pager::LEFT_RAIL_WIDTH;
 use crate::common::widgets::{self, PillVariant};
-use crate::pages::{NavEvent, PageSeed, ScopeEvent, ViewScope};
+use crate::pages::{NavEvent, PageSeed};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum McpStatus {
@@ -220,8 +220,6 @@ pub struct McpPage {
     state: McpState,
     /// 两级视图快照（装配期后台 Task 算好）；未就绪时为 None。
     views: Option<Vec<(McpView, Option<McpView>)>>,
-    view_scope: ViewScope,
-    project_name: Option<String>,
     user_root: PathBuf,
     project_root: Option<PathBuf>,
 }
@@ -230,13 +228,11 @@ impl std::fmt::Debug for McpPage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("McpPage")
             .field("state", &self.state)
-            .field("view_scope", &self.view_scope)
             .finish_non_exhaustive()
     }
 }
 
 impl EventEmitter<NavEvent> for McpPage {}
-impl EventEmitter<ScopeEvent> for McpPage {}
 
 impl EventEmitter<crate::shell_counts::ShellStatus> for McpPage {}
 
@@ -247,13 +243,11 @@ pub fn user_root() -> PathBuf {
 
 pub fn build(_window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entity<McpPage> {
     let user_root = user_root();
-    let state = McpState::merged(catalog::merge_input(seed.view_scope), &[]);
+    let state = McpState::merged(MergeInput::Effective, &[]);
     cx.new(|cx| {
         let mut page = McpPage {
             state,
             views: None,
-            view_scope: seed.view_scope,
-            project_name: seed.project_name.clone(),
             user_root,
             project_root: seed.project_root.clone(),
         };
@@ -306,7 +300,6 @@ impl McpPage {
     fn reload_views(&mut self, cx: &mut Context<Self>) {
         let user_root = self.user_root.clone();
         let project_root = self.project_root.clone();
-        let input = catalog::merge_input(self.view_scope);
         cx.spawn(async move |page, cx| {
             let views = cx
                 .background_spawn(async move {
@@ -314,7 +307,7 @@ impl McpPage {
                 })
                 .await;
             let _ = page.update(cx, |page, cx| {
-                page.state = McpState::merged(input, &views);
+                page.state = McpState::merged(MergeInput::Effective, &views);
                 page.views = Some(views);
                 cx.notify();
             });
@@ -325,14 +318,7 @@ impl McpPage {
     /// 当前口径显示的那份视图（生效口径在项目级已装时取项目级；只读快照）。
     fn agent_view(&self, ix: usize) -> Option<McpView> {
         let (user, project) = self.views.as_ref()?.get(ix)?;
-        Some(
-            displayed_view(
-                catalog::merge_input(self.view_scope),
-                user,
-                project.as_ref(),
-            )
-            .clone(),
-        )
+        Some(displayed_view(MergeInput::Effective, user, project.as_ref()).clone())
     }
 
     fn selected_view(&self) -> Option<(usize, McpView)> {
@@ -575,19 +561,7 @@ impl Render for McpPage {
         let list = self.render_agent_list(cx);
         let detail = self.render_detail(cx);
         let count = format!("{} 个 Agent", self.state.agents.len());
-        let page = cx.entity().clone();
-        let project_name = self.project_name.clone();
-        let scope_bar = widgets::scope_bar(
-            cx,
-            self.view_scope,
-            project_name.as_deref(),
-            move |scope, _, cx| {
-                page.update(cx, |_, cx| {
-                    cx.emit(ScopeEvent::SetViewScope(scope));
-                });
-            },
-        );
-        let header = widgets::page_header(cx, "MCP", &count, scope_bar);
+        let header = widgets::page_header(cx, "MCP", &count, div().into_any_element());
         v_flex()
             .flex_1()
             .min_h_0()

@@ -25,7 +25,7 @@ use gpui_kit::{
 
 use crate::catalog::{self, Entry, MergeInput, MergedStatus};
 use crate::common::widgets::{self, ProjectSelectState, ScopeChoice, TreeState};
-use crate::pages::{NavEvent, PageId, PageSeed, ScopeEvent, ViewScope};
+use crate::pages::{NavEvent, PageId, PageSeed};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SkillView {
@@ -558,22 +558,16 @@ impl From<EntryStatus> for widgets::EntryStatus {
     }
 }
 
-/// 当前口径落点推导：生效视图取项目级那份（项目级装了任一 Agent）、用户级
-/// 视图取用户根、项目级视图取项目根；无项目时一律用户根。
 #[must_use]
-pub fn view_scope_root(
-    view_scope: ViewScope,
+pub fn effective_view_root(
     project_root: Option<&Path>,
     project_installed: bool,
     user_root: &Path,
 ) -> (forge_agents::Scope, PathBuf) {
-    let project_fallback = |root: &Path| (forge_agents::Scope::Project, root.to_path_buf());
-    match view_scope {
-        ViewScope::Project => project_root.map(project_fallback),
-        ViewScope::Effective if project_installed => project_root.map(project_fallback),
-        _ => None,
+    if project_installed && let Some(root) = project_root {
+        return (forge_agents::Scope::Project, root.to_path_buf());
     }
-    .unwrap_or_else(|| (forge_agents::Scope::User, user_root.to_path_buf()))
+    (forge_agents::Scope::User, user_root.to_path_buf())
 }
 
 /// 单条目逐 Agent 的合并状态（UserBadge 保留原样供徽标渲染）。
@@ -671,7 +665,6 @@ pub struct SkillsPage {
     import_dialog: Option<Entity<widgets::ImportDialogState>>,
     project_select: Entity<ProjectSelectState>,
     projects: Vec<crate::project_list::ProjectRow>,
-    view_scope: ViewScope,
     project_key: Option<String>,
     project_name: Option<String>,
     project_root: Option<PathBuf>,
@@ -703,7 +696,6 @@ impl std::fmt::Debug for SkillsPage {
 }
 
 impl EventEmitter<NavEvent> for SkillsPage {}
-impl EventEmitter<ScopeEvent> for SkillsPage {}
 
 impl EventEmitter<crate::shell_counts::ShellStatus> for SkillsPage {}
 
@@ -842,7 +834,6 @@ pub fn build<W: 'static>(
             agent_select,
             project_select,
             projects,
-            view_scope: seed.view_scope,
             project_key: seed.project_key.clone(),
             project_name: seed.project_name.clone(),
             project_root: seed.project_root.clone(),
@@ -1215,7 +1206,7 @@ impl SkillsPage {
         let Some(entries) = self.ready_scan() else {
             return Vec::new();
         };
-        let input = catalog::merge_input(self.view_scope);
+        let input = MergeInput::Effective;
         entries
             .user
             .iter()
@@ -1679,8 +1670,12 @@ impl SkillsPage {
             .project_statuses(name)
             .is_some_and(|statuses| statuses.iter().any(catalog::level_installed));
         let both_levels = project_installed && entry.statuses.iter().any(catalog::level_installed);
-        let uninstall_note = uninstalling && self.view_scope == ViewScope::Effective && both_levels;
-        let default_scope = catalog::default_install_scope(self.view_scope, project_installed);
+        let uninstall_note = uninstalling && both_levels;
+        let default_scope = if project_installed {
+            forge_agents::Scope::Project
+        } else {
+            forge_agents::Scope::User
+        };
         self.state.install_pick = Some(InstallPick {
             name: name.to_string(),
             mode,
@@ -2329,8 +2324,7 @@ impl SkillsPage {
             .project_statuses(name)
             .and_then(|statuses| statuses.get(self.state.preview_agent_ix).copied())
             .is_some_and(|status| catalog::level_installed(&status));
-        let (scope, view_root) = view_scope_root(
-            self.view_scope,
+        let (scope, view_root) = effective_view_root(
             self.project_root.as_deref(),
             project_installed,
             &catalog::user_root(),
@@ -2807,8 +2801,7 @@ impl SkillsPage {
             .project_statuses(&name)
             .and_then(|statuses| statuses.get(preview_agent_ix).copied())
             .is_some_and(|status| catalog::level_installed(&status));
-        let (scope, view_root) = view_scope_root(
-            self.view_scope,
+        let (scope, view_root) = effective_view_root(
             self.project_root.as_deref(),
             project_installed,
             &catalog::user_root(),
@@ -3140,24 +3133,12 @@ impl Render for SkillsPage {
         let list = self.render_list(&view, cx);
         let (detail, panel) = self.render_detail(&view, window, cx);
         let search = widgets::search_input(&self.search, 170., "skills-search-input");
-        let page = cx.entity().clone();
-        let scope_bar = widgets::scope_bar(
-            cx,
-            self.view_scope,
-            self.project_name.as_deref(),
-            move |scope, _: &mut Window, cx: &mut App| {
-                page.update(cx, |_, cx| {
-                    cx.emit(ScopeEvent::SetViewScope(scope));
-                });
-            },
-        );
         let header = widgets::page_header(
             cx,
             "技能",
             &count,
             h_flex()
                 .gap_2()
-                .child(scope_bar)
                 .child(search.into_any_element())
                 .child(
                     Button::new("skill-import")
@@ -3880,27 +3861,19 @@ mod tests {
     }
 
     #[test]
-    fn view_scope_root_takes_project_level_when_installed_else_user() {
+    fn effective_view_root_takes_project_level_when_installed_else_user() {
         let user_root = Path::new("C:/users/u");
         let project_root = Some(Path::new("Z:/proj"));
         assert_eq!(
-            view_scope_root(ViewScope::Effective, project_root, true, user_root),
+            effective_view_root(project_root, true, user_root),
             (forge_agents::Scope::Project, PathBuf::from("Z:/proj"))
         );
         assert_eq!(
-            view_scope_root(ViewScope::Effective, project_root, false, user_root),
+            effective_view_root(project_root, false, user_root),
             (forge_agents::Scope::User, PathBuf::from("C:/users/u"))
         );
         assert_eq!(
-            view_scope_root(ViewScope::User, project_root, true, user_root),
-            (forge_agents::Scope::User, PathBuf::from("C:/users/u"))
-        );
-        assert_eq!(
-            view_scope_root(ViewScope::Project, project_root, false, user_root),
-            (forge_agents::Scope::Project, PathBuf::from("Z:/proj"))
-        );
-        assert_eq!(
-            view_scope_root(ViewScope::Project, None, false, user_root),
+            effective_view_root(None, true, user_root),
             (forge_agents::Scope::User, PathBuf::from("C:/users/u")),
             "无项目时一律用户根"
         );

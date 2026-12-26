@@ -35,8 +35,8 @@ use crate::common::wire::{
 };
 use crate::icons::NavIcon;
 use crate::pages::{
-    NavTarget, PAGES, PageGroup, PageGrouping, PageId, PageSeed, ViewScope, grouped_pages,
-    load_tree_rail, nav_target, page_of_nav,
+    NavTarget, PAGES, PageGroup, PageGrouping, PageId, PageSeed, grouped_pages, load_tree_rail,
+    nav_target, page_of_nav,
 };
 use crate::project_list::{ProjectListSource, ProjectRow};
 use crate::read_cache::{Lookup, PageCache, ReadKind};
@@ -138,7 +138,6 @@ pub struct Studio {
     inspector_width: f32,
     pending_seed: Option<(PageId, PageSeed)>,
     project_key: Option<String>,
-    view_scope: ViewScope,
     projects: Vec<ProjectRow>,
     counts: ShellCounts,
     status_cache: PageCache<String, ProjectCounts>,
@@ -153,7 +152,7 @@ pub struct Studio {
     load_tree: TreeRailLoader,
     reloads: u64,
     tree_sync: TreeSync,
-    subscriptions: HashMap<PageId, [Subscription; 3]>,
+    subscriptions: HashMap<PageId, [Subscription; 2]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -255,7 +254,6 @@ impl Studio {
             inspector_width: INSPECTOR_DEFAULT_WIDTH,
             pending_seed: None,
             project_key: None,
-            view_scope: ViewScope::Effective,
             projects: Vec::new(),
             counts: ShellCounts::default(),
             status_cache: PageCache::new(ReadKind::ShellStatus, Arc::new(SystemClock)),
@@ -526,7 +524,6 @@ impl Studio {
     /// 重读壳计数），但不重读项目清单；查看口径一律回「生效」。
     fn select_project_default(&mut self, project_key: &str, cx: &mut Context<Self>) {
         self.project_key = Some(project_key.to_owned());
-        self.view_scope = ViewScope::Effective;
         self.views.clear();
         self.subscriptions.clear();
         self.nav_stack.clear();
@@ -553,7 +550,6 @@ impl Studio {
     /// 查看口径停在「项目级」（switch_project 回落「生效」之外的唯一例外）。
     pub fn jump_for_toast(&mut self, project_key: &str, page: PageId, cx: &mut Context<Self>) {
         self.project_key = Some(project_key.to_owned());
-        self.view_scope = ViewScope::Project;
         self.views.clear();
         self.subscriptions.clear();
         self.nav_stack.clear();
@@ -566,26 +562,6 @@ impl Studio {
         self.reload_tree(cx);
         self.reload_counts(cx);
         cx.notify();
-    }
-
-    /// 查看口径切换：写壳状态、移除当前页视图、park 同页新 seed，下帧
-    /// `view()` 按新口径重挂当前页（整页重建，页面按新口径重扫）。
-    pub fn set_view_scope(&mut self, scope: ViewScope, cx: &mut Context<Self>) {
-        self.view_scope = scope;
-        self.views.remove(&self.current);
-        self.subscriptions.remove(&self.current);
-        let nav = self
-            .nav_stack
-            .last()
-            .filter(|target| page_of_nav(target) == self.current)
-            .cloned();
-        self.pending_seed = Some((self.current, self.current_seed(nav, None)));
-        cx.notify();
-    }
-
-    #[must_use]
-    pub fn view_scope(&self) -> ViewScope {
-        self.view_scope
     }
 
     #[must_use]
@@ -710,7 +686,6 @@ impl Studio {
         PageSeed {
             project_key: self.project_key.clone(),
             project_name: row.map(|row| row.title.clone()),
-            view_scope: self.view_scope,
             project_root: row
                 .map(|row| PathBuf::from(&row.path))
                 .filter(|root| !root.as_os_str().is_empty()),
@@ -748,10 +723,8 @@ impl Studio {
         let mut seed = seed.unwrap_or_else(|| self.current_seed(None, None));
         seed.rail = self.rail.as_ref().map(Entity::downgrade);
         let mount = (entry.build)(window, cx, &seed);
-        self.subscriptions.insert(
-            page,
-            [mount.nav_events, mount.shell_status, mount.scope_events],
-        );
+        self.subscriptions
+            .insert(page, [mount.nav_events, mount.shell_status]);
         self.views.insert(page, mount.view.clone());
         mount.view
     }
@@ -1971,7 +1944,6 @@ mod tests {
             inspector_width: INSPECTOR_DEFAULT_WIDTH,
             pending_seed: None,
             project_key: None,
-            view_scope: ViewScope::Effective,
             projects: Vec::new(),
             counts: ShellCounts::default(),
             status_cache: PageCache::new(ReadKind::ShellStatus, Arc::new(TestClock)),
@@ -2116,7 +2088,6 @@ mod tests {
             bugs: 0,
             running: 0,
         }];
-        studio.view_scope = ViewScope::Project;
         studio.open_page(PageId::Skills);
         let (page, seed) = studio
             .pending_seed
@@ -2130,7 +2101,6 @@ mod tests {
             Some(Path::new("Z:\\proj-a")),
             "项目根随壳选中项目下发"
         );
-        assert_eq!(seed.view_scope, ViewScope::Project);
         assert_eq!(seed.nav, None, "侧栏/图标栏切页不带导航目标");
     }
 
@@ -2408,17 +2378,11 @@ mod tests {
             assert_eq!(studio.current_page(), PageId::Ledger);
         });
         studio.update(cx, |studio, cx| {
-            studio.set_view_scope(ViewScope::Project, cx);
             studio.switch_project("proj-b", cx);
         });
         cx.run_until_parked();
         studio.update(cx, |studio, _| {
             assert_eq!(studio.project_key(), Some("proj-b"));
-            assert_eq!(
-                studio.view_scope(),
-                ViewScope::Effective,
-                "切换项目路径后查看口径回「生效」"
-            );
             assert!(
                 studio.page_view(PageId::Ledger).is_none(),
                 "切换后已挂载视图被清空"
@@ -2481,48 +2445,6 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn set_view_scope_parks_same_page_seed_and_drops_current_view(
-        cx: &mut gpui_kit::TestAppContext,
-    ) {
-        let calls = Arc::new(AtomicU64::new(0));
-        let (window, studio) = open_studio(cx, counting_loader(&calls));
-        cx.run_until_parked();
-        studio.update(cx, |studio, _| {
-            studio.navigate(NavTarget::Ledger, None);
-        });
-        cx.update_window(window.into(), |_, window, cx| {
-            window.render_frame(cx);
-        })
-        .expect("渲染失败");
-        studio.update(cx, |studio, _| {
-            studio.page_view(PageId::Ledger).expect("台账页已挂载");
-        });
-        studio.update(cx, |studio, cx| {
-            studio.set_view_scope(ViewScope::Project, cx);
-            assert_eq!(studio.view_scope(), ViewScope::Project);
-            assert!(
-                studio.page_view(PageId::Ledger).is_none(),
-                "当前页视图被移除，等待按新口径重挂"
-            );
-            let (page, seed) = studio.pending_seed.as_ref().expect("同页新 seed 已 park");
-            assert_eq!(*page, PageId::Ledger, "口径切换是同页重建");
-            assert_eq!(seed.view_scope, ViewScope::Project);
-            assert_eq!(seed.project_key, studio.project_key);
-        });
-        cx.update_window(window.into(), |_, window, cx| {
-            window.render_frame(cx);
-        })
-        .expect("渲染失败");
-        studio.update(cx, |studio, _| {
-            studio
-                .page_view(PageId::Ledger)
-                .expect("下帧按新口径重挂当前页");
-            assert_eq!(studio.pending_seed, None, "parked seed 已被重挂消费");
-        });
-        let _ = window;
-    }
-
-    #[gpui_kit::test]
     fn switch_entries_all_park_seed_for_their_target_page(cx: &mut gpui_kit::TestAppContext) {
         let calls = Arc::new(AtomicU64::new(0));
         let (window, studio) = open_studio(cx, counting_loader(&calls));
@@ -2568,7 +2490,6 @@ mod tests {
                 .expect("项目切换重建必 park 概览 seed");
             assert_eq!(*page, PageId::Overview);
             assert_eq!(seed.project_key.as_deref(), Some("proj-b"));
-            assert_eq!(seed.view_scope, ViewScope::Effective);
         });
         cx.run_until_parked();
         cx.update_window(window.into(), |_, window, cx| {
@@ -2588,7 +2509,6 @@ mod tests {
                 .expect("toast 跳转落页必 park seed");
             assert_eq!(*page, PageId::Hooks);
             assert_eq!(seed.project_key.as_deref(), Some("proj-a"));
-            assert_eq!(seed.view_scope, ViewScope::Project);
         });
         cx.run_until_parked();
         cx.update_window(window.into(), |_, window, cx| {
@@ -2649,7 +2569,6 @@ mod tests {
         cx.run_until_parked();
         studio.update(cx, |studio, _| {
             assert_eq!(studio.project_key(), Some("proj-b"), "落到目标项目");
-            assert_eq!(studio.view_scope(), ViewScope::Project, "口径停在项目级");
             assert_eq!(studio.current_page(), PageId::Hooks, "落在发起页");
             assert!(
                 studio.page_view(PageId::Overview).is_none(),

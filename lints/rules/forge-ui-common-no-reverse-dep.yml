@@ -4,14 +4,9 @@ severity: error
 files:
   - "crates/forge-ui/src/catalog.rs"
   - "crates/forge-ui/src/common/**/*.rs"
-ignores:
-  - "crates/forge-ui/src/catalog.rs"
-  - "crates/forge-ui/src/common/widgets/scope.rs"
 message: "catalog.rs 与 common/ 禁止引用 crate::pages"
 note: |
   修复：共享类型下沉到 common/ 或独立数据模块，避免共享层反向依赖页面层。
-  存量豁免（ViewScope 耦合，待 Wave 4 退役 ViewScope 后清零闭环 89a586b8）：
-  crates/forge-ui/src/catalog.rs、crates/forge-ui/src/common/widgets/scope.rs。
 rule:
   all:
     - any:

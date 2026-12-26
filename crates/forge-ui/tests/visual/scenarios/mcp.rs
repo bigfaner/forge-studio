@@ -6,7 +6,6 @@ use super::support::{
     page_of,
     agent_card_ix,
     click,
-    click_scope_segment,
     click_sidebar,
     integration_state,
     scenario,
@@ -20,7 +19,7 @@ use super::support::{
 use forge_ui::catalog;
 use forge_ui::integration_page::{InstallEnv, claude_command};
 use forge_ui::mcp_page::{McpPage, user_root};
-use forge_ui::pages::{PageId, ViewScope};
+use forge_ui::pages::PageId;
 use forge_ui::Studio;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
@@ -320,11 +319,6 @@ fn manual_register_scenario() -> Scenario {
 
     steps.extend(click_sidebar(PageId::Mcp));
     steps.push(settle_stable("MCP 页挂载收敛", "card-登记描述"));
-    // 用户级口径：注册表形态条目预览 = 可复制的手工登记命令。
-    steps.push(click_scope_segment("口径切到用户级", 1));
-    steps.push(settle_when("壳口径切到用户级", |studio, _, _| {
-        studio.view_scope() == ViewScope::User
-    }));
     steps.extend(vec![
         click("MCP Agent 列表 → Claude Code", agent_card("Claude Code")),
         settle_when("用户级视图选中 Claude Code", |studio, _, cx| {

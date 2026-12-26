@@ -11,7 +11,7 @@ use gpui_kit::{
 use crate::DEFAULT_WINDOW_SIZE;
 use crate::Studio;
 use crate::common::widgets::{kv_row_w, section_block};
-use crate::pages::{NavEvent, PageSeed, ScopeEvent};
+use crate::pages::{NavEvent, PageSeed};
 use crate::shell_counts::ShellStatus;
 use crate::studio_read::studio_forge_root;
 
@@ -20,7 +20,6 @@ pub struct SettingsPage;
 
 impl EventEmitter<NavEvent> for SettingsPage {}
 impl EventEmitter<ShellStatus> for SettingsPage {}
-impl EventEmitter<ScopeEvent> for SettingsPage {}
 
 #[must_use]
 pub fn build(

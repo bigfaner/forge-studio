@@ -48,9 +48,8 @@ pub use note::{
     floating_note_panel,
 };
 pub use scope::{
-    ProjectSelectState, SCOPE_PROJECT_HINT, SCOPE_SEGMENT_LABELS, ScopeChoice,
-    project_option_labels, project_select, scope_bar, scope_bar_sublabel, scope_choice_row,
-    scope_from_segment, scope_segment_enabled, scope_segment_index, target_path_rows,
+    ProjectSelectState, SCOPE_PROJECT_HINT, ScopeChoice, project_option_labels, project_select,
+    scope_choice_row, target_path_rows,
 };
 pub use section::{command_row, head_count, kv_row, kv_row_w, section_block, segmented};
 pub use states::{empty_next, failure_bar, failure_reason, loading_skeleton, next_step_button};

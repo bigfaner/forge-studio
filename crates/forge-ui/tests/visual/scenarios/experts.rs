@@ -5,7 +5,7 @@ use super::skills::{
     feedback_project_steps, install_custom_fixture, switch_to_project_scope,
 };
 use super::support::{
-    STUDIO_SIZE, assert_preset_label, click, click_scope_segment, expect_list_bounded,
+    STUDIO_SIZE, assert_preset_label, click, expect_list_bounded,
     expect_no_report_line, expect_toast_count, expect_toasts_disjoint, expert_catalog_source,
     experts_state, hover_toast_stack, scenario, scenarios_on, scroll_list, select_agent,
     settle_toasts, settle_toasts_placed, visible_toasts,
@@ -478,12 +478,6 @@ fn uninstall_user_feedback_scenario() -> Scenario {
         },
     ];
     steps.extend(feedback_project_steps(PageId::Experts));
-    steps.extend([
-        click_scope_segment("口径切到用户级", 1),
-        settle_when("壳口径切到用户级", |studio, _, _| {
-            studio.view_scope() == forge_ui::pages::ViewScope::User
-        }),
-    ]);
     steps.extend(select_feedback_expert());
     steps.extend([settle_when(
         "禁用已装条目显示待卸载徽标",
@@ -595,12 +589,6 @@ fn uninstall_note_scenario() -> Scenario {
             .try_find(ElementId::from("expert-install-cancel"))
             .is_none()
     }));
-    steps.extend([
-        click_scope_segment("口径切到生效", 0),
-        settle_when("壳口径切到生效", |studio, _, _| {
-            studio.view_scope() == forge_ui::pages::ViewScope::Effective
-        }),
-    ]);
     steps.extend(select_feedback_expert());
     steps.extend([settle_when(
         "两级都装的禁用条目显示待卸载徽标",

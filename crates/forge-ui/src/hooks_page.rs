@@ -19,7 +19,7 @@ use crate::Studio;
 use crate::catalog::{self, MergeInput, MergedStatus};
 use crate::common::pager::LEFT_RAIL_WIDTH;
 use crate::common::widgets::{self, PillVariant};
-use crate::pages::{PageSeed, ScopeEvent, ViewScope};
+use crate::pages::PageSeed;
 
 type HookSelectState = SelectState<SearchableVec<SelectGroup<HookOption>>>;
 
@@ -373,8 +373,6 @@ pub struct HooksPage {
     panel_ctl: widgets::FloatingPanelCtl,
     panel_drag: Option<(f32, f32)>,
     panel_moved: f32,
-    view_scope: ViewScope,
-    project_name: Option<String>,
     project_root: Option<PathBuf>,
     _select_events: Subscription,
 }
@@ -464,10 +462,13 @@ impl HooksPage {
                 })
                 .await;
             let _ = page.update_in(cx, |page, window, cx| {
-                let input = catalog::merge_input(page.view_scope);
                 page.hook_views = Some(views.clone());
                 page.exe_located.refresh(|| located);
-                page.state = HooksState::initial(hooks_agents(input, &views.0, views.1.as_deref()));
+                page.state = HooksState::initial(hooks_agents(
+                    MergeInput::Effective,
+                    &views.0,
+                    views.1.as_deref(),
+                ));
                 page.sync_hook_select(window, cx);
                 cx.notify();
             });
@@ -533,7 +534,6 @@ impl std::fmt::Debug for HooksPage {
 }
 
 impl EventEmitter<crate::pages::NavEvent> for HooksPage {}
-impl EventEmitter<ScopeEvent> for HooksPage {}
 
 impl EventEmitter<crate::shell_counts::ShellStatus> for HooksPage {}
 
@@ -559,8 +559,6 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> 
             panel_ctl: widgets::FloatingPanelCtl::default(),
             panel_drag: None,
             panel_moved: 0.0,
-            view_scope: seed.view_scope,
-            project_name: seed.project_name.clone(),
             project_root: seed.project_root.clone(),
             _select_events: select_events,
         };
@@ -968,19 +966,7 @@ impl Render for HooksPage {
         let list = self.render_agent_list(cx);
         let right = self.render_right(cx);
         let panel = (!self.note_fields().is_empty()).then(|| self.panel_down_listener(window, cx));
-        let page = cx.entity().clone();
-        let project_name = self.project_name.clone();
-        let scope_bar = widgets::scope_bar(
-            cx,
-            self.view_scope,
-            project_name.as_deref(),
-            move |scope, _, cx| {
-                page.update(cx, |_, cx| {
-                    cx.emit(ScopeEvent::SetViewScope(scope));
-                });
-            },
-        );
-        let header = widgets::page_header(cx, "Hooks", &count, scope_bar);
+        let header = widgets::page_header(cx, "Hooks", &count, div().into_any_element());
         v_flex()
             .flex_1()
             .min_h_0()

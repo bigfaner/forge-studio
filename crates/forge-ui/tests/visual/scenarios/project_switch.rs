@@ -18,12 +18,12 @@ use forge_spec::specs::{CreateSpecInput, GoalInput, TransitionActor, TransitionS
 use gpui_kit::base::test_support::TextSnapshot;use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{ElementId, px};
 
-use forge_ui::pages::{PageId, ViewScope};
+use forge_ui::pages::PageId;
 use forge_ui::catalog;
 
 use super::support::{
-    WALKTHROUGH_SIZE, click, click_scope_segment, click_sidebar, expect_crumbs,
-    reload_counts_capture, reload_studio, select_project_steps, settle_counts_baseline,
+    WALKTHROUGH_SIZE, click, click_sidebar, expect_crumbs, reload_counts_capture, reload_studio,
+    select_project_steps, settle_counts_baseline,
 };
 use crate::harness::{Scenario, Step, id, settle_when};
 
@@ -446,25 +446,12 @@ fn switch_resets_scope_scenario() -> Scenario {
             PROJ_ALPHA,
         ))
         .chain(click_sidebar(PageId::Skills))
-        .chain(vec![
-            click_scope_segment("口径切到项目级", 2),
-            settle_when("壳口径切到项目级", |studio, _, _| {
-                studio.view_scope() == ViewScope::Project
-            }),
-            expect_crumbs(&["技能"], &[false]),
-            Step::Snapshot("shell-proj-scope-project"),
-        ])
         .chain(select_project_steps(
             "proj-row-walk-proj-beta",
             PROJ_BETA,
         ))
         .chain(vec![
             Step::ExpectState(Box::new(|studio, window, _| {
-                assert_eq!(
-                    studio.view_scope(),
-                    ViewScope::Effective,
-                    "停在项目级切项目后查看口径应回「生效」"
-                );
                 assert_eq!(studio.current_page(), PageId::Overview, "切项目回概览");
                 assert!(studio.nav_stack().is_empty(), "切项目后导航栈清空");
                 assert!(

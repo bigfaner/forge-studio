@@ -964,7 +964,6 @@ impl Render for SpecDetailPage {
 }
 
 impl EventEmitter<NavEvent> for SpecDetailPage {}
-impl EventEmitter<crate::pages::ScopeEvent> for SpecDetailPage {}
 
 impl EventEmitter<ShellStatus> for SpecDetailPage {}
 

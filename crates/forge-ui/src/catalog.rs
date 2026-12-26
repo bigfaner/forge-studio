@@ -142,16 +142,6 @@ pub fn merge_status(
     }
 }
 
-/// 查看口径 → 合并入参（壳三值与合并函数三值的统一换算）。
-#[must_use]
-pub fn merge_input(view_scope: crate::pages::ViewScope) -> MergeInput {
-    match view_scope {
-        crate::pages::ViewScope::Effective => MergeInput::Effective,
-        crate::pages::ViewScope::User => MergeInput::UserLevel,
-        crate::pages::ViewScope::Project => MergeInput::ProjectLevel,
-    }
-}
-
 /// Hook installed 读数 → EntryStatus 薄适配（hooks 页两级合并共用）：
 /// 读失败按 Unknown——盘上状态不明，宁可多显示状态字也不误报未装。
 #[must_use]
@@ -185,26 +175,6 @@ pub fn mcp_entry_status(
 pub struct InstallTargetPick {
     pub scope: Scope,
     pub project_key: Option<String>,
-}
-
-/// 默认落点推导纯函数：项目级视图→项目级；生效视图随徽标是否取自项目级那份；
-/// 用户级视图→用户级。
-#[must_use]
-pub fn default_install_scope(
-    view_scope: crate::pages::ViewScope,
-    effective_badge_from_project: bool,
-) -> Scope {
-    match view_scope {
-        crate::pages::ViewScope::Project => Scope::Project,
-        crate::pages::ViewScope::User => Scope::User,
-        crate::pages::ViewScope::Effective => {
-            if effective_badge_from_project {
-                Scope::Project
-            } else {
-                Scope::User
-            }
-        }
-    }
 }
 
 /// 落点路径计算纯函数：按（能力种类、Agent、层级、根）得该 Agent 的落点路径
@@ -2085,16 +2055,8 @@ mod merge_tests {
     use super::{
         EMIT_BACKUP_PREFIX, EMIT_MCP_SKIP_PREFIX, HintScope, MergeInput, MergedStatus, Scope,
         ToastCopy, emit_has_prefix, emit_host_hint, hook_entry_status, mcp_entry_status,
-        merge_input, merge_status, toast_copy,
+        merge_status, toast_copy,
     };
-
-    #[test]
-    fn merge_input_maps_view_scope_one_to_one() {
-        use crate::pages::ViewScope;
-        assert_eq!(merge_input(ViewScope::Effective), MergeInput::Effective);
-        assert_eq!(merge_input(ViewScope::User), MergeInput::UserLevel);
-        assert_eq!(merge_input(ViewScope::Project), MergeInput::ProjectLevel);
-    }
 
     fn toast_copy_sample() -> ToastCopy<'static> {
         ToastCopy {
@@ -2345,26 +2307,6 @@ mod merge_tests {
             merge_status(MergeInput::ProjectLevel, Missing, None),
             MergedStatus::Level(Missing)
         );
-    }
-
-    #[test]
-    fn default_scope_follows_view_scope_then_badge() {
-        use super::default_install_scope;
-        use crate::pages::ViewScope;
-        use forge_agents::Scope;
-        assert_eq!(
-            default_install_scope(ViewScope::Project, false),
-            Scope::Project
-        );
-        assert_eq!(
-            default_install_scope(ViewScope::Effective, true),
-            Scope::Project
-        );
-        assert_eq!(
-            default_install_scope(ViewScope::Effective, false),
-            Scope::User
-        );
-        assert_eq!(default_install_scope(ViewScope::User, true), Scope::User);
     }
 
     #[test]

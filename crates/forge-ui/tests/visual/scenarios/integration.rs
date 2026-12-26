@@ -9,7 +9,6 @@ use forge_agents::{Agent, CapabilityKind, Scope};
 use forge_infra::ports::{CommandRunner, RunError, RunOutput};
 use forge_ui::catalog;
 use forge_ui::integration_page::RunAction;
-use forge_ui::pages::ViewScope;
 use forge_ui::pages::PageId;
 use forge_ui::Studio;
 use gpui_kit::component::WindowExt as _;
@@ -500,11 +499,6 @@ fn toast_jump_scenario() -> Scenario {
                     studio.current_page(),
                     PageId::Integration,
                     "点击跳转 toast 后当前页为发起页"
-                );
-                assert_eq!(
-                    studio.view_scope(),
-                    ViewScope::Project,
-                    "点击跳转 toast 后口径为项目级"
                 );
             })
         }),

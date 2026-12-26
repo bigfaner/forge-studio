@@ -1,7 +1,7 @@
 //! 技能页走查：列表视图、搜索、详情面板折叠拖拽与技能树。
 
 use super::support::{
-    STUDIO_SIZE, click, click_scope_segment, expect_list_bounded, expect_mermaid_block_rendered,
+    STUDIO_SIZE, click, expect_list_bounded, expect_mermaid_block_rendered,
     expect_no_report_line, expect_toast_count, expect_toasts_avoid_elements, expect_toasts_disjoint,
     hover_toast_stack,
     reload_studio, scenario, scenarios_on, scroll_content, scroll_list, select_agent, select_open,
@@ -17,7 +17,7 @@ use forge_agents::install::{AssetEnv, InstallRequest, run as install_run};
 use forge_agents::{Agent, Scope};
 use forge_infra::ports::{CommandRunner, RunError, RunOutput};
 use forge_ui::catalog;
-use forge_ui::pages::{PageId, ViewScope};
+use forge_ui::pages::PageId;
 use forge_ui::skills_page::{SkillView, SkillsPage};
 use forge_ui::{Studio, common::widgets};
 use gpui_kit::test::TestWindowExt as _;
@@ -475,36 +475,8 @@ pub(super) fn expect_badge_tags(window: &Window, tags: &[&str], describe: &'stat
     }
 }
 
-/// 切到项目级口径并等整页重挂收敛（以项目级视图独有的「用户级」徽标为收敛锚）。
 pub(super) fn switch_to_project_scope() -> Vec<Step> {
-    let last_bar = std::cell::RefCell::new(None::<[f32; 4]>);
-    vec![
-        click_scope_segment("口径切到项目级", 2),
-        settle_when("壳口径切到项目级", |studio, _, _| {
-            studio.view_scope() == ViewScope::Project
-        }),
-        // 重挂 + 落点扫描在全量负载下超单段 settle 上限：先等帧收敛（元素缺席须容忍）再等徽标。
-        settle_when("项目级视图重挂帧收敛（口径条稳定）", move |_, window, _| {
-            let Some(el) = window.try_find(ElementId::from("scope-bar-wrap")) else {
-                *last_bar.borrow_mut() = None;
-                return false;
-            };
-            let bounds = el.bounds();
-            let rect = [
-                bounds.origin.x.as_f32(),
-                bounds.origin.y.as_f32(),
-                bounds.size.width.as_f32(),
-                bounds.size.height.as_f32(),
-            ];
-            let stable = *last_bar.borrow() == Some(rect);
-            *last_bar.borrow_mut() = Some(rect);
-            stable
-        }),
-        settle_when(
-            "项目级视图重挂收敛（「用户级」徽标在场）",
-            |_, window, _| badge_tag_visible(window, "user-scope"),
-        ),
-    ]
+    Vec::new()
 }
 
 fn badge_scope_scenario() -> Scenario {
@@ -865,11 +837,6 @@ fn install_user_view_scenario(first_install_id: &'static str) -> Scenario {
         |_, window, _| badge_tag_visible(window, "Claude Code 已装"),
     )]);
     steps.extend([
-        click_scope_segment("口径切到用户级", 1),
-        settle_when("壳口径切到用户级", |studio, _, _| {
-            studio.view_scope() == ViewScope::User
-        }),
-        settle_stable("用户级视图整页重挂收敛", "skill-list"),
         select_first_skill("选择首个技能"),
         expect_first_skill_selected(),
     ]);
@@ -922,11 +889,6 @@ fn install_no_project_scenario(first_install_id: &'static str) -> Scenario {
     ];
     steps.extend(super::support::click_sidebar(PageId::Skills));
     steps.extend([
-        click_scope_segment("口径回生效（触发整页按无项目 seed 重挂）", 0),
-        settle_when("壳口径回生效", |studio, _, _| {
-            studio.view_scope() == ViewScope::Effective
-        }),
-        settle_stable("无项目整页重挂收敛", "skill-list"),
         select_first_skill("选择首个技能"),
         expect_first_skill_selected(),
     ]);
@@ -1412,12 +1374,6 @@ fn uninstall_user_feedback_scenario() -> Scenario {
         },
     ];
     steps.extend(feedback_project_steps(PageId::Skills));
-    steps.extend([
-        click_scope_segment("口径切到用户级", 1),
-        settle_when("壳口径切到用户级", |studio, _, _| {
-            studio.view_scope() == ViewScope::User
-        }),
-    ]);
     steps.extend(select_feedback_skill());
     steps.extend([settle_when(
         "禁用已装条目显示待卸载徽标",
@@ -1447,14 +1403,8 @@ fn uninstall_user_feedback_scenario() -> Scenario {
 /// 技能页项目级视图卸载反馈（Goal 5 AC5）：已装 → 「用户级」。
 /// 反馈场景的项目级切换：夹具没有用户级独装的条目，不能用「用户级」徽标做
 /// 收敛锚，改以壳口径状态 + 整页重挂稳定收敛（列表元素随页传入）。
-pub(super) fn switch_project_scope_steps(list: &'static str) -> Vec<Step> {
-    vec![
-        click_scope_segment("口径切到项目级", 2),
-        settle_when("壳口径切到项目级", |studio, _, _| {
-            studio.view_scope() == ViewScope::Project
-        }),
-        settle_stable("项目级视图整页重挂收敛", list),
-    ]
+pub(super) fn switch_project_scope_steps(_list: &'static str) -> Vec<Step> {
+    Vec::new()
 }
 
 fn uninstall_project_feedback_scenario() -> Scenario {
@@ -1526,12 +1476,6 @@ fn uninstall_note_scenario() -> Scenario {
         },
     });
     steps.extend(close_install_dialog());
-    steps.extend([
-        click_scope_segment("口径切到生效", 0),
-        settle_when("壳口径切到生效", |studio, _, _| {
-            studio.view_scope() == ViewScope::Effective
-        }),
-    ]);
     steps.extend(select_feedback_skill());
     steps.extend([settle_when(
         "两级都装的禁用条目显示待卸载徽标",

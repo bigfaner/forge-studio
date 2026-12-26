@@ -25,7 +25,7 @@ use gpui_kit::{
 use crate::Studio;
 use crate::catalog;
 use crate::common::widgets;
-use crate::pages::{NavEvent, NavTarget, PageId, PageSeed, ScopeEvent, SelectionKind, ViewScope};
+use crate::pages::{NavEvent, NavTarget, PageId, PageSeed, SelectionKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunAction {
@@ -488,7 +488,6 @@ pub struct IntegrationPage {
     rows_agent: Option<String>,
     table: Entity<TableState<IntegrationDelegate>>,
     projects: Vec<crate::project_list::ProjectRow>,
-    view_scope: ViewScope,
     project_key: Option<String>,
     project_name: Option<String>,
     project_root: Option<PathBuf>,
@@ -508,7 +507,6 @@ impl std::fmt::Debug for IntegrationPage {
 }
 
 impl EventEmitter<NavEvent> for IntegrationPage {}
-impl EventEmitter<ScopeEvent> for IntegrationPage {}
 
 impl EventEmitter<crate::shell_counts::ShellStatus> for IntegrationPage {}
 
@@ -587,7 +585,6 @@ pub fn build(
             rows_agent,
             table,
             projects,
-            view_scope: seed.view_scope,
             project_key: seed.project_key.clone(),
             project_name: seed.project_name.clone(),
             project_root: seed.project_root.clone(),
@@ -712,9 +709,8 @@ impl IntegrationPage {
         if self.state.busy {
             return;
         }
-        let default_scope = catalog::default_install_scope(self.view_scope, false);
         let pick = catalog::InstallTargetPick {
-            scope: default_scope,
+            scope: Scope::User,
             project_key: self.project_key.clone(),
         };
         self.state = self
@@ -1152,17 +1148,6 @@ impl Render for IntegrationPage {
         self.sync_path_column(cx);
         self.sync_rows(cx);
         let theme = cx.theme().clone();
-        let page = cx.entity().clone();
-        let scope_bar = widgets::scope_bar(
-            cx,
-            self.view_scope,
-            self.project_name.as_deref(),
-            move |scope, _: &mut Window, cx: &mut App| {
-                page.update(cx, |_, cx| {
-                    cx.emit(ScopeEvent::SetViewScope(scope));
-                });
-            },
-        );
         v_flex()
             .flex_1()
             .min_h_0()
@@ -1172,7 +1157,7 @@ impl Render for IntegrationPage {
                 cx,
                 "Agent 集成",
                 "查看各 Agent 实际安装了什么",
-                scope_bar,
+                div().into_any_element(),
             ))
             .child(self.render_toolbar(cx))
             .child(

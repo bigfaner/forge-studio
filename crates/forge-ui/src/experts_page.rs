@@ -23,9 +23,9 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled, Subscription, TestSupportExt as _, Window, div, px,
 };
 
-use crate::catalog::{self, Entry, MergedStatus};
+use crate::catalog::{self, Entry, MergeInput, MergedStatus};
 use crate::common::widgets::{self, ProjectSelectState, ScopeChoice};
-use crate::pages::{NavEvent, PageId, PageSeed, ScopeEvent, ViewScope};
+use crate::pages::{NavEvent, PageId, PageSeed};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExpertView {
@@ -337,22 +337,16 @@ impl ExpertsState {
     }
 }
 
-/// 当前口径落点推导：生效视图取项目级那份（项目级装了任一 Agent）、用户级
-/// 视图取用户根、项目级视图取项目根；无项目时一律用户根。
 #[must_use]
-pub fn view_scope_root(
-    view_scope: ViewScope,
+pub fn effective_view_root(
     project_root: Option<&Path>,
     project_installed: bool,
     user_root: &Path,
 ) -> (Scope, PathBuf) {
-    let project_fallback = |root: &Path| (Scope::Project, root.to_path_buf());
-    match view_scope {
-        ViewScope::Project => project_root.map(project_fallback),
-        ViewScope::Effective if project_installed => project_root.map(project_fallback),
-        _ => None,
+    if project_installed && let Some(root) = project_root {
+        return (Scope::Project, root.to_path_buf());
     }
-    .unwrap_or_else(|| (Scope::User, user_root.to_path_buf()))
+    (Scope::User, user_root.to_path_buf())
 }
 
 pub struct ExpertsPage {
@@ -367,7 +361,6 @@ pub struct ExpertsPage {
     import_dialog: Option<Entity<widgets::ImportDialogState>>,
     project_select: Entity<ProjectSelectState>,
     projects: Vec<crate::project_list::ProjectRow>,
-    view_scope: ViewScope,
     project_key: Option<String>,
     project_name: Option<String>,
     project_root: Option<PathBuf>,
@@ -396,7 +389,6 @@ impl std::fmt::Debug for ExpertsPage {
 }
 
 impl EventEmitter<NavEvent> for ExpertsPage {}
-impl EventEmitter<ScopeEvent> for ExpertsPage {}
 
 impl EventEmitter<crate::shell_counts::ShellStatus> for ExpertsPage {}
 
@@ -515,7 +507,6 @@ pub fn build<W: 'static>(
             agent_select,
             project_select,
             projects,
-            view_scope: seed.view_scope,
             project_key: seed.project_key.clone(),
             project_name: seed.project_name.clone(),
             project_root: seed.project_root.clone(),
@@ -848,7 +839,7 @@ impl ExpertsPage {
         let Some(entries) = self.ready_scan() else {
             return Vec::new();
         };
-        let input = catalog::merge_input(self.view_scope);
+        let input = MergeInput::Effective;
         entries
             .user
             .iter()
@@ -1241,8 +1232,12 @@ impl ExpertsPage {
             .project_statuses(name)
             .is_some_and(|statuses| statuses.iter().any(catalog::level_installed));
         let both_levels = project_installed && entry.statuses.iter().any(catalog::level_installed);
-        let uninstall_note = uninstalling && self.view_scope == ViewScope::Effective && both_levels;
-        let default_scope = catalog::default_install_scope(self.view_scope, project_installed);
+        let uninstall_note = uninstalling && both_levels;
+        let default_scope = if project_installed {
+            Scope::Project
+        } else {
+            Scope::User
+        };
         self.state.install_pick = Some(InstallPick {
             name: name.to_string(),
             mode,
@@ -1890,8 +1885,7 @@ impl ExpertsPage {
             .project_statuses(name)
             .and_then(|statuses| statuses.get(self.state.preview_agent_ix).copied())
             .is_some_and(|status| catalog::level_installed(&status));
-        let (scope, view_root) = view_scope_root(
-            self.view_scope,
+        let (scope, view_root) = effective_view_root(
             self.project_root.as_deref(),
             project_installed,
             &catalog::user_root(),
@@ -2224,8 +2218,7 @@ impl ExpertsPage {
                     .project_statuses(&name)
                     .and_then(|statuses| statuses.get(preview_agent_ix).copied())
                     .is_some_and(|status| catalog::level_installed(&status));
-                let (scope, view_root) = view_scope_root(
-                    self.view_scope,
+                let (scope, view_root) = effective_view_root(
                     self.project_root.as_deref(),
                     project_installed,
                     &catalog::user_root(),
@@ -2540,24 +2533,12 @@ impl Render for ExpertsPage {
         let list = self.render_list(&view, cx);
         let (detail, panel) = self.render_detail(&view, window, cx);
         let search = widgets::search_input(&self.search, 160., "experts-search-input");
-        let page = cx.entity().clone();
-        let scope_bar = widgets::scope_bar(
-            cx,
-            self.view_scope,
-            self.project_name.as_deref(),
-            move |scope, _: &mut Window, cx: &mut App| {
-                page.update(cx, |_, cx| {
-                    cx.emit(ScopeEvent::SetViewScope(scope));
-                });
-            },
-        );
         let header = widgets::page_header(
             cx,
             "专家团",
             &count,
             h_flex()
                 .gap_2()
-                .child(scope_bar)
                 .child(search.into_any_element())
                 .child(
                     Button::new("expert-import")
@@ -2996,27 +2977,19 @@ mod tests {
     }
 
     #[test]
-    fn view_scope_root_takes_project_level_when_installed_else_user() {
+    fn effective_view_root_takes_project_level_when_installed_else_user() {
         let user_root = Path::new("C:/users/u");
         let project_root = Some(Path::new("Z:/proj"));
         assert_eq!(
-            view_scope_root(ViewScope::Effective, project_root, true, user_root),
+            effective_view_root(project_root, true, user_root),
             (Scope::Project, PathBuf::from("Z:/proj"))
         );
         assert_eq!(
-            view_scope_root(ViewScope::Effective, project_root, false, user_root),
+            effective_view_root(project_root, false, user_root),
             (Scope::User, PathBuf::from("C:/users/u"))
         );
         assert_eq!(
-            view_scope_root(ViewScope::User, project_root, true, user_root),
-            (Scope::User, PathBuf::from("C:/users/u"))
-        );
-        assert_eq!(
-            view_scope_root(ViewScope::Project, project_root, false, user_root),
-            (Scope::Project, PathBuf::from("Z:/proj"))
-        );
-        assert_eq!(
-            view_scope_root(ViewScope::Project, None, false, user_root),
+            effective_view_root(None, true, user_root),
             (Scope::User, PathBuf::from("C:/users/u")),
             "无项目时一律用户根"
         );
@@ -3163,7 +3136,7 @@ mod tests {
         "experts_page::tests::entry_toggle_callback_routes_to_page_toggle",
         "experts_page::tests::agent_render_block_maps_page_view_into_render",
         "experts_page::tests::toolbar_never_shows_target_dir_hint",
-        "experts_page::tests::header_scope_bar_renders_in_full_page",
+        "experts_page::tests::header_renders_without_scope_bar_in_full_page",
     ];
 
     #[test]
@@ -3562,12 +3535,12 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn header_scope_bar_renders_in_full_page(cx: &mut gpui_kit::TestAppContext) {
+    fn header_renders_without_scope_bar_in_full_page(cx: &mut gpui_kit::TestAppContext) {
         if !require_isolated() {
             return;
         }
         let _home = temp_forge_home();
-        let (window, page) = open_page_window(
+        let (window, _page) = open_page_window(
             cx,
             &PageSeed {
                 project_key: Some("k1".to_string()),
@@ -3584,14 +3557,8 @@ mod tests {
             |page| FullPageProbe { page: page.clone() },
         );
         assert!(
-            toolbar_contains(window, "scope-bar-wrap", cx),
-            "页头应出现三段查看口径开关"
+            !toolbar_contains(window, "scope-bar-wrap", cx),
+            "页头不得出现三段查看口径开关"
         );
-        assert!(
-            toolbar_contains(window, "scope-bar-sublabel", cx),
-            "生效口径且带项目时应显示项目名小字"
-        );
-        let scope = page.read_with(cx, |page, _| page.view_scope);
-        assert_eq!(scope, ViewScope::Effective, "默认口径为生效");
     }
 }
