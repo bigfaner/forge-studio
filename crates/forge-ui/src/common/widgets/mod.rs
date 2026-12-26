@@ -1,5 +1,6 @@
 mod ac_cards;
 mod alert;
+mod bug_row;
 mod clipboard;
 mod crumbs_bar;
 mod description;
@@ -24,6 +25,7 @@ mod wire_card;
 
 pub use ac_cards::{AC_PREVIEW_LIMIT, ExpandToggleFace, ac_card_list, expand_toggle};
 pub use alert::{danger_alert, warning_alert};
+pub use bug_row::{BugPredecessorView, BugRowAction, BugRowView, bug_row};
 pub use clipboard::copy_button;
 pub use crumbs_bar::crumbs_bar;
 pub use description::{FrontmatterEntry, frontmatter_table, markdown_block, split_frontmatter};

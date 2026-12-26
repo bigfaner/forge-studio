@@ -1,11 +1,6 @@
 use super::*;
 
-use gpui_kit::base::TestTextExt as _;
-
-use super::helpers::named_pill;
-
 impl SpecDetailPage {
-    /// Bug 行点击：装载 Bug 详情（缓存命中不重拉），成功置待开标记。
     pub fn open_bug_target(&mut self, bug_id: &str, cx: &mut Context<Self>) {
         match open_bug(&mut self.bug_cache, &self.reader, bug_id) {
             Ok(detail) => {
@@ -17,7 +12,6 @@ impl SpecDetailPage {
         cx.notify();
     }
 
-    /// 同弹窗换 target：前序 pill 点击装载前序详情（缓存命中不重拉）。
     fn swap_bug_target(&mut self, bug_id: &str, cx: &mut Context<Self>) {
         if let Ok(detail) = open_bug(&mut self.bug_cache, &self.reader, bug_id) {
             self.bug_detail = Some(detail);
@@ -26,6 +20,7 @@ impl SpecDetailPage {
     }
 }
 
+#[cfg(test)]
 #[must_use]
 pub(super) fn bug_status_pill(status: &str) -> (&'static str, PillVariant) {
     let displayed = crate::common::labels::bug_status_pill(status);
@@ -37,11 +32,12 @@ pub(super) fn bug_card(
     cx: &App,
     page: &WeakEntity<SpecDetailPage>,
     bugs: &[BugCard],
+    predecessors: &HashMap<String, BugPredecessor>,
 ) -> AnyElement {
     let rows: Vec<AnyElement> = bugs
         .iter()
         .enumerate()
-        .map(|(ix, bug)| bug_row(cx, page, ix, bug))
+        .map(|(ix, bug)| bug_row(cx, page, ix, bug, bugs, predecessors, ix + 1 == bugs.len()))
         .collect();
     let body = v_flex().w_full().children(rows);
     section_block(
@@ -52,90 +48,109 @@ pub(super) fn bug_card(
     )
 }
 
-/// Bug 行（ui-usage §3.5 `.dense-row`），行点击开 Bug 详情。
 #[must_use]
-fn bug_row(cx: &App, page: &WeakEntity<SpecDetailPage>, ix: usize, bug: &BugCard) -> AnyElement {
-    let theme = cx.theme();
-    let (status_label, status_variant) = bug_status_pill(&bug.bug_status);
-    let bug_id = bug.id.clone();
-    let page = page.clone();
-    let mut meta = Vec::new();
-    meta.push(format!("Bug {}", crate::common::labels::short_id(&bug.id)));
-    if let Some(task) = bug
-        .source_task_id
+fn bug_row(
+    cx: &App,
+    page: &WeakEntity<SpecDetailPage>,
+    ix: usize,
+    bug: &BugCard,
+    bugs: &[BugCard],
+    predecessors: &HashMap<String, BugPredecessor>,
+    last: bool,
+) -> AnyElement {
+    let predecessor = bug
+        .recurrence_of
         .as_deref()
-        .filter(|task| !task.is_empty())
-    {
-        meta.push(task.to_owned());
-    }
-    meta.push(crate::common::labels::actor_label(Some(&bug.reporter)));
-    if let Some(pred) = bug.recurrence_of.as_deref().filter(|pred| !pred.is_empty()) {
-        meta.push(format!("前序 {}", crate::common::labels::short_id(pred)));
-    }
-    let second = meta.join(" · ");
-    let error_type = bug.error_type.clone().unwrap_or_else(|| "—".to_owned());
-    h_flex()
-        .id(ElementId::Name(SharedString::from(format!(
-            "sd-bug-row-{bug_id}"
-        ))))
-        .test_support()
-        .w_full()
-        .cursor_pointer()
-        .hover(|row| row.bg(theme.list_hover))
-        .py(px(9.))
-        .px(px(14.))
-        .border_b_1()
-        .border_color(theme.border)
-        .items_center()
-        .gap(px(8.))
-        .on_click(move |_, _, cx| {
-            page.update(cx, |page: &mut SpecDetailPage, cx| {
+        .filter(|pred| !pred.is_empty())
+        .map(|pred_id| {
+            if let Some(known) = predecessors.get(pred_id) {
+                widgets::BugPredecessorView {
+                    id: pred_id,
+                    status: Some(known.status.as_str()),
+                    branch: known.branch.as_deref(),
+                    summary: Some(known.summary.as_str()),
+                }
+            } else if let Some(known) = bugs.iter().find(|item| item.id == pred_id) {
+                widgets::BugPredecessorView {
+                    id: pred_id,
+                    status: Some(known.bug_status.as_str()),
+                    branch: known.branch.as_deref(),
+                    summary: Some(known.summary.as_str()),
+                }
+            } else {
+                widgets::BugPredecessorView {
+                    id: pred_id,
+                    status: None,
+                    branch: None,
+                    summary: None,
+                }
+            }
+        });
+
+    let bug_id = bug.id.clone();
+    let page_click = page.clone();
+    let on_click = Box::new(move |_: &mut Window, cx: &mut App| {
+        page_click
+            .update(cx, |page: &mut SpecDetailPage, cx| {
                 page.open_bug_target(&bug_id, cx);
             })
             .ok();
-        })
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap(px(2.))
-                .child(
-                    h_flex().items_center().gap(px(6.)).min_w_0().child(
-                        div()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.secondary_foreground)
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(bug.summary.clone()),
-                    ),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(theme.muted_foreground)
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .test_text(SharedString::from(second.clone()))
-                        .child(second),
-                ),
-        )
-        .child(named_pill(
-            format!("sd-bug-type-{ix}"),
-            cx,
-            PillVariant::Gray,
-            error_type,
-        ))
-        .child(named_pill(
-            format!("sd-bug-status-{ix}"),
-            cx,
-            status_variant,
-            status_label,
-        ))
-        .into_any_element()
+    });
+
+    let on_predecessor_click = bug
+        .recurrence_of
+        .as_deref()
+        .filter(|pred| !pred.is_empty())
+        .map(|pred_id| {
+            let pred_id = pred_id.to_owned();
+            let page_pred = page.clone();
+            Box::new(move |_: &mut Window, cx: &mut App| {
+                page_pred
+                    .update(cx, |page: &mut SpecDetailPage, cx| {
+                        page.open_bug_target(&pred_id, cx);
+                    })
+                    .ok();
+            }) as Box<dyn Fn(&mut Window, &mut App) + 'static>
+        });
+
+    let on_commit_click = bug
+        .commit_hash
+        .as_deref()
+        .filter(|h| !h.is_empty())
+        .map(|hash| {
+            let hash = hash.to_owned();
+            let page_commit = page.clone();
+            Box::new(move |window: &mut Window, cx: &mut App| {
+                page_commit
+                    .update(cx, |page: &mut SpecDetailPage, cx| {
+                        page.request_commit_detail(&hash, window, cx);
+                    })
+                    .ok();
+            }) as Box<dyn Fn(&mut Window, &mut App) + 'static>
+        });
+
+    widgets::bug_row(
+        cx,
+        widgets::BugRowView {
+            row_id: SharedString::from(format!("sd-bug-row-{}", bug.id)),
+            id: &bug.id,
+            summary: &bug.summary,
+            status: &bug.bug_status,
+            error_type: bug.error_type.as_deref(),
+            error_type_id: Some(SharedString::from(format!("sd-bug-type-{ix}"))),
+            status_id: Some(SharedString::from(format!("sd-bug-status-{ix}"))),
+            branch: bug.branch.as_deref(),
+            commit_hash: bug.commit_hash.as_deref(),
+            commit_pill_id: SharedString::from(format!("sd-bug-commit-{}", bug.id)),
+            created_at: &bug.created_at,
+            reporter: &bug.reporter,
+            predecessor,
+            last,
+            on_click: Some(on_click),
+            on_predecessor_click,
+            on_commit_click,
+        },
+    )
 }
 
 #[must_use]

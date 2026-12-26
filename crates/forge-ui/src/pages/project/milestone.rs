@@ -3,12 +3,17 @@
 //! 读面装配经 `milestone_data`，本文件不直接调内核读函数。
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::Studio;
+use crate::common::bug_read::{
+    BugDetailCache, BugPredecessor, load_predecessors, new_detail_cache, open_bug,
+};
 use crate::common::dialogs::{
-    TransitionDialogState, TransitionEdge, TransitionEdgeVerdict, detail_dialog, transition_dialog,
+    CommitDialogHost, DetailLinkAction, TransitionDialogState, TransitionEdge,
+    TransitionEdgeVerdict, bug_dialog_data, detail_dialog, transition_dialog,
 };
 use crate::common::highlight::{HighlightOut, NodeClass, NodeId, highlight};
 use crate::common::status::{
@@ -22,17 +27,22 @@ use crate::common::wire::{
 use crate::pages::project::dialog_data::{milestone_transition_dialog, product_ac_detail_dialog};
 use crate::pages::project::milestone_data::{MilestoneBundle, module_ac_node, spec_node};
 use crate::pages::project::overview_data::LoadFailure;
-use crate::pages::{NavEvent, NavTarget, PageSeed};
+use crate::pages::{NavEvent, NavTarget, PageSeed, SpecView};
 use crate::shell_counts::ShellStatus;
-use crate::studio_read::{SharedReader, StudioDecisionFaces, StudioReaderHandle, decision_faces};
+use crate::studio_read::{
+    SharedReader, StudioDecisionFaces, StudioReaderHandle, commit_read_deps, decision_faces,
+};
 use crate::theme::{DIM_NODE_OPACITY, border_strong};
-use forge_dispatch::studio_read::{AcNode, BugCard, MilestoneModuleAc, SpecProgress};
+use forge_dispatch::studio_read::{
+    AcNode, BugCard, GetBugResponse, MilestoneModuleAc, SpecProgress,
+};
 use forge_spec::machines::MILESTONE_MACHINE;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::Size;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -69,6 +79,11 @@ pub struct MilestonePage {
     state: MilestoneState,
     failure: Option<LoadFailure>,
     scroll: ScrollHandle,
+    bug_cache: BugDetailCache,
+    bug_detail: Option<Arc<GetBugResponse>>,
+    bug_pending_open: bool,
+    bug_predecessors: HashMap<String, BugPredecessor>,
+    commit_host: CommitDialogHost,
 }
 
 impl std::fmt::Debug for MilestonePage {
@@ -92,17 +107,6 @@ fn capture_nodes(
         for (anchor, bounds) in node_anchors.iter().zip(children.iter().skip(1)) {
             map.insert(*anchor, *bounds);
         }
-    }
-}
-
-/// Bug 状态 pill 词色：同概览页待修复 Bug 卡口径。
-#[must_use]
-fn bug_variant(status: &str) -> PillVariant {
-    match status {
-        "open" => PillVariant::Red,
-        "unresolved" => PillVariant::Amber,
-        "fixed" => PillVariant::Green,
-        _ => PillVariant::Gray,
     }
 }
 
@@ -276,23 +280,29 @@ impl MilestonePage {
         let task = cx.background_spawn(async move {
             let mut loaded = None;
             let mut failure = None;
+            let mut predecessors = HashMap::new();
             if !load_milestone_id.is_empty() {
                 match crate::pages::project::milestone_data::load_milestone_view(
                     &reader,
                     &load_milestone_id,
                 ) {
-                    Ok(bundle) => loaded = Some(bundle),
+                    Ok(bundle) => {
+                        predecessors =
+                            load_predecessors(&reader, missing_predecessor_ids(&bundle.bugs));
+                        loaded = Some(bundle);
+                    }
                     Err(load_failure) => failure = Some(load_failure),
                 }
             }
-            (loaded, failure)
+            (loaded, predecessors, failure)
         });
         cx.spawn(async move |_, cx| {
-            let (loaded, failure) = task.await;
+            let (loaded, predecessors, failure) = task.await;
             page.update(cx, |page, cx| {
                 page.failure = failure;
                 page.state.seq = seq;
                 page.state.data = loaded;
+                page.bug_predecessors = predecessors;
                 // 面包屑回填：seq 与页头 M{seq} 同源（左树树序）；读失败时不
                 // 回填，壳侧按 id 回落显示既有标签。
                 if let (Some(seq), Some(bundle)) = (seq, page.state.data.as_ref()) {
@@ -822,7 +832,7 @@ impl MilestonePage {
             .into_any_element()
     }
 
-    fn bug_card(&self, cx: &App) -> Option<AnyElement> {
+    fn bug_card(&self, cx: &App, page: &WeakEntity<MilestonePage>) -> Option<AnyElement> {
         let bundle = self.state.data.as_ref()?;
         if !bundle.renders_bugs() {
             return None;
@@ -832,7 +842,17 @@ impl MilestonePage {
             .bugs
             .iter()
             .enumerate()
-            .map(|(ix, bug)| bug_row(cx, bug, ix + 1 == bundle.bugs.len()))
+            .map(|(ix, bug)| {
+                bug_row(
+                    cx,
+                    page,
+                    ix,
+                    bug,
+                    &bundle.bugs,
+                    &self.bug_predecessors,
+                    ix + 1 == bundle.bugs.len(),
+                )
+            })
             .collect::<Vec<_>>();
         Some(card(
             cx,
@@ -840,6 +860,44 @@ impl MilestonePage {
             card_head(cx, "相关 Bug", sub),
             rows,
         ))
+    }
+
+    fn open_bug_target(&mut self, bug_id: &str, cx: &mut Context<Self>) {
+        match open_bug(&mut self.bug_cache, &self.reader, bug_id) {
+            Ok(detail) => {
+                self.bug_detail = Some(detail);
+                self.bug_pending_open = true;
+            }
+            Err(_) => self.bug_pending_open = false,
+        }
+        cx.notify();
+    }
+
+    fn swap_bug_target(&mut self, bug_id: &str, cx: &mut Context<Self>) {
+        if let Ok(detail) = open_bug(&mut self.bug_cache, &self.reader, bug_id) {
+            self.bug_detail = Some(detail);
+            cx.notify();
+        }
+    }
+
+    fn request_commit_detail(
+        &mut self,
+        commit_hash: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let project_key = self.project_key.clone();
+        let hash = commit_hash.to_owned();
+        let task = cx.background_spawn(async move { commit_read_deps(&project_key) });
+        cx.spawn(async move |page, cx| {
+            let deps = task.await;
+            let _ = page.update_in(cx, |page, window, cx| {
+                page.commit_host.consume(&hash, deps, window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn hl_frame(&self) -> HlFrame {
@@ -919,88 +977,195 @@ fn roadmap_ac_row(
         .into_any_element()
 }
 
-/// 相关 Bug 行：`id · 摘要` / `首发任务 · 报告人` / 错误类型 pill + 状态 pill。
-fn bug_row(cx: &App, bug: &BugCard, last: bool) -> AnyElement {
-    let theme = cx.theme();
-    let meta = [
-        bug.source_task_id.clone().unwrap_or_default(),
-        bug.reporter.clone(),
-    ]
-    .into_iter()
-    .filter(|part| !part.is_empty())
-    .collect::<Vec<_>>()
-    .join(" · ");
-    h_flex()
-        .id(named(format!("ms-bug-row-{}", bug.id)))
-        .test_support()
-        .w_full()
-        .items_start()
-        .justify_between()
-        .gap(px(12.))
-        .py(px(9.))
-        .px(px(14.))
-        .hover(|style| style.bg(crate::theme::head_surface()))
-        .when(!last, |row| row.border_b_1().border_color(theme.border))
-        .child(
-            v_flex()
-                .min_w_0()
-                .flex_1()
-                .gap(px(3.))
-                .child(
-                    h_flex()
-                        .min_w_0()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .font_family(theme.mono_font_family.clone())
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.foreground)
-                                .child(bug.id.clone()),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .text_size(px(12.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.foreground)
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child(bug.summary.clone()),
-                        ),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .text_size(px(11.5))
-                        .text_color(theme.muted_foreground)
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(meta),
-                ),
-        )
-        .child(
-            h_flex()
-                .flex_shrink_0()
-                .items_center()
-                .gap(px(6.))
-                .children(
-                    bug.error_type
-                        .clone()
-                        .filter(|ty| !ty.is_empty())
-                        .map(|error_type| pill(cx, PillVariant::Accent, error_type)),
-                )
-                .child(pill(
-                    cx,
-                    bug_variant(&bug.bug_status),
-                    bug.bug_status.clone(),
-                )),
-        )
-        .into_any_element()
+fn missing_predecessor_ids(bugs: &[BugCard]) -> Vec<String> {
+    bugs.iter()
+        .filter_map(|bug| bug.recurrence_of.as_deref())
+        .filter(|pred| !pred.is_empty() && !bugs.iter().any(|b| b.id == *pred))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn bug_row(
+    cx: &App,
+    page: &WeakEntity<MilestonePage>,
+    ix: usize,
+    bug: &BugCard,
+    bugs: &[BugCard],
+    predecessors: &HashMap<String, BugPredecessor>,
+    last: bool,
+) -> AnyElement {
+    let predecessor = bug
+        .recurrence_of
+        .as_deref()
+        .filter(|pred| !pred.is_empty())
+        .map(|pred_id| {
+            if let Some(known) = predecessors.get(pred_id) {
+                widgets::BugPredecessorView {
+                    id: pred_id,
+                    status: Some(known.status.as_str()),
+                    branch: known.branch.as_deref(),
+                    summary: Some(known.summary.as_str()),
+                }
+            } else if let Some(known) = bugs.iter().find(|item| item.id == pred_id) {
+                widgets::BugPredecessorView {
+                    id: pred_id,
+                    status: Some(known.bug_status.as_str()),
+                    branch: known.branch.as_deref(),
+                    summary: Some(known.summary.as_str()),
+                }
+            } else {
+                widgets::BugPredecessorView {
+                    id: pred_id,
+                    status: None,
+                    branch: None,
+                    summary: None,
+                }
+            }
+        });
+
+    let bug_id = bug.id.clone();
+    let page_click = page.clone();
+    let on_click = Box::new(move |_: &mut Window, cx: &mut App| {
+        page_click
+            .update(cx, |page: &mut MilestonePage, cx| {
+                page.open_bug_target(&bug_id, cx);
+            })
+            .ok();
+    });
+
+    let on_predecessor_click = bug
+        .recurrence_of
+        .as_deref()
+        .filter(|pred| !pred.is_empty())
+        .map(|pred_id| {
+            let pred_id = pred_id.to_owned();
+            let page_pred = page.clone();
+            Box::new(move |_: &mut Window, cx: &mut App| {
+                page_pred
+                    .update(cx, |page: &mut MilestonePage, cx| {
+                        page.open_bug_target(&pred_id, cx);
+                    })
+                    .ok();
+            }) as Box<dyn Fn(&mut Window, &mut App) + 'static>
+        });
+
+    let on_commit_click = bug
+        .commit_hash
+        .as_deref()
+        .filter(|h| !h.is_empty())
+        .map(|hash| {
+            let hash = hash.to_owned();
+            let page_commit = page.clone();
+            Box::new(move |window: &mut Window, cx: &mut App| {
+                page_commit
+                    .update(cx, |page: &mut MilestonePage, cx| {
+                        page.request_commit_detail(&hash, window, cx);
+                    })
+                    .ok();
+            }) as Box<dyn Fn(&mut Window, &mut App) + 'static>
+        });
+
+    widgets::bug_row(
+        cx,
+        widgets::BugRowView {
+            row_id: SharedString::from(format!("ms-bug-row-{}", bug.id)),
+            id: &bug.id,
+            summary: &bug.summary,
+            status: &bug.bug_status,
+            error_type: bug.error_type.as_deref(),
+            error_type_id: Some(SharedString::from(format!("ms-bug-type-{ix}"))),
+            status_id: Some(SharedString::from(format!("ms-bug-status-{ix}"))),
+            branch: bug.branch.as_deref(),
+            commit_hash: bug.commit_hash.as_deref(),
+            commit_pill_id: SharedString::from(format!("ms-bug-commit-{}", bug.id)),
+            created_at: &bug.created_at,
+            reporter: &bug.reporter,
+            predecessor,
+            last,
+            on_click: Some(on_click),
+            on_predecessor_click,
+            on_commit_click,
+        },
+    )
+}
+
+fn bug_dialog(page: &WeakEntity<MilestonePage>, window: &mut Window, cx: &mut App) -> Dialog {
+    let Some(entity) = page.upgrade() else {
+        return Dialog::new(cx);
+    };
+    let Some(detail) = entity.read(cx).bug_detail.clone() else {
+        return Dialog::new(cx);
+    };
+    let project_key = entity.read(cx).project_key.clone();
+    let task_label = crate::studio_read::source_task_label(
+        &project_key,
+        detail.card.row.source_task_id.as_deref(),
+    );
+    let (task_link, predecessor_link) = bug_dialog_links(&detail.card.row, page);
+    let data = bug_dialog_data(
+        &detail.card.row,
+        task_label,
+        task_link,
+        predecessor_link,
+        Some(commit_open_link(page)),
+    );
+    detail_dialog(&data, window, cx)
+}
+
+fn commit_open_link(page: &WeakEntity<MilestonePage>) -> DetailLinkAction {
+    let page = page.clone();
+    Rc::new(move |window: &mut Window, cx: &mut App| {
+        let _ = page.update(cx, |page, cx| {
+            let hash = page
+                .bug_detail
+                .as_ref()
+                .and_then(|detail| detail.card.row.commit_hash.clone());
+            if let Some(hash) = hash {
+                page.request_commit_detail(&hash, window, cx);
+            }
+        });
+    }) as DetailLinkAction
+}
+
+fn bug_dialog_links(
+    row: &forge_project::BugRow,
+    page: &WeakEntity<MilestonePage>,
+) -> (Option<DetailLinkAction>, Option<DetailLinkAction>) {
+    let task_link = row
+        .source_task_id
+        .clone()
+        .filter(|task| !task.is_empty())
+        .map(|task| {
+            let slug = row.container_slug.clone();
+            let page = page.clone();
+            Rc::new(move |_: &mut Window, cx: &mut App| {
+                let Some(slug) = slug.clone() else {
+                    return;
+                };
+                let _ = page.update(cx, |_, cx| {
+                    cx.emit(NavEvent {
+                        target: NavTarget::SpecDetail {
+                            slug,
+                            view: SpecView::AcLink,
+                        },
+                        selection: Some(task.clone()),
+                    });
+                });
+            }) as DetailLinkAction
+        });
+    let predecessor_link = row
+        .recurrence_of
+        .clone()
+        .filter(|pred| !pred.is_empty())
+        .map(|pred| {
+            let page = page.clone();
+            Rc::new(move |_: &mut Window, cx: &mut App| {
+                let _ = page.update(cx, |page, cx| {
+                    page.swap_bug_target(&pred, cx);
+                });
+            }) as DetailLinkAction
+        });
+    (task_link, predecessor_link)
 }
 
 /// 树模型中定位当前里程碑：返回（所属 roadmap slug、节点）——页头 `M{seq}` 标识
@@ -1020,15 +1185,20 @@ fn milestone_row<'a>(
 }
 
 impl Render for MilestonePage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let page = cx.entity().downgrade();
+        if self.bug_pending_open && self.bug_detail.is_some() {
+            self.bug_pending_open = false;
+            let page = page.clone();
+            window.open_dialog(cx, move |_, window, cx| bug_dialog(&page, window, cx));
+        }
         let frame = self.hl_frame();
         let loading = self.state.data.is_none();
         let head_card = self.head_card(&page, &theme, cx);
         let rm_card = self.roadmap_ac_card(cx);
         let link_card = self.link_card(&page, &theme, &frame, cx);
-        let bug_card = self.bug_card(cx);
+        let bug_card = self.bug_card(cx, &page);
         let history = self
             .state
             .data
@@ -1133,6 +1303,11 @@ pub fn build(
             },
             failure: None,
             scroll: ScrollHandle::default(),
+            bug_cache: new_detail_cache(),
+            bug_detail: None,
+            bug_pending_open: false,
+            bug_predecessors: HashMap::new(),
+            commit_host: CommitDialogHost::default(),
         };
         page.reload(cx);
         page

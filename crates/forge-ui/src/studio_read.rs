@@ -105,6 +105,9 @@ pub struct BugTopRow {
     pub previous: Option<String>,
     pub error_type: Option<String>,
     pub status: String,
+    pub branch: Option<String>,
+    pub commit_hash: Option<String>,
+    pub created_at: String,
 }
 
 impl From<&BugRow> for BugTopRow {
@@ -117,6 +120,9 @@ impl From<&BugRow> for BugTopRow {
             previous: row.recurrence_of.clone(),
             error_type: row.error_type.clone(),
             status: row.bug_status.as_str().to_owned(),
+            branch: row.branch.clone(),
+            commit_hash: row.commit_hash.clone(),
+            created_at: row.created_at.clone(),
         }
     }
 }

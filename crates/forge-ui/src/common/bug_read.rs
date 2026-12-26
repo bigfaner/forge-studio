@@ -1,4 +1,5 @@
 //! Bug 详情读缝缓存：同 bug 点开不重拉（读面装配正本，ledger / overview / spec_detail 共用）。
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -31,6 +32,38 @@ pub fn open_bug(
     cache.begin(&key);
     cache.finish(&key, response);
     Ok(shared)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BugPredecessor {
+    pub id: String,
+    pub status: String,
+    pub branch: Option<String>,
+    pub summary: String,
+}
+
+#[must_use]
+pub fn load_predecessors(
+    reader: &SharedReader,
+    ids: impl IntoIterator<Item = String>,
+) -> HashMap<String, BugPredecessor> {
+    let unique: HashSet<String> = ids.into_iter().filter(|id| !id.trim().is_empty()).collect();
+    let mut out = HashMap::with_capacity(unique.len());
+    for id in unique {
+        if let Ok(resp) = reader.bug_detail(&BugIdInput { bug_id: id.clone() }) {
+            let row = resp.card.row;
+            out.insert(
+                id,
+                BugPredecessor {
+                    id: row.id,
+                    status: row.bug_status.as_str().to_owned(),
+                    branch: row.branch,
+                    summary: row.summary,
+                },
+            );
+        }
+    }
+    out
 }
 
 struct WallClock;

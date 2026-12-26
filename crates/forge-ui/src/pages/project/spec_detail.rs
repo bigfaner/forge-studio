@@ -29,7 +29,9 @@ use gpui_kit::{
 };
 
 use crate::Studio;
-use crate::common::bug_read::{BugDetailCache, new_detail_cache, open_bug};
+use crate::common::bug_read::{
+    BugDetailCache, BugPredecessor, load_predecessors, new_detail_cache, open_bug,
+};
 use crate::common::dialogs::{
     CommitDetailDialogState, CommitDialogHost, DetailLinkAction, DocFile, DocSequenceState,
     TransitionDialogState, TransitionEdge, TransitionEdgeVerdict, bug_dialog_data, detail_dialog,
@@ -148,6 +150,7 @@ pub struct SpecDetailPage {
     bug_detail: Option<Arc<GetBugResponse>>,
     /// 行点击成功装载后的待开标记（render 时开窗，显示 = 实际可开）。
     bug_pending_open: bool,
+    bug_predecessors: HashMap<String, BugPredecessor>,
 }
 
 impl SpecDetailPage {
@@ -186,15 +189,28 @@ impl SpecDetailPage {
         let project_key = self.project_key.clone();
         let task = cx.background_spawn(async move {
             let loaded = load_spec_detail(&reader, &slug, stderr_diag_sink());
+            let predecessors = match &loaded {
+                Ok(card) => {
+                    let missing = card
+                        .bugs
+                        .iter()
+                        .filter_map(|bug| bug.recurrence_of.as_deref())
+                        .filter(|pred| !pred.is_empty() && !card.bugs.iter().any(|b| b.id == *pred))
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>();
+                    load_predecessors(&reader, missing)
+                }
+                Err(_) => HashMap::new(),
+            };
             let spec_dir = spec_dir_root(&project_key).join(&slug);
             let (doc_rows, doc_error) = match doc_tree_rows(&spec_dir) {
                 Ok(rows) => (rows, None),
                 Err(error) => (Vec::new(), Some(error.to_string())),
             };
-            (loaded, doc_rows, doc_error)
+            (loaded, predecessors, doc_rows, doc_error)
         });
         cx.spawn(async move |_, cx| {
-            let (loaded, doc_rows, doc_error) = task.await;
+            let (loaded, predecessors, doc_rows, doc_error) = task.await;
             page.update(cx, |page, cx| {
                 let (spec, failure) = match loaded {
                     Ok(card) => (Some(card), None),
@@ -202,6 +218,7 @@ impl SpecDetailPage {
                 };
                 page.spec = spec;
                 page.load_failure = failure;
+                page.bug_predecessors = predecessors;
                 page.doc_rows = doc_rows;
                 page.doc_error = doc_error;
                 page.doc_collapsed.clear();
@@ -683,7 +700,7 @@ impl Render for SpecDetailPage {
                             }),
                     )
                     .children(card.as_ref().filter(|card| !card.bugs.is_empty()).map(|card| {
-                        bug_card(cx, &page, &card.bugs)
+                        bug_card(cx, &page, &card.bugs, &self.bug_predecessors)
                     }))
                     .children(card.as_ref().map(|card| {
                         history_card(cx, &history_entries(&card.history))
@@ -818,6 +835,7 @@ pub fn build(
             bug_cache: new_detail_cache(),
             bug_detail: None,
             bug_pending_open: false,
+            bug_predecessors: HashMap::new(),
         };
         if slug.is_some() {
             page.reload(cx);

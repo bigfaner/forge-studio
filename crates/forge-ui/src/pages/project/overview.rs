@@ -34,7 +34,9 @@ use forge_dispatch::studio_read::{AttemptRow, SpecCard, WorkerCard};
 use forge_dispatch::timeline::TimelineFilter;
 
 use crate::Studio;
-use crate::common::bug_read::{BugDetailCache, new_detail_cache, open_bug};
+use crate::common::bug_read::{
+    BugDetailCache, BugPredecessor, load_predecessors, new_detail_cache, open_bug,
+};
 use crate::common::dialogs::{
     CommitDetailDialogState, CommitDialogHost, DetailLinkAction, DocFile, DocSequenceState,
     TransitionDialogState, TransitionEdge, TransitionEdgeVerdict, bug_dialog_data, detail_dialog,
@@ -490,6 +492,7 @@ pub struct OverviewPage {
     /// 待修复 Bug 卡缓存（open 前 3 + 全量计数，经 OpenBugSource 装配缝）。
     bug_rows: Vec<BugTopRow>,
     bug_total: u64,
+    bug_predecessors: std::collections::HashMap<String, BugPredecessor>,
     bug_source: Option<Arc<dyn overview_data::OpenBugSource>>,
     bugs_failure: Option<LoadFailure>,
     /// 进行中四分段游标（默认工人）。
@@ -864,17 +867,34 @@ impl OverviewPage {
     pub fn reload_bugs(&mut self, cx: &mut Context<Self>) {
         let page = cx.entity().downgrade();
         let source = self.bug_source.clone();
+        let reader = Arc::clone(&self.reader);
         let project_key = self.project_key.clone();
-        let task = cx.background_spawn(async move { bug_source_loaded(source, &project_key) });
+        let task = cx.background_spawn(async move {
+            let loaded = bug_source_loaded(source, &project_key);
+            let predecessors = match &loaded {
+                Ok(page_data) => {
+                    let ids = page_data
+                        .rows
+                        .iter()
+                        .filter_map(|row| row.previous.clone())
+                        .collect::<Vec<_>>();
+                    load_predecessors(&reader, ids)
+                }
+                Err(_) => std::collections::HashMap::new(),
+            };
+            (loaded, predecessors)
+        });
         cx.spawn(async move |_, cx| {
-            let loaded = task.await;
+            let (loaded, predecessors) = task.await;
             page.update(cx, |page, cx| {
                 if let Some(loaded) = overview_data::settle_result(&mut page.bugs_failure, loaded) {
                     page.bug_rows = loaded.rows;
                     page.bug_total = loaded.total;
+                    page.bug_predecessors = predecessors;
                 } else {
                     page.bug_rows.clear();
                     page.bug_total = 0;
+                    page.bug_predecessors.clear();
                 }
                 page.loaded.bugs = true;
                 cx.notify();
@@ -1805,17 +1825,6 @@ fn spec_status_variant(status: SpecStatus) -> PillVariant {
     }
 }
 
-/// Bug 状态 pill 词色（open 红、unresolved 琥珀、fixed 绿、closed 灰）。
-#[must_use]
-fn bug_status_variant(status: &str) -> PillVariant {
-    match status {
-        "open" => PillVariant::Red,
-        "unresolved" => PillVariant::Amber,
-        "fixed" => PillVariant::Green,
-        _ => PillVariant::Gray,
-    }
-}
-
 fn mono_text(cx: &App, text: impl Into<SharedString>) -> AnyElement {
     div()
         .font_family(cx.theme().mono_font_family.clone())
@@ -2209,52 +2218,132 @@ fn bug_card(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) -> 
             .bug_rows
             .iter()
             .enumerate()
-            .map(|(ix, bug)| bug_row(cx, page, bug, ix + 1 == state.bug_rows.len()))
+            .map(|(ix, bug)| bug_row(cx, page, state, ix, bug, ix + 1 == state.bug_rows.len()))
             .collect()
     };
     card(cx, "ov-bug-card", head.into_any_element(), false, rows)
 }
 
-fn bug_row(cx: &App, page: &WeakEntity<OverviewPage>, bug: &BugTopRow, last: bool) -> AnyElement {
-    let mut trailing = h_flex().flex_shrink_0().items_center().gap(px(6.));
-    if let Some(error_type) = bug.error_type.as_deref().filter(|ty| !ty.is_empty()) {
-        trailing = trailing.child(div().id("ov-bug-error-type").test_support().child(pill(
-            cx,
-            PillVariant::Accent,
-            error_type,
-        )));
+fn bug_predecessor_view<'a>(
+    state: &'a OverviewPage,
+    previous: Option<&'a str>,
+) -> Option<widgets::BugPredecessorView<'a>> {
+    let pred_id = previous.filter(|id| !id.is_empty())?;
+    if let Some(known) = state.bug_predecessors.get(pred_id) {
+        Some(widgets::BugPredecessorView {
+            id: pred_id,
+            status: Some(known.status.as_str()),
+            branch: known.branch.as_deref(),
+            summary: Some(known.summary.as_str()),
+        })
+    } else if let Some(known) = state.bug_rows.iter().find(|row| row.id == pred_id) {
+        Some(widgets::BugPredecessorView {
+            id: pred_id,
+            status: Some(known.status.as_str()),
+            branch: known.branch.as_deref(),
+            summary: Some(known.summary.as_str()),
+        })
+    } else {
+        Some(widgets::BugPredecessorView {
+            id: pred_id,
+            status: None,
+            branch: None,
+            summary: None,
+        })
     }
-    let bug_status = crate::common::labels::bug_status_label(&bug.status);
-    trailing = trailing.child(
-        div()
-            .id(SharedString::from(format!("ov-bug-status-{}", bug.id)))
-            .test_support()
-            .test_text(SharedString::from(bug_status))
-            .child(pill(cx, bug_status_variant(&bug.status), bug_status)),
-    );
-    let event = OverviewEvent::OpenBug {
-        bug_id: bug.id.clone(),
+}
+
+fn bug_row(
+    cx: &App,
+    page: &WeakEntity<OverviewPage>,
+    state: &OverviewPage,
+    ix: usize,
+    bug: &BugTopRow,
+    last: bool,
+) -> AnyElement {
+    let predecessor = bug_predecessor_view(state, bug.previous.as_deref());
+
+    let bug_id_click = bug.id.clone();
+    let page_click = page.clone();
+    let on_click = Box::new(move |window: &mut Window, cx: &mut App| {
+        page_click
+            .update(cx, |page, cx| {
+                page.handle_event(
+                    &OverviewEvent::OpenBug {
+                        bug_id: bug_id_click.clone(),
+                    },
+                    window,
+                    cx,
+                );
+            })
+            .ok();
+    });
+
+    let on_predecessor_click = bug
+        .previous
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .map(|pred_id| {
+            let pred_id = pred_id.to_owned();
+            let page_pred = page.clone();
+            Box::new(move |window: &mut Window, cx: &mut App| {
+                page_pred
+                    .update(cx, |page, cx| {
+                        page.handle_event(
+                            &OverviewEvent::OpenBug {
+                                bug_id: pred_id.clone(),
+                            },
+                            window,
+                            cx,
+                        );
+                    })
+                    .ok();
+            }) as Box<dyn Fn(&mut Window, &mut App) + 'static>
+        });
+
+    let on_commit_click = bug
+        .commit_hash
+        .as_deref()
+        .filter(|h| !h.is_empty())
+        .map(|hash| {
+            let hash = hash.to_owned();
+            let page_commit = page.clone();
+            Box::new(move |window: &mut Window, cx: &mut App| {
+                page_commit
+                    .update(cx, |page, cx| {
+                        page.request_commit_detail(&hash, window, cx);
+                    })
+                    .ok();
+            }) as Box<dyn Fn(&mut Window, &mut App) + 'static>
+        });
+
+    let error_type_id = if ix == 0 {
+        SharedString::from("ov-bug-error-type")
+    } else {
+        SharedString::from(format!("ov-bug-error-type-{ix}"))
     };
-    dense_row(
+
+    widgets::bug_row(
         cx,
-        format!("ov-bug-row-{}", bug.id),
-        [strong_text(bug.summary.clone())],
-        meta_parts(
-            cx,
-            [
-                format!("Bug {}", crate::common::labels::short_id(&bug.id)),
-                bug.source_task_id.clone().unwrap_or_default(),
-                crate::common::labels::actor_label(Some(&bug.reporter)),
-                bug.previous.clone().map_or_else(String::new, |previous| {
-                    format!("前序 {}", crate::common::labels::short_id(&previous))
-                }),
-            ],
-        ),
-        trailing.into_any_element(),
-        Some(&event),
-        false,
-        page,
-        last,
+        widgets::BugRowView {
+            row_id: SharedString::from(format!("ov-bug-row-{}", bug.id)),
+            id: &bug.id,
+            summary: &bug.summary,
+            status: &bug.status,
+            error_type: bug.error_type.as_deref(),
+            error_type_id: Some(error_type_id),
+            status_id: Some(SharedString::from(format!("ov-bug-status-{}", bug.id))),
+            branch: bug.branch.as_deref(),
+            commit_hash: bug.commit_hash.as_deref(),
+            commit_pill_id: SharedString::from(format!("ov-bug-commit-{}", bug.id)),
+            created_at: &bug.created_at,
+            reporter: &bug.reporter,
+            predecessor,
+            last,
+            on_click: Some(on_click),
+            on_predecessor_click,
+            on_commit_click,
+        },
     )
 }
 
@@ -2632,6 +2721,7 @@ pub fn build(_: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> Entit
             specs_failure: None,
             bug_rows: Vec::new(),
             bug_total: 0,
+            bug_predecessors: std::collections::HashMap::new(),
             bug_source: Some(bug_source),
             bugs_failure: None,
             active_tab: ActiveTab::default(),
@@ -2960,6 +3050,7 @@ mod tests {
             specs_failure: None,
             bug_rows: Vec::new(),
             bug_total: 0,
+            bug_predecessors: std::collections::HashMap::new(),
             bug_source: None,
             bugs_failure: None,
             active_tab: ActiveTab::default(),
