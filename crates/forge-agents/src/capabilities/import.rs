@@ -200,6 +200,15 @@ pub fn adopt_external_skill(
     if sync_install {
         let env = scope_asset_env(scope, scope_root);
         super::install_custom_skill(forge_home, agent, &env, target_name, &mut |_, _| {})?;
+    } else if target_name == source_name {
+        super::record_rendered(
+            forge_home,
+            CapabilityKind::Skill,
+            target_name,
+            agent,
+            scope,
+            scope_root,
+        )?;
     }
 
     Ok(ImportOutcome {
@@ -274,6 +283,15 @@ pub fn adopt_external_expert(
             scope,
             &super::project_digest_key(scope_root),
             &crate::file_digest(rendered.as_bytes()),
+        )?;
+    } else if target_name == source_name {
+        super::record_rendered(
+            forge_home,
+            CapabilityKind::Expert,
+            target_name,
+            agent,
+            scope,
+            scope_root,
         )?;
     }
 
@@ -2902,8 +2920,20 @@ mod tests {
         .expect("canonical SKILL.md");
         assert!(canonical_md.contains("name: ext-skill\n"));
 
-        let on_disk_md = fs::read_to_string(skill_dir.join("SKILL.md")).expect("original SKILL.md");
-        assert_eq!(on_disk_md, original_md);
+        let on_disk_bytes = fs::read(skill_dir.join("SKILL.md")).expect("original SKILL.md");
+        assert_eq!(on_disk_bytes, original_md.as_bytes());
+
+        let report = crate::capabilities::status(
+            forge_home.path(),
+            CapabilityKind::Skill,
+            "ext-skill",
+            Agent::Codex,
+            Scope::Project,
+            project_root.path(),
+            true,
+        );
+        assert_ne!(report.status, crate::EntryStatus::Unknown);
+        assert_eq!(report.status, crate::EntryStatus::Foreign);
     }
 
     #[test]
@@ -3057,13 +3087,24 @@ mod tests {
             false,
         )
         .expect("仅纳管应成功");
-        assert_eq!(fs::read_to_string(&claude_file).expect("read"), raw);
+        assert_eq!(fs::read(&claude_file).expect("read"), raw.as_bytes());
         assert!(
             forge_home
                 .path()
                 .join("capabilities/experts/ext-md.md")
                 .is_file()
         );
+        let report = crate::capabilities::status(
+            forge_home.path(),
+            CapabilityKind::Expert,
+            "ext-md",
+            Agent::ClaudeCode,
+            Scope::User,
+            user_home.path(),
+            true,
+        );
+        assert_ne!(report.status, crate::EntryStatus::Unknown);
+        assert_eq!(report.status, crate::EntryStatus::Foreign);
 
         let corrupt_home = tempdir().expect("corrupt_home");
         let codex_agents =
