@@ -40,8 +40,7 @@ pub use header::{AgentSelectState, agent_select, page_header, search_input, view
 pub use history::{HistoryEntry, HistoryLine, HistoryPill, HistoryVerdict, history_card};
 pub use import_dialog::{
     ImportConfirm, ImportDialogOptions, ImportDialogState, ImportPage, ImportPreviewView,
-    ImportSpec, PreviewAdapter, name_is_legal, name_warning_text, open_import_dialog,
-    path_prompt_options,
+    ImportSpec, PreviewAdapter, name_warning_text, open_import_dialog, path_prompt_options,
 };
 pub use kpi::{KpiCell, KpiClick, KpiTone, kpi_strip, kpi_strip_skeleton, kpi_tone_color};
 pub use note::{

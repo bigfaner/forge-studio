@@ -107,11 +107,6 @@ pub fn path_prompt_options(page: ImportPage, directory_mode: bool) -> PathPrompt
 }
 
 #[must_use]
-pub fn name_is_legal(name: &str) -> bool {
-    forge_agents::validate_name(name).is_ok()
-}
-
-#[must_use]
 pub fn name_warning_text(name: &str) -> String {
     format!(
         "名称 `{name}` 不在合法字符集内（小写字母、数字、连字符），无法直接导入；请修改为合法名称。"
@@ -761,14 +756,7 @@ mod tests {
     }
 
     #[test]
-    fn name_legality_follows_spec_charset() {
-        assert!(name_is_legal("my-skill"));
-        assert!(name_is_legal("skill2"));
-        assert!(!name_is_legal(""));
-        assert!(!name_is_legal("My_Skill"));
-        assert!(!name_is_legal("技能"));
-        assert!(!name_is_legal("a b"));
-
+    fn warning_texts_include_name_and_reason() {
         let warning = name_warning_text("My_Skill");
         assert!(warning.contains("My_Skill"));
         assert!(warning.contains("无法直接导入"));
