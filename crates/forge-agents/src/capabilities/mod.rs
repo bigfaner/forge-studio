@@ -584,7 +584,23 @@ pub fn rendered_digest(
 }
 
 pub(crate) fn project_digest_key(root: &Path) -> String {
-    root.to_string_lossy().replace('\\', "/").to_lowercase()
+    let normalized = root.to_string_lossy().replace('\\', "/").to_lowercase();
+    let trimmed = normalized.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return if normalized.is_empty() {
+            normalized
+        } else {
+            "/".to_owned()
+        };
+    }
+    let is_windows_drive = trimmed.len() == 2
+        && trimmed.as_bytes()[0].is_ascii_alphabetic()
+        && trimmed.as_bytes()[1] == b':';
+    if is_windows_drive && trimmed.len() < normalized.len() {
+        format!("{trimmed}/")
+    } else {
+        trimmed.to_owned()
+    }
 }
 
 fn record_agent_digest(
@@ -1130,5 +1146,91 @@ mod tests {
     fn frontmatter_field_ignores_non_frontmatter_lines() {
         let text = "没有 frontmatter 的正文";
         assert_eq!(frontmatter_field(text, "name"), None);
+    }
+
+    #[test]
+    fn project_digest_key_normalizes_trailing_slashes_and_separators() {
+        assert_eq!(
+            project_digest_key(Path::new("/Users/Foo/Proj")),
+            "/users/foo/proj"
+        );
+        assert_eq!(
+            project_digest_key(Path::new("/Users/Foo/Proj/")),
+            "/users/foo/proj"
+        );
+        assert_eq!(
+            project_digest_key(Path::new("/Users/Foo/Proj///")),
+            "/users/foo/proj"
+        );
+        assert_eq!(
+            project_digest_key(Path::new(r"C:\Work\Proj")),
+            "c:/work/proj"
+        );
+        assert_eq!(
+            project_digest_key(Path::new(r"C:\Work\Proj\")),
+            "c:/work/proj"
+        );
+        assert_eq!(
+            project_digest_key(Path::new(r"C:\Work\Proj/")),
+            "c:/work/proj"
+        );
+        assert_eq!(project_digest_key(Path::new("/")), "/");
+        assert_eq!(project_digest_key(Path::new("///")), "/");
+        assert_eq!(project_digest_key(Path::new(r"C:\")), "c:/");
+        assert_eq!(project_digest_key(Path::new("C:///")), "c:/");
+        assert_eq!(project_digest_key(Path::new("C:")), "c:");
+        assert_eq!(project_digest_key(Path::new("")), "");
+    }
+
+    #[test]
+    fn project_digest_read_write_and_clear_match_across_trailing_slash() {
+        let home = tempdir().expect("临时目录应可创建");
+        let with_slash = Path::new("/tmp/Forge-Proj/");
+        let without_slash = Path::new("/tmp/Forge-Proj");
+
+        record_agent_digest(
+            home.path(),
+            CapabilityKind::Skill,
+            "my-skill",
+            Agent::Codex,
+            Scope::Project,
+            &project_digest_key(with_slash),
+            "sha256:abc",
+        )
+        .expect("写入摘要应成功");
+
+        assert_eq!(
+            recorded_digest(
+                home.path(),
+                CapabilityKind::Skill,
+                "my-skill",
+                Agent::Codex,
+                Scope::Project,
+                without_slash,
+            ),
+            Some("sha256:abc".to_owned())
+        );
+
+        clear_agent_digest(
+            home.path(),
+            CapabilityKind::Skill,
+            "my-skill",
+            Agent::Codex,
+            Scope::Project,
+            &project_digest_key(without_slash),
+        )
+        .expect("清理摘要应成功");
+
+        assert_eq!(
+            recorded_digest(
+                home.path(),
+                CapabilityKind::Skill,
+                "my-skill",
+                Agent::Codex,
+                Scope::Project,
+                with_slash,
+            ),
+            None
+        );
     }
 }
