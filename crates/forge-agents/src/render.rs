@@ -215,6 +215,13 @@ pub fn render_expert(definition: &AgentDefinition, canonical: &str) -> Result<St
         ExpertFormat::Markdown(rules) => {
             let mut out = render_frontmatter_fields(definition, rules, &fields)?;
             out.push_str(body);
+            if !body.trim_end().ends_with(MARKER) {
+                if !out.ends_with('\n') {
+                    out.push('\n');
+                }
+                out.push_str(MARKER);
+                out.push('\n');
+            }
             Ok(out)
         }
         ExpertFormat::Toml(rules) => Ok(render_toml_expert(&fields, body, rules)),
@@ -602,6 +609,27 @@ mod tests {
     #[test]
     fn agy_keeps_trailing_marker() {
         assert!(agy_rendered(&canonical("read")).ends_with("<!-- forge-studio:expert -->\n"));
+    }
+
+    #[test]
+    fn markdown_appends_marker_when_canonical_lacks_it() {
+        let canonical = "---\nname: architect\ndescription: 架构专家。\n---\n正文。\n";
+        let rendered = agy_rendered(canonical);
+        assert!(rendered.ends_with("正文。\n<!-- forge-studio:expert -->\n"));
+        assert_eq!(rendered.matches(MARKER).count(), 1);
+    }
+
+    #[test]
+    fn markdown_appends_marker_when_body_lacks_trailing_newline() {
+        let canonical = "---\nname: architect\ndescription: 架构专家。\n---\n正文。";
+        let rendered = agy_rendered(canonical);
+        assert!(rendered.ends_with("正文。\n<!-- forge-studio:expert -->\n"));
+    }
+
+    #[test]
+    fn markdown_does_not_duplicate_existing_marker() {
+        let rendered = agy_rendered(&canonical("read"));
+        assert_eq!(rendered.matches(MARKER).count(), 1);
     }
 
     #[test]
