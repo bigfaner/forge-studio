@@ -1,0 +1,43 @@
+id: forge-ui-common-no-pages-dep
+valid:
+  - |
+    use crate::common::labels::StatusLabel;
+  - |
+    use crate::theme::Theme;
+  - |
+    fn ok() { let _ = crate::common::status::spec_variant("draft"); }
+invalid:
+  - |
+    use crate::pages::ViewScope;
+  - |
+    use crate::pages::project::overview::OverviewPage;
+  - |
+    pub(crate) use crate::pages::{NavEvent, NavTarget};
+  - |
+    fn bad() -> crate::pages::ViewScope {
+        crate::pages::ViewScope::Effective
+    }
+---
+id: forge-ui-common-no-catalog-or-studio-read
+valid:
+  - |
+    use crate::common::labels::StatusLabel;
+  - |
+    use crate::theme::Theme;
+  - |
+    fn ok() { let _ = crate::common::labels::short_id("1234567890"); }
+invalid:
+  - |
+    use crate::catalog;
+  - |
+    use crate::catalog::{Entry, Origin};
+  - |
+    use crate::studio_read::SharedReader;
+  - |
+    fn bad() {
+        let _ = crate::catalog::agent_display_names();
+    }
+  - |
+    fn bad() {
+        crate::studio_read::report_degraded();
+    }

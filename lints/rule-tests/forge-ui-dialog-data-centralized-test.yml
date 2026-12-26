@@ -1,0 +1,41 @@
+id: forge-ui-dialog-data-centralized
+valid:
+  - |
+    pub struct DetailDialogData {
+        pub title: String,
+    }
+  - |
+    pub struct TransitionDialogData {
+        pub title: String,
+    }
+  - |
+    fn build(data: DetailDialogData) -> DetailDialogData {
+        data
+    }
+  - |
+    impl std::fmt::Debug for TransitionDialogData {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("TransitionDialogData")
+        }
+    }
+  - |
+    fn other() -> OtherDialogData {
+        OtherDialogData { title: String::new() }
+    }
+invalid:
+  - |
+    fn bad() -> DetailDialogData {
+        DetailDialogData { title: String::new() }
+    }
+  - |
+    fn bad() -> TransitionDialogData {
+        TransitionDialogData { title: String::new() }
+    }
+  - |
+    fn bad() -> crate::common::dialogs::DetailDialogData {
+        crate::common::dialogs::DetailDialogData { title: String::new() }
+    }
+  - |
+    fn bad() -> common::dialogs::TransitionDialogData {
+        common::dialogs::TransitionDialogData { title: String::new() }
+    }

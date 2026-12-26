@@ -1,0 +1,18 @@
+id: forge-ui-dialog-data-centralized
+language: Rust
+severity: error
+files:
+  - "crates/forge-ui/src/**/*.rs"
+ignores:
+  - "crates/forge-ui/src/pages/project/dialog_data/**"
+  - "crates/forge-ui/src/common/dialogs.rs"
+message: "DetailDialogData 与 TransitionDialogData 构造只允许出现在 pages/project/dialog_data/ 与 common/dialogs.rs"
+note: |
+  修复：将 DetailDialogData { ... } 与 TransitionDialogData { ... } 字面量装配收敛至
+  crates/forge-ui/src/pages/project/dialog_data/ 的工厂函数；页面侧只调用工厂函数传参。
+  公共测试/默认构造留在 crates/forge-ui/src/common/dialogs.rs。
+rule:
+  kind: struct_expression
+  has:
+    field: name
+    regex: '(^|::)\s*(DetailDialogData|TransitionDialogData)$'

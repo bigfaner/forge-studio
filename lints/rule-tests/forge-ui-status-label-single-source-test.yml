@@ -1,0 +1,72 @@
+id: forge-ui-status-label-single-source
+valid:
+  - |
+    const STATUS_LABELS: [&str; 4] = ["待修复", "已修复", "无法复现", "已关闭"];
+  - |
+    const STATUS_SEG_LABELS: [&str; 5] = ["全部", "待修复", "已修复", "无法复现", "已关闭"];
+  - |
+    const SWIM_LANE_TITLES: [&str; 4] = ["待开始", "进行中", "阻塞", "已完成"];
+  - |
+    fn ok() -> &'static str { "其他文案" }
+  - |
+    #[cfg(test)]
+    mod tests {
+        fn ok() { assert_eq!("待办", "待办"); }
+    }
+invalid:
+  - |
+    fn bad() -> &'static str { "待办" }
+  - |
+    fn bad() -> &'static str { "已完成" }
+  - |
+    fn bad() -> &'static str { "被手改" }
+  - |
+    fn bad() -> &'static str { "已达成" }
+  - |
+    const OTHER_TITLE: &str = "进行中";
+---
+id: forge-ui-status-fallback-unknown
+valid:
+  - |
+    pub fn ac_status_label(status: &str) -> (&'static str, i32) {
+        match status {
+            "met" => ("已达成", 1),
+            _ => (UNKNOWN_STATUS, 0),
+        }
+    }
+  - |
+    pub fn foo_status_label(status: &str) -> &'static str {
+        match status {
+            "open" => "待修复",
+            _ => "未知状态",
+        }
+    }
+  - |
+    fn other_helper(x: &str) -> &str {
+        match x {
+            "a" => "b",
+            _ => x,
+        }
+    }
+invalid:
+  - |
+    pub fn bug_status_label(status: &str) -> &'static str {
+        match status {
+            "open" => "待修复",
+            _ => status,
+        }
+    }
+  - |
+    pub fn run_status_label(status: &str) -> (&'static str, i32) {
+        match status {
+            "running" => ("运行中", 1),
+            _ => ("其他", 0),
+        }
+    }
+  - |
+    pub fn settle_result_label(result: &str) -> &'static str {
+        match result {
+            "success" => "已结算",
+            _ => "未知",
+        }
+    }

@@ -1,0 +1,44 @@
+id: forge-ui-common-no-pages-dep
+language: Rust
+severity: error
+files:
+  - "crates/forge-ui/src/catalog.rs"
+  - "crates/forge-ui/src/common/**/*.rs"
+ignores:
+  - "crates/forge-ui/src/catalog.rs"
+  - "crates/forge-ui/src/common/widgets/scope.rs"
+message: "catalog.rs 与 common/ 禁止引用 crate::pages"
+note: |
+  修复：共享类型下沉到 common/ 或独立数据模块，避免共享层反向依赖页面层。
+  存量豁免（ViewScope 耦合，待 Wave 4 退役 ViewScope 后清零闭环 89a586b8）：
+  crates/forge-ui/src/catalog.rs、crates/forge-ui/src/common/widgets/scope.rs。
+rule:
+  all:
+    - any:
+        - kind: scoped_identifier
+        - kind: use_declaration
+    - regex: '(?:^|[\s{])crate\s*::\s*pages\b'
+---
+id: forge-ui-common-no-catalog-or-studio-read
+language: Rust
+severity: error
+files:
+  - "crates/forge-ui/src/common/**/*.rs"
+ignores:
+  - "crates/forge-ui/src/common/bug_read.rs"
+  - "crates/forge-ui/src/common/widgets/header.rs"
+  - "crates/forge-ui/src/common/widgets/detail.rs"
+  - "crates/forge-ui/src/common/widgets/task_detail.rs"
+  - "crates/forge-ui/src/common/widgets/task_detail_data.rs"
+message: "common/ 禁止引用 crate::catalog 与 crate::studio_read"
+note: |
+  修复：将目录扫描与读面依赖注入留在页面或装配层，common/ 只消费纯展示数据与自身类型。
+  存量豁免（待 Wave 2b forge-ui-layering-read-paths 清零）：
+  common/bug_read.rs、common/widgets/header.rs、common/widgets/detail.rs、
+  common/widgets/task_detail.rs、common/widgets/task_detail_data.rs。
+rule:
+  all:
+    - any:
+        - kind: scoped_identifier
+        - kind: use_declaration
+    - regex: '(?:^|[\s{])crate\s*::\s*(catalog|studio_read)\b'

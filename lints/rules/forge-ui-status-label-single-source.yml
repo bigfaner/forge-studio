@@ -1,0 +1,70 @@
+id: forge-ui-status-label-single-source
+language: Rust
+severity: error
+files:
+  - "crates/forge-ui/src/**/*.rs"
+ignores:
+  - "crates/forge-ui/src/common/labels.rs"
+  - "crates/forge-ui/src/**/tests.rs"
+message: "labels.rs 外禁止出现状态词中文字面量（白名单仅限筛段常量）"
+note: |
+  修复：状态显示词统一经 crate::common::labels 获取（StatusLabel / *_status_label /
+  *_status_pill / bug_status_label），不在页面或组件中重复写状态中文字面量。
+  筛段常量（名称含 STATUS / SEG / LANE 的 const 项）在白名单内放行。
+rule:
+  all:
+    - kind: string_literal
+    - regex: '^"(草稿|待评审|已批准|实现中|待验收|已完成|已废弃|待办|进行中|阻塞|挂起|已中断|已跳过|已拒绝|待开始|已达成|未达成|未承接|待修复|已修复|无法复现|已关闭|被手改|运行中|待派发|已结算|受阻)"$'
+  not:
+    any:
+      - inside:
+          stopBy: end
+          kind: const_item
+          has:
+            field: name
+            kind: identifier
+            regex: "(STATUS|SEG|LANE)"
+      - inside:
+          stopBy: end
+          kind: mod_item
+          follows:
+            stopBy: neighbor
+            regex: '^\s*#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*$'
+---
+id: forge-ui-status-fallback-unknown
+language: Rust
+severity: error
+files:
+  - "crates/forge-ui/src/**/*.rs"
+ignores:
+  - "crates/forge-ui/src/**/tests.rs"
+message: "状态映射函数的 _ => 兜底必须返回「未知状态」（UNKNOWN_STATUS 或 \"未知状态\"）"
+note: |
+  修复：在 *_status_label / *_status_pill / *_result_label 等状态映射函数中，
+  match 的通配臂（_ =>）必须落到 UNKNOWN_STATUS 或 "未知状态"，不得回显原值或返回其他文案。
+rule:
+  all:
+    - kind: match_arm
+    - has:
+        field: pattern
+        kind: match_pattern
+        regex: '^_$'
+    - inside:
+        stopBy: end
+        kind: function_item
+        has:
+          field: name
+          kind: identifier
+          regex: '(_status_label|_status_pill|_result_label)$'
+  not:
+    any:
+      - has:
+          field: value
+          stopBy: end
+          regex: '(UNKNOWN_STATUS|"未知状态")'
+      - inside:
+          stopBy: end
+          kind: mod_item
+          follows:
+            stopBy: neighbor
+            regex: '^\s*#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*$'
