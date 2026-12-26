@@ -1921,20 +1921,7 @@ pub(crate) struct NonrootWorkspace {
 /// 共享 '' 项目行 forge_dir 锚到指定目录（行缺席先预置）。
 fn anchor_project_forge_dir(forge_root: &Path, forge_dir: &Path) {
     crate::project_seed::seed_project_row(forge_root, "p-shared-root", "", "共享走查项目");
-    let conn = match forge_compose::open_forge_db(forge_root, &FixClock) {
-        Ok(conn) => conn,
-        Err(error) => panic!("锚定开库失败：{error}"),
-    };
-    let outcome = match conn.lock() {
-        Ok(guard) => guard.execute(
-            "UPDATE project_projects SET forge_dir = ?1 WHERE project_key = ''",
-            [forge_dir.to_string_lossy().as_ref()],
-        ),
-        Err(error) => panic!("锚定连接锁中毒：{error}"),
-    };
-    if let Err(error) = outcome {
-        panic!("锚定项目行 forge_dir 失败：{error}");
-    }
+    crate::project_seed::set_project_forge_dir(forge_root, "", forge_dir);
 }
 
 /// 还原共享 '' 项目行 forge_dir 到默认锚（非根夹具场景结束时调用，

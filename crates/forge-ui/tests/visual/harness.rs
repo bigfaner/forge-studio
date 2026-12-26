@@ -553,7 +553,7 @@ fn visible_element_bounds(window: &Window) -> ElementBounds {
     elements
 }
 
-fn bounds_document(window: &Window) -> serde_json::Value {
+fn bounds_document(window: &Window, settled: bool) -> serde_json::Value {
     let viewport = window.viewport_size();
     let elements: serde_json::Map<String, serde_json::Value> = visible_element_bounds(window)
         .into_iter()
@@ -567,6 +567,7 @@ fn bounds_document(window: &Window) -> serde_json::Value {
         .collect();
     serde_json::json!({
         "viewport": [viewport.width.as_f32(), viewport.height.as_f32()],
+        "settled": settled,
         "elements": elements,
     })
 }
@@ -770,15 +771,32 @@ impl RenderSettleTracker {
 /// 这类常驻像素动画等不到静止，过限即落图；bounds 不收敛仍按既有 Settle 口径判 FAIL。
 const RENDER_SETTLE_PIXEL_MAX: std::time::Duration = std::time::Duration::from_millis(400);
 
+fn strictly_settled(bounds_settled: bool, unstable: &[String], pixels_stable: bool) -> bool {
+    bounds_settled && unstable.is_empty() && pixels_stable
+}
+
+const SETTLE_POLL_MIN: std::time::Duration = std::time::Duration::from_millis(10);
+const SETTLE_POLL_MAX: std::time::Duration = std::time::Duration::from_millis(40);
+
+fn adaptive_settle_poll(poll_index: usize, remaining: std::time::Duration) -> std::time::Duration {
+    let shift = u32::try_from(poll_index.min(2)).unwrap_or(2);
+    let candidate = SETTLE_POLL_MIN
+        .saturating_mul(1u32 << shift)
+        .min(SETTLE_POLL_MAX);
+    candidate.min(remaining)
+}
+
 async fn settle_render(
     handle: gpui_kit::AnyWindowHandle,
     name: &str,
     cx: &mut AsyncApp,
-) -> StepResult<()> {
-    let deadline = std::time::Instant::now() + SETTLE_TIMEOUT;
+) -> StepResult<bool> {
+    let timeout = settle_timeout();
+    let deadline = std::time::Instant::now() + timeout;
     let mut tracker = RenderSettleTracker::default();
     let mut pixels = PixelStability::default();
     let mut pixel_deadline = None;
+    let mut poll_index = 0usize;
     loop {
         let (bounds_settled, pixels_stable, unstable) = handle
             .update(cx, |_, window, cx| {
@@ -793,20 +811,26 @@ async fn settle_render(
                 (bounds_settled, pixels_stable, unstable)
             })
             .map_err(|e| window_lost(&format!("截图 {name} 渲染收敛"), e))?;
-        let exempt_only = bounds_settled && !unstable.is_empty();
+        let now = std::time::Instant::now();
+        let settled = strictly_settled(bounds_settled, &unstable, pixels_stable);
+        if settled {
+            return Ok(true);
+        }
         if bounds_settled {
-            let limit = *pixel_deadline
-                .get_or_insert_with(|| std::time::Instant::now() + RENDER_SETTLE_PIXEL_MAX);
-            if exempt_only || pixels_stable || std::time::Instant::now() >= limit {
-                return Ok(());
+            let exempt_only = !unstable.is_empty();
+            let limit = *pixel_deadline.get_or_insert_with(|| now + RENDER_SETTLE_PIXEL_MAX);
+            if exempt_only || now >= limit {
+                return Ok(false);
             }
         }
-        if std::time::Instant::now() >= deadline {
+        if now >= deadline {
             return Err(format!(
-                "截图 {name} 渲染收敛等待超过 {SETTLE_TIMEOUT:?} 仍未收敛：不稳定元素 {unstable:?}"
+                "截图 {name} 渲染收敛等待超过 {timeout:?} 仍未收敛：不稳定元素 {unstable:?}"
             ));
         }
-        cx.background_executor().timer(SETTLE_POLL).await;
+        let sleep_for = adaptive_settle_poll(poll_index, deadline.saturating_duration_since(now));
+        poll_index = poll_index.saturating_add(1);
+        cx.background_executor().timer(sleep_for).await;
     }
 }
 
@@ -841,6 +865,17 @@ pub(crate) fn snapshot(
     scenario: &str,
     name: &str,
 ) -> PathBuf {
+    snapshot_with_settled(window, cx, out, scenario, name, false)
+}
+
+fn snapshot_with_settled(
+    window: &mut Window,
+    cx: &mut App,
+    out: &Path,
+    scenario: &str,
+    name: &str,
+    settled: bool,
+) -> PathBuf {
     frame(window, cx);
     let image = window
         .render_to_image()
@@ -853,7 +888,7 @@ pub(crate) fn snapshot(
     let path = dir.join(format!("{name}.png"));
     image.save(&path).expect("写入走查截图");
     let bounds_path = dir.join(format!("{name}.bounds.json"));
-    let doc = bounds_document(window);
+    let doc = bounds_document(window, settled);
     std::fs::write(&bounds_path, doc.to_string()).expect("写入 bounds 旁表");
     for violation in overlay_bounds_violations(scenario, name, &doc) {
         record_failure(violation);
@@ -1056,11 +1091,13 @@ const SETTLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// 场景级放宽收敛等待：原生系统对话框取证（ignored 场景）由外部驱动器注入路径，
 /// 端到端时延超默认 2s；FORGE_VISUAL_SETTLE_SECS 点名放宽，仅取证轮设置。
-fn settle_timeout() -> std::time::Duration {
-    std::env::var("FORGE_VISUAL_SETTLE_SECS")
-        .ok()
-        .and_then(|secs| secs.parse().ok())
+fn parse_settle_timeout(raw: Option<&str>) -> std::time::Duration {
+    raw.and_then(|secs| secs.parse().ok())
         .map_or(SETTLE_TIMEOUT, std::time::Duration::from_secs)
+}
+
+fn settle_timeout() -> std::time::Duration {
+    parse_settle_timeout(std::env::var("FORGE_VISUAL_SETTLE_SECS").ok().as_deref())
 }
 const SETTLE_POLL: std::time::Duration = std::time::Duration::from_millis(20);
 
@@ -1132,6 +1169,7 @@ pub(crate) async fn run(scenario: &Scenario, out: &Path, cx: &mut AsyncApp) -> S
         .update(cx, |_, window, cx| frame(window, cx))
         .map_err(|e| window_lost("首帧绘制", e))?;
     let outcome = run_steps(scenario, &handle, &studio, out, cx).await;
+    drain_bg_tasks().await;
     let _ = handle.update(cx, |_, window, _| window.remove_window());
     let mut failures = take_recorded_failures();
     if let Err(message) = outcome {
@@ -1158,13 +1196,13 @@ async fn run_steps(
             Step::Settle { describe, until } => settle(*handle, studio, describe, until, cx).await,
             Step::SampleUntil { describe, until } => sample(*handle, describe, until, cx).await,
             Step::Snapshot(name) => {
-                settle_render(*handle, name, cx)
+                let settled = settle_render(*handle, name, cx)
                     .await
                     .map_err(|message| format!("{what}：{message}"))?;
                 handle
                     .update(cx, |_, window, cx| {
                         caught(&what, || {
-                            apply_step(step, studio, out, scenario.name, window, cx);
+                            snapshot_with_settled(window, cx, out, scenario.name, name, settled);
                         })
                     })
                     .map_err(|e| window_lost(&what, e))
@@ -1387,6 +1425,27 @@ thread_local! {
     /// 本场景的探针失败槽。探针可能跑在场景自起的后台任务里，panic 会穿过窗口过程
     /// （不可展开栈）让整套 abort，所以只记失败，由 `run` 在场景末尾取出判红。
     static RECORDED_FAILURES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    static BG_TASKS: std::cell::RefCell<Vec<gpui_kit::Task<()>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[expect(
+    dead_code,
+    reason = "供场景自起后台任务登记并由 harness::run 收尾等待退出"
+)]
+pub(crate) fn track_bg_task(task: gpui_kit::Task<()>) {
+    BG_TASKS.with(|slot| slot.borrow_mut().push(task));
+}
+
+async fn drain_bg_tasks() {
+    loop {
+        let pending = BG_TASKS.with(|slot| std::mem::take(&mut *slot.borrow_mut()));
+        if pending.is_empty() {
+            return;
+        }
+        for task in pending {
+            task.await;
+        }
+    }
 }
 
 pub(crate) fn record_failure(message: String) {
@@ -1555,7 +1614,10 @@ fn overlay_bounds_violations_flags_out_of_viewport_and_passes_inside() {
             "normal-scrolled-row": [[0.0, 900.0, 200.0, 32.0]],
         },
     });
-    assert_eq!(overlay_bounds_violations("s", "ok", &ok_doc), Vec::<String>::new());
+    assert_eq!(
+        overlay_bounds_violations("s", "ok", &ok_doc),
+        Vec::<String>::new()
+    );
 
     let bad_doc = serde_json::json!({
         "viewport": [1280.0, 720.0],
@@ -1766,4 +1828,47 @@ fn render_settle_ignores_removed_elements() {
     );
     let (converged, _) = tracker.observe(&ElementBounds::default());
     assert!(converged, "退场完成后应收敛");
+}
+
+#[test]
+fn strictly_settled_requires_bounds_and_pixels_without_exempt_elements() {
+    let unstable = vec!["spinner".to_owned()];
+    assert!(strictly_settled(true, &[], true));
+    assert!(!strictly_settled(true, &[], false));
+    assert!(!strictly_settled(false, &[], true));
+    assert!(!strictly_settled(true, &unstable, true));
+}
+
+#[test]
+fn adaptive_settle_poll_ramps_and_clamps_to_remaining() {
+    assert_eq!(
+        adaptive_settle_poll(0, std::time::Duration::from_secs(1)),
+        std::time::Duration::from_millis(10)
+    );
+    assert_eq!(
+        adaptive_settle_poll(1, std::time::Duration::from_secs(1)),
+        std::time::Duration::from_millis(20)
+    );
+    assert_eq!(
+        adaptive_settle_poll(2, std::time::Duration::from_secs(1)),
+        std::time::Duration::from_millis(40)
+    );
+    assert_eq!(
+        adaptive_settle_poll(9, std::time::Duration::from_secs(1)),
+        std::time::Duration::from_millis(40)
+    );
+    assert_eq!(
+        adaptive_settle_poll(2, std::time::Duration::from_millis(7)),
+        std::time::Duration::from_millis(7)
+    );
+}
+
+#[test]
+fn parse_settle_timeout_respects_override_and_defaults() {
+    assert_eq!(parse_settle_timeout(None), SETTLE_TIMEOUT);
+    assert_eq!(parse_settle_timeout(Some("invalid")), SETTLE_TIMEOUT);
+    assert_eq!(
+        parse_settle_timeout(Some("12")),
+        std::time::Duration::from_secs(12)
+    );
 }

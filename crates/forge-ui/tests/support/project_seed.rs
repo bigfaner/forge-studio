@@ -41,3 +41,19 @@ pub(crate) fn seed_project_row_at(
         )
         .expect("预置项目行");
 }
+
+#[expect(
+    clippy::expect_used,
+    reason = "测试种子更新失败应立即 panic 暴露，而非静默降级"
+)]
+pub(crate) fn set_project_forge_dir(forge_root: &Path, project_key: &str, forge_dir: &Path) {
+    open_forge_db(forge_root, &SeedClock)
+        .expect("种子开库")
+        .lock()
+        .expect("连接锁")
+        .execute(
+            "UPDATE project_projects SET forge_dir = ?1 WHERE project_key = ?2",
+            [forge_dir.to_string_lossy().as_ref(), project_key],
+        )
+        .expect("锚定项目行 forge_dir");
+}
