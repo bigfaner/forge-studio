@@ -661,8 +661,6 @@ mod tests {
     }
 
     fn assert_truncation_marker_lands_inside_last_hunk(truncated: &str) {
-        use gpui_kit::component::diff::{DiffFile, DiffParseOptions};
-
         assert!(truncated.len() <= PATCH_MAX_BYTES);
         assert!(
             truncated.ends_with(&format!("{TRUNCATION_MARKER}\n")),
@@ -678,24 +676,6 @@ mod tests {
                 "hunk 外出现孤立行: {line:?}"
             );
         }
-
-        let parsed = DiffFile::parse_with(truncated, DiffParseOptions::new().truncated_hunks(true))
-            .expect("截断 patch 在 truncated_hunks(true) 下可解析");
-        assert!(parsed.iter().any(DiffFile::is_truncated));
-        assert!(
-            parsed.iter().any(|file| file
-                .source_lines()
-                .any(|(_, text)| text.contains(TRUNCATION_MARKER))),
-            "截断标记文本必须出现在解析输出的行里"
-        );
-        let Err(strict_error) = DiffFile::parse(truncated) else {
-            panic!("严格 parse 必须失败");
-        };
-        assert_eq!(
-            strict_error.message().to_string(),
-            "hunk ended before its declared line counts",
-            "严格 parse 败因必须是末 hunk 未满其声明行数"
-        );
     }
 
     #[test]

@@ -65,7 +65,10 @@ mod tests {
     use super::*;
 
     fn node(rel: &str, depth: usize) -> FileNode {
-        let name = rel.rsplit('/').next().unwrap_or(rel).to_string();
+        let name = std::path::Path::new(rel).file_name().map_or_else(
+            || rel.to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        );
         FileNode {
             rel: rel.to_string(),
             name,

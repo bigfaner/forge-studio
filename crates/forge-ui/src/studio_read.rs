@@ -39,9 +39,9 @@ use crate::common::dialogs::{
     read_doc_file,
 };
 use crate::common::widgets::is_image_artifact;
-use crate::pages::project::tree_source::forge_db_path;
 use crate::project_list::ProjectRow;
 use crate::shell_counts::ShellCounts;
+use forge_infra::forge_home::forge_db_path;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadFailure {

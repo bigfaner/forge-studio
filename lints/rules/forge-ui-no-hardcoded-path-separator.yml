@@ -52,3 +52,18 @@ rule:
         has:
           kind: string_literal
           regex: '^["][\\\\/]+["]$|^["][/]+["]$'
+    # ④ .rsplit('/') / .rsplit("\\")：自右按分隔符切路径
+    - pattern: $OBJ.rsplit($SEP)
+      has:
+        field: arguments
+        kind: arguments
+        has:
+          kind: char_literal
+          regex: "^'/'$|^'\\\\\\\\'$"
+    - pattern: $OBJ.rsplit($SEP)
+      has:
+        field: arguments
+        kind: arguments
+        has:
+          kind: string_literal
+          regex: '^["][\\\\/]+["]$|^["][/]+["]$'

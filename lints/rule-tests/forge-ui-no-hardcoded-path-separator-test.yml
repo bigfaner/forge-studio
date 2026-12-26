@@ -53,6 +53,12 @@ invalid:
   # ③ split char 字面量反斜杠
   - |
     fn bad(p: &str) -> Vec<&str> { p.split('\\').collect() }
+  # ④ rsplit('/') 自右切路径
+  - |
+    fn bad(p: &str) -> Option<&str> { p.rsplit('/').next() }
+  # ④ rsplit("\\") 切 Windows 路径
+  - |
+    fn bad(p: &str) -> Option<&str> { p.rsplit("\\").next() }
   # 边界取舍：SQL 语境按 '/' 切分是业务分隔符、非路径，规则无法静态判型仍会报——
   # 登记为已接受误报面，此类代码经变量传分隔符或改用结构化 API 绕开字面量形态
   - |

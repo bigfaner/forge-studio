@@ -30,10 +30,9 @@ use crate::common::opener::{FolderOpenerHandle, system_folder_opener};
 use crate::common::widgets::{PillVariant, crumbs_bar, pill_preset};
 use crate::common::wire::{RailRetryHandler, RowClickHandler, TreeRailModel, TreeRailState};
 use crate::icons::NavIcon;
-use crate::pages::project::tree_source::load_tree_rail;
 use crate::pages::{
     NavTarget, PAGES, PageGroup, PageGrouping, PageId, PageSeed, ViewScope, grouped_pages,
-    nav_target, page_of_nav,
+    load_tree_rail, nav_target, page_of_nav,
 };
 use crate::project_list::{ProjectListSource, ProjectRow};
 use crate::read_cache::{Lookup, PageCache, ReadKind};
@@ -116,7 +115,7 @@ pub type CountsLoader = Arc<dyn Fn(&Path, SharedReader) -> ShellCountsLoad + Sen
 pub type ProjectCountsLoader = Arc<dyn Fn(&SharedReader, &str) -> ProjectCounts + Send + Sync>;
 
 /// 左树读入口类型：壳层唯一装配点；测试组合根注入计数替身，
-/// 生产路径固定为 `tree_source::load_tree_rail`。
+/// 生产路径固定为 `pages::load_tree_rail`。
 pub type TreeRailLoader =
     Arc<dyn Fn(&SharedReader, &str) -> Result<TreeRailModel, ReadError> + Send + Sync>;
 

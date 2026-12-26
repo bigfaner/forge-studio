@@ -7,6 +7,8 @@ use crate::project_list::ProjectRow;
 
 pub mod project;
 
+pub use project::tree_source::load_tree_rail;
+
 use crate::common::wire::{TreeRailState, TreeRowKey};
 use crate::icons::NavIcon;
 use crate::shell_counts::ShellStatus;

@@ -28,3 +28,17 @@ vendor 副本基于 crates.io `gpui-component 1.0.0`（经 gpui-kit =1.0.0 门�
 | 位置 | 改动 | 为什么 |
 |:--|:--|:--|
 | `src/notification.rs` `Notification::error` | 构造时追加 `.autohide(false)` | 全应用错误提示统一常驻待用户关闭，避免报错瞬闪丢失 |
+
+## 与上游的文件差异清单
+
+对照 crates.io `gpui-component 1.0.0` 解包内容，仅以下文件有差异，其余逐字一致：
+
+| 文件 | 对应补丁 |
+|:--|:--|
+| `src/dialog/surface.rs`（新增） | forge.1 / forge.2 |
+| `src/dialog/dialog.rs` | forge.1 / forge.2 |
+| `src/dialog/mod.rs` | forge.1 |
+| `src/root.rs` | forge.1 |
+| `src/notification.rs` | forge.3 |
+
+上游发布包自带的 `Cargo.lock`、`Cargo.toml.orig`、`.cargo-ok`、`.cargo_vcs_info.json` 已从 vendor 移除：路径依赖不读自身锁文件，依赖解析一律走工作区根 `Cargo.lock`。
