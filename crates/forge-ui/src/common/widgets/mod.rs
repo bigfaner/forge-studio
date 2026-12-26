@@ -30,11 +30,12 @@ pub use alert::{danger_alert, warning_alert};
 pub use bug_row::{BugPredecessorView, BugRowAction, BugRowView, bug_row};
 pub use capability_dialogs::{
     DeleteDialogSpec, DeleteGroupFailure, DeleteTargetGroup, DeleteTargetItem, DialogCallback,
-    delete_target_row, open_delete_cascade_dialog,
+    delete_target_row, open_delete_cascade_dialog, open_unsaved_guard_dialog,
 };
 pub use capability_shell::{
     CapabilityEntryItem, CapabilityHeaderActionsSpec, capability_entry_card,
-    capability_header_actions, capability_list_container, capability_split_shell,
+    capability_header_actions, capability_left_pane, capability_list_container,
+    capability_split_shell,
 };
 pub use clipboard::copy_button;
 pub use crumbs_bar::crumbs_bar;
@@ -51,10 +52,7 @@ pub use import_dialog::{
     ImportSpec, PreviewAdapter, name_warning_text, open_import_dialog, path_prompt_options,
 };
 pub use kpi::{KpiCell, KpiClick, KpiTone, kpi_strip, kpi_strip_skeleton, kpi_tone_color};
-pub use note::{
-    FloatingPanelCtl, FloatingPanelHandlers, FloatingPanelState, MouseHandler, NoteField,
-    floating_note_panel,
-};
+pub use note::{NoteField, inline_note_block};
 pub use scope::{
     ProjectSelectState, SCOPE_PROJECT_HINT, ScopeChoice, project_option_labels, project_select,
     scope_choice_row, target_path_rows,

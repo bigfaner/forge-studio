@@ -208,3 +208,37 @@ pub fn open_delete_cascade_dialog(
             })
     });
 }
+
+pub fn open_unsaved_guard_dialog(window: &mut Window, cx: &mut App, on_discard: DialogCallback) {
+    let muted = cx.theme().muted_foreground;
+    window.open_dialog(cx, move |dialog, _, _cx: &mut App| {
+        let on_click_discard = {
+            let on_discard = Rc::clone(&on_discard);
+            move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
+                on_discard(window, cx);
+            }
+        };
+        let on_ok_discard = Rc::clone(&on_discard);
+        dialog
+            .w(px(480.))
+            .title("放弃未保存的修改？")
+            .child(
+                div()
+                    .p_4()
+                    .text_size(px(12.5))
+                    .text_color(muted)
+                    .child("当前编辑内容尚未保存，离开后将丢失这些修改。"),
+            )
+            .footer(dialog_footer_buttons(
+                "unsaved-guard-cancel",
+                "unsaved-guard-discard",
+                "放弃修改",
+                Button::danger,
+                on_click_discard,
+            ))
+            .on_ok(move |_, window, cx| {
+                on_ok_discard(window, cx);
+                true
+            })
+    });
+}

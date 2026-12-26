@@ -14,9 +14,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, InteractiveElement as _,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
-    Render, ScrollHandle, SharedString, Styled, Subscription, TestSupportExt as _, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, ScrollHandle, SharedString, Styled, Subscription,
+    TestSupportExt as _, Window, div, px,
 };
 
 use crate::capability_ops::{self, CapabilityEnv, WriteJob, WriteOutcome};
@@ -26,11 +26,12 @@ use crate::pages::{NavEvent, PageSeed};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExpertView {
+    Source,
     MarkdownPreview,
     AgentRender,
 }
 
-pub const VIEW_OPTIONS: [&str; 2] = ["Markdown 预览", "Agent 产物"];
+pub const VIEW_OPTIONS: [&str; 3] = ["源文", "Markdown 预览", "Agent 渲染"];
 pub const EDIT_VIEW_OPTIONS: [&str; 2] = ["源文", "Markdown 预览"];
 
 type AgentSelectState = SelectState<Vec<&'static str>>;
@@ -38,22 +39,19 @@ type AgentSelectState = SelectState<Vec<&'static str>>;
 #[must_use]
 pub fn view_index(view: ExpertView) -> usize {
     match view {
-        ExpertView::MarkdownPreview => 0,
-        ExpertView::AgentRender => 1,
+        ExpertView::Source => 0,
+        ExpertView::MarkdownPreview => 1,
+        ExpertView::AgentRender => 2,
     }
 }
 
 #[must_use]
 pub fn view_of(index: usize) -> ExpertView {
     match index {
-        1 => ExpertView::AgentRender,
-        _ => ExpertView::MarkdownPreview,
+        1 => ExpertView::MarkdownPreview,
+        2 => ExpertView::AgentRender,
+        _ => ExpertView::Source,
     }
-}
-
-#[must_use]
-pub fn note_panel_visible(view: ExpertView, note_fields: &[widgets::NoteField]) -> bool {
-    view == ExpertView::AgentRender && !note_fields.is_empty()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -62,8 +60,8 @@ pub struct ExpertsState {
     pub query: String,
     pub view: ExpertView,
     pub preview_agent_ix: usize,
-    pub panel: widgets::FloatingPanelState,
     pub edit: Option<ExpertDraft>,
+    pub edit_baseline: Option<ExpertDraft>,
     pub delete_pick: Option<String>,
     pub delete_scan: Option<catalog::DeleteScan>,
     pub delete_failures: Vec<catalog::UninstallFailure>,
@@ -99,8 +97,6 @@ pub enum ExpertsEvent {
     Query(String),
     SetView(ExpertView),
     SetPreviewAgent(usize),
-    ToggleNotePanel,
-    MoveNotePanel { dx: f32, dy: f32 },
     BeginEdit(ExpertDraft),
     UpdateDraft(ExpertDraft),
     Save,
@@ -122,10 +118,10 @@ impl ExpertsState {
         Self {
             selected: entries.first().map(|entry| entry.name.clone()),
             query: String::new(),
-            view: ExpertView::MarkdownPreview,
+            view: ExpertView::Source,
             preview_agent_ix: 0,
-            panel: widgets::FloatingPanelState::docked(),
             edit: None,
+            edit_baseline: None,
             delete_pick: None,
             delete_scan: None,
             delete_failures: Vec::new(),
@@ -152,15 +148,11 @@ impl ExpertsState {
             ExpertsEvent::SetPreviewAgent(index) => {
                 state.preview_agent_ix = index.min(AGENTS.len().saturating_sub(1));
             }
-            ExpertsEvent::ToggleNotePanel => state.panel.collapsed = !state.panel.collapsed,
-            ExpertsEvent::MoveNotePanel { dx, dy } => {
-                state.panel.dx = (state.panel.dx - dx).max(0.0);
-                state.panel.dy = (state.panel.dy - dy).max(0.0);
-            }
             ExpertsEvent::BeginEdit(draft) => {
+                state.edit_baseline = Some(draft.clone());
                 state.edit = Some(draft);
                 state.save_error = None;
-                state.view = ExpertView::MarkdownPreview;
+                state.view = ExpertView::Source;
             }
             ExpertsEvent::UpdateDraft(draft) => {
                 if editing_entry_matches(state.edit.as_ref(), &draft.name) {
@@ -169,6 +161,7 @@ impl ExpertsState {
             }
             ExpertsEvent::Save | ExpertsEvent::CancelEdit => {
                 state.edit = None;
+                state.edit_baseline = None;
                 state.save_error = None;
             }
             ExpertsEvent::SaveFailed(reason) => state.save_error = Some(reason),
@@ -226,6 +219,14 @@ impl ExpertsState {
                 .any(|entry| entry.name.as_str() == selected)
         })
     }
+
+    #[must_use]
+    pub fn has_unsaved_changes(&self) -> bool {
+        matches!(
+            (&self.edit, &self.edit_baseline),
+            (Some(cur), Some(base)) if cur.name != base.name || cur.source != base.source
+        )
+    }
 }
 
 pub struct ExpertsPage {
@@ -234,9 +235,6 @@ pub struct ExpertsPage {
     name_input: Entity<InputState>,
     source_area: Entity<TextareaState>,
     agent_select: Entity<AgentSelectState>,
-    panel_ctl: widgets::FloatingPanelCtl,
-    panel_drag: Option<(f32, f32)>,
-    panel_moved: f32,
     import_dialog: Option<Entity<widgets::ImportDialogState>>,
     projects: Vec<crate::project_list::ProjectRow>,
     project_root: Option<PathBuf>,
@@ -343,9 +341,6 @@ pub fn build<W: 'static>(
             scan_seeded: false,
             list_scroll: ScrollHandle::default(),
             pending_scroll_to: None,
-            panel_ctl: widgets::FloatingPanelCtl::default(),
-            panel_drag: None,
-            panel_moved: 0.0,
             import_dialog: None,
             _search_events: search_events,
             _name_events: name_events,
@@ -459,39 +454,37 @@ impl ExpertsPage {
         }
     }
 
-    fn render_source_error(
-        head: AnyElement,
-        error: &str,
-        cx: &mut Context<Self>,
-    ) -> (AnyElement, Option<AnyElement>) {
+    fn render_source_error(head: AnyElement, error: &str, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let on_retry = cx.listener(|page, _, _, cx| page.reload_scan(cx));
-        let detail = v_flex().flex_1().min_h_0().min_w_0().child(head).child(
-            h_flex()
-                .id("expert-source-error")
-                .test_support()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .p_4()
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(theme.muted_foreground)
-                        .child(format!("读取专家正本失败：{error}")),
-                )
-                .child(
-                    Button::new("expert-source-retry")
-                        .small()
-                        .label("重试")
-                        .on_click(on_retry),
-                ),
-        );
-        (
-            Self::with_panel_tracking(detail, cx).into_any_element(),
-            None,
-        )
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .child(head)
+            .child(
+                h_flex()
+                    .id("expert-source-error")
+                    .test_support()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .gap_3()
+                    .p_4()
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(theme.muted_foreground)
+                            .child(format!("读取专家正本失败：{error}")),
+                    )
+                    .child(
+                        Button::new("expert-source-retry")
+                            .small()
+                            .label("重试")
+                            .on_click(on_retry),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn reload_scan(&mut self, cx: &mut Context<Self>) {
@@ -625,10 +618,33 @@ impl ExpertsPage {
         )
     }
 
+    fn ready_user_entries(&self) -> &[Entry] {
+        self.ready_scan()
+            .map_or(&[], |entries| entries.user.as_slice())
+    }
+
     #[must_use]
     pub fn scan_entries(&self) -> Vec<Entry> {
-        self.ready_scan()
-            .map_or_else(Vec::new, |entries| entries.user.clone())
+        self.ready_user_entries().to_vec()
+    }
+
+    #[must_use]
+    pub fn can_start_action(&self) -> bool {
+        !self.state.busy && self.state.edit.is_none()
+    }
+
+    #[must_use]
+    pub fn has_unsaved_changes(&self) -> bool {
+        self.state.has_unsaved_changes()
+    }
+
+    #[cfg(test)]
+    pub fn apply_test_draft_source(&mut self, source: String, cx: &mut Context<Self>) {
+        self.state = self
+            .state
+            .clone()
+            .apply(ExpertsEvent::SetDraftSource(source), &self.scan_entries());
+        cx.notify();
     }
 
     fn project_statuses(&self, name: &str) -> Option<Vec<EntryStatus>> {
@@ -683,7 +699,7 @@ impl ExpertsPage {
         cx.notify();
     }
 
-    fn begin_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn begin_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.begin_edit(ExpertDraft::new_draft(""), window, cx);
     }
 
@@ -870,7 +886,7 @@ impl ExpertsPage {
         .detach();
     }
 
-    fn open_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.busy {
             return;
         }
@@ -1029,93 +1045,100 @@ impl ExpertsPage {
         .detach();
     }
 
-    fn panel_down_listener(
-        &mut self,
-        entries: &[Entry],
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let on_down = cx.listener(|page, event: &MouseDownEvent, _, _| {
-            page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));
-            page.panel_moved = 0.0;
-        });
-        let on_move = cx.listener(|page, event: &MouseMoveEvent, _, cx| {
-            let Some((last_x, last_y)) = page.panel_drag else {
-                return;
-            };
-            let dx = event.position.x.as_f32() - last_x;
-            let dy = event.position.y.as_f32() - last_y;
-            page.state = page
-                .state
-                .clone()
-                .apply(ExpertsEvent::MoveNotePanel { dx, dy }, &page.scan_entries());
-            page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));
-            page.panel_moved += dx.abs() + dy.abs();
-            cx.notify();
-        });
-        let on_up = Self::panel_up_listener(cx);
-        widgets::floating_note_panel(
+    pub fn request_cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_unsaved_changes() {
+            self.cancel_edit(cx);
+            return;
+        }
+        let page = cx.entity().downgrade();
+        widgets::open_unsaved_guard_dialog(
+            window,
             cx,
-            window.viewport_size().width,
-            "落盘差异说明",
-            &self.note_fields(entries),
-            self.state.panel,
-            &self.panel_ctl,
-            widgets::FloatingPanelHandlers {
-                on_down: Box::new(on_down),
-                on_move: Box::new(on_move),
-                on_up: Box::new(on_up),
-            },
-        )
+            std::rc::Rc::new(move |_, cx| {
+                let _ = page.upgrade().map(|page| {
+                    page.update(cx, ExpertsPage::cancel_edit);
+                });
+            }),
+        );
     }
 
-    fn note_fields(&self, entries: &[Entry]) -> Vec<widgets::NoteField> {
-        let Some(name) = self.state.selected.as_deref() else {
-            return Vec::new();
-        };
-        let Some(entry) = entries.iter().find(|entry| entry.name == name) else {
-            return Vec::new();
-        };
-        let Ok(canonical) = self.cached_source_text(entry) else {
-            return Vec::new();
-        };
-        let project_installed = self
-            .project_statuses(name)
-            .and_then(|statuses| statuses.get(self.state.preview_agent_ix).copied())
-            .is_some_and(|status| catalog::level_installed(&status));
-        let (scope, view_root) = capability_ops::effective_view_root(
-            self.project_root.as_deref(),
-            project_installed,
-            &catalog::user_root(),
-        );
-        let view = catalog::expert_view(
-            self.state.preview_agent_ix,
-            scope,
-            &view_root,
-            name,
-            &canonical,
-        );
-        catalog::expert_note_fields(&view)
+    fn discard_and_select(&mut self, name: String, cx: &mut Context<Self>) {
+        self.cancel_edit(cx);
+        self.state = self
+            .state
+            .clone()
+            .apply(ExpertsEvent::Select(Some(name)), &self.scan_entries());
+        cx.notify();
     }
 
-    fn panel_up_listener(
-        cx: &mut Context<Self>,
-    ) -> impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static {
-        cx.listener(|page, _: &MouseUpEvent, _, cx| {
-            let clicked = page.panel_drag.is_some() && page.panel_moved < 4.0;
-            page.panel_drag = None;
-            if clicked {
-                page.state = page
-                    .state
-                    .clone()
-                    .apply(ExpertsEvent::ToggleNotePanel, &page.scan_entries());
+    fn request_select_entry(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.edit.is_some() {
+            let same_existing = self
+                .state
+                .edit
+                .as_ref()
+                .is_some_and(|edit| !edit.is_new && edit.name == name);
+            if same_existing {
+                return;
             }
-            cx.notify();
-        })
+            if !self.has_unsaved_changes() {
+                self.discard_and_select(name, cx);
+                return;
+            }
+            let page = cx.entity().downgrade();
+            widgets::open_unsaved_guard_dialog(
+                window,
+                cx,
+                std::rc::Rc::new(move |_, cx| {
+                    let name = name.clone();
+                    let _ = page.upgrade().map(|page| {
+                        page.update(cx, |page, cx| page.discard_and_select(name, cx));
+                    });
+                }),
+            );
+            return;
+        }
+        self.state = self
+            .state
+            .clone()
+            .apply(ExpertsEvent::Select(Some(name)), &self.scan_entries());
+        cx.notify();
     }
 
-    fn render_list(&mut self, entries: &[Entry], cx: &mut Context<Self>) -> AnyElement {
+    fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
+        if matches!(self.scan, catalog::TwoLevelSnapshot::Loading) {
+            let skeleton = widgets::loading_skeleton("experts-loading-skeleton", 6);
+            return widgets::capability_left_pane(
+                cx,
+                "experts-search-input",
+                &self.search,
+                skeleton,
+            );
+        }
+        let entries = self.ready_user_entries();
         let visible: Vec<&Entry> = self.state.visible(entries);
+        if visible.is_empty() {
+            let desc = if self.state.query.trim().is_empty() {
+                "点击右上角「导入」或「＋ 新建专家」添加自定义专家"
+            } else {
+                "请尝试调整搜索词或清除筛选"
+            };
+            let empty = v_flex()
+                .id("experts-list-empty")
+                .test_support()
+                .flex_1()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .p_4()
+                .child(widgets::empty_state(
+                    "无匹配专家",
+                    Some(desc),
+                    None::<AnyElement>,
+                ))
+                .into_any_element();
+            return widgets::capability_left_pane(cx, "experts-search-input", &self.search, empty);
+        }
         let selected = self.state.selected.clone();
         let cards: Vec<AnyElement> = visible
             .into_iter()
@@ -1137,39 +1160,15 @@ impl ExpertsPage {
                         enabled: entry.enabled,
                         toggle_id: SharedString::from(format!("expert-toggle-{name}")),
                     },
-                    cx.listener(move |page, _, _, cx| {
-                        page.state = page.state.clone().apply(
-                            ExpertsEvent::Select(Some(name_for_select.clone())),
-                            &page.scan_entries(),
-                        );
-                        cx.notify();
+                    cx.listener(move |page, _, window, cx| {
+                        page.request_select_entry(name_for_select.clone(), window, cx);
                     }),
                     toggle,
                 )
             })
             .collect();
-        widgets::capability_list_container("expert-list", &self.list_scroll, cards)
-    }
-
-    fn with_panel_tracking(container: Div, cx: &mut Context<Self>) -> Div {
-        let on_move = cx.listener(|page, event: &MouseMoveEvent, _, cx| {
-            let Some((last_x, last_y)) = page.panel_drag else {
-                return;
-            };
-            let dx = event.position.x.as_f32() - last_x;
-            let dy = event.position.y.as_f32() - last_y;
-            page.state = page
-                .state
-                .clone()
-                .apply(ExpertsEvent::MoveNotePanel { dx, dy }, &page.scan_entries());
-            page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));
-            page.panel_moved += dx.abs() + dy.abs();
-            cx.notify();
-        });
-        let on_up = Self::panel_up_listener(cx);
-        container
-            .on_mouse_move(on_move)
-            .on_mouse_up(MouseButton::Left, on_up)
+        let list = widgets::capability_list_container("expert-list", &self.list_scroll, cards);
+        widgets::capability_left_pane(cx, "experts-search-input", &self.search, list)
     }
 
     #[expect(
@@ -1233,7 +1232,9 @@ impl ExpertsPage {
                             .small()
                             .ghost()
                             .label("取消")
-                            .on_click(cx.listener(|page, _, _, cx| page.cancel_edit(cx))),
+                            .on_click(cx.listener(|page, _, window, cx| {
+                                page.request_cancel_edit(window, cx);
+                            })),
                     ),
             );
         let error_row = v_flex()
@@ -1251,7 +1252,7 @@ impl ExpertsPage {
                 ))
             });
         let body: AnyElement = match view {
-            ExpertView::MarkdownPreview => div()
+            ExpertView::Source | ExpertView::AgentRender => div()
                 .id("expert-edit-source")
                 .test_support()
                 .flex_1()
@@ -1262,7 +1263,7 @@ impl ExpertsPage {
                 .text_size(px(12.5))
                 .child(Textarea::new(&self.source_area).bordered(false).h_full())
                 .into_any_element(),
-            ExpertView::AgentRender => div()
+            ExpertView::MarkdownPreview => div()
                 .id("expert-edit-source")
                 .test_support()
                 .flex_1()
@@ -1286,12 +1287,7 @@ impl ExpertsPage {
         clippy::too_many_lines,
         reason = "详情区按编辑态与只读态分叉渲染，拆分会割裂两条分支的布局骨架"
     )]
-    fn render_detail(
-        &mut self,
-        entries: &[Entry],
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> (AnyElement, Option<AnyElement>) {
+    fn render_detail(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let border = theme.border;
         let empty = || {
@@ -1309,22 +1305,27 @@ impl ExpertsPage {
         };
         if let Some(draft) = self.state.edit.clone() {
             let detail = self.render_edit(&draft, cx);
-            return (
-                Self::with_panel_tracking(v_flex().flex_1().min_h_0().min_w_0().child(detail), cx)
-                    .into_any_element(),
-                None,
-            );
+            return v_flex()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .child(detail)
+                .into_any_element();
         }
         let Some(name) = self.state.selected.clone() else {
-            return (empty(), None);
+            return empty();
         };
-        let Some(entry) = entries
+        let Some(entry) = self
+            .ready_user_entries()
             .iter()
             .find(|candidate| candidate.name == name)
-            .cloned()
         else {
-            return (empty(), None);
+            return empty();
         };
+        let entry_name = entry.name.clone();
+        let entry_builtin = entry.origin == catalog::Origin::Builtin;
+        let entry_enabled = entry.enabled;
+        let cached_source = self.cached_source_text(entry);
         let busy = self.state.busy;
         let page = cx.entity().downgrade();
         let page_edit = page.clone();
@@ -1345,27 +1346,23 @@ impl ExpertsPage {
         let head = widgets::detail_head(
             cx,
             "expert",
-            &entry.name,
-            entry.origin == catalog::Origin::Builtin,
-            entry.enabled,
+            &entry_name,
+            entry_builtin,
+            entry_enabled,
             busy,
             Some(open_edit),
             Some(open_delete),
         );
         let view = self.state.view;
         let preview_agent_ix = self.state.preview_agent_ix;
-        let plain_entries = entries.to_vec();
         let toolbar = self.render_toolbar(view, cx);
-        let source = match self.cached_source_text(&entry) {
+        let source = match cached_source {
             Ok(text) => text,
             Err(error) => return Self::render_source_error(head, &error, cx),
         };
-        let mut rows: Vec<AnyElement> = Vec::new();
-        let mut panel = None;
-        match view {
-            ExpertView::MarkdownPreview => {
-                rows.push(widgets::markdown_block(cx, &source).into_any_element());
-            }
+        let content = match view {
+            ExpertView::Source => widgets::mono_text_block(cx, &source).into_any_element(),
+            ExpertView::MarkdownPreview => widgets::markdown_block(cx, &source),
             ExpertView::AgentRender => {
                 let project_installed = self
                     .project_statuses(&name)
@@ -1379,39 +1376,16 @@ impl ExpertsPage {
                 let expert_view =
                     catalog::expert_view(preview_agent_ix, scope, &view_root, &name, &source);
                 let note_fields = catalog::expert_note_fields(&expert_view);
-                let on_panel_move = cx.listener(|page, event: &MouseMoveEvent, _, cx| {
-                    let Some((last_x, last_y)) = page.panel_drag else {
-                        return;
-                    };
-                    let dx = event.position.x.as_f32() - last_x;
-                    let dy = event.position.y.as_f32() - last_y;
-                    page.state = page
-                        .state
-                        .clone()
-                        .apply(ExpertsEvent::MoveNotePanel { dx, dy }, &page.scan_entries());
-                    page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));
-                    page.panel_moved += dx.abs() + dy.abs();
-                    cx.notify();
-                });
-                let on_panel_up = Self::panel_up_listener(cx);
-                panel = note_panel_visible(view, &note_fields)
-                    .then(|| self.panel_down_listener(&plain_entries, window, cx));
-                rows.push(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_h_0()
-                        .on_mouse_move(on_panel_move)
-                        .on_mouse_up(MouseButton::Left, on_panel_up)
-                        .child({
-                            let (unavailable, files) = expert_agent_render_parts(&expert_view);
-                            widgets::agent_render_block(cx, unavailable, &files)
-                        })
-                        .into_any_element(),
-                );
+                let (unavailable, files) = expert_agent_render_parts(&expert_view);
+                v_flex()
+                    .child(widgets::agent_render_block(cx, unavailable, &files))
+                    .when(!note_fields.is_empty(), |col| {
+                        col.child(widgets::inline_note_block(cx, "落盘差异说明", &note_fields))
+                    })
+                    .into_any_element()
             }
-        }
-        let detail = v_flex()
+        };
+        v_flex()
             .flex_1()
             .min_h_0()
             .min_w_0()
@@ -1426,43 +1400,18 @@ impl ExpertsPage {
                     .id("expert-content")
                     .border_b_1()
                     .border_color(border)
-                    .children(rows),
-            );
-        (
-            Self::with_panel_tracking(detail, cx).into_any_element(),
-            panel,
-        )
+                    .child(content),
+            )
+            .into_any_element()
     }
 }
 
 impl Render for ExpertsPage {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let entries = self.scan_entries();
-        let count = format!("{} 位", self.state.visible(&entries).len());
-        let busy = self.state.busy;
-        let editing = self.state.edit.is_some();
-        let list = self.render_list(&entries, cx);
-        let (detail, panel) = self.render_detail(&entries, window, cx);
-        let search = widgets::search_input(&self.search, 160., "experts-search-input");
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let banner = self.scan_failed_banner(cx);
-        let actions = widgets::capability_header_actions(
-            widgets::CapabilityHeaderActionsSpec {
-                import_id: "expert-import",
-                new_id: "expert-new",
-                new_label: "＋ 新建专家",
-                busy,
-                editing,
-            },
-            search.into_any_element(),
-            cx.listener(|page, _, window, cx| {
-                page.open_import(window, cx);
-            }),
-            cx.listener(|page, _, window, cx| {
-                page.begin_new(window, cx);
-            }),
-        );
-        let header = widgets::page_header(cx, "专家团", &count, actions);
-        widgets::capability_split_shell(cx, "experts-split", header, banner, list, detail, panel)
+        let list = self.render_list(cx);
+        let detail = self.render_detail(cx);
+        widgets::capability_split_shell(cx, "experts-split", banner, list, detail)
     }
 }
 
@@ -1501,11 +1450,11 @@ mod tests {
     }
 
     #[test]
-    fn initial_selects_first_entry_with_markdown_preview() {
+    fn initial_selects_first_entry_with_source_tab() {
         let list = entries(&[("architect", "架构师"), ("reviewer", "评审")]);
         let state = ExpertsState::initial(&list);
         assert_eq!(state.selected.as_deref(), Some("architect"));
-        assert_eq!(state.view, ExpertView::MarkdownPreview);
+        assert_eq!(state.view, ExpertView::Source);
         assert_eq!(state.preview_agent_ix, 0);
         assert_eq!(state.edit, None);
         assert_eq!(state.delete_pick, None);
@@ -1518,45 +1467,6 @@ mod tests {
     fn initial_without_entries_selects_nothing() {
         let state = ExpertsState::initial(&[]);
         assert_eq!(state.selected, None);
-    }
-
-    #[test]
-    fn initial_docks_note_panel_expanded_at_corner() {
-        let state = ExpertsState::initial(&[]);
-        assert!(!state.panel.collapsed);
-        assert_eq!(state.panel.dx, 16.0);
-        assert_eq!(state.panel.dy, 16.0);
-    }
-
-    #[test]
-    fn toggle_note_panel_flips_collapsed() {
-        let state = ExpertsState::initial(&[]);
-        let state = apply(&state, ExpertsEvent::ToggleNotePanel, &[]);
-        assert!(state.panel.collapsed);
-        let state = apply(&state, ExpertsEvent::ToggleNotePanel, &[]);
-        assert!(!state.panel.collapsed);
-    }
-
-    #[test]
-    fn move_note_panel_shifts_corner_offsets_and_clamps_at_zero() {
-        let state = ExpertsState::initial(&[]).apply(
-            ExpertsEvent::MoveNotePanel {
-                dx: -8.0,
-                dy: -30.0,
-            },
-            &[],
-        );
-        assert_eq!(state.panel.dx, 24.0);
-        assert_eq!(state.panel.dy, 46.0);
-        let state = state.apply(
-            ExpertsEvent::MoveNotePanel {
-                dx: f32::MAX,
-                dy: f32::MAX,
-            },
-            &[],
-        );
-        assert_eq!(state.panel.dx, 0.0);
-        assert_eq!(state.panel.dy, 0.0);
     }
 
     #[test]
@@ -1618,25 +1528,27 @@ mod tests {
     }
 
     #[test]
-    fn note_panel_visible_tracks_view_and_fields() {
-        let fields = vec![widgets::NoteField {
-            name: "sandbox_mode".into(),
-            text: "追加".into(),
-        }];
-        assert!(note_panel_visible(ExpertView::AgentRender, &fields));
-        assert!(!note_panel_visible(ExpertView::MarkdownPreview, &fields));
+    fn has_unsaved_changes_tracks_draft_diff_from_baseline() {
+        let state =
+            ExpertsState::initial(&[]).apply(ExpertsEvent::BeginEdit(draft("my-expert")), &[]);
+        assert!(!state.has_unsaved_changes());
+        let state = state.apply(ExpertsEvent::SetDraftSource("# 修改".into()), &[]);
+        assert!(state.has_unsaved_changes());
+        let state = state.apply(ExpertsEvent::CancelEdit, &[]);
+        assert!(!state.has_unsaved_changes());
     }
 
     #[test]
     fn view_index_and_of_roundtrip() {
         for (view, index) in [
-            (ExpertView::MarkdownPreview, 0),
-            (ExpertView::AgentRender, 1),
+            (ExpertView::Source, 0),
+            (ExpertView::MarkdownPreview, 1),
+            (ExpertView::AgentRender, 2),
         ] {
             assert_eq!(view_index(view), index);
             assert_eq!(view_of(index), view);
         }
-        assert_eq!(view_of(2), ExpertView::MarkdownPreview);
+        assert_eq!(view_of(3), ExpertView::Source);
     }
 
     #[test]
@@ -1679,7 +1591,7 @@ mod tests {
             ExpertsState::initial(&[]).apply(ExpertsEvent::SetView(ExpertView::AgentRender), &[]);
         assert_eq!(state.view, ExpertView::AgentRender);
         let state = state.apply(ExpertsEvent::BeginEdit(draft("my-expert")), &[]);
-        assert_eq!(state.view, ExpertView::MarkdownPreview);
+        assert_eq!(state.view, ExpertView::Source);
     }
 
     #[test]
@@ -1922,7 +1834,7 @@ mod tests {
         dir
     }
 
-    const ROUTING_TESTS: [&str; 8] = [
+    const ROUTING_TESTS: [&str; 10] = [
         "experts_page::tests::detail_head_edit_callback_routes_to_page_edit",
         "experts_page::tests::detail_head_edit_aborts_when_source_unreadable",
         "experts_page::tests::detail_head_has_no_install_button_or_enable_hint",
@@ -1931,6 +1843,8 @@ mod tests {
         "experts_page::tests::agent_render_block_maps_page_view_into_render",
         "experts_page::tests::toolbar_never_shows_target_dir_hint",
         "experts_page::tests::header_renders_without_scope_bar_in_full_page",
+        "experts_page::tests::loading_skeleton_renders_when_scan_is_loading",
+        "experts_page::tests::empty_state_renders_when_query_matches_nothing",
     ];
 
     #[test]
@@ -2321,5 +2235,46 @@ mod tests {
             !toolbar_contains(window, "scope-bar-wrap", cx),
             "页头不得出现三段查看口径开关"
         );
+    }
+
+    #[gpui_kit::test]
+    fn loading_skeleton_renders_when_scan_is_loading(cx: &mut gpui_kit::TestAppContext) {
+        if !require_isolated() {
+            return;
+        }
+        let _home = temp_forge_home();
+        let (window, page) = open_page_window(cx, &PageSeed::default(), |page| FullPageProbe {
+            page: page.clone(),
+        });
+        page.update(cx, |page, _| {
+            page.scan = catalog::TwoLevelSnapshot::Loading;
+        });
+        assert!(toolbar_contains(window, "experts-search-input", cx));
+        assert!(toolbar_contains(window, "experts-loading-skeleton", cx));
+    }
+
+    #[gpui_kit::test]
+    fn empty_state_renders_when_query_matches_nothing(cx: &mut gpui_kit::TestAppContext) {
+        if !require_isolated() {
+            return;
+        }
+        let _home = temp_forge_home();
+        let (window, page) = open_page_window(cx, &PageSeed::default(), |page| FullPageProbe {
+            page: page.clone(),
+        });
+        let list = entries(&[("architect", "架构师")]);
+        page.update(cx, |page, _| {
+            page.scan = catalog::TwoLevelSnapshot::Ready(catalog::TwoLevelEntries {
+                user: list.clone(),
+                project: None,
+                custom_error: None,
+            });
+            page.state = page
+                .state
+                .clone()
+                .apply(ExpertsEvent::Query("no-such-expert".into()), &list);
+        });
+        assert!(toolbar_contains(window, "experts-search-input", cx));
+        assert!(toolbar_contains(window, "experts-list-empty", cx));
     }
 }

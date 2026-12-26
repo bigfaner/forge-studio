@@ -20,16 +20,17 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, AnyElement, AnyView, AppContext as _, Axis, Context, DragMoveEvent, ElementId, Entity,
-    FontWeight, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseUpEvent,
-    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, TestSupportExt as _, WeakEntity, Window, div, px,
+    Anchor, AnyElement, AnyView, App, AppContext as _, Axis, Context, DragMoveEvent, ElementId,
+    Entity, FontWeight, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    MouseUpEvent, ParentElement as _, Pixels, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity,
+    Window, div, px,
 };
 
 use crate::catalog;
 use crate::common::crumbs::{self, CrumbNode};
 use crate::common::opener::{FolderOpenerHandle, system_folder_opener};
-use crate::common::widgets::{PillVariant, crumbs_bar, pill_preset, segmented};
+use crate::common::widgets::{self, PillVariant, crumbs_bar, pill_preset, segmented};
 use crate::common::wire::{
     RailRetryHandler, RowClickHandler, TreeRailModel, TreeRailState, TreeRowKey,
 };
@@ -240,7 +241,7 @@ impl Studio {
             ),
         )));
         // 应用装配点开启对话框拖动/改宽（所有对话框自动继承，common/widgets/dialog.rs）。
-        crate::common::widgets::dialog::enable_shell_dialogs(cx);
+        widgets::dialog::enable_shell_dialogs(cx);
         let mut studio = Self {
             current: PAGES[0].meta.id,
             nav_stack: Vec::new(),
@@ -674,6 +675,105 @@ impl Studio {
         self.goto_page(page, None, None);
     }
 
+    fn has_unsaved_capability_edit(&self, cx: &App) -> bool {
+        match self.current {
+            PageId::Skills => self
+                .views
+                .get(&PageId::Skills)
+                .and_then(|view| {
+                    view.clone()
+                        .downcast::<crate::skills_page::SkillsPage>()
+                        .ok()
+                })
+                .is_some_and(|page| page.read(cx).has_unsaved_changes()),
+            PageId::Experts => self
+                .views
+                .get(&PageId::Experts)
+                .and_then(|view| {
+                    view.clone()
+                        .downcast::<crate::experts_page::ExpertsPage>()
+                        .ok()
+                })
+                .is_some_and(|page| page.read(cx).has_unsaved_changes()),
+            _ => false,
+        }
+    }
+
+    fn discard_capability_edit(&mut self, cx: &mut App) {
+        match self.current {
+            PageId::Skills => {
+                if let Some(page) = self.views.get(&PageId::Skills).and_then(|view| {
+                    view.clone()
+                        .downcast::<crate::skills_page::SkillsPage>()
+                        .ok()
+                }) {
+                    page.update(cx, crate::skills_page::SkillsPage::cancel_edit);
+                }
+            }
+            PageId::Experts => {
+                if let Some(page) = self.views.get(&PageId::Experts).and_then(|view| {
+                    view.clone()
+                        .downcast::<crate::experts_page::ExpertsPage>()
+                        .ok()
+                }) {
+                    page.update(cx, crate::experts_page::ExpertsPage::cancel_edit);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn guarded_open_page(&mut self, page: PageId, window: &mut Window, cx: &mut Context<Self>) {
+        if page == self.current {
+            return;
+        }
+        if !self.has_unsaved_capability_edit(cx) {
+            self.open_page(page);
+            cx.notify();
+            return;
+        }
+        let studio = cx.entity().downgrade();
+        widgets::open_unsaved_guard_dialog(
+            window,
+            cx,
+            Rc::new(move |_, cx| {
+                let _ = studio.upgrade().map(|studio| {
+                    studio.update(cx, |studio, cx| {
+                        studio.discard_capability_edit(cx);
+                        studio.open_page(page);
+                        cx.notify();
+                    });
+                });
+            }),
+        );
+    }
+
+    fn guarded_switch_project(
+        &mut self,
+        project_key: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.has_unsaved_capability_edit(cx) {
+            self.switch_project(&project_key, cx);
+            return;
+        }
+        let studio = cx.entity().downgrade();
+        widgets::open_unsaved_guard_dialog(
+            window,
+            cx,
+            Rc::new(move |_, cx| {
+                let project_key = project_key.clone();
+                let _ = studio.upgrade().map(|studio| {
+                    studio.update(cx, |studio, cx| {
+                        studio.discard_capability_edit(cx);
+                        studio.switch_project(&project_key, cx);
+                    });
+                });
+            }),
+        );
+    }
+
     /// 切页统一出口：所有改 `current` 的入口都经此落笔， park 同页 seed。
     /// Root cause: open_page 等入口只改 current 不 park seed，Agent 页首访
     /// 经 view() 以 `PageSeed::default()` 挂载，页面与壳状态分叉。
@@ -994,7 +1094,7 @@ impl Studio {
         active: bool,
         badge: usize,
         label: &'static str,
-        on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+        on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
@@ -1050,7 +1150,7 @@ impl Studio {
         active: bool,
         badge: usize,
         label: &'static str,
-        on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+        on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
         cx: &Context<Self>,
     ) -> AnyElement {
         Self::render_rail_icon_button(
@@ -1160,7 +1260,9 @@ impl Studio {
                     group.highlights(entry, current),
                     group_badge(group.group, badge),
                     group.entry_label(entry),
-                    cx.listener(move |studio, _, _, _| studio.open_page(page)),
+                    cx.listener(move |studio, _, window, cx| {
+                        studio.guarded_open_page(page, window, cx);
+                    }),
                     cx,
                 ));
             }
@@ -1178,7 +1280,9 @@ impl Studio {
                 current == PageId::Settings,
                 0,
                 "设置",
-                cx.listener(|studio, _, _, _| studio.open_page(PageId::Settings)),
+                cx.listener(|studio, _, window, cx| {
+                    studio.guarded_open_page(PageId::Settings, window, cx);
+                }),
                 cx,
             ))
             .child(div().flex().items_center().justify_center().child(footer))
@@ -1201,7 +1305,9 @@ impl Studio {
                     .id(SharedString::from(format!("nav-{}", entry.meta.order)))
                     .icon(Icon::new(entry.meta.icon))
                     .active(group.highlights(entry, current))
-                    .on_click(cx.listener(move |studio, _, _, _| studio.open_page(page)));
+                    .on_click(cx.listener(move |studio, _, window, cx| {
+                        studio.guarded_open_page(page, window, cx);
+                    }));
                 let entry_badge = group_badge(group.group, badge);
                 if entry_badge > 0 {
                     item = item.suffix(move |_, _| nav_badge_suffix(entry_badge));
@@ -1225,7 +1331,9 @@ impl Studio {
                     .id("nav-settings")
                     .icon(Icon::new(gpui_kit::assets::IconName::Settings))
                     .active(current == PageId::Settings)
-                    .on_click(cx.listener(|studio, _, _, _| studio.open_page(PageId::Settings))),
+                    .on_click(cx.listener(|studio, _, window, cx| {
+                        studio.guarded_open_page(PageId::Settings, window, cx);
+                    })),
             );
         Sidebar::new("studio-sidebar")
             .collapsible(SidebarCollapsible::Icon)
@@ -1384,7 +1492,9 @@ fn project_row(
         .on_click(move |_, window, cx| {
             popover.update(cx, |state, cx| state.dismiss(window, cx));
             studio
-                .update(cx, |studio, cx| studio.switch_project(&key, cx))
+                .update(cx, |studio, cx| {
+                    studio.guarded_switch_project(key.clone(), window, cx);
+                })
                 .ok();
         })
         .child(
@@ -1789,7 +1899,7 @@ impl SidebarItem for NavItem {
         self,
         id: impl Into<ElementId>,
         window: &mut Window,
-        cx: &mut gpui_kit::App,
+        cx: &mut App,
     ) -> impl IntoElement {
         match self {
             Self::Menu(menu) => menu.render(id, window, cx).into_any_element(),
@@ -1912,6 +2022,7 @@ impl Studio {
         let theme = cx.theme();
         let studio = cx.entity().downgrade();
         let labels: Vec<&'static str> = AGENT_SEGMENTS.iter().map(|(_, label)| *label).collect();
+        let trailing = self.render_agent_subnav_actions(cx);
         Some(
             h_flex()
                 .id("agent-subnav-bar")
@@ -1922,22 +2033,89 @@ impl Studio {
                 .border_color(theme.border)
                 .bg(theme.background)
                 .items_center()
+                .justify_between()
                 .child(segmented(
                     "agent-subnav",
                     &labels,
                     selected,
-                    move |index, _, cx| {
+                    move |index, window, cx| {
                         let Some(&(page, _)) = AGENT_SEGMENTS.get(*index) else {
                             return;
                         };
                         let _ = studio.update(cx, |studio, cx| {
-                            studio.open_page(page);
-                            cx.notify();
+                            studio.guarded_open_page(page, window, cx);
                         });
                     },
                 ))
+                .when_some(trailing, gpui_kit::ParentElement::child)
                 .into_any_element(),
         )
+    }
+
+    fn render_agent_subnav_actions(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        match self.current {
+            PageId::Skills => {
+                let page = self
+                    .views
+                    .get(&PageId::Skills)?
+                    .clone()
+                    .downcast::<crate::skills_page::SkillsPage>()
+                    .ok()?;
+                let can_start = page.read(cx).can_start_action();
+                let page_import = page.downgrade();
+                let page_new = page.downgrade();
+                Some(widgets::capability_header_actions(
+                    widgets::CapabilityHeaderActionsSpec {
+                        import_id: "skill-import",
+                        new_id: "skill-new",
+                        new_label: "＋ 新建技能",
+                        busy: !can_start,
+                        editing: false,
+                    },
+                    move |_, window, cx| {
+                        let _ = page_import.upgrade().map(|page| {
+                            page.update(cx, |page, cx| page.open_import(window, cx));
+                        });
+                    },
+                    move |_, window, cx| {
+                        let _ = page_new.upgrade().map(|page| {
+                            page.update(cx, |page, cx| page.begin_new(window, cx));
+                        });
+                    },
+                ))
+            }
+            PageId::Experts => {
+                let page = self
+                    .views
+                    .get(&PageId::Experts)?
+                    .clone()
+                    .downcast::<crate::experts_page::ExpertsPage>()
+                    .ok()?;
+                let can_start = page.read(cx).can_start_action();
+                let page_import = page.downgrade();
+                let page_new = page.downgrade();
+                Some(widgets::capability_header_actions(
+                    widgets::CapabilityHeaderActionsSpec {
+                        import_id: "expert-import",
+                        new_id: "expert-new",
+                        new_label: "＋ 新建专家",
+                        busy: !can_start,
+                        editing: false,
+                    },
+                    move |_, window, cx| {
+                        let _ = page_import.upgrade().map(|page| {
+                            page.update(cx, |page, cx| page.open_import(window, cx));
+                        });
+                    },
+                    move |_, window, cx| {
+                        let _ = page_new.upgrade().map(|page| {
+                            page.update(cx, |page, cx| page.begin_new(window, cx));
+                        });
+                    },
+                ))
+            }
+            _ => None,
+        }
     }
 }
 
@@ -1948,8 +2126,8 @@ impl Render for Studio {
         }
         let theme = cx.theme().clone();
         let current = self.current;
-        let agent_subnav = self.render_agent_subnav(cx);
         let view = self.view(current, window, cx);
+        let agent_subnav = self.render_agent_subnav(cx);
         let top_bar = self.render_top_bar(cx);
         let status_bar = self.render_status_bar(cx);
         let sidebar = self.render_sidebar(cx);
@@ -3210,6 +3388,75 @@ mod tests {
             studio.open_page(PageId::Skills);
             studio.jump_back(0, cx);
             assert_eq!(studio.current_page(), PageId::Integration);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn agent_subnav_renders_import_and_new_and_guards_dirty_leave(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let home = tempfile::tempdir().expect("临时根");
+        forge_compose::open_forge_db(home.path(), &TestClock).expect("建临时库");
+        let (window, studio, _reader) = open_studio_for_home(home.path(), cx);
+        studio.update(cx, |studio, _| {
+            studio.open_page(PageId::Skills);
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find(ElementId::from("skill-import")).visible());
+            assert!(window.find(ElementId::from("skill-new")).visible());
+        })
+        .expect("技能页分段栏应渲染导入与新建按钮");
+
+        // 无改动时切分段直接退出编辑态并切换成功
+        let skills_view = studio
+            .read_with(cx, |studio, _| studio.page_view(PageId::Skills))
+            .expect("技能页已挂载")
+            .downcast::<crate::skills_page::SkillsPage>()
+            .expect("类型匹配");
+        cx.update_window(window.into(), |_, window, cx| {
+            skills_view.update(cx, |page, cx| page.begin_new(window, cx));
+            studio.update(cx, |studio, cx| {
+                studio.guarded_open_page(PageId::Experts, window, cx);
+            });
+            window.render_frame(cx);
+        })
+        .expect("无改动切换分段");
+        studio.read_with(cx, |studio, _| {
+            assert_eq!(studio.current_page(), PageId::Experts);
+        });
+
+        // 有未保存改动时弹出确认框且停留在当前页
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find(ElementId::from("expert-import")).visible());
+            assert!(window.find(ElementId::from("expert-new")).visible());
+        })
+        .expect("专家页分段栏应渲染导入与新建按钮");
+        let experts_view = studio
+            .read_with(cx, |studio, _| studio.page_view(PageId::Experts))
+            .expect("专家页已挂载")
+            .downcast::<crate::experts_page::ExpertsPage>()
+            .expect("类型匹配");
+        cx.update_window(window.into(), |_, window, cx| {
+            experts_view.update(cx, |page, cx| {
+                page.begin_new(window, cx);
+                page.apply_test_draft_source("# 未保存改动".into(), cx);
+            });
+            studio.update(cx, |studio, cx| {
+                studio.guarded_open_page(PageId::Skills, window, cx);
+            });
+            window.render_frame(cx);
+            assert!(
+                window
+                    .find(ElementId::from("unsaved-guard-discard"))
+                    .visible(),
+                "有未保存改动时应弹出确认框"
+            );
+        })
+        .expect("有改动切换分段应弹出确认框");
+        studio.read_with(cx, |studio, _| {
+            assert_eq!(studio.current_page(), PageId::Experts);
         });
     }
 }

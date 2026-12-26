@@ -15,10 +15,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement as _, Render, ScrollHandle, SharedString, Styled, Subscription,
-    TestSupportExt as _, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
+    Styled, Subscription, TestSupportExt as _, Window, div, px,
 };
 
 use crate::capability_ops::{self, CapabilityEnv, WriteJob, WriteOutcome};
@@ -56,11 +55,6 @@ pub fn view_of(index: usize) -> SkillView {
     }
 }
 
-#[must_use]
-pub fn note_panel_visible(view: SkillView, note_fields: &[widgets::NoteField]) -> bool {
-    view == SkillView::AgentRender && !note_fields.is_empty()
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct SkillsState {
     pub selected: Option<String>,
@@ -68,8 +62,8 @@ pub struct SkillsState {
     pub view: SkillView,
     pub view_file: PathBuf,
     pub preview_agent_ix: usize,
-    pub panel: widgets::FloatingPanelState,
     pub edit: Option<EditDraft>,
+    pub edit_baseline: Option<EditDraft>,
     pub delete_pick: Option<String>,
     pub delete_scan: Option<catalog::DeleteScan>,
     pub delete_failures: Vec<catalog::UninstallFailure>,
@@ -179,8 +173,6 @@ pub enum SkillsEvent {
     Query(String),
     SetView(SkillView),
     SetPreviewAgent(usize),
-    ToggleNotePanel,
-    MoveNotePanel { dx: f32, dy: f32 },
     BeginEdit(EditDraft),
     UpdateDraft(EditDraft),
     Save,
@@ -208,8 +200,8 @@ impl SkillsState {
             view: SkillView::Source,
             view_file: PathBuf::from("SKILL.md"),
             preview_agent_ix: 0,
-            panel: widgets::FloatingPanelState::docked(),
             edit: None,
+            edit_baseline: None,
             delete_pick: None,
             delete_scan: None,
             delete_failures: Vec::new(),
@@ -245,12 +237,8 @@ impl SkillsState {
             SkillsEvent::SetPreviewAgent(index) => {
                 state.preview_agent_ix = index.min(AGENTS.len().saturating_sub(1));
             }
-            SkillsEvent::ToggleNotePanel => state.panel.collapsed = !state.panel.collapsed,
-            SkillsEvent::MoveNotePanel { dx, dy } => {
-                state.panel.dx = (state.panel.dx - dx).max(0.0);
-                state.panel.dy = (state.panel.dy - dy).max(0.0);
-            }
             SkillsEvent::BeginEdit(draft) => {
+                state.edit_baseline = Some(draft.clone());
                 state.edit = Some(draft);
                 state.save_error = None;
                 state.adding_file = false;
@@ -263,11 +251,13 @@ impl SkillsState {
             }
             SkillsEvent::Save => {
                 state.edit = None;
+                state.edit_baseline = None;
                 state.save_error = None;
             }
             SkillsEvent::SaveFailed(reason) => state.save_error = Some(reason),
             SkillsEvent::CancelEdit => {
                 state.edit = None;
+                state.edit_baseline = None;
                 state.save_error = None;
                 state.adding_file = false;
             }
@@ -345,6 +335,14 @@ impl SkillsState {
                 .any(|entry| entry.name.as_str() == selected)
         })
     }
+
+    #[must_use]
+    pub fn has_unsaved_changes(&self) -> bool {
+        matches!(
+            (&self.edit, &self.edit_baseline),
+            (Some(cur), Some(base)) if cur.name != base.name || cur.files != base.files
+        )
+    }
 }
 
 #[must_use]
@@ -380,9 +378,6 @@ pub struct SkillsPage {
     tree_input: Entity<InputState>,
     source_area: Entity<TextareaState>,
     agent_select: Entity<AgentSelectState>,
-    panel_ctl: widgets::FloatingPanelCtl,
-    panel_drag: Option<(f32, f32)>,
-    panel_moved: f32,
     edit_tree: Entity<TreeState>,
     view_tree: Entity<TreeState>,
     edit_tree_sync: Option<(Vec<String>, String)>,
@@ -520,9 +515,6 @@ pub fn build<W: 'static>(
             scan_seeded: false,
             list_scroll: ScrollHandle::default(),
             pending_scroll_to: None,
-            panel_ctl: widgets::FloatingPanelCtl::default(),
-            panel_drag: None,
-            panel_moved: 0.0,
             edit_tree,
             view_tree,
             edit_tree_sync: None,
@@ -699,39 +691,37 @@ impl SkillsPage {
         }
     }
 
-    fn render_source_error(
-        head: AnyElement,
-        error: &str,
-        cx: &mut Context<Self>,
-    ) -> (AnyElement, Option<AnyElement>) {
+    fn render_source_error(head: AnyElement, error: &str, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let on_retry = cx.listener(|page, _, _, cx| page.reload_scan(cx));
-        let detail = v_flex().flex_1().min_h_0().min_w_0().child(head).child(
-            h_flex()
-                .id("skill-source-error")
-                .test_support()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .p_4()
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(theme.muted_foreground)
-                        .child(format!("读取技能正本失败：{error}")),
-                )
-                .child(
-                    Button::new("skill-source-retry")
-                        .small()
-                        .label("重试")
-                        .on_click(on_retry),
-                ),
-        );
-        (
-            Self::with_panel_tracking(detail, cx).into_any_element(),
-            None,
-        )
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .child(head)
+            .child(
+                h_flex()
+                    .id("skill-source-error")
+                    .test_support()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .gap_3()
+                    .p_4()
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(theme.muted_foreground)
+                            .child(format!("读取技能正本失败：{error}")),
+                    )
+                    .child(
+                        Button::new("skill-source-retry")
+                            .small()
+                            .label("重试")
+                            .on_click(on_retry),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn reload_scan(&mut self, cx: &mut Context<Self>) {
@@ -873,15 +863,30 @@ impl SkillsPage {
         )
     }
 
+    /// 快照中的用户级条目切片（未就绪时为空，渲染零克隆）。
+    fn ready_user_entries(&self) -> &[Entry] {
+        self.ready_scan()
+            .map_or(&[], |entries| entries.user.as_slice())
+    }
+
     /// 快照中的用户级条目（未就绪时为空，事件处理器只读内存）。
     fn user_entries(&self) -> Vec<Entry> {
-        self.ready_scan()
-            .map_or_else(Vec::new, |entries| entries.user.clone())
+        self.ready_user_entries().to_vec()
     }
 
     #[must_use]
     pub fn scan_entries(&self) -> Vec<Entry> {
         self.user_entries()
+    }
+
+    #[must_use]
+    pub fn can_start_action(&self) -> bool {
+        !self.state.busy && self.state.edit.is_none()
+    }
+
+    #[must_use]
+    pub fn has_unsaved_changes(&self) -> bool {
+        self.state.has_unsaved_changes()
     }
 
     fn project_statuses(&self, name: &str) -> Option<Vec<EntryStatus>> {
@@ -892,11 +897,6 @@ impl SkillsPage {
                 .find(|entry| entry.name == name)
                 .map_or_else(Vec::new, |entry| entry.statuses.clone()),
         )
-    }
-
-    #[must_use]
-    pub fn note_panel_visible(&self) -> bool {
-        note_panel_visible(self.state.view, &self.note_fields(&self.user_entries()))
     }
 
     fn on_agent_confirmed(
@@ -972,7 +972,7 @@ impl SkillsPage {
         cx.notify();
     }
 
-    fn begin_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn begin_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.begin_edit(EditDraft::new_draft(""), window, cx);
     }
 
@@ -1192,7 +1192,7 @@ impl SkillsPage {
         .detach();
     }
 
-    fn open_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.busy {
             return;
         }
@@ -1351,77 +1351,64 @@ impl SkillsPage {
         .detach();
     }
 
-    fn panel_down_listener(
-        &mut self,
-        entries: &[Entry],
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let on_down = cx.listener(|page, event: &MouseDownEvent, _, _| {
-            page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));
-            page.panel_moved = 0.0;
-        });
-        let on_move = cx.listener(|page, event: &MouseMoveEvent, _, cx| {
-            let Some((last_x, last_y)) = page.panel_drag else {
-                return;
-            };
-            let dx = event.position.x.as_f32() - last_x;
-            let dy = event.position.y.as_f32() - last_y;
-            page.state = page
-                .state
-                .clone()
-                .apply(SkillsEvent::MoveNotePanel { dx, dy }, &page.user_entries());
-            page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));
-            page.panel_moved += dx.abs() + dy.abs();
-            cx.notify();
-        });
-        let on_up = Self::panel_up_listener(cx);
-        widgets::floating_note_panel(
+    pub fn request_cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_unsaved_changes() {
+            self.cancel_edit(cx);
+            return;
+        }
+        let page = cx.entity().downgrade();
+        widgets::open_unsaved_guard_dialog(
+            window,
             cx,
-            window.viewport_size().width,
-            "落盘差异说明",
-            &self.note_fields(entries),
-            self.state.panel,
-            &self.panel_ctl,
-            widgets::FloatingPanelHandlers {
-                on_down: Box::new(on_down),
-                on_move: Box::new(on_move),
-                on_up: Box::new(on_up),
-            },
-        )
+            std::rc::Rc::new(move |_, cx| {
+                let _ = page.upgrade().map(|page| {
+                    page.update(cx, SkillsPage::cancel_edit);
+                });
+            }),
+        );
     }
 
-    fn note_fields(&self, entries: &[Entry]) -> Vec<widgets::NoteField> {
-        let Some(name) = self.state.selected.as_deref() else {
-            return Vec::new();
-        };
-        let Some(entry) = entries.iter().find(|entry| entry.name == name) else {
-            return Vec::new();
-        };
-        let Ok(files) = self.cached_source_files(entry) else {
-            return Vec::new();
-        };
-        let canonical = files
-            .get(Path::new("SKILL.md"))
-            .cloned()
-            .unwrap_or_default();
-        let project_installed = self
-            .project_statuses(name)
-            .and_then(|statuses| statuses.get(self.state.preview_agent_ix).copied())
-            .is_some_and(|status| catalog::level_installed(&status));
-        let (scope, view_root) = capability_ops::effective_view_root(
-            self.project_root.as_deref(),
-            project_installed,
-            &catalog::user_root(),
-        );
-        let view = catalog::skill_view(
-            self.state.preview_agent_ix,
-            scope,
-            &view_root,
-            name,
-            &canonical,
-        );
-        catalog::skill_note_fields(&view)
+    fn discard_and_select(&mut self, name: String, cx: &mut Context<Self>) {
+        self.cancel_edit(cx);
+        self.state = self
+            .state
+            .clone()
+            .apply(SkillsEvent::Select(Some(name)), &self.scan_entries());
+        cx.notify();
+    }
+
+    fn request_select_entry(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.edit.is_some() {
+            let same_existing = self
+                .state
+                .edit
+                .as_ref()
+                .is_some_and(|edit| !edit.is_new && edit.name == name);
+            if same_existing {
+                return;
+            }
+            if !self.has_unsaved_changes() {
+                self.discard_and_select(name, cx);
+                return;
+            }
+            let page = cx.entity().downgrade();
+            widgets::open_unsaved_guard_dialog(
+                window,
+                cx,
+                std::rc::Rc::new(move |_, cx| {
+                    let name = name.clone();
+                    let _ = page.upgrade().map(|page| {
+                        page.update(cx, |page, cx| page.discard_and_select(name, cx));
+                    });
+                }),
+            );
+            return;
+        }
+        self.state = self
+            .state
+            .clone()
+            .apply(SkillsEvent::Select(Some(name)), &self.scan_entries());
+        cx.notify();
     }
 
     fn select_view_file(&mut self, rel: &str, cx: &mut Context<Self>) {
@@ -1497,24 +1484,40 @@ impl SkillsPage {
         sync_file_tree(&self.view_tree, nodes, active, &mut self.view_tree_sync, cx);
     }
 
-    fn panel_up_listener(
-        cx: &mut Context<Self>,
-    ) -> impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static {
-        cx.listener(|page, _: &MouseUpEvent, _, cx| {
-            let clicked = page.panel_drag.is_some() && page.panel_moved < 4.0;
-            page.panel_drag = None;
-            if clicked {
-                page.state = page
-                    .state
-                    .clone()
-                    .apply(SkillsEvent::ToggleNotePanel, &page.user_entries());
-            }
-            cx.notify();
-        })
-    }
-
-    fn render_list(&mut self, entries: &[Entry], cx: &mut Context<Self>) -> AnyElement {
+    fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
+        if matches!(self.scan, catalog::TwoLevelSnapshot::Loading) {
+            let skeleton = widgets::loading_skeleton("skills-loading-skeleton", 6);
+            return widgets::capability_left_pane(
+                cx,
+                "skills-search-input",
+                &self.search,
+                skeleton,
+            );
+        }
+        let entries = self.ready_user_entries();
         let visible: Vec<&Entry> = self.state.visible(entries);
+        if visible.is_empty() {
+            let desc = if self.state.query.trim().is_empty() {
+                "点击右上角「导入」或「＋ 新建技能」添加自定义技能"
+            } else {
+                "请尝试调整搜索词或清除筛选"
+            };
+            let empty = v_flex()
+                .id("skills-list-empty")
+                .test_support()
+                .flex_1()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .p_4()
+                .child(widgets::empty_state(
+                    "无匹配技能",
+                    Some(desc),
+                    None::<AnyElement>,
+                ))
+                .into_any_element();
+            return widgets::capability_left_pane(cx, "skills-search-input", &self.search, empty);
+        }
         let selected = self.state.selected.clone();
         let cards: Vec<AnyElement> = visible
             .into_iter()
@@ -1536,39 +1539,15 @@ impl SkillsPage {
                         enabled: entry.enabled,
                         toggle_id: SharedString::from(format!("skill-toggle-{name}")),
                     },
-                    cx.listener(move |page, _, _, cx| {
-                        page.state = page.state.clone().apply(
-                            SkillsEvent::Select(Some(name_for_select.clone())),
-                            &page.scan_entries(),
-                        );
-                        cx.notify();
+                    cx.listener(move |page, _, window, cx| {
+                        page.request_select_entry(name_for_select.clone(), window, cx);
                     }),
                     toggle,
                 )
             })
             .collect();
-        widgets::capability_list_container("skill-list", &self.list_scroll, cards)
-    }
-
-    fn with_panel_tracking(container: Div, cx: &mut Context<Self>) -> Div {
-        let on_move = cx.listener(|page, event: &MouseMoveEvent, _, cx| {
-            let Some((last_x, last_y)) = page.panel_drag else {
-                return;
-            };
-            let dx = event.position.x.as_f32() - last_x;
-            let dy = event.position.y.as_f32() - last_y;
-            page.state = page
-                .state
-                .clone()
-                .apply(SkillsEvent::MoveNotePanel { dx, dy }, &page.user_entries());
-            page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));
-            page.panel_moved += dx.abs() + dy.abs();
-            cx.notify();
-        });
-        let on_up = Self::panel_up_listener(cx);
-        container
-            .on_mouse_move(on_move)
-            .on_mouse_up(MouseButton::Left, on_up)
+        let list = widgets::capability_list_container("skill-list", &self.list_scroll, cards);
+        widgets::capability_left_pane(cx, "skills-search-input", &self.search, list)
     }
 
     fn select_draft_file(&mut self, rel: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1651,7 +1630,9 @@ impl SkillsPage {
                             .small()
                             .ghost()
                             .label("取消")
-                            .on_click(cx.listener(|page, _, _, cx| page.cancel_edit(cx))),
+                            .on_click(cx.listener(|page, _, window, cx| {
+                                page.request_cancel_edit(window, cx);
+                            })),
                     ),
             );
         let error_row = v_flex()
@@ -1756,12 +1737,7 @@ impl SkillsPage {
         clippy::too_many_lines,
         reason = "详情区按编辑态与只读态分叉渲染，拆分会割裂两条分支的布局骨架"
     )]
-    fn render_detail(
-        &mut self,
-        entries: &[Entry],
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> (AnyElement, Option<AnyElement>) {
+    fn render_detail(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let border = theme.border;
         let empty = || {
@@ -1779,22 +1755,27 @@ impl SkillsPage {
         };
         if let Some(draft) = self.state.edit.clone() {
             let detail = self.render_edit(&draft, window, cx);
-            return (
-                Self::with_panel_tracking(v_flex().flex_1().min_h_0().min_w_0().child(detail), cx)
-                    .into_any_element(),
-                None,
-            );
+            return v_flex()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .child(detail)
+                .into_any_element();
         }
         let Some(name) = self.state.selected.clone() else {
-            return (empty(), None);
+            return empty();
         };
-        let Some(entry) = entries
+        let Some(entry) = self
+            .ready_user_entries()
             .iter()
             .find(|candidate| candidate.name == name)
-            .cloned()
         else {
-            return (empty(), None);
+            return empty();
         };
+        let entry_name = entry.name.clone();
+        let entry_builtin = entry.origin == catalog::Origin::Builtin;
+        let entry_enabled = entry.enabled;
+        let files = self.cached_source_files(entry);
         let busy = self.state.busy;
         let page = cx.entity().downgrade();
         let page_delete = page.clone();
@@ -1817,14 +1798,14 @@ impl SkillsPage {
         let head = widgets::detail_head(
             cx,
             "skill",
-            &entry.name,
-            entry.origin == catalog::Origin::Builtin,
-            entry.enabled,
+            &entry_name,
+            entry_builtin,
+            entry_enabled,
             busy,
             Some(open_edit),
             Some(open_delete),
         );
-        let files = match self.cached_source_files(&entry) {
+        let files = match files {
             Ok(files) => files,
             Err(error) => return Self::render_source_error(head, &error, cx),
         };
@@ -1860,16 +1841,24 @@ impl SkillsPage {
         let tree = widgets::file_list(cx, &self.view_tree);
         let source = files.get(&active).map_or("", String::as_str);
         let note_fields = catalog::skill_note_fields(&skill_view);
-        let show_panel = note_panel_visible(view, &note_fields);
         let content = match view {
             SkillView::Source => widgets::mono_text_block(cx, source).into_any_element(),
             SkillView::MarkdownPreview => widgets::markdown_block(cx, source),
             SkillView::AgentRender => {
-                let (unavailable, files) = skill_agent_render_parts(&skill_view);
-                widgets::agent_render_block(cx, unavailable, &files)
+                let (unavailable, rendered_files) = skill_agent_render_parts(&skill_view);
+                v_flex()
+                    .child(widgets::agent_render_block(
+                        cx,
+                        unavailable,
+                        &rendered_files,
+                    ))
+                    .when(!note_fields.is_empty(), |col| {
+                        col.child(widgets::inline_note_block(cx, "落盘差异说明", &note_fields))
+                    })
+                    .into_any_element()
             }
         };
-        let detail = v_flex()
+        v_flex()
             .flex_1()
             .min_h_0()
             .min_w_0()
@@ -1906,44 +1895,17 @@ impl SkillsPage {
                             ),
                         ),
                 ),
-            );
-        let plain_entries = entries.to_vec();
-        let panel = show_panel.then(|| self.panel_down_listener(&plain_entries, window, cx));
-        (
-            Self::with_panel_tracking(detail, cx).into_any_element(),
-            panel,
-        )
+            )
+            .into_any_element()
     }
 }
 
 impl Render for SkillsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let entries = self.scan_entries();
-        let count = format!("{} 项", self.state.visible(&entries).len());
-        let busy = self.state.busy;
-        let editing = self.state.edit.is_some();
-        let list = self.render_list(&entries, cx);
-        let (detail, panel) = self.render_detail(&entries, window, cx);
-        let search = widgets::search_input(&self.search, 170., "skills-search-input");
         let banner = self.scan_failed_banner(cx);
-        let actions = widgets::capability_header_actions(
-            widgets::CapabilityHeaderActionsSpec {
-                import_id: "skill-import",
-                new_id: "skill-new",
-                new_label: "＋ 新建技能",
-                busy,
-                editing,
-            },
-            search.into_any_element(),
-            cx.listener(|page, _, window, cx| {
-                page.open_import(window, cx);
-            }),
-            cx.listener(|page, _, window, cx| {
-                page.begin_new(window, cx);
-            }),
-        );
-        let header = widgets::page_header(cx, "技能", &count, actions);
-        widgets::capability_split_shell(cx, "skills-split", header, banner, list, detail, panel)
+        let rendered_list = self.render_list(cx);
+        let detail = self.render_detail(window, cx);
+        widgets::capability_split_shell(cx, "skills-split", banner, rendered_list, detail)
     }
 }
 
@@ -2038,14 +2000,6 @@ mod tests {
         assert_eq!(state.selected.as_deref(), Some("a"));
         assert_eq!(state.query, "");
         assert_eq!(state.view, SkillView::Source);
-    }
-
-    #[test]
-    fn initial_docks_note_panel_expanded_at_corner() {
-        let state = SkillsState::initial(&[]);
-        assert!(!state.panel.collapsed);
-        assert_eq!(state.panel.dx, 16.0);
-        assert_eq!(state.panel.dy, 16.0);
     }
 
     #[test]
@@ -2147,50 +2101,14 @@ mod tests {
     }
 
     #[test]
-    fn toggle_note_panel_flips_collapsed() {
-        let state = SkillsState::initial(&[]);
-        let state = apply(&state, SkillsEvent::ToggleNotePanel, &[]);
-        assert!(state.panel.collapsed);
-        let state = state.apply(SkillsEvent::ToggleNotePanel, &[]);
-        assert!(!state.panel.collapsed);
-    }
-
-    #[test]
-    fn move_note_panel_shifts_corner_offsets() {
-        let state = SkillsState::initial(&[]).apply(
-            SkillsEvent::MoveNotePanel {
-                dx: -24.0,
-                dy: -10.0,
-            },
-            &[],
-        );
-        assert_eq!(state.panel.dx, 40.0);
-        assert_eq!(state.panel.dy, 26.0);
-    }
-
-    #[test]
-    fn move_note_panel_clamps_at_zero() {
-        let state = SkillsState::initial(&[]).apply(
-            SkillsEvent::MoveNotePanel {
-                dx: f32::MAX,
-                dy: f32::MAX,
-            },
-            &[],
-        );
-        assert_eq!(state.panel.dx, 0.0);
-        assert_eq!(state.panel.dy, 0.0);
-    }
-
-    #[test]
-    fn note_panel_visible_tracks_view_and_fields() {
-        let fields = vec![widgets::NoteField {
-            name: "agents/openai.yaml".into(),
-            text: "追加".into(),
-        }];
-        assert!(note_panel_visible(SkillView::AgentRender, &fields));
-        assert!(!note_panel_visible(SkillView::AgentRender, &[]));
-        assert!(!note_panel_visible(SkillView::Source, &fields));
-        assert!(!note_panel_visible(SkillView::MarkdownPreview, &fields));
+    fn has_unsaved_changes_tracks_draft_diff_from_baseline() {
+        let draft = EditDraft::new_draft("my-skill");
+        let state = SkillsState::initial(&[]).apply(SkillsEvent::BeginEdit(draft), &[]);
+        assert!(!state.has_unsaved_changes());
+        let state = state.apply(SkillsEvent::SetDraftSource("# 修改".into()), &[]);
+        assert!(state.has_unsaved_changes());
+        let state = state.apply(SkillsEvent::CancelEdit, &[]);
+        assert!(!state.has_unsaved_changes());
     }
 
     #[test]
@@ -2650,13 +2568,15 @@ mod tests {
         dir
     }
 
-    const ROUTING_TESTS: [&str; 6] = [
+    const ROUTING_TESTS: [&str; 8] = [
         "skills_page::tests::detail_head_edit_callback_routes_to_page_edit",
         "skills_page::tests::detail_head_has_no_install_button_or_enable_hint",
         "skills_page::tests::scan_failed_banner_renders_with_builtin_entries_on_custom_error",
         "skills_page::tests::entry_toggle_callback_routes_to_page_toggle",
         "skills_page::tests::agent_render_block_maps_page_view_into_render",
         "skills_page::tests::toolbar_target_dir_hint_appears_only_in_agent_render",
+        "skills_page::tests::loading_skeleton_renders_when_scan_is_loading",
+        "skills_page::tests::empty_state_renders_when_query_matches_nothing",
     ];
 
     #[test]
@@ -3018,5 +2938,54 @@ mod tests {
             toolbar_contains(window, "skill-toolbar-dir", cx),
             "Agent 渲染视图应出现目标目录提示"
         );
+    }
+
+    #[gpui_kit::test]
+    fn loading_skeleton_renders_when_scan_is_loading(cx: &mut gpui_kit::TestAppContext) {
+        if !require_isolated() {
+            return;
+        }
+        let _home = temp_forge_home();
+        let (window, page) = open_page_window(cx, &PageSeed::default(), |page| FullPageProbe {
+            page: page.clone(),
+        });
+        page.update(cx, |page, _| {
+            page.scan = catalog::TwoLevelSnapshot::Loading;
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("skills-search-input").visible());
+            assert!(window.find("skills-loading-skeleton").visible());
+        })
+        .expect("窗口内查询失败");
+    }
+
+    #[gpui_kit::test]
+    fn empty_state_renders_when_query_matches_nothing(cx: &mut gpui_kit::TestAppContext) {
+        if !require_isolated() {
+            return;
+        }
+        let _home = temp_forge_home();
+        let (window, page) = open_page_window(cx, &PageSeed::default(), |page| FullPageProbe {
+            page: page.clone(),
+        });
+        let list = entries(&[("alpha", "甲")]);
+        page.update(cx, |page, _| {
+            page.scan = catalog::TwoLevelSnapshot::Ready(catalog::TwoLevelEntries {
+                user: list.clone(),
+                project: None,
+                custom_error: None,
+            });
+            page.state = page
+                .state
+                .clone()
+                .apply(SkillsEvent::Query("no-such-skill".into()), &list);
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("skills-search-input").visible());
+            assert!(window.find("skills-list-empty").visible());
+        })
+        .expect("窗口内查询失败");
     }
 }

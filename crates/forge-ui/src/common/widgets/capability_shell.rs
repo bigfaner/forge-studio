@@ -1,17 +1,19 @@
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _,
+    AnyElement, App, ClickEvent, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
     Window, div, px,
 };
 
 use super::detail::entry_toggle;
 use super::entry::{EntryCard, entry_card};
+use super::tag::{PillVariant, pill};
 
 pub struct CapabilityEntryItem<'a> {
     pub index: usize,
@@ -45,6 +47,11 @@ pub fn capability_entry_card(
     let toggle = (!item.builtin)
         .then(|| on_toggle.map(|action| entry_toggle(item.toggle_id, item.enabled, action)))
         .flatten();
+    let badges = if item.builtin {
+        div().into_any_element()
+    } else {
+        pill(cx, PillVariant::Default, "自定义").into_any_element()
+    };
     entry_card(
         cx,
         EntryCard {
@@ -53,11 +60,43 @@ pub fn capability_entry_card(
             name: item.name,
             description: item.description,
             builtin: item.builtin,
-            badges: div().into_any_element(),
+            badges,
             toggle,
         },
         on_select,
     )
+}
+
+#[must_use]
+pub fn capability_left_pane(
+    cx: &App,
+    search_id: &'static str,
+    search_state: &Entity<InputState>,
+    body: AnyElement,
+) -> AnyElement {
+    let border = cx.theme().border;
+    v_flex()
+        .size_full()
+        .min_h_0()
+        .min_w_0()
+        .child(
+            div()
+                .flex_shrink_0()
+                .w_full()
+                .p_2()
+                .border_b_1()
+                .border_color(border)
+                .child(Input::new(search_state).id(search_id).small().w_full()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_hidden()
+                .child(body),
+        )
+        .into_any_element()
 }
 
 #[must_use]
@@ -90,14 +129,13 @@ pub struct CapabilityHeaderActionsSpec {
 #[must_use]
 pub fn capability_header_actions(
     spec: CapabilityHeaderActionsSpec,
-    search: AnyElement,
     on_import: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_new: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let disabled = spec.busy || spec.editing;
     h_flex()
+        .items_center()
         .gap_2()
-        .child(search)
         .child(
             Button::new(spec.import_id)
                 .small()
@@ -120,11 +158,9 @@ pub fn capability_header_actions(
 pub fn capability_split_shell(
     cx: &App,
     split_id: &'static str,
-    header: impl IntoElement,
     banner: Option<AnyElement>,
     left: AnyElement,
     detail: AnyElement,
-    overlay: Option<AnyElement>,
 ) -> AnyElement {
     let background = cx.theme().background;
     v_flex()
@@ -132,26 +168,20 @@ pub fn capability_split_shell(
         .min_h_0()
         .min_w_0()
         .bg(background)
-        .child(header)
         .children(banner)
         .child(
-            div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .child(
-                    h_resizable(split_id)
-                        .child(
-                            resizable_panel()
-                                .size(px(340.))
-                                .size_range(px(240.)..px(520.))
-                                .flex_none()
-                                .self_stretch()
-                                .child(left),
-                        )
-                        .child(resizable_panel().self_stretch().child(detail)),
-                )
-                .children(overlay),
+            div().relative().flex_1().min_h_0().child(
+                h_resizable(split_id)
+                    .child(
+                        resizable_panel()
+                            .size(px(340.))
+                            .size_range(px(240.)..px(520.))
+                            .flex_none()
+                            .self_stretch()
+                            .child(left),
+                    )
+                    .child(resizable_panel().self_stretch().child(detail)),
+            ),
         )
         .into_any_element()
 }

@@ -9,8 +9,8 @@ use gpui_kit::component::{ActiveTheme as _, IndexPath, Sizable as _, h_flex, v_f
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
-    IntoElement, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, TestSupportExt as _, Window, div, px,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription,
+    TestSupportExt as _, Window, div, px,
 };
 
 use crate::Studio;
@@ -69,7 +69,6 @@ pub struct HooksState {
     pub agents: Vec<AgentHooksCard>,
     pub selected_agent: Option<&'static str>,
     pub selected_hook: Option<HookKey>,
-    pub panel: widgets::FloatingPanelState,
 }
 
 /// 选中 hook 的身份键：(事件 + matcher) 复合键。同事件可挂多条异 matcher
@@ -92,9 +91,6 @@ pub fn hook_key(entry: &forge_agents::HookEntryView) -> HookKey {
 pub enum HooksEvent {
     SelectAgent(Option<String>),
     SelectHook(HookKey),
-    TogglePanel,
-    CollapsePanel,
-    MovePanel { dx: f32, dy: f32 },
 }
 
 /// 当前口径显示的那份 hook 视图：项目级口径取项目级，生效口径在项目级有已装
@@ -228,7 +224,6 @@ impl HooksState {
             agents,
             selected_agent,
             selected_hook,
-            panel: widgets::FloatingPanelState::docked(),
         }
     }
 
@@ -246,12 +241,6 @@ impl HooksState {
                 });
             }
             HooksEvent::SelectHook(entry) => state.selected_hook = Some(entry),
-            HooksEvent::TogglePanel => state.panel.collapsed = !state.panel.collapsed,
-            HooksEvent::CollapsePanel => state.panel.collapsed = true,
-            HooksEvent::MovePanel { dx, dy } => {
-                state.panel.dx = (state.panel.dx - dx).max(0.0);
-                state.panel.dy = (state.panel.dy - dy).max(0.0);
-            }
         }
         state
     }
@@ -368,9 +357,6 @@ pub struct HooksPage {
     )>,
     exe_located: ExeLocatedCache,
     hook_select: Entity<HookSelectState>,
-    panel_ctl: widgets::FloatingPanelCtl,
-    panel_drag: Option<(f32, f32)>,
-    panel_moved: f32,
     project_root: Option<PathBuf>,
     _select_events: Subscription,
 }
@@ -554,9 +540,6 @@ pub fn build(window: &mut Window, cx: &mut Context<Studio>, seed: &PageSeed) -> 
             hook_views: None,
             exe_located,
             hook_select,
-            panel_ctl: widgets::FloatingPanelCtl::default(),
-            panel_drag: None,
-            panel_moved: 0.0,
             project_root: seed.project_root.clone(),
             _select_events: select_events,
         };
@@ -584,60 +567,6 @@ impl HooksPage {
 
     fn note_fields(&self) -> Vec<widgets::NoteField> {
         resolve_hook(&self.state).map_or_else(Vec::new, hook_note_fields)
-    }
-
-    fn panel_down_listener(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let on_down = cx.listener(|page, event: &MouseDownEvent, _, _| {
-            page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));
-            page.panel_moved = 0.0;
-        });
-        let on_move = cx.listener(|page, event: &MouseMoveEvent, _, cx| {
-            let Some((last_x, last_y)) = page.panel_drag else {
-                return;
-            };
-            let dx = event.position.x.as_f32() - last_x;
-            let dy = event.position.y.as_f32() - last_y;
-            page.state = page.state.clone().apply(HooksEvent::MovePanel { dx, dy });
-            page.panel_drag = Some((event.position.x.as_f32(), event.position.y.as_f32()));
-            page.panel_moved += dx.abs() + dy.abs();
-            cx.notify();
-        });
-        let on_up = Self::panel_up_listener(cx);
-        let agent_name = selected_card(&self.state).map_or("", |card| card.display_name);
-        let title = format!("说明 · {agent_name}");
-        let fields = self.note_fields();
-        div()
-            .id("hooks-note-panel")
-            .test_support()
-            .child(div().id("hooks-note-header").test_support().child(
-                widgets::floating_note_panel(
-                    cx,
-                    window.viewport_size().width,
-                    &title,
-                    &fields,
-                    self.state.panel,
-                    &self.panel_ctl,
-                    widgets::FloatingPanelHandlers {
-                        on_down: Box::new(on_down),
-                        on_move: Box::new(on_move),
-                        on_up: Box::new(on_up),
-                    },
-                ),
-            ))
-            .into_any_element()
-    }
-
-    fn panel_up_listener(
-        cx: &mut Context<Self>,
-    ) -> impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static {
-        cx.listener(|page, _: &MouseUpEvent, _, cx| {
-            let clicked = page.panel_drag.is_some() && page.panel_moved < 4.0;
-            page.panel_drag = None;
-            if clicked {
-                page.state = page.state.clone().apply(HooksEvent::TogglePanel);
-            }
-            cx.notify();
-        })
     }
 }
 
@@ -777,6 +706,10 @@ impl HooksPage {
         let Some(entry) = resolve_hook(&self.state) else {
             return empty_center("该 Agent 未定义 hook 入口");
         };
+        let fields = self.note_fields();
+        let agent_name = selected_card(&self.state).map_or("", |card| card.display_name);
+        let note_section = (!fields.is_empty())
+            .then(|| widgets::inline_note_block(cx, &format!("说明 · {agent_name}"), &fields));
         let detail = detail_column(cx, card, entry);
         let preview = preview_column(cx, entry, self.exe_located.located());
         let head = self.render_head(cx);
@@ -806,7 +739,12 @@ impl HooksPage {
                                     .min_h_0()
                                     .overflow_y_scrollbar()
                                     .p(px(16.))
-                                    .child(v_flex().gap_3().child(detail).child(preview)),
+                                    .child(
+                                        v_flex().gap_3().child(detail).child(preview).when_some(
+                                            note_section,
+                                            gpui_kit::ParentElement::child,
+                                        ),
+                                    ),
                             ),
                     ),
             )
@@ -901,12 +839,11 @@ fn detail_column(
 }
 
 impl Render for HooksPage {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let count = format!("{} 个 Agent", self.state.agents.len());
         let list = self.render_agent_list(cx);
         let right = self.render_right(cx);
-        let panel = (!self.note_fields().is_empty()).then(|| self.panel_down_listener(window, cx));
         let header = widgets::page_header(cx, "Hooks", &count, div().into_any_element());
         v_flex()
             .flex_1()
@@ -930,7 +867,6 @@ impl Render for HooksPage {
                         .child(right),
                 ),
             )
-            .children(panel)
     }
 }
 
@@ -1047,7 +983,6 @@ mod tests {
                 matcher: None
             })
         );
-        assert_eq!(state.panel, widgets::FloatingPanelState::docked());
     }
 
     #[test]
@@ -1401,43 +1336,6 @@ mod tests {
     }
 
     #[test]
-    fn toggle_panel_flips_collapsed_roundtrip() {
-        let state = HooksState::initial(vec![]);
-        let collapsed = state.clone().apply(HooksEvent::TogglePanel);
-        assert!(collapsed.panel.collapsed);
-        let restored = collapsed.apply(HooksEvent::TogglePanel);
-        assert!(!restored.panel.collapsed);
-    }
-
-    #[test]
-    fn collapse_panel_collapses_without_resurrection() {
-        let state = HooksState::initial(vec![]).apply(HooksEvent::CollapsePanel);
-        assert!(state.panel.collapsed);
-        let state = state.apply(HooksEvent::CollapsePanel);
-        assert!(state.panel.collapsed);
-    }
-
-    #[test]
-    fn move_panel_shifts_corner_offsets() {
-        let state = HooksState::initial(vec![]).apply(HooksEvent::MovePanel {
-            dx: -24.0,
-            dy: -10.0,
-        });
-        assert_eq!(state.panel.dx, 40.0);
-        assert_eq!(state.panel.dy, 26.0);
-    }
-
-    #[test]
-    fn move_panel_clamps_at_zero() {
-        let state = HooksState::initial(vec![]).apply(HooksEvent::MovePanel {
-            dx: f32::MAX,
-            dy: f32::MAX,
-        });
-        assert_eq!(state.panel.dx, 0.0);
-        assert_eq!(state.panel.dy, 0.0);
-    }
-
-    #[test]
     fn status_pill_maps_install_facts_and_unavailability() {
         assert_eq!(
             hook_status_pill(&Ok(true), false),
@@ -1687,9 +1585,6 @@ mod tests {
                 hook_views: Some((Vec::new(), None)),
                 exe_located: ExeLocatedCache { located: true },
                 hook_select,
-                panel_ctl: widgets::FloatingPanelCtl::default(),
-                panel_drag: None,
-                panel_moved: 0.0,
                 project_root: None,
                 _select_events: select_events,
             }

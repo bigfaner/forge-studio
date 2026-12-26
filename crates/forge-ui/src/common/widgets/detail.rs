@@ -36,21 +36,19 @@ pub fn detail_head(
     let entry_name = name.to_owned();
     let entry_for_delete = entry_name.clone();
     let entry_for_edit = entry_name.clone();
-    let status_row = h_flex().gap_2().when(!builtin, |row| {
-        let (variant, word) = if enabled {
-            (PillVariant::Green, "已启用")
-        } else {
-            (PillVariant::Default, "已禁用")
-        };
-        row.child(
-            div()
-                .id(SharedString::from(format!("{id_prefix}-status-{name}")))
-                .test_support()
-                .aria_label(word)
-                .gap_2()
-                .child(pill(cx, variant, word)),
-        )
-    });
+    let origin_label = if builtin { "内置" } else { "自定义" };
+    let status_row = h_flex()
+        .gap_2()
+        .child(pill(cx, PillVariant::Default, origin_label))
+        .when(!builtin && !enabled, |row| {
+            row.child(
+                div()
+                    .id(SharedString::from(format!("{id_prefix}-status-{name}")))
+                    .test_support()
+                    .aria_label("已禁用")
+                    .child(pill(cx, PillVariant::Default, "已禁用")),
+            )
+        });
     v_flex()
         .flex_shrink_0()
         .px(px(16.))
