@@ -403,8 +403,8 @@ fn kpi_block_assembles_with_one_read_request() {
     );
     assert_eq!(counting.distinct_keys(RecordingReader::OVERVIEW_SUMMARY), 1);
     assert_eq!(
-        kpi.pending_decisions, 6,
-        "5 条待验收裁决（4 里程碑 + 1 spec）+ 1 条受阻"
+        kpi.pending_decisions, 7,
+        "5 条待验收裁决（4 里程碑 + 1 spec）+ 1 条待评审 + 1 条受阻"
     );
     assert_eq!(kpi.awaiting_acceptance_specs, 1);
     assert_eq!(kpi.ac_met, 0, "夹具 AC 均无结算");
@@ -454,7 +454,10 @@ fn decisions_block_assembles_with_one_request_and_matches_kpi_count() {
         vec![".forge/specs/fx-wide-4/spec.md"],
         "DecisionItem.refs 与 api-usage §2.2 参考文件 chip 序列对齐"
     );
-    assert_eq!(rows.len(), 6);
+    assert_eq!(rows.len(), 7);
+    let approval: Vec<&DecisionItem> = rows.iter().filter(|row| row.phase == "approval").collect();
+    assert_eq!(approval.len(), 1, "fx-wide-1 待评审规格计入 approval 行");
+    assert_eq!(approval[0].actions, vec!["评审"]);
     let blocked: Vec<&DecisionItem> = rows.iter().filter(|row| row.phase == "blocked").collect();
     assert_eq!(blocked.len(), 1, "fx_task_chain 的受阻卡计入 blocked 行");
 
