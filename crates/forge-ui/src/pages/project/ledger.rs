@@ -55,7 +55,9 @@ use crate::pages::project::overview_data::LoadFailure;
 use crate::pages::{NavTarget, PageSeed, SpecView};
 use crate::shell_counts::ShellStatus;
 use crate::studio_read::stderr_diag_sink;
-use crate::studio_read::{ReadDiagSink, SharedReader, StudioReaderHandle, report_degraded};
+use crate::studio_read::{
+    ReadDiagSink, SharedReader, StudioReaderHandle, report_degraded, source_task_label,
+};
 use crate::theme::{DOT_AMBER, DOT_GREEN, DOT_NEUTRAL, DOT_RED, dot_color, soft_amber};
 use gpui_kit::base::TestTextExt as _;
 
@@ -481,9 +483,12 @@ fn bug_dialog(page: &WeakEntity<LedgerPage>, window: &mut Window, cx: &mut App) 
     let Some(detail) = entity.read(cx).detail.clone() else {
         return Dialog::new(cx);
     };
+    let project_key = entity.read(cx).project_key.clone();
+    let task_label = source_task_label(&project_key, detail.card.row.source_task_id.as_deref());
     let (task_link, predecessor_link) = ledger_dialog_links(&detail.card.row, page);
     let data = bug_dialog_data(
         &detail.card.row,
+        task_label,
         task_link,
         predecessor_link,
         Some(commit_open_link(page)),

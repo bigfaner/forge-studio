@@ -1930,22 +1930,41 @@ fn bug_meta_text(value: Option<&str>) -> DetailValue {
 
 /// Bug 详情弹窗视图模型装配（跨入口唯一实现）：跳缝动作由入口注入——台账页经
 /// `ledger_dialog_links`，概览页注入同弹窗换 target 的自有页缝。
+fn is_uuid(text: &str) -> bool {
+    text.len() == 36
+        && text.bytes().enumerate().all(|(ix, byte)| match ix {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => byte.is_ascii_hexdigit(),
+        })
+}
+
 pub(crate) fn bug_dialog_data(
     row: &BugRow,
+    task_label: Option<String>,
     task_link: Option<DetailLinkAction>,
     predecessor_link: Option<DetailLinkAction>,
     commit_link: Option<DetailLinkAction>,
 ) -> DetailDialogData {
     let (status_label, status_variant) = status_pill(row.bug_status);
-    let task = row
-        .source_task_id
-        .clone()
-        .filter(|task| !task.is_empty())
-        .zip(task_link)
-        .map(|(task, on_click)| DetailValue::Link {
-            text: SharedString::from(task),
+    let task_text = task_label.filter(|label| !label.is_empty()).or_else(|| {
+        row.source_task_id
+            .as_deref()
+            .filter(|task| !task.is_empty())
+            .map(|task| {
+                if is_uuid(task) {
+                    crate::common::labels::short_id(task).to_owned()
+                } else {
+                    task.to_owned()
+                }
+            })
+    });
+    let task = task_text.map(|text| match task_link {
+        Some(on_click) => DetailValue::Link {
+            text: SharedString::from(text),
             on_click,
-        });
+        },
+        None => DetailValue::Text(SharedString::from(text)),
+    });
     let predecessor = row
         .recurrence_of
         .clone()
@@ -2831,5 +2850,94 @@ mod tests {
             assert!(commit_pill.size.width < value_cell.size.width * 0.75);
         })
         .expect("断言复制钮位置与胶囊收宽");
+    }
+
+    #[test]
+    fn bug_dialog_data_formats_source_task_without_raw_uuid() {
+        let base_row = |source_task_id: Option<&str>| BugRow {
+            id: "63e78230-0000-0000-0000-000000000000".to_owned(),
+            project_key: "proj".to_owned(),
+            summary: "缺陷".to_owned(),
+            bug_desc: String::new(),
+            trigger_desc: String::new(),
+            expected: String::new(),
+            actual: String::new(),
+            suspected: None,
+            error_type: None,
+            bug_status: BugStatus::Open,
+            recurrence_of: None,
+            source_task_id: source_task_id.map(str::to_owned),
+            container_slug: Some("bug-paydown-5".to_owned()),
+            reporter: "agent".to_owned(),
+            fixer: None,
+            commit_hash: None,
+            worktree: None,
+            branch: None,
+            unresolved_reason: None,
+            fix_approach: None,
+            close_kind: None,
+            close_reason: None,
+            duplicate_of: None,
+            report_session_id: None,
+            fix_session_id: None,
+            created_at: "2026-01-15T08:00:00+00:00".to_owned(),
+            updated_at: "2026-01-15T08:00:00+00:00".to_owned(),
+        };
+        let task_value = |data: DetailDialogData| {
+            data.rows
+                .into_iter()
+                .find(|row| row.label == "首发任务")
+                .expect("首发任务行")
+                .value
+        };
+        let raw_uuid = "11111111-2222-3333-4444-555555555555";
+        let resolved = bug_dialog_data(
+            &base_row(Some(raw_uuid)),
+            Some("bug-paydown-5/2.2 回填首发任务标签".to_owned()),
+            Some(Rc::new(|_, _| {})),
+            None,
+            None,
+        );
+        match task_value(resolved) {
+            DetailValue::Link { text, .. } => {
+                assert_eq!(text.as_ref(), "bug-paydown-5/2.2 回填首发任务标签");
+            }
+            _ => panic!("首发任务应渲染为可点链接"),
+        }
+
+        let unresolved_uuid = bug_dialog_data(
+            &base_row(Some(raw_uuid)),
+            None,
+            Some(Rc::new(|_, _| {})),
+            None,
+            None,
+        );
+        match task_value(unresolved_uuid) {
+            DetailValue::Link { text, .. } => {
+                assert_ne!(text.as_ref(), raw_uuid);
+                assert_eq!(text.as_ref(), "11111111");
+            }
+            _ => panic!("未解析 UUID 也应保留短 ID 链接而不渲染 36 位裸 UUID"),
+        }
+
+        let legacy = bug_dialog_data(
+            &base_row(Some("studio-project-ledger/2.5")),
+            None,
+            Some(Rc::new(|_, _| {})),
+            None,
+            None,
+        );
+        match task_value(legacy) {
+            DetailValue::Link { text, .. } => {
+                assert_eq!(text.as_ref(), "studio-project-ledger/2.5")
+            }
+            _ => panic!("非 UUID 首发任务文本应原样保留"),
+        }
+
+        let empty = bug_dialog_data(&base_row(None), None, None, None, None);
+        match task_value(empty) {
+            DetailValue::Text(text) => assert_eq!(text.as_ref(), "—"),
+            _ => panic!("无首发任务应渲染占位符"),
+        }
     }
 }

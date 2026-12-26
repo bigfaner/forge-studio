@@ -155,9 +155,15 @@ pub(super) fn bug_dialog(
     let Some(detail) = entity.read(cx).bug_detail.clone() else {
         return Dialog::new(cx);
     };
+    let project_key = entity.read(cx).project_key.clone();
+    let task_label = crate::studio_read::source_task_label(
+        &project_key,
+        detail.card.row.source_task_id.as_deref(),
+    );
     let (task_link, predecessor_link) = bug_dialog_links(&detail.card.row, page);
     let data = bug_dialog_data(
         &detail.card.row,
+        task_label,
         task_link,
         predecessor_link,
         Some(commit_open_link(page)),

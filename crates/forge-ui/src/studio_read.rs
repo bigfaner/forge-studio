@@ -217,6 +217,56 @@ pub fn spec_dir_root(project_key: &str) -> std::path::PathBuf {
     decision_doc_root(project_key).join(".forge").join("specs")
 }
 
+#[must_use]
+pub fn format_source_task_label(slug: &str, local_id: &str, title: &str) -> String {
+    format!("{slug}/{local_id} {title}")
+}
+
+#[must_use]
+pub fn source_task_label(project_key: &str, source_task_id: Option<&str>) -> Option<String> {
+    let task_id = source_task_id.filter(|id| !id.is_empty())?;
+    source_task_label_in(&crate::catalog::forge_home(), project_key, task_id)
+}
+
+fn source_task_label_in(forge_root: &Path, project_key: &str, task_id: &str) -> Option<String> {
+    let conn = open_forge_db(forge_root, &SystemClock)
+        .inspect_err(|error| {
+            report_degraded(
+                stderr_diag_sink(),
+                "source_task_label",
+                project_key,
+                "none",
+                &error.to_string(),
+            );
+        })
+        .ok()?;
+    let guard = conn
+        .lock()
+        .inspect_err(|error| {
+            report_degraded(
+                stderr_diag_sink(),
+                "source_task_label",
+                project_key,
+                "none",
+                &error.to_string(),
+            );
+        })
+        .ok()?;
+    let detail = task_detail(
+        &guard,
+        &TaskDetailInput {
+            project_key,
+            task_id,
+        },
+    )
+    .ok()?;
+    Some(format_source_task_label(
+        &detail.card.slug,
+        &detail.card.local_id,
+        &detail.card.title,
+    ))
+}
+
 fn decision_doc_root_in(forge_root: &Path, project_key: &str) -> std::path::PathBuf {
     let fail = |detail: String| {
         report_degraded(
@@ -1255,6 +1305,45 @@ mod tests {
             decision_doc_root_in(root.path(), "absent"),
             std::path::PathBuf::new(),
             "项目缺席收敛空根，不回退全局目录"
+        );
+    }
+
+    #[test]
+    fn source_task_label_formats_matching_task_and_returns_none_when_absent() {
+        let root = tempfile::tempdir().expect("临时根");
+        let conn = open_forge_db(root.path(), &TestClock).expect("建库");
+        let specs = SpecService::from_shared(Arc::clone(&conn));
+        seed_projects(&specs, &["proj-a"]);
+        conn.lock()
+            .expect("连接锁")
+            .execute(
+                "INSERT INTO task_tasks (id, project_key, slug, local_id, title, task_type, expert, task_status, brief, ac_json, priority, scope_json, context_json, tiers, complexity, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'coding-feature', 'feature-dev', 'pending', '', '[]', 'P1', '{}', '[]', '[\"function\"]', 'medium', '2026-01-15T08:00:00+00:00', '2026-01-15T08:00:00+00:00')",
+                [
+                    "11111111-2222-3333-4444-555555555555",
+                    "proj-a",
+                    "bug-paydown-5",
+                    "2.2",
+                    "回填首发任务标签",
+                ],
+            )
+            .expect("预置任务行");
+
+        assert_eq!(
+            source_task_label_in(
+                root.path(),
+                "proj-a",
+                "11111111-2222-3333-4444-555555555555"
+            ),
+            Some("bug-paydown-5/2.2 回填首发任务标签".to_owned())
+        );
+        assert_eq!(
+            source_task_label_in(
+                root.path(),
+                "proj-a",
+                "99999999-2222-3333-4444-555555555555"
+            ),
+            None
         );
     }
 }
