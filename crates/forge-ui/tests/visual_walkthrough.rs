@@ -36,20 +36,32 @@ fn stub_forge_binary() -> PathBuf {
     forge
 }
 
-/// claude 替身 = System32 robocopy 副本（对不存在源目录恒非零退出且不等
-/// stdin）：`claude mcp add` 调用即得「登记跳过」分支；前插隔离子进程 PATH。
+#[cfg(test)]
+#[cfg(unix)]
+fn write_claude_stub(claude: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    std::fs::write(claude, "#!/bin/sh\nexit 1\n").expect("写入 claude 替身脚本");
+    std::fs::set_permissions(claude, std::fs::Permissions::from_mode(0o755))
+        .expect("设置 claude 替身脚本可执行权限");
+}
+
+#[cfg(test)]
+#[cfg(windows)]
+fn write_claude_stub(claude: &std::path::Path) {
+    let exe = std::env::current_exe().expect("定位测试可执行文件");
+    if std::fs::hard_link(&exe, claude).is_err() {
+        std::fs::copy(&exe, claude).expect("复制测试可执行文件为 claude 替身");
+    }
+}
+
 #[cfg(test)]
 fn stub_claude_dir(home: &std::path::Path) -> PathBuf {
     let dir = home.join("claude-stub");
     std::fs::create_dir_all(&dir).expect("创建 claude 替身目录");
     let claude = dir.join(format!("claude{}", std::env::consts::EXE_SUFFIX));
     if !claude.exists() {
-        let source = std::env::var_os("SystemRoot")
-            .map(PathBuf::from)
-            .map(|root| root.join("System32").join("robocopy.exe"))
-            .filter(|source| source.is_file())
-            .expect("System32\\robocopy.exe 应在场（claude 替身源）");
-        std::fs::copy(&source, &claude).expect("复制 robocopy 为 claude 替身");
+        write_claude_stub(&claude);
     }
     dir
 }
@@ -189,7 +201,29 @@ fn exit_with_failures(count: usize) {
     }
 }
 
+#[cfg(windows)]
+#[expect(
+    clippy::exit,
+    reason = "Windows claude 替身通过自复制或硬链充当，识别后须立即非零退出"
+)]
+fn exit_if_claude_stub() {
+    let is_stub = std::env::current_exe()
+        .ok()
+        .and_then(|path| {
+            path.file_stem()
+                .map(|stem| stem.to_string_lossy().eq_ignore_ascii_case("claude"))
+        })
+        .unwrap_or(false);
+    if is_stub {
+        std::process::exit(1);
+    }
+}
+
+#[cfg(not(windows))]
+fn exit_if_claude_stub() {}
+
 fn main() {
+    exit_if_claude_stub();
     let run_requested = std::env::args().any(|arg| arg == "--run");
     if !run_requested {
         return;
