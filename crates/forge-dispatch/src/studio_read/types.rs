@@ -381,6 +381,7 @@ pub struct ModuleAc {
 pub struct RoadmapHead {
     pub slug: String,
     pub title: String,
+    pub brief: Option<String>,
     pub status: String,
     pub product_acs: Vec<AcNode>,
 }

@@ -224,7 +224,8 @@ pub struct BugReadFilter<'a> {
     pub recurrence_only: Option<bool>,
 }
 
-const BUG_SEARCH_COLUMNS: [&str; 10] = [
+const BUG_SEARCH_COLUMNS: [&str; 12] = [
+    "id",
     "summary",
     "bug_desc",
     "trigger_desc",
@@ -233,6 +234,7 @@ const BUG_SEARCH_COLUMNS: [&str; 10] = [
     "bug_status",
     "suspected",
     "error_type",
+    "commit_hash",
     "close_reason",
     "duplicate_of",
 ];
@@ -269,7 +271,7 @@ impl BugReadFilter<'_> {
 
         if let Some(needle) = self.search.map(str::trim).filter(|term| !term.is_empty()) {
             let columns = BUG_SEARCH_COLUMNS.join(" LIKE lower_unicode(?) ESCAPE '\\' OR ");
-            clauses.push(format!("({columns} LIKE lower_unicode(?))"));
+            clauses.push(format!("({columns} LIKE lower_unicode(?) ESCAPE '\\')"));
             let wrapped = format!("%{}%", like_literal(needle));
             binds.extend(std::iter::repeat_n(wrapped, BUG_SEARCH_COLUMNS.len()));
         }
@@ -612,5 +614,29 @@ fn kind_of(value: &str) -> rusqlite::Result<CloseKind> {
             other.to_owned(),
             Type::Text,
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bug_search_includes_id_commit_hash_and_trailing_escape() {
+        let filter = BugReadFilter {
+            project_key: "proj",
+            statuses: &[],
+            search: Some("abc%123"),
+            error_types: &[],
+            recurrence_only: None,
+        };
+        let (where_sql, binds) = filter.where_clause();
+        assert!(where_sql.contains("id LIKE lower_unicode(?) ESCAPE '\\'"));
+        assert!(where_sql.contains("commit_hash LIKE lower_unicode(?) ESCAPE '\\'"));
+        assert!(where_sql.contains("duplicate_of LIKE lower_unicode(?) ESCAPE '\\')"));
+        assert_eq!(
+            binds.iter().filter(|b| b.as_str() == "%abc\\%123%").count(),
+            BUG_SEARCH_COLUMNS.len()
+        );
     }
 }

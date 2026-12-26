@@ -967,33 +967,53 @@ impl RoadmapXrayPage {
                 c.product_acs, c.milestones, c.specs, c.tasks
             )
         });
-        h_flex()
+        let brief = self
+            .state
+            .graph
+            .as_ref()
+            .and_then(|graph| graph.data.roadmap.brief.as_deref())
+            .map(str::trim)
+            .filter(|brief| !brief.is_empty())
+            .map(str::to_owned);
+        v_flex()
             .id("xr-filter-row")
             .test_support()
-            .items_center()
-            .gap(px(12.))
+            .gap(px(6.))
             .px(px(16.))
             .py(px(10.))
             .bg(theme.popover)
             .border_b_1()
             .border_color(theme.border)
-            // 中间层收口 Select 的 w_full：内容定宽，不再占满整行。
-            .child(div().flex_shrink_0().child(
-                Select::new(&self.roadmap_select)
-                    .id("xr-roadmap-select")
-                    .small()
-                    .menu_width(px(320.)),
-            ))
-            .child(div().flex_1())
-            .children(counts.map(|counts| {
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(12.))
+                    // 中间层收口 Select 的 w_full：内容定宽，不再占满整行。
+                    .child(div().flex_shrink_0().child(
+                        Select::new(&self.roadmap_select)
+                            .id("xr-roadmap-select")
+                            .small()
+                            .menu_width(px(320.)),
+                    ))
+                    .child(div().flex_1())
+                    .children(counts.map(|counts| {
+                        div()
+                            .id("xr-counts")
+                            .test_support()
+                            .flex_shrink_0()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_size(px(11.5))
+                            .text_color(theme.muted_foreground)
+                            .child(counts)
+                    })),
+            )
+            .children(brief.map(|brief| {
                 div()
-                    .id("xr-counts")
+                    .id("xr-roadmap-brief")
                     .test_support()
-                    .flex_shrink_0()
-                    .font_family(theme.mono_font_family.clone())
-                    .text_size(px(11.5))
+                    .text_size(px(12.))
                     .text_color(theme.muted_foreground)
-                    .child(counts)
+                    .child(brief)
             }))
             .into_any_element()
     }

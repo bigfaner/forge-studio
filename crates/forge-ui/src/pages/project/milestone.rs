@@ -438,6 +438,8 @@ impl MilestonePage {
             .seq
             .map_or_else(String::new, |seq| format!("M{seq} · "));
         let page_pill = page.clone();
+        let page_roadmap = page.clone();
+        let roadmap_slug = head.roadmap_slug.clone();
         h_flex()
             .items_start()
             .justify_between()
@@ -471,6 +473,22 @@ impl MilestonePage {
                     .flex_shrink_0()
                     .items_center()
                     .gap(px(10.))
+                    .child(
+                        Button::new(named("ms-roadmap-link".to_owned()))
+                            .ghost()
+                            .xsmall()
+                            .child("查看 Roadmap ›")
+                            .on_click(move |_, _, cx| {
+                                let _ = page_roadmap.update(cx, |_, cx| {
+                                    cx.emit(NavEvent {
+                                        target: NavTarget::Roadmap {
+                                            slug: roadmap_slug.clone(),
+                                        },
+                                        selection: None,
+                                    });
+                                });
+                            }),
+                    )
                     .child(mini_bar("ms-bar", head.ac_done, head.ac_total, cx))
                     .child(
                         div()
@@ -606,7 +624,7 @@ impl MilestonePage {
                             .gap(px(8.))
                             .child(Self::column_head(
                                 theme,
-                                "MILESTONE AC",
+                                "AC",
                                 bundle.module_acs.len(),
                                 "ms-col-head-1",
                             ))
@@ -621,7 +639,7 @@ impl MilestonePage {
                             .gap(px(8.))
                             .child(Self::column_head(
                                 theme,
-                                "SPEC",
+                                "关联 Spec",
                                 specs.len(),
                                 "ms-col-head-2",
                             ))

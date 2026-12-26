@@ -88,6 +88,7 @@ pub fn roadmap_xray(conn: &Connection, roadmap_slug: &str) -> Result<RoadmapXray
         roadmap: RoadmapHead {
             slug: roadmap.slug.clone(),
             title: roadmap.title.clone(),
+            brief: roadmap.brief.clone(),
             status: roadmap.status.clone(),
             product_acs,
         },
@@ -109,6 +110,7 @@ struct RoadmapRow {
     project_key: String,
     slug: String,
     title: String,
+    brief: Option<String>,
     status: String,
     ac_entries: Vec<AcEntry>,
 }
@@ -134,7 +136,7 @@ fn parse_ac_entries(json: &str, on: &'static str) -> Result<Vec<AcEntry>, ReadEr
 
 fn load_roadmap(conn: &Connection, roadmap_slug: &str) -> Result<RoadmapRow, ReadError> {
     let mut statement = conn.prepare(
-        "SELECT id, project_key, slug, title, roadmap_status, ac_json FROM spec_roadmaps
+        "SELECT id, project_key, slug, title, brief, roadmap_status, ac_json FROM spec_roadmaps
          WHERE slug = ?1",
     )?;
     let rows = statement
@@ -144,14 +146,15 @@ fn load_roadmap(conn: &Connection, roadmap_slug: &str) -> Result<RoadmapRow, Rea
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(4)?,
                 row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
     match rows.len() {
         1 => {
-            let (id, project_key, slug, title, status, ac_json) = rows
+            let (id, project_key, slug, title, brief, status, ac_json) = rows
                 .into_iter()
                 .next()
                 .ok_or_else(|| invalid_value("roadmap_slug", "row vanished"))?;
@@ -161,6 +164,7 @@ fn load_roadmap(conn: &Connection, roadmap_slug: &str) -> Result<RoadmapRow, Rea
                 project_key,
                 slug,
                 title,
+                brief,
                 status,
             })
         }
