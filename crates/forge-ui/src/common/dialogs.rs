@@ -2616,11 +2616,19 @@ mod tests {
 
     #[test]
     fn image_format_matches_is_image_artifact_including_bmp_case() {
-        for name in [
-            "a.png", "a.PNG", "a.jpg", "a.jpeg", "a.gif", "a.svg", "a.webp", "a.bmp", "a.BMP",
+        for (name, expected) in [
+            ("a.png", ImageFormat::Png),
+            ("a.PNG", ImageFormat::Png),
+            ("a.jpg", ImageFormat::Jpeg),
+            ("a.jpeg", ImageFormat::Jpeg),
+            ("a.gif", ImageFormat::Gif),
+            ("a.svg", ImageFormat::Svg),
+            ("a.webp", ImageFormat::Webp),
+            ("a.bmp", ImageFormat::Bmp),
+            ("a.BMP", ImageFormat::Bmp),
         ] {
             assert!(crate::common::widgets::is_image_artifact(name), "{name}");
-            assert!(image_format(Path::new(name)).is_some(), "{name}");
+            assert_eq!(image_format(Path::new(name)), Some(expected), "{name}");
         }
         for name in ["a.txt", "a.md", "no-ext"] {
             assert!(!crate::common::widgets::is_image_artifact(name), "{name}");
@@ -2636,7 +2644,7 @@ mod tests {
         cx.update_window(window.into(), |_, window, cx| {
             let state = DocSequenceState::new(Vec::new(), |_, _, _| {}, cx);
             state.update(cx, |dialog, cx| {
-                assert!(dialog.current_image_slots().is_empty());
+                assert_eq!(dialog.current_image_slots().len(), 0);
                 dialog.open_containing_folder(window, cx);
                 assert!(dialog.last_folder_request().is_none());
             });
@@ -2648,7 +2656,9 @@ mod tests {
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
             window.render_frame(cx);
-            assert!(window.try_find(ElementId::from("doc-empty")).is_some());
+            let _ = window
+                .try_find(ElementId::from("doc-empty"))
+                .expect("应渲染空文档占位");
         })
         .expect("断言空文档占位弹窗渲染");
     }
@@ -2690,7 +2700,9 @@ mod tests {
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
             window.render_frame(cx);
-            assert!(window.try_find(ElementId::from("cd-hash")).is_some());
+            let _ = window
+                .try_find(ElementId::from("cd-hash"))
+                .expect("应渲染短哈希节点");
         })
         .expect("断言短哈希提交弹窗渲染");
     }
@@ -2718,7 +2730,9 @@ mod tests {
             host.consume("abc12345", deps.clone(), window, cx);
             window.render_frame(cx);
             window.render_frame(cx);
-            assert!(window.try_find(ElementId::from("cd-hash")).is_some());
+            let _ = window
+                .try_find(ElementId::from("cd-hash"))
+                .expect("首次打开应渲染提交哈希");
             window.close_dialog(cx);
             host.dialog_open.set(false);
             window.render_frame(cx);
@@ -2728,7 +2742,9 @@ mod tests {
             host.consume("ABC12345", deps, window, cx);
             window.render_frame(cx);
             window.render_frame(cx);
-            assert!(window.try_find(ElementId::from("cd-hash")).is_some());
+            let _ = window
+                .try_find(ElementId::from("cd-hash"))
+                .expect("二次打开应渲染提交哈希");
         })
         .expect("断言弹窗内二次点击提交胶囊可重开");
     }
@@ -3105,7 +3121,7 @@ mod tests {
         );
         match task_value(legacy) {
             DetailValue::Link { text, .. } => {
-                assert_eq!(text.as_ref(), "studio-project-ledger/2.5")
+                assert_eq!(text.as_ref(), "studio-project-ledger/2.5");
             }
             _ => panic!("非 UUID 首发任务文本应原样保留"),
         }

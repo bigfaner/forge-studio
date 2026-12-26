@@ -131,7 +131,8 @@ fn doc_tree_rows_file_path_returns_error() {
     let dir = tempfile::tempdir().expect("临时目录");
     let file = dir.path().join("not-a-dir");
     std::fs::write(&file, "x").expect("写普通文件");
-    assert!(doc_tree_rows(&file).is_err(), "非目录读取应返回错误");
+    let err = doc_tree_rows(&file).expect_err("非目录读取应返回错误");
+    assert_eq!(err.kind(), std::io::ErrorKind::NotADirectory);
 }
 
 #[test]
