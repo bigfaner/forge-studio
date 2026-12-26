@@ -2037,6 +2037,7 @@ fn completed_toggle_row(
     } else {
         IconName::ChevronRight
     };
+    let label = format!("已完成 {count} 份");
     h_flex()
         .id("ov-spec-completed-toggle")
         .test_support()
@@ -2051,8 +2052,9 @@ fn completed_toggle_row(
         .text_color(cx.theme().muted_foreground)
         .cursor_pointer()
         .hover(|style| style.bg(head_surface()))
+        .test_text(label.clone())
         .child(Icon::new(chevron).size_3())
-        .child(format!("已完成 {count} 份"))
+        .child(label)
         .on_click(move |_, _, cx: &mut App| {
             page.update(cx, |page, cx| {
                 page.completed_specs_expanded = !page.completed_specs_expanded;
