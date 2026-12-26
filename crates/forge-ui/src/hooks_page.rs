@@ -329,7 +329,7 @@ pub fn hook_status_pill(
     match installed {
         Ok(true) if !unavailable => (PillVariant::Green, "已安装"),
         Ok(false) if !unavailable => (PillVariant::Default, "未安装"),
-        _ => (PillVariant::Amber, "不可用"),
+        Ok(_) | Err(_) => (PillVariant::Amber, "不可用"),
     }
 }
 

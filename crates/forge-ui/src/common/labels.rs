@@ -15,6 +15,7 @@ pub struct StatusLabel {
 }
 
 pub(crate) const UNKNOWN_STATUS: &str = "未知状态";
+pub(crate) const ENTRY_FOREIGN_LABEL: &str = "被手改";
 
 impl From<SpecStatus> for StatusLabel {
     fn from(status: SpecStatus) -> Self {

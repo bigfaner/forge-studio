@@ -1950,12 +1950,8 @@ pub fn transition_dialog(
 /// 状态 pill 语义自持：待修复红 / 已修复绿 / 无法复现琥珀 / 已关闭灰（§1.2）。
 #[must_use]
 pub(crate) fn status_pill(status: BugStatus) -> (&'static str, PillVariant) {
-    match status {
-        BugStatus::Open => ("待修复", PillVariant::Red),
-        BugStatus::Fixed => ("已修复", PillVariant::Green),
-        BugStatus::Unresolved => ("无法复现", PillVariant::Amber),
-        BugStatus::Closed => ("已关闭", PillVariant::Gray),
-    }
+    let displayed = crate::common::labels::bug_status_pill(status.as_str());
+    (displayed.label, displayed.variant)
 }
 
 fn bug_meta_text(value: Option<&str>) -> DetailValue {

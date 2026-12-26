@@ -82,7 +82,7 @@ impl SpecDetailPage {
             },
             KpiCell {
                 id: "sd-kpi-done",
-                label: "已完成",
+                label: KpiKind::Done.label(),
                 value: card.kpi.tasks_done.to_string().into(),
                 tone: KpiTone::Green,
                 active: self.kpi_filter == Some(KpiKind::Done),
@@ -91,7 +91,7 @@ impl SpecDetailPage {
             },
             KpiCell {
                 id: "sd-kpi-running",
-                label: "进行中",
+                label: KpiKind::Running.label(),
                 value: card.kpi.in_progress.to_string().into(),
                 tone: KpiTone::Green,
                 active: self.kpi_filter == Some(KpiKind::Running),
@@ -100,7 +100,7 @@ impl SpecDetailPage {
             },
             KpiCell {
                 id: "sd-kpi-blocked",
-                label: "阻塞",
+                label: KpiKind::Blocked.label(),
                 value: card.kpi.blocked.to_string().into(),
                 tone: blocked_tone,
                 active: self.kpi_filter == Some(KpiKind::Blocked),

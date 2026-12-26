@@ -30,13 +30,13 @@ pub enum KpiKind {
 }
 
 impl KpiKind {
-    /// KPI 格标签（ui-usage §3：任务总数 / 已完成 / 执行中 / 阻塞 / AC 达标）。
     #[must_use]
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
+        use crate::common::labels::task_status_label;
         match self {
-            Self::Done => "已完成",
-            Self::Running => "进行中",
-            Self::Blocked => "阻塞",
+            Self::Done => task_status_label("completed").label,
+            Self::Running => task_status_label("in_progress").label,
+            Self::Blocked => task_status_label("blocked").label,
             Self::AcMet => "AC 达标",
         }
     }

@@ -179,7 +179,7 @@ pub fn status_word(status: EntryStatus) -> &'static str {
         EntryStatus::Missing => "未装",
         EntryStatus::Stale => "待更新",
         EntryStatus::PendingUninstall => "待卸载",
-        EntryStatus::Foreign => "被手改",
+        EntryStatus::Foreign => crate::common::labels::ENTRY_FOREIGN_LABEL,
         EntryStatus::Unknown => "未知",
     }
 }

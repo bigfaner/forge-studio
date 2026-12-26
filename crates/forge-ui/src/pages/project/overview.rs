@@ -199,7 +199,7 @@ fn event_nav_target(event: &OverviewEvent) -> Option<NavTarget> {
 #[must_use]
 fn phase_label(phase: &str) -> &str {
     match phase {
-        "acceptance" => "待验收",
+        "acceptance" => crate::common::labels::spec_status_label("awaiting_acceptance").label,
         "blocked" => "受阻 · 待处置",
         "dispatch" => "输入未送达",
         "escalation" => "等待回答",
@@ -1842,7 +1842,9 @@ fn active_card(cx: &App, page: &WeakEntity<OverviewPage>, state: &OverviewPage) 
         .items_center()
         .justify_between()
         .gap(px(12.))
-        .child(card_title("进行中"))
+        .child(card_title(
+            crate::common::labels::task_status_label("in_progress").label,
+        ))
         .child(active_segmented(cx, page, state));
     let body = match state.active_tab {
         ActiveTab::Workers => worker_rows(cx, page, state),

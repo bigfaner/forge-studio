@@ -11,7 +11,7 @@ use crate::common::dialogs::{
     TransitionEdgeVerdict,
 };
 use crate::common::labels::{
-    ac_status_label, objective_status_label, spec_status_label, task_status_label,
+    StatusLabel, ac_status_label, objective_status_label, spec_status_label, task_status_label,
 };
 use crate::common::status::{objective_key, objective_variant};
 use crate::common::widgets::{PillVariant, task_transition_edges};
@@ -482,10 +482,12 @@ pub fn spec_transition_dialog(
 
 #[must_use]
 pub fn spec_reject_dialog(slug: &str, on_confirm: TransitionConfirmAction) -> TransitionDialogData {
+    let from = StatusLabel::from(SpecStatus::AwaitingAcceptance);
+    let to = StatusLabel::from(SpecStatus::InProgress);
     TransitionDialogData {
         title: format!("状态流转 · spec {slug}").into(),
-        status_variant: PillVariant::Amber,
-        status_label: "待验收".into(),
+        status_variant: from.variant,
+        status_label: SharedString::from(from.label),
         checks: vec![TransitionCheck {
             label: "规格在待裁决清单（待验收行）".into(),
             passed: true,
@@ -493,12 +495,12 @@ pub fn spec_reject_dialog(slug: &str, on_confirm: TransitionConfirmAction) -> Tr
         docs: Vec::new(),
         edges: vec![TransitionEdge {
             id: "reject-in-progress".into(),
-            from_label: "待验收".into(),
-            from_variant: PillVariant::Amber,
-            to_label: "进行中".into(),
-            to_variant: PillVariant::Gray,
+            from_label: SharedString::from(from.label),
+            from_variant: from.variant,
+            to_label: SharedString::from(to.label),
+            to_variant: to.variant,
             verdict: TransitionEdgeVerdict::NoteRequired,
-            description: "打回实现：存在未达标项，须填说明。".into(),
+            description: "打回实现：存在未达成项，须填说明。".into(),
             blocked_reason: None,
         }],
         on_confirm: Some(on_confirm),
