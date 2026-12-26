@@ -525,6 +525,61 @@ mod tests {
         assert_eq!(artifact_chip_prefix("run.log"), "⌁ ");
     }
 
+    #[test]
+    fn image_format_maps_all_supported_extensions() {
+        use std::path::Path;
+
+        let cases = [
+            ("a.png", Some(gpui_kit::ImageFormat::Png)),
+            ("a.JPG", Some(gpui_kit::ImageFormat::Jpeg)),
+            ("a.jpeg", Some(gpui_kit::ImageFormat::Jpeg)),
+            ("a.gif", Some(gpui_kit::ImageFormat::Gif)),
+            ("a.svg", Some(gpui_kit::ImageFormat::Svg)),
+            ("a.webp", Some(gpui_kit::ImageFormat::Webp)),
+            ("a.BMP", Some(gpui_kit::ImageFormat::Bmp)),
+            ("a.mp4", None),
+            ("a.log", None),
+            ("a.md", None),
+            ("dir.v1/noext", None),
+        ];
+        for (path, expected) in cases {
+            assert_eq!(image_format(Path::new(path)), expected, "{path}");
+        }
+    }
+
+    #[test]
+    fn artifact_chip_prefix_covers_video_image_log_and_report() {
+        for video in ["demo.mp4", "clip.webm", "walk.MOV", "nested/rec.Mp4"] {
+            assert!(is_video_artifact(video), "{video}");
+            assert!(!is_image_artifact(video), "{video}");
+            assert_eq!(artifact_chip_prefix(video), "▶ ", "{video}");
+        }
+        for image in [
+            "shot.png",
+            "shot.jpg",
+            "shot.jpeg",
+            "anim.gif",
+            "icon.svg",
+            "frame.webp",
+            "raw.bmp",
+        ] {
+            assert!(is_image_artifact(image), "{image}");
+            assert!(!is_video_artifact(image), "{image}");
+            assert_eq!(artifact_chip_prefix(image), "▣ ", "{image}");
+        }
+        for other in [
+            "trace.log",
+            "report.md",
+            "summary.json",
+            "out.txt",
+            "dir.v1/plain",
+        ] {
+            assert!(!is_video_artifact(other), "{other}");
+            assert!(!is_image_artifact(other), "{other}");
+            assert_eq!(artifact_chip_prefix(other), "⌁ ", "{other}");
+        }
+    }
+
     #[gpui_kit::test]
     fn commit_tooltip_body_renders_summary_and_fallback(cx: &mut gpui_kit::TestAppContext) {
         use gpui_kit::test::TestWindowExt as _;

@@ -112,7 +112,7 @@ pub fn back_button(cx: &App) -> Option<AnyElement> {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
     use gpui_kit::{AppContext as _, Context, IntoElement, Render, TestAppContext, Window, div};
@@ -134,18 +134,27 @@ mod tests {
         let mut stack = DialogStack::new();
         assert_eq!(stack.len(), 0);
         assert!(stack.is_empty());
+        assert!(stack.pop().is_none());
 
-        let order = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let order = Rc::new(RefCell::new(Vec::new()));
         let o1 = Rc::clone(&order);
         stack.push(move |_, _| o1.borrow_mut().push(1));
         let o2 = Rc::clone(&order);
         stack.push(move |_, _| o2.borrow_mut().push(2));
 
         assert_eq!(stack.len(), 2);
+        assert!(!stack.is_empty());
 
-        let _popped = stack.pop().expect("top frame");
+        assert!(stack.pop().is_some());
         assert_eq!(stack.len(), 1);
+        assert!(stack.pop().is_some());
+        assert_eq!(stack.len(), 0);
+        assert!(stack.is_empty());
+        assert!(stack.pop().is_none());
 
+        stack.push(|_, _| {});
+        stack.push(|_, _| {});
+        assert_eq!(stack.len(), 2);
         stack.clear();
         assert_eq!(stack.len(), 0);
         assert!(stack.is_empty());
@@ -188,6 +197,52 @@ mod tests {
 
             push_frame(cx, |_, _| {});
             clear_in(cx);
+            assert!(!has_back(cx));
+        })
+        .expect("update window");
+    }
+
+    #[gpui_kit::test]
+    fn try_pop_unwinds_in_lifo_order_and_respects_popping_guard(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+            crate::theme::apply_studio_theme(cx);
+        });
+        let window_cx = cx.add_window(|window, cx| {
+            let view = cx.new(|_| StackProbe);
+            gpui_kit::component::Root::new(view, window, cx)
+        });
+
+        cx.update_window(window_cx.into(), |_, window, cx| {
+            clear_in(cx);
+            clear_if_not_popping(cx);
+            assert!(!has_back(cx));
+            assert!(!try_pop(window, cx));
+
+            let order = Rc::new(RefCell::new(Vec::new()));
+            let o1 = Rc::clone(&order);
+            push_frame(cx, move |_, _| o1.borrow_mut().push(1));
+            let o2 = Rc::clone(&order);
+            push_frame(cx, move |_, _| o2.borrow_mut().push(2));
+
+            assert!(has_back(cx));
+            assert!(try_pop(window, cx));
+            assert_eq!(*order.borrow(), vec![2]);
+            assert!(has_back(cx));
+
+            assert!(try_pop(window, cx));
+            assert_eq!(*order.borrow(), vec![2, 1]);
+            assert!(!has_back(cx));
+            assert!(!try_pop(window, cx));
+
+            push_frame(cx, |_, _| {});
+            cx.global_mut::<DialogStack>().popping = true;
+            clear_if_not_popping(cx);
+            assert!(has_back(cx));
+
+            cx.global_mut::<DialogStack>().popping = false;
+            clear_if_not_popping(cx);
             assert!(!has_back(cx));
         })
         .expect("update window");

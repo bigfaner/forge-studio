@@ -2400,6 +2400,58 @@ mod tests {
     }
 
     #[test]
+    fn filter_tree_model_handles_blank_case_milestone_roadmap_and_miss() {
+        let mut model = windowed_model();
+        model.read_failed = true;
+        model.overview_pending = 3;
+        model.overview_specs = 9;
+        model.ledger_open = 2;
+        model.ledger_total = 5;
+        model.roadmaps[0].milestones[0].title = "AlphaMilestone".to_owned();
+        model.roadmaps[0].milestones.push(MilestoneNode {
+            id: "m2".to_owned(),
+            seq: 2,
+            title: "BetaStage".to_owned(),
+            status: TreeStatus::Running,
+            specs: vec![spec("beta-spec", TreeStatus::Running)],
+        });
+        model.standalone = vec![SpecNode {
+            slug: "solo-one".to_owned(),
+            title: "SoloTitle".to_owned(),
+            status: TreeStatus::Neutral,
+            ac_done: 0,
+            ac_total: 0,
+        }];
+
+        let (blank_model, blank_expanded) = filter_tree_model(&model, "   ");
+        assert_eq!(blank_model, model);
+        assert!(blank_expanded.is_empty());
+
+        let (ms_model, ms_expanded) = filter_tree_model(&model, "  m2 · betastage ");
+        assert_eq!(ms_model.roadmaps.len(), 1);
+        assert_eq!(ms_model.roadmaps[0].milestones.len(), 1);
+        assert_eq!(ms_model.roadmaps[0].milestones[0].id, "m2");
+        assert_eq!(ms_model.roadmaps[0].milestones[0].specs.len(), 1);
+        assert!(ms_expanded.contains("rm-roadmap-a"));
+        assert!(!ms_expanded.contains("ms-roadmap-a-2"));
+
+        let (rm_model, rm_expanded) = filter_tree_model(&model, "路线图甲");
+        assert_eq!(rm_model.roadmaps.len(), 1);
+        assert_eq!(rm_model.roadmaps[0].milestones.len(), 2);
+        assert!(rm_expanded.is_empty());
+
+        let (miss_model, miss_expanded) = filter_tree_model(&model, "no-such-node");
+        assert_eq!(miss_model.roadmaps, Vec::new());
+        assert_eq!(miss_model.standalone, Vec::new());
+        assert!(miss_expanded.is_empty());
+        assert!(miss_model.read_failed);
+        assert_eq!(miss_model.overview_pending, 3);
+        assert_eq!(miss_model.overview_specs, 9);
+        assert_eq!(miss_model.ledger_open, 2);
+        assert_eq!(miss_model.ledger_total, 5);
+    }
+
+    #[test]
     fn expand_more_rebuilds_with_all_children() {
         let model = windowed_model();
         let mut expanded = HashSet::new();
