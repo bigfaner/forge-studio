@@ -1,16 +1,21 @@
+use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use forge_agents::install::{InstallError, InstallRequest};
 use forge_agents::{
-    AGENTS, AgentDefinition, CapabilityKind, EXPERTS, EntryStatus, SKILLS, Scope, builtin_status,
+    AGENTS, Agent, AgentDefinition, CapabilityKind, EXPERTS, EntryStatus, SKILLS, Scope,
+    builtin_status,
 };
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::dialog::DialogFooter;
+use gpui_kit::component::input::{Input, InputEvent, InputGroup, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::select::{SelectEvent, SelectState};
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
@@ -511,8 +516,50 @@ impl TableDelegate for IntegrationDelegate {
                             }),
                     )
                 })
+                .when(row.can_adopt(), |cell| {
+                    let page = self.page.clone();
+                    let row_for_adopt = row.clone();
+                    cell.child(
+                        Button::new(SharedString::from(format!("adopt-{row_ix}")))
+                            .ghost()
+                            .small()
+                            .label("纳管")
+                            .on_click(move |_, window, cx| {
+                                let target = row_for_adopt.clone();
+                                let _ = page.update(cx, |page, cx| {
+                                    page.open_adopt_dialog(&target, window, cx);
+                                });
+                            }),
+                    )
+                })
                 .into_any_element(),
         }
+    }
+}
+
+struct AdoptDialogState {
+    kind: CapabilityKind,
+    agent: Agent,
+    scope: Scope,
+    scope_root: PathBuf,
+    source_name: String,
+    source_path: PathBuf,
+    name_input: Entity<InputState>,
+    sync_install: bool,
+    existing_custom: BTreeSet<String>,
+    busy: bool,
+    submit_error: Option<String>,
+    _name_events: Subscription,
+}
+
+impl AdoptDialogState {
+    fn current_name(&self, cx: &App) -> String {
+        self.name_input.read(cx).value().to_string()
+    }
+
+    fn validation_error(&self, cx: &App) -> Option<String> {
+        let name = self.current_name(cx);
+        catalog::import::validate_adopt_name(&self.existing_custom, &name).err()
     }
 }
 
@@ -537,6 +584,7 @@ pub struct IntegrationPage {
     project_root: Option<PathBuf>,
     studio: Option<WeakEntity<Studio>>,
     project_select: Entity<widgets::ProjectSelectState>,
+    adopt_dialog: Option<Entity<AdoptDialogState>>,
     _project_events: Subscription,
     _search_events: Subscription,
 }
@@ -633,6 +681,7 @@ pub fn build(
             project_root: seed.project_root.clone(),
             studio: Some(studio),
             project_select,
+            adopt_dialog: None,
             _project_events: project_events,
             _search_events: search_events,
         }
@@ -970,6 +1019,301 @@ impl IntegrationPage {
     fn cancel_confirm(&mut self, cx: &mut Context<Self>) {
         self.state = self.state.clone().apply(IntegrationEvent::CancelConfirm);
         cx.notify();
+    }
+
+    fn close_adopt_dialog(&mut self, cx: &mut Context<Self>) {
+        self.adopt_dialog = None;
+        cx.notify();
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "纳管确认框按渲染序装配名称校验、同步托管复选框与提交态"
+    )]
+    fn open_adopt_dialog(
+        &mut self,
+        row: &IntegrationRow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(agent_ix) = self.selected_agent_ix() else {
+            return;
+        };
+        let Some(agent) = AGENTS.get(agent_ix).copied() else {
+            return;
+        };
+        let Some(scope) = row.adopt_scope() else {
+            return;
+        };
+        let kind = match row.kind {
+            IntegrationKind::Skill => CapabilityKind::Skill,
+            IntegrationKind::Expert => CapabilityKind::Expert,
+            IntegrationKind::Hook | IntegrationKind::Mcp => return,
+        };
+        let scope_root = match scope {
+            Scope::User => self.root.clone(),
+            Scope::Project => match &self.project_root {
+                Some(root) if !root.as_os_str().is_empty() => root.clone(),
+                _ => return,
+            },
+        };
+        let source_path = match scope {
+            Scope::User => row.user.path.clone(),
+            Scope::Project => row.project.path.clone(),
+        }
+        .unwrap_or_default();
+        let existing_custom = catalog::import::custom_names_in(&self.forge_home, kind);
+        let initial_name = row.name.clone();
+        let name_input = cx.new(|cx| {
+            let mut input =
+                InputState::new(window, cx).placeholder("输入正本名称（小写字母、数字、连字符）");
+            input.set_value(&initial_name, window, cx);
+            input
+        });
+        let page_weak = cx.entity().downgrade();
+        let dialog_state = cx.new(|cx| {
+            let name_events = cx.subscribe(
+                &name_input,
+                move |state: &mut AdoptDialogState, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        state.submit_error = None;
+                        cx.notify();
+                        let _ = page_weak.update(cx, |_, cx| cx.notify());
+                    }
+                },
+            );
+            AdoptDialogState {
+                kind,
+                agent,
+                scope,
+                scope_root,
+                source_name: row.name.clone(),
+                source_path,
+                name_input,
+                sync_install: true,
+                existing_custom,
+                busy: false,
+                submit_error: None,
+                _name_events: name_events,
+            }
+        });
+        self.adopt_dialog = Some(dialog_state.clone());
+        cx.notify();
+
+        let page = cx.entity().downgrade();
+        let kind_label = row.kind.label();
+        let source_display = row.name.clone();
+        window.open_dialog(cx, move |dialog, _, cx: &mut App| {
+            let state_read = dialog_state.read(cx);
+            let name_input = state_read.name_input.clone();
+            let sync_install = state_read.sync_install;
+            let busy = state_read.busy;
+            let name_error = state_read.validation_error(cx);
+            let submit_error = state_read.submit_error.clone();
+            let source_path_text = state_read.source_path.display().to_string();
+            let scope_label = match state_read.scope {
+                Scope::User => "用户级",
+                Scope::Project => "项目级",
+            };
+            let can_confirm = !busy && name_error.is_none();
+
+            let mut body = v_flex()
+                .id("adopt-dialog-body")
+                .test_support()
+                .p_4()
+                .gap_3()
+                .child(widgets::kv_row(
+                    cx,
+                    "来源位置",
+                    div()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .text_size(px(11.5))
+                        .text_ellipsis()
+                        .child(format!("{scope_label} · {source_path_text}")),
+                ))
+                .child(
+                    v_flex()
+                        .w_full()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(cx.theme().muted_foreground)
+                                .child("正本名称"),
+                        )
+                        .child(
+                            InputGroup::new("adopt-name-group")
+                                .input(Input::new(&name_input).w_full())
+                                .disabled(busy)
+                                .invalid(name_error.is_some()),
+                        ),
+                );
+            if let Some(msg) = name_error {
+                body = body.child(widgets::warning_alert("adopt-name-warning", msg));
+            }
+            let state_for_check = dialog_state.clone();
+            body = body.child(
+                Checkbox::new("adopt-sync-install")
+                    .checked(sync_install)
+                    .disabled(busy)
+                    .label("同时同步托管落盘")
+                    .on_click(move |checked, _, cx| {
+                        state_for_check.update(cx, |s, cx| {
+                            s.sync_install = *checked;
+                            cx.notify();
+                        });
+                    }),
+            );
+            if busy {
+                body = body.child(
+                    h_flex()
+                        .id("adopt-busy")
+                        .test_support()
+                        .items_center()
+                        .gap_2()
+                        .child(Spinner::new().small())
+                        .child(div().text_size(px(12.)).child("正在纳管…")),
+                );
+            }
+            if let Some(err) = submit_error {
+                body = body.child(widgets::danger_alert("adopt-submit-error", err));
+            }
+
+            let page_confirm = page.clone();
+            let page_ok = page.clone();
+            let page_cancel = page.clone();
+            let page_cancel_btn = page.clone();
+            let footer = DialogFooter::new()
+                .gap_2()
+                .child(
+                    Button::new("adopt-cancel")
+                        .small()
+                        .label("取消")
+                        .disabled(busy)
+                        .on_click(move |_, window, cx| {
+                            let _ = page_cancel_btn.update(cx, IntegrationPage::close_adopt_dialog);
+                            window.close_dialog(cx);
+                        }),
+                )
+                .child(
+                    Button::new("adopt-confirm")
+                        .primary()
+                        .small()
+                        .label("确认纳管")
+                        .disabled(!can_confirm)
+                        .on_click(move |_, window, cx| {
+                            let _ = page_confirm.update(cx, |page, cx| {
+                                page.submit_adopt(window, cx);
+                            });
+                        }),
+                );
+
+            dialog
+                .w(px(560.))
+                .title(format!("纳管外部{kind_label}「{source_display}」"))
+                .child(body)
+                .footer(footer)
+                .on_ok(move |_, window, cx| {
+                    let _ = page_ok.update(cx, |page, cx| {
+                        page.submit_adopt(window, cx);
+                    });
+                    false
+                })
+                .on_cancel(move |_, _, cx| {
+                    let _ = page_cancel.update(cx, IntegrationPage::close_adopt_dialog);
+                    true
+                })
+        });
+    }
+
+    fn submit_adopt(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog_entity) = self.adopt_dialog.clone() else {
+            return;
+        };
+        let (kind, agent, scope, scope_root, source_name, target_name, sync_install) = {
+            let state = dialog_entity.read(cx);
+            if state.busy || state.validation_error(cx).is_some() {
+                return;
+            }
+            (
+                state.kind,
+                state.agent,
+                state.scope,
+                state.scope_root.clone(),
+                state.source_name.clone(),
+                state.current_name(cx),
+                state.sync_install,
+            )
+        };
+        let Some(agent_ix) = self.selected_agent_ix() else {
+            return;
+        };
+        dialog_entity.update(cx, |state, cx| {
+            state.busy = true;
+            state.submit_error = None;
+            cx.notify();
+        });
+
+        let forge_home = self.forge_home.clone();
+        let user_root = self.root.clone();
+        let project_root = self.project_root.clone();
+        let kind_label = match kind {
+            CapabilityKind::Skill => "技能",
+            CapabilityKind::Expert => "专家",
+        };
+        let target_for_bg = target_name.clone();
+        cx.spawn(async move |page, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let outcome = catalog::import::adopt_external(
+                        &forge_home,
+                        agent,
+                        scope,
+                        &scope_root,
+                        kind,
+                        &source_name,
+                        &target_for_bg,
+                        sync_install,
+                    )?;
+                    let snapshot = catalog::scan_integration_rows(
+                        agent_ix,
+                        &forge_home,
+                        &user_root,
+                        project_root.as_deref(),
+                    );
+                    Ok::<_, forge_agents::ImportError>((outcome, snapshot))
+                })
+                .await;
+
+            let _ = page.update_in(cx, |page, window, cx| match result {
+                Ok((outcome, snapshot)) => {
+                    page.all_rows = snapshot.rows;
+                    page.custom_error = snapshot.custom_error;
+                    page.apply_filters(cx);
+                    page.adopt_dialog = None;
+                    window.close_dialog(cx);
+                    let message = if sync_install {
+                        format!("已纳管{kind_label}「{}」并同步托管落盘", outcome.name)
+                    } else {
+                        format!(
+                            "已纳管{kind_label}「{}」为正本（原文件未改动）",
+                            outcome.name
+                        )
+                    };
+                    window.push_notification(Notification::success(message), cx);
+                    cx.notify();
+                }
+                Err(error) => {
+                    let msg = catalog::import::error_message(&error, Some(&target_name));
+                    dialog_entity.update(cx, |state, cx| {
+                        state.busy = false;
+                        state.submit_error = Some(msg);
+                        cx.notify();
+                    });
+                }
+            });
+        })
+        .detach();
     }
 
     fn begin_run(
@@ -1849,7 +2193,7 @@ mod tests {
     }
 
     fn seed_codex_user_externals(user_root: &Path) {
-        let codex_def = forge_agents::Agent::Codex.definition();
+        let codex_def = Agent::Codex.definition();
         let ext_skill = codex_def
             .install
             .user
@@ -1934,6 +2278,7 @@ mod tests {
                     project_root: None,
                     studio: None,
                     project_select,
+                    adopt_dialog: None,
                     _project_events: project_events,
                     _search_events: search_events,
                 }
@@ -1945,6 +2290,10 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "GPUI 窗口集成测试串联建树、筛选与行内动作断言"
+    )]
     fn ui_renders_dual_columns_dimmed_no_project_filters_and_external_rows(
         cx: &mut gpui_kit::TestAppContext,
     ) {
@@ -1957,7 +2306,7 @@ mod tests {
         });
         let home = tempdir().expect("home");
         let user_root = tempdir().expect("user");
-        let codex = forge_agents::Agent::Codex;
+        let codex = Agent::Codex;
         let codex_ix = AGENTS.iter().position(|a| *a == codex).expect("codex");
         let codex_def = codex.definition();
         seed_codex_user_externals(user_root.path());
@@ -2044,16 +2393,340 @@ mod tests {
             assert!(
                 window
                     .try_find(ElementId::Name(format!("goto-{ext_hook_row}").into()))
-                    .is_none(),
+                    .is_none()
+                    && window
+                        .try_find(ElementId::Name(format!("adopt-{ext_hook_row}").into()))
+                        .is_none(),
                 "外部 Hook 行无纳管/跳转动作"
             );
             assert!(
                 window
                     .try_find(ElementId::Name(format!("goto-{ext_mcp_row}").into()))
-                    .is_none(),
+                    .is_none()
+                    && window
+                        .try_find(ElementId::Name(format!("adopt-{ext_mcp_row}").into()))
+                        .is_none(),
                 "外部 MCP 行无纳管/跳转动作"
             );
         })
         .expect("update window");
+    }
+
+    #[gpui_kit::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "GPUI 集成测试串联弹窗、即时名称校验与异步纳管重扫"
+    )]
+    fn ui_adopt_external_skill_validates_syncs_and_rescans_without_unknown(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::ElementId;
+        use gpui_kit::test::TestWindowExt as _;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::apply_studio_theme(cx);
+        });
+        let home = tempdir().expect("home");
+        let user_root = tempdir().expect("user");
+        let codex = Agent::Codex;
+        let codex_ix = AGENTS.iter().position(|a| *a == codex).expect("codex");
+        let codex_def = codex.definition();
+        seed_codex_user_externals(user_root.path());
+
+        let existing_custom_dir = home
+            .path()
+            .join("capabilities")
+            .join("skills")
+            .join("taken-custom");
+        fs::create_dir_all(&existing_custom_dir).expect("taken custom dir");
+        fs::write(
+            existing_custom_dir.join("SKILL.md"),
+            "---\nname: taken-custom\n---\n",
+        )
+        .expect("taken custom skill");
+
+        let snap = catalog::scan_integration_rows(codex_ix, home.path(), user_root.path(), None);
+        let (window, page_entity) = open_test_integration_window(
+            cx,
+            snap.rows,
+            home.path(),
+            user_root.path(),
+            codex_def.identity.display_name,
+        );
+
+        cx.update_window(window.into(), |_, window, cx| {
+            page_entity.update(cx, |page, cx| {
+                page.search_query = "外部".to_owned();
+                page.apply_filters(cx);
+                cx.notify();
+            });
+            window.render_frame(cx);
+            let ext_skill_row = page_entity
+                .read(cx)
+                .table
+                .read(cx)
+                .delegate()
+                .rows
+                .iter()
+                .position(|r| {
+                    r.kind == IntegrationKind::Skill
+                        && r.origin == IntegrationOrigin::External
+                        && r.name == "ext-only-skill"
+                })
+                .expect("external skill row");
+
+            window
+                .try_find(ElementId::Name(format!("adopt-{ext_skill_row}").into()))
+                .expect("外部技能行应渲染纳管按钮");
+            window.click(ElementId::Name(format!("adopt-{ext_skill_row}").into()), cx);
+            window.render_frame(cx);
+
+            let dialog_body = window
+                .try_find(ElementId::Name("adopt-dialog-body".into()))
+                .expect("点击纳管应打开确认框");
+            assert!(dialog_body.bounds().size.width > px(0.));
+            let sync_box = window
+                .try_find(ElementId::Name("adopt-sync-install".into()))
+                .expect("确认框应含同时同步托管落盘复选框");
+            assert!(sync_box.bounds().size.width > px(0.));
+            let dialog_entity = page_entity
+                .read(cx)
+                .adopt_dialog
+                .clone()
+                .expect("adopt dialog state");
+            assert!(
+                dialog_entity.read(cx).sync_install,
+                "同时同步托管落盘应默认勾选"
+            );
+
+            let name_input = dialog_entity.read(cx).name_input.clone();
+            name_input.update(cx, |input, cx| {
+                input.set_value("Bad_Name", window, cx);
+            });
+            window.render_frame(cx);
+            let name_warning = window
+                .try_find(ElementId::Name("adopt-name-warning".into()))
+                .expect("非法名称应即时显示拒绝原因");
+            assert!(name_warning.bounds().size.width > px(0.));
+
+            let builtin_name = SKILLS[0].0;
+            name_input.update(cx, |input, cx| {
+                input.set_value(builtin_name, window, cx);
+            });
+            window.render_frame(cx);
+            assert!(
+                dialog_entity
+                    .read(cx)
+                    .validation_error(cx)
+                    .expect("builtin dup")
+                    .contains("内置条目重名")
+            );
+
+            name_input.update(cx, |input, cx| {
+                input.set_value("taken-custom", window, cx);
+            });
+            window.render_frame(cx);
+            assert!(
+                dialog_entity
+                    .read(cx)
+                    .validation_error(cx)
+                    .expect("custom dup")
+                    .contains("正本中已存在同名")
+            );
+
+            name_input.update(cx, |input, cx| {
+                input.set_value("adopted-skill", window, cx);
+            });
+            window.render_frame(cx);
+            assert!(dialog_entity.read(cx).validation_error(cx).is_none());
+
+            window.click(ElementId::Name("adopt-confirm".into()), cx);
+        })
+        .expect("interact with adopt dialog");
+
+        cx.run_until_parked();
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                page_entity.read(cx).adopt_dialog.is_none(),
+                "纳管成功后应关闭确认框"
+            );
+            let rows = &page_entity.read(cx).all_rows;
+            let adopted = rows
+                .iter()
+                .find(|r| {
+                    r.kind == IntegrationKind::Skill
+                        && r.origin == IntegrationOrigin::Custom
+                        && r.name == "adopted-skill"
+                })
+                .expect("后台重扫后应出现正本条目");
+            assert_eq!(
+                adopted.user.state,
+                CellState::Status(EntryStatus::Installed),
+                "同步托管落盘后应直显已安装，绝不落成 Unknown"
+            );
+            assert!(
+                home.path()
+                    .join("capabilities")
+                    .join("skills")
+                    .join("adopted-skill")
+                    .join("SKILL.md")
+                    .is_file()
+            );
+        })
+        .expect("verify post-adopt state");
+    }
+
+    #[gpui_kit::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "GPUI 集成测试串联损坏拒绝与取消同步落盘两条路径"
+    )]
+    fn ui_adopt_external_expert_without_sync_and_corrupt_rejection(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::ElementId;
+        use gpui_kit::test::TestWindowExt as _;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::apply_studio_theme(cx);
+        });
+        let home = tempdir().expect("home");
+        let user_root = tempdir().expect("user");
+        let codex = Agent::Codex;
+        let codex_ix = AGENTS.iter().position(|a| *a == codex).expect("codex");
+        let codex_def = codex.definition();
+
+        let agents_dir = codex_def.install.user.agents_dir.resolve(user_root.path());
+        fs::create_dir_all(&agents_dir).expect("agents dir");
+        let ext_expert_path = agents_dir.join("ext-expert.toml");
+        let ext_expert_src = "name = \"ext-expert\"\ndescription = \"外部专家\"\ndeveloper_instructions = \"hello\"\n";
+        fs::write(&ext_expert_path, ext_expert_src).expect("write ext expert");
+
+        let corrupt_path = agents_dir.join("corrupt-expert.toml");
+        fs::write(&corrupt_path, [0xff, 0xfe, 0xfd]).expect("write corrupt expert");
+
+        let snap = catalog::scan_integration_rows(codex_ix, home.path(), user_root.path(), None);
+        let (window, page_entity) = open_test_integration_window(
+            cx,
+            snap.rows,
+            home.path(),
+            user_root.path(),
+            codex_def.identity.display_name,
+        );
+
+        cx.update_window(window.into(), |_, window, cx| {
+            page_entity.update(cx, |page, cx| {
+                page.search_query = "外部".to_owned();
+                page.apply_filters(cx);
+                cx.notify();
+            });
+            window.render_frame(cx);
+            let corrupt_row = page_entity
+                .read(cx)
+                .table
+                .read(cx)
+                .delegate()
+                .rows
+                .iter()
+                .position(|r| {
+                    r.kind == IntegrationKind::Expert
+                        && r.origin == IntegrationOrigin::External
+                        && r.name == "corrupt-expert"
+                })
+                .expect("corrupt expert row");
+            window.click(ElementId::Name(format!("adopt-{corrupt_row}").into()), cx);
+            window.render_frame(cx);
+            window.click(ElementId::Name("adopt-confirm".into()), cx);
+        })
+        .expect("submit corrupt expert");
+
+        cx.run_until_parked();
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let dialog_entity = page_entity
+                .read(cx)
+                .adopt_dialog
+                .clone()
+                .expect("损坏文件失败后确认框应保持打开");
+            let submit_err = dialog_entity
+                .read(cx)
+                .submit_error
+                .as_deref()
+                .expect("损坏文件应给出明确错误原因");
+            assert_ne!(submit_err, "");
+            let err_alert = window
+                .try_find(ElementId::Name("adopt-submit-error".into()))
+                .expect("确认框应展示提交错误告警");
+            assert!(err_alert.bounds().size.width > px(0.));
+            assert!(
+                !home
+                    .path()
+                    .join("capabilities")
+                    .join("experts")
+                    .join("corrupt-expert.md")
+                    .exists(),
+                "损坏文件应零落盘"
+            );
+            window.click(ElementId::Name("adopt-cancel".into()), cx);
+            window.render_frame(cx);
+            assert!(page_entity.read(cx).adopt_dialog.is_none());
+
+            let ext_row = page_entity
+                .read(cx)
+                .table
+                .read(cx)
+                .delegate()
+                .rows
+                .iter()
+                .position(|r| {
+                    r.kind == IntegrationKind::Expert
+                        && r.origin == IntegrationOrigin::External
+                        && r.name == "ext-expert"
+                })
+                .expect("ext expert row");
+            window.click(ElementId::Name(format!("adopt-{ext_row}").into()), cx);
+            window.render_frame(cx);
+            window.click(ElementId::Name("adopt-sync-install".into()), cx);
+            window.render_frame(cx);
+            let dialog_entity = page_entity
+                .read(cx)
+                .adopt_dialog
+                .clone()
+                .expect("adopt dialog");
+            assert!(
+                !dialog_entity.read(cx).sync_install,
+                "取消勾选后应关闭同步托管落盘"
+            );
+            window.click(ElementId::Name("adopt-confirm".into()), cx);
+        })
+        .expect("submit expert without sync");
+
+        cx.run_until_parked();
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(page_entity.read(cx).adopt_dialog.is_none());
+            assert_eq!(
+                fs::read_to_string(&ext_expert_path).expect("original untouched"),
+                ext_expert_src
+            );
+            let adopted = page_entity
+                .read(cx)
+                .all_rows
+                .iter()
+                .find(|r| {
+                    r.kind == IntegrationKind::Expert
+                        && r.origin == IntegrationOrigin::Custom
+                        && r.name == "ext-expert"
+                })
+                .expect("后台重扫后应出现正本专家条目");
+            assert_eq!(adopted.origin, IntegrationOrigin::Custom);
+        })
+        .expect("verify expert adopted without sync");
     }
 }

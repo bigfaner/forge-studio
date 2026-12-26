@@ -1282,6 +1282,26 @@ impl IntegrationRow {
         self.origin != IntegrationOrigin::External
             && matches!(self.kind, IntegrationKind::Skill | IntegrationKind::Expert)
     }
+
+    #[must_use]
+    pub fn can_adopt(&self) -> bool {
+        self.origin == IntegrationOrigin::External
+            && matches!(self.kind, IntegrationKind::Skill | IntegrationKind::Expert)
+    }
+
+    #[must_use]
+    pub fn adopt_scope(&self) -> Option<Scope> {
+        if !self.can_adopt() {
+            return None;
+        }
+        if self.user.state == CellState::External {
+            Some(Scope::User)
+        } else if self.project.state == CellState::External {
+            Some(Scope::Project)
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1887,12 +1907,15 @@ fn collect_external_mcp_rows(
 /// `ImportSpec` ↔ forge-agents 导入公开面的映射、预览适配、错误文案与
 /// 生产装配的阻塞导入。两页（skills/experts）共用，不落 common。
 pub mod import {
+    use std::collections::BTreeSet;
+    use std::path::Path;
     use std::sync::Arc;
 
     use forge_agents::{
-        ByteSource, CapabilityError, CapabilityKind, ForgeDirsRoot, HttpFetcher, ImportError,
-        ImportOutcome, ImportRequest, ImportSource, LocalFileFetcher, SourceShape, SystemTempRoot,
-        check_duplicates, entry_exists, import, preview_source, validate_name,
+        Agent, ByteSource, CapabilityError, CapabilityKind, ForgeDirsRoot, HttpFetcher,
+        ImportError, ImportOutcome, ImportRequest, ImportSource, LocalFileFetcher, Scope,
+        SourceShape, SystemTempRoot, adopt_external_expert, adopt_external_skill, capabilities,
+        check_component, check_duplicates, entry_exists, import, preview_source, validate_name,
     };
 
     use crate::common::widgets::{ImportPreviewView, ImportSpec, PreviewAdapter};
@@ -1938,6 +1961,78 @@ pub mod import {
     }
 
     type NameCheckAdapter = Arc<dyn Fn(&str) -> Result<bool, String> + 'static>;
+
+    #[must_use]
+    pub fn custom_names_in(forge_home: &Path, kind: CapabilityKind) -> BTreeSet<String> {
+        let Ok(listing) = capabilities::list(forge_home) else {
+            return BTreeSet::new();
+        };
+        listing
+            .entries
+            .into_iter()
+            .filter(|entry| entry.kind == kind)
+            .map(|entry| entry.name)
+            .collect()
+    }
+
+    pub fn validate_adopt_name(
+        existing_custom: &BTreeSet<String>,
+        name: &str,
+    ) -> Result<(), String> {
+        if name.is_empty() {
+            return Err("名称不能为空；合法字符为小写字母、数字、连字符。".into());
+        }
+        if validate_name(name).is_err() || check_component(name).is_err() {
+            return Err(crate::common::widgets::name_warning_text(name));
+        }
+        if check_duplicates(name).is_err() {
+            return Err(format!(
+                "「{name}」与内置条目重名，无法纳管；请修改为其他名称。"
+            ));
+        }
+        if existing_custom.contains(name) {
+            return Err(format!(
+                "正本中已存在同名条目「{name}」，无法覆盖；请修改为其他名称。"
+            ));
+        }
+        Ok(())
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "纳管入口透传内核函数所需上下文参数，无需额外封装结构"
+    )]
+    pub fn adopt_external(
+        forge_home: &Path,
+        agent: Agent,
+        scope: Scope,
+        scope_root: &Path,
+        kind: CapabilityKind,
+        source_name: &str,
+        target_name: &str,
+        sync_install: bool,
+    ) -> Result<ImportOutcome, ImportError> {
+        match kind {
+            CapabilityKind::Skill => adopt_external_skill(
+                forge_home,
+                agent,
+                scope,
+                scope_root,
+                source_name,
+                target_name,
+                sync_install,
+            ),
+            CapabilityKind::Expert => adopt_external_expert(
+                forge_home,
+                agent,
+                scope,
+                scope_root,
+                source_name,
+                target_name,
+                sync_install,
+            ),
+        }
+    }
 
     #[must_use]
     pub fn name_checker(kind: CapabilityKind) -> NameCheckAdapter {
@@ -2096,7 +2191,7 @@ pub mod import {
                 ImportError::Name(CapabilityError::EntryMissing),
                 ImportError::Io(std::io::Error::other("boom")),
             ];
-            let mut messages = std::collections::BTreeSet::new();
+            let mut messages = BTreeSet::new();
             for error in &samples {
                 let message = error_message(error, Some("my-skill"));
                 assert!(
@@ -3484,5 +3579,59 @@ mod integration_scan_tests {
                 .iter()
                 .all(|r| r.project.state == CellState::NoProject)
         );
+    }
+
+    #[test]
+    fn can_adopt_only_matches_external_skills_and_experts() {
+        use crate::catalog::{IntegrationRow, ScopeCell};
+        let row = |kind, origin| IntegrationRow {
+            kind,
+            origin,
+            name: "x".to_owned(),
+            summary: String::new(),
+            user: ScopeCell {
+                state: CellState::External,
+                path: None,
+                rel_path: None,
+            },
+            project: ScopeCell::absent(),
+        };
+        assert!(row(IntegrationKind::Skill, IntegrationOrigin::External).can_adopt());
+        assert!(row(IntegrationKind::Expert, IntegrationOrigin::External).can_adopt());
+        assert!(!row(IntegrationKind::Hook, IntegrationOrigin::External).can_adopt());
+        assert!(!row(IntegrationKind::Mcp, IntegrationOrigin::External).can_adopt());
+        assert!(!row(IntegrationKind::Skill, IntegrationOrigin::Builtin).can_adopt());
+        assert!(!row(IntegrationKind::Expert, IntegrationOrigin::Custom).can_adopt());
+    }
+
+    #[test]
+    fn validate_adopt_name_rejects_empty_invalid_builtin_and_custom_duplicates() {
+        use crate::catalog::import;
+        let mut custom = std::collections::BTreeSet::new();
+        custom.insert("existing-custom".to_owned());
+
+        assert_eq!(import::validate_adopt_name(&custom, "valid-name-1"), Ok(()));
+        assert!(
+            import::validate_adopt_name(&custom, "")
+                .unwrap_err()
+                .contains("不能为空")
+        );
+        assert!(
+            import::validate_adopt_name(&custom, "Bad_Name")
+                .unwrap_err()
+                .contains("小写字母")
+        );
+        assert!(
+            import::validate_adopt_name(&custom, "existing-custom")
+                .unwrap_err()
+                .contains("正本中已存在同名")
+        );
+        if let Some((builtin_name, _)) = forge_agents::SKILLS.first() {
+            assert!(
+                import::validate_adopt_name(&custom, builtin_name)
+                    .unwrap_err()
+                    .contains("内置条目重名")
+            );
+        }
     }
 }
