@@ -16,6 +16,7 @@ use crate::events::{DispatchEvent, EventType, Stream};
 pub enum PendingKind {
     InputUndelivered,
     AwaitingAnswer,
+    AwaitingApproval,
     AwaitingAcceptance,
     BlockedFailed,
 }
@@ -26,6 +27,7 @@ pub struct PendingDecision {
     pub key: String,
     pub title: String,
     pub phase: &'static str,
+    pub reason: Option<String>,
     pub ref_paths: Vec<String>,
     pub actions: Vec<&'static str>,
 }
@@ -37,9 +39,15 @@ const OVER_LIMIT_KIND: &str = "triage_over_limit";
 
 const SQL_PROJECT_STREAM: &str = "SELECT seq, id, project_key, slug, stream, event_type, entity_id, session_id, payload_json, created_at FROM dispatch_events WHERE project_key = ?1 AND stream = ?2 ORDER BY seq ASC";
 
-const SQL_PROJECT_TASKS: &str = "SELECT id, title, task_status, scope_json FROM task_tasks WHERE project_key = ?1 ORDER BY created_at DESC, rowid DESC";
+const SQL_PROJECT_TASKS: &str = "SELECT t.id, t.title, t.task_status, t.scope_json,
+       (SELECT s.evidence_json FROM task_settlements s
+        WHERE s.task_id = t.id AND s.result = 'blocked'
+        ORDER BY s.seq DESC LIMIT 1) AS blocked_evidence
+FROM task_tasks t WHERE t.project_key = ?1 ORDER BY t.created_at DESC, t.rowid DESC";
 
 const SQL_SPEC_SLUG_BY_ID: &str = "SELECT slug FROM spec_specs WHERE project_key = ?1 AND id = ?2";
+
+const SQL_AWAITING_APPROVAL: &str = "SELECT id, slug, title FROM spec_specs WHERE project_key = ?1 AND spec_status = 'awaiting_approval' ORDER BY created_at DESC, rowid DESC";
 
 pub fn pending_decisions(
     conn: &Connection,
@@ -54,6 +62,7 @@ pub fn pending_decisions(
     let mut rows = Vec::new();
     rows.extend(input_undelivered(&attempt_events, &tasks));
     rows.extend(awaiting_answer(&escalation_events, &status_of, &tasks));
+    rows.extend(awaiting_approval(conn, project_key)?);
     rows.extend(awaiting_acceptance(conn, awaiting, project_key)?);
     rows.extend(blocked_failed(&escalation_events, &status_of, &tasks));
     Ok(rows)
@@ -73,6 +82,7 @@ pub fn pending_decision_counts(
     let attempt_events = read_streams_for_keys(conn, project_keys, Stream::Attempt)?;
     let escalation_events = read_streams_for_keys(conn, project_keys, Stream::Escalation)?;
     let task_indexes = TaskIndex::load_for_keys(conn, project_keys)?;
+    let approval_counts = awaiting_approval_counts_for_keys(conn, project_keys)?;
 
     let mut counts = Vec::with_capacity(project_keys.len());
     for (index, project_key) in project_keys.iter().enumerate() {
@@ -82,6 +92,7 @@ pub fn pending_decision_counts(
         let status_of = |task_id: &str| tasks.status_of(task_id);
         let count = input_undelivered(attempt_events, tasks).len()
             + awaiting_answer(escalation_events, &status_of, tasks).len()
+            + approval_counts.get(*project_key).copied().unwrap_or(0)
             + awaiting_of(awaiting_by_project, project_key).len()
             + blocked_failed(escalation_events, &status_of, tasks).len();
         counts.push(((*project_key).to_owned(), count as u64));
@@ -112,6 +123,10 @@ fn input_undelivered(events: &[DispatchEvent], tasks: &TaskIndex) -> Vec<Pending
                 .unwrap_or(&record.claim.local_id)
                 .to_owned(),
             phase: "dispatch",
+            reason: Some(format!(
+                "任务 {} 派发尚未收到 Worker 启动信号",
+                record.claim.local_id
+            )),
             ref_paths: tasks.ref_paths_of(&record.claim.task_id),
             actions: vec!["重试", "转中断"],
         })
@@ -145,12 +160,60 @@ fn awaiting_answer(
                 &payload.local_id,
                 tasks,
                 "escalation",
+                non_empty(&payload.detail),
                 vec!["回答", "转中断"],
             )
         })
         .collect();
     rows.sort_by(|a, b| a.key.cmp(&b.key));
     rows
+}
+
+fn awaiting_approval(
+    conn: &Connection,
+    project_key: &str,
+) -> Result<Vec<PendingDecision>, DispatchError> {
+    let mut statement = conn.prepare(SQL_AWAITING_APPROVAL)?;
+    let rows = statement
+        .query_map(params![project_key], |row| {
+            let id: String = row.get(0)?;
+            let slug: String = row.get(1)?;
+            let title: String = row.get(2)?;
+            Ok(PendingDecision {
+                kind: PendingKind::AwaitingApproval,
+                key: id,
+                title,
+                phase: "approval",
+                reason: Some("规格已提交评审，等待批准开工".to_owned()),
+                ref_paths: vec![format!(".forge/specs/{slug}/spec.md")],
+                actions: vec!["评审"],
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+fn awaiting_approval_counts_for_keys(
+    conn: &Connection,
+    project_keys: &[&str],
+) -> Result<HashMap<String, usize>, DispatchError> {
+    let sql = format!(
+        "SELECT project_key, COUNT(*) FROM spec_specs WHERE project_key IN ({}) AND spec_status = 'awaiting_approval' GROUP BY project_key",
+        sql_placeholders(project_keys.len()),
+    );
+    let mut statement = conn.prepare(&sql)?;
+    let rows = statement.query_map(params_from_iter(project_keys), |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            usize::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
+        ))
+    })?;
+    let mut counts = HashMap::new();
+    for row in rows {
+        let (key, count) = row?;
+        counts.insert(key, count);
+    }
+    Ok(counts)
 }
 
 fn awaiting_acceptance(
@@ -167,11 +230,18 @@ fn awaiting_acceptance(
                     .collect(),
                 _ => Vec::new(),
             };
+            let reason = match item.kind {
+                "spec" => "全部目标与 AC 已完成，等待验收确认",
+                "milestone" => "里程碑关联规格已完成，等待验收确认",
+                "roadmap" => "路线图全部里程碑已完成，等待验收确认",
+                _ => "等待验收确认",
+            };
             Ok(PendingDecision {
                 kind: PendingKind::AwaitingAcceptance,
                 key: item.id.clone(),
                 title: item.title.clone(),
                 phase: "acceptance",
+                reason: Some(reason.to_owned()),
                 ref_paths,
                 actions: vec!["验收"],
             })
@@ -209,6 +279,10 @@ fn blocked_failed(
             key: entry.id.clone(),
             title: entry.title.clone(),
             phase: "blocked",
+            reason: entry
+                .blocked_reason
+                .clone()
+                .or_else(|| Some("任务处于受阻状态，等待人工处置".to_owned())),
             ref_paths: entry.ref_paths.clone(),
             actions: vec!["重试", "转中断"],
         })
@@ -228,6 +302,8 @@ fn blocked_failed(
                     .unwrap_or(&payload.local_id)
                     .to_owned(),
                 phase: "blocked",
+                reason: non_empty(&payload.detail)
+                    .or_else(|| Some("效果失败重试次数已达上限，等待人工处置".to_owned())),
                 ref_paths: tasks.ref_paths_of(&payload.task_id),
                 actions: vec!["重试", "转中断"],
             }),
@@ -242,6 +318,7 @@ fn task_decision(
     fallback_title: &str,
     tasks: &TaskIndex,
     phase: &'static str,
+    reason: Option<String>,
     actions: Vec<&'static str>,
 ) -> PendingDecision {
     PendingDecision {
@@ -249,9 +326,26 @@ fn task_decision(
         key: task_id.to_owned(),
         title: tasks.title_of(task_id).unwrap_or(fallback_title).to_owned(),
         phase,
+        reason,
         ref_paths: tasks.ref_paths_of(task_id),
         actions,
     }
+}
+
+fn non_empty(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn blocked_reason_from_evidence(evidence_json: Option<&str>) -> Option<String> {
+    evidence_json
+        .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
+        .and_then(|value| {
+            value
+                .get("reason")
+                .and_then(serde_json::Value::as_str)
+                .and_then(non_empty)
+        })
 }
 
 struct TaskEntry {
@@ -259,6 +353,7 @@ struct TaskEntry {
     title: String,
     status: Option<String>,
     ref_paths: Vec<String>,
+    blocked_reason: Option<String>,
 }
 
 struct TaskIndex(Vec<TaskEntry>);
@@ -269,11 +364,13 @@ impl TaskIndex {
         let entries = statement
             .query_map(params![project_key], |row| {
                 let scope_json: Option<String> = row.get(3)?;
+                let blocked_evidence: Option<String> = row.get(4)?;
                 Ok(TaskEntry {
                     id: row.get(0)?,
                     title: row.get(1)?,
                     status: row.get(2)?,
                     ref_paths: scope_json.as_deref().map_or_default(scope_ref_paths),
+                    blocked_reason: blocked_reason_from_evidence(blocked_evidence.as_deref()),
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -316,6 +413,7 @@ impl TaskIndex {
                     title: row.get(1)?,
                     status: row.get(2)?,
                     ref_paths: scope_json.as_deref().map_or_default(scope_ref_paths),
+                    blocked_reason: None,
                 },
             ))
         })?;

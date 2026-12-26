@@ -454,6 +454,7 @@ mod tests {
                     gate: None,
                     artifacts: Vec::new(),
                     debt: None,
+                    evidence: None,
                     settlement_seq: 0,
                 })
                 .collect(),
@@ -699,6 +700,7 @@ mod tests {
                 gate: None,
                 artifacts: Vec::new(),
                 debt: None,
+                evidence: None,
                 settlement_seq: 0,
             }
         }

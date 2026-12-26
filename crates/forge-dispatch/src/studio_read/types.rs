@@ -253,6 +253,7 @@ pub struct ProjectStatus {
 pub struct OverviewSummary {
     pub pending_decisions: u64,
     pub awaiting_acceptance_specs: u64,
+    pub active_specs: u64,
     pub ac_met: u64,
     pub ac_total: u64,
     pub open_bugs: u64,
@@ -480,6 +481,7 @@ pub struct AcTaskRef {
     pub gate: Option<String>,
     pub artifacts: Vec<String>,
     pub debt: Option<String>,
+    pub evidence: Option<String>,
     pub settlement_seq: u64,
 }
 

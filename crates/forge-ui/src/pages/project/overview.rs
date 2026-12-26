@@ -194,6 +194,7 @@ fn event_nav_target(event: &OverviewEvent) -> Option<NavTarget> {
 fn phase_label(phase: &str) -> &str {
     match phase {
         "acceptance" => crate::common::labels::spec_status_label("awaiting_acceptance").label,
+        "approval" => crate::common::labels::spec_status_label("awaiting_approval").label,
         "blocked" => "受阻 · 待处置",
         "dispatch" => "输入未送达",
         "escalation" => "等待回答",
@@ -214,6 +215,7 @@ fn spec_slug_from_refs(refs: &[String]) -> Option<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum DecisionAction {
     CheckAc { slug: String },
+    Review { slug: String },
     Accept { slug: String },
     Reject { slug: String },
     DeriveFix,
@@ -226,6 +228,13 @@ enum DecisionAction {
 fn action_plan(item: &DecisionItem) -> Vec<DecisionAction> {
     let slug = spec_slug_from_refs(&item.refs);
     match item.phase.as_str() {
+        "approval" => match slug {
+            Some(slug) => vec![
+                DecisionAction::CheckAc { slug: slug.clone() },
+                DecisionAction::Review { slug },
+            ],
+            None => Vec::new(),
+        },
         "acceptance" => {
             let mut plan = Vec::new();
             if let Some(slug) = slug.clone() {
@@ -309,7 +318,7 @@ fn failure_toast(action: &str, failure: &WriteFailure) -> String {
 #[must_use]
 fn action_inflight_key(action: &DecisionAction, item: &DecisionItem) -> Option<DecisionActionKey> {
     match action {
-        DecisionAction::CheckAc { .. } => None,
+        DecisionAction::CheckAc { .. } | DecisionAction::Review { .. } => None,
         DecisionAction::Accept { slug } => Some(DecisionActionKey::new("dec-accept", slug)),
         DecisionAction::Reject { slug } => Some(DecisionActionKey::new("dec-reject", slug)),
         DecisionAction::DeriveFix | DecisionAction::Interrupt => Some(DecisionActionKey::new(
@@ -327,6 +336,7 @@ fn decision_write_stem(action: &DecisionAction) -> &'static str {
         DecisionAction::Accept { .. } => "dec-accept",
         DecisionAction::Reject { .. } => "dec-reject",
         DecisionAction::CheckAc { .. } => "dec-check-ac",
+        DecisionAction::Review { .. } => "dec-review",
     }
 }
 
@@ -1388,9 +1398,9 @@ impl OverviewPage {
             },
             KpiCell {
                 id: "kpi-specs",
-                label: "待验收规格",
-                value: kpi.awaiting_acceptance_specs.to_string().into(),
-                tone: tone_unhealthy(kpi.awaiting_acceptance_specs),
+                label: "活跃规格",
+                value: kpi.active_specs.to_string().into(),
+                tone: KpiTone::Green,
                 active: self.spec_milestone_filter.is_some(),
                 tooltip: "点击查看全部规格进度",
                 on_click: Some(Rc::clone(&clear_filter)),
@@ -1688,43 +1698,25 @@ fn decision_row(
                                 .child(title),
                         ),
                 )
-                .child(
-                    h_flex()
-                        .w_full()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(5.))
-                        .children(refs.iter().enumerate().map(|(ix, path)| {
-                            let weak = weak.clone();
-                            let key = key.clone();
-                            let title = title_text.clone();
-                            let paths = refs.clone();
-                            let chip_id = SharedString::from(format!("dec-ref-{key}-{ix}"));
-                            Button::new(chip_id)
-                                .xsmall()
-                                .ghost()
-                                .child(
-                                    Tag::secondary()
-                                        .outline()
-                                        .rounded(px(5.))
-                                        .child(SharedString::from(format!("⌁ {path}"))),
-                                )
-                                .on_click(move |_, window, cx: &mut App| {
-                                    weak.update(cx, |page, cx| {
-                                        page.handle_event(
-                                            &OverviewEvent::OpenDocSequence {
-                                                key: key.clone(),
-                                                title: title.clone(),
-                                                paths: paths.clone(),
-                                            },
-                                            window,
-                                            cx,
-                                        );
-                                    })
-                                    .ok();
-                                })
-                        })),
-                ),
+                .when_some(
+                    item.reason
+                        .as_deref()
+                        .filter(|reason| !reason.trim().is_empty()),
+                    |col, reason| {
+                        col.child(
+                            div()
+                                .id(ElementId::Name(SharedString::from(format!(
+                                    "ov-dec-reason-{}",
+                                    item.key
+                                ))))
+                                .test_support()
+                                .text_size(px(11.5))
+                                .text_color(theme.muted_foreground)
+                                .child(SharedString::from(reason.to_owned())),
+                        )
+                    },
+                )
+                .child(decision_ref_chips(&weak, &key, &title_text, &refs)),
         )
         .child(
             h_flex()
@@ -1738,6 +1730,50 @@ fn decision_row(
         .into_any_element()
 }
 
+fn decision_ref_chips(
+    weak: &WeakEntity<OverviewPage>,
+    key: &str,
+    title_text: &str,
+    refs: &[String],
+) -> AnyElement {
+    h_flex()
+        .w_full()
+        .flex_wrap()
+        .items_center()
+        .gap(px(5.))
+        .children(refs.iter().enumerate().map(|(ix, path)| {
+            let weak = weak.clone();
+            let key = key.to_owned();
+            let title = title_text.to_owned();
+            let paths = refs.to_vec();
+            let chip_id = SharedString::from(format!("dec-ref-{key}-{ix}"));
+            Button::new(chip_id)
+                .xsmall()
+                .ghost()
+                .child(
+                    Tag::secondary()
+                        .outline()
+                        .rounded(px(5.))
+                        .child(SharedString::from(format!("⌁ {path}"))),
+                )
+                .on_click(move |_, window, cx: &mut App| {
+                    weak.update(cx, |page, cx| {
+                        page.handle_event(
+                            &OverviewEvent::OpenDocSequence {
+                                key: key.clone(),
+                                title: title.clone(),
+                                paths: paths.clone(),
+                            },
+                            window,
+                            cx,
+                        );
+                    })
+                    .ok();
+                })
+        }))
+        .into_any_element()
+}
+
 fn decision_action_button(
     page: &WeakEntity<OverviewPage>,
     item: &DecisionItem,
@@ -1747,6 +1783,7 @@ fn decision_action_button(
 ) -> AnyElement {
     let (stem, label) = match action {
         DecisionAction::CheckAc { .. } => ("dec-check-ac", "核对 AC"),
+        DecisionAction::Review { .. } => ("dec-review", "评审流转…"),
         DecisionAction::Accept { .. } => ("dec-accept", "✓ 验收通过"),
         DecisionAction::Reject { .. } => ("dec-reject", "打回"),
         DecisionAction::DeriveFix => ("dec-fix", "批准派生修复卡"),
@@ -1757,13 +1794,13 @@ fn decision_action_button(
             slug: slug.clone(),
             view: SpecView::Evidence,
         },
+        DecisionAction::Review { slug } | DecisionAction::Reject { slug } => {
+            OverviewEvent::OpenTransitionDialog { slug: slug.clone() }
+        }
         DecisionAction::Accept { slug } => OverviewEvent::AcceptDecision {
             key: item.key.clone(),
             slug: slug.clone(),
         },
-        DecisionAction::Reject { slug } => {
-            OverviewEvent::OpenTransitionDialog { slug: slug.clone() }
-        }
         DecisionAction::DeriveFix => OverviewEvent::DeriveFix {
             key: item.key.clone(),
         },
@@ -2879,6 +2916,7 @@ mod tests {
             key: "dec-1".to_owned(),
             phase: phase.to_owned(),
             title: "裁决标题".to_owned(),
+            reason: None,
             refs: refs.iter().map(|path| (*path).to_owned()).collect(),
             actions: Vec::new(),
         };
@@ -3116,6 +3154,7 @@ mod tests {
             key: key.to_owned(),
             phase: phase.to_owned(),
             title: "裁决标题".to_owned(),
+            reason: None,
             refs: Vec::new(),
             actions: Vec::new(),
         }

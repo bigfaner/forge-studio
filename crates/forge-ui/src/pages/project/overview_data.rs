@@ -266,6 +266,7 @@ mod tests {
             key: "dec-1".to_owned(),
             title: "裁决标题".to_owned(),
             phase,
+            reason: None,
             ref_paths: refs.iter().map(|path| (*path).to_owned()).collect(),
             actions: actions.to_vec(),
         }

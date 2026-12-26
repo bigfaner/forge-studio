@@ -10,6 +10,7 @@ impl StudioReader for StubReader {
         Ok(OverviewSummary {
             pending_decisions: 1,
             awaiting_acceptance_specs: 0,
+            active_specs: 0,
             ac_met: 2,
             ac_total: 3,
             open_bugs: 4,

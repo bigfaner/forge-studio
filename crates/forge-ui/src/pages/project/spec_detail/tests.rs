@@ -14,6 +14,7 @@ fn reference(task_id: &str, artifacts: &[&str]) -> AcTaskRef {
         gate: Some("compile:1 fmt:1 lint:1 test:1".to_owned()),
         artifacts: artifacts.iter().map(|a| (*a).to_owned()).collect(),
         debt: None,
+        evidence: None,
         settlement_seq: 1,
     }
 }

@@ -55,12 +55,15 @@ pub struct LatestSettlement {
     pub commit_hash: Option<String>,
     pub evidence_json: Option<String>,
     pub ac_results: Vec<(String, bool)>,
+    pub ac_evidences: Vec<Option<String>>,
 }
 
 #[derive(Debug, serde::Deserialize)]
 struct AcResultItem {
     criterion: String,
     met: bool,
+    #[serde(default)]
+    evidence: Option<String>,
 }
 
 /// 容器任务批量装载：`(project_key, slug IN (…))` 一条 SQL，按 slug 分组、组内 local_id 序。
@@ -177,7 +180,7 @@ pub(crate) fn latest_settlements(
     rows.into_iter()
         .map(
             |(task_id, (seq, result, commit_hash, evidence_json, ac_results_json))| {
-                let ac_results = parse_ac_results(&ac_results_json)?;
+                let (ac_results, ac_evidences) = parse_ac_results(&ac_results_json)?;
                 Ok((
                     task_id,
                     LatestSettlement {
@@ -186,6 +189,7 @@ pub(crate) fn latest_settlements(
                         commit_hash,
                         evidence_json,
                         ac_results,
+                        ac_evidences,
                     },
                 ))
             },
@@ -193,13 +197,18 @@ pub(crate) fn latest_settlements(
         .collect()
 }
 
-fn parse_ac_results(json: &str) -> Result<Vec<(String, bool)>, ReadError> {
+type ParsedAcResults = (Vec<(String, bool)>, Vec<Option<String>>);
+
+fn parse_ac_results(json: &str) -> Result<ParsedAcResults, ReadError> {
     serde_json::from_str::<Vec<AcResultItem>>(json)
         .map(|items| {
-            items
-                .into_iter()
-                .map(|item| (item.criterion, item.met))
-                .collect()
+            let mut results = Vec::with_capacity(items.len());
+            let mut evidences = Vec::with_capacity(items.len());
+            for item in items {
+                results.push((item.criterion, item.met));
+                evidences.push(item.evidence);
+            }
+            (results, evidences)
         })
         .map_err(|_| invalid_value("task_settlements.ac_results_json", json))
 }
@@ -283,10 +292,14 @@ pub(crate) fn aggregate(tasks: &[ContainerTask], criterion: &str) -> AcAggregate
     }
 }
 
-fn task_settled_met(task: &ContainerTask, criterion: &str) -> bool {
+fn aligned_index(task: &ContainerTask, criterion: &str) -> Option<usize> {
     let definition: Vec<&str> = task.criteria.iter().map(String::as_str).collect();
     let allow_prefix = !has_proper_prefix_pair(&definition);
-    let Some(index) = align_settled_criterion(criterion, &definition, 0, allow_prefix) else {
+    align_settled_criterion(criterion, &definition, 0, allow_prefix)
+}
+
+fn task_settled_met(task: &ContainerTask, criterion: &str) -> bool {
+    let Some(index) = aligned_index(task, criterion) else {
         return false;
     };
     task.status != "blocked"
@@ -337,10 +350,10 @@ pub(crate) fn spec_ac_state(
 pub(crate) fn ac_refs(tasks: &[ContainerTask], criterion: &str) -> Vec<AcTaskRef> {
     tasks
         .iter()
-        .filter(|task| task_aligns(task, criterion))
-        .map(|task| {
+        .filter_map(|task| {
+            let index = aligned_index(task, criterion)?;
             let settlement = task.settlement.as_ref();
-            AcTaskRef {
+            Some(AcTaskRef {
                 task_id: task.id.clone(),
                 commit: settlement.and_then(|settlement| settlement.commit_hash.clone()),
                 gate: settlement
@@ -350,17 +363,17 @@ pub(crate) fn ac_refs(tasks: &[ContainerTask], criterion: &str) -> Vec<AcTaskRef
                 }),
                 debt: settlement
                     .and_then(|settlement| debt_of(settlement.evidence_json.as_deref())),
+                evidence: settlement
+                    .and_then(|settlement| settlement.ac_evidences.get(index).cloned().flatten()),
                 settlement_seq: settlement.map_or(0, |settlement| settlement.seq),
-            }
+            })
         })
         .collect()
 }
 
 /// 容器任务对某判据的对齐判定（roadmap / milestone 目标 AC 的 spec 集合判定用）。
 pub(crate) fn task_aligns(task: &ContainerTask, criterion: &str) -> bool {
-    let definition: Vec<&str> = task.criteria.iter().map(String::as_str).collect();
-    let allow_prefix = !has_proper_prefix_pair(&definition);
-    align_settled_criterion(criterion, &definition, 0, allow_prefix).is_some()
+    aligned_index(task, criterion).is_some()
 }
 
 /// 目标 AC 与 spec 判据的对齐判定（双向各验一次，语义同结算门）。
@@ -524,8 +537,11 @@ mod tests {
     fn malformed_ac_results_fail_explicitly() {
         let error = parse_ac_results("not-json").expect_err("malformed ac_results");
         assert!(matches!(error, ReadError::InvalidField { .. }));
-        let items = parse_ac_results(r#"[{"criterion":"c","met":true}]"#).expect("valid");
+        let (items, evidences) =
+            parse_ac_results(r#"[{"criterion":"c","met":true,"evidence":"cargo test ok"}]"#)
+                .expect("valid");
         assert_eq!(items, vec![("c".to_owned(), true)]);
+        assert_eq!(evidences, vec![Some("cargo test ok".to_owned())]);
     }
 
     fn task_with(
@@ -551,6 +567,7 @@ mod tests {
             commit_hash: None,
             evidence_json: None,
             ac_results: vec![("判据".to_owned(), met)],
+            ac_evidences: vec![None],
         }
     }
 
@@ -583,7 +600,30 @@ mod tests {
             commit_hash: None,
             evidence_json: None,
             ac_results: vec![("判据".to_owned(), met)],
+            ac_evidences: vec![None],
         }
+    }
+
+    #[test]
+    fn ac_refs_passes_through_per_ac_evidence() {
+        let task = task_with(
+            &["判据一", "判据二"],
+            "completed",
+            Some(LatestSettlement {
+                seq: 1,
+                result: "success".to_owned(),
+                commit_hash: None,
+                evidence_json: None,
+                ac_results: vec![("判据一".to_owned(), true), ("判据二".to_owned(), true)],
+                ac_evidences: vec![Some("proof-1".to_owned()), None],
+            }),
+        );
+        let refs_one = ac_refs(std::slice::from_ref(&task), "判据一");
+        assert_eq!(refs_one.len(), 1);
+        assert_eq!(refs_one[0].evidence.as_deref(), Some("proof-1"));
+        let refs_two = ac_refs(std::slice::from_ref(&task), "判据二");
+        assert_eq!(refs_two.len(), 1);
+        assert_eq!(refs_two[0].evidence, None);
     }
 
     #[test]

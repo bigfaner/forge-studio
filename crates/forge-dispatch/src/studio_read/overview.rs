@@ -24,10 +24,12 @@ pub fn overview_summary(
     let awaiting_acceptance_specs =
         u64::try_from(awaiting.iter().filter(|item| item.kind == "spec").count())
             .unwrap_or(u64::MAX);
+    let active_specs = active_spec_total(conn, project_key)?;
     let (ac_met, ac_total) = project_ac_totals(conn, project_key)?;
     Ok(OverviewSummary {
         pending_decisions,
         awaiting_acceptance_specs,
+        active_specs,
         ac_met,
         ac_total,
         open_bugs: open_bug_total(conn, project_key)?,
@@ -35,6 +37,15 @@ pub fn overview_summary(
             .unwrap_or(u64::MAX),
         max_slots: WORKER_SLOT_CAPACITY,
     })
+}
+
+fn active_spec_total(conn: &Connection, project_key: &str) -> Result<u64, ReadError> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM spec_specs WHERE project_key = ?1 AND spec_status NOT IN ('completed', 'discarded')",
+        params![project_key],
+        |row| row.get(0),
+    )?;
+    Ok(u64::try_from(count).unwrap_or(0))
 }
 
 /// 全项目 AC 投影总量：spec 清单 + goals/ACs + 容器任务 + 最新结算，常量条数查询。

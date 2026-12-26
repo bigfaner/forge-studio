@@ -296,6 +296,12 @@ FROM spec_roadmaps r
 WHERE r.project_key = ?1 AND r.roadmap_status = 'awaiting_acceptance'
 ORDER BY created_at DESC, ord DESC";
 
+const AWAITING_APPROVAL_SQL: &str = "
+SELECT 'spec' AS kind, s.id, s.title, s.created_at, s.rowid AS ord
+FROM spec_specs s
+WHERE s.project_key = ?1 AND s.spec_status = 'awaiting_approval'
+ORDER BY created_at DESC, ord DESC";
+
 impl SpecService {
     pub fn list_project_transitions(
         &self,
@@ -334,9 +340,24 @@ impl SpecService {
         &self,
         project_key: &str,
     ) -> Result<Vec<AwaitingItem>, SpecError> {
+        self.query_awaiting_items(AWAITING_ACCEPTANCE_SQL, project_key)
+    }
+
+    pub fn list_awaiting_approval(
+        &self,
+        project_key: &str,
+    ) -> Result<Vec<AwaitingItem>, SpecError> {
+        self.query_awaiting_items(AWAITING_APPROVAL_SQL, project_key)
+    }
+
+    fn query_awaiting_items(
+        &self,
+        sql: &str,
+        project_key: &str,
+    ) -> Result<Vec<AwaitingItem>, SpecError> {
         let conn = &*self.lock_conn()?;
         let mut stmt = conn
-            .prepare(AWAITING_ACCEPTANCE_SQL)
+            .prepare(sql)
             .map_err(|e| SpecError::new(SpecErrorCode::DbWrite, e.to_string()))?;
         let rows = stmt
             .query_map([project_key], |r| {

@@ -662,9 +662,9 @@ fn shell_status_aggregates_counts_per_project() {
     assert_eq!(status.projects[0].project_key, KEY);
     assert_eq!(status.projects[0].open_bugs, 1);
     assert_eq!(status.projects[0].running_workers, 1);
-    assert_eq!(status.projects[0].pending, 0);
+    assert_eq!(status.projects[0].pending, 1);
     assert_eq!(status.projects[1].open_bugs, 0);
-    assert_eq!(status.pending_total, 0);
+    assert_eq!(status.pending_total, 1);
     assert_eq!(status.workers_running, 1);
     assert_eq!(status.max_slots, 4);
 }
@@ -730,7 +730,10 @@ fn shell_workers_zero_with_awaiting_spec_and_no_running_session() {
             project_keys: vec![KEY.to_owned()],
         })
         .expect("shell_status");
-    assert_eq!(status.pending_total, 1, "待验收 spec 计入待裁决");
+    assert_eq!(
+        status.pending_total, 2,
+        "待评审 spec 与待验收 spec 均计入待裁决"
+    );
     assert_eq!(status.workers_running, 0, "无运行工人会话，workers 为 0");
     assert_eq!(status.projects[0].running_workers, 0);
 }
@@ -759,14 +762,15 @@ fn shell_pending_matches_spec_service_awaiting_items() {
             project_keys: vec![KEY.to_owned()],
         })
         .expect("shell_status");
-    let awaiting = SpecService::from_shared(Arc::clone(&fx.shared))
-        .list_awaiting_acceptance(KEY)
-        .expect("awaiting items");
+    let specs = SpecService::from_shared(Arc::clone(&fx.shared));
+    let awaiting = specs.list_awaiting_acceptance(KEY).expect("awaiting items");
+    let approval = specs.list_awaiting_approval(KEY).expect("approval items");
     assert_eq!(
-        u64::try_from(awaiting.len()).unwrap_or(u64::MAX),
+        u64::try_from(awaiting.len() + approval.len()).unwrap_or(u64::MAX),
         status.pending_total
     );
     assert_eq!(awaiting.len(), 1);
+    assert_eq!(approval.len(), 1);
 }
 
 fn milestone_id(fx: &Harness) -> String {
@@ -936,8 +940,9 @@ fn overview_summary_assembles_five_kpis_in_one_call() {
             project_key: KEY.to_owned(),
         })
         .expect("overview_summary");
-    assert_eq!(summary.pending_decisions, 0);
+    assert_eq!(summary.pending_decisions, 1);
     assert_eq!(summary.awaiting_acceptance_specs, 0);
+    assert_eq!(summary.active_specs, 3);
     assert_eq!(summary.ac_met, 1);
     assert_eq!(summary.ac_total, 3);
     assert_eq!(summary.open_bugs, 1);
@@ -1001,7 +1006,7 @@ fn project_tree_returns_full_tree_with_counts() {
             project_key: KEY.to_owned(),
         })
         .expect("project_tree");
-    assert_eq!(tree.pending_count, 0);
+    assert_eq!(tree.pending_count, 1);
     assert_eq!(tree.open_bug_count, 1);
     assert_eq!(tree.bug_total, 1);
     assert_eq!(tree.spec_total, 3);
@@ -2695,4 +2700,97 @@ fn bug_list_same_instant_order_survives_uuid_swap() {
             "bug 全表同刻并列按写入序（后插在前）：{early_id} / {late_id}"
         );
     }
+}
+
+#[test]
+fn ac_projection_passes_through_ac_results_evidence() {
+    let fx = fixture();
+    let initial = fx
+        .reader
+        .spec_detail_card(&SpecDetailInput {
+            slug: "spec-linked-a".to_owned(),
+        })
+        .expect("initial spec_detail_card");
+    let ac = &initial.goals[0].acs[0];
+    let task_id = &ac.tasks[0].task_id;
+    let next_seq = i64::try_from(ac.tasks[0].settlement_seq + 1).expect("seq");
+    let payload = serde_json::json!([{
+        "criterion": ac.text,
+        "met": true,
+        "evidence": "cargo test -p forge-dispatch studio_read ok"
+    }])
+    .to_string();
+    {
+        let conn = lock(&fx.shared);
+        conn.execute(
+            "INSERT INTO task_settlements (id, task_id, seq, result, ac_results_json, created_at)
+             VALUES (?1, ?2, ?3, 'success', ?4, '2026-06-01T15:00:00.000Z')",
+            rusqlite::params!["settle-ev-2", task_id, next_seq, payload],
+        )
+        .expect("insert ac_results_json settlement");
+    }
+    let card = fx
+        .reader
+        .spec_detail_card(&SpecDetailInput {
+            slug: "spec-linked-a".to_owned(),
+        })
+        .expect("spec_detail_card");
+    let ac = &card.goals[0].acs[0];
+    assert_eq!(ac.tasks.len(), 1);
+    assert_eq!(
+        ac.tasks[0].evidence.as_deref(),
+        Some("cargo test -p forge-dispatch studio_read ok")
+    );
+}
+
+#[test]
+fn pending_five_places_parity_with_awaiting_approval_and_reason() {
+    let fx = fixture();
+    let specs = SpecService::from_shared(Arc::clone(&fx.shared));
+    let awaiting = specs
+        .list_awaiting_acceptance(KEY)
+        .expect("awaiting acceptance");
+    let decisions = {
+        let conn = lock(&fx.shared);
+        forge_dispatch::pending::pending_decisions(&conn, &awaiting, KEY)
+            .expect("pending_decisions")
+    };
+    let approval_row = decisions
+        .iter()
+        .find(|row| row.kind == forge_dispatch::pending::PendingKind::AwaitingApproval)
+        .expect("awaiting_approval row present");
+    assert_eq!(approval_row.phase, "approval");
+    assert!(
+        approval_row
+            .reason
+            .as_deref()
+            .is_some_and(|reason| !reason.is_empty()),
+        "pending decision carries non-empty reason"
+    );
+
+    let shell = fx
+        .reader
+        .shell_status(&ShellStatusInput {
+            project_keys: vec![KEY.to_owned()],
+        })
+        .expect("shell_status");
+    let tree = fx
+        .reader
+        .project_tree(&ProjectTreeInput {
+            project_key: KEY.to_owned(),
+        })
+        .expect("project_tree");
+    let overview = fx
+        .reader
+        .overview_summary(&OverviewInput {
+            project_key: KEY.to_owned(),
+        })
+        .expect("overview_summary");
+
+    let expected = u64::try_from(decisions.len()).unwrap_or(u64::MAX);
+    assert_eq!(shell.projects[0].pending, expected);
+    assert_eq!(shell.pending_total, expected);
+    assert_eq!(tree.pending_count, expected);
+    assert_eq!(overview.pending_decisions, expected);
+    assert_eq!(overview.active_specs, 3);
 }

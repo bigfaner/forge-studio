@@ -83,6 +83,7 @@ pub struct DecisionItem {
     pub key: String,
     pub phase: String,
     pub title: String,
+    pub reason: Option<String>,
     pub refs: Vec<String>,
     pub actions: Vec<String>,
 }
@@ -93,6 +94,7 @@ impl From<&PendingDecision> for DecisionItem {
             key: row.key.clone(),
             phase: row.phase.to_owned(),
             title: row.title.clone(),
+            reason: row.reason.clone(),
             refs: row.ref_paths.clone(),
             actions: row
                 .actions
