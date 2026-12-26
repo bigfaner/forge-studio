@@ -5,8 +5,10 @@
 //! （lint `forge-ui-no-shared-conn-read`）。
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+
+use gpui_kit::{Image, ImageFormat, SharedString};
 
 use forge_compose::open_forge_db;
 use forge_dispatch::DispatchService;
@@ -32,7 +34,11 @@ use forge_task::machines::TaskStatus;
 use forge_task::query::{TaskDetailInput, task_detail};
 use forge_task::transition::{TransitionInput, transition_human};
 
-use crate::common::dialogs::CommitReadDeps;
+use crate::common::dialogs::{
+    CommitReadDeps, DocFile, doc_failure_parts, doc_path_of, doc_size_label, doc_updated_label,
+    read_doc_file,
+};
+use crate::common::widgets::is_image_artifact;
 use crate::pages::project::tree_source::forge_db_path;
 use crate::project_list::ProjectRow;
 use crate::shell_counts::ShellCounts;
@@ -436,23 +442,167 @@ impl gpui_kit::Global for StudioDecisionHandle {}
 /// （spec/design/证据产物的工作区根）。空 forge_dir 解析为空 PathBuf——空就是空，
 /// 不回退全局目录，避免再次制造「读错项目」的静默错误。
 #[must_use]
-pub fn doc_root_of(forge_dir: &Path) -> std::path::PathBuf {
+pub fn doc_root_of(forge_dir: &Path) -> PathBuf {
     forge_dir
         .parent()
-        .map_or_else(std::path::PathBuf::new, Path::to_path_buf)
+        .map_or_else(PathBuf::new, Path::to_path_buf)
 }
 
 /// 按项目解析决策文档根：读项目行 forge_dir 后交纯拼装。读失败/项目缺席
 /// 同样收敛为空 PathBuf（不回退、不猜测），失败经诊断缝输出结构化明细。
 #[must_use]
-pub fn decision_doc_root(project_key: &str) -> std::path::PathBuf {
+pub fn decision_doc_root(project_key: &str) -> PathBuf {
     decision_doc_root_in(&crate::catalog::forge_home(), project_key)
 }
 
 /// 规格目录根：`{project_root}\.forge\specs`（与 tmp 目录同一拼法的绝对路径）。
 #[must_use]
-pub fn spec_dir_root(project_key: &str) -> std::path::PathBuf {
+pub fn spec_dir_root(project_key: &str) -> PathBuf {
     decision_doc_root(project_key).join(".forge").join("specs")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocTreeRow {
+    pub rel: PathBuf,
+    pub name: SharedString,
+    pub is_dir: bool,
+}
+
+impl DocTreeRow {
+    #[must_use]
+    pub fn depth(&self) -> usize {
+        self.rel.components().count().saturating_sub(1)
+    }
+}
+
+pub fn doc_tree_rows(spec_dir: &Path) -> std::io::Result<Vec<DocTreeRow>> {
+    let mut rows = Vec::new();
+    match std::fs::read_dir(spec_dir) {
+        Ok(entries) => collect_doc_tree_entries(spec_dir, Path::new(""), entries, &mut rows)?,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err),
+    }
+    Ok(rows)
+}
+
+fn collect_doc_tree(dir: &Path, rel: &Path, rows: &mut Vec<DocTreeRow>) -> std::io::Result<()> {
+    let entries = std::fs::read_dir(dir)?;
+    collect_doc_tree_entries(dir, rel, entries, rows)
+}
+
+fn collect_doc_tree_entries(
+    dir: &Path,
+    rel: &Path,
+    entries: std::fs::ReadDir,
+    rows: &mut Vec<DocTreeRow>,
+) -> std::io::Result<()> {
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let child_rel = rel.join(entry.file_name());
+        if entry.path().is_dir() {
+            dirs.push(child_rel);
+        } else {
+            files.push(child_rel);
+        }
+    }
+    let by_name = |a: &PathBuf, b: &PathBuf| a.file_name().cmp(&b.file_name());
+    dirs.sort_by(by_name);
+    files.sort_by(by_name);
+    for child_rel in dirs {
+        rows.push(DocTreeRow {
+            name: doc_file_label(&child_rel),
+            rel: child_rel.clone(),
+            is_dir: true,
+        });
+        collect_doc_tree(
+            &dir.join(child_rel.file_name().unwrap_or(child_rel.as_os_str())),
+            &child_rel,
+            rows,
+        )?;
+    }
+    for child_rel in files {
+        rows.push(DocTreeRow {
+            name: doc_file_label(&child_rel),
+            rel: child_rel.clone(),
+            is_dir: false,
+        });
+    }
+    Ok(())
+}
+
+fn doc_file_label(rel: &Path) -> SharedString {
+    SharedString::from(rel.file_name().map_or_else(
+        || rel.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    ))
+}
+
+#[must_use]
+pub fn load_image_doc_file(root: &Path, rel_path: &str, related: &[SharedString]) -> DocFile {
+    let path = doc_path_of(root, rel_path);
+    let name = path.file_name().map_or_else(
+        || rel_path.to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let markdown = format!("![{name}]({})", path.display());
+    let updated = doc_updated_label(&path).unwrap_or_else(|| "—".to_owned());
+    let size = doc_size_label(&path);
+    DocFile {
+        name: SharedString::from(name),
+        path,
+        markdown: SharedString::from(markdown),
+        kind: SharedString::from("图片"),
+        updated: SharedString::from(updated),
+        size: SharedString::from(size),
+        related: related.to_vec(),
+    }
+}
+
+#[must_use]
+pub fn load_doc_file(root: &Path, rel_path: &str, kind: &str, related: &[SharedString]) -> DocFile {
+    let (name, path, markdown, size, updated) = read_doc_file(root, rel_path)
+        .unwrap_or_else(|failure| doc_failure_parts(root, rel_path, failure));
+    DocFile {
+        name: SharedString::from(name),
+        path,
+        markdown: SharedString::from(markdown),
+        kind: SharedString::from(kind.to_owned()),
+        updated: SharedString::from(updated.unwrap_or_else(|| "—".to_owned())),
+        size: SharedString::from(size),
+        related: related.to_vec(),
+    }
+}
+
+fn doc_image_format(path: &Path) -> Option<ImageFormat> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => Some(ImageFormat::Png),
+        "jpg" | "jpeg" => Some(ImageFormat::Jpeg),
+        "gif" => Some(ImageFormat::Gif),
+        "svg" => Some(ImageFormat::Svg),
+        "webp" => Some(ImageFormat::Webp),
+        "bmp" => Some(ImageFormat::Bmp),
+        _ => None,
+    }
+}
+
+#[must_use]
+pub fn decode_image_file(path: &Path) -> Option<Arc<Image>> {
+    let format = doc_image_format(path)?;
+    let bytes = std::fs::read(path).ok()?;
+    Some(Arc::new(Image::from_bytes(format, bytes)))
+}
+
+#[must_use]
+pub fn load_doc_tree_file(project_key: &str, slug: &str, rel: &Path) -> DocFile {
+    let root = spec_dir_root(project_key).join(slug);
+    let rel_str = rel.to_string_lossy();
+    if is_image_artifact(&rel_str) {
+        load_image_doc_file(&root, &rel_str, &[])
+    } else {
+        load_doc_file(&root, &rel_str, "文档", &[])
+    }
 }
 
 #[must_use]
@@ -505,7 +655,7 @@ fn source_task_label_in(forge_root: &Path, project_key: &str, task_id: &str) -> 
     ))
 }
 
-fn decision_doc_root_in(forge_root: &Path, project_key: &str) -> std::path::PathBuf {
+fn decision_doc_root_in(forge_root: &Path, project_key: &str) -> PathBuf {
     let fail = |detail: String| {
         report_degraded(
             stderr_diag_sink(),
@@ -514,7 +664,7 @@ fn decision_doc_root_in(forge_root: &Path, project_key: &str) -> std::path::Path
             "none",
             &detail,
         );
-        std::path::PathBuf::new()
+        PathBuf::new()
     };
     let conn = match open_forge_db(forge_root, &SystemClock) {
         Ok(conn) => conn,
@@ -552,7 +702,7 @@ fn commit_read_deps_in(forge_root: &Path, project_key: &str) -> CommitReadDeps {
         );
         CommitReadDeps {
             runner: Arc::new(SystemRunner),
-            project_root: std::path::PathBuf::new(),
+            project_root: PathBuf::new(),
             ledger_worktree: None,
         }
     };
@@ -1506,7 +1656,7 @@ mod tests {
 
     #[test]
     fn doc_root_of_empty_forge_dir_is_empty_without_fallback() {
-        assert_eq!(doc_root_of(Path::new("")), std::path::PathBuf::new());
+        assert_eq!(doc_root_of(Path::new("")), PathBuf::new());
     }
 
     #[test]
@@ -1545,7 +1695,7 @@ mod tests {
         open_forge_db(root.path(), &TestClock).expect("建库");
         assert_eq!(
             decision_doc_root_in(root.path(), "absent"),
-            std::path::PathBuf::new(),
+            PathBuf::new(),
             "项目缺席收敛空根，不回退全局目录"
         );
     }

@@ -257,8 +257,9 @@ impl Studio {
         let load = Arc::clone(&self.load_counts);
         let reader = Arc::clone(&self.reader);
         let home = self.forge_root.clone();
+        let task = cx.background_spawn(async move { load(&home, reader) });
         cx.spawn(async move |this, cx| {
-            let load = load(&home, reader);
+            let load = task.await;
             this.update(cx, |studio, cx| {
                 studio.counts = load.counts;
                 for (project_key, counts) in load.projects {
@@ -304,8 +305,10 @@ impl Studio {
                 self.reloads += 1;
                 let load = Arc::clone(&self.load_project);
                 let reader = Arc::clone(&self.reader);
+                let bg_key = key.clone();
+                let task = cx.background_spawn(async move { load(&reader, &bg_key) });
                 cx.spawn(async move |this, cx| {
-                    let counts = load(&reader, &key);
+                    let counts = task.await;
                     this.update(cx, |studio, cx| {
                         studio.apply_project_counts(&key, previous, counts);
                         cx.notify();
@@ -341,8 +344,9 @@ impl Studio {
         let load = Arc::clone(&self.load_projects);
         let reader = Arc::clone(&self.reader);
         let home = self.forge_root.clone();
+        let task = cx.background_spawn(async move { load(&home, reader) });
         cx.spawn(async move |this, cx| {
-            let projects = load(&home, reader);
+            let projects = task.await;
             this.update(cx, |studio, cx| {
                 studio.projects = projects;
                 studio.select_first_project_if_unset(cx);
@@ -417,11 +421,14 @@ impl Studio {
         let load = Arc::clone(&self.load_tree);
         let reader = Arc::clone(&cx.global::<crate::studio_read::StudioReaderHandle>().0);
         let rail = rail.downgrade();
-        cx.spawn(async move |_, cx| {
-            let model = load(&reader, &project_key).unwrap_or_else(|_| TreeRailModel {
+        let task = cx.background_spawn(async move {
+            load(&reader, &project_key).unwrap_or_else(|_| TreeRailModel {
                 read_failed: true,
                 ..TreeRailModel::default()
-            });
+            })
+        });
+        cx.spawn(async move |_, cx| {
+            let model = task.await;
             rail.update(cx, |rail, cx| rail.set_model(model, cx)).ok();
         })
         .detach();
