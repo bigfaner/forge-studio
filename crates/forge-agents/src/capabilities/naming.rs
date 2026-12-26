@@ -3,7 +3,7 @@ use std::path::{Component, Path};
 use super::CapabilityError;
 use crate::assets::{EXPERTS, SKILLS};
 
-pub(crate) fn validate_name(name: &str) -> Result<(), CapabilityError> {
+pub fn validate_name(name: &str) -> Result<(), CapabilityError> {
     let valid = !name.is_empty()
         && name
             .chars()
@@ -15,7 +15,7 @@ pub(crate) fn validate_name(name: &str) -> Result<(), CapabilityError> {
     }
 }
 
-pub(crate) fn check_component(name: &str) -> Result<(), CapabilityError> {
+pub fn check_component(name: &str) -> Result<(), CapabilityError> {
     let rejected = name.is_empty()
         || name == "."
         || name == ".."
@@ -39,7 +39,7 @@ fn is_windows_reserved(name: &str) -> bool {
     RESERVED.contains(&upper.as_str())
 }
 
-pub(crate) fn check_duplicates(name: &str) -> Result<(), CapabilityError> {
+pub fn check_duplicates(name: &str) -> Result<(), CapabilityError> {
     let builtin = SKILLS
         .iter()
         .chain(EXPERTS.iter())
@@ -51,7 +51,7 @@ pub(crate) fn check_duplicates(name: &str) -> Result<(), CapabilityError> {
     }
 }
 
-pub(crate) fn validate_rel_path(rel: &Path) -> Result<(), CapabilityError> {
+pub fn validate_rel_path(rel: &Path) -> Result<(), CapabilityError> {
     let text = rel.to_str().ok_or(CapabilityError::InvalidRelPath)?;
     if text.is_empty() || rel.is_absolute() {
         return Err(CapabilityError::InvalidRelPath);

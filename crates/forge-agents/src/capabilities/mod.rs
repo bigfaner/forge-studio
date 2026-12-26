@@ -4,6 +4,7 @@ pub mod manifest;
 mod naming;
 
 pub use crate::digest::tree_digest;
+pub use naming::{check_component, check_duplicates, validate_name, validate_rel_path};
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -231,8 +232,8 @@ fn frontmatter_field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
 
 pub fn create_skill(forge_home: &Path, name: &str) -> Result<(), CapabilityError> {
     let cap_root = capabilities_root(forge_home)?;
-    naming::validate_name(name)?;
-    naming::check_duplicates(name)?;
+    validate_name(name)?;
+    check_duplicates(name)?;
     let dir = skills_dir(&cap_root, name);
     if fs::symlink_metadata(&dir).is_ok() {
         return Err(CapabilityError::DuplicateName);
@@ -243,8 +244,8 @@ pub fn create_skill(forge_home: &Path, name: &str) -> Result<(), CapabilityError
 
 pub fn create_expert(forge_home: &Path, name: &str) -> Result<(), CapabilityError> {
     let cap_root = capabilities_root(forge_home)?;
-    naming::validate_name(name)?;
-    naming::check_duplicates(name)?;
+    validate_name(name)?;
+    check_duplicates(name)?;
     let file = experts_file(&cap_root, name);
     if fs::symlink_metadata(&file).is_ok() {
         return Err(CapabilityError::DuplicateName);
@@ -262,7 +263,7 @@ pub fn read_skill(
     name: &str,
 ) -> Result<BTreeMap<PathBuf, Vec<u8>>, CapabilityError> {
     let cap_root = capabilities_root(forge_home)?;
-    naming::check_component(name)?;
+    check_component(name)?;
     let dir = skills_dir(&cap_root, name);
     open_entry_dir(&dir)?;
     let mut files = BTreeMap::new();
@@ -272,7 +273,7 @@ pub fn read_skill(
 
 pub fn read_expert(forge_home: &Path, name: &str) -> Result<String, CapabilityError> {
     let cap_root = capabilities_root(forge_home)?;
-    naming::check_component(name)?;
+    check_component(name)?;
     match fs::read_to_string(experts_file(&cap_root, name)) {
         Ok(text) => Ok(text),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Err(CapabilityError::EntryMissing),
@@ -322,9 +323,9 @@ pub fn save_skill(
     files: &BTreeMap<PathBuf, Vec<u8>>,
 ) -> Result<(), CapabilityError> {
     let cap_root = capabilities_root(forge_home)?;
-    naming::check_component(name)?;
+    check_component(name)?;
     for rel in files.keys() {
-        naming::validate_rel_path(rel)?;
+        validate_rel_path(rel)?;
     }
     let skill_md = files
         .get(Path::new("SKILL.md"))
@@ -347,7 +348,7 @@ pub(crate) fn check_frontmatter_name(text: &str, expected: &str) -> Result<(), C
 
 pub fn save_expert(forge_home: &Path, name: &str, source: &str) -> Result<(), CapabilityError> {
     let cap_root = capabilities_root(forge_home)?;
-    naming::check_component(name)?;
+    check_component(name)?;
     for agent in &AGENTS {
         render_expert(agent.definition(), source)?;
     }
@@ -407,7 +408,7 @@ fn canonical_digest(
 
 pub fn delete(forge_home: &Path, kind: CapabilityKind, name: &str) -> Result<(), CapabilityError> {
     let cap_root = capabilities_root(forge_home)?;
-    naming::check_component(name)?;
+    check_component(name)?;
     match kind {
         CapabilityKind::Skill => {
             let dir = skills_dir(&cap_root, name);
@@ -439,7 +440,7 @@ pub fn set_enabled(
     enabled: bool,
 ) -> Result<(), CapabilityError> {
     let cap_root = capabilities_root(forge_home)?;
-    naming::check_component(name)?;
+    check_component(name)?;
     let (mut manifest, _) = manifest::load(&cap_root);
     let disabled = match kind {
         CapabilityKind::Skill => &mut manifest.disabled_skills,
@@ -460,7 +461,7 @@ pub fn install_custom_skill(
     name: &str,
     emit: &mut dyn FnMut(bool, &str),
 ) -> Result<(), CapabilityError> {
-    naming::validate_name(name)?;
+    validate_name(name)?;
     let files = read_skill(forge_home, name)?;
     let digest = install_skill(
         agent,
@@ -509,7 +510,7 @@ pub fn install_custom_expert(
     name: &str,
     emit: &mut dyn FnMut(bool, &str),
 ) -> Result<(), CapabilityError> {
-    naming::validate_name(name)?;
+    validate_name(name)?;
     let source = read_expert(forge_home, name)?;
     let digest = install_expert(
         agent,
@@ -1004,10 +1005,10 @@ mod tests {
     #[test]
     fn check_component_allows_windows_reserved_with_unrelated_stem() {
         for rel in ["docs/control/a.md", "auxiliary.txt"] {
-            naming::validate_rel_path(Path::new(rel)).unwrap_or_else(|_| panic!("{rel} 应通过"));
+            validate_rel_path(Path::new(rel)).unwrap_or_else(|_| panic!("{rel} 应通过"));
         }
         for rel in ["docs/CON", "CON.txt"] {
-            let err = naming::validate_rel_path(Path::new(rel)).expect_err(rel);
+            let err = validate_rel_path(Path::new(rel)).expect_err(rel);
             assert_eq!(err.code(), "ERR_CAPABILITY_REL_PATH_INVALID");
         }
     }

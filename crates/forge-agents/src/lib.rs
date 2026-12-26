@@ -19,11 +19,12 @@ pub mod views;
 pub use assets::{EXPERTS, SKILLS, TENETS};
 pub use capabilities::import::{
     ByteSource, CapabilitiesRoot, ForgeDirsRoot, HttpFetcher, ImportError, ImportOutcome,
-    ImportPreview, ImportRequest, ImportSource, LocalFileFetcher, SystemTempRoot, TempRoot,
-    entry_exists, import, preview_source,
+    ImportPreview, ImportRequest, ImportSource, LocalFileFetcher, SourceShape, SystemTempRoot,
+    TempRoot, entry_exists, import, preview_source,
 };
 pub use capabilities::{
-    CapabilityError, CapabilityKind, CustomEntry, EntryStatus, StatusFacts, status_of,
+    CapabilityError, CapabilityKind, CustomEntry, EntryStatus, StatusFacts, check_component,
+    check_duplicates, status_of, validate_name, validate_rel_path,
 };
 pub use definition::{
     AGENTS, Agent, AgentDefinition, CallToolFields, ExpertFileLayout, ExpertToolMap, FieldKind,

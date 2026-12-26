@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use forge_agents::{
     AGENTS, AgentDefinition, CapabilityKind, EXPERTS, EntryStatus, HintScope, McpRegistered,
-    SKILLS, Scope, ViewStatus, agents_dir, capabilities, is_expert_file_installed,
+    SKILLS, Scope, ViewStatus, agents_dir, capabilities, is_expert_file_installed, validate_name,
 };
 
 use crate::common::widgets;
@@ -1058,10 +1058,7 @@ pub fn with_frontmatter_name(source: &str, name: &str) -> String {
 /// 能力标识 slug 规则：小写字母、数字与连字符，非空。
 #[must_use]
 pub fn valid_draft_name(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    validate_name(name).is_ok()
 }
 
 /// 单条目逐 Agent 的合并状态（UserBadge 保留原样供徽标渲染）。
@@ -1116,11 +1113,10 @@ pub fn merged_entries(input: MergeInput, user: &[Entry], project: Option<&[Entry
 pub mod import {
     use std::sync::Arc;
 
-    use forge_agents::capabilities::import::SourceShape;
     use forge_agents::{
         ByteSource, CapabilityError, CapabilityKind, ForgeDirsRoot, HttpFetcher, ImportError,
-        ImportOutcome, ImportRequest, ImportSource, LocalFileFetcher, SystemTempRoot, entry_exists,
-        import, preview_source,
+        ImportOutcome, ImportRequest, ImportSource, LocalFileFetcher, SourceShape, SystemTempRoot,
+        entry_exists, import, preview_source,
     };
 
     use crate::common::widgets::{ImportPreviewView, ImportSpec, PreviewAdapter};
@@ -1375,8 +1371,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::fs;
 
-    use forge_agents::StatusFacts;
-    use forge_agents::capabilities::status_of;
+    use forge_agents::{StatusFacts, status_of};
     use tempfile::tempdir;
 
     use super::*;
