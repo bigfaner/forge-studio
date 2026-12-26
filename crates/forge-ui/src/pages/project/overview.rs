@@ -905,6 +905,16 @@ impl OverviewPage {
             let (loaded, predecessors) = task.await;
             page.update(cx, |page, cx| {
                 if let Some(loaded) = overview_data::settle_result(&mut page.bugs_failure, loaded) {
+                    let hashes = loaded
+                        .rows
+                        .iter()
+                        .filter_map(|bug| bug.commit_hash.clone())
+                        .collect::<Vec<_>>();
+                    crate::common::commit_cache::CommitMetaCache::prewarm(
+                        &page.project_key,
+                        hashes,
+                        cx,
+                    );
                     page.bug_rows = loaded.rows;
                     page.bug_total = loaded.total;
                     page.bug_predecessors = predecessors;
@@ -2369,6 +2379,7 @@ fn bug_row(
         cx,
         widgets::BugRowView {
             row_id: SharedString::from(format!("ov-bug-row-{}", bug.id)),
+            project_key: &state.project_key,
             id: &bug.id,
             summary: &bug.summary,
             status: &bug.status,
@@ -2488,6 +2499,7 @@ fn bug_dialog(page: &WeakEntity<OverviewPage>, window: &mut Window, cx: &mut App
     let (task_link, predecessor_link) = OverviewPage::bug_dialog_links(&detail.card.row, page);
     let data = bug_dialog_data(
         &detail.card.row,
+        &project_key,
         task_label,
         task_link,
         predecessor_link,

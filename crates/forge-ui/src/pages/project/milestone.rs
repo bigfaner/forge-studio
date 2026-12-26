@@ -299,6 +299,18 @@ impl MilestonePage {
         cx.spawn(async move |_, cx| {
             let (loaded, predecessors, failure) = task.await;
             page.update(cx, |page, cx| {
+                if let Some(bundle) = loaded.as_ref() {
+                    let hashes = bundle
+                        .bugs
+                        .iter()
+                        .filter_map(|bug| bug.commit_hash.clone())
+                        .collect::<Vec<_>>();
+                    crate::common::commit_cache::CommitMetaCache::prewarm(
+                        &page.project_key,
+                        hashes,
+                        cx,
+                    );
+                }
                 page.failure = failure;
                 page.state.seq = seq;
                 page.state.data = loaded;
@@ -1106,6 +1118,7 @@ fn bug_row(
         cx,
         widgets::BugRowView {
             row_id: SharedString::from(format!("ms-bug-row-{}", bug.id)),
+            project_key: &bug.project_key,
             id: &bug.id,
             summary: &bug.summary,
             status: &bug.bug_status,
@@ -1141,6 +1154,7 @@ fn bug_dialog(page: &WeakEntity<MilestonePage>, window: &mut Window, cx: &mut Ap
     let (task_link, predecessor_link) = bug_dialog_links(&detail.card.row, page);
     let data = bug_dialog_data(
         &detail.card.row,
+        &project_key,
         task_label,
         task_link,
         predecessor_link,

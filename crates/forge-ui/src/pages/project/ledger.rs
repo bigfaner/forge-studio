@@ -241,6 +241,7 @@ fn bug_dialog(page: &WeakEntity<LedgerPage>, window: &mut Window, cx: &mut App) 
     let (task_link, predecessor_link) = ledger_dialog_links(&detail.card.row, page);
     let data = bug_dialog_data(
         &detail.card.row,
+        &project_key,
         task_label,
         task_link,
         predecessor_link,
@@ -383,6 +384,19 @@ impl LedgerPage {
         cx.spawn(async move |this, cx| {
             let (snapshot, failure) = task.await;
             this.update(cx, |page, cx| {
+                if let Some(snapshot) = snapshot.as_ref() {
+                    let hashes = snapshot
+                        .rows
+                        .cards
+                        .iter()
+                        .filter_map(|card| card.row.commit_hash.clone())
+                        .collect::<Vec<_>>();
+                    crate::common::commit_cache::CommitMetaCache::prewarm(
+                        &page.project_key,
+                        hashes,
+                        cx,
+                    );
+                }
                 page.snapshot = snapshot;
                 page.failure = failure;
                 page.sync_charts(cx);
@@ -1264,6 +1278,7 @@ fn ledger_bug_row(
         cx,
         widgets::BugRowView {
             row_id: SharedString::from(format!("ledger-bug-row-{ix}")),
+            project_key: &row.project_key,
             id: &row.id,
             summary: &row.summary,
             status: row.bug_status.as_str(),

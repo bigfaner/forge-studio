@@ -842,6 +842,12 @@ pub enum DetailValue {
         text: SharedString,
         on_click: DetailLinkAction,
     },
+    CommitPill {
+        id: SharedString,
+        project_key: SharedString,
+        full_hash: SharedString,
+        on_click: DetailLinkAction,
+    },
     /// pill 列表单行（ui-usage §3.4：值不折行、pill 列表单行）；可点击项的
     /// 回调只发导航 / 换弹窗请求，不在弹窗内消化。
     Pills(Vec<DetailPill>),
@@ -891,6 +897,17 @@ impl std::fmt::Debug for DetailValue {
                 .field("text", text)
                 .finish_non_exhaustive(),
             Self::Pills(pills) => f.debug_tuple("Pills").field(pills).finish(),
+            Self::CommitPill {
+                id,
+                project_key,
+                full_hash,
+                ..
+            } => f
+                .debug_struct("CommitPill")
+                .field("id", id)
+                .field("project_key", project_key)
+                .field("full_hash", full_hash)
+                .finish_non_exhaustive(),
         }
     }
 }
@@ -985,6 +1002,25 @@ impl DetailValue {
                     on_click,
                 ))
                 .into_any_element(),
+            Self::CommitPill {
+                id,
+                project_key,
+                full_hash,
+                on_click,
+            } => {
+                let on_click = Rc::clone(on_click);
+                let project_key = project_key.clone();
+                h_flex()
+                    .items_center()
+                    .child(crate::common::widgets::commit_pill(
+                        id.clone(),
+                        cx,
+                        move |_| project_key.clone(),
+                        full_hash.clone(),
+                        move |window, cx| on_click(window, cx),
+                    ))
+                    .into_any_element()
+            }
         }
     }
 }
@@ -1871,6 +1907,7 @@ fn is_uuid(text: &str) -> bool {
 
 pub(crate) fn bug_dialog_data(
     row: &BugRow,
+    project_key: &str,
     task_label: Option<String>,
     task_link: Option<DetailLinkAction>,
     predecessor_link: Option<DetailLinkAction>,
@@ -1914,10 +1951,10 @@ pub(crate) fn bug_dialog_data(
         .clone()
         .filter(|hash| !hash.is_empty())
         .zip(commit_link)
-        .map(|(hash, on_click)| DetailValue::LinkPill {
-            id: Some(SharedString::from("bug-commit-pill")),
-            variant: PillVariant::Gray,
-            text: SharedString::from(short_hash(&hash)),
+        .map(|(hash, on_click)| DetailValue::CommitPill {
+            id: SharedString::from("bug-commit-pill"),
+            project_key: SharedString::from(project_key.to_owned()),
+            full_hash: SharedString::from(hash),
             on_click,
         });
     let rows = bug_meta_rows(
@@ -2264,19 +2301,21 @@ pub fn commit_detail_dialog(
     window: &mut Window,
     cx: &mut App,
 ) -> Dialog {
-    let (phase, hash, title, author_time, diff) = {
+    let (phase, hash, title, message, author_time, diff) = {
         let snapshot = state.read(cx);
-        let (title, author_time) = match &snapshot.phase {
+        let (title, message, author_time) = match &snapshot.phase {
             CommitPhase::Loaded(detail) => (
                 detail.title.clone(),
+                Some(detail.message.clone()),
                 Some((detail.author.clone(), detail.time.clone())),
             ),
-            _ => (short_hash(&snapshot.current_hash), None),
+            _ => (short_hash(&snapshot.current_hash), None, None),
         };
         (
             snapshot.phase.tag(),
             snapshot.current_hash.clone(),
             title,
+            message,
             author_time,
             snapshot.diff().cloned(),
         )
@@ -2338,6 +2377,33 @@ pub fn commit_detail_dialog(
                     .child(meta_kv("cd-author", "作者", author, muted, tx2))
                     .child(meta_kv("cd-time", "时间", time, muted, tx2)),
             )
+        });
+
+    let message_block = message
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(|text| {
+            let text_shared = SharedString::from(text.to_owned());
+            v_flex()
+                .id("cd-message")
+                .test_support()
+                .test_text(text_shared.clone())
+                .w_full()
+                .rounded(px(6.))
+                .bg(theme.muted.opacity(0.35))
+                .border_1()
+                .border_color(theme.border)
+                .px(px(12.))
+                .py(px(8.))
+                .child(
+                    div()
+                        .w_full()
+                        .text_size(px(12.))
+                        .line_height(px(18.))
+                        .text_color(tx2)
+                        .child(text_shared),
+                )
         });
 
     let cap = commit_body_cap(window);
@@ -2460,6 +2526,7 @@ pub fn commit_detail_dialog(
                     .py(px(16.))
                     .gap(px(12.))
                     .child(meta_block)
+                    .children(message_block)
                     .child(body),
             ),
         cx,
@@ -2996,6 +3063,7 @@ mod tests {
         let raw_uuid = "11111111-2222-3333-4444-555555555555";
         let resolved = bug_dialog_data(
             &base_row(Some(raw_uuid)),
+            "proj-test",
             Some("bug-paydown-5/2.2 回填首发任务标签".to_owned()),
             Some(Rc::new(|_, _| {})),
             None,
@@ -3010,6 +3078,7 @@ mod tests {
 
         let unresolved_uuid = bug_dialog_data(
             &base_row(Some(raw_uuid)),
+            "proj-test",
             None,
             Some(Rc::new(|_, _| {})),
             None,
@@ -3025,6 +3094,7 @@ mod tests {
 
         let legacy = bug_dialog_data(
             &base_row(Some("studio-project-ledger/2.5")),
+            "proj-test",
             None,
             Some(Rc::new(|_, _| {})),
             None,
@@ -3037,7 +3107,7 @@ mod tests {
             _ => panic!("非 UUID 首发任务文本应原样保留"),
         }
 
-        let empty = bug_dialog_data(&base_row(None), None, None, None, None);
+        let empty = bug_dialog_data(&base_row(None), "proj-test", None, None, None, None);
         match task_value(empty) {
             DetailValue::Text(text) => assert_eq!(text.as_ref(), "—"),
             _ => panic!("无首发任务应渲染占位符"),
@@ -3182,5 +3252,75 @@ mod tests {
                 .expect("应渲染 Diff 解析失败兜底态");
         })
         .expect("断言 Diff 失败态渲染");
+    }
+
+    #[gpui_kit::test]
+    fn commit_detail_dialog_renders_full_message_between_meta_and_diff(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let window = setup_dialog_window(cx, 1280., 800.);
+        let full_msg = "feat(ui): 完整提交标题\n\n第一行正文说明\n第二行正文说明";
+        let patch = "\
+diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1 +1 @@
+-let x = 1;
++let x = 2;
+";
+        cx.update_window(window.into(), |_, window, cx| {
+            let deps = CommitReadDeps {
+                runner: Arc::new(NoopRunner),
+                project_root: PathBuf::from("."),
+                ledger_worktree: None,
+            };
+            let state = CommitDetailDialogState::open("abc1234", deps, cx);
+            state.update(cx, |state, cx| {
+                state.apply_read(
+                    0,
+                    Ok(CommitDetail {
+                        hash: "abc1234".to_owned(),
+                        title: "feat(ui): 完整提交标题".to_owned(),
+                        message: full_msg.to_owned(),
+                        author: "Alice".to_owned(),
+                        time: "2026-12-26T10:00:00Z".to_owned(),
+                        files: vec![forge_project::ChangedFile {
+                            status: forge_project::FileStatus::Modified,
+                            old_path: None,
+                            path: "src/lib.rs".to_owned(),
+                            additions: 1,
+                            deletions: 1,
+                            binary: false,
+                        }],
+                        patch: patch.to_owned(),
+                    }),
+                    cx,
+                );
+            });
+            window.open_dialog(cx, move |_, window, cx| {
+                commit_detail_dialog(&state, window, cx)
+            });
+        })
+        .expect("打开带多行提交说明的详情弹窗");
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let meta = window.find(ElementId::from("cd-author")).bounds();
+            let message_bounds = window.find(ElementId::from("cd-message")).bounds();
+            let diff = window.find(ElementId::from("cd-diff")).bounds();
+            let message_text = gpui_kit::base::test_support::texts(window)
+                .into_iter()
+                .find(|t| t.path().last() == Some(&ElementId::from("cd-message")))
+                .map_or_default(|t| t.text().to_owned());
+            assert!(message_text.contains("完整提交标题"));
+            assert!(message_text.contains("第一行正文说明"));
+            assert!(message_text.contains("第二行正文说明"));
+            assert!(message_bounds.origin.y >= meta.bottom());
+            assert!(message_bounds.bottom() <= diff.origin.y);
+        })
+        .expect("断言 commit message 在元信息行与 Diff 之间完整展示");
     }
 }

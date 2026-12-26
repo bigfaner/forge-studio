@@ -29,11 +29,18 @@ pub(super) fn bug_status_pill(status: &str) -> (&'static str, PillVariant) {
 
 /// Bug 卡（ui-usage §3.5）：卡头「Bug」+「N 条」，仅非空渲染，置四视图卡之下。
 pub(super) fn bug_card(
-    cx: &App,
+    cx: &mut App,
     page: &WeakEntity<SpecDetailPage>,
     bugs: &[BugCard],
     predecessors: &HashMap<String, BugPredecessor>,
 ) -> AnyElement {
+    if let Some(first) = bugs.first() {
+        let hashes = bugs
+            .iter()
+            .filter_map(|bug| bug.commit_hash.clone())
+            .collect::<Vec<_>>();
+        crate::common::commit_cache::CommitMetaCache::prewarm(&first.project_key, hashes, cx);
+    }
     let rows: Vec<AnyElement> = bugs
         .iter()
         .enumerate()
@@ -133,6 +140,7 @@ fn bug_row(
         cx,
         widgets::BugRowView {
             row_id: SharedString::from(format!("sd-bug-row-{}", bug.id)),
+            project_key: &bug.project_key,
             id: &bug.id,
             summary: &bug.summary,
             status: &bug.bug_status,
@@ -178,6 +186,7 @@ pub(super) fn bug_dialog(
     let (task_link, predecessor_link) = bug_dialog_links(&detail.card.row, page);
     let data = bug_dialog_data(
         &detail.card.row,
+        &project_key,
         task_label,
         task_link,
         predecessor_link,

@@ -91,13 +91,14 @@ impl SpecDetailPage {
 /// 每条 AC 一行（状态点 + AC-x.y 等宽 + 文案），下方按任务分组多行 `.ac-ev`
 /// （任务 / 提交 / 门禁 / 证据）；源码变更归同行提交 pill。
 pub(super) fn evidence_body(
-    cx: &App,
+    cx: &mut App,
     page: &WeakEntity<SpecDetailPage>,
     card: Option<&SpecDetailCard>,
 ) -> AnyElement {
     let Some(card) = card else {
         return view_body(cx, SpecView::Evidence);
     };
+    prewarm_evidence_commits(page, card, cx);
     let blocks: Vec<AnyElement> = card
         .goals
         .iter()
@@ -138,6 +139,38 @@ pub(super) fn evidence_body(
         .px(px(14.))
         .children(blocks)
         .into_any_element()
+}
+
+fn prewarm_evidence_commits(
+    page: &WeakEntity<SpecDetailPage>,
+    card: &SpecDetailCard,
+    cx: &mut App,
+) {
+    let hashes = card
+        .goals
+        .iter()
+        .flat_map(|goal| goal.acs.iter())
+        .flat_map(|ac| ac.tasks.iter())
+        .filter_map(|reference| reference.commit.clone())
+        .collect::<Vec<_>>();
+    if hashes.is_empty() {
+        return;
+    }
+    if let Some(first) = card.bugs.first() {
+        crate::common::commit_cache::CommitMetaCache::prewarm(&first.project_key, hashes, cx);
+        return;
+    }
+    let page_prewarm = page.clone();
+    cx.spawn(async move |cx| {
+        cx.update(|cx| {
+            let Some(entity) = page_prewarm.upgrade() else {
+                return;
+            };
+            let project_key = entity.read(cx).project_key.clone();
+            crate::common::commit_cache::CommitMetaCache::prewarm(&project_key, hashes, cx);
+        });
+    })
+    .detach();
 }
 
 /// Goal 分块（ui-usage §3.2 `.goal-blk`）。
@@ -331,11 +364,17 @@ fn evidence_row(
     {
         let commit = commit.to_owned();
         let page_commit = page.clone();
+        let page_tip = page.clone();
         row = row
             .child(row_label(cx, format!("sd-ev-lbl-commit-{row_key}"), "提交"))
             .child(commit_pill(
                 format!("sd-ev-commit-{row_key}"),
                 cx,
+                move |cx| {
+                    page_tip.upgrade().map_or_default(|entity| {
+                        SharedString::from(entity.read(cx).project_key.clone())
+                    })
+                },
                 commit.clone(),
                 move |window, cx| {
                     page_commit

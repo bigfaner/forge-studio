@@ -25,6 +25,7 @@ pub struct BugPredecessorView<'a> {
 
 pub struct BugRowView<'a> {
     pub row_id: SharedString,
+    pub project_key: &'a str,
     pub id: &'a str,
     pub summary: &'a str,
     pub status: &'a str,
@@ -63,6 +64,7 @@ pub fn bug_row(cx: &App, view: BugRowView<'_>) -> AnyElement {
     let theme = cx.theme().clone();
     let BugRowView {
         row_id,
+        project_key,
         id,
         summary,
         status,
@@ -128,6 +130,7 @@ pub fn bug_row(cx: &App, view: BugRowView<'_>) -> AnyElement {
     let second_line = meta_line(
         cx,
         &row_id,
+        project_key,
         id,
         branch,
         commit_hash,
@@ -252,6 +255,7 @@ fn recurrence_tooltip_body(
 fn meta_line(
     cx: &App,
     row_id: &SharedString,
+    project_key: &str,
     id: &str,
     branch: Option<&str>,
     commit_hash: Option<&str>,
@@ -292,11 +296,18 @@ fn meta_line(
 
     if let Some(hash) = commit_hash.map(str::trim).filter(|h| !h.is_empty()) {
         let slot_id = ElementId::Name(SharedString::from(format!("{commit_pill_id}-slot")));
-        let pill_el = commit_pill(commit_pill_id, cx, hash.to_owned(), move |window, cx| {
-            if let Some(on_commit) = on_commit_click.as_ref() {
-                on_commit(window, cx);
-            }
-        });
+        let project_key = SharedString::from(project_key.to_owned());
+        let pill_el = commit_pill(
+            commit_pill_id,
+            cx,
+            move |_| project_key.clone(),
+            hash.to_owned(),
+            move |window, cx| {
+                if let Some(on_commit) = on_commit_click.as_ref() {
+                    on_commit(window, cx);
+                }
+            },
+        );
         line = line.child(meta_sep()).child(
             div()
                 .id(slot_id)
@@ -406,6 +417,7 @@ mod tests {
                 cx,
                 BugRowView {
                     row_id: SharedString::from("test-bug-row"),
+                    project_key: "proj-test",
                     id: "b1a2c3d4-0000-0000-0000-000000000001",
                     summary: "列表刷新后选中状态丢失",
                     status: "open",

@@ -1,15 +1,18 @@
+use crate::common::commit_cache::CommitMetaCache;
+use crate::common::labels::time_label;
 use crate::{soft_accent, soft_red};
+use forge_project::CommitSummary;
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::h_flex;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
-    px,
+    AnyElement, App, ElementId, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window, div, px,
 };
 
 fn tagged(id: SharedString, tag: Tag) -> AnyElement {
@@ -120,22 +123,20 @@ pub fn pill(_cx: &App, variant: PillVariant, text: impl Into<SharedString>) -> A
     )
 }
 
-/// 提交 pill（studio-commit-detail ui-usage §1）：named_pill(Gray) 等宽形态
-/// 外包 `Button::xsmall().ghost()`，文本取完整哈希前 8 位，悬停 tooltip 显示
-/// 完整哈希；点击经回调上抛「打开提交详情」请求——回调经参数注入，
-/// common/ 不接页面类型（forge-ui-page-no-cross-import）。
 #[must_use]
 pub fn commit_pill(
     id: impl Into<SharedString>,
     cx: &App,
+    resolve_project_key: impl Fn(&App) -> SharedString + 'static,
     full_hash: impl Into<SharedString>,
     on_open: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let full_hash = full_hash.into();
     let id = id.into();
     let text_id = SharedString::from(format!("{id}-text"));
-    let short = full_hash[..full_hash.len().min(8)].to_owned();
-    Button::new(id)
+    let tooltip_id = ElementId::Name(SharedString::from(format!("{id}-tooltip")));
+    let short: String = full_hash.chars().take(8).collect();
+    let button = Button::new(id)
         .xsmall()
         .ghost()
         .child(
@@ -149,9 +150,107 @@ pub fn commit_pill(
                     .child(short),
             ),
         )
-        .tooltip(full_hash)
-        .on_click(move |_, window, cx| on_open(window, cx))
+        .on_click(move |_, window, cx| on_open(window, cx));
+
+    div()
+        .id(tooltip_id)
+        .tooltip(move |window, cx| {
+            let project_key = resolve_project_key(cx);
+            let summary =
+                CommitMetaCache::get_in(cx, project_key.as_ref(), full_hash.as_ref()).cloned();
+            let hash_copy = full_hash.clone();
+            Tooltip::element(move |_, cx| commit_tooltip_body(cx, &hash_copy, summary.as_ref()))
+                .build(window, cx)
+        })
+        .child(button)
         .into_any_element()
+}
+
+fn commit_tooltip_body(cx: &App, full_hash: &str, summary: Option<&CommitSummary>) -> AnyElement {
+    let theme = cx.theme();
+    let mono = theme.mono_font_family.clone();
+    let mut container = v_flex().max_w(px(360.)).gap(px(4.));
+
+    let Some(summary) = summary else {
+        return container
+            .child(
+                div()
+                    .id("commit-tip-fallback")
+                    .test_support()
+                    .test_text(full_hash.to_owned())
+                    .font_family(mono)
+                    .text_size(px(11.))
+                    .text_color(theme.foreground)
+                    .child(full_hash.to_owned()),
+            )
+            .into_any_element();
+    };
+
+    let display_hash = if summary.hash.is_empty() {
+        full_hash
+    } else {
+        summary.hash.as_str()
+    };
+    container = container.child(
+        div()
+            .id("commit-tip-hash")
+            .test_support()
+            .test_text(display_hash.to_owned())
+            .font_family(mono)
+            .text_size(px(11.))
+            .text_color(theme.muted_foreground)
+            .child(display_hash.to_owned()),
+    );
+
+    let time = time_label(&summary.time);
+    let mut meta_parts = Vec::new();
+    if !summary.author.trim().is_empty() {
+        meta_parts.push(summary.author.trim().to_owned());
+    }
+    if !time.is_empty() {
+        meta_parts.push(time);
+    }
+    if !meta_parts.is_empty() {
+        let meta = meta_parts.join(" · ");
+        container = container.child(
+            div()
+                .id("commit-tip-meta")
+                .test_support()
+                .test_text(meta.clone())
+                .text_size(px(11.))
+                .text_color(theme.muted_foreground)
+                .child(meta),
+        );
+    }
+
+    if !summary.subject.trim().is_empty() {
+        let subject = summary.subject.trim().to_owned();
+        container = container.child(
+            div()
+                .id("commit-tip-subject")
+                .test_support()
+                .test_text(subject.clone())
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.foreground)
+                .child(subject),
+        );
+    }
+
+    let body = summary.body.trim();
+    if !body.is_empty() {
+        container = container.child(
+            div()
+                .id("commit-tip-body")
+                .test_support()
+                .test_text(body.to_owned())
+                .text_size(px(11.))
+                .text_color(theme.secondary_foreground)
+                .child(body.to_owned()),
+        );
+    }
+
+    container.into_any_element()
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -393,5 +492,51 @@ mod tests {
         assert!(is_image_artifact("a/b.jpeg"));
         assert!(!is_image_artifact("run.log"));
         assert!(!is_image_artifact("no-ext"));
+    }
+
+    #[gpui_kit::test]
+    fn commit_tooltip_body_renders_summary_and_fallback(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{Context, Render, VisualTestContext};
+
+        struct Host(CommitSummary);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                v_flex()
+                    .child(commit_tooltip_body(cx, &self.0.hash, Some(&self.0)))
+                    .child(commit_tooltip_body(cx, "cafebabe1234567890abcdef", None))
+            }
+        }
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+        });
+        let summary = CommitSummary {
+            hash: "deadbeef1234567890abcdef1234567890abcdef".to_owned(),
+            author: "Alice".to_owned(),
+            time: "2026-12-26T10:00:00Z".to_owned(),
+            subject: "feat: add tooltip".to_owned(),
+            body: "line 1\nline 2".to_owned(),
+        };
+        let window = cx.add_window(|_, _| Host(summary));
+        let mut vcx = VisualTestContext::from_window(*window, cx);
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            let text_of = |id: &'static str| {
+                gpui_kit::base::test_support::texts(window)
+                    .into_iter()
+                    .find(|t| t.path().last() == Some(&ElementId::from(id)))
+                    .map_or_default(|t| t.text().to_owned())
+            };
+            assert_eq!(
+                text_of("commit-tip-hash"),
+                "deadbeef1234567890abcdef1234567890abcdef"
+            );
+            assert!(text_of("commit-tip-meta").contains("Alice"));
+            assert_eq!(text_of("commit-tip-subject"), "feat: add tooltip");
+            assert_eq!(text_of("commit-tip-body"), "line 1\nline 2");
+            assert_eq!(text_of("commit-tip-fallback"), "cafebabe1234567890abcdef");
+        });
     }
 }
